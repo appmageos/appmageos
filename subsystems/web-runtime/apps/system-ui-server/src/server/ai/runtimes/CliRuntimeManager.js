@@ -146,10 +146,12 @@ export class CliRuntimeManager extends BaseService {
 
     const accounts = this.accountService.listAccounts({ authMode: "cli_session" }) || [];
     const activeAccountIds = new Set(accounts.map(a => a.id));
+    // Not in the list is not removed: it can be a list that was not read whole, and stopping ends running work.
+    const removed = (id) => this.accountService.accountState?.(id) === "removed";
 
     // Unregister removed accounts
     for (const [accId, adapter] of this.adapters.entries()) {
-      if (!activeAccountIds.has(accId)) {
+      if (!activeAccountIds.has(accId) && removed(accId)) {
         adapter.killAll();
         this.adapters.delete(accId);
         if (this.backendManager) {

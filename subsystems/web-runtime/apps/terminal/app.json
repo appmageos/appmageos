@@ -4,6 +4,12 @@
   "kind": "app", "name": "Terminal", "icon": "appmage-terminal", "category": "System",
   "pinned": true,
   "aliases": ["cmd", "bash", "shell", "cli", "console", "prompt", "powershell", "zsh", "sh"],
+  "searchWords": {
+    "es": ["consola", "línea de comandos", "símbolo del sistema"],
+    "ar": ["سطر الأوامر", "موجه الأوامر", "وحدة التحكم"],
+    "ta": ["டெர்மினல்", "கட்டளை வரி", "கன்சோல்"],
+    "hi": ["कमांड लाइन", "कंसोल", "कमांड"]
+  },
   "launch": {
     "mode": "component", "route": "/terminal", "policy": "shared", "contextKey": "tab",
     "layout": "src/client/terminal-layout.js",

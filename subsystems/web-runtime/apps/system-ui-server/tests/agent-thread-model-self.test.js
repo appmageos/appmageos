@@ -11,7 +11,7 @@ import { AgentCatalogue } from "../src/server/ai/catalogue/AgentCatalogue.js";
 
 test("the model choices and this conversation's model are the Assistant's to read and set; the rest of its service is not", () => {
   for (const id of ["AiAgentRpc.listModelChoices", "AiAgentRpc.getThreadModelOptions", "AiAgentRpc.setThreadModel"]) assert.equal(isAssistantSelfService(id), false, id);
-  for (const id of ["AiAgentRpc.setThreadRunMode", "AiAgentRpc.setThreadPermissionProfile", "AiAgentRpc.saveAgentSettings", "AiAgentRpc"]) assert.equal(isAssistantSelfService(id), true, id);
+  for (const id of ["AiAgentRpc.saveThreadPermissionOverride", "AiAgentRpc.saveGlobalPermissionPolicy", "AiAgentRpc.saveAgentSettings", "AiAgentRpc"]) assert.equal(isAssistantSelfService(id), true, id);
   // Also bound to the calling conversation: a message sent to the person's phone, whose answer
   // comes back to the conversation that sent it (fc8e3c7f).
   assert.deepEqual([...CURRENT_THREAD_ONLY].sort(), ["AiAgentRpc.getThreadModelOptions", "AiAgentRpc.setThreadModel", "ConnectedDevicesRpc.send"]);

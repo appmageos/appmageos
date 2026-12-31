@@ -27,18 +27,20 @@ export class OwnFiles {
     const [, area, rest] = /^\/([a-z-]+)(\/.*)?$/u.exec(new URL(request.url).pathname.slice(OWN_FILES_PATH.length)) || [];
     // Read each time: the gateway keeps the short cache, and reads again for an app installed a moment ago.
     if (area === "apps") return Response.json({ apps: await this.apps.read(String(this.uid)) });
-    if (area === "chat-media" || area === "chat-blobs") return await this.#chat(area.slice("chat-".length), rest, request) || notFound();
+    if (area === "chat-media") return await this.#data(["chat", "media"], rest, request) || notFound();
+    if (area === "contact-photos") return await this.#data(["contacts", "blobs", "photos"], rest, request) || notFound();
     if (area === "experience-projects") return await this.projects.serve(rest || "/", request) || notFound();
     if (area === "app-folder" || area === "app-image") return await this.#app(area === "app-image", rest, request) || notFound();
     return notFound();
   }
 
-  /** A received file: its type is what its first bytes show, and it is only ever data. */
-  async #chat(kind, rest, request) {
+  /** A received file, or a contact's picture: its type is what its first bytes show, and it is only ever data. */
+  async #data(folder, rest, request) {
     let name;
     try { name = decodeURIComponent(String(rest || "").slice(1)); } catch { return null; }
     if (!name || name.includes("/") || name.includes("\0") || name === "." || name === "..") return null;
-    const file = await openOwnedFile(path.join(this.dataHome, "appmage", "chat", kind), name, this.uid);
+    // protected-place: only read here; the folders the callers name are the registered chat and contact stores
+    const file = await openOwnedFile(path.join(this.dataHome, "appmage", ...folder), name, this.uid);
     if (!file) return null;
     const head = Buffer.alloc(16);
     const { bytesRead } = await file.handle.read(head, 0, head.length, 0);

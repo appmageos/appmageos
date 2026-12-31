@@ -3,12 +3,14 @@ title: Contacts Development
 description: Component ownership, shared service boundaries and repeatable regression tests.
 guide: developer
 version: 0.2.0
-last_updated: 2026-10-21
+last_updated: 2026-12-25
 maturity: preview
 ---
 
 <!-- Generated from subsystems/web-runtime/apps/contacts/docs/development.md by just agent-catalogue. Edit that source, not this publication input. -->
 
+
+Specification: `project/docs/architecture/subsystems/web-runtime/apps/unified-contacts-architecture.md`
 
 # Contacts development
 
@@ -30,6 +32,38 @@ pane operations continue sharing the root commands rather than duplicating them.
 `UnifiedContactsService`, storage and `ContactsRpc` stay in the common OS backend:
 Calendar, Chat, Mail and Phone also use them. Contacts has no private backend
 process. Preserve ownerApps and actual RPC authorization/runtime validation.
+
+## Changes on their way to an account
+
+`updateContact` never writes into a synced record: the difference is kept in the
+contact's local record. `ContactOutbox` (`server/contacts/`) notes in
+`contact_changes` that the difference has to reach the account, in the same
+transaction, and sends it: one job at a time for an account, before each sync
+and when the connection comes back (`OnlineGate`). When the account took the
+change, its answer replaces the synced record and the local record gives those
+values up.
+
+`ContactLossGuard` keeps a sync from emptying either side (usage.md, "Many
+contacts at once"). A provider that names complete lists (`completeFor`) also
+has `contactsGone(creds, ids, renew, account)`, which asks the account for the
+missing contacts and returns those it doesn't have; without it, or when it
+throws, nothing missing is deleted. `contactsOwner(creds, renew, account)`
+returns a stable id of the account behind the sign-in, or null when it can't be
+told. Open questions are kept in `contact_source_state`.
+
+- A provider takes changes when it has `canWriteContact`, `createContact`,
+  `updateContact` and `deleteContact`: Google (`googlePerson.js` maps a person and
+  merges a change into the latest one; a changed etag means reading again) and
+  CardDAV with Nextcloud (`accounts/contacts/CardDavContacts.js`).
+- A new contact carries a mark in Google's `clientData`. After a lost answer the
+  marked contact is looked for first, by the outbox and by the sync.
+- `fetchContacts` answers with `deletedIds` and `completeFor` (the id prefixes it
+  lists completely). Only then does a missing contact count as deleted. A
+  provider that gives neither only adds and changes.
+- Google's lists show a write some minutes late. A list never undoes what was
+  written in the last 15 minutes.
+- `tests/helpers/fakePeople.js` of the system UI server is a People API in memory
+  with these rules. Tests never use a real account.
 
 Run `just test-app org.appmage.Contacts`. App tests cover typed input/readback,
 silent failed writes, privacy, pane bindings, sync failure propagation, escaping

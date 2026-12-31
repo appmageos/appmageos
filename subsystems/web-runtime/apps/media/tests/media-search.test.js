@@ -5,7 +5,7 @@ import { RadioHomeView } from "../src/client/components/radio/RadioHomeView.js";
 import { PlaylistLibraryView } from "../src/client/components/playlists/PlaylistLibraryView.js";
 import { VideoLibraryView } from "../src/client/components/video/VideoLibraryView.js";
 import { MediaContentHost } from "../src/client/components/shell/MediaContentHost.js";
-import { filterMediaRecords, escapeMediaText } from "../src/client/MediaSearch.js";
+import { filterMediaRecords, escapeMediaText, MEDIA_PAGE } from "../src/client/MediaSearch.js";
 
 function view(Type, state, rpc) {
   return Object.assign(Object.create(Type.prototype), { state, appClient: { rpc }, _log: { warn() {} }, _render() {}, _bind() {}, _updateActiveRowHighlight() {} });
@@ -28,7 +28,7 @@ test("music search retains detail constraints and filters genre names", async ()
     let input;
     const music = view(MusicLibraryView, { activeMusicSubtab: "songs", searchQuery: "Needle", viewDetailContext: { type, name: "Collection" } }, async (_method, value) => { input = value; return []; });
     await music._fetchActiveData();
-    assert.deepEqual(input, { [type]: "Collection", search: "Needle" });
+    assert.deepEqual(input, { [type]: "Collection", sort: "album", search: "Needle", limit: MEDIA_PAGE, offset: 0 });
   }
   const genres = view(MusicLibraryView, { activeMusicSubtab: "genres", searchQuery: "jAzZ" }, async () => [{ name: "Jazz" }, { name: "Pop" }]);
   await genres._fetchActiveData();

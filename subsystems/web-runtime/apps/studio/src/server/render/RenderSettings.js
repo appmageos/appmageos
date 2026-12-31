@@ -24,6 +24,12 @@ export function withDocumentSettings(state, exporter = {}) {
   return { ...doc, ...exporter };
 }
 
+/**
+ * How good against how large, in a person's words. "standard" is what every render is (the exporter's defaults); the
+ * other two name their own compression, which only the processor's encoder follows, so they use that.
+ */
+export const RENDER_QUALITIES = Object.freeze({ best: { crf: 15, preset: "slow", encoder: "cpu" }, standard: {}, small: { crf: 27, encoder: "cpu" } });
+
 /** The settings in force for `exporter` (defaults filled in). */
 export function renderSettings(exporter = {}) {
   return {

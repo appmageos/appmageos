@@ -23,8 +23,9 @@ While a session is open, the panel of the shared desktop shows a sign: an eye wh
 while the session is open. Select it to see since when the session has been open, and choose **End session** to end it.
 You need no password. The lock screen says so too.
 
-When the panel is hidden, or a full-screen window covers it, a small **Remote session** button appears at the top of
-every monitor instead. It works the same way.
+With several monitors, the person who watches can choose any of them, or all. So each monitor shows the sign: in its
+panel, or, when it has no panel, the panel is hidden or a full-screen window covers it, as a small **Remote session**
+button at its top edge. The button works the same way.
 
 A session stays open until someone ends it. If nobody watches for ten minutes, the computer ends it by itself. Coming
 back before that continues it.

@@ -17,6 +17,7 @@ NETWORK=true
 START_OSPORTAL=true
 TPM=false
 OUTPUTS=1
+FRESH_DISK=false
 USB_DEVICE_ARGS=()
 USB_IDS=()
 
@@ -72,6 +73,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --ephemeral)
       EPHEMERAL_BOOT=true
+      shift
+      ;;
+    --fresh-disk)
+      FRESH_DISK=true
       shift
       ;;
     --serial-console)
@@ -141,10 +146,17 @@ Options:
                             fixed disk -- matches real pendrive semantics.
   --headless               Real GL acceleration via a host DRM render node
                             (egl-headless), no SPICE/VNC client required. Use
-                            for automated/scripted work. The default (no flag)
+                            for automated/scripted work. Its sound card is silent:
+                            no host microphone or speakers. The default (no flag)
                             is an interactive SPICE-attached session.
   --ephemeral               Disposable boot overlay, deleted on exit. No state
                             survives this run at all.
+  --fresh-disk              Start with a new disk, new UEFI settings and a new
+                            virtual TPM, with --installer also a new target
+                            disk. The old ones are kept under a new name with
+                            the date.
+                            Needed after the image was built anew: without it
+                            the start stops and says so.
   --serial-console          Serial port goes to your terminal (stdio) instead
                             of a log file -- useful for watching boot live.
   --no-network              Zero network devices (-nic none). Also skips
@@ -230,7 +242,11 @@ done
 # (--headless, egl-headless -- real GL via a host DRM render node, no
 # client needed) and one interactive default (spice-app, GL via the
 # connected client). qxl/no-GL paths are gone -- see --graphics above.
+# Nobody listens to a headless VM: its sound card is silent and never
+# reaches this computer's microphone and speakers.
+AUDIO_DRIVER=pa
 if [[ "$HEADLESS" == true ]]; then
+  AUDIO_DRIVER=none
   RENDER_NODE="${APPMAGE_VM_RENDER_NODE:-/dev/dri/renderD128}"
   [[ -e "$RENDER_NODE" ]] || {
     echo "Error: --headless requires a DRM render node, none found at $RENDER_NODE." >&2
@@ -319,6 +335,10 @@ fi
 # their build-time /var floor), so it gets the same per-instance path as
 # every other name and regenerates together with its own overlay.
 mkdir -p .runtime
+source "$(dirname "$0")/lib/vm-firmware.sh"
+# shellcheck source=lib/vm-disks.sh
+source "$(dirname "$0")/lib/vm-disks.sh"
+OVMF_CODE="$(vm_firmware code)"
 OVMF_VARS=".runtime/OVMF_VARS_${INSTANCE_NAME}.fd"
 # Shipped images now carry no build-time floor on /var (2026-08-19 --
 # mkosi.profiles/*/mkosi.repart/20-var.conf pack it minimally, exactly like
@@ -366,22 +386,30 @@ else
     # producing a corrupted-looking boot (confirmed live 2026-08-16: "VFS:
     # Unable to mount root fs" kernel panics and, once past that, a UEFI
     # shell drop-out because the carried-over OVMF_VARS below still
-    # references the OLD image's partition UUIDs). Regenerate both
-    # automatically whenever $IMAGE is newer than the existing overlay,
-    # instead of requiring a manual rm before every run against a freshly
-    # rebuilt image.
-    if [[ -f "$BOOT_IMAGE" && "$IMAGE" -nt "$BOOT_IMAGE" ]]; then
-        echo "Base image is newer than the existing boot overlay for instance '$INSTANCE_NAME' -- regenerating overlay and UEFI vars."
-        rm -f "$BOOT_IMAGE" "$OVMF_VARS"
+    # references the OLD image's partition UUIDs). So such a start stops
+    # here. The overlay may hold a person's accounts and work: only
+    # --fresh-disk makes a new one, and it keeps the old one.
+    if [[ "$FRESH_DISK" == true ]]; then
+        # qemu-img refuses a disk that a running VM holds.
+        [[ ! -f "$BOOT_IMAGE" ]] || qemu-img info "$BOOT_IMAGE" >/dev/null || { echo "Error: $BOOT_IMAGE is in use or can't be read; stop the VM first. Nothing was changed." >&2; exit 3; }
+        # shellcheck source=lib/vm-tpm.sh
+        source "$(dirname "$0")/lib/vm-tpm.sh"
+        ! vm_tpm_pid "$(vm_tpm_state_dir "$INSTANCE_NAME")" >/dev/null || { echo "Error: the virtual TPM of '$INSTANCE_NAME' still runs; stop the VM first. Nothing was changed." >&2; exit 3; }
+        vm_disk_keep "$BOOT_IMAGE" "$OVMF_VARS" "$(vm_tpm_state_dir "$INSTANCE_NAME")"
+    else
+        vm_disk_check_base "$IMAGE" "$BOOT_IMAGE" || exit 3
     fi
     if [[ ! -f "$BOOT_IMAGE" ]]; then
         create_boot_overlay "$(readlink -f "$IMAGE")" "$BOOT_IMAGE"
+        vm_disk_made "$BOOT_IMAGE"
+        vm_disk_check_base "$IMAGE" "$BOOT_IMAGE" || exit 3
     fi
 fi
 if [[ ! -f "$OVMF_VARS" ]]; then
     mkdir -p "$(dirname "$OVMF_VARS")"
-    cp /usr/share/OVMF/OVMF_VARS_4M.fd "$OVMF_VARS"
+    cp "$(vm_firmware vars)" "$OVMF_VARS"
     chmod 644 "$OVMF_VARS"
+    vm_disk_made "$OVMF_VARS"
 fi
 mkdir -p .runtime
 
@@ -414,6 +442,7 @@ if [[ "$TPM" == true ]]; then
         TPM_STATE_DIR="$VM_TPM_TMP_DIR"
     else
         TPM_STATE_DIR="$(vm_tpm_state_dir "$INSTANCE_NAME")"
+        [[ -d "$TPM_STATE_DIR" ]] || { mkdir -p "$TPM_STATE_DIR"; vm_disk_made "$TPM_STATE_DIR"; }
     fi
     vm_tpm_start "$TPM_STATE_DIR"
     vm_tpm_qemu_args "$VM_TPM_SOCKET"
@@ -536,16 +565,25 @@ if [[ "$INSTALLER_TEST" == true ]]; then
         INSTALLER_TARGET="$VM_DISK_DIR/installer-target-fixture-${INSTANCE_NAME}.qcow2"
         FIXTURE="$(readlink -f "$APPMAGE_INSTALLER_TARGET_FIXTURE")"
         [[ -f "$FIXTURE" ]] || { echo "APPMAGE_INSTALLER_TARGET_FIXTURE not found: $APPMAGE_INSTALLER_TARGET_FIXTURE" >&2; exit 1; }
-        if [[ ! -f "$INSTALLER_TARGET" || "$FIXTURE" -nt "$INSTALLER_TARGET" ]]; then
-            echo "Regenerating installer-target overlay from fixture: $FIXTURE"
-            qemu-img create -q -f qcow2 -F qcow2 -b "$FIXTURE" "$INSTALLER_TARGET"
+        if [[ "$FRESH_DISK" == true ]]; then
+            vm_disk_keep "$INSTALLER_TARGET"
+        else
+            vm_disk_check_base "$FIXTURE" "$INSTALLER_TARGET" || exit 3
+        fi
+        if [[ ! -f "$INSTALLER_TARGET" ]]; then
+            echo "New installer target on top of the fixture: $FIXTURE"
+            qemu-img create -q -f qcow2 -F qcow2 -b "$FIXTURE" "$INSTALLER_TARGET" ${APPMAGE_VM_FIXTURE_SIZE:+"$APPMAGE_VM_FIXTURE_SIZE"}
+            vm_disk_made "$INSTALLER_TARGET"
+            vm_disk_check_base "$FIXTURE" "$INSTALLER_TARGET" || exit 3
         fi
         echo "Using fixture-backed installer target: $INSTALLER_TARGET (overlay of $FIXTURE, never written back)"
     else
         INSTALLER_TARGET="$VM_DISK_DIR/installer-target-${INSTANCE_NAME}.qcow2"
         INSTALLER_TARGET_SIZE="${APPMAGE_VM_INSTALLER_TARGET_SIZE:-32G}"
+        [[ "$FRESH_DISK" != true ]] || vm_disk_keep "$INSTALLER_TARGET"
         if [[ ! -f "$INSTALLER_TARGET" ]]; then
             qemu-img create -q -f qcow2 "$INSTALLER_TARGET" "$INSTALLER_TARGET_SIZE"
+            vm_disk_made "$INSTALLER_TARGET"
         fi
         echo "Using disposable installer target: $INSTALLER_TARGET ($INSTALLER_TARGET_SIZE sparse, blank)"
     fi
@@ -586,7 +624,7 @@ echo "QEMU: $QEMU_BIN" >&2
     -name "guest=appmageos-$INSTANCE_NAME,process=qemu-$INSTANCE_NAME" \
     "${ACCEL_ARGS[@]}" \
     -boot menu=off,strict=on \
-    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,file="$OVMF_VARS" \
     "${NET_ARGS[@]}" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
@@ -604,5 +642,5 @@ echo "QEMU: $QEMU_BIN" >&2
     "${TPM_ARGS[@]}" \
     -device "$GRAPHICS_DEVICE" -display "$FINAL_DISPLAY,show-cursor=off$EXTRA_DISPLAY_OPTS" \
     "${SPICE_ARGS[@]}" \
-    -audio driver=pa,model=hda \
+    -audio "driver=$AUDIO_DRIVER,model=hda" \
     "${SERIAL_ARGS[@]}"

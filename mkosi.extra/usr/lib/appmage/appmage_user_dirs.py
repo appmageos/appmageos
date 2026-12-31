@@ -43,6 +43,12 @@ import sys
 import time
 import types
 
+if __name__ == "__main__":
+    # _run_as_user() starts this file with -I, which finds no neighbours: name their folder, which is root's.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import appmage_modes  # noqa: E402
+
 VAR_USERS = "/var/lib/appmage/users"
 VAR_CACHE_USERS = "/var/cache/appmage/users"
 STATUS_DIR = "/var/lib/appmage/home-data"
@@ -338,7 +344,7 @@ def tree_size(path):
 
 def _write_status(uid, env, **fields):
     directory = pathlib.Path(env.p(STATUS_DIR))
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(directory, 0o755)
     target = directory / f"{int(uid)}.json"
     tmp = directory / f".{int(uid)}.json.tmp"
@@ -407,7 +413,7 @@ def _merge(src, dst, journal, moved):
         return
     if os.path.lexists(dst):
         os.rename(dst, _backup_name(dst))
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    os.makedirs(os.path.dirname(dst), mode=0o755, exist_ok=True)  # shared-mode: the person passes through
     journal.write(dst + "\n")
     journal.flush()
     os.fsync(journal.fileno())
@@ -663,7 +669,7 @@ def _check_owner(uid, env, uuid):
         try:
             fd = _open_dir(store)
             try:
-                out = os.open(OWNER_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=fd)
+                out = appmage_modes.create(OWNER_FILE, 0o644, dir_fd=fd)
                 try:
                     os.write(out, (uuid + "\n").encode())
                     os.fsync(out)
@@ -696,7 +702,7 @@ def ensure_var_cache(uid, env=None):
     path = env.p(info["cache"])
     if os.path.lexists(path):
         return
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)  # shared-mode: the person passes through
     os.mkdir(path, 0o700)
     try:
         account = env.getpwuid(int(uid))
@@ -864,7 +870,7 @@ def _quarantine_or_log(uid, env, entries, log):
 
 def _quarantine_fd(env):
     base = env.p(QUARANTINE_DIR)
-    os.makedirs(base, exist_ok=True)
+    os.makedirs(base, mode=0o700, exist_ok=True)
     fd = _open_dir(base)
     os.fchmod(fd, 0o700)
     return fd

@@ -109,7 +109,7 @@ test("locked: an action sends nothing and says so; a refusal is shown", async ()
   const refused = shellWith({ "MeshRpc.setEnabled": () => { throw new Error("Administrator approval is needed"); } }, calls, { token: "ELEV" });
   const out = await panel.setEnabled(refused, root, true, null);
   assert.equal(out.ok, false);
-  assert.match(root.querySelector("#mesh-error").textContent, /Turning the mesh on failed: Administrator approval is needed/);
+  assert.match(root.querySelector("#mesh-error").textContent, /Turning the mesh on failed: That didn.t work\. Try again\./);
 });
 
 test("meshd stopped or unreadable: said plainly, Turn on offered, no peers asked", async () => {

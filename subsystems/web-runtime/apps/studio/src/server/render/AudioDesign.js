@@ -25,6 +25,11 @@ export const BED_DEFAULTS = Object.freeze({
   fadeIn: 1.5, fadeOut: 3,
 });
 
+export const BED_LUFS = -24; // a bed sits about 6 LU under narration before ducking
+
+/** The gain (dB) that brings music of this loudness to a bed's level; 0 when it was never measured. */
+export const bedGain = (integrated, level = BED_LUFS) => (Number.isFinite(integrated) ? Math.max(-40, Math.min(20, Math.round((level - integrated) * 100) / 100)) : 0);
+
 /** Speech on the timeline, merged so short gaps (or ramps that would meet) stay ducked: [{start, end}]. */
 export function speechSpans(audio, { under = SPEECH_ROLES, attack = BED_DEFAULTS.attack, release = BED_DEFAULTS.release, hold = BED_DEFAULTS.hold } = {}) {
   // a clip that knows where its own sound is speech (clip `speech`) ducks the bed there only

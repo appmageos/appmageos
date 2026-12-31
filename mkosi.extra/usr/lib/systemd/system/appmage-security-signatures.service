@@ -6,6 +6,8 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# umask: the scanner reads the signatures as another account
+UMask=0022
 ExecStart=/usr/bin/freshclam --quiet
 ExecStartPost=/usr/bin/systemctl try-restart clamav-daemon.socket
 NoNewPrivileges=yes

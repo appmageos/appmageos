@@ -158,6 +158,7 @@ describe("Chat store: remote deletes and edits", () => {
 
   it("editing your own message in Chat keeps its attachment", async () => {
     const { target } = await seed();
+    await db.prepare("UPDATE messages SET is_from_self = 1 WHERE id = ?").run([target.id]);
     await service.editMessage(target.id, "local edit");
     const after = await storage.getMessage(target.id);
     expect(after.parts.find(p => p.kind === "text").textContent).toBe("local edit");

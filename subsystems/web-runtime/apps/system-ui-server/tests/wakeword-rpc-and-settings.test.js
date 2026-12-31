@@ -3,6 +3,7 @@ import { DEFAULT_AI_SETTINGS } from "../src/server/ai/UserAiSettingsStore.js";
 import AudioFocusService, { FocusType } from "../src/server/services/AudioFocusService.js";
 import WakeActivationService from "../src/server/services/WakeActivationService.js";
 import WakeWordRpc from "../src/server/rpc/WakeWordRpc.js";
+import { screenLock } from "./helpers/screen-lock.js";
 
 function createMockRpcEnvironment(initialSettings = {}) {
   let storedSettings = {
@@ -71,13 +72,13 @@ function createMockRpcEnvironment(initialSettings = {}) {
   services.set("AIAgentService", aiAgentService);
 
   const wakeActivation = new WakeActivationService({
-    getService: async (n) => services.get(n) || null,
+    getService: async (n) => services.get(n) || (n === "DesktopWindowService" ? screenLock() : null),
     io: { emit: () => {} },
   });
   services.set("WakeActivationService", wakeActivation);
 
   const appServer = {
-    getService: async (n) => services.get(n) || null,
+    getService: async (n) => services.get(n) || (n === "DesktopWindowService" ? screenLock() : null),
     io: { emit: () => {} },
   };
 

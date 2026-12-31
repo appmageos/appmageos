@@ -55,6 +55,20 @@ One resolver answers "which apps open this type, and which one by default":
 - **More apps** (`otherApps`) are apps that take a file (`MimeType=` or a
   `%f/%F/%u/%U` field code) and do not declare the type; never App Center,
   Settings or the Assistant.
+- **An app declares only what it opens.** Office is not the app for a format it
+  can't open; the list is its own (`office/src/client/core/OfficeFormats.js`,
+  `opens: false`). Its manifest and desktop entry must agree with it
+  (`tests/open-with-associations.test.js`).
+- **No app for the type.** `openFile` shows the chooser and answers
+  `NO_APP_FOR_FILE_TYPE`. For office documents, `suggestedApp`
+  (`server/desktop/SuggestedApps.js`) names LibreOffice and its page in App
+  Center; the chooser, Office's page about a file it can't show and the Assistant
+  all use that one answer. The button only opens App Center's details, with the
+  size. The person installs there, with the usual approval. Once it is installed,
+  the file opens in it.
+- **Office documents are not archives.** The system database makes `.odt` and
+  `.pptx` kinds of `application/zip`. `mimeLineage` leaves that parent out for
+  office documents, so they never open in Files as a folder of parts.
 - **Preview.** Files previews any type whose lineage reaches `text/plain` (and
   files with no extension that are not binary) as text, reading only the first
   256 KB with a byte range.

@@ -7,6 +7,12 @@
   "category": "AudioVideo",
   "pinned": false,
   "aliases": ["video editor", "video", "render", "presentation", "screencast", "youtube", "promo video", "captions"],
+  "searchWords": {
+    "es": ["editor de vídeo", "editar vídeo", "vídeo", "presentación", "subtítulos"],
+    "ar": ["محرر الفيديو", "تحرير الفيديو", "مونتاج", "فيديو", "عرض تقديمي", "ترجمة"],
+    "ta": ["வீடியோ எடிட்டர்", "வீடியோ திருத்தி", "வீடியோ", "வசன வரிகள்"],
+    "hi": ["वीडियो एडिटर", "वीडियो संपादक", "वीडियो", "प्रस्तुति", "उपशीर्षक"]
+  },
   "agentCommandCategories": ["studio"],
   "launch": {
     "mode": "component",

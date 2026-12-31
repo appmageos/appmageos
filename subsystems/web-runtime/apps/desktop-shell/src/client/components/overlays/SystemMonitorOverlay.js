@@ -460,11 +460,6 @@ export class SystemMonitorOverlay extends DesktopComponentBase {
     if (localStorage.getItem(SETTINGS_KEY) !== serialized) throw Object.assign(new Error("Monitor preference readback failed"), { code: "READBACK_FAILED" });
     this.settings = confirmed;
     window.dispatchEvent(new CustomEvent("system-monitor-settings-changed", { detail: payload }));
-    
-    const socket = this.appClient?.socket || this.appClient?.rpcClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
-    if (socket) {
-      socket.emit("system-monitor-settings-changed", payload);
-    }
     this.applicationContract?.notify("desktop.monitor.state");
     return payload;
   }

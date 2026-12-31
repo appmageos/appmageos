@@ -26,7 +26,7 @@ test("Writer text search is bounded and returns counts without exposing document
 test("Writer reads its text and last line for the Assistant (b2 2026-12-11: \"under my line\")", () => {
   const adapter = writer();
   adapter.appendPlainText("Launch review with Priya on Friday.\n");
-  assert.deepEqual(adapter.readText(), { text: "First line\nSecond line\nLaunch review with Priya on Friday.\n", truncated: false, paragraphCount: 4, lastLine: "Launch review with Priya on Friday.", documentVersion: 2 });
+  assert.deepEqual(adapter.readText(), { text: "First line\nSecond line\nLaunch review with Priya on Friday.\n", truncated: false, paragraphCount: 4, lastLine: "Launch review with Priya on Friday.", headings: [], headingCount: 0, documentVersion: 2 });
   assert.equal(adapter.readText({ maxChars: 5 }).truncated, true);
 });
 
@@ -45,13 +45,13 @@ test("Writer paragraph append preserves existing structure and reports a verifia
 
 test("Office fields enter the shared executor and verify the actual Writer tab/version", async t => {
   const app = createOfficeFixture(t);
-  app.documentTabs = [{ id: "writer-1", docType: "writer", dirty: false }];
+  app.documentTabs = [{ id: "writer-1", title: "Letter", docType: "writer", dirty: false }];
   app.tabs = app.documentTabs; app.activeTabId = "writer-1";
   const adapter = writer();
   adapter.shellApp = { markActiveTabDirty: value => { app.currentTab.dirty = value; } };
   app.tabAdapters.set("writer-1", adapter);
   const contract = app.applicationContract;
-  assert.equal(contract.describe().commands.length, 10);
+  assert.equal(contract.describe().commands.length, 44);
   assert.equal(contract.describe().states.length, 1);
   assert.equal((await app.findWriterText("line")).verification.passed, true);
   const read = await app.readWriterText({});
@@ -78,7 +78,7 @@ test("Office static capability extraction matches the live shared contract", asy
   const extracted = await extractComponentCapabilities(fileURLToPath(new URL("../src/client/components/OsOfficeApp.js", import.meta.url)),
     fileURLToPath(new URL("../../../../../", import.meta.url)), { packageRoot: fileURLToPath(new URL("../src/client/", import.meta.url)) });
   assert.deepEqual(extracted.gaps, []);
-  assert.equal(extracted.commands.length, 10); assert.equal(extracted.states.length, 1);
+  assert.equal(extracted.commands.length, 44); assert.equal(extracted.states.length, 1);
   assert.deepEqual(extracted.commands.map(row => row.id).sort(), app.applicationContract.describe().commands.map(row => row.id).sort());
   assert.equal(app.officeState().phase, "ready");
 });
@@ -94,6 +94,7 @@ test("regression: an appended paragraph reaches the editor itself, so the window
   const rendered = [];
   adapter.vendor = { DocxEditor: "DocxEditor", React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) } };
   adapter.reactRoot = { render: (element) => rendered.push(element.children[0]) };
+  adapter.t = (text) => text;
   adapter.renderEditor();
   adapter.appendPlainText("Summary: 3,170 over plan.");
   const [before, after] = rendered;

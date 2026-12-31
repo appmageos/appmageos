@@ -737,7 +737,7 @@ export class TaskRunnerOverlay extends DesktopComponentBase {
     const progress = Number.isFinite(task.progress) ? Math.max(0, Math.min(100, task.progress)) : task.status === "completed" ? 100 : 0;
 
     const top = this.el("div", "ofm-task-info");
-    const desc = this.el("span", "ofm-task-desc", task.description || task.title || this.t("Task"));
+    const desc = this.el("span", "ofm-task-desc", task.description || task.title ? { name: task.description || task.title } : this.t("Task"));
     const rightInfo = this.el("div", "ofm-task-right-info");
     rightInfo.style.display = "flex";
     rightInfo.style.alignItems = "center";
@@ -765,7 +765,7 @@ export class TaskRunnerOverlay extends DesktopComponentBase {
       msg.style.fontSize = "var(--os-text-2xs)";
       msg.style.color = task.status === "failed" ? "#ef4444" : "var(--bs-secondary-color)";
       msg.style.marginTop = "2px";
-      msg.textContent = task.message;
+      msg.textContent = this.t(task.message);
       row.appendChild(msg);
     }
 

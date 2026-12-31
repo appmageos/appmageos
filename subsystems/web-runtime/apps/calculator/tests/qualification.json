@@ -4,15 +4,23 @@
   "operationInventory": {
     "status": "reviewed",
     "scope": "all-user-visible-jobs",
-    "sourceDigest": "sha256:5a3f192f5b3ad194c3df626f4567bd1166b5181da178210a593655142c6ae148",
+    "sourceDigest": "sha256:4b435bc2e3c150491fd0cf533bcad3873588b3b0dd76ca220897d8c2ff2f375c",
     "reviewedSources": [
       {
         "path": "subsystems/web-runtime/apps/calculator/src/client/CalculatorModel.js",
-        "digest": "sha256:a18b118b744b35b54b234085a7c34b0f901f12610f6651fd9302b2cb6045321a"
+        "digest": "sha256:152aa97393ae1fe68f1e86d84268e711d2302698f8503ec79f2c36ac024cde8a"
       },
       {
         "path": "subsystems/web-runtime/apps/calculator/src/client/CalculatorShortcutManager.js",
-        "digest": "sha256:b8051a9532258ed98e50020a9b134da0d9b931a05e03484c5e1e3f96c542463b"
+        "digest": "sha256:1c4016ecaa8c9f05ee7f017fe1b95707dff056a76f5cac7615e0d0f25d28e45f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/calculator/src/client/CalculatorNumbers.js",
+        "digest": "sha256:05626fd80af1302ca0a2121a473d94ca1a70308b8b8863fb62a94968deea2183"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/client/core/CalculatorExpression.js",
+        "digest": "sha256:cb6c97d698b5db3bfd4eb27ff3cfaf93446f1f7feb62b25f6d8444e98646cd96"
       }
     ],
     "jobs": [
@@ -135,6 +143,51 @@
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
         "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/clear-history.json"
+      },
+      {
+        "id": "set-angle-unit",
+        "summary": "Set whether sin, cos and tan take degrees or radians; kept for the next time.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.angle.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.angle.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-copy-paste-angle.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/set-angle-unit.json"
+      },
+      {
+        "id": "copy-display",
+        "summary": "Copy the number or sum on the display to the clipboard.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.copy"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.copy"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-copy-paste-angle.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/copy-display.json"
+      },
+      {
+        "id": "paste-sum",
+        "summary": "Put a number or sum on the display without working it out; other text is refused.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "calculator.paste"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "calculator.paste"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/calculator/tests/calculator-copy-paste-angle.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Calculator/paste-sum.json"
       }
     ],
     "unsupportedJobs": [
@@ -160,6 +213,9 @@
         ],
         "files": [
           "subsystems/web-runtime/apps/calculator/tests/calculator-agent-control.test.js",
+          "subsystems/web-runtime/apps/calculator/tests/calculator-copy-paste-angle.test.js",
+          "subsystems/web-runtime/apps/calculator/tests/calculator-expression.test.js",
+          "subsystems/web-runtime/apps/calculator/tests/calculator-region-numbers.test.js",
           "subsystems/web-runtime/apps/calculator/tests/calculator-layout.test.js",
           "subsystems/web-runtime/apps/calculator/package.json",
           "scripts/app-package-tools.mjs"
@@ -177,7 +233,10 @@
           "set-history-view",
           "list-history",
           "select-history-entry",
-          "clear-history"
+          "clear-history",
+          "set-angle-unit",
+          "copy-display",
+          "paste-sum"
         ]
       },
       {
@@ -210,7 +269,113 @@
           "set-history-view",
           "list-history",
           "select-history-entry",
-          "clear-history"
+          "clear-history",
+          "set-angle-unit",
+          "copy-display",
+          "paste-sum"
+        ]
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.Calculator"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "calculate-expression",
+          "clear-display",
+          "set-scientific-view",
+          "set-history-view"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Calculator"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "edit-expression",
+          "set-scientific-view",
+          "set-history-view",
+          "list-history",
+          "select-history-entry",
+          "set-angle-unit",
+          "copy-display",
+          "paste-sum"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "calculator/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/calculator/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "semantic",
+          "verification"
+        ],
+        "jobs": [
+          "edit-expression",
+          "calculate-expression",
+          "clear-display",
+          "set-scientific-view",
+          "set-history-view",
+          "list-history",
+          "select-history-entry",
+          "clear-history",
+          "set-angle-unit",
+          "copy-display",
+          "paste-sum"
         ]
       }
     ]

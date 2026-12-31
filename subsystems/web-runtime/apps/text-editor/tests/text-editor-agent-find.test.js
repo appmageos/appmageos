@@ -88,7 +88,7 @@ test("Text Editor Find also uses the existing rich-text ProseMirror search path"
 test("Text Editor Find is a contract command verified through the shared executor", async () => {
   const { app } = editor();
   app.destroyed = false;
-  const domain = new TextEditorModel({ app, supportedExtensions: [], richExtensions: [] });
+  const domain = new TextEditorModel({ app, richExtensions: [] });
   const { contract: commands, component } = editorContract(domain);
   const ids = commands.describe().commands.map(item => item.id);
   assert.ok(["text-editor.find", "document.save", "text-editor.append-plain-text"].every(id => ids.includes(id)));
@@ -205,4 +205,21 @@ test("strict agent serialization never falls back to stale tab content, while or
   app.log = { error: () => {} };
   assert.throws(() => app.serializeEditorState(tab, { strict: true }), error => error.code === "EDITOR_SERIALIZATION_FAILED");
   assert.equal(app.serializeEditorState(tab), "previous tab content");
+});
+
+test("while a word is typed into Find or Replace the keyboard stays there, so no letter lands in the document", () => {
+  const { app } = editor();
+  let inDocument = 0;
+  app.cmEditor.focus = () => { inDocument += 1; };
+  app.replaceInput = {};
+  app.searchPanel.ownerDocument = { activeElement: app.findInput };
+  for (const word of ["q", "qu", "quick"]) { app.findInput.value = word; app._scheduleSearch(); }
+  assert.equal(app.searchMatches.length, 2);
+  app.findNext();   // Enter in the field: a second Enter must not replace the match by a new line
+  app.searchPanel.ownerDocument.activeElement = app.replaceInput;
+  app.findPrev();
+  assert.equal(inDocument, 0);
+  app.searchPanel.ownerDocument.activeElement = null;   // the arrows beside it, or the Assistant
+  app.findNext();
+  assert.equal(inDocument, 1);
 });

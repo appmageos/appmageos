@@ -8,13 +8,20 @@ pub struct InputSocket {
     session_id: String,
     path: PathBuf,
     stream: Option<UnixStream>,
-    /// Sent first on every new connection.
-    pub first: Option<String>,
+    /// Sent first on every new connection, and again once it changed.
+    first: Option<String>,
+    first_is_due: bool,
 }
 
 impl InputSocket {
     pub fn new(session_id: &str) -> Self {
-        Self { session_id: session_id.into(), path: format!("/run/appmage/remote-sessions/{session_id}/input.sock").into(), stream: None, first: None }
+        Self { session_id: session_id.into(), path: format!("/run/appmage/remote-sessions/{session_id}/input.sock").into(), stream: None, first: None, first_is_due: true }
+    }
+
+    /// What the broker must know before the next event.
+    pub fn begin_with(&mut self, first: Option<String>) {
+        self.first = first;
+        self.first_is_due = true;
     }
 
     /// Sends one event. Without a listener it is dropped: input is never kept for later.
@@ -25,7 +32,7 @@ impl InputSocket {
             Some(stream) => stream,
             None => match UnixStream::connect(&self.path).await {
                 Ok(stream) => {
-                    if let Some(first) = &self.first { line = format!("{first}\n{line}"); }
+                    self.first_is_due = true;
                     stream
                 }
                 Err(e) => {
@@ -34,8 +41,12 @@ impl InputSocket {
                 }
             },
         };
+        if let (true, Some(first)) = (self.first_is_due, &self.first) { line = format!("{first}\n{line}"); }
         match stream.write_all(line.as_bytes()).await {
-            Ok(()) => self.stream = Some(stream),
+            Ok(()) => {
+                self.stream = Some(stream);
+                self.first_is_due = false;
+            }
             Err(e) => debug!(sessionId = %self.session_id, "Input socket write failed, reconnecting: {}", e),
         }
     }

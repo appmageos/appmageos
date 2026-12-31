@@ -92,15 +92,20 @@ function registerOpen(base, rel, reason) {
 }
 
 registerProtected("app-state", "secret", "appState"); // session and elevation keys, agent token, machine account, device trust
+registerProtected("speech-benchmark", "assistant-control", "cache", "appmage/speech-check.json");
 registerProtected("saved-approvals", "assistant-control", "appState", "ai-agent");
 registerProtected("keyring", "secret", "config", "appmage/keyring");
 registerProtected("carried-sign-in", "secret", "config", "appmage/pending");
 registerProtected("online-accounts", "secret", "settings", "online_accounts.json");
+registerProtected("online-accounts-unread", "secret", "settings", "online_accounts_unread"); // lists that could not be read, kept (AccountListFile)
+registerProtected("settings-unread", "secret", "settings", "settings_unread"); // copies of settings files that could not be read, whatever is in them (keep-unreadable.js)
+registerProtected("online-accounts-removals", "secret", "settings", "online_accounts_removals.json"); // removed accounts whose data is not all gone (AccountData)
 registerProtected("assistant-settings", "assistant-control", "settings", "ai");
 registerProtected("assistant-store", "assistant-control", "settings", "ai-agent"); // conversations, memory, triggers, workflows, permissions
 registerProtected("assistant-trace", "assistant-control", "settings", "agent");
 registerProtected("assistant-store-legacy", "assistant-control", "config", "appmage/ai-agent");
 registerProtected("assistant-settings-legacy", "assistant-control", "config", "appmage/ai");
+registerProtected("night-light-arguments", "instructions", "config", "appmage/night-light.env"); // the command line wlsunset.service starts with; may hold the place
 registerProtected("app-permissions", "assistant-control", "data", "appmage/app-permissions.json");
 registerProtected("browser-profile", "secret", "data", "appmage/browser"); // cookies, saved sessions
 registerProtected("external-app-sessions", "secret", "data", "appmage/web-pools");
@@ -131,7 +136,10 @@ registerProtected("clipboard-history", "private", "cache", "cliphist");
 registerProtected("browser-cache", "private", "cache", "appmage/browser"); // the pages the person opened
 registerProtected("external-app-cache", "private", "cache", "appmage/web-pools");
 registerProtected("spoken-answers", "private", "cache", "appmage/tts-cache"); // what the Assistant said, as sound
+registerProtected("spelling-words", "private", "config", "enchant"); // the words the person added to the Browser's dictionary
 registerProtected("media-previews", "private", "cache", "appmage/thumbnails");
+registerProtected("file-previews", "private", "cache", "appmage/file-previews"); // small pictures of the person's pictures and videos
+registerProtected("scanned-pages", "private", "cache", "appmage/scans"); // the pages of the document being scanned
 // Ours, and open. A folder of the person's work is as open as their Documents.
 registerOpen("data", "appmage/projects", "the person's projects; the Assistant works in them");
 registerOpen("data", "appmage/experience", "the person's experience projects; the Assistant works in them");
@@ -165,6 +173,7 @@ export const SETTINGS_FILES = Object.freeze({
   "weather-source.json": "which weather service answered last",
   "display.json": "the display settings",
   "display-layouts.json": "how monitors were arranged",
+  "display-trial.json": "how they were before a change nobody has kept yet",
   "settings-history.json": "earlier values of settings, for Undo; never the desktop's notes or a secret",
   "current-desktop-wallpaper.jpg": "the picture shown on the desktop",
 });

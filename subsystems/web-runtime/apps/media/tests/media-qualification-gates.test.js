@@ -13,6 +13,7 @@ const source = relative => fs.readFileSync(fileURLToPath(new URL(relative, repo)
 const media = relative => source(`subsystems/web-runtime/apps/media/src/client/${relative.replace(/^media\/(core|playback)\//, "").replace(/^media\//, "components/")}`);
 const script = source("scripts/test/media-live-contract.mjs");
 const wrapper = source("scripts/just/test-media-live.sh");
+const shared = source("scripts/lib/live-contract-run.sh");
 const idle = { daemon: { status: "idle", track: null }, controls: { volume: 40, isMuted: false }, mediaWindows: [], mediaControllers: [] };
 
 // ---- preflight fails closed ---------------------------------------------------------------------------------------------------
@@ -103,6 +104,8 @@ test("the real shortcut manager runs the commands the fixture relies on, ignores
   press("KeyM", { ctrlKey: true });
   press("Space", { target: { tagName: "INPUT" } });
   assert.equal(dispatched.length, 4, "modified keys and text inputs do not trigger shortcuts");
+  press("Space", { key: " ", target: { tagName: "BUTTON" } });
+  assert.equal(dispatched.length, 4, "Space presses the button that was reached with Tab");
   manager.detach(target);
   assert.equal(listeners.size, 0);
 });
@@ -228,13 +231,14 @@ test("the fixture opens no network or radio source and plays only a generated to
   assert.ok(script.includes("path.join(directory, \"contract-test.wav\")"), "the only played file lives in the owned temporary directory");
 });
 
-test("the wrapper ships the shared adapter, accepts only synthetic or no fixture, and refuses before touching the instance", () => {
-  assert.match(wrapper, /appmage-live-lib\.mjs/u);
-  assert.match(wrapper, /owned-app-fixture\.mjs/u);
-  assert.ok(wrapper.indexOf("Unsupported fixture") < wrapper.indexOf("just write"), "argument validation precedes any instance access");
-  assert.match(wrapper, /\[\[ -n "\$mode" && "\$mode" != "synthetic" \]\]/u);
+test("the wrapper ships the shared adapter, accepts only its own modes, and refuses before touching the instance", () => {
+  assert.match(wrapper, /run_live_contract "\$instance" "\$script" "\$more" "\$uid" \$mode/u);
+  assert.match(shared, /mktemp -d/u);
+  assert.match(shared, /rm -rf "\$made"/u);
+  assert.ok(wrapper.indexOf("Unsupported fixture") > 0 && wrapper.indexOf("Unsupported fixture") < wrapper.indexOf("run_live_contract"), "argument validation precedes any instance access");
+  assert.match(wrapper, /\[\[ -n "\$mode" && "\$mode" != "synthetic" && "\$mode" != "jobs" && "\$mode" != "person" \]\]/u);
   assert.match(wrapper, /exit 2/u);
-  assert.ok(!/ssh|scp|qga/iu.test(wrapper), "no direct SSH/QGA");
+  assert.ok(!/ssh|scp|qga/iu.test(wrapper + shared), "no direct SSH/QGA");
 });
 
 test("Media cleanup has one close authority and requires observed batch generations", () => {
@@ -279,4 +283,13 @@ test("the real scenario passes every static gate and each degraded copy trips ex
   for (const [gate, variant] of Object.entries(degraded)) {
     assert.ok(gateViolations(variant).includes(gate), `degrading the scenario must trip the "${gate}" gate`);
   }
+});
+
+test("every job has a host check and a live check, and the live script knows it", () => {
+  const plan = JSON.parse(source("subsystems/web-runtime/apps/media/tests/qualification.json"));
+  const live = source("scripts/test/media-jobs-live-contract.mjs");
+  const jobs = plan.operationInventory.jobs.map(job => job.id).sort(), of = kind => [...new Set(plan.qualification.checks.filter(check => check.kind === kind).flatMap(check => check.jobs))].sort();
+  assert.deepEqual(of("host"), jobs);
+  assert.deepEqual(of("live"), jobs);
+  for (const job of jobs) assert.ok(live.includes(`"${job}"`), job);
 });

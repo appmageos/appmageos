@@ -1,18 +1,121 @@
+import { PersonError, failureText } from "../OperationError.js";
+
+// Settings > Environment & PATH: the person's own variables and the folders searched before the computer's own.
+const PROBLEMS = Object.freeze({
+  INVALID_VARIABLE_NAME: "A name has letters, digits and _ only, and doesn't start with a digit: {names}",
+  INVALID_VARIABLE_VALUE: "A value is one line of text.",
+  INVALID_PATH_FOLDER: "A folder starts with / or ~/: {names}",
+  TWICE: "This name is there twice: {names}",
+  PATH_AS_VARIABLE: "PATH has its own list above. Add the folders there.",
+});
+
 export default class EnvironmentPanel {
-  get log() {
-    return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("EnvironmentPanel") : (window.Logger ? new window.Logger("EnvironmentPanel") : console));
+  static id = "environment";
+  static label = "Environment & PATH";
+  static icon = "bi bi-terminal";
+  static position = 137;
+  static adminOnly = false;
+  static immediate = true;
+
+  get log() { return this.shell?.log || (this._log ||= new window.Logger("EnvironmentPanel")); }
+
+  t(key, replacements) { return this.shell?.t ? this.shell.t(key, replacements) : key; }
+
+  async render(shell, container) {
+    this.shell = shell;
+    this.container = container;
+    const { values } = await shell.rpc("SystemRpc.getEnvironmentOverrides");
+    const folders = String(values.PATH || "").split(":").filter(Boolean);
+    const variables = Object.entries(values).filter(([name]) => name !== "PATH");
+    const esc = (text) => shell.escapeHtml(this.t(text));
+    container.innerHTML = `
+      <section class="settings-device-panel">
+        <header class="settings-device-header">
+          <div><h2>${esc("Folders with your own programs (PATH)")}</h2><p>${esc("They are searched from top to bottom, before the folders of this computer.")}</p></div>
+          <button type="button" class="settings-btn" data-add-path>${esc("Add folder")}</button>
+        </header>
+        <div data-path-list class="settings-device-list">${folders.map((folder) => this.pathRow(folder)).join("")}</div>
+        <header class="settings-device-header">
+          <div><h2>${esc("Environment variables")}</h2><p>${esc("Changes apply after signing in again.")}</p></div>
+          <button type="button" class="settings-btn" data-add-variable>${esc("Add variable")}</button>
+        </header>
+        <div data-env-list class="settings-device-list">${variables.map(([name, value]) => this.row(name, value)).join("")}</div>
+        <button type="button" data-save-env class="settings-btn settings-btn-primary">${esc("Save environment")}</button>
+        <p data-env-status class="settings-help" role="status"></p>
+      </section>`;
   }
 
-  t(key, replacements) {
-    if (this.shell?.t) return this.shell.t(key, replacements);
-    if (window.desktopApp?.translationManager?.t) return window.desktopApp.translationManager.t(key, replacements);
-    if (window.translationManager?.t) return window.translationManager.t(key, replacements);
-    return key;
+  button(attribute, label, icon) {
+    const text = this.shell.escapeHtml(this.t(label));
+    return `<button type="button" class="settings-btn" ${attribute} title="${text}" aria-label="${text}"><i class="bi ${icon}" aria-hidden="true"></i></button>`;
   }
 
-  static id="environment"; static label="Environment & PATH"; static icon="bi bi-terminal"; static position=137; static adminOnly=false; static immediate=true;
-  async render(shell,container){const data=await shell.rpc("SystemRpc.getEnvironmentOverrides");const values=data.values||{},path=String(values.PATH||"").split(":").filter(Boolean),entries=Object.entries(values).filter(([key])=>key!=="PATH");container.innerHTML=`<section class="settings-device-panel"><header class="settings-device-header"><div><h2>${this.t("PATH")}</h2><p>${this.t("Directories are searched from top to bottom. User session overrides are managed by systemd environment.d.")}</p></div><button data-add-path>${this.t("Add directory")}</button></header><div data-path-list class="settings-device-list">${path.map(value=>this.pathRow(shell,value)).join("")}</div><header class="settings-device-header"><div><h2>${this.t("Environment variables")}</h2><p>${this.t("Changes apply after signing in again.")}</p></div><button data-add-variable>${this.t("Add variable")}</button></header><div data-env-list class="settings-device-list">${entries.map(([k,v])=>this.row(shell,k,v)).join("")}</div><button data-save-env class="theme-btn">${this.t("Save environment")}</button><p data-env-status class="text-secondary"></p></section>`}
-  row(shell,key="",value=""){return `<div class="settings-network-row" data-env-row><input class="settings-input" data-env-key placeholder="${this.t("NAME")}" value="${shell.escapeHtml(key)}"><input class="settings-input" data-env-value placeholder="${this.t("Value")}" value="${shell.escapeHtml(value)}"><button data-remove-env title="${this.t("Remove")}"><i class="bi bi-trash"></i></button></div>`}
-  pathRow(shell,value=""){return `<div class="settings-network-row" data-path-row><input class="settings-input" data-path-value placeholder="/path/to/bin" value="${shell.escapeHtml(value)}"><button data-path-up title="${this.t("Move up")}"><i class="bi bi-arrow-up"></i></button><button data-path-down title="${this.t("Move down")}"><i class="bi bi-arrow-down"></i></button><button data-remove-path title="${this.t("Remove")}"><i class="bi bi-trash"></i></button></div>`}
-  async bindEvents(shell,container){const bind=()=>{container.querySelectorAll("[data-remove-env]").forEach(b=>b.onclick=()=>b.closest("[data-env-row]").remove());container.querySelectorAll("[data-remove-path]").forEach(b=>b.onclick=()=>b.closest("[data-path-row]").remove());container.querySelectorAll("[data-path-up]").forEach(b=>b.onclick=()=>{const row=b.closest("[data-path-row]"),previous=row.previousElementSibling;if(previous)row.parentElement.insertBefore(row,previous)});container.querySelectorAll("[data-path-down]").forEach(b=>b.onclick=()=>{const row=b.closest("[data-path-row]"),next=row.nextElementSibling;if(next)row.parentElement.insertBefore(next,row)})};bind();container.querySelector("[data-add-path]").onclick=()=>{container.querySelector("[data-path-list]").insertAdjacentHTML("beforeend",this.pathRow(shell));bind()};container.querySelector("[data-add-variable]").onclick=()=>{container.querySelector("[data-env-list]").insertAdjacentHTML("beforeend",this.row(shell));bind()};container.querySelector("[data-save-env]").onclick=async()=>{const values={},path=[];container.querySelectorAll("[data-path-row]").forEach(r=>{const value=r.querySelector("[data-path-value]").value.trim();if(value)path.push(value)});if(path.length)values.PATH=path.join(":");container.querySelectorAll("[data-env-row]").forEach(r=>{const k=r.querySelector("[data-env-key]").value.trim(),v=r.querySelector("[data-env-value]").value;if(k&&k!=="PATH")values[k]=v});const status=container.querySelector("[data-env-status]");try{await shell.rpc("SystemRpc.saveEnvironmentOverrides",{values});status.textContent=(globalThis.translationManager?.t("Saved. Sign out and back in to apply changes.") ?? "Saved. Sign out and back in to apply changes.")}catch(e){status.textContent=e.message}}} async save(){return{success:true}}
+  row(name = "", value = "") {
+    const esc = (text) => this.shell.escapeHtml(text);
+    return `<div class="settings-network-row" data-env-row>
+      <input class="settings-input" data-env-key aria-label="${esc(this.t("Name"))}" placeholder="${esc(this.t("Name"))}" value="${esc(name)}" spellcheck="false">
+      <input class="settings-input" data-env-value aria-label="${esc(this.t("Value"))}" placeholder="${esc(this.t("Value"))}" value="${esc(value)}" spellcheck="false">
+      ${this.button("data-remove", "Remove", "bi-trash")}</div>`;
+  }
+
+  pathRow(folder = "") {
+    const esc = (text) => this.shell.escapeHtml(text);
+    return `<div class="settings-network-row" data-path-row>
+      <input class="settings-input" data-path-value aria-label="${esc(this.t("Folder"))}" placeholder="~/bin" value="${esc(folder)}" spellcheck="false">
+      ${this.button("data-up", "Move up", "bi-arrow-up")}${this.button("data-down", "Move down", "bi-arrow-down")}${this.button("data-remove", "Remove", "bi-trash")}</div>`;
+  }
+
+  async bindEvents(shell, container) {
+    const list = (selector, html) => {
+      const at = container.querySelector(selector);
+      at.insertAdjacentHTML("beforeend", html);
+      at.lastElementChild?.querySelector("input")?.focus();
+    };
+    container.querySelector("[data-add-path]").addEventListener("click", () => list("[data-path-list]", this.pathRow()));
+    container.querySelector("[data-add-variable]").addEventListener("click", () => list("[data-env-list]", this.row()));
+    container.querySelector("[data-save-env]").addEventListener("click", () => this.saveAll());
+    // The rows come and go: one listener for all of them, on this page's own element.
+    container.querySelector(".settings-device-panel").addEventListener("click", ({ target }) => {
+      const row = target.closest("[data-path-row], [data-env-row]");
+      if (!row) return;
+      if (target.closest("[data-remove]")) row.remove();
+      else if (target.closest("[data-up]")) row.previousElementSibling?.before(row);
+      else if (target.closest("[data-down]")) row.nextElementSibling?.after(row);
+    });
+  }
+
+  /** What the rows say; a row that was left empty is not meant. */
+  read() {
+    const text = (row, selector) => row.querySelector(selector).value;
+    const values = {}, refuse = (code, names) => { throw Object.assign(new Error(code), { code, details: { names } }); };
+    for (const row of this.container.querySelectorAll("[data-env-row]")) {
+      const name = text(row, "[data-env-key]").trim(), value = text(row, "[data-env-value]");
+      if (!name && !value) continue;
+      if (name === "PATH") refuse("PATH_AS_VARIABLE", []);
+      if (Object.hasOwn(values, name)) refuse("TWICE", [name]);
+      values[name] = value;
+    }
+    const folders = [...this.container.querySelectorAll("[data-path-row]")].map((row) => text(row, "[data-path-value]").trim()).filter(Boolean);
+    return folders.length ? { ...values, PATH: folders.join(":") } : values;
+  }
+
+  async saveAll() {
+    const button = this.container.querySelector("[data-save-env]"), status = this.container.querySelector("[data-env-status]");
+    button.disabled = true;
+    let said, type = "success";
+    try {
+      await this.shell.rpc("SystemRpc.saveEnvironmentOverrides", { values: this.read() });
+      said = this.t("Saved. Sign out and back in to apply changes.");
+    } catch (error) {
+      this.log.warn("Environment not saved", { code: error?.code });
+      const words = PROBLEMS[error?.code];
+      const known = words ? new PersonError(this.t(words, { names: (error.details?.names || []).map((name) => name || "—").join(", ") })) : error;
+      said = failureText(known, this.t("The environment was not saved"), (key, params) => this.t(key, params));
+      type = "error";
+    } finally { button.disabled = false; }
+    status.textContent = said;
+    this.shell.showStatus?.(said, type);
+  }
+
+  async save() { return { success: true }; }
 }

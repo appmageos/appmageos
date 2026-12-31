@@ -53,7 +53,7 @@ test("All Files helper schemas are source-derived and identical to actual runtim
         assert.deepEqual(metadata.inputSchema, actual[kind].find(item => item.id === metadata.id).inputSchema, metadata.id);
       }
     }
-    assert.equal(extracted.commands.length, 25); assert.equal(extracted.states.length, 4);
+    assert.equal(extracted.commands.length, 30); assert.equal(extracted.states.length, 4);
   } finally { component.destroy(); }
 });
 

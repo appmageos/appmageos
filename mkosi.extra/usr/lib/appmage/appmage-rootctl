@@ -26,6 +26,9 @@ args = sys.argv[1:]
 command = args[0] if args else "list"
 if command in {"remote-agent-enroll", "remote-agent-migrate", "remote-agent-clear"}:
     pass
+elif command in {"own-image-record", "own-image-forget"}:
+    if len(args) != 2:
+        fail(f"Usage: appmage-rootctl {command} <{'version' if command.endswith('record') else 'fingerprint'}>")
 elif command in {"machine-lost-lock", "machine-removed"}:
     if len(args) != 1:
         fail(f"Usage: appmage-rootctl {command}")
@@ -85,6 +88,8 @@ elif command == "storage-account-sync-state":
     if len(args) != 2: fail("Usage: appmage-rootctl storage-account-sync-state <json>")
 elif command == "storage-drive-list":
     if len(args) != 1: fail("Usage: appmage-rootctl storage-drive-list")
+elif command == "storage-uploads-waiting":
+    if len(args) != 2: fail("Usage: appmage-rootctl storage-uploads-waiting <json>")
 elif command in {"storage-drive-get","storage-drive-refresh"}:
     if len(args) != 2 or not valid_job_id(args[1]): fail(f"Usage: appmage-rootctl {command} <drive-id>")
 elif command == "sync-policy-list":
@@ -129,6 +134,10 @@ try:
         result = api.RemoteAgentClear(timeout=30)
     elif command == "machine-lost-lock" and len(args) == 1:
         result = api.MachineLostLock(timeout=60)
+    elif command == "own-image-record" and len(args) == 2:
+        result = api.OwnImageRecord(args[1], timeout=300)
+    elif command == "own-image-forget" and len(args) == 2:
+        result = api.OwnImageForget(args[1], timeout=60)
     elif command == "machine-removed" and len(args) == 1:
         result = api.MachineRemoved(timeout=30)
     elif command == "job-list":
@@ -211,6 +220,10 @@ try:
         result = api.StorageDriveGet(args[1], timeout=30)
     elif command == "storage-drive-refresh" and len(args) == 2:
         result = api.StorageDriveRefresh(args[1], timeout=30)
+    elif command == "storage-uploads-waiting" and len(args) == 2:
+        result = api.StorageUploadsWaiting(args[1], timeout=60)
+    elif command == "storage-drive-uploads" and len(args) == 3:
+        result = api.StorageDriveUploads(args[1], args[2], timeout=90)
     elif command == "sync-policy-list" and len(args) == 1:
         result = api.SyncPolicyList(timeout=30)
     elif command == "sync-policy-get" and len(args) == 2:

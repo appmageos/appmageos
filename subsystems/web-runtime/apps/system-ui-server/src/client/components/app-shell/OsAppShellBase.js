@@ -4,17 +4,28 @@ import { ResidentWindowControl } from "./ResidentWindowControl.js";
 import { DesktopComponentBase } from "../DesktopComponentBase.js";
 import { path } from "../../helpers/path.js";
 import { installUiController } from "../../core/UiController.js";
-import { readHttpFile, readNativeFile } from "../../core/DocumentFileReader.js";
+import { bytesToBase64, readHttpFile, readNativeFile } from "../../core/DocumentFileReader.js";
+import { UTF8, base64ToBytes, decodeDocument, encodeDocument, isPlainUtf8, normalizeLines, withFileLines, withLineEnding } from "../../core/DocumentEncoding.js";
+import { DocumentDrafts } from "../../core/DocumentDrafts.js";
+import { fileStamp, sha256Of } from "../../core/WholeFileWrite.js";
 import { TransientSurfaceClient } from "../transient/TransientSurfaceClient.js";
 import { contractError } from "../../core/ApplicationContract.js";
 import { fieldOwnsKey } from "../../core/TextFieldKeys.js";
-import { PIN_SCHEMA, CLOSE_SCOPE_SCHEMA, pinSharedTab, verifySharedPin, closeSharedTabs, verifySharedClose } from "./SharedTabOperations.js";
+import { CLOSE_TABS, PIN_TAB } from "./SharedTabCommands.js";
+import { pinSharedTab, verifySharedPin, closeSharedTabs, verifySharedClose } from "./SharedTabOperations.js";
+import { documentVersion, askAboutDocument } from "./DocumentQuestion.js";
 import { menuEntryFlags } from "./AppMenuState.js";
+import { MenuKeys, parseKey } from "./MenuKeys.js";
 import { AdaptiveLayout } from "./AdaptiveLayout.js";
 import { bindAppViewState } from "./AppViewState.js";
 import { AppTitlebar, TITLEBAR_STYLES } from "./TitlebarSlots.js";
 import { WindowHandle } from "./WindowHandle.js";
+import { UnsavedWorkGuard } from "../../core/UnsavedWorkGuard.js";
 import { APPLICATION_PACKAGES } from "../../core/application-packages.generated.js";
+
+/** The app that shows the guides. */
+const HELP_APP_ID = "org.appmage.Help";
+const PRINT_AFTER_ANSWER_MS = 300;
 
 export class OsAppShellBase extends DesktopComponentBase {
   static styles = `
@@ -200,6 +211,7 @@ export class OsAppShellBase extends DesktopComponentBase {
       tabsClosable: true,
       tabsShortcutsEnabled: true,
       documentMode: false,
+      crashDrafts: true,   // document apps: unsaved work survives a crash; false only for an app with a store of its own
       supportedExtensions: [],
       localStorageKey: null,
       defaultTabTitle: "Untitled",
@@ -388,16 +400,214 @@ export class OsAppShellBase extends DesktopComponentBase {
   }
 
   /** The window's own close (its close button, a card's Close): a resident app hides,
-   * staying ready; any other app closes. */
+   * staying ready; any other app closes, after the unsaved-work question. */
   async closeWindow() {
     if (this._resident) return this._resident.hide();
-    return window.AppMageWindow?.control?.("close");
+    return this._closeForReal();
   }
 
   /** Really close a resident app (its Quit); a plain close only hides it. */
   async quitApp() {
-    if (this._resident) return this._resident.quit();
-    return window.AppMageWindow?.control?.("close");
+    if (this._resident) {
+      if (!(await this.unsavedGuard.confirmClose())) return false;
+      return this._resident.quit();
+    }
+    return this._closeForReal();
+  }
+
+  async _closeForReal() {
+    if (!(await this.unsavedGuard.confirmClose())) return false;
+    return window.AppMageWindow?.control?.("close", { confirmed: true });
+  }
+
+  // ── Unsaved work (core/UnsavedWorkGuard.js; app-spec.md "Closing never loses work") ──
+
+  /** The one guard every way to close this window goes through. */
+  get unsavedGuard() { return (this._unsavedGuard ||= new UnsavedWorkGuard(this)); }
+
+  /** What would be lost if this window closed now: [{ id, title, neverSaved? }]. A document app
+   * answers with its changed tabs; any other app that holds unsaved input overrides this. */
+  unsavedWork() {
+    return (this.documentTabs || []).filter((tab) => tab.dirty).map((tab) => ({ id: tab.id, title: tab.title, neverSaved: !tab.path }));
+  }
+
+  /** Another answer after every change of this entry: "Don't Save" counts only for the work the question was about. */
+  unsavedWorkVersion(item) {
+    const tab = this.documentTabs?.find((entry) => entry.id === item.id);
+    return tab ? documentVersion(this, tab) : null;
+  }
+
+  /** Asks a person about one document (DocumentQuestion.js): null when it changed or was closed while the question was open. */
+  askAboutDocument(tab, ask) { return askAboutDocument(this, tab, ask); }
+
+  /** Stores one entry of unsavedWork(); true only when it is really stored. */
+  async saveUnsavedWork(item) {
+    const tab = this.documentTabs?.find((entry) => entry.id === item.id);
+    return tab ? this.saveTab(tab) : false;
+  }
+
+  /** The window goes (`closing`), or the session ends: what a timer would have saved later is saved now. An app with a
+   * timer of its own adds to it and calls super. The page isn't waited for longer than half a second. */
+  async keepLastChanges(_options) {
+    if (this._saveStateTimer && this.documentTabs) {
+      clearTimeout(this._saveStateTimer);
+      this._saveStateTimer = null;
+      this.persistTabsState();
+    }
+    await Promise.all([this._appViewState?.save(), ...this.terminalPanels().map((panel) => panel.saveZoom?.())]);
+  }
+
+  /** Call when unsavedWork() may answer differently (document apps: every tab change does). */
+  unsavedWorkChanged() {
+    this._unsavedGuard?.changed();
+    if (!this._drafts) return;
+    for (const id of [...this._drafts.kept.keys()]) if (!this.documentTabs.some((tab) => tab.id === id && tab.dirty)) this._dropDraft(id);
+    for (const tab of this.documentTabs) if (tab.dirty && !this._drafts.kept.has(tab.id) && !this._draftTimers?.has(tab.id)) this.keepDraft(tab);
+  }
+
+  // ---- drafts for after a crash (config.crashDrafts; core/DocumentDrafts.js) -------------------
+
+  /** Call after every change of a tab: in the next pause, or after ten seconds without one, its unsaved
+   * work is kept on this computer. markActiveTabDirty(true) calls it. */
+  keepDraft(tab = this.currentTab) {
+    if (tab) { this._givenUp?.delete(tab.id); this._unsavedGuard?.workedOnAgain(tab.id); }
+    if (!this._drafts || !tab) return;
+    this._draftTimers ||= new Map();
+    const waiting = this._draftTimers.get(tab.id), since = waiting?.since ?? Date.now();
+    clearTimeout(waiting?.timer);
+    const timer = setTimeout(() => {
+      this._draftTimers.delete(tab.id);
+      this._storeDraft(tab).catch((error) => this._draftNotKept(error));
+    }, Math.max(0, Math.min(this.config.draftDelayMs ?? 1500, since + (this.config.draftLatestMs ?? 10_000) - Date.now())));
+    this._draftTimers.set(tab.id, { timer, since });
+  }
+
+  /** The person believes their work survives a crash; when it does not, they are told, once per window. */
+  _draftNotKept(error) {
+    this.log.warn("A draft was not kept", { error: error?.message });
+    if (this._draftWarningShown) return;
+    this._draftWarningShown = true;
+    const text = this.t("Your unsaved changes can't be kept safe right now; the disk may be full. Save your work, or a crash could lose it.");
+    const notifier = this.appClient?.notifier;
+    if (notifier?.toast) notifier.toast(text, { type: "warning", title: this.t("Unsaved changes"), duration: 60_000 });
+    else void this._alert(text);
+  }
+
+  async _storeDraft(tab) {
+    if (!tab.dirty || !this.documentTabs.includes(tab)) return;
+    const parts = await this.draftParts(tab);
+    if (!parts || !tab.dirty || !this.documentTabs.includes(tab)) return;
+    const { path: filePath, title, stamp = null, mayReplace = false, draftNotes = null, textFormat = null, diskFormat = null } = tab;
+    await this._drafts.keep(tab.id, { path: filePath, title, stamp, mayReplace, draftNotes, textFormat, diskFormat, mode: tab.modeFallbackFrom || tab.mode }, parts);
+    // Saved or closed while it was being written: it is no draft any more.
+    if (!tab.dirty || !this.documentTabs.includes(tab)) await this._drafts.drop(tab.id);
+  }
+
+  _dropDraft(id) {
+    clearTimeout(this._draftTimers?.get(id)?.timer);
+    this._draftTimers?.delete(id);
+    return this._drafts.drop(id).catch((error) => this.log.warn("A draft was not removed", { error: error?.message }));
+  }
+
+  /** What brings this tab's unsaved work back: named texts or byte arrays. Null: nothing to keep. */
+  async draftParts(tab) {
+    if (tab.id === this.activeTabId) await this.flushActiveEditorToTab();
+    if (typeof tab.content !== "string") return null;
+    // With a file: also the text the changes were made to, so a file changed since is noticed.
+    return { content: tab.content, ...(tab.path && typeof tab.originalContent === "string" ? { base: tab.originalContent } : {}) };
+  }
+
+  /** Puts the parts back into a tab, before it is shown. */
+  async applyDraft(tab, parts) {
+    tab.content = parts.content;
+    if (!tab.path || typeof parts.base !== "string") return;
+    tab.originalContent = parts.base;
+    // A draft kept by a version that did not remember line endings: its base still holds the file's own.
+    const base = normalizeLines({ text: parts.base, format: tab.diskFormat });
+    // A tab that remembers its own ending is newer: its file changed under it and the person kept their text.
+    if (base.text === parts.base || tab.textFormat?.eol) return;
+    tab.originalContent = base.text;
+    tab.content = tab.content.replace(/\r\n?/gu, "\n");
+    tab.textFormat = withLineEnding(tab.textFormat || UTF8, base.format);
+    tab.diskFormat = base.format;
+  }
+
+  /** The person chose Don't Save. */
+  async forgetUnsavedWork(items) {
+    // Nor does the list of tabs bring it back, unless the window stays and the person goes on with it.
+    this._givenUp = new Set([...(this._givenUp || []), ...items.map((item) => item.id)]);
+    if (this.config.documentMode) this.persistTabsState();
+    if (this._drafts) await Promise.all(items.map((item) => this._dropDraft(item.id)));
+  }
+
+  /** The window stays open after all: what was given up is on screen, so it is kept like the rest. */
+  keepUnsavedWorkAgain() {
+    this._unsavedGuard?.countsAgain();
+    if (!this._givenUp?.size) return;
+    this._givenUp.clear();
+    this.unsavedWorkChanged();
+    this.persistTabsState();
+  }
+
+  async _recoverDrafts() {
+    if (!this.config.documentMode || !this.config.crashDrafts) return;   // without a database every keep fails, and that is told
+    this._drafts = new DocumentDrafts({ appId: this.config.appId, ...(this.config.draftDatabase || {}) });
+    this._drafts.start();
+    const [blank] = this.documentTabs, onlyBlank = this.documentTabs.length === 1 && !blank.path && !blank.dirty && !blank.restoredFrom
+      && (blank.content || "") === (blank.originalContent || "");
+    const names = [];
+    const opened = await this._drafts.takeOver(async (draft) => {
+      try {
+        const gone = draft.path && (await fileStamp((method, params) => this.rpc(method, params), draft.path))?.missing;
+        const filePath = gone ? null : draft.path;
+        // The saved tabs may have brought an older state of the same document back already.
+        const known = this.documentTabs.find((tab) => !tab.dirty && filePath ? tab.path === filePath : tab.restoredFrom === draft.tabId);
+        const tab = known || { id: `doc-${crypto.randomUUID()}`, path: filePath, title: draft.title, content: "", originalContent: "", mode: "code" };
+        Object.assign(tab, { stamp: draft.stamp, mayReplace: draft.mayReplace, draftNotes: draft.draftNotes, ...(draft.mode ? { mode: draft.mode } : {}),
+          ...(draft.textFormat ? { textFormat: draft.textFormat, diskFormat: draft.diskFormat } : {}) });
+        await this.applyDraft(tab, draft.parts);
+        tab.dirty = true;
+        if (!known) this.documentTabs.push(tab);
+        names.push(tab.title);
+        if (tab.id === this.activeTabId) { this._renderTabStrip(); await this.mountEditor(); }
+        else this.selectTab(tab.id);
+        return tab.id;
+      } catch (error) {
+        this.log.error("Unsaved work from before could not be opened", { error: error?.message });
+        return null;
+      }
+    }, (error) => this._draftNotKept(error));
+    if (!opened.length) return;
+    if (onlyBlank && !blank.dirty && !opened.includes(blank.id)) this.documentTabs.splice(this.documentTabs.indexOf(blank), 1);
+    this._renderTabStrip();
+    this.appClient?.notifier?.toast?.(this.t("Your unsaved work is back: {names}", { names: names.join(", ") }), { type: "info" });
+  }
+
+  // ── Programs in this window's terminals (the same guard; terminal docs/usage.md) ──
+
+  /** The terminals inside this window. An app that keeps one elsewhere than `terminalPanel` overrides this. */
+  terminalPanels() { return this.terminalPanel ? [this.terminalPanel] : []; }
+
+  /** What runs in them now: every program for the given sessions, else those that end with this window. */
+  async runningPrograms(sessionIds) {
+    const ids = sessionIds || this.terminalPanels().flatMap((panel) => panel.liveSessionIds?.() || []);
+    if (!ids.length) return [];
+    const running = await this.rpc("TerminalRpc.runningPrograms", { sessionIds: ids });
+    return sessionIds ? running : running.filter((item) => item.endsWithWindow);
+  }
+
+  askRunning({ title, message, items = [] }) {
+    return this.showDialog("choice", message, { title, isDestructive: true, humanOnly: true, ...(items.length ? { items } : {}), actions: [
+      { id: "cancel", value: "cancel", label: this.t("Cancel") },
+      { id: "close", value: "close", label: this.t("Close Anyway"), tone: "danger" }
+    ] });
+  }
+
+  /** Runs before the question, so what is on screen is what gets saved. */
+  async settleUnsavedWork() { if (this.config.documentMode) await this.flushActiveEditorToTab(); }
+
+  askUnsaved({ title, message, items = [], saveLabel }) {
+    return this._showUnsavedDialog(title, message, saveLabel, this.t("Don't Save"), { items });
   }
 
   /** The compositor changed this window's mode (the Assistant arranged windows): follow it. */
@@ -449,10 +659,7 @@ export class OsAppShellBase extends DesktopComponentBase {
     chrome.addEventListener("contextmenu", event => {
       if (event.target.closest("button, input, [role='tab']")) return;
       event.preventDefault();
-      this.rpc("DesktopWindowRpc.requestContextMenu", {
-        type: "window", appId: this.config.appId, title: document.title,
-        x: event.screenX, y: event.screenY, windowInstanceId: new URLSearchParams(location.search).get("windowInstanceId")
-      }).catch(error => this.log.warn("Window context menu request failed", error));
+      this.showWindowMenu(event);
     });
     // The empty parts of the bar move the window (after a few pixels of travel) and a double-click
     // there maximizes or restores it (TITLEBAR-fix: see WindowHandle for why not on pointerdown).
@@ -507,6 +714,7 @@ export class OsAppShellBase extends DesktopComponentBase {
     // it sits in the drag surface so it never takes a click.
     this.titleLabel = this.el("div", "oas-title");
     this.titleLabel.setAttribute("aria-hidden", "true");
+    this.titleLabel.dir = "auto"; // as the title of TitlebarSlots
     this.titleLabel.textContent = this._shownTitle || "";
     this.dragSurface.append(this.titleLabel);
     this.actionsHost = this.el("div", "oas-actions-host");
@@ -609,8 +817,10 @@ export class OsAppShellBase extends DesktopComponentBase {
     return this.requestWindowSize(globalThis.innerWidth || 480, height);
   }
 
-  enableAddTab(callback) {
+  /** `callback` serves the button; `openTab`, when the button opens a menu, opens a tab at once for the key and "New Tab". */
+  enableAddTab(callback, { openTab = null } = {}) {
     this._addTabCallback = callback;
+    this._openTabCallback = openTab;
     if (this.addTabButton) {
       this.addTabButton.style.display = callback ? "inline-grid" : "none";
     }
@@ -620,13 +830,11 @@ export class OsAppShellBase extends DesktopComponentBase {
   installAgentTabCommands() {
     if (!this.uiController?.registerCommand || this.config.tabsEnabled !== true) return;
     this._agentTabCommandCleanups.push(this.uiController.registerCommand({
-      id: "app.tab.pin.set", name: "Set tab pinned state", inputSchema: PIN_SCHEMA,
-      description: "Set exact live tab pin state; verify window-lifetime presentation.",
+      ...PIN_TAB,
       run: input => pinSharedTab(this, input), verify: (_input, result) => verifySharedPin(this, result)
     }));
-    this._agentTabCommandCleanups.push(this.uiController.registerCommand({
-      id: "app.tabs.close-scope", name: "Close other or right-hand tabs", inputSchema: CLOSE_SCOPE_SCHEMA,
-      description: "Close an exact original unpinned tab snapshot sequentially. Dirty documents require prior save/discard; newly created tabs are never adopted.",
+    if (this.config.tabsClosable !== false) this._agentTabCommandCleanups.push(this.uiController.registerCommand({
+      ...CLOSE_TABS,
       run: input => closeSharedTabs(this, input), verify: (_input, result) => verifySharedClose(this, result)
     }));
     this._agentTabCommandCleanups.push(this.uiController.registerCommand({
@@ -646,7 +854,7 @@ export class OsAppShellBase extends DesktopComponentBase {
       disabled: () => typeof this._addTabCallback !== "function",
       run: async () => {
         const before = this.tabs.map(tab => String(tab.id));
-        await this._addTabCallback();
+        await (this._openTabCallback || this._addTabCallback).call(this);
         return { before };
       },
       verify: (_value, result) => {
@@ -726,8 +934,25 @@ export class OsAppShellBase extends DesktopComponentBase {
     return item;
   }
 
+  /** Opens the Help app at this app's guide. */
+  async openHelp() {
+    const result = await this.rpc("DesktopAppRegistryRpc.launchApp", { id: HELP_APP_ID, tab: this.config.appId });
+    if (result?.success === false) throw new Error(String(result.error || "Help was not opened"));
+  }
+
+  /** Every app's menu ends with Help (before Close). An app with an entry of its own for it marks that with `opensHelp`. */
+  withHelp(model) {
+    if (!this.config?.appId || this.config.appId === HELP_APP_ID || this.config.menuEnabled === false || this.config.dialog || model.some((item) => item?.opensHelp)) return model;
+    const help = { id: "app.help", labelKey: "Help", icon: "question-circle", opensHelp: true, action: () => this.openHelp() };
+    const isLine = (item) => item?.type === "separator" || item?.separator === true;
+    const last = model.at(-1), closes = last && !last.items && !last.children && last.icon === "x-lg";
+    const before = closes ? model.slice(0, -1) : [...model];
+    while (isLine(before.at(-1))) before.pop();
+    return [...before, ...(before.length ? [{ type: "separator" }] : []), help, ...(closes ? [{ type: "separator" }, last] : [])];
+  }
+
   setMenuModel(model) {
-    this.menuModel = Array.isArray(model) ? model : [];
+    this.menuModel = this.withHelp(Array.isArray(model) ? model : []);
     for (const cleanup of this._agentMenuCommandCleanups) cleanup();
     this._agentMenuCommandCleanups = [];
     const registerItems = items => {
@@ -757,7 +982,12 @@ export class OsAppShellBase extends DesktopComponentBase {
     registerItems(this.menuModel);
     this.indexAgentMenuEntries();
     if (!this.menu?.hidden) this.renderMenu();
+    if (globalThis.window) this._menuKeys ||= new MenuKeys({ menu: () => this.menuModel, paused: (event) => this.menuKeysPaused(event),
+      run: (item) => this.runMenuAction(item.commandId || item.id || item.label, item.action) });
   }
+
+  /** True while the keys shown in the menu do nothing: an app says so for a panel or notice of its own that covers it. */
+  menuKeysPaused(_event) { return false; }
 
   setAgentView(view) { this.uiController?.setCurrentView?.(view); }
 
@@ -774,6 +1004,7 @@ export class OsAppShellBase extends DesktopComponentBase {
     const fullResolved = showInstanceId ? `${resolved} | ${windowInstanceId}` : resolved;
     document.title = fullResolved;
     this._shownTitle = resolved;
+    // label-ok: a translated title, or one with the app's name behind it
     if (this.titleLabel) this.titleLabel.textContent = resolved;
 
     // desktop.rs only ever embeds " - AppMageOS - {appId}" into the native
@@ -856,36 +1087,12 @@ export class OsAppShellBase extends DesktopComponentBase {
     }
   }
 
-  /** Save on closing: true only when this tab's own content is stored and nothing was typed since. */
-  async _saveBeforeClose(tab) {
-    if (tab.path) return (await this.saveFile(tab)) === true && tab.dirty === false;
-    // Save As writes the document on screen, so the tab is shown first.
-    const previous = this.activeTabId;
-    if (previous !== tab.id) this.selectTab(tab.id);
-    await this.saveActiveFileAs();
-    const saved = this.documentTabs.find(t => t.id === tab.id)?.dirty === false;
-    if (previous !== tab.id && this.documentTabs.some(t => t.id === previous)) this.selectTab(previous);
-    return saved;
-  }
-
   async closeTab(id) {
     if (this.config.documentMode) {
       const tab = this.documentTabs.find(t => t.id === id);
       if (!tab) return;
-      if (tab.dirty) {
-        const isUntitled = !tab.path;
-        const titleText = "Unsaved Changes";
-        const msgText = isUntitled
-          ? `"${tab.title}" has never been saved.\nDo you want to save it before closing?`
-          : `"${tab.title}" has unsaved changes.\nDo you want to save before closing?`;
-        const saveLabelText = isUntitled ? "Save As…" : "Save";
-        const discardLabelText = "Don't Save";
-
-        const choice = await this._showUnsavedDialog(titleText, msgText, saveLabelText, discardLabelText);
-        if (choice === "cancel") return;
-        if (choice === "save" && !(await this._saveBeforeClose(tab))) return;
-      }
-      // Other tabs may have been closed during the question or the save.
+      if (tab.dirty && !(await this.unsavedGuard.confirmItem(tab))) return false;
+      // Other tabs may have come or gone while the person was answering.
       const idx = this.documentTabs.indexOf(tab);
       if (idx === -1) return;
 
@@ -898,6 +1105,8 @@ export class OsAppShellBase extends DesktopComponentBase {
       }
 
       this.documentTabs.splice(idx, 1);
+      // The tab is really going: release what belongs to it here, never before the question.
+      try { await this.onDocumentTabClosed?.(tab); } catch (error) { this.log.warn("Releasing a closed tab failed", { error: error?.message }); }
       this._renderTabStrip();
 
       if (this.documentTabs.length === 0) {
@@ -914,6 +1123,16 @@ export class OsAppShellBase extends DesktopComponentBase {
     if (typeof this.onTabClosed === "function") {
       this.onTabClosed(id);
     }
+  }
+
+  /**
+   * closeTab for the Assistant: it never waits for a person's answer. A tab whose work would be lost is refused;
+   * the app's own command for one tab is where that loss is asked about. An app with another question overrides this.
+   */
+  async closeTabUnattended(id) {
+    const holdsWork = [...(this.tabs || []), ...(this.documentTabs || [])].some(tab => String(tab.id) === String(id) && tab.dirty);
+    if (holdsWork) throw contractError("CONTROL_NOT_ACTIONABLE", "This tab has unsaved changes; save it, or close it alone, which asks before they are lost.");
+    return this.closeTab(id);
   }
 
   selectRelativeTab(offset) {
@@ -951,8 +1170,12 @@ export class OsAppShellBase extends DesktopComponentBase {
       if (!state || event.pointerId !== state.pointerId) return;
       const { row, tab } = state;
       if (!state.moved) {
+        // Let go outside the tabs before anything moved: that was no drag.
+        if (!(event.buttons & 1)) { this._tabDragState = null; return; }
         if (Math.abs(event.clientX - state.startX) < 4 && Math.abs(event.clientY - state.startY) < 4) return;
         state.moved = true;
+        // Only now: a capture taken at the press sends the click and the double click to tabsHost, never to the tab's title.
+        this.tabsHost.setPointerCapture(state.pointerId);
         row.classList.add("oas-tab-dragging");
       }
       const isPinned = row.dataset.pinned === "true";
@@ -1018,7 +1241,7 @@ export class OsAppShellBase extends DesktopComponentBase {
       const state = this._tabDragState;
       if (!state || event.pointerId !== state.pointerId) return;
       const { row, tab } = state;
-      this.tabsHost.releasePointerCapture(state.pointerId);
+      if (state.moved) this.tabsHost.releasePointerCapture(state.pointerId);
       row.classList.remove("oas-tab-dragging");
       if (state.moved) {
         const newOrderIds = Array.from(this.tabsHost.querySelectorAll(".oas-tab-row")).map(r => r.dataset.tabId);
@@ -1039,7 +1262,6 @@ export class OsAppShellBase extends DesktopComponentBase {
 
   _startTabDrag(event, tab, row) {
     this._tabDragState = { tabId: tab.id, tab, row, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false };
-    this.tabsHost.setPointerCapture(event.pointerId);
   }
 
   // Builds one tab's row element. Extracted out of renderTabs()
@@ -1110,7 +1332,7 @@ export class OsAppShellBase extends DesktopComponentBase {
     }
 
     const titleText = tab.title || tab.name || (tab.path ? path.basename(tab.path) : "") || this.t("Tab");
-    const title = this.el("span", "oas-tab-title", titleText);
+    const title = this.el("span", "oas-tab-title", { name: titleText });
 
     title.addEventListener("dblclick", event => {
       event.stopPropagation();
@@ -1264,7 +1486,8 @@ export class OsAppShellBase extends DesktopComponentBase {
     const separator = () => items.push({ type: "separator" });
 
     addItem(this.t("New Tab"), () => {
-      if (typeof this._addTabCallback === "function") this._addTabCallback();
+      const open = this._openTabCallback || this._addTabCallback;
+      if (typeof open === "function") open.call(this);
       else this.emit("addTabRequested");
     }, "Ctrl+T");
 
@@ -1292,18 +1515,23 @@ export class OsAppShellBase extends DesktopComponentBase {
       });
     }
 
-    separator();
-
-    addItem(this.t("Close Tab"), () => this.closeTab(tab.id), "Ctrl+W");
+    const closable = this.config.tabsClosable !== false;
+    if (closable) separator();
+    if (closable) addItem(this.t("Close Tab"), () => this.closeTab(tab.id), "Ctrl+W");
 
     const expectedTabIds = this.tabs.map(item => String(item.id));
     const closeScope = async scope => {
-      const result = await closeSharedTabs(this, { tabId: String(tab.id), scope, expectedTabIds }, { interactive: true });
+      let result;
+      try { result = await closeSharedTabs(this, { tabId: String(tab.id), scope, expectedTabIds }, { interactive: true }); }
+      catch (error) {
+        if (error?.code === "CANCELLED") return;   // the person kept a tab: that is an answer, not a failure
+        throw error;
+      }
       if (!verifySharedClose(this, result).passed) throw contractError("VERIFICATION_FAILED", "Tab closure was not observed");
     };
-    addItem(this.t("Close Other Tabs"), () => closeScope("others"));
+    if (closable) addItem(this.t("Close Other Tabs"), () => closeScope("others"));
 
-    addItem(this.t("Close Tabs to Right"), () => closeScope("right"));
+    if (closable) addItem(this.t("Close Tabs to Right"), () => closeScope("right"));
 
     const handle = await this.transients.open({
       component: "app_shell_menu",
@@ -1320,6 +1548,75 @@ export class OsAppShellBase extends DesktopComponentBase {
     });
     const result = await handle.closed;
     if (result?.reason === "action") await actions.get(result.action)?.();
+  }
+
+  /**
+   * Where a pointer event happened, for a menu that opens there: a point of this window in its own CSS pixels. A Wayland
+   * window does not know where it is on the screen (screenX/Y are the same as clientX/Y), so only the compositor's window
+   * position, which the server adds, gives the place, on any monitor and at any scale.
+   */
+  pointerAnchor(event) {
+    return {
+      source: { appId: this.config.appId, windowInstanceId: new URLSearchParams(location.search).get("windowInstanceId"), coordinateSpace: "window" },
+      anchor: { x: event.clientX, y: event.clientY, width: 0, height: 0 }
+    };
+  }
+
+  /**
+   * The right-click menu of an app: opens the shared context menu at the pointer and runs the chosen entry's `_fn`.
+   * Entries: { label, icon, shortcut, disabled, action, _fn }, { type: "separator" }, { type: "submenu", label, children }.
+   */
+  async openPointerMenu(event, model, type = "context-menu") {
+    const actions = new Map();
+    const entry = ({ _fn, children, ...item }) => {
+      if (typeof _fn === "function") actions.set(item.action, _fn);
+      return Array.isArray(children) ? { ...item, children: children.map(entry) } : item;
+    };
+    const items = model.map(entry);
+    let result;
+    try {
+      const handle = await this.transients.open({
+        component: "context_menu", lane: "interactive", ...this.pointerAnchor(event), placement: "bottom-start",
+        behavior: { keyboard: "navigation", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss: true, toggle: false },
+        props: { type, items, appId: this.config.appId }
+      });
+      result = await handle.closed;
+    } catch (error) {
+      this.log.warn("Unable to open the context menu", { type, code: error?.code });
+      return null;
+    }
+    if (result?.reason !== "action" || this.destroyed) return null;
+    return this.runMenuAction(result.action, actions.get(result.action));
+  }
+
+  /**
+   * Runs what a person chose in a menu, whichever menu it was. A refused or failed action is told to
+   * the person and never ends as an unhandled error of the page. Resolves { ok, value }.
+   */
+  async _runChosen(id, run) {
+    try { return { ok: true, value: await run?.() }; }
+    catch (error) {
+      this.log.warn("Menu action failed", { action: id, code: error?.code, error: error?.message });
+      this.tellFailure(error);
+      return { ok: false, value: null };
+    }
+  }
+
+  /** Tells the person that what they asked for did not work, unless they cancelled it. The details are for the log. */
+  tellFailure(error, message = this.t("The operation failed")) {
+    const cancelled = error?.name === "AbortError" || /CANCEL/u.test(String(error?.code || ""));
+    if (!cancelled && !this.destroyed) this.appClient?.notifier?.toast?.(message, { type: "error" });
+  }
+
+  async runMenuAction(id, run) { return (await this._runChosen(id, run)).value; }
+
+  /** The window menu (Minimize, Maximize, Close) at the pointer; the desktop builds it and acts on the window. */
+  showWindowMenu(event, title = document.title) {
+    const { source, anchor } = this.pointerAnchor(event);
+    return this.rpc("DesktopWindowRpc.requestContextMenu", {
+      type: "window", appId: this.config.appId, title, windowInstanceId: source.windowInstanceId, anchor,
+      source: { ...source, devicePixelRatio: Number(window.devicePixelRatio) || 1 }
+    }).catch(error => this.log.warn("Window context menu request failed", { code: error?.code }));
   }
 
   setTabPinned(tabId, pinned) {
@@ -1457,7 +1754,8 @@ export class OsAppShellBase extends DesktopComponentBase {
     const shiftKey = isTerminal ? true : false;
 
     this.registerHotkey("shell-new-tab", { key: "t", ctrlKey, shiftKey }, this.t("New Tab"), () => {
-      if (typeof this._addTabCallback === "function") this._addTabCallback();
+      const open = this._openTabCallback || this._addTabCallback;
+      if (typeof open === "function") open.call(this);
       else this.emit("addTabRequested");
     });
 
@@ -1583,7 +1881,7 @@ export class OsAppShellBase extends DesktopComponentBase {
       const result = await handle.closed;
       this._menuSurface = null;
       button?.setAttribute("aria-expanded", "false");
-      if (result?.reason === "action") await this._menuActions.get(result.action)?.(result.payload);
+      if (result?.reason === "action") await this.runMenuAction(result.action, () => this._menuActions.get(result.action)?.(result.payload));
     } catch (error) {
       button?.setAttribute("aria-expanded", "false");
       this.log.warn("Unable to open shared application menu", error);
@@ -1628,8 +1926,7 @@ export class OsAppShellBase extends DesktopComponentBase {
     }
     const button = this.button("oas-menu-item", "", async () => {
       if (!menuEntryFlags(item).visible || menuEntryFlags(item).disabled) return;
-      try { await item.action?.(); }
-      catch (error) { this.log.warn("Application menu command failed", { code: error.code, message: error.message }); return; }
+      if (!(await this._runChosen(item.id || item.commandId, () => item.action?.())).ok) return;
       if (item.keepOpen !== true) this.closeMenu();
     });
     button.setAttribute("role", item.type === "checkbox" ? "menuitemcheckbox" : item.type === "radio" ? "menuitemradio" : "menuitem");
@@ -1717,15 +2014,7 @@ export class OsAppShellBase extends DesktopComponentBase {
   }
 
   parseShortcutStringToHotkey(str) {
-    if (!str || typeof str !== "string") return { key: "m", altKey: true };
-    const parts = str.split("+").map(p => p.trim());
-    let key = parts[parts.length - 1] || "m";
-    if (key.length === 1) key = key.toLowerCase();
-    const ctrlKey = parts.includes("Ctrl");
-    const altKey = parts.includes("Alt");
-    const shiftKey = parts.includes("Shift");
-    const metaKey = parts.includes("Meta") || parts.includes("Super");
-    return { key, ctrlKey, altKey, shiftKey, metaKey };
+    return parseKey(str) || { key: "m", altKey: true };
   }
 
   async render() {
@@ -1734,6 +2023,7 @@ export class OsAppShellBase extends DesktopComponentBase {
 
   async initialize() {
     this.createShell();
+    if (!this.menuModel.length) this.setMenuModel([]); // an app without entries of its own still has Help
     this.setWindowTitle(this.config.title);
     this._setupWindowChromeThemeSync();
     if (!this.titlebarControls && this.config.windowControls !== false) {
@@ -1757,21 +2047,19 @@ export class OsAppShellBase extends DesktopComponentBase {
       this.registerHotkey("oas-open", { key: "o", ctrlKey: true }, this.t("Open File"), () => this.openFileSelector());
       this.registerHotkey("oas-new",  { key: "n", ctrlKey: true }, this.t("New Tab"), () => this.newUntitledTab());
 
-      // Bind window closing hook
-      window.__appRequestClose = async () => {
-        return await this.handleAppRequestClose();
-      };
-
       // Set up tab selected/closed handlers
       this.enableAddTab(() => this.newUntitledTab());
 
       // Startup: the file this window was opened with, or the last state
       const startFile = this.launchIntent.file;
       if (startFile) {
+        const unsaved = this._unsavedInSavedTabs();   // read before this window writes its own list
         await this.loadFile(startFile);
+        await this._bringBackSavedTabs(unsaved);
       } else {
         await this.restoreTabsState();
       }
+      await this._recoverDrafts().catch((error) => this.log.warn("Drafts are not available", { error: error?.message }));
 
       // Register generic tab opening handler
       const socket = this.appClient?.rpcClient?.socket;
@@ -1788,20 +2076,25 @@ export class OsAppShellBase extends DesktopComponentBase {
       }
     }
 
+    this.unsavedGuard.start();
     this._followServerWindowMode();
     await this._startResident().catch((error) => this.log?.warn?.("Resident window: start failed", { error: error?.message }));
     await super.initialize();
   }
 
   destroy() {
+    for (const { timer } of this._draftTimers?.values() || []) clearTimeout(timer);
+    this._drafts?.stop();
     if (this._windowModeHandler) this.appClient?.rpcClient?.socket?.off?.("desktop-window-mode-changed", this._windowModeHandler);
     this._appViewState?.destroy();
     this._resident?.destroy();
+    this._unsavedGuard?.stop();
     this.applicationContract?.destroy();
     for (const cleanup of this._agentCommandCleanups) cleanup();
     this._agentCommandCleanups = [];
     for (const cleanup of this._agentMenuCommandCleanups) cleanup();
     this._agentMenuCommandCleanups = [];
+    this._menuKeys?.destroy(); this._menuKeys = null;
     for (const cleanup of this._agentTabCommandCleanups) cleanup();
     this._agentTabCommandCleanups = [];
     this.uiController?.setTabsProvider?.(null);
@@ -1818,7 +2111,6 @@ export class OsAppShellBase extends DesktopComponentBase {
       clearTimeout(this._saveStateTimer);
       this.flushActiveEditorToTab();
       this.persistTabsState();
-      delete window.__appRequestClose;
 
       const socket = this.appClient?.rpcClient?.socket;
       if (socket && this._openTabHandler) {
@@ -1858,8 +2150,7 @@ export class OsAppShellBase extends DesktopComponentBase {
     }
     try {
       const isBinary = this.config.readEncoding === "base64" || this._isBinaryFile(filePath);
-      const encoding = isBinary ? "base64" : "utf8";
-      const content = await this.readDocumentFile(filePath, encoding);
+      const { text: content, format } = isBinary ? { text: await this.readDocumentFile(filePath, "base64") } : await this.readTextDocument(filePath);
       if (typeof content !== "string") throw contractError("DOCUMENT_READ_FAILED", "The document reader returned invalid content");
       
       const isRich = [".md", ".mdx", ".html", ".htm"].includes(path.extname(filePath).toLowerCase());
@@ -1871,6 +2162,7 @@ export class OsAppShellBase extends DesktopComponentBase {
         originalContent: content,
         mode: isRich ? "wysiwyg" : "code",
         dirty: false,
+        ...(format ? { textFormat: format, diskFormat: format } : {}),
       };
       this.documentTabs.push(tab);
       this.selectTab(tab.id);
@@ -1918,15 +2210,44 @@ export class OsAppShellBase extends DesktopComponentBase {
     return tabs[0] ?? null;
   }
 
-  async readDocumentFile(filePath, encoding = "utf8") {
+  /**
+   * A text file as { text, format }: format says how its bytes are encoded and how its lines end, so
+   * a save writes both back (core/DocumentEncoding.js). A UTF-8 file costs one read.
+   */
+  async readTextDocument(filePath) { return normalizeLines(await this._readEncodedText(filePath)); }
+
+  async _readEncodedText(filePath) {
+    const text = await this.readDocumentFile(filePath, "utf8", { keepBom: true });
+    if (typeof text !== "string") return { text, format: UTF8 };
+    // A replacement character or a zero byte: it may not be UTF-8, so its own bytes decide.
+    if (/[\uFFFD\0]/u.test(text)) return decodeDocument(base64ToBytes(await this.readDocumentFile(filePath, "base64")));
+    return text.startsWith("\uFEFF") ? { text: text.slice(1), format: { encoding: "utf-8", bom: true } } : { text, format: UTF8 };
+  }
+
+  /** What the file service is given for this tab: text, or bytes for any other encoding. */
+  documentPayload(tab, content) {
+    if (this.config.readEncoding === "base64" || this._isBinaryFile(tab.path || "")) return { content, encoding: "base64" };
+    if (isPlainUtf8(tab.textFormat)) return { content: withFileLines(content, tab.textFormat), encoding: "utf8" };
+    return { content: bytesToBase64(encodeDocument(content, tab.textFormat)), encoding: "base64" };
+  }
+
+  /** The text has a character this file's encoding cannot hold: ask whether to save it as UTF-8. */
+  async offerUtf8(tab, error) {
+    const go = await this.confirmDialog(this.t("“{name}” is saved as {encoding}, which has no place for these characters: {characters}. Save it as UTF-8 instead?",
+      { name: tab.title, encoding: error.encoding, characters: error.characters.join(" ") }), { title: this.t("Save as UTF-8?"), confirmLabel: this.t("Save as UTF-8") });
+    if (go) tab.textFormat = withLineEnding(UTF8, tab.textFormat);
+    return go;
+  }
+
+  async readDocumentFile(filePath, encoding = "utf8", { keepBom = false } = {}) {
     try {
-      const streamedContent = await readHttpFile(filePath, encoding);
+      const streamedContent = await readHttpFile(filePath, encoding, undefined, { keepBom });
       if (typeof streamedContent === "string") return streamedContent;
     } catch (error) {
       this.log?.warn?.("Local file stream unavailable; trying native bridge", error);
     }
     try {
-      const nativeContent = await readNativeFile(filePath, encoding);
+      const nativeContent = await readNativeFile(filePath, encoding, undefined, { keepBom });
       if (typeof nativeContent === "string") return nativeContent;
     } catch (error) {
       this.log?.warn?.("Native file stream unavailable; falling back to RPC", error);
@@ -1959,6 +2280,7 @@ export class OsAppShellBase extends DesktopComponentBase {
     const t = this.currentTab;
     const baseTitle = this.t(this.config.title || "Editor");
     this.setWindowTitle(t ? `${t.title}${t.dirty ? " ●" : ""} — ${baseTitle}` : baseTitle);
+    this.unsavedWorkChanged();
   }
 
   async onTabRenameRequested(tabId, currentTitle) {
@@ -1975,32 +2297,45 @@ export class OsAppShellBase extends DesktopComponentBase {
     }
   }
 
+  /** Copies what is on screen into its tab. An app whose serializeEditorState is async gets a
+   * promise back; the tab keeps its previous content until there is new text to hold. */
   flushActiveEditorToTab() {
-    const tab = this.documentTabs.find(t => t.id === this.activeTabId);
-    if (!tab) return;
     try {
-      if (typeof this.serializeEditorState === "function") {
-        tab.content = this.serializeEditorState(tab);
-      }
+      const captured = this._captureActiveEditor();
+      return typeof captured?.then === "function" ? captured.catch((e) => this.log.error("flushActiveEditorToTab failed:", e)) : captured;
     } catch (e) {
       this.log.error("flushActiveEditorToTab failed:", e);
     }
   }
 
+  /** The same, but an editor that cannot give its content throws (a save must not write older text). */
+  _captureActiveEditor() {
+    const tab = this.documentTabs.find(t => t.id === this.activeTabId);
+    if (!tab || typeof this.serializeEditorState !== "function") return;
+    const keep = (content) => { if (typeof content === "string") tab.content = content; };
+    const content = this.serializeEditorState(tab);
+    if (typeof content?.then === "function") return content.then(keep);
+    keep(content);
+  }
+
+  /** Shows the active tab's content. `editorReady` settles when it is on screen. */
   mountEditor() {
     const tab = this.currentTab;
     if (!tab) return;
     try {
       if (typeof this._mountEditor === "function") {
-        this._mountEditor(tab);
+        this.editorReady = Promise.resolve(this._mountEditor(tab)).catch((e) => this.log.error("_mountEditor failed:", e));
       }
     } catch (e) {
       this.log.error("_mountEditor failed:", e);
     }
+    return this.editorReady;
   }
 
   markActiveTabDirty(dirty) {
     const tab = this.currentTab;
+    if (tab) tab.changes = (tab.changes || 0) + 1;   // DocumentQuestion.js, for apps whose work is not in `content`
+    if (tab && dirty) this.keepDraft(tab);
     if (!tab || tab.dirty === dirty) return;
     tab.dirty = dirty;
     this._renderTabStrip();
@@ -2016,23 +2351,82 @@ export class OsAppShellBase extends DesktopComponentBase {
   persistTabsState() {
     if (!this.config.localStorageKey) return;
     try {
-      const activeIdx = this.documentTabs.findIndex(t => t.id === this.activeTabId);
+      // A tab with a file is read from it again. The page's small storage takes the text of unsaved
+      // ones only up to a limit: beyond it no tab at all would be remembered. The rest is in their drafts.
+      let room = 1_000_000;
+      const kept = this.documentTabs.filter((t) => {
+        if (!t.path && this._givenUp?.has(t.id)) return false;
+        const size = t.path ? 0 : String(t.content || "").length + String(t.originalContent || "").length;
+        if (size > room) return false;
+        room -= size;
+        return true;
+      });
+      const activeIdx = kept.findIndex(t => t.id === this.activeTabId);
       const state = {
         activeIndex: Math.max(0, activeIdx),
-        tabs: this.documentTabs.map(t => ({
+        tabs: kept.map(t => ({
+          id: t.id,
           path: t.path,
           title: t.title,
-          content: t.content,
-          originalContent: t.originalContent,
+          ...(t.path ? {} : { content: t.content, originalContent: t.originalContent }),
           // A mode the app fell back to (rich text that could not show the file) is not remembered as chosen.
           mode: t.modeFallbackFrom || t.mode,
-          dirty: t.dirty
+          dirty: t.dirty,
+          // Its unsaved text is a draft's to bring back, not this list's.
+          ...(t.dirty && this._drafts && !this._draftWarningShown ? { drafted: true } : {})
         }))
       };
       localStorage.setItem(this.config.localStorageKey, JSON.stringify(state));
     } catch (e) {
       this.log.warn("could not persist state:", e);
     }
+  }
+
+  /** One entry of the saved list as a tab; null when its file can't be read and nothing unsaved is known. */
+  async _savedTab(t) {
+    // 0.3.0 kept the unsaved text of a file's tab in the list too; now it is a draft.
+    const unsaved = this.config.crashDrafts && t.path && t.dirty && typeof t.content === "string" ? t : null;
+    const own = (path = null) => ({
+      id: `doc-${crypto.randomUUID()}`, restoredFrom: t.id, path, title: t.title || this.t(this.config.defaultTabTitle || "Untitled"),
+      content: t.content || "", originalContent: t.originalContent || "", mode: t.mode || "code", dirty: t.dirty || false,
+    });
+    if (!t.path) return own();
+    try {
+      const isBinary = this.config.readEncoding === "base64" || this._isBinaryFile(t.path);
+      const { text: content, format } = isBinary ? { text: await this.readDocumentFile(t.path, "base64") } : await this.readTextDocument(t.path);
+      const formats = format ? { textFormat: format, diskFormat: format } : {};
+      if (unsaved && unsaved.content !== content) {
+        // The stamp of the text the changes were made to: a save asks when the file is another one now.
+        const base = unsaved.originalContent ?? "";
+        const lines = (text) => (format?.eol ? text.replace(/\r\n?/gu, "\n") : text);   // 0.3.0 kept the file's own line endings
+        return { ...own(t.path), content: lines(unsaved.content), originalContent: lines(base), ...formats,
+          ...(lines(base) === content ? {} : { stamp: { sha256: await sha256Of(new TextEncoder().encode(base)) } }) };
+      }
+      return { id: `doc-${crypto.randomUUID()}`, path: t.path, title: t.title, content, originalContent: content, mode: t.mode || "code", dirty: false, ...formats };
+    } catch { return unsaved ? own() : null; }
+  }
+
+  /** Unsaved text in the saved list that no draft holds: from 0.3.0, or when a draft could not be stored. */
+  _unsavedInSavedTabs() {
+    if (!this.config.localStorageKey || !this.config.crashDrafts) return [];
+    try {
+      const { tabs } = JSON.parse(localStorage.getItem(this.config.localStorageKey)) || {};
+      return Array.isArray(tabs) ? tabs.filter((t) => t?.dirty && !t.drafted && typeof t.content === "string" && t.content !== (t.originalContent || "")) : [];
+    } catch { return []; }
+  }
+
+  /** Puts them behind the file this window was opened with, before the list is written again. */
+  async _bringBackSavedTabs(entries) {
+    for (const entry of entries) {
+      const tab = await this._savedTab(entry);
+      if (!tab?.dirty) continue;
+      const open = tab.path && this.documentTabs.find((other) => other.path === tab.path && !other.dirty);
+      if (!open) { this.documentTabs.push(tab); continue; }
+      const { id, ...unsaved } = tab;
+      Object.assign(open, unsaved);
+      if (open.id === this.activeTabId) await this.mountEditor();
+    }
+    if (entries.length) { this._renderTabStrip(); this.scheduleSaveTabsState(); }
   }
 
   async restoreTabsState() {
@@ -2045,34 +2439,7 @@ export class OsAppShellBase extends DesktopComponentBase {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
-          const loaded = (await Promise.all(parsed.tabs.map(async (t) => {
-            if (t.path) {
-              try {
-                const isBinary = this.config.readEncoding === "base64" || this._isBinaryFile(t.path);
-                const encoding = isBinary ? "base64" : "utf8";
-                const content = await this.readDocumentFile(t.path, encoding);
-                return {
-                  id: `doc-${crypto.randomUUID()}`,
-                  path: t.path,
-                  title: t.title,
-                  content,
-                  originalContent: content,
-                  mode: t.mode || "code",
-                  dirty: false,
-                };
-              } catch { return null; }
-            } else {
-              return {
-                id: `doc-${crypto.randomUUID()}`,
-                path: null,
-                title: t.title || this.t(this.config.defaultTabTitle || "Untitled"),
-                content: t.content || "",
-                originalContent: t.originalContent || "",
-                mode: t.mode || "code",
-                dirty: t.dirty || false,
-              };
-            }
-          }))).filter(Boolean);
+          const loaded = (await Promise.all(parsed.tabs.map((t) => this._savedTab(t)))).filter(Boolean);
 
           if (loaded.length > 0) {
             this.documentTabs = loaded;
@@ -2097,7 +2464,24 @@ export class OsAppShellBase extends DesktopComponentBase {
     if (!tab.path) {
       return this.saveActiveFileAs();
     }
-    await this.saveFile(tab);
+    return this.saveFile(tab);
+  }
+
+  /**
+   * Saves one tab the way the person would: it is shown first, so its own editor is mounted, then
+   * the app's own Save runs. True only when the tab is clean afterwards; on anything else that tab
+   * stays in front with its content.
+   */
+  async saveTab(tab) {
+    const previousId = this.activeTabId;
+    if (previousId !== tab.id) this.selectTab(tab.id);
+    await this.editorReady;
+    if (this.currentTab !== tab) return false;
+    const result = await this.saveActiveFile();
+    const refused = result === false || result === null || result?.saved === false || result?.cancelled === true;
+    if (refused || tab.dirty || !this.documentTabs.includes(tab)) return false;
+    if (previousId !== tab.id && this.documentTabs.some((entry) => entry.id === previousId)) this.selectTab(previousId);
+    return true;
   }
 
   async saveActiveFileAs() {
@@ -2105,7 +2489,7 @@ export class OsAppShellBase extends DesktopComponentBase {
     if (!tab) return;
     this.flushActiveEditorToTab();
 
-    const selectedPath = await this.showFileSelectorDialog("save-file", this.config.supportedExtensions || []);
+    const selectedPath = await this.showFileSelectorDialog("save-file", this.config.supportedExtensions || [], tab.path ? {} : { suggestedName: tab.title });
     if (!selectedPath) return;
     if (this.currentTab !== tab) {
       throw Object.assign(new Error("Active document changed while choosing a save destination"), { code: "STALE_TARGET" });
@@ -2127,28 +2511,44 @@ export class OsAppShellBase extends DesktopComponentBase {
     }
   }
 
+  /** Writes a tab to its path. True only when the file holds the tab's content; otherwise the tab
+   * keeps its content and stays unsaved, and `lastSaveProblem` says why in the person's language. */
   async saveFile(tab, { notifyOnError = true } = {}) {
-    this.flushActiveEditorToTab();
-    if (typeof tab.content !== "string") tab.content = "";
+    this.lastSaveProblem = null;
+    this.lastSaveError = null;
     try {
-      const isBinary = this.config.readEncoding === "base64" || this._isBinaryFile(tab.path);
-      const encoding = isBinary ? "base64" : "utf8";
+      await this._captureActiveEditor();
+      if (typeof tab.content !== "string") throw contractError("DOCUMENT_CONTENT_MISSING", "The document has no content to write");
       const content = tab.content;
-      await this.rpc("FileManagerRpc.writeFile", {
-        filePath: tab.path,
-        content,
-        encoding
-      });
+      await this.writeDocumentFile(tab, content);
+      // What was typed while the file was being written is newer than the file. (An async
+      // serializer is not asked again: its output need not repeat byte for byte.)
+      if (tab.id === this.activeTabId && typeof this.serializeEditorState === "function") {
+        const now = this.serializeEditorState(tab);
+        if (typeof now === "string") tab.content = now;
+        else now?.catch?.(() => {});
+      }
       tab.originalContent = content;
+      tab.diskFormat = tab.textFormat;
       tab.dirty = tab.content !== content;
       this._renderTabStrip();
       this.scheduleSaveTabsState();
       return true;
     } catch (err) {
       this.log.error("saveFile failed:", err);
-      if (notifyOnError) await this._alert(this.t("Could not save file: ") + err.message);
+      this.lastSaveError = err;
+      if (err?.code === "ENCODING_CANNOT_HOLD" && notifyOnError) {
+        return (await this.offerUtf8(tab, err)) ? this.saveFile(tab, { notifyOnError }) : false;
+      }
+      this.lastSaveProblem = this.unsavedGuard.problemText(tab.title, err);
+      if (notifyOnError) await this._alert(this.lastSaveProblem);
       return false;
     }
+  }
+
+  /** The write itself. The file service replaces the file whole, so a failed write leaves the old one. */
+  async writeDocumentFile(tab, content) {
+    await this.rpc("FileManagerRpc.writeFile", { filePath: tab.path, ...this.documentPayload(tab, content) });
   }
 
   async openFileSelector() {
@@ -2169,61 +2569,44 @@ export class OsAppShellBase extends DesktopComponentBase {
     return typeof folder === "string" && folder.startsWith("/") ? folder : "~";
   }
 
-  async showFileSelectorDialog(mode, filters = []) {
-    const startPath = this.activeTab?.path || await this.defaultPickerFolder();
+  /** The system file picker. For "save-file": `suggestedName` fills the name in, `defaultExtension` is
+   * added to a name typed without an ending, and the picker asks before an existing file is replaced
+   * (`askReplace: false` for an app that asks it itself). `filterGroups` replaces the app's type list. */
+  async showFileSelectorDialog(mode, filters = [], { suggestedName, defaultExtension = this.config.defaultExtension, askReplace, filterGroups, title } = {}) {
+    // Beside the document in front: its name is offered again when saving, only its folder when opening.
+    // The folder always ends in "/": the picker takes a path with a dot for a file, one without for a folder,
+    // which is wrong for "notes", "Makefile" and a folder such as "notes.old".
+    const shown = this.currentTab?.path;
+    const startPath = (shown && shown.slice(0, shown.lastIndexOf("/") + 1)) || `${(await this.defaultPickerFolder()).replace(/\/+$/u, "")}/`;
+    // The app's own file types are offered for its own documents only. For anything else it asks for (a picture to insert)
+    // they would hide every file that fits.
+    const types = this.config.supportedExtensions || [];
+    const ownDocuments = !filters.length || (filters.length === types.length && filters.every((ending) => types.includes(ending)));
+    if (!ownDocuments) filterGroups ||= [];
+    if (shown && mode === "save-file") suggestedName ||= shown.slice(shown.lastIndexOf("/") + 1);
     return this.transients.open({
       component:"resource_picker",lane:"modal",
       source:{appId:this.config.appId,windowInstanceId:new URLSearchParams(location.search).get("windowInstanceId"),coordinateSpace:"window"},
       anchor:{x:0,y:0,width:0,height:0},placement:"center",
       behavior:{keyboard:"exclusive",dismissOnEscape:true,dismissOnOutsideClick:false,dismissOnFocusLoss:false},
-      props:{kind:"file",mode,filters,filterGroups:this.config.fileFilters||[],filterLabel:this.config.fileFilterLabel,allowAllFiles:this.config.allowAllFiles!==false,defaultFilterIndex:this.config.defaultFileFilterIndex||0,multiSelect:Boolean(this.config.multiSelectOpen),path:startPath,title:mode==="save-file"?this.t("Save file"):this.t("Open file")}
+      props:{kind:"file",mode,filters,filterGroups:this.config.fileFilters||[],filterLabel:this.config.fileFilterLabel,allowAllFiles:this.config.allowAllFiles!==false,defaultFilterIndex:this.config.defaultFileFilterIndex||0,multiSelect:Boolean(this.config.multiSelectOpen),path:startPath,title:title||(mode==="save-file"?this.t("Save file"):this.t("Open file")),...(filterGroups?{filterGroups}:{}),...(mode==="save-file"?{...(suggestedName?{suggestedName}:{}),...(defaultExtension?{defaultExtension}:{}),...(askReplace===false?{askReplace}:{})}:{})}
     }).then(handle=>handle.closed).then(result=>{
-      if(result?.action!=="confirm")return null;
+      if(result?.action!=="confirm"){if(mode==="save-file")this.unsavedGuard?.dialogClosed(result);return null;}
       return this.config.multiSelectOpen ? (result.payload?.paths||[]) : (result.payload?.path||null);
     });
   }
 
-  _showUnsavedDialog(titleText,msgText,saveLabelText,discardLabelText,cancelLabelText="Cancel") {
-    return this.showDialog("choice",msgText,{title:this.t(titleText),isDestructive:true,actions:[
-      {id:"cancel",value:"cancel",label:this.t(cancelLabelText)},
-      {id:"discard",value:"discard",label:this.t(discardLabelText),tone:"danger"},
-      {id:"save",value:"save",label:this.t(saveLabelText),primary:true}
-    ]});
+  /** Answers "save" or "discard" when that button was pressed; anything else means keep the work. */
+  _showUnsavedDialog(title, message, saveLabel, discardLabel, { items = [] } = {}) {
+    return this.showDialog("choice", message, { title, isDestructive: true, humanOnly: true, ...(items.length ? { items } : {}), actions: [
+      { id: "cancel", value: "cancel", label: this.t("Cancel") },
+      { id: "discard", value: "discard", label: discardLabel, tone: "danger" },
+      { id: "save", value: "save", label: saveLabel, primary: true }
+    ] });
   }
 
-  async handleAppRequestClose() {
-    this.flushActiveEditorToTab();
-    const dirtyTabs = this.documentTabs.filter(t => t.dirty);
-    if (dirtyTabs.length === 0) return true;
-
-    if (dirtyTabs.length === 1) {
-      const tab = dirtyTabs[0];
-      const isUntitled = !tab.path;
-      const titleText = "Unsaved Changes";
-      const msgText = isUntitled
-        ? `"${tab.title}" has never been saved.\nDo you want to save it before closing?`
-        : `"${tab.title}" has unsaved changes.\nDo you want to save before closing?`;
-      const saveLabelText = isUntitled ? "Save As…" : "Save";
-      const discardLabelText = "Don't Save";
-
-      const choice = await this._showUnsavedDialog(titleText, msgText, saveLabelText, discardLabelText);
-      if (choice === "cancel") return false;
-      return choice !== "save" || await this._saveBeforeClose(tab);
-    } else {
-      const names = dirtyTabs.map(t => `• ${t.title}`).join("\n");
-      const titleText = "Unsaved Changes";
-      const msgText = `You have ${dirtyTabs.length} unsaved files:\n${names}\n\nDo you want to save them before closing?`;
-      const saveLabelText = "Save All";
-      const discardLabelText = "Don't Save";
-
-      const choice = await this._showUnsavedDialog(titleText, msgText, saveLabelText, discardLabelText);
-      if (choice === "cancel") return false;
-      if (choice === "save") {
-        for (const tab of dirtyTabs) if (!(await this._saveBeforeClose(tab))) return false;
-      }
-      return true;
-    }
-  }
+  /** May this window close? Asks when something is unsaved. */
+  handleAppRequestClose() { return this.unsavedGuard.confirmClose(); }
 
   async _alert(msg) {
     await this.alertDialog(msg);
@@ -2257,8 +2640,9 @@ export class OsAppShellBase extends DesktopComponentBase {
     </head><body>${contentEl ? contentEl.innerHTML : ""}</body></html>`);
     doc.close();
 
-    // Wait for resources to settle then print
-    iframe.contentWindow.addEventListener("load", () => {
+    // A page without pictures is loaded by now and tells nobody again; one with pictures prints when they are there.
+    const print = async () => {
+      await doc.fonts?.ready;   // text printed before its font is there gets another one, and other line breaks
       try {
         iframe.contentWindow.focus();
         iframe.contentWindow.print();
@@ -2267,7 +2651,10 @@ export class OsAppShellBase extends DesktopComponentBase {
         // Fallback: remove after 60 s in case focus event does not fire
         setTimeout(() => iframe.remove(), 60000);
       }
-    });
+    };
+    // print() stops this page until the print window is closed: whoever asked for it gets the answer first.
+    const later = () => setTimeout(print, PRINT_AFTER_ANSWER_MS);
+    if (doc.readyState === "complete") later(); else iframe.contentWindow.addEventListener("load", later, { once: true });
   }
 
   _base64ToArrayBuffer(base64) {

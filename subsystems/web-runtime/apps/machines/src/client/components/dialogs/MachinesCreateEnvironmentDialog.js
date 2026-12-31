@@ -1,4 +1,5 @@
 import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
+import { sayInDialog, workInDialog } from "./DialogWork.js";
 
 
 /**
@@ -22,7 +23,7 @@ export class MachinesCreateEnvironmentDialog extends DesktopComponentBase {
             <i class="bi bi-folder-plus" style="color:var(--os-accent, #6366f1); font-size:1.25rem;"></i>
             <span style="font-size:1.0625rem; font-weight:700;">${escapeHtml(this.t("New Compute Environment"))}</span>
           </div>
-          <button type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
             <i class="bi bi-x-lg" style="font-size:0.8125rem;"></i>
           </button>
         </div>
@@ -38,7 +39,6 @@ export class MachinesCreateEnvironmentDialog extends DesktopComponentBase {
             <input type="text" class="machines-form-input" id="env-desc" placeholder="Purpose and team ownership of this environment" data-i18n-placeholder="Purpose and team ownership of this environment" />
           </div>
 
-          <div id="env-error" style="display:none; padding:8px 12px; border-radius:var(--os-radius-sm); background:color-mix(in srgb, var(--os-danger) 10%, transparent); border:1px solid color-mix(in srgb, var(--os-danger) 25%, transparent); color:var(--os-danger); font-size:0.8125rem; margin-top:10px;"></div>
         </div>
 
         <div class="machines-modal-footer">
@@ -62,25 +62,12 @@ export class MachinesCreateEnvironmentDialog extends DesktopComponentBase {
     submitBtn?.addEventListener("click", async () => {
       const name = this.container.querySelector("#env-name")?.value?.trim();
       const desc = this.container.querySelector("#env-desc")?.value?.trim() || "";
-      if (!name) return;
+      if (!name) return void sayInDialog(this, this.t("Enter a name."), this.container.querySelector("#env-name"));
 
-      const errEl = this.container.querySelector("#env-error");
-      if (errEl) errEl.style.display = "none";
 
-      submitBtn.disabled = true;
-      submitBtn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> ${escapeHtml(this.t("Creating..."))}`;
-
-      try {
+      await workInDialog(this, submitBtn, this.t("Creating..."), async () => {
         await this.app?.createEnvironment(name, desc);
-        this.close();
-      } catch (err) {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = `<i class="bi bi-plus-lg"></i> <span>${escapeHtml(this.t("Create Environment"))}</span>`;
-        if (errEl) {
-          errEl.textContent = err.message || this.t("Failed to create environment");
-          errEl.style.display = "block";
-        }
-      }
+      });
     });
 
     const input = this.container.querySelector("#env-name");

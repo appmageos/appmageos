@@ -9,6 +9,12 @@ from appmage_security_server.security import SecurityEventStore,SecurityOperatio
 from appmage_dbus_server.jobs import JobStore
 from appmage_dbus_server import authorization
 
+def _script(name):
+    """A program without a .py name, as a module."""
+    from importlib.machinery import SourceFileLoader
+    module=types.ModuleType(name.replace("-","_"));SourceFileLoader(module.__name__,str(ROOT/"mkosi.extra/usr/lib/appmage"/name)).exec_module(module)
+    return module
+
 class SecurityTests(unittest.TestCase):
     def test_large_box_release_requires_all_scans_and_unchanged_bytes(self):
         from appmage_security_server import worker_handlers as worker
@@ -155,6 +161,37 @@ class SecurityTests(unittest.TestCase):
         config=(ROOT/"mkosi.extra/usr/lib/appmage/security/clamd.conf").read_text();timer=(ROOT/"mkosi.extra/usr/lib/systemd/system/appmage-security-signatures.timer").read_text()
         for setting in ("MaxThreads 2","MaxQueue 16","MaxScanTime 120000","AlertExceedsMax yes"):self.assertIn(setting,config)
         self.assertIn("Persistent=true",timer);self.assertIn("OnBootSec=30sec",timer);self.assertIn("OnUnitInactiveSec=30min",timer)
+    def test_scheduled_signature_update_fits_what_the_computer_runs_from(self):
+        units=ROOT/"mkosi.extra/usr/lib/systemd/system"
+        timer=(units/"appmage-security-signatures.timer").read_text()
+        # /var in memory: nothing scheduled. A person and a scan start the update service itself, which has no condition.
+        self.assertIn("ConditionPathExists=!/run/appmage/live-var-size",timer);self.assertIn("Unit=appmage-security-signatures-scheduled.service",timer)
+        self.assertNotIn("Condition",(units/"appmage-security-signatures.service").read_text())
+        self.assertIn('"--no-block","appmage-security-signatures.service"',(ROOT/"mkosi.extra/usr/lib/appmage/appmage_security_server/security.py").read_text())
+        module=_script("appmage-security-signatures-scheduled")
+        plenty,little=8*1024*1024,1024*1024
+        self.assertIsNone(module.reason_to_wait("installed",30,little))
+        self.assertEqual(module.reason_to_wait("portable",30,plenty),"just-started")
+        self.assertEqual(module.reason_to_wait("portable",3600,little),"little-memory")
+        self.assertIsNone(module.reason_to_wait("portable",3600,plenty))
+        with tempfile.TemporaryDirectory() as root:
+            snapshot=pathlib.Path(root)/"snapshot.json"
+            self.assertEqual(module.media(snapshot),"unknown")
+            snapshot.write_text('{"environment":{"media":"portable"}}');self.assertEqual(module.media(snapshot),"portable")
+    def test_signature_seed_takes_no_memory_when_var_is_in_memory(self):
+        module=_script("appmage-security-seed-signatures")
+        names=("main.cvd","daily.cvd","bytecode.cvd")
+        for in_memory in (False,True):
+            with self.subTest(in_memory=in_memory),tempfile.TemporaryDirectory() as root:
+                base=pathlib.Path(root);module.SOURCE=base/"image";module.TARGET=base/"clamav";module.VAR_IN_MEMORY=base/"marker"
+                module.SOURCE.mkdir();module.TARGET.mkdir()
+                for name in names:(module.SOURCE/name).write_text(name)
+                if in_memory:module.VAR_IN_MEMORY.touch()
+                account=types.SimpleNamespace(pw_uid=os.getuid(),pw_gid=os.getgid())
+                with patch.object(module.pwd,"getpwnam",return_value=account),patch.object(module.subprocess,"run",return_value=types.SimpleNamespace(returncode=0)):
+                    module.main()
+                for name in names:
+                    self.assertEqual((module.TARGET/name).is_symlink(),in_memory);self.assertEqual((module.TARGET/name).read_text(),name)
         platform=(ROOT/"mkosi.extra/usr/lib/appmage/appmage_dbus_server/platform.py").read_text()
         self.assertIn("_resume_security_jobs",platform);self.assertIn('scanner[0]=="available"',platform)
         build=(ROOT/"scripts/build-os.sh").read_text();seed=(ROOT/"mkosi.extra/usr/lib/appmage/appmage-security-seed-signatures").read_text()

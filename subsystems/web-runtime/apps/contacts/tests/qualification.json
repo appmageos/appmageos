@@ -1,0 +1,847 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Contacts",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:36e6380f1a47ae7e68250e2bc5c6fbd08e37ebcd6658e567931a7dcc171c3ca9",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/ContactsModel.js",
+        "digest": "sha256:e77d7c045361f78e5e3943e3c036434b040a99c8b24e9ea9666e4ce174326019"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/ContactsStateStore.js",
+        "digest": "sha256:adf12917ede8fa7cf9a30e403472f9a77fe6dab19b45c866260dda23608ab994"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/birthday.js",
+        "digest": "sha256:4677343662e3f8e58f6e478effc317673028ac915ecf01e8bd3db9fb5e02d545"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/ContactDuplicatesModal.js",
+        "digest": "sha256:890579cff8b4e496a6f42497daa9dd03e375e4b24dc815b540284a6629563258"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/ContactEditorModal.js",
+        "digest": "sha256:e85c9adf2bef4dca4ddfea93cded6fdf338eb50b633d7a475e1375640456993d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/ContactFileModal.js",
+        "digest": "sha256:23f73566eafb28a32868e2b7462cc55a5267cc93b7f8186be21e5d6db41c6624"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/ContactListModal.js",
+        "digest": "sha256:1c8823cdb210f9adb473ef3c0b6be58516554a946d98c0faea5022a91f5d5119"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/ContactMergeModal.js",
+        "digest": "sha256:53c35801f8a519e8f0204d16ce98ecf3bacff1c7f14b3acceaafe28e74f65eec"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/ContactsDetailPane.js",
+        "digest": "sha256:ffca210310b8f0c873852dda5dbe55ebe5be28b67f61b8dd44eb8de83cad5e60"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/ContactsListPane.js",
+        "digest": "sha256:0ab5cc607c45068d96b4d58cb0a594edaa304b4a4c496202eae03f614f4ae34c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/ContactsQuestions.js",
+        "digest": "sha256:e915cd2fd8aa8f887f9e8402f20d8598662e7c7ce44c252ffb2043fe7c7a7cfa"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/ContactsSidebar.js",
+        "digest": "sha256:68ef3ffec47701578e1656982f8da4f1c7bb4965e579f3ecdd448724492cf0f8"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/components/QuickContactCard.js",
+        "digest": "sha256:f9e870b0871cd59742423087377b3745fb7517f49a814e35c49985558a35a894"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/contactDeletion.js",
+        "digest": "sha256:80ffb07b793c18f7d3566d7ad2a19f9bfcbe504eba999f3f6037c4f293690ac4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/contactPicture.js",
+        "digest": "sha256:311741f4e6c3c008702c00395c30936e469a00ef583885d2412451600b8ef823"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/contacts-layout.js",
+        "digest": "sha256:e27f79382985230e1768bc662c135457ba6c64ec4d8468b0cdc87fbdda3d8d87"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/escape.js",
+        "digest": "sha256:76593d06931ccd5d0f5a6c099cdff0bbbb8da72e8b2ef97b4cf867c4827ab9c2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/failureWords.js",
+        "digest": "sha256:616d4e652cfaa42e7e5342fe75ab007aeb604614038a130aecc712963ed41341"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/contacts/src/client/paneWidths.js",
+        "digest": "sha256:688631666ca78fea1ce2ea1bfd0fffae6fbd4ddc5887cd866396d5c525bdf57c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/ContactsRpc.js",
+        "digest": "sha256:0665ed9f1191b2abe4dd6bf865ab6057de8351e3ed5e84f0774b6fcd59f5a66b"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/UnifiedContactsService.js",
+        "digest": "sha256:f37fd3a44819886250967f66c034309320fbaa399a2720e536d89513b391d608"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/ai/commands/cli/contacts.js",
+        "digest": "sha256:ed6bc313ff9f1060f9e63272ab7dc26ed6e0e008fa65b2c64d7cbb291e5de01e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/contacts/ContactLossGuard.js",
+        "digest": "sha256:e62aeb318e77eafd902b340f65e0d747fe5ccabd0a0521d73f49c807d4d5af0f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/contacts/ContactOutbox.js",
+        "digest": "sha256:00247dbc02cf05408b3562fdf9a96312805271d24a296d57147eec405c4ab9b2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/contacts/ContactPhotos.js",
+        "digest": "sha256:3571a2c75a90b0f6009f9569d7b8ddbe3de544c64311df74bc974b261fad542f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/contacts/ContactsAggregationEngine.js",
+        "digest": "sha256:a2fde8ab5041af63906e8bf4fc0ee493d67e6611b85d6b178fb6615db24526cf"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/contacts/contactDuplicates.js",
+        "digest": "sha256:25273facdcd9b538e4d5d74cdabe7cdcb0a93405a29dac1c0694ca7a2e96eaef"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/contacts/vcardFile.js",
+        "digest": "sha256:affea85232fddbda85b3f86fc9d3eceae077cdc5ea8d8e59d0f2a7fc37eac65b"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "read-state",
+        "summary": "Read what the window shows: counts, filters, selection, open dialog, sync and notices.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "contacts.state"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/read-state.json"
+      },
+      {
+        "id": "list-contacts",
+        "summary": "List contacts with search and filter, page by page.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "contacts.list"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.list"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/list-contacts.json"
+      },
+      {
+        "id": "find-contact",
+        "summary": "Search contacts by name, number, address, company or note.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.search.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.search.set"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/find-contact.json"
+      },
+      {
+        "id": "filter",
+        "summary": "Show favourites, one account, one list, or only people with a number or an address.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.filter.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.filter.set"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/filter.json"
+      },
+      {
+        "id": "select-contact",
+        "summary": "Show one contact.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.select"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/select-contact.json"
+      },
+      {
+        "id": "select-several",
+        "summary": "Select several people, also over several searches.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.selection.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.selection.set"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/select-several.json"
+      },
+      {
+        "id": "read-contact",
+        "summary": "Read all details of one contact, its lists and its entries.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.contact.read"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.contact.read"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/read-contact.json"
+      },
+      {
+        "id": "open-editor",
+        "summary": "Open the form for a new contact.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.editor.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.editor.open"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-titlebar.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/open-editor.json"
+      },
+      {
+        "id": "create-contact",
+        "summary": "Create a contact here or in an account that takes contacts.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.contact.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.contact.create"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/create-contact.json"
+      },
+      {
+        "id": "update-contact",
+        "summary": "Change a contact; the change goes to its account too when that takes changes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.contact.update"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.contact.update"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/update-contact.json"
+      },
+      {
+        "id": "delete-contact",
+        "summary": "Delete contacts, in their accounts too when those take changes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.contact.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.contact.delete"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/delete-contact.json"
+      },
+      {
+        "id": "favorite-contact",
+        "summary": "Add a contact to the favourites or take it out.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.favorite.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.favorite.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/favorite-contact.json"
+      },
+      {
+        "id": "merge-contacts",
+        "summary": "Join several contacts into one.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.contact.merge"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.contact.merge"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/merge-contacts.json"
+      },
+      {
+        "id": "split",
+        "summary": "Take one entry out of a joined contact.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.contact.split"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.contact.split"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-long-list-and-split.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/split.json"
+      },
+      {
+        "id": "find-duplicates",
+        "summary": "Find contacts that may be the same person.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.duplicates.read"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.duplicates.read"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-fields-and-duplicates-ui.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/find-duplicates.json"
+      },
+      {
+        "id": "open-duplicates",
+        "summary": "Show possible duplicates for the person to decide.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.duplicates.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.duplicates.open"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-fields-and-duplicates-ui.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/open-duplicates.json"
+      },
+      {
+        "id": "dismiss-duplicates",
+        "summary": "Remember that two contacts are different people.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.duplicates.dismiss"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.duplicates.dismiss"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-fields-and-duplicates-ui.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/dismiss-duplicates.json"
+      },
+      {
+        "id": "create-list",
+        "summary": "Create a list.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.list.create"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.list.create"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/create-list.json"
+      },
+      {
+        "id": "delete-list",
+        "summary": "Delete a list; its people stay.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.list.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.list.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/delete-list.json"
+      },
+      {
+        "id": "list-membership",
+        "summary": "Put people in a list or take them out.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.list.membership.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.list.membership.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/list-membership.json"
+      },
+      {
+        "id": "open-file",
+        "summary": "Show what a contacts file would add, before anybody is added.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.file.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.file.open"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-file-ui.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/open-file.json"
+      },
+      {
+        "id": "import-contacts",
+        "summary": "Add the people of a .vcf file that are not here yet.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.file.import"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.file.import"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-file-ui.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/import-contacts.json"
+      },
+      {
+        "id": "export-file",
+        "summary": "Save contacts to a .vcf file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.file.export"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.file.export"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-file-ui.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/export-file.json"
+      },
+      {
+        "id": "sync-contacts",
+        "summary": "Synchronize contacts with the connected accounts.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.sync.now"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.sync.now"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-sync-failure-integration.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/sync-contacts.json"
+      },
+      {
+        "id": "decide-contact-change",
+        "summary": "Answer for a contact whose account refused a change or no longer has it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.change.decide"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.change.decide"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-account-change-ui.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/decide-contact-change.json"
+      },
+      {
+        "id": "decide-account",
+        "summary": "Answer an account's question about many contacts at once.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.source.decide"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.source.decide"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-account-change-ui.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/decide-account.json"
+      },
+      {
+        "id": "reach",
+        "summary": "Open a call, a WhatsApp chat or an email to a contact; the person calls or sends there.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.contact.reach"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.contact.reach"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/reach.json",
+        "limitations": [
+          "Opens the other app only. Calling and sending are jobs of Phone, Chat and Mail."
+        ]
+      },
+      {
+        "id": "open-website",
+        "summary": "Open a website of a contact in the Browser.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.website.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.website.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/open-website.json"
+      },
+      {
+        "id": "copy",
+        "summary": "Copy a contact, or one of its values, to the clipboard.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "contacts.contact.copy"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "contacts.contact.copy"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Contacts/copy.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke an arbitrary Contacts menu item through generic live-menu dispatch.",
+        "reason": "The generic app.menu.invoke callback reports dispatch only and has no semantic verifier.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Contacts"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/contacts/package.json",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-account-change-ui.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-agent-control.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-clipboard.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-create-edit-contract.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-deletion.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-dialogs.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-editor-changes.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-failure-visibility.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-fields-and-duplicates-ui.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-file-ui.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-list-name-visible.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-long-list-and-split.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-rpc-ownership-and-ui-calls.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-stored-markup.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-sync-failure-integration.test.js",
+          "subsystems/web-runtime/apps/contacts/tests/contacts-titlebar.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "read-state",
+          "list-contacts",
+          "find-contact",
+          "filter",
+          "select-contact",
+          "select-several",
+          "read-contact",
+          "open-editor",
+          "create-contact",
+          "update-contact",
+          "delete-contact",
+          "favorite-contact",
+          "merge-contacts",
+          "split",
+          "find-duplicates",
+          "open-duplicates",
+          "dismiss-duplicates",
+          "create-list",
+          "delete-list",
+          "list-membership",
+          "open-file",
+          "import-contacts",
+          "export-file",
+          "sync-contacts",
+          "decide-contact-change",
+          "decide-account",
+          "reach",
+          "open-website",
+          "copy"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-contacts-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-contacts-live.sh",
+          "scripts/test/contacts-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-state",
+          "list-contacts",
+          "filter",
+          "select-contact",
+          "select-several",
+          "read-contact",
+          "open-editor",
+          "split",
+          "find-duplicates",
+          "open-duplicates",
+          "dismiss-duplicates",
+          "create-list",
+          "delete-list",
+          "list-membership",
+          "open-file",
+          "export-file",
+          "reach",
+          "open-website",
+          "copy"
+        ]
+      },
+      {
+        "id": "installed-everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "contacts/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/contacts/tests/live/everyday.live.mjs",
+          "scripts/just/test-app-script.sh",
+          "scripts/test/live-app.mjs",
+          "scripts/test/dav-server.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "create-contact",
+          "update-contact",
+          "find-contact",
+          "favorite-contact",
+          "delete-contact",
+          "merge-contacts",
+          "import-contacts",
+          "sync-contacts",
+          "decide-contact-change",
+          "decide-account"
+        ],
+        "timeoutMs": 900000
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.Contacts"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "verification",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "open-editor"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Contacts"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-state",
+          "list-contacts",
+          "filter",
+          "select-contact",
+          "select-several",
+          "read-contact",
+          "open-editor",
+          "split",
+          "find-duplicates",
+          "dismiss-duplicates",
+          "create-list",
+          "delete-list",
+          "list-membership",
+          "open-file",
+          "export-file",
+          "reach",
+          "open-website",
+          "copy"
+        ]
+      },
+      {
+        "id": "live-more",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "contacts/tests/live/more.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/contacts/tests/live/more.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "verification"
+        ],
+        "jobs": [
+          "read-state",
+          "list-contacts",
+          "filter",
+          "select-contact",
+          "select-several",
+          "read-contact",
+          "open-editor",
+          "split",
+          "find-duplicates",
+          "open-duplicates",
+          "dismiss-duplicates",
+          "create-list",
+          "delete-list",
+          "list-membership",
+          "open-file",
+          "export-file",
+          "reach",
+          "open-website",
+          "copy"
+        ]
+      }
+    ]
+  }
+}

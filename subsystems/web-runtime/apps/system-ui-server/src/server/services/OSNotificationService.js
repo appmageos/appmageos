@@ -1,18 +1,22 @@
+import { openPrinterSettings } from "../helpers/failed-print.js";
+import { SENDER } from "../helpers/notification-sender.js";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { activeFocus, decide, listModes, normalizeMode, untilTime, BUILTIN_MODES, PRIORITIES } from "../desktop/FocusModes.js";
 import { NotificationSummarizer, summarizable } from "../desktop/NotificationSummaries.js";
 import { CLOSE_REASON, DEFAULT_ACTION, DbusNotificationSignals, dbusRecordId, normalizeDbusNotify } from "../desktop/FreedesktopNotifications.js";
 import { notifyHomeData } from "../desktop/HomeDataNotice.js";
 import { notifyCacheCleared } from "../desktop/CacheClearedNotice.js";
+import { notifySettingsDamaged } from "../desktop/SettingsDamagedNotice.js";
 import { serverText } from "../desktop/serverText.js";
 import { readsAsSystem } from "../permissions/SystemName.js";
 import { NetworkSignInNotice } from "../desktop/NetworkSignInNotice.js";
 import { LowSpaceNotice } from "../desktop/LowSpaceNotice.js";
+import { DiskNotConfirmedNotice } from "../desktop/DiskNotConfirmedNotice.js";
 import { humanOnlyError } from "../helpers/agent-actor.js";
 /** Where a first-party notification opens its app (launch options DesktopAppRegistryService knows). */
 const TARGET_KEYS = ["tab", "filePath", "url", "threadId", "contactId", "conversationId", "messageId", "eventId"];
 /** Who made a notification. Only the system's own can carry something that runs or opens (`runs` below). */
-export const SENDER = Object.freeze({ SYSTEM: "system", APP: "app", BUS: "bus" });
+export { SENDER };
 /** How many of the newest notifications a summary without a model carries. */
 const LATEST_WITHOUT_SUMMARY = 5;
 
@@ -58,6 +62,7 @@ export default class OSNotificationService extends BaseService {
   }
 
   async initialize() {
+    this._diskNotConfirmed = new DiskNotConfirmedNotice({ notifications: this, translate: () => serverText(this.appServer), log: this.log }).start();
     try { this.configService = await this.appServer.getService("OSConfigurationService"); } catch { this.configService = null; }
     try { await this.refreshFocus({ emit: false }); }
     catch (error) { this.log.warn(`Failed to load the focus mode: ${error.message}`); }
@@ -70,6 +75,7 @@ export default class OSNotificationService extends BaseService {
       notifyHomeData({ appServer: this.appServer, notifications: this, translate: serverText, log: this.log }).catch(() => {});
       // Caches the low-space valve cleared before this sign-in (appmage_cache_policy.py): say so once.
       notifyCacheCleared({ appServer: this.appServer, notifications: this, translate: serverText, log: this.log }).catch(() => {});
+      notifySettingsDamaged({ appServer: this.appServer, notifications: this, translate: serverText, log: this.log });
     }, 5_000);
     this._homeDataTimer.unref?.();
     // "Sign in to this network", once each time the network becomes blocked.
@@ -88,6 +94,7 @@ export default class OSNotificationService extends BaseService {
     this._destroyed = true;
     this._networkSignIn?.stop();
     this._lowSpace?.stop();
+    this._diskNotConfirmed?.stop();
     if (this._focusTimer) clearInterval(this._focusTimer);
     if (this._homeDataTimer) clearTimeout(this._homeDataTimer);
     this._focusTimer = null;
@@ -118,12 +125,16 @@ export default class OSNotificationService extends BaseService {
     }
   }
 
+  async _presenting() {
+    return Boolean((await Promise.resolve(this.appServer?.getService?.("PowerService")).catch(() => null))?.presenting);
+  }
+
   /** What is on screen for the automatic rules: a full-screen window, the screen being shared. */
   async _focusContext(settings) {
     const modes = listModes(settings);
     const wantsFullscreen = modes.some((m) => m.auto.fullscreen);
     const wantsShare = modes.some((m) => m.auto.screenShare);
-    const context = { fullscreen: false, screenShare: false };
+    const context = { fullscreen: false, screenShare: false, presenting: await this._presenting() };
     if (wantsFullscreen) {
       try {
         const windows = await (await this.appServer.getService("DesktopWindowService"))?.listWindows?.();
@@ -203,6 +214,8 @@ export default class OSNotificationService extends BaseService {
     const focusOnly = id !== "off" && Array.isArray(only) && only.length ? await this._focusPeople(only) : null;
     const saved = await this._saveNotificationSettings((s) => ({ ...s, focusMode: id === "off" && !until ? null : id, focusUntil: until, dndEnabled: id !== "off", focusOnly }));
     if ((saved?.focusMode ?? null) !== (id === "off" && !until ? null : id)) throw Object.assign(new Error("Focus mode readback did not match"), { code: "READBACK_FAILED" });
+    // Presentation mode holds notifications whatever is chosen here, so "off" ends it too.
+    if (id === "off" && await this._presenting()) await (await this.appServer.getService("PowerService")).setPresentation(false);
     const focus = await this.refreshFocus();
     return { success: true, ...this._focusView(focus) };
   }
@@ -327,13 +340,13 @@ export default class OSNotificationService extends BaseService {
 
   /**
    * "what did I miss?": one line over everything in the notification centre, plus the
-   * counts per app. The centre shows the same line, so both read one cached summary.
+   * counts per app. The centre shows the same line, so both read one cached summary. `items` are fewer, kept
+   * under a `name` of their own, for a conversation that may not be shown all.
    */
-  async summarizeAll() {
-    const items = this.notifications;
+  async summarizeAll({ items = this.notifications, name = "all" } = {}) {
     if (!items.length) return { summary: "", ai: false, reason: "nothing", count: 0, cached: false, apps: [] };
     const settings = (await this._notificationSettings()) ?? {};
-    const result = await this._summarizer().summarize("all", items, settings);
+    const result = await this._summarizer().summarize(name, items, settings);
     const apps = new Map();
     for (const n of items) apps.set(n.appName || "System", (apps.get(n.appName || "System") || 0) + 1);
     // With no summary written (summaries off, no model) the counts alone said "one from
@@ -418,9 +431,12 @@ export default class OSNotificationService extends BaseService {
       ? { name: String(notif.person.name || "").slice(0, 200), address: String(notif.person.address || "").slice(0, 320), phone: String(notif.person.phone || "").slice(0, 64) }
       : null;
     // The focus mode on now and the app's priority decide whether it pops up and sounds.
-    const settings = (await this._notificationSettings()) ?? {};
-    const focus = decide({ appId: notif.appId || null, urgency: notif.urgency, person, category: notif.category }, settings, new Date(), this.focus?.mode ? {} : await this._focusContext(settings));
-    if (notif.appId && notif.category !== "incoming-call") {
+    // Settings that can't be read now (a timer in the live session has no user) are the last ones read, so a
+    // focus mode that is on still holds this back.
+    const settings = (await this._notificationSettings()) ?? this._settingsSnapshot ?? {};
+    const focus = decide({ appId: notif.appId || null, urgency: notif.urgency, person, category: notif.category }, settings, new Date(), this.focus?.mode ? { presenting: await this._presenting() } : await this._focusContext(settings));
+    // A call, a reminder of an event and why a restart was stopped say something the app's own window doesn't.
+    if (notif.appId && !["incoming-call", "calendar-reminder", "session-end"].includes(notif.category)) {
       try {
         const windows = await this.appServer.getService("DesktopWindowService");
         if (await windows?.isAppFocused?.(notif.appId)) showToast = false;
@@ -432,7 +448,8 @@ export default class OSNotificationService extends BaseService {
       id,
       title: notif.title || "Notification",
       text: notif.text || notif.body || "",
-      time: "Now",
+      // When it came (ISO); the centre says "5 minutes ago". The word "Now" stayed on it for ever.
+      time: new Date().toISOString(),
       appName,
       // Pages use a "bi-" name as a class: one icon name, nothing after it.
       icon: String(notif.icon || "").startsWith("bi-") && !/^bi-[a-z0-9-]{1,60}$/u.test(notif.icon) ? "" : notif.icon || "",
@@ -442,6 +459,8 @@ export default class OSNotificationService extends BaseService {
       // (e.g. "org.appmage.AppCenter") — optional, falls back to just dismissing.
       appId: notif.appId || null,
       category: notif.category || "general",
+      // Kinds of the person's things a workflow read before it made this (PrivateNotifications.js).
+      ...(runs && notif.holds?.length ? { holds: notif.holds } : {}),
       urgency: ["low", "normal", "critical"].includes(notif.urgency) ? notif.urgency : "normal",
       persistent: Boolean(notif.persistent),
       // freedesktop "resident": stays after it is clicked or an action runs (until dismissed).
@@ -455,6 +474,8 @@ export default class OSNotificationService extends BaseService {
       sensitive: Boolean(notif.sensitive),
       // false -> notification center keeps it, but no transient toast pops.
       toast: notif.toast === false ? false : (showToast && focus.toast),
+      // How long a D-Bus sender wants it on screen (0: no end); without it the desktop decides.
+      ...(from === SENDER.BUS && lifetime?.timeout >= 0 ? { popupMs: lifetime.timeout } : {}),
       person,
       // How the focus mode treated it (the centre and the toast host read this).
       focus: { mode: focus.mode, reason: focus.reason, priority: focus.priority, held: !focus.toast },
@@ -478,7 +499,11 @@ export default class OSNotificationService extends BaseService {
     if (notif.id != null) this.notifications = this.notifications.filter((n) => n.id !== id);
     this.notifications.unshift(newNotif);
     if (this.notifications.length > 50) {
-      this._signalClosed(this.notifications.pop(), CLOSE_REASON.EXPIRED);
+      // The oldest goes, a critical one last: its pop-up stays until the person closes it.
+      const oldest = this.notifications.findLastIndex((n, index) => index > 0 && n.urgency !== "critical");
+      const [gone] = this.notifications.splice(oldest, 1); // -1: only critical ones, so the oldest of them
+      this.appServer?.io?.emit("notification-dismissed", { id: gone.id });
+      this._signalClosed(gone, CLOSE_REASON.EXPIRED);
     }
 
     // Positive values expire the record itself. Zero is indefinite and -1
@@ -583,7 +608,7 @@ export default class OSNotificationService extends BaseService {
   static ACTION_ALLOWLIST = {
     // "<Box> wants the microphone": Allow turns it on for that Box only.
     MachinesComponentRpc: ["allowBoxDevice"],
-    VoipRpc: ["answer", "reject", "hangup", "dial"],
+    VoipRpc: ["answer", "answerWithAgent", "reject", "hangup", "dial", "detachAgent", "answerConsult"],
     ChatRpc: ["markConversationRead", "quickReply"],
     // A reply to a mail from its notification.
     MailRpc: ["quickReply"],
@@ -595,13 +620,20 @@ export default class OSNotificationService extends BaseService {
     SessionEndRpc: ["cancelSchedule"],
     // "Allow <computer> to sync?" opens Settings; allowing happens there, never from the notification.
     AccountSyncRpc: ["openSettings"],
+    // "Your document wasn't printed" opens Settings at Printers.
+    SystemRpc: ["openPrinterSettings"],
     // "Sign in to this network" opens the portal page the connectivity signal names.
     PlatformRpc: ["openNetworkSignIn"],
+    // "Virtual machines and Android are now kept apart" opens Settings at Firewall.
+    FirewallRpc: ["openSettings"],
     // "Sign back in as ..." on the installed system's first login (the live session's account).
     AppMageAccountRpc: ["signBackIn", "dismissSignBackIn", "openAiUsage", "openPlan"],
     // A download from an app window (AppDownloadBridge.js): answered by the desktop, not by an RPC class.
     AppDownloadRpc: ["cancel", "retry"]
   };
+
+  /** Buttons with which the person speaks for themselves. Nobody presses them for the person, the Assistant neither. */
+  static PERSON_ONLY = new Set(["AiAgentRpc.answerApproval", "VoipRpc.answerConsult", "VoipRpc.detachAgent", "VoipRpc.answerWithAgent"]);
 
   /** Runs what a notification stores, with its creator's rights: only the system's own may run anything. */
   async _callRpc(rpcTarget, params, from) {
@@ -616,7 +648,8 @@ export default class OSNotificationService extends BaseService {
     }
     if (rpcName === "VoipRpc") {
       const voip = await this.appServer.getService("VoipService");
-      return methodName === "dial" ? voip.dial(params) : voip[methodName](params.callId);
+      if (methodName === "dial") return voip.dial(params);
+      return methodName === "answerConsult" ? voip.answerConsult(params.callId, params.answer) : voip[methodName](params.callId);
     }
     if (rpcName === "ChatRpc") {
       const chat = await this.appServer.getService("UnifiedChatService");
@@ -653,9 +686,13 @@ export default class OSNotificationService extends BaseService {
     if (rpcName === "PlatformRpc") {
       return (await this.appServer.getService("PlatformCapabilityService")).openNetworkSignIn();
     }
+    if (rpcName === "FirewallRpc") {
+      return (await this.appServer.getService("FirewallService")).openSettings();
+    }
     if (rpcName === "AccountSyncRpc") {
       return (await this.appServer.getService("AccountSyncService")).openSettings();
     }
+    if (rpcName === "SystemRpc") return openPrinterSettings(this.appServer);
     if (rpcName === "UpdateRpc") {
       // Downloading and installing need an administrator's approval, which Settings asks for.
       return (await this.appServer.getService("OSUpdateService")).openSettings();
@@ -670,8 +707,7 @@ export default class OSNotificationService extends BaseService {
     if (actions.length > 1) throw Object.assign(new Error("Notification action identity is ambiguous"), { code: "AMBIGUOUS_TARGET" });
     if (!actions.length) throw Object.assign(new Error("Notification action not found"), { code: "TARGET_NOT_FOUND" });
     const action = actions[0];
-    // An answer to the Assistant is the person's own to give.
-    if (!byPerson && String(action.rpc || "").startsWith("AiAgentRpc.")) throw humanOnlyError("NotificationRpc.invokeAction");
+    if (!byPerson && OSNotificationService.PERSON_ONLY.has(action.rpc)) throw humanOnlyError("NotificationRpc.invokeAction");
     // A D-Bus sender runs its own action: ActionInvoked to it, then closed unless resident.
     if (notification.dbus) {
       return this._runNotificationOperation(notification, async () => {

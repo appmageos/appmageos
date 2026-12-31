@@ -11,6 +11,7 @@
 //   - then it fades in over the old one (opacity only, composited), or appears at once when motion
 //     is reduced (the person's setting or the system's);
 //   - the next picture is fetched ahead at low priority, so the next change reads from the cache.
+import { painted } from "@appmage/app-sdk/component";
 
 /** Same as the server's SCREEN_WIDTHS (helpers/theme-thumbnails.js). */
 export const SCREEN_WIDTHS = Object.freeze([1280, 1920, 2560]);
@@ -147,7 +148,7 @@ export class WallpaperCrossfade {
     fade.style.transition = "none";
     fade.style.opacity = "0";
     fade.style.setProperty("background", background, "important");
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await painted();
     if (token !== this.token) return false;
     fade.style.transition = `opacity ${FADE_MS}ms var(--os-motion-easing-standard, ease)`;
     fade.style.opacity = "1";

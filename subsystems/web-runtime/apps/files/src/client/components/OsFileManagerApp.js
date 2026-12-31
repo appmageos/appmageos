@@ -1,8 +1,12 @@
-import { OsAppShellBase, path, command, state } from "@appmage/app-sdk";
+import { ownItems } from "../FolderTree.js";
+import { OsAppShellBase, path, command, state, watchUnhandledFailures } from "@appmage/app-sdk";
 import { FilesModel, SORT_FIELDS, VIEW_MODES } from "../FilesModel.js";
-import { FilesSearchModel, isTerminalSearchPhase } from "../FilesSearchModel.js";
-import { empty, pathSchema, conflict, idSchema } from "../FilesSchemas.js";
+import { FileTaskTracker } from "../FileTaskTracker.js";
+import { taskOutcome, mediaName, mediaReason } from "@appmage/app-sdk/tasks";
+import { FilesSearchModel } from "../FilesSearchModel.js";
+import { empty, pathSchema, conflict, extractConflict, idSchema } from "../FilesSchemas.js";
 import { readFilesConfig } from "../filesConfig.js";
+import { FilePrint } from "../FilePrint.js";
 import { fitColumns, dragLimit } from "../filesColumns.js";
 export class OsFileManagerApp extends OsAppShellBase {
   filesSearchState = state({
@@ -19,8 +23,8 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.searchModel.results(input));
 
   filesSearchStart = command({
-    id: "files.search.start", risk: "local-write",
-    description: "Start native regex search in the current folder/tab (name ignore-case or content case-sensitive). Verification confirms admission/ownership only; read search state for terminal completion.",
+    id: "files.search.start", risk: "local-write", everyday: true, sameAction: { "FileManagerRpc.cancelSearch": "A new search takes the place of the one shown in the window; the method stops any search, also another window's." },
+    description: "Search the current folder/tab for text as typed: names ignore case, contents are case-sensitive. In a name search with a *, * stands for any characters and ? for one (*.pdf). Verification confirms admission/ownership only; read search state for terminal completion.",
     inputSchema: { type: "object", properties: { query: { type: "string", maxLength: 512 }, mode: { type: "string", enum: ["name", "content"] }, recursive: { type: "boolean" }, extension: { type: "string", maxLength: 24 } }, required: ["query"], additionalProperties: false },
     enabled: () => this.searchModel.files.ready,
     timeoutMs: 20_000,
@@ -35,14 +39,15 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, ({ searchId, ...options }) => this.searchModel.owner(searchId, options));
 
   filesSearchCancel = command({
-    id: "files.search.cancel", risk: "local-write",
+    id: "files.search.cancel", risk: "local-write", everyday: true, sameAction: { "FileManagerRpc.cancelSearch": "Stops the search shown in the window; the method stops any search, also another window's." },
     description: "Stop one exact current search via its owned child handle. Completed searches remain completed; cancellation never adopts another search.",
     inputSchema: { type: "object", properties: { searchId: idSchema }, required: ["searchId"], additionalProperties: false },
-    verify: async (_input, result) => ({ passed: isTerminalSearchPhase((await this.searchModel.owner(result.searchId)).phase), scope: "search-terminal" })
+    verify: async (_input, result) => ({ passed: await this.searchModel.ended(result.searchId), scope: "search-terminal" })
   }, input => this.searchModel.cancel(input));
 
   filesSearchClear = command({
-    id: "files.search.clear", risk: "destructive",
+    id: "files.search.clear", risk: "local-write", everyday: true,
+    sameAction: { "FileManagerRpc.cancelSearch": "Goes back from the search shown in the window to its folder; the method stops any search, also another window's." },
     description: "Retire current search and restore a completed listing of the current folder in the same tab.",
     inputSchema: empty,
     enabled: () => this.searchModel.files.ready,
@@ -51,7 +56,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, () => this.searchModel.clear());
 
   filesState = state({
-    id: "files.state",
+    id: "files.state", private: { none: "the folders open in the window and how they are shown, no file names" }, returns: "others",
     description: "Read the bounded Files state: tabs, current path, load phase, history, view, sort, hidden-file and panel settings, selection count. Never lists file names.",
     inputSchema: empty,
     subscribe: notify => this.model.subscribe(notify)
@@ -65,7 +70,8 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.entries(input));
 
   filesNavigate = command({
-    id: "files.navigate", risk: "local-write", paths: { path: "read" },
+    id: "files.navigate", risk: "local-write", everyday: true, paths: { path: "read" },
+    intents: ["open my downloads", "open the folder", "go to my documents"],
     description: "Open a folder in the active tab by canonical absolute path (or ~ / ~/sub). Verified by the completed listing of that exact folder in the same tab.",
     inputSchema: { type: "object", properties: { path: pathSchema }, required: ["path"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -77,7 +83,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.navigate(input));
 
   filesHistoryGo = command({
-    id: "files.history.go", risk: "local-write",
+    id: "files.history.go", risk: "local-write", everyday: true,
     description: "Go back or forward in the tab's history, or up to the parent folder.",
     inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["back", "forward", "up"] } }, required: ["direction"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -86,7 +92,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.goHistory(input));
 
   filesRefresh = command({
-    id: "files.refresh", risk: "local-write",
+    id: "files.refresh", risk: "local-write", everyday: true,
     description: "Reload the current folder; verified by a newer completed listing.",
     inputSchema: empty,
     enabled: () => this.model.ready,
@@ -99,16 +105,25 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, () => this.model.refresh());
 
   filesViewSet = command({
-    id: "files.view.set", risk: "local-write",
+    id: "files.view.set", intents: ["show the files as a list with details", "show files as icons", "list view", "tree view"], risk: "local-write", everyday: true,
     description: "Switch between icon, grid (details) and tree views.",
     inputSchema: { type: "object", properties: { mode: { type: "string", enum: VIEW_MODES } }, required: ["mode"], additionalProperties: false },
     enabled: () => this.model.ready,
     verify: (input) => ({ passed: this.model.app.viewMode === input.mode && this.model.app.browser?.viewMode === input.mode })
   }, input => this.model.setView(input));
 
+  filesTreeSetOpen = command({
+    id: "files.tree.set-open", risk: "local-write", paths: { path: "read" },
+    description: "Open or close one shown folder in the tree view, as its arrow does. The folder that the window shows does not change.",
+    inputSchema: { type: "object", properties: { path: { type: "string", maxLength: 4096 }, open: { type: "boolean" } }, required: ["path", "open"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: (input, result) => ({ passed: result.open === input.open && this.model.app.browser.tree.isOpen(result.path) === input.open })
+  }, input => this.model.setFolderOpen(input));
+
   filesTerminalSetOpen = command({
-    id: "files.terminal.set-open", risk: "local-write",
-    description: "Show or hide the embedded terminal drawer. Opening starts ONE shell that belongs to this window and is terminated when the window closes; the user's Terminal app sessions are never adopted or changed. The shell starts in the folder shown when the drawer first opens and never follows later folder changes (state reports followsFolder false). Verified by the bounded drawer state and, when opening, by the owning PTY service listing the drawer's shell as not exited. Hiding keeps the shell for the life of the window. There is no input or output command.",
+    id: "files.terminal.set-open", intents: ["open the terminal at the bottom of files", "terminal in the files window"], risk: "local-write",
+    description: "Show or hide the embedded terminal drawer. Opening starts ONE shell that belongs to this window and is terminated when the window closes; the user's Terminal app sessions are never adopted or changed. The shell starts in the folder shown when the drawer first opens and never follows later folder changes (state reports followsFolder false). Opening answers sessionIds: with them TerminalRpc.writeInput types into the drawer and TerminalRpc.readOutputSnapshot reads it. Verified by the bounded drawer state and, when opening, by the owning PTY service listing the drawer's shell as not exited. Hiding keeps the shell for the life of the window. There is no input or output command.",
     inputSchema: { type: "object", properties: { open: { type: "boolean" } }, required: ["open"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 30_000,
@@ -121,7 +136,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.setTerminalOpen(input));
 
   filesSortSet = command({
-    id: "files.sort.set", risk: "local-write",
+    id: "files.sort.set", risk: "local-write", everyday: true,
     description: "Sort the folder by name, size, type or date, ascending or descending.",
     inputSchema: { type: "object", properties: { by: { type: "string", enum: SORT_FIELDS }, order: { type: "string", enum: ["asc", "desc"] } }, required: ["by", "order"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -129,7 +144,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.setSort(input));
 
   filesHiddenSet = command({
-    id: "files.hidden.set", risk: "local-write",
+    id: "files.hidden.set", risk: "local-write", everyday: true,
     description: "Show or hide dot-files. Verified against an independent listing with the same setting.",
     inputSchema: { type: "object", properties: { show: { type: "boolean" } }, required: ["show"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -141,7 +156,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.setHidden(input));
 
   filesPanelsSet = command({
-    id: "files.panels.set", risk: "local-write",
+    id: "files.panels.set", intents: ["open the preview panel", "show the preview panel", "hide the sidebar", "show the properties panel"], risk: "local-write", everyday: true,
     description: "Show or hide the preview panel and sidebar, widen the preview, or choose the right-hand tab (preview or properties).",
     inputSchema: { type: "object", properties: { preview: { type: "boolean" }, sidebar: { type: "boolean" }, widePreview: { type: "boolean" }, rightTab: { type: "string", enum: ["preview", "properties"] } }, additionalProperties: false },
     enabled: () => this.model.ready,
@@ -158,7 +173,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.newTab(input));
 
   filesTabSelect = command({
-    id: "files.tab.select", risk: "local-write",
+    id: "files.tab.select", risk: "local-write", everyday: true,
     description: "Activate one tab by exact id.",
     inputSchema: { type: "object", properties: { tabId: { type: "string", maxLength: 128 } }, required: ["tabId"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -174,7 +189,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.closeTab(input));
 
   filesSelectionSet = command({
-    id: "files.selection.set", risk: "local-write", paths: { "paths[]": "read" },
+    id: "files.selection.set", risk: "local-write", everyday: true, paths: { "paths[]": "read" },
     description: "Select exactly the given entries of the current folder (paths, at most 200) or all/none.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 200, items: pathSchema }, all: { type: "boolean" } }, additionalProperties: false },
     enabled: () => this.model.ready,
@@ -193,11 +208,21 @@ export class OsFileManagerApp extends OsAppShellBase {
     verify: (_input, result) => ({ passed: typeof result.path === "string" && result.path.length > 0 })
   }, input => this.model.readEntry(input));
 
+  filesEntryPrint = command({
+    id: "files.entry.print", risk: "local-write", paths: { "paths[]": "read" },
+    description: "Print up to 50 pictures and text files: opens the print window with each file on a new page; the person chooses the printer there. A PDF, office document or web page is taken alone and opens in its own app (openedInApp), where it is printed. Videos, archives and folders are refused.",
+    intents: ["print this file", "print these photos", "print notes.txt"],
+    inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema } }, required: ["paths"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 30_000,
+    verify: (_input, result) => ({ passed: result.printWindowOpened === true || result.openedInApp === true })
+  }, input => this.model.printEntries(input));
+
   filesEntryCreate = command({
-    id: "files.entry.create", risk: "local-write", paths: { parentPath: "write" },
+    id: "files.entry.create", risk: "local-write", paths: { parentPath: "write, named name" },
     description: "Create an empty file or a folder with an exact name in the current folder (or parentPath). Never replaces an existing entry. Confirmed by listing the parent.",
     inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["file", "folder"] }, name: { type: "string", maxLength: 255 }, parentPath: pathSchema }, required: ["kind", "name"], additionalProperties: false },
-    enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
+    enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: async (_input, result) => {
       const entry = await this.model.find(result.path);
@@ -206,10 +231,10 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.createEntry(input));
 
   filesEntryRename = command({
-    id: "files.entry.rename", risk: "local-write", paths: { path: "write-tree" },
+    id: "files.entry.rename", risk: "local-write", loses: { onConflict: "replace" }, paths: { path: "write-tree, renamed newName" },
     description: "Rename one entry within its folder. Refuses when the new name exists unless onConflict is 'replace'. Confirmed by the old name being gone and the new one present with the same size and digest.",
     inputSchema: { type: "object", properties: { path: pathSchema, newName: { type: "string", maxLength: 255 }, onConflict: conflict }, required: ["path", "newName"], additionalProperties: false },
-    enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
+    enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: async (_input, result) => {
       const moved = await this.model.until(async () => (await this.model.find(result.to)) && !(await this.model.find(result.from)));
@@ -220,15 +245,15 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.renameEntry(input));
 
   filesEntryTransfer = command({
-    id: "files.entry.transfer", risk: "outward", paths: { "paths[]": "read-tree", targetDirectory: "write" },
-    description: "Copy or move up to 50 entries into a folder. Refuses name collisions unless onConflict is 'replace'. Runs as a background task; confirmed by the destination entries (with matching SHA-256 for files up to 8 MB) and, for moves, the sources being gone.",
+    id: "files.entry.transfer", risk: "outward",
+    sameAction: { "FileManagerRpc.copyOrMove": "The word transfer makes the command ask; both copy or move on this computer and send nothing." }, paths: { "paths[]": "read-tree, write-tree if move", targetDirectory: "write, named paths[]" },
+    description: "Copy or move up to 50 entries into a folder. Refuses name collisions unless onConflict is 'replace'. Runs as a background task without a time limit that also survives closing Files. Result state 'completed': confirmed by the destination entries (with matching SHA-256 for small files) and, for moves, the sources being gone. Result state 'running': NOT finished yet; read the task by its taskId in the background tasks, or stop it with files.task.cancel.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema }, targetDirectory: pathSchema, move: { type: "boolean" }, onConflict: conflict }, required: ["paths", "targetDirectory"], additionalProperties: false },
-    enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
+    enabled: () => this.model.ready,
     timeoutMs: 30_000,
     verify: async (_input, result) => {
       // the exact owning task must be terminal and every path must have ended copied or moved
-      const taskProblem = this.model.taskFailure(await this.model.awaitTask(result.taskId), ["copied", "moved"]);
-      if (taskProblem) return { passed: false, ...taskProblem };
+      if (result.state !== "completed") return this.model.stillRunning(result) || { passed: false, reason: "task-not-terminal" };
       const checks = await Promise.all(result.plan.map(async item => {
         const destination = item.sameDirectory ? null : `${result.target === "/" ? "" : result.target}/${item.name}`;
         if (item.sameDirectory) {
@@ -243,45 +268,44 @@ export class OsFileManagerApp extends OsAppShellBase {
       }));
       return { passed: checks.every(Boolean), transferred: checks.filter(Boolean).length };
     }
-  }, input => this.model.transfer(input));
+  }, async input => this.model.settled(await this.model.transfer(input), ["copied", "moved"]));
 
   filesArchiveCompress = command({
-    id: "files.archive.compress", risk: "local-write", paths: { "paths[]": "read-tree", targetDirectory: "write" },
+    id: "files.archive.compress", risk: "local-write", loses: { onConflict: "replace" }, paths: { "paths[]": "read-tree", targetDirectory: "write, named archiveName" },
     description: "Create a NEW archive (zip, tar.gz or tar.xz) from up to 50 entries of one folder. The name must end with the format; an existing archive is refused unless onConflict is 'replace'. Confirmed by the exact owning task result and by the archive's own listing.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema }, archiveName: { type: "string", maxLength: 255 }, format: { type: "string", enum: ["zip", "tar.gz", "tar.xz"] }, targetDirectory: pathSchema, onConflict: conflict }, required: ["paths", "archiveName", "format"], additionalProperties: false },
-    enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
+    enabled: () => this.model.ready,
     timeoutMs: 30_000,
     verify: async (_input, result) => {
-      const taskProblem = this.model.taskFailure(await this.model.awaitTask(result.taskId), ["created"]);
-      if (taskProblem) return { passed: false, ...taskProblem };
+      if (result.state !== "completed") return this.model.stillRunning(result) || { passed: false, reason: "task-not-terminal" };
       const listing = await this.model.until(async () => { try { return await this.model.list(result.archivePath); } catch { return null; } }, this.model.transferWaitMs);
       const inside = new Set((listing?.files || []).map(item => String(item.name).split("/")[0]));
       const missing = result.names.filter(name => !inside.has(name));
       return { passed: Boolean(listing) && missing.length === 0, entries: inside.size, missing: missing.slice(0, 8) };
     }
-  }, input => this.model.compress(input));
+  }, async input => this.model.settled(await this.model.compress(input), ["created"]));
 
   filesArchiveExtract = command({
-    id: "files.archive.extract", risk: "local-write", paths: { archivePath: "read", targetDirectory: "write" },
-    description: "Extract an archive into a folder (the archive's folder by default). Every top-level entry is published with the conflict policy; an existing name is refused per entry unless onConflict is 'replace'. Confirmed by the exact owning task result and by every top-level entry existing in the target.",
-    inputSchema: { type: "object", properties: { archivePath: pathSchema, targetDirectory: pathSchema, onConflict: conflict }, required: ["archivePath"], additionalProperties: false },
-    enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
+    id: "files.archive.extract", risk: "local-write", loses: { onConflict: "replace" }, paths: { archivePath: "read, write-into its folder unless targetDirectory", targetDirectory: "write-into" },
+    description: "Extract an archive into a folder (the archive's folder by default). Every top-level entry is published with the conflict policy. For a name that is there already: 'refuse' (default, that entry fails), 'replace', 'keep-both' (the new one gets a number) or 'skip'. Confirmed by the exact owning task result and by every top-level entry existing in the target.",
+    inputSchema: { type: "object", properties: { archivePath: pathSchema, targetDirectory: pathSchema, onConflict: extractConflict }, required: ["archivePath"], additionalProperties: false },
+    enabled: () => this.model.ready,
     timeoutMs: 30_000,
     verify: async (_input, result) => {
-      const taskProblem = this.model.taskFailure(await this.model.awaitTask(result.taskId), ["extracted"]);
-      if (taskProblem) return { passed: false, ...taskProblem };
+      if (result.state !== "completed") return this.model.stillRunning(result) || { passed: false, reason: "task-not-terminal" };
       const present = await Promise.all(result.names.map(name => this.model.until(async () => this.model.find(`${result.target === "/" ? "" : result.target}/${name}`), this.model.transferWaitMs)));
       return { passed: present.every(Boolean), extracted: present.filter(Boolean).length };
     }
-  }, input => this.model.extract(input));
+  }, async input => this.model.settled(await this.model.extract(input), ["extracted", "skipped"]));
 
   filesEntryTrash = command({
     id: "files.entry.trash", risk: "destructive", paths: { "paths[]": "write-tree" },
     description: "Move up to 50 entries to the Trash (reversible). Protected folders (home and the standard folders) are refused. Confirmed by the sources being gone and new Trash entries appearing.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema } }, required: ["paths"], additionalProperties: false },
-    enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
-    timeoutMs: 20_000,
+    enabled: () => this.model.ready,
+    timeoutMs: 30_000,
     verify: async (_input, result) => {
+      if (this.model.stillRunning(result)) return this.model.stillRunning(result);
       const gone = await Promise.all(result.sources.map(source => this.model.until(async () => !(await this.filesEntryExists(source)))));
       const trash = (await this.model.list(result.trashDir)).files.map(item => item.name);
       const added = trash.filter(name => !result.trashBefore.includes(name));
@@ -290,12 +314,13 @@ export class OsFileManagerApp extends OsAppShellBase {
   }, input => this.model.trash(input));
 
   filesEntryRestore = command({
-    id: "files.entry.restore", risk: "local-write", paths: { "paths[]": "write" },
+    id: "files.entry.restore", risk: "local-write", paths: { "paths[]": "write, from trash" },
     description: "Restore up to 50 Trash entries to their original locations. Refuses when the original location is occupied. Confirmed by the original reappearing and the Trash entry going away.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema } }, required: ["paths"], additionalProperties: false },
     enabled: () => this.model.ready,
-    timeoutMs: 20_000,
+    timeoutMs: 30_000,
     verify: async (_input, result) => {
+      if (this.model.stillRunning(result)) return this.model.stillRunning(result);
       const back = await Promise.all(result.plan.map(async item => Boolean(await this.model.until(() => this.filesEntryExists(item.original))) && !(await this.filesEntryExists(item.trashPath))));
       return { passed: back.every(Boolean) };
     }
@@ -303,17 +328,46 @@ export class OsFileManagerApp extends OsAppShellBase {
 
   filesEntryDelete = command({
     id: "files.entry.delete", risk: "destructive", paths: { "paths[]": "write-tree" },
-    description: "DESTRUCTIVE and irreversible. Permanently delete up to 50 named entries. Protected folders are refused. Emptying the whole Trash is not available. Confirmed by the sources being gone.",
+    description: "DESTRUCTIVE and irreversible. Permanently delete up to 50 named entries. Protected folders are refused. To empty the whole Trash use FileManagerRpc.emptyTrash. Confirmed by the sources being gone.",
     inputSchema: { type: "object", properties: { paths: { type: "array", maxItems: 50, items: pathSchema } }, required: ["paths"], additionalProperties: false },
-    enabled: () => this.model.ready && !this.model.app.currentTab?.readOnly,
+    enabled: () => this.model.ready,
     timeoutMs: 30_000,
     verify: async (_input, result) => {
-      const taskProblem = this.model.taskFailure(await this.model.awaitTask(result.taskId, 20_000), ["deleted", "absent"]);
-      if (taskProblem) return { passed: false, ...taskProblem };
-      const gone = await Promise.all(result.sources.map(source => this.model.until(async () => !(await this.filesEntryExists(source)), 20_000)));
+      if (result.state !== "completed") return this.model.stillRunning(result) || { passed: false, reason: "task-not-terminal" };
+      const gone = await Promise.all(result.sources.map(source => this.model.until(async () => !(await this.filesEntryExists(source)))));
       return { passed: gone.every(Boolean), deleted: gone.filter(Boolean).length };
     }
-  }, input => this.model.deleteEntries(input));
+  }, async input => this.model.settled(await this.model.deleteEntries(input), ["deleted", "absent"]));
+
+  filesDiskOpen = command({
+    id: "files.disk.open", risk: "local-write", paths: { disk: "none" },
+    description: "Open a plugged-in USB stick, card or external disk by its id or name (files.state lists them) and return its folder.",
+    inputSchema: { type: "object", properties: { disk: { type: "string", maxLength: 128 } }, required: ["disk"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 30_000,
+    verify: async (_input, result) => ({ passed: Boolean(result.path) && Array.isArray((await this.rpc("FileManagerRpc.listDirectory", { directoryPath: result.path }))?.files) })
+  }, input => this.model.removableDisk("open", input));
+
+  filesDiskEject = command({
+    id: "files.disk.eject", risk: "local-write", intents: ["eject the usb stick in files"], paths: { disk: "none" },
+    description: "Write everything out and eject a USB stick, card or external disk by its id or name. It may be pulled out only when safeToRemove is true; state writing means it is still going on and a notification follows.",
+    inputSchema: { type: "object", properties: { disk: { type: "string", maxLength: 128 } }, required: ["disk"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 30_000,
+    verify: (_input, result) => result.state === "writing" ? { passed: true, finished: false } : { passed: result.safeToRemove }
+  }, input => this.model.removableDisk("eject", input));
+
+  filesTaskCancel = command({
+    id: "files.task.cancel", risk: "local-write", intents: ["cancel the running copy", "stop copying the files"],
+    description: "Stop one running copy, move, deletion or archive task by its exact taskId. Items that were already finished stay; the item in progress is left out completely and its original is kept. Confirmed by the task's own state.",
+    inputSchema: { type: "object", properties: { taskId: { type: "string", maxLength: 128 } }, required: ["taskId"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: async (_input, result) => {
+      const task = await this.model.awaitTask(result.taskId, 8000);
+      return { passed: Boolean(task), state: task?.status || null, done: task ? taskOutcome(task).done : null };
+    }
+  }, input => this.model.cancelTask(input));
 
   async filesEntryExists(entryPath) { return Boolean(await this.model.find(entryPath)); }
   filesStem(name) { return name.replace(/\.[^.]*$/u, ""); }
@@ -819,6 +873,8 @@ export class OsFileManagerApp extends OsAppShellBase {
     // listing, watching and PTY work remain in operational initialization.
     this.model = new FilesModel({ app: this, isLive: () => !this.destroyed });
     this.model.search = this.searchModel = new FilesSearchModel(this.model);
+    this.fileTasks = new FileTaskTracker({ rpc: (method, params) => this.rpc(method, params), socket: this.appClient?.rpcClient?.socket, log: this.log,
+      onChange: () => { if (this.fileTasks.last && this.fileTasks.last !== this._spaceTask) { this._spaceTask = this.fileTasks.last; void this.refreshSpace(); } this.statusBar?.setTasks?.(this.fileTasks.active, this.fileTasks.last, this.fileTasks.uploading); this.applicationContract?.notify?.("files.state"); } });
     // Bind socket events
     this.setupSocketListeners();
   }
@@ -876,7 +932,16 @@ export class OsFileManagerApp extends OsAppShellBase {
     };
     try { localStorage.setItem("appmage.files.config", JSON.stringify(config)); } catch { /* storage unavailable: the layout lasts for this session only */ }
   }
+  /** Until this has finished once, Files has not started: a failure then is shown in the window, never only logged. */
   async initialize() {
+    try { await this._startUp(); }
+    catch (error) {
+      this.log.error("Files did not start", { code: error?.code, error: error?.message });
+      if (!this.destroyed) this.showCrashScreen();
+      throw error;
+    }
+  }
+  async _startUp() {
     this.createShell();
     this.setWindowTitle(this.t("Files"));
     // Enforce default start within user Home if the saved/default path
@@ -910,7 +975,7 @@ export class OsFileManagerApp extends OsAppShellBase {
     const navDiv = this.el("div", "ofm-nav-buttons");
     this.backBtn = this.button("ofm-nav-btn", '<i class="bi bi-arrow-left"></i>', () => this.run("files.history.go", { direction: "back" }));
     this.forwardBtn = this.button("ofm-nav-btn", '<i class="bi bi-arrow-right"></i>', () => this.run("files.history.go", { direction: "forward" }));
-    this.upBtn = this.button("ofm-nav-btn", '<i class="bi bi-arrow-up"></i>', () => this.run("files.history.go", { direction: "up" }));
+    this.upBtn = this.button("ofm-nav-btn", '<i class="bi bi-arrow-up"></i>', () => this.navigateUp());
     this.refreshBtn = this.button("ofm-nav-btn", '<i class="bi bi-arrow-clockwise"></i>', () => this.run("files.refresh"));
     this.backBtn.title = this.t("Back");
     this.forwardBtn.title = this.t("Forward");
@@ -1102,6 +1167,10 @@ export class OsFileManagerApp extends OsAppShellBase {
     };
     window.addEventListener("pointerdown", this._onWindowPointerDownForSearchFilter);
     await super.initialize();
+    this._started = true;
+    document.getElementById?.("ofm-crash-screen")?.remove();   // a stray failure on the way did not stop the start
+    // Copies that were started earlier, or by the Assistant, go on without this window: show them here too.
+    void this.fileTasks.start();
     // Auto-restore terminal if it was expanded in the previous session
     if (this.terminalExpanded) {
       this.terminalExpanded = false; // the drawer reports itself open only once its own shell exists
@@ -1120,13 +1189,67 @@ export class OsFileManagerApp extends OsAppShellBase {
     }
   }
 
-  /** Fire-and-forget form for event handlers: failures are logged and recorded, never thrown into the DOM event. */
+  /** Fire-and-forget form for event handlers: a failure is told to the person, logged and recorded, never thrown into the DOM event. */
   run(id, input = {}) {
     return this.execute(id, input).catch(error => {
       this.log.warn("Files command failed", { commandId: id, code: error.code, message: error.message });
       this.lastCommandError = error;
+      // Overtaken by the person's next step (another folder, another tab): nothing to tell.
+      if (error.code !== "STALE_TARGET") this.tellFailure(error, /^files\.(?:navigate|history\.go|refresh)$/u.test(id) ? this.t("The folder could not be opened.") : undefined);
       return null;
     });
+  }
+
+  /** Print from the menu: says where a document is printed, and why a file could not be. */
+  async printFiles(paths) {
+    const say = (text, type) => this.appClient?.notifier?.toast?.(text, { type });
+    try {
+      const { openedInApp } = await this.execute("files.entry.print", { paths });
+      if (openedInApp) say(this.t("“{name}” opens in its app. Print it there.", { name: path.basename(paths[0]) }), "info");
+    } catch (error) {
+      this.log.warn("Files could not print", { code: error?.code, message: error?.message });
+      say(this.t(error?.code === "CANNOT_PRINT" ? "This can't be printed from Files. Open it in its app and print it there." : "The file could not be printed."), "warning");
+    }
+  }
+
+  /**
+   * A copy, move or deletion the person asked for: starts it, then follows it for as long as it takes. The window stays
+   * usable, and the folder view and the failure message come when the task has really ended.
+   * Resolves once the task is running; throws when it could not start.
+   */
+  async startFileTask(kind, input, title) {
+    const start = { delete: "deleteEntries", compress: "compress", extract: "extract" }[kind] || "transfer";
+    const started = await this.model[start](input);
+    if (!started.taskId) throw this.model.taskError(null);
+    void this.fileTasks.waitFor(started.taskId).then(async task => {
+      if (!task || this.destroyed) return;
+      await this.refreshWorkspace();
+      if (task.status === "failed") await this.browser?.reportFailure(title, this.model.taskError(task));
+    }).catch(error => this.log.warn("The end of a file task could not be shown", { error: error?.message }));
+    return started;
+  }
+
+  /** The person's click on a disk or its Eject button; what went wrong is said in a dialog, never only logged. */
+  async useDisk(action, disk) {
+    try {
+      const result = await this.execute(`files.disk.${action}`, { disk: disk.id });
+      const folder = (result?.result ?? result)?.path;
+      if (action === "open" && folder) await this.navigateTo(folder);
+      return true;
+    } catch (error) {
+      this.log.warn("A disk could not be used", { action, code: error?.answer?.code || error?.code });
+      const t = (key, params) => this.t(key, params);
+      const title = action === "eject" ? t("{name} was not ejected", { name: mediaName(t, disk) }) : t("{name} could not be opened", { name: mediaName(t, disk) });
+      await this.browser?.reportFailure(title, { message: mediaReason(t, error?.answer || { code: error?.details?.reason || error?.reason }) });
+      return false;
+    }
+  }
+  /** A disk was ejected or pulled out: no tab stays in a folder that is gone. */
+  leaveFolders(gone) {
+    const inside = place => gone.some(root => place === root || String(place).startsWith(`${root}/`));
+    for (const tab of this._tabs) if (tab.id !== this.activeTabId && inside(tab.path)) Object.assign(tab, { path: "~", history: ["~"], historyIndex: 0, selectedItems: [] });
+    if (inside(this.currentPath)) void this.navigateTo("~");
+    else this.updateTabs?.();
   }
 
   /** The width the three columns share: the workspace row, or the window before it is laid out. */
@@ -1303,6 +1426,7 @@ export class OsFileManagerApp extends OsAppShellBase {
     this._directoryChangedHandler = ({ directoryPath, event, itemPath }) => {
       if (this.searchModel?.current) return; // search owns the browser until clear/navigation
       if (directoryPath === this.currentPath) {
+        if (itemPath) this.browser?.previews?.forget(itemPath);
         if (event === "change") {
           // Ignore log files and temp files to avoid infinite loops
           if (itemPath && (itemPath.endsWith(".log") || itemPath.includes("uwsm-start") || itemPath.includes(".temp"))) {
@@ -1311,6 +1435,8 @@ export class OsFileManagerApp extends OsAppShellBase {
           // Throttle change events to at most once per 2 seconds
           const now = Date.now();
           if (now - lastChangeTime < 2000) {
+            // The last change counts too: without it the list would keep showing the state before.
+            this._lateRefresh ||= setTimeout(() => { this._lateRefresh = null; lastChangeTime = Date.now(); if (directoryPath === this.currentPath && !this.searchModel?.current) this.refreshWorkspace(); }, 2000 - (now - lastChangeTime));
             return;
           }
           lastChangeTime = now;
@@ -1348,7 +1474,7 @@ export class OsFileManagerApp extends OsAppShellBase {
   registerHotkeys() {
     this.registerHotkey("toggle-hidden", { key: "h", ctrlKey: true }, this.t("Toggle Hidden Files"), () => this.run("files.hidden.set", { show: !this.showHidden }));
     this.registerHotkey("refresh", { key: "r", ctrlKey: true }, this.t("Refresh List"), () => this.run("files.refresh"));
-    this.registerHotkey("go-parent", { key: "Backspace" }, this.t("Go to parent directory"), () => this.run("files.history.go", { direction: "up" }));
+    this.registerHotkey("go-parent", { key: "Backspace" }, this.t("Go to parent directory"), () => this.navigateUp());
     this.registerHotkey("toggle-preview", { key: "p", ctrlKey: true }, this.t("Toggle Preview Panel"), () => this.run("files.panels.set", { preview: !this.previewExpanded }));
     this.registerHotkey("search-focus", { key: "f", ctrlKey: true }, this.t("Focus Search"), () => this.searchInput.focus());
     this.registerHotkey("copy", { key: "c", ctrlKey: true }, this.t("Copy Selection"), () => {
@@ -1362,6 +1488,7 @@ export class OsFileManagerApp extends OsAppShellBase {
       const readOnly = Boolean(this.currentTab.readOnly);
       if (!readOnly && this.browser) this.browser.pasteClipboard();
     });
+    this.registerHotkey("undo", { key: "z", ctrlKey: true }, this.t("Undo"), () => void this.browser?.undoLast());
     this.registerHotkey("delete", { key: "Delete" }, this.t("Move to Trash"), () => {
       const readOnly = Boolean(this.currentTab.readOnly);
       if (!readOnly && this.browser) this.browser.trashSelected();
@@ -1388,7 +1515,13 @@ export class OsFileManagerApp extends OsAppShellBase {
   navigateTo(targetPath, skipHistory = false) {
     if (skipHistory) return this.navigateDirect(targetPath, true);
     const normalized = typeof targetPath === "string" && targetPath.startsWith("/") ? path.normalize(targetPath) : targetPath;
-    return this.run("files.navigate", { path: normalized });
+    return this.execute("files.navigate", { path: normalized }).catch(async error => {
+      this.log.warn("A folder did not open", { code: error.code, message: error.message });
+      this.lastCommandError = error;
+      // Another folder was chosen meanwhile, or the window closed: nothing to tell.
+      if (error.code === "TARGET_NOT_FOUND" && !this.destroyed) await this.browser?.reportNotOpened(normalized, { code: this.rejectedNavigation?.code });
+      return null;
+    });
   }
   /**
    * Navigate this tab to targetPath. The path and the history entry are committed only after the listing for that exact
@@ -1408,7 +1541,7 @@ export class OsFileManagerApp extends OsAppShellBase {
         this.backBtn.disabled = this.historyIndex <= 0;
         this.forwardBtn.disabled = this.historyIndex >= this.history.length - 1;
         await this.updateWorkspace().catch(() => {});
-        this.rejectedNavigation = { path: targetPath, at: Date.now() };
+        this.rejectedNavigation = { path: targetPath, at: Date.now(), code: loadState.errorCode };
       }
       return loadState;
     }
@@ -1437,12 +1570,25 @@ export class OsFileManagerApp extends OsAppShellBase {
     // foreground program owns it. The drawer reports followsFolder:false instead.
     return loadState;
   }
+  /** Nothing is above "/": the Up button is off there and Backspace does nothing. */
+  get atTop() { return this.currentPath === "/" || this.currentPath === ""; }
   navigateUp() {
-    if (this.currentPath === "/" || this.currentPath === "") return;
+    if (this.atTop) return;
     this.run("files.history.go", { direction: "up" });
   }
   navigateHistory(direction) {
+    const next = this.historyIndex + (direction < 0 ? -1 : 1);
+    if (next < 0 || next >= this.history.length) return;
     this.run("files.history.go", { direction: direction < 0 ? "back" : "forward" });
+  }
+  /** The free space shown is the one of the disk the open folder is on: measured again with every listing and after every file task. */
+  async refreshSpace() {
+    const directoryPath = this.currentPath;
+    let space = null;
+    try { space = await this.rpc("FileManagerRpc.getFreeSpace", { directoryPath }); } catch { /* unknown: nothing is shown */ }
+    if (this.currentPath !== directoryPath || !this.statusBar) return;
+    this.space = space;
+    this.statusBar.setSpace?.(space);
   }
   async refreshWorkspace() {
     await this.updateWorkspace({ refreshCloudDrive: true });
@@ -1459,6 +1605,7 @@ export class OsFileManagerApp extends OsAppShellBase {
     this.workspaceLoadState = { tabId, directoryPath, loadId, phase: "loading", entryCount: null };
     const isCurrent = () => this._workspaceLoadId === loadId && String(this.activeTabId) === tabId && this.currentPath === directoryPath;
     this.breadcrumbs.setPath(directoryPath);
+    if (this.upBtn) this.upBtn.disabled = this.atTop;
     this.sidebar.setActivePath(directoryPath);
     // Snapshot the saved selection for this tab *before* setItems clears it
     const savedSelection = this.currentTab?.selectedItems ? [...this.currentTab.selectedItems] : [];
@@ -1479,13 +1626,15 @@ export class OsFileManagerApp extends OsAppShellBase {
         this.handleSelectionChanged([]);
       }
       this.statusBar.setStats(result.files, this.selectedItems);
+      void this.refreshSpace();
       this.workspaceLoadState = { tabId, directoryPath, loadId, phase: "ready", entryCount: result.files.length };
       return this.workspaceLoadState;
     } catch (err) {
       if (!isCurrent()) return { tabId, directoryPath, loadId, phase: "stale", entryCount: null };
-      this.browser.renderError(err.message);
+      this.log.warn("A folder could not be listed", { code: err?.code, message: err?.message });
+      this.browser.renderError(this.t("The folder could not be opened."));
       this.handleSelectionChanged([]);
-      this.workspaceLoadState = { tabId, directoryPath, loadId, phase: "failed", entryCount: null };
+      this.workspaceLoadState = { tabId, directoryPath, loadId, phase: "failed", entryCount: null, errorCode: err.code || null };
       return this.workspaceLoadState;
     }
   }
@@ -1547,23 +1696,23 @@ export class OsFileManagerApp extends OsAppShellBase {
       if (!name) {
         name = path.basename(tab.path);
         if (tab.path === "/") {
-          name = "Root";
+          name = this.t("Root");
         } else if (tab.path && /^\/home\/[^/]+\/?$/.test(tab.path)) {
           // Any /home/<user> path shows as "Home"
-          name = "Home";
+          name = this.t("Home");
         } else if (this.placeName(tab.path)) {
           // A Cloud Drive's root shows the drive's name, not its id (2026-12-09).
           name = this.placeName(tab.path);
         } else if (!name && tab.path) {
           name = tab.path;
         } else if (!name) {
-          name = "Files";
+          name = this.t("Files");
         }
       }
       return {
         id: tab.id,
         title: name,
-        icon: "folder-fill"
+        icon: tab.path && tab.path === this.sidebar?.trashPath ? "trash" : "folder-fill"
       };
     });
     this.setTabs(displayTabs, this.activeTabId);
@@ -1602,7 +1751,7 @@ export class OsFileManagerApp extends OsAppShellBase {
       return;
     }
     this.selectedItems = items;
-    this.statusBar.setStats(this.browser.items, this.selectedItems);
+    this.statusBar.setStats(ownItems(this.browser.items), this.selectedItems);
     this.updatePreviewAndProperties();
     this.saveLayoutConfig();
   }
@@ -1735,6 +1884,8 @@ export class OsFileManagerApp extends OsAppShellBase {
       { labelKey: "Refresh", icon: "arrow-clockwise", hint: "Ctrl+R", commandId: "files.refresh" },
       { labelKey: "Show Hidden Files", icon: "eye", type: "checkbox", checked: this.showHidden, hint: "Ctrl+H", commandId: "files.hidden.set", commandInput: () => ({ show: !this.showHidden }) },
       { type: "separator" },
+      { labelKey: { rename: "Undo Rename", move: "Undo Move", trash: "Undo Move to Trash" }[this.model?.undo.last?.kind] || "Undo", icon: "arrow-counterclockwise", hint: "Ctrl+Z", disabled: !this.model?.undo.last, action: () => this.browser?.undoLast() },
+      { type: "separator" },
       {
         type: "submenu", labelKey: "Sort By", icon: "sort-alpha-down", children: [
           sortItem("Name", "name"), sortItem("Size", "size"), sortItem("Type", "type"), sortItem("Date Modified", "date"),
@@ -1762,22 +1913,11 @@ export class OsFileManagerApp extends OsAppShellBase {
     return this.browser ? this.run("files.sort.set", { by: this.browser.sortBy || "name", order: this.browser.sortOrder === "asc" ? "desc" : "asc" }) : Promise.resolve(null);
   }
   setupCrashRecovery() {
-    const handleCrash = (errorMsg, url, line, col, error) => {
-      this.log.error("Global error caught in Files app recovery:", errorMsg, error);
-      this.showCrashScreen(errorMsg || "An unexpected error occurred");
-      return false;
-    };
-    this._crashErrorHandler = (e) => {
-      handleCrash(e.message, e.filename, e.lineno, e.colno, e.error);
-    };
-    this._crashRejectionHandler = (e) => {
-      handleCrash(e.reason?.message || "Unhandled Promise Rejection", "", 0, 0, e.reason);
-    };
     this._crashRecoveryWindow = window;
-    window.addEventListener("error", this._crashErrorHandler);
-    window.addEventListener("unhandledrejection", this._crashRejectionHandler);
+    this._stopFailureWatch = watchUnhandledFailures({ target: window, log: this.log, isReady: () => this._started === true, cover: message => this.showCrashScreen(message) });
   }
-  showCrashScreen(message) {
+  /** Files did not start. What went wrong is in the log, not on the screen. */
+  showCrashScreen() {
     if (document.getElementById("ofm-crash-screen")) return;
     const overlay = document.createElement("div");
     overlay.id = "ofm-crash-screen";
@@ -1833,24 +1973,6 @@ export class OsFileManagerApp extends OsAppShellBase {
       color: #94a3b8; /* on the fixed dark reload overlay in either mode */
       line-height: 1.5;
     `;
-    const errBox = document.createElement("div");
-    errBox.textContent = message;
-    errBox.style.cssText = `
-      width: 100%;
-      background: color-mix(in srgb, var(--os-scrim-color) 30%, transparent);
-      border: 1px solid color-mix(in srgb, var(--os-text-primary) 5%, transparent);
-      border-radius: var(--os-radius-sm);
-      padding: 10px;
-      font-family: var(--app-font-terminal);
-      font-size: 0.75rem;
-      color: #f43f5e;
-      text-align: start;
-      overflow-x: auto;
-      white-space: pre-wrap;
-      word-break: break-all;
-      max-height: 80px;
-      overflow-y: auto;
-    `;
     const reloadBtn = document.createElement("button");
     reloadBtn.textContent = this.t("Reload Application");
     reloadBtn.style.cssText = `
@@ -1869,19 +1991,19 @@ export class OsFileManagerApp extends OsAppShellBase {
     reloadBtn.onclick = () => {
       location.reload();
     };
-    card.append(icon, title, desc, errBox, reloadBtn);
+    card.append(icon, title, desc, reloadBtn);
     overlay.appendChild(card);
     document.body.appendChild(overlay);
   }
   destroy() {
     this.destroyed = true;
+    clearTimeout(this._lateRefresh);
     this._columnsObserver?.disconnect();
     this._columnsObserver = null;
-    this._crashRecoveryWindow?.removeEventListener("error", this._crashErrorHandler);
-    this._crashRecoveryWindow?.removeEventListener("unhandledrejection", this._crashRejectionHandler);
+    this._stopFailureWatch?.();
+    this._stopFailureWatch = null;
     this._crashRecoveryWindow?.removeEventListener("pointerdown", this._onWindowPointerDownForSearchFilter);
     this._crashRecoveryWindow = null;
-    this._crashErrorHandler = this._crashRejectionHandler = null;
     this._onWindowPointerDownForSearchFilter = null;
     clearTimeout(this._searchInputTimer);
     this.model?.dispose();
@@ -1900,6 +2022,7 @@ export class OsFileManagerApp extends OsAppShellBase {
     this.previewPanel?.destroy();
     this.propertiesPanel?.destroy();
     this.statusBar?.destroy();
+    this.fileTasks?.stop();
     this.terminalPanel?.destroy();
     super.destroy();
   }

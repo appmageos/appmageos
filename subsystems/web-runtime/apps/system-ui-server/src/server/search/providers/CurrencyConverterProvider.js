@@ -27,10 +27,12 @@ const CURRENCY_SYMBOLS = {
  */
 export class CurrencyConverterProvider extends OmniSearchProvider {
   static id = "currency";
+  static holds = { none: "results are worked out from the query and public rates" };
   static label = "Currency";
   static icon = "bi bi-currency-exchange";
   static priority = 13;
   static defaultEnabled = true;
+  static inMemory = true;
 
   async search(query) {
     const trimmed = query.trim().toLowerCase();

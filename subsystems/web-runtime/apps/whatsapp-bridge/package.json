@@ -6,7 +6,7 @@
   "main": "src/bridge-server.js",
   "scripts": {
     "start": "node src/bridge-server.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --import ../../../../scripts/lib/test-home-preload.mjs --test tests/*.test.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "7.0.0-rc14",

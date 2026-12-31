@@ -46,11 +46,14 @@ class CacheAdminOperations:
         except KeyError:
             return None
 
-    def accounts(self):
-        """[{uid, name, cacheBytes, active}] for every account with a cache tier."""
+    def accounts(self, sender):
+        """[{uid, name, cacheBytes, active}] for every account with a cache tier. A person who is no
+        administrator gets their own row only."""
         policy, rows = self.policy, []
+        caller = self.service.sender_uid(sender)
+        everyone = self.service.is_administrator(caller)
         for uid in policy.accounts():
-            if not person(uid):
+            if not person(uid) or not (everyone or uid == caller):
                 continue
             cache, _info = policy.resolve_cache(uid)
             size = policy.cache_size(cache) if os.path.isdir(cache) and not os.path.islink(cache) else 0

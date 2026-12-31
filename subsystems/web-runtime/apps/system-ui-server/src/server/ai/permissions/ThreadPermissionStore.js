@@ -14,6 +14,7 @@ import { RUN_MODES, defaultRunMode } from "./PermissionProfiles.js";
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import fs from "fs/promises";
 import { createHash } from "node:crypto";
+import { fileKey } from "../../helpers/file-key.js";
 
 // Each thread kept its own full copy of its permission profile (~20 KB of rules),
 // so 15,000 conversations were 380 MB of one profile repeated (2026-12-16 test laptop). A thread's
@@ -38,8 +39,7 @@ export class ThreadPermissionStore extends BaseClass {
   }
 
   _pathFor(threadId) {
-    const safeId = String(threadId).replace(/[^a-zA-Z0-9_-]/g, "");
-    return path.join(this.dir, `${safeId || "default"}.json`);
+    return path.join(this.dir, `${fileKey(threadId)}.json`);
   }
 
   /** Returns only the explicit overrides for this thread (e.g. { shell: "auto" }), NOT
@@ -85,7 +85,8 @@ export class ThreadPermissionStore extends BaseClass {
 
   /** Throws when what is stored for this conversation can't be read whole, instead of going on with the defaults. */
   async assertReadable(threadId) {
-    const raw = await this.readJson(this._pathFor(threadId), {}, { throwOnCorrupt: true });
+    // Read directly: readJson answers with the defaults when the file is empty.
+    const raw = await fs.readFile(this._pathFor(threadId), "utf8").then(JSON.parse, (error) => { if (error.code === "ENOENT") return {}; throw error; });
     if (raw?.profileRef && !(await this._profileOf(raw))) throw new Error("The conversation's permission profile is missing.");
   }
 
@@ -178,11 +179,9 @@ export class ThreadPermissionStore extends BaseClass {
   }
 
   /** Drops every override for a thread at once -- used when the thread itself is
-   * deleted, so a later reuse of the same thread id never inherits stale settings. */
+   * deleted, so a later reuse of the same thread id never inherits stale settings.
+   * Throws when the file is still there afterwards. */
   async deleteAll(threadId) {
-    const filePath = this._pathFor(threadId);
-    try {
-      await fs.unlink(filePath);
-    } catch {}
+    await fs.rm(this._pathFor(threadId), { force: true });
   }
 }

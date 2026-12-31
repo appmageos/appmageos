@@ -4,35 +4,35 @@
   "operationInventory": {
     "status": "reviewed",
     "scope": "all-user-visible-jobs",
-    "sourceDigest": "sha256:8816f9ebe1fb5939ed479d8760e40ff98baf9a4438a9bef031b3aa0559109266",
+    "sourceDigest": "sha256:3595ef58ef4e9c145f563c8b12606575f252cf962cef7e2d432590e8cbac9875",
     "reviewedSources": [
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalPanel.js",
-        "digest": "sha256:8ba3ca5ac7407807fb234f21806045a738cc745cdeb01071744d92a7153f6306"
+        "digest": "sha256:3fb60df8c536b0855a0ad900e0641e4837179df52dc4283e85b2698550d5ec1c"
       },
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalSurface.js",
-        "digest": "sha256:1d0f89fcc45967959b9cbf321d356908ab6f1cd653242191973e9ca737a171f4"
+        "digest": "sha256:ade63a26903c2d5363505d59ffcff40c718ff8c54149d36f9182ceded99c6ea1"
       },
       {
         "path": "subsystems/web-runtime/apps/terminal/src/client/TerminalModel.js",
-        "digest": "sha256:51c8519caffe9366f6e053f307845fae32ca702f0c70e57f00dd6e95ff6b7fc3"
+        "digest": "sha256:a36f34d1056a9fa2295fd73ec33f55dc0264ceb8384653e78507abd1cb3b3a8d"
       },
       {
         "path": "subsystems/web-runtime/apps/terminal/src/client/components/OsTerminalApp.js",
-        "digest": "sha256:8816f9ebe1fb5939ed479d8760e40ff98baf9a4438a9bef031b3aa0559109266"
+        "digest": "sha256:3595ef58ef4e9c145f563c8b12606575f252cf962cef7e2d432590e8cbac9875"
       },
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/PtySessionService.js",
-        "digest": "sha256:6349a7b69561906c16514612173c1c5627113f7473bde9c328aaafd9eddcda99"
+        "digest": "sha256:ece6f23ffdaf8c08efdb0e1e564081b80833973e697cb5070a215daf2855a4c9"
       },
       {
         "path": "subsystems/web-runtime/pty-helper/src/main.rs",
-        "digest": "sha256:32a8d67d19a1ee6e5aa2c2866cdbff8b4332fcd7c5c64130410017ed89a78125"
+        "digest": "sha256:ca84a0244584a8ea920e9e7de0f20deef8ce6b0e7b6543342368ae4f59a46423"
       },
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/TerminalRpc.js",
-        "digest": "sha256:1edb5bf4efc38676af6bb1249d713050798a66f79c9ae0b7afd18b75e4ee3696"
+        "digest": "sha256:c9de4a337a7ffd4d77713c61efd7938d63c2cd5929e551dd07b492e89e6b3fa6"
       },
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalSessionAccess.js",
@@ -42,7 +42,7 @@
     "jobs": [
       {
         "id": "new-tab",
-        "summary": "Open a new shell tab, optionally with an exact profile id; it becomes the active tab. Verified by the window state and the owning PTY service.",
+        "summary": "Open a new shell tab, optionally with an exact profile id or in a Linux Box by its name or ID; it becomes the active tab. Verified by the window state and the owning PTY service.",
         "execution": {
           "kind": "semantic-command",
           "reference": "terminal.new-tab"
@@ -54,11 +54,11 @@
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
         "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/new-tab.json",
-        "limitations": "A shell process is started in the user's account; nothing is typed into it."
+        "limitations": "A shell process is started in the user's account; nothing is typed into it. The live script opens local tabs only: a tab in a Box is host-tested."
       },
       {
         "id": "close-tab",
-        "summary": "Close exactly one tab by session id; closing the last tab opens a fresh shell.",
+        "summary": "Close exactly one tab by session id; a running program is named and ends only with endProgram: true, when the person asked for that. Closing the last tab opens a fresh shell.",
         "execution": {
           "kind": "semantic-command",
           "reference": "terminal.tab.close"
@@ -177,6 +177,21 @@
         "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/change-settings.json"
       },
       {
+        "id": "zoom",
+        "summary": "Make the terminal text of this window one step larger or smaller, or the size of the settings again.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "terminal.zoom"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.zoom"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/zoom.json"
+      },
+      {
         "id": "new-window",
         "summary": "Ask the desktop to open another Terminal window.",
         "execution": {
@@ -198,7 +213,9 @@
         "execution": {
           "kind": "semantic-command",
           "reference": "app.state.read",
-          "input": { "id": "terminal.tabs" }
+          "input": {
+            "id": "terminal.tabs"
+          }
         },
         "verification": {
           "kind": "semantic-state",
@@ -281,7 +298,9 @@
         "execution": {
           "kind": "semantic-command",
           "reference": "app.state.read",
-          "input": { "id": "terminal.state" }
+          "input": {
+            "id": "terminal.state"
+          }
         },
         "verification": {
           "kind": "semantic-state",
@@ -294,8 +313,14 @@
       {
         "id": "shared-new-tab",
         "summary": "Invoke the inherited new-tab capability and independently observe a new owned shell in Terminal state and the PTY service.",
-        "execution": { "kind": "semantic-command", "reference": "app.tab.new" },
-        "verification": { "kind": "semantic-state", "reference": "terminal.state" },
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.state"
+        },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
         "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/shared-new-tab.json"
@@ -303,11 +328,47 @@
       {
         "id": "shared-select-tab",
         "summary": "Invoke inherited exact-ID selection and observe the same active shell in Terminal state without changing controller generation.",
-        "execution": { "kind": "semantic-command", "reference": "app.tab.select" },
-        "verification": { "kind": "semantic-state", "reference": "terminal.state" },
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "terminal.state"
+        },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
         "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/shared-select-tab.json"
+      },
+      {
+        "id": "pin-tab",
+        "summary": "Pin or unpin a tab; a pinned tab stays when several tabs are closed.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.pin.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.pin.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/pin-tab.json"
+      },
+      {
+        "id": "close-several-tabs",
+        "summary": "Close the other tabs, or those to the right; pinned tabs stay, and a tab whose work would be lost is asked about, never closed by the Assistant.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tabs.close-scope"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tabs.close-scope"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Terminal/close-several-tabs.json"
       }
     ],
     "unsupportedJobs": [
@@ -327,7 +388,9 @@
         "id": "host",
         "kind": "host",
         "argv": [
-          "just", "test-app", "org.appmage.Terminal"
+          "just",
+          "test-app",
+          "org.appmage.Terminal"
         ],
         "files": [
           "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
@@ -337,7 +400,11 @@
           "subsystems/web-runtime/apps/system-ui-server/tests/terminal-panel-embedded-cwd.test.js",
           "subsystems/web-runtime/apps/system-ui-server/tests/terminal-rpc-restore-schema.test.js",
           "subsystems/web-runtime/apps/system-ui-server/tests/pty-session-close.test.js",
-          "subsystems/web-runtime/apps/system-ui-server/tests/pty-session-restore.test.js"
+          "subsystems/web-runtime/apps/system-ui-server/tests/pty-session-restore.test.js",
+          "subsystems/web-runtime/apps/terminal/tests/terminal-clipboard-safety.test.js",
+          "subsystems/web-runtime/apps/terminal/tests/terminal-keys-and-links.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/terminal-running-programs.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/terminal-own-area.test.js"
         ],
         "gates": [
           "host",
@@ -354,26 +421,44 @@
           "find-text",
           "clear-scrollback",
           "change-settings",
+          "zoom",
           "new-window",
           "search-tabs",
           "reorder-tabs",
           "type-shell-input",
           "copy-selection",
           "paste-clipboard",
-          "read-state", "shared-new-tab", "shared-select-tab"
+          "read-state",
+          "shared-new-tab",
+          "shared-select-tab"
         ]
       },
       {
         "id": "installed-human-paste",
         "kind": "live",
-        "argv": ["just", "test-terminal-live", "{instance}", "{uid}", "human-paste"],
+        "argv": [
+          "just",
+          "test-terminal-live",
+          "{instance}",
+          "{uid}",
+          "human-paste"
+        ],
         "files": [
           "scripts/just/test-terminal-live.sh",
           "scripts/test/terminal-live-contract.mjs",
-          "scripts/test/appmage-live-lib.mjs"
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs"
         ],
-        "gates": ["semantic", "human-binding", "verification", "cleanup"],
-        "jobs": ["paste-clipboard", "copy-selection"],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "cleanup"
+        ],
+        "jobs": [
+          "paste-clipboard",
+          "copy-selection"
+        ],
         "requiresHuman": true
       },
       {
@@ -388,7 +473,8 @@
         "files": [
           "scripts/just/test-terminal-live.sh",
           "scripts/test/terminal-live-contract.mjs",
-          "scripts/test/appmage-live-lib.mjs"
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs"
         ],
         "gates": [
           "semantic",
@@ -408,11 +494,159 @@
           "find-text",
           "clear-scrollback",
           "change-settings",
+          "zoom",
           "new-window",
           "search-tabs",
           "reorder-tabs",
           "type-shell-input",
-          "read-state", "shared-new-tab", "shared-select-tab"
+          "read-state",
+          "shared-new-tab",
+          "shared-select-tab"
+        ]
+      },
+      {
+        "id": "shared-tabs-host",
+        "kind": "host",
+        "argv": [
+          "node",
+          "--import",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "--test",
+          "--test-name-pattern=org.appmage.Terminal",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "shared-tabs",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/shared-tabs.live.mjs",
+          "org.appmage.Terminal"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/shared-tabs.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Terminal"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "new-tab",
+          "close-tab",
+          "select-tab",
+          "rename-tab",
+          "reset-tab-title",
+          "find-open",
+          "find-text",
+          "change-settings",
+          "zoom",
+          "new-window",
+          "search-tabs",
+          "reorder-tabs",
+          "type-shell-input",
+          "copy-selection",
+          "paste-clipboard",
+          "read-state"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "terminal/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/terminal/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "semantic",
+          "verification"
+        ],
+        "jobs": [
+          "new-tab",
+          "close-tab",
+          "select-tab",
+          "rename-tab",
+          "reset-tab-title",
+          "find-open",
+          "find-text",
+          "clear-scrollback",
+          "change-settings",
+          "zoom",
+          "new-window",
+          "search-tabs",
+          "reorder-tabs",
+          "type-shell-input",
+          "copy-selection",
+          "paste-clipboard",
+          "read-state",
+          "shared-new-tab",
+          "shared-select-tab",
+          "pin-tab",
+          "close-several-tabs"
         ]
       }
     ]

@@ -52,6 +52,11 @@ group-writable `/etc/subuid`, so it never reached the desktop.
    first: `scripts/fetch-bun.sh <folder>/bun` and `export PATH=<folder>:$PATH`
    ([why](../docs/architecture/specs/release-build-provenance-and-development-isolation.md#bun)).
 
+8. **Package dates:** the image (`Mirror=` in `mkosi.conf`) may have a newer date than
+   the builder and the tools tree. Leave it so. Moving it back to their date would ship
+   older packages than the last release; the build stops then
+   ([why](../docs/architecture/specs/release-build-provenance-and-development-isolation.md#arch-linux-archive-snapshot-pinning)).
+
 ## 3. Space
 
 1. `df -h "$(readlink -f .runtime)"`: at least 30 GB free is comfortable. The

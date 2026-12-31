@@ -45,6 +45,20 @@ UiController command path. Pin input is an exact tab ID plus explicit boolean;
 verify live pin state. Preserve pins during derived metadata refresh; explicit
 incoming pin values remain authoritative. Do not invent a second session store.
 
+**Every app with tabs has the jobs `pin-tab` and `close-several-tabs`.** The generated catalogue lists both commands
+for each app with `tabsEnabled: true`; a window with `tabsClosable: false` offers and lists no closing of several tabs.
+One host check and one live check serve all of them, and an app's `tests/qualification.json` names them:
+
+- Host: `subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js`. It takes the apps from the
+  catalogue, so an app without a case there fails.
+- Live: `just test-app-script {instance} {uid} system-ui-server/tests/live/shared-tabs.live.mjs <app id>`. Each app
+  needs its own passing run.
+
+A tab counts as closed once it is gone from the window, because some apps close it by a command that ends a moment
+later. `closeTabUnattended(id)` is the Assistant's close of one of several tabs: it never waits for a person and
+refuses a tab whose work would be lost. An app with a question of its own (a running program, text in a page)
+overrides it.
+
 Bulk close snapshots its anchor, original target IDs and pinned exemptions.
 Close sequentially, never overlapping asynchronous dirty prompts. Agent execution
 refuses dirty document targets before any close, requiring separate save/discard;
@@ -916,7 +930,8 @@ revision invented for every app.
 The UiController adapter exposes definitions as normal semantic commands;
 state reads and event-journal reads are read-only commands in the same catalog.
 `app.state.read` and `app.events.read` are adapter commands, not a parallel
-agent catalog. Execution uses existing exact window/controller/generation
+agent catalog. An agent reads only a state that declares what it holds
+([app specification](../design/subsystems/web-runtime/app-spec.md) §11.3.3). Execution uses existing exact window/controller/generation
 resolution. Generation must still match after execution and verification;
 there is no silent retargeting. Runtime state/read operations do not override
 RPC authorization or imply permission to mutate.
@@ -1412,6 +1427,20 @@ claims exhaustive review. The only non-blocking exception currently frozen is
 verified jobs already cover the app's real menu outcomes. The checker rejects
 that exception for any other semantic capability or an unnamed user goal;
 an author cannot bury missing functionality in `unsupportedJobs` and pass.
+
+With a person's confirmation the Assistant can do everything, so an operation has
+one of three states, declared on the RPC method and nowhere else:
+
+| State | Declaration | In the review |
+| --- | --- | --- |
+| Open | none | a job |
+| Asks a person each time | `asksPerson` (os-ui-controller.md) | a job with `"asksPerson": true` (for an os command: the id of the method that asks). Its command, its card and its test cover it |
+| Closed | `agent: false, closed: "question" \| "secret" \| "inner"` | an entry of `unsupportedJobs` with the same `closed`, the `methods` it speaks of and a reason. It does not block the app |
+
+`question` is the answer to a question that was put to the person, `secret` a
+secret's value, `inner` a step of our own pages. The checker compares each entry
+with the declaration of the method, so a review can't call something closed that
+the code only leaves out. `agent: false` without `closed` is missing functionality.
 The first representative exhaustive source review is Calculator: its one
 owning component implements expression evaluation, display clearing,
 scientific/history view toggles, bounded history inspection, exact history

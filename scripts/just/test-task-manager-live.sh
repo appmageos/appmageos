@@ -11,5 +11,6 @@ if [[ -n "$mode" && "$mode" != scope && "$mode" != native && "$mode" != complete
   exit 2
 fi
 just write --instance "$instance" /tmp/appmage-live-lib.mjs scripts/test/appmage-live-lib.mjs
+just write --instance "$instance" /tmp/real-hands.mjs scripts/test/real-hands.mjs
 just write --instance "$instance" /tmp/appmage-task-manager-live.mjs scripts/test/task-manager-live-contract.mjs
 just run --instance "$instance" -- bun /tmp/appmage-task-manager-live.mjs "$uid" "$mode"

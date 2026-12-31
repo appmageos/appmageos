@@ -1,0 +1,8 @@
+#!/bin/sh
+# Sets this computer up in place and restarts it, before the sign-in page (appmage-first-setup.service).
+set -eu
+/usr/lib/appmage/appmage-installerd.py --first-setup "$CREDENTIALS_DIRECTORY/appmage.first-setup"
+# The restart takes back the start of the sign-in page that waits for this service, so this has to be
+# still running when it is asked for: the desktop of the live session is never seen.
+systemctl --no-block reboot
+exec sleep 300

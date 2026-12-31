@@ -25,9 +25,12 @@ Requires=lxcfs.service incus.socket
 Documentation=man:incusd(1)
 
 [Service]
+# umask: Incus sets the modes of its own files and starts whole systems, which expect the usual one
+UMask=0022
 Environment=INCUS_UI=/usr/share/incus-ui
 Environment=HOME=/var/lib/incus
 Environment=INCUS_AGENT_PATH=/usr/lib/incus/agents
+# runs-as-root: Incus makes virtual machines and networks; its socket is open to incus-admin only
 ExecStart=/usr/lib/incus/incusd --group=incus-admin --logfile=/var/log/incus/incusd.log
 ExecStartPost=/usr/lib/incus/incusd waitready --timeout=600
 ExecStop=/usr/lib/incus/incusd shutdown

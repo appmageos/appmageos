@@ -90,7 +90,7 @@ export function waitingHtml(card, s) {
   for (const a of signIn) parts.push(`
     <div class="oa-chip" data-testid="sync-signin" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:6px;">
       <i class="bi bi-person-badge" aria-hidden="true"></i>
-      <span style="flex:1; min-width:12rem;">${esc(a.label || a.providerId)}${a.username ? ` · ${esc(a.username)}` : ""}
+      <span style="flex:1; min-width:12rem;">${esc(a.label || a.providerId)}${a.username ? ` · <span data-i18n-skip>${esc(a.username)}</span>` : ""}
         <span style="${small} display:block;">${t("Signing in once on each computer keeps each one separately revocable.")}</span></span>
       <button class="settings-btn settings-btn-primary" data-act="finish-signin" data-provider="${esc(a.providerId)}" ${card.busy ? "disabled" : ""}>${t("Tap to finish signing in")}</button>
     </div>`);
@@ -125,7 +125,7 @@ export function unlockHtml(card, s) {
       <div style="${small}">${t("Your synced data is locked with your own key. Bring the key to this computer one of two ways.")}</div>
       ${s.keyRequestError && !s.waitingForKey ? `<div data-testid="sync-request-failed" role="alert" style="${small} color:var(--os-danger, var(--bs-danger)); margin-top:6px;"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> ${t("Couldn't ask your other devices. Check your connection and try again.")}</div>` : ""}
       ${s.waitingForKey ? "" : option("bi-phone", t("Approve on another device"),
-        t("On a computer that already syncs, or the MageLink app on your phone, allow this computer when both show the same six-digit code."),
+        t("On a computer that already syncs, or the AppMage Link app on your phone, allow this computer when both show the same six-digit code."),
         `<button class="settings-btn settings-btn-primary" data-act="ask" data-human-only ${card.busy ? "disabled" : ""}>${s.keyRequestError ? t("Try again") : t("Approve on another device")}</button>`)}
       ${option("bi-key", t("Use your recovery code"), t("The recovery code you saved when you first turned sync on. No other device needed."),
         card.entering ? "" : `<button class="settings-btn" data-act="enter-code" ${card.busy ? "disabled" : ""}>${t("Use your recovery code")}</button>`)}
@@ -140,7 +140,7 @@ export function recoveryHtml(card, s) {
   return `<div class="oa-chip" data-testid="sync-recovery" data-human-only style="display:block; margin-top:8px;">
     <div style="font-weight:600; font-size:var(--os-text-sm);"><i class="bi bi-key" aria-hidden="true"></i> ${t("Save your recovery code")}</div>
     <div style="${small}">${t("If you lose every device that syncs and this code, your synced data can't be recovered: we can't unlock it for you. Your computer and your files are not affected, and you can start sync over.")}</div>
-    ${card.recoveryCode ? `<div data-testid="recovery-code" style="font-family:var(--os-font-mono, monospace); font-size:var(--os-text-base); margin:6px 0; user-select:all;">${card.esc(card.recoveryCode)}</div>` : ""}
+    ${card.recoveryCode ? `<div data-testid="recovery-code" data-secret style="font-family:var(--os-font-mono, monospace); font-size:var(--os-text-base); margin:6px 0; user-select:all;">${card.esc(card.recoveryCode)}</div>` : ""}
     <div style="display:flex; gap:8px; flex-wrap:wrap;">
       <button class="settings-btn" data-act="copy-recovery" ${card.busy || !card.recoveryCode ? "disabled" : ""}><i class="bi bi-clipboard" aria-hidden="true"></i> ${t("Copy")}</button>
       <button class="settings-btn" data-act="print-recovery" ${card.busy || !card.recoveryCode ? "disabled" : ""}><i class="bi bi-printer" aria-hidden="true"></i> ${t("Print")}</button>
@@ -195,7 +195,7 @@ export function computersHtml(card, s) {
   const rows = list.map((c) => `
     <div data-testid="sync-computer" style="display:flex; align-items:center; gap:8px; padding:4px 0; font-size:var(--os-text-sm);">
       <i class="bi ${c.kind === "phone" ? "bi-phone" : "bi-pc-display"}" aria-hidden="true"></i>
-      <span style="flex:1; min-width:10rem;">${card.esc(c.name || c.id)}${c.here ? ` <span style="${small}">${t("(this computer)")}</span>` : ""}
+      <span style="flex:1; min-width:10rem;"><span data-i18n-skip>${card.esc(c.name || c.id)}</span>${c.here ? ` <span style="${small}">${t("(this computer)")}</span>` : ""}
         <span style="${small} display:block;">${t("Last seen: {when}", { when: card.esc(card.when(c.lastSeen ? new Date(c.lastSeen).toISOString() : null)) })}</span></span>
       ${c.here ? "" : `<button class="settings-btn" data-act="remove-computer" data-human-only data-computer="${card.esc(c.id)}" data-name="${card.esc(c.name || c.id)}" ${card.busy ? "disabled" : ""}>${t("Remove")}</button>`}
     </div>`).join("");

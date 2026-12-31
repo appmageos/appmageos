@@ -1,4 +1,5 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { diskMissing, machineProblem, machineStatus, noticeHtml, openPortsText, unreachable } from "../MachineStatus.js";
 import { MachinesBoxDetails } from "./MachinesBoxDetails.js";
 import { MachinesConsoleView } from "../console/MachinesConsoleView.js";
 import { MachinesTerminalView } from "../console/MachinesTerminalView.js";
@@ -14,6 +15,26 @@ export function formatRuntimeType(type, short = false) {
   if (str.includes("system") || str.includes("incus-container")) return short ? "System" : "System Container";
   if (str.includes("app") || str.includes("podman") || str.includes("oci") || str.includes("container")) return short ? "App" : "App Container";
   return short ? "VM" : "Virtual Machine";
+}
+
+/** Anything the engine may still be running, also when it hangs, is stuck stopping or its state isn't known. */
+const canForceStop = (comp) => !diskMissing(comp) && !["stopped", "creating", "deleting"].includes(comp.live?.health || "stopped");
+
+function deleteQuestion(host, comp) {
+  return ["running", "paused", "stopping"].includes(comp.live?.health)
+    ? host.t("Delete {name}? It is running: it is stopped at once, and everything in it is deleted. This can't be undone.", { name: comp.name })
+    : host.t("Delete {name} and everything in it? This can't be undone.", { name: comp.name });
+}
+
+/** With what the engine says about the data in its own volumes, read now: the answer is always to this very question. */
+const withOwnData = async (host, question, comps, options) => [question, await host.ownDataWords?.(comps, options)].filter(Boolean).join("\n\n");
+
+/** A workload goes with its machines: the question names how many, and that what is in them goes too. */
+export function deleteWorkloadQuestion(host, workload, components = []) {
+  const count = components.filter(item => item.workloadId === workload.id).length;
+  return count
+    ? host.t("Delete the workload {name}? Its machines ({count}) are stopped and deleted with everything in them. This can't be undone.", { name: workload.name, count })
+    : host.t("Delete the workload {name}? It has no machines.", { name: workload.name });
 }
 
 /**
@@ -58,6 +79,8 @@ export class MachinesEnvironmentView {
         this.activeMenuEl.remove();
         this.activeMenuEl = null;
       }
+      const more = this.container?.querySelector(".machines-comp-dropdown");
+      if (more) more.style.display = "none";
     };
   }
 
@@ -82,7 +105,19 @@ export class MachinesEnvironmentView {
     this.selectedComponentId = tab.componentId || null;
     if (!this.component) this.selectedComponentId = null;
 
+    const shown = JSON.stringify([env, this.workloads, this.components, this.host.resources, this.selectedWorkloadId, this.selectedComponentId, this.host.loadState?.errors],
+      (key, value) => (key === "metrics" ? undefined : value));
+    if (shown === this._shown) return; // nothing in sight changed
+    const again = this._shown !== undefined;
+    this._shown = shown;
+    if (!again || !this.container) return this.render();
+    // Drawn again under the person's hands: the field they type in and the places in the lists stay.
+    const lists = () => [...this.container.querySelectorAll(".machines-col-list, .machines-metrics-container")];
+    const places = lists().map(list => list.scrollTop);
+    const focused = this.container.contains(document.activeElement) ? document.activeElement : null;
     this.render();
+    lists().forEach((list, index) => { list.scrollTop = places[index] || 0; });
+    if (focused && this.container.contains(focused)) focused.focus({ preventScroll: true });
   }
 
   render() {
@@ -196,7 +231,7 @@ export class MachinesEnvironmentView {
             <div style="display:flex; flex-direction:column; min-width:0; flex:1;">
               <div class="machines-col-item-title">
                 <i class="bi bi-layers" style="color:${isWlSelected ? "var(--machines-primary, var(--os-accent, #6366f1))" : "inherit"}; font-size:0.875rem;"></i>
-                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(wl.name)}</span>
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" data-i18n-skip>${escapeHtml(wl.name)}</span>
               </div>
               <div class="machines-col-item-sub">
                 ${wlComps.length} ${escapeHtml(this.host.t("instances"))} · <span style="color:${runningComps.length > 0 ? "#16a34a" : "inherit"}; font-weight:${runningComps.length > 0 ? "600" : "normal"};">${runningComps.length} ${escapeHtml(this.host.t("running"))}</span>
@@ -261,6 +296,7 @@ export class MachinesEnvironmentView {
             </button>
           </div>
         </div>
+        <div class="col-components-notice"></div>
         <div class="machines-col-list col-components-list" style="flex:1; overflow-y:auto; padding:6px; display:flex; flex-direction:column; gap:3px;"></div>
       `;
 
@@ -291,6 +327,13 @@ export class MachinesEnvironmentView {
       });
 
       const compsList = col2.querySelector(".col-components-list");
+      const unread = this.host.loadState?.errors?.components;
+      const problem = unread ? this.host.t("The machines could not be read. This list may be out of date.")
+        : wlComps.some(unreachable) ? this.host.t("Some machines can't be reached at the moment, so whether they are running isn't known. Nothing was changed.") : "";
+      if (problem) {
+        col2.querySelector(".col-components-notice").innerHTML = noticeHtml(problem, this.host.t("Try again"));
+        col2.querySelector(".action-reload")?.addEventListener("click", () => this.host.runCommand("machines.refresh"));
+      }
       const filteredComps = wlComps.filter(c => {
         if (this.componentFilter === "box") return Boolean(c.box);
         if (c.box && !["all", "running", "stopped"].includes(this.componentFilter)) return false;
@@ -305,7 +348,7 @@ export class MachinesEnvironmentView {
       if (filteredComps.length === 0) {
         compsList.innerHTML = `
           <div style="padding:24px 12px; text-align:center; color:var(--machines-muted); font-size:0.75rem;">
-            ${escapeHtml(this.host.t("No components match filter"))}
+            ${escapeHtml(this.host.t(unread ? "Nothing to show" : wlComps.length ? "No components match filter" : "No machines here yet"))}
             <div style="margin-top:10px;">
               <button type="button" class="machines-btn machines-btn-secondary action-add-instance-inline" style="padding:4px 10px; font-size:0.75rem;">
                 <i class="bi bi-plus"></i> <span>${escapeHtml(this.host.t("Add Component"))}</span> <i class="bi bi-chevron-down ms-1" style="font-size:0.65rem;"></i>
@@ -319,7 +362,7 @@ export class MachinesEnvironmentView {
         });
       } else {
         for (const comp of filteredComps) {
-          const isRunning = comp.live?.health === "running";
+          const status = machineStatus(comp);
           const isVm = comp.runtimeType?.includes("vm");
           const compIcon = comp.boxIcon ? "bi-" + escapeHtml(comp.boxIcon) : isVm ? "bi-display" : "bi-box-seam";
           const isCompSelected = comp.id === this.selectedComponentId;
@@ -331,13 +374,13 @@ export class MachinesEnvironmentView {
             <div style="display:flex; flex-direction:column; min-width:0; flex:1;">
               <div class="machines-col-item-title">
                 <i class="bi ${compIcon}" style="color:${isCompSelected ? "var(--machines-primary, var(--os-accent, #6366f1))" : "inherit"}; font-size:0.875rem;"></i>
-                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(comp.name)}</span>
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" data-i18n-skip>${escapeHtml(comp.name)}</span>
               </div>
               <div class="machines-col-item-sub">
-                ${escapeHtml(comp.box ? this.host.t("Box") : formatRuntimeType(comp.runtimeType, true))} · ${escapeHtml(comp.box?.profile || comp.live?.ipv4 || this.host.t("Not available"))}
+                ${escapeHtml(comp.box ? this.host.t("Box") : this.host.t(formatRuntimeType(comp.runtimeType, true)))} · ${escapeHtml(this.host.t(status.word))}${comp.box?.profile || comp.live?.ipv4 ? ` · ${escapeHtml(comp.box?.profile || comp.live.ipv4)}` : ""}
               </div>
             </div>
-            <span class="env-dot ${isRunning ? "running" : ""}" style="flex-shrink:0; margin-inline-start:6px;"></span>
+            <span class="env-dot ${status.dot}" style="flex-shrink:0; margin-inline-start:6px;"></span>
           `;
 
           item.addEventListener("click", () => {
@@ -373,6 +416,7 @@ export class MachinesEnvironmentView {
     }
     const isRunning = comp.live?.health === "running";
     const isVm = comp.runtimeType?.includes("vm");
+    const status = machineStatus(comp);
 
     // Uniform Master Header
     const header = document.createElement("div");
@@ -392,18 +436,21 @@ export class MachinesEnvironmentView {
 
     header.innerHTML = `
       <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-        <span class="env-dot ${isRunning ? "running" : (comp.live?.health === "paused" ? "paused" : "")}" style="width:10px; height:10px; flex-shrink:0;"></span>
-        <h2 style="margin:0; font-size:1.125rem; font-weight:750; color:var(--os-text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:260px;">
+        <span class="env-dot ${status.dot}" style="width:10px; height:10px; flex-shrink:0;"></span>
+        <h2 style="margin:0; font-size:1.125rem; font-weight:750; color:var(--os-text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:260px;" data-i18n-skip>
           ${escapeHtml(comp.name)}
         </h2>
         <span style="font-size:0.75rem; background:var(--os-surface-2, #f1f5f9); padding:2px 8px; border-radius:var(--os-radius-pill); color:var(--machines-muted); font-weight:600; white-space:nowrap; flex-shrink:0;">
-          ${escapeHtml(formatRuntimeType(comp.runtimeType))}
+          ${escapeHtml(this.host.t(formatRuntimeType(comp.runtimeType)))}
         </span>
         ${comp.throwaway ? `
           <span title="${escapeHtml(this.host.t("Stop, a shutdown inside the VM or a restart of this computer deletes the VM and everything in it. This can't be undone."))}" style="font-size:0.75rem; background:var(--os-surface-2, #f1f5f9); padding:2px 8px; border-radius:var(--os-radius-pill); color:var(--os-danger); font-weight:600; white-space:nowrap; flex-shrink:0;">
             ${escapeHtml(this.host.t("Throwaway"))}
           </span>
         ` : ""}
+        <span class="machines-status-word" style="font-size:0.75rem; background:var(--os-surface-2, #f1f5f9); padding:2px 8px; border-radius:var(--os-radius-pill); color:${status.color}; font-weight:600; white-space:nowrap; flex-shrink:0;">
+          ${escapeHtml(this.host.t(status.word))}
+        </span>
         ${comp.live?.ipv4 ? `
           <span style="font-size:0.75rem; font-family:var(--os-font-mono, monospace); color:var(--machines-muted); white-space:nowrap; flex-shrink:0;">
             ${escapeHtml(comp.live.ipv4)}
@@ -436,8 +483,12 @@ export class MachinesEnvironmentView {
           <button type="button" class="machines-btn machines-btn-primary action-unpause" title="${escapeHtml(this.host.t("Resume Instance"))}" style="padding:4px 10px; font-size:0.75rem;">
             <i class="bi bi-play-fill"></i> <span>${escapeHtml(this.host.t("Resume"))}</span>
           </button>
+        ` : diskMissing(comp) ? `
+          <button type="button" class="machines-btn machines-btn-secondary action-reset-clean" title="${escapeHtml(this.host.t("Make it again"))}" style="padding:4px 10px; font-size:0.75rem;">
+            <i class="bi bi-arrow-counterclockwise"></i> <span>${escapeHtml(this.host.t("Make it again"))}</span>
+          </button>
         ` : `
-          <button type="button" class="machines-btn machines-btn-primary action-start" title="${escapeHtml(this.host.t("Start Instance"))}" style="padding:4px 10px; font-size:0.75rem;">
+          <button type="button" class="machines-btn machines-btn-primary action-start" ${["creating", "starting", "deleting"].includes(comp.live?.health) ? "disabled" : ""} title="${escapeHtml(this.host.t("Start Instance"))}" style="padding:4px 10px; font-size:0.75rem;">
             <i class="bi bi-play-fill"></i> <span>${escapeHtml(this.host.t("Start"))}</span>
           </button>
         `)}
@@ -447,7 +498,7 @@ export class MachinesEnvironmentView {
           <button type="button" class="machines-btn machines-btn-ghost action-comp-more" title="${escapeHtml(this.host.t("More Actions"))}" style="padding:4px 8px; font-size:0.875rem;">
             <i class="bi bi-three-dots-vertical"></i>
           </button>
-          <div class="machines-comp-dropdown" style="display:none; position:absolute; right:0; top:calc(100% + 4px); z-index:100; min-width:180px; background:var(--os-surface-1, #1e293b); border:1px solid var(--machines-border); border-radius:var(--os-radius-sm); box-shadow:0 8px 24px color-mix(in srgb, var(--os-shadow-color) 30%, transparent); padding:4px; font-size:0.8125rem;">
+          <div class="machines-comp-dropdown" style="display:none; position:absolute; inset-inline-end:0; top:calc(100% + 4px); z-index:100; min-width:180px; background:var(--os-surface-1, #1e293b); border:1px solid var(--machines-border); border-radius:var(--os-radius-sm); box-shadow:0 8px 24px color-mix(in srgb, var(--os-shadow-color) 30%, transparent); padding:4px; font-size:0.8125rem;">
             ${isRunning ? `
               <div class="machines-dropdown-item action-restart" style="display:flex; align-items:center; gap:8px; padding:6px 10px; border-radius:var(--os-radius-xs); cursor:pointer; color:var(--os-text-primary);">
                 <i class="bi bi-arrow-clockwise"></i> <span>${escapeHtml(this.host.t("Restart"))}</span>
@@ -456,7 +507,12 @@ export class MachinesEnvironmentView {
                 <i class="bi bi-pause-fill"></i> <span>${escapeHtml(this.host.t("Pause"))}</span>
               </div>
             ` : ""}
-            ${comp.throwaway ? `
+            ${canForceStop(comp) ? `
+              <div class="machines-dropdown-item action-force-stop" style="display:flex; align-items:center; gap:8px; padding:6px 10px; border-radius:var(--os-radius-xs); cursor:pointer; color:var(--os-danger);">
+                <i class="bi bi-power"></i> <span>${escapeHtml(this.host.t("Force stop"))}</span>
+              </div>
+            ` : ""}
+            ${comp.live?.health !== "creating" && !diskMissing(comp) ? `
               <div class="machines-dropdown-item action-reset-clean" style="display:flex; align-items:center; gap:8px; padding:6px 10px; border-radius:var(--os-radius-xs); cursor:pointer; color:var(--machines-primary, var(--os-accent, #6366f1));">
                 <i class="bi bi-arrow-counterclockwise"></i> <span>${escapeHtml(this.host.t("Reset to Clean Base"))}</span>
               </div>
@@ -477,9 +533,6 @@ export class MachinesEnvironmentView {
       const isOpen = dropdown.style.display !== "none";
       dropdown.style.display = isOpen ? "none" : "block";
     });
-    document.addEventListener("click", () => {
-      if (dropdown) dropdown.style.display = "none";
-    });
 
     // Progress-protected power buttons
     const startBtn = header.querySelector(".action-start");
@@ -499,6 +552,17 @@ export class MachinesEnvironmentView {
       stopBtn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> ${escapeHtml(this.host.t("Stopping..."))}`;
       try {
         await this.host.stopComponent(comp.id);
+      } finally {
+        this.render();
+      }
+    });
+
+    header.querySelector(".action-force-stop")?.addEventListener("click", async () => {
+      // Force-stopping a throwaway erases it too: Stop has the question for that.
+      const forced = !comp.throwaway;
+      if (forced && !await this.host.confirmDestructive(this.host.t("Force stop {name}? This is like pulling the plug: work that isn't saved in it is lost. Use it when Stop doesn't work.", { name: comp.name }), { title: "Force stop", confirmLabel: "Force stop" })) return;
+      try {
+        await (forced ? this.host.forceStopComponent(comp.id) : this.host.stopComponent(comp.id));
       } finally {
         this.render();
       }
@@ -539,7 +603,11 @@ export class MachinesEnvironmentView {
 
     const resetBtn = header.querySelector(".action-reset-clean");
     resetBtn?.addEventListener("click", async () => {
-      const confirmed = await this.host.confirmDestructive(this.host.t("Reset {name}? It is made again from its image, and everything in it is deleted. This can't be undone.", { name: comp.name }), { title: "Reset Component", confirmLabel: "Reset" });
+      const confirmed = diskMissing(comp)
+        ? await this.host.confirmDestructive(this.host.t("The disk of {name} can't be found. Making it again gives you a new, empty machine from its image. What was in the old one does not come back. If you have a backup, restore that instead.", { name: comp.name }), { title: this.host.t("Make {name} again?", { name: comp.name }), confirmLabel: "Make it again" })
+        : await this.host.confirmDestructive(await withOwnData(this.host, comp.runtimeType === "podman-container"
+          ? this.host.t("Reset {name}? It is made again from its image. Everything in it is deleted, also the data it keeps in its own volumes, such as a database. This can't be undone. Shared folders are not touched.", { name: comp.name })
+          : this.host.t("Reset {name}? It is made again from its image. Everything in it is deleted, also its snapshots. This can't be undone. Shared folders are not touched.", { name: comp.name }), [comp], { onlyAmount: true }), { title: "Reset Component", confirmLabel: "Reset" });
       if (confirmed) {
         resetBtn.disabled = true;
         resetBtn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> ${escapeHtml(this.host.t("Resetting..."))}`;
@@ -552,7 +620,7 @@ export class MachinesEnvironmentView {
     });
 
     header.querySelector(".action-delete")?.addEventListener("click", async () => {
-      const confirmed = await this.host.confirmDestructive(`Are you sure you want to delete component "${comp.name}"? This action cannot be undone.`, { title: "Delete Component", isDestructive: true });
+      const confirmed = await this.host.confirmDestructive(await withOwnData(this.host, deleteQuestion(this.host, comp), [comp]), { title: "Delete Component" });
       if (confirmed) {
         await this.host.deleteComponent?.(comp.id);
       }
@@ -569,6 +637,22 @@ export class MachinesEnvironmentView {
     });
 
     parentEl.appendChild(header);
+    const notice = document.createElement("div");
+    notice.innerHTML = noticeHtml(machineProblem(comp, (text) => this.host.t(text)));
+    parentEl.appendChild(notice);
+    const open = openPortsText(comp, (text, vars) => this.host.t(text, vars));
+    if (open) {
+      const ports = document.createElement("div");
+      ports.className = "machines-open-ports";
+      ports.innerHTML = noticeHtml(open, this.host.t("Only this computer"));
+      const button = ports.querySelector(".action-reload");
+      button.disabled = !["running", "stopped"].includes(comp.live?.health);
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try { await this.host.closeComponentPorts(comp); } finally { this.render(); }
+      });
+      parentEl.appendChild(ports);
+    }
 
     // Surface Viewport Host (Dedicated to Metrics & Specs in 3-column environment view)
     const viewportHost = document.createElement("div");
@@ -612,7 +696,7 @@ export class MachinesEnvironmentView {
         <div style="min-height:52px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px 20px; background:var(--os-surface-1, #ffffff); border-bottom:1px solid var(--machines-border); flex-shrink:0;">
           <div style="display:flex; align-items:center; gap:10px;">
             <span class="env-dot ${isRunning ? "running" : ""}" style="width:10px; height:10px;"></span>
-            <h2 style="margin:0; font-size:1.125rem; font-weight:750; color:var(--os-text-primary);">
+            <h2 style="margin:0; font-size:1.125rem; font-weight:750; color:var(--os-text-primary);" data-i18n-skip>
               ${escapeHtml(this.environment.name)}
             </h2>
             ${this.environment.isDefault ? `<span class="machines-env-badge" style="font-size:0.6875rem;">${escapeHtml(this.host.t("Default"))}</span>` : ""}
@@ -635,8 +719,8 @@ export class MachinesEnvironmentView {
                   <i class="bi bi-folder2-open"></i>
                 </div>
                 <div>
-                  <h3 style="margin:0; font-size:1.25rem; font-weight:750; color:var(--os-text-primary);">${escapeHtml(this.environment.name)}</h3>
-                  <p style="margin:4px 0 0 0; font-size:0.875rem; color:var(--machines-muted);">${escapeHtml(this.environment.description || this.host.t("Isolated compute environment"))}</p>
+                  <h3 style="margin:0; font-size:1.25rem; font-weight:750; color:var(--os-text-primary);" data-i18n-skip>${escapeHtml(this.environment.name)}</h3>
+                  <p style="margin:4px 0 0 0; font-size:0.875rem; color:var(--machines-muted);" ${this.environment.description ? "data-i18n-skip" : ""}>${escapeHtml(this.environment.description || this.host.t("Isolated compute environment"))}</p>
                 </div>
               </div>
               <span class="machines-env-badge" style="font-size:0.75rem; padding:4px 10px;">
@@ -735,7 +819,7 @@ export class MachinesEnvironmentView {
     header.innerHTML = `
       <div style="display:flex; align-items:center; gap:10px; min-width:0;">
         <span class="env-dot ${runningComps.length > 0 ? "running" : ""}" style="width:10px; height:10px;"></span>
-        <h2 style="margin:0; font-size:1.125rem; font-weight:750; color:var(--os-text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+        <h2 style="margin:0; font-size:1.125rem; font-weight:750; color:var(--os-text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" data-i18n-skip>
           ${escapeHtml(wl.name)}
         </h2>
         <span style="font-size:0.75rem; background:var(--os-surface-2, #f1f5f9); padding:2px 8px; border-radius:var(--os-radius-pill); color:var(--machines-muted); font-weight:550;">
@@ -750,6 +834,9 @@ export class MachinesEnvironmentView {
         <button type="button" class="machines-btn machines-btn-secondary action-bulk-stop" style="padding:4px 12px; font-size:0.75rem;">
           <i class="bi bi-stop-fill"></i> <span>${escapeHtml(this.host.t("Stop All"))}</span>
         </button>
+        <button type="button" class="machines-btn machines-btn-ghost action-save-bp" title="${escapeHtml(this.host.t("Save as Blueprint"))}" aria-label="${escapeHtml(this.host.t("Save as Blueprint"))}" style="padding:4px 8px; font-size:0.875rem;">
+          <i class="bi bi-boxes" aria-hidden="true"></i>
+        </button>
         <button type="button" class="machines-btn machines-btn-ghost action-del-wl text-danger" title="${escapeHtml(this.host.t("Delete Workload"))}" style="padding:4px 8px; font-size:0.875rem;">
           <i class="bi bi-trash"></i>
         </button>
@@ -757,7 +844,7 @@ export class MachinesEnvironmentView {
     `;
 
     if (wlComps.some(c => c.box)) {
-      header.querySelectorAll(".action-bulk-start, .action-bulk-stop, .action-del-wl").forEach(button => { button.disabled = true; });
+      header.querySelectorAll(".action-bulk-start, .action-bulk-stop, .action-save-bp, .action-del-wl").forEach(button => { button.disabled = true; });
     }
     const bulkStartBtn = header.querySelector(".action-bulk-start");
     bulkStartBtn?.addEventListener("click", async () => {
@@ -781,8 +868,14 @@ export class MachinesEnvironmentView {
       }
     });
 
+    const saveBtn = header.querySelector(".action-save-bp");
+    saveBtn?.addEventListener("click", async () => {
+      saveBtn.disabled = true;   // it shows the blueprints when it worked
+      if (!await this.host.exportWorkloadBlueprint(wl)) saveBtn.disabled = false;
+    });
+
     header.querySelector(".action-del-wl")?.addEventListener("click", async () => {
-      const confirmed = await this.host.confirmDestructive(`Are you sure you want to delete workload "${wl.name}"?`, { title: "Delete Workload", isDestructive: true });
+      const confirmed = await this.host.confirmDestructive(await withOwnData(this.host, deleteWorkloadQuestion(this.host, wl, this.components), (this.components || []).filter(item => item.workloadId === wl.id)), { title: "Delete Workload", isDestructive: true });
       if (confirmed) {
         await this.host.deleteWorkload?.(wl.id);
       }
@@ -810,7 +903,7 @@ export class MachinesEnvironmentView {
         </div>
         <div class="machines-card" style="padding:16px; background:var(--os-surface-1, #ffffff); border:1px solid var(--machines-border); border-radius:var(--os-radius-sm);">
           <div style="font-size:0.75rem; color:var(--machines-muted); font-weight:600;">${escapeHtml(this.host.t("Environment"))}</div>
-          <div style="font-size:1.125rem; font-weight:750; color:var(--machines-primary, var(--os-accent, #6366f1)); margin-top:4px;">${escapeHtml(this.environment.name)}</div>
+          <div style="font-size:1.125rem; font-weight:750; color:var(--machines-primary, var(--os-accent, #6366f1)); margin-top:4px;" data-i18n-skip>${escapeHtml(this.environment.name)}</div>
         </div>
       </div>
 
@@ -848,13 +941,13 @@ export class MachinesEnvironmentView {
                   </tr>
                 ` : wlComps.map(c => `
                   <tr style="border-bottom:1px solid var(--machines-border);" data-comp-id="${escapeHtml(c.id)}">
-                    <td style="padding:10px 14px; font-weight:600; color:var(--os-text-primary); cursor:pointer;" class="cell-inspect">${escapeHtml(c.name)}</td>
-                    <td style="padding:10px 14px; color:var(--machines-muted); cursor:pointer;" class="cell-inspect">${escapeHtml(c.box ? this.host.t("Box") : formatRuntimeType(c.runtimeType))}</td>
+                    <td style="padding:10px 14px; font-weight:600; color:var(--os-text-primary); cursor:pointer;" class="cell-inspect" data-i18n-skip>${escapeHtml(c.name)}</td>
+                    <td style="padding:10px 14px; color:var(--machines-muted); cursor:pointer;" class="cell-inspect">${escapeHtml(c.box ? this.host.t("Box") : this.host.t(formatRuntimeType(c.runtimeType)))}</td>
                     <td style="padding:10px 14px; font-family:var(--os-font-mono, monospace); color:var(--os-text-primary); cursor:pointer;" class="cell-inspect">${escapeHtml(c.live?.ipv4 || this.host.t("Not available"))}</td>
                     <td style="padding:10px 14px; cursor:pointer;" class="cell-inspect">
-                      <span class="env-dot ${c.live?.health === "running" ? "running" : ""}" style="margin-inline-end:6px;"></span>
-                      <span style="color:${c.live?.health === "running" ? "#16a34a" : "var(--machines-muted)"}; font-weight:600;">
-                        ${escapeHtml(c.live?.health === "running" ? "Running" : "Stopped")}
+                      <span class="env-dot ${machineStatus(c).dot}" style="margin-inline-end:6px;"></span>
+                      <span style="color:${machineStatus(c).color}; font-weight:600;">
+                        ${escapeHtml(this.host.t(machineStatus(c).word))}
                       </span>
                     </td>
                     <td style="padding:10px 14px; text-align: end;">
@@ -862,7 +955,7 @@ export class MachinesEnvironmentView {
                         <i class="bi bi-trash" style="font-size:0.75rem;"></i>
                       </button>
                       <button type="button" class="machines-btn machines-btn-ghost action-select-comp" style="padding:2px 8px; font-size:0.75rem;">
-                        Inspect <i class="bi bi-chevron-right"></i>
+                        ${escapeHtml(this.host.t("Inspect"))} <i class="bi bi-chevron-right"></i>
                       </button>
                     </td>
                   </tr>
@@ -873,17 +966,14 @@ export class MachinesEnvironmentView {
         ` : ""}
       </div>
 
-      <!-- Collapsible Shared Resources Section -->
-      <div>
+      <!-- Entries of an earlier version, which no machine ever got: shown only where there are some, to be deleted. -->
+      ${wlResources.length === 0 ? "" : `<div>
         <div class="section-toggle-res" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; cursor:pointer; user-select:none;">
           <div style="display:flex; align-items:center; gap:8px;">
             <i class="bi ${this.isResSectionOpen ? "bi-chevron-down" : "bi-chevron-right"}" style="font-size:0.875rem; color:var(--machines-muted);"></i>
             <h3 style="font-size:1rem; font-weight:750; margin:0; color:var(--os-text-primary);">${escapeHtml(this.host.t("Shared Resources"))}</h3>
             <span style="font-size:0.6875rem; background:var(--os-surface-2, #f1f5f9); color:var(--machines-muted); padding:2px 8px; border-radius:var(--os-radius-pill); font-weight:600;">${wlResources.length}</span>
           </div>
-          <button type="button" class="machines-btn machines-btn-ghost action-add-res-inline" style="padding:3px 10px; font-size:0.75rem;">
-            <i class="bi bi-plus-lg"></i> <span>${escapeHtml(this.host.t("Add Resource"))}</span>
-          </button>
         </div>
 
         ${this.isResSectionOpen ? `
@@ -898,16 +988,10 @@ export class MachinesEnvironmentView {
                 </tr>
               </thead>
               <tbody>
-                ${wlResources.length === 0 ? `
-                  <tr>
-                    <td colspan="4" style="padding:20px; text-align:center; color:var(--machines-muted);">
-                      ${escapeHtml(this.host.t("No shared resources in this workload yet. Click 'Add Resource' to attach storage or networks."))}
-                    </td>
-                  </tr>
-                ` : wlResources.map(r => `
+                ${wlResources.map(r => `
                   <tr style="border-bottom:1px solid var(--machines-border);">
-                    <td style="padding:10px 14px; font-weight:600; color:var(--os-text-primary);">${escapeHtml(r.name)}</td>
-                    <td style="padding:10px 14px; color:var(--machines-muted);">${escapeHtml(r.type)}</td>
+                    <td style="padding:10px 14px; font-weight:600; color:var(--os-text-primary);" data-i18n-skip>${escapeHtml(r.name)}</td>
+                    <td style="padding:10px 14px; color:var(--machines-muted);">${escapeHtml(this.host.t({ volume: "Shared Volume", mount: "Host Mount", network: "Bridge Network" }[r.type] || r.type))}</td>
                     <td style="padding:10px 14px; font-family:var(--os-font-mono, monospace);">${escapeHtml(r.config?.containerPath || r.config?.hostPath || r.config?.subnet || "—")}</td>
                     <td style="padding:10px 14px; text-align: end;">
                       <button type="button" class="machines-mini-btn action-del-res text-danger" title="Delete Resource" data-i18n-title="Delete Resource" data-id="${escapeHtml(r.id)}" style="width:26px; height:26px;">
@@ -920,7 +1004,8 @@ export class MachinesEnvironmentView {
             </table>
           </div>
         ` : ""}
-      </div>
+        <p style="font-size:0.75rem; color:var(--machines-muted); margin:8px 0 0;">${escapeHtml(this.host.t("No machine uses these. To give a machine a folder, open it and choose Devices."))}</p>
+      </div>`}
     `;
 
     // Collapsible section event toggles
@@ -938,11 +1023,6 @@ export class MachinesEnvironmentView {
       this.openAddComponentMenu(e.currentTarget, this.environment.id, wl.id);
     });
 
-    body.querySelector(".action-add-res-inline")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.host.showCreateResourceDialog(this.environment.id, wl.id);
-    });
-
     body.querySelectorAll(".cell-inspect, .action-select-comp").forEach(el => {
       el.addEventListener("click", (e) => {
         const tr = e.target.closest("tr[data-comp-id]");
@@ -958,7 +1038,7 @@ export class MachinesEnvironmentView {
         e.stopPropagation();
         const cid = btn.dataset.id;
         const targetC = wlComps.find(c => c.id === cid);
-        const confirmed = await this.host.confirmDestructive(`Delete component "${targetC?.name || cid}"?`, { title: "Delete Component", isDestructive: true });
+        const confirmed = await this.host.confirmDestructive(await withOwnData(this.host, deleteQuestion(this.host, targetC || { name: cid }), [targetC]), { title: "Delete Component" });
         if (confirmed) {
           await this.host.deleteComponent?.(cid);
         }
@@ -969,7 +1049,7 @@ export class MachinesEnvironmentView {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const rid = btn.dataset.id;
-        const confirmed = await this.host.confirmDestructive("Delete this shared resource?", { title: "Delete Resource", isDestructive: true });
+        const confirmed = await this.host.confirmDestructive(this.host.t("Delete this shared resource?"), { title: "Delete Resource", isDestructive: true });
         if (confirmed) {
           await this.host.deleteResource?.(rid);
         }

@@ -1,6 +1,6 @@
 # What the tests in this folder share: a compositor, the portal, PipeWire, the input broker's program and the address a
 # worker connects to.
-import atexit, base64, glob, hashlib, json, os, shutil, socket, struct, subprocess, sys, threading, time
+import atexit, base64, glob, hashlib, json, os, shutil, signal, socket, struct, subprocess, sys, threading, time
 
 RUN = "/tmp/xdg"
 SESSION = "/run/appmage/remote-sessions/test"
@@ -203,7 +203,10 @@ def compositor(outputs, plugins="ipc ipc-rules appmage-a11y"):
     process = start("wayfire", "wayfire", "-c", RUN + "/wf.ini")
     until(lambda: glob.glob(RUN + "/wayfire-*.socket"))
     os.environ["WAYLAND_DISPLAY"] = next(os.path.basename(p) for p in glob.glob(RUN + "/wayland-*") if not p.endswith(".lock"))
-    return [process, start("xdpw", "/usr/lib/xdg-desktop-portal-wlr", "-r"), question_program(), start("portal", "/usr/lib/xdg-desktop-portal", "-r")]
+    backend = start("xdpw", "/usr/lib/xdg-desktop-portal-wlr", "-r")
+    # A portal that starts before its backend has no ScreenCast at all.
+    subprocess.run(["gdbus", "wait", "--session", "--timeout", "30", "org.freedesktop.impl.portal.desktop.wlr"], check=True)
+    return [process, backend, question_program(), start("portal", "/usr/lib/xdg-desktop-portal", "-r")]
 
 
 def choose_main(name):
@@ -212,9 +215,9 @@ def choose_main(name):
 
 subprocess.run(["sh", "-c", f"cc -O2 -fPIC -shared {CLIENT}/remote-capture/gst_appmage_pipewire_src.c -o {RUN}/gst/libgstappmagepipewire.so "
                 "$(pkg-config --cflags --libs gstreamer-1.0 gstreamer-base-1.0 gstreamer-video-1.0 libpipewire-0.3)"], check=True)
-# The magnifier plugin: the worker has it repaint a still screen.
+# The magnifier plugin: the worker has it repaint a still screen. PLUGINS names more of ours.
 os.environ["WAYFIRE_PLUGIN_PATH"] = RUN + "/plugins"
-subprocess.run(["sh", "-c", f"meson setup {RUN}/plugins /workspace/subsystems/wayfire-remote >/dev/null && meson compile -C {RUN}/plugins -j 2 appmage-a11y >/dev/null"], check=True)
+subprocess.run(["sh", "-c", f"meson setup {RUN}/plugins /workspace/subsystems/wayfire-remote >/dev/null && meson compile -C {RUN}/plugins -j 2 appmage-a11y {os.environ.get('PLUGINS', '')} >/dev/null"], check=True)
 if not os.environ.get("INPUTD_BINARY"):
     subprocess.run(["/workspace/scripts/build-remote-input.sh", INPUTD], check=True)
 media_servers = [start("pipewire", "pipewire"), start("wireplumber", "wireplumber"), start("pipewire-pulse", "pipewire-pulse")]
@@ -236,6 +239,42 @@ def shared():
         return json.load(open(RUN + "/appmage/capture-chooser.json"))["chosen"].split(" ")[1]
     except (OSError, ValueError, AttributeError, IndexError):
         return None
+
+
+class Viewer:
+    """viewer.py: what it says goes to the worker, and the other way round."""
+
+    def __init__(self):
+        self.packets, self.state, self.picture = 0, None, None
+        self.process = subprocess.Popen([sys.executable, os.path.dirname(os.path.abspath(__file__)) + "/viewer.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        signaling.heard = self.hear
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.process.stdout:
+            message = json.loads(line)
+            if message["type"] in ("state", "packets", "picture"):
+                setattr(self, message["type"], message[message["type"]])
+            else:
+                signaling.say(message)
+
+    def hear(self, message):
+        if message["type"] in ("answer", "ice-candidate"):
+            self.process.stdin.write(json.dumps(message) + "\n")
+            self.process.stdin.flush()
+
+    def input(self, **message):
+        self.process.stdin.write(json.dumps({"type": "input", "input": message}) + "\n")
+        self.process.stdin.flush()
+
+    def vanish(self):
+        """Off the network without a goodbye."""
+        self.process.send_signal(signal.SIGSTOP)
+
+    def close(self):
+        signaling.heard = lambda message: None
+        self.process.kill()
+        self.process.wait()
 
 
 def finish():

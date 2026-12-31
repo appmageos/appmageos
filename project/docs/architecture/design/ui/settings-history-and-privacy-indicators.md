@@ -36,7 +36,8 @@ atomically under a file lock).
 - secret-looking keys (password, token, API key, credential, private key, cookie);
 - the groups `online_accounts`, `supernet`, `wallpaper-state` and `desktop-canvas`, and any group
   name with secret, credential, token or cache in it;
-- keys the settings schema marks internal.
+- keys the settings schema marks internal;
+- the camera in recordings, which only its own switch in Screenshot turns on.
 
 A value over 64 KB is noted, but it can't be put back.
 
@@ -170,6 +171,10 @@ control's rectangle in output pixels over the shared `localStorage` bus
 (`os-tour-target`), so the arrow lands on the real control wherever the panel sits. Reduce
 motion: the arrow and ring are drawn still, no flight or nudge. RTL: the card mirrors; the
 arrow follows screen geometry.
+
+When the tour ends, by its last step, "Not now" or the cross, Spark goes back to where it stood before. It
+would otherwise stay in the middle and take the clicks of the windows that open there. Somebody who moved
+Spark meanwhile keeps the place they chose.
 
 **Steps** (Spark's line is the step's translated caption; "does" is what the person does):
 

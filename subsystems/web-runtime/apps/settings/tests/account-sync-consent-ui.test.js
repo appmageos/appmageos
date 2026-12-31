@@ -25,12 +25,13 @@ test("the acknowledgement and automatic Wi-Fi are human-only controls with their
   const c = card(calls);
   c.recoveryCode = "AAAA-BBBB";
   c.paint();
+  assert.match(c.host.innerHTML, /data-testid="recovery-code" data-secret/, "no reading step of the Assistant gives it back");
   assert.match(c.host.innerHTML, /data-act="recovery-saved" data-human-only/);
   assert.match(c.host.innerHTML, /data-act="wifi-auto" data-human-only/);
   assert.doesNotMatch(c.host.innerHTML, /data-sync-auto="wifi"/);
   await c.run("recovery-saved", {}, () => {});
   await c.run("wifi-auto", { checked: true }, () => {});
-  assert.deepEqual(calls, [["AccountSyncRpc.acknowledgeRecoveryCode", {}], ["AccountSyncRpc.setWifiAutoJoin", { on: true }]]);
+  assert.deepEqual(calls, [["KeyringRpc.reportSecretOnScreen", { open: true, source: "sync-code" }], ["AccountSyncRpc.acknowledgeRecoveryCode", {}], ["AccountSyncRpc.setWifiAutoJoin", { on: true }]]);
   assert.equal(c.recoveryCode, "", "dismissed once saved");
 });
 

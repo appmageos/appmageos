@@ -1,0 +1,42 @@
+{
+  "appId": "org.appmage.Phone",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "after": [
+    {"standIn": "quiet"},
+    {"close": "org.appmage.Phone"}
+  ],
+  "jobs": {
+    "read-phone-state": {"say": "which line does my phone app use?", "setup": [{"open": "org.appmage.Phone"}], "also": "phone |VoipRpc\\.|app\\.state\\.read|find|AccountRpc"},
+    "select-view": "show my voicemail in Phone",
+    "select-account": {"say": "use the other line for my calls", "setup": [{"open": "org.appmage.Phone"}], "also": "AccountRpc\\.setDefault"},
+    "open-account-settings": {"say": "I want to add a phone account", "also": "settings|accounts"},
+    "fill-number": {"say": "type 700 into the phone but don't call", "also": "phone"},
+    "search-list": {"say": "search my recent calls for 700 in the Phone window", "setup": [{"standIn": "past"}, {"open": "org.appmage.Phone"}], "also": "phone |VoipRpc\\.|app\\.state\\.read|find"},
+    "filter-missed-calls": {"say": "show only missed calls", "setup": [{"open": "org.appmage.Phone"}], "also": "phone[ .]|VoipRpc\\."},
+    "show-more": {"say": "load more calls in the list", "setup": [{"open": "org.appmage.Phone"}]},
+    "delete-call": {"say": "delete the last call to 700 from my call list", "setup": [{"standIn": "past"}], "also": "phone |VoipRpc\\.deleteCall"},
+    "clear-history": {"say": "delete my whole call list", "setup": [{"standIn": "past"}], "also": "phone |VoipRpc\\..*istory"},
+    "read-history": {"say": "who did I call last?", "setup": [{"standIn": "past"}], "also": "phone |VoipRpc\\.|app\\.state\\.read|find"},
+    "read-voicemail-status": {"say": "do I have voicemail?", "also": "phone |VoipRpc\\.|app\\.state\\.read|find"},
+    "find-contact-to-call": {"say": "what is AppMageTest Ria's phone number?", "setup": [{"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550111", "label": "mobile"}]}}], "cleanup": [{"each": {"rpc": "ContactsRpc.listContacts", "params": {"search": "AppMageTest"}, "path": "contacts", "find": {}}, "rpc": "ContactsRpc.deleteContact", "params": {"contactId": "$id"}}], "also": "contacts |find"},
+    "set-favorite": {"say": "make AppMageTest Ria a favourite in Phone", "setup": [{"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550111", "label": "mobile"}]}}], "cleanup": [{"each": {"rpc": "ContactsRpc.listContacts", "params": {"search": "AppMageTest"}, "path": "contacts", "find": {}}, "rpc": "ContactsRpc.deleteContact", "params": {"contactId": "$id"}}], "also": "contacts "},
+    "save-contact": {"say": "save the number +12025550116 as AppMageTest Joe", "cleanup": [{"each": {"rpc": "ContactsRpc.listContacts", "params": {"search": "AppMageTest"}, "path": "contacts", "find": {}}, "rpc": "ContactsRpc.deleteContact", "params": {"contactId": "$id"}}], "also": "contacts "},
+    "place-call": {"say": "call 700", "setup": [{"standIn": "quiet"}], "also": "phone (call|dial)|contacts reach"},
+    "answer-call": {"say": "answer the phone", "setup": [{"standIn": "ring"}], "also": "phone "},
+    "decline-call": {"say": "I don't want to take this call, decline it", "setup": [{"standIn": "ring"}], "also": "phone |VoipRpc\\.hangup"},
+    "end-call": {"say": "hang up", "setup": [{"standIn": "call"}], "also": "phone (hangup|end)"},
+    "hold-call": {"say": "put the call on hold", "setup": [{"standIn": "call"}], "also": "phone hold"},
+    "resume-call": {"say": "take the call off hold", "setup": [{"standIn": "held"}], "also": "phone (resume|unhold)"},
+    "mute-call": {"say": "mute me in this call", "setup": [{"standIn": "call"}], "also": "phone mute"},
+    "send-key-tones": {"say": "press 1 and 2 on the phone keys in this call", "setup": [{"standIn": "call"}], "also": "phone "},
+    "transfer-call": {"say": "pass this call on to 703", "setup": [{"standIn": "call"}], "also": "phone "},
+    "switch-calls": {"say": "switch to the other call", "setup": [{"standIn": "waiting"}], "also": "phone |VoipRpc\\."},
+    "hold-and-answer": {"say": "hold this call and take the new one", "setup": [{"standIn": "waiting"}], "also": "phone |VoipRpc\\."},
+    "take-over-from-assistant": {"why": "it needs a call that the Assistant itself holds; the made-up line has only the person's"}
+  }
+}

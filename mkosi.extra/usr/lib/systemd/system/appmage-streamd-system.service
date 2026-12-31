@@ -5,6 +5,8 @@ After=network.target
 
 [Service]
 Type=simple
+# umask: programs of other accounts pass through its folder in /run
+UMask=0022
 User=appmage-agent
 Group=appmage-agent
 EnvironmentFile=-/etc/default/appmage-streamd

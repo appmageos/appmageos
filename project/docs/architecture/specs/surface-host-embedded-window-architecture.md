@@ -3,7 +3,7 @@ title: SurfaceHost Embedded Window & Wayfire Compositor Architecture
 description: Comprehensive platform architecture specification covering the AppMageOS SurfaceHost platform primitive, Wayfire compositor plugin modular architecture, pre-map zero-flash guarantees, scenegraph reparenting, coordinate transforms, input/popup delegation, and Machines VM console embedding.
 guide: architecture
 version: 1.0.0
-last_updated: 2026-09-04
+last_updated: 2026-12-27
 maturity: preview
 document_stage: production
 ---
@@ -136,7 +136,9 @@ Once claimed, the embedded view is completely isolated from normal desktop manag
 * **Window Switcher (Alt-Tab)**: Excluded from `switcher` plugins.
 * **Workspace Overview (Expo)**: Filtered by embedded application identity.
 * **Window Snapping / Tiling**: Ignores edge resistance, snapping, and grid tiles.
-* **Lifecycle Coupling**: The embedded view's lifecycle is bound to its host DOM slot and parent browser window.
+* **Lifecycle Coupling**: The embedded view's lifecycle is bound to its host DOM slot and parent browser window. A closed page can't end anything itself, so the server that started the viewer watches the page's connection and ends the viewer and its slot when that connection ends and the same page does not connect again within three seconds (`ConsoleManager.watchWindow`). A viewer left behind is unseen and takes every click meant for the launcher and the menus. The compositor does the same on its side: a slot is released in the signal that says its window is unmapped, whether the window was closed, killed or lost to a crash, and the embedded view is asked to close. A slot refers to views weakly, so no request about a slot can touch a window that is gone. A click gives the embedded view the keyboard only when that view itself lies under the pointer, not when something over it does. `just test-window-slots` checks this.
+
+* **The page over the picture**: the picture lies above everything the page draws. While a menu or a dialog of the page lies over the slot, `SurfaceHostController` hides the picture, so an app needs no code for it. On the whole screen the Machines display leaves a thin line at the top to the page: the mouse there brings the bar, and the picture moves down below it without a new size (`MachinesConsoleView.placePicture`). Visibility is set on the slot's own node, once per change, because Wayfire counts `set_enabled()`.
 
 ### 2.4 Multi-Tab Persistence & Rendering Suspension
 

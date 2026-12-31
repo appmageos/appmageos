@@ -104,6 +104,9 @@ pub fn install_app_window_chrome(window: &ApplicationWindow) {
         }
     });
     window.add_css_class(APP_WINDOW_CHROME_CLASS);
+    // The engine's file and print windows are modal. GTK holds back every window of the same group for them, and
+    // without a group of its own an app's window shares one with the panel, the launcher and all other apps.
+    gtk4::WindowGroup::new().add_window(window);
 }
 
 /// Live-updates every app window's native frame to match the OS theme.
@@ -176,6 +179,13 @@ thread_local! {
 /// yet: the one at the layout's corner (0,0). When no monitor covers that corner (one stands lower beside another)
 /// there is no guess, and the panel and the system overlay never came up.
 pub const CLEAR_BACKGROUND: &str = "background-color: transparent; background-image: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0)); background-size: 1px 1px; background-repeat: no-repeat;";
+
+/// The background of all windows of a process with see-through windows. GTK's own dialogs (the print dialog, its question
+/// before a file is replaced, a file chooser) are drawn by GTK alone, so they keep the theme's colour, light or dark:
+/// without one their text lies on whatever is behind them.
+pub fn window_background_css() -> String {
+    format!("window {{ {CLEAR_BACKGROUND} }} window.dialog {{ background-color: @theme_bg_color; background-image: none; }}")
+}
 
 fn transparent_surface_css() -> String {
     format!(
@@ -265,13 +275,15 @@ fn configure_app_webview_content(content_manager: &UserContentManager, webview: 
         &[],
         &[],
     ));
+    // No menu of WebKit's: text fields have ours (EditMenu.js), everything else the app's.
     webview.connect_context_menu(|_, _, _| true);
 
     // Our own apps (Camera, ...) are not asked; the sign-in and lock screens need nothing (view_profile.rs).
     // Where the person decides, the caller gives the view its gate (site_permissions.rs); WebKit refuses without one.
     if let Some(allow) = profile.permission() {
         webview.connect_permission_request(move |_, request| {
-            if allow { request.allow() } else { request.deny() }
+            let paste = profile.may_read_clipboard() && request.is::<webkit6::ClipboardPermissionRequest>();
+            if paste || allow { request.allow() } else { request.deny() }
             true
         });
     }
@@ -558,6 +570,7 @@ window.AppMageDialog = window.AppMageDialog || (() => {
       if (Array.isArray(enriched.items)) enriched.items = enriched.items.filter(i => typeof i === "string" && i.trim()).map(i => tx(i, i));
       else delete enriched.items;
       if (enriched.detail) enriched.detail = tx(String(enriched.detail), String(enriched.detail));
+      if (payload.type === "prompt-password") enriched.keyboardWords = tx("Keyboard layout: {name}. Click to change.", "Keyboard layout: {name}. Click to change.");
       if (!enriched.dir) enriched.dir = document.documentElement.dir || document.dir || "ltr";
       if (enriched.placeholder) enriched.placeholder = tx(enriched.placeholder, enriched.placeholder);
       const block = () => {
@@ -701,22 +714,41 @@ pub fn setup_dialog_bridge(
 /// blocked on until `ScriptDialog::close()`.
 enum DialogReply {
     Page(WebView),
-    Script(WebView, webkit6::ScriptDialog),
+    /// `Asking`: until the answer the page isn't "not responding".
+    Script(WebView, webkit6::ScriptDialog, #[allow(dead_code)] crate::responsiveness::Asking),
 }
 
 impl DialogReply {
     fn answer(self, id: &str, result: Value) {
         match self {
             DialogReply::Page(webview) => resolve_dialog(&webview, id, result),
-            DialogReply::Script(_, dialog) => answer_script_dialog(&dialog, &result),
+            DialogReply::Script(_, dialog, _) => answer_script_dialog(&dialog, &result),
         }
     }
 
     fn source(&self) -> &WebView {
         match self {
-            DialogReply::Page(webview) | DialogReply::Script(webview, _) => webview,
+            DialogReply::Page(webview) | DialogReply::Script(webview, ..) => webview,
         }
     }
+}
+
+/// Closes a dialog, which cancels it, when the window that asked is closed or its page has crashed.
+/// A window that is only hidden keeps its dialog.
+fn close_with_asker(dialog: &ApplicationWindow, source: &WebView) {
+    let close = {
+        let dialog = dialog.downgrade();
+        move || {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
+            }
+        }
+    };
+    if let Some(window) = source.root().and_then(|root| root.downcast::<gtk4::Window>().ok()) {
+        let close = close.clone();
+        window.connect_destroy(move |_| close());
+    }
+    source.connect_web_process_terminated(move |_, _| close());
 }
 
 /// Answers a blocked script dialog from a native dialog result: confirmed
@@ -788,7 +820,7 @@ pub fn route_script_dialogs(app: &Application, webview: &WebView, requester: Req
         let id = format!("script-dialog-{}", uuid::Uuid::new_v4());
         let request = script_dialog_request(kind, &dialog.message().unwrap_or_default(), &default_text, &title, &id);
         log_info(&format!("[dialog] {kind}() of a page shown through the OS dialog"));
-        let reply = DialogReply::Script(wv.clone(), dialog.clone());
+        let reply = DialogReply::Script(wv.clone(), dialog.clone(), crate::responsiveness::asking(wv));
         match requester.vet(request) {
             Some(request) => show_native_dialog(&app, reply, request, &requester),
             None => reply.answer(&id, json!({ "cancelled": true })),
@@ -909,6 +941,7 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value, req
     let content_manager = UserContentManager::new();
 
     // Transactional validation only exists for page requests.
+    close_with_asker(&window, reply.source());
     let source_view = reply.source().downgrade();
     let source_page = match &reply { DialogReply::Page(webview) => Some(webview.clone()), DialogReply::Script(..) => None };
     // Answered exactly once: by the dialog's result, or as cancelled when its
@@ -943,6 +976,17 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value, req
         move |message| {
             let result = serde_json::from_str::<Value>(message)
                 .unwrap_or_else(|_| json!({ "cancelled": true }));
+            // The keyboard layout under the password field: asked for, or its button was pressed.
+            if let Some(ask) = result["keyboard"].as_str() {
+                let (next, view) = (ask == "next", own_view.borrow().upgrade());
+                gtk4::glib::spawn_future_local(async move {
+                    let shown = crate::page_text::js(&crate::keyboard_layout::active(next).await);
+                    if let Some(view) = view {
+                        view.evaluate_javascript(&format!("window.__appmageKeyboard && window.__appmageKeyboard({shown});"), None, None, None::<&gtk4::gio::Cancellable>, |_| {});
+                    }
+                });
+                return;
+            }
             if transactional_clone && result["attempt"].as_bool() == Some(true) {
                 let secret = result["value"].as_str().unwrap_or("");
                 let script = format!(
@@ -965,7 +1009,7 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value, req
             forget_dialog(&id_clone, &own_view);
             if let Some(win) = win_holder_clone.borrow_mut().take() {
                 if win.is_layer_window() {
-                    win.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+                    crate::desktop_keys::set_mode(&win, gtk4_layer_shell::KeyboardMode::None);
                 }
                 win.close();
             }
@@ -980,7 +1024,7 @@ fn show_native_dialog(app: &Application, reply: DialogReply, request: Value, req
     *view_slot.borrow_mut() = webview.downgrade();
     NATIVE_DIALOGS.with(|dialogs| { dialogs.borrow_mut().insert(id.clone(), OpenDialog { view: webview.clone(), source: source_view }); });
     crate::supervisor::install_webview_close_teardown(&window, &webview, None);
-    configure_dialog_webview(&webview);
+    configure_dialog_webview(&webview, password);
     // Must be transparent, not opaque -- this sets the
     // WebView's own native backing layer, which sits underneath all CSS
     // regardless of what the stylesheet says. With this at alpha=1.0,
@@ -1028,10 +1072,27 @@ fn forget_dialog(id: &str, view: &RefCell<gtk4::glib::WeakRef<WebView>>) {
     });
 }
 
-/// The dialog's view shows the shell's own text and a field: no media, no permission, no page menu.
-fn configure_dialog_webview(webview: &WebView) {
+/// What is left of WebKit's own menu in a dialog's text field, which has no page code of ours for one:
+/// a password field only takes a paste.
+fn dialog_menu_keeps(action: webkit6::ContextMenuAction, password: bool) -> bool {
+    use webkit6::ContextMenuAction as Action;
+    match action {
+        Action::Paste => true,
+        Action::Cut | Action::Copy | Action::SelectAll => !password,
+        _ => false,
+    }
+}
+
+/// The dialog's view shows the shell's own text and a field: no media, no permission, and a menu only in the field.
+fn configure_dialog_webview(webview: &WebView, password: bool) {
     crate::view_profile::apply(webview, Profile::Dialog);
-    webview.connect_context_menu(|_, _, _| true);
+    webview.connect_context_menu(move |_, menu, hit| {
+        if !hit.context_is_editable() { return true; }
+        for item in menu.items() {
+            if !dialog_menu_keeps(item.stock_action(), password) { menu.remove(&item); }
+        }
+        menu.n_items() == 0
+    });
     webview.connect_permission_request(|_, request| {
         request.deny();
         true
@@ -1121,6 +1182,8 @@ struct DialogBody {
     detail: String,
     rtl: bool,
     destructive: bool,
+    /// The words on the keyboard layout's button, with `{name}` for the layout.
+    keyboard_words: String,
 }
 
 impl DialogBody {
@@ -1133,6 +1196,7 @@ impl DialogBody {
             detail: request["detail"].as_str().unwrap_or("").trim().to_string(),
             rtl: request["dir"].as_str() == Some("rtl"),
             destructive: request["isDestructive"].as_bool() == Some(true) || request["type"].as_str() == Some("destructive"),
+            keyboard_words: request["keyboardWords"].as_str().filter(|words| words.contains("{name}")).unwrap_or("Keyboard layout: {name}. Click to change.").to_string(),
         }
     }
 
@@ -1244,7 +1308,8 @@ fn dialog_html_answering(
                        <svg class=\"eye-hide-icon hidden\" viewBox=\"0 0 24 24\" width=\"18\" height=\"18\"><path fill=\"currentColor\" d=\"M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.44-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z\"/></svg>\
                      </button>\
                    </div>\
-                 </div>",
+                 </div>\
+                 <button type=\"button\" id=\"dialog-keyboard\" class=\"keyboard-layout\" hidden></button>",
                 input_tag
             )
         } else {
@@ -1442,10 +1507,14 @@ fn dialog_html_answering(
       transition: background 0.15s ease, color 0.15s ease;
     }}
     .password-toggle-btn:hover {{ background: rgba(255,255,255,0.08); color: var(--text); }}
+    .keyboard-layout {{ margin: 8px 0 0; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; transition: background 0.15s ease; }}
+    .keyboard-layout[hidden] {{ display: none !important; }}
+    .keyboard-layout:hover {{ background: color-mix(in srgb, var(--text) 16%, transparent); }}
+    .keyboard-layout:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
     .password-toggle-btn .hidden {{ display: none !important; }}
     input[type="password"]::-webkit-caps-lock-indicator {{ display: none !important; }}
     input[type="password"]::-ms-reveal, input[type="password"]::-ms-clear {{ display: none !important; }}
-    .validation-error {{ margin:8px 0 0;color:#ff7b86;font-size:12px;line-height:1.35; }}
+    .validation-error {{ margin:8px 0 0;color:light-dark(#b3261e,#ff7b86);font-size:12px;line-height:1.35; }}
     .validation-progress {{ margin:8px 0 0;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px; }}
     /* The author stylesheet's display:flex otherwise overrides WebKit's
        user-agent [hidden] rule and leaks elevation-only progress into every
@@ -1578,6 +1647,20 @@ fn dialog_html_answering(
       validationError.textContent = result?.error || 'Authentication failed.';
       validationError.hidden = false;
     }};
+    // The keyboard layout the password is typed with, and a click for the next one. Read again after a
+    // key that can change it (the switch key is the compositor's, so no key press says so here).
+    const keyboard = document.getElementById('dialog-keyboard');
+    if (keyboard) {{
+      const words = {keyboard_words};
+      window.__appmageKeyboard = state => {{
+        keyboard.hidden = !state;
+        if (state) keyboard.textContent = words.replace('{{name}}', () => state.name);
+      }};
+      keyboard.addEventListener('mousedown', event => event.preventDefault());
+      keyboard.addEventListener('click', () => {{ finish({{ keyboard: 'next' }}); input.focus(); }});
+      document.addEventListener('keyup', event => {{ if (event.key.length > 1 || event.metaKey) finish({{ keyboard: 'read' }}); }});
+      finish({{ keyboard: 'read' }});
+    }}
     window.__appmageCancelDialog = () => finish({{ value:null, cancelled:true }});
     primary.addEventListener('click', submit);
     const cancel = document.getElementById('cancel');
@@ -1607,6 +1690,7 @@ fn dialog_html_answering(
         transactional = transactional,
         secondary_answers = secondary_answers,
         destructive = crate::page_text::js(&body.destructive),
+        keyboard_words = crate::page_text::js(&body.keyboard_words),
         color_scheme = color_scheme,
         bg = theme.bg,
         panel = theme.panel,
@@ -1641,6 +1725,16 @@ mod tests {
         // Untrusted page text is still escaped by the dialog itself.
         let html = dialog_html("t", "<img src=x onerror=alert(1)>", "confirm", "", "", false, false, &DialogTheme::default(), "OK", "Cancel", "", "", "", false);
         assert!(!html.contains("<img src=x"));
+    }
+
+    #[test]
+    fn a_dialog_of_gtk_has_a_background_in_every_process_with_clear_windows() {
+        let css = window_background_css();
+        assert!(css.contains("window.dialog { background-color: @theme_bg_color; background-image: none; }"), "{css}");
+        for source in [include_str!("desktop.rs"), include_str!("browser_process.rs")] {
+            assert!(!source.contains("CLEAR_BACKGROUND"), "use window_background_css(): it keeps the dialogs' background");
+            assert!(source.contains("window_background_css()"));
+        }
     }
 
     /// WebKitGTK's stock GTK dialog must never show for our pages. Every
@@ -1717,6 +1811,25 @@ mod tests {
         assert!(script.contains("appmage-modal-source-blocker"));
         assert!(script.contains("confirm(message"));
         assert!(script.contains("prompt(message"));
+    }
+
+    #[test]
+    fn a_dialogs_text_field_has_a_menu_and_a_password_only_takes_a_paste() {
+        use webkit6::ContextMenuAction as Action;
+        let kept = |password| [Action::Cut, Action::Copy, Action::Paste, Action::SelectAll, Action::InspectElement, Action::Reload, Action::Unicode]
+            .into_iter().filter(|action| dialog_menu_keeps(*action, password)).collect::<Vec<_>>();
+        assert_eq!(kept(true), [Action::Paste]);
+        assert_eq!(kept(false), [Action::Cut, Action::Copy, Action::Paste, Action::SelectAll]);
+    }
+
+    #[test]
+    fn a_password_dialog_shows_the_keyboard_layout_and_a_text_prompt_does_not() {
+        let password = dialog_html("t", "m", "prompt-password", "", "", true, true, &DialogTheme::default(), "OK", "Cancel", "", "", "", false);
+        assert!(password.contains("id=\"dialog-keyboard\" class=\"keyboard-layout\" hidden"), "hidden until there is a layout to change to");
+        assert!(password.contains("finish({ keyboard: 'next' })"));
+        assert!(!dialog_html("t", "m", "prompt", "", "", false, false, &DialogTheme::default(), "OK", "Cancel", "", "", "", false).contains("id=\"dialog-keyboard\""));
+        assert_eq!(DialogBody::from_request(&json!({ "keyboardWords": "விசைப்பலகை: {name}" })).keyboard_words, "விசைப்பலகை: {name}");
+        assert!(DialogBody::from_request(&json!({})).keyboard_words.contains("{name}"));
     }
 
     #[test]
@@ -1820,7 +1933,15 @@ mod tests {
         assert!(!html.contains("style=\"") && !html.contains(" onclick="));
         let source = include_str!("bridge.rs");
         let show = &source[source.find("fn show_native_dialog(").unwrap()..source.find("fn resolve_dialog(").unwrap()];
-        assert!(show.contains("configure_dialog_webview(&webview)") && !show.contains("configure_app_webview("));
+        assert!(show.contains("configure_dialog_webview(&webview, password)") && !show.contains("configure_app_webview("));
+    }
+
+    #[test]
+    fn a_dialog_goes_with_the_window_or_page_that_asked() {
+        let source = include_str!("bridge.rs");
+        let show = &source[source.find("fn show_native_dialog(").unwrap()..source.find("fn resolve_dialog(").unwrap()];
+        assert!(show.contains("close_with_asker(&window, reply.source())"));
+        assert!(show.contains("reply.answer(&id_on_destroy, json!({ \"cancelled\": true }))"), "a closed dialog must count as cancelled");
     }
 
     #[test]

@@ -29,11 +29,17 @@ import dbus.service
 from gi.repository import GLib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # /usr/lib/appmage
-from appmage_dbus_server import homed_record, recovery_key  # noqa: E402
+from appmage_dbus_server import homed_record, polkit, recovery_key  # noqa: E402
 import appmage_disk_protection as disk_protection  # noqa: E402
 import appmage_install_progress as install_progress  # noqa: E402
+import appmage_keyboard  # noqa: E402
+import appmage_manual_partitions as manual_partitions  # noqa: E402
+import appmage_modes  # noqa: E402
+import appmage_other_systems as other_systems  # noqa: E402
+import appmage_drive_checks as drive_checks  # noqa: E402
 from appmage_install_progress import FLUSHING, MIB, SMALL_WORK, WORKING, WRITING, InstallProgress, Phase, WriteMeter  # noqa: E402
 import appmage_secureboot_keys as secureboot_keys  # noqa: E402
+from appmage_other_systems import InstallerError, shrink_partition_filesystem  # noqa: E402
 
 
 BUS_NAME = "org.appmage.Installer1"
@@ -158,6 +164,11 @@ COEXIST_FREE_SPACE_MARGIN_BYTES = 64 * 1024**2
 # next update. Deliberately generous rather than the bare minimum a
 # filesystem tool would technically allow.
 SHRINK_MIN_REMAINING_BYTES = 20 * 1024**3
+# What the window's offer leaves free for the other system beyond its files; ntfsresize refuses less than the files.
+SHRINK_FREE_FOR_OTHER_BYTES = 5 * 1024**3
+# The window offers at most about this many sizes, and leaves this much of a gap unused (alignment).
+ALONGSIDE_CHOICES = 250
+GAP_SPARE_MIB = 4
 SHRINKABLE_FSTYPES = ("ntfs", "ext4", "ext3", "ext2", "btrfs")
 # `efibootmgr` prints the label followed by a TAB and the full device
 # path on the SAME line (e.g. "Boot0002* AppMageOS\tPciRoot(...)"), not
@@ -173,16 +184,6 @@ IWD_CREDENTIALS_DIR = pathlib.Path("/var/lib/iwd")
 MIN_PASSWORD_LENGTH = 10
 ERROR_NAME_PREFIX = "org.appmage.Installer1.Error."
 ERROR_CODE_PATTERN = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
-
-
-class InstallerError(RuntimeError):
-    """A failure with a stable code (first-run spec §4). The installer
-    window gets only the code and maps it to a translated sentence with the next
-    step; the message is detail for the journal, never shown to a person."""
-
-    def __init__(self, code, detail=""):
-        super().__init__(detail or code)
-        self.code = code
 
 
 class ProfileError(InstallerError, ValueError):
@@ -375,7 +376,7 @@ LOOK_ONLY_OPTIONS = {"ext4": "ro,noload", "ext3": "ro,noload", "xfs": "ro,noreco
                      "f2fs": "ro,norecovery", "ext2": "ro", "vfat": "ro", "exfat": "ro", "erofs": "ro"}
 
 
-def detect_linux_os(device_path, fstype=None):
+def detect_linux_os(device_path, fstype):
     """Mount read-only, check for a real Linux install, always unmount.
 
     Never called for anything but an already-identified filesystem type
@@ -386,11 +387,14 @@ def detect_linux_os(device_path, fstype=None):
     detection is informational only and must never be able to block or
     crash disk inventory.
     """
+    options = LOOK_ONLY_OPTIONS.get(str(fstype or "").lower())
+    if not options:
+        return None
     mount_dir = None
     try:
         mount_dir = tempfile.mkdtemp(prefix="appmage-osdetect-")
         result = subprocess.run(
-            ["mount", "-o", LOOK_ONLY_OPTIONS.get(str(fstype or "").lower(), "ro"), device_path, mount_dir],
+            ["mount", "-o", options, device_path, mount_dir],
             capture_output=True, timeout=15, check=False,
         )
         if result.returncode != 0:
@@ -589,7 +593,7 @@ def appmage_var_encrypted(children):
 
 
 def inventory():
-    fields = "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,WWN,MOUNTPOINTS,FSTYPE,LABEL,PARTTYPE,PARTLABEL"
+    fields = "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,WWN,MOUNTPOINTS,FSTYPE,LABEL,PARTTYPE,PARTLABEL,PARTUUID"
     data = command_json(["lsblk", "--json", "--bytes", "--output", fields])
     protected = source_disks()
     disks = []
@@ -639,6 +643,7 @@ def inventory():
             "model": str(item.get("model") or "Unknown disk").strip(),
             "serial": str(item.get("serial") or ""),
             "transport": str(item.get("tran") or ""),
+            "fstype": item.get("fstype"),   # a whole drive in a RAID array
             "removable": bool(item.get("rm")),
             "stableId": stable,
             "eligible": not reasons,
@@ -920,6 +925,7 @@ def grow_root_filesystem(device_path, fstype):
     continue from, same as shrink_ext()."""
     if fstype != "ext4":
         return
+    # foreign-fs: AppMageOS's own system partition, copied by this run
     fsck = subprocess.run(["e2fsck", "-f", "-p", device_path], capture_output=True, timeout=600, check=False)
     if fsck.returncode >= 4:
         raise RuntimeError(f"Filesystem check failed on {device_path}; refusing to grow it.")
@@ -1107,7 +1113,21 @@ def foreign_boot_entries_on_esp(esp_partition_device):
     return entries
 
 
-def merge_appmageos_into_esp(source_esp_device, target_esp_device, xbootldr_device):
+BOOT_FILES_SYNC_S = 300   # a slow USB stick needs minutes
+
+
+class BootFilesNotWritten(InstallerError):
+    """The boot files may not be on the drive: this always fails the installation."""
+
+
+def write_out_boot_files(mountpoint):
+    try:
+        subprocess.run(["sync", "-f", str(mountpoint)], check=True, timeout=BOOT_FILES_SYNC_S)
+    except subprocess.SubprocessError as error:
+        raise BootFilesNotWritten("INSTALL_FAILED", f"The boot files could not be written to the drive: {error}") from error
+
+
+def merge_appmageos_into_esp(source_esp_device, target_esp_device, xbootldr_device, *, new_esp=False):
     """Sets up a real, visible multi-OS boot menu on the shared ESP,
     never touching the other OS's own /EFI/* files -- source_esp_device
     is the live medium's own ESP partition (see live_esp_partition()),
@@ -1153,6 +1173,9 @@ def merge_appmageos_into_esp(source_esp_device, target_esp_device, xbootldr_devi
     (register_efi_boot_entry() should register THIS as the NVRAM entry
     now, not the raw UKI directly) plus the copied UKI names, or None
     for the loader path if no systemd-boot binary was found to copy.
+
+    NEW_ESP: this installation made the ESP, so it also gets the fallback
+    loader (\\EFI\\BOOT\\BOOTX64.EFI) firmware looks for when its own entry is lost.
     """
     copied_uki_names = []
     systemd_boot_loader_path = None
@@ -1170,7 +1193,7 @@ def merge_appmageos_into_esp(source_esp_device, target_esp_device, xbootldr_devi
             # XBOOTLDR, not the shared ESP (target_mount) -- see this
             # function's own docstring for why.
             target_linux_dir = xbootldr_mount / "EFI" / "Linux"
-            target_linux_dir.mkdir(parents=True, exist_ok=True)
+            target_linux_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             for uki in source_linux_dir.glob("appmageos-*.efi"):
                 subprocess.run(["cp", "-a", str(uki), str(target_linux_dir / uki.name)], check=True, timeout=120)
                 copied_uki_names.append(uki.name)
@@ -1201,13 +1224,16 @@ def merge_appmageos_into_esp(source_esp_device, target_esp_device, xbootldr_devi
         source_systemd_boot = source_mount / "EFI" / "systemd" / "systemd-bootx64.efi"
         if source_systemd_boot.is_file():
             target_systemd_dir = target_mount / "EFI" / "systemd"
-            target_systemd_dir.mkdir(parents=True, exist_ok=True)
+            target_systemd_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             subprocess.run(["cp", "-a", str(source_systemd_boot), str(target_systemd_dir / "systemd-bootx64.efi")], check=True, timeout=60)
             systemd_boot_loader_path = "\\EFI\\systemd\\systemd-bootx64.efi"
+            if new_esp:
+                (target_mount / "EFI" / "BOOT").mkdir(mode=0o700, parents=True, exist_ok=True)
+                subprocess.run(["cp", "-a", str(source_systemd_boot), str(target_mount / "EFI" / "BOOT" / "BOOTX64.EFI")], check=True, timeout=60)
 
             loader_dir = target_mount / "loader"
             entries_dir = loader_dir / "entries"
-            entries_dir.mkdir(parents=True, exist_ok=True)
+            entries_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             loader_conf = loader_dir / "loader.conf"
             existing_conf = loader_conf.read_text() if loader_conf.is_file() else ""
             if "timeout" not in existing_conf:
@@ -1235,8 +1261,8 @@ def merge_appmageos_into_esp(source_esp_device, target_esp_device, xbootldr_devi
                 loader = "/" + entry["loaderPath"].replace("\\", "/").lstrip("/")
                 entry_file.write_text(f"title {title}\nefi {loader}\n")
 
-        subprocess.run(["sync", "-f", str(target_mount)], check=True, timeout=30)
-        subprocess.run(["sync", "-f", str(xbootldr_mount)], check=True, timeout=30)
+        write_out_boot_files(target_mount)
+        write_out_boot_files(xbootldr_mount)
     finally:
         subprocess.run(["umount", "-l", str(xbootldr_mount)], capture_output=True, timeout=15, check=False)
         try:
@@ -1276,7 +1302,7 @@ def refresh_boot_images(source_esp, target_esp):
     if not new:
         raise InstallerError("SOURCE_NOT_READY", "The boot medium has no AppMageOS boot image.")
     target_linux = pathlib.Path(target_esp) / "EFI" / "Linux"
-    target_linux.mkdir(parents=True, exist_ok=True)
+    target_linux.mkdir(mode=0o700, parents=True, exist_ok=True)
     for old in target_linux.iterdir():
         if old.is_file() and _APPMAGEOS_UKI_NAME.match(old.name):
             old.unlink()
@@ -1286,7 +1312,7 @@ def refresh_boot_images(source_esp, target_esp):
         source_loader = pathlib.Path(source_esp).joinpath(*loader)
         if source_loader.is_file():
             target_loader = pathlib.Path(target_esp).joinpath(*loader)
-            target_loader.parent.mkdir(parents=True, exist_ok=True)
+            target_loader.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.copyfile(source_loader, target_loader)
     # Secure Boot enrollment files: an ESP from an older medium may carry
     # loader/keys/auto with only our key (enrolling it removes Microsoft's). Replace it with the
@@ -1310,7 +1336,7 @@ def replace_appmageos_boot_images(source_esp_device, target_esp_device):
             subprocess.run(["mount", "-o", "ro", str(source_esp_device), str(source_mount)], check=True, timeout=30)
         subprocess.run(["mount", str(target_esp_device), str(target_mount)], check=True, timeout=30)
         names = refresh_boot_images(source_mount, target_mount)
-        subprocess.run(["sync", "-f", str(target_mount)], check=True, timeout=30)
+        write_out_boot_files(target_mount)
         return names
     finally:
         subprocess.run(["umount", "-l", str(target_mount)], capture_output=True, timeout=15, check=False)
@@ -1363,9 +1389,15 @@ def register_efi_boot_entry(disk_path, esp_partition_device, loader_path, label=
     # coexist install over an earlier one, or the boot-time reconcile got
     # there first): reuse it. efibootmgr --create never checks for one and
     # would add a duplicate.
-    existing = matching_boot_entries(_efibootmgr_listing(), label, esp_partuuid,
+    listing = _efibootmgr_listing()
+    existing = matching_boot_entries(listing, label, esp_partuuid,
                                      esp_partition_number, loader_path)
-    if not existing:
+    active = [number for number in existing if boot_entry_is_active(listing, number)]
+    if existing and not active:
+        # The firmware skips an entry it marked inactive, also when it is first in BootOrder.
+        subprocess.run(["efibootmgr", "--quiet", "--bootnum", existing[0], "--active"], check=False, timeout=30)
+        active = [existing[0]] if boot_entry_is_active(_efibootmgr_listing(), existing[0]) else []
+    if not active:
         subprocess.run(
             ["efibootmgr", "--create",
              "--disk", str(disk_path),
@@ -1374,8 +1406,12 @@ def register_efi_boot_entry(disk_path, esp_partition_device, loader_path, label=
              "--loader", loader_path],
             check=True, timeout=30,
         )
-        existing = matching_boot_entries(_efibootmgr_listing(), label, esp_partuuid,
+        listing = _efibootmgr_listing()
+        existing = matching_boot_entries(listing, label, esp_partuuid,
                                          esp_partition_number, loader_path)
+        active = [number for number in existing if boot_entry_is_active(listing, number)]
+        if existing and not active:
+            raise RuntimeError("The firmware keeps the AppMageOS boot entry inactive.")
     # `efibootmgr --create` is *documented* to prepend the new entry to
     # BootOrder, but on real firmware it does not always stick -- on
     # a test machine with Insyde firmware a clean install left the new
@@ -1384,7 +1420,7 @@ def register_efi_boot_entry(disk_path, esp_partition_device, loader_path, label=
     # it first explicitly: read the entry number back and rewrite
     # BootOrder with ours at the front. Idempotent -- re-running just
     # reasserts the same order.
-    _move_boot_entry_first(label, existing[0] if existing else None)
+    _move_boot_entry_first(label, active[0] if active else None)
     # The NVRAM Timeout defaults to 0 on every OVMF/real-firmware image
     # confirmed so far -- with it at 0, firmware never shows its own
     # boot picker at all, it just silently loads BootOrder[0] instantly
@@ -1434,6 +1470,11 @@ def matching_boot_entries(listing, label, partuuid, part_number, loader_path):
         if f"/file({loader})" in path or path.endswith(")/" + loader):
             found.append(match.group(1).upper())
     return found
+
+
+def boot_entry_is_active(listing, number):
+    """Whether the firmware may start entry `number`: efibootmgr prints a "*" right after its number."""
+    return re.search(rf"^Boot{number}\*", listing, re.MULTILINE | re.IGNORECASE) is not None
 
 
 def _move_boot_entry_first(label, number=None):
@@ -1530,7 +1571,7 @@ def register_installed_disk_boot_entry(disk_path):
             # Fall back to the removable-media loader the image always ships.
             loader_path = "\\EFI\\BOOT\\BOOTX64.EFI"
         loader_dir = esp_mount / "loader"
-        loader_dir.mkdir(parents=True, exist_ok=True)
+        loader_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         loader_conf = loader_dir / "loader.conf"
         conf = loader_conf.read_text() if loader_conf.is_file() else ""
         additions = ""
@@ -1542,7 +1583,7 @@ def register_installed_disk_boot_entry(disk_path):
             with loader_conf.open("a") as handle:
                 handle.write(additions)
         ensure_loader_editor_off(loader_conf)
-        subprocess.run(["sync", "-f", str(esp_mount)], check=True, timeout=30)
+        write_out_boot_files(esp_mount)
     finally:
         subprocess.run(["umount", "-l", str(esp_mount)], capture_output=True, timeout=15, check=False)
         try:
@@ -1688,81 +1729,6 @@ def partition_number_from_device(device_path):
     return int(match.group(1))
 
 
-def shrink_ntfs(device_path, to_bytes):
-    """--check first is a real, separate consistency pass (not a dry-run
-    flag on --size) -- NTFS shrinking is failure-prone against a
-    filesystem with existing errors or unmovable files near the end, and
-    running it unchecked risks the existing Windows install. Both steps
-    use --force since the filesystem is coming from an unmounted,
-    not-freshly-unmounted-by-Windows-shutdown partition in the general
-    case (live media can't guarantee a clean Windows shutdown happened)."""
-    # Not check=True: a failed --check here is a REAL, expected outcome (an
-    # inconsistent Windows filesystem, most often from a non-clean shutdown/
-    # fast startup) that must produce a clear, actionable message instead of
-    # a bare "returned non-zero exit status 1" -- confirmed live 2026-09-06,
-    # this was mistaken for a hardware/NVMe error because ntfsresize's own
-    # explanation ("ERROR: NTFS is inconsistent. Run chkdsk /f on Windows
-    # then reboot it TWICE!") was never being surfaced anywhere. Mirrors
-    # shrink_ext()'s existing pattern for the same class of failure.
-    check = subprocess.run(
-        ["ntfsresize", "--force", "--no-progress-bar", "--check", device_path],
-        capture_output=True, text=True, timeout=300, check=False,
-    )
-    if check.returncode != 0:
-        detail = (check.stdout or "").strip().splitlines()
-        hint = next((line for line in reversed(detail) if "chkdsk" in line.lower()), None)
-        raise InstallerError(
-            "WINDOWS_NEEDS_REPAIR",
-            "Windows' filesystem needs to be repaired before it can be resized: "
-            + (hint or "run chkdsk /f from within Windows, then reboot it twice, and try again.")
-        )
-    subprocess.run(
-        ["ntfsresize", "--force", "--no-progress-bar", "--size", str(to_bytes), device_path],
-        check=True, timeout=1800,
-    )
-
-
-def shrink_ext(device_path, to_bytes):
-    """resize2fs requires a clean filesystem and refuses to run on one
-    that isn't -- e2fsck -f -y forces the full check and auto-answers
-    yes to any repairs (return codes 0 = clean, 1 = errors corrected are
-    both fine to proceed from; 4+ means uncorrected errors remain and
-    the shrink must not proceed)."""
-    fsck = subprocess.run(["e2fsck", "-f", "-y", device_path], capture_output=True, timeout=600, check=False)
-    if fsck.returncode >= 4:
-        raise InstallerError("SHRINK_FILESYSTEM_DAMAGED", f"Filesystem check failed on {device_path}; refusing to shrink an inconsistent filesystem.")
-    size_kib = to_bytes // 1024
-    subprocess.run(["resize2fs", device_path, f"{size_kib}K"], check=True, timeout=1800)
-
-
-def shrink_btrfs(device_path, to_bytes):
-    """Unlike ntfsresize/resize2fs, btrfs resize operates through a
-    mountpoint, not the raw block device -- needs a real (temporary)
-    mount for the duration of the resize."""
-    mount_dir = pathlib.Path(tempfile.mkdtemp(prefix="appmage-coexist-shrink-"))
-    try:
-        subprocess.run(["mount", "-t", "btrfs", str(device_path), str(mount_dir)], check=True, timeout=30)
-        subprocess.run(["btrfs", "filesystem", "resize", str(to_bytes), str(mount_dir)], check=True, timeout=1800)
-        subprocess.run(["sync", "-f", str(mount_dir)], check=True, timeout=30)
-    finally:
-        subprocess.run(["umount", "-l", str(mount_dir)], capture_output=True, timeout=15, check=False)
-        try:
-            mount_dir.rmdir()
-        except OSError:
-            pass
-
-
-def shrink_partition_filesystem(device_path, fstype, to_bytes):
-    if fstype == "ntfs":
-        shrink_ntfs(device_path, to_bytes)
-    elif fstype in ("ext4", "ext3", "ext2"):
-        shrink_ext(device_path, to_bytes)
-    elif fstype == "btrfs":
-        shrink_btrfs(device_path, to_bytes)
-    else:
-        raise InstallerError("SHRINK_UNSUPPORTED", f"Shrinking a {fstype} partition is not supported.")
-
-
 def sgdisk_partition_info(disk_path, number):
     result = subprocess.run(
         ["sgdisk", "-i", str(number), str(disk_path)],
@@ -1807,9 +1773,10 @@ def resize_gpt_partition(disk_path, device_path, new_size_bytes):
     new end sector before this runs."""
     number = partition_number_from_device(device_path)
     info = sgdisk_partition_info(disk_path, number)
-    new_sectors = new_size_bytes // 512
+    sector = logical_sector(disk_path)
+    new_sectors = new_size_bytes // sector
     end_sector = info["first_sector"] + new_sectors - 1
-    if new_size_bytes <= 0 or new_size_bytes % 512 or end_sector > info["last_sector"]:
+    if new_size_bytes <= 0 or new_size_bytes % sector or end_sector > info["last_sector"]:
         raise RuntimeError("Invalid partition shrink size; refusing to change the partition table.")
     # A previous version of this ran `sgdisk -d` (delete) and the
     # recreating `sgdisk -n/-t/-c` as two SEPARATE subprocess calls --
@@ -1826,35 +1793,47 @@ def resize_gpt_partition(disk_path, device_path, new_size_bytes):
     # them in ONE final write, so combining both into a single invocation
     # avoids a separately committed deletion. GPT writes are still not a
     # power-failure-atomic transaction; verify the resulting metadata below.
-    subprocess.run(
-        ["sgdisk",
-         f"-d{number}",
-         f"-n{number}:{info['first_sector']}:{end_sector}",
-         f"-t{number}:{info['parttype']}",
-         f"-c{number}:{info.get('name', '')}",
-         # Preserve the original unique partition GUID across the
-         # delete+recreate. Without this, sgdisk assigns a fresh random
-         # GUID to the recreated entry -- and Windows Boot Manager's BCD
-         # store references its OS partition BY that unique GUID, not by
-         # position or label, so a silently-changed GUID breaks Windows
-         # boot entirely while leaving every file on the partition intact.
-         # Confirmed via real-world reports + gdisk's own expert menu
-         # having a dedicated "restore partition GUID" command for exactly
-         # this reason.
-         f"-u{number}:{info['unique_guid']}",
-         f"-A{number}:=:0x{info['attributes']:016x}",
-         str(disk_path)],
-        check=True, timeout=15,
-    )
-    actual = sgdisk_partition_info(disk_path, number)
-    expected = {**info, "last_sector": end_sector}
-    if actual != expected:
-        raise RuntimeError(
-            "Partition metadata changed unexpectedly during shrinking; "
-            "stopping before creating or writing AppMageOS partitions."
-        )
+    # The whole table as it was, to put back if anything goes wrong. The copy stays when that fails too.
+    folder = tempfile.mkdtemp(prefix="appmage-table-")
+    backup = f"{folder}/table"
+    subprocess.run(["sgdisk", f"--backup={backup}", str(disk_path)], check=True, capture_output=True, timeout=30)
+    write_smaller_entry(disk_path, number, info, end_sector, backup)
+    shutil.rmtree(folder, ignore_errors=True)
     reread_partition_table(disk_path)
     subprocess.run(["udevadm", "settle", "--timeout=30"], check=True, timeout=35)
+
+
+def write_smaller_entry(disk_path, number, info, end_sector, backup):
+    """Replaces the entry in one write and reads it back. Whatever goes wrong, the table in BACKUP is put back."""
+    try:
+        subprocess.run(
+            ["sgdisk", "-a1",   # the start stays where it is, also on a drive that isn't aligned
+             f"-d{number}",
+             f"-n{number}:{info['first_sector']}:{end_sector}",
+             f"-t{number}:{info['parttype']}",
+             f"-c{number}:{info.get('name', '')}",
+             # Preserve the original unique partition GUID across the
+             # delete+recreate. Without this, sgdisk assigns a fresh random
+             # GUID to the recreated entry -- and Windows Boot Manager's BCD
+             # store references its OS partition BY that unique GUID, not by
+             # position or label, so a silently-changed GUID breaks Windows
+             # boot entirely while leaving every file on the partition intact.
+             # Confirmed via real-world reports + gdisk's own expert menu
+             # having a dedicated "restore partition GUID" command for exactly
+             # this reason.
+             f"-u{number}:{info['unique_guid']}",
+             f"-A{number}:=:0x{info['attributes']:016x}",
+             str(disk_path)],
+            check=True,
+        )
+        if sgdisk_partition_info(disk_path, number) != {**info, "last_sector": end_sector}:
+            raise RuntimeError("Partition metadata changed unexpectedly during shrinking.")
+    except Exception as error:
+        try:
+            subprocess.run(["sgdisk", f"--load-backup={backup}", str(disk_path)], check=True, capture_output=True)
+        except Exception as second:
+            raise RuntimeError(f"{error} The old partition table could not be put back ({second}); its copy is in {backup}.") from error
+        raise RuntimeError(f"{error} The old partition table was put back before creating or writing AppMageOS partitions.") from error
 
 
 def copy_wifi_credentials(target_root):
@@ -1878,10 +1857,10 @@ def copy_wifi_credentials(target_root):
     target = pathlib.Path(target_root) / "lib/iwd"
     for entry in source.iterdir():
         if entry.is_file() and entry.suffix in (".psk", ".open", ".8021x"):
-            target.mkdir(parents=True, exist_ok=True)
             # iwd.service: StateDirectory=iwd, StateDirectoryMode=0700. systemd does not
             # change the mode of a directory that already exists, so it is set here.
-            os.chmod(target, 0o700)
+            appmage_modes.folder(target.parent, 0o755)
+            appmage_modes.folder(target, 0o700)
             shutil.copy2(entry, target / entry.name)
             os.chmod(target / entry.name, 0o600)
 
@@ -1911,7 +1890,7 @@ def write_execution_progress(step_index, step_total, label, percent=None, comple
     process instance is actually running by the time a poll arrives.
     """
     try:
-        EXECUTION_PROGRESS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        EXECUTION_PROGRESS_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         payload = {
             "stepIndex": step_index, "stepTotal": step_total, "label": label, "percent": percent,
             "complete": complete, "success": success, "error": error, "result": result,
@@ -2106,6 +2085,7 @@ def discard_new_partitions(device_paths):
         if not device or not discard_supported(device):
             continue
         try:
+            # foreign-fs: only partitions this run has just made (discard_new_partitions)
             result = subprocess.run(["blkdiscard", "-f", device], capture_output=True, text=True,
                                     timeout=300, check=False)
             if result.returncode:
@@ -2257,7 +2237,7 @@ def enable_development_desktop_session():
     systemd unit, so there's nothing left to disable.)
     """
     wants = development_config_path("systemd/user/graphical-session.target.wants")
-    wants.mkdir(parents=True, exist_ok=True)
+    wants.mkdir(mode=0o700, parents=True, exist_ok=True)
     # UMask=0077 on this service would otherwise leave these 0700 root-only,
     # which makes the user's own systemd --user instance (uid 961) unable to
     # even open the directory to discover Wants= symlinks at session start --
@@ -2335,7 +2315,7 @@ def write_install_join_approval(var_mount, account, uid):
                 and account.get("subscriptionId") and account.get("portalUrl")):
             target.unlink(missing_ok=True)
             return False
-        target.parent.mkdir(parents=True, exist_ok=True)
+        appmage_modes.folder(target.parent, 0o755)
         fd, temporary = tempfile.mkstemp(prefix=".install-join-approval.", dir=target.parent)
         try:
             with os.fdopen(fd, "w") as handle:
@@ -2444,7 +2424,7 @@ def keymap_command(profile):
     """The system keyboard: the XKB layout and variant the installer chose, through localed. localed
     also sets the closest console keymap; `set-keymap gb` failed (there is no console keymap
     "gb"), which left the login screen and new users on us. Must match appmage-firstboot."""
-    return ["localectl", "set-x11-keymap", profile["keyboard"], "", profile.get("keyboardVariant") or ""]
+    return appmage_keyboard.system_keyboard_arguments(profile["keyboard"], profile.get("keyboardVariant") or "")
 
 
 def locale_assignments(profile):
@@ -2632,6 +2612,32 @@ VAR_SUBVOLUME_PATHS = (
     "lib/flatpak",
 )
 
+# The mode of every folder that ensure_var_subvolumes() makes: this service runs with UMask=0077, so without it a folder
+# is root's alone. Root-only /var/lib/incus kept everybody from the socket that starts Incus, and with it every virtual
+# machine. The same modes are in tmpfiles.d, which repairs computers that were installed before
+# (tests/test_installer_storage_layout.py compares them).
+VAR_FOLDER_MODES = {
+    "lib": 0o755,
+    "lib/appmage": 0o755,
+    "home": 0o755,
+    "log": 0o755,
+    "cache": 0o755,
+    "lib/extensions": 0o755,
+    "lib/appmage/app-content": 0o700,
+    "lib/appmage/cache": 0o755,
+    "lib/appmage/cache/mesa": 0o1777,
+    "lib/appmage/containers": 0o711,
+    "lib/appmage/containers/volumes-nocow": 0o755,
+    "lib/incus": 0o711,
+    "lib/incus/disks": 0o711,
+    "lib/waydroid": 0o755,
+    "lib/waydroid/images": 0o755,
+    "lib/appmage/policy": 0o700,
+    "lib/appmage/security": 0o755,
+    "lib/appmage/storage": 0o755,
+    "lib/flatpak": 0o755,
+}
+
 
 # Subvolumes that must be No_COW (+C) from their first write. /var/cache is
 # persistent from 0.3: browser/WebKit, icon and font caches are
@@ -2663,14 +2669,19 @@ def _promote_to_subvolume(target):
     plain `mkdir`) reached first is exactly this state, every time.
     Preserves existing content by moving it into the new subvolume
     rather than discarding it."""
+    before = target.stat()
     has_content = any(target.iterdir())
-    if not has_content:
-        target.rmdir()
-        subprocess.run(["btrfs", "subvolume", "create", str(target)], check=True, timeout=30)
-        return
     staging = target.with_name(target.name + ".pre-subvolume")
-    target.rename(staging)
+    if has_content:
+        target.rename(staging)
+    else:
+        target.rmdir()
     subprocess.run(["btrfs", "subvolume", "create", str(target)], check=True, timeout=30)
+    # The new subvolume is made under this service's umask: the folder keeps the owner and mode it had.
+    os.chown(target, before.st_uid, before.st_gid)
+    os.chmod(target, stat.S_IMODE(before.st_mode))
+    if not has_content:
+        return
     # A plain os.rename()/Path.rename() across the old-directory/new-
     # subvolume boundary fails with EXDEV ("Invalid cross-device link")
     # -- confirmed live: a new Btrfs subvolume counts as crossing devices
@@ -2725,8 +2736,9 @@ def write_firstboot_provision(provision_dir, profile, install_home):
     if not isinstance(install_home, dict) or install_home.get("state") not in ("creating", "created"):
         raise ValueError("install_home must be a creating/created checkpoint")
     provision_dir = pathlib.Path(provision_dir)
-    provision_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(provision_dir, 0o700)
+    # Open, as appmage-mark-installed makes it: sessions and the login screen read installed.json,
+    # firstboot-status.json and plan-failed.json here. What is root's alone has mode 0600 itself.
+    appmage_modes.folder(provision_dir, 0o755)
     generation = uuid.uuid4().hex
     tmp_provision = provision_dir / f".firstboot-provision.{generation}.tmp"
     try:
@@ -3216,8 +3228,10 @@ def create_first_home_on_target(var_mount, profile, password, account=None, carr
         raise ProfileError("PASSWORD_TOO_SHORT", f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
 
     for directory, mode in ((var / "home", 0o755), (key_dir, 0o700), (var / "cache/systemd/home", 0o755)):
-        directory.mkdir(parents=True, exist_ok=True)
-        os.chmod(directory, mode)
+        for above in (directory.parent.parent, directory.parent):
+            if above.is_relative_to(var) and not above.exists():
+                appmage_modes.folder(above, 0o755)
+        appmage_modes.folder(directory, mode)
     write_firstboot_provision(provision_dir, profile, {"state": "creating", "staged": staged})
 
     payload = json.dumps({
@@ -3349,7 +3363,7 @@ def write_recovery_kit(drive, stem, text):
         for attempt in range(1, 100):
             candidate = pathlib.Path(directory) / (f"{stem}.txt" if attempt == 1 else f"{stem}-{attempt}.txt")
             try:
-                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                fd = appmage_modes.create(candidate, 0o644)  # the person opens it on another computer
             except FileExistsError:
                 continue
             except OSError:
@@ -3471,8 +3485,11 @@ def ensure_var_subvolumes(var_mount_dir):
                 for directory, _dirs, _files in os.walk(target):
                     _set_nocow(directory)
             continue
-        target.parent.mkdir(parents=True, exist_ok=True)
+        for above in reversed(pathlib.PurePath(relative).parents[:-1]):
+            if not (var_mount_dir / above).exists():
+                appmage_modes.folder(var_mount_dir / above, VAR_FOLDER_MODES[str(above)])
         subprocess.run(["btrfs", "subvolume", "create", str(target)], check=True, timeout=30)
+        os.chmod(target, VAR_FOLDER_MODES[relative])
         if relative in VAR_NOCOW_SUBVOLUME_PATHS:
             _set_nocow(target)
     # /var/tmp is a tmpfs mount point on every boot (appmage-portable-write-policy.sh), and
@@ -3481,8 +3498,7 @@ def ensure_var_subvolumes(var_mount_dir):
     # boot of a coexist install (end-to-end test, 2026-12-17).
     tmp = var_mount_dir / "tmp"
     if not tmp.exists():
-        tmp.mkdir()
-        os.chmod(tmp, 0o1777)
+        appmage_modes.folder(tmp, 0o1777)
 
 
 class _StepTimer:
@@ -3611,7 +3627,7 @@ def persist_live_settings(profile):
     # Persist the policy decision and enforce it through the normal account
     # database rather than pinning a historical copy of the entire shadow file.
     account_policy = pathlib.Path("/var/lib/appmage/provisioning/live-account-disabled")
-    account_policy.parent.mkdir(parents=True, exist_ok=True)
+    appmage_modes.folder(account_policy.parent, 0o755)
     account_policy.write_text("appmage\n")
     os.chmod(account_policy, 0o600)
     subprocess.run(["usermod", "--lock", "appmage"], check=False, timeout=15)
@@ -3704,6 +3720,32 @@ def apply_portable_profile(plan, password):
     return result
 
 
+def first_setup(credential):
+    """Set this computer up in place before anyone sees a desktop (installation-and-cloud-init.md §14).
+
+    CREDENTIAL is a file with the same profile CreatePortablePlan takes, password included. Whoever
+    started this virtual machine handed it over as a systemd credential, so it exists in memory only.
+    The work is apply_portable_profile, the setup every USB drive gets: repeatable from the start until
+    the drive is marked installed, and after that this never runs again. How far it is and how it ended
+    stand in the progress file. Returns the exit status; the restart belongs to the caller."""
+    clear_execution_progress()
+    try:
+        try:
+            raw = pathlib.Path(credential).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise InstallerError("PROFILE_INCOMPLETE", "The setup values cannot be read.") from error
+        profile, password = validated_profile(raw, require_password=True)
+        eligibility = portable_media_status()
+        if not eligibility["available"]:
+            code = "PORTABLE_DRIVE_TOO_SMALL" if eligibility["reason"] == "drive-too-small" else "PORTABLE_UNAVAILABLE"
+            raise InstallerError(code, f"Setup in place is unavailable: {eligibility['reason']}.")
+        apply_portable_profile({"profile": profile}, password)
+    except Exception as error:  # every end has to be in the progress file: the window outside waits for it
+        execution_failed(error)
+        return 1
+    return 0
+
+
 INSTALLER_RETIRE_DELAY_SEC = 120
 
 
@@ -3712,11 +3754,18 @@ def retire_installer_service():
     while so the installer window reads the final "complete" progress. Stopping it at once
     raced the window's 0.8 s progress poll and showed "Lost contact with the installer" for an
     install that had succeeded (a manual test, 2026-12-17). A transient timer stops it
-    later; a reboot (the usual next step) ends it sooner."""
-    subprocess.run(["systemctl", "disable", "appmage-installerd.service"], check=False, timeout=15)
-    subprocess.run(["systemd-run", "--quiet", "--collect", "--unit=appmage-installerd-retire",
-                    f"--on-active={INSTALLER_RETIRE_DELAY_SEC}", "--timer-property=AccuracySec=1s",
-                    "systemctl", "stop", "appmage-installerd.service"], check=False, timeout=15)
+    later; a reboot (the usual next step) ends it sooner.
+
+    Never raises: the install is done by now. On a slow computer "disable" reloaded the service manager for
+    longer than its 15 seconds, and the finished install was shown as failed (2026-12-25). No reload is needed."""
+    for command in (["systemctl", "--no-reload", "disable", "appmage-installerd.service"],
+                    ["systemd-run", "--quiet", "--collect", "--unit=appmage-installerd-retire",
+                     f"--on-active={INSTALLER_RETIRE_DELAY_SEC}", "--timer-property=AccuracySec=1s",
+                     "systemctl", "stop", "appmage-installerd.service"]):
+        try:
+            subprocess.run(command, check=False, timeout=60)
+        except (OSError, subprocess.SubprocessError) as error:
+            logging.getLogger("appmage-installerd").error("after the installation: %s", error)
 
 
 # ── The encrypted var of a protected install (disk-encryption-and-home-storage.md §5.2) ──
@@ -3785,8 +3834,7 @@ def repart_copy_view(source):
     with disk_protection.scratch_dir("repart-view.") as scratch:
         mask, view = scratch / "mask", scratch / "view"
         for folder in (mask, view):
-            folder.mkdir()
-            os.chmod(folder, 0o755)   # repart gives the new /var the mask's mode; the unit's umask would close it
+            appmage_modes.folder(folder, 0o755)   # repart gives the new /var the mask's mode
         for name in hidden:
             os.mknod(mask / name, stat.S_IFCHR | 0o000, os.makedev(0, 0))   # an overlayfs whiteout
         subprocess.run(["mount", "-t", "overlay", "overlay", "-o", f"ro,lowerdir={mask}:{source}", str(view)],
@@ -3847,7 +3895,8 @@ def create_protected_var(disk_path, key, *, source_device, partuuid, size_bytes,
                 read_only_source_var(source_device) as source_var, \
                 repart_copy_view(source_var) as source, \
                 disk_protection.secret_file(key.encode()) as key_file:
-            (definitions / "50-var.conf").write_text(disk_protection.repart_definition(partuuid, size_bytes))
+            (definitions / "50-var.conf").write_text(disk_protection.repart_definition(
+                partuuid, size_bytes, generated=recovery_key.is_generated(key)))
             expected = shutil.disk_usage(str(source_var)).used
             run_repart_with_progress(disk_protection.repart_command(definitions, source, key_file, disk_path, public_key),
                                      disk_path, expected, progress)
@@ -3979,6 +4028,39 @@ def refresh_kept_tpm_slot(var_device, key, state=None):
     return True
 
 
+def establish_new_var(tmp_mount, plan, password, disk_path):
+    """What a fresh var on a shared drive gets before its first start: the subvolumes
+    (ensure_var_subvolumes, before anything else writes into it), the installed marker, Wi-Fi,
+    the first person and the disk-protection record."""
+    ensure_var_subvolumes(tmp_mount)
+    subprocess.run(
+        ["/usr/lib/appmage/appmage-mark-installed", str(tmp_mount)],
+        env={**os.environ, "APPMAGE_INSTALL_SOURCE": "coexist"},
+        check=True, timeout=15,
+    )
+    copy_wifi_credentials(tmp_mount)
+    provision_first_person(tmp_mount, plan["profile"], password, plan.get("_account"), plan.get("_carry"))
+    record_disk_protection(tmp_mount, plan, disk_path)
+    flush_filesystem(tmp_mount)
+
+
+@contextlib.contextmanager
+def new_var_mounted(var_device):
+    """An unencrypted var made on VAR_DEVICE and mounted under /run/appmage."""
+    # foreign-fs: AppMageOS's own data partition, made by this run
+    subprocess.run(["mkfs.btrfs", "-f", "-L", "var", var_device], check=True, timeout=120)
+    tmp_mount = pathlib.Path(subprocess.run(
+        ["mktemp", "-d", "/run/appmage/coexist-var-mount.XXXXXX"],
+        capture_output=True, text=True, check=True, timeout=10,
+    ).stdout.strip())
+    try:
+        subprocess.run(["mount", "-t", "btrfs", var_device, str(tmp_mount)], check=True, timeout=30)
+        yield tmp_mount
+    finally:
+        subprocess.run(["umount", str(tmp_mount)], check=False, timeout=30)
+        tmp_mount.rmdir()
+
+
 def execute_coexist_install(plan, password):
     """Optionally shrinks an existing partition first (filesystem-level
     shrink, verified-clean via --check/fsck, then the GPT entry itself),
@@ -4019,6 +4101,7 @@ def execute_coexist_install(plan, password):
     boot_bytes = boot_files_bytes(source["espPartition"])
     progress.plan([
         # What a shrink has to move isn't known beforehand, so it has a fixed share.
+        Phase("check", "Checking the other system", SMALL_WORK),
         *([Phase("shrink", "Shrinking existing partition", SHRINK_WORK)] if shrink_change else []),
         Phase("partition", "Creating partitions", SMALL_WORK),
         *system_copy_phases(source),
@@ -4030,6 +4113,17 @@ def execute_coexist_install(plan, password):
     gpt_backup = current.get("gptBackup")
     if gpt_backup == "beyond-end" or (gpt_backup == "misplaced" and not relocate):
         raise InstallerError("TARGET_CHANGED", "The disk's partition table changed after planning.")
+    # Before the first write: a refusal leaves the disk as it was.
+    progress.start("check")
+    refuse_unsafe_drive(current, disks, partitions_of(current), esp_path=esp_path,
+                        confirmed=plan.get("otherSystemShutDown") is True, gone=plan.get("hibernatedSystemGone") is True)
+    if shrink_change:
+        same = next((part for part in partitions_of(current) if part["path"] == shrink_change["partition"]), {})
+        if not shrink_change.get("partuuid") or same.get("partuuid") != shrink_change["partuuid"]:
+            raise InstallerError("TARGET_CHANGED", "Another partition is where the one selected for shrinking was.")
+    refuse_space_in_pieces(disk_path, plan["changes"], protected)
+    if shrink_change:
+        other_systems.refuse_unsafe_shrink(shrink_change["partition"], shrink_change["fstype"], shrink_change["toBytes"])
     if gpt_backup == "misplaced":
         relocate_backup_gpt(disk_path)
         current = next((disk for disk in inventory() if disk["stableId"] == plan["target"]["stableId"]), None)
@@ -4179,22 +4273,6 @@ def execute_coexist_install(plan, password):
         dd_with_progress(verity["verityPartition"], verity_device, verity["verityBytes"], progress, "copy-verity")
     grow_root_filesystem(root_device, source.get("rootFstype"))
 
-    def establish(tmp_mount):
-        # See ensure_var_subvolumes()'s docstring: a fresh var, so this is the
-        # one-time establishment point for it, same as the erase-install and
-        # portable-persist paths -- must run before appmage-mark-installed/
-        # firstboot-provision write anything into it.
-        ensure_var_subvolumes(tmp_mount)
-        subprocess.run(
-            ["/usr/lib/appmage/appmage-mark-installed", str(tmp_mount)],
-            env={**os.environ, "APPMAGE_INSTALL_SOURCE": "coexist"},
-            check=True, timeout=15,
-        )
-        copy_wifi_credentials(tmp_mount)
-        provision_first_person(tmp_mount, plan["profile"], password, plan.get("_account"), plan.get("_carry"))
-        record_disk_protection(tmp_mount, plan, disk_path)
-        flush_filesystem(tmp_mount)
-
     if protected:
         # The medium's var, copied into a new LUKS2 container of the planned size.
         var_device = create_protected_var(
@@ -4203,21 +4281,11 @@ def execute_coexist_install(plan, password):
             progress=progress)
         with measured(progress, "setup", disk_path, carried_bytes(plan) + SMALL_WORK), \
                 protected_var_mounted(var_device, plan["_recoveryKey"], "coexist-var-mount.") as tmp_mount:
-            establish(tmp_mount)
+            establish_new_var(tmp_mount, plan, password, disk_path)
     else:
         progress.start("storage")
-        subprocess.run(["mkfs.btrfs", "-f", "-L", "var", var_device], check=True, timeout=120)
-        tmp_mount = pathlib.Path(subprocess.run(
-            ["mktemp", "-d", "/run/appmage/coexist-var-mount.XXXXXX"],
-            capture_output=True, text=True, check=True, timeout=10,
-        ).stdout.strip())
-        try:
-            subprocess.run(["mount", "-t", "btrfs", var_device, str(tmp_mount)], check=True, timeout=30)
-            with measured(progress, "setup", disk_path, carried_bytes(plan) + SMALL_WORK):
-                establish(tmp_mount)
-        finally:
-            subprocess.run(["umount", str(tmp_mount)], check=False, timeout=30)
-            tmp_mount.rmdir()
+        with new_var_mounted(var_device) as tmp_mount, measured(progress, "setup", disk_path, carried_bytes(plan) + SMALL_WORK):
+            establish_new_var(tmp_mount, plan, password, disk_path)
 
     with measured(progress, "boot", disk_path, boot_bytes + SMALL_WORK):
         merged = merge_appmageos_into_esp(source["espPartition"], esp_path, xbootldr_device)
@@ -4249,6 +4317,553 @@ def execute_coexist_install(plan, password):
     return result
 
 
+# ── Choosing partitions yourself (installer-manual-partitioning.md) ─────────
+# What the boot step adds to a kept EFI partition: systemd-boot, the Secure Boot
+# enrollment files and one menu entry per other system. No kernel goes there.
+MANUAL_ESP_NEED_BYTES = 8 * MIB
+MANUAL_NEW_ESP_BYTES = 512 * MIB
+# On a shared EFI partition this folder says that systemd-boot and its menu are AppMageOS's own.
+OWN_ESP_FOLDER = pathlib.PurePosixPath("loader") / "keys" / secureboot_keys.ENROLL_NAME
+SYS_BLOCK = pathlib.Path("/sys/class/block")
+_RAID_FSTYPES = ("linux_raid_member", "isw_raid_member", "ddf_raid_member", "nvidia_raid_member", "promise_fasttrack_raid_member")
+
+
+def logical_sector(device_path):
+    """The drive's sector size. Every offset of the table write depends on it, so it is never guessed."""
+    name = pathlib.Path(os.path.realpath(device_path)).name
+    try:
+        size = int((SYS_BLOCK / name / "queue" / "logical_block_size").read_text())
+    except (OSError, ValueError):
+        size = 0
+    if size < 512 or size > 65536 or size & (size - 1):
+        raise InstallerError("TARGET_NOT_ELIGIBLE", f"The sector size of {device_path} is unknown.")
+    return size
+
+
+def refuse_other_kernel_view(disk_path, table):
+    """TARGET_CHANGED when a partition the kernel shows for the drive is not in TABLE with the same
+    place: another drive took the name, the kernel holds an old table, or the sector size is wrong.
+    The kernel may show none (after an interrupted write)."""
+    entries = {entry.number: (entry.first * table.sector, (entry.last - entry.first + 1) * table.sector) for entry in table.entries}
+    disk = SYS_BLOCK / pathlib.Path(os.path.realpath(disk_path)).name
+    try:
+        shown = [[int((node / name).read_text()) for name in ("partition", "start", "size")]
+                 for node in disk.iterdir() if (node / "partition").is_file()]
+    except (OSError, ValueError):
+        raise InstallerError("TARGET_CHANGED", f"The partitions of {disk_path} can't be read.") from None
+    for number, start, size in shown:
+        if entries.get(number) != (start * 512, size * 512):   # sysfs always counts 512 bytes
+            raise InstallerError("TARGET_CHANGED", f"The kernel shows another partition {number} on {disk_path}.")
+
+
+def manual_drive_refusal(disk):
+    """Why the partitions of DISK can't be chosen by hand, as an error code, or None. The table of a
+    drive that something uses can't be replaced under it."""
+    reasons = disk.get("ineligibleReasons") or []
+    if "running-system-source" in reasons or disk["path"] in source_disks():
+        return "INSTALLER_RUNNING_FROM_TARGET"
+    if "read-only" in reasons:
+        return "DRIVE_READ_ONLY"
+    if "missing-stable-identity" in reasons:
+        return "TARGET_NOT_ELIGIBLE"
+    everything = [{"fstype": disk.get("fstype")}, *block_descendants(disk.get("children"))]
+    if any(str(e.get("type") or "").startswith(("raid", "md")) or str(e.get("fstype") or "").lower() in _RAID_FSTYPES for e in everything):
+        return "DRIVE_IN_RAID"
+    if any(str(e.get("parttype") or "").lower() in other_systems.DYNAMIC_PARTTYPES for e in everything):
+        return "DRIVE_DYNAMIC"
+    mounts = [str(point) for entry in everything for point in entry.get("mountpoints") or [] if point]
+    if "[SWAP]" in mounts:
+        return "DRIVE_SWAP_IN_USE"
+    if mounts:
+        return "DRIVE_MOUNTED"
+    if any(str(e.get("type") or "") in ("crypt", "lvm", "dm") for e in everything):
+        return "DRIVE_VOLUME_OPEN"
+    return None
+
+
+def partitions_of(disk):
+    return [child for child in disk.get("children") or [] if child.get("type") == "part" and child.get("path")]
+
+
+def partitions_of_other_drives_too(disks):
+    """Every partition of every drive but the one the installer runs from."""
+    own = source_disks()
+    return [part for disk in disks if disk["path"] not in own for part in partitions_of(disk)]
+
+
+def hibernation_note():
+    """other_systems.hibernation_note() with this computer's drives; AppMageOS's own encrypted storage hides nothing."""
+    own = set()
+
+    def connected():
+        tree = command_json(["lsblk", "--json", "--tree", "--output", "PATH,TYPE,FSTYPE,UUID,PARTUUID,PARTTYPE,PARTLABEL"])["blockdevices"]
+        for drive in tree:
+            own.update(value for value in (find_existing_appmageos_partitions(drive.get("children")) or {}).values() if value)
+        return tree
+    return other_systems.hibernation_note(connected, own)
+
+
+def refuse_unsafe_drive(disk, disks, kept, *, esp_path=None, confirmed=False, gone=False):
+    """The one check of "alongside" and "choose partitions yourself", for the plan and again right before
+    the first write: may AppMageOS be added to DISK while the partitions KEPT stay on it? ESP_PATH is
+    the EFI partition it will share; CONFIRMED: the person said that an encrypted system was shut down fully; GONE: that
+    the hibernated system of the firmware's note is gone. Returns whether the EFI partition has the mark of an earlier
+    power cut and nothing else."""
+    refusal = manual_drive_refusal(disk)
+    if refusal:
+        raise InstallerError(refusal, f"{disk['path']} can't be changed now.")
+    everywhere, note = partitions_of_other_drives_too(disks), hibernation_note()
+    other_systems.refuse_unsafe_neighbours(kept, everywhere, mounted_untouched, note=note,
+                                           confirmed_shut_down=confirmed, confirmed_gone=gone)
+    if not esp_path:
+        return False
+    existing = find_existing_appmageos_partitions(disk["children"])
+    others = [part for part in kept if part["path"] not in {esp_path, *(existing or {}).values()} and part.get("fstype")]
+    own, staying = {esp_path, *(existing or {}).values()}, {part["path"] for part in kept}
+    neighbours = [part for part in partitions_of(disk) if part["path"] in staying - own]
+    return other_systems.refuse_unsafe_efi(esp_path, mounted_untouched, need_bytes=MANUAL_ESP_NEED_BYTES, own_folder=OWN_ESP_FOLDER,
+                                           ours=existing is not None, alone=existing is not None and not others,
+                                           others_closed=lambda: other_systems.all_seen_closed(neighbours, everywhere, note))
+
+
+def refuse_alongside(disk, disks, *, confirmed=False, gone=False):
+    """Every reason not to install next to the other systems on DISK, before it is about sizes. One source for the plan
+    and for the window's card (CheckAlongside), so the window never offers what the plan refuses. Returns the EFI
+    partition and whether it has the mark of an earlier power cut (refuse_unsafe_drive())."""
+    if disk["path"] in source_disks():
+        raise InstallerError("INSTALLER_RUNNING_FROM_TARGET", f"The running system's root is on {disk['path']}.")
+    esp_path = find_existing_esp(disk["children"])
+    if not esp_path:
+        raise InstallerError("NO_EFI_PARTITION", "No EFI System Partition was found on this disk -- coexistence installs require an existing UEFI setup.")
+    # estimatedFreeBytes counts to the end of the disk. A backup GPT short of
+    # the end is moved there first (relocate-backup-gpt); a table describing a
+    # larger disk than this one is not written into.
+    if disk.get("gptBackup") == "beyond-end":
+        raise InstallerError("PARTITION_TABLE_DAMAGED", "This disk's partition table describes a larger disk.")
+    return esp_path, refuse_unsafe_drive(disk, disks, partitions_of(disk), esp_path=esp_path, confirmed=confirmed, gone=gone)
+
+
+def alongside_answer(stable_id):
+    """What CheckAlongside answers for a drive: {"refused": code} or {"refused": None, "space": alongside_space()}.
+    Only reads; runs as a program of its own."""
+    disks = inventory()
+    disk = next((disk for disk in disks if disk["stableId"] == stable_id), None)
+    if not disk:
+        return {"refused": "TARGET_NOT_ELIGIBLE"}
+    try:
+        refuse_alongside(disk, disks, confirmed=True, gone=True)
+        try:
+            source = live_coexist_source()
+        except RuntimeError as error:
+            raise InstallerError(error_code(error, "SOURCE_NOT_READY"), str(error)) from error
+        return {"refused": None, "space": alongside_space(disk, source)}
+    except InstallerError as error:
+        LOG.info("installing next to the other system on %s is refused: %s (%s)", disk["path"], error.code, error)
+        return {"refused": error.code}
+
+
+def alongside_table(disk_path):
+    try:
+        return manual_partitions.read_table(disk_path, logical_sector(disk_path))
+    except manual_partitions.PartitionError as error:
+        raise InstallerError(error.code, str(error)) from None
+
+
+def gaps_between(table, shrink=None):
+    """The free space before, between and behind the partitions in whole MiB, in order, once SHRINK is done."""
+    unit = MIB // table.sector
+    ends = {entry.number: (entry.first, entry.last) for entry in table.entries}
+    if shrink:
+        number = partition_number_from_device(shrink["partition"])
+        if number not in ends:
+            raise InstallerError("TARGET_CHANGED", "The partition selected for shrinking is no longer present.")
+        ends[number] = (ends[number][0], ends[number][0] + shrink["toBytes"] // table.sector - 1)
+    gaps, free = [], unit
+    for first, last in [*sorted(ends.values()), (table.sectors - table.array_sectors - 1, None)]:
+        gaps.append(first // unit - -(-free // unit))
+        free = max(free, (last or first) + 1)
+    return gaps
+
+
+def without_a_place(gaps, changes, protected):
+    """The first new partition that no gap holds, as (role, MiB), or None. sgdisk puts each one at the start of the
+    largest gap there is at that moment."""
+    gaps = list(gaps)
+    sizes = {change["type"]: _ceil_mib(change["sizeBytes"]) for change in changes if change.get("action") == "create"}
+    order = ["root", "root-verity", "root-b", "root-b-verity", *(["xbootldr", "var"] if protected else ["var", "xbootldr"])]
+    for role in order:
+        if role not in sizes:
+            continue
+        largest = max(range(len(gaps)), key=gaps.__getitem__)
+        if gaps[largest] < sizes[role]:
+            return role, sizes[role]
+        gaps[largest] -= sizes[role]
+    return None
+
+
+def refuse_space_in_pieces(disk_path, changes, protected):
+    """Before the first write, and before another system is made smaller for nothing: every new partition has
+    its place."""
+    shrink = next((change for change in changes if change.get("action") == "shrink"), None)
+    missing = without_a_place(gaps_between(alongside_table(disk_path), shrink), changes, protected)
+    if missing:
+        raise InstallerError("SPACE_IN_PIECES", f"No gap on {disk_path} holds {missing[0]} ({missing[1]} MiB).")
+
+
+def alongside_partitions(requested_bytes, source):
+    """The new partitions of an installation next to another system that gets REQUESTED_BYTES; var takes what the
+    others leave."""
+    # Every slot at the one installer constant (image-size-and-
+    # partition-layout.md §5); verity slots only on a verity release.
+    live_verity_bytes = source.get("verity", {}).get("verityBytes", 0)
+    if source["rootBytes"] > SYSTEM_SLOT_BYTES or live_verity_bytes > SYSTEM_SLOT_VERITY_BYTES:
+        raise InstallerError("SOURCE_NOT_READY", "The system image is larger than an install slot.")
+    verity_bytes = SYSTEM_SLOT_VERITY_BYTES if live_verity_bytes else 0
+    var_bytes = requested_bytes - 2 * (SYSTEM_SLOT_BYTES + verity_bytes) - COEXIST_XBOOTLDR_BYTES
+    if var_bytes < COEXIST_MIN_VAR_BYTES:
+        raise InstallerError("SPACE_TOO_SMALL", "Not enough space selected for AppMageOS.")
+    return [
+        *([{"action": "create", "type": "root-verity", "sizeBytes": verity_bytes}] if verity_bytes else []),
+        {"action": "create", "type": "root", "sizeBytes": SYSTEM_SLOT_BYTES, "format": "erofs"},
+        # No "format" -- root-b starts genuinely empty (no filesystem,
+        # no content at all), matching the repart profiles' own
+        # root-B slot. Nothing to copy, nothing to format: creating
+        # its GPT entry is the entire cost, see execute_coexist_install.
+        {"action": "create", "type": "root-b", "sizeBytes": SYSTEM_SLOT_BYTES},
+        *([{"action": "create", "type": "root-b-verity", "sizeBytes": verity_bytes}] if verity_bytes else []),
+        {"action": "create", "type": "var", "sizeBytes": var_bytes, "format": "btrfs"},
+        # See _XBOOTLDR_PARTTYPE's own comment: the existing OS's ESP is
+        # never assumed big enough to also hold our UKI(s), so this is
+        # unconditional rather than a conditional "only if ESP is too
+        # small" check -- keeps this predictable, and a nominally
+        # big-enough ESP still fills up after a few kernel updates.
+        {"action": "create", "type": "xbootldr", "sizeBytes": COEXIST_XBOOTLDR_BYTES, "format": "vfat"},
+    ]
+
+
+def alongside_space(disk, source):
+    """The sizes the window may offer for an installation next to the other system on DISK, each one tried with the
+    placing rule of the plan, encrypted and not. {"partition": the one that may be made smaller or null, "roomBytes":
+    all free space with it, "stepBytes", "choices": [{"bytes", "toBytes": the partition's new size, null: unchanged}]}.
+    A partition is made smaller only when a size needs it, and then as little as that size allows."""
+    table = alongside_table(disk["path"])
+    systems = {system.get("partition") for system in disk["detectedOperatingSystems"]}
+    other = max((part for part in partitions_of(disk) if part["path"] in systems
+                 and str(part.get("fstype") or "").lower() in SHRINKABLE_FSTYPES), key=lambda part: int(part.get("size") or 0), default=None)
+    size, most = int(other.get("size") or 0) if other else 0, 0
+    if size > SHRINK_MIN_REMAINING_BYTES:
+        files = other_systems.used_bytes(other["path"], other["fstype"].lower())
+        most = max(0, size - max(SHRINK_MIN_REMAINING_BYTES, files + SHRINK_FREE_FOR_OTHER_BYTES)) // MIB * MIB
+    free = disk["estimatedFreeBytes"] - COEXIST_FREE_SPACE_MARGIN_BYTES
+    behind = 0
+    if most:
+        starts = [entry.number for entry in sorted(table.entries, key=lambda entry: entry.first)]
+        number = partition_number_from_device(other["path"])
+        if number not in starts:
+            raise InstallerError("TARGET_CHANGED", "The other system's partition is no longer present.")
+        behind = gaps_between(table)[starts.index(number) + 1]
+
+    def new_size(freed):
+        return (size - freed) // MIB * MIB if freed else None
+
+    def gaps_with(freed):
+        return gaps_between(table, {"partition": other["path"], "toBytes": new_size(freed)} if freed else None)
+
+    def groups(parts):
+        """What any group of PARTS takes, in MiB."""
+        sums = {0}
+        for part in parts:
+            sums |= {one + _ceil_mib(part["sizeBytes"]) for one in sums}
+        return sums
+
+    def fits(requested, freed):
+        parts = alongside_partitions(requested, source)
+        return requested <= free + freed and not any(without_a_place(gaps_with(freed), parts, protected) for protected in (False, True))
+
+    def choice(requested):
+        """REQUESTED with the smallest shrink that gives every partition its place, or None."""
+        needed = max(0, requested - free)
+        # A gap just large enough for some of the partitions; one for all of them always does.
+        amounts = {max(needed, (group - behind + GAP_SPARE_MIB) * MIB) for group in groups(alongside_partitions(requested, source))}
+        for freed in sorted({needed, most, *amounts}):
+            if freed <= most and fits(requested, freed):
+                return {"bytes": requested, "toBytes": new_size(freed)}
+        return None
+
+    def largest(freed):
+        """The most that can be used with FREED bytes of the other system: var fills what is left of some gap."""
+        fixed = [part for part in alongside_partitions(smallest, source) if part["type"] != "var"]
+        taken = sum(part["sizeBytes"] for part in fixed)
+        sizes = {min(taken + (gap - group - GAP_SPARE_MIB) * MIB, (free + freed) // MIB * MIB) for gap in gaps_with(freed) for group in groups(fixed)}
+        # The smallest size itself too: a gap may hold it with less than GAP_SPARE_MIB left.
+        return next((one for one in sorted(sizes | {smallest}, reverse=True) if one >= smallest and fits(one, freed)), None)
+
+    # The first whole GiB that has room for everything.
+    smallest = 2 * (SYSTEM_SLOT_BYTES + SYSTEM_SLOT_VERITY_BYTES) + COEXIST_XBOOTLDR_BYTES + COEXIST_MIN_VAR_BYTES
+    smallest = -(-smallest // 1024**3) * 1024**3
+    unchanged, top = largest(0), largest(most)
+    end = max(unchanged or 0, top or 0)
+    step = max(1, -(-(end - smallest) // (ALONGSIDE_CHOICES * 1024**3))) * 1024**3
+    found = {one["bytes"]: one for one in map(choice, {*range(smallest, end + 1, step), *filter(None, (unchanged, top))}) if one}
+    choices = [found[one] for one in sorted(found)]
+    room = max(0, free + most)
+    if not choices and room >= smallest:
+        raise InstallerError("SPACE_IN_PIECES", f"The free space on {disk['path']} is in pieces that are too small.")
+    smaller = any(one["toBytes"] for one in choices)
+    return {"partition": other["path"] if smaller else None, "roomBytes": room, "stepBytes": step, "choices": choices}
+
+
+def refuse_unsafe_manual(disk, disks, plan, confirmed, gone=False):
+    """refuse_unsafe_drive for the partitions a by-hand PLAN keeps."""
+    kept = [{"path": partition_device_path(disk["path"], row["number"]), "fstype": row["fstype"]}
+            for row in plan["kept"] if row["kind"] == "partition"]
+    return refuse_unsafe_drive(disk, disks, kept, confirmed=confirmed, gone=gone,
+                               esp_path=partition_device_path(disk["path"], plan["esp"]) if plan["esp"] else None)
+
+
+def refuse_hibernated_beside(disk, disks, existing, gone=False):
+    """For a reinstall over the AppMageOS partitions EXISTING: only another system that is certainly
+    hibernated stops it. One that can't be checked doesn't, or a broken AppMageOS next to an
+    encrypted system could never be repaired."""
+    own = set(existing.values())
+    other_systems.refuse_hibernated([part for part in partitions_of(disk) if part["path"] not in own],
+                                    [part for part in partitions_of_other_drives_too(disks) if part["path"] not in own],
+                                    hibernation_note(), gone)
+
+
+def refuse_foreign_start_program(disk, esp_path, existing):
+    """For a reinstall: the EFI partition's start program is replaced, so it has to be AppMageOS's own, unless
+    no other system is on the drive that could need it."""
+    own = {esp_path, *existing.values()}
+    if any(part["path"] not in own and part.get("fstype") for part in partitions_of(disk)):
+        other_systems.refuse_foreign_start_program(esp_path, mounted_untouched)
+
+
+def confirmed_shut_down(profile_json, name="otherSystemShutDown"):
+    """The person's own tick that an encrypted system, which nobody can look into, was shut down fully; with
+    "hibernatedSystemGone", that the system of a hibernation note is gone or its drive isn't connected."""
+    try:
+        return json.loads(str(profile_json)).get(name) is True
+    except (AttributeError, ValueError):
+        return False
+
+
+def probe_file_system(disk_path, offset, size):
+    """(fstype, label) of the part of DISK_PATH at OFFSET, read without a partition device: after an
+    interrupted write the kernel may show none. (None, None) when nothing is recognised."""
+    try:
+        probed = subprocess.run(["blkid", "-p", "-O", str(offset), "-S", str(size), "-o", "export", str(disk_path)],
+                                capture_output=True, text=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        disk_protection.log_failure("blkid", error)
+        return None, None
+    found = dict(line.split("=", 1) for line in probed.stdout.splitlines() if "=" in line)
+    return found.get("TYPE"), found.get("LABEL")
+
+
+@contextlib.contextmanager
+def mounted_untouched(device, fstype):
+    """DEVICE mounted for looking only (LOOK_ONLY_OPTIONS), or None."""
+    options = LOOK_ONLY_OPTIONS.get(str(fstype or "").lower())
+    command = ["ntfs-3g", "-o", "ro", str(device)] if fstype == "ntfs" else ["mount", "-o", options, str(device)] if options else None
+    if not command:
+        yield None
+        return
+    mount_dir = pathlib.Path(tempfile.mkdtemp(prefix="appmage-look-"))
+    mounted = False
+    try:
+        try:
+            mounted = subprocess.run([*command, str(mount_dir)], capture_output=True, timeout=20, check=False).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as error:
+            disk_protection.log_failure("mount for looking", error)
+        yield mount_dir if mounted else None
+    finally:
+        if mounted:
+            subprocess.run(["umount", "-l", str(mount_dir)], capture_output=True, timeout=20, check=False)
+        with contextlib.suppress(OSError):
+            mount_dir.rmdir()
+
+
+def manual_drive_contents(disk, table):
+    """What each partition of DISK holds, for manual_partitions.rows()."""
+    systems = {found["partition"]: found["name"] for found in disk.get("detectedOperatingSystems") or []}
+    nodes = {entry.get("path") for entry in disk.get("children") or []}
+    contents = {}
+    for entry in table.entries:
+        device = partition_device_path(disk["path"], entry.number)
+        fstype, label = probe_file_system(disk["path"], entry.first * table.sector, (entry.last - entry.first + 1) * table.sector)
+        used = None
+        if device in nodes:
+            with mounted_untouched(device, fstype) as look:
+                if look:
+                    usage = os.statvfs(look)
+                    used = (usage.f_blocks - usage.f_bfree) * usage.f_frsize
+        contents[entry.number] = {"fstype": fstype, "label": label, "system": systems.get(device), "usedBytes": used}
+    return contents
+
+
+def manual_esp_report(disk, table, drive_rows):
+    """Whether the drive's EFI partition can take AppMageOS's files without replacing any: its free
+    space, and whether another system already starts with the program AppMageOS would put there."""
+    efi = manual_partitions.efi_partition(table)
+    if efi is None:
+        return None
+    number = efi.number
+    ours = any(row.get("cannotKeep") == "appmageos" for row in drive_rows)
+    with mounted_untouched(partition_device_path(disk["path"], number), "vfat") as look:
+        if not look:
+            return {"number": number, "freeBytes": None, "loaderTaken": False}
+        usage = os.statvfs(look)
+        taken = other_systems.efi_loader_taken(look, OWN_ESP_FOLDER, ours=bool(ours))
+        return {"number": number, "freeBytes": usage.f_bavail * usage.f_frsize, "loaderTaken": taken}
+
+
+def manual_needed(source):
+    """The partitions AppMageOS makes, at the sizes every install path uses."""
+    verity = (source.get("verity") or {}).get("verityBytes", 0)
+    if source["rootBytes"] > SYSTEM_SLOT_BYTES or verity > SYSTEM_SLOT_VERITY_BYTES:
+        raise InstallerError("SOURCE_NOT_READY", "The system image is larger than an install slot.")
+    fixed = [("root", SYSTEM_SLOT_BYTES), ("root-b", SYSTEM_SLOT_BYTES), ("xbootldr", COEXIST_XBOOTLDR_BYTES)]
+    if verity:
+        fixed += [("root-verity", SYSTEM_SLOT_VERITY_BYTES), ("root-b-verity", SYSTEM_SLOT_VERITY_BYTES)]
+    return manual_partitions.Needed(tuple(fixed), COEXIST_MIN_VAR_BYTES, MANUAL_NEW_ESP_BYTES, MANUAL_ESP_NEED_BYTES)
+
+
+def manual_identities(source):
+    """(unique ids, names) the start of AppMageOS finds its partitions by."""
+    verity = source.get("verity")
+    uuids = {"root": verity["dataUuid"], "root-verity": verity["hashUuid"]} if verity else {"root": expected_root_partuuid()}
+    return {role: value for role, value in uuids.items() if value}, {"root": current_appmageos_root_label()}
+
+
+def planned_partition(disk_path, part, sector):
+    """The device of a partition of the plan (one this run made, or the kept EFI partition), checked
+    right before a write: the kernel's partition must have the planned start and size, and the drive's
+    own table the planned unique id there. Only a bit-for-bit copy of the drive has the same ids;
+    the drive's stable id, checked at the start, tells those apart in most cases."""
+    device = partition_device_path(disk_path, part["number"])
+    node = SYS_BLOCK / pathlib.Path(device).name
+    try:
+        start, size = (int((node / name).read_text()) * 512 for name in ("start", "size"))
+    except (OSError, ValueError):
+        raise InstallerError("TARGET_CHANGED", f"{device} is not there.") from None
+    if (start, size) != (part["first"] * sector, part["sizeBytes"]):
+        raise InstallerError("TARGET_CHANGED", f"{device} is not the planned partition.")
+    try:
+        entries = manual_partitions.read_table(disk_path, sector).entries
+    except (manual_partitions.PartitionError, OSError):
+        entries = ()
+    if (part["number"], part["first"], part["uuid"].lower()) not in [(entry.number, entry.first, entry.uuid) for entry in entries]:
+        raise InstallerError("TARGET_CHANGED", f"{disk_path} is not the drive this installation was planned for.")
+    return device
+
+
+def make_protected_var(var_device, key, language, progress):
+    """An empty encrypted var on a partition of the plan: the recovery KEY's slot, a TPM2 slot and the
+    tokens create_protected_var() gives its own. Any failure is ENCRYPTION_SETUP_FAILED, never an
+    unencrypted var instead."""
+    progress.start("protect")
+    try:
+        public_key = disk_protection.pcr_public_key()
+        if not public_key:
+            raise disk_protection.DiskProtectionError("format", "no disk-unlock PCR public key in this image")
+        with disk_protection.secret_file(key.encode()) as key_file:
+            subprocess.run(disk_protection.format_command(var_device, key_file, generated=recovery_key.is_generated(key)),
+                           check=True, capture_output=True, timeout=300)
+            disk_protection.run_reseal_commands(var_device, key_file, public_key, first=True)
+        disk_protection.finish_tokens(var_device, language)
+        mapper = open_luks(var_device, key, read_only=False, name=f"{INSTALL_VAR_MAPPER}-{uuid.uuid4().hex[:6]}")
+        try:
+            # foreign-fs: AppMageOS's own data partition, made by this run
+            subprocess.run(["mkfs.btrfs", "-f", "-L", "var", str(mapper)], check=True, capture_output=True, timeout=120)
+        finally:
+            close_luks(mapper)
+    except (InstallerError, disk_protection.DiskProtectionError, OSError, subprocess.SubprocessError, ValueError) as error:
+        disk_protection.log_failure("encryption setup", error)
+        raise InstallerError("ENCRYPTION_SETUP_FAILED", f"encryption setup failed: {type(error).__name__}") from None
+
+
+def execute_manual_install(plan, password):
+    """Install into the partitions the person chose. The table is written once
+    (manual_partitions.write_table); every later write goes to a partition this run made
+    (planned_partition), and the kept EFI partition is changed last."""
+    progress = new_progress()
+    disks = inventory()
+    current = next((disk for disk in disks if disk["stableId"] == plan["target"]["stableId"]), None)
+    if not current or current["path"] != plan["target"]["path"]:
+        raise InstallerError("TARGET_CHANGED", "The target identity changed after planning.")
+    refuse_unsafe_manual(current, disks, plan, plan.get("otherSystemShutDown") is True, plan.get("hibernatedSystemGone") is True)
+    source = live_coexist_source()
+    verity = source.get("verity")
+    disk_path, sector = current["path"], logical_sector(current["path"])
+    parts = {part["role"]: part for part in plan["made"] if part["role"] != "format"}
+    if source["rootBytes"] > parts["root"]["sizeBytes"] or (verity and verity["verityBytes"] > parts["root-verity"]["sizeBytes"]):
+        raise InstallerError("SOURCE_NOT_READY", "The live system no longer fits the planned partitions.")
+    protected = plan_is_protected(plan)
+    boot_bytes = boot_files_bytes(source["espPartition"])
+    progress.plan([Phase("partition", "Creating partitions", SMALL_WORK), *system_copy_phases(source),
+                   *storage_phases(protected), *closing_phases(plan, boot_bytes)])
+
+    def target(role):
+        return planned_partition(disk_path, parts[role], sector)
+
+    progress.start("partition")
+    try:
+        table = manual_partitions.read_table(disk_path, sector)
+        refuse_other_kernel_view(disk_path, table)
+        manual_partitions.write_table(disk_path, table, plan)
+    except manual_partitions.PartitionError as error:
+        raise InstallerError(error.code, str(error)) from None
+    reread_partition_table(disk_path)
+    subprocess.run(["udevadm", "settle", "--timeout=30"], check=True, timeout=35)
+    for part in plan["made"]:
+        planned_partition(disk_path, part, sector)   # all of them, before the first is written
+    for part in plan["made"]:
+        try:
+            manual_partitions.clear_signatures(planned_partition(disk_path, part, sector), part["sizeBytes"])
+        except manual_partitions.PartitionError as error:   # the table is written: not "nothing was changed"
+            raise InstallerError("INSTALLER_FAILED", str(error)) from None
+    discard_new_partitions([planned_partition(disk_path, part, sector) for part in plan["made"]])
+    for part in plan["made"]:
+        if part["role"] == "format":
+            # foreign-fs: a partition the person chose to format, checked by planned_partition
+            command = ["mkfs.ext4", "-q", "-F", "-L", part["name"]] if part["format"] == "ext4" else ["mkfs.exfat", "-L", part["name"]]
+            subprocess.run([*command, planned_partition(disk_path, part, sector)], check=True, capture_output=True, timeout=600)
+    subprocess.run(["mkfs.vfat", "-F32", "-n", "XBOOTLDR", target("xbootldr")], check=True, timeout=60)
+    if "esp" in parts:
+        subprocess.run(["mkfs.vfat", "-F32", "-n", "ESP", target("esp")], check=True, timeout=60)
+
+    dd_with_progress(source["rootPartition"], target("root"), source["rootBytes"], progress, "copy-root")
+    if verity:
+        dd_with_progress(verity["verityPartition"], target("root-verity"), verity["verityBytes"], progress, "copy-verity")
+    grow_root_filesystem(target("root"), source.get("rootFstype"))
+
+    var_device = target("var")
+    if protected:
+        make_protected_var(var_device, plan["_recoveryKey"], plan["profile"].get("language"), progress)
+        var_mounted = protected_var_mounted(var_device, plan["_recoveryKey"], "coexist-var-mount.")
+    else:
+        progress.start("storage")
+        var_mounted = new_var_mounted(var_device)
+    with var_mounted as tmp_mount, measured(progress, "setup", disk_path, carried_bytes(plan) + SMALL_WORK):
+        establish_new_var(tmp_mount, plan, password, disk_path)
+
+    esp_path = target("esp") if "esp" in parts else planned_partition(
+        disk_path, next(row for row in plan["kept"] if row["number"] == plan["esp"]), sector)
+    with measured(progress, "boot", disk_path, boot_bytes + SMALL_WORK):
+        merged = merge_appmageos_into_esp(source["espPartition"], esp_path, target("xbootldr"), new_esp="esp" in parts)
+    if merged["systemdBootLoaderPath"]:
+        register_efi_boot_entry(disk_path, esp_path, merged["systemdBootLoaderPath"], label="AppMageOS")
+    else:
+        for uki_name in merged["ukiNames"]:
+            register_efi_boot_entry(disk_path, target("xbootldr"), f"\\EFI\\Linux\\{uki_name}", label="AppMageOS")
+    flush_target(progress, disk_path)
+    result = {"success": True, "target": disk_path, "rootPartition": target("root"), "varPartition": var_device, "rebootRequired": True}
+    progress.finish(result)
+    retire_installer_service()
+    return result
+
+
 def execute_reinstall_install(plan, password):
     """Overwrites an AppMageOS install this same installer already put
     on this disk (see CreateReinstallPlan). Deletes the old root and
@@ -4272,6 +4887,8 @@ def execute_reinstall_install(plan, password):
     existing = find_existing_appmageos_partitions(current["children"])
     if not existing or existing != plan["existingAppMageOsPartitions"]:
         raise InstallerError("TARGET_CHANGED", "The existing AppMageOS partitions changed after planning.")
+    refuse_hibernated_beside(current, disks, existing, plan.get("hibernatedSystemGone") is True)
+    refuse_foreign_start_program(current, esp_path, existing)
     source = live_coexist_source()
 
     disk_path = current["path"]
@@ -4465,6 +5082,7 @@ def execute_reinstall_install(plan, password):
     else:
         progress.start("storage")
         if reinstall_mode == "reset":
+            # foreign-fs: AppMageOS's own data partition, made by this run
             subprocess.run(["mkfs.btrfs", "-f", "-L", "var", var_device], check=True, timeout=120)
         tmp_mount = pathlib.Path(subprocess.run(
             ["mktemp", "-d", "/run/appmage/reinstall-var-mount.XXXXXX"],
@@ -4487,6 +5105,8 @@ def execute_reinstall_install(plan, password):
             replace_appmageos_boot_images(source["espPartition"], esp_path)
         try:
             register_installed_disk_boot_entry(disk_path)
+        except BootFilesNotWritten:
+            raise
         except Exception as boot_error:  # noqa: BLE001 - non-fatal, as in execute_erase_install
             print(f"reinstall: boot-entry registration failed (continuing): {boot_error}",
                   file=sys.stderr, flush=True)
@@ -4636,6 +5256,8 @@ def execute_erase_install(plan):
     try:
         register_installed_disk_boot_entry(current["path"])
         prune_removable_media_boot_entries(source_disks())
+    except BootFilesNotWritten:
+        raise
     except Exception as boot_error:  # noqa: BLE001 - deliberately non-fatal
         print(f"erase-install: boot-entry registration failed (continuing): {boot_error}",
               file=sys.stderr, flush=True)
@@ -4699,11 +5321,7 @@ class InstallerService(dbus.service.Object):
     def __init__(self, bus):
         self.bus = bus
         self.plans = {}
-        self.authority = dbus.Interface(
-            # By its name, so a restarted polkit is asked as well.
-            bus.get_object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority", follow_name_owner_changes=True),
-            "org.freedesktop.PolicyKit1.Authority",
-        )
+        self.authority = polkit.authority(bus)
         # ExecutePlan's coexist-install branch runs on a background
         # thread rather than blocking the handler itself: dbus-python's
         # GLib mainloop is single-threaded, so a long-running method
@@ -4715,17 +5333,43 @@ class InstallerService(dbus.service.Object):
         self.execution_state = {"running": False, "complete": False, "success": None, "error": None, "result": None}
         super().__init__(dbus.service.BusName(BUS_NAME, bus), OBJECT_PATH)
 
+    # What a plan past its time still needs: plan_key gives a new plan of the same person and drive the key they may have saved.
+    KEPT_AFTER_EXPIRY = ("expiresAt", "_recoveryKey", "_carriedKey", "_keyLineage", "_keyOwner")
+
+    def keep_plan(self, plan_id, plan):
+        """Remember a new plan. One that can no longer run loses its password and account."""
+        now = int(time.time())
+        for earlier in self.plans.values():
+            if earlier["expiresAt"] < now:
+                for name in set(earlier) - set(self.KEPT_AFTER_EXPIRY):
+                    del earlier[name]
+        self.plans[plan_id] = plan
+
     def start_execution(self, run, plan):
         """Run one installation on a background thread, holding the logind inhibitor from
-        here until the run ends (success, failure or cancel)."""
+        here until the run ends (success, failure or cancel). The passwords and keys of the other plans go
+        now, this plan's when the run ends; the window follows the progress, not the plan. Only this plan's
+        recovery key stays until an installation succeeds: one that fails is tried again with the key the
+        person has already seen or saved. What stays is expired, so it can't run or be saved from."""
+        self.plans.clear()
+        if plan.get("_recoveryKey") or plan.get("_carriedKey"):
+            self.plans[plan.get("id")] = {**{name: plan[name] for name in self.KEPT_AFTER_EXPIRY if name in plan}, "expiresAt": 0}
         clear_execution_progress()
         self.execution_state = {"running": True, "complete": False, "success": None, "error": None, "result": None}
         inhibitor = take_install_inhibitor(getattr(self, "bus", None))
 
         def held():
             try:
+                # "running" is set, so no new check starts; the ones there are end before the first write.
+                target = plan.get("target") or {}
+                if not self.drive_checks().stop(wait=15) and target.get("path") and self.drive_checks().holds(target.get("stableId"), target["path"]):
+                    self.execution_state = execution_failed(InstallerError("DISK_BUSY", "a check of this drive hangs"))
+                    return
                 run(plan)
+                if self.execution_state.get("success"):
+                    self.plans.clear()
             finally:
+                plan.clear()
                 release_install_inhibitor(inhibitor)
 
         threading.Thread(target=held, daemon=True).start()
@@ -4746,6 +5390,13 @@ class InstallerService(dbus.service.Object):
             # process -- but write the same terminal shape to the file
             # anyway, so GetExecutionProgress() has one consistent
             # source of truth regardless of outcome.
+            self.execution_state = execution_failed(error)
+
+    def _run_manual_execution(self, plan):
+        try:
+            result = execute_manual_install(plan, plan["_password"])
+            self.execution_state = {"running": False, "complete": True, "success": True, "error": None, "result": result}
+        except Exception as error:
             self.execution_state = execution_failed(error)
 
     def _run_erase_execution(self, plan):
@@ -4769,6 +5420,20 @@ class InstallerService(dbus.service.Object):
         except Exception as error:
             self.execution_state = execution_failed(error)
 
+    def drive_checks(self):
+        return self.__dict__.setdefault("_drive_checks", drive_checks.DriveChecks(
+            lambda drive: [*drive_checks.UNSHARE, sys.executable, os.path.abspath(__file__), "--check-alongside", drive]))
+
+    def require_no_installation(self):
+        if (getattr(self, "execution_state", None) or {}).get("running"):
+            raise bus_error("INSTALL_RUNNING", "An installation is already running.", "Busy")
+
+    def require_drives_free(self):
+        """Before this service looks at the drives itself: nothing is mounted or probed under a running installation, and a
+        check that still runs would make a drive look as if it were in use."""
+        self.require_no_installation()
+        self.drive_checks().stop()
+
     def require_available(self):
         if is_installed():
             raise bus_error("INSTALLED_SYSTEM", "The installer is unavailable on an installed system.", "Unavailable")
@@ -4776,10 +5441,11 @@ class InstallerService(dbus.service.Object):
 
     def authorize(self, sender):
         subject = ("system-bus-name", {"name": dbus.String(sender, variant_level=1)})
-        authorized, _challenge, _details = self.authority.CheckAuthorization(
-            subject, "org.appmage.installer.execute", dbus.Dictionary({}, signature="ss"), dbus.UInt32(1), "", timeout=300
+        action = "org.appmage.installer.execute"
+        answer = self.authority.CheckAuthorization(
+            subject, action, dbus.Dictionary({}, signature="ss"), dbus.UInt32(1), "", timeout=300
         )
-        if not authorized:
+        if not polkit.is_yes(answer, action):
             raise bus_error("NOT_AUTHORIZED", "Administrator authentication is required.", "NotAuthorized")
 
     def sender_uid(self, sender):
@@ -4811,7 +5477,8 @@ class InstallerService(dbus.service.Object):
         """This computer's recovery key for a new plan (the machine key of the encrypted
         var, made at plan time and shown on Review). A re-plan of the same target and
         user, by the same caller, keeps the key the person may already have seen or saved; a new
-        target or user gets a new one, and the plan says so (recoveryKeyChanged). The client names
+        target or user gets a new one. recoveryKeyChanged: a key was made before this one, and it is
+        not this one. The client names
         only the earlier plan's id (profile "previousPlan"); the key itself never leaves this
         process except in plan_reply. A plan without a new encrypted var (a kept account, or
         encryption off or unavailable) makes no key but carries the earlier one forward, so
@@ -4830,7 +5497,8 @@ class InstallerService(dbus.service.Object):
             return None, {**private, **({"_carriedKey": earlier} if same else {})}, {}
         if same:
             return earlier, private, {"recoveryKeyChanged": False}
-        return recovery_key.make(), private, {"recoveryKeyChanged": bool(earlier)}
+        made_before, self._key_made = getattr(self, "_key_made", False), True
+        return recovery_key.make(), private, {"recoveryKeyChanged": made_before}
 
     def tpm(self):
         """§5.1: the TPM2 check, made once per installer run (a TPM does not appear or go away
@@ -4850,7 +5518,7 @@ class InstallerService(dbus.service.Object):
             requested = json.loads(str(profile_json)).get("encrypt") is True
         except (TypeError, ValueError, AttributeError):
             requested = False
-        tpm = self.tpm() if operation in ("erase-install", "coexist-install", "reinstall-reset") else {}
+        tpm = self.tpm() if operation in ("erase-install", "coexist-install", "manual-install", "reinstall-reset") else {}
         return disk_protection.plan_encryption(tpm, operation=operation, requested=requested, kept_encrypted=kept_encrypted)
 
     def carry_fields(self, profile_json, sender):
@@ -4887,12 +5555,14 @@ class InstallerService(dbus.service.Object):
             "developmentConfigured": development["configured"],
             "portableSetupAvailable": portable["available"],
             "portableSetupReason": portable["reason"],
+            "hibernationNote": hibernation_note() if available else None,
             "diskInstallAvailable": DISK_INSTALL_ENABLED and source["ready"],
         })
 
     @dbus.service.method(INTERFACE, in_signature="", out_signature="s")
     def ListDisks(self):
         self.require_available()
+        self.require_drives_free()
         return json.dumps(inventory())
 
     @dbus.service.method(INTERFACE, in_signature="", out_signature="s")
@@ -4923,6 +5593,7 @@ class InstallerService(dbus.service.Object):
     @dbus.service.method(INTERFACE, in_signature="ss", out_signature="s", sender_keyword="sender")
     def CreateErasePlan(self, stable_id, profile_json, sender=None):
         mode = self.require_available()
+        self.require_drives_free()
         try:
             profile, password = validated_profile(profile_json, require_password=True)
         except ValueError as error:
@@ -4976,7 +5647,7 @@ class InstallerService(dbus.service.Object):
                                                      enabled=encryption["enabled"])
         plan.update(carry_summary)
         plan.update(key_public)
-        self.plans[plan_id] = {**plan, "_password": password, "_recoveryKey": key, **key_private, **self.carried(profile_json, sender), **carry}
+        self.keep_plan(plan_id, {**plan, "_password": password, "_recoveryKey": key, **key_private, **self.carried(profile_json, sender), **carry})
         return plan_reply(plan, key)
 
     @dbus.service.method(INTERFACE, in_signature="sss", out_signature="s", sender_keyword="sender")
@@ -4987,6 +5658,7 @@ class InstallerService(dbus.service.Object):
         useFreeSpaceBytes is always the *total* space AppMageOS gets
         (already-free space, plus whatever a shrink frees up if given)."""
         mode = self.require_available()
+        self.require_drives_free()
         try:
             profile, password = validated_profile(profile_json, require_password=True)
         except ValueError as error:
@@ -5001,16 +5673,12 @@ class InstallerService(dbus.service.Object):
         match = next((disk for disk in disks if disk["stableId"] == str(stable_id)), None)
         if not match:
             raise bus_error("TARGET_NOT_ELIGIBLE", "The selected target is not eligible.", "InvalidTarget")
-        refuse_running_from_target(match["path"])
-        esp_path = find_existing_esp(match["children"])
-        if not esp_path:
-            raise bus_error("NO_EFI_PARTITION", "No EFI System Partition was found on this disk -- coexistence installs require an existing UEFI setup.", "InvalidTarget")
-        # estimatedFreeBytes counts to the end of the disk. A backup GPT short of
-        # the end is moved there first (relocate-backup-gpt); a table describing a
-        # larger disk than this one is not written into.
+        confirmed, gone = confirmed_shut_down(profile_json), confirmed_shut_down(profile_json, "hibernatedSystemGone")
+        try:
+            esp_path, marked = refuse_alongside(match, disks, confirmed=confirmed, gone=gone)
+        except InstallerError as error:
+            raise bus_error(error.code, str(error), "InvalidTarget")
         gpt_backup = match.get("gptBackup")
-        if gpt_backup == "beyond-end":
-            raise bus_error("PARTITION_TABLE_DAMAGED", "This disk's partition table describes a larger disk.", "InvalidTarget")
         try:
             source = live_coexist_source()
         except RuntimeError as error:
@@ -5033,31 +5701,23 @@ class InstallerService(dbus.service.Object):
             original_bytes = int(child.get("size") or 0)
             if shrink_to_bytes < SHRINK_MIN_REMAINING_BYTES:
                 raise bus_error("SHRINK_TOO_FAR", "That would leave the existing installation too small to keep using safely.", "TargetTooSmall")
+            # Whole MiB: every file system and sector size can end there.
+            shrink_to_bytes -= shrink_to_bytes % MIB
             if shrink_to_bytes >= original_bytes:
                 raise bus_error("STRATEGY_INVALID", "The shrink target must be smaller than the partition's current size.", "InvalidTarget")
             freed_bytes = original_bytes - shrink_to_bytes
             shrink_change = {
                 "action": "shrink", "partition": shrink_device, "fstype": fstype,
-                "fromBytesApprox": original_bytes, "toBytes": shrink_to_bytes,
+                "fromBytesApprox": original_bytes, "toBytes": shrink_to_bytes, "partuuid": child.get("partuuid"),
             }
 
-        # Every slot at the one installer constant (image-size-and-
-        # partition-layout.md §5); verity slots only on a verity release.
-        live_verity_bytes = source.get("verity", {}).get("verityBytes", 0)
-        if source["rootBytes"] > SYSTEM_SLOT_BYTES or live_verity_bytes > SYSTEM_SLOT_VERITY_BYTES:
-            raise bus_error("SOURCE_NOT_READY", "The system image is larger than an install slot.", "NotReady")
-        root_bytes = SYSTEM_SLOT_BYTES
-        verity_bytes = SYSTEM_SLOT_VERITY_BYTES if live_verity_bytes else 0
-        rbv_bytes = verity_bytes
-        required_bytes = (root_bytes + verity_bytes + SYSTEM_SLOT_BYTES + rbv_bytes
-                          + COEXIST_MIN_VAR_BYTES + COEXIST_XBOOTLDR_BYTES)
+        try:
+            new_partitions = alongside_partitions(requested_bytes, source)
+        except InstallerError as error:
+            raise bus_error(error.code, str(error), "TargetTooSmall" if error.code == "SPACE_TOO_SMALL" else "NotReady")
         available = match["estimatedFreeBytes"] + freed_bytes - COEXIST_FREE_SPACE_MARGIN_BYTES
-        if requested_bytes < required_bytes:
-            raise bus_error("SPACE_TOO_SMALL", "Not enough space selected for AppMageOS.", "TargetTooSmall")
         if requested_bytes > available:
             raise bus_error("TARGET_CHANGED", "The selected space exceeds what's actually available on this disk.", "TargetTooSmall")
-        var_bytes = (requested_bytes - root_bytes - verity_bytes - SYSTEM_SLOT_BYTES
-                     - rbv_bytes - COEXIST_XBOOTLDR_BYTES)
         carry, carry_summary = self.carry_fields(profile_json, sender)
         encryption = self.encryption_for(profile_json, "coexist-install")
         plan_id = str(uuid.uuid4())
@@ -5067,28 +5727,11 @@ class InstallerService(dbus.service.Object):
             changes.append({"action": "relocate-backup-gpt"})
         if shrink_change:
             changes.append(shrink_change)
-        if verity_bytes:
-            changes.append({"action": "create", "type": "root-verity", "sizeBytes": verity_bytes})
-        changes += [
-            {"action": "create", "type": "root", "sizeBytes": root_bytes, "format": "erofs"},
-            # No "format" -- root-b starts genuinely empty (no filesystem,
-            # no content at all), matching the repart profiles' own
-            # root-B slot. Nothing to copy, nothing to format: creating
-            # its GPT entry is the entire cost, see execute_coexist_install.
-            {"action": "create", "type": "root-b", "sizeBytes": SYSTEM_SLOT_BYTES},
-        ]
-        if rbv_bytes:
-            changes.append({"action": "create", "type": "root-b-verity", "sizeBytes": rbv_bytes})
-        changes += [
-            {"action": "create", "type": "var", "sizeBytes": var_bytes, "format": "btrfs"},
-            # See _XBOOTLDR_PARTTYPE's own comment: the existing OS's ESP is
-            # never assumed big enough to also hold our UKI(s), so this is
-            # unconditional rather than a conditional "only if ESP is too
-            # small" check -- keeps this predictable, and a nominally
-            # big-enough ESP still fills up after a few kernel updates.
-            {"action": "create", "type": "xbootldr", "sizeBytes": COEXIST_XBOOTLDR_BYTES, "format": "vfat"},
-            {"action": "merge-esp", "partition": esp_path},
-        ]
+        changes += [*new_partitions, {"action": "merge-esp", "partition": esp_path}]
+        try:
+            refuse_space_in_pieces(match["path"], changes, encryption["enabled"])
+        except InstallerError as error:
+            raise bus_error(error.code, str(error), "InvalidTarget")
         plan = {
             "schemaVersion": 1,
             "id": plan_id,
@@ -5102,9 +5745,110 @@ class InstallerService(dbus.service.Object):
             "esp": {"partition": esp_path},
             "changes": changes,
             "encryption": encryption,
+            "otherSystemShutDown": confirmed, "hibernatedSystemGone": gone, "efiPartitionMarked": marked,
         }
         key, key_private, key_public = self.plan_key(profile_json, sender, match["stableId"], profile,
                                                      enabled=encryption["enabled"])
+        plan.update(carry_summary)
+        plan.update(key_public)
+        self.keep_plan(plan_id, {**plan, "_password": password, "_recoveryKey": key, **key_private, **self.carried(profile_json, sender), **carry})
+        return plan_reply(plan, key)
+
+    def _manual_drive(self, stable_id, look_again):
+        """(disk, table, rows, ESP report) of a drive whose partitions may be chosen, looked through
+        once for each state of its table while the person chooses, and again (LOOK_AGAIN) for the plan."""
+        self.require_available()
+        self.require_drives_free()
+        disk = next((d for d in inventory() if d["stableId"] == str(stable_id)), None)
+        if not disk:
+            raise bus_error("TARGET_NOT_ELIGIBLE", "The selected target is not eligible.", "InvalidTarget")
+        refusal = manual_drive_refusal(disk)
+        if refusal:
+            raise bus_error(refusal, f"The partitions of {disk['path']} can't be chosen.", "InvalidTarget")
+        try:
+            table = manual_partitions.read_table(disk["path"], logical_sector(disk["path"]))
+            refuse_other_kernel_view(disk["path"], table)
+        except (InstallerError, manual_partitions.PartitionError) as error:
+            raise bus_error(error.code, str(error), "InvalidTarget")
+        except OSError as error:
+            LOG.error("reading the partition table failed: %s", type(error).__name__)
+            raise bus_error("PARTITION_TABLE_DAMAGED", "The partition table could not be read.", "InvalidTarget")
+        scans = self.__dict__.setdefault("_manual_scans", {})
+        scan = scans.get(disk["path"])
+        if look_again or not scan or scan[0] != table.digest:
+            drive_rows = manual_partitions.rows(table, manual_drive_contents(disk, table), _ROOT_LABEL_PATTERN)
+            scan = scans[disk["path"]] = (table.digest, drive_rows, manual_esp_report(disk, table, drive_rows))
+        return disk, table, scan[1], scan[2]
+
+    def _manual_plan(self, stable_id, choices_json, *, look_again=False):
+        disk, table, drive_rows, esp = self._manual_drive(stable_id, look_again)
+        try:
+            choices = json.loads(str(choices_json))
+            if not isinstance(choices, dict):
+                raise ValueError("choices is not an object")
+            choices = {str(row): str(choice) for row, choice in choices.items()}
+        except (TypeError, ValueError):
+            raise bus_error("STRATEGY_INVALID", "Invalid partition choices.", "InvalidTarget")
+        try:
+            source = live_coexist_source()
+            uuids, names = manual_identities(source)
+            planned = manual_partitions.make_plan(table, drive_rows, choices, manual_needed(source), esp=esp, uuids=uuids, names=names)
+        except manual_partitions.PartitionError as error:
+            raise bus_error(error.code, str(error), "InvalidTarget")
+        except RuntimeError as error:
+            raise bus_error(error_code(error, "SOURCE_NOT_READY"), str(error), "NotReady")
+        return disk, drive_rows, planned
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", async_callbacks=("reply", "error"))
+    def CheckAlongside(self, stable_id, reply, error):
+        """Would CreateCoexistPlan refuse this drive as it is now, and why (refused: a code or null)? If not, space has the
+        sizes to offer (alongside_space()). The two things the person
+        may still confirm in the window count as confirmed here. The answer comes later, from alongside_answer() in a program
+        of its own (appmage_drive_checks.py); a drive that hangs holds up nobody else."""
+        try:
+            self.require_available()
+            self.require_no_installation()
+        except dbus.exceptions.DBusException as refusal:
+            error(refusal)
+            return
+        self.drive_checks().ask(str(stable_id), lambda answer: GLib.idle_add(lambda: reply(json.dumps(answer)) and False))
+
+    @dbus.service.method(INTERFACE, in_signature="ss", out_signature="s")
+    def CheckPartitionChoices(self, stable_id, choices_json):
+        """The partitions of a drive, and what CHOICES_JSON ({row id: choice}, {} for none) would do:
+        the lists for the review, what is missing, and why it can't be installed. Writes nothing."""
+        _disk, drive_rows, planned = self._manual_plan(stable_id, choices_json)
+        return json.dumps({"rows": drive_rows, **{key: planned[key] for key in ("erased", "kept", "made", "problems", "notices", "space")}})
+
+    @dbus.service.method(INTERFACE, in_signature="sss", out_signature="s", sender_keyword="sender")
+    def CreateManualPlan(self, stable_id, choices_json, profile_json, sender=None):
+        """Plans installing AppMageOS into the partitions the person chose."""
+        mode = self.require_available()
+        try:
+            profile, password = validated_profile(profile_json, require_password=True)
+        except ValueError as error:
+            raise bus_error(error_code(error, "PROFILE_INVALID"), str(error), "InvalidProfile")
+        disk, _rows, planned = self._manual_plan(stable_id, choices_json, look_again=True)
+        if planned["problems"]:
+            raise bus_error(planned["problems"][0]["code"], "The chosen partitions can't take AppMageOS.", "InvalidTarget")
+        confirmed, gone = confirmed_shut_down(profile_json), confirmed_shut_down(profile_json, "hibernatedSystemGone")
+        try:
+            marked = refuse_unsafe_manual(disk, inventory(), planned, confirmed, gone)
+        except InstallerError as error:
+            raise bus_error(error.code, str(error), "InvalidTarget")
+        carry, carry_summary = self.carry_fields(profile_json, sender)
+        encryption = self.encryption_for(profile_json, "manual-install")
+        plan_id = str(uuid.uuid4())
+        plan = {
+            "schemaVersion": 1, "id": plan_id, "createdAt": int(time.time()), "expiresAt": int(time.time()) + 600,
+            "mode": mode, "operation": "manual-install", "profile": profile,
+            "target": {key: disk[key] for key in ("path", "stableId", "size", "model", "serial")},
+            "existingOperatingSystems": disk["detectedOperatingSystems"],
+            "changes": [], "encryption": encryption, "otherSystemShutDown": confirmed,
+            "hibernatedSystemGone": gone, "efiPartitionMarked": marked,
+            **{key: planned[key] for key in ("erased", "kept", "made", "notices", "space", "esp", "table")},
+        }
+        key, key_private, key_public = self.plan_key(profile_json, sender, disk["stableId"], profile, enabled=encryption["enabled"])
         plan.update(carry_summary)
         plan.update(key_public)
         self.plans[plan_id] = {**plan, "_password": password, "_recoveryKey": key, **key_private, **self.carried(profile_json, sender), **carry}
@@ -5131,6 +5875,7 @@ class InstallerService(dbus.service.Object):
         if mode_arg not in ("reset", "retain"):
             raise bus_error("STRATEGY_INVALID", "mode must be 'reset' or 'retain'.", "InvalidTarget")
         install_mode = self.require_available()
+        self.require_drives_free()
         disks = inventory()
         match = next((disk for disk in disks if disk["stableId"] == str(stable_id)), None)
         # Keeping the files of a protected install needs this computer's
@@ -5151,9 +5896,18 @@ class InstallerService(dbus.service.Object):
         existing = find_existing_appmageos_partitions(match["children"])
         if not existing:
             raise bus_error("NO_EXISTING_INSTALL", "No existing AppMageOS install (root-x86-64/var/xbootldr partitions) was found on this disk.", "InvalidTarget")
+        gone = confirmed_shut_down(profile_json, "hibernatedSystemGone")
+        try:
+            refuse_hibernated_beside(match, disks, existing, gone)
+        except InstallerError as error:
+            raise bus_error(error.code, str(error), "InvalidTarget")
         esp_path = find_existing_esp(match["children"])
         if not esp_path:
             raise bus_error("NO_EFI_PARTITION", "No EFI System Partition was found on this disk.", "InvalidTarget")
+        try:
+            refuse_foreign_start_program(match, esp_path, existing)
+        except InstallerError as error:
+            raise bus_error(error.code, str(error), "InvalidTarget")
         try:
             source = live_coexist_source()
         except RuntimeError as error:
@@ -5271,6 +6025,7 @@ class InstallerService(dbus.service.Object):
             "profile": profile,
             "target": {key: match[key] for key in ("path", "stableId", "size", "model", "serial")},
             "existingAppMageOsPartitions": existing,
+            "hibernatedSystemGone": gone,
             "esp": {"partition": esp_path},
             "slotLayout": "installer-constant" if use_constants else "kept",
             "changes": changes,
@@ -5287,7 +6042,7 @@ class InstallerService(dbus.service.Object):
         plan.update(key_public)
         private = {"_password": password, "_recoveryKey": key, "_keptKey": kept_key, **key_private,
                    **({} if kept else self.carried(profile_json, sender)), **carry}
-        self.plans[plan_id] = {**plan, **private}
+        self.keep_plan(plan_id, {**plan, **private})
         return plan_reply(plan, key)
 
     @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
@@ -5333,7 +6088,7 @@ class InstallerService(dbus.service.Object):
             # signed in" on every install path), bound to the user that handed it over.
             **self.carried(profile_json, sender),
         }
-        self.plans[plan_id] = plan
+        self.keep_plan(plan_id, plan)
         return plan_reply({key: value for key, value in plan.items() if not key.startswith("_")}, plan["_recoveryKey"])
 
     def plan_with_key(self, plan_id):
@@ -5345,6 +6100,7 @@ class InstallerService(dbus.service.Object):
         return plan
 
     def key_drives(self, plan):
+        self.require_drives_free()
         return recovery_key_drives(inventory(), source_disks(), (plan.get("target") or {}).get("path"))
 
     @dbus.service.method(INTERFACE, in_signature="s", out_signature="s")
@@ -5392,8 +6148,7 @@ class InstallerService(dbus.service.Object):
         # One installation at a time. The installer window can be closed and
         # reopened while a background execution thread is still writing to
         # disk; a second plan must never start on top of it.
-        if (getattr(self, "execution_state", None) or {}).get("running"):
-            raise bus_error("INSTALL_RUNNING", "An installation is already running.", "Busy")
+        self.require_no_installation()
         plan = self.plans.get(str(plan_id))
         if not plan or plan["expiresAt"] < int(time.time()):
             raise bus_error("PLAN_EXPIRED", "The installation plan is missing or expired.", "InvalidPlan")
@@ -5417,10 +6172,15 @@ class InstallerService(dbus.service.Object):
             # a stale "complete": true file left over from a previous
             # run and report immediate (wrong) completion.
             return self.start_execution(self._run_coexist_execution, plan)
+        if plan["operation"] == "manual-install":
+            self.authorize(sender)
+            self.plans.pop(str(plan_id), None)
+            return self.start_execution(self._run_manual_execution, plan)
         if plan["operation"] == "reinstall-install":
             self.authorize(sender)
             self.plans.pop(str(plan_id), None)
             return self.start_execution(self._run_reinstall_execution, plan)
+        self.require_drives_free()
         current = next((disk for disk in inventory() if disk["stableId"] == plan["target"]["stableId"]), None)
         if not current or not current["eligible"] or current["path"] != plan["target"]["path"]:
             raise bus_error("TARGET_CHANGED", "The target identity changed after planning.", "TargetChanged")
@@ -5449,6 +6209,11 @@ class InstallerService(dbus.service.Object):
 
 def main():
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(name)s: %(message)s")
+    if sys.argv[1:2] == ["--check-alongside"] and len(sys.argv) == 3:
+        print(json.dumps(alongside_answer(sys.argv[2])))
+        return
+    if sys.argv[1:2] == ["--first-setup"] and len(sys.argv) == 3:
+        sys.exit(first_setup(sys.argv[2]))
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     InstallerService(dbus.SystemBus())
     GLib.MainLoop().run()

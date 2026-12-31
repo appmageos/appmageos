@@ -9,11 +9,20 @@ function formatBytes(bytes) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
+const ALL_KINDS = ["container", "vm", "system-container"];
+const KINDS = { vm: ["vm"], "incus-vm": ["vm"], "virtual-machine": ["vm"], "system-container": ["system-container"], "incus-container": ["system-container"],
+  container: ["container"], oci: ["container"], podman: ["container"] };
+
+/** An engine that isn't on this computer has no images. One that is there and doesn't answer is a failure, never an empty list. */
+const absent = (error) => error?.code === "ENOENT";
+const noneRead = (cause) => Object.assign(new Error("The images on this computer could not be read. Try again."), { code: "IMAGES_READ_FAILED", cause });
+
 /**
  * ImageManager — Unified Image Discovery and Lifecycle Coordinator
  */
 export class ImageManager {
-  constructor({ incusProvider, podmanProvider, operationManager, eventBus }) {
+  constructor({ incusProvider, podmanProvider, storage, operationManager, eventBus }) {
+    this.storage = storage;
     this.incusProvider = incusProvider;
     this.podmanProvider = podmanProvider;
     this.operationManager = operationManager;
@@ -22,9 +31,14 @@ export class ImageManager {
     this.log = Logger.getLogger("machines-image-manager");
   }
 
+  /**
+   * { images, unread }: the images of CATEGORY, and the kinds ("container", "vm", "system-container") whose engine is here but
+   * didn't answer. Their images are missing from the list; it fails only when nothing asked for could be read.
+   */
   async listImages(category = "all") {
     const results = [];
     const cachedAliases = new Set();
+    const unread = new Map();   // kind -> why
 
     // 1. OCI Images from Podman (Cached)
     try {
@@ -52,7 +66,8 @@ export class ImageManager {
         });
       }
     } catch (err) {
-      this.log.debug(`Failed to fetch Podman images: ${err.message}`);
+      this.log.warn("The app container images could not be read", { code: err.code, error: err.message });
+      if (!absent(err)) unread.set("container", err);
     }
 
     // 2. Incus Images (Cached)
@@ -60,10 +75,12 @@ export class ImageManager {
       const incusList = await this.incusProvider?._request?.("GET", "/1.0/images?recursion=1");
       for (const img of incusList || []) {
         const isVm = img.type === "virtual-machine";
+        // A downloaded image has no name of its own: what it was downloaded as says what it is.
         const aliases = (img.aliases || []).map(a => a.name);
+        if (!aliases.length && img.update_source?.alias) aliases.push(img.update_source.alias);
         for (const a of aliases) cachedAliases.add(a);
 
-        const primaryName = aliases[0] || (isVm ? "Virtual Machine Image" : "System Container Image");
+        const primaryName = aliases[0] || img.properties?.description || (isVm ? "Virtual Machine Image" : "System Container Image");
         results.push({
           id: img.fingerprint,
           name: primaryName,
@@ -83,7 +100,8 @@ export class ImageManager {
         });
       }
     } catch (err) {
-      this.log.debug(`Failed to fetch Incus images: ${err.message}`);
+      this.log.warn("The VM and system container images could not be read", { code: err.code, error: err.message });
+      if (!absent(err)) for (const kind of ["vm", "system-container"]) unread.set(kind, err);
     }
 
     const cachedCount = results.length;
@@ -96,12 +114,14 @@ export class ImageManager {
       if (cachedAliases.has(alias) || cachedAliases.has(preset.id)) {
         continue;
       }
+      if (preset.source?.type === "appmage-artifact") continue;   // on no image server, so it can't be downloaded here
 
       const isVm = preset.runtimeType === "incus-vm";
       const isSysContainer = preset.runtimeType === "incus-container";
       const isPodman = preset.runtimeType === "podman";
 
       const itemType = isVm ? "vm" : (isSysContainer ? "system-container" : "container");
+      if (unread.has(itemType)) continue;   // it may be on this computer already
 
       results.push({
         id: `catalog-${preset.id}-${preset.variantKey || "default"}`,
@@ -136,23 +156,11 @@ export class ImageManager {
       categoryFilter: category
     });
 
-    // 4. Category Filtering
-    if (!category || category === "all") {
-      return results;
-    }
-
-    return results.filter(img => {
-      if (category === "vm" || category === "incus-vm" || category === "virtual-machine") {
-        return img.type === "vm" || img.runtimeType === "incus-vm";
-      }
-      if (category === "system-container" || category === "incus-container") {
-        return img.type === "system-container" || img.runtimeType === "incus-container";
-      }
-      if (category === "container" || category === "oci" || category === "podman") {
-        return img.type === "container" || img.runtimeType === "podman";
-      }
-      return true;
-    });
+    // 4. The kinds that were asked for
+    const kinds = KINDS[category] || ALL_KINDS;
+    const missing = kinds.filter(kind => unread.has(kind));
+    if (missing.length === kinds.length) throw noneRead(unread.get(missing[0]));
+    return { images: results.filter(img => kinds.includes(img.type)), unread: missing };
   }
 
   /**
@@ -161,6 +169,8 @@ export class ImageManager {
    * never later reported as completed.
    */
   async pullImage(type, reference) {
+    // App container images are kept in the person's own storage and tell no size beforehand.
+    if (type !== "oci") await this.storage?.assertFits({ type: "incus-remote", remote: "images", alias: reference }, { vm: type === "incus-vm", makes: false });
     this.log.info(`Pulling ${type} image '${reference}'`);
     const { id, signal } = this.operationManager.createOperation(
       "image.pull",
@@ -192,8 +202,8 @@ export class ImageManager {
             mode: "pull",
             server: "https://images.linuxcontainers.org",
             protocol: "simplestreams",
-            alias: reference,
-            vm: isVm
+            alias: String(reference).replace(/^images:/u, ""),
+            image_type: isVm ? "virtual-machine" : "container"
           }
         });
         const incusOperation = op?.id || String(op?.operation || "").split("/").pop();
@@ -226,7 +236,7 @@ export class ImageManager {
   async deleteImage(type, id) {
     this.log.info(`Deleting ${type} image '${id}'`);
     if (type === "oci") {
-      return await this.podmanProvider._request("DELETE", `/v4.0.0/libpod/images/${encodeURIComponent(id)}?force=true`);
+      return await this.podmanProvider.deleteImage(id);
     } else {
       return await this.incusProvider._request("DELETE", `/1.0/images/${encodeURIComponent(id)}`);
     }

@@ -14,6 +14,7 @@ import MachinesResourceRpc from "../src/server/rpc/MachinesResourceRpc.js";
 import MachinesConsoleRpc from "../src/server/rpc/MachinesConsoleRpc.js";
 import MachinesOperationRpc from "../src/server/rpc/MachinesOperationRpc.js";
 import MachinesMetricsRpc from "../src/server/rpc/MachinesMetricsRpc.js";
+import { NO_ENGINE } from "./helpers/no-engine.js";
 
 describe("Machines RPC Layer Suite (All 8 RPC Handlers)", () => {
   let tempDir;
@@ -30,7 +31,7 @@ describe("Machines RPC Layer Suite (All 8 RPC Handlers)", () => {
       }
     };
 
-    service = new MachinesService(mockAppServer, { baseDir: tempDir, processUid: 1000 });
+    service = new MachinesService(mockAppServer, { availability: NO_ENGINE, baseDir: tempDir, processUid: 1000 });
     await service.start();
 
     mockReq = { context: { uid: 1000 } };
@@ -122,17 +123,17 @@ describe("Machines RPC Layer Suite (All 8 RPC Handlers)", () => {
     expect(snapshot.status).toBe("active");
   });
 
-  test("5. MachinesResourceRpc: create, list, get, and delete shared resources", async () => {
+  test("5. MachinesResourceRpc: list, get, and delete shared resources that exist", async () => {
     const envRpc = new MachinesEnvironmentRpc(mockReq, mockAppServer);
     const env = await envRpc.create({ name: "Resource Env" });
 
     const resRpc = new MachinesResourceRpc(mockReq, mockAppServer);
-    const created = await resRpc.create({
+    const created = await service.resourceManager.createResource({
       environmentId: env.id,
       name: "shared-workspace-vol",
       type: "volume",
       config: { hostPath: "/home/user/project", containerPath: "/workspace", readOnly: false }
-    });
+    }, "user", 1000);
 
     expect(created.name).toBe("shared-workspace-vol");
     expect(created.type).toBe("volume");

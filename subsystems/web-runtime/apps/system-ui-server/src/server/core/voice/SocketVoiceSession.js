@@ -4,6 +4,7 @@
 
 import { EventEmitter } from "events";
 import { VoiceEngineFactory } from "./engines/VoiceEngineFactory.js";
+import { joinConversation } from "./callConversation.js";
 import { Logger } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 export class SocketVoiceSession extends EventEmitter {
@@ -21,6 +22,7 @@ export class SocketVoiceSession extends EventEmitter {
   }
 
   async start() {
+    this._leave = await joinConversation(this.appServer, this);
     this.log.info(`Starting SocketVoiceSession ${this.callId} for agent ${this.agentConfig.name || "Assistant"}`);
 
     const engineContext = {
@@ -33,6 +35,7 @@ export class SocketVoiceSession extends EventEmitter {
     };
 
     this.engine = await VoiceEngineFactory.create(this.appServer, engineContext);
+    if (this.isStopped) { this.engine = null; throw new Error("The call was ended while it started"); }
 
     this.engine.on("audio_chunk", (chunk) => {
       if (this.isStopped) return;
@@ -83,10 +86,21 @@ export class SocketVoiceSession extends EventEmitter {
       this.socket.emit("agentResponse", { type: "status", status: "idle", agentName: this.agentConfig.name });
     });
 
+    this.engine.on("error", () => this.stop());
     this.engine.on("hangup", () => this.stop());
 
-    await this.engine.start();
-    this.engine.onMediaReady?.();
+    const engine = this.engine;
+    if (!this.isStopped) await engine.start();
+    if (this.isStopped) { // ended while connecting: the connection made meanwhile is closed too
+      this.engine = null;
+      await engine.stop();
+      throw new Error("The voice session ended while it was starting");
+    }
+    engine.onMediaReady?.();
+    if (!this.context.remote && !this.isStopped) {
+      const audio = await Promise.resolve(this.appServer.getService("AudioEngineService")).catch(() => null);
+      if (!this.isStopped) this._releaseDuck = audio?.beginVoiceDucking?.();
+    }
   }
 
   receiveAudio(audioBuffer) {
@@ -116,6 +130,8 @@ export class SocketVoiceSession extends EventEmitter {
   async stop() {
     if (this.isStopped) return;
     this.isStopped = true;
+    this._releaseDuck?.();
+    this._leave?.();
     this.log.info(`Stopping SocketVoiceSession ${this.callId}`);
 
     if (this.engine) {
@@ -129,8 +145,8 @@ export class SocketVoiceSession extends EventEmitter {
     }
 
     this.socket.emit("voice_session_ended");
-    this.removeAllListeners();
     this.emit("finished");
+    this.removeAllListeners();
 
     if (this.socket.voiceSession === this) {
       this.socket.voiceSession = null;

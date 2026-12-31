@@ -9,7 +9,7 @@
 // Facts come from the one catalog (models.config.js, LocalModelCatalog.js); nothing is copied.
 
 import MODELS_CONFIG from "./models.config.js";
-import { LOCAL_MODEL_CATALOG } from "./LocalModelCatalog.js";
+import { LOCAL_MODEL_CATALOG, isOffered } from "./LocalModelCatalog.js";
 import { chatModelsFor, family, modelProfile } from "./ModelProfiles.js";
 
 export const PROVIDER_TITLES = Object.freeze({
@@ -128,6 +128,11 @@ function modelIdsFor(backend, activity, live) {
     });
     ids = [...new Set([...fromLocal, ...fromCatalog])];
   }
+  // A retired on-device model is a choice only where it is on disk.
+  ids = ids.filter((id) => {
+    const entry = isLocal(backend) ? localEntry(id) : null;
+    return isOffered(entry, Boolean(backend.downloaded?.[entry?.kind]?.includes(id)));
+  });
   if (plan) ids = ids.filter((id) => plan.has(id));
   if (live) ids = ids.filter((id) => live.has(id));
   return ids;

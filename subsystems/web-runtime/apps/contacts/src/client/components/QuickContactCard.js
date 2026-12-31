@@ -19,9 +19,9 @@ export default class QuickContactCard {
           <div style="width:56px; height:56px; border-radius:50%; background:var(--os-accent, #0d6efd); color:var(--os-on-color); display:flex; align-items:center; justify-content:center; margin:0 auto 10px; font-weight:700; font-size:var(--os-text-lg); box-shadow:0 4px 12px color-mix(in srgb, var(--os-accent) 30%, transparent);">
             ${esc(initials)}
           </div>
-          <h4 style="margin:0 0 2px; font-size:calc(var(--os-text-base) * 1.071); font-weight:700;">${esc(c.displayName || "Unnamed")}</h4>
+          <h4 style="margin:0 0 2px; font-size:calc(var(--os-text-base) * 1.071); font-weight:700;" ${c.displayName ? "data-i18n-skip" : ""}>${esc(c.displayName || "Unnamed")}</h4>
           ${c.organizations?.[0]?.name ? `
-            <p style="margin:0; font-size:var(--os-text-xs); color:var(--os-text-secondary, #adb5bd);">${esc(c.organizations[0].name)}</p>
+            <p style="margin:0; font-size:var(--os-text-xs); color:var(--os-text-secondary, #adb5bd);" data-i18n-skip>${esc(c.organizations[0].name)}</p>
           ` : ''}
         </div>
 

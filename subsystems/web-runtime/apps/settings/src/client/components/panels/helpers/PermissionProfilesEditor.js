@@ -1,4 +1,5 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { attempt } from "./panelProblems.js";
 // Settings > AI Agent > Permissions: the user's Assistant permission profiles.
 //
 // Lists the built-in and own profiles; makes one the default for new conversations;
@@ -34,6 +35,14 @@ const RISKS = [
   { id: "privileged", label: "Administrator work", choices: ["ask", "deny"] },
 ];
 
+// What the page says when an action failed.
+const FAILED = {
+  default: "The profile could not be made the default. Try again in a moment.",
+  duplicate: "The profile could not be duplicated. Try again in a moment.",
+  delete: "The profile could not be deleted. Try again in a moment.",
+  save: "The profile could not be saved. Your changes are still here: check the rules, then try again.",
+};
+
 // Seconds an optional request waits in auto mode (matches the server defaults).
 const TIMEOUT_DEFAULTS = { read: 60, "local-write": 120, destructive: 300, outward: 600, privileged: 600 };
 
@@ -61,9 +70,11 @@ export class PermissionProfilesEditor {
     try {
       this.data = await this.shell.rpc("AiAgentRpc.listPermissionProfiles", {});
       this.error = null;
+      this.unread = false;
     } catch (error) {
       this.log.warn("could not load permission profiles", { error: error?.message });
-      this.error = error?.message || this.t("Could not load permission profiles.");
+      this.error = this.t("Could not load permission profiles.");
+      this.unread = true;
     }
     this.render();
   }
@@ -76,8 +87,8 @@ export class PermissionProfilesEditor {
       const isDefault = p.id === this.data.defaultId;
       return `<div class="aia-profile-card${isDefault ? " is-default" : ""}${this.editing?.id === p.id ? " is-editing" : ""}" data-profile="${esc(p.id)}">
         <div class="aia-profile-main">
-          <div class="aia-profile-name">${esc(p.name)}${isDefault ? ` <span class="aia-profile-badge">${esc(t("Default"))}</span>` : ""}${p.builtIn ? ` <span class="aia-profile-badge muted">${esc(t("Built in"))}</span>` : ""}</div>
-          <div class="aia-profile-desc">${esc(p.description || "")}</div>
+          <div class="aia-profile-name"><span data-i18n-skip>${esc(p.name)}</span>${isDefault ? ` <span class="aia-profile-badge">${esc(t("Default"))}</span>` : ""}${p.builtIn ? ` <span class="aia-profile-badge muted">${esc(t("Built in"))}</span>` : ""}</div>
+          <div class="aia-profile-desc" data-i18n-skip>${esc(p.description || "")}</div>
           <div class="aia-profile-meta">${esc(t("{{count}} rules", { count: p.rules.length }))}</div>
         </div>
         <div class="aia-profile-actions">
@@ -89,7 +100,7 @@ export class PermissionProfilesEditor {
       </div>`;
     }).join("");
     this.root.innerHTML = `
-      ${this.error ? `<div class="aia-profile-error" role="alert">${esc(this.error)}</div>` : ""}
+      ${this.error ? `<div class="aia-profile-error" role="alert">${esc(this.error)}${this.unread ? ` <button type="button" class="settings-btn" data-act="reload">${esc(t("Try again"))}</button>` : ""}</div>` : ""}
       <div class="aia-profile-list" data-human-only>${cards}</div>
       ${this.editing ? this._editorHtml(esc) : ""}`;
   }
@@ -155,12 +166,14 @@ export class PermissionProfilesEditor {
     const button = event.target.closest("button[data-act]");
     if (!button || !this.root.contains(button)) return;
     const act = button.dataset.act;
+    if (act === "reload") return this.reload();
     if (act === "password-activity") {
-      if (event.isTrusted) await this.shell.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Agent" });
+      if (event.isTrusted) await attempt(this.shell, this.t("The Assistant could not be opened. Try again in a moment."), () => this.shell.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Agent" }), { button });
       return;
     }
     const id = button.closest("[data-profile]")?.dataset.profile;
     const ruleIndex = Number(button.closest("[data-rule]")?.dataset.rule);
+    this.error = null;
     try {
       if (act === "default") { await this.shell.rpc("AiAgentRpc.setDefaultPermissionProfile", { id }); await this.reload(); }
       else if (act === "duplicate") {
@@ -182,7 +195,10 @@ export class PermissionProfilesEditor {
       else if (act === "save") await this._save(button);
     } catch (error) {
       this.log.warn("permission profile action failed", { act, error: error?.message });
-      if (this.editing) { this.editError = error?.message; this.render(); } else { this.error = error?.message; this.render(); }
+      // The server's reason is for the log: it is in English and names internal fields.
+      const words = this.t(FAILED[act] || "That didn't work");
+      if (act === "save" && this.editing) this.editError = words; else this.error = words;
+      this.render();
     }
   }
 
@@ -253,6 +269,11 @@ export class PermissionProfilesEditor {
   }
 
   async _save(button) {
+    if (!String(this.editing.name || "").trim()) {
+      this.editError = this.t("Give the profile a name.");
+      this.render();
+      return;
+    }
     const profile = { ...this.editing, rules: this.editing.rules.filter((r) => String(r.pattern || "").trim()) };
     button.disabled = true;
     try {

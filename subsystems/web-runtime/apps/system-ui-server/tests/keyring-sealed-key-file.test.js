@@ -137,3 +137,17 @@ test("a credential service that is not answering yet is retried, never offered a
   await service.autoUnlockDefault();
   assert.ok(service.unlockedDatabases.has(dbPath));
 });
+
+test("a credential program that ends before it reads its input is a failure of that call, not of the session", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "keyring-creds-")), before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; return fs.rm(dir, { recursive: true, force: true }); });
+  await fs.writeFile(path.join(dir, "systemd-creds"), "#!/bin/sh\nexec 0<&-\nexit 1\n", { mode: 0o755 });
+  process.env.PATH = `${dir}:${before}`;
+  const uncaught = [], note = error => uncaught.push(error.code);
+  process.on("uncaughtException", note);
+  t.after(() => process.off("uncaughtException", note));
+  const key = new SealedKeyFile(path.join(dir, "k"), { log: quietLog, delays: [] });
+  await assert.rejects(key.run(["encrypt"], Buffer.alloc(300_000)));
+  await new Promise(done => setTimeout(done, 50));
+  assert.deepEqual(uncaught, []);
+});

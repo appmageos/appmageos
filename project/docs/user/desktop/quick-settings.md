@@ -21,8 +21,14 @@ The Quick Settings panel provides immediate access to essential hardware control
 ## Features
 
 - **Audio Volume**: Master output volume slider and mute toggle.
-- **Display Brightness**: Backlight brightness slider.
+- **Display Brightness**: Brightness of the computer's own screen; the brightness keys of a laptop change the same. It is
+  hidden on a computer without one. For an outside monitor see **Settings → Display**.
 - **Wi-Fi & Bluetooth**: Hardware power toggles and quick access popovers.
+- **No internet**: shown while you are connected to a network, by cable or
+  Wi-Fi, that doesn't reach the internet, for example because the router lost
+  its line. It goes away by itself when the internet is back.
+- **Airplane Mode**: switches Wi-Fi and Bluetooth off together. It is on only while both are off: switching one
+  on again, here or in Settings, ends it.
 - **Session Controls**: Lock, Logout, Restart, and Shutdown action buttons.
 - **AppMage Account & devices**: the tile shows how many of your devices are online
   ("2 devices online"), or "Not signed in". Open it for your account's status

@@ -68,7 +68,7 @@ test("StorageAnalyzerPanel renders hero stacked bar, whole-pool scope analyzer, 
   const panel = new StorageAnalyzerPanel();
 
   const mockShell = {
-    t: (k) => k,
+    t: (k, params = {}) => k.replace(/\{(\w+)\}/g, (whole, name) => params[name] ?? whole),
     escapeHtml: (s) => s,
     rpc: async (method) => {
       if (method === "DiskRpc.getStorageCategories") {
@@ -100,7 +100,7 @@ test("StorageAnalyzerPanel renders hero stacked bar, whole-pool scope analyzer, 
   assert.ok(container.innerHTML.includes("storage-bar-seg apps"), "Must render Apps category segment");
   assert.ok(container.innerHTML.includes("storage-bar-seg user"), "Must render User category segment");
   assert.ok(container.innerHTML.includes("storage-bar-seg logs"), "Must render Logs category segment");
-  assert.ok(container.innerHTML.includes("Drives Pooled"), "Must render pooled drive badge when deviceCount > 1");
+  assert.ok(container.innerHTML.includes("2 drives in one pool"), "Must render pooled drive badge when deviceCount > 1");
   assert.ok(container.innerHTML.includes("Free Up Storage Space"), "Must render space cleanup tools section");
   assert.ok(container.innerHTML.includes("btn-clean-target"), "Must provide target cleanup buttons");
   assert.ok(container.innerHTML.includes("Whole Storage Pool"), "Must provide Whole Storage Pool scan option");
@@ -248,7 +248,7 @@ test("DisksPanel filters out zram/loop, protects pool members and OS root, and p
   assert.ok(container.innerHTML.includes("btn-format-disk"), "External USB drive must have format button");
 });
 
-test("SecurityPanel header master toggle, scan dialog, and dynamic custom path", async () => {
+test("SecurityPanel status, scan dialog, and dynamic custom path", async () => {
   const { default: SecurityPanel } = await import(path.join(settingsDir, "SecurityPanel.js"));
   const panel = new SecurityPanel();
 
@@ -272,13 +272,9 @@ test("SecurityPanel header master toggle, scan dialog, and dynamic custom path",
   const container = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
   await panel.render(mockShell, container);
 
-  assert.ok(container.innerHTML.includes('id="sec-master-toggle-group"'), "Header must have master toggle group matching Firewall");
+  assert.ok(!container.innerHTML.includes('id="sec-master-toggle-group"'), "no switch while nothing listens to it");
+  assert.match(container.innerHTML, /id="sec-status-badge"[^>]*data-i18n="Ready"/u);
   assert.ok(container.innerHTML.includes("Scan System &amp; Files") || container.innerHTML.includes("Scan System & Files"), "Must render Scan System & Files card in body");
-  assert.ok(container.innerHTML.includes("Configurable Ingress Protection"), "Must render Ingress protection card");
-  // No scanner inspects files as they arrive (getStatus has no arrivalScanning), so it is not called active
-  assert.ok(!container.innerHTML.includes("Automatic Ingress Protection Active"), "ingress is not claimed active without an arrival scanner");
-  assert.ok(container.innerHTML.includes("Ingress protection configured, not active yet"), "default mode says the points are configured, not active");
-  assert.ok(container.innerHTML.includes('data-arrival-scanning="false"'));
   assert.ok(!container.innerHTML.includes("ClamAV"), "Must avoid internal software name ClamAV in user UI");
 });
 
@@ -295,9 +291,7 @@ test("FirewallPanel section ordering and workload isolation customize mode", asy
   const container = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
   await panel.render(mockShell, container);
 
-  const customPortIdx = container.innerHTML.indexOf("Custom Port &amp; Application Rules") !== -1
-    ? container.innerHTML.indexOf("Custom Port &amp; Application Rules")
-    : container.innerHTML.indexOf("Custom Port & Application Rules");
+  const customPortIdx = container.innerHTML.indexOf("Custom Port Rules");
   const workloadIdx = container.innerHTML.indexOf("Workload Zone Isolation");
 
   assert.ok(customPortIdx !== -1, "Must contain Custom Port rules");
@@ -423,7 +417,7 @@ test("TaskRunnerOverlay dismiss invokes DesktopWindowRpc.closeTransientSurface",
   assert.match(taskOverlaySrc, /DesktopWindowRpc\.closeTransientSurface/, "dismiss() must invoke DesktopWindowRpc.closeTransientSurface");
 });
 
-test("SecurityPanel calls ingress active only when getStatus reports an arrival scanner", async () => {
+test("SecurityPanel offers the points of arrival only when getStatus reports an arrival scanner", async () => {
   const { default: SecurityPanel } = await import(path.join(settingsDir, "SecurityPanel.js"));
   const render = async (status) => {
     const panel = new SecurityPanel();
@@ -435,14 +429,35 @@ test("SecurityPanel calls ingress active only when getStatus reports an arrival 
     return container.innerHTML;
   };
   const off = await render({ active: true, realtimeActive: true, signatureCount: 1, lastUpdated: Date.now() });
-  assert.ok(!off.includes("Automatic Ingress Protection Active") && off.includes("not active yet"), "a running clamd alone is not arrival scanning");
+  assert.doesNotMatch(off, /Ingress|external drives|USB|as they arrive/u, "a running scanner alone does not check arriving files");
   const on = await render({ active: true, arrivalScanning: true, signatureCount: 1, lastUpdated: Date.now() });
-  assert.ok(on.includes("Automatic Ingress Protection Active") && !on.includes("not active yet"));
+  assert.ok(on.includes("Automatic Ingress Protection Active") && on.includes("sec-ingress-mode-toggle") && on.includes("sec-master-toggle-group"));
+});
+
+test("SecurityPanel never shows Active with old or unknown signatures, and says when nothing updates them", async () => {
+  const { default: SecurityPanel } = await import(path.join(settingsDir, "SecurityPanel.js"));
+  const render = async (status) => {
+    const shell = { t: (k) => k, escapeHtml: (s) => s, rpc: async (m) => m === "SecurityRpc.getStatus" ? status : m === "SecurityRpc.getIngressConfig" ? { enabled: true } : [] };
+    const container = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
+    await new SecurityPanel().render(shell, container);
+    return { badge: /id="sec-status-badge" class="badge (bg-\w+)[^>]*data-i18n="([^"]+)"/u.exec(container.innerHTML).slice(1), html: container.innerHTML };
+  };
+  const current = { active: true, signaturesOutdated: false, automaticSignatureUpdates: true, signatureCount: 1, lastUpdated: Date.now() };
+  const fresh = await render(current);
+  assert.deepEqual(fresh.badge, ["bg-success", "Ready"], "nothing checks arriving files, so it is not called active");
+  assert.ok(!fresh.html.includes("sec-signature-note") && !fresh.html.includes("every 2 hours"));
+  const old = await render({ ...current, signaturesOutdated: true });
+  assert.deepEqual(old.badge, ["bg-warning", "Signatures out of date"]);
+  assert.match(old.html, /more than a week old/u);
+  const live = await render({ ...current, automaticSignatureUpdates: false });
+  assert.match(live.html, /In the live session, signatures aren't updated by themselves/u);
+  assert.match(live.html, /Automatic Updates<\/span>: <strong><span data-i18n="Off">/u);
+  assert.notEqual((await render(null)).badge[0], "bg-success", "no answer is not protection");
 });
 
 test("SecurityService reports no arrival scanning while none is built", async () => {
   const src = fs.readFileSync(path.join(__dirname, "../src/server/services/SecurityService.js"), "utf8");
-  assert.match(src, /arrivalScanning: await this\.arrivalScannerRunning\(\)/u);
+  assert.match(src, /const arrivalScanning = await this\.arrivalScannerRunning\(\)/u);
   assert.match(src, /async arrivalScannerRunning\(\) \{ return false; \}/u);
   assert.match(src, /realtimeActive: false/u);
 });

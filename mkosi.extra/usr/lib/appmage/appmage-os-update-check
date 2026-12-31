@@ -16,6 +16,17 @@ def root1(method, *args, timeout=60):
     return json.loads(dbus.Interface(obj, "org.appmage.Root1").get_dbus_method(method)(*args, timeout=timeout))
 
 
+def on_metered_network():
+    """NetworkManager's own answer (NMMetered): 0 unknown, 1 yes, 2 no, 3 guessed yes, 4 guessed no.
+    Unknown counts as not metered: a computer without an answer would otherwise never update."""
+    try:
+        props = dbus.Interface(dbus.SystemBus().get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager"),
+                               "org.freedesktop.DBus.Properties")
+        return int(props.Get("org.freedesktop.NetworkManager", "Metered", timeout=10)) in (1, 3)
+    except dbus.DBusException:
+        return False
+
+
 def main():
     try:
         prefs = root1("GetUpdatePreferences").get("preferences", {})
@@ -30,8 +41,9 @@ def main():
         return 1
     state = status.get("state")
     if state == "AVAILABLE" and prefs.get("downloadAutomatically"):
-        # Metered-network guard is enforced by the DownloadManager worker
-        # via networkPolicy; here we just start it.
+        if not prefs.get("downloadOverMetered", False) and on_metered_network():
+            print("update not downloaded on a metered network; tried again at the next check")
+            return 0
         try:
             root1("StartUpdate", timeout=300)
         except dbus.DBusException as e:

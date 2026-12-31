@@ -84,6 +84,24 @@ test("verified create-only publication never replaces a competing destination", 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test("an empty file is written when the caller's digest says it is empty, and never by mistake", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "appmage-empty-file-"));
+  try {
+    const rpc = Object.create(FileManagerRpc.prototype);
+    rpc.getServices = async () => ({ user: { home: directory } });
+    const filePath = path.join(directory, "notes"), digest = value => `sha256:${createHash("sha256").update(value).digest("hex")}`;
+    const schema = (new FileManagerRpc({}, {}), getRpcMethods(FileManagerRpc).get("writeFileVerified").schema);
+    const request = { filePath, contentBase64: "", expectedSha256: digest(""), createOnly: true };
+    assert.equal(schema.safeParse(request).success, true);
+    assert.equal((await rpc.writeFileVerified(request)).bytes, 0);
+    assert.equal(await readFile(filePath, "utf8"), "");
+    await assert.rejects(rpc.writeFileVerified(request), { code: "FILE_EXISTS" });
+    await writeFile(filePath, "kept");
+    await assert.rejects(rpc.writeFileVerified({ filePath, contentBase64: "", expectedSha256: digest("content that got lost") }), { code: "DIGEST_MISMATCH" });
+    assert.equal(await readFile(filePath, "utf8"), "kept");
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test("Create-only stage failures carry their own typed code, no path, and leave the tree unchanged (late-stage faults are not injected here)", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "appmage-stage-codes-"));
   try {

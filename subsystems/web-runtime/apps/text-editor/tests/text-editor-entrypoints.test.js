@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { editorComponent } from "./helpers/editor-component-fixture.js";
 import { OsTextEditorApp } from "../src/client/components/OsTextEditorApp.js";
 import { FORMATS } from "../src/client/TextEditorModel.js";
 import { slashParagraphCount, assertOwnedManagedTransient } from "../../../../../scripts/test/text-editor-live-contract.mjs";
@@ -48,7 +49,7 @@ function hotkeyHarness({ documentMode = true } = {}) {
   const calls = [];
   const app = Object.create(OsTextEditorApp.prototype);
   Object.assign(app, {
-    config: { documentMode }, t: text => text,
+    config: { documentMode }, t: (text, values = {}) => text.replace(/\{(\w+)\}/gu, (all, key) => values[key] ?? all),
     unregisterHotkey(name) { calls.push(["unregister", name]); },
     registerHotkey(name, shortcut, description, callback) { calls.push(["register", name, shortcut, description]); app.callback = callback; },
     runCommand(id, input) { calls.push(["runCommand", id, input]); return Promise.resolve({}); },
@@ -99,7 +100,7 @@ function slashHarness({ outcome = {}, onCommand } = {}) {
   const app = Object.create(OsTextEditorApp.prototype);
   const tab = { id: "tab-1" };
   Object.assign(app, {
-    destroyed: false, _slashEl: { remove() { log.push("palette-removed"); } }, _slashIdx: 0, ttEditor: makeEditor(),
+    t: text => text, destroyed: false, _slashEl: { remove() { log.push("palette-removed"); } }, _slashIdx: 0, ttEditor: makeEditor(),
     runCommand(id, input) {
       log.push(["runCommand", id, input]);
       if (onCommand) onCommand(app);
@@ -111,7 +112,8 @@ function slashHarness({ outcome = {}, onCommand } = {}) {
 }
 
 test("slash palette: the eight items name formats, and every one runs one format.toggle after deleting the typed slash", async () => {
-  const items = OsTextEditorApp.prototype._slashCommands.call({});
+  const items = OsTextEditorApp.prototype._slashCommands.call({ t: text => `<${text}>` });
+  assert.ok(items.every(item => /^<.+>$/u.test(item.label)), "every label is in the person's language");
   assert.deepEqual(items.map(item => item.format), ["h1", "h2", "h3", "bulletList", "orderedList", "codeBlock", "blockquote", "hr"]);
   assert.ok(items.every(item => FORMATS.includes(item.format)), "every id is a format the command accepts");
   assert.ok(items.every(item => typeof item.run === "undefined"), "no private chain closure is left");
@@ -163,4 +165,17 @@ test("slash palette: the restore never goes to another tab, a replaced editor or
   const same = slashHarness({ outcome: { value: null } });
   await same.app._slashApply();
   assert.equal(restored(same.log), true);
+});
+
+test("a command a person gave that failed is told to them; a cancelled, overtaken or already explained one is not", async () => {
+  const app = editorComponent();
+  const told = [];
+  Object.assign(app, { t: (text, values = {}) => text.replace(/\{(\w+)\}/gu, (all, key) => values[key] ?? all), log: { error() {}, warn() {}, info() {}, debug() {} }, appClient: { notifier: { toast: (text, { type }) => told.push([type, text]) } } });
+  const failing = code => { app.applicationContract = { execute: async () => { throw Object.assign(new Error("raw words"), { code }); }, destroy() {} }; };
+  for (const code of ["CANCELLED", "STALE_TARGET", "RICH_WOULD_LOSE_CONTENT"]) { failing(code); assert.equal(await app.runCommand("text-editor.tab.rename"), null); }
+  failing("EDIT_FAILED");
+  assert.equal(await app.runCommand("document.save", {}, { quiet: true }), null);
+  assert.deepEqual(told, []);
+  await app.runCommand("text-editor.tab.rename");
+  assert.deepEqual(told, [["error", "The operation failed"]]);
 });

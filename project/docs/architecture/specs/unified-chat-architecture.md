@@ -946,7 +946,8 @@ Stop speculative downloads entirely.
 
 # 30. Antivirus Integration
 
-All downloaded files go:
+Planned, not in 0.4: 0.4 stores received media without a malware scan and records it as not scanned. The planned way of
+a downloaded file:
 
 ```text
 Provider

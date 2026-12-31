@@ -84,7 +84,7 @@ test("etc is established in the initrd before the host boots", () => {
 
   assert.match(setup, /mount --bind "\$sysroot\/var\/lib\/appmage\/etc" "\$sysroot\/etc"/);
   assert.match(setup, /chroot "\$sysroot" \/usr\/lib\/appmage\/appmage-etc-sync --seed/);
-  assert.match(unit, /Before=initrd-switch-root\.target/);
+  assert.match(unit, /^Before=.*\binitrd-switch-root\.target/m);
 });
 
 test("installer is system-bus activatable during early-session startup", () => {
@@ -149,7 +149,7 @@ test("unconfigured live boots reset var while portable boots preserve it", () =>
   assert.match(varSetup, /live-var-backing/);
   assert.match(varSetup, /mount --bind "\$backing" "\$sysroot\/var"/);
   assert.match(varSetupUnit, /DefaultDependencies=no/);
-  assert.match(varSetupUnit, /Before=initrd-switch-root\.target/);
+  assert.match(varSetupUnit, /^Before=.*\binitrd-switch-root\.target/m);
   assert.match(persistentOverride, /ConditionPathExists=!\/run\/appmage\/live-var-size/);
   assert.doesNotMatch(persistentOverride, /systemd-growfs@var/);
   assert.match(prepare, /installed\.json/);
@@ -245,7 +245,7 @@ test("a real install is confirmed once, in Install now's dialog; Review has no a
   // one confirmation. Install now waits only for a ready plan and a time zone.
   for (const text of [source, panel]) assert.doesNotMatch(text, /installer-erase-ack|reinstall-ack|coexist-ack|this\.ack\b|acknowledged/);
   assert.match(source, /disabled: this\.busy \|\| !this\.profile\.timezone \|\| !this\.plan \|\| this\.installComplete \}/);
-  assert.match(source, /if \(!await this\.confirmInstall\(confirmation\)\) return;\n    if \(this\.planExpired\(\)\) return this\.renewPlan\(\);\n    if \(option\.kind === "portable"\) return this\.startPortableSetup\(\);/);
+  assert.match(source, /if \(!await this\.confirmInstall\(confirmation\)\) return; \} finally \{ this\._confirming = false; \}\n    if \(this\._installerDisposed \|\| this\.plan\?\.id !== confirmed\) return this\.render\(\);\n    if \(this\.planExpired\(\)\) return this\.renewPlan\(\);\n    if \(option\.kind === "portable"\) return this\.startPortableSetup\(\);\n    return this\.executePlanNow\(confirmed\);/);
   assert.doesNotMatch(source, /Installation is not enabled/);
 });
 
@@ -419,7 +419,7 @@ test("installer shows a real feature showcase during execution, not a fake progr
 
 test("installer wires the coexistence flow through reusable components, not inline in the mega-component", () => {
   const source = readApp("src/client/components/OsInstallerApp.js");
-  assert.match(source, /import \{ installOptions, renderInstallOptions, attachInstallOptionEvents, optionText, driveName, eraseWarningText \} from "\.\/InstallOptions\.js";/);
+  assert.match(source, /import \{ installOptions, renderInstallOptions, attachInstallOptionEvents, awaitsCheck, optionText, driveName, eraseWarningText \} from "\.\/InstallOptions\.js";/);
   assert.match(source, /import \{ defaultStrategy, renderStrategyForm, attachStrategyEvents, renderReview, canConfirmStrategy, renderReinstallReview \} from "\.\/CoexistencePanel\.js";/);
   assert.match(source, /InstallerRpc\.createCoexistPlan/);
   // The stick the live system runs from is never unmounted or powered off.
@@ -443,15 +443,15 @@ test("coexistence components exist and stay decoupled from the installer app she
 
 test("Quick Settings can persist a validated OSPortal override above the image default", () => {
   const quick = readApp("../desktop-shell/src/client/components/overlays/OsQuickSettings.js");
-  const portalPanel = readApp("../settings/src/client/components/panels/PortalConnectionPanel.js");
+  const addressCard = readApp("../settings/src/client/components/panels/ServerAddressCard.js");
   const rpc = readApp("src/server/rpc/SupernetRpc.js");
   const service = readApp("src/server/services/OSSupernet.js");
 
-  // The portal-URL editing form now lives in its own dedicated Settings
-  // panel (PortalConnectionPanel.js) rather than inline in Quick Settings --
-  // Quick Settings just links out to it.
-  assert.match(quick, /data-open-settings="portal-connection"/);
-  assert.match(portalPanel, /SupernetRpc\.setPortalUrl/);
+  // The address is edited on Settings › AppMage Account (ServerAddressCard.js), never in Quick
+  // Settings, whose account detail has one button that opens that page.
+  assert.match(quick, /data-open-settings="appmage-account"/);
+  assert.doesNotMatch(quick, /portal-connection|Portal Connection/);
+  assert.match(addressCard, /SupernetRpc\.setPortalUrl/);
   assert.match(rpc, /Use HTTPS, or a local development endpoint/);
   // Portal URL resolution moved to Root1 (system_config.resolve_portal_url())
   // as the single machine-wide source of truth -- both this session-layer

@@ -27,7 +27,6 @@ const ALLOWED = new Map([
   ["system-ui-server/src/client/components/file-manager/FileSelectorDialog.js", "fallback places only when FileManagerRpc.getPickerPlaces (the resolver) failed"],
   ["files/src/client/components/FileSidebar.js", "fallback only when a key is missing from FileManagerRpc.getUserDirectories"],
   ["files/src/client/components/FileBrowser.js", "cloud-sync badge for the folders the sync rules name (Settings StorageDataUi); follow-up task"],
-  ["desktop-shell/src/client/components/desktop/OsDesktopCanvas.js", "desktop icons read ~/Desktop; follow-up task to take the resolver's desktop folder"],
   ["desktop-shell/src/client/components/overlays/CloudSyncOverlay.js", "opens Files at Documents after a cloud-sync prompt; follow-up task"],
   ["studio/src/server/services/StudioService.js", "Studio library ~/Videos/Studio; Studio is owned by another agent, follow-up task"],
   ["system-ui-server/src/server/ai/web/AgentWebTools.js", "the Assistant's own sandbox workspace Downloads, not the person's"],

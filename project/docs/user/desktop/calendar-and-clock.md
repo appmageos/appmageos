@@ -3,7 +3,7 @@ title: Calendar & Clock Applet
 description: Date, time, timezone display, and monthly calendar panel view.
 guide: user
 version: 0.1.0
-last_updated: 2026-08-11
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -21,8 +21,12 @@ Click the digital time/date string in the top-right corner of the panel.
 
 The Calendar Panel provides a monthly calendar widget:
 
-- **Month Navigation**: Use left/right arrow buttons to navigate preceding or upcoming months.
-- **Today Highlight**: The current day is highlighted with a vivid accent border.
+- **Other months**: the arrows beside the month's name show the month before and after. The panel opens on today again.
+- **Weekdays**: named above the days, from the first weekday chosen in Calendar.
+- **A day's events**: a day with events has a dot. Select a day to list its events; select it again to close the list.
+- **Keyboard**: the arrow keys move the day, Page Up and Page Down the month.
+- **Today**: the current day is highlighted.
+- **When your events can't be read**, the panel says so instead of showing a free month.
 - **Timezone Display**: Shows active local timezone (e.g. UTC / EST / IST).
 
 ## Related Documentation

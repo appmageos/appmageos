@@ -8,6 +8,9 @@
 // Schema per entry: id, kind (llm|embed|stt|tts|image), family, license, qualityTier
 // (minimal|standard|premium -- drives the "connect a better model" nudge, §8), variants[]
 // (quant/ramRequiredMB/vramRequiredMB/hfRepo/hfFile or hfFiles), capabilities[], notes.
+// `retired: { replacedBy }`: no longer offered. It is neither listed nor downloaded any more; a computer that has it
+// goes on using it. Its entry stays, because root checks files against this list. It comes last, so that a
+// downloaded model that is still offered is chosen first.
 //
 // Each file names its SHA-256, and a HuggingFace file its revision: every account on the computer uses a
 // downloaded model, so only the exact file listed here is installed (LocalModelDownloadService). A new model
@@ -16,6 +19,8 @@
 // Model picks match the tiering table in §3. Exact 2026 release names/licenses should be
 // re-verified against the model card at implementation time (§13 item 6) before this is
 // treated as final for a real release build.
+
+import { SPEECH_MODELS } from "./SpeechModels.js";
 
 export const LOCAL_MODEL_CATALOG = [
   // ---- LLM: Qwen3 family across every tier for one consistent tool-schema/prompt template ----
@@ -40,7 +45,7 @@ export const LOCAL_MODEL_CATALOG = [
     // chain-of-thought on a trivial one-line reply -- same failure mode already documented for
     // Qwen3's thinking mode in LocalAIProvider.js) for agentic/tool-use tasks specifically,
     // matching this catalog's own tool-agent capability tag.
-    id: "lfm2.5-1.2b-instruct", kind: "llm", family: "lfm2", license: "lfm-open-license-v1", qualityTier: "minimal",
+    id: "lfm2.5-1.2b-instruct", kind: "llm", family: "lfm2", license: "lfm1.0", qualityTier: "minimal",
     variants: [{ quant: "Q4_K_M", ramRequiredMB: 750, vramRequiredMB: 700, hfRepo: "LiquidAI/LFM2.5-1.2B-Instruct-GGUF", hfRevision: "8ed288026e23958ad9dfa92d53ed773a8eee7125", hfFile: "LFM2.5-1.2B-Instruct-Q4_K_M.gguf", sha256: { "LFM2.5-1.2B-Instruct-Q4_K_M.gguf": "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5" } }],
     capabilities: ["chat", "tool-agent"], contextMax: 32768,
     notes: "T0 (~4GB RAM) AND T1 (5-8GB RAM) default. Live-tested end-to-end (chat + tool-calling) on a T1 test laptop, 2026-09-14 -- beat qwen3-1.7b head-to-head in the same benchmark.",
@@ -92,13 +97,13 @@ export const LOCAL_MODEL_CATALOG = [
   // weights (same licenses), checked to resolve 2026-12-03 -- the earlier file names 404ed.
   {
     id: "all-minilm-l6-v2", kind: "embed", family: "sentence-transformers", license: "apache-2.0", qualityTier: "minimal",
-    variants: [{ quant: "fp16", ramRequiredMB: 90, vramRequiredMB: 60, hfRepo: "leliuga/all-MiniLM-L6-v2-GGUF", hfRevision: "ddf2e25d5b8530422e7b14aa39f33a657ff9aec0", hfFile: "all-MiniLM-L6-v2.F16.gguf", sha256: { "all-MiniLM-L6-v2.F16.gguf": "797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662" } }],
+    variants: [{ quant: "fp16", ramRequiredMB: 90, vramRequiredMB: 60, downloadBytes: 45949216, hfRepo: "leliuga/all-MiniLM-L6-v2-GGUF", hfRevision: "ddf2e25d5b8530422e7b14aa39f33a657ff9aec0", hfFile: "all-MiniLM-L6-v2.F16.gguf", sha256: { "all-MiniLM-L6-v2.F16.gguf": "797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662" } }],
     capabilities: ["embeddings"], contextMax: 256,
     notes: "T0/T1 default -- tiny, fast, the standard lightweight sentence-embedding floor.",
   },
   {
     id: "bge-small-en-v1.5", kind: "embed", family: "bge", license: "mit", qualityTier: "standard",
-    variants: [{ quant: "fp16", ramRequiredMB: 130, vramRequiredMB: 100, hfRepo: "CompendiumLabs/bge-small-en-v1.5-gguf", hfRevision: "d32f8c040ea3b516330eeb75b72bcc2d3a780ab7", hfFile: "bge-small-en-v1.5-f16.gguf", sha256: { "bge-small-en-v1.5-f16.gguf": "f0b2fef971e8366438bfd2d9aefea1b0115919389448806d290237f638bae999" } }],
+    variants: [{ quant: "fp16", ramRequiredMB: 130, vramRequiredMB: 100, downloadBytes: 67308128, hfRepo: "CompendiumLabs/bge-small-en-v1.5-gguf", hfRevision: "d32f8c040ea3b516330eeb75b72bcc2d3a780ab7", hfFile: "bge-small-en-v1.5-f16.gguf", sha256: { "bge-small-en-v1.5-f16.gguf": "f0b2fef971e8366438bfd2d9aefea1b0115919389448806d290237f638bae999" } }],
     capabilities: ["embeddings"], contextMax: 512,
     notes: "T1/T2 default.",
   },
@@ -148,8 +153,8 @@ export const LOCAL_MODEL_CATALOG = [
     notes: "T1/T2 default.",
   },
 
-  // ---- TTS: Piper CPU floor via sherpa-onnx's VITS runner, Kokoro default once there's room
-  // (§3). sherpa-onnx distributes each piper voice conversion as ONE .tar.bz2 archive containing
+  // ---- TTS: Piper via sherpa-onnx's VITS runner is the default, Kokoro is optional (§3).
+  // sherpa-onnx distributes each piper voice conversion as ONE .tar.bz2 archive containing
   // the onnx model + tokens.txt + an espeak-ng-data/ directory together (not the bare
   // {onnx, onnx.json} pair a raw Piper release ships, and not separately downloadable loose
   // files). `archive: true` tells LocalModelDownloadService to extract it after download; the
@@ -161,21 +166,46 @@ export const LOCAL_MODEL_CATALOG = [
   // metadata role (display name, cache/final file naming), just not used to build the fetch URL
   // here.
   {
+    id: "piper-en-ljspeech", kind: "tts", family: "piper", license: "public-domain", qualityTier: "minimal",
+    // protected-place: model files to download ("tokens.txt" is a vocabulary)
+    variants: [{ quant: "onnx", ramRequiredMB: 60, vramRequiredMB: 40, downloadBytes: 67169893, hfFile: "vits-piper-en_US-ljspeech-medium.tar.bz2", downloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ljspeech-medium.tar.bz2", sha256: { "vits-piper-en_US-ljspeech-medium.tar.bz2": "3dfb4b759d8be032a4903a9538d128b0fda2a06ab1de6cbc2d93a97e2dd83dba" }, archive: true, archiveDir: "vits-piper-en_US-ljspeech-medium", vitsModel: "en_US-ljspeech-medium.onnx", vitsTokens: "tokens.txt", vitsDataDir: "espeak-ng-data" }],
+    capabilities: ["tts"], languages: ["en"],
+    notes: "Default at every tier: a woman's voice made from the public-domain LJ Speech recordings. CPU only, real-time on very modest hardware.",
+  },
+  {
+    id: "piper-en-norman", kind: "tts", family: "piper", license: "public-domain", qualityTier: "minimal",
+    // protected-place: model files to download ("tokens.txt" is a vocabulary)
+    variants: [{ quant: "onnx", ramRequiredMB: 60, vramRequiredMB: 40, downloadBytes: 67203672, hfFile: "vits-piper-en_US-norman-medium.tar.bz2", downloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-norman-medium.tar.bz2", sha256: { "vits-piper-en_US-norman-medium.tar.bz2": "1f32065d480abe9abc7c7f91442125d0b34c1cc065d1e600466cac408eabf3b8" }, archive: true, archiveDir: "vits-piper-en_US-norman-medium", vitsModel: "en_US-norman-medium.onnx", vitsTokens: "tokens.txt", vitsDataDir: "espeak-ng-data" }],
+    capabilities: ["tts"], languages: ["en"],
+    notes: "A man's voice made from public-domain LibriVox recordings.",
+  },
+  {
+    // hexgrad/Kokoro-82M is the publisher's own repository, but it only has the PyTorch weights, which our speech
+    // server can't run. This is the same v1.0 model converted by the makers of sherpa-onnx, the speech library we
+    // use, in the same release as the Piper voice above. The model's licence (Apache-2.0) comes with the archive.
+    id: "kokoro-82m", kind: "tts", family: "kokoro", license: "apache-2.0", qualityTier: "standard",
+    licenseFrom: { repo: "hexgrad/Kokoro-82M", revision: "f3ff3571791e39611d31c381e3a41a3af07b4987" },
+    variants: [{ quant: "int8", ramRequiredMB: 300, vramRequiredMB: 250, downloadBytes: 132353410, hfRepo: "csukuangfj/kokoro-int8-multi-lang-v1_0", hfFile: "kokoro-int8-multi-lang-v1_0.tar.bz2", downloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2", sha256: { "kokoro-int8-multi-lang-v1_0.tar.bz2": "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653" }, archive: true, archiveDir: "kokoro-int8-multi-lang-v1_0" }],
+    capabilities: ["tts"], languages: ["en"],
+    notes: "Optional -- 20 American English voices. The model speaks more languages; the speech server only sets up English.",
+  },
+
+  ...SPEECH_MODELS,
+  {
     id: "piper-en-single", kind: "tts", family: "piper", license: "mit", qualityTier: "minimal",
     // protected-place: model files to download ("tokens.txt" is a vocabulary)
     variants: [{ quant: "onnx", ramRequiredMB: 60, vramRequiredMB: 40, hfRepo: "csukuangfj/vits-piper-en_US-lessac-medium", hfFile: "vits-piper-en_US-lessac-medium.tar.bz2", downloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium.tar.bz2", sha256: { "vits-piper-en_US-lessac-medium.tar.bz2": "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e" }, archive: true, archiveDir: "vits-piper-en_US-lessac-medium", vitsModel: "en_US-lessac-medium.onnx", vitsTokens: "tokens.txt", vitsDataDir: "espeak-ng-data" }],
+    // Its recordings may only be used for research. A computer that has it keeps using it; nobody can download it.
+    retired: { replacedBy: "piper-en-ljspeech" },
     capabilities: ["tts"], languages: ["en"],
-    notes: "T0/T1 default -- tens of MB, CPU-only, real-time on very modest hardware.",
-  },
-  {
-    // unpublished: these files are not in the named repository (checked 2026-12-23), so there is nothing to verify
-    // or to download. A real source needs its files, revision and hashes here.
-    id: "kokoro-82m", kind: "tts", family: "kokoro", license: "apache-2.0", qualityTier: "standard",
-    variants: [{ quant: "int8", ramRequiredMB: 300, vramRequiredMB: 250, unpublished: true, hfRepo: "hexgrad/Kokoro-82M", hfFiles: ["kokoro-v1.onnx", "voices.bin"] }],
-    capabilities: ["tts"], languages: ["en", "es", "fr", "hi", "ja", "zh", "pt", "it"],
-    notes: "T2+ default -- 54 voices, 8 languages. Real footprint needs empirical verification (§13 item 4).",
+    notes: "The default voice before piper-en-ljspeech.",
   },
 ];
+
+/** Whether a model may be offered: a retired one only where it is already on this computer. */
+export function isOffered(entry, downloaded = false) {
+  return !entry?.retired || downloaded;
+}
 
 /** Every distinct catalog id, for quick existence checks without importing the whole array shape. */
 export const LOCAL_MODEL_IDS = new Set(LOCAL_MODEL_CATALOG.map((entry) => entry.id));

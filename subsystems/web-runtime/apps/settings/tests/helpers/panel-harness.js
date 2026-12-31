@@ -1,3 +1,6 @@
+// What a page has and the test program does not.
+globalThis.sessionStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
+
 // A forgiving stand-in for a panel's container. Every selector gets one element that
 // records its listeners, so a test can press a panel's own controls and see what the panel does.
 export function fakeElement(selector = "") {
@@ -30,6 +33,8 @@ export function fakeContainer() {
     return elements.get(selector);
   };
   const container = { elements, innerHTML: "", style: {}, isConnected: true, addEventListener() {}, querySelector: get, querySelectorAll: (selector) => [get(selector)] };
+  // The frame gives each opening of a page its own element; here it is always this one.
+  Object.assign(container, { cloneNode: () => container, replaceWith() {} });
   Object.assign(container, { appendChild() {}, append() {}, remove() {}, closest: () => null, setAttribute() {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false } });
   return container;
 }

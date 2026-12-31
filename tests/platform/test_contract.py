@@ -14,7 +14,7 @@ class PlatformCapabilityContractTests(unittest.TestCase):
     def test_boot_probe_is_native_offline_bounded_and_fail_soft(self):
         unit = self.read("mkosi.extra/usr/lib/systemd/system/appmage-platform-capabilities.service")
         source = self.read("subsystems/platform-capabilities/src/main.rs")
-        self.assertIn("TimeoutStartSec=3s", unit)
+        self.assertIn("TimeoutStartSec=20s", unit)
         self.assertIn("RestrictAddressFamilies=AF_UNIX", unit)
         self.assertNotIn("http", source.lower())
         # Two local programs, each only when it is there; the unit's time limit ends one that hangs.

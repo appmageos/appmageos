@@ -1,5 +1,37 @@
 import { BaseRpc, rpcMethod, z } from "@appmage/app-sdk/server";
 
+/** The repeat as a person chooses it; what isn't named stays (RecurrenceEngine.withRepeat). */
+const repeatInput = z.object({
+  frequency: z.enum(["none", "daily", "weekdays", "weekly", "monthly", "yearly"]).optional(),
+  every: z.number().int().min(1).max(999).optional(),
+  until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).optional().describe("Last day, itself included"),
+  count: z.number().int().min(1).max(999).optional(),
+  forever: z.boolean().optional()
+});
+
+/** What can be changed in an event. */
+const eventPatch = z.object({
+  calendarId: z.string().optional(),
+  title: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
+  location: z.string().nullable().optional(),
+  allDay: z.boolean().nullable().optional(),
+  startDate: z.string().nullable().optional(),
+  endDate: z.string().nullable().optional(),
+  startAtUtc: z.string().nullable().optional(),
+  endAtUtc: z.string().nullable().optional(),
+  startTimezone: z.string().nullable().optional(),
+  endTimezone: z.string().nullable().optional(),
+  visibility: z.enum(["default", "public", "private", "confidential"]).nullable().optional(),
+  availability: z.enum(["busy", "free"]).nullable().optional(),
+  recurrence: z.any().nullable().optional(),
+  repeat: repeatInput.optional(),
+  conference: z.any().nullable().optional(),
+  attendees: z.array(z.any()).nullable().optional(),
+  reminders: z.array(z.any()).nullable().optional(),
+  links: z.array(z.any()).nullable().optional()
+});
+
 export default class CalendarRpc extends BaseRpc {
   static ownerApps = ["org.appmage.Calendar"];
 
@@ -106,7 +138,7 @@ export default class CalendarRpc extends BaseRpc {
   }
 
   @rpcMethod({ destinations: { title: "none", description: "none", location: "none", recurrence: "none", conference: "none", attendees: "none", reminders: "none", links: "none" }, permission: "calendar.write", evidence: "result",
-    description: "Create a new calendar event with optimistic local persistence. An online account mails the attendees unless notifyAttendees is \"none\"",
+    description: "Create a new calendar event with optimistic local persistence. It needs a time: startAtUtc and endAtUtc, or allDay with startDate and endDate. An online account mails the attendees unless notifyAttendees is \"none\"",
     schema: z.object({
       calendarId: z.string().nullable().optional(),
       title: z.string(),
@@ -122,6 +154,7 @@ export default class CalendarRpc extends BaseRpc {
       visibility: z.enum(["default", "public", "private", "confidential"]).nullable().optional(),
       availability: z.enum(["busy", "free"]).nullable().optional(),
       recurrence: z.any().nullable().optional(),
+      repeat: repeatInput.optional(),
       conference: z.any().nullable().optional(),
       attendees: z.array(z.any()).nullable().optional(),
       reminders: z.array(z.any()).nullable().optional(),
@@ -138,25 +171,7 @@ export default class CalendarRpc extends BaseRpc {
     description: "Update an event or recurring series/occurrence. An online account mails the attendees unless notifyAttendees is \"none\"",
     schema: z.object({
       eventId: z.string(),
-      patch: z.object({
-        title: z.string().nullable().optional(),
-        description: z.string().nullable().optional(),
-        location: z.string().nullable().optional(),
-        allDay: z.boolean().nullable().optional(),
-        startDate: z.string().nullable().optional(),
-        endDate: z.string().nullable().optional(),
-        startAtUtc: z.string().nullable().optional(),
-        endAtUtc: z.string().nullable().optional(),
-        startTimezone: z.string().nullable().optional(),
-        endTimezone: z.string().nullable().optional(),
-        visibility: z.enum(["default", "public", "private", "confidential"]).nullable().optional(),
-        availability: z.enum(["busy", "free"]).nullable().optional(),
-        recurrence: z.any().nullable().optional(),
-        conference: z.any().nullable().optional(),
-        attendees: z.array(z.any()).nullable().optional(),
-        reminders: z.array(z.any()).nullable().optional(),
-        links: z.array(z.any()).nullable().optional()
-      }),
+      patch: eventPatch,
       scope: z.enum(["event", "following", "series"]).nullable().optional(),
       notifyAttendees: z.enum(["default", "all", "external_only", "none"]).nullable().optional()
     })
@@ -181,15 +196,16 @@ export default class CalendarRpc extends BaseRpc {
 
   @rpcMethod({ permission: "mail.send",
     risk: "outward",
-    description: "Respond to an event invitation (Going? Yes / Maybe / No)",
+    description: "Respond to an event invitation (Going? Yes / Maybe / No). For a day of a repeating event scope \"event\" answers for that day only, \"series\" (default) for all",
     schema: z.object({
       eventId: z.string(),
-      response: z.enum(["accepted", "declined", "tentative"])
+      response: z.enum(["accepted", "declined", "tentative"]),
+      scope: z.enum(["event", "series"]).optional()
     })
   })
-  async respondToEvent({ eventId, response }) {
+  async respondToEvent({ eventId, response, scope = "series" }) {
     const s = await this.service();
-    return s.respondToEvent(eventId, response);
+    return s.respondToEvent(eventId, response, scope);
   }
 
   @rpcMethod({ risk: "read", permission: "calendar.read",
@@ -207,21 +223,22 @@ export default class CalendarRpc extends BaseRpc {
   }
 
   @rpcMethod({ risk: "read", permission: "calendar.read",
-    description: "Get month day marker dots and activity counts for panel clock/calendar",
+    description: "Get month day marker dots and activity counts for panel clock/calendar, by the local day (timeZone: IANA name; this computer's time zone when left out)",
     schema: z.object({
       year: z.number(),
       month: z.number(),
       calendarIds: z.array(z.string()).optional(),
-      includeHidden: z.boolean().optional()
+      includeHidden: z.boolean().optional(),
+      timeZone: z.string().max(100).optional()
     })
   })
-  async getMonthMarkers({ year, month, calendarIds = [], includeHidden = false }) {
+  async getMonthMarkers({ year, month, calendarIds = [], includeHidden = false, timeZone }) {
     const s = await this.service();
-    return s.getMonthMarkers({ year, month, calendarIds, includeHidden });
+    return s.getMonthMarkers({ year, month, calendarIds, includeHidden, timeZone });
   }
 
   @rpcMethod({ risk: "read", permission: "calendar.read",
-    description: "Get upcoming meetings with a specific Contact",
+    description: "The next events of a year with a contact (contactId, from ContactsRpc) as a guest or as the one who invites, the nearest first",
     schema: z.object({
       contactId: z.string(),
       limit: z.number().optional(),
@@ -234,7 +251,7 @@ export default class CalendarRpc extends BaseRpc {
   }
 
   @rpcMethod({ risk: "read", permission: "calendar.read",
-    description: "Get upcoming meetings for a list of Contacts (People widget)",
+    description: "The next events of a year with each of these contacts, by contactId",
     schema: z.object({
       contactIds: z.array(z.string()),
       limit: z.number().optional(),
@@ -274,7 +291,7 @@ export default class CalendarRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "calendar.write",
-    description: "Import RFC 5545 iCalendar (.ics) string",
+    description: "Import the events of an iCalendar (.ics) text; answers with count, and withoutTime for those left out because the file gives them no day",
     schema: z.object({
       icsContent: z.string(),
       targetCalendarId: z.string().optional()
@@ -285,7 +302,7 @@ export default class CalendarRpc extends BaseRpc {
     return s.importIcs(icsContent, targetCalendarId);
   }
 
-  @rpcMethod({ permission: "calendar.read",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
     description: "Export events or calendars to RFC 5545 iCalendar (.ics) string",
     schema: z.object({
       eventId: z.string().optional(),
@@ -297,12 +314,9 @@ export default class CalendarRpc extends BaseRpc {
     return s.exportIcs(query);
   }
 
-  @rpcMethod({ permission: "calendar.write",
-    description: "Trigger immediate two-way synchronization for connected accounts",
-    schema: z.object({
-      calendarId: z.string().optional(),
-      accountId: z.string().optional()
-    }).optional()
+  @rpcMethod({ risk: "outward", permission: "calendar.write",
+    description: "Synchronize every connected account's calendars now, both ways; answers for each account whether it worked",
+    schema: z.object({}).optional()
   })
   async syncNow() {
     const s = await this.service();
@@ -311,12 +325,54 @@ export default class CalendarRpc extends BaseRpc {
     return { success: result?.ok === true, coalesced: result?.coalesced === true, accounts: Array.isArray(result?.accounts) ? result.accounts : [], timestamp: new Date().toISOString() };
   }
 
-  @rpcMethod({ destinations: { manualPayload: "none" }, permission: "calendar.write", risk: "outward", evidence: "result",
-    description: "Resolve a 3-way synchronization conflict",
+  @rpcMethod({ risk: "read", permission: "calendar.read",
+    description: "Changes an online calendar refused, which are only on this computer"
+  })
+  async listFailedUploads() {
+    const s = await this.service();
+    return s.listFailedUploads();
+  }
+
+  @rpcMethod({ risk: "read", permission: "calendar.read",
+    description: "Events changed both here and in their online calendar, about the same thing: nothing more is sent until one version is chosen (resolveConflict). guests says what keeping the local version of an event deleted there does: invited-again, or left-out"
+  })
+  async listConflicts() {
+    const s = await this.service();
+    return s.listConflicts();
+  }
+
+  @rpcMethod({ risk: "read", permission: "calendar.read",
+    description: "Questions about an online calendar as a whole: many events are gone there, many were deleted here, or its account was removed and it is still here. Nothing is deleted before the answer (answerSyncQuestion)"
+  })
+  async listSyncQuestions() {
+    const s = await this.service();
+    return s.listSyncQuestions();
+  }
+
+  @rpcMethod({ permission: "calendar.write", risk: "destructive", evidence: "result",
+    description: "Answer such a question: keep-here or delete-here for events gone in the account; restore or delete-there for events deleted here; keep-calendar (into a calendar on this computer) or remove-calendar when its account was removed. Nothing is sent to the account for these two",
+    schema: z.object({ calendarId: z.string(), choice: z.enum(["keep-here", "delete-here", "restore", "delete-there", "keep-calendar", "remove-calendar"]) })
+  })
+  async answerSyncQuestion({ calendarId, choice }) {
+    const s = await this.service();
+    return s.answerSyncQuestion({ calendarId, choice });
+  }
+
+  @rpcMethod({ permission: "calendar.write", risk: "outward",
+    description: "Send refused changes to the online calendar again: of one event, or all. Answers how many were tried and how many are still refused",
+    schema: z.object({ eventId: z.string().optional() }).optional()
+  })
+  async retryUploads(query = {}) {
+    const s = await this.service();
+    return s.retryUploads(query);
+  }
+
+  @rpcMethod({ destinations: { "manualPayload.title": "none", "manualPayload.description": "none", "manualPayload.location": "none", "manualPayload.recurrence": "none", "manualPayload.conference": "none", "manualPayload.attendees": "none", "manualPayload.reminders": "none", "manualPayload.links": "none" }, permission: "calendar.write", risk: "outward", evidence: "result",
+    description: "Resolve a 3-way synchronization conflict: the version kept may be sent to the account, which may email the guests",
     schema: z.object({
       conflictId: z.string(),
       resolution: z.enum(["local", "remote", "manual"]),
-      manualPayload: z.any().optional()
+      manualPayload: eventPatch.optional()
     })
   })
   async resolveConflict({ conflictId, resolution, manualPayload }) {

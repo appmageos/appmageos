@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
+import { childInput } from "../../../../../user-session-server/src/runtime-kit/ChildInput.js";
 
 export const READ_TEXT_LIMIT = 256 * 1024; // characters returned by one read_file
 const PDF_PAGES = 50;
@@ -13,8 +14,7 @@ const PDF_PAGES = 50;
 function pdfToText(file, bytes = null) {
   return new Promise((resolve, reject) => {
     const child = spawn("pdftotext", ["-layout", "-l", String(PDF_PAGES), "-enc", "UTF-8", bytes ? "-" : file, "-"], { env: childEnvironment(), stdio: [bytes ? "pipe" : "ignore", "pipe", "pipe"] });
-    child.stdin?.on("error", () => {}); // it stops reading once it has its pages
-    child.stdin?.end(bytes);
+    childInput(child)?.end(bytes); // it stops reading once it has its pages
     const out = [];
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.on("error", reject);

@@ -3,9 +3,11 @@ title: Desktop Shell Development
 description: Ownership and lifecycle of desktop components and shared platform dependencies.
 guide: developer
 version: 0.2.0
-last_updated: 2026-10-20
+last_updated: 2026-12-25
 maturity: preview
 ---
+
+Specification: `project/docs/architecture/design/subsystems/web-runtime/apps/desktop-shell-app.md`
 
 # Development
 
@@ -32,3 +34,14 @@ An update to resident shell code requires explicitly admitted shared/session ref
 copying files or hiding/showing a cached popup does not reload its module.
 
 [Back to overview](index.md)
+
+## The panel's calendar
+
+`OsCalendarPanel.js` opens at today. The month's days are one Tab stop: the arrow keys move the
+day (in a right-to-left language Left goes to the next day), Page Up and Page Down the month.
+A dot marks a day with events (`CalendarRpc.getMonthMarkers`). A chosen day lists its events
+under the month, all-day ones first; the same day chosen again closes the list. The list comes
+from `CalendarWidgetEvents.js`, which the Calendar widget uses too: a month that can't be read
+says so and is tried again, it never looks empty. Days follow the computer's time zone, the
+first day of the week the choice in Calendar. The Assistant reads events through the Calendar
+app's commands, not through this view.

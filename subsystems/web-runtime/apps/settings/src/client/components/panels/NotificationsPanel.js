@@ -6,6 +6,8 @@
 // automatic rules) and each app's priority (urgent, normal, quiet). All through NotificationRpc,
 // the same calls the Assistant and the Quick Settings tile use.
 import { escapeHtml as esc } from "@appmage/app-sdk";
+import { appName, appNameMark } from "@appmage/app-sdk/app-name";
+import { readTime, timeField } from "@appmage/app-sdk/time-field";
 const STYLE_ID = "settings-notifications-style";
 const STYLES = `
   .ntp { display: flex; flex-direction: column; gap: 14px; }
@@ -19,9 +21,9 @@ const STYLES = `
   .ntp-card > .ntp-row-info { flex: none; }
   .ntp-title { font-size: var(--os-text-md, 1rem); font-weight: var(--os-weight-semibold, 600); margin: 0; }
   .ntp-modes { display: flex; flex-wrap: wrap; gap: 8px; }
-  .ntp-mode { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+  .ntp-mode { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: var(--os-radius-pill, 999px); cursor: pointer;
     border: 1px solid var(--os-border-color, rgba(127,127,127,.3)); background: transparent; color: inherit;
-    transition: background .15s ease, border-color .15s ease, transform .1s ease; }
+    transition: background var(--os-motion-duration-fast, .15s) ease, border-color var(--os-motion-duration-fast, .15s) ease, transform var(--os-motion-duration-fast, .1s) ease; }
   .ntp-mode:hover { background: var(--os-hover-bg, rgba(127,127,127,.12)); }
   .ntp-mode:active { transform: scale(.97); }
   .ntp-mode.editing { border-color: var(--os-accent, var(--bs-primary)); }
@@ -67,11 +69,13 @@ export default class NotificationsPanel {
       document.head.appendChild(style);
     }
     const [settings, focus, apps] = await Promise.all([
-      shell.settings ? Promise.resolve(shell.settings) : shell.rpc("OSConfigurationRpc.getSettings", { name: "notifications" }).catch(() => ({})),
-      shell.rpc("NotificationRpc.getFocus").catch(() => null),
-      shell.rpc("DesktopAppRegistryRpc.listApps").catch(() => []),
+      // Read each time the page is drawn: it is drawn again after a change. Not caught: an empty list of focus modes or
+      // apps would say that there are none.
+      shell.rpc("OSConfigurationRpc.getSettings", { name: "notifications" }),
+      shell.rpc("NotificationRpc.getFocus"),
+      shell.rpc("DesktopAppRegistryRpc.listApps"),
     ]);
-    this.focus = focus && Array.isArray(focus.modes) ? focus : { active: null, modes: [], appPriority: {} };
+    this.focus = { active: null, appPriority: {}, ...focus, modes: Array.isArray(focus?.modes) ? focus.modes : [] };
     // Background helpers (visible: false in the registry, such as baresip) are not apps people know.
     this.apps = (Array.isArray(apps) ? apps : []).filter((a) => a?.id && a.hidden !== true && a.noDisplay !== true && a.visible !== false)
       .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
@@ -91,6 +95,16 @@ export default class NotificationsPanel {
               ${GROUP_CHOICES.map((value) => `<option value="${esc(value)}" ${value === current ? "selected" : ""}>${names[value]}</option>`).join("")}
             </select>
           </div>
+          <div class="ntp-row">
+            <div class="ntp-row-info">
+              <span class="ntp-label">${this.t("On ultrawide displays")}</span>
+              <span class="ntp-desc">${this.t("Where notifications pop up on a display that is much wider than it is high.")}</span>
+            </div>
+            <select class="settings-select form-select ntp-select" id="notifications-wide-screens" aria-label="${this.t("On ultrawide displays")}">
+              <option value="edge" ${settings?.wideScreens === "middle" ? "" : "selected"}>${this.t("At the edge")}</option>
+              <option value="middle" ${settings?.wideScreens === "middle" ? "selected" : ""}>${this.t("Near the middle")}</option>
+            </select>
+          </div>
         </section>
         ${this.renderPriorities()}
         ${this.renderSummaries(settings)}
@@ -101,7 +115,7 @@ export default class NotificationsPanel {
   renderSummaries(settings) {
     const on = settings?.aiSummaries !== false;
     const excluded = new Set(Array.isArray(settings?.summaryExcludedApps) ? settings.summaryExcludedApps : []);
-    const rows = this.apps.map((a) => `<label class="ntp-check"><input type="checkbox" class="form-check-input" data-summary-exclude="${esc(a.id)}" ${excluded.has(a.id) ? "checked" : ""} ${on ? "" : "disabled"}><span>${esc(a.name || a.id)}</span></label>`).join("");
+    const rows = this.apps.map((a) => `<label class="ntp-check"><input type="checkbox" class="form-check-input" data-summary-exclude="${esc(a.id)}" ${excluded.has(a.id) ? "checked" : ""} ${on ? "" : "disabled"}><span ${appNameMark(a)}>${esc(appName(a, (name) => this.t(name)))}</span></label>`).join("");
     return `
       <section class="ntp-card" data-summaries-card>
         <h3 class="ntp-title">${this.t("Summaries")}</h3>
@@ -156,7 +170,7 @@ export default class NotificationsPanel {
     const mode = this.draft || this.focus.modes.find((m) => m.id === this.editingId);
     if (!mode) return "";
     const days = mode.schedule?.days || [1, 2, 3, 4, 5];
-    const appChecks = this.apps.map((a) => `<label class="ntp-check"><input type="checkbox" class="form-check-input" data-allow-app="${esc(a.id)}" ${mode.allowApps.includes(a.id) ? "checked" : ""}><span>${esc(a.name || a.id)}</span></label>`).join("");
+    const appChecks = this.apps.map((a) => `<label class="ntp-check"><input type="checkbox" class="form-check-input" data-allow-app="${esc(a.id)}" ${mode.allowApps.includes(a.id) ? "checked" : ""}><span ${appNameMark(a)}>${esc(appName(a, (name) => this.t(name)))}</span></label>`).join("");
     return `
       <div class="ntp-card" data-mode-editor="${esc(mode.id)}">
         <div class="ntp-row">
@@ -180,7 +194,7 @@ export default class NotificationsPanel {
         <label class="ntp-check"><input type="checkbox" class="form-check-input" id="focus-edit-schedule" ${mode.schedule ? "checked" : ""}><span>${this.t("Turn on by schedule")}</span></label>
         <div class="ntp-row">
           <div class="ntp-days">${DAY_NAMES.map((d, i) => `<label class="ntp-check"><input type="checkbox" class="form-check-input" data-day="${i}" ${days.includes(i) ? "checked" : ""}><span>${this.t(d)}</span></label>`).join("")}</div>
-          <span class="ntp-check">${this.t("From")} <input type="time" class="form-control" id="focus-edit-start" value="${esc(mode.schedule?.start || "22:00")}"> ${this.t("to")} <input type="time" class="form-control" id="focus-edit-end" value="${esc(mode.schedule?.end || "07:00")}"></span>
+          <span class="ntp-check">${this.t("From")} <input type="text" size="8" class="form-control" aria-label="${this.t("From")}" id="focus-edit-start" value="${esc(mode.schedule?.start || "22:00")}"> ${this.t("to")} <input type="text" size="8" class="form-control" aria-label="${this.t("to")}" id="focus-edit-end" value="${esc(mode.schedule?.end || "07:00")}"></span>
         </div>
         <label class="ntp-check"><input type="checkbox" class="form-check-input" id="focus-edit-fullscreen" ${mode.auto?.fullscreen ? "checked" : ""}><span>${this.t("Turn on when a game or app is full screen")}</span></label>
         <label class="ntp-check"><input type="checkbox" class="form-check-input" id="focus-edit-share" ${mode.auto?.screenShare ? "checked" : ""}><span>${this.t("Turn on while the screen is shared or recorded")}</span></label>
@@ -196,8 +210,8 @@ export default class NotificationsPanel {
     const names = { urgent: this.t("Urgent"), normal: this.t("Normal"), quiet: this.t("Quiet") };
     const rows = this.apps.map((a) => {
       const value = PRIORITY_CHOICES.includes(prio[a.id]) ? prio[a.id] : "normal";
-      return `<span class="ntp-check"><span>${esc(a.name || a.id)}</span></span>
-        <select class="settings-select form-select form-select-sm" data-app-priority="${esc(a.id)}" aria-label="${esc(a.name || a.id)}">
+      return `<span class="ntp-check"><span ${appNameMark(a)}>${esc(appName(a, (name) => this.t(name)))}</span></span>
+        <select class="settings-select form-select form-select-sm" data-app-priority="${esc(a.id)}" aria-label="${esc(appName(a, (name) => this.t(name)))}">
           ${PRIORITY_CHOICES.map((v) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${names[v]}</option>`).join("")}
         </select>`;
     }).join("");
@@ -226,7 +240,7 @@ export default class NotificationsPanel {
       allowApps: [...container.querySelectorAll("[data-allow-app]")].filter((el) => el.checked).map((el) => el.dataset.allowApp),
       allowPeople: (q("#focus-edit-people")?.value || "").split(",").map((s) => s.trim()).filter(Boolean),
       allowUrgent: Boolean(q("#focus-edit-urgent")?.checked),
-      schedule: q("#focus-edit-schedule")?.checked ? { days, start: q("#focus-edit-start")?.value || "22:00", end: q("#focus-edit-end")?.value || "07:00" } : null,
+      schedule: q("#focus-edit-schedule")?.checked ? { days, start: readTime(q("#focus-edit-start")?.value), end: readTime(q("#focus-edit-end")?.value) } : null,
       auto: { fullscreen: Boolean(q("#focus-edit-fullscreen")?.checked), screenShare: Boolean(q("#focus-edit-share")?.checked) },
     };
   }
@@ -234,12 +248,12 @@ export default class NotificationsPanel {
   async call(shell, method, input) {
     try {
       const result = await shell.rpc(method, input);
-      if (result?.ok === false || result?.success === false) throw new Error(result.error || this.t("Could not save"));
+      if (result?.ok === false || result?.success === false) throw new Error(result.error || "Refused");
       shell.showStatus?.(this.t("Saved"), "success");
       return result;
     } catch (err) {
       this.log.warn("Notification setting failed", { method, error: err?.message });
-      shell.showStatus?.(err?.message || this.t("Could not save"), "error");
+      shell.showStatus?.(this.t("Could not save that change."), "error");
       return null;
     }
   }
@@ -251,10 +265,11 @@ export default class NotificationsPanel {
 
   async bindEvents(shell, container) {
     container.querySelector("#notifications-group-by-app")?.addEventListener("change", async (e) => {
-      await this.call(shell, "OSConfigurationRpc.setSetting", { group: "notifications", key: "groupByApp", value: e.target.value });
+      if (!await this.call(shell, "OSConfigurationRpc.setSetting", { group: "notifications", key: "groupByApp", value: e.target.value })) await this.rerender(shell, container);
     });
     container.querySelector("#focus-mode-select")?.addEventListener("change", async (e) => {
-      if (await this.call(shell, "NotificationRpc.setFocusMode", { mode: e.target.value })) await this.rerender(shell, container);
+      await this.call(shell, "NotificationRpc.setFocusMode", { mode: e.target.value });
+      await this.rerender(shell, container); // also when refused: the mode that is on
     });
     container.querySelectorAll?.("[data-edit-mode]")?.forEach((btn) => btn.addEventListener("click", async () => {
       this.draft = null;
@@ -266,31 +281,49 @@ export default class NotificationsPanel {
       const editor = container.querySelector("#focus-mode-editor");
       if (editor) { editor.innerHTML = this.renderEditor(); this.bindEditor(shell, container); }
     });
+    container.querySelector("#notifications-wide-screens")?.addEventListener("change", (e) => this.call(shell, "OSConfigurationRpc.setSetting", { group: "notifications", key: "wideScreens", value: e.target.value }));
     container.querySelector("#notifications-ai-summaries")?.addEventListener("change", async (e) => {
       if (await this.call(shell, "OSConfigurationRpc.setSetting", { group: "notifications", key: "aiSummaries", value: e.target.checked })) {
         container.querySelectorAll("[data-summary-exclude]").forEach((box) => { box.disabled = !e.target.checked; });
-      }
+      } else e.target.checked = !e.target.checked;
     });
     container.querySelectorAll?.("[data-summary-exclude]")?.forEach((box) => box.addEventListener("change", async () => {
       if (!await this.call(shell, "NotificationRpc.setSummaryExcluded", { appId: box.dataset.summaryExclude, excluded: box.checked })) box.checked = !box.checked;
     }));
     container.querySelectorAll?.("[data-app-priority]")?.forEach((select) => select.addEventListener("change", async () => {
-      await this.call(shell, "NotificationRpc.setAppPriority", { appId: select.dataset.appPriority, priority: select.value });
+      const appId = select.dataset.appPriority, priority = select.value;
+      if (await this.call(shell, "NotificationRpc.setAppPriority", { appId, priority })) this.focus.appPriority = { ...this.focus.appPriority, [appId]: priority };
+      else select.value = this.focus.appPriority?.[appId] || "normal";
     }));
     this.bindEditor(shell, container);
   }
 
   bindEditor(shell, container) {
+    const times = ["#focus-edit-start", "#focus-edit-end"].map((id) => container.querySelector(id)).filter(Boolean).map((input) => timeField(input, { rpc: (...call) => shell.rpc(...call) }));
     container.querySelector("#focus-edit-save")?.addEventListener("click", async () => {
       const mode = this.readEditor(container);
       if (!mode) return;
       if (!mode.name) { shell.showStatus?.(this.t("Give the focus mode a name"), "error"); return; }
+      // A new mode's id comes from its name: one that exists would be replaced.
+      if (this.draft && this.focus.modes.some((m) => m.id === mode.id || this.modeName(m).toLowerCase() === mode.name.toLowerCase())) {
+        shell.showStatus?.(this.t("There is a focus mode with this name already."), "error");
+        return;
+      }
+      if (mode.schedule && !(mode.schedule.start && mode.schedule.end)) {
+        shell.showStatus?.(this.t("Enter a time, for example {example}.", { example: times[0].example() }), "error");
+        times.find((field) => !field.value)?.refuse();
+        return;
+      }
       const saved = await this.call(shell, "NotificationRpc.saveFocusMode", mode);
       if (saved) { this.draft = null; this.editingId = saved.mode?.id || mode.id; await this.rerender(shell, container); }
     });
     container.querySelector("#focus-edit-delete")?.addEventListener("click", async () => {
-      if (await this.call(shell, "NotificationRpc.deleteFocusMode", { id: this.editingId })) {
-        if (!this.focus.modes.find((m) => m.id === this.editingId)?.builtin) this.editingId = null;
+      const mode = this.focus.modes.find((m) => m.id === this.editingId);
+      if (!mode) return;
+      const question = mode.builtin ? "Reset “{name}” to how it was at first? Your changes to it are lost." : "Delete the focus mode “{name}”?";
+      if (!await shell.destructiveDialog(this.t(question, { name: this.modeName(mode) }), { title: this.t("Focus"), labels: { primary: this.t(mode.builtin ? "Reset" : "Delete"), secondary: this.t("Cancel") } })) return;
+      if (await this.call(shell, "NotificationRpc.deleteFocusMode", { id: mode.id })) {
+        if (!mode.builtin) this.editingId = null;
         await this.rerender(shell, container);
       }
     });
@@ -298,7 +331,7 @@ export default class NotificationsPanel {
     people?.addEventListener("focus", async () => {
       if (this._peopleLoaded) return;
       this._peopleLoaded = true;
-      const contacts = await shell.rpc("ContactsRpc.listContacts", {}).catch(() => []);
+      const contacts = await shell.rpc("ContactsRpc.listContacts", {}).catch((error) => { this.log.warn("Contacts not read for suggestions", { error: error?.message }); return []; });
       const list = container.querySelector("#focus-people-list");
       const items = Array.isArray(contacts) ? contacts : (contacts?.contacts || contacts?.items || []);
       if (list) list.innerHTML = items.slice(0, 500).map((c) => `<option value="${esc(c.name || c.displayName || c.emails?.[0]?.value || "")}"></option>`).join("");

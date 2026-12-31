@@ -101,10 +101,11 @@ export class AssistantNotifySection {
 
   _channelBoxes(kind, selected) {
     const on = new Set(Array.isArray(selected) ? selected : ["desktop"]);
-    return this.channels.map((id) => `
+    // A channel chosen elsewhere (by the Assistant) has its box too: one without a box would be lost at the next save.
+    return [...new Set([...this.channels, ...on])].map((id) => `
       <label class="form-check" style="margin:0;">
         <input type="checkbox" class="form-check-input" data-notify-channel="${this.escape(id)}" ${on.has(id) ? 'checked' : ''}>
-        <span>${this.t(CHANNEL_LABELS[id] || id)}</span>
+        <span>${this.escape(CHANNEL_LABELS[id] ? this.t(CHANNEL_LABELS[id]) : id)}</span>
       </label>`).join('');
   }
 
@@ -130,7 +131,7 @@ export class AssistantNotifySection {
       ...(jobs?.waitingForYou || []).map((w) => ({ name: this.t(w.kind === 'approval' ? 'Waiting for your approval' : 'Waiting for you'), status: w.state, why: '' })),
     ];
     box.innerHTML = rows.length
-      ? `<ul class="list-unstyled" style="margin:0;">${rows.map((r) => `<li><strong>${this.escape(r.name)}</strong> · ${this.escape(this.t(r.status || ''))}${r.why ? ` — ${this.escape(r.why)}` : ''}</li>`).join('')}</ul>`
+      ? `<ul class="list-unstyled" style="margin:0;">${rows.map((r) => `<li><strong data-i18n-skip>${this.escape(r.name)}</strong> · ${this.escape(this.t(r.status || ''))}${r.why ? ` — ${this.escape(r.why)}` : ''}</li>`).join('')}</ul>`
       : this.escape(this.t('Nothing running or paused.'));
   }
 

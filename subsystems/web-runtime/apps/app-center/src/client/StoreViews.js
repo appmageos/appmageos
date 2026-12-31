@@ -175,7 +175,41 @@ export function publishFailure(answer, t) {
   // The server's reason in its own words, when it says more than the code (e.g. why no screenshot could be taken).
   const reason = answer?.code === "SCREENSHOTS_NEEDED" ? String(answer?.error || "").match(/\(([^)]+)\)\.?$/u)?.[1] : null;
   if (known) return { text: t(known.text), next: t(known.next), action: known.action || null, details: reason ? [reason, ...details] : details };
-  return { text: String(answer?.error || answer?.message || t("Publishing did not work.")), next: answer?.next ? String(answer.next) : t("Try again. If it keeps failing, ask the Assistant to publish it: it shows what went wrong."), action: null, details };
+  // The system's own words are for the details, never the sentence the person reads first.
+  const raw = String(answer?.error || answer?.message || "").trim();
+  return { text: t("Publishing did not work."), next: t("Try again. If it keeps failing, ask the Assistant to publish it: it shows what went wrong."), action: null, details: raw ? [raw, ...details] : details };
+}
+
+/** What stops the other store actions (reviews, reports, replies, sign-in, updates, unsigned apps), where publishing's words don't fit. */
+const DAMAGED = "The package is damaged or was changed, so nothing was installed. Get it again from where it came from.";
+export const STORE_PROBLEMS = Object.freeze({
+  STORE_SIGN_IN_REQUIRED: "Sign in with your AppMage Account under My creations, then try again.",
+  STORE_SIGN_IN_FAILED: "That email and password weren't accepted. Check them, then try again.",
+  NOT_FOUND: "It isn't there any more. Refresh, then try again.",
+  BAD_PACKAGE: DAMAGED, BAD_SIGNATURE: DAMAGED, KNOWN_BAD: "This package is known to be harmful, so it was not installed.",
+  KEY_CHANGED: "This isn't signed by the publisher of the app you have, so nothing was installed.",
+  INVALID_PACKAGE: "That isn't a working AppMageOS app, so nothing was installed.",
+  OLDER_VERSION: "You already have a newer version of it.",
+  OUTSIDE_HOME: "Put it in your home folder first, then choose it again.",
+  NO_SPACE: "There isn't enough free disk space for this. Free some space, then try again.",
+  NOTHING_TO_FIX: "There is nothing to fix in it now. Refresh to see where it is.",
+});
+
+/** The store took the call but its answer doesn't show the change. */
+const unconfirmed = (answer) => Boolean(answer) && answer.ok !== false && answer.verified === false;
+/** Whether a store action happened: a refusal and an unconfirmed answer are both no. */
+export const storeActionDone = (outcome) => Boolean(outcome) && outcome.ok !== false && outcome.value?.ok !== false && !unconfirmed(outcome) && !unconfirmed(outcome.value);
+
+/** A failed store action in one or two sentences, from a runWithProgress outcome or a plain answer. The raw reason goes to the log. */
+export function storeProblemText(outcome, host) {
+  const t = (text, vars) => host.t(text, vars);
+  const answer = outcome?.value && outcome.value.ok === false ? outcome.value : outcome || {};
+  host.log?.warn?.("Store action failed", { code: answer.code, message: answer.error });
+  if (answer.code === "SERVICE_STARTING") return t(answer.error);
+  if (unconfirmed(answer) || unconfirmed(answer.value)) return t("It couldn't be confirmed that this worked. Refresh to see.");
+  if (STORE_PROBLEMS[answer.code]) return t(STORE_PROBLEMS[answer.code]);
+  const known = PUBLISH_FAILURES[answer.code];
+  return known ? `${t(known.text)} ${t(known.next)}` : t("That didn't work. Try again.");
 }
 
 /** "3 minutes ago", in the person's language. */
@@ -384,6 +418,7 @@ export class PublishFlow {
           <small id="ac-id-help" class="ac-publish-muted">${this.esc(this.t("Now: {id}", { id: d.id || "" }))}</small>
           ${this.fixError ? `<span class="ac-publish-fix-error" role="alert">${this.esc(this.fixError.text)} ${this.esc(this.fixError.next)}</span>` : ""}
           <button type="button" class="ac-action primary" data-flow="change-id"><i class="bi bi-pencil" aria-hidden="true"></i> ${this.t("Change the id")}</button></div>` : "";
+      // label-ok: our own sentence about what failed
       return `<div class="ac-publish-blocker" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><div><strong>${this.esc(f.text)}</strong><span>${this.esc(f.next)}</span>
         ${f.action === "sign-in" ? `<button type="button" class="ac-action" data-flow="sign-in">${this.t("Sign in")}</button>` : ""}${idField}</div></div>`;
     }).join("");
@@ -406,7 +441,7 @@ export class PublishFlow {
     return `${blockers}
       <form class="ac-publish-form" data-flow-form novalidate>
         <dl class="ac-publish-summary">
-          <div><dt>${this.t("Name")}</dt><dd>${this.esc(d.name)}</dd></div>
+          <div><dt>${this.t("Name")}</dt><dd data-i18n-skip>${this.esc(d.name)}</dd></div>
           <div><dt>${this.t("Version")}</dt><dd>${this.esc(d.version || this.t("Chosen when sent"))}${d.liveVersion ? ` <span class="ac-publish-muted">${this.esc(this.t("(v{version} is live now)", { version: d.liveVersion }))}</span>` : ""}</dd></div>
           <div><dt>${this.t("Publisher")}</dt><dd>${this.esc(d.account || this.t("Not signed in"))}</dd></div>
         </dl>
@@ -449,6 +484,7 @@ export class PublishFlow {
 
   failureHtml() {
     const f = this.failure || publishFailure({}, (s, v) => this.t(s, v));
+    // label-ok: our own sentence about what failed
     return `<div class="ac-publish-result" data-tone="danger" role="alert" data-publish-failure>
         <i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
         <p><strong>${this.esc(f.text)}</strong></p>
@@ -558,18 +594,20 @@ export class MyCreationsView {
     const host = this.host;
     const { openResourcePicker } = await import("@appmage/app-sdk/resource-picker");
     const picked = await openResourcePicker(host, { title: this.t(kind === "folder" ? "Choose an app folder" : "Choose a package file"), kind, ...(kind === "file" ? { fileFilter: [".appmage"] } : {}) })
-      .catch((error) => { host.setStatus(error.message, true); return null; });
+      .catch((error) => { host.setStatus(storeProblemText({ error: error.message }, host), true); return null; });
     if (!picked?.path) return null;
     const ask = (message, primary) => host.destructiveDialog(message, { title: this.t("Install an unsigned app"), labels: { primary, secondary: this.t("Cancel") } });
     if (!await ask(this.t("{path} is not signed. Nobody can tell who made it or whether it was changed. Install it only if you made it yourself or trust where it came from.", { path: picked.path }), this.t("Install anyway"))) return null;
-    const install = (acceptPermissions) => host.runWithProgress(button, "Installing…", () => host.rpc("CreationRpc.installUnsigned", { path: picked.path, ...(acceptPermissions ? { acceptPermissions: true } : {}) }));
-    let outcome = await install(false);
-    if (outcome?.value?.code === "PERMISSIONS_ADDED") {
-      if (!await ask(this.t("This version asks for more than the installed one: {list}", { list: (outcome.value.added || []).join(", ") }), this.t("Allow and install"))) return null;
-      outcome = await install(true);
+    const install = (acceptPermissions) => host.runWithProgress(button, "Installing…", () => host.rpc("CreationRpc.installUnsigned", { path: picked.path, acceptPermissions }));
+    let outcome = await install([]);
+    // The yes is for the list that was shown. A file that was replaced meanwhile and wants more is asked about again.
+    while (outcome?.value?.code === "PERMISSIONS_ADDED") {
+      const added = outcome.value.added || [];
+      if (await ask(this.t("This version asks for more than the installed one: {list}", { list: added.join(", ") }), this.t("Allow and install")) !== true) return null;
+      outcome = await install(added);
     }
     const answer = outcome?.value;
-    if (!outcome?.ok || answer?.ok === false) host.setStatus(answer?.error || outcome?.error || this.t("It was not installed."), true);
+    if (!outcome?.ok || answer?.ok === false) host.setStatus(storeProblemText(outcome, host), true);
     else host.setStatus(this.t("Installed {name}.", { name: answer.app?.name || answer.id || "" }));
     return answer || null;
   }
@@ -579,7 +617,7 @@ export class MyCreationsView {
       const key = account.uploadKeyRegistered ? this.t("This computer can publish.") : this.t("This computer is set up to publish the first time you send something.");
       return `<section class="ac-creations-account" data-signed-in="true" aria-label="${this.t("Store account")}">
         <span class="ac-creations-avatar" aria-hidden="true"><i class="bi bi-person-circle"></i></span>
-        <div class="ac-creations-account-copy"><strong>${this.esc(account.displayName || account.email || this.t("AppMage Account"))}</strong>
+        <div class="ac-creations-account-copy"><strong ${account.displayName || account.email ? "data-i18n-skip" : ""}>${this.esc(account.displayName || account.email || this.t("AppMage Account"))}</strong>
           <small>${account.email && account.displayName ? `${this.esc(account.email)} · ` : ""}${this.esc(key)}</small></div>
         <div class="ac-creations-account-actions">
           <button type="button" class="ac-action" data-account="settings"><i class="bi bi-person-gear" aria-hidden="true"></i> ${this.t("Manage account")}</button>
@@ -621,7 +659,7 @@ export class MyCreationsView {
         k.usedForLocalBuilds ? this.t("Signs your local builds") : ""].filter(Boolean).join(" · ");
       return `<li class="ac-key-row" data-key-id="${this.esc(k.keyId)}">
         <i class="bi bi-key" aria-hidden="true"></i>
-        <div class="ac-key-copy"><strong>${this.esc(who)}${k.current ? ` <span class="ac-publish-muted">${this.t("(signed in)")}</span>` : ""}</strong>
+        <div class="ac-key-copy"><strong><span data-i18n-skip>${this.esc(who)}</span>${k.current ? ` <span class="ac-publish-muted">${this.t("(signed in)")}</span>` : ""}</strong>
           ${meta ? `<small>${this.esc(meta)}</small>` : ""}</div>
         <span class="ac-state-chip" data-tone="${tone[k.status] || "neutral"}">${this.t(statusText[k.status] || "Not registered yet")}</span>
         ${k.status === "revoked" ? "" : `<button type="button" class="ac-action" data-key-revoke="${this.esc(k.keyId)}">${this.t("Revoke")}</button>`}
@@ -642,10 +680,8 @@ export class MyCreationsView {
       { title: this.t("Revoke publisher key"), isDestructive: true, labels: { primary: this.t("Revoke"), secondary: this.t("Cancel") } });
     if (!ok) return null;
     const outcome = await this.host.runWithProgress(button, "Revoking…", () => this.host.rpc("AppStoreRpc.revokePublisherKey", { keyId }));
-    const answer = outcome?.value;
-    if (!outcome?.ok || answer?.ok === false) {
-      const f = publishFailure(answer && answer.ok === false ? answer : { error: outcome?.error }, (s, v) => this.t(s, v));
-      this.host.setStatus(`${f.text} ${f.next}`, true);
+    if (!storeActionDone(outcome)) {
+      this.host.setStatus(storeProblemText(outcome, this.host), true);
     } else {
       this.host.setStatus(this.t("Publisher key revoked."));
     }
@@ -703,8 +739,8 @@ export class MyCreationsView {
       <div class="ac-section-heading"><div><h2 id="ac-cg-reviews">${this.t("Reviews of your apps")}</h2><span>${this.esc(String(reviews.length))}</span></div></div>
       <div class="ac-list-container">${reviews.map((r) => `<div class="ac-store-review" data-review="${this.esc(r.reviewId)}">
         <div class="ac-store-review-head"><span class="ac-stars">${stars(r.rating)}</span><strong>${this.esc(r.authorName || "")}</strong><small>${this.esc(names.get(r.appId) || this.nameOf({ id: r.appId }))}${r.version ? ` · ${this.esc(this.t("Version {version}", { version: r.version }))}` : ""}</small></div>
-        ${r.text ? `<p>${this.esc(r.text)}</p>` : ""}
-        <form class="ac-store-reply"><textarea name="text" rows="2" maxlength="2000" placeholder="${this.t("Reply publicly as the publisher")}" aria-label="${this.t("Reply publicly as the publisher")}">${this.esc(r.reply?.text || "")}</textarea>
+        ${r.text ? `<p data-i18n-skip>${this.esc(r.text)}</p>` : ""}
+        <form class="ac-store-reply"><textarea name="text" rows="2" maxlength="2000" ${r.reply ? "" : "required"} placeholder="${this.t("Reply publicly as the publisher")}" aria-label="${this.t("Reply publicly as the publisher")}">${this.esc(r.reply?.text || "")}</textarea>
         <button class="ac-action" type="submit">${this.t(r.reply ? "Update reply" : "Reply")}</button></form>
       </div>`).join("")}</div>
     </section>`;
@@ -730,13 +766,13 @@ export class MyCreationsView {
 
   async openAccountSettings() {
     await this.host.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Settings", tab: "appmage-account" })
-      .catch((error) => this.host.setStatus?.(error.message, true));
+      .catch((error) => this.host.setStatus?.(storeProblemText({ error: error.message }, this.host), true));
   }
 
   /** Run a card action with progress on its button and the answer on the card. */
   async run(button, creation, label, work, done) {
     const outcome = await this.host.runWithProgress(button, label, work, { lock: button?.closest?.(".ac-creation-card") || null });
-    if (!outcome.ok) { this.notify(creation, outcome.error || this.t("That did not work."), true); return null; }
+    if (!storeActionDone(outcome)) { this.notify(creation, storeProblemText(outcome, this.host), true); return null; }
     this.notify(creation, done);
     await this.refresh();
     return outcome.value;
@@ -874,7 +910,7 @@ export class MyCreationsView {
             file = picked?.path || null;
           } catch (error) {
             // Shown in the dialog, where the person pressed it.
-            flow.shotError = publishFailure({ error: error.message, next: this.t("Try again, or ask the Assistant to add the picture.") }, (s, v) => this.t(s, v));
+            flow.shotError = { text: this.t("The picture could not be added."), next: this.t("Try again, or ask the Assistant to add the picture."), action: null, details: [String(error?.message || "")].filter(Boolean) };
             flow.shotNotice = null;
             flow.focusShots = true;
             this.paintFlow(flow);
@@ -948,7 +984,7 @@ export class MyCreationsView {
     const checks = (review.checks || []).map((c) => {
       const r = REVIEW_RESULTS[c.result] || REVIEW_RESULTS["not-checked"];
       const severity = REVIEW_SEVERITIES[c.severity] ? `<small>${escapeHtml(this.t(REVIEW_SEVERITIES[c.severity]))}</small>` : "";
-      return `<li data-check="${this.esc(c.id)}"><div class="ac-review-check-head"><strong>${escapeHtml(this.t(REVIEW_CHECKS[c.id] || "Review"))}</strong><span>${chip(r, this.t(r.label))}${severity}</span></div>${c.note ? `<p>${this.esc(c.note)}</p>` : ""}</li>`;
+      return `<li data-check="${this.esc(c.id)}"><div class="ac-review-check-head"><strong>${escapeHtml(this.t(REVIEW_CHECKS[c.id] || "Review"))}</strong><span>${chip(r, this.t(r.label))}${severity}</span></div>${c.note ? `<p data-i18n-skip>${this.esc(c.note)}</p>` : ""}</li>`;
     }).join("");
     const when = relativeTime(review.reviewedAt, globalThis.document?.documentElement?.lang);
     const by = review.ai?.ran ? this.t("AI model {model}", { model: review.ai.model || "" }) : this.t("The AI review did not run");
@@ -1003,11 +1039,11 @@ export class MyCreationsView {
       const what = el.dataset.account;
       if (what === "settings") return this.openAccountSettings();
       if (what === "refresh") return host.runWithProgress(el, "Checking…", () => this.refresh());
-      if (what === "assistant") return host.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Agent" }).catch((error) => host.setStatus(error.message, true));
+      if (what === "assistant") return host.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Agent" }).catch((error) => host.setStatus(storeProblemText({ error: error.message }, host), true));
       if (what === "email") { this.showEmailSignIn = !this.showEmailSignIn; return this.render(grid); }
       if (what === "signout") {
         const outcome = await host.runWithProgress(el, "Signing out…", () => host.rpc("AppStoreRpc.signOut"));
-        host.setStatus(outcome.ok ? this.t("Signed out.") : outcome.error, !outcome.ok);
+        host.setStatus(outcome.ok ? this.t("Signed out.") : storeProblemText(outcome, host), !outcome.ok);
         return this.refresh();
       }
       return null;
@@ -1021,7 +1057,7 @@ export class MyCreationsView {
       const password = form.password.value;
       form.password.value = "";
       const outcome = await host.runWithProgress(form.querySelector("button[type=submit]"), "Signing in…", () => host.rpc("AppStoreRpc.signIn", { email, password }), { lock: form });
-      host.setStatus(outcome.ok ? this.t("Signed in.") : outcome.error, !outcome.ok);
+      host.setStatus(outcome.ok ? this.t("Signed in.") : storeProblemText(outcome, host), !outcome.ok);
       if (outcome.ok) { this.showEmailSignIn = false; await this.refresh(); }
     });
     grid.querySelectorAll(".ac-creation-card [data-action]").forEach((el) => el.addEventListener("click", (event) => {
@@ -1057,8 +1093,11 @@ export class MyCreationsView {
     grid.querySelectorAll(".ac-store-reply").forEach((form) => form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const reviewId = form.closest("[data-review]").dataset.review;
-      const outcome = await host.runWithProgress(form.querySelector("button"), "Posting…", () => host.rpc("AppStoreRpc.reply", { reviewId, text: form.text.value.trim() }), { lock: form });
-      host.setStatus(outcome.ok ? this.t("Reply posted.") : outcome.error, !outcome.ok);
+      const text = form.text.value.trim();
+      const outcome = await host.runWithProgress(form.querySelector("button"), "Posting…", () => host.rpc("AppStoreRpc.reply", { reviewId, text }), { lock: form });
+      // An emptied reply is taken back (AppStoreService.reply).
+      const done = storeActionDone(outcome);
+      host.setStatus(done ? this.t(text ? "Reply posted." : "Reply removed.") : storeProblemText(outcome, host), !done);
     }));
   }
 
@@ -1095,8 +1134,8 @@ export class StoreDetailsSection {
       <div class="ac-store-reviews">${reviews.map(r => `<div class="ac-store-review" data-review="${this.esc(r.reviewId)}">
         <div class="ac-store-review-head"><span class="ac-stars">${stars(r.rating)}</span><strong>${this.esc(r.authorName || "")}</strong><small>${this.esc(r.version || "")}</small>
           <button class="ac-action-icon ac-store-report" data-kind="review" data-target="${this.esc(r.reviewId)}" title="${this.t("Report this review")}" aria-label="${this.t("Report this review")}"><i class="bi bi-flag"></i></button></div>
-        ${r.text ? `<p>${this.esc(r.text)}</p>` : ""}
-        ${r.reply?.text ? `<blockquote class="ac-store-publisher-reply"><strong>${this.t("Publisher's reply")}</strong> ${this.esc(r.reply.text)}</blockquote>` : ""}
+        ${r.text ? `<p data-i18n-skip>${this.esc(r.text)}</p>` : ""}
+        ${r.reply?.text ? `<blockquote class="ac-store-publisher-reply"><strong>${this.t("Publisher's reply")}</strong> <span data-i18n-skip>${this.esc(r.reply.text)}</span></blockquote>` : ""}
       </div>`).join("")}</div>
       <button class="ac-action ac-store-report" data-kind="app" data-target="${this.esc(details.id)}"><i class="bi bi-flag"></i> ${this.t("Report this app")}</button>
       <div class="ac-store-report-host"></div>
@@ -1138,27 +1177,28 @@ export class StoreDetailsSection {
     if (!section) return;
     const update = async (acceptPermissions) => {
       const ask = section.querySelector(".ac-store-update-ask");
-      host.setStatus(this.t("Updating…"));
-      const result = await host.rpc("AppStoreRpc.update", { appId: details.id, ...(acceptPermissions ? { acceptPermissions: true } : {}) }).catch(error => ({ ok: false, code: error.code, error: error.message }));
+      host.tell(this.t("Updating…"));
+      const result = await host.rpc("AppStoreRpc.update", { appId: details.id, acceptPermissions }).catch(error => ({ ok: false, code: error.code, error: error.message }));
       if (result?.code === "PERMISSIONS_ADDED") {
         ask.innerHTML = `<p>${this.t("This update also asks for:")}</p>${this.permissionsHtml(result.asksFor || [])}
           <button class="ac-action primary ac-store-accept" data-human-only>${this.t("Allow and update")}</button>`;
-        ask.querySelector(".ac-store-accept").addEventListener("click", () => update(true));
-        host.setStatus("");
+        ask.querySelector(".ac-store-accept").addEventListener("click", () => update(result.added || []));   // for what is shown here, nothing more
+        host.tell("");
         return;
       }
-      if (result?.ok === false) { host.setStatus(result.code === "SERVICE_STARTING" ? this.t(result.error) : result.error, true); return; }
-      host.setStatus(this.t("Updated."));
-      onChanged?.();
+      if (result?.ok === false) { host.tell(storeProblemText(result, host), true); return; }
+      await onChanged?.();   // closes the dialog, so the result goes to the status line
+      host.tell(this.t("Updated."));
     };
-    section.querySelector(".ac-store-update-btn")?.addEventListener("click", () => update(false));
+    section.querySelector(".ac-store-update-btn")?.addEventListener("click", () => update([]));
     section.querySelector(".ac-store-review-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
       const rating = Number(new FormData(form).get("rating"));
       const text = form.text.value.trim();
       const result = await host.rpc("AppStoreRpc.review", { appId: details.id, rating, ...(text ? { text } : {}) }).catch(error => ({ ok: false, error: error.message }));
-      host.setStatus(result?.ok === false ? result.error : this.t("Review posted."), result?.ok === false);
+      const done = storeActionDone(result);
+      host.tell(done ? this.t("Review posted.") : storeProblemText(result, host), !done);
     });
     section.querySelectorAll(".ac-store-report").forEach(button => button.addEventListener("click", () => {
       const holder = section.querySelector(".ac-store-report-host");
@@ -1167,8 +1207,9 @@ export class StoreDetailsSection {
       holder.querySelector("form").addEventListener("submit", async (event) => {
         event.preventDefault();
         const result = await host.rpc("AppStoreRpc.report", { kind: button.dataset.kind, targetId: button.dataset.target, reason: event.currentTarget.reason.value.trim() }).catch(error => ({ ok: false, error: error.message }));
-        host.setStatus(result?.ok === false ? result.error : this.t("Report sent. Thank you."), result?.ok === false);
-        if (result?.ok !== false) holder.innerHTML = "";
+        const done = storeActionDone(result);
+        host.tell(done ? this.t("Report sent. Thank you.") : storeProblemText(result, host), !done);
+        if (done) holder.innerHTML = "";
       });
     }));
   }

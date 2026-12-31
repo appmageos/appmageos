@@ -23,6 +23,8 @@ export class ContactsStorage extends BaseClass {
     this.members = new Map();         // contactId -> Set<rawContactId>
     this.aggregationRules = new Map();// "rawA:rawB" -> rule
     this.redirects = new Map();       // oldId -> newId
+    this.changes = new Map();         // rawContactId -> change that still has to reach the account (ContactOutbox)
+    this.sourceState = new Map();     // sourceId -> what ContactLossGuard keeps about it
     this.lists = new Map();           // listId -> list
     this.listMembers = new Map();     // listId -> Set<contactId>
   }
@@ -40,6 +42,8 @@ export class ContactsStorage extends BaseClass {
     this.members.clear();
     this.aggregationRules.clear();
     this.redirects.clear();
+    this.changes.clear();
+    this.sourceState.clear();
     this.lists.clear();
     this.listMembers.clear();
 
@@ -127,6 +131,18 @@ export class ContactsStorage extends BaseClass {
     const redirects = await this.sqliteDb.prepare("SELECT * FROM contact_redirects").all() || [];
     redirects.forEach(r => {
       this.redirects.set(r.old_contact_id, r.new_contact_id);
+    });
+
+    const changes = await this.sqliteDb.prepare("SELECT * FROM contact_changes").all() || [];
+    changes.forEach(row => {
+      try { this.changes.set(row.raw_contact_id, JSON.parse(row.change_json)); }
+      catch (error) { this.log?.warn?.("A stored contact change is unreadable", { error: error?.message }); }
+    });
+
+    const states = await this.sqliteDb.prepare("SELECT * FROM contact_source_state").all() || [];
+    states.forEach(row => {
+      try { this.sourceState.set(row.source_id, JSON.parse(row.state_json)); }
+      catch (error) { this.log?.warn?.("The stored state of a contact source is unreadable", { error: error?.message }); }
     });
 
     const lists = await this.sqliteDb.prepare("SELECT * FROM contact_lists").all() || [];
@@ -285,6 +301,17 @@ export class ContactsStorage extends BaseClass {
         });
       }
 
+      // 6c. In the same transaction as the values they are about
+      ops.push({ type: "exec", sql: "DELETE FROM contact_changes;" });
+      for (const [rawId, change] of this.changes) {
+        ops.push({ type: "run", sql: "INSERT INTO contact_changes (raw_contact_id, change_json) VALUES (?, ?)", params: [rawId, JSON.stringify(change)] });
+      }
+
+      ops.push({ type: "exec", sql: "DELETE FROM contact_source_state;" });
+      for (const [sourceId, state] of this.sourceState) {
+        ops.push({ type: "run", sql: "INSERT INTO contact_source_state (source_id, state_json) VALUES (?, ?)", params: [sourceId, JSON.stringify(state)] });
+      }
+
       // 7. Flush Lists
       for (const l of this.lists.values()) {
         ops.push({
@@ -297,6 +324,7 @@ export class ContactsStorage extends BaseClass {
       ops.push({ type: "exec", sql: "DELETE FROM contact_list_members;" });
       for (const [lId, cIds] of this.listMembers) {
         for (const cId of cIds) {
+          if (!this.contacts.has(cId)) continue;   // the contact is gone; one such row would undo the whole flush
           ops.push({
             type: "run",
             sql: "INSERT INTO contact_list_members (list_id, contact_id, created_at) VALUES (?, ?, ?)",

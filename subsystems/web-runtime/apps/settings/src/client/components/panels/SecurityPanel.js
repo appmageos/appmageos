@@ -1,5 +1,13 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { attempt } from "./helpers/panelProblems.js";
 import { openRecoveryKeyReveal } from "@appmage/app-sdk/recovery-key";
+
+/** The server's answers that mean no new recovery key was made. Any other error after asking for one, a lost
+ * connection too, leaves open whether the key changed. */
+const NO_NEW_KEY = new Set(["NotEncrypted", "RecoveryKeyMissing", "RateLimited", "Busy", "NotAuthorized", "ELEVATION_REQUIRED", "HUMAN_ONLY", "OperationFailed"]);
+
+/** A scan of a full home folder takes hours; it ends itself or is cancelled, so the page waits a day. */
+const SCAN_WAIT_MS = 24 * 60 * 60 * 1000;
 
 export default class SecurityPanel {
   get log() {
@@ -40,6 +48,7 @@ export default class SecurityPanel {
 
   /** The status line of this computer's encryption (disk-encryption-and-home-storage.md §5.8, §8). */
   diskStatusLine(disk) {
+    if (this.diskUnread && disk?.encrypted === undefined) return this.t("Couldn't read whether this computer's drive is encrypted.");
     if (disk?.encrypted === true) {
       return disk.tpmBound === false
         ? this.t("This computer's drive is encrypted. It asks for its recovery key when it starts.")
@@ -64,6 +73,8 @@ export default class SecurityPanel {
     }
     if (encrypted && disk.resealNotice === "failed") {
       lines.push(`<p class="sec-disk-reseal-failed" role="status" style="margin:0; font-weight:600; color:var(--os-warning, var(--bs-warning));"><i class="bi bi-exclamation-triangle-fill"></i> ${esc(this.t("Automatic unlock could not be set up again; the recovery key will be needed at the next startup"))}</p>`);
+    } else if (encrypted && disk.resealNotice === "chip") {
+      lines.push(`<p class="sec-disk-chip-silent" role="status" style="${muted}">${esc(this.t("This computer's security chip didn't answer. Nothing was changed: the drive unlocks automatically again as soon as the chip answers. Restarting the computer may help."))}</p>`);
     } else if (encrypted && disk.resealNotice === "done" && Number.isFinite(disk.lastRecoveryBootAt)) {
       const date = new Date(disk.lastRecoveryBootAt * 1000).toLocaleDateString();
       lines.push(`<p class="sec-disk-recovery-boot" style="${muted}">${esc(this.t("This computer asked for its recovery key at startup on {date}. Automatic unlock has been set up again.", { date }))}</p>`);
@@ -110,8 +121,25 @@ export default class SecurityPanel {
     });
   }
 
+  /** Why it failed, in the person's language, by the code DiskProtectionRpc gives. */
+  diskFailure(shell, code) {
+    switch (code) {
+      case "NotEncrypted": return shell.t("This computer isn't encrypted, so it has no recovery key.");
+      case "RecoveryKeyMissing": return shell.t("This computer's recovery key isn't stored on it, so it can't be shown or replaced here.");
+      case "RateLimited": return shell.t("Too many attempts. Wait a few minutes, then try again.");
+      case "Busy": return shell.t("The drive is busy with another change. Try again in a moment.");
+      case "NotAuthorized": return shell.t("Only an administrator can do this.");
+      case "RecoveryKeyMayHaveChanged": return shell.t("The recovery key may have changed. Choose Show recovery key and write it down.");
+      case "SecurityChipSilent": return shell.t("This computer's security chip didn't answer. Nothing was changed: the drive unlocks automatically again as soon as the chip answers. Restarting the computer may help.");
+      case "ResealFailed": return shell.t("Automatic unlock could not be set up again; the recovery key will be needed at the next startup");
+      case "ELEVATION_REQUIRED": return shell.t("Administrator approval is needed for this computer's recovery key.");
+      default: return shell.t("This change to the drive's protection didn't work.");
+    }
+  }
+
   async runDiskAction(shell, container, button, action) {
     if (button) button.disabled = true;
+    let asked = false, made = false; // a new key: sent to the server; answered with one
     try {
       if (action === "new") {
         const ok = await window.AppMageDialog?.confirm?.(shell.t("The old recovery key stops working."),
@@ -127,14 +155,19 @@ export default class SecurityPanel {
         shell.showStatus?.(shell.t("Automatic unlock is on again."), "success");
       } else {
         const method = action === "new" ? "DiskProtectionRpc.makeNewRecoveryKey" : "DiskProtectionRpc.showRecoveryKey";
+        asked = action === "new";
         const { revealId } = await shell.rpc(method, {}, { elevationToken });
+        made = asked;
         await this.revealDiskKey(shell, revealId, { fresh: action === "new" });
+        asked = made = false;
       }
       this.disk = await shell.rpc("DiskProtectionRpc.getStatus").catch(() => this.disk);
       const card = container.querySelector("#sec-disk-protection");
       if (card) { card.outerHTML = this.renderDiskProtection(shell); this.bindDiskProtection(shell, container); }
     } catch (err) {
-      shell.showStatus?.(err?.message || shell.t("This change to the drive's protection didn't work."), "error");
+      this.log.warn("The change to the drive's protection failed", { code: err?.code, error: err?.message });
+      const unsure = made || (asked && !NO_NEW_KEY.has(err?.code));
+      shell.showStatus?.(this.diskFailure(shell, unsure ? "RecoveryKeyMayHaveChanged" : err?.code), "error");
     } finally {
       if (button?.isConnected !== false && button) button.disabled = false;
     }
@@ -148,31 +181,33 @@ export default class SecurityPanel {
   }
 
   getFilenameFromPath(fullPath) {
-    if (!fullPath) return "Unknown Threat Object";
+    if (!fullPath) return this.t("Unknown file");
     const parts = fullPath.split(/[\/\\]/);
     return parts[parts.length - 1] || fullPath;
   }
 
+  /** When it was found; an event without a time says so instead of showing the present time. */
+  eventDate(event) { return event.createdAt ? new Date(event.createdAt).toLocaleString() : this.t("Unknown"); }
+
   async render(shell, container) {
     this.shell = shell;
-    try {
-      [this.status, this.events, this.ingressConfig, this.userDirs, this.disk, this.administrator] = await Promise.all([
-        shell.rpc("SecurityRpc.getStatus").catch(() => ({ active: false, dbVersion: null, signatureCount: null, lastUpdated: null })),
-        shell.rpc("SecurityRpc.listEvents").catch(() => []),
-        shell.rpc("SecurityRpc.getIngressConfig").catch(() => ({ enabled: true, downloads: true, removable: true, cloudSync: true, appCenter: true, backupRestores: true })),
-        shell.rpc("FileManagerRpc.getUserDirectories").catch(() => null),
-        shell.rpc("DiskProtectionRpc.getStatus").catch(() => null),
-        shell.rpc("OSElevationRpc.getStatus").then((r) => r?.canAttemptElevation !== false).catch(() => false)
-      ]);
-    } catch (err) {
-      this.log.warn("Failed to fetch security state:", err);
-      this.status = { active: false, dbVersion: "Unknown", signatureCount: 0, lastUpdated: 0 };
-    }
+    this.diskUnread = false;
+    [this.status, this.events, this.ingressConfig, this.userDirs, this.disk, this.administrator] = await Promise.all([
+      shell.rpc("SecurityRpc.getStatus"),
+      shell.rpc("SecurityRpc.listEvents"),
+      shell.rpc("SecurityRpc.getIngressConfig"),
+      shell.rpc("FileManagerRpc.getUserDirectories").catch(() => null),
+      shell.rpc("DiskProtectionRpc.getStatus").catch(() => { this.diskUnread = true; return null; }),
+      shell.rpc("OSElevationRpc.getStatus").then((r) => r?.canAttemptElevation !== false).catch(() => false)
+    ]);
 
     const stat = this.status || {};
     const cfg = this.ingressConfig || {};
     const isMasterEnabled = cfg.enabled !== false;
-    const isProtected = isMasterEnabled && stat.active !== false;
+    const badge = this.statusBadge(stat, isMasterEnabled);
+    const manualUpdates = stat.automaticSignatureUpdates === false;
+    const signatureNote = manualUpdates ? "In the live session, signatures aren't updated by themselves, to save memory. Update them here before you scan."
+      : stat.signaturesOutdated === true ? "The signatures are more than a week old, so newer malware may not be found. Update them now." : "";
 
     // Check if user has customized ingress protection points to non-default values
     const hasCustomIngressRules = cfg.downloads === false || cfg.removable === false || cfg.cloudSync === false || cfg.appCenter === false || cfg.backupRestores === false;
@@ -231,19 +266,20 @@ export default class SecurityPanel {
             <h2 data-i18n="Security & Antivirus" style="margin:0; font-size:var(--os-text-xl, 20px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color));">
               ${shell.t("Security & Antivirus")}
             </h2>
-            <p data-i18n="On-demand malware scans with regularly updated virus definitions." style="margin:6px 0 0; font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color));">
-              ${shell.t("On-demand malware scans with regularly updated virus definitions.")}
+            <p data-i18n="${manualUpdates ? "On-demand malware scans." : "On-demand malware scans with regularly updated virus definitions."}" style="margin:6px 0 0; font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color));">
+              ${manualUpdates ? shell.t("On-demand malware scans.") : shell.t("On-demand malware scans with regularly updated virus definitions.")}
             </p>
           </div>
           <div style="display:flex; align-items:center; gap:12px;">
-            <span id="sec-status-badge" class="badge ${isProtected ? "bg-success" : "bg-secondary"}" style="font-size:var(--os-text-xs, 12px); padding:6px 10px; display:flex; align-items:center; gap:6px;" data-i18n="${isProtected ? "Active" : "Disabled"}">
-              <i class="bi ${isProtected ? "bi-shield-fill-check" : "bi-shield-fill-exclamation"}"></i>
-              ${isProtected ? shell.t("Active") : shell.t("Disabled")}
+            <span id="sec-status-badge" class="badge ${badge.look}" style="font-size:var(--os-text-xs, 12px); padding:6px 10px; display:flex; align-items:center; gap:6px;" data-i18n="${badge.word}">
+              <i class="bi ${badge.good ? "bi-shield-fill-check" : "bi-shield-fill-exclamation"}"></i>
+              ${shell.t(badge.word)}
             </span>
+            ${stat.arrivalScanning === true ? `
             <div class="sec-toggle-group" id="sec-master-toggle-group">
               <button type="button" class="sec-toggle-btn ${isMasterEnabled ? "active primary" : ""}" data-val="true" data-i18n="Active">${shell.t("Active")}</button>
               <button type="button" class="sec-toggle-btn ${!isMasterEnabled ? "active block" : ""}" data-val="false" data-i18n="Disabled">${shell.t("Disabled")}</button>
-            </div>
+            </div>` : ""}
           </div>
         </header>
 
@@ -298,7 +334,7 @@ export default class SecurityPanel {
                   ${shell.t("Malware Definition Signatures")}
                 </h3>
                 <span style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:2px;">
-                  <span data-i18n="Database Version">${shell.t("Database Version")}</span>: <strong>${shell.escapeHtml(stat.dbVersion || "Daily Updates")}</strong> · <span data-i18n="Threat Signatures">${shell.t("Threat Signatures")}</span>: <strong>${escapeHtml((stat.signatureCount || 0).toLocaleString())}</strong>
+                  <span data-i18n="Database Version">${shell.t("Database Version")}</span>: <strong>${shell.escapeHtml(stat.dbVersion || shell.t("Unknown"))}</strong> · <span data-i18n="Threat Signatures">${shell.t("Threat Signatures")}</span>: <strong>${escapeHtml((stat.signatureCount || 0).toLocaleString())}</strong>
                 </span>
               </div>
             </div>
@@ -310,10 +346,35 @@ export default class SecurityPanel {
 
           <div style="display:flex; justify-content:space-between; align-items:center; font-size:var(--os-text-xs, 12px); padding:10px 14px; background:var(--os-surface-1, rgba(0,0,0,0.15)); border-radius:var(--os-radius-sm); color:var(--os-text-secondary, var(--bs-secondary-color));">
             <span><i class="bi bi-clock-history"></i> <span data-i18n="Last Updated">${shell.t("Last Updated")}</span>: <strong>${stat.lastUpdated ? new Date(stat.lastUpdated).toLocaleString() : shell.t("Never")}</strong></span>
-            <span><i class="bi bi-arrow-clockwise"></i> <span data-i18n="Automatic Updates">${shell.t("Automatic Updates")}</span>: <strong><span data-i18n="Active (every 2 hours)">${shell.t("Active (every 2 hours)")}</span></strong></span>
+            <span><i class="bi bi-arrow-clockwise"></i> <span data-i18n="Automatic Updates">${shell.t("Automatic Updates")}</span>: <strong><span data-i18n="${manualUpdates ? "Off" : "On, several times a day"}">${manualUpdates ? shell.t("Off") : shell.t("On, several times a day")}</span></strong></span>
           </div>
+          ${signatureNote ? `<p id="sec-signature-note" class="settings-hint" data-i18n="${signatureNote}" style="margin:0;">${shell.t(signatureNote)}</p>` : ""}
         </div>
 
+        ${this.arrivalScanning ? this.renderIngress(shell, cfg) : ""}
+
+        <!-- 4. Security Quarantine Manager -->
+        <div class="settings-group glass" style="padding:22px; border-radius:var(--os-radius-md); display:flex; flex-direction:column; gap:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <h3 style="margin:0; font-size:var(--os-text-lg, 16px); font-weight:600; display:flex; align-items:center; gap:8px; color:var(--os-text-primary, var(--bs-heading-color));">
+              <i class="bi bi-radioactive text-danger"></i> <span data-i18n="Security Quarantine">${shell.t("Security Quarantine")}</span>
+            </h3>
+            <span class="badge bg-secondary" id="sec-quarantine-count" style="font-size:var(--os-text-xs, 12px); padding:4px 10px;">${(this.events || []).length} <span data-i18n="Items">${shell.t("Items")}</span></span>
+          </div>
+
+          <div id="sec-quarantine-list-container"></div>
+        </div>
+      </section>
+    `;
+
+    this.renderQuarantineList(shell, container);
+  }
+
+  /** Whether files are checked as they arrive. Only then does the page offer the points where that happens. */
+  get arrivalScanning() { return this.status?.arrivalScanning === true; }
+
+  renderIngress(shell, cfg) {
+    return `
         <!-- 3. Configurable Ingress Protection (Enabled default with Customize expand) -->
         <div class="settings-group glass" style="padding:22px; border-radius:var(--os-radius-md); display:flex; flex-direction:column; gap:16px; margin-bottom:20px;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -337,51 +398,10 @@ export default class SecurityPanel {
           <div id="sec-ingress-content-area">
             ${this.renderIngressContent(shell, cfg)}
           </div>
-        </div>
-
-        <!-- 4. Security Quarantine Manager -->
-        <div class="settings-group glass" style="padding:22px; border-radius:var(--os-radius-md); display:flex; flex-direction:column; gap:16px;">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <h3 style="margin:0; font-size:var(--os-text-lg, 16px); font-weight:600; display:flex; align-items:center; gap:8px; color:var(--os-text-primary, var(--bs-heading-color));">
-              <i class="bi bi-radioactive text-danger"></i> <span data-i18n="Security Quarantine">${shell.t("Security Quarantine")}</span>
-            </h3>
-            <span class="badge bg-secondary" id="sec-quarantine-count" style="font-size:var(--os-text-xs, 12px); padding:4px 10px;">${(this.events || []).length} <span data-i18n="Items">${shell.t("Items")}</span></span>
-          </div>
-
-          <div id="sec-quarantine-list-container"></div>
-        </div>
-      </section>
-    `;
-
-    this.renderQuarantineList(shell, container);
+        </div>`;
   }
 
   renderIngressContent(shell, cfg) {
-    // "active" only when a scanner really inspects files as they arrive (SecurityRpc.getStatus
-    // arrivalScanning); until then the points are only configured and scans are on demand.
-    if (!this.isCustomIngress && this.status?.arrivalScanning !== true) {
-      return `
-        <div id="sec-ingress-summary" data-arrival-scanning="false" style="padding:16px 18px; background:var(--os-surface-1, rgba(0,0,0,0.15)); border-radius:var(--os-radius-sm); display:flex; justify-content:space-between; align-items:center; border:1px solid var(--os-border-color, transparent);">
-          <div style="display:flex; align-items:center; gap:14px;">
-            <div style="width:42px; height:42px; border-radius:var(--os-radius-sm); background:var(--os-surface-2, rgba(255,193,7,0.12)); display:grid; place-items:center; font-size:calc(var(--os-text-base) * 1.571); color:var(--bs-warning, #ffc107);">
-              <i class="bi bi-shield"></i>
-            </div>
-            <div>
-              <strong style="font-size:var(--os-text-base, 14px); display:block; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Ingress protection configured, not active yet">
-                ${shell.t("Ingress protection configured, not active yet")}
-              </strong>
-              <small style="color:var(--os-text-secondary, var(--bs-secondary-color)); font-size:var(--os-text-xs, 12px); display:block; margin-top:2px;" data-i18n="Incoming files are not scanned as they arrive yet. Run an on-demand scan to check downloads or drives.">
-                ${shell.t("Incoming files are not scanned as they arrive yet. Run an on-demand scan to check downloads or drives.")}
-              </small>
-            </div>
-          </div>
-
-          <button type="button" class="settings-btn" id="btn-ingress-customize-link" style="display:flex; align-items:center; gap:6px; font-size:var(--os-text-xs, 12px); padding:6px 12px; height:32px;">
-            <i class="bi bi-sliders"></i> <span data-i18n="Customize Protection Points">${shell.t("Customize Protection Points")}</span>
-          </button>
-        </div>
-      `;
-    }
     if (!this.isCustomIngress) {
       return `
         <div style="padding:16px 18px; background:var(--os-surface-1, rgba(0,0,0,0.15)); border-radius:var(--os-radius-sm); display:flex; justify-content:space-between; align-items:center; border:1px solid var(--os-border-color, transparent);">
@@ -508,7 +528,7 @@ export default class SecurityPanel {
       listEl.innerHTML = `
         <div style="padding:32px; text-align:center; color:var(--os-text-secondary, var(--bs-secondary-color));">
           <i class="bi bi-shield-check text-success" style="font-size:calc(var(--os-text-base) * 2.857); display:block; margin-bottom:12px;"></i>
-          <p style="margin:0; font-size:var(--os-text-base, 14px);" data-i18n="No threats detected. Your quarantine is clean.">${shell.t("No threats detected. Your quarantine is clean.")}</p>
+          <p style="margin:0; font-size:var(--os-text-base, 14px);" data-i18n="Nothing is in quarantine.">${shell.t("Nothing is in quarantine.")}</p>
         </div>
       `;
       return;
@@ -547,7 +567,7 @@ export default class SecurityPanel {
 
               <div style="display:flex; justify-content:space-between; align-items:center; font-size:var(--os-text-xs, 12px); color:var(--os-text-secondary, var(--bs-secondary-color)); border-top:1px solid var(--os-border-color, var(--bs-border-color)); padding-top:10px;">
                 <span>
-                  <span data-i18n="Origin">${shell.t("Origin")}</span>: <strong>${shell.escapeHtml(ev.origin || "ingress")}</strong> · <span data-i18n="Date">${shell.t("Date")}</span>: <strong>${new Date(ev.createdAt || Date.now()).toLocaleString()}</strong>
+                  <span data-i18n="Origin">${shell.t("Origin")}</span>: <strong>${shell.escapeHtml(ev.origin || "ingress")}</strong> · <span data-i18n="Date">${shell.t("Date")}</span>: <strong>${escapeHtml(this.eventDate(ev))}</strong>
                 </span>
                 <div style="display:flex; gap:8px;">
                   <button class="settings-btn btn-inspect-event" data-id="${ev.eventId}" style="padding:4px 10px; font-size:var(--os-text-xs, 12px); height:30px;">
@@ -580,14 +600,12 @@ export default class SecurityPanel {
         );
         if (!confirmed) return;
 
-        try {
-          await shell.rpc("SecurityRpc.deleteEvent", { eventId: id }, { elevationToken: shell.elevationToken });
-          this.events = (this.events || []).filter(e => e.eventId !== id);
-          this.renderQuarantineList(shell, container);
-          shell.showStatus(shell.t("Threat deleted permanently"), "success");
-        } catch (err) {
-          shell.showStatus(`${shell.t("Failed to delete threat")}: ${err.message}`, "error");
-        }
+        const done = await attempt(shell, shell.t("The threat could not be deleted. It is still in quarantine."),
+          () => shell.rpc("SecurityRpc.deleteEvent", { eventId: id }, { elevationToken: shell.elevationToken }), { button: btn });
+        if (!done) return;
+        this.events = (this.events || []).filter(e => e.eventId !== id);
+        this.renderQuarantineList(shell, container);
+        shell.showStatus(shell.t("Threat deleted permanently"), "success");
       });
     });
 
@@ -600,14 +618,12 @@ export default class SecurityPanel {
         );
         if (!confirmed) return;
 
-        try {
-          await shell.rpc("SecurityRpc.releaseEvent", { eventId: id }, { elevationToken: shell.elevationToken });
-          this.events = (this.events || []).filter(e => e.eventId !== id);
-          this.renderQuarantineList(shell, container);
-          shell.showStatus(shell.t("Threat object released from quarantine"), "success");
-        } catch (err) {
-          shell.showStatus(`${shell.t("Failed to release threat")}: ${err.message}`, "error");
-        }
+        const done = await attempt(shell, shell.t("The file could not be released. It is still in quarantine."),
+          () => shell.rpc("SecurityRpc.releaseEvent", { eventId: id }, { elevationToken: shell.elevationToken }), { button: btn });
+        if (!done) return;
+        this.events = (this.events || []).filter(e => e.eventId !== id);
+        this.renderQuarantineList(shell, container);
+        shell.showStatus(shell.t("Threat object released from quarantine"), "success");
       });
     });
 
@@ -708,8 +724,9 @@ export default class SecurityPanel {
     }
 
     const socket = shell.appClient?.socket || shell.appClient?.rpcClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
+    this.destroy(); // drawn again: one listener, not one more each time
     if (socket) {
-      socket.on("task-progress", (task) => {
+      const onProgress = (task) => {
         if (task.type === "security-scan" || task.kind?.startsWith("security.scan") || task.title?.includes("Malware Scan")) {
           const banner = container.querySelector("#sec-active-scan-banner");
           const bannerTitle = container.querySelector("#sec-scan-banner-title");
@@ -718,6 +735,7 @@ export default class SecurityPanel {
           
           if (task.status === "running") {
             if (banner) banner.style.display = "block";
+            // label-ok: our own name of the running scan
             if (bannerTitle) bannerTitle.textContent = task.title || shell.t("Scanning system...");
             if (bannerDesc) bannerDesc.textContent = task.message || shell.t("Inspecting files...");
             if (progressBar && task.progress !== undefined && task.progress !== null) progressBar.style.width = `${task.progress}%`;
@@ -727,20 +745,29 @@ export default class SecurityPanel {
             this.activeScan = null;
           }
         }
-      });
+      };
+      socket.on("task-progress", onProgress);
+      this._stopProgress = () => socket.off?.("task-progress", onProgress);
     }
 
     container.querySelector("#btn-open-scan-dialog")?.addEventListener("click", () => this.showScanDialog(shell, container));
     this.bindDiskProtection(shell, container);
 
-    container.querySelector("#btn-cancel-active-scan")?.addEventListener("click", async () => {
+    const cancelButton = container.querySelector("#btn-cancel-active-scan");
+    cancelButton?.addEventListener("click", async () => {
       const taskId = this.activeScan?.taskId;
+      if (!await attempt(shell, shell.t("The scan could not be cancelled. It is still running."), () => shell.rpc("SecurityRpc.cancelScan", { taskId }), { button: cancelButton })) return;
       this.activeScan = null;
       const banner = container.querySelector("#sec-active-scan-banner");
       if (banner) banner.style.display = "none";
-      await shell.rpc("SecurityRpc.cancelScan", { taskId }).catch(() => {});
       shell.showStatus(shell.t("Malware scan cancelled"), "info");
     });
+  }
+
+  /** The page is left: the scan goes on, its progress is no longer followed here. */
+  destroy() {
+    this._stopProgress?.();
+    this._stopProgress = null;
   }
 
   showScanDialog(shell, container) {
@@ -759,7 +786,7 @@ export default class SecurityPanel {
           <h3 style="margin:0; font-size:var(--os-text-lg, 17px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color));">
             <i class="bi bi-radar text-primary"></i> <span data-i18n="Manual Malware Scan">${this.t("Manual Malware Scan")}</span>
           </h3>
-          <button type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
         </header>
 
         <form id="form-run-scan" style="display:flex; flex-direction:column; gap:14px;">
@@ -845,7 +872,7 @@ export default class SecurityPanel {
       this.activeScan = { targetPath, startTime: Date.now() };
 
       try {
-        const resultPromise = shell.rpc("SecurityRpc.scanTarget", { targetPath, scanType }, { elevationToken: shell.elevationToken });
+        const resultPromise = shell.rpc("SecurityRpc.scanTarget", { targetPath, scanType }, { elevationToken: shell.elevationToken, timeoutMs: SCAN_WAIT_MS });
         this.activeScan = { targetPath, startTime: Date.now(), ...(this.activeScan || {}) };
 
         const result = await resultPromise;
@@ -858,7 +885,10 @@ export default class SecurityPanel {
       } catch (err) {
         if (banner) banner.style.display = "none";
         this.activeScan = null;
-        shell.showStatus(`${this.t("Scan error")}: ${err.message}`, "error");
+        this.log.warn("The malware scan failed", { code: err?.code, error: err?.message });
+        await shell.alertDialog(err?.code === "SCAN_PATH_MISSING"
+          ? this.t("This folder doesn't exist: {path}", { path: targetPath })
+          : this.t("The scan did not finish, so it is not known whether these files are safe. Try again."), { title: this.t("That didn't work"), severity: "error", icon: "error" });
       }
     });
 
@@ -874,7 +904,10 @@ export default class SecurityPanel {
       display:grid; place-items:center; padding:20px;
     `;
 
-    const isClean = res.clean;
+    // The server's own words for this result (helpers/scan-result.js), the same everywhere it is told.
+    const isClean = res.outcome === "clean";
+    const found = Number(res.infectedFiles) || 0;
+    const [verdict, ...details] = (res.words || []).map(({ text, values }) => this.t(text, values));
     modal.innerHTML = `
       <div class="settings-group glass" style="width:min(500px, 100%); padding:24px; border-radius:var(--os-radius-md); display:flex; flex-direction:column; gap:16px; box-shadow:var(--os-shadow-lg);">
         <header style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--os-border-color, var(--bs-border-color)); padding-bottom:12px;">
@@ -882,17 +915,17 @@ export default class SecurityPanel {
             <i class="bi ${isClean ? "bi-shield-check text-success" : "bi-shield-exclamation text-danger"}"></i>
             <span data-i18n="Scan Results">${this.t("Scan Results")}</span>
           </h3>
-          <button type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
         </header>
 
         <div style="padding:16px; background:var(--os-surface-1, rgba(0,0,0,0.15)); border-radius:var(--os-radius-sm); display:flex; flex-direction:column; gap:10px;">
           <div style="font-size:var(--os-text-base, 15px); font-weight:600; color:${isClean ? "var(--bs-success)" : "var(--bs-danger)"};">
-            ${isClean ? this.t("No threats detected!") : `${res.infectedFiles} ${this.t("threat(s) detected!")}`}
+            ${escapeHtml(verdict)}
           </div>
+          ${details.map((line) => `<div data-scan-detail>${escapeHtml(line)}</div>`).join("")}
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; font-size:var(--os-text-sm, 13px);">
             <div><span data-i18n="Target">${this.t("Target")}</span>: <code>${shell.escapeHtml(res.targetPath)}</code></div>
-            <div><span data-i18n="Scanned Files">${this.t("Scanned Files")}</span>: <strong>${escapeHtml((res.scannedFiles || 0).toLocaleString())}</strong></div>
-            <div><span data-i18n="Infected Files">${this.t("Infected Files")}</span>: <strong>${res.infectedFiles}</strong></div>
+            <div><span data-i18n="Infected Files">${this.t("Infected Files")}</span>: <strong>${found}</strong></div>
             <div><span data-i18n="Duration">${this.t("Duration")}</span>: <strong>${(res.durationMs / 1000).toFixed(2)}s</strong></div>
           </div>
         </div>
@@ -935,7 +968,7 @@ export default class SecurityPanel {
           <h3 style="margin:0; font-size:var(--os-text-lg, 17px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color));">
             <i class="bi bi-shield-lock-fill text-danger"></i> <span data-i18n="Quarantine Threat Details">${this.t("Quarantine Threat Details")}</span>
           </h3>
-          <button type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
         </header>
 
         <div style="display:flex; flex-direction:column; gap:10px; font-size:var(--os-text-sm, 13px);">
@@ -944,7 +977,7 @@ export default class SecurityPanel {
           <div><strong><span data-i18n="Original Path">${this.t("Original Path")}</span>:</strong> <code>${shell.escapeHtml(targetFile)}</code></div>
           <div><strong><span data-i18n="Event ID">${this.t("Event ID")}</span>:</strong> <code>${shell.escapeHtml(ev.eventId)}</code></div>
           <div><strong><span data-i18n="Detection Scope">${this.t("Detection Scope")}</span>:</strong> ${shell.escapeHtml(ev.origin || "ingress")}</div>
-          <div><strong><span data-i18n="Quarantine Timestamp">${this.t("Quarantine Timestamp")}</span>:</strong> ${new Date(ev.createdAt || Date.now()).toLocaleString()}</div>
+          <div><strong><span data-i18n="Quarantine Timestamp">${this.t("Quarantine Timestamp")}</span>:</strong> ${escapeHtml(this.eventDate(ev))}</div>
           <div><strong><span data-i18n="Current State">${this.t("Current State")}</span>:</strong> <span class="badge bg-secondary">${shell.escapeHtml(ev.state || "quarantined")}</span></div>
         </div>
 
@@ -958,9 +991,19 @@ export default class SecurityPanel {
     document.body.appendChild(modal);
   }
 
+  /** The word at the top: whether a scan can run, or, with a scanner for arriving files, whether that is on. */
+  statusBadge(status, switchedOn) {
+    const arriving = status?.arrivalScanning === true, active = status?.active === true;
+    // Old signatures miss newer malware, so nothing is called protected with them.
+    if (status?.signaturesOutdated === true && (arriving ? switchedOn : active)) return { good: false, word: "Signatures out of date", look: "bg-warning text-dark" };
+    const good = active && (!arriving || switchedOn);
+    return { good, word: arriving ? (good ? "Active" : "Disabled") : good ? "Ready" : "Not available", look: good ? "bg-success" : "bg-secondary" };
+  }
+
   async save(shell) {
     const container = document.querySelector('[data-testid="security-settings-panel"]');
-    if (!container) return { success: true };
+    // Without a scanner for arriving files the page has no setting to save.
+    if (!container || !this.arrivalScanning) return { success: true };
 
     const isMasterActive = container.querySelector("#sec-master-toggle-group .sec-toggle-btn.active")?.dataset.val === "true";
     let ingressPayload = { enabled: isMasterActive };
@@ -984,13 +1027,16 @@ export default class SecurityPanel {
     }
 
     await shell.rpc("SecurityRpc.setIngressConfig", ingressPayload, { elevationToken: shell.elevationToken });
-    this.ingressConfig = ingressPayload;
+    this.ingressConfig = { ...this.ingressConfig, ...ingressPayload };
 
     const badge = container.querySelector("#sec-status-badge");
     if (badge) {
-      badge.className = `badge ${isMasterActive ? "bg-success" : "bg-secondary"}`;
-      badge.innerHTML = `<i class="bi ${isMasterActive ? "bi-shield-fill-check" : "bi-shield-fill-exclamation"}"></i> ${isMasterActive ? shell.t("Active") : shell.t("Disabled")}`;
-      badge.setAttribute("data-i18n", isMasterActive ? "Active" : "Disabled");
+      // "Active" is what the service answers, not the switch: without a scanner or signatures it isn't.
+      this.status = await shell.rpc("SecurityRpc.getStatus", {}).catch(() => ({ ...this.status, active: false }));
+      const { good, word, look } = this.statusBadge(this.status, isMasterActive);
+      badge.className = `badge ${look}`;
+      badge.innerHTML = `<i class="bi ${good ? "bi-shield-fill-check" : "bi-shield-fill-exclamation"}"></i> ${shell.t(word)}`;
+      badge.setAttribute("data-i18n", word);
     }
 
     return { success: true };

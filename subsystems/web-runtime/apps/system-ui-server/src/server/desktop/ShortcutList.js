@@ -2,12 +2,12 @@
 // compositor itself uses. So "what's the shortcut for X?" is answered from the live bindings,
 // never from memory (2026-12-06: the Assistant said Super+F for Files; it is Super+E).
 
-const KEY_NAMES = { ENTER: "Enter", SPACE: "Space", TAB: "Tab", ESC: "Esc", UP: "Up", DOWN: "Down", LEFT: "Left", RIGHT: "Right",
-  VOLUMEUP: "Volume Up", VOLUMEDOWN: "Volume Down", MUTE: "Mute", PLAYPAUSE: "Play/Pause", NEXTSONG: "Next track",
-  PREVIOUSSONG: "Previous track", PRINT: "Print Screen", SYSRQ: "Print Screen", DELETE: "Delete", BACKSPACE: "Backspace", SLASH: "/",
-  COMMA: ",", DOT: ".", MINUS: "-", EQUAL: "=", SEMICOLON: ";", APOSTROPHE: "'", GRAVE: "`", BACKSLASH: "\\",
-  LEFTBRACE: "[", RIGHTBRACE: "]" };
-const MODS = { super: "Super", ctrl: "Ctrl", alt: "Alt", shift: "Shift" };
+import { keysOf } from "../../client/core/ShortcutKeys.js";
+
+export { keysOf };
+
+// The xkb option that switches the keyboard layout, as people read it.
+const LAYOUT_KEYS = { "grp:win_space_toggle": "Super + Space", "grp:alt_shift_toggle": "Alt + Shift", "grp:ctrl_shift_toggle": "Ctrl + Shift", "grp:caps_toggle": "Caps Lock" };
 
 // What a binding does, in the words people use. Anything not listed is named from its option.
 const LABELS = {
@@ -23,6 +23,7 @@ const LABELS = {
   "command:tasks": "show background tasks",
   "command:shortcuts": "show the keyboard shortcuts",
   "command:screen_reader": "turn the screen reader on or off",
+  "command:displays": "choose how the displays are used (laptop only, same picture, extend, second only) and presentation mode",
   "command:lock": "lock the screen",
   "command:logout": "log out",
   "command:screenshot": "take a screenshot (open the screenshot and recording toolbar)",
@@ -33,12 +34,21 @@ const LABELS = {
   "command:workspace_right": "go to the workspace on the right (next workspace)",
   "command:workspace_overview": "show all workspaces (overview)",
   "command:window_menu": "open the window menu",
+  "command:window_snap_left": "put the window on the left side; again for another width",
+  "command:window_snap_right": "put the window on the right side; again for another width",
+  "command:window_monitor_left": "move the window to the monitor on the left",
+  "command:window_monitor_right": "move the window to the monitor on the right",
+  "command:window_monitor_up": "move the window to the monitor above",
+  "command:window_monitor_down": "move the window to the monitor below",
   "command:reboot": "restart the computer",
   "command:shutdown": "shut down the computer",
   "command:show_desktop": "show the desktop (hide all windows)",
   "command:volume_up": "turn the volume up",
   "command:volume_down": "turn the volume down",
   "command:volume_mute": "mute the sound",
+  "command:mic_mute": "mute the microphone",
+  "command:brightness_up": "make the screen brighter",
+  "command:brightness_down": "make the screen darker",
   "command:media_play_pause": "play or pause media",
   "command:media_play_pause_hk": "play or pause media",
   "command:media_next": "next track",
@@ -48,35 +58,19 @@ const LABELS = {
   "wm-actions:minimize": "minimize the window",
   "wm-actions:toggle_fullscreen": "make the window full screen (or back)",
   "wm-actions:toggle_maximize": "maximize the window (or back)",
+  "core:close_top_view": "close the window",
+  "grid:slot_l": "put the window on the left half",
+  "grid:slot_r": "put the window on the right half",
+  "appmage-a11y:zoom_in": "zoom in (magnifier)",
+  "appmage-a11y:zoom_out": "zoom out (magnifier)",
+  "appmage-a11y:zoom_reset": "turn the magnifier off",
   "switcher:next_view": "switch to the next window",
   "switcher:prev_view": "switch to the previous window",
 };
 
-/** "<super> <shift> KEY_S" -> "Super + Shift + S"; null when the value is not a key binding. */
-export function keysOf(value) {
-  // A Wayfire activator can list alternatives ("<super> KEY_W | swipe up 3"): the keys are the first
-  // keyboard one; a touchpad gesture or hotspot alternative is not a shortcut.
-  const alternatives = String(value || "").split("|");
-  if (alternatives.length > 1) {
-    for (const alternative of alternatives) { const keys = keysOf(alternative); if (keys) return keys; }
-    return null;
-  }
-  const parts = String(value || "").trim().split(/\s+/u).filter(Boolean);
-  if (!parts.length || !parts.some((p) => /^(KEY_|BTN_)/u.test(p))) return null;
-  const out = [];
-  for (const p of parts) {
-    const mod = p.match(/^<(\w+)>$/u);
-    if (mod) out.push(MODS[mod[1].toLowerCase()] || mod[1]);
-    else if (p.startsWith("KEY_")) { const k = p.slice(4); out.push(KEY_NAMES[k] || (k.length === 1 ? k : k[0] + k.slice(1).toLowerCase())); }
-    else if (p.startsWith("BTN_")) out.push(`${p.slice(4).toLowerCase()} mouse button`);
-    else return null;
-  }
-  return out.join(" + ");
-}
-
 /** The id a binding is known by: [command] ones by the desktop action they run (action=agent), so
  * a second binding for the same action (binding_agent_c) reads the same; others by section:option. */
-function idOf(section, option, actions = {}) {
+export function idOf(section, option, actions = {}) {
   const name = option.replace(/^binding_/u, "");
   return section === "command" ? `command:${actions[name] || name}` : `${section}:${option}`;
 }
@@ -84,8 +78,8 @@ function idOf(section, option, actions = {}) {
 // Where a shortcut belongs on the cheat sheet. Anything else is "system".
 const AREA_RULES = [
   ["workspaces", /^(vswitch:|command:workspace_|wsets:|expo:)/u],
-  ["windows", /^(wm-actions:|switcher:|fast-switcher:|scale:|grid:|move:|resize:|command:(window_menu|show_desktop)$)/u],
-  ["media", /^command:(volume_|media_)/u],
+  ["windows", /^(wm-actions:|switcher:|fast-switcher:|scale:|grid:|move:|resize:|command:(window_menu|window_(?:snap|monitor)_\w+|show_desktop)$)/u],
+  ["media", /^command:(volume_|media_|mic_|brightness_)/u],
   ["apps", /^command:(terminal|dialer|agent|voice|media|files|launcher|screenshot|dock_\d+)$/u],
 ];
 
@@ -94,7 +88,7 @@ export function areaOf(id) {
   return AREA_RULES.find(([, rule]) => rule.test(id))?.[0] || "system";
 }
 
-function labelOf(section, option, actions = {}) {
+export function labelOf(section, option, actions = {}) {
   const key = idOf(section, option, actions);
   if (LABELS[key]) return LABELS[key];
   const dock = option.match(/^binding_dock_(\d)$/u);
@@ -104,8 +98,9 @@ function labelOf(section, option, actions = {}) {
   return `${section} ${option.replace(/^binding_/u, "")}`.replace(/[_-]/gu, " ");
 }
 
-/** Every key binding in a wayfire.ini text: [{ does, keys, section, option, id, area }]. */
-export function parseShortcuts(ini) {
+/** Every key binding in a wayfire.ini text: [{ does, keys, section, option, id, area }]. LETTERS: what is
+ *  printed on the person's keys (ShortcutKeys.js). */
+export function parseShortcuts(ini, letters = {}) {
   const out = [];
   const seen = new Set();
   const actions = {};
@@ -120,7 +115,7 @@ export function parseShortcuts(ini) {
     if (!kv) continue;
     const [, option, value] = kv;
     if (/^(release_|repeatable_)/u.test(option) || option.startsWith("command_")) continue;
-    const keys = keysOf(value);
+    const keys = keysOf(value, letters);
     if (!keys) continue;
     const does = labelOf(section, option, actions);
     if (seen.has(`${does}|${keys}`)) continue;
@@ -128,6 +123,9 @@ export function parseShortcuts(ini) {
     const id = idOf(section, option, actions);
     out.push({ does, keys, section, option, id, area: areaOf(id) });
   }
+  // The key that changes the keyboard layout is an xkb option, not a binding.
+  const layoutKey = /^\s*xkb_layout\s*=.*,/mu.test(String(ini || "")) && Object.keys(LAYOUT_KEYS).find((option) => new RegExp(`^\\s*xkb_options\\s*=.*${option}\\b`, "mu").test(ini));
+  if (layoutKey) out.push({ does: "switch to the next keyboard layout", keys: LAYOUT_KEYS[layoutKey], section: "input", option: "xkb_options", id: "input:keyboard-layout", area: "system" });
   return out;
 }
 

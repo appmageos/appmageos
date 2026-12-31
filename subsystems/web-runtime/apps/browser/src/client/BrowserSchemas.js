@@ -50,6 +50,223 @@ export const bookmarkSchema = {
   }
 };
 
+export const bookmarkIdSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id"],
+  properties: { id: { type: "string", maxLength: 128 } }
+};
+
+export const bookmarkUpdateSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id"],
+  properties: {
+    id: { type: "string", maxLength: 128 },
+    title: { type: "string", maxLength: 512 },
+    url: { type: "string", maxLength: 8192 },
+    folder: { type: "string", maxLength: 256 }
+  }
+};
+
+export const bookmarkFileSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["filePath"],
+  properties: { filePath: { type: "string", maxLength: 4096 } }
+};
+
+export const savePageSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["filePath"],
+  properties: { tabId: { type: "string", maxLength: 64 }, filePath: { type: "string", maxLength: 4096 } }
+};
+
+export const downloadSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id"],
+  properties: { id: { type: "string", maxLength: 128 } }
+};
+
+export const downloadStartSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["url"],
+  properties: { url: { type: "string", maxLength: 8192 } }
+};
+
+export const settingsSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    homepage: { type: "string", maxLength: 2048 },
+    searchEngine: { type: "string", enum: ["google", "duckduckgo", "bing", "custom"] },
+    searchEngineCustomUrl: { type: "string", maxLength: 2048 },
+    downloadsDir: { type: "string", maxLength: 4096 },
+    defaultZoom: { type: "number", minimum: 0.5, maximum: 2 },
+    restoreTabsOnStartup: { type: "boolean" },
+    trackingPreventionEnabled: { type: "boolean" },
+    memorySaver: { type: "boolean" },
+    discardIdleMinutes: { type: "integer", minimum: 1, maximum: 1440 }
+  }
+};
+
+// percent: that size. change: one step in or out as Ctrl and + or - do, or back to 100 %.
+export const zoomSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    tabId: { type: "string", maxLength: 64 },
+    percent: { type: "integer", minimum: 50, maximum: 200 },
+    change: { type: "string", enum: ["in", "out", "reset"] }
+  }
+};
+
+export const historySearchSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    query: { type: "string", maxLength: 512 },
+    offset: { type: "integer", minimum: 0, maximum: 5000 },
+    limit: { type: "integer", minimum: 1, maximum: 100 }
+  }
+};
+
+export const historyRemoveSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["url"],
+  properties: { url: { type: "string", maxLength: 8192 } }
+};
+
+export const clearDataSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["types", "timeRange"],
+  properties: {
+    types: { type: "array", maxItems: 4, items: { type: "string", enum: ["history", "cookies", "cache", "storage"] } },
+    timeRange: { type: "string", enum: ["hour", "day", "week", "all"] }
+  }
+};
+
+export const reopenSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: { what: { type: "string", enum: ["tab", "window"] } }
+};
+
+export const newWindowSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    private: { type: "boolean" },
+    profileId: { type: "string", maxLength: 64 },
+    url: { type: "string", maxLength: 2048 }
+  }
+};
+
+export const profileCreateSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["name"],
+  properties: { name: { type: "string", maxLength: 60 } }
+};
+
+export const tabMuteSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["muted"],
+  properties: { tabId: { type: "string", maxLength: 64 }, muted: { type: "boolean" } }
+};
+
+export const tabKeepActiveSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["keepActive"],
+  properties: { tabId: { type: "string", maxLength: 64 }, keepActive: { type: "boolean" } }
+};
+
+export const tabMoveSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["position"],
+  properties: { tabId: { type: "string", maxLength: 64 }, position: { type: "integer", minimum: 1, maximum: 1000 } }
+};
+
+export const visibleSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["visible"],
+  properties: { visible: { type: "boolean" } }
+};
+
+export const findSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["query"],
+  properties: {
+    tabId: { type: "string", maxLength: 64 },
+    query: { type: "string", maxLength: 512 },
+    direction: { type: "string", enum: ["next", "previous"] },
+    matchCase: { type: "boolean" }
+  }
+};
+
+export const pageEditSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["action"],
+  properties: { tabId: { type: "string", maxLength: 64 }, action: { type: "string", enum: ["undo", "redo", "cut", "copy", "select-all"] } }
+};
+
+export const copyImageSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["url"],
+  properties: { tabId: { type: "string", maxLength: 64 }, url: { type: "string", maxLength: 8192 } }
+};
+
+export const enabledSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["enabled"],
+  properties: { enabled: { type: "boolean" } }
+};
+
+export const siteSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["site"],
+  properties: { site: { type: "string", maxLength: 2048 } }
+};
+
+export const optionalSiteSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: { site: { type: "string", maxLength: 2048 } }
+};
+
+// Allow is not here: only the person gives a website the camera, the place and the like.
+export const sitePermissionSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["site", "permission", "state"],
+  properties: {
+    site: { type: "string", maxLength: 2048 },
+    permission: { type: "string", enum: ["camera", "microphone", "screen-share", "geolocation", "notifications", "clipboard", "pointer-lock"] },
+    state: { type: "string", enum: ["ask", "block"] }
+  }
+};
+
+export const spellCheckSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["enabled"],
+  properties: { enabled: { type: "boolean" } }
+};
+
 export const navigateSchema = {
   type: "object",
   additionalProperties: false,

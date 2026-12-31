@@ -11,6 +11,5 @@ if [[ -n "$mode" && "$mode" != "submit" ]]; then
   echo "Unsupported argument '$mode': the only option is 'submit'." >&2
   exit 2
 fi
-just write --instance "$instance" /tmp/appmage-live-lib.mjs scripts/test/appmage-live-lib.mjs
-just write --instance "$instance" /tmp/appmage-open-with-live.mjs scripts/test/open-with-live-contract.mjs
-just run --instance "$instance" -- bun /tmp/appmage-open-with-live.mjs "$uid" $mode
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/live-contract-run.sh"
+run_live_contract "$instance" open-with-live-contract "" "$uid" $mode

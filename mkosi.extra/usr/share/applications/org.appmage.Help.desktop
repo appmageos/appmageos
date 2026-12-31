@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Help
+Comment=Guides for AppMageOS and its apps, readable without the internet
+Exec=/usr/bin/os-app-launch org.appmage.Help
+Icon=appmage-help
+Terminal=false
+Type=Application
+Categories=System;Documentation;
+Keywords=help;guide;manual;documentation;
+StartupWMClass=org.appmage.Help

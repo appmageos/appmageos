@@ -69,7 +69,7 @@ test("timezone and hostname mutations use native systemd D-Bus APIs", () => {
   assert.match(source, /org\.freedesktop\.hostname1/);
   assert.match(source, /SetStaticHostname/);
   assert.match(source, /GetAll\("org\.freedesktop\.timedate1"\)/);
-  assert.match(source, /SetNTP/);
+  assert.doesNotMatch(source, /SetNTP/, "network time is an administrator's: Root1 SetAutomaticTime");
 });
 
 test("elevation tokens are app-bound, memory-only, and explicitly revocable", () => {

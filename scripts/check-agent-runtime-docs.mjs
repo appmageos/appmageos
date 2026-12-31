@@ -6,6 +6,7 @@ import { validateAgentSourceMap } from "./lib/check-agent-source-map.mjs";
 import { topLevelCommandNames, unroutedAgentCategories } from "./lib/check-agent-category-routing.mjs";
 import { semanticGuideExampleFindings } from "./lib/check-agent-semantic-guide-examples.mjs";
 import { readAgentSources } from "./lib/agent-catalogue-sources.mjs";
+import { linesThatAskPerson } from "./lib/guides-ask-person.mjs";
 import { voiceClipFindings } from "./lib/voice-clips.mjs";
 import { appDocFile, appDocRefsIn, markdownSection } from "../subsystems/web-runtime/apps/system-ui-server/src/server/ai/catalogue/AgentDocRefs.js";
 
@@ -139,17 +140,27 @@ const appsRoot = path.join(repoRoot, "subsystems/web-runtime/apps");
 const paragraphs = text => text.replace(/^---\n[\s\S]*?\n---\n/u, "").split(/\n\s*\n/u)
   .map(part => part.replace(/\s+/gu, " ").trim().toLowerCase()).filter(part => part.length > 120 && !part.startsWith("|"));
 const otherDocs = new Map();
+const { methods: rpcMethods } = await readAgentSources(repoRoot, "rpc");
+async function checkAsksPerson(name, text) {
+  for (const line of await linesThatAskPerson(text, rpcMethods)) fail(`${name}: shows "${line}", which is refused for the Assistant on a command line; name the os tool's command instead, without os-cfg`);
+}
+await checkAsksPerson("mkosi.extra/etc/skel/agents.md", bootstrap);
 async function collect(dir) {
   for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory() && entry.name !== "node_modules") await collect(full);
-    else if (entry.name.endsWith(".md")) otherDocs.set(path.relative(repoRoot, full), new Set(paragraphs(await readFile(full, "utf8"))));
+    else if (entry.name.endsWith(".md")) {
+      const text = await readFile(full, "utf8");
+      otherDocs.set(path.relative(repoRoot, full), new Set(paragraphs(text)));
+      await checkAsksPerson(path.relative(repoRoot, full), text);
+    }
   }
 }
 await collect(path.join(repoRoot, "project/docs/user"));
 for (const app of await readdir(appsRoot)) await collect(path.join(appsRoot, app, "docs"));
 for (const topic of manifest.topics || []) {
   const text = await readFile(path.join(docsRoot, topic.path), "utf8").catch(() => "");
+  await checkAsksPerson(topic.path, text);
   for (const ref of appDocRefsIn(text)) {
     const found = appDocFile(ref, appContracts.apps, appsRoot);
     if (!found) { fail(`${topic.path}: links unknown app guide '${ref}'`); continue; }

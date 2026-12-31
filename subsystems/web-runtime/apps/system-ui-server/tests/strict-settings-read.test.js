@@ -32,7 +32,7 @@ test("owning settings updates serialize latest state and reject corrupt storage 
   owner.getCurrentUserConfigDir = () => dir;
   owner.systemConfigDir = path.join(dir, "defaults");
   owner.chownToUser = () => {}; owner.watchSettingsFile = () => {};
-  owner.settingsCache = new Map(); owner.handleSettingsChanged = async () => {};
+  owner.settingsCache = new Map(); owner.ownRevisions = new Map(); owner.announceSettings = () => {}; owner.applySettings = async () => ({ outcome: {} });
   Object.defineProperty(owner, "log", { value: { info() {}, warn() {} } });
   try {
     await mkdir(owner.systemConfigDir);

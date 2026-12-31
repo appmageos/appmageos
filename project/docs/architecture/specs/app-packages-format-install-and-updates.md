@@ -170,7 +170,8 @@ directly. In order:
    for this computer itself (loopback).
 8. An update that declares permissions the installed version didn't is
    refused with `PERMISSIONS_ADDED` and the list, until the person accepts
-   (`acceptPermissions`).
+   (`acceptPermissions` names the added permissions the person was shown; a
+   version that wants anything beyond that list is refused again).
 9. Apps and web apps go to `apps/<id>/versions/<slot>/` (`app.json`,
    `package.json` = the envelope, `image.erofs`). The new slot is written in
    full, then `state.json` points at it (atomic). The last 3 slots are kept for

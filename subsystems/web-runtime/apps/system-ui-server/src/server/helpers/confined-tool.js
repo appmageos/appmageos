@@ -16,13 +16,16 @@ export const mustConfine = () => forAnApp() || Boolean(currentActor());
 /**
  * What to start: { command, args, stdio } with stdio for the places behind 0, 1 and 2.
  * All places are paths from open folders (open-places.js): `files` to read, folders to `read` or `write` with everything in
- * them, and folders to `list`, which gives the names in them but no content.
+ * them, and folders to `list`, which gives the names in them but no content. `cwd`: the open folder it works in. (Not as the
+ * `cwd` of spawn: on a release image the kernel lets no other program into this server's open folders, and the one that is
+ * being started is another one already.)
  */
-export function confinedTool(command, args, { files = [], read = [], list = [], write = [] } = {}, confine = mustConfine()) {
-  if (!confine) return { command, ...forChild(args) };
+export function confinedTool(command, args, { files = [], read = [], list = [], write = [], cwd = null } = {}, confine = mustConfine()) {
+  const start = (program, given) => (cwd ? { command: "env", ...forChild(["-C", cwd, program, ...given]) } : { command: program, ...forChild(given) });
+  if (!confine) return start(command, args);
   // (setpriv ends when a named place is missing, so only places that are always there may be added)
   const rules = [["read-file,read-dir,execute", "/usr"], ...files.map((at) => ["read-file", at]), ...read.map((at) => [READ, at]), ...list.map((at) => ["read-dir", at]), ...write.map((at) => [WRITE, at])];
-  return { command: "setpriv", ...forChild(["--no-new-privs", "--landlock-access", "fs", ...rules.flatMap(([rights, at]) => ["--landlock-rule", { before: `path-beneath:${rights}:`, at }]), "--", command, ...args]) };
+  return start("setpriv", ["--no-new-privs", "--landlock-access", "fs", ...rules.flatMap(([rights, at]) => ["--landlock-rule", { before: `path-beneath:${rights}:`, at }]), "--", command, ...args]);
 }
 
 /**

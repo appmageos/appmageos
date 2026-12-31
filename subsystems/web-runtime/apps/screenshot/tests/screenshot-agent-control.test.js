@@ -56,7 +56,7 @@ test("Screenshot clipboard helper streams a file through argv-only process execu
 // 2. Feature Contract Registry & Schema Verification
 // -----------------------------------------------------------------------------
 
-test("ScreenshotTool describes all 7 component commands and 1 state with strict schemas", () => {
+test("ScreenshotTool describes every component command and state with strict schemas", () => {
   const domain = new ScreenshotModel();
   const registry = screenshotContract(domain);
   const description = registry.describe();
@@ -64,6 +64,7 @@ test("ScreenshotTool describes all 7 component commands and 1 state with strict 
   assert.equal(description.schemaVersion, 1);
   const commandIds = description.commands.map(c => c.id).sort();
   assert.deepEqual(commandIds, [
+    "screenshot.camera.choose",
     "screenshot.capture",
     "screenshot.close",
     "screenshot.copy",
@@ -72,6 +73,7 @@ test("ScreenshotTool describes all 7 component commands and 1 state with strict 
     "screenshot.delete",
     "screenshot.edit.close",
     "screenshot.edit.open",
+    "screenshot.edit.redo",
     "screenshot.edit.save",
     "screenshot.edit.undo",
     "screenshot.markup.add",

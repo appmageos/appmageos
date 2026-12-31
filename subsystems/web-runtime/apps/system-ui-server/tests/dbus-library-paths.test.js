@@ -169,7 +169,7 @@ test("Bluetooth: adapter found, pairing agent exported and registered, state sig
   assert.ok(bus.exported[0][1] instanceof fork.interface.Interface);
   assert.deepEqual(agentCalls, [["RegisterAgent", service.agentPath, "KeyboardDisplay"], ["RequestDefaultAgent", service.agentPath]]);
   const matches = bus.calls.filter((m) => m.member === "AddMatch");
-  assert.equal(matches.length, 3);
+  assert.equal(matches.length, 4, "the adapter, a device, one that goes away, and Bluetooth itself starting again");
   assert.ok(matches.every((m) => m instanceof fork.Message && m.destination === "org.freedesktop.DBus" && m.signature === "s"));
   assert.equal(bus.listenerCount("message"), 1);
   const signal = new fork.Message({ type: fork.MessageType.SIGNAL, path: "/org/bluez/hci0", interface: "org.freedesktop.DBus.Properties",
@@ -211,7 +211,7 @@ test("power actions ask logind's Manager on the system bus", async () => {
 test("time settings go through timedate1 on the system bus", async () => {
   const calls = [];
   const buses = mockBus({ objects: { "org.freedesktop.timedate1 /org/freedesktop/timedate1": {
-    "org.freedesktop.timedate1": { SetTimezone: async (...a) => calls.push(["SetTimezone", ...a]), SetNTP: async (...a) => calls.push(["SetNTP", ...a]) },
+    "org.freedesktop.timedate1": { SetTimezone: async (...a) => calls.push(["SetTimezone", ...a]) },
     "org.freedesktop.DBus.Properties": { GetAll: async () => ({ Timezone: new fork.Variant("s", "Asia/Kolkata"), NTP: new fork.Variant("b", true), NTPSynchronized: new fork.Variant("b", false) }) },
   } } });
   const { default: SystemBusSettingsService } = await import("../src/server/services/SystemBusSettingsService.js");

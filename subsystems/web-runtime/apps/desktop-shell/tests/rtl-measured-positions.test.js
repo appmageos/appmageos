@@ -7,9 +7,9 @@ import { CaptureCard } from "../../screenshot/src/client/components/CaptureCard.
 import { flashRects } from "../../system-ui-server/src/client/core/LiveDocument.js";
 
 test("the recording frame sits on the recorded region in every language", () => {
-  const card = Object.assign(Object.create(CaptureCard.prototype), { setRegion() {}, origin: () => ({ x: 0, y: 0 }), cssPerLogical: () => 1, element: {} });
+  const card = Object.assign(Object.create(CaptureCard.prototype), { setRegion() {}, origin: () => ({ x: 0, y: 0 }), cssPerLogical: () => 1, content: {} });
   card.showFrame({ region: { x: 100, y: 50, width: 400, height: 300 } });
-  assert.match(card.element.innerHTML, /style="left:97px;/u);
+  assert.match(card.content.innerHTML, /style="left:97px;/u);
 });
 
 test("the highlight of a change sits on the changed text in every language", () => {

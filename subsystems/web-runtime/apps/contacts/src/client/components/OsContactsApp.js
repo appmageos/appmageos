@@ -2,9 +2,12 @@ import { OsAppShellBase, command, state } from "@appmage/app-sdk";
 import { ContactsStateStore } from "../ContactsStateStore.js";
 import { ContactsSidebar } from "./ContactsSidebar.js";
 import { ContactsListPane } from "./ContactsListPane.js";
+import { ContactsQuestions } from "./ContactsQuestions.js";
 import { ContactsDetailPane } from "./ContactsDetailPane.js";
 import { ContactEditorModal } from "./ContactEditorModal.js";
 import { ContactMergeModal } from "./ContactMergeModal.js";
+import { ContactDuplicatesModal } from "./ContactDuplicatesModal.js";
+import { ContactFileModal } from "./ContactFileModal.js";
 import { ContactListModal } from "./ContactListModal.js";
 import { ContactsModel } from "../ContactsModel.js";
 import { readPaneWidth, writePaneWidth } from "../paneWidths.js";
@@ -15,21 +18,27 @@ import { readPaneWidth, writePaneWidth } from "../paneWidths.js";
  * Provides instant startup, multi-component architecture, 1,500+ contact chunked rendering,
  * and unified communication channel routing.
  */
-// Longer than the slowest contract command, so a settling command can never cause a failed human action.
-const HUMAN_COMMAND_WAIT_MS = 25_000;
+// Longer than the slowest contract command (a sync or a file, 30 s), so a settling command can never cause a failed human action.
+const HUMAN_COMMAND_WAIT_MS = 35_000;
+
+const VCARD_FILES = [".vcf", ".vcard"];
 
 const empty = { type: "object", additionalProperties: false };
 const id = { type: "string", maxLength: 128 };
-const contactIds10 = { type: "array", maxItems: 10, items: id };
 const contactIds50 = { type: "array", maxItems: 50, items: id };
 const contactIds200 = { type: "array", maxItems: 200, items: id };
-const channel = { type: "object", properties: { value: { type: "string", maxLength: 254 }, label: { type: "string", maxLength: 16 } }, required: ["value"], additionalProperties: false };
+const channel = { type: "object", properties: { value: { type: "string", maxLength: 254 }, label: { type: "string", maxLength: 64 } }, required: ["value"], additionalProperties: false };
+const line = { type: "object", properties: { value: { type: "string", maxLength: 500 }, label: { type: "string", maxLength: 64 } }, required: ["value"], additionalProperties: false };
 const fields = {
   displayName: { type: "string", maxLength: 128 },
-  phones: { type: "array", maxItems: 10, items: channel },
-  emails: { type: "array", maxItems: 10, items: channel },
+  phones: { type: "array", maxItems: 50, items: channel },
+  emails: { type: "array", maxItems: 50, items: channel },
   organization: { type: "object", properties: { name: { type: "string", maxLength: 128 }, title: { type: "string", maxLength: 128 } }, additionalProperties: false },
-  notes: { type: "string", maxLength: 2048 }
+  notes: { type: "string", maxLength: 20000 },
+  addresses: { type: "array", maxItems: 50, items: line },
+  websites: { type: "array", maxItems: 50, items: line },
+  birthday: { type: "string", maxLength: 10 },
+  picture: { type: "string", maxLength: 4096 }
 };
 
 export class OsContactsApp extends OsAppShellBase {
@@ -48,7 +57,7 @@ export class OsContactsApp extends OsAppShellBase {
   }, input => this.model.list(input));
 
   searchContacts = command({
-    id: "contacts.search.set", risk: "local-write",
+    id: "contacts.search.set", risk: "local-write", everyday: true,
     description: "Search contacts by text (up to 128 printable characters; empty clears). Verified against an independent ContactsRpc count.",
     inputSchema: { type: "object", properties: { query: { type: "string", maxLength: 128 } }, required: ["query"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -60,7 +69,7 @@ export class OsContactsApp extends OsAppShellBase {
   }, input => this.model.setSearch(input));
 
   filterContacts = command({
-    id: "contacts.filter.set", risk: "local-write",
+    id: "contacts.filter.set", risk: "local-write", everyday: true,
     description: "Change the visible filter: sourceId or listId (exact id, or 'all'), favorites, has-phone, has-email. Only the keys given change.",
     inputSchema: { type: "object", properties: { sourceId: id, listId: id, starred: { type: "boolean" }, hasPhone: { type: "boolean" }, hasEmail: { type: "boolean" } }, additionalProperties: false },
     enabled: () => this.model.ready,
@@ -74,7 +83,7 @@ export class OsContactsApp extends OsAppShellBase {
   }, input => this.model.setFilter(input));
 
   selectContact = command({
-    id: "contacts.select", risk: "local-write",
+    id: "contacts.select", intents: ["show me someone in contacts", "open the contact", "show this contact"], risk: "local-write", everyday: true,
     description: "Open one contact in the detail pane by exact id (it must exist).",
     inputSchema: { type: "object", properties: { contactId: id }, required: ["contactId"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -86,14 +95,16 @@ export class OsContactsApp extends OsAppShellBase {
   }, input => this.model.select(input));
 
   selectContacts = command({
-    id: "contacts.selection.set", risk: "local-write",
-    description: "Set multi-select mode and/or the selection: exact contactIds (in the visible list; at most 200) or allVisible true/false to select or clear every visible contact.",
-    inputSchema: { type: "object", properties: { multiSelect: { type: "boolean" }, contactIds: contactIds200, allVisible: { type: "boolean" } }, additionalProperties: false },
+    id: "contacts.selection.set", risk: "local-write", everyday: true,
+    description: "Set multi-select mode and/or the selection: exact contactIds (visible or selected already; at most 200) or allVisible true/false to select every visible contact or clear the selection. change says what happens with contactIds: replace (the default) selects exactly these, add and remove leave the others as they are, also those a search hides now.",
+    inputSchema: { type: "object", properties: { multiSelect: { type: "boolean" }, contactIds: contactIds200, change: { type: "string", enum: ["replace", "add", "remove"] }, allVisible: { type: "boolean" } }, additionalProperties: false },
     enabled: () => this.model.ready,
     verify: (input, result) => {
           const ids = [...this.model.state.selectedContactIds];
           const visible = this.model.state.contacts.length;
-          const exact = input.contactIds === undefined || (input.contactIds.every(contactId => ids.includes(contactId)) && ids.length === new Set(input.contactIds).size);
+          const wanted = input.contactIds || [];
+          const exact = input.change === "remove" ? !wanted.some(contactId => ids.includes(contactId))
+            : wanted.every(contactId => ids.includes(contactId)) && (input.contactIds === undefined || input.change === "add" || ids.length === new Set(wanted).size);
           const all = input.allVisible === undefined || (input.allVisible ? ids.length === visible : ids.length === 0);
           return { passed: ids.length === result.selectedCount && exact && all, selectedCount: ids.length };
         }
@@ -101,12 +112,39 @@ export class OsContactsApp extends OsAppShellBase {
 
   readContact = command({
     id: "contacts.contact.read", risk: "read",
-    description: "Read one contact's bounded detail (name, phones, emails, organization, notes up to 1024 characters) by exact id from the owning service.",
+    description: "Read one contact's bounded detail (name, phones, emails, organization, addresses, websites, birthday, notes; notesCut says that they go on after 8192 characters, so do not write them back), its lists, and entries: the entries of the accounts it is joined from, with the rawContactId that contacts.contact.split takes. By exact id, from the owning service.",
     inputSchema: { type: "object", properties: { contactId: id }, required: ["contactId"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: (input, result) => ({ passed: result.id === input.contactId })
   }, input => this.model.readContact(input));
+
+  reachContact = command({
+    id: "contacts.contact.reach", risk: "local-write", intents: ["open a WhatsApp chat with a contact", "dial a contact's number", "start an email to a contact"],
+    description: "Do what a contact's Call, WhatsApp and Send Email buttons do: open the Phone app's dial pad, a WhatsApp chat or a new email with one of the contact's numbers or addresses filled in. value is one the contact has; without it, the preferred or first one. Nothing is called or sent: the person does that there.",
+    inputSchema: { type: "object", properties: { contactId: id, way: { type: "string", enum: ["call", "whatsapp", "email"] }, value: { type: "string", maxLength: 254 } }, required: ["contactId", "way"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: (_input, result) => ({ passed: result.opened === true })
+  }, input => this.model.reach(input));
+
+  openWebsite = command({
+    id: "contacts.website.open", risk: "local-write", destinations: { address: "fetch" }, intents: ["open a contact's website"],
+    description: "Open a website of a contact in the Browser, as pressing it does. address is one of the websites in contacts.contact.read, exactly as it is written there.",
+    inputSchema: { type: "object", properties: { contactId: id, address: { type: "string", maxLength: 500 } }, required: ["contactId", "address"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: (_input, result) => ({ passed: result.opened === true })
+  }, input => this.model.openWebsite(input));
+
+  copyContact = command({
+    id: "contacts.contact.copy", risk: "local-write", everyday: true, returns: "own", destinations: { value: "none" }, intents: ["copy a contact's phone number", "copy a contact's details"],
+    description: "Copy a contact to the clipboard as text, as Copy Info does, or only one of its numbers, addresses or websites (value, exactly as in contacts.contact.read).",
+    inputSchema: { type: "object", properties: { contactId: id, value: { type: "string", maxLength: 500 } }, required: ["contactId"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: (_input, result) => ({ passed: result.copied === true })
+  }, input => this.model.copyContact(input));
 
   setFavorite = command({
     id: "contacts.favorite.set", risk: "local-write",
@@ -121,17 +159,17 @@ export class OsContactsApp extends OsAppShellBase {
   }, input => this.model.setFavorite(input));
 
   createContact = command({
-    id: "contacts.contact.create", destinations: { notes: "none" }, risk: "local-write",
-    description: "Create a local contact (displayName required; up to 10 phones and 10 emails; optional organization and notes). Confirmed by reading the new record back.",
-    inputSchema: { type: "object", properties: fields, required: ["displayName"], additionalProperties: false },
+    id: "contacts.contact.create", paths: { picture: "read" }, destinations: { notes: "none", "addresses[].value": "none", "websites[].value": "none" }, risk: "local-write",
+    description: "Create a contact (displayName required; up to 50 phones and 50 emails; optional organization, notes, addresses, websites, birthday (YYYY-MM-DD, or --MM-DD without the year) and picture (path of a picture file in the home folder; it stays on this computer)). sourceId says where it is saved: one of `contacts sources` that is writable; without it, the one marked isDefault. savedIn in the answer says where it went, accountChange in the answer says that the account doesn't have it yet. Confirmed by reading the new record back.",
+    inputSchema: { type: "object", properties: { ...fields, sourceId: id }, required: ["displayName"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: async (_input, result) => ({ passed: this.model.matches(await this.model.fetch(result.contactId), result.expected), contactId: result.contactId })
   }, input => this.model.createContact(input));
 
   updateContact = command({
-    id: "contacts.contact.update", destinations: { notes: "none" }, risk: "local-write",
-    description: "Change fields of one contact by exact id; only the fields given change. Writes the local record only. Confirmed by readback.",
+    id: "contacts.contact.update", paths: { picture: "read" }, destinations: { notes: "none", "addresses[].value": "none", "websites[].value": "none" }, risk: "local-write",
+    description: "Change fields of one contact by exact id; only the fields given change; a list given replaces the whole list. birthday is YYYY-MM-DD, or --MM-DD without the year; picture is the path of a picture file in the home folder and stays on this computer; empty takes either out. The contact changes in its account too when that takes changes (takesChanges in entries of contacts.contact.read: Google, CardDAV, Nextcloud); accountChange in the answer says that the account doesn't have it yet. In other accounts nothing changes. Confirmed by readback.",
     inputSchema: { type: "object", properties: { contactId: id, ...fields }, required: ["contactId"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
@@ -140,9 +178,9 @@ export class OsContactsApp extends OsAppShellBase {
 
   deleteContacts = command({
     id: "contacts.contact.delete", risk: "destructive",
-    description: "DESTRUCTIVE. Delete up to 50 contacts by exact id, on this computer only: a synced contact stays in its account (say so), and sync does not bring it back here. Confirmed by the service no longer returning them.",
+    description: "DESTRUCTIVE. Delete up to 50 contacts by exact id, in their accounts too when those take changes (takesChanges in entries of contacts.contact.read). In other accounts a contact stays and is only hidden here (say so); sync does not bring it back. Confirmed by the service no longer returning them.",
     inputSchema: { type: "object", properties: { contactIds: { ...contactIds50 } }, required: ["contactIds"], additionalProperties: false },
-    enabled: () => this.model.ready && this.model.state.contacts.length > 0,
+    enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: async (_input, result) => {
           const gone = await Promise.all(result.contactIds.map(async contactId => !(await this.model.fetch(contactId))?.id));
@@ -150,10 +188,31 @@ export class OsContactsApp extends OsAppShellBase {
         }
   }, input => this.model.deleteContacts(input));
 
+  decideChange = command({
+    id: "contacts.change.decide", risk: "destructive",
+    description: "Answer for one contact whose change its account refused, or that was deleted in the account and changed here (accountChange in contacts.contact.read, with its choices). retry: send it again. keep: leave it as it is on this computer. restore: put it back into the account. delete: delete it here too.",
+    inputSchema: { type: "object", properties: { contactId: id, choice: { type: "string", enum: ["retry", "keep", "restore", "delete"] } }, required: ["contactId", "choice"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: async (input) => {
+          const contact = await this.model.fetch(input.contactId);
+          return { passed: input.choice === "delete" ? !contact?.id : Boolean(contact?.id) || input.choice === "retry", status: contact?.change?.status ?? null };
+        }
+  }, input => this.model.decideChange(input));
+
+  decideSource = command({
+    id: "contacts.source.decide", risk: "destructive",
+    description: "Answer what an account asks about many contacts at once (questions in contacts sources). Many gone in the account: keep-here (they stay on this computer) or delete-here. Many deleted here: restore (bring them back), keep-there (only hidden here) or delete-there (delete them in the account too). Ask the person first.",
+    inputSchema: { type: "object", properties: { sourceId: id, choice: { type: "string", enum: ["keep-here", "delete-here", "restore", "keep-there", "delete-there"] } }, required: ["sourceId", "choice"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: (input) => ({ passed: !this.model.questionsOf(input.sourceId).some(question => question.choices.includes(input.choice)) })
+  }, input => this.model.decideSource(input));
+
   mergeContacts = command({
     id: "contacts.contact.merge", risk: "destructive",
-    description: "DESTRUCTIVE. Merge 1-10 sources into an exact target; verify survivor identity, combined phone/email data and source redirects.",
-    inputSchema: { type: "object", properties: { targetContactId: id, sourceContactIds: { ...contactIds10 } }, required: ["targetContactId", "sourceContactIds"], additionalProperties: false },
+    description: "DESTRUCTIVE. Merge 1-49 sources into an exact target; verify survivor identity, combined phone/email data and source redirects.", intents: ["merge these contacts", "these two contacts are the same person"],
+    inputSchema: { type: "object", properties: { targetContactId: id, sourceContactIds: { ...contactIds50, maxItems: 49 } }, required: ["targetContactId", "sourceContactIds"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: async (_input, result) => {
@@ -166,6 +225,82 @@ export class OsContactsApp extends OsAppShellBase {
             && redirected.every(contact => contact === null || contact?.id === result.targetContactId), contactId: target?.id ?? null };
         }
   }, input => this.model.mergeContacts(input));
+
+  readDuplicates = command({
+    id: "contacts.duplicates.read", risk: "read",
+    description: "Contacts that may be the same person twice, in groups, with the reason (the same name, or one phone number or email address under names that go together). Nothing changes; join a group with contacts.contact.merge after the person agreed.",
+    inputSchema: empty,
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: (_input, result) => ({ passed: Array.isArray(result.groups) })
+  }, async () => this.model.duplicateSummary(await this.model.duplicates()));
+
+  openDuplicates = command({
+    id: "contacts.duplicates.open", risk: "local-write", intents: ["show duplicate contacts"],
+    description: "Show the contacts that may be the same person twice, as File, Find Duplicates does. Nothing is joined until the person says so.",
+    inputSchema: empty,
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: () => ({ passed: this.store.getState().activeModal === "duplicates" })
+  }, () => this.model.openDuplicates());
+
+  keepApart = command({
+    id: "contacts.duplicates.dismiss", risk: "local-write",
+    description: "Remember that these contacts (two or more) are different people, as the person said: they are not suggested as duplicates again and a sync doesn't join them.",
+    inputSchema: { type: "object", properties: { contactIds: contactIds50 }, required: ["contactIds"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: async (input) => {
+      const { groups } = await this.model.duplicates();
+      return { passed: !groups.some(({ contacts }) => contacts.filter(contact => input.contactIds.includes(contact.id)).length > 1) };
+    }
+  }, input => this.model.keepApart(input));
+
+  openContactsFile = command({
+    id: "contacts.file.open", paths: { file: "read" }, risk: "local-write",
+    description: "Open a .vcf (vCard) file, as File, Import Contacts does: the window shows how many contacts in it are new, known already or can't be read, and where they would be saved. Nothing is added until the person says so.",
+    inputSchema: { type: "object", properties: { file: { type: "string", maxLength: 4096 } }, required: ["file"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: () => ({ passed: this.store.getState().activeModal === "vcard" })
+  }, input => this.model.openFile(input));
+
+  importContactsFile = command({
+    id: "contacts.file.import", paths: { file: "read" }, risk: "local-write",
+    description: "Add the contacts of a .vcf (vCard) file that aren't in Contacts yet. sourceId says where they are saved (source_local: only this computer); without it where new contacts go, which can be an online account. The answer says how many were added, were known already or can't be read, and savedIn.",
+    inputSchema: { type: "object", properties: { file: { type: "string", maxLength: 4096 }, sourceId: id }, required: ["file"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 30_000,
+    verify: async (input, result) => {
+      const left = await this.model.rpc("ContactsRpc.readVcardFile", { filePath: input.file });
+      return { passed: left.new === 0, added: result.added };
+    }
+  }, input => this.model.importFile(input));
+
+  exportContactsFile = command({
+    id: "contacts.file.export", loses: { replace: true }, paths: { file: "write" }, risk: "local-write",
+    description: "Save contacts to a .vcf (vCard) file that other address books can read: contactIds, the selected ones (selected), those of a list (listId), else all. A file that is there already is only replaced with replace.",
+    inputSchema: { type: "object", properties: { file: { type: "string", maxLength: 4096 }, contactIds: contactIds200, selected: { type: "boolean" }, listId: id, replace: { type: "boolean" } }, required: ["file"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 30_000,
+    verify: async (input, result) => {
+      const written = await this.model.rpc("ContactsRpc.readVcardFile", { filePath: input.file });
+      return { passed: written.found === result.count, count: result.count };
+    }
+  }, input => this.model.exportFile(input));
+
+  splitContact = command({
+    id: "contacts.contact.split", risk: "local-write", intents: ["separate the merged contacts"],
+    description: "Undo a wrong merge: take one entry (a rawContactId of entries in contacts.contact.read) out of a joined contact, so that it is a contact of its own again. Nothing is deleted.",
+    inputSchema: { type: "object", properties: { contactId: id, rawContactId: id }, required: ["contactId", "rawContactId"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 20_000,
+    verify: async (input, result) => {
+      const [rest, separated] = await Promise.all([this.model.fetch(result.contactId), this.model.fetch(result.separatedId)]);
+      const has = contact => (contact?.sources || []).some(source => source.rawContactId === input.rawContactId);
+      return { passed: Boolean(separated) && has(separated) && !has(rest), separatedId: result.separatedId };
+    }
+  }, input => this.model.splitContact(input));
 
   createList = command({
     id: "contacts.list.create", risk: "local-write",
@@ -183,7 +318,7 @@ export class OsContactsApp extends OsAppShellBase {
     id: "contacts.list.delete", risk: "destructive",
     description: "Delete one custom list by exact id; contacts stay in the address book.",
     inputSchema: { type: "object", properties: { listId: id }, required: ["listId"], additionalProperties: false },
-    enabled: () => this.model.ready && this.model.state.lists.length > 0,
+    enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: async (_input, result) => {
           const lists = await this.model.rpc("ContactsRpc.listLists", {});
@@ -195,7 +330,7 @@ export class OsContactsApp extends OsAppShellBase {
     id: "contacts.list.membership.set", risk: "local-write",
     description: "Add or remove up to 50 contacts from one custom list by exact ids. Confirmed by listing the list's members.",
     inputSchema: { type: "object", properties: { listId: id, contactIds: { ...contactIds50 }, isMember: { type: "boolean" } }, required: ["listId", "contactIds", "isMember"], additionalProperties: false },
-    enabled: () => this.model.ready && this.model.state.lists.length > 0,
+    enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: async (_input, result) => {
           const present = await this.model.memberIds(result.listId, result.contactIds);
@@ -219,7 +354,7 @@ export class OsContactsApp extends OsAppShellBase {
     inputSchema: empty,
     enabled: () => Boolean(this.store),
     verify: () => ({ passed: this.store.getState().activeModal === "editor" })
-  }, () => { this.store.openEditorModal(null); return { opened: true, created: false }; });
+  }, () => this.model.openEditor());
 
   titlebarSpec() {
     const state = () => this.store?.getState?.() || {};
@@ -355,8 +490,23 @@ export class OsContactsApp extends OsAppShellBase {
       position: absolute; inset-block-end: 16px; inset-inline: 0; margin-inline: auto; inline-size: fit-content; max-inline-size: calc(100% - 32px);
       padding: 8px 14px; border-radius: var(--os-radius-sm, 8px); background: var(--os-surface-overlay, #181822); color: var(--os-text-primary, #fff);
       border: 1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-inline-start: 3px solid var(--os-danger, #c42b1c);
-      font-size: var(--os-text-sm, 13px); z-index: 50; box-shadow: 0 6px 20px rgba(0,0,0,0.3);
+      font-size: var(--os-text-sm, 13px); z-index: 10000; box-shadow: var(--os-shadow-lg, 0 6px 20px rgba(0,0,0,0.3));
     }
+    .contacts-question {
+      padding: 10px 14px; background: color-mix(in srgb, var(--os-warning, #f59e0b) 14%, var(--os-surface-1, #1c1c24));
+      border-block-end: 1px solid var(--os-border-color, rgba(255,255,255,0.08)); font-size: var(--os-text-sm, 13px); line-height: 1.4;
+    }
+    .contacts-question-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 8px; }
+    .contacts-question-choices button {
+      padding: 5px 10px; border-radius: var(--os-radius-sm, 8px); border: 1px solid var(--os-border-color, rgba(255,255,255,0.15));
+      background: var(--os-surface-2, rgba(255,255,255,0.08)); color: var(--os-text-primary, #fff); font-size: var(--os-text-xs, 12px); cursor: pointer;
+    }
+    .contacts-question-choices button:hover { background: color-mix(in srgb, var(--os-accent, #6366f1) 24%, var(--os-surface-2, transparent)); }
+    .contacts-question-choices button:active { transform: scale(0.98); }
+    .contacts-question-choices button:disabled { opacity: 0.5; }
+    .contacts-duplicate { padding: 12px 14px; border: 1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius: var(--os-radius-sm, 8px); background: var(--os-surface-2, rgba(255,255,255,0.04)); }
+    .contacts-duplicate-person { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-block-start: 6px; font-size: var(--os-text-sm, 13px); overflow-wrap: anywhere; }
+    .contacts-duplicate-person span { color: var(--os-text-secondary, #94a3b8); }
     .contacts-notice[hidden] { display: none; }
     @keyframes spin {
       100% { transform: rotate(360deg); }
@@ -380,6 +530,8 @@ export class OsContactsApp extends OsAppShellBase {
     this.detailPane = null;
     this.editorModal = null;
     this.mergeModal = null;
+    this.duplicatesModal = null;
+    this.fileModal = null;
     this.listModal = null;
     this.destroyed = false;
     this.applyStyles("OsContactsApp-style", this.constructor.styles);
@@ -397,9 +549,14 @@ export class OsContactsApp extends OsAppShellBase {
         label: "File",
         items: [
           { label: "New Contact", shortcut: "Ctrl+N", action: () => this.store?.openEditorModal(null) },
+          { label: "Find Duplicates", commandId: "contacts.duplicates.open" },
+          { separator: true },
+          { label: "Import Contacts...", action: () => this.chooseImport() },
+          { label: "Export Contacts...", action: () => this.chooseExport() },
+          { separator: true },
           { label: "Sync Contacts", shortcut: "F5", commandId: "contacts.sync.now" },
           { separator: true },
-          { label: "Close Window", action: () => window.AppMageWindow?.control("close") || window.close?.() }
+          { label: "Close Window", action: () => this.closeWindow() }
         ]
       },
       {
@@ -413,7 +570,7 @@ export class OsContactsApp extends OsAppShellBase {
         label: "View",
         items: [
           { label: "Filter: Favorites", commandId: "contacts.filter.set", commandInput: { starred: true } },
-          { label: "Filter: All", commandId: "contacts.filter.set", commandInput: { sourceId: "all", listId: "all", starred: false } }
+          { label: "Filter: All", commandId: "contacts.filter.set", commandInput: { sourceId: "all", listId: "all", starred: false, hasPhone: false, hasEmail: false } }
         ]
       }
     ]);
@@ -425,9 +582,13 @@ export class OsContactsApp extends OsAppShellBase {
     // Child components share the store created above.
     this.sidebar = new ContactsSidebar(this.store);
     this.listPane = await this.initializeChild(new ContactsListPane(this.store));
+    this.questions = new ContactsQuestions(this.store, (key, params) => this.t(key, params));
+    this.listPane.container.prepend(this.questions.container);
     this.detailPane = new ContactsDetailPane(this.store);
-    this.editorModal = new ContactEditorModal(this.store, this.appClient);
+    this.editorModal = new ContactEditorModal(this.store, this.appClient, { choosePicture: () => this.showFileSelectorDialog("open-file", [".png", ".jpg", ".jpeg", ".webp"], { title: this.t("Choose Picture") }) });
     this.mergeModal = new ContactMergeModal(this.store);
+    this.duplicatesModal = new ContactDuplicatesModal(this.store, (key, params) => this.t(key, params));
+    this.fileModal = new ContactFileModal(this.store, (key, params) => this.t(key, params));
     this.listModal = new ContactListModal(this.store);
 
     // Saved widths from localStorage
@@ -467,6 +628,8 @@ export class OsContactsApp extends OsAppShellBase {
     // Mount Modals
     workspace.appendChild(this.editorModal.container);
     workspace.appendChild(this.mergeModal.container);
+    workspace.appendChild(this.duplicatesModal.container);
+    workspace.appendChild(this.fileModal.container);
     workspace.appendChild(this.listModal.container);
 
     // One notice for load failures (kept until the next good load) and failed actions (a few seconds).
@@ -490,9 +653,9 @@ export class OsContactsApp extends OsAppShellBase {
     if (socket) {
       this._openTabSocket = socket;
       this._openTabHandler = (data) => {
-        if (data?.appId === "org.appmage.Contacts" && data?.contactId) {
-          this.store.run("contacts.select", { contactId: data.contactId });
-        }
+        if (data?.appId !== "org.appmage.Contacts") return;
+        if (data.contactId) this.store.run("contacts.select", { contactId: data.contactId });
+        if (data.filePath) void this.openFile(data.filePath);
       };
       socket.on("app:open-tab", this._openTabHandler);
     }
@@ -504,13 +667,33 @@ export class OsContactsApp extends OsAppShellBase {
       if (initialContactId) {
         this.store.run("contacts.select", { contactId: initialContactId });
       }
+      if (this.launchIntent.file) void this.openFile(this.launchIntent.file);
     });
+  }
+
+  /** The dialog says what went wrong, so nothing is thrown at the person here. */
+  async openFile(file) {
+    const { activeModal, modalData } = this.store.getState();
+    if (activeModal === "vcard" && modalData.file === file && modalData.found) return;   // a fresh window can be told twice
+    await this.executeCommand("contacts.file.open", { file }).catch(error => { if (error?.code === "DIALOG_OPEN") this.store.showFailure(this.store.wordsFor(null, error)); });
+  }
+
+  async chooseImport() {
+    const file = await this.showFileSelectorDialog("open-file", VCARD_FILES, { title: this.t("Import Contacts") });
+    if (file) await this.openFile(file);
+  }
+
+  /** The selected contacts, or all of them. */
+  async chooseExport() {
+    const selected = this.store.getState().selectedContactIds.size > 0;
+    const file = await this.showFileSelectorDialog("save-file", VCARD_FILES, { suggestedName: `${this.t("Contacts")}.vcf`, defaultExtension: ".vcf", title: this.t("Export Contacts") });
+    if (file) await this.executeCommand("contacts.file.export", { file, replace: true, ...(selected ? { selected } : {}) }).catch(() => {});   // the file picker asked before replacing
   }
 
   /** The notice text for a state: a failed list load first, then a fresh failed action; "" when there is nothing to report. */
   static noticeText(state, t, { freshError }) {
-    if (state.lastRefresh?.ok === false) return t("Contacts could not be loaded: {reason}", { reason: state.lastRefresh.error || "" });
-    if (freshError && state.error) return t("Something went wrong: {reason}", { reason: state.error });
+    if (state.lastRefresh?.ok === false) return t("Contacts could not be loaded. Try again in a moment.");
+    if (freshError && state.error) return state.error;
     return "";
   }
 
@@ -603,9 +786,12 @@ export class OsContactsApp extends OsAppShellBase {
     if (this._openTabSocket && this._openTabHandler) this._openTabSocket.off?.("app:open-tab", this._openTabHandler);
     this.sidebar?.destroy?.();
     // The shared parent lifecycle owns the managed list pane.
+    this.questions?.destroy();
     this.detailPane?.destroy?.();
     this.editorModal?.destroy?.();
     this.mergeModal?.destroy?.();
+    this.duplicatesModal?.destroy();
+    this.fileModal?.destroy();
     this.listModal?.destroy?.();
     this.model?.dispose();
     this.store?.dispose();

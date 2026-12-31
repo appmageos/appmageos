@@ -10,13 +10,13 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findChrome } from "../../system-ui-server/tests/helpers/titlebar-layout.js";
+import { browserFonts } from "../../../../../scripts/lib/test-browser-fonts.mjs";
 
 const exec = promisify(execFile);
 const ASSETS = new URL("../../system-ui-server/src/client/assets/", import.meta.url).pathname;
 const WIDTHS = [320, 360, 480, 600];
-// The two parts of the kit that the control box uses.
-const CORE = new URL("../../system-ui-server/src/client/core/", import.meta.url).pathname;
-const SDK = `data:text/javascript,${encodeURIComponent(`export * from "file://${CORE}Security.js"; export * from "file://${CORE}TextFieldKeys.js";`)}`;
+const SECURITY = new URL("../../system-ui-server/src/client/core/Security.js", import.meta.url).pathname; // the escape helper it imports
+const KEYS = new URL("../../system-ui-server/src/client/core/TextFieldKeys.js", import.meta.url).pathname;
 const CONTROL_BOX = new URL("../src/client/components/AgentControlBox.js", import.meta.url).pathname;
 
 async function loadStyles() {
@@ -59,6 +59,8 @@ const COMPOSER = `<div class="aga-composer"><div class="aga-composer-container">
 const CHAT = `<div class="aga-row user"><div class="aga-col"><div class="aga-bubble user">Summarize https://example.com/a/very/long/path/that/never/breaks/naturally/at/all/in/a/narrow/window please</div></div></div>
   <div class="aga-row assistant"><div class="aga-col"><div class="aga-bubble assistant"><p>Here it is.</p><pre><code>const aVeryLongLineOfCode = someFunction(withMany, argumentsThatDoNot, fitOnAPhoneScreen);</code></pre></div></div></div>`;
 
+const SDK = `data:text/javascript,${encodeURIComponent(`export * from "file://${SECURITY}"; export * from "file://${KEYS}";`)}`; // the two parts of the kit the control box uses
+
 function page({ styles, body, width }) {
   const link = (file) => `<link rel="stylesheet" href="file://${join(ASSETS, file)}">`;
   return `<!doctype html><html data-bs-theme="dark" data-theme="dark"><head><meta charset="utf-8">${link("framework-tokens.css")}${link("themes.css")}${link("bootstrap-icons.css")}${link("framework-base.css")}${link("theme-ux.css")}<style>${styles}</style><style>
@@ -100,7 +102,7 @@ async function measure(browser, html, width, work) {
   await writeFile(file, html);
   const args = ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--allow-file-access-from-files",
     `--user-data-dir=${join(work, "profile")}`, "--window-size=1000,900", "--virtual-time-budget=5000", "--dump-dom", `file://${file}`];
-  const { stdout } = await exec(browser, args, { timeout: 60_000, maxBuffer: 8 << 20 });
+  const { stdout } = await exec(browser, args, { env: await browserFonts(work), timeout: 60_000, maxBuffer: 8 << 20 });
   const json = stdout.match(/<pre id="out">([\s\S]*?)<\/pre>/u)?.[1] ?? "";
   if (!json) throw new Error(`headless Chrome gave no result at ${width} px`);
   return JSON.parse(json.replace(/&quot;/gu, '"').replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&amp;/gu, "&"));

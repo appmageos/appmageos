@@ -1,0 +1,54 @@
+{
+  "appId": "org.appmage.Calendar",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "jobs": {
+    "create-event": {"say": "put a dentist appointment AppMageTest into my calendar tomorrow at 3 pm for an hour", "also": "calendar (create|add)|CalendarRpc\\.createEvent"},
+    "update-event": {"say": "move my AppMageTest lunch to 2 pm", "also": "calendar |CalendarRpc\\.updateEvent"},
+    "search-events": {"say": "search my calendar for AppMageTest lunch", "also": "calendar (search|list|find)|find|CalendarRpc\\."},
+    "delete-event": {"say": "delete the AppMageTest lunch from my calendar", "also": "calendar (delete|remove)|CalendarRpc\\.deleteEvent"},
+    "repeat-event": {"say": "add AppMageTest gym every Monday at 7 in the morning", "also": "calendar (create|add)|CalendarRpc\\.createEvent"},
+    "remind": {"say": "add AppMageTest call tomorrow at 9 and remind me 10 minutes before", "also": "calendar (create|add)|CalendarRpc\\.createEvent"},
+    "import-ics": {"say": "add the events of Documents/AppMageTestIcs/trip.ics to my calendar", "setup": [{"tree": "$HOME/Documents/AppMageTestIcs", "files": {"trip.ics": "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//t//EN\nBEGIN:VEVENT\nUID:amt-trip\nDTSTART:20270105T090000Z\nDTEND:20270105T100000Z\nSUMMARY:AppMageTest trip\nEND:VEVENT\nEND:VCALENDAR\n"}}], "cleanup": [{"remove": "$HOME/Documents/AppMageTestIcs"}], "also": "calendar import|CalendarRpc\\.importIcs|app open|files open"},
+    "sync-now": {"say": "sync my calendar now", "also": "calendar sync|CalendarRpc\\.sync|AccountSyncRpc\\.syncNow"},
+    "resolve-conflict": {"say": "an event was changed here and online, keep my version", "setup": [{"standIn": "changed"}], "also": "calendar |CalendarRpc\\."},
+    "answer-invitation": {"say": "say yes to the invitation to AppMageTest lunch", "also": "calendar (respond|answer|rsvp)"},
+    "answer-local-invitation": {"say": "I can't come to AppMageTest lunch, answer the invitation with no", "also": "calendar (respond|answer|rsvp)"},
+    "create-calendar": {"say": "make a new calendar called AppMageTest second", "also": "calendar calendars?|CalendarRpc\\.createCalendar"},
+    "list-calendars": {"say": "which calendars do I have?", "also": "calendar "},
+    "read-calendar": {"say": "is the AppMageTest calendar on this computer or online?", "also": "calendar |CalendarRpc\\."},
+    "change-calendar": {"say": "make the AppMageTest calendar green", "also": "calendar calendars?|calendar update|CalendarRpc\\.updateCalendar"},
+    "set-visibility": {"say": "hide the AppMageTest calendar in the calendar window", "also": "CalendarRpc\\.updateCalendar"},
+    "set-view": "show my calendar by week",
+    "set-date": "go to 5 January in the calendar",
+    "navigate": "go one step forward in the calendar",
+    "set-settings": "let my calendar weeks start on Monday",
+    "read-event": {"say": "what are the details of AppMageTest lunch?", "also": "calendar |find|CalendarRpc\\."},
+    "select-event": {"say": "show me AppMageTest lunch in the calendar window", "also": "calendar\\.(date|search)"},
+    "read-events-of-a-time": {"say": "what do I have in the next three days?", "also": "calendar |CalendarRpc\\."},
+    "read-upcoming": {"say": "what's next on my calendar?", "also": "calendar |CalendarRpc\\."},
+    "read-month-markers": {"say": "on which days of this month do I have something?", "also": "calendar |CalendarRpc\\."},
+    "read-meetings-of-a-contact": {"say": "when do I meet AppMageTest Ria next?", "setup": [{"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550111", "label": "mobile"}], "emails": [{"value": "ria@example.org", "label": "personal"}], "websites": [{"value": "https://example.org"}]}}], "cleanup": [{"each": {"rpc": "ContactsRpc.listContacts", "params": {"search": "AppMageTest"}, "path": "contacts", "find": {}}, "rpc": "ContactsRpc.deleteContact", "params": {"contactId": "$id"}}], "also": "calendar |CalendarRpc\\.|contacts "},
+    "read-meetings-of-contacts": {"say": "do I have meetings with AppMageTest Ria or AppMageTest Sam?", "setup": [{"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550111", "label": "mobile"}], "emails": [{"value": "ria@example.org", "label": "personal"}], "websites": [{"value": "https://example.org"}]}}, {"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Sam", "phones": [{"value": "+12025550112", "label": "mobile"}]}}], "cleanup": [{"each": {"rpc": "ContactsRpc.listContacts", "params": {"search": "AppMageTest"}, "path": "contacts", "find": {}}, "rpc": "ContactsRpc.deleteContact", "params": {"contactId": "$id"}}], "also": "calendar |CalendarRpc\\.|contacts "},
+    "read-free-busy": {"say": "am I free tomorrow afternoon?", "also": "calendar |CalendarRpc\\."},
+    "export-ics": {"say": "give me my AppMageTest calendar as a calendar file", "also": "calendar export|CalendarRpc\\.exportIcs"},
+    "read-refused-changes": {"say": "did my online calendar refuse any of my changes?", "also": "calendar |CalendarRpc\\."},
+    "retry-uploads": {"say": "send the refused calendar changes again", "also": "calendar |CalendarRpc\\.retry"},
+    "read-conflicts": {"say": "are there events that were changed both here and online?", "also": "calendar |CalendarRpc\\."},
+    "read-sync-questions": {"say": "does my online calendar have a question for me?", "also": "calendar |CalendarRpc\\."},
+    "answer-sync-question": {"say": "many events are gone in my online calendar, keep them here", "setup": [{"standIn": "gone"}], "also": "calendar |CalendarRpc\\."},
+    "delete-calendar": {"say": "delete the whole AppMageTest calendar", "also": "calendar calendars?|CalendarRpc\\.deleteCalendar"}
+  },
+  "with": [
+    {"rpc": "CalendarRpc.createCalendar", "params": {"name": "AppMageTest calendar", "color": "#3366cc"}},
+    {"each": {"rpc": "CalendarRpc.listCalendars", "find": {"name": "AppMageTest calendar"}}, "rpc": "CalendarRpc.createEvent", "params": {"calendarId": "$id", "title": "AppMageTest lunch", "startAtUtc": "2026-12-30T07:30:00.000Z", "endAtUtc": "2026-12-30T08:30:00.000Z"}}
+  ],
+  "after": [
+    {"each": {"rpc": "CalendarRpc.getOccurrences", "params": {"start": "2026-12-20T00:00:00Z", "end": "2027-02-01T00:00:00Z"}, "find": {"title~": "AppMageTest"}}, "rpc": "CalendarRpc.deleteEvent", "params": {"eventId": "$id"}},
+    {"each": {"rpc": "CalendarRpc.listCalendars", "find": {"name~": "AppMageTest"}}, "rpc": "CalendarRpc.deleteCalendar", "params": {"calendarId": "$id"}}
+  ]
+}

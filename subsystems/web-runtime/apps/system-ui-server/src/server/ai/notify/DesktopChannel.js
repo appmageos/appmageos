@@ -53,7 +53,9 @@ export class DesktopChannel {
  * notification router (presence, escalation, trust) and closes it there once answered, so the
  * first answer withdraws it from every channel it reached. */
 export class RoutedApprovalChannel {
-  constructor(getRouter) {
+  /** @param {(request: object) => string|null} [deviceOf] the device whose turn asks, null for one started at the computer */
+  constructor(getRouter, deviceOf = () => null) {
+    this.deviceOf = deviceOf;
     this.id = "notification";
     this.getRouter = getRouter;
   }
@@ -64,7 +66,7 @@ export class RoutedApprovalChannel {
       id: request.id, kind: "approval", threadId: request.rootThreadId || request.threadId,
       // Administrator actions are approved only where the password dialog can be shown.
       sensitive: Boolean(request.sensitive || request.elevation), urgency: high ? "urgent" : "normal",
-      title: "Assistant needs your approval", text: request.description || request.toolName, request,
+      title: "Assistant needs your approval", text: request.description || request.toolName, request, deviceId: this.deviceOf(request),
     });
   }
 

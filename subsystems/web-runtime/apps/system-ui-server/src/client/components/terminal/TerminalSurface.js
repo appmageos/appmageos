@@ -1,4 +1,5 @@
 import { DesktopComponentBase } from "../DesktopComponentBase.js";
+import { EDIT_MENU_EVENT, openEditMenu } from "../../core/EditMenu.js";
 
 let libraryPromise = null;
 
@@ -27,13 +28,16 @@ function isApplicationShortcut(event) {
   const key = String(event.key || "").toLowerCase();
   const primary = event.ctrlKey || event.metaKey;
   if (event.altKey && /^[1-9]$/.test(key)) return true;
-  if (!primary) return key === "f2";
+  if (!primary) return false; // F2 and the other function keys are the program's
   if (key === "tab" || key === "pageup" || key === "pagedown") return true;
-  return event.shiftKey && ["a", "c", "f", "k", "n", "t", "v", "w"].includes(key);
+  return event.shiftKey && ["a", "c", "f", "k", "n", "r", "t", "v", "w"].includes(key);
 }
 
 /** OSC 52 bounds (docs/usage.md "Program output can't reach the clipboard"): at most this many decoded characters. */
 export const OSC52_MAX_CHARS = 100000;
+
+/** Width of the scrollbar in pixels. xterm's own is 14 wide and takes no page style. */
+export const SCROLLBAR_WIDTH = 8;
 // UTF-8 is at most 4 bytes a character, base64 4 characters per 3 bytes: anything longer can't be within the limit
 const OSC52_MAX_ENCODED = Math.ceil((OSC52_MAX_CHARS * 4) / 3) + 4;
 
@@ -77,18 +81,91 @@ export function isMultilinePaste(text) {
   return /[\r\n]/u.test(String(text ?? "").replace(/[\r\n]+$/u, ""));
 }
 
-const isWebLink = uri => { try { return ["http:", "https:"].includes(new URL(uri).protocol); } catch { return false; } };
+/** Ctrl with +, - or 0 (also on the number pad): "in", "out", "reset", or null. Ctrl+_ stays the program's. */
+export function zoomKey(event) {
+  if (event.type !== "keydown" || event.altKey || !(event.ctrlKey || event.metaKey)) return null;
+  if (event.key === "+" || (event.key === "=" && !event.shiftKey)) return "in";
+  if (event.shiftKey) return null;
+  return event.key === "-" ? "out" : event.key === "0" ? "reset" : null;
+}
+
+const FONT_SIZES = [6, 40];
+const LINK_ROWS = 24;
+const WEB_ADDRESS = /https?:\/\/[^\s"'<>`{}|\\^\u0000-\u001f]+/giu;
+
+const ADDRESS_MAX = 8192;
+
+/** An address without what the sentence around it added: punctuation, and a closing bracket that was not opened in it. */
+function trimAddress(address) {
+  const open = { ")": 0, "]": 0 }; // for each kind, the brackets opened minus those closed
+  for (const character of address) {
+    if (character === "(") open[")"] += 1;
+    else if (character === "[") open["]"] += 1;
+    else if (character in open) open[character] -= 1;
+  }
+  let end = address.length;
+  for (; end > 0; end -= 1) {
+    const last = address[end - 1];
+    if (last in open ? open[last] >= 0 : !".,;:!?*".includes(last)) break;
+    if (last in open) open[last] += 1;
+  }
+  return address.slice(0, end);
+}
+
+/**
+ * The plain web addresses on a line of an xterm buffer (`y` counts from 1, as in xterm's link providers), also those
+ * that go on over wrapped lines. Each has its text and its first and last cell.
+ */
+export function webAddresses(buffer, y) {
+  let first = y - 1, last = y - 1;
+  while (first > 0 && y - 1 - first < LINK_ROWS && buffer.getLine(first)?.isWrapped) first -= 1;
+  while (last - (y - 1) < LINK_ROWS && buffer.getLine(last + 1)?.isWrapped) last += 1;
+  let text = "";
+  const cells = []; // for each character of `text`, its cell
+  for (let row = first; row <= last; row += 1) {
+    const line = buffer.getLine(row);
+    for (let column = 0; line && column < line.length; column += 1) {
+      const cell = line.getCell(column);
+      if (!cell || cell.getWidth() === 0) continue; // the second half of a wide character
+      const characters = cell.getChars() || " ";
+      text += characters;
+      for (let index = 0; index < characters.length; index += 1) cells.push({ x: column + 1, y: row + 1 });
+    }
+  }
+  // An address that goes on beyond the rows read here is not a link: only a part of it would open.
+  const cut = [buffer.getLine(first)?.isWrapped && 0, buffer.getLine(last + 1)?.isWrapped && text.length];
+  return [...text.matchAll(WEB_ADDRESS)]
+    .filter(match => match[0].length <= ADDRESS_MAX && match.index !== cut[0] && match.index + match[0].length !== cut[1])
+    .map(match => ({ index: match.index, text: trimAddress(match[0]) }))
+    .filter(found => webLink(found.text))
+    .map(found => ({ text: found.text, range: { start: cells[found.index], end: cells[found.index + found.text.length - 1] } }))
+    .filter(({ range }) => range.start.y <= y && range.end.y >= y);
+}
+
+/**
+ * What a web address really is: `href` is shown and opened, the same text in both places. It is plain ASCII: a name in
+ * other letters is written out (xn--), and characters that are invisible or turn the text around are percent-encoded.
+ * `host` is the place in it that says whose site it is. Null for anything that isn't a web address.
+ */
+export function webLink(uri) {
+  let url;
+  try { url = new URL(uri); } catch { return null; }
+  if (!["http:", "https:"].includes(url.protocol)) return null;
+  const names = url.href.indexOf("//") + 2, start = url.username || url.password ? url.href.indexOf("@", names) + 1 : names;
+  return { href: url.href, host: [start, start + url.host.length] };
+}
 
 export class TerminalSurface extends DesktopComponentBase {
   static styles = `
     .ots-root { --ots-terminal-bg: #f7f7f8; inline-size: 100%; block-size: 100%; min-inline-size: 0; min-block-size: 0; overflow: hidden; background: var(--ots-terminal-bg); position: relative; }
     [data-bs-theme="dark"] .ots-root { --ots-terminal-bg: #101216; }
     .ots-root .xterm { inline-size: 100%; block-size: 100%; padding: 0; background: var(--ots-terminal-bg); }
-    .ots-root .xterm-viewport { background: var(--ots-terminal-bg) !important; scrollbar-color: rgba(127,127,127,.35) transparent; }
+    .ots-root .xterm-viewport { background: var(--ots-terminal-bg) !important; }
     .ots-prompt { position: absolute; inset-inline: 0; inset-block-start: 0; z-index: 5; display: flex; justify-content: center; padding: 12px; pointer-events: none; }
-    .ots-prompt-box { pointer-events: auto; max-inline-size: min(520px, 100%); background: var(--bs-body-bg); color: var(--bs-body-color); border: 1px solid var(--bs-border-color); border-radius: 10px; box-shadow: 0 8px 30px rgba(0,0,0,.35); padding: 12px 14px; display: grid; gap: 8px; animation: ots-prompt-in .14s ease-out; }
+    .ots-prompt-box { pointer-events: auto; max-inline-size: min(520px, 100%); background: var(--bs-body-bg); color: var(--bs-body-color); border: 1px solid var(--bs-border-color); border-radius: var(--os-radius-lg, 10px); box-shadow: var(--os-shadow-lg, 0 8px 30px rgba(0,0,0,.35)); padding: 12px 14px; display: grid; gap: 8px; animation: ots-prompt-in var(--os-motion-duration-fast, .14s) ease-out; }
     .ots-prompt-message { margin: 0; font-weight: 600; font-size: var(--os-text-sm); }
     .ots-prompt-detail { margin: 0; font-family: var(--app-font-terminal, monospace); font-size: var(--os-text-xs, 12px); white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 7.5em; overflow: auto; color: var(--bs-secondary-color); }
+    .ots-prompt-host { color: var(--bs-body-color); }
     .ots-prompt-actions { display: flex; gap: 8px; justify-content: flex-end; }
     @keyframes ots-prompt-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
     .ots-placeholder { block-size: 100%; display: grid; place-items: center; color: var(--bs-secondary-color); font-size: var(--os-text-sm); }
@@ -108,6 +185,7 @@ export class TerminalSurface extends DesktopComponentBase {
     this.lastNotificationAt = 0;
     this.replaying = false;
     this.prompt = null;
+    this.zoomSteps = 0;
     this._dataHandler = payload => {
       if (payload?.sessionId === this.session?.id) this.terminal?.write(payload.data || "");
     };
@@ -129,6 +207,17 @@ export class TerminalSurface extends DesktopComponentBase {
     this.container.appendChild(this.el("div", "ots-placeholder", this.t("Starting terminal…")));
     this.container.addEventListener("pointerdown", () => this.focus());
     this.container.addEventListener("click", () => this.focus());
+    // The same menu as a text field's, with the terminal's own Copy and Paste. A program that uses the mouse gets the
+    // right button itself; Shift opens the menu there, as in other terminals.
+    this.container.addEventListener("contextmenu", event => {
+      if (!event.target?.closest?.(".xterm")) return;
+      event.preventDefault();
+      if ((this.terminal?.modes?.mouseTrackingMode || "none") !== "none" && !event.shiftKey) return;
+      openEditMenu(this.terminal.textarea, { x: event.clientX, y: event.clientY }, this.editMenuItems());
+    });
+    this.container.addEventListener(EDIT_MENU_EVENT, event => {
+      if (event.target === this.terminal?.textarea) event.detail.items = this.editMenuItems();
+    });
     // every native paste (context menu, middle click, the browser's own key binding) takes the one safe paste path
     this.container.addEventListener("paste", event => {
       if (!event.target?.closest?.(".xterm")) return;
@@ -144,6 +233,8 @@ export class TerminalSurface extends DesktopComponentBase {
   async connect(session, settings = {}) {
     this.session = session;
     this.streamToken = session.streamToken;
+    const steps = settings.textZoom?.[session.profile] || 0; // before any wait: a key pressed meanwhile counts from here
+    if (steps !== (this.zoomSteps || 0)) this.setZoom(steps);
     await this.prepare(settings);
     this.dismissPrompt();
     this.terminal.reset();
@@ -163,22 +254,26 @@ export class TerminalSurface extends DesktopComponentBase {
   async createTerminal(settings) {
     const { xterm, fit, search, unicode } = await loadTerminalLibraries();
     this.container.replaceChildren();
+    this.defaultFontSize = Number(settings.fontSize || 13);
+    // Every link, marked by the program or plain text: its real address on hover, opened only after the person confirms it.
+    const link = {
+      activate: (event, uri) => this.confirmOpenLink(uri),
+      hover: (event, uri) => {
+        if (this.container) this.container.title = uri.length <= ADDRESS_MAX && webLink(uri)?.href || "";
+      },
+      leave: () => this.container?.removeAttribute("title")
+    };
     this.terminal = new xterm.Terminal({
       allowProposedApi: false,
       convertEol: false,
       cursorBlink: settings.cursorBlink !== false,
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--app-font-terminal").trim() || '"JetBrains Mono", "Noto Sans Mono", monospace',
-      fontSize: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--app-font-terminal-size")) || Number(settings.fontSize || 13),
+      fontSize: this.fontSize(),
       minimumContrastRatio: 4.5,
       scrollback: Number(settings.scrollback || 10000),
       theme: this.resolveTheme(),
-      // OSC 8 links: http(s) only, real address on hover, opened only after the user confirms it
-      linkHandler: {
-        allowNonHttpProtocols: false,
-        activate: (event, uri) => this.confirmOpenLink(uri),
-        hover: (event, uri) => { if (this.container) this.container.title = uri; },
-        leave: () => this.container?.removeAttribute("title")
-      }
+      overviewRuler: { width: SCROLLBAR_WIDTH }, // xterm draws its own scrollbar; this is its width
+      linkHandler: { allowNonHttpProtocols: false, ...link } // OSC 8 links, http(s) only
     });
     this.fitAddon = new fit.FitAddon();
     this.searchAddon = new search.SearchAddon();
@@ -189,9 +284,14 @@ export class TerminalSurface extends DesktopComponentBase {
       this.terminal.loadAddon(unicodeAddon);
       this.terminal.unicode.activeVersion = "11";
     } catch {}
+    // Measured with the font it is drawn in: a line of the substitute is higher, and rows would be missing at the bottom.
+    await document.fonts?.load?.(`${this.fontSize()}px ${this.terminal.options.fontFamily}`).catch(() => {});
     this.terminal.open(this.container);
     this.titleDisposable = this.terminal.onTitleChange(title => this.emit("titleChanged", { title }));
     this.parserDisposables.push(
+      this.terminal.registerLinkProvider({
+        provideLinks: (y, done) => done(webAddresses(this.terminal.buffer.active, y).map(found => ({ ...found, ...link })))
+      }),
       this.terminal.parser.registerOscHandler(9, data => this.handleNotificationSequence(9, data)),
       this.terminal.parser.registerOscHandler(777, data => this.handleNotificationSequence(777, data)),
       this.terminal.parser.registerOscHandler(52, data => this.handleClipboardSequence(data))
@@ -208,7 +308,7 @@ export class TerminalSurface extends DesktopComponentBase {
       const styles = getComputedStyle(document.documentElement);
       this.terminal.options.theme = this.resolveTheme();
       this.terminal.options.fontFamily = styles.getPropertyValue("--app-font-terminal").trim() || this.terminal.options.fontFamily;
-      this.terminal.options.fontSize = parseFloat(styles.getPropertyValue("--app-font-terminal-size")) || this.terminal.options.fontSize;
+      this.terminal.options.fontSize = this.fontSize();
       this.scheduleFit();
     };
     window.addEventListener("themeChanged", this._themeHandler);
@@ -221,17 +321,50 @@ export class TerminalSurface extends DesktopComponentBase {
     if (this.requestedRenderer !== "dom") await this.tryWebgl();
   }
 
-  /** xterm's key hook: Ctrl+Shift+C/V act once (the browser default is suppressed) and app shortcuts reach the app. */
+  /** The size of the settings and the person's zoom for the profile of the shown tab. */
+  fontSize() {
+    const base = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--app-font-terminal-size")) || this.defaultFontSize || 13;
+    return Math.min(FONT_SIZES[1], Math.max(FONT_SIZES[0], base + (this.zoomSteps || 0)));
+  }
+
+  /** "in", "out" or "reset". Returns the size in pixels. */
+  zoom(direction) {
+    const before = this.zoomSteps || 0, size = this.fontSize();
+    this.zoomSteps = direction === "reset" ? 0 : before + (direction === "in" ? 1 : -1);
+    if (direction !== "reset" && this.fontSize() === size) this.zoomSteps = before; // at the limit
+    this.setZoom(this.zoomSteps);
+    if (this.zoomSteps !== before) this.emit("zoomChanged", { steps: this.zoomSteps });
+    return this.fontSize();
+  }
+
+  setZoom(steps) {
+    this.zoomSteps = steps;
+    const size = this.fontSize();
+    if (!this.terminal || this.terminal.options.fontSize === size) return;
+    this.terminal.options.fontSize = size;
+    this.scheduleFit();
+  }
+
+  /**
+   * xterm's key hook. The terminal owns Ctrl+Shift+C/V while it has the focus: the event ends here, so neither the browser's
+   * own paste nor the app's shortcut for the same key (which serves the rest of the window) acts a second time. A held key
+   * pastes once. The zoom keys end here too. Every other app shortcut goes on to the app.
+   */
   handleTerminalKey(event) {
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === "KeyC" && event.type === "keydown") {
+    const zoom = zoomKey(event);
+    if (zoom) {
       event.preventDefault();
-      this.copySelection();
+      event.stopPropagation();
+      this.zoom(zoom);
       return false;
     }
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === "KeyV" && event.type === "keydown") {
-      // the browser's own paste for this key would deliver the text a second time
+    const clipboardKey = event.type === "keydown" && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey
+      && (event.code === "KeyC" || event.code === "KeyV");
+    if (clipboardKey) {
       event.preventDefault();
-      this.pasteClipboard();
+      event.stopPropagation();
+      if (event.code === "KeyC") this.copySelection();
+      else if (!event.repeat) this.pasteClipboard();
       return false;
     }
     if (event.type === "keydown" && isApplicationShortcut(event)) return false;
@@ -269,10 +402,12 @@ export class TerminalSurface extends DesktopComponentBase {
         this.webglAddon = null;
         this.activeRenderer = "dom";
         this.rendererFallback = "WebGL context lost; using the core renderer";
+        this.scheduleFit();
       });
       this.terminal.loadAddon(this.webglAddon);
       this.activeRenderer = "webgl";
       this.rendererFallback = null;
+      this.scheduleFit(); // its cells have another size: the rows counted before leave a gap at the bottom
     } catch (error) {
       // the addon may have been constructed (and partly initialised) before loadAddon failed: release it before dropping the reference
       try { this.webglAddon?.dispose(); } catch { /* a half-built addon may refuse to dispose */ }
@@ -305,6 +440,10 @@ export class TerminalSurface extends DesktopComponentBase {
       cursor: styles.getPropertyValue("--bs-primary").trim() || "#e64612",
       cursorAccent: dark ? "#101216" : "#f7f7f8",
       selectionBackground: dark ? "#46505f" : "#b7d4ff",
+      scrollbarSliderBackground: dark ? "#ffffff2e" : "#0000002e",
+      scrollbarSliderHoverBackground: dark ? "#ffffff57" : "#00000057",
+      scrollbarSliderActiveBackground: dark ? "#ffffff7a" : "#0000007a",
+      overviewRulerBorder: "#00000000",
       black: "#181818", red: "#e06c75", green: "#98c379", yellow: "#e5c07b",
       blue: "#61afef", magenta: "#c678dd", cyan: "#56b6c2", white: "#d7dae0",
       brightBlack: "#5c6370", brightRed: "#ff7a85", brightGreen: "#b5e890", brightYellow: "#ffd68a",
@@ -330,6 +469,16 @@ export class TerminalSurface extends DesktopComponentBase {
     } catch {}
   }
 
+  editMenuItems() {
+    return [
+      { id: "copy", label: "Copy", shortcut: "Ctrl+Shift+C", enabled: this.hasSelection(), run: () => this.copySelection() },
+      // Refusing the question about several lines is an answer, not a failure.
+      { id: "paste", label: "Paste", shortcut: "Ctrl+Shift+V", run: async () => { await this.pasteClipboard(); } },
+      { separator: true },
+      { id: "selectAll", label: "Select all", run: () => { this.terminal.selectAll(); } }
+    ];
+  }
+
   async copySelection() {
     const selection = this.terminal?.getSelection();
     if (!selection) return false;
@@ -338,6 +487,7 @@ export class TerminalSurface extends DesktopComponentBase {
       return true;
     } catch (error) {
       this.log.warn("Clipboard copy failed", error?.name || "error");
+      this.tell("Could not copy to clipboard");
       return false;
     }
   }
@@ -348,6 +498,7 @@ export class TerminalSurface extends DesktopComponentBase {
       text = await navigator.clipboard.readText();
     } catch (error) {
       this.log.warn("Clipboard paste failed", error?.name || "error");
+      this.tell("The clipboard could not be read.");
       return false;
     }
     return this.pasteText(text);
@@ -394,29 +545,45 @@ export class TerminalSurface extends DesktopComponentBase {
       confirmLabel: this.t("Copy"),
       cancelLabel: this.t("Deny"),
       onConfirm: () => {
-        navigator.clipboard.writeText(request.text).catch(error => this.log.warn("Terminal clipboard copy failed", error?.name || "error"));
+        navigator.clipboard.writeText(request.text).catch(error => {
+          this.log.warn("Terminal clipboard copy failed", error?.name || "error");
+          this.tell("Could not copy to clipboard");
+        });
       }
     });
     return true;
   }
 
-  /** OSC 8 link click: show the full real address and open it only after the user confirms. */
+  /** A click on a link: show the whole real address, and open exactly that only after the person confirms it. */
   confirmOpenLink(uri) {
-    if (!isWebLink(uri)) return;
+    if (String(uri).length > ADDRESS_MAX) {
+      this.showPrompt({ message: this.t("This link is too long to open from the terminal."), cancelLabel: this.t("Close") });
+      return;
+    }
+    const link = webLink(uri);
+    if (!link) return;
     this.showPrompt({
       message: this.t("Open this link?"),
-      detail: String(uri).slice(0, 2048),
+      detail: link.href,
+      strong: link.host,
       confirmLabel: this.t("Open"),
       onConfirm: () => {
         const opener = this.appClient?.platform?.openExternalUrl;
-        if (opener) opener.call(this.appClient.platform, uri).catch(error => this.log.warn("Terminal link open failed", error?.message || error));
-        else window.open(uri, "_blank", "noopener,noreferrer");
+        if (opener) opener.call(this.appClient.platform, link.href).catch(error => this.log.warn("Terminal link open failed", error?.message || error));
+        else window.open(link.href, "_blank", "noopener,noreferrer");
       }
     });
   }
 
-  /** A small in-terminal question bound to the current tab. Confirm runs inside the click, so it has user activation. */
-  showPrompt({ message, detail = "", confirmLabel, cancelLabel = this.t("Cancel"), onConfirm, onCancel }) {
+  /** Says in the terminal that something the person asked for did not happen. */
+  tell(text) { if (this.terminal && this.container) this.showPrompt({ message: this.t(text), cancelLabel: this.t("Close") }); }
+
+  /**
+   * A small in-terminal question bound to the current tab. Confirm runs inside the click, so it has user activation.
+   * `strong`: the start and end of the part of an address that stands out; an address always reads left to right.
+   * Without a confirmLabel it only tells something.
+   */
+  showPrompt({ message, detail = "", strong, confirmLabel, cancelLabel = this.t("Cancel"), onConfirm, onCancel }) {
     this.dismissPrompt();
     const wrapper = this.el("div", "ots-prompt");
     const box = this.el("div", "ots-prompt-box");
@@ -426,7 +593,14 @@ export class TerminalSurface extends DesktopComponentBase {
     box.appendChild(text);
     if (detail) {
       const extra = this.el("p", "ots-prompt-detail");
-      extra.textContent = detail;
+      if (strong) {
+        extra.dir = "ltr";
+        const host = this.el("strong", "ots-prompt-host");
+        host.textContent = detail.slice(...strong);
+        extra.append(detail.slice(0, strong[0]), host, detail.slice(strong[1]));
+      } else {
+        extra.textContent = detail;
+      }
       box.appendChild(extra);
     }
     const actions = this.el("div", "ots-prompt-actions");
@@ -447,7 +621,7 @@ export class TerminalSurface extends DesktopComponentBase {
     cancel.addEventListener("click", () => finish(false));
     confirm.addEventListener("click", () => finish(true));
     box.addEventListener("keydown", event => { if (event.key === "Escape") { event.stopPropagation(); finish(false); } });
-    actions.append(cancel, confirm);
+    actions.append(...confirmLabel ? [cancel, confirm] : [cancel]);
     box.appendChild(actions);
     wrapper.appendChild(box);
     this.prompt = prompt;
@@ -485,7 +659,8 @@ export class TerminalSurface extends DesktopComponentBase {
         title: title.slice(0, 120),
         text: text.slice(0, 1024),
         appName: this.t("Terminal"),
-        icon: "terminal"
+        icon: "terminal",
+        category: "terminal"
       }
     }).catch(error => this.log.warn("Terminal notification delivery failed", error));
     return true;

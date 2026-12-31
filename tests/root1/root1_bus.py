@@ -15,7 +15,7 @@ import dbus.mainloop.glib
 import dbus.service
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "mkosi.extra/usr/lib/appmage"))
-from appmage_dbus_server import authorization  # noqa: E402
+from appmage_dbus_server import authorization, polkit  # noqa: E402
 from real_dbus import signature  # noqa: E402
 
 NAME, PATH = "org.appmage.TestRoot1", "/org/appmage/TestRoot1"
@@ -42,7 +42,7 @@ class Polkit(dbus.service.Object):
 class Service(authorization.RootAuthorization, dbus.service.Object):
     def __init__(self, bus):
         self.bus, self.checks = bus, 0
-        self.authority = authorization.polkit_authority(bus)
+        self.authority = polkit.authority(bus)
         self.start_authorization()
         super().__init__(dbus.service.BusName(NAME, bus), PATH)
 
@@ -155,7 +155,7 @@ def start_polkit():
 
 
 def main():
-    polkit = start_polkit()
+    polkitd = start_polkit()
     server = subprocess.Popen([sys.executable, __file__, "serve"], stdout=subprocess.PIPE, text=True)
     answers = {"uid": os.getuid()}
 
@@ -199,14 +199,17 @@ def main():
         call("polkit fails", "DiskFormat", "{}")
         call("answer of another type", "RemoteLoginGet")
         call("unknown", "SetPortalUrl", "x")
-        polkit.kill()
-        polkit.wait()
+        asked = beside("polkit dies at the question", "FirewallApply", timeout=20)
+        time.sleep(0.5)
+        polkitd.kill()
+        polkitd.wait()
+        asked.join(20)
         call("polkit is gone", "NetworkConfigure", "{}")
-        polkit = start_polkit()
+        polkitd = start_polkit()
         call("polkit is back", "NetworkConfigure", "{}")
         call("polkit is back and says no", "MeshLeave")
     finally:
-        for process in (server, polkit):
+        for process in (server, polkitd):
             process.kill()
             process.wait()
     sys.stdout.write(json.dumps(answers) + "\n")

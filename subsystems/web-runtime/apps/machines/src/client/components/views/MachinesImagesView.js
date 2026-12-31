@@ -1,5 +1,6 @@
 
 import { escapeHtml } from "@appmage/app-sdk";
+import { storageGb } from "../dialogs/MachinesGrowStorageDialog.js";
 /**
  * MachinesImagesView — Cached Images Catalog with Launch and Delete
  */
@@ -13,6 +14,8 @@ export class MachinesImagesView {
     this.callbacks = callbacks;
     this.container = null;
     this.images = [];
+    this.unread = []; // "container", "vm", "system-container": kinds whose engine didn't answer
+    this.storage = null; // the last answer of MachinesResourceRpc.getStorage, or { refused: sentence }
     this.filterCategory = "all"; // "all" | "vm" | "system-container" | "container"
   }
 
@@ -24,9 +27,41 @@ export class MachinesImagesView {
     this.render();
   }
 
-  setImages(images) {
+  setImages(images, unread = []) {
     this.images = images || [];
+    this.unread = unread;
     this.render();
+    this.loadStorage();
+  }
+
+  async loadStorage() {
+    try { this.storage = await this.host.rpc("MachinesResourceRpc.getStorage"); }
+    catch (error) {
+      this.host.log?.warn("The storage could not be read", { error: error.message });
+      this.storage = { refused: this.host.refusal(error, "The storage for machines could not be read.") };
+    }
+    this.renderStorage();
+  }
+
+  /** The space virtual machines and system containers share. Drawn by itself, so the list and its scroll position stay. */
+  renderStorage() {
+    const el = this.container?.querySelector(".machines-storage");
+    if (!el) return;
+    const t = (text, values) => escapeHtml(this.host.t(text, values));
+    const s = this.storage;
+    el.hidden = !s;
+    if (!s) return;
+    if (s.refused) { el.innerHTML = `<p role="status">${escapeHtml(s.refused)}</p>`; return; }
+    const why = { "not-growable": "It was set up on its own disk, so Machines can't make it larger.", "disk-full": "This computer's disk has no space left to make it larger." }[s.reason];
+    el.innerHTML = `
+      <div class="machines-storage-row">
+        <div class="machines-storage-text"><strong>${t("Storage for virtual machines and system containers")}</strong>
+          <p>${escapeHtml(this.host.t("{used} of {size} used, {free} free", { used: storageGb(s.usedBytes), size: storageGb(s.sizeBytes), free: storageGb(s.freeBytes) }))}</p></div>
+        ${s.canGrow ? `<button type="button" class="machines-btn machines-btn-secondary action-grow-storage">${t("Make larger…")}</button>` : ""}
+      </div>
+      <progress max="100" value="${Math.min(100, Math.round(100 * s.usedBytes / s.sizeBytes))}" aria-label="${t("Storage for virtual machines and system containers")}"></progress>
+      ${why ? `<p role="note">${t(why)}</p>` : ""}`;
+    el.querySelector(".action-grow-storage")?.addEventListener("click", () => this.host.showGrowStorageDialog(this.storage));
   }
 
   render() {
@@ -53,6 +88,12 @@ export class MachinesImagesView {
     header.querySelector(".action-pull-img")?.addEventListener("click", () => {
       this.host.showPullImageDialog?.();
     });
+
+    const storage = document.createElement("section");
+    storage.className = "machines-storage";
+    storage.hidden = true;
+    this.container.appendChild(storage);
+    this.renderStorage();
 
     // Filter pills
     const filterRow = document.createElement("div");
@@ -88,11 +129,25 @@ export class MachinesImagesView {
           return (img.type || img.category) === this.filterCategory;
         });
 
+    const missing = this.unread.filter(kind => this.filterCategory === "all" || kind === this.filterCategory);
+    if (missing.length) {
+      const note = document.createElement("p");
+      note.className = "machines-images-unread";
+      note.setAttribute("role", "status");
+      note.style.cssText = "margin:0 0 16px; font-size:0.875rem;";
+      note.textContent = [missing.includes("container") && "The images of app containers could not be read, so they are missing here.",
+        missing.some(kind => kind !== "container") && "The images of virtual machines and system containers could not be read, so they are missing here."]
+        .filter(Boolean).map(text => this.host.t(text)).join(" ");
+      this.container.appendChild(note);
+    }
+
     const grid = document.createElement("div");
     grid.className = "machines-card-grid";
     grid.style.cssText = "display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px;";
 
-    if (filtered.length === 0) {
+    if (filtered.length === 0 && missing.length) {
+      grid.hidden = true;
+    } else if (filtered.length === 0) {
       grid.innerHTML = `
         <div style="grid-column:1 / -1; padding:48px 24px; text-align:center; color:var(--machines-muted); font-size:0.875rem;">
           <i class="bi bi-inbox" style="font-size:2rem; display:block; margin-bottom:8px; opacity:0.6;"></i>
@@ -110,11 +165,13 @@ export class MachinesImagesView {
         const icon = isVm ? "bi-display" : (isSysContainer ? "bi-box-seam" : "bi-box");
         const typeLabel = isVm ? "Virtual Machine" : (isSysContainer ? "System Container" : "App Container");
         const isCached = img.isCached ?? (img.status === "cached");
+        const needsIso = img.source?.type === "iso";   // starts from the person's own file: nothing to download
 
         const statusBadge = isCached
           ? `<span style="font-size:0.6875rem; background:color-mix(in srgb, var(--os-success) 16%, transparent); color:var(--os-success); border:1px solid color-mix(in srgb, var(--os-success) 30%, transparent); padding:2px 8px; border-radius:var(--os-radius-pill); font-weight:600; display:inline-flex; align-items:center; gap:4px;">
               <i class="bi bi-check2-circle"></i> ${escapeHtml(this.host.t("Locally Cached"))}
             </span>`
+          : needsIso ? `<span class="machines-env-badge" style="font-size:0.6875rem;">${escapeHtml(this.host.t("ISO file needed"))}</span>`
           : `<span style="font-size:0.6875rem; background:var(--machines-accent-surface, rgba(99,102,241,0.12)); color:var(--machines-primary, var(--os-accent)); border:1px solid var(--machines-accent-border, rgba(99,102,241,0.25)); padding:2px 8px; border-radius:var(--os-radius-pill); font-weight:600; display:inline-flex; align-items:center; gap:4px;">
               <i class="bi bi-cloud-arrow-down"></i> ${escapeHtml(this.host.t("Catalog (On-demand)"))}
             </span>`;
@@ -127,18 +184,18 @@ export class MachinesImagesView {
                   <i class="bi ${icon}"></i>
                 </div>
                 <div>
-                  <div style="font-size:0.875rem; font-weight:700; color:var(--os-text-primary); line-height:1.2; font-family:var(--os-font-mono, monospace);">
+                  <div style="font-size:0.875rem; font-weight:700; color:var(--os-text-primary); line-height:1.2; font-family:var(--os-font-mono, monospace);" data-i18n-skip>
                     ${escapeHtml(img.name || img.id)}
                   </div>
                   <div style="font-size:0.6875rem; color:var(--machines-muted); margin-top:2px;">
-                    ${escapeHtml(typeLabel)} • ${escapeHtml(img.tag || "latest")}
+                    ${escapeHtml(this.host.t(typeLabel))} • ${escapeHtml(img.tag || "latest")}
                   </div>
                 </div>
               </div>
               ${statusBadge}
             </div>
 
-            <p style="font-size:0.75rem; color:var(--machines-muted); margin:6px 0 10px 0; line-height:1.4;">
+            <p style="font-size:0.75rem; color:var(--machines-muted); margin:6px 0 10px 0; line-height:1.4;" data-i18n-skip>
               ${escapeHtml(img.description || "")}
             </p>
 
@@ -155,32 +212,32 @@ export class MachinesImagesView {
               ? `<button type="button" class="machines-btn machines-btn-ghost action-delete" style="font-size:0.75rem; padding:4px 8px; color:var(--bs-danger, #ef4444);">
                   <i class="bi bi-trash me-1"></i> ${escapeHtml(this.host.t("Delete"))}
                 </button>`
+              : needsIso ? "<span></span>"
               : `<button type="button" class="machines-btn machines-btn-ghost action-pull" style="font-size:0.75rem; padding:4px 8px;">
                   <i class="bi bi-cloud-arrow-down me-1"></i> ${escapeHtml(this.host.t("Pull"))}
                 </button>`
             }
-            <button type="button" class="machines-btn machines-btn-primary action-launch" style="font-size:0.75rem; padding:5px 12px;">
+            <button type="button" class="machines-btn machines-btn-primary action-launch" ${img.names?.length || img.source ? "" : "hidden"} style="font-size:0.75rem; padding:5px 12px;">
               <i class="bi bi-play-fill me-1"></i> ${escapeHtml(this.host.t("Launch Instance"))}
             </button>
           </div>
         `;
 
         card.querySelector(".action-launch")?.addEventListener("click", () => {
-          if (isVm) {
-            this.host.showCreateVmDialog?.();
-          } else if (isSysContainer) {
-            this.host.showCreateSystemContainerDialog?.();
-          } else {
-            this.host.showCreateContainerDialog?.();
-          }
+          if (isVm) this.host.showCreateVmDialog(null, null, img);
+          else if (isSysContainer) this.host.showCreateSystemContainerDialog(null, null, img);
+          else this.host.showCreateContainerDialog(null, null, img);
         });
 
-        card.querySelector(".action-pull")?.addEventListener("click", () => {
-          this.host.showPullImageDialog?.();
+        const pullBtn = card.querySelector(".action-pull");
+        pullBtn?.addEventListener("click", async () => {
+          pullBtn.disabled = true;   // how far it is stands at the bottom of the window
+          const reference = isVm || isSysContainer ? `images:${img.names[0]}` : img.source.reference;
+          if (!await this.host.runCommand("machines.image.pull", { type: img.type, reference })) pullBtn.disabled = false;
         });
 
         card.querySelector(".action-delete")?.addEventListener("click", async () => {
-          const confirmed = await this.host.confirmDestructive(`Are you sure you want to delete cached image "${img.name || img.id}"?`, { title: "Delete Image", isDestructive: true });
+          const confirmed = await this.host.confirmDestructive(this.host.t("Delete the image {name} from this computer?", { name: img.name || img.id }), { title: "Delete Image", isDestructive: true });
           if (confirmed) {
             await this.host.deleteImage?.(img.type, img.id);
           }

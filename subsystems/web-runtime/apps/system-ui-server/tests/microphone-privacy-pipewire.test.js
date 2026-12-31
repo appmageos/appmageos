@@ -47,3 +47,17 @@ Source Output #13630
   } } }]);
   expect(dumped[0].purpose).toBe("remote-streaming");
 });
+
+// The recorder and the remote desktop are one program. A recording with the microphone was counted as the
+// remote desktop's own stream, so the panel showed no microphone sign while it recorded a voice.
+test("a recording with the microphone lights the microphone sign", async () => {
+  const { parsePactlSourceOutputs } = await import("../src/server/helpers/os-config/Audio.js");
+  const props = { "media.class": "Stream/Input/Audio", "application.name": "AppMageOS recorder", "application.process.binary": "appmage-streamd", "node.name": "appmage-streamd", "media.name": "Record Stream" };
+  expect(getRunningCaptureSources([node(20, "running", props)])[0]).toMatchObject({ purpose: "recording", applicationName: "AppMageOS recorder" });
+  expect(getRunningCaptureSources([node(21, "running", { ...props, "application.name": "appmage-streamd" })])[0].purpose).toBe("remote-streaming");
+  const pactl = `Source Output #7\n\tSource: 5\n\tCorked: no\n\tProperties:\n\t\tapplication.name = "AppMageOS recorder"\n\t\tnode.name = "appmage-streamd"\n\t\tmedia.name = "Record Stream"\n`;
+  expect(parsePactlSourceOutputs(pactl)[0].purpose).toBe("recording");
+  const check = "AppMageOS sound check";
+  expect(getRunningCaptureSources([node(22, "running", { ...props, "application.name": check })])[0].purpose).toBe("sound-check");
+  expect(parsePactlSourceOutputs(pactl.replace("AppMageOS recorder", check))[0].purpose).toBe("sound-check");
+});

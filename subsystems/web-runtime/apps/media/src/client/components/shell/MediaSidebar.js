@@ -91,7 +91,7 @@ export class MediaSidebar {
       btn.title = String(pl.name || "");
       btn.setAttribute("data-playlist-id", String(pl.id));
       const icon = document.createElement("i"); icon.className = "bi bi-music-player";
-      const name = document.createElement("span"); name.className = "media-truncate"; name.textContent = String(pl.name || "");
+      const name = document.createElement("span"); name.className = "media-truncate"; name.textContent = String(pl.name || ""); name.dataset.i18nSkip = "";
       const count = document.createElement("span"); count.className = "os-sidebar-badge media-badge"; count.textContent = String(pl.itemCount || 0);
       btn.append(icon, name, count);
       btn.addEventListener("click", () => {

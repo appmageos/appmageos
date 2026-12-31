@@ -1,4 +1,5 @@
 import { DesktopComponentBase } from "@appmage/app-sdk";
+import { fileReason } from "@appmage/app-sdk/tasks";
 
 /**
  * What the Permissions section may do for an entry's raw st_mode: an entry that already has setuid, setgid or sticky is
@@ -113,6 +114,7 @@ export class FilePropertiesPanel extends DesktopComponentBase {
   }
 
   clearProperties() {
+    this.activeItem = null;
     this.container.replaceChildren();
     this.container.style.display = "none";
   }
@@ -183,7 +185,10 @@ export class FilePropertiesPanel extends DesktopComponentBase {
       xCheck.type = "checkbox";
       xCheck.checked = Boolean(modeVal & row.x);
 
-      for (const check of [rCheck, wCheck, xCheck]) check.disabled = !permissionState.editable;
+      for (const [check, right] of [[rCheck, "Read"], [wCheck, "Write"], [xCheck, "Exec"]]) {
+        check.disabled = !permissionState.editable;
+        check.setAttribute("aria-label", `${this.t(row.name)}: ${this.t(right)}`);
+      }
       checkboxes[row.name] = { r: rCheck, w: wCheck, x: xCheck, masks: row };
 
       const onCheckboxChange = () => {
@@ -273,12 +278,13 @@ export class FilePropertiesPanel extends DesktopComponentBase {
 
       try {
         const assoc = await this.rpc("DesktopAppRegistryRpc.getAssociationsForFile", { filePath: item.path });
+        if (this.activeItem !== item) return;   // another file was chosen meanwhile: this row is not about it
         const defaultApp = assoc.apps.find(a => a.id === assoc.defaultAppId);
         
         const row = this.buildRow(this.t("Opens with"), defaultApp ? defaultApp.name : this.t("System Default"));
         assocSec.appendChild(row);
-      } catch (err) {}
-      this.container.appendChild(assocSec);
+      } catch (error) { this.log.warn("The default app of a file is not known", { code: error?.code }); }
+      if (this.activeItem === item && assocSec.children.length > 1) this.container.appendChild(assocSec);
     }
   }
 
@@ -287,7 +293,8 @@ export class FilePropertiesPanel extends DesktopComponentBase {
       await this.rpc("FileManagerRpc.changePermissions", { filePath, mode: modeString });
       this.app.refreshWorkspace();
     } catch (err) {
-      await this.alertDialog(this.t("Failed to change permissions: ")+err.message,{title:this.t("Permission Error"),severity:"error",icon:"error"});
+      this.log.warn("Permissions not changed", { code: err?.code, error: err?.message });
+      await this.alertDialog(this.t("The reason: {reason}.", { reason: fileReason((key, values) => this.t(key, values), err?.code) }), { title: this.t("The permissions could not be changed"), severity: "error", icon: "error" });
       // Re-read workspace to restore original checkbox states
       this.app.refreshWorkspace();
     }

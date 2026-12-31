@@ -71,7 +71,7 @@ export class ContactsSidebar {
             return `
               <button class="os-sidebar-item nav-item-btn ${isSelected ? 'active' : ''}" data-source-id="${esc(s.id)}">
                 <i class="${iconClass}"></i>
-                <span>${esc(s.displayName || s.name || s.id)}</span>
+                <span data-i18n-skip>${esc(s.displayName || s.name || s.id)}</span>
                 ${s.contactCount ? `<span class="os-sidebar-badge nav-badge">${esc(s.contactCount)}</span>` : ''}
               </button>
             `;
@@ -100,7 +100,7 @@ export class ContactsSidebar {
               <div class="os-sidebar-item nav-item-btn ${isSelected ? 'active' : ''}" data-list-id="${esc(l.id)}" style="display:flex; align-items:center; justify-content:space-between;">
                 <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:0;">
                   <i class="${esc(l.icon || 'bi bi-tag-fill')}" style="color:${esc(l.color || '#0d6efd')};"></i>
-                  <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(l.name)}</span>
+                  <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" data-i18n-skip>${esc(l.name)}</span>
                 </div>
                 <div style="display:flex; align-items:center; gap:4px;">
                   ${l.contactCount ? `<span class="os-sidebar-badge nav-badge">${esc(l.contactCount)}</span>` : ''}
@@ -116,7 +116,7 @@ export class ContactsSidebar {
 
       <!-- Footer Sync Status -->
       <div style="padding-top:8px; border-top:1px solid var(--os-border-color, rgba(255,255,255,0.08)); display:flex; align-items:center; justify-content:space-between; font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd);">
-        <span>${esc(isSyncing ? this.t("Syncing contacts...") : `${allCount} ${this.t("contacts ready")}`)}</span>
+        <span>${esc(isSyncing ? this.t("Syncing contacts...") : this.t(allCount === 1 ? "1 contact" : "{count} contacts", { count: allCount }))}</span>
         <button id="btn-sidebar-sync-footer" style="background:none; border:none; color:var(--os-accent, #6366f1); cursor:pointer; font-size:var(--os-text-sm); padding:2px 4px;" title="${this.t("Sync Now")}">
           <i class="bi bi-arrow-clockwise ${isSyncing ? 'spin-animation' : ''}"></i>
         </button>
@@ -143,7 +143,7 @@ export class ContactsSidebar {
       btn.addEventListener("click", () => {
         const nav = btn.dataset.nav;
         if (nav === "all") {
-          this.store.run("contacts.filter.set", { sourceId: "all", listId: "all", starred: false });
+          this.store.run("contacts.filter.set", { sourceId: "all", listId: "all", starred: false, hasPhone: false, hasEmail: false });
         } else if (nav === "starred") {
           this.store.run("contacts.filter.set", { starred: true, sourceId: "all", listId: "all" });
         }
@@ -174,9 +174,9 @@ export class ContactsSidebar {
         const listId = btn.dataset.listId;
         const listName = btn.dataset.listName;
         this.store.openConfirmModal({
-          title: "Delete List",
-          message: `Are you sure you want to delete the contact list "${esc(listName)}"? Contacts in this list will remain in your address book.`,
-          confirmText: "Delete List",
+          title: this.t("Delete List"),
+          message: this.t("Delete the list \"{name}\"? The contacts in it stay in your address book.", { name: listName }),
+          confirmText: this.t("Delete List"),
           confirmColor: "#ff6b6b",
           onConfirm: async () => {
             await this.store.execute("contacts.list.delete", { listId });

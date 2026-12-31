@@ -29,7 +29,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import { QUESTION_MS } from "../../desktop/PersonQuestion.js";
-import { readJsonSafe, writeJsonAtomic, withFileLock } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { readJsonSafe, writeJsonAtomic, withFileLock, sinceStart } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import { TICKET_CAPABILITIES, deviceProofMessage, jwkThumbprint, openApproval, openPortalEnvelope, portalKeyFrom, publicJwk, verifyWithJwk } from "./device-proofs.js";
 
 const CHALLENGE_TTL_MS = 60_000;
@@ -98,12 +98,12 @@ export class DeviceTrust {
    * @param {(event:string, data:object) => void} [deps.emit]
    * @param {(text:string) => Promise<string>} [deps.say]  a text for the person, in the language of this computer
    */
-  constructor({ file, machine, localUser, fetchTicketKey, fetchRevocations = async () => null, ask, myLogins = async () => [], portalRevoke = async () => {}, unrecognisedDefault = async () => null, emit = () => {}, say = async (text) => text, log = null, now = () => Date.now(), askAgainMs = 1000 }) {
-    Object.assign(this, { file, machine, localUser, fetchTicketKey, fetchRevocations, ask, myLogins, portalRevoke, unrecognisedDefault, emit, say, log, now, askAgainMs });
-    this.challenges = new Map(); // challengeId -> {challenge, expiresAt}
+  constructor({ file, machine, localUser, fetchTicketKey, fetchRevocations = async () => null, ask, myLogins = async () => [], portalRevoke = async () => {}, unrecognisedDefault = async () => null, emit = () => {}, say = async (text) => text, log = null, now = null, since = now || sinceStart, askAgainMs = 1000 }) {
+    Object.assign(this, { file, machine, localUser, fetchTicketKey, fetchRevocations, ask, myLogins, portalRevoke, unrecognisedDefault, emit, say, log, now: now || Date.now, since, askAgainMs });
+    this.challenges = new Map(); // challengeId -> {challenge, endsAt}
     this.live = new Map(); // deviceId -> Set<{kind, close}>
     this.asking = new Map(); // key -> {answer: Promise, since, waiting, controller} (one question at a time per device)
-    this.lastDenied = new Map(); // key -> time
+    this.lastDenied = new Map(); // key -> since()
     this.temporary = new Map(); // deviceId -> the entry of a device allowed without "Remember"
   }
 
@@ -139,13 +139,13 @@ export class DeviceTrust {
 
   // ── 1. challenge ──
   challenge() {
-    const t = this.now();
-    for (const [id, c] of this.challenges) if (c.expiresAt < t) this.challenges.delete(id);
+    const t = this.since();
+    for (const [id, c] of this.challenges) if (c.endsAt < t) this.challenges.delete(id);
     if (this.challenges.size > 256) throw refuse("DEVICE_BUSY", "Too many connections are starting. Try again in a minute.");
     const challengeId = randomBytes(12).toString("base64url");
     const challenge = randomBytes(32).toString("base64url");
-    this.challenges.set(challengeId, { challenge, expiresAt: t + CHALLENGE_TTL_MS });
-    return { challengeId, challenge, expiresAt: t + CHALLENGE_TTL_MS };
+    this.challenges.set(challengeId, { challenge, endsAt: t + CHALLENGE_TTL_MS });
+    return { challengeId, challenge, expiresAt: this.now() + CHALLENGE_TTL_MS };
   }
 
   // ── 2. admit a device ──
@@ -159,7 +159,7 @@ export class DeviceTrust {
     // The challenge is used up first, whatever happens next (no retries on one challenge).
     const ch = this.challenges.get(String(challengeId || ""));
     this.challenges.delete(String(challengeId || ""));
-    if (!ch || ch.expiresAt < this.now()) throw refuse("DEVICE_CHALLENGE_INVALID", "The connection challenge expired. Start again.");
+    if (!ch || ch.endsAt < this.since()) throw refuse("DEVICE_CHALLENGE_INVALID", "The connection challenge expired. Start again.");
     if (!USE_OF[capability]) throw refuse("TICKET_CAPABILITY", "This computer has no setting for this use."); // nothing gets past the settings
     const { t, jwk, me } = await this.openTicket(ticket, capability);
     // The device proves it holds that key, for this ticket, this machine and our fresh challenge.
@@ -284,15 +284,15 @@ export class DeviceTrust {
    */
   async question(key, { onWaiting, signal, alone = false }, ask) {
     const last = this.lastDenied.get(key);
-    if (last && this.now() - last < PROMPT_COOLDOWN_MS) throw refuse("DEVICE_NOT_ALLOWED", "The person at this computer did not allow this device. Try again later.");
+    if (last && this.since() - last < PROMPT_COOLDOWN_MS) throw refuse("DEVICE_NOT_ALLOWED", "The person at this computer did not allow this device. Try again later.");
     let open = this.asking.get(key);
     // One that was taken back is just leaving the screen; its end is nobody's answer.
     while (open?.controller.signal.aborted) { await open.answer; open = this.asking.get(key); }
     if (open && alone) throw refuse("DEVICE_QUESTION_NOT_SHOWN", "This computer is already asking about another remote desktop. Try again in a minute.");
-    const passed = open ? this.now() - open.since : 0;
+    const passed = open ? this.since() - open.since : 0;
     if (!open) {
       const controller = new AbortController();
-      open = { since: this.now(), waiting: 0, controller };
+      open = { since: this.since(), waiting: 0, controller };
       open.answer = (async () => ask({ signal: controller.signal }))()
         .catch((error) => {
           if (/^DEVICE_/u.test(error?.code || "")) return error;
@@ -301,7 +301,7 @@ export class DeviceTrust {
         })
         .then((answer) => {
           this.asking.delete(key);
-          if (answer === "deny" && !controller.signal.aborted) this.lastDenied.set(key, this.now());
+          if (answer === "deny" && !controller.signal.aborted) this.lastDenied.set(key, this.since());
           return answer;
         });
       this.asking.set(key, open);
@@ -339,7 +339,7 @@ export class DeviceTrust {
    */
   async admitDesktop({ ticket = null, at = null, starting = false, signedInBy = null, openFor = null, unasked = false, machine = null, signal = null, onWaiting = null }) {
     if (unasked) return this.admitUnrecognised({ signal, unasked });
-    const signInUntil = starting ? this.now() + DESKTOP_START_MS : 0;
+    const signInUntil = starting ? this.since() + DESKTOP_START_MS : 0;
     let opened = null;
     if (ticket) {
       const came = Number.isFinite(at) && at <= this.now() && at >= this.now() - HELD_TICKET_MS ? at : this.now();
@@ -356,7 +356,7 @@ export class DeviceTrust {
       try {
         return await this.admitViewer(opened, { signedInBy, openFor, machine, signal, onWaiting });
       } catch (error) {
-        if (error?.code !== "DEVICE_QUESTION_NOT_SHOWN" || this.now() >= signInUntil) throw error;
+        if (error?.code !== "DEVICE_QUESTION_NOT_SHOWN" || this.since() >= signInUntil) throw error;
         await new Promise((resolve) => { setTimeout(resolve, this.askAgainMs).unref?.(); });
         if (signal?.aborted) throw error;
       }

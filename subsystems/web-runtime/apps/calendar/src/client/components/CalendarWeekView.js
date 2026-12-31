@@ -1,5 +1,28 @@
+import { newEventMinutes } from "../CalendarStateStore.js";
 import { esc, safeUrl, safeColor } from "../escape.js";
+import { dayMinutes, daysBetween, eventDays, eventSpan } from "../dates.js";
+import { moveOccurrence } from "../move-event.js";
+import { CalendarMonthView } from "./CalendarMonthView.js";
+const STEP = 15; // minutes a drag moves by
+const toStep = (minutes) => Math.round(minutes / STEP) * STEP;
+/** The minute of the day at a height in a day's column. */
+const minuteAt = (column, clientY) => { const box = column.getBoundingClientRect(); return Math.max(0, Math.min(1440, ((clientY - box.top) / box.height) * 1440)); };
 export class CalendarWeekView {
+  /** The timing after a drag from one place of the grid to another ({ day, minute }), by the clock; null when it stays where it was. */
+  static dragged(occ, from, to) {
+    const days = daysBetween(from.day, to.day), minutes = toStep(to.minute - from.minute);
+    if (!days && !minutes) return null;
+    const start = new Date(occ.startAtUtc), length = Date.parse(occ.endAtUtc) - start.getTime();
+    const moved = new Date(start.getFullYear(), start.getMonth(), start.getDate() + days, start.getHours(), start.getMinutes() + minutes);
+    return { eventId: occ.id, allDay: false, start: moved.toISOString(), end: new Date(moved.getTime() + length).toISOString() };
+  }
+  /** The timing with the end pulled to a minute of its last day; at least one step long. Null when the end stays. */
+  static resized(occ, day, minute) {
+    const [y, m, d] = day.split("-").map(Number), start = Date.parse(occ.startAtUtc);
+    let end = new Date(y, m - 1, d, 0, toStep(minute)).getTime();
+    if (end < start + STEP * 60_000) end = start + STEP * 60_000;
+    return end === Date.parse(occ.endAtUtc) ? null : { eventId: occ.id, allDay: false, start: occ.startAtUtc, end: new Date(end).toISOString() };
+  }
   constructor(store, callbacks = {}, isDayView = false) {
     this.store = store;
     this.callbacks = callbacks; // onSelectEvent, onQuickCreate
@@ -7,6 +30,7 @@ export class CalendarWeekView {
     this.container = null;
   }
 
+  t(key, params) { return this.store?.t?.(key, params) ?? key; }
   mount(parentEl) {
     this.container = parentEl;
     this.render(this.store.state);
@@ -50,18 +74,11 @@ export class CalendarWeekView {
       timedEventsByDate.set(dateKey, []);
     }
 
+    // A longer event stands on each of its days: a whole day or more in the strip above, a night in both columns.
+    const first = toDateKey(days[0]), last = toDateKey(days.at(-1));
     for (const occ of occurrences) {
-      if (occ.allDay && occ.startDate) {
-        const dateKey = occ.startDate.slice(0, 10);
-        if (allDayEventsByDate.has(dateKey)) {
-          allDayEventsByDate.get(dateKey).push(occ);
-        }
-      } else if (occ.startAtUtc) {
-        const dateKey = toDateKey(new Date(occ.startAtUtc));
-        if (timedEventsByDate.has(dateKey)) {
-          timedEventsByDate.get(dateKey).push(occ);
-        }
-      }
+      const long = occ.allDay || Date.parse(occ.endAtUtc) - Date.parse(occ.startAtUtc) >= 86_400_000;
+      for (const day of eventDays(occ, first, last)) (long ? allDayEventsByDate : timedEventsByDate).get(day).push(occ);
     }
 
     // 24 Hour Slots
@@ -74,6 +91,7 @@ export class CalendarWeekView {
 
     const activeLang = this.store?.appClient?.tx?.currentLanguage || (typeof document !== "undefined" ? document.documentElement.lang : "en") || "en";
 
+    const scrolledTo = this._hasInitialScrolled ? this.container.querySelector("#time-grid-scroll-area")?.scrollTop : null;
     this.container.innerHTML = `
       <div class="calendar-time-grid-view ${this.isDayView ? 'day-mode' : 'week-mode'}">
         <!-- Header: Weekdays / Dates -->
@@ -106,8 +124,8 @@ export class CalendarWeekView {
                     const cal = calMap.get(e.calendarId);
                     const color = safeColor(cal?.color);
                     return `
-                      <div class="allday-event-chip" data-event-id="${esc(e.occurrenceId || e.id)}" style="background-color: ${esc(color)};">
-                        ${esc(e.title || "(Untitled)")}
+                      <div class="allday-event-chip" draggable="true" data-event-id="${esc(e.occurrenceId || e.id)}" style="background-color: ${esc(color)};">
+                        ${!e.allDay && eventSpan(e).first === dateStr ? `${esc(new Date(e.startAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: !use24h }))} ` : ""}<span ${e.title ? "data-i18n-skip" : ""}>${esc(e.title || this.t("(Untitled)"))}</span>
                       </div>
                     `;
                   }).join("")}
@@ -134,7 +152,7 @@ export class CalendarWeekView {
                 const dateStr = toDateKey(d);
                 const isToday = dateStr === todayStr;
                 const events = timedEventsByDate.get(dateStr) || [];
-                const positionedEvents = this._calculateEventPositions(events);
+                const positionedEvents = this._calculateEventPositions(events, dateStr);
 
                 return `
                   <div class="time-grid-day-column ${isToday ? 'today' : ''}" data-date="${dateStr}">
@@ -151,12 +169,12 @@ export class CalendarWeekView {
                       return `
                         <div class="time-grid-event-card ${isSelected ? 'selected' : ''}" 
                              data-event-id="${esc(evt.occurrenceId || evt.id)}"
-                             style="top: ${esc(evt.topPercent)}%; height: ${esc(evt.heightPercent)}%; left: ${esc(evt.leftPercent)}%; width: ${esc(evt.widthPercent)}%; border-left-color: ${esc(color)};"
+                             style="top: ${esc(evt.topPercent)}%; height: ${esc(evt.heightPercent)}%; inset-inline-start: ${esc(evt.leftPercent)}%; width: ${esc(evt.widthPercent)}%; border-inline-start-color: ${esc(color)};"
                              draggable="true">
-                          <div class="event-card-time">${esc(timeStr)}${cal ? ` · <span style="opacity:0.75; font-size:calc(var(--os-text-base) * 0.714); font-weight:500;">${esc(cal.name)}</span>` : ''}</div>
-                          <div class="event-card-title">${esc(evt.title || "(Untitled)")}${evt.conference?.joinUrl ? ` <i class="bi bi-camera-video-fill" style="font-size:calc(var(--os-text-base) * 0.714); color:var(--os-accent); margin-inline-start:3px;"></i>` : ''}</div>
-                          ${evt.location ? `<div class="event-card-loc">📍 ${esc(evt.location)}</div>` : ''}
-                          <div class="event-card-resize-handle"></div>
+                          <div class="event-card-time">${esc(timeStr)}${cal ? ` · <span style="opacity:0.75; font-size:calc(var(--os-text-base) * 0.714); font-weight:500;" data-i18n-skip>${esc(cal.name)}</span>` : ''}</div>
+                          <div class="event-card-title"><span ${evt.title ? "data-i18n-skip" : ""}>${esc(evt.title || this.t("(Untitled)"))}</span>${evt.conference?.joinUrl ? ` <i class="bi bi-camera-video-fill" style="font-size:calc(var(--os-text-base) * 0.714); color:var(--os-accent); margin-inline-start:3px;"></i>` : ''}</div>
+                          ${evt.location ? `<div class="event-card-loc">📍 <span data-i18n-skip>${esc(evt.location)}</span></div>` : ''}
+                          ${eventSpan(evt).last === dateStr ? `<div class="event-card-resize-handle"></div>` : ""}
                         </div>
                       `;
                     }).join("")}
@@ -169,8 +187,9 @@ export class CalendarWeekView {
       </div>
     `;
 
-    // Auto-scroll grid to ~8 AM on initial load
-    setTimeout(() => {
+    // The grid opens at 8 in the morning, and each redraw keeps the place it was scrolled to.
+    if (scrolledTo !== null && scrolledTo !== undefined) this.container.querySelector("#time-grid-scroll-area").scrollTop = scrolledTo;
+    else setTimeout(() => {
       const scrollArea = this.container.querySelector("#time-grid-scroll-area");
       if (scrollArea && !this._hasInitialScrolled) {
         scrollArea.scrollTop = 480; // 8:00 AM (8 * 60px)
@@ -181,7 +200,7 @@ export class CalendarWeekView {
     this._bindEvents();
   }
 
-  _calculateEventPositions(events) {
+  _calculateEventPositions(events, day) {
     if (!events || events.length === 0) return [];
 
     // Sort by start time, then duration
@@ -189,10 +208,9 @@ export class CalendarWeekView {
 
     // Compute start & duration in minutes
     const mapped = sorted.map(e => {
-      const start = new Date(e.startAtUtc);
-      const end = new Date(e.endAtUtc);
-      const startMin = start.getHours() * 60 + start.getMinutes();
-      const endMin = Math.max(startMin + 20, end.getHours() * 60 + end.getMinutes()); // Min 20 mins height
+      const part = dayMinutes(e, day);
+      const startMin = part.start;
+      const endMin = Math.max(startMin + 20, part.end); // Min 20 mins height
       const durMin = endMin - startMin;
 
       return {
@@ -244,6 +262,7 @@ export class CalendarWeekView {
       };
     });
 
+    this._bindDragging();
     // Click slot to create event
     this.container.querySelectorAll(".time-grid-day-column").forEach(col => {
       col.onclick = (e) => {
@@ -258,7 +277,7 @@ export class CalendarWeekView {
         const dateStr = col.getAttribute("data-date");
         const [y, m, d] = dateStr.split("-").map(Number);
         const startDateObj = new Date(y, m - 1, d, roundedHours, roundedMins, 0);
-        const endDateObj = new Date(startDateObj.getTime() + 3600000);
+        const endDateObj = new Date(startDateObj.getTime() + newEventMinutes(this.store.state) * 60_000);
 
         if (this.callbacks.onQuickCreate) {
           this.callbacks.onQuickCreate({
@@ -269,6 +288,57 @@ export class CalendarWeekView {
             allDay: false
           });
         }
+      };
+    });
+  }
+
+  /** Events move between days and hours, days in the strip above between days; the lower edge of an event moves its end. */
+  _bindDragging() {
+    const find = (id) => this.store.state.occurrences.find((occ) => (occ.occurrenceId || occ.id) === id);
+    const dayOf = (element) => element.getAttribute("data-date");
+    const accept = (selector, kind, drop) => this.container.querySelectorAll(selector).forEach((column) => {
+      column.ondragover = (event) => { if (this._grabbed?.kind === kind) event.preventDefault(); };
+      column.ondrop = (event) => {
+        const grabbed = this._grabbed, occ = grabbed?.kind === kind ? find(grabbed.id) : null;
+        this._grabbed = null;
+        if (!occ) return;
+        event.preventDefault();
+        const timing = drop(occ, grabbed, column, event);
+        if (timing) void moveOccurrence(this.store, occ, timing);
+      };
+    });
+    const grab = (selector, kind, column) => this.container.querySelectorAll(selector).forEach((card) => {
+      card.ondragstart = (event) => {
+        const from = card.closest(column), id = card.getAttribute("data-event-id");
+        event.dataTransfer.setData("text/plain", id);
+        this._grabbed = { kind, id, day: dayOf(from), minute: kind === "timed" ? minuteAt(from, event.clientY) : 0 };
+      };
+      card.ondragend = () => { this._grabbed = null; };
+    });
+    grab(".time-grid-event-card", "timed", ".time-grid-day-column");
+    grab(".allday-event-chip", "day", ".allday-day-col");
+    accept(".time-grid-day-column", "timed", (occ, from, column, event) => CalendarWeekView.dragged(occ, from, { day: dayOf(column), minute: minuteAt(column, event.clientY) }));
+    accept(".allday-day-col", "day", (occ, from, column) => (dayOf(column) === from.day ? null : CalendarMonthView.movePayload(occ, dayOf(column), from.day)));
+
+    this.container.querySelectorAll(".event-card-resize-handle").forEach((handle) => {
+      const card = handle.closest(".time-grid-event-card"), column = card.closest(".time-grid-day-column");
+      handle.onclick = (event) => event.stopPropagation(); // neither opens the event nor makes one
+      handle.onpointerdown = (event) => {
+        const occ = find(card.getAttribute("data-event-id"));
+        if (!occ || event.button > 0) return;
+        event.stopPropagation();
+        card.setAttribute("draggable", "false"); // the edge moves the end, not the event
+        handle.setPointerCapture(event.pointerId);
+        const height = card.style.height, top = dayMinutes(occ, dayOf(column)).start;
+        const finish = (timing) => {
+          handle.onpointermove = handle.onpointerup = handle.onpointercancel = null;
+          card.setAttribute("draggable", "true");
+          card.style.height = height; // the calendar redraws it once the change is saved
+          if (timing) void moveOccurrence(this.store, occ, timing, { resize: true });
+        };
+        handle.onpointermove = (move) => { card.style.height = `${(Math.max(STEP, toStep(minuteAt(column, move.clientY)) - top) / 1440) * 100}%`; };
+        handle.onpointerup = (up) => finish(CalendarWeekView.resized(occ, dayOf(column), minuteAt(column, up.clientY)));
+        handle.onpointercancel = () => finish(null);
       };
     });
   }

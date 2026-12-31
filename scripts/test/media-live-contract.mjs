@@ -410,7 +410,10 @@ async function main() {
       process.stderr.write(`${JSON.stringify({ passed: false, failure: failed.message, code: failed.code, cleanedUp: true })}\n`);
     } else {
       // Passing evidence exists only here: after every cleanup step above succeeded.
-      process.stdout.write(`${JSON.stringify({ passed: true, target: { appId: target.appId, windowInstanceId: target.windowInstanceId, controllerInstanceId: target.controllerInstanceId, generation: target.generation }, mode, outcomes })}\n`);
+      const skipped = new Set(outcomes.filter(item => item.skipped).map(item => item.id));
+      const jobs = ["mute-button", "repeat-button", "shuffle-button", ...(skipped.has("volume") ? [] : ["volume-step"]), ...(skipped.has("playback") || skipped.has("queue") ? [] : ["play-pause-button"])];
+      const qualification = { exactTarget: true, cleanup: true, jobs, gates: ["semantic", "human-binding", "verification", "cleanup"] };
+      process.stdout.write(`${JSON.stringify({ passed: true, target: { appId: target.appId, windowInstanceId: target.windowInstanceId, controllerInstanceId: target.controllerInstanceId, generation: target.generation }, mode, outcomes, qualification })}\n`);
     }
   }
 }

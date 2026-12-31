@@ -17,6 +17,5 @@ RemainAfterExit=yes
 ExecStart=/usr/lib/appmage/appmage-rootctl system-update-mark-boot-result
 TimeoutStartSec=60
 User=root
-
-[Install]
-WantedBy=graphical.target
+UMask=0077
+# No [Install]: the link in graphical.target.wants/ is part of the system, so a computer that updates to it has it too.

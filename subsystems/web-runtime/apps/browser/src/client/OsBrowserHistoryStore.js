@@ -28,9 +28,10 @@ export class OsBrowserHistoryStore {
   }
 
   _save(entries) {
-    try {
-      this.storage.setItem(OsBrowserHistoryStore.STORAGE_KEY, JSON.stringify(entries.slice(0, OsBrowserHistoryStore.MAX_ENTRIES)));
-    } catch {}
+    // Storage is full: the oldest visits make room, so that new ones are still remembered.
+    for (let count = Math.min(entries.length, OsBrowserHistoryStore.MAX_ENTRIES); ; count = Math.floor(count / 2)) {
+      try { return this.storage.setItem(OsBrowserHistoryStore.STORAGE_KEY, JSON.stringify(entries.slice(0, count))); } catch { if (!count) return; }
+    }
   }
 
   // Called once per real navigation (never for internal/about: pages or

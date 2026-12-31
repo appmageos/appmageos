@@ -192,14 +192,26 @@ if entry="$("$STORE" show --name "$INSTANCE_NAME" 2>/dev/null)"; then
     registry_user="root"
   fi
 fi
+# Never another machine than the one named: an instance this checkout doesn't know used to mean port 2222 of this
+# computer, whatever listens there. Only "default" has that port by convention.
+if [[ -z "${VM_SSH_HOST:-}${VM_SSH_PORT:-}" && -z "$registry_port" && ( "$INSTANCE_NAME" != default || "$registry_host" != localhost ) ]]; then
+  if [[ -z "$registry_host" ]]; then
+    echo "Instance '$INSTANCE_NAME' is not in $(readlink -f "$ROOT_DIR/.runtime" 2>/dev/null || echo "$ROOT_DIR/.runtime")/instances.json. See 'just instance list'; in a git worktree .runtime has to be a link to the main checkout's runtime." >&2
+  else
+    echo "Instance '$INSTANCE_NAME' has no SSH port in the instance list, so there is nothing to sync to." >&2
+  fi
+  exit 2
+fi
 VM_SSH_HOST="${VM_SSH_HOST:-${registry_host:-localhost}}"
 VM_SSH_PORT="${VM_SSH_PORT:-${registry_port:-2222}}"
 VM_SSH_USER="${VM_SSH_USER:-${registry_user:-root}}"
 VM_SSH_PASSWORD="${VM_SSH_PASSWORD:-root}"
 VM_SSH_KEY="${APPMAGE_DEVICE_KEY:-$ROOT_DIR/.runtime/ssh/appmage-dev}"
+# Without the key ssh would ask for a password, on the screen of whoever sits at this computer.
+[[ -r "$VM_SSH_KEY" ]] || { echo "The development SSH key $VM_SSH_KEY is missing; nothing was synced." >&2; exit 2; }
 VM_SSH_CONTROL_DIR="/tmp/appmage-ssh-$UID"
 mkdir -p "$VM_SSH_CONTROL_DIR"
-ssh_common=(-i "$VM_SSH_KEY" -o ControlMaster=auto -o ControlPersist=10m -o "ControlPath=$VM_SSH_CONTROL_DIR/%C" -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
+ssh_common=(-i "$VM_SSH_KEY" -o BatchMode=yes -o ControlMaster=auto -o ControlPersist=10m -o "ControlPath=$VM_SSH_CONTROL_DIR/%C" -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 
 # Compatibility shim for existing copy calls. Development now uses the
 # workspace key and shared ControlMaster; the password argument is ignored.
@@ -209,33 +221,12 @@ sshpass() {
   command "$program" "${ssh_common[@]}" "$@"
 }
 
+source_rules_passed=""  # never taken from the caller's environment
 validate_agent_platform_assets() {
-  node scripts/check-agent-runtime-docs.mjs
-  node scripts/check-cli-single-definition.mjs  # os-cfg and the os tool: every command defined once (CliGroup specs)
-  python3 scripts/check-root-downloads.py  # what root downloads and installs, merges or boots is signed
-  python3 scripts/check-account-groups.py
-  python3 scripts/check-network-listeners.py
-  node scripts/check-security-denylist.mjs
-  python3 scripts/check-root1-authorization.py  # root decides: every Root1 method has one class, checked by root
-  python3 scripts/check-rust-tls.py  # Rust programs that open web addresses can open https:// and wss:// ones
-  python3 scripts/check-static-library-notices.py  # licence texts and sources of the libraries built into the speech programs
-  node scripts/check-availability-single-source.mjs  # one connectivity signal: no ad hoc online checks (TASK-890)
-  node scripts/check-sandbox-reach.mjs  # installed apps: one sandbox, one permission list, both reviewed
-  node scripts/check-server-fetches.mjs  # supplied addresses are opened by the vetted fetcher
-  node scripts/check-client-html-sinks.mjs  # text from outside reaches a page only through the shared renderer
-  node scripts/check-text-field-keys.mjs  # text editing keys belong to the text field: no handler or binding takes them
-  node scripts/check-desktop-entries.mjs  # every program that a desktop entry starts is in the image
-  node scripts/check-page-policy.mjs  # the pages' content policy matches their inline scripts
-  node scripts/check-protected-places.mjs  # secret and Assistant files come from one registry (user-data-paths.js)
-  node scripts/check-child-environment.mjs  # started programs get a built environment, never the server's
-  node scripts/check-shell-commands.mjs  # no shell command is built from a value: programs get their arguments as a list
-  node scripts/check-shell-bridge.mjs  # who shows the system origin, what an address may say, what a route may return
-  node scripts/check-screen-lock.mjs  # the compositor holds the screen lock, and only the right password gives it back
-  node scripts/check-rust-modules-once.mjs  # a program uses its library's modules (two copies do not share their statics)
-  node scripts/check-private-names.mjs  # no third-party project or client names in the repo (list outside the repo)
-  node scripts/generate-agent-catalogue.mjs --check  # every capability described, classed and checkable (TASK-640)
-  node scripts/check-automation-catalog.mjs
-  node scripts/check-creator-coverage.mjs
+  # Once per sync: it takes a minute. What is edited while the sync compiles is copied unchecked; the build checks again.
+  [[ -z "$source_rules_passed" ]] || return 0
+  scripts/check-source-rules.sh  # every check of the source tree; the same list as the build
+  source_rules_passed=1
 }
 
 sync_agent_platform_assets() {
@@ -244,45 +235,45 @@ sync_agent_platform_assets() {
   echo "==> [Sync] Syncing agent runtime docs..."
   "${ssh_base[@]}" "mkdir -p /usr/share/doc/appmage/ai-agent"
   rsync -az --delete --no-owner --no-group --chown=root:root \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     project/docs/ai-agent/ "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/doc/appmage/ai-agent/"
 
   echo "==> [Sync] Syncing generated agent contracts..."
   "${ssh_base[@]}" "mkdir -p /usr/share/appmage/agent-contracts"
   rsync -az --delete --no-owner --no-group --chown=root:root \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     project/agent-contracts/generated/ "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/appmage/agent-contracts/"
 
   echo "==> [Sync] Syncing creator coverage inventory..."
   "${ssh_base[@]}" "mkdir -p /usr/share/appmage/creator"
   rsync -az --no-owner --no-group --chown=root:root \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     project/creator/coverage.yaml "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/appmage/creator/coverage.yaml"
 
   echo "==> [Sync] Syncing system Automation Catalog..."
   "${ssh_base[@]}" "mkdir -p /usr/share/appmage/automation"
   rsync -az --delete --no-owner --no-group --chown=root:root \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     mkosi.extra/usr/share/appmage/automation/ "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/appmage/automation/"
 
   echo "==> [Sync] Syncing web fontconfig (desktop shell FONTCONFIG_FILE)..."
   "${ssh_base[@]}" "mkdir -p /usr/share/appmage/fontconfig"
   rsync -az --delete --no-owner --no-group --chown=root:root \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     mkosi.extra/usr/share/appmage/fontconfig/ "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/appmage/fontconfig/"
 
   echo "==> [Sync] Syncing factory agents.md bootstrap (existing homes preserved)..."
   rsync -az --no-owner --no-group --chown=root:root \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     mkosi.extra/AGENTS.md "$VM_SSH_USER@$VM_SSH_HOST:/"
   "${ssh_base[@]}" "mkdir -p /usr/share/factory/etc/claude-code"
   rsync -az --no-owner --no-group --chown=root:root \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     mkosi.extra/etc/claude-code/CLAUDE.md "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/factory/etc/claude-code/CLAUDE.md"
   "${ssh_base[@]}" "/usr/lib/appmage/appmage-etc-sync --generate-manifest && /usr/lib/appmage/appmage-etc-sync --path claude-code/CLAUDE.md"
   "${ssh_base[@]}" "mkdir -p /etc/skel"
   rsync -az --no-owner --no-group --chown=root:root \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     mkosi.extra/etc/skel/agents.md "$VM_SSH_USER@$VM_SSH_HOST:/etc/skel/agents.md"
 }
 
@@ -308,10 +299,16 @@ ssh_base=(
 # The app code asks for the administrator's password through the session agent (Root1's
 # SessionElevationAuthenticate). An older agent doesn't know the request and every administrator
 # prompt fails, so app code alone never goes onto such a machine.
-if [[ "$APP_ONLY" -eq 1 ]] && ! "${ssh_base[@]}" "grep -aq SessionElevationAuthenticate /usr/bin/appmage-session-agent"; then
-  echo "Error: this machine's /usr/bin/appmage-session-agent is older than the app code: every administrator prompt would fail." >&2
-  echo "Run the full sync once (just sync --instance $INSTANCE_NAME), then -a works again." >&2
-  exit 1
+if [[ "$APP_ONLY" -eq 1 ]]; then
+  answer=0; "${ssh_base[@]}" "grep -aq SessionElevationAuthenticate /usr/bin/appmage-session-agent" || answer=$?
+  if [[ "$answer" -eq 255 ]]; then   # ssh's own number: no connection, so the machine said nothing about its programs
+    echo "Error: no connection to '$INSTANCE_NAME' ($VM_SSH_HOST:$VM_SSH_PORT); nothing was synced. Try again when it answers." >&2
+    exit 1
+  elif [[ "$answer" -ne 0 ]]; then
+    echo "Error: this machine's /usr/bin/appmage-session-agent is older than the app code: every administrator prompt would fail." >&2
+    echo "Run the full sync once (just sync --instance $INSTANCE_NAME), then -a works again." >&2
+    exit 1
+  fi
 fi
 
 # Subsystem extensions make the merged /usr view read-only. Development sync
@@ -334,7 +331,7 @@ if [[ "$STREAMING_ONLY" -eq 1 ]]; then
   if [[ "$SKIP_COMPILE" -ne 1 ]]; then
     "$ROOT_DIR/scripts/ensure-shell-builder.sh"
     prepare_cargo_targets
-    docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/appmage-streamd appmage-shell-builder cargo build --release
+    docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/appmage-streamd appmage-shell-builder cargo build --release --locked
     mkdir -p "$ROOT_DIR/.runtime/build"
     docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace appmage-shell-builder \
       cc -O2 -Wall -Wextra -Werror subsystems/web-runtime/remote-sessiond/pam_session.c \
@@ -452,13 +449,6 @@ EOF
 echo "==> [Sync] Validating JavaScript client syntax and scope safety..."
 node "$ROOT_DIR/scripts/i18n-tool.js" --check-syntax
 
-# getService() is async (lazy service loader) -- a call site that isn't
-# await/return/.then()-composed silently receives a Promise instead of the
-# service instance (fails silent via optional chaining, not a crash). See
-# project/docs/architecture/specs/lazy-service-loader-and-sub-second-desktop-boot.md
-echo "==> [Sync] Checking for un-awaited getService() call sites..."
-node "$ROOT_DIR/scripts/check-getservice-await.mjs"
-
 # Run host-side RPC transpiler
 echo "==> [Sync] Transpiling RPC files on host..."
 bun "$ROOT_DIR/scripts/transpile-rpcs.mjs"
@@ -496,24 +486,28 @@ elif [ "$SKIP_COMPILE" -ne 1 ]; then
   # a different CARGO_HOME invalidates the fingerprint cache even though
   # nothing actually changed.
   echo "==> [Sync] Compiling shell binary inside Docker..."
-  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/shell appmage-shell-builder cargo build --release --features dev-dialog-automation
+  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/shell appmage-shell-builder cargo build --release --locked --features dev-dialog-automation
   echo "==> [Sync] Compiling appmage-wakeword-server binary inside Docker..."
   "$ROOT_DIR/scripts/fetch-sherpa-onnx.sh"
   docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/wakeword-server appmage-shell-builder cargo build --release --locked
+  speech_tree=$(mktemp -d "$ROOT_DIR/.runtime/sync-speech.XXXXXXXX")
+  "$ROOT_DIR/scripts/fetch-moonshine.sh" "$speech_tree"
+  docker run --pull=never --rm --network none --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/local-speech-server appmage-shell-builder cargo build --release --offline --locked
+  install -m755 subsystems/web-runtime/local-speech-server/target/release/appmage-local-speech-server "$speech_tree/usr/lib/appmage/local-speech-server/"
   echo "==> [Sync] Compiling pty-helper binary inside Docker..."
-  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/pty-helper appmage-shell-builder cargo build --release
+  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/pty-helper appmage-shell-builder cargo build --release --locked
   echo "==> [Sync] Compiling session privilege agent inside Docker..."
-  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/session-agent appmage-shell-builder cargo build --release
+  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/session-agent appmage-shell-builder cargo build --release --locked
   echo "==> [Sync] Compiling file name index inside Docker..."
-  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/file-index appmage-shell-builder cargo build --release
+  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/file-index appmage-shell-builder cargo build --release --locked
   echo "==> [Sync] Compiling etc-sync binary inside Docker..."
-  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/etc-sync appmage-shell-builder cargo build --release
+  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/etc-sync appmage-shell-builder cargo build --release --locked
   echo "==> [Sync] Compiling password check binary inside Docker..."
-  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/pam-auth-helper appmage-shell-builder cargo build --release
+  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/pam-auth-helper appmage-shell-builder cargo build --release --locked
   echo "==> [Sync] Compiling baseline platform capability provider inside Docker..."
-  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/platform-capabilities appmage-shell-builder cargo build --release
+  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/platform-capabilities appmage-shell-builder cargo build --release --locked
   echo "==> [Sync] Compiling appmage-streamd inside Docker..."
-  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/appmage-streamd appmage-shell-builder cargo build --release
+  docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/web-runtime/appmage-streamd appmage-shell-builder cargo build --release --locked
   echo "==> [Sync] Compiling appmage-meshd inside Docker..."
   docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/workspace/.runtime/cargo-container-home -v "$ROOT_DIR":/workspace $OPT_DATA_MOUNT -w /workspace/subsystems/mesh/meshd appmage-shell-builder cargo build --release --locked --target-dir /workspace/subsystems/mesh/target
   echo "==> [Sync] Compiling native SPICE viewer inside Docker..."
@@ -596,12 +590,18 @@ if [ "$SKIP_CONFIGS" -ne 1 ]; then
   echo "==> [Sync] Staging the mkosi.extra/etc tree as factory data..."
   "${ssh_base[@]}" "mkdir -p /usr/share/factory/etc"
   rsync -az --no-owner --no-group --chown=root:root \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     mkosi.extra/etc/ "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/factory/etc/"
   # A development image made before root signed in with the key only gets that rule too.
   if "${ssh_base[@]}" "test -e /usr/lib/appmage/development-mode && test -e /usr/share/factory/etc/ssh/sshd_config.d/permit-root.conf"; then
     "${ssh_base[@]}" "cat > /usr/share/factory/etc/ssh/sshd_config.d/permit-root.conf" < mkosi.profiles/dev/mkosi.extra/etc/ssh/sshd_config.d/permit-root.conf
   fi
+
+  # WirePlumber's own policy scripts and settings (/usr/share, so not part of the /etc tree).
+  # A session reads them when its WirePlumber starts.
+  rsync -az --no-owner --no-group --chown=root:root \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    mkosi.extra/usr/share/wireplumber/ "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/wireplumber/"
 
   # Runtime-facing agent docs (project/docs/ai-agent/) -- a real path, not staged
   # factory/skel data, so this one syncs directly. See build-os.sh's matching step
@@ -625,7 +625,7 @@ copy_tree() {
 
   # Use rsync for incremental sync
   rsync -avz --delete \
-    -e "ssh -i '$VM_SSH_KEY' -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
+    -e "ssh -i '$VM_SSH_KEY' -o BatchMode=yes -p '$VM_SSH_PORT' -o ControlMaster=auto -o ControlPersist=10m -o ControlPath='$VM_SSH_CONTROL_DIR/%C' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" \
     "$@" \
     "$src/" "$VM_SSH_USER@$VM_SSH_HOST:$dest/"
 }
@@ -643,6 +643,10 @@ if [ "$APP_ONLY" -ne 1 ]; then
     echo "==> [Sync] Deploying native Rust appmage-wakeword-server to /usr/bin/appmage-wakeword-server..."
     sshpass -p "$VM_SSH_PASSWORD" scp -P "$VM_SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null subsystems/web-runtime/wakeword-server/target/release/appmage-wakeword-server "$VM_SSH_USER@$VM_SSH_HOST:/usr/bin/appmage-wakeword-server.new"
     "${ssh_base[@]}" "chmod 0755 /usr/bin/appmage-wakeword-server.new && mv -f /usr/bin/appmage-wakeword-server.new /usr/bin/appmage-wakeword-server"
+
+    # Transfer only this runner's generated files through the existing instance transport.
+    tar -C "$speech_tree" -cf - usr | "${ssh_base[@]}" "tar --no-same-owner --no-overwrite-dir -xf - -C /"
+    rm -rf -- "$speech_tree"
 
     echo "==> [Sync] Deploying native Rust pty-helper binary to /usr/bin/appmage-pty-helper..."
     sshpass -p "$VM_SSH_PASSWORD" scp -P "$VM_SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null subsystems/web-runtime/pty-helper/target/release/appmage-pty-helper "$VM_SSH_USER@$VM_SSH_HOST:/usr/bin/appmage-pty-helper.new"
@@ -667,7 +671,7 @@ if [ "$APP_ONLY" -ne 1 ]; then
     fi
   done
 
-  for file in org.appmage.Terminal.desktop org.appmage.Calculator.desktop org.appmage.TaskManager.desktop org.appmage.TextEditor.desktop org.appmage.Writer.desktop org.appmage.Calc.desktop org.appmage.Impress.desktop org.appmage.Draw.desktop org.appmage.Photos.desktop org.appmage.Contacts.desktop org.appmage.Calendar.desktop org.appmage.Mail.desktop org.appmage.Chat.desktop org.appmage.Media.desktop org.appmage.Settings.desktop org.appmage.Machines.desktop org.appmage.Camera.desktop org.appmage.Scanner.desktop; do
+  for file in org.appmage.Terminal.desktop org.appmage.Calculator.desktop org.appmage.TaskManager.desktop org.appmage.TextEditor.desktop org.appmage.Writer.desktop org.appmage.Calc.desktop org.appmage.Impress.desktop org.appmage.Draw.desktop org.appmage.Photos.desktop org.appmage.Contacts.desktop org.appmage.Calendar.desktop org.appmage.Mail.desktop org.appmage.Chat.desktop org.appmage.Media.desktop org.appmage.Settings.desktop org.appmage.Machines.desktop org.appmage.Camera.desktop org.appmage.Scanner.desktop org.appmage.Phone.desktop org.appmage.Browser.desktop org.appmage.Files.desktop org.appmage.AppCenter.desktop org.appmage.Office.desktop org.appmage.Help.desktop; do
     if [ -f "$ROOT_DIR/mkosi.extra/usr/share/applications/$file" ]; then
       sshpass -p "$VM_SSH_PASSWORD" scp -P "$VM_SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         "$ROOT_DIR/mkosi.extra/usr/share/applications/$file" "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/applications/$file"
@@ -677,7 +681,7 @@ if [ "$APP_ONLY" -ne 1 ]; then
 
   echo "==> [Sync] Deploying SVG icons to guest..."
   "${ssh_base[@]}" "mkdir -p /usr/share/icons/hicolor/scalable/apps/"
-  for icon in appmage-writer.svg appmage-calc.svg appmage-impress.svg appmage-draw.svg appmage-photos.svg appmage-texteditor.svg appmage-settings.svg appmage-terminal.svg appmage-taskmanager.svg appmage-screenshot.svg appmage-wallet.svg appmage-calculator.svg appmage-appcenter.svg appmage-browser.svg appmage-contacts.svg appmage-calendar.svg appmage-mail.svg appmage-chat.svg appmage-media.svg appmage-office.svg appmage-scanner.svg appmage-camera.svg appmage-home.svg appmage-trash.svg appmage-installer.svg; do
+  for icon in appmage-writer.svg appmage-calc.svg appmage-impress.svg appmage-draw.svg appmage-photos.svg appmage-texteditor.svg appmage-settings.svg appmage-terminal.svg appmage-taskmanager.svg appmage-screenshot.svg appmage-wallet.svg appmage-calculator.svg appmage-appcenter.svg appmage-browser.svg appmage-contacts.svg appmage-calendar.svg appmage-mail.svg appmage-chat.svg appmage-media.svg appmage-office.svg appmage-scanner.svg appmage-camera.svg appmage-home.svg appmage-trash.svg appmage-installer.svg appmage-help.svg; do
     if [ -f "$ROOT_DIR/mkosi.extra/usr/share/icons/hicolor/scalable/apps/$icon" ]; then
       sshpass -p "$VM_SSH_PASSWORD" scp -P "$VM_SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         "$ROOT_DIR/mkosi.extra/usr/share/icons/hicolor/scalable/apps/$icon" "$VM_SSH_USER@$VM_SSH_HOST:/usr/share/icons/hicolor/scalable/apps/$icon"
@@ -685,15 +689,8 @@ if [ "$APP_ONLY" -ne 1 ]; then
   done
   "${ssh_base[@]}" "gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true"
 
-  echo "==> [Sync] Deploying udev rules..."
-  "${ssh_base[@]}" "mkdir -p /usr/lib/udev/rules.d/ /etc/udev/rules.d/"
-  if [ -f "$ROOT_DIR/mkosi.extra/usr/lib/udev/rules.d/90-backlight.rules" ]; then
-    sshpass -p "$VM_SSH_PASSWORD" scp -P "$VM_SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      "$ROOT_DIR/mkosi.extra/usr/lib/udev/rules.d/90-backlight.rules" "$VM_SSH_USER@$VM_SSH_HOST:/etc/udev/rules.d/90-backlight.rules"
-    sshpass -p "$VM_SSH_PASSWORD" scp -P "$VM_SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      "$ROOT_DIR/mkosi.extra/usr/lib/udev/rules.d/90-backlight.rules" "$VM_SSH_USER@$VM_SSH_HOST:/usr/lib/udev/rules.d/90-backlight.rules"
-    "${ssh_base[@]}" "udevadm control --reload && udevadm trigger -s backlight -s leds 2>/dev/null || true"
-  fi
+  # logind sets the brightness for the person at the screen; an earlier sync left this rule behind.
+  "${ssh_base[@]}" "rm -f /etc/udev/rules.d/90-backlight.rules /usr/lib/udev/rules.d/90-backlight.rules && udevadm control --reload 2>/dev/null || true"
 
   if [ -f "/tmp/bun-extracted/bun-linux-x64/bun" ]; then
     echo "==> [Sync] Deploying Bun binary to /usr/bin/bun..."
@@ -846,6 +843,7 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/appmage/appmage_logging.py:/usr/lib/appmage/appmage_logging.py" \
     "mkosi.extra/usr/lib/appmage/appmage-login-record:/usr/lib/appmage/appmage-login-record" \
     "mkosi.extra/usr/lib/systemd/system/systemd-homed.service.d/10-appmage-restart.conf:/usr/lib/systemd/system/systemd-homed.service.d/10-appmage-restart.conf" \
+    "mkosi.extra/usr/lib/systemd/system/systemd-nsresourced.socket.d/50-appmage-not-at-every-name-lookup.conf:/usr/lib/systemd/system/systemd-nsresourced.socket.d/50-appmage-not-at-every-name-lookup.conf" \
     "mkosi.extra/usr/lib/systemd/system/service.d/10-appmage-journal-level.conf:/usr/lib/systemd/system/service.d/10-appmage-journal-level.conf" \
     "mkosi.extra/usr/lib/systemd/user/service.d/10-appmage-journal-level.conf:/usr/lib/systemd/user/service.d/10-appmage-journal-level.conf" \
     "mkosi.extra/etc/systemd/journald.conf.d/20-appmage-persistent.conf:/usr/share/factory/etc/systemd/journald.conf.d/20-appmage-persistent.conf" \
@@ -859,8 +857,10 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/tmpfiles.d/appmage-ai-agent.conf:/usr/lib/tmpfiles.d/appmage-ai-agent.conf" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/__init__.py:/usr/lib/appmage/appmage_dbus_server/__init__.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/auth.py:/usr/lib/appmage/appmage_dbus_server/auth.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/record_files.py:/usr/lib/appmage/appmage_dbus_server/record_files.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/signed_artifacts.py:/usr/lib/appmage/appmage_dbus_server/signed_artifacts.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/subsystems.py:/usr/lib/appmage/appmage_dbus_server/subsystems.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/extension_use.py:/usr/lib/appmage/appmage_dbus_server/extension_use.py" \
     "mkosi.extra/usr/lib/systemd/system-preset/20-appmage-runtime.preset:/usr/lib/systemd/system-preset/20-appmage-runtime.preset" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/android_box.py:/usr/lib/appmage/appmage_dbus_server/android_box.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/android_storage.py:/usr/lib/appmage/appmage_dbus_server/android_storage.py" \
@@ -869,16 +869,21 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/appmage/android_camera_nodes.py:/usr/lib/appmage/android_camera_nodes.py" \
     "mkosi.extra/usr/lib/appmage/configure_waydroid_cfg.py:/usr/lib/appmage/configure_waydroid_cfg.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/system_control.py:/usr/lib/appmage/appmage_dbus_server/system_control.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/needed_processes.py:/usr/lib/appmage/appmage_dbus_server/needed_processes.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/system_config.py:/usr/lib/appmage/appmage_dbus_server/system_config.py" \
     "mkosi.extra/usr/lib/appmage/ensure-default-homed-user:/usr/lib/appmage/ensure-default-homed-user" \
     "mkosi.extra/usr/lib/appmage/appmage-userctl:/usr/lib/appmage/appmage-userctl" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/account_storage.py:/usr/lib/appmage/appmage_dbus_server/account_storage.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/administrators.py:/usr/lib/appmage/appmage_dbus_server/administrators.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/account_fs.py:/usr/lib/appmage/appmage_dbus_server/account_fs.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/account_journal.py:/usr/lib/appmage/appmage_dbus_server/account_journal.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/account_runtime.py:/usr/lib/appmage/appmage_dbus_server/account_runtime.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/account_erase.py:/usr/lib/appmage/appmage_dbus_server/account_erase.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/agent_jobs.py:/usr/lib/appmage/appmage_dbus_server/agent_jobs.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/authorization.py:/usr/lib/appmage/appmage_dbus_server/authorization.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/clock.py:/usr/lib/appmage/appmage_dbus_server/clock.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/power_mode.py:/usr/lib/appmage/appmage_dbus_server/power_mode.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/polkit.py:/usr/lib/appmage/appmage_dbus_server/polkit.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/password_check.py:/usr/lib/appmage/appmage_dbus_server/password_check.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/people_sessions.py:/usr/lib/appmage/appmage_dbus_server/people_sessions.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/elevation.py:/usr/lib/appmage/appmage_dbus_server/elevation.py" \
@@ -902,6 +907,8 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/lanes.py:/usr/lib/appmage/appmage_dbus_server/lanes.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/firewall.py:/usr/lib/appmage/appmage_dbus_server/firewall.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/machines_network.py:/usr/lib/appmage/appmage_dbus_server/machines_network.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/own_images.py:/usr/lib/appmage/appmage_dbus_server/own_images.py" \
+    "mkosi.extra/usr/share/polkit-1/rules.d/36-appmage-own-image.rules:/usr/share/polkit-1/rules.d/36-appmage-own-image.rules" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/system_update.py:/usr/lib/appmage/appmage_dbus_server/system_update.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/download_manager.py:/usr/lib/appmage/appmage_dbus_server/download_manager.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/system_mode.py:/usr/lib/appmage/appmage_dbus_server/system_mode.py" \
@@ -910,6 +917,8 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/appmage/appmage_disk_server/__init__.py:/usr/lib/appmage/appmage_disk_server/__init__.py" \
     "mkosi.extra/usr/lib/appmage/appmage_disk_server/worker_handlers.py:/usr/lib/appmage/appmage_disk_server/worker_handlers.py" \
     "mkosi.extra/usr/lib/appmage/appmage-firewall-apply:/usr/lib/appmage/appmage-firewall-apply" \
+    "mkosi.extra/usr/lib/appmage/box-network/pasta:/usr/lib/appmage/box-network/pasta" \
+    "mkosi.extra/usr/lib/appmage/box-network/containers.conf:/usr/lib/appmage/box-network/containers.conf" \
     "mkosi.extra/usr/lib/appmage/appmage_security_server/__init__.py:/usr/lib/appmage/appmage_security_server/__init__.py" \
     "mkosi.extra/usr/lib/appmage/appmage_security_server/security.py:/usr/lib/appmage/appmage_security_server/security.py" \
     "mkosi.extra/usr/lib/appmage/appmage_security_server/box_scan.py:/usr/lib/appmage/appmage_security_server/box_scan.py" \
@@ -920,14 +929,24 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/systemd/system/clamav-daemon.service.d/10-appmage-security.conf:/usr/lib/systemd/system/clamav-daemon.service.d/10-appmage-security.conf" \
     "mkosi.extra/usr/lib/systemd/system/appmage-security-signatures.service:/usr/lib/systemd/system/appmage-security-signatures.service" \
     "mkosi.extra/usr/lib/systemd/system/appmage-security-signatures.timer:/usr/lib/systemd/system/appmage-security-signatures.timer" \
+    "mkosi.extra/usr/lib/systemd/system/appmage-security-signatures-scheduled.service:/usr/lib/systemd/system/appmage-security-signatures-scheduled.service" \
+    "mkosi.extra/usr/lib/appmage/appmage-security-signatures-scheduled:/usr/lib/appmage/appmage-security-signatures-scheduled" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/remote_sessions.py:/usr/lib/appmage/appmage_dbus_server/remote_sessions.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/trial_desktop.py:/usr/lib/appmage/appmage_dbus_server/trial_desktop.py" \
+    "mkosi.extra/usr/lib/appmage/appmage-trial-desktop:/usr/lib/appmage/appmage-trial-desktop" \
+    "mkosi.extra/usr/lib/systemd/system/appmage-trial-desktop@.service:/usr/lib/systemd/system/appmage-trial-desktop@.service" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/remote_state.py:/usr/lib/appmage/appmage_dbus_server/remote_state.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/remote_login.py:/usr/lib/appmage/appmage_dbus_server/remote_login.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/printers.py:/usr/lib/appmage/appmage_dbus_server/printers.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/sign_in_scale.py:/usr/lib/appmage/appmage_dbus_server/sign_in_scale.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/removable_media.py:/usr/lib/appmage/appmage_dbus_server/removable_media.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/removable_media_end.py:/usr/lib/appmage/appmage_dbus_server/removable_media_end.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/login_screen.py:/usr/lib/appmage/appmage_dbus_server/login_screen.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_modes.py:/usr/lib/appmage/appmage_modes.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/sign_in_photos.py:/usr/lib/appmage/appmage_dbus_server/sign_in_photos.py" \
     "mkosi.extra/usr/lib/appmage/appmage_sign_in_scale.py:/usr/lib/appmage/appmage_sign_in_scale.py" \
     "mkosi.extra/usr/lib/appmage/appmage_keyboard.py:/usr/lib/appmage/appmage_keyboard.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/monitor_brightness.py:/usr/lib/appmage/appmage_dbus_server/monitor_brightness.py" \
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/mesh.py:/usr/lib/appmage/appmage_dbus_server/mesh.py" \
     "subsystems/mesh/target/release/appmage-meshd:/usr/bin/appmage-meshd" \
     "mkosi.extra/usr/lib/systemd/system/appmage-meshd.service:/usr/lib/systemd/system/appmage-meshd.service" \
@@ -947,6 +966,7 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/appmage/appmage_storage_server/accounts.py:/usr/lib/appmage/appmage_storage_server/accounts.py" \
     "mkosi.extra/usr/lib/appmage/appmage_storage_server/backup.py:/usr/lib/appmage/appmage_storage_server/backup.py" \
     "mkosi.extra/usr/lib/appmage/appmage_storage_server/drives.py:/usr/lib/appmage/appmage_storage_server/drives.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_storage_server/drive_uploads.py:/usr/lib/appmage/appmage_storage_server/drive_uploads.py" \
     "mkosi.extra/usr/lib/appmage/appmage_storage_server/home_sync.py:/usr/lib/appmage/appmage_storage_server/home_sync.py" \
     "mkosi.extra/usr/lib/appmage/appmage_storage_server/providers.py:/usr/lib/appmage/appmage_storage_server/providers.py" \
     "mkosi.extra/usr/lib/appmage/appmage_storage_server/account_identity.py:/usr/lib/appmage/appmage_storage_server/account_identity.py" \
@@ -976,6 +996,7 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/systemd/user/wayland-wm@.service.d/log-redirect.conf:/usr/lib/systemd/user/wayland-wm@.service.d/log-redirect.conf" \
     "mkosi.extra/usr/lib/systemd/system/user-runtime-dir@.service.d/20-appmage-log.conf:/usr/lib/systemd/system/user-runtime-dir@.service.d/20-appmage-log.conf" \
     "mkosi.extra/usr/lib/appmage/appmage-session-token:/usr/lib/appmage/appmage-session-token" \
+    "mkosi.extra/usr/lib/appmage/appmage-log-out:/usr/lib/appmage/appmage-log-out" \
     "mkosi.extra/usr/lib/systemd/system/greetd.service.d/appmage-greeter-token-order.conf:/usr/lib/systemd/system/greetd.service.d/appmage-greeter-token-order.conf" \
     "mkosi.extra/usr/lib/systemd/system/greetd.service.d/appmage-plymouth-handoff.conf:/usr/lib/systemd/system/greetd.service.d/appmage-plymouth-handoff.conf" \
     "mkosi.extra/usr/lib/systemd/system/appmage-plymouth-handoff.service:/usr/lib/systemd/system/appmage-plymouth-handoff.service" \
@@ -1004,11 +1025,19 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/systemd/user/appmage-box-audio@.service:/usr/lib/systemd/user/appmage-box-audio@.service" \
     "mkosi.extra/usr/lib/systemd/user/appmage-box-session@.service:/usr/lib/systemd/user/appmage-box-session@.service" \
     "mkosi.extra/usr/lib/appmage/appmage-clipboard-store:/usr/lib/appmage/appmage-clipboard-store" \
+    "mkosi.extra/usr/lib/appmage/appmage-clipboard-offer:/usr/lib/appmage/appmage-clipboard-offer" \
     "mkosi.extra/usr/lib/systemd/user/wlsunset.service:/usr/lib/systemd/user/wlsunset.service" \
     "mkosi.extra/usr/lib/systemd/user/wayland-wm@.service.d/oom-protect.conf:/usr/lib/systemd/user/wayland-wm@.service.d/oom-protect.conf" \
     "mkosi.extra/usr/lib/systemd/user/wayland-session-bindpid@.service.d/oom-protect.conf:/usr/lib/systemd/user/wayland-session-bindpid@.service.d/oom-protect.conf" \
     "mkosi.extra/usr/lib/systemd/user/dbus-broker.service.d/oom-protect.conf:/usr/lib/systemd/user/dbus-broker.service.d/oom-protect.conf" \
     "subsystems/web-runtime/apps/user-session-server/systemd/appmage-wakeword.service:/usr/lib/systemd/user/appmage-wakeword.service" \
+    "mkosi.extra/usr/lib/systemd/user/sockets.target.wants/podman.socket:/usr/lib/systemd/user/sockets.target.wants/podman.socket" \
+    "mkosi.extra/usr/lib/systemd/user/sockets.target.wants/ssh-agent.socket:/usr/lib/systemd/user/sockets.target.wants/ssh-agent.socket" \
+    "mkosi.extra/usr/lib/systemd/user/podman.socket.d/50-appmage-people.conf:/usr/lib/systemd/user/podman.socket.d/50-appmage-people.conf" \
+    "mkosi.extra/usr/lib/systemd/user/ssh-agent.socket.d/50-appmage-people.conf:/usr/lib/systemd/user/ssh-agent.socket.d/50-appmage-people.conf" \
+    "mkosi.extra/usr/lib/environment.d/50-appmage-ssh-agent.conf:/usr/lib/environment.d/50-appmage-ssh-agent.conf" \
+    "mkosi.extra/etc/profile.d/appmage-session.sh:/usr/share/factory/etc/profile.d/appmage-session.sh" \
+    "mkosi.extra/etc/ssh/ssh_config.d/50-appmage.conf:/usr/share/factory/etc/ssh/ssh_config.d/50-appmage.conf" \
     "mkosi.extra/usr/lib/systemd/user-preset/30-appmage-shell.preset:/usr/lib/systemd/user-preset/30-appmage-shell.preset" \
     "mkosi.extra/usr/lib/appmage/appmage-incus-permission-watch:/usr/lib/appmage/appmage-incus-permission-watch" \
     "mkosi.extra/usr/lib/tmpfiles.d/appmage-incus.conf:/usr/lib/tmpfiles.d/appmage-incus.conf" \
@@ -1040,6 +1069,7 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/share/xdg-desktop-portal/appmageos-portals.conf:/usr/share/xdg-desktop-portal/appmageos-portals.conf" \
     "mkosi.extra/etc/xdg/xdg-desktop-portal-wlr/config:/usr/share/factory/etc/xdg/xdg-desktop-portal-wlr/config" \
     "mkosi.extra/etc/environment:/usr/share/factory/etc/environment" \
+    "mkosi.extra/etc/containers/containers.conf.d/appmage-containers.conf:/usr/share/factory/etc/containers/containers.conf.d/appmage-containers.conf" \
     "mkosi.extra/usr/lib/appmage/appmage-remote-login-session.py:/usr/lib/appmage/appmage-remote-login-session.py" \
     ".runtime/build/appmage-remote-pam-session:/usr/lib/appmage/appmage-remote-pam-session" \
     "subsystems/web-runtime/etc-sync/target/release/appmage-etc-sync:/usr/lib/appmage/appmage-etc-sync" \
@@ -1069,6 +1099,7 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/share/polkit-1/rules.d/10-power.rules:/usr/share/polkit-1/rules.d/10-power.rules" \
     "mkosi.extra/usr/share/polkit-1/rules.d/20-datetime.rules:/usr/share/polkit-1/rules.d/20-datetime.rules" \
     "mkosi.extra/usr/share/polkit-1/rules.d/21-appmage-local-timezone.rules:/usr/share/polkit-1/rules.d/21-appmage-local-timezone.rules" \
+    "mkosi.extra/usr/share/polkit-1/rules.d/37-appmage-accounts.rules:/usr/share/polkit-1/rules.d/37-appmage-accounts.rules" \
     "mkosi.extra/usr/share/polkit-1/rules.d/30-appmage-remote-session.rules:/usr/share/polkit-1/rules.d/30-appmage-remote-session.rules" \
     "mkosi.extra/usr/share/polkit-1/rules.d/35-appmage-session-agent.rules:/usr/share/polkit-1/rules.d/35-appmage-session-agent.rules" \
     "mkosi.extra/usr/share/polkit-1/rules.d/36-appmage-mesh.rules:/usr/share/polkit-1/rules.d/36-appmage-mesh.rules" \
@@ -1132,16 +1163,23 @@ if [ "$APP_ONLY" -ne 1 ]; then
   fi
   # modules-load.d is consumed at boot. Apply the VM driver immediately as
   # well, so a live sync repairs an already-running development guest.
-  "${ssh_base[@]}" "modprobe virtio_gpu 2>/dev/null || true; systemd-tmpfiles --create /usr/lib/tmpfiles.d/appmage-systemd-permissions.conf /usr/lib/tmpfiles.d/appmage-storage.conf; systemctl disable --now appmage-public-storage.path 2>/dev/null || true; rm -f /usr/lib/systemd/system/appmage-public-storage.path /usr/lib/systemd/system/appmage-public-storage.service; systemctl daemon-reload; systemctl preset appmage-platform-capabilities.service appmage-security-signature-seed.service appmage-security-signatures.timer clamav-daemon.socket; systemctl restart appmage-platform-capabilities.service; systemctl start appmage-security-signatures.timer"
+  "${ssh_base[@]}" "modprobe virtio_gpu 2>/dev/null || true; modprobe ntsync 2>/dev/null || true; systemd-tmpfiles --create /usr/lib/tmpfiles.d/appmage-systemd-permissions.conf /usr/lib/tmpfiles.d/appmage-storage.conf; systemctl disable --now appmage-public-storage.path 2>/dev/null || true; rm -f /usr/lib/systemd/system/appmage-public-storage.path /usr/lib/systemd/system/appmage-public-storage.service; systemctl daemon-reload; systemctl preset appmage-platform-capabilities.service appmage-security-signature-seed.service appmage-security-signatures.timer clamav-daemon.socket; systemctl restart appmage-platform-capabilities.service; systemctl start appmage-security-signatures.timer"
   for mapping in \
     "mkosi.extra/usr/lib/appmage/appmage-installerd.py:/usr/lib/appmage/appmage-installerd.py" \
     "mkosi.extra/usr/lib/appmage/appmage_disk_protection.py:/usr/lib/appmage/appmage_disk_protection.py" \
     "mkosi.extra/usr/lib/appmage/appmage_install_progress.py:/usr/lib/appmage/appmage_install_progress.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_manual_partitions.py:/usr/lib/appmage/appmage_manual_partitions.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_other_systems.py:/usr/lib/appmage/appmage_other_systems.py" \
+    "mkosi.extra/usr/lib/appmage/appmage_drive_checks.py:/usr/lib/appmage/appmage_drive_checks.py" \
     "mkosi.extra/usr/lib/appmage/appmage_secureboot_keys.py:/usr/lib/appmage/appmage_secureboot_keys.py" \
+    "mkosi.extra/usr/share/appmage/secureboot/start-program-signers/0.2.0.crt:/usr/share/appmage/secureboot/start-program-signers/0.2.0.crt" \
+    "mkosi.extra/usr/share/appmage/secureboot/start-program-signers/0.3.0.crt:/usr/share/appmage/secureboot/start-program-signers/0.3.0.crt" \
     "mkosi.extra/usr/lib/appmage/appmage-disk-protection:/usr/lib/appmage/appmage-disk-protection" \
     "mkosi.extra/usr/lib/systemd/system/appmage-disk-protection-firstboot.service:/usr/lib/systemd/system/appmage-disk-protection-firstboot.service" \
     "mkosi.extra/usr/local/bin/appmage-portable-write-policy.sh:/usr/local/bin/appmage-portable-write-policy.sh" \
     "mkosi.extra/usr/lib/udev/rules.d/61-appmage-slow-usb-queue.rules:/usr/lib/udev/rules.d/61-appmage-slow-usb-queue.rules" \
+    "mkosi.extra/usr/lib/udev/rules.d/71-appmage-game-controllers.rules:/usr/lib/udev/rules.d/71-appmage-game-controllers.rules" \
+    "mkosi.extra/usr/lib/modules-load.d/appmage-ntsync.conf:/usr/lib/modules-load.d/appmage-ntsync.conf" \
     "mkosi.extra/usr/lib/appmage/prepare-persistent-storage:/usr/lib/appmage/prepare-persistent-storage" \
     "mkosi.extra/usr/lib/appmage/appmage_cache_policy.py:/usr/lib/appmage/appmage_cache_policy.py" \
     "mkosi.extra/usr/lib/appmage/appmage-cache-policy:/usr/lib/appmage/appmage-cache-policy" \
@@ -1150,6 +1188,7 @@ if [ "$APP_ONLY" -ne 1 ]; then
     "mkosi.extra/usr/lib/systemd/system/appmage-cache-trim.timer:/usr/lib/systemd/system/appmage-cache-trim.timer" \
     "mkosi.extra/usr/lib/systemd/system/user@.service.d/55-appmage-cache-policy.conf:/usr/lib/systemd/system/user@.service.d/55-appmage-cache-policy.conf" \
     "mkosi.extra/usr/lib/systemd/system-preset/20-appmage-live.preset:/usr/lib/systemd/system-preset/20-appmage-live.preset" \
+    "mkosi.extra/usr/lib/systemd/system/systemd-boot-update.service.d/10-own-start-program.conf:/usr/lib/systemd/system/systemd-boot-update.service.d/10-own-start-program.conf" \
     "mkosi.extra/usr/lib/appmage/appmage-efi-boot-reconcile:/usr/lib/appmage/appmage-efi-boot-reconcile" \
     "mkosi.extra/usr/lib/systemd/system/appmage-efi-boot-reconcile.service:/usr/lib/systemd/system/appmage-efi-boot-reconcile.service" \
     "mkosi.extra/usr/lib/systemd/system-preset/22-appmage-efi-boot-reconcile.preset:/usr/lib/systemd/system-preset/22-appmage-efi-boot-reconcile.preset" \
@@ -1188,8 +1227,8 @@ if [ "$APP_ONLY" -ne 1 ]; then
   # rather than accumulating dead files across repeated syncs.
   "${ssh_base[@]}" "rm -f /usr/local/bin/appmage-autostart.py /usr/lib/systemd/user/appmage-live-installer.service /usr/lib/systemd/user-preset/20-appmage-live.preset /usr/lib/appmage/appmage-incus-socket-monitor /usr/lib/systemd/system/appmage-incus-socket-monitor.service"
   "${ssh_base[@]}" "chmod 0755 /usr/lib/appmage/appmage-job-worker /usr/lib/appmage/appmage-job-ended /usr/lib/appmage/appmage-storage-drive /usr/lib/appmage/appmage-storage-backup-browse"
-  "${ssh_base[@]}" "mkdir -p /usr/lib/systemd/user/graphical-session.target.wants && ln -sfn ../appmage-clipboard-history.service /usr/lib/systemd/user/graphical-session.target.wants/appmage-clipboard-history.service && chmod 0755 /usr/lib/appmage/appmage-user-dirs /usr/lib/appmage/appmage_machines_owner.py /usr/lib/appmage/appmage-plymouth-handoff /usr/lib/appmage/appmage-clipboard-store /usr/bin/appmage-streamd /usr/bin/appmage-clipboard-sync /usr/bin/appmage-spice-viewer /usr/bin/appmage-machines /usr/lib/appmage/appmage-dbus-server.py /usr/lib/appmage/appmage-rootctl /usr/lib/appmage/appmage-android-box /usr/lib/appmage/appmage-subsystemctl /usr/lib/appmage/appmage-installerd.py /usr/lib/appmage/appmage-installerctl /usr/lib/appmage/appmage-remote-sessionctl /usr/lib/appmage/appmage-remote-session-cleanup /usr/lib/appmage/appmage-remote-login-session.py /usr/lib/appmage/appmage-remote-pam-session /usr/lib/appmage/appmage-remote-inputd /usr/lib/appmage/appmage-etc-sync /usr/bin/appmage-session-agent /usr/bin/appmage-file-index && chown -R root:root /usr/share/factory/etc /etc && chmod -R go-w /usr/share/factory/etc /etc && chmod 0440 /etc/sudoers /etc/sudoers.d/* /usr/share/factory/etc/sudoers /usr/share/factory/etc/sudoers.d/* 2>/dev/null || true && /usr/lib/appmage/appmage-etc-sync --generate-manifest && /usr/lib/appmage/appmage-etc-sync && systemd-tmpfiles --create /usr/lib/tmpfiles.d/appmage-systemd-permissions.conf && (command -v dconf >/dev/null 2>&1 && dconf update || true) && rm -f /etc/sudoers.d/appmage-subsystems /etc/sudoers.d/appmage-users /etc/sudoers.d/zz-appmage-rootctl /etc/sudoers.d/zz-appmage-users && (getent passwd appmage-agent >/dev/null || systemd-sysusers /usr/lib/sysusers.d/appmage-machine-agent.conf) && systemd-sysusers /usr/lib/sysusers.d/appmage-machine-agent.conf /usr/lib/sysusers.d/appmage-mesh.conf && chmod 0755 /usr/bin/appmage-meshd && systemd-tmpfiles --create --remove /usr/lib/tmpfiles.d/appmage-ai-agent.conf /usr/lib/tmpfiles.d/appmage-runtime.conf && systemd-tmpfiles --create /usr/lib/tmpfiles.d/appmage-subsystems.conf /usr/lib/tmpfiles.d/appmage-machine-agent.conf /usr/lib/tmpfiles.d/appmage-incus.conf /usr/lib/tmpfiles.d/appmage-machines.conf && systemd-tmpfiles --create --prefix=/var/lib/appmage/app-content /usr/lib/tmpfiles.d/appmage-storage-subvolumes.conf && chmod 0755 /usr/lib/appmage/appmage-disk-protection /usr/lib/appmage/appmage-cache-policy /usr/local/bin/appmage-portable-write-policy.sh /usr/lib/appmage/prepare-persistent-storage && systemctl daemon-reload && systemctl enable appmage-cache-trim.timer"
-  "${ssh_base[@]}" "(systemctl reload dbus.service || systemctl kill -s HUP dbus.service); systemctl restart polkit.service; systemctl enable appmage-dbus-server.service appmage-account-recovery.service appmage-installerd.service appmage-machine-agent.service; systemctl restart appmage-dbus-server.service appmage-installerd.service appmage-machine-agent.service; systemctl is-active --quiet appmage-dbus-server.service"
+  "${ssh_base[@]}" "mkdir -p /usr/lib/systemd/user/graphical-session.target.wants && ln -sfn ../appmage-clipboard-history.service /usr/lib/systemd/user/graphical-session.target.wants/appmage-clipboard-history.service && chmod 0755 /usr/lib/appmage/appmage-user-dirs /usr/lib/appmage/appmage_machines_owner.py /usr/lib/appmage/appmage-plymouth-handoff /usr/lib/appmage/appmage-clipboard-store /usr/lib/appmage/appmage-clipboard-offer /usr/bin/appmage-streamd /usr/bin/appmage-clipboard-sync /usr/bin/appmage-spice-viewer /usr/bin/appmage-machines /usr/lib/appmage/appmage-dbus-server.py /usr/lib/appmage/appmage-rootctl /usr/lib/appmage/appmage-android-box /usr/lib/appmage/appmage-subsystemctl /usr/lib/appmage/appmage-installerd.py /usr/lib/appmage/appmage-installerctl /usr/lib/appmage/appmage-remote-sessionctl /usr/lib/appmage/appmage-remote-session-cleanup /usr/lib/appmage/appmage-trial-desktop /usr/lib/appmage/appmage-remote-login-session.py /usr/lib/appmage/appmage-remote-pam-session /usr/lib/appmage/appmage-remote-inputd /usr/lib/appmage/appmage-etc-sync /usr/bin/appmage-session-agent /usr/bin/appmage-file-index && chown -R root:root /usr/share/factory/etc /etc && chmod -R go-w /usr/share/factory/etc /etc && chmod 0440 /etc/sudoers /etc/sudoers.d/* /usr/share/factory/etc/sudoers /usr/share/factory/etc/sudoers.d/* 2>/dev/null || true && /usr/lib/appmage/appmage-etc-sync --generate-manifest && /usr/lib/appmage/appmage-etc-sync && systemd-tmpfiles --create /usr/lib/tmpfiles.d/appmage-systemd-permissions.conf && (command -v dconf >/dev/null 2>&1 && dconf update || true) && rm -f /etc/sudoers.d/appmage-subsystems /etc/sudoers.d/appmage-users /etc/sudoers.d/zz-appmage-rootctl /etc/sudoers.d/zz-appmage-users && (getent passwd appmage-agent >/dev/null || systemd-sysusers /usr/lib/sysusers.d/appmage-machine-agent.conf) && systemd-sysusers /usr/lib/sysusers.d/appmage-machine-agent.conf /usr/lib/sysusers.d/appmage-mesh.conf && chmod 0755 /usr/bin/appmage-meshd && systemd-tmpfiles --create --remove /usr/lib/tmpfiles.d/appmage-ai-agent.conf /usr/lib/tmpfiles.d/appmage-runtime.conf && systemd-tmpfiles --create /usr/lib/tmpfiles.d/appmage-subsystems.conf /usr/lib/tmpfiles.d/appmage-machine-agent.conf /usr/lib/tmpfiles.d/appmage-incus.conf /usr/lib/tmpfiles.d/appmage-machines.conf && systemd-tmpfiles --create --prefix=/var/lib/appmage/app-content /usr/lib/tmpfiles.d/appmage-storage-subvolumes.conf && chmod 0755 /usr/lib/appmage/appmage-disk-protection /usr/lib/appmage/appmage-cache-policy /usr/local/bin/appmage-portable-write-policy.sh /usr/lib/appmage/prepare-persistent-storage && systemctl daemon-reload && systemctl enable appmage-cache-trim.timer"
+  "${ssh_base[@]}" "(systemctl reload dbus.service || systemctl kill -s HUP dbus.service); systemctl restart polkit.service; systemctl enable appmage-dbus-server.service appmage-account-recovery.service appmage-installerd.service appmage-machine-agent.service; systemctl try-restart appmage-firewall.service; systemctl restart appmage-dbus-server.service appmage-installerd.service appmage-machine-agent.service; systemctl is-active --quiet appmage-dbus-server.service"
   meshd_after="$("${ssh_base[@]}" "sha256sum /usr/bin/appmage-meshd 2>/dev/null | cut -d' ' -f1" || true)"
   if [[ -n "$meshd_after" && "$meshd_after" != "$meshd_before" ]]; then
     # try-restart: only a running meshd (Root1 decides whether it should run at all).

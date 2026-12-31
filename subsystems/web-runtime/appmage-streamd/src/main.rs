@@ -8,7 +8,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 
 // The library's modules, never `mod` lines here: those compile a second copy with statics of its own, and a flag set in
 // one copy (runtime::STANDALONE_SESSION) is not seen in the other.
-use appmage_streamd::{camera, capture_portal, clipboard, config, control, daemon, input, record, runtime, session, source, webrtc};
+use appmage_streamd::{camera, capture_portal, clipboard, config, control, daemon, input, measure, record, runtime, session, source, webrtc};
 
 use control::protocol::{ControlRequest, ControlResponse, CreateSessionParams, DisplayTarget, IceServerConfig};
 use daemon::{SecurityScope, StreamDaemon, StreamDaemonConfig};
@@ -80,6 +80,10 @@ struct Cli {
     record_encoder: String,
     #[arg(long)]
     record_max_seconds: Option<f64>,
+
+    /// Say how loud these sources are and record nothing, repeatable: desktop | mic | mic:<source name> (see measure.rs)
+    #[arg(long)]
+    measure_audio: Vec<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -149,6 +153,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let _ = gstreamer::init();
+
+    if !cli.measure_audio.is_empty() {
+        std::process::exit(measure::run(cli.measure_audio.clone()).await);
+    }
 
     if let Some(out) = cli.record_out.clone() {
         let parse = |text: &Option<String>, n: usize| -> Result<Option<Vec<f64>>, String> {

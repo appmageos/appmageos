@@ -53,7 +53,10 @@ export class PhotosModel {
     this.rotation = (Number(initial.rotation) || 0) % 360;
     this.flipX = Boolean(initial.flipX);
     this.flipY = Boolean(initial.flipY);
+    /** The marked area, in the opened picture's own pixels: it stays on what it marks when the picture is turned. */
     this.selection = initial.selection ? { ...initial.selection } : null;
+    /** True while a drag over the picture chooses the area to keep. */
+    this.cropping = false;
     this.dimensions = {
       width: Number(initial.dimensions?.width) || 0,
       height: Number(initial.dimensions?.height) || 0
@@ -87,6 +90,7 @@ export class PhotosModel {
       throw contractError("INVALID_COMMAND_INPUT", `Unsupported workspace: ${workspace}`);
     }
     this.workspace = workspace;
+    if (workspace !== "edit") this.cropping = false;
     this.notify("workspace");
     this.delegate?.onWorkspaceChange?.(workspace);
     return { workspace: this.workspace };
@@ -121,11 +125,15 @@ export class PhotosModel {
       if (!Number.isInteger(amt) || amt % 90 !== 0) {
         throw contractError("INVALID_COMMAND_INPUT", "Rotation amount must be a multiple of 90 degrees");
       }
+      if (amt % 360 === 0) throw contractError("INVALID_COMMAND_INPUT", "A rotation needs an amount: -270, -180, -90, 90, 180 or 270");
+      this.flushAdjustmentOrigins();
       this.rotation = ((this.rotation + amt) % 360 + 360) % 360;
-    } else if (kind === "flipX") {
-      this.flipX = !this.flipX;
-    } else if (kind === "flipY") {
-      this.flipY = !this.flipY;
+    } else {
+      this.flushAdjustmentOrigins();
+      // The flip comes before the turn: on a picture lying on its side the other axis is the one people see.
+      const onItsSide = this.rotation % 180 !== 0;
+      if ((kind === "flipX") !== onItsSide) this.flipX = !this.flipX;
+      else this.flipY = !this.flipY;
     }
     const next = { rotation: this.rotation, flipX: this.flipX, flipY: this.flipY };
     const apply = (val) => {
@@ -165,6 +173,7 @@ export class PhotosModel {
       );
     }
 
+    if (this.adjustments[property] === num) return { property, value: num };
     if (!this.adjustmentOrigins.has(property)) {
       this.adjustmentOrigins.set(property, this.adjustments[property]);
     }
@@ -217,6 +226,7 @@ export class PhotosModel {
   resetAdjustments() {
     this.flushAdjustmentOrigins();
     const previous = { ...this.adjustments };
+    if (Object.entries(DEFAULT_ADJUSTMENTS).every(([key, neutral]) => previous[key] === neutral)) return { adjustments: previous };
     const next = { ...DEFAULT_ADJUSTMENTS };
     this.adjustments = next;
     const apply = (val) => {
@@ -293,8 +303,19 @@ export class PhotosModel {
     return { selection: this.selection ? { ...this.selection } : null };
   }
 
+  /** Choosing a crop happens in Edit, beside Apply crop; the paint tool in use stays as it is. */
+  beginCrop() {
+    if (this.workspace !== "edit") this.setWorkspace("edit");
+    this.selection = null;
+    this.cropping = true;
+    this.delegate?.onCropping?.(true);
+    this.notify("selection");
+  }
+
   cancelSelection() {
     this.selection = null;
+    this.cropping = false;
+    this.delegate?.onCropping?.(false);
     this.delegate?.onSelectionCancel?.();
     this.notify("selection");
     return { cancelled: true };
@@ -304,17 +325,12 @@ export class PhotosModel {
     if (!this.selection) {
       throw contractError("CONTROL_NOT_ACTIONABLE", "No selection to crop");
     }
-    if (this.rotation !== 0 || this.flipX || this.flipY) {
-      throw contractError(
-        "CONTROL_NOT_ACTIONABLE",
-        "Apply or undo rotation and flipping before cropping"
-      );
-    }
     const rect = { ...this.selection };
     if (rect.width < 2 || rect.height < 2) {
       throw contractError("INVALID_COMMAND_INPUT", "Crop selection must be at least 2x2 pixels");
     }
 
+    this.flushAdjustmentOrigins();   // a step of its own, before the crop
     if (this.delegate?.onApplyCrop) {
       await this.delegate.onApplyCrop(rect);
     } else {
@@ -322,7 +338,9 @@ export class PhotosModel {
     }
 
     this.selection = null;
-    this.workspace = "edit";
+    this.cropping = false;
+    this.delegate?.onCropping?.(false);
+    if (this.workspace !== "edit") this.setWorkspace("edit");
     this.markDirty();
     this.notify("crop");
     return { cropped: true, dimensions: { ...this.dimensions } };
@@ -330,9 +348,7 @@ export class PhotosModel {
 
   clearPaint() {
     this.flushAdjustmentOrigins();
-    if (this.delegate?.onClearPaint) {
-      this.delegate.onClearPaint();
-    }
+    if (this.delegate?.onClearPaint?.() === false) return { cleared: false };
     this.markDirty();
     this.notify("paint");
     return { cleared: true };
@@ -373,6 +389,7 @@ export class PhotosModel {
     if (!this.delegate?.onSave) {
       throw contractError("CONTROL_NOT_ACTIONABLE", "Save delegate unavailable");
     }
+    const saving = this.delegate.pictureInFront?.();
     const result = await this.delegate.onSave(input);
     if (result?.cancelled) {
       throw contractError("CONTROL_NOT_ACTIONABLE", "Save cancelled by user");
@@ -380,9 +397,13 @@ export class PhotosModel {
     if (!result?.saved) {
       throw contractError("CONTROL_NOT_ACTIONABLE", "Save operation failed");
     }
-    this.isDirty = false;
+    // Two pictures since a tab can come to the front meanwhile: this model shows the one in front now, the answer is
+    // about the one that was saved, which may have been edited since it was written.
+    const front = this.delegate.pictureInFront?.();
+    this.isDirty = front ? Boolean(front.dirty) : result.editedSince === true;
     this.notify("save");
-    return result;
+    const { editedSince, ...answer } = result;
+    return (saving ? saving.dirty : editedSince) ? { ...answer, editedSince: true } : answer;
   }
 
   async export(input = {}) {

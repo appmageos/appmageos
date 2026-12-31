@@ -17,6 +17,7 @@ import { StudioSearchProvider } from "./providers/StudioSearchProvider.js";
 import { ExperiencesSearchProvider } from "./providers/ExperiencesSearchProvider.js";
 import { FileIndexSearchProvider } from "./providers/FileIndexSearchProvider.js";
 import { WindowsSearchProvider } from "./providers/WindowsSearchProvider.js";
+import { HelpSearchProvider } from "./providers/HelpSearchProvider.js";
 import { ClipboardSearchProvider } from "./providers/ClipboardSearchProvider.js";
 
 /**
@@ -53,7 +54,8 @@ export class OmniSearchRegistry extends BaseClass {
       ExperiencesSearchProvider,
       FileIndexSearchProvider,
       WindowsSearchProvider,
-      ClipboardSearchProvider
+      ClipboardSearchProvider,
+      HelpSearchProvider
     ];
 
     for (const ProviderClass of builtinClasses) {

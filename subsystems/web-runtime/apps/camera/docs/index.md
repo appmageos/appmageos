@@ -10,8 +10,9 @@ maturity: preview
 # Camera
 
 Camera shows a live picture from a webcam, or from your phone through
-MageLink, and saves photos and WebM videos. Opening it asks for the camera
-only, never the microphone. The last camera you used opens first next time.
+AppMage Link, and saves photos and WebM videos with sound. You choose the camera
+and the microphone; both are remembered. The microphone is on only while a
+video is recorded.
 
 - [Usage and privacy](usage.md)
 - [Development and tests](development.md)

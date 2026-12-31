@@ -8,7 +8,8 @@ export class BaseService extends BaseClass {
   }
 
   async initialize() {}
-  async destroy() {}
+  /** The end of the session (ServiceRegistry calls only this): a service that has onServerStop() gets it here. */
+  async destroy() { await this.onServerStop?.(); }
   static capabilities() { return { reloadable: false }; }
 }
 

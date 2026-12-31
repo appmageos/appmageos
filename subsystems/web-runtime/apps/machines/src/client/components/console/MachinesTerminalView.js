@@ -67,7 +67,15 @@ export class MachinesTerminalView {
       this.render();
     } else {
       const isRunning = this.component?.live?.health === "running";
-      if (isRunning && !this.session && !this.isConnecting) {
+      const back = this._comeBack;
+      this._comeBack = false;
+      if (isRunning && !this.session && !this.isConnecting && (back || !this._shownRunning)) this.render();
+      else if (this._shownRunning && ["stopped", "error"].includes(this.component?.live?.health)) {
+        // Its machine went off: the shell in it is gone.
+        this.terminalSurface?.destroy();
+        this.terminalSurface = null;
+        this.session = null;
+        this.connectedComponentId = null;
         this.render();
       }
     }
@@ -75,6 +83,7 @@ export class MachinesTerminalView {
 
   mount(parentEl) {
     if (this.container) {
+      this._comeBack = true; // the person opened this tab again: a shell that ended is started again
       parentEl.appendChild(this.container);
       this.terminalSurface?.scheduleFit?.();
       setTimeout(() => {
@@ -97,6 +106,7 @@ export class MachinesTerminalView {
 
     const compName = this.component?.name || "container";
     const isRunning = this.component?.live?.health === "running";
+    this._shownRunning = isRunning;
 
     // 1. Terminal Action Header Bar (Dedicated toolbar for Terminal tab)
     const actionBar = document.createElement("div");
@@ -107,7 +117,7 @@ export class MachinesTerminalView {
     actionBar.innerHTML = `
       <div style="display:flex; align-items:center; gap:8px;">
         <span class="env-dot ${isRunning ? "running" : ""}"></span>
-        <strong style="color:var(--os-text-primary); font-weight:700;">${escapeHtml(compName)}</strong>
+        <strong style="color:var(--os-text-primary); font-weight:700;" data-i18n-skip>${escapeHtml(compName)}</strong>
         <span style="color:var(--machines-muted); font-size:0.75rem;" data-i18n="(Interactive PTY · XTerm.js)">(Interactive PTY · XTerm.js)</span>
       </div>
       <div style="display:flex; align-items:center; gap:8px;">
@@ -150,10 +160,10 @@ export class MachinesTerminalView {
           <i class="bi bi-pause-circle" style="font-size:1.75rem; color:var(--machines-muted);"></i>
         </div>
         <div style="font-size:1.0625rem; font-weight:700; color:var(--os-text-primary); margin-bottom:6px;">
-          ${escapeHtml(compName)} is currently stopped
+          ${escapeHtml(this.host.t("{name} is stopped", { name: compName }))}
         </div>
         <div style="font-size:0.8125rem; color:var(--machines-muted); max-width:360px; margin-bottom:20px; line-height:1.4;">
-          Start the instance to launch an interactive container shell and connect to Linux PTY.
+          ${escapeHtml(this.host.t("Start it to use its terminal."))}
         </div>
         <button type="button" class="machines-btn machines-btn-primary action-start-and-connect" style="padding:6px 18px; font-size:0.8125rem;">
           <i class="bi bi-play-fill"></i> <span>${escapeHtml(this.host.t("Start Instance"))}</span>
@@ -164,15 +174,11 @@ export class MachinesTerminalView {
         const btn = e.currentTarget;
         btn.disabled = true;
         btn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> ${escapeHtml(this.host.t("Starting..."))}`;
-        try {
-          await this.host.startComponent(this.component.id);
-          this.component.live = this.component.live || {};
-          this.component.live.health = "running";
-          this.render();
-        } catch (err) {
-          btn.disabled = false;
-          btn.innerHTML = `<i class="bi bi-exclamation-circle"></i> ${escapeHtml(this.host.t("Start Failed"))}`;
-        }
+        // A refusal is said in its own message box. The machine runs when its service says so, not because the button was pressed.
+        await this.host.startComponent(this.component.id);
+        if (this.container?.isConnected === false || this._shownRunning) return;
+        this.component = (this.host.components || []).find(item => item.id === this.component.id) || this.component;
+        this.render();
       });
 
       this.termHost.appendChild(stoppedEl);

@@ -1,4 +1,4 @@
-//! Installed (external) app windows, process pools by trust group and the trusted frame
+//! Installed (external) app windows, website data by trust group, a process per app and the trusted frame
 //! (app-spec §11.2 security 1, 2 and 6, audit F1/F3).
 //!
 //! An installed app's pages load from its own origin, `http://<label>.app.localhost:7070`
@@ -11,8 +11,8 @@
 //!
 //! Pools: every external page (local and store apps, and web apps) lives in a web process pool
 //! (its own `WebContext`) and a website-data store (one `NetworkSession`) apart from the system's.
-//! New views are related to an open view of the same pool. WebKitGTK 2.54 still gives each app
-//! origin a web process of its own (about 60-70 MB each, measured on the VM): see `pool_webview`.
+//! Each app has a web process of its own; its windows share it, and it ends with the last of them:
+//! see `pool_webview`.
 //! Side-loaded apps get a second pool, which exists only while one of them is open. Inside a pool
 //! apps are kept apart by their origins (storage, cookies and script per origin), by the gateway's
 //! host-bound tokens and by the permission gate. Third-party cookies are refused in both pools.
@@ -120,7 +120,8 @@ thread_local! {
 
 struct PoolState {
     session: NetworkSession,
-    views: Vec<gtk4::glib::WeakRef<WebView>>,
+    /// Each open window with the app it belongs to.
+    views: Vec<(String, gtk4::glib::WeakRef<WebView>)>,
 }
 
 thread_local! {
@@ -167,20 +168,24 @@ fn pool_settings() -> webkit6::Settings {
     let settings = webkit6::Settings::new();
     // libsoup finds no registrable domain under `localhost` (checked on the VM:
     // soup_tld_get_base_domain fails for every *.localhost host), so WebKit sees each app host as
-    // its own site and would swap every app into a process of its own on its first navigation,
-    // even with a related view. Pool views keep the related process instead; the apps stay apart
-    // by origin, token and gate (app-spec §11.2 security 2).
+    // its own site and would move an app's second window into a process of its own on its first
+    // navigation, even with a related view. An app's windows keep their one process instead.
     crate::view_profile::features(&settings, &["ProcessSwapOnCrossSiteNavigation"], false);
     settings
 }
 
-/// A new WebView in `pool`: the pool's web context and website data. The pool
-/// (session, anchor and process) is dropped when its last view has closed.
-pub fn pool_webview(pool: Pool, content_manager: &UserContentManager) -> WebView {
+/// An open window of the same app.
+fn related_window<V: gtk4::prelude::IsA<gtk4::glib::Object>>(views: &[(String, gtk4::glib::WeakRef<V>)], app_id: &str) -> Option<V> {
+    views.iter().filter(|(app, _)| app == app_id).find_map(|(_, view)| view.upgrade())
+}
+
+/// A new WebView of `app_id` in `pool`: the pool's web context and website data. The pool
+/// is dropped when its last view has closed.
+pub fn pool_webview(pool: Pool, app_id: &str, content_manager: &UserContentManager) -> WebView {
     POOLS.with(|pools| {
         let mut pools = pools.borrow_mut();
         for (_, state) in pools.iter_mut() {
-            state.views.retain(|view| view.upgrade().is_some());
+            state.views.retain(|(_, view)| view.upgrade().is_some());
         }
         pools.retain(|(_, state)| !state.views.is_empty());
         let context = EXTERNAL_CONTEXT.with(|context| context.clone());
@@ -195,20 +200,21 @@ pub fn pool_webview(pool: Pool, content_manager: &UserContentManager) -> WebView
             .network_session(&state.session)
             .settings(&pool_settings())
             .website_policies(&crate::bridge::default_website_policies());
-        // Related to an open view of the pool: WebKit starts the page in that view's process.
-        // Measured on the VM (WebKitGTK 2.54): this saves one process per app compared with
-        // unrelated views, but each app's first navigation still moves it to a process of its own,
-        // because libsoup gives *.localhost hosts no registrable domain, so every app host is its
-        // own site, and WebKitGTK has no public API to keep a related page's process
-        // (alwaysUseRelatedPageProcess). Open item, see app-spec §11.2 security 2.
-        if let Some(related) = state.views.iter().find_map(|view| view.upgrade()) {
-            builder = builder.related_view(&related);
+        // Windows of one app share its web process (a related view); another app never joins it, so
+        // that one app that stops, is reloaded or closed leaves the others alone (app-spec §11.2 security 2).
+        let related = related_window(&state.views, app_id);
+        if let Some(related) = &related {
+            builder = builder.related_view(related);
         }
         let view = builder.build();
+        // So closing one of the app's windows does not end the process of its others.
+        if let Some(related) = &related {
+            crate::supervisor::share_process(&view, related);
+        }
         view.connect_web_process_terminated(move |_, reason| {
             eprintln!("[external-app] pool {:?}: web process ended ({reason:?})", pool);
         });
-        state.views.push(view.downgrade());
+        state.views.push((app_id.to_string(), view.downgrade()));
         view
     })
 }
@@ -368,6 +374,27 @@ pub fn may_target(sender: &Sender, target: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn another_app_never_joins_an_apps_page_process() {
+        // All installed apps shared one page process: closing or reloading one stopped the others.
+        use gtk4::glib::{object::ObjectExt, Object};
+        let (notes, plain) = (Object::new::<Object>(), Object::new::<Object>());
+        let views = vec![("notes".to_string(), notes.downgrade()), ("plain".to_string(), plain.downgrade())];
+        assert_eq!(super::related_window(&views, "plain"), Some(plain));
+        assert_eq!(super::related_window(&views, "more"), None);
+        assert_eq!(super::related_window(&views, "plain"), None, "its window has closed");
+    }
+
+    #[test]
+    fn a_view_that_joins_a_page_process_says_so() {
+        // Otherwise closing it ends the process under the app's other windows.
+        let source = include_str!("external_app.rs");
+        let pool = &source[source.find("pub fn pool_webview(").unwrap()..];
+        let pool = &pool[..pool.find("\n}\n").unwrap()];
+        let related = pool.find("related_view(related)").expect("a new view joins the pool's process");
+        assert!(pool[related..].contains("crate::supervisor::share_process(&view, related)"), "the close must know that the process is shared");
+    }
+
     #[test]
     fn the_trusted_frame_is_as_tall_as_a_first_party_title_bar() {
         // 2026-12-08: the web app frame was GTK's stock two-line header bar (47 px), visibly

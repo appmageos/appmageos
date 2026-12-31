@@ -9,7 +9,7 @@
 // the password dialog stays open and says "Wrong password for <name>." until it works, and the
 // row being joined shows "Connecting…" from NetworkService's state, whoever started it.
 import { t } from "./i18n.js";
-import { joinWifi, wifiLinkState, wifiProblemWords, escapeHtml } from "@appmage/app-sdk/component";
+import { joinWifi, readWifi, WIFI_UNREAD_WORDS, wifiLinkState, wifiProblemWords, escapeHtml } from "@appmage/app-sdk/component";
 
 
 const signalIcon = signal => signal >= 70 ? "bi-wifi" : signal >= 35 ? "bi-wifi-2" : "bi-wifi-1";
@@ -57,6 +57,7 @@ export class InstallerNetwork {
     this.connectivity = null;
     this.wifi = null;
     this.networks = [];
+    this.wifiUnread = false;
     this.scanning = false;
     this.connecting = null;
     this.waiting = false;
@@ -96,7 +97,7 @@ export class InstallerNetwork {
     // The network iwd is joining now (NetworkService state), also when the tray started it.
     const link = wifiLinkState(this.wifi);
     return {
-      phase: this.phase, wifi: this.wifi, networks: this.networks, scanning: this.scanning,
+      phase: this.phase, wifi: this.wifi, networks: this.networks, wifiUnread: this.wifiUnread, scanning: this.scanning,
       connecting: this.connecting, waiting: this.waiting, error: this.error,
       linking: link.phase === "connecting" ? (link.ssid || this.connecting || "") : null,
     };
@@ -107,19 +108,19 @@ export class InstallerNetwork {
     this._wifiTimer = setTimeout(() => { this._wifiTimer = null; this.refreshWifi().catch(() => {}); }, WIFI_REFRESH_DELAY_MS);
   }
 
-  /** Reads the Wi-Fi state and (with scan) the visible networks. A newer refresh wins. */
+  /** Reads the Wi-Fi state and (with scan) the visible networks. A newer refresh wins. A read that
+   *  failed is said as that, never as "no adapter" or "no networks". */
   async refreshWifi({ scan = true } = {}) {
     if (this._disposed) return;
     const seq = ++this._wifiSeq;
     this.scanning = scan;
     this._changed();
-    const [wifi, networks] = await Promise.all([
-      this.rpc("SystemRpc.getWifiStatus").catch(() => ({ available: false, enabled: false })),
-      scan ? this.rpc("SystemRpc.scanWifiNetworks").catch(() => []) : Promise.resolve(this.networks),
-    ]);
+    const { status, networks, unread } = await readWifi({ rpc: this.rpc, scan, previous: { status: this.wifi, networks: this.networks } });
     if (seq !== this._wifiSeq || this._disposed) return;
-    this.wifi = wifi || { available: false, enabled: false };
-    this.networks = Array.isArray(networks) ? networks : [];
+    this.wifi = status;
+    this.networks = networks;
+    if (unread || scan) this.wifiUnread = unread;
+    if (unread) this.log?.warn?.("Wi-Fi state not read", { scan });
     this.scanning = false;
     this._changed();
   }
@@ -254,9 +255,9 @@ function statusNotice(view) {
 
 function wifiList(view) {
   const wifi = view.wifi;
-  if (!wifi) return `<div class="installer-empty"><span class="spinner-border spinner-border-sm"></span> ${t("Searching for networks…")}</div>`;
+  if (!wifi && !view.wifiUnread) return `<div class="installer-empty"><span class="spinner-border spinner-border-sm"></span> ${t("Searching for networks…")}</div>`;
   // Already online (a cable, say): no adapter is nothing to report (coordinator, live VM 2026-12-16).
-  if (!wifi.available) return view.phase === "connected" ? ""
+  if (wifi && !wifi.available && !view.wifiUnread) return view.phase === "connected" ? ""
     : `<div class="installer-empty">${t("No wireless adapter detected. Connect an Ethernet cable, or continue without a network.")}</div>`;
   const busy = Boolean(view.connecting || view.linking);
   const rows = (view.networks || []).map(network => {
@@ -269,13 +270,17 @@ function wifiList(view) {
           ${joining ? `<small>${t("Connecting…")}</small>` : network.connected ? '<i class="bi bi-check-lg"></i>' : '<i class="bi bi-chevron-right"></i>'}
         </button>`;
   }).join("");
+  if (view.wifiUnread && !view.scanning && view.phase === "connected" && !rows) return "";
+  const unread = view.wifiUnread && !view.scanning
+    ? `<div class="installer-notice danger" role="alert" data-wifi-unread><i class="bi bi-exclamation-triangle-fill"></i><span>${t(WIFI_UNREAD_WORDS)}</span></div>` : "";
   const empty = view.scanning ? t("Searching for networks…") : t("No Wi-Fi networks found.");
   return `<div class="installer-network-toolbar">
       <strong>${t("Wi-Fi networks")}</strong>
       <button type="button" class="installer-link-button" data-network-hidden ${busy ? "disabled" : ""}><i class="bi bi-eye-slash"></i> ${t("Join hidden network")}</button>
       <button type="button" class="installer-link-button" data-network-rescan ${busy || view.scanning ? "disabled" : ""}><i class="bi bi-arrow-clockwise"></i> ${t("Rescan")}</button>
     </div>
-    <div class="installer-network-list">${rows || `<div class="installer-empty">${empty}</div>`}</div>`;
+    ${unread}
+    <div class="installer-network-list">${rows || (unread ? "" : `<div class="installer-empty">${empty}</div>`)}</div>`;
 }
 
 export function renderNetworkStep(view) {

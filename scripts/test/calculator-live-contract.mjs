@@ -262,7 +262,18 @@ try {
   await assert.rejects(command("calculator.evaluate", "1/0")); assert.equal((await state()).hasError, true);
   await command("calculator.clear"); assert.equal((await state()).value, "0");
 
-  // 7. Verify real user history remains untouched
+  // 7. Copy, paste and the angle unit, which is put back
+  await command("calculator.paste", { text: "6*7" }); assert.equal((await state()).value, "6*7");
+  await assert.rejects(command("calculator.paste", { text: "not a sum" })); assert.equal((await state()).value, "6*7");
+  await command("calculator.evaluate", "6*7");
+  assert.equal((await command("calculator.copy")).value, "42");
+  const angleUnit = (await state()).angleUnit;
+  const otherUnit = angleUnit === "deg" ? "rad" : "deg";
+  try { await command("calculator.angle.set", otherUnit); assert.equal((await state()).angleUnit, otherUnit); }
+  finally { await command("calculator.angle.set", angleUnit); }
+  await command("calculator.clear");
+
+  // 8. Verify real user history remains untouched
   assert.equal(await diagnostic("return localStorage.getItem('appmage.calculator.history');"), originalHistory, "Real user history unchanged");
 } finally {
   if (target) await diagnostic(`
@@ -289,5 +300,5 @@ try {
 process.stdout.write(JSON.stringify({ ok: true, target,
   qualification: { cleanup: true, exactTarget: true,
     gates: ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"],
-    jobs: ["edit-expression", "calculate-expression", "clear-display", "set-scientific-view", "set-history-view", "list-history", "select-history-entry", "clear-history"] },
+    jobs: ["edit-expression", "calculate-expression", "clear-display", "set-scientific-view", "set-history-view", "list-history", "select-history-entry", "clear-history", "set-angle-unit", "copy-display", "paste-sum"] },
   scope: "isolated semantic calculator operations, human button/keyboard parity, error recovery, history tape UI, and preserved user history" }) + "\n");

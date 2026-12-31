@@ -31,6 +31,7 @@ test("an app window starts on the cached theme's surface, in light and dark", ()
   assert.equal(run("/desktop?panelId=main", { theme: "light" }).bg, undefined, "panels keep their own reveal mask");
   assert.equal(run("/desktop?overlay=OsSystemOverlay", { theme: "light" }).bg, undefined, "overlays stay transparent");
   assert.equal(run("/desktop?overlay=OsBrowserNewTab", {}, true).bg, "#f4f6fb", "the browser's new tab, with no saved settings, follows the system mode");
+  for (const screen of ["/lock", "/login"]) assert.equal(run(screen, { theme: "light", "appmage.active_theme_tokens": tokens }).bg, undefined, `${screen}: no white flash in the light look`);
   assert.match(html, /document\.body\.style\.backgroundColor = window\.__appmageEarlyBackground/u);
 });
 

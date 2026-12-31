@@ -99,7 +99,8 @@ test("files.terminal.set-open is verified by bounded state and the owning PTY se
     const opened = await commands.execute("files.terminal.set-open", { open: true });
     assert.equal(opened.verification.passed, true);
     assert.deepEqual(opened.verification.evidence.terminal, { open: true, ready: true, sessionCount: 1, followsFolder: false, height: 260 });
-    assert.equal(JSON.stringify(opened).includes("s1"), false, "no session id is exposed");
+    assert.deepEqual((opened.result ?? opened).sessionIds, ["s1"], "who opens it can type into it and read it (TerminalRpc)");
+    assert.equal(JSON.stringify(app.model.snapshot()).includes("s1"), false, "the window's state names no shell");
     assert.deepEqual(app.model.snapshot().terminal, { open: true, ready: true, sessionCount: 1, followsFolder: false, height: 260 });
     const closed = await commands.execute("files.terminal.set-open", { open: false });
     assert.equal(closed.verification.passed, true);
@@ -130,7 +131,7 @@ test("the view menu and the status bar link run files.terminal.set-open through 
   const node = () => ({ innerHTML: "", className: "", appendChild() {}, append() {}, setAttribute() {}, replaceChildren() {}, addEventListener: (type, fn) => { handlers[type] = fn; } });
   Object.assign(bar, {
     app: { terminalExpanded: false, run: async (id, input) => { runs.push([id, input]); }, toggleTerminal() { throw new Error("direct toggle"); } },
-    items: [], selected: [], container: node(), t: value => value, el: node
+    items: [], selected: [], tasks: [], lastTask: null, space: null, container: node(), t: value => value, el: node
   });
   FileStatusBar.prototype.render.call(bar);
   await handlers.click();

@@ -10,6 +10,7 @@ import { escapeHtml } from "@appmage/app-sdk";
 import { machineLock, machineLockHtml, unlockSettings } from "./helpers/machineAccountAdmin.js";
 import { meshStateText, meshTone } from "./helpers/meshState.js";
 import NetworkCard from "./NetworkCard.js";
+import { inWords } from "./helpers/problemWords.js";
 import { ACCORDION_PAGE_STYLE } from "./helpers/settingsAccordion.js";
 
 export { meshStateText, meshTone };
@@ -44,7 +45,7 @@ export default class MeshPanel {
       return await shell.rpc(method, {});
     } catch (err) {
       this.log.warn(`${method} failed`, err?.message || err);
-      return { ok: false, code: "MESH_UNAVAILABLE", error: err?.message || String(err) };
+      return { ok: false, code: "MESH_UNAVAILABLE" };
     }
   }
 
@@ -54,7 +55,7 @@ export default class MeshPanel {
     if (status.ok === false) {
       const why = status.code === "MESH_OFF"
         ? this.t("The mesh isn't running on this computer. It starts when this computer joins an AppMage Account, or when an administrator turns it on.")
-        : this.t("The mesh status can't be read right now: {error}", { error: status.error || status.code || "" });
+        : this.t("The mesh status can't be read right now. Open this page again in a moment.");
       return `<p class="settings-help" data-testid="mesh-why">${this._esc(why)}</p>`;
     }
     const rows = [
@@ -66,7 +67,7 @@ export default class MeshPanel {
     const notes = [];
     if (status.lkg) notes.push(this.t("Running on the last map it received; the portal can't be reached."));
     if (status.state === "revoked") notes.push(this.t("This computer was removed from the mesh. An administrator of the account can let it join again."));
-    if (status.error) notes.push(this.t("Problem: {error}", { error: status.error }));
+    if (status.error) notes.push(this.t("Part of the mesh isn't working right now."));
     return `
       <dl class="mesh-facts">
         ${rows.map(([k, v]) => `<div class="mesh-fact"><dt>${this._esc(k)}</dt><dd data-i18n-skip>${this._esc(v)}</dd></div>`).join("")}
@@ -207,19 +208,15 @@ export default class MeshPanel {
       return { ok: false, locked: true };
     }
     try {
-      const run = () => shell.rpc(method, params, { elevationToken: shell.elevationToken });
+      const run = () => inWords(this, this.log, () => shell.rpc(method, params, { elevationToken: shell.elevationToken }));
       const out = typeof shell.runPanelOperation === "function"
         ? await shell.runPanelOperation({ button, loadingText: words.loading, successText: words.done, errorPrefix: words.failed }, run)
         : await run();
-      if (out?.ok === false) {
-        this._showError(root, out.error || out.code || words.failed);
-        return out;
-      }
       if (root.parentElement) await this.render(shell, root.parentElement);
       return out || { ok: true };
     } catch (err) {
       this._showError(root, `${words.failed}: ${err?.message || err}`);
-      return { ok: false, error: err?.message || String(err) };
+      return { ok: false, code: err?.code, error: err.message };
     }
   }
 

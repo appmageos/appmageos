@@ -1,4 +1,5 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { attempt } from "./helpers/panelProblems.js";
 export default class StorageAnalyzerPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("StorageAnalyzerPanel") : (window.Logger ? new window.Logger("StorageAnalyzerPanel") : console));
@@ -35,14 +36,7 @@ export default class StorageAnalyzerPanel {
 
   async render(shell, container) {
     this.shell = shell;
-    try {
-      this.storageData = await shell.rpc("DiskRpc.getStorageCategories");
-    } catch (err) {
-      this.log.warn("Failed to fetch storage categories:", err);
-      this.storageData = null;
-      container.textContent = shell.t("Analysis error");
-      return;
-    }
+    this.storageData = await shell.rpc("DiskRpc.getStorageCategories");
 
     this.caches = await shell.rpc("DiskRpc.getCaches").catch((err) => {
       this.log.warn("Failed to fetch cache sizes:", err);
@@ -144,8 +138,8 @@ export default class StorageAnalyzerPanel {
                 ${shell.t("Storage Pool Capacity")}
               </h3>
               ${poolDeviceCount > 1 ? `
-                <span class="badge bg-primary" style="font-size:var(--os-text-2xs);" data-i18n="${escapeHtml(poolDeviceCount)} Drives Pooled">
-                  <i class="bi bi-hdd-stack-fill"></i> ${escapeHtml(poolDeviceCount)} ${shell.t("Drives Pooled")}
+                <span class="badge bg-primary" style="font-size:var(--os-text-2xs);" data-i18n-skip>
+                  <i class="bi bi-hdd-stack-fill"></i> ${escapeHtml(shell.t("{count} drives in one pool", { count: poolDeviceCount }))}
                 </span>
               ` : `
                 <span class="badge bg-secondary" style="font-size:var(--os-text-2xs);" data-i18n="Single Drive Pool">
@@ -210,8 +204,8 @@ export default class StorageAnalyzerPanel {
               <h3 style="margin:0; font-size:var(--os-text-lg, 16px); font-weight:600; display:flex; align-items:center; gap:8px; color:var(--os-text-primary, var(--bs-heading-color));">
                 <i class="bi bi-stars text-warning"></i> <span data-i18n="Free Up Storage Space">${shell.t("Free Up Storage Space")}</span>
               </h3>
-              <span data-i18n="Reclaim storage by clearing app caches, old system logs and the Trash." style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:3px;">
-                ${shell.t("Reclaim storage by clearing app caches, old system logs and the Trash.")}
+              <span data-i18n="Clear the caches of apps that are not open, and empty the Trash." style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:3px;">
+                ${shell.t("Clear the caches of apps that are not open, and empty the Trash.")}
               </span>
             </div>
 
@@ -227,14 +221,6 @@ export default class StorageAnalyzerPanel {
                 <span style="font-size:var(--os-text-xs, 11px); color:var(--os-text-secondary, var(--bs-secondary-color));" data-i18n="Caches of apps that are not open">${shell.t("Caches of apps that are not open")}</span>
               </div>
               <button class="settings-btn btn-clean-target" data-target="caches" style="font-size:var(--os-text-xs, 11px); height:28px; padding:0 10px;" data-i18n="Clear">${shell.t("Clear")}</button>
-            </div>
-
-            <div style="padding:14px; background:var(--os-surface-1, rgba(0,0,0,0.15)); border-radius:var(--os-radius-sm); display:flex; justify-content:space-between; align-items:center;">
-              <div>
-                <strong style="font-size:var(--os-text-sm, 13px); display:block; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Archived System Logs">${shell.t("Archived System Logs")}</strong>
-                <span style="font-size:var(--os-text-xs, 11px); color:var(--os-text-secondary, var(--bs-secondary-color));" data-i18n="Old logs & diagnostic records">${shell.t("Old logs & diagnostic records")}</span>
-              </div>
-              <button class="settings-btn btn-clean-target" data-target="logs" style="font-size:var(--os-text-xs, 11px); height:28px; padding:0 10px;" data-i18n="Vacuum">${shell.t("Vacuum")}</button>
             </div>
 
             <div style="padding:14px; background:var(--os-surface-1, rgba(0,0,0,0.15)); border-radius:var(--os-radius-sm); display:flex; justify-content:space-between; align-items:center;">
@@ -324,7 +310,7 @@ export default class StorageAnalyzerPanel {
               <div style="display:flex; align-items:center; gap:12px; flex:1; min-width:0; margin-inline-end:16px;">
                 <i class="bi ${item.isDirectory ? "bi-folder-fill text-warning" : "bi-file-earmark-text text-info"}" style="font-size:var(--os-text-lg);"></i>
                 <div style="flex:1; min-width:0;">
-                  <strong style="font-size:var(--os-text-sm, 13px); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--os-text-primary, var(--bs-heading-color));">
+                  <strong style="font-size:var(--os-text-sm, 13px); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n-skip>
                     ${shell.escapeHtml(item.name)}
                   </strong>
                   <div style="display:flex; align-items:center; gap:8px; margin-top:3px;">
@@ -353,7 +339,7 @@ export default class StorageAnalyzerPanel {
     listEl.querySelectorAll(".btn-open-folder").forEach(btn => {
       btn.addEventListener("click", () => {
         const p = btn.dataset.path;
-        shell.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.FileManager", path: p }).catch(() => {});
+        attempt(shell, shell.t("Couldn't open {name}", { name: p }), () => shell.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: p }), { button: btn });
       });
     });
   }
@@ -403,6 +389,7 @@ export default class StorageAnalyzerPanel {
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:8px;">${ownRows || `<span style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color));">${shell.t("No caches yet.")}</span>`}</div>
       ${otherRows || keptRows ? `${heading(shell.t("Other people on this computer"))}<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:8px;">${otherRows}${keptRows}</div>` : ""}
       ${keptRows ? `<span style="font-size:var(--os-text-xs, 11px); color:var(--os-text-secondary, var(--bs-secondary-color));">${shell.t("Data of deleted accounts is never given to a new account, even one with the same name.")}</span>` : ""}
+      ${this.keptUnread ? `<span role="status" style="font-size:var(--os-text-xs, 11px); color:var(--os-text-secondary, var(--bs-secondary-color));">${shell.t("Whether data of deleted accounts is kept here couldn't be read.")}</span>` : ""}
     `;
   }
 
@@ -413,6 +400,7 @@ export default class StorageAnalyzerPanel {
       return null;
     });
     this.kept = answer?.accounts || [];
+    this.keptUnread = !answer;
     this.canEraseKept = answer?.canErase === true;
   }
 
@@ -448,10 +436,8 @@ export default class StorageAnalyzerPanel {
 
   bindCacheEvents(shell, container) {
     const errorText = (err) => {
-      const message = String(err?.message || "");
-      if (message.includes("Close the app")) return shell.t("Close the app to clear it");
-      if (message.includes("signed in")) return shell.t("Signed in: they can clear it themselves");
-      return shell.t("The cache could not be cleared.");
+      shell.log?.warn?.("storage.cache.not-cleared", { code: err?.code, error: err?.message });
+      return shell.t(err?.code === "APP_RUNNING" ? "Close the app to clear it" : "The cache could not be cleared.");
     };
     container.querySelectorAll(".btn-clear-cache").forEach(btn => {
       btn.addEventListener("click", async () => {
@@ -523,22 +509,31 @@ export default class StorageAnalyzerPanel {
         this.analysisData = res;
         this.renderAnalysisResults(shell, container, res);
       } catch (err) {
-        shell.showStatus(`${shell.t("Analysis error")}: ${err.message}`, "error");
+        this.log.warn("The folder analysis failed", { error: err?.message });
+        if (!resultsContainer) return;
+        resultsContainer.innerHTML = `
+          <div role="alert" style="padding:24px; text-align:center; color:var(--os-text-secondary, var(--bs-secondary-color)); font-size:var(--os-text-sm, 13px);">
+            <p>${shell.t("The folders couldn't be analyzed.")}</p>
+            <button type="button" class="settings-btn" data-action="retry-analysis">${shell.t("Try again")}</button>
+          </div>
+        `;
+        resultsContainer.querySelector('[data-action="retry-analysis"]')?.addEventListener("click", () => container.querySelector("#btn-run-space-analysis")?.click());
       }
     });
 
     // One-Click Clean Storage Actions
     const runClean = async (targets, btn) => {
-      // Caches and old logs come back by themselves. The Trash holds the person's own files.
+      // Caches come back by themselves. The Trash holds the person's own files.
       if (targets.includes("trash") && !await shell.destructiveDialog(
         shell.t("Are you sure you want to permanently delete all items in the Trash? This cannot be undone."),
         { title: shell.t("Empty Trash"), labels: { primary: shell.t("Delete all"), secondary: shell.t("Cancel") } })) return;
-      await shell.runPanelOperation({ button: btn, loadingText: shell.t("Cleaning..."), successText: shell.t("Storage cleaned successfully!") }, async () => {
+      await shell.runPanelOperation({ button: btn, loadingText: "Cleaning...", errorPrefix: "The storage was not cleaned" }, async () => {
         // Asks for the administrator when the panel is not unlocked yet (a null token always failed).
         const elevationToken = await shell.ensureElevated();
         const res = await shell.rpc("DiskRpc.cleanStorage", { targets }, { elevationToken });
-        const freed = this.formatBytes(res?.freedBytes || 0);
-        shell.showStatus(`${shell.t("Reclaimed")} ${freed} ${shell.t("of disk space!")}`, "success");
+        const freed = shell.t("Freed {size}", { size: this.formatBytes(res?.freedBytes || 0) });
+        if (res?.left) shell.showStatus(`${freed}. ${shell.t("Items that could not be deleted from the Trash: {count}", { count: res.left })}`, "error");
+        else shell.showStatus(freed, "success");
         setTimeout(async () => {
           await this.render(shell, container);
           await this.bindEvents(shell, container);
@@ -547,7 +542,7 @@ export default class StorageAnalyzerPanel {
     };
 
     container.querySelector("#btn-clean-all")?.addEventListener("click", (e) => {
-      runClean(["caches", "logs", "trash"], e.currentTarget);
+      runClean(["caches", "trash"], e.currentTarget);
     });
 
     container.querySelectorAll(".btn-clean-target").forEach(btn => {

@@ -1,5 +1,6 @@
-import { droppedFilePaths } from "./droppedFilePaths.js";
-import { appDialogs } from "@appmage/app-sdk/component";
+import { droppedFilePaths } from "@appmage/app-sdk/component";
+import { escapeHtml } from "@appmage/app-sdk";
+import { fileName, messageWith } from "./attachments.js";
 
 // AgentComposer
 // Auto-growing composer for the AI Agent app: Enter-to-send / Shift+Enter-for-newline,
@@ -24,6 +25,8 @@ export class AgentComposer {
     this._sttAvailable = true;
     this._sttRealtimeAvailable = true;
     this._disposed = false;
+    this.files = []; // attached, by path
+    this.place = null; // the conversation it is written in
   }
 
   mount(parentEl) {
@@ -54,8 +57,10 @@ export class AgentComposer {
     this.textarea.rows = 1;
     this.textarea.placeholder = this.host.t("Message the assistant…");
     this.textarea.ariaLabel = this.host.t("Message the assistant");
-    this.textarea.addEventListener("input", () => { this._autoGrow(); this._syncSendButton(); });
+    this.textarea.addEventListener("input", () => { this._autoGrow(); this._syncSendButton(); this._written(); });
+    this.textarea.addEventListener("paste", (event) => void this._paste(event));
     this.textarea.addEventListener("keydown", (e) => {
+      if (e.isComposing) return; // the key belongs to the word being composed (Tamil, Hindi, Japanese...)
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         this._submit();
@@ -73,9 +78,7 @@ export class AgentComposer {
         }
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "v" || e.key === "V")) {
         e.preventDefault();
-        if (this._sttRealtimeAvailable) {
-          this.callbacks.onToggleVoiceMode?.();
-        }
+        this.callbacks.onToggleVoiceMode?.();
       }
     });
 
@@ -87,15 +90,8 @@ export class AgentComposer {
     this.attachBtn.innerHTML = `<i class="bi bi-paperclip"></i>`;
 
     this.attachBtn.addEventListener("click", async () => {
-      if (this.callbacks.onOpenFileSelector) {
-        const paths = await this.callbacks.onOpenFileSelector();
-        if (Array.isArray(paths) && paths.length) {
-          const prefix = this.textarea.value ? `${this.textarea.value.trim()}\n` : "";
-          this.textarea.value = `${prefix}${paths.map((p) => `[File: ${p}]`).join("\n")}\n`;
-          this._autoGrow();
-          this.textarea.focus?.();
-        }
-      }
+      const place = this.place;
+      this._addTo(place, { files: await this.callbacks.onOpenFileSelector?.() || [] });
     });
 
     // Drag and drop local file support
@@ -115,12 +111,7 @@ export class AgentComposer {
         this.callbacks.onNotice?.(this.host.t("Drop files from Files or the desktop to attach them by path."));
         return;
       }
-      if (paths.length) {
-        const prefix = this.textarea.value ? `${this.textarea.value.trim()}\n` : "";
-        this.textarea.value = `${prefix}${paths.map((p) => `[File: ${p}]`).join("\n")}\n`;
-        this._autoGrow();
-        this.textarea.focus?.();
-      }
+      this._addTo(this.place, { files: paths });
     });
 
     this.sendBtn = document.createElement("button");
@@ -135,7 +126,24 @@ export class AgentComposer {
 
     // The message box takes the card's full width; its actions sit on a row below
     // (attach at the start; voice, mic, stop all and send at the end).
+    this.filesRow = document.createElement("div");
+    this.filesRow.className = "aga-files";
+    this.filesRow.hidden = true;
+    this.filesRow.addEventListener("click", (event) => {
+      const path = event.target?.closest?.("[data-remove]")?.dataset.remove;
+      if (path === undefined) return;
+      this.files = this.files.filter((file) => file !== path);
+      this._drawFiles();
+      this._written();
+      this.textarea.focus?.();
+    });
+    inner.appendChild(this.filesRow);
     inner.appendChild(this.textarea);
+    this.note = document.createElement("div");
+    this.note.className = "aga-composer-note";
+    this.note.setAttribute?.("role", "status");
+    this.note.hidden = true;
+    inner.appendChild(this.note);
     const actions = document.createElement("div");
     actions.className = "aga-composer-actions";
     const actionsEnd = document.createElement("div");
@@ -163,16 +171,56 @@ export class AgentComposer {
     parentEl.appendChild(this.container);
   }
 
-  async _showPathAttachmentPrompt() {
-    const inputPath = await appDialogs.prompt("Enter absolute or relative path to attach to chat:", { title: "Attach a path", labels: { primary: "Attach", secondary: "Cancel" } });
-    if (typeof inputPath !== "string" || !inputPath.trim()) return;
+  /** What is written in the open conversation (AgentDrafts); `place` is that conversation. */
+  setDraft({ place, text, files, notSaved = false }) {
+    this.place = place;
+    if (this.textarea.value !== text) { this.textarea.value = text; this._autoGrow(); }
+    if (this.files.join("\n") !== files.join("\n")) { this.files = [...files]; this._drawFiles(); }
+    this._notSaved = notSaved;
+    this._drawNote();
+    this._syncSendButton();
+  }
 
-    const trimmed = inputPath.trim();
-    const formatted = `\`${trimmed}\``;
-    const current = this.textarea.value || "";
-    this.textarea.value = current ? `${current} ${formatted}` : formatted;
+  /** One plain line under the text: what is written isn't stored, or the settings could not be read. */
+  _drawNote() {
+    const note = this._notSaved ? "Not saved yet. The Assistant keeps trying."
+      : this._settingsProblem ? "The Assistant's settings couldn't be read. Trying again…" : "";
+    this.note.hidden = !note;
+    this.note.textContent = note ? this.host.t(note) : "";
+  }
+
+  _written() { this.callbacks.onWrite?.({ text: this.textarea.value, files: this.files }); }
+
+  /** Adds files or words to the conversation they were chosen, pasted or spoken for, also when another one is open by now. */
+  _addTo(place, { text = "", files = [] }) {
+    if (this._disposed || (!text && !files.length)) return;
+    if (place !== this.place) { this.callbacks.onWriteElsewhere?.(place, { text, files }); return; }
+    if (text) this.textarea.value = this.textarea.value ? `${this.textarea.value} ${text}` : text;
+    this.files = [...new Set([...this.files, ...files])];
+    this._drawFiles();
     this._autoGrow();
-    this.textarea.focus();
+    this._syncSendButton();
+    this._written();
+    this.textarea.focus?.();
+  }
+
+  _drawFiles() {
+    this.filesRow.hidden = !this.files.length;
+    this.filesRow.innerHTML = this.files.map((path) => {
+      const name = escapeHtml(fileName(path)), remove = escapeHtml(this.host.t("Remove {{name}}", { name: fileName(path) }));
+      return `<span class="aga-file" title="${escapeHtml(path)}"><i class="bi bi-paperclip" aria-hidden="true"></i><span dir="auto" data-i18n-skip>${name}</span><button type="button" data-remove="${escapeHtml(path)}" title="${remove}" aria-label="${remove}"><i class="bi bi-x-lg" aria-hidden="true"></i></button></span>`;
+    }).join("");
+  }
+
+  /** A pasted picture or copied files are attached. Text is pasted by the box itself. */
+  async _paste(event) {
+    const data = event.clipboardData, place = this.place;
+    const files = [...(data?.types || [])].some((type) => type === "Files" || type.startsWith("image/"));
+    if (!files || data.getData("text/plain")) return;
+    event.preventDefault();
+    const paths = await this.callbacks.onPasteFiles?.() || [];
+    if (paths.length) this._addTo(place, { files: paths });
+    else this.callbacks.onNotice?.(this.host.t("The picture could not be pasted. Try attaching the file."));
   }
 
   _voiceSupported() {
@@ -199,18 +247,21 @@ export class AgentComposer {
    * empty box does nothing: Enter never stops a turn by accident. */
   _submit() {
     if (this._disabled || this._modelInitializing) return;
-    const val = String(this.textarea?.value || "").trim();
+    const val = messageWith(String(this.textarea?.value || ""), this.files);
     if (!val) return;
     this.textarea.value = "";
+    this.files = [];
+    this._drawFiles();
     this._autoGrow();
     this._syncSendButton();
+    this._written();
     this.callbacks.onSend?.(val);
   }
 
   /** While a turn runs the button is Stop when the box is empty and Send (steer) otherwise. */
   _syncSendButton() {
     if (!this.sendBtn) return;
-    const stop = !!this._sending && !String(this.textarea?.value || "").trim();
+    const stop = !!this._sending && !this.files.length && !String(this.textarea?.value || "").trim();
     this.sendBtn.classList.toggle("stop", stop);
     this.sendBtn.innerHTML = stop ? `<i class="bi bi-stop-fill"></i>` : `<i class="bi bi-send-fill"></i>`;
     this.sendBtn.title = stop ? this.host.t("Stop") : this._sending ? this.host.t("Send: joins the running turn") : this.host.t("Send");
@@ -218,6 +269,8 @@ export class AgentComposer {
 
   render(state) {
     this._disabled = !!state.disabled;
+    this._settingsProblem = Boolean(state.settingsProblem);
+    this._drawNote();
     this._sttAvailable = state.sttAvailable !== false && !this._disabled;
     const voiceMode = state.voiceMode || {
       available: state.sttRealtimeAvailable !== false && !this._disabled,
@@ -243,35 +296,19 @@ export class AgentComposer {
     this._syncSendButton();
     if (this.stopAllBtn) this.stopAllBtn.hidden = !this._sending;
 
+    // A voice button that can't work yet stays pressable: pressing it says what voice needs and offers it.
     if (this.micBtn && !this._recording) {
-      this.micBtn.disabled = !this._sttAvailable;
-      this.micBtn.title = !this._sttAvailable
-        ? this.host.t("Voice input is unavailable (configure STT in Settings → Online Accounts)")
-        : this.host.t("Voice input");
-      this.micBtn.classList.toggle("disabled", !this._sttAvailable);
+      this.micBtn.disabled = this._disabled || this._transcribing;
+      this.micBtn.title = this.host.t(this._sttAvailable ? "Voice input" : "Voice input isn't ready yet. Press to see what it needs.");
+      this.micBtn.classList.toggle("not-ready", !this._sttAvailable);
     }
 
     if (this.voiceModeBtn) {
-      this.voiceModeBtn.disabled = !this._voiceModeAvailable;
+      this.voiceModeBtn.disabled = this._disabled;
       this.voiceModeBtn.classList.toggle("active", !!state.voiceModeEnabled);
-      this.voiceModeBtn.classList.toggle("disabled", !this._voiceModeAvailable);
-
-      let voiceTitle = this.host.t("Start voice conversation");
-      if (state.voiceModeEnabled) {
-        voiceTitle = this.host.t("Voice conversation active -- click to end");
-      } else if (!this._voiceModeAvailable) {
-        const missing = voiceMode.missing || [];
-        if (missing.includes("chat") && (missing.includes("stt-realtime") || missing.includes("tts-streaming"))) {
-          voiceTitle = this.host.t("Voice mode requires an AI chat account and a real-time speech provider (Settings → Online Accounts)");
-        } else if (missing.includes("chat")) {
-          voiceTitle = this.host.t("Voice mode needs an AI chat account (Claude Code and Codex are for coding only)");
-        } else if (missing.includes("stt-realtime") || missing.includes("tts-streaming")) {
-          voiceTitle = this.host.t("Voice mode needs a real-time speech provider (Deepgram in Settings → Online Accounts)");
-        } else {
-          voiceTitle = this.host.t("Realtime voice conversation is unavailable (configure Deepgram in Settings → Online Accounts)");
-        }
-      }
-      this.voiceModeBtn.title = voiceTitle;
+      this.voiceModeBtn.classList.toggle("not-ready", !this._voiceModeAvailable);
+      this.voiceModeBtn.title = this.host.t(state.voiceModeEnabled ? "Voice conversation active -- click to end"
+        : this._voiceModeAvailable ? "Start voice conversation" : "Voice isn't ready yet. Press to see what it needs.");
     }
   }
 
@@ -282,16 +319,19 @@ export class AgentComposer {
   async _toggleRecording() {
     if (this._disposed) return;
     if (this._sttAvailable === false) {
-      this.host.notify?.(this.host.t("Voice input is unavailable. Configure an STT provider in Settings → AI → Agent."));
+      await this.callbacks.onVoiceNotReady?.();
       return;
     }
     if (this._recording) {
       this._mediaRecorder?.stop();
       return;
     }
+    if (this._screenLocked) return;
+    const locks = this._locks;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (this._disposed) { stream.getTracks().forEach(track => track.stop()); return; }
+      // Closed, or the screen was locked while the microphone was opening (also when it is unlocked again by now).
+      if (this._disposed || this._locks !== locks) { stream.getTracks().forEach(track => track.stop()); return; }
       this._recordingStream = stream;
       this._chunks = [];
       const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
@@ -308,6 +348,7 @@ export class AgentComposer {
         this._finishRecording();
       });
       this._mediaRecorder.start();
+      this._recordedIn = this.place;
       this._recording = true;
       this.micBtn.classList.add("recording");
       this.micBtn.title = this.host.t("Stop recording");
@@ -317,22 +358,32 @@ export class AgentComposer {
     }
   }
 
+  /** The lock screen: a dictation stops there, and what was said before is written down after unlocking. */
+  onSessionLock(locked) {
+    if (locked && !this._screenLocked) this._locks = (this._locks || 0) + 1;
+    this._screenLocked = Boolean(locked);
+    if (!locked) { this._unlocked?.(); this._unlocked = null; this._behindLock = null; return; }
+    if (!this._recording) return;
+    this._behindLock ||= new Promise((resolve) => { this._unlocked = resolve; });
+    this._mediaRecorder?.stop();
+  }
+
   async _finishRecording() {
+    if (this._behindLock) await this._behindLock;
     if (this._disposed) return;
     this.micBtn.title = this.host.t("Voice input");
     if (this._chunks.length === 0) return;
+    const place = this._recordedIn ?? this.place;
     const blob = new Blob(this._chunks, { type: this._chunks[0]?.type || "audio/webm" });
     this._chunks = [];
+    this._transcribing = true;
     this.micBtn.disabled = true;
     this.micBtn.innerHTML = `<i class="bi bi-hourglass-split"></i>`;
     try {
       const transcript = await this.callbacks.onTranscribe?.(blob);
-      if (transcript && !this._disposed) {
-        this.textarea.value = this.textarea.value ? `${this.textarea.value} ${transcript}` : transcript;
-        this._autoGrow();
-        this.textarea.focus();
-      }
+      if (transcript) this._addTo(place, { text: transcript });
     } finally {
+      this._transcribing = false;
       this.micBtn.innerHTML = `<i class="bi bi-mic-fill"></i>`;
       this.micBtn.disabled = this._disabled;
     }

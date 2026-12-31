@@ -10,7 +10,7 @@ test("Chat store releases its exact socket listeners, queued render and refresh 
   const socket = { on(event, callback) { callbacks.set(event, callback); }, off(event, callback) { if (callbacks.get(event) === callback) callbacks.delete(event); } };
   try {
     const store = new ChatStateStore({ socket });
-    assert.equal(callbacks.size, 12); // 12th: chat-message-removed (delete for me, usage.md Behaviour)
+    assert.equal(callbacks.size, 16); // with chat-conversation-cleared (D5), chat-source-updated (A4), chat-message-removed (delete for me), chat-draft-changed (usage.md S9) and chat-group-participants-changed (G1)
     let publications = 0; store.subscribe(() => publications++);
     store.notify(); store._debouncedRefreshConversations(10000);
     store._refreshConvDebounce.unref?.(); store.destroy();
@@ -22,17 +22,16 @@ test("Chat store releases its exact socket listeners, queued render and refresh 
   } finally { globalThis.window = priorWindow; }
 });
 
-test("Chat composer releases pending draft/presence timers and its document listener", () => {
+test("Chat composer releases its pending presence timer and its document listener", () => {
   const old = globalThis.document, documentTarget = new EventTarget(); globalThis.document = documentTarget;
   try {
     const composer = new ChatComposer({}); let clicks = 0;
     composer._boundDocumentClick = () => clicks++;
     documentTarget.addEventListener("click", composer._boundDocumentClick);
-    composer._draftDebounce = setTimeout(() => assert.fail("Disposed draft write"), 10000);
     composer._typingTimer = setTimeout(() => assert.fail("Disposed presence write"), 10000);
-    composer._draftDebounce.unref?.(); composer._typingTimer.unref?.();
+    composer._typingTimer.unref?.();
     composer.destroy(); documentTarget.dispatchEvent(new Event("click"));
-    assert.equal(clicks, 0); assert.equal(composer._draftDebounce, null); assert.equal(composer._typingTimer, null);
+    assert.equal(clicks, 0); assert.equal(composer._typingTimer, null);
   } finally { globalThis.document = old; }
 });
 

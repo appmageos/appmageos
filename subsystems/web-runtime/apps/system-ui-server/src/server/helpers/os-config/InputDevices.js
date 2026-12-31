@@ -1,5 +1,4 @@
-import fs from "node:fs";
-import { access, readFile, writeFile, mkdir } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 
 async function fileExistsSafe(targetPath) {
   try {
@@ -9,7 +8,7 @@ async function fileExistsSafe(targetPath) {
     return false;
   }
 }
-import path from "path";
+import { applyToWayfireIni } from "../../desktop/WayfireIni.js";
 
 /**
  * Touchpad gestures. Three fingers left/right switch workspaces (Wayfire's vswipe, smooth,
@@ -19,6 +18,8 @@ import path from "path";
  */
 export const GESTURE_PLUGIN = "vswipe";
 export const OVERVIEW_SWIPES = ["swipe up 3", "swipe up 4"];
+/** The values of the shipped wayfire.ini: what is in force for a setting nobody has chosen. */
+export const SHIPPED_INPUT = Object.freeze({ mouse_cursor_speed: 0.35, touchpad_cursor_speed: 0.7, touchpad_tap_to_click: true, touchpad_natural_scroll: true, left_handed_mode: false, touchpad_gestures: true });
 export const VSWIPE_SECTION = { fingers: "3", enable_horizontal: "true", enable_vertical: "false", enable_smooth_transition: "true" };
 
 /** The plugin names in [core]'s (possibly backslash-continued) plugins line, and where it is. */
@@ -67,88 +68,13 @@ export default class InputDevices {
 
   async onSettingsChanged(settings, context) {
     const user = context?.user || this.service.identity.requireCurrentUser();
-    const wayfireConfigPath = this.service.getCurrentUserPath(user, ".config", "wayfire.ini");
-    if (!settings || !(await fileExistsSafe(wayfireConfigPath))) return;
-
-    let content = await readFile(wayfireConfigPath, "utf8");
-    const sections = {};
-    let currentSection = "";
-    let currentLines = [];
-
-    const lines = content.split("\n");
-    for (let line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-        if (currentSection) {
-          sections[currentSection] = currentLines;
-        }
-        currentSection = trimmed.slice(1, -1);
-        currentLines = [];
-      } else {
-        currentLines.push(line);
-      }
+    if (!settings) return;
+    // A first choice that is undone leaves no value behind; the compositor's file still has it, so the shipped one goes back.
+    const gone = Object.entries(SHIPPED_INPUT).filter(([key]) => context?.previous?.[key] !== undefined && settings[key] === undefined);
+    const wanted = { ...settings, ...Object.fromEntries(gone) };
+    if (await applyToWayfireIni(this.service, user, (content) => withInputSettings(content, wanted))) {
+      this.service.log.info("InputDevices Helper: Persisted input settings to wayfire.ini");
     }
-    if (currentSection) {
-      sections[currentSection] = currentLines;
-    }
-
-    if (!sections["input"]) {
-      sections["input"] = [];
-    }
-
-    const inputLines = sections["input"];
-    const updateInputKey = (key, val) => {
-      const idx = inputLines.findIndex(l => l.trim().startsWith(`${key} =`) || l.trim().startsWith(`${key}=`));
-      if (idx !== -1) {
-        if (val === undefined || val === null) {
-          inputLines.splice(idx, 1);
-        } else {
-          inputLines[idx] = `${key} = ${val}`;
-        }
-      } else if (val !== undefined && val !== null) {
-        inputLines.push(`${key} = ${val}`);
-      }
-    };
-
-    if (settings.mouse_cursor_speed !== undefined) {
-      updateInputKey("mouse_cursor_speed", parseFloat(settings.mouse_cursor_speed).toFixed(6));
-    }
-    if (settings.touchpad_cursor_speed !== undefined) {
-      updateInputKey("touchpad_cursor_speed", parseFloat(settings.touchpad_cursor_speed).toFixed(6));
-    }
-    if (settings.touchpad_tap_to_click !== undefined) {
-      updateInputKey("tap_to_click", settings.touchpad_tap_to_click ? "true" : "false");
-    }
-    if (settings.touchpad_natural_scroll !== undefined) {
-      updateInputKey("natural_scroll", settings.touchpad_natural_scroll ? "true" : "false");
-    }
-    if (settings.left_handed_mode !== undefined) {
-      updateInputKey("left_handed_mode", settings.left_handed_mode ? "true" : "false");
-    }
-    if (settings.touchpad_gestures !== undefined) {
-      const on = Boolean(settings.touchpad_gestures);
-      setPlugin(sections["core"] || [], GESTURE_PLUGIN, on);
-      if (sections["command"]) setOverviewSwipes(sections["command"], on);
-      if (on) {
-        const vswipe = sections[GESTURE_PLUGIN] || (sections[GESTURE_PLUGIN] = []);
-        for (const [key, val] of Object.entries(VSWIPE_SECTION)) {
-          const i = vswipe.findIndex((l) => l.trim().startsWith(`${key} =`) || l.trim().startsWith(`${key}=`));
-          if (i < 0) vswipe.push(`${key} = ${val}`);
-        }
-      }
-    }
-
-    // Reconstruct content
-    let newContent = "";
-    for (const [sectionName, sectionLines] of Object.entries(sections)) {
-      // Each section ends with exactly one blank line: before, every save added another.
-      const body = [...sectionLines];
-      while (body.length && !body[body.length - 1].trim()) body.pop();
-      newContent += `[${sectionName}]\n` + body.join("\n") + "\n\n";
-    }
-
-    await writeFile(wayfireConfigPath, newContent.trim() + "\n", "utf8");
-    this.service.log.info("InputDevices Helper: Persisted input settings to wayfire.ini");
   }
 
   async getInputDevicesState(user) {
@@ -203,4 +129,85 @@ export default class InputDevices {
       return defaults;
     }
   }
+}
+
+/** wayfire.ini text with SETTINGS (Settings, Mouse & Touchpad) in it. */
+function withInputSettings(content, settings) {
+  const sections = {};
+  let currentSection = "";
+  let currentLines = [];
+
+  const lines = content.split("\n");
+  for (let line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      if (currentSection) {
+        sections[currentSection] = currentLines;
+      }
+      currentSection = trimmed.slice(1, -1);
+      currentLines = [];
+    } else {
+      currentLines.push(line);
+    }
+  }
+  if (currentSection) {
+    sections[currentSection] = currentLines;
+  }
+
+  if (!sections["input"]) {
+    sections["input"] = [];
+  }
+
+  const inputLines = sections["input"];
+  const updateInputKey = (key, val) => {
+    const idx = inputLines.findIndex(l => l.trim().startsWith(`${key} =`) || l.trim().startsWith(`${key}=`));
+    if (idx !== -1) {
+      if (val === undefined || val === null) {
+        inputLines.splice(idx, 1);
+      } else {
+        inputLines[idx] = `${key} = ${val}`;
+      }
+    } else if (val !== undefined && val !== null) {
+      inputLines.push(`${key} = ${val}`);
+    }
+  };
+
+  if (settings.mouse_cursor_speed !== undefined) {
+    updateInputKey("mouse_cursor_speed", parseFloat(settings.mouse_cursor_speed).toFixed(6));
+  }
+  if (settings.touchpad_cursor_speed !== undefined) {
+    updateInputKey("touchpad_cursor_speed", parseFloat(settings.touchpad_cursor_speed).toFixed(6));
+  }
+  if (settings.touchpad_tap_to_click !== undefined) {
+    updateInputKey("tap_to_click", settings.touchpad_tap_to_click ? "true" : "false");
+  }
+  if (settings.touchpad_natural_scroll !== undefined) {
+    updateInputKey("natural_scroll", settings.touchpad_natural_scroll ? "true" : "false");
+  }
+  if (settings.left_handed_mode !== undefined) {
+    updateInputKey("left_handed_mode", settings.left_handed_mode ? "true" : "false");
+  }
+  if (settings.touchpad_gestures !== undefined) {
+    const on = Boolean(settings.touchpad_gestures);
+    setPlugin(sections["core"] || [], GESTURE_PLUGIN, on);
+    if (sections["command"]) setOverviewSwipes(sections["command"], on);
+    if (on) {
+      const vswipe = sections[GESTURE_PLUGIN] || (sections[GESTURE_PLUGIN] = []);
+      for (const [key, val] of Object.entries(VSWIPE_SECTION)) {
+        const i = vswipe.findIndex((l) => l.trim().startsWith(`${key} =`) || l.trim().startsWith(`${key}=`));
+        if (i < 0) vswipe.push(`${key} = ${val}`);
+      }
+    }
+  }
+
+  // Reconstruct content
+  let newContent = "";
+  for (const [sectionName, sectionLines] of Object.entries(sections)) {
+    // Each section ends with exactly one blank line: before, every save added another.
+    const body = [...sectionLines];
+    while (body.length && !body[body.length - 1].trim()) body.pop();
+    newContent += `[${sectionName}]\n` + body.join("\n") + "\n\n";
+  }
+
+  return newContent.trim() + "\n";
 }

@@ -14,7 +14,7 @@
 // Opening and closing is a DOM change in a page that is already running: no window, no WebKit page, no
 // compositor work. Voice runs on its own conversation (the Voice thread). Input: the overlay takes the
 // pointer only inside the pill's rectangle (`setRegion`) and the keyboard only while the type box is open.
-import { DesktopComponentBase, command, state, contractError } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, command, state, contractError, painted } from "@appmage/app-sdk/component";
 import { ISLAND_ANCHOR_KEY, ISLAND_GAP, ISLAND_GAP_TOKEN, ISLAND_MAX_SHARE, ISLAND_STATE_KEY, ISLAND_TIMING, ISLAND_WIDTHS, islandGeometry, islandRadius, onIsland, readIsland, validAnchor, VOICE_PILL_EVENT, writeIsland } from "@appmage/app-sdk/voice";
 import { overlayBus } from "@appmage/app-sdk/hosting";
 import { AssistantIsland, ISLAND_STYLES } from "./AssistantIsland.js";
@@ -30,8 +30,6 @@ const ESCAPE_RENEW_MS = 4 * 60 * 1000;
 const SETTINGS_TTL_MS = 60000;
 const VIEWS = ["hidden", "pill"];
 
-const nextFrame = () => new Promise((resolve) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 16)));
-const painted = async () => { await nextFrame(); await nextFrame(); };
 const reducedMotion = () => {
   try { return document.documentElement?.dataset?.reducedMotion === "true" || Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches); } catch { return false; }
 };
@@ -39,7 +37,7 @@ const reducedMotion = () => {
 export class AssistantVoiceOverlay extends DesktopComponentBase {
   readVoice = state({
     id: "agent.voice.state",
-    description: "The Assistant's voice pill (grown out of the panel orb): whether it shows, whether a voice call is on and its status, muted, typing, an approval or shown item waiting, the caption faded, attached to the panel or detached, its rectangle, and the last open/close time in ms. No transcript text.",
+    description: "The Assistant's voice pill (grown out of the panel orb): whether it shows, whether a voice call is on and its status, muted, typing, an approval or shown item waiting, the caption faded, the notice it shows (why voice did not start or a message did not go), attached to the panel or detached, its rectangle, and the last open/close time in ms. No transcript text.",
     inputSchema: { type: "object", additionalProperties: false }
   }, () => this.snapshot());
 
@@ -48,7 +46,7 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
     description: "Open the Assistant's voice pill out of the panel orb, on the Voice conversation, with voice on (or only the pill, to type, when voice is false). The same as one click on the orb.",
     intents: ["talk to the assistant", "start voice mode", "open the voice panel", "show the assistant pill"],
     inputSchema: { type: "object", additionalProperties: false, properties: { voice: { type: "boolean" } } },
-    verify: () => ({ passed: this.view === "pill", view: this.view })
+    verify: (input) => ({ passed: this.view === "pill" && (input?.voice === false || this.session.enabled), view: this.view, voice: this.session.enabled })
   }, async ({ voice = true } = {}) => {
     await this.open({ source: "agent", startVoice: voice !== false });
     return this.snapshot();
@@ -67,12 +65,14 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
 
   muteVoice = command({
     id: "agent.voice.mute", risk: "local-write",
-    description: "Mute or unmute the microphone of the running voice call (the pill's mic button).",
+    description: "Mute or unmute the microphone of the running voice call. A computer microphone that the person switched off stays off: only they switch it on.",
     intents: ["mute the assistant", "turn the microphone off", "unmute"],
     inputSchema: { type: "object", additionalProperties: false, required: ["muted"], properties: { muted: { type: "boolean" } } },
-    verify: (input) => ({ passed: this.session.muted === Boolean(input?.muted), muted: this.session.muted })
+    verify: (input) => ({ passed: this.session.microphoneSilent === Boolean(input?.muted), muted: this.session.microphoneSilent })
   }, async ({ muted }) => {
     if (!this.session.enabled) throw contractError("CONTROL_NOT_ACTIONABLE", "No voice call is running");
+    // The person's own button also switches the computer's microphone on; a command never does.
+    if (!muted && this.session.microphoneOff) throw contractError("CONTROL_NOT_ACTIONABLE", "The computer's microphone is off. Only the person switches it on, with the microphone button");
     await this.setVoiceMuted(Boolean(muted));
     return this.snapshot();
   });
@@ -107,12 +107,12 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
     inputSchema: { type: "object", additionalProperties: false, required: ["text"], properties: { text: { type: "string", maxLength: 4000 } } },
   }, async ({ text }) => {
     if (this.view === "hidden") throw contractError("CONTROL_NOT_ACTIONABLE", "The voice pill is not open");
-    await this.send(text);
+    if (!(await this.send(text))) throw contractError("OPERATION_FAILED", "The message was not sent");
     return this.snapshot();
   });
 
   dismissShownCommand = command({
-    id: "agent.voice.shown.dismiss", risk: "local-write",
+    id: "agent.voice.shown.dismiss", risk: "local-write", everyday: true, sameAction: { "RealtimeAiRpc.relayVoicePill": "Only takes away what the card shows; the method carries every order to the voice card." },
     description: "Dismiss what the Assistant put on the pill (a list, table, link or file); it stays in the conversation.",
     inputSchema: { type: "object", additionalProperties: false },
     verify: () => ({ passed: !this.voiceShown })
@@ -127,7 +127,7 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
     intents: ["show the whole conversation", "open the assistant window"],
     inputSchema: { type: "object", additionalProperties: false },
   }, async () => {
-    await this.openFull();
+    try { await this.openConversation(); } catch (error) { throw contractError("OPERATION_FAILED", `The Assistant's window did not open: ${error?.message || "no reason given"}`); }
     return this.snapshot();
   });
 
@@ -153,14 +153,15 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
       onChange: () => this._sessionChanged(),
       onLevel: (rms) => this._level(rms),
       onError: (msg) => { this.voiceNotice = msg; },
-      onEnded: () => this._afterVoiceEnded(),
+      onEnded: (reason) => this._afterVoiceEnded(reason),
     });
   }
 
   // ---- what the island reads (AssistantIsland's host) ----
   get voiceModeEnabled() { return this.session.enabled; }
   get voiceStatus() { return this.session.status; }
-  get voiceMuted() { return this.session.muted; }
+  get voiceMuted() { return this.session.microphoneSilent; }
+  get voiceSoundOff() { return this.session.soundOff; }
   get voiceModelStatus() { return this.session.modelStatus; }
   get voiceStep() { return this.session.step; }
   get voiceSpoken() { return this.session.spoken; }
@@ -171,8 +172,8 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
   snapshot() {
     const g = this.geometry;
     return {
-      view: this.view, voice: { on: this.session.enabled, status: this.session.status, muted: this.session.muted },
-      typing: Boolean(this.island?.typing), approval: Boolean(this.pendingApproval), shown: Boolean(this.voiceShown), faded: Boolean(this.island?.faded),
+      view: this.view, voice: { on: this.session.enabled, status: this.session.status, muted: this.session.microphoneSilent, soundOff: this.session.soundOff },
+      typing: Boolean(this.island?.typing), approval: Boolean(this.pendingApproval), shown: Boolean(this.voiceShown), notice: this.voiceNotice || null, faded: Boolean(this.island?.faded),
       attached: Boolean(g?.attached), edge: g?.edge || null, rect: this.view === "pill" && g ? { x: g.x, y: g.y, width: g.width, height: g.height } : null,
       timing: { ...this.timing }, threadId: VOICE_THREAD_ID,
     };
@@ -295,13 +296,24 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
 
   async openFull() {
     const target = this.voiceNotice && this.voiceNoticeAction ? readinessActionTarget(this.voiceNoticeAction, this._noticeReadiness) : null;
-    if (target) {
-      await this.rpc(target.method, target.params).catch((error) => this.log.warn("Readiness action failed", { error: error?.message }));
+    try {
+      if (!target) return await this.openConversation();
+      await this.rpc(target.method, target.params);
       await this.close();
-      return;
+    } catch (error) {
+      this.notWorking("Opening it from the pill failed", error);
     }
-    await this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Agent", threadId: VOICE_THREAD_ID })
-      .catch((error) => this.log.warn("Opening the Assistant failed", { error: error?.message }));
+  }
+
+  /** The reason is for the log; the pill says that it didn't work. */
+  notWorking(what, error) {
+    this.log.warn(what, { error: error?.message });
+    this._showNotice("That didn't work.");
+  }
+
+  /** The Voice conversation in the Assistant window; a running call stays in the pill. */
+  async openConversation() {
+    await this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Agent", threadId: VOICE_THREAD_ID });
     if (!this.session.enabled) await this.close();
   }
 
@@ -335,19 +347,21 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
       return ok;
     } catch (error) {
       this.log.warn("Voice did not start", { error: error?.message });
-      this.voiceNotice = error?.message || "Failed to start voice mode.";
+      this.voiceNotice = "The voice conversation couldn't be started. Try again.";
       this.island?.update();
       return false;
     }
   }
 
   setVoiceMuted(muted) { return this.session.setMuted(muted); }
+  pauseVoiceForTyping(on) { return this.session.pauseForTyping(on); }
   interruptVoice() { return this.session.interrupt(); }
 
-  /** Typed in the pill: joins a running turn of the Voice conversation, or starts one. */
+  /** Typed in the pill: joins a running turn of the Voice conversation, or starts one. Resolves to whether it went. */
   async send(text) {
     const message = String(text || "").trim();
-    if (!message) return;
+    if (!message) return false;
+    let sent = true;
     this._touchTyping();
     this.island?.setFaded(false);
     this._newTurn();
@@ -357,9 +371,14 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
       const reply = await this.rpc("AiAgentRpc.chat", { threadId: VOICE_THREAD_ID, message, steer: true });
       this._applyReply(reply);
     } catch (error) {
-      if (!turnRpcTimedOut(error)) this.voiceNotice = error?.message || "Something went wrong.";
+      sent = turnRpcTimedOut(error); // a long turn outlives the call: it still runs
+      if (!sent) {
+        this.log.warn("A typed message was not sent", { error: error?.message });
+        this.voiceNotice = "Something went wrong.";
+      }
     }
     this._sessionChanged();
+    return sent;
   }
 
   async resolveApproval(approval, approved) {
@@ -370,7 +389,11 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
       const reply = await this.rpc("AiAgentRpc.resumeToolApproval", { threadId: VOICE_THREAD_ID, approvalId: approval.id, approved: Boolean(approved), persist: false });
       this._applyReply(reply);
     } catch (error) {
-      if (!turnRpcTimedOut(error)) this.voiceNotice = error?.message || "Something went wrong.";
+      if (!turnRpcTimedOut(error)) {
+        this.log.warn("The answer to a request did not arrive", { error: error?.message });
+        this.voiceNotice = "Something went wrong.";
+        this.pendingApproval ||= approval; // nothing was decided: it still waits
+      }
     }
     this._sessionChanged();
   }
@@ -610,7 +633,7 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
     const open = this.view === "pill";
     const value = {
       open, state: this.island?.view?.state || (this.session.enabled ? this.session.status : "idle"),
-      voice: this.session.enabled, muted: this.session.muted, notice: Boolean(open && this.voiceNotice),
+      voice: this.session.enabled, muted: this.session.microphoneSilent, notice: Boolean(open && this.voiceNotice),
       attached: Boolean(open && g?.attached), edge: g?.edge || null,
       pill: open && g ? { x: g.x, width: g.width, height: g.height } : null,
     };
@@ -666,8 +689,10 @@ export class AssistantVoiceOverlay extends DesktopComponentBase {
 
   /** Voice ended: the pill retracts into the orb once its words have faded, never while an approval waits,
    * the person types, something shown is open, or a notice explains why voice stopped. */
-  _afterVoiceEnded() {
+  _afterVoiceEnded(reason = null) {
     if (this.view !== "pill") return;
+    // The screen was locked: the pill goes at once. A request that waits for an answer comes back after unlocking.
+    if (reason === "session-locked") { void this._retract({ instant: true }); return; }
     const wordsShown = Boolean(this.island?.view?.caption) && !this.island?.faded;
     this._scheduleRetract(wordsShown ? ISLAND_TIMING.fadeAfterTurn : ISLAND_TIMING.lingerAfterVoice);
   }

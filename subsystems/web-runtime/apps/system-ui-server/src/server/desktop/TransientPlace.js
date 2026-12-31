@@ -9,7 +9,10 @@ const READ_MS = 400;
  *   state can be older: a change of active monitor alone sends no event.
  * @returns {Promise<{surface: string} | {output: string} | null>} null when unknown: the overlay stays where it is
  */
-export async function transientPlace({ source = {}, windowOutput = null, compositor = null, readMs = READ_MS } = {}) {
+export async function transientPlace({ source = {}, windowOutput = null, compositor = null, readMs = READ_MS, component = null } = {}) {
+  // Where only the main monitor has workspaces, their overview is there, whichever panel was clicked.
+  const { workspaceMode, mainOutput } = compositor?.state || {};
+  if (component === "workspaces" && workspaceMode === "main" && mainOutput) return { output: mainOutput };
   if (source?.surface) {
     // Not waited for: the panel's other parts (its workspaces, the overview) then show the clicked monitor too.
     compositor?.refresh?.()?.catch?.(() => {});

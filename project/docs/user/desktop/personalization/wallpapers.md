@@ -27,5 +27,5 @@ no website for a picture until you choose an online source.
 
 - **Built-in Gallery**: Select from high-resolution curated AppMageOS wallpapers.
 - **Custom Image**: Click **Add Custom Picture** and select any local image file (`.png`, `.jpg`, `.webp`).
-- **Display Style**: Choose background fit mode: *Fill Screen*, *Fit Centered*, *Stretched*, or *Tiled*.
+- **Display Style**: Choose background fit mode: *Fill Screen*, *Fit Centered*, *Stretched*, or *Tiled*. A picture that fills a screen of another shape, such as an ultrawide one, is cut: *Fill, keep the top* (or bottom, left side, right side) says which part stays.
 

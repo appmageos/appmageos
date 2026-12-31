@@ -32,8 +32,7 @@ export async function waitForUiReady(surface, { timeout, fetchSurfaces,
     let surfaces;
     try { surfaces = await fetchSurfaces(Math.min(5000, Math.max(1, deadline - now()))); }
     catch (error) {
-      const transient = ["ETIMEDOUT", "ECONNREFUSED", "ECONNRESET", "ENOENT"].includes(error?.code)
-        || /^Timed out after \d+ms waiting for UiControllerRpc\.surfaces$/u.test(error?.message || "");
+      const transient = ["ETIMEDOUT", "ECONNREFUSED", "ECONNRESET", "ENOENT"].includes(error?.code);
       if (!transient) throw error;
       lastPhase = "transport-unavailable";
       const remaining = deadline - now();

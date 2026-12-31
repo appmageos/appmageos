@@ -142,10 +142,10 @@ class PlanOwnership(unittest.TestCase):
 
     def test_every_disk_plan_carries_it_privately_and_execute_checks_the_owner(self):
         source = INSTALLERD.read_text()
-        self.assertEqual(source.count('"_recoveryKey": key, **key_private, **self.carried(profile_json, sender), **carry}'), 2)
+        self.assertEqual(source.count('"_recoveryKey": key, **key_private, **self.carried(profile_json, sender), **carry}'), 3)
         # A reinstall that keeps the account keeps its own sign-in; any other reinstall carries it.
         self.assertIn('"_recoveryKey": key, "_keptKey": kept_key, **key_private,\n                   **({} if kept else self.carried(profile_json, sender)), **carry}', source)
-        for method in ("CreateErasePlan", "CreateCoexistPlan", "CreateReinstallPlan"):
+        for method in ("CreateErasePlan", "CreateCoexistPlan", "CreateManualPlan", "CreateReinstallPlan"):
             self.assertRegex(source, rf'sender_keyword="sender"\)\n    def {method}\(self, [^)]*sender=None\)')
         execute = source[source.index("def ExecutePlan"):]
         self.assertLess(execute.index("self.require_account_owner(plan, sender)"), execute.index("self.start_execution("))
@@ -203,7 +203,58 @@ class ReplanKeepsTheRecoveryKey(unittest.TestCase):
         self.assertNotEqual(unknown_caller, key)
         _, fresh, public = self.plan(service, previous="no-such-plan")
         self.assertNotEqual(fresh, key)
+        self.assertEqual(public, {"recoveryKeyChanged": True}, "a key was made before, and this is another one")
+
+    def test_a_new_key_is_said_also_after_a_plan_that_had_none(self):
+        service = self.service()
+        first, key, _ = self.plan(service)
+        none, _, _ = self.plan(service, target="d2", previous=first, kept=True)
+        _, other, public = self.plan(service, target="d2", previous=none)
+        self.assertNotEqual(other, key)
+        self.assertEqual(public, {"recoveryKeyChanged": True})
+
+    def run_plan(self, service, plan_id, success):
+        """ExecutePlan's end: the plan leaves the list and runs. Returns what the daemon keeps while it runs."""
+        plan = {**service.plans.pop(plan_id), "id": plan_id, "_password": PASSWORD, "_account": {"token": "t"}, "_keptKey": "typed", "expiresAt": 2**40}
+        during = {}
+
+        def run(_plan):
+            during.update(service.plans)
+            service.execution_state = {"running": False, "complete": True, "success": success}
+
+        with mock.patch.object(INSTALLER, "clear_execution_progress"), mock.patch.object(INSTALLER, "take_install_inhibitor", return_value=None), \
+                mock.patch.object(INSTALLER, "release_install_inhibitor"), \
+                mock.patch.object(INSTALLER.threading, "Thread", side_effect=lambda target, daemon: mock.Mock(start=target)):
+            service.start_execution(run, plan)
+        return during
+
+    def test_trying_again_after_a_failed_installation_keeps_the_key(self):
+        service = self.service()
+        first, key, _ = self.plan(service)
+        self.run_plan(service, first, success=False)
+        second, again, public = self.plan(service, previous=first)
+        self.assertEqual(again, key, "the key the person saw or saved opens the drive")
         self.assertEqual(public, {"recoveryKeyChanged": False})
+        # A second failure, with a plan that had no key in between.
+        self.run_plan(service, second, success=False)
+        off, _, _ = self.plan(service, previous=second, kept=True)
+        self.run_plan(service, off, success=False)
+        self.assertEqual(self.plan(service, previous=off)[1], key)
+        # Another drive, user or caller still gets another key.
+        for other in ({"target": "d2"}, {"username": "ravi"}, {"sender": ":1.11"}):
+            _, new, public = self.plan(service, previous=second, **other)
+            self.assertNotEqual(new, key)
+            self.assertEqual(public, {"recoveryKeyChanged": True})
+
+    def test_a_used_plan_keeps_its_key_only_and_only_until_an_installation_succeeds(self):
+        service = self.service()
+        first, key, _ = self.plan(service)
+        during = self.run_plan(service, first, success=False)
+        self.assertEqual(set(during[first]), {"expiresAt", "_recoveryKey", "_keyLineage", "_keyOwner"}, "no password, no account, no typed key")
+        self.assertEqual(service.plans[first]["expiresAt"], 0, "it can't run or be saved from again")
+        second, _, _ = self.plan(service, previous=first)
+        self.run_plan(service, second, success=True)
+        self.assertEqual(service.plans, {})
 
     def test_a_kept_account_carries_the_key_forward_without_using_it(self):
         service = self.service()
@@ -217,7 +268,7 @@ class ReplanKeepsTheRecoveryKey(unittest.TestCase):
 
     def test_every_plan_method_makes_its_key_through_plan_key(self):
         source = INSTALLERD.read_text()
-        for method in ("CreateErasePlan", "CreateCoexistPlan", "CreateReinstallPlan", "CreatePortablePlan"):
+        for method in ("CreateErasePlan", "CreateCoexistPlan", "CreateManualPlan", "CreateReinstallPlan", "CreatePortablePlan"):
             start = source.index(f"def {method}(")
             body = source[start:source.index("@dbus.service.method", start)]
             self.assertIn("self.plan_key(profile_json, sender,", body, method)

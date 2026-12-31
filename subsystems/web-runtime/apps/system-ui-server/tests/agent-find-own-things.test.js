@@ -53,7 +53,7 @@ test("find --kind searches only that kind of thing", async () => {
   let seen;
   registry.ownSearch = async (query, options) => { seen = { query, ...options }; return { items: [], skipped: [] }; };
   const { result } = await registry.resolve({ cmd: "find plumber --kind task" });
-  assert.deepEqual(seen, { query: "plumber", kind: "task", limit: 5 });
+  assert.deepEqual(seen, { query: "plumber", kind: "task", limit: 5, threadId: null });
   assert.match(result.text, /Nothing matches "plumber"/u);
 });
 
@@ -90,7 +90,7 @@ test("Projects, Studio and Experience providers name their things with the id th
 test("searchOwn asks only own-thing providers and leaves a slow one out", async () => {
   const fast = new MachinesSearchProvider(server({ "org.appmage.Machines::MachinesService": {
     componentManager: { metadataStore: { changes: 0, listComponents: async () => [{ id: "fd73", name: "testvm", runtimeType: "incus-vm" }], listEnvironments: async () => [] } } } }));
-  class Slow extends OmniSearchProvider { static id = "slow"; static ownThings = true; search() { return new Promise(() => {}); } }
+  class Slow extends OmniSearchProvider { static id = "slow"; static holds = { none: "a machine of the test" }; static ownThings = true; search() { return new Promise(() => {}); } }
   class Calc extends OmniSearchProvider { static id = "calc"; async search() { return [this.createResult({ id: "x", title: "testvm = 0" })]; } }
   const providers = [fast, new Slow(server({})), new Calc(server({}))];
   const service = Object.create(OmniSearchService.prototype);

@@ -3,7 +3,7 @@ title: Installer workflows and safety
 description: Non-mutating planning, exact-target execution and secret-safe setup discovery.
 guide: user
 version: 0.2.0
-last_updated: 2026-12-22
+last_updated: 2026-12-29
 maturity: preview
 ---
 
@@ -19,9 +19,10 @@ erase, reinstall/reset and portable persistence may overwrite data; never use
 the current installed VM or a real user disk as a test fixture.
 
 Track the same plan to confirmed completion or explicit failure. A dispatched
-command, spinner or percentage alone is not success. The legacy progress loop
-currently treats a dropped backend connection as likely completion because the
-daemon stops itself at successful installation; that is not independent proof of
+command, spinner or percentage alone is not success. When the
+installer service can no longer be asked, the window says that it lost contact and
+asks again; only a connection that ends after the last step counts as finished,
+because the service stops itself there. That is not independent proof of
 successful writes. Verify installed/provisioned output separately.
 
 Reboot/poweroff belong to the global session RPC and require separate approval.
@@ -112,7 +113,13 @@ translated into. The keyboard list has every layout the system knows, named in
 your language where a translation exists; when a layout has variants (German
 without dead keys, Tamil on the Indian layout), a second list, **Keyboard
 variant**, offers them, with the layout's own first. A layout or variant you
-pick is used at once, also for the password you type later in the installer.
+pick is used at once. With a keyboard that has no letters a to z (Tamil, Arabic,
+Russian), English (US) is added next to it. The account page starts with that
+one, because the username and computer name need a to z; it shows the active
+keyboard, and you change it with Super+Space or the button there (for your name,
+for example). The login screen starts the same way. If a keyboard could not be
+turned on, the page says so and offers **Try again**, on the account page too: a
+password typed with another keyboard may not work after installing.
 After installing, the login screen and your desktop use the same keyboard and
 language (you can change them in Settings › Language & Region).
 
@@ -165,10 +172,37 @@ shows and changes the same formats later.
    alongside Windows or Linux (choose the space under the card), erase a
    drive, or keep using this USB drive. Drives that can't be used are listed
    with the reason. An encrypted or LVM drive can be erased, with a warning.
+   Erasing a drive that holds another system or encrypted data is never the
+   recommended choice. When there is too little room next to the other system,
+   **Install alongside** is greyed out and says how much is missing.
+   The slider under the card offers only sizes that fit. It starts with the most
+   that leaves the other system's partition as it is, when there is enough free
+   space for that. Free space in several pieces can't always be used in full; to
+   get more, move the slider further right, and the other system's partition is
+   made smaller. The page says to what size.
+   It says **Checking…** while the Installer looks at the other system, which a
+   slow drive takes up to two minutes for; you can choose another way meanwhile.
+   It stays greyed out when the other system isn't ready, for example when
+   Windows is hibernated or was cut off from power. The card then says what to
+   do in that system. Do it, then choose **Check again**.
    A USB drive too small to keep AppMageOS on shows **Keep using this USB
    drive** greyed out: "This USB drive is too small to install on. Use one of
    at least 64 GB." Reinstalling is offered on a drive set up earlier with
    either **Erase** or **Install alongside**.
+   The last card, **Choose partitions yourself**, lists the partitions and free
+   space of a drive. Everything starts as **Keep**. Choose **Use for
+   AppMageOS** for the space it may take, or **Format** to turn a partition
+   into an empty drive (ext4, or exFAT to share with Windows). The page says
+   how much space is still missing and what a choice means, such as "Windows
+   will no longer start". Review lists what is erased, what stays and what is
+   made before anything is written. If Windows uses BitLocker, have its
+   recovery key ready: it may ask for it at its next start.
+   The installer stops when another system on the drive is hibernated or
+   wasn't shut down. It can't look into an encrypted one, so it asks you to
+   confirm that you shut that system down completely.
+   A Windows locked with BitLocker isn't offered under *Install alongside*;
+   use *Choose partitions yourself*. An LVM partition can only be erased,
+   not kept, because the installer can't tell whether its system is shut down.
 2. **Your account.** Name, username, computer name and a password of at least
    10 characters. Keeping files on an earlier AppMageOS asks to confirm that
    account's password instead; when that drive is encrypted it asks for this
@@ -180,8 +214,8 @@ shows and changes the same formats later.
    **Encryption** and, when it is encrypted, the recovery key.
 
    **Encryption** (spec "Disk Encryption and Home Storage"). On a computer
-   with a working security chip (TPM2), **Encrypt this computer** is shown,
-   off by default in 0.3. Turned on, everything on the drive is locked to the
+   with a working security chip (TPM2), **Encrypt this computer** is shown.
+   The switch says whether it is on, and you can change it there. Turned on, everything on the drive is locked to the
    chip and opens by itself at startup, with no password, and **Install**
    first shows the recovery key to keep. While it is off, Review says "Your
    files won't be encrypted, so anyone who takes the drive out of this
@@ -197,7 +231,8 @@ shows and changes the same formats later.
    example after a repair), you type this key at the startup screen. **Show
    recovery key** shows it (Hide closes it) with a QR code to scan, Print and
    **Save to a USB drive** (never the clipboard); it is never saved as a file in
-   the live session's memory. Install now never waits for it. Keep a copy away
+   the live session's memory. **Install now** shows it first when you haven't
+   looked at it yet, and doesn't install with a key that can't be read. Keep a copy away
    from this computer; administrators can see it again in Settings ›
    Security. Erasing a drive that was already encrypted makes a new key: "The
    old recovery key for this drive stops working."
@@ -258,3 +293,37 @@ its field; it never closes the installer. In the time zone and formats lists,
 type to search, use the arrow keys, **Home** and **End**, and press **Enter**
 to choose. The arrow keys move through the Wi-Fi networks and between the
 ways to install. A focus ring shows only while you use the keyboard.
+
+## With the Assistant
+
+The Assistant can read which page the Installer shows, which ways to install
+are offered here, why installing isn't possible and how far an installation is.
+That view holds no name, password or drive. When you ask about your drives, it
+can look up the list the installer uses.
+It can set the language, keyboard, time zone, formats and what comes along,
+refresh the drives, and go back and on between the first pages.
+
+The way to install, partitions, space, encryption, your account, making the
+plan, installing and showing the recovery key are always your own clicks. If
+the Assistant changes something you had already reviewed, the installer goes
+back to **Your account**, so you look through the review again.
+
+## If another system stops the installation
+
+The installer checks the other system before it writes anything, and names what is wrong.
+
+- **Hibernated, crashed or not shut down:** start that system once and shut it down
+  normally. In Windows, hold Shift while you choose Shut down.
+- **Windows wants to check its disk:** let it, then start and shut Windows down once more.
+- **A note of a hibernated system that isn't on any connected drive:** if that system still
+  exists, connect its drive, start it and shut it down. If it is gone, tick the box under
+  **How to install** that says so.
+- **Checking the drive took too long:** choose **Check again**. If it happens again, the drive
+  may be failing; copy your files from it first.
+- **The EFI partition wasn't closed cleanly:** start the other system once and shut it
+  down normally. If the message stays, that partition needs a check. In Linux, find it
+  with `findmnt /boot/efi`, then run `sudo umount /boot/efi` and `sudo fsck.vfat -a` with the
+  device it showed, and restart. If AppMageOS is the only system on the drive, this
+  mark doesn't stop you from reinstalling it.
+
+When you have put it right without restarting, choose **Check again**.

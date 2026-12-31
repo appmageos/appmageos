@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { Logger } from "@appmage/app-sdk/server";
 import { assertUserScope } from "./ScopeGuard.js";
+import { assertGiven, assertNoAccess } from "./MachineParts.js";
 import { BlueprintSchema } from "../types/MachinesTypes.js";
 
 /**
@@ -19,6 +20,9 @@ export class BlueprintManager {
   async saveBlueprint(blueprintData, scope = "user", uid) {
     assertUserScope(scope);
     const validated = BlueprintSchema.parse(blueprintData);
+    assertNoAccess(blueprintData.components);
+    // What no machine of this kind can have is refused here, not kept and found missing when it is used.
+    for (const spec of validated.components) assertGiven(machineOf(spec));
     return await this.metadataStore.saveBlueprint(validated, scope, uid);
   }
 
@@ -48,8 +52,7 @@ export class BlueprintManager {
     const environment = await this.metadataStore.getEnvironment(environmentId, scope, uid);
     if (!environment) throw new Error(`Environment ${environmentId} not found`);
 
-    const params = this._resolveParameters(blueprint, customParams);
-    const specs = (blueprint.components || []).map(spec => substituteParameters(spec, params));
+    const specs = this._specsOf(blueprint, customParams);
     const names = new Set(specs.map(spec => spec.name));
     if (names.size !== specs.length) throw new Error("Blueprint component names must be unique");
     for (const spec of specs) {
@@ -70,6 +73,7 @@ export class BlueprintManager {
 
     const createdComponentIds = [];
     const createdResourceIds = [];
+    let endUnknown = false;   // the engine may still be making one of them
 
     try {
       // 1. Create Resources
@@ -90,15 +94,10 @@ export class BlueprintManager {
 
       for (const compSpec of specs) {
         const comp = await this.componentManager.createComponent({
+          ...machineOf(compSpec),
           id: nameToIdMap.get(compSpec.name),
           environmentId,
           workloadId: workload.id,
-          name: compSpec.name,
-          runtimeType: compSpec.runtimeType,
-          source: compSpec.source,
-          hardware: compSpec.hardware,
-          environmentVariables: compSpec.environmentVariables,
-          ports: (compSpec.ports || []).map(p => ({ host: p.hostPort ?? p.guestPort, container: p.guestPort, protocol: p.protocol || "tcp" })),
           dependencies: (compSpec.dependsOn || []).map(depName => ({
             componentId: nameToIdMap.get(depName),
             type: "after",
@@ -107,6 +106,7 @@ export class BlueprintManager {
         }, scope, uid);
 
         createdComponentIds.push(comp.id);
+        endUnknown ||= Boolean(comp.endUnknown);
       }
 
       // Update workload references
@@ -125,7 +125,7 @@ export class BlueprintManager {
         }
       });
 
-      return workload;
+      return endUnknown ? { ...workload, endUnknown } : workload;
     } catch (err) {
       this.log.error(`Blueprint application failed, rolling back workload ${workload.id}`, { error: err.message });
       // Rollback created components
@@ -138,6 +138,21 @@ export class BlueprintManager {
       try { await this.workloadManager.deleteWorkload(workload.id, scope, uid); } catch {}
       throw err;
     }
+  }
+
+  /**
+   * The machines that applying a blueprint makes, as ComponentManager is asked for them. The Assistant's permission check
+   * judges an apply by these, so they come from the same place as the machines themselves.
+   */
+  async machinesOf(blueprintId, customParams = {}, scope = "user", uid) {
+    const blueprint = await this.getBlueprint(blueprintId, scope, uid);
+    if (!blueprint) throw new Error(`Blueprint ${blueprintId} not found`);
+    return this._specsOf(blueprint, customParams).map(machineOf);
+  }
+
+  _specsOf(blueprint, customParams) {
+    const params = this._resolveParameters(blueprint, customParams);
+    return (blueprint.components || []).map(spec => substituteParameters(spec, params));
   }
 
   _resolveParameters(blueprint, supplied = {}) {
@@ -156,6 +171,18 @@ export class BlueprintManager {
     }
     return values;
   }
+}
+
+/** What a blueprint says about one machine, as ComponentManager.createComponent takes it. All it gives a machine is in here. */
+function machineOf(spec) {
+  return {
+    name: spec.name,
+    runtimeType: spec.runtimeType,
+    source: spec.source,
+    hardware: spec.hardware,
+    environmentVariables: spec.environmentVariables,
+    ports: (spec.ports || []).map(p => ({ host: p.hostPort ?? p.guestPort, container: p.guestPort, protocol: p.protocol || "tcp" }))
+  };
 }
 
 /** Replace {{name}} placeholders in every string of a blueprint component spec. */

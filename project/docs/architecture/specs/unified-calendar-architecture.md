@@ -858,6 +858,12 @@ Aug 31
 
 Only occurrences in the requested viewport/window need to be generated.
 
+Rules are expanded by `rrule-temporal` (RFC 5545 on the Temporal API), never by
+our own code. The engine adds the zone of the event (a repeat keeps its clock
+time when the clocks change), EXDATE, RDATE and changed occurrences, and the
+rules for editing "this", "this and following" and "all". What a person can
+expect is in the Calendar app's own guide, `usage.md`.
+
 ---
 
 # 21. Do Not Materialize Infinite Recurrence
@@ -2847,7 +2853,7 @@ Calendar attachments:
 
 * never auto-download arbitrary attachments
 * use safe file handling
-* feed downloads through existing antivirus/file safety pipeline
+* planned, not in 0.4: feed downloads through the antivirus/file safety pipeline
 * no automatic execution
 
 ---

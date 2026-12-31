@@ -4,7 +4,7 @@ description: Your AppMage login, plan and AI usage, the private network between 
 guide: user
 category: settings
 version: 0.3.0
-last_updated: 2026-12-18
+last_updated: 2026-12-26
 maturity: preview
 ---
 
@@ -18,7 +18,7 @@ name the Store shows on your apps, see the private network between your computer
 services (Google, Microsoft, email, chat, cloud drives, your own AI keys) are on [Online Accounts](online-accounts.md).
 
 The page is a list of rows: **Account**, **Remote access** (once this computer has joined an account), **Your name in
-the Store**, **Private network** and **Sync across your computers**. Each row shows its state on the right (your plan
+the Store**, **Private network**, **Sync across your computers** and **Advanced: server address**. Each row shows its state on the right (your plan
 and computers in use, On or Off, Connected); click a row to open it and see its actions.
 
 ## Your AppMage Account
@@ -75,7 +75,7 @@ sees: see [How sync keeps your data safe](sync-safety.md).
 - **Save your recovery code** when the card shows it (Copy or Print, then
   **I've saved it**). Later, **Show recovery code** asks for your password.
 - **On a new computer**, choose **Approve on another device** (allow it on a
-  computer that already syncs, or in the MageLink phone app, when both show
+  computer that already syncs, or in the AppMage Link phone app, when both show
   the same six-digit code) or **Use your recovery code**.
 - **Apps, Wi-Fi and accounts from your other computers** wait on the card:
   **Install**, **Join**, or **Tap to finish signing in** for Google and
@@ -92,3 +92,16 @@ sees: see [How sync keeps your data safe](sync-safety.md).
 
 The **Private network** row shows whether this computer's private network is connected, and its address. Its details
 and the mesh switch are on [Mesh Settings](mesh.md#private-network).
+
+### Advanced: server address
+
+Most people never need the row **Advanced: server address**, so it is closed. It shows the address of the AppMage server
+that this computer uses for joining an account, the private network, the App Center's catalogs and subsystem downloads.
+**Default** means the official one, **Custom** one that was set here, for an organization that runs its own server.
+
+Changing it is for an administrator: click **Unlock**, type the address (it starts with https) and click **Save**.
+**Reset to default** goes back to the official one. AppMageOS first checks that it really is an AppMage server; if it
+isn't, the address stays as it was. While the computer is joined to an account the address is locked: first click
+**Leave the account** in the **Account** row.
+
+Until version 0.4 this was a page of its own, **Portal Connection**.

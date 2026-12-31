@@ -23,8 +23,11 @@ data, not code. Write one when a job repeats; do a one-off job directly.
 3. `workflow dry-run` it on its sample event: commands are mocked, and the path
    and each step's resolved input come back. Check the path is the one you meant.
 4. `workflow create` saves it (nothing is saved while it has errors).
-5. If it changes anything, the person approves it: `workflow approve <id>`. You
-   never approve it yourself. Any later change to its steps or schedule needs a
+5. If it changes anything, or reads the person's mail, chats, calls, clipboard,
+   Terminal or notifications, the person approves it: `workflow approve <id>`
+   (`private` in the answer of `validate` and `create` names what it reads). You
+   never approve it yourself. Call that command by itself: in a terminal line, a
+   script or a `request_permissions` plan it is refused. Any later change to its steps or schedule needs a
    new approval. Unapproved, it is saved but never runs: say exactly that.
 6. `workflow run <id> --event ...`, then `workflow runs` / `workflow run show`.
 
@@ -65,12 +68,20 @@ data, not code. Write one when a job repeats; do a one-off job directly.
 - `ask` pauses the run for the person's answer (`workflow resume <runId>
   --answer ...`). `agent` is one model call; `answers` limits its reply.
 - Terminal commands are `script` steps; the exact text is what is approved,
-  so it holds no templates.
+  so it holds no templates. A script with a line that needs the person's own
+  yes (publishing, installing, trusting a publisher) is refused.
 - `thread send` and `thread new` hand data to a conversation (`do` steps).
 
 ## Rules
 
 - Administrator (privileged) commands cannot be workflow steps.
+- A run reads only the private things its approval names; another one fails as
+  `PRIVATE_NOT_APPROVED`. Name such a command itself in the step, not through
+  another one. Running such a workflow or opening its run (`workflow run show`)
+  brings those things into the conversation, so it may need the person's yes;
+  `workflow runs` only says how it ended.
+- An older schedule that was never approved for this runs without that part:
+  the step's result says `leftOut`, and the person gets a notification.
 - An unattended run gets only the approval given for it; exclusions and the
   permission profile's deny rules still apply.
 - A run is saved after every step and continues after a restart; a change cut

@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=notify
 NotifyAccess=main
+# runs-as-root: mounts a backup for the person Root1 checked; it takes no other requests
 ExecStart=/usr/lib/appmage/appmage-storage-backup-browse %i
 ExecReload=/bin/kill -USR1 $MAINPID
 Restart=no

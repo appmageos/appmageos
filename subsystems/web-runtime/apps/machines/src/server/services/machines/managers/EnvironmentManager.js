@@ -202,7 +202,8 @@ export class EnvironmentManager {
       lifecycle: {
         ...(env.policies?.lifecycle || {}),
         ...(newPolicies.lifecycle || {})
-      }
+      },
+      ...(newPolicies.quotas ? { quotas: { ...(env.policies?.quotas || {}), ...newPolicies.quotas } } : {})
     };
     env.updatedAt = new Date().toISOString();
 

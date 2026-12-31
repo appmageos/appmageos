@@ -4,33 +4,31 @@ import { wallpaperBackground } from "../../DesktopWallpaperBackground.js";
 import { WallpaperCrossfade, screenSizedUrl } from "../../WallpaperCrossfade.js";
 import { OutputBackdrops } from "../../OutputBackdrops.js";
 import { RemoteSignSurfaces } from "../../RemoteSignSurfaces.js";
+import { PanelWindows } from "../../PanelWindows.js";
 import { OsWindowManager, overlayBus, savePageCopy } from "@appmage/app-sdk/hosting";
 import { installUiController, isDeclaredComponent } from "@appmage/app-sdk/hosting";
-import { getEffectivePanelSettings, getEffectiveDockSettings } from "@appmage/app-sdk/presets";
+import { findOutput, getEffectivePanelSettings, getEffectiveDockSettings, monitorChoice, panelsOn } from "@appmage/app-sdk/presets";
 import { assertMenuBuilderTarget } from "../../DesktopMenuTarget.js";
-import { contractError } from "@appmage/app-sdk/component";
+import { contractError, desktopPageShortcuts, filesForMenu, isSuperKey, setMenuKeyTarget } from "@appmage/app-sdk/component";
 import { WindowResponsivenessBridge } from "./WindowResponsivenessBridge.js";
 import { SessionEndPrompt } from "./SessionEndPrompt.js";
+import { DisplayKeepPrompt } from "./DisplayKeepPrompt.js";
 import { SitePermissionBridge } from "./SitePermissionBridge.js";
 import { AppDownloadBridge } from "./AppDownloadBridge.js";
 import { AppWindowOptionsBridge } from "./AppWindowOptionsBridge.js";
 import { shellSurfaceId } from "../../ShellSurface.js";
 import { cssRectToLogical, edgeSurfaceCssPerLogical } from "../../CoordinateSpace.js";
+import { openOrTell, tellOpenFailed } from "../../OpenFailure.js";
+import { WINDOW_MENU_WAIT_MS, menuWindow, runWindowMenuAction, windowMenuItems } from "../../WindowMenu.js";
 
+// The desktop page's own keys. Nothing with Super: a page does not see that key, the compositor runs those shortcuts.
 const DEFAULT_SHORTCUTS = {
-  toggleLauncher: ["Meta", "Meta+A", "Meta+Space"],
-  toggleQuickSettings: ["Meta+S"],
   closeOverlay: ["Escape"],
-  lock: ["Meta+L"],
   closeWindow: ["Alt+F4"],
-  minimizeWindow: ["Meta+M"],
-  maximizeWindow: ["Meta+ArrowUp"],
-  snapLeft: ["Meta+ArrowLeft"],
-  snapRight: ["Meta+ArrowRight"],
   workspaceLeft: ["Ctrl+Alt+ArrowLeft"],
   workspaceRight: ["Ctrl+Alt+ArrowRight"],
-  switchNext: ["Alt+Tab", "Meta+Tab"],
-  switchPrevious: ["Alt+Shift+Tab", "Meta+Shift+Tab"]
+  switchNext: ["Alt+Tab"],
+  switchPrevious: ["Alt+Shift+Tab"]
 };
 const SHORTCUT_STORAGE_KEY = "appmage.desktop.shortcuts";
 const PANEL_STORAGE_KEY = "appmage.panel.settings";
@@ -60,7 +58,6 @@ export class OsDesktopRoot extends DesktopComponentBase {
     this.panelSettings = this.loadPanelSettings();
     this.dockSettings = this.loadDockSettings();
     this.allApps = [];
-    this.activePanelIds = new Set();
   }
 
   // ComponentBase calls this automatically on every socket (re)connect --
@@ -88,7 +85,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
     try {
       const kbSettings = await this.rpc("OSConfigurationRpc.getSettings", { name: "keyboard" });
       if (kbSettings?.desktopShortcuts) {
-        this.shortcuts = kbSettings.desktopShortcuts;
+        this.shortcuts = desktopPageShortcuts(kbSettings);
         savePageCopy(SHORTCUT_STORAGE_KEY, this.shortcuts);
       }
     } catch (e) {
@@ -377,18 +374,19 @@ export class OsDesktopRoot extends DesktopComponentBase {
       e.preventDefault();
       this.showDesktopContextMenu(e.clientX, e.clientY);
     });
+    setMenuKeyTarget(root);
 
      // Track modifier state for shell visuals only. Global shortcut execution
      // belongs exclusively to Wayfire -> DesktopShortcutService; executing the
      // same binding here causes focus-dependent duplicate toggles.
      document.addEventListener("keydown", (e) => {
-       if (e.key === "Meta" || e.key === "OS") {
+       if (isSuperKey(e)) {
          this.rpc("DesktopWindowRpc.setSuperKeyState", { pressed: true }).catch(() => {});
          window.dispatchEvent(new CustomEvent("desktop-super-key-state", { detail: { pressed: true } }));
        }
      });
      document.addEventListener("keyup", (e) => {
-       if (e.key === "Meta" || e.key === "OS") {
+       if (isSuperKey(e)) {
          this.rpc("DesktopWindowRpc.setSuperKeyState", { pressed: false }).catch(() => {});
          window.dispatchEvent(new CustomEvent("desktop-super-key-state", { detail: { pressed: false } }));
        }
@@ -429,7 +427,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
     window.addEventListener("desktop-panel-settings-updated", () => {
       this.panelSettings = this.loadPanelSettings();
       this.syncPanelClasses(document.querySelector(".os-desktop"));
-      this.applyPanelSettings();
+      this.recreatePanel();
       this.windows.forEach(win => this.keepWindowInWorkArea(win));
     });
     window.addEventListener("desktop-dock-settings-updated", () => {
@@ -442,7 +440,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       const { id, component, name, icon, forceNew, windowInstanceId, url, width, height, visible, webApp, externalApp, trust, iconPath, scope, appOptions, scene } = e.detail;
       // An installed app opens on its own origin with an app session of its own.
       if (externalApp) {
-        this.openExternalApp(id, windowInstanceId, width, height, iconPath, scope, appOptions, visible, scene);
+        this.openExternalApp(id, windowInstanceId, width, height, iconPath, scope, appOptions, visible, scene, name);
         return;
       }
       // A resident app's warm start creates its window hidden (visible: false).
@@ -472,6 +470,9 @@ export class OsDesktopRoot extends DesktopComponentBase {
       // Busy work at logout/restart/shutdown is asked about here (one surface claims it).
       this.sessionEndPrompt ||= new SessionEndPrompt({ rpc: this.rpc.bind(this), t: this.t.bind(this), showDialog: this.showDialog.bind(this), log: this.log });
       this.sessionEndPrompt.attach(socket);
+      // Display changes of the Assistant, which go back unless the person keeps them.
+      this.displayKeepPrompt ||= new DisplayKeepPrompt({ rpc: this.rpc.bind(this), t: this.t.bind(this), showDialog: this.showDialog.bind(this), log: this.log });
+      this.displayKeepPrompt.attach(socket);
       socket.on("desktop-launch-app", (data) => {
         this.log.info("Received desktop-launch-app via socket:", data);
         window.dispatchEvent(new CustomEvent("desktop-launch-app", { detail: data }));
@@ -537,28 +538,6 @@ export class OsDesktopRoot extends DesktopComponentBase {
         } else if (data.action.startsWith("dock_")) {
           const index = parseInt(data.action.split("_")[1]) - 1;
           window.dispatchEvent(new CustomEvent("desktop-launch-dock-index", { detail: { index } }));
-        } else if (data.action === "media_play_pause") {
-          const bus = new BroadcastChannel("appmage_media_bus");
-          bus.postMessage({ type: "cmd:toggle" });
-          bus.close();
-        } else if (data.action === "media_next") {
-          const bus = new BroadcastChannel("appmage_media_bus");
-          bus.postMessage({ type: "cmd:next" });
-          bus.close();
-        } else if (data.action === "media_prev") {
-          const bus = new BroadcastChannel("appmage_media_bus");
-          bus.postMessage({ type: "cmd:prev" });
-          bus.close();
-        } else if (data.action === "media_seek_forward") {
-          const bus = new BroadcastChannel("appmage_media_bus");
-          bus.postMessage({ type: "cmd:seek_by", delta: 10 });
-          bus.close();
-        } else if (data.action === "media_seek_backward") {
-          const bus = new BroadcastChannel("appmage_media_bus");
-          bus.postMessage({ type: "cmd:seek_by", delta: -10 });
-          bus.close();
-        } else if (data.action === "volume_up" || data.action === "volume_down" || data.action === "volume_mute") {
-          window.dispatchEvent(new CustomEvent("appmage:volume-shortcut-triggered", { detail: { action: data.action } }));
         } else {
           this.executeDesktopAction(data.action);
         }
@@ -566,7 +545,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       socket.on("SETTINGS_CHANGED", (data) => {
         if (data.name === "keyboard" && data.settings?.desktopShortcuts) {
           this.log.info("Keyboard settings updated via socket:", data.settings);
-          this.shortcuts = data.settings.desktopShortcuts;
+          this.shortcuts = desktopPageShortcuts(data.settings);
           savePageCopy(SHORTCUT_STORAGE_KEY, this.shortcuts);
         } else if (data.name === "panel") {
            this.log.info("Panel settings updated via socket:", data.settings);
@@ -714,7 +693,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       this.log.info("Fetching initial keyboard shortcuts via RPC...");
       const keyboardSettings = await this.rpc("OSConfigurationRpc.getSettings", { name: "keyboard" });
       if (keyboardSettings && keyboardSettings.desktopShortcuts) {
-        this.shortcuts = keyboardSettings.desktopShortcuts;
+        this.shortcuts = desktopPageShortcuts(keyboardSettings);
         savePageCopy(SHORTCUT_STORAGE_KEY, this.shortcuts);
       }
     } catch (err) {
@@ -725,31 +704,9 @@ export class OsDesktopRoot extends DesktopComponentBase {
   }
 
   initializeNativeShellSurfaces() {
-    this.activePanelIds = new Set();
-    // 1. Create Standalone Panel Windows
-    this.panelSettings.panels.forEach(panel => {
-      const panelPosition = panel.position || "top";
-      const height = panel.height !== undefined ? panel.height : 48;
-      const panelZone = panel.autoHide ? 0 : height;
-      const windowId = `panel_${panel.id}`;
-      OsWindowManager.createWindow({
-        id: windowId,
-        title: `AppMageOS Panel (${panel.id})`,
-        layer: "top",
-        anchors: panelPosition === "left" || panelPosition === "right"
-          ? `${panelPosition},top,bottom`
-          : `${panelPosition},left,right`,
-        width: panelPosition === "left" || panelPosition === "right" ? height : undefined,
-        height: panelPosition === "top" || panelPosition === "bottom" ? height : undefined,
-        exclusiveZone: panelZone,
-        margins: { top: 0, bottom: 0, left: 0, right: 0 },
-        backgroundColor: "rgba(0, 0, 0, 0)",
-        visible: true,
-        url: `http://localhost:7070/desktop?overlay=panel&panelId=${panel.id}`
-      });
-      this.activePanelIds.add(panel.id);
-    });
-    this._panelGeometrySignature = this.panelGeometrySignature();
+    // 1. The panels, on each monitor
+    this.panelWindows ||= new PanelWindows(() => ({ settings: this.savedPanelSettings(), presetMode: this.panelPresetMode() }));
+    this.panelWindows.sync();
 
     // 2. Pre-create the consolidated System Overlay window
     OsWindowManager.createWindow({
@@ -764,11 +721,10 @@ export class OsDesktopRoot extends DesktopComponentBase {
       url: "http://localhost:7070/desktop?overlay=system_overlay"
     });
 
-    this.applyPanelSettings();
     OsWindowManager.destroyWindow("dock");
 
     // A panel that is hidden, covered or has no status area does not show an open remote session: this does.
-    this.remoteSign = new RemoteSignSurfaces({ rpc: (method) => this.rpc(method), panels: () => this.panelSettings?.panels });
+    this.remoteSign = new RemoteSignSurfaces({ rpc: (method) => this.rpc(method), panels: (output) => (this.panelSettings ? panelsOn(this.savedPanelSettings(), this.panelPresetMode(), output) : []) });
     void this.remoteSign.start(this.socket);
   }
 
@@ -786,14 +742,20 @@ export class OsDesktopRoot extends DesktopComponentBase {
     savePageCopy(SHORTCUT_STORAGE_KEY, this.shortcuts);
   }
 
-  loadPanelSettings() {
+  savedPanelSettings() {
     try {
-      const saved = JSON.parse(localStorage.getItem(PANEL_STORAGE_KEY) || "{}");
-      const presetMode = saved.presetMode === "custom" ? "custom" : (saved.presetMode || document.documentElement.dataset.preset || "classic");
-      return getEffectivePanelSettings({ ...DEFAULT_PANEL_SETTINGS, ...saved }, presetMode);
+      return { ...DEFAULT_PANEL_SETTINGS, ...JSON.parse(localStorage.getItem(PANEL_STORAGE_KEY) || "{}") };
     } catch {
-      return getEffectivePanelSettings({ ...DEFAULT_PANEL_SETTINGS }, document.documentElement.dataset.preset || "classic");
+      return { ...DEFAULT_PANEL_SETTINGS };
     }
+  }
+
+  panelPresetMode() {
+    return this.savedPanelSettings().presetMode || document.documentElement.dataset.preset || "classic";
+  }
+
+  loadPanelSettings() {
+    return getEffectivePanelSettings(this.savedPanelSettings(), this.panelPresetMode());
   }
 
   loadDockSettings() {
@@ -804,38 +766,6 @@ export class OsDesktopRoot extends DesktopComponentBase {
     } catch {
       return getEffectiveDockSettings({ ...DEFAULT_DOCK_SETTINGS }, document.documentElement.dataset.preset || "classic");
     }
-  }
-
-  applyPanelSettings() {
-    this.panelSettings.panels.forEach(panel => {
-      const position = ["top", "bottom", "left", "right"].includes(panel.position)
-        ? panel.position
-        : "top";
-      const height = panel.height !== undefined ? panel.height : 48;
-      const zone = panel.autoHide ? 0 : height;
-      const isVertical = position === "left" || position === "right";
-
-      OsWindowManager.configureWindow(`panel_${panel.id}`, {
-        anchors: isVertical
-          ? `${position},top,bottom`
-          : `${position},left,right`,
-        width: isVertical ? height : -1,
-        height: isVertical ? -1 : height,
-        margins: { top: 0, bottom: 0, left: 0, right: 0 },
-        exclusiveZone: zone
-      });
-
-    });
-  }
-
-  panelGeometrySignature() {
-    return JSON.stringify((this.panelSettings.panels || []).map(panel => ({
-      id: panel.id,
-      position: panel.position || "top",
-      height: panel.height ?? 48,
-      autoHide: Boolean(panel.autoHide),
-      visualStyle: panel.visualStyle || "bar"
-    })));
   }
 
   applyDockSettings(cycleVisibility = true) {
@@ -849,48 +779,11 @@ export class OsDesktopRoot extends DesktopComponentBase {
     this._recreateDockTimeout = setTimeout(() => OsWindowManager.destroyWindow("dock"), 50);
   }
 
+  /** Several settings events can come at once: the windows are compared with the settings once after them. */
   recreatePanel() {
     this.remoteSign?.update();
-    const nextSignature = this.panelGeometrySignature();
-    if (nextSignature === this._panelGeometrySignature) return;
-    if (this._recreatePanelTimeout) {
-      clearTimeout(this._recreatePanelTimeout);
-    }
-    this._recreatePanelTimeout = setTimeout(() => {
-      // Always destroy all current panel windows first to prevent orphan/ghost panel windows
-      // when panel anchors, heights, or positions change.
-      this.activePanelIds.forEach(id => {
-        OsWindowManager.destroyWindow(`panel_${id}`);
-      });
-      this.activePanelIds.clear();
-
-      // Create all panels fresh
-      this.panelSettings.panels.forEach(panel => {
-        const windowId = `panel_${panel.id}`;
-        const panelPosition = panel.position || "top";
-        const height = panel.height !== undefined ? panel.height : 48;
-        const panelZone = panel.autoHide ? 0 : height;
-
-        OsWindowManager.createWindow({
-          id: windowId,
-          title: `AppMageOS Panel (${panel.id})`,
-          layer: "top",
-          anchors: panelPosition === "left" || panelPosition === "right"
-            ? `${panelPosition},top,bottom`
-            : `${panelPosition},left,right`,
-          width: panelPosition === "left" || panelPosition === "right" ? height : undefined,
-          height: panelPosition === "top" || panelPosition === "bottom" ? height : undefined,
-          exclusiveZone: panelZone,
-          margins: { top: 0, bottom: 0, left: 0, right: 0 },
-          backgroundColor: "rgba(0, 0, 0, 0)",
-          visible: true,
-          url: `http://localhost:7070/desktop?overlay=panel&panelId=${panel.id}`
-        });
-        this.activePanelIds.add(panel.id);
-      });
-      this._panelGeometrySignature = nextSignature;
-      this.applyPanelSettings();
-    }, 50);
+    clearTimeout(this._recreatePanelTimeout);
+    this._recreatePanelTimeout = setTimeout(() => this.panelWindows?.sync(), 50);
   }
 
   syncPanelClasses(root = null) {
@@ -962,7 +855,6 @@ export class OsDesktopRoot extends DesktopComponentBase {
     if (event.ctrlKey) parts.push("Ctrl");
     if (event.altKey) parts.push("Alt");
     if (event.shiftKey) parts.push("Shift");
-    if (event.metaKey && event.key !== "Meta") parts.push("Meta");
     parts.push(this.normalizeKey(event.key));
     return parts.join("+");
   }
@@ -1085,7 +977,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       instances.forEach((win, index) => {
         items.push({
           type: "instance",
-          label: win.title || `Instance ${index + 1}`,
+          label: win.title || this.t("Window {number}", { number: index + 1 }),
           winId: win.id,
           active: win.active,
           action: "focus_instance",
@@ -1096,20 +988,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       items.push({ type: "divider" });
     }
 
-    // 3. XDG Custom Desktop Actions parsed dynamically (if available)
-    if (app.actions && app.actions.length > 0) {
-      app.actions.forEach(act => {
-        items.push({
-          type: "action",
-          label: act.name,
-          action: "custom_action",
-          command: act.command
-        });
-      });
-      items.push({ type: "divider" });
-    }
-
-    // 4. Default controls
+    // 3. Default controls
     // "Singleton" only sets what a normal relaunch does (focus the existing
     // window, to save memory) -- it never meant a second window is
     // physically disallowed. Every app can maintain an explicit duplicate
@@ -1133,7 +1012,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
     items.push({ type: "action", label: isAutostart ? "Remove from Startup Apps" : "Add to Startup Apps", action: isAutostart ? "startup_app_remove" : "startup_app_add" });
 
     if (instances.length > 0) {
-      items.push({ type: "action", label: `Close ${instances.length} Windows`, action: "close_all",
+      items.push({ type: "action", label: instances.length === 1 ? "Close Window" : this.t("Close {count} Windows", { count: instances.length }), action: "close_all",
         targets: instances.map(win => ({ id: win.id, type: win.type,
           ...(win.type === "native" ? { nativeIncarnation: win.nativeIncarnation } : {}) })) });
     }
@@ -1203,14 +1082,20 @@ export class OsDesktopRoot extends DesktopComponentBase {
           return { success: false, code: error.code || "CONTROL_FAILED" };
         }
       }
-      case "custom_action":
-        if (data.customCommand) {
-          this.rpc("SystemRpc.executeCommand", { command: data.customCommand }).catch(() => {});
-        }
-        break;
       case "desktop_lock":
         this.rpc("DesktopSessionRpc.requestAction", { action: "lock" }).catch(() => {});
         break;
+      case "monitor_panels_own":
+      case "monitor_panels_same":
+      case "monitor_panels_none":
+      case "monitor_dock_all":
+      case "monitor_dock_monitor": {
+        const [, kind, value] = data.action.split("_");
+        const change = kind === "panels" ? { panels: value } : { dockWindows: value };
+        if (!this._panelMenuMonitor) break;
+        return this.rpc("OSConfigurationRpc.setMonitorPanels", { monitor: this._panelMenuMonitor.name, ...change })
+          .catch(error => this.log.warn("The panels of a display were not changed", { error: error?.message }));
+      }
       case "desktop_display_settings": {
         localStorage.setItem("settings.activeTab", "display");
         this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Settings", tab: "display" }).catch(err => {
@@ -1245,7 +1130,17 @@ export class OsDesktopRoot extends DesktopComponentBase {
       case "startup_app_remove":
         return this.setDockAppAutostart(data.appId, data.action === "startup_app_add");
       case "desktop_file_trash":
-        this.desktopCanvas?.trashDesktopFile?.(data.path);
+        return this.desktopCanvas?.trashDesktopFile?.(data.path);
+      case "desktop_folder_new":
+        return this.desktopCanvas?.files.newFolder({ x: data.x, y: data.y });
+      case "desktop_file_paste":
+        return this.desktopCanvas?.files.paste();
+      case "desktop_file_copy":
+      case "desktop_file_cut":
+        this.desktopCanvas?.files.copy(data.path, data.action === "desktop_file_cut");
+        break;
+      case "desktop_file_rename":
+        this.desktopCanvas?.files.startRename(data.path, data.isDir);
         break;
       case "desktop_widget_configure":
         this.desktopCanvas?.configureWidgetById?.(data.widgetId);
@@ -1287,48 +1182,34 @@ export class OsDesktopRoot extends DesktopComponentBase {
       case "desktop_reload":
         window.location.reload();
         break;
+      case "win_place":
+      case "win_tile":
+      case "win_place_remember":
+      case "win_place_forget":
+      case "win_layout":
+      case "win_layouts_settings":
+        return runWindowMenuAction(this, data);
       case "win_minimize": {
         const target = data.winId ? this.windows.find(w => w.id === data.winId) : this.activeWindow;
-        if (target) {
-          this.minimizeWindow(target);
-        } else {
-          const id = data.winId || "active";
-          this.rpc("DesktopWindowRpc.listWindows").then(windows => {
-            const active = id === "active" ? (windows || []).find(w => w.active) : (windows || []).find(w => (w.compositorId || w.id) === id);
-            if (active) this.rpc("DesktopWindowRpc.performAction", { id: active.compositorId || active.id, action: "minimize" });
-          }).catch(() => {});
-        }
+        if (target) this.minimizeWindow(target);
+        else void this.actOnMenuWindow(data, "minimize");
         break;
       }
       case "win_maximize": {
         const target = data.winId ? this.windows.find(w => w.id === data.winId) : this.activeWindow;
-        if (target) {
-          this.maximizeWindow(target);
-        } else {
-          const id = data.winId || "active";
-          this.rpc("DesktopWindowRpc.listWindows").then(windows => {
-            const active = id === "active" ? (windows || []).find(w => w.active) : (windows || []).find(w => (w.compositorId || w.id) === id);
-            if (active) this.rpc("DesktopWindowRpc.performAction", { id: active.compositorId || active.id, action: "toggle-maximize" });
-          }).catch(() => {});
-        }
+        if (target) this.maximizeWindow(target);
+        else void this.actOnMenuWindow(data, "toggle-maximize");
         break;
       }
       case "win_close": {
         const target = data.winId ? this.windows.find(w => w.id === data.winId) : this.activeWindow;
-        if (target) {
-          this.closeWindow(target);
-        } else {
-          const id = data.winId || "active";
-          this.rpc("DesktopWindowRpc.listWindows").then(windows => {
-            const active = id === "active" ? (windows || []).find(w => w.active) : (windows || []).find(w => (w.compositorId || w.id) === id);
-            if (active) this.rpc("DesktopWindowRpc.performAction", { id: active.compositorId || active.id, action: "close" });
-          }).catch(() => {});
-        }
+        if (target) this.closeWindow(target);
+        else void this.actOnMenuWindow(data, "close");
         break;
       }
       // A web app's tray icon (AppWindowOptionsBridge): open its window, or quit it.
       case "app_tray_open":
-        if (data.targetAppId) this.rpc("DesktopAppRegistryRpc.launchApp", { id: data.targetAppId }).catch((error) => this.log.warn(`Could not open ${data.targetAppId}:`, error));
+        if (data.targetAppId) openOrTell(this, data.targetAppName || data.targetAppId, () => this.rpc("DesktopAppRegistryRpc.launchApp", { id: data.targetAppId }));
         break;
       case "app_tray_quit":
         if (data.targetAppId) this.rpc("AppWindowOptionsRpc.quit", { appId: data.targetAppId }).catch((error) => this.log.warn(`Could not quit ${data.targetAppId}:`, error));
@@ -1339,11 +1220,15 @@ export class OsDesktopRoot extends DesktopComponentBase {
     }
   }
 
-  showDesktopContextMenu(x, y) {
+  async showDesktopContextMenu(x, y) {
     this.log.info("showDesktopContextMenu triggered at:", x, y);
     const isDynamic = this.wallpapers?.desktopConfig?.type === "dynamic";
+    const copied = await filesForMenu((method, params) => this.rpc(method, params));
     const items = [
       { type: "header", label: "Desktop Actions" },
+      { type: "action", label: "New Folder", icon: "folder-plus", action: "desktop_folder_new", x, y },
+      { type: "action", label: "Paste", icon: "clipboard", action: "desktop_file_paste", disabled: !copied },
+      { type: "divider" },
       { type: "action", label: "Refresh Desktop", icon: "arrow-clockwise", action: "desktop_reload" },
       { type: "action", label: "Align Icons", icon: "grid-3x3-gap", action: "desktop_align_icons" },
       { type: "divider" },
@@ -1356,6 +1241,28 @@ export class OsDesktopRoot extends DesktopComponentBase {
       { type: "action", label: "Lock Screen", icon: "lock", action: "desktop_lock" }
     ];
     this.spawnNativeContextMenu(x, y, "desktop", items, "", { surface: shellSurfaceId() });
+  }
+
+  /** The monitor a panel's window is on: "panel_<id>@<monitor>", else the main one. Null when there is only one. */
+  monitorOfPanel(surface) {
+    const outputs = window.__appmageOutputs || [];
+    return outputs.length > 1 ? findOutput(outputs, String(surface || "").split("@")[1]) : null;
+  }
+
+  /** What a panel's menu offers for its monitor (Settings > Display has the same choices). */
+  monitorPanelItems(output) {
+    if (!output) return [];
+    const { panels, dockWindows } = monitorChoice(this.savedPanelSettings(), output);
+    const item = (label, action) => ({ type: "action", label, action });
+    return [
+      { type: "divider" },
+      { type: "header", label: "This Display" },
+      ...(output.main ? [] : [
+        panels === "same" ? item("Give It Its Own Panels", "monitor_panels_own") : item("Same Panels as the Main Display", "monitor_panels_same"),
+        item("Remove Its Panels", "monitor_panels_none")
+      ]),
+      dockWindows === "monitor" ? item("Show All Windows in the Dock", "monitor_dock_all") : item("Show Only Its Windows in the Dock", "monitor_dock_monitor")
+    ];
   }
 
   showPanelContextMenu(x, y, source = {}) {
@@ -1384,13 +1291,15 @@ export class OsDesktopRoot extends DesktopComponentBase {
         if (item.type === "separator" || item.type === "divider") {
           items.push({ type: "divider" });
         } else {
-          items.push({ type: "action", label: item.label, action: item.action, customCommand: item.customCommand });
+          items.push({ type: "action", label: item.label, action: item.action });
         }
       });
     } else {
       items.push(...defaultItems);
     }
 
+    this._panelMenuMonitor = this.monitorOfPanel(source.surface);
+    items.push(...this.monitorPanelItems(this._panelMenuMonitor));
     this.spawnNativeContextMenu(x, y, "panel", items, "", source);
   }
 
@@ -1405,50 +1314,37 @@ export class OsDesktopRoot extends DesktopComponentBase {
 
   showActiveWindowContextMenu() {
     this.log.info("Alt+Space pressed. Displaying window context menu.");
-    const items = [
-      { type: "header", label: this.activeWindow ? this.activeWindow.title : "Window Options" },
-      { type: "action", label: "Minimize", action: "win_minimize" },
-      { type: "action", label: "Maximize", action: "win_maximize" },
-      { type: "divider" },
-      { type: "action", label: "Close Window", action: "win_close" }
-    ];
-    let x = window.innerWidth / 2 - 110;
-    let y = window.innerHeight / 2 - 100;
-
-    if (this.activeWindow) {
-      const win = this.activeWindow;
-      x = win.x + (win.width / 2) - 110;
-      y = win.y + 10; // slightly below the title bar
-    } else {
-      // Fallback for native window or no active window (just below the top panel)
-      x = window.innerWidth / 2 - 110;
-      y = 70;
-    }
-    this.spawnNativeContextMenu(x, y, "window", items);
+    const win = this.activeWindow;
+    // Below the title bar of a window of this page, else just below the top panel.
+    const [x, y] = win ? [win.x + (win.width / 2) - 110, win.y + 10] : [window.innerWidth / 2 - 110, 70];
+    return this.openWindowMenu(x, y, win ? { winId: win.id, title: win.title, inPage: true } : {});
   }
 
   showWindowContextMenu(x, y, winObj) {
     this.log.info("Window header right-clicked. Displaying window context menu for:", winObj.title);
-    const items = [
-      { type: "header", label: winObj.title || "Window Options" },
-      { type: "action", label: "Minimize", action: "win_minimize", winId: winObj.id },
-      { type: "action", label: "Maximize", action: "win_maximize", winId: winObj.id },
-      { type: "divider" },
-      { type: "action", label: "Close Window", action: "win_close", winId: winObj.id }
-    ];
-    this.spawnNativeContextMenu(x, y, "window", items, "", { surface: shellSurfaceId() });
+    return this.openWindowMenu(x, y, { winId: winObj.id, title: winObj.title, inPage: true }, { surface: shellSurfaceId() });
   }
 
   showRequestedWindowContextMenu(data) {
-    const title = data.title || "Window Options";
-    const items = [
-      { type: "header", label: title },
-      { type: "action", label: "Minimize", action: "win_minimize", winId: data.winId },
-      { type: "action", label: "Maximize", action: "win_maximize", winId: data.winId },
-      { type: "divider" },
-      { type: "action", label: "Close Window", action: "win_close", winId: data.winId }
-    ];
-    this.spawnNativeContextMenu(data.x, data.y, "window", items, data.appId || "", data);
+    return this.openWindowMenu(data.x, data.y, { winId: data.winId, windowInstanceId: data.windowInstanceId, appId: data.appId, title: data.title }, data);
+  }
+
+  /** The window the menu was opened for; without one, the window in front. */
+  async actOnMenuWindow({ winId, nativeIncarnation }, action) {
+    try {
+      const win = menuWindow(await this.rpc("DesktopWindowRpc.listWindows"), { winId: winId === "active" ? null : winId });
+      if (win) await this.rpc("DesktopWindowRpc.performAction", { id: win.compositorId || win.id, action, ...(nativeIncarnation ? { expectedIncarnation: nativeIncarnation } : {}) });
+    } catch (error) { this.log.warn("A window menu action failed", { action, code: error?.code }); }
+  }
+
+  /** The one window menu (WindowMenu.js). A window of this page itself (inPage) has no place the compositor could change. */
+  async openWindowMenu(x, y, { winId, windowInstanceId, appId, title, inPage = false }, source = {}) {
+    // A click is answered soon: without the list the menu is the short one (minimize, maximize, close).
+    const soon = () => new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("timed out"), { code: "TIMEOUT" })), WINDOW_MENU_WAIT_MS));
+    const read = (method) => Promise.race([this.rpc(`DesktopWindowRpc.${method}`, {}), soon()]).catch((error) => { this.log.warn("Window menu without this", { method, code: error?.code }); return null; });
+    const [windows, places] = inPage ? [[], null] : await Promise.all([read("listWindows"), read("listWindowPlaces")]);
+    const win = inPage ? null : menuWindow(windows, { winId, windowInstanceId, appId });
+    return this.spawnNativeContextMenu(x, y, "window", windowMenuItems({ title: title || win?.title, win, winId, windows: windows || [], places }), appId || "", source);
   }
 
   spawnNativeContextMenu(x, y, type, items, appId = "", source = {}) {
@@ -1457,7 +1353,9 @@ export class OsDesktopRoot extends DesktopComponentBase {
     this.log.info(`spawnNativeContextMenu via RPC: ${type} at (${x}, ${y})`);
 
     // Only where the menu was asked for; the overlay places it, knowing its real size and its monitor's.
-    // A panel's page sends its own anchor; anything else is a point of this page, which covers its monitor.
+    // A panel's page sends its own anchor, an app's window a point of that window; anything else is a point of this
+    // page, which covers its monitor.
+    const inWindow = source.source?.coordinateSpace === "window";
     const anchor = source.anchor || cssRectToLogical({ x, y }, { cssPerLogical: edgeSurfaceCssPerLogical() });
 
     // The overlay covers the logical output so it can capture outside clicks.
@@ -1470,7 +1368,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       ...(source.requestId ? { requestId: source.requestId } : {}),
       ...(source.desktopTarget ? { requireIdle: true, expectedController: source.overlayTarget, notAfter: source.expiresAt, deadlineMs: 10000 } : {}),
       component: "context_menu", lane: "interactive",
-      source: { appId, coordinateSpace: "output", ...(source.surface ? { surface: source.surface } : {}) },
+      source: inWindow ? { ...source.source, appId } : { appId, coordinateSpace: "output", ...(source.surface ? { surface: source.surface } : {}) },
       anchor: { ...anchor, ...(source.anchor ? {} : { width: 0, height: 0 }) }, placement: "bottom-start",
       behavior: { keyboard: "navigation", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss: true, toggle: false },
       props: { type, items, appId, sourcePanelId: source.sourcePanelId, sourceEdge: source.sourceEdge }
@@ -1562,7 +1460,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
 
         popup.innerHTML = `
           <div class="os-task-popup-header">
-            <div class="os-task-popup-title">${escapeHtml(task.description || task.title || "Background Task")}</div>
+            <div class="os-task-popup-title" ${task.description || task.title ? "data-i18n-skip" : ""}>${escapeHtml(task.description || task.title || "Background Task")}</div>
             <button class="os-task-popup-close-btn" title="${this.t("Background task")}"><i class="bi bi-dash-lg"></i></button>
           </div>
           <div class="os-task-popup-message">${escapeHtml(task.message || "Starting...")}</div>
@@ -1650,7 +1548,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
    * for this app only, and the shell sets it as an HttpOnly cookie on the app's own origin before
    * the page loads. The app's page never gets the desktop's session or bridges.
    */
-  async openExternalApp(id, windowInstanceId = null, width = null, height = null, iconPath = null, scope = null, appOptions = null, visible = undefined, scene = null) {
+  async openExternalApp(id, windowInstanceId = null, width = null, height = null, iconPath = null, scope = null, appOptions = null, visible = undefined, scene = null, name = null) {
     let app;
     try {
       const response = await fetch("/api/session/app-token", {
@@ -1661,7 +1559,7 @@ export class OsDesktopRoot extends DesktopComponentBase {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       app = await response.json();
     } catch (error) {
-      this.log.warn(`Could not open installed app ${id}:`, error);
+      await tellOpenFailed(this, name || id, error);
       return;
     }
     const { OsWindowManager } = await import("@appmage/app-sdk/hosting");
@@ -2048,14 +1946,6 @@ export class OsDesktopRoot extends DesktopComponentBase {
   }
 
   async handleShortcuts(e) {
-    if (e.metaKey && e.key >= "1" && e.key <= "9") {
-      e.preventDefault();
-      e.stopPropagation();
-      const index = parseInt(e.key) - 1;
-      window.dispatchEvent(new CustomEvent("desktop-launch-dock-index", { detail: { index } }));
-      return;
-    }
-
     if (e.altKey && e.code === "Space") {
       e.preventDefault();
       this.showActiveWindowContextMenu();
@@ -2072,53 +1962,9 @@ export class OsDesktopRoot extends DesktopComponentBase {
       return;
     }
 
-    if (this.shortcutMatches("toggleLauncher", e)) {
-      e.preventDefault();
-      await this.toggleOverlay("OsAppLauncher");
-      return;
-    }
-
-    if (this.shortcutMatches("toggleQuickSettings", e)) {
-      e.preventDefault();
-      await this.toggleOverlay("OsQuickSettings");
-      return;
-    }
-
-    if (this.shortcutMatches("lock", e)) {
-      e.preventDefault();
-      this.rpc("DesktopSessionRpc.requestAction", { action: "lock" }).catch(err => {
-        this.log.error("Failed to lock session via keybind:", err);
-      });
-      return;
-    }
-
     if (this.shortcutMatches("closeWindow", e)) {
       e.preventDefault();
       if (this.activeWindow) this.closeWindow(this.activeWindow);
-      return;
-    }
-
-    if (this.shortcutMatches("minimizeWindow", e)) {
-      e.preventDefault();
-      if (this.activeWindow) this.minimizeWindow(this.activeWindow);
-      return;
-    }
-
-    if (this.shortcutMatches("maximizeWindow", e)) {
-      e.preventDefault();
-      if (this.activeWindow) this.toggleMaximizeWindow(this.activeWindow);
-      return;
-    }
-
-    if (this.shortcutMatches("snapLeft", e)) {
-      e.preventDefault();
-      if (this.activeWindow) this.snapWindow(this.activeWindow, "left");
-      return;
-    }
-
-    if (this.shortcutMatches("snapRight", e)) {
-      e.preventDefault();
-      if (this.activeWindow) this.snapWindow(this.activeWindow, "right");
       return;
     }
 

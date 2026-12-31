@@ -14,7 +14,7 @@ test("a contact's name in the list uses the primary text colour, not the on-acce
   try {
     pane._renderCards({ contacts: [{ id: "c1", displayName: "Dr. Kiran Zelmont", organizations: [{ name: "Bright Smile Dental Clinic" }] }], selectedContactId: null, selectedContactIds: new Set(), isMultiSelectMode: false, isLoading: false });
   } catch { /* event binding needs a DOM; the markup is already written */ }
-  const span = list.innerHTML.match(/<span style="([^"]*)">Dr\. Kiran Zelmont<\/span>/u);
+  const span = list.innerHTML.match(/<span style="([^"]*)" data-i18n-skip>Dr\. Kiran Zelmont<\/span>/u);
   assert.ok(span, "the name is rendered");
   assert.doesNotMatch(span[1], /--os-on-color/u);
   assert.match(span[1], /color:var\(--os-text-primary/u);

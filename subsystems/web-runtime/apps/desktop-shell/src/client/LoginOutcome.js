@@ -51,6 +51,26 @@ export function loginFailureText(code, t) {
   }
 }
 
+/** How long the page waits for that reset: longer than the server waits for root (180 s, HomedUserService). */
+export const PASSWORD_RESET_WAIT_MS = 190_000;
+
+/** Why "Forgot password" with the recovery key did not end well, by the code of SystemRpc.resetPasswordWithRecoveryKey. */
+export function passwordResetFailureText(code, t) {
+  switch (code) {
+    // Without an answer nobody knows whether root set it.
+    case "RPC_TIMEOUT":
+    case "TRANSPORT_DISCONNECTED":
+    case "CHANGE_NOT_CONFIRMED": return t("Your new password may already be set. Close this and try to sign in with it first. If that doesn't work, reset it again.");
+    case "BadSecret": return t("That recovery key doesn't open this computer's drive.");
+    case "RateLimited": return t("Too many attempts. Wait a few minutes, then try again.");
+    case "Busy": return t("This account is busy. Try again in a moment.");
+    case "NotAuthorized": return t("Only an administrator's password can be reset with this computer's recovery key, from the login screen.");
+    case "NotEncrypted": return t("This computer isn't encrypted, so it has no recovery key.");
+    case "InvalidArgument": return t("That isn't a recovery key.");
+    default: return t("The password could not be reset. Try again.");
+  }
+}
+
 export function signingInText(t) {
   return t("Signing in, setting up your account…");
 }

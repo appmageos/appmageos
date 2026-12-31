@@ -1,5 +1,7 @@
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { accountProviderRegistry } from "../accounts/AccountProviderRegistry.js";
+import { actorFrom, losesUnsentError } from "../helpers/agent-actor.js";
+import * as ask from "../helpers/settings-questions.js";
+import { accountProviderRegistry, availability } from "../accounts/AccountProviderRegistry.js";
 
 export default class AccountRpc extends BaseRpc {
   static ownerApps = ["org.appmage.Phone", "org.appmage.Settings"];
@@ -10,6 +12,7 @@ export default class AccountRpc extends BaseRpc {
 
   @rpcMethod({ risk: "read", permission: "system-only",
     description: "List all connected online accounts with service health status and capabilities",
+    intents: ["which online accounts are connected"],
     schema: z.object({
       providerId: z.string().optional(),
       authMode: z.string().optional(),
@@ -24,6 +27,24 @@ export default class AccountRpc extends BaseRpc {
     return s.listAccounts(query);
   }
 
+  @rpcMethod({ permission: "system-only", risk: "read",
+    description: "Whether the list of online accounts is whole, or accounts may be missing because it could not be read",
+    schema: z.object({}).optional()
+  })
+  async accountListWhole() {
+    const s = await this.service();
+    return { whole: s.accountListWhole() };
+  }
+
+  @rpcMethod({ permission: "system-only", asksPerson: { says: ask.accountList }, risk: "destructive",
+    description: "The person says that no online account is missing: accounts that are not in the list count as removed",
+    schema: z.object({}).optional()
+  })
+  async confirmAccountList() {
+    const s = await this.service();
+    return s.confirmAccountList();
+  }
+
   @rpcMethod({ risk: "read", permission: "system-only",
     description: "Get service-scoped default account mapping",
     schema: z.object({}).optional()
@@ -34,7 +55,8 @@ export default class AccountRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "system-only",
-    description: "Set default account for a specific service",
+    description: "Set the default account for a service (mail, calendar, contacts, or the phone line that calls go out on)",
+    intents: ["make this my main phone line", "use my work account for new mail by default"],
     schema: z.object({
       service: z.string(),
       accountId: z.string()
@@ -114,7 +136,8 @@ export default class AccountRpc extends BaseRpc {
       authMode: provider.authMode,
       authType: provider.authType,
       capabilities: provider.capabilities,
-      authSpec: provider.getAuthSpec()
+      authSpec: provider.getAuthSpec(),
+      ...availability(provider)
     };
   }
 
@@ -134,7 +157,7 @@ export default class AccountRpc extends BaseRpc {
     return s.upsertApiKeyAccount(payload);
   }
 
-  @rpcMethod({ destinations: { credentials: "none", "credentials.server": "fetch", "credentials.stunServer": "fetch", "credentials.turnServer": "fetch", config: "fetch", avatarUrl: "fetch" }, permission: "system-only",
+  @rpcMethod({ destinations: { credentials: "fetch", "credentials.server": "fetch", "credentials.serverUrl": "fetch", "credentials.baseUrl": "fetch", "credentials.endpoint": "fetch", "credentials.imapHost": "fetch", "credentials.smtpHost": "fetch", "credentials.outboundProxy": "fetch", "credentials.stunServer": "fetch", "credentials.turnServer": "fetch", config: "fetch", avatarUrl: "fetch" }, permission: "system-only",
     description: "Add and authenticate a new online account across any supported authMode",
     schema: z.object({
       providerId: z.string(),
@@ -157,12 +180,15 @@ export default class AccountRpc extends BaseRpc {
     })
   })
   async addAccount(payload) {
+    const Provider = accountProviderRegistry.getProviderClass(payload.providerId);
+    if (Provider?.offered === false) throw Object.assign(new Error(`${Provider.name} can't be connected yet.`), { code: "NOT_AVAILABLE" });
     const s = await this.service();
     return s.addAccount(payload);
   }
 
   @rpcMethod({ destinations: { config: "fetch" }, permission: "system-only",
-    description: "Update account label, enabled services, agentAccess, or config",
+    description: "Update an account's label, enabled services or config; only the config keys sent change. A phone line's config: callerIdNumber, callerIdDisplayName, ringtone, ringTimeoutSeconds, callWaiting, voicemailEnabled, voicemailTarget, agentIncomingInstructions (what the Assistant says and does when it answers a call). Which accounts and calls the Assistant may use (agentAccess, agentIncomingPolicy, defaultAgentId) only the person changes, in Settings",
+    intents: ["rename an online account", "change my caller id", "ring longer before voicemail", "choose another ringtone for my line", "turn call waiting off", "switch voicemail on", "what you should say when you pick up my calls"],
     schema: z.object({
       accountId: z.string(),
       label: z.string().optional(),
@@ -185,6 +211,23 @@ export default class AccountRpc extends BaseRpc {
     return s.updateAccount(payload);
   }
 
+  @rpcMethod({ permission: "system-only", asksPerson: { own: true, says: ask.assistantCalls }, risk: "privileged", check: "AccountRpc.getAccount",
+    description: "Whether the Assistant may call with a phone line, and who answers its incoming calls: human (the person), manual-agent (the Assistant after a question), agent-if-unanswered or agent-auto (the Assistant at once). The person agrees each time.",
+    intents: ["let the assistant answer my calls", "let the assistant call with this line", "stop the assistant answering calls"],
+    schema: z.object({ accountId: z.string().min(1).max(160), mayCall: z.boolean().optional(), answers: z.enum(["human", "manual-agent", "agent-if-unanswered", "agent-auto"]).optional() }).strict()
+      .refine((input) => input.mayCall !== undefined || input.answers !== undefined, { message: "Say mayCall or answers." })
+  })
+  async setAssistantCalls({ accountId, mayCall, answers }) {
+    const s = await this.service();
+    const access = s.getAccount(accountId)?.agentAccess;
+    // Only calls change: the account's other services stay, and those of a switched-off access don't come back.
+    const services = new Set(access?.enabled === true ? access.services || [] : []);
+    if (mayCall) services.add("voip"); else services.delete("voip");
+    return s.updateAccount({ accountId,
+      ...(mayCall === undefined ? {} : { agentAccess: { enabled: services.size > 0, services: [...services] } }),
+      ...(answers === undefined ? {} : { config: { agentIncomingPolicy: answers, agentReceiveCalls: answers === "agent-auto" } }) });
+  }
+
   @rpcMethod({ permission: "system-only", agent: false,
     sensitive: true,
     description: "Update agent access permissions for an account",
@@ -203,6 +246,7 @@ export default class AccountRpc extends BaseRpc {
 
   @rpcMethod({ permission: "system-only",
     description: "Pause synchronization for a connected account",
+    intents: ["pause an online account", "stop syncing an online account for a while"],
     schema: z.object({
       accountId: z.string()
     })
@@ -214,6 +258,7 @@ export default class AccountRpc extends BaseRpc {
 
   @rpcMethod({ permission: "system-only",
     description: "Resume synchronization for a paused account",
+    intents: ["sync that account again", "unpause my online account"],
     schema: z.object({
       accountId: z.string()
     })
@@ -234,11 +279,12 @@ export default class AccountRpc extends BaseRpc {
     return s.testConnection(accountId);
   }
 
-  @rpcMethod({ permission: "system-only",
-    description: "Trigger immediate manual synchronization for an account or specific service",
+  @rpcMethod({ risk: "outward", permission: "system-only",
+    description: "Sync an account's mail, contacts and calendars now, or one of them. Returns success, per service done, running or failed, and the reason when it was not synced (offline, network-sign-in, paused, nothing to sync, failed).",
+    intents: ["sync my online account now"],
     schema: z.object({
       accountId: z.string(),
-      serviceType: z.string().optional()
+      serviceType: z.enum(["mail", "contacts", "calendar"]).optional()
     })
   })
   async syncNow({ accountId, serviceType }) {
@@ -246,15 +292,27 @@ export default class AccountRpc extends BaseRpc {
     return s.syncNow(accountId, serviceType);
   }
 
+  @rpcMethod({ risk: "read", permission: "system-only",
+    description: "What removing an account would lose: changes made on this computer that were never sent to it ({ unsent: { count, apps, unknown }, canSend }; unknown: apps that can't say just now; canSend: the account answers just now, so syncNow may send them). For the question before removeAccount.",
+    schema: z.object({ accountId: z.string() })
+  })
+  async accountRemoval({ accountId }) {
+    const s = await this.service();
+    return s.removalOf(accountId);
+  }
+
   @rpcMethod({ permission: "system-only",
-    description: "Disconnect and remove a connected online account and its credentials",
+    description: "Disconnect and remove a connected online account, its credentials and what is here of its calendars, contacts and chats. Received mail and the list of calls stay. Nothing is deleted in the account and no guest is told. Refused (UNSENT_CHANGES) while changes were never sent to it, unless loseUnsent, the person's own yes, says how many; the Assistant can't give it (HUMAN_ONLY). finishesLater: what is still here (an app's data, or Sign-in) and goes at the next start.",
+    intents: ["disconnect an online account", "sign out of my mail account on this computer"],
     schema: z.object({
-      accountId: z.string()
+      accountId: z.string(),
+      loseUnsent: z.union([z.number().int().min(0), z.literal("unknown")]).optional().describe("How many unsent changes the person agreed to lose; \"unknown\" when it can't be counted")
     })
   })
-  async removeAccount({ accountId }) {
+  async removeAccount({ accountId, loseUnsent }, context) {
+    if (loseUnsent !== undefined && actorFrom(context?.actor)) throw losesUnsentError();
     const s = await this.service();
-    return s.removeAccount(accountId);
+    return s.removeAccount(accountId, { loseUnsent });
   }
 
   @rpcMethod({ permission: "system-only",
@@ -270,7 +328,7 @@ export default class AccountRpc extends BaseRpc {
     return s.startOAuthFlow(payload);
   }
 
-  @rpcMethod({ permission: "system-only", agent: false,
+  @rpcMethod({ permission: "system-only", agent: false, closed: "inner",
     description: "Complete OAuth2 authorization code exchange and register account",
     schema: z.object({
       code: z.string(),
@@ -292,6 +350,17 @@ export default class AccountRpc extends BaseRpc {
   async checkOAuthFlow({ state }) {
     const s = await this.service();
     return s.checkOAuthFlow(state);
+  }
+
+  @rpcMethod({ permission: "system-only",
+    description: "Cancel an OAuth2 sign-in that is still waiting; no account is added",
+    schema: z.object({
+      state: z.string()
+    })
+  })
+  async cancelOAuthFlow({ state }) {
+    const s = await this.service();
+    return s.cancelOAuthFlow(state);
   }
 
   @rpcMethod({ permission: "system-only",description: "Start sandboxed WhatsApp bridge pairing and retrieve a live QR code", schema: z.object({ accountId: z.string().optional() }).optional()})
@@ -342,7 +411,7 @@ export default class AccountRpc extends BaseRpc {
     return s.checkCliOnboarding(onboardingId);
   }
 
-  @rpcMethod({ destinations: { config: "fetch" }, permission: "system-only", agent: false,
+  @rpcMethod({ destinations: { config: "fetch" }, permission: "system-only", agent: false, closed: "inner",
     description: "Complete CLI session onboarding and commit online account",
     schema: z.object({
       onboardingId: z.string(),

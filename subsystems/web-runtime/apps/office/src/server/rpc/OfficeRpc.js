@@ -28,7 +28,7 @@ export default class OfficeRpc extends BaseRpc {
     return this.fileService.readFile(filePath);
   }
 
-  @rpcMethod({ destinations: { content: "none" }, paths: { path: "write" }, permission: "system-only",
+  @rpcMethod({ loses: { replaces: "path" }, destinations: { content: "none" }, paths: { path: "write" }, permission: "system-only",
     description: "Write a document atomically to disk",
     schema: z.object({
       path: z.string(),

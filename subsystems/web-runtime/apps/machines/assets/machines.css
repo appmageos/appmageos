@@ -646,7 +646,7 @@
 .machines-box-create label[data-share-defaults]:not([hidden]) { grid-template-columns:auto 1fr; align-items:start; }
 .machines-boxes .box-folders { margin-block-start:12px; }
 .machines-boxes details { flex: 1 0 100%; min-inline-size: 0; }
-.machines-boxes summary { cursor: pointer; inline-size: fit-content; padding: 5px 8px; border-radius: var(--os-radius-md); transition: background 140ms, transform 140ms; }
+.machines-boxes summary { cursor: pointer; inline-size: fit-content; padding: 5px 8px; border-radius: var(--os-radius-md); transition: background var(--os-motion-duration-fast, 140ms), transform var(--os-motion-duration-fast, 140ms); }
 .machines-boxes summary:hover, .machines-boxes summary:focus-visible { background: color-mix(in srgb, var(--os-accent) 14%, transparent); }
 .machines-boxes summary:active { transform: scale(.97); }
 .machines-boxes label { min-inline-size: 0; max-inline-size: 100%; }

@@ -1,4 +1,6 @@
-import { Logger, escapeHtml } from "@appmage/app-sdk";
+import { Logger, escapeHtml, fieldOwnsKey } from "@appmage/app-sdk";
+import { loadProblemHtml } from "./loadProblem.js";
+import { VOICE_THREAD_ID } from "./voiceCard.js";
 
 // AgentThreadSidebar: the conversation list/switcher for the Assistant app. Matches
 // AppBuilder's WorkspaceSidebar.js capabilities (single-agent-adapted -- no Direct/
@@ -65,9 +67,9 @@ export const SIDEBAR_PAGE = 80;
 const SCROLL_MARGIN_PX = 400;
 
 /** What the list shows, cheaply -- an unchanged one is not drawn again. */
-export function sidebarSignature(threads, { activeThreadId, filter, query, limit } = {}) {
-  let sig = `${activeThreadId}\u0001${filter}\u0001${query}\u0001${limit}\u0001${threads.length}`;
-  for (const t of threads) sig += `\u0002${t.threadId}\u0001${t.title || ""}\u0001${t.updatedAt || ""}\u0001${t.pinned ? 1 : 0}${t.starred ? 1 : 0}${t.archived ? 1 : 0}\u0001${t.unreadCount || 0}\u0001${t.totalTokens || 0}\u0001${t.wake ? 1 : 0}`;
+export function sidebarSignature(threads, { activeThreadId, filter, query, limit, problem = false, working = null } = {}) {
+  let sig = `${problem ? 1 : 0}\u0001${activeThreadId}\u0001${filter}\u0001${query}\u0001${limit}\u0001${threads.length}`;
+  for (const t of threads) sig += `\u0002${t.threadId}\u0001${t.title || ""}\u0001${t.updatedAt || ""}\u0001${t.pinned ? 1 : 0}${t.starred ? 1 : 0}${t.archived ? 1 : 0}\u0001${t.unreadCount || 0}\u0001${t.totalTokens || 0}\u0001${t.wake ? 1 : 0}\u0001${t.draft || ""}\u0001${working?.has(t.threadId) ? 1 : 0}`;
   return sig;
 }
 
@@ -181,6 +183,7 @@ export class AgentThreadSidebar {
     this.listEl = document.createElement("div");
     this.listEl.className = "aga-sidebar-list";
     this.container.appendChild(this.listEl);
+    this.listEl.addEventListener("keydown", (event) => this._listKey(event));
     // The next page of conversations as the list nears its end.
     this._limit = SIDEBAR_PAGE;
     this.listEl.addEventListener("scroll", () => {
@@ -213,8 +216,10 @@ export class AgentThreadSidebar {
     if (!this.listEl) return;
     this._lastThreads = state.threads || [];
     this._lastActiveThreadId = state.activeThreadId;
+    this._working = state.working || new Set();
+    this._problem = Boolean(state.problem); // the list could not be loaded, or not all of it
     // The app redraws on every streamed word; the list only when it changed.
-    const sig = sidebarSignature(this._lastThreads, { activeThreadId: state.activeThreadId, filter: `${this._activeFilter}:${this._since ?? ""}`, query: this._searchQuery, limit: this._limit });
+    const sig = sidebarSignature(this._lastThreads, { activeThreadId: state.activeThreadId, filter: `${this._activeFilter}:${this._since ?? ""}`, query: this._searchQuery, limit: this._limit, problem: this._problem, working: this._working });
     if (sig === this._lastSignature && !(this._searchQuery && this._searchResults !== null)) return;
     this._rebuildList();
   }
@@ -231,10 +236,13 @@ export class AgentThreadSidebar {
     try {
       const results = await this.host.rpc("AiAgentRpc.searchThreadMessages", { query });
       if (token !== this._searchToken) return; // a newer search superseded this one
-      this._searchResults = results;
-    } catch {
+      this._searchResults = results || [];
+      this._searchFailed = false;
+    } catch (error) {
       if (token !== this._searchToken) return;
+      this.log.warn("Searching the conversations failed", { error: error?.message });
       this._searchResults = [];
+      this._searchFailed = true;
     }
     this._rebuildList();
   }
@@ -244,7 +252,9 @@ export class AgentThreadSidebar {
    * via `_nodeById` (only content is refreshed in place, never torn down and recreated).
    * When a full-message search is active (_searchResults set), renders those results
    * instead of the grouped thread list. */
-  _rebuildList() {
+  _rebuildList() { this._keepFocus(() => this._drawList()); }
+
+  _drawList() {
     if (this._searchClearBtn) this._searchClearBtn.style.display = this._searchQuery ? "flex" : "none";
     if (this._searchQuery && this._searchResults !== null) {
       this._renderSearchResults();
@@ -270,7 +280,7 @@ export class AgentThreadSidebar {
     const ordered = [...threads.filter((t) => t.pinned), ...threads.filter((t) => !t.pinned)];
     const page = ordered.filter((t, i) => i < limit || t.threadId === activeThreadId);
     this._shownCount = page.length;
-    this._lastSignature = sidebarSignature(this._lastThreads, { activeThreadId, filter: `${this._activeFilter}:${this._since ?? ""}`, query: this._searchQuery, limit });
+    this._lastSignature = sidebarSignature(this._lastThreads, { activeThreadId, filter: `${this._activeFilter}:${this._since ?? ""}`, query: this._searchQuery, limit, problem: this._problem, working: this._working });
     const pinned = page.filter((t) => t.pinned);
     const unpinned = page.filter((t) => !t.pinned);
 
@@ -306,7 +316,8 @@ export class AgentThreadSidebar {
       }
     }
 
-    if (threads.length === 0) {
+    if (this._problem) this._addProblem(threads.length ? "Not all conversations could be loaded." : "Your conversations couldn't be loaded. They're still saved.", () => this.callbacks.onTryAgain?.());
+    else if (threads.length === 0) {
       const empty = document.createElement("div");
       empty.className = "aga-sidebar-empty";
       empty.textContent = this._searchQuery || this._activeFilter !== "all" ? this.host.t("No matching conversations") : this.host.t("No conversations yet");
@@ -324,7 +335,72 @@ export class AgentThreadSidebar {
       this._fillItem(node, thread);
     }
     node.classList.toggle("active", thread.threadId === activeThreadId);
+    const title = node.querySelector(".aga-sidebar-item-title");
+    if (title) title.ariaCurrent = thread.threadId === activeThreadId ? "true" : null;
     this.listEl.appendChild(node);
+  }
+
+  // ---- Keyboard: Tab reaches the list once (the open conversation), arrows move in it, Enter opens ----
+
+  /** Makes `el` the way into a conversation: opened by Enter or Space as by a click. */
+  _openable(el, open) {
+    el.classList.add("aga-openable");
+    el.role = "button";
+    el.tabIndex = -1;
+    el.addEventListener("keydown", (event) => {
+      if (event.target !== el || fieldOwnsKey(event) || (event.key !== "Enter" && event.key !== " ")) return;
+      event.preventDefault();
+      open();
+    });
+  }
+
+  _openables() { return [...(this.listEl.querySelectorAll?.(".aga-openable") || [])]; }
+
+  /** One entry of the list is in the Tab order, with its own menu button. */
+  _tabStop(current) {
+    for (const el of this._openables()) {
+      el.tabIndex = el === current ? 0 : -1;
+      const menu = el.closest?.(".aga-sidebar-item")?.querySelector(".aga-sidebar-item-menu-btn");
+      if (menu) menu.tabIndex = el.tabIndex;
+    }
+  }
+
+  _listKey(event) {
+    const el = event.target?.closest?.(".aga-openable");
+    if (!el || fieldOwnsKey(event) || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      const menu = el.closest?.(".aga-sidebar-item")?.querySelector(".aga-sidebar-item-menu-btn");
+      if (!menu) return;
+      event.preventDefault();
+      menu.click();
+      this.container.querySelector(".aga-sidebar-item-menu button")?.focus();
+      return;
+    }
+    const all = this._openables(), at = all.indexOf(el);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    const next = all[Math.max(0, Math.min(all.length - 1, to))];
+    this._tabStop(next);
+    next.focus();
+  }
+
+  /** Redrawing takes every row out and puts it back: the one with the keyboard keeps it. */
+  _keepFocus(draw) {
+    const had = this.listEl.contains?.(document.activeElement) ? document.activeElement : null;
+    draw();
+    const all = this._openables();
+    this._tabStop(all.find((el) => el === had) || all.find((el) => el.closest?.(".aga-sidebar-item")?.classList.contains("active")) || all[0]);
+    if (had && this.listEl.contains(had) && document.activeElement !== had) had.focus({ preventScroll: true });
+  }
+
+  _addProblem(text, again) {
+    const el = document.createElement("div");
+    el.className = "aga-load-problem";
+    el.setAttribute("role", "alert");
+    el.innerHTML = loadProblemHtml(text, (key) => this.host.t(key));
+    el.querySelector("button").addEventListener("click", again);
+    this.listEl.appendChild(el);
   }
 
   _renderSearchResults() {
@@ -332,6 +408,10 @@ export class AgentThreadSidebar {
     this.listEl.innerHTML = "";
     this._nodeById.clear();
     const results = this._searchResults || [];
+    if (this._searchFailed) {
+      this._addProblem("The search didn't work.", () => void this._runSearch());
+      return;
+    }
     if (results.length === 0) {
       const empty = document.createElement("div");
       empty.className = "aga-sidebar-empty";
@@ -345,8 +425,8 @@ export class AgentThreadSidebar {
       row.innerHTML = `
         <i class="bi ${result.role === "user" ? "bi-person-fill" : "bi-robot"}"></i>
         <div class="aga-sidebar-sr-body">
-          <div class="aga-sidebar-sr-title"></div>
-          <div class="aga-sidebar-sr-snippet"></div>
+          <div class="aga-sidebar-sr-title" data-i18n-skip></div>
+          <div class="aga-sidebar-sr-snippet" data-i18n-skip></div>
         </div>
       `;
       row.querySelector(".aga-sidebar-sr-title").textContent = result.title || this.host.t("New conversation");
@@ -355,9 +435,9 @@ export class AgentThreadSidebar {
       // deliberately does NOT clear the search -- the results stay visible so the user
       // can keep clicking through several matches in sequence; only the explicit
       // close (X) button on the search box exits search mode.
-      row.addEventListener("click", () => {
-        this.callbacks.onSelect?.(result.threadId, { messageIndex: result.messageIndex });
-      });
+      const open = () => this.callbacks.onSelect?.(result.threadId, { messageIndex: result.messageIndex });
+      row.addEventListener("click", open);
+      this._openable(row, open);
       this.listEl.appendChild(row);
     }
   }
@@ -365,7 +445,7 @@ export class AgentThreadSidebar {
   _displayTitle(thread) {
     // Older wake-up threads were titled "[TRIGGER FIRED] ..."; the bolt says it now.
     const title = String(thread.title || "").replace(/^\[TRIGGER FIRED\]\s*/u, "");
-    return title || this.host.t("New conversation");
+    return title || thread.draft || this.host.t("New conversation");
   }
 
   _isWake(thread) {
@@ -384,6 +464,7 @@ export class AgentThreadSidebar {
     const title = document.createElement("span");
     title.className = "aga-sidebar-item-title";
     title.dir = "auto"; // An English title in an RTL UI keeps its own direction
+    this._openable(title, () => this.callbacks.onSelect?.(thread.threadId));
 
     const badges = document.createElement("span");
     badges.className = "aga-sidebar-item-badges";
@@ -407,12 +488,16 @@ export class AgentThreadSidebar {
     if (this._renamingId === thread.threadId) return; // don't clobber the live input
     const titleEl = item.querySelector(".aga-sidebar-item-title");
     if (titleEl) {
-      titleEl.textContent = this._displayTitle(thread);
+      titleEl.textContent = titleEl.title = this._displayTitle(thread);
+      if (thread.title || thread.draft) titleEl.setAttribute?.("data-i18n-skip", "");
+      else titleEl.removeAttribute?.("data-i18n-skip");
       if (this._isWake(thread)) titleEl.insertAdjacentHTML?.("afterbegin", `<i class="bi bi-lightning-charge-fill aga-sidebar-wake" title="${escapeHtml(this.host.t("Started by a wake-up"))}" aria-label="${escapeHtml(this.host.t("Started by a wake-up"))}"></i> `);
     }
     const badges = item.querySelector(".aga-sidebar-item-badges");
     if (badges) {
       badges.innerHTML = [
+        this._working?.has(thread.threadId) ? `<span class="aga-sidebar-working" role="img" title="${escapeHtml(this.host.t("Working…"))}" aria-label="${escapeHtml(this.host.t("Working…"))}"></span>` : "",
+        thread.draft ? `<span class="aga-sidebar-draft" title="${escapeHtml(this.host.t("Written here and not sent yet"))}">${escapeHtml(this.host.t("Draft"))}</span>` : "",
         thread.pinned ? `<i class="bi bi-pin-angle-fill" style="color:var(--bs-primary);" title="${escapeHtml(this.host.t("Pinned"))}"></i>` : "",
         thread.starred ? `<i class="bi bi-star-fill" style="color:var(--os-warning);" title="${escapeHtml(this.host.t("Starred"))}"></i>` : "",
         thread.unreadCount > 0 ? `<span class="aga-sidebar-unread-badge">${escapeHtml(thread.unreadCount)}</span>` : "",
@@ -422,7 +507,7 @@ export class AgentThreadSidebar {
     const metaEl = item.querySelector(".aga-sidebar-item-meta");
     if (metaEl) {
       metaEl.textContent = timeStr;
-      metaEl.title = thread.totalTokens > 0 ? `${thread.totalTokens} tokens • ${timeStr}` : timeStr;
+      metaEl.title = thread.totalTokens > 0 ? `${this.host.t("Total Token Usage")}: ${thread.totalTokens.toLocaleString()} • ${timeStr}` : timeStr;
     }
   }
 
@@ -473,6 +558,15 @@ export class AgentThreadSidebar {
     const onDocClick = (evt) => { if (!menu.contains?.(evt.target) && evt.target !== menuBtn) closeMenu(); };
     if (typeof document !== "undefined") document.addEventListener?.("mousedown", onDocClick);
     this._menuCleanup = closeMenu;
+    menu.addEventListener("keydown", (event) => {
+      if (fieldOwnsKey(event)) return;
+      const items = [...menu.querySelectorAll("button")], at = items.indexOf(event.target);
+      const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[event.key];
+      if (event.key !== "Escape" && to === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") { closeMenu(); menuBtn.focus(); } else items.at(to % items.length).focus();
+    });
 
     menu.querySelector('[data-action="token-usage"]').addEventListener("click", () => { closeMenu(); this._showTokenUsageModal(thread); });
     menu.querySelector('[data-action="pin"]').addEventListener("click", () => { this.callbacks.onSetFlag?.(thread.threadId, "pinned", !thread.pinned); closeMenu(); });
@@ -482,7 +576,9 @@ export class AgentThreadSidebar {
     menu.querySelector('[data-action="rename"]').addEventListener("click", () => { closeMenu(); this._startRename(item, thread); });
     menu.querySelector('[data-action="delete"]').addEventListener("click", async () => {
       closeMenu();
-      const confirmed = await this.host.confirmDialog(this.host.t("Delete this conversation? This cannot be undone."), { title: this.host.t("Delete conversation"), isDestructive: true });
+      const confirmed = await this.host.confirmDialog(thread.threadId === VOICE_THREAD_ID
+        ? this.host.t("Delete this conversation? What the Assistant remembers from your voice calls is deleted too. This cannot be undone.")
+        : this.host.t("Delete this conversation? This cannot be undone."), { title: this.host.t("Delete conversation"), isDestructive: true, humanOnly: true });
       if (confirmed) this.callbacks.onDelete?.(thread.threadId);
     });
   }
@@ -511,7 +607,7 @@ export class AgentThreadSidebar {
         </div>
         <div class="aga-token-modal-body">
           <div class="aga-token-info-card">
-            <div class="aga-token-info-title">${escapeHtml(thread.title || this.host.t("Untitled Conversation"))}</div>
+            <div class="aga-token-info-title" ${thread.title ? "data-i18n-skip" : ""}>${escapeHtml(thread.title || this.host.t("Untitled Conversation"))}</div>
             <div class="aga-token-info-meta">
               <span><i class="bi bi-chat-left-text"></i> ${escapeHtml(thread.messageCount || 0)} ${escapeHtml(this.host.t("messages"))}</span>
               <span>•</span>
@@ -536,8 +632,8 @@ export class AgentThreadSidebar {
 
           <div class="aga-token-meter-wrap">
             <div class="aga-token-meter-bar">
-              <div class="aga-token-meter-prompt" style="width: ${promptPct}%;" title="Prompt: ${promptPct}%"></div>
-              <div class="aga-token-meter-completion" style="width: ${completionPct}%;" title="Completion: ${completionPct}%"></div>
+              <div class="aga-token-meter-prompt" style="width: ${promptPct}%;" title="${escapeHtml(this.host.t("Prompt"))}: ${promptPct}%"></div>
+              <div class="aga-token-meter-completion" style="width: ${completionPct}%;" title="${escapeHtml(this.host.t("Completion"))}: ${completionPct}%"></div>
             </div>
             <div class="aga-token-meter-legend">
               <span><i class="bi bi-square-fill" style="color:var(--bs-primary); font-size: calc(var(--os-text-base) * 0.643);"></i> ${escapeHtml(this.host.t("Prompt"))} (${promptPct}%)</span>

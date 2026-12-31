@@ -5,7 +5,7 @@ status: active
 date: 2026-06-25
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-24
+last_updated: 2026-12-26
 maturity: preview
 document_stage: implemented-partial
 ---
@@ -194,14 +194,9 @@ To support desktop-wide and cross-window file dragging, the File Manager integra
         event.dataTransfer.effectAllowed = "copyMove";
         ```
     *   **Drag Over**: Droppable zones (like folders or active workspace) accept matches by checking for `text/uri-list` formats and setting `event.preventDefault()` and `event.dataTransfer.dropEffect = "move"`.
-    *   **Drop**: Handlers retrieve file paths from the URI list:
-        ```javascript
-        const uris = event.dataTransfer.getData("text/uri-list");
-        const paths = uris.split("\n")
-          .map(u => u.trim())
-          .filter(u => u.startsWith("file://"))
-          .map(u => decodeURIComponent(u.substring(7)));
-        ```
+    *   **Drop**: every app reads the paths with `droppedFilePaths(event.dataTransfer)` (app SDK, `/component`). WebKit
+        answers `getData("text/uri-list")` with an empty text when the list holds `file://` addresses, so a page never
+        reads that alone: our own drags also carry the paths as `application/x-appmage-file-list`.
 3.  **Cross-App Interactions**:
     *   **File Manager to File Manager**: Dragging items between directories or tabs moves/copies them, spawning a backend `TaskRunner` job.
     *   **File Manager to Text Editor**: Dragging a text file onto the Text Editor window triggers the editor to load the file path into a new tab.
@@ -332,7 +327,8 @@ wait is bounded. No write is retried by this read-completion check.
 - **Backend conflict policy.** `FileManagerRpc.renameOrMove` and `restorePaths` take `onConflict: "refuse" | "replace"`
   (default `refuse`) and the owning backend enforces it; a client preflight is never the only guard. `moveEntry`
   (`FileManagerService.js`) uses the shared `publishEntry` helper (`renameat2(RENAME_NOREPLACE)`, `appmage-file-entry.py`) for files, symlinks and folders, so
-  there is no check-then-rename window and no claim step; without that primitive files fall back to `link()`+`unlink()`
+  there is no check-then-rename window and no claim step (the renames of one call share one started helper,
+  `rename-helper.js`, which gets the call's open folders with its start; starting it costs more than the rename, so never start one per file); without that primitive files fall back to `link()`+`unlink()`
   and folders fail closed (`ATOMIC_MOVE_UNAVAILABLE`). Across devices only a single file or symlink moves: it is published
   under a temporary name in the destination folder, linked (refuse) or renamed (replace) into place, and the source is
   removed only while its identity is unchanged (`SOURCE_CHANGED` keeps it); a folder across devices is refused
@@ -351,9 +347,6 @@ wait is bounded. No write is retried by this read-completion check.
 - **Navigation commit.** The tab path, history entry, watcher and selection reset are committed only after the listing of
   that exact tab/load succeeded. A failed listing keeps the last good folder, its history and Forward entries; a failed
   Back/Forward step does not move the history index; a failure never touches another tab.
-- **Not covered by this app's paths.** Copy and move through `TaskRunnerService.runCopyOrMoveTask` (coordinator
-  owned) still overwrite existing targets without a policy; the contract refuses by its own preflight until that backend
-  takes `onConflict`.
 
 ## Background copy and move
 
@@ -438,7 +431,7 @@ approval, privilege or fixture boundary. Nothing here is a promotion.
 | Associations | Double-click `openFile`; menu Open; Open With submenu; Set Default Application; Other Application | Plain JSON dblclick, menu Open, Open With Text Editor; virtual member default; symlink refusal | Gate: Set Default Application writes the user's association (belongs to the Open With app contract, must be restored); Other Application and native third-party entries launch outside first-party surfaces and need a person |
 | Embedded terminal drawer | Divider and expand/collapse persisted as `terminalExpanded` / `terminalHeight`; the shell is the Terminal panel | Terminal qualification is separate (14 of 16 jobs, copy and paste approvals pending) | Lacks: any Files-level evidence of the drawer toggle and its persisted size; no Files command. The folder sync is not promised by any label |
 | Cross-filesystem directory workflows | Transfer worker (staged copy and per-entry removal); rename refuses folders across devices (`CROSS_DEVICE_DIRECTORY`) | Host: `files-transfer-real-device.test.js` uses a real second filesystem (tmpfs under /dev/shm), plus simulated EXDEV tests | Gate: installed needs a second filesystem inside the user's home (path resolution is home-scoped); that needs a privileged mount or removable media, so it is a person or privileged-service boundary |
-| Cloud drives, mounts, removable media | Sidebar lists enabled cloud drives (`StorageRpc.listDrives`) and removable media with an eject (`DiskRpc.removable`) | None in Files | Gate: mount, unmount and eject are privileged and destructive; they belong to the Storage and Disks contracts |
+| Cloud drives, mounts, removable media | Sidebar lists enabled cloud drives (`StorageRpc.listDrives`) and plugged-in disks with open and eject (`RemovableMediaRpc`, [Removable Media](../../../../specs/removable-media.md)) | `files.disk.open`, `files.disk.eject` | Lacks: an installed run with a real USB drive |
 
 ## Permissions change contract
 

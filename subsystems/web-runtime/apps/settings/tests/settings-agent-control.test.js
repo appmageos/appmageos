@@ -84,6 +84,6 @@ test("Settings helper schemas are deterministically extracted and equal runtime 
       assert.deepEqual(extracted[kind].map(row => row.id).sort(), actual[kind].map(row => row.id).sort());
       for (const row of extracted[kind]) assert.deepEqual(row.inputSchema, actual[kind].find(item => item.id === row.id).inputSchema, row.id);
     }
-    assert.equal(extracted.commands.length, 5); assert.equal(extracted.states.length, 2);
+    assert.equal(extracted.commands.length, 7); assert.equal(extracted.states.length, 2);
   } finally { component.destroy(); }
 });

@@ -46,6 +46,8 @@ pub fn fit_display_target(target: &DisplayTarget, source_size: Option<(i32, i32)
             // When client container is larger than or equal to source, stream at exact native source resolution.
             // When client container is smaller than source, scale down proportionally preserving exact aspect ratio.
             let fit = f64::min(1.0, f64::min(width as f64 / src_w as f64, height as f64 / src_h as f64));
+            // A very wide picture keeps its shape: the smallest height counts for both sides.
+            let fit = fit.max(f64::min(1.0, f64::max(320.0 / src_w as f64, 240.0 / src_h as f64)));
             width = ((src_w as f64 * fit).round() as i32) & !1;
             height = ((src_h as f64 * fit).round() as i32) & !1;
             width = width.clamp(320, 3840);

@@ -7,6 +7,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -141,7 +142,7 @@ class ElevationTests(unittest.TestCase):
                          [self.root.spend_root_job(1000, job) for job in (first, second, third, third)])
         # What the first one named still ends when the first one does.
         self.approve(["agent.run-privileged"], digests=[first])
-        self.root._root_jobs[1000][first] = (0, self.account)
+        self.root._root_jobs[1000][first] = (0, self.account, 0)
         self.approve(["agent.run-privileged"], digests=[second])
         self.assertEqual({second}, set(self.root._root_jobs[1000]))
         self.root.narrow_approvals(1000, {})
@@ -232,6 +233,19 @@ class ElevationTests(unittest.TestCase):
         self.assertTrue(self.root.spend_root_job(1000, first) and self.root.spend_root_job(1000, second))
         self.root.narrow_approvals(1000, {})
         self.assertFalse(self.root.spend_root_job(1000, first))
+
+    def test_an_approval_lasts_its_time_whatever_the_clock_says(self):
+        """Without SetClock: network time or the hardware clock moved it."""
+        year, up, day = 365 * 86400, 0.0, 0.0
+        for name, moved in (("a year back", -year), ("right", 0)):
+            with self.subTest(name), mock.patch.object(authorization.time, "time", side_effect=lambda: day), \
+                    mock.patch.object(authorization.time, "clock_gettime", side_effect=lambda _clock: up):
+                day, up = 1_798_034_700.0, 1000.0
+                self.approve(["settings.system"])
+                day, up = day + moved, up + 14 * 60
+                self.assertTrue(self.root.session_elevation_active(1000, ("settings.system",)))
+                up += 2 * 60
+                self.assertFalse(self.root.session_elevation_active(1000, ("settings.system",)))
 
     def test_revoking_closes_and_never_lengthens(self):
         opened = self.approve(["settings.system", "disk.manage", "disk.recovery-key"])["expiresAt"]

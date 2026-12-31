@@ -67,6 +67,9 @@ export class AgentInstalledDiscovery {
     return shard;
   }
 
+  /** The states of the desktop's own parts (panel, widgets), which belong to no app. */
+  async shellStates() { return (await this.catalogue()).sources.ui?.shellFeatures?.states || []; }
+
   /** The installed manifest.json, read once and again only when the file changes. */
   async docsManifest() {
     const file = path.join(this.docsRoot, "manifest.json");

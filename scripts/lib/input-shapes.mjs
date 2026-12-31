@@ -34,6 +34,35 @@ export function schemaConstants(file) {
   };
 }
 
+/** The expression with every zod schema it names written out, so a reader sees the fields and not a name.
+ * Other constants (a limit, a list) stay as they are. `tidy` makes one line of an inserted source. */
+export function expandedSchema(expression, constants, tidy = (text) => text, depth = 0) {
+  if (!expression || depth >= 8) return expression;
+  const { parseExpression } = require("@babel/parser");
+  let tree;
+  try { tree = parseExpression(expression); } catch { return expression; }
+  const named = [];
+  const visit = (node, before = "") => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { node.forEach((item) => visit(item)); return; }
+    if (node.type === "Identifier") {
+      const found = node.name === "z" ? null : constants(node.name);
+      if (found && /^z\s*\./u.test(found.expression)) named.push({ start: node.start, end: node.end, text: before + expandedSchema(tidy(found.expression), found.constants, tidy, depth + 1) });
+      return;
+    }
+    if (/Function/u.test(node.type || "")) return;
+    for (const [part, value] of Object.entries(node)) {
+      if (["loc", "extra", "errors", "comments"].includes(part)) continue;
+      if (!node.computed && ((part === "key" && node.type === "ObjectProperty") || (part === "property" && node.type === "MemberExpression"))) continue;
+      visit(value, node.shorthand && part === "value" ? `${node.key.name}: ` : ""); // `{ provider }` is `{ provider: provider }`
+    }
+  };
+  visit(tree);
+  let out = expression;
+  for (const at of named.sort((a, b) => b.start - a.start)) out = `${out.slice(0, at.start)}${at.text}${out.slice(at.end)}`;
+  return out;
+}
+
 export function zodInputs(expression, constants = () => null) {
   if (!expression) return [];
   const { parseExpression } = require("@babel/parser");
@@ -144,6 +173,11 @@ export function declaredInputs(metadata, name) {
   if (literal.replace(pair, "").replace(/[,\s]/gu, "")) throw new Error(`${name} must be a plain object of texts: ${literal.trim().slice(0, 120)}`);
   return Object.fromEntries([...literal.matchAll(pair)].map((m) => [m[1] ?? m[2] ?? m[3], m[4] ?? m[5]]));
 }
+
+/** Names of the marks that say who wrote or made something (system-ui-server/src/server/helpers/whose-words.js). */
+const WRITER_MARKS = new Set(["own", "isOwn", "ownWords", "writtenBy", "writer", "createdBy", "madeBy", "byPerson", "fromPerson", "outsideText"]);
+/** Inputs that say who wrote something: the server works that out from who is calling, a request can't. */
+export const claimedMarks = ({ id, inputs }) => inputs.filter(({ key }) => WRITER_MARKS.has(last(key))).map(({ key }) => `${id}: "${key}" lets the caller say who wrote something; take it from whose-words.js`);
 
 const last = (key) => key.replace(/\[\]/gu, "").split(".").pop() || "";
 const wordsOf = (key) => last(key).replace(/([a-z0-9])([A-Z])/gu, "$1 $2").toLowerCase().split(/[^a-z0-9]+/u);

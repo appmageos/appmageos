@@ -9,6 +9,8 @@ import {
   RpcTimeoutError,
 } from "../../../system-ui-server/src/client/core/RpcClient.js";
 import { NativeTransport } from "../../../system-ui-server/src/client/core/NativeTransport.js";
+import { MAX_MESSAGE_BYTES } from "../../../system-ui-server/src/client/core/MessageSize.js";
+import { MAX_FRAME_BYTES } from "../../src/gateway/RawFrameCodec.js";
 import { HttpRpcTransport } from "../../../system-ui-server/src/client/core/HttpRpcTransport.js";
 
 class EventSocket {
@@ -347,6 +349,116 @@ test("NativeTransport applies bounded WebSocket backpressure", async () => {
   assert.equal(socket.sent.some((frame) => frame.topic === "progress"), true);
 });
 
+test("a full socket never keeps the page from running, and all that waited is sent in order", async () => {
+  FakeWebSocket.instances.length = 0;
+  const transport = new NativeTransport({ WebSocketImpl: FakeWebSocket, reconnect: false, maxBufferedAmount: 10 });
+  const socket = FakeWebSocket.instances[0];
+  socket.open();
+  let full = true, looks = 0;
+  // As in a page: the socket empties only when the event loop comes round. A loop of microtasks is ended here, so that the test can say so.
+  Object.defineProperty(socket, "bufferedAmount", { configurable: true, get: () => (full && ++looks < 5000 ? 11 : 0) });
+  setTimeout(() => { full = false; }, 20);
+  for (const value of [1, 2, 3]) transport.emit("progress", { value });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(looks < 100, `the full socket was looked at ${looks} times`);
+  assert.deepEqual(socket.sent.filter((frame) => frame.topic === "progress").map((frame) => frame.data.value), [1, 2, 3]);
+  transport.disconnect();
+});
+
+test("what waits for a full socket still goes out when more is sent or the connection comes back", async () => {
+  FakeWebSocket.instances.length = 0;
+  const transport = new NativeTransport({ WebSocketImpl: FakeWebSocket, reconnect: false, maxBufferedAmount: 10 });
+  const first = FakeWebSocket.instances[0];
+  first.open();
+  first.bufferedAmount = 11;
+  transport.emit("progress", { value: 1 });
+  first.close(1006, "lost");
+  transport.connect();
+  const second = FakeWebSocket.instances[1];
+  second.bufferedAmount = 11;
+  second.open();
+  transport.emit("progress", { value: 2 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  second.bufferedAmount = 0;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(second.sent.filter((frame) => frame.topic === "progress").map((frame) => frame.data.value), [1, 2]);
+  transport.disconnect();
+});
+
+test("waiting for a full socket stops with the connection, and what waits has a limit", async () => {
+  FakeWebSocket.instances.length = 0;
+  const transport = new NativeTransport({ WebSocketImpl: FakeWebSocket, reconnect: false, maxBufferedAmount: 10, maxQueueBytes: 1000 });
+  const socket = FakeWebSocket.instances[0];
+  socket.open();
+  let looks = 0;
+  Object.defineProperty(socket, "bufferedAmount", { configurable: true, get: () => { looks++; return 11; } });
+  let refused = null;
+  for (let value = 0; value < 200 && !refused; value++) {
+    try { transport.emit("progress", { value }); } catch (error) { refused = error; }
+  }
+  assert.equal(refused?.code, "TRANSPORT_BACKPRESSURE");
+  assert.throws(() => transport.sendRequest({ id: 7, method: "FilesRpc.append", params: { text: "x".repeat(1000) } }), { code: "TRANSPORT_BACKPRESSURE" });
+  assert.equal(transport.inFlight.has(7), false);
+  assert.ok(transport.queueBytes <= 1000, `${transport.queueBytes} bytes wait`);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.ok(looks > 1);
+  socket.close(1006, "lost");
+  const atClose = looks;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(looks, atClose);
+  assert.equal(transport.drainTimer, null);
+  transport.disconnect();
+});
+
+test("a request that was told to have failed is never sent afterwards", async () => {
+  FakeWebSocket.instances.length = 0;
+  const transport = new NativeTransport({ WebSocketImpl: FakeWebSocket, reconnect: false, maxBufferedAmount: 10 });
+  const client = new RpcClient(transport, appClient(), { requestTimeoutMs: 0, errorHandler: { default() {} } });
+  const first = FakeWebSocket.instances[0];
+  first.open();
+  first.bufferedAmount = 11;
+  const waiting = client.call("FilesRpc.append", { text: "once" });
+  transport.emit("progress", { value: 1 });
+  first.close(1006, "lost");
+  await assert.rejects(waiting, (error) => error.code === "TRANSPORT_DISCONNECTED" && error.retryable);
+  transport.connect();
+  const second = FakeWebSocket.instances[1];
+  second.open();
+  const again = client.call("FilesRpc.append", { text: "once" });
+  assert.equal(second.sent.filter((frame) => frame.type === "request").length, 1);
+  assert.equal(second.sent.filter((frame) => frame.topic === "progress").length, 1);
+  second.message({ v: 1, type: "result", id: second.sent.find((frame) => frame.type === "request").id, result: 1 });
+  assert.equal(await again, 1);
+  assert.equal(transport.queueBytes, 0);
+  transport.disconnect();
+});
+
+test("when the runtime is lost, only the requests the gateway had fail; the others are answered by the new one", async () => {
+  FakeWebSocket.instances.length = 0;
+  const transport = new NativeTransport({ WebSocketImpl: FakeWebSocket, reconnect: false, maxBufferedAmount: 10 });
+  const client = new RpcClient(transport, appClient(), { requestTimeoutMs: 0, errorHandler: { default() {} } });
+  const socket = FakeWebSocket.instances[0];
+  socket.open();
+  const failed = [], done = [];
+  const call = (name) => client.call("FilesRpc.append", { name }).then(() => done.push(name), () => failed.push(name));
+  call("before");
+  const received = socket.sent.length;
+  call("under way");
+  socket.bufferedAmount = 11;
+  call("waiting");
+  socket.message({ v: 1, type: "gateway:upstream-lost", received });
+  await Promise.resolve(); await Promise.resolve();
+  assert.deepEqual(failed, ["before"]);
+  socket.bufferedAmount = 0;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const requests = socket.sent.filter((frame) => frame.type === "request");
+  assert.deepEqual(requests.map((frame) => frame.params.name), ["before", "under way", "waiting"]);
+  for (const { id } of requests.slice(1)) socket.message({ v: 1, type: "result", id, result: true });
+  await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.deepEqual(done, ["under way", "waiting"]);
+  transport.disconnect();
+});
+
 test("HttpRpcTransport preserves the RPC contract and authentication", async () => {
   let request;
   const transport = new HttpRpcTransport({
@@ -365,4 +477,31 @@ test("HttpRpcTransport preserves the RPC contract and authentication", async () 
   assert.equal(request.url, "/rpc");
   assert.equal(request.options.headers.authorization, "Bearer signed-session");
   assert.equal(JSON.parse(request.options.body).method, "AnswerRpc.get");
+});
+
+test("a message the gateway would not take is refused before it is sent, and the connection and other calls stay", async () => {
+  assert.equal(MAX_MESSAGE_BYTES, MAX_FRAME_BYTES);
+  FakeWebSocket.instances = [];
+  // As in the app: a socket that is free takes the message at once, whatever its size.
+  const transport = new NativeTransport({ url: "ws://localhost/runtime", WebSocketImpl: FakeWebSocket, refreshSession: false, reconnect: false });
+  const socket = FakeWebSocket.instances[0];
+  socket.open();
+  const client = new RpcClient(transport, null, { errorHandler: { default() {} } });
+  const waiting = client.call("Test.waits", {});
+  const plain = { code: "PAYLOAD_TOO_LARGE", message: "This is too much to send at once. Choose less and try again." };
+  // Fewer characters than the limit, more bytes.
+  const long = Array.from({ length: 20_000 }, (_, i) => `/home/user/${"\u0b86".repeat(300)}/${i}.jpg`);
+  assert.ok(JSON.stringify(long).length < MAX_MESSAGE_BYTES);
+  await assert.rejects(client.call("Test.copy", { long }), plain);
+  assert.throws(() => transport.emit("test.event", { long }), plain);
+  assert.deepEqual([...transport.inFlight.keys()], [1], "the refused one waits for nothing");
+  assert.deepEqual(Object.keys(client.callbacks), ["1"]);
+  assert.equal(socket.readyState, 1);
+  assert.deepEqual(socket.sent.map((frame) => frame.method), ["Test.waits"]);
+  globalThis.translationManager = { t: (key) => `[${key}]` };
+  try { await assert.rejects(client.call("Test.copy", { long }), { message: `[${plain.message}]` }); } finally { delete globalThis.translationManager; }
+  socket.message({ v: 1, type: "result", id: 1, result: "answered" });
+  assert.equal(await waiting, "answered");
+  client.destroy();
+  transport.disconnect();
 });

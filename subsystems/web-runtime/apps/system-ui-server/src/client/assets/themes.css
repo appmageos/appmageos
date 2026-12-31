@@ -282,7 +282,7 @@
     --os-shadow-md:   0 4px 16px rgba(0, 0, 0, 0.10);
     --os-shadow-lg:   0 8px 24px rgba(0, 0, 0, 0.14);
     --os-shadow-xl:   0 16px 48px rgba(0, 0, 0, 0.18);
-    --os-shadow-focus: 0 0 0 3px rgba(79, 70, 229, 0.25);
+    --os-shadow-focus: var(--os-focus-ring);
     --os-shadow-glow:  none;
 
     /* ── Interactive Sizing ── */
@@ -539,7 +539,7 @@
   --os-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.02);
   --os-shadow-md: 0 4px 16px -2px rgba(0, 0, 0, 0.06), 0 2px 6px -1px rgba(0, 0, 0, 0.03);
   --os-shadow-lg: 0 16px 40px -4px rgba(0, 0, 0, 0.08), 0 4px 12px -2px rgba(0, 0, 0, 0.03);
-  --os-shadow-focus: 0 0 0 3px rgba(79, 70, 229, 0.25);
+  --os-shadow-focus: var(--os-focus-ring);
   --os-shadow-glow: none;
   --os-texture-surface: none;
   --os-texture-blend: normal;
@@ -994,7 +994,7 @@
   --os-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.5);
   --os-shadow-md: 0 6px 20px rgba(0, 0, 0, 0.6);
   --os-shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.7);
-  --os-shadow-focus: 0 0 0 3px rgba(59, 130, 246, 0.45);
+  --os-shadow-focus: var(--os-focus-ring);
   --os-shadow-glow: none;
   --os-texture-surface: none;
   --os-texture-blend: normal;
@@ -1457,7 +1457,7 @@
   [data-theme] select:focus {
     outline: none !important;
     border-color: var(--os-accent, #8b5cf6) !important;
-    box-shadow: var(--os-shadow-focus, 0 0 0 3px rgba(139, 92, 246, 0.28)) !important;
+    box-shadow: var(--os-shadow-focus) !important;
   }
 
   /* Range sliders, checkboxes and radio toggles */
@@ -2281,6 +2281,21 @@
 [data-system-indicators] .os-wifi-off {
   color: var(--os-indicator-inactive, var(--os-text-muted, #94a3b8));
   opacity: 0.45;
+}
+
+/* Connected, but no internet, or the network wants a sign-in (the connectivity signal): a mark on the icon,
+   not only its colour. */
+[data-system-indicators] :is(.os-net-no-internet, .os-net-sign-in) {
+  position: relative;
+  color: var(--bs-warning, #f59e0b);
+}
+[data-system-indicators] :is(.os-net-no-internet, .os-net-sign-in)::after {
+  content: "!";
+  position: absolute;
+  inset-block-end: -0.2em;
+  inset-inline-end: -0.3em;
+  font: 800 0.7em/1 var(--os-font-ui, sans-serif);
+  color: inherit;
 }
 
 /* Joining a Wi-Fi network (WifiJoin.js wifiLinkState "connecting", from NetworkService's state):
@@ -3285,7 +3300,7 @@
   font-size: 11px;
   font-weight: 500;
   background: rgba(255, 255, 255, 0.06);
-  border-left: 3px solid #3b82f6;
+  border-inline-start: 3px solid #3b82f6;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3299,7 +3314,7 @@
   outline: 2px solid #ffffff;
 }
 .calendar-event-chip.all-day {
-  border-left: none;
+  border-inline-start: none;
   font-weight: 600;
 }
 .chip-color-dot {
@@ -3341,7 +3356,7 @@
 .time-gutter-header {
   width: 64px;
   flex-shrink: 0;
-  border-right: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
+  border-inline-end: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
 }
 .time-grid-day-header {
   flex: 1;
@@ -3349,7 +3364,7 @@
   flex-direction: column;
   align-items: center;
   padding: 8px 4px;
-  border-right: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
+  border-inline-end: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
 }
 .header-weekday {
   font-size: 11px;
@@ -3387,7 +3402,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-right: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
+  border-inline-end: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
 }
 .time-grid-allday-cols {
   flex: 1;
@@ -3395,7 +3410,7 @@
 }
 .allday-day-col {
   flex: 1;
-  border-right: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
+  border-inline-end: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
   padding: 2px 4px;
   display: flex;
   flex-direction: column;
@@ -3426,7 +3441,7 @@
 .time-grid-gutter {
   width: 64px;
   flex-shrink: 0;
-  border-right: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
+  border-inline-end: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
 }
 .hour-slot-label {
   height: 60px;
@@ -3446,7 +3461,7 @@
 .time-grid-day-column {
   flex: 1;
   position: relative;
-  border-right: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
+  border-inline-end: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
   background: var(--os-surface-0, #141418);
   cursor: pointer;
 }
@@ -3467,7 +3482,7 @@
 .current-time-line::before {
   content: "";
   position: absolute;
-  left: -4px;
+  inset-inline-start: -4px;
   top: -3px;
   width: 8px;
   height: 8px;
@@ -3478,7 +3493,7 @@
 .time-grid-event-card {
   position: absolute;
   background: var(--os-surface-2, rgba(30, 41, 59, 0.9));
-  border-left: 3px solid #3b82f6;
+  border-inline-start: 3px solid #3b82f6;
   border-radius: 4px;
   padding: 4px 6px;
   font-size: 11px;
@@ -3492,6 +3507,28 @@
 .time-grid-event-card:hover {
   filter: brightness(1.12);
   z-index: 30;
+}
+.event-card-resize-handle {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  height: 7px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.event-card-resize-handle::after {
+  content: "";
+  position: absolute;
+  inset-inline: calc(50% - 10px);
+  inset-block-end: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0;
+  transition: opacity var(--os-motion-duration-fast) var(--os-motion-easing-standard);
+}
+.time-grid-event-card:hover .event-card-resize-handle::after {
+  opacity: 0.6;
 }
 .time-grid-event-card.selected {
   outline: 2px solid #ffffff;
@@ -3548,7 +3585,7 @@
   padding: 12px 16px;
   background: var(--os-surface-1, rgba(255, 255, 255, 0.03));
   border: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.06));
-  border-left: 4px solid #3b82f6;
+  border-inline-start: 4px solid #3b82f6;
   border-radius: var(--os-card-radius);
   cursor: pointer;
   transition: background var(--os-motion-duration-fast) var(--os-motion-easing-standard), border-color var(--os-motion-duration-fast) var(--os-motion-easing-standard);
@@ -3826,3 +3863,16 @@
 .os-panel-clock { flex-shrink: 0; }
 .os-panel-clock-time { white-space: nowrap; }
 .panel-left .os-panel-clock-time, .panel-right .os-panel-clock-time { white-space: normal; }
+/* The sign at the end of a date field opens its calendar; a click anywhere else lets a person type (core/DateFields.js).
+   It is drawn from lines (the bar on top, the bottom, both sides, a day), because a picture can't take the theme's colour. */
+:root:root input:is([type="date"], [type="datetime-local"]) {
+  --sign: linear-gradient(var(--os-accent, #8b5cf6), var(--os-accent, #8b5cf6));
+  background-image: var(--sign), var(--sign), var(--sign), var(--sign), var(--sign) !important;
+  background-repeat: no-repeat !important;
+  background-size: 13px 3px, 13px 1px, 1px 12px, 1px 12px, 3px 3px !important;
+  background-position: right 9px top calc(50% - 5px), right 9px top calc(50% + 6px), right 21px center, right 9px center, right 12px top calc(50% + 2px) !important;
+  padding-inline-end: 30px !important; min-inline-size: 9.5em; /* the date and the sign beside it */
+}
+:root:root input:is([type="date"], [type="datetime-local"]):dir(rtl) {
+  background-position: left 9px top calc(50% - 5px), left 9px top calc(50% + 6px), left 21px center, left 9px center, left 12px top calc(50% + 2px) !important;
+}

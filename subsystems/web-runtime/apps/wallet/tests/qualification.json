@@ -4,11 +4,27 @@
   "operationInventory": {
     "status": "reviewed",
     "scope": "all-user-visible-jobs",
-    "sourceDigest": "sha256:4ca534a0bb12a33f6916dc4ae2f603a87f90ae5b4836e8f1fd9af531e6e71565",
+    "sourceDigest": "sha256:dfbec8604b01b84bcc8db73c498ffe342e78b94ef3a9d09aee4f76a8ac9b908b",
     "reviewedSources": [
       {
         "path": "subsystems/web-runtime/apps/wallet/src/client/WalletModel.js",
-        "digest": "sha256:65d18c2f0c3c845166fd551e6597e4f41ca6f0264aca0b69bd8065f6b848bd35"
+        "digest": "sha256:c46c5f3135bc7579a267b3a8ad5c9bbc8e44746f0a0fe66c26f166840ada7e4c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/wallet/src/client/WalletWords.js",
+        "digest": "sha256:dcc5764afa93b8471a24daa0f6298aae622814c0b11805ef4d36a2b0b00bb5a3"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/wallet/src/client/CredentialAddress.js",
+        "digest": "sha256:74a6d590892acb271997dee2348d9083485c7870d0f73cfd8f6d9897f8ae8e97"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/wallet/src/client/components/WalletImportDialog.js",
+        "digest": "sha256:68b749a9160a01d62859daac0bc3dd8131e7a5df49014b3a418bec2771471fa9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/saved-login.js",
+        "digest": "sha256:0385f66833cc83682d51149f8b75cabe4736ed533d9dc923facf2c4ccb7795a3"
       }
     ],
     "jobs": [
@@ -130,7 +146,7 @@
       },
       {
         "id": "request-unlock",
-        "summary": "Open the unlock prompt for a locked keyring; the user types the passphrase. Completion is read from wallet.request after the keyring service confirms.",
+        "summary": "Open the unlock prompt for a locked keyring; the user types the passphrase, or only presses Unlock for the default keyring, which has none. Completion is read from wallet.request after the keyring service confirms.",
         "execution": {
           "kind": "semantic-command",
           "reference": "wallet.database.unlock.request"
@@ -164,7 +180,7 @@
       },
       {
         "id": "request-compose-credential",
-        "summary": "Open the add or edit credential dialog with label, username and URL prefilled; the user types the secret.",
+        "summary": "Open the add or edit credential dialog with label, username and URL prefilled; the user types the secret, or the window makes one (generate) that the user saves.",
         "execution": {
           "kind": "semantic-command",
           "reference": "wallet.credential.compose.request"
@@ -177,7 +193,7 @@
         "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
         "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-compose-credential.json",
         "humanApproval": true,
-        "limitations": "Same two-step verification; an edit dialog holds the stored secret in the window exactly like the Edit button."
+        "limitations": "Same two-step verification; an edit dialog never holds the stored secret: an empty field keeps it."
       },
       {
         "id": "request-reveal-secret",
@@ -194,7 +210,7 @@
         "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
         "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-reveal-secret.json",
         "humanApproval": true,
-        "limitations": "Two-step verification: the approval prompt is rendered, then the outcome is read from wallet.request."
+        "limitations": "Two-step verification: the approval prompt is rendered, then the outcome is read from wallet.request. Allow is followed by the person's own login password, so the shown password is proven in the human-assisted run; the automatic run proves that nothing is shown without it."
       },
       {
         "id": "request-copy-credential",
@@ -211,7 +227,7 @@
         "test": "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
         "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-copy-credential.json",
         "humanApproval": true,
-        "limitations": "The live test compares a hash of what reached the clipboard with the expected value; it never exports the value."
+        "limitations": "As for showing: the login password comes first, so the copy is proven in the human-assisted run by a hash of the clipboard; the value is never exported."
       },
       {
         "id": "request-open-credential-url",
@@ -229,6 +245,23 @@
         "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-open-credential-url.json",
         "humanApproval": true,
         "limitations": "The live test replaces window.open with a recorder so no real page opens."
+      },
+      {
+        "id": "request-import",
+        "summary": "Open the dialog that imports logins from another password manager's CSV file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "wallet.import.request"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "wallet.import.request"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/wallet/tests/wallet-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Wallet/request-import.json",
+        "humanApproval": true,
+        "limitations": "The live run gives the path the file chooser would return; choosing the file by hand is not driven."
       },
       {
         "id": "add-database-reference",
@@ -286,7 +319,12 @@
         "files": [
           "subsystems/web-runtime/apps/wallet/package.json",
           "subsystems/web-runtime/apps/wallet/tests/wallet-agent-control.test.js",
-          "subsystems/web-runtime/apps/wallet/tests/helpers/wallet-component-fixture.js"
+          "subsystems/web-runtime/apps/wallet/tests/helpers/wallet-component-fixture.js",
+          "subsystems/web-runtime/apps/wallet/tests/wallet-everyday.test.js",
+          "subsystems/web-runtime/apps/wallet/tests/wallet-reauth.test.js",
+          "subsystems/web-runtime/apps/wallet/tests/wallet-lock-state.test.js",
+          "subsystems/web-runtime/apps/wallet/tests/wallet-titlebar.test.js",
+          "subsystems/web-runtime/apps/wallet/tests/wallet-accessible-names.test.js"
         ],
         "gates": [
           "host",
@@ -308,7 +346,8 @@
           "request-copy-credential",
           "request-open-credential-url",
           "add-database-reference",
-          "remove-database-reference"
+          "remove-database-reference",
+          "request-import"
         ]
       },
       {
@@ -323,8 +362,12 @@
         ],
         "files": [
           "scripts/just/test-wallet-live.sh",
-          "scripts/test/wallet-live-contract.mjs",
-          "scripts/test/appmage-live-lib.mjs"
+          "scripts/lib/live-contract-run.sh",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/live-contract-window.mjs",
+          "scripts/test/owned-app-fixture.mjs",
+          "scripts/test/wallet-live-contract.mjs"
         ],
         "gates": [
           "human-binding",
@@ -348,8 +391,12 @@
         ],
         "files": [
           "scripts/just/test-wallet-live.sh",
-          "scripts/test/wallet-live-contract.mjs",
-          "scripts/test/appmage-live-lib.mjs"
+          "scripts/lib/live-contract-run.sh",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/live-contract-window.mjs",
+          "scripts/test/owned-app-fixture.mjs",
+          "scripts/test/wallet-live-contract.mjs"
         ],
         "gates": [
           "semantic",
@@ -358,25 +405,125 @@
           "cleanup"
         ],
         "jobs": [
-          "request-copy-credential"
+          "request-copy-credential",
+          "request-reveal-secret"
         ],
         "requiresHuman": true
       },
       {
         "id": "installed",
         "kind": "live",
-        "argv": ["just", "test-wallet-live", "{instance}", "{uid}"],
+        "argv": [
+          "just",
+          "test-wallet-live",
+          "{instance}",
+          "{uid}"
+        ],
         "files": [
           "scripts/just/test-wallet-live.sh",
-          "scripts/test/wallet-live-contract.mjs",
+          "scripts/lib/live-contract-run.sh",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/live-contract-window.mjs",
+          "scripts/test/owned-app-fixture.mjs",
+          "scripts/test/wallet-live-contract.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "list-databases",
+          "select-database",
+          "lock-database",
+          "search-credentials",
+          "list-credentials",
+          "read-request-outcome",
+          "delete-credential",
+          "add-database-reference",
+          "remove-database-reference"
+        ]
+      },
+      {
+        "id": "installed-person",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-wallet-live",
+          "{instance}",
+          "{uid}",
+          "person"
+        ],
+        "files": [
+          "scripts/just/test-wallet-live.sh",
+          "scripts/lib/live-contract-run.sh",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/live-contract-window.mjs",
+          "scripts/test/owned-app-fixture.mjs",
+          "scripts/test/wallet-live-contract.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "request-unlock",
+          "request-compose-credential",
+          "request-open-credential-url",
+          "request-import",
+          "request-create-database"
+        ],
+        "requiresHuman": true
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Wallet"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
           "scripts/test/appmage-live-lib.mjs"
         ],
-        "gates": ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"],
+        "gates": [
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
         "jobs": [
-          "list-databases", "select-database", "lock-database", "search-credentials",
-          "list-credentials", "read-request-outcome", "delete-credential", "request-unlock",
-          "request-create-database", "request-compose-credential", "request-reveal-secret",
-          "request-open-credential-url", "add-database-reference", "remove-database-reference"
+          "list-databases",
+          "select-database",
+          "lock-database",
+          "search-credentials",
+          "list-credentials",
+          "read-request-outcome",
+          "delete-credential",
+          "request-unlock",
+          "request-create-database",
+          "request-compose-credential",
+          "request-reveal-secret",
+          "request-copy-credential",
+          "request-open-credential-url",
+          "request-import",
+          "add-database-reference",
+          "remove-database-reference"
         ]
       }
     ]

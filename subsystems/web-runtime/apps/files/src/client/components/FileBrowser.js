@@ -1,6 +1,11 @@
-import { DesktopComponentBase, path, fileTypes, fieldOwnsKey } from "@appmage/app-sdk";
+import { FolderTree, outermost, ownItems } from "../FolderTree.js";
+import { DesktopComponentBase, PictureThumbnails, path, fileTypes, fieldOwnsKey } from "@appmage/app-sdk";
+import { copiedFiles, copyFiles, droppedFilePaths, filesForMenu, seenFiles, setMenuKeyTarget } from "@appmage/app-sdk/component";
+import { printKind } from "../FilePrint.js";
 import { openQuickLook } from "../QuickLookOpen.js";
-import { overlayBus } from "@appmage/app-sdk/hosting";
+import { acceptDrops, dropMode, toUriList } from "../filesDrop.js";
+import { compareNames, formatBytes } from "../filesText.js";
+import { fileOutcomeText, fileReason, taskOutcome } from "@appmage/app-sdk/tasks";
 import { watchSessionFormats, sessionFormatsTag } from "@appmage/app-sdk/region-formats";
 export class FileBrowser extends DesktopComponentBase {
   static styles = `
@@ -40,6 +45,7 @@ export class FileBrowser extends DesktopComponentBase {
     .ofm-browser-item:hover {
       background: rgba(255, 255, 255, 0.05);
     }
+    .ofm-drop-target { outline: 2px solid var(--os-accent, var(--bs-primary)); outline-offset: -2px; }
     .ofm-browser-item[data-selected="true"] {
       background: rgba(138, 43, 226, 0.25);
       border: 1px solid rgba(138, 43, 226, 0.4);
@@ -68,6 +74,12 @@ export class FileBrowser extends DesktopComponentBase {
       align-items: center;
       justify-content: center;
     }
+    /* The preview takes the icon's place in the same box: nothing moves. */
+    .ofm-browser-grid .ofm-icon-wrapper { block-size: 64px; inline-size: 72px; }
+    .ofm-icon-wrapper[data-preview="true"] > .ofm-item-icon, .ofm-icon-wrapper[data-preview="true"] > .ofm-list-icon { visibility: hidden; }
+    .ofm-icon-wrapper > .os-file-preview { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: contain; pointer-events: none; }
+    .ofm-list-name-col .ofm-icon-wrapper, .ofm-tree-item .ofm-icon-wrapper { block-size: 26px; inline-size: 26px; flex: none; }
+    .ofm-browser-grid .os-file-preview { border-radius: var(--os-radius-sm); }
     .ofm-symlink-badge {
       position: absolute;
       inset-block-end: -2px;
@@ -228,7 +240,11 @@ export class FileBrowser extends DesktopComponentBase {
     .ofm-tree-item[data-selected="true"] {
       background: rgba(138, 43, 226, 0.25);
     }
+    .ofm-trash-bar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-block-end: 10px; }
     .ofm-tree-expander {
+      background: transparent;
+      border: 0;
+      padding: 0;
       font-size: 0.8rem;
       inline-size: 16px;
       display: inline-grid;
@@ -253,6 +269,19 @@ export class FileBrowser extends DesktopComponentBase {
       block-size: 200px;
       color: var(--fm-text-muted);
     }
+    .ofm-search-again {
+      border: 1px solid var(--fm-border);
+      border-radius: var(--os-radius-xs);
+      background: transparent;
+      color: var(--os-text-primary);
+      font: inherit;
+      padding: 6px 16px;
+      cursor: pointer;
+      transition: background var(--os-motion-duration-base);
+    }
+    .ofm-search-again:hover:not(:disabled) { background: color-mix(in srgb, var(--os-text-primary) 10%, transparent); }
+    .ofm-search-again:active:not(:disabled) { background: color-mix(in srgb, var(--os-text-primary) 18%, transparent); }
+    .ofm-search-again:disabled { opacity: 0.5; cursor: default; }
     .ofm-empty-state i {
       font-size: 3rem;
     }
@@ -275,6 +304,30 @@ export class FileBrowser extends DesktopComponentBase {
     this.sortBy = "name";
     this.sortOrder = "asc";
     this.applyStyles("FileBrowser-style", this.constructor.styles);
+  }
+  /** The folders that are open in the tree view (made when it is first used). */
+  get tree() {
+    return this._tree ||= new FolderTree({
+      list: async directoryPath => (await this.rpc("FileManagerRpc.listDirectory", { directoryPath, showHidden: this.app.showHidden })).files || [],
+      changed: () => { if (this.viewMode === "tree" && this.container && !this._isEditingInline) this.redrawTree(); },
+      failed: (target, error) => { this.log.warn("A folder in the tree did not open", { code: error?.code }); void this.reportNotOpened(target, error); }
+    });
+  }
+  /** Draws the tree again; the focus and the selection stay on the same files, where these are still shown. */
+  redrawTree() {
+    const focused = this.items[this.focusedIndex]?.path, anchor = this.items[this.lastSelectedIndex]?.path;
+    this.render();
+    const at = target => target ? this.items.findIndex(item => item.path === target) : -1;
+    this.focusedIndex = at(focused); this.lastSelectedIndex = at(anchor);
+    const shown = new Set(this.items.map(item => item.path));
+    this.selectedIds = new Set([...this.selectedIds].filter(target => shown.has(target)));
+    this.app.handleSelectionChanged(this.items.filter(item => this.selectedIds.has(item.path)));
+    this.updateSelections();
+    this.renderFocus();
+  }
+  get inTrash() {
+    const trash = this.app?.sidebar?.trashPath, at = this.app?.currentPath || "";
+    return Boolean(trash && (at === trash || at.startsWith(`${trash}/`))) || at.includes(".local/share/Trash/files");
   }
   async initialize() {
     this.container = this.el("div", "ofm-browser");
@@ -310,6 +363,7 @@ export class FileBrowser extends DesktopComponentBase {
     window.addEventListener("pointerdown", this._onWindowPointerDown);
     // Bind Container empty-space Context Menu
     this.container.addEventListener("contextmenu", (e) => this.handleContainerContextMenu(e));
+    this._offMenuKey = setMenuKeyTarget(this.container, () => this.menuKeyItem());
     // Sync badges come when the sync state answers (setItems redraws then); the
     // browser does not hold the Files window's mount for it.
     this.render();
@@ -368,6 +422,12 @@ export class FileBrowser extends DesktopComponentBase {
   }
   setViewMode(mode) {
     this.viewMode = mode;
+    if (mode !== "tree" && this.items.some(item => item.treeDepth)) {
+      this.items = ownItems(this.items);
+      this.focusedIndex = this.lastSelectedIndex = -1;
+      const own = new Set(this.items.map(item => item.path));
+      if ([...this.selectedIds].some(target => !own.has(target))) this.clearSelection();
+    }
     this.render();
   }
   setItems(items, append = false) {
@@ -378,6 +438,7 @@ export class FileBrowser extends DesktopComponentBase {
       this.selectedIds.clear();
       this.focusedIndex = -1;
       this.lastSelectedIndex = -1;
+      this._tree?.shown(this.app.currentPath);
     }
     // The listing draws at once; sync badges redraw it only when the sync state
     // changed (it used to wait for two storage calls before the folder appeared at all).
@@ -410,46 +471,55 @@ export class FileBrowser extends DesktopComponentBase {
     );
     this.container.appendChild(errorView);
   }
+  /** What stands in the place of results while a search goes on, was stopped or failed; null when it ended and found nothing. */
+  renderSearchWithoutResults() {
+    const model = this.app?.searchModel, phase = model?.current?.phase;
+    if (!["running", "cancelled", "failed"].includes(phase)) return null;
+    const view = this.el("div", "ofm-empty-state");
+    const text = phase === "failed" ? this.t("The search didn't work.") : phase === "running" ? this.t("Searching…") : this.t("Cancelled");
+    view.append(this.el("i", phase === "failed" ? "bi bi-exclamation-triangle" : "bi bi-search"), this.el("span", "", text));
+    if (phase !== "failed") return view;
+    view.setAttribute("role", "alert");
+    const again = this.el("button", "ofm-search-again", this.t("Try again"));
+    again.type = "button";
+    again.addEventListener("click", () => { again.disabled = true; void model.retry(); });
+    view.append(again);
+    return view;
+  }
   sortItems() {
     if (!this.items || this.items.length === 0) return;
-    this.items.sort((a, b) => {
+    const sort = items => items.sort((a, b) => {
       // Directories are always grouped first
       if (a.isDir && !b.isDir) return -1;
       if (!a.isDir && b.isDir) return 1;
-      let valA, valB;
-      if (this.sortBy === "name") {
-        valA = (a.name || "").toLowerCase();
-        valB = (b.name || "").toLowerCase();
-      } else if (this.sortBy === "size") {
-        valA = Number(a.size) || 0;
-        valB = Number(b.size) || 0;
-      } else if (this.sortBy === "type") {
-        valA = this.getFileTypeDesc(a.name).toLowerCase();
-        valB = this.getFileTypeDesc(b.name).toLowerCase();
-      } else if (this.sortBy === "date") {
-        valA = Number(a.mtime) || 0;
-        valB = Number(b.mtime) || 0;
-      } else {
-        valA = (a.name || "").toLowerCase();
-        valB = (b.name || "").toLowerCase();
-      }
-      if (valA < valB) return this.sortOrder === "asc" ? -1 : 1;
-      if (valA > valB) return this.sortOrder === "asc" ? 1 : -1;
-      return 0;
+      const by = {
+        size: () => (Number(a.size) || 0) - (Number(b.size) || 0),
+        date: () => (Number(a.mtime) || 0) - (Number(b.mtime) || 0),
+        type: () => compareNames(this.getFileTypeDesc(a.name), this.getFileTypeDesc(b.name))
+      }[this.sortBy]?.() || 0;
+      return (by || compareNames(a.name, b.name)) * (this.sortOrder === "asc" ? 1 : -1);
     });
+    if (this.viewMode === "tree" && this._tree) this.items = this._tree.rows(ownItems(this.items), sort);
+    else sort(this.items);
   }
+  /** The small pictures of the folder's pictures and videos (specs/picture-previews.md). */
+  get previews() { return (this._previews ||= new PictureThumbnails({ rpc: (name, input) => this.rpc(name, input), root: this.container })); }
   render() {
     this.sortItems();
+    this.previews.clear();
     this.container.replaceChildren();
     if (this.items.length === 0) {
+      const search = this.renderSearchWithoutResults();
+      if (search) { this.container.appendChild(search); return this.container; }
       const empty = this.el("div", "ofm-empty-state");
       empty.append(
         this.el("i", "bi bi-folder2-open"),
-        this.el("span", "", this.t("No files found"))
+        this.el("span", "", this.inTrash ? this.t("The Trash is empty") : this.t("No files found"))
       );
       this.container.appendChild(empty);
       return this.container;
     }
+    if (this.inTrash) this.container.appendChild(this.trashBar());
     if (this.viewMode === "icon") {
       this.renderIconView();
     } else if (this.viewMode === "grid") {
@@ -459,6 +529,19 @@ export class FileBrowser extends DesktopComponentBase {
     }
     this.renderFocus();
     return this.container;
+  }
+  /** Only a whole item of the Trash can go back, not something inside a folder there. */
+  get canRestore() {
+    return this.selectedIds.size > 0 && !this.items.some(item => item.treeDepth && this.selectedIds.has(item.path));
+  }
+  /** In the Trash: what can be done there, on the screen and not only in the right-click menu. */
+  trashBar() {
+    const bar = this.el("div", "ofm-trash-bar");
+    this.restoreBtn = this.button("os-btn os-btn-secondary", this.t("Restore"), () => void this.restoreSelected());
+    const empty = this.button("os-btn os-btn-secondary", this.t("Empty Trash"), () => void this.emptyTrash());
+    empty.setAttribute("data-human-only", "");
+    bar.append(this.restoreBtn, empty);
+    return bar;
   }
   // --- Rendering Modes ---
   renderIconView() {
@@ -472,6 +555,7 @@ export class FileBrowser extends DesktopComponentBase {
       const iconWrap = this.el("div", "ofm-icon-wrapper");
       const icon = this.el("i", `bi ${iconInfo.icon} ofm-item-icon ${iconInfo.colorClass}`);
       iconWrap.appendChild(icon);
+      if (!item.isDir) this.previews.watch(iconWrap, item);
       if (item.isSymlink) {
         const badge = this.el("i", "bi bi-arrow-up-right-circle-fill ofm-symlink-badge");
         iconWrap.appendChild(badge);
@@ -480,13 +564,14 @@ export class FileBrowser extends DesktopComponentBase {
         badge.title = this.t("Cloud Synchronized");
         iconWrap.appendChild(badge);
       }
-      const label = this.el("span", "ofm-item-name", item.name);
+      const label = this.el("span", "ofm-item-name", { name: item.name });
       card.append(iconWrap, label);
       // Event listeners
       card.addEventListener("click", (e) => this.handleItemClick(e, index));
       card.addEventListener("dblclick", () => this.handleItemDoubleClick(item));
       card.addEventListener("contextmenu", (e) => this.handleContextMenu(e, item));
       card.addEventListener("dragstart", (e) => this.handleDragStart(e, item));
+      if (item.isDir) acceptDrops(card, item.path, () => this);
       grid.appendChild(card);
     });
     this.container.appendChild(grid);
@@ -532,6 +617,7 @@ export class FileBrowser extends DesktopComponentBase {
       const iconWrap = this.el("div", "ofm-icon-wrapper");
       const icon = this.el("i", `bi ${iconInfo.icon} ofm-list-icon ${iconInfo.colorClass}`);
       iconWrap.appendChild(icon);
+      if (!item.isDir) this.previews.watch(iconWrap, item);
       if (item.isSymlink) {
         const badge = this.el("i", "bi bi-arrow-up-right-circle-fill ofm-symlink-badge-list");
         iconWrap.appendChild(badge);
@@ -541,7 +627,7 @@ export class FileBrowser extends DesktopComponentBase {
         iconWrap.appendChild(badge);
       }
       const nameText = item.isSymlink ? `${item.name} -> ${item.symlinkTarget || ""}` : item.name;
-      const name = this.el("span", "", nameText);
+      const name = this.el("span", "", { name: nameText });
       nameCol.append(iconWrap, name);
       const sizeStr = item.isDir ? "--" : this.formatBytes(item.size);
       const size = this.el("span", "", sizeStr);
@@ -555,25 +641,39 @@ export class FileBrowser extends DesktopComponentBase {
       row.addEventListener("dblclick", () => this.handleItemDoubleClick(item));
       row.addEventListener("contextmenu", (e) => this.handleContextMenu(e, item));
       row.addEventListener("dragstart", (e) => this.handleDragStart(e, item));
+      if (item.isDir) acceptDrops(row, item.path, () => this);
       table.appendChild(row);
     });
     this.container.appendChild(table);
     this.updateSelections();
   }
   renderTreeView() {
+    this.tree.folder ??= this.app.currentPath;
     const tree = this.el("div", "ofm-browser-tree");
+    tree.setAttribute("role", "tree");
     this.items.forEach((item, index) => {
       const node = this.el("div", "ofm-tree-node");
       const row = this.el("div", "ofm-tree-item");
       row.dataset.path = item.path;
       row.dataset.index = index;
       // Expand arrow for folders
-      const arrow = this.el("span", "ofm-tree-expander");
-      if (item.isDir) arrow.innerHTML = '<i class="bi bi-chevron-right"></i>';
+      row.setAttribute("role", "treeitem");
+      row.setAttribute("aria-level", String((item.treeDepth || 0) + 1));
+      if (item.treeDepth) row.style.marginInlineStart = `${item.treeDepth * 24}px`;
+      let arrow = this.el("span", "ofm-tree-expander");
+      if (item.isDir) {
+        const open = this.tree.isOpen(item.path);
+        row.setAttribute("aria-expanded", String(open));
+        arrow = this.button("ofm-tree-expander", `<i class="bi bi-chevron-${open ? "down" : "right"}"></i>`, () => { this.container.focus(); void this.tree.set(item.path, !open); });
+        arrow.tabIndex = -1; // the arrow keys open and close a folder
+        arrow.setAttribute("aria-label", open ? this.t("Collapse") : this.t("Expand"));
+        for (const name of ["click", "dblclick"]) arrow.addEventListener(name, (e) => e.stopPropagation());
+      }
       const iconInfo = this.getFileIconInfo(item);
       const iconWrap = this.el("div", "ofm-icon-wrapper");
       const icon = this.el("i", `bi ${iconInfo.icon} ofm-list-icon ${iconInfo.colorClass}`);
       iconWrap.appendChild(icon);
+      if (!item.isDir) this.previews.watch(iconWrap, item);
       if (item.isSymlink) {
         const badge = this.el("i", "bi bi-arrow-up-right-circle-fill ofm-symlink-badge-list");
         iconWrap.appendChild(badge);
@@ -583,7 +683,7 @@ export class FileBrowser extends DesktopComponentBase {
         iconWrap.appendChild(badge);
       }
       const nameText = item.isSymlink ? `${item.name} -> ${item.symlinkTarget || ""}` : item.name;
-      const label = this.el("span", "", nameText);
+      const label = this.el("span", "", { name: nameText });
       row.append(arrow, iconWrap, label);
       row.addEventListener("click", (e) => this.handleItemClick(e, index));
       row.addEventListener("dblclick", () => this.handleItemDoubleClick(item));
@@ -611,13 +711,7 @@ export class FileBrowser extends DesktopComponentBase {
     const type = fileTypes.fileType(filename);
     return this.t(type.label, type.params);
   }
-  formatBytes(bytes) {
-    if (bytes === 0) return "0 B";
-    const k = 1024;
-    const sizes = ["B", "KB", "MB", "GB"];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
-  }
+  formatBytes(bytes) { return formatBytes(bytes); }
   // --- Selections ---
   handleItemClick(e, index) {
     e.stopPropagation();
@@ -645,6 +739,7 @@ export class FileBrowser extends DesktopComponentBase {
       this.selectedIds.add(item.path);
       this.lastSelectedIndex = index;
     }
+    this.selectedIds = outermost(this.items, this.selectedIds);
     const selected = this.items.filter(i => this.selectedIds.has(i.path));
     this.app.handleSelectionChanged(selected);
     this.updateSelections();
@@ -658,19 +753,10 @@ export class FileBrowser extends DesktopComponentBase {
     this.renderFocus();
   }
   updateSelections() {
+    if (this.restoreBtn) this.restoreBtn.disabled = !this.canRestore;
     const elements = this.container.querySelectorAll(".ofm-browser-item, .ofm-list-item, .ofm-tree-item");
-    let cutPaths = new Set();
-    try {
-      const clipRaw = localStorage.getItem("appmage.files.clipboard");
-      if (clipRaw) {
-        const clip = JSON.parse(clipRaw);
-        if (clip.mode === "cut" && Array.isArray(clip.paths)) {
-          cutPaths = new Set(clip.paths);
-        }
-      }
-    } catch (e) {
-      this.log.error("Error reading clipboard for styling:", e);
-    }
+    const seen = seenFiles();
+    const cutPaths = new Set(seen?.move ? seen.paths : []);
     for (const el of elements) {
       const path = el.dataset.path;
       el.setAttribute("data-selected", String(this.selectedIds.has(path)));
@@ -699,12 +785,21 @@ export class FileBrowser extends DesktopComponentBase {
         // Run standard file open RPC
         this.rpc("DesktopAppRegistryRpc.openFile", { filePath: item.path }).catch((err) => {
           this.log.error("Failed to open file:", err);
+          return this.reportNotOpened(item.path, err);
         });
       }
     }
   }
   // --- Context Menu & Operations ---
-  handleContainerContextMenu(e) {
+  /** The menu key is for the selection: at its focused item, else at its first. With nothing selected, for the folder (null). */
+  menuKeyItem() {
+    const chosen = (item) => Boolean(item && this.selectedIds.has(item.path));
+    const index = chosen(this.items[this.focusedIndex]) ? this.focusedIndex : this.items.findIndex(chosen);
+    const element = index < 0 ? null : this.container.querySelectorAll(".ofm-browser-item, .ofm-list-item, .ofm-tree-item")[index];
+    element?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return element ?? null;
+  }
+  async handleContainerContextMenu(e) {
     if (e.target.closest(".ofm-browser-item, .ofm-list-item, .ofm-tree-item, .ofm-list-header")) {
       return;
     }
@@ -712,8 +807,8 @@ export class FileBrowser extends DesktopComponentBase {
     e.stopPropagation();
     this.container.focus();
     const readOnly = Boolean(this.app.currentTab.readOnly);
-    const hasClipboard = Boolean(localStorage.getItem("appmage.files.clipboard"));
-    const isTrash = this.app.currentPath.includes(".local/share/Trash/files");
+    const hasClipboard = Boolean(await filesForMenu((method, params) => this.rpc(method, params)));
+    const isTrash = this.inTrash;
     let menuModel;
     if (isTrash) {
       menuModel = [
@@ -726,22 +821,11 @@ export class FileBrowser extends DesktopComponentBase {
         { label: this.t("New File..."), icon: "file-plus", disabled: readOnly, action: "file_new", _fn: () => this.createNewFile() },
         { type: "separator" },
         { label: this.t("Paste"), icon: "clipboard", disabled: readOnly || !hasClipboard, action: "folder_paste", shortcut: "Ctrl+V", _fn: () => this.pasteClipboard() },
+        { label: this.undoLabel(), icon: "arrow-counterclockwise", disabled: !this.app.model.undo.last, action: "folder_undo", shortcut: "Ctrl+Z", _fn: () => this.undoLast() },
         { label: this.t("Refresh"), icon: "arrow-clockwise", action: "folder_refresh", _fn: () => this.app.refreshWorkspace() }
       ];
     }
-    this._pendingContextMenuActions = new Map();
-    for (const menuItem of menuModel) {
-      if (menuItem._fn) this._pendingContextMenuActions.set(menuItem.action, menuItem._fn);
-    }
-    this._setupContextMenuClickListener();
-    const serializableItems = menuModel.map(({ _fn, ...rest }) => rest);
-    this.rpc("DesktopWindowRpc.requestContextMenu", {
-      type: "folder",
-      x: e.screenX,
-      y: e.screenY,
-      appId: "org.appmage.Files",
-      items: serializableItems
-    }).catch(() => {});
+    return this.openMenu(e, menuModel, "folder");
   }
   /**
    * The element an inline "New Folder"/"New File" row is inserted into. A populated folder already renders a grid, list or
@@ -849,8 +933,8 @@ export class FileBrowser extends DesktopComponentBase {
         try {
           await this.app.execute("files.entry.create", { kind: "folder", name: folderName });
         } catch (err) {
-          this.log.error("Failed to create folder:", err);
           teardown();
+          await this.reportFailure(this.t("The folder could not be created"), err?.reason ? err : { code: err?.code || "UNKNOWN" });
         }
       } else {
         cleanup();
@@ -954,8 +1038,8 @@ export class FileBrowser extends DesktopComponentBase {
         try {
           await this.app.execute("files.entry.create", { kind: "file", name: fileName });
         } catch (err) {
-          this.log.error("Failed to create file:", err);
           teardown();
+          await this.reportFailure(this.t("The file could not be created"), err?.reason ? err : { code: err?.code || "UNKNOWN" });
         }
       } else {
         cleanup();
@@ -994,14 +1078,14 @@ export class FileBrowser extends DesktopComponentBase {
       this.renderFocus();
     }
     const readOnly = Boolean(this.app.currentTab.readOnly);
-    const hasClipboard = Boolean(localStorage.getItem("appmage.files.clipboard"));
-    const isTrash = this.app.currentPath.includes(".local/share/Trash/files");
+    const hasClipboard = Boolean(await filesForMenu((method, params) => this.rpc(method, params)));
+    const isTrash = this.inTrash;
     let menuModel;
     if (isTrash) {
       menuModel = [
         { label: this.t("Open"), icon: "arrow-up-right-square", action: "file_open", _fn: () => this.handleItemDoubleClick(item) },
         { type: "separator" },
-        { label: this.t("Restore"), icon: "arrow-counterclockwise", action: "file_restore", _fn: () => this.restoreSelected() },
+        { label: this.t("Restore"), icon: "arrow-counterclockwise", disabled: !this.canRestore, action: "file_restore", _fn: () => this.restoreSelected() },
         { label: this.t("Delete Permanently"), icon: "trash3", action: "file_delete", shortcut: "Shift+Del", _fn: () => this.deleteSelected() }
       ];
     } else {
@@ -1039,6 +1123,7 @@ export class FileBrowser extends DesktopComponentBase {
           visible: !item.isDir,
           children: openWithChildren
         },
+        { label: this.t("Print"), icon: "printer", visible: this.items.every(({ path: at, name, isDir }) => !this.selectedIds.has(at) || (!isDir && printKind(name))), action: "file_print", _fn: () => this.app.printFiles([...this.selectedIds]) },
         { type: "separator" },
         { label: this.t("Cut"), icon: "scissors", disabled: readOnly, action: "file_cut", shortcut: "Ctrl+X", _fn: () => this.setClipboard("cut") },
         { label: this.t("Copy"), icon: "files", action: "file_copy", shortcut: "Ctrl+C", _fn: () => this.setClipboard("copy") },
@@ -1054,7 +1139,7 @@ export class FileBrowser extends DesktopComponentBase {
           icon: "folder-symlink",
           disabled: readOnly,
           action: "file_extract",
-          _fn: () => this.rpc("FileManagerRpc.extractArchive", { archivePath: item.path, targetPath: this.app.currentPath })
+          _fn: () => this.archiveTask("extract", { archivePath: item.path, targetDirectory: this.app.currentPath })
         });
       } else {
         menuModel.push({
@@ -1062,86 +1147,18 @@ export class FileBrowser extends DesktopComponentBase {
           icon: "file-earmark-zip",
           disabled: readOnly,
           action: "file_compress",
-          _fn: () => this.rpc("FileManagerRpc.compressPaths", {
-            paths: Array.from(this.selectedIds),
-            archivePath: path.join(this.app.currentPath, `${item.name}.zip`),
-            format: "zip"
-          })
+          _fn: () => this.compressSelected(item)
         });
       }
     }
-    // Register actions locally — JS functions cannot cross the socket boundary,
-    // so we store them in a Map keyed by `action` string and execute on click event.
-    this._pendingContextMenuActions = new Map();
-    for (const menuItem of menuModel) {
-      if (menuItem._fn) this._pendingContextMenuActions.set(menuItem.action, menuItem._fn);
-      if (Array.isArray(menuItem.children)) {
-        for (const child of menuItem.children) {
-          if (child._fn) this._pendingContextMenuActions.set(child.action, child._fn);
-        }
-      }
-    }
-    // Register a one-time socket listener to receive the click action
-    this._setupContextMenuClickListener();
-    // Strip non-serializable _fn before sending over RPC
-    const serializableItems = menuModel.map(({ _fn, ...rest }) => ({
-      ...rest,
-      children: Array.isArray(rest.children) ? rest.children.map(({ _fn: _cf, ...cr }) => cr) : undefined
-    }));
-    // Trigger frame context menu emission
-    this.rpc("DesktopWindowRpc.requestContextMenu", {
-      type: "file",
-      x: e.screenX,
-      y: e.screenY,
-      appId: "org.appmage.Files",
-      items: serializableItems
-    }).catch(() => {});
+    return this.openMenu(e, menuModel, "file");
   }
-  _setupContextMenuClickListener() {
-    const handleAction = (data) => {
-      const actionId = data?.action;
-      if (!actionId || !this._pendingContextMenuActions) return;
-      const now = Date.now();
-      const clickId = data?.clickId || `${actionId}-${now}`;
-      if (this._lastHandledClickId === clickId || (this._lastHandledAction === actionId && now - (this._lastHandledActionTime || 0) < 600)) {
-        return;
-      }
-      this._lastHandledClickId = clickId;
-      this._lastHandledAction = actionId;
-      this._lastHandledActionTime = now;
-      const fn = this._pendingContextMenuActions.get(actionId);
-      this._pendingContextMenuActions = null;
-      if (typeof fn === "function") {
-        fn();
-      }
-    };
-    if (this._contextMenuClickHandler) {
-      const socket = this.appClient?.socket || this.appClient?.rpcClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
-      if (socket) socket.off("desktop-context-menu-click", this._contextMenuClickHandler);
-      this._offMenuAction?.();
-      if (this._contextMenuCustomHandler) window.removeEventListener("desktop-context-menu-click", this._contextMenuCustomHandler);
-    }
-    this._contextMenuClickHandler = (data) => handleAction(data);
-    this._contextMenuCustomHandler = (e) => handleAction(e.detail);
-    const socket = this.appClient?.socket || this.appClient?.rpcClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
-    if (socket) {
-      socket.on("desktop-context-menu-click", this._contextMenuClickHandler);
-    }
-    this._offMenuAction = overlayBus().onMenuAction(this._contextMenuClickHandler);
-    window.addEventListener("desktop-context-menu-click", this._contextMenuCustomHandler);
-  }
-  async openDefaultAssociationDialog(mimeType, apps) {
-    const dialog = window.AppMageDialog;
-    if (!dialog) return;
-    const choices = apps.map(a => `${a.name} (${a.id})`);
-    const selection = await dialog.choice(
-      this.t("Select the default application for MIME type: ") + mimeType,
-      choices,
-      { title: this.t("Set Default File Association") }
-    );
-    if (selection !== null) {
-      const selectedApp = apps[selection];
-      await this.rpc("DesktopAppRegistryRpc.setFileAssociation", { mimeType, appId: selectedApp.id });
+  /** The menu at the pointer. A refused action is told to the person; it never ends as an unhandled error of the whole window. */
+  async openMenu(event, model, type) {
+    try { return await this.app.openPointerMenu(event, model, type); }
+    catch (error) {
+      this.log.error("Menu action failed", { code: error?.code, error: error?.message });
+      return this.reportFailure(this.t("The operation failed"), { code: error?.code || "UNKNOWN" });
     }
   }
   /** Quick Look over this folder's list, at the focused or first selected item. */
@@ -1157,11 +1174,28 @@ export class FileBrowser extends DesktopComponentBase {
     }
   }
 
+  /** In the tree: right opens a folder or goes into it, left closes it or goes to the folder it is in. */
+  treeKey(e) {
+    const item = this.items[this.focusedIndex];
+    if (!item || !["ArrowLeft", "ArrowRight"].includes(e.key) || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const rtl = typeof getComputedStyle === "function" && getComputedStyle(this.container).direction === "rtl";
+    const inwards = (e.key === "ArrowRight") !== rtl, open = item.isDir && this.tree.isOpen(item.path);
+    if (inwards && item.isDir && !open) void this.tree.set(item.path, true);
+    else if (inwards && open && this.items[this.focusedIndex + 1]?.treeParent === item.path) this.focusIndex(this.focusedIndex + 1);
+    else if (!inwards && open) void this.tree.set(item.path, false);
+    else if (!inwards && item.treeParent) this.focusIndex(this.items.findIndex(entry => entry.path === item.treeParent));
+    return true;
+  }
+
   // --- Keyboard Shortcuts & Operations ---
   handleKeyDown(e) {
     if (fieldOwnsKey(e)) return;
+    if (["Enter", " "].includes(e.key) && e.target?.closest?.("button")) return; // the button's own
     const readOnly = Boolean(this.app.currentTab.readOnly);
-    if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    if (this.viewMode === "tree" && this.treeKey(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
       e.stopPropagation();
       this.moveFocusGrid(e.key, { extend: e.shiftKey === true });
@@ -1193,6 +1227,7 @@ export class FileBrowser extends DesktopComponentBase {
         } else {
           this.selectedIds.add(item.path);
         }
+        this.selectedIds = outermost(this.items, this.selectedIds);
         const selected = this.items.filter(i => this.selectedIds.has(i.path));
         this.app.handleSelectionChanged(selected);
         this.updateSelections();
@@ -1242,13 +1277,18 @@ export class FileBrowser extends DesktopComponentBase {
         e.stopPropagation();
         e.stopImmediatePropagation();
         if (!readOnly) this.pasteClipboard();
+      } else if (key === "z" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        void this.undoLast();
       } else if (key === "a") {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
         this.selectedIds.clear();
-        this.items.forEach(i => this.selectedIds.add(i.path));
-        const selected = [...this.items];
+        const selected = ownItems(this.items);
+        selected.forEach(i => this.selectedIds.add(i.path));
         this.app.handleSelectionChanged(selected);
         this.updateSelections();
       }
@@ -1305,29 +1345,51 @@ export class FileBrowser extends DesktopComponentBase {
       this.selectedIds.add(item.path);
       this.lastSelectedIndex = index;
     }
+    this.selectedIds = outermost(this.items, this.selectedIds);
     this.app.handleSelectionChanged(this.items.filter(entry => this.selectedIds.has(entry.path)));
     this.updateSelections();
   }
   async deleteSelected() {
-    if (this.selectedIds.size === 0) return;
-    const confirm = await this.destructiveDialog(this.t("Are you sure you want to permanently delete these ")+this.selectedIds.size+this.t(" items? This action cannot be undone."),{title:this.t("Delete permanently"),labels:{primary:this.t("Delete"),secondary:this.t("Cancel")}});
-    if (confirm) {
-      // The dialog above is the human confirmation; the command guards protected folders and confirms the deletion.
-      try {
-        const paths = Array.from(this.selectedIds);
-        for (let index = 0; index < paths.length; index += 50) await this.app.execute("files.entry.delete", { paths: paths.slice(index, index + 50) });
-        this.selectedIds.clear();
-      } catch (err) {
-        this.log.error("Failed to delete paths:", err);
-        await this.reportFailure(this.t("Delete failed"), err);
-      }
+    // What the question names is what is deleted, whatever is chosen or listed again while it is open.
+    const paths = [...this.selectedIds], names = paths.map(at => path.basename(at));
+    if (!paths.length) return;
+    const question = paths.length === 1 ? this.t("Permanently delete \"{name}\"? This cannot be undone.", { name: names[0] })
+      : this.t("Permanently delete {count} items: {names}? This cannot be undone.", { count: paths.length, names: this.nameList(names) });
+    if (!await this.destructiveDialog(question, { title: this.t("Delete permanently"), labels: { primary: this.t("Delete"), secondary: this.t("Cancel") } })) return;
+    try {
+      await this.app.startFileTask("delete", { paths }, this.t("Delete failed")); // the command guards protected folders and confirms the deletion
+      for (const at of paths) this.selectedIds.delete(at);
+    } catch (err) {
+      this.log.error("Failed to delete paths:", err);
+      await this.reportFailure(this.t("Delete failed"), err);
+    }
+  }
+  /** Moves any number of items to the Trash, 50 in one command; for Undo they are one step. */
+  trashAll(paths) {
+    return this.app.model.undo.together(async () => {
+      for (let index = 0; index < paths.length; index += 50) await this.app.execute("files.entry.trash", { paths: paths.slice(index, index + 50) });
+    });
+  }
+  /** What Ctrl+Z takes back, in words. */
+  undoLabel() {
+    const kind = this.app.model.undo.last?.kind;
+    return kind === "rename" ? this.t("Undo Rename") : kind === "move" ? this.t("Undo Move") : kind === "trash" ? this.t("Undo Move to Trash") : this.t("Undo");
+  }
+  async undoLast() {
+    const { undo } = this.app.model, title = this.t("Undo failed");
+    try {
+      if (undo.last?.pending) await this.alertDialog(this.t("The items are still being moved. Wait until this has ended, or stop it."), { title: this.undoLabel(), icon: "info" });
+      else if (await undo.undo({ move: input => this.app.startFileTask("transfer", input, title) })) await this.app.refreshWorkspace();
+    } catch (err) {
+      this.log.warn("Undo failed", { code: err?.code, error: err?.message });
+      await this.reportFailure(title, err);
     }
   }
   async trashSelected() {
     if (this.selectedIds.size === 0) return;
     try {
       const paths = Array.from(this.selectedIds);
-      for (let index = 0; index < paths.length; index += 50) await this.app.execute("files.entry.trash", { paths: paths.slice(index, index + 50) });
+      await this.trashAll(paths);
       this.selectedIds.clear();
     } catch (err) {
       this.log.error("Failed to trash paths:", err);
@@ -1354,6 +1416,8 @@ export class FileBrowser extends DesktopComponentBase {
         this.app.refreshWorkspace();
       } catch (err) {
         this.log.error("Failed to empty trash:", err);
+        this.app.refreshWorkspace(); // some of it may be gone
+        await this.reportFailure(this.t("The Trash could not be emptied"), { code: err?.code || "UNKNOWN" });
       }
     }
   }
@@ -1449,32 +1513,32 @@ export class FileBrowser extends DesktopComponentBase {
     input.addEventListener("click", (e) => e.stopPropagation());
     input.addEventListener("dblclick", (e) => e.stopPropagation());
   }
-  setClipboard(mode) {
+  /** Copies or cuts the selected files for Files, the desktop and every other program. */
+  async setClipboard(mode) {
     if (this.selectedIds.size === 0) return;
-    localStorage.setItem("appmage.files.clipboard", JSON.stringify({
-      mode,
-      paths: Array.from(this.selectedIds)
-    }));
+    const copied = copyFiles((method, params) => this.rpc(method, params), Array.from(this.selectedIds), mode === "cut");
     this.app.refreshMenu();
     this.updateSelections();
+    try { await copied; }
+    catch (error) {
+      this.log.warn("The files were not put on the clipboard", { code: error?.code, error: error?.message });
+      this.updateSelections();
+      await this.alertDialog(this.t("The clipboard did not take the files. Try again."), { title: this.t(mode === "cut" ? "Nothing was cut" : "Nothing was copied"), severity: "error", icon: "error" });
+    }
   }
   async pasteClipboard() {
     if (this._isPasting) return;
     this._isPasting = true;
-    const clipRaw = localStorage.getItem("appmage.files.clipboard");
-    if (!clipRaw) {
-      this._isPasting = false;
-      return;
-    }
+    const folder = this.app.currentPath; // the folder that was open when the person pasted
     try {
-      const clip = JSON.parse(clipRaw);
-      if (!Array.isArray(clip.paths) || clip.paths.length === 0) {
+      const clip = await copiedFiles((method, params) => this.rpc(method, params));
+      if (!clip) {
         this._isPasting = false;
         return;
       }
-      const isMove = clip.mode === "cut";
+      const isMove = clip.move;
       const validSources = clip.paths.filter(src => {
-        const dest = path.join(this.app.currentPath, path.basename(src));
+        const dest = path.join(folder, path.basename(src));
         return src !== dest || !isMove;
       });
       if (validSources.length === 0) {
@@ -1483,8 +1547,8 @@ export class FileBrowser extends DesktopComponentBase {
       }
       // usage B1: the question names every entry that would be replaced, hidden ones included. In the same folder a
       // copy is duplicated as " (Copy)" without asking, so it never conflicts.
-      const checked = validSources.filter(src => isMove || path.dirname(src) !== this.app.currentPath);
-      const conflicts = await this.destinationConflicts(checked);
+      const checked = validSources.filter(src => isMove || path.dirname(src) !== folder);
+      const conflicts = await this.destinationConflicts(checked, folder);
       if (conflicts.length > 0) {
         const confirmed = await this.confirmDialog(this.conflictQuestion(conflicts),{title:this.t("File Conflict"),labels:{primary:this.t("Replace"),secondary:this.t("Cancel")}});
         if (!confirmed) {
@@ -1492,14 +1556,10 @@ export class FileBrowser extends DesktopComponentBase {
           return;
         }
       }
-      // The conflict dialog above is the human decision: only the entries it named are sent with "replace"; every other
+      // The conflict dialog above is the human decision: only the entries it named may replace something; every other
       // entry keeps "refuse", so a name that appears meanwhile is never replaced (usage B1).
-      for (const batch of this.transferBatches(validSources, checked, conflicts)) {
-        await this.app.execute("files.entry.transfer", { paths: batch.paths, targetDirectory: this.app.currentPath, move: isMove, onConflict: batch.onConflict });
-      }
-      if (isMove) {
-        localStorage.removeItem("appmage.files.clipboard");
-      }
+      await this.app.startFileTask("transfer", { paths: validSources, targetDirectory: folder, move: isMove, replacePaths: this.replacePaths(checked, conflicts) }, this.t("Paste failed"));
+      // Cut files stay on the clipboard until the move succeeded (ClipboardService.cutPasted), so a failed one can be repeated.
       this.app.refreshWorkspace();
       this.app.refreshMenu();
       this.updateSelections();
@@ -1517,39 +1577,89 @@ export class FileBrowser extends DesktopComponentBase {
    * usage B1: the names among `sources` that already exist in the current folder, read again from the file service
    * with hidden files included, whatever the view shows. A failed listing throws: nothing is transferred on a guess.
    */
-  async destinationConflicts(sources) {
+  async destinationConflicts(sources, directory = this.app.currentPath) {
     if (!sources.length) return [];
-    const listing = await this.rpc("FileManagerRpc.listDirectory", { directoryPath: this.app.currentPath, showHidden: true });
+    const listing = await this.rpc("FileManagerRpc.listDirectory", { directoryPath: directory, showHidden: true });
     if (!Array.isArray(listing?.files)) throw new Error(this.t("The destination folder could not be read"));
     const existing = new Set(listing.files.map(item => item.name));
     return [...new Set(sources.map(src => path.basename(src)).filter(name => existing.has(name)))];
   }
 
-  /** Batches of at most 50: the confirmed conflicting entries with "replace", everything else with "refuse". */
-  transferBatches(sources, checked, confirmedNames) {
+  /** The sources whose names the replace question showed and the person confirmed. */
+  replacePaths(checked, confirmedNames) {
     const named = new Set(confirmedNames);
-    const replacing = new Set(checked.filter(src => named.has(path.basename(src))));
-    const batches = [];
-    for (const [onConflict, list] of [["refuse", sources.filter(src => !replacing.has(src))], ["replace", sources.filter(src => replacing.has(src))]]) {
-      for (let index = 0; index < list.length; index += 50) batches.push({ paths: list.slice(index, index + 50), onConflict });
-    }
-    return batches;
+    return checked.filter(src => named.has(path.basename(src)));
   }
 
-  /** The replace question names each entry (the first five, then "and N more"). */
+  /** The first five names, then "and N more". */
+  nameList(names) {
+    const shown = names.slice(0, 5).map(name => `"${name}"`).join(", ");
+    return names.length > 5 ? this.t("{names} and {count} more", { names: shown, count: names.length - 5 }) : shown;
+  }
+
+  /** The replace question names each entry. */
   conflictQuestion(names) {
     if (names.length === 1) return this.t("\"{name}\" already exists in this folder. Do you want to replace it?", { name: names[0] });
-    const shown = names.slice(0, 5).map(name => `"${name}"`).join(", ");
-    const list = names.length > 5 ? this.t("{names} and {count} more", { names: shown, count: names.length - 5 }) : shown;
-    return this.t("{count} items already exist in this folder: {names}. Do you want to replace them?", { count: names.length, names: list });
+    return this.t("{count} items already exist in this folder: {names}. Do you want to replace them?", { count: names.length, names: this.nameList(names) });
+  }
+
+  /** What to do with names that are there already: "keep-both", "skip", "replace" or "cancel". A folder is never replaced as a whole. */
+  async askExtract(conflicts) {
+    const names = conflicts.map(({ name }) => name);
+    const question = names.length === 1 ? this.t("\"{name}\" is already in this folder. What do you want to do?", { name: names[0] })
+      : this.t("{count} items are already in this folder: {names}. What do you want to do?", { count: names.length, names: this.nameList(names) });
+    const choice = (value, label, more = {}) => ({ id: value, value, label: this.t(label), ...more });
+    return this.choiceDialog(question, { title: this.t("File Conflict"), actions: [
+      choice("cancel", "Cancel"), choice("skip", "Skip"), ...(conflicts.some(({ folder }) => folder) ? [] : [choice("replace", "Replace", { tone: "danger" })]), choice("keep-both", "Keep both", { primary: true })
+    ] });
+  }
+
+  /** One item gives the archive its name; several get their folder's. */
+  async compressSelected(item) {
+    const paths = Array.from(this.selectedIds), targetDirectory = this.app.currentPath;
+    try {
+      const archiveName = paths.length > 1 ? await this.app.model.freeArchiveName(targetDirectory, "zip", this.t("Compressed files")) : `${item.name}.zip`;
+      await this.archiveTask("compress", { paths, archiveName, format: "zip", targetDirectory });
+    } catch (err) { await this.reportFailure(this.t("The archive could not be created"), err); }
+  }
+
+  /** Compress and Extract of the menu: a background task whose failure is shown, also when it fails after it started. */
+  async archiveTask(kind, input) {
+    const title = kind === "extract" ? this.t("The archive could not be extracted") : this.t("The archive could not be created");
+    try {
+      if (kind === "compress" && (await this.destinationConflicts([path.join(input.targetDirectory, input.archiveName)], input.targetDirectory)).length) {
+        const replace = await this.confirmDialog(this.conflictQuestion([input.archiveName]), { title: this.t("File Conflict"), labels: { primary: this.t("Replace"), secondary: this.t("Cancel") } });
+        if (!replace) return;
+        input = { ...input, onConflict: "replace" };
+      }
+      if (kind === "extract") {
+        const conflicts = await this.app.model.extractConflicts(input), onConflict = conflicts.length ? await this.askExtract(conflicts) : "refuse";
+        if (onConflict === "cancel") return;
+        input = { ...input, onConflict };
+      }
+      await this.app.startFileTask(kind, input, title);
+    } catch (err) {
+      this.log.error("Archive task failed", { kind, code: err?.code, error: err?.message });
+      await this.reportFailure(title, err);
+    }
+  }
+
+  /** A folder or file that did not open: its name and the reason, in the person's language. */
+  reportNotOpened(target, err) {
+    return this.reportFailure(this.t("{name} could not be opened", { name: path.basename(target) || target }), { code: err?.code || "UNKNOWN" });
   }
 
   /** usage B2/B3: every failed file operation is shown; a partial result says how many succeeded. */
   async reportFailure(title, err) {
     const partial = err?.partial;
-    let message = err?.message || this.t("The operation failed");
-    if (partial?.operation === "trash") message = this.t("Moved {done} of {total} items to the Trash. \"{name}\" could not be moved ({code}).", partial);
-    else if (partial?.operation === "restore") message = this.t("Restored {done} of {total} items. \"{name}\" could not be restored ({code}).", partial);
+    const reason = code => fileReason((key, params) => this.t(key, params), code);
+    let message = this.t(err?.message || "The operation failed");
+    if (partial?.operation === "trash") message = this.t("Moved {done} of {total} items to the Trash. \"{name}\" could not be moved ({code}).", { ...partial, code: reason(partial.code) });
+    else if (partial?.operation === "restore") message = this.t("Restored {done} of {total} items. \"{name}\" could not be restored ({code}).", { ...partial, code: reason(partial.code) });
+    else if (err?.task?.metadata?.results?.length) message = fileOutcomeText((key, params) => this.t(key, params), err.task.type, taskOutcome(err.task));
+    else if (err?.task?.error) message = err.task.error;
+    else if (err?.code && !err.message) message = this.t("The reason: {reason}.", { reason: reason(err.code) });
+    else if (err?.reason) message = this.t("Nothing was changed: {reason}.", { reason: reason(err.reason) });
     try { await this.alertDialog(message, { title, severity: "error", icon: "error" }); }
     catch (dialogError) { this.log.warn("Could not show the failure", { message, error: dialogError?.message }); }
   }
@@ -1569,47 +1679,61 @@ export class FileBrowser extends DesktopComponentBase {
     document.body.appendChild(dragImage);
     e.dataTransfer.setDragImage(dragImage, 24, 24);
     setTimeout(() => dragImage.remove(), 0);
-    const uris = Array.from(this.selectedIds).map(p => `file://${p}`);
-    e.dataTransfer.setData("text/uri-list", uris.join("\n"));
-    e.dataTransfer.setData("application/x-appmage-file-list", JSON.stringify(Array.from(this.selectedIds)));
-    e.dataTransfer.setData("text/plain", Array.from(this.selectedIds).join("\n"));
-    localStorage.setItem("appmage.desktop.pending-file-drag", JSON.stringify({ paths: Array.from(this.selectedIds), timestamp: Date.now() }));
+    const paths = Array.from(this.selectedIds);
+    e.dataTransfer.setData("text/uri-list", toUriList(paths));
+    e.dataTransfer.setData("application/x-appmage-file-list", JSON.stringify(paths));
+    e.dataTransfer.setData("text/plain", paths.join("\n"));
+    localStorage.setItem("appmage.desktop.pending-file-drag", JSON.stringify({ paths, timestamp: Date.now() }));
   }
-  handleDragOver(e) {
-    if (e.dataTransfer.types.includes("text/uri-list")) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-    }
+
+  dropMode(e, sources, target) {
+    const mounts = (this.app.sidebar?.cloudDrives || []).map(drive => drive.mountPath);
+    return dropMode({ sources, target, mounts, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey });
   }
-  async handleDrop(e) {
+
+  handleDragOver(e, target = this.app.currentPath) {
+    if (!e.dataTransfer.types.includes("text/uri-list")) return;
+    e.stopPropagation();
+    // The page may not read what is dragged before the drop; Files notes its own drags.
+    let dragged = [];
+    try {
+      const noted = JSON.parse(localStorage.getItem("appmage.desktop.pending-file-drag") || "null");
+      if (Date.now() - noted?.timestamp < 30_000) dragged = noted.paths || [];
+    } catch { /* another program's drag */ }
+    if (dragged.includes(target)) return;
     e.preventDefault();
+    e.dataTransfer.dropEffect = target === this.app.sidebar?.trashPath ? "move" : this.dropMode(e, dragged, target);
+  }
+
+  async handleDrop(e, target = this.app.currentPath) {
+    e.preventDefault();
+    e.stopPropagation();
     if (this._isDropping) return;
     this._isDropping = true;
+    let title = this.t("Move failed");
     try {
-      const data = e.dataTransfer.getData("text/uri-list");
-      if (!data) return;
-      const sourcePaths = data.split("\n")
-        .map(u => u.trim())
-        .filter(u => u.startsWith("file://"))
-        .map(u => decodeURIComponent(u.substring(7)));
-      if (sourcePaths.length === 0) return;
-      const readOnly = Boolean(this.app.currentTab.readOnly);
-      if (readOnly) return;
-      // Trigger the verified move into the current workspace
-      const moving = sourcePaths.filter(src => src !== path.join(this.app.currentPath, path.basename(src)));
-      if (moving.length > 0) {
-        const conflicts = await this.destinationConflicts(moving);
-        if (conflicts.length > 0) {
-          const replace = await this.confirmDialog(this.conflictQuestion(conflicts), { title: this.t("File Conflict"), labels: { primary: this.t("Replace"), secondary: this.t("Cancel") } });
-          if (!replace) return;
-        }
-        for (const batch of this.transferBatches(moving, moving, conflicts)) {
-          await this.app.execute("files.entry.transfer", { paths: batch.paths, targetDirectory: this.app.currentPath, move: true, onConflict: batch.onConflict });
-        }
+      const dropped = droppedFilePaths(e.dataTransfer); // WebKit keeps file:// addresses in text/uri-list from pages
+      if (!dropped.length || dropped.includes(target)) return;
+      if (target === this.app.currentPath && this.app.currentTab.readOnly) return;
+      if (target === this.app.sidebar?.trashPath) {
+        title = this.t("Move to Trash failed");
+        await this.trashAll(dropped);
+        return;
       }
+      const move = this.dropMode(e, dropped, target) === "move";
+      if (!move) title = this.t("The copy did not finish");
+      const elsewhere = dropped.filter(src => path.dirname(src) !== target);
+      const paths = move ? elsewhere : dropped; // a copy into its own folder gets a "(Copy)" name
+      if (!paths.length) return;
+      const conflicts = await this.destinationConflicts(elsewhere, target);
+      if (conflicts.length > 0) {
+        const replace = await this.confirmDialog(this.conflictQuestion(conflicts), { title: this.t("File Conflict"), labels: { primary: this.t("Replace"), secondary: this.t("Cancel") } });
+        if (!replace) return;
+      }
+      await this.app.startFileTask("transfer", { paths, targetDirectory: target, move, replacePaths: this.replacePaths(elsewhere, conflicts) }, title);
     } catch (err) {
       this.log.error("Drop failed:", err);
-      await this.reportFailure(this.t("Move failed"), err);
+      await this.reportFailure(title, err);
     } finally {
       setTimeout(() => {
         this._isDropping = false;
@@ -1620,8 +1744,9 @@ export class FileBrowser extends DesktopComponentBase {
     return this.container;
   }
   destroy() {
-    this._offMenuAction?.();
+    this._previews?.destroy();
     this._offFormats?.();
+    this._offMenuKey?.();
     if (this._onWindowPointerDown) {
       window.removeEventListener("pointerdown", this._onWindowPointerDown);
     }

@@ -18,7 +18,7 @@ for package in \
   reject_grep_match -Eq "^[[:space:]]+${package}$" "$COMMON"
 done
 
-for package in restic fuse2 rsync adwaita-icon-theme wayfire xdg-desktop-portal-wlr podman podman-docker podman-compose fuse-overlayfs spice-vdagent xorg-xwayland xclip clipnotify; do
+for package in restic fuse2 rsync adwaita-icon-theme wayfire xdg-desktop-portal-wlr podman podman-docker podman-compose fuse-overlayfs tmux spice-vdagent xorg-xwayland xclip clipnotify; do
   grep -Eq "^[[:space:]]+${package}$" "$COMMON"
 done
 
@@ -39,6 +39,18 @@ done
 for hypervisor in qemu kvm; do
   grep -qx "ConditionVirtualization=|$hypervisor" "$ROOT_DIR/mkosi.extra/usr/lib/systemd/system/qemu-guest-agent.service.d/appmage-virt-condition.conf"
 done
+
+# One image serves computers and containers: what needs a device, or is the host's work, stays off in a container.
+for unit in systemd-firstboot greetd iwd bluetooth upower power-profiles-daemon \
+  podman podman-restart podman-auto-update podman-clean-transient; do
+  grep -qx 'ConditionVirtualization=!container' "$ROOT_DIR/mkosi.extra/usr/lib/systemd/system/$unit.service.d/appmage-virt-condition.conf"
+done
+for unit in appmage-installerd appmage-default-user appmage-incus-permission-watch; do
+  grep -qx 'ConditionVirtualization=!container' "$ROOT_DIR/mkosi.extra/usr/lib/systemd/system/$unit.service"
+done
+# This one runs there too: it keeps the machine ID, or every start would be a first start.
+[[ ! -e "$ROOT_DIR/mkosi.extra/usr/lib/systemd/system/systemd-machine-id-commit.service.d" ]]
+test -x "$ROOT_DIR/mkosi.extra/usr/lib/appmage/appmage-container-init"
 
 grep -qx 'Include=../dev/mkosi.conf' "$ROOT_DIR/mkosi.profiles/dev-container/mkosi.conf"
 grep -Fq 'appmageos-dev-container' "$ROOT_DIR/mkosi.postinst"

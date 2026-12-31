@@ -117,7 +117,8 @@ def _sync_place(policy,source,state,config,filter_path,job):
     credentials={"rclone":config,**({"filter":filter_path} if filter_path else {})}
     folder=base_folder(source)
     def run(command,is_cancelled,writes=True,**more):
-        place=Place(credentials,folders=() if writes else (folder,),writable=(str(state),*((folder,) if writes else ())),job=job)
+        place=Place(credentials,folders=() if writes else (folder,),writable=(str(state),*((folder,) if writes else ())),job=job,
+                    shared=policy["sourceKind"]=="shared-data")
         return _run(command,is_cancelled,as_uid=policy["ownerUid"] if own else 0,place=place,
                     reason=None if own else "the folder is shared" if policy["sourceKind"]=="shared-data"
                     else "the account is of another person, who must not get its keys",**more)

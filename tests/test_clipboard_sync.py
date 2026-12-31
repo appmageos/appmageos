@@ -3,6 +3,7 @@ import importlib.util
 import base64
 import pathlib
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -64,6 +65,70 @@ class ClipboardSyncTests(unittest.TestCase):
                     self.sync.wayland_to_x11()
         watch.assert_called_once()
         delay.assert_called_once()
+
+    def test_a_picture_or_files_copied_in_an_x11_program_are_not_turned_into_text(self):
+        for offered in ("text/uri-list\nUTF8_STRING", "image/jpeg", "image/png\nUTF8_STRING", "application/octet-stream"):
+            with self.subTest(offered=offered), mock.patch.object(self.sync.subprocess, "run", side_effect=[
+                subprocess.CompletedProcess(["clipnotify"], 0, ""),
+                subprocess.CompletedProcess(["xclip"], 0, f"TARGETS\n{offered}\n"),
+                RuntimeError("the next change"),
+            ]) as run:
+                with self.assertRaisesRegex(RuntimeError, "the next change"):
+                    self.sync.x11_to_wayland()
+                self.assertEqual([call.args[0][0] for call in run.call_args_list], ["clipnotify", "xclip", "clipnotify"], "nothing is read or copied")
+
+    def test_only_text_on_the_wayland_clipboard_is_passed_on(self):
+        text = base64.b64encode(b"hello") + b"\n"
+        with tempfile.TemporaryDirectory() as folder:
+            tool = pathlib.Path(folder, "wl-paste")
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" $TYPES\n')
+            tool.chmod(0o755)
+            nothing = b"\n"
+            for types, expected in (("text/plain", text), ("text/plain;charset=utf-8 text/html", text), ("UTF8_STRING", text), ("text/plain text/uri-list-x", text),
+                                    ("text/uri-list text/plain", nothing), ("image/jpeg", nothing), ("image/png text/plain", nothing), ("application/octet-stream", nothing), ("", nothing)):
+                line = subprocess.run(["bash", "-c", self.sync.WATCH_TEXT], input=b"hello", capture_output=True, check=True,
+                                      env={"PATH": f"{folder}:{self.sync.os.environ['PATH']}", "TYPES": types}).stdout
+                self.assertEqual(line, expected, types)
+
+    def test_the_same_text_is_handed_over_again_after_a_picture_in_an_x11_program(self):
+        copied, handed_over = iter(("A", None, "A")), []
+
+        def run(command, **options):
+            if command[0] == "clipnotify":
+                run.now = next(copied, "end")
+                if run.now == "end":
+                    raise RuntimeError("the end")
+                return subprocess.CompletedProcess(command, 0, "")
+            if command[0] == "wl-copy":
+                handed_over.append(options["input"])
+                return subprocess.CompletedProcess(command, 0, "")
+            if "TARGETS" in command:
+                return subprocess.CompletedProcess(command, 0, "UTF8_STRING\n" if run.now else "image/png\n")
+            return subprocess.CompletedProcess(command, 0, run.now)
+
+        with mock.patch.object(self.sync.subprocess, "run", side_effect=run):
+            with self.assertRaisesRegex(RuntimeError, "the end"):
+                self.sync.x11_to_wayland()
+        self.assertEqual(handed_over, ["A", "A"])
+
+    def test_the_same_text_is_handed_over_again_after_a_picture_on_the_wayland_clipboard(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tool = pathlib.Path(folder, "wl-paste")
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" $TYPES\n')
+            tool.chmod(0o755)
+            lines = [subprocess.run(["bash", "-c", self.sync.WATCH_TEXT], input=data, capture_output=True, check=True,
+                                    env={"PATH": f"{folder}:{self.sync.os.environ['PATH']}", "TYPES": types}).stdout
+                     for types, data in (("text/plain", b"A"), ("image/png", b"picture"), ("text/plain", b"A"))]
+        watcher, handed_over = mock.Mock(stdout=[line for line in lines if line]), []
+
+        def start(command, **_options):
+            if command[0] == "wl-paste":
+                return watcher
+            return mock.Mock(communicate=lambda input, timeout: handed_over.append(input))
+
+        with mock.patch.object(self.sync.subprocess, "Popen", side_effect=start):
+            self.sync.watch_wayland_once()
+        self.assertEqual(handed_over, [b"A", b"A"])
 
     def test_wayland_watch_line_keeps_multiline_clipboard_content(self):
         value = "first line\nsecond line\n"

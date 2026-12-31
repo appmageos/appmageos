@@ -9,17 +9,19 @@ export function bytesToBase64(bytes, encode = globalThis.btoa) {
   return encode(binary);
 }
 
-export async function readHttpFile(filePath, encoding, fetchImpl = globalThis.fetch) {
+/** `keepBom`: leave a leading byte order mark in the text, so a save can write it back. */
+export async function readHttpFile(filePath, encoding, fetchImpl = globalThis.fetch, { keepBom = false } = {}) {
   if (typeof fetchImpl !== "function") return null;
   const response = await fetchImpl(`/api/files/stream?path=${encodeURIComponent(filePath)}`);
   if (!response.ok) throw new Error(`File stream failed (${response.status})`);
   if (encoding === "base64") {
     return bytesToBase64(new Uint8Array(await response.arrayBuffer()));
   }
+  if (keepBom) return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
   return response.text();
 }
 
-export async function readNativeFile(filePath, encoding, nativeFs = globalThis.AppMageFS) {
+export async function readNativeFile(filePath, encoding, nativeFs = globalThis.AppMageFS, { keepBom = false } = {}) {
   if (!nativeFs?.open || !nativeFs?.readRange || !nativeFs?.release) return null;
 
   let descriptor;
@@ -40,7 +42,7 @@ export async function readNativeFile(filePath, encoding, nativeFs = globalThis.A
     }
 
     if (encoding !== "base64") {
-      const decoder = new TextDecoder("utf-8");
+      const decoder = new TextDecoder("utf-8", { ignoreBOM: keepBom });
       return chunks.map((chunk, index) => decoder.decode(chunk, { stream: index < chunks.length - 1 })).join("");
     }
     const bytes = new Uint8Array(total);

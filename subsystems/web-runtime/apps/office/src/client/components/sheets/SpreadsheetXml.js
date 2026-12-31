@@ -3,7 +3,7 @@
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'" };
 
 export function decodeXml(text) {
-  return String(text ?? "").replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/giu, (match, name) => {
+  return String(text ?? "").replace(/\r\n?/gu, "\n").replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/giu, (match, name) => {
     if (name[0] !== "#") return ENTITIES[name.toLowerCase()];
     const code = /^#x/iu.test(name) ? parseInt(name.slice(2), 16) : Number(name.slice(1));
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;

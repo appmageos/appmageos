@@ -3,6 +3,7 @@
 // The first tests use the real PtySessionService, helper and bash; every trick only writes a marker file.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { endsIn } from "../../user-session-server/src/runtime-kit/TimeSinceStart.js";
 import fs from "node:fs";
 import net from "node:net";
 import { AgentOsCfgBroker } from "../src/server/ai/sandbox/AgentOsCfgBroker.js";
@@ -20,7 +21,7 @@ import { PlanApprovals, notPlannable } from "../src/server/ai/permissions/PlanAp
 import { visibleText } from "../src/server/ai/permissions/VisibleText.js";
 import { BUILT_IN_PROFILES, matchRules, normalizeProfile, privilegedRuleFor, rememberRuleFor, timedGroupCovers, timedRuleFor, unsandboxedRulesFor } from "../src/server/ai/permissions/PermissionProfiles.js";
 import { osCfgFiles } from "../src/server/ai/commands/cli/osCfgCommand.js";
-import { absolutePath, asksAgain, defineCliGroup } from "../src/server/ai/commands/cli/CliGroup.js";
+import { absolutePath, asksAgain, checkCliGroup } from "../src/server/ai/commands/cli/CliGroup.js";
 import { visibleText as clientVisibleText } from "../../agent/src/client/components/planApproval.js";
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {}, event() {} };
@@ -198,7 +199,7 @@ test("a file is held to the rules of the place it really is in", async (t) => {
   const covers = async (grant, tool, args, risk = "local-write") => {
     loop._riskClass = async () => ({ risk });
     loop.policyByThread.set("t", { mode: "assisted", profile: BUILT_IN_PROFILES[0] });
-    loop._timedAllows.set("t", [{ rule: { ...grant, action: "allow" }, until: Date.now() + 60_000 }]);
+    loop._timedAllows.set("t", [{ rule: { ...grant, action: "allow" }, ...endsIn(60_000) }]);
     const operationRisk = await loop._operationRisk(tool, args, scope);
     const permission = loop._decide(tool, args, scope, operationRisk);
     return permission.decision === "allow" || Boolean(loop._earlierYes("t", tool, args, scope, permission, operationRisk));
@@ -240,7 +241,7 @@ test("a link followed by .. leads elsewhere than the text: nothing saved covers 
   const decide = async (rules, [tool, args], { grant, mode = "assisted", from = 0 } = {}) => {
     loop._riskClass = async () => ({ risk: tool === "run_privileged" ? "privileged" : "local-write" });
     loop.policyByThread.set("t", { mode, shell: "auto", osCfg: "auto", profile: { ...BUILT_IN_PROFILES[from], rules: [...BUILT_IN_PROFILES[from].rules, ...rules] } });
-    loop._timedAllows.set("t", grant ? [{ rule: { ...grant, action: "allow" }, until: Date.now() + 60_000 }] : []);
+    loop._timedAllows.set("t", grant ? [{ rule: { ...grant, action: "allow" }, ...endsIn(60_000) }] : []);
     loop.planApprovals.grant("t", [{ tool, args }], { byUser: true });
     const risk = await loop._operationRisk(tool, args, scope);
     const permission = loop._decide(tool, args, scope, risk);
@@ -392,11 +393,11 @@ test("real terminal: what a program leaves unread never reaches the prompt", { s
 });
 
 test("the definition refuses a command that changes something and makes no choice", () => {
-  const define = (spec) => defineCliGroup({ namespace: "x", rpcClass: "XRpc", commands: { go: { description: "Does the thing once", rpc: "go", params: () => ({}), ...spec } } });
+  const define = (spec) => checkCliGroup({ namespace: "x", rpcClass: "XRpc", commands: { go: { description: "Does the thing once", rpc: "go", params: () => ({}), ...spec } } });
   assert.throws(() => define({ risk: "local-write" }), /x go changes something: give it allowance/u);
   assert.ok(define({ risk: "local-write", allowance: asksAgain("the person decides") }));
   for (const risk of ["read", "outward", "destructive", "privileged"]) assert.ok(define({ risk }), risk);
-  assert.throws(() => defineCliGroup({ namespace: "x", commands: { go: { description: "Does the thing once", to: () => ({}) } } }), /changes something/u);
+  assert.throws(() => checkCliGroup({ namespace: "x", commands: { go: { description: "Does the thing once", to: () => ({}) } } }), /changes something/u);
 });
 
 test("typing into a running program: keys by name only, nothing after one that ends it", async () => {

@@ -6,6 +6,8 @@
 //
 //   features  what the machine may do (mail, calls, chat linking, sync, subsystems, ...)
 //   boot      generic boot switches: `installer` (offer installing AppMageOS), `firstBootSetup`
+//   account   `password: false`: the account of this machine has none, so nobody can unlock a locked screen or answer a
+//             question for an administrator's password (a trial in a container)
 //   lease     when the machine ends and whether it is wiped then ({label, endsAt, wipedAtEnd}), or null
 // Generic: nothing here knows why a machine was made.
 import { readFile, stat } from "node:fs/promises";
@@ -32,6 +34,12 @@ export const MACHINE_FEATURE_WORDS = Object.freeze({
   installer: "Installing AppMageOS is turned off on this computer.",
 });
 
+/** What a person without a password is told, instead of a question they can't answer. A policy that can't be read doesn't say so. */
+export const NO_PASSWORD_WORDS = Object.freeze({
+  lock: "The screen can't be locked here: this trial has no password to unlock it with.",
+  administrator: "This needs an administrator's password. That isn't possible in this trial.",
+});
+
 /** A lease as a profile gave it, kept only when it names a real time: {label, endsAt, wipedAtEnd} or null. */
 export function checkLease(lease) {
   if (!lease || typeof lease !== "object") return null;
@@ -47,8 +55,8 @@ export function checkLease(lease) {
 const log = Logger.getLogger("os-core", "MachinePolicy");
 const object = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : null);
 const allOff = (names) => Object.freeze(Object.fromEntries(names.map((name) => [name, false])));
-const EMPTY = Object.freeze({ features: {}, boot: {}, lease: null });
-const UNREADABLE = Object.freeze({ features: allOff(Object.keys(MACHINE_FEATURE_WORDS)), boot: allOff(BOOT_SWITCHES), lease: null });
+const EMPTY = Object.freeze({ features: {}, boot: {}, lease: null, password: true });
+const UNREADABLE = Object.freeze({ features: allOff(Object.keys(MACHINE_FEATURE_WORDS)), boot: allOff(BOOT_SWITCHES), lease: null, password: true });
 let cache = { path: null, mtimeMs: -1, policy: EMPTY };
 let reported = "";
 
@@ -58,7 +66,7 @@ async function readPolicy(path) {
     if (cache.path === path && cache.mtimeMs === info.mtimeMs) return cache.policy;
     const parsed = object(JSON.parse(await readFile(path, "utf8")));
     if (!parsed) throw new Error("not a policy");
-    const policy = { features: object(parsed.features) || {}, boot: object(parsed.boot) || {}, lease: checkLease(parsed.lease) };
+    const policy = { features: object(parsed.features) || {}, boot: object(parsed.boot) || {}, lease: checkLease(parsed.lease), password: object(parsed.account)?.password !== false };
     cache = { path, mtimeMs: info.mtimeMs, policy };
     reported = "";
     return policy;
@@ -97,6 +105,11 @@ export async function machineBootAllowed(name, path = MACHINE_POLICY_PATH) {
   return (await readPolicy(path)).boot[name] !== false;
 }
 
+/** Whether the account of this machine has a password; only an explicit false says no. */
+export async function machineHasPassword(path = MACHINE_POLICY_PATH) {
+  return (await readPolicy(path)).password;
+}
+
 /** The machine's lease ({label, endsAt, wipedAtEnd}), or null when it has none. */
 export async function machineLease(path = MACHINE_POLICY_PATH) {
   return (await readPolicy(path)).lease;
@@ -107,9 +120,10 @@ export async function machineLease(path = MACHINE_POLICY_PATH) {
  * with its plain words, in a stable order (features as listed in the words, then the installer).
  */
 export async function machineRestrictions(path = MACHINE_POLICY_PATH) {
-  const { features, boot, lease } = await readPolicy(path);
+  const { features, boot, lease, password } = await readPolicy(path);
   const off = Object.keys(MACHINE_FEATURE_WORDS)
     .filter((name) => (name === "installer" ? boot.installer === false : features[name] === false))
     .map((feature) => ({ feature, words: MACHINE_FEATURE_WORDS[feature] }));
+  if (!password) off.push({ feature: "screenLock", words: NO_PASSWORD_WORDS.lock }, { feature: "administratorPassword", words: NO_PASSWORD_WORDS.administrator });
   return { lease, off };
 }

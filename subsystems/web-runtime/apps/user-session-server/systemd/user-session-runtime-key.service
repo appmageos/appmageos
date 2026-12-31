@@ -6,6 +6,7 @@ Before=user-session-gateway.service
 
 [Service]
 Type=oneshot
+UMask=0077
 ExecStart=/usr/lib/appmage/ensure-runtime-key
 RemainAfterExit=yes
 NoNewPrivileges=yes

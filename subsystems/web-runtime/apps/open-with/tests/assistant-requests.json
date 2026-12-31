@@ -1,0 +1,25 @@
+{
+  "appId": "org.appmage.OpenWith",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "with": [
+    {"tree": "$HOME/Documents/AppMageTestOpen", "files": {"note.txt": "hello"}},
+    {"open": "org.appmage.OpenWith", "with": {"filePath": "$HOME/Documents/AppMageTestOpen/note.txt"}}
+  ],
+  "after": [
+    {"close": "org.appmage.OpenWith"},
+    {"remove": "$HOME/Documents/AppMageTestOpen"}
+  ],
+  "jobs": {
+    "select-application": "in the window that asks how to open the file, choose Text Editor",
+    "toggle-other-applications": "show the other programs too in the Open With window",
+    "set-default-preference": "always use this program for such files, in the Open With window",
+    "submit-file": "go ahead and open the file with the program chosen in the Open With window",
+    "cancel-chooser": {"say": "close the Open With window without opening anything", "also": "DesktopWindowRpc\\.windowAction"},
+    "show-offered-application": "show me the app that Open With offers for this file in App Center"
+  }
+}

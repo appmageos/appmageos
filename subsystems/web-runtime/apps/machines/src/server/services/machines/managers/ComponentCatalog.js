@@ -1,6 +1,9 @@
 /**
  * ComponentCatalog — Built-in V1 Component Presets & OS Variant Definitions
  * Single source of truth for both System Container and Virtual Machine presets.
+ *
+ * The "images" remote drops releases a while after their end of life and has desktop images for few systems: `profile: "gui"`
+ * only with an alias that ends in a desktop. Check an alias at https://images.linuxcontainers.org before adding it.
  */
 
 export const COMPONENT_CATALOG = [
@@ -53,8 +56,8 @@ export const COMPONENT_CATALOG = [
         source: {
           type: "incus-remote",
           remote: "images",
-          reference: "ubuntu/24.04",
-          alias: "ubuntu/24.04",
+          reference: "ubuntu/24.04/desktop",
+          alias: "ubuntu/24.04/desktop",
           vm: true
         },
         hardware: {
@@ -118,25 +121,6 @@ export const COMPONENT_CATALOG = [
       "virtual-machine": {
         provider: "incus",
         runtimeType: "incus-vm",
-        profile: "gui",
-        badge: "GUI Desktop",
-        source: {
-          type: "incus-remote",
-          remote: "images",
-          reference: "debian/12",
-          alias: "debian/12",
-          vm: true
-        },
-        hardware: {
-          cpu: { cores: 2 },
-          memory: { sizeBytes: 4294967296, sizeString: "4GiB" },
-          disk: { sizeBytes: 21474836480, sizeString: "20GiB", pool: "default" },
-          gpu: { type: "virgl" }
-        }
-      },
-      "virtual-machine-console": {
-        provider: "incus",
-        runtimeType: "incus-vm",
         profile: "console",
         badge: "Headless Server",
         source: {
@@ -176,35 +160,16 @@ export const COMPONENT_CATALOG = [
   },
 
   // ---------------------------------------------------------------------------
-  // 4. Fedora 40
+  // 4. Fedora 44
   // ---------------------------------------------------------------------------
   {
     id: "fedora",
-    name: "Fedora 40",
-    description: "Leading-edge RPM development and workstation environment",
+    name: "Fedora 44",
+    description: "Leading-edge RPM development environment",
     category: "Operating Systems",
     icon: "bi-record-circle",
     variants: {
       "virtual-machine": {
-        provider: "incus",
-        runtimeType: "incus-vm",
-        profile: "gui",
-        badge: "GUI Desktop",
-        source: {
-          type: "incus-remote",
-          remote: "images",
-          reference: "fedora/40",
-          alias: "fedora/40",
-          vm: true
-        },
-        hardware: {
-          cpu: { cores: 4 },
-          memory: { sizeBytes: 4294967296, sizeString: "4GiB" },
-          disk: { sizeBytes: 26843545600, sizeString: "25GiB", pool: "default" },
-          gpu: { type: "virgl" }
-        }
-      },
-      "virtual-machine-console": {
         provider: "incus",
         runtimeType: "incus-vm",
         profile: "console",
@@ -212,8 +177,8 @@ export const COMPONENT_CATALOG = [
         source: {
           type: "incus-remote",
           remote: "images",
-          reference: "fedora/40/cloud",
-          alias: "fedora/40/cloud",
+          reference: "fedora/44/cloud",
+          alias: "fedora/44/cloud",
           vm: true
         },
         hardware: {
@@ -228,12 +193,12 @@ export const COMPONENT_CATALOG = [
         runtimeType: "incus-container",
         profile: "container",
         badge: "System Container",
-        release: "40 Cloud",
+        release: "44",
         source: {
           type: "incus-remote",
           remote: "images",
-          reference: "fedora/40",
-          alias: "fedora/40",
+          reference: "fedora/44",
+          alias: "fedora/44",
           vm: false
         },
         hardware: {
@@ -256,25 +221,6 @@ export const COMPONENT_CATALOG = [
     icon: "bi-triangle",
     variants: {
       "virtual-machine": {
-        provider: "incus",
-        runtimeType: "incus-vm",
-        profile: "gui",
-        badge: "GUI Desktop",
-        source: {
-          type: "incus-remote",
-          remote: "images",
-          reference: "archlinux",
-          alias: "archlinux",
-          vm: true
-        },
-        hardware: {
-          cpu: { cores: 4 },
-          memory: { sizeBytes: 4294967296, sizeString: "4GiB" },
-          disk: { sizeBytes: 26843545600, sizeString: "25GiB", pool: "default" },
-          gpu: { type: "virgl" }
-        }
-      },
-      "virtual-machine-console": {
         provider: "incus",
         runtimeType: "incus-vm",
         profile: "console",
@@ -384,8 +330,8 @@ export const COMPONENT_CATALOG = [
         source: {
           type: "incus-remote",
           remote: "images",
-          reference: "opensuse/tumbleweed",
-          alias: "opensuse/tumbleweed",
+          reference: "opensuse/tumbleweed/desktop-kde",
+          alias: "opensuse/tumbleweed/desktop-kde",
           vm: true
         },
         hardware: {
@@ -570,8 +516,8 @@ export const COMPONENT_CATALOG = [
         source: {
           type: "incus-remote",
           remote: "images",
-          reference: "gentoo",
-          alias: "gentoo",
+          reference: "gentoo/openrc",
+          alias: "gentoo/openrc",
           vm: false
         },
         hardware: {

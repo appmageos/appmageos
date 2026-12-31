@@ -39,6 +39,7 @@ pub fn exit_status() -> i32 {
 }
 
 pub fn run(app: &Application) {
+    load_styles();
     if session_lock::is_supported() {
         Screen::lock(app);
     } else {
@@ -59,9 +60,10 @@ fn page(unlock: impl Fn() + 'static) -> (UserContentManager, WebView) {
         }
     });
     let webview = WebView::builder().user_content_manager(&content_manager).build();
-    crate::bridge::configure_app_webview(&content_manager, &webview, crate::view_profile::Profile::SignIn);
+    crate::bridge::configure_app_webview(&content_manager, &webview, crate::view_profile::Profile::Lock);
     crate::bridge_policy::lock_to_first_party(&webview);
-    crate::bridge::set_initial_background(&webview, false);
+    // Black until the page has painted, whatever the theme: the light color would flash on every lock.
+    webview.set_background_color(&gtk4::gdk::RGBA::BLACK);
     crate::bridge::setup_webview_logging(&webview);
     // No dialog can show over the lock, so a question is answered at once and never leaves the page waiting.
     webview.connect_script_dialog(|_, dialog| {
@@ -347,10 +349,16 @@ fn cover_with_layers(app: &Application) {
 /// The class of the shade that `ready_when_shown` puts over a window for one picture.
 const SHADE: &str = "lock-shade";
 
-fn load_shade() {
+/// This process loads its own rules: a class without its rule leaves GTK's white window on the screen until the
+/// wallpaper and the page are there.
+fn styles() -> String {
+    format!("window {{ background-color: #000000; }} .{SHADE} {{ background-color: rgba(0, 0, 0, 0.01); }}")
+}
+
+fn load_styles() {
     let Some(display) = gtk4::gdk::Display::default() else { return };
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(&format!(".{SHADE} {{ background-color: rgba(0, 0, 0, 0.01); }}"));
+    provider.load_from_data(&styles());
     gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
@@ -358,7 +366,6 @@ fn load_shade() {
 /// begins with the lock screen on every monitor and not with the last picture of the desktop. A monitor that is off
 /// shows nothing: after `SHOWN_WITHIN` it reports ready without it.
 fn ready_when_shown(windows: impl Fn() -> Vec<Option<ApplicationWindow>> + 'static) {
-    load_shade();
     let began = Instant::now();
     gtk4::glib::timeout_add_local(Duration::from_millis(16), move || {
         let windows = windows();
@@ -417,6 +424,12 @@ fn notify_ready() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_black_before_anything_is_painted() {
+        assert!(styles().contains("window { background-color: #000000; }"));
+        assert!(!include_str!("lock.rs").split("mod tests").next().unwrap().contains("set_initial_background"));
+    }
 
     #[test]
     fn ready_waits_for_every_monitor_but_not_for_ever() {

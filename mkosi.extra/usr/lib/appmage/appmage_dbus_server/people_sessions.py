@@ -8,6 +8,8 @@ import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
+from .cache_admin import person
+
 LOCK_WAIT_S = 20
 
 
@@ -15,6 +17,24 @@ def people_sessions():
     """The sessions of people, not services. Raises when logind does not answer: that is not "nobody"."""
     result = subprocess.run(["loginctl", "list-sessions", "--json=short"], text=True, capture_output=True, timeout=5, check=True)
     return [s for s in json.loads(result.stdout) if int(s.get("uid", 0)) >= 1000]
+
+
+def shutdown_locks():
+    """(somebody's session has unfinished work, a program holds the shutdown) from the locks logind keeps.
+
+    A person's session holds a "delay" lock named AppMageOS while an app reports unsaved or running work
+    (SessionEndService). The name alone says nothing, so its holder has to be a person's account. The lock goes
+    with the program that holds it: a crashed session refuses nothing. What can't be read counts as unfinished."""
+    try:
+        result = subprocess.run(["busctl", "--json=short", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+                                 "org.freedesktop.login1.Manager", "ListInhibitors"],
+                                text=True, capture_output=True, timeout=5, check=True)
+        locks = [(str(what).split(":"), who, mode, int(uid)) for what, who, _why, mode, uid, _pid in json.loads(result.stdout)["data"][0]]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+        return True, False
+    locks = [lock for lock in locks if "shutdown" in lock[0]]
+    return (any(who == "AppMageOS" and person(uid) for _what, who, _mode, uid in locks),
+            any(mode.startswith("block") for _what, _who, mode, _uid in locks))
 
 
 def _screen(session):

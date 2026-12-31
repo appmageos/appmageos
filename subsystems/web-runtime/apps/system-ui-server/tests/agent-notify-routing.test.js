@@ -103,3 +103,57 @@ test("the device channel is wired after the desktop and an approval reaches the 
   await tick();
   assert.ok(hints.some((h) => h.id === "ap9" && h.state === "closed"));
 });
+
+// On the old code a turn started from a phone asked and answered at the computer first.
+async function phoneTurn(turn) {
+  const { svc, added } = service();
+  const hints = [];
+  const link = { sendPushHints: async (items) => { hints.push(...items); return { ok: true, results: items.map(() => ({ ok: true, devices: 1 })) }; } };
+  const base = svc.appServer.getService;
+  svc.appServer.getService = async (name) => (name === "AgentConnectionService" ? link : base(name));
+  svc.toolLoop = { pendingApprovals: new Map() };
+  svc._isDeleted = async () => false;
+  svc._notifyRouter();
+  svc.reportViewing("win", { threadId: "t1", visible: true, focused: true }); // left open at the computer
+  svc.turnOrigins.belongsTo("channel-1", "phone-a");
+  await svc._asTurnOf("channel-1", "t1", null, () => turn(svc));
+  for (let i = 0; i < 100 && !hints.length; i += 1) await tick();
+  return { svc, added, hints };
+}
+
+test("a turn started on a phone asks and answers on that phone first", async () => {
+  const asked = await phoneTurn((svc) => svc._routeApproval("t1", { id: "ap1", toolName: "write_file", description: "Write a.txt", risk: "local-write" }));
+  assert.deepEqual(asked.hints.map((h) => [h.id, h.devices]), [["ap1", ["phone-a"]]]);
+  assert.deepEqual(asked.added, []);
+  const answered = await phoneTurn((svc) => svc._routeReply("t1", { type: "message", message: { content: "Done.", timestamp: 1 } }, {}, Date.now() - 60_000));
+  assert.deepEqual(answered.hints.map((h) => [h.kind, h.devices]), [["result", ["phone-a"]]]);
+  assert.deepEqual(answered.added, []);
+});
+
+test("the answer after an approval reaches the person like any other that took long", async () => {
+  const { svc, added } = service();
+  const clock = Date.now;
+  svc.toolLoop = { pendingApprovals: new Map() };
+  svc._isDeleted = async () => false;
+  svc._storeForCurrentUser = () => ({});
+  svc._runQueueFor = () => ({ submit: (_thread, _item, run) => run() });
+  svc._resumeToolApprovalNow = async () => { const later = clock() + 60_000; Date.now = () => later; return { type: "message", message: { content: "The report is ready.", timestamp: 1 } }; };
+  try { await svc._queueApprovalResume("t1", "ap1", true); } finally { Date.now = clock; }
+  await tick();
+  assert.deepEqual(added.map((n) => [n.category, n.text]), [["agent-result", "The report is ready."]]);
+});
+
+test("what a sub-agent brought back is announced when nobody looks", async () => {
+  const { svc, added } = service();
+  svc.toolLoop = { pendingApprovals: new Map() };
+  svc._isDeleted = async () => false;
+  svc._voiceEngineFor = async () => null;
+  svc._restoreInboxOnce = async () => {};
+  svc._storeForCurrentUser = () => ({ listThreads: async () => [{ threadId: "t1" }] });
+  svc._subAgents = () => ({ takeParentEvents: async () => "done", ackParent: async () => {}, hasParentEvents: async () => true });
+  svc._runQueueFor = () => ({ submit: (_thread, _item, run) => run() });
+  svc._converseNow = async () => ({ type: "message", message: { content: "The comparison is ready.", timestamp: 1 } });
+  await svc._wakeForSubAgents("t1");
+  await tick();
+  assert.deepEqual(added.map((n) => [n.category, n.text]), [["agent-message", "The comparison is ready."]]);
+});

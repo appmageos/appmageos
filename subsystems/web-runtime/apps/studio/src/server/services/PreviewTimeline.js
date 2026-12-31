@@ -33,7 +33,8 @@ function clipLabel(clip, asset) {
   const p = clip.params ?? {};
   const text = [p.title, p.text, p.label, p.heading].find(v => typeof v === "string" && v.trim());
   if (clip.template) return text ? `${clip.template}: ${text}` : clip.template;
-  return text ?? asset?.id ?? clip.id;
+  // an asset added without a name of its own is known by its file's name
+  return text ?? (/^a-[0-9a-f]{12}$/.test(asset?.id ?? "") ? asset.facts?.sourceName : null) ?? asset?.id ?? clip.id;
 }
 
 function anchorOf(clip) {

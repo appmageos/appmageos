@@ -26,8 +26,9 @@ base="$runtime/tflite-c"
 mkdir -p "$base/downloads" "$base/out" "$base/work"
 
 image=appmage-tflite-builder
-builder_sha="$(sha256sum "$recipe_dir/Dockerfile" | cut -d' ' -f1)"
-key="$(cat "$recipe_dir/Dockerfile" "$recipe_dir/recipe.sh" | sha256sum | cut -c1-16)"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/container-recipe.sh"
+builder_sha="$(container_recipe_sha256 "$recipe_dir/Dockerfile")"
+key="$({ container_recipe_canonical < "$recipe_dir/Dockerfile"; cat "$recipe_dir/recipe.sh"; } | sha256sum | cut -c1-16)"
 out="$base/out/$key"
 
 complete() {

@@ -3,6 +3,7 @@
 // refused instead of the ones that are fine, and a file's path could hide inside a word.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { endsIn } from "../../user-session-server/src/runtime-kit/TimeSinceStart.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -88,7 +89,7 @@ test("every way an earlier yes is kept gives the same answer", async (t) => {
     const exact = { kind: "command", pattern: approved.command || approved.argv.join(" "), exact: true, folder: approved.cwd || "/", action: "allow", scope: scoped.scope };
     const profile = { ...BUILT_IN_PROFILES[0], rules: [...BUILT_IN_PROFILES[0].rules, ...(kept === "remembered" ? [scoped, exact] : [])] };
     loop.policyByThread.set("t", { mode: "assisted", profile });
-    loop._timedAllows.set("t", kept === "timed" ? [scoped, exact].map((entry) => ({ rule: entry, until: Date.now() + 60_000 })) : []);
+    loop._timedAllows.set("t", kept === "timed" ? [scoped, exact].map((entry) => ({ rule: entry, ...endsIn(60_000) })) : []);
     if (kept === "plan") loop.planApprovals.grant("t", [{ tool, args: approved }], { byUser: true });
     loop.approvalStore.matches = () => (kept === "saved" ? "allow" : null); // the older store, for tools without rules
     const scope = { threadId: "t", homeDir: home };

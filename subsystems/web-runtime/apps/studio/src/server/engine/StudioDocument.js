@@ -5,14 +5,14 @@
 // and undoable.
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { readFile, copyFile, readdir, rename, stat } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { readFile, readdir, rm } from "node:fs/promises";
 import { writeJsonAtomic, readJsonSafe, withFileLock, ensureDir, writeAtomic } from "@appmage/app-sdk/server";
 import {
   DOCUMENT_SCHEMA_VERSION, DocumentHeaderSchema, AssetsSchema, StructureSchema, PresentationSchema, AssetSchema, formatZodError,
 } from "./schemas.js";
 import { applyPatch } from "./jsonPatch.js";
 import { DerivationGraph } from "./DerivationGraph.js";
+import { copyIntoMedia } from "./MediaCopy.js";
 
 const LAYERS = Object.freeze({
   document: { file: "document.json", schema: DocumentHeaderSchema },
@@ -100,14 +100,6 @@ export class StudioDocumentError extends Error {
 export function revisionOf(state) {
   const h = createHash("sha256");
   for (const layer of Object.keys(LAYERS)) h.update(JSON.stringify(state[layer] ?? null));
-  return h.digest("hex");
-}
-
-async function sha256File(file) {
-  const h = createHash("sha256");
-  await new Promise((resolve, reject) => {
-    createReadStream(file).on("data", d => h.update(d)).on("end", resolve).on("error", reject);
-  });
   return h.digest("hex");
 }
 
@@ -248,25 +240,28 @@ export class StudioDocument {
   }
 
   /**
-   * Copy a file into media/ under its content hash and register it as an asset.
+   * Copy a file into media/ under its content hash and register it as an asset. Progress and cancel: MediaCopy.js;
+   * cancelled or failed, the document is unchanged and no part of the file is left in it.
    * @returns the asset entry
    */
-  async importMedia(sourcePath, { id, kind, license, facts = {}, derivation, actor = "unknown", registry } = {}) {
-    const sha = await sha256File(sourcePath);
+  async importMedia(sourcePath, { id, kind, license, facts = {}, derivation, actor = "unknown", registry, signal, onProgress } = {}) {
     const ext = path.extname(sourcePath).toLowerCase().replace(/[^.a-z0-9]/g, "") || ".bin";
-    const rel = path.join("media", `sha256-${sha}${ext}`);
-    const dest = path.join(this.dir, rel);
-    const size = (await stat(sourcePath)).size;
-    try { await stat(dest); } catch { const tmp = `${dest}.tmp-${process.pid}`; await copyFile(sourcePath, tmp); await rename(tmp, dest); }
-    const asset = AssetSchema.parse({
-      id: id ?? `a-${sha.slice(0, 12)}`, kind, media: rel, sha256: sha, facts: { bytes: size, ...facts },
-      license: license ?? { id: "unknown" }, ...(derivation ? { derivation } : {}),
-    });
-    const state = await this.read();
-    const idx = state.assets.assets.findIndex(a => a.id === asset.id);
-    const op = idx >= 0 ? { op: "replace", path: `/assets/assets/${idx}`, value: asset } : { op: "add", path: "/assets/assets/-", value: asset };
-    await this.patch([op], { actor, registry, note: `import ${path.basename(sourcePath)}` });
-    return asset;
+    const { name, sha256: sha, bytes: size, existed } = await copyIntoMedia(sourcePath, path.join(this.dir, "media"), { ext, signal, onProgress });
+    const rel = path.join("media", name);
+    try {
+      const asset = AssetSchema.parse({
+        id: id ?? `a-${sha.slice(0, 12)}`, kind, media: rel, sha256: sha, facts: { bytes: size, ...facts },
+        license: license ?? { id: "unknown" }, ...(derivation ? { derivation } : {}),
+      });
+      const state = await this.read();
+      const idx = state.assets.assets.findIndex(a => a.id === asset.id);
+      const op = idx >= 0 ? { op: "replace", path: `/assets/assets/${idx}`, value: asset } : { op: "add", path: "/assets/assets/-", value: asset };
+      await this.patch([op], { actor, registry, note: `import ${path.basename(sourcePath)}` });
+      return asset;
+    } catch (err) {
+      if (!existed) await rm(path.join(this.dir, rel), { force: true }).catch(() => {}); // nothing refers to it
+      throw err;
+    }
   }
 
   async writeCompositionFile(name, html) {

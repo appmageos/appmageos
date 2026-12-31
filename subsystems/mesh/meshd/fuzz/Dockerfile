@@ -2,7 +2,7 @@
 # compiler (-Zsanitizer) and a C++ compiler for libFuzzer, which the Arch shell builder does not
 # carry. Base image by digest, nightly by date, cargo-fuzz by exact version, all --locked.
 # Built and labelled by scripts/ensure-mesh-fuzz-image.sh; run by `just mesh-fuzz`.
-FROM rust@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
+FROM docker.io/library/rust@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
 
 ARG MESH_FUZZ_NIGHTLY=nightly-2026-12-01
 ARG CARGO_FUZZ_VERSION=0.13.2

@@ -26,16 +26,15 @@ session that saves nothing can't receive them.
 ## What happens on its own
 
 Out of the box, AppMageOS checks for a new version about once a day and shows
-a notification when one is available. It doesn't download or restart on its
-own unless you turn that on.
+a notification when one is available. It doesn't download on its own
+unless you turn that on, and it never restarts by itself.
 
 | Setting | Default | What it does |
 |---|---|---|
 | **Check for updates automatically** | On | Looks for a newer release once a day. Nothing is downloaded. |
 | **Notify me when updates are available** | On | Shows a notification when a new version is out. |
 | **Download updates automatically** | Off | Downloads and prepares updates in the background. |
-| **Download over metered connections** | Off | Allows downloads on a phone hotspot or other metered network. |
-| **Restart automatically to finish updates** | Off | Restarts into the new version once it's ready, at a quiet time. |
+| **Download over metered connections** | Off | Lets automatic downloads start on a network known to be metered. AppMageOS can't tell yet that a phone hotspot is one, so downloads start there too. **Download update** always works. |
 
 ## Installing an update
 
@@ -49,7 +48,6 @@ own unless you turn that on.
 Downloading and cancelling an update need an administrator of the computer.
 **Restart now** works for anyone who is alone on it. When someone else is signed
 in, an administrator is asked, because everybody's work ends with a restart.
-Updates that you set to install automatically never ask.
 
 You can **Cancel** at any time before the restart. Your current system is
 never changed while an update is being prepared.
@@ -79,3 +77,6 @@ they're kept through every update — and through a rollback.
 **Update history** lists every update with its version and outcome —
 **Installed**, **Cancelled**, **Failed** or **Reverted** — so you can always
 see what your computer is running and how it got there.
+
+If the state of updates, the settings or the history can't be read, the page says
+so and tries again. It never shows that as "up to date".

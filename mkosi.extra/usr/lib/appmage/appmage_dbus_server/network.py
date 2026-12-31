@@ -7,6 +7,7 @@ import pathlib
 import re
 import tempfile
 
+import appmage_modes
 import dbus
 
 
@@ -20,6 +21,23 @@ def _plain(parse, value):
     if "%" in text:
         raise ValueError("an address with a zone is not supported")
     return str(parse(text))
+
+
+def _usable(interface, gateway):
+    """Whether a computer with this address (and gateway) can be reached and reach others; a mistake cuts it off."""
+    address, network = interface.ip, interface.network
+    if network.prefixlen == 0:
+        return False  # every address would count as a neighbour
+    # The network's own and its broadcast address belong to no computer.
+    nobody = (network.network_address, network.broadcast_address) if address.version == 4 and network.prefixlen < 31 else ()
+    if address.is_multicast or address.is_loopback or address.is_unspecified or address.is_reserved:
+        return False
+    if address in nobody or gateway in nobody:
+        return False
+    if gateway is None:
+        return True
+    near = gateway in network or (gateway.version == 6 and gateway.is_link_local)
+    return gateway.version == address.version and near and gateway != address and not gateway.is_unspecified
 
 
 class NetworkOperations:
@@ -56,12 +74,15 @@ class NetworkOperations:
         else:
             try:
                 address = _plain(ipaddress.ip_interface, config.get("address") or "")
+                if "/" not in str(config["address"]):
+                    raise ValueError("without a prefix it is a network of one computer")
             except ValueError:
                 raise dbus.exceptions.DBusException(
                     "A valid static address with CIDR prefix is required.",
                     name="org.appmage.Root1.Error.InvalidArgument",
                 )
             lines.append(f"Address={address}")
+            gateway = None
             if config.get("gateway"):
                 try:
                     gateway = _plain(ipaddress.ip_address, config["gateway"])
@@ -71,6 +92,12 @@ class NetworkOperations:
                         name="org.appmage.Root1.Error.InvalidArgument",
                     )
                 lines.append(f"Gateway={gateway}")
+            if not _usable(ipaddress.ip_interface(address), gateway and ipaddress.ip_address(gateway)):
+                raise dbus.exceptions.DBusException(
+                    "This computer would have no connection with that address and gateway. The gateway must be another "
+                    "address of the same network. Nothing was changed.",
+                    name="org.appmage.Root1.Error.InvalidArgument",
+                )
             if config.get("dns"):
                 try:
                     servers = [
@@ -89,7 +116,7 @@ class NetworkOperations:
                     )
                 lines.append(f"DNS={' '.join(servers)}")
 
-        NETWORK_DIR.mkdir(parents=True, exist_ok=True)
+        appmage_modes.folder(NETWORK_DIR, 0o755)
         target = NETWORK_DIR / f"20-{interface}.network"
         fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=NETWORK_DIR)
         try:

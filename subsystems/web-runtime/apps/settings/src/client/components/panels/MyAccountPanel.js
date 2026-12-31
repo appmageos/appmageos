@@ -1,4 +1,6 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { signInPhoto } from "../../sign-in-photo.js";
+import { ACCOUNT_CHANGE, accountFailureText } from "./helpers/accountRefusal.js";
 const AVATAR_PRESETS = [
   { id: "preset-blue", name: "Astronaut Blue", gradient: "linear-gradient(135deg, #3b82f6, #1d4ed8)", icon: "bi bi-person-fill" },
   { id: "preset-purple", name: "Cosmic Purple", gradient: "linear-gradient(135deg, #8b5cf6, #6d28d9)", icon: "bi bi-stars" },
@@ -37,25 +39,8 @@ export default class MyAccountPanel {
 
   esc(text) { return escapeHtml(text); }
 
-  async load() {
-    try {
-      this.account = await this.shell.rpc("SystemRpc.getMyAccount");
-    } catch (err) {
-      this.log.warn("Failed to load current user account:", err);
-      this.account = {
-        username: "user",
-        displayName: "User",
-        realName: "User",
-        uid: 1000,
-        gid: 1000,
-        home: "/home/user",
-        shell: "/bin/bash",
-        isAdmin: false,
-        hasAvatar: false,
-        groups: []
-      };
-    }
-  }
+  /** Throws when it can't be read: a made-up "User" would be shown, and saved, as the person's own. */
+  async load() { this.account = await this.shell.rpc("SystemRpc.getMyAccount"); }
 
   renderAvatarHtml() {
     const acc = this.account || {};
@@ -66,13 +51,13 @@ export default class MyAccountPanel {
     if (acc.hasAvatar && acc.avatarPath) {
       return `
         <div class="my-account-avatar-img-wrap" style="width: 88px; height: 88px; border-radius: 50%; overflow: hidden; border: 3px solid var(--os-accent, #3b82f6); box-shadow: 0 4px 16px color-mix(in srgb, var(--os-shadow-color) 25%, transparent); background: var(--os-surface-3, #1e293b); flex-shrink: 0; position: relative;">
-          <img src="/api/fs/read?path=${encodeURIComponent(acc.avatarPath)}&t=${avatarTimestamp}" alt="${this.esc(displayName)}" style="width: 100%; height: 100%; object-fit: cover;" data-img-fallback="next"><div class="my-account-avatar-fallback" style="display: none;">${escapeHtml(initial)}</div>
+          <img src="/api/fs/read?path=${encodeURIComponent(acc.avatarPath)}&t=${avatarTimestamp}" alt="${this.esc(displayName)}" style="width: 100%; height: 100%; object-fit: cover;" data-img-fallback="next"><div class="my-account-avatar-fallback" style="display: none;" data-i18n-skip>${escapeHtml(initial)}</div>
         </div>
       `;
     }
 
     return `
-      <div class="my-account-avatar-fallback" style="width: 88px; height: 88px; border-radius: 50%; background: linear-gradient(135deg, var(--os-accent, #3b82f6), #1d4ed8); color: var(--os-on-color); display: grid; place-items: center; font-size: calc(var(--os-text-base) * 2.571); font-weight: 700; flex-shrink: 0; box-shadow: 0 4px 16px color-mix(in srgb, var(--os-accent) 35%, transparent); border: 3px solid color-mix(in srgb, var(--os-text-primary) 15%, transparent);">
+      <div class="my-account-avatar-fallback" style="width: 88px; height: 88px; border-radius: 50%; background: linear-gradient(135deg, var(--os-accent, #3b82f6), #1d4ed8); color: var(--os-on-color); display: grid; place-items: center; font-size: calc(var(--os-text-base) * 2.571); font-weight: 700; flex-shrink: 0; box-shadow: 0 4px 16px color-mix(in srgb, var(--os-accent) 35%, transparent); border: 3px solid color-mix(in srgb, var(--os-text-primary) 15%, transparent);" data-i18n-skip>
         ${escapeHtml(initial)}
       </div>
     `;
@@ -234,9 +219,9 @@ export default class MyAccountPanel {
           <div class="my-account-profile-summary">
             ${this.renderAvatarHtml()}
             <div class="my-account-hero-titles">
-              <h2>${this.esc(displayName)}</h2>
+              <h2 data-i18n-skip>${this.esc(displayName)}</h2>
               <div class="my-account-username-tag">
-                <span>@${this.esc(username)}</span>
+                <span>@<span data-i18n-skip>${this.esc(username)}</span></span>
                 <span class="${roleBadgeClass}"><i class="bi ${roleIcon}"></i> ${roleLabel}</span>
               </div>
             </div>
@@ -252,6 +237,12 @@ export default class MyAccountPanel {
             ` : ''}
           </div>
         </div>
+
+        ${acc.hasAvatar ? `
+        <label class="my-account-card settings-row" style="flex-direction: row;">
+          <span>${escapeHtml(this.t("Show my photo on the sign-in screen"))}<br><small>${escapeHtml(this.t("Everybody at this computer sees it there."))}</small></span>
+          <span class="settings-switch"><input type="checkbox" id="my-sign-in-photo" data-human-only ${acc.signInPhoto ? "checked" : ""}><span></span></span>
+        </label>` : ""}
 
         <!-- Personal Details Form -->
         <div class="my-account-card">
@@ -329,7 +320,7 @@ export default class MyAccountPanel {
             </div>
             <div class="my-account-meta-item">
               <span class="my-account-meta-label" data-i18n="Home Directory">Home Directory</span>
-              <span class="my-account-meta-val">${this.esc(acc.home || `/home/${username}`)}</span>
+              <span class="my-account-meta-val" data-i18n-skip>${this.esc(acc.home || `/home/${username}`)}</span>
             </div>
             <div class="my-account-meta-item">
               <span class="my-account-meta-label" data-i18n="Session Architecture">Session Architecture</span>
@@ -353,8 +344,12 @@ export default class MyAccountPanel {
         </div>
       </div>
     `;
+  }
 
-    this.bindEvents(shell, container);
+  /** Draws the page again with its controls bound. render() only draws: the shell binds what it draws. */
+  async redraw(shell, container) {
+    await this.render(shell, container);
+    await this.bindEvents(shell, container);
   }
 
   bindEvents(shell, container) {
@@ -370,11 +365,11 @@ export default class MyAccountPanel {
         if (/[<>"\p{Cc}]/u.test(realName || "")) { shell.showStatus?.(shell.t("A name can't contain <, >, \" or line breaks."), "error"); return; }
         if (btnSave) btnSave.disabled = true;
         try {
-          await shell.rpc("SystemRpc.updateMyProfile", { realName, shell: shellPath });
+          await shell.rpc("SystemRpc.updateMyProfile", { realName, shell: shellPath }, ACCOUNT_CHANGE);
           shell.showStatus?.(shell.t("Profile updated successfully!"), "success");
-          await this.render(shell, container);
+          await this.redraw(shell, container);
         } catch (err) {
-          shell.showStatus?.(`${shell.t("Failed to update profile")}: ${err.message}`, "error");
+          shell.showStatus?.(accountFailureText(shell, err, "The profile was not saved"), "error");
           if (btnSave) btnSave.disabled = false;
         }
       });
@@ -412,7 +407,7 @@ export default class MyAccountPanel {
         if (btnSubmit) btnSubmit.disabled = true;
         try {
           const change = { currentPassword, newPassword };
-          await shell.rpc("SystemRpc.changeMyPassword", change);
+          await shell.rpc("SystemRpc.changeMyPassword", change, ACCOUNT_CHANGE);
           if (feedback) {
             feedback.style.color = "var(--bs-success, #10b981)";
             feedback.textContent = shell.t("Password changed successfully!");
@@ -425,7 +420,7 @@ export default class MyAccountPanel {
         } catch (err) {
           if (feedback) {
             feedback.style.color = "var(--bs-danger, #ef4444)";
-            feedback.textContent = err.message || shell.t("Password update failed.");
+            feedback.textContent = accountFailureText(shell, err, "The password was not changed");
           }
         } finally {
           if (btnSubmit) btnSubmit.disabled = false;
@@ -440,6 +435,19 @@ export default class MyAccountPanel {
       btnChangeAvatar.addEventListener("click", () => this.openAvatarModal());
     }
 
+    const signInSwitch = container.querySelector("#my-sign-in-photo");
+    signInSwitch?.addEventListener("change", async () => {
+      signInSwitch.disabled = true;
+      try {
+        if (signInSwitch.checked) await this.showOnSignInScreen(this.account.avatarPath);
+        else await shell.rpc("SystemRpc.removeSignInPhoto", {});
+      } catch (error) {
+        this.log.warn("The sign-in photo was not changed", { error: error?.message });
+        signInSwitch.checked = !signInSwitch.checked;
+        shell.showStatus?.(shell.t("The photo on the sign-in screen couldn't be changed. Try again."), "error");
+      } finally { signInSwitch.disabled = false; }
+    });
+
     // Remove Avatar Trigger
     const btnRemoveAvatar = container.querySelector("#btn-remove-avatar");
     if (btnRemoveAvatar) {
@@ -452,9 +460,9 @@ export default class MyAccountPanel {
         try {
           await shell.rpc("SystemRpc.setMyAvatar", { remove: true });
           shell.showStatus?.(shell.t("Profile picture removed."), "success");
-          await this.render(shell, container);
+          await this.redraw(shell, container);
         } catch (err) {
-          shell.showStatus?.(`${shell.t("Failed to remove avatar")}: ${err.message}`, "error");
+          shell.showStatus?.(accountFailureText(shell, err, "The picture was not removed"), "error");
         }
       });
     }
@@ -469,6 +477,12 @@ export default class MyAccountPanel {
     if (btnGotoCloudDrives) {
       btnGotoCloudDrives.addEventListener("click", () => shell.openPanel("cloud-drives"));
     }
+  }
+
+  /** Gives the sign-in screen a small copy, drawn anew here, so nothing else in the file goes with it. */
+  async showOnSignInScreen(file) {
+    const png = await signInPhoto(`/api/fs/read?path=${encodeURIComponent(file)}&t=${Date.now()}`);
+    await this.shell.rpc("SystemRpc.setMySignInPhoto", { png });
   }
 
   async openAvatarModal() {
@@ -489,7 +503,7 @@ export default class MyAccountPanel {
           <h3 style="margin: 0; font-size: calc(var(--os-text-base) * 1.214); font-weight: 700; color: var(--os-text-primary, #fff);">
             <i class="bi bi-camera-fill text-primary"></i> ${this.t("Choose Profile Picture")}
           </h3>
-          <button class="win-btn btn-close-modal" style="background: transparent; border: none; font-size: var(--os-text-lg); color: var(--os-text-secondary, #94a3b8); cursor: pointer; border-radius: 50%; width: 32px; height: 32px; display: grid; place-items: center;">
+          <button aria-label="Close" data-i18n-aria-label="Close" class="win-btn btn-close-modal" style="background: transparent; border: none; font-size: var(--os-text-lg); color: var(--os-text-secondary, #94a3b8); cursor: pointer; border-radius: 50%; width: 32px; height: 32px; display: grid; place-items: center;">
             <i class="bi bi-x-lg"></i>
           </button>
         </div>
@@ -504,10 +518,15 @@ export default class MyAccountPanel {
             <div style="font-size: calc(var(--os-text-base) * 0.964); font-weight: 600; color: var(--os-text-primary, #fff);">${this.t("Custom Photo File")}</div>
             <div style="font-size: var(--os-text-xs); color: var(--os-text-secondary, #94a3b8);">${this.t("PNG, JPG, SVG, or WebP image")}</div>
           </div>
-          <button class="settings-btn settings-btn-primary" id="btn-browse-photo-file" style="height: 34px; font-size: var(--os-text-sm);">
+          <button class="settings-btn settings-btn-primary" id="btn-browse-photo-file" data-human-only style="height: 34px; font-size: var(--os-text-sm);">
             <i class="bi bi-folder2-open"></i> ${this.t("Browse Files")}
           </button>
         </div>
+
+        <label class="settings-row">
+          <span>${escapeHtml(this.t("Show my photo on the sign-in screen"))}<br><small>${escapeHtml(this.t("Everybody at this computer sees it there."))}</small></span>
+          <span class="settings-switch"><input type="checkbox" id="new-sign-in-photo" data-human-only checked><span></span></span>
+        </label>
 
         <div style="display: flex; justify-content: flex-end; margin-top: 6px;">
           <button class="settings-btn btn-close-modal" style="height: 34px; font-size: var(--os-text-sm);">
@@ -527,6 +546,7 @@ export default class MyAccountPanel {
     const btnBrowse = modalEl.querySelector("#btn-browse-photo-file");
     if (btnBrowse) {
       btnBrowse.addEventListener("click", async () => {
+        const onSignInScreen = modalEl.querySelector("#new-sign-in-photo").checked;
         closeModal();
         try {
           const { openResourcePicker } = await import("@appmage/app-sdk/resource-picker");
@@ -538,12 +558,17 @@ export default class MyAccountPanel {
           });
 
           if (selected && selected.path) {
-            await this.shell.rpc("SystemRpc.setMyAvatar", { imagePath: selected.path });
-            this.shell.showStatus?.(this.t("Profile picture updated!"), "success");
-            if (this.container) await this.render(this.shell, this.container);
+            const { avatarPath } = await this.shell.rpc("SystemRpc.setMyAvatar", { imagePath: selected.path });
+            const shown = !onSignInScreen || await this.showOnSignInScreen(avatarPath).then(() => true, (error) => {
+              this.log.warn("The sign-in photo was not saved", { error: error?.message });
+              return false;
+            });
+            if (shown) this.shell.showStatus?.(this.t("Profile picture updated!"), "success");
+            else this.shell.showStatus?.(this.t("Your photo was changed, but the sign-in screen shows your initial."), "warning");
+            if (this.container) await this.redraw(this.shell, this.container);
           }
         } catch (err) {
-          this.shell.showStatus?.(`${this.t("Failed to update profile picture")}: ${err.message}`, "error");
+          this.shell.showStatus?.(accountFailureText(this.shell, err, "The picture was not changed"), "error");
         }
       });
     }

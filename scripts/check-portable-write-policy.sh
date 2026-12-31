@@ -29,7 +29,8 @@ reject_grep_match -qF "ConditionPathExists=$MARKER_PATH" "$UNIT"
 reject_grep_match -qE '^[[:space:]]*Condition[A-Za-z]*=' "$UNIT"
 # TASK-107 (0.3): the script itself branches on installed.json (persistent cache vs live tmpfs)
 # and reads portable-usb-mode as a slow-device signal, so those names are allowed in it now.
-# /var/tmp stays tmpfs everywhere; /var/cache is tmpfs only in the live session.
+# /var/tmp is tmpfs in the live session and on sticks, an emptied folder on an internal disk;
+# /var/cache is tmpfs only in the live session.
 grep -qE '^  mount -t tmpfs .* appmage-vartmp /var/tmp$' "$SCRIPT"
 grep -qE '^  is_mountpoint "\$VAR/cache" \|\| mount -t tmpfs .* /var/cache$' "$SCRIPT"
 grep -qE '^Storage=none$' "$SCRIPT"
@@ -64,6 +65,6 @@ grep -qF '"/var/lib/appmage/provisioning/portable-usb-mode"' "$INSTALLERD"
 reject_grep_match -E '^\s*(mount|cat|install|rm)\b.*[^a-zA-Z]/usr[/ ]' "$SCRIPT"
 
 # Behaviour, not only text: the boot policy and the per-account cache policy against fake roots.
-(cd "$ROOT_DIR" && python3 -B -m unittest -q tests.test_storage_write_policy tests.test_cache_policy 2>&1 | tail -1 | grep -qx OK)
+(cd "$ROOT_DIR" && node scripts/with-test-home.mjs python3 -B -m unittest -q tests.test_storage_write_policy tests.test_cache_policy 2>&1 | tail -1 | grep -qx OK)
 
 echo "appmage-portable-write-policy: persistent No_COW cache, live tmpfs, slow-device caps, preset and installer are consistent."

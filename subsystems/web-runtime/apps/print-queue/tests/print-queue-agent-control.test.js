@@ -23,10 +23,22 @@ test("Print Queue printer inspection parses exact CUPS destination and default s
     return "printer office is idle.  enabled since Mon\nprinter lab disabled since Tue\nsystem default destination: office\n";
   };
   assert.deepEqual(await rpc.getPrinters(), [
-    { name: "office", state: "is idle.  enabled since Mon", isDefault: true },
-    { name: "lab", state: "disabled since Tue", isDefault: false }
+    { name: "office", state: "is idle.  enabled since Mon", status: "ready", isDefault: true },
+    { name: "lab", state: "disabled since Tue", status: "paused", isDefault: false }
   ]);
   assert.deepEqual(calls, [["lpstat", ["-p", "-d"]]]);
+});
+
+test("the print system is always asked in English, so that its answer is understood in every system language", { skip: !SystemRpc }, async () => {
+  const rpc = Object.create(SystemRpc.prototype), before = process.env.LC_ALL;
+  process.env.LC_ALL = "es_ES.UTF-8";
+  try {
+    // As lpstat: it answers in the language it was started with.
+    const lpstat = `case "$LC_ALL:$LANGUAGE" in C*:C) echo "printer office now printing office-1.  enabled since Mon";; *) echo "la impresora office está inactiva";; esac`;
+    const run = SystemRpc.prototype._execFile;
+    rpc._execFile = () => run.call(rpc, "sh", ["-c", lpstat]);
+    assert.deepEqual((await rpc.getPrinters()).map(({ name, status }) => [name, status]), [["office", "printing"]]);
+  } finally { if (before === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = before; }
 });
 
 test("Print Queue job inspection uses valid CUPS filters and labels nonterminal query categories", { skip: !SystemRpc }, async () => {
@@ -326,7 +338,7 @@ test("print-queue.job.cancel and retry execute with verification and reject unsa
   let cancelledJob = null;
   let retriedJob = null;
   let activeJobs = [
-    { id: "office-42", printer: "office", owner: "alice", submitted: "Mon", queueState: "not-completed" }
+    { id: "office-42", printer: "office", owner: "alice", submitted: "Mon", queueState: "completed", state: "cancelled" }
   ];
   const domain = new PrintQueueModel({
     jobs: activeJobs,
@@ -335,7 +347,7 @@ test("print-queue.job.cancel and retry execute with verification and reject unsa
         cancelledJob = id;
         activeJobs = activeJobs.filter(j => j.id !== id);
       },
-      onRetryJob: async (id) => { retriedJob = id; },
+      onRetryJob: async (id) => { retriedJob = id; activeJobs = activeJobs.map(j => ({ ...j, queueState: "not-completed", state: "waiting" })); },
       onRefresh: async () => ({ jobs: activeJobs })
     }
   });
@@ -530,4 +542,15 @@ test("Print Queue's title bar: Refresh runs print-queue.refresh, and the bar fit
     const rtl = await measureTitlebar(chrome, app.titlebarSpec(), { appName: "Print Queue", widths: [400], dir: "rtl", stills, name: "print-queue" });
     for (const [width, result] of [...Object.entries(ltr), ["400-rtl", rtl[400]]]) assert.deepEqual(layoutProblems(result, parseInt(width, 10)), [], `${width}: ${JSON.stringify(result)}`);
   } finally { destroyPrintQueueComponent(app); }
+});
+
+test("a person reads the printer's state and a job's date in their own language", () => {
+  const model = new PrintQueueModel({ printers: [{ name: "office", state: "disabled since Tue -\n\tPaused", status: "paused" }, { name: "lab", state: "waiting" }] });
+  assert.deepEqual(model.getPrinters().printers.map(({ status, isPaused }) => [status, isPaused]), [["paused", true], [undefined, false]]);
+  const app = Object.create(OsPrintQueueApp.prototype), before = globalThis.translationManager;
+  globalThis.translationManager = { currentLanguage: "es" };
+  try {
+    assert.match(app.when("Tue Dec 23 07:05:00 2026"), /23 dic 2026/u);
+    assert.equal(app.when("mar 23 dic"), "mar 23 dic");
+  } finally { globalThis.translationManager = before; }
 });

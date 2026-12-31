@@ -12,8 +12,7 @@ const TARGET = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../mk
 export function modelList(catalog = LOCAL_MODEL_CATALOG) {
   const list = {};
   for (const entry of catalog) {
-    const variants = entry.variants.filter((variant) => !variant.unpublished);
-    if (!variants.length) continue;
+    const { variants } = entry;
     const files = Object.assign({}, ...variants.map((variant) => variant.sha256));
     for (const name of variants.flatMap((variant) => variant.hfFiles || [variant.hfFile])) {
       if (!/^[0-9a-f]{64}$/u.test(files[name] || "")) throw new Error(`${entry.id}: ${name} has no SHA-256`);

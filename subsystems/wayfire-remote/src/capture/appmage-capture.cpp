@@ -12,16 +12,20 @@
 //   AppMageOS services, grim/wf-recorder). Other apps go through the portal.
 // - Offers a program in a container (a Box, a sandboxed app) window protocols only
 //   (client-policy.hpp).
+// - Takes the pointer out of the screen's picture again after a capture that showed it
+//   (pointer-after-capture.hpp).
 //
 // Not unloadable: wlroots offers no way to remove these globals at runtime.
 
 #include "../common/frame-renderer.hpp"
 #include "client-policy.hpp"
+#include "pointer-after-capture.hpp"
 
 #include <wayfire/core.hpp>
 #include <wayfire/plugin.hpp>
 #include <wayfire/signal-definitions.hpp>
 #include <wayfire/toplevel-view.hpp>
+#include <wayfire/util.hpp>
 #include <wayfire/plugins/common/shared-core-data.hpp>
 #include <wayfire/plugins/ipc/ipc-method-repository.hpp>
 
@@ -407,7 +411,8 @@ class appmage_capture_plugin_t : public wf::plugin_interface_t
     wf::shared_data::ref_ptr_t<wf::ipc::method_repository_t> ipc;
     wlr_ext_foreign_toplevel_list_v1 *toplevel_list = nullptr;
     wlr_ext_foreign_toplevel_image_capture_source_manager_v1 *source_manager = nullptr;
-    wl_listener new_request_listener{};
+    wf::wl_listener_wrapper on_request;
+    appmage::pointer_after_capture_t pointer_after_capture;
 
     struct window_t
     {
@@ -479,7 +484,7 @@ class appmage_capture_plugin_t : public wf::plugin_interface_t
         wlr_ext_foreign_toplevel_handle_v1_update_state(it->second.handle, &state);
     }
 
-    static void handle_new_request(wl_listener *listener, void *data)
+    static void handle_new_request(void *data)
     {
         auto *self = instance;
         if (!self)
@@ -535,6 +540,7 @@ class appmage_capture_plugin_t : public wf::plugin_interface_t
         load_trust_config();
         wl_display_set_global_filter(core.display, global_filter, nullptr);
 
+        pointer_after_capture.start();
         toplevel_list  = wlr_ext_foreign_toplevel_list_v1_create(core.display, 1);
         source_manager = wlr_ext_foreign_toplevel_image_capture_source_manager_v1_create(core.display, 1);
         if (!toplevel_list || !source_manager)
@@ -543,8 +549,8 @@ class appmage_capture_plugin_t : public wf::plugin_interface_t
             return;
         }
 
-        new_request_listener.notify = handle_new_request;
-        wl_signal_add(&source_manager->events.new_request, &new_request_listener);
+        on_request.set_callback(handle_new_request);
+        on_request.connect(&source_manager->events.new_request);
         core.connect(&on_mapped);
         core.connect(&on_unmapped);
         core.connect(&on_title);
@@ -589,7 +595,11 @@ class appmage_capture_plugin_t : public wf::plugin_interface_t
 
     void fini() override
     {
-        // Not unloadable (see is_unloadable); only reached at compositor shutdown.
+        // Not unloadable (see is_unloadable); only reached at compositor shutdown. wlroots ends the program with an
+        // error when somebody still listens to a part of it that it takes down.
+        on_request.disconnect();
+        pointer_after_capture.stop();
+        instance = nullptr;
         ipc->unregister_method(LIST_WINDOWS);
         ipc->unregister_method(STATUS);
     }

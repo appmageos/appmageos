@@ -39,8 +39,10 @@ export function keyringLogins(keyring, type) {
     },
     async remove(loginId) {
       const existing = (await all()).find((x) => loginIdOf(x.attributes) === loginId);
-      if (existing?.id) await keyring.deleteSecret({ path: await database(), itemId: existing.id });
-      return Boolean(existing?.id);
+      if (!existing?.id) return false;
+      const gone = await keyring.deleteSecret({ path: await database(), itemId: existing.id });
+      if (!gone?.success) throw problem("KEYRING_FAILED", `It could not be deleted from your keyring: ${gone?.error || "unknown error"}`);
+      return true;
     },
   };
 }

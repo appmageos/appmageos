@@ -6,6 +6,12 @@
   "icon": "printer",
   "category": "System",
   "aliases": ["printers", "print", "spooler"],
+  "searchWords": {
+    "es": ["impresoras", "impresora", "imprimir", "impresión"],
+    "ar": ["طابعة", "طابعات", "الطابعات", "طباعة"],
+    "ta": ["அச்சுப்பொறி", "அச்சுப்பொறிகள்", "அச்சிடு", "பிரிண்டர்"],
+    "hi": ["प्रिंटर", "प्रिंट", "छपाई", "मुद्रण"]
+  },
   "pinned": false,
   "launch": {
     "mode": "component", "route": "/print-queue",

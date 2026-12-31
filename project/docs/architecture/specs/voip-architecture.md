@@ -1114,6 +1114,7 @@ appmage_answer <call-id>
 appmage_hangup <call-id>
 appmage_hold <call-id>
 appmage_resume <call-id>
+appmage_mute <call-id> <on|off>
 appmage_dtmf <call-id> <digit>
 appmage_transfer <call-id> <uri>
 
@@ -1124,6 +1125,10 @@ appmage_media_flush <call-id>
 The public baresip API already exposes call answer, hangup, hold, DTMF, transfer and call identification primitives. ([GitHub][2])
 
 This keeps native code extremely small.
+
+Muting belongs to the call. The engine keeps a microphone switch for each call, and stock `mute` flips the switch of
+whichever call is selected. `appmage_mute` sets it for one call, so a new or second call starts with the microphone on,
+and a call taken back from hold is muted or not as it was left. `muted` of a call is what the engine last accepted for it.
 
 ---
 
@@ -1681,6 +1686,12 @@ Turning it on enables further options.
 ---
 
 # 49. Agent Incoming Policy
+
+Whether the Assistant may use a line (`agentAccess`) and which calls it answers
+(`agentIncomingPolicy`, `defaultAgentId`) is the person's decision, made in
+Settings. `UserAccountService` keeps it so for every operation that changes an
+account (`refuseOwnAccess` in `helpers/person-only-settings.js`). The
+instructions for a call are open to the Assistant.
 
 ```text
 Incoming calls

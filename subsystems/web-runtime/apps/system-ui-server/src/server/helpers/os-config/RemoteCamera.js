@@ -16,10 +16,11 @@
 // (the phone stopped, the session ended, streamd died) the indicator goes away.
 // One question at a time; after Don't allow, 60 s of quiet answer "deny" without asking. A question
 // that could not be shown is no refusal: its own code, and the next request asks again.
+import { sessionOwner } from "../session-owner.js";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { mkdir, chmod, rm } from "node:fs/promises";
+import { sinceStart } from "../../../../../user-session-server/src/runtime-kit/TimeSinceStart.js";
 import { askPerson } from "../../desktop/PersonQuestion.js";
 
 const QUIET_AFTER_DENY_MS = 60_000;
@@ -36,7 +37,7 @@ export function createRemoteCameraPrompter(appServer) {
   return ({ sessionId }) => askPerson(appServer, (t) => ({
     title: t("Use a phone camera as this computer's webcam?"),
     message: [
-      t("Someone connected to this computer with MageLink (remote session {session}) wants to send their phone's camera here. Apps on this computer could then show and record it.", { session: String(sessionId || "").slice(0, 8) }),
+      t("Someone connected to this computer with AppMage Link (remote session {session}) wants to send their phone's camera here. Apps on this computer could then show and record it.", { session: String(sessionId || "").slice(0, 8) }),
       t("While it is on, the camera indicator in the panel shows it. It stops when they stop it or the remote session ends."),
     ].join(" "),
   }));
@@ -47,8 +48,8 @@ export class RemoteCameraConsent {
    * @param {{ ask: (req) => Promise<"allow"|"deny">, allowed?: (sessionId: string) => Promise<boolean>, onChange: (cameras) => void, socketPath: string,
    *           now?: () => number, log?: object }} options
    */
-  constructor({ ask, allowed = async () => false, onChange, socketPath, now = Date.now, log = null }) {
-    Object.assign(this, { ask, allowed, onChange, socketPath, now, log });
+  constructor({ ask, allowed = async () => false, onChange, socketPath, now = null, since = now || sinceStart, log = null }) {
+    Object.assign(this, { ask, allowed, onChange, socketPath, now: now || Date.now, since, log });
     this.live = new Map(); // connection -> { sessionId, since }
     this.asking = false;
     this.quietUntil = 0;
@@ -97,7 +98,7 @@ export class RemoteCameraConsent {
     const sessionId = String(request.sessionId || "");
     if (await this.isAllowed(sessionId)) return this.goLive(conn, sessionId, reply);
     if (this.asking) return reply({ t: "deny", code: "CAMERA_ALREADY_ASKING", reason: "Someone at the machine is already being asked." }), conn.end();
-    if (this.now() < this.quietUntil) return reply({ t: "deny", ...NOT_ALLOWED }), conn.end();
+    if (this.since() < this.quietUntil) return reply({ t: "deny", ...NOT_ALLOWED }), conn.end();
     this.asking = true;
     let decision = "deny";
     try {
@@ -110,7 +111,7 @@ export class RemoteCameraConsent {
       this.asking = false;
     }
     if (decision !== "allow" || conn.destroyed) {
-      if (decision !== "allow") this.quietUntil = this.now() + QUIET_AFTER_DENY_MS;
+      if (decision !== "allow") this.quietUntil = this.since() + QUIET_AFTER_DENY_MS;
       reply({ t: "deny", ...NOT_ALLOWED });
       return conn.end();
     }
@@ -156,10 +157,7 @@ export default class RemoteCamera {
 
   async onInitialize() {
     if (!this.autoStart || this.consent) return;
-    const uid = process.getuid?.();
-    let username = process.env.USER || "";
-    try { username = os.userInfo().username || username; } catch { /* no passwd entry */ }
-    if (!(uid >= 1000) || username === "greeter") return;
+    if (!sessionOwner()) return;
     const service = this.service;
     const consent = new RemoteCameraConsent({
       ask: createRemoteCameraPrompter(service?.appServer),

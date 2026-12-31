@@ -27,7 +27,7 @@ test("the sidebar is ready with its places while the drive calls are still out",
   try {
     const { s, renders } = sidebar({});
     const ready = await Promise.race([s.initialize().then(() => "ready"), new Promise(r => setTimeout(() => r("waiting"), 200))]);
-    assert.equal(ready, "ready", "initialize does not wait for getUserDirectories, listDrives or inventory");
+    assert.equal(ready, "ready", "initialize does not wait for getUserDirectories, listDrives or the disks");
     assert.equal(renders.length, 1);
     assert.deepEqual(renders[0].slice(0, 2), ["~", "~/Desktop"]);
   } finally {
@@ -43,7 +43,7 @@ test("the real folder paths and drives fill in when they answer", async () => {
     const { s, renders } = sidebar({
       "FileManagerRpc.getUserDirectories": Promise.resolve({ home: "/home/u", documents: "/home/u/Docs" }),
       "StorageRpc.listDrives": Promise.resolve([{ enabled: true, label: "Box", mountPath: "/home/u/Box" }]),
-      "DiskRpc.inventory": Promise.resolve({ devices: [] }),
+      "RemovableMediaRpc.list": Promise.resolve([]),
     });
     await s.initialize();
     await s.loaded;

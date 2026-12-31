@@ -30,6 +30,23 @@ export function keyGesture(e, { selection = [], time = 0, fps = 30 } = {}) {
   return null;
 }
 
+/**
+ * What the timeline's buttons do now: {split, delete, duplicate} -> the edit, or null while there is nothing for it.
+ * Split takes the selected clip, or with nothing selected the picture under the playhead.
+ * ctx: {clips: Map id -> {id, lane, at, end}, selection: [ids], time, fps}
+ */
+export function buttonEdits({ clips, selection = [], time = 0, fps = 30 }) {
+  const edge = 0.5 / (fps || 30);
+  const under = c => Boolean(c) && time > c.at + edge && time < c.end - edge;
+  const one = selection.length === 1 ? clips.get(selection[0]) : null;
+  const cut = one ?? (selection.length ? null : [...clips.values()].filter(c => c.lane === "video" && under(c)).at(-1));
+  return {
+    split: under(cut) ? { op: "split", clip: cut.id, at: r3(time) } : null,
+    delete: one ? { op: "delete", clip: one.id } : null,
+    duplicate: one ? { op: "duplicate", clip: one.id } : null,
+  };
+}
+
 /** Which part of a clip a press at `x` px (from its left, `width` px wide) grabs: its in edge, out edge, or the body. */
 export function grabPart(x, width, handle = 6) {
   if (width >= 3 * handle && x <= handle) return "in";

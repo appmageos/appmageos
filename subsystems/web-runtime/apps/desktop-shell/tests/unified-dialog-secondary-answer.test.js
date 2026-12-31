@@ -120,3 +120,13 @@ test("focusCancel: a plain confirmation opens with Cancel focused, so Enter neve
   assert.equal(asked.finished.length, 0, "Enter on Cancel does not confirm");
   void plain;
 });
+
+test("a question with a countdown says the seconds left and is dismissed at zero", async t => {
+  const { finished, byAction } = dialog(t, { type: "choice", title: "Keep?", message: "x", focusCancel: true, countdown: { seconds: 0.3, text: "Back in {seconds} s" },
+    actions: [{ id: "cancel", label: "Revert" }, { id: "keep", label: "Keep", primary: true }] });
+  await Promise.resolve();
+  assert.equal(globalThis.document.activeElement, byAction("cancel"));
+  assert.equal(finished.length, 0);
+  await new Promise(resolve => { setTimeout(resolve, 900); });
+  assert.deepEqual(finished.map(({ action }) => action), ["cancel"], "once");
+});

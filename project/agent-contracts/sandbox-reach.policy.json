@@ -131,7 +131,8 @@
         "AppStateRpc.clearAppState",
         "AppStateRpc.getAppState",
         "AppStateRpc.setAppState",
-        "FileManagerRpc.getAppDataFolder"
+        "FileManagerRpc.getAppDataFolder",
+        "SessionEndRpc.appUnsaved"
       ]
     },
     "system-basics": {
@@ -180,6 +181,10 @@
       "calls": 1,
       "why": "The first setup of the Android Box, a program of the OS."
     },
+    "mkosi.extra/usr/lib/appmage/appmage_dbus_server/remote_sessions.py": {
+      "calls": 1,
+      "why": "Restarts or shuts down the computer three seconds after the portal asked, so that the answer gets out: only systemctl reboot or poweroff; no app's code."
+    },
     "mkosi.extra/usr/lib/appmage/appmage_dbus_server/system_update.py": {
       "calls": 1,
       "why": "The check of a downloaded system update, a program of the OS without device access."
@@ -208,6 +213,10 @@
       "calls": 1,
       "why": "Development tool: surveys the web engine on a test machine."
     },
+    "scripts/just/local-speech-probe.sh": {
+      "calls": 1,
+      "why": "Development tool: measures the local voice with synthetic speech on a test machine, as a unit with a temporary account and without network, devices or home folders; no app's code."
+    },
     "scripts/just/mesh-accept.sh": {
       "calls": 2,
       "why": "Development tool: switches a test machine's network off and on again for a relay test."
@@ -215,6 +224,14 @@
     "scripts/just/mesh-dev-portal.sh": {
       "calls": 2,
       "why": "Development tool: runs the relay and its signer on the developer's computer."
+    },
+    "scripts/just/test-app-script.sh": {
+      "calls": 1,
+      "why": "A developer's tool, not part of the system: runs one of our own live test scripts from this repository on a test instance, as a unit when it takes the network away; no app's code."
+    },
+    "scripts/just/test-sync-trial.sh": {
+      "calls": 1,
+      "why": "The sync trial on a test computer: runs its own script as root so that it goes on when the line to the computer is cut. A development tool that is not in the image; no installed app's code runs in it."
     },
     "scripts/just/test-webkit-live.sh": {
       "calls": 1,
@@ -235,6 +252,10 @@
     "scripts/showcase/fixtures.mjs": {
       "calls": 2,
       "why": "Development tool: serves the demo pages of a recording on a test machine."
+    },
+    "scripts/test-apps-live.mjs": {
+      "calls": 1,
+      "why": "Development tool: while the apps are tried on a test machine, moves the mouse now and then so that its screen isn't locked; no app's code."
     },
     "subsystems/web-runtime/apps/studio/src/server/render/OfflineRenderer.js": {
       "calls": 2,
@@ -268,6 +289,10 @@
       "calls": 1,
       "why": "The screen reader, a program of the OS."
     },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/person-program.js": {
+      "calls": 1,
+      "why": "Writes the command line that gives a terminal tab an area of its own (a scope with a memory limit); starts nothing itself. The program is the caller's, today only PtySessionService.js."
+    },
     "subsystems/web-runtime/apps/system-ui-server/src/server/services/OSProcessService.js": {
       "calls": 2,
       "why": "Programs the person opens from the desktop (Linux, Flatpak and Box programs); an installed .appmage app opens as a window of the shell, not through here."
@@ -275,6 +300,10 @@
     "subsystems/web-runtime/apps/system-ui-server/src/server/services/PowerService.js": {
       "calls": 2,
       "why": "The idle watcher and the hold that keeps the computer awake; programs of the OS."
+    },
+    "subsystems/web-runtime/apps/system-ui-server/src/server/services/PtySessionService.js": {
+      "calls": 1,
+      "why": "The programs of a terminal tab: the person's shell, a Box or a command-line tool in its container, or the Assistant's terminal, with the launcher of its sandbox whenever the Assistant's rules give one. Every method that opens or types into one is system-only, so no installed app reaches it. The scope limits memory and takes nothing from the sandbox around the program."
     }
   },
   "userUnits": {
@@ -293,8 +322,10 @@
     "mkosi.extra/usr/lib/systemd/user/appmage-whatsapp@.service": "The WhatsApp bridge of Unified Chat, a program of the OS in its own sandbox.",
     "mkosi.extra/usr/lib/systemd/user/dbus-broker.service.d/oom-protect.conf": "Setting: the message bus is kept when memory runs out.",
     "mkosi.extra/usr/lib/systemd/user/os-shell-lock.service": "The lock screen.",
+    "mkosi.extra/usr/lib/systemd/user/podman.socket.d/50-appmage-people.conf": "Podman's Docker-compatible interface, for people and not for the login screen or root. It runs containers with the person's rights; it is in the person's runtime folder, which an installed app does not see.",
     "mkosi.extra/usr/lib/systemd/user/service.d/10-appmage-journal-level.conf": "Setting for every service: how much it logs.",
     "mkosi.extra/usr/lib/systemd/user/spice-vdagent.service.d/appmage-vdagent.conf": "Setting for the clipboard and display helper of a virtual machine.",
+    "mkosi.extra/usr/lib/systemd/user/ssh-agent.socket.d/50-appmage-people.conf": "The session's SSH agent, for people and not for the login screen or root. It signs with the person's unlocked keys; it is in the person's runtime folder, which an installed app does not see.",
     "mkosi.extra/usr/lib/systemd/user/wayland-session-bindpid@.service.d/oom-protect.conf": "Setting: the session is kept when memory runs out.",
     "mkosi.extra/usr/lib/systemd/user/wayland-wm@.service.d/log-redirect.conf": "Setting for the compositor: its log goes to memory first.",
     "mkosi.extra/usr/lib/systemd/user/wayland-wm@.service.d/oom-protect.conf": "Setting: the compositor is kept when memory runs out.",

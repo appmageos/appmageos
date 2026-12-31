@@ -39,7 +39,7 @@ Links to the old **AppMage Account (Supernet)** page, and the **Private network*
 
 Leaving the account is **Leave the account** on the [AppMage Account](appmage-account.md) page.
 There is no place to type a joining key. Keys are an account admin's tool for servers and cloud VMs, used with
-`os-cfg` or cloud-init (MageLink guide *Add computers without signing in*).
+`os-cfg` or cloud-init (AppMage Link guide *Add computers without signing in*).
 
 ## Turning it on or off, and leaving
 

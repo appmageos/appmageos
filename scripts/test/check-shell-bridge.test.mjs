@@ -1,7 +1,8 @@
 // The gate itself: what it lets through and what it stops (scripts/check-shell-bridge.mjs).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ACCESS, actionProblems, addressProblems, check, clientProblems, eventProblems, frameProblems, gatewayOpenProblems, gatewayProblems, inboundProblems, listenerProblems, logProblems, loginMethods, pageTextProblems, passwordProblems, profileProblems, routeProblems, sessionProblems, shellProblems, wrapperProblems } from "../check-shell-bridge.mjs";
+import { readFileSync } from "node:fs";
+import { ACCESS, actionProblems, addressProblems, check, clientProblems, eventProblems, frameProblems, gatewayOpenProblems, gatewayProblems, inboundProblems, listenerProblems, loginMethods, logProblems, pageTextProblems, passwordProblems, profileProblems, routeProblems, sentEvents, sessionProblems, shellProblems, unheardProblems, wrapperProblems } from "../check-shell-bridge.mjs";
 
 const allowed = new Set(["windowInstanceId", "tab"]);
 
@@ -68,7 +69,12 @@ test("no secret and no address a person opened reaches the log", () => {
 
 test("a web view has a named profile, and WebKit settings are set only there", () => {
   assert.deepEqual(profileProblems("overlay.rs", "configure_app_webview(&cm, &webview, Profile::System);\nmarker.set_enabled(false);\nsettings.set_gtk_application_prefer_dark_theme(true);"), []);
-  assert.deepEqual(profileProblems("view_profile.rs", "settings.set_enable_webgl(true);"), []);
+  const profile = readFileSync(new URL("../../subsystems/web-runtime/shell/src/view_profile.rs", import.meta.url), "utf8");
+  assert.deepEqual(profileProblems("view_profile.rs", profile), []);
+  // Without these the Menu key opens a menu nobody sees, and the page gets no key after it.
+  assert.equal(profileProblems("view_profile.rs", profile.replace("    keep_menu_key(webview);\n", "")).length, 1);
+  assert.equal(profileProblems("view_profile.rs", profile.replace('"menu.popup", false', '"menu.popup", true')).length, 1);
+  assert.equal(profileProblems("browser.rs", "apply_settings(&settings, Profile::Tab);").length, 1);
   assert.equal(profileProblems("overlay.rs", "let webview = WebView::builder().build();").length, 1);
   for (const line of ["settings.set_enable_developer_extras(true);", "settings.set_allow_file_access_from_file_urls(true);", "s.set_feature_enabled(&feature, true);"]) assert.equal(profileProblems("main.rs", line).length, 1, line);
 });
@@ -85,7 +91,7 @@ test("the token and new WebViews are for listed views, and tabs go through their
   assert.equal(shellProblems("lock.rs", `${lock} native_bridge::register(&cm, "files", &origins, on);`).length, 1);
   assert.equal(shellProblems("new_view.rs", "native_bridge::register(&cm, NAME, &origins, on);").length, 1);
   assert.equal(shellProblems("overlay.rs", lock.replace(/lock"/u, `overlay"`).replace("bridge_policy::lock_to_first_party(&v); ", "")).length, 1, "a view that may go anywhere");
-  const channels = ["tls_bypass", "network_action", "web_content", "retain_tab", "password_manager", "browser"].map((name) => `${name === "browser" ? `native_bridge::register(cm, "${name}", &origins, on);` : `cm.register_script_message_handler("${name}", Some(PAGE_WORLD));`}\n`).join("");
+  const channels = ["tls_bypass", "network_action", "retain_tab", "web_content", "tab_edited", "password_manager", "browser"].map((name) => `${name === "browser" ? `native_bridge::register(cm, "${name}", &origins, on);` : `cm.register_script_message_handler("${name}", Some(PAGE_WORLD));`}\n`).join("");
   const tab = `${channels}WebView::builder();\nview.connect_decide_policy(move |v, d, t| { match tab_answer(&uri) { _ => {} } });\n`;
   assert.deepEqual(shellProblems("browser.rs", `${tab}view.load_uri(address);`), []);
   assert.equal(shellProblems("browser.rs", `${tab}view.load_uri(&from_page);`).length, 1);
@@ -158,11 +164,19 @@ test("only the account tools touch a stored password hash", () => {
   assert.deepEqual(passwordProblems("mkosi.extra/usr/lib/appmage/appmage_dbus_server/users.py", "hashedPassword"), []);
 });
 
+test("a page listens only for events that something sends", () => {
+  const sent = new Set(sentEvents('this.io()?.emit("mail-changed", {});\n// events: a, b\nio.emit(topic);\nthis._broadcast("c", {});'));
+  assert.deepEqual([...sent], ["mail-changed", "c", "a", "b"]);
+  for (const good of ['socket.on("mail-changed", f);', 'socket?.on?.("a", f);', 'socket.on("connect", f);', 'listen("own-bus", f);', 'const listen = (event, f) => socket.on(event, f);\nlisten("b", f);']) assert.deepEqual(unheardProblems("C.js", good, sent), [], good);
+  for (const bad of ['socket.on("accounts-changed", f);', 'this._socket?.on?.("gone", f);', 'const listen = (event, f) => { socket.on(event, f); };\nlisten("accounts-changed", f);']) assert.equal(unheardProblems("C.js", bad, sent).length, 1, bad);
+});
+
 test("an event has a declared audience, sent or accepted", () => {
   const topics = { "mail-changed": {}, "reload-login": {} };
   for (const good of ['this.appServer?.io?.emit("mail-changed", {});', '// events: mail-changed, reload-login\nio.emit(topic, {});', 'this._broadcast("mail-changed", {});']) assert.deepEqual(eventProblems("S.js", good, topics), [], good);
   for (const bad of ['io.emit("new-event", {});', 'this.appServer.io.to(`userId:${id}`).emit("new-event", {});', 'socket?.emit("new-event");', "io.emit(topic, {});", "io.emit(`reload-${target}`);",
-    "// events: new-event\nio.emit(topic, {});", 'this._emit("new-event", {});', 'this.appServer.getEventManager().emit("new-event");']) assert.equal(eventProblems("S.js", bad, topics).length, 1, bad);
+    "// events: new-event\nio.emit(topic, {});", 'this._emit("new-event", {});', 'this.appServer.getEventManager().emit("new-event");',
+    'this.appServer?.broadcast?.(name, {});']) assert.equal(eventProblems("S.js", bad, topics).length, 1, bad);
   const table = (rows) => `export const INBOUND_EVENTS = Object.freeze({\n${rows}\n});`;
   assert.deepEqual(inboundProblems(table('  "a": { audience: PERSON_ONLY },\n  // why\n  "b": { audience: WITH_LOGIN, schema: b },')), []);
   assert.equal(inboundProblems(table('  "a": { audience: PERSON_ONLY },\n  "b": { schema: b },')).length, 1);

@@ -71,35 +71,39 @@ const SYSTEM_ACTIONS = [
  */
 export class SystemActionsSearchProvider extends OmniSearchProvider {
   static id = "system";
+  static holds = { none: "names of actions of the system" };
   static label = "System Actions";
   static icon = "bi bi-sliders";
   static priority = 35;
   static defaultEnabled = true;
+  static inMemory = true;
 
   async search(query) {
-    const q = query.trim().toLowerCase();
+    const q = OmniSearchProvider.fold(query);
     if (!q || q.length < 2) return [];
 
+    const { t, names } = await this.language();
     const results = [];
 
     for (const act of SYSTEM_ACTIONS) {
-      const titleLower = act.title.toLowerCase();
+      const called = names(act.title);
+      const words = names(...act.keywords);
       let match = false;
       let score = 0;
 
-      if (titleLower === q) {
+      if (called.includes(q)) {
         match = true;
         score = act.score + 100;
-      } else if (titleLower.startsWith(q)) {
+      } else if (called.some(name => name.startsWith(q))) {
         match = true;
         score = act.score + 50;
-      } else if (titleLower.includes(q)) {
+      } else if (called.some(name => name.includes(q))) {
         match = true;
         score = act.score;
-      } else if (act.keywords.some(k => k === q)) {
+      } else if (words.includes(q)) {
         match = true;
         score = act.score + 60;
-      } else if (act.keywords.some(k => k.startsWith(q))) {
+      } else if (words.some(k => k.startsWith(q))) {
         match = true;
         score = act.score + 20;
       }
@@ -108,8 +112,8 @@ export class SystemActionsSearchProvider extends OmniSearchProvider {
         results.push(
           this.createResult({
             id: act.id,
-            title: act.title,
-            subtitle: act.subtitle,
+            title: t(act.title),
+            subtitle: t(act.subtitle),
             icon: act.icon,
             category: "System Actions",
             badge: "ACTION",

@@ -10,6 +10,7 @@
 // does the change consume it (consume()). A cancelled reveal discards it.
 
 import { randomBytes, randomUUID } from "node:crypto";
+import { sinceStart } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 export const TTL_MS = 10 * 60 * 1000;
 const MODHEX = "cbdefghijklnrtuv";
@@ -29,12 +30,12 @@ export function normalizeRecoveryKey(value) {
   return compact.match(/.{8}/g).join("-");
 }
 
-function sweep(now = Date.now()) {
+function sweep(now = sinceStart()) {
   for (const [id, entry] of entries) if (entry.expiresAt <= now) entries.delete(id);
 }
 
 /** Keep KEY for the reveal screen; returns its revealId. meta (purpose, labels) is not secret. */
-export function deposit(key, meta = {}, { now = Date.now() } = {}) {
+export function deposit(key, meta = {}, { now = sinceStart() } = {}) {
   sweep(now);
   const revealId = randomUUID();
   entries.set(revealId, { key, meta, expiresAt: now + TTL_MS, prepared: false });
@@ -42,7 +43,7 @@ export function deposit(key, meta = {}, { now = Date.now() } = {}) {
 }
 
 /** The reveal screen's one read: the key and its meta, then forgotten. */
-export function take(revealId, { now = Date.now() } = {}) {
+export function take(revealId, { now = sinceStart() } = {}) {
   sweep(now);
   const entry = entries.get(revealId);
   if (!entry || entry.prepared) return null;
@@ -51,7 +52,7 @@ export function take(revealId, { now = Date.now() } = {}) {
 }
 
 /** A new key for a change that will use it after the person confirms it (see consume()). */
-export function prepare(meta = {}, { now = Date.now() } = {}) {
+export function prepare(meta = {}, { now = sinceStart() } = {}) {
   sweep(now);
   const key = makeRecoveryKey();
   const revealId = randomUUID();
@@ -60,7 +61,7 @@ export function prepare(meta = {}, { now = Date.now() } = {}) {
 }
 
 /** The confirmed key of a prepared change, once. */
-export function consume(revealId, purpose, { now = Date.now() } = {}) {
+export function consume(revealId, purpose, { now = sinceStart() } = {}) {
   sweep(now);
   const entry = entries.get(revealId);
   if (!entry || !entry.prepared || entry.meta?.purpose !== purpose) return null;

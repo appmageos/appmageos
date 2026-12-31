@@ -78,7 +78,7 @@ test("turned off: the plain warning, no key row; erasing an encrypted drive says
   assert.match(review, /<dd>Not encrypted<\/dd>/);
   assert.match(review, /role="switch"[^>]*id="installer-encrypt"/);
   assert.doesNotMatch(review, /id="installer-encrypt"[^>]*checked/);
-  assert.match(review, /Your files won&#39;t be encrypted, so anyone who takes the drive out of this computer can read them\. Turn this on to lock them to this computer; you&#39;ll then need to keep a recovery key safe\./);
+  assert.match(review, /Recommended for laptops\. Your files won&#39;t be encrypted, so anyone who takes the drive out of this computer can read them\. Turn this on to lock them to this computer; you&#39;ll then need to keep a recovery key safe\./);
   assert.doesNotMatch(review, /installer-recovery-key-row/);
   app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "encryption-2" }, replacesEncryptedDrive: true });
   review = app.renderReviewStep();
@@ -191,14 +191,14 @@ test("the install's 'Protecting your data' step is translated, and the RPCs carr
   const { app } = await setup(t);
   assert.equal(app.stepLabel("Protecting your data"), "Protecting your data");
   const rpc = await readFile(new URL("../src/server/rpc/InstallerRpc.js", import.meta.url), "utf8");
-  assert.equal((rpc.match(/encrypt: z\.boolean\(\)\.optional\(\)/gu) || []).length, 3, "erase, coexist and reinstall plans (zod strips unknown keys)");
+  assert.equal((rpc.match(/encrypt: z\.boolean\(\)\.optional\(\)/gu) || []).length, 4, "erase, coexist, manual and reinstall plans (zod strips unknown keys)");
   assert.match(rpc, /recoveryKey: z\.string\(\)\.min\(1\)\.max\(200\)\.optional\(\)/u);
   assert.match(rpc, /password: z\.string\(\)\.min\(1\)\.max\(1024\)\.optional\(\),/u);
   const source = await readFile(new URL("../src/client/components/OsInstallerApp.js", import.meta.url), "utf8");
   assert.doesNotMatch(source, /Your home folder is encrypted with this password|Forgot password\?|Settings › My Account/u, "no per-home encryption wording");
 });
 
-// "we'll default to encryption off or we cannot release this now". On the 0.3.0 test laptop the
+// Encryption is off by default until the key can be saved to the account. On the 0.3.0 test laptop the
 // drive asked for its recovery key on the first boots, and the key had only been shown on Review.
 test("encryption is off unless the person turns it on, and the plan says so", async t => {
   const { app } = await setup(t);
@@ -212,13 +212,15 @@ test("installing encrypted opens the recovery key first when it was never shown,
   const { app } = await setup(t);
   app.plan = PLAN({ available: true, enabled: true, reason: null }, { recoveryKey: { revealId: "encryption-4" } });
   const order = [];
-  app.showRecoveryKey = async () => { order.push("key"); app._keySeen = true; };
+  let seen = false;
+  app.recoveryKeySeen = async () => seen;
+  app.showRecoveryKey = async () => { order.push("key"); seen = true; };
   app.confirmInstall = async confirmation => { order.push("confirm"); app._lastConfirmation = confirmation; return false; };
   await app.installNow();
   assert.deepEqual(order, ["key", "confirm"]);
   assert.ok(app._lastConfirmation.items.some(item => /only the recovery key you saved opens it/.test(item)));
   // Closed without looking: nothing is installed and no confirmation follows.
-  order.length = 0; app._keySeen = false;
+  order.length = 0; seen = false;
   app.showRecoveryKey = async () => { order.push("key"); };
   await app.installNow();
   assert.deepEqual(order, ["key"]);

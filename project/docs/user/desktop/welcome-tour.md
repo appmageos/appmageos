@@ -34,6 +34,7 @@ see where it is in the layout you chose.
   language).
 - **Skip**, the **×** in the corner, or Escape close it on any step.
 - The card only covers itself: you can keep using the rest of the screen while it is open.
+- When it closes, Spark goes back to its own place on the desktop.
 - It follows your theme, light or dark, and stops moving when Reduce motion is on.
 
 ## Once per user

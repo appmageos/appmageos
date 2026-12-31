@@ -6,6 +6,9 @@
 // files uniformly, applied here to the real shared /var/lib/appmage/ai-models/ layout instead of
 // a bespoke state file.
 
+import { stat } from "node:fs/promises";
+import { ENGLISH_VOICES } from "./SpeechModels.js";
+import { speechFolder } from "./LocalSpeech.js";
 import { BaseClass, SharedStores } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { LOCAL_MODEL_CATALOG } from "./LocalModelCatalog.js";
 import { LocalModelDownloadService } from "./LocalModelDownloadService.js";
@@ -29,6 +32,18 @@ export class LocalModelRegistry extends BaseClass {
 
   /** Only what root has proven is there (SharedStores): a file with the right name isn't enough. */
   async _allFilesPresent(entry, variant) {
+    if (entry.bundled && (entry.kind === "stt" || entry.kind === "tts")) {
+      // Root-owned immutable image content, already verified at staging.
+      const files = Object.entries(variant.fileBytes);
+      if (entry.family === "phonon") {
+        for (const [name, [bytes]] of Object.entries(ENGLISH_VOICES)) files.push([name, bytes]);
+      }
+      for (const [name, bytes] of files) {
+        const info = await stat(speechFolder(entry.id) + "/" + name).catch(() => null);
+        if (!info?.isFile() || info.uid !== 0 || info.size !== bytes) return false;
+      }
+      return true;
+    }
     const files = LocalModelDownloadService.filesForVariant(variant).map((file) => file.fileName);
     return this.stores.hasModel(entry.kind, entry.id, files, variant.archive ? variant.archiveDir : null);
   }

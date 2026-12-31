@@ -150,6 +150,20 @@ test("collisions are refused per entry, replace is explicit, and more than 256 t
     const replaced = await a.settle(await a.rpc.extractArchive({ archivePath: archive, targetPath: target, onConflict: "replace" }));
     expect(replaced.status).toBe("completed");
     expect(await readFile(path.join(target, "keep.txt"), "utf8")).toBe("from archive");
+    // keep both: the new one gets a number; skip: what is there stays, and neither is a failure
+    await writeFile(path.join(target, "keep.txt"), "mine"); await rm(path.join(target, "new.txt"));
+    const both = await a.settle(await a.rpc.extractArchive({ archivePath: archive, targetPath: target, onConflict: "keep-both" }));
+    expect([both.status, both.metadata.results.map(item => item.as || item.path)]).toEqual(["completed", ["keep (2).txt", "new.txt"]]);
+    expect([await readFile(path.join(target, "keep.txt"), "utf8"), await readFile(path.join(target, "keep (2).txt"), "utf8")]).toEqual(["mine", "from archive"]);
+    await rm(path.join(target, "new.txt"));
+    const skipped = await a.settle(await a.rpc.extractArchive({ archivePath: archive, targetPath: target, onConflict: "skip" }));
+    expect([skipped.status, skipped.message, skipped.metadata.results.map(item => item.state)]).toEqual(["completed", "Items extracted: 1", ["skipped", "extracted"]]);
+    expect(await names(target)).toEqual(["keep (2).txt", "keep.txt", "new.txt"]);
+    // the number goes before the whole ending, and after a folder's name
+    const odd = path.join(a.home, "odd"); await mkdir(path.join(odd, "v1.2"), { recursive: true }); await writeFile(path.join(odd, "b.tar.gz"), "x"); await writeFile(path.join(odd, ".rc"), "x");
+    const oddArchive = path.join(a.home, "odd.tar"); execFileSync("tar", ["-cf", oddArchive, "-C", odd, "v1.2", "b.tar.gz", ".rc"]);
+    const numbered = await a.settle(await a.rpc.extractArchive({ archivePath: oddArchive, targetPath: odd, onConflict: "keep-both" }));
+    expect(numbered.metadata.results.map(item => item.as)).toEqual([".rc (2)", "b (2).tar.gz", "v1.2 (2)"]);
     // too many top-level entries
     const many = path.join(a.home, "many"); await mkdir(many);
     for (let i = 0; i < 300; i += 1) await writeFile(path.join(many, `f${String(i).padStart(3, "0")}.txt`), "x");
@@ -365,10 +379,10 @@ test("an archive task shows its end only together with its results, also while i
     const compress = () => a.rpc.compressPaths({ paths: [file], archivePath: archive, format: "tar.gz" });
     const target = path.join(a.home, "out"); await mkdir(target);
     const extract = () => a.rpc.extractArchive({ archivePath: archive, targetPath: target });
-    expect(await run(compress, "completed")).toMatchObject({ progress: 100, message: "Archive created successfully" });
-    expect((await run(compress, "failed")).message).toStartWith("Failed: The archive was not created"); // it is there already
-    expect(await run(extract, "completed")).toMatchObject({ progress: 100, message: "Archive extracted successfully" });
-    expect((await run(extract, "failed")).message).toStartWith("Failed: 1 of 1 entries were not extracted");
+    expect(await run(compress, "completed")).toMatchObject({ progress: 100, message: "The archive was created." });
+    expect((await run(compress, "failed")).message).toBe("The archive was not created. The reason: an item with this name already exists there."); // it is there already
+    expect(await run(extract, "completed")).toMatchObject({ progress: 100, message: "Items extracted: 1" });
+    expect((await run(extract, "failed")).message).toMatch(/^0 of 1 items were extracted\. ".+": an item with this name already exists there\.$/u);
     // a failed task that tidies up can't be cancelled any more: it ends as failed
     a.rpc.archiveTool = "/bin/false"; hold();
     const failing = await extract(); await tidying;

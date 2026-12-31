@@ -1,0 +1,6 @@
+{
+  "warmth": 4000,
+  "schedule": "always",
+  "from": "20:00",
+  "until": "07:00"
+}

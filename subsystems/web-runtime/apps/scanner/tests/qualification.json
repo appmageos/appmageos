@@ -1,0 +1,381 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Scanner",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:54cc363e12fbbed72e924fc160b5c718f4d41fef6ce5d2dc78cf3fdeff7dc5eb",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/scanner/src/client/ScannerModel.js",
+        "digest": "sha256:e7ed991b6a0a0b1a381a7e5bb675e76d9871c2c4aaf3520da09e74f93e49c21a"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/scan-desk.js",
+        "digest": "sha256:e9bdd48e3edb31a0a2fb2eac9ef1e52dd96a3c4e830aa0dcf44f5c1117cfb296"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/scan-options.js",
+        "digest": "sha256:9d34a5061d1664a3a10ff33dd2b884a4d2cf914ba36c5f4a45e936b99eaac205"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/image-pdf.js",
+        "digest": "sha256:e6b510aa2831784da5773cf159a3d6121165530f50b8a54b87cc09b264914777"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "discover-scanners",
+        "summary": "Look for scanners on this computer and the network.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.refresh"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.devices"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scanner-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/discover-scanners.json"
+      },
+      {
+        "id": "select-device",
+        "summary": "Choose the scanner.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.device.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scanner-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/select-device.json"
+      },
+      {
+        "id": "configure-settings",
+        "summary": "Set colour, resolution, source, page size and kind of file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.settings.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scanner-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/configure-settings.json"
+      },
+      {
+        "id": "scan-document",
+        "summary": "Scan a picture or a page, or add a page to the PDF at hand.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.document.scan"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scan-desk.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/scan-document.json"
+      },
+      {
+        "id": "cancel-scan",
+        "summary": "Cancel the running scan.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.scan.cancel"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scan-desk.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/cancel-scan.json"
+      },
+      {
+        "id": "remove-page",
+        "summary": "Take a page out of the PDF at hand.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.page.remove"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scan-desk.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/remove-page.json"
+      },
+      {
+        "id": "save-pages-again",
+        "summary": "Save pages again that couldn't be saved.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.pages.save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scan-desk.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/save-pages-again.json"
+      },
+      {
+        "id": "drop-unsaved-pages",
+        "summary": "Give up pages that couldn't be saved.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.pages.drop"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scan-desk.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/drop-unsaved-pages.json"
+      },
+      {
+        "id": "start-new-document",
+        "summary": "Finish the document at hand.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.document.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scan-desk.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/start-new-document.json"
+      },
+      {
+        "id": "open-document",
+        "summary": "Open the scanned file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.document.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scanner-window.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/open-document.json"
+      },
+      {
+        "id": "show-in-files",
+        "summary": "Show the scanned file's folder in Files.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "scanner.document.show-in-files"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "scanner.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/scanner/tests/scanner-window.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Scanner/show-in-files.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Generic inherited menu dispatch, no job of its own.",
+        "reason": "Each menu entry runs one of the commands that are listed as jobs.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Scanner"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/scanner/package.json",
+          "subsystems/web-runtime/apps/scanner/tests/scan-desk.test.js",
+          "subsystems/web-runtime/apps/scanner/tests/scan-over-rpc.test.js",
+          "subsystems/web-runtime/apps/scanner/tests/scanner-agent-control.test.js",
+          "subsystems/web-runtime/apps/scanner/tests/scanner-window.test.js",
+          "subsystems/web-runtime/apps/scanner/tests/helpers/scanner-component-fixture.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "discover-scanners",
+          "select-device",
+          "configure-settings",
+          "scan-document",
+          "cancel-scan",
+          "remove-page",
+          "save-pages-again",
+          "drop-unsaved-pages",
+          "start-new-document",
+          "open-document",
+          "show-in-files"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-scanner-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-scanner-live.sh",
+          "scripts/lib/live-contract-run.sh",
+          "scripts/test/scanner-live-contract.mjs",
+          "scripts/test/live-contract-window.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/owned-app-fixture.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "discover-scanners",
+          "select-device",
+          "configure-settings",
+          "scan-document",
+          "cancel-scan",
+          "remove-page",
+          "save-pages-again",
+          "drop-unsaved-pages",
+          "start-new-document",
+          "open-document",
+          "show-in-files"
+        ]
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.Scanner"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "verification",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "discover-scanners"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Scanner"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "discover-scanners",
+          "select-device",
+          "cancel-scan",
+          "remove-page",
+          "save-pages-again",
+          "start-new-document",
+          "open-document",
+          "show-in-files"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "scanner/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/scanner/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative"
+        ],
+        "jobs": [
+          "discover-scanners",
+          "select-device",
+          "configure-settings",
+          "scan-document",
+          "cancel-scan",
+          "remove-page",
+          "save-pages-again",
+          "drop-unsaved-pages",
+          "start-new-document",
+          "open-document",
+          "show-in-files"
+        ]
+      }
+    ]
+  }
+}

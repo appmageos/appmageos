@@ -34,6 +34,9 @@ token_budget: 1700
 - `edit_file` — anchored find/replace on an existing file (not a unified diff format):
   give the exact text to find and its replacement; fails loudly if the anchor text isn't
   found or isn't unique, rather than guessing.
+- Changing an existing file asks once for this task and folder: the project (nearest folder
+  with `.git`), else that folder alone. New files and your own don't; hidden ones and
+  those directly in the home folder always do.
 - `os_discover` — approval-free observed OS facts, routed guide lookup, and
   exact live semantic-target discovery. Finding commands, app commands and RPC
   methods is the catalogue's job: `find <words>`, `caps <app or group>`, then

@@ -41,7 +41,7 @@ export class AgentControlBox {
     .agc.compact .agc-model { max-inline-size: 110px; }
     .agc.compact .agc-perm-text, .agc.compact .agc-sep, .agc.compact .agc-chev { display: none; }
     .agc.tiny .agc-model { display: none; }
-    .agc-pop { position: fixed; z-index: 2147483000; display: flex; flex-direction: column; gap: 2px; inline-size: min(400px, calc(100vw - 16px)); max-block-size: min(560px, calc(100vh - 16px)); overflow-y: auto; overscroll-behavior: contain; padding: 6px; background: var(--bs-body-bg); color: var(--bs-body-color); border: 1px solid var(--bs-border-color-translucent); border-radius: var(--os-radius-md); box-shadow: 0 18px 44px color-mix(in srgb, var(--os-shadow-color) 30%, transparent); font-size: var(--os-text-sm); animation: agc-in var(--os-motion-duration-fast) var(--os-motion-easing-standard); transform-origin: var(--agc-origin, bottom center); }
+    .agc-pop { position: fixed; z-index: 2147483000; display: flex; flex-direction: column; gap: 2px; inline-size: min(400px, calc(100vw - 16px)); max-block-size: min(560px, calc(100vh - 16px)); overflow-y: auto; overscroll-behavior: contain; padding: 6px; background: var(--bs-body-bg); color: var(--bs-body-color); border: 1px solid var(--bs-border-color-translucent); border-radius: var(--os-radius-md); box-shadow: var(--os-shadow-xl); font-size: var(--os-text-sm); animation: agc-in var(--os-motion-duration-fast) var(--os-motion-easing-standard); transform-origin: var(--agc-origin, bottom center); }
     .agc-pop[hidden] { display: none; }
     @keyframes agc-in { from { opacity: 0; transform: translateY(var(--agc-shift, 4px)) scale(.98); } to { opacity: 1; transform: none; } }
     @media (prefers-reduced-motion: reduce) { .agc-pop, .agc-trigger, .agc-opt, .agc-seg-btn, .agc-icon { animation: none; transition: none; } }
@@ -286,14 +286,14 @@ export class AgentControlBox {
     sec("mode").querySelector(".agc-note").hidden = !view.mode.autoFallback;
     sec("profile").hidden = !view.profile.visible;
     sec("profile").querySelector(".agc-profiles").innerHTML = view.profile.items.map((p) =>
-      `<button type="button" class="agc-opt" role="radio" data-kind="profile" data-value="${esc(p.id)}" aria-checked="${esc(p.active)}"${this.busy ? " disabled" : ""}><span class="agc-opt-text"><span class="agc-opt-name">${esc(p.label)}</span>${p.description ? `<span class="agc-opt-note">${esc(p.description)}</span>` : ""}</span><i class="bi bi-check2 agc-check" aria-hidden="true"></i></button>`).join("");
+      `<button type="button" class="agc-opt" role="radio" data-kind="profile" data-value="${esc(p.id)}" aria-checked="${esc(p.active)}"${this.busy ? " disabled" : ""}><span class="agc-opt-text"><span class="agc-opt-name">${esc(p.label)}</span>${p.description ? `<span class="agc-opt-note" data-i18n-skip>${esc(p.description)}</span>` : ""}</span><i class="bi bi-check2 agc-check" aria-hidden="true"></i></button>`).join("");
     sec("profile").querySelector(".agc-update").hidden = !view.profile.updateAvailable;
   }
 
   _renderModels(view) {
     const box = this.pop.querySelector(".agc-models");
     const rows = [];
-    const opt = (attrs, name, note, active, disabled) => `<button type="button" class="agc-opt" role="radio" ${attrs} aria-checked="${esc(active)}"${disabled || this.busy ? " disabled" : ""}><span class="agc-opt-text"><span class="agc-opt-name">${esc(name)}</span>${note ? `<span class="agc-opt-note">${esc(note)}</span>` : ""}</span><i class="bi bi-check2 agc-check" aria-hidden="true"></i></button>`;
+    const opt = (attrs, name, note, active, disabled) => `<button type="button" class="agc-opt" role="radio" ${attrs} aria-checked="${esc(active)}"${disabled || this.busy ? " disabled" : ""}><span class="agc-opt-text"><span class="agc-opt-name" data-i18n-skip>${esc(name)}</span>${note ? `<span class="agc-opt-note">${esc(note)}</span>` : ""}</span><i class="bi bi-check2 agc-check" aria-hidden="true"></i></button>`;
     if (view.model.defaultRow) rows.push(opt('data-kind="model" data-default="1"', view.model.defaultRow.label, view.model.defaultRow.note, view.model.defaultRow.active, false));
     for (const g of view.model.groups) {
       rows.push(`<div class="agc-group"><i class="bi ${esc(g.icon)}" aria-hidden="true"></i><span class="agc-group-label">${esc(g.label)}</span>${g.relation ? `<span class="agc-group-rel">${esc(g.relation)}</span>` : ""}</div>`);
@@ -363,7 +363,7 @@ export class AgentControlBox {
       await work();
     } catch (error) {
       this.host.log?.warn?.("AgentControlBox: change failed", { error: error?.message });
-      this.host.notify?.(error?.message || this.t("That did not work"));
+      this.host.notify?.(this.t("That did not work"));
     } finally {
       this.busy = false;
       this.render();

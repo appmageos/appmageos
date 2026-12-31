@@ -17,3 +17,10 @@ test("any other card keeps its own words", () => {
   assert.deepEqual(approvalWords({ description: "Delete a.txt", permission: { reason: "x" } }, t), { question: "", does: "Delete a.txt" });
   assert.deepEqual(approvalWords({ toolName: "delete_file" }, t), { question: "", does: "delete_file" });
 });
+
+test("approving a workflow says, translated, what it reads", () => {
+  const reason = "Whenever this workflow runs, it reads your mail and your calls without asking again.";
+  const { question, does } = approvalWords({ description: `${reason} Approve the workflow Morning`, permission: { reason, approves: ["mail", "calls"] } }, t);
+  assert.equal(question, "T:Whenever this workflow runs, it reads the following without asking again: T:your mail, T:your calls.");
+  assert.equal(does, "Approve the workflow Morning");
+});

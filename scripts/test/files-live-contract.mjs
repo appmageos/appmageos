@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { semanticResult } from "./appmage-live-lib.mjs";
-import { mkdtemp, writeFile, rm, readdir, readFile, lstat, stat, chmod } from "node:fs/promises";
+import { link, mkdtemp, writeFile, rm, readdir, readFile, lstat, stat, chmod } from "node:fs/promises";
 import { rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -34,6 +34,11 @@ async function cli(args) {
   }
 }
 const rpc = (method, params = {}) => cli(["rpc", "call", method, "--params-base64", Buffer.from(JSON.stringify(params)).toString("base64url")]);
+const filesWindows = async () => (await rpc("DesktopWindowRpc.listWindows")).filter(item => item.appId === "org.appmage.Files");
+const openBefore = (await filesWindows()).length;
+/** Files ends closed when it was closed before; a window that was already open stays. */
+const closeOwnWindow = async () => { if (!openBefore) for (const item of await filesWindows()) await rpc("DesktopWindowRpc.performAction", { id: item.id, action: "close" }); };
+let ranThrough = false;
 await rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files" });
 let target;
 const deadline = Date.now() + 20000;
@@ -229,7 +234,7 @@ try {
   await rejects("files.entry.create", { kind: "file", name: "../escape.txt" }, /INVALID_COMMAND_INPUT/u);
   const content = Buffer.from("synthetic contract content\n");
   await rpc("FileManagerRpc.writeFile", { filePath: inside("draft.txt"), content: content.toString("utf8") });
-  const searchStarted = await command("files.search.start", { query: "^draft", mode: "name", recursive: false, extension: "txt" });
+  const searchStarted = await command("files.search.start", { query: "draft*", mode: "name", recursive: false, extension: "txt" });
   assert.equal((await searchDone(searchStarted.searchId)).phase, "completed");
   const foundNames = await command("files.search.inspect", { searchId: searchStarted.searchId, limit: 10 });
   assert.equal(foundNames.count, 1);
@@ -245,8 +250,9 @@ try {
   assert.equal(snippets.rows[0].line, 1);
   assert.equal(snippets.rows[0].content, content.toString("utf8").trim());
   await command("files.search.clear");
-  const invalid = await command("files.search.start", { query: "[", mode: "content" });
-  assert.equal((await searchDone(invalid.searchId)).phase, "failed", "bad regex is not empty successful completion");
+  const bracket = await command("files.search.start", { query: "[", mode: "content", recursive: false });
+  assert.equal((await searchDone(bracket.searchId)).phase, "completed", "what was typed is text, not a pattern");
+  assert.equal((await command("files.search.inspect", { searchId: bracket.searchId, limit: 1 })).count, 0);
   await command("files.search.clear");
   await rejects("files.search.cancel", { searchId: "search-foreign" }, /TARGET_NOT_FOUND/u);
   // Inspect the mounted input first; real input/change events call the shared Feature.
@@ -323,24 +329,30 @@ try {
     await command("files.refresh");
     outcomes.push({ id: "human-filter-interactions", nameCount, contentCount, flippedCount, restored: true });
   }
-  // ---- positive running-search cancellation (TASK-489) against the REAL native search: a bounded 2 MiB synthetic single-line file in an
-  // owned subfolder whose nested counted-repetition query keeps the real ripgrep busy for seconds; the run FAILS (never counts as
-  // a positive) unless the search is observed running AND an owned rg child is observed before the cancel, and the cancelled
-  // terminal state and the disappearance of that exact child are both observed after it. No signals are sent from here. ----
+  // ---- positive running-search cancellation (TASK-489) against the REAL native search: one 32 MiB file of the letters a and b under
+  // 4000 names (hard links, so it needs the space once) keeps the real ripgrep busy for seconds with a text that is not in it; the run
+  // FAILS (never counts as a positive) unless the search is observed running AND an owned rg child is observed before the cancel, and
+  // the cancelled terminal state and the disappearance of that exact child are both observed after it. No signals are sent from here. ----
   {
     const slowFolder = inside("slow-search");
-    const SLOW_QUERY = "((a{1,20}){1,20}){1,20}x";
-    const SLOW_BYTES = 2 * 1024 * 1024;
+    const SLOW_QUERY = "ab".repeat(40);
+    const SLOW_BYTES = 32 * 1024 * 1024;
+    const SLOW_NAMES = 4000;
     await command("files.entry.create", { kind: "folder", name: "slow-search" });
-    // 2 MiB cannot travel as a command line argument, so the guest-local script writes the one fixture file and gives it to the
-    // session user, exactly like the file the person's own Files would have created
+    // Too much for a command line argument, so the guest-local script writes the file and gives it to the session user,
+    // exactly like a file the person's own Files would have created
     const gid = (await exec("id", ["-g", uid])).stdout.trim();
-    await writeFile(`${slowFolder}/slow.txt`, `${"a".repeat(SLOW_BYTES)}\n`, { mode: 0o600 });
+    const letters = Buffer.alloc(SLOW_BYTES + 1);
+    let seed = 1;
+    for (let i = 0; i < SLOW_BYTES; i++) { seed = (seed * 48271) % 2147483647; letters[i] = i % 80 === 79 ? 10 : seed & 64 ? 97 : 98; }
+    letters[SLOW_BYTES] = 10;
+    await writeFile(`${slowFolder}/slow.txt`, letters, { mode: 0o600 });
     await exec("chown", [`${uid}:${gid}`, `${slowFolder}/slow.txt`]);
-    assert.equal((await lstat(`${slowFolder}/slow.txt`)).size, SLOW_BYTES + 1, "the bounded fixture is exactly 2 MiB plus a newline");
+    assert.equal((await lstat(`${slowFolder}/slow.txt`)).size, SLOW_BYTES + 1, "the bounded fixture has exactly the size it was given");
+    for (let i = 1; i < SLOW_NAMES; i++) await link(`${slowFolder}/slow.txt`, `${slowFolder}/slow-${i}.txt`);
     const rgChildren = async () => {
       const { stdout } = await exec("ps", ["-eo", "pid=,args="], { maxBuffer: 4 * 1024 * 1024 });
-      return stdout.split("\n").map(line => line.match(/^\s*(\d+)\s+(?:\S*\/)?rg\s(.*)$/u)).filter(match => match && match[2].includes(slowFolder)).map(match => Number(match[1]));
+      return stdout.split("\n").map(line => line.match(/^\s*(\d+)\s+(?:\S*\/)?rg\s(.*)$/u)).filter(match => match && match[2].includes(SLOW_QUERY)).map(match => Number(match[1]));
     };
     // the identity of a RUNNING child: numeric start time, the session user's real uid, a non zombie state and positive resident memory;
     // a missing /proc read, a zombie or a foreign uid is never accepted as proof that a child is searching
@@ -789,9 +801,10 @@ try {
     assert.deepEqual((await names(folder)).filter(name => name.startsWith("virt") || name.startsWith("virtual")), [], "virtual fixtures are removed by exact path");
   }
   if (!onlyVirtual && !onlySlice) {
-  // protected folders and hostile input
-  await rejects("files.entry.delete", { paths: [home] }, /CONTROL_NOT_ACTIONABLE/u);
-  await rejects("files.entry.trash", { paths: [home] }, /CONTROL_NOT_ACTIONABLE/u);
+  // Hostile input. Protected folders are never tried on a real system: with a broken protection this would delete the
+  // person's home. files-pass-safety.test.js tries them in a home folder made for it.
+  await rejects("files.entry.delete", { paths: [inside("no-such-file")] }, /TARGET_NOT_FOUND/u);
+  await rejects("files.entry.trash", { paths: [inside("no-such-file")] }, /TARGET_NOT_FOUND/u);
   await rejects("files.navigate", { path: "../etc" }, /INVALID_COMMAND_INPUT/u);
   await rejects("files.navigate", { path: inside("no-such-folder") }, /TARGET_NOT_FOUND/u);
   await command("files.navigate", { path: folder });
@@ -818,6 +831,7 @@ try {
   assert.equal(events.gap, false, "new cursor must remain in the same bounded journal incarnation");
   assert.ok(events.events.some(event => event.stateId === "files.state"));
   }
+  ranThrough = true;
 } finally {
   const restoreSteps = [
     async () => {
@@ -843,6 +857,7 @@ try {
   for (const step of restoreSteps) { try { await step(); } catch (error) { outcomes.push({ id: "restore", error: error.message }); } }
   if (folderCreated) { try { await command("files.entry.delete", { paths: [folder] }); } catch (error) { outcomes.push({ id: "cleanup-folder", error: error.message }); } }
   try { await command("files.navigate", { path: initial.path.startsWith("~") ? initial.path : initial.path }); } catch (error) { outcomes.push({ id: "restore-folder", error: error.message }); }
+  if (!ranThrough) await closeOwnWindow().catch(error => outcomes.push({ id: "close-window", error: error.message }));
 }
 assert.equal((await names(home)).includes(folder.split("/").pop()), false, "fixture folder removed");
 assert.equal(outcomes.some(outcome => outcome.error), false, "Every restoration and cleanup step must succeed before reporting a pass");
@@ -850,6 +865,7 @@ const final = await state();
 const finalSearch = await read("files.search.state");
 assert.deepEqual([finalSearch.mode, finalSearch.recursive], [initialSearch.mode, initialSearch.recursive], "search options restored");
 assert.deepEqual([final.view, final.sort, final.showHidden, final.panels, final.path], [initial.view, initial.sort, initial.showHidden, initial.panels, initial.path], "all panel settings, view settings and folder restored");
+await closeOwnWindow();
 await rm(scratch, { recursive: true, force: true });
 // Qualification evidence only for a whole run (not the `virtual` selector), and only the jobs this run actually exercised: a job counts
 // when its execution reference was run through a verified command or read as a state in this run.

@@ -80,6 +80,8 @@ class SyncTests(unittest.TestCase):
             self.assertIn(f"BindPaths={folder}", command)
             self.assertEqual(2, sum(part.startswith("BindPaths=") for part in command))
             self.assertEqual(handed, changed)
+            # What lands in the shared folder is for every account to read; what lands in a home is not.
+            self.assertEqual(["UMask=0022" if "sourceKind" in policy else "UMask=0077"], [part for part in command if part.startswith("UMask=")])
             started, _ = self.sync(mode="upload-replica", **policy)
             [command] = [item for item in started if item[0] == "systemd-run"]
             self.assertIn(f"BindReadOnlyPaths={folder}", command)

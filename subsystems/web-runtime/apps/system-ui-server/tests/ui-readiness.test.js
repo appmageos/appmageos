@@ -38,7 +38,7 @@ test("readiness survives bounded backend restart races without retrying authoriz
   let time=0, calls=0;
   const ready=incarnation("ready");
   const target=await waitForUiReady("app:media", {timeout:1000, now:()=>time, sleep:async ms=>{time+=ms;},
-    fetchSurfaces:async()=>{if (++calls===1) throw new Error("Timed out after 5000ms waiting for UiControllerRpc.surfaces");return [ready];}});
+    fetchSurfaces:async()=>{if (++calls===1) throw Object.assign(new Error("in any words"), {code:"ETIMEDOUT"});return [ready];}});
   assert.equal(target,ready);assert.equal(calls,2);
   await assert.rejects(waitForUiReady("app:media", {timeout:1000,fetchSurfaces:async()=>{throw Object.assign(new Error("denied"),{code:"ACCESS_DENIED"});}}),{code:"ACCESS_DENIED"});
   time=0;

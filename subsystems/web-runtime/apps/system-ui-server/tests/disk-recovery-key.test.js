@@ -8,6 +8,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as vault from "../src/server/helpers/recovery-key-vault.js";
+import { elevationNeeds } from "../src/server/helpers/elevation-needs.js";
+import { personsYes, withPersonsYes } from "../src/server/helpers/persons-yes.js";
 import { runAsAgent } from "../src/server/helpers/agent-actor.js";
 import { Logger } from "../../user-session-server/src/runtime-kit/Logger.js";
 
@@ -101,13 +103,44 @@ test("the key actions need a fresh disk.recovery-key approval and refuse the Ass
   assert.equal(calls.root.length + human.calls.root.length, 0, "Root1 never reached");
 });
 
+test("the re-seal runs for the Assistant with the person's yes and then their password; the key itself never does", async () => {
+  const { rpc, calls } = await diskRpc({ verify: false }), id = "DiskProtectionRpc.turnAutomaticUnlockBackOn", capture = { missing: null };
+  const withYes = (run) => withPersonsYes({ method: id, params: {} }, () => { personsYes(id, {}).use(); return runAsAgent(run); });
+  await assert.rejects(withYes(() => elevationNeeds.run(capture, () => rpc.turnAutomaticUnlockBackOn({}, {}))), { code: "ELEVATION_REQUIRED" });
+  assert.deepEqual(capture.missing, { appId: "org.appmage.Settings", scopes: ["disk.recovery-key"] }, "the password is asked for exactly this");
+  assert.equal(calls.root.length, 0);
+  const approved = await diskRpc({ rootResult: { ok: true } });
+  await withYes(() => approved.rpc.turnAutomaticUnlockBackOn({}, { elevationToken: "tok" }));
+  assert.equal(approved.calls.root.length, 1);
+  await assert.rejects(withYes(() => approved.rpc.showRecoveryKey({}, { elevationToken: "tok" })), { code: "HUMAN_ONLY" });
+});
+
 test("Root1's errors become plain words, never Root1's text", async () => {
-  const { rpc } = await diskRpc({ rootError: new Error("Drive protection operation failed: org.appmage.Root1.Error.NotEncrypted: /dev/sda3") });
+  const { rpc } = await diskRpc({ rootError: Object.assign(new Error("Drive protection operation failed: /dev/sda3"), { type: "org.appmage.Root1.Error.NotEncrypted" }) });
   await assert.rejects(rpc.showRecoveryKey({}, { elevationToken: "tok" }), (error) => {
     assert.equal(error.code, "NotEncrypted");
     assert.doesNotMatch(error.message, /dev|Root1/);
     return true;
   });
+});
+
+test("an answer without a key is said as a missing key", async () => {
+  const { rpc } = await diskRpc({ rootError: null, rootResult: {} });
+  await assert.rejects(rpc.showRecoveryKey({}, { elevationToken: "tok" }), { code: "RecoveryKeyMissing" });
+});
+
+test("a new key that failed after it could have changed is not called a failure", async () => {
+  const code = async (method, answer) => (await diskRpc(answer)).rpc[method]({}, { elevationToken: "tok" }).then(() => "worked", (error) => error.code);
+  const root = (reason) => ({ rootError: Object.assign(new Error("root's words"), reason ? { type: `org.appmage.Root1.Error.${reason}` } : {}) });
+  for (const reason of ["OperationFailed", "NoReply", "ResealFailed", ""]) {
+    assert.equal(await code("makeNewRecoveryKey", root(reason)), "RecoveryKeyMayHaveChanged", reason || "no reason");
+    assert.notEqual(await code("showRecoveryKey", root(reason)), "RecoveryKeyMayHaveChanged", reason || "no reason");
+  }
+  assert.equal(await code("makeNewRecoveryKey", { rootResult: {} }), "RecoveryKeyMayHaveChanged");
+  assert.equal(await code("showRecoveryKey", { rootResult: {} }), "RecoveryKeyMissing");
+  for (const reason of ["NotEncrypted", "Busy", "RateLimited", "NotAuthorized", "RecoveryKeyMissing"])
+    for (const method of ["makeNewRecoveryKey", "showRecoveryKey"]) assert.equal(await code(method, root(reason)), reason, method);
+  assert.equal(await code("makeNewRecoveryKey", { verify: false }), "ELEVATION_REQUIRED");
 });
 
 test("the status is for everyone, the Assistant included, and has no key in it", async () => {
@@ -122,8 +155,8 @@ test("the status is for everyone, the Assistant included, and has no key in it",
 test("every recovery-key RPC is hidden from the Assistant and sensitive", () => {
   const sources = {
     "RecoveryKeyRpc.js": ["take", "prepare", "discard"],
-    "DiskProtectionRpc.js": ["showRecoveryKey", "makeNewRecoveryKey", "turnAutomaticUnlockBackOn"],
-    "SystemRpc.js": ["resetPasswordWithRecoveryKey", "changeMyPassword", "setHomeLimit"],
+    "DiskProtectionRpc.js": ["showRecoveryKey", "makeNewRecoveryKey"],
+    "SystemRpc.js": ["resetPasswordWithRecoveryKey", "changeMyPassword"],
     "StorageRpc.js": ["addBackupRecoveryKey", "attachBackup"],
   };
   for (const [file, methods] of Object.entries(sources)) {
@@ -133,7 +166,7 @@ test("every recovery-key RPC is hidden from the Assistant and sensitive", () => 
       assert.ok(at > 0, `${file} ${method}`);
       const decorator = source.slice(source.lastIndexOf("@rpcMethod(", at), at);
       assert.match(decorator, /agent: false/, `${file} ${method} is agent: false`);
-      if (!["discard", "addBackupRecoveryKey", "setHomeLimit"].includes(method)) assert.match(decorator, /sensitive: true/, `${file} ${method} is sensitive`);
+      if (!["discard", "addBackupRecoveryKey"].includes(method)) assert.match(decorator, /sensitive: true/, `${file} ${method} is sensitive`);
     }
   }
   const recovery = read("subsystems/web-runtime/apps/system-ui-server/src/server/rpc/RecoveryKeyRpc.js");
@@ -142,7 +175,7 @@ test("every recovery-key RPC is hidden from the Assistant and sensitive", () => 
 
 test("the recovery-key commands exist on neither os-cfg nor the Assistant's os tool", async () => {
   const { DISK_CLI } = await import("../src/server/ai/commands/cli/disk.js");
-  assert.deepEqual(Object.keys(DISK_CLI.commands), ["status"]);
+  assert.deepEqual(Object.keys(DISK_CLI.commands), ["status", "removable", "open", "eject"]);
   assert.equal(DISK_CLI.commands.status.surface, undefined, "status is on both sides");
   assert.match(read("subsystems/web-runtime/apps/system-ui-server/src/server/ai/commands/cli/disk.js"), /machine secret, human-only \(D3\)/);
 });
@@ -186,6 +219,17 @@ test("forgot password on the login screen: administrators, this computer's key, 
   const login = read("subsystems/web-runtime/apps/desktop-shell/src/client/components/login/OsLoginShell.js");
   assert.match(login, /SystemRpc\.resetPasswordWithRecoveryKey/);
   assert.match(login, /canResetWithRecoveryKey/, "only offered to an administrator on an encrypted computer");
+});
+
+test("a reset homed has not confirmed, or without an answer, is not called a failure", async () => {
+  const { resetFailure } = await import("../src/server/services/HomedUserService.js");
+  for (const type of ["org.appmage.Root1.Error.ChangeNotConfirmed", "org.freedesktop.DBus.Error.NoReply"]) {
+    const failure = resetFailure({ type });
+    assert.equal(failure.code, "CHANGE_NOT_CONFIRMED", type);
+    assert.match(failure.message, /may already be set.*try to sign in with it first/);
+  }
+  assert.equal(resetFailure({ type: "org.appmage.Root1.Error.BadSecret" }).code, "BadSecret");
+  assert.deepEqual([resetFailure({ message: "secret detail" }).code, resetFailure({}).message], ["OperationFailed", "The password could not be reset."]);
 });
 
 test("new accounts get a subvolume home with no size, and no key", () => {

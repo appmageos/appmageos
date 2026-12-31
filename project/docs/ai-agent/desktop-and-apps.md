@@ -3,7 +3,7 @@ title: Desktop and First-Party Applications
 description: Token-efficient map of desktop surfaces, built-in applications, and agent control selection.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-16
+last_updated: 2026-12-26
 maturity: preview
 topic_id: agent.desktop
 token_budget: 1450
@@ -16,7 +16,7 @@ surfaces; ordinary apps use Wayland windows.
 
 Source is not installation. `os-cfg contracts list apps --json` derives from
 `BUILTIN_APPS`; `os-cfg contracts app <appId> --json` reads one contract.
-Route is not internal view/tab/record state. Coverage across 26 built-ins remains
+Route is not internal view/tab/record state. Coverage across the built-ins remains
 partial; full coverage requires reviewed operations, not visible buttons.
 
 Experience/3D is a global `experience_overlay` runtime surface, not a
@@ -41,16 +41,19 @@ approval (they run without asking in Default):
   records just the voice, sound only, into `~/Music/Recordings`. Stop with
   `os-cfg record stop` (`pause`/`resume` keep one video); `os-cfg record status` shows what is recording.
 - `os-cfg wallpaper change calm dark` picks a picture that looks that way, or says none fits.
-  Plain `wallpaper change` moves the default (follow the theme) to its next picture.
-- Webcam takes and edited video use Studio: `os-cfg studio capture start`.
+  Plain `wallpaper change` moves the default to its next picture.
+- Webcam takes, edited video: `os-cfg studio capture start`.
 - Documents: `read_file` returns the text of a `.docx` or `.pdf`. To change one, open it
   (`DesktopAppRegistryRpc.openFile`) and use Office's own commands through `os_semantic_ui`:
   `office.writer.append-plain-text`, then `office.writer.save-docx`. Ask for both up front
-  (one card); never rewrite the file with a script.
+  (one card); never rewrite it by script.
+- Sheets and PDFs: Office's own commands read, fill and search them (`caps office`).
+- "How do I …": `HelpRpc.searchGuides`, `getGuide`; `help.guide.open` shows one
+  (`docs show org.appmage.Help/usage`).
 - Undo: `OSConfigurationRpc.undoSettingsChange`.
 - Welcome tour: `DesktopWindowRpc.startWelcomeTour`.
-- Focus: `NotificationRpc.getFocus`, `setFocusMode`.
-- Power: `os-cfg power`. Suspend may be off here: say so.
+- Focus: `NotificationRpc.setFocusMode`.
+- Displays: `os-cfg monitors`. Power: `os-cfg power`; suspend may be off.
 
 ## Control selection
 
@@ -77,15 +80,15 @@ booleans. History selection uses an observed entry, rejecting changed
 formula/result pairs. Clearing history is destructive. Dev-installed evidence
 exists; release-image qualification is pending.
 
-For one exact loaded Text Editor tab, `text-editor.find` takes
-`--value '{"query":"deadline"}'` and verifies same-tab matches (it resets regex,
-case and whole-word options). `text-editor.append-plain-text` takes
-`{"text":"…"}` and verifies the dirty buffer, **not** a saved file. For a
-path-bound tab, `document.save` takes the exact active tab path and verifies
-FileManager readback plus a clean tab. To change a document open there, prefer
-`text-editor.document.replace-text`: it edits the live buffer, keeps unsaved
-edits, is one undo and is auto-saved. File edits show there too; overlapping
-unsaved lines make the person choose.
+In Text Editor, `text-editor.find` takes `--value '{"query":"deadline"}'` for one
+loaded tab and resets the search options. `text-editor.append-plain-text` takes
+`{"text":"…","path":"…"}` (`path`: the document's file, if any; the app's state
+gives it) and verifies the buffer, **not** a saved file. `document.save` takes
+the active tab's exact path. To change an
+open document, prefer `text-editor.document.replace-text`: it keeps unsaved
+edits and is one undo. File edits show there too. Overlapping unsaved lines
+(`changedOnDisk`) wait for `text-editor.disk-change.compare`, `.reload` or
+`.keep`; the last two lose one version and ask first.
 
 Camera, Scanner and Print Queue use focused app contracts/guidance. Camera has
 dev-installed evidence, not proof of release/device availability.

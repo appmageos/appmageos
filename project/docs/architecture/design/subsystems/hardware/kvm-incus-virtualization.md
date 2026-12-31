@@ -99,7 +99,33 @@ Confirmed and wired in this pass, not assumed:
 A machine keeps its disk when it stops, unless it was made as a throwaway one
 ([Machines](../web-runtime/machines-app.md#862c-a-machine-keeps-its-disk)).
 
+`appmage-incus-init` makes the storage pool: 20 GiB in a file that takes space only as it fills. Machines shows
+its use and makes it larger ([Shared storage](../web-runtime/machines-app.md#862d-shared-storage)).
+
+## Parts of a virtual machine
+
+The image names every program and QEMU module that a device offered by Machines needs. Arch packs QEMU's devices
+one by one, so a device can be offered while its part is missing: the TPM needs `swtpm`, a USB device
+`qemu-hw-usb-host`, Secure Boot the firmware of `edk2-ovmf`, 3D graphics
+`qemu-hw-display-virtio-vga-gl` and `qemu-ui-egl-headless`, a fast shared folder `virtiofsd`.
+
+- **One list:** `system-ui-server/src/server/helpers/machine-parts.js` holds each device with its package, its
+  file and the sentence for a person.
+- **In the image:** `scripts/check-machine-parts.py` (build, `just sync`, `scripts/test-all.sh`) reads the devices
+  out of the code that makes instances and fails when one has no entry, or its package is not in `mkosi.conf`.
+  `mkosi.finalize` runs it with `--root` on the finished tree, where every file has to exist.
+- **At run time:** the availability resolver answers `feature:machineTpm`, `machineUsb`, `machineSecureBoot`,
+  `machineGraphics` and `machineScreen` from the same list
+  ([Availability](../../../specs/first-run-experience-and-connectivity.md)). Create, start, reset and
+  connecting a USB device ask it before they change anything; the dialog shows the answer at the switch. When
+  the machine engine itself isn't here, nothing is known about its parts and nothing is refused.
+
+Without `virtiofsd` Incus shares folders over the slower 9p, so a folder is never refused for it.
+
 ## Related
+
+[The engine under Machines](machines-engine-decision.md) compares Incus 7.8, libvirt and QEMU for each need
+of our own development.
 
 `run-vm.sh` (the existing hand-
 rolled QEMU pattern this replaces for anything beyond our own dev-loop).

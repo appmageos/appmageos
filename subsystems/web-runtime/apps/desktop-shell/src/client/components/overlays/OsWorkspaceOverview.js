@@ -3,7 +3,8 @@ import { DesktopComponentBase, fieldOwnsKey } from "@appmage/app-sdk/component";
 import { wallpaperBackground } from "../../DesktopWallpaperBackground.js";
 import { WorkspaceSwipe } from "./WorkspaceSwipe.js";
 import { mirrorRect, cssPerLogicalOf } from "./PreviewMirrorRect.js";
-import { oneOutputTargets, overviewStateKey, withCurrent, windowLabel, windowAppId, windowLocalRect, stageLayout, spreadWindows, fullyVisible, canAddWorkspace, THUMB_FRAME } from "./WorkspaceOverviewLayout.js";
+import { findOutput, knownOutputs, workspacesFor } from "@appmage/app-sdk/presets";
+import { overviewStateKey, withCurrent, windowLabel, windowAppId, windowLocalRect, stageLayout, spreadWindows, fullyVisible, canAddWorkspace, THUMB_FRAME } from "./WorkspaceOverviewLayout.js";
 
 const WIDGET_META = {
   clock: ["clock", "Clock & Weather"], calendar: ["calendar3", "Calendar"],
@@ -110,7 +111,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
     // The names Workspace Settings gives each workspace, in grid order (row by row).
     this.workspaceNames = Array.isArray(workspaceSettings?.names) ? workspaceSettings.names : [];
     if (opening !== this._openToken || !this.element) return;
-    this.targets = oneOutputTargets(state?.targets, state?.activeOutput);
+    this.targets = this.workspacesHere(state);
     this._stateSequence = Number(state?.sequence);
     this.layout = layout || {};
     this.wallpaper = wallpapers ? { bg: wallpapers.desktop, layout: wallpapers.desktopConfig?.layout || "cover" } : null;
@@ -131,6 +132,14 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
       // Mirrors do not follow CSS transitions: place them once the page has settled.
       this._settleTimer = setTimeout(() => this.showMirrors(), OPEN_SETTLE_MS);
     });
+  }
+
+  /** The workspaces of the monitor this page is on; each on its own, they are named after it. */
+  workspacesHere(state) {
+    const targets = workspacesFor(state, this.readOverlayOutput?.());
+    const several = new Set((state?.targets || []).map(target => target?.output)).size > 1;
+    this.monitorName = several && state?.workspaceMode === "each" ? findOutput(knownOutputs(), targets[0]?.output)?.description || targets[0]?.output || "" : "";
+    return targets;
   }
 
   deactivate() {
@@ -168,7 +177,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
     const sequence = Number(state.sequence);
     if (Number.isFinite(sequence) && Number.isFinite(this._stateSequence) && sequence < this._stateSequence) return false;
     if (Number.isFinite(sequence)) this._stateSequence = sequence;
-    const targets = oneOutputTargets(state.targets, state.activeOutput);
+    const targets = this.workspacesHere(state);
     if (overviewStateKey(targets) === overviewStateKey(this.targets)) return false;
     this.targets = targets;
     clearTimeout(this._stateTimer);
@@ -304,7 +313,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
     this.element.innerHTML = `
       <div class="wo-search" style="${escapeHtml(box(geo.search))}"><i class="bi bi-search" aria-hidden="true"></i>
         <input type="search" class="wo-search-input" placeholder="${this.t("Type to search")}" aria-label="${this.t("Search windows, apps and files")}" value="${this.escape(this.query)}"></div>
-      <div class="wo-thumbs" role="group" aria-label="${this.t("Workspaces")}">${thumbs}${add}</div>
+      <div class="wo-thumbs" role="group" aria-label="${this.t("Workspaces")}">${this.monitorName ? `<span class="wo-monitor" data-i18n-skip>${this.escape(this.monitorName)}</span>` : ""}${thumbs}${add}</div>
       <div class="wo-stage">${cards}
       <div class="wo-windows" role="listbox" aria-label="${this.t("Windows on this workspace")}">${wins}</div></div>
       ${nav}${caption}
@@ -354,7 +363,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
   widgetPreview(widget, width, height) {
     const [icon, fallback] = WIDGET_META[widget.type] || ["grid", widget.type || "Widget"];
     const color = widget.type === "notes" ? (widget.color || "yellow") : "glass";
-    return `<span class="wo-mini-widget widget-${this.escape(color)}" style="${this.boxStyle(widget, width, height)}"><i class="bi bi-${escapeHtml(icon)}"></i><b>${this.escape(widget.title || fallback)}</b></span>`;
+    return `<span class="wo-mini-widget widget-${this.escape(color)}" style="${this.boxStyle(widget, width, height)}"><i class="bi bi-${escapeHtml(icon)}"></i><b data-i18n-skip>${this.escape(widget.title || fallback)}</b></span>`;
   }
 
   boxStyle(item, width, height) {
@@ -557,7 +566,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
     if (!item || !target || target.current) return false;
     const result = await this.rpc("DesktopWindowRpc.moveViewToWorkspace", { viewId: item.viewId, x: target.workspaceX, y: target.workspaceY }).catch(() => null);
     const state = await this.rpc("DesktopWindowRpc.getWorkspaceState").catch(() => null);
-    if (state?.targets) this.targets = state.targets;
+    if (state?.targets) this.targets = this.workspacesHere(state);
     this.selected = -1;
     this.renderOverview();
     return Boolean(result?.success);
@@ -579,7 +588,7 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
       });
       if (!this.element?.classList.contains("shown")) return false;
       const state = result ? await this.rpc("DesktopWindowRpc.getWorkspaceState").catch(() => null) : null;
-      const targets = oneOutputTargets(state?.targets, state?.activeOutput);
+      const targets = this.workspacesHere(state);
       const index = targets.findIndex(target => target.workspaceX === columns && target.workspaceY === (Number(was.workspaceY) || 0));
       if (!result || result.success === false || index < 0) {
         const hint = this.element.querySelector(".wo-hint");
@@ -751,58 +760,59 @@ export class OsWorkspaceOverview extends DesktopComponentBase {
     // workspaces' wallpapers read as pictures; the text on it stays light.
     // Nothing that carries a mirror is transformed or animated once shown: mirrors do not follow CSS.
     style.textContent = `
-      .os-workspace-overview{--wo-fallback-bg:linear-gradient(145deg,#30415b,#111722);--wo-accent:var(--os-accent,#5aa9ff);--wo-on-accent:var(--os-on-accent,#fff);position:fixed;inset:0;overflow:hidden;color:#fff;background:linear-gradient(color-mix(in srgb,var(--os-surface-3,#1e2633) 20%,transparent),color-mix(in srgb,var(--os-surface-3,#1e2633) 20%,transparent)),var(--os-scrim-color,#000);outline:none;opacity:0;transition:opacity ${OPEN_SETTLE_MS}ms var(--os-motion-easing-standard,ease)}
+      .os-workspace-overview{--wo-fallback-bg:linear-gradient(145deg,#30415b,#111722);--wo-accent:var(--os-accent,#5aa9ff);--wo-on-accent:var(--os-on-accent,#fff);position:fixed;inset:0;overflow:hidden;color:var(--os-on-color, #fff);background:linear-gradient(color-mix(in srgb,var(--os-surface-3,#1e2633) 20%,transparent),color-mix(in srgb,var(--os-surface-3,#1e2633) 20%,transparent)),var(--os-scrim-color,#000);outline:none;opacity:0;transition:opacity ${OPEN_SETTLE_MS}ms var(--os-motion-easing-standard,ease)}
       .os-workspace-overview.shown{opacity:1}
       .wo-loading{display:grid;place-items:center;align-content:center;gap:12px;block-size:100%}
-      .wo-search{position:absolute;z-index:1;display:flex;align-items:center;gap:10px;padding:0 18px;box-sizing:border-box;border-radius:var(--os-radius-pill,999px);background:color-mix(in srgb,#fff 12%,transparent);border:1px solid color-mix(in srgb,#fff 10%,transparent);transition:background var(--os-motion-duration-fast,120ms)}
-      .wo-search:focus-within{background:color-mix(in srgb,#fff 18%,transparent);border-color:var(--wo-accent)}
+      .wo-search{position:absolute;z-index:1;display:flex;align-items:center;gap:10px;padding:0 18px;box-sizing:border-box;border-radius:var(--os-radius-pill,999px);background:color-mix(in srgb,var(--os-on-color, #fff) 12%,transparent);border:1px solid color-mix(in srgb,var(--os-on-color, #fff) 10%,transparent);transition:background var(--os-motion-duration-fast,120ms)}
+      .wo-search:focus-within{background:color-mix(in srgb,var(--os-on-color, #fff) 18%,transparent);border-color:var(--wo-accent)}
       .wo-search i{opacity:.75}.wo-search-input{flex:1;min-inline-size:0;border:0;background:transparent;color:inherit;font-size:1.05rem;outline:none}
       /* One focus look for the search: the pill's (:focus-within, while typing with either input). The field inside
          draws no ring of its own (a square purple ring inside the highlighted pill). */
-      .wo-search-input:focus,.wo-search-input:focus-visible{outline:none;box-shadow:none}.wo-search-input::placeholder{color:color-mix(in srgb,#fff 60%,transparent)}
+      .wo-search-input:focus,.wo-search-input:focus-visible{outline:none;box-shadow:none}.wo-search-input::placeholder{color:color-mix(in srgb,var(--os-on-color, #fff) 60%,transparent)}
       /* A thumbnail is a frame around its picture (the live picture covers only the picture), its name under it.
          The keyboard ring is the shared one (framework-base.css), drawn outside the frame. The search, the
          thumbnails and "New workspace" come before the full-page stage in the page, so they are lifted above it
          (z-index): under it, a click or a drop on them landed on the stage and closed the overview (2026-12-16). */
-      .wo-thumb,.wo-new{position:absolute;z-index:1;padding:0;margin:0;border:1px solid color-mix(in srgb,#fff 22%,transparent);border-radius:10px;box-sizing:border-box;cursor:pointer;color:#fff;font:inherit;background:color-mix(in srgb,#fff 8%,transparent);box-shadow:0 8px 22px rgba(0,0,0,.5);transition:border-color var(--os-motion-duration-fast,120ms),background-color var(--os-motion-duration-fast,120ms)}
-      .wo-thumb:hover,.wo-new:hover{border-color:color-mix(in srgb,#fff 55%,transparent);background-color:color-mix(in srgb,#fff 16%,transparent)}
+      .wo-thumb,.wo-new{position:absolute;z-index:1;padding:0;margin:0;border:1px solid color-mix(in srgb,var(--os-on-color, #fff) 22%,transparent);border-radius:var(--os-radius-lg, 10px);box-sizing:border-box;cursor:pointer;color:var(--os-on-color, #fff);font:inherit;background:color-mix(in srgb,var(--os-on-color, #fff) 8%,transparent);box-shadow:var(--os-shadow-lg, 0 8px 22px rgba(0,0,0,.5));transition:border-color var(--os-motion-duration-fast,120ms),background-color var(--os-motion-duration-fast,120ms)}
+      .wo-thumb:hover,.wo-new:hover{border-color:color-mix(in srgb,var(--os-on-color, #fff) 55%,transparent);background-color:color-mix(in srgb,var(--os-on-color, #fff) 16%,transparent)}
       .wo-thumb.current{border-color:var(--wo-accent);background:var(--wo-accent)}
-      .wo-thumb-picture{position:absolute;inset:${THUMB_FRAME - 1}px;border-radius:6px;overflow:hidden;background-size:cover;background-position:center}
+      .wo-thumb-picture{position:absolute;inset:${THUMB_FRAME - 1}px;border-radius:var(--os-radius-sm, 6px);overflow:hidden;background-size:cover;background-position:center}
       .wo-thumb-label{position:absolute;inset-block-start:calc(100% + 6px);inset-inline:-12px;display:flex;justify-content:center;pointer-events:none}
-      .wo-thumb-label span{max-inline-size:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 10px;border-radius:var(--os-radius-pill,999px);font-size:.78rem;font-weight:600;color:color-mix(in srgb,#fff 82%,transparent)}
+      .wo-thumb-label span{max-inline-size:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 10px;border-radius:var(--os-radius-pill,999px);font-size:.78rem;font-weight:600;color:color-mix(in srgb,var(--os-on-color, #fff) 82%,transparent)}
       .wo-thumb.current .wo-thumb-label span{background:var(--wo-accent);color:var(--wo-on-accent)}
       .wo-new{border-style:dashed;background:transparent;box-shadow:none}
-      .wo-new .wo-thumb-picture{display:grid;place-items:center;font-size:1.6rem;color:color-mix(in srgb,#fff 70%,transparent)}
-      .wo-nav{position:absolute;display:grid;place-items:center;padding:0;border:1px solid color-mix(in srgb,#fff 22%,transparent);border-radius:50%;background:color-mix(in srgb,#fff 10%,transparent);color:#fff;font-size:1.2rem;cursor:pointer;transition:background-color var(--os-motion-duration-fast,120ms),border-color var(--os-motion-duration-fast,120ms)}
-      .wo-nav:hover{background-color:color-mix(in srgb,#fff 20%,transparent);border-color:color-mix(in srgb,#fff 55%,transparent)}
-      .wo-caption{position:absolute;display:flex;align-items:center;justify-content:center;font-size:.95rem;color:color-mix(in srgb,#fff 65%,transparent);pointer-events:none}
+      .wo-new .wo-thumb-picture{display:grid;place-items:center;font-size:1.6rem;color:color-mix(in srgb,var(--os-on-color, #fff) 70%,transparent)}
+      .wo-nav{position:absolute;display:grid;place-items:center;padding:0;border:1px solid color-mix(in srgb,var(--os-on-color, #fff) 22%,transparent);border-radius:50%;background:color-mix(in srgb,var(--os-on-color, #fff) 10%,transparent);color:var(--os-on-color, #fff);font-size:1.2rem;cursor:pointer;transition:background-color var(--os-motion-duration-fast,120ms),border-color var(--os-motion-duration-fast,120ms)}
+      .wo-nav:hover{background-color:color-mix(in srgb,var(--os-on-color, #fff) 20%,transparent);border-color:color-mix(in srgb,var(--os-on-color, #fff) 55%,transparent)}
+      .wo-caption{position:absolute;display:flex;align-items:center;justify-content:center;font-size:.95rem;color:color-mix(in srgb,var(--os-on-color, #fff) 65%,transparent);pointer-events:none}
       .wo-stage{position:absolute;inset:0}
       .wo-stage.settling{transition:translate ${SWIPE_SETTLE_MS}ms cubic-bezier(.2,.8,.2,1)}
       @media (prefers-reduced-motion:reduce){.wo-stage.settling{transition:none}}
-      .wo-card{position:absolute;border-radius:var(--os-card-radius);overflow:hidden;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+      .wo-card{position:absolute;border-radius:var(--os-card-radius);overflow:hidden;box-shadow:var(--os-shadow-xl, 0 18px 50px rgba(0,0,0,.5))}
       .wo-card.neighbour{cursor:pointer;opacity:.9;transition:opacity var(--os-motion-duration-fast,120ms)}
       .wo-card.neighbour:hover{opacity:1}
       .drop-over{outline:3px solid var(--wo-accent);outline-offset:2px}
       .wo-sketch{position:absolute;inset:0}
-      .wo-mini-window,.wo-mini-widget{position:absolute;box-sizing:border-box;border-radius:4px;overflow:hidden}
-      .wo-mini-window{border:1px solid rgba(255,255,255,.35);background:rgba(22,29,43,.7)}
-      .wo-mini-widget{display:flex;align-items:center;justify-content:center;gap:5px;padding:4px;background:rgba(18,24,36,.55);border:1px solid rgba(255,255,255,.18);font-size:clamp(6px,.72vw,11px)}
+      .wo-mini-window,.wo-mini-widget{position:absolute;box-sizing:border-box;border-radius:var(--os-radius-xs, 4px);overflow:hidden}
+      .wo-mini-window{border:1px solid color-mix(in srgb, var(--os-on-color, #fff) 35%, transparent);background:rgba(22,29,43,.7)}
+      .wo-mini-widget{display:flex;align-items:center;justify-content:center;gap:5px;padding:4px;background:rgba(18,24,36,.55);border:1px solid color-mix(in srgb, var(--os-on-color, #fff) 18%, transparent);font-size:clamp(6px,.72vw,11px)}
       .wo-thumb .wo-mini-widget{display:none}
       .wo-mini-widget b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .widget-yellow{background:#fff1a8;color:#2b2412}.widget-blue{background:#bfe3ff;color:#102438}.widget-green{background:#c8f3c9;color:#102a16}.widget-pink{background:#ffc7df;color:#381424}.widget-neutral{background:#f1f3f5;color:#202733}
-      .wo-window{position:absolute;display:grid;place-items:center;padding:0;border:0;border-radius:6px;background:rgba(20,26,38,.85);cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,.45);outline:3px solid transparent;outline-offset:4px;transition:outline-color var(--os-motion-duration-fast,120ms)}
+      .wo-window{position:absolute;display:grid;place-items:center;padding:0;border:0;border-radius:var(--os-radius-sm, 6px);background:rgba(20,26,38,.85);cursor:pointer;box-shadow:var(--os-shadow-lg, 0 10px 28px rgba(0,0,0,.45));outline:3px solid transparent;outline-offset:4px;transition:outline-color var(--os-motion-duration-fast,120ms)}
       .wo-window.live{background:transparent;box-shadow:none}
       .wo-window.live .wo-window-placeholder{visibility:hidden}
       .wo-window-placeholder{inline-size:min(64px,40%);block-size:auto;opacity:.85}
-      .wo-window:hover,.wo-window:focus-visible,.wo-window.selected{outline-color:color-mix(in srgb,#fff 70%,transparent)}
+      .wo-window:hover,.wo-window:focus-visible,.wo-window.selected{outline-color:color-mix(in srgb,var(--os-on-color, #fff) 70%,transparent)}
       .wo-window.selected{outline-color:var(--wo-accent)}
       .wo-window.dim,.wo-window-label.dim{opacity:.25}
       .wo-window.dragging{opacity:.35}
-      .wo-window-label{position:absolute;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:2px 10px;border-radius:var(--os-radius-pill,999px);background:rgba(0,0,0,.55);font-size:.82rem;white-space:nowrap;pointer-events:none}
+      .wo-window-label{position:absolute;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:2px 10px;border-radius:var(--os-radius-pill,999px);background:color-mix(in srgb, var(--os-scrim-color, #000) 55%, transparent);font-size:.82rem;white-space:nowrap;pointer-events:none}
       .wo-window-label img{inline-size:18px;block-size:18px}
       .wo-window-label span{overflow:hidden;text-overflow:ellipsis}
-      .wo-ghost{position:fixed;z-index:10;transform:translate(-50%,-50%);display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:10px;background:rgba(20,26,38,.92);box-shadow:0 10px 30px rgba(0,0,0,.5);pointer-events:none}
+      .wo-ghost{position:fixed;z-index:10;transform:translate(-50%,-50%);display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:var(--os-radius-lg, 10px);background:rgba(20,26,38,.92);box-shadow:var(--os-shadow-lg, 0 10px 30px rgba(0,0,0,.5));pointer-events:none}
       .wo-ghost img{inline-size:28px;block-size:28px}
+      .wo-monitor{align-self:center;max-inline-size:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.85rem;opacity:.75}
       .wo-hint{position:absolute;inset:auto 0 12px 0;text-align:center;font-size:.85rem;opacity:.75;pointer-events:none}
       @media(prefers-reduced-motion:reduce){.os-workspace-overview,.wo-thumb,.wo-new,.wo-nav,.wo-window,.wo-card.neighbour{transition:none}}
     `;

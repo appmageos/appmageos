@@ -3,6 +3,7 @@
 // clear-all ran for one notification, the conversation's model changed for background agents,
 // a zoom was "done" with the magnifier off, a filled password was "signed in", a schema shown by
 // name was sent wrapped in that name, and a window could not be named by what it shows.
+import fs from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AgentCatalogue } from "../src/server/ai/catalogue/AgentCatalogue.js";
@@ -108,4 +109,17 @@ test("a command that runs the Assistant's own tool offers no lookalike on a call
 test("setting values carry the words people use, in the catalogue", () => {
   assert.match(catalogue.get("setting:accessibility.colorFilter").description, /grayscale-inverted \(inverted black and white\)/u);
   assert.match(catalogue.get("setting:accessibility.liveCaptionsSource").description, /microphone \(people in the room/u);
+});
+
+test("a schema named inside another one is written out: the Assistant sees the fields, not a name of our code", async () => {
+  const { expandedSchema } = await import("../../../../../scripts/lib/input-shapes.mjs");
+  const file = {
+    patch: "z.object({ title: z.string(), when: zone })", zone: "z.string().max(64)", LIMIT: "20",
+  };
+  const constants = (name) => (file[name] ? { expression: file[name], constants } : null);
+  assert.equal(expandedSchema("z.object({ id: z.string().max(LIMIT), patch: patch.optional(), zone })", constants),
+    "z.object({ id: z.string().max(LIMIT), patch: z.object({ title: z.string(), when: z.string().max(64) }).optional(), zone: z.string().max(64) })");
+  assert.equal(expandedSchema("z.object({ patch: z.string() })", constants), "z.object({ patch: z.string() })", "a field's own name is not a schema");
+  const methods = JSON.parse(fs.readFileSync(new URL("../../../../../project/agent-contracts/generated/catalogue.json", import.meta.url), "utf8")).sources.rpc.methods;
+  for (const id of ["CalendarRpc.updateEvent", "CalendarRpc.createEvent"]) assert.match(methods.find((method) => method.id === id).schemaExpression, /attendees/u, id);
 });

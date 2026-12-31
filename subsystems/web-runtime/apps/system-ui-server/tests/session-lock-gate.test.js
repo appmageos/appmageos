@@ -89,9 +89,16 @@ test("the compositor holds the lock, and the lock screen starts again after ever
   const { screenLockProblems } = await import("../../../../../scripts/check-screen-lock.mjs");
   const shell = ["lock.rs", "session_lock.rs", "main.rs", "desktop.rs", "outputs.rs"].map((name) => `subsystems/web-runtime/shell/src/${name}`);
   const compositor = ["under-lock.hpp", "sign-layer.hpp"].map((name) => `subsystems/wayfire-remote/src/outputs/${name}`);
-  const programs = ["machine_agent.py", "people_sessions.py", "remote_sessions.py"].map((name) => `mkosi.extra/usr/lib/appmage/appmage_dbus_server/${name}`);
+  const programs = ["machine_agent.py", "people_sessions.py", "remote_sessions.py"].map((name) => `mkosi.extra/usr/lib/appmage/appmage_dbus_server/${name}`)
+    .concat("subsystems/web-runtime/apps/system-ui-server/src/server/desktop/LockSignal.js");
   assert.deepEqual(await screenLockProblems(async (file) => repo(file), shell, compositor, programs), []);
   const changed = (name, from, to) => screenLockProblems(async (file) => (file.endsWith(name) ? repo(file).replace(from, to) : repo(file)), shell, compositor, programs);
+  assert.equal((await changed("LockedHint.js", "SetLockedHint", "Other")).length, 1, "root's service needs logind to know of the lock");
+  assert.equal((await changed("DesktopWindowService.js", "new LockedHint(", "Object(")).length, 1);
+  assert.equal((await changed("removable_media.py", "LockedHint", "Other")).length, 1);
+  assert.equal((await changed("DesktopWindowService.js", "new LockSignal(", "Object(")).length, 1, "loginctl lock-session");
+  assert.equal((await changed("LockSignal.js", 'message.member === "Lock"', 'message.member === "Unlock"')).length, 1, "only the password opens the screen");
+  assert.equal((await screenLockProblems(async (file) => { if (file.endsWith("LockedHint.js")) throw Object.assign(new Error("missing"), { code: "ENOENT" }); return repo(file); }, shell, compositor, programs)).length, 1);
   assert.equal((await changed("os-shell-lock.service", "Restart=always", "Restart=on-failure")).length, 1);
   // Without it the signed-in account is unknown after a failure, for example on waking from a long sleep.
   for (const line of ["Restart=on-failure", "RestartMode=direct"]) assert.equal((await changed("10-appmage-restart.conf", line, "")).length, 1);
@@ -118,7 +125,7 @@ test("the keys of a locked screen come from the person's wayfire.ini and are hel
   const actions = keys.map(({ action }) => action);
   for (const action of ["volume_up", "volume_down", "volume_mute", "media_play_pause", "screen_reader"]) assert.ok(actions.includes(action), action);
   assert.ok(actions.every(allowedWhileLocked));
-  assert.deepEqual(keys.filter(({ repeat }) => repeat).map(({ action }) => action).sort(), ["volume_down", "volume_up"]);
+  assert.deepEqual(keys.filter(({ repeat }) => repeat).map(({ action }) => action).sort(), ["brightness_down", "brightness_up", "volume_down", "volume_up"]);
   assert.deepEqual(lockedKeys(`[command]\nbinding_a = KEY_A\ncommand_a = os-cfg shortcut run action=launcher\n[other]\nbinding_b = KEY_B\ncommand_b = x action=volume_up\n`), []);
 
   // A stand-in for Wayfire's IPC socket.

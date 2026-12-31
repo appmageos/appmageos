@@ -1,6 +1,11 @@
 import { accountServerUrl } from "../accountPrivacy.js";
 import { BaseAccountProvider } from "../BaseAccountProvider.js";
 import { isExplicitRejection } from "../accountFailure.js";
+import { CalDavCalendars } from "../calendars/CalDavCalendars.js";
+import { provideCalendars } from "../calendars/provideCalendars.js";
+import { CardDavContacts, provideContacts } from "../contacts/CardDavContacts.js";
+
+const davOf = (serverUrl) => [`${serverUrl.replace(/\/+$/u, "")}/remote.php/dav/`];
 
 export default class NextcloudProvider extends BaseAccountProvider {
   static id = "nextcloud";
@@ -11,6 +16,9 @@ export default class NextcloudProvider extends BaseAccountProvider {
   static authMode = "credentials";
   static authType = "credentials";
   static capabilities = ["mail", "calendar", "contacts", "chat", "files"];
+
+  calendars = provideCalendars(this, new CalDavCalendars({ log: this.log, places: davOf }));
+  contacts = provideContacts(this, new CardDavContacts({ log: this.log, places: davOf }));
 
   getAuthSpec() {
     return {

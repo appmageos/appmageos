@@ -10,7 +10,7 @@ import { hitElement } from "../src/client/DrawingGeometry.js";
 import { UiController } from "../../system-ui-server/src/client/core/UiController.js";
 import { agentSource } from "../../../../../scripts/lib/agent-catalogue-sources.mjs";
 
-test("twenty generated Draw capability schemas match the actual component", async () => {
+test("the generated Draw capability schemas match the actual component", async () => {
   const app = drawComponent();
   app.initializeCapabilities();
   app.markCapabilitiesReady();
@@ -33,7 +33,7 @@ test("actual Draw lifecycle registers once, refuses duplicates, and restores fix
   app.uiController = controller;
   app.initializeCapabilities(); app.markCapabilitiesReady();
   const keys = [...controller.commands.keys()];
-  assert.equal(keys.length, 19);
+  assert.equal(keys.length, 28);
   app.initializeCapabilities();
   assert.deepEqual([...controller.commands.keys()], keys);
   assert.throws(() => controller.registerCommand(controller.commands.get(keys[0])), /Duplicate agent command id/u);
@@ -197,25 +197,34 @@ function createMockDrawApp(domainConfig = {}) {
 // -----------------------------------------------------------------------------
 // 1. Capability Inventory & Schema Verification
 // -----------------------------------------------------------------------------
-test("Actual component describes all 17 commands and 3 states with strict schemas", () => {
+test("Actual component describes all 26 commands and 3 states with strict schemas", () => {
   const domain = new DrawModel();
   const registry = drawContract(domain);
   const desc = registry.describe();
 
-  assert.equal(desc.commands.length, 17);
+  assert.equal(desc.commands.length, 26);
   assert.equal(desc.states.length, 3);
 
   const commandIds = desc.commands.map(c => c.id).sort();
   assert.deepEqual(commandIds, [
     "document.save",
+    "draw.background.set",
     "draw.canvas.clear",
     "draw.canvas.pan",
     "draw.document.new",
     "draw.document.open",
+    "draw.document.save-as",
     "draw.element.add",
+    "draw.element.copy",
+    "draw.element.delete",
+    "draw.element.duplicate",
     "draw.element.move",
+    "draw.element.resize",
     "draw.export.json",
     "draw.export.png",
+    "draw.paste",
+    "draw.picture.insert",
+    "draw.print",
     "draw.redo",
     "draw.selection.set",
     "draw.style.set",
@@ -445,26 +454,18 @@ test("draw.undo and draw.redo correctly traverse element history stack", async (
 // 8. Destructive Clear Canvas
 // -----------------------------------------------------------------------------
 test("draw.canvas.clear wipes all elements, records undo state, and leaves 0 elements", async () => {
-  const domain = new DrawModel();
-  const feature = capabilityFixture(domain);
-  const addCmd = feature.commands.find(c => c.id === "draw.element.add");
-  const clearCmd = feature.commands.find(c => c.id === "draw.canvas.clear");
-  const undoCmd = feature.commands.find(c => c.id === "draw.undo");
-
-  await addCmd.execute({ element: { type: "text", x: 10, y: 10, text: "Hello" } });
-  await addCmd.execute({ element: { type: "arrow", x1: 0, y1: 0, x2: 50, y2: 50 } });
+  const app = createMockDrawApp(), domain = app.model, run = (id, input = {}) => app.commands.execute(id, input);
+  await run("draw.element.add", { element: { type: "text", x: 10, y: 10, text: "Hello" } });
+  await run("draw.element.add", { element: { type: "arrow", x1: 0, y1: 0, x2: 50, y2: 50 } });
   assert.equal(domain.elementCount, 2);
 
-  const clearRes = await clearCmd.execute({});
-  assert.equal(clearRes.cleared, true);
+  const { result, verification } = await run("draw.canvas.clear", { document: domain.tabs[0].document });
+  assert.equal(result.cleared, true);
   assert.equal(domain.elementCount, 0);
-
-  const vClear = clearCmd.verify({}, clearRes);
-  assert.equal(vClear.verified, true);
-  assert.equal(vClear.elementCount, 0);
+  assert.equal(verification.passed, true);
 
   // Undo can restore cleared canvas
-  await undoCmd.execute({});
+  await run("draw.undo");
   assert.equal(domain.elementCount, 2);
 });
 
@@ -503,7 +504,7 @@ test("draw.export.png delegates to exportPng with SHA-256 digest proof or browse
   const delegate = {
     exportPng: async (input) => {
       exportCalls.push(input);
-      return { exported: true, durable: true, digest: "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210" };
+      return { exported: true, durable: true, filePath: "/tmp/test.png", digest: "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210" };
     }
   };
   const domain = new DrawModel();
@@ -526,7 +527,7 @@ test("draw.export.json delegates to exportJson with SHA-256 digest proof or brow
   const delegate = {
     exportJson: async (input) => {
       exportCalls.push(input);
-      return { exported: true, durable: true, digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" };
+      return { exported: true, durable: true, filePath: "/tmp/test.excalidraw", digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" };
     }
   };
   const domain = new DrawModel();
@@ -787,7 +788,7 @@ test("Live fixture preserves saved tabs privately before isolation and verifies 
   assert.ok(content.indexOf('restoreOwnedTabStorage.toString()') > content.indexOf('Owned Draw surface must be removed'));
   assert.ok(content.indexOf('await rm(recoveryFile)') > content.indexOf('assert.equal(restored.restored'));
   assert.ok(content.includes('storage witness and Draw must share the exact origin'));
-  assert.ok(wrapper.includes('/tmp/owned-tab-storage.mjs scripts/test/owned-tab-storage.mjs'));
+  assert.ok(wrapper.includes(' owned-tab-storage.mjs '));
 });
 
 test("DrawModel observer error path logs error and does not corrupt domain or block other observers", () => {
@@ -909,7 +910,7 @@ test("draw.tab.select and draw.tab.close manage tab set and enforce dirty tab pr
   );
 
   // Close tab2 with discardChanges: true
-  const closeRes = await exec("draw.tab.close", { tabId: tab2Id, discardChanges: true });
+  const closeRes = await exec("draw.tab.close", { tabId: tab2Id, discardChanges: true, document: app.commands.read("draw.tabs").value.tabs.find((tab) => tab.id === tab2Id).document });
   assert.equal(closeRes.data.closedTabId, tab2Id);
   assert.equal(app.documentTabs.length, 1);
   assert.equal(closeRes.verification.passed, true);

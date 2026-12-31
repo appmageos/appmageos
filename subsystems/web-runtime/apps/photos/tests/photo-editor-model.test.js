@@ -39,7 +39,9 @@ test("Photos avoids interactive full-image serialization and unbounded animation
   const source = await import("node:fs/promises").then(fs => fs.readFile(new URL("../src/client/components/OsPhotosApp.js", import.meta.url), "utf8"));
   assert.doesNotMatch(source, /toDataURL/);
   assert.doesNotMatch(source, /setInterval/);
-  assert.match(source, /toBlob/);
+  const formats = await import("node:fs/promises").then(fs => fs.readFile(new URL("../src/client/PhotoFormats.js", import.meta.url), "utf8"));
+  assert.doesNotMatch(formats, /toDataURL/);
+  assert.match(formats, /toBlob/);
   assert.match(source, /requestAnimationFrame/);
   assert.match(source, /BoundedPhotoHistory/);
   assert.match(source, /canvas\.style\.filter/);

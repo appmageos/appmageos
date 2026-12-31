@@ -4,7 +4,6 @@ const printError = (...args) => process.stderr.write(args.map(a => typeof a === 
 
 import { readFile, readdir, stat } from "node:fs/promises";
 import { dirname, extname, join, normalize, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
 const require = createRequire(new URL("../subsystems/web-runtime/apps/system-ui-server/package.json", import.meta.url));
@@ -61,7 +60,7 @@ for (const file of files) {
     if (!target || /^(https?:|mailto:|\/)/.test(target)) continue;
     checkedLinks += 1;
     if (target.startsWith("file://")) {
-      if (!await exists(fileURLToPath(target))) failures.push(`${label}: broken repository link: ${target}`);
+      failures.push(`${label}: a link to a file of one computer: ${target} (write the path in the repository as code)`);
       continue;
     }
     const resolved = normalize(resolve(dirname(file), decodeURIComponent(target)));

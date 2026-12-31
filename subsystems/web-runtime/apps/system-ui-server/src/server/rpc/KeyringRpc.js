@@ -64,7 +64,7 @@ export default class KeyringRpc extends BaseRpc {
     description: "Unlock an encrypted database",
     schema: z.object({
       path: z.string(),
-      passphrase: z.string()
+      passphrase: z.string().optional().describe("Not for the default keyring: it opens with its own key")
     })
   })
   async unlockDatabase({ path, passphrase }) {
@@ -153,9 +153,40 @@ export default class KeyringRpc extends BaseRpc {
       keepSecret: z.boolean().optional()
     })
   })
-  async saveSecret({ path, item, keepSecret }) {
+  async saveSecret({ path, item, keepSecret }, context) {
     const service = await this.appServer.getService("KeyringService");
-    return service.saveSecret({ path, item, keepSecret: keepSecret === true });
+    return service.saveCredential({ path, item, keepSecret: keepSecret === true }, { actor: actorFrom(context?.actor) });
+  }
+
+  @rpcMethod({ paths: { path: "none", file: "read" }, permission: "system-only", agent: false,
+    sensitive: true,
+    risk: "privileged",
+    description: "Wallet: read, once, a CSV file exported by another password manager or browser and say how many logins it holds. Nothing is saved yet and no value is returned. Human-only.",
+    schema: z.object({ path: z.string().max(4096), file: z.string().min(1).max(4096), windowId: z.string().min(1).max(128) }).strict()
+  })
+  async readLoginImport({ path, file, windowId }, context) {
+    const service = await this.appServer.getService("KeyringService");
+    return service.readLoginImport({ path, file, windowId }, { actor: actorFrom(context?.actor), socket: this.socket });
+  }
+
+  @rpcMethod({ permission: "system-only", agent: false,
+    risk: "local-write",
+    description: "Wallet: save the logins of the import file that was read (replace: also take the file's password where another one is saved). Human-only.",
+    schema: z.object({ importId: z.string().max(128), windowId: z.string().min(1).max(128), replace: z.boolean().optional() }).strict()
+  })
+  async finishLoginImport({ importId, windowId, replace }, context) {
+    const service = await this.appServer.getService("KeyringService");
+    return service.finishLoginImport({ importId, windowId, replace: replace === true }, { actor: actorFrom(context?.actor), socket: this.socket });
+  }
+
+  @rpcMethod({ permission: "system-only", agent: false,
+    risk: "local-write",
+    description: "Wallet: forget the import file that was read; nothing is saved.",
+    schema: z.object({ importId: z.string().max(128), windowId: z.string().min(1).max(128) }).strict()
+  })
+  async cancelLoginImport({ importId, windowId }) {
+    const service = await this.appServer.getService("KeyringService");
+    return service.cancelLoginImport({ importId, windowId }, { socket: this.socket });
   }
 
   @rpcMethod({ paths: { path: "none" }, permission: "system-only",
@@ -192,9 +223,9 @@ export default class KeyringRpc extends BaseRpc {
     return service.takeRevealRequest();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", agent: false,
     risk: "privileged",
-    description: "Submit a user decision to a suspended authorization prompt",
+    description: "Submit a user decision to a suspended authorization prompt. Human-only.",
     schema: z.object({
       promptId: z.string(),
       action: z.enum(["allow", "deny"]),
@@ -202,8 +233,8 @@ export default class KeyringRpc extends BaseRpc {
       passphrase: z.string().optional()
     })
   })
-  async respondToPrompt({ promptId, action, duration, passphrase }) {
+  async respondToPrompt({ promptId, action, duration, passphrase }, context) {
     const service = await this.appServer.getService("KeyringService");
-    return service.respondToPrompt({ promptId, action, duration, passphrase });
+    return service.respondToPrompt({ promptId, action, duration, passphrase }, { actor: actorFrom(context?.actor) });
   }
 }

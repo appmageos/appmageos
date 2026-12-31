@@ -2,7 +2,7 @@
 // WebKitGTK does not have, so a drop inserted only the bare file name.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { droppedFilePaths } from "../src/client/components/droppedFilePaths.js";
+import { droppedFilePaths } from "../../system-ui-server/src/client/core/droppedFilePaths.js";
 
 const transfer = (data) => ({ getData: (type) => data[type] || "", files: [{ name: "report final.pdf" }] });
 

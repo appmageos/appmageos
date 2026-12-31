@@ -179,14 +179,28 @@ export function computeRegions() {
  */
 export function registerOverlayRegion(name, rect) {
   if (!name) return;
+  const had = regions.get(name);
   regions.set(name, rect || null);
-  pushToNative();
+  settle(Boolean(had && !rect));
 }
 
 /** Remove a named region entirely. */
 export function clearOverlayRegion(name) {
+  const had = regions.get(name);
   regions.delete(name);
-  pushToNative();
+  settle(Boolean(had));
+}
+
+/**
+ * Pushes what is registered now. When a part just gave up a real rectangle and it was the last one, the overlay lets
+ * clicks through again: a notification that went away kept the corner of the window under it dead, its close button
+ * too, until a menu was opened. A part that had nothing (an avatar tick) still touches nothing. While a full-screen
+ * overlay is open it owns the native region.
+ */
+function settle(gaveUp) {
+  if (computeRegions().length || !gaveUp) return pushToNative();
+  if (menuOwnsRegion()) return;
+  OsWindowManager.configureWindow("system_overlay", { inputRegions: [] });
 }
 
 // Compatibility names retained for the avatar integration. Calls and future
@@ -195,17 +209,10 @@ export function clearOverlayRegion(name) {
 export const registerAvatarRegion = registerOverlayRegion;
 export const clearAvatarRegion = clearOverlayRegion;
 
-/**
- * Remove a named region and, when it was the last one, make the overlay click-through again. `clearOverlayRegion`
- * leaves the native region alone when the union becomes empty (an avatar tick must not clobber a menu), which would
- * leave a closed hover card's rectangle silently swallowing clicks. Releasing is skipped while a full-screen overlay
- * is open, since that overlay owns the native region then.
- */
+/** Like clearOverlayRegion, and the overlay lets clicks through again even when the part had no rectangle. */
 export function releaseOverlayRegion(name) {
   regions.delete(name);
-  if (computeRegions().length) return pushToNative();
-  if (menuOwnsRegion()) return;
-  OsWindowManager.configureWindow("system_overlay", { inputRegions: [] });
+  settle(true);
 }
 
 /** Re-push the current computed union to the native window */

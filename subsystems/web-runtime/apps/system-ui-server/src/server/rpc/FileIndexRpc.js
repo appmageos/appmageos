@@ -48,6 +48,7 @@ export default class FileIndexRpc extends BaseRpc {
     risk: "local-write",
     check: "FileIndexRpc.getStatus",
     description: "Remove a folder from the file index's included or excluded folders. Returns the saved settings.",
+    intents: ["don't search in a folder any more"],
     schema: z.object({ list: z.enum(["included", "excluded"]), path: z.string().min(1).max(4096) }),
     example: { list: "excluded", path: "~/Archive" }
   })

@@ -26,7 +26,7 @@ CONTAINERS = "/var/lib/appmage/containers"
 
 def _mkdir(parent_fd, name):
     try:
-        os.mkdir(name, 0o755, dir_fd=parent_fd)
+        os.mkdir(name, 0o755, dir_fd=parent_fd)  # shared-mode: made by the person, whose umask decides
     except FileExistsError:
         pass
     return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
@@ -39,7 +39,7 @@ def ensure_layout(home, name, uid, containers=CONTAINERS):
     try:
         for folder in FOLDERS:
             try:
-                os.mkdir(folder, 0o755, dir_fd=home_fd)
+                os.mkdir(folder, 0o755, dir_fd=home_fd)  # shared-mode: made by the person, whose umask decides
                 created.append(folder)
             except FileExistsError:
                 pass
@@ -57,6 +57,7 @@ def ensure_layout(home, name, uid, containers=CONTAINERS):
             os.close(config_fd)
         try:
             try:
+                # shared-mode: made by the person, whose umask decides
                 fd = os.open("storage.conf", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                              0o644, dir_fd=containers_fd)
             except FileExistsError:

@@ -11,10 +11,10 @@ function fixture() {
   accountProviderRegistry._providers.set("synthetic-unsupported", { instance: {} });
   const sources = new Map([["source_bad", { id: "source_bad" }], ["source_good", { id: "source_good" }], ["source_none", { id: "source_none" }]]);
   const service = Object.create(UnifiedContactsService.prototype);
-  service.storage = { sources, save() {} };
+  service.storage = { sources, rawContacts: new Map(), changes: new Map(), sourceState: new Map(), save() {} };
   service._activeSyncs = new Set();
   service.log = { info() {}, warn() {}, error() {} };
-  service.ingestProviderSnapshot = async () => {};
+  service.ingestProviderSnapshot = async () => ({ sure: true });
   const accounts = [
     { id: "bad", providerId: "synthetic-failing", health: "connected" },
     { id: "good", providerId: "synthetic-ok", health: "connected" },
@@ -40,7 +40,29 @@ test("A failing provider is reported per source, others still sync, and the fail
   expect(result.results.some(item => item.sourceId === "source_offline")).toBe(false);
 });
 
-test("A second call within the throttle window is reported as throttled, not as a fresh sync", async () => {
+test("A sync that is asked for runs each time and sends what waits; WhatsApp and background syncs are left out for five minutes", async () => {
+  const { service } = fixture(), read = [], sent = [];
+  const { default: ContactsRpc } = await import("../../system-ui-server/src/server/rpc/ContactsRpc.js");
+  accountProviderRegistry._providers.set("synthetic-ok", { instance: { fetchContacts: async (_creds, _cursor, _renew, _server, account) => { read.push(account.id); return { contacts: [], nextSyncCursor: "c" }; } } });
+  const whatsapp = accountProviderRegistry._providers.get("whatsapp");
+  accountProviderRegistry._providers.set("whatsapp", accountProviderRegistry._providers.get("synthetic-ok"));
+  try {
+    const accounts = [{ id: "good", providerId: "synthetic-ok", health: "connected" }, { id: "wa", providerId: "whatsapp", health: "connected" }];
+    Object.assign(service.userAccountService, { listAccounts: async () => accounts, getAccount: id => accounts.find(account => account.id === id) });
+    service.outbox.sendDue = async (id, now) => { sent.push([id, now]); };
+    const rpc = Object.create(ContactsRpc.prototype); rpc.service = async () => service;
+    await service.syncAllSources();
+    await service.syncAllSources();
+    expect(read).toEqual(["good", "wa"]);
+    const asked = await rpc.syncNow();
+    expect(asked.results.map(item => [item.sourceId, item.throttled])).toEqual([["source_good", false], ["source_wa", true]]);
+    expect(await rpc.syncNow({ accountId: "good" })).toMatchObject({ success: true, count: 0 });
+    expect(read).toEqual(["good", "wa", "good", "good"]);
+    expect(sent).toEqual([["good", false], ["wa", false], ["good", true], ["good", true]]);
+  } finally { if (whatsapp) accountProviderRegistry._providers.set("whatsapp", whatsapp); else accountProviderRegistry._providers.delete("whatsapp"); }
+});
+
+test("A background call within the throttle window is reported as throttled, not as a fresh sync", async () => {
   const { service } = fixture();
   await service.syncAllSources();
   const again = await service.syncAllSources();

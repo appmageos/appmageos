@@ -55,10 +55,25 @@ test("save writes the formats only when the person picked them, one key at a tim
   await panel.render(shell, { innerHTML: "" });
   await panel.save(shell);
   const sets = calls.filter(([m]) => m === "OSConfigurationRpc.setSetting").map(([, p]) => p);
-  assert.deepEqual(sets, [{ group: "locale", key: "language", value: "en" }], "the suggestion is not saved");
+  assert.deepEqual(sets, [], "neither the suggestion nor the unchanged language is saved");
   assert.ok(!calls.some(([m, p]) => m === "OSConfigurationRpc.saveSettings" && p?.name === "locale"), "no whole-group save that drops the clock, world clocks and formats");
   panel.formatsState.value = "en_IN.UTF-8"; panel.formatsState.chosen = true;
   calls.length = 0;
   await panel.save(shell);
   assert.ok(calls.some(([m, p]) => m === "OSConfigurationRpc.setSetting" && p.key === "formats" && p.value === "en_IN.UTF-8"));
+});
+
+test("a language that was not saved is said, not shown as changed", async () => {
+  for (const answer of [{ ok: false, error: "raw" }, new Error("raw")]) {
+    const { shell } = shellWith({ language: "en", timezone: "Asia/Kolkata" });
+    const read = shell.rpc, shown = [];
+    shell.rpc = async (method, params) => { if (method !== "OSConfigurationRpc.setSetting") return read(method, params); if (answer instanceof Error) throw answer; return answer; };
+    shell.appClient = { tx: { setLanguage: async (code) => { shown.push(code); }, getCurrentLanguage: () => "en" } };
+    const panel = Object.assign(new LanguagePanel(), { shell: Object.assign(shell, { log: { warn() {} } }) });
+    await panel.render(shell, { innerHTML: "" });
+    const query = page.querySelector;
+    page.querySelector = (s) => (s === "#desktop-language-select" ? { value: "ta" } : null);
+    try { await assert.rejects(panel.save(shell), { message: "The language could not be saved. Try again." }); } finally { page.querySelector = query; }
+    assert.deepEqual([shown, panel.savedLanguage], [[], "en"]);
+  }
 });

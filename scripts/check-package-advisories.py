@@ -12,23 +12,29 @@ workflow (project/workflows/release.md) also looks at what changed since the sna
 import argparse
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from arch_version import compare  # noqa: E402
+
 URL = "https://security.archlinux.org/issues/all.json"
 DECISIONS = ROOT / "scripts/package-advisory-decisions.json"
 SERIOUS = ("Critical", "High")
 
 
 def older(version, other):
-    return int(subprocess.run(["vercmp", version, other], check=True, capture_output=True, text=True).stdout) < 0
+    return compare(version, other) < 0
 
 
 def packages(path):
-    lines = [line.split("\t") for line in path.read_text().splitlines() if line and not line.startswith("#")]
-    if not lines or any(len(line) != 6 for line in lines):
-        raise SystemExit(f"{path} is no package list of an image")
+    text = path.read_text()
+    lines = [line.split("\t") for line in text.splitlines() if line and not line.startswith("#")]
+    count = re.search(r"\((\d+) packages\)", text.partition("\n")[0])
+    if not lines or any(len(line) != 6 for line in lines) or not count or int(count[1]) != len(lines):
+        raise SystemExit(f"{path} is no complete package list of an image")
     return {line[0]: line[1] for line in lines}
 
 

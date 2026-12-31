@@ -1,5 +1,9 @@
+import { CalendarConflictModal } from "./CalendarConflictModal.js";
 import { isoLocalDate, shiftMonth } from "../dates.js";
 import { esc, safeUrl, safeColor } from "../escape.js";
+/** Buttons, by the choice they stand for. */
+const SYNC_CHOICES = { "keep-here": "Keep Them Here", "delete-here": "Delete Them Here Too", "restore": "Bring Them Back", "delete-there": "Delete Them There Too", "keep-calendar": "Keep on This Computer", "remove-calendar": "Remove From This Computer" };
+
 /**
  * CalendarSidebar
  * Left navigation panel for AppMageOS Unified Calendar.
@@ -7,10 +11,11 @@ import { esc, safeUrl, safeColor } from "../escape.js";
  * mini month navigator, and quick sync action.
  */
 export class CalendarSidebar {
-  constructor(store, onNewEvent = null, onAddCalendar = null) {
+  constructor(store, onNewEvent = null, onAddCalendar = null, onChangeCalendar = null) {
     this.store = store;
     this.onNewEvent = onNewEvent;
     this.onAddCalendar = onAddCalendar;
+    this.onChangeCalendar = onChangeCalendar;
     this.container = null;
     this.isCollapsed = false;
     this._lastSidebarKey = "";
@@ -32,15 +37,16 @@ export class CalendarSidebar {
   }
   render(state) {
     if (!this.container) return;
-    const { calendars, visibleCalendarIds, currentDate, isSyncing, lastSyncAt, firstDayOfWeek } = state;
-    const sidebarKey = `${calendars.length}_${Array.from(visibleCalendarIds).sort().join(",")}_${currentDate.toISOString().slice(0, 10)}_${isSyncing}_${this.isCollapsed}_${lastSyncAt}_${this.store?.appClient?.tx?.currentLanguage || ""}`;
+    const { calendars, visibleCalendarIds, currentDate, isSyncing, lastSyncAt, firstDayOfWeek, failedUploads = [], conflicts = [], syncQuestions = [], syncFailed = false } = state;
+    const sidebarKey = `${JSON.stringify(calendars.map(({ id, name, color }) => [id, name, color]))}_${Array.from(visibleCalendarIds).sort().join(",")}_${currentDate.toISOString().slice(0, 10)}_${isSyncing}_${this.isCollapsed}_${lastSyncAt}_${syncFailed}_${failedUploads.length}_${conflicts.map((item) => item.id).join()}_${this.store?.appClient?.tx?.currentLanguage || ""}_${JSON.stringify(syncQuestions)}`;
     if (this._lastSidebarKey === sidebarKey) {
       return;
     }
     this._lastSidebarKey = sidebarKey;
     // Group calendars by provider/account
     const googleCalendars = calendars.filter(c => c.providerType === "google" || c.accountId?.includes("google"));
-    const localCalendars = calendars.filter(c => c.providerType === "local" || (!googleCalendars.includes(c) && c.providerType !== "google"));
+    const localCalendars = calendars.filter(c => c.providerType === "local" && !googleCalendars.includes(c));
+    const otherCalendars = calendars.filter(c => !googleCalendars.includes(c) && !localCalendars.includes(c));
     this.container.innerHTML = `
       <div class="calendar-sidebar-inner">
         <!-- Sidebar Brand & Sync Header -->
@@ -84,6 +90,19 @@ export class CalendarSidebar {
             </div>
           </div>
         ` : ""}
+        ${otherCalendars.length > 0 ? `
+          <div class="calendar-sidebar-section">
+            <div class="calendar-sidebar-section-header">
+              <span style="display:flex; align-items:center; gap:6px;">
+                <i class="bi bi-cloud" style="font-size:var(--os-text-xs); opacity:0.75;"></i>
+                <span>${this.t("Online calendars")}</span>
+              </span>
+            </div>
+            <div class="calendar-list-items">
+              ${otherCalendars.map(cal => this._renderCalendarItem(cal, visibleCalendarIds)).join("")}
+            </div>
+          </div>
+        ` : ""}
         <!-- Local Calendars Section -->
         <div class="calendar-sidebar-section">
           <div class="calendar-sidebar-section-header">
@@ -104,11 +123,29 @@ export class CalendarSidebar {
         </div>
         <!-- Sync Status Footer -->
         <div class="calendar-sidebar-footer">
+          ${syncQuestions.map(question => `
+            <div class="calendar-sync-question" role="alert" style="margin-block-end:8px; font-size:var(--os-text-xs); color:var(--os-text-primary);">
+              <div>${esc(this.t(question.text, { calendar: question.calendarName, count: question.count }))}</div>
+              <div style="display:flex; flex-wrap:wrap; gap:6px; margin-block-start:6px;">${question.choices.map(choice => `
+                <button type="button" class="btn btn-sm" data-sync-calendar="${esc(question.calendarId)}" data-sync-choice="${esc(choice)}">${esc(this.t(SYNC_CHOICES[choice]))}</button>`).join("")}</div>
+            </div>`).join("")}
+          ${failedUploads.length ? `
+            <div class="calendar-not-uploaded" role="status" style="display:flex; align-items:center; gap:8px; margin-block-end:8px; font-size:var(--os-text-xs); color:var(--os-text-primary);">
+              <i class="bi bi-exclamation-triangle" style="color:var(--os-warning);"></i>
+              <span style="flex:1;" title="${esc(failedUploads.slice(0, 5).map(item => item.title).join(", "))}">${this.t("Changes not in your online calendar: {count}", { count: failedUploads.length })}</span>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-uploads-retry">${this.t("Try again")}</button>
+            </div>` : ""}
+          ${conflicts.length ? `
+            <div class="calendar-not-uploaded" role="status" style="display:flex; align-items:center; gap:8px; margin-block-end:8px; font-size:var(--os-text-xs); color:var(--os-text-primary);">
+              <i class="bi bi-exclamation-triangle" style="color:var(--os-warning);"></i>
+              <span style="flex:1;" title="${esc(conflicts.slice(0, 5).map(item => item.title).join(", "))}">${this.t("Events changed in two places: {count}", { count: conflicts.length })}</span>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-conflicts">${this.t("Choose")}</button>
+            </div>` : ""}
           <div class="calendar-sync-pill ${isSyncing ? "syncing" : ""}">
             <svg class="sync-spinner-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
             </svg>
-            <span>${isSyncing ? this.t("Syncing with cloud...") : (lastSyncAt ? this.t("Synced {time}", { time: new Date(lastSyncAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }) : this.t("Ready"))}</span>
+            <span>${isSyncing ? this.t("Syncing with cloud...") : syncFailed ? this.t("Not all calendars could be synced") : (lastSyncAt ? this.t("Synced {time}", { time: new Date(lastSyncAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }) : this.t("Ready"))}</span>
           </div>
         </div>
       </div>
@@ -122,8 +159,9 @@ export class CalendarSidebar {
       <label class="calendar-list-item" data-cal-id="${esc(cal.id)}">
         <input type="checkbox" class="calendar-visibility-checkbox" data-cal-id="${esc(cal.id)}" ${isChecked ? "checked" : ""}>
         <span class="calendar-color-badge" style="background-color: ${esc(color)};"></span>
-        <span class="calendar-name-label" title="${esc(cal.name)}">${esc(cal.name)}</span>
+        <span class="calendar-name-label" title="${esc(cal.name)}" data-i18n-skip>${esc(cal.name)}</span>
         ${cal.providerType === "google" ? `<i class="bi bi-cloud-check" style="font-size:var(--os-text-xs); color:var(--os-text-muted, #94a3b8); margin-inline-start:auto;" title="Google Calendar Sync" data-i18n-title="Google Calendar Sync"></i>` : ""}
+        ${cal.providerType === "local" ? `<button type="button" class="icon-btn-sm calendar-change-btn" data-change-calendar="${esc(cal.id)}" style="margin-inline-start:auto;" title="${this.t("Change calendar")}" aria-label="${this.t("Change calendar")}"><i class="bi bi-pencil" aria-hidden="true"></i></button>` : ""}
       </label>
     `;
   }
@@ -136,9 +174,7 @@ export class CalendarSidebar {
     const firstDay = new Date(year, month, 1);
     const dayOffset = (firstDay.getDay() - firstDayOfWeek + 7) % 7;
     const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const weekdays = firstDayOfWeek === 1
-      ? ["M", "T", "W", "T", "F", "S", "S"]
-      : ["S", "M", "T", "W", "T", "F", "S"];
+    const weekdays = Array.from({ length: 7 }, (_, i) => new Date(2023, 0, 1 + firstDayOfWeek + i).toLocaleDateString(lang, { weekday: "narrow" })); // 1 January 2023 was a Sunday
     let dayCells = "";
     for (let i = 0; i < dayOffset; i++) {
       dayCells += `<span class="mini-day other-month"></span>`;
@@ -171,6 +207,11 @@ export class CalendarSidebar {
     if (newBtn && this.onNewEvent) {
       newBtn.onclick = () => this.onNewEvent();
     }
+    const retryBtn = this.container.querySelector("#btn-uploads-retry");
+    if (retryBtn) retryBtn.onclick = () => { retryBtn.disabled = true; this.store.run("calendar.uploads.retry").finally(() => { retryBtn.disabled = false; }); };
+    for (const button of this.container.querySelectorAll("[data-sync-choice]")) button.onclick = () => { button.disabled = true; void this.store.answerSyncQuestion(button.dataset.syncCalendar, button.dataset.syncChoice).finally(() => { button.disabled = false; }); };
+    const conflictsBtn = this.container.querySelector("#btn-conflicts");
+    if (conflictsBtn) conflictsBtn.onclick = () => CalendarConflictModal.show(this.store.state.conflicts[0], this.store);
     const syncBtn = this.container.querySelector("#btn-sidebar-sync-now");
     if (syncBtn) {
       syncBtn.onclick = () => {
@@ -181,6 +222,9 @@ export class CalendarSidebar {
     if (addCalBtn && this.onAddCalendar) {
       addCalBtn.onclick = () => this.onAddCalendar();
     }
+    this.container.querySelectorAll(".calendar-change-btn").forEach(button => {
+      button.onclick = (event) => { event.preventDefault(); this.onChangeCalendar?.(button.dataset.changeCalendar); }; // in the row's label: the calendar must not be hidden by it
+    });
     // Visibility toggles
     this.container.querySelectorAll(".calendar-visibility-checkbox").forEach(cb => {
       cb.onchange = (e) => {

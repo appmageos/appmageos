@@ -76,3 +76,30 @@ test("a refusal by the computer is shown in the person's language, and an unknow
   assert.deepEqual(tokens, ["admin"]);
   assert.deepEqual(shown, [["Your account can't make this change. Ask an administrator of this computer to sign in and do it.", "error"]]);
 });
+
+test("scanning and putting back need an administrator only when the plan holds more than the person's own data", async () => {
+  const { default: BackupPanel } = await import("../src/client/components/panels/BackupPanel.js");
+  const own = [{ classId: "user-home", assignedUid: 1000 }, { classId: "box-home", assignedUid: 1000, boxId: restoreId }];
+  for (const [sources, token] of [[own, "tok"], [[...own, { classId: "shared-data", relativePath: "team" }], "admin"],
+    [[{ classId: "box-home", assignedUid: 1001, boxId: restoreId }], "admin"]]) {
+    const shell = shellFor({ securityState: "pending-scan" }); const answer = shell.rpc; const tokens = [];
+    shell.rpc = async (method, payload, options) => {
+      if (method === "SecurityRpc.scanRestore") { tokens.push(options.elevationToken); return {}; }
+      const result = await answer(method, payload);
+      return method === "StorageRpc.listBackups" ? [{ ...result[0], sources }] : result;
+    };
+    const panel = new BackupPanel(); await panel.render(shell, container());
+    await panel.action("b1", "scan", undefined, { disabled: false });
+    assert.deepEqual(tokens, [token]);
+  }
+});
+
+test("a scan of restored files that ended without a result says so, beside the button to scan again", async () => {
+  const shell = shellFor({ securityState: "pending-scan" }), answer = shell.rpc;
+  shell.rpc = async (method, payload) => (method === "TaskRunnerRpc.listTasks"
+    ? [...await answer(method, payload), { id: "s1", systemJob: true, type: "security.scan-restore", status: "failed", metadata: { restoreId } }] : answer(method, payload));
+  const { default: Panel } = await import("../src/client/components/panels/BackupPanel.js"), box = container(), panel = new Panel();
+  await panel.render(shell, box);
+  assert.match(box.innerHTML, /Not everything could be checked/u);
+  assert.match(box.innerHTML, /data-action="scan"/u);
+});

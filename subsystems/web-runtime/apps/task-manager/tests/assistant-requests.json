@@ -1,0 +1,29 @@
+{
+  "appId": "org.appmage.TaskManager",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "with": [
+    {"open": "org.appmage.TaskManager"}
+  ],
+  "jobs": {
+    "open-view": "show me the processes in Resources",
+    "read-state": {"say": "what is Resources showing right now?", "also": "task-manager|system|SystemMetrics|apps? (list|running)|state read|app\\.state\\.read|disk"},
+    "read-tables": {"say": "which app uses the most memory right now?", "also": "task-manager|system|SystemMetrics|apps? (list|running)|state read|app\\.state\\.read|disk|SystemRpc\\.getSystemPerformance"},
+    "read-performance": {"say": "how busy is my processor right now?", "also": "task-manager|system|SystemMetrics|apps? (list|running)|state read|app\\.state\\.read|disk"},
+    "filter-tables": "look for wayfire in the list of processes in Resources",
+    "sort-tables": "sort the processes in Resources by memory",
+    "inspect-item": "show me the details of the wayfire process in Resources",
+    "close-inspector": {"say": "close the details in Resources", "setup": [{"app": "org.appmage.TaskManager", "command": "task-manager.view.open", "value": {"view": "processes"}}]},
+    "show-application-processes": {"say": "which processes belong to the Calculator? show them in Resources", "setup": [{"open": "org.appmage.Calculator"}]},
+    "refresh-data": "refresh the numbers in Resources",
+    "end-application": {"say": "the Calculator hangs, end it with Resources", "setup": [{"open": "org.appmage.Calculator"}]},
+    "stop-process": {"say": "kill the process of the Calculator", "setup": [{"open": "org.appmage.Calculator"}]},
+    "control-service": {"say": "restart the service appmage-log-keeper of my account", "also": "services? restart"},
+    "remove-startup-application": "stop the first program in the Startup list of Resources from starting when I sign in",
+    "release-all-users": "show only my own processes in Resources again"
+  }
+}

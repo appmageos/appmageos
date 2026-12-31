@@ -83,7 +83,12 @@ export class MachinesStateStore {
     if (!entry) return;
 
     const oldHealth = entry.live.health;
-    entry.live = { ...entry.live, ...partialLive };
+    // A reason that no longer holds goes with the state it explained.
+    // One without a code (a start or stop that failed) stays until the next try, also while the engine says "stopped".
+    const explained = entry.live.errorCode || (entry.live.error && ["starting", "stopping", "running", "paused"].includes(partialLive.health));
+    const outdated = partialLive.health && explained && !("errorCode" in partialLive) ? { errorCode: null, error: null } : {};
+    entry.live = { ...entry.live, ...outdated, ...partialLive };
+    if (["stopped", "error", "creating"].includes(partialLive.health)) entry.live.ipv4 = null;   // it had one only while it ran
 
     // If health changed, publish event and recompute parent
     if (partialLive.health && partialLive.health !== oldHealth) {
@@ -96,7 +101,8 @@ export class MachinesStateStore {
           previousHealth: oldHealth,
           currentHealth: entry.live.health,
           providerStatus: entry.live.providerStatus,
-          ipv4: entry.live.ipv4
+          errorCode: entry.live.errorCode || null,
+          ipv4: entry.live.ipv4 || null
         }
       });
       this._recomputeWorkload(entry.intent.workloadId);

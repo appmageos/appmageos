@@ -107,18 +107,21 @@ export class ApplicationContract {
     return { schemaVersion: 1, commands: describe(this.commands, "command"), states: describe(this.states, "query") };
   }
 
-  read(id, input = {}) {
+  /** `actor`: "assistant" or "automation" when an agent reads or runs it, null for the person in the window. */
+  read(id, input = {}, { actor = null } = {}) {
     if (this.destroyed) throw contractError("CONTRACT_CLOSED", "Contract closed");
     const definition = this.states.get(id);
     if (!definition) throw contractError("STATE_NOT_FOUND", `Unknown state: ${id}`);
+    // Closed until the state says what it holds: silence is never "not private".
+    if (actor && (definition.private === undefined || definition.returns === undefined)) throw contractError("STATE_NOT_FOR_AGENTS", `${id} doesn't say what it holds, so an agent can't read it. Use the app's commands.`);
     const args = jsonCopy(input);
     validateContractInput(args, definition.inputSchema);
-    const value = definition.read(args);
+    const value = definition.read(args, { actor });
     if (value?.then) throw contractError("INVALID_STATE", "State readers must be synchronous; use a command for async queries");
     return { incarnation: this.incarnation, sequence: this.sequence, stateId: id, value: jsonCopy(value) };
   }
 
-  async execute(id, input = {}, { signal } = {}) {
+  async execute(id, input = {}, { signal, actor = null } = {}) {
     if (this.destroyed) throw contractError("CONTRACT_CLOSED", "Contract closed");
     const definition = this.commands.get(id);
     if (!definition) throw contractError("COMMAND_NOT_FOUND", `Unknown command: ${id}`);
@@ -140,11 +143,11 @@ export class ApplicationContract {
     const work = Promise.resolve().then(async () => {
       try {
         if (abort.signal.aborted) throw contractError("CANCELLED", "Command cancelled before execution");
-        const result = jsonCopy((await definition.execute(args, { signal: abort.signal })) ?? null);
+        const result = jsonCopy((await definition.execute(args, { signal: abort.signal, actor })) ?? null);
         if (abort.signal.aborted || this.destroyed) throw contractError("CANCELLED", "Command cancelled/closed before verification");
-        const evidence = definition.verify ? jsonCopy(await definition.verify(args, result, { signal: abort.signal })) : null;
+        const evidence = definition.verify ? jsonCopy(await definition.verify(args, result, { signal: abort.signal, actor })) : null;
         if (abort.signal.aborted || this.destroyed) throw contractError("CANCELLED", "Command cancelled/closed during verification");
-        const verification = evidence === null ? { supported: false } : { supported: true, passed: evidence === true || evidence?.passed === true, evidence };
+        const verification = evidence === null ? { supported: false } : { supported: true, passed: evidence === true || evidence?.passed === true, ...(evidence?.pending === true ? { pending: true } : {}), evidence };
         if (verification.supported && !verification.passed) throw contractError("VERIFICATION_FAILED", `Verification failed: ${id}`);
         return { result, verification };
       } finally { if (exclusive) this.busy = false; }
@@ -176,12 +179,13 @@ export class ApplicationContract {
     const connect = definition => cleanups.push(controller.registerCommand({ ...definition, ...context }));
     try {
       for (const definition of this.commands.values()) connect({ ...definition, disabled: () => definition.enabled?.() === false,
-        run: input => this.execute(definition.id, input),
+        run: (input, by) => this.execute(definition.id, input, { actor: by?.actor }),
         // Evidence "result" means the command's own result is the proof (a click reports
         // what it clicked and the page after); without this the step read as unverified.
-        ...(definition.verify ? { verify: (_input, outcome) => outcome.verification.passed }
+        ...(definition.verify ? { verify: (_input, outcome) => outcome.verification.pending ? { passed: true, pending: true } : outcome.verification.passed }
           : definition.evidence === "result" ? { verify: (_input, outcome) => ({ passed: outcome?.result != null, scope: "command-result" }) } : {}) });
-      connect({ id: "app.state.read", name: "Read feature state", stateIds: [...this.states.keys()].sort(), run: input => this.read(input?.id, input?.input ?? {}) });
+      connect({ id: "app.state.read", name: "Read feature state", stateIds: [...this.states.keys()].sort(), run: (input, by) => this.read(input?.id, input?.input ?? {}, { actor: by?.actor }),
+        verify: (_input, answer) => ({ passed: answer?.value !== undefined, scope: "state-read" }) });
       connect({ id: "app.events.read", name: "Read bounded state-change notifications", run: input => this.events(input) });
     } catch (error) { for (const cleanup of cleanups.reverse()) cleanup(); throw error; }
     const cleanup = () => { for (const dispose of cleanups.splice(0)) dispose(); };

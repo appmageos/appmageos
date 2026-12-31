@@ -18,11 +18,8 @@ export class MachinesHeader {
     this.workloads = [];
     this.components = [];
     this.currentScope = { type: "environment", id: null };
-    this.activeComponent = null;
-    this.activeSubView = "terminal";
 
     this.scopeMenuEl = null;
-    this.switchMenuEl = null;
 
     this.onWindowClick = this.handleWindowClick.bind(this);
   }
@@ -68,9 +65,6 @@ export class MachinesHeader {
     if (this.scopeMenuEl && !this.scopeMenuEl.contains(e.target) && !e.target.closest(".machines-scope-btn")) {
       this.scopeMenuEl.style.display = "none";
     }
-    if (this.switchMenuEl && !this.switchMenuEl.contains(e.target) && !e.target.closest(".machines-switch-btn")) {
-      this.switchMenuEl.style.display = "none";
-    }
     const newMenu = this.container?.querySelector(".new-menu-popup");
     if (newMenu && !newMenu.contains(e.target) && !e.target.closest(".action-new-main")) {
       newMenu.style.display = "none";
@@ -80,22 +74,6 @@ export class MachinesHeader {
   setScope(currentScope, environments) {
     if (currentScope) this.currentScope = currentScope;
     if (environments) this.environments = environments;
-    this.render();
-  }
-
-  setContext(activeComponent, activeSubView) {
-    this.activeComponent = activeComponent;
-    this.activeSubView = activeSubView;
-    this.render();
-  }
-
-  updateState({ environments, workloads, components, currentScope, activeComponent, activeSubView }) {
-    if (environments) this.environments = environments;
-    if (workloads) this.workloads = workloads;
-    if (components) this.components = components;
-    if (currentScope) this.currentScope = currentScope;
-    if (activeComponent !== undefined) this.activeComponent = activeComponent;
-    if (activeSubView !== undefined) this.activeSubView = activeSubView;
     this.render();
   }
 
@@ -109,12 +87,12 @@ export class MachinesHeader {
     const scopeWrap = document.createElement("div");
     scopeWrap.style.cssText = "position:relative; display:inline-block;";
 
-    let scopeLabel = "Launchpad";
+    let scopeLabel = this.host.t("Launchpad");
     let scopeIcon = "bi-compass";
     let statusDot = "";
 
     if (this.currentScope.type === "launchpad") {
-      scopeLabel = "Launchpad (Hub)";
+      scopeLabel = this.host.t("Launchpad");
       scopeIcon = "bi-compass";
     } else if (this.currentScope.type === "environment") {
       const env = this.environments.find(e => e.id === this.currentScope.id) || this.environments[0];
@@ -124,10 +102,10 @@ export class MachinesHeader {
         statusDot = `<span class="env-dot ${isRunning ? "running" : ""}" style="margin-inline-end:6px;"></span>`;
       }
     } else if (this.currentScope.type === "blueprints") {
-      scopeLabel = "Blueprints";
+      scopeLabel = this.host.t("Blueprints");
       scopeIcon = "bi-boxes";
     } else if (this.currentScope.type === "images") {
-      scopeLabel = "Images";
+      scopeLabel = this.host.t("Images");
       scopeIcon = "bi-disc";
     }
 
@@ -164,7 +142,7 @@ export class MachinesHeader {
     this.scopeMenuEl.style.cssText = `
       position: absolute;
       top: calc(100% + 6px);
-      left: 0;
+      inset-inline-start: 0;
       min-width: 230px;
       background: var(--machines-card-bg, var(--os-surface-1));
       border: 1px solid var(--machines-border);
@@ -182,65 +160,7 @@ export class MachinesHeader {
     scopeWrap.appendChild(this.scopeMenuEl);
     this.leftNavEl.appendChild(scopeWrap);
 
-    // 2. Dedicated Tab Quick-Switcher
-    if (this.activeComponent) {
-      const switchWrap = document.createElement("div");
-      switchWrap.style.cssText = "position:relative; display:inline-block;";
-
-      const isVm = this.activeComponent.runtimeType?.includes("vm");
-      const compIcon = isVm ? "bi-display" : "bi-box-seam";
-
-      const switchBtn = document.createElement("button");
-      switchBtn.type = "button";
-      switchBtn.className = "machines-switch-btn machines-scope-btn";
-      switchBtn.style.cssText = `
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 5px 10px;
-        background: var(--os-surface-2, #f1f5f9);
-        border: 1px solid var(--machines-border);
-        border-radius: var(--os-radius-md, 8px);
-        color: var(--os-text-primary);
-        font-size: 0.8125rem;
-        cursor: pointer;
-      `;
-      switchBtn.innerHTML = `
-        <i class="bi ${compIcon}" style="color:var(--os-accent, #6366f1);"></i>
-        <span>${escapeHtml(this.activeComponent.name)} (${escapeHtml(this.activeSubView || "terminal")})</span>
-        <i class="bi bi-chevron-down" style="font-size:0.625rem; color:var(--machines-muted); margin-inline-start:4px;"></i>
-      `;
-
-      switchBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.toggleSwitchMenu();
-      });
-
-      this.switchMenuEl = document.createElement("div");
-      this.switchMenuEl.className = "machines-scope-menu";
-      this.switchMenuEl.style.cssText = `
-        position: absolute;
-        top: calc(100% + 6px);
-        left: 0;
-        min-width: 210px;
-        background: var(--machines-card-bg, var(--os-surface-1));
-        border: 1px solid var(--machines-border);
-        border-radius: var(--os-radius-md, 10px);
-        box-shadow: var(--os-shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.18));
-        backdrop-filter: var(--os-surface-overlay-blur, blur(24px));
-        padding: 6px;
-        display: none;
-        flex-direction: column;
-        gap: 2px;
-        z-index: 100000;
-      `;
-
-      switchWrap.appendChild(switchBtn);
-      switchWrap.appendChild(this.switchMenuEl);
-      this.leftNavEl.appendChild(switchWrap);
-    }
-
-    // 3. Right Controls: + New Dropdown
+    // 2. Right Controls: + New Dropdown
     const newWrap = document.createElement("div");
     newWrap.style.cssText = "position:relative; display:inline-block;";
 
@@ -255,7 +175,7 @@ export class MachinesHeader {
     newMenu.style.cssText = `
       position: absolute;
       top: calc(100% + 6px);
-      right: 0;
+      inset-inline-end: 0;
       min-width: 230px;
       background: var(--machines-card-bg, var(--os-surface-1));
       border: 1px solid var(--machines-border);
@@ -282,6 +202,10 @@ export class MachinesHeader {
         <i class="bi bi-box-seam" style="color:var(--os-success);"></i>
         <span>${escapeHtml(this.host.t("System Container"))}</span>
       </div>
+      <div class="machines-scope-menu-item action-menu-box">
+        <i class="bi bi-box2" style="color:var(--os-accent, #6366f1);"></i>
+        <span>${escapeHtml(this.host.t("Box"))}</span>
+      </div>
       <div style="height:1px; background:var(--machines-border); margin:4px 0;"></div>
       <div class="machines-scope-menu-item action-menu-env">
         <i class="bi bi-folder-plus" style="color:var(--os-warning);"></i>
@@ -299,6 +223,10 @@ export class MachinesHeader {
     });
     newMenu.querySelector(".action-menu-system-container")?.addEventListener("click", () => {
       this.callbacks.onNewSystemContainer?.();
+      newMenu.style.display = "none";
+    });
+    newMenu.querySelector(".action-menu-box")?.addEventListener("click", () => {
+      this.callbacks.onNewBox?.();
       newMenu.style.display = "none";
     });
     newMenu.querySelector(".action-menu-env")?.addEventListener("click", () => {
@@ -327,7 +255,7 @@ export class MachinesHeader {
     this.scopeMenuEl.innerHTML = `
       <div class="machines-scope-menu-item ${this.currentScope.type === "launchpad" ? "active" : ""}" data-type="launchpad">
         <i class="bi bi-compass" style="color:var(--os-accent, #6366f1);"></i>
-        <span>${escapeHtml(this.host.t("Launchpad (Hub)"))}</span>
+        <span>${escapeHtml(this.host.t("Launchpad"))}</span>
       </div>
 
       <div style="height:1px; background:var(--machines-border); margin:4px 0;"></div>
@@ -347,7 +275,7 @@ export class MachinesHeader {
 
       item.innerHTML = `
         <span class="env-dot ${isRunning ? "running" : ""}"></span>
-        <span style="flex:1;">${escapeHtml(env.name)}</span>
+        <span style="flex:1;" data-i18n-skip>${escapeHtml(env.name)}</span>
         ${env.isDefault ? `<span class="machines-env-badge" style="font-size:0.625rem;">${escapeHtml(this.host.t("Default"))}</span>` : `
           <button type="button" class="machines-mini-btn action-del-env" title="Delete Environment" data-i18n-title="Delete Environment" style="width:20px; height:20px; opacity:0.6;">
             <i class="bi bi-trash" style="font-size:0.6875rem;"></i>
@@ -357,7 +285,7 @@ export class MachinesHeader {
 
       item.querySelector(".action-del-env")?.addEventListener("click", async (e) => {
         e.stopPropagation();
-        const confirmed = await this.host.confirmDestructive(`Delete environment "${env.name}"?`, { title: "Delete Environment", isDestructive: true });
+        const confirmed = await this.host.confirmDestructive(this.host.t("Delete the environment {name}?", { name: env.name }), { title: "Delete Environment", isDestructive: true });
         if (confirmed) {
           this.host.deleteEnvironment?.(env.id);
           this.scopeMenuEl.style.display = "none";
@@ -412,44 +340,6 @@ export class MachinesHeader {
     });
 
     this.scopeMenuEl.style.display = "flex";
-  }
-
-  toggleSwitchMenu() {
-    if (!this.switchMenuEl) return;
-    const isVisible = this.switchMenuEl.style.display === "flex";
-    if (isVisible) {
-      this.switchMenuEl.style.display = "none";
-      return;
-    }
-
-    const views = [
-      { id: "terminal", icon: "bi-terminal", label: "Interactive Terminal" },
-      { id: "logs", icon: "bi-file-text", label: "Live Container Logs" },
-      { id: "metrics", icon: "bi-speedometer2", label: "Live Telemetry & Metrics" },
-      { id: "display", icon: "bi-display", label: "SPICE / VirGL Display" }
-    ];
-
-    this.switchMenuEl.innerHTML = `
-      <div style="font-size:0.6875rem; color:var(--machines-muted); font-weight:700; text-transform:uppercase; padding:4px 8px;">
-        ${escapeHtml(this.host.t("Switch Surface View"))}
-      </div>
-    `;
-
-    for (const v of views) {
-      const item = document.createElement("div");
-      item.className = `machines-scope-menu-item ${this.activeSubView === v.id ? "active" : ""}`;
-      item.innerHTML = `
-        <i class="bi ${v.icon}"></i>
-        <span>${escapeHtml(this.host.t(v.label))}</span>
-      `;
-      item.addEventListener("click", () => {
-        this.callbacks.onSelectSubView?.(v.id);
-        this.switchMenuEl.style.display = "none";
-      });
-      this.switchMenuEl.appendChild(item);
-    }
-
-    this.switchMenuEl.style.display = "flex";
   }
 
   destroy() {

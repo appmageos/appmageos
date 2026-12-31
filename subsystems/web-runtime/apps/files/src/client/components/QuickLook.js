@@ -1,3 +1,4 @@
+import { formatBytes } from "../filesText.js";
 import { DesktopComponentBase, command, state, contractError, textFieldOf } from "@appmage/app-sdk/component";
 import { FilePreviewPanel } from "./FilePreviewPanel.js";
 import { quickLookRequest } from "../QuickLookOpen.js";
@@ -36,7 +37,7 @@ export class QuickLook extends DesktopComponentBase {
   });
 
   closeLook = command({
-    id: "files.quicklook.close", risk: "local-write",
+    id: "files.quicklook.close", risk: "local-write", everyday: true,
     description: "Close the Quick Look preview (what Space or Esc does). Nothing else closes.",
     intents: ["close the preview", "close quick look", "stop previewing", "put the preview away"],
     inputSchema: { type: "object", additionalProperties: false },
@@ -44,7 +45,7 @@ export class QuickLook extends DesktopComponentBase {
   }, async () => this.closePreview());
 
   copyText = command({
-    id: "files.quicklook.text.copy", risk: "local-write",
+    id: "files.quicklook.text.copy", risk: "local-write", everyday: true,
     description: "Read the text in the image shown in Quick Look (on-device OCR) and copy it to the clipboard.",
     intents: ["copy the text from this picture", "copy the text in the screenshot", "grab the text from the image"],
     inputSchema: { type: "object", additionalProperties: false },
@@ -169,7 +170,10 @@ export class QuickLook extends DesktopComponentBase {
       if (act === "close") this.close();
       else if (act === "next" || act === "previous") void this.show(this.index + (act === "next" ? 1 : -1));
       else if (act === "open") void this.openFile();
-      else if (act === "text") void this.copyImageText().catch(error => this.status(error.message, "error"));
+      else if (act === "text") void this.copyImageText().catch(error => {
+        this.log.warn("The text of a picture was not copied", { code: error?.code });
+        this.status(this.t(error?.code === "CLIPBOARD_FAILED" ? "Could not copy" : "Could not read text"), "error");
+      });
       else if (act === "text-close") this.element.querySelector(".oql-text").hidden = true;
     }));
   }
@@ -177,11 +181,6 @@ export class QuickLook extends DesktopComponentBase {
   /** The Files preview panel, reused as it is, with a read-only stand-in for the Files window it normally sits in. */
   previewHost(item) {
     const dir = item.path.slice(0, item.path.lastIndexOf("/")) || "/";
-    const formatBytes = (bytes) => {
-      if (!bytes) return "0 B";
-      const i = Math.min(4, Math.floor(Math.log(bytes) / Math.log(1024)));
-      return `${parseFloat((bytes / 1024 ** i).toFixed(1))} ${["B", "KB", "MB", "GB", "TB"][i]}`;
-    };
     return {
       currentTab: { readOnly: true, path: dir },
       currentPath: dir,
@@ -258,7 +257,7 @@ export class QuickLook extends DesktopComponentBase {
   .oql-backdrop{position:fixed;inset:0;display:grid;place-items:center;background:color-mix(in srgb,var(--os-scrim-color) 45%,transparent);backdrop-filter:blur(4px);pointer-events:auto;
     --fm-text:var(--os-text-primary);--fm-text-muted:var(--os-text-secondary);--fm-border:var(--os-border-color);--fm-primary:var(--os-accent);--fm-primary-hover:color-mix(in srgb,var(--os-accent) 85%,var(--os-text-primary))}
   .oql-card{inline-size:min(1100px,94vw);block-size:min(820px,90vh);display:grid;grid-template-rows:auto 1fr auto;border-radius:var(--os-card-radius);overflow:hidden;
-    background:color-mix(in srgb,var(--os-surface-1) 94%,transparent);border:1px solid var(--os-border-color);box-shadow:0 28px 80px color-mix(in srgb,var(--os-shadow-color) 55%,transparent);color:var(--os-text-primary);
+    background:color-mix(in srgb,var(--os-surface-1) 94%,transparent);border:1px solid var(--os-border-color);box-shadow:var(--os-shadow-xl);color:var(--os-text-primary);
     animation:oql-in var(--os-motion-duration-base) var(--os-motion-easing-standard)}
   @keyframes oql-in{from{opacity:0;transform:scale(.96)}}
   .oql-head{display:flex;align-items:center;gap:6px;padding:8px 10px;border-block-end:1px solid var(--os-border-color)}

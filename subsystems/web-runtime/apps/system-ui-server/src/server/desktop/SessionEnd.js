@@ -11,11 +11,18 @@
 // (ttlMs) that it renews, and expires when it stops renewing. Nothing here polls: one timer
 // tracks the next lease expiry.
 //
+// An unsaved activity may be reviewable (review: true): its window can save it when the person
+// chooses that in the one session-end dialog (SessionEndService, "Save").
+// An installed app's window (openWindow: true) is only named there, so an app can never hold up a
+// restart.
+//
 // EndScheduler holds "when these finish": the logout / restart / shutdown happens once every
 // activity it waits for is released (or a deadline passes). New activities do not delay it,
 // except unsaved work, which makes it ask again instead of firing; it gives a notice before it
 // fires, and an activity that failed counts as finished but is named in that notice.
 
+import { childInput } from "../../../../user-session-server/src/runtime-kit/ChildInput.js";
+import { isPersonUid } from "../helpers/person-uid.js";
 export const KINDS = Object.freeze(["resumes", "interrupts", "unsaved"]);
 export const POLICIES = Object.freeze(["resume", "save", "lost"]);
 export const ACTIONS = Object.freeze(["logout", "reboot", "poweroff"]);
@@ -71,6 +78,8 @@ export class ActivityRegistry {
     const activity = {
       id, app, label, kind, policy,
       etaAt: this._eta(input),
+      review: kind === "unsaved" && input.review === true,
+      ...(kind === "unsaved" && input.openWindow === true ? { openWindow: true } : {}),
       ttlMs,
       expiresAt: ttlMs ? this.now() + ttlMs : null,
       owner: owner || existing?.owner || null,
@@ -204,11 +213,12 @@ export class EndScheduler {
 
   current() { return this.schedule ? structuredClone(this.schedule) : null; }
 
-  /** Schedules `action` after every listed activity (default: all registered now). */
+  /** Schedules `action` after every listed activity (default: all registered now, except open
+   * documents: those do not finish by themselves, the person is asked when the time comes). */
   async set(action, { waitFor = null, deadlineAt = null, deadlineMs = null, origin = "desktop" } = {}) {
     const normalized = normalizeAction(action);
     if (!normalized) throw invalid(`The action is one of ${ACTIONS.join(", ")}.`);
-    const ids = (Array.isArray(waitFor) ? waitFor.map(String) : this.registry.list().map((a) => a.id)).filter((id) => this.registry.has(id));
+    const ids = (Array.isArray(waitFor) ? waitFor.map(String) : this.registry.list().filter((a) => !a.review && !a.openWindow).map((a) => a.id)).filter((id) => this.registry.has(id));
     let deadline = null;
     if (deadlineMs !== null && deadlineMs !== undefined) deadline = this.now() + Math.max(60_000, Math.min(MAX_DEADLINE_MS, Number(deadlineMs) || 0));
     else if (deadlineAt) {
@@ -332,6 +342,23 @@ export class EndScheduler {
   }
 }
 
+/** The name on our own shutdown locks. A program can take a lock with any name: the holder's account decides too. */
+const LOCK_WHO = "AppMageOS";
+
+/**
+ * Whether another person's session holds our lock against a shutdown (ShutdownInhibitor): something of theirs is
+ * unsaved or still going on. `locks` is logind's ListInhibitors; a lock that can't be read counts as one. The lock
+ * goes with the program that holds it, so a crashed session warns of nothing.
+ */
+export function othersHaveWork(locks, uid) {
+  if (!Array.isArray(locks)) return true;
+  return locks.some((lock) => {
+    if (!Array.isArray(lock) || typeof lock[0] !== "string" || !Number.isInteger(Number(lock[4] ?? NaN))) return true;
+    const [what, who, , , holder] = lock;
+    return who === LOCK_WHO && what.split(":").includes("shutdown") && isPersonUid(holder) && Number(holder) !== uid;
+  });
+}
+
 /**
  * A logind "delay" inhibitor for shutdowns that do not come from our UI (power button,
  * `systemctl poweroff`, another tool): held only while activities exist, so logind waits at
@@ -349,10 +376,13 @@ export class ShutdownInhibitor {
 
   held() { return Boolean(this.child); }
 
+  /** The work that was refused a lock is over: the next one asks again, once. */
+  allowRetry() { this.failed = false; }
+
   take(why = "Saving work before shutdown") {
     if (this.child || this.failed || typeof this.spawn !== "function") return this.held();
     try {
-      const child = this.spawn(["systemd-inhibit", "--what=shutdown", "--mode=delay", "--who=AppMageOS", `--why=${String(why).slice(0, 120)}`, "--", "sh", "-c", "read _"]);
+      const child = this.spawn(["systemd-inhibit", "--no-ask-password", "--what=shutdown", "--mode=delay", `--who=${LOCK_WHO}`, `--why=${String(why).slice(0, 120)}`, "--", "sh", "-c", "read _"]);
       this.child = child;
       child?.on?.("exit", (code) => {
         if (this.child === child) this.child = null;
@@ -371,7 +401,7 @@ export class ShutdownInhibitor {
     const child = this.child;
     if (!child) return false;
     this.child = null;
-    try { child.stdin?.end?.(); } catch { /* already closed */ }
+    try { childInput(child)?.end?.(); } catch { /* already closed */ }
     try { child.kill?.("SIGTERM"); } catch { /* already gone */ }
     return true;
   }

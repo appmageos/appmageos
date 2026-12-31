@@ -7,6 +7,7 @@ import { rm } from "node:fs/promises";
 import MachinesService from "../src/server/services/MachinesService.js";
 import { ComponentCatalog, ComponentSourceResolver } from "../src/server/services/machines/managers/ComponentCatalog.js";
 import MachinesComponentRpc from "../src/server/rpc/MachinesComponentRpc.js";
+import { NO_ENGINE } from "./helpers/no-engine.js";
 
 describe("Machines OS Catalog & TaskRunner Integration Suite", () => {
   let tempDir;
@@ -38,7 +39,7 @@ describe("Machines OS Catalog & TaskRunner Integration Suite", () => {
       }
     };
 
-    service = new MachinesService(mockAppServer, { baseDir: tempDir, processUid: 1000 });
+    service = new MachinesService(mockAppServer, { availability: NO_ENGINE, baseDir: tempDir, processUid: 1000 });
     await service.start();
   });
 
@@ -54,7 +55,7 @@ describe("Machines OS Catalog & TaskRunner Integration Suite", () => {
     expect(allVmItems.length).toBeGreaterThanOrEqual(10);
 
     const guiVms = ComponentCatalog.list({ runtimeType: "incus-vm", profile: "gui" });
-    expect(guiVms.length).toBeGreaterThanOrEqual(5);
+    expect(guiVms.map(item => item.id)).toEqual(["appmageos", "ubuntu", "opensuse", "windows"]);
     for (const item of guiVms) {
       expect(item.profile).toBe("gui");
       expect(item.hardware.memory.sizeBytes).toBeGreaterThanOrEqual(2 * 1024 * 1024 * 1024);
@@ -80,20 +81,18 @@ describe("Machines OS Catalog & TaskRunner Integration Suite", () => {
     expect(aliases).toContain("debian/12");
     expect(aliases).toContain("archlinux");
     expect(aliases).toContain("alpine/3.24");
-    expect(aliases).toContain("fedora/40");
+    expect(aliases).toContain("fedora/44");
     expect(aliases).toContain("rockylinux/9");
     expect(aliases).toContain("opensuse/tumbleweed");
     expect(aliases).toContain("kali");
-    expect(aliases).toContain("gentoo");
+    expect(aliases).toContain("gentoo/openrc");
   });
 
   test("3. MachinesComponentRpc.getCatalog returns filtered presets via RPC", async () => {
     const rpc = new MachinesComponentRpc({ headers: {} }, service.appServer);
     const result = await rpc.getCatalog({ runtimeType: "incus-vm", profile: "gui" });
     expect(Array.isArray(result)).toBe(true);
-    expect(result.length).toBeGreaterThanOrEqual(5);
-    expect(result.some(r => r.id === "ubuntu")).toBe(true);
-    expect(result.some(r => r.id === "appmageos")).toBe(true);
+    expect(result.map(r => r.id)).toEqual(["ubuntu", "opensuse", "windows"]);   // AppMageOS only where its image is
   });
 
   test("4. ComponentManager delegates creation to TaskRunnerService", async () => {

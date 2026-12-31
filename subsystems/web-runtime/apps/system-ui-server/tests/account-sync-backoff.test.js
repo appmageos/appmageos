@@ -40,3 +40,18 @@ test("Mail's sync loop goes through the backoff (2026-12-18: an expired token lo
   assert.match(source, /_syncBackoff\.ready\(acc\.id/);
   assert.match(source, /if \(this\._syncBackoff\.failed\(acc\.id, err, signInKey\)\)/);
 });
+
+test("words that only sound like a refused sign-in don't stop the checks until a new sign-in", () => {
+  let now = 0;
+  const backoff = new AccountSyncBackoff({ now: () => now });
+  for (const error of [Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" }), Object.assign(new Error("Request 401 of the session expired"), { status: 503 }),
+    Object.assign(new Error("User rate limit exceeded"), { status: 403 })]) {
+    backoff.failed("a", error, "key");
+    now += 24 * 60 * 60_000;
+    assert.equal(backoff.ready("a", "key"), true, error.message);
+    backoff.succeeded("a");
+  }
+  backoff.failed("a", Object.assign(new Error("Please"), { status: 401 }), "key");
+  now += 24 * 60 * 60_000;
+  assert.equal(backoff.ready("a", "key"), false);
+});

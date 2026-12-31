@@ -219,8 +219,8 @@ def remember(scales, state=STATE, drm=DRM):
         return saved
     record = {"schemaVersion": 1,
               "screens": [{"id": name, "scale": step} for name, step in list(screens.items())[-MAX_SCREENS:]]}
-    state.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(state.parent, 0o755)  # whatever Root1's umask is: the greeter passes through
+    import appmage_modes  # Root1's half only: the greeter runs this file with -I, which finds no neighbours
+    appmage_modes.folder(state.parent, 0o755)  # the greeter passes through
     descriptor, temporary = tempfile.mkstemp(prefix=".sign-in-scale.", dir=state.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
@@ -263,7 +263,7 @@ def write_greeter_config(target, state=STATE, drm=DRM, base=BASE_CONFIG, wait=SC
         return False
     sections = "".join(f"\n[output:{name}]\nscale = {step:.6f}\n" for name, step in scales.items())
     text = base.read_text(encoding="utf-8").rstrip("\n") + "\n" + sections
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{os.getpid()}")
     temporary.write_text(text, encoding="utf-8")
     os.replace(temporary, target)

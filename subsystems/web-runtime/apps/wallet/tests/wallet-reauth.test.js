@@ -282,3 +282,16 @@ test("a failed secret clipboard write never falls back to a plain copy; the pers
   assert.equal(f.alerts.length, 1, "a visible error");
   assert.ok(!f.alerts[0].includes(SECRET));
 });
+
+test("an export that the disk did not confirm is not told as safe", async () => {
+  for (const notConfirmed of [true, false]) {
+    const f = fixture({ overrides: { "KeyringRpc.exportDatabase": () => ({ ok: true, count: 2, path: "/m/k.json", ...(notConfirmed ? { notConfirmed } : {}) }) } }); await f.load();
+    const made = new Map(), at = key => { if (!made.has(key)) made.set(key, { value: "a long passphrase", style: {}, on: {}, addEventListener(name, fn) { this.on[name] = fn; }, focus() {} }); return made.get(key); };
+    f.app.el = () => ({ setAttribute() {}, querySelector: at });
+    f.app.liveRevealGrant = () => "g1";
+    f.app.renderExportDialog();
+    await at(".btn-save-dialog").on.click();
+    assert.equal(f.alerts.length, 1);
+    assert.equal(f.alerts[0].includes("the disk did not confirm it"), notConfirmed);
+  }
+});

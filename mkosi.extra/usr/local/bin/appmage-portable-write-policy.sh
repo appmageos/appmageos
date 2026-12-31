@@ -18,7 +18,7 @@
 #    or prepare-persistent-storage) is never touched.
 # 3. Slow-device stall prevention, independent of the filesystem: when the
 #    var disk is USB, MMC/SD or rotational (or the portable-USB marker
-#    exists), bound the system's dirty page cache (vm.dirty_bytes 64 MiB,
+#    exists and the disk is not a virtual one), bound the system's dirty page cache (vm.dirty_bytes 64 MiB,
 #    dirty_background_bytes 16 MiB, instead of 20%/10% of RAM: about 1.5 GB
 #    on 8 GB, minutes of writeback on a stick) and switch the disk to BFQ.
 #    No per-device strict_limit: the 0.3 first cut (strict_limit + 2 MiB
@@ -33,7 +33,11 @@
 #    io.max/IOWriteBandwidthMax is deliberately NOT used: throttled
 #    writeback behind a shared filesystem commit is a documented priority
 #    inversion. Fast internal disks are left untouched.
-# 4. /var/tmp stays tmpfs and core dumps stay disabled on every mode.
+# 4. /var/tmp: nothing in it survives a restart, on any mode. On a USB stick or SD card and
+#    in the live session it is 256 MB of memory, to spare the device. On an internal disk it
+#    is a folder on the disk, emptied here: programs put there what is too large for memory
+#    (podman unpacks every image layer there), and 256 MB failed with hundreds of GB free.
+# 5. Core dumps stay disabled on every mode.
 #
 # Test hooks (tests/storage/test_write_policy.py): APPMAGE_POLICY_ROOT
 # prefixes every filesystem path, APPMAGE_POLICY_SYSFS replaces /sys,
@@ -175,9 +179,11 @@ classify_disk() {
   node="$(readlink -f "$SYS/class/block/$disk")"
   if [[ "$node" == */usb* ]]; then echo "slow usb"; return; fi
   if [[ "$disk" == mmcblk* || "$node" == */mmc_host/* ]]; then echo "slow mmc"; return; fi
-  # virtio-blk reports rotational=1 by default whatever backs it on the host (QEMU), so a
-  # virtual disk is not judged by that flag.
-  if [[ "$node" != */virtio* && "$(cat "$node/queue/rotational" 2>/dev/null || echo 0)" == 1 ]]; then
+  # A virtual disk is a file on some computer's drive. virtio-blk reports rotational=1 by default
+  # whatever backs it (QEMU), and the portable marker says how the system was set up, not that
+  # this is a stick: neither makes it slow.
+  if [[ "$node" == */virtio* ]]; then echo "fast"; return; fi
+  if [[ "$(cat "$node/queue/rotational" 2>/dev/null || echo 0)" == 1 ]]; then
     echo "slow rotational"; return
   fi
   if [[ -e "$PROVISIONING/portable-usb-mode" ]]; then echo "slow portable-marker"; return; fi
@@ -258,6 +264,26 @@ deepen_queue() {
   echo "${now:-unknown}"
 }
 
+# --- 4: /var/tmp ---------------------------------------------------------
+# An internal hard disk is slow for the page cache, but writing to it does it no harm.
+tmp_belongs_on_disk() {
+  [[ -r "$STATE_FILE" ]] && grep -qxE 'class=fast|reason=rotational' "$STATE_FILE"
+}
+
+# Empty, in the time it takes to drop a subvolume, whatever was left in it.
+renew_disk_tmp() {
+  local tmp="$VAR/tmp"
+  # Any account may have made subvolumes in it; build tools do.
+  if ! btrfs subvolume delete --recursive "$tmp" >/dev/null 2>&1; then
+    # A plain folder, or a read-only subvolume around another one. The top of every subvolume has inode 256.
+    find "$tmp" -type d -inum 256 -exec btrfs property set -f -ts {} ro false \; >/dev/null 2>&1
+    find "$tmp" -mindepth 1 -depth -type d -inum 256 -exec btrfs subvolume delete {} \; >/dev/null 2>&1
+    btrfs subvolume delete "$tmp" >/dev/null 2>&1 || rm -rf --one-file-system -- "$tmp" || return 1
+  fi
+  [[ "$(fstype_of "$VAR")" == "btrfs" ]] && btrfs subvolume create "$tmp" >/dev/null 2>&1 || install -d "$tmp" || return 1
+  chmod 1777 "$tmp" && mount -o bind,nosuid,nodev "$tmp" "$tmp"
+}
+
 # --- main ----------------------------------------------------------------
 if is_persistent; then
   if is_mountpoint "$VAR/cache"; then
@@ -277,7 +303,11 @@ fi
 # A var made by the installer has no /var/tmp directory (the live medium's /var/tmp is
 # itself this tmpfs, so no copy brings one): create the mount point first, or the
 # mount fails and so does this unit (coexist end-to-end test, 2026-12-17).
-if ! is_mountpoint "$VAR/tmp"; then
+if is_mountpoint "$VAR/tmp"; then
+  :
+elif is_persistent && tmp_belongs_on_disk && renew_disk_tmp; then
+  log "tmp: $VAR/tmp is on the disk, emptied"
+else
   install -d -m 1777 "$VAR/tmp"
   mount -t tmpfs -o mode=1777,nosuid,nodev,size=256M appmage-vartmp /var/tmp
 fi

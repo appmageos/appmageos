@@ -31,11 +31,10 @@ test("Cancel keeps the Trash, from Empty and from Clean Storage Now", async () =
   assert.deepEqual(cleaned, []);
 });
 
-test("a yes empties it; caches and logs need no question", async () => {
+test("a yes empties it; caches need no question", async () => {
   const { cleaned, asked, press } = await build(true);
   await press(".btn-clean-target", "caches");
-  await press(".btn-clean-target", "logs");
   assert.equal(asked.length, 0);
   await press("#btn-clean-all");
-  assert.deepEqual(cleaned, [["caches"], ["logs"], ["caches", "logs", "trash"]]);
+  assert.deepEqual(cleaned, [["caches"], ["caches", "trash"]]);
 });

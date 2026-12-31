@@ -2,10 +2,12 @@
 title: Text Editor development and tests
 description: Package ownership, component capabilities, private vendors and real editor lifecycle.
 guide: developer
-version: 0.2.0
-last_updated: 2026-10-21
+version: 0.4.0
+last_updated: 2026-12-25
 maturity: preview
 ---
+
+Specification: `project/docs/architecture/specs/text-editor-app-agent-control.md`
 
 # Development and tests
 
@@ -31,23 +33,16 @@ Replace may use registered managed surfaces; prove the installed path and exact
 source app/window plus controller/transient generations before interaction.
 Migration does not restamp historical jobs or release-image qualification.
 
-The 2026-10-21 readiness checkpoint passes 123 owning host cases and the expanded
-27-job installed automatic scenario, plus the separate mounted controls and
-menu/tab/hotkey binding audits. The test inventory includes inherited
-`app.tab.new`/`app.tab.select` and document duplication. Canonical document-state and file readback
-must agree, not just the shared dispatch verifier. The full scenario restores
-saved tabs and baseline PTYs, leaving unrelated user windows untouched.
-Unavailable TextAlign controls are tested as disabled/explained, not promised as
-supported formatting. Real Save As replacement stays a separate pending gate.
+What a person can do in the editor is listed in `tests/qualification.json`, each job with a host check and a
+live check; a test keeps the plan and the two live scripts in step. `just test-text-editor-live <instance> <uid>`
+tries every job. `tests/live/everyday.live.mjs` tries the everyday ones as a person, as the Assistant, with a
+failure and after opening the editor again: `just test-apps-live --instance <instance> --app org.appmage.TextEditor`.
+Unavailable text alignment is shown as disabled, not promised as supported formatting.
 
-`just test-text-editor-live <instance> <uid> managed-save-as` is the bounded
-ordinary-managed-UI proof: picker Cancel, overwrite Cancel, then Replace on an
-owned synthetic file with independent file/tab readback. It refuses foreign,
-stale, protected or unregistered dialogs; it never invokes a resolver to fake a
-button press. On 2026-10-21 it exposed the native bridge attributing Replace to
-System instead of Text Editor. The source correction is regression
-tested, but this mode must pass after native deployment before that job can be
-qualified. Its ownership guards add two host cases (125 total); they do not
-turn a scoped diagnostic into full application or release-image qualification.
+A command that changes the text of a document with a file takes that file's `path` and refuses another one, because
+Auto Save writes the change to it: append, replace, undo, redo, formatting and the encoding. The buttons pass it.
+
+`just test-text-editor-live <instance> <uid> managed-save-as` tries only the Save As window: Cancel there, Cancel at
+the question whether to replace, then Replace on a file of its own, read back from the disk.
 
 [Overview](index.md) · [Usage](usage.md)

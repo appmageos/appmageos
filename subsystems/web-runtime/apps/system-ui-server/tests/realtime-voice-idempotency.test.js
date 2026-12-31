@@ -2,6 +2,7 @@ import { describe, expect, test, mock } from "bun:test";
 import AudioFocusService, { FocusType } from "../src/server/services/AudioFocusService.js";
 import RealtimeVoiceService from "../src/server/services/RealtimeVoiceService.js";
 import EventEmitter from "events";
+import { screenLock } from "./helpers/screen-lock.js";
 
 class MockVoiceSession extends EventEmitter {
   constructor(appServer, socket, agentConfig, context) {
@@ -37,7 +38,7 @@ function createMockAppServer(audioFocusService) {
   services.set("AudioFocusService", audioFocusService);
 
   return {
-    getService: async (name) => services.get(name) || null,
+    getService: async (name) => services.get(name) || (name === "DesktopWindowService" ? screenLock() : null),
     io: { emit: () => {} },
     getEventManager: () => ({ local: { emit: () => {} } }),
   };

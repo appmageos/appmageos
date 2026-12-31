@@ -9,11 +9,14 @@ import path from "node:path";
 import { ensureDir, readJsonSafe } from "@appmage/app-sdk/server";
 import { compile } from "../engine/Compiler.js";
 import { runProcess } from "../render/MediaProbe.js";
-import { runQa, blockers } from "./QaGate.js";
+import { runQa, blockers, BEFORE_RENDER } from "./QaGate.js";
+import { rulesOf } from "./RuleSets.js";
+import { finding } from "./common.js";
 import { speechMap, soundIntervals } from "./speech.js";
 import { engineFingerprint } from "./engineHash.js";
 import { aiReview, beatsOf, cheapestVision, estimate, AI_REVIEW_DEFAULTS } from "./aiReview.js";
 import { frameAt } from "./media.js";
+import { AUDIO_RULES } from "./checks/audio.js";
 
 const qaDir = doc => path.join(doc.dir, "renders", "qa");
 const reportFile = (doc, format) => path.join(qaDir(doc), `latest-${format}.json`);
@@ -100,6 +103,7 @@ async function qaRunIn({ service, project, doc, state, plan, formatId, run, scra
   const stale = rec && Math.abs((rec.duration ?? 0) - plan.duration) > 0.05;
   const media = rec?.path && !stale ? { render: rec.path } : null;
   const report = await runQa({
+    rules: await rulesOf(doc, state), mediaFile: rel => doc.resolveMedia(rel),
     plan, state, run, signal, only, skip, options: expect.options,
     speech: await takeSpeech(doc, state, plan, { run, signal }), events: await takeEvents(service, doc, state, plan),
     engine: { actual: await engineActual(), expected: expect.engine ?? null }, looks: expect.looks, catalogue: expect.catalogue, expected: { narration: expect.narration, capture: expect.capture },
@@ -210,27 +214,74 @@ export async function qaReport(service, { project, format } = {}) {
   return { report, current: Boolean(report && report.revision === state.revision), revision: state.revision };
 }
 
+/** What a render was told by its checks, for the person and the agent alike: [{check, code, severity, message, at, until, clip, data}]. */
+function told(report, severity) {
+  return (report?.checks ?? []).flatMap(c => c.findings.filter(f => f.severity === severity).map(({ code, message, at, until, clip, data }) => ({ check: c.id, code: code ?? null, message, at, until, clip, ...(data?.file || data?.text ? { data: { file: data.file, text: data.text } } : {}) }))).slice(0, 20);
+}
+
+async function logOverride(service, doc, state, { format, override, actor, why }) {
+  const entry = { at: new Date().toISOString(), actor: actor ?? null, reason: String(override.reason).slice(0, 500), format, revision: state.revision, blockers: why };
+  await ensureDir(qaDir(doc));
+  await appendFile(path.join(qaDir(doc), "overrides.jsonl"), `${JSON.stringify(entry)}\n`);
+  service.log?.warn?.("studio: final render past a failing QA gate (override)", entry);
+  return entry;
+}
+
 /**
- * The render gate, before a final (non-draft, non-scene) render. It uses the latest report of this format when it is
- * of this revision, and otherwise runs the gate now (so every final render is checked, with or without a prior
- * `studio qa`); the engine check always runs now. A failure refuses the render with STUDIO_QA_FAILED unless an
- * override with a reason is given; every override is logged (renders/qa/overrides.jsonl and the session log).
+ * The render gate, before a final (non-draft, non-scene) render, by the project's rule set (qa/RuleSets.js). It uses
+ * the latest report of this format when it is of this revision, these rules and these checks, and otherwise runs them
+ * now (so every final render is checked, with or without a prior `studio qa`); the engine check always runs now. A
+ * failure refuses the render with STUDIO_QA_FAILED unless an override with a reason is given; every override is logged
+ * (renders/qa/overrides.jsonl and the session log). A missing or damaged file can't be overridden: there is nothing to
+ * render. What stops nothing comes back as warnings and notes, for the job.
  */
 export async function renderGate(service, StudioError, doc, state, { project, format, override, actor, expectEngine } = {}) {
   const formatId = format ?? state.document.formats[0].id;
+  const rules = await rulesOf(doc, state);
+  const only = rules === "everyday" ? BEFORE_RENDER : null;
   let report = await readJsonSafe(reportFile(doc, formatId), null);
-  const reused = Boolean(report && report.revision === state.revision);
-  if (!reused) report = await qaRun(service, StudioError, { project, format: formatId, ai: false });
-  const now = await runQa({ plan: { documentId: state.document?.id ?? null, format: { id: formatId } }, state, only: ["engine"], engine: { actual: await engineActual(), expected: expectEngine ?? null } });
-  const why = [...new Set([...blockers(report).filter(b => !b.startsWith("engine:")), ...blockers(now)])];
-  const summary = { report: `renders/qa/latest-${formatId}.json`, reused, revision: state.revision };
-  if (!why.length) return { passed: true, override: null, ...summary };
-  if (override?.reason) {
-    const entry = { at: new Date().toISOString(), actor: actor ?? null, reason: String(override.reason).slice(0, 500), format: formatId, revision: state.revision, blockers: why };
-    await ensureDir(qaDir(doc));
-    await appendFile(path.join(qaDir(doc), "overrides.jsonl"), `${JSON.stringify(entry)}\n`);
-    service.log?.warn?.("studio: final render past a failing QA gate (override)", entry);
-    return { passed: false, override: entry, ...summary };
-  }
-  throw new StudioError("STUDIO_QA_FAILED", `the QA gate blocks this final render: ${why.join("; ")}`, { blockers: why, ...summary, format: formatId });
+  const reused = Boolean(report && report.revision === state.revision && report.rules === rules
+    && (only ? only.every(id => report.checks.some(c => c.id === id)) : !report.partial));
+  if (!reused) report = await qaRun(service, StudioError, { project, format: formatId, ai: false, ...(only ? { only } : {}) });
+  const now = await runQa({ plan: { documentId: state.document?.id ?? null, format: { id: formatId } }, state, rules, only: ["engine"], engine: { actual: await engineActual(), expected: expectEngine ?? null } });
+  // files come and go without the document changing: looked at again even when the report is reused
+  const files = reused && service.registry ? await fileCheck(doc, state, service.registry, formatId, rules) : null;
+  const judged = { checks: [...report.checks.filter(c => c.id !== "engine" && !(files && c.id === "files") && (!only || only.includes(c.id))), ...(files?.checks ?? []), ...now.checks] };
+  const why = blockers(judged);
+  const summary = { report: `renders/qa/latest-${formatId}.json`, reused, revision: state.revision, rules };
+  if (!why.length) return { passed: true, override: null, ...summary, warnings: told(judged, "warn"), notes: told(judged, "info") };
+  const stops = told(judged, "fail");
+  if (override?.reason && !stops.some(f => f.check === "files")) return { passed: false, override: await logOverride(service, doc, state, { format: formatId, override, actor, why }), ...summary, warnings: [...stops, ...told(judged, "warn")], notes: told(judged, "info") };
+  throw new StudioError("STUDIO_QA_FAILED", `the QA gate blocks this final render: ${why.join("; ")}`, { blockers: why, findings: stops, ...summary, format: formatId });
+}
+
+async function fileCheck(doc, state, registry, formatId, rules) {
+  let plan;
+  try { plan = compile(state, registry, { formatId }); } catch { return null; } // the render says why it can't compile
+  return runQa({ plan, state, rules, only: ["files"], run: runProcess, mediaFile: rel => doc.resolveMedia(rel) });
+}
+
+/** How far text may reach over the edge, as a share of the picture: a glyph's empty box is not a cut word. */
+const TEXT_SLACK = 0.02;
+
+/**
+ * What only the render itself can see, for an everyday video: text outside the picture (known once the titles are
+ * drawn, before the picture is encoded) and a mix that clips badly (before it is joined). Returns the two hooks the
+ * renderer calls; each refuses like the gate, or logs the override and lets it through.
+ */
+export async function renderChecks(service, StudioError, doc, state, { format, override, actor } = {}) {
+  if (await rulesOf(doc, state) !== "everyday") return {};
+  const formatId = format ?? state.document?.formats?.[0]?.id ?? null;
+  const refuse = async (check, findings) => {
+    if (!findings.length) return;
+    const why = [`${check}: ${findings.length} failing`];
+    if (override?.reason) { await logOverride(service, doc, state, { format: formatId, override, actor, why }); return; }
+    throw new StudioError("STUDIO_QA_FAILED", `the QA gate blocks this final render: ${why.join("; ")}`, { blockers: why, findings: told({ checks: [{ id: check, findings }] }, "fail"), revision: state.revision, rules: "everyday", format: formatId });
+  };
+  return {
+    onText: list => refuse("layout", list.flatMap(({ clip, at, overflow }) => overflow
+      .filter(({ box: [l, t, r, b], frame: [w, h] }) => Math.max(-l, r - w) > w * TEXT_SLACK || Math.max(-t, b - h) > h * TEXT_SLACK)
+      .map(o => finding("fail", `text outside the picture: "${o.text}"`, { at, clip, code: "text-outside", data: { text: o.text } })))),
+    onSound: ({ truePeak }) => refuse("audio", truePeak > AUDIO_RULES.badPeak ? [finding("fail", `the sound clips badly (true peak ${truePeak} dBTP)`, { code: "clipping-badly" })] : []),
+  };
 }

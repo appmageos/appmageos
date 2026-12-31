@@ -1,5 +1,7 @@
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import net from "net";
+import { agentAnswer, agentLost } from "../helpers/root-refusal.js";
+import { requireOwnApproval } from "../helpers/root-approvals.js";
 
 /**
  * The only user-session transport for administrator-approved Root1 mutations.
@@ -37,7 +39,8 @@ export default class Root1ClientService extends BaseService {
     }
   }
 
-  run(args, { timeout = 180_000, domain = "Privileged" } = {}) {
+  async run(args, { timeout = 180_000, domain = "Privileged" } = {}) {
+    await requireOwnApproval(this.appServer, args);
     return new Promise((resolve, reject) => {
       const socket = this.connectAgent();
       let response = "";
@@ -48,19 +51,18 @@ export default class Root1ClientService extends BaseService {
       socket.on("end", () => {
         clearTimeout(timer);
         try {
-          const envelope = JSON.parse(response.trim());
-          if (!envelope.ok) throw new Error(envelope.error || "session privilege agent rejected operation");
-          resolve(JSON.parse(envelope.result));
+          resolve(agentAnswer(response, domain));
         } catch (error) {
-          reject(new Error(`${domain} operation failed: ${error.message}`));
+          reject(error);
         }
       });
       socket.on("error", error => {
         clearTimeout(timer);
         // agentUnreachable: the request never reached the session agent (not started yet), so a
         // retry can't repeat anything Root1 did.
-        reject(Object.assign(new Error(`${domain} operation failed: ${error.message}`),
-          { code: error.code, agentUnreachable: ["ENOENT", "ECONNREFUSED"].includes(error.code) }));
+        const agentUnreachable = ["ENOENT", "ECONNREFUSED"].includes(error.code);
+        const lost = agentUnreachable ? new Error(`${domain} operation failed: ${error.message}`) : agentLost(domain, error.message);
+        reject(Object.assign(lost, { code: error.code, agentUnreachable }));
       });
     });
   }

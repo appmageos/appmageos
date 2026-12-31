@@ -17,6 +17,7 @@ Welcome to the **Security And Identity** documentation section.
 - [**User Accounts & systemd-homed**](user-accounts.md) — Home folders, this computer's encryption and its recovery key
 - [**Authentication & PAM Elevation**](authentication.md) — PAM password verification
 - [**Secure Keyring Store**](keyring.md) — D-Bus Secret Service API
+- [**Smart Cards & Signing Keys**](smart-cards.md) — Card readers and USB signing keys with SSH, Git and GnuPG
 - [**Privilege Elevation Prompts**](privilege-prompts.md) — Admin authorization dialogs
 - [**Immutable Base System Protection**](immutable-system.md) — Read-only EROFS root protection
 

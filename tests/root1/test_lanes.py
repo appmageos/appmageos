@@ -148,6 +148,7 @@ class BusTests(unittest.TestCase):
         self.quick("polkit fails", "org.appmage.Root1.Error.NotAuthorized")
 
     def test_a_polkit_that_restarts_is_asked_again(self):
+        self.quick("polkit dies at the question", "org.appmage.Root1.Error.NotAuthorized")
         self.quick("polkit is gone", "org.appmage.Root1.Error.NotAuthorized")
         self.quick("polkit is back", "{}")
         self.quick("polkit is back and says no", "org.appmage.Root1.Error.NotAuthorized")

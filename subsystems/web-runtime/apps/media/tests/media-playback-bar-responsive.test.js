@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MediaPlaybackBar } from "../src/client/components/shell/MediaPlaybackBar.js";
+import { browserFonts } from "../../../../../scripts/lib/test-browser-fonts.mjs";
 
 const exec = promisify(execFile);
 const APP = new URL("../src/client/components/OsMediaApp.js", import.meta.url);
@@ -73,7 +74,7 @@ async function render(browser, { width, size }) {
     const file = join(dir, "bar.html");
     await writeFile(file, html);
     const { stdout } = await exec(browser, ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--user-data-dir=${join(dir, "profile")}`,
-      "--window-size=1200,900", "--virtual-time-budget=5000", "--dump-dom", `file://${file}`], { timeout: 60_000, maxBuffer: 8 << 20 });
+      "--window-size=1200,900", "--virtual-time-budget=5000", "--dump-dom", `file://${file}`], { env: await browserFonts(dir), timeout: 60_000, maxBuffer: 8 << 20 });
     const json = stdout.match(/<pre id="out">([\s\S]*?)<\/pre>/u)?.[1] ?? "";
     return JSON.parse(json.replace(/&quot;/gu, '"').replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&amp;/gu, "&"));
   } finally {

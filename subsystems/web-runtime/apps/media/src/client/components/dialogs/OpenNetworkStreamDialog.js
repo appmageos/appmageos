@@ -1,3 +1,5 @@
+import { escapeMediaText as esc, mediaText as t } from "../../MediaSearch.js";
+
 export class OpenNetworkStreamDialog {
   constructor({ workspaceState, playbackController, appClient }) {
     this.state = workspaceState;
@@ -11,14 +13,15 @@ export class OpenNetworkStreamDialog {
 
   _render() {
     this.element.innerHTML = `
-      <div class="media-modal-box">
+      <div class="media-modal-box" role="dialog" aria-modal="true">
         <div class="media-modal-header">
-          <h3 class="media-modal-title"><i class="bi bi-link-45deg"></i> Open Network Stream</h3>
-          <button type="button" class="media-btn-icon media-modal-close"><i class="bi bi-x-lg"></i></button>
+          <h3 class="media-modal-title"><i class="bi bi-link-45deg"></i> ${esc(t("Open Network Stream"))}</h3>
+          <button type="button" class="media-btn-icon media-modal-close" title="Close" data-i18n-title="Close"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="media-modal-body">
           <p class="media-modal-desc" data-i18n="Enter an HTTP, HTTPS, or HLS (.m3u8) audio/video streaming URL or online playlist:">Enter an HTTP, HTTPS, or HLS (.m3u8) audio/video streaming URL or online playlist:</p>
           <input type="url" class="media-modal-input media-input-stream-url" placeholder="https://example.com/live/stream.m3u8" autofocus>
+          <p class="media-form-status" role="alert"></p>
         </div>
         <div class="media-modal-footer">
           <button type="button" class="media-btn media-btn-ghost media-modal-cancel" data-i18n="Cancel">Cancel</button>
@@ -57,8 +60,9 @@ export class OpenNetworkStreamDialog {
 }
 
 export class AddRadioStationDialog {
-  constructor({ workspaceState, appClient }) {
+  constructor({ workspaceState, workspaceController, appClient }) {
     this.state = workspaceState;
+    this.workspace = workspaceController;
     this.appClient = appClient;
     this.element = document.createElement("div");
     this.element.className = "media-modal-backdrop";
@@ -68,10 +72,10 @@ export class AddRadioStationDialog {
 
   _render() {
     this.element.innerHTML = `
-      <div class="media-modal-box">
+      <div class="media-modal-box" role="dialog" aria-modal="true">
         <div class="media-modal-header">
-          <h3 class="media-modal-title"><i class="bi bi-broadcast-pin"></i> Add Custom Radio Station</h3>
-          <button type="button" class="media-btn-icon media-modal-close"><i class="bi bi-x-lg"></i></button>
+          <h3 class="media-modal-title"><i class="bi bi-broadcast-pin"></i> ${esc(t("Add Custom Radio Station"))}</h3>
+          <button type="button" class="media-btn-icon media-modal-close" title="Close" data-i18n-title="Close"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="media-modal-body">
           <div class="media-form-group">
@@ -86,6 +90,7 @@ export class AddRadioStationDialog {
             <label data-i18n="Genre / Tag (optional)">Genre / Tag (optional)</label>
             <input type="text" class="media-modal-input media-input-radio-genre" placeholder="e.g. Jazz, Rock, News" data-i18n-placeholder="e.g. Jazz, Rock, News">
           </div>
+          <p class="media-form-status" role="alert"></p>
         </div>
         <div class="media-modal-footer">
           <button type="button" class="media-btn media-btn-ghost media-modal-cancel" data-i18n="Cancel">Cancel</button>
@@ -113,11 +118,17 @@ export class AddRadioStationDialog {
 
       if (!name || !url) return;
 
-      await this.appClient.rpc("MediaRpc.addManualStation", { name, url, genre });
+      try { await this.appClient.rpc("MediaRpc.addManualStation", { name, url, genre }); }
+      catch { this.element.querySelector(".media-form-status").textContent = t("The station could not be added. Check the address, then try again."); return; }
       this.state.closeModal();
+      await this.workspace?.refreshView?.();
     };
 
     saveBtn?.addEventListener("click", doSave);
+    for (const input of [nameInput, urlInput, genreInput]) input?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") doSave();
+      if (e.key === "Escape") this.state.closeModal();
+    });
     cancelBtn?.addEventListener("click", () => this.state.closeModal());
     closeBtn?.addEventListener("click", () => this.state.closeModal());
   }
@@ -136,10 +147,10 @@ export class CreatePlaylistDialog {
 
   _render() {
     this.element.innerHTML = `
-      <div class="media-modal-box">
+      <div class="media-modal-box" role="dialog" aria-modal="true">
         <div class="media-modal-header">
-          <h3 class="media-modal-title"><i class="bi bi-plus-square"></i> New Playlist</h3>
-          <button type="button" class="media-btn-icon media-modal-close"><i class="bi bi-x-lg"></i></button>
+          <h3 class="media-modal-title"><i class="bi bi-plus-square"></i> ${esc(t("New Playlist"))}</h3>
+          <button type="button" class="media-btn-icon media-modal-close" title="Close" data-i18n-title="Close"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="media-modal-body">
           <div class="media-form-group">
@@ -150,6 +161,7 @@ export class CreatePlaylistDialog {
             <label data-i18n="Description (optional)">Description (optional)</label>
             <input type="text" class="media-modal-input media-input-pl-desc" placeholder="Brief description" data-i18n-placeholder="Brief description">
           </div>
+          <p class="media-form-status" role="alert"></p>
         </div>
         <div class="media-modal-footer">
           <button type="button" class="media-btn media-btn-ghost media-modal-cancel" data-i18n="Cancel">Cancel</button>
@@ -174,7 +186,9 @@ export class CreatePlaylistDialog {
       const description = descInput.value.trim();
       if (!name) return;
 
-      const pl = await this.appClient.rpc("MediaRpc.createPlaylist", { name, description });
+      let pl;
+      try { pl = await this.appClient.rpc("MediaRpc.createPlaylist", { name, description }); }
+      catch { this.element.querySelector(".media-form-status").textContent = t("The playlist could not be created. Try again."); return; }
       await this.workspace.refreshPlaylists?.();
       this.state.closeModal();
       if (pl?.id) {

@@ -187,7 +187,10 @@ export default class CaptureService extends BaseService {
       write({ t: Number(subscribed.t), type: "windows", views: (views?.views || []).filter(v => v.toplevel).map(v => ({ id: v.id, appId: v.appId, title: v.title, x: v.x, y: v.y, width: v.width, height: v.height, output: v.output, activated: v.activated, minimized: v.minimized })) });
       write({ t: this.now(take), type: "sync", kind: "take-start", take: take.id });
       take.unobserve = await this.observeTransients(take).catch(() => null);
-      take.recorder = this.recorderFactory({});
+      take.recorder = this.recorderFactory({ onScreen: ({ on, offMs }) => {
+        take.write({ t: this.now(take), type: "screen", on });
+        take.screenOffMs = (take.screenOffMs || 0) + offMs;
+      } });
       const started = await take.recorder.start({ command: RECORDER_COMMAND, args: takeArguments({ video, audio, cursor, fps, maxSeconds, pipeline }), env: this.waylandEnv(), filePath: path.join(dir, "video.mp4") });
       take.recording = started;
       take.state = "recording";
@@ -253,6 +256,7 @@ export default class CaptureService extends BaseService {
     if (shortBy) Object.assign(quality, { ok: false, short: shortBy });
     const warnings = [];
     if (shortBy) warnings.push(`the video is ${shortBy.video} s but the take ran ${shortBy.take} s: frames stopped arriving about ${shortBy.video} s in; retake`);
+    if (take.screenOffMs) warnings.push(`the screen was off for ${Math.round(take.screenOffMs / 1000)} s during the take: nothing new was recorded then; retake`);
     if (finalized.action === "kept") warnings.push(`the take was kept as recorded (not compacted${take.video === "none" ? "" : " or retimed"}): ${finalized.error}`);
     if (quality.blackRatio >= 0.5) warnings.push(`the video is black for ${quality.blackSeconds} of ${quality.duration} s: the screen cast probably never delivered frames; retake`);
     const manifest = {

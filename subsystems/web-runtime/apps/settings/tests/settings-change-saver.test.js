@@ -33,7 +33,7 @@ function shellFixture({ immediate = false, save } = {}) {
   panel.save = save || (async () => { panel.saves += 1; return { success: true }; });
   Object.assign(shell, {
     activeTab: "appearance", panelsMetadata: [{ id: "appearance", immediate }], activePanelInstance: panel, config: {},
-    log: { warn() {}, info() {}, error() {} }, t: (key, p) => key.replace("{reason}", p?.reason ?? ""), element: { querySelector: () => ({}) },
+    log: { warn() {}, info() {}, error() {} }, t: (key, p) => key.replace(/\{(\w+)\}/gu, (_m, name) => p?.[name] ?? ""), element: { querySelector: () => ({}) },
     showStatus: (text, type) => statuses.push({ text, type }), loadTabSettings: async () => { reloads += 1; },
   });
   shell.changeSaver.delayMs = 10;
@@ -74,10 +74,20 @@ test("a control that is not a form field saves through shell.changed()", async (
   assert.equal(panel.saves, 1);
 });
 
-test("a failed save says why and shows the stored values again", async () => {
+const SAID = "Could not save that change. Try again in a moment.";
+
+test("a page's own reason is shown; a program's text is not", async () => {
+  const { PersonError } = await import("../src/client/components/OperationError.js");
+  const { shell, statuses, reloads } = shellFixture({ save: async () => { throw new PersonError("That name is taken."); } });
+  assert.equal(await shell.save(), false);
+  assert.deepEqual(statuses.at(-1), { text: "Couldn't save: That name is taken.", type: "error" });
+  assert.equal(reloads(), 1);
+});
+
+test("a failed save is said in our words and shows the stored values again", async () => {
   const { shell, statuses, reloads } = shellFixture({ save: async () => { throw new Error("permission denied"); } });
   assert.equal(await shell.save(), false);
-  assert.deepEqual(statuses.at(-1), { text: "Couldn't save: permission denied", type: "error" });
+  assert.deepEqual(statuses.at(-1), { text: SAID, type: "error" });
   assert.equal(reloads(), 1, "the page is reloaded from what is stored");
   assert.equal(shell.changeSaver.lastResult.ok, false);
   assert.equal(shell.changeSaver.lastResult.error, "permission denied");
@@ -86,7 +96,7 @@ test("a failed save says why and shows the stored values again", async () => {
 test("a save that reports success:false is a failure too", async () => {
   const { shell, statuses } = shellFixture({ save: async () => ({ success: false, error: "busy" }) });
   assert.equal(await shell.save(), false);
-  assert.equal(statuses.at(-1).text, "Couldn't save: busy");
+  assert.equal(statuses.at(-1).text, SAID);
 });
 
 test("a display change the person reverted is not reported as saved", async () => {
@@ -126,7 +136,7 @@ test("a page that saves itself is not saved again by the shell, but gets the sam
   await shell.changeSaver.watch("OSConfigurationRpc.setSetting", Promise.resolve({ ok: true }));
   assert.deepEqual(statuses.at(-1), { text: "Saved", type: "success" });
   await shell.changeSaver.watch("OSConfigurationRpc.setSetting", Promise.resolve({ ok: false, error: "out of range" }));
-  assert.deepEqual(statuses.at(-1), { text: "Couldn't save: out of range", type: "error" });
+  assert.deepEqual(statuses.at(-1), { text: SAID, type: "error" });
 });
 
 test("a page writing on its own (no recent change by a person) shows nothing", async () => {

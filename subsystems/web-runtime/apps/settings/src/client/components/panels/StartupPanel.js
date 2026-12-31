@@ -1,3 +1,4 @@
+import { appName, appNameMark } from "@appmage/app-sdk/app-name";
 import { escapeHtml } from "@appmage/app-sdk";
 export default class StartupPanel {
   get log() {
@@ -35,12 +36,8 @@ export default class StartupPanel {
       this.listFailed = true;
     }
     // Web apps and installed apps: start at login, tray icon, close/minimize to the tray.
-    try {
-      this.windowApps = (await shell.rpc("AppWindowOptionsRpc.list", {}))?.apps || [];
-    } catch (err) {
-      this.log.warn("Failed to query app window options:", err);
-      this.windowApps = [];
-    }
+    // Not caught: the shell offers to read the page again, instead of a page without them.
+    this.windowApps = (await shell.rpc("AppWindowOptionsRpc.list", {}))?.apps || [];
 
     container.innerHTML = `
       <div class="settings-group glass">
@@ -92,7 +89,7 @@ export default class StartupPanel {
               <div style="text-align: start; display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1;">
                 <div style="font-size: calc(var(--os-text-base) * 1.571); color: var(--os-accent, var(--bs-primary));"><i class="bi bi-play-circle-fill"></i></div>
                 <div style="min-width: 0; flex: 1;">
-                  <div style="font-weight: 700; font-size: var(--os-text-base); color: var(--os-text-primary, var(--bs-heading-color));">${shell.escapeHtml(app.name)}</div>
+                  <div style="font-weight: 700; font-size: var(--os-text-base); color: var(--os-text-primary, var(--bs-heading-color));" ${appNameMark(app)}>${shell.escapeHtml(appName(app, (text) => shell.t(text)))}</div>
                   <div style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color)); font-family: var(--app-font-terminal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${shell.escapeHtml(app.exec)}</div>
                   ${app.comment ? `<div style="font-size: var(--os-text-2xs); color: var(--os-text-secondary, var(--bs-secondary-color)); margin-top: 2px;">${shell.escapeHtml(app.comment)}</div>` : ""}
                 </div>
@@ -104,8 +101,6 @@ export default class StartupPanel {
       </div>
       ${StartupPanel.renderWindowApps(shell, this.windowApps)}
     `;
-
-    this.bindEvents(shell, container);
   }
 
   /** The options each web app and installed app has, in the order of the window menu. */
@@ -122,7 +117,7 @@ export default class StartupPanel {
     const esc = (value) => shell.escapeHtml(String(value ?? ""));
     const rows = apps.map((app) => `
       <div class="settings-row startup-window-app" data-app-id="${esc(app.appId)}" style="padding: 12px 20px; flex-wrap: wrap; gap: 10px;">
-        <div style="font-weight: 700; font-size: var(--os-text-base); color: var(--os-text-primary, var(--bs-heading-color)); min-width: 160px;">${esc(app.name)}</div>
+        <div style="font-weight: 700; font-size: var(--os-text-base); color: var(--os-text-primary, var(--bs-heading-color)); min-width: 160px;" data-i18n-skip>${esc(app.name)}</div>
         <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
           ${StartupPanel.WINDOW_OPTIONS.map(([name, label]) => {
             const needsTray = name === "closeToTray" || name === "minimizeToTray";
@@ -142,6 +137,12 @@ export default class StartupPanel {
       </div>`;
   }
 
+  /** Draws the page again with its controls bound. render() only draws: the shell binds what it draws. */
+  async redraw(shell, container) {
+    await this.render(shell, container);
+    await this.bindEvents(shell, container);
+  }
+
   async bindEvents(shell, container) {
     const showAddBtn = container.querySelector("#btn-show-add-startup");
     const cancelAddBtn = container.querySelector("#btn-cancel-add-startup");
@@ -149,7 +150,7 @@ export default class StartupPanel {
     const formContainer = container.querySelector("#add-startup-form-container");
     const errorDiv = container.querySelector("#startup-error");
 
-    container.querySelector("#btn-retry-startup")?.addEventListener("click", () => this.render(shell, container));
+    container.querySelector("#btn-retry-startup")?.addEventListener("click", () => this.redraw(shell, container));
 
     if (showAddBtn) {
       showAddBtn.addEventListener("click", () => {
@@ -185,9 +186,10 @@ export default class StartupPanel {
         try {
           await shell.rpc("SystemRpc.addStartupApp", { name, exec: execCmd, comment });
           this.activeAddForm = false;
-          await this.render(shell, container);
+          await this.redraw(shell, container);
         } catch (err) {
-          if (errorDiv) errorDiv.textContent = `${shell.t("Error adding application")}: ${err.message}`;
+          this.log.warn("Startup application not added", { error: err?.message });
+          if (errorDiv) errorDiv.textContent = shell.t(err?.code === "INVALID_COMMAND_INPUT" ? "This command can't be started at login. Write it on one line." : "The application was not added. Try again.");
         }
       });
     }
@@ -197,11 +199,13 @@ export default class StartupPanel {
         const appId = input.getAttribute("data-app-id");
         const option = input.getAttribute("data-option");
         try {
-          await shell.rpc("AppWindowOptionsRpc.set", { appId, options: { [option]: input.checked } });
-          await this.render(shell, container);
+          const result = await shell.rpc("AppWindowOptionsRpc.set", { appId, options: { [option]: input.checked } });
+          if (result?.ok === false) throw new Error(result.error || "Refused");
+          await this.redraw(shell, container);
         } catch (err) {
           input.checked = !input.checked;
-          shell.showStatus?.(`${shell.t("Could not change the app's option")}: ${err.message}`, "error");
+          this.log.warn("App window option not changed", { appId, option, error: err?.message });
+          shell.showStatus?.(shell.t("Could not save that change."), "error");
         }
       });
     });
@@ -211,9 +215,10 @@ export default class StartupPanel {
         const id = btn.getAttribute("data-id");
         try {
           await shell.rpc("SystemRpc.removeStartupApp", { id });
-          await this.render(shell, container);
+          await this.redraw(shell, container);
         } catch (err) {
-          shell.showStatus?.(`${shell.t("Failed to remove startup application")}: ${err.message}`, "error");
+          this.log.warn("Startup application not removed", { id, error: err?.message });
+          shell.showStatus?.(shell.t("The application still starts at login. Try again."), "error");
         }
       });
     });

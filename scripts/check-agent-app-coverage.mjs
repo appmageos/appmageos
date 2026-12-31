@@ -1,23 +1,25 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {readQualificationPlan} from "./lib/app-qualification-plan.mjs";
+import { askedProblems, closedProblems } from "./lib/asked-and-closed-jobs.mjs";
 import { readAgentSources } from "./lib/agent-catalogue-sources.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const release = "0.2.0";
+// The version being built, from the one file that names it.
+const release = readFileSync(path.join(repositoryRoot, "mkosi.version"), "utf8").trim();
 const hash = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const jobIdPattern = /^[a-z][a-z0-9._-]+$/u;
 const executionKinds = new Set(["command", "rpc", "semantic-command", "semantic-control", "ui-fallback"]);
 const verificationKinds = new Set(["command", "rpc", "semantic-state", "reviewed-ui"]);
-const permissionKinds = new Set(["read", "local-write", "external-write", "communication", "privileged"]);
+const permissionKinds = new Set(["read", "local-write", "external-write", "communication", "destructive", "privileged"]);
 
 async function declaredFile(root, relative, tracked) {
   if (typeof relative !== "string" || !relative || path.isAbsolute(relative) || relative.includes("\\") || relative.split("/").includes("..")) {
@@ -132,6 +134,7 @@ export async function auditApp(app, contracts, options = {}) {
     }
     const executionContract = contractValue(app, job.execution?.kind, job.execution?.reference, contracts);
     const verificationContract = contractValue(app, job.verification?.kind, job.verification?.reference, contracts);
+    findings.push(...askedProblems(job, executionContract, contracts.rpc?.methods));
     const executionDigest = executionContract ? hash(JSON.stringify(executionContract)) : null;
     const verificationDigest = verificationContract ? hash(JSON.stringify(verificationContract)) : null;
     if (options.phase === "prebuild") continue;
@@ -159,7 +162,8 @@ export async function auditApp(app, contracts, options = {}) {
     }
     ids.add(excluded.id);
     if (!excluded.summary || !excluded.reason) findings.push(`${excluded.id}: unsupported goal and reason required`);
-    if (excluded.nonJobCapability === true) {
+    if (excluded.closed !== undefined) findings.push(...closedProblems(excluded, contracts.rpc?.methods, (file) => readFileSync(path.join(root, file), "utf8")));
+    else if (excluded.nonJobCapability === true) {
       if (excluded.semanticCapability !== "app.menu.invoke") findings.push(`${excluded.id}: only generic app.menu.invoke may be a non-job capability`);
     } else {
       findings.push(`${excluded.id}: unsupported user job blocks release qualification`);

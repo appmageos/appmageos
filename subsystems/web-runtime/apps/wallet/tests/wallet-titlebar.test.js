@@ -46,7 +46,7 @@ test("what the bar shows follows the selected keyring: name, and search/Lock/Add
   const shut = wallet({ locked: true });
   try {
     const spec = open.titlebarSpec();
-    assert.equal(spec.title.text(), "Work");
+    assert.deepEqual(spec.title.text(), { name: "Work" }, "a name, shown as written");
     assert.deepEqual(shownIds(spec), ["wallet.search.set", "wallet.database.lock", "wallet.credential.compose.request"]);
     open.searchQuery = "mail";
     assert.equal(spec.center.value(), "mail", "the bar's search shows the query, whoever set it");

@@ -19,6 +19,8 @@ function fixture() {
     if (args.includes("fetch-tool")) return { stdout: "100" };
   } });
   runtime.preflight = async () => {};
+  // What a start checks about the network is in box-network-guard.test.js.
+  runtime.startOnly = id => runtime.run(["start", id]);
   return { box, runtime, calls, worker };
 }
 

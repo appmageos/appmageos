@@ -44,6 +44,27 @@ test("all settings panels conform to the modern standalone panel contract", asyn
 
     const instance = new PanelClass();
     assert.strictEqual(typeof instance.render, "function", `${file} instance must implement render(shell, container)`);
-    assert.strictEqual(typeof instance.save, "function", `${file} instance must implement save(shell)`);
+    // A page either saves through the shell (SettingsChangeSaver calls save) or says that it saves each change itself.
+    // With neither, a changed control would keep nothing and say nothing.
+    assert.ok(typeof instance.save === "function" || PanelClass.immediate === true, `${file} must implement save(shell) or declare static immediate = true`);
   }
+});
+
+// The shell binds a page after it drew it. A page whose render() bound them too did everything a person pressed twice:
+// two recorder windows for one shortcut, a password changed twice, a startup app removed and then "not found".
+test("a page's render() only draws: its controls are bound once, by the shell or its own redraw()", async () => {
+  for (const file of fs.readdirSync(settingsDir).filter((name) => name.endsWith("Panel.js"))) {
+    const source = fs.readFileSync(path.join(settingsDir, file), "utf8");
+    const render = /\n  async render\([\s\S]*?\n  \}\n/u.exec(source)?.[0] || "";
+    assert.doesNotMatch(render, /this\.bindEvents\(/u, `${file}: render() binds its controls; the shell binds them again`);
+  }
+});
+
+// Only a PersonError's words reach the status line (OperationError.js): a sentence thrown as a plain Error is just logged.
+// These four show the text of such an error in their own dialog.
+const OWN_DIALOGS = new Set(["BackupPanel.js", "CloudDrivesPanel.js", "OnlineAccountsPanel.js", "SyncPanel.js"]);
+
+test("a page's own sentence about a failure is a PersonError, so the person reads it", () => {
+  for (const file of fs.readdirSync(settingsDir, { recursive: true }).filter((name) => name.endsWith(".js") && !OWN_DIALOGS.has(name)))
+    assert.doesNotMatch(fs.readFileSync(path.join(settingsDir, file), "utf8"), /new Error\((?:\w+\.)*t\(/u, `${file}: throw new PersonError(...)`);
 });

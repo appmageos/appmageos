@@ -7,12 +7,13 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
 use tokio_tungstenite::tungstenite::Message;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::control::protocol::DisplayTarget;
 use crate::session::capabilities::SourceCapabilities;
 use crate::session::state::SessionState;
-use crate::source::monitors::Change;
+use crate::source::captures::CaptureError;
+use crate::source::monitors::{self, Change, View};
 use crate::source::traits::StreamSource;
 use crate::webrtc::transport::{end_session, WebRtcTransport, EXIT_MEDIA_FAILED, START_TIMEOUT};
 
@@ -71,6 +72,24 @@ pub enum SignalingMessage {
         monitor: String,
         reason: String,
     },
+    /// The monitors of this computer, after `worker-ready` and whenever they or the view change.
+    #[serde(rename = "monitors")]
+    Monitors {
+        list: serde_json::Value,
+        /// Name of the monitor shown; null while all are.
+        shown: Option<String>,
+        all: bool,
+        following: bool,
+    },
+    /// Answer to `view-monitor`.
+    #[serde(rename = "view-monitor-result")]
+    ViewMonitorResult {
+        ok: bool,
+        shown: Option<String>,
+        all: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        code: String,
+    },
     /// Answer to `stream-pause`: whether the video is off now.
     #[serde(rename = "stream-paused")]
     StreamPaused {
@@ -99,6 +118,8 @@ fn default_dpr() -> f64 {
 /// Proxies on the way to the portal cut a connection on which nothing was said for about two minutes, and a session says
 /// nothing here while its video runs directly between the two computers.
 const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+/// How often the monitor in use is asked for while the viewer follows it.
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 async fn next_change(watch: &mut Option<mpsc::Receiver<Change>>) -> Option<Change> {
     match watch {
@@ -118,6 +139,29 @@ pub struct SignalingClient {
     /// The viewer that asked for no video has left: the next one starts with video.
     pause_is_over: bool,
     replies: Option<mpsc::Sender<SignalingMessage>>,
+    monitor_watch: Option<mpsc::Receiver<Change>>,
+    /// The view goes with the monitor in use.
+    following: bool,
+    /// A monitor that could not be shown: following does not try it again and again.
+    refused: Option<String>,
+}
+
+/// What `view-monitor` asks for; None when it makes no sense.
+#[derive(Debug, PartialEq)]
+enum Wish {
+    Follow,
+    Show(View),
+}
+
+fn wish(message: &serde_json::Value) -> Option<Wish> {
+    let is = |key: &str| message.get(key).and_then(|v| v.as_bool()) == Some(true);
+    if is("follow") {
+        Some(Wish::Follow)
+    } else if is("all") {
+        Some(Wish::Show(View::All))
+    } else {
+        message.get("name").and_then(|v| v.as_str()).filter(|name| !name.is_empty()).map(|name| Wish::Show(View::Named(name.into())))
+    }
 }
 
 impl SignalingClient {
@@ -140,6 +184,9 @@ impl SignalingClient {
             source,
             pause_is_over: false,
             replies: None,
+            monitor_watch: None,
+            following: false,
+            refused: None,
         }
     }
 
@@ -153,9 +200,10 @@ impl SignalingClient {
 
         let (mut write, mut read) = ws_stream.split();
 
-        let (source_type, gestures, monitor, mut monitor_watch) = {
+        let (source_type, gestures, monitor, choice) = {
             let mut source = self.source.lock().await;
-            (source.source_type().to_string(), source.takes_gestures().await, source.monitor(), source.take_monitor_watch())
+            self.monitor_watch = source.take_monitor_watch();
+            (source.source_type().to_string(), source.takes_gestures().await, source.monitor(), source.monitor_choice())
         };
         let relative_pointer = source_type != "spice";
         // Only these sources pass input on to appmage-remote-inputd.
@@ -187,7 +235,9 @@ impl SignalingClient {
                 // `stream-pause` is understood, also before the first offer.
                 "streamPause": true,
                 // The name of the monitor shown; null for a VM or before signing in.
-                "monitor": monitor
+                "monitor": monitor,
+                // `view-monitor` is understood, and `monitors` tells what there is to choose.
+                "monitorChoice": choice
             }
         });
         write
@@ -222,10 +272,14 @@ impl SignalingClient {
             return Err(reason);
         }
 
+        self.tell_monitors().await;
+
         // Signaling message pump
         let fatal = self.transport.fatal_signal();
         let mut ping = tokio::time::interval(PING_EVERY);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut follow = tokio::time::interval(FOLLOW_EVERY);
+        follow.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = ping.tick() => {
@@ -238,9 +292,21 @@ impl SignalingClient {
                 _ = fatal.notified() => {
                     return Err("media failed; session ended".to_string());
                 }
-                Some(change) = next_change(&mut monitor_watch) => {
+                _ = follow.tick(), if self.following => self.follow().await?,
+                Some(change) = next_change(&mut self.monitor_watch) => {
+                    if change == Change::Others {
+                        self.refused = None;
+                        // The picture of all monitors is made anew: one came, went or moved.
+                        if self.source.lock().await.view() == View::All {
+                            if let Err((error, _)) = self.show(View::All).await {
+                                return Err(format!("the monitors changed and cannot be shown: {error}"));
+                            }
+                        }
+                        self.tell_monitors().await;
+                        continue;
+                    }
                     let notice = SignalingMessage::MonitorChanged {
-                        monitor: monitor.clone().unwrap_or_default(),
+                        monitor: self.source.lock().await.monitor().unwrap_or_default(),
                         reason: change.name().to_string(),
                     };
                     if let Ok(json) = serde_json::to_string(&notice) {
@@ -376,6 +442,28 @@ impl SignalingClient {
                     let _ = replies.try_send(SignalingMessage::StreamPaused { paused });
                 }
             }
+            "view-monitor" => {
+                self.following = false;
+                self.refused = None;
+                let result = match wish(payload) {
+                    _ if !self.source.lock().await.monitor_choice() => Err("monitor-not-shown"),
+                    None => Err("monitor-not-shown"),
+                    Some(Wish::Follow) => {
+                        self.following = true;
+                        self.follow().await?;
+                        Ok(())
+                    }
+                    Some(Wish::Show(view)) => match self.show(view).await {
+                        Ok(()) => Ok(()),
+                        Err((error, true)) => return self.end_broken(error.to_string()),
+                        Err((error, false)) => Err(error.code()),
+                    },
+                };
+                let (shown, all) = self.shown().await;
+                info!(sessionId = %self.session_id, monitor = ?shown, all, following = self.following, error = ?result.err(), "The viewer chose what to see");
+                self.reply(SignalingMessage::ViewMonitorResult { ok: result.is_ok(), shown, all, code: result.err().unwrap_or_default().into() });
+                self.tell_monitors().await;
+            }
             "keyframe-request" => {
                 info!(sessionId = %self.session_id, "Browser requested a recovery keyframe");
                 self.transport.request_keyframe().await?;
@@ -401,6 +489,73 @@ impl SignalingClient {
     }
 }
 
+impl SignalingClient {
+    fn reply(&self, message: SignalingMessage) {
+        if let Some(replies) = &self.replies {
+            let _ = replies.try_send(message);
+        }
+    }
+
+    async fn shown(&self) -> (Option<String>, bool) {
+        let source = self.source.lock().await;
+        (source.monitor(), source.view() == View::All)
+    }
+
+    async fn tell_monitors(&self) {
+        if !self.source.lock().await.monitor_choice() {
+            return;
+        }
+        let Ok(list) = tokio::task::spawn_blocking(|| {
+            let connected = monitors::connected();
+            let main = monitors::main_monitor(&connected, monitors::chosen_main().as_deref()).map(|monitor| monitor.name.clone());
+            monitors::describe(&connected, main.as_deref())
+        }).await else { return };
+        let (shown, all) = self.shown().await;
+        self.reply(SignalingMessage::Monitors { list, shown, all, following: self.following });
+    }
+
+    /// Changes the view. Asking for a monitor that is shown already changes nothing.
+    async fn show(&mut self, view: View) -> Result<(), (CaptureError, bool)> {
+        if let View::Named(name) = &view {
+            if self.source.lock().await.monitor().as_ref() == Some(name) {
+                return Ok(());
+            }
+        }
+        self.transport.show(view).await?;
+        self.monitor_watch = self.source.lock().await.take_monitor_watch();
+        Ok(())
+    }
+
+    /// Goes to the monitor in use, when it is another one than is shown.
+    async fn follow(&mut self) -> Result<(), String> {
+        let Some(display) = self.source.lock().await.captured_display() else { return Ok(()) };
+        let active = match crate::source::repaint::active_monitor(&display).await {
+            Ok(Some(name)) if self.refused.as_ref() != Some(&name) && self.shown().await.0.as_ref() != Some(&name) => name,
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                debug!(sessionId = %self.session_id, %error, "The desktop does not say which monitor is in use");
+                return Ok(());
+            }
+        };
+        match self.show(View::Named(active.clone())).await {
+            Ok(()) => self.tell_monitors().await,
+            Err((error, true)) => return self.end_broken(error.to_string()),
+            Err((error, false)) => {
+                warn!(sessionId = %self.session_id, monitor = %active, %error, "Could not follow to the monitor in use");
+                self.refused = Some(active);
+            }
+        }
+        Ok(())
+    }
+
+    /// The video cannot go on: the next worker starts it anew.
+    fn end_broken(&self, reason: String) -> Result<(), String> {
+        error!(sessionId = %self.session_id, %reason, "The picture could not change to another monitor; exiting for a fresh worker");
+        end_session(&self.transport.fatal_signal(), EXIT_MEDIA_FAILED);
+        Err(reason)
+    }
+}
+
 /// The request that opens the relay's socket. The token goes in a header: an address is written to the logs of
 /// every server on the way.
 fn relay_request(url: &str, token: &str) -> Result<Request, String> {
@@ -419,6 +574,21 @@ fn relay_request(url: &str, token: &str) -> Result<Request, String> {
 /// Chooses the crypto for `wss://` once per process; a second call changes nothing.
 fn use_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    #[test]
+    fn understands_what_the_viewer_wants_to_see() {
+        let ask = |json: serde_json::Value| wish(&json);
+        assert_eq!(ask(serde_json::json!({ "name": "DP-1" })), Some(Wish::Show(View::Named("DP-1".into()))));
+        assert_eq!(ask(serde_json::json!({ "all": true })), Some(Wish::Show(View::All)));
+        assert_eq!(ask(serde_json::json!({ "follow": true, "name": "DP-1" })), Some(Wish::Follow));
+        assert_eq!(ask(serde_json::json!({ "all": false, "name": "" })), None);
+        assert_eq!(ask(serde_json::json!({ "name": 1 })), None);
+    }
 }
 
 #[cfg(test)]

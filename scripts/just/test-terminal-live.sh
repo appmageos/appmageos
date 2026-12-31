@@ -10,6 +10,7 @@ fi
 instance="$1"; uid="$2"; mode="${3:-}"
 if [[ -n "$mode" && "$mode" != "human-paste" && "$mode" != "restore" && "$mode" != "tabs" ]]; then echo "Unsupported argument '$mode': the options are human-paste, restore and tabs" >&2; exit 2; fi
 just write --instance "$instance" /tmp/appmage-live-lib.mjs scripts/test/appmage-live-lib.mjs
+just write --instance "$instance" /tmp/real-hands.mjs scripts/test/real-hands.mjs
 just write --instance "$instance" /tmp/appmage-terminal-live.mjs scripts/test/terminal-live-contract.mjs
 if [[ "$mode" == "tabs" ]]; then
   # retained artifact: the exact result line, written once after the script's own cleanup, with its sha256

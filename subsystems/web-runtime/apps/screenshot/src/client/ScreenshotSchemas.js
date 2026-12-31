@@ -1,3 +1,4 @@
+import { DOCUMENT_SCHEMA } from "@appmage/app-sdk";
 import { CAPTURE_MODES, MEDIA_TYPES } from "./ScreenshotModel.js";
 
 export const empty = {
@@ -88,11 +89,18 @@ export const regionSchema = {
   }
 };
 
+/** The person's camera in a recording. */
+const camera = {
+  camera: { type: "boolean" },
+  cameraName: { type: "string", maxLength: 128 },
+  cameraCorner: { type: "string", enum: ["bottom-right", "bottom-left", "top-right", "top-left"] }
+};
 export const captureSchema = {
   type: "object",
   additionalProperties: false,
   required: ["target"],
   properties: {
+    ...camera,
     target: targetSchema,
     type: {
       type: "string",
@@ -108,12 +116,12 @@ export const captureSchema = {
       properties: {
         x: {
           type: "integer",
-          minimum: 0,
+          minimum: -1000000,
           maximum: 1000000
         },
         y: {
           type: "integer",
-          minimum: 0,
+          minimum: -1000000,
           maximum: 1000000
         },
         width: {
@@ -170,15 +178,19 @@ export const delaySchema = {
   properties: { seconds: { type: "integer", minimum: 0, maximum: 10 } }
 };
 
+export const cameraSchema = { type: "object", additionalProperties: false, properties: camera };
+
 export const optionsSchema = {
   type: "object",
   additionalProperties: false,
   properties: {
     showCursor: { type: "boolean" },
+    recordCursor: { type: "boolean" },
     mic: { type: "boolean" },
     desktopAudio: { type: "boolean" },
     countdown: { type: "boolean" },
-    frame: { type: "boolean" }
+    frame: { type: "boolean" },
+    camera: { type: "boolean", enum: [false] }
   }
 };
 
@@ -221,4 +233,10 @@ export const editSaveSchema = {
   type: "object",
   additionalProperties: false,
   properties: { asCopy: { type: "boolean" } }
+};
+
+export const editCloseSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: { discardChanges: { type: "boolean" }, document: DOCUMENT_SCHEMA }
 };

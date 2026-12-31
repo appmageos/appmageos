@@ -13,6 +13,12 @@
     "options",
     "configuration"
   ],
+  "searchWords": {
+    "es": ["configuración", "preferencias", "opciones", "panel de control"],
+    "ar": ["إعدادات", "تفضيلات", "خيارات", "لوحة التحكم"],
+    "ta": ["விருப்பங்கள்", "கட்டுப்பாட்டுப் பலகம்", "செட்டிங்ஸ்"],
+    "hi": ["प्राथमिकताएँ", "विकल्प", "नियंत्रण कक्ष", "सेटिंग"]
+  },
   "launch": {
     "mode": "component",
     "allowElevatedLaunch": true,

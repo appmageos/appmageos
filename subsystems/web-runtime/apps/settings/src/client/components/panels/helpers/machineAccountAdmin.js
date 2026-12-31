@@ -34,6 +34,7 @@ export function machineLock(shell, status = null) {
 /** The usual lock affordance beside a locked control: the lock and, for an administrator, Unlock. */
 export function machineLockHtml(shell, lock, esc = escapeHtml) {
   if (!lock?.locked) return "";
+  // label-ok: our own words for the lock
   return ` <span class="oa-chip" data-testid="appmage-machine-locked"><i class="bi bi-lock-fill" aria-hidden="true"></i> ${esc(lock.text)}</span>`
     + (lock.canUnlock ? ` <button class="settings-btn" data-act="unlock-settings"><i class="bi bi-unlock-fill" aria-hidden="true"></i> ${esc(t(shell, "Unlock"))}</button>` : "");
 }
@@ -97,28 +98,6 @@ export function confirmLeave(shell, log = null) {
   if (typeof shell?.confirmDialog === "function") return shell.confirmDialog(message, { ...options, isDestructive: true });
   log?.warn?.("No OS dialog to confirm leaving the account; not leaving.");
   return Promise.resolve(false);
-}
-
-/**
- * Leave the account from any Settings panel (Portal Connection, AppMage Account): confirm, then
- * AppMageAccountRpc.releaseMachine with the unlock's approval. Signed in or not. Returns
- * { ok, cancelled?, result?, text?, error? }; every outcome is logged and has words to show.
- */
-export async function leaveAccount(shell, log = null) {
-  if (!(await confirmLeave(shell, log))) return { ok: false, cancelled: true };
-  let result;
-  try {
-    result = await machineAccountRpc(shell, "releaseMachine", {});
-  } catch (error) {
-    result = { ok: false, error: error?.message || String(error) };
-  }
-  if (!result || result.ok === false) {
-    const error = result?.error || t(shell, "That did not work.");
-    log?.warn?.("Leaving the account failed:", error);
-    return { ok: false, result, error };
-  }
-  log?.info?.("Left the AppMage Account", { portalNotified: result.portalNotified !== false });
-  return { ok: true, result, text: leaveOutcomeText(shell, result) };
 }
 
 /** The note for a sign-in that signed in for personal use only (no administrator approval). */

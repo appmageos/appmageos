@@ -1,10 +1,15 @@
+import { appName, appNameMark } from "@appmage/app-sdk/app-name";
 import { DesktopNotesWidget } from "../widgets/DesktopNotesWidget.js";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { centredWidgetX, migrateWidgetAlignment, parseFileUriList, removeWorkspaceItem, snapDesktopPoint, validatedDesktopGroupName, WIDGET_ALIGN_CENTER, WIDGET_ALIGN_MANUAL } from "../../DesktopCanvasModel.js";
-import { getEffectivePanelSettings } from "@appmage/app-sdk/presets";
+import { currentWorkspaceFor, getEffectivePanelSettings } from "@appmage/app-sdk/presets";
 import { destroyTelemetryCharts, updateTelemetryChart } from "@appmage/app-sdk/charts";
-import { contractError, fieldOwnsKey } from "@appmage/app-sdk/component";
-import { advanceWidgetTimer, clockWeatherContext, calendarWidgetState, validWidgetCalendarDate, validatedClockZones, validatedClockConfiguration, validatedSystemWidgetMetrics } from "../../DesktopWidgetModel.js";
+import { contractError, fieldOwnsKey, painted } from "@appmage/app-sdk/component";
+import { CalendarWidgetEvents, dayAgenda } from "../widgets/CalendarWidgetEvents.js";
+import { advanceWidgetTimer, followTimerAlarm, clockWeatherPlace, calendarWidgetState, validWidgetCalendarDate, validatedClockZones, validatedClockConfiguration, validatedQuickLinks, validatedSystemWidgetMetrics } from "../../DesktopWidgetModel.js";
+import { savedWeekStart, weekdayNames } from "../../DesktopCalendarModel.js";
+import { WeatherPlaceField } from "../widgets/WeatherPlaceField.js";
+import { QuickLinksField } from "../widgets/QuickLinksField.js";
 import { command, state } from "@appmage/app-sdk/component";
 import { noteSource } from "../../DesktopNoteModel.js";
 import { escapeHtml } from "@appmage/app-sdk/component";
@@ -13,6 +18,9 @@ import { launchTrackedApplication, verifyNativeApplication } from "../../Desktop
 import { createExtensionFrame, extensionId, EXTENSION_PREFIX } from "../extensions/ExtensionFrame.js";
 import { ExtensionDataFeeds } from "../extensions/ExtensionDataFeeds.js";
 import { shellSurfaceId } from "../../ShellSurface.js";
+import { openOrTell } from "../../OpenFailure.js";
+import { DesktopFiles } from "../../DesktopFiles.js";
+import { EMPTY_TEXT, ListPointer, SearchRun, withLateResults } from "../../SearchRun.js";
 
 const workspaceSchema = { type: "string", maxLength: 64 };
 const targetProperties = { widgetId: { type: "string", maxLength: 256 }, workspace: workspaceSchema };
@@ -33,21 +41,32 @@ const WIDGET_CATALOG = {
   timer: { title: "Timer", icon: "hourglass-split", w: 300, h: 220, minW: 250, minH: 180, maxW: 420, maxH: 320, fit: true },
   quicklinks: { title: "Quick Links", icon: "lightning-charge", w: 300, h: 230, minW: 250, minH: 180, maxW: 440, maxH: 360 }
 };
+/** What the calendar service says when events or calendars changed. */
+const CALENDAR_CHANGES = ["calendar-events-changed", "calendar-calendars-changed"];
 /** One line per widget for the Add widgets gallery (translation keys). */
 const WIDGET_DESCRIPTIONS = {
   search: "Find apps, files, contacts and quick answers",
   clock: "The time here and elsewhere, with local weather",
   calendar: "This month and today's events",
   world: "The time in the places you choose",
-  news: "Headlines from your feeds",
+  news: "Top stories from Hacker News",
   system: "Processor, memory and storage at a glance",
   systemgraphs: "Live usage graphs over time",
   notes: "A note or checklist on your desktop",
   timer: "A countdown for focus or cooking",
   quicklinks: "Open the apps you use most"
 };
+/** How long the desktop waits before it tries again to save a change that could not be saved. */
+const SAVE_RETRY_MS = 15_000;
+/** Why a widget's settings were refused, in words. The code stays in the command's answer. */
+const CONFIGURATION_REFUSALS = {
+  INVALID_TIME_ZONE: "One of the time zones isn't known. Write them like Europe/Madrid.",
+  PLACE_NOT_CHOSEN: "Look the place up and choose it from the list.",
+  STALE_TARGET: "The widget changed meanwhile. Open its settings again.",
+  TARGET_NOT_FOUND: "The widget changed meanwhile. Open its settings again."
+};
 const STARTER_WIDGETS = [
-  { id: "starter-clock", type: "clock", align: WIDGET_ALIGN_CENTER, x: 24, y: 48, w: 440, h: 170, zones: [Intl.DateTimeFormat().resolvedOptions().timeZone, "UTC"], showWeather: true, latitude: 12.9716, longitude: 77.5946, location: "Bengaluru" },
+  { id: "starter-clock", type: "clock", align: WIDGET_ALIGN_CENTER, x: 24, y: 48, w: 440, h: 170, zones: [Intl.DateTimeFormat().resolvedOptions().timeZone, "UTC"], showWeather: true },
   { id: "starter-search", type: "search", align: WIDGET_ALIGN_CENTER, x: 24, y: 224, w: 440, h: 56 }
 ];
 
@@ -78,21 +97,22 @@ const cssId = (id) => (globalThis.CSS?.escape ? globalThis.CSS.escape(String(id)
 export class OsDesktopCanvas extends DesktopComponentBase {
   static styles = `
   .os-desktop-canvas .desktop-widget.widget-system .widget-body{overflow:auto}.system-tiles.system-widget-controls{height:auto;margin-block-start:8px}.system-tiles.system-widget-controls button{padding:5px;gap:3px}.system-tiles.system-widget-controls i{font-size:var(--os-text-md)}
-  .os-desktop-canvas{position:absolute;inset:0;z-index:2;overflow:hidden;pointer-events:auto}.desktop-icons,.desktop-widgets,.desktop-groups{position:absolute;inset:0;pointer-events:none}.desktop-icon,.desktop-widget,.desktop-icon-group,.desktop-canvas-tools{pointer-events:auto;position:absolute}.desktop-canvas-tools{right:18px;bottom:18px;display:flex;gap:8px;opacity:.25;transition:opacity var(--os-motion-duration-base)}.desktop-canvas-tools:hover{opacity:1}.desktop-canvas-tools button{border:1px solid var(--os-border-color);background:var(--os-surface-overlay);color:var(--os-text-primary);border-radius:var(--os-radius-pill);padding:8px 12px}.desktop-delete-zone{pointer-events:none;position:absolute;z-index:20;left:50%;bottom:24px;translate:-50% 30px;opacity:0;display:flex;align-items:center;gap:10px;padding:12px 18px;border-radius:var(--os-radius-pill);background:color-mix(in srgb,var(--os-danger,#d33) 88%,var(--os-scrim-color));color:var(--os-on-color);box-shadow:var(--os-shadow-lg);transition:var(--os-motion-duration-fast)}.is-dragging .desktop-delete-zone{pointer-events:auto;translate:-50% 0;opacity:1}.desktop-composer{pointer-events:auto;position:absolute;z-index:30;inset:50% auto auto 50%;translate:-50% -50%;width:min(520px,calc(100vw - 40px));padding:16px;border:1px solid var(--os-border-color);border-radius:var(--os-radius-md);background:var(--os-surface-overlay);backdrop-filter:var(--os-surface-overlay-blur);box-shadow:var(--os-shadow-lg);color:var(--os-text-primary)}.desktop-composer header,.desktop-composer footer{display:flex;align-items:center;justify-content:space-between;gap:10px}.desktop-composer button,.desktop-composer input{border:1px solid var(--os-border-color);border-radius:var(--os-radius-sm);background:var(--os-surface-2);color:inherit;padding:9px 12px}.desktop-composer header button{border:0;background:transparent}.desktop-composer label{display:grid;gap:8px;margin:18px 0}.desktop-composer footer{justify-content:flex-end}.desktop-composer .primary{background:var(--os-accent);color:var(--os-on-color)}.widget-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-top:16px}.widget-gallery button{font:inherit;cursor:pointer}.widget-gallery .widget-tile-preview>i{font-size:calc(var(--os-text-base) * 2);color:var(--os-accent)}.desktop-icon{width:82px;min-height:78px;border:0;background:transparent;color:var(--os-on-color);text-shadow:0 1px 3px var(--os-shadow-color);display:flex;flex-direction:column;align-items:center;gap:5px;padding:7px;border-radius:var(--os-radius-sm)}.desktop-icon:hover,.desktop-icon:focus-visible{background:rgba(70,110,180,.42);outline:1px solid color-mix(in srgb, var(--os-on-color) 55%, transparent)}.desktop-icon i{font-size:calc(var(--os-text-base) * 2.571);color:#f7b33d;text-shadow:0 2px 5px color-mix(in srgb, var(--os-shadow-color) 25%, transparent)}.desktop-icon img{width:38px;height:38px;object-fit:contain}.desktop-icon span{font-size:var(--os-text-xs);max-width:100%;overflow:hidden;text-overflow:ellipsis}.desktop-icon-group{width:220px;min-height:100px;border:1px solid var(--os-border-color);border-radius:var(--os-radius-md);background:var(--os-surface-overlay);color:var(--os-text-primary);padding:10px}.desktop-icon-group header{display:flex;gap:8px;align-items:center;font-weight:700}.desktop-icon-group header span{flex:1}.desktop-icon-group>div{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px;font-size:var(--os-text-2xs);color:var(--os-text-secondary)}.desktop-icon-group>div span{padding:4px 7px;background:var(--os-surface-3);border-radius:var(--os-radius-sm)}.desktop-widget{border:1px solid var(--os-border-color);border-radius:var(--os-radius-lg,18px);background:var(--os-surface-overlay);backdrop-filter:var(--os-surface-overlay-blur);box-shadow:var(--os-shadow-lg);overflow:hidden;color:var(--os-text-primary)}.desktop-widget header{height:34px;padding:0 12px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--os-border-color);cursor:move;font-size:var(--os-text-xs);font-weight:700}.widget-body{height:calc(100% - 34px);padding:14px;overflow:auto}.widget-clock .widget-body{display:flex;flex-direction:column;justify-content:center}.widget-clock strong{font-size:calc(var(--os-text-base) * 3);line-height:1}.widget-clock span,.widget-body>span{margin-top:9px;color:var(--os-text-secondary);font-size:var(--os-text-xs)}.calendar-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}.calendar-grid em{font-size:calc(var(--os-text-base) * 0.714);color:var(--os-text-muted)}.calendar-grid b{padding:4px;font-size:var(--os-text-2xs);border-radius:50%}.calendar-grid .today{background:var(--os-accent);color:var(--os-on-color)}.widget-body h3{font-size:var(--os-text-base);margin:0 0 10px}.world-row{display:flex;justify-content:space-between;padding:7px 2px;border-bottom:1px solid var(--os-border-color);font-size:var(--os-text-xs)}.weather-main{display:flex;align-items:center;gap:12px}.weather-main i{font-size:calc(var(--os-text-base) * 2.429);color:#f5b942}.weather-main strong{font-size:calc(var(--os-text-base) * 2.714)}.news-row{display:flex;flex-direction:column;gap:2px;padding:7px 0;border-bottom:1px solid var(--os-border-color);color:inherit;text-decoration:none;font-size:var(--os-text-xs)}.news-row small{color:var(--os-text-muted)}.system-grid{display:grid;gap:10px;font-size:var(--os-text-xs)}.system-grid i{width:20px;color:var(--os-accent)}.widget-body.widget-extension-body{padding:0;overflow:hidden}.widget-notes{width:100%;height:100%;resize:none;border:0;outline:0;background:transparent;color:inherit;font:inherit}@media(max-width:900px){.desktop-widget{transform:scale(.9);transform-origin:top left}}:root[data-reduced-motion="true"] .desktop-widget,:root[data-reduced-motion="true"] .desktop-icon,:root[data-reduced-motion="true"] .desktop-delete-zone{transition:none!important}` +
+  .os-desktop-canvas{position:absolute;inset:0;z-index:2;overflow:hidden;pointer-events:auto}.desktop-icons,.desktop-widgets,.desktop-groups{position:absolute;inset:0;pointer-events:none}.desktop-icon,.desktop-widget,.desktop-icon-group,.desktop-canvas-tools{pointer-events:auto;position:absolute}.desktop-canvas-tools{right:18px;bottom:18px;display:flex;gap:8px;opacity:.25;transition:opacity var(--os-motion-duration-base)}.desktop-canvas-tools:hover{opacity:1}.desktop-canvas-tools button{border:1px solid var(--os-border-color);background:var(--os-surface-overlay);color:var(--os-text-primary);border-radius:var(--os-radius-pill);padding:8px 12px}.desktop-delete-zone{pointer-events:none;position:absolute;z-index:20;left:50%;bottom:24px;translate:-50% 30px;opacity:0;display:flex;align-items:center;gap:10px;padding:12px 18px;border-radius:var(--os-radius-pill);background:color-mix(in srgb,var(--os-danger,#d33) 88%,var(--os-scrim-color));color:var(--os-on-color);box-shadow:var(--os-shadow-lg);transition:var(--os-motion-duration-fast)}.is-dragging .desktop-delete-zone{pointer-events:auto;translate:-50% 0;opacity:1}.desktop-composer{pointer-events:auto;position:absolute;z-index:30;inset:50% auto auto 50%;translate:-50% -50%;width:min(520px,calc(100vw - 40px));padding:16px;border:1px solid var(--os-border-color);border-radius:var(--os-radius-md);background:var(--os-surface-overlay);backdrop-filter:var(--os-surface-overlay-blur);box-shadow:var(--os-shadow-lg);color:var(--os-text-primary)}.desktop-composer header,.desktop-composer footer{display:flex;align-items:center;justify-content:space-between;gap:10px}.desktop-composer button,.desktop-composer input{border:1px solid var(--os-border-color);border-radius:var(--os-radius-sm);background:var(--os-surface-2);color:inherit;padding:9px 12px}.desktop-composer header button{border:0;background:transparent}.desktop-composer label{display:grid;gap:8px;margin:18px 0}.desktop-composer footer{justify-content:flex-end}.desktop-composer .primary{background:var(--os-accent);color:var(--os-on-color)}.widget-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-top:16px}.widget-gallery button{font:inherit;cursor:pointer}.widget-gallery .widget-tile-preview>i{font-size:calc(var(--os-text-base) * 2);color:var(--os-accent)}.desktop-icon{width:82px;min-height:78px;border:0;background:transparent;color:var(--os-on-color);text-shadow:0 1px 3px var(--os-shadow-color);display:flex;flex-direction:column;align-items:center;gap:5px;padding:7px;border-radius:var(--os-radius-sm)}.desktop-icon:hover,.desktop-icon:focus-visible{background:rgba(70,110,180,.42);outline:1px solid color-mix(in srgb, var(--os-on-color) 55%, transparent)}.desktop-icon.is-selected{background:color-mix(in srgb,var(--os-accent) 42%,transparent);outline:1px solid var(--os-accent)}.desktop-selection-frame{position:absolute;z-index:1;pointer-events:none;box-sizing:border-box;border:1px solid var(--os-accent);background:color-mix(in srgb,var(--os-accent) 18%,transparent)}.desktop-icon i{font-size:calc(var(--os-text-base) * 2.571);color:#f7b33d;text-shadow:0 2px 5px color-mix(in srgb, var(--os-shadow-color) 25%, transparent)}.desktop-icon img{width:38px;height:38px;object-fit:contain}.desktop-icon span{font-size:var(--os-text-xs);max-width:100%;overflow:hidden;text-overflow:ellipsis}.desktop-icon-group{width:220px;min-height:100px;border:1px solid var(--os-border-color);border-radius:var(--os-radius-md);background:var(--os-surface-overlay);color:var(--os-text-primary);padding:10px}.desktop-icon-group header{display:flex;gap:8px;align-items:center;font-weight:700}.desktop-icon-group header span{flex:1}.desktop-icon-group>div{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px;font-size:var(--os-text-2xs);color:var(--os-text-secondary)}.desktop-icon-group>div span{padding:4px 7px;background:var(--os-surface-3);border-radius:var(--os-radius-sm)}.desktop-widget{border:1px solid var(--os-border-color);border-radius:var(--os-radius-lg,18px);background:var(--os-surface-overlay);backdrop-filter:var(--os-surface-overlay-blur);box-shadow:var(--os-shadow-lg);overflow:hidden;color:var(--os-text-primary)}.desktop-widget header{height:34px;padding:0 12px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--os-border-color);cursor:move;font-size:var(--os-text-xs);font-weight:700}.widget-body{height:calc(100% - 34px);padding:14px;overflow:auto}.widget-clock .widget-body{display:flex;flex-direction:column;justify-content:center}.widget-clock strong{font-size:calc(var(--os-text-base) * 3);line-height:1}.widget-clock span,.widget-body>span{margin-top:9px;color:var(--os-text-secondary);font-size:var(--os-text-xs)}.calendar-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}.calendar-grid em{font-size:calc(var(--os-text-base) * 0.714);color:var(--os-text-muted)}.calendar-grid b{padding:4px;font-size:var(--os-text-2xs);border-radius:50%}.calendar-grid .today{background:var(--os-accent);color:var(--os-on-color)}.widget-body h3{font-size:var(--os-text-base);margin:0 0 10px}.world-row{display:flex;justify-content:space-between;padding:7px 2px;border-bottom:1px solid var(--os-border-color);font-size:var(--os-text-xs)}.weather-main{display:flex;align-items:center;gap:12px}.weather-main i{font-size:calc(var(--os-text-base) * 2.429);color:#f5b942}.weather-main strong{font-size:calc(var(--os-text-base) * 2.714)}.news-row{display:flex;flex-direction:column;gap:2px;padding:7px 0;border-bottom:1px solid var(--os-border-color);color:inherit;text-decoration:none;font-size:var(--os-text-xs)}.news-row small{color:var(--os-text-muted)}.system-grid{display:grid;gap:10px;font-size:var(--os-text-xs)}.system-grid i{width:20px;color:var(--os-accent)}.widget-body.widget-extension-body{padding:0;overflow:hidden}.widget-notes{width:100%;height:100%;resize:none;border:0;outline:0;background:transparent;color:inherit;font:inherit}@media(max-width:900px){.desktop-widget{transform:scale(.9);transform-origin:top left}}:root[data-reduced-motion="true"] .desktop-widget,:root[data-reduced-motion="true"] .desktop-icon,:root[data-reduced-motion="true"] .desktop-delete-zone{transition:none!important}` +
     `.widget-notes{height:calc(100% - 38px)}.note-toolbar{display:flex;gap:6px;margin-bottom:8px}.note-toolbar input{min-width:0;flex:1;font-weight:700}.note-toolbar input,.note-toolbar select,.note-toolbar button{border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb, var(--os-text-primary) 22%, transparent);color:inherit;padding:5px}.note-toolbar button.active{background:var(--os-accent);color:var(--os-on-color)}.desktop-widget[data-note-color="yellow"]{--note-tint:rgba(255,210,72,.38)}.desktop-widget[data-note-color="blue"]{--note-tint:rgba(72,155,255,.34)}.desktop-widget[data-note-color="green"]{--note-tint:rgba(66,190,118,.34)}.desktop-widget[data-note-color="pink"]{--note-tint:rgba(241,102,167,.34)}.desktop-widget[data-note-color="neutral"]{--note-tint:rgba(170,175,185,.28)}.desktop-widget[data-note-color]{background:linear-gradient(var(--note-tint),var(--note-tint)),var(--os-surface-overlay);backdrop-filter:blur(18px) saturate(130%)}` +
     `.desktop-icon-group>div button{display:inline-flex;align-items:center;gap:4px;max-width:100%;border:0;border-radius:var(--os-radius-sm);padding:4px 7px;background:var(--os-surface-3);color:inherit;font-size:var(--os-text-2xs);overflow:hidden;text-overflow:ellipsis}` +
+    `.desktop-icon-name{position:absolute;z-index:1;inline-size:132px;transform:translateX(-24px);pointer-events:auto;box-sizing:border-box;padding:3px 7px;font:inherit;font-size:var(--os-text-sm);text-align:center;color:var(--os-text-primary);background:var(--os-surface-1);border:1px solid var(--os-accent);border-radius:var(--os-radius-sm);outline:0;user-select:text}` +
     `.desktop-icons{z-index:3}.desktop-groups{z-index:4}.desktop-widgets{z-index:2}` +
     `.desktop-icon i{color:#5b8def;filter:saturate(.75)}.desktop-icon:not(.desktop-system-icon) i.bi-file-earmark-fill{color:#d7dde8}.desktop-system-icon[data-system-icon="trash"] i{color:#8b95a7}.desktop-delete-zone{display:none!important}` +
     `.desktop-widget>.widget-body{height:100%;padding:16px}.is-editing .desktop-widget{outline:2px solid color-mix(in srgb,var(--os-accent) 75%,transparent);outline-offset:2px;cursor:move}.desktop-canvas-tools button.active{background:var(--os-accent);color:var(--os-on-color)}:root[data-ux-widget~="bg"] .desktop-widget{background:var(--os-ux-widget-bg)}:root[data-ux-widget~="border-color"] .desktop-widget{border-color:var(--os-ux-widget-border-color)}:root[data-ux-widget~="radius"] .desktop-widget{border-radius:var(--os-ux-widget-radius)}:root[data-ux-widget~="shadow"] .desktop-widget{box-shadow:var(--os-ux-widget-shadow)}:root[data-ux-widget~="backdrop"] .desktop-widget{backdrop-filter:var(--os-ux-widget-backdrop);-webkit-backdrop-filter:var(--os-ux-widget-backdrop)}` +
-    `.desktop-widget{opacity:var(--widget-opacity,.9)}.widget-gallery article{position:relative;display:flex;flex-direction:column;gap:10px;padding:10px;border:1px solid var(--os-border-color);border-radius:var(--os-radius-md);background:var(--os-surface-2);transition:border-color var(--os-motion-duration-fast),translate var(--os-motion-duration-fast),box-shadow var(--os-motion-duration-fast)}.widget-gallery article:hover,:root:not([data-input-modality="pointer"]) .widget-gallery article:has(:focus-visible){border-color:color-mix(in srgb,var(--os-accent) 60%,var(--os-border-color));translate:0 -2px;box-shadow:var(--os-shadow-md,0 6px 18px rgba(0,0,0,.25))}.widget-tile-preview{position:relative;block-size:96px;border-radius:var(--os-radius-sm);overflow:hidden;display:grid;place-items:center;background:linear-gradient(135deg,color-mix(in srgb,var(--os-accent) 22%,var(--os-surface-3)),var(--os-surface-3));color:var(--os-text-primary)}.widget-tile-text{display:grid;gap:2px;min-inline-size:0;text-align:start}.widget-tile-text b{font-size:var(--os-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.widget-tile-text small{color:var(--os-text-secondary);font-size:var(--os-text-2xs);line-height:1.35}.widget-tile-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-block-start:auto}.widget-tile-status{display:inline-flex;align-items:center;gap:4px;font-size:var(--os-text-2xs);color:var(--os-success,#5fd08a);visibility:hidden}.widget-gallery article[data-on-desktop="true"] .widget-tile-status{visibility:visible}.desktop-composer .widget-gallery-add{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;padding:6px 14px;border:0;border-radius:var(--os-radius-pill);background:var(--os-accent);color:var(--os-on-color);font-size:var(--os-text-xs);font-weight:650;transition:filter var(--os-motion-duration-fast),scale var(--os-motion-duration-fast)}.desktop-composer .widget-gallery-add:hover{filter:brightness(1.12)}.desktop-composer .widget-gallery-add:active{scale:.96}.desktop-composer .widget-gallery-add:focus-visible,.desktop-composer .widget-favorite:focus-visible{outline:2px solid var(--os-accent);outline-offset:2px}.widget-gallery article[data-on-desktop="true"] .widget-gallery-add{background:var(--os-surface-3);color:var(--os-text-primary);border:1px solid var(--os-border-color)}.desktop-composer.is-widget-gallery{width:min(760px,calc(100vw - 40px));max-height:calc(100vh - 96px);overflow:auto;padding:20px}.desktop-composer.is-widget-gallery header span{margin-inline-start:auto;font-size:var(--os-text-xs);color:var(--os-text-secondary)}.desktop-composer .widget-favorite{position:absolute;z-index:2;inset-block-start:16px;inset-inline-end:16px;inline-size:30px;block-size:30px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:color-mix(in srgb,var(--os-surface-overlay) 70%,transparent);color:var(--os-text-secondary)}.desktop-composer .widget-favorite:hover{color:var(--os-text-primary)}.desktop-composer .widget-favorite.active{color:#f5b942}.wp{inline-size:78%;display:grid;gap:6px;font-size:var(--os-text-xs)}.wp-clock{grid-template-columns:1fr auto;align-items:center;padding:10px 12px;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-overlay) 80%,transparent)}.wp-clock b{font-size:calc(var(--os-text-base) * 1.6);line-height:1}.wp-clock i{color:#f6c75f;font-size:calc(var(--os-text-base) * 1.4)}.wp-search{grid-template-columns:auto 1fr;align-items:center;padding:9px 12px;border-radius:var(--os-radius-pill);background:color-mix(in srgb,var(--os-surface-overlay) 85%,transparent)}.wp-search i{color:var(--os-accent)}.wp-search span,.wp-line{display:block;block-size:6px;border-radius:3px;background:color-mix(in srgb,var(--os-text-secondary) 45%,transparent)}.wp-bars span{display:block;block-size:7px;border-radius:4px;background:color-mix(in srgb,var(--os-text-secondary) 25%,transparent);overflow:hidden}.wp-bars span::before{content:"";display:block;block-size:100%;inline-size:var(--v);background:var(--os-accent);border-radius:inherit}.wp-graph svg{inline-size:100%;block-size:58px;color:var(--os-accent)}.wp-note{inline-size:58%;padding:10px;border-radius:6px;background:#f7d774;rotate:-3deg;box-shadow:0 4px 10px rgba(0,0,0,.25)}.wp-note .wp-line{background:rgba(70,55,10,.35)}.wp-cal{grid-template-columns:repeat(7,1fr);gap:4px;inline-size:70%}.wp-cal span{aspect-ratio:1;border-radius:50%;background:color-mix(in srgb,var(--os-text-secondary) 30%,transparent)}.wp-cal span.on{background:var(--os-accent)}.wp-row{display:flex;justify-content:space-between;gap:8px;padding-block-end:4px;border-block-end:1px solid color-mix(in srgb,var(--os-border-color) 70%,transparent)}.wp-timer b{justify-self:center;font-size:calc(var(--os-text-base) * 1.6);font-variant-numeric:tabular-nums}.wp-links{grid-template-columns:repeat(3,auto);justify-content:center;gap:10px}.wp-links i{display:grid;place-items:center;inline-size:32px;block-size:32px;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-overlay) 80%,transparent);color:var(--os-accent)}@media (prefers-reduced-motion:reduce){.widget-gallery article,.desktop-composer .widget-gallery-add{transition:none}}:root[data-reduced-motion="true"] .widget-gallery article{transition:none;translate:none}.note-tabs{display:flex;gap:5px;overflow:auto;margin-bottom:8px}.note-tabs button{flex:0 0 auto;border:0;border-radius:var(--os-radius-pill);padding:5px 9px;background:color-mix(in srgb, var(--os-text-primary) 18%, transparent);color:inherit}.note-tabs button.active{background:var(--os-accent);color:var(--os-on-color)}.widget-config-composer form{display:grid;gap:12px;margin-top:14px}.widget-config-composer label{margin:0}.widget-config-composer select,.widget-config-composer textarea{width:100%;border:1px solid var(--os-border-color);border-radius:var(--os-radius-sm);background:var(--os-surface-2);color:inherit;padding:9px}.widget-config-composer textarea{min-height:100px;resize:vertical}.config-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}` +
+    `.desktop-widget{opacity:var(--widget-opacity,.9)}.widget-gallery article{position:relative;display:flex;flex-direction:column;gap:10px;padding:10px;border:1px solid var(--os-border-color);border-radius:var(--os-radius-md);background:var(--os-surface-2);transition:border-color var(--os-motion-duration-fast),translate var(--os-motion-duration-fast),box-shadow var(--os-motion-duration-fast)}.widget-gallery article:hover,:root:not([data-input-modality="pointer"]) .widget-gallery article:has(:focus-visible){border-color:color-mix(in srgb,var(--os-accent) 60%,var(--os-border-color));translate:0 -2px;box-shadow:var(--os-shadow-md,0 6px 18px rgba(0,0,0,.25))}.widget-tile-preview{position:relative;block-size:96px;border-radius:var(--os-radius-sm);overflow:hidden;display:grid;place-items:center;background:linear-gradient(135deg,color-mix(in srgb,var(--os-accent) 22%,var(--os-surface-3)),var(--os-surface-3));color:var(--os-text-primary)}.widget-tile-text{display:grid;gap:2px;min-inline-size:0;text-align:start}.widget-tile-text b{font-size:var(--os-text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.widget-tile-text small{color:var(--os-text-secondary);font-size:var(--os-text-2xs);line-height:1.35}.widget-tile-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-block-start:auto}.widget-tile-status{display:inline-flex;align-items:center;gap:4px;font-size:var(--os-text-2xs);color:var(--os-success,#5fd08a);visibility:hidden}.widget-gallery article[data-on-desktop="true"] .widget-tile-status{visibility:visible}.desktop-composer .widget-gallery-add{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;padding:6px 14px;border:0;border-radius:var(--os-radius-pill);background:var(--os-accent);color:var(--os-on-color);font-size:var(--os-text-xs);font-weight:650;transition:filter var(--os-motion-duration-fast),scale var(--os-motion-duration-fast)}.desktop-composer .widget-gallery-add:hover{filter:brightness(1.12)}.desktop-composer .widget-gallery-add:active{scale:.96}.desktop-composer .widget-gallery-add:focus-visible,.desktop-composer .widget-favorite:focus-visible{outline:2px solid var(--os-accent);outline-offset:2px}.widget-gallery article[data-on-desktop="true"] .widget-gallery-add{background:var(--os-surface-3);color:var(--os-text-primary);border:1px solid var(--os-border-color)}.desktop-composer.is-widget-gallery{width:min(760px,calc(100vw - 40px));max-height:calc(100vh - 96px);overflow:auto;padding:20px}.desktop-composer.is-widget-gallery header span{margin-inline-start:auto;font-size:var(--os-text-xs);color:var(--os-text-secondary)}.desktop-composer .widget-favorite{position:absolute;z-index:2;inset-block-start:16px;inset-inline-end:16px;inline-size:30px;block-size:30px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:color-mix(in srgb,var(--os-surface-overlay) 70%,transparent);color:var(--os-text-secondary)}.desktop-composer .widget-favorite:hover{color:var(--os-text-primary)}.desktop-composer .widget-favorite.active{color:#f5b942}.wp{inline-size:78%;display:grid;gap:6px;font-size:var(--os-text-xs)}.wp-clock{grid-template-columns:1fr auto;align-items:center;padding:10px 12px;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-overlay) 80%,transparent)}.wp-clock b{font-size:calc(var(--os-text-base) * 1.6);line-height:1}.wp-clock i{color:var(--os-warning, #f6c75f);font-size:calc(var(--os-text-base) * 1.4)}.wp-search{grid-template-columns:auto 1fr;align-items:center;padding:9px 12px;border-radius:var(--os-radius-pill);background:color-mix(in srgb,var(--os-surface-overlay) 85%,transparent)}.wp-search i{color:var(--os-accent)}.wp-search span,.wp-line{display:block;block-size:6px;border-radius:3px;background:color-mix(in srgb,var(--os-text-secondary) 45%,transparent)}.wp-bars span{display:block;block-size:7px;border-radius:4px;background:color-mix(in srgb,var(--os-text-secondary) 25%,transparent);overflow:hidden}.wp-bars span::before{content:"";display:block;block-size:100%;inline-size:var(--v);background:var(--os-accent);border-radius:inherit}.wp-graph svg{inline-size:100%;block-size:58px;color:var(--os-accent)}.wp-note{inline-size:58%;padding:10px;border-radius:6px;background:#f7d774;rotate:-3deg;box-shadow:0 4px 10px rgba(0,0,0,.25)}.wp-note .wp-line{background:rgba(70,55,10,.35)}.wp-cal{grid-template-columns:repeat(7,1fr);gap:4px;inline-size:70%}.wp-cal span{aspect-ratio:1;border-radius:50%;background:color-mix(in srgb,var(--os-text-secondary) 30%,transparent)}.wp-cal span.on{background:var(--os-accent)}.wp-row{display:flex;justify-content:space-between;gap:8px;padding-block-end:4px;border-block-end:1px solid color-mix(in srgb,var(--os-border-color) 70%,transparent)}.wp-timer b{justify-self:center;font-size:calc(var(--os-text-base) * 1.6);font-variant-numeric:tabular-nums}.wp-links{grid-template-columns:repeat(3,auto);justify-content:center;gap:10px}.wp-links i{display:grid;place-items:center;inline-size:32px;block-size:32px;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-overlay) 80%,transparent);color:var(--os-accent)}@media (prefers-reduced-motion:reduce){.widget-gallery article,.desktop-composer .widget-gallery-add{transition:none}}:root[data-reduced-motion="true"] .widget-gallery article{transition:none;translate:none}.note-tabs{display:flex;gap:5px;overflow:auto;margin-bottom:8px}.note-tabs button{flex:0 0 auto;border:0;border-radius:var(--os-radius-pill);padding:5px 9px;background:color-mix(in srgb, var(--os-text-primary) 18%, transparent);color:inherit}.note-tabs button.active{background:var(--os-accent);color:var(--os-on-color)}.widget-config-composer form{display:grid;gap:12px;margin-top:14px}.widget-config-composer label{margin:0}.widget-config-composer select,.widget-config-composer textarea{width:100%;border:1px solid var(--os-border-color);border-radius:var(--os-radius-sm);background:var(--os-surface-2);color:inherit;padding:9px}.widget-config-composer textarea{min-height:100px;resize:vertical}.config-find{display:grid;grid-template-columns:1fr auto;gap:8px}.config-note{margin:0;font-size:var(--os-text-sm);color:var(--os-text-secondary)}.config-link{display:grid;grid-template-columns:1fr auto auto auto;align-items:center;gap:6px}.config-link span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.desktop-unsaved{position:absolute;inset-inline:0;inset-block-end:24px;margin-inline:auto;inline-size:fit-content;max-inline-size:90%;padding:8px 14px;border:1px solid var(--os-border-color);border-radius:var(--os-radius-md);background:var(--os-surface-overlay);color:var(--os-text-primary)}.widget-quicklinks img{inline-size:32px;block-size:32px}` +
     `.desktop-icon,.desktop-widget,.desktop-icon-group{touch-action:none;user-select:none;-webkit-user-drag:none}.desktop-icon,.desktop-widget{cursor:grab}.desktop-icon:active,.desktop-widget:active,.is-dragging-desktop-item .desktop-icon,.is-dragging-desktop-item .desktop-widget{cursor:grabbing}.desktop-icon img,.desktop-icon i,.desktop-icon span{pointer-events:none}` +
     `.desktop-widget{display:flex;flex-direction:column;min-width:220px;min-height:150px}.desktop-widget.is-resizing{cursor:nwse-resize;outline:2px solid var(--os-accent);outline-offset:2px}.desktop-widget .widget-header{flex:0 0 36px;height:36px;padding:0 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--os-border-color);cursor:move}.desktop-widget .widget-header>span{min-width:0;display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.desktop-widget .widget-header-actions{display:flex;align-items:center;gap:4px}.desktop-widget .widget-header-actions button{inline-size:26px;block-size:26px;border:0;border-radius:var(--os-radius-sm);background:transparent;color:inherit;display:grid;place-items:center;cursor:pointer}.desktop-widget .widget-header-actions button:hover{background:color-mix(in srgb,var(--os-accent) 16%,transparent)}.desktop-widget>.widget-body{flex:1;min-height:0;height:auto!important;padding:14px;overflow:auto}.widget-resize-handle{position:absolute;z-index:3;background:transparent}.widget-resize-se{right:3px;bottom:3px;inline-size:18px;block-size:18px;cursor:nwse-resize}.widget-resize-e{right:0;top:38px;bottom:18px;inline-size:8px;cursor:ew-resize}.widget-resize-s{left:18px;right:18px;bottom:0;block-size:8px;cursor:ns-resize}.widget-resize-se::after{content:"";position:absolute;right:3px;bottom:3px;inline-size:8px;block-size:8px;border-right:2px solid color-mix(in srgb,var(--os-text-secondary) 70%,transparent);border-bottom:2px solid color-mix(in srgb,var(--os-text-secondary) 70%,transparent);border-radius:1px}.widget-notes{height:calc(100% - 86px)!important;min-height:96px;line-height:1.45;padding:10px;border-radius:var(--os-radius-sm);background:color-mix(in srgb, var(--os-text-primary) 12%, transparent)!important}.note-colors{display:flex;gap:6px;margin:0 0 8px}.note-colors button{inline-size:18px;block-size:18px;border:2px solid transparent;border-radius:var(--os-radius-pill);cursor:pointer}.note-colors button.active{border-color:var(--os-text-primary);box-shadow:0 0 0 2px color-mix(in srgb, var(--os-text-primary) 18%, transparent)}.note-colors [data-note-color="yellow"]{background:#ffd24d}.note-colors [data-note-color="blue"]{background:#63a8ff}.note-colors [data-note-color="green"]{background:#46c477}.note-colors [data-note-color="pink"]{background:#f067a6}.note-colors [data-note-color="neutral"]{background:#9aa3af}.widget-task-form{display:flex;gap:8px;margin-bottom:10px}.widget-task-form input{min-width:0;flex:1;border:1px solid var(--os-border-color);border-radius:var(--os-radius-sm);background:var(--os-surface-2);color:inherit;padding:8px 10px}.widget-task-form button,.widget-timer-controls button{border:0;border-radius:var(--os-radius-sm);background:var(--os-accent);color:var(--os-on-color);padding:8px 11px;cursor:pointer}.widget-task-list{display:grid;gap:6px}.widget-task-row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-2) 80%,transparent)}.widget-task-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}.widget-task-row input:checked+span{text-decoration:line-through;color:var(--os-text-secondary)}.widget-task-row button{border:0;background:transparent;color:var(--os-text-secondary);cursor:pointer}.widget-empty{margin:20px 0;text-align:center;color:var(--os-text-secondary)}.widget-timer-face{font-size:calc(var(--os-text-base) * 3);font-weight:800;letter-spacing:.04em;text-align:center;margin:18px 0 14px}.widget-timer-controls{display:flex;justify-content:center;gap:8px;margin-bottom:14px}.widget-timer-controls button+button{background:var(--os-surface-3);color:inherit}.widget-timer input[type=range]{width:100%}.widget-quicklinks{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px}.widget-quicklinks button{min-height:74px;border:1px solid var(--os-border-color);border-radius:var(--os-radius-md);background:color-mix(in srgb,var(--os-surface-2) 84%,transparent);color:inherit;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;cursor:pointer}.widget-quicklinks button:hover{background:color-mix(in srgb,var(--os-accent) 14%,var(--os-surface-2))}.widget-quicklinks i{font-size:calc(var(--os-text-base) * 1.571);color:var(--os-accent)}` +
     `.desktop-widget .widget-header{position:absolute;z-index:5;top:8px;left:8px;right:8px;height:32px;flex:0 0 auto;border:1px solid color-mix(in srgb,var(--os-border-color) 75%,transparent);border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-overlay) 86%,transparent);backdrop-filter:blur(14px);opacity:0;translate:0 -5px;pointer-events:none;transition:opacity var(--os-motion-duration-fast) var(--os-motion-easing-standard),translate var(--os-motion-duration-fast) var(--os-motion-easing-standard)}.desktop-widget:hover .widget-header,.desktop-widget:focus-within .widget-header,.desktop-widget.is-resizing .widget-header{opacity:1;translate:0;pointer-events:auto}.desktop-widget .widget-header>span{font-size:var(--os-text-xs)}.desktop-widget .widget-header-actions button{background:color-mix(in srgb,var(--os-surface-2) 78%,transparent)}.desktop-widget>.widget-body{height:100%!important;padding:14px}.widget-resize-handle{opacity:0;transition:opacity var(--os-motion-duration-fast) var(--os-motion-easing-standard)}.desktop-widget:hover .widget-resize-handle,.desktop-widget:focus-within .widget-resize-handle,.desktop-widget.is-resizing .widget-resize-handle{opacity:1}.widget-resize-e{top:12px}.widget-notes{height:calc(100% - 46px)!important;min-height:72px;border:0!important;box-shadow:none!important;background:transparent!important;padding:4px 0 0!important;border-radius:0!important;resize:none}.sticky-note-sheet{height:100%;display:flex;flex-direction:column;gap:8px}.sticky-note-title{border:0!important;background:transparent!important;color:inherit!important;font-size:var(--os-text-lg);font-weight:800;padding:0!important;outline:0}.note-hover-tools,.note-colors{position:absolute;z-index:4;display:flex;gap:6px;opacity:0;pointer-events:none;transition:opacity var(--os-motion-duration-fast) var(--os-motion-easing-standard)}.note-hover-tools{right:12px;bottom:12px}.note-colors{left:12px;bottom:14px;margin:0}.desktop-widget:hover .note-hover-tools,.desktop-widget:focus-within .note-hover-tools,.desktop-widget:hover .note-colors,.desktop-widget:focus-within .note-colors{opacity:1;pointer-events:auto}.note-hover-tools button{inline-size:30px;block-size:30px;border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb, var(--os-text-primary) 24%, transparent);color:inherit;display:grid;place-items:center;cursor:pointer}.note-hover-tools button.active{background:var(--os-accent);color:var(--os-on-color)}.desktop-widget.widget-note{border-color:transparent;box-shadow:0 16px 36px color-mix(in srgb, var(--os-shadow-color) 24%, transparent);backdrop-filter:none}.desktop-widget.widget-note[data-note-color="yellow"]{background:#ffe68f;color:#292211}.desktop-widget.widget-note[data-note-color="blue"]{background:#b9dcff;color:#102236}.desktop-widget.widget-note[data-note-color="green"]{background:#bff0c9;color:#102515}.desktop-widget.widget-note[data-note-color="pink"]{background:#ffc4dd;color:#351323}.desktop-widget.widget-note[data-note-color="neutral"]{background:#e5e7eb;color:#1f2937}.desktop-widget.widget-note .widget-header{background:color-mix(in srgb, var(--os-on-color) 34%, transparent);border-color:color-mix(in srgb, var(--os-on-color) 38%, transparent)}.desktop-widget.widget-note .widget-body{padding:20px 18px 52px}.desktop-widget.widget-note .sticky-note-textarea::placeholder{color:color-mix(in srgb,currentColor 54%,transparent)}` +
-    `.widget-clock-main{display:grid;gap:4px}.widget-clock-main strong{font-size:calc(var(--os-text-base) * 3.143);line-height:1;font-weight:850}.widget-clock-main span{margin:0;color:var(--os-text-secondary);font-size:var(--os-text-xs)}.widget-clock-zones{display:grid;gap:6px;margin-top:12px}.widget-clock-zones div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--os-border-color) 70%,transparent);font-size:var(--os-text-xs)}.widget-clock-zones span{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.calendar-header{display:grid;grid-template-columns:32px 1fr 32px;align-items:center;gap:8px;margin-bottom:10px}.calendar-header h3{margin:0;text-align:center;font-size:var(--os-text-base)}.calendar-header button,.calendar-agenda button{border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-2) 84%,transparent);color:inherit;min-height:30px;cursor:pointer}.calendar-header button:hover,.calendar-agenda button:hover{background:color-mix(in srgb,var(--os-accent) 18%,var(--os-surface-2))}.calendar-grid button{border:0;border-radius:var(--os-radius-pill);background:transparent;color:inherit;min-height:27px;font-size:var(--os-text-xs);cursor:pointer}.calendar-grid button:hover{background:color-mix(in srgb,var(--os-accent) 18%,transparent)}.calendar-grid button.today{background:color-mix(in srgb,var(--os-accent) 72%,transparent);color:var(--os-on-color)}.calendar-grid button.selected{outline:2px solid var(--os-accent);outline-offset:1px}.calendar-agenda{margin-top:12px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--os-border-color) 70%,transparent);font-size:var(--os-text-xs)}.calendar-agenda>div{display:flex;align-items:center;justify-content:space-between;gap:10px}.calendar-agenda p{margin:8px 0 0;color:var(--os-text-secondary)}.news-row{width:100%;border:0;border-bottom:1px solid color-mix(in srgb,var(--os-border-color) 70%,transparent);background:transparent;text-align: start;cursor:pointer}.news-row:hover{color:var(--os-accent)}.news-row span{line-height:1.3}.system-tiles{height:100%;display:grid;grid-template-columns:repeat(4,minmax(74px,1fr));gap:10px;align-items:stretch}.system-tiles button{min-width:0;border:1px solid color-mix(in srgb,var(--os-border-color) 72%,transparent);border-radius:var(--os-radius-md);background:color-mix(in srgb,var(--os-surface-2) 76%,transparent);color:inherit;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:10px 8px;cursor:pointer}.system-tiles button:hover{background:color-mix(in srgb,var(--os-accent) 16%,var(--os-surface-2));border-color:color-mix(in srgb,var(--os-accent) 46%,var(--os-border-color))}.system-tiles i{font-size:calc(var(--os-text-base) * 2);color:var(--os-accent)}.system-tiles span{max-width:100%;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--os-text-xs)}.desktop-widget.widget-note{min-width:210px;min-height:160px}.desktop-widget.widget-note .widget-body{padding:18px 16px 48px}.desktop-widget.widget-note .widget-header{top:7px;left:7px;right:7px}.desktop-widget.widget-note .sticky-note-textarea{flex:1;min-height:0!important;width:100%;font-size:var(--os-text-base);overflow:auto}.note-task-form{display:flex;gap:6px}.note-task-form input{min-width:0;flex:1;border:0;border-bottom:1px solid color-mix(in srgb,currentColor 26%,transparent);background:transparent;color:inherit;padding:6px 0;outline:0}.note-task-form button{inline-size:28px;block-size:28px;border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb, var(--os-on-color) 28%, transparent);color:inherit;display:grid;place-items:center;cursor:pointer}.note-task-list{display:grid;gap:4px;overflow:auto;min-height:0}.note-task-row{display:flex;align-items:center;gap:7px;padding:5px 0;font-size:var(--os-text-sm)}.note-task-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}.note-task-row input:checked+span{text-decoration:line-through;opacity:.62}.note-task-row button{border:0;background:transparent;color:inherit;opacity:.56;cursor:pointer}.note-task-row button:hover{opacity:1}.note-hover-tools{right:10px;bottom:10px}.note-colors{left:10px;bottom:13px}.desktop-widget.widget-system .widget-body{overflow:hidden}.desktop-widget.widget-calendar .widget-body{overflow:hidden}@media(max-width:680px){.system-tiles{grid-template-columns:repeat(2,minmax(96px,1fr))}.widget-clock-main strong{font-size:calc(var(--os-text-base) * 2.571)}}` +
-    `.widget-chrome-toggle{position:absolute;z-index:6;top:8px;right:8px;inline-size:28px;block-size:28px;border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-overlay) 74%,transparent);color:inherit;display:grid;place-items:center;opacity:0;pointer-events:none;cursor:pointer;transition:opacity var(--os-motion-duration-fast) var(--os-motion-easing-standard)}.desktop-widget:hover>.widget-chrome-toggle{opacity:1;pointer-events:auto}.desktop-widget.is-widget-chrome-open>.widget-chrome-toggle{opacity:0!important;pointer-events:none!important}.desktop-widget .widget-header{opacity:0!important;translate:0 -6px!important;pointer-events:none!important}.desktop-widget.is-widget-chrome-open .widget-header{opacity:1!important;translate:0!important;pointer-events:auto!important}.desktop-widget.is-widget-chrome-open .widget-resize-handle{opacity:1}.desktop-widget:not(.is-widget-chrome-open) .widget-resize-handle{opacity:0!important;pointer-events:none}.desktop-widget .widget-header{right:8px!important;max-width:calc(100% - 16px);height:30px!important}.desktop-widget .widget-header>span{display:none!important}.desktop-widget .widget-header-actions{margin-inline-start:auto}.clock-weather-main{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center}.widget-weather-summary{min-width:120px;display:grid;grid-template-columns:auto auto;justify-content:end;justify-items:end;align-items:center;column-gap:8px;row-gap:2px}.widget-weather-summary span,.widget-weather-summary small{grid-column:1 / -1}.widget-weather-summary i{font-size:calc(var(--os-text-base) * 1.714);color:#f6c75f}.widget-weather-summary strong{font-size:calc(var(--os-text-base) * 2.143);line-height:1}.widget-weather-summary span,.widget-weather-summary small{margin:0;color:var(--os-text-secondary);font-size:var(--os-text-2xs);text-align:end}.widget-clock-zones:empty{display:none}.desktop-widget.widget-note{background:var(--note-bg,#fff1a8)!important;color:var(--note-ink,#2b2412)!important;border:0!important;border-radius:3px 7px 5px 4px!important;box-shadow:0 18px 34px var(--note-shadow,rgba(90,66,10,.26)),0 2px 0 color-mix(in srgb, var(--os-on-color) 45%, transparent) inset!important;backdrop-filter:none!important;opacity:1!important;transform:rotate(-.4deg)}.desktop-widget.widget-note:nth-of-type(2n){transform:rotate(.35deg)}.desktop-widget.widget-note .widget-body{height:100%!important;box-sizing:border-box;padding:14px 12px 10px!important;overflow:hidden!important}.desktop-widget.widget-note .sticky-note-sheet{height:100%;min-height:0;display:grid!important;grid-template-rows:auto minmax(0,1fr) auto;gap:8px}.desktop-widget.widget-note .sticky-note-title{width:calc(100% - 30px);min-width:0;border:0!important;background:transparent!important;color:inherit!important;-webkit-text-fill-color:currentColor;font-size:calc(var(--os-text-base) * 1.071)!important;line-height:1.15;padding:0!important;box-shadow:none!important;outline:0}.desktop-widget.widget-note textarea.sticky-note-textarea{display:block;width:100%!important;min-width:0;min-height:0!important;height:100%!important;box-sizing:border-box;flex:initial!important;border:0!important;border-radius:0!important;background:transparent!important;color:inherit!important;-webkit-text-fill-color:currentColor!important;box-shadow:none!important;outline:0!important;padding:0!important;resize:none!important;font-size:var(--os-text-base)!important;line-height:1.42}.desktop-widget.widget-note textarea.sticky-note-textarea::placeholder{color:color-mix(in srgb,currentColor 48%,transparent)!important}.desktop-widget.widget-note .note-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px}.desktop-widget.widget-note .note-colors{position:static!important;opacity:1!important;pointer-events:auto!important;display:flex;gap:5px}.desktop-widget.widget-note .note-colors button{inline-size:16px;block-size:16px;border:1px solid color-mix(in srgb, var(--os-scrim-color) 16%, transparent);box-shadow:0 1px 2px color-mix(in srgb, var(--os-shadow-color) 12%, transparent)}.desktop-widget.widget-note .note-actions{display:flex;gap:5px}.desktop-widget.widget-note .note-actions button{inline-size:26px;block-size:26px;border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb, var(--os-on-color) 28%, transparent);color:inherit;display:grid;place-items:center;cursor:pointer}.desktop-widget.widget-note .note-actions button:hover,.desktop-widget.widget-note .note-actions button.active{background:color-mix(in srgb, var(--os-on-color) 48%, transparent)}.desktop-widget.widget-note .widget-chrome-toggle{background:color-mix(in srgb, var(--os-on-color) 36%, transparent)}.desktop-widget.widget-note:not(:hover):not(.is-widget-chrome-open)>.widget-chrome-toggle{opacity:0!important;pointer-events:none!important}.news-row{display:grid!important;grid-template-columns:10px minmax(0,1fr);gap:2px 10px;padding:10px 0!important;color:inherit!important}.news-row::before{content:"";grid-row:1/4;inline-size:10px;block-size:48px;border-radius:var(--os-radius-sm);background:linear-gradient(180deg,#5b8def,#46c477)}.news-row b{font-size:var(--os-text-sm);line-height:1.3;font-weight:750}.news-row span{font-size:var(--os-text-2xs);color:var(--os-accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.news-row small{font-size:calc(var(--os-text-base) * 0.714);color:var(--os-text-muted)}.archived-notes{margin-top:14px;padding-top:12px;border-top:1px solid var(--os-border-color)}.archived-notes h3{font-size:var(--os-text-sm);margin:0 0 8px}.archived-notes button{width:100%;min-height:0!important;align-items:flex-start!important;text-align: start!important;padding:8px 10px!important;margin-bottom:6px}.archived-notes span,.archived-notes small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}` +
+    `.widget-clock-main{display:grid;gap:4px}.widget-clock-main strong{font-size:calc(var(--os-text-base) * 3.143);line-height:1;font-weight:850}.widget-clock-main span{margin:0;color:var(--os-text-secondary);font-size:var(--os-text-xs)}.widget-clock-zones{display:grid;gap:6px;margin-top:12px}.widget-clock-zones div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--os-border-color) 70%,transparent);font-size:var(--os-text-xs)}.widget-clock-zones span{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.calendar-header{display:grid;grid-template-columns:32px 1fr 32px;align-items:center;gap:8px;margin-bottom:10px}.calendar-header h3{margin:0;text-align:center;font-size:var(--os-text-base)}.calendar-header button,.calendar-agenda button{border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-2) 84%,transparent);color:inherit;min-height:30px;cursor:pointer}.calendar-header button:hover,.calendar-agenda button:hover{background:color-mix(in srgb,var(--os-accent) 18%,var(--os-surface-2))}.calendar-grid button{border:0;border-radius:var(--os-radius-pill);background:transparent;color:inherit;min-height:27px;font-size:var(--os-text-xs);cursor:pointer}.calendar-grid button:hover{background:color-mix(in srgb,var(--os-accent) 18%,transparent)}.calendar-grid button.today{background:color-mix(in srgb,var(--os-accent) 72%,transparent);color:var(--os-on-color)}.calendar-grid button.has-events{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px;text-decoration-color:var(--os-accent)}.calendar-grid button.today.has-events{text-decoration-color:currentColor}.calendar-grid button.selected{outline:2px solid var(--os-accent);outline-offset:1px}.calendar-agenda{margin-top:12px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--os-border-color) 70%,transparent);font-size:var(--os-text-xs)}.calendar-agenda>div{display:flex;align-items:center;justify-content:space-between;gap:10px}.calendar-agenda p{margin:8px 0 0;color:var(--os-text-secondary)}.news-row{width:100%;border:0;border-bottom:1px solid color-mix(in srgb,var(--os-border-color) 70%,transparent);background:transparent;text-align: start;cursor:pointer}.news-row:hover{color:var(--os-accent)}.news-row span{line-height:1.3}.system-tiles{height:100%;display:grid;grid-template-columns:repeat(4,minmax(74px,1fr));gap:10px;align-items:stretch}.system-tiles button{min-width:0;border:1px solid color-mix(in srgb,var(--os-border-color) 72%,transparent);border-radius:var(--os-radius-md);background:color-mix(in srgb,var(--os-surface-2) 76%,transparent);color:inherit;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:10px 8px;cursor:pointer}.system-tiles button:hover{background:color-mix(in srgb,var(--os-accent) 16%,var(--os-surface-2));border-color:color-mix(in srgb,var(--os-accent) 46%,var(--os-border-color))}.system-tiles i{font-size:calc(var(--os-text-base) * 2);color:var(--os-accent)}.system-tiles span{max-width:100%;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--os-text-xs)}.desktop-widget.widget-note{min-width:210px;min-height:160px}.desktop-widget.widget-note .widget-body{padding:18px 16px 48px}.desktop-widget.widget-note .widget-header{top:7px;left:7px;right:7px}.desktop-widget.widget-note .sticky-note-textarea{flex:1;min-height:0!important;width:100%;font-size:var(--os-text-base);overflow:auto}.note-task-form{display:flex;gap:6px}.note-task-form input{min-width:0;flex:1;border:0;border-bottom:1px solid color-mix(in srgb,currentColor 26%,transparent);background:transparent;color:inherit;padding:6px 0;outline:0}.note-task-form button{inline-size:28px;block-size:28px;border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb, var(--os-on-color) 28%, transparent);color:inherit;display:grid;place-items:center;cursor:pointer}.note-task-list{display:grid;gap:4px;overflow:auto;min-height:0}.note-task-row{display:flex;align-items:center;gap:7px;padding:5px 0;font-size:var(--os-text-sm)}.note-task-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}.note-task-row input:checked+span{text-decoration:line-through;opacity:.62}.note-task-row button{border:0;background:transparent;color:inherit;opacity:.56;cursor:pointer}.note-task-row button:hover{opacity:1}.note-hover-tools{right:10px;bottom:10px}.note-colors{left:10px;bottom:13px}.desktop-widget.widget-system .widget-body{overflow:hidden}.desktop-widget.widget-calendar .widget-body{overflow:hidden}@media(max-width:680px){.system-tiles{grid-template-columns:repeat(2,minmax(96px,1fr))}.widget-clock-main strong{font-size:calc(var(--os-text-base) * 2.571)}}` +
+    `.widget-chrome-toggle{position:absolute;z-index:6;top:8px;right:8px;inline-size:28px;block-size:28px;border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-surface-overlay) 74%,transparent);color:inherit;display:grid;place-items:center;opacity:0;pointer-events:none;cursor:pointer;transition:opacity var(--os-motion-duration-fast) var(--os-motion-easing-standard)}.desktop-widget:hover>.widget-chrome-toggle{opacity:1;pointer-events:auto}.desktop-widget.is-widget-chrome-open>.widget-chrome-toggle{opacity:0!important;pointer-events:none!important}.desktop-widget .widget-header{opacity:0!important;translate:0 -6px!important;pointer-events:none!important}.desktop-widget.is-widget-chrome-open .widget-header{opacity:1!important;translate:0!important;pointer-events:auto!important}.desktop-widget.is-widget-chrome-open .widget-resize-handle{opacity:1}.desktop-widget:not(.is-widget-chrome-open) .widget-resize-handle{opacity:0!important;pointer-events:none}.desktop-widget .widget-header{right:8px!important;max-width:calc(100% - 16px);height:30px!important}.desktop-widget .widget-header>span{display:none!important}.desktop-widget .widget-header-actions{margin-inline-start:auto}.clock-weather-main{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center}.widget-weather-summary{min-width:120px;display:grid;grid-template-columns:auto auto;justify-content:end;justify-items:end;align-items:center;column-gap:8px;row-gap:2px}.widget-weather-summary span,.widget-weather-summary small{grid-column:1 / -1}.widget-weather-summary i{font-size:calc(var(--os-text-base) * 1.714);color:var(--os-warning, #f6c75f)}.widget-weather-summary strong{font-size:calc(var(--os-text-base) * 2.143);line-height:1}.widget-weather-summary span,.widget-weather-summary small{margin:0;color:var(--os-text-secondary);font-size:var(--os-text-2xs);text-align:end}.widget-clock-zones:empty{display:none}.desktop-widget.widget-note{background:var(--note-bg,#fff1a8)!important;color:var(--note-ink,#2b2412)!important;border:0!important;border-radius:3px 7px 5px 4px!important;box-shadow:0 18px 34px var(--note-shadow,rgba(90,66,10,.26)),0 2px 0 color-mix(in srgb, var(--os-on-color) 45%, transparent) inset!important;backdrop-filter:none!important;opacity:1!important;transform:rotate(-.4deg)}.desktop-widget.widget-note:nth-of-type(2n){transform:rotate(.35deg)}.desktop-widget.widget-note .widget-body{height:100%!important;box-sizing:border-box;padding:14px 12px 10px!important;overflow:hidden!important}.desktop-widget.widget-note .sticky-note-sheet{height:100%;min-height:0;display:grid!important;grid-template-rows:auto minmax(0,1fr) auto;gap:8px}.desktop-widget.widget-note .sticky-note-title{width:calc(100% - 30px);min-width:0;border:0!important;background:transparent!important;color:inherit!important;-webkit-text-fill-color:currentColor;font-size:calc(var(--os-text-base) * 1.071)!important;line-height:1.15;padding:0!important;box-shadow:none!important;outline:0}.desktop-widget.widget-note textarea.sticky-note-textarea{display:block;width:100%!important;min-width:0;min-height:0!important;height:100%!important;box-sizing:border-box;flex:initial!important;border:0!important;border-radius:0!important;background:transparent!important;color:inherit!important;-webkit-text-fill-color:currentColor!important;box-shadow:none!important;outline:0!important;padding:0!important;resize:none!important;font-size:var(--os-text-base)!important;line-height:1.42}.desktop-widget.widget-note textarea.sticky-note-textarea::placeholder{color:color-mix(in srgb,currentColor 48%,transparent)!important}.desktop-widget.widget-note .note-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px}.desktop-widget.widget-note .note-colors{position:static!important;opacity:1!important;pointer-events:auto!important;display:flex;gap:5px}.desktop-widget.widget-note .note-colors button{inline-size:16px;block-size:16px;border:1px solid color-mix(in srgb, var(--os-scrim-color) 16%, transparent);box-shadow:0 1px 2px color-mix(in srgb, var(--os-shadow-color) 12%, transparent)}.desktop-widget.widget-note .note-actions{display:flex;gap:5px}.desktop-widget.widget-note .note-actions button{inline-size:26px;block-size:26px;border:0;border-radius:var(--os-radius-sm);background:color-mix(in srgb, var(--os-on-color) 28%, transparent);color:inherit;display:grid;place-items:center;cursor:pointer}.desktop-widget.widget-note .note-actions button:hover,.desktop-widget.widget-note .note-actions button.active{background:color-mix(in srgb, var(--os-on-color) 48%, transparent)}.desktop-widget.widget-note .widget-chrome-toggle{background:color-mix(in srgb, var(--os-on-color) 36%, transparent)}.desktop-widget.widget-note:not(:hover):not(.is-widget-chrome-open)>.widget-chrome-toggle{opacity:0!important;pointer-events:none!important}.news-row{display:grid!important;grid-template-columns:10px minmax(0,1fr);gap:2px 10px;padding:10px 0!important;color:inherit!important}.news-row::before{content:"";grid-row:1/4;inline-size:10px;block-size:48px;border-radius:var(--os-radius-sm);background:linear-gradient(180deg,#5b8def,#46c477)}.news-row b{font-size:var(--os-text-sm);line-height:1.3;font-weight:750}.news-row span{font-size:var(--os-text-2xs);color:var(--os-accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.news-row small{font-size:calc(var(--os-text-base) * 0.714);color:var(--os-text-muted)}.archived-notes{margin-top:14px;padding-top:12px;border-top:1px solid var(--os-border-color)}.archived-notes h3{font-size:var(--os-text-sm);margin:0 0 8px}.archived-notes button{width:100%;min-height:0!important;align-items:flex-start!important;text-align: start!important;padding:8px 10px!important;margin-bottom:6px}.archived-notes span,.archived-notes small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}` +
     `.desktop-widget.widget-system .widget-body,.desktop-widget.widget-systemgraphs .widget-body{box-sizing:border-box;overflow:hidden}.system-widget-health{display:flex;align-items:center;gap:7px;margin-block-end:10px;font-size:var(--os-text-xs);font-weight:650}.system-widget-health>span{inline-size:8px;block-size:8px;margin:0;border-radius:50%;background:#3fb950;box-shadow:0 0 0 3px color-mix(in srgb,#3fb950 18%,transparent)}.system-widget-health[data-level="warning"]>span{background:#d29922}.system-widget-health[data-level="critical"]>span{background:#f85149}.system-widget-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(82px,1fr));gap:8px}.system-widget-grid>div{min-inline-size:0;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 6px;padding:8px;border:1px solid color-mix(in srgb,var(--os-border-color) 72%,transparent);border-radius:var(--os-radius-md);background:color-mix(in srgb,var(--os-surface-2) 72%,transparent)}.system-widget-grid i{grid-row:1/3;color:var(--os-accent);font-size:calc(var(--os-text-base) * 1.214)}.system-widget-grid span{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--os-text-secondary);font-size:calc(var(--os-text-base) * 0.714)}.system-widget-grid strong{font-size:var(--os-text-base);font-variant-numeric:tabular-nums}.system-widget-grid progress{grid-column:2/4;inline-size:100%;block-size:5px;accent-color:var(--os-accent)}.system-widget-grid small{grid-column:2/4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--os-text-muted);font-size:calc(var(--os-text-base) * 0.643)}.system-widget-skeleton,.system-graphs-skeleton{block-size:100%;display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.system-widget-skeleton span,.system-graphs-skeleton span{border-radius:var(--os-radius-md);background:linear-gradient(90deg,color-mix(in srgb,var(--os-surface-2) 80%,transparent),color-mix(in srgb,var(--os-surface-3) 94%,transparent),color-mix(in srgb,var(--os-surface-2) 80%,transparent));background-size:220% 100%;animation:system-widget-loading 1.5s ease-in-out infinite}.system-graphs-grid{block-size:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(82px,1fr);gap:8px}.system-graphs-grid section{min-inline-size:0;min-block-size:0;padding:8px 10px;border:1px solid color-mix(in srgb,var(--os-border-color) 72%,transparent);border-radius:var(--os-radius-md);background:color-mix(in srgb,var(--os-surface-2) 70%,transparent);overflow:hidden}.system-graphs-grid header{block-size:auto;padding:0;border:0;display:flex;gap:8px;cursor:default;font-size:calc(var(--os-text-base) * 0.714);font-weight:650}.system-graphs-grid header span{min-inline-size:0;flex:1;margin:0;color:var(--os-text-secondary)}.system-graphs-grid header strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:calc(var(--os-text-base) * 0.714);font-variant-numeric:tabular-nums}.system-graph-canvas{inline-size:100%;block-size:48px;margin-block-start:4px;overflow:hidden}@keyframes system-widget-loading{to{background-position:-220% 0}}:root[data-reduced-motion="true"] .system-widget-skeleton span,:root[data-reduced-motion="true"] .system-graphs-skeleton span{animation:none}@media(max-width:520px){.system-graphs-grid{grid-template-columns:1fr}}` +
     `.desktop-widget.widget-fit-content{height:auto!important;min-height:var(--widget-h,150px)!important}.desktop-widget.widget-fit-content>.widget-body{flex:1 0 auto!important;overflow:hidden!important}.desktop-widget .widget-body,.desktop-widget .note-task-list,.desktop-widget .note-tabs{scrollbar-width:none}.desktop-widget .widget-body::-webkit-scrollbar,.desktop-widget .note-task-list::-webkit-scrollbar,.desktop-widget .note-tabs::-webkit-scrollbar{display:none}` +
-    `.desktop-widget.widget-search{border-radius:var(--os-radius-lg)!important;min-height:54px!important;max-height:56px!important;height:56px!important;overflow:visible!important;z-index:50;transition:box-shadow var(--os-motion-duration-base) var(--os-motion-easing-standard),border-color var(--os-motion-duration-base) var(--os-motion-easing-standard)}.desktop-widget.widget-search.is-search-active{z-index:1000!important;box-shadow:0 0 0 2px var(--os-accent,#6366f1),0 16px 40px color-mix(in srgb, var(--os-shadow-color) 50%, transparent)!important;border-color:var(--os-accent,#6366f1)!important}.desktop-widget.widget-search .widget-header{display:none!important}.desktop-widget.widget-search.is-widget-chrome-open .widget-header{display:flex!important;opacity:1!important;pointer-events:auto!important}.desktop-widget.widget-search .widget-body{height:100%!important;padding:0!important;display:flex;align-items:center;overflow:visible!important;position:relative}.desktop-search-widget-bar{display:flex;align-items:center;gap:10px;width:100%;height:100%;padding:0 14px;cursor:text}.desktop-search-icon{width:32px;height:32px;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-accent,#6366f1) 22%,transparent);color:var(--os-accent,#6366f1);display:grid;place-items:center;font-size:calc(var(--os-text-base) * 1.071);flex-shrink:0}.desktop-search-input{flex:1;min-width:0;height:100%;background:transparent!important;border:0!important;outline:0!important;box-shadow:none!important;color:var(--os-text-primary,#fff);font-size:var(--os-text-base);font-weight:500;padding:0 4px}.desktop-search-input:focus,.desktop-search-input:focus-visible{border:0!important;outline:0!important;box-shadow:none!important}.desktop-search-input::placeholder{color:var(--os-text-secondary,rgba(255,255,255,.6))}.desktop-search-clear{width:22px;height:22px;border-radius:50%;border:0;background:var(--os-surface-3,rgba(255,255,255,.14));color:var(--os-text-secondary,rgba(255,255,255,.75));display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:calc(var(--os-text-base) * 0.714);transition:all var(--os-motion-duration-fast) var(--os-motion-easing-standard);flex-shrink:0}.desktop-search-clear:hover{background:var(--os-surface-3,rgba(255,255,255,.25));color:var(--os-on-color);transform:scale(1.1)}.desktop-search-overlay-panel{position:absolute;top:calc(100% + 8px);left:0;width:100%;min-width:440px;max-height:420px;background:#161922;border:1px solid var(--os-border-color,rgba(255,255,255,.14));border-radius:var(--os-radius-md);box-shadow:0 18px 45px color-mix(in srgb, var(--os-shadow-color) 65%, transparent);z-index:1001;padding:6px;overflow:hidden;animation:omni-dropdown-appear var(--os-motion-duration-fast) cubic-bezier(.16,1,.3,1)}@keyframes omni-dropdown-appear{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}.desktop-search-results-scroll{max-height:408px;overflow-y:auto;display:flex;flex-direction:column;gap:2px}.desktop-search-item{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:var(--os-radius-sm);cursor:pointer;transition:background var(--os-motion-duration-fast) var(--os-motion-easing-standard);user-select:none}.desktop-search-item:hover,.desktop-search-item.selected{background:color-mix(in srgb,var(--os-accent,#6366f1) 22%,transparent)}.desktop-search-item-icon{width:32px;height:32px;border-radius:var(--os-radius-sm);display:grid;place-items:center;font-size:var(--os-text-md);flex-shrink:0;background:var(--os-surface-2,rgba(255,255,255,.08));color:var(--os-accent,#6366f1)}.desktop-search-item-icon img{width:28px;height:28px;object-fit:contain}.desktop-search-item-details{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px;overflow:hidden}.desktop-search-item-title-row{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}.desktop-search-item-title{font-size:calc(var(--os-text-base) * 0.964);font-weight:600;color:var(--os-text-primary,#fff);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.desktop-search-item-subtitle{font-size:calc(var(--os-text-base) * 0.821);color:var(--os-text-secondary,rgba(255,255,255,.6));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.desktop-search-item-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}.omni-inline-actions{display:flex;align-items:center;gap:6px}.omni-inline-btn{display:inline-grid;place-items:center;width:28px;height:28px;padding:0;font-size:var(--os-text-sm);border-radius:var(--os-radius-sm);border:1px solid color-mix(in srgb, var(--os-text-primary) 12%, transparent);background:color-mix(in srgb, var(--os-text-primary) 7%, transparent);color:color-mix(in srgb, var(--os-on-color) 85%, transparent);cursor:pointer;transition:all var(--os-motion-duration-fast) var(--os-motion-easing-standard)}.omni-inline-btn:hover{background:color-mix(in srgb, var(--os-text-primary) 18%, transparent);border-color:color-mix(in srgb, var(--os-text-primary) 30%, transparent);color:var(--os-on-color);transform:scale(1.08)}.desktop-search-empty{padding:24px 16px;text-align:center;font-size:var(--os-text-sm);color:var(--os-text-secondary,rgba(255,255,255,.6))}`;
+    `.desktop-widget.widget-search{border-radius:var(--os-radius-lg)!important;min-height:54px!important;max-height:56px!important;height:56px!important;overflow:visible!important;z-index:50;transition:box-shadow var(--os-motion-duration-base) var(--os-motion-easing-standard),border-color var(--os-motion-duration-base) var(--os-motion-easing-standard)}.desktop-widget.widget-search.is-search-active{z-index:1000!important;box-shadow:0 0 0 2px var(--os-accent,#6366f1),0 16px 40px color-mix(in srgb, var(--os-shadow-color) 50%, transparent)!important;border-color:var(--os-accent,#6366f1)!important}.desktop-widget.widget-search .widget-header{display:none!important}.desktop-widget.widget-search.is-widget-chrome-open .widget-header{display:flex!important;opacity:1!important;pointer-events:auto!important}.desktop-widget.widget-search .widget-body{height:100%!important;padding:0!important;display:flex;align-items:center;overflow:visible!important;position:relative}.desktop-search-widget-bar{display:flex;align-items:center;gap:10px;width:100%;height:100%;padding:0 14px;cursor:text}.desktop-search-icon{width:32px;height:32px;border-radius:var(--os-radius-sm);background:color-mix(in srgb,var(--os-accent,#6366f1) 22%,transparent);color:var(--os-accent,#6366f1);display:grid;place-items:center;font-size:calc(var(--os-text-base) * 1.071);flex-shrink:0}.desktop-search-input{flex:1;min-width:0;height:100%;background:transparent!important;border:0!important;outline:0!important;box-shadow:none!important;color:var(--os-text-primary,#fff);font-size:var(--os-text-base);font-weight:500;padding:0 4px}.desktop-search-input:focus,.desktop-search-input:focus-visible{border:0!important;outline:0!important;box-shadow:none!important}.desktop-search-input::placeholder{color:var(--os-text-secondary,rgba(255,255,255,.6))}.desktop-search-clear{width:22px;height:22px;border-radius:50%;border:0;background:var(--os-surface-3,rgba(255,255,255,.14));color:var(--os-text-secondary,rgba(255,255,255,.75));display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:calc(var(--os-text-base) * 0.714);transition:all var(--os-motion-duration-fast) var(--os-motion-easing-standard);flex-shrink:0}.desktop-search-clear:hover{background:var(--os-surface-3,rgba(255,255,255,.25));color:var(--os-on-color);transform:scale(1.1)}.desktop-search-overlay-panel{position:absolute;top:calc(100% + 8px);left:0;width:100%;min-width:440px;max-height:420px;background:#161922;border:1px solid var(--os-border-color,rgba(255,255,255,.14));border-radius:var(--os-radius-md);box-shadow:0 18px 45px color-mix(in srgb, var(--os-shadow-color) 65%, transparent);z-index:1001;padding:6px;overflow:hidden;animation:omni-dropdown-appear var(--os-motion-duration-fast) cubic-bezier(.16,1,.3,1)}@keyframes omni-dropdown-appear{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}.desktop-search-results-scroll{max-height:408px;overflow-y:auto;display:flex;flex-direction:column;gap:2px}.desktop-search-item{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:var(--os-radius-sm);cursor:pointer;transition:background var(--os-motion-duration-fast) var(--os-motion-easing-standard);user-select:none}.desktop-search-item:hover,.desktop-search-item.selected{background:color-mix(in srgb,var(--os-accent,#6366f1) 22%,transparent)}.desktop-search-item-icon{width:32px;height:32px;border-radius:var(--os-radius-sm);display:grid;place-items:center;font-size:var(--os-text-md);flex-shrink:0;background:var(--os-surface-2,rgba(255,255,255,.08));color:var(--os-accent,#6366f1)}.desktop-search-item-icon img{width:28px;height:28px;object-fit:contain}.desktop-search-item-details{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px;overflow:hidden}.desktop-search-item-title-row{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}.desktop-search-item-title{font-size:calc(var(--os-text-base) * 0.964);font-weight:600;color:var(--os-text-primary,#fff);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.desktop-search-item-subtitle{font-size:calc(var(--os-text-base) * 0.821);color:var(--os-text-secondary,rgba(255,255,255,.6));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.desktop-search-item-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}.omni-inline-actions{display:flex;align-items:center;gap:6px}.omni-inline-btn{display:inline-grid;place-items:center;width:28px;height:28px;padding:0;font-size:var(--os-text-sm);border-radius:var(--os-radius-sm);border:1px solid color-mix(in srgb, var(--os-text-primary) 12%, transparent);background:color-mix(in srgb, var(--os-text-primary) 7%, transparent);color:color-mix(in srgb, var(--os-on-color) 85%, transparent);cursor:pointer;transition:all var(--os-motion-duration-fast) var(--os-motion-easing-standard)}.omni-inline-btn:hover{background:color-mix(in srgb, var(--os-text-primary) 18%, transparent);border-color:color-mix(in srgb, var(--os-text-primary) 30%, transparent);color:var(--os-on-color);transform:scale(1.08)}.desktop-search-status{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.desktop-search-empty{padding:24px 16px;text-align:center;font-size:var(--os-text-sm);color:var(--os-text-secondary,rgba(255,255,255,.6))}`;
 
   desktopIconsAlignCommand = command({
     id: "desktop.icons.align", risk: "local-write",
@@ -156,7 +176,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
 
   desktopWidgetClockConfigureCommand = command({
     id: "desktop.widget.clock.configure", risk: "local-write",
-    description: "Set existing Clock/World preferences; verify durable fields, not weather network results.",
+    description: "Set existing Clock/World preferences. location is the weather place: a town's name is looked up (refused when none is found), an empty one means the city of the time zone; latitude and longitude set the point exactly. Verifies durable fields, not weather network results.",
     inputSchema: { type: "object", additionalProperties: false, required: ["widgetId","workspace","value"],
       properties: { ...targetProperties, value: { type: "object", additionalProperties: false, properties: {
           zones: { type: "array", maxItems: 64, items: { type: "string", maxLength: 128 } }, showWeather: { type: "boolean" },
@@ -200,6 +220,13 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     inputSchema: { type: "object", additionalProperties: false, required: ["widgetId", "workspace", "appId"], properties: { ...targetProperties, appId: { type: "string", maxLength: 256 } } },
     verify: function (input, result, { signal }) { return this.verifyWidgetQuickLink(input, result, signal); }
   }, function (input, { signal }) { return this.openWidgetQuickLink(input, signal); });
+
+  desktopWidgetQuicklinksSetCommand = command({
+    id: "desktop.widget.quicklinks.set", risk: "local-write",
+    description: "Set which installed apps a Quick Links widget shows, in this order: value is the whole list of app IDs. An app that is not installed is refused; verifies the saved list.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["widgetId", "workspace", "value"], properties: { ...targetProperties, value: { type: "array", maxItems: 24, items: { type: "string", maxLength: 256 } } } },
+    verify: function (input) { return this.verifyWidgetQuickLinks(input); }
+  }, function (input) { return this.applyWidgetQuickLinks(input); });
 
   desktopWidgetCalendarMonthSetCommand = command({
     id: "desktop.widget.calendar.month.set", risk: "local-write",
@@ -250,7 +277,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
 
   desktopWidgetTimerRunningSetCommand = command({
     id: "desktop.widget.timer.running.set", risk: "local-write",
-    description: "Set the exact timer's running state; verifies UI model only, not durable persistence.",
+    description: "Start or pause the exact Timer widget. Starting it also starts the panel clock's countdown, and the person is alerted with a sound and a notification when it ends.",
     inputSchema: { type: "object", additionalProperties: false, required: ["widgetId","workspace","value"],
       properties: { ...targetProperties, value: { type: "boolean" } } },
     verify: function (input) { return { passed: this.readWidgetTimer(input).running === input.value, scope: "ui" }; }
@@ -316,7 +343,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
   }, function () { return this.readAppShortcuts(); });
 
   desktopSystemIconsState = state({
-    id: "desktop.system-icons.state",
+    id: "desktop.system-icons.state", private: { none: "whether the Home and Trash icons are shown, no files" }, returns: "own",
     description: "Home/Trash shortcut visibility and typed launch errors; excludes paths and user files.",
     inputSchema: { type: "object", additionalProperties: false }
   }, function () { return this.readSystemIcons(); });
@@ -343,7 +370,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
   }, function (input) { return this.readWidgetCalendar(input); });
 
   desktopWidgetsState = state({
-    id: "desktop.widgets.state",
+    id: "desktop.widgets.state", private: { none: "which widgets are where, no note text and no links" }, returns: "others",
     description: "Widget catalog and bounded live layout identity; no note text, link destinations or private content.",
     inputSchema: { type: "object", additionalProperties: false }
   }, function () { return {
@@ -369,6 +396,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
   constructor(config = {}) {
     super(config);
     this.layout = this.loadLayout();
+    this.files = new DesktopFiles(this);
     this.noteWidgets = new Map();
     this.timers = [];
     this._directoryChangedHandler = null;
@@ -496,7 +524,8 @@ export class OsDesktopCanvas extends DesktopComponentBase {
         return {
           ...widget,
           showWeather: widget.showWeather !== false,
-          ...clockWeatherContext(widget),
+          // Without a chosen place the widget shows the weather of its time zone's city.
+          ...(clockWeatherPlace(widget, this.homeZone) || { latitude: undefined, longitude: undefined, location: "" }),
           w: Math.max(Number(widget.w) || 0, WIDGET_CATALOG.clock.minW),
           h: Math.max(Number(widget.h) || 0, WIDGET_CATALOG.clock.minH)
         };
@@ -516,17 +545,45 @@ export class OsDesktopCanvas extends DesktopComponentBase {
   saveLayout() {
     localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.layout));
     clearTimeout(this._saveTimer);
-    this._saveTimer = setTimeout(() => {
-      this.rpc("OSConfigurationRpc.saveSettings", { name: "desktop-canvas", settings: this.layout }).catch(error => this.log.warn("Could not persist layout:", error));
-    }, 250);
+    this._saveTimer = setTimeout(() => this.persistLayout().catch(() => {}), 250);
   }
 
   async flushLayout() {
     clearTimeout(this._saveTimer);
     this._saveTimer = null;
+    return this.persistLayout();
+  }
+
+  /** Saves the layout. When that fails the desktop says so and tries again until it is saved: only a saved change is there after a restart. */
+  async persistLayout() {
     const snapshot = structuredClone(this.layout);
-    await this.rpc("OSConfigurationRpc.saveSettings", { name: "desktop-canvas", settings: snapshot });
+    try {
+      await this.rpc("OSConfigurationRpc.saveSettings", { name: "desktop-canvas", settings: snapshot });
+    } catch (error) {
+      this.log.warn("Could not persist layout:", error);
+      if (!this._componentDisposed) {
+        clearTimeout(this._saveTimer);
+        this._saveTimer = setTimeout(() => this.persistLayout().catch(() => {}), SAVE_RETRY_MS);
+        this.showUnsaved(true);
+      }
+      throw error;
+    }
+    this.showUnsaved(false);
     return snapshot;
+  }
+
+  showUnsaved(unsaved) {
+    this._layoutUnsaved = unsaved;
+    let note = this.element?.querySelector?.("[data-desktop-unsaved]");
+    if (unsaved && !note && this.element?.appendChild) {
+      note = this.el("p", "desktop-unsaved");
+      note.dataset.desktopUnsaved = "true";
+      note.setAttribute("role", "status");
+      this.element.appendChild(note);
+    }
+    if (!note) return;
+    note.hidden = !unsaved;
+    note.textContent = unsaved ? this.t("Your last change to the desktop isn't saved yet. Trying again…") : "";
   }
 
   async createWorkspaceWidget({ type, workspace, widgetId = crypto.randomUUID(), keepGalleryOpen = false }) {
@@ -589,7 +646,19 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     }
   }
 
+  /** The clocks follow the time zone and the 24-hour clock at once, not only after the desktop was drawn again. */
+  followLocale() {
+    if (this._localeHandler) return;
+    this._localeHandler = ({ name, settings } = {}) => {
+      if (name !== "locale" || !settings) return;
+      this.localeSettings = { ...this.localeSettings, ...settings };
+      if (this.element?.isConnected) this.refreshWidgets(this.element);
+    };
+    (this.appClient?.socket || this.appClient?.rpcClient?.socket)?.on?.("SETTINGS_CHANGED", this._localeHandler);
+  }
+
   async render() {
+    this.followLocale();
     this.localeSettings = await this.rpc("OSConfigurationRpc.getSettings", { name: "locale" }).catch(() => this.localeSettings);
     if (this._componentDisposed) throw contractError("CONTRACT_CLOSED", "Canvas closed during rendering");
     await this.initializeWorkspaceState();
@@ -617,10 +686,12 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       }
     });
     this.element.addEventListener("drop", event => this.handleFileDrop(event));
+    this.files?.bindDesktop(this.element);
 
     await this.renderIcons();
     await this.renderWidgets();
     if (this._componentDisposed) throw contractError("CONTRACT_CLOSED", "Canvas closed during rendering");
+    if (this._layoutUnsaved) this.showUnsaved(true);
     // Overlaps are measured on screen, so only once this canvas is in the page: measured before
     // (all rects zero) every spot looked free and the starter search stayed under a taller clock.
     requestAnimationFrame(() => this.whenMounted().then(() => {
@@ -771,7 +842,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       this.element.style.pointerEvents = this.overviewActive ? "none" : "auto";
       this.element.setAttribute("aria-hidden", String(this.overviewActive));
     }
-    const current = state?.targets?.find?.(target => target.current);
+    const current = currentWorkspaceFor(state, state?.mainOutput); // the icons and widgets are on the main monitor
     if (!current) return;
     const next = `${current.workspaceX},${current.workspaceY}`;
     if (next === this.currentWorkspaceKey) return;
@@ -787,23 +858,29 @@ export class OsDesktopCanvas extends DesktopComponentBase {
   watchDesktop() {
     this.watchAssistantOrb();
     this.watchViewport();
+    if (this.desktopFolder && this.desktopFolder !== this._watchedFolder) {
+      if (this._watchedFolder) this.rpc("FileManagerRpc.unwatchDirectory", { directoryPath: this._watchedFolder }).catch(() => {});
+      this._watchedFolder = this.desktopFolder;
+      this.rpc("FileManagerRpc.watchDirectory", { directoryPath: this.desktopFolder }).catch(() => {});
+    }
     if (this._directoryChangedHandler) return;
     const socket = this.appClient?.socket || this.appClient?.rpcClient?.socket;
     this._directoryChangedHandler = event => {
-      if (String(event?.directoryPath || "").endsWith("/Desktop")) this.rerender();
+      if (this.desktopFolder && event?.directoryPath === this.desktopFolder) this.rerender();
     };
     socket?.on?.("directory-changed", this._directoryChangedHandler);
-    this.rpc("FileManagerRpc.watchDirectory", { directoryPath: "~/Desktop" }).catch(() => {});
   }
 
   async renderIcons() {
     let files = [];
     try {
-      const result = await this.rpc("FileManagerRpc.listDirectory", { directoryPath: "~/Desktop", showHidden: false });
+      this.desktopFolder = await this.files.folder();
+      const result = await this.rpc("FileManagerRpc.listDirectory", { directoryPath: this.desktopFolder, showHidden: false });
       files = result?.files || [];
     } catch (error) {
       this.log.warn("Desktop directory unavailable:", error);
     }
+    this.files?.adopt(files);
     const host = this.el("div", "desktop-icons");
     const hiddenSystemIcons = new Set(this.layout.hiddenSystemIcons || []);
     if (!hiddenSystemIcons.has("home")) host.appendChild(this.createSystemIcon({ id: "home", name: "Home", icon: "appmage-home", path: "~" }, 0));
@@ -814,6 +891,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     localFiles.filter(file => !groupedPaths.has(file.path)).forEach((file, index) => host.appendChild(this.createIcon(file, index + 2)));
     (this.layout.launchers || []).filter(app => this.isOnCurrentWorkspace(app)).forEach((app, index) => host.appendChild(this.createAppIcon(app, localFiles.length + index + 2)));
     this.element.appendChild(host);
+    this.files?.drawn(host);
   }
 
   createSystemIcon(item, index) {
@@ -841,7 +919,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const saved = this.layout.positions[key] || this.defaultIconPoint(index);
     button.style.left = `${saved.x}px`;
     button.style.top = `${saved.y}px`;
-    button.innerHTML = `<img src="/assets/icons?name=${encodeURIComponent(app.icon || app.id)}" alt=""><span>${this.escape(this.t(app.name || app.id))}</span>`;
+    button.innerHTML = `<img src="/assets/icons?name=${encodeURIComponent(app.icon || app.id)}" alt=""><span ${appNameMark(app)}>${this.escape(appName(app, (text) => this.t(text)))}</span>`;
     button.draggable = false;
     button.addEventListener("dragstart", event => {
       event.dataTransfer.setData("text/plain", app.id);
@@ -856,14 +934,13 @@ export class OsDesktopCanvas extends DesktopComponentBase {
   }
 
   createIcon(file, index) {
-    const open = () => file.isDir
-      ? this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: file.path }).catch(() => {})
-      : this.rpc("DesktopAppRegistryRpc.openFile", { filePath: file.path }).catch(() => {});
+    const open = () => this.openPath(file.path, file.isDir);
     const button = this.button("desktop-icon", "");
     button.addEventListener("dblclick", open);
     // Space: Quick Look over the desktop's files, at this one
     // not-a-text-field: an icon button
     button.addEventListener("keydown", event => {
+      if (this.files.key(event, file)) return;
       if (event.key !== " " || event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault();
       event.stopPropagation();
@@ -874,15 +951,23 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const saved = this.layout.positions[file.path] || this.defaultIconPoint(index);
     button.style.left = `${saved.x}px`;
     button.style.top = `${saved.y}px`;
-    button.innerHTML = `<i class="bi ${file.isDir ? "bi-folder-fill" : "bi-file-earmark-fill"}"></i><span>${this.escape(file.name)}</span>`;
+    button.innerHTML = `<i class="bi ${file.isDir ? "bi-folder-fill" : "bi-file-earmark-fill"}"></i><span data-i18n-skip>${this.escape(file.name)}</span>`;
     button.addEventListener("dragstart", event => {
       event.dataTransfer.effectAllowed = "copyMove";
       event.dataTransfer.setData("text/uri-list", `file://${encodeURI(file.path)}`);
       event.dataTransfer.setData("application/x-appmage-desktop-item", file.path);
     });
-    this.bindItemMenu(button, [
-      { type: "action", label: "Open", icon: "box-arrow-up-right", action: "desktop_icon_open", desktopItemType: "file", path: file.path, isDir: file.isDir },
-      { type: "action", label: "Move to Trash", icon: "trash3", action: "desktop_file_trash", path: file.path }
+    this.files.bindIcon(button, file);
+    // Open and Rename are about one file.
+    const one = () => this.files.targets(file.path).length < 2;
+    this.bindItemMenu(button, () => [
+      ...(one() ? [{ type: "action", label: "Open", icon: "box-arrow-up-right", action: "desktop_icon_open", desktopItemType: "file", path: file.path, isDir: file.isDir },
+      { type: "divider" }] : []),
+      { type: "action", label: "Cut", icon: "scissors", shortcut: "Ctrl+X", action: "desktop_file_cut", path: file.path },
+      { type: "action", label: "Copy", icon: "files", shortcut: "Ctrl+C", action: "desktop_file_copy", path: file.path },
+      ...(one() ? [{ type: "action", label: "Rename", icon: "pencil", shortcut: "F2", action: "desktop_file_rename", path: file.path, isDir: file.isDir }] : []),
+      { type: "divider" },
+      { type: "action", label: "Move to Trash", icon: "trash3", shortcut: "Delete", action: "desktop_file_trash", path: file.path }
     ]);
     this.makeMovable(button, file.path);
     return button;
@@ -987,7 +1072,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       card.dataset.groupId = group.id;
       card.style.left = `${group.x || 24}px`;
       card.style.top = `${group.y || 500}px`;
-      card.innerHTML = `<header><i class="bi bi-folder-fill"></i><span>${this.escape(group.name)}</span><b>${group.items?.length || 0}</b></header><div>${(group.items || []).map(path => `<button type="button" data-group-path="${this.escape(path)}" title="${this.escape(path)}"><i class="bi bi-file-earmark"></i>${this.escape(path.split("/").pop())}</button>`).join("") || "Drop desktop icons here"}</div>`;
+      card.innerHTML = `<header><i class="bi bi-folder-fill"></i><span data-i18n-skip>${this.escape(group.name)}</span><b>${group.items?.length || 0}</b></header><div>${(group.items || []).map(path => `<button type="button" data-group-path="${this.escape(path)}" title="${this.escape(path)}"><i class="bi bi-file-earmark"></i>${this.escape(path.split("/").pop())}</button>`).join("") || "Drop desktop icons here"}</div>`;
       card.querySelectorAll("[data-group-path]").forEach(button => button.addEventListener("click", () => this.rpc("DesktopAppRegistryRpc.openFile", { filePath: button.dataset.groupPath }).catch(() => {})));
       card.addEventListener("dragover", event => { if (event.dataTransfer.types.includes("application/x-appmage-desktop-item")) event.preventDefault(); });
       card.addEventListener("drop", event => {
@@ -1081,9 +1166,6 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       w: descriptor.w,
       h: descriptor.h,
       zones: ["UTC", Intl.DateTimeFormat().resolvedOptions().timeZone],
-      latitude: 12.9716,
-      longitude: 77.5946,
-      location: "Bengaluru",
       title: type === "notes" ? "Sticky note" : "",
       color: "yellow",
       mode: "note",
@@ -1235,7 +1317,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       const archivedNotes = (this.layout.archivedWidgets || []).filter(item => item.type === "notes").slice(-6).reverse();
       dialog.classList?.add("is-widget-gallery");
       dialog.setAttribute("aria-label", this.t("Add widgets"));
-      dialog.innerHTML = `<header><b>${this.t("Add widgets")}</b><span data-widget-added-count="0" aria-live="polite"></span><button aria-label="${this.t("Close")}"><i class="bi bi-x-lg"></i></button></header><div class="widget-gallery">${widgets.map(([type, item]) => this.widgetTileMarkup(type, item, favorites.has(type))).join("")}</div>${archivedNotes.length ? `<section class="archived-notes"><h3>${this.t("Closed sticky notes")}</h3>${archivedNotes.map(note => `<button type="button" data-restore-note="${this.escape(note.id)}"><span>${this.escape(note.title || "Sticky note")}</span><small>${this.escape((note.text || "").split(/\r?\n/)[0] || "No text")}</small></button>`).join("")}</section>` : ""}`;
+      dialog.innerHTML = `<header><b>${this.t("Add widgets")}</b><span data-widget-added-count="0" aria-live="polite"></span><button aria-label="${this.t("Close")}"><i class="bi bi-x-lg"></i></button></header><div class="widget-gallery">${widgets.map(([type, item]) => this.widgetTileMarkup(type, item, favorites.has(type))).join("")}</div>${archivedNotes.length ? `<section class="archived-notes"><h3>${this.t("Closed sticky notes")}</h3>${archivedNotes.map(note => `<button type="button" data-restore-note="${this.escape(note.id)}"><span data-i18n-skip>${this.escape(note.title || "Sticky note")}</span><small>${this.escape((note.text || "").split(/\r?\n/)[0] || "No text")}</small></button>`).join("")}</section>` : ""}`;
       this.refreshWidgetGalleryPlacement(dialog);
       dialog.querySelectorAll("[data-widget]").forEach(button => this.bindCommand(button, { commandId: "desktop.widget.create", input: () => ({ type: button.dataset.widget, workspace: this.currentWorkspaceKey, keepGalleryOpen: true }) }));
       dialog.querySelectorAll("[data-favorite-widget]").forEach(button => this.bindCommand(button, { commandId: "desktop.widget.favorite.set", input: () => ({ type: button.dataset.favoriteWidget, workspace, value: !(this.layout.widgetFavorites || []).includes(button.dataset.favoriteWidget) }) }));
@@ -1282,7 +1364,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     return this._rerenderPromise;
   }
 
-  /** Resolves once the first render is in the page (or the canvas closes); polls a frame at a time, at most ~5 s. */
+  /** Resolves once the first render is in the page (or the canvas closes); polls every two frames, at most 15 s. */
   async whenMounted() {
     for (let frame = 0; frame < 300; frame += 1) {
       // Wait while the first render is still in flight (no element yet) or not yet in the page: a
@@ -1290,7 +1372,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       // shortcut) raced the first render and lost the canvas. Test doubles without isConnected pass.
       if (this._componentDisposed) return;
       if (this.element && this.element.isConnected !== false) return;
-      await new Promise(resolve => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 16)));
+      await painted({ withinMs: 50 });
     }
   }
 
@@ -1315,7 +1397,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
         <span><i class="bi bi-${escapeHtml(descriptor.icon || "grid-1x2")}"></i>${this.escape(this.widgetTitle(widget.type))}</span>
         <div class="widget-header-actions">
           <button type="button" data-widget-configure title="${this.t("Configure")}"><i class="bi bi-sliders"></i></button>
-          <button type="button" data-widget-remove title="${widget.type === "notes" ? "Close note" : "Remove"}"><i class="bi bi-x-lg"></i></button>
+          <button type="button" data-widget-remove title="${this.t(widget.type === "notes" ? "Close note" : "Remove")}"><i class="bi bi-x-lg"></i></button>
         </div>
       </header>
       <div class="widget-body"></div>
@@ -1363,7 +1445,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       if (!body) continue;
       if (widget.type === "clock" || widget.type === "world") {
         try { validatedClockZones(widget.zones ?? []); }
-        catch { body.textContent = "INVALID_TIME_ZONE"; delete body.dataset.renderedWorld; delete body.dataset.renderedClock; continue; }
+        catch { body.textContent = this.t(CONFIGURATION_REFUSALS.INVALID_TIME_ZONE); delete body.dataset.renderedWorld; delete body.dataset.renderedClock; continue; }
       }
       if (widget.type === "clock") {
         this.renderClockWidget(body, widget, now);
@@ -1406,7 +1488,11 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     }).then(snapshot => {
       this.systemMetricsSnapshot = snapshot;
       this.refreshSystemWidgets();
-    }).catch(() => {});
+    }).catch(error => {
+      this.log.warn("The system monitor can't be read", { error: error?.message });
+      this._systemMetricsFailed = true;
+      this.refreshSystemWidgets();
+    });
     subscribe();
     this._systemMetricsRenewal = setInterval(subscribe, 20_000);
   }
@@ -1422,10 +1508,15 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     }
   }
 
+  /** In place of the bars of a monitor that has not answered: it is asked again every 20 seconds. */
+  systemUnavailableMarkup() {
+    return this._systemMetricsFailed ? `<p role="status">${this.escape(this.t("The system monitor can't be read right now. Trying again…"))}</p>` : "";
+  }
+
   renderSystemWidget(body, widget, snapshot) {
     const summary = snapshot?.summary;
     if (!summary) {
-      body.innerHTML = `<div class="system-widget-skeleton" aria-label="${this.t("Connecting to system monitor")}"><span></span><span></span><span></span><span></span></div>`;
+      body.innerHTML = this.systemUnavailableMarkup() || `<div class="system-widget-skeleton" aria-label="${this.t("Connecting to system monitor")}"><span></span><span></span><span></span><span></span></div>`;
       return;
     }
     const metrics = new Set(Array.isArray(widget.metrics) ? widget.metrics : ["cpu", "memory", "pressure", "load"]);
@@ -1445,7 +1536,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     if (body.dataset.systemRenderKey === renderKey) return;
     body.dataset.systemRenderKey = renderKey;
     this.releaseCommandBindings(body);
-    body.innerHTML = `<div class="system-widget-health" data-level="${escapeHtml(summary.health?.level || "healthy")}"><span></span>${this.escape(summary.health?.label || "System status")}</div><div class="system-widget-grid">${cards.map(([label, value, icon, key]) => `<div data-system-metric="${escapeHtml(key)}"><i class="bi bi-${escapeHtml(icon)}"></i><span>${escapeHtml(label)}</span><strong>${Math.round(value)}%</strong><progress max="100" value="${Math.min(100, value)}"></progress></div>`).join("")}${metrics.has("load") ? `<div data-system-metric="load"><i class="bi bi-bar-chart-line"></i><span>${this.t("Load")}</span><strong>${(summary.loadAverage?.[0] || 0).toFixed(2)}</strong><small>${Math.round(summary.uptimeSeconds / 3600)}h uptime</small></div>` : ""}</div>`;
+    body.innerHTML = `<div class="system-widget-health" data-level="${escapeHtml(summary.health?.level || "healthy")}"><span></span>${this.escape(this.t(summary.health?.label || "System status"))}</div><div class="system-widget-grid">${cards.map(([label, value, icon, key]) => `<div data-system-metric="${escapeHtml(key)}"><i class="bi bi-${escapeHtml(icon)}"></i><span>${this.escape(this.t(label))}</span><strong>${Math.round(value)}%</strong><progress max="100" value="${Math.min(100, value)}"></progress></div>`).join("")}${metrics.has("load") ? `<div data-system-metric="load"><i class="bi bi-bar-chart-line"></i><span>${this.t("Load")}</span><strong>${(summary.loadAverage?.[0] || 0).toFixed(2)}</strong><small>${this.escape(this.t("Running for {hours} h", { hours: Math.round(summary.uptimeSeconds / 3600) }))}</small></div>` : ""}</div>`;
     if (controls) {
       const row = this.el("div", "system-tiles system-widget-controls");
       row.innerHTML = [["wifi", "wifi", controls.wifi], ["audio", "volume-up", controls.volume], ["bluetooth", "bluetooth", controls.bluetooth], ["display", "battery-full", controls.battery]]
@@ -1461,12 +1552,12 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const summary = snapshot?.summary;
     const history = snapshot?.history || [];
     if (!summary) {
-      body.innerHTML = `<div class="system-graphs-skeleton" aria-label="${this.t("Connecting to system monitor")}">${"<span></span>".repeat(4)}</div>`;
+      body.innerHTML = this.systemUnavailableMarkup() || `<div class="system-graphs-skeleton" aria-label="${this.t("Connecting to system monitor")}">${"<span></span>".repeat(4)}</div>`;
       return;
     }
     if (body.dataset.graphWidgetReady !== "true") {
       body.dataset.graphWidgetReady = "true";
-      body.innerHTML = `<div class="system-graphs-grid">${[["cpu","CPU"],["memory","Memory"],["disk","Disk I/O"],["network","Network"],["gpu","GPU"],["capacity","Disk space"]].map(([key,label]) => `<section data-system-graph="${key}"><header><span>${label}</span><strong></strong></header><div class="system-graph-canvas"></div></section>`).join("")}</div>`;
+      body.innerHTML = `<div class="system-graphs-grid">${[["cpu","CPU"],["memory","Memory"],["disk","Disk I/O"],["network","Network"],["gpu","GPU"],["capacity","Disk space"]].map(([key,label]) => `<section data-system-graph="${key}"><header><span>${this.escape(this.t(label))}</span><strong></strong></header><div class="system-graph-canvas"></div></section>`).join("")}</div>`;
     }
     const memoryPercent = point => point.memory?.totalBytes ? point.memory.usedBytes / point.memory.totalBytes * 100 : 0;
     const disk = summary.disk || {}, network = summary.network || {};
@@ -1475,11 +1566,11 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const capacityPercent = capacity.totalBytes ? capacity.usedBytes / capacity.totalBytes * 100 : 0;
     const specs = [
       ["cpu",`${Math.round(summary.cpuUsage || 0)}%`,[{ label:"CPU", values:history.map(point => point.cpuUsage || 0) }],100],
-      ["memory",`${Math.round(memoryPercent(summary))}%`,[{ label:"Memory", values:history.map(memoryPercent) }],100],
-      ["disk",`R ${this.formatWidgetBytes(disk.readBytesPerSecond)}/s · W ${this.formatWidgetBytes(disk.writeBytesPerSecond)}/s`,[{ label:"Read", values:history.map(point => point.disk?.readBytesPerSecond || 0) },{ label:"Write", color:"#54d2f0", values:history.map(point => point.disk?.writeBytesPerSecond || 0) }],null],
-      ["network",`↓ ${this.formatWidgetBytes(network.receivedBytesPerSecond)}/s · ↑ ${this.formatWidgetBytes(network.transmittedBytesPerSecond)}/s`,[{ label:"Receive", values:history.map(point => point.network?.receivedBytesPerSecond || 0) },{ label:"Transmit", color:"#54d2f0", values:history.map(point => point.network?.transmittedBytesPerSecond || 0) }],null],
-      ["gpu",gpu?.busyPercent == null ? "Unavailable" : `${Math.round(gpu.busyPercent)}%`,[{ label:"GPU", values:history.map(point => point.gpu?.cards?.find(card => card.supported)?.busyPercent || 0) }],100],
-      ["capacity",capacity.totalBytes ? `${Math.round(capacityPercent)}% · ${this.formatWidgetBytes(capacity.availableBytes)} free` : "Unavailable",[{ label:"Used", values:history.map(point => { const item=point.disk; return item?.totalBytes ? item.usedBytes/item.totalBytes*100 : capacityPercent; }) }],100]
+      ["memory",`${Math.round(memoryPercent(summary))}%`,[{ label:this.t("Memory"), values:history.map(memoryPercent) }],100],
+      ["disk",`R ${this.formatWidgetBytes(disk.readBytesPerSecond)}/s · W ${this.formatWidgetBytes(disk.writeBytesPerSecond)}/s`,[{ label:this.t("Read"), values:history.map(point => point.disk?.readBytesPerSecond || 0) },{ label:this.t("Write"), color:"var(--os-info, #54d2f0)", values:history.map(point => point.disk?.writeBytesPerSecond || 0) }],null],
+      ["network",`↓ ${this.formatWidgetBytes(network.receivedBytesPerSecond)}/s · ↑ ${this.formatWidgetBytes(network.transmittedBytesPerSecond)}/s`,[{ label:this.t("Receive"), values:history.map(point => point.network?.receivedBytesPerSecond || 0) },{ label:this.t("Transmit"), color:"var(--os-info, #54d2f0)", values:history.map(point => point.network?.transmittedBytesPerSecond || 0) }],null],
+      ["gpu",gpu?.busyPercent == null ? this.t("Unavailable") : `${Math.round(gpu.busyPercent)}%`,[{ label:"GPU", values:history.map(point => point.gpu?.cards?.find(card => card.supported)?.busyPercent || 0) }],100],
+      ["capacity",capacity.totalBytes ? `${Math.round(capacityPercent)}% · ${this.t("{size} free", { size: this.formatWidgetBytes(capacity.availableBytes) })}` : this.t("Unavailable"),[{ label:this.t("Used"), values:history.map(point => { const item=point.disk; return item?.totalBytes ? item.usedBytes/item.totalBytes*100 : capacityPercent; }) }],100]
     ];
     for (const [key,value,series,max] of specs) {
       const section = body.querySelector(`[data-system-graph="${key}"]`);
@@ -1510,6 +1601,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
           <i class="bi bi-x-lg"></i>
         </button>
       </div>
+      <div class="desktop-search-status" role="status"></div>
       <div class="desktop-search-overlay-panel" style="display: none;">
         <div class="desktop-search-results-scroll"></div>
       </div>
@@ -1531,8 +1623,22 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     let searchTimer = null;
     let currentResults = [];
     let selectedIndex = 0;
+    let run = null;   // the search that currentResults answer
+    let choseOld = false; // a row of the list before was chosen while the new one is not there yet
+    const status = body.querySelector(".desktop-search-status");
+    const say = (text) => { if (status && status.textContent !== text) status.textContent = text; };
+    this._searchPointer?.stop();
+    const pointer = this._searchPointer = new ListPointer(scrollContainer, scrollContainer, ".desktop-search-item");
+
+    const stopSearch = () => {
+      clearTimeout(searchTimer);
+      run?.cancel();
+      run = null;
+      say("");
+    };
 
     const closeSearch = () => {
+      stopSearch();
       overlay.style.display = "none";
       widgetEl?.classList.remove("is-search-active");
       input.value = "";
@@ -1542,36 +1648,77 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       input.blur();
     };
 
-    const performSearch = async (query) => {
+    const open = (item, actionId) => {
+      this.executeDesktopSearchAction(item, actionId);
+      closeSearch();
+    };
+
+    const showResults = () => {
+      if (currentResults.length || run.empty !== "unsure") this.renderDesktopSearchResults(scrollContainer, currentResults, run.query, selectedIndex, open, run.empty);
+      else showFailure(EMPTY_TEXT.unsure);
+      if (run.opensNow(currentResults[selectedIndex])) open(currentResults[selectedIndex], "default");
+      else say(currentResults.length ? (run.ended ? this.t("Results: {count}", { count: currentResults.length }) : "") : run.empty === "unsure" ? "" : this.t(EMPTY_TEXT[run.empty], { query: run.query }));
+    };
+
+    const showFailure = (text) => {
+      const failed = this.el("div", "desktop-search-empty", this.t(text));
+      failed.setAttribute("role", "alert");
+      scrollContainer.replaceChildren(failed);
+    };
+
+    // What a slower source finds after the answer is added to the list on screen.
+    const socket = this.appClient?.socket || this.appClient?.rpcClient?.socket;
+    if (this._lateSearchHandler) socket?.off?.("omnisearch:stream", this._lateSearchHandler);
+    this._lateSearchHandler = (late) => run?.take(late);
+    socket?.on?.("omnisearch:stream", this._lateSearchHandler);
+
+    const performSearch = async (query, enter = null) => {
       const q = (query || "").trim();
+      stopSearch();
       if (!q) {
         currentResults = [];
         overlay.style.display = "none";
         widgetEl?.classList.remove("is-search-active");
         return;
       }
+      pointer.reset();
+      const mine = run = new SearchRun(q, {
+        // While a button or a finger is down on the list it stays as it is.
+        onLate: (late) => pointer.whenFree(() => {
+          if (mine !== run) return;
+          const results = withLateResults(currentResults, late, currentResults.length ? Math.max(selectedIndex, pointer.held) : -1);
+          if (!results) return;
+          currentResults = results;
+          pointer.redraw(showResults);
+        }),
+        onEnd: () => pointer.whenFree(() => { if (mine === run) pointer.redraw(showResults); }),
+      });
+      mine.choseOld = choseOld;
+      if (enter) mine.enterEarly(enter);
       try {
-        const response = await this.rpc("OmniSearchRpc.query", { query: q, category: "All" });
-        if (input.value.trim() !== q) return;
+        const response = await this.rpc("OmniSearchRpc.query", { ...mine.request, category: "All" });
+        if (mine !== run) return;
         currentResults = response.results || [];
         selectedIndex = 0;
-        this.renderDesktopSearchResults(scrollContainer, currentResults, q, selectedIndex, (item, actionId) => {
-          this.executeDesktopSearchAction(item, actionId);
-          closeSearch();
-        });
-        overlay.style.display = currentResults.length > 0 ? "block" : "none";
-        if (currentResults.length > 0) {
-          widgetEl?.classList.add("is-search-active");
-        } else {
-          widgetEl?.classList.remove("is-search-active");
-        }
+        mine.answer(response);
+        if (mine !== run) return; // Enter waited for the first result and has opened it
+        if (!mine.ended) showResults();
       } catch (err) {
         this.log?.warn?.("Search query failed:", err);
+        if (mine !== run) return;
+        currentResults = [];
+        mine.cancel();
+        showFailure("Search isn't working right now.");
       }
+      if (mine !== run) return;
+      // Nothing found, and a search that failed, are answers too: the box opens for them.
+      overlay.style.display = "block";
+      widgetEl?.classList.add("is-search-active");
     };
 
     input.addEventListener("input", () => {
       const val = input.value;
+      choseOld = false;
       clearBtn.style.display = val.length > 0 ? "flex" : "none";
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => performSearch(val), 80);
@@ -1586,13 +1733,16 @@ export class OsDesktopCanvas extends DesktopComponentBase {
 
     clearBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      input.value = "";
-      clearBtn.style.display = "none";
-      overlay.style.display = "none";
-      widgetEl?.classList.remove("is-search-active");
-      currentResults = [];
+      closeSearch();
       input.focus();
     });
+
+    /** An arrow key while the list of the words typed isn't there: true when it must do nothing. */
+    const oldList = () => {
+      if (run?.tooSoon) return true;
+      if (!run?.isFor(input.value) || !run.answered) { choseOld = true; if (run?.isFor(input.value)) run.choseOld = true; }
+      return false;
+    };
 
     input.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
@@ -1600,37 +1750,43 @@ export class OsDesktopCanvas extends DesktopComponentBase {
         closeSearch();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
+        if (oldList()) return;
         if (currentResults.length > 0) {
           selectedIndex = (selectedIndex + 1) % currentResults.length;
           this.updateDesktopSearchSelection(scrollContainer, selectedIndex);
         }
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
+        if (oldList()) return;
         if (currentResults.length > 0) {
           selectedIndex = (selectedIndex - 1 + currentResults.length) % currentResults.length;
           this.updateDesktopSearchSelection(scrollContainer, selectedIndex);
         }
       } else if (e.key === "Enter") {
         e.preventDefault();
-        if (currentResults.length > 0 && currentResults[selectedIndex]) {
-          this.executeDesktopSearchAction(currentResults[selectedIndex], "default");
-          closeSearch();
-        }
+        if (e.repeat || run?.tooSoon) return; // a key that is held down is one Enter, not many
+        const wanted = { elevated: e.ctrlKey };
+        if (!input.value.trim()) return;
+        // Not searched for yet, or no result yet: the first one opens when it comes, never one of the words before.
+        if (!run?.isFor(input.value)) void performSearch(input.value, wanted);
+        else if (!run.ended && (!run.answered || !currentResults.length)) run.enterEarly(wanted);
+        else if (currentResults[selectedIndex]) open(currentResults[selectedIndex], "default");
       }
     });
 
     // Close overlay on pointer down outside
     document.addEventListener("pointerdown", (e) => {
       if (!body.contains(e.target)) {
+        run?.forgetEnter();
         overlay.style.display = "none";
         widgetEl?.classList.remove("is-search-active");
       }
     });
   }
 
-  renderDesktopSearchResults(container, results, query, selectedIndex, onAction) {
+  renderDesktopSearchResults(container, results, query, selectedIndex, onAction, empty = "none") {
     if (!results.length) {
-      container.innerHTML = `<div class="desktop-search-empty">${this.escape(this.t("No matches found for \"{query}\"", { query }))}</div>`;
+      container.innerHTML = `<div class="desktop-search-empty">${this.escape(this.t(EMPTY_TEXT[empty], { query }))}</div>`;
       return;
     }
 
@@ -1752,7 +1908,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const zones = [...new Set([localZone, ...validatedClockZones(widget.zones ?? [])].filter(Boolean))].slice(0, 4);
     const primary = zones[0] || localZone;
     const weather = this.readClockWeather(widget);
-    const renderKey = `${Math.floor(now.getTime() / 60_000)}:${zones.join(",")}:${widget.showWeather}:${weather.temperature}:${weather.apparent}:${weather.wind}:${widget.location || ""}`;
+    const renderKey = `${Math.floor(now.getTime() / 60_000)}:${zones.join(",")}:${this.localeSettings.use24h}:${widget.showWeather}:${weather.temperature}:${weather.apparent}:${weather.wind}:${this.weatherPlace(widget)?.location || ""}:${this._clockWeatherProblems?.get(widget) || ""}`;
     if (body.dataset.renderedClock === renderKey) return;
     body.dataset.renderedClock = renderKey;
     body.innerHTML = `
@@ -1771,21 +1927,65 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     `;
   }
 
+  /** The computer's time zone, by the settings and otherwise by the engine. */
+  get homeZone() { return this.localeSettings?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || ""; }
+
+  /** The place whose weather a widget shows: the chosen one, else the city of the time zone once it was looked up. */
+  weatherPlace(widget) {
+    return clockWeatherPlace(widget, this.homeZone) || (this._zonePlace?.zone === this.homeZone ? this._zonePlace.place : null);
+  }
+
+  /** Looks the time zone's city up, once: { place } or { place: null } when the zone names none. Null when it can't be looked up. */
+  async findZonePlace() {
+    const zone = this.homeZone;
+    if (this._zonePlace?.zone !== zone) {
+      const answer = await withDeadline(this.rpc("WeatherRpc.findPlaces", { timeZone: zone, language: this.language }));
+      if (!answer?.ok) return null;
+      const found = answer.places[0];
+      this._zonePlace = { zone, place: found ? { latitude: found.latitude, longitude: found.longitude, location: found.name } : null };
+    }
+    return this._zonePlace;
+  }
+
+  get language() { return this.appClient?.tx?.currentLanguage || globalThis.document?.documentElement?.lang || "en"; }
+
   weatherSummaryMarkup(widget) {
-    const weather = this.readClockWeather(widget);
-    const { location } = clockWeatherContext(widget);
+    const weather = this.readClockWeather(widget), place = this.weatherPlace(widget);
+    const location = place?.location || (place ? `${place.latitude.toFixed(2)}, ${place.longitude.toFixed(2)}` : this.t("Weather"));
     if (weather.temperature !== undefined) {
       const temp = Math.round(weather.apparent);
       const wind = Math.round(weather.wind);
       const summaryText = this.t("Feels {temp}° · Wind {wind} km/h", { temp, wind });
-      return `<i class="bi bi-cloud-sun-fill"></i><strong>${Math.round(weather.temperature)}°</strong><span>${this.escape(location)}</span><small>${this.escape(summaryText)}</small>`;
+      return `<i class="bi bi-cloud-sun-fill"></i><strong>${Math.round(weather.temperature)}°</strong><span ${place ? "data-i18n-skip" : ""}>${this.escape(location)}</span><small>${this.escape(summaryText)}</small>`;
     }
-    return `<i class="bi bi-cloud-sun"></i><strong>--°</strong><span>${this.escape(widget.location || "Weather")}</span><small>${this.remoteWidgetsOffline ? this.t("No connection") : this.t("Updating")}</small>`;
+    const why = this.remoteWidgetsOffline ? "No connection" : this._clockWeatherProblems?.get(widget) || "Updating";
+    return `<i class="bi bi-cloud-sun"></i><strong>--°</strong><span ${place ? "data-i18n-skip" : ""}>${this.escape(location)}</span><small>${this.escape(this.t(why))}</small>`;
   }
+
+  /** What a widget's last forecast was read for; another place needs another one. */
+  weatherKey(widget) { const place = this.weatherPlace(widget); return place ? `${place.latitude},${place.longitude}` : ""; }
 
   readClockWeather(widget) {
     const sample = this._clockWeatherSamples?.get(widget);
-    return sample?.contextKey === JSON.stringify(clockWeatherContext(widget)) ? sample.weather : widget.weather || {};
+    return sample && sample.contextKey === this.weatherKey(widget) ? sample.weather : widget.weather || {};
+  }
+
+  /** Reads one clock widget's weather. Returns why it has none, or null. */
+  async readWeatherOf(clock) {
+    if (!this.weatherPlace(clock)) {
+      const zone = await this.findZonePlace();
+      if (!zone) return "The weather can't be read right now";
+      if (!zone.place) return "Choose a place in the widget's settings";
+    }
+    const { latitude, longitude } = this.weatherPlace(clock) || {}, contextKey = this.weatherKey(clock);
+    // The OS's one weather source (WeatherRpc.current), never a weather service named here.
+    const data = await withDeadline(this.rpc("WeatherRpc.current", { latitude, longitude }));
+    const weather = data?.ok && data.current ? { temperature: data.current.temperature_2m, apparent: data.current.apparent_temperature, wind: data.current.wind_speed_10m } : null;
+    if (!weather || !Object.values(weather).every(Number.isFinite)) return "The weather can't be read right now";
+    if (!this.layout.widgets.includes(clock) || contextKey !== this.weatherKey(clock)) return undefined; // answered too late: nothing to show
+    this._clockWeatherSamples ||= new WeakMap();
+    this._clockWeatherSamples.set(clock, { contextKey, weather });
+    return null;
   }
 
   renderCalendarWidget(body, widget, now) {
@@ -1794,11 +1994,12 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       viewMonth: widget.viewMonth ?? now.getMonth(),
       selectedDate: widget.selectedDate || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`
     };
-    const renderedKey = `${view.viewYear}-${view.viewMonth}-${view.selectedDate}`;
+    const shown = this.calendarEvents.month(view.viewYear, view.viewMonth);
+    const renderedKey = `${view.viewYear}-${view.viewMonth}-${view.selectedDate}-${now.toDateString()}-${this.calendarEvents.revision}-${savedWeekStart()}`;
     if (body.dataset.renderedCalendar === renderedKey) return;
     this.releaseCommandBindings(body);
     body.dataset.renderedCalendar = renderedKey;
-    body.innerHTML = this.calendarMarkup(view);
+    body.innerHTML = this.calendarMarkup(view, shown);
     const target = () => ({ widgetId: widget.id, workspace: this.currentWorkspaceKey });
     for (const [selector, delta] of [["[data-calendar-prev]", -1], ["[data-calendar-next]", 1]]) {
       const button = body.querySelector(selector);
@@ -1812,6 +2013,32 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     body.querySelectorAll("[data-calendar-date]").forEach(button => this.bindCommand(button, {
       commandId: "desktop.widget.calendar.date.select", input: () => ({ ...target(), value: button.dataset.calendarDate })
     }));
+  }
+
+  /** The events of the Calendar widgets, read from the calendar service and again when it says that they changed. */
+  get calendarEvents() {
+    if (!this._calendarEvents) {
+      const events = this._calendarEvents = new CalendarWidgetEvents({
+        read: range => withDeadline(this.rpc("CalendarRpc.getOccurrences", range)),
+        changed: () => this.refreshCalendarWidgets()
+      });
+      const socket = this.appClient?.socket || this.appClient?.rpcClient?.socket;
+      this._calendarChangedHandler = () => {
+        clearTimeout(this._calendarChangedTimer);   // a sync reports many changes at once
+        this._calendarChangedTimer = setTimeout(() => events.refresh(), 500);
+      };
+      for (const name of CALENDAR_CHANGES) socket?.on?.(name, this._calendarChangedHandler);
+    }
+    return this._calendarEvents;
+  }
+
+  refreshCalendarWidgets() {
+    const host = this.element?.querySelector?.(".desktop-widgets");
+    if (!host) return;
+    for (const widget of this.layout.widgets.filter(item => item.type === "calendar" && this.isOnCurrentWorkspace(item))) {
+      const body = host.querySelector(`[data-widget-id="${widget.id}"] .widget-body`);
+      if (body) this.renderCalendarWidget(body, widget, new Date());
+    }
   }
 
   resolveWidgetCalendar({ widgetId, workspace }) {
@@ -1884,13 +2111,13 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     body.dataset.renderedWidget = "tasks";
     widget.tasks ||= [];
     body.innerHTML = `
-      <form class="widget-task-form"><input name="task" placeholder="${this.t("Add a task")}" autocomplete="off"><button type="submit"><i class="bi bi-plus-lg"></i></button></form>
+      <form class="widget-task-form"><input name="task" placeholder="${this.t("Add a task")}" autocomplete="off"><button aria-label="Add" data-i18n-aria-label="Add" type="submit"><i class="bi bi-plus-lg"></i></button></form>
       <div class="widget-task-list"></div>
     `;
     const renderList = () => {
       const list = body.querySelector(".widget-task-list");
       list.innerHTML = widget.tasks.length
-        ? widget.tasks.map(task => `<label class="widget-task-row"><input type="checkbox" data-task-id="${escapeHtml(task.id)}" ${task.done ? "checked" : ""}><span>${this.escape(task.text)}</span><button type="button" data-remove-task="${escapeHtml(task.id)}" title="${this.t("Remove")}"><i class="bi bi-x"></i></button></label>`).join("")
+        ? widget.tasks.map(task => `<label class="widget-task-row"><input type="checkbox" data-task-id="${escapeHtml(task.id)}" ${task.done ? "checked" : ""}><span data-i18n-skip>${this.escape(task.text)}</span><button type="button" data-remove-task="${escapeHtml(task.id)}" title="${this.t("Remove")}"><i class="bi bi-x"></i></button></label>`).join("")
         : `<p class="widget-empty">${this.t("No tasks yet.")}</p>`;
       list.querySelectorAll("[data-task-id]").forEach(input => input.addEventListener("change", () => {
         const task = widget.tasks.find(item => item.id === input.dataset.taskId);
@@ -1917,7 +2144,53 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     renderList();
   }
 
+  /** The timer service alerts at the end; without following it a widget would run on after a cancel in the panel or by the Assistant. */
+  bindTimerAlarms() {
+    if (this._timerAlarmsHandler) return;
+    const follow = this._timerAlarmsHandler = state => {
+      const changed = this.layout.widgets.filter(widget => widget.type === "timer" && followTimerAlarm(widget, state));
+      if (changed.length) this.timersChanged(changed);
+    };
+    (this.appClient?.socket || this.appClient?.rpcClient?.socket)?.on?.("agent:countdowns", follow);
+    this.rpc("AiAgentRpc.listCountdowns", {}).then(async state => {
+      follow(state);
+      // Timers left running by a version that had no alarm.
+      for (const widget of this.layout.widgets.filter(item => item.type === "timer" && item.timerRunning && !item.timerAlarm)) {
+        advanceWidgetTimer(widget);
+        if (widget.timerRunning) await this.startTimerAlarm(widget);
+        this.saveLayout();
+      }
+    }).catch(error => this.log.warn("Timer alarms can't be read", { error: error?.message }));
+  }
+
+  timersChanged(widgets) {
+    this.saveLayout();
+    this.applicationContract?.notify("desktop.widgets.state");
+    const host = this.element?.querySelector?.(".desktop-widgets");
+    if (!host) return;
+    for (const widget of widgets) {
+      const body = host.querySelector(`[data-widget-id="${CSS.escape(widget.id)}"] .widget-body`);
+      if (body) this.renderTimerWidget(body, widget);
+    }
+    this.scheduleWidgetRefresh(host);
+  }
+
+  async startTimerAlarm(widget) {
+    const seconds = Math.max(1, Math.round(Number(widget.timerRemaining ?? widget.timerDuration ?? 300)));
+    const alarm = await this.rpc("AiAgentRpc.startTimer", { seconds, label: this.t("Timer") });
+    if (!alarm?.id) throw contractError("TIMER_NOT_STARTED", "The timer service gave no timer");
+    widget.timerAlarm = alarm.id;
+  }
+
+  async stopTimerAlarm(widget) {
+    const triggerId = widget.timerAlarm;
+    if (!triggerId) return;
+    delete widget.timerAlarm;
+    await this.rpc("AiAgentRpc.cancelTrigger", { triggerId });
+  }
+
   renderTimerWidget(body, widget) {
+    this.bindTimerAlarms();
     if (advanceWidgetTimer(widget)) { this.saveLayout(); this.applicationContract.notify("desktop.widgets.state"); }
     const remaining = Math.max(0, Number(widget.timerRemaining ?? widget.timerDuration ?? 300));
     const renderKey = `${remaining}:${Boolean(widget.timerRunning)}:${Number(widget.timerDuration || 300)}`;
@@ -1929,14 +2202,15 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     body.innerHTML = `
       <div class="widget-timer-face">${minutes}:${seconds}</div>
       <div class="widget-timer-controls">
-        <button type="button" data-timer-start>${widget.timerRunning ? "Pause" : "Start"}</button>
+        <button type="button" data-timer-start>${this.t(widget.timerRunning ? "Pause" : "Start")}</button>
         <button type="button" data-timer-reset>${this.t("Reset")}</button>
       </div>
       <input type="range" min="60" max="3600" step="60" value="${Number(widget.timerDuration || 300)}" aria-label="${this.t("Timer duration")}">
     `;
     const target = () => ({ widgetId: widget.id, workspace: widget.workspace || "0,0" });
-    this.bindCommand(body.querySelector("[data-timer-start]"), { commandId: "desktop.widget.timer.running.set", input: () => ({ ...target(), value: !widget.timerRunning }) });
-    this.bindCommand(body.querySelector("[data-timer-reset]"), { commandId: "desktop.widget.timer.reset", input: target });
+    const onError = () => this.alertDialog(this.t(widget.timerRunning ? "The timer couldn't be stopped. Try again." : "The timer couldn't be started. Try again."), { title: this.t("Timer") });
+    this.bindCommand(body.querySelector("[data-timer-start]"), { commandId: "desktop.widget.timer.running.set", onError, input: () => ({ ...target(), value: !widget.timerRunning }) });
+    this.bindCommand(body.querySelector("[data-timer-reset]"), { commandId: "desktop.widget.timer.reset", onError, input: target });
     this.bindCommand(body.querySelector("input[type=range]"), { commandId: "desktop.widget.timer.duration.set", event: "input", input: ({ element }) => ({ ...target(), value: Number(element.value) }) });
   }
 
@@ -1952,10 +2226,29 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     return { running: Boolean(widget.timerRunning), duration: Number(widget.timerDuration || 300), remaining: Number(widget.timerRemaining ?? widget.timerDuration ?? 300) };
   }
 
+  /** One change after the other: two quick clicks on Start must not set two alarms. */
   applyWidgetTimer(target, operation, value) {
+    const change = (this._timerChange || Promise.resolve()).catch(() => {}).then(() => this.changeWidgetTimer(target, operation, value));
+    this._timerChange = change;
+    return change;
+  }
+
+  async changeWidgetTimer(target, operation, value) {
     const widget = this.resolveWidgetTimer(target);
     if ((operation === "running" && typeof value !== "boolean") || (operation === "duration" && (!Number.isInteger(value) || value < 60 || value > 3600 || value % 60 !== 0)) || !["running", "duration", "reset"].includes(operation))
       throw contractError("INVALID_COMMAND_INPUT", "Invalid timer operation/value");
+    // The alarm first: a widget that counts down without one would end in silence, and one left behind would ring for nothing.
+    const alarm = widget.timerAlarm;
+    try {
+      if (operation !== "running" || !value) await this.stopTimerAlarm(widget);
+      else if (!widget.timerRunning) {
+        if (widget.timerRemaining === 0) widget.timerRemaining = Number(widget.timerDuration || 300);
+        await this.startTimerAlarm(widget);
+      }
+    } catch (error) {
+      if (alarm) widget.timerAlarm = alarm;
+      throw error;
+    }
     if (operation === "running") widget.timerRunning = value;
     else {
       if (operation === "duration") widget.timerDuration = value;
@@ -1977,7 +2270,9 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     if (body.dataset.renderedWidget === "quicklinks") return;
     body.dataset.renderedWidget = "quicklinks";
     const links = Array.isArray(widget.links) ? widget.links : [];
-    body.innerHTML = `<div class="widget-quicklinks">${links.map(link => `<button type="button" data-app-id="${this.escape(link.appId)}"><i class="bi bi-${this.escape(link.icon || "app")}"></i><span>${this.escape(link.label || link.appId)}</span></button>`).join("")}</div>`;
+    const picture = link => link.image && !link.icon ? `<img src="/assets/icons?name=${encodeURIComponent(link.image)}" alt="" draggable="false">` : `<i class="bi bi-${this.escape(link.icon || "app")}"></i>`;
+    body.innerHTML = links.length ? `<div class="widget-quicklinks">${links.map(link => `<button type="button" data-app-id="${this.escape(link.appId)}">${picture(link)}<span ${appNameMark(link)}>${this.escape(appName({ id: link.appId, name: link.label }, (text) => this.t(text)))}</span></button>`).join("")}</div>`
+      : `<p>${this.escape(this.t("No apps yet. Add some in the widget's settings."))}</p>`;
     body.querySelectorAll("[data-app-id]").forEach(button => this.bindCommand(button, {
       commandId: "desktop.widget.quicklinks.open", input: () => ({ widgetId: widget.id, workspace: this.currentWorkspaceKey, appId: button.dataset.appId })
     }));
@@ -2017,7 +2312,8 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       if (!body) return;
       let error = body.querySelector('[data-quicklinks-error]');
       if (!error && code) { error = this.el("p", "widget-command-error"); error.dataset.quicklinksError = "true"; error.setAttribute("role", "alert"); body.appendChild(error); }
-      if (error) { error.textContent = code || ""; error.hidden = !code; }
+      // The code stays in the contract state for automation; people see words.
+      if (error) { error.textContent = code ? this.t("Couldn't open") : ""; error.hidden = !code; }
     };
     try {
       showError(null);
@@ -2027,6 +2323,31 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       if (this.layout.widgets.includes(widget)) showError(error.code || "LAUNCH_FAILED");
       throw error;
     }
+  }
+
+  /** Sets the apps of a Quick Links widget, in this order. An app that is there keeps its record; a new one has to be installed. */
+  async applyWidgetQuickLinks({ value, ...target }) {
+    validatedQuickLinks(value);
+    const widget = this.resolveWidgetQuickLinks(target), before = widget.links || [];
+    const known = appId => before.find(link => link.appId === appId);
+    const apps = value.every(known) ? [] : await this.rpc("DesktopAppRegistryRpc.listApps");
+    const links = value.map(appId => {
+      const app = known(appId) ? null : apps.find(item => item.id === appId);
+      if (!known(appId) && !app) throw contractError("TARGET_NOT_FOUND", `The application ${appId} is not installed`);
+      return known(appId) || { appId, label: app.name, image: app.icon };
+    });
+    if (this.resolveWidgetQuickLinks(target) !== widget) throw contractError("STALE_TARGET", "Quick Links widget was replaced");
+    widget.links = links;
+    this.saveLayout(); this.applicationContract.notify("desktop.widget.quicklinks.state");
+    await this.rerender(); await this.flushLayout();
+    return this.readWidgetQuickLinks(target);
+  }
+
+  async verifyWidgetQuickLinks({ value, ...target }) {
+    const saved = await this.rpc("OSConfigurationRpc.getSettings", { name: "desktop-canvas" });
+    const ids = widget => JSON.stringify((widget?.links || []).map(link => link.appId));
+    const matches = (saved?.widgets || []).filter(item => item.id === target.widgetId && item.type === "quicklinks");
+    return { passed: matches.length === 1 && ids(matches[0]) === JSON.stringify(value) && ids(this.resolveWidgetQuickLinks(target)) === JSON.stringify(value), scope: "persisted-links-not-app-readiness" };
   }
 
   async verifyWidgetQuickLink(target, result, signal) {
@@ -2040,7 +2361,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
   extensionData() {
     return (this._extensionData ||= new ExtensionDataFeeds({
       read: (where) => this.rpc("WeatherRpc.current", where),
-      place: () => clockWeatherContext((this.layout?.widgets || []).find(item => item.type === "clock" && item.showWeather !== false) || {}),
+      place: () => this.weatherPlace((this.layout?.widgets || []).find(item => item.type === "clock" && item.showWeather !== false) || {}),
     }));
   }
 
@@ -2076,6 +2397,9 @@ export class OsDesktopCanvas extends DesktopComponentBase {
 
   async refreshRemoteWidgetsOnce() {
     const offline = this.remoteWidgetsOffline;
+    // An installed weather widget needs the time zone's city too when no clock names a place.
+    if (!offline && this._extensionData && !this.weatherPlace((this.layout.widgets || []).find(item => item.type === "clock" && item.showWeather !== false) || {}))
+      await this.findZonePlace().catch(error => this.log.warn("The time zone's city can't be looked up", { error: error?.message }));
     if (!offline) this._extensionData?.refresh().catch(error => this.log.warn("Widget data refresh failed:", error));
     for (const clock of this.layout.widgets.filter(item => item.type === "clock" && item.showWeather)) {
       const body = this.element.querySelector(`[data-widget-id="${clock.id}"] .widget-body`);
@@ -2086,28 +2410,19 @@ export class OsDesktopCanvas extends DesktopComponentBase {
         this.renderClockWidget(body, clock, new Date());
         continue;
       }
-      try {
-        const context = clockWeatherContext(clock);
-        const contextKey = JSON.stringify(context);
-        // The OS's one weather source (WeatherRpc.current), never a weather service named here.
-        const data = await withDeadline(this.rpc("WeatherRpc.current", { latitude: Number(context.latitude), longitude: Number(context.longitude) }));
-        if (data?.ok) {
-          if (data.current) {
-            const weather = {
-              temperature: data.current.temperature_2m,
-              apparent: data.current.apparent_temperature,
-              wind: data.current.wind_speed_10m
-            };
-            if (!Object.values(weather).every(Number.isFinite) || !this.layout.widgets.includes(clock) || contextKey !== JSON.stringify(clockWeatherContext(clock))) continue;
-            this._clockWeatherSamples ||= new WeakMap();
-            this._clockWeatherSamples.set(clock, { contextKey, weather });
-            body.dataset.renderedClock = "";
-            this.renderClockWidget(body, clock, new Date());
-          }
-        }
-      } catch (err) {
-        this.log.warn("Weather widget fetch failed:", err);
-      }
+      const read = () => this.readWeatherOf(clock).catch(error => {
+        this.log.warn("Weather widget fetch failed:", error);
+        return "The weather can't be read right now";
+      });
+      let problem = await read();
+      // Another place was chosen meanwhile: once more, for that one.
+      if (problem === undefined && this.layout.widgets.includes(clock)) problem = await read();
+      if (problem === undefined || !this.layout.widgets.includes(clock)) continue;
+      // With a forecast already there it stays; without one the widget says why, and asks again at the next refresh.
+      this._clockWeatherProblems ||= new WeakMap();
+      this._clockWeatherProblems.set(clock, problem);
+      body.dataset.renderedClock = "";
+      this.renderClockWidget(body, clock, new Date());
     }
     for (const news of this.layout.widgets.filter(item => item.type === "news")) {
       const body = this.element.querySelector(`[data-widget-id="${news.id}"] .widget-body`);
@@ -2125,7 +2440,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
           const url = story.url || `https://news.ycombinator.com/item?id=${story.id}`;
           let host = "news.ycombinator.com";
           try { host = new URL(url).hostname.replace(/^www\./, ""); } catch {}
-          return `<button type="button" class="news-row" data-url="${this.escape(url)}"><b>${this.escape(story.title)}</b><span>${this.escape(host)}</span><small>${this.escape(story.by || "News")}</small></button>`;
+          return `<button type="button" class="news-row" data-url="${this.escape(url)}"><b data-i18n-skip>${this.escape(story.title)}</b><span>${this.escape(host)}</span><small>${this.escape(story.by || "Hacker News")}</small></button>`;
         }).join("");
         body.querySelectorAll("[data-url]").forEach(button => button.addEventListener("click", () => {
           window.open(button.dataset.url, "_blank", "noopener,noreferrer");
@@ -2143,7 +2458,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
         if (!this.layout.widgets.includes(system) || !this.isOnCurrentWorkspace(system) || this.applicationContract?.destroyed) continue;
         this._systemControlSamples ||= new WeakMap();
         this._systemControlSamples.set(system, { wifi: this.networkTileLabel(status),
-          volume: `${Math.round(status.volume || 0)}%`, bluetooth: status.bluetooth ? "On" : "Off", battery: status.battery?.available ? `${status.battery.percentage}%` : "AC" });
+          volume: `${Math.round(status.volume || 0)}%`, bluetooth: this.t(status.bluetooth ? "On" : "Off"), battery: status.battery?.available ? `${status.battery.percentage}%` : "AC" });
         const current = this.element.querySelector(`[data-widget-id="${system.id}"] .widget-body`);
         if (current) this.renderSystemWidget(current, system, this.systemMetricsSnapshot);
       } catch (error) { this.log.warn("System widget control refresh failed", { code: error.code || "STATE_UNAVAILABLE" }); }
@@ -2160,34 +2475,39 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     return this.t("Not connected");
   }
 
-  calendarMarkup(widget) {
+  calendarAgenda(events, date) {
+    return dayAgenda(events, date, { t: (text, values) => this.t(text, values), language: this.language, hour12: this.localeSettings?.use24h === false })
+      .map(row => `<p>${row.time ? `<b>${this.escape(row.time)}</b> ` : ""}<span ${row.own ? "data-i18n-skip" : ""}>${this.escape(row.text)}</span></p>`).join("");
+  }
+
+  calendarMarkup(widget, events = null) {
     const today = new Date();
     const yearValue = Number(widget.viewYear);
     const monthValue = Number(widget.viewMonth);
     const year = Number.isFinite(yearValue) ? yearValue : today.getFullYear();
     const month = Number.isFinite(monthValue) ? monthValue : today.getMonth();
-    const first = new Date(year, month, 1).getDay();
+    const weekStart = savedWeekStart(), language = this.language;
+    const first = (new Date(year, month, 1).getDay() - weekStart + 7) % 7;
     const days = new Date(year, month + 1, 0).getDate();
     const selected = widget.selectedDate;
     const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
     const cells = Array.from({ length: first }, () => "<span></span>");
     for (let day = 1; day <= days; day++) {
       const dateKey = `${String(year).padStart(4, "0")}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-      const classes = [dateKey === todayKey ? "today" : "", dateKey === selected ? "selected" : ""].filter(Boolean).join(" ");
+      const classes = [dateKey === todayKey ? "today" : "", dateKey === selected ? "selected" : "", events?.days.has(dateKey) ? "has-events" : ""].filter(Boolean).join(" ");
       cells.push(`<button type="button" class="${classes}" data-calendar-date="${dateKey}">${day}</button>`);
     }
     const selectedDate = selected ? new Date(`${selected}T12:00:00`) : today;
-    const agenda = (widget.events || []).filter(event => event.date === selected);
     return `
       <div class="calendar-header">
         <button type="button" data-calendar-prev title="${this.t("Previous month")}"><i class="bi bi-chevron-left"></i></button>
-        <h3>${new Date(year, month, 1).toLocaleDateString([], { month: "long", year: "numeric" })}</h3>
+        <h3>${new Date(year, month, 1).toLocaleDateString(language, { month: "long", year: "numeric", calendar: "gregory" })}</h3>
         <button type="button" data-calendar-next title="${this.t("Next month")}"><i class="bi bi-chevron-right"></i></button>
       </div>
-      <div class="calendar-grid">${["S","M","T","W","T","F","S"].map(d => `<em>${d}</em>`).join("")}${cells.join("")}</div>
+      <div class="calendar-grid">${weekdayNames(language, weekStart).map(day => `<em title="${this.escape(day.long)}">${this.escape(day.short)}</em>`).join("")}${cells.join("")}</div>
       <div class="calendar-agenda">
-        <div><strong>${selectedDate.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</strong><button type="button" data-calendar-today>${this.t("Today")}</button></div>
-        ${agenda.length ? agenda.map(event => `<p>${this.escape(event.title)}</p>`).join("") : `<p>${this.t("No events")}</p>`}
+        <div><strong>${selectedDate.toLocaleDateString(language, { weekday: "short", month: "short", day: "numeric", calendar: "gregory" })}</strong><button type="button" data-calendar-today>${this.t("Today")}</button></div>
+        ${this.calendarAgenda(events, selected || todayKey)}
       </div>
     `;
   }
@@ -2225,7 +2545,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       const x = Math.max(8, origin.left + event.clientX - origin.x);
       const y = Math.max(8, origin.top + event.clientY - origin.y);
       if (widget) { element.style.left = `${x}px`; element.style.top = `${y}px`; }
-      else { element.style.left = `${x}px`; element.style.top = `${y}px`; }
+      else { element.style.left = `${x}px`; element.style.top = `${y}px`; this.files?.dragAlong(key, event.clientX - origin.x, event.clientY - origin.y); }
     });
     element.addEventListener("pointerup", event => {
       if (!origin) return;
@@ -2234,6 +2554,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       if (Math.abs(event.clientX - origin.x) < 4 && Math.abs(event.clientY - origin.y) < 4) {
         element.style.left = `${origin.left}px`;
         element.style.top = `${origin.top}px`;
+        this.files?.dragAlong(key, 0, 0);
         origin = null;
         this.element.classList.remove("is-dragging-desktop-item");
         return;
@@ -2241,7 +2562,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       const snapped = snapDesktopPoint(origin.left + event.clientX - origin.x, origin.top + event.clientY - origin.y);
       const { x, y } = this.findAvailablePoint(element, snapped.x, snapped.y);
       if (widget) { widget.x = x; widget.y = y; widget.align = WIDGET_ALIGN_MANUAL; delete element.dataset.align; }
-      else this.layout.positions[key] = { x, y };
+      else { this.layout.positions[key] = { x, y }; this.files?.dragAlong(key, x - origin.left, y - origin.top, true); }
       element.style.left = `${x}px`;
       element.style.top = `${y}px`;
       origin = null;
@@ -2249,6 +2570,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       this.saveLayout();
     });
     element.addEventListener("pointercancel", () => {
+      if (origin) this.files?.dragAlong(key, 0, 0);
       origin = null;
       this.element.classList.remove("is-dragging-desktop-item");
     });
@@ -2686,10 +3008,10 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     }
     if (!sourcePaths.length) return;
     localStorage.removeItem("appmage.desktop.pending-file-drag");
-    const externalPaths = sourcePaths.filter(path => !path.replace(/\/$/, "").includes("/Desktop/"));
+    // What lies on the desktop already is not brought to it.
+    const externalPaths = sourcePaths.filter(path => !this.desktopFolder || !path.startsWith(`${this.desktopFolder}/`));
     if (!externalPaths.length) return;
-    await this.rpc("FileManagerRpc.copyOrMove", { sourcePaths: externalPaths, targetDirectory: "~/Desktop", isMove: event.shiftKey });
-    setTimeout(() => this.rerender(), 500);
+    if (await this.files.bring(externalPaths, event.shiftKey)) setTimeout(() => this.rerender(), 500);
   }
 
   configureWidget(widget, card) {
@@ -2807,20 +3129,34 @@ export class OsDesktopCanvas extends DesktopComponentBase {
 
   widgetClockValues(widget) {
     return { type: widget.type, zones: validatedClockZones(widget.zones ?? []),
-      ...(widget.type === "clock" ? { showWeather: widget.showWeather !== false, ...clockWeatherContext(widget) } : {}) };
+      ...(widget.type === "clock" ? { showWeather: widget.showWeather !== false, ...(clockWeatherPlace(widget, this.homeZone) || { location: "" }) } : {}) };
   }
 
   readWidgetClock(target) { return this.widgetClockValues(this.resolveWidgetClock(target)); }
 
   commitWidgetClock(widget, value) {
     const patch = validatedClockConfiguration(widget.type, value);
+    if (patch.location === "" && !("latitude" in value) && !("longitude" in value)) patch.latitude = patch.longitude = undefined; // automatic again
     const result = this.widgetClockValues({ ...widget, ...patch });
     Object.assign(widget, patch);
     return result;
   }
 
-  async applyWidgetClock({ value, ...target }) {
+  /** A town's name alone is looked up: the old numbers under a new name would show another town's weather. */
+  async withFoundPlace(type, value) {
+    const name = validatedClockConfiguration(type, value).location;
+    if (!name || "latitude" in value || "longitude" in value) return value;
+    const answer = await this.rpc("WeatherRpc.findPlaces", { name, language: this.language });
+    if (!answer?.ok) throw contractError("PLACE_LOOKUP_FAILED", "Places can't be looked up right now");
+    const found = answer.places[0];
+    if (!found) throw contractError("PLACE_NOT_FOUND", `No place called "${name}" was found`);
+    return { ...value, location: found.name, latitude: found.latitude, longitude: found.longitude };
+  }
+
+  async applyWidgetClock({ value: asked, ...target }) {
     const widget = this.resolveWidgetClock(target);
+    const value = await this.withFoundPlace(widget.type, asked);
+    if (this.resolveWidgetClock(target) !== widget) throw contractError("STALE_TARGET", "Clock widget was replaced");
     const result = this.commitWidgetClock(widget, value);
     this.saveLayout(); this.applicationContract.notify("desktop.widget.clock.state");
     await this.rerender(); await this.flushLayout();
@@ -2865,18 +3201,33 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     const currentSize = Object.entries(presets).find(([, size]) => size.w === widget.w && size.h === widget.h)?.[0] || "default";
     const dialog = this.el("section", "desktop-composer widget-config-composer");
     dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
+    const place = widget.type === "clock" ? new WeatherPlaceField(this, {
+      find: name => withDeadline(this.rpc("WeatherRpc.findPlaces", { name, language: this.language })),
+      location: clockWeatherPlace(widget, this.homeZone)?.location || "",
+      automatic: this._zonePlace?.zone === this.homeZone ? this._zonePlace.place?.location || "" : ""
+    }) : null;
+    const quickLinks = widget.type === "quicklinks" ? new QuickLinksField(this, { links: widget.links || [], apps: () => withDeadline(this.rpc("DesktopAppRegistryRpc.listApps")) }) : null;
+    const zones = `<label>${this.t("Time zones (one per line)")}<textarea name="zones">${this.escape((widget.zones || []).join("\n"))}</textarea></label>`;
+    const sizes = { compact: "Compact", default: "Default", large: "Large" };
     const specific = widget.type === "clock"
-      ? `<label><span><input name="showWeather" type="checkbox" ${widget.showWeather ? "checked" : ""}> Show weather</span></label><label>Weather location<input name="location" value="${this.escape(widget.location || "")}"></label><div class="config-row"><label>Latitude<input name="latitude" type="number" step="0.0001" value="${escapeHtml(widget.latitude || 0)}"></label><label>Longitude<input name="longitude" type="number" step="0.0001" value="${escapeHtml(widget.longitude || 0)}"></label></div><label>Time zones (one per line)<textarea name="zones">${this.escape((widget.zones || []).join("\n"))}</textarea></label>`
+      ? `<label><span><input name="showWeather" type="checkbox" ${widget.showWeather ? "checked" : ""}> ${this.t("Show weather")}</span></label><div data-widget-field></div>${zones}`
+      : widget.type === "quicklinks" ? '<div data-widget-field></div>'
       : widget.type === "world"
-        ? `<label>Time zones (one per line)<textarea name="zones">${this.escape((widget.zones || []).join("\n"))}</textarea></label>`
+        ? zones
         : widget.type === "notes"
           ? `<p>${this.t("Closing a sticky note archives it. Reopen closed notes from Add widgets.")}</p>`
           : widget.type === "system"
-            ? `<fieldset><legend>${this.t("Visible metrics")}</legend>${[["cpu","CPU"],["memory","Memory"],["pressure","Pressure"],["load","Load & uptime"]].map(([value,label]) => `<label><span><input type="checkbox" name="metric" value="${value}" ${(widget.metrics || ["cpu","memory","pressure","load"]).includes(value) ? "checked" : ""}> ${label}</span></label>`).join("")}</fieldset>`
+            ? `<fieldset><legend>${this.t("Visible metrics")}</legend>${[["cpu","CPU"],["memory","Memory"],["pressure","Pressure"],["load","Load and running time"]].map(([value,label]) => `<label><span><input type="checkbox" name="metric" value="${value}" ${(widget.metrics || ["cpu","memory","pressure","load"]).includes(value) ? "checked" : ""}> ${this.escape(this.t(label))}</span></label>`).join("")}</fieldset>`
             : "";
-    dialog.innerHTML = `<header><b>Configure ${escapeHtml(this.widgetTitle(widget.type))}</b><button type="button" data-close aria-label="${this.t("Close")}"><i class="bi bi-x-lg"></i></button></header><form><label>Size<select name="size">${Object.keys(presets).map(name => `<option value="${escapeHtml(name)}" ${name === currentSize ? "selected" : ""}>${escapeHtml(name[0].toUpperCase() + name.slice(1))}</option>`).join("")}</select></label><label>Transparency <output>${Math.round((widget.opacity ?? .9) * 100)}%</output><input name="opacity" type="range" min="0.45" max="1" step="0.05" value="${escapeHtml(widget.opacity ?? .9)}"></label>${specific}<footer><button type="button" data-close>${this.t("Cancel")}</button><button type="submit" class="primary">${this.t("Apply")}</button></footer></form>`;
+    dialog.innerHTML = `<header><b>${this.escape(this.t("Settings of {name}", { name: this.widgetTitle(widget.type) }))}</b><button type="button" data-close aria-label="${this.t("Close")}"><i class="bi bi-x-lg"></i></button></header><form><label>${this.t("Size")}<select name="size">${Object.keys(presets).map(name => `<option value="${escapeHtml(name)}" ${name === currentSize ? "selected" : ""}>${this.escape(this.t(sizes[name]))}</option>`).join("")}</select></label><label>${this.t("Opacity")} <output>${Math.round((widget.opacity ?? .9) * 100)}%</output><input name="opacity" type="range" min="0.45" max="1" step="0.05" value="${escapeHtml(widget.opacity ?? .9)}"></label>${specific}<footer><button type="button" data-close>${this.t("Cancel")}</button><button type="submit" class="primary">${this.t("Apply")}</button></footer></form>`;
     dialog.querySelector("[name=opacity]").addEventListener("input", event => { dialog.querySelector("output").textContent = `${Math.round(event.target.value * 100)}%`; });
     dialog.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => dialog.remove()));
+    (place || quickLinks)?.mount(dialog.querySelector("[data-widget-field]"));
+    const refuse = (selector, key, failure) => {
+      let error = dialog.querySelector(selector);
+      if (!error) { error = this.el("p"); error.dataset[key] = "true"; error.setAttribute("role", "alert"); dialog.querySelector("form").appendChild(error); }
+      error.textContent = this.t(CONFIGURATION_REFUSALS[failure.code] || "These settings can't be used. Check what you entered.");
+    };
     dialog.querySelector("form").addEventListener("submit", event => {
       event.preventDefault(); const data = new FormData(event.currentTarget);
       let clockValue, systemMetrics;
@@ -2885,31 +3236,30 @@ export class OsDesktopCanvas extends DesktopComponentBase {
           if (this.resolveWidgetSystem({ widgetId: widget.id, workspace }) !== widget) throw contractError("STALE_TARGET", "Widget was replaced");
           systemMetrics = validatedSystemWidgetMetrics(data.getAll("metric"));
         } catch (failure) {
-          let error = dialog.querySelector('[data-system-metrics-error]');
-          if (!error) { error = this.el("p"); error.dataset.systemMetricsError = "true"; error.setAttribute("role", "alert"); dialog.querySelector("form").appendChild(error); }
-          error.textContent = ["INVALID_COMMAND_INPUT", "STALE_TARGET", "AMBIGUOUS_TARGET", "TARGET_NOT_FOUND"].includes(failure.code) ? failure.code : "INVALID_COMMAND_INPUT";
+          refuse("[data-system-metrics-error]", "systemMetricsError", failure);
           return;
         }
       }
       if (widget.type === "clock" || widget.type === "world") {
         try {
           if (this.resolveWidgetClock({ widgetId: widget.id, workspace }) !== widget) throw contractError("STALE_TARGET", "Widget was replaced");
+          const chosen = place?.value();
+          if (chosen === undefined && place) throw contractError("PLACE_NOT_CHOSEN", "A place has to be chosen");
           clockValue = validatedClockConfiguration(widget.type, {
             zones: String(data.get("zones") || "").split(/\r?\n/).map(item => item.trim()).filter(Boolean),
-            ...(widget.type === "clock" ? { showWeather: data.get("showWeather") === "on", location: String(data.get("location") || ""),
-              latitude: Number(data.get("latitude")), longitude: Number(data.get("longitude")) } : {})
+            ...(widget.type === "clock" ? { showWeather: data.get("showWeather") === "on", ...chosen } : {})
           });
         }
         catch (failure) {
-          let error = dialog.querySelector("[data-clock-zone-error]");
-          if (!error) { error = this.el("p"); error.dataset.clockZoneError = "true"; error.setAttribute("role", "alert"); dialog.querySelector("form").appendChild(error); }
-          error.textContent = ["INVALID_TIME_ZONE", "INVALID_COMMAND_INPUT", "STALE_TARGET", "AMBIGUOUS_TARGET", "TARGET_NOT_FOUND"].includes(failure.code) ? failure.code : "INVALID_COMMAND_INPUT";
+          refuse("[data-clock-zone-error]", "clockZoneError", failure);
           return;
         }
       }
       this.commitWidgetPresentation(widget, { size: String(data.get("size")), opacity: Number(data.get("opacity")) });
       if (clockValue) this.commitWidgetClock(widget, clockValue);
       if (systemMetrics) this.commitWidgetSystem(widget, systemMetrics);
+      const links = quickLinks?.value();
+      if (links) widget.links = links;
       this.saveLayout(); dialog.remove(); this.rerender();
     });
     this.element.appendChild(dialog);
@@ -2980,6 +3330,13 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       .catch(error => this.log.warn("System shortcut visibility failed", { code: error.code || "VISIBILITY_FAILED" }));
   }
 
+  /** Open a file or folder of the desktop; the person hears when it can't be opened. */
+  openPath(filePath, isDir) {
+    return openOrTell(this, String(filePath).split("/").pop(), () => isDir
+      ? this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath })
+      : this.rpc("DesktopAppRegistryRpc.openFile", { filePath }), "file");
+  }
+
   openDesktopItem(data = {}) {
     if (data.desktopItemType === "app" && data.desktopAppId) {
       return this.applicationContract.execute("desktop.shortcut.app.open", { appId: data.desktopAppId, workspace: this.currentWorkspaceKey });
@@ -2988,11 +3345,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       return this.applicationContract.execute("desktop.system-icon.open", { iconId: data.systemIconId, workspace: this.currentWorkspaceKey })
         .catch(error => this.log.warn("System shortcut launch failed", { code: error.code || "LAUNCH_FAILED" }));
     }
-    if (data.path) {
-      return data.isDir
-        ? this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: data.path }).catch(() => {})
-        : this.rpc("DesktopAppRegistryRpc.openFile", { filePath: data.path }).catch(() => {});
-    }
+    if (data.path) return this.openPath(data.path, data.isDir);
     return null;
   }
 
@@ -3149,11 +3502,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     return (this.layout.launchers || []).some(item => item.id === appId && this.isOnCurrentWorkspace(item));
   }
 
-  async trashDesktopFile(path) {
-    if (!path) return;
-    await this.rpc("FileManagerRpc.trashPaths", { paths: [path] });
-    this.rerender();
-  }
+  trashDesktopFile(path) { return this.files.trash(path); }
 
   configureWidgetById(widgetId) {
     const widget = this.layout.widgets.find(item => item.id === widgetId && this.isOnCurrentWorkspace(item));
@@ -3164,6 +3513,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     if (!widgetId) return;
     const widget = this.layout.widgets.find(item => item.id === widgetId && this.isOnCurrentWorkspace(item));
     if (!widget) return;
+    if (widget.timerAlarm) this.stopTimerAlarm(widget).catch(error => this.log.warn("The removed timer's alarm is still set", { error: error?.message }));
     if (widget?.type === "notes") {
       this.layout.archivedWidgets ||= [];
       this.layout.archivedWidgets = [
@@ -3241,7 +3591,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
       label.contentEditable = "false";
       if (!label.isConnected) return;
       this.applicationContract.execute("desktop.group.rename", { groupId: group.id, workspace, name: label.textContent, expectedName }).catch(failure => {
-        if (label.isConnected) { label.textContent = group.name; label.setAttribute("title", failure.code || "GROUP_OPERATION_FAILED"); }
+        if (label.isConnected) { label.textContent = group.name; label.dataset.i18nSkip = ""; label.setAttribute("title", failure.code || "GROUP_OPERATION_FAILED"); }
         this.log.warn("Group rename failed", { code: failure.code || "GROUP_OPERATION_FAILED" });
       });
     }, { once: true });
@@ -3251,7 +3601,7 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     element.addEventListener("contextmenu", event => {
       event.preventDefault();
       event.stopPropagation();
-      const items = actions.map(action => ({ type: "action", ...action }));
+      const items = (typeof actions === "function" ? actions() : actions).map(action => ({ type: "action", ...action }));
       this.rpc("DesktopWindowRpc.requestContextMenu", {
         type: "desktop_item",
         surface: shellSurfaceId(),
@@ -3293,13 +3643,18 @@ export class OsDesktopCanvas extends DesktopComponentBase {
     this._viewportFrame = null;
     const socket = this.appClient?.socket || this.appClient?.rpcClient?.socket;
     socket?.off?.("system-metrics-snapshot", this._systemMetricsHandler);
+    if (this._calendarChangedHandler) for (const name of CALENDAR_CHANGES) socket?.off?.(name, this._calendarChangedHandler);
+    clearTimeout(this._calendarChangedTimer);
+    if (this._lateSearchHandler) socket?.off?.("omnisearch:stream", this._lateSearchHandler);
+    if (this._timerAlarmsHandler) socket?.off?.("agent:countdowns", this._timerAlarmsHandler);
     destroyTelemetryCharts(this);
     if (this._directoryChangedHandler) socket?.off?.("directory-changed", this._directoryChangedHandler);
     if (this._contentChangedHandler) socket?.off?.("app-center-content-changed", this._contentChangedHandler);
     if (this._contentApplyHandler) socket?.off?.("app-center-content-apply", this._contentApplyHandler);
     if (this._contentRemovedHandler) socket?.off?.("app-center-content-removed", this._contentRemovedHandler);
+    if (this._localeHandler) socket?.off?.("SETTINGS_CHANGED", this._localeHandler);
     if (this._userExtensionsHandler) socket?.off?.("user-extensions-changed", this._userExtensionsHandler);
-    this.rpc("FileManagerRpc.unwatchDirectory", { directoryPath: "~/Desktop" }).catch(() => {});
+    if (this._watchedFolder) this.rpc("FileManagerRpc.unwatchDirectory", { directoryPath: this._watchedFolder }).catch(() => {});
     this.rpc("SystemRpc.unsubscribeSystemMetrics", { consumerId: this.systemMetricsConsumerId }).catch(() => {});
     super.destroy();
     this.noteWidgets.clear();

@@ -1,12 +1,14 @@
 // Framework-compatible RPC client for both the legacy Socket.IO transport and
 // the AppMageOS native transport. Transport-specific behavior stays out of app
 // components so existing `appClient.rpc(...)` call sites remain unchanged.
+import { pageActor } from "./PageActor.js";
 
 export class RpcError extends Error {
   constructor(error = {}) {
     super(error.message || "RPC request failed");
     this.name = error.name || "RpcError";
     this.code = error.code || "RPC_ERROR";
+    if (error.details !== undefined) this.details = error.details;
     this.type = error.type;
     this.data = error.data;
     this.retryable = Boolean(error.retryable);
@@ -73,7 +75,8 @@ export class RpcClient {
     const error = response.error instanceof Error ? response.error : new RpcError(response.error);
     // ServiceRegistry's answer when a service needs longer than the wait: its message is a translation key, for every app.
     if (error.code === "SERVICE_STARTING") error.message = globalThis.translationManager?.t?.(error.message) || error.message;
-    if (!pending.silent && error.code !== "RPC_CANCELLED" && error.code !== "TRANSPORT_DISCONNECTED") {
+    // WAITS_TO_OPEN (OsWaitingToOpen.js) is shown by the app itself for as long as it lasts, not as a notice at each call.
+    if (!pending.silent && !["RPC_CANCELLED", "TRANSPORT_DISCONNECTED", "WAITS_TO_OPEN"].includes(error.code)) {
       const middlewareHandler =
         (error.type === "middleware" || error.type === "validation") &&
         this.config.errorHandler.middleware[error.name];
@@ -150,7 +153,7 @@ export class RpcClient {
   }
 
   _buildContext(context) {
-    const finalContext = { ...context };
+    const finalContext = { ...context, ...(pageActor.endedTurn ? { endedTurn: pageActor.endedTurn } : {}) };
     const clientConfig = this.appClient?.sessionTokenHandler?.getClientConfig?.() || this.appClient?.config;
     for (const key of clientConfig?.rpc?.autoContextKeys || []) {
       if (finalContext[key] !== undefined) continue;

@@ -287,13 +287,14 @@ import subprocess
 out = sys.argv[sys.argv.index("--out") + 1]
 fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 os.write(fd, b"partial")
-subprocess.Popen(["sleep", "3"], stdout=sys.stdout)
+subprocess.Popen(["sleep", "5"], stdout=sys.stdout)
 time.sleep(60)
 `);
-    const store = new VirtualArchiveStore({ cacheRoot: a.cache, helperPath: stuck, readDeadlineMs: 200, killWaitMs: 300 });
+    // The deadline outlasts the start of Python: ended before it, the helper would have no grandchild yet.
+    const store = new VirtualArchiveStore({ cacheRoot: a.cache, helperPath: stuck, readDeadlineMs: 1500, killWaitMs: 300 });
     await expect(store.extract(archive, "f.txt")).rejects.toMatchObject({ code: "STOP_UNCONFIRMED" });
     expect((await stagingIn(a.cache)).length).toBe(1);           // never removed or published while its writer may still run
-    await new Promise(r => setTimeout(r, 3300));
+    await new Promise(r => setTimeout(r, 5300));
   } finally { await a.cleanup(); }
 });
 
@@ -482,10 +483,10 @@ import subprocess
 out = sys.argv[sys.argv.index("--out") + 1]
 fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 os.write(fd, b"par")
-subprocess.Popen(["sleep", "2"], stdout=sys.stdout)
+subprocess.Popen(["sleep", "5"], stdout=sys.stdout)
 time.sleep(60)
 `);
-    const store = new VirtualArchiveStore({ cacheRoot: a.cache, helperPath: stuck, readDeadlineMs: 200, killWaitMs: 300, maxHelpers: 1, slotWaitMs: 400 });
+    const store = new VirtualArchiveStore({ cacheRoot: a.cache, helperPath: stuck, readDeadlineMs: 1500, killWaitMs: 300, maxHelpers: 1, slotWaitMs: 400 });
     await expect(store.extract(archive, "f.txt")).rejects.toMatchObject({ code: "STOP_UNCONFIRMED" });
     // while the orphan may still write: slot, bytes and folder are held, staging is protected
     expect(store.helperSlots).toBe(1);
@@ -496,9 +497,11 @@ time.sleep(60)
     expect((await stagingIn(a.cache)).length).toBe(1);
     // after the real exit everything is released and the same store works again.
     // Wait for the orphan's actual exit rather than a fixed sleep, and give the
-    // final real extraction a normal deadline: the 200ms one exists only to stop
-    // the stuck helper, and a loaded host can take longer to start a real one.
-    for (const started = Date.now(); store.helperSlots !== 0 && Date.now() - started < 15000;) {
+    // final real extraction a normal deadline: the short one exists only to stop
+    // the stuck helper. It still has to outlast the start of Python, or the helper is
+    // ended before it has made its orphan.
+    // The slot is free at the exit; the reservation and the folder follow once the staging file is removed.
+    for (const started = Date.now(); (store.helperSlots !== 0 || store.activeFolders.size !== 0) && Date.now() - started < 15000;) {
       await new Promise(r => setTimeout(r, 50));
     }
     store.limits.readDeadlineMs = 20000;

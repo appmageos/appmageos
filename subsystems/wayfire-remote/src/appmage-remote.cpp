@@ -20,6 +20,14 @@
 #include "outputs/mirror-shape.hpp"
 #include "outputs/sign-layer.hpp"
 #include "outputs/window-return.hpp"
+#include "outputs/window-size.hpp"
+#include "keyboard/keyboard-layouts.hpp"
+#include "outputs/move-window.hpp"
+#include "outputs/arrangement-test.hpp"
+#include "outputs/picture-support.hpp"
+#include "outputs/workspace-mode.hpp"
+#include "outputs/workspace-protocol.hpp"
+#include "outputs/zone-drag.hpp"
 #include "common/overview-windows.hpp"
 #include "common/renderer-lost.hpp"
 #include "common/client-queue.hpp"
@@ -45,6 +53,10 @@ constexpr const char *GET_STATE = "appmage/get-state";
 constexpr const char *GET_WORKSPACES = "appmage/get-workspaces";
 constexpr const char *SET_WORKSPACE = "appmage/set-workspace";
 constexpr const char *CONFIGURE_WORKSPACES = "appmage/configure-workspaces";
+constexpr const char *WORKSPACE_MODE = "appmage/workspace-mode";
+constexpr const char *MOVE_TO_OUTPUT = "appmage/move-to-output";
+constexpr const char *OUTPUT_PICTURE = "appmage/output-picture";
+constexpr const char *TEST_ARRANGEMENT = "appmage/test-arrangement";
 constexpr const char *SUBSCRIBE = "appmage/subscribe";
 constexpr int WINDOWS_EVENT_MS = 50;
 constexpr const char *TOGGLE_EXPO = "appmage/toggle-expo";
@@ -79,6 +91,7 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
     struct pending_place_t
     {
         std::string app_id;
+        std::string output; // the monitor it opens on; the one in use when empty or not connected
         std::string corner; // one of the nine anchors, or empty with x/y
         int margin = 24;
         std::optional<int> x, y, width, height;
@@ -112,6 +125,9 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
             });
             if (rule == pending_places.end())
                 continue;
+            auto *wanted = rule->output.empty() ? nullptr : wf::get_core().output_layout->find_output(rule->output);
+            if (wanted && (wanted != view->get_output()))
+                wf::move_view_to_output(view, wanted, 0u);
             const auto area = view->get_output()->workarea->get_workarea();
             auto geometry = toplevel->pending().geometry;
             if (rule->relative)
@@ -143,6 +159,26 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
         }
     };
 
+    /** Runs a handler only when the numbers of its request can be read. as_int() ends the whole compositor on anything
+      * else (a fraction, null, a text), and with it the session. `relative` places take shares of the screen. */
+    template<class Handler> static auto with_whole_numbers(Handler handler)
+    {
+        return [handler] (wf::json_t request) -> wf::json_t
+        {
+            const bool relative = request.has_member("relative") && request["relative"].is_bool() && request["relative"].as_bool();
+            for (const char *key : {"id", "x", "y", "width", "height", "margin", "ttlMs"})
+            {
+                if (!request.has_member(key) || request[key].is_int())
+                    continue;
+                const std::string name = key;
+                const bool share = name == "x" || name == "y" || name == "width" || name == "height";
+                if (!relative || !share || !request[key].is_double())
+                    return wf::ipc::json_error(name + " must be a whole number");
+            }
+            return handler(request);
+        };
+    }
+
     /** {appId, corner + margin | x + y, width?, height?, ttlMs?}: the next window of that app opens there. */
     wf::json_t place_next(const wf::json_t& request)
     {
@@ -150,6 +186,8 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
             return wf::ipc::json_error("appId is required");
         pending_place_t place;
         place.app_id = request["appId"].as_string();
+        if (request.has_member("output") && request["output"].is_string())
+            place.output = request["output"].as_string();
         auto share = [&] (const char *key) { const auto v = request[key]; return std::clamp(v.is_double() ? v.as_double() : double(v.as_int()), 0.0, 1.0); };
         if (request.has_member("relative") && request["relative"].is_bool() && request["relative"].as_bool())
         {
@@ -418,6 +456,10 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
     {
         wf::json_t response;
         response["overviewActive"] = overview_active;
+        using wf::workspace_mode::mode_t;
+        const auto mode = workspace_mode.get();
+        response["workspaceMode"] = mode == mode_t::TOGETHER ? "together" : mode == mode_t::MAIN ? "main" : "each";
+        response["mainOutput"] = workspace_mode.main_output();
         response["targets"] = wf::json_t::array();
         for (auto *output : wf::get_core().output_layout->get_outputs())
         {
@@ -459,6 +501,7 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
     wf::json_t set_workspace(const wf::json_t& request)
     {
         auto *output = resolve_output(request);
+        output = output ? workspace_mode.switches(output) : nullptr;
         if (!output)
             return wf::ipc::json_error("no active output");
         if (!request.has_member("x") || !request.has_member("y"))
@@ -469,10 +512,7 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
         // instant: the overview switches the real workspace on every move, behind itself, without the
         // slide animation that request_workspace starts (vswitch); other callers keep the animation.
         const bool instant = request.has_member("instant") && request["instant"].is_bool() && request["instant"].as_bool();
-        if (instant)
-            output->wset()->set_workspace(workspace);
-        else
-            output->wset()->request_workspace(workspace);
+        workspace_mode.go_to(output, workspace, instant);
         return describe_target(output, output->wset(), workspace);
     }
 
@@ -624,13 +664,70 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
         int height = request.has_member("height") ? request["height"].as_int() : 0;
         if (width < 1 || height < 1 || width > 9 || height > 9 || width * height > 18)
             return wf::ipc::json_error("workspace grid must contain 1 to 18 workspaces");
-        output->wset()->set_workspace_grid_size({width, height});
+        workspace_mode.set_grid(output, {width, height});
         return list_targets();
+    }
+
+    /** {mode: together | main | each, main: connector of the main monitor} */
+    wf::json_t set_workspace_mode(const wf::json_t& request)
+    {
+        using wf::workspace_mode::mode_t;
+        static const std::map<std::string, mode_t> modes = {{"together", mode_t::TOGETHER}, {"main", mode_t::MAIN}, {"each", mode_t::EACH}};
+        const auto text = [&] (const char *name) { return request.has_member(name) && request[name].is_string() ? request[name].as_string() : std::string(); };
+        const auto wanted = modes.find(text("mode"));
+        if (wanted == modes.end())
+            return wf::ipc::json_error("mode must be together, main or each");
+        workspace_mode.set(wanted->second, text("main"));
+        return list_targets();
+    }
+
+    /** {id?, output or direction, focus?}: the window (else the one in front) goes to another monitor. */
+    wf::json_t move_to_output(const wf::json_t& request)
+    {
+        wayfire_toplevel_view view = nullptr;
+        if (request.has_member("id"))
+        {
+            const auto id = static_cast<uint32_t>(request["id"].as_int());
+            for (auto candidate : wf::get_core().get_all_views())
+                if (candidate && candidate->get_id() == id && candidate->is_mapped())
+                    view = wf::toplevel_cast(candidate);
+        } else
+            view = wf::toplevel_cast(wf::get_core().seat->get_active_view());
+        if (!view || !view->get_output())
+            return wf::ipc::json_error("no such window");
+        while (view->parent)
+            view = view->parent;
+        const auto text = [&] (const char *name) { return request.has_member(name) && request[name].is_string() ? request[name].as_string() : std::string(); };
+        const auto name = text("output"), direction = text("direction");
+        static const std::set<std::string> directions = {"left", "right", "up", "down", "next"};
+        if (name.empty() && !directions.count(direction))
+            return wf::ipc::json_error("output or direction (left, right, up, down, next) is required");
+        auto *output = name.empty() ? wf::move_window::beside(view->get_output(), direction) : wf::get_core().output_layout->find_output(name);
+        if (!output && !name.empty())
+            return wf::ipc::json_error("no such output");
+        wf::json_t response;
+        response["id"] = static_cast<int64_t>(view->get_id());
+        response["moved"] = output && output != view->get_output();
+        if (output)
+        {
+            wf::move_window::to_output(view, output);
+            if (request.has_member("focus") && request["focus"].is_bool() && request["focus"].as_bool())
+            {
+                wf::get_core().seat->focus_output(output);
+                wf::get_core().default_wm->focus_raise_view(view);
+            }
+        }
+        response["output"] = view->get_output()->to_string();
+        return response;
     }
 
     wf::renderer_lost::listener_t renderer_lost;
     wf::mirror_shape::mirror_shape_t mirror_shape;
     wf::window_return::window_return_t window_return;
+    wf::window_size::window_size_t window_size;
+    wf::zone_drag::zone_drag_t zone_drag;
+    wf::workspace_mode::workspace_mode_t workspace_mode;
+    wf::workspace_mode::workspace_protocol_t workspace_protocol{workspace_mode};
 
   public:
     void init() override
@@ -686,14 +783,8 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
         {
             return list_targets();
         });
-        ipc->register_method(SET_WORKSPACE, [this] (wf::json_t request)
-        {
-            return set_workspace(request);
-        });
-        ipc->register_method(CONFIGURE_WORKSPACES, [this] (wf::json_t request)
-        {
-            return configure_workspaces(request);
-        });
+        ipc->register_method(SET_WORKSPACE, with_whole_numbers([this] (const wf::json_t& request) { return set_workspace(request); }));
+        ipc->register_method(CONFIGURE_WORKSPACES, with_whole_numbers([this] (const wf::json_t& request) { return configure_workspaces(request); }));
         ipc->register_method(SUBSCRIBE,
             [this] (wf::json_t, wf::ipc::client_interface_t *client)
         {
@@ -709,18 +800,9 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
         {
             return ipc->call_method("expo/toggle", std::move(request));
         });
-        ipc->register_method(FOCUS_VIEW, [this] (wf::json_t request)
-        {
-            return focus_view(request);
-        });
-        ipc->register_method(SET_VIEW_GEOMETRY, [this] (wf::json_t request)
-        {
-            return set_view_geometry(request);
-        });
-        ipc->register_method(PLACE_NEXT, [this] (wf::json_t request)
-        {
-            return place_next(request);
-        });
+        ipc->register_method(FOCUS_VIEW, with_whole_numbers([this] (const wf::json_t& request) { return focus_view(request); }));
+        ipc->register_method(SET_VIEW_GEOMETRY, with_whole_numbers([this] (const wf::json_t& request) { return set_view_geometry(request); }));
+        ipc->register_method(PLACE_NEXT, with_whole_numbers([this] (const wf::json_t& request) { return place_next(request); }));
         ipc->register_method(WAKE_SCREENS, [] (wf::json_t)
         {
             // Wayfire's idle plugin only lights the screens at the first sign of somebody; the next one starts
@@ -737,11 +819,42 @@ class appmage_remote_plugin_t : public wf::plugin_interface_t
         wf::touchpad::gestures_t::instance().init(ipc.get());
         mirror_shape.init();
         window_return.init();
+        window_size.init();
+        wf::keyboard_layouts::keyboard_layouts_t::instance().init(ipc.get(), [this] (wf::json_t event)
+        {
+            for (auto it = subscribers.begin(); it != subscribers.end();)
+                it = (*it)->send_json(event) ? std::next(it) : subscribers.erase(it);
+        });
+        zone_drag.init();
+        workspace_mode.init();
+        workspace_protocol.init();
+        ipc->register_method(OUTPUT_PICTURE, [] (wf::json_t)
+        {
+            return wf::picture_support::list();
+        });
+        ipc->register_method(TEST_ARRANGEMENT, [] (wf::json_t request)
+        {
+            return wf::arrangement_test::run(request);
+        });
+        ipc->register_method(MOVE_TO_OUTPUT, with_whole_numbers([this] (const wf::json_t& request) { return move_to_output(request); }));
+        ipc->register_method(WORKSPACE_MODE, [this] (wf::json_t request)
+        {
+            return set_workspace_mode(request);
+        });
     }
 
     void fini() override
     {
         renderer_lost.disconnect();
+        wf::keyboard_layouts::keyboard_layouts_t::instance().fini();
+        ipc->unregister_method(MOVE_TO_OUTPUT);
+        ipc->unregister_method(OUTPUT_PICTURE);
+        ipc->unregister_method(TEST_ARRANGEMENT);
+        ipc->unregister_method(WORKSPACE_MODE);
+        workspace_protocol.fini();
+        zone_drag.fini();
+        workspace_mode.fini();
+        window_size.fini();
         window_return.fini();
         wf::under_lock::fini();
         mirror_shape.fini();

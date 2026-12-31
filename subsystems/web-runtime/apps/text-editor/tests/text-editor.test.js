@@ -52,6 +52,8 @@ test("Text Editor production path-bound Save then close uses the exact dirty rec
   before.path = "/owned/test.txt"; app._onCodeChanged("owned text"); let saved = null;
   app._showUnsavedDialog = async () => "save";
   app.saveFile = async tab => { saved = tab; tab.dirty = false; return true; };
+  // Save on close is the app's own Save (the same command as Ctrl+S).
+  Object.assign(app, { runCommand: async (id, { filePath }) => { assert.deepEqual([id, filePath], ["document.save", before.path]); return app.saveFile(app.currentTab); } });
   await app.closeTab(before.id);
   assert.equal(saved, before); assert.equal(app.documentTabs.includes(before), false);
   assert.equal(app.currentTab.dirty, false);

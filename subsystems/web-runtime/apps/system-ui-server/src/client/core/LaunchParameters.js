@@ -19,6 +19,7 @@ export const DISPLAY_PARAMETERS = Object.freeze({
   initialUrl: "the website a Browser window starts on (the tab's own policy decides what it may show)",
   overlay: "which shell surface this page is (a declared one)",
   panelId: "which panel this page is",
+  output: "the monitor a panel's page is on, when it is not the main one",
   tab: "which page of the app to show, as a plain name or path (Settings: display)",
   category: "which group of a page to show",
   provider: "which entry of a page to show",

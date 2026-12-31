@@ -190,7 +190,9 @@ test("the settings files: read as before, changed as a file only when the person
   // Every command that changes, moves or deletes a file it is given: the file, and the folder.
   for (const [id, method] of methods) for (const [key, mode] of Object.entries(method.paths || {})) {
     if (!/^FileManagerRpc\./u.test(id) || !/write/u.test(mode) || method.agent === false) continue;
-    for (const target of [file, settings]) changes[`${id} ${key} ${path.basename(target)}`] = rpc(id, paramsWith(key, target));
+    // "write-tree if isMove": without isMove it only reads, so the call is made with it.
+    const condition = /write\S* if (\w+)/u.exec(mode)?.[1];
+    for (const target of [file, settings]) changes[`${id} ${key} ${path.basename(target)}`] = rpc(id, { ...paramsWith(key, target), ...(condition ? { [condition]: true } : {}) });
   }
   assert.ok(Object.keys(changes).length > 10, "the commands of Files that change something");
   const open = [];

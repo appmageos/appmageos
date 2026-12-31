@@ -1,3 +1,4 @@
+import { PersonError } from "../OperationError.js";
 import { escapeHtml } from "@appmage/app-sdk";
 // Settings › Sound › System sounds. Each row is one setting of the "sounds" group
 // (settings-schema.json); a sample plays through AudioEngineRpc.playEvent with preview.
@@ -33,12 +34,9 @@ export default class AudioPanel {
 
   async render(shell, container) {
     this.shell = shell;
-    try {
-      shell.settings = await shell.rpc("OSConfigurationRpc.getAudioState") || {};
-    } catch (err) {
-      this.log.warn("Failed to query audio state:", err);
-      shell.settings = { volume: 50, muted: false, sinks: [], sources: [] };
-    }
+    // Not caught: the shell says the page couldn't be opened. An invented volume would be saved as the real one.
+    const [state, categoryVolumes] = await Promise.all([shell.rpc("OSConfigurationRpc.getAudioState"), shell.rpc("AudioEngineRpc.getCategoryVolumes")]);
+    shell.settings = state || {};
 
     const volume = shell.settings.volume !== undefined ? shell.settings.volume : 50;
     const muted = !!shell.settings.muted;
@@ -48,7 +46,6 @@ export default class AudioPanel {
     const sources = shell.settings.sources || [];
     const defaultSinkId = shell.settings.defaultSinkId;
     const defaultSourceId = shell.settings.defaultSourceId;
-    const categoryVolumes = shell.settings.categoryVolumes || { media: volume, notification: 80, communication: 90, voice: 85 };
     // System sounds (settings group "sounds"; the Assistant changes the same settings).
     const sounds = { eventSounds: true, feedbackSounds: false, reduceSounds: false,
       ...(await shell.rpc("OSConfigurationRpc.getSettings", { name: "sounds" }).catch(() => null) || {}) };
@@ -73,7 +70,7 @@ export default class AudioPanel {
         <div class="settings-row">
           <span data-i18n="Output Device (Sink)">${shell.t("Output Device (Sink)")}</span>
           <select class="settings-select form-select" id="audio-sink-select" style="max-width: 280px;">
-            ${sinks.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === defaultSinkId ? 'selected' : ''}>${shell.escapeHtml(s.name)}</option>`).join("")}
+            ${sinks.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === defaultSinkId ? 'selected' : ''} data-i18n-skip>${shell.escapeHtml(s.name)}</option>`).join("")}
             ${sinks.length === 0 ? `<option data-i18n="No Output Devices Found">${shell.t("No Output Devices Found")}</option>` : ''}
           </select>
         </div>
@@ -81,7 +78,7 @@ export default class AudioPanel {
         <div class="settings-row">
           <span data-i18n="Input Device (Source)">${shell.t("Input Device (Source)")}</span>
           <select class="settings-select form-select" id="audio-source-select" style="max-width: 280px;">
-            ${sources.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === defaultSourceId ? 'selected' : ''}>${shell.escapeHtml(s.name)}</option>`).join("")}
+            ${sources.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === defaultSourceId ? 'selected' : ''} data-i18n-skip>${shell.escapeHtml(s.name)}</option>`).join("")}
             ${sources.length === 0 ? `<option data-i18n="No Input Devices Found">${shell.t("No Input Devices Found")}</option>` : ''}
           </select>
         </div>
@@ -107,36 +104,36 @@ export default class AudioPanel {
         <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 20px;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span><i class="bi bi-music-note-beamed" style="margin-inline-end: 8px;"></i>${shell.t("Media (Music, Video, Radio)")}</span>
-            <span id="cat-media-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes.media ?? 75)}%</span>
+            <span id="cat-media-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes?.media ?? 75)}%</span>
           </div>
-          <input type="range" class="win-range" id="cat-media-slider" min="0" max="100" value="${escapeHtml(categoryVolumes.media ?? 75)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="cat-media-slider" min="0" max="100" value="${escapeHtml(categoryVolumes?.media ?? 75)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
 
         <!-- Notifications & Ring -->
         <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 20px;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span><i class="bi bi-bell-fill" style="margin-inline-end: 8px;"></i>${shell.t("Notifications & Ring")}</span>
-            <span id="cat-notif-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes.notification ?? 80)}%</span>
+            <span id="cat-notif-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes?.notification ?? 80)}%</span>
           </div>
-          <input type="range" class="win-range" id="cat-notif-slider" min="0" max="100" value="${escapeHtml(categoryVolumes.notification ?? 80)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="cat-notif-slider" min="0" max="100" value="${escapeHtml(categoryVolumes?.notification ?? 80)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
 
         <!-- Calls & Communication -->
         <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 20px;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span><i class="bi bi-telephone-fill" style="margin-inline-end: 8px;"></i>${shell.t("Calls & Communication")}</span>
-            <span id="cat-comm-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes.communication ?? 90)}%</span>
+            <span id="cat-comm-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes?.communication ?? 90)}%</span>
           </div>
-          <input type="range" class="win-range" id="cat-comm-slider" min="0" max="100" value="${escapeHtml(categoryVolumes.communication ?? 90)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="cat-comm-slider" min="0" max="100" value="${escapeHtml(categoryVolumes?.communication ?? 90)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
 
         <!-- Assistant & Voice -->
         <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 20px;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span><i class="bi bi-chat-quote-fill" style="margin-inline-end: 8px;"></i>${shell.t("Voice Assistant & Speech")}</span>
-            <span id="cat-voice-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes.voice ?? 85)}%</span>
+            <span id="cat-voice-vol-label" style="font-size: var(--os-text-sm); font-weight: 700;">${escapeHtml(categoryVolumes?.voice ?? 85)}%</span>
           </div>
-          <input type="range" class="win-range" id="cat-voice-slider" min="0" max="100" value="${escapeHtml(categoryVolumes.voice ?? 85)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
+          <input type="range" class="win-range" id="cat-voice-slider" min="0" max="100" value="${escapeHtml(categoryVolumes?.voice ?? 85)}" style="width: 100%; accent-color: var(--os-accent, var(--bs-primary)); cursor: pointer;">
         </div>
       </div>
 
@@ -218,15 +215,24 @@ export default class AudioPanel {
     }
   }
 
+  /** Runs a sound the person asked to hear; one that can't be played is said, since silence looks the same. */
+  async _play(shell, method, params) {
+    try {
+      const played = await shell.rpc(method, params);
+      if (["muted", "category-silent"].includes(played?.reason)) return void shell.showStatus?.(this.t("Nothing was played: the sound is muted or its volume is 0."), "error");
+      if (played === false || played?.played === false || played?.ok === false || played?.success === false) throw new Error(played?.error || played?.reason || "Not played");
+    } catch (error) {
+      this.log.warn("Sound not played", { method, error: error?.message });
+      shell.showStatus?.(this.t("The sound could not be played."), "error");
+    }
+  }
+
   async bindEvents(shell, container) {
     container.querySelectorAll(".system-sound-switch").forEach((input) => {
       input.addEventListener("change", () => this._saveSoundSetting(shell, input));
     });
     container.querySelectorAll(".btn-sound-sample").forEach((button) => {
-      button.addEventListener("click", () => {
-        shell.rpc("AudioEngineRpc.playEvent", { event: button.dataset.sampleEvent, preview: true })
-          .catch((err) => this.log.warn("Sound sample not played", { error: err?.message }));
-      });
+      button.addEventListener("click", () => this._play(shell, "AudioEngineRpc.playEvent", { event: button.dataset.sampleEvent, preview: true }));
     });
     const slider = container.querySelector("#audio-volume-slider");
     if (slider) {
@@ -299,11 +305,19 @@ export default class AudioPanel {
         slider.addEventListener("input", (e) => {
           if (label) label.textContent = `${e.target.value}%`;
         });
-        slider.addEventListener("change", (e) => {
-          shell.rpc("AudioEngineRpc.setCategoryVolume", {
-            category,
-            value: parseInt(e.target.value, 10)
-          }).catch(() => {});
+        let saved = slider.value;
+        slider.addEventListener("change", async () => {
+          const wanted = slider.value;
+          try {
+            await shell.rpc("AudioEngineRpc.setCategoryVolume", { category, value: parseInt(wanted, 10) });
+            saved = wanted;
+            shell.showStatus?.(this.t("Saved"), "success");
+          } catch (error) {
+            this.log.warn("Volume not saved", { category, error: error?.message });
+            slider.value = saved;
+            if (label) label.textContent = `${saved}%`;
+            shell.showStatus?.(this.t("Could not save that change."), "error");
+          }
         });
       }
     };
@@ -315,12 +329,7 @@ export default class AudioPanel {
 
     container.querySelectorAll(".btn-speaker-test").forEach(btn => {
       btn.addEventListener("click", async () => {
-        const channel = btn.dataset.channel;
-        try {
-          await shell.rpc("OSConfigurationRpc.testSpeaker", { channel });
-        } catch (audioErr) {
-          this.log.error("Speaker test audio failed:", audioErr);
-        }
+        await this._play(shell, "OSConfigurationRpc.testSpeaker", { channel: btn.dataset.channel });
       });
     });
 
@@ -332,6 +341,12 @@ export default class AudioPanel {
         socket.off("MIC_LEVEL", AudioPanel._activeMicHandler);
       }
       AudioPanel._activeMicHandler = (data = {}) => {
+        if (data.ended && this.isMonitoringMic) {
+          this.isMonitoringMic = false;
+          this.updateMicUiState(false, shell);
+          shell.showStatus?.(this.t("The microphone test stopped by itself."), "error");
+          return;
+        }
         const bar = document.querySelector("#mic-level-meter-bar");
         const badge = document.querySelector("#mic-level-badge");
         const rawLevel = Number(data.level) || 0;
@@ -379,6 +394,7 @@ export default class AudioPanel {
             this.log.error("Failed to start mic monitoring:", err);
             this.isMonitoringMic = false;
             this.updateMicUiState(false, shell);
+            shell.showStatus?.(this.t("The microphone test could not start."), "error");
           }
         }
       });
@@ -429,7 +445,7 @@ export default class AudioPanel {
       const select = container.querySelector(selector);
       if (!select || select.matches(":focus")) return;
       select.innerHTML = nodes.length
-        ? nodes.map(node => `<option value="${escapeHtml(node.id)}" ${node.id === selectedId ? "selected" : ""}>${shell.escapeHtml(node.name)}</option>`).join("")
+        ? nodes.map(node => `<option value="${escapeHtml(node.id)}" ${node.id === selectedId ? "selected" : ""} data-i18n-skip>${shell.escapeHtml(node.name)}</option>`).join("")
         : `<option data-i18n="${emptyLabel}">${shell.t(emptyLabel)}</option>`;
     };
     fillSelect("#audio-sink-select", shell.settings.sinks, state.defaultSinkId, "No Output Devices Found");
@@ -450,16 +466,40 @@ export default class AudioPanel {
   }
 
   async save(shell) {
-    return shell.rpc("OSConfigurationRpc.saveSettings", {
-      name: "audio",
-      settings: shell.settings
-    });
+    const wanted = { ...shell.settings };
+    const before = await shell.rpc("OSConfigurationRpc.getAudioState");
+    const result = await shell.rpc("OSConfigurationRpc.saveSettings", { name: "audio", settings: shell.settings });
+    // The sound system applies it after the file is saved, and a refusal is only logged: read what is so now.
+    // A new device needs a moment to become the one in use.
+    for (let tries = 0; ; tries++) {
+      if (AudioPanel.isApplied(wanted, before, await shell.rpc("OSConfigurationRpc.getAudioState"))) return result;
+      if (tries === 3) throw new PersonError(this.t("The sound system did not take over the change."));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+
+  /** Whether the devices and volumes in use are the wanted ones. A device just chosen keeps its own volume. */
+  static isApplied(wanted, before = {}, now = {}) {
+    const side = (device, volume, muted) => {
+      if (wanted[device] == null) return true; // there is none to change
+      if (Number(wanted[device]) !== Number(now[device])) return false;
+      if (Number(wanted[device]) !== Number(before[device])) return true;
+      return Number(wanted[volume]) === Number(now[volume]) && Boolean(wanted[muted]) === Boolean(now[muted]);
+    };
+    return side("defaultSinkId", "volume", "muted") && side("defaultSourceId", "inputVolume", "inputMuted");
+  }
+
+  /** The page is left, by any way: the microphone does not stay open. */
+  destroy() {
+    if (this.isMonitoringMic) this.stopMicMonitoring(this.shell);
   }
 
   async stopMicMonitoring(shell) {
     this.isMonitoringMic = false;
     try {
       await shell.rpc("OSConfigurationRpc.stopMicMonitoring");
-    } catch (err) {}
+    } catch (error) {
+      this.log.warn("Microphone test not stopped", { error: error?.message });
+    }
   }
 }

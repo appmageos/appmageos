@@ -176,12 +176,12 @@ export const LIVE_DOCUMENT_STYLES = `
     animation-name: live-doc-flash; animation-timing-function: ease-out; animation-fill-mode: forwards; mix-blend-mode: normal; }
   @media (prefers-reduced-motion: reduce) { .live-doc-flash { animation-name: none; opacity: 0.25; } }
   .live-doc-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 12px;
-    background: color-mix(in srgb, var(--bs-warning, #f0ad4e) 18%, var(--os-surface, transparent));
+    background: color-mix(in srgb, var(--bs-warning, #f0ad4e) 18%, var(--os-surface, transparent)); color: var(--os-text-primary, inherit);
     border-block-end: 1px solid color-mix(in srgb, var(--bs-warning, #f0ad4e) 45%, transparent); font-size: var(--os-text-sm, 13px); }
   .live-doc-bar[hidden] { display: none; }
   .live-doc-bar-text { flex: 1 1 240px; min-width: 0; }
   .live-doc-bar button { border: 1px solid var(--os-border, rgba(127,127,127,.4)); background: var(--os-surface-raised, transparent);
-    color: inherit; border-radius: 6px; padding: 3px 10px; cursor: pointer; transition: background 120ms ease, transform 80ms ease; }
+    color: inherit; border-radius: var(--os-radius-sm, 6px); padding: 3px 10px; cursor: pointer; transition: background var(--os-motion-duration-fast, 120ms) ease, transform var(--os-motion-duration-fast, 80ms) ease; }
   .live-doc-bar button:hover { background: color-mix(in srgb, var(--os-accent, #4f8cff) 18%, transparent); }
   .live-doc-bar button:active { transform: scale(0.97); }
   .live-doc-bar button[data-primary="true"] { background: var(--os-accent, #4f8cff); color: var(--os-on-accent, #fff); border-color: transparent; }

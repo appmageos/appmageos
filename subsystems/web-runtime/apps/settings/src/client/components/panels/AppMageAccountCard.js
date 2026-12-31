@@ -28,6 +28,8 @@ import { runWithProgress, progressLabelHtml, escapeHtml } from "@appmage/app-sdk
 // actions. The Settings lock shows once per row that has administrator controls, not by each button.
 import { accordionRowHtml, accordionBadgeHtml, bindAccordion, OpenRows } from "./helpers/settingsAccordion.js";
 import { accountStateText, confirmLeave, leaveOutcomeText, machineAccountRpc, machineLock, machineLockHtml, personalOnlyNote, unlockSettings } from "./helpers/machineAccountAdmin.js";
+import { cardProblemHtml } from "./helpers/panelProblems.js";
+import { problemWords } from "./helpers/problemWords.js";
 
 /** What each action says while it runs, and when it worked (none: the card itself shows it). */
 const ACTIONS = {
@@ -78,7 +80,7 @@ export default class AppMageAccountCard {
       this.status = await this.rpc("status");
     } catch (err) {
       this.log.warn("AppMage Account status failed:", err?.message || err);
-      this.status = { ok: false };
+      this.status = { ok: false, unread: true };
     }
   }
 
@@ -92,6 +94,12 @@ export default class AppMageAccountCard {
   paint() {
     if (!this.host) return;
     const s = this.status || {};
+    // Not known is not "signed out": a signed-in person was offered to add their account again.
+    if (s.unread) {
+      this.host.innerHTML = cardProblemHtml(this.t("Couldn't read your AppMage Account."), this.t("Try again"));
+      this.host.querySelector?.('[data-action="retry-card"]')?.addEventListener("click", () => this.refresh());
+      return;
+    }
     const logins = Array.isArray(s.logins) ? s.logins : [];
     const busy = this.busy ? "disabled" : "";
     const waiting = s.device
@@ -206,7 +214,7 @@ export default class AppMageAccountCard {
     return `
       <div class="settings-row" data-testid="appmage-login" data-login="${id}" data-relation="${this.esc(l.relation)}">
         <span class="aa-text">
-          <span class="row-label">${this.esc(l.email || l.name)}</span>
+          <span class="row-label" data-i18n-skip>${this.esc(l.email || l.name)}</span>
           ${note ? `<span class="row-desc">${note}</span>` : ""}
           ${chips.length ? `<span class="aa-chips">${chips.join("")}</span>` : ""}
         </span>
@@ -371,7 +379,7 @@ export default class AppMageAccountCard {
       const result = await this.run(action, loginId, remoteId, joinTicked);
       // No administrator approval: nothing was done, which is not an error.
       if (result?.cancelled) return { cancelled: true };
-      if (result?.ok === false) return result;
+      if (result?.ok === false) return result.code === "ADMIN_REQUIRED" ? { ...result, error: problemWords(this, result) } : result;
       // The new state is part of the action: the card shows it before it says it is done.
       step(this.t("Updating the account details…"));
       await this.load();
@@ -400,6 +408,7 @@ export default class AppMageAccountCard {
       this.notice = this.t(spec.done);
     }
     await this.refresh({ reload: !outcome.ok });
+    void this.panel.accountChanged?.();
   }
 
   destroy() { clearTimeout(this.timer); this.host = null; }

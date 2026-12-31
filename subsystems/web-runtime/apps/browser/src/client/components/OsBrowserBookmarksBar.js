@@ -29,7 +29,8 @@ export class OsBrowserBookmarksBar extends DesktopComponentBase {
 
   renderBookmarks() {
     this.container.innerHTML = "";
-    for (const bm of this.bookmarks) {
+    // Many more fit in the Bookmark Manager; an import can bring thousands.
+    for (const bm of this.bookmarks.slice(0, 60)) {
       const btn = this.el("button", "oba-bookmark-item");
       btn.title = bm.url;
 
@@ -44,7 +45,7 @@ export class OsBrowserBookmarksBar extends DesktopComponentBase {
         btn.appendChild(icon);
       }
 
-      const text = this.el("span", "", bm.title);
+      const text = this.el("span", "", { name: bm.title });
       btn.appendChild(text);
 
       btn.addEventListener("click", () => {

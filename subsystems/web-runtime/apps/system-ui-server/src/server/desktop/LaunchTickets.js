@@ -1,12 +1,13 @@
 // One-time launch tickets: what an app was opened to do stays here, and the window's address carries
 // only a random ticket (client/core/LaunchParameters.js). Held in memory for this session only.
 import crypto from "node:crypto";
+import { sinceStart } from "../../../../user-session-server/src/runtime-kit/TimeSinceStart.js";
 
 export const LAUNCH_TICKET_TTL_MS = 5 * 60_000;
 const MAX_TICKETS = 128;
 
 export class LaunchTickets {
-  constructor({ now = Date.now } = {}) {
+  constructor({ now = sinceStart } = {}) {
     this.now = now;
     this.tickets = new Map();
   }
@@ -15,7 +16,7 @@ export class LaunchTickets {
     this.#dropExpired();
     if (this.tickets.size >= MAX_TICKETS) this.tickets.delete(this.tickets.keys().next().value);
     const ticket = crypto.randomBytes(32).toString("base64url");
-    this.tickets.set(ticket, { appId, windowInstanceId, intent: structuredClone(intent), expiresAt: this.now() + LAUNCH_TICKET_TTL_MS });
+    this.tickets.set(ticket, { appId, windowInstanceId, intent: structuredClone(intent), endsAt: this.now() + LAUNCH_TICKET_TTL_MS });
     return ticket;
   }
 
@@ -30,6 +31,6 @@ export class LaunchTickets {
   }
 
   #dropExpired() {
-    for (const [ticket, entry] of this.tickets) if (entry.expiresAt <= this.now()) this.tickets.delete(ticket);
+    for (const [ticket, entry] of this.tickets) if (entry.endsAt <= this.now()) this.tickets.delete(ticket);
   }
 }

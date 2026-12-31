@@ -68,7 +68,7 @@ struct Response {
     ok: bool,
     result: Option<String>,
     error: Option<String>,
-    /// The last part of Root1's error name (Authenticate), so the caller need not read the text.
+    /// The last part of Root1's error name (Authenticate, Run), so the caller need not read the text.
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<String>,
 }
@@ -237,6 +237,29 @@ fn valid_removed_account(value: &str) -> bool {
 
 /// The scale kept for each connected screen, for the sign-in screen: connector names and the
 /// steps Settings offers, nothing else. Root1 checks it again (appmage_dbus_server/sign_in_scale.py).
+/// The name of a monitor's connector, like "HDMI-A-1".
+fn is_connector(name: &str) -> bool {
+    name.len() <= 20
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && name.rsplit_once('-').is_some_and(|(kind, number)| {
+            !kind.is_empty() && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// {"output"} reads an external monitor's brightness, {"output", "percent"} sets it.
+fn valid_monitor_brightness(value: &str) -> bool {
+    if value.len() > 256 {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(object)) = serde_json::from_str(value) else {
+        return false;
+    };
+    let percent = object.get("percent");
+    object.len() == 1 + usize::from(percent.is_some())
+        && object.get("output").and_then(|v| v.as_str()).is_some_and(is_connector)
+        && percent.is_none_or(|v| v.as_u64().is_some_and(|n| n <= 100))
+}
+
 fn valid_sign_in_scale(value: &str) -> bool {
     if value.len() > 2048 {
         return false;
@@ -244,19 +267,12 @@ fn valid_sign_in_scale(value: &str) -> bool {
     let Ok(serde_json::Value::Object(object)) = serde_json::from_str(value) else {
         return false;
     };
-    let connector = |name: &str| {
-        name.len() <= 20
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && name.rsplit_once('-').is_some_and(|(kind, number)| {
-                !kind.is_empty() && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-            })
-    };
     object.len() == 1
         && object.get("screens").and_then(|v| v.as_array()).is_some_and(|screens| {
             (1..=8).contains(&screens.len())
                 && screens.iter().all(|screen| {
                     screen.as_object().is_some_and(|entry| entry.len() == 2)
-                        && screen.get("output").and_then(|v| v.as_str()).is_some_and(connector)
+                        && screen.get("output").and_then(|v| v.as_str()).is_some_and(is_connector)
                         && screen.get("scale").and_then(|v| v.as_f64())
                             .is_some_and(|scale| [1.0, 1.25, 1.5, 1.75, 2.0].contains(&scale))
                 })
@@ -313,6 +329,10 @@ fn sealed_picture(path: &str) -> Result<dbus::arg::OwnedFd, String> {
     Ok(dbus::arg::OwnedFd::from(std::os::fd::OwnedFd::from(memory)))
 }
 
+fn valid_uid(value: &str) -> bool {
+    (1..=10).contains(&value.len()) && value.chars().all(|c| c.is_ascii_digit())
+}
+
 fn valid_job_id(value: &str) -> bool {
     value.len() == 36
         && value.chars().enumerate().all(|(index, c)| {
@@ -359,6 +379,8 @@ fn get_session_username() -> Option<String> {
 fn is_user_first_operation(args: &[String]) -> bool {
     if android_lease(args) { return true; }
     if args.len() == 2 && args[0] == "login-screen-set" { return login_theme_only(&args[1]); }
+    // One's own photo on the sign-in screen. Taking somebody else's away names a UID and needs the window.
+    if args.first().is_some_and(|verb| verb == "sign-in-photo-remove") { return args.len() == 1; }
     if matches!(
         args.first().map(String::as_str),
         Some(
@@ -393,8 +415,17 @@ fn is_user_first_operation(args: &[String]) -> bool {
                 // The display scale the person kept, for the sign-in screen. Root1 also
                 // requires their desktop to be active on this computer's own screen.
                 | "sign-in-scale-set"
+                // Performance, balanced or power saver. Root1 also requires their desktop to be
+                // active on this computer's own screen.
+                | "power-mode-set"
                 // Looks which printers are there and changes nothing. Changing one is an administrator's.
                 | "printer-discover"
+                // Open or eject the disk they plugged in; Root1 requires the same, and refuses every
+                // disk the system uses.
+                | "removable-media"
+                | "sign-in-photo-set"
+                // An external monitor's brightness, read or set; Root1 checks the same.
+                | "monitor-brightness"
                 // What removed accounts left here: names, dates and sizes, read-only (Settings storage).
                 | "removed-accounts"
                 | "app-image-mount"
@@ -412,6 +443,7 @@ fn is_user_first_operation(args: &[String]) -> bool {
                 | "storage-drive-enable"
                 | "storage-drive-disable"
                 | "storage-drive-remove"
+                | "storage-drive-remove-anyway"
                 | "sync-policy-create"
                 | "sync-policy-create-batch"
                 | "sync-policy-initialize"
@@ -651,6 +683,15 @@ fn valid_update_preferences(value: &str) -> bool {
     value.len() <= 4096 && matches!(serde_json::from_str(value), Ok(serde_json::Value::Object(_)))
 }
 
+/// Milliseconds since 1970, from 2020 to 2099; Root1 checks again.
+fn valid_clock(value: &str) -> bool {
+    value.parse::<i64>().is_ok_and(|ms| (1_577_836_800_000..4_102_444_800_000).contains(&ms))
+}
+
+fn valid_power_mode(value: &str) -> bool {
+    matches!(value, "performance" | "balanced" | "power-saver")
+}
+
 fn valid_ai_device_policy(name: &str, value: &str) -> bool {
     matches!(name, "settings" | "permission-policy")
         && value.len() <= 64 * 1024
@@ -858,6 +899,22 @@ fn valid_security_payload(value: &str) -> bool {
     let allowed = ["enabled", "downloads", "removable", "cloudSync", "appCenter", "backupRestores"];
     object.keys().all(|key| allowed.contains(&key.as_str()))
 }
+/// An action on a plugged-in disk and its volume, "sdb1:57" (`tidy` names no volume).
+fn valid_removable_media(action: &str, volume: &str) -> bool {
+    if action == "tidy" {
+        return volume == "-";
+    }
+    matches!(action, "mount" | "unmount" | "eject")
+        && volume.split_once(':').is_some_and(|(name, sequence)| {
+            (2..=32).contains(&name.len())
+                && name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && (1..=19).contains(&sequence.len())
+                && !sequence.starts_with('0')
+                && sequence.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
 fn valid_disk_payload(value: &str) -> bool {
     if value.len() > 4096 {
         return false;
@@ -933,7 +990,22 @@ fn valid_agent_terminal_payload(value: &str) -> bool {
     id_ok && tty_ok && cwd_ok && timeout_ok && what_ok
 }
 
-fn call_root(args: &[String]) -> Result<String, String> {
+/// Why a request ended without a result. `code` is the last part of the D-Bus error's name: the text never holds it.
+#[derive(Debug)]
+struct Refusal { text: String, code: Option<String> }
+
+impl From<String> for Refusal { fn from(text: String) -> Self { Refusal { text, code: None } } }
+impl From<&str> for Refusal { fn from(text: &str) -> Self { text.to_string().into() } }
+impl From<dbus::Error> for Refusal {
+    fn from(e: dbus::Error) -> Self {
+        Refusal { code: e.name().and_then(|name| name.rsplit('.').next()).map(str::to_string), text: e.to_string() }
+    }
+}
+impl From<Refusal> for Response {
+    fn from(why: Refusal) -> Self { Response { code: why.code, ..Response::failed(why.text) } }
+}
+
+fn call_root(args: &[String]) -> Result<String, Refusal> {
     let command = args.first().map(String::as_str).ok_or("missing command")?;
     let id = args.get(1).map(String::as_str).unwrap_or("");
     let connection = Connection::new_system().map_err(|e| e.to_string())?;
@@ -1019,6 +1091,9 @@ fn call_root(args: &[String]) -> Result<String, String> {
         }
         "storage-drive-remove" if args.len() == 2 && valid_job_id(id) => {
             proxy.method_call(ROOT_IFACE, "StorageDriveRemove", (id,))
+        }
+        "storage-drive-remove-anyway" if args.len() == 2 && valid_job_id(id) => {
+            proxy.method_call(ROOT_IFACE, "StorageDriveRemoveAnyway", (id,))
         }
         "sync-policy-create" if args.len() == 2 && valid_sync_payload(id) => {
             proxy.method_call(ROOT_IFACE, "SyncPolicyCreate", (id,))
@@ -1167,6 +1242,15 @@ fn call_root(args: &[String]) -> Result<String, String> {
         "login-screen-picture-set" if args.len() == 2 && id.starts_with('/') => {
             proxy.method_call(ROOT_IFACE, "LoginScreenPictureSet", (sealed_picture(id)?,))
         }
+        "sign-in-photo-set" if args.len() == 2 && id.starts_with('/') => {
+            proxy.method_call(ROOT_IFACE, "SignInPhotoSet", (sealed_picture(id)?,))
+        }
+        "sign-in-photo-remove" if args.len() == 1 || (args.len() == 2 && valid_uid(id)) => {
+            proxy.method_call(ROOT_IFACE, "SignInPhotoRemove", (id,))
+        }
+        "monitor-brightness" if args.len() == 2 && valid_monitor_brightness(id) => {
+            proxy.method_call(ROOT_IFACE, "MonitorBrightness", (id,))
+        }
         // Turning the mesh on/off and leaving it are administrator actions (never
         // user-first); Root1's authorization table checks org.appmage.mesh.manage and the window again.
         "mesh-set-enabled" if args.len() == 2 && matches!(id, "on" | "off") => {
@@ -1206,6 +1290,17 @@ fn call_root(args: &[String]) -> Result<String, String> {
         "system-update-set-preferences" if args.len() == 2 && valid_update_preferences(id) => {
             proxy.method_call(ROOT_IFACE, "SetUpdatePreferences", (id,))
         }
+        // This computer's clock by hand (clock.py): administrator window, checked by Root1 again.
+        "clock-set" if args.len() == 2 && valid_clock(id) => {
+            proxy.method_call(ROOT_IFACE, "SetClock", (id.parse::<i64>().unwrap(),))
+        }
+        // Automatic network time (clock.py): administrator window, checked by Root1 again.
+        "automatic-time-set" if args.len() == 2 && matches!(id, "on" | "off") => {
+            proxy.method_call(ROOT_IFACE, "SetAutomaticTime", (id == "on",))
+        }
+        "power-mode-set" if args.len() == 2 && valid_power_mode(id) => {
+            proxy.method_call(ROOT_IFACE, "SetPowerMode", (id,))
+        }
         // The Assistant's device-wide policy (ai_policy.py; user-home-persistence.md section 1b):
         // administrator only, Root1's authorization table checks the window again.
         "ai-device-policy-set" if args.len() == 3 && valid_ai_device_policy(id, &args[2]) => {
@@ -1225,17 +1320,10 @@ fn call_root(args: &[String]) -> Result<String, String> {
         "removed-account-erase" if args.len() == 2 && valid_removed_account(id) => {
             proxy.method_call(ROOT_IFACE, "RemovedAccountErase", (id,))
         }
-        "disk-removable"
-            if args.len() == 4
-                && matches!(id, "mount" | "unmount" | "eject")
-                && valid_job_id(&args[2])
-                && args[3].parse::<u32>().is_ok() =>
-        {
-            proxy.method_call(
-                ROOT_IFACE,
-                "DiskRemovable",
-                (id, args[2].as_str(), args[3].parse::<u32>().unwrap()),
-            )
+        // A USB stick, card or external disk: "<kernel name>:<disk sequence number>" names exactly
+        // the disk that is plugged in now. Root1 checks the rest (removable_media.py).
+        "removable-media" if args.len() == 3 && valid_removable_media(id, &args[2]) => {
+            proxy.method_call(ROOT_IFACE, "RemovableMedia", (id, args[2].as_str()))
         }
         "disk-format" if args.len() == 2 && valid_disk_payload(id) => {
             proxy.method_call(ROOT_IFACE, "DiskFormat", (id,))
@@ -1296,11 +1384,12 @@ fn call_root(args: &[String]) -> Result<String, String> {
             return Err(format!(
                 "unsupported privileged operation: {command} (argc={})",
                 args.len()
-            ))
+            )
+            .into())
         }
 
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(Refusal::from)?;
     serde_json::from_str::<serde_json::Value>(&result.0)
         .map_err(|e| format!("root service returned invalid JSON: {e}"))?;
     Ok(result.0)
@@ -1383,7 +1472,7 @@ fn handle(stream: UnixStream, grant: &std::sync::Mutex<u64>, one_time: &OneTimeG
         {
             match call_root(&args) {
             Ok(result) => Response::done(result),
-            Err(error) => Response::failed(error),
+            Err(why) => why.into(),
             }
         }
         Ok(Request::Run { .. }) => Response::failed("administrator elevation is required"),
@@ -1393,7 +1482,17 @@ fn handle(stream: UnixStream, grant: &std::sync::Mutex<u64>, one_time: &OneTimeG
     respond(stream, response);
 }
 
+const DEVELOPMENT_MARKER: &str = "/usr/lib/appmage/development-mode";
+
+/// Other programs of the same account cannot attach to the agent or read its memory: Root1 trusts it by
+/// its identity. Development images keep debugging and core dumps.
+fn make_undumpable(development_marker: &str) -> bool {
+    !std::path::Path::new(development_marker).exists()
+        && unsafe { nix::libc::prctl(nix::libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } == 0
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    make_undumpable(DEVELOPMENT_MARKER);
     let uid = unsafe { nix::libc::geteuid() };
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{uid}"));
     let socket = PathBuf::from(runtime).join("appmage/session-agent.sock");
@@ -1416,6 +1515,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::{Refusal, Response};
+
+    #[test]
+    fn the_name_of_roots_reason_goes_beside_its_text() {
+        let said = dbus::Error::new_custom("org.appmage.Root1.Error.LastAdministrator", "Make another person an administrator first.");
+        let answer: Response = Refusal::from(said).into();
+        let json: serde_json::Value = serde_json::from_str(&serde_json::to_string(&answer).unwrap()).unwrap();
+        assert_eq!(json["code"], "LastAdministrator");
+        assert_eq!(json["error"], "Make another person an administrator first.");
+        let own: Response = Refusal::from("invalid signal").into();
+        assert!(!own.ok && own.code.is_none());
+    }
 }
 
 #[cfg(test)]
@@ -1442,7 +1557,7 @@ mod tests {
         parse_agent_argv, safe_absolute_path, valid_agent_terminal_payload, valid_app_image_payload, valid_account_name, valid_account_ref, valid_backup_payload, valid_drive_payload,
         valid_firewall_payload, valid_home_sync_payload, valid_id, valid_job_id, valid_machines_network_payload,
         valid_storage_payload, valid_sync_payload, valid_agent_enrollment, valid_portal_url,
-        valid_update_preferences, valid_ai_device_policy, is_user_first_operation,
+        valid_update_preferences, valid_ai_device_policy, valid_clock, is_user_first_operation,
         valid_backup_recovery_key_payload, valid_home_limit_payload, valid_cache_uid, valid_removed_account,
     };
 
@@ -1492,9 +1607,21 @@ mod tests {
         assert!(valid_update_preferences(r#"{"checkAutomatically":true}"#) && !valid_update_preferences("[1]"));
         assert!(valid_ai_device_policy("settings", r#"{"enabled":true}"#) && valid_ai_device_policy("permission-policy", "{}"));
         assert!(!valid_ai_device_policy("tts-cache", "{}") && !valid_ai_device_policy("settings", "[1]"));
-        for verb in ["machine-account-authorize", "remote-agent-enroll", "remote-agent-clear", "system-portal-set", "system-update-set-preferences", "system-update-start", "system-update-cancel", "start", "stop", "ai-device-policy-set", "mesh-set-enabled", "mesh-leave",
+        assert!(valid_clock("1798034700000") && !valid_clock("0") && !valid_clock("9999999999999") && !valid_clock("now"));
+        for verb in ["clock-set", "automatic-time-set", "machine-account-authorize", "remote-agent-enroll", "remote-agent-clear", "system-portal-set", "system-update-set-preferences", "system-update-start", "system-update-cancel", "start", "stop", "ai-device-policy-set", "mesh-set-enabled", "mesh-leave",
                      "disk-recovery-key-show", "disk-recovery-key-rotate", "disk-tpm-reseal", "user-home-limit"] {
             assert!(!is_user_first_operation(&[verb.to_string()]), "{verb} must need the administrator window");
+        }
+    }
+
+    #[test]
+    fn the_power_mode_needs_no_window_and_takes_only_the_three_modes() {
+        assert!(is_user_first_operation(&["power-mode-set".to_string()]));
+        for mode in ["performance", "balanced", "power-saver"] {
+            assert!(super::valid_power_mode(mode));
+        }
+        for bad in ["", "turbo", "Balanced", "balanced ", "1"] {
+            assert!(!super::valid_power_mode(bad), "{bad}");
         }
     }
 
@@ -1811,6 +1938,37 @@ mod android_box_tests {
     }
 
     #[test]
+    fn a_plugged_in_disk_needs_no_password_and_is_named_exactly() {
+        use super::valid_removable_media;
+        assert!(is_user_first_operation(&["removable-media".to_string()]));
+        assert!(!is_user_first_operation(&["disk-format".to_string()]), "erasing a disk still asks");
+        for action in ["mount", "unmount", "eject"] {
+            assert!(valid_removable_media(action, "sdb1:57"));
+            assert!(valid_removable_media(action, "mmcblk0p1:9"));
+        }
+        assert!(valid_removable_media("tidy", "-"));
+        for (action, volume) in [("format", "sdb1:57"), ("mount", "sdb1"), ("mount", "sdb1:"), ("mount", "sdb1:0"), ("mount", "../sdb1:5"),
+                                 ("mount", "/dev/sdb1:5"), ("mount", "sdb1:5 --bind"), ("mount", "-"), ("tidy", "sdb1:57"), ("eject", "dm-0:3")] {
+            assert!(!valid_removable_media(action, volume), "{action} {volume}");
+        }
+    }
+
+    #[test]
+    fn monitor_brightness_takes_only_a_connector_and_a_percentage() {
+        use super::valid_monitor_brightness;
+        assert!(is_user_first_operation(&["monitor-brightness".to_string()]), "no password for a monitor's brightness");
+        assert!(valid_monitor_brightness(r#"{"output":"HDMI-A-1"}"#));
+        assert!(valid_monitor_brightness(r#"{"output":"DP-2","percent":0}"#));
+        for bad in [
+            "", "[]", "{}", r#"{"percent":5}"#, r#"{"output":"DP-2","percent":101}"#, r#"{"output":"DP-2","percent":-1}"#,
+            r#"{"output":"DP-2","percent":5.5}"#, r#"{"output":"DP-2","percent":null}"#, r#"{"output":"DP-2","code":16}"#,
+            r#"{"output":"../i2c-1","percent":5}"#, r#"{"output":5}"#,
+        ] {
+            assert!(!valid_monitor_brightness(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn sign_in_scale_takes_only_connectors_and_offered_steps() {
         use super::valid_sign_in_scale;
         assert!(is_user_first_operation(&["sign-in-scale-set".to_string()]), "no password for the sign-in screen's size");
@@ -1852,6 +2010,15 @@ mod android_box_tests {
     }
 
     #[test]
+    fn a_photo_is_ones_own_and_somebody_elses_needs_the_window() {
+        let verb = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        assert!(is_user_first_operation(&verb(&["sign-in-photo-set", "/a.png"])));
+        assert!(is_user_first_operation(&verb(&["sign-in-photo-remove"])));
+        assert!(!is_user_first_operation(&verb(&["sign-in-photo-remove", "1001"])));
+        assert!(super::valid_uid("1001") && !super::valid_uid("") && !super::valid_uid("../1") && !super::valid_uid("12345678901"));
+    }
+
+    #[test]
     fn a_login_picture_is_handed_over_sealed() {
         use std::os::fd::AsRawFd;
         let path = std::env::temp_dir().join(format!("login-picture-{}", std::process::id()));
@@ -1880,6 +2047,20 @@ mod android_box_tests {
         let args = |action: &str| vec!["android-box".to_owned(), action.to_owned(), id.clone(), "wayland-1".to_owned()];
         assert!(super::android_lease(&args(&format!("move-folders:{standard}"))));
         assert!(!super::android_lease(&args(&format!("move-folders:{plain}"))));
+    }
+
+    #[test]
+    fn other_programs_of_the_account_cannot_read_its_memory() {
+        let dumpable = || unsafe { nix::libc::prctl(nix::libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        let before = dumpable();
+        assert!(!super::make_undumpable("/"), "a development image stays as it is");
+        assert_eq!(dumpable(), before);
+        assert!(super::make_undumpable("/nonexistent/development-mode"));
+        assert_eq!(dumpable(), 0);
+        unsafe { nix::libc::prctl(nix::libc::PR_SET_DUMPABLE, before, 0, 0, 0) };
+        let source = include_str!("main.rs");
+        let main = &source[source.find("\nfn main()").unwrap()..];
+        assert!(main.find("make_undumpable(DEVELOPMENT_MARKER)").unwrap() < main.find("UnixListener::bind").unwrap());
     }
 
     #[test]

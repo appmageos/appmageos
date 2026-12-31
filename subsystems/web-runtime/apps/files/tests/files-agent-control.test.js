@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import FileManagerRpc from "../../system-ui-server/src/server/rpc/FileManagerRpc.js";
+import TaskRunnerService from "../../system-ui-server/src/server/services/TaskRunnerService.js";
 import { OsFileManagerApp } from "../src/client/components/OsFileManagerApp.js";
 import { FilesModel, canonicalPath, safeName } from "../src/client/FilesModel.js";
 import { filesContract } from "./helpers/files-component-fixture.js";
@@ -28,7 +29,8 @@ async function build() {
   const tasks = [];
   const records = new Map();   // the live task records TaskRunnerRpc.listTasks reports, shared with the code that mutates them
   const taskRunner = {
-    createTask: (type, message, metadata = {}) => { const record = { id: `rpc-task-${records.size + 1}`, type, message, status: "running", metadata: { ...metadata } }; records.set(record.id, record); return record; }, broadcastTasks() {}, updateTask() {},
+    transferCompletion: () => null,
+    createTask: (type, message, metadata = {}) => { const record = { id: `rpc-task-${records.size + 1}`, type, message, status: "running", metadata: { ...metadata } }; records.set(record.id, record); return record; }, broadcastTasks() {}, updateTask() {}, settleFileTask: TaskRunnerService.prototype.settleFileTask,
     transferCompletions: new Map(),
     // the archive code path runs for real; this environment's tar stands in for bsdtar (same flags used here)
     processService: { shellQuote: value => `'${String(value).replace(/'/g, "'\\''")}'`, buildUserCommand: command => ({ command: command.replace(/^bsdtar /u, "tar "), env: process.env }) },
@@ -92,13 +94,55 @@ test("contract describes strict bounded core/search commands and states; Open Wi
   const fixture = await build();
   try {
     const description = fixture.commands.describe();
-    assert.deepEqual(description.commands.map(item => item.id).sort(), ["files.archive.compress", "files.archive.extract", "files.entry.create", "files.entry.delete", "files.entry.read", "files.entry.rename", "files.entry.restore", "files.entry.transfer", "files.entry.trash",
-      "files.hidden.set", "files.history.go", "files.navigate", "files.panels.set", "files.refresh", "files.search.cancel", "files.search.clear", "files.search.inspect", "files.search.start", "files.selection.set", "files.sort.set", "files.tab.close", "files.tab.new", "files.tab.select", "files.terminal.set-open", "files.view.set"]);
+    assert.deepEqual(description.commands.map(item => item.id).sort(), ["files.archive.compress", "files.archive.extract", "files.disk.eject", "files.disk.open", "files.entry.create", "files.entry.delete", "files.entry.print", "files.entry.read", "files.entry.rename", "files.entry.restore", "files.entry.transfer", "files.entry.trash",
+      "files.hidden.set", "files.history.go", "files.navigate", "files.panels.set", "files.refresh", "files.search.cancel", "files.search.clear", "files.search.inspect", "files.search.start", "files.selection.set", "files.sort.set", "files.tab.close", "files.tab.new", "files.tab.select", "files.task.cancel", "files.terminal.set-open", "files.tree.set-open", "files.view.set"]);
     assert.deepEqual(description.states.map(item => item.id).sort(), ["files.entries", "files.search.results", "files.search.state", "files.state"]);
     for (const item of [...description.commands, ...description.states]) { assert.equal(item.inputSchema.additionalProperties, false, item.id); assert.ok(item.description.length > 20, item.id); }
     assert.ok(!description.commands.some(item => /open-with|mount|empty-trash|association/u.test(item.id)));
     assert.match(description.commands.find(item => item.id === "files.entry.delete").description, /DESTRUCTIVE/u);
   } finally { await fixture.cleanup(); }
+});
+
+test("what is read-only is asked of the places a command names, not of the folder the tab shows", async () => {
+  const fixture = await build();
+  const locked = path.join(fixture.home, "Locked"), other = path.join(fixture.home, "Other");
+  try {
+    await withArchiveListing(fixture);
+    await mkdir(locked); await mkdir(other);
+    const inside = await fixture.file("inside.txt", "inside", locked), [a, b, c] = await Promise.all(["a.txt", "b.txt", "c.txt"].map(name => fixture.file(name, name)));
+    await chmod(locked, 0o555);
+    await fixture.run("files.navigate", { path: locked });
+    fixture.app.currentTab.readOnly = true; // as the window's own buttons ask it; navigating does not set it today
+    assert.equal(fixture.commands.describe().commands.filter(item => item.enabled === false && /^files\.(entry|archive)\./u.test(item.id)).length, 0, "the open folder switches no command off");
+
+    // the open folder is read-only, the places named are not
+    await fixture.run("files.entry.create", { kind: "file", name: "new.txt", parentPath: fixture.documents });
+    await fixture.run("files.entry.rename", { path: a, newName: "renamed.txt" });
+    await fixture.run("files.entry.transfer", { paths: [b], targetDirectory: other, move: true });
+    await fixture.run("files.entry.transfer", { paths: [inside], targetDirectory: other });
+    await fixture.run("files.archive.compress", { paths: [inside], archiveName: "in.tar.gz", format: "tar.gz", targetDirectory: other });
+    await fixture.run("files.archive.extract", { archivePath: path.join(other, "in.tar.gz"), targetDirectory: fixture.documents });
+    await fixture.run("files.entry.delete", { paths: [c] });
+    assert.deepEqual(await names(fixture.documents), ["inside.txt", "new.txt", "renamed.txt"]);
+    assert.deepEqual(await names(other), ["b.txt", "in.tar.gz", "inside.txt"]);
+
+    // the other way round: a writable folder is open, a place named is read-only. Refused as a whole, before anything is started
+    await fixture.run("files.navigate", { path: fixture.documents });
+    const free = path.join(fixture.documents, "new.txt"), before = fixture.calls.length;
+    for (const [id, input] of [
+      ["files.entry.create", { kind: "folder", name: "x", parentPath: locked }],
+      ["files.entry.rename", { path: inside, newName: "y.txt" }],
+      ["files.entry.transfer", { paths: [free], targetDirectory: locked }],
+      ["files.entry.transfer", { paths: [free, inside], targetDirectory: other, move: true, onConflict: "replace" }],
+      ["files.archive.compress", { paths: [inside], archiveName: "z.zip", format: "zip" }],
+      ["files.archive.extract", { archivePath: path.join(other, "in.tar.gz"), targetDirectory: locked }],
+      ["files.entry.trash", { paths: [free, inside] }],
+      ["files.entry.delete", { paths: [free, inside] }]
+    ]) await assert.rejects(fixture.run(id, input), error => error.reason === "EROFS" && error.message.includes(locked), id);
+    assert.deepEqual(fixture.calls.slice(before).map(([method]) => method).filter(method => !/\.(listDirectory|getUserDirectories|getFileDigest)$/u.test(method)), [], "only looked, never started");
+    assert.deepEqual(await names(locked), ["inside.txt"]);
+    assert.ok((await names(fixture.documents)).includes("new.txt"));
+  } finally { await chmod(locked, 0o755).catch(() => {}); await fixture.cleanup(); }
 });
 
 test("path and name validation rejects traversal, control characters and separators at the domain boundary", () => {
@@ -155,6 +199,9 @@ test("tabs and selection use exact ids and exact current-folder paths", async ()
     await fixture.run("files.navigate", { path: fixture.documents });
     const created = await fixture.run("files.tab.new", { path: fixture.home });
     assert.equal(created.verification.passed, true);
+    const count = fixture.app._tabs.length;
+    await assert.rejects(fixture.run("files.tab.new", { path: path.join(fixture.home, "not-there") }));
+    assert.equal(fixture.app._tabs.length, count, "a folder that isn't there gets no tab");
     assert.equal((await fixture.run("files.tab.select", { tabId: "tab-1" })).verification.passed, true);
     await assert.rejects(fixture.run("files.tab.select", { tabId: "ghost" }), code("TARGET_NOT_FOUND"));
     assert.equal((await fixture.run("files.tab.close", { tabId: created.result.tabId })).verification.passed, true);
@@ -327,7 +374,7 @@ test("human actions run the same commands: every UI-bound id exists, navigation 
     assert.ok(!/rpc\("FileManagerRpc\.(createDirectory|createFile|renameOrMove|copyOrMove|trashPaths|restorePaths|deletePaths)"/u.test(sources[1]), "the browser no longer calls mutating RPCs directly");
     const calls = [];
     const app = Object.create(OsFileManagerApp.prototype);
-    app.run = (id, input) => { calls.push([id, input]); return Promise.resolve(); };
+    app.run = app.execute = (id, input) => { calls.push([id, input]); return Promise.resolve(); };
     app._tabs = [{ id: "t", path: "/b", history: ["/a", "/b"], historyIndex: 1 }]; app.activeTabId = "t";
     OsFileManagerApp.prototype.navigateTo.call(app, "/home/u/../u/docs");
     OsFileManagerApp.prototype.navigateHistory.call(app, -1);
@@ -361,7 +408,7 @@ test("Verification reads the exact owning task: failed, cancelled, partial and c
       await rm(path.join(target, "a.txt"), { force: true });
       await assert.rejects(fixture.run("files.entry.transfer", { paths: [source], targetDirectory: target }), code("VERIFICATION_FAILED"), name);
     }
-    // a task that never becomes terminal is not a success either
+    // a task that is still going on is neither a success nor a failure: the answer says so, with its id
     fixture.domain.transferWaitMs = 300;
     fixture.app.rpc = async (method, params) => {
       if (method === "TaskRunnerRpc.listTasks") return [{ id: "task-under-test", type: "copy", status: "running" }];
@@ -369,7 +416,9 @@ test("Verification reads the exact owning task: failed, cancelled, partial and c
       return original(method, params);
     };
     await rm(path.join(target, "a.txt"), { force: true });
-    await assert.rejects(fixture.run("files.entry.transfer", { paths: [source], targetDirectory: target }), code("VERIFICATION_FAILED"));
+    const running = await fixture.run("files.entry.transfer", { paths: [source], targetDirectory: target });
+    assert.deepEqual([running.result.state, running.result.finished, running.result.taskId], ["running", false, "task-under-test"]);
+    assert.equal(running.verification.evidence.finished, false);
     // an unrelated finished task with the right shape does not stand in for this one
     fixture.app.rpc = async (method, params) => {
       if (method === "TaskRunnerRpc.listTasks") return [{ id: "someone-elses-task", status: "completed", metadata: { results: [{ source: "a.txt", state: "copied" }] } }];

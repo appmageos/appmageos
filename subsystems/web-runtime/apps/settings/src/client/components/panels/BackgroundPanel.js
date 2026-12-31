@@ -1,4 +1,4 @@
-import { BackgroundSelector } from "./helpers/BackgroundSelector.js";
+import { BackgroundSelector, saveBackground } from "./helpers/BackgroundSelector.js";
 
 export default class BackgroundPanel {
   get log() {
@@ -29,7 +29,7 @@ export default class BackgroundPanel {
     const [wallpapers, listed] = await Promise.all([
       shell.rpc("WallpaperRpc.getWallpapers").catch((e) => { this.log.warn("Failed to query wallpaper config:", e); return null; }),
       // The styles' own pictures, the active style's first (themes spec §4).
-      shell.rpc("ThemeRpc.listWallpaperSets").catch((e) => { this.log.warn("Failed to list the styles' wallpapers:", e); return null; }),
+      shell.rpc("ThemeRpc.listWallpaperSets"),
     ]);
     if (wallpapers?.desktopConfig) {
       shell.settings.desktopBackground = wallpapers.desktopConfig;
@@ -59,10 +59,7 @@ export default class BackgroundPanel {
 
   async save(shell) {
     if (shell.settings.desktopBackground) {
-      await shell.rpc("WallpaperRpc.saveBackgroundSettings", {
-        target: "desktop",
-        config: shell.settings.desktopBackground
-      });
+      await saveBackground(shell, "desktop", shell.settings.desktopBackground);
       // No desktop reload: WallpaperService tells the desktop (desktop-wallpaper-changed), which
       // fades to the new picture once it is decoded (themes spec §4.1). A reload repainted the
       // whole desktop on every change.

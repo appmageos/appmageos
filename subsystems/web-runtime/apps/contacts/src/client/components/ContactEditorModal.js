@@ -1,15 +1,53 @@
+import { contactPlaces, whereSaved } from "@appmage/app-sdk/contact-places";
 import { esc, safeImageSrc } from "../escape.js";
+import { birthdayParts, birthdayText, monthNames } from "../birthday.js";
 /**
  * ContactEditorModal
  * Create / Edit contact modal for AppMageOS Contacts.
- * Supports avatar upload/picker, multi-row dynamic phone and email fields,
- * organization details, addresses, and connected source selection.
+ * Multi-row phone and email fields, organization details, and where a new contact is saved.
  */
+
+/** The rows a contact can have several of: the labels offered (the first is the usual one) and the field. */
+const ROWS = {
+  phone: { heading: "Phone Numbers", add: "+ Add Phone", labels: ["mobile", "work", "home", "main", "other"], field: 'type="tel" placeholder="+1 (555) 000-0000" data-i18n-placeholder="+1 (555) 000-0000"' },
+  email: { heading: "Email Addresses", add: "+ Add Email", labels: ["work", "personal", "other"], field: 'type="email" placeholder="user@example.com"' },
+  address: { heading: "Addresses", add: "+ Add Address", labels: ["home", "work", "other"], field: 'rows="2" maxlength="500" placeholder="Street, city, country" data-i18n-placeholder="Street, city, country"', lines: true },
+  website: { heading: "Websites", add: "+ Add Website", labels: ["home", "work", "other"], field: 'type="text" inputmode="url" maxlength="500" placeholder="example.org" data-i18n-placeholder="example.org"' }
+};
+const LABELS = { mobile: "Mobile", work: "Work", home: "Home", main: "Main", other: "Other", personal: "Personal" };
+const FIELD = "background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-text-primary); font-size:var(--os-text-sm);";
+const HEADING = "font-size:var(--os-text-2xs); font-weight:600; color:var(--os-text-secondary, #94a3b8);";
+
+/** A label from an account that isn't offered (Google: homeFax, custom ones) stays what it is. */
+function rowHtml(kind, { value = "", label } = {}) {
+  const { labels, field, lines, heading } = ROWS[kind], chosen = label || labels[0];
+  const own = labels.includes(chosen) ? "" : `<option value="${esc(chosen)}" selected>${esc(chosen)}</option>`;
+  const attributes = `class="${kind}-val-input" ${field} aria-label="${esc(tr(heading))}"`;
+  return `
+    <div class="dynamic-row-${kind}" data-row style="display:flex; gap:8px; align-items:${lines ? "flex-start" : "center"};">
+      <select class="${kind}-label-select" aria-label="${esc(tr("Label"))}" style="height:32px; ${FIELD} font-size:var(--os-text-xs); padding:0 8px;">
+        ${labels.map(name => `<option value="${name}" ${name === chosen ? "selected" : ""} data-i18n="${LABELS[name]}">${LABELS[name]}</option>`).join("")}${own}
+      </select>
+      ${lines ? `<textarea ${attributes} style="flex:1; min-width:0; padding:6px 10px; ${FIELD} resize:vertical;">${esc(value)}</textarea>`
+        : `<input ${attributes} value="${esc(value)}" style="flex:1; min-width:0; height:32px; padding:0 10px; ${FIELD}">`}
+      <button type="button" class="btn-remove-row" style="background:none; border:none; color:var(--os-text-secondary, #adb5bd); cursor:pointer; padding:4px;" title="Remove" data-i18n-title="Remove"><i class="bi bi-x-circle"></i></button>
+    </div>`;
+}
+
+const rowsHtml = (kind, entries) => `
+            <div>
+              <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+                <label style="${HEADING} text-transform:uppercase;" data-i18n="${ROWS[kind].heading}">${ROWS[kind].heading}</label>
+                <button type="button" id="btn-add-${kind}-row" data-add-row="${kind}" style="background:none; border:none; color:var(--os-accent, #6366f1); cursor:pointer; font-size:var(--os-text-xs); font-weight:600;" data-i18n="${ROWS[kind].add}">${ROWS[kind].add}</button>
+              </div>
+              <div id="editor-${kind}-list" style="display:flex; flex-direction:column; gap:8px;">${entries.map(entry => rowHtml(kind, entry)).join("")}</div>
+            </div>`;
 
 const tr = (key, values) => globalThis.translationManager?.t(key, values) ?? key;
 
 export class ContactEditorModal {
-  constructor(store, appClient) {
+  constructor(store, appClient, { choosePicture = async () => null } = {}) {
+    this.choosePicture = choosePicture;
     this.store = store;
     this.appClient = appClient;
     this.container = document.createElement("div");
@@ -23,8 +61,13 @@ export class ContactEditorModal {
     if (activeModal !== "editor") {
       this.container.innerHTML = "";
       this.container.style.display = "none";
+      this._shown = null;
       return;
     }
+    // Something else changed (a sync, a list): what is being typed stays.
+    if (this._shown && this._shown.contact === modalData) return;
+    this._shown = { contact: modalData };
+    this._picture = undefined;   // a file chosen now; "" takes the picture out
 
     this.container.style.display = "block";
     const isEdit = Boolean(modalData?.id);
@@ -46,14 +89,19 @@ export class ContactEditorModal {
       sourceId: "source_local"
     };
 
-    const phones = c.phones?.length ? c.phones : [{ value: "", label: "mobile" }];
-    const emails = c.emails?.length ? c.emails : [{ value: "", label: "work" }];
+    const phones = c.phones?.length ? c.phones : [{}];
+    const emails = c.emails?.length ? c.emails : [{}];
+    const addresses = (c.addresses || []).map(a => ({ value: a.address, label: a.label }));
+    const birthday = birthdayParts(c.birthday);
+    const picture = safeImageSrc(c.photoUrl);
     const organizations = c.organizations?.length ? c.organizations : [{ name: "", title: "", department: "" }];
+    const places = contactPlaces(state.sources, tr);
+    const kept = [...new Set((c.sources || []).filter(source => source.takesChanges).map(source => source.sourceName))];
     const initials = (c.displayName || "?").split(" ").map(n => n[0]).join("").toUpperCase().slice(0, 2);
 
     this.container.innerHTML = `
       <div class="osa-modal-backdrop" style="position:fixed; inset:0; background:color-mix(in srgb, var(--os-scrim-color) 65%, transparent); display:flex; align-items:center; justify-content:center; z-index:9999; backdrop-filter:blur(12px); padding:20px;">
-        <div class="osa-modal-card" style="background:var(--os-surface-overlay, #181822); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-radius:var(--os-radius-md); width:100%; max-width:620px; max-height:85vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 60px color-mix(in srgb, var(--os-shadow-color) 60%, transparent);">
+        <div class="osa-modal-card" role="dialog" aria-modal="true" style="background:var(--os-surface-overlay, #181822); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-radius:var(--os-radius-md); width:100%; max-width:620px; max-height:85vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 60px color-mix(in srgb, var(--os-shadow-color) 60%, transparent);">
           
           <!-- Modal Header -->
           <div style="padding:16px 20px; border-bottom:1px solid var(--os-border-color, rgba(255,255,255,0.08)); display:flex; align-items:center; justify-content:space-between;">
@@ -72,8 +120,12 @@ export class ContactEditorModal {
           <form id="contact-editor-form" style="flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:16px;">
             <!-- Avatar & Primary Name Row -->
             <div style="display:flex; gap:16px; align-items:center;">
-              <div style="width:64px; height:64px; border-radius:50%; background:var(--os-accent, #6366f1); color:var(--os-on-color); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:calc(var(--os-text-base) * 1.429); flex-shrink:0;">
-                ${esc(initials)}
+              <div style="display:flex; flex-direction:column; align-items:center; gap:4px; flex-shrink:0; max-width:110px;">
+                <div id="editor-picture" style="width:64px; height:64px; border-radius:50%; overflow:hidden; background:var(--os-accent, #6366f1); color:var(--os-on-color); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:calc(var(--os-text-base) * 1.429);">
+                  ${picture ? `<img src="${esc(picture)}" alt="" style="width:100%; height:100%; object-fit:cover;">` : esc(initials)}
+                </div>
+                <button type="button" id="btn-choose-picture" style="background:none; border:none; color:var(--os-accent, #6366f1); cursor:pointer; font-size:var(--os-text-xs); font-weight:600;" data-i18n="Choose Picture">Choose Picture</button>
+                <button type="button" id="btn-remove-picture" ${c.photoUrl?.startsWith("/api/contacts/photo/") ? "" : "hidden"} style="background:none; border:none; color:var(--os-text-secondary, #94a3b8); cursor:pointer; font-size:var(--os-text-xs);" data-i18n="Remove Picture">Remove Picture</button>
               </div>
               <div style="flex:1;">
                 <label style="display:block; font-size:var(--os-text-2xs); font-weight:600; color:var(--os-text-secondary, #94a3b8); margin-bottom:4px; text-transform:uppercase;" data-i18n="Full Display Name *">Full Display Name *</label>
@@ -81,8 +133,8 @@ export class ContactEditorModal {
               </div>
             </div>
 
-            <!-- Structured Name Fields (Given / Family / Nickname) -->
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <!-- For a new contact: they write the full name, until the person changes that themselves. -->
+            <div style="display:${isEdit ? "none" : "grid"}; grid-template-columns:1fr 1fr; gap:12px;">
               <div>
                 <label style="display:block; font-size:var(--os-text-2xs); font-weight:600; color:var(--os-text-secondary, #94a3b8); margin-bottom:4px;" data-i18n="First Name">First Name</label>
                 <input type="text" id="input-given-name" value="${esc(c.givenName || '')}" placeholder="First name" data-i18n-placeholder="First name" style="width:100%; height:32px; padding:0 10px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-sm);">
@@ -105,65 +157,37 @@ export class ContactEditorModal {
               </div>
             </div>
 
-            <!-- Phone Numbers List -->
+            ${rowsHtml("phone", phones)}
+            ${rowsHtml("email", emails)}
+            ${rowsHtml("address", addresses)}
+            ${rowsHtml("website", c.websites || [])}
+
             <div>
-              <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
-                <label style="font-size:var(--os-text-2xs); font-weight:600; color:var(--os-text-secondary, #94a3b8); text-transform:uppercase;" data-i18n="Phone Numbers">Phone Numbers</label>
-                <button type="button" id="btn-add-phone-row" style="background:none; border:none; color:var(--os-accent, #6366f1); cursor:pointer; font-size:var(--os-text-xs); font-weight:600;" data-i18n="+ Add Phone">+ Add Phone</button>
-              </div>
-              <div id="editor-phones-list" style="display:flex; flex-direction:column; gap:8px;">
-                ${phones.map((p, idx) => `
-                  <div class="dynamic-row-phone" style="display:flex; gap:8px; align-items:center;">
-                    <select class="phone-label-select" style="height:32px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-xs); padding:0 8px;">
-                      <option value="mobile" ${p.label === 'mobile' ? 'selected' : ''} data-i18n="Mobile">Mobile</option>
-                      <option value="work" ${p.label === 'work' ? 'selected' : ''} data-i18n="Work">Work</option>
-                      <option value="home" ${p.label === 'home' ? 'selected' : ''} data-i18n="Home">Home</option>
-                      <option value="main" ${p.label === 'main' ? 'selected' : ''} data-i18n="Main">Main</option>
-                      <option value="other" ${p.label === 'other' ? 'selected' : ''} data-i18n="Other">Other</option>
-                    </select>
-                    <input type="tel" class="phone-val-input" value="${esc(p.value || '')}" placeholder="+1 (555) 000-0000" data-i18n-placeholder="+1 (555) 000-0000" style="flex:1; height:32px; padding:0 10px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-sm);">
-                    <button type="button" class="btn-remove-row" style="background:none; border:none; color:var(--os-text-secondary, #adb5bd); cursor:pointer; padding:4px;" title="Remove" data-i18n-title="Remove"><i class="bi bi-x-circle"></i></button>
-                  </div>
-                `).join("")}
+              <label style="display:block; ${HEADING} margin-bottom:4px;" data-i18n="Birthday">Birthday</label>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input type="text" inputmode="numeric" maxlength="2" id="input-birthday-day" value="${esc(birthday.day)}" placeholder="Day" data-i18n-placeholder="Day" aria-label="${esc(tr("Day"))}" style="width:64px; height:32px; padding:0 10px; ${FIELD}">
+                <select id="input-birthday-month" aria-label="${esc(tr("Month"))}" style="flex:1; min-width:110px; height:32px; padding:0 8px; ${FIELD}">
+                  <option value="">${esc(tr("Month"))}</option>
+                  ${monthNames(this.appClient?.tx?.currentLanguage).map((name, at) => `<option value="${at + 1}" ${birthday.month === at + 1 ? "selected" : ""} data-i18n-skip>${esc(name)}</option>`).join("")}
+                </select>
+                <input type="text" inputmode="numeric" maxlength="4" id="input-birthday-year" value="${esc(birthday.year)}" placeholder="Year (optional)" data-i18n-placeholder="Year (optional)" aria-label="${esc(tr("Year (optional)"))}" style="flex:1; min-width:110px; height:32px; padding:0 10px; ${FIELD}">
               </div>
             </div>
 
-            <!-- Email Addresses List -->
-            <div>
-              <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
-                <label style="font-size:var(--os-text-2xs); font-weight:600; color:var(--os-text-secondary, #94a3b8); text-transform:uppercase;" data-i18n="Email Addresses">Email Addresses</label>
-                <button type="button" id="btn-add-email-row" style="background:none; border:none; color:var(--os-accent, #6366f1); cursor:pointer; font-size:var(--os-text-xs); font-weight:600;" data-i18n="+ Add Email">+ Add Email</button>
-              </div>
-              <div id="editor-emails-list" style="display:flex; flex-direction:column; gap:8px;">
-                ${emails.map((e, idx) => `
-                  <div class="dynamic-row-email" style="display:flex; gap:8px; align-items:center;">
-                    <select class="email-label-select" style="height:32px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-xs); padding:0 8px;">
-                      <option value="work" ${e.label === 'work' ? 'selected' : ''} data-i18n="Work">Work</option>
-                      <option value="personal" ${e.label === 'personal' ? 'selected' : ''} data-i18n="Personal">Personal</option>
-                      <option value="other" ${e.label === 'other' ? 'selected' : ''} data-i18n="Other">Other</option>
-                    </select>
-                    <input type="email" class="email-val-input" value="${esc(e.value || '')}" placeholder="user@example.com" style="flex:1; height:32px; padding:0 10px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-sm);">
-                    <button type="button" class="btn-remove-row" style="background:none; border:none; color:var(--os-text-secondary, #adb5bd); cursor:pointer; padding:4px;" title="Remove" data-i18n-title="Remove"><i class="bi bi-x-circle"></i></button>
-                  </div>
-                `).join("")}
-              </div>
-            </div>
-
-            <!-- The current create/update RPCs write local contact data only. -->
             ${!isEdit ? `
               <div>
                 <label style="display:block; font-size:var(--os-text-2xs); font-weight:600; color:var(--os-text-secondary, #94a3b8); margin-bottom:4px;" data-i18n="Save Contact To">Save Contact To</label>
                 <select id="select-target-source" style="width:100%; height:32px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-sm); padding:0 8px;">
-                  <option value="source_local" data-i18n="Local Address Book (This Device)">Local Address Book (This Device)</option>
+                  ${places.map(place => `<option value="${esc(place.id)}" ${place.isDefault ? "selected" : ""} ${place.own ? "" : "data-i18n-skip"}>${esc(place.name)}</option>`).join("")}
                 </select>
-                <small style="display:block; margin-top:4px; color:var(--os-text-secondary, #94a3b8);" data-i18n="Connected address books can be viewed here; this editor saves local contacts only.">Connected address books can be viewed here; this editor saves local contacts only.</small>
+                <small id="contact-saved-where" aria-live="polite" style="display:block; margin-top:4px; color:var(--os-text-secondary, #94a3b8);">${esc(whereSaved(places.find(place => place.isDefault), tr))}</small>
               </div>
-            ` : ''}
+            ` : `<small id="contact-saved-where" style="display:block; color:var(--os-text-secondary, #94a3b8);">${esc(kept.length ? tr("Changes are saved in {accounts} too.", { accounts: kept.join(", ") }) : tr("Changes are kept on this computer."))}</small>`}
 
             <!-- Notes Field -->
             <div>
               <label style="display:block; font-size:var(--os-text-2xs); font-weight:600; color:var(--os-text-secondary, #94a3b8); margin-bottom:4px;" data-i18n="Notes">Notes</label>
-              <textarea id="input-notes" rows="3" placeholder="Additional details, meeting context, addresses..." data-i18n-placeholder="Additional details, meeting context, addresses..." style="width:100%; padding:8px 10px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-sm); resize:vertical;"></textarea>
+              <textarea id="input-notes" rows="3" placeholder="Additional details, meeting context..." data-i18n-placeholder="Additional details, meeting context..." style="width:100%; padding:8px 10px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-sm); resize:vertical;"></textarea>
             </div>
           </form>
 
@@ -172,7 +196,7 @@ export class ContactEditorModal {
             <span id="contact-save-error" role="alert" style="display:none; flex:1; color:var(--bs-danger, #f87171); font-size:var(--os-text-xs);"></span>
             <button type="button" id="btn-cancel-editor" style="padding:8px 16px; border-radius:var(--os-radius-sm); background:none; border:1px solid var(--os-border-color, rgba(255,255,255,0.15)); color:var(--os-on-color); font-size:var(--os-text-sm); font-weight:600; cursor:pointer;" data-i18n="Cancel">Cancel</button>
             <button type="submit" form="contact-editor-form" id="btn-submit-contact" style="padding:8px 20px; border-radius:var(--os-radius-sm); background:linear-gradient(135deg, var(--os-accent) 0%, color-mix(in srgb, var(--os-accent) 72%, var(--os-scrim-color)) 100%); border:none; color:var(--os-on-color); font-size:var(--os-text-sm); font-weight:600; cursor:pointer; box-shadow:0 4px 12px color-mix(in srgb, var(--os-accent) 35%, transparent);">
-              ${isEdit ? 'Save Changes' : 'Create Contact'}
+              ${esc(tr(isEdit ? "Save Changes" : "Create Contact"))}
             </button>
           </div>
         </div>
@@ -193,99 +217,52 @@ export class ContactEditorModal {
     this.container.querySelector("#btn-close-editor-modal")?.addEventListener("click", close);
     this.container.querySelector("#btn-cancel-editor")?.addEventListener("click", close);
 
-    // Dynamic Row Adders
-    this.container.querySelector("#btn-add-phone-row")?.addEventListener("click", () => {
-      const list = this.container.querySelector("#editor-phones-list");
-      if (!list) return;
-      const row = document.createElement("div");
-      row.className = "dynamic-row-phone";
-      row.style.cssText = "display:flex; gap:8px; align-items:center;";
-      row.innerHTML = `
-        <select class="phone-label-select" style="height:32px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-xs); padding:0 8px;">
-          <option value="mobile" data-i18n="Mobile">Mobile</option>
-          <option value="work" data-i18n="Work">Work</option>
-          <option value="home" data-i18n="Home">Home</option>
-          <option value="other" data-i18n="Other">Other</option>
-        </select>
-        <input type="tel" class="phone-val-input" placeholder="+1 (555) 000-0000" data-i18n-placeholder="+1 (555) 000-0000" style="flex:1; height:32px; padding:0 10px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-sm);">
-        <button type="button" class="btn-remove-row" style="background:none; border:none; color:var(--os-text-secondary, #adb5bd); cursor:pointer; padding:4px;" title="Remove" data-i18n-title="Remove"><i class="bi bi-x-circle"></i></button>
-      `;
-      row.querySelector(".btn-remove-row")?.addEventListener("click", () => row.remove());
-      list.appendChild(row);
-      row.querySelector("input")?.focus();
+    this.container.querySelector("#select-target-source")?.addEventListener("change", (event) => {
+      const place = contactPlaces(this.store.getState().sources, tr).find(({ id }) => id === event.target.value);
+      if (place) this.container.querySelector("#contact-saved-where").textContent = whereSaved(place, tr);
     });
 
-    this.container.querySelector("#btn-add-email-row")?.addEventListener("click", () => {
-      const list = this.container.querySelector("#editor-emails-list");
-      if (!list) return;
-      const row = document.createElement("div");
-      row.className = "dynamic-row-email";
-      row.style.cssText = "display:flex; gap:8px; align-items:center;";
-      row.innerHTML = `
-        <select class="email-label-select" style="height:32px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-xs); padding:0 8px;">
-          <option value="work" data-i18n="Work">Work</option>
-          <option value="personal" data-i18n="Personal">Personal</option>
-          <option value="other" data-i18n="Other">Other</option>
-        </select>
-        <input type="email" class="email-val-input" placeholder="user@example.com" style="flex:1; height:32px; padding:0 10px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); font-size:var(--os-text-sm);">
-        <button type="button" class="btn-remove-row" style="background:none; border:none; color:var(--os-text-secondary, #adb5bd); cursor:pointer; padding:4px;" title="Remove" data-i18n-title="Remove"><i class="bi bi-x-circle"></i></button>
-      `;
-      row.querySelector(".btn-remove-row")?.addEventListener("click", () => row.remove());
-      list.appendChild(row);
-      row.querySelector("input")?.focus();
+    this.container.querySelectorAll("[data-add-row]").forEach(button => button.addEventListener("click", () => {
+      const list = this.container.querySelector(`#editor-${button.dataset.addRow}-list`);
+      list.insertAdjacentHTML("beforeend", rowHtml(button.dataset.addRow)); /* html-ok: an empty row, no contact data */
+      list.lastElementChild.querySelector("input, textarea").focus();
+    }));
+    this.container.querySelector("#contact-editor-form")?.addEventListener("click", event => event.target.closest?.(".btn-remove-row")?.closest("[data-row]").remove());
+
+    const removePicture = this.container.querySelector("#btn-remove-picture");
+    this.container.querySelector("#btn-choose-picture")?.addEventListener("click", async () => {
+      const file = await this.choosePicture();
+      if (!file || !this._shown) return;
+      this._picture = file;
+      const image = document.createElement("img");
+      image.alt = "";
+      image.style.cssText = "width:100%; height:100%; object-fit:cover;";
+      image.src = `/api/files/stream?path=${encodeURIComponent(file)}`;
+      this.container.querySelector("#editor-picture").replaceChildren(image);
+      removePicture.hidden = false;
+    });
+    removePicture?.addEventListener("click", () => {
+      this._picture = "";
+      this.container.querySelector("#editor-picture").textContent = "";
+      removePicture.hidden = true;
     });
 
-    // Remove row buttons
-    this.container.querySelectorAll(".btn-remove-row").forEach(btn => {
-      btn.addEventListener("click", () => {
-        btn.closest(".dynamic-row-phone, .dynamic-row-email")?.remove();
-      });
+    const [fullName, first, last] = ["#input-display-name", "#input-given-name", "#input-family-name"].map(selector => this.container.querySelector(selector));
+    let composed = "";
+    for (const part of [first, last]) part?.addEventListener("input", () => {
+      if (fullName.value.trim() !== composed) return;   // the person wrote it differently
+      fullName.value = composed = `${first.value.trim()} ${last.value.trim()}`.trim();
     });
+
+    // Only what the person changes is saved: the rest may be longer than the form shows, or change in the account meanwhile.
+    const opened = this._readForm().fields;
 
     // Form Submit
     const form = this.container.querySelector("#contact-editor-form");
     form?.addEventListener("submit", async (e) => {
       e.preventDefault();
 
-      const displayName = this.container.querySelector("#input-display-name")?.value?.trim() || "";
-      const givenName = this.container.querySelector("#input-given-name")?.value?.trim() || "";
-      const familyName = this.container.querySelector("#input-family-name")?.value?.trim() || "";
-      const orgName = this.container.querySelector("#input-org-name")?.value?.trim() || "";
-      const orgTitle = this.container.querySelector("#input-org-title")?.value?.trim() || "";
-      const notes = this.container.querySelector("#input-notes")?.value?.trim() || "";
-      const targetSource = this.container.querySelector("#select-target-source")?.value || "source_local";
-
-      const phones = [];
-      this.container.querySelectorAll(".dynamic-row-phone").forEach(r => {
-        const val = r.querySelector(".phone-val-input")?.value?.trim();
-        const lbl = r.querySelector(".phone-label-select")?.value || "mobile";
-        if (val) phones.push({ value: val, label: lbl });
-      });
-
-      const emails = [];
-      this.container.querySelectorAll(".dynamic-row-email").forEach(r => {
-        const val = r.querySelector(".email-val-input")?.value?.trim();
-        const lbl = r.querySelector(".email-label-select")?.value || "work";
-        if (val) emails.push({ value: val, label: lbl });
-      });
-
-      const organizations = [];
-      if (orgName || orgTitle) {
-        organizations.push({ name: orgName, title: orgTitle });
-      }
-
-      const contactPayload = {
-        ...(originalData || {}),
-        displayName: displayName || `${givenName} ${familyName}`.trim() || "Unnamed Contact",
-        givenName,
-        familyName,
-        phones,
-        emails,
-        organizations,
-        notes,
-        sourceId: targetSource
-      };
-
+      const { fields, targetSource } = this._readForm(), { dialog } = this.store;
       const btnSubmit = this.container.querySelector("#btn-submit-contact");
       if (btnSubmit) {
         btnSubmit.disabled = true;
@@ -293,30 +270,48 @@ export class ContactEditorModal {
       }
       const saveError = this.container.querySelector("#contact-save-error");
       if (saveError) { saveError.textContent = ""; saveError.style.display = "none"; }
+      const failed = text => {
+        if (saveError) { saveError.textContent = tr(text); saveError.style.display = "block"; }
+        if (btnSubmit) { btnSubmit.disabled = false; btnSubmit.textContent = tr(originalData?.id ? "Save Changes" : "Create Contact"); }
+      };
+      if (fields.birthday === null) return failed("There is no such day. Check the birthday.");
 
       try {
-        if (targetSource !== "source_local" || (originalData?.sourceId && originalData.sourceId !== "source_local")) {
-          throw Object.assign(new Error("This editor can save only to the local address book"), { code: "CONTACT_SOURCE_WRITE_UNSUPPORTED" });
-        }
         // The same verified command an agent runs: it reads the record back through ContactsRpc before reporting success.
-        const fields = {
-          displayName: contactPayload.displayName, phones, emails, notes,
-          organization: { name: orgName, title: orgTitle }
-        };
+        const changed = originalData?.id ? Object.fromEntries(Object.entries(fields).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(opened[key]))) : fields;
+        if (this._picture !== undefined) changed.picture = this._picture;
+        // Nothing was changed: there is nothing to save, here or in an account.
+        if (!Object.keys(changed).length) return close();
         const saved = originalData?.id
-          ? await this.store.execute("contacts.contact.update", { contactId: originalData.id, ...fields })
-          : await this.store.execute("contacts.contact.create", fields);
-        this.store.closeModal();
+          ? await this.store.execute("contacts.contact.update", { contactId: originalData.id, ...changed })
+          : await this.store.execute("contacts.contact.create", { ...changed, sourceId: targetSource });
+        this.store.closeModal(dialog);
         await this.store.run("contacts.select", { contactId: saved.result.contactId });
       } catch (err) {
         this.store.log.error("Failed to save contact", { message: err.message });
-        if (saveError) { saveError.textContent = err.message; saveError.style.display = "block"; }
-        if (btnSubmit) {
-          btnSubmit.disabled = false;
-          btnSubmit.textContent = originalData?.id ? "Save Changes" : "Create Contact";
-        }
+        failed(err.code === "ACCOUNT_BEING_REMOVED" ? "This account is being removed." : "The contact couldn't be saved. Check what you typed and try again.");
       }
     });
+  }
+
+  /** What the form says now, as the fields of contacts.contact.create and contacts.contact.update. */
+  _readForm() {
+    const displayName = this.container.querySelector("#input-display-name")?.value?.trim() || "";
+    const givenName = this.container.querySelector("#input-given-name")?.value?.trim() || "";
+    const familyName = this.container.querySelector("#input-family-name")?.value?.trim() || "";
+    const orgName = this.container.querySelector("#input-org-name")?.value?.trim() || "";
+    const orgTitle = this.container.querySelector("#input-org-title")?.value?.trim() || "";
+    const notes = this.container.querySelector("#input-notes")?.value?.trim() || "";
+    const targetSource = this.container.querySelector("#select-target-source")?.value || "source_local";
+
+    const rows = kind => [...this.container.querySelectorAll(`.dynamic-row-${kind}`)]
+      .map(row => ({ value: row.querySelector(`.${kind}-val-input`).value.trim(), label: row.querySelector(`.${kind}-label-select`).value })).filter(row => row.value);
+    const typed = part => this.container.querySelector(`#input-birthday-${part}`)?.value?.trim() || "";
+    const birthday = birthdayText({ year: typed("year"), month: typed("month"), day: typed("day") });
+    return { targetSource, fields: {
+      displayName: displayName || `${givenName} ${familyName}`.trim(), phones: rows("phone"), emails: rows("email"), notes,
+      organization: { name: orgName, title: orgTitle }, addresses: rows("address"), websites: rows("website"), birthday
+    } };
   }
 
   destroy() {

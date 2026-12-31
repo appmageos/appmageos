@@ -1,4 +1,6 @@
 import { DesktopComponentBase } from "@appmage/app-sdk";
+import { mediaName, mediaReason, mediaStateText } from "@appmage/app-sdk/tasks";
+import { acceptDrops } from "../filesDrop.js";
 
 export class FileSidebar extends DesktopComponentBase {
   // The places sidebar is the shared UI kit (.os-sidebar*, framework-base.css): fonts, sizes, rows
@@ -26,9 +28,18 @@ export class FileSidebar extends DesktopComponentBase {
       cursor: pointer;
       border-radius: var(--os-button-radius);
     }
-    .ofm-sidebar-eject-btn:hover {
+    .ofm-sidebar-eject-btn:hover:not(:disabled) {
       background: var(--os-sidebar-item-hover-bg);
       color: var(--os-sidebar-item-color);
+    }
+    .ofm-sidebar-eject-btn:active:not(:disabled) { transform: scale(0.94); }
+    .ofm-sidebar-eject-btn:disabled { cursor: default; }
+    .ofm-sidebar-note {
+      margin: 0;
+      padding: 0 var(--os-space-2) var(--os-space-1);
+      font-size: var(--os-text-xs);
+      color: var(--bs-secondary-color);
+      overflow-wrap: anywhere;
     }
   `;
 
@@ -51,7 +62,26 @@ export class FileSidebar extends DesktopComponentBase {
     this.shortcuts = this.placesFrom({});
     this.render();
     this.loaded = this.loadPlaces();
+    this._socket = this.app?.appClient?.rpcClient?.socket;
+    this._onMedia = list => this.setMedia(list);
+    this._socket?.on?.("removable-media-changed", this._onMedia);
     await super.initialize();
+  }
+
+  destroy() {
+    this._socket?.off?.("removable-media-changed", this._onMedia);
+    return super.destroy?.();
+  }
+
+  /** The disks that are plugged in, whenever something about them changed. */
+  setMedia(list) {
+    const folders = disks => disks.flatMap(disk => disk.volumes.map(volume => volume.path)).filter(Boolean);
+    const before = folders(this.removableMedia);
+    this.removableMedia = Array.isArray(list) ? list : [];
+    const now = new Set(folders(this.removableMedia));
+    this.render();
+    const gone = before.filter(folder => !now.has(folder));
+    if (gone.length) this.app?.leaveFolders?.(gone);
   }
 
   placesFrom(dirs) {
@@ -67,12 +97,13 @@ export class FileSidebar extends DesktopComponentBase {
     ];
   }
 
-  /** Places the path bar and tabs name instead of their real path: Home and each Cloud Drive. */
+  /** Places the path bar and tabs name instead of their real path: Home, the Trash and each Cloud Drive. */
   placeRoots() {
     const home = this.shortcuts.find(p => p.labelKey === "Home")?.path;
     return [
       ...(home && home.startsWith("/") ? [{ path: home, label: this.t("Home"), icon: "house" }] : []),
-      ...this.cloudDrives.filter(d => d.mountPath).map(d => ({ path: d.mountPath, label: d.label || "Cloud Drive", icon: "cloud" }))
+      ...(this.trashPath?.startsWith("/") ? [{ path: this.trashPath, label: this.t("Trash"), icon: "trash" }] : []),
+      ...this.cloudDrives.filter(d => d.mountPath).map(d => ({ path: d.mountPath, label: d.label || this.t("Cloud Drive"), icon: "cloud" }))
     ];
   }
 
@@ -83,16 +114,17 @@ export class FileSidebar extends DesktopComponentBase {
       this.shortcuts = this.placesFrom(dirs || {});
       redraw();
     }, () => {});
-    const devices = Promise.all([
-      this.rpc("StorageRpc.listDrives").catch(() => []),
-      this.rpc("DiskRpc.inventory").catch(() => ({}))
-    ]).then(([drives, diskInv]) => {
+    const cloud = this.rpc("StorageRpc.listDrives").then(drives => {
       this.cloudDrives = Array.isArray(drives) ? drives.filter(d => d.enabled) : [];
-      this.removableMedia = (diskInv?.devices || []).filter(d => (d.removable || d.hotplug) && d.mountpoints?.length > 0);
-      if (this.cloudDrives.length || this.removableMedia.length) redraw();
-    }, error => this.log.warn("Files sidebar: drives did not load", { error: error?.message }));
-    return Promise.all([places, devices]);
+      if (this.cloudDrives.length) redraw();
+    }, () => {});
+    const disks = this.rpc("RemovableMediaRpc.list").then(list => { if (list?.length) this.setMedia(list); },
+      error => this.log.warn("Files sidebar: plugged-in disks did not load", { error: error?.message }));
+    return Promise.all([places, cloud, disks]);
   }
+
+  /** The Trash's folder: what is dropped there is trashed, not moved. */
+  get trashPath() { return this.shortcuts?.find(item => item.labelKey === "Trash")?.path || null; }
 
   setActivePath(path) {
     this.activePath = path;
@@ -119,6 +151,7 @@ export class FileSidebar extends DesktopComponentBase {
       
       itemBtn.append(icon, label);
       itemBtn.dataset.path = shortcut.path;
+      acceptDrops(itemBtn, shortcut.path, () => this.app.browser);
       itemBtn.title = label.textContent; // the full name when it is ellipsized
       favSection.appendChild(itemBtn);
     }
@@ -135,9 +168,10 @@ export class FileSidebar extends DesktopComponentBase {
           this.app.navigateTo(drive.mountPath);
         });
         const icon = this.el("i", drive.serviceState === "active" ? "bi bi-cloud-check text-primary" : "bi bi-cloud-slash text-warning");
-        const label = this.el("span", "", drive.label || "Cloud Drive");
+        const label = this.el("span", "", drive.label || this.t("Cloud Drive"));
         itemBtn.append(icon, label);
         itemBtn.dataset.path = drive.mountPath;
+        acceptDrops(itemBtn, drive.mountPath, () => this.app.browser);
         itemBtn.title = label.textContent; // the full name when it is ellipsized
         cloudSection.appendChild(itemBtn);
       }
@@ -150,34 +184,7 @@ export class FileSidebar extends DesktopComponentBase {
       const remTitle = this.el("div", "os-sidebar-heading ofm-sidebar-title", this.t("Removable Media"));
       remSection.appendChild(remTitle);
 
-      for (const media of this.removableMedia) {
-        const mountPath = media.mountpoints[0] || "/media";
-        const itemWrapper = this.el("div", "ofm-sidebar-item-wrapper", "");
-
-        const itemBtn = this.button("os-sidebar-item ofm-sidebar-item", "", () => {
-          this.app.navigateTo(mountPath);
-        });
-        const icon = this.el("i", "bi bi-usb-drive text-success");
-        const label = this.el("span", "", media.filesystem?.label || media.name || "USB Drive");
-        itemBtn.append(icon, label);
-        itemBtn.dataset.path = mountPath;
-        itemBtn.title = label.textContent; // the full name when it is ellipsized
-
-        const ejectBtn = this.button("ofm-sidebar-eject-btn", '<i class="bi bi-eject-fill"></i>', async (e) => {
-          e.stopPropagation();
-          try {
-            await this.rpc("DiskRpc.removable", { deviceId: media.deviceId, inventoryGeneration: 1, action: "eject" });
-            itemWrapper.remove();
-          } catch (err) {
-            this.log.error("Failed to eject:", err);
-          }
-        });
-        ejectBtn.title = this.t("Safe Eject");
-        ejectBtn.setAttribute("aria-label", `${this.t("Safe Eject")} ${label.textContent}`);
-
-        itemWrapper.append(itemBtn, ejectBtn);
-        remSection.appendChild(itemWrapper);
-      }
+      for (const disk of this.removableMedia) this.renderDisk(remSection, disk);
       this.container.appendChild(remSection);
     }
 
@@ -208,6 +215,42 @@ export class FileSidebar extends DesktopComponentBase {
 
     this.updateActiveItems();
     return this.container;
+  }
+
+  /** One row for each volume of a disk, one Eject for the whole disk, and a line that says what it is doing. */
+  renderDisk(section, disk) {
+    const t = (key, params) => this.t(key, params);
+    const busy = ["opening", "writing"].includes(disk.state);
+    disk.volumes.forEach((volume, index) => {
+      const row = this.el("div", "ofm-sidebar-item-wrapper", "");
+      const name = mediaName(t, volume.name ? volume : disk);
+      const item = this.button("os-sidebar-item ofm-sidebar-item", "", () => volume.path ? this.app.navigateTo(volume.path) : this.app.useDisk("open", { ...disk, id: volume.id, name: volume.name || disk.name }));
+      const icon = this.el("i", volume.problem ? "bi bi-exclamation-triangle" : disk.state === "ejected" ? "bi bi-check-circle" : "bi bi-usb-drive");
+      item.append(icon, this.el("span", "", name));
+      if (volume.path) { item.dataset.path = volume.path; acceptDrops(item, volume.path, () => this.app.browser); }
+      item.disabled = busy;
+      item.title = name; // the full name when it is ellipsized
+      row.append(item);
+      if (index === 0 && disk.state !== "ejected") {
+        const eject = this.button("ofm-sidebar-eject-btn", busy ? '<i class="bi bi-arrow-repeat spin"></i>' : '<i class="bi bi-eject-fill"></i>', event => {
+          event.stopPropagation();
+          eject.disabled = true;
+          void Promise.resolve(this.app.useDisk("eject", disk)).finally(() => { eject.disabled = false; });
+        });
+        eject.disabled = busy;
+        eject.title = this.t("Safe Eject");
+        eject.setAttribute("aria-label", `${this.t("Safe Eject")} ${mediaName(t, disk)}`);
+        row.append(eject);
+      }
+      section.append(row);
+      if (volume.problem) section.append(this.el("p", "ofm-sidebar-note", mediaReason(t, volume.problem)));
+    });
+    const state = mediaStateText(t, disk);
+    if (state) {
+      const note = this.el("p", "ofm-sidebar-note", state);
+      note.setAttribute("role", "status");
+      section.append(note);
+    }
   }
 
   updateActiveItems() {

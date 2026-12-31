@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { BaseClass, AsyncSqliteDatabase } from "@appmage/app-sdk/server";
+import { DEFAULT_PREPOPULATED_STATIONS } from "./RadioDirectoryService.js";
+
+/** What a new account finds among its radio favorites, once. Whoever takes them out never gets them back. */
+const FIRST_FAVORITES = new Set(["dance-wave-online", "mangoradio-germany", "radio-paradise-main", "reyfm-original", "somafm-groove-salad", "classic-vinyl-hd"]);
 
 export class MediaDatabase extends BaseClass {
   constructor(options = {}, appServer = null) {
@@ -55,6 +59,7 @@ export class MediaDatabase extends BaseClass {
   }
 
   async _migrateSchema() {
+    const firstStart = !await this.asyncDb.get("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'radio_favorites'");
     await this.asyncDb.exec(`
       CREATE TABLE IF NOT EXISTS media_items (
         id TEXT PRIMARY KEY,
@@ -157,6 +162,12 @@ export class MediaDatabase extends BaseClass {
         item_count INTEGER DEFAULT 0
       );
 
+      -- Files that only have a media file's name (a program text ends in .ts too), read again when they change.
+      CREATE TABLE IF NOT EXISTS media_refused (
+        path TEXT PRIMARY KEY,
+        mtime INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS radio_cache (
         cache_key TEXT PRIMARY KEY,
         data_json TEXT NOT NULL,
@@ -164,30 +175,20 @@ export class MediaDatabase extends BaseClass {
       );
     `);
 
-    // Prepopulate default radio favorites if table is newly created or empty
-    try {
-      const favCount = await this.asyncDb.get("SELECT COUNT(*) as count FROM radio_favorites");
-      if (!favCount || favCount.count === 0) {
-        const now = new Date().toISOString();
-        const SEED_STATIONS = [
-          ["dance-wave-online", "Dance Wave!", "https://dancewave.online/dance.mp3", "https://dancewave.online/dance.mp3", "https://dancewave.online/favicon.ico", "Hungary", "HU", "English", "dance,club,electronic,house,edm", "MP3", 128, 4520, now, now],
-          ["mangoradio-germany", "MANGORADIO", "https://mangoradio.stream.laut.fm/mangoradio", "https://mangoradio.stream.laut.fm/mangoradio", "https://laut.fm/favicon.ico", "Germany", "DE", "German", "pop,top40,hits,dance", "MP3", 192, 3890, now, now],
-          ["radio-paradise-main", "Radio Paradise", "http://stream-uk1.radioparadise.com/aac-320", "http://stream-uk1.radioparadise.com/aac-320", "https://radioparadise.com/favicon.ico", "United States", "US", "English", "eclectic,rock,indie,alternative", "AAC", 320, 6200, now, now],
-          ["reyfm-original", "REYFM - #original", "https://listen.reyfm.de/original_192kbps.mp3", "https://listen.reyfm.de/original_192kbps.mp3", "https://reyfm.de/favicon.ico", "Germany", "DE", "German", "electronic,dance,charts", "MP3", 192, 3100, now, now],
-          ["somafm-groove-salad", "SomaFM: Groove Salad", "https://ice6.somafm.com/groovesalad-128-mp3", "https://ice6.somafm.com/groovesalad-128-mp3", "https://somafm.com/favicon.ico", "United States", "US", "English", "ambient,downtempo,chill,chillout", "MP3", 128, 5400, now, now],
-          ["classic-vinyl-hd", "Classic Vinyl HD", "https://icecast.walmradio.com:8443/classic", "https://icecast.walmradio.com:8443/classic", "https://walmradio.com/favicon.ico", "United States", "US", "English", "classic rock,70s,80s,vinyl", "MP3", 128, 2800, now, now]
-        ];
+    // Columns that came later.
+    const addColumn = async (table, name, type) => {
+      const columns = await this.asyncDb.all(`PRAGMA table_info(${table})`);
+      if (!columns.some((column) => column.name === name)) await this.asyncDb.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    };
+    await addColumn("media_items", "tags_version", "INTEGER DEFAULT 0"); // how the tags were read; an older one is read again
+    await addColumn("media_folders", "removed", "INTEGER DEFAULT 0"); // a person took it out: Music and Videos do not come back by themselves
 
-        for (const st of SEED_STATIONS) {
-          await this.asyncDb.run(`
-            INSERT OR IGNORE INTO radio_favorites (
-              station_uuid, name, url, resolved_url, favicon, country, country_code, language, tags, codec, bitrate, votes, created_at, last_resolved_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `, st);
-        }
+    if (firstStart) {
+      const now = new Date().toISOString();
+      for (const s of DEFAULT_PREPOPULATED_STATIONS.filter((station) => FIRST_FAVORITES.has(station.stationuuid))) {
+        await this.asyncDb.run(`INSERT OR IGNORE INTO radio_favorites (station_uuid, name, url, resolved_url, favicon, country, country_code, language, tags, codec, bitrate, votes, created_at, last_resolved_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [s.stationuuid, s.name, s.url, s.url, s.favicon, s.country, s.countrycode, s.language, s.tags, s.codec, s.bitrate, s.votes, now, now]);
       }
-    } catch (err) {
-      this.log.warn("Failed to seed radio favorites:", err.message);
     }
   }
 

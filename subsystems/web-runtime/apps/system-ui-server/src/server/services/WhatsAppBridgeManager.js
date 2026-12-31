@@ -1,5 +1,7 @@
 import { BaseService, childEnvironment, idPath } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { OnlineGate, withDeadline } from "../helpers/online-gate.js";
+import { serverText } from "../desktop/serverText.js";
+import { endBridgeProcesses } from "../helpers/bridge-process.js";
 import net from "net";
 import { access, mkdir, readdir, stat, rm, unlink } from "node:fs/promises";
 
@@ -16,6 +18,9 @@ import os from "os";
 import { spawn } from "child_process";
 import { EventEmitter } from "events";
 import { assertMachineFeature } from "../helpers/machine-policy.js";
+
+/** The digits of a phone number or a WhatsApp address, without the device that may stand behind it. */
+const digits = (value) => String(value || "").split("@")[0].split(":")[0].replace(/[^0-9]/g, "");
 
 class WhatsAppSocketClient extends EventEmitter {
   constructor(socketPath) {
@@ -36,7 +41,7 @@ class WhatsAppSocketClient extends EventEmitter {
     return new Promise((resolve, reject) => {
       let settled = false;
       try {
-        this.client = net.createConnection({ path: this.socketPath }, () => {
+        const socket = this.client = net.createConnection({ path: this.socketPath }, () => {
           this.connected = true;
           if (!settled) { settled = true; resolve(); }
         });
@@ -69,6 +74,8 @@ class WhatsAppSocketClient extends EventEmitter {
         });
 
         this.client.on("close", () => {
+          this._unanswered(socket);
+          if (this.client !== socket) return;
           this.connected = false;
           this.emit("close");
         });
@@ -79,7 +86,8 @@ class WhatsAppSocketClient extends EventEmitter {
     });
   }
 
-  async call(method, params = {}) {
+  /** `number`: whose account this is for. A bridge linked with another number refuses it. */
+  async call(method, params = {}, { number } = {}) {
     if (!this.client || this.client.destroyed || !this.connected) {
       try {
         await this.connect();
@@ -89,8 +97,8 @@ class WhatsAppSocketClient extends EventEmitter {
     }
     const id = this._requestId++;
     return new Promise((resolve, reject) => {
-      this._pendingRequests.set(id, { resolve, reject });
-      const payload = JSON.stringify({ id, method, params }) + "\n";
+      this._pendingRequests.set(id, { resolve, reject, socket: this.client });
+      const payload = JSON.stringify({ id, method, params, number }) + "\n";
       this.client.write(payload, (err) => {
         if (err) {
           this._pendingRequests.delete(id);
@@ -100,8 +108,19 @@ class WhatsAppSocketClient extends EventEmitter {
     });
   }
 
+  /** Nobody answers these any more. They were handed over, so what they asked for may have happened: the error must not read as "not connected", or a message would be sent twice. */
+  _unanswered(socket) {
+    for (const [id, request] of this._pendingRequests) {
+      if (request.socket !== socket) continue;
+      this._pendingRequests.delete(id);
+      request.reject(new Error("The WhatsApp bridge ended before it answered"));
+    }
+  }
+
   destroy() {
+    this.connected = false;
     if (this.client) {
+      this._unanswered(this.client);
       try {
         this.client.removeAllListeners();
         this.client.end();
@@ -117,6 +136,7 @@ export default class WhatsAppBridgeManager extends BaseService {
     super(appServer);
     this._bridges = new Map(); // accountId -> { client, process, socketPath }
     this._bridgeStarts = new Map();
+    this.bridgeScript = null; // a test's stand-in for the bridge program
     this._incomingQueues = new Map();
     this._accountsAwaitingHistory = new Set();
     this._locallyRemovedAccounts = new Set();
@@ -127,6 +147,14 @@ export default class WhatsAppBridgeManager extends BaseService {
     // Accounts that showed a QR code since they last connected. WhatsApp gives a code only to a link that doesn't exist
     // yet, so a connection after it is one a person has just linked; any other is the link that was there before.
     this._qrShown = new Set();
+    this._numberUnchecked = new Set(); // connected, but not yet compared with the number that was saved
+    this._lastReport = new Map(); // accountId -> what its bridge said last of the connection
+    this._numberKnown = new Set(); // connected in this session, so the saved number is right
+    this._setAside = new Set(); // not used until the next session start, or a new link: see _putAside
+    this._connectedTurn = Promise.resolve();
+    this._bridgeStops = new Map(); // accountId -> its bridge being ended
+    this.stopMs = 3000; // for a bridge to say goodbye to WhatsApp
+    this._ending = false;
     this.unifiedChatService = null;
   }
 
@@ -171,6 +199,7 @@ export default class WhatsAppBridgeManager extends BaseService {
   }
 
   async destroy() {
+    this._ending = true;
     this.online?.stop();
     await Promise.all(Array.from(this._bridges.values()).map(async bridge => {
       try { bridge.client?.destroy?.(); } catch {}
@@ -336,9 +365,8 @@ export default class WhatsAppBridgeManager extends BaseService {
 
   async onServerStop() {
     this.log.info(`[WhatsAppBridgeManager] Server stop: terminating ${this._bridges.size} active bridge(s)`);
-    for (const [accountId] of this._bridges) {
-      await this.stopBridge(accountId);
-    }
+    this._ending = true;
+    await Promise.all([...new Set([...this._bridges.keys(), ...this._bridgeStarts.keys()])].map((accountId) => this.stopBridge(accountId)));
   }
 
   getSocketPath(accountId) {
@@ -347,6 +375,8 @@ export default class WhatsAppBridgeManager extends BaseService {
   }
 
   async ensureBridge(accountId) {
+    if (this._setAside.has(accountId)) throw new Error("WhatsApp bridge not connected (state: set aside until the next start)");
+    this._refuseStopped(accountId);
     const existing = this._bridges.get(accountId);
     if (existing && (await fileExistsSafe(existing.socketPath))) return existing;
     if (existing) {
@@ -357,6 +387,11 @@ export default class WhatsAppBridgeManager extends BaseService {
     const start = this._ensureBridge(accountId).finally(() => this._bridgeStarts.delete(accountId));
     this._bridgeStarts.set(accountId, start);
     return start;
+  }
+
+  /** Stopping one is news to the accounts, and that asks for every bridge: it must not bring back the one being stopped. */
+  _refuseStopped(accountId) {
+    if (this._ending || this._bridgeStops.has(accountId) || this._locallyRemovedAccounts.has(accountId)) throw new Error("WhatsApp bridge not connected (state: stopped)");
   }
 
   async _ensureBridge(accountId) {
@@ -371,10 +406,11 @@ export default class WhatsAppBridgeManager extends BaseService {
     let bridgeProcess = null;
     if (!(await fileExistsSafe(socketPath)) && !this.appServer?.isTestEnvironment) {
       const candidatePaths = [
+        this.bridgeScript,
         path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../whatsapp-bridge/src/bridge-server.js"),
         path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../../apps/whatsapp-bridge/src/bridge-server.js"),
         "/usr/share/appmage/web-runtime/apps/whatsapp-bridge/src/bridge-server.js"
-      ];
+      ].filter(Boolean);
       let bridgeScript = null;
       for (const p of candidatePaths) {
         if (await fileExistsSafe(p)) {
@@ -417,7 +453,7 @@ export default class WhatsAppBridgeManager extends BaseService {
       // Cold start (baileys import + auth-state load + provider-store open)
       // can take several seconds on a busy disk right after a sync.
       for (let i = 0; i < 100; i++) {
-        if (await fileExistsSafe(socketPath)) break;
+        if (this._ending || this._bridgeStops.has(accountId) || await fileExistsSafe(socketPath)) break;
         await new Promise(r => setTimeout(r, 100));
       }
       if (!(await fileExistsSafe(socketPath))) {
@@ -440,6 +476,7 @@ export default class WhatsAppBridgeManager extends BaseService {
       if (!bridgeProcess && !this.appServer?.isTestEnvironment) {
         client.destroy();
         try { if (await fileExistsSafe(socketPath)) await unlink(socketPath); } catch {}
+        this._refuseStopped(accountId); // it may have been stopped or removed meanwhile
         return this._ensureBridge(accountId);
       }
     }
@@ -456,6 +493,9 @@ export default class WhatsAppBridgeManager extends BaseService {
 
     client.on("connection-state", (data) => {
       this.log.info(`[WhatsAppBridgeManager] Connection state transition for ${accountId}: status=${data.status}, user=${data.user?.phone || data.user?.id || 'none'}`);
+      this._lastReport.set(accountId, data.status);
+      if (data.newLink) this._qrShown.add(accountId); // also one shown to a session server before this one
+      if (data.status === "connected" && data.user) this._numberUnchecked.add(accountId); // before anybody hears of it
       this.appServer?.io?.emit("whatsapp-connection-state", { accountId, ...data });
       if (data.status === "connected" && data.user) {
         this._accountsAwaitingHistory.add(accountId);
@@ -642,14 +682,23 @@ export default class WhatsAppBridgeManager extends BaseService {
 
     const bridgeEntry = { client, process: bridgeProcess, socketPath };
     this._bridges.set(accountId, bridgeEntry);
+    // One left by an earlier session server is connected already and doesn't say so again.
+    if (!bridgeProcess) void withDeadline(client.call("getStatus"), 5000, "the state of a WhatsApp bridge").then((now) => {
+      if (now?.status === "connected" && now.user && !this._numberKnown.has(accountId) && !this._numberUnchecked.has(accountId)) {
+        if (now.newLink) this._qrShown.add(accountId);
+        return this._handleBridgeConnected(accountId, now.user);
+      }
+    }).catch(() => {});
     return bridgeEntry;
   }
 
   async startPairing(accountId) {
     await assertMachineFeature("chatLinking");
     this._locallyRemovedAccounts.delete(accountId);
+    this._setAside.delete(accountId);
     this._pairingAccounts.add(accountId);
     try {
+      await this._bridgeStops.get(accountId); // the next one starts when the last one is gone
       const bridge = await this.ensureBridge(accountId);
       return await bridge.client.call("pair");
     } catch (error) {
@@ -659,6 +708,8 @@ export default class WhatsAppBridgeManager extends BaseService {
   }
 
   async resetPairingLocally(accountId) {
+    this._setAside.delete(accountId);
+    await this._bridgeStops.get(accountId);
     const bridge = await this.ensureBridge(accountId);
     return bridge.client.call("resetPairingLocally");
   }
@@ -681,7 +732,7 @@ export default class WhatsAppBridgeManager extends BaseService {
       const socketPath = this.getSocketPath(accountId);
       if (await fileExistsSafe(socketPath)) {
         const bridge = await this.ensureBridge(accountId);
-        await bridge.client.call("logout").catch(() => {});
+        await withDeadline(bridge.client.call("logout"), 15_000, "unlinking from WhatsApp").catch(() => {});
       }
     } catch {}
     await this.stopBridge(accountId);
@@ -702,10 +753,22 @@ export default class WhatsAppBridgeManager extends BaseService {
     return "3EB0" + crypto.randomBytes(18).toString("hex").toUpperCase();
   }
 
+  /**
+   * What goes out. Between "connected" and the check whose number it is, nothing does: what is here may still be another
+   * number's. The bridge may be connected before it is known here, so it gets the number along and refuses it for any
+   * other. The error is that of a bridge without a connection, so a message waits.
+   */
+  async _send(accountId, method, payload) {
+    if (this._numberUnchecked.has(accountId)) throw new Error("WhatsApp bridge not connected (state: checking the number)");
+    const users = await this.appServer?.getService?.("UserAccountService");
+    const number = digits(users?.getAccount?.(accountId)?.username);
+    const bridge = await this.ensureBridge(accountId);
+    return bridge.client.call(method, payload, { number: number || undefined });
+  }
+
   async sendMessage(accountId, payload) {
     try {
-      const bridge = await this.ensureBridge(accountId);
-      return await bridge.client.call("sendMessage", payload);
+      return await this._send(accountId, "sendMessage", payload);
     } catch (err) {
       if (this.appServer?.isTestEnvironment) {
         return {
@@ -718,33 +781,27 @@ export default class WhatsAppBridgeManager extends BaseService {
   }
 
   async pinMessage(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("pinMessage", payload);
+    return await this._send(accountId, "pinMessage", payload);
   }
 
   async sendMedia(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("sendMedia", payload);
+    return await this._send(accountId, "sendMedia", payload);
   }
 
   async sendReaction(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("sendReaction", payload);
+    return await this._send(accountId, "sendReaction", payload);
   }
 
   async editMessage(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("editMessage", payload);
+    return await this._send(accountId, "editMessage", payload);
   }
 
   async deleteMessage(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("deleteMessage", payload);
+    return await this._send(accountId, "deleteMessage", payload);
   }
 
   async readMessages(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("readMessages", payload);
+    return await this._send(accountId, "readMessages", payload);
   }
 
   async downloadMessageMedia(accountId, payload) {
@@ -753,18 +810,15 @@ export default class WhatsAppBridgeManager extends BaseService {
   }
 
   async sendPresence(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("sendPresence", payload);
+    return await this._send(accountId, "sendPresence", payload);
   }
 
   async chatModify(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("chatModify", payload);
+    return await this._send(accountId, "chatModify", payload);
   }
 
   async updateBlockStatus(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("updateBlockStatus", payload);
+    return await this._send(accountId, "updateBlockStatus", payload);
   }
 
   async requestFullResync(accountId) {
@@ -778,23 +832,19 @@ export default class WhatsAppBridgeManager extends BaseService {
   }
 
   async createGroup(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("createGroup", payload);
+    return await this._send(accountId, "createGroup", payload);
   }
 
   async groupParticipantsUpdate(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("groupParticipantsUpdate", payload);
+    return await this._send(accountId, "groupParticipantsUpdate", payload);
   }
 
   async groupUpdateSubject(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("groupUpdateSubject", payload);
+    return await this._send(accountId, "groupUpdateSubject", payload);
   }
 
   async groupUpdateDescription(accountId, payload) {
-    const bridge = await this.ensureBridge(accountId);
-    return await bridge.client.call("groupUpdateDescription", payload);
+    return await this._send(accountId, "groupUpdateDescription", payload);
   }
 
   async groupInviteCode(accountId, payload) {
@@ -883,19 +933,31 @@ export default class WhatsAppBridgeManager extends BaseService {
     }
   }
 
+  /** Ends an account's bridge, also one that doesn't answer any more. Never waits longer than its few deadlines: others wait for it. */
   async stopBridge(accountId) {
-    const bridge = this._bridges.get(accountId);
-    if (!bridge) return;
+    if (this._bridgeStops.has(accountId)) return this._bridgeStops.get(accountId);
+    const start = this._bridgeStarts.get(accountId);
+    if (!start && !this._bridges.has(accountId)) return;
+    const stop = this._endBridge(accountId, start).finally(() => this._bridgeStops.delete(accountId));
+    this._bridgeStops.set(accountId, stop);
+    return stop;
+  }
 
-    try {
-      await bridge.client.call("disconnect").catch(() => {});
-    } catch {}
-
-    bridge.client.destroy();
-    if (bridge.process) {
-      try { bridge.process.kill("SIGTERM"); } catch {}
+  async _endBridge(accountId, start) {
+    // One that is still starting ends too: the start sees this stop and gives up. One that hangs there is ended by its process below.
+    if (start) await withDeadline(start, this.stopMs, "the start of the WhatsApp bridge").catch(() => {});
+    const bridge = this._bridges.get(accountId), socketPath = bridge?.socketPath || this.getSocketPath(accountId);
+    if (bridge) try {
+      await withDeadline(bridge.client.call("disconnect"), this.stopMs, "stopping the WhatsApp bridge");
+    } catch (error) {
+      this.log.warn("[WhatsAppBridgeManager] A bridge did not answer when it was stopped; its process is ended", { accountId, error: error.message });
     }
     this._bridges.delete(accountId);
+    bridge?.client.destroy();
+    // Found by its socket: one left by an earlier session server is no child of this one.
+    const { ended, left } = await endBridgeProcesses(socketPath);
+    if (left.length) this.log.error("[WhatsAppBridgeManager] The process of a WhatsApp bridge could not be ended", { accountId, pids: left });
+    else if (ended.length) await unlink(socketPath).catch(() => {});
   }
 
   // Every filesystem location a WhatsApp account's local state can live in.
@@ -926,36 +988,17 @@ export default class WhatsAppBridgeManager extends BaseService {
     }
     // Purge this account's Unified Chat data (conversations/messages/aliases/
     // sync-state). Otherwise a re-pair layers on top of stale rows.
-    await this._purgeChatData(accountId, "removeAccount");
-  }
-
-  /** Removes every Unified Chat source of this WhatsApp account (conversations, messages, aliases, sync state). */
-  async _purgeChatData(accountId, reason) {
-    let purged = 0;
-    try {
-      if (!this.unifiedChatService) this.unifiedChatService = await this.appServer?.getService?.("UnifiedChatService");
-      const sources = await this.unifiedChatService?.storage?.getSources?.() || [];
-      for (const s of sources) {
-        if (s.accountId === accountId || s.id === accountId || s.id === `wa_${accountId}` || s.id === `source_${accountId}`) {
-          await this.unifiedChatService.storage.purgeSource(s.id).then(() => { purged++; }).catch(err =>
-            this.log.warn(`[WhatsAppBridgeManager] purgeSource ${s.id} failed: ${err.message}`));
-          this.appServer?.io?.emit("chat-source-removed", { sourceId: s.id });
-        }
-      }
-      this.appServer?.io?.emit("chat-conversations-refresh", { accountId });
-    } catch (err) {
-      this.log.warn(`[WhatsAppBridgeManager] chat purge on ${reason} failed: ${err.message}`);
-    }
-    return purged;
+    // What can't be removed now is noted and goes at the next start.
+    const chat = this.unifiedChatService || await this.appServer?.getService?.("UnifiedChatService");
+    await chat?.forgetAccount?.(accountId);
   }
 
   /**
-   * The account now links a different WhatsApp number than before (a re-pair on the same OS account): nothing of
-   * the previous number may show under the new one. Its chats and its WhatsApp contacts are removed before the new
-   * number's chats are taken in, and the person is told why.
+   * A person linked this account with a different WhatsApp number: nothing of the previous number may show under the new
+   * one. Its WhatsApp contacts and its chats are removed before the new number's chats are taken in, and the person is
+   * told why. Throws when the chats could not be removed; they are noted, so the next session start finishes it.
    */
   async _forgetPreviousIdentity(accountId) {
-    const chats = await this._purgeChatData(accountId, "identity change");
     try {
       const contacts = await this.appServer?.getService?.("UnifiedContactsService");
       await contacts?.removeSource?.(`source_${accountId}`);
@@ -963,15 +1006,60 @@ export default class WhatsAppBridgeManager extends BaseService {
     } catch (err) {
       this.log.warn(`[WhatsAppBridgeManager] contacts purge on identity change failed: ${err.message}`);
     }
+    let chats = 0, failed = null;
+    // In turn with what the new connection brings.
+    await this._enqueueForAccount(accountId, async () => { try { chats = await (await this._chat()).forgetAccount(accountId); } catch (error) { failed = error; } });
+    if (failed) throw failed;
+    await this._tell("A different WhatsApp number is linked", "Chats and WhatsApp contacts from the number linked before were removed from this computer. They stay on that phone.");
+    this.log.info(`[WhatsAppBridgeManager] ${accountId} linked a different number: removed ${chats} chat source(s) and its WhatsApp contacts from the previous one.`);
+  }
+
+  async _chat() {
+    this.unifiedChatService ||= await this.appServer?.getService?.("UnifiedChatService");
+    if (!this.unifiedChatService) throw new Error("Chat is not running");
+    return this.unifiedChatService;
+  }
+
+  /** `title` and `text` in English, as they stand in the dictionaries. */
+  async _tell(title, text) {
     try {
       const notifications = await this.appServer?.getService?.("OSNotificationService");
-      await notifications?.addNotification?.({
-        title: "A different WhatsApp number is linked",
-        text: "Chats and WhatsApp contacts from the number linked before were removed from this computer. They stay on that phone.",
-        appName: "Chat", icon: "whatsapp"
-      });
+      const t = await serverText(this.appServer);
+      await notifications?.addNotification?.({ title: t(title), body: t(text), icon: "bi-chat-dots-fill", appId: "org.appmage.Chat", category: "chat" });
     } catch {}
-    this.log.info(`[WhatsAppBridgeManager] ${accountId} linked a different number: removed ${chats} chat source(s) and its WhatsApp contacts from the previous one.`);
+  }
+
+  /**
+   * Stops this account until the next session start or a new link. Merely stopped, it would come back at the next change
+   * of any account, fail again, and so connect to WhatsApp over and over.
+   */
+  async _putAside(accountId) {
+    this._setAside.add(accountId);
+    await this.stopBridge(accountId);
+  }
+
+  /** Whether events of this account count: it is in the list or being linked, and nobody is removing it. */
+  async isLinked(accountId) {
+    if (this._locallyRemovedAccounts.has(accountId)) return false;
+    return this._pairingAccounts.has(accountId) || Boolean((await this.appServer?.getService?.("UserAccountService"))?.getAccount?.(accountId));
+  }
+
+  /**
+   * The same number has a new account: its chats go on there before the old account is removed.
+   * @returns {Promise<boolean>} false when they could not be moved: the old account then stays, with them, and it is tried again after the next session start
+   */
+  async _continueChats(fromAccountId, toAccountId) {
+    await this._putAside(fromAccountId);
+    let failed = null;
+    // In turn with what the new connection brings.
+    await this._enqueueForAccount(toAccountId, async () => {
+      try {
+        await this._incomingQueues.get(fromAccountId);
+        await (await this._chat()).continueAccount(fromAccountId, toAccountId);
+      } catch (error) { failed = error; }
+    });
+    if (failed) this.log.warn("[WhatsAppBridgeManager] The chats of a number linked again could not go to its new account; the old one stays", { from: fromAccountId, to: toAccountId, error: failed.message });
+    return !failed;
   }
 
   async getContacts(accountId) {
@@ -985,98 +1073,109 @@ export default class WhatsAppBridgeManager extends BaseService {
     }
   }
 
+  /** One at a time for all accounts: two with the same number may connect at the same moment, and each would replace the other. */
   async _handleBridgeConnected(accountId, user) {
+    this._numberUnchecked.add(accountId);
+    const turn = this._connectedTurn.then(() => this._settleConnected(accountId, user));
+    this._connectedTurn = turn.catch(() => {});
+    void this._knownNumber(accountId, user).catch(() => {});
     try {
-      if (this._locallyRemovedAccounts.has(accountId)) {
-        await this.stopBridge(accountId);
-        return;
-      }
-      const userAccountService = await this.appServer?.getService?.("UserAccountService");
-      if (!userAccountService) return;
-      let account = userAccountService.getAccount?.(accountId);
-      if (!account && !this._pairingAccounts.has(accountId)) {
-        this.log.warn(`[WhatsAppBridgeManager] Ignoring late connected event for unregistered account ${accountId}.`);
-        this._locallyRemovedAccounts.add(accountId);
-        await this.stopBridge(accountId);
-        return;
-      }
-      const normalizePhone = value => String(value || "").split("@")[0].split(":")[0].replace(/[^0-9]/g, "");
-      const connectedPhone = normalizePhone(user.phone || user.id);
-      // Chats go only with a link the person has just made, never at an ordinary connection or a restart: a saved number
-      // that differs then is a wrong note, and is put right below.
-      const justLinked = this._qrShown.has(accountId);
-      const duplicates = !justLinked ? [] : (await Promise.resolve(userAccountService.listAccounts?.() || []))
-        .filter(candidate => candidate?.providerId === "whatsapp" && candidate.id !== accountId && connectedPhone && normalizePhone(candidate.username) === connectedPhone);
-      for (const duplicate of duplicates) {
-        this.log.info(`[WhatsAppBridgeManager] Replacing stale local WhatsApp account ${duplicate.id} with ${accountId} for the same provider identity.`);
-        await userAccountService.removeAccount(duplicate.id);
-      }
-      const previousPhone = normalizePhone(account?.username);
-      if (justLinked && previousPhone && connectedPhone && previousPhone !== connectedPhone) {
-        await this._forgetPreviousIdentity(accountId);
-      }
-      if (!account) {
-        account = await userAccountService.addAccount({
-          id: accountId,
-          providerId: "whatsapp",
-          label: user.name || "WhatsApp",
-          username: user.phone || user.id,
-          displayName: user.name || "WhatsApp User",
-          health: "connected",
-          services: {
-            chat: { enabled: true, syncIntervalMinutes: 1 },
-            contacts: { enabled: true, syncIntervalMinutes: 15 }
-          },
-          credentials: {
-            accountId,
-            paired: true,
-            user
-          }
-        });
-      } else {
-        await userAccountService.setProviderIdentity(accountId, { username: user.phone || user.id, displayName: user.name || "WhatsApp User" });
-      }
-      this._qrShown.delete(accountId);
-      this._pairingAccounts.delete(accountId);
-      this.log.info(`[WhatsAppBridgeManager] Account ${accountId} persisted and connected successfully in UserAccountService.`);
-      this.appServer?.io?.emit("online-accounts-changed", { accountId, action: "connected" });
-
-      // Ingest real active WhatsApp chats
-      const chats = await this.getChats(accountId);
-      if (chats && chats.length > 0) {
-        if (!this.unifiedChatService) {
-          this.unifiedChatService = await this.appServer?.getService?.("UnifiedChatService");
-        }
-        if (this.unifiedChatService) {
-          for (const ch of chats) {
-            if (ch.id && !ch.id.includes(user.id || 'me')) {
-              await this.unifiedChatService.ensureExternalConversation(accountId, ch).catch(() => {});
-            }
-          }
-        }
-      }
+      if (await turn) await this._takeInChats(accountId, user);
     } catch (err) {
       this.log.error(`[WhatsAppBridgeManager] Error handling bridge connection: ${err.message}`);
     }
+  }
+
+  /** The number that was here before, and no new link: nothing has to be settled first, so its messages don't wait for the turn of other accounts. */
+  async _knownNumber(accountId, user) {
+    const users = await this.appServer?.getService?.("UserAccountService");
+    const number = digits(user.phone || user.id);
+    if (!number || this._qrShown.has(accountId) || number !== digits(users?.getAccount?.(accountId)?.username)) return;
+    if (this._numberUnchecked.delete(accountId)) await this.unifiedChatService?.outbox?.flush?.({ now: true });
+  }
+
+  /**
+   * Whose number is it, and what is here of it? Reads the accounts anew: the turn before may have removed one.
+   * @returns {Promise<boolean>} whether the account is in use
+   */
+  async _settleConnected(accountId, user) {
+    if (this._setAside.has(accountId)) return false;
+    const users = await this.appServer?.getService?.("UserAccountService");
+    if (!users) return false;
+    if (!(await this.isLinked(accountId))) {
+      this.log.warn(`[WhatsAppBridgeManager] Ignoring late connected event for unregistered account ${accountId}.`);
+      // Missing in the list is not removed (removeAccount notes that): the list may not have been readable just now.
+      await this.stopBridge(accountId);
+      return false;
+    }
+    const number = digits(user.phone || user.id), account = users.getAccount?.(accountId), before = digits(account?.username);
+    const username = user.phone || user.id, displayName = user.name || "WhatsApp User";
+    // Chats go only with a link the person has just made, or to finish what such a link began. At any other connection a
+    // saved number that differs is a wrong note, and is put right.
+    const justLinked = this._qrShown.has(accountId);
+    if (before && !number && justLinked) {
+      this.log.warn("[WhatsAppBridgeManager] A new link doesn't say its number yet, so nothing is sent from it", { accountId });
+      return false;
+    }
+    if (before && number && before !== number && (justLinked || await this._isBeingForgotten(accountId))) {
+      try { await this._forgetPreviousIdentity(accountId); } catch (error) {
+        // Its chats would stand under the new number, and its unsent messages go out from it.
+        this.log.error("[WhatsAppBridgeManager] The chats of the number linked before could not be removed, so the new number is not used yet", { accountId, error: error.message });
+        await this._putAside(accountId);
+        await this._tell("The new WhatsApp number can't be used yet", "Chats from the number linked before could not be removed from this computer. Until they are, nothing is sent or received. It is tried again when you next sign in.");
+        return false;
+      }
+    }
+    // A connection that names no number, or no name (the bridge then says "WhatsApp User"), doesn't take away the one known.
+    if (account) await users.setProviderIdentity(accountId, { username: number && username, displayName: displayName !== "WhatsApp User" && displayName,
+      connected: (this._lastReport.get(accountId) || "connected") === "connected" }); // it may have been cut off while it waited for its turn
+    else await users.addAccount({
+      id: accountId, providerId: "whatsapp", label: user.name || "WhatsApp", username, displayName, health: "connected",
+      services: { chat: { enabled: true, syncIntervalMinutes: 1 }, contacts: { enabled: true, syncIntervalMinutes: 15 } },
+      credentials: { accountId, paired: true, user }
+    });
+    this._pairingAccounts.delete(accountId);
+    this._numberUnchecked.delete(accountId);
+    if (number) { // else the next connection that names one is still the first of this link
+      this._qrShown.delete(accountId);
+      this._numberKnown.add(accountId);
+    }
+    // The account is in the list before chats go to it. Without a new link, only an account that has shown its number in
+    // this session is taken for the same one: a number saved earlier may be wrong.
+    const same = (await Promise.resolve(users.listAccounts?.() || [])).filter((other) => other?.providerId === "whatsapp" && other.id !== accountId
+      && number && digits(other.username) === number && (justLinked || this._numberKnown.has(other.id)));
+    for (const other of same) {
+      this.log.info(`[WhatsAppBridgeManager] Replacing stale local WhatsApp account ${other.id} with ${accountId} for the same provider identity.`);
+      if (await this._continueChats(other.id, accountId)) await users.removeAccount(other.id);
+    }
+    this.log.info(`[WhatsAppBridgeManager] Account ${accountId} persisted and connected successfully in UserAccountService.`);
+    // A bridge that doesn't hear this says "new link" again at the next start; the number is then the saved one, and nothing goes.
+    if (number && justLinked) void this._bridges.get(accountId)?.client.call("linkSettled").catch(() => {});
+    this.appServer?.io?.emit("online-accounts-changed", { accountId, action: "connected" });
+    return true;
+  }
+
+  async _isBeingForgotten(accountId) {
+    return Boolean((await (await this._chat()).removedAccounts?.list())?.includes(accountId));
+  }
+
+  /** The chats the phone has, once the account is settled. */
+  async _takeInChats(accountId, user) {
+    const chats = await this.getChats(accountId);
+    if (!chats?.length) return;
+    const chat = await this._chat();
+    for (const ch of chats) if (ch.id && !ch.id.includes(user.id || "me")) await chat.ensureExternalConversation(accountId, ch).catch(() => {});
   }
 
   async _handleBridgeDisconnected(accountId, data) {
     try {
       const userAccountService = await this.appServer?.getService?.("UserAccountService");
       if (!userAccountService) return;
-      const account = userAccountService.getAccount?.(accountId);
-      if (account) {
-        const health = data.status === "logged_out" ? "action_required" : "disconnected";
-        const statusMessage = data.error || (data.status === "logged_out" ? "Session logged out" : "Bridge disconnected");
-        // Each failed reconnect reports "disconnected" again: write the accounts file and tell the
-        // UI only when something changed.
-        if (account.health === health && account.statusMessage === statusMessage) return;
-        account.health = health;
-        account.statusMessage = statusMessage;
-        await userAccountService._saveAccounts?.();
-        this.log.warn(`[WhatsAppBridgeManager] Account ${accountId} state updated to health=${account.health}`);
-        this.appServer?.io?.emit("online-accounts-changed", { accountId, action: "state_changed", health: account.health });
-      }
+      if (!userAccountService.getAccount?.(accountId)) return;
+      // Not `health`: that decides which accounts connect at a start. Both events below also make Chat ask every bridge to
+      // connect, so each report is passed on as before, also when it says nothing new.
+      await userAccountService.setConnection?.(accountId, data.status);
+      this.appServer?.io?.emit("online-accounts-changed", { accountId, action: "state_changed", connection: data.status });
     } catch (err) {
       this.log.error(`[WhatsAppBridgeManager] Error handling bridge disconnection: ${err.message}`);
     }

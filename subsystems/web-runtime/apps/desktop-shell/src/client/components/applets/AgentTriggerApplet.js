@@ -1,7 +1,7 @@
 import { DesktopComponentBase, command, state } from "@appmage/app-sdk/component";
 import { fullscreenCovers } from "../../FullscreenWindows.js";
 import { ISLAND_ANCHOR_KEY, ISLAND_REQUEST_KEY, ISLAND_STATE_KEY, LONG_PRESS_MS, OrbPress, VOICE_PILL_EVENT, onIsland, readIsland, writeIsland } from "@appmage/app-sdk/voice";
-import { shellSurfaceId } from "../../ShellSurface.js";
+import { shellSurfaceId, shellSurfaceOutput } from "../../ShellSurface.js";
 
 /**
  * AgentTriggerApplet -- the Assistant's orb in the panel (design: mini-mode-and-one-assistant-surface.md §2).
@@ -10,7 +10,8 @@ import { shellSurfaceId } from "../../ShellSurface.js";
  * AssistantVoiceOverlay in the system overlay, under this slot). A second click within 500 ms makes it a double
  * click: the voice that just started is taken back quietly and the Assistant window opens. A click while the
  * Assistant is active stops it. Right-click, a long press on a touch screen or the menu key opens the
- * Assistant popover (AgentTriggerOverlay). The hotkey (Super+A) opens the Assistant window.
+ * Assistant popover (AgentTriggerOverlay). Super+A opens the Assistant window (a compositor binding:
+ * pages do not see the Super key).
  *
  * The applet opts in to the panel's full height (its panelSlot field; OsDesktopPanel sets data-panel-slot): no
  * vertical margins, so the orb can be as large as the panel allows. The pill sits beside the panel (a spacing
@@ -23,8 +24,6 @@ import { shellSurfaceId } from "../../ShellSurface.js";
  * Assistant is active, from the voice level the server sends then.
  */
 const AGENT_APP_ID = "org.appmage.Agent";
-const HOTKEY_NAME = "agent-open-chat";
-const HOTKEY_DEFAULT = { key: "a", metaKey: true };
 /** No answer from the pill this long after a press: the orb stops showing "connecting" (it never opens the window). */
 const CONNECT_TIMEOUT_MS = 6000;
 
@@ -130,7 +129,6 @@ export class AgentTriggerApplet extends DesktopComponentBase {
     super(config);
     this.panel = config.panel;
     this.panelContext = config.panelContext || null;
-    this._unregisterHotkey = null;
     this._press = new OrbPress();
     this.island = { open: false, state: "idle" };
     this._fullscreen = false;
@@ -176,7 +174,6 @@ export class AgentTriggerApplet extends DesktopComponentBase {
     for (const type of ["pointerup", "pointercancel", "pointerleave"]) button.addEventListener(type, () => clearTimeout(this._longTimer));
     root.appendChild(button);
 
-    this._registerHotkey();
     this._offState = onIsland(ISLAND_STATE_KEY, (value) => this._takeIsland(value));
     this._onPillRelay = (event) => { if (event?.kind === "state") this._takeIsland(event.value); };
     this.socket?.on?.(VOICE_PILL_EVENT, this._onPillRelay);
@@ -245,16 +242,12 @@ export class AgentTriggerApplet extends DesktopComponentBase {
     this._anchor = anchor;
     if (key === this._anchorKey) return anchor;
     this._anchorKey = key;
+    // Without a press the pill is on the main monitor, so only that one's orb says where it is.
+    if (shellSurfaceOutput()) return anchor;
     writeIsland(ISLAND_ANCHOR_KEY, anchor);
     // While the pill is out, a moved orb (a look, theme, layout or scale change) moves it: through the server too.
     if (this.islandOpen) this.rpc?.("RealtimeAiRpc.relayVoicePill", { kind: "anchor", value: anchor })?.catch?.(() => {});
     return anchor;
-  }
-
-  _registerHotkey() {
-    const hotkeys = this.appClient?.hotkeys;
-    if (!hotkeys) return;
-    this._unregisterHotkey = hotkeys.register(HOTKEY_NAME, HOTKEY_DEFAULT, this.t("Open Assistant"), () => this._openChat());
   }
 
   /** A press: the first acts at once; a second one close to it is a double click (the window). */
@@ -367,7 +360,6 @@ export class AgentTriggerApplet extends DesktopComponentBase {
     window.removeEventListener?.("resize", this._onResize);
     this.socket?.off?.("desktop-window-state-changed", this._onWindows);
     this._listenLevel(false);
-    if (this._unregisterHotkey) { this._unregisterHotkey(); this._unregisterHotkey = null; }
     super.destroy();
   }
 }

@@ -1,5 +1,5 @@
-// Spec: docs/panels/date-and-time.md "What Apply does": Apply reads the system's own time zone and
-// network time back and fails, saying so, when the system did not take them; never a false success.
+// Spec: docs/panels/date-and-time.md "What a change does": a save reads the system's own time zone back and fails,
+// saying so, when the system did not take it; never a false success. Network time is not part of it.
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -11,6 +11,7 @@ function shellFor(systemAfterSave) {
     ensureElevated: async () => "token",
     rpc: async (method, params) => {
       calls.push(method);
+      if (method === "OSConfigurationRpc.saveSettings") shell.saved = params.settings;
       if (method === "OSConfigurationRpc.getSettings") return { ...shell.settings, ...systemAfterSave };
       return true;
     } };
@@ -20,7 +21,7 @@ function shellFor(systemAfterSave) {
 test("Apply fails and names what the system refused", async () => {
   const panel = new DateTimePanel();
   const { shell } = shellFor({ timezone: "Asia/Kolkata", ntp: true });
-  await assert.rejects(panel.save(shell), /did not apply the time zone, network time/);
+  await assert.rejects(panel.save(shell), /did not apply the time zone\./);
   assert.equal(shell.settings.timezone, "Asia/Kolkata", "the page shows the system's real value");
 });
 
@@ -29,6 +30,7 @@ test("Apply succeeds when the system reports the chosen values", async () => {
   const { shell, calls } = shellFor({ timezone: "Europe/Paris", ntp: false });
   assert.deepEqual(await panel.save(shell), { success: true });
   assert.ok(calls.includes("OSConfigurationRpc.saveSettings"));
+  assert.ok(!("ntp" in shell.saved), "network time is the computer's, not the person's");
 });
 
 test("Apply asks for no administrator password: timedated decides, and a refusal is read back", async () => {

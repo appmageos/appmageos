@@ -31,6 +31,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -464,7 +465,7 @@ def _try_sources(sources, dest, update, expected_bytes, max_bytes=None, internet
 
 def handle_http(md, update):
     dest = md["destinationPath"]
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
     if not _try_sources(md["sources"], dest, update, md.get("expectedBytes"), md.get("maxBytes"),
                         internet_only=bool(md.get("accountFolder"))):  # asked for by an account, not by root itself
         return "stopped"
@@ -490,6 +491,12 @@ def _is_network_error(stderr_text):
 
 
 def handle_desync_blob(md, update):
+    # The two indexes go into a folder that this run makes and that only root enters, never under a fixed name.
+    with tempfile.TemporaryDirectory(prefix="os-update.") as scratch:
+        return _reconstruct(md, update, scratch)
+
+
+def _reconstruct(md, update, scratch):
     """Reconstruct a blob (file or block device) from a remote chunk store,
     seeded against the currently-active data so only changed chunks move."""
     # verified-by: the index hash from the signed manifest below, then dm-verity in the finalize step
@@ -499,9 +506,9 @@ def handle_desync_blob(md, update):
     # The update preview brings its own disk-backed cache (CHUNK_CACHE is on the
     # /var/cache tmpfs); only the privileged engine can set it.
     chunk_cache = md.get("chunkCacheDir") or CHUNK_CACHE
-    os.makedirs(chunk_cache, exist_ok=True)
+    os.makedirs(chunk_cache, mode=0o700, exist_ok=True)
 
-    local_caibx = "/tmp/os-update-target.caibx"
+    local_caibx = os.path.join(scratch, "target.caibx")
     if not _fetch_resumable(caibx_url, local_caibx, update):
         return "stopped"
     # Verify the index against the SIGNED manifest before we trust a single
@@ -521,7 +528,7 @@ def handle_desync_blob(md, update):
         # instead of downloading them (the whole point of the delta). It is
         # optional: a missing/unreachable seed just means every chunk is
         # fetched. Never fail the transfer over it.
-        seed_caibx = "/tmp/os-update-seed.caibx"
+        seed_caibx = os.path.join(scratch, "seed.caibx")
         try:
             if _fetch_resumable(seed_idx_url, seed_caibx, update):
                 seed_args = ["--seed", f"{seed_caibx}:{seed_dev}", "--regenerate-invalid-seeds"]
@@ -647,12 +654,16 @@ def main():
 
 def run_job(store, job_id, handler, record, update):
     """Run the handler and write the job's end state. Returns the exit status."""
+    def failed(status, reason, message, phase="failed"):
+        ended = store.stopped(job_id, "failed", phase=phase, cancellable=False, message=message, reason=reason)
+        return 0 if ended["state"] == "queued" else status  # resumed meanwhile: no failure of its unit either
+
     try:
         result = handler(record.get("metadata") or {}, update)
         if result == "stopped":
             state = "paused" if paused.is_set() else "cancelled"
-            store.update(job_id, state=state, phase=state, cancellable=(state != "cancelled"),
-                         message=("Paused." if state == "paused" else "Cancelled."))
+            store.stopped(job_id, state, cancellable=(state != "cancelled"),
+                          message=("Paused." if state == "paused" else "Cancelled."))
             return 0
         store.update(job_id, state="succeeded", phase="complete", progress=100,
                      cancellable=False, message="Transfer complete.")
@@ -663,26 +674,17 @@ def run_job(store, job_id, handler, record, update):
             # Not a broken download: the job ends, the .part stays, and the
             # owner starts it again when the connectivity signal says the
             # internet is back (it resumes where this one stopped).
-            store.update(job_id, state="failed", phase="waiting-for-network", cancellable=False,
-                         message=FAILURE_MESSAGES[NETWORK_UNAVAILABLE], reason=NETWORK_UNAVAILABLE)
-            return EXIT_NETWORK
-        store.update(job_id, state="failed", phase="failed", cancellable=False,
-                     message=FAILURE_MESSAGES.get(error.code, FAILURE_MESSAGES[TRANSFER_FAILED]),
-                     reason=error.code)
-        return EXIT_FAILED
+            return failed(EXIT_NETWORK, NETWORK_UNAVAILABLE, FAILURE_MESSAGES[NETWORK_UNAVAILABLE], phase="waiting-for-network")
+        return failed(EXIT_FAILED, error.code, FAILURE_MESSAGES.get(error.code, FAILURE_MESSAGES[TRANSFER_FAILED]))
     except OSError as error:
         LOG.warning("transfer %s failed: %s", job_id, error)
         code = DISK_FULL if error.errno == errno.ENOSPC else WRITE_FAILED
-        store.update(job_id, state="failed", phase="failed", cancellable=False,
-                     message=FAILURE_MESSAGES[code], reason=code)
-        return EXIT_FAILED
+        return failed(EXIT_FAILED, code, FAILURE_MESSAGES[code])
     except Exception as error:  # noqa: BLE001
         LOG.warning("transfer %s failed: %s", job_id, error)
         # The update engine (desync blobs) still reads its own detail here.
         reason = TRANSFER_FAILED if record.get("kind") == "download.http" else str(error)
-        store.update(job_id, state="failed", phase="failed", cancellable=False,
-                     message=FAILURE_MESSAGES[TRANSFER_FAILED], reason=reason)
-        return EXIT_FAILED
+        return failed(EXIT_FAILED, reason, FAILURE_MESSAGES[TRANSFER_FAILED])
 
 
 if __name__ == "__main__":

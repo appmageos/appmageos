@@ -1,6 +1,8 @@
 // The arrangement of each set of monitors, remembered: a laptop at the desk, at the projector and alone
 // each come back as they were left (Settings > Display). Pure functions; helpers/os-config/Display.js reads
 // and writes the file.
+import { followsWindow } from "../../client/core/DisplayArrangement.js";
+
 const MAX_SETS = 50;
 const VALUE = Object.freeze({
   name: /^[^\s[\]'"`$;&|<>\\()]{1,64}$/u,
@@ -26,13 +28,17 @@ export function applicable(monitors, displays = null) {
     .filter((m) => ["mode", "position", "transform"].every((key) => !m[key] || VALUE[key].test(String(m[key]))));
   // A picture to copy needs a monitor that is on and shows its own.
   const sources = new Set(list.filter((m) => m.enabled !== false && !isMirrored(m)).map((m) => m.name));
-  return list.map((m) => {
+  return list.map((saved) => {
+    // The window has another size today than when this was saved.
+    const live = followsWindow(saved) && displays?.find((d) => d.name === saved.name && d.currentMode);
+    const m = live ? { ...saved, mode: runningMode(live) } : saved;
     if (!m.mirror || (isMirrored(m) && sources.has(m.mirror))) return m;
     const { mirror: _gone, ...own } = m;
     return own;
   });
 }
 
+const runningMode = (d) => `${d.currentMode}${d.currentRefresh ? `@${d.currentRefresh}` : ""}`;
 const sameNumber = (a, b, within) => Math.abs((Number(a) || 0) - (Number(b) || 0)) <= within;
 
 /** Whether the monitors already are as saved. A mirrored one cannot be read back, so it is not compared. */
@@ -111,6 +117,6 @@ export function withLayout(layouts, displays, { monitors, mainMonitor }, now) {
 /** Display settings' screens from the live list, for a group that has none saved yet. */
 export function monitorsFromDisplays(displays) {
   return (displays || []).filter((d) => d?.name).map((d) => ({ name: d.name, enabled: d.enabled !== false, // The mode it runs now, with its rate: a screen saved without one is set to a default resolution.
-    mode: d.currentMode ? `${d.currentMode}${d.currentRefresh ? `@${d.currentRefresh}` : ""}` : undefined,
+    mode: d.currentMode ? runningMode(d) : undefined,
     position: d.position || "0,0", transform: d.transform || "normal", scale: Number(d.scale) || 1 }));
 }

@@ -208,6 +208,31 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     this._reconnectAttempt = 0;
     this._networkOffline = false;
     this._wantConnected = false;
+    /** A QR code was shown, and the session server has not yet taken in who scanned it. */
+    this.newLink = false;
+    this._newLinkNoted = false;
+  }
+
+  get _newLinkFile() { return path.join(this.stateDir, "new-link"); }
+
+  /**
+   * Noted before a QR code is shown, in the state folder: whoever scans it may have another number, and this program or
+   * the session server may end before that is known there.
+   */
+  async _noteNewLink() {
+    this.newLink = true;
+    if (this._newLinkNoted) return;
+    try {
+      await fs.promises.writeFile(this._newLinkFile, new Date().toISOString(), { mode: 0o600 });
+      this._newLinkNoted = true;
+    } catch (error) { log.warn("A new link could not be noted; it is known until this program ends", { error: error?.message }); }
+  }
+
+  /** The session server knows whose number was linked. */
+  async linkSettled() {
+    await fs.promises.rm(this._newLinkFile, { force: true });
+    this.newLink = this._newLinkNoted = false;
+    return { success: true };
   }
 
   /** The wait before reconnect attempt n: 3 s, 6 s, 12 s ... at most 5 minutes. */
@@ -247,6 +272,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
   async init(isTest = false) {
     await fs.promises.mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     await fs.promises.mkdir(this.mediaDir, { recursive: true, mode: 0o755 });
+    this.newLink = this._newLinkNoted = await fs.promises.access(this._newLinkFile).then(() => true, () => false);
 
     this.providerStore = new BridgeProviderStore(this.stateDir);
     if (!isTest && process.env.NODE_ENV !== "test" && !process.env.APPMAGE_TEST_ENV) {
@@ -330,7 +356,9 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     this.qrDataUrl = null;
     try {
       await fs.promises.rm(this.stateDir, { recursive: true, force: true });
+      await fs.promises.mkdir(this.stateDir, { recursive: true, mode: 0o700 }); // the next code notes its link in it
     } catch {}
+    this.newLink = this._newLinkNoted = false; // until the next QR code
     this.emit("connection-state", { status: this.status });
     return { success: true };
   }
@@ -341,6 +369,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     // machine's local companion credentials and never mutates WhatsApp.
     await fs.promises.rm(this.stateDir, { recursive: true, force: true });
     await fs.promises.mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+    this.newLink = this._newLinkNoted = false; // until the next QR code
     this.authState = null;
     this.saveCreds = null;
     this.user = null;
@@ -401,7 +430,10 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     if (!key?.id || !update) return [];
     const conversationId = key.remoteJid ? this.canonicalJid(key.remoteJid) : null;
     const out = [];
-    if (update.status) {
+    if (update.status === 0 && key.fromMe) {
+      // The server refused our message (Baileys: ERROR, from a negative acknowledgement).
+      out.push({ event: "message-status-updated", data: { providerMessageId: key.id, conversationId, status: "failed" } });
+    } else if (update.status > 1) {
       const status = (update.status === 4 || update.status === 5) ? "read" : (update.status === 3 ? "delivered" : "sent");
       out.push({ event: "message-status-updated", data: { providerMessageId: key.id, conversationId, status } });
     }
@@ -553,6 +585,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
       qrDataUrl: this.qrDataUrl || null,
       user: this.user,
       isPaired: Boolean(this.user || this.status === "connected"),
+      newLink: this.newLink,
       historySync: this.historySync,
       connectionDiagnostic: this.connectionDiagnostic
     };
@@ -832,6 +865,33 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     return filePath;
   }
 
+  /**
+   * The library reports a delete made here back like one made on the phone. Here it is done already, and a new message
+   * may have brought the chat back since. Once for each delete: the next one is the phone's.
+   */
+  _isOwnDelete(jid) {
+    const own = this._ownDelete;
+    if (!own || Date.now() > own.until || this.canonicalJid(jid) !== this.canonicalJid(own.jid)) return false;
+    this._ownDelete = null;
+    return true;
+  }
+
+  /** The copies kept here for resending go with the messages a person deleted for themselves, and so do their files. */
+  async _forgetDeleted(jid, { deleteForMe, lastMessages }) {
+    const jids = [...new Set([jid, this._pnToLid.get(jid), this._lidToPn.get(jid)].filter(Boolean))];
+    const keys = this.providerStore?.forgetRawMessages(deleteForMe ? { jids, id: deleteForMe.key.id } : { jids, upTo: lastMessages?.lastMessageTimestamp || 0 }) || [];
+    for (const key of keys) this._rawMessagesCache.delete(key.id);
+    const upTo = ((lastMessages?.lastMessageTimestamp || 0) + 1) * 1000;
+    for (const id of jids) {
+      const cached = this._messagesCache.get(id);
+      if (cached) this._messagesCache.set(id, cached.filter((m) => deleteForMe ? m.id !== deleteForMe.key.id : new Date(m.timestamp).getTime() >= upTo));
+    }
+    const names = new Set(keys.map((key) => crypto.createHash("sha256").update(JSON.stringify(this._mediaKey(key))).digest("hex")));
+    for (const file of names.size ? await fs.promises.readdir(this.mediaDir) : []) {
+      if (names.has(file.replace(/^(?:thumb|media)_|\..*$/gu, ""))) await fs.promises.rm(path.join(this.mediaDir, file), { force: true });
+    }
+  }
+
   /** What tells one message from every other: the account, its chat, its sender and the sender's id for it. */
   _mediaKey(key = {}) {
     return [this.accountId, key.remoteJid || "", key.fromMe ? "me" : key.participant || "", key.id || ""];
@@ -934,7 +994,11 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     if (!conversationId || !mod || typeof mod !== "object") throw new Error("conversationId and mod are required");
     {
       const jid = conversationId.includes("@") ? conversationId : `${conversationId}@s.whatsapp.net`;
-      await this.sock.chatModify(mod, jid);
+      if (mod.delete) this._ownDelete = { jid, until: Date.now() + 10_000 };
+      // They are deleted on this computer already, so the copies go whatever WhatsApp answers.
+      try { await this.sock.chatModify(mod, jid); }
+      catch (error) { if (mod.delete) this._ownDelete = null; throw error; }
+      finally { if (mod.clear || mod.delete || mod.deleteForMe) await this._forgetDeleted(jid, mod).catch((err) => log.warn("Copies of deleted messages were not removed", { error: err?.message })); }
     }
     return { success: true, status: "server_acknowledged" };
   }
@@ -958,10 +1022,38 @@ export class WhatsAppBridgeEngine extends EventEmitter {
   }
 
   async groupParticipantsUpdate({ jid, participants, action }) {
-    if (this.sock?.groupParticipantsUpdate) {
-      const cleanParticipants = (participants || []).map(p => p.includes("@") ? p : `${p}@s.whatsapp.net`);
-      return await this.sock.groupParticipantsUpdate(jid, cleanParticipants, action);
-    }
+    if (this.status !== "connected" || !this.sock?.groupParticipantsUpdate) throw new Error("WhatsApp bridge not connected");
+    const cleanParticipants = (participants || []).map(p => p.includes("@") ? p : `${p}@s.whatsapp.net`);
+    const answer = await this.sock.groupParticipantsUpdate(jid, cleanParticipants, action);
+    if (!Array.isArray(answer)) return answer;
+    // WhatsApp can name a person by another address than the one asked with: `also` holds the others known here.
+    return answer.map(r => {
+      const id = this.stripDevice(r?.jid || ""), phone = r?.content?.attrs?.phone_number;
+      return { jid: r?.jid || null, status: String(r?.status ?? ""), also: [this._lidToPn.get(id), this._pnToLid.get(id), phone && this.stripDevice(phone)].filter(Boolean) };
+    });
+  }
+
+  /** Who is in a group, asked of WhatsApp now. Its refusal is the error (_getGroupMetadata hides it). */
+  async groupMembers({ jid }) {
+    if (this.status !== "connected" || !this.sock?.groupMetadata) throw new Error("WhatsApp bridge not connected");
+    const group = await this.sock.groupMetadata(jid);
+    const own = new Set([this.sock.user?.id, this.sock.user?.lid].filter(Boolean).map(id => this.stripDevice(id)));
+    const members = (group.participants || []).map(p => {
+      const ids = [p.id, p.phoneNumber, p.lid].filter(Boolean).map(id => this.stripDevice(id));
+      const phoneJid = ids.find(id => id.endsWith("@s.whatsapp.net")) || ids.map(id => this._lidToPn.get(id)).find(Boolean) || null;
+      const known = [phoneJid, ...ids].map(id => this._contactsStore.get(id)).find(Boolean);
+      return {
+        id: p.id, phone: phoneJid ? `+${this.stripDevice(phoneJid).split("@")[0]}` : null,
+        name: known?.name || known?.notify || known?.verifiedName || null,
+        admin: p.admin === "admin" || p.admin === "superadmin", isSelf: ids.some(id => own.has(id))
+      };
+    });
+    return { id: group.id, subject: group.subject || null, members };
+  }
+
+  async groupLeave({ jid }) {
+    if (this.status !== "connected" || !this.sock?.groupLeave) throw new Error("WhatsApp bridge not connected");
+    await this.sock.groupLeave(jid);
     return { success: true };
   }
 
@@ -1191,6 +1283,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
         if (qr) {
           this.qrCode = qr;
           this.qrDataUrl = await this._generateQrDataUrl(qr);
+          await this._noteNewLink();
           this.status = "qr_ready";
           this.emit("qr-update", { qrCode: this.qrCode, qrDataUrl: this.qrDataUrl });
           this.emit("connection-state", { status: this.status, qrCode: this.qrCode, qrDataUrl: this.qrDataUrl });
@@ -1228,7 +1321,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
             name: socket.user?.name || "WhatsApp User",
             phone: (socket.user?.id || "").split(":")[0].split("@")[0]
           };
-          this.emit("connection-state", { status: this.status, user: this.user });
+          this.emit("connection-state", { status: this.status, user: this.user, newLink: this.newLink });
 
           // Fetch blocklist on connect
           if (typeof this.sock.fetchBlocklist === "function") {
@@ -1441,8 +1534,8 @@ export class WhatsAppBridgeEngine extends EventEmitter {
           isArchived: c.archived !== undefined ? Boolean(c.archived) : Boolean(existing.isArchived),
           isPinned,
           pinnedRank,
-          isMuted: c.muteEndTime !== undefined ? Boolean(c.muteEndTime) : Boolean(existing.isMuted),
-          muteUntil: c.muteEndTime || existing.muteUntil || null,
+          isMuted: c.muteEndTime !== undefined ? Boolean(Number(c.muteEndTime)) : Boolean(existing.isMuted),
+          muteUntil: c.muteEndTime !== undefined ? Number(c.muteEndTime) || null : existing.muteUntil || null,
           isBlocked: this._blocklist.has(jid) || this._blocklist.has(this._lidToPn.get(jid)) || this._blocklist.has(this._pnToLid.get(jid)),
           photoUrl
         };
@@ -1796,6 +1889,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
           if (Array.isArray(deletedJids)) {
             for (const jid of deletedJids) {
               this._chatsStore.delete(jid);
+              if (this._isOwnDelete(jid)) continue;
               this.emit("chat-deleted", { conversationId: jid });
             }
           }
@@ -2113,7 +2207,8 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     }
   }
 
-  _startSimulatedSession() {
+  async _startSimulatedSession() {
+    await this._noteNewLink();
     this.status = "qr_ready";
     this.qrCode = `appmage_wa_pair_${this.accountId}_${Date.now()}`;
     this.emit("qr-update", { qrCode: this.qrCode });
@@ -2497,7 +2592,7 @@ export class WhatsAppBridgeEngine extends EventEmitter {
     this.status = "connected";
     this.qrCode = null;
     this.user = { id: `${phone}@s.whatsapp.net`, name, phone };
-    this.emit("connection-state", { status: this.status, user: this.user });
+    this.emit("connection-state", { status: this.status, user: this.user, newLink: this.newLink });
     return this.getStatus();
   }
 }
@@ -2589,7 +2684,7 @@ export class WhatsAppBridgeServer {
     }
   }
 
-  async _handleRpcRequest(client, { id, method, params }) {
+  async _handleRpcRequest(client, { id, method, params, number }) {
     if (WA_DIAG) {
       // Provider-touching = issues a WhatsApp socket operation (not a pure
       // local store read). Used for the client-open-during-sync audit.
@@ -2598,7 +2693,7 @@ export class WhatsAppBridgeServer {
         "sendMessage", "sendMedia", "sendReaction", "pinMessage", "editMessage",
         "deleteMessage", "readMessages", "downloadMessageMedia", "sendPresence",
         "chatModify", "updateBlockStatus", "onWhatsApp", "createGroup",
-        "groupParticipantsUpdate", "groupUpdateSubject", "groupUpdateDescription",
+        "groupParticipantsUpdate", "groupMembers", "groupLeave", "groupUpdateSubject", "groupUpdateDescription",
         "groupInviteCode", "getProfilePicture", "requestOlderHistory",
         "getChats" /* triggers groupFetchAllParticipating + photo worker */,
         "getContacts" /* seeds photo worker */
@@ -2613,6 +2708,9 @@ export class WhatsAppBridgeServer {
       });
     }
     try {
+      // The session service may not know yet that another number was linked: what it sends is still the old one's.
+      const linked = String(this.engine?.user?.phone || "").replace(/[^0-9]/g, "");
+      if (number && linked && linked !== number) throw new Error("WhatsApp bridge not connected (state: another number is linked)");
       let result;
       switch (method) {
         case "pair":
@@ -2620,6 +2718,9 @@ export class WhatsAppBridgeServer {
           break;
         case "connect":
           result = await this.engine.connect();
+          break;
+        case "linkSettled":
+          result = await this.engine.linkSettled();
           break;
         case "disconnect":
           result = await this.engine.disconnect();
@@ -2683,6 +2784,12 @@ export class WhatsAppBridgeServer {
           break;
         case "groupParticipantsUpdate":
           result = await this.engine.groupParticipantsUpdate(params || {});
+          break;
+        case "groupMembers":
+          result = await this.engine.groupMembers(params || {});
+          break;
+        case "groupLeave":
+          result = await this.engine.groupLeave(params || {});
           break;
         case "groupUpdateSubject":
           result = await this.engine.groupUpdateSubject(params || {});

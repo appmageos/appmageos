@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import AudioFocusService, { FocusType } from "../src/server/services/AudioFocusService.js";
 import WakeActivationService from "../src/server/services/WakeActivationService.js";
+import { screenLock } from "./helpers/screen-lock.js";
 
 function createMockAppServer({ audioFocus, osConfig, appRegistry }) {
   const services = new Map();
@@ -10,7 +11,7 @@ function createMockAppServer({ audioFocus, osConfig, appRegistry }) {
 
   const socketEmits = [];
   return {
-    getService: async (name) => services.get(name) || null,
+    getService: async (name) => services.get(name) || (name === "DesktopWindowService" ? screenLock() : null),
     io: {
       emit: (event, payload) => socketEmits.push({ event, payload }),
     },

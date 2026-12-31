@@ -22,6 +22,7 @@ Before=appmage-initrd-etc-setup.service initrd-root-fs.target initrd-switch-root
 
 [Service]
 Type=oneshot
+UMask=0077
 RemainAfterExit=yes
 ExecStart=/usr/lib/appmage/appmage-initrd-var-unlock
 # The recovery-key prompt waits for as long as it takes (never emergency mode).

@@ -164,7 +164,7 @@ function mailService(fail) {
   const svc = new UnifiedMailService({});
   const rows = new Map();
   svc.storage = {
-    messages: new Map(),
+    messages: new Map(), accounts: rows, sqliteDb: { all: async () => [], get: async () => ({ n: 0 }) },
     async upsertAccount(a) { rows.set(a.id, { ...rows.get(a.id), ...Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)) }); },
   };
   svc.userAccountService = { listAccounts: () => accounts, getAccount: (id) => accounts.find((a) => a.id === id), getCredentials: async () => ({}), storeCredentials: async () => {} };
@@ -265,22 +265,16 @@ test("WhatsApp bridge: reconnects back off to 5 minutes, pause offline, and retr
   assert.equal(starts, 1);
 });
 
-test("WhatsApp manager: a repeated 'disconnected' writes the accounts file and tells the UI once", async () => {
-  const account = { id: "wa1", health: "connected" };
-  let saves = 0;
-  const events = [];
-  const appServer = {
-    io: { emit: (event) => events.push(event) },
-    getService: async (name) => (name === "UserAccountService" ? { getAccount: () => account, _saveAccounts: async () => { saves += 1; } } : null),
-  };
-  const manager = new WhatsAppBridgeManager(appServer);
-  for (let i = 0; i < 5; i++) await manager._handleBridgeDisconnected("wa1", { status: "disconnected" });
-  assert.equal(saves, 1);
-  assert.equal(events.filter((e) => e === "online-accounts-changed").length, 1);
-  assert.equal(account.health, "disconnected", "a network loss is not 'sign in again'");
-  await manager._handleBridgeDisconnected("wa1", { status: "logged_out" });
-  assert.equal(saves, 2);
-  assert.equal(account.health, "action_required");
+test("WhatsApp manager: a lost connection never changes whether the account is in use; each report is passed on", async () => {
+  // As UserAccountService hands accounts out: copies that can't be changed.
+  const said = [], events = [], account = Object.freeze({ id: "wa1", health: "connected" });
+  const manager = new WhatsAppBridgeManager({
+    io: { emit: (event, data) => events.push([event, data.connection]) },
+    getService: async (name) => (name === "UserAccountService" ? { getAccount: () => account, setConnection: async (id, state) => { said.push(state); } } : null),
+  });
+  for (const status of ["disconnected", "disconnected", "logged_out"]) await manager._handleBridgeDisconnected("wa1", { status });
+  assert.deepEqual(said, ["disconnected", "disconnected", "logged_out"]);
+  assert.deepEqual(events, said.map((state) => ["online-accounts-changed", state]));
 });
 
 test("WhatsApp manager relays offline and online to every running bridge", async () => {

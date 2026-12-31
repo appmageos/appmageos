@@ -6,7 +6,7 @@ author: architecture-team
 date: 2026-07-13
 guide: architecture
 version: 0.3.0
-last_updated: 2026-12-24
+last_updated: 2026-12-26
 maturity: concept
 ---
 
@@ -262,7 +262,9 @@ initialization has one maintained entry point.
 
 Physical sessions continue through UWSM. Private sessions launch Wayfire
 directly under their PAM/logind session and are supervised by
-`appmage-remote-session@.service`. UWSM deliberately binds compositors to a
+`appmage-remote-session@.service`. The launcher notes that Wayfire's process in the
+runtime folder, and `appmage-log-out`, which every Log out runs, ends it; for any
+other desktop it runs `uwsm stop`. UWSM deliberately binds compositors to a
 foreground VT, while a headless private session has no VT. The launcher makes
 this distinction from `APPMAGE_REMOTE_SESSION_ID`, leaving the physical
 greetd/UWSM path unchanged.
@@ -425,6 +427,14 @@ After successful PAM authentication:
    connection, and negotiates the real PipeWire desktop/audio streams;
 6. `pam_open_session` remains active for the desktop lifetime and
    `pam_close_session` runs only after the headless session exits.
+
+**A private desktop starts on a computer without 3D graphics too.** Before the
+session starts, `appmage-remote-pam-session` makes a small buffer on each
+graphics card, as the person and in a process of its own with a limit of five
+seconds. The compositor gets the first card that gives one. If none does, it
+draws with the processor (`WLR_RENDERER=pixman`). A card that can be opened says
+nothing: the card of a virtual machine without 3D opens and then refuses every
+buffer. `tests/root1/test_remote_renderer.py` holds this.
 
 Authentication is rate-limited per remote session. Passwords are never placed
 in process arguments, descriptors, environment variables, logs, databases, or
@@ -801,7 +811,7 @@ connects sooner and the computer does no work for a picture nobody sees.
   start of the worker, and never allows the login screen: the named user must be the one signed in at
   the screen.
 - **What it carries:** the `appmage-input` and `appmage-pointer` data channels, with the messages
-  described in [MageLink](../magelink-connector-app.md) §9.1. No video, sound, microphone, camera
+  described in the MageLink design (`magelink-connector-app.md`) §9.1. No video, sound, microphone, camera
   or clipboard. `worker-ready` says so (`video`, `audio`, `clipboard`, `cameraIn`: false).
 - **Beside other sessions:** opening or closing a `shadow` or `virtual` session leaves input
   sessions alone, and an input session never closes, resizes or replaces one of those.
@@ -964,6 +974,12 @@ Input requirements:
   wheel, and keyboard transitions remain reliable and ordered on
   `appmage-input`. The input unit runs at a higher scheduler priority than the
   media unit so software encoding cannot starve control delivery.
+- **A button is pressed where its message says.** The two channels have no common order, so a tap's
+  press can arrive before the motion that led to it, and motion older than a button is dropped. So
+  `appmage-streamd` first moves the pointer to the `normalizedX`/`normalizedY` of every
+  `pointer-button`. A button without them (a touchpad's) works where the pointer is. The viewer also
+  sends the place of a button, a wheel turn, a scroll or a pinch ahead of it on `appmage-input`, which
+  repairs computers with an older `appmage-streamd`.
 - `appmage-remote-inputd` normalizes those values through
   `zwlr_virtual_pointer_v1_motion_absolute`. Shadow mode must not forward CSS
   pixels to Wayfire `stipc/move_cursor`, whose coordinates are compositor-space

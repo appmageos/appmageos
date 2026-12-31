@@ -3,7 +3,7 @@ title: Unified Transient Surface Architecture
 description: Typed lifecycle, caching, placement, focus, and performance contract for every web-authored surface rendered above native application WebViews.
 guide: architecture
 version: 0.3.0
-last_updated: 2026-12-16
+last_updated: 2026-12-26
 maturity: implemented
 ---
 
@@ -95,8 +95,21 @@ That is not an answer. See [Monitors](monitors.md), "A question is seen, or it w
 |---|---|---|
 | Passive | tooltip or noninteractive preview | Must not take keyboard focus. |
 | Interactive | launcher, quick settings, menu, context menu, popover | One active instance; a new request replaces the previous generation. |
-| Modal | credential, permission, authentication, blocking dialog | One active instance; suspends interactive UI and rejects new interactive requests. |
-| Stacked | Quick Look over the launcher's file results or a file picker | One level above the surface showing now, which stays drawn but inert (no pointer, focus or keys; its `suspend()`/`resume()` hooks run) and hidden from screen readers. Escape, an outside click or its own close end only the stacked surface; the one under it is active again with focus where it was. Any other request replaces both; a server close of the surface underneath closes both. With nothing showing it opens like any other surface. (`OverlayStack.js`.) |
+| Modal | credential, permission, authentication, blocking dialog | One active instance; closes the interactive surface showing; one opened later only covers it for a while (below). |
+| Stacked | Quick Look over the launcher's file results or a file picker | One level above the surface showing now, which stays drawn but inert (no pointer, focus or keys; its `suspend()`/`resume()` hooks run) and hidden from screen readers. Escape, an outside click or its own close end only the stacked surface; the one under it is active again with focus where it was. Any other request replaces both (a modal one only steps aside); a server close of the surface underneath closes both. With nothing showing it opens like any other surface. (`OverlayStack.js`.) |
+
+A question or a file window (lane "modal") is never replaced, because somebody waits for its answer.
+It lives as long as its asker: when the window that asked is closed it is taken away at once, and when the page crashed
+or its app was stopped within about three seconds (a live page may connect again in that time). That counts as "cancel"
+(`source-destroyed`, never a yes), also for a question still waiting behind another one, and the next one comes up.
+A window that is only hidden and a question of the system itself keep theirs (`desktop/TransientAskers.js`; the password
+window: `close_with_asker` in `bridge.rs`).
+A menu, a panel or the launcher opened meanwhile takes its place on the screen; the question keeps its
+state underneath and is shown again when that surface closes (`OverlayStack`, `hide`). For 400 ms after
+its return it only shows (inert, no focus), so the second half of a double click never answers it, and
+the repeats of a key held since before are dropped until that key is released. When the server ends the
+question, it closes, also in that time or while it is covered. The passphrase window
+(`keyring_prompt`) is the exception: it doesn't step aside, it closes and its answer is "no".
 
 All lanes share one WebView. Lanes are lifecycle/arbitration concepts, not
 additional native windows.

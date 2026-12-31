@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { IsolationError } from "./network-isolation.js";
 import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
+import { childInput } from "../../../../../user-session-server/src/runtime-kit/ChildInput.js";
 
 export const NETWORK_LOCK_DIR = "/run/appmage/machines";
 const NETWORK_NAME_RE = /^[a-z][a-z0-9-]{0,14}$/u;
@@ -28,7 +29,7 @@ export async function withNetworkFileLock(network, fn, { dir = NETWORK_LOCK_DIR,
   try {
     return await fn();
   } finally {
-    holder.stdin.end();
+    childInput(holder).end();
     await exited;
   }
 }

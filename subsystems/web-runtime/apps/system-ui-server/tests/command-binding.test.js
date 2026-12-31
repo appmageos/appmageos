@@ -51,6 +51,22 @@ test("invalid and failing observers do not leave bindings or unhandled failures"
   shared.destroy();
 });
 
+test("a control that stands for one of several things adds its own condition to the command's", async () => {
+  let ran = 0, command = true, mine = false;
+  const shared = contract(() => { ran++; }, undefined, () => command);
+  const owner = component(shared), own = element(), plain = element();
+  owner.bindCommand(own, { commandId: "test.run", enabled: () => mine });
+  owner.bindCommand(plain, { commandId: "test.run" });
+  assert.deepEqual([own.disabled, own.getAttribute("aria-disabled"), plain.disabled], [true, "true", false]);
+  own.events.get("click")({ preventDefault() {} }); await settle();
+  assert.equal(ran, 0, "a grey control does nothing");
+  mine = true; for (const listener of shared.listeners) listener();
+  assert.equal(own.disabled, false);
+  command = false; for (const listener of shared.listeners) listener();
+  assert.deepEqual([own.disabled, plain.disabled], [true, true]);
+  shared.destroy();
+});
+
 test("dynamic region replacement releases only its owned bindings and subscriptions", () => {
   const shared = contract(() => {});
   const owner = component(shared), inside = element(), outside = element();

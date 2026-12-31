@@ -6,6 +6,7 @@ pub mod private;
 pub mod spice;
 pub mod spice_ffi;
 pub mod portal;
+pub mod captures;
 pub mod geometry;
 pub mod monitors;
 pub mod repaint;

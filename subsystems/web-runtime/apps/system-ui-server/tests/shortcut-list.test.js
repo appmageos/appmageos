@@ -40,3 +40,9 @@ test("regression: words match whole words, so \"screenshot screen\" finds the wh
   assert.deepEqual(keysFor("screen record"), ["Super + Shift + R"]);
   assert.deepEqual(keysFor("screenshot window"), ["Alt + Print Screen"]);
 });
+
+test("the list names keys as they are printed on the person's keyboard", () => {
+  const files = (letters) => parseShortcuts("[command]\nbinding_files = <super> KEY_Q\ncommand_files = x", letters)[0].keys;
+  assert.equal(files({ KeyQ: "a" }), "Super + A");
+  assert.equal(files(), "Super + Q");
+});

@@ -16,15 +16,18 @@
 // approved in the conversation that started it (and that one's parents), for the same actions
 // and as long as they last there: "do this" approved once is not asked again by the helper the
 // Assistant hands it to (2026-12-04). Never the other way round.
+import { sinceStart } from "../../../../../user-session-server/src/runtime-kit/TimeSinceStart.js";
 import { runsOutside, targetsOf } from "./PermissionProfiles.js";
 import { bareLine, isPlainLine } from "./ShellLine.js";
 import { commandFolder, namesClimbingPath } from "./CommandFolder.js";
 import { resourceOf, describeResource } from "./ResourceScopes.js";
+import { coversFile } from "./ReplacedFiles.js";
+import { realOperations } from "./RealOperation.js";
 
 const MAX_UNTIL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** The lifetime the Assistant inferred, cleaned: {type: "task"|"conversation"|"until", until?}. */
-export function normalizeLifetime(lifetime, now = Date.now()) {
+export function normalizeLifetime(lifetime, now = Date.now()) { // time of day: a person named it
   const type = typeof lifetime === "string" ? lifetime : lifetime?.type;
   if (type === "conversation") return { type: "conversation" };
   if (type === "until") {
@@ -54,6 +57,7 @@ const sameLine = (line) => (isPlainLine(line) && !/['"]/u.test(line) ? line.repl
 /** Why an approval given up front could not cover this call, with what to do instead, or null. */
 export function notPlannable(toolName, args = {}) {
   if (namesClimbingPath(toolName, args)) return { reason: "Names a path with \"..\", which can lead to another file than it reads.", fix: "Write the whole path without \"..\"." };
+  if (realOperations(toolName, args).some(({ id }) => id === "rpc:WorkflowRpc.approve")) return { reason: "A workflow is approved on a card of its own, which says what it reads.", fix: "Call it when you need it." };
   if (!["run_shell_command", "run_privileged"].includes(toolName)) return null;
   const { needed, folder } = commandFolder(toolName, args);
   return needed && !folder ? { reason: "What it does depends on the folder it runs in, which is not given.", fix: "Pass cwd (the whole path of the folder) here and in the call." } : null;
@@ -105,22 +109,35 @@ export function normalizePlanItems(items, settle = null) {
 }
 
 export class PlanApprovals {
-  constructor({ now = () => Date.now() } = {}) {
+  constructor({ now = () => Date.now(), since = sinceStart } = {}) { // time of day: with `since`
     this.now = now;
+    this.since = since;
     this.byThread = new Map(); // threadId -> Map(key -> { lifetime, byUser })
     this.held = new Map(); // `${threadId}:${toolCallId}` -> items the reviewer allowed while the card waits
     this.parents = new Map(); // sub-agent threadId -> the threadId that started it
     this.resources = new Map(); // threadId -> Map(`${kind}\u0000${id}` -> { lifetime, byUser }) (ResourceScopes)
+    this.folders = new Map(); // threadId -> [{ folder, deep }]: one yes for changing the files in it, for this task (ReplacedFiles)
+    this.written = new Map(); // threadId -> Map(file -> state): what the Assistant wrote in this task
     this.created = new Map(); // threadId -> Set(`${kind}\u0000${id}`): resources this conversation created
   }
+
+  /** A lifetime until a named time, with its end measured from the computer's start: a clock set back never makes it longer. */
+  _measured(lifetime) {
+    return lifetime.type === "until" && lifetime.endsAt === undefined ? { ...lifetime, endsAt: this.since() + lifetime.until - this.now() } : lifetime;
+  }
+
+  /** An entry that is over neither outlasts a new approval nor lends it anything. */
+  _live(entry) { return entry && !this._over(entry) ? entry : undefined; }
+
+  _over({ lifetime }) { return lifetime.type === "until" && (lifetime.until <= this.now() || lifetime.endsAt <= this.since()); }
 
   /** Approve the changes to resources this task creates ([{kind, id}], ResourceScopes). */
   grantResources(threadId, resources, { byUser, lifetime = { type: "task" } }) {
     const map = this.resources.get(threadId) || new Map();
     for (const { kind, id } of resources) {
       const key = `${kind}\u0000${id}`;
-      const prior = map.get(key);
-      map.set(key, { lifetime: longer(prior?.lifetime, lifetime), byUser: byUser || prior?.byUser === true });
+      const prior = this._live(map.get(key));
+      map.set(key, { lifetime: longer(prior?.lifetime, this._measured(lifetime)), byUser: byUser || prior?.byUser === true });
     }
     this.resources.set(threadId, map);
     return lifetime;
@@ -140,17 +157,40 @@ export class PlanApprovals {
     const r = resourceOf(toolName, args);
     if (!r) return null;
     const key = `${r.kind}\u0000${r.id}`;
-    const now = this.now();
     let grant = null, owned = false;
     const seen = new Set();
     for (let id = threadId; id && !seen.has(id) && seen.size < 8; id = this.parents.get(id)) {
       seen.add(id);
       const entry = this.resources.get(id)?.get(key);
-      if (entry && (entry.lifetime.type !== "until" || entry.lifetime.until > now)) grant = grant || entry;
+      if (entry && !this._over(entry)) grant = grant || entry;
       if (this.created.get(id)?.has(key)) owned = true;
     }
     // Creating it is covered; changing it only once this conversation created it.
     return grant && (r.creates || owned) ? { ...grant, resource: { kind: r.kind, id: r.id } } : null;
+  }
+
+  /** This thread and the ones that started it. */
+  *_line(threadId) {
+    const seen = new Set();
+    for (let id = threadId; id && !seen.has(id) && seen.size < 8; id = this.parents.get(id)) { seen.add(id); yield id; }
+  }
+
+  /** A yes to changing one file covers its folder until the task is done (ReplacedFiles.folderOfYes). */
+  grantFolder(threadId, yes) { this.folders.set(threadId, [...(this.folders.get(threadId) || []), yes]); }
+  coversFolder(threadId, file, own) {
+    for (const id of this._line(threadId)) if (this.folders.get(id)?.some((yes) => coversFile(yes, file, own))) return true;
+    return false;
+  }
+
+  /** What the Assistant wrote in this task, and as it left it: changing that again loses nothing of the person's. */
+  noteWritten(threadId, file, state) {
+    const files = this.written.get(threadId) || new Map();
+    files.set(file, state);
+    this.written.set(threadId, files);
+  }
+  wrote(threadId, file, state) {
+    for (const id of this._line(threadId)) if (this.written.get(id)?.get(file) === state) return true;
+    return false;
   }
 
   /** A sub-agent's thread inherits its parent's approvals. */
@@ -163,9 +203,9 @@ export class PlanApprovals {
     for (const { tool, args } of items) {
       const key = actionKey(tool, args);
       if (!key) continue;
-      const prior = map.get(key);
+      const prior = this._live(map.get(key));
       const secret = tool.startsWith("secret_") || Object.keys(args?.secret_env || {}).length > 0; // never longer than the task, whatever the plan asked for
-      map.set(key, { lifetime: secret ? { type: "task" } : longer(prior?.lifetime, lifetime), byUser: byUser || prior?.byUser === true, ...(secret ? { secret } : {}), ...(runsOutside(tool, args) ? { outside: true } : {}) });
+      map.set(key, { lifetime: secret ? { type: "task" } : longer(prior?.lifetime, this._measured(lifetime)), byUser: byUser || prior?.byUser === true, ...(secret ? { secret } : {}), ...(runsOutside(tool, args) ? { outside: true } : {}) });
     }
     this.byThread.set(threadId, map);
     return lifetime;
@@ -173,6 +213,7 @@ export class PlanApprovals {
 
   /** The task is done: its task-long approvals end. */
   endTask(threadId, { secretsOnly = false } = {}) {
+    if (!secretsOnly) { this.folders.delete(threadId); this.written.delete(threadId); }
     const scoped = secretsOnly ? null : this.resources.get(threadId);
     if (scoped) { for (const [key, entry] of scoped) if (entry.lifetime.type === "task") scoped.delete(key); if (!scoped.size) this.resources.delete(threadId); }
     const map = this.byThread.get(threadId);
@@ -205,18 +246,17 @@ export class PlanApprovals {
   _listedHere(threadId, toolName, args, byUserOnly) {
     const map = this.byThread.get(threadId);
     if (!map) return null;
-    const now = this.now();
-    for (const [key, entry] of map) if (entry.lifetime.type === "until" && entry.lifetime.until <= now) map.delete(key);
+    for (const [key, entry] of map) if (this._over(entry)) map.delete(key);
     const key = actionKey(toolName, args);
     const entry = key && map.get(key);
     return !entry || (byUserOnly && !entry.byUser) ? null : entry;
   }
 
   list(threadId) {
-    const now = this.now();
-    const live = ([, e]) => e.lifetime.type !== "until" || e.lifetime.until > now;
+    const live = ([, e]) => !this._over(e);
     return [...[...(this.byThread.get(threadId) || new Map()).entries()].filter(live)
       .map(([key, e]) => ({ action: key.replace("\u0000", ": ").replace(/\u0000/gu, ", "), lasts: describeLifetime(e.lifetime), byUser: e.byUser, ...(e.outside ? { checkedWhenItRuns: true } : {}) })),
+    ...(this.folders.get(threadId) || []).map(({ folder, deep }) => ({ action: `change files in ${folder}${deep ? " and its subfolders" : ""}`, lasts: describeLifetime({ type: "task" }), byUser: true })),
     ...[...(this.resources.get(threadId) || new Map()).entries()].filter(live)
       .map(([key, e]) => { const [kind, id] = key.split("\u0000"); return { action: describeResource({ kind, id }), lasts: describeLifetime(e.lifetime), byUser: e.byUser }; })];
   }
@@ -234,6 +274,8 @@ export class PlanApprovals {
     this.byThread.delete(threadId);
     this.resources.delete(threadId);
     this.created.delete(threadId);
+    this.folders.delete(threadId);
+    this.written.delete(threadId);
     this.parents.delete(threadId);
     for (const key of this.held.keys()) if (key.startsWith(`${threadId}:`)) this.held.delete(key);
   }

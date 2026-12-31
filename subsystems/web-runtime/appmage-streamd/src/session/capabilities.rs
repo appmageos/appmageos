@@ -45,7 +45,7 @@ impl SourceCapabilities {
             pointer: true,
             clipboard: true,
             // No cursor metadata channel: the portal capture asks for an embedded cursor
-            // (`shadow_capture_request`), so the pointer is painted into the frames even
+            // (`capture_request`), so the pointer is painted into the frames even
             // on hardware-cursor machines. xdg-desktop-portal-wlr offers hidden|embedded only.
             cursor: false,
             dynamic_resize: true, // Video scaling to match client viewport up to native output resolution

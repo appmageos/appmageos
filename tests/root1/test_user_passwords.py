@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, pathlib, sys, unittest
+import contextlib, json, pathlib, sys, unittest
 from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[2]; sys.path.insert(0, str(ROOT / "mkosi.extra/usr/lib/appmage"))
 from appmage_dbus_server import users
@@ -17,7 +17,9 @@ class FakeService:
 
 class UserPasswordTests(unittest.TestCase):
     def ops(self):
-        return users.UserOperations(FakeService())
+        ops = users.UserOperations(FakeService())
+        ops.account_change = contextlib.nullcontext  # the lock: test_last_administrator.py
+        return ops
 
     def test_a_persons_name_holds_no_markup(self):
         # The sign-in screen and other accounts show it.
@@ -51,10 +53,12 @@ class UserPasswordTests(unittest.TestCase):
         ops = self.ops()
         with mock.patch.object(ops, "inspect_record", side_effect=Exception("not homed")), \
                 mock.patch.object(users, "generate_password_hash", return_value="$y$local") as gen, \
-                mock.patch.object(ops, "run") as run:
+                mock.patch.object(users.subprocess, "run") as after, mock.patch.object(ops, "run") as run:
             ops.manage("password", "ravi", json.dumps({"password": "typed here"}), ":1.5")
         gen.assert_called_once_with("typed here")
         self.assertEqual(["usermod", "-p", "$y$local", "ravi"], run.call_args.args[0])
+        self.assertEqual([["faillock", "--user", "ravi", "--reset"]], [call.args[0] for call in after.call_args_list],
+                         "ten wrong ones before it don't keep the person out")
 
     def own(self, payload, verdict=None):
         """Someone changes the password of the account they are signed in to (not a homed one)."""
@@ -63,6 +67,7 @@ class UserPasswordTests(unittest.TestCase):
                 mock.patch.object(ops, "inspect_record", side_effect=Exception("not homed")), \
                 mock.patch.object(users, "generate_password_hash", return_value="$y$new"), \
                 mock.patch.object(users.password_check, "verify", return_value=verdict) as verify, \
+                mock.patch.object(users.subprocess, "run"), \
                 mock.patch.object(ops, "run") as run:
             try:
                 ops.manage("password", "ravi", json.dumps(payload), ":1.5")
@@ -117,6 +122,15 @@ class UserPasswordTests(unittest.TestCase):
                 mock.patch.object(ops, "update_record") as update:
             ops.update_password("ravi", {"password": "new one"})
         self.assertEqual(update.call_args.args[1]["privileged"]["hashedPassword"], ["$y$local"])
+
+    def test_a_reset_that_homed_does_not_show_yet_is_not_called_a_failure(self):
+        ops, waits = self.ops(), dbus.exceptions.DBusException("not confirmed", name=users.UNCONFIRMED)
+        with mock.patch.object(ops, "inspect_record", side_effect=lambda _u: {"userName": "ravi", "storage": "subvolume"}), \
+                mock.patch.object(users, "generate_password_hash", return_value="$y$local"), \
+                mock.patch.object(ops, "update_record", side_effect=waits):
+            with self.assertRaises(dbus.exceptions.DBusException) as caught:
+                ops.update_password("ravi", {"password": "new one"})
+        self.assertEqual(caught.exception.get_dbus_name(), users.UNCONFIRMED)
 
 
 if __name__ == "__main__":

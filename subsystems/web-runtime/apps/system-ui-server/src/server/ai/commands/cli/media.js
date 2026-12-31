@@ -1,7 +1,7 @@
 // `media`: playback in any app (MediaPlaybackRpc, MPRIS) and the media library, radio and playlists
 // (MediaRpc), one definition for os-cfg and the Assistant's `os` tool (CliGroup.js).
 import { z } from "zod";
-import { defineCliGroup, asksAgain } from "./CliGroup.js";
+import { defineCliGroup, asksAgain, covered } from "./CliGroup.js";
 import { playWords, radioTags, playlistNamed, stationStream, songSource } from "../packs/reach.js";
 
 const limit = (n) => z.number().int().positive().max(200).default(n);
@@ -16,9 +16,9 @@ export const MEDIA_CLI = defineCliGroup({
     // Live playback from every player (MPRIS), not only the Media app.
     status: { description: "What is playing right now in any app (title, artist, paused or playing, position)", risk: "read", effect: "read", quick: true, intents: ["what is playing", "what song is this", "what am i listening to"], to: () => ({ rpc: "MediaPlaybackRpc.nowPlaying", params: {} }) },
     history: { description: "Recently played, continue watching and the library", risk: "read", effect: "read", intents: ["recently played", "what did i listen to", "continue watching"], to: () => ({ rpc: "MediaRpc.getHomeState", params: {} }) },
-    pause: { allowance: asksAgain("changes what the person is listening to or watching"), description: "Pause what is playing (any app)", risk: "local-write", effect: "change", quick: true, intents: ["pause the music", "pause the video"], to: () => ({ rpc: "MediaPlaybackRpc.control", params: { action: "pause" } }) },
+    pause: { allowance: asksAgain("changes what the person is listening to or watching"), description: "Pause what is playing (any app)", risk: "local-write", effect: "change", quick: true, intents: ["pause the music", "turn the music off", "pause the video"], to: () => ({ rpc: "MediaPlaybackRpc.control", params: { action: "pause" } }) },
     resume: { allowance: asksAgain("changes what the person is listening to or watching"), description: "Resume playing", risk: "local-write", effect: "change", quick: true, intents: ["resume the music", "keep playing", "unpause"], to: () => ({ rpc: "MediaPlaybackRpc.control", params: { action: "play" } }) },
-    next: { allowance: asksAgain("changes what the person is listening to or watching"), description: "Skip to the next track or video", risk: "local-write", effect: "change", quick: true, intents: ["next song", "skip this song"], to: () => ({ rpc: "MediaPlaybackRpc.control", params: { action: "next" } }) },
+    next: { allowance: asksAgain("changes what the person is listening to or watching"), description: "Skip to the next track or video", risk: "local-write", effect: "change", quick: true, intents: ["next song", "play the next track", "skip this song"], to: () => ({ rpc: "MediaPlaybackRpc.control", params: { action: "next" } }) },
     previous: { allowance: asksAgain("changes what the person is listening to or watching"), description: "Previous track", risk: "local-write", effect: "change", intents: ["previous song", "go back a song"], to: () => ({ rpc: "MediaPlaybackRpc.control", params: { action: "previous" } }) },
     seek: { allowance: asksAgain("changes what the person is listening to or watching"), description: "Jump forward or back by seconds (negative goes back)", risk: "local-write", effect: "change", intents: ["skip ahead 30 seconds", "go back 10 seconds", "rewind a bit", "fast forward a minute", "jump forward"], examples: [{ cmd: "media seek -30" }], args: z.object({ seconds: z.number() }), positional: ["seconds"], to: (a) => ({ rpc: "MediaPlaybackRpc.control", params: { action: "seek", seconds: a.seconds } }) },
     radio: { description: "Find radio stations", risk: "read", effect: "read", flags: { limit: "-l, --limit <n>" }, intents: ["play the radio", "radio station", "fm"], args: z.object({ query: z.string().optional(), limit: limit(10) }), positional: ["query"], to: (a) => (a.query ? { rpc: "MediaRpc.searchRadio", params: { name: a.query, limit: a.limit } } : { rpc: "MediaRpc.getRadioHome", params: {} }) },
@@ -52,6 +52,6 @@ export const MEDIA_CLI = defineCliGroup({
         return { result: { ok: false, code: "NOTHING_TO_PLAY", error: `Nothing to play for "${a.query || "music"}": no playlist, library song or radio station matched. Say so; offer media radio to look for stations.` } };
       },
     },
-    scan: { description: "Scan ~/Music and ~/Videos into the media library", risk: "read", rpc: "scanLibrary", params: () => ({}) },
+    scan: { allowance: asksAgain("rewrites the library's own list"), description: "Scan ~/Music and ~/Videos into the media library", risk: "local-write", rpc: "scanLibrary", params: () => ({}) },
   },
 });

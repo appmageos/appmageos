@@ -11,11 +11,13 @@ ensure_subvolume() {
   if [[ -d "$path" && -n "$(find "$path" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
     mv "$path" "$seed"
     btrfs subvolume create "$path" >/dev/null
+    chmod 0755 "$path"
     cp -a "$seed"/. "$path"/
     rm -rf "$seed"
   else
     rmdir "$path" 2>/dev/null || true
     btrfs subvolume create "$path" >/dev/null
+    chmod 0755 "$path"
   fi
 }
 

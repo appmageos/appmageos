@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=Office
-Comment=Word Processor, Spreadsheets, and Presentations
+Comment=Documents, spreadsheets and PDF files
 Exec=/usr/bin/appmage-office %F
 Icon=appmage-office
 Terminal=false
-Categories=Office;WordProcessor;Spreadsheet;Presentation;
-MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/vnd.oasis.opendocument.text;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.oasis.opendocument.spreadsheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.ms-powerpoint;application/vnd.oasis.opendocument.presentation;text/plain;text/csv;
+Categories=Office;WordProcessor;Spreadsheet;
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.ms-excel.sheet.macroenabled.12;application/vnd.ms-excel.sheet.macroEnabled.12;application/vnd.oasis.opendocument.spreadsheet;application/pdf;text/csv;text/tab-separated-values;text/plain;
 StartupNotify=true

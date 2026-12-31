@@ -1,5 +1,7 @@
 import { escapeHtml } from "@appmage/app-sdk";
-import { dropPosition, dropped, isPlaced, logicalSize, mainMonitorName, movedTo, rectOf, tidy } from "../displayArrangement.js";
+import { currentMonitors, dropPosition, dropped, followsWindow, isPlaced, isWindow, logicalSize, mainMonitorName, movedTo, rectOf, tidy } from "@appmage/app-sdk/presets";
+import { NightLightSection } from "./NightLightSection.js";
+import { failureText } from "../OperationError.js";
 
 const CANVAS_WIDTH = 460;
 const CANVAS_HEIGHT = 240;
@@ -9,18 +11,7 @@ const SNAP_PX = 10;
 const DRAG_START_PX = 4;
 const ARROWS = Object.freeze({ ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" });
 
-/** The monitors as they are now; a switched-off one as it was saved, since it has no mode or place. */
-export function currentMonitors(displays, saved = []) {
-  return (displays || []).map((d) => {
-    const kept = saved.find((m) => m.name === d.name) || {};
-    const running = d.currentMode ? (d.currentRefresh ? `${d.currentMode}@${d.currentRefresh}` : d.currentMode) : null;
-    const fallback = kept.mode || d.preferredMode || d.modes?.[0]?.mode || "1280x720";
-    const mirror = typeof kept.mirror === "string" && kept.mirror && displays.some((o) => o.name === kept.mirror && o.enabled) ? { mirror: kept.mirror } : {};
-    const from = d.enabled && !mirror.mirror ? d : { position: d.position, transform: d.transform, scale: d.scale, ...kept };
-    return { name: d.name, enabled: mirror.mirror ? true : d.enabled !== false, mode: from === d ? running || fallback : fallback,
-      position: from.position || "0,0", transform: from.transform || "normal", scale: Number(from.scale) || 1, ...mirror };
-  });
-}
+export { currentMonitors };
 
 export default class DisplayPanel {
   get log() {
@@ -31,6 +22,7 @@ export default class DisplayPanel {
   static label = "Display";
   static icon = "bi bi-display";
   static position = 30;
+  static asksToKeep = true;
   static adminOnly = false;
   static immediate = false;
   /** A display change applies at once, then reverts by itself unless kept within this many seconds. */
@@ -40,6 +32,8 @@ export default class DisplayPanel {
     this.revertSeconds = DisplayPanel.REVERT_SECONDS;
     this.selectedMonitorIndex = 0;
     this.showAllRefreshRates = false;
+    this.panelsOn = [];
+    this.pictures = [];
     this.initialDisplaySettings = null;
   }
 
@@ -52,19 +46,12 @@ export default class DisplayPanel {
 
   async render(shell, container) {
     this.shell = shell;
-    try {
-      const dispRes = await shell.rpc("OSConfigurationRpc.getDisplays");
-      shell.displays = Array.isArray(dispRes) ? dispRes : (dispRes?.displays || dispRes?.monitors || []);
-    } catch (err) {
-      this.log.warn("Failed to query displays:", err);
-      shell.displays = [];
-    }
+    // Not caught: a page without screens could be saved over the person's arrangement.
+    const dispRes = await shell.rpc("OSConfigurationRpc.getDisplays");
+    shell.displays = Array.isArray(dispRes) ? dispRes : (dispRes?.displays || dispRes?.monitors || []);
+    shell.settings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "display" }) || {};
 
-    try {
-      shell.settings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "display" }) || {};
-    } catch (err) {
-      shell.settings = {};
-    }
+    this.panelsOn = (await shell.rpc("OSConfigurationRpc.getPanels").catch(() => null))?.monitors || [];
 
     // What the screens show now, not what was saved: the saved list may be of other monitors.
     shell.settings.monitors = currentMonitors(shell.displays, shell.settings.monitors || []);
@@ -73,8 +60,77 @@ export default class DisplayPanel {
       this.initialDisplaySettings = JSON.parse(JSON.stringify(shell.settings));
     }
 
+    this.nightLight ||= new NightLightSection({ shell, panel: this });
+    await this.nightLight.load();
     this.renderDisplayContent(shell, container);
     this.followMonitors(shell, container);
+    // Not waited for: a monitor takes a moment to answer about its brightness.
+    this.loadPictures(shell, container);
+  }
+
+  /** What each monitor's picture can do. The rows appear when it is known, and only the ones the monitor can. */
+  async loadPictures(shell, container) {
+    this.pictures = (await shell.rpc("OSConfigurationRpc.getMonitorPicture", {}).catch((error) => {
+      this.log.warn("What the displays can show is not known", { error: error?.message });
+      return null;
+    }))?.monitors || [];
+    const place = container.querySelector?.("#mon-picture");
+    if (!place) return;
+    place.innerHTML = this.pictureRows(shell);
+    this.bindPicture(shell, container);
+  }
+
+  pictureRows(shell) {
+    const monitor = shell.settings.monitors?.[this.selectedMonitorIndex];
+    const now = this.pictures.find((p) => p.monitor === monitor?.name);
+    if (!now || monitor.enabled === false) return "";
+    const note = (text) => `<span data-i18n="${text}" style="font-size: var(--os-text-2xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${shell.t(text)}</span>`;
+    const toggle = (id, label, on, detail, atOnce) => `
+      <div class="settings-row" ${atOnce ? "data-settings-view" : ""}>
+        <div style="display: flex; flex-direction: column;"><span data-i18n="${label}">${shell.t(label)}</span>${note(detail)}</div>
+        <label class="settings-switch">
+          <input class="settings-checkbox" type="checkbox" id="${id}" aria-label="${shell.t(label)}" ${atOnce ? "data-settings-view" : ""} ${on ? "checked" : ""}>
+          <span></span>
+        </label>
+      </div>`;
+    return `
+      ${now.brightness.supported ? `
+      <div class="settings-row" data-settings-view>
+        <span data-i18n="Brightness">${shell.t("Brightness")}</span>
+        <div style="display: flex; align-items: center; gap: 8px; flex: 1; max-width: 260px;">
+          <input type="range" class="win-range" id="mon-brightness" data-settings-view min="0" max="100" value="${Number(now.brightness.percent) || 0}" aria-label="${shell.t("Brightness")}" style="flex: 1; min-width: 0; accent-color: var(--os-accent, var(--bs-primary));">
+          <output id="mon-brightness-value" data-i18n-skip style="min-width: 5ch; text-align: end;">${Number(now.brightness.percent) || 0}%</output>
+        </div>
+      </div>` : ""}
+      ${this.pictures.length > 1 ? toggle("mon-night-light", "Night light on this display", now.nightLight, "Warmer colours here while night light is on.", true) : ""}
+      ${now.vrr.supported ? toggle("mon-vrr", "Variable refresh rate", monitor.vrr, "The display follows the speed of games and videos.") : ""}
+      ${now.tenBit.supported ? toggle("mon-ten-bit", "10-bit colour (experimental)", monitor.tenBit, "Smoother colour gradients. Turn it off if the picture flickers.") : ""}`;
+  }
+
+  bindPicture(shell, container) {
+    const monitor = shell.settings.monitors?.[this.selectedMonitorIndex];
+    const find = (id) => container.querySelector(`#${id}`);
+    for (const [id, key] of [["mon-vrr", "vrr"], ["mon-ten-bit", "tenBit"]]) {
+      find(id)?.addEventListener("change", (e) => { if (e.target.checked) monitor[key] = true; else delete monitor[key]; });
+    }
+    find("mon-night-light")?.addEventListener("change", (e) => this.choosePicture(shell, container, monitor.name, { nightLight: e.target.checked }));
+    const slider = find("mon-brightness");
+    const show = () => { find("mon-brightness-value").textContent = `${slider.value}%`; };
+    slider?.addEventListener("input", show);
+    // On release: each value takes the monitor a moment, and it keeps them in memory that wears.
+    slider?.addEventListener("change", () => this.choosePicture(shell, container, monitor.name, { brightness: Number(slider.value) }));
+  }
+
+  /** Applied at once, like the volume: no part of what Keep and Revert ask about. */
+  async choosePicture(shell, container, name, change) {
+    const result = await shell.rpc("OSConfigurationRpc.setMonitorPicture", { monitor: name, ...change }).catch((error) => ({ ok: false, error: error?.message }));
+    if (result?.ok) {
+      this.pictures = this.pictures.map((p) => (p.monitor === name ? { ...p, nightLight: result.nightLight, brightness: result.brightness } : p));
+      return;
+    }
+    this.log.warn("The picture of a display was not changed", { error: result?.error });
+    shell.showStatus?.(shell.t("The display did not take this change"), "error");
+    await this.loadPictures(shell, container);
   }
 
   /** A monitor plugged in or removed while the page is open: show the new set. */
@@ -90,6 +146,7 @@ export default class DisplayPanel {
   }
 
   destroy() {
+    this.nightLight?.destroy();
     if (this._onDisplays) this._socket?.off?.("displays-changed", this._onDisplays);
     this._onDisplays = null;
   }
@@ -160,6 +217,9 @@ export default class DisplayPanel {
         }
       }
       modesList = Array.from(bestByResolution.values());
+      // The rate in use is always in the list; otherwise another one was shown as if it were active.
+      const current = allModes.find((m) => `${m.mode}@${m.refresh}` === selectedMon?.mode);
+      if (current && !modesList.includes(current)) modesList.splice(modesList.findIndex((m) => m.mode === current.mode) + 1, 0, current);
     }
 
     container.innerHTML = `
@@ -176,7 +236,7 @@ export default class DisplayPanel {
         ${selectedMon ? `
           <div class="monitor-details-subpanel" style="display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--os-border-color, var(--bs-border-color)); padding-top: 16px;">
             <h4 style="margin: 0; font-size: var(--os-text-base); font-weight: 700; color: var(--os-text-primary, var(--bs-heading-color)); display: flex; align-items: center; gap: 8px;">
-              <i class="bi bi-display"></i> <span data-i18n="Selected:">${shell.t("Selected:")}</span> ${escapeHtml(selectedMon.name)}
+              <i class="bi bi-display"></i> <span data-i18n="Selected:">${shell.t("Selected:")}</span> <span data-i18n-skip>${escapeHtml(selectedMon.name)}</span>
             </h4>
 
             <div class="settings-row">
@@ -207,14 +267,19 @@ export default class DisplayPanel {
                   </select>
                 </div>` : ""}` : ""}
 
+            ${this.panelRows(shell, selectedMon.name)}
+
+            <div id="mon-picture" style="display: flex; flex-direction: column; gap: 16px;">${this.pictureRows(shell)}</div>
+
             <div class="mon-config-fields ${!isPlaced(selectedMon) ? 'locked-group' : ''}" style="display: flex; flex-direction: column; gap: 12px; ${!isPlaced(selectedMon) ? 'opacity: 0.5; pointer-events: none;' : ''}">
               <div class="settings-row">
                 <span data-i18n="Resolution & Refresh Rate">${shell.t("Resolution & Refresh Rate")}</span>
                 <select class="settings-select form-select" id="mon-mode" style="max-width: 260px;">
+                  ${isWindow(selectedMon) ? `<option value="window" data-i18n="Size of the window" ${followsWindow(selectedMon) ? 'selected' : ''}>${shell.t("Size of the window")}</option>` : ""}
                   ${modesList.map(m => {
                     const displayStr = `${m.mode} @ ${Number(m.refresh).toFixed(2)} Hz` + (m.preferred ? ` (${shell.t("Preferred")})` : "");
                     const val = `${m.mode}@${m.refresh}`;
-                    return `<option value="${escapeHtml(val)}" ${selectedMon.mode === val || selectedMon.mode === m.mode ? 'selected' : ''}>${escapeHtml(displayStr)}</option>`;
+                    return `<option value="${escapeHtml(val)}" ${followsWindow(selectedMon) ? '' : selectedMon.mode === val || (selectedMon.mode === m.mode && !modesList.slice(0, modesList.indexOf(m)).some((other) => other.mode === m.mode)) ? 'selected' : ''}>${escapeHtml(displayStr)}</option>`;
                   }).join("")}
                   ${modesList.length === 0 ? `<option value="1280x720@60" data-i18n="1280x720 @ 60.00 Hz">1280x720 @ 60.00 Hz</option>` : ''}
                 </select>
@@ -259,9 +324,43 @@ export default class DisplayPanel {
           </div>
         ` : ''}
       </div>
+      <div class="settings-group glass" id="night-light-section"></div>
     `;
 
+    this.nightLight?.attach(container.querySelector("#night-light-section"));
     this.bindEvents(shell, container);
+  }
+
+  /** Which panels the monitor has and what its dock lists: saved at once, no part of the arrangement that is kept or undone. */
+  panelRows(shell, name) {
+    const now = this.panelsOn.find((m) => m.monitor === name);
+    if (!now) return "";
+    const options = (value, choices) => choices.map(([id, label]) => `<option value="${id}" data-i18n="${label}" ${id === value ? "selected" : ""}>${shell.t(label)}</option>`).join("");
+    const row = (id, label, value, choices) => `
+      <div class="settings-row" data-settings-view>
+        <span data-i18n="${label}">${shell.t(label)}</span>
+        <select class="settings-select form-select" id="${id}" aria-label="${shell.t(label)}" style="max-width: 260px;">${options(value, choices)}</select>
+      </div>`;
+    return `
+      ${now.main ? "" : row("mon-panels", "Panels on this display", now.panels, [["same", "Same as the main display"], ["none", "No panels"], ["own", "Its own panels"]])}
+      ${now.panels === "none" ? "" : row("mon-dock-windows", "The dock shows", now.dockWindows, [["all", "The windows of all displays"], ["monitor", "Only this display's windows"]])}
+      ${now.panels === "own" ? `
+      <div class="settings-row">
+        <span data-i18n="Position, size and applets">${shell.t("Position, size and applets")}</span>
+        <button class="settings-btn" id="mon-edit-panels" data-i18n="Change panels">${shell.t("Change panels")}</button>
+      </div>` : ""}`;
+  }
+
+  async choosePanels(shell, container, change) {
+    const monitor = shell.settings.monitors[this.selectedMonitorIndex].name;
+    const result = await shell.rpc("OSConfigurationRpc.setMonitorPanels", { monitor, ...change }).catch((error) => ({ ok: false, error: error?.message }));
+    if (!result?.ok) {
+      this.log.warn("The panels of a display were not changed", { error: result?.error });
+      shell.showStatus?.(shell.t("The panels could not be changed"), "error");
+    }
+    this.panelsOn = (await shell.rpc("OSConfigurationRpc.getPanels").catch(() => null))?.monitors || this.panelsOn;
+    this.renderDisplayContent(shell, container);
+    container.querySelector(change.panels ? "#mon-panels" : "#mon-dock-windows")?.focus?.();
   }
 
   async bindEvents(shell, container) {
@@ -316,6 +415,15 @@ export default class DisplayPanel {
       change(e.target.value ? { mirror: e.target.value } : {});
     });
 
+    container.querySelector("#mon-panels")?.addEventListener("change", (e) => this.choosePanels(shell, container, { panels: e.target.value }));
+    container.querySelector("#mon-dock-windows")?.addEventListener("change", (e) => this.choosePanels(shell, container, { dockWindows: e.target.value }));
+    container.querySelector("#mon-edit-panels")?.addEventListener("click", () => {
+      sessionStorage.setItem("settings.dock.monitor", selectedMon.name);
+      shell.openPanel("dock");
+    });
+
+    this.bindPicture(shell, container);
+
     const monEnabled = container.querySelector("#mon-enabled");
     if (monEnabled && selectedMon) {
       monEnabled.addEventListener("change", (e) => {
@@ -326,7 +434,8 @@ export default class DisplayPanel {
     const monMode = container.querySelector("#mon-mode");
     if (monMode && selectedMon) {
       monMode.addEventListener("change", (e) => {
-        change({ mode: e.target.value });
+        const { value } = e.target;
+        change(value === "window" ? { ownSize: undefined } : { mode: value, ...(isWindow(selectedMon) ? { ownSize: true } : {}) });
       });
     }
 
@@ -396,11 +505,27 @@ export default class DisplayPanel {
 
   async save(shell) {
     const previousSettings = JSON.parse(JSON.stringify(this.initialDisplaySettings || { monitors: [] }));
-    await shell.rpc("OSConfigurationRpc.saveSettings", {
-      name: "display",
-      settings: shell.settings
-    });
+    this.sendBack = () => { shell.rpc("OSConfigurationRpc.saveSettings", { name: "display", settings: previousSettings }).catch(() => {}); };
+    try {
+      await shell.rpc("OSConfigurationRpc.saveSettings", {
+        name: "display",
+        settings: shell.settings
+      });
+    } catch (error) {
+      // The arrangement that worked is still on the screens; the page reloads with it.
+      const reason = this.refusedText(error?.code || error?.error?.code || error?.message);
+      throw reason ? new Error(reason) : error;
+    }
     return this.showKeepDisplaySettingsModal(shell, previousSettings);
+  }
+
+  /** Why the graphics card did not take an arrangement, in words, or null. */
+  refusedText(code) {
+    switch (code) {
+      case "TOO_MANY_DISPLAYS": return this.t("The graphics card can't run one more display. Turn another one off first.");
+      case "DISPLAY_MODE_REFUSED": return this.t("The graphics card can't show this resolution and refresh rate with the displays that are on. Choose a lower one.");
+      default: return null;
+    }
   }
 
   showKeepDisplaySettingsModal(shell, previousSettings) {
@@ -447,6 +572,7 @@ export default class DisplayPanel {
       }, 1000);
 
       const cleanupAndKeep = () => {
+        this._unanswered = null;
         clearInterval(interval);
         document.removeEventListener("keydown", keydownHandler);
         modal.remove();
@@ -459,6 +585,7 @@ export default class DisplayPanel {
       };
 
       const cleanupAndRevert = async () => {
+        this._unanswered = null;
         clearInterval(interval);
         document.removeEventListener("keydown", keydownHandler);
         modal.remove();
@@ -472,13 +599,16 @@ export default class DisplayPanel {
           });
           shell.showStatus?.(this.t("Display settings reverted."), "success");
         } catch (err) {
-          shell.showStatus?.(`${this.t("Revert failed")}: ${err.message}`, "error");
+          this.log.warn("Display settings not put back", { error: err?.message });
+          const text = failureText(err, this.t("The earlier display settings could not be put back"), (key, params) => this.t(key, params));
+          shell.changeSaver?.noteFailure?.(text, "NOT_TAKEN_BACK");
+          shell.showStatus?.(text, "error");
         }
 
         const root = document.querySelector(".os-settings-shell");
         shell.changeSaver?.cancel?.(); // the page is reloaded with the kept values: nothing else waits to save
         if (root && shell.loadTabSettings) {
-          await shell.loadTabSettings(root);
+          await shell.loadTabSettings(root, { insideSave: true });
         }
         resolve(false);
       };
@@ -490,6 +620,16 @@ export default class DisplayPanel {
         if (e.key === "Escape") cleanupAndRevert();
       };
       document.addEventListener("keydown", keydownHandler);
+      this._unanswered = cleanupAndRevert;
+      if (this._leaving) cleanupAndRevert();
     });
   }
+
+  /** The window closes: nobody answers the question any more, so the settings from before come back, now or when the save is through. */
+  async takeBackUnanswered() {
+    this._leaving = true;
+    await this._unanswered?.();
+  }
+
+  staysOpen() { this._leaving = false; }
 }

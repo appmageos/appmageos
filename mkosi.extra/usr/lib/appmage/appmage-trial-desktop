@@ -1,0 +1,82 @@
+#!/usr/bin/python3 -I
+"""The desktop of a trial in a container. For the host's machine agent, through Incus:
+
+    appmage-trial-desktop open|reconnect|resize|close     what it has to know as one JSON object on standard input
+    appmage-trial-desktop run SESSION                     the unit appmage-trial-desktop@SESSION.service
+    appmage-trial-desktop signing-in                      asked by /etc/pam.d/appmage-remote: 0 only while the unit signs in
+    appmage-trial-desktop lock                            the account can't be signed in with a password any more
+
+One JSON object is the answer: {"ok": true, "state"} or {"ok": false, "code"}. Never a password, a token or a person's text.
+"""
+import json
+import logging
+import pathlib
+import signal
+import subprocess
+import sys
+import types
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from appmage_dbus_server import trial_desktop  # noqa: E402
+from appmage_dbus_server.remote_sessions import RemoteSessionOperations  # noqa: E402
+
+COMMANDS = ("open", "reconnect", "resize", "close")
+MAX_INPUT = 64 * 1024
+ANSWER_SECONDS = 18  # the host waits 20 s; what it gave up must not go on here
+
+
+def too_late(*_):
+    raise trial_desktop.Refused("NOT_STARTED", "This took too long.")
+
+
+def run_command(args, timeout=300):
+    done = subprocess.run(args, text=True, capture_output=True, timeout=timeout, check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f"{args[0]} ended with {done.returncode}")
+    return done.stdout.strip()
+
+
+def main(argv):
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
+    log = logging.getLogger("appmage-trial-desktop")
+    desktop = trial_desktop.TrialDesktop(RemoteSessionOperations(types.SimpleNamespace(run_command=run_command, log=log)))
+    try:
+        if argv[1:2] and argv[1] in COMMANDS and len(argv) == 2:
+            signal.signal(signal.SIGALRM, too_late)
+            signal.alarm(ANSWER_SECONDS)
+            # The host may ask while this guest is still starting.
+            trial_desktop._wait(trial_desktop.SYSTEMD.exists, trial_desktop.START_SECONDS)
+            trial_desktop.assert_trial_guest()
+            asked = json.loads(sys.stdin.buffer.read(MAX_INPUT))
+            if not isinstance(asked, dict):
+                raise trial_desktop.Refused("BAD_REQUEST", "Not an object.")
+            answer = getattr(desktop, argv[1])(asked)
+            signal.alarm(0)
+            print(json.dumps({"ok": True, **answer}))
+            return 0
+        if argv[1:2] == ["lock"] and len(argv) == 2:
+            # Must also work when Incus doesn't answer. A live system's account keeps its password: that is no container.
+            trial_desktop.assert_container()
+            trial_desktop.lock_account()
+            return 0
+        if argv[1:2] == ["signing-in"] and len(argv) == 2:
+            trial_desktop.assert_signing_in()
+            return 0
+        if argv[1:2] == ["run"] and len(argv) == 3:
+            trial_desktop.assert_trial_guest()
+            desktop.run(argv[2])
+            return 0
+        print(__doc__, file=sys.stderr)
+        return 64
+    except trial_desktop.Refused as refused:
+        log.error("%s: %s", refused.code, refused)
+        code = refused.code
+    except Exception as error:  # its text could hold what was asked
+        log.error("failed: %s", type(error).__name__)
+        code = "FAILED"
+    print(json.dumps({"ok": False, "code": code}))
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

@@ -15,7 +15,7 @@ if [ ! -e ready ]; then
   node node_modules/playwright-core/cli.js install webkit >/dev/null 2>&1
   mkdir -p apt/lists/partial apt/cache/archives/partial debs root
   apt=(apt-get -o "Dir::State::lists=$cache/apt/lists" -o "Dir::Cache=$cache/apt/cache" -o Debug::NoLocking=1)
-  "${apt[@]}" -qq update
+  "${apt[@]}" -qq update || true # an unsigned source of somebody else's; a missing library shows below
   release="$(. /etc/os-release && echo "$ID$VERSION_ID")-x64"
   want="$(node -e 'const { deps } = require(process.argv[1]); console.log([...deps[process.argv[2]].webkit, ...deps[process.argv[2]].tools].join(" "))' "$cache/node_modules/playwright-core/lib/server/registry/nativeDeps.js" "$release")"
   # shellcheck disable=SC2086
@@ -30,11 +30,15 @@ for file in "$cache"/root/usr/lib/x86_64-linux-gnu/{,pulseaudio/}*.so* "$cache"/
   [ ! -e "$file" ] || [ -e "$own/${file##*/}" ] || ln -s "$file" "$own/"
 done
 export XDG_DATA_DIRS="$cache/root/usr/share:/usr/local/share:/usr/share"
-export __EGL_VENDOR_LIBRARY_DIRS="$cache/root/usr/share/glvnd/egl_vendor.d" LIBGL_DRIVERS_PATH="$cache/root/usr/lib/x86_64-linux-gnu/dri" LIBGL_ALWAYS_SOFTWARE=1
+export LIBGL_ALWAYS_SOFTWARE=1
+# What this computer has installed was not downloaded; its own is used then.
+[ ! -d "$cache/root/usr/share/glvnd/egl_vendor.d" ] || export __EGL_VENDOR_LIBRARY_DIRS="$cache/root/usr/share/glvnd/egl_vendor.d"
+[ ! -d "$cache/root/usr/lib/x86_64-linux-gnu/dri" ] || export LIBGL_DRIVERS_PATH="$cache/root/usr/lib/x86_64-linux-gnu/dri"
 # One font family: without a real one the text has no height and a click cannot hit it.
 cat > "$cache/fonts.conf" <<XML
-<?xml version="1.0"?><fontconfig><dir>$cache/root/usr/share/fonts/truetype/liberation</dir><cachedir>$cache/fontcache</cachedir>
+<?xml version="1.0"?><fontconfig><dir>$cache/root/usr/share/fonts/truetype/liberation</dir><dir>/usr/share/fonts/truetype/liberation</dir><cachedir>$cache/fontcache</cachedir>
 <match><edit name="family" mode="prepend" binding="strong"><string>Liberation Mono</string></edit></match></fontconfig>
 XML
 export FONTCONFIG_FILE="$cache/fonts.conf"
-PLAYWRIGHT_CORE="$cache/node_modules/playwright-core/index.mjs" exec node "$here/check.mjs" "$@"
+# WEBKIT_CHECK: another check to run in the same WebKit (../edit-menu, ../text-direction).
+PLAYWRIGHT_CORE="$cache/node_modules/playwright-core/index.mjs" exec node "${WEBKIT_CHECK:-$here/check.mjs}" "$@"

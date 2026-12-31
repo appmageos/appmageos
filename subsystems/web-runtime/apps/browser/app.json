@@ -15,9 +15,17 @@
     "web",
     "browser"
   ],
+  "searchWords": {
+    "es": ["internet", "web", "páginas web", "explorador web"],
+    "ar": ["إنترنت", "الإنترنت", "ويب", "متصفح", "مواقع"],
+    "ta": ["இணையம்", "இன்டர்நெட்", "வலை", "பிரவுசர்"],
+    "hi": ["इंटरनेट", "वेब", "वेबसाइट"]
+  },
   "mimeTypes": [
     "text/html",
     "application/xhtml+xml",
+    "application/x-mimearchive",
+    "multipart/related",
     "x-scheme-handler/http",
     "x-scheme-handler/https"
   ],

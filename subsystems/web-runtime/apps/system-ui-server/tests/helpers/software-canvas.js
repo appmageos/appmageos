@@ -44,6 +44,7 @@ class Context {
   rect(x, y, w, h) { this.moveTo(x, y); this.lineTo(x + w, y); this.lineTo(x + w, y + h); this.lineTo(x, y + h); this.closePath(); }
   arc(x, y, r, from, to) { for (let i = 0; i <= 90; i += 1) { const a = from + ((to - from) * i) / 90; const p = [x + r * Math.cos(a), y + r * Math.sin(a)]; if (i) this.lineTo(...p); else this.moveTo(...p); } }
 
+  ellipse(x, y, rx, ry, turn, from, to) { const m = this.m; this.translate(x, y); this.rotate(turn); this.scale(rx || 1e-6, ry || 1e-6); this.arc(0, 0, 1, from, to); this.m = m; }
   paint(x, y, [r, g, b, a]) {
     const { width, height, data } = this.canvas;
     if (x < 0 || y < 0 || x >= width || y >= height) return;
@@ -135,6 +136,7 @@ export class SoftwareCanvas {
   addEventListener() {}
   removeEventListener() {}
   setAttribute() {}
+  getBoundingClientRect() { return { left: 0, top: 0, width: this._w, height: this._h }; }
   pixel(x, y) { return [...this.data.subarray((y * this._w + x) * 4, (y * this._w + x) * 4 + 4)]; }
   toBlob(done, type = "image/png", quality = 0.92) { const [bytes, real] = encodePicture(this, type, quality); queueMicrotask(() => done(new Blob([bytes], { type: real }))); }
   toDataURL(type = "image/png") { const [bytes, real] = encodePicture(this, type); return `data:${real};base64,${Buffer.from(bytes).toString("base64")}`; }

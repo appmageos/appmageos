@@ -106,7 +106,15 @@ test("app windows and Browser tabs share one response policy, and only the deskt
   // Both ask the address rule (tab_policy.rs) first, then the same shared response policy.
   const policy = /connect_decide_policy\(move \|\w+, decision, decision_type\| \{[\s\S]{0,600}?if answered\.is_some_and\(\|uri\| !decide_scope\.may_load\(&uri\)\) \{\s*decision\.ignore\(\);\s*return true;\s*\}\s*if let Some\(handled\) = crate::browser_downloads::decide_response\(decision\) \{\s*return handled;/u;
   assert.match(app, policy);
-  assert.match(browser, /connect_decide_policy\(move \|\w+, decision, decision_type\| \{[\s\S]{0,3500}?TabAnswer::Refuse => \{[^}]*decision\.ignore\(\);\s*return true;\s*\}\s*\}\s*if let Some\(mut action\)[\s\S]{0,1800}?local_pages\.hold\([\s\S]{0,1800}?\}\s*if let Some\(handled\) = crate::browser_downloads::decide_response\(decision\) \{\s*return handled;/u);
+  // A tab's own refusals come first: a system address, and a link of another app. Between them and the shared policy nothing
+  // lets a load through, so every other answer still passes decide_response.
+  const tab = /connect_decide_policy\(move \|\w+, decision, decision_type\| \{([\s\S]*?)if let Some\(handled\) = crate::browser_downloads::decide_response\(decision\) \{\s*return handled;/u.exec(browser)?.[1] || "";
+  assert.match(tab, /TabAnswer::Refuse => \{[^}]*decision\.ignore\(\);\s*return true;\s*\}/u);
+  assert.doesNotMatch(tab, /return false|decision\.use_\(\)|decision\.download\(\)/u);
+  // A page of this computer is held until its own rules are ready (local_pages.rs); then it is asked again, or refused.
+  const held = "if state_policy.local_pages.hold(&target, decision) { return true; }";
+  assert.equal(tab.split(held).length, 2);
+  assert.equal(tab.replace(held, "").match(/return true;/gu).length, tab.match(/decision\.ignore\(\);/gu).length, "each early answer refuses the load");
   assert.match(app, /fn lock_view\([^{]*\{\s*watch_downloads\(webview, &frame, is_popup\);/u);
   assert.match(app, new RegExp(DOWNLOAD_EVENT, "u"));
   assert.match(actions, /action\("app_download", &\[Desktop\], false\)/u);

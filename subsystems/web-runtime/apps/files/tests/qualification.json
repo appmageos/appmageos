@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "appId": "org.appmage.Files",
   "operationInventory": {
-    "status": "pending",
-    "scope": "local core/search/navigation, archive formats and isolated drawer have reviewed installed slices; exhaustive remaining jobs and native/account gates pending",
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
     "jobs": [
       {
         "id": "toggle-terminal-drawer",
@@ -17,35 +17,44 @@
           "reference": "files.terminal.set-open"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-terminal-drawer.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-terminal-drawer.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/toggle-terminal-drawer.json"
       },
       {
         "id": "read-state",
         "summary": "Read the bounded Files state: tabs, current path, load phase, history, view, sort, hidden-file and panel settings, selection count. Never lists file names.",
         "execution": {
-          "kind": "semantic-state",
-          "reference": "files.state"
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "text-editor.state"
+          }
         },
         "verification": {
           "kind": "semantic-state",
           "reference": "files.state"
         },
-        "permission": "read-only",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/read-state.json"
       },
       {
         "id": "read-entries",
         "summary": "Read a bounded page (at most 100) of the current folder's loaded entries: name, path, folder flag, size, modified time, selected.",
         "execution": {
-          "kind": "semantic-state",
-          "reference": "files.entries"
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "files.entries"
+          }
         },
         "verification": {
           "kind": "semantic-state",
           "reference": "files.entries"
         },
-        "permission": "read-only",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/read-entries.json"
       },
       {
         "id": "navigate",
@@ -58,8 +67,9 @@
           "kind": "semantic-state",
           "reference": "files.navigate"
         },
-        "permission": "read-only",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-navigation.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-navigation.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/navigate.json"
       },
       {
         "id": "history-step",
@@ -72,8 +82,9 @@
           "kind": "semantic-state",
           "reference": "files.history.go"
         },
-        "permission": "read-only",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-navigation.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-navigation.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/history-step.json"
       },
       {
         "id": "refresh",
@@ -86,8 +97,9 @@
           "kind": "semantic-state",
           "reference": "files.refresh"
         },
-        "permission": "read-only",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/refresh.json"
       },
       {
         "id": "set-view",
@@ -101,7 +113,8 @@
           "reference": "files.view.set"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/set-view.json"
       },
       {
         "id": "set-sort",
@@ -115,7 +128,8 @@
           "reference": "files.sort.set"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/set-sort.json"
       },
       {
         "id": "set-hidden",
@@ -129,7 +143,8 @@
           "reference": "files.hidden.set"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/set-hidden.json"
       },
       {
         "id": "set-panels",
@@ -143,7 +158,8 @@
           "reference": "files.panels.set"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/set-panels.json"
       },
       {
         "id": "new-tab",
@@ -157,7 +173,8 @@
           "reference": "files.tab.new"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/new-tab.json"
       },
       {
         "id": "select-tab",
@@ -171,7 +188,8 @@
           "reference": "files.tab.select"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/select-tab.json"
       },
       {
         "id": "close-tab",
@@ -185,7 +203,8 @@
           "reference": "files.tab.close"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/close-tab.json"
       },
       {
         "id": "set-selection",
@@ -198,8 +217,9 @@
           "kind": "semantic-state",
           "reference": "files.selection.set"
         },
-        "permission": "read-only",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/set-selection.json"
       },
       {
         "id": "read-entry",
@@ -213,7 +233,8 @@
           "reference": "files.entry.read"
         },
         "permission": "read",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/read-entry.json"
       },
       {
         "id": "create-entry",
@@ -227,7 +248,8 @@
           "reference": "files.entry.create"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/create-entry.json"
       },
       {
         "id": "rename-entry",
@@ -241,7 +263,8 @@
           "reference": "files.entry.rename"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js"
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/rename-entry.json"
       },
       {
         "id": "copy-or-move",
@@ -255,7 +278,8 @@
           "reference": "files.entry.transfer"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-transfer-worker.test.js"
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-transfer-worker.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/copy-or-move.json"
       },
       {
         "id": "trash-entries",
@@ -269,7 +293,8 @@
           "reference": "files.entry.trash"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js"
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/trash-entries.json"
       },
       {
         "id": "restore-from-trash",
@@ -283,11 +308,12 @@
           "reference": "files.entry.restore"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js"
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-backend-conflict.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/restore-from-trash.json"
       },
       {
         "id": "delete-permanently",
-        "summary": "DESTRUCTIVE and irreversible. Permanently delete up to 50 named entries. Protected folders are refused. Emptying the whole Trash is not available. Confirmed by the sources being gone.",
+        "summary": "DESTRUCTIVE and irreversible. Permanently delete up to 50 named entries. Protected folders are refused. Confirmed by the sources being gone.",
         "execution": {
           "kind": "semantic-command",
           "reference": "files.entry.delete"
@@ -297,11 +323,12 @@
           "reference": "files.entry.delete"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/delete-permanently.json"
       },
       {
         "id": "search",
-        "summary": "Search the current folder/tab by filename or content regex. Admission is not completion: read phase, then inspect the exact backend search record and bounded results. Failed or truncated searches are not exhaustive success. Content snippets require opt-in; clear restores folder listing.",
+        "summary": "Search the current folder/tab by filename or plain text in the contents. Admission is not completion: read phase, then inspect the exact backend search record and bounded results. Failed or truncated searches are not exhaustive success. Content snippets require opt-in; clear restores folder listing.",
         "execution": {
           "kind": "semantic-command",
           "reference": "files.search.start"
@@ -310,22 +337,24 @@
           "kind": "semantic-state",
           "reference": "files.search.inspect"
         },
-        "permission": "local-read",
-        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/search.json"
       },
       {
         "id": "inspect-search",
         "summary": "Read the exact owned search record and its bounded results (filenames; content snippets only on opt-in); a failed or truncated search is never reported as exhaustive.",
         "execution": {
-          "kind": "semantic-state",
+          "kind": "semantic-command",
           "reference": "files.search.inspect"
         },
         "verification": {
           "kind": "semantic-state",
           "reference": "files.search.inspect"
         },
-        "permission": "local-read",
-        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js"
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/inspect-search.json"
       },
       {
         "id": "cancel-search",
@@ -338,8 +367,9 @@
           "kind": "semantic-state",
           "reference": "files.search.state"
         },
-        "permission": "local-read",
-        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/cancel-search.json"
       },
       {
         "id": "clear-search",
@@ -352,8 +382,9 @@
           "kind": "semantic-state",
           "reference": "files.search.state"
         },
-        "permission": "local-read",
-        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-search.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/clear-search.json"
       },
       {
         "id": "compress-archive",
@@ -367,7 +398,8 @@
           "reference": "files.archive.compress"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/compress-archive.json"
       },
       {
         "id": "extract-archive",
@@ -381,31 +413,401 @@
           "reference": "files.archive.extract"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/extract-archive.json"
+      },
+      {
+        "id": "open-folder-in-tree",
+        "summary": "Open or close one shown folder in the tree view; the shown folder of the window does not change.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.tree.set-open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.tree.set-open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/open-folder-in-tree.json"
+      },
+      {
+        "id": "print-files",
+        "summary": "Print pictures and text files, each on its own page, through the print window; a document opens in its own app, a folder is refused. The person presses Print.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.entry.print"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.entry.print"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/print-files.json"
+      },
+      {
+        "id": "open-disk",
+        "summary": "Open a plugged-in USB stick, card or external disk by id or name and return its folder.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.disk.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.disk.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/open-disk.json"
+      },
+      {
+        "id": "eject-disk",
+        "summary": "Write everything out and eject a plugged-in disk; it may be pulled out only when the answer says so.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.disk.eject"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.disk.eject"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/eject-disk.json"
+      },
+      {
+        "id": "cancel-file-task",
+        "summary": "Stop one running copy, move, deletion or archive task by its exact id; originals stay, the item in progress is left out.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.task.cancel"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.task.cancel"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/files-long-tasks.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/cancel-file-task.json"
+      },
+      {
+        "id": "quick-look-open",
+        "summary": "Preview files in a large card over the desktop without opening an app.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.quicklook.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.quicklook.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/quick-look-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/quick-look-open.json"
+      },
+      {
+        "id": "quick-look-step",
+        "summary": "Show the next, the previous or one exact file of the open preview's list.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.quicklook.go"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.quicklook.go"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/quick-look-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/quick-look-step.json"
+      },
+      {
+        "id": "quick-look-close",
+        "summary": "Close the preview.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.quicklook.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.quicklook.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/quick-look-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/quick-look-close.json"
+      },
+      {
+        "id": "quick-look-copy-text",
+        "summary": "Read the text in the previewed picture on this computer and copy it; no text found is said, not hidden.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "files.quicklook.text.copy"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "files.quicklook.text.copy"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/files/tests/quick-look-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/quick-look-copy-text.json"
+      },
+      {
+        "id": "open-another-tab",
+        "summary": "Open a tab with the tab strip's own New Tab command.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.new"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/ui-controller.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/open-another-tab.json"
+      },
+      {
+        "id": "choose-tab",
+        "summary": "Bring one exact tab to the front with the tab strip's own command.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/ui-controller.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/choose-tab.json"
+      },
+      {
+        "id": "open-file",
+        "summary": "Open a file in its default app, as a double-click does; a missing file opens nothing.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopAppRegistryRpc.openFile"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopAppRegistryRpc.openFile"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/open-with-associations.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/open-file.json"
+      },
+      {
+        "id": "read-details",
+        "summary": "Read a file's size, owner, rights and media details, as the Properties tab shows them.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "FileManagerRpc.getFileMetadata"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "FileManagerRpc.getFileMetadata"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-trash-and-details.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/read-details.json"
+      },
+      {
+        "id": "change-permissions",
+        "summary": "Change the ordinary rights of one's own file or folder (three octal digits); special bits and links are refused.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "FileManagerRpc.changePermissions"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "FileManagerRpc.getFileMetadata"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-permissions.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/change-permissions.json"
+      },
+      {
+        "id": "empty-trash",
+        "summary": "Permanently remove everything in the Trash. The Assistant asks first.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "FileManagerRpc.emptyTrash"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "FileManagerRpc.listDirectory"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/files-trash-and-details.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/empty-trash.json"
+      },
+      {
+        "id": "type-in-drawer",
+        "summary": "Type into the shell of the terminal drawer; the shell's id comes from opening the drawer. Accepted input is not a finished command.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "TerminalRpc.writeInput"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "TerminalRpc.readOutputSnapshot"
+        },
+        "permission": "privileged",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/type-in-drawer.json"
+      },
+      {
+        "id": "read-drawer",
+        "summary": "Read the latest output of the terminal drawer's shell.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "TerminalRpc.readOutputSnapshot"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "TerminalRpc.readOutputSnapshot"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/read-drawer.json"
+      },
+      {
+        "id": "pin-tab",
+        "summary": "Pin or unpin a tab; a pinned tab stays when several tabs are closed.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.pin.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.pin.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/pin-tab.json"
+      },
+      {
+        "id": "close-several-tabs",
+        "summary": "Close the other tabs, or those to the right; pinned tabs stay, and a tab whose work would be lost is asked about, never closed by the Assistant.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tabs.close-scope"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tabs.close-scope"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Files/close-several-tabs.json"
       }
     ],
     "unsupportedJobs": [
       {
-        "id": "remaining-search-navigation-bindings",
-        "reason": "PARTIAL GAP: search/filter/cancellation, navigation/tab/view/sort, menu and keyboard rename/Trash/Restore, internal copy/cut/paste, empty-folder creation and ZIP/archive formats have reviewed installed slices. Remaining refresh/hidden/panel/selection bindings and native decisions are tracked separately; no whole Files qualification."
-      },
-      {
-        "id": "open-with-and-associations",
-        "reason": "PARTIAL GAP: virtual archive browse/read/cache replacement/range preview and exact positive JSON-member Open With have installed evidence. Ordinary menu Open With remains intermittent; Set Default/Other Application and association changes require separate verification/approval. Archive mutation and exhaustive association workflows are not claimed."
-      },
-      {
-        "id": "cloud-drives-mounts-and-permissions",
-        "reason": "PARTIAL GAP: ordinary rwx permission editing and safe same-inode RPC validation have reviewed host/installed evidence. Ownership changes, cloud drive folders and mounts remain separate supported jobs without exhaustive installed proof. Existing special-bit targets are explicitly refused, never silently rewritten."
-      },
-      {
-        "id": "embedded-terminal-panel",
-        "reason": "PARTIAL GAP: show/hide and bounded state are now a supported mapped job with installed real status/menu and owner-window lifecycle proof. Files-specific typing/output/resize and safe automatic folder-follow remain outside that slice; ordinary Terminal behavior is retained, not falsely claimed fully qualified."
-      },
-      {
         "id": "generic-menu-dispatch",
+        "summary": "Generic menu transport; the actual jobs are named by their own command.",
         "semanticCapability": "app.menu.invoke",
         "nonJobCapability": true,
-        "reason": "Generic menu invocation is not the target file state; every supported job above has its own verified command."
+        "reason": "Generic menu dispatch reports dispatch only and has no result of its own; every job above has its own checked command."
+      }
+    ],
+    "sourceDigest": "sha256:6943ee2ac3561e4d74eec341fd22e58bcee51915d2ded73d2feb9531662d4fda",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/FilePrint.js",
+        "digest": "sha256:573a30119f9363dac6ebf492c4340a5953a1d768e18c806d178c5774c0866a8c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/FileTaskTracker.js",
+        "digest": "sha256:1250a54da86e06114f67e98e00ecd537765f28af0a8deb99bbecc59b267759bd"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/FilesModel.js",
+        "digest": "sha256:3c13d36326157d429b5d217e339ca2fa9d1384cdf0f47eaceb90bf19e70bd20f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/FilesSchemas.js",
+        "digest": "sha256:ebe559e0d9ab6580c0e71ab388075b4c8a76ed3e4c0d7d0d3176ff72f56868e0"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/FilesSearchModel.js",
+        "digest": "sha256:01b1866a3fcedcebdc9774c8be69d8ab8ed59fdc12308f7c09ab9b6280846a75"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/FilesUndo.js",
+        "digest": "sha256:9bde792a3de00965f20faec4fe11a3b69a9bb66dd6c2fdf115bded76913dcade"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/FolderTree.js",
+        "digest": "sha256:753edeb58ff4a0f032754ba4ae44666246eb5881eba393ff4676805c1045a409"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/QuickLookOpen.js",
+        "digest": "sha256:e09fb6e2a803609bc8b95ba29e09659770809f1cdb0468f6502e7a4906d89061"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/components/FileBreadcrumbs.js",
+        "digest": "sha256:6adcbe92e430088fdb7fbc75ff80586ef186fa90360b216c8215144e4099f832"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/components/FileBrowser.js",
+        "digest": "sha256:1b505bf8856330c73d3007c23db5984de602269f038434c411e733cb715f338f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/components/FilePreviewPanel.js",
+        "digest": "sha256:d3104427fad9ed78978a9c6c330c350c2edd180ffcd2f7089ffc1f2f76bd8c48"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/components/FilePropertiesPanel.js",
+        "digest": "sha256:563b09294a3fd14309bdda9d1ba0483489780739377c4a80554ad31d7f220956"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/components/FileSidebar.js",
+        "digest": "sha256:103159ade5a8ca728ddf40344db7d7a15600e7770772dbf4036690bc90754783"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/components/FileStatusBar.js",
+        "digest": "sha256:ae09db07e3b4cc6c091f3a1bf41a2e4755031d29ae558460949b29269d3bcee9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/components/PdfPreview.js",
+        "digest": "sha256:3920dd695a8a4ee27194b6a2cb076be0f9c9902edf7975e396ae8b683ba385c1"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/components/QuickLook.js",
+        "digest": "sha256:bc7e6b3f92333a45dd2f5e694c1d98a0076c978c6db7c02eb01b0e3133c81445"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/files-layout.js",
+        "digest": "sha256:a7bdeab996bdeb4e0c95f8d0d71bd722d5eaec6980fe90b0b7f0fe0a94898993"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/filesColumns.js",
+        "digest": "sha256:17ac064950a722af31f31b30e142057c178cadb8fdde3162cdaaa60912d8c540"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/filesConfig.js",
+        "digest": "sha256:496428d26a50874b5f96f8f85797c50ff4aba1379f800e28edbca1875ef8dca9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/filesDrop.js",
+        "digest": "sha256:d6ba7320b6b8c7555ac03be0c1fd5f390b3c8ebc94aa6fefce1f6064c379a22d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/files/src/client/filesText.js",
+        "digest": "sha256:f7621d176fc8d3e1190c5c29caf43c1ab3b9d104516db5432a24d9bfaa787b69"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/FileManagerRpc.js",
+        "digest": "sha256:f6e3f522a4483eb435b9f1d8442a7954212c5ea7abbc559ee2cc1d6c8872d0d6"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalPanel.js",
+        "digest": "sha256:3fb60df8c536b0855a0ad900e0641e4837179df52dc4283e85b2698550d5ec1c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalSessionAccess.js",
+        "digest": "sha256:1bdb4b5c22103b5b522c8c87f8d64ed59a2189bd16e60cb222e712082baeafc8"
       }
     ]
   },
@@ -487,6 +889,38 @@
         ]
       },
       {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "files/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/files/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "jobs": [
+          "create-entry",
+          "rename-entry",
+          "copy-or-move",
+          "trash-entries",
+          "restore-from-trash"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "timeoutMs": 600000
+      },
+      {
         "id": "installed-drawer",
         "kind": "live",
         "argv": [
@@ -563,6 +997,282 @@
           "compress-archive",
           "extract-archive"
         ]
+      },
+      {
+        "id": "host-more",
+        "kind": "host",
+        "argv": [
+          "bun",
+          "test",
+          "--isolate",
+          "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-long-tasks.test.js",
+          "subsystems/web-runtime/apps/files/tests/quick-look-commands.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-permissions.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-trash-and-details.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/open-with-associations.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/ui-controller.test.js",
+          "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/files/tests/files-agent-control.test.js",
+          "subsystems/web-runtime/apps/files/tests/files-long-tasks.test.js",
+          "subsystems/web-runtime/apps/files/tests/quick-look-commands.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-permissions.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/files-trash-and-details.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/open-with-associations.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/ui-controller.test.js",
+          "subsystems/web-runtime/apps/terminal/tests/terminal-agent-control.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative"
+        ],
+        "jobs": [
+          "open-folder-in-tree",
+          "print-files",
+          "open-disk",
+          "eject-disk",
+          "cancel-file-task",
+          "quick-look-open",
+          "quick-look-step",
+          "quick-look-close",
+          "quick-look-copy-text",
+          "open-another-tab",
+          "choose-tab",
+          "open-file",
+          "read-details",
+          "change-permissions",
+          "empty-trash",
+          "type-in-drawer",
+          "read-drawer"
+        ]
+      },
+      {
+        "id": "shared-tabs-host",
+        "kind": "host",
+        "argv": [
+          "node",
+          "--import",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "--test",
+          "--test-name-pattern=org.appmage.Files",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "shared-tabs",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/shared-tabs.live.mjs",
+          "org.appmage.Files"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/shared-tabs.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Files"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "toggle-terminal-drawer",
+          "read-state",
+          "read-entries",
+          "history-step",
+          "refresh",
+          "set-view",
+          "set-sort",
+          "set-hidden",
+          "set-panels",
+          "new-tab",
+          "select-tab",
+          "close-tab",
+          "set-selection",
+          "read-entry",
+          "search",
+          "inspect-search",
+          "clear-search",
+          "compress-archive",
+          "extract-archive",
+          "open-disk",
+          "eject-disk"
+        ]
+      },
+      {
+        "id": "live-rest",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "files/tests/live/rest.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/files/tests/live/rest.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "verification"
+        ],
+        "jobs": [
+          "toggle-terminal-drawer",
+          "read-state",
+          "read-entries",
+          "navigate",
+          "history-step",
+          "refresh",
+          "set-view",
+          "set-sort",
+          "set-hidden",
+          "set-panels",
+          "new-tab",
+          "select-tab",
+          "close-tab",
+          "set-selection",
+          "read-entry",
+          "delete-permanently",
+          "search",
+          "inspect-search",
+          "cancel-search",
+          "clear-search",
+          "compress-archive",
+          "extract-archive",
+          "read-details",
+          "type-in-drawer",
+          "read-drawer"
+        ]
+      },
+      {
+        "id": "disk",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "files/tests/live/disk.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/files/tests/live/disk.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "negative",
+          "semantic",
+          "verification"
+        ],
+        "jobs": [
+          "open-disk",
+          "eject-disk"
+        ]
+      },
+      {
+        "id": "more",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "files/tests/live/more.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/files/tests/live/more.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "semantic"
+        ],
+        "jobs": [
+          "create-entry",
+          "copy-or-move",
+          "open-folder-in-tree",
+          "print-files",
+          "cancel-file-task",
+          "quick-look-open",
+          "quick-look-step",
+          "quick-look-close",
+          "quick-look-copy-text",
+          "open-another-tab",
+          "choose-tab",
+          "open-file",
+          "read-details",
+          "change-permissions",
+          "empty-trash",
+          "type-in-drawer",
+          "read-drawer"
+        ],
+        "timeoutMs": 900000
       }
     ]
   }

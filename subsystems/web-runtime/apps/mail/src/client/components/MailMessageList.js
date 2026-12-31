@@ -1,12 +1,38 @@
+import { searchText } from "../searchText.js";
 import { Logger } from "@appmage/app-sdk";
 import { esc, previewText } from "../mailSafety.js";
+import { bindMoveMenu } from "../MailFolders.js";
+import { SPAM_ICON } from "./MailSidebar.js";
+import { longTime } from "../sendLater.js";
 
 const tr = (key, values) => globalThis.translationManager?.t(key, values) ?? key;
+/** The reason a mail is still in the Outbox; a time in it is written as the person reads times. */
+const outboxReason = (reason) => tr(reason?.text || "Waiting to be sent.", reason?.values?.time ? { ...reason.values, time: longTime(reason.values.time) } : reason?.values);
+
+/** A mail in the Outbox: who it is for, why it is still here and what can be done about it. */
+export function outboxCard(item, formatDate = String) {
+  const to = [...(item.draft?.to || []), ...(item.draft?.cc || []), ...(item.draft?.bcc || [])].map(t => typeof t === "string" ? t : (t.name || t.address || t.email)).filter(Boolean).join(", ");
+  const button = (action, label, primary = false) => `<button class="outbox-btn${primary ? " primary" : ""}" data-outbox-action="${action}" data-id="${esc(item.id)}">${esc(tr(label))}</button>`;
+  const sending = item.status === "sending";
+  return `
+    <div class="mail-item-card outbox-card ${esc(item.status)}" data-id="${esc(item.id)}">
+      <div class="mail-item-content">
+        <div class="mail-item-header">
+          <span class="sender-name">${esc(tr("To: {list}", { list: to }))}</span>
+          <span class="mail-date">${esc(formatDate(item.createdAt))}</span>
+        </div>
+        <div class="mail-subject" ${item.draft?.subject ? "data-i18n-skip" : ""}>${esc(item.draft?.subject || tr("(No Subject)"))}</div>
+        <div class="outbox-reason">${esc(sending ? tr("Being sent…") : outboxReason(item.reason))}</div>
+        ${sending ? "" : `<div class="outbox-actions">${button("send", item.reason?.code === "LATER" ? "Send Now" : "Send again", true)}${button("edit", "Edit")}${item.status === "uncertain" ? button("sent", "It was sent") : ""}${button("delete", "Delete")}</div>`}
+      </div>
+    </div>`;
+}
 
 export class MailMessageList {
   get log() { return this._log || (this._log = new Logger(this.constructor.name)); }
-  constructor(store) {
+  constructor(store, folders = null) {
     this.store = store;
+    this.folders = folders; // MailFolders
     this.container = document.createElement("section");
     this.container.className = "mail-message-list-pane";
     this.debounceTimer = null;
@@ -91,6 +117,10 @@ export class MailMessageList {
               <input type="text" id="adv-to-input" class="adv-input" placeholder="recipient@example.com" />
             </div>
             <div class="adv-form-group">
+              <label for="adv-cc-input" data-i18n="Cc">Cc</label>
+              <input type="text" id="adv-cc-input" class="adv-input" placeholder="recipient@example.com" />
+            </div>
+            <div class="adv-form-group">
               <label data-i18n="Subject">Subject</label>
               <input type="text" id="adv-subject-input" class="adv-input" placeholder="Keywords in subject" data-i18n-placeholder="Keywords in subject" />
             </div>
@@ -103,6 +133,17 @@ export class MailMessageList {
               <input type="text" id="adv-exclude-input" class="adv-input" placeholder="Exclude keywords" data-i18n-placeholder="Exclude keywords" />
             </div>
             <div class="adv-form-group">
+              <label for="adv-file-input" data-i18n="File Name">File Name</label>
+              <input type="text" id="adv-file-input" class="adv-input" />
+            </div>
+            <div class="adv-form-group">
+              <label for="adv-size-select" data-i18n="Larger than">Larger than</label>
+              <select id="adv-size-select" class="adv-select">
+                <option value="" data-i18n="Any size">Any size</option>
+                ${[1, 5, 10, 25].map((n) => `<option value="${n}M">${tr("{size} MB", { size: n })}</option>`).join("")}
+              </select>
+            </div>
+            <div class="adv-form-group">
               <label data-i18n="Search in">Search in</label>
               <select id="adv-folder-select" class="adv-select">
                 <option value="all" data-i18n="All Mail">All Mail</option>
@@ -111,6 +152,7 @@ export class MailMessageList {
                 <option value="sent" data-i18n="Sent">Sent</option>
                 <option value="drafts" data-i18n="Drafts">Drafts</option>
                 <option value="archive" data-i18n="Archive">Archive</option>
+                <option value="spam" data-i18n="Spam">Spam</option>
                 <option value="trash" data-i18n="Trash">Trash</option>
               </select>
             </div>
@@ -157,19 +199,19 @@ export class MailMessageList {
             <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="5" fill="currentColor"></circle>
             </svg>
-            Unread
+            <span data-i18n="Unread">Unread</span>
           </button>
           <button class="filter-chip ${state.activeFilter === "starred" ? "active" : ""}" data-filter="starred">
             <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
               <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
             </svg>
-            Starred
+            <span data-i18n="Starred">Starred</span>
           </button>
           <button class="filter-chip ${state.activeFilter === "attachments" ? "active" : ""}" data-filter="attachments">
             <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
               <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
             </svg>
-            Files
+            <span data-i18n="Files">Files</span>
           </button>
         </div>
 
@@ -198,6 +240,15 @@ export class MailMessageList {
                 <line x1="10" y1="12" x2="14" y2="12"></line>
               </svg>
             </button>
+            <div class="move-folder-wrapper">
+            <button class="bulk-btn" id="bulk-move-btn" title="Move to Folder" data-i18n-title="Move to Folder">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+            </button>
+              <div class="move-folder-menu" id="bulk-move-menu" role="menu" style="display: none;"></div>
+            </div>
+            <button class="bulk-btn" id="bulk-spam-btn" title="Report Spam" data-i18n-title="Report Spam">
+              ${SPAM_ICON(14)}
+            </button>
             <button class="bulk-btn" id="bulk-trash-btn" title="Delete (#)" data-i18n-title="Delete (#)">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="3 6 5 6 21 6"></polyline>
@@ -210,6 +261,8 @@ export class MailMessageList {
       </div>
 
       <div class="mail-action-report" id="mail-action-report" role="status" aria-live="polite" style="display: none;"></div>
+      <div class="mail-folder-bar" id="mail-folder-bar" style="display: none;"><button class="outbox-btn" id="mail-empty-folder"></button></div>
+      <div class="mail-action-report" id="mail-account-problems" role="status" style="display: none;"></div>
       <div class="messages-scroll-area" id="messages-scroll-area"></div>
     `;
 
@@ -240,24 +293,123 @@ export class MailMessageList {
       selectAll.checked = total > 0 && count >= total;
       selectAll.indeterminate = count > 0 && count < total;
     }
+    const spam = this.container.querySelector("#bulk-spam-btn");
+    if (spam) spam.title = tr(state.activeFolder === "spam" ? "Not Spam" : "Report Spam");
+    // M12: Trash and Spam can be emptied.
+    const bar = this.container.querySelector("#mail-folder-bar"), empties = ["trash", "spam"].includes(state.activeFolder) && total > 0 && !state.searchQuery;
+    if (bar) bar.style.display = empties ? "flex" : "none";
+    const button = this.container.querySelector("#mail-empty-folder");
+    if (button && empties) button.textContent = tr(state.activeFolder === "spam" ? "Empty Spam" : "Empty Trash");
     this._renderActionReport(state.actionReport);
+    this._renderAccountProblems(state.accounts);
   }
 
-  /** M7: how many succeeded, and each failed message by subject with the provider's error. */
+  /** R9, M8: accounts whose mail can't be received now, with the last check that worked, and changes the server doesn't know yet. */
+  _renderAccountProblems(accounts = []) {
+    const box = this.container.querySelector("#mail-account-problems");
+    if (!box) return;
+    const lines = accounts.filter(a => a.problem || a.waitingChanges).map(a => {
+      const name = esc(a.accountLabel || a.email || "");
+      const parts = [];
+      if (a.problem) parts.push(esc(tr(a.problem.text)), a.lastSyncAt ? esc(tr("Last checked: {time}.", { time: new Date(a.lastSyncAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) })) : "");
+      if (a.waitingChanges) parts.push(esc(tr("Changes the mail server doesn't know yet: {count}", { count: a.waitingChanges })));
+      return `<div class="account-problem"><b>${name}</b> ${parts.filter(Boolean).join(" ")}</div>`;
+    });
+    if (accounts.some(a => a.problem?.code === "SIGN_IN")) lines.push(`<button class="outbox-btn" id="mail-account-settings">${esc(tr("Open Settings"))}</button>`);
+    const html = lines.join("");
+    if (html === this._problemsShown) return;
+    this._problemsShown = html;
+    box.innerHTML = html;
+    box.style.display = html ? "block" : "none";
+    box.querySelector("#mail-account-settings")?.addEventListener("click", () => this._openAccounts());
+  }
+
+  _openAccounts() {
+    this.store.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Settings", tab: "online-accounts" }).catch(err => {
+      this.log.error("Failed to launch Settings:", err);
+    });
+  }
+
+  /** The end of the list: older mail (R6), or for a search what the mail servers said (R7). */
+  _renderListEnd(state, scrollArea) {
+    const box = scrollArea.querySelector(".mail-list-end");
+    if (!box) return;
+    const { older, serverSearch, activeFolder } = state;
+    const why = (problems) => (problems || []).map(p => `<div>${p.label ? `<b>${esc(p.label)}</b> ` : ""}${esc(tr(p.text))}</div>`).join("");
+    let html = "", button = Boolean(state.hasMoreMessages);
+    if (state.searchQuery) {
+      if (serverSearch?.asking) html = esc(tr("Searching the mail servers too…"));
+      else if (serverSearch && !serverSearch.complete) html = `<div>${esc(tr("There may be more mails: a mail server could not be searched."))}</div>${why(serverSearch.problems)}`;
+      else if (serverSearch?.more) html = esc(tr("There are more matches. Add a word to find the right one."));
+    } else if (!state.loadFailed && activeFolder !== "drafts" && state.accounts?.length) button = true;
+    if (older?.loading) { html = esc(tr("Loading older mail…")); button = false; }
+    else if (older?.problems) html += `<div>${esc(tr("Older mail could not be loaded."))}</div>${why(older.problems)}`;
+    else if (older?.done && !state.hasMoreMessages) { html = state.searchQuery ? html : esc(tr("There is no older mail.")); button = false; }
+    if (button) html += `<button class="outbox-btn" id="mail-load-older">${esc(tr("Load older mail"))}</button>`;
+    if (box._shown === html) return;
+    box._shown = html;
+    box.innerHTML = html;
+    box.querySelector("#mail-load-older")?.addEventListener("click", () => this.store.loadMoreMessages());
+  }
+
+  /** Replaces the list; the row a person was looking at stays where it is (R10). */
+  _replaceList(scrollArea, html) {
+    const top = scrollArea.scrollTop || 0;
+    const seen = top > 0 ? [...scrollArea.querySelectorAll(".mail-item-card")].find(card => card.offsetTop + card.offsetHeight > top) : null;
+    const id = seen?.getAttribute("data-id"), from = seen ? top - seen.offsetTop : 0;
+    scrollArea.innerHTML = `${html}<div class="mail-list-end" role="status"></div>`;
+    const now = id ? [...scrollArea.querySelectorAll(".mail-item-card")].find(card => card.getAttribute("data-id") === id) : null;
+    if (now) scrollArea.scrollTop = now.offsetTop + from;
+  }
+
+  /** M7: how many succeeded, and each failed message by subject with the reason. */
   _renderActionReport(report) {
     const box = this.container.querySelector("#mail-action-report");
     if (!box) return;
+    if (report?.notice) {
+      box.innerHTML = `<div class="report-title">${esc(report.notice)}</div>${report.open ? `<button class="outbox-btn" id="mail-action-report-open">${esc(tr("Open"))}</button>` : ""}${report.undo ? `<button class="outbox-btn primary" id="mail-action-report-undo">${esc(tr("Undo"))}</button>` : ""}<button class="report-dismiss" id="mail-action-report-dismiss" title="Dismiss" data-i18n-title="Dismiss">✕</button>`;
+      box.style.display = "block";
+      box.querySelector("#mail-action-report-undo")?.addEventListener("click", () => this.store.undoSend());
+      box.querySelector("#mail-action-report-open")?.addEventListener("click", () => {
+        this.store.rpc("DesktopAppRegistryRpc.openFile", { filePath: report.open }).catch(err => {
+          this.log.warn("The saved file was not opened", { error: err?.message });
+          this.store.notice(tr("The file could not be opened. It is in Downloads."));
+        });
+      });
+      box.querySelector("#mail-action-report-dismiss")?.addEventListener("click", () => this.store.dismissActionReport());
+      return;
+    }
     if (!report) { box.style.display = "none"; box.innerHTML = ""; return; }
-    const verb = { archive: tr("Archived"), delete: tr("Deleted"), restore: tr("Restored"), move: tr("Moved"), read: tr("Marked read"), unread: tr("Marked unread"), flags: tr("Updated") }[report.action] || tr("Updated");
+    const verb = { archive: tr("Archived"), delete: tr("Deleted"), restore: tr("Restored"), spam: tr("Reported as spam"), move: tr("Moved"), read: tr("Marked read"), unread: tr("Marked unread"), snooze: tr("Snoozed"), flags: tr("Updated") }[report.action] || tr("Updated");
     const lines = [];
     if (report.failed?.length) {
       lines.push(`<div class="report-title">${esc(tr("{verb} {ok} of {total}. These failed:", { verb, ok: report.okCount ?? 0, total: report.total ?? report.failed.length }))}</div>`);
-      lines.push(`<ul class="report-failed">${report.failed.slice(0, 20).map(f => `<li><span class="report-subject">${esc(f.subject || tr("(No Subject)"))}</span> <span class="report-error">${esc(f.error || "")}</span></li>`).join("")}${report.failed.length > 20 ? `<li>${esc(tr("and {count} more", { count: report.failed.length - 20 }))}</li>` : ""}</ul>`);
+      lines.push(`<ul class="report-failed">${report.failed.slice(0, 20).map(f => `<li><span class="report-subject" ${f.subject ? "data-i18n-skip" : ""}>${esc(f.subject || tr("(No Subject)"))}</span> <span class="report-error">${esc(tr(f.reason?.text || "That did not work. Try again."))}</span></li>`).join("")}${report.failed.length > 20 ? `<li>${esc(tr("and {count} more", { count: report.failed.length - 20 }))}</li>` : ""}</ul>`);
     }
     if (report.localOnly) lines.push(`<div class="report-local">${esc(tr("{count} changed on this device only: this account can't make that change on the server.", { count: report.localOnly }))}</div>`);
     box.innerHTML = `${lines.join("")}<button class="report-dismiss" id="mail-action-report-dismiss" title="Dismiss" data-i18n-title="Dismiss">✕</button>`;
     box.style.display = "block";
     box.querySelector("#mail-action-report-dismiss")?.addEventListener("click", () => this.store.dismissActionReport());
+  }
+
+  /** The buttons of a mail in the Outbox. What can't be taken back is asked first. */
+  async outboxAction(action, id) {
+    const item = (this.store.getState().outboxMessages || []).find(o => o.id === id);
+    if (action === "send") {
+      const doubt = item?.status === "uncertain";
+      if (doubt && !(await this.store.confirm?.(tr("This mail may have arrived already. Send it again?"), { title: tr("Send again") }))) return null;
+      return this.store.retryOutbox(id, { sendAgain: doubt });
+    }
+    if (action === "edit") {
+      if (item?.status === "uncertain" && !(await this.store.confirm?.(tr("This mail may have arrived already. Edit it as a new mail?"), { title: tr("Edit") }))) return null;
+      return this.store.editOutbox(id);
+    }
+    if (action === "sent") return this.store.markOutboxSent(id);
+    if (action === "delete") {
+      if (!(await this.store.confirm?.(tr("Do not send this mail? It goes to Trash."), { title: tr("Delete") }))) return null;
+      return this.store.discardOutbox(id);
+    }
+    return null;
   }
 
   _renderMessages(state) {
@@ -266,6 +418,7 @@ export class MailMessageList {
     if (!scrollArea) return;
 
     if (isLoading && (!messages || messages.length === 0)) {
+      this._lastRenderedIdsOnlyKey = null;
       scrollArea.innerHTML = `
         <div class="loading-state">
           <div class="spinner"></div>
@@ -289,32 +442,36 @@ export class MailMessageList {
         `;
         return;
       }
+      this._lastRenderedIdsOnlyKey = null; // these cards are no messages: the next folder draws its own
       scrollArea.innerHTML = `
-        <div class="outbox-header-banner" style="padding: 10px 14px; background: color-mix(in srgb, var(--os-accent) 10%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--os-accent) 20%, transparent); display: flex; justify-content: space-between; align-items: center;">
-          <span style="font-size: var(--os-text-xs); font-weight: 500;">${outboxList.length} message${outboxList.length > 1 ? "s" : ""} queued</span>
-          <button class="retry-outbox-btn" id="btn-retry-outbox" style="font-size: var(--os-text-2xs); padding: 3px 8px; border-radius: var(--os-radius-xs); border: 1px solid color-mix(in srgb, var(--os-text-primary) 20%, transparent); background: var(--os-accent); color: var(--os-on-color); cursor: pointer;" data-i18n="🔄 Retry Outbox">🔄 Retry Outbox</button>
+        <div class="outbox-header-banner">
+          <span>${esc(tr("Not sent yet: {count}", { count: outboxList.length }))}</span>
+          ${outboxList.some(o => o.status === "waiting" || o.status === "failed") ? `<button class="outbox-btn primary" id="btn-retry-outbox">${esc(tr("Send all again"))}</button>` : ""}
         </div>
-        ${outboxList.map(item => `
-          <div class="mail-item-card outbox-card" data-id="${esc(item.id)}" style="border-left: 3px solid var(--os-warning);">
-            <div class="mail-item-content">
-              <div class="mail-item-header">
-                <span class="sender-name">${esc(tr("To: {list}", { list: (item.draft?.to || []).map(t => typeof t === "string" ? t : (t.name || t.address || t.email)).join(", ") || tr("Recipient") }))}</span>
-                <span class="mail-date">${new Date(item.created_at || Date.now()).toLocaleTimeString()}</span>
-              </div>
-              <div class="mail-subject">${esc(item.draft?.subject || tr("(No Subject)"))}</div>
-              <div class="mail-snippet outbox-error" style="color: var(--os-warning);">⚠️ ${esc(item.last_error ? tr(item.last_error) : tr("Queued for retry"))}</div>
-            </div>
-          </div>
-        `).join("")}
+        ${outboxList.map(item => outboxCard(item, (date) => this._formatDate(date))).join("")}
       `;
-      scrollArea.querySelector("#btn-retry-outbox")?.addEventListener("click", () => {
-        this.store.retryOutbox();
-      });
+      scrollArea.querySelector("#btn-retry-outbox")?.addEventListener("click", () => this.store.retryOutbox());
+      scrollArea.querySelectorAll(".outbox-btn[data-outbox-action]").forEach(btn => btn.addEventListener("click", () => {
+        btn.disabled = true;
+        this.outboxAction(btn.getAttribute("data-outbox-action"), btn.getAttribute("data-id")).finally(() => { btn.disabled = false; });
+      }));
+      return;
+    }
+
+    if (state.loadFailed) {
+      this._lastRenderedIdsOnlyKey = null;
+      scrollArea.innerHTML = `
+        <div class="empty-list-view" role="alert">
+          <div class="empty-list-title">${esc(tr("The mails could not be loaded"))}</div>
+          <div class="empty-list-desc">${esc(tr("Nothing is lost. Try again."))}</div>
+          <button class="empty-action-btn" id="mail-list-again">${esc(tr("Try again"))}</button>
+        </div>`;
+      scrollArea.querySelector("#mail-list-again")?.addEventListener("click", () => this.store.refreshMessages());
       return;
     }
 
     // Fast path: If the list of message IDs hasn't changed, update selection, checkboxes, and unread classes in-place without destroying DOM!
-    const idsOnlyKey = (messages || []).map(m => m.id).join(",");
+    const idsOnlyKey = (messages || []).map(m => m.flags?.draft ? `${m.id}@${m.revision}` : m.id).join(",");
     if (this._lastRenderedIdsOnlyKey === idsOnlyKey && scrollArea.querySelector(".mail-item-card")) {
       scrollArea.querySelectorAll(".mail-item-card").forEach(card => {
         const id = card.getAttribute("data-id");
@@ -344,7 +501,7 @@ export class MailMessageList {
         const starBtn = card.querySelector(".star-btn");
         if (starBtn) {
           starBtn.classList.toggle("active", isStarred);
-          starBtn.title = isStarred ? "Unstar" : "Star";
+          starBtn.title = isStarred ? tr("Unstar") : tr("Star");
           const poly = starBtn.querySelector("polygon");
           if (poly) poly.setAttribute("fill", isStarred ? "currentColor" : "none");
         }
@@ -355,6 +512,7 @@ export class MailMessageList {
           checkbox.checked = selectedMessageIds.has(id);
         }
       });
+      this._renderListEnd(state, scrollArea);
       return;
     }
 
@@ -369,7 +527,7 @@ export class MailMessageList {
 
       if (!hasAccounts) {
         emptyTitle = tr("No mail accounts connected");
-        emptyDesc = tr("Connect an online account (Google, Microsoft, IMAP) to view and send emails.");
+        emptyDesc = tr("Connect an online account to view and send emails.");
       } else if (isSearch) {
         emptyTitle = tr("No matching emails");
         emptyDesc = tr('No messages match "{query}". Try different keywords or clear search filters.', { query: state.searchQuery });
@@ -388,18 +546,28 @@ export class MailMessageList {
       } else if (activeFolder === "sent") {
         emptyTitle = tr("No sent messages");
         emptyDesc = tr("Messages you send will appear here.");
+      } else if (activeFolder === "spam") {
+        emptyTitle = tr("No spam");
+        emptyDesc = tr("Mails reported as spam will appear here.");
+      } else if (String(activeFolder).startsWith("folder_")) {
+        emptyTitle = tr("This folder is empty");
+        emptyDesc = tr("Move mails here to keep them together.");
       } else if (activeFolder === "trash") {
         emptyTitle = tr("Trash is empty");
         emptyDesc = tr("Deleted messages will appear here.");
       } else if (activeFolder === "archive") {
         emptyTitle = tr("Archive is empty");
         emptyDesc = tr("Archived messages will appear here.");
+      } else if (state.accounts.some((a) => !a.lastSyncAt && !a.problem && a.syncEnabled !== false && (!state.activeAccountId || state.activeAccountId === "all" || a.accountId === state.activeAccountId))) {
+        // Without a connection it is not being checked, and nobody waits for it.
+        emptyTitle = tr(state.offline ? "You're offline" : "Getting your mail…");
+        emptyDesc = tr(state.offline ? "Mail syncs when you're connected." : "This account is being checked for the first time.");
       } else {
         emptyTitle = tr("Inbox is empty");
         emptyDesc = tr("You're all caught up! No messages in this mailbox.");
       }
 
-      scrollArea.innerHTML = `
+      this._replaceList(scrollArea, `
         <div class="empty-list-view">
           <div class="empty-list-icon">
             <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -428,17 +596,23 @@ export class MailMessageList {
             </button>
           `}
         </div>
-      `;
+      `);
+      scrollArea.querySelector("#empty-sync-btn")?.addEventListener("click", () => this.store.syncNow());
+      scrollArea.querySelector("#empty-add-account-btn")?.addEventListener("click", () => this._openAccounts());
+      this._renderListEnd(state, scrollArea);
       return;
     }
 
-    scrollArea.innerHTML = messages.map(msg => {
+    this._replaceList(scrollArea, messages.map(msg => {
       const isSelected = msg.id === selectedMessageId;
       const isChecked = selectedMessageIds.has(msg.id);
       const isUnread = Boolean(msg.flags?.unread);
       const isStarred = Boolean(msg.flags?.starred);
       const hasAtt = Boolean(msg.hasAttachments || (msg.attachments && msg.attachments.length > 0));
-      const fromDisplay = msg.from?.name || msg.from?.address || tr("Unknown");
+      const isDraft = Boolean(msg.flags?.draft);
+      const people = (list) => (list || []).map(t => typeof t === "string" ? t : (t.name || t.address || t.email)).filter(Boolean).join(", ");
+      // A draft is known by who it is for; its sender is always the person themselves.
+      const fromDisplay = isDraft ? (people(msg.to) ? tr("To: {list}", { list: people(msg.to) }) : tr("No recipient yet")) : (msg.from?.name || msg.from?.address || tr("Unknown"));
       const initials = this._getInitials(msg.from?.name, msg.from?.address);
 
       return `
@@ -455,7 +629,7 @@ export class MailMessageList {
             <div class="mail-item-header">
               <div class="sender-info">
                 ${isUnread ? `<span class="unread-dot"></span>` : ""}
-                <span class="sender-name ${isUnread ? "unread" : ""}">${esc(fromDisplay)}</span>
+                <span class="sender-name ${isUnread ? "unread" : ""}" data-i18n-skip>${esc(fromDisplay)}</span>
                 ${(msg.threadCount || 1) > 1 ? `<span class="thread-count-badge" title="${esc(tr("{count} messages in conversation", { count: msg.threadCount }))}">${esc(msg.threadCount)}</span>` : ""}
               </div>
               <div class="header-right">
@@ -468,21 +642,21 @@ export class MailMessageList {
               </div>
             </div>
 
-            <div class="mail-subject ${isUnread ? "unread" : ""}">
+            <div class="mail-subject ${isUnread ? "unread" : ""}" dir="auto" ${msg.subject ? "data-i18n-skip" : ""}>
               ${esc(msg.subject || tr("(No Subject)"))}
             </div>
 
-            <div class="mail-snippet">
+            <div class="mail-snippet" dir="auto">
               ${esc(previewText(msg.snippet || ""))}
             </div>
 
             <div class="mail-hover-actions">
-              <button class="hover-action-btn" data-action="toggle-unread" data-id="${esc(msg.id)}" title="${isUnread ? "Mark as Read" : "Mark as Unread"}">
+              <button class="hover-action-btn" data-action="toggle-unread" data-id="${esc(msg.id)}" title="${esc(tr(isUnread ? "Mark as Read" : "Mark as Unread"))}">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                   <circle cx="12" cy="12" r="5" fill="${isUnread ? "none" : "currentColor"}"></circle>
                 </svg>
               </button>
-              <button class="hover-action-btn star-btn ${isStarred ? "active" : ""}" data-action="star" data-id="${esc(msg.id)}" title="${isStarred ? "Unstar" : "Star"}">
+              <button class="hover-action-btn star-btn ${isStarred ? "active" : ""}" data-action="star" data-id="${esc(msg.id)}" title="${esc(tr(isStarred ? "Unstar" : "Star"))}">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="${isStarred ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2">
                   <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
                 </svg>
@@ -504,9 +678,10 @@ export class MailMessageList {
           </div>
         </div>
       `;
-    }).join("");
+    }).join(""));
 
     this._bindMessageEvents(scrollArea);
+    this._renderListEnd(state, scrollArea);
   }
 
   _bindEvents() {
@@ -525,62 +700,26 @@ export class MailMessageList {
       });
 
       this.container.querySelector("#adv-submit-btn")?.addEventListener("click", () => {
-        const fromVal = this.container.querySelector("#adv-from-input")?.value?.trim();
-        const toVal = this.container.querySelector("#adv-to-input")?.value?.trim();
-        const subVal = this.container.querySelector("#adv-subject-input")?.value?.trim();
-        const wordsVal = this.container.querySelector("#adv-words-input")?.value?.trim();
-        const excludeVal = this.container.querySelector("#adv-exclude-input")?.value?.trim();
-        const dateVal = this.container.querySelector("#adv-date-select")?.value;
-        const dateRef = this.container.querySelector("#adv-date-ref")?.value;
-        const hasAtt = this.container.querySelector("#adv-has-att-checkbox")?.checked;
-        const isUnread = this.container.querySelector("#adv-unread-checkbox")?.checked;
-        const isStarred = this.container.querySelector("#adv-starred-checkbox")?.checked;
-        const folder = this.container.querySelector("#adv-folder-select")?.value;
-
-        const parts = [];
-        if (fromVal) parts.push(`from:${fromVal}`);
-        if (toVal) parts.push(`to:${toVal}`);
-        if (subVal) parts.push(`subject:${subVal}`);
-        if (wordsVal) parts.push(wordsVal);
-        if (excludeVal) parts.push(`-${excludeVal}`);
-        if (hasAtt) parts.push(`has:attachment`);
-        if (isUnread) parts.push(`is:unread`);
-        if (isStarred) parts.push(`is:starred`);
-
-        if (dateVal) {
-          const ref = dateRef ? new Date(dateRef) : new Date();
-          let pastDays = 1;
-          if (dateVal === "3d") pastDays = 3;
-          else if (dateVal === "1w") pastDays = 7;
-          else if (dateVal === "2w") pastDays = 14;
-          else if (dateVal === "1m") pastDays = 30;
-          else if (dateVal === "6m") pastDays = 180;
-          else if (dateVal === "1y") pastDays = 365;
-          ref.setDate(ref.getDate() - pastDays);
-          parts.push(`after:${ref.toISOString().split("T")[0]}`);
-        }
+        const get = (id) => this.container.querySelector(`#adv-${id}`), folder = get("folder-select")?.value;
+        const queryStr = searchText({
+          from: get("from-input")?.value, to: get("to-input")?.value, cc: get("cc-input")?.value, subject: get("subject-input")?.value, has: get("words-input")?.value, without: get("exclude-input")?.value,
+          filename: get("file-input")?.value, larger: get("size-select")?.value, files: get("has-att-checkbox")?.checked, unread: get("unread-checkbox")?.checked, starred: get("starred-checkbox")?.checked,
+          within: get("date-select")?.value, until: get("date-ref")?.value, everywhere: folder === "all"
+        });
 
         if (folder && folder !== "all") {
           this.store.setState({ activeFolder: folder, selectedMessageIds: new Set() });
         }
 
-        const queryStr = parts.join(" ");
         advPopover.style.display = "none";
         this.store.setSearchQuery(queryStr);
       });
 
       this.container.querySelector("#adv-reset-btn")?.addEventListener("click", () => {
-        if (this.container.querySelector("#adv-from-input")) this.container.querySelector("#adv-from-input").value = "";
-        if (this.container.querySelector("#adv-to-input")) this.container.querySelector("#adv-to-input").value = "";
-        if (this.container.querySelector("#adv-subject-input")) this.container.querySelector("#adv-subject-input").value = "";
-        if (this.container.querySelector("#adv-words-input")) this.container.querySelector("#adv-words-input").value = "";
-        if (this.container.querySelector("#adv-exclude-input")) this.container.querySelector("#adv-exclude-input").value = "";
-        if (this.container.querySelector("#adv-date-select")) this.container.querySelector("#adv-date-select").value = "";
-        if (this.container.querySelector("#adv-date-ref")) this.container.querySelector("#adv-date-ref").value = "";
-        if (this.container.querySelector("#adv-folder-select")) this.container.querySelector("#adv-folder-select").value = "all";
-        if (this.container.querySelector("#adv-has-att-checkbox")) this.container.querySelector("#adv-has-att-checkbox").checked = false;
-        if (this.container.querySelector("#adv-unread-checkbox")) this.container.querySelector("#adv-unread-checkbox").checked = false;
-        if (this.container.querySelector("#adv-starred-checkbox")) this.container.querySelector("#adv-starred-checkbox").checked = false;
+        for (const field of advPopover.querySelectorAll("input, select")) {
+          if (field.getAttribute("type") === "checkbox") field.checked = false;
+          else field.value = field.getAttribute("id") === "adv-folder-select" ? "all" : "";
+        }
         advPopover.style.display = "none";
         this.store.setSearchQuery("");
       });
@@ -601,6 +740,12 @@ export class MailMessageList {
     this.container.querySelector("#bulk-read-btn")?.addEventListener("click", () => this.store.markSelectedAsRead(true));
     this.container.querySelector("#bulk-unread-btn")?.addEventListener("click", () => this.store.markSelectedAsRead(false));
     this.container.querySelector("#bulk-archive-btn")?.addEventListener("click", () => this.store.archiveSelectedMessages());
+    this.container.querySelector("#bulk-spam-btn")?.addEventListener("click", () => this.store.spamMessages());
+    this.container.querySelector("#mail-empty-folder")?.addEventListener("click", () => this.folders?.empty(this.store.getState().activeFolder));
+    bindMoveMenu(this.container.querySelector("#bulk-move-btn"), this.container.querySelector("#bulk-move-menu"), {
+      esc, targets: () => { const ids = this.store.actionTargets(); return this.folders?.targets(this.store.getState().messages.filter(m => ids.includes(m.id))) || []; },
+      move: (to) => this.store.moveMessages(this.store.actionTargets(), to)
+    });
     this.container.querySelector("#bulk-trash-btn")?.addEventListener("click", () => this.store.trashSelectedMessages());
     this.container.querySelector("#bulk-clear-btn")?.addEventListener("click", () => this.store.clearSelection());
     this.container.querySelector("#mail-select-all")?.addEventListener("change", () => this.store.toggleSelectAll());
@@ -613,7 +758,10 @@ export class MailMessageList {
           return;
         }
         const id = card.getAttribute("data-id");
-        if (id) this.store.selectMessage(id);
+        if (!id) return;
+        this.store.selectMessage(id);
+        const msg = this.store.getState().messages.find(m => m.id === id);
+        if (msg?.flags?.draft && !msg.flags.trashed) this.store.openDraft(id);
       });
     });
 
@@ -644,16 +792,6 @@ export class MailMessageList {
           const threadId = msg?.threadId || id;
           this.store.deleteThread(threadId);
         }
-      });
-    });
-
-    scrollArea.querySelector("#empty-sync-btn")?.addEventListener("click", () => {
-      this.store.syncNow();
-    });
-
-    scrollArea.querySelector("#empty-add-account-btn")?.addEventListener("click", () => {
-      this.store.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Settings", tab: "online-accounts" }).catch(err => {
-        this.log.error("Failed to launch Settings:", err);
       });
     });
   }

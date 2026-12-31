@@ -1,4 +1,5 @@
-"""Each format Settings offers for a drive has its tool in the installed system, not only in the initrd."""
+"""Each format the disk service and Settings offer has its tool in the installed system, not only in the initrd."""
+import ast
 import configparser
 import pathlib
 import re
@@ -18,16 +19,24 @@ def installed_packages():
     return set(config["Content"]["Packages"].split())
 
 
-def format_tools():
+def settings_tools():
     page = (ROOT / "subsystems/web-runtime/apps/settings/src/client/components/panels/DisksPanel.js").read_text()
     choices = re.search(r'<select name="filesystem".*?</select>', page, re.S).group(0)
     return {f"mkfs.{value}" for value in re.findall(r'<option value="(\w+)"', choices)}
 
 
+def service_tools():
+    tree = ast.parse((ROOT / "mkosi.extra/usr/lib/appmage/appmage_disk_server/worker_handlers.py").read_text())
+    return {node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.fullmatch(r"mkfs\.\w+", node.value)}
+
+
 class FormatTools(unittest.TestCase):
     def test_each_format_tool_has_its_package(self):
-        tools, packages = format_tools(), installed_packages() | IN_BASE
-        self.assertIn("mkfs.exfat", tools)
+        packages = installed_packages() | IN_BASE
+        self.assertIn("mkfs.exfat", settings_tools())
+        self.assertIn("mkfs.xfs", service_tools())
+        tools = settings_tools() | service_tools()
         self.assertEqual(sorted(tools - set(PACKAGE)), [], "name the package of a new format tool here")
         self.assertEqual([tool for tool in sorted(tools) if PACKAGE[tool] not in packages], [])
 

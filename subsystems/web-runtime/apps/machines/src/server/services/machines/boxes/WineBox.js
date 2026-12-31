@@ -230,7 +230,7 @@ export class WineBox {
     // Never terminate an open document to apply an update. Refuse a busy prefix.
     try { await this.execute(box, prefix, ["timeout", "5", "wineserver", "-w"]); }
     catch (error) {
-      if (error.code === 124) throw new Error("Close the Windows application before changing it");
+      if (error.code === 124) throw Object.assign(new Error("Close the Windows application before changing it"), { code: "APP_IN_USE" });
       throw error;
     }
   }

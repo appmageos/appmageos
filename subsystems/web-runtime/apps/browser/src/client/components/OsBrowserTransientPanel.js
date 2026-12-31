@@ -60,7 +60,7 @@ export class OsBrowserTransientPanel extends DesktopComponentBase {
       to { opacity: 1; transform: scale(1) translateY(0); }
     }
 
-    .obtp[hidden] { display: none !important; }
+    .obtp[hidden], .obtp [hidden] { display: none !important; }
 
     .obtp-scrim {
       position: fixed;
@@ -764,6 +764,15 @@ export class OsBrowserTransientPanel extends DesktopComponentBase {
       overflow: hidden;
     }
     .obtp-check-text .obtp-row-main { white-space: normal; }
+
+    .obtp-failed {
+      padding: 4px 8px 10px;
+      font-size: var(--os-text-sm, 13px);
+      color: var(--bs-danger, #ef4444);
+    }
+
+    .obtp-failed .obtp-actions { padding: 8px 0 0; }
+    .obtp-failed .obtp-btn-danger { background: var(--os-danger) !important; border-color: var(--os-danger) !important; color: var(--os-on-color) !important; }
 
     /* Clearing Spinner */
     .obtp-clearing {

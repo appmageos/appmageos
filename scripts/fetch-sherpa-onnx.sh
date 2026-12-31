@@ -21,6 +21,12 @@ folder="$root/.runtime/sherpa-onnx/$version"
 
 archive="$root/.runtime/cache/sherpa-onnx/$(basename "$url")"
 mkdir -p "$(dirname "$archive")" "$(dirname "$folder")"
+if [[ ! -f "$archive" ]]; then
+  # A worktree takes the package the main checkout already has; it is checked below like any other.
+  main="$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo /none/x)")"
+  kept="$main/.runtime/cache/sherpa-onnx/$(basename "$url")"
+  [[ "$main" == "$root" || ! -f "$kept" ]] || cp "$kept" "$archive"
+fi
 work="$(mktemp -d "$folder.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 if ! sha256sum --check --quiet - <<<"$sha256  $archive" >/dev/null 2>&1; then

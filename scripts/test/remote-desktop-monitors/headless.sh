@@ -2,8 +2,9 @@
 # A remote desktop session with several monitors, end to end on headless outputs: the real appmage-streamd worker,
 # input broker, capture chooser, portal and PipeWire, with a stand-in for the portal's signaling address. Checks which
 # monitor is shown, that a rotated monitor is upright, and what happens when one is unplugged. Where a click lands is
-# checked by scripts/test/remote-input-pointer. Then (close.py) a connected session is closed and paused, and
-# (capture_question.py) other programs ask for the screen. First (video_target.py): a program that reads video gets the
+# checked by scripts/test/remote-input-pointer. Then (close.py) a connected session is closed and paused,
+# (capture_question.py) other programs ask for the screen, and (choose.py) the viewer chooses what it sees: one monitor,
+# all of them, or the one in use. First (video_target.py): a program that reads video gets the
 # screen or the camera it asked for, or none.
 # Run with `just test-remote-desktop-monitors [appmage-streamd binary]` (default: the debug build in its target folder).
 set -euo pipefail
@@ -22,7 +23,7 @@ gpu=()
 render="$(ls /dev/dri/renderD* 2>/dev/null | head -1 || true)"
 if [[ -n "$render" && -r "$render" ]]; then gpu=(--device "$render" --group-add "$(stat -c %g "$render")"); fi
 status=0
-for script in ${ONLY:-video_target.py check.py close.py capture_question.py}; do
+for script in ${ONLY:-video_target.py check.py close.py capture_question.py choose.py}; do
   docker run --rm --cpus 4 --shm-size 1g --tmpfs /tmp:mode=1777,exec --cap-add SYS_PTRACE "${gpu[@]}" --user "$(id -u):$(id -g)" --tmpfs "/run/appmage:mode=1777" \
     -v "$root_dir:/workspace:ro" -v "$binary:/streamd:ro" -v "$binary:/usr/bin/appmage-streamd:ro" -v "$passwd:/etc/passwd:ro" \
     -v "$root_dir/mkosi.extra/usr/lib/appmage/appmage-capture-chooser:/usr/lib/appmage/appmage-capture-chooser:ro" \

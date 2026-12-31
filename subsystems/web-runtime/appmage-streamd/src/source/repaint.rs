@@ -12,9 +12,11 @@ use tokio::net::UnixStream;
 
 /// It repaints after every request (appmage-a11y.cpp, `apply`), and an empty one changes no setting.
 const REQUEST: &str = r#"{"method":"appmage-a11y/set","data":{}}"#;
+/// Our own plugin's description of the desktop; `activeOutput` in it is the monitor in use.
+const STATE: &str = r#"{"method":"appmage/get-state","data":{}}"#;
 const ANSWER_WITHIN: Duration = Duration::from_secs(2);
-/// Longer than any answer to this request.
-const MAX_ANSWER: u32 = 64 * 1024;
+/// Longer than any answer to these requests.
+const MAX_ANSWER: u32 = 4 * 1024 * 1024;
 
 /// Wayfire's own socket for this display: `wayfire-<display>-<suffix>.socket`.
 fn socket(runtime: &Path, display: &str) -> Option<PathBuf> {
@@ -24,10 +26,10 @@ fn socket(runtime: &Path, display: &str) -> Option<PathBuf> {
     })
 }
 
-async fn ask(socket: &Path) -> io::Result<()> {
+async fn ask(socket: &Path, request: &str) -> io::Result<serde_json::Value> {
     let mut stream = UnixStream::connect(socket).await?;
-    stream.write_all(&(REQUEST.len() as u32).to_le_bytes()).await?;
-    stream.write_all(REQUEST.as_bytes()).await?;
+    stream.write_all(&(request.len() as u32).to_le_bytes()).await?;
+    stream.write_all(request.as_bytes()).await?;
     let size = stream.read_u32_le().await?;
     if size > MAX_ANSWER {
         return Err(io::Error::other("the answer is too long"));
@@ -37,15 +39,25 @@ async fn ask(socket: &Path) -> io::Result<()> {
     let answer: serde_json::Value = serde_json::from_slice(&answer)?;
     match answer.get("error") {
         Some(error) => Err(io::Error::other(error.to_string())),
-        None => Ok(()),
+        None => Ok(answer),
     }
+}
+
+async fn ask_desktop(display: &str, request: &str) -> io::Result<serde_json::Value> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| io::Error::other("no runtime folder"))?;
+    let socket = socket(Path::new(&runtime), display).ok_or_else(|| io::Error::other("the compositor has no socket"))?;
+    tokio::time::timeout(ANSWER_WITHIN, ask(&socket, request)).await.map_err(|_| io::Error::other("no answer"))?
 }
 
 /// Draws every monitor of the desktop on this Wayland display once more.
 pub async fn repaint(display: &str) -> io::Result<()> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| io::Error::other("no runtime folder"))?;
-    let socket = socket(Path::new(&runtime), display).ok_or_else(|| io::Error::other("the compositor has no socket"))?;
-    tokio::time::timeout(ANSWER_WITHIN, ask(&socket)).await.map_err(|_| io::Error::other("no answer"))?
+    ask_desktop(display, REQUEST).await.map(|_| ())
+}
+
+/// The name of the monitor in use on this Wayland display.
+pub async fn active_monitor(display: &str) -> io::Result<Option<String>> {
+    let state = ask_desktop(display, STATE).await?;
+    Ok(state["activeOutput"].as_str().filter(|name| !name.is_empty()).map(str::to_string))
 }
 
 #[cfg(test)]
@@ -74,8 +86,8 @@ mod tests {
                 client.write_all(answer.as_bytes()).await.unwrap();
             }
         });
-        assert!(ask(&path).await.is_ok());
-        assert!(ask(&path).await.unwrap_err().to_string().contains("No such method"));
+        assert!(ask(&path, REQUEST).await.is_ok());
+        assert!(ask(&path, REQUEST).await.unwrap_err().to_string().contains("No such method"));
         compositor.await.unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
     }

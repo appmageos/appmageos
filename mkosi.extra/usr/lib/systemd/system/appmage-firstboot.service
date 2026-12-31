@@ -13,6 +13,7 @@ Before=greetd.service display-manager.service
 
 [Service]
 Type=oneshot
+UMask=0077
 ExecStart=/usr/lib/appmage/appmage-firstboot
 RemainAfterExit=no
 # A failure shows as a failed unit (no exit-status masking). Type=oneshot

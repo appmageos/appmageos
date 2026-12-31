@@ -73,7 +73,7 @@ test("a workflow that changes things runs only once the person approves it, exac
   const ran = await service.run("tidy", { event: { dir: "/tmp/a" } });
   assert.equal(ran.status, "succeeded", JSON.stringify(ran));
   assert.deepEqual(calls[0].args, { path: "/tmp/a" });
-  assert.deepEqual(calls[0].approved, { commands: ["files mkdir"], scripts: [] });
+  assert.deepEqual(calls[0].approved, { private: [], commands: ["files mkdir"], scripts: [] });
   assert.equal(calls[0].threadId, `workflow-${ran.runId}`);
   assert.deepEqual(notifications.map((n) => n.text), ["Made /tmp/a"]);
 
@@ -188,6 +188,8 @@ test("thread steps hand work to a conversation, marked as coming from a workflow
   assert.match(turns[1].text, /^\[Workflow agenda\] Check the totals/u);
   assert.ok(conversations.some((c) => c.title === "Invoice a.pdf" && c.threadId === opened.threadId));
   assert.equal((await service.sendToThread({ threadId: "", text: "x" })).code, "INVALID_ARGS");
+  (await service._agent())._isDeleted = async (id) => id === "gone";
+  assert.deepEqual([(await service.sendToThread({ threadId: "gone", text: "x" })).code, (await service.sendToThread({ threadId: "t-1", text: "x" })).ok], ["NOT_FOUND", true], "a deleted conversation is not said to have got it");
 });
 
 // A run's steps execute inside the run's own job grant, so they keep working after

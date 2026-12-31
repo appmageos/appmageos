@@ -1,5 +1,6 @@
 import { probeDownloadBytes } from "../TaskRunnerService.js";
-import { AppProvider, catalogSize } from "./AppProvider.js";
+import { AppProvider, catalogSize, taskOptions } from "./AppProvider.js";
+import { assertReady } from "./AutomaticUpdates.js";
 import { launchBoxWindow } from "../BoxLaunch.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -65,7 +66,7 @@ export class BoxAppProvider extends AppProvider {
   async updates() {
     const current = new Map((await this.installed({ includeVersions: true })).map(app => [app.id, app]));
     if (!current.size) return [];
-    return (await this.browse()).filter(app => current.has(app.id) && this.newer(app, current.get(app.id)))
+    return (await this.currentCatalog()).filter(app => current.has(app.id) && this.newer(app, current.get(app.id)))
       .map(app => ({ ...app, installed: true, updateAvailable: true, installedVersion: current.get(app.id).version }));
   }
 
@@ -75,7 +76,7 @@ export class BoxAppProvider extends AppProvider {
       () => this.open(appId, options, record));
   }
 
-  async run(operation, appId, { destination } = {}) {
+  async run(operation, appId, { destination, ...options } = {}) {
     if (!appId) throw new Error("Select an application");
     return this.task(operation, appId, async (task, runner) => {
       const selection = await this.target(destination);
@@ -84,13 +85,14 @@ export class BoxAppProvider extends AppProvider {
       if (operation === "install" && previous) throw new Error("Application already installed");
       if (operation !== "install" && (!previous || previous.boxId !== target?.id)) throw new Error("Box installation changed");
       if (operation === "uninstall") return this.remove(previous);
-      return selection.boxes.withCapacity(() => this.install(task, runner, appId, previous, selection));
-    });
+      return selection.boxes.withCapacity(() => this.install(task, runner, appId, previous, selection, options.automatic));
+    }, taskOptions(options));
   }
 
-  async install(task, runner, appId, previous, selection) {
+  async install(task, runner, appId, previous, selection, automatic) {
     const { target, profile } = selection;
     const { app, capacity } = await this.installer(appId, selection);
+    if (automatic) assertReady(await this.automatic(app));
     const dir = this.stagingDirectory;
     await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
     const archive = path.join(dir, task.id + this.suffix);

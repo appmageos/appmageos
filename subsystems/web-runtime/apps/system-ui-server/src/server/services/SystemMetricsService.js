@@ -12,6 +12,7 @@ const HISTORY_LIMIT = 120;
 const PROCESS_INTERVAL = 3000;
 const GPU_INTERVAL = 2000;
 const HARDWARE_INTERVAL = 10_000;
+const APP_NAMES_INTERVAL = 10_000;
 const PAGE_SIZE = 4096;
 
 export function parseCpuLine(line = "") {
@@ -87,11 +88,14 @@ export function classifyProcess(process) {
   }
   const units = cgroup.split("/").filter(part => /\.(service|scope)$/.test(part) && !/^user@\d+\.service$/.test(part));
   const unit = units.at(-1);
-  const transientUnit = unit && /^(run-p\d+-i\d+|app-.*-[0-9a-f]{8,})\.service$/.test(unit);
+  // Each terminal tab has a scope of its own (PtySessionService): its programs go by their names, the rest is the tab.
+  const terminalTab = unit && /^app-org\.appmage\.Terminal-[0-9a-f]{32}\.scope$/.test(unit);
+  const transientUnit = terminalTab || (unit && /^(run-p\d+-i\d+|app-.*-[0-9a-f]{8,})\.service$/.test(unit));
   if (!unit || transientUnit) {
     const executable = (process.cmd || "").trim().split(/\s+/)[0]?.split("/").pop();
-    if (executable && !/^(bash|sh|env)$/.test(executable)) return { id: `executable:${executable}:${process.uid}`, name: executable.replace(/[-_]/g, " "), kind: "native", icon: "application" };
+    if (executable && !/^(-?bash|-?sh|env|appmage-pty-helper)$/.test(executable)) return { id: `executable:${executable}:${process.uid}`, name: executable.replace(/[-_]/g, " "), kind: "native", icon: "application" };
   }
+  if (terminalTab) return { id: unit, name: "Terminal", kind: "native", icon: "application" };
   if (unit) return { id: unit, name: unit.replace(/\.(service|scope)$/, "").replace(/[-_]/g, " "), kind: "native", icon: "application" };
   return { id: `${process.name}:${process.uid}`, name: process.name, kind: "native", icon: "application" };
 }
@@ -144,6 +148,7 @@ export default class SystemMetricsService extends BaseService {
     this.gpuSnapshot = { available: false, cards: [] };
     this.hardwareSnapshot = { temperatures: [], fans: [], powerSensors: [], batteries: [] };
     this.appCatalogPromise = null;
+    this.appCatalogAt = 0;
     this.snapshot = null;
     this.history = [];
     this.timer = null;
@@ -209,7 +214,13 @@ export default class SystemMetricsService extends BaseService {
 
   async _readPowerState() {
     try {
-      const supplies = await this.sysList(`${this.sysRoot}/class/power_supply`);
+      const supplies = [];
+      for (const name of await this.sysList(`${this.sysRoot}/class/power_supply`)) {
+        const base = `${this.sysRoot}/class/power_supply/${name}`;
+        const [type, scope] = await Promise.all([this.sysRead(`${base}/type`), this.sysRead(`${base}/scope`)]);
+        // The battery of a mouse or a headset has the scope "Device"; it says nothing about this computer's power.
+        if (String(scope || "").trim() !== "Device") supplies.push({ name, type: String(type || "").trim() });
+      }
       if (!supplies.length) {
         this._powerState = {
           externalPower: { available: false, online: true },
@@ -217,15 +228,15 @@ export default class SystemMetricsService extends BaseService {
         };
         return this._powerState;
       }
-      const batteryName = supplies.find(name => name.startsWith("BAT"));
+      // By the kernel's type: not every computer calls its battery BAT0.
+      const batteryName = supplies.find(({ type }) => type === "Battery")?.name;
       let online = false;
       let batteryPct = null;
       let batteryStatus = null;
       let isCharging = false;
       let batteryLevel = null;
 
-      for (const name of supplies) {
-        const type = (await this.sysRead(`${this.sysRoot}/class/power_supply/${name}/type`)).trim();
+      for (const { name, type } of supplies) {
         if (type === "Mains") {
           const onRaw = (await this.sysRead(`${this.sysRoot}/class/power_supply/${name}/online`)).trim();
           online = onRaw === "1";
@@ -342,7 +353,9 @@ export default class SystemMetricsService extends BaseService {
       // Live consumers need the same complete shape returned by subscribe().
       // Emitting the raw sample here silently discarded history on every tick,
       // leaving chart canvases with only their static grid to draw.
-      this.appServer.io?.emit("system-metrics-snapshot", this.getSnapshot());
+      // It goes to every surface of the session, so it holds the person's own processes only; a window that was approved for
+      // everybody's reads them itself (SystemRpc.getSystemMetricsSnapshot).
+      this.appServer.io?.emit("system-metrics-snapshot", await this.ownSnapshot());
     } catch (error) {
       this.log.warn(`System metrics sample failed: ${error.message}`);
     } finally {
@@ -353,6 +366,14 @@ export default class SystemMetricsService extends BaseService {
 
   getSnapshot() {
     return { ...(this.snapshot || { timestamp: Date.now(), summary: {}, processes: [], applications: [] }), history: this.history };
+  }
+
+  /** The snapshot with the person's own processes only, whoever else asked for everybody's meanwhile. */
+  async ownSnapshot(snapshot = this.getSnapshot()) {
+    const uid = typeof process.getuid === "function" ? process.getuid() : os.userInfo().uid;
+    const processes = (snapshot.processes || []).filter(item => item.uid === undefined || item.uid === uid);
+    if (processes.length === (snapshot.processes || []).length) return snapshot;
+    return { ...snapshot, processes, applications: await this.groupApplications(processes) };
   }
 
   /**
@@ -606,7 +627,7 @@ export default class SystemMetricsService extends BaseService {
     const supplies = await this.sysList(`${this.sysRoot}/class/power_supply`);
     for (const supply of supplies) {
       const base = `${this.sysRoot}/class/power_supply/${supply}`;
-      if (await readText(`${base}/type`) !== "Battery") continue;
+      if (await readText(`${base}/type`) !== "Battery" || await readText(`${base}/scope`) === "Device") continue;
       const [capacity, status, power, energyNow, energyFull] = await Promise.all(["capacity", "status", "power_now", "energy_now", "energy_full"].map(file => readText(`${base}/${file}`)));
       batteries.push({ name: supply, capacityPercent: Number(capacity) || 0, status: status || "Unknown", powerWatts: (Number(power) || 0) / 1_000_000, energyNowWh: (Number(energyNow) || 0) / 1_000_000, energyFullWh: (Number(energyFull) || 0) / 1_000_000 });
     }
@@ -665,7 +686,7 @@ export default class SystemMetricsService extends BaseService {
             cgroup = cgroupText.split("\n").map(line => line.split(":").pop()).filter(Boolean).join(" ");
           }
           const item = {
-            ...parsed, uid: processUid, user: processUid === uid ? this.username : String(processUid),
+            ...parsed, uid: processUid, own: processUid === uid, user: processUid === uid ? this.username : String(processUid),
             cpu: systemCpuDelta > 0 ? (cpuTicksDelta / systemCpuDelta) * 100 * this.coreCount : 0,
             memoryBytes: parsed.rssBytes,
             mem: parsed.rssBytes,
@@ -700,8 +721,10 @@ export default class SystemMetricsService extends BaseService {
     }
   }
 
+  /** The names and icons of the apps, read again now and then: apps are installed and removed while this runs. */
   async loadAppCatalog() {
-    if (!this.appCatalogPromise) {
+    if (!this.appCatalogPromise || Date.now() - this.appCatalogAt >= APP_NAMES_INTERVAL) {
+      this.appCatalogAt = Date.now();
       this.appCatalogPromise = Promise.resolve(this.appServer.getService?.("DesktopAppRegistryService"))
         .then(service => service?.getApps?.() || [])
         .then(apps => new Map(apps.flatMap(app => {

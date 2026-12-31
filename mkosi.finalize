@@ -7,5 +7,9 @@
 # image-size-and-partition-layout.md §1, §2 and §4.2. Needs no loop device and
 # no sudo; skips the initrd and other subimages itself.
 set -euo pipefail
+# The files themselves, after RemoveFiles=: what a virtual machine can be given works in this image.
+python3 "$SRCDIR/scripts/check-machine-parts.py" --root "$BUILDROOT"
+# systemd compares the time of /usr with /etc/.updated to see that an update came. Without this its time can be that of the build cache.
+touch "$BUILDROOT/usr"
 exec python3 "$SRCDIR/scripts/image-size-guard.py" finalize \
     --root "$BUILDROOT" --budget "$SRCDIR/mkosi.size-budget.json"

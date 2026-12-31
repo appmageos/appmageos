@@ -3,6 +3,8 @@ Description=AppMageOS Screen Lock
 After=graphical-session.target
 PartOf=graphical-session.target
 StartLimitIntervalSec=0
+# Root's word that the account has no password (a trial in a container, MachineProvisioning.js): nobody could unlock.
+ConditionPathExists=!/run/appmage/no-screen-lock
 
 [Service]
 # Ready once the compositor holds the lock, so a suspend that starts this unit waits until nothing is visible.
@@ -18,3 +20,4 @@ RestartPreventExitStatus=0
 # The last program to give up when memory runs out.
 OOMScoreAdjust=100
 ManagedOOMPreference=omit
+OOMPolicy=continue

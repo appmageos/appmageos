@@ -1,0 +1,185 @@
+[
+  {
+    "library": "crates.io glib",
+    "versions": ["0.19.9"],
+    "advisories": ["GHSA-wrw7-89jp-8q8g"],
+    "locks": ["subsystems/web-runtime/experience-host/Cargo.lock", "subsystems/web-runtime/shell/Cargo.lock"],
+    "why": "Only Variant::array_iter_str() makes this iterator. Neither program calls it, and neither do the gtk4, gio, webkit6 and soup3 crates they use. The version comes with gtk4 0.8 and webkit6 0.3; 0.20 needs the next versions of all of them.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2024-0429.html"
+  },
+  {
+    "library": "crates.io h2",
+    "versions": ["0.3.27"],
+    "advisories": ["RUSTSEC-2026-0258"],
+    "locks": ["subsystems/web-runtime/shell/Cargo.lock"],
+    "why": "Comes with reqwest 0.11, which the shell uses for two plain HTTP/1.1 requests to this computer's own gateway. HTTP/2 needs TLS there and is never negotiated.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0258.html"
+  },
+  {
+    "library": "crates.io rustls-pemfile",
+    "versions": ["1.0.4"],
+    "advisories": ["RUSTSEC-2025-0134"],
+    "locks": ["subsystems/web-runtime/shell/Cargo.lock"],
+    "why": "No fault, only no longer maintained. Comes with reqwest 0.11, which reads no certificate file for us.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2025-0134.html"
+  },
+  {
+    "library": "crates.io quick-xml",
+    "versions": ["0.39.4"],
+    "advisories": ["RUSTSEC-2026-0194", "RUSTSEC-2026-0195"],
+    "locks": ["subsystems/web-runtime/shell/Cargo.lock"],
+    "why": "Used only while the shell is compiled: wayland-scanner reads the protocol files of its own crates. It is not in the program.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0194.html"
+  },
+  {
+    "library": "crates.io curve25519-dalek",
+    "versions": ["4.1.3"],
+    "advisories": ["RUSTSEC-2026-0620"],
+    "locks": ["subsystems/mesh/edge/Cargo.lock", "subsystems/mesh/meshd/Cargo.lock", "subsystems/mesh/meshd/fuzz/Cargo.lock"],
+    "why": "Only the AVX-512 code is wrong, and 4.1.3 contains it only when a nightly compiler builds it. Our programs are built with the stable one; only the fuzz runs use nightly.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0620.html"
+  },
+  {
+    "library": "crates.io chrono",
+    "versions": ["0.4.46"],
+    "advisories": ["RUSTSEC-2026-0543"],
+    "locks": ["subsystems/mesh/edge/Cargo.lock"],
+    "why": "No fault, only no longer maintained.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0543.html"
+  },
+  {
+    "library": "crates.io paste",
+    "versions": ["1.0.15"],
+    "advisories": ["RUSTSEC-2024-0436"],
+    "locks": ["subsystems/web-runtime/appmage-streamd/Cargo.lock", "subsystems/web-runtime/local-speech-server/Cargo.lock"],
+    "why": "No fault, only no longer maintained. A macro that runs while the program is compiled.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2024-0436.html"
+  },
+  {
+    "library": "crates.io anyhow",
+    "versions": ["1.0.102"],
+    "advisories": ["RUSTSEC-2026-0190"],
+    "locks": ["subsystems/web-runtime/pty-helper/Cargo.lock"],
+    "why": "Only Error::downcast_mut() after Error::context() is wrong. portable-pty is the only library here that uses anyhow, and neither it nor our program calls that function. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0190.html"
+  },
+  {
+    "library": "crates.io rustix",
+    "versions": ["1.1.4"],
+    "advisories": ["RUSTSEC-2026-0486"],
+    "locks": ["subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/shell/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Only the functions that read extended attributes are wrong. In the shell it comes with the Wayland libraries, which do not call them, and neither do we. In the two speech programs only a build script brings it (tar, xattr); it is not in the program. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0486.html"
+  },
+  {
+    "library": "crates.io rustls",
+    "versions": ["0.23.43"],
+    "advisories": ["GHSA-2mjx-qc3c-rqvc", "GHSA-c8m5-c952-6cm4", "GHSA-h2v8-394m-p7vv", "GHSA-w44r-93j7-qv28"],
+    "locks": ["subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Only the build script of sherpa-onnx-sys brings it; it is not in the shipped program. That script uses it only when it has to download its libraries itself, and ours never does: .cargo/config.toml names the package that scripts/fetch-sherpa-onnx.sh fetched and compared with a recorded SHA-256. Look again by 2027-03-31.",
+    "source": "https://github.com/advisories/GHSA-2mjx-qc3c-rqvc"
+  },
+  {
+    "library": "crates.io rustls-webpki",
+    "versions": ["0.103.15"],
+    "advisories": ["RUSTSEC-2026-0382"],
+    "locks": ["subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Only the build script of sherpa-onnx-sys brings it; it is not in the shipped program. That script uses it only when it has to download its libraries itself, and ours never does: .cargo/config.toml names the package that scripts/fetch-sherpa-onnx.sh fetched and compared with a recorded SHA-256. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0382.html"
+  },
+  {
+    "library": "crates.io webpki-roots",
+    "versions": ["1.0.9"],
+    "advisories": ["RUSTSEC-2026-0381"],
+    "locks": ["subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Only the build script of sherpa-onnx-sys brings it; it is not in the shipped program. That script uses it only when it has to download its libraries itself, and ours never does: .cargo/config.toml names the package that scripts/fetch-sherpa-onnx.sh fetched and compared with a recorded SHA-256. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0381.html"
+  },
+  {
+    "library": "crates.io url",
+    "versions": ["2.5.8"],
+    "advisories": ["RUSTSEC-2026-0592"],
+    "locks": ["subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Only the build script of sherpa-onnx-sys brings it; it is not in the shipped program. That script uses it only when it has to download its libraries itself, and ours never does: .cargo/config.toml names the package that scripts/fetch-sherpa-onnx.sh fetched and compared with a recorded SHA-256. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0592.html"
+  },
+  {
+    "library": "crates.io serde_json",
+    "versions": ["1.0.150", "1.0.151"],
+    "advisories": ["RUSTSEC-2026-0649", "RUSTSEC-2026-0650"],
+    "locks": ["subsystems/web-runtime/appmage-streamd/Cargo.lock", "subsystems/web-runtime/etc-sync/Cargo.lock", "subsystems/web-runtime/experience-host/Cargo.lock", "subsystems/web-runtime/file-index/Cargo.lock", "subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/pty-helper/Cargo.lock", "subsystems/web-runtime/session-agent/Cargo.lock", "subsystems/web-runtime/shell/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Both need the raw_value feature of serde_json. None of these programs turns it on, and no library they use does. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0650.html"
+  },
+  {
+    "library": "crates.io serde_json",
+    "versions": ["1.0.150", "1.0.151"],
+    "advisories": ["RUSTSEC-2026-0659"],
+    "locks": ["subsystems/web-runtime/appmage-streamd/Cargo.lock", "subsystems/web-runtime/etc-sync/Cargo.lock", "subsystems/web-runtime/experience-host/Cargo.lock", "subsystems/web-runtime/file-index/Cargo.lock", "subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/pty-helper/Cargo.lock", "subsystems/web-runtime/session-agent/Cargo.lock", "subsystems/web-runtime/shell/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Only reading JSON into a map whose keys are bool is wrong. Neither our programs nor the libraries that read JSON for them have such a map. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0659.html"
+  },
+  {
+    "library": "crates.io tokio",
+    "versions": ["1.52.3", "1.53.1"],
+    "advisories": ["RUSTSEC-2026-0386"],
+    "locks": ["subsystems/web-runtime/appmage-streamd/Cargo.lock", "subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/shell/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Only the constructors of AsyncFd are wrong. Neither our programs nor the libraries they use make one. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0386.html"
+  },
+  {
+    "library": "crates.io users",
+    "versions": ["0.10.0"],
+    "advisories": ["GHSA-jcr6-4frq-9gjj", "GHSA-m65q-v92h-cm7q", "RUSTSEC-2023-0040"],
+    "locks": ["subsystems/web-runtime/pam-auth-helper/Cargo.lock"],
+    "why": "Comes with pam 0.8, which calls only get_user_by_name(). The faults are in the functions that read groups and their members, which nothing here calls. The library is also no longer maintained. Look again by 2027-03-31.",
+    "source": "https://github.com/advisories/GHSA-m65q-v92h-cm7q"
+  },
+  {
+    "library": "crates.io zip",
+    "versions": ["2.4.2"],
+    "advisories": ["GHSA-8hxf-qr8p-62x4", "GHSA-m665-v7pm-7grj", "GHSA-q7v9-x93c-xqv3", "RUSTSEC-2026-0367", "RUSTSEC-2026-0368", "RUSTSEC-2026-0369"],
+    "locks": ["subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Only the build script of sherpa-onnx-sys brings it; it is not in the shipped program. That script opens a zip file only when it builds for iOS, and our build gives it libraries that are already unpacked and checked. Look again by 2027-03-31.",
+    "source": "https://github.com/advisories/GHSA-m665-v7pm-7grj"
+  },
+  {
+    "library": "crates.io zstd",
+    "versions": ["0.13.3"],
+    "advisories": ["RUSTSEC-2026-0391"],
+    "locks": ["subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Comes only with zip 2.4.2, for the build script of sherpa-onnx-sys; it is not in the shipped program, and the build decompresses nothing with it. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0391.html"
+  },
+  {
+    "library": "crates.io zstd-safe",
+    "versions": ["7.2.4"],
+    "advisories": ["RUSTSEC-2026-0395", "RUSTSEC-2026-0396", "RUSTSEC-2026-0397", "RUSTSEC-2026-0398", "RUSTSEC-2026-0399", "RUSTSEC-2026-0400", "RUSTSEC-2026-0401", "RUSTSEC-2026-0402", "RUSTSEC-2026-0403", "RUSTSEC-2026-0404", "RUSTSEC-2026-0405", "RUSTSEC-2026-0406"],
+    "locks": ["subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Comes only with zip 2.4.2, for the build script of sherpa-onnx-sys; it is not in the shipped program, and the build decompresses nothing with it. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0395.html"
+  },
+  {
+    "library": "crates.io zstd-sys",
+    "versions": ["2.0.16+zstd.1.5.7"],
+    "advisories": ["RUSTSEC-2026-0410"],
+    "locks": ["subsystems/web-runtime/local-speech-server/Cargo.lock", "subsystems/web-runtime/wakeword-server/Cargo.lock"],
+    "why": "Only wrong in WebAssembly programs, which these are not. Comes only with zip 2.4.2, for the build script of sherpa-onnx-sys; it is not in the shipped program, and the build decompresses nothing with it. Look again by 2027-03-31.",
+    "source": "https://rustsec.org/advisories/RUSTSEC-2026-0410.html"
+  },
+  {
+    "library": "npm zod",
+    "versions": [
+      "3.25.76"
+    ],
+    "advisories": [
+      "GHSA-mrhx-c7xc-m3w5"
+    ],
+    "locks": [
+      "subsystems/web-runtime/apps/system-ui-server/bun.lock",
+      "subsystems/web-runtime/apps/user-session-server/bun.lock"
+    ],
+    "why": "Only repaired in version 4, which changes every schema. The session refuses a call of an installed app with more than 100,000 values before any schema looks at it (shared/value-count.js); such a call then takes about 0.1 s and 75 MB. The person's own windows and programs aren't limited: they can do as much without it. Move to version 4 after 0.4. Look again by 2027-02-28.",
+    "source": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
+  }
+]

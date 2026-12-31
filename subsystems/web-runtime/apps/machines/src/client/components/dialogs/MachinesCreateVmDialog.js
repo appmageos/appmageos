@@ -1,24 +1,11 @@
+import { hostUsbDevices } from "../hostUsb.js";
 import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
+import { EnteredFields } from "./EnteredFields.js";
+import { sayInDialog, workInDialog } from "./DialogWork.js";
 
 
-/**
- * Built-in VM Catalog Presets (fallback & initial baseline)
- * Dynamically refreshed via MachinesComponentRpc.getCatalog
- */
-const DEFAULT_VM_CATALOG = [
-  // GUI Desktops
-  {
-    id: "appmageos",
-    variantKey: "virtual-machine",
-    name: "AppMageOS",
-    baseName: "AppMageOS",
-    description: "Web-native, immutable AI-first Linux desktop",
-    icon: "bi-hdd-network",
-    profile: "gui",
-    badge: "GUI Desktop",
-    source: { type: "appmage-artifact", reference: "appmageos-dev", alias: "appmageos-dev" },
-    hardware: { cpu: { cores: 4 }, memory: { sizeString: "4GiB" }, disk: { sizeString: "20GiB" }, gpu: { type: "virgl" } }
-  },
+/** What the dialog shows until MachinesComponentRpc.getCatalog answers: the same systems and images (tested). */
+export const DEFAULT_VM_CATALOG = [
   {
     id: "ubuntu",
     variantKey: "virtual-machine",
@@ -28,31 +15,7 @@ const DEFAULT_VM_CATALOG = [
     icon: "bi-ubuntu",
     profile: "gui",
     badge: "GUI Desktop",
-    source: { type: "incus-remote", reference: "images:ubuntu/24.04", alias: "ubuntu/24.04" },
-    hardware: { cpu: { cores: 4 }, memory: { sizeString: "4GiB" }, disk: { sizeString: "25GiB" }, gpu: { type: "virgl" } }
-  },
-  {
-    id: "fedora",
-    variantKey: "virtual-machine",
-    name: "Fedora 40 Workstation",
-    baseName: "Fedora",
-    description: "Leading-edge RPM workstation environment",
-    icon: "bi-record-circle",
-    profile: "gui",
-    badge: "GUI Desktop",
-    source: { type: "incus-remote", reference: "images:fedora/40", alias: "fedora/40" },
-    hardware: { cpu: { cores: 4 }, memory: { sizeString: "4GiB" }, disk: { sizeString: "25GiB" }, gpu: { type: "virgl" } }
-  },
-  {
-    id: "archlinux",
-    variantKey: "virtual-machine",
-    name: "Arch Linux Desktop",
-    baseName: "Arch Linux",
-    description: "Rolling-release bleeding-edge Pacman desktop",
-    icon: "bi-triangle",
-    profile: "gui",
-    badge: "GUI Desktop",
-    source: { type: "incus-remote", reference: "images:archlinux", alias: "archlinux" },
+    source: { type: "incus-remote", reference: "images:ubuntu/24.04/desktop", alias: "ubuntu/24.04/desktop" },
     hardware: { cpu: { cores: 4 }, memory: { sizeString: "4GiB" }, disk: { sizeString: "25GiB" }, gpu: { type: "virgl" } }
   },
   {
@@ -64,7 +27,7 @@ const DEFAULT_VM_CATALOG = [
     icon: "bi-gem",
     profile: "gui",
     badge: "GUI Desktop",
-    source: { type: "incus-remote", reference: "images:opensuse/tumbleweed", alias: "opensuse/tumbleweed" },
+    source: { type: "incus-remote", reference: "images:opensuse/tumbleweed/desktop-kde", alias: "opensuse/tumbleweed/desktop-kde" },
     hardware: { cpu: { cores: 2 }, memory: { sizeString: "4GiB" }, disk: { sizeString: "20GiB" }, gpu: { type: "virgl" } }
   },
   {
@@ -81,8 +44,6 @@ const DEFAULT_VM_CATALOG = [
     hardware: { cpu: { cores: 4 }, memory: { sizeString: "8GiB" }, disk: { sizeString: "64GiB" }, gpu: { type: "virgl" } },
     security: { secureboot: true, tpm: true }
   },
-
-  // Headless Console Servers
   {
     id: "ubuntu",
     variantKey: "virtual-machine-console",
@@ -97,7 +58,7 @@ const DEFAULT_VM_CATALOG = [
   },
   {
     id: "debian",
-    variantKey: "virtual-machine-console",
+    variantKey: "virtual-machine",
     name: "Debian 12 Minimal",
     baseName: "Debian",
     description: "Stable, lightweight Debian server",
@@ -109,19 +70,19 @@ const DEFAULT_VM_CATALOG = [
   },
   {
     id: "fedora",
-    variantKey: "virtual-machine-console",
-    name: "Fedora 40 Cloud",
+    variantKey: "virtual-machine",
+    name: "Fedora 44 Cloud",
     baseName: "Fedora",
     description: "RPM cloud image with systemd-oomd",
     icon: "bi-record-circle",
     profile: "console",
     badge: "Headless Server",
-    source: { type: "incus-remote", reference: "images:fedora/40/cloud", alias: "fedora/40/cloud" },
+    source: { type: "incus-remote", reference: "images:fedora/44/cloud", alias: "fedora/44/cloud" },
     hardware: { cpu: { cores: 2 }, memory: { sizeString: "2GiB" }, disk: { sizeString: "15GiB" }, gpu: { type: "none" } }
   },
   {
     id: "archlinux",
-    variantKey: "virtual-machine-console",
+    variantKey: "virtual-machine",
     name: "Arch Linux Minimal",
     baseName: "Arch Linux",
     description: "Rolling lightweight base userspace",
@@ -174,11 +135,26 @@ const DEFAULT_VM_CATALOG = [
  * Features dynamic catalog loading, GUI vs Console profile selection, Copy-on-Write overlays,
  * ISO Boot Priority, and USB Passthrough.
  */
+const mibOf = size => { const [, number, unit] = /^(\d+)(MiB|GiB)$/u.exec(size) || []; return Number(number) * (unit === "GiB" ? 1024 : 1); };
+
+/** The sizes to choose from. The chosen system's own size is always among them, so the dialog shows what the VM will get. */
+export function sizesWith(sizes, chosen) {
+  return sizes.includes(chosen) || !chosen ? sizes : [...sizes, chosen].sort((a, b) => (typeof a === "number" ? a - b : mibOf(a) - mibOf(b)));
+}
+
+/** "046D:C52B, 1050:0407" → ["046d:c52b", "1050:0407"] */
+const usbIds = text => String(text || "").toLowerCase().split(/[\s,]+/u).filter(Boolean);
+
+/** The switches of this dialog, and what the availability resolver calls the parts of the system they need. */
+const SWITCH_NEEDS = { tpm: ["feature:machineTpm"], secureboot: ["feature:machineSecureBoot"], usb: ["feature:machineUsb"], graphics: ["feature:machineGraphics", "feature:machineScreen"] };
+const SWITCH_FIELDS = { tpm: "vm-tpm", secureboot: "vm-secureboot", usb: "vm-usb", graphics: "vm-3d" };
+
 export class MachinesCreateVmDialog extends DesktopComponentBase {
   constructor(config = {}) {
     super(config);
     this.app = config.app;
     this.container = config.container || null;
+    this.entered = new EnteredFields();
     this.environments = config.environments || [];
     this.workloads = config.workloads || [];
 
@@ -189,8 +165,9 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
     this.catalogItems = [...DEFAULT_VM_CATALOG];
     this.catalogFilter = "all"; // "all" | "gui" | "console" | "iso"
 
-    const initialItem = this.catalogItems[0];
-    this.selectedCatalogId = initialItem?.id || "appmageos";
+    this.chosenImage = config.image || null;
+    const initialItem = this.withChosenImage();
+    this.selectedCatalogId = initialItem?.id || "ubuntu";
     this.selectedVariantKey = initialItem?.variantKey || "virtual-machine";
     this.bootSource = initialItem?.requiresIso ? "iso" : "image";
 
@@ -211,6 +188,41 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
 
     // Refresh dynamic catalog from backend RPC
     this._fetchCatalog();
+    this._fetchLimits();
+  }
+
+  /** Read what this computer can't give a VM. What can't be read is not refused here: the service checks it again. */
+  async _fetchLimits() {
+    const client = this.appClient || this.app?.appClient || window.appClient;
+    try {
+      const reply = await client?.callRpc?.("AvailabilityRpc.checkMany", { ids: Object.values(SWITCH_NEEDS).flat() });
+      this.answers = reply?.answers || {};
+    } catch (error) { this.log?.warn?.("What this computer can give a VM could not be read", { code: error.code, error: error.message }); }
+    const off = Object.entries(SWITCH_FIELDS).filter(([name]) => this.why(name)).map(([, field]) => field);
+    if (this.container && off.length) this.entered.redraw(this, { forget: off });
+  }
+
+  /** Why a switch can't work here, in the resolver's words, or "" when it can. */
+  why(name) {
+    return SWITCH_NEEDS[name].map(id => this.answers?.[id]).find(answer => answer?.available === false)?.words || "";
+  }
+
+  /** What the chosen system can't do without and this computer can't give, or "". */
+  missingFor(item) {
+    return ["tpm", "secureboot"].filter(name => item?.security?.[name]).map(name => this.why(name)).find(Boolean) || "";
+  }
+
+  whyHtml(words) {
+    return words ? `<div class="vm-switch-why" role="note"><i class="bi bi-info-circle" aria-hidden="true"></i> ${escapeHtml(this.t(words))}</div>` : "";
+  }
+
+  /** The system to start with: the image the dialog was opened for, also when no catalog entry stands for it. */
+  withChosenImage() {
+    const image = this.chosenImage, alias = image?.source?.alias || image?.names?.[0];
+    if (!alias) return this.catalogItems[0];
+    let found = this.catalogItems.find(item => item.id === image.catalogId && item.variantKey === image.variantKey) || this.catalogItems.find(item => item.source?.alias === alias);
+    if (!found) this.catalogItems.unshift(found = { id: alias, variantKey: "image", name: alias, baseName: alias, description: image.description || "", icon: "bi-display", source: { type: "incus-remote", reference: `images:${alias}`, alias } });
+    return found;
   }
 
   async _fetchCatalog() {
@@ -220,17 +232,47 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
         const client = this.appClient || this.app?.appClient || window.appClient;
         const items = await rpcFn.call(client, "MachinesComponentRpc.getCatalog", { runtimeType: "incus-vm" });
         if (Array.isArray(items) && items.length > 0) {
-          this.catalogItems = items;
+          this.catalogItems = [...items];
+          this.withChosenImage();
           const currentSelected = this.getSelectedCatalogItem();
           if (!currentSelected) {
             this.selectCatalogItem(this.catalogItems[0]);
           }
-          this.render();
+          this.entered.redraw(this);
         }
       }
     } catch (err) {
       this.log?.debug?.(`Failed to fetch dynamic catalog: ${err.message}`);
     }
+  }
+
+  /** List what is plugged in, for the person to choose from. Nothing is ever filled in for them. */
+  async findUsbDevices() {
+    this.usb = { looking: true };
+    this.entered.redraw(this);
+    try {
+      const client = this.appClient || this.app?.appClient || window.appClient;
+      const ask = this.app?.rpc ? (...call) => this.app.rpc(...call) : (...call) => client.callRpc(...call);
+      this.usb = { devices: await hostUsbDevices(ask) };
+    } catch (error) {
+      this.log?.warn?.("The USB devices could not be read", { code: error.code, error: error.message });
+      this.usb = { failed: true };
+    }
+    if (this.container) this.entered.redraw(this);
+  }
+
+  usbHtml(chosen) {
+    const { looking, failed, wrong, devices } = this.usb || {};
+    const say = text => `<div class="vm-usb-found" role="status">${escapeHtml(this.t(text))}</div>`;
+    if (looking) return say("Looking for USB devices…");
+    if (failed) return say("The USB devices could not be read. Try again.");
+    if (wrong) return say("A USB device is written as 046d:c52b. Correct it or leave it empty.");
+    if (!devices) return "";
+    if (!devices.length) return say("No USB device found. Plug it in, then look again.");
+    return `<div class="vm-usb-found" role="group" aria-label="${escapeHtml(this.t("USB devices on this computer"))}">${devices.map(({ id, name }) => {
+      const on = chosen.includes(id);
+      return `<button type="button" class="machines-btn ${on ? "machines-btn-primary" : "machines-btn-secondary"} usb-pill" data-usb="${escapeHtml(id)}" aria-pressed="${on}"><span data-i18n-skip>${escapeHtml(name)}</span> <small>${escapeHtml(id)}</small></button>`;
+    }).join("")}</div>`;
   }
 
   getSelectedCatalogItem() {
@@ -255,8 +297,11 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
     if (item.hardware?.disk?.sizeString) this.selectedDisk = item.hardware.disk.sizeString;
     this.enable3d = item.hardware?.gpu?.type === "virgl";
 
+    // The suggested name follows the choice until the person types their own.
     const nameInput = this.container?.querySelector("#vm-name");
-    if (nameInput) nameInput.value = this.getDefaultVmName();
+    const suggested = this.suggestedName;
+    this.suggestedName = this.getDefaultVmName();
+    if (nameInput?.value === suggested) nameInput.value = this.suggestedName;
   }
 
   getDefaultVmName() {
@@ -293,7 +338,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
             <i class="bi bi-display" style="color:var(--machines-primary, var(--os-accent, #6366f1)); font-size:1.25rem;"></i>
             <span style="font-size:1.0625rem; font-weight:700;">${escapeHtml(this.t("New Virtual Machine"))}</span>
           </div>
-          <button type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
             <i class="bi bi-x-lg" style="font-size:0.8125rem;"></i>
           </button>
         </div>
@@ -301,37 +346,37 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
         <!-- Wizard Tabs Header -->
         <div style="display:flex; background:var(--os-surface-2, #f1f5f9); padding:6px 20px; gap:6px; border-bottom:1px solid var(--machines-border); flex-shrink:0;">
           <button type="button" class="tab-btn ${this.activeTab === "general" ? "active" : ""}" data-tab="general" style="flex:1; padding:8px 12px; border:none; background:${this.activeTab === "general" ? "var(--os-surface-1, #ffffff)" : "transparent"}; color:${this.activeTab === "general" ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"}; font-size:0.8125rem; font-weight:600; border-radius:var(--os-radius-sm); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;">
-            <i class="bi bi-disc"></i> 1. OS & Catalog
+            <i class="bi bi-disc"></i> ${escapeHtml(this.t("1. OS & Catalog"))}
           </button>
           <button type="button" class="tab-btn ${this.activeTab === "compute" ? "active" : ""}" data-tab="compute" style="flex:1; padding:8px 12px; border:none; background:${this.activeTab === "compute" ? "var(--os-surface-1, #ffffff)" : "transparent"}; color:${this.activeTab === "compute" ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"}; font-size:0.8125rem; font-weight:600; border-radius:var(--os-radius-sm); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;">
-            <i class="bi bi-cpu"></i> 2. Compute & Disks
+            <i class="bi bi-cpu"></i> ${escapeHtml(this.t("2. Compute & Disks"))}
           </button>
           <button type="button" class="tab-btn ${this.activeTab === "overlays" ? "active" : ""}" data-tab="overlays" style="flex:1; padding:8px 12px; border:none; background:${this.activeTab === "overlays" ? "var(--os-surface-1, #ffffff)" : "transparent"}; color:${this.activeTab === "overlays" ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"}; font-size:0.8125rem; font-weight:600; border-radius:var(--os-radius-sm); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;">
-            <i class="bi bi-hdd-network"></i> 3. Storage & Mounts
+            <i class="bi bi-hdd-network"></i> ${escapeHtml(this.t("3. Storage & Mounts"))}
           </button>
           <button type="button" class="tab-btn ${this.activeTab === "peripherals" ? "active" : ""}" data-tab="peripherals" style="flex:1; padding:8px 12px; border:none; background:${this.activeTab === "peripherals" ? "var(--os-surface-1, #ffffff)" : "transparent"}; color:${this.activeTab === "peripherals" ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"}; font-size:0.8125rem; font-weight:600; border-radius:var(--os-radius-sm); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;">
-            <i class="bi bi-usb-symbol"></i> 4. USB & Security
+            <i class="bi bi-usb-symbol"></i> ${escapeHtml(this.t("4. USB & Security"))}
           </button>
         </div>
 
-        <div class="machines-modal-body" style="padding:18px 24px; flex: 1 1 0; min-height: 0; overflow-y:auto;">
+        <div class="machines-modal-body" data-scroll="body" style="padding:18px 24px; flex: 1 1 0; min-height: 0; overflow-y:auto;">
           <!-- TAB 1: GENERAL & OS CATALOG -->
           <div class="tab-content" style="display:${this.activeTab === "general" ? "flex" : "none"}; flex-direction:column; gap:14px;">
             <div style="display:grid; grid-template-columns:1.2fr 1fr 1fr; gap:12px;">
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Virtual Machine Name"))}</label>
-                <input type="text" class="machines-form-input" id="vm-name" value="${escapeHtml(this.getDefaultVmName())}" />
+                <input type="text" class="machines-form-input" id="vm-name" value="${escapeHtml(this.suggestedName ||= this.getDefaultVmName())}" />
               </div>
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Target Environment"))}</label>
                 <select class="machines-form-select" id="vm-env">
-                  ${this.environments.map(e => `<option value="${escapeHtml(e.id)}" ${e.id === this.targetEnvId ? "selected" : ""}>${escapeHtml(e.name)}</option>`).join("")}
+                  ${this.environments.map(e => `<option value="${escapeHtml(e.id)}" ${e.id === this.targetEnvId ? "selected" : ""} data-i18n-skip>${escapeHtml(e.name)}</option>`).join("")}
                 </select>
               </div>
               <div class="machines-form-group">
                 <label class="machines-form-label">${escapeHtml(this.t("Workload Stack"))}</label>
                 <select class="machines-form-select" id="vm-workload">
-                  ${filteredWorkloads.map(w => `<option value="${escapeHtml(w.id)}" ${w.id === this.targetWorkloadId ? "selected" : ""}>${escapeHtml(w.name)}</option>`).join("")}
+                  ${filteredWorkloads.map(w => `<option value="${escapeHtml(w.id)}" ${w.id === this.targetWorkloadId ? "selected" : ""} data-i18n-skip>${escapeHtml(w.name)}</option>`).join("")}
                   <option value="__new__" data-i18n="+ Create New Workload...">+ Create New Workload...</option>
                 </select>
               </div>
@@ -359,7 +404,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
               </div>
 
               <!-- Catalog Cards Scrollable Grid -->
-              <div style="max-height:280px; overflow-y:auto; padding:4px 2px; display:grid; grid-template-columns:repeat(2, 1fr); gap:10px;">
+              <div data-scroll="catalog" style="max-height:280px; overflow-y:auto; padding:4px 2px; display:grid; grid-template-columns:repeat(2, 1fr); gap:10px;">
                 ${displayedCatalog.map(item => {
                   const isSelected = item.id === this.selectedCatalogId && item.variantKey === this.selectedVariantKey;
                   const isGui = item.profile === "gui";
@@ -369,7 +414,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
                         <div style="display:flex; align-items:center; gap:8px;">
                           <i class="bi ${escapeHtml(item.icon || "bi-hdd-network")}" style="font-size:1.25rem; color:${isSelected ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"};"></i>
                           <div>
-                            <div style="font-size:0.8125rem; font-weight:700; color:var(--os-text-primary); line-height:1.2;">
+                            <div style="font-size:0.8125rem; font-weight:700; color:var(--os-text-primary); line-height:1.2;" data-i18n-skip>
                               ${escapeHtml(item.name)}
                             </div>
                             <div style="font-size:0.6875rem; color:var(--machines-muted); margin-top:2px;">
@@ -382,18 +427,18 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
                         </span>
                       </div>
                       <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.625rem; color:var(--machines-muted); border-top:1px dashed var(--machines-border); padding-top:4px;">
-                        <span><i class="bi bi-people me-1"></i>Shared Base</span>
-                        <span>${item.requiresIso ? "ISO Boot" : "Instant CoW"}</span>
+                        <span><i class="bi bi-people me-1"></i>${escapeHtml(this.t("Shared Base"))}</span>
+                        <span>${escapeHtml(this.t(item.requiresIso ? "ISO Boot" : "Instant CoW"))}</span>
                       </div>
                     </div>
                   `;
                 }).join("")}
               </div>
 
-              <!-- Lazy-Pull Note -->
+              <!-- Download note -->
               <div style="font-size:0.6875rem; color:var(--machines-muted); display:flex; align-items:center; gap:6px; margin-top:6px;">
                 <i class="bi bi-lightning-charge" style="color:var(--machines-primary, var(--os-accent, #6366f1));"></i>
-                <span data-i18n="Images are shared system-wide and lazily downloaded on-demand in the background via TaskRunner.">Images are shared system-wide and lazily downloaded on-demand in the background via TaskRunner.</span>
+                <span>${escapeHtml(this.t("An image that is not on this computer yet is downloaded first. That can be more than 1 GB for a system with a desktop."))}</span>
               </div>
             </div>
 
@@ -403,17 +448,18 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
               <div style="display:flex; gap:12px;">
                 <label style="font-size:0.8125rem; display:flex; align-items:center; gap:6px; cursor:pointer;">
                   <input type="radio" name="boot-src" value="image" ${this.bootSource === "image" ? "checked" : ""} ${selectedItem?.requiresIso ? "disabled" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1));" />
-                  Pre-baked Cloud / OS Image
+                  ${escapeHtml(this.t("Pre-baked Cloud / OS Image"))}
                 </label>
                 <label style="font-size:0.8125rem; display:flex; align-items:center; gap:6px; cursor:pointer;">
                   <input type="radio" name="boot-src" value="iso" ${this.bootSource === "iso" ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1));" />
-                  Custom Installer ISO Media
+                  ${escapeHtml(this.t("Custom Installer ISO Media"))}
                 </label>
               </div>
               ${selectedItem?.requiresIso ? `
                 <div style="font-size:0.75rem; color:var(--machines-primary, var(--os-accent, #6366f1)); background:var(--machines-accent-surface, rgba(99,102,241,0.08)); padding:8px 10px; border-radius:var(--os-radius-sm); border:1px solid var(--machines-accent-border, rgba(99,102,241,0.2)); margin-top:6px;">
-                  <i class="bi bi-info-circle me-1"></i> ${escapeHtml(selectedItem.name)} requires a custom installer ISO media, vTPM 2.0 emulation, and UEFI SecureBoot.
+                  <i class="bi bi-info-circle me-1"></i> ${escapeHtml(this.t("{name} needs its installer image (ISO file), a virtual TPM 2.0 and Secure Boot.", { name: selectedItem.name }))}
                 </div>
+                ${this.whyHtml(this.missingFor(selectedItem))}
               ` : ""}
               <div id="iso-input-wrap" style="display:${this.bootSource === "iso" ? "block" : "none"}; margin-top:8px;">
                 <div style="display:flex; gap:8px;">
@@ -431,10 +477,10 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
           <div class="tab-content" style="display:${this.activeTab === "compute" ? "flex" : "none"}; flex-direction:column; gap:14px;">
             <div class="machines-form-group">
               <label class="machines-form-label">${escapeHtml(this.t("Virtual CPU Cores"))}</label>
-              <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:8px;">
-                ${[2, 4, 8, 16].map(c => `
-                  <button type="button" class="pill-btn cpu-pill ${this.selectedCpus === c ? "active" : ""}" data-cpus="${c}" style="padding:8px; border:1px solid ${this.selectedCpus === c ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-border)"}; background:${this.selectedCpus === c ? "var(--machines-accent-surface, var(--os-surface-2))" : "var(--os-surface-1)"}; color:var(--os-text-primary); border-radius:var(--os-radius-sm); font-weight:600; font-size:0.8125rem; cursor:pointer;">
-                    ${c} Cores
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(84px, 1fr)); gap:8px;">
+                ${sizesWith([2, 4, 8, 16], this.selectedCpus).map(c => `
+                  <button type="button" class="pill-btn cpu-pill ${this.selectedCpus === c ? "active" : ""}" aria-pressed="${this.selectedCpus === c}" data-cpus="${escapeHtml(c)}" style="padding:8px; border:1px solid ${this.selectedCpus === c ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-border)"}; background:${this.selectedCpus === c ? "var(--machines-accent-surface, var(--os-surface-2))" : "var(--os-surface-1)"}; color:var(--os-text-primary); border-radius:var(--os-radius-sm); font-weight:600; font-size:0.8125rem; cursor:pointer;">
+                    ${escapeHtml(c === 1 ? this.t("1 core") : this.t("{count} cores", { count: c }))}
                   </button>
                 `).join("")}
               </div>
@@ -442,10 +488,10 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
 
             <div class="machines-form-group">
               <label class="machines-form-label">${escapeHtml(this.t("Virtual RAM Memory"))}</label>
-              <div style="display:grid; grid-template-columns:repeat(5, 1fr); gap:6px;">
-                ${["1GiB", "2GiB", "4GiB", "8GiB", "16GiB"].map(r => `
-                  <button type="button" class="pill-btn ram-pill ${this.selectedRam === r ? "active" : ""}" data-ram="${r}" style="padding:8px 4px; border:1px solid ${this.selectedRam === r ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-border)"}; background:${this.selectedRam === r ? "var(--machines-accent-surface, var(--os-surface-2))" : "var(--os-surface-1)"}; color:var(--os-text-primary); border-radius:var(--os-radius-sm); font-weight:600; font-size:0.75rem; cursor:pointer;">
-                    ${r.replace("GiB", " GB")}
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(84px, 1fr)); gap:6px;">
+                ${sizesWith(["1GiB", "2GiB", "4GiB", "8GiB", "16GiB"], this.selectedRam).map(r => `
+                  <button type="button" class="pill-btn ram-pill ${this.selectedRam === r ? "active" : ""}" aria-pressed="${this.selectedRam === r}" data-ram="${escapeHtml(r)}" style="padding:8px 4px; border:1px solid ${this.selectedRam === r ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-border)"}; background:${this.selectedRam === r ? "var(--machines-accent-surface, var(--os-surface-2))" : "var(--os-surface-1)"}; color:var(--os-text-primary); border-radius:var(--os-radius-sm); font-weight:600; font-size:0.75rem; cursor:pointer;">
+                    ${escapeHtml(r.replace("GiB", " GB").replace("MiB", " MB"))}
                   </button>
                 `).join("")}
               </div>
@@ -453,10 +499,10 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
 
             <div class="machines-form-group">
               <label class="machines-form-label">${escapeHtml(this.t("Virtual Root NVMe Disk"))}</label>
-              <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:8px;">
-                ${["10GiB", "20GiB", "40GiB", "80GiB"].map(d => `
-                  <button type="button" class="pill-btn disk-pill ${this.selectedDisk === d ? "active" : ""}" data-disk="${d}" style="padding:8px; border:1px solid ${this.selectedDisk === d ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-border)"}; background:${this.selectedDisk === d ? "var(--machines-accent-surface, var(--os-surface-2))" : "var(--os-surface-1)"}; color:var(--os-text-primary); border-radius:var(--os-radius-sm); font-weight:600; font-size:0.8125rem; cursor:pointer;">
-                    ${d.replace("GiB", " GB")}
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(84px, 1fr)); gap:8px;">
+                ${sizesWith(["10GiB", "20GiB", "40GiB", "80GiB"], this.selectedDisk).map(d => `
+                  <button type="button" class="pill-btn disk-pill ${this.selectedDisk === d ? "active" : ""}" aria-pressed="${this.selectedDisk === d}" data-disk="${escapeHtml(d)}" style="padding:8px; border:1px solid ${this.selectedDisk === d ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-border)"}; background:${this.selectedDisk === d ? "var(--machines-accent-surface, var(--os-surface-2))" : "var(--os-surface-1)"}; color:var(--os-text-primary); border-radius:var(--os-radius-sm); font-weight:600; font-size:0.8125rem; cursor:pointer;">
+                    ${escapeHtml(d.replace("GiB", " GB"))}
                   </button>
                 `).join("")}
               </div>
@@ -469,8 +515,9 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
               <div>
                 <div style="font-size:0.8125rem; font-weight:600; color:var(--os-text-primary);">${escapeHtml(this.t("VirGL 3D Hardware Acceleration"))}</div>
                 <div style="font-size:0.6875rem; color:var(--machines-muted);">${escapeHtml(this.t("Accelerated SPICE/Wayland graphics via host DRM render node"))}</div>
+                ${this.whyHtml(this.why("graphics"))}
               </div>
-              <input type="checkbox" id="vm-3d" ${this.enable3d ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1)); transform:scale(1.2);" />
+              <input type="checkbox" id="vm-3d" ${this.why("graphics") ? "disabled" : this.enable3d ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1)); transform:scale(1.2);" />
             </div>
           </div>
 
@@ -506,6 +553,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
                 <input type="text" class="machines-form-input" id="vm-mount-host" placeholder="Host Path (/home/user/Projects)" data-i18n-placeholder="Host Path (/home/user/Projects)" value="" />
                 <input type="text" class="machines-form-input" id="vm-mount-guest" placeholder="Guest Path (/workspace)" data-i18n-placeholder="Guest Path (/workspace)" value="" />
               </div>
+              <label style="display:flex; align-items:center; gap:6px; margin-top:6px; font-size:0.75rem;"><input type="checkbox" id="vm-mount-read-only" checked /> ${escapeHtml(this.t("The machine can read the folder but not change it"))}</label>
               <div style="font-size:0.6875rem; color:var(--machines-muted); margin-top:4px;" data-i18n="Mounts a host folder into the guest with near-native virtio-fs file performance.">Mounts a host folder into the guest with near-native virtio-fs file performance.</div>
             </div>
           </div>
@@ -515,22 +563,20 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
             <div class="machines-form-group">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
                 <label class="machines-form-label" style="margin:0;">${escapeHtml(this.t("Host USB Passthrough (Vendor:Product ID)"))}</label>
-                <button type="button" class="machines-btn machines-btn-ghost action-detect-usb" style="padding:2px 8px; font-size:0.75rem; display:flex; align-items:center; gap:4px;">
+                <button type="button" class="machines-btn machines-btn-ghost action-detect-usb" ${this.usb?.looking || this.why("usb") ? "disabled" : ""} style="padding:2px 8px; font-size:0.75rem; display:flex; align-items:center; gap:4px;">
                   <i class="bi bi-usb-plug"></i> <span data-i18n="Detect Host USB">Detect Host USB</span>
                 </button>
               </div>
-              <input type="text" class="machines-form-input" id="vm-usb" placeholder="e.g. 1050:0407 (YubiKey) or 046d:c52b" />
+              <input type="text" class="machines-form-input" id="vm-usb" placeholder="046d:c52b" ${this.why("usb") ? "disabled" : ""} />
+              ${this.whyHtml(this.why("usb"))}
+              ${this.usbHtml(usbIds(this.container.querySelector("#vm-usb")?.value))}
               <div style="font-size:0.6875rem; color:var(--machines-muted); margin-top:3px;" data-i18n="Direct hardware USB passthrough into the virtual machine.">Direct hardware USB passthrough into the virtual machine.</div>
             </div>
 
-            <!-- Port Forwarding -->
+            <!-- Its programs, from this computer -->
             <div class="machines-form-group">
-              <label class="machines-form-label">${escapeHtml(this.t("Port Forwarding (Host -> Guest)"))}</label>
-              <div style="display:flex; gap:8px; align-items:center;">
-                <input type="number" class="machines-form-input" id="vm-port-host" placeholder="Host Port (e.g. 8080)" data-i18n-placeholder="Host Port (e.g. 8080)" style="flex:1;" />
-                <span style="color:var(--machines-muted); font-size:0.875rem;">→</span>
-                <input type="number" class="machines-form-input" id="vm-port-guest" placeholder="Guest Port (e.g. 80)" data-i18n-placeholder="Guest Port (e.g. 80)" style="flex:1;" />
-              </div>
+              <span class="machines-form-label">${escapeHtml(this.t("Reaching its programs from this computer"))}</span>
+              <small style="color:var(--machines-muted);">${escapeHtml(this.t("A virtual machine has its own network address. You see it on the machine's page once it runs, and this computer reaches its programs there."))}</small>
             </div>
 
             <!-- Security & Emulation -->
@@ -539,13 +585,15 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
                 ${escapeHtml(this.t("Security & Emulation Capabilities"))}
               </div>
               <label style="font-size:0.8125rem; display:flex; align-items:center; gap:8px; cursor:pointer;">
-                <input type="checkbox" id="vm-secureboot" ${this.enableSecureBoot ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1));" />
+                <input type="checkbox" id="vm-secureboot" ${this.why("secureboot") ? "disabled" : this.enableSecureBoot ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1));" />
                 <span data-i18n="UEFI SecureBoot Enabled">UEFI SecureBoot Enabled</span>
               </label>
+              ${this.whyHtml(this.why("secureboot"))}
               <label style="font-size:0.8125rem; display:flex; align-items:center; gap:8px; cursor:pointer;">
-                <input type="checkbox" id="vm-tpm" ${this.enableTpm ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1));" />
+                <input type="checkbox" id="vm-tpm" ${this.why("tpm") ? "disabled" : this.enableTpm ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1));" />
                 <span data-i18n="Virtual TPM 2.0 Emulation (vTPM / swtpm)">Virtual TPM 2.0 Emulation (vTPM / swtpm)</span>
               </label>
+              ${this.whyHtml(this.why("tpm"))}
               <label style="font-size:0.8125rem; display:flex; align-items:center; gap:8px; cursor:pointer;">
                 <input type="checkbox" id="vm-nesting" ${this.enableNesting ? "checked" : ""} style="accent-color:var(--machines-primary, var(--os-accent, #6366f1));" />
                 <span data-i18n="Nested Virtualization (Run containers and VMs inside VM)">Nested Virtualization (Run containers and VMs inside VM)</span>
@@ -556,7 +604,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
 
         <div class="machines-modal-footer" style="padding:12px 20px; border-top:1px solid var(--machines-border); display:flex; justify-content:flex-end; gap:8px;">
           <button type="button" class="machines-btn machines-btn-ghost action-cancel">${escapeHtml(this.t("Cancel"))}</button>
-          <button type="button" class="machines-btn machines-btn-primary action-submit">
+          <button type="button" class="machines-btn machines-btn-primary action-submit" ${this.missingFor(selectedItem) ? `disabled title="${escapeHtml(this.t(this.missingFor(selectedItem)))}"` : ""}>
             <i class="bi bi-play-fill me-1"></i> <span>${escapeHtml(this.t("Launch Virtual Machine"))}</span>
           </button>
         </div>
@@ -574,7 +622,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
     this.container.querySelectorAll(".tab-btn").forEach(btn => {
       btn.addEventListener("click", () => {
         this.activeTab = btn.dataset.tab;
-        this.render();
+        this.entered.redraw(this, { sameTab: false });
       });
     });
 
@@ -582,7 +630,7 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
     this.container.querySelectorAll(".catalog-filter-btn").forEach(btn => {
       btn.addEventListener("click", () => {
         this.catalogFilter = btn.dataset.filter;
-        this.render();
+        this.entered.redraw(this);
       });
     });
 
@@ -594,7 +642,8 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
         const item = this.catalogItems.find(i => i.id === id && i.variantKey === variantKey);
         if (item) {
           this.selectCatalogItem(item);
-          this.render();
+          // Its hardware, boot source and security defaults are this choice's own; everything typed stays.
+          this.entered.redraw(this, { forget: ["vm-3d", "vm-secureboot", "vm-tpm", "radio:boot-src"] });
         }
       });
     });
@@ -637,19 +686,19 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
     this.container.querySelectorAll(".cpu-pill").forEach(pill => {
       pill.addEventListener("click", () => {
         this.selectedCpus = parseInt(pill.dataset.cpus, 10);
-        this.render();
+        this.entered.redraw(this);
       });
     });
     this.container.querySelectorAll(".ram-pill").forEach(pill => {
       pill.addEventListener("click", () => {
         this.selectedRam = pill.dataset.ram;
-        this.render();
+        this.entered.redraw(this);
       });
     });
     this.container.querySelectorAll(".disk-pill").forEach(pill => {
       pill.addEventListener("click", () => {
         this.selectedDisk = pill.dataset.disk;
-        this.render();
+        this.entered.redraw(this);
       });
     });
 
@@ -660,61 +709,34 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
       const wlSelect = this.container.querySelector("#vm-workload");
       if (wlSelect) {
         const filtered = this.workloads.filter(w => !this.targetEnvId || w.environmentId === this.targetEnvId);
-        wlSelect.innerHTML = filtered.map(w => `<option value="${escapeHtml(w.id)}">${escapeHtml(w.name)}</option>`).join("") +
+        wlSelect.innerHTML = filtered.map(w => `<option value="${escapeHtml(w.id)}" data-i18n-skip>${escapeHtml(w.name)}</option>`).join("") +
           `<option value="__new__" data-i18n="+ Create New Workload...">+ Create New Workload...</option>`;
         this.targetWorkloadId = filtered[0]?.id || "";
       }
     });
 
-    // Dynamic Host USB detection
-    this.container.querySelector(".action-detect-usb")?.addEventListener("click", async () => {
-      const btn = this.container.querySelector(".action-detect-usb");
-      const usbInput = this.container.querySelector("#vm-usb");
-      try {
-        if (btn) {
-          btn.disabled = true;
-          btn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:10px; height:10px; border-width:2px;"></span> Detecting...`;
-        }
-        const rpcFn = this.appClient?.callRpc || this.app?.appClient?.callRpc || window.appClient?.callRpc;
-        let detected = [];
-        if (rpcFn) {
-          const inv = await rpcFn.call(this.appClient || this.app?.appClient || window.appClient, "SystemRpc.getHardwareInventory", {});
-          const usbList = inv?.usb || [];
-          for (const item of usbList) {
-            const match = item.description?.match(/ID\s+([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\s*(.*)/i);
-            if (match) {
-              const name = match[2]?.trim() || match[1];
-              if (!name.toLowerCase().includes("root hub")) {
-                detected.push({ vidPid: match[1], name });
-              }
-            }
-          }
-        }
-        if (detected.length > 0) {
-          if (usbInput) usbInput.value = detected[0].vidPid;
-        } else {
-          if (usbInput && !usbInput.value) usbInput.value = "1050:0407";
-        }
-      } catch {
-        if (usbInput && !usbInput.value) usbInput.value = "1050:0407";
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          btn.innerHTML = `<i class="bi bi-usb-plug"></i> Detect Host USB`;
-        }
-      }
-    });
+    this.container.querySelector(".action-detect-usb")?.addEventListener("click", () => this.findUsbDevices());
+    this.container.querySelectorAll(".usb-pill").forEach(pill => pill.addEventListener("click", () => {
+      const input = this.container.querySelector("#vm-usb");
+      const chosen = usbIds(input.value);
+      input.value = (chosen.includes(pill.dataset.usb) ? chosen.filter(id => id !== pill.dataset.usb) : [...chosen, pill.dataset.usb]).join(", ");
+      this.entered.redraw(this);
+    }));
 
     // Submit Launch
     const submitBtn = this.container.querySelector(".action-submit");
     submitBtn?.addEventListener("click", async () => {
       const name = this.container.querySelector("#vm-name")?.value?.trim();
       if (!name) {
-        const nameInput = this.container.querySelector("#vm-name");
-        if (nameInput) {
-          nameInput.focus();
-          nameInput.style.borderColor = "var(--bs-danger, #ef4444)";
-        }
+        sayInDialog(this, this.t("Enter a name."), this.container.querySelector("#vm-name"));
+        return;
+      }
+
+      if (usbIds(this.container.querySelector("#vm-usb")?.value).some(id => !/^[0-9a-f]{4}:[0-9a-f]{4}$/u.test(id))) {
+        this.activeTab = "peripherals";
+        this.usb = { wrong: true };
+        this.entered.redraw(this);
+        this.container.querySelector("#vm-usb")?.focus();
         return;
       }
 
@@ -722,18 +744,11 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
       if (this.bootSource === "iso") {
         const isoPath = this.container.querySelector("#vm-iso-path")?.value?.trim();
         if (!isoPath) {
-          const isoInput = this.container.querySelector("#vm-iso-path");
-          if (isoInput) {
-            isoInput.focus();
-            isoInput.style.borderColor = "var(--bs-danger, #ef4444)";
-          }
-          await (window.AppMageDialog?.alert?.("Please specify an installer ISO image path to boot Windows / Custom OS.", { title: "ISO Path Required" }) ?? this.host?.alertDialog?.("Please specify an installer ISO image path.", { title: "ISO Path Required" }));
+          sayInDialog(this, this.t("Choose the installer image (ISO file) this VM starts from."), this.container.querySelector("#vm-iso-path"));
           return;
         }
       }
 
-      submitBtn.disabled = true;
-      submitBtn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> ${escapeHtml(this.t("Dispatching Provisioning..."))}`;
 
       let workloadId = this.container.querySelector("#vm-workload")?.value;
       // No workload chosen: the create command makes "<name>-stack" and removes it again if creation fails.
@@ -744,24 +759,11 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
       const hostPath = this.container.querySelector("#vm-mount-host")?.value?.trim();
       const guestPath = this.container.querySelector("#vm-mount-guest")?.value?.trim();
       if (hostPath && guestPath) {
-        mounts.push({ host: hostPath, container: guestPath, readOnly: false });
+        mounts.push({ host: hostPath, container: guestPath, readOnly: this.container.querySelector("#vm-mount-read-only")?.checked !== false });
       }
 
       // Collect USB
-      const usbDevices = [];
-      const usbVal = this.container.querySelector("#vm-usb")?.value?.trim();
-      if (usbVal && usbVal.includes(":")) {
-        const [v, p] = usbVal.split(":");
-        usbDevices.push({ vendorId: v.trim(), productId: p.trim() });
-      }
-
-      // Collect Ports
-      const ports = [];
-      const hostPort = this.container.querySelector("#vm-port-host")?.value?.trim();
-      const guestPort = this.container.querySelector("#vm-port-guest")?.value?.trim();
-      if (hostPort && guestPort) {
-        ports.push({ host: parseInt(hostPort, 10), container: parseInt(guestPort, 10) });
-      }
+      const usbDevices = usbIds(this.container.querySelector("#vm-usb")?.value).map(id => ({ vendorId: id.slice(0, 4), productId: id.slice(5) }));
 
       // OS to proper source mapping
       let sourceConfig;
@@ -805,17 +807,13 @@ export class MachinesCreateVmDialog extends DesktopComponentBase {
         },
         mounts,
         usbDevices,
-        ports,
+        start: true,
         asyncProvisioning: true
       };
 
-      try {
+      await workInDialog(this, submitBtn, this.t("Dispatching Provisioning..."), async () => {
         await this.app?.createComponent(vmSpec);
-        this.close();
-      } catch (err) {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = `<i class="bi bi-exclamation-circle me-1"></i> ${escapeHtml(err.message || this.t("Launch Failed"))}`;
-      }
+      });
     });
   }
 

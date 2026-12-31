@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { browserFonts } from "../../../../../scripts/lib/test-browser-fonts.mjs";
 
 const exec = promisify(execFile);
 const ROOT = new URL("../src/client/", import.meta.url).pathname;
@@ -203,7 +204,7 @@ async function render(browser, options) {
     const file = join(dir, "app.html");
     await writeFile(file, html);
     const { stdout } = await exec(browser, ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--user-data-dir=${join(dir, "profile")}`,
-      `--window-size=${Math.max(options.width, 800) + 40},900`, "--virtual-time-budget=10000", "--dump-dom", `file://${file}`], { timeout: 60_000, maxBuffer: 8 << 20 });
+      `--window-size=${Math.max(options.width, 800) + 40},900`, "--virtual-time-budget=10000", "--dump-dom", `file://${file}`], { env: await browserFonts(dir), timeout: 60_000, maxBuffer: 8 << 20 });
     const json = stdout.match(/<pre id="out">([\s\S]*?)<\/pre>/u)?.[1] ?? "";
     if (!json) throw new Error(`headless Chrome gave no result (the page did not finish): ${stdout.length} bytes of DOM`);
     const result = JSON.parse(json.replace(/&quot;/gu, '"').replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&amp;/gu, "&"));
@@ -527,6 +528,83 @@ test("fractional display scale: a wide Settings bar keeps search and the lock (1
     Object.defineProperty(Element.prototype, "scrollWidth", real);
   ` });
   assert.deepEqual(r.steps, [], `nothing collapses in a 1018 px Settings bar when slots round up 1 px (${r.steps})`);
+});
+
+test("a bar whose width is a fraction of a pixel under the next whole number keeps every control (LIVE-27)", { skip, timeout: BROWSER_TEST_TIMEOUT }, async () => {
+  // WebKit at a fractional scale: the 1100 px window's bar is 1099.7 px, clientWidth says 1099 and scrollWidth rounds up.
+  const r = await render(browser, { width: 1100, spec: SETTINGS, script: `
+    const scroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollWidth"), client = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+    Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get() { return Math.floor(this.getBoundingClientRect().width); } });
+    Object.defineProperty(Element.prototype, "scrollWidth", { configurable: true, get() { const width = scroll.get.call(this); return width > 0 ? Math.max(width, this.clientWidth + 2) : width; } });
+    root.style.setProperty("inline-size", "1099.7px", "important");
+    adaptiveLayout.applySize(1099.7);
+    await wait(50);
+    out.steps = tb.layout();
+    Object.defineProperty(Element.prototype, "scrollWidth", scroll); Object.defineProperty(Element.prototype, "clientWidth", client);
+  ` });
+  assert.deepEqual(r.steps, [], `nothing collapses (${r.steps})`);
+});
+
+test("the search box shows a search that comes from elsewhere, also with the focus in it; the words being typed stay as typed", { skip, timeout: BROWSER_TEST_TIMEOUT }, async () => {
+  const r = await render(browser, { width: 1200, height: 760, spec: APP_CENTER, script: `
+    const input = document.querySelector(".oas-tb-search-input"), changed = () => listeners.forEach((fn) => fn()), type = (text) => { input.value = text; input.dispatchEvent(new Event("input", { bubbles: true })); };
+    input.focus(); type("text ed"); await wait(400);
+    state.query = "text editor"; changed(); await wait(30);
+    out.assistant = { shown: tb.shownValue("appcenter.search.set"), focused: document.activeElement === input };
+    // The app cuts the space off; the next word is still to come.
+    const plain = host.titlebarCommand; host.titlebarCommand = async (id, value) => { state.query = value.query.trim(); changed(); await wait(100); return { ok: true }; };
+    type("tea "); await wait(600); changed(); await wait(30);
+    out.typing = input.value;
+    // An answer to the words before comes while the person types on.
+    type("tea p"); await wait(300); type("tea po"); await wait(120); changed();
+    out.typedOn = input.value;
+    await wait(500); host.titlebarCommand = plain;
+    state.query = ""; changed(); await wait(30);
+    out.cleared = input.value;
+    // The Assistant searches while the person's own search still runs.
+    host.titlebarCommand = async (id, value) => { state.query = value.query; changed(); await wait(200); return { ok: true }; };
+    type("tea"); await wait(320); state.query = "text editor"; changed();
+    out.meanwhile = input.value; await wait(300);
+    out.after = input.value;
+    // A search that the app refuses: the person's words stay, whatever is read again.
+    host.titlebarCommand = async () => { throw new Error("refused"); };
+    type("text editors"); await wait(400); changed(); await wait(30);
+    out.refused = input.value;
+    // Apps that keep the words in another form: at once, or only when their search is over.
+    out.forms = [];
+    for (const late of [false, true]) for (const words of ["Chro", " Chrome", "CHROME"]) {
+      host.titlebarCommand = async (id, value) => { if (late) await wait(80); state.query = value.query.trim().toLowerCase(); changed(); if (!late) await wait(80); return { ok: true }; };
+      type(words); await wait(500); changed(); await wait(30);
+      out.forms.push(input.value);
+    }
+    // The same words again leave the app's value as it was; the Assistant's text after that is still news.
+    host.titlebarCommand = async (id, value) => { state.query = value.query.trim().toLowerCase(); changed(); await wait(200); return { ok: true }; };
+    type("Chrome"); await wait(320); state.query = "firefox"; changed(); await wait(300);
+    out.afterForms = input.value;
+    host.titlebarCommand = plain;
+  ` });
+  assert.deepEqual(r.assistant, { shown: "text editor", focused: true });
+  assert.equal(r.typing, "tea ");
+  assert.equal(r.typedOn, "tea po");
+  assert.equal(r.cleared, "");
+  assert.deepEqual([r.meanwhile, r.after], ["tea", "text editor"]);
+  assert.equal(r.refused, "text editors");
+  assert.deepEqual(r.forms, ["Chro", " Chrome", "CHROME", "Chro", " Chrome", "CHROME"]);
+  assert.equal(r.afterForms, "firefox");
+});
+
+test("the bar's room is its exact width", async () => {
+  const { AppTitlebar } = await import("../src/client/components/app-shell/TitlebarSlots.js");
+  const prior = globalThis.getComputedStyle;
+  const child = (width) => ({ getBoundingClientRect: () => ({ width }), scrollWidth: Math.ceil(width) + 1, clientWidth: Math.floor(width) });
+  const chrome = { clientWidth: 1099, getBoundingClientRect: () => ({ width: 1099.7 }), children: [child(26), child(120.4), child(953.3)] };
+  globalThis.getComputedStyle = () => ({ position: "static", display: "flex" });
+  try {
+    const bar = Object.assign(Object.create(AppTitlebar.prototype), { chrome });
+    assert.equal(bar.fits(), true);
+    chrome.children.push(child(40));
+    assert.equal(bar.fits(), false, "what does not fit is still seen");
+  } finally { globalThis.getComputedStyle = prior; }
 });
 
 test("collapsed search: the icon opens it over the bar, focused; Escape, the close button and an empty blur close it; a query leaves a mark on the icon", { skip, timeout: BROWSER_TEST_TIMEOUT }, async () => {

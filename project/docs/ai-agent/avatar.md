@@ -6,7 +6,7 @@ version: 0.4.0
 last_updated: 2026-12-12
 maturity: preview
 topic_id: agent.avatar
-token_budget: 700
+token_budget: 800
 ---
 
 # Avatar control (built-in Assistant agent only)
@@ -26,6 +26,13 @@ text-to-speech audio with lipsync on the user's desktop, not just words in a cha
 - `goAway` -- pop out and stay hidden briefly, then return on its own.
 - `moveTo` -- glide so the avatar's centre is at `x`,`y` (fractions of the desktop,
   0..1) over `durationMs`; it holds the spot (wandering paused).
+
+## How it looks
+
+`AiAgentRpc.getAvatarLook` says how the avatar looks now and which characters, sizes, colours,
+patterns and voices there are; `AiAgentRpc.setAvatarLook` changes them for good, also whether it is
+there at all, walks about, makes sounds, shows a speech bubble or moves while you work. Send only
+what changes. `show` and `hide` are for the moment.
 
 ## Directing the avatar from scripts and other agents
 

@@ -282,6 +282,10 @@ class FakeStore:
 
     def update(self, job_id, **changes):
         self.updates.append(changes)
+        return changes
+
+    def stopped(self, job_id, state, **changes):
+        return self.update(job_id, state=state, **changes)
 
 
 class JobStateTests(unittest.TestCase):
@@ -329,6 +333,24 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(seen[0][-2:], ["--", "--version"])
         for option in ("--proto", "--proto-redir"):
             self.assertEqual(seen[0][seen[0].index(option) + 1], "=http,https")
+
+
+class UpdateScratchTests(unittest.TestCase):
+    def test_the_indexes_go_into_a_new_private_folder_that_is_gone_afterwards(self):
+        seen = []
+
+        def fetch(_url, path, _update):
+            folder = Path(path).parent
+            seen.append((folder, folder.stat().st_mode & 0o777))
+            return False   # stopped
+
+        with tempfile.TemporaryDirectory() as cache, patch.object(worker, "_fetch_resumable", fetch):
+            request = {"destinationPath": "/dev/null", "caibxUrl": "https://x/i", "chunkStoreUrl": "https://x/s", "chunkCacheDir": cache}
+            for _ in range(2):
+                self.assertEqual(worker.handle_desync_blob(request, lambda *a, **k: None), "stopped")
+        self.assertEqual([mode for _, mode in seen], [0o700, 0o700])
+        self.assertNotEqual(seen[0][0], seen[1][0], "no name that is known before")
+        self.assertFalse(any(folder.exists() for folder, _ in seen))
 
 
 if __name__ == "__main__":

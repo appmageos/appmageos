@@ -59,3 +59,5 @@ StandardError=append:%t/appmage-log/shell-desktop.log
 # (wayland-session-bindpid@, dbus-broker; see their oom-protect drop-ins).
 ManagedOOMPreference=omit
 OOMScoreAdjust=100
+# One web page ended for lack of memory shows its own notice; the default (stop) would end every other page too.
+OOMPolicy=continue

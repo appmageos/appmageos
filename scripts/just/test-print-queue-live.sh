@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -lt 2 || "$1" == "--help" ]]; then
-  echo 'Usage: just test-print-queue-live <instance> <uid>'
-  echo 'Requires an exclusive test reservation; operates only on isolated temporary test data.'
+if [[ $# -lt 2 || $# -gt 3 || "$1" == "--help" || ( $# -eq 3 && "$3" != "administrator" ) ]]; then
+  echo 'Usage: just test-print-queue-live <instance> <uid> [administrator]'
+  echo 'Requires an exclusive test reservation. Adds one paused printer of its own that leads nowhere and removes it again.'
+  echo 'administrator: resumes and pauses that printer; somebody has to answer the question for the password in the window, twice.'
   exit 2
 fi
-instance="$1"; uid="$2"
-just write --instance "$instance" /tmp/appmage-live-lib.mjs scripts/test/appmage-live-lib.mjs
-just write --instance "$instance" /tmp/owned-app-fixture.mjs scripts/test/owned-app-fixture.mjs
-just write --instance "$instance" /tmp/appmage-print-queue-live.mjs scripts/test/print-queue-live-contract.mjs
-just run --instance "$instance" -- bun /tmp/appmage-print-queue-live.mjs "$uid"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/live-contract-run.sh"
+run_live_contract "$1" print-queue-live-contract "" "$2" ${3:+"$3"}

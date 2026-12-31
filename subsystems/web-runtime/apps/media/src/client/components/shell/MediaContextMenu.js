@@ -1,5 +1,5 @@
 import { Logger } from "@appmage/app-sdk";
-import { escapeMediaText as esc } from "../../MediaSearch.js";
+import { escapeMediaText as esc, mediaText as t, nameMark } from "../../MediaSearch.js";
 export function localMediaPath(item) {
   const candidate = item?.resource_path || item?.sourceUri;
   if (typeof candidate !== "string") return null;
@@ -14,7 +14,7 @@ export function localMediaPath(item) {
 }
 
 export class MediaContextMenu {
-  get log() { return this._log || (this._log = (typeof window !== "undefined" && window.Logger) ? new window.Logger(this.constructor.name) : new Logger(this.constructor.name)); }
+  static get log() { return this._log || (this._log = (typeof window !== "undefined" && window.Logger) ? new window.Logger(this.name) : new Logger(this.name)); }
   static activeMenu = null;
 
   static show({ x, y, item, playbackController, queueController, workspaceController, appClient }) {
@@ -22,6 +22,9 @@ export class MediaContextMenu {
 
     const menu = document.createElement("div");
     menu.className = "media-context-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", t("Actions"));
+    this.opener = document.activeElement;
     menu.style.position = "fixed";
     menu.style.zIndex = "99999";
     menu.style.left = `${Math.min(x, window.innerWidth - 220)}px`;
@@ -31,48 +34,48 @@ export class MediaContextMenu {
     const isRadio = item.sourceType === "radio" || Boolean(item.stationuuid);
 
     menu.innerHTML = `
-      <div class="media-menu-item" data-action="play">
+      <button type="button" role="menuitem" class="media-menu-item" data-action="play">
         <i class="bi bi-play-fill"></i>
         <span data-i18n="Play Now">Play Now</span>
-      </div>
+      </button>
       ${!isRadio ? `
-        <div class="media-menu-item" data-action="play-next">
+        <button type="button" role="menuitem" class="media-menu-item" data-action="play-next">
           <i class="bi bi-text-indent-left"></i>
           <span data-i18n="Play Next">Play Next</span>
-        </div>
-        <div class="media-menu-item" data-action="add-queue">
+        </button>
+        <button type="button" role="menuitem" class="media-menu-item" data-action="add-queue">
           <i class="bi bi-plus-lg"></i>
           <span data-i18n="Add to Queue">Add to Queue</span>
-        </div>
+        </button>
         <div class="media-menu-divider"></div>
-        <div class="media-menu-item" data-action="add-playlist">
+        <button type="button" role="menuitem" class="media-menu-item" data-action="add-playlist">
           <i class="bi bi-music-note-list"></i>
           <span data-i18n="Add to Playlist...">Add to Playlist...</span>
-        </div>
+        </button>
       ` : ""}
       <div class="media-menu-divider"></div>
       ${item.album ? `
-        <div class="media-menu-item" data-action="view-album">
+        <button type="button" role="menuitem" class="media-menu-item" data-action="view-album">
           <i class="bi bi-disc"></i>
           <span data-i18n="View Album">View Album</span>
-        </div>
+        </button>
       ` : ""}
       ${item.artist && item.artist !== "Unknown Artist" && item.artist !== "Unknown" ? `
-        <div class="media-menu-item" data-action="view-artist">
+        <button type="button" role="menuitem" class="media-menu-item" data-action="view-artist">
           <i class="bi bi-person"></i>
           <span data-i18n="View Artist">View Artist</span>
-        </div>
+        </button>
       ` : ""}
       ${localMediaPath(item) ? `
-        <div class="media-menu-item" data-action="reveal">
+        <button type="button" role="menuitem" class="media-menu-item" data-action="reveal">
           <i class="bi bi-folder2-open"></i>
           <span data-i18n="Show in Files">Show in Files</span>
-        </div>
+        </button>
       ` : ""}
-      <div class="media-menu-item" data-action="info">
+      <button type="button" role="menuitem" class="media-menu-item" data-action="info">
         <i class="bi bi-info-circle"></i>
         <span data-i18n="Media Info">Media Info</span>
-      </div>
+      </button>
     `;
 
     document.body.appendChild(menu);
@@ -84,16 +87,21 @@ export class MediaContextMenu {
       }
     };
 
-    const keyHandler = (e) => {
-      if (e.key === "Escape") {
-        this.close();
-      }
-    };
+    const items = [...menu.querySelectorAll(".media-menu-item")];
+    // not-a-text-field: the menu holds only buttons
+    menu.addEventListener("keydown", (e) => {
+      const at = items.indexOf(document.activeElement);
+      const next = { ArrowDown: (at + 1) % items.length, ArrowUp: (at - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[e.key];
+      if (next !== undefined) { e.preventDefault(); items[next].focus(); }
+      else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); this.close(); }
+    });
+    items[0]?.focus();
 
+    // They belong to this menu only: one that stayed would close the next menu at its first click.
+    const outside = this.outside = new AbortController();
     setTimeout(() => {
-      window.addEventListener("click", closeHandler, { once: true });
-      window.addEventListener("contextmenu", closeHandler, { once: true });
-      window.addEventListener("keydown", keyHandler, { once: true });
+      if (outside.signal.aborted) return;
+      for (const type of ["click", "contextmenu"]) window.addEventListener(type, closeHandler, { signal: outside.signal });
     }, 10);
 
     menu.querySelectorAll(".media-menu-item").forEach(el => {
@@ -113,10 +121,10 @@ export class MediaContextMenu {
             queueController?.enqueueLast(item);
             break;
           case "add-playlist":
-            this.showAddToPlaylistModal(item, appClient);
+            this.showAddToPlaylistModal(item, appClient, { onAdded: () => workspaceController?.refreshPlaylists?.() });
             break;
           case "view-album":
-            workspaceController?.viewAlbum(item.album, item.artist);
+            workspaceController?.viewAlbum(item.album, item.album_artist || item.artist);
             break;
           case "view-artist":
             workspaceController?.viewArtist(item.artist);
@@ -140,155 +148,115 @@ export class MediaContextMenu {
   }
 
   static close() {
+    this.outside?.abort();
+    this.outside = null;
     if (this.activeMenu) {
       this.activeMenu.remove();
       this.activeMenu = null;
+      if (this.opener?.isConnected) this.opener.focus?.();
+      this.opener = null;
     }
   }
 
-  static async showAddToPlaylistModal(item, appClient) {
-    let playlists = [];
-    try {
-      if (appClient?.rpc) {
-        playlists = await appClient.rpc("MediaRpc.getPlaylists", {}) || [];
-      }
-    } catch {}
-
+  /** A dialog over the app: Escape, its x and a click beside it close it, and the focus goes back to where it was. */
+  static _openModal(title, icon, body, footer = "") {
+    const opener = document.activeElement;
     const modal = document.createElement("div");
     modal.className = "media-modal-backdrop";
     modal.innerHTML = `
-      <div class="media-modal-card" style="max-width: 440px;">
+      <div class="media-modal-card" role="dialog" aria-modal="true" aria-label="${esc(title)}">
         <div class="media-modal-header">
-          <h3><i class="bi bi-music-note-list"></i> Add to Playlist</h3>
-          <button type="button" class="media-btn-icon media-modal-close"><i class="bi bi-x-lg"></i></button>
+          <h3><i class="bi bi-${icon}" aria-hidden="true"></i> ${esc(title)}</h3>
+          <button type="button" class="media-btn-icon media-modal-close" title="${esc(t("Close"))}" aria-label="${esc(t("Close"))}"><i class="bi bi-x-lg"></i></button>
         </div>
-        <div class="media-modal-body">
-          <p style="font-size: 0.8125rem; color: var(--os-text-muted, #94a3b8); margin-bottom: 12px;">
-            Choose a playlist for <strong>${esc(item.title || "this track")}</strong>:
-          </p>
+        <div class="media-modal-body">${body}</div>
+        ${footer}
+      </div>`;
+    const close = () => { modal.remove(); if (opener?.isConnected) opener.focus?.(); };
+    modal.addEventListener("click", (e) => { if (e.target === modal || e.target.closest(".media-modal-close, .media-modal-ok")) close(); });
+    modal.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } });
+    document.body.appendChild(modal);
+    return { modal, close };
+  }
 
+  static async showAddToPlaylistModal(item, appClient, { onAdded } = {}) {
+    let playlists = null;
+    try { playlists = await appClient.rpc("MediaRpc.getPlaylists", {}) || []; }
+    catch (err) { this.log.warn("Playlists could not be loaded", { error: err?.message }); }
+
+    const { modal } = this._openModal(t("Add to Playlist"), "music-note-list", `
+          <p style="font-size: 0.8125rem; color: var(--os-text-muted, #94a3b8); margin-bottom: 12px;">${esc(t("Choose a playlist for “{title}”:", { title: item.title || t("Untitled") }))}</p>
           <div class="media-playlist-selector-list" style="max-height: 180px; overflow-y: auto; margin-bottom: 16px;">
-            ${playlists.length === 0 ? `
+            ${!playlists?.length ? `
               <div style="padding: 12px; text-align: center; color: var(--os-text-muted, #64748b); font-size: 0.8125rem;">
-                No existing playlists. Create one below!
+                ${esc(playlists ? t("No existing playlists. Create one below!") : t("Your playlists could not be loaded. Close this and try again."))}
               </div>
             ` : playlists.map(p => `
-              <div class="media-playlist-select-item" data-id="${esc(p.id)}" style="display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-radius: var(--os-radius-sm); cursor: pointer; background: var(--os-surface-1, rgba(255,255,255,0.03)); margin-bottom: 6px; transition: background var(--os-motion-duration-fast) var(--os-motion-easing-standard);">
-                <div style="display: flex; align-items: center; gap: 10px;">
-                  <i class="bi bi-music-player-fill" style="color: var(--bs-primary, #6366f1)"></i>
-                  <span style="font-weight: 600; font-size: 0.875rem;">${esc(p.name)}</span>
-                </div>
-                <span style="font-size: 0.75rem; color: var(--os-text-muted, #64748b);">${Number(p.itemCount) || 0} songs</span>
-              </div>
+              <button type="button" class="media-playlist-select-item" data-id="${esc(p.id)}" data-name="${esc(p.name)}">
+                <span style="font-weight: 600; font-size: 0.875rem;"><i class="bi bi-music-player-fill" aria-hidden="true"></i> <span data-i18n-skip>${esc(p.name)}</span></span>
+                <span style="font-size: 0.75rem; color: var(--os-text-muted, #64748b);">${esc(t("{count} songs", { count: Number(p.itemCount) || 0 }))}</span>
+              </button>
             `).join("")}
           </div>
-
           <div style="border-top: 1px solid var(--os-border-color, rgba(255,255,255,0.08)); padding-top: 14px;">
-            <label style="font-size: 0.75rem; font-weight: 600; text-transform: uppercase; color: var(--os-text-muted, #94a3b8); margin-bottom: 6px; display: block;" data-i18n="Or Create New Playlist">Or Create New Playlist</label>
+            <label style="font-size: 0.75rem; font-weight: 600; text-transform: uppercase; color: var(--os-text-muted, #94a3b8); margin-bottom: 6px; display: block;">${esc(t("Or Create New Playlist"))}</label>
             <div style="display: flex; gap: 8px;">
-              <input type="text" class="media-new-pl-input" placeholder="Playlist name..." data-i18n-placeholder="Playlist name..." style="flex: 1; padding: 8px 12px; border-radius: var(--os-radius-sm); background: var(--os-surface-2, #1e293b); border: 1px solid var(--os-border-color, rgba(255,255,255,0.1)); color: var(--os-on-color);">
-              <button type="button" class="media-btn media-btn-primary media-btn-create-add" style="padding: 8px 14px; white-space: nowrap;" data-i18n="Create & Add">Create & Add</button>
+              <input type="text" class="media-new-pl-input" placeholder="${esc(t("Playlist name..."))}" aria-label="${esc(t("Playlist name..."))}" style="flex: 1; padding: 8px 12px; border-radius: var(--os-radius-sm); background: var(--os-surface-2, #1e293b); border: 1px solid var(--os-border-color, rgba(255,255,255,0.1)); color: var(--os-text-primary);">
+              <button type="button" class="media-btn media-btn-primary media-btn-create-add" style="padding: 8px 14px; white-space: nowrap;">${esc(t("Create & Add"))}</button>
             </div>
           </div>
-        </div>
-      </div>
-    `;
+          <p class="media-add-status" role="status" style="min-height: 1.25rem; margin: 10px 0 0;"></p>`);
 
-    document.body.appendChild(modal);
-
-    const closeModal = () => modal.remove();
-    modal.querySelector(".media-modal-close").addEventListener("click", closeModal);
-    modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
-
-    // Handle existing playlist click
-    modal.querySelectorAll(".media-playlist-select-item").forEach(itemEl => {
-      itemEl.addEventListener("mouseenter", () => itemEl.style.background = "var(--os-hover-bg, rgba(255,255,255,0.08))");
-      itemEl.addEventListener("mouseleave", () => itemEl.style.background = "var(--os-surface-1, rgba(255,255,255,0.03))");
-      itemEl.addEventListener("click", async () => {
-        const playlistId = itemEl.getAttribute("data-id");
-        if (playlistId && appClient?.rpc) {
-          try {
-            await appClient.rpc("MediaRpc.addPlaylistItem", {
-              playlistId,
-              sourceUri: item.resource_path || item.sourceUri || item.uri || "",
-              title: item.title || "Untitled",
-              artist: item.artist || "",
-              album: item.album || "",
-              duration: item.duration || 0,
-              artworkUri: item.artwork_uri || item.artworkUri || ""
-            });
-          } catch (err) {
-            this.log.error("Failed to add playlist item:", err);
-          }
-        }
-        closeModal();
-      });
-    });
-
-    // Handle Create & Add
-    const createBtn = modal.querySelector(".media-btn-create-add");
-    const inputEl = modal.querySelector(".media-new-pl-input");
-
-    const handleCreate = async () => {
-      const name = inputEl?.value?.trim();
-      if (!name || !appClient?.rpc) return;
-
+    let busy = false;
+    let made = null; // a playlist made by a try whose song did not get in: the next try uses it
+    /** Adds the song and says how it went; the dialog stays, so that a failure can be tried again. */
+    const add = async (playlist) => {
+      if (busy) return;
+      busy = true;
+      const status = modal.querySelector(".media-add-status");
       try {
-        const newPl = await appClient.rpc("MediaRpc.createPlaylist", { name });
-        if (newPl?.id) {
-          await appClient.rpc("MediaRpc.addPlaylistItem", {
-            playlistId: newPl.id,
-            sourceUri: item.resource_path || item.sourceUri || item.uri || "",
-            title: item.title || "Untitled",
-            artist: item.artist || "",
-            album: item.album || "",
-            duration: item.duration || 0,
-            artworkUri: item.artwork_uri || item.artworkUri || ""
-          });
-        }
+        const target = await playlist();
+        await appClient.rpc("MediaRpc.addPlaylistItem", {
+          playlistId: target.id,
+          sourceUri: item.resource_path || item.sourceUri || item.uri || "",
+          title: item.title || t("Untitled"),
+          artist: item.artist || "",
+          album: item.album || "",
+          duration: item.duration || 0,
+          artworkUri: item.artwork_uri || item.artworkUri || ""
+        });
+        made = null;
+        status.textContent = t("Added to “{name}”.", { name: target.name });
+        await onAdded?.();
       } catch (err) {
-        this.log.error("Failed to create playlist and add track:", err);
-      } finally {
-        closeModal();
-      }
+        this.log.warn("Song not added to the playlist", { error: err?.message });
+        status.textContent = t("The song could not be added. Try again.");
+      } finally { busy = false; }
     };
-
-    createBtn?.addEventListener("click", handleCreate);
-    inputEl?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") handleCreate();
-    });
+    modal.querySelectorAll(".media-playlist-select-item").forEach(el => el.addEventListener("click", () => add(async () => ({ id: el.dataset.id, name: el.dataset.name }))));
+    const input = modal.querySelector(".media-new-pl-input");
+    const create = () => {
+      const name = input.value.trim();
+      if (name) void add(async () => (made?.name === name ? made : (made = await appClient.rpc("MediaRpc.createPlaylist", { name }))));
+    };
+    modal.querySelector(".media-btn-create-add").addEventListener("click", create);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") create(); });
+    (modal.querySelector(".media-playlist-select-item") || input).focus();
   }
 
   static showMediaInfoModal(item) {
-    const modal = document.createElement("div");
-    modal.className = "media-modal-backdrop";
-    modal.innerHTML = `
-      <div class="media-modal-card">
-        <div class="media-modal-header">
-          <h3><i class="bi bi-info-circle"></i> Media Information</h3>
-          <button type="button" class="media-btn-icon media-modal-close"><i class="bi bi-x-lg"></i></button>
-        </div>
-        <div class="media-modal-body">
-          <table class="media-info-table">
-            <tr><th data-i18n="Title:">Title:</th><td>${esc(item.title || "Unknown")}</td></tr>
-            <tr><th data-i18n="Artist:">Artist:</th><td>${esc(item.artist || "Unknown")}</td></tr>
-            <tr><th data-i18n="Album:">Album:</th><td>${esc(item.album || "Unknown")}</td></tr>
-            <tr><th data-i18n="Genre:">Genre:</th><td>${esc(item.genre || "General")}</td></tr>
-            <tr><th data-i18n="Duration:">Duration:</th><td>${item.duration ? `${Math.floor(item.duration / 60)}:${Math.floor(item.duration % 60).toString().padStart(2, "0")}` : "N/A"}</td></tr>
-            <tr><th data-i18n="Kind:">Kind:</th><td>${esc(item.kind || "audio")}</td></tr>
-            <tr><th data-i18n="File Size:">File Size:</th><td>${item.file_size ? `${(item.file_size / (1024 * 1024)).toFixed(2)} MB` : "N/A"}</td></tr>
-            <tr><th data-i18n="Location:">Location:</th><td class="media-break-all">${esc(item.resource_path || item.sourceUri || "Network Stream")}</td></tr>
-          </table>
-        </div>
-        <div class="media-modal-footer">
-          <button type="button" class="media-btn media-btn-primary media-modal-ok" data-i18n="OK">OK</button>
-        </div>
-      </div>
-    `;
-
-    document.body.appendChild(modal);
-    modal.querySelector(".media-modal-close").addEventListener("click", () => modal.remove());
-    modal.querySelector(".media-modal-ok").addEventListener("click", () => modal.remove());
-    modal.addEventListener("click", (e) => { if (e.target === modal) modal.remove(); });
+    const time = item.duration ? `${Math.floor(item.duration / 60)}:${Math.floor(item.duration % 60).toString().padStart(2, "0")}` : "";
+    const known = (value) => (!value || ["Unknown Artist", "Unknown Album", "Unknown"].includes(value) ? t("Unknown") : value);
+    const rows = [
+      [t("Title:"), known(item.title), item.title], [t("Artist:"), known(item.artist), item.artist], [t("Album:"), known(item.album), item.album],
+      [t("Genre:"), !item.genre || item.genre === "General" ? t("General") : item.genre, item.genre],
+      [t("Duration:"), time || t("Unknown")], [t("Kind:"), item.kind === "video" ? t("Video") : t("Audio")],
+      [t("File Size:"), item.file_size ? t("{size} MB", { size: (item.file_size / (1024 * 1024)).toFixed(2) }) : t("Unknown")],
+      [t("Location:"), item.resource_path || item.sourceUri || t("Network Stream"), item.resource_path || item.sourceUri]
+    ];
+    const { modal } = this._openModal(t("Media Information"), "info-circle",
+      `<table class="media-info-table">${rows.map(([label, value, written]) => `<tr><th>${esc(label)}</th><td class="media-break-all" ${nameMark(written)}>${esc(value)}</td></tr>`).join("")}</table>`,
+      `<div class="media-modal-footer"><button type="button" class="media-btn media-btn-primary media-modal-ok">${esc(t("OK"))}</button></div>`);
+    modal.querySelector(".media-modal-ok").focus();
   }
 }

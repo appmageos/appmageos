@@ -23,8 +23,8 @@ function frame(obj) {
   return Buffer.concat([head, body]);
 }
 
-/** A session socket that answers UiControllerRpc.surfaces with one ready login surface. */
-function fakeSession(socketPath) {
+/** A session socket that answers UiControllerRpc.surfaces with one ready login surface, but not the first IGNORE requests. */
+function fakeSession(socketPath, { ignore = 0 } = {}) {
   const server = net.createServer(socket => {
     let buffer = Buffer.alloc(0);
     socket.on("data", chunk => {
@@ -33,7 +33,7 @@ function fakeSession(socketPath) {
         const length = buffer.readUInt32BE(0);
         const message = JSON.parse(buffer.subarray(4, 4 + length).toString());
         buffer = buffer.subarray(4 + length);
-        if (message.type === "request") socket.write(frame({ v: 1, type: "result", id: message.id, result: [READY] }));
+        if (message.type === "request" && ignore-- <= 0) socket.write(frame({ v: 1, type: "result", id: message.id, result: [READY] }));
       }
     });
   });
@@ -72,4 +72,26 @@ test("wait-ready with no session reports not ready by its own timeout, with no s
   assert.notEqual(result.code, 0);
   assert.match(result.stdout + result.stderr, /TARGET_NOT_READY: login; last phase=transport-unavailable/);
   assert.doesNotMatch(result.stderr, /Timed out after \d+ms waiting for UiControllerRpc\.surfaces/);
+});
+
+test("wait-ready asks again when a busy session server does not answer in time", { skip: !BUN && "bun not installed" }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "os-cfg-wait-ready-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, String(UID)));
+  const server = await fakeSession(path.join(root, String(UID), "transport.sock"), { ignore: 1 });
+  t.after(() => server.close());
+  const result = await run(["ui", "wait-ready", "login", "--uid", String(UID), "--timeout", "20000"], { APPMAGE_SESSION_ROOT: root });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).controllerInstanceId, "c-1");
+});
+
+test("a call without an answer in time says that the work may go on", { skip: !BUN && "bun not installed" }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "os-cfg-wait-ready-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, String(UID)));
+  const server = await fakeSession(path.join(root, String(UID), "transport.sock"), { ignore: 9 });
+  t.after(() => server.close());
+  const result = await run(["rpc", "call", "MachinesComponentRpc.stop", "{}", "--uid", String(UID), "--timeout", "300"], { APPMAGE_SESSION_ROOT: root });
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /Timed out after 300ms waiting for MachinesComponentRpc\.stop\. It may still be running/);
 });

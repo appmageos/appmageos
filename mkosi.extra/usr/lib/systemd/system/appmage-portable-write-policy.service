@@ -19,6 +19,8 @@ Before=systemd-tmpfiles-setup.service systemd-journal-flush.service systemd-home
 
 [Service]
 Type=oneshot
+# umask: what it writes in /etc and /run is read by programs of every account
+UMask=0022
 ExecStart=/usr/local/bin/appmage-portable-write-policy.sh
 RemainAfterExit=yes
 

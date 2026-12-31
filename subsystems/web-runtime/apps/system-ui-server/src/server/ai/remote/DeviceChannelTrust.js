@@ -22,7 +22,7 @@
 // one P-256 key per user in the session owner's state directory (0600).
 import path from "node:path";
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
-import { readJsonSafe, writeJsonAtomic, withFileLock } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { readJsonSafe, writeJsonAtomic, withFileLock, savedOrInPlace, sinceStart } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import { protectedStore } from "../../helpers/user-data-paths.js";
 import { channelError, generateSigningKey, publicKeyOf, signWith } from "./DeviceChannelCrypto.js";
 import { deviceProofMessage, openApproval, publicJwk, verifyWithJwk } from "../../devices/trust/device-proofs.js";
@@ -94,27 +94,28 @@ export class TrustServiceGate {
 // ---- development gate -----------------------------------------------------------------------------
 
 export class DevTicketGate {
-  constructor({ file = path.join(stateDir(), "dev-trusted-devices.json"), now = Date.now } = {}) {
+  constructor({ file = path.join(stateDir(), "dev-trusted-devices.json"), now = null, since = now || sinceStart } = {}) {
     this.file = file;
-    this.now = now;
+    this.now = now || Date.now;
+    this.since = since; // how long a challenge lasts
     this.challenges = new Map();
     this.used = new Map();
     this.live = new Map();
   }
 
   challenge() {
-    const t = this.now();
-    for (const [id, c] of this.challenges) if (c.expiresAt < t) this.challenges.delete(id);
+    const t = this.since();
+    for (const [id, c] of this.challenges) if (c.endsAt < t) this.challenges.delete(id);
     const challengeId = randomBytes(12).toString("base64url");
     const challenge = randomBytes(32).toString("base64url");
-    this.challenges.set(challengeId, { challenge, expiresAt: t + DEV_CHALLENGE_TTL_MS });
+    this.challenges.set(challengeId, { challenge, endsAt: t + DEV_CHALLENGE_TTL_MS });
     return { challengeId, challenge };
   }
 
   async admit({ hello, challengeId, proof, capability, machineId, localUser }) {
     const ch = this.challenges.get(String(challengeId || ""));
     this.challenges.delete(String(challengeId || ""));
-    if (!ch || ch.expiresAt < this.now()) throw channelError("DEVICE_CHALLENGE_INVALID", "The connection challenge expired. Start again.");
+    if (!ch || ch.endsAt < this.since()) throw channelError("DEVICE_CHALLENGE_INVALID", "The connection challenge expired. Start again.");
     const t = ticketBody(hello.ticket);
     if (!t?.stub) throw channelError("TICKET_INVALID", "Not a development ticket.");
     if (t.machineId !== machineId) throw channelError("TICKET_WRONG_MACHINE", "The ticket is for another machine.");
@@ -139,7 +140,7 @@ export class DevTicketGate {
         throw channelError("DEVICE_KEY_CHANGED", "This device's key changed; remove it on the machine and connect again.");
       }
       store.devices[deviceId] = { deviceKey, presenceKey, pinnedAt: known?.pinnedAt || this.now(), lastSeenAt: this.now() };
-      await writeJsonAtomic(this.file, store, { mode: 0o600 });
+      await savedOrInPlace(writeJsonAtomic(this.file, store, { mode: 0o600 }));
     });
   }
 
@@ -178,9 +179,9 @@ export class FileMachineKey {
         return { alg: "ES256", privateKey, wire: { alg: "ES256", spki: stored.spki } };
       }
       const key = generateSigningKey("ES256");
-      await writeJsonAtomic(this.file, { alg: "ES256", spki: key.wire.spki, pkcs8: key.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"), createdAt: Date.now() }, { mode: 0o600 });
+      await savedOrInPlace(writeJsonAtomic(this.file, { alg: "ES256", spki: key.wire.spki, pkcs8: key.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"), createdAt: Date.now() }, { mode: 0o600 }));
       return { alg: "ES256", privateKey: key.privateKey, wire: key.wire };
-    });
+    }).catch((error) => { this.loaded = null; throw error; }); // a failed attempt is forgotten: the next call tries again
     return this.loaded;
   }
 

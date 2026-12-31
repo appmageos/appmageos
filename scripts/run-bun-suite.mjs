@@ -7,19 +7,25 @@
 // bun's closing line, "Ran N tests across M files.", with M equal to the number of test files bun collects in the
 // directory. A missing line or a short count fails the run (exit 1) with the reason, whatever bun's exit code was.
 //
-//   node scripts/run-bun-suite.mjs <dir> [bun test flags...]
+//   node scripts/run-bun-suite.mjs <dir> [--limit-minutes=N] [bun test flags...]
 //
 // Only flags are passed through: a path filter would change what "every file" means, so run bun directly for that.
 import { spawn } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { withTestHome } from "./lib/test-home.mjs";
 
 // bun test's own file patterns: *.test.*, *_test.*, *.spec.*, *_spec.* with a JS/TS extension.
 const TEST_FILE = /(\.|_)(test|spec)\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$/;
 // bun stops a test after 5 s unless told otherwise. Tests that start many programs or copy files take longer than that
 // on a busy machine; one that hangs still fails.
 const TIME_LIMIT = "--timeout=60000";
+// Every file gets a global object and modules of its own: bun runs all files in one process, and a file that put a
+// `window`, a `document` or a timer of its own in place left it to the files after it (7 false failures in desktop-shell).
+const ALONE = "--isolate";
+// A test that keeps the processor busy can't be stopped by bun itself; the whole run ends after this long.
+const LIMIT_MINUTES = 45;
 const SUMMARY = /^Ran (\d+) tests? across (\d+) files?\./m;
 
 const DECORATORS = "node can't read decorators, and the test loads the source of an RPC class";
@@ -73,7 +79,10 @@ export function incompleteReason(output, collected) {
 }
 
 async function main(argv) {
-  const [dir, ...flags] = argv;
+  const [dir, ...given] = argv;
+  const limit = given.find(f => /^--limit-minutes=[\d.]+$/u.test(f));
+  const minutes = limit ? Number(limit.split("=")[1]) : LIMIT_MINUTES;
+  const flags = given.filter(f => f !== limit);
   if (!dir || flags.some(f => !f.startsWith("-"))) {
     process.stderr.write("usage: run-bun-suite.mjs <dir> [bun test flags...]\n");
     return 2;
@@ -85,13 +94,19 @@ async function main(argv) {
   }
   let tail = "";
   const keep = chunk => { tail = (tail + chunk).slice(-16384); };
-  const child = spawn("bun", ["test", ...(flags.some(f => f.startsWith("--timeout")) ? [] : [TIME_LIMIT]), ...flags], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
-  child.stdout.on("data", c => { process.stdout.write(c); keep(c.toString()); });
-  child.stderr.on("data", c => { process.stderr.write(c); keep(c.toString()); });
-  const code = await new Promise((resolve, reject) => {
+  let late = false;
+  const code = await withTestHome(env => new Promise((resolve, reject) => {
+    const child = spawn("bun", ["test", ALONE, ...(flags.some(f => f.startsWith("--timeout")) ? [] : [TIME_LIMIT]), ...flags], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+    const timer = setTimeout(() => { late = true; child.kill("SIGKILL"); }, minutes * 60_000);
+    child.stdout.on("data", c => { process.stdout.write(c); keep(c.toString()); });
+    child.stderr.on("data", c => { process.stderr.write(c); keep(c.toString()); });
     child.on("error", reject);
-    child.on("close", (status, signal) => resolve(signal ? 1 : status ?? 1));
-  });
+    child.on("close", (status, signal) => { clearTimeout(timer); resolve(signal ? 1 : status ?? 1); });
+  }));
+  if (late) {
+    process.stderr.write(`\nrun-bun-suite: STOPPED: the run did not end within ${minutes} minutes\n`);
+    return 1;
+  }
   const reason = incompleteReason(tail, collected);
   if (reason) {
     process.stderr.write(`\nrun-bun-suite: INCOMPLETE RUN (bun exit ${code}): ${reason}\n`);

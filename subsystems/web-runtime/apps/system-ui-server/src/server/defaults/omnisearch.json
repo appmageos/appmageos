@@ -1,7 +1,6 @@
 {
   "general": {
-    "maxResults": 20,
-    "searchHistoryEnabled": true
+    "maxResults": 20
   },
   "providers": {
     "apps": { "enabled": true },

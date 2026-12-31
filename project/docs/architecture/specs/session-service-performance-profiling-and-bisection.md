@@ -3,7 +3,7 @@ title: Session Service Performance Profiling and Bisection
 description: Platform architecture and operational guide for automated session server CPU, memory, and I/O telemetry, performance regression bisection, and background service optimization.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-23
+last_updated: 2026-12-28
 maturity: preview
 ---
 
@@ -180,3 +180,15 @@ When authoring or modifying any backend service in `subsystems/web-runtime/apps/
 
 3. **Break Feedback Loops on External Daemons**:
    When receiving push events from external bridges (e.g. WhatsApp, Signal, IMAP IDLE), throttle event listeners with debouncing ($\ge 5\text{--}10\text{s}$) and enforce cooldown periods before scheduling downstream sync cycles.
+
+## System setting: huge memory pages on request
+
+`/usr/lib/tmpfiles.d/appmage-memory.conf` sets transparent huge pages to `madvise`: a program gets them only when it
+asks, as QEMU does. The kernel's default, `always`, rounds every program's memory up to 2 MB pieces. Measured on a laptop
+with 8 GB, same build, two minutes after a restart with one person signed in:
+
+| | `always` | `madvise` |
+|---|---|---|
+| Available memory | 5,217 MiB | 5,475 MiB |
+| Anonymous memory of all programs | 1,064 MiB | 954 MiB |
+| Of it in huge pages | 124 MiB | 0 |

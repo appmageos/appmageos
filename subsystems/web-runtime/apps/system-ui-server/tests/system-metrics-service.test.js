@@ -183,7 +183,8 @@ test("all-user inventory and cross-user process control require the typed elevat
   const rootd = fs.readFileSync(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage-dbus-server.py", import.meta.url), "utf8");
   const systemControl = fs.readFileSync(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage_dbus_server/system_control.py", import.meta.url), "utf8");
   const table = fs.readFileSync(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage_dbus_server/authorization.py", import.meta.url), "utf8");
-  assert.match(rpc, /allProcesses[\s\S]+system\.monitor\.all/);
+  assert.match(rpc, /watchApproval\(context[\s\S]{0,300}system\.monitor\.all/);
+  assert.match(rpc, /params\.allProcesses && !await this\.watchApproval\(context, true\)\) throw/);
   assert.match(rpc, /const user = await listManager\("user"\)/);
   assert.match(rpc, /const system = await listManager\("system"\)/);
   assert.match(rpc, /\["kill-process", String\(pid\), String\(signal\)\]/);
@@ -201,4 +202,36 @@ test("freed graphics memory the driver keeps counts as available", async () => {
     { totalBytes: 7449600 * kb, availableBytes: (1929260 + 2446404) * kb });
   assert.equal(memoryTotals({ MemTotal: "1000 kB", MemAvailable: "600 kB" }).availableBytes, 600 * kb, "a kernel without the line");
   assert.equal(memoryTotals({ MemTotal: "1000 kB", MemAvailable: "900 kB", GPUReclaim: "300 kB" }).availableBytes, 1000 * kb, "never more than there is");
+});
+
+test("the computer's battery is found by its type, whatever it is called, and a mouse's battery is not the computer's", async () => {
+  const sysRoot = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-power-"));
+  const supply = (name, values) => {
+    const folder = path.join(sysRoot, "class/power_supply", name);
+    fs.mkdirSync(folder, { recursive: true });
+    for (const [file, value] of Object.entries(values)) fs.writeFileSync(path.join(folder, file), `${value}\n`);
+  };
+  try {
+    const service = new SystemMetricsService({});
+    service.sysRoot = sysRoot;
+    supply("hidpp_battery_0", { type: "Battery", scope: "Device", status: "Discharging", capacity: 7 });
+    const withMouse = await service._readPowerState();
+    assert.deepEqual([withMouse.battery.available, withMouse.externalPower.online], [false, true]);
+    supply("macsmc-battery", { type: "Battery", scope: "System", status: "Discharging", capacity: 12 });
+    supply("macsmc-ac", { type: "Mains", online: 0 });
+    const laptop = await service._readPowerState();
+    assert.deepEqual((await service.collectHardware()).batteries.map(({ name }) => name), ["macsmc-battery"]);
+    assert.deepEqual([laptop.battery.available, laptop.battery.percentage, laptop.battery.charging, laptop.externalPower.online], [true, 12, false, false]);
+  } finally { fs.rmSync(sysRoot, { recursive: true, force: true }); }
+});
+
+test("an app installed while the sampler runs gets its name, also after the list could not be read", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  let apps = null;
+  const service = new SystemMetricsService({ io: { emit() {} }, getService: async () => ({ getApps: async () => { if (!apps) throw new Error("not ready"); return apps; } }) }, {});
+  const name = async () => (await service.groupApplications([{ pid: 42, cpu: 1, memoryBytes: 1, application: { id: "executable:gimp:1000", name: "gimp", kind: "native" } }]))[0].name;
+  assert.equal(await name(), "gimp");
+  apps = [{ id: "gimp", name: "Image Editor" }];
+  t.mock.timers.tick(10_000);
+  assert.equal(await name(), "Image Editor");
 });

@@ -3,9 +3,12 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -38,6 +41,69 @@ class RemoteState(unittest.TestCase):
                 operations.validate_id(bad)
         for good in ("s1", "3f0c9b1e-8a52-4a7e-9d8b-1f2e3d4c5b6a", "vm_1.2"):
             self.assertEqual(operations.validate_id(good), good)
+
+    def test_changes_at_the_same_time_lose_nothing(self):
+        remote_state.prepare(self.directory, os.getgid())
+        remote_state.write(self.directory, {"count": 0})
+        read = remote_state.read
+
+        def slowly(directory):
+            value = read(directory)
+            time.sleep(0.002)
+            return value
+
+        def add():
+            for _ in range(20):
+                with remote_state.changing(self.directory) as descriptor:
+                    descriptor["count"] += 1
+        with mock.patch.object(remote_state, "read", slowly):
+            threads = [threading.Thread(target=add) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(read(self.directory)["count"], 80)
+        self.assertEqual(stat.S_IMODE((self.root / ".locks").stat().st_mode), 0o700, "the session's own account can't hold it")
+
+    def test_every_unit_that_changes_a_session_may_write_the_locks(self):
+        """`share` failed on a read-only folder once: no keyboard and mouse, and only a real unit showed it."""
+        remote_state.prepare(self.directory, os.getgid())
+        self.assertTrue((self.root / remote_state.LOCKS).is_dir(), "there before a unit starts: only then may it be written")
+        locks, units = Path("/run/appmage/remote-sessions") / remote_state.LOCKS, []
+        for unit in sorted((LIB.parent / "systemd/system").glob("*.service")):
+            text = unit.read_text()
+            if not re.search(r"^Exec\w+=\S*(appmage-remote-sessionctl|appmage-remote-session-cleanup over|appmage-trial-desktop|remote_state)", text, re.M):
+                continue
+            units.append(unit.name)
+            if re.search(r"^ProtectSystem=strict", text, re.M):
+                may = [Path(path.lstrip("-+")) for line in re.findall(r"^ReadWritePaths=(.*)", text, re.M) for path in line.split()]
+                self.assertTrue(any(path == locks or path in locks.parents for path in may), f"{unit.name} can't write {locks}")
+        self.assertIn("appmage-remote-input@.service", units)
+
+    def test_a_program_that_was_killed_holds_no_lock(self):
+        held, ready = os.pipe()
+        child = os.fork()
+        if child == 0:
+            with remote_state.locked(self.directory):
+                os.write(ready, b"1")
+                time.sleep(30)
+            os._exit(0)
+        os.read(held, 1)
+        with self.assertRaises(remote_state.Busy), remote_state.locked(self.directory, seconds=0.1):
+            pass
+        os.kill(child, signal.SIGKILL)
+        os.waitpid(child, 0)
+        with remote_state.locked(self.directory, seconds=1):
+            pass
+
+    def test_a_lock_that_stays_held_is_an_error_and_a_failed_change_writes_nothing(self):
+        remote_state.prepare(self.directory, os.getgid())
+        remote_state.write(self.directory, {"count": 0})
+        with remote_state.locked(self.directory), self.assertRaises(remote_state.Busy), remote_state.locked(self.directory, seconds=0.1):
+            pass
+        with self.assertRaises(KeyError), remote_state.changing(self.directory) as descriptor:
+            descriptor["count"] = descriptor["missing"]
+        self.assertEqual(remote_state.read(self.directory), {"count": 0})
 
     def test_create_leaves_the_folder_and_descriptor_with_root(self):
         service = mock.Mock()

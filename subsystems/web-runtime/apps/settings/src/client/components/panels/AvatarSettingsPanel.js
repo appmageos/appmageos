@@ -1,4 +1,6 @@
+import { notSavedText } from "../OperationError.js";
 import { escapeHtml } from "@appmage/app-sdk";
+import { attempt } from "./helpers/panelProblems.js";
 /**
  * Settings → AI → Avatar panel (admin/user, mirrors ai-agent/ai-provider-keys'
  * grouping and layout conventions).
@@ -17,7 +19,8 @@ import {
   AVATAR_MODELS,
   AVATAR_SIZES,
   AVATAR_THEMES,
-  AVATAR_PATTERNS
+  AVATAR_PATTERNS,
+  AVATAR_VOICES
 } from "@appmage/app-sdk/avatar-data";
 
 import { ANIMATION_CATEGORIES } from "@appmage/app-sdk/avatar-data";
@@ -57,9 +60,7 @@ export default class AvatarSettingsPanel {
   static AVATAR_THEMES = AVATAR_THEMES;
   static AVATAR_PATTERNS = AVATAR_PATTERNS;
 
-  static VOICES = [
-    'alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer', 'ash', 'ballad', 'coral', 'sage', 'verse',
-  ];
+  static VOICES = AVATAR_VOICES;
 
   constructor() {
     this.activeCategory = "emotes";
@@ -74,8 +75,8 @@ export default class AvatarSettingsPanel {
 
   async render(shell, container) {
     this.shell = shell;
-    const aiSettings = await shell.rpc('OSConfigurationRpc.getSettings', { name: 'ai' }).catch(() => ({}));
-    this._aiSettings = aiSettings || {};
+    // The Assistant's own settings: the desktop reads the avatar there when it starts.
+    this._aiSettings = (await shell.rpc('AiAgentRpc.getAgentSettings')) || {};
     await this._render(shell, container);
   }
 
@@ -119,7 +120,7 @@ export default class AvatarSettingsPanel {
             <span class="row-desc" data-i18n="Select between the Articulated V2 Mascot and Classic editions.">${this.t('Select between the Articulated V2 Mascot and Classic editions.')}</span>
           </div>
           <select id="av-model" class="settings-select form-select" style="max-width:320px;">
-            ${AvatarSettingsPanel.AVATAR_MODELS.map(m => `<option value="${escapeHtml(m.id)}" ${currentModelId === m.id ? 'selected' : ''}>${this._escape(m.displayName)}</option>`).join('')}
+            ${AvatarSettingsPanel.AVATAR_MODELS.map(m => `<option value="${escapeHtml(m.id)}" ${currentModelId === m.id ? 'selected' : ''}>${/* label-ok: a name of our own catalogue */ this._escape(m.displayName)}</option>`).join('')}
           </select>
         </div>
 
@@ -130,7 +131,7 @@ export default class AvatarSettingsPanel {
             <span class="row-desc" data-i18n="Scale footprint on the desktop (Compact 50% Default, Mini 70%, Standard 100%, or Grand PiP).">${this.t('Scale footprint on the desktop (Compact 50% Default, Mini 70%, Standard 100%, or Grand PiP).')}</span>
           </div>
           <select id="av-size" class="settings-select form-select" style="max-width:320px;">
-            ${AvatarSettingsPanel.AVATAR_SIZES.map(s => `<option value="${escapeHtml(s.id)}" ${currentSizeId === s.id ? 'selected' : ''}>${this._escape(s.name)}</option>`).join('')}
+            ${AvatarSettingsPanel.AVATAR_SIZES.map(s => `<option value="${escapeHtml(s.id)}" ${currentSizeId === s.id ? 'selected' : ''}>${/* label-ok: a name of our own catalogue */ this._escape(s.name)}</option>`).join('')}
           </select>
         </div>
 
@@ -141,7 +142,7 @@ export default class AvatarSettingsPanel {
             <span class="row-desc" data-i18n="Choose from 12 curated themes including Cosmic Pearl and Final For Default.">${this.t('Choose from 12 curated themes including Cosmic Pearl and Final For Default.')}</span>
           </div>
           <select id="av-theme" class="settings-select form-select" style="max-width:320px;">
-            ${AvatarSettingsPanel.AVATAR_THEMES.map(t => `<option value="${escapeHtml(t.id)}" ${currentThemeId === t.id ? 'selected' : ''}>${this._escape(t.name)}</option>`).join('')}
+            ${AvatarSettingsPanel.AVATAR_THEMES.map(t => `<option value="${escapeHtml(t.id)}" ${currentThemeId === t.id ? 'selected' : ''}>${/* label-ok: a name of our own catalogue */ this._escape(t.name)}</option>`).join('')}
           </select>
         </div>
 
@@ -152,7 +153,7 @@ export default class AvatarSettingsPanel {
             <span class="row-desc" data-i18n="Apply racing stripes, equator, hex matrix, continents, or clean minimalist shell.">${this.t('Apply racing stripes, equator, hex matrix, continents, or clean minimalist shell.')}</span>
           </div>
           <select id="av-pattern" class="settings-select form-select" style="max-width:320px;">
-            ${AvatarSettingsPanel.AVATAR_PATTERNS.map(p => `<option value="${escapeHtml(p.id)}" ${currentPatternId === p.id ? 'selected' : ''}>${this._escape(p.name)}</option>`).join('')}
+            ${AvatarSettingsPanel.AVATAR_PATTERNS.map(p => `<option value="${escapeHtml(p.id)}" ${currentPatternId === p.id ? 'selected' : ''}>${/* label-ok: a name of our own catalogue */ this._escape(p.name)}</option>`).join('')}
           </select>
         </div>
 
@@ -233,7 +234,7 @@ export default class AvatarSettingsPanel {
               ${EMOTION_PRESETS.map(e => `
                 <button type="button" class="btn av-emotion-badge" data-emotion="${e.id}" style="font-size:var(--os-text-xs);display:flex;align-items:center;gap:6px;background:color-mix(in srgb, var(--os-text-primary) 6%, transparent);border:1px solid color-mix(in srgb, var(--os-text-primary) 12%, transparent);border-radius:var(--os-radius-lg);padding:4px 12px;color:inherit;cursor:pointer;transition:all var(--os-motion-duration-fast);">
                   <i class="bi ${e.icon}" style="color:${e.color};font-size:var(--os-text-sm);"></i>
-                  <span>${e.name}</span>
+                  <span>${/* label-ok: our own names of the expressions */ e.name}</span>
                 </button>
               `).join('')}
             </div>
@@ -248,7 +249,7 @@ export default class AvatarSettingsPanel {
               ${Object.entries(ANIMATION_CATEGORIES).map(([catKey, cat]) => `
                 <button type="button" class="btn av-cat-pill ${this.activeCategory === catKey ? 'active' : ''}" data-cat="${escapeHtml(catKey)}" style="font-size:var(--os-text-xs);padding:4px 12px;border-radius:var(--os-radius-sm);border:none;color:${this.activeCategory === catKey ? '#fff' : 'rgba(255,255,255,0.7)'};background:${this.activeCategory === catKey ? 'var(--os-accent, #38bdf8)' : 'transparent'};cursor:pointer;display:flex;align-items:center;gap:5px;white-space:nowrap;transition:background var(--os-motion-duration-fast);">
                   <i class="bi ${escapeHtml(cat.icon)}"></i>
-                  <span>${escapeHtml(cat.name)}</span>
+                  <span>${/* label-ok: our own names of the groups */ escapeHtml(cat.name)}</span>
                 </button>
               `).join('')}
             </div>
@@ -258,7 +259,7 @@ export default class AvatarSettingsPanel {
               ${currentCategoryItems.map(item => `
                 <button type="button" class="btn av-motion-card" data-gesture="${escapeHtml(item.id)}" style="font-size:var(--os-text-xs);text-align: start;display:flex;align-items:center;gap:8px;padding:8px 10px;background:color-mix(in srgb, var(--os-text-primary) 5%, transparent);border:1px solid color-mix(in srgb, var(--os-text-primary) 10%, transparent);border-radius:var(--os-radius-sm);color:inherit;cursor:pointer;transition:all var(--os-motion-duration-fast);overflow:hidden;">
                   <i class="bi bi-play-circle-fill" style="color:var(--os-accent, #38bdf8);font-size:var(--os-text-sm);flex:none;"></i>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.name)}</span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${/* label-ok: our own names of the motions */ escapeHtml(item.name)}</span>
                 </button>
               `).join('')}
             </div>
@@ -281,7 +282,7 @@ export default class AvatarSettingsPanel {
       </div>
     `;
 
-    // Live preview event triggers on select change (broadcasts via OSConfigurationRpc)
+    // Live preview event triggers on select change (saving tells every surface)
     root.querySelector('#av-theme')?.addEventListener('change', (e) => {
       this._savePatch({ themeId: e.target.value });
     });
@@ -308,11 +309,7 @@ export default class AvatarSettingsPanel {
       btn.addEventListener('click', async () => {
         const gesture = btn.dataset.gesture;
         if (!gesture) return;
-        try {
-          await this.shell.rpc('AiAgentRpc.controlAvatar', { action: 'gesture', gesture });
-        } catch (err) {
-          this.shell.log?.warn?.('Failed to trigger avatar gesture', { error: err?.message });
-        }
+        await this._perform({ action: 'gesture', gesture }, btn);
       });
     });
 
@@ -321,45 +318,46 @@ export default class AvatarSettingsPanel {
       btn.addEventListener('click', async () => {
         const emotion = btn.dataset.emotion;
         if (!emotion) return;
-        try {
-          await this.shell.rpc('AiAgentRpc.controlAvatar', { action: 'emotion', emotion });
-        } catch (err) {
-          this.shell.log?.warn?.('Failed to trigger avatar emotion', { error: err?.message });
-        }
+        await this._perform({ action: 'emotion', emotion }, btn);
       });
     });
 
     // Speech Trigger (dispatches cross-window via AiAgentRpc.controlAvatar)
     const speechInput = root.querySelector('#av-speech-input');
-    root.querySelector('#av-speak-btn')?.addEventListener('click', async () => {
+    const speakButton = root.querySelector('#av-speak-btn');
+    speakButton?.addEventListener('click', async () => {
       const text = speechInput?.value?.trim();
-      if (!text) return;
-      try {
-        await this.shell.rpc('AiAgentRpc.controlAvatar', { action: 'speak', text });
-      } catch (err) {
-        this.shell.log?.warn?.('Failed to trigger avatar speech', { error: err?.message });
-      }
+      if (text) await this._perform({ action: 'speak', text }, speakButton);
     });
 
     this._root = root;
     container.appendChild(root);
   }
 
+  /** Shows a motion, an expression or a spoken line on the desktop's avatar. */
+  _perform(params, button) {
+    return attempt(this.shell, this.t("The avatar didn't get this. Try again in a moment."), () => this.shell.rpc('AiAgentRpc.controlAvatar', params), { button });
+  }
+
+  /** Only what was chosen: the store keeps the rest of the avatar and of the Assistant as they are. */
+  async _store(shell, avatar) {
+    await shell.rpc('AiAgentRpc.saveAgentSettings', { settings: { avatar } });
+    this._aiSettings = { ...this._aiSettings, avatar: { ...(this._aiSettings?.avatar || {}), ...avatar } };
+  }
+
   async _savePatch(patch) {
     try {
-      const current = await this.shell.rpc('OSConfigurationRpc.getSettings', { name: 'ai' }).catch(() => ({}));
-      const nextAvatar = { ...(current.avatar || {}), ...patch };
-      await this.shell.rpc('OSConfigurationRpc.saveSettings', { name: 'ai', settings: { ...current, avatar: nextAvatar } });
-      this._aiSettings = { ...current, avatar: nextAvatar };
-    } catch {}
+      await this._store(this.shell, patch);
+    } catch (error) {
+      this.shell.log?.warn?.('Avatar setting not saved', { error: error?.message });
+      this.shell.showStatus?.(notSavedText(error, (key, params) => this.t(key, params)), 'error');
+    }
   }
 
   async save(shell) {
     const root = this._root;
     if (!root) return { success: true };
-    const current = await shell.rpc('OSConfigurationRpc.getSettings', { name: 'ai' }).catch(() => ({}));
-    const nextAvatar = {
-      ...(current.avatar || {}),
+    await this._store(shell, {
       enabled: root.querySelector('#av-enabled')?.checked,
       modelId: root.querySelector('#av-model')?.value,
       sizeId: root.querySelector('#av-size')?.value,
@@ -370,9 +368,7 @@ export default class AvatarSettingsPanel {
       soundEnabled: root.querySelector('#av-sound')?.checked,
       bubbleEnabled: root.querySelector('#av-bubble')?.checked,
       assistantAnimates: root.querySelector('#av-assistant-animates')?.checked,
-    };
-    await shell.rpc('OSConfigurationRpc.saveSettings', { name: 'ai', settings: { ...current, avatar: nextAvatar } });
-    this._aiSettings = { ...current, avatar: nextAvatar };
+    });
     return { success: true };
   }
 

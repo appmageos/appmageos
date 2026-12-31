@@ -21,7 +21,7 @@ export default class AppWindowOptionsRpc extends BaseRpc {
     return Promise.all(apps.map(async (app) => ({ appId: app.id, name: app.name, icon: app.icon || null, kind: app.launchMode, options: await registry.appWindowOptions(app) })));
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read",
     description: "The window options of web apps and installed apps: tray icon, minimize/close to the tray, start at login, start minimized.",
     schema: z.object({ appId: appId.optional() }).optional() })
   async list({ appId: id = null } = {}) {
@@ -29,7 +29,7 @@ export default class AppWindowOptionsRpc extends BaseRpc {
     return { ok: true, apps: id ? apps.filter((app) => app.appId === id) : apps };
   }
 
-  @rpcMethod({ destinations: { options: "none" }, permission: "system-only", risk: "local-write", check: "AppWindowOptionsRpc.list",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], destinations: { options: "none" }, permission: "system-only", risk: "local-write", check: "AppWindowOptionsRpc.list",
     description: "Set a web app's or installed app's window options: tray (icon in the panel), closeToTray, minimizeToTray, autostart (start at login), startMinimized (start hidden in the tray).",
     schema: z.object({ appId, options }) })
   async set({ appId: id, options: patch }) {

@@ -1,7 +1,7 @@
 use crate::browser_fullscreen::{escape_action, BrowserFullscreen, EscapeAction};
 use crate::browser_profile::BrowserProfile;
 use crate::network_notice::PageEnd;
-use crate::tab_policy::{is_gateway_address, is_new_tab, tab_answer, LoadStart, TabAnswer};
+use crate::tab_policy::{is_app_link, is_gateway_address, is_new_tab, tab_answer, LoadStart, TabAnswer};
 use gtk4::prelude::*;
 use gtk4::{ApplicationWindow, Box as GtkBox, Label, Orientation, Overlay, Stack};
 use serde_json::Value;
@@ -193,6 +193,8 @@ struct BrowserState {
     // ephemeral-session branch for any created afterward. Defaults to
     // enabled, matching Epiphany's own default.
     itp_enabled: Cell<bool>,
+    /// Whether the person wants spell check; the language decides if there is one.
+    spelling: Cell<bool>,
     // The status readout overlays the page, outside the measured header.
     link_status_label: Label,
     // Permission/script-dialog requests wait here for a chrome-side answer.
@@ -362,6 +364,15 @@ fn page_may_open_in_new_tab(source: &str, target: &str) -> bool {
         "file" => scheme(source) == "file",
         _ => true,
     }
+}
+
+/// Tells the Browser's own page that the person used a link of another app (BrowserAppLinks.js).
+fn report_app_link(chrome: Option<&WebView>, tab_id: &str, uri: &str, gesture: bool) {
+    let Some(chrome) = chrome.filter(|_| gesture) else {
+        eprintln!("[Browser] a page tried to open another app by itself; ignored");
+        return;
+    };
+    dispatch_browser_event(chrome, "tab:app-link", serde_json::json!({ "tabId": tab_id, "url": uri }));
 }
 
 /// Who started a navigation, for tab_policy.rs. `own_page`: the Browser announced its New Tab page.
@@ -816,6 +827,17 @@ fn create_content_tab(
                 });
                 let veto_registered = content_cm.register_script_message_handler("retain_tab", Some(PAGE_WORLD));
                 retain_document.set(!veto_registered);
+                // Somebody typed into the page: a bit, never what or where (BrowserTabClosing.js).
+                let (edited_chrome, edited_tab) = (chrome_wv_clone.downgrade(), tab_id.clone());
+                let page_edited = Rc::new(Cell::new(false));
+                let edited_now = page_edited.clone();
+                content_cm.connect_script_message_received(Some("tab_edited"), move |_, _| {
+                    if edited_now.replace(true) { return; }
+                    if let Some(chrome) = edited_chrome.upgrade() {
+                        dispatch_browser_event(&chrome, "tab:edited", serde_json::json!({ "tabId": edited_tab, "edited": true }));
+                    }
+                });
+                let _ = content_cm.register_script_message_handler("tab_edited", Some(PAGE_WORLD));
                 // Silent media pauses while the page is hidden; typed input is recorded so a
                 // discard never loses it (tab_lifecycle.rs).
                 content_cm.add_script(&webkit6::UserScript::for_world(
@@ -1013,6 +1035,7 @@ fn create_content_tab(
                 let session = window_session(state_clone, chrome_wv_clone);
                 wv_builder = wv_builder.network_session(&session);
                 let content_wv = wv_builder.build();
+                crate::view_profile::keep_menu_key(&content_wv); // the settings come from state.settings
                 content_wv.set_vexpand(true);
                 content_wv.set_hexpand(true);
                 content_wv.set_visible(true);
@@ -1520,6 +1543,11 @@ fn create_content_tab(
                     if event == webkit6::LoadEvent::Committed {
                         committed_own_page.set(false);
                         navigation_veto.set(!veto_registered);
+                        if page_edited.replace(false) {
+                            if let Some(chrome) = chrome_weak_load.upgrade() {
+                                dispatch_browser_event(&chrome, "tab:edited", serde_json::json!({ "tabId": tab_id_load, "edited": false }));
+                            }
+                        }
                         let error_commit = committed_error_page.replace(false);
                         // The background this page needs before its first frame: theme for our
                         // pages and error pages, white for a web page (browser_background.rs).
@@ -1696,6 +1724,13 @@ fn create_content_tab(
                     }
                     if let Some(mut action) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>().and_then(|navigation| navigation.navigation_action()) {
                         let target = action.request().and_then(|request| request.uri()).unwrap_or_default();
+                        // A link of another app never loads here, where it would replace the page with an
+                        // error. The person's own click goes to that app; a page cannot open one by itself.
+                        if is_app_link(&target) {
+                            decision.ignore();
+                            report_app_link(chrome_weak_policy.upgrade().as_ref(), &tab_policy, &target, action.is_user_gesture());
+                            return true;
+                        }
                         if state_policy.local_pages.hold(&target, decision) { return true; }
                         let shown = _wv.uri().unwrap_or_default();
                         let history = matches!(action.navigation_type(), webkit6::NavigationType::BackForward | webkit6::NavigationType::Reload);
@@ -1848,6 +1883,7 @@ fn create_content_tab(
                 // otherwise answer by asking native to create *another*,
                 // unrelated tab).
                 let create_state = state_clone.clone();
+                let create_tab_id = tab_id.clone();
                 let create_chrome = chrome_wv_clone.clone();
                 let create_tab_stack = tab_stack_clone.clone();
                 let create_window = browser_window_clone.clone();
@@ -1857,13 +1893,17 @@ fn create_content_tab(
                 let popup_handler = content_wv.connect_local("create", false, move |values| {
                     let opener = values.first()?.get::<WebView>().ok()?;
                     let opener_wv = &opener;
-                    let url = values
-                        .get(1)
-                        .and_then(|value| value.get::<webkit6::NavigationAction>().ok())
+                    let mut action = values.get(1).and_then(|value| value.get::<webkit6::NavigationAction>().ok());
+                    let gesture = action.as_mut().is_some_and(|action| action.is_user_gesture());
+                    let url = action
                         .and_then(|mut action| action.request())
                         .and_then(|request| request.uri())
                         .map(|uri| uri.to_string());
                     let target = url.as_deref().unwrap_or_default();
+                    if is_app_link(target) {
+                        report_app_link(Some(&create_chrome), &create_tab_id, target, gesture);
+                        return Some(None::<gtk4::Widget>.to_value());
+                    }
                     if is_gateway_address(target) || !page_may_open_in_new_tab(&opener.uri().unwrap_or_default(), target) {
                         eprintln!("[Browser] refused a page's new window");
                         return Some(None::<gtk4::Widget>.to_value());
@@ -2302,15 +2342,15 @@ fn chrome_shortcut_script(key_name: &str, ctrl: bool, shift: bool, alt: bool) ->
                 js_to_eval = "(()=>{const t=[...document.querySelectorAll('.oas-tab')],i=t.findIndex(x=>x.getAttribute('aria-selected')==='true');if(t.length)t[(i+1+t.length)%t.length].click()})()".to_string();
                 handled = true;
             }
-            "plus" | "equal" => {
+            "plus" | "equal" | "KP_Add" => {
                 js_to_eval = "window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', ctrlKey: true, bubbles: true }))".to_string();
                 handled = true;
             }
-            "minus" => {
+            "minus" | "KP_Subtract" => {
                 js_to_eval = "window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', ctrlKey: true, bubbles: true }))".to_string();
                 handled = true;
             }
-            "0" => {
+            "0" | "KP_0" => {
                 js_to_eval = "window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', ctrlKey: true, bubbles: true }))".to_string();
                 handled = true;
             }
@@ -2349,6 +2389,16 @@ fn chrome_shortcut_script(key_name: &str, ctrl: bool, shift: bool, alt: bool) ->
             }
             "r" | "R" => {
                 js_to_eval = "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', ctrlKey: true, shiftKey: true, bubbles: true }))".to_string();
+                handled = true;
+            }
+            // Where + is on the = key, Shift is held for it.
+            "plus" | "equal" => {
+                js_to_eval = "window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', ctrlKey: true, bubbles: true }))".to_string();
+                handled = true;
+            }
+            // Search Tabs: the app shell listens for it on the document.
+            "f" | "F" => {
+                js_to_eval = "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true, bubbles: true }))".to_string();
                 handled = true;
             }
             _ => {}
@@ -2736,6 +2786,7 @@ pub fn attach_browser_engine(
         web_context,
         settings,
         itp_enabled: Cell::new(true),
+        spelling: Cell::new(false),
         link_status_label: link_status_label.clone(),
     });
 
@@ -2744,13 +2795,25 @@ pub fn attach_browser_engine(
     // Closing a native window is the authoritative lifecycle boundary. Widget
     // destruction can be delayed by retained references after the compositor
     // has already unmapped the window, so tear down page processes first.
+    // Only once the close is agreed (close_guard.rs): a kept window keeps its pages.
     let state_for_close = state.clone();
-    window.connect_close_request(move |win| {
-        GtkWindowExt::set_focus(win, None::<&gtk4::Widget>);
+    let win_for_close = window.downgrade();
+    let end_pages: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+        if let Some(win) = win_for_close.upgrade() {
+            GtkWindowExt::set_focus(&win, None::<&gtk4::Widget>);
+        }
         terminate_browser_tabs(&state_for_close);
-        gtk4::glib::Propagation::Proceed
+        if let Some(on_close) = on_close.as_ref() {
+            on_close();
+        }
     });
-    crate::supervisor::install_webview_close_teardown(window, chrome_webview, on_close);
+    crate::supervisor::install_webview_close_teardown(window, chrome_webview, Some(end_pages));
+
+    // Enter in the address bar or the answer to a page's question is never also a key of the page.
+    let state_for_keys = std::rc::Rc::downgrade(&state);
+    crate::browser_key_owner::install(window, move |view| {
+        state_for_keys.upgrade().is_some_and(|state| state.tabs.borrow().values().any(|tab| &tab.webview == view))
+    });
 
     let state_for_destroy = state.clone();
     root.connect_destroy(move |_| {
@@ -2796,6 +2859,7 @@ pub fn attach_browser_engine(
                 | "switch_tab"
                 | "focus_active_tab"
                 | "close_tab"
+                | "try_close_tab"
                 | "discard_tab"
                 | "navigate"
                 | "hint_origin"
@@ -2816,9 +2880,15 @@ pub fn attach_browser_engine(
                 | "set_downloads_dir"
                 | "set_notification_answers"
                 | "set_tracking_prevention"
+                | "set_spelling"
+                | "check_word"
+                | "learn_word"
                 | "evaluate_js"
                 | "editing_command"
                 | "download_uri"
+                | "save_page"
+                | "fetch_image"
+                | "copy_png"
                 | "start_download"
                 | "cancel_download"
                 | "list_downloads"
@@ -2942,6 +3012,7 @@ pub fn attach_browser_engine(
                         }
                     }
                 }
+                refocus_active_tab(&state_clone, &browser_window_clone);
             }
             "respond_script_dialog" => {
                 if let Some(request_id) = data["requestId"].as_str() {
@@ -2994,6 +3065,33 @@ pub fn attach_browser_engine(
                             _ => webkit6::PermissionState::Prompt,
                         };
                         query.finish(state);
+                    }
+                }
+            }
+            "try_close_tab" => {
+                // The page is asked before it goes (BrowserTabClosing.js). Typed text: the chrome asks
+                // the person. Otherwise WebKit runs the page's beforeunload, which either shows
+                // its question (script-dialog) or ends in the "close" signal above.
+                if let Some(tab_id) = data["tabId"].as_str().map(str::to_string) {
+                    let webview = state_clone.tabs.borrow().get(&tab_id).map(|tab| tab.webview.clone());
+                    if let Some(webview) = webview {
+                        let view = webview.clone();
+                        let chrome = chrome_wv_clone.clone();
+                        webview.evaluate_javascript(
+                            crate::tab_lifecycle::TYPED_TEXT_SCRIPT,
+                            Some(PAGE_WORLD),
+                            None,
+                            gtk4::gio::Cancellable::NONE,
+                            move |outcome| {
+                                if outcome.is_ok_and(|typed| typed.to_boolean()) {
+                                    dispatch_browser_event(&chrome, "tab:close-unsaved", serde_json::json!({ "tabId": tab_id }));
+                                } else {
+                                    view.try_close();
+                                }
+                            },
+                        );
+                    } else {
+                        dispatch_browser_event(&chrome_wv_clone, "tab:close-requested", serde_json::json!({ "tabId": tab_id }));
                     }
                 }
             }
@@ -3269,6 +3367,7 @@ pub fn attach_browser_engine(
                     // fresh here, which was never confirmed to be the same
                     // object our views use at all.
                     state_clone.web_context.set_preferred_languages(&[lang, "en-US", "en"]);
+                    crate::browser_spelling::apply(&state_clone.web_context, lang, state_clone.spelling.get());
                     let override_js = language_script(lang);
                     let new_user_script = webkit6::UserScript::new(
                         &override_js,
@@ -3333,6 +3432,22 @@ pub fn attach_browser_engine(
                 state_clone.itp_enabled.set(enabled);
                 if let Some(session) = state_clone.session.borrow().as_ref() {
                     session.set_itp_enabled(enabled);
+                }
+            }
+            "set_spelling" => {
+                state_clone.spelling.set(data["enabled"].as_bool() == Some(true));
+                crate::browser_spelling::apply(&state_clone.web_context, &state_clone.current_language.borrow(), state_clone.spelling.get());
+            }
+            "check_word" | "learn_word" => {
+                if let (Some(rid), Some(word)) = (request_id.clone(), data["word"].as_str()) {
+                    deferred_ack = true;
+                    let language = state_clone.current_language.borrow();
+                    let answer = if action == "learn_word" {
+                        serde_json::json!({ "ok": crate::browser_spelling::learn(&language, word), "requestId": rid })
+                    } else {
+                        serde_json::json!({ "ok": true, "requestId": rid, "guesses": crate::browser_spelling::guesses(&language, word) })
+                    };
+                    dispatch_browser_event(&chrome_wv_clone, "browser:ack", answer);
                 }
             }
             "clear_browsing_data" => {
@@ -3410,14 +3525,14 @@ pub fn attach_browser_engine(
                         // main thread inside the callback.
                         let chrome = gtk4::glib::SendWeakRef::from(chrome_wv_clone.downgrade());
                         let ack_request_id = request_id.clone();
-                        manager.clear(types, time_span, gtk4::gio::Cancellable::NONE, move |_| {
-                            println!("[Browser] Browsing data cleared successfully.");
+                        manager.clear(types, time_span, gtk4::gio::Cancellable::NONE, move |result| {
                             if let (Some(rid), Some(chrome)) = (ack_request_id, chrome.upgrade()) {
-                                dispatch_browser_event(&chrome, "browser:ack", serde_json::json!({
-                                    "ok": true, "requestId": rid, "status": "cleared"
-                                }));
+                                dispatch_browser_event(&chrome, "browser:ack", cleared_ack(&rid, result.map_err(|err| err.to_string())));
                             }
                         });
+                    } else if let Some(rid) = &request_id {
+                        deferred_ack = true;
+                        dispatch_browser_event(&chrome_wv_clone, "browser:ack", cleared_ack(rid, Err("No website data manager".to_string())));
                     }
                 }
             }
@@ -3469,18 +3584,13 @@ pub fn attach_browser_engine(
                             }
                             manager_for_remove.remove(types, &matching_refs, gtk4::gio::Cancellable::NONE, move |result| {
                                 if let (Some(rid), Some(chrome)) = (ack_request_id, chrome.upgrade()) {
-                                    // B-CLEAR-2: a failed removal is reported, never "cleared".
-                                    let ack = match result {
-                                        Ok(_) => serde_json::json!({ "ok": true, "requestId": rid, "status": "cleared" }),
-                                        Err(err) => serde_json::json!({
-                                            "ok": false, "requestId": rid,
-                                            "error": { "code": "REMOVE_FAILED", "message": err.to_string() }
-                                        }),
-                                    };
-                                    dispatch_browser_event(&chrome, "browser:ack", ack);
+                                    dispatch_browser_event(&chrome, "browser:ack", cleared_ack(&rid, result.map_err(|err| err.to_string())));
                                 }
                             });
                         });
+                    } else if let Some(rid) = &request_id {
+                        deferred_ack = true;
+                        dispatch_browser_event(&chrome_wv_clone, "browser:ack", cleared_ack(rid, Err("No website data manager".to_string())));
                     }
                 }
             }
@@ -3538,12 +3648,59 @@ pub fn attach_browser_engine(
             "download_uri" => {
                 if let (Some(tab_id), Some(uri)) = (data["tabId"].as_str(), data["uri"].as_str().filter(|uri| !is_gateway_address(uri))) {
                     if let Some(tab) = state_clone.tabs.borrow().get(tab_id) {
-                        tab.webview.download_uri(uri);
+                        let download = tab.webview.download_uri(uri);
+                        if data["ask"].as_bool() == Some(true) {
+                            if let Some(download) = download { crate::browser_downloads::ask_where(&download); }
+                        }
+                    }
+                }
+            }
+            "save_page" => {
+                let view = data["tabId"].as_str().and_then(|id| state_clone.tabs.borrow().get(id).map(|tab| tab.webview.clone()));
+                if let (Some(rid), Some(view), Some(path)) = (request_id.clone(), view, data["path"].as_str().filter(|path| path.starts_with('/'))) {
+                    deferred_ack = true;
+                    let chrome = chrome_wv_clone.downgrade();
+                    crate::browser_save_page::save(&view, path, move |result| {
+                        let Some(chrome) = chrome.upgrade() else { return };
+                        dispatch_browser_event(&chrome, "browser:ack", match result {
+                            Ok(()) => serde_json::json!({ "ok": true, "requestId": rid, "saved": true }),
+                            Err(error) => serde_json::json!({ "ok": false, "requestId": rid, "error": { "code": "SAVE_FAILED", "message": error.to_string() } }),
+                        });
+                    });
+                }
+            }
+            "fetch_image" => {
+                let view = data["tabId"].as_str().and_then(|id| state_clone.tabs.borrow().get(id).map(|tab| tab.webview.clone()));
+                let uri = data["uri"].as_str().filter(|uri| crate::browser_copy_image::is_web_address(uri) && !is_gateway_address(uri));
+                if let (Some(rid), Some(session), Some(uri)) = (request_id.clone(), view.and_then(|view| view.network_session()), uri) {
+                    deferred_ack = true;
+                    let chrome = chrome_wv_clone.downgrade();
+                    crate::browser_copy_image::fetch(&session, uri, move |result| {
+                        let Some(chrome) = chrome.upgrade() else { return };
+                        dispatch_browser_event(&chrome, "browser:ack", match result {
+                            Ok((mime, data)) => serde_json::json!({ "ok": true, "requestId": rid, "mimeType": mime, "data": data }),
+                            Err(message) => serde_json::json!({ "ok": false, "requestId": rid, "error": { "code": "IMAGE_FAILED", "message": message } }),
+                        });
+                    });
+                }
+            }
+            "copy_png" => {
+                if let (Some(rid), Some(png)) = (request_id.clone(), data["data"].as_str()) {
+                    if let Err(message) = crate::browser_copy_image::put_on_clipboard(&chrome_wv_clone, png) {
+                        deferred_ack = true;
+                        dispatch_browser_event(&chrome_wv_clone, "browser:ack", serde_json::json!({
+                            "ok": false, "requestId": rid, "error": { "code": "CLIPBOARD_FAILED", "message": message }
+                        }));
                     }
                 }
             }
             "start_download" => {
-                if let Some(id) = data["downloadId"].as_str() { crate::browser_downloads::start(id, data["dir"].as_str()); }
+                if let Some(id) = data["downloadId"].as_str() {
+                    match data["path"].as_str().map(std::path::PathBuf::from).filter(|path| path.is_absolute()) {
+                        Some(path) => crate::browser_downloads::start_as(id, path),
+                        None => crate::browser_downloads::start(id, data["dir"].as_str()),
+                    }
+                }
             }
             "cancel_download" => {
                 if let Some(id) = data["downloadId"].as_str() { crate::browser_downloads::cancel(id); }
@@ -3624,6 +3781,7 @@ pub fn attach_browser_engine(
                     let webview = state_clone.tabs.borrow().get(tab_id).map(|tab| tab.webview.clone());
                     if let Some(webview) = webview {
                         let print_op = webkit6::PrintOperation::new(&webview);
+                        crate::print_notice::on(&print_op);
                         print_op.run_dialog(Some(&browser_window_clone));
                     }
                 }
@@ -3675,6 +3833,29 @@ pub fn attach_browser_engine(
     });
 
     root
+}
+
+/// B-CLEAR-2, B-CLEAR-4: a failed deletion is reported, never "cleared".
+fn cleared_ack(request_id: &str, result: Result<(), String>) -> Value {
+    match result {
+        Ok(()) => serde_json::json!({ "ok": true, "requestId": request_id, "status": "cleared" }),
+        Err(message) => serde_json::json!({
+            "ok": false, "requestId": request_id,
+            "error": { "code": "REMOVE_FAILED", "message": message }
+        }),
+    }
+}
+
+#[cfg(test)]
+mod cleared_ack_tests {
+    #[test]
+    fn a_failed_deletion_is_never_reported_as_cleared() {
+        let done = super::cleared_ack("r1", Ok(()));
+        assert_eq!((done["ok"].as_bool(), done["status"].as_str()), (Some(true), Some("cleared")));
+        let failed = super::cleared_ack("r1", Err("disk".into()));
+        assert_eq!((failed["ok"].as_bool(), failed["status"].as_str()), (Some(false), None));
+        assert_eq!(failed["requestId"], "r1");
+    }
 }
 
 #[cfg(test)]
@@ -3822,6 +4003,11 @@ mod browser_pass_tests {
         // B-KEYS: forwarded to the chrome while the page has focus.
         for (key, ctrl, shift, want) in [("h", true, false, "key: 'h'"), ("p", true, false, "key: 'p'"), ("O", true, true, "key: 'O'"), ("t", true, true, "key: 't'")] {
             let script = chrome_shortcut_script(key, ctrl, shift, false).unwrap_or_default();
+            assert!(script.contains(want), "{key}: {script}");
+        }
+        // Zoom, as each keyboard writes it: + with Shift on the = key, and the number pad. Search Tabs too.
+        for (key, shift, want) in [("plus", true, "key: '+'"), ("equal", true, "key: '+'"), ("KP_Add", false, "key: '+'"), ("KP_Subtract", false, "key: '-'"), ("KP_0", false, "key: '0'"), ("F", true, "key: 'F'")] {
+            let script = chrome_shortcut_script(key, true, shift, false).unwrap_or_default();
             assert!(script.contains(want), "{key}: {script}");
         }
         assert_eq!(chrome_shortcut_script("a", false, false, false), None, "plain typing stays with the page");

@@ -321,7 +321,7 @@ export class PreviewChrome {
     // not-a-text-field: the scrubber
     on(scrub, "keydown", e => {
       // the scrubber has focus: the page's seek keys (SeekKeys.js) apply, run through the host's actions
-      const move = seekKey(e, { t: this.lastT ?? 0, from: this.range.from, to: this.range.to, scenes: this.engine?.scenes?.() ?? [] });
+      const move = seekKey(e, { t: this.engine?.clock?.time() ?? this.lastT ?? 0, from: this.range.from, to: this.range.to, scenes: this.engine?.scenes?.() ?? [] });
       if (!move) return;
       e.preventDefault(); e.stopPropagation();
       if ("step" in move) run("step", { frames: move.step }); else run("seek", { t: move.seek });
@@ -412,6 +412,7 @@ export class PreviewChrome {
       b.innerHTML = `<span class="pc-card-n"></span><span class="pc-card-t"></span><span class="pc-card-d"></span><span class="pc-card-bar"><i></i></span>`;
       b.children[0].textContent = String(i + 1);
       b.children[1].textContent = s.title;
+      b.children[1].setAttribute("data-i18n-skip", "");
       b.children[2].textContent = `${fmtShort(Math.max(0, s.start - from))} · ${fmtShort(s.end - s.start)}`;
       b.addEventListener("click", () => Promise.resolve(this.act("scene", { scene: s.id, t: Math.max(from, s.start) })).catch(err => this.log?.warn?.("Scene seek failed", { message: err.message })));
       return b;
@@ -425,7 +426,7 @@ export class PreviewChrome {
     const span = Math.max(1e-6, to - from);
     const p = Math.min(100, Math.max(0, ((s.t - from) / span) * 100));
     this.lastT = s.t;
-    this.playing = s.playing;
+    const playing = this.playing = Boolean(s.playing || s.starting); // while the sound starts, the button already stops it
     this.el.fill.style.inlineSize = `${p}%`;
     this.el.head.style.insetInlineStart = `${p}%`;
     this.el.time.textContent = `${fmt(s.t - from)} / ${fmt(span)}`;
@@ -433,10 +434,10 @@ export class PreviewChrome {
     this.el.scrub.setAttribute("aria-valuenow", String(Math.round(s.t - from)));
     this.el.scrub.setAttribute("aria-valuetext", `${fmt(s.t - from)} / ${fmt(span)}`);
     const play = this.root.querySelector('[data-pc="play"]');
-    if (play.dataset.state !== String(s.playing)) {
-      play.dataset.state = String(s.playing);
-      play.innerHTML = svg(s.playing ? "pause" : "play");
-      play.setAttribute("aria-label", this.t(s.playing ? "Pause" : "Play"));
+    if (play.dataset.state !== String(playing)) {
+      play.dataset.state = String(playing);
+      play.innerHTML = svg(playing ? "pause" : "play");
+      play.setAttribute("aria-label", this.t(playing ? "Pause" : "Play"));
     }
     // the preload gate: Play is offered once the files are in; meanwhile the button says how far it is
     const prep = s.preparing && !s.preparing.ready ? this.t("Preparing {n}%", { n: Math.floor((s.preparing.fraction ?? 0) * 100) }) : "";
@@ -447,6 +448,7 @@ export class PreviewChrome {
     }
     const scene = this.scenes?.find(x => x.id === s.scene);
     this.el.scene.textContent = prep || (s.stalled ? this.t("Buffering…") : scene ? scene.title : "");
+    this.el.scene.toggleAttribute("data-i18n-skip", !prep && !s.stalled);   // the scene's own title
     for (const b of this.el.strip.children) {
       const cur = b.dataset.scene === s.scene;
       if (b.getAttribute("aria-current") !== String(cur)) b.setAttribute("aria-current", String(cur));
@@ -554,7 +556,9 @@ export class PreviewChrome {
   place(popup, anchor) {
     const r = this.root.getBoundingClientRect(), a = anchor.getBoundingClientRect();
     popup.style.right = `${Math.max(8, r.right - a.right)}px`;
-    popup.style.insetBlockEnd = `${Math.max(8, r.bottom - a.top + 8)}px`;
+    const below = Math.max(8, r.bottom - a.top + 8);
+    popup.style.insetBlockEnd = `${below}px`;
+    popup.style.maxBlockSize = `${Math.max(80, r.height - below - 8)}px`; // the stage cuts off what is above it: the menu scrolls instead
   }
 
   paint(s) {

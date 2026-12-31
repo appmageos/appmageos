@@ -19,3 +19,9 @@ export function guestMailNote({ notices, choice, guests }) {
   if (!notices) return "This calendar doesn't email guests.";
   return choice === "none" && notices.quietReachesGuests ? "Guests get no email, but the event can still appear in their calendar." : "";
 }
+
+/** Whether an event asks this person "Going?": an invitation with guests, not an event they made themselves. */
+export function asksForAnswer(event) {
+  const guests = event.attendees || [];
+  return guests.length > 0 && !guests.some((guest) => guest.isSelf && guest.isOrganizer);
+}

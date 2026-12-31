@@ -151,10 +151,27 @@ static int command_call(struct re_printf *pf, void *arg, const char *operation)
     call = find_call(id);
     if (!call) return ENOENT;
     if (!strcmp(operation, "answer")) return call_answer(call, 200, VIDMODE_OFF);
-    if (!strcmp(operation, "hangup")) { call_hangup(call, 0, NULL); return 0; }
+    /* By the line it belongs to: call_hangup() alone says goodbye to the other side but keeps the call among
+     * those the engine takes at most, until every caller is refused. */
+    if (!strcmp(operation, "hangup")) { ua_hangup(call_get_ua(call), call, 0, NULL); return 0; }
     if (!strcmp(operation, "hold")) return call_hold(call, true);
     if (!strcmp(operation, "resume")) return call_hold(call, false);
-    if (!strcmp(operation, "dtmf")) return str_isset(parameter) ? call_send_digit(call, parameter[0]) : EINVAL;
+    /* The microphone of this one call, set and never toggled: every call has its own. */
+    if (!strcmp(operation, "mute")) {
+        bool muted;
+        if (!strcmp(parameter, "on")) muted = true;
+        else if (!strcmp(parameter, "off")) muted = false;
+        else return EINVAL;
+        audio_mute(call_audio(call), muted);
+        /* Said, because a caller over D-Bus is not told of an error. */
+        return re_hprintf(pf, "microphone %s\n", audio_ismuted(call_audio(call)) ? "off" : "on");
+    }
+    if (!strcmp(operation, "dtmf")) {
+        if (!str_isset(parameter)) return EINVAL;
+        err = call_send_digit(call, parameter[0]);
+        /* Let go of the key, or the other side hears it only when the next one is pressed. */
+        return err ? err : call_send_digit(call, KEYCODE_REL);
+    }
     if (!strcmp(operation, "transfer")) return str_isset(parameter) ? call_transfer(call, parameter) : EINVAL;
     return ENOTSUP;
 }
@@ -164,6 +181,7 @@ CALL_COMMAND(answer)
 CALL_COMMAND(hangup)
 CALL_COMMAND(hold)
 CALL_COMMAND(resume)
+CALL_COMMAND(mute)
 CALL_COMMAND(dtmf)
 CALL_COMMAND(transfer)
 
@@ -254,6 +272,7 @@ static struct aufilt appmage_filter = { .name="appmage_voip", .encupdh=encode_up
 static const struct cmd commands[] = {
     {"appmage_answer", 0, CMD_PRM, "Answer call by ID", cmd_answer}, {"appmage_hangup", 0, CMD_PRM, "Hang up call by ID", cmd_hangup},
     {"appmage_hold", 0, CMD_PRM, "Hold call by ID", cmd_hold}, {"appmage_resume", 0, CMD_PRM, "Resume call by ID", cmd_resume},
+    {"appmage_mute", 0, CMD_PRM, "Microphone of a call by ID, on or off", cmd_mute},
     {"appmage_dtmf", 0, CMD_PRM, "Send DTMF by call ID", cmd_dtmf}, {"appmage_transfer", 0, CMD_PRM, "Transfer call by ID", cmd_transfer},
     {"appmage_media_mode", 0, CMD_PRM, "Set call media mode", cmd_media_mode},
     {"appmage_media_flush", 0, CMD_PRM, "Drop queued agent audio by call ID", cmd_media_flush}

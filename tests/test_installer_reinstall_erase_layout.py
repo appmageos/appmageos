@@ -163,7 +163,7 @@ class EraseLayoutPlanTest(unittest.TestCase):
 
 
 class EraseLayoutExecuteTest(unittest.TestCase):
-    def run_reinstall(self, *, encrypted=False):
+    def run_reinstall(self, *, encrypted=False, boot_entry_error=None):
         disk = erase_disk(encrypted=encrypted)
         existing = INSTALLER.find_existing_appmageos_partitions(disk["children"])
         plan = {"target": {"stableId": "S", "path": "/dev/vdb"}, "esp": {"partition": "/dev/vdb1"},
@@ -199,7 +199,7 @@ class EraseLayoutExecuteTest(unittest.TestCase):
             created = stack.enter_context(mock.patch.object(INSTALLER, "provision_first_person"))
             merged = stack.enter_context(mock.patch.object(INSTALLER, "merge_appmageos_into_esp"))
             replaced = stack.enter_context(mock.patch.object(INSTALLER, "replace_appmageos_boot_images", return_value=["appmageos-new.efi"]))
-            registered = stack.enter_context(mock.patch.object(INSTALLER, "register_installed_disk_boot_entry"))
+            registered = stack.enter_context(mock.patch.object(INSTALLER, "register_installed_disk_boot_entry", side_effect=boot_entry_error))
             raw_entry = stack.enter_context(mock.patch.object(INSTALLER, "register_efi_boot_entry"))
             stack.enter_context(mock.patch.object(INSTALLER, "dd_with_progress"))
             stack.enter_context(mock.patch.object(INSTALLER, "discard_new_partitions", side_effect=lambda d: discarded.extend(x for x in d if x)))
@@ -232,6 +232,11 @@ class EraseLayoutExecuteTest(unittest.TestCase):
         raw_entry.assert_not_called()
         replaced.assert_called_once_with("/dev/vda1", "/dev/vdb1")
         registered.assert_called_once_with("/dev/vdb")
+
+    def test_boot_files_that_may_not_be_on_the_drive_fail_it_and_a_missing_boot_entry_does_not(self):
+        self.run_reinstall(boot_entry_error=RuntimeError("no efibootmgr"))
+        with self.assertRaises(INSTALLER.BootFilesNotWritten):
+            self.run_reinstall(boot_entry_error=INSTALLER.BootFilesNotWritten("INSTALL_FAILED", "too slow"))
 
     def test_keep_my_files_on_an_encrypted_var_opens_it_with_its_key_only(self):
         commands, discarded, created, _merged, replaced, _registered, _raw = self.run_reinstall(encrypted=True)

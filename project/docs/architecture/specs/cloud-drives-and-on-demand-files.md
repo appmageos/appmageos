@@ -56,9 +56,8 @@ touches pending-write data.
 For v1, cloud-only/on-demand files exist through Cloud Drives, not placeholder
 files inside arbitrary synchronized directories. States are `cloud-only`,
 `hydrating`, `local`, `available-offline`, `dirty`, `uploading`, `conflict` and
-`eviction-pending`. Dirty or pending files are never evicted. Hydrated inbound
-content traverses the security ingress pipeline before application handoff
-where blocking is supported.
+`eviction-pending`. Dirty or pending files are never evicted. A malware
+scan of hydrated content before application handoff is planned, not in 0.4.
 
 Mount restart uses the current committed revision and never discards VFS
 state. Offline policy determines whether an existing mount remains visible.

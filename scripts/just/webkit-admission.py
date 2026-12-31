@@ -81,7 +81,9 @@ def prepare(local, stage):
         mode = local.lstat().st_mode
     except FileNotFoundError:
         subprocess.run(["gcloud", "storage", "cp", OBJECT, archive, "--quiet"],
-                       check=True, timeout=180)
+                       check=True, timeout=180,
+                       # Otherwise gcloud writes its commands and tokens into log files.
+                       env=dict(os.environ, CLOUDSDK_CORE_DISABLE_FILE_LOGGING="1"))
     else:
         if not stat.S_ISREG(mode):
             raise ValueError("Invalid local archive type")

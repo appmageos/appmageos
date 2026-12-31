@@ -9,16 +9,16 @@ export const LIVE_CAPTION_STYLES = `
     pointer-events: none; z-index: 14400; }
   .os-captions[hidden] { display: none; }
   .os-captions-box { max-inline-size: min(900px, calc(100vw - 32px)); box-sizing: border-box; padding: 10px 16px 12px;
-    border-radius: var(--os-radius-lg, 12px); background: rgba(0, 0, 0, 0.82); color: #fff;
+    border-radius: var(--os-radius-lg, 12px); background: color-mix(in srgb, var(--os-scrim-color, #000) 82%, transparent); color: var(--os-on-color, #fff);
     font-size: clamp(18px, 1.6vw, 26px); line-height: 1.35; font-weight: 500; text-align: start;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35); }
-  .os-captions-badge { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; letter-spacing: .02em;
-    color: rgba(255, 255, 255, 0.78); margin-block-end: 4px; }
-  .os-captions-badge::before { content: ""; inline-size: 8px; block-size: 8px; border-radius: 50%; background: #ff4d4f; flex: none; }
-  .os-captions[data-listening="false"] .os-captions-badge::before { background: rgba(255, 255, 255, 0.45); }
+    box-shadow: var(--os-shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.35)); }
+  .os-captions-badge { display: flex; align-items: center; gap: 6px; font-size: var(--os-text-xs, 12px); font-weight: 600; letter-spacing: .02em;
+    color: color-mix(in srgb, var(--os-on-color, #fff) 78%, transparent); margin-block-end: 4px; }
+  .os-captions-badge::before { content: ""; inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--os-danger, #ff4d4f); flex: none; }
+  .os-captions[data-listening="false"] .os-captions-badge::before { background: color-mix(in srgb, var(--os-on-color, #fff) 45%, transparent); }
   .os-captions-line { margin: 0; overflow-wrap: anywhere; }
-  .os-captions-line.is-partial { color: rgba(255, 255, 255, 0.86); }
-  :root[data-contrast="high"] .os-captions-box { background: #000; border: 2px solid #fff; }
+  .os-captions-line.is-partial { color: color-mix(in srgb, var(--os-on-color, #fff) 86%, transparent); }
+  :root[data-contrast="high"] .os-captions-box { background: var(--os-scrim-color, #000); border: 2px solid var(--os-on-color, #fff); }
 `;
 
 const EVENTS = ["live-captions:state", "live-captions:text", "SETTINGS_CHANGED"];
@@ -114,7 +114,7 @@ export class LiveCaptionsOverlay {
     const rows = captionView(this.state).map((line) => {
       const p = document.createElement("p");
       p.className = `os-captions-line${line.partial ? " is-partial" : ""}`;
-      p.textContent = line.text;
+      p.textContent = line.text; p.dataset.i18nSkip = "";
       return p;
     });
     this.box.replaceChildren(badge, ...rows);

@@ -61,7 +61,7 @@ async function withSystemBus(run, { withRoot1 = false } = {}) {
   const connections = async () => (await watcher.call(new dbus.Message({ destination: "org.freedesktop.DBus", path: "/org/freedesktop/DBus",
     interface: "org.freedesktop.DBus", member: "ListNames" }))).body[0].filter((name) => name.startsWith(":")).length - 1;
   try {
-    await run({ connections, login: () => login, root1: () => root1, kill: () => stop(), restart: async () => { await rm(socket, { force: true }); stop = await startBus(socket); await serve(); } });
+    await run({ connections, login: () => login, root1: () => root1, restartServices: async () => { watcher.disconnect(); await serve(); }, kill: () => stop(), restart: async () => { await rm(socket, { force: true }); stop = await startBus(socket); await serve(); } });
   } finally {
     useDbusLibrary({}); // another library: the helper lets go of its connection at the next call
     useDbusLibrary(null);
@@ -139,6 +139,24 @@ test("a Root1 signal is watched over the shared connection, also after the bus w
     root1().SystemUpdateFailed("three");
     await new Promise((r) => setTimeout(r, 100));
     assert.equal(got.length, 2, "nothing after it was stopped");
+  }, { withRoot1: true });
+});
+
+test("a Root1 that restarts is still heard, without another question to it", { skip, timeout: 30_000 }, async () => {
+  const { systemInterface, watchRoot1Signal } = await import("../src/server/helpers/system-bus.js");
+  await withSystemBus(async ({ root1, restartServices }) => {
+    const got = []; let watching = 0;
+    const stop = watchRoot1Signal("SystemUpdateFailed", (payload) => got.push(payload), { retryMs: 20, onWatching: () => { watching += 1; } });
+    const settle = async () => { for (let i = 0; i < 20; i++) await (await systemInterface("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager")).CanReboot(); };
+    try {
+      await wait(() => watching === 1, "not watching");
+      await settle();
+      await restartServices();
+      await settle();
+      root1().SystemUpdateFailed("after the restart");
+      await wait(() => got.length === 1, "the restarted service is not heard");
+      assert.deepEqual(got, ["after the restart"]);
+    } finally { stop(); }
   }, { withRoot1: true });
 });
 

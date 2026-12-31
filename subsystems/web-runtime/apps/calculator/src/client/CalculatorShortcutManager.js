@@ -1,13 +1,27 @@
 import { textFieldOf } from "@appmage/app-sdk/component";
+import { decimalSign } from "./CalculatorNumbers.js";
 
 /** Calculator-specific input mapping; execution stays in the shared contract. */
 export class CalculatorShortcutManager {
-  constructor(model, commands, onError) {
+  constructor(model, commands, onError, { onCopy = null, onPaste = null } = {}) {
+    this.onCopy = onCopy;
+    this.onPaste = onPaste;
     this.model = model;
     this.commands = commands;
     this.onError = typeof onError === "function" ? onError : () => {};
     this.target = null;
     this._onKeyDown = this._onKeyDown.bind(this);
+    // The page's own copy and paste events: Ctrl+C / Ctrl+V and the keyboard's Copy and Paste keys all end here.
+    this._onCopyEvent = (e) => {
+      if (textFieldOf(e) || String(globalThis.getSelection?.() ?? "")) return;
+      e.preventDefault();
+      this.onCopy?.();
+    };
+    this._onPasteEvent = (e) => {
+      if (textFieldOf(e)) return;
+      e.preventDefault();
+      this.onPaste?.(e.clipboardData?.getData("text/plain") ?? "");
+    };
   }
 
   attach(target = (typeof window !== "undefined" ? window : null)) {
@@ -15,11 +29,15 @@ export class CalculatorShortcutManager {
     this.detach();
     this.target = target;
     this.target.addEventListener("keydown", this._onKeyDown);
+    this.target.addEventListener("copy", this._onCopyEvent);
+    this.target.addEventListener("paste", this._onPasteEvent);
   }
 
   detach() {
     if (this.target?.removeEventListener) {
       this.target.removeEventListener("keydown", this._onKeyDown);
+      this.target.removeEventListener("copy", this._onCopyEvent);
+      this.target.removeEventListener("paste", this._onPasteEvent);
       this.target = null;
     }
   }
@@ -45,7 +63,7 @@ export class CalculatorShortcutManager {
 
     if (/^[0-9]$/.test(key)) {
       executeInput("digit", key);
-    } else if (key === ".") {
+    } else if (key === "." || (key === "," && decimalSign() === ",")) {   // elsewhere a comma groups thousands: 1,000 is not 1.000
       executeInput("decimal");
     } else if (key === "+") {
       executeInput("operator", "+");
@@ -57,6 +75,8 @@ export class CalculatorShortcutManager {
       executeInput("operator", "÷");
     } else if (key === "^") {
       executeInput("operator", "^");
+    } else if (key === "%") {
+      executeInput("percent");
     } else if (key === "(") {
       executeInput("digit", "(");
     } else if (key === ")") {

@@ -9,6 +9,7 @@ const execFileAsync = promisify(execFile);
 import { BaseProvider } from "./BaseProvider.js";
 import { IncusGraphicsConfigurator } from "./IncusGraphicsConfigurator.js";
 import { assertAdmission, hostAddressesFrom, ISOLATION_KEYS } from "../network-isolation.js";
+import { isOwnContainerImage } from "../own-images.js";
 import { Logger } from "../../../../../../user-session-server/src/runtime-kit/index.js";
 
 /**
@@ -65,7 +66,37 @@ export const THROWAWAY_KEY = "user.appmage.throwaway";
 /** True when stopping this Incus instance would erase it although nobody asked for that. */
 export const wouldLoseDisk = (instance) => instance?.ephemeral === true && instance?.config?.[THROWAWAY_KEY] !== "true";
 
+// What makes a container of our own image AppMageOS: its first program, which does what the start system does on a computer,
+// and containers inside it (Boxes). Each one has user IDs of its own, shared with no other container of this kind: somebody who
+// got out of one would be nobody in the others. A million of them, because people's Boxes use IDs from 100000 on. An ordinary container
+// (not isolated) uses the start of root's whole range and so shares IDs with these: a host for trials has none. Written here and nowhere else.
+const OWN_CONTAINER = Object.freeze({ "raw.lxc": "lxc.init.cmd = /usr/lib/appmage/appmage-container-init", "security.nesting": "true", "security.idmap.isolated": "true", "security.idmap.size": "1000000" });
+
+/**
+ * The engine's own words for a full disk or a full storage pool, wherever it says them (an answer or the end of an operation),
+ * become one sentence a person can act on. Everything else keeps the engine's words.
+ */
+function engineError(message) {
+  if (!/no space left on device|disk quota exceeded/iu.test(message)) return new Error(message);
+  return Object.assign(new Error("There is no space left for this. Make the storage for virtual machines larger under Images, or delete something you don't need."), { code: "NO_SPACE", engineMessage: message });
+}
+
+/** How the image servers name this computer's processor. */
+const IMAGE_ARCHITECTURE = { x64: "x86_64", arm64: "aarch64" }[os.arch()] || os.arch();
+
 const finiteCounter = value => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+
+/**
+ * The IPv4 address of a running instance, or null. Interfaces have the names the guest gives them (eth0 in a container, enp5s0
+ * or "Ethernet" in a VM). One with a host side is the machine's own network; others are made inside it, by Docker for example.
+ */
+export function incusAddress(state) {
+  const found = Object.entries(state?.network || {})
+    .filter(([name, iface]) => name !== "lo" && iface?.type !== "loopback")
+    .map(([, iface]) => ({ own: Boolean(iface?.host_name), address: iface?.addresses?.find(item => item.family === "inet" && (!item.scope || item.scope === "global"))?.address }))
+    .filter(item => item.address);
+  return (found.find(item => item.own) || found[0])?.address || null;
+}
 
 /** Normalize an Incus instance state document: CPU time, memory and the non-loopback interface byte counters. */
 export function incusCounters(state) {
@@ -85,7 +116,8 @@ export function incusCounters(state) {
     memoryUsedBytes: used ? used : null,
     memoryLimitBytes: finiteCounter(state?.memory?.total) || null,
     networkRxBytes: rx,
-    networkTxBytes: tx
+    networkTxBytes: tx,
+    ipv4: incusAddress(state)
   };
 }
 
@@ -100,6 +132,10 @@ export class IncusProvider extends BaseProvider {
     const home = process.env.HOME || os.homedir();
     this.discoverDefaultRemotes = options.discoverDefaultRemotes || (() => this.queryClientDefaultRemotes());
     this._defaultRemotes = null;
+    this.runClient = options.runClient || ((args, directory) => execFileAsync("incus", args, {
+      env: { PATH: process.env.PATH || "/usr/bin:/bin", HOME: directory, INCUS_CONF: directory, LANG: "C" },
+      timeout: 8000, maxBuffer: 32 * 1024 * 1024, windowsHide: true
+    }));
     this.remoteConfigPaths = options.remoteConfigPaths || [
       ...(process.env.INCUS_CONF ? [path.join(process.env.INCUS_CONF, "config.yml")] : []),
       path.join(home, ".config", "incus", "config.yml")
@@ -144,6 +180,42 @@ export class IncusProvider extends BaseProvider {
     return this._defaultRemotes;
   }
 
+  /**
+   * The download size in bytes of an image that resolveImageSource says must be pulled, or null when it isn't known. Asked with the
+   * installed client, like the default remotes above: read-only, throwaway configuration, no shell, a deadline, a bounded answer.
+   */
+  async remoteImageSize({ server, alias }, { vm }) {
+    const [remote] = Object.entries(await this.discoverDefaultRemotes()).find(([, item]) => item.addr === server) || [];
+    if (!remote) return null;   // a server from the person's own configuration: its size stays unknown
+    let directory;
+    try {
+      directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "appmage-incus-images-"));
+      const { stdout } = await this.runClient(["image", "list", "--format", "json", "--", `${remote}:`, alias], directory);
+      const image = JSON.parse(stdout).find(item => item.type === (vm ? "virtual-machine" : "container")
+        && item.architecture === IMAGE_ARCHITECTURE && item.aliases?.some(entry => entry.name === alias));
+      return Number(image?.size) > 0 ? Number(image.size) : null;
+    } catch (error) {
+      this.log.debug("The size of an image could not be read", { alias, error: error.message });
+      return null;
+    } finally {
+      if (directory) await fs.promises.rm(directory, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async getStoragePool(name, socket = this.defaultSocket) {
+    return await this._request("GET", `/1.0/storage-pools/${encodeURIComponent(name)}`, null, socket);
+  }
+
+  /** { space: { used, total }, inodes } of a pool, in bytes. */
+  async getStoragePoolResources(name, socket = this.defaultSocket) {
+    return await this._request("GET", `/1.0/storage-pools/${encodeURIComponent(name)}/resources`, null, socket);
+  }
+
+  /** Make a pool that lives in a file larger; Incus enlarges the file and the file system in it, while machines run. */
+  async growStoragePool(name, size, socket = this.defaultSocket) {
+    await this._request("PATCH", `/1.0/storage-pools/${encodeURIComponent(name)}`, { config: { size } }, socket);
+  }
+
   async hasLocalAlias(alias, socket = this.defaultSocket) {
     try {
       await this._request("GET", `/1.0/images/aliases/${encodeURIComponent(alias)}`, null, socket);
@@ -175,6 +247,20 @@ export class IncusProvider extends BaseProvider {
     return { type: "image", mode: "pull", server: remote.addr, protocol: remote.protocol || "simplestreams", alias };
   }
 
+  /** The full fingerprint when SOURCE is a checked container image of AppMageOS on this computer (own-images.js), else null. */
+  async ownContainerImage(source, socket = this.defaultSocket) {
+    if (source.type !== "image" || source.mode === "pull") return null;
+    try {
+      const name = source.fingerprint || (await this._request("GET", `/1.0/images/aliases/${encodeURIComponent(source.alias)}`, null, socket))?.target;
+      if (!name) return null;
+      const image = await this._request("GET", `/1.0/images/${encodeURIComponent(name)}`, null, socket);
+      return await isOwnContainerImage(image, this.ownImages) ? image.fingerprint : null;
+    } catch (error) {
+      if (error?.statusCode === 404) return null;   // creating it says so
+      throw error;
+    }
+  }
+
   async _request(method, path, body = null, socket = this.defaultSocket) {
     return new Promise((resolve, reject) => {
       const options = {
@@ -197,7 +283,7 @@ export class IncusProvider extends BaseProvider {
               resolve(parsed.metadata !== undefined ? parsed.metadata : parsed);
             } else {
               const errMsg = parsed.error || parsed.message || (typeof parsed === "string" ? parsed : `HTTP ${res.statusCode}`);
-              const failure = new Error(`Incus ${method} ${path} error: ${errMsg}`);
+              const failure = engineError(`Incus ${method} ${path} error: ${errMsg}`);
               failure.statusCode = res.statusCode;
               failure.notFound = res.statusCode === 404;
               reject(failure);
@@ -228,7 +314,7 @@ export class IncusProvider extends BaseProvider {
     const cleanId = operationId.replace(/^\/1\.0\/operations\//, "");
     const res = await this._request("GET", `/1.0/operations/${cleanId}/wait?timeout=${timeoutSeconds}`, null, socket);
     if (res && (res.status === "Failure" || res.err)) {
-      throw new Error(res.err || `Incus operation failed with status ${res.status}`);
+      throw engineError(res.err || `Incus operation failed with status ${res.status}`);
     }
     if (res?.status === "Cancelled") throw new Error("Incus operation was cancelled");
     // A wait that timed out returns the operation still Running/Pending: that is not success, so a start/stop/delete must
@@ -248,7 +334,7 @@ export class IncusProvider extends BaseProvider {
     const deadline = Date.now() + maxSeconds * 1000;
     for (;;) {
       const res = await this._request("GET", `/1.0/operations/${cleanId}/wait?timeout=${sliceSeconds}`, null, socket);
-      if (res?.status === "Failure" || res?.err) throw new Error(res.err || `Incus operation failed with status ${res.status}`);
+      if (res?.status === "Failure" || res?.err) throw engineError(res.err || `Incus operation failed with status ${res.status}`);
       if (res?.status === "Cancelled") throw new Error("Incus operation was cancelled");
       if (res?.status === "Success") return res;
       if (Date.now() >= deadline) {
@@ -305,9 +391,12 @@ export class IncusProvider extends BaseProvider {
     return await this._request("GET", `/1.0/instances/${encodeURIComponent(name)}/state`, null, socket);
   }
 
-  async createInstance(spec, socket = this.defaultSocket) {
+  async createInstance(spec, { socket = this.defaultSocket } = {}) {
     const isVm = spec.runtimeType === "incus-vm" || spec.type === "virtual-machine";
     let config = { ...(spec.config || {}) };
+    // What goes past Incus's own checks can give a container the whole computer: it never comes with a request, a record or an image.
+    delete config["raw.lxc"];
+    if (!isVm) for (const key of Object.keys(config)) if (key.startsWith("raw.") || key === "security.privileged") delete config[key];
     let devices = { ...(spec.devices || {}) };
 
     // Standard memory and CPU limits
@@ -395,15 +484,17 @@ export class IncusProvider extends BaseProvider {
       }
     }
 
-    // Proxy Port Mappings
-    if (Array.isArray(spec.ports)) {
+    // Ports of this computer that lead to a system container: for this computer only, unless opening them was chosen. The engine
+    // can't pass one on to a VM from this computer alone, so a VM has none (ComponentManager refuses it).
+    if (!isVm && Array.isArray(spec.ports)) {
       for (let i = 0; i < spec.ports.length; i++) {
         const p = spec.ports[i];
         if (p.host && p.container) {
-          devices[`proxy_${p.host}`] = {
+          const protocol = p.protocol === "udp" ? "udp" : "tcp";
+          devices[`proxy_${protocol === "udp" ? "udp_" : ""}${p.host}`] = {
             type: "proxy",
-            listen: `tcp:0.0.0.0:${p.host}`,
-            connect: `tcp:127.0.0.1:${p.container}`
+            listen: `${protocol}:${p.openToNetwork === true ? "0.0.0.0" : "127.0.0.1"}:${p.host}`,
+            connect: `${protocol}:127.0.0.1:${p.container}`
           };
         }
       }
@@ -411,10 +502,11 @@ export class IncusProvider extends BaseProvider {
 
     // Security & Nested Virtualization
     if (!isVm && spec.security?.nesting === true) config["security.nesting"] = "true";
-    if (spec.security?.secureboot !== undefined) {
+    // Firmware settings exist for virtual machines only; Incus refuses a container that has them.
+    if (isVm && spec.security?.secureboot !== undefined) {
       config["security.secureboot"] = spec.security.secureboot ? "true" : "false";
     }
-    if (spec.security?.tpm) {
+    if (isVm && spec.security?.tpm) {
       devices.vtpm = { type: "tpm" };
     }
 
@@ -441,12 +533,25 @@ export class IncusProvider extends BaseProvider {
       sourcePayload = { type: "none" };
     } else if (spec.source?.type === "incus-remote" || spec.source?.type === "image" || spec.source?.type === "local") {
       sourcePayload = await this.resolveImageSource(spec.source, socket);
+    } else if (spec.source?.type === "appmage-artifact") {
+      const alias = spec.source.alias || spec.source.reference || "appmageos-dev";
+      if (!await this.hasLocalAlias(alias, socket)) throw Object.assign(new Error("The AppMageOS image is not on this computer. Choose another system."), { code: "IMAGE_NOT_FOUND" });
+      sourcePayload = { type: "image", alias };
+    } else if (spec.source?.type === "iso") {
+      throw Object.assign(new Error("Choose the installer file (ISO) first."), { code: "ISO_REQUIRED" });
     } else {
-      // Fallback local image alias
-      sourcePayload = { type: "image", alias: "appmageos-dev" };
+      // Never another system than the one that was asked for.
+      throw Object.assign(new Error("No image was chosen for this machine."), { code: "IMAGE_REQUIRED" });
     }
 
     if (spec.ephemeral) config[THROWAWAY_KEY] = "true";
+    if (!isVm) {
+      const own = await this.ownContainerImage(sourcePayload, socket);
+      // By its fingerprint: the name could point to another image a moment later.
+      if (own) { sourcePayload = { type: "image", fingerprint: own }; Object.assign(config, OWN_CONTAINER); }
+      // It was on the record a moment ago: an ordinary container of it is not what was asked for.
+      else if (spec.requireOwnImage) throw Object.assign(new Error("This image of AppMageOS is no longer accepted on this computer."), { code: "IMAGE_REFUSED" });
+    }
 
     const payload = {
       name: spec.name,
@@ -532,6 +637,7 @@ export class IncusProvider extends BaseProvider {
 
   async restartInstance(name, socket = this.defaultSocket) {
     await this._admitIsolated(name, socket);
+    await this.keepDisk(name, socket);   // a restart that stops halfway must not erase it
     this.log.info(`Restarting Incus instance '${name}'`);
     const op = await this._request("PUT", `/1.0/instances/${encodeURIComponent(name)}/state`, {
       action: "restart",
@@ -581,6 +687,14 @@ export class IncusProvider extends BaseProvider {
     return true;
   }
 
+  /** Give a stopped instance another name (Incus refuses it for a running one). */
+  async renameInstance(name, newName, socket = this.defaultSocket) {
+    this.log.info(`Renaming Incus instance '${name}' to '${newName}'`);
+    const op = await this._request("POST", `/1.0/instances/${encodeURIComponent(name)}`, { name: newName }, socket);
+    if (op?.id) await this.waitOperation(op.id, 60, socket);
+    return true;
+  }
+
   async createSnapshot(name, snapshotName, socket = this.defaultSocket) {
     this.log.info(`Creating snapshot '${snapshotName}' for '${name}'`);
     const op = await this._request("POST", `/1.0/instances/${encodeURIComponent(name)}/snapshots`, {
@@ -603,27 +717,31 @@ export class IncusProvider extends BaseProvider {
     return true;
   }
 
+  /** Add a device, or change the one of that name. PATCH merges, so every other device stays as it is. */
   async attachDevice(name, devName, devConfig, socket = this.defaultSocket) {
     this.log.info(`Attaching device '${devName}' to '${name}'`);
-    const instance = await this.getInstance(name, socket);
-    const devices = { ...(instance?.devices || {}), [devName]: devConfig };
-    const op = await this._request("PATCH", `/1.0/instances/${encodeURIComponent(name)}`, { devices }, socket);
-    if (op?.id) {
-      await this.waitOperation(op.id, 30, socket);
-    }
+    const op = await this._request("PATCH", `/1.0/instances/${encodeURIComponent(name)}`, { devices: { [devName]: devConfig } }, socket);
+    if (op?.id) await this.waitOperation(op.id, 60, socket);
     return true;
   }
 
+  /** Take a device away. A PATCH without it would keep it, so the whole instance is written back. */
   async detachDevice(name, devName, socket = this.defaultSocket) {
     this.log.info(`Detaching device '${devName}' from '${name}'`);
-    const instance = await this.getInstance(name, socket);
-    const devices = { ...(instance?.devices || {}) };
-    delete devices[devName];
-    const op = await this._request("PATCH", `/1.0/instances/${encodeURIComponent(name)}`, { devices }, socket);
-    if (op?.id) {
-      await this.waitOperation(op.id, 30, socket);
-    }
+    const current = await this.getInstance(name, socket);
+    if (!Object.hasOwn(current?.devices || {}, devName)) return false;
+    const { [devName]: _gone, ...devices } = current.devices;
+    await this._writeInstance(name, current, { devices }, socket);
     return true;
+  }
+
+  /** Replace an instance's writable fields (PUT). What is left out of a map here is gone afterwards. */
+  async _writeInstance(name, current, changed, socket) {
+    const op = await this._request("PUT", `/1.0/instances/${encodeURIComponent(name)}`, {
+      architecture: current.architecture, config: current.config || {}, devices: current.devices || {}, ephemeral: Boolean(current.ephemeral),
+      profiles: current.profiles || [], stateful: Boolean(current.stateful), description: current.description || "", ...changed
+    }, socket);
+    if (op?.id) await this.waitOperation(op.id, 60, socket);
   }
 
   /**
@@ -678,11 +796,7 @@ export class IncusProvider extends BaseProvider {
     for (const k of keys) if (k in config) { delete config[k]; changed = true; }
     if (!changed) return current;
     this.log.info(`Removing ${keys.length} config key(s) from Incus instance '${name}'`);
-    const op = await this._request("PUT", `/1.0/instances/${encodeURIComponent(name)}`, {
-      architecture: current.architecture, config, devices: current.devices || {}, ephemeral: Boolean(current.ephemeral),
-      profiles: current.profiles || [], stateful: Boolean(current.stateful), description: current.description || ""
-    }, socket);
-    if (op?.id) await this.waitOperation(op.id, 60, socket);
+    await this._writeInstance(name, current, { config }, socket);
     return this.getInstance(name, socket);
   }
 

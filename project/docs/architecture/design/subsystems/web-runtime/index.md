@@ -33,5 +33,6 @@ AppMageOS combines native Wayland process/surface ownership with web-rendered in
 - [Built-in application guidelines](built-in-app-development-guidelines.md)
 - [Application file and runtime data](app-filesystem-and-runtime-data-architecture.md)
 - [OS UI Controller](os-ui-controller.md)
+- [Video and music services](video-services.md) (study and proposal)
 
 The [OS Backend Architecture](os-backend.md), [early system overview](overview.md), and [application package proposal](app-spec.md) are historical/concept documents. They are not current implementation contracts.

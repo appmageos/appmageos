@@ -5,7 +5,7 @@ status: active
 date: 2026-06-30
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-23
+last_updated: 2026-12-25
 maturity: concept
 ---
 
@@ -165,6 +165,51 @@ human-only controls.
      (`AiAgentRpc.answerApproval`, `resumeToolApproval`). The router refuses it for
      every program (`PAGE_ONLY`). A notification button that answers the Assistant
      needs the same. A paired phone answers through its own signed channel.
+   - The same holds for a choice that lets the Assistant do more without asking: saving,
+     deleting or choosing a permission profile, a run mode other than `locked`, a category
+     set to `auto`. `pageOnly` may be a function of the inputs, so that a program may still
+     make it stricter (`os-cfg agent thread set-mode <thread> locked`). Settings that decide
+     what is asked are listed in `UserAiSettingsStore.SETTINGS_THAT_LOOSEN`, all others in
+     `SETTINGS_BESIDE_THE_RULES`; one in neither list is refused to programs.
+   - With a person's confirmation the Assistant can do everything. A call that needs one
+     each time declares `asksPerson` (`core/asks-person.js`): `true`, the os tool's
+     command, a function of the inputs, or `{ command, when, says, own }`. A window's
+     command declares `asksPerson: true`; the catalogue refuses a command that ends in
+     such a method without it.
+     - A card goes to a person every time and says exactly what happens to what: `says`
+       gives its sentence when the inputs alone don't tell, in the person's language (`t`). No reviewer, no rule, no
+       earlier or remembered yes answers it, and it is not approved up front with others.
+     - The yes counts for this one call with exactly these inputs
+       (`helpers/persons-yes.js`). If the sentence would be another by the time of the
+       yes, the person is asked again; if it can't be told, nobody is asked and nothing
+       is done.
+     - The card ends unanswered after an hour. A workflow waits for it the same way, and
+       then its step fails with `UNANSWERED`. In Locked mode nobody is asked: it is
+       refused.
+     - The router refuses such a call from a program with an actor (`NOT_FOR_AGENTS`,
+       naming the os tool's command), from the Assistant without the yes, and from a window
+       the Assistant works in (`NEEDS_PERSON`, `helpers/page-driver.js`), unless it belongs
+       to a command of that window that the person just said yes to.
+       The person's own windows and terminal are not asked.
+     - `own: true` marks a change of what the Assistant itself may do. Its card is answered
+       only in the Assistant's window, never on a notification, a phone or by voice. It
+       isn't shown at all when texts by others are in the conversation, unless the person's
+       own message of this turn speaks of it, and never for a workflow. The run mode and
+       the permission profile of a conversation belong here, whichever way they change.
+     - Claude Code and Codex, when one of them works as the Assistant, ask through a program
+       of their own, which can't carry such a yes: they are refused these calls, and the
+       person does it in the window or with the built-in Assistant.
+     - A service that refuses the Assistant by itself takes the call while that yes is
+       carried out, and no other (`refuseAgentWithoutYes`, `helpers/agent-actor.js`).
+     - What only a person may read on a page carries `data-secret`: `text`, `html`,
+       `inspect` and `wait` give `***` for it.
+     - No guide for the Assistant shows an os-cfg line for such a call
+       (`check-agent-runtime-docs.mjs`).
+   - A method is closed to the Assistant (`agent: false`) for good only as `closed:
+     "question"` (the answer to a question put to the person), `"secret"` (a secret's
+     value) or `"inner"` (a step of our own pages). For a secret, the Assistant starts the
+     action and the person types or reads the value in the system's own dialog; the result
+     says only whether it was done.
    - The Assistant's own controls (`core/agent-self-services.js`) are closed to every
      program with an actor, except the few methods behind os-cfg commands that it may
      run (`BEHIND_COMMANDS`). A new method is closed until it is named there.

@@ -57,8 +57,9 @@ test("timedated's change announcement moves this process to the new zone", async
 
 test("a Settings or installer save follows the zone timedated accepted; the service starts following at boot", async () => {
   const source = await readFile(new URL("../src/server/services/OSConfigurationService.js", import.meta.url), "utf8");
-  assert.match(source, /await systemSettings\.setTimezone\(settings\.timezone\);\s*await systemSettings\.setNtp\(settings\.ntp !== false\);[\s\S]{0,160}followSystemTimeZone\(settings\.timezone\);/);
-  assert.doesNotMatch(source, /process\.env\.TZ = settings\.timezone/);
+  const helper = await readFile(new URL("../src/server/helpers/os-config/SystemTime.js", import.meta.url), "utf8");
+  assert.match(helper, /await system\.setTimezone\(wanted\.timezone\);[\s\S]{0,400}followSystemTimeZone\(wanted\.timezone\);/);
+  assert.doesNotMatch(source + helper, /process\.env\.TZ = /);
   assert.match(source, /getService\?\.\("SystemBusSettingsService"\)\)\.then\(service => service\?\.followTimezone\?\.\(\)\)/);
   assert.equal(validZone("Asia/Kolkata"), "Asia/Kolkata");
   assert.equal(validZone(""), "");

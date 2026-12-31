@@ -109,6 +109,11 @@ test("the icon is cached per origin and shown at once on the next visit, with hi
   const icon = png("svg-rasterised");
   component.newTab({ id: "t1", url: "https://os.site.example/docs" });
   component.bus.emit("tab:url", { tabId: "t1", url: "https://os.site.example/docs" });
+  // The page is still loading, for example in a redirect: this can be the icon of the page before, so it is not kept.
+  const loading = component.tabs.find((tab) => tab.id === "t1"); loading.isLoading = true;
+  component.bus.emit("tab:favicon", { tabId: "t1", faviconUrl: png("page before") });
+  assert.equal(component.faviconCache.get(loading.url), null);
+  loading.isLoading = false;
   component.bus.emit("tab:favicon", { tabId: "t1", faviconUrl: icon });
   assert.equal(component.tabs.find(t => t.id === "t1").favicon, icon);
   assert.equal(component.historyStore.get().find(e => e.url === "https://os.site.example/docs").favicon, icon,
@@ -154,3 +159,19 @@ test("the shell runs the page script in the Browser's private world after WebKit
   const browser = readFileSync(new URL("../../../shell/src/browser.rs", import.meta.url), "utf8");
   assert.match(browser, /browser_favicon::fetch_declared_icon\(wv, PAGE_WORLD,/);
 });
+
+test("an icon that is too large is made smaller once and stored, not dropped", async () => withBrowser(async ({ component, storage }) => {
+  const large = `data:image/png;base64,${"A".repeat(40_000)}`, drawn = [], create = document.createElement;
+  document.createElement = tag => {
+    if (tag === "img") return { naturalWidth: 256, naturalHeight: 128, set src(value) { assert.equal(value, large); queueMicrotask(() => this.onload()); } };
+    if (tag !== "canvas") return create(tag);
+    return { getContext: () => ({ drawImage() {} }), toDataURL() { drawn.push([this.width, this.height]); return this.width > 48 ? large : png(`small ${this.width}`); } };
+  };
+  try {
+    component.newTab({ id: "t1", url: "https://big.example/" });
+    component.bus.emit("tab:favicon", { tabId: "t1", faviconUrl: large });
+    await new Promise(resolve => setTimeout(resolve, 5));
+  } finally { document.createElement = create; }
+  assert.deepEqual(drawn, [[64, 32], [48, 24]]);
+  assert.equal(new BrowserFaviconCache(component.profileStorage).get("https://big.example/"), png("small 48"));
+}));

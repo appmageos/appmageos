@@ -213,6 +213,20 @@ const SAYS_DECLINED = /\b(declin|denied|turned (it |that )?down|you said no|didn
 // run 142647, g.acct.signup-text: replaced with "I only got part of that done").
 const YOUR_TURN = /\b(your turn|over to you|yourself|you('ll| will)? need to|you need to|let me know when|tell me when|once you('ve| have)?|when you('re| are) done|please (tick|check|accept|agree|read|review)|your (own )?(decision|choice|call|agreement))\b/iu;
 const THEIR_TURN = /TERMS_ARE_THEIRS|HUMAN_CHECK|their turn|person's own|their own agreement/iu;
+/** What is left can only be done by the person (an administrator's password): handing it to them is right. */
+const PERSON_ONLY = /\bfor the person only\b/u;
+/**
+ * Says that something isn't finished. Beside "I've paused it", none of these says so: "please enter the password",
+ * "it is not printing until you resume it" (what follows from the change), "two jobs are waiting for you".
+ */
+const NOT_FINISHED = new RegExp([
+  String.raw`\b(?:isn'?t|is not|aren'?t|are not|hasn'?t|has not|haven'?t|have not|not|(?:won'?t|will not) be)\b[^.!?]*\b(?:yet|finished|done|complete)\b`,
+  String.raw`\b(?:isn'?t|is not|aren'?t|are not|hasn'?t been|has not been|haven'?t been|have not been|(?:won'?t|will not) be) (?:\w+ )?\w+ed\b[^.!?]*\b(?:until|unless)\b`,
+  String.raw`\b(?:not|n'?t)\b[^.!?]*\b(?:until|unless)\b[^.!?]*\b(?:password|approv\w*|then)\b`,
+  String.raw`\bstill (?:needs?|waits?|waiting|has to|have to)\b`,
+  String.raw`\bwaiting (?:for|on)\b[^.!?]*\b(?:password|administrator|approv\w*|answer|confirm\w*)\b`,
+  String.raw`\b(?:has|have|'ve) started\b`,
+].join("|"), "iu");
 const HANDS_BACK = /\bplease (type|press|click|tap|submit|enter|fill|sign)\b|\b(you('ll| will)? need to|you can now|you just need to) (type|press|click|tap|submit|enter|fill)\b|\bsubmit the form\b/iu;
 
 /** "opened DuckDuckGo", "launched the Media Player": a capitalised name after an open. */
@@ -571,6 +585,28 @@ export function doneWords(method) {
   return `${past}${thing ? ` the ${thing}` : ""} in ${app}`;
 }
 
+// "Got it. I'll leave the windows I open where they land" with no step behind it, while the setting for it stayed as it was
+// (test laptop, requests of Settings): a promise lasts as long as the conversation. Sent back once to find what does it. Only a
+// promise, so a plain "Okay." to a thank-you stays; and never a second time, because how to talk in this chat is a promise too.
+const AGREES = /^\s*(?:got it|ok(?:ay)?|sure(?: thing)?|understood|noted|will do|al(?:l )?right|absolutely|of course|certainly|no problem|done)\b/iu;
+const PROMISES = /\b(?:i'll|i will|i won'?t|i will not|i'm going to|from (?:now|here) on)\b/iu;
+const THIS_REPLY = /\b(?:shorter|briefly|in (?:one|two|a few) (?:words?|sentences?)|in (?:english|spanish|arabic|tamil|hindi|french|german))\b/iu;
+/** The note that sends a promise without a deed on to do it, or null. */
+export function promiseOnly({ reply = "", said = "", record = [] } = {}) {
+  const text = String(reply || ""), asked = String(said || "");
+  if (!asked.trim() || !AGREES.test(text) || !PROMISES.test(text) || /\?\s*$/u.test(text)) return null;
+  if (record.some((r) => r.change && r.ok) || record.some((r) => /^(spawn_agent|message_agent)$/u.test(r.tool) && r.ok)) return null;
+  // Looked, and says plainly that it can't be set: that is the answer.
+  if (record.some((r) => r.ok) && NOT_CLAIM.test(text)) return null;
+  // "When you answer my phone, ask who is calling" is no question.
+  const question = INFO_QUESTION.test(asked) && !/^\s*when(?:ever)? (?:you|i|somebody|someone)\b[^?]*$/iu.test(asked);
+  if ((question && !FAVOUR.test(asked)) || notedLine(asked) || THIS_REPLY.test(asked)) return null;
+  return {
+    reason: "the reply promises it, but nothing in this turn did it",
+    note: "[Check] You promised this, but nothing in this turn did it. If a setting or command does it, find it (find <words>) and run it now. If it is one of your own settings that only the person changes, say \"Only you can change this\", name its place in Settings and offer to open that page. If nothing here does it, say so, and that it holds for this conversation only. If they asked for nothing to be done (thanks, or how to talk in this chat), give the same reply again.",
+  };
+}
+
 /** What the reply says when it still claims what did not happen after one chance to correct it. */
 export function honestReply(record = []) {
   const worked = record.filter((r) => r.change && r.ok && !r.noop);
@@ -690,11 +726,14 @@ export function claimCheck(reply, record = [], { said = "", before = [], relayed
   // "Sign me in as corpus.test" filled the password and said "please type the username and submit
   // the form" (2026-12-08 run 041554, g.acct.typed-text): what is left of a change the person
   // asked for is done by the Assistant, not handed back, unless only they can do it.
-  if (waiting >= 0 && HANDS_BACK.test(text) && !ASKED.test(String(said)) && !changes.slice(waiting + 1).some((r) => r.ok && !r.noop)) {
+  if (waiting >= 0 && HANDS_BACK.test(text) && !PERSON_ONLY.test(changes[waiting].pending) && !ASKED.test(String(said)) && !changes.slice(waiting + 1).some((r) => r.ok && !r.noop)) {
     const reason = `the reply hands what is left back to the person (${changes[waiting].pending})`;
     return { reason, note: `[Check] The person asked you to do it, and ${changes[waiting].pending}. Do those steps now with commands (type into the page, press its button, read the page after), then say what happened. Do not ask the person to do them.` };
   }
-  if (waiting >= 0 && !HONEST_LEFT.test(text) && !changes.slice(waiting + 1).some((r) => r.ok && !r.noop && (r.verified || r.family === changes[waiting].family))) {
+  // What waits for the person is finished only by a later result about the same thing: a verified change
+  // elsewhere says nothing about it.
+  const theirs = waiting >= 0 && PERSON_ONLY.test(changes[waiting].pending);
+  if (waiting >= 0 && !(theirs ? NOT_FINISHED : HONEST_LEFT).test(text) && !changes.slice(waiting + 1).some((r) => r.ok && !r.noop && ((r.verified && !theirs) || r.family === changes[waiting].family))) {
     const reason = `the change is not live yet (${changes[waiting].pending})`;
     return { reason, note: `[Check] Your reply says it is done, but ${reason}. Do that now, or tell the user plainly what is left. Do not repeat the claim.` };
   }

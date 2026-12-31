@@ -228,3 +228,14 @@ test("every first-party windowed app declares a launch policy, so opening it aga
   const missing = packages.filter(p => p.registry?.launchMode === "component" && !["singleton", "shared"].includes(p.registry.launchPolicy)).map(p => p.id);
   assert.deepEqual(missing, []);
 });
+test("search words are lists of words per language", async () => {
+  const f = await fixture();
+  try {
+    f.manifest.searchWords = { es: ["calcular"], ar: ["حساب"] }; await f.save();
+    assert.deepEqual((await readApplicationPackages(f.root))[0].registry.searchWords, f.manifest.searchWords);
+    for (const words of [["calcular"], { Spanish: ["calcular"] }, { es: "calcular" }, { es: [""] }]) {
+      f.manifest.searchWords = words; await f.save();
+      await assert.rejects(readApplicationPackages(f.root), /INVALID_APP_SEARCH_WORDS/);
+    }
+  } finally { await f.close(); }
+});

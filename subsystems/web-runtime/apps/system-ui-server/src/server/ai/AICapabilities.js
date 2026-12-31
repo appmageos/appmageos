@@ -165,6 +165,6 @@ export const DEFAULT_MODELS_PER_PROVIDER = {
     chat: "lfm2.5-1.2b-instruct",
     embeddings: "all-minilm-l6-v2",
     stt: "moonshine-tiny",
-    tts: "piper-en-single",
+    tts: "piper-en-ljspeech",
   },
 };

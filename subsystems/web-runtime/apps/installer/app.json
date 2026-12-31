@@ -10,6 +10,12 @@
     "install",
     "installer"
   ],
+  "searchWords": {
+    "es": ["instalar", "instalación", "instalar el sistema"],
+    "ar": ["تثبيت", "تنصيب", "تثبيت النظام"],
+    "ta": ["நிறுவு", "நிறுவல்", "அமைப்பு"],
+    "hi": ["इंस्टॉल", "स्थापना", "सिस्टम इंस्टॉल"]
+  },
   "kind": "app",
   "launch": {
     "mode": "component",

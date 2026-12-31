@@ -1,6 +1,9 @@
+import { mediaText } from "../../MediaSearch.js";
 import { MediaSidebar } from "./MediaSidebar.js";
 import { MediaContentHost } from "./MediaContentHost.js";
 import { MediaPlaybackBar } from "./MediaPlaybackBar.js";
+import { MediaPlaybackNotice } from "./MediaPlaybackNotice.js";
+import { LibraryFoldersDialog } from "../dialogs/LibraryFoldersDialog.js";
 import { OpenNetworkStreamDialog, AddRadioStationDialog, CreatePlaylistDialog } from "../dialogs/OpenNetworkStreamDialog.js";
 
 export class MediaWorkspaceView {
@@ -38,6 +41,8 @@ export class MediaWorkspaceView {
       onCommandError
     });
 
+    this.notice = new MediaPlaybackNotice({ playbackState: this.playbackState, playbackController: this.playback });
+
     this.modalContainer = document.createElement("div");
     this.modalContainer.className = "media-modals-host";
 
@@ -59,6 +64,7 @@ export class MediaWorkspaceView {
     this.element.querySelector(".media-sidebar-container")?.appendChild(this.sidebar.element);
     this.element.querySelector(".media-main-container")?.appendChild(this.contentHost.element);
     this.element.querySelector(".media-footer-container")?.appendChild(this.playbackBar.element);
+    this.element.querySelector(".media-footer-container")?.before(this.notice.element);
     this.element.appendChild(this.modalContainer);
   }
 
@@ -72,6 +78,7 @@ export class MediaWorkspaceView {
 
     this._unsubscribePlayback = this.playbackState.subscribeState(() => {
       this.playbackBar.update();
+      this.notice.update();
       this.contentHost.onPlaybackStateChanged(this.playbackState);
       this._syncVideoChrome();
     });
@@ -95,13 +102,18 @@ export class MediaWorkspaceView {
     this._unsubscribePlayback?.();
     this.element.removeEventListener("media-video-shown-change", this._onVideoShown);
     this.playbackBar.destroy();
+    this.notice?.destroy();
     this.contentHost.destroy();
     this.sidebar.destroy();
   }
 
   _updateModals() {
-    this.modalContainer.innerHTML = "";
     const modal = this.workspaceState.activeModal;
+    // Another change of the workspace leaves an open dialog, and what was typed in it, as it is.
+    if (modal === this._shownModal && this.workspaceState.modalData === this._shownModalData) return;
+    this._shownModal = modal;
+    this._shownModalData = this.workspaceState.modalData;
+    this.modalContainer.innerHTML = "";
     if (!modal) return;
 
     if (modal === "media_info") {
@@ -114,7 +126,7 @@ export class MediaWorkspaceView {
       const item = this.workspaceState.modalData || {};
       for (const key of ["title", "artist", "album", "kind", "duration", "sourceUri"]) {
         if (item[key] === undefined) continue;
-        const label = document.createElement("dt"); label.textContent = key;
+        const label = document.createElement("dt"); label.textContent = mediaText({ title: "Title", artist: "Artist", album: "Album", kind: "Kind", duration: "Duration", sourceUri: "Location" }[key]);
         const value = document.createElement("dd"); value.textContent = String(item[key]);
         details.append(label, value);
       }
@@ -134,6 +146,7 @@ export class MediaWorkspaceView {
     } else if (modal === "add_radio") {
       dialog = new AddRadioStationDialog({
         workspaceState: this.workspaceState,
+        workspaceController: this.workspace,
         appClient: this.appClient
       });
     } else if (modal === "create_playlist") {
@@ -142,6 +155,8 @@ export class MediaWorkspaceView {
         workspaceController: this.workspace,
         appClient: this.appClient
       });
+    } else if (modal === "library_folders") {
+      dialog = new LibraryFoldersDialog({ workspaceState: this.workspaceState, workspaceController: this.workspace, appClient: this.appClient });
     }
 
     if (dialog?.element) {

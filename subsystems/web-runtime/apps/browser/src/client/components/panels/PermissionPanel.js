@@ -50,7 +50,8 @@ export class PermissionPanel {
     originBadge.style.fontSize = "var(--os-text-base, 14.5px)";
     originBadge.style.color = "var(--os-text-primary)";
 
-    const promptText = host.el("span", "obtp-row-hint", host.t(`wants to ${permissionLabel(host.t.bind(host), props.permKind)}`));
+    const promptText = host.el("span", "obtp-row-hint", props.permKind === "app-link"
+      ? host.t("wants to open a link in another app") : host.t(`wants to ${permissionLabel(host.t.bind(host), props.permKind)}`));
     promptText.style.fontSize = "var(--os-text-sm, 12.5px)";
 
     titleText.append(originBadge, promptText);

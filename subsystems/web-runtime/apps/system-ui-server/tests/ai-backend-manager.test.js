@@ -439,7 +439,7 @@ describe("AIBackendManager._getDefaultModel — real bug fix for hyphenated real
   });
 
   it("strips '-streaming' and tries the plain capability for local-ai-engine (no ttsStreaming key exists)", () => {
-    expect(backendManager._getDefaultModel("local-ai-engine", "tts-streaming", "tts-streaming")).toBe("piper-en-single");
+    expect(backendManager._getDefaultModel("local-ai-engine", "tts-streaming", "tts-streaming")).toBe("piper-en-ljspeech");
   });
 
   it("still resolves deepgram's realtime models correctly (both the literal and stripped key exist there)", () => {

@@ -2,10 +2,17 @@ import { permissionGate } from "../../../system-ui-server/src/server/permissions
 import { withApprovedPlaces } from "../../../system-ui-server/src/server/permissions/ApprovedPlaces.js";
 import { isPermissionTag } from "../../../system-ui-server/src/server/permissions/AppPermissions.js";
 import { assertPermission } from "../shared/permissions.js";
-import { assertMayCall } from "../shared/audience.js";
+import { INSTALLED_APP, assertMayCall, callerOf } from "../shared/audience.js";
+import { arrivingTask, asCaller } from "../../../system-ui-server/src/server/helpers/whose-words.js";
+import { agentTaskOf, personAgreedHere } from "../../../system-ui-server/src/server/helpers/page-driver.js";
 import { createPermissionPrompter } from "../../../system-ui-server/src/server/permissions/PermissionPrompt.js";
+import { NEEDS_YES, askCommand, askOf, asksWith, useOsTool } from "../../../system-ui-server/src/core/asks-person.js";
+import { currentActor } from "../../../system-ui-server/src/server/helpers/agent-actor.js";
+import { personsYes } from "../../../system-ui-server/src/server/helpers/persons-yes.js";
+import { serverText } from "../../../system-ui-server/src/server/desktop/serverText.js";
 import { refusedForMarkedProgram } from "../../../system-ui-server/src/core/agent-self-services.js";
 import { randomUUID } from "node:crypto";
+import { tooManyValues } from "../shared/value-count.js";
 import { DEFAULT_LIMITS, MessageType, errorEnvelope, resultEnvelope, protocolError } from "../shared/protocol.js";
 import { validate, invalidParams } from "../runtime-kit/Validation.js";
 
@@ -99,13 +106,18 @@ export class RpcRouter {
     requireCapability(state.identity, definition.metadata);
     refuseForAgentActor(message, state.identity, definition.metadata);
     if (definition.ownerAppId && signal.aborted) throw protocolError("REQUEST_CANCELLED","Request cancelled during module loading");
+    // The schema check keeps a note for every wrong value; an installed app's call is counted first, so it can't fill the memory.
+    if (callerOf(state.identity) === INSTALLED_APP && tooManyValues(message.params, this.limits.maxAppCallValues)) {
+      throw protocolError("PAYLOAD_TOO_LARGE", "This call holds too many values at once");
+    }
     const params = await validateAsync(definition.metadata.schema, message.params ?? {});
+    const yes = needPersonsYes(message, state, definition.metadata, params);
     // With the parameters known: scoped grants (folders, settings), own-data, first-use consent.
     const decision = await permissionGate.authorize(state.identity, definition, params);
     refuseUnless(decision, message.method);
     const socket = this.transport.createSocketFacade(state);
-    const req = { socket, signal, identity: state.identity, requestId: message.id };
-    return this.context.run({
+    const req = { socket, signal, identity: state.identity, requestId: message.id }, actor = actorOf(message, state.identity);
+    return asCaller(callerOf(state.identity) === INSTALLED_APP ? "app" : actor || "person", () => this.context.run({
       requestId: String(message.id), rpcMethod: message.method, userId: state.identity.userId,
       appId: state.identity.appId, osUser: state.identity.osUser, user: state.identity.user,
       session: socket.session, signal, rpcState: state,
@@ -115,9 +127,14 @@ export class RpcRouter {
       rpc.session = socket.session;
       await rpc.initialize?.();
       if (definition.ownerAppId && signal.aborted) throw protocolError("REQUEST_CANCELLED","Request cancelled during RPC initialization");
-      const actor = actorOf(message, state.identity);
-      return rpc[definition.name](params, { ...message.context, ...(actor ? { actor } : {}), signal, identity: state.identity });
-    }));
+      yes?.use();
+      try {
+        const result = await rpc[definition.name](params, { ...message.context, ...(actor ? { actor } : {}), signal, identity: state.identity });
+        yes?.done();
+        return result;
+      }
+      catch (error) { yes?.giveBack(); throw error; } // nothing was done: the same call may come again with the password it needed
+    })), { thread: typeof message.context?.thread === "string" ? message.context.thread : null, agentTask: agentTaskOf(state.id, message.context?.endedTurn) });
   }
 }
 
@@ -142,8 +159,44 @@ function refuseForAgentActor(message, identity, metadata = {}) {
   if (actor && (metadata.agent === false || refusedForMarkedProgram(message.method))) {
     throw protocolError("NOT_FOR_AGENTS", `${message.method} is for the person only; the ${actor === "assistant" ? "Assistant" : "automation"} cannot call it`);
   }
-  // An answer that must be the person's own (`pageOnly: true`) comes from one of their surfaces, never from a program.
-  if (metadata.pageOnly === true && identity?.page !== true) throw protocolError("PAGE_ONLY", `${message.method} is the person's own answer: it comes from a window of this computer, a notification or their phone, never from a program`);
+  // An answer or choice that must be the person's own (`pageOnly: true`, or a function of the inputs when only some of
+  // them are) comes from one of their surfaces, never from a program.
+  const personal = typeof metadata.pageOnly === "function" ? metadata.pageOnly(message.params || {}) !== false : metadata.pageOnly === true;
+  // For the Assistant in this session, a method that asks a person goes by their yes instead (needPersonsYes).
+  if (personal && identity?.page !== true && !(currentActor() && asksWith(metadata, message.params ?? {}))) throw protocolError("PAGE_ONLY", `${message.method} is the person's own answer or choice: it comes from a window of this computer, a notification or their phone, never from a program`);
+}
+
+/**
+ * A method that asks a person with these inputs (`asksPerson`, core/asks-person.js), called by the Assistant or an
+ * automation. A program of theirs can't show the card, so it hears which command of the os tool does. Within the session
+ * the call carries the yes of the card, for this call only; without one it is refused, whichever way it came.
+ */
+function needPersonsYes(message, { identity, id: socketId }, metadata = {}, params) {
+  if (!metadata.asksPerson || !asksWith(metadata, params)) return null;
+  if (actorOf(message, identity)) throw protocolError("NOT_FOR_AGENTS", useOsTool(askCommand(message.method, askOf(metadata).command)));
+  // A window that an agent works in (page-driver.js) may do it only as part of a command the person said yes to.
+  if (!currentActor()) {
+    if (arrivingTask(agentTaskOf(socketId, message.context?.endedTurn)) && !personAgreedHere(socketId)) throw protocolError("NEEDS_PERSON", NEEDS_YES);
+    return null;
+  }
+  const yes = personsYes(message.method, message.params ?? {});
+  if (!yes) throw protocolError("NEEDS_PERSON", NEEDS_YES);
+  return yes;
+}
+
+/** What the card of such a call says: null when it asks nobody, { says, command, own }, or { refused } when that can't be told. */
+export async function personsQuestion({ metadata = {}, params = {}, appServer, log }) {
+  if (!metadata.asksPerson) return null;
+  const given = await validateAsync(metadata.schema, params).catch(() => params); // a call with wrong inputs is refused when it runs
+  if (!asksWith(metadata, given)) return null;
+  const { command, says, own } = askOf(metadata);
+  if (!says) return { command, ...(own ? { own: true } : {}) };
+  try {
+    const said = await says(given, appServer, await serverText(appServer));
+    if (said?.refused) return { refused: String(said.refused) };
+    if (typeof said === "string" && said.trim()) return { command, says: said.trim(), ...(own ? { own: true } : {}) };
+  } catch (error) { log?.warn?.("What a call would do could not be looked up", { error: error?.message }); }
+  return { refused: "What this would do could not be looked up, so nobody was asked and nothing was done." };
 }
 
 function refuseUnless(decision, method) {

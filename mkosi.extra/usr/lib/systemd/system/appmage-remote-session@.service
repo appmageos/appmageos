@@ -5,6 +5,9 @@ Requires=user-session-gateway.service
 
 [Service]
 Type=simple
+# umask: it starts a person's session, whose new files get the usual modes
+UMask=0022
+# runs-as-root: starts the desktop as the person or the session's account (setpriv)
 ExecStart=/usr/lib/appmage/appmage-remote-sessionctl session %i
 Restart=no
 KillMode=control-group

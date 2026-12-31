@@ -3,12 +3,14 @@ title: Settings development
 description: Ownership, panel discovery, shared state and validation for Settings.
 guide: developer
 version: 0.2.0
-last_updated: 2026-10-20
+last_updated: 2026-12-25
 maturity: preview
 ---
 
 <!-- Generated from subsystems/web-runtime/apps/settings/docs/development.md by just agent-catalogue. Edit that source, not this publication input. -->
 
+
+Specification: `project/docs/architecture/design/subsystems/web-runtime/apps/settings-app.md`
 
 # Settings development
 

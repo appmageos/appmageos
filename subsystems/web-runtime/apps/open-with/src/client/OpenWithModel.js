@@ -20,6 +20,7 @@ export class OpenWithModel {
     this.recommendedApps = Array.isArray(initial.recommendedApps) ? [...initial.recommendedApps] : [];
     this.allApps = Array.isArray(initial.allApps) ? [...initial.allApps] : [];
     this.defaultAppId = initial.defaultAppId || null;
+    this.suggestedApp = initial.suggestedApp || null;
     this.selectedAppId = initial.selectedAppId || this.defaultAppId || (this.recommendedApps[0]?.id) || (this.allApps[0]?.id) || null;
     this.alwaysUse = Boolean(initial.alwaysUse);
     this.showOtherApps = Boolean(initial.showOtherApps);
@@ -46,10 +47,11 @@ export class OpenWithModel {
     }
   }
 
-  setAssociations({ mimeType = "", apps = [], defaultAppId = null, otherApps = null } = {}) {
+  setAssociations({ mimeType = "", apps = [], defaultAppId = null, otherApps = null, suggestedApp = null } = {}) {
     this.mimeType = String(mimeType || "");
     this.recommendedApps = Array.isArray(apps) ? [...apps] : [];
     this.defaultAppId = defaultAppId || null;
+    this.suggestedApp = suggestedApp || null;
     // The registry's own list of apps that take a file but don't declare this type (never App Center or Settings).
     if (Array.isArray(otherApps)) this.allApps = [...otherApps];
     if (!this.selectedAppId) this.selectedAppId = this.defaultAppId || (this.recommendedApps[0]?.id) || null;
@@ -173,6 +175,33 @@ export class OpenWithModel {
     }
   }
 
+  /** The app in App Center for this file; the registry names one only while no app here opens it. */
+  offeredApp() { return this.suggestedApp; }
+
+  /** Shows the offered app in App Center, where its size and Install are. When it is here by now, the chooser shows it instead. */
+  async getSuggestedApp() {
+    if (!this.offeredApp()) throw contractError("CONTROL_NOT_ACTIONABLE", "No app is offered for this file");
+    this.error = null;
+    try { return await this.showSuggestedApp(); }
+    catch (error) {
+      // Shown in the chooser, like a failed submit: the button never just does nothing.
+      this.error = { code: "APP_CENTER_NOT_SHOWN", launched: false };
+      this.notify("app-center-not-shown");
+      this.delegate?.onStateChange?.();
+      throw error;
+    }
+  }
+
+  async showSuggestedApp() {
+    const now = await this.rpc("DesktopAppRegistryRpc.getAssociationsForFile", { filePath: this.filePath });
+    if (now?.apps?.length) { this.setAssociations(now); return { installed: true, appId: this.selectedAppId }; }
+    const { id, name, tab } = this.offeredApp();
+    const launched = await this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.AppCenter", tab });
+    if (launched?.success === false) throw contractError("LAUNCH_FAILED", text(launched.error || "App Center did not open", 200));
+    this.backend?.closeSoon?.(300);
+    return { installed: false, shownInAppCenter: id, name };
+  }
+
   async observeLaunch(appId, before) {
     const deadline = Date.now() + this.waitMs;
     for (;;) {
@@ -225,6 +254,7 @@ export class OpenWithModel {
       otherAppCount: this.getOtherApps().length,
       submitting: this.submitting,
       canRemember: this.canRemember(),
+      suggestedApp: this.offeredApp() ? { id: this.offeredApp().id, name: this.offeredApp().name, provider: this.offeredApp().provider } : null,
       error: this.error ? { ...this.error } : null,
       canSubmit: Boolean(this.selectedAppId && this.filePath) && !this.submitting
     };

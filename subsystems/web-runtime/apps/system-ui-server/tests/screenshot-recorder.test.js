@@ -418,3 +418,19 @@ test("the session waits past appmage-streamd's own stop limits", () => {
     assert.ok(budget > streamdWatchdog(minutes), `${minutes} min: ${budget} ms`);
   }
 });
+
+test("a recording with sound says how loud each track is, from the recorder's own reports", async () => {
+  const f = await fixture({ readyOn: "status", fileFlag: "--record-out", makeChild: () => {
+    const child = fakeChild({ onSignal: (signal, c) => closeSoon(0)(signal, c) });
+    child.stdout = new EventEmitter();
+    setTimeout(() => child.stdout.emit("data", '{"event":"started"}\n{"event":"level","track":1,"peak":-20.5}\n'), 5);
+    return child;
+  } });
+  try {
+    assert.deepEqual(f.recorder.sound(), []);
+    const { recordingId } = await f.recorder.start({ args: ["--record-audio", "mic", "--record-audio", "desktop"], filePath: f.filePath });
+    assert.deepEqual(f.recorder.sound(), [{ source: "mic", peakDb: null, silentSeconds: 0 }, { source: "desktop", peakDb: -20.5, silentSeconds: 0 }]);
+    await f.recorder.stop({ recordingId });
+    assert.deepEqual(f.recorder.sound(), []);
+  } finally { await f.cleanup(); }
+});

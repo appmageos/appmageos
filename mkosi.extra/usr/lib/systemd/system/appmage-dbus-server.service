@@ -7,6 +7,7 @@ Requires=dbus.service
 [Service]
 Type=dbus
 BusName=org.appmage.Root1
+# runs-as-root: the one broker for administrator actions; every method passes authorization.py
 ExecStart=/usr/lib/appmage/appmage-dbus-server.py
 # No APPMAGE_SUBSYSTEM_UPDATE_URL override here on purpose: it used to be
 # hardcoded to the QEMU-only dev gateway for every build profile (dev AND
@@ -28,6 +29,7 @@ SystemCallArchitectures=native
 # system-wide by default).
 ManagedOOMPreference=omit
 OOMScoreAdjust=-900
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

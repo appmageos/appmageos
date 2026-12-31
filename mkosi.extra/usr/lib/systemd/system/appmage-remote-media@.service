@@ -9,7 +9,10 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+# umask: it runs programs of the person, whose new files get the usual modes
+UMask=0022
 # Wi-Fi power saving stays off while the session exists (appmage-remote-wifi-powersave).
+# runs-as-root: drops to the session's account before it streams (setpriv)
 ExecStartPre=-/usr/lib/appmage/appmage-remote-wifi-powersave hold %i
 ExecStart=/usr/lib/appmage/appmage-remote-sessionctl media %i
 Restart=always

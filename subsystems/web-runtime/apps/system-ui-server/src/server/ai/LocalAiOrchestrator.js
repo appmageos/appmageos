@@ -9,6 +9,7 @@
 // `systemctl --user`/`systemd-run --user --scope` per §2 -- the resource ceiling lives on the
 // runner's own transient scope, never on user-session-server@%i itself). Tests inject a fake.
 
+import { speechBin, speechFolder, speechHealthy, speechSocket } from "./LocalSpeech.js";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { BaseClass, SharedStores, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
@@ -66,7 +67,17 @@ export const TOTAL_RUNNER_BUDGET_FRACTION = 0.75;
  * model-serving binaries into that command is tracked as follow-up work.
  */
 export class DefaultRunnerLauncher {
-  async start(runnerId, { execCommand, memoryMaxMb, healthUrl }) {
+  static environment(command, socket) {
+    const extra = socket ? { XDG_RUNTIME_DIR: socket.slice(0, socket.lastIndexOf("/")) } : {};
+    // Return large recognition buffers promptly and reuse one heap across synthesis workers.
+    if (command[0] === speechBin && command[1] === "--mode") {
+      if (command[2] === "stt" && command[3] === "--moonshine-dir") extra.MALLOC_MMAP_THRESHOLD_ = "4194304";
+      if (command[2] === "tts" && command[3] === "--phonon-dir") extra.MALLOC_ARENA_MAX = "1";
+    }
+    return childEnvironment(extra);
+  }
+
+  async start(runnerId, { execCommand, memoryMaxMb, healthUrl, socket }) {
     const unitName = `appmage-ai-runner-${runnerId}`;
     // A transient scope survives a user-session-server restart even though the orchestrator's
     // OWN in-memory runner registry does not -- caught live (2026-09-13): every server restart
@@ -76,7 +87,7 @@ export class DefaultRunnerLauncher {
     // stale unit here is never something to reuse blindly (its memory ceiling/exec command may
     // no longer match what THIS start wants), so it's stopped first -- best-effort, a genuinely
     // fresh runnerId has nothing to stop and this is a no-op.
-    await execFileAsync("systemctl", ["--user", "stop", `${unitName}.scope`]).catch(() => {});
+    await execFileAsync("systemctl", ["--user", "stop", `${unitName}.scope`], { timeout: 5000 }).catch(() => {});
     // `systemd-run --scope` runs SYNCHRONOUSLY in the foreground by design (confirmed against
     // its own --help/man page) -- it does not return until the command it launched exits. Every
     // runner this orchestrator ever starts is a long-running daemon (llama-server,
@@ -94,19 +105,18 @@ export class DefaultRunnerLauncher {
         `-p`, `MemoryMax=${memoryMaxMb}M`,
         `-p`, `MemoryHigh=${Math.round(memoryMaxMb * 0.85)}M`,
         "--", ...execCommand,
-      ], { env: childEnvironment(), stdio: "ignore", detached: true });
+      ], { env: DefaultRunnerLauncher.environment(execCommand, socket), stdio: "ignore", detached: true });
       child.once("spawn", () => { child.unref(); resolve(); });
       child.once("error", reject);
     });
-    await this._waitForHealth(healthUrl);
+    await this._waitForHealth(healthUrl, socket ? 8000 : 30000, socket ? 80 : 500, socket);
   }
 
-  async _waitForHealth(healthUrl, timeoutMs = 30_000, intervalMs = 500) {
+  async _waitForHealth(healthUrl, timeoutMs = 30_000, intervalMs = 500, socket = null) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       try {
-        const res = await fetch(healthUrl);
-        if (res.ok) return;
+        if (socket ? await speechHealthy(socket) : (await fetch(healthUrl, { signal: AbortSignal.timeout(2000) })).ok) return;
       } catch { /* not up yet */ }
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
@@ -115,7 +125,7 @@ export class DefaultRunnerLauncher {
 
   async stop(runnerId) {
     const unitName = `appmage-ai-runner-${runnerId}.scope`;
-    await execFileAsync("systemctl", ["--user", "stop", unitName]).catch(() => {});
+    await execFileAsync("systemctl", ["--user", "stop", unitName], { timeout: 5000 }).catch(() => {});
   }
 
   async isHealthy(runnerId, healthUrl) {
@@ -239,6 +249,15 @@ export class LocalAiOrchestrator extends BaseClass {
     record.evictionPriority = evictionPriority;
     const emit = (event) => onStatus(this._emitStatus(runnerId, entryId, event));
 
+    if (record.state === RunnerState.READY && record.handle?.socket) {
+      // Speech runners own their idle exit. A cached record may outlive its socket.
+      if (await speechHealthy(record.handle.socket)) {
+        record.lastUsedAt = this._now();
+        return record.handle;
+      }
+      record.state = RunnerState.STOPPED;
+      record.handle = null;
+    }
     if (record.state === RunnerState.READY && record.handle) {
       record.lastUsedAt = this._now();
       const profile = await this.hardwareProfiler.getProfile();
@@ -255,7 +274,7 @@ export class LocalAiOrchestrator extends BaseClass {
         await this.registry.reconcile();
         modelState = this.registry.getState(entryId);
       }
-      if (modelState.state !== ModelState.DOWNLOADED && !this.downloadOnDemand) {
+      if (modelState.state !== ModelState.DOWNLOADED && (!this.downloadOnDemand || this.catalogService.getEntry(entryId)?.bundled)) {
         // Not an engine error: the registry keeps the model's real state (not downloaded).
         throw Object.assign(new Error(`The on-device model '${entryId}' is not downloaded. Download it in Settings › AI Models.`), { code: "LOCAL_MODEL_NOT_DOWNLOADED", keepState: true });
       }
@@ -276,6 +295,12 @@ export class LocalAiOrchestrator extends BaseClass {
       }
 
       // 2. Evict under pressure before starting a new runner (§10.5).
+      const kind = this.catalogService.getEntry(entryId)?.kind;
+      if (kind === "stt" || kind === "tts") {
+        for (const [id, other] of this._runners) {
+          if (id !== runnerId && other.handle?.socket === speechSocket(kind)) await this._stopRunner(id);
+        }
+      }
       await this._evictIfNeeded(runnerId, entryId);
 
       // 3. Start (§10.1/§10.7 crash-loop guard).
@@ -286,11 +311,11 @@ export class LocalAiOrchestrator extends BaseClass {
       record.handle = handle;
       record.lastUsedAt = this._now();
       const profile = await this.hardwareProfiler.getProfile();
-      this._resetIdleTimer(runnerId, profile.budget.idleUnloadSeconds);
+      if (!handle.socket) this._resetIdleTimer(runnerId, profile.budget.idleUnloadSeconds);
       emit({ type: "status", phase: "ready", percent: 100 });
       return handle;
     } catch (error) {
-      if (!error?.keepState && this.registry.getState(entryId)?.state !== ModelState.ERROR) this.registry.markError(entryId, error.message);
+      if (!this.catalogService.getEntry(entryId)?.bundled && !error?.keepState && this.registry.getState(entryId)?.state !== ModelState.ERROR) this.registry.markError(entryId, error.message);
       record.state = RunnerState.ERROR;
       emit({ type: "status", phase: "error", error: error.message });
       throw error;
@@ -329,14 +354,18 @@ export class LocalAiOrchestrator extends BaseClass {
     const budget = profile.budget;
     const memoryMb = this._memoryCeilingMbFor(entryId, budget);
     record.memoryMb = memoryMb;
+    const kind = this.catalogService.getEntry(entryId)?.kind;
+    const socket = kind === "stt" || kind === "tts" ? speechSocket(kind) : null;
+    // Keep the launcher's unique health identifiers for all runners. Speech
+    // never binds this port and health polling uses only its private socket.
     const port = this._allocatePort(runnerId);
     const healthUrl = `http://127.0.0.1:${port}/health`;
     await this.launcher.start(runnerId, {
       execCommand: this._execCommandFor(entryId, port, budget),
-      memoryMaxMb: memoryMb,
+      memoryMaxMb: memoryMb, socket,
       healthUrl,
     });
-    return { host: "127.0.0.1", port };
+    return socket ? { socket } : { host: "127.0.0.1", port };
   }
 
   /**
@@ -365,9 +394,9 @@ export class LocalAiOrchestrator extends BaseClass {
     // workaround for that specific machine's nearly-full root partition; this is the correct
     // path for a real build.
     const LLAMA_SERVER_BIN = "/usr/lib/appmage/llama/llama-server";
-    const LOCAL_SPEECH_SERVER_BIN = "/usr/lib/appmage/local-speech-server/appmage-local-speech-server";
+    const speech = [speechBin, "--mode", entry?.kind];
     const variant = this.registry.getState(entryId).variant;
-    const entryDir = new SharedStores().modelFolder(String(entry?.kind), entryId);
+    const entryDir = entry?.bundled ? speechFolder(entryId) : new SharedStores().modelFolder(String(entry?.kind), entryId);
 
     if (entry?.kind === "llm" || entry?.kind === "embed") {
       const fileName = variant?.hfFile || variant?.hfFiles?.[0];
@@ -384,13 +413,15 @@ export class LocalAiOrchestrator extends BaseClass {
       return cmd;
     }
 
+    if (entry?.family === "moonshine-streaming") return [...speech, "--moonshine-dir", entryDir, "--threads", "2"];
+    if (entry?.family === "phonon") return [...speech, "--phonon-dir", entryDir, "--threads", "2"];
     if (entry?.kind === "stt") {
       if (entry.family !== "moonshine") {
         throw new Error(`LocalAiOrchestrator: STT family '${entry.family}' has no runner command wired yet (only moonshine).`);
       }
       const [preprocessor, encoder, uncachedDecoder, cachedDecoder, tokens] = variant.hfFiles;
       return [
-        LOCAL_SPEECH_SERVER_BIN, "--mode", "stt", "--port", String(port),
+        ...speech,
         "--preprocessor", `${entryDir}/${preprocessor}`,
         "--encoder", `${entryDir}/${encoder}`,
         "--uncached-decoder", `${entryDir}/${uncachedDecoder}`,
@@ -400,12 +431,13 @@ export class LocalAiOrchestrator extends BaseClass {
     }
 
     if (entry?.kind === "tts") {
-      if (entry.family !== "piper") {
-        throw new Error(`LocalAiOrchestrator: TTS family '${entry.family}' has no runner command wired yet (only piper).`);
-      }
       const extractedDir = variant.archive ? `${entryDir}/${variant.archiveDir}` : entryDir;
+      if (entry.family === "kokoro") return [...speech, "--kokoro-dir", extractedDir];
+      if (entry.family !== "piper") {
+        throw new Error(`LocalAiOrchestrator: TTS family '${entry.family}' has no runner command wired yet (only piper and kokoro).`);
+      }
       return [
-        LOCAL_SPEECH_SERVER_BIN, "--mode", "tts", "--port", String(port),
+        ...speech,
         "--vits-model", `${extractedDir}/${variant.vitsModel}`,
         "--vits-tokens", `${extractedDir}/${variant.vitsTokens}`,
         "--vits-data-dir", `${extractedDir}/${variant.vitsDataDir}`,

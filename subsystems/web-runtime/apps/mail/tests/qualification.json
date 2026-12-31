@@ -1,0 +1,1819 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Mail",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:7b3a071c8d43ef7774960be2d48d557cc1c17965776617324c7b59bb9e3791e5",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/MailDraftSession.js",
+        "digest": "sha256:fd08c45fd7aa4631c0a12742927bcd8585aaf13571a8e22bd668d56c300dabc6"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/MailFolders.js",
+        "digest": "sha256:1702be055959ccc4efb187ee3732ae3d4cdb1cb8ba0082349d22ee8bfcc566c2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/MailStateStore.js",
+        "digest": "sha256:7f6d0ebb6481370813fd023e0ce33edafcd1304d71b88ea528474a772299995f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/attachmentUpload.js",
+        "digest": "sha256:591d293bb2acd5af2aad2acf22a00d0035715257e5e51c210adc233399ab195c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/blockSender.js",
+        "digest": "sha256:f766a370a526ce01ad977cd8ec340bba929356254c085a4c1d14ddfac27eeb13"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/components/MailComposerModal.js",
+        "digest": "sha256:2872c671be24f8ecd7ffd234f57c6f83be4322a4d476cd8480f9f6acab521f27"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/components/MailDetailPane.js",
+        "digest": "sha256:4a8d8d0a77cf670f0a7456ec77fe210dc206b0797865bae5b0fc4cf825b79469"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/components/MailFileView.js",
+        "digest": "sha256:4a78a704ce8aae679ef53d562313fbdf459565c4110bc5522087f0ce7e3d44f5"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/components/MailMessageList.js",
+        "digest": "sha256:fcb8686120623fd2399eb3b881c7fec6159ee47ee78c057da16b27f19513a9fb"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/components/MailRulesDialog.js",
+        "digest": "sha256:551685c04e99c1ebd6f5f3b833663ee88547d9465ac7e400ba8748a2eddf3591"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/components/MailSettingsDialog.js",
+        "digest": "sha256:f5a603cd1b7c85f85233631e0a29bb602d8fd0c6de663cf82219326caa864f8e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/components/MailSidebar.js",
+        "digest": "sha256:40551208a7fcb04297ba72dd07daa982651e47f9d0d764f02681ad444fbf5335"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/composerMenu.js",
+        "digest": "sha256:3e048d21043213892f5d22e150af2318b19f0272427fb17e686e29356c39bf84"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/mail-layout.js",
+        "digest": "sha256:a7c6753ba677601bffd409e3931b86db68fb28c440a4ec198a02c6c615ad57ca"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/mailSafety.js",
+        "digest": "sha256:9fcb58f0d3f7ac0f92fc8814f30330796928646d2099009fdda3d43dfe759b2f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/printMail.js",
+        "digest": "sha256:7429c3efc0b908d4df9e2867ff28317ef2e50aa18cee8cc4f7bd346cc4edb308"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/searchText.js",
+        "digest": "sha256:ecb86250a45b881e689040151242f4470811546c443aa965162a8ca24268417e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/sendLater.js",
+        "digest": "sha256:534409f9dc63f6679c25ece18159a6c31c0121f19d885f6eff7a255df0a9791c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/signature.js",
+        "digest": "sha256:3526dd19d3f70214fbb01859698ff05e9e7b70a5e2cdba8dd6b7c27ad01567b1"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/templates.js",
+        "digest": "sha256:cd04733715aa224070149ed0c7abcf1925d53cde08fc1d209bfabcb7a1d7b7b3"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/mail/src/client/unsubscribe.js",
+        "digest": "sha256:4202ef022124d0be8f03fad1acd6b9207dc12ce3e3afe6f6a8e230f0c3eafb7d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/MailAttachmentStore.js",
+        "digest": "sha256:5da14ae4dbe0bd1254f54665afec1cd3ef1c364d7b4094a4b60545999ea82756"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/MailChanges.js",
+        "digest": "sha256:5c797a4731c74729025482a9dc7f556ff6f1e99ac02ea5cc70e307db235ae53b"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/MailOutbox.js",
+        "digest": "sha256:1115b13366c59da3e41a2463be3b351b328bf39b8c64cb02b7597f8fc2781b6f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/MailRules.js",
+        "digest": "sha256:c92f85281472ecaf73dfd653900f289c4ebbf5fe39889d106d8a308c145bb876"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/MailSqliteDatabase.js",
+        "digest": "sha256:bbb3ffba806f41418a153e6f7f0613b8dd92dcb9c0c19dddf8ea9dae31363247"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/MailStorage.js",
+        "digest": "sha256:d941a8801d826ffc4819bab036103d1c648dedc5a61bbb0cd7f1ec80ee523955"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/MailSync.js",
+        "digest": "sha256:8cb092c611924be7c57f8e871264fea3275ea9d903ae5ff07429cc78bf86cc15"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/ReceivedMails.js",
+        "digest": "sha256:42093fa7757ccd8b8a1e2753562cdb48a49f4fc78bb61760222df02d44a055f7"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/listUnsubscribe.js",
+        "digest": "sha256:7e7dfa05532f34834d6c8b4dacaa29a13aeb5a4f47201ec6b355490155c28c02"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/mailFile.js",
+        "digest": "sha256:5037dac65fa3eb2273fd6ced4a37050dd6794f5713f7861e553c6a999d921976"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/mailSearch.js",
+        "digest": "sha256:2766da9601fdf99488a97989c6057b29b2ca748f27343e242f7751dd14eb3bf6"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/mailText.js",
+        "digest": "sha256:d288456aaa453ae4c51345fd0ae700216a7904be7a36980a312181fa4676b8ed"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/mimeMessage.js",
+        "digest": "sha256:841bfd710ecc402da583d4e75e4789e83250cc06d2d906f5e4291008239c033a"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/receiveReasons.js",
+        "digest": "sha256:cff21cd40513f3d64e4fe7bfded09f18d81efd1a9f87f93d23647c1362021576"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/saveToDownloads.js",
+        "digest": "sha256:b874212816580f4845892b4e0299cc1d069704bee0339afc84a7e54f9dc958fb"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/mail/smtpSend.js",
+        "digest": "sha256:05473a25fdfd91b45007f5cefa70d2306b60d55e6cdb6eae8b544b456892ad3f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/MailRpc.js",
+        "digest": "sha256:209eaf98de1208e0cf212ee02378c1a276cf8176bdb04abb1d03bb748ea51784"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/UnifiedMailService.js",
+        "digest": "sha256:9e6a211063500d04f6801a65e26051e0aea7825fe75cba26fcd20e7af13df6c5"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "message-open",
+        "summary": "Show one mail in the Mail window, as clicking it does; it is marked as read.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.message.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.message.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/message-open.json"
+      },
+      {
+        "id": "reply-open",
+        "summary": "Open an answer to a mail in the composer, as Reply, Reply All and Forward do: people, subject, the quoted mail and, for forward, its files are filled in.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.reply.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.reply.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/reply-open.json"
+      },
+      {
+        "id": "send-mail",
+        "summary": "Send an email, or with sendAt (ISO time with its zone, within a year) later: it waits in the Outbox, and this computer has to be on then, with the person signed in; say so.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.sendMail"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.sendMail"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-outbox.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/send-mail.json"
+      },
+      {
+        "id": "compose-open",
+        "summary": "Open a blank local composer through the same callback as New Message.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.compose.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.compose.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-component.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/compose-open.json"
+      },
+      {
+        "id": "search-set",
+        "summary": "Search the open mailbox, as typing in the title bar's search does (from:, to:, cc:, subject:, filename:, larger:5M, is:unread, has:attachment, in:sent, label: and a minus before a word work).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.search.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.search.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-component.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/search-set.json"
+      },
+      {
+        "id": "flag-mail",
+        "summary": "Update read, starred, or archive flags on a message",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.setFlags"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.setFlags"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-provider-first.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/flag-mail.json"
+      },
+      {
+        "id": "trash-conversation",
+        "summary": "Move a whole conversation to Trash, on the mail server too.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteThread"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteThread"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/trash-conversation.json"
+      },
+      {
+        "id": "restore-mails",
+        "summary": "Restore messages from trash back to the inbox, on the provider first.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.restoreMessages"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.restoreMessages"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/restore-mails.json"
+      },
+      {
+        "id": "filter-all",
+        "summary": "Show all mails of the open list.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.filter.all"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.filter.all"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/filter-all.json"
+      },
+      {
+        "id": "filter-starred",
+        "summary": "Show only starred mails.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.filter.starred"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.filter.starred"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/filter-starred.json"
+      },
+      {
+        "id": "filter-unread",
+        "summary": "Show only unread mails.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.filter.unread"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.filter.unread"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/filter-unread.json"
+      },
+      {
+        "id": "selection-all",
+        "summary": "Mark every row of the open list.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.selection.all"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.selection.all"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/selection-all.json"
+      },
+      {
+        "id": "selection-clear",
+        "summary": "Unmark every row.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.selection.clear"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.selection.clear"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/selection-clear.json"
+      },
+      {
+        "id": "settings",
+        "summary": "Open Signature and Sending from the menu.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.settings"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.settings"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/settings.json"
+      },
+      {
+        "id": "sync",
+        "summary": "Check every account for new mail from the menu.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.sync"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.sync"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/sync.json"
+      },
+      {
+        "id": "theme-toggle",
+        "summary": "Change the background of the reading pane.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.theme.toggle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.theme.toggle"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/theme-toggle.json"
+      },
+      {
+        "id": "rules",
+        "summary": "Open Rules from the menu.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.rules"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.rules"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/rules.json"
+      },
+      {
+        "id": "print",
+        "summary": "Open the print window for the open conversation from the menu.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.print"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.print"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/print.json"
+      },
+      {
+        "id": "attachment-save",
+        "summary": "Save a file of a mail to Downloads, as clicking it in the mail does.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.attachment.save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.attachment.save"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/attachment-save.json"
+      },
+      {
+        "id": "composer-attach",
+        "summary": "Attach a file from the home folder to the open draft, as the Attach button does.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.attach"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.attach"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-attach.json"
+      },
+      {
+        "id": "composer-attachment-remove",
+        "summary": "Take a file off the open draft by its name, as its ✕ does.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.attachment.remove"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.attachment.remove"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-attachment-remove.json"
+      },
+      {
+        "id": "composer-close",
+        "summary": "Save the open draft and close the composer, as its ✕ or Escape does.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-close.json"
+      },
+      {
+        "id": "composer-discard",
+        "summary": "Discard the open draft, as the composer's bin button does: it closes and the draft goes to Trash, where it can be restored.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.discard"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.discard"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-discard.json"
+      },
+      {
+        "id": "composer-read",
+        "summary": "Read the open composer's draft as the person sees it: its draftId and account, recipients (To, Cc, Bcc), attached files, subject and the text written so far (up to 8000 characters; bodyHtml too when it is formatted).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.read"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.read"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-read.json"
+      },
+      {
+        "id": "composer-recipients-set",
+        "summary": "Set who the open draft goes to: each list given (to, cc, bcc; email addresses) replaces that field, a list left out stays as it is.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.recipients.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.recipients.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-recipients-set.json"
+      },
+      {
+        "id": "composer-sender-set",
+        "summary": "Choose the account the open draft is sent from, as From does; the signature follows.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.sender.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.sender.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-sender-set.json"
+      },
+      {
+        "id": "composer-signature-set",
+        "summary": "Choose the signature of the open draft, as the composer's Signature menu does.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.signature.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.signature.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-signature-set.json"
+      },
+      {
+        "id": "composer-template-insert",
+        "summary": "Put a saved template into the open draft, as choosing it under Templates does.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.template.insert"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.template.insert"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-template-insert.json"
+      },
+      {
+        "id": "composer-write",
+        "summary": "Replace the open composer's text (and its subject when given) with the finished draft, as typing would; the draft is saved, never sent.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.composer.write"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.composer.write"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/composer-write.json"
+      },
+      {
+        "id": "conversation-print",
+        "summary": "Open the system's print window for the open conversation.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.conversation.print"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.conversation.print"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/conversation-print.json"
+      },
+      {
+        "id": "draft-open",
+        "summary": "Open a saved draft in the composer where it was left, as clicking it in Drafts does.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.draft.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.draft.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/draft-open.json"
+      },
+      {
+        "id": "folder-open",
+        "summary": "Show a folder in the Mail window, as clicking it in the sidebar does.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.folder.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.folder.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/folder-open.json"
+      },
+      {
+        "id": "list-older",
+        "summary": "Load older mail into the open list, as the button at its end does: from this computer first, then from the mail servers.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.list.older"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.list.older"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/list-older.json"
+      },
+      {
+        "id": "message-save",
+        "summary": "Save the open mail as a file (.eml) in Downloads, with its files.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.message.save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.message.save"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/message-save.json"
+      },
+      {
+        "id": "pictures-show",
+        "summary": "Load the remote pictures of the open conversation, as Load Once does; always true also loads them from now on for mails of this sender.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.pictures.show"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.pictures.show"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/pictures-show.json"
+      },
+      {
+        "id": "rules-open",
+        "summary": "Open Rules: what happens by itself with new mails, and what the rules did.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.rules.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.rules.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/rules-open.json"
+      },
+      {
+        "id": "selection-set",
+        "summary": "Mark rows of the open list, as their checkboxes do: rows all or none, or exactly the messageIds given.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.selection.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.selection.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/selection-set.json"
+      },
+      {
+        "id": "send-undo",
+        "summary": "Take back the mail that was just sent from the composer, as the Undo button does; it opens again as a draft.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.send.undo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.send.undo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-signature-undo.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/send-undo.json"
+      },
+      {
+        "id": "settings-open",
+        "summary": "Open Signature and Sending: the signature of each account and how long Send can be undone.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.settings.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.settings.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/settings-open.json"
+      },
+      {
+        "id": "sync-now",
+        "summary": "Check every mail account for new mail now, as the title bar's Sync button does; resolves once the check has finished.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.sync.now"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.sync.now"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/sync-now.json"
+      },
+      {
+        "id": "view-set",
+        "summary": "Change how the Mail window shows things, as its own buttons do; only what is given changes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "mail.view.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "mail.view.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/view-set.json"
+      },
+      {
+        "id": "read-folders",
+        "summary": "Get unified inbox summaries, virtual metrics, and per-account status",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.getInboxes"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.getInboxes"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/read-folders.json"
+      },
+      {
+        "id": "read-mails",
+        "summary": "Your emails, newest first, across every account (or one accountId/folderId): each one's sender, subject, date and a preview.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.getMessages"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.getMessages"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-search.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/read-mails.json"
+      },
+      {
+        "id": "read-mail",
+        "summary": "One email in full (its body), by messageId from getMessages",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.getMessage"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.getMessage"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-receiving-imap.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/read-mail.json"
+      },
+      {
+        "id": "read-conversation",
+        "summary": "The mails of a conversation, oldest first, without those in Trash; inTrash gives only those in Trash.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.getThread"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.getThread"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/read-conversation.json"
+      },
+      {
+        "id": "search-mail",
+        "summary": "Search every email, also older ones that are only on the mail server: words, \"exact words\", -without, from:, to:, cc:, subject:, has:attachment, filename:, larger:5M, smaller:, is:unread, is:read, is:starred, after:2026-01-31, before:, in: (inbox, sent, drafts, archive, trash, spam, snoozed, all, anywhere, or a folder by name), label:; a minus before any of them for not.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.searchMail"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.searchMail"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-search.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/search-mail.json"
+      },
+      {
+        "id": "save-draft",
+        "summary": "Save a draft email (a new one, or an existing one by draftId): recipients, subject, text and files (attachments: [{path}] from the home folder).",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.saveDraft"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.saveDraft"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-drafts.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/save-draft.json"
+      },
+      {
+        "id": "flag-mails",
+        "summary": "Batch update flags on multiple messages, on the provider first.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.batchSetFlags"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.batchSetFlags"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-provider-first.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/flag-mails.json"
+      },
+      {
+        "id": "move-mails",
+        "summary": "Move messages to inbox, archive, trash, spam (report as spam) or a folder of their account (its id from getInboxes), on the provider first (archive removes them from the provider's inbox).",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.moveMessages"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.moveMessages"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/move-mails.json"
+      },
+      {
+        "id": "trash-mail",
+        "summary": "Move a mail to Trash, on the mail server too.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteMessage"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteMessage"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/trash-mail.json"
+      },
+      {
+        "id": "delete-mails",
+        "summary": "Batch trash multiple messages (on the provider first), or with permanent delete them for good, there and here.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.batchDeleteMessages"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.batchDeleteMessages"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/delete-mails.json"
+      },
+      {
+        "id": "create-folder",
+        "summary": "Create a folder in an email account (a label in Gmail), on the mail server.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.createFolder"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.createFolder"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/create-folder.json"
+      },
+      {
+        "id": "delete-folder",
+        "summary": "Delete a folder of an email account, on the mail server: a Gmail label at once (its emails stay), any other folder only when it is empty.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteFolder"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteFolder"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/delete-folder.json"
+      },
+      {
+        "id": "empty-folder",
+        "summary": "Delete for good every email in Trash or in Spam, of one accountId or all accounts, also on the mail server.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.emptyFolder"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.emptyFolder"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/empty-folder.json"
+      },
+      {
+        "id": "block-sender",
+        "summary": "Block a sender: new mails from this exact address go to Spam when this computer checks for mail.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.blockSender"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.blockSender"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-block-sender.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/block-sender.json"
+      },
+      {
+        "id": "unblock-sender",
+        "summary": "Let mails from a blocked sender into the inbox again",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.unblockSender"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.unblockSender"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-block-sender.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/unblock-sender.json"
+      },
+      {
+        "id": "snooze-mails",
+        "summary": "Snooze emails: their conversations leave the inbox and come back at until (ISO time with its zone, within a year) with a notice.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.snoozeMails"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.snoozeMails"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-snooze.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/snooze-mails.json"
+      },
+      {
+        "id": "unsubscribe",
+        "summary": "Leave the mailing list of an email.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.unsubscribe"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.unsubscribe"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-unsubscribe.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/unsubscribe.json"
+      },
+      {
+        "id": "read-outbox",
+        "summary": "The emails that are not sent yet: each one's draft, status (waiting = goes by itself at its time or when it can, failed = needs a correction, uncertain = may have arrived, sending) and the reason.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.getOutbox"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.getOutbox"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-outbox.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/read-outbox.json"
+      },
+      {
+        "id": "retry-outbox",
+        "summary": "Send the emails in the Outbox now: one by id, or without an id every one that did not go (then the list comes back).",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.retryOutbox"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.retryOutbox"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-outbox.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/retry-outbox.json"
+      },
+      {
+        "id": "edit-outbox",
+        "summary": "Take an email out of the Outbox back to Drafts, to correct it; returns its draftId.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.editOutbox"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.editOutbox"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-outbox.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/edit-outbox.json"
+      },
+      {
+        "id": "discard-outbox",
+        "summary": "Cancel an email in the Outbox: it is not sent any more and goes to Trash.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.discardOutbox"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.discardOutbox"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-outbox.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/discard-outbox.json"
+      },
+      {
+        "id": "mark-outbox-sent",
+        "summary": "Say that an Outbox email with status uncertain did arrive: it moves to Sent and is not sent again.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.markOutboxSent"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.markOutboxSent"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-outbox.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/mark-outbox-sent.json"
+      },
+      {
+        "id": "read-rules",
+        "summary": "The person's mail rules (rules) and the last things they did, newest first (done: at, rule, subject, from, did, to, failed)",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.getRules"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.getRules"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-rules.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/read-rules.json"
+      },
+      {
+        "id": "preview-rule",
+        "summary": "Which mails in the inbox a mail rule would be for ({ count, more, messages }); changes nothing.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.previewRule"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.previewRule"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-rules.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/preview-rule.json"
+      },
+      {
+        "id": "save-rule",
+        "summary": "Make a mail rule, or change the one with this id.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.saveRule"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.saveRule"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-rules.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/save-rule.json"
+      },
+      {
+        "id": "delete-rule",
+        "summary": "Delete a mail rule by its id; mails it moved stay where they are",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteRule"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteRule"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-rules.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/delete-rule.json"
+      },
+      {
+        "id": "undo-rule",
+        "summary": "Undo one thing a mail rule did (id from getRules().done): the mail is in the inbox again, unread and without its star, as far as the rule changed that.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.undoRule"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.undoRule"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-rules.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/undo-rule.json"
+      },
+      {
+        "id": "read-templates",
+        "summary": "The texts the person keeps for later mails (templates): id, name, subject and bodyHtml of each",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.getTemplates"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.getTemplates"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-templates.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/read-templates.json"
+      },
+      {
+        "id": "save-template",
+        "summary": "Keep a text for later mails under a name (bodyText: plain text), or replace the one with this id",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.saveTemplate"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.saveTemplate"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-templates.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/save-template.json"
+      },
+      {
+        "id": "delete-template",
+        "summary": "Delete a mail template by its id",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteTemplate"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.deleteTemplate"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-templates.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/delete-template.json"
+      },
+      {
+        "id": "read-mail-settings",
+        "summary": "The signature of each email account (signatures, by accountId; moreSignatures: others the person can choose, as { name, text }), the blocked senders (blocked), and the seconds a mail sent from the Mail window can be undone (undoSeconds, 0 is off)",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.getMailSettings"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.getMailSettings"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-templates.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/read-mail-settings.json"
+      },
+      {
+        "id": "set-mail-settings",
+        "summary": "Set the signature of an email account (plain text, several lines; empty removes it; needs accountId), its other signatures (moreSignatures, the whole list), or how long Send can be undone (undoSeconds: 0, 5, 10 or 30)",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.setMailSettings"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.setMailSettings"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-templates.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/set-mail-settings.json"
+      },
+      {
+        "id": "read-mail-file",
+        "summary": "Read an email kept as a file (.eml): who, subject, date, text and the names of its files.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.readMailFile"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.readMailFile"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-file.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/read-mail-file.json"
+      },
+      {
+        "id": "save-mail-file-attachment",
+        "summary": "Save a file of an email that is kept as a file (.eml) to the Downloads folder (index: its place in readMailFile's attachments, from 0).",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MailRpc.saveMailFileAttachment"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MailRpc.saveMailFileAttachment"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/mail-file.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Mail/save-mail-file-attachment.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Generic menu transport; the jobs are named by their own commands.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true,
+        "reason": "It reports that a menu entry was chosen and nothing about the result."
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "bun",
+          "test",
+          "--isolate",
+          "--timeout",
+          "60000",
+          "./subsystems/web-runtime/apps/mail/tests/mail-component.test.js",
+          "./subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+          "./subsystems/web-runtime/apps/mail/tests/mail-signature-undo.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/goes-along.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-block-sender.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-drafts.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-file.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-outbox.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-provider-first.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-receiving-imap.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-rules.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-search.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-snooze.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-templates.test.js",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/mail-unsubscribe.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/mail/tests/mail-component.test.js",
+          "subsystems/web-runtime/apps/mail/tests/mail-everyday.test.js",
+          "subsystems/web-runtime/apps/mail/tests/mail-signature-undo.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/goes-along.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-block-sender.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-drafts.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-file.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-folders.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-outbox.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-provider-first.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-receiving-imap.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-rules.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-search.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-snooze.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-templates.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/mail-unsubscribe.test.js",
+          "subsystems/web-runtime/apps/mail/tests/helpers/composer-screen.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/helpers/mail-service.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/helpers/fake-imap.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/helpers/fake-smtp.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "message-open",
+          "reply-open",
+          "send-mail",
+          "compose-open",
+          "search-set",
+          "flag-mail",
+          "trash-conversation",
+          "restore-mails",
+          "filter-all",
+          "filter-starred",
+          "filter-unread",
+          "selection-all",
+          "selection-clear",
+          "settings",
+          "sync",
+          "theme-toggle",
+          "rules",
+          "print",
+          "attachment-save",
+          "composer-attach",
+          "composer-attachment-remove",
+          "composer-close",
+          "composer-discard",
+          "composer-read",
+          "composer-recipients-set",
+          "composer-sender-set",
+          "composer-signature-set",
+          "composer-template-insert",
+          "composer-write",
+          "conversation-print",
+          "draft-open",
+          "folder-open",
+          "list-older",
+          "message-save",
+          "pictures-show",
+          "rules-open",
+          "selection-set",
+          "send-undo",
+          "settings-open",
+          "sync-now",
+          "view-set",
+          "read-folders",
+          "read-mails",
+          "read-mail",
+          "read-conversation",
+          "search-mail",
+          "save-draft",
+          "flag-mails",
+          "move-mails",
+          "trash-mail",
+          "delete-mails",
+          "create-folder",
+          "delete-folder",
+          "empty-folder",
+          "block-sender",
+          "unblock-sender",
+          "snooze-mails",
+          "unsubscribe",
+          "read-outbox",
+          "retry-outbox",
+          "edit-outbox",
+          "discard-outbox",
+          "mark-outbox-sent",
+          "read-rules",
+          "preview-rule",
+          "save-rule",
+          "delete-rule",
+          "undo-rule",
+          "read-templates",
+          "save-template",
+          "delete-template",
+          "read-mail-settings",
+          "set-mail-settings",
+          "read-mail-file",
+          "save-mail-file-attachment"
+        ],
+        "timeoutMs": 600000
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "mail/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/mail/tests/live/everyday.live.mjs",
+          "subsystems/web-runtime/apps/mail/tests/helpers/live-mailbox.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/helpers/fake-imap.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/helpers/fake-smtp.js",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/just/test-app-script.sh"
+        ],
+        "jobs": [
+          "message-open",
+          "reply-open",
+          "send-mail",
+          "compose-open",
+          "search-set",
+          "flag-mail",
+          "trash-conversation",
+          "restore-mails"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "timeoutMs": 900000
+      },
+      {
+        "id": "other-jobs",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "mail/tests/live/other-jobs.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/mail/tests/live/other-jobs.live.mjs",
+          "subsystems/web-runtime/apps/mail/tests/helpers/live-mailbox.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/helpers/fake-imap.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/helpers/fake-smtp.js",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/just/test-app-script.sh"
+        ],
+        "jobs": [
+          "filter-all",
+          "filter-starred",
+          "filter-unread",
+          "selection-all",
+          "selection-clear",
+          "settings",
+          "sync",
+          "theme-toggle",
+          "rules",
+          "print",
+          "attachment-save",
+          "composer-attach",
+          "composer-attachment-remove",
+          "composer-close",
+          "composer-discard",
+          "composer-read",
+          "composer-recipients-set",
+          "composer-sender-set",
+          "composer-signature-set",
+          "composer-template-insert",
+          "composer-write",
+          "conversation-print",
+          "draft-open",
+          "folder-open",
+          "list-older",
+          "message-save",
+          "pictures-show",
+          "rules-open",
+          "selection-set",
+          "send-undo",
+          "settings-open",
+          "sync-now",
+          "view-set",
+          "read-folders",
+          "read-mails",
+          "read-mail",
+          "read-conversation",
+          "search-mail",
+          "save-draft",
+          "flag-mails",
+          "move-mails",
+          "trash-mail",
+          "delete-mails",
+          "create-folder",
+          "delete-folder",
+          "empty-folder",
+          "block-sender",
+          "unblock-sender",
+          "snooze-mails",
+          "unsubscribe",
+          "read-outbox",
+          "retry-outbox",
+          "edit-outbox",
+          "discard-outbox",
+          "mark-outbox-sent",
+          "read-rules",
+          "preview-rule",
+          "save-rule",
+          "delete-rule",
+          "undo-rule",
+          "read-templates",
+          "save-template",
+          "delete-template",
+          "read-mail-settings",
+          "set-mail-settings",
+          "read-mail-file",
+          "save-mail-file-attachment"
+        ],
+        "gates": [
+          "semantic",
+          "verification",
+          "cleanup"
+        ],
+        "timeoutMs": 900000
+      },
+      {
+        "id": "failure-reopen",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "mail/tests/live/failure-reopen.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/mail/tests/live/failure-reopen.live.mjs",
+          "subsystems/web-runtime/apps/mail/tests/helpers/live-mailbox.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/helpers/fake-imap.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/helpers/fake-smtp.js",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/just/test-app-script.sh"
+        ],
+        "jobs": [
+          "filter-all",
+          "filter-starred",
+          "filter-unread",
+          "selection-all",
+          "selection-clear",
+          "settings",
+          "sync",
+          "theme-toggle",
+          "rules",
+          "print",
+          "attachment-save",
+          "composer-attach",
+          "composer-attachment-remove",
+          "composer-close",
+          "composer-discard",
+          "composer-read",
+          "composer-recipients-set",
+          "composer-sender-set",
+          "composer-signature-set",
+          "composer-template-insert",
+          "composer-write",
+          "conversation-print",
+          "draft-open",
+          "folder-open",
+          "list-older",
+          "message-save",
+          "pictures-show",
+          "rules-open",
+          "selection-set",
+          "send-undo",
+          "settings-open",
+          "sync-now",
+          "view-set",
+          "read-folders",
+          "read-mails",
+          "read-mail",
+          "read-conversation",
+          "search-mail",
+          "save-draft",
+          "flag-mails",
+          "move-mails",
+          "trash-mail",
+          "delete-mails",
+          "create-folder",
+          "delete-folder",
+          "empty-folder",
+          "block-sender",
+          "unblock-sender",
+          "snooze-mails",
+          "unsubscribe",
+          "read-outbox",
+          "retry-outbox",
+          "edit-outbox",
+          "discard-outbox",
+          "mark-outbox-sent",
+          "read-rules",
+          "preview-rule",
+          "save-rule",
+          "delete-rule",
+          "undo-rule",
+          "read-templates",
+          "save-template",
+          "delete-template",
+          "read-mail-settings",
+          "set-mail-settings",
+          "read-mail-file",
+          "save-mail-file-attachment"
+        ],
+        "gates": [
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "timeoutMs": 900000
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.Mail"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "verification",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "sync-now"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Mail"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "rules-open",
+          "settings-open",
+          "save-draft",
+          "delete-folder"
+        ]
+      },
+      {
+        "id": "live-hands",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "mail/tests/live/hands.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/mail/tests/live/hands.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative"
+        ],
+        "jobs": [
+          "filter-all",
+          "filter-starred",
+          "filter-unread",
+          "selection-all",
+          "selection-clear",
+          "settings",
+          "sync",
+          "theme-toggle",
+          "rules",
+          "print",
+          "attachment-save",
+          "composer-attach",
+          "composer-attachment-remove",
+          "composer-close",
+          "composer-discard",
+          "composer-read",
+          "composer-recipients-set",
+          "composer-sender-set",
+          "composer-signature-set",
+          "composer-template-insert",
+          "composer-write",
+          "conversation-print",
+          "draft-open",
+          "folder-open",
+          "list-older",
+          "message-save",
+          "pictures-show",
+          "rules-open",
+          "selection-set",
+          "send-undo",
+          "settings-open",
+          "sync-now",
+          "view-set",
+          "read-folders",
+          "read-mail",
+          "read-conversation",
+          "search-mail",
+          "save-draft",
+          "flag-mails",
+          "move-mails",
+          "trash-mail",
+          "delete-mails",
+          "create-folder",
+          "delete-folder",
+          "empty-folder",
+          "block-sender",
+          "unblock-sender",
+          "snooze-mails",
+          "unsubscribe",
+          "read-outbox",
+          "retry-outbox",
+          "edit-outbox",
+          "discard-outbox",
+          "read-rules",
+          "preview-rule",
+          "save-rule",
+          "delete-rule",
+          "undo-rule",
+          "read-templates",
+          "save-template",
+          "delete-template",
+          "read-mail-settings",
+          "set-mail-settings",
+          "read-mail-file",
+          "save-mail-file-attachment"
+        ]
+      }
+    ]
+  }
+}

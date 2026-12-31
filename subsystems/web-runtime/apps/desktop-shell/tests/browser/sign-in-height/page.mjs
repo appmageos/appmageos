@@ -3,6 +3,7 @@
 // recovery-key link). No server and no component runtime: only the layout is under test.
 // Used by sign-in-height.test.js (static) and measure.mjs (a real WebKit renders it).
 import { readFile } from "node:fs/promises";
+import { HIDE_WEBKIT_CAPS_LOCK_SIGN } from "../../../src/client/OneCapsLockSign.js";
 
 const HERE = new URL("./", import.meta.url);
 const SHELL = new URL("../../../src/client/components/login/OsLoginShell.js", HERE);
@@ -21,7 +22,8 @@ export async function shellParts(source) {
   const s0 = source.indexOf("OsLoginShell.styles = `");
   const s1 = source.indexOf("`;", s0);
   if (s0 < 0 || s1 < 0) throw new Error("OsLoginShell.styles not found");
-  const styles = source.slice(s0 + "OsLoginShell.styles = `".length, s1);
+  const styles = source.slice(s0 + "OsLoginShell.styles = `".length, s1)
+    .replace("${HIDE_WEBKIT_CAPS_LOCK_SIGN}", HIDE_WEBKIT_CAPS_LOCK_SIGN);
   return { markup, styles };
 }
 

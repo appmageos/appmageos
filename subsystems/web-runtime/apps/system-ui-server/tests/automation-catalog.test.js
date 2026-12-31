@@ -175,7 +175,7 @@ test("catalog creates deterministic digest-bound action plans without execution"
   assert.deepEqual(first.effects, ["read"]);
   assert.deepEqual(first.permissions, ["settings.read"]);
   assert.equal(first.maximumCalls, 1);
-  assert.equal(first.executionContext.uid, 1000);
+  assert.equal(first.executionContext.uid, process.getuid());
   assert.match(first.digest, /^sha256:[a-f0-9]{64}$/u);
   await assert.rejects(
     catalog.plan("system:org.appmage.settings.read-theme", { unexpected: true }, environment),

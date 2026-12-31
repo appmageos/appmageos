@@ -30,12 +30,15 @@ export function allowedByRules(profile, toolName, args, { homeDir = "/", files =
  * @param {object} profile        the conversation's profile: its protected files hold here too
  * @param {object[]} timed        the rules of the live "Allow for 15 minutes" answers
  * @param {Function} upFront      (gate) => the approval given up front for this very call, or null
- * @returns {{source:"timed"|"pre-approved"}|null}
+ * @param {Function} folder       () => whether a yes for this task covers the folder of the file it changes (ReplacedFiles.js)
+ * @returns {{source:"timed"|"pre-approved"|"folder"}|null}
  */
-export function earlierYes({ toolName, args, permission, operationRisk = null, profile = null, timed = [], upFront = () => null, homeDir = "/" }) {
+export function earlierYes({ toolName, args, permission, operationRisk = null, profile = null, timed = [], upFront = () => null, folder = () => false, homeDir = "/" }) {
   if (!["ask", "review"].includes(permission?.decision) || permission.everyTime) return null;
   const gate = permission.source === "gate";
   if (!gate && timedYes({ toolName, args, permission, operationRisk, profile, timed, homeDir })) return { source: "timed" };
+  // Only what is asked for its class: a rule, a protected file or a place outside the home folder is asked about by itself.
+  if (["risk", "category"].includes(permission.source) && folder()) return { source: "folder" };
   return upFront(gate) ? { source: "pre-approved" } : null;
 }
 

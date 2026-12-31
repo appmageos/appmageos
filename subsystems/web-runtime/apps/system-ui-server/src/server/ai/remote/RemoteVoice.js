@@ -10,6 +10,9 @@
 //
 // It is the same SocketVoiceSession the Assistant window's "webaudio" transport uses; only its
 // socket is this channel. One voice session per channel.
+//
+// It goes on while the computer's screen is locked: the microphone is the phone's own. What makes it such a
+// conversation is this channel, which only the bridge opens, never a field of a request. It ends with the channel.
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import { SocketVoiceSession } from "../../core/voice/SocketVoiceSession.js";
 import { resolveRealtimeVoiceAgentConfig } from "../resolveRealtimeVoiceAgentConfig.js";
@@ -43,18 +46,22 @@ export class RemoteVoice extends BaseClass {
     this.sessionFactory = sessionFactory || ((...args) => new SocketVoiceSession(...args));
     this.session = null;
     this.muted = false;
+    this.attempt = 0;
   }
 
   get active() { return Boolean(this.session && !this.session.isStopped); }
 
   async start({ threadId = null, requestContext = null } = {}) {
     if (this.active) return { success: true, already: true };
+    const attempt = ++this.attempt;
     const service = await this.appServer.getService("AIAgentService");
     const settings = service?.settingsStore ? await service.settingsStore.read() : {};
     const agentConfig = await resolveRealtimeVoiceAgentConfig(service, settings);
+    if (attempt !== this.attempt) throw Object.assign(new Error("The connection ended."), { code: "CHANNEL_CLOSED" });
     const session = this.sessionFactory(this.appServer, this.socket, agentConfig, {
       threadId: threadId || "magelink-voice",
       source: "magelink",
+      remote: true, // the phone's microphone and loudspeaker: nothing is said aloud at the computer
       requestContext,
     });
     this.session = session;
@@ -91,6 +98,7 @@ export class RemoteVoice extends BaseClass {
   }
 
   async stop() {
+    this.attempt++; // a start still under way ends too
     const session = this.session;
     this.session = null;
     if (!session) return { success: true, stopped: false };

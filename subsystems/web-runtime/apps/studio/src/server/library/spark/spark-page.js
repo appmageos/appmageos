@@ -10,6 +10,7 @@
 //   - face: scripted emotions cross-faded, blinks on a seeded schedule, visemes from the voice line;
 //   - camera: framing presets (close-up, medium, full, wide) keyed over time, with orbit and dolly;
 //   - light: key, cool rim and soft fill; a contact shadow under the character; alpha everywhere else.
+// page-names: window document XMLHttpRequest OfflineAudioContext
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMHumanBoneName } from "@pixiv/three-vrm";

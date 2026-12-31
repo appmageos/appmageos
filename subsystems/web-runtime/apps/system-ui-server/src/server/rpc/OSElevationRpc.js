@@ -2,7 +2,7 @@ import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runti
 
 export default class OSElevationRpc extends BaseRpc {
   static agentScope = "global";
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "Return elevation capability state for the authenticated OS user.",
     schema: z.object({}).optional()
   })
@@ -39,7 +39,7 @@ export default class OSElevationRpc extends BaseRpc {
     return { revoked: await service.revokeElevation(elevationId) };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     description: "Revoke the caller's active elevation token and update the session broker.",
     schema: z.object({ elevationToken: z.string() })
   })

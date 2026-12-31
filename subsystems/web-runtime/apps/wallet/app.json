@@ -1,7 +1,13 @@
 {
   "schemaVersion": 1, "id": "org.appmage.Wallet", "kind": "app",
   "name": "Wallet", "icon": "appmage-wallet", "category": "Utilities",
-  "aliases": ["crypto", "payments", "cards"], "pinned": false,
+  "aliases": ["crypto", "payments", "cards"],
+  "searchWords": {
+    "es": ["pagos", "tarjetas", "cartera", "contraseñas"],
+    "ar": ["مدفوعات", "بطاقات", "محفظة", "كلمات المرور"],
+    "ta": ["கட்டணங்கள்", "அட்டைகள்", "வாலட்", "கடவுச்சொற்கள்"],
+    "hi": ["भुगतान", "कार्ड", "बटुआ", "पासवर्ड"]
+  }, "pinned": false,
   "launch": {"mode": "component", "route": "/wallet", "layout": "src/client/wallet-layout.js",
     "component": {"module": "src/client/components/OsWalletApp.js", "export": "OsWalletApp"}, "policy": "singleton"},
   "docs": "docs/index.md", "backend": {"mode": "none"}, "permissions": [],

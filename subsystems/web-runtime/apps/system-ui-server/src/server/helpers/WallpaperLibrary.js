@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
-import { BaseClass, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, childEnvironment, childInput } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { analyzePixels, chooseMatch, describeTraits, queryWords, SAMPLE_HEIGHT, SAMPLE_WIDTH, tagsFromWords } from "./wallpaper-traits.js";
 import { cachedUserDirectories } from "./user-dirs.js";
 import { BUNDLED_THEMES_DIR, themeFolders } from "./theme-files.js";
@@ -52,10 +52,7 @@ export function decodeThumbnail(source, { ffmpeg = "ffmpeg", timeoutMs = MEASURE
       if (code === 0 && out.length >= 3) resolve(out);
       else reject(new Error(`ffmpeg could not decode the picture (${code}): ${err.trim().slice(0, 200)}`));
     });
-    if (Buffer.isBuffer(source)) {
-      child.stdin.on("error", () => {});
-      child.stdin.end(source);
-    }
+    if (Buffer.isBuffer(source)) childInput(child).end(source);
   });
 }
 

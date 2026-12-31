@@ -1,17 +1,16 @@
 ---
 title: Scanner
-description: Discover document scanners and capture verified PNG artifacts.
+description: Scan pictures, or several pages into one PDF, with a scanner on this computer or the network.
 guide: user
-version: 0.2.0
-last_updated: 2026-10-14
+version: 0.4.0
+last_updated: 2026-12-23
 maturity: preview
 ---
 
 # Scanner
 
-Discover SANE document scanners, choose a device and supported resolution/color
-mode, then scan a page into Pictures/Scans. Webcam/V4L devices are excluded from
-document scanner discovery.
+Scan pictures, or several pages into one PDF, from the glass or a document feeder.
+Scans are saved in the Scans folder of your Pictures. Webcams are not shown as scanners.
 
 - [Usage and agent safety](usage.md)
 - [Development and tests](development.md)

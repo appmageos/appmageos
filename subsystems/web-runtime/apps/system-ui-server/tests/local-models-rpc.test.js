@@ -166,3 +166,27 @@ test("cancelDownload() stops a running or waiting download and the model goes ba
   assert.equal(orchestrator.registry.getState("qwen3-1.7b").state, "not-downloaded");
   assert.equal(emitted.at(-1).payload.state, "not-downloaded");
 });
+
+test("a model that is no longer offered is neither listed nor downloaded, but one already here stays listed and can be deleted", async () => {
+  let downloads = 0, deleted = null;
+  const make = (states) => fakeOrchestrator({ profile: T1_PROFILE, states, downloadImpl: async () => { downloads += 1; }, deleteImpl: async (entry) => { deleted = entry.id; } }).orchestrator;
+  assert.ok(!(await rpcWith(make({})).list()).models.some((m) => m.id === "piper-en-single"));
+  await assert.rejects(() => rpcWith(make({})).download({ id: "piper-en-single" }), /no longer offered/);
+  assert.equal(downloads, 0);
+
+  const rpc = rpcWith(make({ "piper-en-single": { state: "downloaded" } }));
+  const { models, defaultSet } = await rpc.list();
+  assert.deepEqual(models.find((m) => m.id === "piper-en-single").retired, { replacedBy: "piper-en-ljspeech" });
+  assert.equal(defaultSet.tts, "piper-en-ljspeech");
+  assert.equal(models.find((m) => m.id === "piper-en-ljspeech").retired, null);
+  await rpc.deleteModel({ id: "piper-en-single" });
+  assert.equal(deleted, "piper-en-single");
+});
+
+test("list() tells the licence, the training data and the limits of every model, and names the built-in ones", async () => {
+  const { models, builtIn } = await rpcWith(fakeOrchestrator({ profile: T1_PROFILE }).orchestrator).list();
+  for (const { id, rights } of [...models, ...builtIn]) assert.ok(rights?.license && rights.source && rights.data.about && Array.isArray(rights.limits), id);
+  assert.deepEqual(models.find((m) => m.id === "lfm2.5-1.2b-instruct").rights.limits.map((limit) => limit.kind), ["revenue"]);
+  assert.deepEqual(models.find((m) => m.id === "piper-en-ljspeech").rights.limits, []);
+  assert.ok(builtIn.some((m) => m.id === "silero-vad"));
+});

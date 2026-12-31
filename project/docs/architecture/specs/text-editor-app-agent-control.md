@@ -100,12 +100,14 @@ The domain wraps the live editor window and **delegates** to the shell's existin
 | :--- | :--- |
 | `text-editor.document.new`, `.open {path}` | Open: absolute path, supported extension, <=5 MB, checked with `FileManagerRpc.getFileMetadata` first so a missing file never raises a modal. Never writes. |
 | `document.save {filePath}` | Exact active path only; verified by reading the file back. |
-| `text-editor.tab.select / rename / close` | Close refuses unsaved changes unless `discardChanges: true`; a human closing a dirty tab keeps the Save / Don't Save dialog. |
+| `text-editor.tab.select / rename / close` | Close refuses unsaved changes unless `discardChanges: true` comes with the tab's `document` from `text-editor.state`; a human closing a dirty tab keeps the Save / Don't Save dialog. |
 | `text-editor.mode.set {mode}` | Rich text only for `.md/.mdx/.html/.htm`; verified by the mounted engine. |
-| `text-editor.append-plain-text {text}` | 1-8192 chars, literal. |
+| `text-editor.append-plain-text {text, path?}` | 1-8192 chars, literal. |
+| `text-editor.disk-change.reload {document}` / `keep {path, diskVersion, tabId?}` / `compare {tabId?}` | The three choices of the bar when a file changed on disk under unsaved edits on the same lines. Reload and Keep Mine are `destructive` (each gives up one version), Compare opens the version on disk in a tab without a file. |
+| `text-editor.document.save-as {filePath, replace?, document?}` | Refuses a file that is there; `replace: true` replaces it, needs `document` and is asked about as losing something (`loses`). |
 | `text-editor.find`, `.search.set-open`, `.search.options`, `.search.navigate`, `.search.replace` | Literal search; match case and whole word only; replace is source-code mode, current or all, literal replacement, verified against the expected buffer. |
-| `text-editor.edit.undo / redo` | Verified by the buffer actually changing. |
-| `text-editor.format.toggle` | bold, italic, underline, strike, code, codeBlock, h1-h3, lists, blockquote, hr; verified by document JSON change, or an actual inline stored-mark flip at a collapsed cursor. |
+| `text-editor.edit.undo / redo {path?}` | Verified by the buffer actually changing. |
+| `text-editor.format.toggle {format, tabId?, path?}` | bold, italic, underline, strike, code, codeBlock, h1-h3, lists, blockquote, hr; verified by document JSON change, or an actual inline stored-mark flip at a collapsed cursor. |
 
 States: `text-editor.state` (tabs <=64, active tab, search summary, cursor, document size, terminal drawer flag; no text) and `text-editor.buffer {from?, length<=4096}` (explicit bounded slice of the live buffer).
 
@@ -133,14 +135,18 @@ E1 word wrap threw (`lineWrapping.reconfigure` does not exist); it now remounts 
 Typing into the CodeMirror surface is exercised live through the browser's own input path (`execCommand('insertText')` on the focused `.cm-content`): the text reaches the buffer, makes the tab dirty without touching the file, and the Save button then writes it. Typing into the rich-text (TipTap) surface is not exercised.
 
 
-The human file picker and replacing Save As are human-only. Regular-expression matching and the terminal drawer's
-visibility and lifetime are agent commands since 2026-10-13 (below); typing into or reading the drawer terminal is not. Save As has a create-only semantic command `text-editor.document.save-as { filePath }` (absolute path, supported extension, `FileManagerRpc.writeFileVerified` with `createOnly`, content read back before the tab is bound); replacing an existing file still needs the human picker. Inventory: 19 jobs, one per Feature command, with the human-only items listed as unsupported. E2 (modal on failed open in the base) and E5 (restore storage) are shared-base tasks. TextAlign needs a vendor-bundle rebuild. E6 (fixed on host): `OsTextEditorApp.runCommand` used to give up on a busy contract after 3 s and drop the human action with only a log line; human actions are now serialized through an ordered promise queue that waits up to 25 s (mock-timer regression fails on the old code). **F1 (fixed on host):** `text-editor.format.toggle` with an inline format (bold, italic, underline, strike, code) on a collapsed cursor only flips the stored marks, so the document JSON does not change and the verifier used to fail. The verifier now accepts a flipped `editor.isActive(mark)` for a collapsed cursor with an inline mark (evidence: `jsonChanged`, `storedMarkFlipped`, `collapsedSelection`, `activeBefore`, `activeAfter`); a real selection and every block format (h1-h3, lists, quote, hr, code block) still require the document to change, an editor that cannot report its active state cannot prove a collapsed-cursor effect, and a toggle that does nothing still fails. The live script asserts the evidence for bold on and off.
+The human file picker is human-only. Regular-expression matching and the terminal drawer's
+visibility and lifetime are agent commands since 2026-10-13 (below); and so are its input and output (see "Drawer input and output"). Save As has a semantic command `text-editor.document.save-as { filePath }` (absolute path, supported extension, `FileManagerRpc.writeFileVerified` with `createOnly`, content read back before the tab is bound); `replace: true` replaces an existing file after the shared question. The jobs are listed in `tests/qualification.json`. E2 (modal on failed open in the base) and E5 (restore storage) are shared-base tasks. TextAlign needs a vendor-bundle rebuild. E6 (fixed on host): `OsTextEditorApp.runCommand` used to give up on a busy contract after 3 s and drop the human action with only a log line; human actions are now serialized through an ordered promise queue that waits up to 25 s (mock-timer regression fails on the old code). **F1 (fixed on host):** `text-editor.format.toggle` with an inline format (bold, italic, underline, strike, code) on a collapsed cursor only flips the stored marks, so the document JSON does not change and the verifier used to fail. The verifier now accepts a flipped `editor.isActive(mark)` for a collapsed cursor with an inline mark (evidence: `jsonChanged`, `storedMarkFlipped`, `collapsedSelection`, `activeBefore`, `activeAfter`); a real selection and every block format (h1-h3, lists, quote, hr, code block) still require the document to change, an editor that cannot report its active state cannot prove a collapsed-cursor effect, and a toggle that does nothing still fails. The live script asserts the evidence for bold on and off.
 
 ## Save As
 
-There is one Save As executor, `TextEditorModel.saveDocumentAs`. The agent command is create-only; the human picker
-path asks for explicit confirmation when the chosen file exists (previously it replaced it silently) and then calls the
-same executor with an internal replace flag that the agent schema does not expose. After the write and again after the
+There is one Save As executor, `TextEditorModel.saveDocumentAs`. The command refuses a file that exists, unless it says
+`replace: true`, which the Assistant's shared question about losing something covers. The human picker path asks for
+explicit confirmation when the chosen file exists and then calls the same executor.
+
+A command that changes the text of a document with a file (`append-plain-text`, `document.replace-text`,
+`search.replace`, `edit.undo`, `edit.redo`, `format.toggle`, `document.set-encoding`) names that file in `path`, declared as a write: Auto Save puts the change there,
+so the Assistant's file check reads the real place. Without it the command is refused (`PATH_REQUIRED`). After the write and again after the
 read-back the same tab object must still be current and listed; a switched or replaced tab is never rebound
 (`STALE_TARGET`, the written file is kept), and an edit made while the RPCs ran is preserved as unsaved (the path is bound,
 `originalContent` is the saved bytes, the tab stays dirty and verification does not pass). A second Save As while one
@@ -302,15 +308,16 @@ no path and no temporary name:
 | temp file | no space left | `NO_SPACE` |
 | any | file name or path over the limit (`ENAMETOOLONG`) | `NAME_TOO_LONG` |
 | publish | destination exists (file, folder or link; `EEXIST` at this stage only) | `FILE_EXISTS` (unchanged) |
-| publish | the file system has no hard links (`EPERM`/`ENOTSUP`) | `PUBLISH_UNSUPPORTED` |
+| publish | the file system has neither hard links nor a rename that refuses a taken name | `PUBLISH_UNSUPPORTED` |
 | after publish | temporary entry not removed | `PUBLISHED_CLEANUP_FAILED` (`published: true`) |
-| after publish | parent directory sync failed | `PUBLISHED_NOT_DURABLE` (`published: true`) |
+| after publish | the file or its folder could not be synced | `PUBLISHED_NOT_DURABLE` (`published: true`) |
 | temp file | the private temporary name already exists (`EEXIST`) | `CREATE_FAILED` (never `FILE_EXISTS`) |
 | content write | any other failure | `WRITE_FAILED` |
 | anything else | | `CREATE_FAILED` |
 
 Unchanged on purpose: created files stay 0600, implicit parent folders are still created 0700 and left in place when a later
-stage fails, and there is no hard-link fallback. These are documented behaviors, not changed by this task.
+stage fails. On a disk without hard links (FAT, exFAT) the file is published by a rename that refuses a taken name
+(`helpers/publish-new.js`), so saving a new file there works and still never replaces one.
 
 `OsTextEditorApp.saveAgentDocumentAs` maps by explicit code only: only `FILE_EXISTS` is `TARGET_EXISTS` (a raw `EEXIST` is NOT a
 destination collision and is `SAVE_FAILED`); the stage codes above pass through; anything else is `SAVE_FAILED`. The shown text is a
@@ -534,26 +541,12 @@ approval that is never given programmatically. The live script therefore stages 
 The Cancel branch of the confirmation is covered on host (the human path confirms before replacing, and a refusal
 writes nothing). Until a person runs this mode the replacing Save As is recorded as **human approval pending**.
 
-## Inventory reconciliation proposal (2026-10-13)
+## Jobs and live scripts
 
-Proposal only: no manifest, schema or status edit has been made. The three `unsupportedJobs` entries predate work that is now
-installed-proven (full contract 372 outcomes, 24 jobs; `controls`, `rich-audit`, `rich-guard`, `word-wrap`).
-
-| Entry | What is stale | Proposed reconciliation |
-| --- | --- | --- |
-| `rich-text-toolbar-and-typing-breadth` | "Not proven: alignment ... and typing combinations". Every toolbar format button, the mode buttons, the search panel buttons, the hotkeys, Ctrl+N and the slash palette now have an installed click or key event and run through the executor | Fold the proven slice into supported jobs (`toggle-format` human parity; add a `rich-slash-palette` job backed by `text-editor.format.toggle`). Record alignment (disabled, "(not available)", needs a vendor TextAlign rebuild) and rich authoring of images and tables (no control; Markdown is protected in source mode) as **deferred product capabilities**, not unsupported operations. "Typing combinations" is an input space, not an operation: remove it |
-| `embedded-terminal-drawer` | "installed proof of input and output is pending". It is proven (xterm human parity, exact typed negatives) | The three drawer commands are already jobs (`toggle-terminal-drawer`, `drawer-send-input`, `drawer-read-output`). Record drawer working-directory sync as a **deferred enhancement** (nothing promises it). Clipboard, profiles and renderer are Terminal app jobs, qualified through the Terminal app, not editor jobs |
-| `generic-menu-dispatch` | A dispatch wrapper is not a user job. The eleven menu entries map to typed commands: New Tab `document.new`, Save `document.save`, Close Tab `tab.close` (clean tab), Undo/Redo `edit.undo`/`edit.redo`, Find and Replace `search.set-open`, Save As `document.save-as` (create-only) | Remove the exclusion and keep the mapping table. The remaining non-typed entries are Open File and the replacing Save As, which are the human picker and Replace confirmation below |
-
-**The actual remaining approval gap** is one operation: replacing Save As, that is the real "Save file" picker followed by the
-"Replace file" confirmation (and choosing a file in the Open picker). Both are first-party overlay surfaces that `os-cfg ui`
-cannot drive, and the Replace answer is a destructive-action approval that is never given programmatically. The create-only
-semantic Save As, the typed refusals and the host proof of the confirm/cancel branches do not substitute for it. A staged
-human-assisted mode exists (`human-save-as`) with exact-handle cleanup; it is recorded as **human approval pending** until a
-person runs it.
-
-A validator rule is needed for "deferred product capability" (a list outside `unsupportedJobs` that does not block per-job
-qualification but is not an operation claim); that rule belongs to the review process.
+`tests/qualification.json` lists what a person can do in the editor. Each job has a host check and a live check, and
+`tests/text-editor-agent-control.test.js` keeps the plan and the scripts in step. `just test-text-editor-live` tries every
+job; `tests/live/everyday.live.mjs` tries the everyday ones as a person, as the Assistant, with a failure and after opening
+the editor again. Text alignment is shown as not available and is no job.
 
 ## Enabled user-job audit against source, menus and shell (read-only, no source change)
 
@@ -572,12 +565,12 @@ Method: every enabled control reachable in the Text Editor window was enumerated
 | Find panel: open, options, next/previous, close, replace current, replace all, regex | toggle-find-panel, set-search-options, navigate-matches, replace-matches, find-in-active-document, regex-find-replace |
 | Terminal drawer toggle, input, output | toggle-terminal-drawer, drawer-send-input, drawer-read-output |
 
-### Findings that are not covered and not waived
+### Findings of the review
 
-1. Duplicate Tab is visible and enabled in the tab context menu but has no effect in the Text Editor: `OsAppShellBase.showTabContextMenu` emits `tab-duplicate-requested` and calls `duplicateTab`, and only `OsBrowserApp` implements either. A dead enabled control. Decision needed: hide it for this app or implement duplication as a job; neither has been done.
-2. Pin / Unpin Tab is an enabled shell control with no command and no job. It changes the tab strip (the close button disappears, the tab is exempt from Close Other Tabs) and is not exposed to the agent.
-3. Close Other Tabs and Close Tabs to Right are enabled shell controls that call `closeTab` per tab with no job. Each clean tab closes through `text-editor.tab.close`; each dirty tab raises the native Save / Don't Save / Cancel dialog in sequence, which is a human gate.
-4. Human-binding evidence is missing for: Ctrl+S, Ctrl+W, Ctrl+T, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageUp/PageDown, Ctrl+Shift+F (tab search) and tab strip keyboard navigation; the rendered application menu rows (New Tab, Open File, Save, Save As, Close Tab, Undo, Redo, Find, Replace) and the tab context menu rows. The commands behind them are verified; only the binding clicks and key events are not artifacted.
+1. Duplicate Tab runs `text-editor.tab.duplicate` (job duplicate-tab).
+2. Pin and Unpin Tab run the shared `app.tab.pin.set` (job pin-tab).
+3. Close Other Tabs and Close Tabs to Right run the shared `app.tabs.close-scope` (job close-several-tabs). A person is asked about each unsaved tab; the command refuses until the text is saved or given up. Both jobs are proven by the check that all apps with tabs share.
+4. The live scripts click or press only some of the bindings. Without a click or key press of their own are: Ctrl+S, Ctrl+W, Ctrl+T, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageUp/PageDown, Ctrl+Shift+F (tab search) and tab strip keyboard navigation; the rendered application menu rows (New Tab, Open File, Save, Save As, Close Tab, Undo, Redo, Find, Replace) and the tab context menu rows. The commands behind them are verified.
 5. The status bar encoding label and mode label are read-only text, not controls.
 
 ### Native human gates (audited separately)

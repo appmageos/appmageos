@@ -1,10 +1,10 @@
 ---
 title: Keyboard Settings
-description: Configuring keyboard layouts, key repeat rates, and global desktop hotkeys.
+description: Configuring key repeat rates and global desktop hotkeys.
 guide: user
 category: settings
 version: 0.1.0
-last_updated: 2026-08-12
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -13,16 +13,16 @@ maturity: preview
 
 # Keyboard Settings
 
-Configuring keyboard layouts, key repeat rates, and global desktop hotkeys.
+Configuring key repeat rates and global desktop hotkeys.
 
 ![Keyboard Settings Screenshot](/docs/assets/user-guide/settings/keyboard-main.png)
 
 ## Overview
 
-The Keyboard settings panel manages input language layouts, key repeat delay/speed, and custom global keyboard shortcuts.
+The Keyboard settings panel manages key repeat delay/speed and custom global keyboard shortcuts.
 
 ## Key Features
 
-- **Input Layouts**: Add and switch input layout languages (e.g. US English, UK, German).
+- **Keyboard layouts** (English, Tamil, German…) are in Settings › Language & Region.
 - **Key Repeat**: Adjust repeat delay and repeat speed sliders.
-- **Shortcuts Editor**: View and customize global system hotkeys.
+- **Shortcuts Editor**: Change the keys of a global shortcut. It works at once; keys that something else uses are refused by name. The guide "Keyboard Shortcuts Reference" explains how.

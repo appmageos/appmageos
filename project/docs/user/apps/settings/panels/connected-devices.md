@@ -1,6 +1,6 @@
 ---
 title: Paired Devices
-description: The phones, tablets and other computers you allowed to reach this computer through MageLink, what each may do, and how to forget one.
+description: The phones, tablets and other computers you allowed to reach this computer through AppMage Link, what each may do, and how to forget one.
 guide: user
 category: settings
 version: 0.3.1
@@ -13,7 +13,7 @@ maturity: preview
 
 # Paired Devices
 
-Settings › Accounts & Access › **Paired devices** lists the MageLink devices (phones, tablets
+Settings › Accounts & Access › **Paired devices** lists the AppMage Link devices (phones, tablets
 and other computers) this computer trusts for you. Each one was allowed once, here on this
 computer's screen, the first time it connected.
 
@@ -60,12 +60,12 @@ without another question.
   on this screen. If the portal cannot be reached, the device is still refused here, and it is
   signed out there when this computer is back online.
 
-A device removed anywhere (from MageLink's Devices page, the portal or another computer) is removed
+A device removed anywhere (from AppMage Link's Devices page, the portal or another computer) is removed
 here too.
 
 ## Devices this computer can't recognise
 
-A remote desktop from an older MageLink comes without a device this computer can check, so it can't
+A remote desktop from an older AppMage Link comes without a device this computer can check, so it can't
 be paired. Choose what happens then:
 
 - **Ask** (the default): you are asked each time, on this screen.
@@ -85,8 +85,8 @@ choice comes first.
   if this computer has no record of the user, it asks. Signing in to the account again records it.
   Other devices are still asked about.
 
-A browser in which you open MageLink on the web is paired like a phone, once, and is listed here from
+A browser in which you open AppMage Link on the web is paired like a phone, once, and is listed here from
 then on. A browser that keeps no data, such as a private window, is a new device each time.
 
-The Assistant can show you this list, but only you can pair or forget a device
-or change these settings.
+The Assistant can show you this list and change what a device may do. It asks you on a card each time, which says
+what changes for which device. Only you can pair or forget a device.

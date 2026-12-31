@@ -12,6 +12,7 @@ export default class RemoteAssistantBridgeService extends BaseService {
   async initialize() {
     await super.initialize();
     const info = os.userInfo();
+    // uid range: the live session is not reached from other devices
     if (!(info.uid >= 1000) || info.username === "greeter" || this.config.enabled === false) {
       this.log.info("RemoteAssistantBridgeService: not a user session; device channels are off");
       return;

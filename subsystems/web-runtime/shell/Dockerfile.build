@@ -1,8 +1,9 @@
-FROM archlinux@sha256:a1f78e6a19f19d0f6cd9bf35ec59de31fe0bdeff6a94e968be0276ca255f14cd
+FROM docker.io/library/archlinux@sha256:a1f78e6a19f19d0f6cd9bf35ec59de31fe0bdeff6a94e968be0276ca255f14cd
 
 ARG APPMAGE_BUILDER_SOURCE_SHA256
 LABEL org.appmage.builder.source-sha256=$APPMAGE_BUILDER_SOURCE_SHA256
 
+RUN f=archlinux-keyring-20261204-1-any.pkg.tar.zst && curl -fsSL --retry 5 --retry-all-errors -o /tmp/$f https://archive.archlinux.org/packages/a/archlinux-keyring/$f && echo "adddf1ca7b3f89731c9821b6dad9f69c438a407bc977ff43c16f7d0cfc1d3303  /tmp/$f" | sha256sum -c - && mkdir /tmp/keys && tar -xf /tmp/$f -C /tmp/keys && pacman-key --add /tmp/keys/usr/share/pacman/keyrings/archlinux.gpg && rm -r /tmp/keys /tmp/$f # packager keys only
 # Resolve packages from one immutable Arch Linux Archive snapshot.
 RUN printf 'Server = https://archive.archlinux.org/repos/2026/11/30/$repo/os/$arch\n' > /etc/pacman.d/mirrorlist && \
     pacman -Syu --noconfirm \

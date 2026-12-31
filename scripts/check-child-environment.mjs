@@ -8,7 +8,12 @@
 //   bun      Bun.spawn without `env`: it passes the environment the server was started with;
 //   inherit  a program started without `env`, so with whatever the server has. The programs in INHERITS may:
 //            our own helpers and system tools that only answer a question or pass on a request;
-//   secret   a secret read from process.env instead of serverSecret().
+//   person   the environment of our helpers (childEnvironment) in a file that starts a shell for a person: PERSON_SHELLS
+//            use personEnvironment, so nothing about our own server shows in a tab;
+//   secret   a secret read from process.env instead of serverSecret();
+//   proc     a path through /proc/<the server's own pid>. On a release image the server is closed to other programs
+//            (session/undumpable.js), so a program it starts can't use one; development images and tests don't show that.
+//            Open folders are handed over with forChild() or confinedTool(..., { cwd }) (helpers/open-places.js).
 // Rule: project/docs/architecture/specs/privilege-elevation-and-root-execution.md, "What a started program gets".
 // A line that is right anyway says why: `// env-ok: <reason>`.
 // Run: node scripts/check-child-environment.mjs
@@ -22,11 +27,14 @@ const runtime = "subsystems/web-runtime";
 /** The two files that may read the whole environment: they are the rule. */
 export const HELPERS = Object.freeze(["ChildEnvironment.js", "ServerSecrets.js"].map((file) => `${runtime}/apps/user-session-server/src/runtime-kit/${file}`));
 
+/** The files that start a shell a person types in. */
+export const PERSON_SHELLS = Object.freeze(["services/PtySessionService.js", "ai/tools/PersistentShellSession.js"].map((file) => `${runtime}/apps/system-ui-server/src/server/${file}`));
+
 /** Programs that may be started without `env`, each kind with its reason. */
 export const INHERITS = Object.freeze([
   { why: "our own helper at a fixed path in the read-only system; it starts nothing for the caller", path: /^\/usr\/lib\/appmage\/[\w-]+$/u },
   { why: "asks the account database, systemd or the kernel one question, and starts no program of its own", names: ["getent", "id", "locale", "loginctl", "homectl", "localectl", "networkctl",
-    "journalctl", "systemd-detect-virt", "udevadm", "pgrep", "stat", "/usr/bin/du", "/usr/bin/flock", "/usr/bin/chattr", "/usr/bin/busctl"] },
+    "journalctl", "udevadm", "pgrep", "stat", "/usr/bin/du", "/usr/bin/flock", "/usr/bin/chattr", "/usr/bin/busctl"] },
   { why: "passes a request to the person's systemd, which starts the unit in the environment of its own manager", names: ["systemctl", "/usr/bin/systemctl"] },
 ]);
 const inherits = (program) => INHERITS.some(({ path: pattern, names }) => (names ? names.includes(program) : pattern.test(program)));
@@ -57,8 +65,10 @@ export function check(source, { file = "" } = {}) {
   if (/["'](?:node:)?child_process["']/u.test(source) && HANDED_ON.test(source)) {
     for (const m of source.matchAll(DEFAULT)) add(m.index, "copy", "a file that starts programs takes the server's environment as a default: use childEnvironment()");
   }
+  if (PERSON_SHELLS.includes(file)) for (const m of source.matchAll(/\bchildEnvironment\b/gu)) add(m.index, "person", "a person's shell gets personEnvironment(extra), without the values of our own server");
   for (const m of source.matchAll(/--setenv=(?:\$\{[^}]*\}|[A-Za-z_]\w*)=/gu)) add(m.index, "setenv", "writes a value into a command: --setenv=NAME takes it from the environment");
   for (const m of source.matchAll(/\.buildUserCommand\((?:[^()]|\([^()]*\))*\)\s*\.(?:command|file|args)\b/gu)) add(m.index, "command", "drops the environment the command needs: use runUserCommand");
+  for (const m of source.matchAll(/\/proc(?:\/\$\{\s*process\.pid|\/?["'`]\s*[+,]\s*(?:String\()?process\.pid)\b/gu)) add(m.index, "proc", "a path through this server's own /proc/<pid>, which is closed to other programs on a release image: hand open folders over with forChild()");
   for (const m of source.matchAll(/\bBun\.spawn(?:Sync)?\(/gu)) {
     if (!/\benv\b/u.test(callText(source, m.index + m[0].length - 1))) add(m.index, "bun", "Bun.spawn without env passes the environment the server was started with: give env: childEnvironment()");
   }
@@ -155,6 +165,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.stderr.write(`${file}:${finding.line}: ${finding.text}\n`);
     }
   }
+  if (PERSON_SHELLS.some((file) => !files.includes(file))) { process.stderr.write("check-child-environment: a file of PERSON_SHELLS is gone; name the one that starts the shell now\n"); process.exit(1); }
   if (files.length < 100) { process.stderr.write("check-child-environment: the server code was not found\n"); process.exit(1); }
   if (count) { process.stderr.write(`check-child-environment: ${count} to fix\n`); process.exit(1); }
   process.stdout.write(`check-child-environment: ${files.length} files, every started program gets a built environment\n`);

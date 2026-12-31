@@ -46,7 +46,7 @@ export const MAX_STATIC_STEPS = 500;
 export const ID_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/u;
 export const TOP_KEYS = Object.freeze(new Set(["id", "name", "description", "version", "limits", "sample", "schedule", "steps"]));
 /** Kept by the store, never written by the author (stripped on create). */
-export const MANAGED_KEYS = Object.freeze(["approval", "createdAt", "updatedAt", "createdBy", "digest", "requiresApproval", "lastScheduledRun"]);
+export const MANAGED_KEYS = Object.freeze(["approval", "createdAt", "updatedAt", "createdBy", "digest", "requiresApproval", "private", "lastScheduledRun"]);
 
 export const sha256 = (text) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 

@@ -59,10 +59,13 @@ export function leadingVerb(name) {
   return words.find((word) => VERB_CLASS.has(word)) || null;
 }
 
-function verbClass(words) {
+/** Verbs only at the start of a name ("textContact"); after another word they name a thing ("replace-text"). */
+const VERB_WHEN_FIRST = new Set(["text"]);
+
+function verbClass(words, first = 0) {
   let best = null;
-  for (const word of words) {
-    const cls = VERB_CLASS.get(word);
+  for (const [index, word] of words.entries()) {
+    const cls = index !== first && VERB_WHEN_FIRST.has(word) ? undefined : VERB_CLASS.get(word);
     if (cls === "destructive" || cls === "outward") {
       // A destructive or outward word anywhere in a name decides ("sendTestEmail",
       // "clearHistory"), unless the name starts with a read verb ("getDeleteStatus").
@@ -85,14 +88,15 @@ function verbClass(words) {
  * @param {string} [op.code] - the operation's own source (RPC method body)
  * @returns {{ risk: string|null, reason: string, looksRead?: true }} looksRead: only the name says read
  */
-export function classifyRisk({ name, explicit = null, code = "" }) {
+export function classifyRisk({ name, explicit = null, code = "", grouped = false }) {
   if (explicit) {
     if (!RISK_CLASSES.includes(explicit)) return { risk: null, reason: `unknown risk "${explicit}"` };
     return { risk: explicit, reason: "declared" };
   }
   if (PRIVILEGED_CODE.test(code)) return { risk: "privileged", reason: "asks for elevation" };
-  const words = String(name || "").replace(/([a-z0-9])([A-Z])/gu, "$1 $2").toLowerCase().split(/[^a-z0-9]+/u).filter(Boolean);
-  const cls = verbClass(words);
+  const wordsOf = (text) => text.replace(/([a-z0-9])([A-Z])/gu, "$1 $2").toLowerCase().split(/[^a-z0-9]+/u).filter(Boolean);
+  const words = wordsOf(String(name || ""));
+  const cls = verbClass(words, grouped ? wordsOf(String(name || "").trim().split(/\s+/u)[0]).length : 0);
   if (cls === "read") return { risk: null, looksRead: true, reason: "looks like a read by its name; write risk: \"read\" when it only observes, else what it does" };
   return cls ? { risk: cls, reason: `verb "${words.find((w) => VERB_CLASS.has(w))}"` } : { risk: null, reason: "no known verb" };
 }

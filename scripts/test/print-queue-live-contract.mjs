@@ -1,222 +1,76 @@
-// Installed live qualification. Invoked by just test-print-queue-live, never inline JS.
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+// Live contract of Print Queue: `just test-print-queue-live <instance> <uid> [administrator]`, run as root on the machine.
+// It adds one printer of its own that leads nowhere and is paused, so no paper is used and no other printer or job is
+// touched. Results are read from the print system itself (lpstat), not from the window.
 import assert from "node:assert/strict";
-import { semanticResult } from "./appmage-live-lib.mjs";
-import {closeOwnedAppFixture} from "./owned-app-fixture.mjs";
+import { writeFile, rm } from "node:fs/promises";
+import { exec, openOwnedWindow, qualified, until } from "./live-contract-window.mjs";
 
-const exec = promisify(execFile);
-const uid = process.argv[2];
-if (!/^\d+$/.test(uid || "")) throw new Error("Explicit session UID required");
+export const JOBS = Object.freeze(["list-printers", "list-jobs", "refresh-queue", "cancel-job", "print-job-again"]);
+export const ADMINISTRATOR_JOBS = Object.freeze(["pause-printer", "resume-printer"]);
 
-const instance = `print-queue-test-${crypto.randomUUID()}`;
-const directory = await mkdtemp("/tmp/appmage-print-queue-test-");
+const [, , uid, mode] = process.argv, administrator = mode === "administrator";
+assert.ok(!mode || administrator, "The third argument can only be administrator");
+const printer = `appmage-live-${crypto.randomUUID().slice(0, 8)}`, title = `Live check ${printer.slice(-8)}`, page = `/tmp/${printer}.txt`;
+const run = async (...argv) => (await exec(argv[0], argv.slice(1), { env: { ...process.env, LC_ALL: "C" }, timeout: 20_000 })).stdout;
+const listed = async which => (await run("lpstat", "-W", which, "-o", printer)).split("\n").map(line => line.split(/\s+/u)[0]).filter(Boolean);
+const isPaused = async () => /\bdisabled\b/u.test(await run("lpstat", "-p", printer));
+const app = await openOwnedWindow({ appId: "org.appmage.PrintQueue", uid });
+let added = false;
 
-async function cli(args) {
-  try {
-    const { stdout } = await exec("os-cfg", [...args, "--uid", uid], {
-      timeout: 40000,
-      maxBuffer: 1024 * 1024
-    });
-    return JSON.parse(stdout);
-  } catch (cause) {
-    let result;
-    try {
-      result = JSON.parse(cause.stdout);
-    } catch {}
-    const step = result?.results?.find((item) => item.ok === false);
-    const error = new Error(step?.error || cause.stderr || cause.message || "os-cfg operation failed");
-    error.code = step?.code || result?.code;
-    error.stderr = cause.stderr;
-    throw error;
-  }
-}
+await qualified({
+  app: "print-queue",
+  async work(done) {
+    const person = (await run("id", "-un", uid)).trim();
+    await run("lpadmin", "-p", printer, "-E", "-v", "socket://127.0.0.1:9");
+    added = true;
+    await run("cupsdisable", printer);
+    await writeFile(page, "Live check of Print Queue\n", { mode: 0o644, flag: "wx" });
+    const id = /request id is (\S+)/u.exec(await run("runuser", "-u", person, "--", "lp", "-d", printer, "-t", title, page))[1];
+    await app.open();
 
-const rpc = (method, params = {}) =>
-  cli([
-    "rpc",
-    "call",
-    method,
-    "--params-base64",
-    Buffer.from(JSON.stringify(params)).toString("base64url")
-  ]);
+    assert.equal((await app.command("print-queue.refresh")).refreshed, true);
+    await app.press("print-queue.refresh");
+    done("refresh-queue");
+    const mine = (await app.read("print-queue.printers")).printers.find(item => item.name === printer);
+    assert.equal(mine?.isPaused, true, "the new printer is listed, and as paused");
+    done("list-printers");
+    const job = async () => (await app.read("print-queue.jobs")).jobs.find(item => item.id === id);
+    const shown = await job();
+    assert.deepEqual([shown?.title, shown?.state, shown?.owner], [title, "waiting", person]);
+    done("list-jobs");
 
-let target;
-const outcomes = [];
-
-async function diagnostic(code) {
-  const file = `${directory}/fixture.js`;
-  await writeFile(file, code);
-  const result = await cli(["ui", "eval", file, "--surface", target.controllerInstanceId]);
-  if (!result?.results) return result;
-  assert.equal(result.ok, true);
-  assert.equal(result.generation, target.generation);
-  assert.equal(result.results?.[0]?.ok, true);
-  return result.results[0].value;
-}
-
-try {
-  await rpc("DesktopAppRegistryRpc.launchApp", {
-    id: "org.appmage.PrintQueue",
-    startupIntent: "new",
-    windowInstanceId: instance
-  });
-
-  const deadline = Date.now() + 20000;
-  while (Date.now() < deadline) {
-    const matches = (await cli(["ui", "surfaces"])).filter(
-      (item) => item.appId === "org.appmage.PrintQueue" && item.windowInstanceId === instance
-    );
-    assert.ok(matches.length <= 1, "AMBIGUOUS_TARGET: fixture print-queue");
-    if (matches[0]?.readinessPhase === "ready") {
-      target = Object.fromEntries(
-        [
-          "appId",
-          "surfaceKind",
-          "windowInstanceId",
-          "controllerInstanceId",
-          "generation",
-          "surface"
-        ].map((key) => [key, matches[0][key]])
-      );
-      break;
+    if (administrator) {
+      // Somebody answers the administrator's question in the window; the command may answer before that.
+      await app.command("print-queue.job.cancel", { id });
+      for (const [command, paused, name] of [["resume", false, "resume-printer"], ["pause", true, "pause-printer"]]) {
+        process.stderr.write(`Waiting for an administrator's answer in Print Queue: ${name}\n`);
+        await app.command(`print-queue.printer.${command}`, { printer });
+        await until(async () => await isPaused() === paused, `the print system to ${name}`, { timeout: 180_000, every: 1000 });
+        await until(async () => (await app.read("print-queue.printers")).printers.find(item => item.name === printer)?.isPaused === paused, "the window to show it");
+        done(name);
+      }
+      return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
 
-  assert.ok(target, "Print Queue must become operationally ready");
+    await app.refused("print-queue.job.retry", { id }, "CONTROL_NOT_ACTIONABLE");
+    await app.press("print-queue.job.cancel", `print-queue.job.cancel ${id}`);
+    await until(async () => (await listed("completed")).includes(id) && !(await listed("not-completed")).includes(id), "the print system to cancel the job");
+    await until(async () => (await job())?.state === "cancelled", "the window to show the cancelled job");
+    await app.refused("print-queue.job.cancel", { id }, "CONTROL_NOT_ACTIONABLE");
+    assert.equal((await app.command("print-queue.job.retry", { id })).retried, true);
+    assert.ok((await listed("not-completed")).includes(id), "the job waits again");
+    done("print-job-again");
+    assert.equal((await app.command("print-queue.job.cancel", { id })).cancelled, true);
+    assert.ok(!(await listed("not-completed")).includes(id));
+    done("cancel-job");
 
-  async function command(id, value = {}) {
-    let response;
-    try {
-      response = await cli([
-        "ui",
-        "semantic",
-        JSON.stringify(target),
-        "command",
-        id,
-        "--value",
-        JSON.stringify(value)
-      ]);
-    } catch (error) {
-      error.message = `${id}: ${error.message}`;
-      throw error;
-    }
-    const unwrapped = semanticResult(response, target, id);
-    outcomes.push({ id, verified: unwrapped.verification });
-    return unwrapped.data;
-  }
-
-  const read = async (id) => (await command("app.state.read", { id })).value;
-
-  // 1. Assert human UI bindings via file-based eval: page buttons are bound commands; Refresh is the title bar's (TASK-725)
-  const boundCommands = await diagnostic(`
-    return Array.from(document.querySelectorAll('[data-agent-command-bound="true"], .oas-tb-item[data-command]')).map(el => el.dataset.command);
-  `);
-  assert.ok(Array.isArray(boundCommands), "Live DOM bound commands must be an array");
-  assert.ok(boundCommands.includes("print-queue.refresh"), "Refresh button must be in the live title bar");
-
-  // 2. Test human click parity on refresh button with verified domain event transition and query readback
-  const clicked = await diagnostic(`
-    const matches = Object.values(app?.layoutEngine?.componentManager?.componentInstances || {})
-      .filter(item => item.constructor?.name === 'OsPrintQueueApp');
-    if (matches.length !== 1) throw new Error('TARGET_NOT_READY: Expected exactly one OsPrintQueueApp instance');
-    const printApp = matches[0];
-    const btn = document.querySelector('.oas-tb-item[data-command="print-queue.refresh"]');
-    if (!btn) throw new Error('Missing refresh button in live DOM');
-    if (!printApp?.model?.subscribe) throw new Error('TARGET_NOT_READY: PrintQueue model unavailable');
-
-    const refreshPromise = new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        unsubscribe();
-        reject(new Error('Timeout waiting for print-queue refresh domain event'));
-      }, 5000);
-      const unsubscribe = printApp.model.subscribe((event) => {
-        if (event?.type === 'refresh') {
-          clearTimeout(timeout);
-          unsubscribe();
-          resolve(event.state);
-        }
-      });
-    });
-
-    btn.click();
-    const settledState = await refreshPromise;
-    if (!settledState?.queries?.notCompleted?.ok && !settledState?.queries?.completed?.ok) {
-      throw new Error('CUPS refresh failed during human button click');
-    }
-    return { ok: true, queries: settledState.queries };
-  `);
-  assert.equal(clicked.ok, true, "Human refresh button must trigger and settle with valid CUPS query flags");
-
-  // 3. Initial State Reads (Read-only, no physical mutation of discovered printers)
-  const initialState = await read("print-queue.state");
-  assert.ok(initialState, "Print Queue state must be readable");
-  assert.equal(typeof initialState.printerCount, "number");
-  assert.equal(typeof initialState.jobCount, "number");
-
-  const printersState = await read("print-queue.printers");
-  assert.ok(Array.isArray(printersState.printers), "Printers list must be an array");
-
-  const jobsState = await read("print-queue.jobs");
-  assert.ok(Array.isArray(jobsState.jobs), "Jobs list must be an array");
-
-  // 4. Refresh Command (Safe read-only refresh from CUPS)
-  const refreshResult = await command("print-queue.refresh", {});
-  assert.equal(refreshResult.refreshed, true, "Refresh must complete successfully");
-
-  // 5. Negative validation: ensure command option shaped and invalid inputs are rejected
-  await assert.rejects(
-    command("print-queue.printer.pause", { printer: "-a" }),
-    (error) => error.code === "INVALID_COMMAND_INPUT" || /invalid/i.test(error.message)
-  );
-  await assert.rejects(
-    command("print-queue.printer.pause", { printer: "deskjet/bad" }),
-    (error) => error.code === "INVALID_COMMAND_INPUT" || /invalid/i.test(error.message)
-  );
-  await assert.rejects(
-    command("print-queue.printer.pause", { printer: "nonexistent-printer-fixture" }),
-    (error) => error.code === "INVALID_COMMAND_INPUT" || /invalid/i.test(error.message)
-  );
-  await assert.rejects(
-    command("print-queue.job.cancel", { id: "--all" }),
-    (error) => error.code === "INVALID_COMMAND_INPUT" || /invalid/i.test(error.message)
-  );
-  await assert.rejects(
-    command("print-queue.job.cancel", { id: "nonexistent-job-fixture" }),
-    (error) => error.code === "INVALID_COMMAND_INPUT" || /invalid/i.test(error.message)
-  );
-  await assert.rejects(
-    command("print-queue.job.retry", { id: "--all" }),
-    (error) => error.code === "INVALID_COMMAND_INPUT" || /invalid/i.test(error.message)
-  );
-
-  // 6. Stale target / generation rejection test
-  await assert.rejects(
-    cli([
-      "ui",
-      "semantic",
-      JSON.stringify({ ...target, generation: target.generation + 999 }),
-      "command",
-      "print-queue.refresh"
-    ]),
-    (error) => /generation changed/i.test(error.message || "") || /generation changed/i.test(error.stderr || "")
-  );
-} finally {
-  await closeOwnedAppFixture({appId:"org.appmage.PrintQueue",windowInstanceId:instance,
-    listWindows:()=>rpc("DesktopWindowRpc.listWindows"),surfaces:()=>cli(["ui","surfaces"]),rpc});
-  await rm(directory, { recursive: true, force: true });
-}
-
-// Emitted strictly after cleanup confirmation
-process.stdout.write(
-  `${JSON.stringify({
-    ok: true,
-    target,
-    cleanup: true,
-    commandsTested: outcomes.length,
-    verifiedCommands: outcomes.filter((o) => o.verified?.passed).length,
-    scope: "isolated print-queue inspection, file-based eval, bounded state waits, negative option guards, generation mismatch rejection, and confirmed post-cleanup teardown"
-  })}\n`
-);
+    for (const bad of ["-a", "deskjet/bad", "no-such-printer"]) await app.refused("print-queue.printer.pause", { printer: bad }, "INVALID_COMMAND_INPUT");
+    for (const bad of ["--all", "no-such-job-1"]) await app.refused("print-queue.job.cancel", { id: bad }, "INVALID_COMMAND_INPUT");
+    await app.staleRefused("print-queue.refresh");
+  },
+  cleanup: [
+    ["close the window", () => app.close()],
+    ["remove the printer and its jobs", async () => { if (added) { await run("cancel", "-a", "-x", printer).catch(() => {}); await run("lpadmin", "-x", printer); } }],
+    ["remove the page", () => rm(page, { force: true })]
+  ]
+});

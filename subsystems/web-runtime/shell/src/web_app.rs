@@ -83,12 +83,12 @@ pub fn open_in_browser(url: &str) {
     }
 }
 
-/// The WebView for a web app window: the shared external pool (one web process and one
+/// The WebView for a web app window: the shared external pool (a web process per app and one
 /// website-data store for all web apps and installed apps; per-site storage stays separate and
 /// third-party cookies are refused, external_app.rs), an empty content manager, the app scope.
 pub fn build_webview(trust: &str, scope: AppScope, frame: FrameInfo) -> (UserContentManager, WebView) {
     let content_manager = UserContentManager::new();
-    let webview = crate::external_app::pool_webview(crate::external_app::Pool::for_trust(trust), &content_manager);
+    let webview = crate::external_app::pool_webview(crate::external_app::Pool::for_trust(trust), &frame.permissions.app_id, &content_manager);
     crate::view_profile::apply(&webview, crate::view_profile::Profile::of_site(scope.installed));
     crate::site_permissions::gate(&webview, frame.permissions.clone());
     lock_to_scope(&webview, scope, frame);

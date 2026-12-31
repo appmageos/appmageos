@@ -195,6 +195,7 @@ export class AdaptiveLayout {
         copy.setAttribute("aria-hidden", "true");
         entry.append(copy);
       }
+      // label-ok: the label of our own control
       entry.append(document.createTextNode(label));
       entry.addEventListener("click", () => { menu.remove(); control.click(); });
       menu.append(entry);

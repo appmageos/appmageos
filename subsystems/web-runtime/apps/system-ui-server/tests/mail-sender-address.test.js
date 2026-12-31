@@ -1,60 +1,68 @@
-// A mail never goes out from another address than the chosen one (Mail usage.md M8).
-import test from "node:test";
+// A mail never goes out from another address than the chosen one (Mail usage.md W16), with the real service, storage and commands.
+import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { MailStorage } from "../src/server/mail/MailStorage.js";
-import UnifiedMailService from "../src/server/services/UnifiedMailService.js";
-import { accountProviderRegistry } from "../src/server/accounts/AccountProviderRegistry.js";
-import { BaseAccountProvider } from "../src/server/accounts/BaseAccountProvider.js";
+import { fakeSmtp } from "./helpers/fake-smtp.js";
+import { mailHome } from "./helpers/mail-service.js";
 
-const sent = [];
-class TakingProvider extends BaseAccountProvider {
-  static id = "mock-taking";
-  static name = "Mock mail";
-  static supportedServices = ["mail"];
-  async sendMessage(_creds, draft) { sent.push(draft.from); return { id: `s${sent.length}` }; }
-}
-accountProviderRegistry.registerProvider(TakingProvider);
-const letter = { accountId: "acc_old", to: [{ address: "ana@example.test" }], subject: "Plan", bodyText: "Hi" };
-
-/** One connected account, and one that was removed after it was used. */
+let smtp;
+before(async () => { smtp = await fakeSmtp(); });
+after(() => smtp.close());
+const letter = { accountId: "acc_old", to: ["ana@example.test"], subject: "Plan", bodyText: "Hi", attachments: [{ filename: "a.txt", dataBase64: "aGk=" }] };
+/** Two accounts; the second one is removed after it was used. */
 async function withGone(run) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-mail-sender-"));
-  const account = { id: "acc_1", label: "Me", providerId: "mock-taking", user: "me@example.test", services: { mail: { enabled: true } } };
-  const userAccounts = { listAccounts: () => [account], getAccount: (id) => id === account.id ? account : undefined, getCredentials: async () => ({}), storeCredentials: async () => {} };
-  const notices = [];
-  const services = { UserAccountService: userAccounts, OSNotificationService: { addNotification: async (n) => { notices.push(n); } } };
-  const service = new UnifiedMailService({ getService: (name) => services[name] || null });
-  service.userAccountService = userAccounts;
-  service.storage = new MailStorage({ baseDir: dir });
-  await service.storage.init();
-  await service.storage.upsertAccount({ id: "acc_old", label: "Old", email: "old@example.test" });
-  sent.length = 0;
-  const drafts = () => service.storage.sqliteDb.prepare("SELECT * FROM mail_messages WHERE is_draft = 1").all();
-  try { await run(service, { notices, drafts }); } finally { await service.storage.sqliteDb.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  const home = await mailHome();
+  smtp.taken.length = 0; smtp.plan = {};
+  home.useSmtp(smtp);
+  const mail = await home.start();
+  await mail.storage.upsertAccount({ id: "acc_old", label: "Old", email: "old@example.test" });
+  try { await run(home, mail); } finally { await home.close(); }
 }
 
-test("M8: when the chosen account is gone nothing is sent; the mail is in Drafts, and the missing account is named", () => withGone(async (service, { drafts }) => {
-  const error = await service.sendMail(letter).then(() => null, (e) => e);
-  assert.deepEqual(sent, []);
+test("W16: when the chosen account is gone nothing is sent; the mail is kept whole, and the missing account is named", () => withGone(async (home, mail) => {
+  const error = await mail.sendMail(letter).then(() => null, (e) => e);
   assert.equal(error?.code, "ACCOUNT_REMOVED");
   assert.match(error.message, /old@example\.test/u);
-  const rows = await drafts();
-  assert.deepEqual(rows.map((r) => [r.id, r.account_id, r.subject, r.body_text]), [[error.details.draftId, "acc_old", "Plan", "Hi"]]);
-  assert.deepEqual((await service.getInboxes()).gone, [{ accountId: "acc_old", email: "old@example.test" }]);
+  assert.equal(smtp.taken.length, 0);
+  const [draft, ...more] = await home.drafts(mail);
+  assert.equal(more.length, 0);
+  assert.deepEqual([draft.id, draft.accountId, draft.to[0].address, draft.bodyText, draft.attachments[0].filename], [error.details.draftId, "acc_old", "ana@example.test", "Hi", "a.txt"]);
+  assert.deepEqual((await mail.getInboxes()).gone, [{ accountId: "acc_old", email: "old@example.test" }]);
+  // The person chooses.
+  assert.equal((await mail.sendMail({ ...letter, accountId: "acc_1", draftId: draft.id })).success, true);
+  assert.equal(smtp.taken.length, 1);
+  assert.equal((await home.drafts(mail)).length, 0);
 }));
 
-test("M8: a quick answer from a notification is kept, and a notice says which account is missing", () => withGone(async (service, { notices, drafts }) => {
-  await service.storage.upsertMessage({ id: "m1", accountId: "acc_old", folderId: "inbox", subject: "S", bodyText: "x", from: { address: "bob@example.test" } });
-  await assert.rejects(service.quickReply("m1", "Yes"), { code: "ACCOUNT_REMOVED" });
-  assert.deepEqual(sent, []);
-  assert.deepEqual((await drafts()).map((r) => [r.account_id, r.body_text]), [["acc_old", "Yes"]]);
-  assert.match(notices[0].text, /old@example\.test/u);
+test("W16: a saved draft stays under its account and there is no second one of it", () => withGone(async (home, mail) => {
+  const { draftId, revision, accountId } = await mail.saveDraft(letter);
+  assert.equal(accountId, "acc_old");
+  await assert.rejects(mail.sendMail({ ...letter, draftId, revision }), (e) => e.code === "ACCOUNT_REMOVED" && e.details.draftId === draftId);
+  const saved = await mail.saveDraft({ ...letter, draftId, revision, subject: "Plan B" });
+  assert.deepEqual([saved.conflict, saved.accountId, (await home.drafts(mail)).length], [false, "acc_old", 1]);
 }));
 
-test("M8: a mail that names an account goes from it, and one that names none from the first", () => withGone(async (service) => {
-  for (const accountId of ["acc_1", "default", undefined]) assert.equal((await service.sendMail({ ...letter, accountId })).success, true);
-  assert.deepEqual(sent, ["me@example.test", "me@example.test", "me@example.test"]);
+test("W16: a saved draft sent with other words, as the Assistant may do, keeps the words that were given", () => withGone(async (home, mail) => {
+  const { draftId } = await mail.saveDraft(letter);
+  await assert.rejects(mail.sendMail({ ...letter, draftId, bodyText: "Newer" }), { code: "ACCOUNT_REMOVED" });
+  assert.deepEqual((await home.drafts(mail)).map((d) => d.bodyText), ["Newer"]);
+}));
+
+test("W16: a quick answer from a notification is kept and told", () => withGone(async (home, mail) => {
+  await mail.storage.upsertMessage({ id: "m1", accountId: "acc_old", folderId: "inbox", subject: "S", bodyText: "x", from: { address: "bob@example.test" } });
+  await assert.rejects(mail.quickReply("m1", "Yes"), { code: "ACCOUNT_REMOVED" });
+  assert.equal(smtp.taken.length, 0);
+  assert.deepEqual((await home.drafts(mail)).map((d) => [d.accountId, d.bodyText]), [["acc_old", "Yes"]]);
+  assert.match(home.notices[0].text, /old@example\.test/u);
+}));
+
+test("W16: an account can be named by its address; one that never was is an error and leaves no draft", () => withGone(async (home, mail) => {
+  assert.equal((await mail.sendMail({ ...letter, accountId: "Me@example.test" })).success, true);
+  assert.equal(smtp.taken.length, 1);
+  await assert.rejects(mail.sendMail({ ...letter, accountId: "nobody@example.test" }), { code: "UNKNOWN_ACCOUNT" });
+  assert.deepEqual([smtp.taken.length, (await home.drafts(mail)).length], [1, 0]);
+}));
+
+test("W16: only a mail that names no account goes from the first one", () => withGone(async (home, mail) => {
+  for (const accountId of [undefined, "default"]) assert.equal((await mail.sendMail({ ...letter, accountId })).success, true);
+  assert.equal(smtp.taken.length, 2);
 }));

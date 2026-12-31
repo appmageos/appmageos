@@ -246,6 +246,21 @@ def evaluate_release(table, budget, margin=None):
     return ok, lines
 
 
+def ext4_size(image, offset):
+    """(bytes, free bytes) of the ext4 file system at ``offset``, from its superblock (kernel: Documentation/filesystems/ext4/super.rst).
+    Not with dumpe2fs: its 1.47.2 refuses -h together with an offset in the file name."""
+    with open(image, "rb") as file:
+        file.seek(offset + 1024)
+        block = file.read(1024)
+    if len(block) < 1024 or block[0x38:0x3A] != b"\x53\xef":
+        fail("the root partition of the dev image is no ext4 file system")
+    number = lambda at: int.from_bytes(block[at:at + 4], "little")
+    high = 32 if number(0x60) & 0x80 else None   # more than 32 bits for block numbers
+    blocks, free = (number(low) + (number(top) << high if high else 0) for low, top in ((0x4, 0x150), (0xC, 0x158)))
+    unit = 1024 << number(0x18)
+    return blocks * unit, free * unit
+
+
 def cmd_image(args):
     budget = json.loads(Path(args.budget).read_text())
     image = Path(args.image)
@@ -259,11 +274,7 @@ def cmd_image(args):
         root = next((p for p in parts if p["type"].lower() == ROOT_TYPE and p.get("name") != "_empty"), None)
         if not root:
             fail("dev image has no root partition")
-        out = subprocess.run(["dumpe2fs", "-h", f"{image}?offset={root['start'] * sector}"],
-                             check=True, capture_output=True, text=True).stdout
-        fields = dict(line.split(":", 1) for line in out.splitlines() if ":" in line)
-        free = int(fields["Free blocks"]) * int(fields["Block size"])
-        size = int(fields["Block count"]) * int(fields["Block size"])
+        size, free = ext4_size(image, root["start"] * sector)
         minimum = int(budget["devMinFreeBytes"])
         ok = free >= minimum
         lines = [f"dev root {100 * (size - free) / size:.1f}% used, {mib(free)} free; minimum {mib(minimum)}"]

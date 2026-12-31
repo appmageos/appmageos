@@ -14,7 +14,7 @@ tags:
 links:
   - architecture/specs/built-in-app-agent-manifest
   - architecture/specs/calculator-app-agent-control
-last_updated: 2026-10-14
+last_updated: 2026-12-23
 maturity: preview
 document_stage: draft
 ---
@@ -66,7 +66,7 @@ normal generator; live state/verification stays locked to exact incarnation.
 | `terminal.new-tab` | `{profile?}` (profile must exist) | New session present and active in state |
 | `terminal.window.new` | none | None (dispatch only, `verification.supported: false`) |
 | `terminal.tab.select` | exactly one of `{sessionId}` / `{relative: next|previous}` (wraps) | Active session equals target |
-| `terminal.tab.close` | `{sessionId}` | Session absent; closing the last tab opens a fresh shell |
+| `terminal.tab.close` | `{sessionId, endProgram?}` | Session absent; closing the last tab opens a fresh shell. While a program runs in the tab: `PROGRAM_RUNNING`, nothing closed, unless `endProgram: true` |
 | `terminal.tab.rename` | `{sessionId, title}` 1-256 printable | Title locked and equal |
 | `terminal.tab.reset-title` | `{sessionId}` (only locked titles) | Title unlocked |
 | `terminal.scrollback.clear` | none | xterm scrollback length is 0 |
@@ -124,6 +124,12 @@ T1 `toggleSearch()` default parameter was inverted (now toggles). T3 raw session
 
 
 ## Close semantics and what a closed tab proves
+
+`TerminalRpc.closeSession` answers `{ success: false, code: "PROGRAM_RUNNING", program }` and closes nothing while a
+program is in the foreground or stopped, unless the call says `endProgram: true`. The tab strip, the menus and the keys ask
+the person first (`OsTerminalApp.closeTab`, the guard in `core/UnsavedWorkGuard.js`).
+`PtySessionService.runningPrograms` reads the terminal's process groups from `/proc`; the programs of a Box tab are
+found by the `APPMAGE_TERMINAL` mark in their environment.
 
 Closing a Terminal tab (`TerminalRpc.closeSession`, the tab-strip close button, `terminal.tab.close`) keeps ordinary
 hangup behavior and reports three **separate** scopes. A closed tab is UI success; it is never proof that every job

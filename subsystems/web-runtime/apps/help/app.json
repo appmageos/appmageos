@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "org.appmage.Help",
+  "kind": "app",
+  "name": "Help",
+  "icon": "appmage-help",
+  "category": "System",
+  "pinned": false,
+  "aliases": ["guide", "guides", "manual", "documentation", "docs", "instructions", "how do i", "how to", "user guide", "support"],
+  "searchWords": {
+    "es": ["ayuda", "guía", "guías", "manual", "documentación", "instrucciones", "cómo se hace", "cómo puedo"],
+    "ar": ["مساعدة", "دليل", "أدلة", "كتيب", "وثائق", "تعليمات", "كيف"],
+    "ta": ["உதவி", "வழிகாட்டி", "கையேடு", "ஆவணங்கள்", "எப்படி"],
+    "hi": ["मदद", "सहायता", "गाइड", "मार्गदर्शिका", "दस्तावेज़", "निर्देश", "कैसे"]
+  },
+  "launch": {
+    "mode": "component",
+    "route": "/help",
+    "policy": "singleton",
+    "contextKey": "tab",
+    "layout": "src/client/help-layout.js",
+    "component": { "module": "src/client/components/OsHelpApp.js", "export": "OsHelpApp" },
+    "width": 1040,
+    "height": 720
+  },
+  "docs": "docs/index.md",
+  "backend": { "mode": "none" },
+  "permissions": []
+}

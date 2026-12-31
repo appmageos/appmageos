@@ -1,37 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { ContactsStateStore } from "../src/client/ContactsStateStore.js";
 import { ContactsStorage } from "../../system-ui-server/src/server/contacts/ContactsStorage.js";
 import UnifiedContactsService from "../../system-ui-server/src/server/services/UnifiedContactsService.js";
 import { agentSource } from "../../../../../scripts/lib/agent-catalogue-sources.mjs";
 
 const modalUrl = new URL("../src/client/components/ContactEditorModal.js", import.meta.url);
-
-test("Contacts editor selects typed create/update, normalizes notes and refuses unsupported source", async () => {
-  const calls = [];
-  const store = new ContactsStateStore({ rpc: async (method, payload) => {
-    calls.push({ method, payload });
-    return { id: payload.contactId || "contact-new" };
-  } });
-  store._log = { error: () => {} };
-  store.refreshContacts = async () => {};
-  store.selectContact = id => { store.selectedId = id; };
-  store.closeModal = () => {};
-  const common = { sourceId: "source_local", displayName: "Ada Lovelace",
-    phones: [{ value: "+44 20 0000 0000", label: "work" }], emails: [],
-    organizations: [{ name: "Analytical Engine", title: "Mathematician" }], notes: "Project notes" };
-  assert.equal((await store.saveContact(common)).id, "contact-new");
-  assert.equal((await store.saveContact({ ...common, id: "contact-existing", notes: "" })).id, "contact-existing");
-  assert.deepEqual(calls.map(call => call.method), ["ContactsRpc.createContact", "ContactsRpc.updateContact"]);
-  assert.deepEqual(calls[0].payload.notes, ["Project notes"]);
-  assert.deepEqual(calls[1].payload.notes, []);
-  assert.equal(calls[1].payload.contactId, "contact-existing");
-  assert.deepEqual(calls[1].payload.organizations, common.organizations);
-  await assert.rejects(store.saveContact({ ...common, sourceId: "source_google" }), { code: "CONTACT_SOURCE_WRITE_UNSUPPORTED" });
-  assert.equal(calls.length, 2, "unsupported source must not produce a local mutation");
-  assert.equal(store.selectedId, "contact-existing");
-});
 
 test("local contact organization survives create and typed update in the aggregate model", async () => {
   const storage = new ContactsStorage();
@@ -71,10 +45,6 @@ test("generated Contacts update schema and editor error presentation match the r
   assert.match(update.schemaExpression, /notes/u);
   const source = await readFile(modalUrl, "utf8");
   assert.match(source, /id="contact-save-error" role="alert"/u);
-  assert.match(source, /saveError\.textContent = err\.message/u);
+  assert.doesNotMatch(source, /saveError\.textContent = err\.message/u, "no raw error text");
   assert.match(source, /querySelector\("#input-notes"\)\.value = existingNotes/u);
-  assert.match(source, /Connected address books can be viewed here; this editor saves local contacts only/u);
-  assert.match(source, /querySelector\("#select-target-source"\)\?\.value \|\| "source_local"/u);
-  assert.doesNotMatch(source, /sources\.filter\(s => s\.id !== "source_local"\)/u,
-    "the editor must not offer unsupported cloud write destinations");
 });

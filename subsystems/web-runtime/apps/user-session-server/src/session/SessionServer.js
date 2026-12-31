@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { EventEmitter } from "node:events";
 import { EventTransport } from "./EventTransport.js";
 import { RequestContext } from "./RequestContext.js";
-import { RpcRouter } from "./RpcRouter.js";
+import { RpcRouter, personsQuestion } from "./RpcRouter.js";
 import { SocketIoCompatibility } from "./SocketIoCompatibility.js";
 import { ServiceRegistry } from "./ServiceRegistry.js";
 import { DEFAULT_LIMITS, MessageType, errorEnvelope, parseClientMessage, resultEnvelope, protocolError } from "../shared/protocol.js";
@@ -67,8 +67,13 @@ export function isDaemonOnlyPath(pathname) {
 /** Who each `access` of a route (inert-files.js) stands for. */
 const ROUTE_AUDIENCE = Object.freeze({ session: [PERSON], login: [PERSON, LOGIN_SCREEN], link: [PERSON, LOGIN_SCREEN, INSTALLED_APP] });
 
+/** How long the services nobody waits for wait for a desktop and a panel to be drawn. */
+export const LATER_SERVICES_MS = 12_000;
+/** From a stick the desktop itself can take longer than that, and these services would slow it down further. */
+export const LATER_SERVICES_LIVE_MS = 20_000;
+
 export class SessionServer {
-  constructor({ socketPath, authenticate, registry = new ServiceRegistry(), limits = {}, logger = console, inboundEvents = {}, gatewayUser = process.env.APPMAGE_GATEWAY_USER, ownerIdentity = null, ownFiles = null } = {}) {
+  constructor({ socketPath, authenticate, registry = new ServiceRegistry(), limits = {}, logger = console, inboundEvents = {}, gatewayUser = process.env.APPMAGE_GATEWAY_USER, ownerIdentity = null, ownFiles = null, isLive = async () => false } = {}) {
     if (typeof authenticate !== "function") throw new TypeError("SessionServer requires an authenticate(request) function");
     this.socketPath = socketPath;
     this.authenticate = authenticate;
@@ -78,6 +83,7 @@ export class SessionServer {
     this.inboundEvents = new Map(Object.entries(inboundEvents));
     this.gatewayUser = gatewayUser;
     this.ownFiles = ownFiles;
+    this.isLive = isLive;
     this.context = new RequestContext();
     // Jobs keep a scoped right to act after the window that started them closes.
     this.jobGrants = new JobGrants({ context: this.context, ownerIdentity });
@@ -171,15 +177,22 @@ export class SessionServer {
     // The socket is now listening -- the desktop shell can connect and
     // paint. Deferred (non-boot-critical) services start AFTER the shell has
     // hydrated (OSDesktopInitService calls startDeferredServices() on the
-    // panel-ready mark), so their synchronous init work can't starve the
+    // panel's first paint, in a live session also the desktop's), so their synchronous init work can't starve the
     // shell's own hydration RPCs. Fallback timer covers headless / no-shell.
-    this._deferredFallback = setTimeout(() => {
-      this.registry.startDeferred?.().catch(err => {
-        this.logger?.error?.("Deferred service startup failed", { error: err?.message });
-      });
-    }, 12000);
-    this._deferredFallback?.unref?.();
+    this.startLaterServicesAnyway();
     return this;
+  }
+
+  /** On an installed system calls and messages can come in: these services don't wait longer there than they must. */
+  startLaterServicesAnyway({ installedMs = LATER_SERVICES_MS, liveMs = LATER_SERVICES_LIVE_MS } = {}) {
+    const start = () => this.registry.startDeferred?.().catch(err => {
+      this.logger?.error?.("Deferred service startup failed", { error: err?.message });
+    });
+    const after = (ms, then) => { this._deferredFallback = setTimeout(then, ms); this._deferredFallback?.unref?.(); };
+    after(installedMs, async () => {
+      if (await this.isLive().catch(() => false)) after(liveMs - installedMs, start);
+      else start();
+    });
   }
 
   async fetch(request, server = this.server) {
@@ -592,6 +605,11 @@ export class SessionServer {
         const state = { id: `app-backend:${identity.appId}`, ws: { bufferedAmount: 0, send: () => 0, close: () => {} }, identity: appIdentity,
           subscriptions: new Set(), rooms: new Set(), handlers: new Map(), pending: new Map(), closed: false };
         return this.rpcRouter.invokeNested(state, method, params, {}, undefined);
+      },
+      // What the card says before the Assistant or an automation calls this method with these inputs (RpcRouter.js).
+      personsQuestion: async (method, params = {}) => {
+        const { metadata } = await this.registry.resolveRpcMethod(method);
+        return personsQuestion({ metadata, params, appServer: this.appServer, log: this.logger });
       },
       // An RPC's own zod parameter schema (or null), for checking a workflow's steps
       // before they are stored. Read-only: it loads the RPC class's metadata, it calls nothing.

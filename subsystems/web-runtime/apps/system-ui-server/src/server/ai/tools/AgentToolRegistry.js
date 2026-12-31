@@ -26,6 +26,7 @@ import { settleCall, settledByServer } from "../permissions/SettledCall.js";
 import { PROJECTS_READ_OPERATIONS, PROJECTS_WRITE_OPERATIONS, unknownOperation } from "./projects-operations.js";
 import { isAssistantSelfService, CURRENT_THREAD_ONLY } from "../../../core/agent-self-services.js";
 import { runAsAgent } from "../../helpers/agent-actor.js";
+import { withPersonsYes } from "../../helpers/persons-yes.js";
 import { unknownParams, emptyChange } from "./RpcParamCheck.js";
 import { siteOf } from "../secrets/SiteMatch.js";
 import { fillPasswordSource } from "../secrets/PasswordFill.js";
@@ -43,19 +44,22 @@ import { checkShellCommand, checkFilePath, checkAgentSelfPath, touchesSecretStor
 import { PersistentShellSessionManager } from "./PersistentShellSession.js";
 import { SqliteThreadStore } from "../memory/SqliteThreadStore.js";
 import { AgentInstalledDiscovery } from "./AgentInstalledDiscovery.js";
-import { AgentTerminal, CLEAN_SHELL, CLEAN_VARIANT, SHELL_ENVIRONMENT } from "./AgentTerminal.js";
+import { AgentTerminal, CLEAN_SHELL, CLEAN_VARIANT, SHELL_ENVIRONMENT, shellMark } from "./AgentTerminal.js";
 import { AgentSandbox, buildSandboxPlan, within as withinPath, OUTSIDE_HOME_ROOTS } from "../sandbox/AgentSandbox.js";
-import { detectSandboxBlock, sandboxBlockAdvice, predictSandboxNeeds } from "../sandbox/SandboxBlock.js";
+import { detectSandboxBlock, endedByCallFilter, sandboxBlockAdvice, predictSandboxNeeds } from "../sandbox/SandboxBlock.js";
 import { BUILT_IN_HOSTS, hostMatches } from "../sandbox/AgentNetworkProxy.js";
 import { normalizeMonitorConfig } from "../triggers/AgentMonitor.js";
 import { isOsCfg, osCfgCommand, osCfgMethods, rpcCallOf } from "../commands/cli/osCfgCommand.js";
-import { WRAPPERS, startsProgram } from "../permissions/RealOperation.js";
+import { WRAPPERS, commandsNamed, startsProgram } from "../permissions/RealOperation.js";
 import { eventChangeOf } from "../permissions/Sends.js";
+import { storedCallsOf } from "../permissions/StoredOperations.js";
 import { namesClimbingPath } from "../permissions/CommandFolder.js";
 import { lookUpFiles, openChecked } from "../permissions/NamedFiles.js";
+import { NO_FILE, stateOfInfo } from "../permissions/ReplacedFiles.js";
 import { outwardAddress } from "../permissions/Destinations.js";
-import { otherConversation } from "../permissions/OtherConversation.js";
-import { privateRead, privateReadReason } from "../permissions/PrivateReads.js";
+import { WAKES_HERE_OR_NEW, otherConversation } from "../permissions/OtherConversation.js";
+import { PRIVATE_KINDS, privateRead, privateReadReason } from "../permissions/PrivateReads.js";
+import { HOLDING, workflowApproval } from "../permissions/WorkflowReads.js";
 import { checkCallPaths } from "../permissions/PathGate.js";
 import { hiddenPlaces, linkedPlaces, protectedAt, searchExclusions } from "../permissions/ProtectedPlaces.js";
 import { allowedByRules } from "../permissions/EarlierYes.js";
@@ -68,11 +72,14 @@ import { unescapeShellPath } from "./paths.js";
 import { HelperTabs } from "./HelperTabs.js";
 import { prepareCallPlan, callPlanSaid, callPlanNumbers } from "../calls/CallPlanRunner.js";
 import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/ChildEnvironment.js";
+import { childInput } from "../../../../../user-session-server/src/runtime-kit/ChildInput.js";
+import { sinceStart } from "../../../../../user-session-server/src/runtime-kit/TimeSinceStart.js";
 
 const RISK_ORDER = ["read", "local-write", "outward", "destructive", "privileged"];
 /** The strictest of several classes, and every mark any of them has. */
 const worstOf = (risks, more = {}) => ({ ...more, risk: risks.reduce((worst, { risk }) => (RISK_ORDER.indexOf(risk) > RISK_ORDER.indexOf(worst) ? risk : worst), risks[0].risk),
-  sensitive: risks.some((risk) => risk.sensitive === true), ...(risks.some((risk) => risk.runsCode) ? { runsCode: true } : {}) });
+  sensitive: risks.some((risk) => risk.sensitive === true), ...(risks.some((risk) => risk.runsCode) ? { runsCode: true } : {}), ...(risks.some((risk) => risk.usesCamera) ? { usesCamera: true } : {}),
+  ...(risks.some((risk) => risk.refused) ? { refused: risks.find((risk) => risk.refused).refused } : {}) });
 const APPROVED_OSCFG_TTL_MS = 30 * 60 * 1000;
 
 const SHELL_TIMEOUT_MS = 30_000;
@@ -297,7 +304,7 @@ export const TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "write_file",
-      description: "Create or overwrite a text file within the allowed file scope. This is a write and ALWAYS requires in-chat approval, even for paths already granted for reading.",
+      description: "Create or overwrite a text file within the allowed file scope. A file that is already there is replaced only after the person agreed; one yes covers its folder until the task is done.",
       parameters: {
         type: "object",
         properties: {
@@ -390,7 +397,7 @@ export const TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "edit_file",
-      description: "Make a targeted edit to an existing text file by finding an exact, unique block of text and replacing it -- NOT a unified diff format. `find` must match exactly once in the file (byte-for-byte, including whitespace/indentation); if it matches zero or multiple times, this fails loudly instead of guessing which occurrence you meant, so include enough surrounding context in `find` to make it unique. This is a write and ALWAYS requires in-chat approval.",
+      description: "Make a targeted edit to an existing text file by finding an exact, unique block of text and replacing it -- NOT a unified diff format. `find` must match exactly once in the file (byte-for-byte, including whitespace/indentation); if it matches zero or multiple times, this fails loudly instead of guessing which occurrence you meant, so include enough surrounding context in `find` to make it unique. It asks the person as write_file does.",
       parameters: {
         type: "object",
         properties: {
@@ -639,7 +646,7 @@ export const TOOL_DEFINITIONS = [
           rateLimitMsec: { type: "number", description: "For type:'monitor' -- wake at most once per this many ms (default 60000, min 5000); matches in between are delivered together." },
           timeoutMsec: { type: "number", description: "For type:'monitor' -- stop after this many ms (default 1 day, max 7 days)." },
           instruction: { type: "string", description: "Required for action:'create' -- what you should do when this trigger fires. Be specific; this is the ONLY context you'll have at that moment beyond the target thread's own history." },
-          targetThreadId: { type: "string", description: "For action:'create'. Omit to resume in this same conversation. Pass the literal string 'new' to start a brand-new, empty conversation each time this fires (use this for anything that shouldn't pile onto an existing thread's history, e.g. a recurring check)." },
+          targetThreadId: { type: "string", description: "For action:'create'. Omit to resume in this same conversation. Pass the literal string 'new' to start a brand-new, empty conversation each time this fires (use this for anything that shouldn't pile onto an existing thread's history, e.g. a recurring check). No other conversation can be named." },
           atISO: { type: "string", description: "For type:'schedule' -- ISO-8601 timestamp of when to fire. For \"in 10 minutes\" give inSeconds instead." },
           inSeconds: { type: "number", description: "For type:'schedule' -- fire this many seconds from now (\"remind me in a minute\": 60). The result says when (firesAt)." },
           repeatEveryMsec: { type: "number", description: "For type:'schedule' -- if set, reschedules for `atISO` + this many milliseconds after each fire, instead of firing once." },
@@ -845,9 +852,10 @@ export const TOOL_PERMISSION_CATEGORY = {
 export { isAssistantSelfService, touchesSecretStore };
 
 /** Why an os-cfg line that calls a method the Assistant may never call is refused, or null. The words are the parsed ones, so quoting changes nothing. */
-function ownServiceCall(argv) {
+function ownServiceCall(line) {
+  const argv = Array.isArray(line) ? line : line.argv;
   if (!argv?.length || !isOsCfg(argv[0])) return null;
-  const method = rpcCallOf(["os-cfg", ...argv.slice(1)])?.method;
+  const method = rpcCallOf(line)?.method;
   return method && isAssistantSelfService(method) ? `${method} is for the person only; the Assistant cannot call it.` : null;
 }
 
@@ -913,6 +921,15 @@ function argShape(args, depth = 0) {
     if (Array.isArray(value)) return [key, `list(${value.length})`];
     return [key, depth < 1 ? argShape(value, depth + 1) : "object"];
   }));
+}
+
+/**
+ * Whether a method can be told one of the Assistant's conversations, from its declared inputs. A thread of Mail or a chat
+ * of Chat is none: those methods belong to their app. Inputs that aren't written out may hold one.
+ */
+function takesThread({ schemaExpression, ownerApps = [] }) {
+  if (ownerApps.length && !ownerApps.includes("org.appmage.Agent")) return false;
+  return !/^z\.object\(/u.test(String(schemaExpression ?? "")) || /\b(?:threadId|threads|conversation)\s*:/u.test(schemaExpression);
 }
 
 export class AgentToolRegistry {
@@ -993,7 +1010,7 @@ export class AgentToolRegistry {
           return { excluded: true, reason: "secret_env must map up to 8 UPPER_CASE variable names to secret names." };
         }
       }
-      const own = parseCommandLine(String(args?.command ?? "")).commands.map((part) => ownServiceCall(part.argv)).find(Boolean);
+      const own = parseCommandLine(String(args?.command ?? "")).commands.map((part) => ownServiceCall(part)).find(Boolean);
       return own ? { excluded: true, reason: own } : checkShellCommand(args?.command);
     }
     if (toolName === "run_privileged") {
@@ -1278,7 +1295,20 @@ export class AgentToolRegistry {
     // Settled where the call entered; this only holds what comes any other way to the same rules.
     let args;
     try { args = this.settle(toolName, given); } catch (error) { return { ok: false, code: "INVALID_CALL", notRun: true, error: error.message }; }
-    return runAsAgent(() => this._execute(toolName, args, scope), scope?.actor === "automation" ? "automation" : "assistant");
+    const run = () => runAsAgent(() => this._execute(toolName, args, scope), scope?.actor === "automation" ? "automation" : "assistant", { thread: scope?.threadId || null });
+    // The person answered the card of this very call: their yes goes with it, and with nothing else.
+    const call = scope?.approvedByPerson !== true ? null : toolName === "os_rpc_call" ? { method: String(args?.method), params: args?.params }
+      : toolName === "os_semantic_ui" && args?.kind === "command" ? { method: `ui:${args.id}`, params: { value: args.value } } : null;
+    return call ? withPersonsYes(call, run) : run();
+  }
+
+  /** What the card of a call that needs a person's yes says (core/asks-person.js); null when it asks nobody with these inputs. */
+  async personsQuestion(method, params) {
+    if (typeof this.appServer?.personsQuestion !== "function") return {}; // not known: it asks
+    try { return await this.appServer.personsQuestion(method, params); } catch (error) {
+      this.log?.warn?.("AgentToolRegistry: a method's question could not be read; it asks", { method, error: error.message });
+      return {};
+    }
   }
 
   async _execute(toolName, args, scope) {
@@ -1470,14 +1500,33 @@ export class AgentToolRegistry {
   }
 
   /** What a method ("rpc:Service.method") or app command ("app:id:command") declares about its inputs, or null. */
-  async declarationOf(id) {
+  async declarationOf(id, params) {
+    const declared = await this._declared(id);
+    // What a workflow or its run holds is not known from its declaration: the service looks it up.
+    if (params === undefined || !HOLDING.includes(String(id).slice("rpc:".length))) return declared;
+    return { ...declared, ...await this._workflowReads(id.slice("rpc:".length), params) };
+  }
+
+  async _workflowReads(method, params) {
+    try { return await (await this.appServer.getService("OsWorkflowService")).reads(method, params); } catch (error) {
+      this.log?.warn?.("AgentToolRegistry: what a workflow reads could not be looked up; it counts as everything", { method, error: error.message });
+      return method === "WorkflowRpc.approve" ? {} : { holds: PRIVATE_KINDS };
+    }
+  }
+
+  async _declared(id) {
     if (!this._declarations) {
-      this._declarations = Promise.all([this.discovery.readShard("rpc"), this.discovery.readShard("apps")]).then(([rpc, apps]) => new Map([
-        ...rpc.methods.map((m) => [`rpc:${m.id}`, { paths: m.paths, destinations: m.destinations, returns: m.returns, private: m.private, risk: m.risk }]),
-        ...apps.apps.flatMap((app) => (app.commands || []).map((c) => [`app:${app.id}:${c.id}`, { paths: c.paths, destinations: c.destinations, returns: c.returns, private: c.private, risk: c.risk }])),
+      this._declarations = Promise.all([this.discovery.readShard("rpc"), this.discovery.readShard("apps"), this.discovery.shellStates?.()]).then(([rpc, apps, shell]) => new Map([
+        ...rpc.methods.map((m) => [`rpc:${m.id}`, { paths: m.paths, destinations: m.destinations, returns: m.returns, private: m.private, asksPerson: m.asksPerson, asksPersonWhen: m.asksPersonWhen, risk: m.risk, loses: m.loses, localWhen: m.localWhen, takesThread: takesThread(m) }]),
+        ...apps.apps.flatMap((app) => (app.commands || []).map((c) => [`app:${app.id}:${c.id}`, { paths: c.paths, destinations: c.destinations, returns: c.returns, private: c.private, asksPerson: c.asksPerson, risk: c.risk, loses: c.loses, localWhen: c.localWhen }])),
+        // A state that doesn't say what it holds has no declaration: nothing is known of it, and its page refuses an agent.
+        ...[...apps.apps, { id: "desktop", states: shell || [] }].flatMap((app) => (app.states || []).filter((s) => s.private !== undefined && s.returns !== undefined)
+          .map((s) => [`app:${app.id}:${s.id}`, { state: true, risk: "read", returns: s.returns, ...(typeof s.private === "string" ? { private: s.private } : {}) }]))
       ])).catch((error) => { this._declarations = null; this.log?.warn?.("AgentToolRegistry: declared inputs unavailable (no agent catalogue)", { error: error.message }); return new Map(); });
     }
-    return (await this._declarations).get(id) || null;
+    const [own, ...others] = commandsNamed(id, await this._declarations);
+    // Several apps have a command of this name and the app isn't told: what it may lose counts, no input is known.
+    return others.length ? { loses: Object.assign({}, own.loses, ...others.map((other) => other.loses)), ...([own, ...others].some((one) => one.asksPerson) ? { asksPerson: true } : {}), holds: [own, ...others].flatMap((one) => one.private || []) } : own || null;
   }
 
   /** The path gate once more as a file tool runs: { resolved, inside(real) } or { error }. */
@@ -1556,7 +1605,7 @@ export class AgentToolRegistry {
       if (size > 0) return { error: `Writing nothing over ${resolved} would erase its contents; nothing was written. To delete the file use files delete; to change it, write the new text.` };
     }
     try {
-      await this._replaceContent(resolved, String(args?.content ?? ""), { allowed, makeFolder: true });
+      await this._replaceContent(resolved, String(args?.content ?? ""), { allowed, makeFolder: true, scope });
       this._announceDocumentWrite(resolved);
       return { path: resolved, bytesWritten: Buffer.byteLength(String(args?.content ?? ""), "utf8"), ...OPEN_DOCUMENT_NOTE };
     } catch (err) {
@@ -1564,11 +1613,20 @@ export class AgentToolRegistry {
     }
   }
 
-  async _replaceContent(resolved, text, { allowed, makeFolder = false }) {
-    const { handle } = await openChecked(resolved, { write: true, allowed, makeFolder });
+  /**
+   * Writes the file the question was about, and no other: when its state is known (`asked`, or what the tool loop looked
+   * at, scope.askedAbout), the file that was opened must still be in it, and a file that wasn't there is made new.
+   */
+  async _replaceContent(resolved, text, { allowed, makeFolder = false, scope = null, asked = null }) {
+    const state = asked || scope?.askedAbout?.[0]?.state || null;
+    const changed = () => Object.assign(new Error("it changed since it was looked at, and nothing was written. Read it again first."), { code: "FILE_CHANGED" });
+    const { handle, real } = await openChecked(resolved, { write: true, allowed, makeFolder, make: state === NO_FILE ? "only" : state ? "no" : "either" })
+      .catch((error) => { throw state && ["EEXIST", "ENOENT"].includes(error.code) ? changed() : error; });
     try {
+      if (state && state !== NO_FILE && stateOfInfo(await handle.stat({ bigint: true })) !== state) throw changed();
       await handle.truncate(0);
       await handle.writeFile(text, "utf8");
+      if (scope) scope.wroteFile = { file: real, state: stateOfInfo(await handle.stat({ bigint: true })) };
     } finally { await handle.close(); }
   }
 
@@ -1680,10 +1738,15 @@ export class AgentToolRegistry {
     const find = String(args?.find ?? "");
     const replace = String(args?.replace ?? "");
     if (!find) return { error: "find must be a non-empty string." };
-    let content;
+    let content, read;
     try {
       const { handle } = await openChecked(resolved, { allowed });
-      try { content = await handle.readFile("utf8"); } finally { await handle.close(); }
+      try {
+        read = stateOfInfo(await handle.stat({ bigint: true }));
+        const asked = scope?.askedAbout?.[0]?.state;
+        if (asked && asked !== read) return { code: "FILE_CHANGED", error: `'${resolved}' changed since it was looked at, and nothing was written. Read it again first.` };
+        content = await handle.readFile("utf8");
+      } finally { await handle.close(); }
     } catch (err) {
       return { error: `Failed to read '${resolved}': ${err.message}` };
     }
@@ -1697,7 +1760,7 @@ export class AgentToolRegistry {
     // a function replacement: `replace` is literal text, never a pattern ("$&" and "$1" stay as typed)
     const updated = content.replace(find, () => replace);
     try {
-      await this._replaceContent(resolved, updated, { allowed });
+      await this._replaceContent(resolved, updated, { allowed, scope, asked: read });
     } catch (err) {
       return { error: `Failed to write '${resolved}': ${err.message}` };
     }
@@ -1939,7 +2002,8 @@ export class AgentToolRegistry {
     } else {
       return { error: `Unknown trigger type '${args.type}'.` };
     }
-    const targetThreadId = args.targetThreadId === "new" ? null : (args.targetThreadId || scope?.threadId || null);
+    if (args.targetThreadId && !["new", scope?.threadId].includes(args.targetThreadId)) return { error: WAKES_HERE_OR_NEW };
+    const targetThreadId = args.targetThreadId === "new" ? null : (scope?.threadId || null);
     const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 60) : null;
     const trigger = await agentService.createTrigger({ createdByThreadId: scope?.threadId || null, targetThreadId, type: args.type, config, instruction: args.instruction, setUpWords: setUpWords(scope, args.instruction), ...(label ? { label } : {}) });
     return { ok: true, trigger, ...(config.atISO ? { firesAt: config.atISO } : {}) };
@@ -2040,7 +2104,7 @@ export class AgentToolRegistry {
           const tabTitle = terminalTabTitle(title, conversation);
           try {
             const session = await ptys.createDetachedSession(identity.requireCurrentUser(), { title: tabTitle, titleLocked: true, ...(clean ? { shell: CLEAN_SHELL[0], exactShell: true, closeBehavior: "terminate-on-close" } : { shell, exactShell: Boolean(sandbox) }), cols: 200, rows: 50, cwd: cwd || sandbox?.workspace || undefined },
-              clean ? { argv: CLEAN_SHELL.slice(1) } : sandbox ? {} : { environment: { ...SHELL_ENVIRONMENT, APPMAGE_THREAD: String(threadId || "") } });
+              clean ? { argv: CLEAN_SHELL.slice(1), environment: shellMark(threadId) } : sandbox ? {} : { environment: { ...SHELL_ENVIRONMENT, ...shellMark(threadId) } });
             if (sandboxId) this._sandboxBySession.set(session.id, sandboxId);
             return session.id;
           } catch (error) {
@@ -2084,9 +2148,12 @@ export class AgentToolRegistry {
     const plan = await this._sandboxPlanFor({ permissionProfile: profile, homeDir });
     const prepared = await sandbox.prepare({ threadId, plan, authorizeOsCfg: (argv, cwd) => this._authorizeSandboxOsCfg(threadId, argv, cwd) });
     const child = spawn(prepared.shell, [], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH, HOME: homeDir, ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}) } });
-    child.stdin.end(`exec ${line}\n`);
+    childInput(child).end(`exec ${line}\n`);
     child.stderr.resume();
-    const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+    const exited = new Promise((resolve) => {
+      child.on("close", (code) => resolve(code));
+      child.on("error", () => { if (!child.pid) resolve(127); }); // it could not be started
+    });
     let released = false;
     const stop = async () => {
       if (released) return;
@@ -2166,9 +2233,10 @@ export class AgentToolRegistry {
 
   /** A failed sandboxed command: was it the sandbox, and what narrow escalation would fix it? */
   _withSandboxBlock(result, { plan, threadId, since, command }) {
-    if (result?.running || !result || result.exitCode === 0) return result;
+    if (result?.running || !result) return result;
     const output = [result.output, result.stdout, result.stderr, result.error].filter(Boolean).join("\n");
-    const block = detectSandboxBlock({ output, plan, refusals: this.sandbox?.refusalsSince?.(threadId, since) || [], command });
+    if (result.exitCode === 0 && !(plan && endedByCallFilter({ output }))) return result;
+    const block = detectSandboxBlock({ output, plan, refusals: this.sandbox?.refusalsSince?.(threadId, since) || [], command, exitCode: result.exitCode });
     if (!block) return result;
     const field = block.cause === "administrator" ? "needsAdministrator" : "sandboxBlocked";
     return { ...result, [field]: { cause: block.cause, kind: block.kind, ...(block.target ? { target: block.target } : {}), escalation: block.escalation, advice: sandboxBlockAdvice(block) } };
@@ -2181,10 +2249,18 @@ export class AgentToolRegistry {
     this._approvedOsCfg.delete(threadId);
   }
 
+  /** What was allowed in this conversation only: folders and hosts, commands, secrets, its profile. */
+  forgetApprovals(threadId) {
+    this._sandboxGrants.delete(threadId);
+    this._approvedOsCfg.delete(threadId);
+    this._threadProfiles.delete(threadId);
+    this._agentSecrets?.forgetCreated(threadId);
+  }
+
   _osCfgInvocations(line) {
     const { commands, parsed } = parseCommandLine(String(line || ""));
     if (!parsed) return [];
-    return commands.filter((part) => part.argv.length && isOsCfg(part.argv[0])).map((part) => part.argv.slice(1));
+    return commands.filter((part) => part.argv.length && isOsCfg(part.argv[0]) && !part.later).map((part) => part.argv.slice(1));
   }
 
   /** os-cfg calls inside a command the user approved (or the profile allowed) may run from the sandbox. */
@@ -2192,8 +2268,19 @@ export class AgentToolRegistry {
     const invocations = this._osCfgInvocations(line);
     if (!invocations.length) return;
     const approved = this._approvedOsCfg.get(threadId) || new Map();
-    for (const argv of invocations) approved.set(argv.join("\u0000"), Date.now());
+    for (const argv of invocations) approved.set(argv.join("\u0000"), sinceStart());
     this._approvedOsCfg.set(threadId, approved);
+  }
+
+  /** Whether a conversation that holds nobody else's text wrote all these words into an os-cfg command it runs now (helpers/whose-words.js). */
+  wroteItself(threadId, words) {
+    const trail = this.trailOf?.(threadId);
+    if (!trail || trail.heard().length) return false;
+    const strings = (value) => (typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : []);
+    const written = [...this._approvedOsCfg.get(threadId)?.keys() || []].flatMap((key) => key.split("\u0000")).flatMap((text) => {
+      try { return [text, ...strings(JSON.parse(text))]; } catch { return [text]; }
+    });
+    return written.length > 0 && words.every((word) => written.some((text) => text.includes(word)));
   }
 
   _forgetApprovedOsCfg(threadId, line) {
@@ -2205,15 +2292,15 @@ export class AgentToolRegistry {
   /**
    * The class of one os-cfg argument vector: of the operation it runs, whichever way it is written. `rpc call`
    * is the RPC itself, judged as os_rpc_call judges it (`riskOf`, the tool loop's); another command is at least
-   * what the methods it calls are.
+   * what the methods it calls are. `given`: the words after os-cfg, or a command of parseCommandLine.
    */
-  async osCfgRisk(argv) {
+  async osCfgRisk(given, scope = {}) {
     if (!this._cliRisk) {
       const [cli, rpc] = await Promise.all([this.discovery.readShard("cli"), this.discovery.readShard("rpc")]);
       this._cliRisk = new Map(cli.commands.filter((c) => c.risk).map((c) => [c.path, { risk: c.risk, sensitive: c.sensitive === true }]));
       this._rpcRiskByMethod = new Map(rpc.methods.filter((m) => m.risk).map((m) => [m.id, { risk: m.risk, sensitive: m.sensitive === true, ...(m.runsCode ? { runsCode: true } : {}) }]));
     }
-    const line = ["os-cfg", ...argv];
+    const line = Array.isArray(given) ? ["os-cfg", ...given] : given;
     const command = osCfgCommand(line);
     if (!command) return null;
     const path = command.path.join(" ");
@@ -2221,7 +2308,7 @@ export class AgentToolRegistry {
     if (call) {
       const args = { method: call.method, params: call.params };
       // Without a tool loop nothing says what a call passes on, so a passed-on operation is asked about.
-      const risk = this.riskOf ? await this.riskOf("os_rpc_call", args, {}) : this._rpcRiskByMethod.get(call.method);
+      const risk = this.riskOf ? await this.riskOf("os_rpc_call", args, scope) : this._rpcRiskByMethod.get(call.method);
       if (!risk) return null;
       const unknown = (call.unreadable || !this.riskOf) && (Object.hasOwn(WRAPPERS, call.method) || startsProgram("os_rpc_call", args) || (call.unreadable && risk.risk !== "read"));
       return { path, ...risk, sensitive: risk.sensitive === true, ...(unknown ? { runsCode: true } : {}) };
@@ -2231,28 +2318,30 @@ export class AgentToolRegistry {
     if (command.help) return { path, ...own };
     // A change of an event is sent to its guests: judged as the same change through os_rpc_call.
     const change = eventChangeOf(line);
-    const sent = change ? (this.riskOf ? await this.riskOf("os_rpc_call", change, {}) : { risk: "outward" }) : null;
-    return worstOf([own, ...osCfgMethods(line).map((method) => this._rpcRiskByMethod.get(method)), sent].filter(Boolean), { path });
+    const sent = change ? (this.riskOf ? await this.riskOf("os_rpc_call", change, scope) : { risk: "outward" }) : null;
+    // A line that names a stored record does what the record says (StoredOperations.js).
+    const stored = await Promise.all(storedCallsOf(line).map((named) => (this.riskOf ? this.riskOf("os_rpc_call", named, scope) : { risk: "outward" })));
+    return worstOf([own, ...osCfgMethods(line).map((method) => this._rpcRiskByMethod.get(method)), sent, ...stored].filter(Boolean), { path });
   }
 
   /**
    * run_shell_command made only of os-cfg calls carries their highest risk class. In a line with other programs
    * the sandbox decides about those; an os-cfg call in it that is more than a change on this computer still counts.
    */
-  async shellOperationRisk(line) {
+  async shellOperationRisk(line, scope = {}) {
     const { commands, parsed } = parseCommandLine(String(line || ""));
     if (!parsed || !commands.length) return null;
     const calls = commands.filter((part) => part.argv.length && isOsCfg(part.argv[0]));
     const only = calls.length === commands.length && commands.every((part) => part.allowable);
     const risks = [];
     for (const part of calls) {
-      const risk = await this.osCfgRisk(part.argv.slice(1)).catch(() => null);
+      const risk = await this.osCfgRisk(part, scope).catch(() => null);
       if (risk) risks.push(risk); else if (only) return null;
     }
     if (!risks.length) return null;
     const worst = worstOf(risks);
     if (only) return { ...worst, ...(risks.every((risk) => risk.everyday) ? { everyday: true } : {}) };
-    return worst.runsCode || worst.sensitive || RISK_ORDER.indexOf(worst.risk) > RISK_ORDER.indexOf("local-write") ? worst : null;
+    return worst.runsCode || worst.usesCamera || worst.sensitive || worst.refused || RISK_ORDER.indexOf(worst.risk) > RISK_ORDER.indexOf("local-write") ? worst : null;
   }
 
   /** The folders a conversation may use besides the home (_threadProfiles keeps its live scope). */
@@ -2262,30 +2351,33 @@ export class AgentToolRegistry {
 
   /** The sandbox's os-cfg broker asks here before running anything outside the sandbox. */
   async _authorizeSandboxOsCfg(threadId, argv, cwd = null) {
+    const approval = await workflowApproval("run_shell_command", { command: ["os-cfg", ...argv].map(shellQuote).join(" ") }, { declarationOf: (id, params) => this.declarationOf(id, params) });
+    if (approval) return { ok: false, reason: approval.refused };
     const approved = this._approvedOsCfg.get(threadId);
     const key = argv.join("\u0000");
-    if (approved?.has(key) && Date.now() - approved.get(key) < APPROVED_OSCFG_TTL_MS) return { ok: true };
+    if (approved?.has(key) && sinceStart() - approved.get(key) < APPROVED_OSCFG_TTL_MS) return { ok: true };
     const own = ownServiceCall(["os-cfg", ...argv]);
     if (own) return { ok: false, reason: own };
     const { profile = BUILT_IN_PROFILES[0], homeDir = "/" } = this._threadProfiles.get(threadId) || {};
-    const risk = await this.osCfgRisk(argv).catch(() => null);
+    const risk = await this.osCfgRisk(argv, { homeDir, extraRoots: this._threadRoots(threadId), threadId }).catch(() => null);
     const line = ["os-cfg", ...argv].map((a) => (/^[\w@%+=:,./-]+$/u.test(a) ? a : shellQuote(a))).join(" ");
     const call = { command: line, ...(cwd ? { cwd } : {}) };
     const paths = await checkCallPaths("run_shell_command", call, { homeDir, extraRoots: this._threadRoots(threadId), declarationOf: (id) => this.declarationOf(id) });
     const files = paths?.files || await lookUpFiles(filesNamed("run_shell_command", call, { homeDir }), homeDir);
-    if (paths?.refused) return { ok: false, reason: paths.refused };
+    if (paths?.refused || risk?.refused) return { ok: false, reason: paths?.refused || risk.refused };
     if (paths?.sensitive) return { ok: false, reason: "it touches a protected file, which needs your approval each time. Run it as its own command, not from a script." };
     const match = matchRules(profile, "run_shell_command", call, { homeDir, files });
     if (match?.action === "deny") return { ok: false, reason: `the profile rule "${match.rule.pattern}" denies it.` };
     // Administrator work goes through os_rpc_call, which carries the password grant.
     if (risk?.risk === "privileged" || risk?.sensitive) return { ok: false, reason: `os-cfg ${risk.path} needs administrator rights or your approval and cannot run from a script. Run it as its own command, or call the RPC with os_rpc_call (it asks for the password once).` };
     if (risk?.runsCode) return { ok: false, reason: `os-cfg ${risk.path} runs commands of its own, which needs your approval each time. Run it as its own command, not from a script.` };
+    if (risk?.usesCamera) return { ok: false, reason: `os-cfg ${risk.path} puts the person's camera into a recording, which needs their yes each time. Run it as its own command, not from a script.` };
     if (namesClimbingPath("run_shell_command", call)) return { ok: false, reason: "a path with \"..\" can lead to another file than it reads. Write the whole path." };
     if (paths?.unreadable) return { ok: false, reason: "which files it touches could not be read from the command. Give its parameters as plain JSON." };
     if (paths?.outside) return { ok: false, reason: `${paths.outside} is outside the home folder and the folders this conversation may use. Run it as its own command so it can be approved.` };
     const address = await outwardAddress("run_shell_command", call, { trail: this.trailOf?.(threadId) || null, computed: true, declarationOf: (id) => this.declarationOf(id) });
     if (address && !(match?.action === "allow" && match.rule.kind === "url")) return { ok: false, reason: `${address}. Run it as its own command, not from a script, so it can be approved.` };
-    const personal = await privateRead("run_shell_command", call, { trail: this.trailOf?.(threadId) || null, declarationOf: (id) => this.declarationOf(id) });
+    const personal = await privateRead("run_shell_command", call, { threadId, trail: (this.readsOf || this.trailOf)?.(threadId) || null, declarationOf: (id, params) => this.declarationOf(id, params) });
     if (personal) return { ok: false, reason: `${privateReadReason(personal)} Run it as its own command, not from a script, so it can be approved.` };
     if (await otherConversation("run_shell_command", call)) return { ok: false, reason: `it gives work to another conversation, which a script cannot do. Take this line out of the script and run it alone, as its own command: ${line}` };
     if (match?.action === "allow") return { ok: true };
@@ -2522,7 +2614,7 @@ export class AgentToolRegistry {
           return { command, error: error.message, code: error.code || "SANDBOX_UNAVAILABLE", ...where };
         }
       }
-      session = this.shellSessions.sessionFor(threadId, { cwd: plan?.workspace || scope.homeDir, variant, command: prepared ? [prepared.shell] : clean ? CLEAN_SHELL : null, onDestroy: prepared ? () => sandbox.release(prepared.id) : null });
+      session = this.shellSessions.sessionFor(threadId, { cwd: plan?.workspace || scope.homeDir, env: shellMark(threadId), variant, command: prepared ? [prepared.shell] : clean ? CLEAN_SHELL : null, onDestroy: prepared ? () => sandbox.release(prepared.id) : null });
     }
     // An explicit `cwd` for this call also changes the persistent session's cwd going
     // forward (via `cd`), same as a real shell -- not scoped to just this one command.
@@ -2830,9 +2922,11 @@ export class AgentToolRegistry {
         controllerInstanceId: target.controllerInstanceId, generation: target.generation }, operation);
       const step = result.results?.[0];
       if (!result.ok || !step?.ok) return { ok: false, code: step?.code || result.code || "SEMANTIC_DISPATCH_FAILED", error: step?.error || "Semantic operation failed", data: result };
+      if (args.kind === "command" && args.id === "app.state.read") return { ok: true, data: step.value?.result }; // a look changes nothing: its answer is the proof
       const verification = step.value?.verification;
       if (verification?.supported !== true) return { ok: false, dispatched: true, verified: false, code: "VERIFICATION_UNAVAILABLE", error: "Operation dispatched but no semantic verifier is registered; check owning RPC or live state before claiming success.", data: result };
       if (verification.passed !== true) return { ok: false, dispatched: true, verified: false, code: "VERIFICATION_FAILED", error: "Semantic post-state verification failed.", data: result };
+      if (verification.pending === true) return { ok: true, dispatched: true, pending: "it has started and isn't finished; if the window asks something, that is for the person only", data: result };
       return { ok: true, dispatched: true, verified: true, data: result };
     } catch (error) {
       return { ok: false, code: error.code || "SEMANTIC_UI_FAILED", error: error.message };
@@ -2902,7 +2996,7 @@ export class AgentToolRegistry {
         // walks back only that conversation's changes.
         // outsideText: whether that conversation holds somebody else's words, for what is saved as the person's own.
         const capture = { missing: null, threadId: scope?.threadId || null, outsideText: Boolean(this.trailOf?.(scope?.threadId)?.heard?.().length) };
-        const token = await this.rpcElevation?.tokenFor?.(method, params) || null;
+        const token = await this.rpcElevation?.tokenFor?.(method, params, scope) || null;
         try {
           return { result: await elevationNeeds.run(capture, () => this.appServer.invokeRpc(method, structuredClone(params), token ? { elevationToken: token } : {})), token };
         } catch (error) {
@@ -2915,7 +3009,7 @@ export class AgentToolRegistry {
         attempt.missing = { ...attempt.missing, appId: attempt.missing.appId || "org.appmage.Agent" };
         this.rpcElevation?.learn?.(method, attempt.missing);
         // A grant for the requirement just learned may already be open: retry once with it.
-        if (await this.rpcElevation?.tokenFor?.(method, params) && !attempt.token) attempt = await invoke();
+        if (await this.rpcElevation?.tokenFor?.(method, params, scope) && !attempt.token) attempt = await invoke();
       }
       if (attempt.error) {
         if (attempt.missing) {
@@ -2924,7 +3018,7 @@ export class AgentToolRegistry {
         }
         return { ok: false, method, code: attempt.error.code || "RPC_CALL_FAILED", error: attempt.error.message };
       }
-      if (attempt.token) await this.rpcElevation?.used?.(method);
+      if (attempt.token) await this.rpcElevation?.used?.(method, scope);
       const result = attempt.result;
       if (Buffer.byteLength(JSON.stringify(result ?? null), "utf8") > 65_536) {
         return { ok: false, outcomeUnknown: true, code: "RPC_RESULT_TOO_LARGE", error: "RPC completed but its result exceeds the bounded agent tool response; do not claim a verified outcome." };

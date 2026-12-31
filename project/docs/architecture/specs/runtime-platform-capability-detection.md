@@ -81,6 +81,23 @@ The initial schema contains:
 - security: nftables API access, keyring, TPM, secure boot and entropy health;
 - desktop: DRM/render nodes, Wayland-relevant graphics and input availability.
 
+Facts that decide words and pages:
+
+- `environment.kind` is `vm` when the maker or product name starts with that of a virtual machine, or the
+  processor sets its hypervisor flag (x86). "Microsoft" and "Amazon EC2" also name real machines, so for
+  them the product name or the flag decides. It is the only answer to "is this a virtual machine"; nothing
+  else runs its own check (Power's default for suspend reads it).
+- `storage.systemDrive` is the drive AppMageOS runs from: `usb`, `card`, `virtual` or `internal`, in
+  `reason`. The installer says "this USB drive" only for `usb`. `virtual` covers virtio, Hyper-V and Xen
+  disks; the SATA and SCSI disks of VMware and VirtualBox look like real ones and are `internal`.
+- A virtual disk is never treated as a slow drive (`appmage-portable-write-policy.sh`). Known limit: the
+  guest can't see where the disk's file lies, so a file on a slow USB stick of the host gets no write limit.
+- `network.wifiAdapter` (operational, from Root1) says whether a Wi-Fi adapter is present now. Settings
+  shows the Wi-Fi page only then, also when the adapter comes or goes while Settings is open, and offline notices lead to the wired page otherwise.
+
+`environment.media` stays `live`, `portable` or `installed`. A system kept on a virtual disk is `portable`,
+like one kept on a stick; what kind of drive it is, is a separate fact.
+
 Every leaf includes `usable`, `reason`, and optional evidence safe to expose to
 an administrator. Raw secrets, host paths outside the stable public contract,
 container IDs and unrestricted `/proc` contents are never published.

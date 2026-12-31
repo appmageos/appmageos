@@ -1,6 +1,7 @@
 import { BoxAppProvider } from "./BoxAppProvider.js";
 import { catalogSize, formatCatalogSize } from "./AppProvider.js";
 import path from "node:path";
+import { READY, asks, waits } from "./AutomaticUpdates.js";
 
 // winetricks verbs a curated Windows catalog entry may request installed
 // into its own prefix before its own installer runs. Kept to a small,
@@ -8,6 +9,23 @@ import path from "node:path";
 // installers/scripts themselves, so this is not an open passthrough.
 const ALLOWED_WINETRICKS_VERBS = new Set(["dotnet48", "dotnet472", "dotnet462", "vcrun2022", "vcrun2019", "corefonts"]);
 
+
+/** Who an installer comes from: its host, and on GitHub also the owner and project. */
+export function installerSource(url) {
+  try {
+    const { host, pathname } = new URL(url);
+    return host === "github.com" ? [host, ...pathname.split("/").slice(1, 3)].join("/").toLowerCase() : host;
+  } catch { return ""; }
+}
+
+const PLAIN_VERSION = /^\d+(\.\d+)*$/;
+/** Later than, for 26.02 and 0.85.0.0. A version that isn't only numbers can't be ordered: any other one is offered. */
+function laterVersion(next, current) {
+  if (![next, current].every(version => PLAIN_VERSION.test(version))) return next !== current;
+  const [a, b] = [next, current].map(version => version.split(".").map(Number));
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  return false;
+}
 
 export class WineSource extends BoxAppProvider {
   static definition = { formatName: "Windows (Wine)", boxTarget: true, id: "windows", name: "Windows", icon: "windows", runtimeType: "windows-wine", executable: "podman", profile: "wine" };
@@ -143,7 +161,7 @@ export class WineSource extends BoxAppProvider {
         id: app.id, runtimeId: app.id, name: app.name, version: app.version,
         installedAt: previous?.installedAt || Date.now(), repository: app.repository, categories: app.categories, icon: app.icon || null,
         mimeTypes: app.mimeTypes || [], executablePath: app.executablePath, executableArgs: app.executableArgs,
-        winetricksVerbs: app.winetricksVerbs || [],
+        winetricksVerbs: app.winetricksVerbs || [], installerSource: installerSource(app.url),
         ...target
       };
       await this.center.writeState(state, "windowsApps", app.id);
@@ -158,7 +176,14 @@ export class WineSource extends BoxAppProvider {
   collection = "windowsApps";
   suffix = ".bin";
   newer(app, current) {
-    return app.version && current.version && app.version !== current.version;
+    return Boolean(app.version && current.version) && laterVersion(String(app.version), String(current.version));
+  }
+
+  async automatic({ id, url }) {
+    const mine = (await this.installed()).find(app => app.id === id);
+    // Apps installed before the source was written down ask once.
+    if (!mine?.installerSource || mine.installerSource !== installerSource(url)) return asks("publisher");
+    return await this.windowOpen(mine) ? waits("in-use") : READY;
   }
 
   async remove(record) {

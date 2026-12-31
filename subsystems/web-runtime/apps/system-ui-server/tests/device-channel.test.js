@@ -142,3 +142,18 @@ test("portal transport posts to the gateway with the agent token; the link trans
   await fallback.send([{ id: "c" }]);
   assert.equal(seen.length, 3, "no relay yet: straight to the portal");
 });
+
+test("an item of one device wakes only that one; finding nobody there says nothing about the others", async () => {
+  const transport = recordingTransport((items) => ({ ok: true, results: items.map(() => ({ ok: true, devices: 0 })) }));
+  const listed = new DeviceChannel({ transport, devices: async () => [{ deviceId: "iphone" }, { deviceId: "pixel" }] });
+  assert.equal(await listed.deliver({ ...approval, deviceId: "pixel" }), false, "the router need not wait");
+  assert.deepEqual(transport.batches[0][0].devices, ["pixel"]);
+  assert.equal(listed.available(), true);
+  await listed.withdraw({ ...approval, deviceId: "pixel" });
+  assert.deepEqual(transport.batches[1][0].devices, ["pixel"]);
+  await listed.deliver({ ...approval, id: "gone", deviceId: "sold-phone" });
+  assert.deepEqual(transport.batches[2][0].devices, ["iphone", "pixel"], "a device that isn't trusted any more is not asked");
+  const unlisted = new DeviceChannel({ transport });
+  await unlisted.deliver({ ...approval, deviceId: "pixel" });
+  assert.deepEqual(transport.batches[3][0].devices, ["pixel"]);
+});

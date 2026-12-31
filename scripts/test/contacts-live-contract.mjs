@@ -7,13 +7,14 @@
 //     recovery file under /var/tmp the moment it exists, deleted by exact id at the end, and the file is removed only after the
 //     authoritative service reports every fixture gone. Existing contacts are never edited, merged, deleted or starred; nothing is sent;
 //     remote synchronization is only exercised when no remote source is connected. Clipboard failure feedback is tested
-//     only with an exact owned-window Navigator stub that rejects every write; the system clipboard is never accessed.
+//     and copying only with an exact owned-window Navigator stub; the system clipboard is never accessed.
+//   * Phone and the Browser are opened once with a fictional number and an address that can't exist, and closed again; nothing is called.
 //   * Semantic commands go through semanticResult and are cross-checked against the owning ContactsRpc. Human parity runs as
 //     file-based `os-cfg ui batch` phases (real typing/clicks on the window's own controls) read back from state, the DOM and the RPC.
 //   * Passing evidence is written only after every cleanup step succeeded.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { chown, mkdir, mkdtemp, readFile, stat, writeFile, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
@@ -22,18 +23,24 @@ import { semanticResult } from "./appmage-live-lib.mjs";
 
 const exec = promisify(execFile);
 const APP_ID = "org.appmage.Contacts";
+/** The jobs of tests/qualification.json this script tries. The everyday ones and the online account are in apps/contacts/tests/live/everyday.live.mjs, and so is the answer to an account's question (decide-account): here it is only refused, because nothing was asked. */
+export const JOBS = Object.freeze(["read-state", "list-contacts", "filter", "select-contact", "select-several", "read-contact", "open-editor", "split", "find-duplicates", "open-duplicates", "dismiss-duplicates",
+  "create-list", "delete-list", "list-membership", "open-file", "export-file", "reach", "open-website", "copy"]);
+/** What opens when a contact is called or its website is opened. Open before the run, they couldn't be told from the person's own. */
+const OPENED = Object.freeze({ call: "org.appmage.Phone", website: "org.appmage.Browser" });
 export const CONTROLS = Object.freeze({ search: 'input[data-command="contacts.search.set"]', multiSelect: "#btn-toggle-multiselect", favorite: "#btn-detail-star", navAll: '[data-nav="all"]', navStarred: '[data-nav="starred"]' });
 export const MODAL = Object.freeze({ displayName: "#input-display-name", notes: "#input-notes", orgName: "#input-org-name", submit: "#btn-submit-contact", editorForm: "#contact-editor-form", targetSource: "#select-target-source", detailEdit: "#btn-detail-edit", detailDelete: "#btn-detail-delete", confirm: "#btn-action-confirm", cancelConfirm: "#btn-cancel-confirm", addList: "#btn-sidebar-add-list", listName: "#input-list-name", listForm: "#create-list-form", closeList: "#btn-close-list-modal" });
 export const deleteListSelector = id => `.btn-delete-list-item[data-list-id=${JSON.stringify(id)}]`;
 export const cardSelector = id => `.contact-item-card[data-contact-id=${JSON.stringify(id)}]`;
 
 /** Pure: the run may start only when the user is not already using Contacts. */
-export function startPreflight({ windows, controllers }) {
+export function startPreflight({ windows, controllers, others = [] }) {
   const problems = [];
   if (!Array.isArray(windows)) problems.push("UNREADABLE_WINDOWS");
   else if (windows.length > 0) problems.push("CONTACTS_OPEN: the user already has a Contacts window with its own view");
   if (!Array.isArray(controllers)) problems.push("UNREADABLE_CONTROLLERS");
   else if (controllers.length > 0) problems.push("CONTACTS_CONTROLLER_CONNECTED: a Contacts surface exists");
+  for (const appId of new Set(others.map(item => item.appId))) problems.push(`OTHER_APP_OPEN: close ${appId} first; this run opens it and closes what it opened`);
   return { safe: problems.length === 0, problems };
 }
 
@@ -45,6 +52,7 @@ async function main() {
   const owned = [];
   const created = { contacts: [], lists: [] };
   const recovery = { file: null };
+  const files = { folder: null, opened: false };
   const run = Date.now().toString(36);
   const name = suffix => `Contract Fixture ${run} ${suffix}`;
   let blocked = null;
@@ -87,7 +95,8 @@ async function main() {
   const trackList = async id => { created.lists.push(id); await saveRecovery(); return id; };
 
   try {
-    const start = startPreflight({ windows: (await listWindows()).filter(item => item.appId === APP_ID), controllers: (await surfaces()).filter(item => item.appId === APP_ID) });
+    const open = await listWindows();
+    const start = startPreflight({ windows: open.filter(item => item.appId === APP_ID), others: open.filter(item => Object.values(OPENED).includes(item.appId)), controllers: (await surfaces()).filter(item => item.appId === APP_ID) });
     if (!start.safe) { blocked = start.problems; throw Object.assign(new Error(`blocked: ${start.problems.join("; ")}`), { code: "BLOCKED" }); }
     recovery.file = `/var/tmp/appmage-contacts-live-recovery-${run}-${crypto.randomUUID().slice(0, 8)}.json`;
     await saveRecovery();   // exists before the first fixture, so a crash always leaves a readable record
@@ -149,15 +158,15 @@ async function main() {
     assert.ok(!JSON.stringify(initial).includes("Contract Fixture"), "state never carries contact names");
 
     // ---- create + stable identity + independent readback through the owning service ---------------------------------------------------
-    const ada = await trackContact((await command("contacts.contact.create", { displayName: name("Ada"), phones: [{ value: "+1 555 010 0100", label: "work" }], emails: [{ value: `ada.${run}@example.invalid` }], organization: { name: "Fixture Org", title: "Tester" }, notes: "synthetic note" })).contactId);
-    const grace = await trackContact((await command("contacts.contact.create", { displayName: name("Grace"), phones: [{ value: "+1 555 010 0200" }] })).contactId);
-    const lone = await trackContact((await command("contacts.contact.create", { displayName: name("Lone") })).contactId);
+    const ada = await trackContact((await command("contacts.contact.create", { sourceId: "source_local", displayName: name("Ada"), phones: [{ value: "+1 555 010 0100", label: "work" }], emails: [{ value: `ada.${run}@example.invalid` }], organization: { name: "Fixture Org", title: "Tester" }, notes: "synthetic note" })).contactId);
+    const grace = await trackContact((await command("contacts.contact.create", { sourceId: "source_local", displayName: name("Grace"), phones: [{ value: "+1 555 010 0200" }] })).contactId);
+    const lone = await trackContact((await command("contacts.contact.create", { sourceId: "source_local", displayName: name("Lone") })).contactId);
     assert.equal((await rpc("ContactsRpc.getContact", { contactId: ada })).displayName, name("Ada"), "owning RPC agrees");
     assert.equal((await command("contacts.contact.read", { contactId: ada })).notes, "synthetic note");
     await command("contacts.contact.update", { contactId: ada, displayName: name("Ada B"), notes: "edited note" });
     assert.equal((await rpc("ContactsRpc.getContact", { contactId: ada })).displayName, name("Ada B"));
     await rejects(command("contacts.contact.update", { contactId: "no-such-contact", displayName: "x" }), /TARGET_NOT_FOUND/u, "unknown contact");
-    await rejects(command("contacts.contact.create", { displayName: "" }), /INVALID_COMMAND_INPUT/u, "empty name");
+    await rejects(command("contacts.contact.create", { sourceId: "source_local", displayName: "" }), /INVALID_COMMAND_INPUT/u, "empty name");
 
     // ---- search, filter, select, favorite (semantic) -----------------------------------------------------------------------------------
     await command("contacts.search.set", { query: `Contract Fixture ${run}` });
@@ -296,6 +305,91 @@ async function main() {
     await saveRecovery();
     outcomes.push({ id: "modal-human-paths", editorCreate: true, editorEdit: true, deleteCancelKeepsRecord: true, deleteConfirm: true, listCreate: true, listDeleteConfirm: true });
 
+    // ---- the editor, opened by a command -------------------------------------------------------------------------------------------------
+    const dialog = async () => (await state()).modal?.kind ?? null;
+    await command("contacts.editor.open");
+    assert.equal(await dialog(), "editor");
+    await rejects(command("contacts.duplicates.open"), /DIALOG_OPEN/u, "a command never takes away the dialog the person types in");
+    await batch("editor-cancel", [{ action: "click", selector: "#btn-cancel-editor" }]);
+    await until(async () => await dialog() === null, { message: "the editor to close" });
+
+    // ---- a joined contact comes apart again --------------------------------------------------------------------------------------------------
+    const joined = await command("contacts.contact.read", { contactId: ada });
+    const entry = joined.entries.find(item => item.name === name("Lone"));
+    assert.ok(entry && joined.entries.length === 2, "the joined contact names both entries");
+    const { separatedId } = await command("contacts.contact.split", { contactId: ada, rawContactId: entry.rawContactId });
+    await trackContact(separatedId);
+    assert.equal((await rpc("ContactsRpc.getContact", { contactId: separatedId })).displayName, name("Lone"));
+    assert.equal((await rpc("ContactsRpc.getContact", { contactId: ada })).displayName, name("Ada B"), "the rest keeps its identity");
+    await rejects(command("contacts.contact.split", { contactId: ada, rawContactId: entry.rawContactId }), /CONTROL_NOT_ACTIONABLE/u, "an entry that is no longer in it");
+
+    // ---- duplicates: found, shown, and kept apart on the person's word -------------------------------------------------------------------------
+    const twins = [];
+    for (const number of ["+1 202 555 0171", "+1 202 555 0172"]) twins.push(await trackContact((await command("contacts.contact.create", { sourceId: "source_local", displayName: name("Twin"), phones: [{ value: number }] })).contactId));
+    assert.notEqual(twins[0], twins[1]);
+    const pair = async () => (await command("contacts.duplicates.read")).groups.find(group => twins.every(id => group.contacts.some(contact => contact.id === id)));
+    assert.equal((await pair())?.reason, "name");
+    await command("contacts.duplicates.open");
+    assert.equal(await dialog(), "duplicates");
+    assert.ok(await rpc("ContactsRpc.getContact", { contactId: twins[1] }), "showing them joins nobody");
+    await batch("duplicates-close", [{ action: "click", selector: "[data-close]" }]);
+    await command("contacts.duplicates.dismiss", { contactIds: twins });
+    assert.equal(await pair(), undefined, "they are not suggested again");
+    assert.equal((await rpc("ContactsRpc.getContact", { contactId: twins[1] })).id, twins[1], "both are still there");
+
+    // ---- a contacts file: written with one fixture, looked into, nobody added -------------------------------------------------------------------
+    const home = (await rpc("FileManagerRpc.getUserDirectories")).home, owner = await stat(home);
+    files.folder = path.join(home, `contract-fixture-${run}`);
+    await mkdir(files.folder);
+    await chown(files.folder, owner.uid, owner.gid);
+    const exported = path.join(files.folder, "grace.vcf");
+    assert.equal((await command("contacts.file.export", { file: exported, contactIds: [grace] })).count, 1);
+    const written = await readFile(exported, "utf8");
+    assert.ok(written.includes(name("Grace")) && !written.includes(name("Ada")), "only the contact that was meant");
+    await batch("export-close", [{ action: "click", selector: "[data-close]" }]);
+    await rejects(command("contacts.file.export", { file: exported, contactIds: [ada] }), /./u, "a file that is there is not replaced unasked");
+    assert.equal(await readFile(exported, "utf8"), written);
+    await batch("refusal-close", [{ action: "click", selector: "[data-close]" }]);
+    const everybody = async () => (await rpc("ContactsRpc.listContacts", { countOnly: true })).total, before = await everybody();
+    await command("contacts.file.open", { file: exported });
+    assert.equal(await dialog(), "vcard");
+    assert.equal(await everybody(), before, "looking into a file adds nobody");
+    await batch("file-close", [{ action: "click", selector: "[data-close]" }]);
+
+    // ---- copying: the owned window's clipboard is a stand-in that takes the text, so the person's own clipboard stays -------------------------------
+    const copyFixture = `__contacts_clipboard_copy_${run}`;
+    await diagnostic("copy-install", `const key=${JSON.stringify(copyFixture)};window[key]={original:Object.getOwnPropertyDescriptor(navigator,'clipboard'),texts:[]};
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText(text){window[key].texts.push(text);return Promise.resolve();}}});return true;`);
+    try {
+      await command("contacts.contact.copy", { contactId: grace });
+      await command("contacts.contact.copy", { contactId: grace, value: "+1 555 010 0200" });
+      await rejects(command("contacts.contact.copy", { contactId: grace, value: "+1 202 555 0199" }), /TARGET_NOT_FOUND/u, "a value the contact doesn't have");
+      const texts = await diagnostic("copy-proof", `return window[${JSON.stringify(copyFixture)}].texts;`);
+      assert.equal(texts.length, 2);
+      assert.ok(texts[0].startsWith(`${name("Grace")}\n`) && texts[0].includes("+1 555 010 0200"));
+      assert.equal(texts[1], "+1 555 010 0200");
+    } finally {
+      await diagnostic("copy-restore", `const key=${JSON.stringify(copyFixture)},fixture=window[key];if(fixture.original)Object.defineProperty(navigator,'clipboard',fixture.original);else delete navigator.clipboard;delete window[key];return true;`);
+    }
+
+    // ---- reaching a person: the other app opens and nothing is called. The number is fictional and the site can't exist ----------------------------
+    const website = "https://contract-fixture.example.invalid/";
+    await command("contacts.contact.update", { contactId: grace, websites: [{ value: website }] });
+    const opens = async (appId, id, input) => {
+      files.opened = true;
+      const answer = await command(id, input);
+      await until(async () => (await listWindows()).some(item => item.appId === appId), { timeout: 20000, message: `${appId} to open` });
+      return answer;
+    };
+    assert.deepEqual(await opens(OPENED.call, "contacts.contact.reach", { contactId: grace, way: "call" }), { contactId: grace, value: "+1 555 010 0200", opened: true, way: "call", calledOrSent: false });
+    await opens(OPENED.website, "contacts.website.open", { contactId: grace, address: website });
+    await rejects(command("contacts.contact.reach", { contactId: grace, way: "email" }), /TARGET_NOT_FOUND/u, "a contact without an address");
+    await rejects(command("contacts.contact.reach", { contactId: grace, way: "call", value: "+1 202 555 0199" }), /TARGET_NOT_FOUND/u, "a number the contact doesn't have");
+
+    // ---- an account's question can't be answered when there is none ----------------------------------------------------------------------------------
+    await rejects(command("contacts.source.decide", { sourceId: "source_local", choice: "delete-here" }), /CONTROL_NOT_ACTIONABLE/u, "nothing was asked");
+    assert.equal(await everybody(), before);
+
     // ---- synchronization only when nothing remote is connected ----------------------------------------------------------------------------
     const sources = (await state()).sources;
     if (sources.every(source => source.providerType === "local" || source.id === "source_local")) {
@@ -361,6 +455,11 @@ async function main() {
       await until(async () => !(await listWindows()).some(item => item.appId === APP_ID && owned.includes(item.windowInstanceId)), { timeout: 10000, message: "owned Contacts windows to disappear" });
       await until(async () => !(await surfaces()).some(item => item.appId === APP_ID && owned.includes(item.windowInstanceId)), { timeout: 10000, message: "the owned Contacts controller to disconnect" });
     });
+    if (files.opened) await attempt("close the apps this run opened", async () => {   // none was open at the start
+      for (const item of (await listWindows()).filter(window => Object.values(OPENED).includes(window.appId))) await rpc("DesktopWindowRpc.performAction", { id: item.id, expectedIncarnation: item.nativeIncarnation, action: "close" });
+      await until(async () => !(await listWindows()).some(item => Object.values(OPENED).includes(item.appId)), { timeout: 10000, message: "the opened apps to close" });
+    });
+    if (files.folder) await attempt("remove the fixture folder", () => rm(files.folder, { recursive: true, force: true }));
     if (recovery.file && problems.length === 0) await attempt("discard recovery record", async () => { await rm(recovery.file, { force: true }); recovery.file = null; });
     await attempt("remove scratch directory", () => rm(scratch, { recursive: true, force: true }));
     if (blocked && problems.length === 0) {
@@ -373,7 +472,7 @@ async function main() {
       process.exitCode = 1;
       process.stderr.write(`${JSON.stringify({ passed: false, failure: failed.message, code: failed.code, stack: String(failed.stack || "").split("\n").slice(1, 3).join(" | "), lastOutcomes: outcomes.slice(-3).map(item => item.id), cleanedUp: true })}\n`);
     } else {
-      process.stdout.write(`${JSON.stringify({ passed: true, app: "contacts", outcomes })}\n`);
+      process.stdout.write(`${JSON.stringify({ passed: true, app: "contacts", outcomes, qualification: { cleanup: true, exactTarget: true, gates: ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"], jobs: JOBS } })}\n`);
     }
   }
 }

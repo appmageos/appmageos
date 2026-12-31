@@ -3,7 +3,7 @@ title: WebKit Shell Memory Optimization and Dialog Consolidation Architecture
 description: Deep audit of AppMageOS dialog architecture, dynamic WebKit memory pressure control via JS, window consolidation, and dialog design system.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-23
+last_updated: 2026-12-24
 maturity: planned
 document_stage: draft
 ---
@@ -325,6 +325,13 @@ at 200 therefore outscored a 400 MB page at 100.
 | Other user units | 200 | user manager default |
 | The shell's `WebKitWebProcess` children | 500 | `shell/src/web_process_oom.rs`, rescanned every 5 s |
 | `user-session-server@`, greetd | -900 | system units |
+| Programs in a terminal, each tab in its own scope | 200 | `helpers/person-program.js` |
+| Containers and Boxes, from the time they are made | 200 | `containers.conf.d/appmage-containers.conf` |
+
+Every unit with a memory score also has `OOMPolicy=continue`: systemd's default ends the whole unit when one of its
+processes is killed, so one web page could take the desktop shell, and a program in a terminal took the session
+server. `scripts/check-oom-policy.py` (build and `just sync`) enforces it. Short helper programs that the session
+server starts itself still have the server's score; when one is killed, the server goes on.
 
 The network process stays at the shell's value. A killed page shows the Browser's "This page
 stopped working" page (`network_notice.rs`, `page_stopped_page`) or is reloaded by the shell. That is the intended outcome, not a lost session.

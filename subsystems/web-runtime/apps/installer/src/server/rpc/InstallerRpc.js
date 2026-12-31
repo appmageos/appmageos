@@ -3,6 +3,8 @@ import { BaseRpc, rpcMethod, z } from "@appmage/app-sdk/server";
 // Installer step "What comes with you": take the files saved while trying and the portable
 // settings into the new home (InstallerService.withCarry; the daemon checks both).
 const carry = z.object({ files: z.boolean(), settings: z.boolean() }).strict().optional();
+// "Choose partitions yourself": one choice per row of checkPartitionChoices; a row not named is kept.
+const partitionChoices = z.record(z.string().regex(/^(p|free-)\d{1,20}$/u), z.enum(["keep", "use", "format-ext4", "format-exfat"]));
 
 export default class InstallerRpc extends BaseRpc {
   static ownerApps = ["org.appmage.Installer"];
@@ -16,9 +18,14 @@ export default class InstallerRpc extends BaseRpc {
     return (await this.appServer.getService("InstallerService")).status();
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only", description: "Inventory installable storage devices.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "The drives AppMageOS can be installed on. A drive with another system on it has alongside: { checking: true }: InstallerRpc.checkAlongside says whether AppMageOS can go next to that system now.", schema: z.object({}).optional() })
   async listDisks() {
     return (await this.appServer.getService("InstallerService")).listDisks();
+  }
+
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Whether AppMageOS can be installed next to the other system on a drive now: refused is null or a code, reason the sentence that the Installer window shows. Only reads; up to two minutes on a slow drive.", schema: z.object({ stableId: z.string().min(1).max(256) }) })
+  async checkAlongside({ stableId }) {
+    return (await this.appServer.getService("InstallerService")).checkAlongside(stableId);
   }
 
   @rpcMethod({ permission: "system-only", risk: "read", description: "What the live session can take into the installed system: files saved while trying (folders, sizes, the limit and whether they fit), how many portable settings groups, the saved Wi-Fi network names (no passphrases), apps installed while trying (reinstall them from App Center), and how full the in-memory live home is.", schema: z.object({}).optional() })
@@ -118,11 +125,54 @@ export default class InstallerRpc extends BaseRpc {
       // The plan this one replaces (its id only): the daemon keeps its recovery key for the same target
       // and user.
       previousPlan: z.string().max(64).optional(),
+      // The person's tick that an encrypted system on the drive was shut down completely.
+      otherSystemShutDown: z.boolean().optional(),
+      // The person's tick that the hibernated system the firmware's note names is gone or not connected.
+      hibernatedSystemGone: z.boolean().optional(),
       carry
     })
   }) })
   async createCoexistPlan({ stableId, strategy, profile }) {
     return (await this.appServer.getService("InstallerService")).createCoexistPlan(stableId, strategy, profile);
+  }
+
+  @rpcMethod({ permission: "system-only", risk: "read", description: "The partitions of a drive and what the person's choices (row id to keep, use, format-ext4 or format-exfat) would erase, keep and make, with what is missing. Writes nothing.", schema: z.object({
+    stableId: z.string().min(1), choices: partitionChoices
+  }) })
+  async checkPartitionChoices({ stableId, choices }) {
+    return (await this.appServer.getService("InstallerService")).checkPartitionChoices(stableId, choices);
+  }
+
+  // Not for agents: which partitions are erased is chosen and confirmed by the person in the installer.
+  @rpcMethod({ permission: "system-only", agent: false, description: "Create a non-mutating plan to install into the partitions the person chose.", schema: z.object({
+    stableId: z.string().min(1),
+    choices: partitionChoices,
+    profile: z.object({
+      fullName: z.string().min(1).max(100),
+      username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/),
+      computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+      language: z.string().min(1).max(40),
+      keyboard: z.string().min(1).max(40),
+      // The layout's XKB variant ("" for the layout's own); the daemon checks it like the layout.
+      keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(),
+      timezone: z.string().min(1).max(100),
+      // Regional formats: LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, LC_PAPER.
+      formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\.UTF-8$/u).optional(),
+      password: z.string().min(10).max(1024),
+      encrypt: z.boolean().optional(),
+      keepSignedIn: z.boolean().optional(),
+      // The plan this one replaces (its id only): the daemon keeps its recovery key for the same target
+      // and user.
+      previousPlan: z.string().max(64).optional(),
+      // The person's tick that an encrypted system on the drive was shut down completely.
+      otherSystemShutDown: z.boolean().optional(),
+      // The person's tick that the hibernated system the firmware's note names is gone or not connected.
+      hibernatedSystemGone: z.boolean().optional(),
+      carry
+    })
+  }) })
+  async createManualPlan({ stableId, choices, profile }) {
+    return (await this.appServer.getService("InstallerService")).createManualPlan(stableId, choices, profile);
   }
 
   @rpcMethod({ permission: "system-only", agent: false, description: "Create a plan to overwrite an AppMageOS install this same installer already put on this disk. mode='reset' also wipes the existing var partition (all its data); mode='retain' reuses it untouched.", schema: z.object({
@@ -150,6 +200,8 @@ export default class InstallerRpc extends BaseRpc {
       // The plan this one replaces (its id only): the daemon keeps its recovery key for the same target
       // and user.
       previousPlan: z.string().max(64).optional(),
+      // The person's tick that the hibernated system the firmware's note names is gone or not connected.
+      hibernatedSystemGone: z.boolean().optional(),
       carry
     }).refine(profile => Boolean(profile.password || profile.recoveryKey), { message: "Enter the password, or the recovery key of an encrypted drive.", path: ["password"] })
   }) })

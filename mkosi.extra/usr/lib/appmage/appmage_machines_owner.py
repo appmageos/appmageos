@@ -35,7 +35,8 @@ BASE = "/var/lib/appmage/machines/users"
 BASES = (BASE, "/var/lib/appmage/cache/mesa")
 ATTEMPTS = 20
 LINKED = "/var/lib/appmage/linked-logins"
-FIRST_PERSON = 1000   # system accounts (the login screen) get no folder made for them
+FIRST_PERSON = 1000   # system accounts (the login screen) get no folder made for them ...
+LIVE_ACCOUNT = "appmage"   # ... except the live session's: a desktop in use, whose UID differs per image
 ROOT_UID = 0   # the identity whose directories are trusted (tests substitute their own uid)
 
 
@@ -70,13 +71,13 @@ def repair(uid, base=BASE, getpwuid=None, suffix=""):
         try:
             info = os.stat(name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
-            return "made" if _make(parent, name, uid, gid) else "absent"
+            return "made" if _make(parent, name, account) else "absent"
         if not (stat.S_ISREG if suffix else stat.S_ISDIR)(info.st_mode):
-            return _move_aside(parent, name, uid, gid, "another-kind")
+            return _move_aside(parent, name, account, "another-kind")
         if info.st_uid == uid:
             return "ok"
         if info.st_uid != ROOT_UID or suffix:
-            return _move_aside(parent, name, uid, gid, f"owner-{info.st_uid}")
+            return _move_aside(parent, name, account, f"owner-{info.st_uid}")
         top = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         try:
             count = 0
@@ -96,13 +97,14 @@ def repair(uid, base=BASE, getpwuid=None, suffix=""):
         os.close(parent)
 
 
-def _make(parent, name, uid, gid):
+def _make(parent, name, account):
     """An empty private folder, or an empty record all may read, for the account. It fails when somebody was faster, and then nothing is given away."""
-    if uid < FIRST_PERSON:
+    uid, gid = account.pw_uid, account.pw_gid
+    if uid < FIRST_PERSON and account.pw_name != LIVE_ACCOUNT:
         return False
     record = name.endswith(".json")
     if record:
-        made = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=parent)
+        made = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=parent)  # shared-mode: fchmod() below sets it whatever the umask is
     else:
         os.mkdir(name, 0o700, dir_fd=parent)
         made = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
@@ -116,7 +118,8 @@ def _make(parent, name, uid, gid):
     return True
 
 
-def _move_aside(parent, name, uid, gid, reason):
+def _move_aside(parent, name, account, reason):
+    uid = account.pw_uid
     try:
         os.mkdir(".foreign", 0o700, dir_fd=parent)
     except FileExistsError:
@@ -135,7 +138,7 @@ def _move_aside(parent, name, uid, gid, reason):
             target = f"{name}-{int(time.time())}-{os.getpid()}-{attempt}"
             os.rename(name, target, src_dir_fd=parent, dst_dir_fd=holder_fd)
             try:
-                _make(parent, name, uid, gid)
+                _make(parent, name, account)
                 break
             except FileExistsError:   # taken again in between
                 if attempt == ATTEMPTS - 1:

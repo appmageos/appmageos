@@ -1,5 +1,6 @@
+import { sessionOwner } from "../helpers/session-owner.js";
 import { protectedStore } from "../helpers/user-data-paths.js";
-import { BaseService, writeAtomic, writeJsonAtomic, readJsonSafe, withFileLock } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, endsIn, hasEnded, sinceStart, writeAtomic, writeJsonAtomic, readJsonSafe, withFileLock, savedOrInPlace } from "../../../../user-session-server/src/runtime-kit/index.js";
 import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
@@ -9,6 +10,8 @@ import { verifyOwnPassword } from "../helpers/own-password.js";
 import { SealedKeyFile } from "../helpers/sealed-key-file.js";
 import { currentActor, actorFrom, humanOnlyError } from "../helpers/agent-actor.js";
 import { SessionPresenceSource } from "../ai/notify/SessionPresenceSource.js";
+import { addressChanged, linkOlderEntries, linkToSite, sameLogin } from "../helpers/saved-login.js";
+import { compareLogins, readLoginFile } from "../helpers/login-import.js";
 
 const BOX_KEYRING = Symbol("box-keyring");
 const boxActions = new Set(["open_session", "read_alias", "search_all", "search_collection", "get_secrets",
@@ -26,8 +29,12 @@ export const LEAKED_DEFAULT_KEY_SHA256 = new Set([
   "d702764c7e2775e126a6327c904beaabb77fd9b3e995b8af3538e64bcc26577c"
 ]);
 
+const refusal = (code, message = code) => Object.assign(new Error(message), { code });
+const fromHome = file => String(file || "").replace(/^~(?=$|\/)/u, os.homedir());
+
 export default class KeyringService extends BaseService {
   static SECRET_ON_SCREEN_MS = 45_000; // a reveal hides itself after 30 s; a little slack
+  static IMPORT_HOLD_MS = 5 * 60_000; // how long a read import file waits for the person's yes
   static REVEAL_GRACE_MS = 120_000; // after the person types their own login password, one Wallet window may show/copy for 2 minutes
 
   constructor(appServer, config = {}, scope) {
@@ -76,7 +83,10 @@ export default class KeyringService extends BaseService {
       if (this.identity) {
         try {
           user = this.identity.getCurrentUser({ allowFallback: false });
-        } catch {}
+        } catch { // the first need for a password came from work in the background
+          const owner = sessionOwner();
+          try { if (owner) user = this.identity.resolveUserByUid(owner.uid); } catch { /* fails closed below */ }
+        }
       }
 
       let configHome = process.env.XDG_CONFIG_HOME;
@@ -107,14 +117,12 @@ export default class KeyringService extends BaseService {
       const defaultKeyPath = path.join(this.keyringDir, "default.key");
 
       // Verify if default.db is in settings
-      let hasDefault = settings.keyrings.some(k => k.isDefault || k.path === defaultDbPath);
-      if (!hasDefault) {
-        settings.keyrings.push({
-          name: "Default Keyring",
-          path: defaultDbPath,
-          isDefault: true
-        });
-        await writeJsonAtomic(this.settingsPath, settings, { mode: 0o600 });
+      // (one that was taken off the list and added again is there without its mark, and nothing opened it any more)
+      if (!settings.keyrings.some(k => k.isDefault)) {
+        const listed = settings.keyrings.find(k => k.path === defaultDbPath);
+        if (listed) listed.isDefault = true;
+        else settings.keyrings.push({ name: "Default Keyring", path: defaultDbPath, isDefault: true });
+        await savedOrInPlace(writeJsonAtomic(this.settingsPath, settings, { mode: 0o600 }));
       }
 
       this.registeredKeyrings = settings.keyrings;
@@ -131,7 +139,7 @@ export default class KeyringService extends BaseService {
     const keyFile = this.keyFile(defaultKeyPath);
     if (!await keyFile.exists()) {
       this.log.info("Generating transparent session key for default keyring");
-      await keyFile.write(crypto.randomBytes(KEY_LEN).toString("hex"));
+      await savedOrInPlace(keyFile.write(crypto.randomBytes(KEY_LEN).toString("hex"))); // a new key: nothing older depends on it
     } else {
       // Only a plaintext v0.1.0 key can be the leaked one; rotate it before sealing.
       await this.rotateLeakedDefaultKey(defaultKeyPath, defaultDbPath);
@@ -150,7 +158,7 @@ export default class KeyringService extends BaseService {
       const key = Buffer.from(keyHex, "hex");
       const initialData = { version: 1, items: [] };
       const encrypted = this.encryptData(initialData, key);
-      await writeJsonAtomic(defaultDbPath, encrypted, { mode: 0o600 });
+      await savedOrInPlace(writeJsonAtomic(defaultDbPath, encrypted, { mode: 0o600 }));
     }
 
     // Auto-unlock default database
@@ -266,10 +274,12 @@ export default class KeyringService extends BaseService {
 
       if (keyHex) {
         const key = Buffer.from(keyHex, "hex");
+        await this.itemChanges?.get(defaultDb.path); // a change still being written: read the file after it
         const encryptedObj = await readJsonSafe(defaultDb.path, null, { logger: this.log });
         if (encryptedObj) {
           const decrypted = this.decryptData(encryptedObj, key);
           if ((this.lockEpoch || 0) !== lockEpoch) return; // locked while opening: stay locked
+          decrypted.items = linkOlderEntries(decrypted.items || []);
           this.unlockedDatabases.set(defaultDb.path, decrypted);
           this.databaseKeys.set(defaultDb.path, key);
           this.log.info("Default keyring unlocked transparently");
@@ -330,6 +340,8 @@ export default class KeyringService extends BaseService {
       }
 
       const newHex = crypto.randomBytes(KEY_LEN).toString("hex");
+      // Both saves here must be confirmed: the next step gives up the other key. An error leaves the staged key, and the
+      // next start completes or discards it.
       await writeAtomic(pendingPath, newHex, { mode: 0o600 });
       if (encrypted) {
         await writeJsonAtomic(defaultDbPath, this.encryptData(data, Buffer.from(newHex, "hex")), { mode: 0o600 });
@@ -381,6 +393,7 @@ export default class KeyringService extends BaseService {
       path: k.path,
       isDefault: !!k.isDefault,
       locked: !this.unlockedDatabases.has(k.path),
+      ...(k.isDefault ? { opensWithoutPassphrase: true } : {}),
       ...(k.isDefault && this.defaultUnavailable ? { unavailableHere: true } : {})
     }));
   }
@@ -417,7 +430,8 @@ export default class KeyringService extends BaseService {
     return { success: true, kept };
   }
 
-  async createDatabase({ name, path: dbPath, passphrase }) {
+  async createDatabase({ name, path: typedPath, passphrase }) {
+    const dbPath = fromHome(typedPath);
     try {
       let exists = false;
       try {
@@ -426,7 +440,7 @@ export default class KeyringService extends BaseService {
       } catch {}
 
       if (exists) {
-        throw new Error("File already exists");
+        throw refusal("FILE_EXISTS", "File already exists");
       }
 
       const salt = crypto.randomBytes(16);
@@ -436,11 +450,11 @@ export default class KeyringService extends BaseService {
       const encrypted = this.encryptData(initialData, key);
       encrypted.salt = salt.toString("hex");
 
-      await writeJsonAtomic(dbPath, encrypted, { mode: 0o600 });
+      await savedOrInPlace(writeJsonAtomic(dbPath, encrypted, { mode: 0o600 }));
 
       // Add to registered keyrings
       this.registeredKeyrings.push({ name, path: dbPath, isDefault: false });
-      await writeJsonAtomic(this.settingsPath, { keyrings: this.registeredKeyrings }, { mode: 0o600 });
+      await savedOrInPlace(writeJsonAtomic(this.settingsPath, { keyrings: this.registeredKeyrings }, { mode: 0o600 }));
 
       // Auto-unlock it immediately
       this.unlockedDatabases.set(dbPath, initialData);
@@ -449,24 +463,25 @@ export default class KeyringService extends BaseService {
       this.emitKeyringsChanged();
       return { success: true };
     } catch (e) {
-      this.log.error("Failed to create database:", e.message);
-      return { success: false, error: e.message };
+      this.log.error("A keyring was not created", { code: e.code });
+      return { success: false, error: e.message, code: e.code };
     }
   }
 
-  async addDatabase({ name, path: dbPath }) {
+  async addDatabase({ name, path: typedPath }) {
+    const dbPath = fromHome(typedPath);
     try {
       try {
         await fs.access(dbPath);
       } catch {
-        throw new Error("File does not exist");
+        throw refusal("FILE_MISSING", "File does not exist");
       }
       if (this.registeredKeyrings.some(k => k.path === dbPath)) {
-        throw new Error("Database already registered");
+        throw refusal("ALREADY_OPEN", "Database already registered");
       }
 
       this.registeredKeyrings.push({ name, path: dbPath, isDefault: false });
-      await writeJsonAtomic(this.settingsPath, { keyrings: this.registeredKeyrings }, { mode: 0o600 });
+      await savedOrInPlace(writeJsonAtomic(this.settingsPath, { keyrings: this.registeredKeyrings }, { mode: 0o600 }));
       
       this.emitKeyringsChanged();
       return { success: true };
@@ -475,25 +490,28 @@ export default class KeyringService extends BaseService {
     }
   }
 
+  /** Takes a keyring off the list; its file stays. The default one stays on it: programs and the Browser keep their logins there. */
   async removeDatabase({ path: dbPath }) {
     try {
+      if (this.registeredKeyrings.some(k => k.path === dbPath && k.isDefault)) throw refusal("DEFAULT_KEYRING", "The default keyring can't be removed");
       await this.lockDatabase({ path: dbPath });
       this.registeredKeyrings = this.registeredKeyrings.filter(k => k.path !== dbPath);
-      await writeJsonAtomic(this.settingsPath, { keyrings: this.registeredKeyrings }, { mode: 0o600 });
+      await savedOrInPlace(writeJsonAtomic(this.settingsPath, { keyrings: this.registeredKeyrings }, { mode: 0o600 }));
       
       this.emitKeyringsChanged();
       return { success: true };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: e.message, code: e.code };
     }
   }
 
-  async unlockDatabase({ path: dbPath, passphrase }) {
+  async unlockDatabase({ path: dbPath, passphrase = "" }) {
+    const lockEpoch = this.lockEpoch || 0;
     try {
       try {
         await fs.access(dbPath);
       } catch {
-        throw new Error("Database file not found");
+        throw refusal("FILE_MISSING", "Database file not found");
       }
 
       // The default database opens with its own key, which is kept sealed
@@ -502,19 +520,21 @@ export default class KeyringService extends BaseService {
       if (defaultDb && dbPath === defaultDb.path && this.keyringDir &&
           await this.keyFile(path.join(this.keyringDir, "default.key")).exists()) {
         await this.autoUnlockDefault({ force: true });
-        if (!this.unlockedDatabases.has(dbPath)) throw new Error("Default keyring key could not be opened");
+        if (!this.unlockedDatabases.has(dbPath)) throw refusal("KEY_NOT_READY", "Default keyring key could not be opened");
         this.emitKeyringsChanged();
         return { success: true };
       }
 
+      await this.itemChanges?.get(dbPath); // a change still being written: read the file after it
       const encryptedObj = await readJsonSafe(dbPath, null, { logger: this.log });
       if (!encryptedObj || !encryptedObj.salt) {
-        throw new Error("Database file is missing salt or corrupted");
+        throw refusal("FILE_DAMAGED", "Database file is missing salt or corrupted");
       }
 
       const salt = Buffer.from(encryptedObj.salt, "hex");
       const key = this.deriveKeyFromPassphrase(passphrase, salt);
       const decrypted = this.decryptData(encryptedObj, key);
+      if ((this.lockEpoch || 0) !== lockEpoch) throw refusal("LOCKED", "The keyring was locked meanwhile"); // stay locked
 
       this.unlockedDatabases.set(dbPath, decrypted);
       this.databaseKeys.set(dbPath, key);
@@ -522,8 +542,9 @@ export default class KeyringService extends BaseService {
       this.emitKeyringsChanged();
       return { success: true };
     } catch (e) {
-      this.log.error("Unlock failed for database:", dbPath, e.message);
-      return { success: false, error: "Incorrect passphrase" };
+      const code = ["FILE_MISSING", "KEY_NOT_READY", "FILE_DAMAGED", "LOCKED"].includes(e.code) ? e.code : "WRONG_PASSPHRASE";
+      this.log.warn("A keyring was not unlocked", { code });
+      return { success: false, code, error: code === "WRONG_PASSPHRASE" ? "Incorrect passphrase" : e.message };
     }
   }
 
@@ -542,7 +563,7 @@ export default class KeyringService extends BaseService {
   /** In-process callers only (Secret Service, autofill, app secrets): entries with their values. */
   async getSecrets({ path: dbPath }) {
     if (!this.unlockedDatabases.has(dbPath)) {
-      return { success: false, error: "Database is locked" };
+      return { success: false, error: "Database is locked", code: "LOCKED" };
     }
     const db = this.unlockedDatabases.get(dbPath);
     return { success: true, items: db.items || [] };
@@ -599,8 +620,8 @@ export default class KeyringService extends BaseService {
     }
     this.revealGrants ||= new Map();
     const grant = crypto.randomBytes(32).toString("base64url");
-    const expiresAt = Date.now() + KeyringService.REVEAL_GRACE_MS;
-    this.revealGrants.set(grant, { expiresAt, connectionId, windowId: window });
+    const { expiresAt, endsAt } = endsIn(KeyringService.REVEAL_GRACE_MS);
+    this.revealGrants.set(grant, { expiresAt, endsAt, connectionId, windowId: window });
     this.log.info("Show/copy grace opened", { graceMs: KeyringService.REVEAL_GRACE_MS, open: this.revealGrants.size });
     return { ok: true, grant, expiresAt, graceMs: KeyringService.REVEAL_GRACE_MS };
   }
@@ -615,16 +636,17 @@ export default class KeyringService extends BaseService {
       socket.on?.("disconnect", () => {
         this.revealConnections.delete(id);
         for (const [key, entry] of this.revealGrants || []) if (entry.connectionId === id) this.revealGrants.delete(key);
+        for (const [key, held] of this.loginImports || []) if (held.connectionId === id) this.dropLoginImport(key);
       });
     }
     return id;
   }
 
-  validRevealGrant(grant, { connectionId, windowId } = {}, now = Date.now()) {
-    for (const [key, entry] of this.revealGrants || []) if (entry.expiresAt <= now) this.revealGrants.delete(key);
+  validRevealGrant(grant, { connectionId, windowId } = {}) {
+    for (const [key, entry] of this.revealGrants || []) if (hasEnded(entry)) this.revealGrants.delete(key);
     if (typeof grant !== "string" || !grant) return false;
     const entry = this.revealGrants?.get(grant);
-    return Boolean(entry) && entry.expiresAt > now && Boolean(connectionId) && entry.connectionId === connectionId && entry.windowId === String(windowId || "");
+    return Boolean(entry) && Boolean(connectionId) && entry.connectionId === connectionId && entry.windowId === String(windowId || "");
   }
 
   /** The one path that hands a stored value to the Wallet window: needs a live grant held by this connection and window. */
@@ -665,9 +687,9 @@ export default class KeyringService extends BaseService {
     const encrypted = this.encryptData({ version: 1, items }, this.deriveKeyFromPassphrase(passphrase, salt));
     encrypted.salt = salt.toString("hex");
     await fs.mkdir(path.dirname(target), { recursive: true });
-    await writeJsonAtomic(target, encrypted, { mode: 0o600 });
+    const confirmed = await savedOrInPlace(writeJsonAtomic(target, encrypted, { mode: 0o600 }));
     this.log.info("Keyring exported to a passphrase file", { count: items.length });
-    return { ok: true, path: target, count: items.length };
+    return { ok: true, path: target, count: items.length, ...(confirmed ? {} : { notConfirmed: true }) };
   }
 
   /** The Wallet window closed (or its grace ran out): its grant ends now. Only its own connection can end it. */
@@ -682,6 +704,7 @@ export default class KeyringService extends BaseService {
     this.revealEpoch = (this.revealEpoch || 0) + 1;
     const had = this.revealGrants?.size || 0;
     this.revealGrants?.clear();
+    for (const key of [...(this.loginImports?.keys() || [])]) this.dropLoginImport(key);
     if (had) this.log.info("Show/copy grace ended", { reason: String(reason).slice(0, 40), ended: had });
     this.appServer?.io?.emit?.("keyring:reveal-grants-ended", { reason: String(reason).slice(0, 40) });
   }
@@ -711,7 +734,117 @@ export default class KeyringService extends BaseService {
     const encrypted = this.encryptData(db, this.databaseKeys.get(dbPath));
     const oldFile = await readJsonSafe(dbPath, null, { logger: this.log });
     if (oldFile?.salt) encrypted.salt = oldFile.salt;
-    await writeJsonAtomic(dbPath, encrypted, { mode: 0o600 });
+    // Without its salt a keyring never opens with its passphrase again: a file that is gone
+    // (a removed disk) is not written anew.
+    else if (!this.registeredKeyrings?.some(k => k.path === dbPath && k.isDefault)) throw refusal("FILE_MISSING", "The keyring's file is missing");
+    await savedOrInPlace(writeJsonAtomic(dbPath, encrypted, { mode: 0o600 }));
+  }
+
+  /**
+   * The one way to change a keyring's items: one change after another, written first and shown
+   * afterwards. When the write fails, nothing has changed, in memory or on the disk.
+   */
+  changeItems(dbPath, change) {
+    this.itemChanges ||= new Map();
+    const run = (this.itemChanges.get(dbPath) || Promise.resolve()).then(async () => {
+      const db = this.unlockedDatabases.get(dbPath);
+      if (!db) throw refusal("LOCKED", "Database is locked");
+      const items = change(db.items || []);
+      await this.persistDatabase(dbPath, { ...db, items });
+      db.items = items;
+      this.emitKeyringsChanged();
+    });
+    this.itemChanges.set(dbPath, run.catch(() => {}));
+    return run;
+  }
+
+  /**
+   * Saves an entry as a person left it in Wallet: linked to the site of its address, so the Browser
+   * offers it. A second login with the same name at the same site is refused, because the Browser
+   * could then offer neither.
+   */
+  async saveCredential({ path: dbPath, item, keepSecret = false }, { actor = null } = {}) {
+    // The address decides where a password is filled in, so only the person may set it.
+    this.refuseAgent("KeyringRpc.saveSecret", actor);
+    return this.saveSecret({ path: dbPath, item, keepSecret, attributesFor: (items, existing) => {
+      // Another program's item, edited for something else, keeps its attributes: the program finds it by them.
+      if (existing?.contentType && !addressChanged(existing.attributes, item.attributes)) return item.attributes || {};
+      const attributes = linkToSite(item.attributes);
+      if (items.some(entry => entry !== existing && sameLogin(entry.attributes, attributes))) throw refusal("LOGIN_EXISTS", "This account already has a saved login");
+      return attributes;
+    } });
+  }
+
+  // ---- Import from another password manager or browser ------------------------------------------
+  // The file is read once. What it held waits here, in memory, for the person's yes: for one
+  // window, a few minutes, and never past a lock. The window gets counts, never a name or a value.
+
+  async readLoginImport({ path: dbPath, file, windowId } = {}, { actor = null, socket = null } = {}) {
+    this.refuseAgent("KeyringRpc.readLoginImport", actor);
+    const connectionId = this.trackRevealConnection(socket);
+    if (!connectionId || !windowId) return { ok: false, code: "NO_CONNECTION" };
+    if (!this.unlockedDatabases.has(dbPath)) return { ok: false, code: "LOCKED" };
+    const epoch = this.revealEpoch || 0;
+    let read;
+    try { read = await readLoginFile(file); } catch (error) {
+      this.log.warn("An import file was not read", { code: error.code });
+      return { ok: false, code: error.code };
+    }
+    if ((this.revealEpoch || 0) !== epoch || !this.unlockedDatabases.has(dbPath)) return { ok: false, code: "LOCKED" };
+    if (!this.revealConnections?.has(connectionId)) return { ok: false, code: "NO_CONNECTION" };
+    this.loginImports ||= new Map();
+    for (const [key, held] of this.loginImports) if (held.connectionId === connectionId && held.windowId === windowId) this.dropLoginImport(key);
+    const importId = crypto.randomBytes(24).toString("base64url");
+    const timer = setTimeout(() => this.dropLoginImport(importId), KeyringService.IMPORT_HOLD_MS);
+    timer.unref?.();
+    this.loginImports.set(importId, { dbPath, logins: read.logins, connectionId, windowId, timer });
+    const { fresh, different, same } = compareLogins(read.logins, this.unlockedDatabases.get(dbPath).items || []);
+    this.log.info("An import file was read", { added: fresh.length, different: different.length, same });
+    return { ok: true, importId, fresh: fresh.length, different: different.length, same, withoutPassword: read.withoutPassword, leftOut: read.leftOut };
+  }
+
+  dropLoginImport(importId) {
+    const held = this.loginImports?.get(importId);
+    if (!held) return;
+    clearTimeout(held.timer);
+    held.logins.length = 0;
+    this.loginImports.delete(importId);
+  }
+
+  heldImport(importId, windowId, socket) {
+    const held = typeof importId === "string" ? this.loginImports?.get(importId) : null;
+    return held && socket?.id && held.connectionId === String(socket.id) && held.windowId === windowId ? held : null;
+  }
+
+  /** The person's yes: everything is saved in one write, or nothing is. */
+  async finishLoginImport({ importId, windowId, replace = false } = {}, { actor = null, socket = null } = {}) {
+    this.refuseAgent("KeyringRpc.finishLoginImport", actor);
+    const held = this.heldImport(importId, windowId, socket);
+    if (!held) return { ok: false, code: "IMPORT_GONE" };
+    let result;
+    try {
+      await this.changeItems(held.dbPath, items => {
+        // A lock, a closed window or the time limit may have ended it while other changes were written.
+        if (this.loginImports.get(importId) !== held) throw refusal("IMPORT_GONE", "The import is no longer held");
+        const now = Date.now();
+        const { fresh, different, same } = compareLogins(held.logins, items); // as the keyring is now
+        const newer = new Map(replace ? different.map(entry => [entry.id, entry.secret]) : []);
+        result = { added: fresh.length, replaced: newer.size, kept: different.length - newer.size, same };
+        return [...items.map(item => newer.has(item.id) ? { ...item, secret: newer.get(item.id), modified: now } : item),
+          ...fresh.map(entry => ({ id: crypto.randomUUID(), ...entry, created: now, modified: now }))];
+      });
+    } catch (error) {
+      this.log.warn("An import was not saved", { code: error.code });
+      return { ok: false, code: ["LOCKED", "IMPORT_GONE"].includes(error.code) ? error.code : "IMPORT_NOT_SAVED" }; // still held: it can be tried again
+    }
+    this.dropLoginImport(importId);
+    this.log.info("Logins imported", result);
+    return { ok: true, ...result };
+  }
+
+  cancelLoginImport({ importId, windowId } = {}, { socket = null } = {}) {
+    if (this.heldImport(importId, windowId, socket)) this.dropLoginImport(importId);
+    return { ok: true };
   }
 
   /** Internal only. Keep metadata inside the encrypted item, outside editable attributes. */
@@ -728,80 +861,49 @@ export default class KeyringService extends BaseService {
       const url = new URL(origin);
       if (url.origin !== origin || !["https:", "http:"].includes(url.protocol)) return false;
     } catch { return false; }
-    const before = item.assistantUses;
     const event = { time: Date.now(), origin, threadId, outcome };
-    const history = [event, ...(Array.isArray(before) ? before.slice(0, 19) : [])];
-    item.assistantUses = history;
     try {
-      await this.persistDatabase(path, db);
-      if (this.unlockedDatabases.get(path) !== db) return false;
-      this.emitKeyringsChanged();
-      return true;
+      await this.changeItems(path, items => items.map(entry => entry.id !== id ? entry
+        : { ...entry, assistantUses: [event, ...(Array.isArray(entry.assistantUses) ? entry.assistantUses.slice(0, 19) : [])] }));
+      return this.unlockedDatabases.get(path) === db;
     } catch {
-      if (item.assistantUses === history) item.assistantUses = before;
       this.log.warn("Could not persist Assistant activity");
       return false;
     }
   }
 
-  async saveSecret({ path: dbPath, item, keepSecret = false }) {
+  async saveSecret({ path: dbPath, item, keepSecret = false, attributesFor = () => item.attributes || {} }) {
     try {
-      if (!this.unlockedDatabases.has(dbPath)) {
-        throw new Error("Database is locked");
-      }
-      const db = this.unlockedDatabases.get(dbPath);
-
-      const existingIndex = item.id ? db.items.findIndex(i => i.id === item.id) : -1;
-      // An edit that leaves the password field empty keeps the stored value (the Wallet never
-      // receives it just to send it back).
-      if (keepSecret && existingIndex < 0) throw new Error("Nothing to keep: the credential does not exist");
-      const now = Date.now();
-      const newItem = {
-        id: item.id || crypto.randomUUID(),
-        label: item.label || "Untitled Secret",
-        secret: keepSecret ? db.items[existingIndex].secret : (item.secret || ""),
-        attributes: item.attributes || {},
-        ...(existingIndex >= 0 && Array.isArray(db.items[existingIndex].assistantUses)
-          ? { assistantUses: db.items[existingIndex].assistantUses } : {}),
-        created: item.created || now,
-        modified: now
-      };
-
-      if (existingIndex > -1) {
-        db.items[existingIndex] = newItem;
-      } else {
-        db.items.push(newItem);
-      }
-
-      // Save to disk encrypted
-      await this.persistDatabase(dbPath, db);
-
-      this.emitKeyringsChanged();
+      await this.changeItems(dbPath, items => {
+        const existing = item.id ? items.find(entry => entry.id === item.id) : null;
+        // An edit that leaves the password field empty keeps the stored value (the Wallet never
+        // receives it just to send it back).
+        if (keepSecret && !existing) throw refusal("NOT_FOUND", "Nothing to keep: the credential does not exist");
+        const now = Date.now();
+        const saved = {
+          id: item.id || crypto.randomUUID(),
+          label: item.label || "Untitled Secret",
+          secret: keepSecret ? existing.secret : (item.secret || ""),
+          attributes: attributesFor(items, existing),
+          ...(existing?.contentType ? { contentType: existing.contentType } : {}),
+          ...(Array.isArray(existing?.assistantUses) ? { assistantUses: existing.assistantUses } : {}),
+          created: item.created || now,
+          modified: now
+        };
+        return existing ? items.map(entry => entry === existing ? saved : entry) : [...items, saved];
+      });
       return { success: true };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: e.message, code: e.code };
     }
   }
 
   async deleteSecret({ path: dbPath, itemId }) {
     try {
-      if (!this.unlockedDatabases.has(dbPath)) {
-        throw new Error("Database is locked");
-      }
-      const key = this.databaseKeys.get(dbPath);
-      const db = this.unlockedDatabases.get(dbPath);
-
-      db.items = db.items.filter(i => i.id !== itemId);
-
-      const encrypted = this.encryptData(db, key);
-      const oldFile = await readJsonSafe(dbPath, null, { logger: this.log });
-      if (oldFile?.salt) encrypted.salt = oldFile.salt;
-      await writeJsonAtomic(dbPath, encrypted, { mode: 0o600 });
-
-      this.emitKeyringsChanged();
+      await this.changeItems(dbPath, items => items.filter(entry => entry.id !== itemId));
       return { success: true };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: e.message, code: e.code };
     }
   }
 
@@ -813,7 +915,7 @@ export default class KeyringService extends BaseService {
   reportSecretOnScreen({ open, source = "wallet" } = {}) {
     this.secretsOnScreen ||= new Map();
     const key = String(source || "wallet").slice(0, 80);
-    if (open) this.secretsOnScreen.set(key, Date.now() + KeyringService.SECRET_ON_SCREEN_MS);
+    if (open) this.secretsOnScreen.set(key, sinceStart() + KeyringService.SECRET_ON_SCREEN_MS);
     else this.secretsOnScreen.delete(key);
     return { success: true, onScreen: this.secretOnScreen() };
   }
@@ -823,7 +925,7 @@ export default class KeyringService extends BaseService {
    * request (by keyring and name only), opens that entry and asks the person to approve the reveal.
    */
   requestReveal({ keyring, name }) {
-    this.revealRequest = { keyring: String(keyring || ""), name: String(name || ""), until: Date.now() + 60_000 };
+    this.revealRequest = { keyring: String(keyring || ""), name: String(name || ""), endsAt: sinceStart() + 60_000 };
     this.appServer?.io?.emit?.("keyring:reveal-requested", {});
     return { success: true };
   }
@@ -831,12 +933,12 @@ export default class KeyringService extends BaseService {
   takeRevealRequest() {
     const request = this.revealRequest;
     this.revealRequest = null;
-    if (!request || request.until < Date.now()) return { request: null };
+    if (!request || request.endsAt < sinceStart()) return { request: null };
     return { request: { keyring: request.keyring, name: request.name } };
   }
 
-  secretOnScreen(now = Date.now()) {
-    for (const [key, until] of this.secretsOnScreen || []) if (until <= now) this.secretsOnScreen.delete(key);
+  secretOnScreen(up = sinceStart()) {
+    for (const [key, until] of this.secretsOnScreen || []) if (until <= up) this.secretsOnScreen.delete(key);
     return (this.secretsOnScreen?.size || 0) > 0;
   }
 
@@ -849,7 +951,8 @@ export default class KeyringService extends BaseService {
   }
 
   // Resolving D-Bus Prompt overlay
-  async respondToPrompt({ promptId, action, duration, passphrase }) {
+  async respondToPrompt({ promptId, action, duration, passphrase }, { actor = null } = {}) {
+    if (action !== "deny") this.refuseAgent("KeyringRpc.respondToPrompt", actor);
     const resolver = this.activePrompts.get(promptId);
     if (resolver) {
       this.activePrompts.delete(promptId);
@@ -912,16 +1015,6 @@ export default class KeyringService extends BaseService {
       value_b64: encoded.value.toString("base64"),
       content_type: item.contentType || "text/plain"
     };
-  }
-
-  async persistKeyring(keyring) {
-    const db = this.unlockedDatabases.get(keyring.path);
-    const key = this.databaseKeys.get(keyring.path);
-    const encrypted = this.encryptData(db, key);
-    const oldFile = await readJsonSafe(keyring.path, null, { logger: this.log });
-    if (oldFile?.salt) encrypted.salt = oldFile.salt;
-    await writeJsonAtomic(keyring.path, encrypted, { mode: 0o600 });
-    this.emitKeyringsChanged();
   }
 
   // Main coordinator interface mapping D-Bus daemon actions.
@@ -1053,20 +1146,6 @@ export default class KeyringService extends BaseService {
             if (!unlocked) return { success: false, error: "Collection is locked" };
           }
 
-          const db = this.unlockedDatabases.get(keyring.path);
-          const key = this.databaseKeys.get(keyring.path);
-
-          // Keyring spec §7.4: replace only an item with exactly equal attributes; labels never decide.
-          let itemId = crypto.randomUUID();
-          let existingIndex = -1;
-          
-          if (replace) {
-            existingIndex = db.items.findIndex(i => this.sameAttributes(i.attributes, attributes));
-            if (existingIndex > -1) {
-              itemId = db.items[existingIndex].id;
-            }
-          }
-
           // Authorize save if custom keyring
           if (collection !== "default") {
             const authorized = await this.promptAuthorization({ callerName: payload.caller_name,
@@ -1077,30 +1156,23 @@ export default class KeyringService extends BaseService {
             if (!authorized) return { success: false, error: "Access Denied" };
           }
 
-          const now = Date.now();
-          const newItem = {
-            id: itemId,
-            label: label,
-            secret: secret,
-            contentType: String(payload.secret?.content_type || "text/plain").slice(0, 128),
-            attributes: attributes,
-            created: existingIndex > -1 ? db.items[existingIndex].created : now,
-            modified: now
-          };
-
-          if (existingIndex > -1) {
-            db.items[existingIndex] = newItem;
-          } else {
-            db.items.push(newItem);
-          }
-
-          // Save to disk
-          const encrypted = this.encryptData(db, key);
-          const oldFile = await readJsonSafe(keyring.path, null, { logger: this.log });
-          if (oldFile?.salt) encrypted.salt = oldFile.salt;
-          await writeJsonAtomic(keyring.path, encrypted, { mode: 0o600 });
-
-          this.emitKeyringsChanged();
+          // Keyring spec §7.4: replace only an item with exactly equal attributes; labels never decide.
+          let itemId = crypto.randomUUID();
+          await this.changeItems(keyring.path, items => {
+            const now = Date.now();
+            const existing = replace ? items.find(entry => this.sameAttributes(entry.attributes, attributes)) : null;
+            if (existing) itemId = existing.id;
+            const saved = {
+              id: itemId,
+              label: label,
+              secret: secret,
+              contentType: String(payload.secret?.content_type || "text/plain").slice(0, 128),
+              attributes: attributes,
+              created: existing?.created ?? now,
+              modified: now
+            };
+            return existing ? items.map(entry => entry === existing ? saved : entry) : [...items, saved];
+          });
           const itemPath = `/org/freedesktop/secrets/collection/${collection}/item/${String(itemId).replace(/[^A-Za-z0-9_]/g, "_")}`;
           return { success: true, item_path: itemPath };
         }
@@ -1119,10 +1191,12 @@ export default class KeyringService extends BaseService {
             const authorized = await this.promptAuthorization({ callerName: payload.caller_name, type: "write_secret", collection: keyring.name, itemLabel: item.label });
             if (!authorized) return { success: false, error: "Access Denied" };
           }
-          item.secret = secret;
-          item.contentType = String(payload.secret?.content_type || "text/plain").slice(0, 128);
-          item.modified = Date.now();
-          await this.persistKeyring(keyring);
+          await this.changeItems(keyring.path, items => {
+            // deleted while the person was asked
+            if (!items.some(entry => entry.id === item.id)) throw refusal("NOT_FOUND", "Item not found");
+            return items.map(entry => entry.id !== item.id ? entry
+              : { ...entry, secret, contentType: String(payload.secret?.content_type || "text/plain").slice(0, 128), modified: Date.now() });
+          });
           return { success: true };
         }
 
@@ -1133,17 +1207,7 @@ export default class KeyringService extends BaseService {
             return { success: false, error: "Collection is locked or not found" };
           }
 
-          const db = this.unlockedDatabases.get(keyring.path);
-          const key = this.databaseKeys.get(keyring.path);
-
-          db.items = db.items.filter(i => i.id !== item_id && String(i.id).replace(/[^A-Za-z0-9_]/g, "_") !== item_id);
-
-          const encrypted = this.encryptData(db, key);
-          const oldFile = await readJsonSafe(keyring.path, null, { logger: this.log });
-          if (oldFile?.salt) encrypted.salt = oldFile.salt;
-          await writeJsonAtomic(keyring.path, encrypted, { mode: 0o600 });
-
-          this.emitKeyringsChanged();
+          await this.changeItems(keyring.path, items => items.filter(entry => entry.id !== item_id && String(entry.id).replace(/[^A-Za-z0-9_]/g, "_") !== item_id));
           return { success: true };
         }
 
@@ -1305,11 +1369,13 @@ export default class KeyringService extends BaseService {
   }
 
   async promptUnlock(keyring) {
+    // The default keyring has no passphrase to ask for: the prompt is a yes or no.
+    const opensWithoutPassphrase = this.registeredKeyrings.some(k => k.isDefault && k.path === keyring.path);
     return new Promise((resolve) => {
       const promptId = "p" + this.promptCounter++;
       this.activePrompts.set(promptId, resolve);
 
-      this.openPromptSurface({ promptId, promptType: "unlock", details: { name: keyring.name, path: keyring.path } }, 60000)
+      this.openPromptSurface({ promptId, promptType: "unlock", details: { name: keyring.name, path: keyring.path, ...(opensWithoutPassphrase ? { opensWithoutPassphrase } : {}) } }, 60000)
         .catch(() => { this.activePrompts.delete(promptId); resolve(false); });
 
       setTimeout(() => {
@@ -1320,7 +1386,7 @@ export default class KeyringService extends BaseService {
       }, 60000);
     }).then(async res => {
       // The prompt overlay answers every non-deny button as "allow" (OsKeyringPrompt.submitResponse).
-      if (res && (res.action === "unlock" || res.action === "allow") && res.passphrase) {
+      if (res && (res.action === "unlock" || res.action === "allow") && (res.passphrase || opensWithoutPassphrase)) {
         const unlocked = await this.unlockDatabase({ path: keyring.path, passphrase: res.passphrase });
         return unlocked.success;
       }

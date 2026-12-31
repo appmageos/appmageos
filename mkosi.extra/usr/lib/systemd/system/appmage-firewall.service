@@ -17,6 +17,9 @@ ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/appmage/firewall /run/appmage/firewall /proc/sys/net/ipv4/ip_forward /proc/sys/net/ipv6/conf/all/forwarding
 PrivateTmp=yes
+# Says to the network program of Boxes that the rules for it are in place; stays when this unit is restarted.
+RuntimeDirectory=appmage/box-network
+RuntimeDirectoryPreserve=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
 

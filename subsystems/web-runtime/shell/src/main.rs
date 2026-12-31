@@ -7,15 +7,21 @@ mod log_output; // first: its println!/eprintln! replace the standard ones below
 mod bridge;
 mod bridge_policy;
 mod camera_portal;
+mod close_guard;
 mod browser;
 mod browser_background;
+mod browser_copy_image;
 mod browser_downloads;
 mod download_resume;
 mod browser_favicon;
 mod browser_fullscreen;
+mod browser_key_owner;
 mod browser_profile;
 mod browser_process;
+mod browser_save_page;
+mod browser_spelling;
 mod desktop;
+mod desktop_keys;
 mod disk_queue;
 // Answers the administrator's password dialog for approved development tooling. Not in a release build.
 #[cfg(feature = "dev-dialog-automation")]
@@ -23,6 +29,7 @@ mod dialog_automation;
 mod experience_bridge;
 mod external_app;
 mod file_access;
+mod keyboard_layout;
 mod greetd;
 mod session_cookie;
 mod session_lock;
@@ -33,6 +40,7 @@ mod local_pages;
 mod login;
 mod native_bridge;
 mod page_text;
+mod print_notice;
 mod network_notice;
 mod outputs;
 mod overlay;

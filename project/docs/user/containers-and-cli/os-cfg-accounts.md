@@ -47,7 +47,7 @@ os-cfg accounts
 ├── test <account-id> [--json]
 ├── pause <account-id> [--json]
 ├── resume <account-id> [--json]
-├── remove <account-id> [--json]
+├── remove <account-id> [--lose-unsent <count>] [--json]
 ├── services
 │   ├── list <account-id> [--json]
 │   ├── enable <account-id> <service> [--json]
@@ -151,7 +151,13 @@ os-cfg accounts pause acc_google_123
 
 # Resume synchronization
 os-cfg accounts resume acc_google_123
+
+# Sync its mail, contacts and calendars now, or only one of them
+os-cfg accounts sync acc_google_123
+os-cfg accounts sync acc_google_123 --service mail
 ```
+
+`sync` ends with an error when a service couldn't be synced, and names it.
 
 ### Testing Connection & Removing
 ```bash

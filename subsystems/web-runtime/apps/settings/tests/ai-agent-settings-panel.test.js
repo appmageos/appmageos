@@ -106,7 +106,7 @@ test("the account admin also sees usage per person, most first", () => {
   assert.match(html, /Your usage this month: 15 units \(1% of the pool\) · 1800 characters spoken/);
   assert.match(html, /Usage per person/);
   assert.ok(html.indexOf("Ann") < html.indexOf("bob@example.com"));
-  assert.match(html, /bob@example\.com<\/span><span>3 units · 0% · 2\.5 min listening/);
+  assert.match(html, /bob@example\.com<\/span><\/span><span>3 units · 0% · 2\.5 min listening/);
   assert.equal(appMageCloudPanel(null)._renderAppMageCloud().includes("Your usage"), false, "no usage from the portal: nothing shown");
 });
 

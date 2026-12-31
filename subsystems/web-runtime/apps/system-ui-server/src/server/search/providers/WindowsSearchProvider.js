@@ -22,15 +22,17 @@ export function windowScore(win, query) {
 
 export class WindowsSearchProvider extends OmniSearchProvider {
   static id = "windows";
+  static holds = { none: "titles of open windows, as DesktopWindowRpc lists them" };
   static label = "Open Windows";
   static icon = "bi bi-window-stack";
   static priority = 32;
+  static opensOnly = true;
   static defaultEnabled = true;
 
   async search(query) {
     if (String(query || "").trim().length < 2) return [];
     const service = await this.appServer.getService("DesktopWindowService").catch(() => null);
-    const windows = service ? await service.listWindows().catch(() => []) : [];
+    const windows = service ? await service.listWindows() : [];
     const results = [];
     for (const win of Array.isArray(windows) ? windows : []) {
       if (!win?.id || HIDDEN_APPS.has(win.appId) || win.running === false) continue;

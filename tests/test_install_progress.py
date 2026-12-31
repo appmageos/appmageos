@@ -147,6 +147,9 @@ class DeployedTogetherTest(unittest.TestCase):
         source = (ROOT / "mkosi.extra/usr/lib/appmage/appmage-installerd.py").read_text()
         helpers = set(re.findall(r"^(?:import|from) (appmage_(?!dbus_server)\w+)", source, re.M))
         self.assertIn("appmage_install_progress", helpers)
+        for names in re.findall(r"^from appmage_dbus_server import ([\w, ]+)", source, re.M):
+            helpers |= {f"appmage_dbus_server/{name.strip()}" for name in names.split(",")}
+        self.assertIn("appmage_dbus_server/polkit", helpers)
         for script in ("scripts/sync-all.sh", "scripts/lib/installer-e2e.sh"):
             text = (ROOT / script).read_text()
             self.assertEqual([name for name in sorted(helpers) if f"/usr/lib/appmage/{name}.py" not in text], [], script)

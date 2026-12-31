@@ -3,9 +3,11 @@ title: Media development and tests
 description: App-owned views/controllers/backend, passive models and shared capability lifecycle.
 guide: developer
 version: 0.2.0
-last_updated: 2026-10-14
+last_updated: 2026-12-25
 maturity: preview
 ---
+
+Specification: `project/docs/architecture/specs/media-player-architecture.md`
 
 # Development and tests
 
@@ -27,6 +29,10 @@ synthetic media, lock exact controller/generation and restore storage/audio sett
 The fixture snapshots browser storage before launch via the exact-generation
 same-origin desktop, keeps a private recovery file, and uses one native close
 authority before checking both window/controller disappearance and storage readback.
+`just test-media-live <instance> <uid> jobs` does every job of
+`tests/qualification.json` with files, playlists and a station of its own; the files'
+names stay in the play history. `person` needs somebody to press F twice and to choose a
+file. Neither has been run on an installed system yet.
 Keep playback, independent seek/readback, search/playlist, video codec/runtime and
 lifecycle evidence distinct. Migration does not qualify audible output or every
 external station/codec.

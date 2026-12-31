@@ -1,0 +1,967 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Photos",
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Photos"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/photos/package.json",
+          "subsystems/web-runtime/apps/photos/tests/assistant-can-finish.test.js",
+          "subsystems/web-runtime/apps/photos/tests/crash-draft.test.js",
+          "subsystems/web-runtime/apps/photos/tests/crop.test.js",
+          "subsystems/web-runtime/apps/photos/tests/export-formats.test.js",
+          "subsystems/web-runtime/apps/photos/tests/folder-view.test.js",
+          "subsystems/web-runtime/apps/photos/tests/jpeg-details.test.js",
+          "subsystems/web-runtime/apps/photos/tests/keeps-work.test.js",
+          "subsystems/web-runtime/apps/photos/tests/next-picture.test.js",
+          "subsystems/web-runtime/apps/photos/tests/photo-editor-model.test.js",
+          "subsystems/web-runtime/apps/photos/tests/photos-agent-control.test.js",
+          "subsystems/web-runtime/apps/photos/tests/photos-input-and-save-regressions.test.js",
+          "subsystems/web-runtime/apps/photos/tests/picture-actions.test.js",
+          "subsystems/web-runtime/apps/photos/tests/tabs.test.js",
+          "subsystems/web-runtime/apps/photos/tests/what-is-shown.test.js",
+          "subsystems/web-runtime/apps/photos/tests/helpers/photos-component-fixture.js",
+          "subsystems/web-runtime/apps/photos/tests/helpers/photos-screen.js",
+          "subsystems/web-runtime/apps/photos/tests/one-document.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "tab-new",
+          "tab-select",
+          "open",
+          "tab-close",
+          "workspace-set",
+          "zoom-set",
+          "transform",
+          "adjustment-set",
+          "adjustments-reset",
+          "original-show",
+          "tool-set",
+          "brush-set",
+          "paint-add",
+          "color-pick",
+          "paint-clear",
+          "crop-select",
+          "crop-apply",
+          "selection-cancel",
+          "undo",
+          "redo",
+          "save",
+          "export",
+          "copy",
+          "print",
+          "show-in-files",
+          "background-set",
+          "picture-step",
+          "trash",
+          "folder-show",
+          "folder-close",
+          "folder-open",
+          "folder-select",
+          "folder-trash",
+          "trash-restore",
+          "slideshow-set"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "photos/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/photos/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "jobs": [
+          "transform",
+          "paint-add",
+          "crop-apply",
+          "undo",
+          "save",
+          "picture-step",
+          "trash"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "timeoutMs": 600000
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-photos-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-photos-live.sh",
+          "scripts/lib/live-contract.sh",
+          "scripts/test/photos-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "tab-new",
+          "tab-select",
+          "open",
+          "tab-close",
+          "workspace-set",
+          "zoom-set",
+          "transform",
+          "adjustment-set",
+          "adjustments-reset",
+          "original-show",
+          "tool-set",
+          "brush-set",
+          "paint-add",
+          "color-pick",
+          "paint-clear",
+          "crop-select",
+          "crop-apply",
+          "selection-cancel",
+          "undo",
+          "redo",
+          "save",
+          "export",
+          "copy",
+          "print",
+          "show-in-files",
+          "background-set",
+          "picture-step",
+          "trash",
+          "folder-show",
+          "folder-close",
+          "folder-open",
+          "folder-select",
+          "folder-trash",
+          "trash-restore",
+          "slideshow-set"
+        ],
+        "timeoutMs": 600000
+      },
+      {
+        "id": "shared-tabs-host",
+        "kind": "host",
+        "argv": [
+          "node",
+          "--import",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "--test",
+          "--test-name-pattern=org.appmage.Photos",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "shared-tabs",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/shared-tabs.live.mjs",
+          "org.appmage.Photos"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/shared-tabs.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.Photos"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "verification",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "workspace-set",
+          "zoom-set"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Photos"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "open",
+          "zoom-set",
+          "adjustment-set",
+          "adjustments-reset",
+          "original-show",
+          "tool-set",
+          "brush-set",
+          "color-pick",
+          "crop-select",
+          "selection-cancel",
+          "redo",
+          "export",
+          "copy",
+          "print",
+          "show-in-files",
+          "background-set",
+          "folder-show",
+          "folder-close",
+          "folder-open",
+          "folder-select",
+          "folder-trash",
+          "trash-restore",
+          "slideshow-set"
+        ]
+      },
+      {
+        "id": "more",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "photos/tests/live/more.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/photos/tests/live/more.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "verification"
+        ],
+        "jobs": [
+          "tab-new",
+          "tab-select",
+          "open",
+          "tab-close",
+          "workspace-set",
+          "zoom-set",
+          "adjustment-set",
+          "adjustments-reset",
+          "original-show",
+          "tool-set",
+          "brush-set",
+          "color-pick",
+          "paint-clear",
+          "crop-select",
+          "selection-cancel",
+          "redo",
+          "export",
+          "copy",
+          "print",
+          "show-in-files",
+          "background-set",
+          "folder-show",
+          "folder-close",
+          "folder-open",
+          "folder-select",
+          "folder-trash",
+          "trash-restore",
+          "slideshow-set"
+        ]
+      }
+    ]
+  },
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:ff70dc1e8ec295d408bdf4516080184901a1c339809d54a44369d9bbe005e7d1",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/photos/src/client/JpegDetails.js",
+        "digest": "sha256:72db133f1ea9667d2713c4472e768f1342d7cf0e42c4581cb1882701983b7fcb"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/photos/src/client/PhotoEditorModel.js",
+        "digest": "sha256:c99a6b49d2a04931b4d71ea57955528794a8ef00692777178c831e880cb2909c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/photos/src/client/PhotoFormats.js",
+        "digest": "sha256:fed5b437c204fa0688287b4b0a94a159dc1311d71e587505e1c85fae6627ab76"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/photos/src/client/PhotosFolderModel.js",
+        "digest": "sha256:5585ae72820d9c76583de8c75301d34ee04f748d8f708152661baaf2aa761d19"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/photos/src/client/PhotosModel.js",
+        "digest": "sha256:0e8e8af8aeb43bbbd8d807f7c30dc9a04526a3f931b8f349db54557e547d5832"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/photos/src/client/components/PhotosFolderView.js",
+        "digest": "sha256:5c68cecf4f15d633f03fa6a7e0603036aa73f5376ac079d08179dbc6d9cc8741"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/photos/src/client/components/PhotosSlideshow.js",
+        "digest": "sha256:e153319ee2d5a7f88fa224c02de3e0f55821b4a81e6f3ec4f3cb38180da47fac"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/photos/src/client/photos-layout.js",
+        "digest": "sha256:932e73ebc15fb5c87b5c596e84cb6abf2c6edc2ece1a1c22a8f24fb79b6571fe"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "tab-new",
+        "summary": "Open an empty tab; photos.tabs then holds it and names it as the one in front.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.tabs"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/tabs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/tab-new.json"
+      },
+      {
+        "id": "tab-select",
+        "summary": "Show one open tab by its id; photos.tabs then names it as the one in front.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.tabs"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/tabs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/tab-select.json"
+      },
+      {
+        "id": "open",
+        "summary": "Open a picture file in its own tab, or show its tab when it is open already. shown is false when the file is no picture Photos can read; the window says so too.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/assistant-can-finish.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/open.json"
+      },
+      {
+        "id": "tab-close",
+        "summary": "Close one tab by its id from photos.tabs. Unsaved changes are refused (UNSAVED_CHANGES) unless discardChanges is true and document is the tab's own from photos.tabs.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.tab.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.tab.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/assistant-can-finish.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/tab-close.json"
+      },
+      {
+        "id": "workspace-set",
+        "summary": "Switch between photo workspaces (view, edit, paint).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.workspace.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.workspace.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/photos-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/workspace-set.json"
+      },
+      {
+        "id": "zoom-set",
+        "summary": "Set zoom mode (fit, fill, actual) or a custom factor. With mode custom, center moves the picture: that point, in pixels of the picture as it is shown, comes to the middle of the window.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.zoom.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.zoom.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/what-is-shown.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/zoom-set.json"
+      },
+      {
+        "id": "transform",
+        "summary": "Turn the picture (kind rotation with amount -90, 90, 180 or 270 degrees), or flip it as it is shown: flipX left to right, flipY top to bottom.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.transform"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.transform"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/what-is-shown.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/transform.json"
+      },
+      {
+        "id": "adjustment-set",
+        "summary": "Set a non-destructive image adjustment property within allowed bounds.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.adjustment.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.adjustment.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/photos-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/adjustment-set.json"
+      },
+      {
+        "id": "adjustments-reset",
+        "summary": "Reset all image adjustments of the open picture to their default values; document is its own from photos.state.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.adjustments.reset"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.adjustments.reset"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/photos-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/adjustments-reset.json"
+      },
+      {
+        "id": "original-show",
+        "summary": "Show the picture without its adjustments and paint (show true), or as edited again (false). Only the view changes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.original.show"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.original.show"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/photos/tests/assistant-can-finish.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/original-show.json"
+      },
+      {
+        "id": "tool-set",
+        "summary": "Choose the paint tool the person uses next with the pointer. To paint yourself use photos.paint.add.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.tool.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.tool.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/photos-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/tool-set.json"
+      },
+      {
+        "id": "brush-set",
+        "summary": "Set the brush: primaryColor (#rrggbb) and strokeWidth in pixels, used for what is painted next.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.brush.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.brush.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/photos-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/brush-set.json"
+      },
+      {
+        "id": "paint-add",
+        "summary": "Paint on the open picture, as one undo step. points are pixels of the picture as it is shown now. brush, pencil and eraser: the stroke through all points (one point: a dot); line: 2 points; rectangle and ellipse: 2 opposite corners, outline only; fill: 1 point; text: 1 point, where the line of text begins, and text; its height is three times strokeWidth, at least 12. color (#rrggbb) and strokeWidth count for this one only; without them the brush's are used. changed is false when no pixel changed. An empty tab gets a white sheet with photos.workspace.set paint.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.paint.add"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.paint.add"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/assistant-can-finish.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/paint-add.json"
+      },
+      {
+        "id": "color-pick",
+        "summary": "Take the colour of one pixel of the open picture as it is shown now, and make it the brush's colour.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.color.pick"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.color.pick"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/assistant-can-finish.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/color-pick.json"
+      },
+      {
+        "id": "paint-clear",
+        "summary": "Take away everything painted on the open picture; one undo step. document is its own from photos.state. cleared is false when nothing was painted.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.paint.clear"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.paint.clear"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/what-is-shown.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/paint-clear.json"
+      },
+      {
+        "id": "crop-select",
+        "summary": "Mark the area to keep, in pixels of the picture as it is shown now (after turns and flips), then use photos.crop.apply. Without x, y, width and height the person marks it by dragging.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.crop.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.crop.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/crop.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/crop-select.json"
+      },
+      {
+        "id": "crop-apply",
+        "summary": "Keep only the area marked with photos.crop.select, as one undo step. Turns and flips stay.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.crop.apply"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.crop.apply"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/crop.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/crop-apply.json"
+      },
+      {
+        "id": "selection-cancel",
+        "summary": "Give up the area marked for a crop, or the marking itself, without cropping.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.selection.cancel"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.selection.cancel"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/what-is-shown.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/selection-cancel.json"
+      },
+      {
+        "id": "undo",
+        "summary": "Undo the last adjustment, transform, crop, or paint operation.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.undo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.undo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/photos-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/undo.json"
+      },
+      {
+        "id": "redo",
+        "summary": "Redo the previously undone operation.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.redo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.redo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/photos-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/redo.json"
+      },
+      {
+        "id": "save",
+        "summary": "Save the current picture to its own file, or with filePath save it as that file; the ending (.png .jpg .jpeg .webp .bmp) sets the format. An original photo or any other existing file is replaced only with replace: true and document, the open picture's own from photos.state.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.save"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/keeps-work.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/save.json"
+      },
+      {
+        "id": "export",
+        "summary": "Write a copy of the picture as it looks now, in the format of filePath's ending (.png .jpg .jpeg .webp .bmp). Without filePath a new file is made in the Pictures folder. An existing file is replaced only with replace: true and document, the open picture's own from photos.state. The open document stays as it is.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.export"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.export"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/export-formats.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/export.json"
+      },
+      {
+        "id": "copy",
+        "summary": "Copy the open picture as it looks now, unsaved changes included, to the clipboard, ready to paste as a picture.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.copy"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.copy"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/picture-actions.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/copy.json"
+      },
+      {
+        "id": "print",
+        "summary": "Open the print window for the open picture as it looks now, on one page. The person chooses the printer there.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.print"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.print"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/picture-actions.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/print.json"
+      },
+      {
+        "id": "show-in-files",
+        "summary": "Open the folder of the open picture in Files.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.show-in-files"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.show-in-files"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/picture-actions.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/show-in-files.json"
+      },
+      {
+        "id": "background-set",
+        "summary": "Make the open picture the desktop background. A picture with unsaved changes is refused (UNSAVED_CHANGES): save it first.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.background.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.background.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/picture-actions.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/background-set.json"
+      },
+      {
+        "id": "picture-step",
+        "summary": "Show the next or previous picture of the folder the open picture is in, in name order; after the last comes the first. A picture with unsaved changes stays open in its own tab. shown is false when the file can't be read as a picture.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.picture.step"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.picture.step"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/next-picture.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/picture-step.json"
+      },
+      {
+        "id": "trash",
+        "summary": "Move the open picture's file to the Trash and show the next one of its folder. filePath must be the open picture's own. Unsaved changes are refused (UNSAVED_CHANGES) unless discardChanges is true and document is its own from photos.state. keptOpen is true when it was edited meanwhile: its tab stays with the changes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.trash"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.trash"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/picture-actions.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/trash.json"
+      },
+      {
+        "id": "folder-show",
+        "summary": "Show all pictures of a folder as small previews. Without folderPath: the folder of the open picture, otherwise the person's Pictures folder. Read photos.folder for the names.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.folder.show"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.folder.show"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/photos/tests/folder-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/folder-show.json"
+      },
+      {
+        "id": "folder-close",
+        "summary": "Leave the folder view and go back to the open picture.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.folder.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.folder.close"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/photos/tests/folder-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/folder-close.json"
+      },
+      {
+        "id": "folder-open",
+        "summary": "Open a picture of the shown folder and leave the folder view. shown is false when the file can't be read as a picture.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.folder.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.folder.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/folder-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/folder-open.json"
+      },
+      {
+        "id": "folder-select",
+        "summary": "Select pictures of the shown folder: all, none, only the given filePaths, or add or remove them.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.folder.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.folder.select"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/photos/tests/folder-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/folder-select.json"
+      },
+      {
+        "id": "folder-trash",
+        "summary": "Move the given pictures of the shown folder to the Trash. The answer names those that failed. One that is open with unsaved changes is refused (UNSAVED_CHANGES) unless discardChanges is true and documents holds its document from photos.tabs. photos.trash.restore takes the last deletion back.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.folder.trash"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.folder.trash"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/folder-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/folder-trash.json"
+      },
+      {
+        "id": "trash-restore",
+        "summary": "Take the last deletion made in the folder view back from the Trash to where it was. Never replaces a file; one that can't go back stays in the Trash and is named in the answer.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.trash.restore"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.trash.restore"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/folder-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/trash-restore.json"
+      },
+      {
+        "id": "slideshow-set",
+        "summary": "Start, pause, resume or stop the slideshow, or show its next or previous picture. It shows the selected pictures of the folder view when several are selected, otherwise the whole folder, each for the given seconds (5).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "photos.slideshow.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "photos.slideshow.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/photos/tests/folder-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/slideshow-set.json"
+      },
+      {
+        "id": "pin-tab",
+        "summary": "Pin or unpin a tab; a pinned tab stays when several tabs are closed.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.pin.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.pin.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/pin-tab.json"
+      },
+      {
+        "id": "close-several-tabs",
+        "summary": "Close the other tabs, or those to the right; pinned tabs stay, and a tab whose work would be lost is asked about, never closed by the Assistant.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tabs.close-scope"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tabs.close-scope"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Photos/close-several-tabs.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Generic menu transport; the jobs are named by their own commands.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true,
+        "reason": "It reports that a menu entry was chosen and nothing about the result."
+      }
+    ]
+  }
+}

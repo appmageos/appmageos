@@ -27,7 +27,7 @@ esac
 STABLE_ID="APPMAGE-INSTALLER-TA"
 PROFILE_JSON='{"fullName":"E2E Test","username":"e2euser","computerName":"e2e-pc","language":"en_US.UTF-8","keyboard":"us","timezone":"UTC","password":"e2etestpass"}'
 
-it_boot_installer "$N" --image-kind "$KIND" --fixture "$FIXTURE"
+it_boot_installer "$N" --image-kind "$KIND" --fixture "$FIXTURE" --grow 56G
 it_ensure_efibootmgr "$N"
 
 it_log "[$N] confirming $EXPECTED_OS is detected on the target"

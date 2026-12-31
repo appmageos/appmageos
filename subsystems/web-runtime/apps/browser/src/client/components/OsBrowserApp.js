@@ -1,3 +1,15 @@
+import { CLEAR_FAILED } from "./panels/ClearDataPanel.js";
+import { HISTORY_PAGE } from "./panels/HistoryPanel.js";
+import { BrowserTabClosing } from "../BrowserTabClosing.js";
+import { openAppLink } from "../BrowserAppLinks.js";
+import { BrowserPageMenu } from "../BrowserPageMenu.js";
+import { BrowserSaveAs } from "../BrowserSaveAs.js";
+import { BrowserDownloadActions } from "../BrowserDownloadActions.js";
+import { BrowserSites } from "../BrowserSites.js";
+import { BrowserPageTools } from "../BrowserPageTools.js";
+import { BrowserWindowActions } from "../BrowserWindowActions.js";
+import { BrowserSettingsChange, SETTINGS_PROBLEMS } from "../BrowserSettingsChange.js";
+import { BrowserBookmarkFile } from "../BrowserBookmarkFile.js";
 import { confirmResubmission } from "../BrowserResubmission.js";
 import { BrowserLoginUI } from "../BrowserLoginUI.js";
 import { BrowserLoginKey } from "../BrowserLoginKey.js";
@@ -10,17 +22,23 @@ import { OsBrowserSync } from "../OsBrowserSync.js";
 import { downloadText, exceedsSpace } from "@appmage/app-sdk/download-status";
 import { OsBrowserDownloadsDrawer } from "./OsBrowserDownloadsDrawer.js";
 import { BrowserProfiles, BrowserProfileStorage } from "../BrowserProfileStorage.js";
-import { OsBrowserSettingsStore } from "../OsBrowserSettingsStore.js";
+import { OsBrowserSettingsStore, addressOf, resolveAddressInput } from "../OsBrowserSettingsStore.js";
 import { OsBrowserHistoryStore } from "../OsBrowserHistoryStore.js";
 import { BrowserFaviconCache } from "../BrowserFaviconCache.js";
 import { OsBrowserPasswordManager } from "../OsBrowserPasswordManager.js";
+import { handOver, mostVisited } from "../BrowserNewTabContent.js";
 import { BrowserNewTabSpare, BrowserTabLifecycle, isNewTabUrl, recentTabIds, startAddress, DEFAULT_IDLE_DISCARD_MINUTES } from "../BrowserTabLifecycle.js";
 import { empty, newTabSchema, tabIdSchema, optionalTabIdSchema, navigateSchema, reloadSchema, paginationSchema,
-  pageReadSchema, pageTargetSchema, pageTypeSchema, pageScrollSchema, bookmarkSchema, pageSubmitSchema, pageConsentSchema, pageFillSchema } from "../BrowserSchemas.js";
+  pageReadSchema, pageTargetSchema, pageTypeSchema, pageScrollSchema, bookmarkSchema, bookmarkFileSchema, pageSubmitSchema, pageConsentSchema, pageFillSchema, savePageSchema, spellCheckSchema,
+  downloadSchema, downloadStartSchema, bookmarkIdSchema, bookmarkUpdateSchema,
+  settingsSchema, zoomSchema, historySearchSchema, historyRemoveSchema, clearDataSchema,
+  reopenSchema, newWindowSchema, profileCreateSchema, tabMuteSchema, tabKeepActiveSchema, tabMoveSchema, visibleSchema,
+  findSchema, pageEditSchema, copyImageSchema, enabledSchema, siteSchema, optionalSiteSchema, sitePermissionSchema } from "../BrowserSchemas.js";
 import { BrowserPageControl } from "../BrowserPageControl.js";
 import { BrowserProcessBridge, inBrowserProcess } from "../BrowserProcessBridge.js";
 import { BrowserNetworkNotice, pageEnded } from "../BrowserNetworkNotice.js";
 import { restorePlan } from "../BrowserSessionRestore.js";
+import { BrowserSessions } from "../BrowserSessions.js";
 
 /** A filled field shows what was asked: the same text (or containing it), option, or tick. */
 function filledAsAsked(field) {
@@ -35,37 +53,51 @@ function filledAsAsked(field) {
  * Wires modular atomic components exclusively via standardized OsBrowserBus.
  */
 export class OsBrowserApp extends OsAppShellBase {
+  /** A command has 30 s; deleting may take up to two minutes. */
+  static CLEAR_ANSWER_MS = 25_000;
+
   newBrowserTab = command({
-    id: "browser.tab.new", risk: "local-write", destinations: { url: "fetch" }, description: "Open a new browser tab with an optional target URL (background: true opens it behind the tab in front).", inputSchema: newTabSchema,
+    id: "browser.tab.new", risk: "local-write", destinations: { url: "fetch" }, intents: ["open a new tab", "new tab"], description: "Open a new browser tab, empty or with url: an address, or words to search the web for (background: true opens it behind the tab in front).", inputSchema: newTabSchema,
     verify(_input, result) { return { passed: Boolean(result?.id && this.tabs.some(tab => tab.id === result.id)), tabId: result?.id, scope: "browser-chrome" }; }
   }, function ({ url, background }) {
-    const tab = this.newTab({ url: url?.trim() || "about:newtab", active: background !== true });
+    const tab = this.newTab({ url: this.typedAddress(url) || "about:newtab", active: background !== true });
     return { id: tab.id, tabId: tab.id, url: tab.url, title: tab.title, active: tab.id === this.activeTabId };
   });
 
   closeBrowserTab = command({
-    id: "browser.tab.close", risk: "local-write", description: "Close an open browser tab by tab ID.", inputSchema: tabIdSchema,
+    id: "browser.tab.close", risk: "local-write", description: "Close an open browser tab by tab ID. When the page holds text that would be lost, the person is asked and the command says so.", inputSchema: tabIdSchema,
     verify({ tabId }) { return { passed: !this.tabs.some(tab => tab.id === tabId), closedTabId: tabId, scope: "browser-chrome" }; }
-  }, async function ({ tabId }) { this.requireBrowserTab(tabId); await this.closeTab(tabId); return { tabId, closed: true }; });
+  }, async function ({ tabId }) { this.requireBrowserTab(tabId); await this._closeTabUnattended(tabId); return { tabId, closed: true }; });
+
+  duplicateBrowserTab = command({
+    id: "browser.tab.duplicate", intents: ["duplicate this tab", "open this page in a second tab"], risk: "local-write", description: "Open the page of the active (or given) tab a second time, in a new tab beside it.", inputSchema: optionalTabIdSchema,
+    verify(_input, result) { return { passed: Boolean(result?.id && this.tabs.some(tab => tab.id === result.id)), tabId: result?.id, scope: "browser-chrome" }; }
+  }, function ({ tabId = this.activeTabId } = {}) {
+    this.requireBrowserTab(tabId);
+    const { url: page, title, favicon } = this.tabs.find(tab => tab.id === tabId);
+    const { id, url } = this.newTab({ url: page, title, favicon, beside: tabId });
+    return { id, url };
+  });
 
   selectBrowserTab = command({
-    id: "browser.tab.select", risk: "local-write", description: "Switch active tab selection to a specified tab ID.", inputSchema: tabIdSchema,
+    id: "browser.tab.select", risk: "local-write", everyday: true, description: "Switch active tab selection to a specified tab ID.", inputSchema: tabIdSchema,
     verify({ tabId }) { return { passed: this.activeTabId === tabId && this.tabs.some(tab => tab.id === tabId), activeTabId: this.activeTabId, scope: "browser-chrome" }; }
   }, function ({ tabId }) { this.requireBrowserTab(tabId); this.selectTab(tabId); return { tabId, active: true }; });
 
   navigateBrowser = command({
-    id: "browser.navigate", risk: "local-write", destinations: { url: "fetch" }, description: "Open a website: go to a URL in the active or specified tab (opens the Browser if needed) and verify the page's real URL. A site the user names needs its address (youtube -> https://www.youtube.com).", inputSchema: navigateSchema,
+    id: "browser.navigate", risk: "local-write", destinations: { url: "fetch" }, description: "Open a website: go to a URL in the active or specified tab (opens the Browser if needed) and verify the page's real URL; a page that could not load is a failure. url is read as the address bar reads it: words that are no address are searched for with the engine chosen in Settings. A site the user names needs its address (youtube -> https://www.youtube.com).", inputSchema: navigateSchema,
     intents: ["open youtube", "go to a website", "take me to the site", "pull up wikipedia", "open a web page", "go to github", "visit the website"],
-    async verify({ url }, result, { signal }) { return this.verifyNativeBrowserUrl(result.tabId, url.trim(), signal); }
-  }, function ({ tabId, url }) {
-    const tab = this.requireBrowserTab(tabId);
-    if (!url.trim()) throw contractError("INVALID_COMMAND_INPUT", "Valid URL required");
-    this.bus.navigate(tab.id, url.trim());
-    return { tabId: tab.id, url: url.trim(), navigated: true };
+    async verify({ url }, result, { signal }) { return this.verifyNativeBrowserUrl(result.tabId, result.url ?? url.trim(), signal, result.before); }
+  }, async function ({ tabId, url }) {
+    const tab = this.requireBrowserTab(tabId), address = this.typedAddress(url);
+    if (!address) throw contractError("INVALID_COMMAND_INPUT", "Valid URL required");
+    const before = await this.nativePageUrl(tab.id);
+    this.bus.navigate(tab.id, address);
+    return { tabId: tab.id, url: address, navigated: true, before };
   });
 
   reloadBrowser = command({
-    id: "browser.reload", risk: "local-write", everyday: true, evidence: "event", description: "Dispatch reload to the current active tab or specified tab; completion is not verified.", inputSchema: reloadSchema
+    id: "browser.reload", risk: "local-write", everyday: true, evidence: "event", intents: ["reload the page", "refresh the page"], description: "Dispatch reload to the current active tab or specified tab; completion is not verified.", inputSchema: reloadSchema
   }, function ({ tabId, bypassCache }) { const tab = this.requireBrowserTab(tabId); this.bus.reload(tab.id, Boolean(bypassCache)); return { tabId: tab.id, reloaded: true }; });
 
   backBrowser = command({
@@ -98,29 +130,317 @@ export class OsBrowserApp extends OsAppShellBase {
   });
 
   browserState = state({
-    id: "browser.state", description: "Read actual browser tabs, active selection and chrome state; private page URLs/titles are redacted.", inputSchema: empty,
+    id: "browser.state", private: "history", returns: "others", description: "Read actual browser tabs, active selection and chrome state; private page URLs/titles are redacted.", inputSchema: empty,
     subscribe(notify) { this._browserStateListeners.add(notify); return () => this._browserStateListeners.delete(notify); }
   }, function () {
     const tab = this.tabs.find(tab => tab.id === this.activeTabId), privateTab = this.isIncognito || tab?.isIncognito;
     return { activeTabId: this.activeTabId, tabCount: this.tabs.length, isIncognito: Boolean(privateTab),
       activeTabUrl: privateTab ? "[incognito]" : tab?.url || "", activeTabTitle: privateTab ? "[incognito]" : tab?.title || "",
-      activeTabLoading: Boolean(tab?.isLoading), canGoBack: Boolean(tab?.canGoBack), canGoForward: Boolean(tab?.canGoForward), bookmarksCount: this.bookmarks.length };
+      activeTabLoading: Boolean(tab?.isLoading), canGoBack: Boolean(tab?.canGoBack), canGoForward: Boolean(tab?.canGoForward), bookmarksCount: this.bookmarks.length, bookmarksBarVisible: Boolean(this.bookmarksBarVisible), openPanel: this.browserPanel?.kind ?? null, canReopenTab: Boolean(this.windowActions?.canReopen("tab")), canReopenWindow: Boolean(this.windowActions?.canReopen("window")), fullscreen: Boolean(this.pageTools?.fullscreen), zoomPercent: this.zoomByOrigin ? Math.round(this._zoomForTab() * 100) : 100, spellCheck: this.settingsStore ? this._getBrowserSettings().spellCheck !== false : null };
   });
 
   browserTabs = state({
-    id: "browser.tabs", description: "List a bounded page of actual browser tabs and selection; private URLs/titles are redacted.", inputSchema: paginationSchema
+    id: "browser.tabs", returns: "others", private: "history", intents: ["which tabs are open in the browser", "how many tabs do I have open"], description: "List a bounded page of actual browser tabs and selection; private URLs/titles are redacted.", inputSchema: paginationSchema
   }, function ({ offset = 0, limit = 50 }) {
     return { total: this.tabs.length, offset, limit, tabs: this.tabs.slice(offset, offset + limit).map(tab => {
       const privateTab = this.isIncognito || tab.isIncognito;
       return { id: tab.id, title: privateTab ? "[incognito]" : tab.title || "", url: privateTab ? "[incognito]" : tab.url || "",
-        active: tab.id === this.activeTabId, isLoading: Boolean(tab.isLoading), canGoBack: Boolean(tab.canGoBack), canGoForward: Boolean(tab.canGoForward), pinned: Boolean(tab.pinned), isIncognito: Boolean(privateTab) };
+        active: tab.id === this.activeTabId, isLoading: Boolean(tab.isLoading), canGoBack: Boolean(tab.canGoBack), canGoForward: Boolean(tab.canGoForward), pinned: Boolean(tab.pinned), isPlaying: Boolean(tab.mediaPlaying), isMuted: Boolean(tab.isMuted), keepActive: Boolean(tab.keepActive), isIncognito: Boolean(privateTab) };
     }) };
   });
 
+  reopenBrowserTab = command({
+    id: "browser.tab.reopen", risk: "local-write", inputSchema: reopenSchema,
+    description: "Open the tab that was closed last again, or with what: window the window that was closed last, with its tabs. browser.state says whether there is one.",
+    intents: ["reopen the closed tab", "bring back the tab I just closed", "restore the closed window"],
+    verify({ what = "tab" }, result) { return { passed: what === "window" ? result?.tabs > 0 : this.tabs.some(tab => tab.id === result?.tabId), what, scope: "browser-chrome" }; }
+  }, async function ({ what = "tab" }) {
+    if (what === "window") return { what, ...await this.windowActions.reopenWindow() };
+    const tab = this.windowActions.reopenTab();
+    return { what, tabId: tab.id, url: tab.url };
+  });
+
+  openBrowserWindow = command({
+    id: "browser.window.new", risk: "local-write", evidence: "result", timeoutMs: 30_000, destinations: { url: "fetch" }, inputSchema: newWindowSchema,
+    description: "Open another Browser window, empty or with url. private: a private (incognito) window, whose pages the Assistant can't read. profileId: a profile from browser.profiles; without it, the profile of this window.",
+    intents: ["open a new browser window", "open an incognito window", "open a private window", "open this link in a new window", "open the browser with my work profile"]
+  }, function ({ private: incognito = false, profileId, url }) {
+    if (profileId !== undefined && !this.profiles.list().some(profile => profile.id === profileId)) throw contractError("NOT_FOUND", "There is no such profile; read browser.profiles.");
+    return this.windowActions.open({ incognito, ...(profileId ? { profileId } : {}), url: this.typedAddress(url) });
+  });
+
+  browserProfiles = state({
+    id: "browser.profiles", returns: "own", private: { none: "the names the person gave the profiles, none of what is in them" },
+    intents: ["which browser profiles do I have", "which profile am I using"], inputSchema: empty, description: "List the Browser's profiles (each with its own bookmarks, history, sign-ins and settings) and which one this window uses."
+  }, function () { return { current: this.profileId, profiles: this.isIncognito ? [] : this.profiles.list() }; });
+
+  createBrowserProfile = command({
+    id: "browser.profile.create", risk: "local-write", timeoutMs: 30_000, inputSchema: profileCreateSchema,
+    description: "Make a new Browser profile with a name of its own and open a window with it. It starts empty: no bookmarks, history or sign-ins of the others.",
+    intents: ["create a browser profile for work", "make a new browser profile"],
+    verify(_input, result) { return { passed: this.profiles.list().some(profile => profile.id === result?.id), id: result?.id, scope: "browser-profiles" }; }
+  }, function ({ name }) { return this.windowActions.createProfile(name); });
+
+  muteBrowserTab = command({
+    id: "browser.tab.mute", risk: "local-write", everyday: true, inputSchema: tabMuteSchema, description: "Silence the active (or given) tab, or with muted false let it be heard again. browser.tabs says which tab plays.",
+    intents: ["mute this tab", "silence the tab that is playing", "unmute the tab"],
+    verify({ muted }, result) { return { passed: Boolean(this.tabs.find(tab => tab.id === result?.tabId)?.isMuted) === muted, tabId: result?.tabId, scope: "browser-chrome" }; }
+  }, function ({ tabId, muted }) {
+    const tab = this.requireBrowserTab(tabId);
+    if (Boolean(tab.isMuted) !== muted) { tab.isMuted = muted; this.emit("tab-mute-toggle", { id: tab.id, isMuted: muted }); this.patchTab(tab.id); }
+    return { tabId: tab.id, muted };
+  });
+
+  keepBrowserTabActive = command({
+    id: "browser.tab.keep-active", risk: "local-write", everyday: true, inputSchema: tabKeepActiveSchema, description: "Keep the active (or given) tab running in the background, so that the memory saver never frees it, or with keepActive false allow it again.",
+    intents: ["keep this tab active", "do not put this tab to sleep"],
+    verify({ keepActive }, result) { return { passed: Boolean(this.tabs.find(tab => tab.id === result?.tabId)?.keepActive) === keepActive, tabId: result?.tabId, scope: "browser-chrome" }; }
+  }, function ({ tabId, keepActive }) { const tab = this.requireBrowserTab(tabId); this.setTabKeepActive(tab.id, keepActive); return { tabId: tab.id, keepActive }; });
+
+  moveBrowserTab = command({
+    id: "browser.tab.move", risk: "local-write", everyday: true, inputSchema: tabMoveSchema, description: "Move the active (or given) tab to a position in the row of tabs, 1 for the first. Pinned tabs stay in front of the others.",
+    intents: ["move this tab to the front", "move the tab to the end", "reorder my tabs"],
+    verify(_input, result) { return { passed: this.tabs.findIndex(tab => tab.id === result?.tabId) + 1 === result?.position, tabId: result?.tabId, position: result?.position, scope: "browser-chrome" }; }
+  }, function ({ tabId, position }) {
+    const tab = this.requireBrowserTab(tabId), others = this.tabs.filter(item => item !== tab), pinned = others.filter(item => item.pinned).length;
+    const index = Math.max(tab.pinned ? 0 : pinned, Math.min(position - 1, tab.pinned ? pinned : others.length));
+    others.splice(index, 0, tab);
+    this.tabs.splice(0, this.tabs.length, ...others);
+    this.emit("tabs-reordered", { tabs: this.tabs.map(item => item.id) });
+    this.renderTabs();
+    this.saveBrowserState();
+    return { tabId: tab.id, position: index + 1 };
+  });
+
+  stopBrowser = command({
+    id: "browser.stop", risk: "local-write", everyday: true, inputSchema: optionalTabIdSchema, description: "Stop loading the page in the active (or given) tab, like the Stop button.",
+    intents: ["stop loading the page", "stop loading"],
+    verify(_input, result) { return { passed: this.tabs.some(tab => tab.id === result?.tabId && !tab.isLoading), tabId: result?.tabId, scope: "browser-chrome" }; }
+  }, function ({ tabId }) { const tab = this.requireBrowserTab(tabId); this.bus.stop(tab.id); return { tabId: tab.id, stopped: true }; });
+
+  openBrowserHome = command({
+    id: "browser.home", risk: "local-write", everyday: true, inputSchema: optionalTabIdSchema, description: "Open the homepage in the active (or given) tab, like the Home button. browser.settings says which page that is.",
+    intents: ["go to my homepage", "open the home page"],
+    verify(_input, result, { signal }) { return this.verifyNativeBrowserUrl(result.tabId, result.url, signal, result.before); }
+  }, async function ({ tabId }) {
+    const tab = this.requireBrowserTab(tabId), url = this._getBrowserSettings().homepage || "about:newtab", before = await this.nativePageUrl(tab.id);
+    this.bus.navigate(tab.id, url);
+    return { tabId: tab.id, url, before };
+  });
+
+  setBrowserBookmarksBar = command({
+    id: "browser.bookmarks-bar.set", risk: "local-write", everyday: true, returns: "own", inputSchema: visibleSchema, description: "Show or hide the bookmarks bar under the address bar.",
+    intents: ["show the bookmarks bar", "hide the bookmarks bar"],
+    verify({ visible }) { return { passed: this.bookmarksBarVisible === visible, visible: this.bookmarksBarVisible, scope: "browser-chrome" }; }
+  }, function ({ visible }) { this.bookmarksBarComponent.toggle(visible); return { visible }; });
+
+  importBrowserBookmarks = command({
+    id: "browser.bookmarks.import", risk: "local-write", paths: { filePath: "read" }, description: "Add the bookmarks of a bookmark file (HTML, as every browser exports it) to this profile. Addresses that are bookmarked already are left as they are.", inputSchema: bookmarkFileSchema,
+    intents: ["import my bookmarks", "bring my bookmarks from another browser", "load this bookmarks file"],
+    verify(_input, result) { return { passed: Number.isInteger(result?.added), added: result?.added, scope: "browser-owned-bookmarks" }; }
+  }, function ({ filePath }) { return this.bookmarkFile.importFrom(filePath); });
+
+  exportBrowserBookmarks = command({
+    id: "browser.bookmarks.export", risk: "local-write", loses: { replaces: "filePath" }, paths: { filePath: "write" }, description: "Save this profile's bookmarks as a bookmark file (HTML) that every browser can import.", inputSchema: bookmarkFileSchema,
+    intents: ["export my bookmarks", "save my bookmarks to a file", "back up my bookmarks"],
+    verify(_input, result) { return { passed: Number.isInteger(result?.count), count: result?.count, scope: "browser-owned-bookmarks" }; }
+  }, function ({ filePath }) { return this.bookmarkFile.exportTo(filePath); });
+
+  savePageAsFile = command({
+    id: "browser.page.save", risk: "local-write", loses: { replaces: "filePath" }, paths: { filePath: "write" }, timeoutMs: 28_000, inputSchema: savePageSchema,
+    description: "Save the page in the active (or given) tab as a file, as Save Page As does. filePath: a full path or ~/…, in a folder that is there; .mhtml keeps the page with its pictures in one file that opens without internet, .html only its HTML.",
+    intents: ["save this page as a file", "save this page to my documents", "save this website with its pictures", "keep this page to read offline", "download this web page", "save page as"],
+    async verify(_input, { filePath }) {
+      const file = await this.rpc("FileManagerRpc.getFileMetadata", { filePath }).catch(() => null);
+      return { passed: file?.size > 0, filePath, size: file?.size ?? null, scope: "file-on-disk" };
+    }
+  }, function ({ tabId, filePath }) { return this.saveAs.pageTo(this.requirePageTab(tabId), filePath); });
+
+  setBrowserSpellCheck = command({
+    id: "browser.spell-check.set", risk: "local-write", everyday: true, returns: "own", inputSchema: spellCheckSchema,
+    description: "Switch the spell check in the Browser's text fields on or off, as the switch in Browser Settings does. It checks English and Spanish, only when the system speaks one of them. browser.state says how it is set now (spellCheck).",
+    intents: ["turn off spell check", "turn on spell check", "stop underlining my spelling in the browser", "check my spelling in the browser", "switch the spelling check off", "no red lines under words"],
+    verify({ enabled }) { const now = this._getBrowserSettings().spellCheck !== false; return { passed: now === enabled, enabled: now, scope: "browser-settings" }; }
+  }, function ({ enabled }) {
+    if (!this.settingsStore) throw contractError("PROFILE_UNAVAILABLE", "This window's profile is not available. Open a Browser window with another profile.");
+    this._setBrowserSettings({ spellCheck: enabled });
+    return { enabled };
+  });
+
+  browserSettings = state({
+    id: "browser.settings", returns: "own", private: { none: "the settings the person chose, nothing of where they were" },
+    intents: ["what is my homepage", "which search engine do I use"], inputSchema: empty,
+    description: "Read the Browser's settings: homepage, search engine, downloads folder (empty: the Downloads folder), default zoom (1 is 100 %), reopening tabs at start, tracking prevention, spell check, memory saver and the minutes after which it frees a background tab."
+  }, function () { const settings = this.settingsStore ? this._getBrowserSettings() : {}; return Object.fromEntries(Object.keys(OsBrowserSettingsStore.DEFAULTS).map(name => [name, settings[name]])); });
+
+  setBrowserSettings = command({
+    id: "browser.settings.set", risk: "local-write", destinations: { homepage: "fetch", searchEngineCustomUrl: "fetch" }, paths: { downloadsDir: "write-into" }, inputSchema: settingsSchema,
+    description: "Change the Browser's settings, as its Settings page does: homepage (about:newtab for the new tab page), searchEngine (custom also needs searchEngineCustomUrl, to which the words are added), downloadsDir (a folder that is there; empty for the Downloads folder), defaultZoom (1 is 100 %), restoreTabsOnStartup, trackingPreventionEnabled, memorySaver, discardIdleMinutes. What is not given stays. In a private window it holds until that window closes.",
+    intents: ["change my homepage", "use duckduckgo as the search engine", "change the browser's download folder", "turn off tracking prevention", "do not reopen my tabs when the browser starts"],
+    verify(_input, result) { const now = this._getBrowserSettings(); return { passed: Object.entries(result || {}).every(([name, value]) => now[name] === value), changed: Object.keys(result || {}), scope: "browser-chrome" }; }
+  }, async function (patch) {
+    if (!Object.keys(patch).length) throw contractError("INVALID_COMMAND_INPUT", "Name at least one setting.");
+    const change = await this.settingsChange.checked(patch); this._setBrowserSettings(change); return change; });
+
+  setBrowserZoom = command({
+    id: "browser.zoom.set", risk: "local-write", everyday: true, returns: "own", inputSchema: zoomSchema,
+    description: "Zoom the page in the active (or given) tab: percent (50 to 200), or change in, out or reset (100 %). The Browser remembers it for that website. browser.state has the zoom now.",
+    intents: ["zoom in on this page", "zoom out of this page", "zoom in in the browser", "make this page bigger", "make the text on the page larger", "reset the zoom"],
+    verify(_input, result) { const tab = this.tabs.find(item => item.id === result?.tabId); return { passed: Boolean(tab) && Math.round(this._zoomForTab(tab) * 100) === result.percent, percent: result?.percent, scope: "browser-chrome" }; }
+  }, function ({ tabId, percent, change }) {
+    if ((percent === undefined) === (change === undefined)) throw contractError("INVALID_COMMAND_INPUT", "Give percent or change, one of them.");
+    const tab = this.requireBrowserTab(tabId);
+    const level = percent !== undefined ? percent / 100 : change === "reset" ? 1 : this._zoomForTab(tab) + (change === "in" ? 0.1 : -0.1);
+    return { tabId: tab.id, percent: Math.round(this.setPageZoom(level, tab.id) * 100) };
+  });
+
+  searchBrowserHistory = command({
+    id: "browser.history.search", risk: "read", evidence: "result", private: "history", inputSchema: historySearchSchema,
+    description: "Find pages the person visited before: those whose title or address holds query, or without it all, newest first, with the time of the last visit. Titles are the websites' own words. A private window keeps no history.",
+    intents: ["which website did I visit yesterday", "find the page I was looking at last week", "show my browsing history", "what was that site I opened before"]
+  }, function ({ query = "", offset = 0, limit = 50 }) {
+    this._needHistory();
+    const found = query.trim() ? this.historyStore.search(query, Infinity) : this.historyStore.get();
+    return { total: found.length, offset, limit, pages: found.slice(offset, offset + limit).map(({ url, title, lastVisitTime }) => ({ url, title: title || "", lastVisit: lastVisitTime ? new Date(lastVisitTime).toISOString() : null })) };
+  });
+
+  removeFromBrowserHistory = command({
+    id: "browser.history.remove", risk: "local-write", destinations: { url: "none" }, inputSchema: historyRemoveSchema,
+    description: "Take one page out of the browsing history, by its url from browser.history.search. For all of it use browser.data.clear.",
+    intents: ["remove this page from my history", "forget that I visited this site"],
+    verify({ url }) { return { passed: !this.historyStore.get().some(entry => entry.url === url), scope: "browser-history" }; }
+  }, function ({ url }) {
+    this._needHistory();
+    if (!this.historyStore.get().some(entry => entry.url === url)) throw contractError("NOT_FOUND", "This page is not in the history; take the url from browser.history.search.");
+    this.forgetVisit(url);
+    return { url, removed: true };
+  });
+
+  clearBrowserData = command({
+    id: "browser.data.clear", risk: "destructive", returns: "own", timeoutMs: 30_000, inputSchema: clearDataSchema,
+    description: "Delete browsing data of this profile, as Delete browsing data does: types any of history, cookies (signs the person out of websites), cache, storage (what websites keep on this computer), of the last hour, day, week or all. It cannot be undone. Bookmarks, passwords and downloads stay.",
+    intents: ["clear my browsing history", "delete my cookies", "clear the browser cache", "delete browsing data"],
+    verify(_input, result) { return { passed: result?.cleared === true && (!result.types.includes("history") || result.timeRange !== "all" || !this.historyStore.get().length), ...result, scope: "browser-data" }; }
+  }, async function ({ types, timeRange }) {
+    if (!types.length) throw contractError("INVALID_COMMAND_INPUT", "Name at least one kind of data.");
+    if (types.includes("history")) this._needHistory();
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(resolve, OsBrowserApp.CLEAR_ANSWER_MS, "late"); });
+    const answer = await Promise.race([this.clearBrowsingData({ types, timeRange }), late]).finally(() => clearTimeout(timer));
+    // It can't be stopped, and nobody knows yet whether it works: neither done nor failed.
+    if (answer === "late") throw contractError("STILL_CLEARING", "Deleting takes long and still goes on. It is not known yet whether all of it goes.");
+    if (!answer?.ok) { this.log.warn("Clearing browsing data failed", { error: answer?.error }); throw contractError("CLEAR_FAILED", "Some of the browsing data could not be deleted."); }
+    return { cleared: true, types: [...new Set(types)], timeRange };
+  });
+
+  browserDownloads = state({
+    id: "browser.downloads", private: "history", returns: "others", inputSchema: paginationSchema,
+    description: "List the Browser's downloads, newest first, as the Downloads list shows them: id, file name, place, state (checking, downloading, paused, completed, failed), the reason of a failure and how much has arrived. Names in private windows are redacted."
+  }, function (page) { return this.downloadActions.snapshot(page); });
+
+  startBrowserDownload = command({
+    id: "browser.download.start", risk: "local-write", destinations: { url: "fetch" }, timeoutMs: 25_000, inputSchema: downloadStartSchema,
+    description: "Download the file at a web address into the Downloads folder, with the sign-ins of the Browser. It answers when the download has started, not when it is finished; browser.downloads follows it.",
+    intents: ["download this file", "download the picture on this page", "save the file behind this link", "download the pdf from the page"],
+    verify(_input, result) { return { passed: this.downloadsComponent.downloads.some(item => item.id === result?.id && item.state !== "failed"), id: result?.id, scope: "browser-downloads" }; }
+  }, function ({ url }) { return this.downloadActions.start(url); });
+
+  cancelBrowserDownload = command({
+    id: "browser.download.cancel", risk: "local-write", inputSchema: downloadSchema, description: "Stop a running download, by its id from browser.downloads. Its unfinished file is removed.",
+    intents: ["cancel the download", "stop downloading"],
+    verify(_input, result) { return { passed: result?.state === "failed", id: result?.id, scope: "browser-downloads" }; }
+  }, function ({ id }) { return this.downloadActions.cancel(id); });
+
+  retryBrowserDownload = command({
+    id: "browser.download.retry", risk: "local-write", timeoutMs: 25_000, inputSchema: downloadSchema, description: "Start a download that failed again, by its id from browser.downloads. The new try has an id of its own.",
+    intents: ["try the download again", "retry the failed download"],
+    verify(_input, result) { return { passed: this.downloadsComponent.downloads.some(item => item.id === result?.id && item.state !== "failed"), id: result?.id, scope: "browser-downloads" }; }
+  }, function ({ id }) { return this.downloadActions.retry(id); });
+
+  openBrowserDownload = command({
+    id: "browser.download.open", risk: "local-write", evidence: "result", inputSchema: downloadSchema, description: "Open a finished download in the app for its kind of file, by its id from browser.downloads.",
+    intents: ["open the file I just downloaded"]
+  }, function ({ id }) { return this.downloadActions.open(id); });
+
+  showBrowserDownload = command({
+    id: "browser.download.show", risk: "local-write", evidence: "result", inputSchema: downloadSchema, description: "Show a finished download in Files, by its id from browser.downloads.",
+    intents: ["show the download in files", "show me the folder of this download"]
+  }, function ({ id }) { return this.downloadActions.showInFiles(id); });
+
+  removeBrowserDownload = command({
+    id: "browser.download.remove", risk: "local-write", inputSchema: downloadSchema, description: "Take an ended download off the Downloads list, by its id. The file itself stays.",
+    intents: ["remove this download from the list"],
+    verify({ id }) { return { passed: !this.downloadsComponent.downloads.some(item => item.id === id), id, scope: "browser-downloads" }; }
+  }, function ({ id }) { return this.downloadActions.remove(id); });
+
+  clearBrowserDownloads = command({
+    id: "browser.downloads.clear", risk: "local-write", returns: "own", inputSchema: empty, description: "Empty the Downloads list. The files stay, and so do downloads that are running.",
+    intents: ["clear the downloads list", "clear my download history"],
+    verify(_input, result) { return { passed: this.downloadsComponent.downloads.length <= result?.running, removed: result?.removed, scope: "browser-downloads" }; }
+  }, function () { const result = this.downloadActions.clear(); void this._showDownloads(); return result; });
+
   browserBookmarks = state({
-    id: "browser.bookmarks", description: "List a bounded page of saved browser bookmarks.", inputSchema: paginationSchema
+    id: "browser.bookmarks", private: "history", returns: "others", description: "List a bounded page of saved browser bookmarks, each with its id, title, url and folder.", inputSchema: paginationSchema
   }, function ({ offset = 0, limit = 50 }) { return { total: this.bookmarks.length, offset, limit,
-    bookmarks: this.bookmarks.slice(offset, offset + limit).map(bookmark => ({ title: bookmark.title || "", url: bookmark.url || "" })) }; });
+    bookmarks: this.bookmarks.slice(offset, offset + limit).map(bookmark => ({ id: bookmark.id, title: bookmark.title || "", url: bookmark.url || "", folder: bookmark.folder || "" })) }; });
+
+  updateBrowserBookmark = command({
+    id: "browser.bookmark.update", risk: "local-write", destinations: { url: "none" }, paths: { folder: "none" }, inputSchema: bookmarkUpdateSchema,
+    description: "Change a saved bookmark by its id from browser.bookmarks: its title, its address (url) or its folder (an empty folder takes it out of its folder). What is not given stays.",
+    intents: ["rename a bookmark", "move this bookmark to a folder", "change the address of a bookmark"],
+    verify({ id, title, folder }) { const now = this.bookmarks.find(bookmark => bookmark.id === id); return { passed: Boolean(now) && (title === undefined || now.title === title.trim()) && (folder === undefined || now.folder === folder.trim()), id, scope: "browser-owned-bookmarks" }; }
+  }, function ({ id, ...patch }) { return this.changeBookmark(id, patch); });
+
+  removeBrowserBookmark = command({
+    id: "browser.bookmark.remove", risk: "local-write", inputSchema: bookmarkIdSchema,
+    description: "Delete one saved bookmark by its id from browser.bookmarks, also when its page is not open.",
+    intents: ["delete a bookmark", "delete the bookmark of this site"],
+    verify({ id }) { return { passed: !this.bookmarks.some(bookmark => bookmark.id === id), id, scope: "browser-owned-bookmarks" }; }
+  }, function ({ id }) { return this.removeBookmark(id); });
+
+  sitePermissions = state({
+    id: "browser.site-permissions", private: "history", returns: "others", inputSchema: empty,
+    description: "List the websites whose questions were answered, with what each may do: camera, microphone, screen-share, geolocation, notifications, clipboard, pointer-lock, each allow or block. What is not listed is asked about."
+  }, function () { return { sites: this.sites.list() }; });
+
+  setSitePermission = command({
+    id: "browser.site-permission.set", risk: "local-write", destinations: { site: "none" }, inputSchema: sitePermissionSchema,
+    description: "Block a website from using the camera, microphone, screen, location, notifications, clipboard or mouse pointer, or let it ask again (state ask). Allowing is the person's: open the page with browser.site-settings.open.",
+    intents: ["stop this site from sending notifications", "block the camera for this website", "do not let this website know my location"],
+    verify(_input, result) { return { passed: this.sites.now(result?.origin, result?.permission) === result?.state, origin: result?.origin, scope: "browser-site-permissions" }; }
+  }, function ({ site, permission, state: to }) { return this.sites.setPermission(site, permission, to); });
+
+  openSiteSettings = command({
+    id: "browser.site-settings.open", risk: "local-write", evidence: "event", destinations: { site: "none" }, inputSchema: optionalSiteSchema,
+    description: "Show the person the site permissions page, with a website first when site is given. There they allow or block what websites ask for.",
+    intents: ["allow the camera for this website", "show the site permissions", "open the site settings"]
+  }, async function ({ site }) { const origin = site ? this.sites.origin(site) : null; await this._openSiteSettingsPanel(origin); return { opened: true, ...(origin ? { origin } : {}) }; });
+
+  clearSiteDataOf = command({
+    id: "browser.site-data.clear", risk: "destructive", timeoutMs: 30_000, destinations: { site: "none" }, inputSchema: siteSchema,
+    description: "Delete what one website keeps on this computer: its cookies, storage and cache. It signs the person out there and cannot be undone. For all websites use browser.data.clear.",
+    intents: ["delete the cookies of this website", "clear the data of this site", "sign me out by clearing this site's data", "delete what a site has saved here", "forget everything this website stored"],
+    verify(_input, result) { return { passed: ["cleared", "nothing-stored"].includes(result?.status), origin: result?.origin, status: result?.status, scope: "browser-site-data" }; }
+  }, function ({ site }) { return this.sites.clearData(site); });
+
+  openBrowserPasswords = command({
+    id: "browser.passwords.open", risk: "local-write", evidence: "event", inputSchema: empty,
+    sameAction: { "OsBrowserRpc.unlockLogins": "Opening only lists the sign-ins; Wallet is asked to unlock when a person presses Unlock Wallet in the window, which the Assistant can't press.", "OsBrowserRpc.deleteLogin": "Opening deletes nothing; a sign-in goes only when a person presses Remove in the window, which the Assistant can't press." },
+    description: "Show the person the Browser's password manager with their saved sign-ins. The Assistant never sees a password.",
+    intents: ["show my saved passwords", "open the password manager"]
+  }, async function () {
+    if (this.isIncognito) throw contractError("PRIVATE_WINDOW", "The password manager opens in a normal window.");
+    await this.logins.manage();
+    return { opened: true };
+  });
+
+  otherComputerTabs = command({
+    id: "browser.other-computers", risk: "read", evidence: "result", private: "history", inputSchema: empty,
+    description: "List the tabs open in the Browser on the person's other computers, when browser sync is on. Open one with browser.tab.new.",
+    intents: ["which tabs are open on my other computer", "open the page from my laptop"]
+  }, function () {
+    return { computers: this.isIncognito ? [] : (this.accountSync?.otherComputers || []).slice(0, 10).map(({ computer, updatedAt, tabs }) => ({ computer, updatedAt, tabs: tabs.slice(0, 50).map(({ title, url }) => ({ title: title || "", url })) })) };
+  });
 
   // Inside the page (BrowserPageControl). Elements are named by the ref from
   // browser.page.read or by their words. Typing asks (a page's scripts see what is typed at once);
@@ -138,12 +458,13 @@ export class OsBrowserApp extends OsAppShellBase {
   followPageLink = command({
     id: "browser.page.follow-link", risk: "local-write", everyday: true, description: "Open a link on the page in the same tab, by ref or by its text; verified by the tab's real URL. Buttons are browser.page.click.", inputSchema: pageTargetSchema,
     intents: ["click the link", "open the link", "go to the link that says", "open the pricing page", "go to the about page", "open the contact page on this site", "their products page", "the about page on this site", "I want to see their page about", "show me the page for"],
-    async verify(_input, result, { signal }) { return this.verifyNativeBrowserUrl(result.tabId, result.href, signal); }
+    async verify(_input, result, { signal }) { return this.verifyNativeBrowserUrl(result.tabId, result.href, signal, result.before); }
   }, async function (input) {
     const tab = this.requirePageTab(input.tabId);
     const found = this.pageResult(await this.pageControl.findLink(tab.id, this.pageTarget(input)));
+    const before = await this.nativePageUrl(tab.id);
     this.bus.navigate(tab.id, found.href);
-    return { tabId: tab.id, href: found.href, text: found.text, ...(found.ambiguous ? { ambiguous: found.ambiguous } : {}) };
+    return { tabId: tab.id, href: found.href, before, text: found.text, ...(found.ambiguous ? { ambiguous: found.ambiguous } : {}) };
   });
 
   typeInPage = command({
@@ -257,6 +578,60 @@ export class OsBrowserApp extends OsAppShellBase {
     return { tabId: tab.id, to, ...(text ? { text } : {}), before: moved.before, after: moved.after, atTop: moved.atTop, atBottom: moved.atBottom };
   });
 
+  findInBrowserPage = command({
+    id: "browser.page.find", risk: "local-write", everyday: true, evidence: "result", inputSchema: findSchema,
+    description: "Mark a word on the page in the active (or given) tab for the person and go to it, as Find in page does; again with the same query goes to the next one, direction previous back. It answers whether it is there and how often (counted up to 100). An empty query takes the marks away. To read what the page says about something use browser.page.read.",
+    intents: ["highlight this word on the page", "show me where the page mentions it", "go to the next match on the page"]
+  }, async function ({ tabId, ...search }) { const tab = this.requirePageTab(tabId); return { tabId: tab.id, ...await this.pageTools.find(tab.id, search) }; });
+
+  listPageImages = command({
+    id: "browser.page.images", risk: "read", evidence: "result", inputSchema: optionalTabIdSchema,
+    description: "List the pictures on the page in the active (or given) tab, the largest first: address, description and size. The descriptions are the website's own words. browser.download.start saves one, browser.page.copy-image copies one.",
+    intents: ["which pictures are on this page", "list the images on the page"]
+  }, async function ({ tabId }) { const tab = this.requirePageTab(tabId); return { tabId: tab.id, ...this.pageResult(await this.pageControl.images(tab.id)) }; });
+
+  copyPageImage = command({
+    id: "browser.page.copy-image", risk: "local-write", evidence: "result", timeoutMs: 30_000, destinations: { url: "fetch" }, inputSchema: copyImageSchema,
+    description: "Copy a picture of the page to the clipboard, by its address (url) from browser.page.images, so that it can be pasted into another app.",
+    intents: ["copy this picture", "copy the image to the clipboard"]
+  }, async function ({ tabId, url }) {
+    const tab = this.requirePageTab(tabId);
+    if (!/^(?:https?:\/\/|data:image\/)/iu.test(url)) throw contractError("INVALID_COMMAND_INPUT", "url must be the address of a picture from browser.page.images.");
+    try { await this.pageMenu.copyPicture(tab.id, url); } catch (error) {
+      this.log.warn("A picture was not copied", { message: error?.message });
+      throw contractError("NOT_COPIED", "The picture could not be copied.");
+    }
+    return { tabId: tab.id, copied: true };
+  });
+
+  editInPage = command({
+    id: "browser.page.edit", risk: "local-write", evidence: "event", inputSchema: pageEditSchema,
+    description: "Undo, redo, cut, copy or select-all in the page, as the keys do: in the text field in use, or copy and select-all for the page's text. To write text use browser.page.type.",
+    intents: ["undo what I typed on the page", "select all the text on the page", "copy the marked text on the page"]
+  }, function ({ tabId, action }) { return this.pageTools.edit(this.requirePageTab(tabId).id, action); });
+
+  showBrowserPageSource = command({
+    id: "browser.page.source", risk: "local-write", inputSchema: optionalTabIdSchema, description: "Show the HTML source of the page in the active (or given) tab, in a new tab.",
+    intents: ["view the page source", "show the html of this page"],
+    verify(_input, result) { return { passed: Boolean(this.tabs.find(tab => tab.id === result?.sourceTabId)?.sourceUrl), tabId: result?.sourceTabId, scope: "browser-chrome" }; }
+  }, async function ({ tabId }) { const tab = this.requirePageTab(tabId); return { tabId: tab.id, sourceTabId: (await this.pageTools.source(tab.id)).id }; });
+
+  printBrowserPage = command({
+    id: "browser.print", risk: "local-write", evidence: "event", inputSchema: optionalTabIdSchema, description: "Open the print window for the page in the active (or given) tab. The person chooses the printer, or Print to File for a PDF, and presses Print.",
+    intents: ["print this page", "save the page as a pdf"]
+  }, function ({ tabId }) { const tab = this.requireBrowserTab(tabId); this.bus.print(tab.id); return { tabId: tab.id, opened: true }; });
+
+  inspectBrowserPage = command({
+    id: "browser.inspect", risk: "local-write", evidence: "event", inputSchema: optionalTabIdSchema, description: "Open the developer tools for the page in the active (or given) tab.",
+    intents: ["open the developer tools", "inspect this page"]
+  }, function ({ tabId }) { const tab = this.requireBrowserTab(tabId); this.bus.inspect(tab.id); return { tabId: tab.id, opened: true }; });
+
+  setBrowserFullscreen = command({
+    id: "browser.fullscreen.set", risk: "local-write", everyday: true, returns: "own", inputSchema: enabledSchema, description: "Show the Browser on the whole screen without its bars, as F11 does, or go back.",
+    intents: ["make the browser full screen", "leave full screen in the browser"],
+    verify({ enabled }) { return { passed: this.pageTools.fullscreen === enabled, fullscreen: this.pageTools.fullscreen, scope: "browser-chrome" }; }
+  }, function ({ enabled }) { return this.pageTools.setFullscreen(enabled); });
+
   get pageControl() {
     if (this._pageControl) return this._pageControl;
     // Outline what the Assistant uses in a page, unless Settings turned that off.
@@ -325,6 +700,12 @@ export class OsBrowserApp extends OsAppShellBase {
     return tab;
   }
 
+  /** What a person could have typed in the address bar, as the address to load; "" for nothing. */
+  typedAddress(input) {
+    const text = String(input ?? "").trim();
+    return text && resolveAddressInput(text, (this.settingsStore?.searchEngine() ?? OsBrowserSettingsStore.engineOf(OsBrowserSettingsStore.DEFAULTS)).url);
+  }
+
   /** The tab's real URL from its WebView (fixed script), or null when it does not answer. */
   async nativePageUrl(tabId) {
     const response = await this.bus.request("evaluate_js", { tabId, script: "location.href" }, 500).catch(() => null);
@@ -343,10 +724,11 @@ export class OsBrowserApp extends OsAppShellBase {
     return { passed: false, tabId, scope: "native-page-url", reason: "the page did not change (no earlier page?)" };
   }
 
-  async verifyNativeBrowserUrl(tabId, expected, signal) {
+  /** `before`: the address the tab showed. With it, a site that sends the tab on to another address counts as opened. */
+  async verifyNativeBrowserUrl(tabId, expected, signal, before) {
     const deadline = Date.now() + 5000;
     while (!this._componentDisposed && !signal?.aborted && Date.now() < deadline) {
-      this.requireBrowserTab(tabId);
+      const tab = this.requireBrowserTab(tabId);
       // Fixed implementation-owned readback, never arbitrary caller-provided JS
       // or UiController.eval. This checks the native content WebView, not the
       // optimistic URL emitted by the chrome bus before navigation commits.
@@ -358,7 +740,10 @@ export class OsBrowserApp extends OsAppShellBase {
           if (["about:blank", "about:newtab"].includes(expected)) matches = isNewTabUrl(actual.href);
           else matches = actual.href === new URL(expected).href;
         } catch { /* A malformed URI cannot verify navigation. */ }
+        // Our error page keeps the address that was asked for: the page itself did not open.
+        if (tab.loadError && (matches || tab.loadError === response.result)) return { passed: false, tabId, scope: "native-page-url", reason: `the page could not be loaded (${tab.loadErrorCause || "unknown cause"})` };
         if (matches) return { passed: true, tabId, scope: "native-page-url" };
+        if (before && response.result !== before && !tab.isLoading) return { passed: true, tabId, url: response.result, redirected: true, scope: "native-page-url" };
       }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
@@ -421,7 +806,7 @@ export class OsBrowserApp extends OsAppShellBase {
       border-radius: var(--os-radius-md, 8px);
       color: inherit;
       background: transparent;
-      transition: background-color 120ms ease, transform 120ms ease;
+      transition: background-color var(--os-motion-duration-fast, 120ms) ease, transform var(--os-motion-duration-fast, 120ms) ease;
     }
     .oba-profile-error button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
     .oba-profile-error button:active { transform: scale(.97); }
@@ -467,6 +852,11 @@ export class OsBrowserApp extends OsAppShellBase {
     this._browserStateListeners = new Set();
     this._browserCleanups = [];
     this.bus = new OsBrowserBus();
+    this.downloadActions = new BrowserDownloadActions(this);
+    this.settingsChange = new BrowserSettingsChange(this);
+    this.windowActions = new BrowserWindowActions(this);
+    this.pageTools = new BrowserPageTools(this);
+    this.sites = new BrowserSites(this);
     if (!profileName) {
       this.bookmarks = [];
       this.applyStyles("OsBrowserApp-style", this.constructor.styles);
@@ -474,7 +864,8 @@ export class OsBrowserApp extends OsAppShellBase {
     }
     this.profileStorage = new BrowserProfileStorage({ profileId, incognito: isIncognito });
     this.permissionDefaults = isIncognito ? new BrowserProfileStorage({ profileId }) : this.profileStorage;
-    this.settingsStore = new OsBrowserSettingsStore(this.profileStorage);
+    this.settingsStore = new OsBrowserSettingsStore(this.profileStorage, isIncognito ? this.permissionDefaults : null);
+    this.sessions = new BrowserSessions({ storage: this.profileStorage, windowId: new URLSearchParams(location.search).get("windowInstanceId") });
     this.historyStore = new OsBrowserHistoryStore(this.profileStorage);
     this.faviconCache = new BrowserFaviconCache(this.profileStorage);
     this.passwordManager = new OsBrowserPasswordManager(this.rpc.bind(this), this.profileStorage);
@@ -483,6 +874,10 @@ export class OsBrowserApp extends OsAppShellBase {
     this.accountSync = new OsBrowserSync(this);
     // Idle background tabs are discarded after the "discardIdleMinutes" setting.
     this.newTabSpare = new BrowserNewTabSpare(this);
+    this.tabClosing = new BrowserTabClosing(this);
+    this.pageMenu = new BrowserPageMenu(this);
+    this.saveAs = new BrowserSaveAs(this);
+    this.bookmarkFile = new BrowserBookmarkFile(this);
     this.tabLifecycle = new BrowserTabLifecycle({
       getTabs: () => this.tabs,
       getActiveTabId: () => this.activeTabId,
@@ -510,7 +905,9 @@ export class OsBrowserApp extends OsAppShellBase {
     this.omniboxUpdateFrame = 0;
     this._beforeUnload = () => {
       this._flushTabSelection();
+      if (this._sessionTimer) this.saveBrowserState();
       this._recordClosedWindow();
+      this.saveAs.close();
     };
 
     this.applyStyles("OsBrowserApp-style", this.constructor.styles);
@@ -563,6 +960,20 @@ export class OsBrowserApp extends OsAppShellBase {
     });
   }
 
+  /** For the shared close guard: the tabs somebody typed in. A private window's page titles stay in it. */
+  unsavedWork() {
+    return (this.tabClosing?.editedTabs(this.tabs) || []).map(tab => ({ id: tab.id, title: this.isIncognito ? this.t("Incognito Browser") : tab.title || tab.url }));
+  }
+
+  /** Only the page itself can keep what was typed into it. */
+  async saveUnsavedWork() { return false; }
+
+  /** Close, log out, restart and shut down: each page is asked, then the person where something would be lost. */
+  confirmContentClose() {
+    if (!this.profileName) return true; // "This browser profile is unavailable": no page was opened
+    return this.tabClosing.confirmAll(this.tabs, { onAsk: () => window.AppMageWindow?.control?.("close-question-open") });
+  }
+
   wireBrowserNavigation() {
     if (this._navigationWired || !this.toolbarComponent) return;
     this._navigationWired = true;
@@ -572,7 +983,7 @@ export class OsBrowserApp extends OsAppShellBase {
       });
     }
     this._listenBrowser(this.omniboxComponent, "bookmark-toggle-requested", () => {
-      this.bookmarkBrowserTab({}).catch(error => this.log.warn("Bookmark operation failed", { code: error.code, message: error.message }));
+      void this._bookmarkPressed();
     });
   }
 
@@ -602,12 +1013,7 @@ export class OsBrowserApp extends OsAppShellBase {
       if (this.toolbar.btnDownloads) this.toolbar.btnDownloads.title = this.t("Downloads (Ctrl+J)");
     }
 
-    // Update omnibox placeholders and tooltips
-    if (this.omnibox) {
-      if (this.omnibox.urlInput) this.omnibox.urlInput.placeholder = this.t("Search with DuckDuckGo or enter address");
-      if (this.omnibox.securityBadge) this.omnibox.securityBadge.title = this.t("Connection is secure (HTTPS)");
-      if (this.omnibox.btnBookmark) this.omnibox.btnBookmark.title = this.t("Bookmark this tab (Ctrl+D)");
-    }
+    this.omniboxComponent?.showTexts?.();
 
     if (this.tx) {
       this.tx.applyTranslations(this.container || document);
@@ -620,10 +1026,12 @@ export class OsBrowserApp extends OsAppShellBase {
   destroy() {
     this.logins?.reset();
     this._flushTabSelection();
+    if (this._sessionTimer) this.saveBrowserState();
     this.releaseCommandBindings();
     clearInterval(this.browserControllerRegistrationTimer);
     clearInterval(this.downloadStallTimer);
     this.newTabSpare?.stop();
+    this.tabClosing?.stop();
     this.chromeAttachmentObserver?.disconnect();
     this.chromeResizeObserver?.disconnect();
     this.tabLifecycle?.stop();
@@ -693,7 +1101,7 @@ export class OsBrowserApp extends OsAppShellBase {
         if (action === "navigate") {
           this.bus.navigate(tabId, payload.url);
         } else if (action === "close_tab") {
-          await this.closeTab(tabId);
+          await this._closeTabUnattended(tabId);
         } else if (action === "evaluate_js") {
           const expected = payload.websiteTarget;
           if (expected) {
@@ -780,6 +1188,8 @@ export class OsBrowserApp extends OsAppShellBase {
       if (e.key === "theme") {
         applyTheme();
       }
+      if (this.profileStorage.isKey("appmage.browser.bookmarks", e.key)) this._bookmarksKeptElsewhere();
+      if (["favicons", "history", "settings"].some(name => this.profileStorage.isKey(`appmage.browser.${name}`, e.key))) this._fillNewTab();
     });
   }
 
@@ -829,20 +1239,48 @@ export class OsBrowserApp extends OsAppShellBase {
       if (bm.folder === undefined) { bm.folder = ""; changed = true; }
     }
     if (changed && !this.isIncognito) this.profileStorage.setItem("appmage.browser.bookmarks", JSON.stringify(loaded));
+    this._keptBookmarks = JSON.stringify(loaded);
     return loaded;
   }
 
+  /** What can't be kept (storage full) is not shown as done: the bookmarks go back to what is kept. */
   _saveBookmarks() {
-    if (!this.isIncognito) this.profileStorage.setItem("appmage.browser.bookmarks", JSON.stringify(this.bookmarks));
+    const all = JSON.stringify(this.bookmarks);
+    try {
+      if (!this.isIncognito) this.profileStorage.setItem("appmage.browser.bookmarks", all);
+      this._keptBookmarks = all;
+    } catch (error) {
+      this.log.warn("The bookmarks were not saved", { message: error?.message });
+      this.bookmarks = JSON.parse(this._keptBookmarks);
+      this.checkIfBookmarked(this.tabs.find(tab => tab.id === this.activeTabId)?.url || "");
+      throw contractError("NOT_SAVED", "The bookmark was not saved, because the Browser's storage does not take it. Nothing changed.");
+    }
+  }
+
+  /** Another window of this profile stored them. Without this, the next change here would undo that window's. */
+  _bookmarksKeptElsewhere() {
+    this.bookmarks = this._loadBookmarks();
+    this.bookmarksBarComponent?.setBookmarks(this.bookmarks);
+    this.checkIfBookmarked(this.tabs.find(tab => tab.id === this.activeTabId)?.url || "");
+    this._updateMenu();
+    for (const listener of this._browserStateListeners || []) listener();
+  }
+
+  /** The storage event of another window can still be on its way: an older list here must not go to the account. */
+  refreshBookmarks() {
+    if (this.isIncognito) return;
+    const kept = this.profileStorage.getItem("appmage.browser.bookmarks");
+    if (kept && kept !== this._keptBookmarks) this._bookmarksKeptElsewhere();
   }
 
   // Every mutation to this.bookmarks goes through here so the bar, the
   // flat menu list, and persistence never drift out of sync -- previously
   // each call site (toggleBookmarkCurrentTab, etc.) repeated this same
   // three-call sequence itself.
-  _bookmarksChanged() {
-    this.bookmarksBarComponent?.setBookmarks(this.bookmarks);
+  _bookmarksChanged({ deleted = [] } = {}) {
     this._saveBookmarks();
+    if (deleted.length) this.accountSync?.bookmarksDeleted(deleted);
+    this.bookmarksBarComponent?.setBookmarks(this.bookmarks);
     this._updateMenu();
     this.accountSync?.bookmarksChanged();
     for (const listener of this._browserStateListeners || []) listener();
@@ -872,44 +1310,140 @@ export class OsBrowserApp extends OsAppShellBase {
     return Number(this._getBrowserSettings().defaultZoom) || 1;
   }
 
-  setPageZoom(level) {
-    const tab = this.tabs.find(item => item.id === this.activeTabId);
-    if (!tab) return;
-    const zoom = Math.max(0.5, Math.min(2, Math.round(level * 10) / 10));
+  /** The size of a website's pages, in every open tab of it; answers the level that is set. */
+  setPageZoom(level, tabId = this.activeTabId) {
+    const tab = this.tabs.find(item => item.id === tabId);
+    if (!tab) return null;
+    const zoom = Math.max(0.5, Math.min(2, Math.round(level * 100) / 100));
     this.zoomByOrigin[this._zoomKey(tab.url)] = zoom;
-    tab.zoom = zoom;
-    this.bus.setZoom(tab.id, zoom);
+    this._syncZoom();
     this._saveBrowserPreferences();
     this._updateMenu();
+    return zoom;
   }
 
-  adjustPageZoom(delta) { this.setPageZoom(this._zoomForTab() + delta); }
+  /** Tabs whose level changed: the same website is open twice, or the default zoom is another one. */
+  _syncZoom() {
+    for (const tab of this.tabs) {
+      const zoom = this._zoomForTab(tab);
+      if (tab.zoom === zoom) continue;
+      tab.zoom = zoom;
+      this.bus.setZoom(tab.id, zoom);
+    }
+  }
+
+  adjustPageZoom(delta, tabId = this.activeTabId) { this.setPageZoom(this._zoomForTab(this.tabs.find(tab => tab.id === tabId)) + delta, tabId); }
+
+  /** A page moved on: the session follows within two seconds, so a crash reopens tabs where they were. */
+  _saveSessionSoon() {
+    if (!this.isIncognito) this._sessionTimer ??= setTimeout(() => this.saveBrowserState(), 2000);
+  }
 
   saveBrowserState() {
+    clearTimeout(this._sessionTimer);
+    this._sessionTimer = null;
     if (this.isIncognito) return; // Never save incognito sessions to disk
+    if (this._restoringSession) return; // Saved with the restored tabs, right after
     try {
-      const state = {
-        tabs: this.tabs.map(t => ({ id: t.id, title: t.title, url: t.url, favicon: t.favicon, icon: t.icon, pinned: t.pinned, keepActive: t.keepActive, isMuted: t.isMuted })),
-        activeTabId: this.activeTabId
-      };
-      this.profileStorage.setItem("appmage.browser.session", JSON.stringify(state));
-    } catch {}
+      this._claimSession();
+      this.sessions.save(this._sessionState());
+    } catch (error) {
+      this.log.warn("The window's tabs could not be saved", { message: error?.message });
+    }
   }
 
-  restoreBrowserState() {
+  _sessionState() {
+    return {
+      tabs: this.tabs.map(t => ({ id: t.id, title: t.title, url: t.url, favicon: t.favicon, icon: t.icon, pinned: t.pinned, keepActive: t.keepActive, isMuted: t.isMuted })),
+      activeTabId: this.activeTabId
+    };
+  }
+
+  /** Before this window first saves over tabs it did not restore: Reopen Closed Window keeps them. */
+  _claimSession(restored = null) {
+    if (this._sessionClaimed) return;
+    for (const record of this.sessions.replaced()) {
+      if (record.key === restored?.key) continue;
+      const addresses = tabs => tabs.map(tab => tab?.url).join("\n");
+      const kept = this._recentlyClosed().some(entry => entry.kind === "window" && addresses(entry.tabs || []) === addresses(record.tabs));
+      if (!kept) this._recordRecentlyClosed({ kind: "window", tabs: record.tabs, activeTabId: record.activeTabId });
+      this.sessions.forget(record);
+    }
+    this._sessionClaimed = true;
+  }
+
+  /** Opens the tabs of a saved window here; from now on they are saved as this window's. */
+  _restoreWindow(record) {
+    // Only the tab that was showing loads; the others start discarded (BrowserSessionRestore.js).
+    const plan = restorePlan(record);
+    if (!plan.tabs.length) return false;
+    this._claimSession(record);
+    for (const options of plan.tabs) this.newTab(options);
+    if (plan.activeTabId) this.selectTab(plan.activeTabId);
+    this.saveBrowserState();
+    if (record.name !== this.sessions.name) this.sessions.forget(record);
+    // It is open again: Reopen Closed Window would only show it twice.
+    if (record.closedAt) this._forgetClosedWindow(record.name, record.closedAt);
+    return true;
+  }
+
+  /** The last session (B-TAB-9): its first window here, each other one in a window of its own. */
+  async restoreBrowserState() {
     if (this.isIncognito) return false;
     try {
-      const raw = this.profileStorage.getItem("appmage.browser.session");
-      if (!raw) return false;
-      // Only the tab that was showing loads; the others start discarded (BrowserSessionRestore.js).
-      const plan = restorePlan(JSON.parse(raw));
-      if (plan.tabs.length > 0) {
-        for (const options of plan.tabs) this.newTab(options);
-        if (plan.activeTabId) this.selectTab(plan.activeTabId);
-        return true;
+      // Read before the wait below: a link may open a tab here meanwhile.
+      const saved = this.sessions.records();
+      // Only when another window has saved tabs does it matter which of them are open now.
+      const others = saved.some(record => record.name && record.name !== this.sessions.name);
+      this._restoringSession = true;
+      const windows = others ? await this._openWindowIds() : [];
+      this._restoringSession = false;
+      const openedMeanwhile = this.tabs.length ? this.activeTabId : null;
+      const session = this.sessions.last(windows, this.sessions.untaken(saved));
+      if (this._getBrowserSettings().restoreTabsOnStartup === false) {
+        // Windows of a crash wait in Reopen Closed Window; the closed ones are there already.
+        for (const record of session) {
+          if (!record.closedAt) this._recordRecentlyClosed({ kind: "window", tabs: record.tabs, activeTabId: record.activeTabId });
+          this.sessions.forget(record);
+        }
+        return false;
       }
-    } catch {}
-    return false;
+      const [own, ...rest] = session;
+      if (!own || !this._restoreWindow(own)) return false;
+      if (openedMeanwhile) this.selectTab(openedMeanwhile);
+      for (const { name } of rest) {
+        this.sessions.opening(name);
+        this._openSavedWindow(name).catch(error => {
+          this.log.warn("A window of the last session did not open", { message: error?.message });
+          this.sessions.notOpened(name);
+        });
+      }
+      return true;
+    } catch (error) {
+      this.log.warn("The last session could not be restored", { message: error?.message });
+      return false;
+    } finally {
+      this._restoringSession = false;
+      if (this.tabs.length) this._saveSessionSoon();
+    }
+  }
+
+  async _openWindowIds() {
+    let timer;
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("The window list did not answer")), 3000); });
+    try {
+      return (await Promise.race([this.rpc("DesktopWindowRpc.listWindows", {}), late])).flatMap(item => item.windowInstanceId || []);
+    } catch (error) {
+      // Unknown: every other window counts as open, so none is shown twice. They stay saved.
+      this.log.warn("Only this window's tabs are restored", { message: error?.message });
+      return this.sessions.records().map(record => record.name);
+    } finally { clearTimeout(timer); }
+  }
+
+  _openSavedWindow(name) {
+    return this.rpc("DesktopAppRegistryRpc.launchApp", {
+      id: "org.appmage.Browser", browserProfileId: this.profileId, startupIntent: "new", url: `about:restore-window#${name}`
+    });
   }
 
   async render() {
@@ -944,13 +1478,16 @@ export class OsBrowserApp extends OsAppShellBase {
     const urlParams = new URLSearchParams(window.location.search);
     const initialUrl = startAddress(urlParams.get("initialUrl"));
 
-    if (initialUrl === "about:restore-window" && this._restorePendingWindow()) {
-      // The pending record creates and activates every tab itself.
+    const savedWindow = !this.isIncognito && /^about:restore-window#(\w+)$/u.exec(initialUrl || "");
+    if (savedWindow) {
+      // A page that loads again finds its tabs under this window's own name.
+      const record = this.sessions.find(savedWindow[1]) || this.sessions.find(this.sessions.name);
+      if (!record || !this._restoreWindow(record)) await this.newTab({ url: "about:newtab", title: this.t("New Tab") });
     } else if (urlParams.get("startup") === "new" || initialUrl || this.isIncognito) {
       await this.newTab({ url: initialUrl || "about:newtab", title: this.t("New Tab") });
     } else {
-      const restored = this._getBrowserSettings().restoreTabsOnStartup !== false && this.restoreBrowserState();
-      if (!restored || !this.tabs.length) {
+      await this.restoreBrowserState();
+      if (!this.tabs.length) {
         await this.newTab({ url: this._getBrowserSettings().homepage || "about:newtab", title: this.t("New Tab") });
       } else if (this.activeTabId) {
         this.selectTab(this.activeTabId);
@@ -1144,18 +1681,16 @@ export class OsBrowserApp extends OsAppShellBase {
     this._findMatch = { total: 0, current: 0, query: "" };
     const updateCount = () => {
       const { total, current, query } = this._findMatch;
-      // query must be re-sent on every update, not just count -- props
-      // patches are merged server-side, but this panel's render() sets
-      // input.value = props.query on every re-render (see FindPanel.js),
-      // so omitting it here would visibly revert the user's typed text
-      // back to whatever query the panel was open()ed with, mid-keystroke.
+      // The query goes along so that a panel drawn afresh from the stored
+      // props shows the current text; an open one only takes the count.
       this.browserPanel?.handle?.update({ props: { query, count: `${current} / ${total}` } }).catch(() => {});
     };
     if (!this._findResultHandlerBound) {
       this._findResultHandlerBound = true;
       this.bus.on("tab:find-result", ({ tabId, found }) => {
         if (tabId !== this.activeTabId || this.browserPanel?.kind !== "find") return;
-        this._findMatch.current = found ? 1 : 0;
+        // Next and Previous are answered by the same signal: keep the position they moved to.
+        this._findMatch.current = found ? Math.max(1, this._findMatch.current) : 0;
         updateCount();
       });
       this.bus.on("tab:find-match-count", ({ tabId, total }) => {
@@ -1203,6 +1738,12 @@ export class OsBrowserApp extends OsAppShellBase {
   // The panel opens when a download starts and when it fails, so neither is ever silent. A
   // download the person cancelled, and ordinary progress, do not reopen it.
   async _onDownloadStatus(detail) {
+    if (this.saveAs.dropDeclined(detail)) { await this._showDownloads(); return; }
+    if (detail?.ask && detail.state === "checking") {
+      const path = await this.saveAs.place(detail);
+      if (!path) return;
+      detail = { ...detail, path };
+    }
     if (detail?.state === "checking") void this._admitDownload(detail);
     const failed = detail?.state === "failed" && detail.reason !== "cancelled";
     const shown = await this._showDownloads();
@@ -1226,16 +1767,16 @@ export class OsBrowserApp extends OsAppShellBase {
   // WebKit holds the download until this answers (B-DL-5). When the free space cannot be read the
   // download starts, and a full disk then ends it with its own reason.
   // The folder goes with the answer: another window may have changed it since this window told the native side.
-  async _admitDownload({ id, path: proposed, filename, totalBytes }) {
+  async _admitDownload({ id, path: proposed, filename, totalBytes, ask }) {
     const dir = this._getBrowserSettings().downloadsDir || "";
-    const path = dir.startsWith("/") && filename ? `${dir.replace(/\/+$/u, "")}/${filename}` : proposed;
+    const path = ask ? proposed : dir.startsWith("/") && filename ? `${dir.replace(/\/+$/u, "")}/${filename}` : proposed;
     let availableBytes;
     try {
       ({ availableBytes } = await this.rpc("OsBrowserRpc.downloadSpace", { path }));
     } catch (error) {
       this.log.warn("Free space for a download is unknown", error?.message);
     }
-    if (!exceedsSpace(totalBytes, availableBytes)) return this.bus.startDownload(id, dir);
+    if (!exceedsSpace(totalBytes, availableBytes)) return ask ? this.bus.saveDownloadAs(id, path) : this.bus.startDownload(id, dir);
     this.downloadsComponent.fail(id, "space", { availableBytes });
     this.bus.cancelDownload(id);
     if (!await this._showDownloads()) await this._revealDownloads();
@@ -1245,33 +1786,11 @@ export class OsBrowserApp extends OsAppShellBase {
     return this._openBrowserPanel("downloads", {
       anchorEl: this.toolbarComponent.btnDownloads,
       props: { downloads: this.downloadsComponent.downloads },
-      onInteraction: (event, handle) => {
-        const payload = event.payload || {};
-        if (event.action === "open-download") {
-          this.rpc("DesktopAppRegistryRpc.openFile", { filePath: payload.path }).catch(() => {});
-          return;
-        }
-        if (event.action === "show-download-in-files") {
-          this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: payload.path }).catch(() => {});
-          return;
-        }
-        if (event.action === "cancel-download") {
-          this.bus.cancelDownload(payload.id);
-          return;
-        }
-        if (event.action === "retry-download") {
-          const item = this.downloadsComponent.downloads.find(download => download.id === payload.id);
-          if (!item?.uri) return;
-          this.downloadsComponent.removeDownload(item.id);
-          this.bus.downloadUri(this.activeTabId, item.uri);
-        } else if (event.action === "remove-download") {
-          this.downloadsComponent.removeDownload(payload.id);
-        } else if (event.action === "clear-all-downloads") {
-          this.downloadsComponent.clearAll();
-        } else {
-          return;
-        }
-        handle.update({ props: { downloads: this.downloadsComponent.downloads } }).catch(() => {});
+      onInteraction: async (event, handle) => {
+        const done = this.downloadActions.pressed(event.action, event.payload);
+        // A removal shows at once; one that starts again shows when the site has answered.
+        if (["retry-download", "remove-download", "clear-all-downloads"].includes(event.action)) handle.update({ props: { downloads: this.downloadsComponent.downloads } }).catch(() => {});
+        await done;
       }
     });
   }
@@ -1286,12 +1805,17 @@ export class OsBrowserApp extends OsAppShellBase {
       placement: "center", lane: "modal", keyboard: "exclusive",
       onInteraction: async (event, handle) => {
         if (event.action !== "clear") return;
-        try {
-          await this.clearBrowsingData(event.payload);
+        const choice = event.payload || {};
+        const answer = await this.clearBrowsingData(choice).catch(error => ({ ok: false, error: { message: error?.message } }));
+        if (answer?.ok) {
           handle.update({ props: { kind: "clear-data", done: true } }).catch(() => {});
-        } finally {
           setTimeout(() => handle.close("clear-done"), 500);
+          return;
         }
+        // B-CLEAR-4: a failure stays on screen with the same choices, also when the panel was closed meanwhile.
+        this.log.warn("Clearing browsing data failed", { error: answer?.error });
+        const shown = await handle.update({ props: { kind: "clear-data", failed: { timeRange: choice.timeRange, types: choice.types } } }).then(update => !update?.stale, () => false);
+        if (!shown) await window.AppMageDialog?.request({ kind: "alert", title: this.t("Delete browsing data"), message: this.t(CLEAR_FAILED), confirmText: this.t("OK") });
       }
     });
   }
@@ -1314,34 +1838,41 @@ export class OsBrowserApp extends OsAppShellBase {
 
   _applyBrowserSettings(settings) {
     if (settings.memorySaver) this.newTabSpare.stop();
-    if (this.omniboxComponent) this.omniboxComponent.defaultSearchEngine = this.settingsStore.searchEngineUrl(settings);
+    this.omniboxComponent?.showTexts();
     this.bus.setDownloadsDir(settings.downloadsDir);
     this.bus.setTrackingPrevention(settings.trackingPreventionEnabled !== false);
+    this.bus.setSpelling(settings.spellCheck !== false);
   }
 
   _setBrowserSettings(patch) {
     const settings = this.settingsStore.set(patch);
     this._applyBrowserSettings(settings);
+    this._syncZoom();
+    this._fillNewTab();
     return settings;
   }
 
   _openSettingsPanel() {
-    const buildProps = () => ({ kind: "settings", settings: this._getBrowserSettings(), searchEngines: OsBrowserSettingsStore.SEARCH_ENGINES });
+    const buildProps = (draft = {}, problem = "") => ({ kind: "settings", settings: { ...this._getBrowserSettings(), ...draft }, problem, searchEngines: OsBrowserSettingsStore.SEARCH_ENGINES });
     return this._openBrowserPanel("settings", {
       placement: "center", lane: "modal", keyboard: "exclusive", dismissOnOutsideClick: false,
       props: buildProps(),
       onInteraction: async (event, handle) => {
+        const draft = event.payload || {};
         if (event.action === "browse-downloads-dir") {
           const dir = await this._browseDownloadsDir();
-          if (dir) {
-            this._setBrowserSettings({ downloadsDir: dir });
-            handle.update({ props: buildProps() }).catch(() => {});
-          }
+          // Nothing is saved before Save, and what was changed on the page stays.
+          if (dir) handle.update({ props: buildProps({ ...draft, downloadsDir: dir }) }).catch(() => {});
           return;
         }
         if (event.action !== "save") return;
-        this._setBrowserSettings(event.payload || {});
-        handle.update({ props: buildProps() }).catch(() => {});
+        try {
+          await this.settingsChange.apply(draft);
+          handle.close("saved").catch(() => {});
+        } catch (error) {
+          this.log.warn("The Browser's settings were not saved", { problem: error?.problem, message: error?.message });
+          handle.update({ props: buildProps(draft, SETTINGS_PROBLEMS[error?.problem] || SETTINGS_PROBLEMS.OTHER) }).catch(() => {});
+        }
       }
     });
   }
@@ -1359,25 +1890,57 @@ export class OsBrowserApp extends OsAppShellBase {
     }).then(handle => handle.closed).then(result => (result?.action === "confirm" ? (result.payload?.path || null) : null)).catch(() => null);
   }
 
+  _needHistory() {
+    if (this.isIncognito) throw contractError("PRIVATE_WINDOW", "This is a private window: it keeps no history. Use a normal Browser window.");
+  }
+
+  /** The New Tab page on show gets the visited sites, their icons and the search engine as they are now. */
+  _fillNewTab() {
+    const tab = this.tabs.find(item => item.id === this.activeTabId);
+    if (!tab || tab.discarded || !isNewTabUrl(tab.url)) return;
+    this.bus.evaluateJs(tab.id, handOver(this.newTabSpare.pageUrl, {
+      dials: mostVisited(this.historyStore.get(), this.faviconCache), search: this.settingsStore.searchEngine().url
+    }));
+  }
+
+  /** One page leaves the history, with its icon. */
+  forgetVisit(url) {
+    this.historyStore.remove(url);
+    this.accountSync?.historyDeleted([url]);
+    this.faviconCache.forget([url], this.historyStore.get().map(entry => entry.url));
+    this._fillNewTab();
+  }
+
   // Full History page (chrome://history-equivalent) -- lists real visits
   // (see historyStore.addVisit, wired off tab:url/tab:title), searchable,
   // with per-item remove and "Clear all". Distinct from the History *menu*
   // (Back/Forward/Home), which is quick navigation, not browsing a list of
   // past visits.
   _openHistoryPanel() {
-    const buildProps = () => ({ kind: "history", entries: this.historyStore.get().slice(0, 200) });
+    let query = "", limit = HISTORY_PAGE;
+    const buildProps = () => {
+      const found = query.trim() ? this.historyStore.search(query, Infinity) : this.historyStore.get();
+      return { kind: "history", query, total: found.length, entries: found.slice(0, limit).map(({ url, title, lastVisitTime }) => ({ url, title, lastVisitTime })) };
+    };
     return this._openBrowserPanel("history", {
       placement: "center", lane: "modal", keyboard: "exclusive", dismissOnOutsideClick: false,
       props: buildProps(),
-      onInteraction: (event, handle) => {
+      onInteraction: async (event, handle) => {
         if (event.action === "open") {
           if (event.payload?.url) this.newTab({ url: event.payload.url });
+        } else if (event.action === "query") {
+          query = String(event.payload?.text ?? "");
+          limit = Number(event.payload?.limit) || HISTORY_PAGE;
+          handle.update({ props: buildProps() }).catch(() => {});
         } else if (event.action === "remove") {
-          this.historyStore.remove(event.payload?.url);
+          this.forgetVisit(event.payload?.url);
           handle.update({ props: buildProps() }).catch(() => {});
         } else if (event.action === "clear-all") {
-          this.historyStore.clear();
+          // The same as Delete browsing data: closed tabs, saved windows and site icons tell the history too.
+          query = "";
+          const answer = await this.clearBrowsingData({ timeRange: "all", types: ["history"] }).catch(error => ({ ok: false, error: { message: error?.message } }));
           handle.update({ props: buildProps() }).catch(() => {});
+          if (!answer?.ok) { this.log.warn("Clearing the history failed", { error: answer?.error }); await this.alertDialog(CLEAR_FAILED).catch(() => {}); }
         }
       }
     });
@@ -1570,9 +2133,7 @@ export class OsBrowserApp extends OsAppShellBase {
           const origin = event.payload.origin;
           clearStatus = { origin, status: "clearing" };
           handle.update({ props: buildProps() }).catch(() => {});
-          this.bus.clearSiteData(origin).then((ack) => {
-            const status = ack?.ok === false ? "failed" : (ack?.status === "nothing-stored" ? "nothing-stored" : "cleared");
-            if (ack?.ok === false) this.log.warn("Clearing site data failed", { origin, error: ack?.error });
+          this.sites.clearData(origin).then(({ status }) => status, () => "failed").then(status => {
             clearStatus = { origin, status };
             handle.update({ props: buildProps() }).catch(() => {});
           });
@@ -1683,17 +2244,20 @@ export class OsBrowserApp extends OsAppShellBase {
     });
   }
 
+  /** Resolves to `{ ok }`; `ok` is true only when everything chosen is gone. */
   async clearBrowsingData(payload = {}) {
     const timeRange = payload.timeRange || "all";
     const types = payload.types || ["cookies", "cache", "storage", "history"];
     const ack = await this.bus.clearBrowsingData({ timeRange, types });
     if (!this.isIncognito && types.includes("history")) {
       this._flushTabSelection();
+      if (this._sessionTimer) this.saveBrowserState();
       this.profileStorage.removeItem("appmage.browser.pendingWindowRestore");
       const since = OsBrowserHistoryStore.rangeStart(timeRange);
+      this.accountSync?.historyCleared(since ?? 0);
       if (since === null) {
         this.profileStorage.removeItem("appmage.browser.recentlyClosed");
-        this.profileStorage.removeItem("appmage.browser.session");
+        this.sessions.clear();
         this.historyStore.clear();
         this.faviconCache.clear();
       } else {
@@ -1701,6 +2265,7 @@ export class OsBrowserApp extends OsAppShellBase {
         this.profileStorage.setItem("appmage.browser.recentlyClosed", JSON.stringify(this._recentlyClosed().filter(record => !(record.closedAt >= since))));
         this.faviconCache.forget(this.historyStore.clearSince(since), this.historyStore.get().map(entry => entry.url));
       }
+      this._fillNewTab();
     }
     return ack;
   }
@@ -1723,7 +2288,8 @@ export class OsBrowserApp extends OsAppShellBase {
       activeTabId: this.activeTabId,
       bookmarks: this.bookmarks,
       isIncognito: this.isIncognito,
-      historyStore: this.historyStore
+      historyStore: this.historyStore,
+      searchEngine: () => this.settingsStore.searchEngine()
     }));
     const omniboxEl = await this.omniboxComponent.render();
     this.toolbarComponent.omniboxSlot.appendChild(omniboxEl);
@@ -1784,6 +2350,11 @@ export class OsBrowserApp extends OsAppShellBase {
     this.omniboxComponent.on("suggestions-toggle", ({ open }) => {
       if (!open) this._closeBrowserPanel("omnibox");
     });
+    this.omniboxComponent.on("app-link", ({ tabId, url }) => {
+      this._closeBrowserPanel("omnibox", "navigate");
+      this.omniboxComponent.setValue(this.tabs.find(tab => tab.id === tabId)?.url || "");
+      void openAppLink(this, { tabId, url });
+    });
     this.omniboxComponent.on("navigated", () => this._closeBrowserPanel("omnibox", "navigate"));
 
     this.bookmarksBarComponent.on("toggled", ({ hidden }) => {
@@ -1792,12 +2363,6 @@ export class OsBrowserApp extends OsAppShellBase {
       this._updateBaseHeight();
     });
 
-    this.downloadsComponent.on("show-in-files", ({ path }) => {
-      this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: path });
-    });
-    this.downloadsComponent.on("open-file", ({ path }) => {
-      this.rpc("DesktopAppRegistryRpc.openFile", { filePath: path }).catch(() => {});
-    });
     this.bus.on("download:progress", detail => queueMicrotask(() => this._onDownloadStatus(detail)));
     this.downloadStallTimer = setInterval(() => { if (this.downloadsComponent.markStalled()) this._showDownloads(); }, 5_000);
     // A stored download with no end was cut off, or another window of this Browser runs it.
@@ -1853,6 +2418,7 @@ export class OsBrowserApp extends OsAppShellBase {
       }
       if (typeof isLoading === "boolean") tab.isLoading = isLoading;
       if (isLoading === false) this.logins.scan(tab, true);
+      if (isLoading === false && tabId === this.activeTabId) this._fillNewTab();
       if (isLoading === false && tab.restoreScroll) {
         const { x, y } = tab.restoreScroll;
         delete tab.restoreScroll;
@@ -1871,6 +2437,7 @@ export class OsBrowserApp extends OsAppShellBase {
       if (tab) {
         const isNewTab = isNewTabUrl(tab.url);
         tab.title = isNewTab ? this.t("New Tab") : (title || this.t("Untitled"));
+        this._saveSessionSoon();
         // An error page's title ("You're offline") is not the address's title.
         if (!this.isIncognito && !isNewTab && tab.loadError !== tab.url) this.historyStore.updateTitle(tab.url, tab.title);
         this.patchTab(tabId);
@@ -1913,6 +2480,7 @@ export class OsBrowserApp extends OsAppShellBase {
           this.accountSync?.historyChanged();
         }
         this._publishBrowserController();
+        this._saveSessionSoon();
         this.patchTab(tabId);
         if (this.activeTabId === tabId) {
           this.omniboxComponent.setValue(isNewTab ? "" : url);
@@ -1932,7 +2500,9 @@ export class OsBrowserApp extends OsAppShellBase {
       // An error page is our page: a neutral icon for a network problem, not the TLS warning.
       this._syncPageProblem(tab);
       if (tab.lastVisit?.url === url && !pageEnded(cause)) {
-        this.historyStore.undoVisit(tab.lastVisit.undo);
+        const { undo } = tab.lastVisit, visit = this.historyStore.get().find(entry => entry.url === url);
+        this.historyStore.undoVisit(undo);
+        if (!undo?.previous) this.accountSync?.visitTakenBack(url, visit?.lastVisitTime);
         tab.lastVisit = null;
         this.accountSync?.historyChanged();
       }
@@ -1986,7 +2556,11 @@ export class OsBrowserApp extends OsAppShellBase {
     });
 
     this.bus.on("tab:resubmit", payload => confirmResubmission(this, payload));
+    this.bus.on("tab:app-link", payload => openAppLink(this, payload));
+    this.bus.on("tab:edited", payload => this.tabClosing.noteEdited(payload));
+    this.bus.on("tab:close-unsaved", payload => this.tabClosing.typed(payload));
     this.bus.on("tab:script-dialog", (payload) => {
+      if (this.tabClosing.leaving(payload)) return;
       if (payload.tabId !== this.activeTabId) {
         this.bus.respondScriptDialog(payload.requestId, false, null);
         return;
@@ -2004,7 +2578,8 @@ export class OsBrowserApp extends OsAppShellBase {
 
     this.bus.on("tab:close-requested", ({ tabId }) => {
       if (tabId === this.newTabSpare.id) return this.newTabSpare.stop();
-      this.closeTab(tabId);
+      // The answer to our own question, or a page closing itself (window.close()).
+      if (!this.tabClosing.agreed(tabId)) this.closeTab(tabId, { ask: false });
     });
 
     this.bus.on("tab:auth-request", (payload) => {
@@ -2037,7 +2612,7 @@ export class OsBrowserApp extends OsAppShellBase {
       let host = origin;
       try { host = new URL(origin).host || origin; } catch {}
       this.rpc("NotificationRpc.receiveNotification", {
-        notif: { title: title || host, text: body || "", appName: host, appId: "org.appmage.Browser" }
+        notif: { title: title || host, text: body || "", appName: host, appId: "org.appmage.Browser", category: "web-page" }
       }).catch(() => {});
     });
 
@@ -2046,7 +2621,15 @@ export class OsBrowserApp extends OsAppShellBase {
       if (tab?.discarded) return;
       if (tab) {
         tab.favicon = faviconUrl;
-        if (this.faviconCache?.set(tab.url, faviconUrl) && !this.isIncognito) this.historyStore.setFavicon(tab.url, faviconUrl);
+        const { url } = tab, store = (icon) => {
+          if (!this.faviconCache?.set(url, icon)) return;
+          if (!this.isIncognito) this.historyStore.setFavicon(url, icon);
+          this._fillNewTab();
+        };
+        // In the middle of a load it can still be the icon of the page before. The shell sends it again at the end.
+        if (tab.isLoading) return this.patchTab(tabId);
+        if (BrowserFaviconCache.accepts(faviconUrl)) store(faviconUrl);
+        else void BrowserFaviconCache.fit(faviconUrl).then((icon) => { if (icon) store(icon); });
         this.patchTab(tabId);
       }
     });
@@ -2129,18 +2712,13 @@ export class OsBrowserApp extends OsAppShellBase {
       this.newTab({ id: tabId, url: url || "about:blank", active: disposition !== "background_tab", skipNativeCreate: true });
     });
 
-    this.bus.on("browser:context-menu", detail => this._openPageContextMenu(detail));
+    this.bus.on("browser:context-menu", detail => this.pageMenu.open(detail));
 
     // Mute toggle from generic shell
     this.on("tab-mute-toggle", ({ id, isMuted }) => {
       this.bus.toggleMute(id, isMuted);
     });
 
-    // Tab duplicate from generic shell
-    this.on("tab-duplicate-requested", ({ id }) => {
-      const tab = this.tabs.find(t => t.id === id);
-      if (tab) this.newTab({ url: tab.url, title: tab.title });
-    });
     this.on("tab-pinned-toggle", () => {
       this.saveBrowserState();
       this._publishBrowserController();
@@ -2161,70 +2739,6 @@ export class OsBrowserApp extends OsAppShellBase {
     });
   }
 
-  async _openPageContextMenu(detail = {}) {
-    const tab = this.tabs.find(item => item.id === detail.tabId);
-    if (!tab) return;
-    const actions = new Map();
-    const items = [];
-    let sequence = 0;
-    const add = (label, action, options = {}) => {
-      const id = `browser-page-menu-${++sequence}`;
-      actions.set(id, action);
-      items.push({ id, action: id, label: this.t(label), ...options });
-    };
-    const separator = () => items.push({ type: "separator" });
-
-    if (detail.linkUri) {
-      add("Open Link in New Tab", () => this.newTab({ url: detail.linkUri, active: false }));
-      add("Open Link in New Window", () => this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Browser", browserProfileId: this.profileId, url: detail.linkUri, startupIntent: "new" }));
-      add("Open Link in Incognito Window", () => this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Browser", browserProfileId: this.profileId, url: detail.linkUri, startupIntent: "new", incognito: true }));
-      add("Save Link As…", () => this.bus.downloadUri(detail.tabId, detail.linkUri));
-      add("Copy Link Address", () => navigator.clipboard?.writeText(detail.linkUri));
-      separator();
-    }
-    if (detail.imageUri) {
-      add("Open Image in New Tab", () => this.newTab({ url: detail.imageUri }));
-      add("Save Image As…", () => this.bus.downloadUri(detail.tabId, detail.imageUri));
-      add("Copy Image Address", () => navigator.clipboard?.writeText(detail.imageUri));
-      separator();
-    }
-    if (detail.editable || detail.selection) {
-      if (detail.editable) add("Cut", () => this.bus.editingCommand(detail.tabId, "Cut"), { shortcut: "Ctrl+X" });
-      add("Copy", () => this.bus.editingCommand(detail.tabId, "Copy"), { shortcut: "Ctrl+C" });
-      if (detail.editable) add("Paste", () => this.bus.editingCommand(detail.tabId, "Paste"), { shortcut: "Ctrl+V" });
-      add("Select All", () => this.bus.editingCommand(detail.tabId, "SelectAll"), { shortcut: "Ctrl+A" });
-      separator();
-    }
-    add("Back", () => this.bus.goBack(detail.tabId), { disabled: !tab.canGoBack, shortcut: "Alt+Left" });
-    add("Forward", () => this.bus.goForward(detail.tabId), { disabled: !tab.canGoForward, shortcut: "Alt+Right" });
-    add("Reload", () => this.bus.reload(detail.tabId), { shortcut: "Ctrl+R" });
-    separator();
-    add("Save Page As…", () => this.bus.downloadUri(detail.tabId, tab.url));
-    add("View Page Source", () => this.viewPageSource(detail.tabId));
-    add("Inspect", () => this.bus.inspect(detail.tabId), { shortcut: "F12" });
-    add(this.t("Print…"), () => this.bus.print(detail.tabId), { shortcut: "Ctrl+P" });
-    separator();
-    // Zoom and this-page's permissions are properties of the page being
-    // viewed, not the browser as a whole -- they belong here (or behind the
-    // lock icon) rather than cluttering the main menu with per-page state.
-    add(`${this.t("Zoom In")} (${Math.round(this._zoomForTab(tab) * 100)}%)`, () => this.adjustPageZoom(0.1), { shortcut: "Ctrl++" });
-    add(this.t("Zoom Out"), () => this.adjustPageZoom(-0.1), { shortcut: "Ctrl+-" });
-    add(this.t("Reset Zoom"), () => this.setPageZoom(1.0), { shortcut: "Ctrl+0" });
-    separator();
-    add(this.t("Site Settings…"), () => this._openSiteInfoPanel());
-
-    const rectY = this._getBaseHeight() + Math.max(0, Number(detail.y) || 0);
-    const handle = await this.transients.open({
-      component: "app_shell_menu", lane: "interactive",
-      source: { appId: this.config.appId, windowInstanceId: new URLSearchParams(location.search).get("windowInstanceId"), coordinateSpace: "window" },
-      anchor: { x: Math.max(0, Number(detail.x) || 0), y: rectY, width: 0, height: 0 },
-      placement: "bottom-start",
-      behavior: { keyboard: "navigation", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss: true },
-      props: { type: "browser-page-menu", appId: this.config.appId, items }
-    });
-    const result = await handle.closed;
-    if (result?.reason === "action") await actions.get(result.action)?.();
-  }
 
   /* ── Tab Lifecycle Handlers ── */
   _isTabProtected(tab) {
@@ -2260,6 +2774,9 @@ export class OsBrowserApp extends OsAppShellBase {
     tab.discardRequested = false;
     this.bus.newTab(tab.id, tab.url || "about:newtab", true);
   }
+
+  /** The tab strip's own menu asks for this name. */
+  duplicateTab(tabId) { return this.duplicateBrowserTab({ tabId }); }
 
   newTab(options = {}) {
     if (!this.profileName) throw new Error("Browser profile unavailable");
@@ -2298,7 +2815,9 @@ export class OsBrowserApp extends OsAppShellBase {
       isIncognito: this.isIncognito
     };
 
-    this.tabs.push(tab);
+    // Beside the tab it was made from, but never among the pinned ones.
+    const beside = options.beside ? this.tabs.findIndex(item => item.id === options.beside) + 1 : 0;
+    this.tabs.splice(beside ? Math.max(beside, this.tabs.filter(item => item.pinned).length) : this.tabs.length, 0, tab);
     if (activate) this.activeTabId = tabId;
     this.setTabs(this.tabs, activate ? tabId : previousActiveTabId);
 
@@ -2336,7 +2855,9 @@ export class OsBrowserApp extends OsAppShellBase {
     }
 
     if (activate && isNewTab) {
-      requestAnimationFrame(() => this.omniboxComponent?.focusAndSelect?.());
+      // At once, so the first letters are not lost; again when the window is drawn (it may be new).
+      this.omniboxComponent?.focusForTyping?.();
+      requestAnimationFrame(() => { if (this.activeTabId === tabId) this.omniboxComponent?.focusForTyping?.(); });
     }
 
     this._flushTabSelection(true);
@@ -2369,6 +2890,7 @@ export class OsBrowserApp extends OsAppShellBase {
     if (!this.tabs.length) return;
     this.saveBrowserState();
     this._publishBrowserController();
+    this._fillNewTab();
   }
 
   selectTab(tabId) {
@@ -2413,23 +2935,46 @@ export class OsBrowserApp extends OsAppShellBase {
     this.selectionTimer ??= setTimeout(() => this._flushTabSelection(), 32);
   }
 
-  async closeTab(tabId) {
-    if (this.activeTabId === tabId) this.logins?.reset();
+  /** Closes a tab; first asks when its page holds what the person typed. False: the tab stays. */
+  async closeTab(tabId, { ask = true } = {}) {
+    const tab = this.tabs.find(t => t.id === tabId);
+    if (!tab) return false;
+    if (ask && BrowserTabClosing.mayHoldInput(tab) && !(await this.tabClosing.confirm(tab))) return false;
     const idx = this.tabs.findIndex(t => t.id === tabId);
-    if (idx === -1) return;
+    if (idx === -1) return true;
+    if (this.activeTabId === tabId) this.logins?.reset();
 
     const closed = this.tabs[idx];
     if (closed && !this.isIncognito) {
       this._recordRecentlyClosed({ kind: "tab", tab: this._serializableTab(closed) });
     }
 
+    // The window closes with its last tab: its saved tabs are those of a closed window, not of a crash.
+    if (this.tabs.length === 1 && !this.isIncognito) {
+      try {
+        this._claimSession();
+        this.sessions.close(this._sessionState());
+      } catch (error) { this.log.warn("The window's tabs could not be saved", { message: error?.message }); }
+      clearTimeout(this._sessionTimer);
+      this._sessionTimer = null;
+    }
+
     this.tabs.splice(idx, 1);
+    this.tabClosing.noteEdited({ tabId, edited: false });
 
     if (!this.tabs.length) {
       this.newTabSpare.stop();
       this.bus.closeTab(tabId);
       window.AppMageWindow?.control?.("close");
-      return;
+      return true;
+    }
+
+    if (this.activeTabId !== tabId && this.tabs.some(t => t.id === this.activeTabId)) {
+      // A tab in the background goes; the person keeps reading theirs.
+      this.bus.closeTab(tabId);
+      this.setTabs(this.tabs, this.activeTabId);
+      this._flushTabSelection(true);
+      return true;
     }
 
     const nextTab = this.tabs[Math.max(0, idx - 1)] || this.tabs[0];
@@ -2437,24 +2982,25 @@ export class OsBrowserApp extends OsAppShellBase {
     this.selectTab(nextTab.id);
     this.setTabs(this.tabs, nextTab.id);
     this._flushTabSelection(true);
+    return true;
   }
 
-  reopenLastClosedTab() {
-    if (this.isIncognito) return;
-    const record = this._takeRecentlyClosed("tab");
-    const last = record?.tab;
-    if (last) this.newTab({ url: last.url, title: last.title, favicon: last.favicon, icon: last.icon, pinned: last.pinned, isMuted: last.isMuted });
+  /** The shared close of several tabs, for the Assistant: the same rule as for one. */
+  async closeTabUnattended(tabId) { await this._closeTabUnattended(tabId); return true; }
+
+  /** closeTab for the Assistant: it does not wait for a person's answer, and never claims a kept tab closed. */
+  async _closeTabUnattended(tabId) {
+    const closing = this.closeTab(tabId);
+    const outcome = await Promise.race([closing, this.tabClosing.asked(tabId)]);
+    if (outcome === true) return;
+    const why = { asked: "The page holds text that would be lost. The person is being asked whether to close the tab.",
+      stuck: "The page isn't responding, and text typed in it may be lost. The person is being asked whether to close the tab." }[outcome];
+    throw Object.assign(new Error(why || "The person kept the tab open."), { code: why ? "PERSON_DECISION_NEEDED" : "KEPT_BY_PERSON" });
   }
 
-  reopenLastClosedWindow() {
-    if (this.isIncognito) return;
-    const record = this._takeRecentlyClosed("window");
-    if (!record?.tabs?.length) return;
-    this.profileStorage.setItem("appmage.browser.pendingWindowRestore", JSON.stringify(record));
-    this.rpc("DesktopAppRegistryRpc.launchApp", {
-      id: "org.appmage.Browser", browserProfileId: this.profileId, startupIntent: "new", url: "about:restore-window"
-    });
-  }
+  reopenLastClosedTab() { return this.windowActions.pressed(() => this.windowActions.reopenTab()); }
+
+  reopenLastClosedWindow() { return this.windowActions.pressed(() => this.windowActions.reopenWindow()); }
 
   _serializableTab(tab) {
     return { id: tab.id, title: tab.title, url: tab.url, favicon: tab.favicon, icon: tab.icon, pinned: Boolean(tab.pinned), isMuted: Boolean(tab.isMuted) };
@@ -2464,10 +3010,10 @@ export class OsBrowserApp extends OsAppShellBase {
     try { return JSON.parse(this.profileStorage.getItem("appmage.browser.recentlyClosed") || "[]"); } catch { return []; }
   }
 
-  _recordRecentlyClosed(record) {
+  _recordRecentlyClosed(record, closedAt = Date.now()) {
     if (this.isIncognito) return;
     const records = this._recentlyClosed();
-    records.push({ ...record, closedAt: Date.now() });
+    records.push({ ...record, closedAt });
     this.profileStorage.setItem("appmage.browser.recentlyClosed", JSON.stringify(records.slice(-25)));
   }
 
@@ -2482,22 +3028,23 @@ export class OsBrowserApp extends OsAppShellBase {
 
   _recordClosedWindow() {
     if (this.isIncognito || !this.tabs.length) return;
+    // The closed record holds all of it: a save still waiting would mark the window as open again.
+    clearTimeout(this._sessionTimer);
+    clearTimeout(this.selectionTimer);
+    this._sessionTimer = this.selectionTimer = null;
+    // The native close and the page going away both come here: one window is one entry.
+    this._claimSession();
+    if (this._closedAt) this._forgetClosedWindow(this.sessions.name, this._closedAt);
+    this._closedAt = Date.now();
+    this.sessions.close(this._sessionState(), this._closedAt);
     this._recordRecentlyClosed({
-      kind: "window", tabs: this.tabs.map(tab => this._serializableTab(tab)), activeTabId: this.activeTabId
-    });
+      kind: "window", windowId: this.sessions.name, tabs: this.tabs.map(tab => this._serializableTab(tab)), activeTabId: this.activeTabId
+    }, this._closedAt);
   }
 
-  _restorePendingWindow() {
-    try {
-      const raw = this.profileStorage.getItem("appmage.browser.pendingWindowRestore");
-      if (!raw) return false;
-      this.profileStorage.removeItem("appmage.browser.pendingWindowRestore");
-      const record = JSON.parse(raw);
-      if (!Array.isArray(record.tabs) || !record.tabs.length) return false;
-      for (const tab of record.tabs) this.newTab({ ...tab, active: tab.id === record.activeTabId });
-      if (!this.activeTabId) this.selectTab(this.tabs[0].id);
-      return true;
-    } catch { return false; }
+  _forgetClosedWindow(windowId, closedAt) {
+    this.profileStorage.setItem("appmage.browser.recentlyClosed", JSON.stringify(
+      this._recentlyClosed().filter(record => record.windowId !== windowId || record.closedAt !== closedAt)));
   }
 
   // Lightweight, dependency-free HTML syntax highlighter (tags/attributes/
@@ -2513,12 +3060,17 @@ export class OsBrowserApp extends OsAppShellBase {
       .replace(/([a-zA-Z-][a-zA-Z0-9:-]*)(=)(&quot;[^&]*?&quot;|&#39;[^&]*?&#39;)/g, '<span class="a">$1</span>$2<span class="s">$3</span>');
   }
 
+  /** From the page's menu: a source that can't be read is said. */
   async viewPageSource(tabId = this.activeTabId) {
-    const original = this.tabs.find(tab => tab.id === tabId);
-    if (!original || original.discarded) return;
-    const response = await this.bus.getPageSource(tabId);
-    if (!response?.ok || typeof response.source !== "string") return;
-    const highlighted = this._highlightHtmlSource(escapeHtml(response.source));
+    try { return await this.pageTools.source(tabId); } catch (error) {
+      this.log.warn("The page source was not shown", { code: error?.code });
+      await this.alertDialog("The source of this page could not be shown.").catch(() => {});
+      return null;
+    }
+  }
+
+  showPageSource(original, source) {
+    const highlighted = this._highlightHtmlSource(escapeHtml(source));
     const sourceTab = this.newTab({ url: "about:blank", title: `Source: ${original.title || original.url}` });
     sourceTab.sourceUrl = original.url;
     sourceTab.url = `view-source:${original.url}`;
@@ -2526,9 +3078,11 @@ export class OsBrowserApp extends OsAppShellBase {
     const style = `html{color-scheme:dark}body{margin:0;padding:16px;background:#101216;color:#d8dee9;font:12px/1.5 ui-monospace,monospace}` +
       `pre{white-space:pre-wrap;overflow-wrap:anywhere}` +
       `.t{color:var(--os-info)}.a{color:var(--os-warning)}.s{color:#86efac}.c{color:#6b7280;font-style:italic}`;
+    // label-ok: the title of a page of its own, not text in our window
     this.bus.loadHtml(sourceTab.id, `<!doctype html><meta charset="utf-8"><title>${escapeHtml(sourceTab.title)}</title><style>${style}</style><pre>${highlighted}</pre>`, original.url);
     this.renderTabs();
     this.omniboxComponent.setValue(sourceTab.url);
+    return sourceTab;
   }
 
   /* ── Bookmarks ── */
@@ -2538,22 +3092,62 @@ export class OsBrowserApp extends OsAppShellBase {
     const idx = this.bookmarks.findIndex(b => b.url === tab.url);
     let bookmarked = false;
     if (idx >= 0) {
-      this.bookmarks.splice(idx, 1);
+      const [gone] = this.bookmarks.splice(idx, 1);
+      this._bookmarksChanged({ deleted: [gone.id] });
       if (tab.id === this.activeTabId) this.omniboxComponent?.btnBookmark?.setAttribute?.("data-starred", "false");
       bookmarked = false;
     } else {
       this.bookmarks.push({ id: `bm_${Math.random().toString(36).slice(2, 10)}`, title: tab.title, url: tab.url, icon: "globe", favicon: tab.favicon, folder: "" });
       if (tab.id === this.activeTabId) this.omniboxComponent?.btnBookmark?.setAttribute?.("data-starred", "true");
       bookmarked = true;
+      this._bookmarksChanged();
     }
-    this._bookmarksChanged();
     return { bookmarked };
+  }
+
+  /** The star, Ctrl+D and the menu. */
+  _bookmarkPressed() {
+    return this.bookmarkBrowserTab({}).catch(error => {
+      this.log.warn("Bookmark operation failed", { code: error.code, message: error.message });
+      return this.alertDialog("The bookmark could not be changed. Try again.").catch(() => {});
+    });
+  }
+
+  _bookmark(id) {
+    const bookmark = this.bookmarks.find(item => item.id === id);
+    if (!bookmark) throw contractError("NOT_FOUND", "There is no such bookmark now; read browser.bookmarks again.");
+    return bookmark;
+  }
+
+  /** The Bookmark Manager's fields and browser.bookmark.update. What is undefined stays. */
+  changeBookmark(id, { title, url, folder } = {}) {
+    const bookmark = this._bookmark(id), address = url === undefined ? undefined : addressOf(url);
+    if (address === "") throw contractError("INVALID_COMMAND_INPUT", "url must be a web address.");
+    if (title !== undefined) bookmark.title = title.trim();
+    if (address !== undefined) bookmark.url = address;
+    if (folder !== undefined) bookmark.folder = folder.trim();
+    this._bookmarkEdited();
+    this.accountSync?.bookmarkEdited(id); // saved: a refused save names nothing
+    return { id, title: bookmark.title, url: bookmark.url, folder: bookmark.folder };
+  }
+
+  removeBookmark(id) {
+    const [{ title, url }] = this.bookmarks.splice(this.bookmarks.indexOf(this._bookmark(id)), 1);
+    this._bookmarkEdited({ deleted: [id] });
+    return { id, title, url, removed: true };
+  }
+
+  _bookmarkEdited(change) {
+    this.checkIfBookmarked(this.tabs.find(tab => tab.id === this.activeTabId)?.url || "");
+    this._bookmarksChanged(change);
   }
 
   _openBookmarksManagerPanel() {
     const buildProps = () => ({
       kind: "bookmarks-manager",
-      bookmarks: this.bookmarks,
+      incognito: Boolean(this.isIncognito),
+      syncProblem: this.accountSync?.bookmarksProblem || null,
+      bookmarks: this.bookmarks.map(({ id: key, title, url, folder }) => ({ id: key, title, url, folder })),
       folders: [...new Set(this.bookmarks.map(b => b.folder).filter(Boolean))].sort()
     });
     return this._openBrowserPanel("bookmarks-manager", {
@@ -2561,21 +3155,20 @@ export class OsBrowserApp extends OsAppShellBase {
       props: buildProps(),
       onInteraction: (event, handle) => {
         const { id, title, url, folder } = event.payload || {};
-        if (event.action === "update") {
-          const bm = this.bookmarks.find(b => b.id === id);
-          if (!bm) return;
-          if (title !== undefined) bm.title = title;
-          if (url !== undefined) bm.url = url;
-          if (folder !== undefined) bm.folder = folder;
-        } else if (event.action === "remove") {
-          const idx = this.bookmarks.findIndex(b => b.id === id);
-          if (idx === -1) return;
-          this.bookmarks.splice(idx, 1);
-          this.checkIfBookmarked(this.tabs.find(t => t.id === this.activeTabId)?.url || "");
+        if (event.action === "update" || event.action === "remove") {
+          try {
+            if (event.action === "remove") this.removeBookmark(id); else this.changeBookmark(id, { title, url, folder });
+          } catch (error) {
+            this.log.warn("The bookmark was not changed", { code: error?.code });
+            void this.alertDialog(error?.code === "INVALID_COMMAND_INPUT" ? "This is not a web address, so the bookmark keeps its old one." : "The bookmark could not be changed. Try again.").catch(() => {});
+          }
+        } else if (event.action === "import" || event.action === "export") {
+          // The file dialog and the answer take the panel's place.
+          void handle.close(event.action).catch(() => {}).then(() => event.action === "import" ? this.bookmarkFile.askImport() : this.bookmarkFile.askExport());
+          return;
         } else {
           return;
         }
-        this._bookmarksChanged();
         handle.update({ props: buildProps() }).catch(() => {});
       }
     });
@@ -2594,10 +3187,17 @@ export class OsBrowserApp extends OsAppShellBase {
 
       if (ctrl && e.shiftKey && (key === "n" || key === "N")) {
         e.preventDefault();
-        this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Browser", browserProfileId: this.profileId, startupIntent: "new", incognito: true });
+        this.windowActions.pressed(() => this.windowActions.open({ incognito: true }));
       } else if (ctrl && !e.shiftKey && key === "n") {
         e.preventDefault();
-        this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Browser", browserProfileId: this.profileId, startupIntent: "new" });
+        this.windowActions.pressed(() => this.windowActions.open());
+      } else if (ctrl && !e.shiftKey && !e.altKey && key === "d") {
+        // The same operations as the star and the Back and Forward buttons.
+        e.preventDefault();
+        this.omniboxComponent.emit("bookmark-toggle-requested");
+      } else if (e.altKey && !ctrl && !e.shiftKey && (key === "arrowleft" || key === "arrowright")) {
+        e.preventDefault();
+        this.toolbarComponent.emit(key === "arrowleft" ? "back-requested" : "forward-requested");
       } else if (ctrl && e.shiftKey && key === "b") {
         e.preventDefault();
         this.bookmarksBarComponent.toggle();
@@ -2684,7 +3284,7 @@ export class OsBrowserApp extends OsAppShellBase {
   // Page-scoped state (Find in page, Zoom, View Page Source, Developer
   // Tools, this-site's permissions) deliberately does NOT live here --
   // those describe the *page being viewed*, not the browser, so they live
-  // in the page's own right-click context menu (_openPageContextMenu) or
+  // in the page's own right-click context menu (BrowserPageMenu.js) or
   // behind the lock icon (_openSiteInfoPanel) instead, per explicit
   // instruction 2026-08-26. Reload/View Source/Inspect are also already
   // reachable there, so aren't duplicated here either.
@@ -2695,9 +3295,7 @@ export class OsBrowserApp extends OsAppShellBase {
 
   _openProfile(browserProfileId) {
     this.profiles.name(browserProfileId);
-    return this.rpc("DesktopAppRegistryRpc.launchApp", {
-      id: "org.appmage.Browser", startupIntent: "new", browserProfileId
-    });
+    return this.windowActions.open({ profileId: browserProfileId });
   }
 
   _profileMenu() {
@@ -2707,7 +3305,7 @@ export class OsBrowserApp extends OsAppShellBase {
       children: [
         ...this.profiles.list().map(({ id, name }) => ({
           label: (id === this.profileId ? "✓ " : "") + (id === "default" ? this.t("Default") : name),
-          action: () => this._openProfile(id)
+          action: () => this.windowActions.pressed(() => this._openProfile(id))
         })),
         { type: "separator" },
         { label: this.t("New Profile"), action: () => this._createProfile() }
@@ -2722,7 +3320,7 @@ export class OsBrowserApp extends OsAppShellBase {
     const items = [{ type: "header", label: this.t("Profiles") }];
     for (const { id, name } of this.profiles.list()) {
       const action = `browser-profile-menu-${items.length}`;
-      actions.set(action, () => this._openProfile(id));
+      actions.set(action, () => this.windowActions.pressed(() => this._openProfile(id)));
       items.push({ id: action, action, type: "radio", checked: id === this.profileId, label: id === "default" ? this.t("Default") : name });
     }
     actions.set("browser-profile-menu-new", () => this._createProfile());
@@ -2759,14 +3357,12 @@ export class OsBrowserApp extends OsAppShellBase {
       });
       const result = await panel?.closed;
       if (result?.reason !== "action" || result.action !== "ok") return;
-      let id;
       try {
-        id = this.profiles.create(result.payload?.text);
+        return await this.windowActions.createProfile(result.payload?.text);
       } catch (error) {
-        message = error.name === "Error" ? this.t(error.message) : this.t("Could not save the profile. Check available storage.");
-        continue;
+        if (error?.code !== "INVALID_COMMAND_INPUT") return this.windowActions.pressed(() => { throw error; });
+        message = this.t(error.message);
       }
-      return this._openProfile(id);
     }
   }
 
@@ -2781,12 +3377,12 @@ export class OsBrowserApp extends OsAppShellBase {
     this.setMenuModel([
       { items: [
         { id: "browser.tab.new", label: this.t("New Tab"), shortcut: "Ctrl+T", action: () => this.newBrowserTab({}) },
-        { label: this.t("New Window"), shortcut: "Ctrl+N", action: () => this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Browser", browserProfileId: this.profileId, startupIntent: "new" }) },
-        { label: this.t("New Incognito Window"), shortcut: "Ctrl+Shift+N", action: () => this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Browser", browserProfileId: this.profileId, startupIntent: "new", incognito: true }) }
+        { label: this.t("New Window"), shortcut: "Ctrl+N", action: () => this.windowActions.pressed(() => this.windowActions.open()) },
+        { label: this.t("New Incognito Window"), shortcut: "Ctrl+Shift+N", action: () => this.windowActions.pressed(() => this.windowActions.open({ incognito: true })) }
       ] },
       { items: [
-        { label: this.t("Reopen Closed Tab"), shortcut: "Ctrl+Shift+T", action: () => this.reopenLastClosedTab() },
-        { label: this.t("Reopen Closed Window"), action: () => this.reopenLastClosedWindow() }
+        { label: this.t("Reopen Closed Tab"), disabled: () => !this.windowActions.canReopen("tab"), shortcut: "Ctrl+Shift+T", action: () => this.reopenLastClosedTab() },
+        { label: this.t("Reopen Closed Window"), disabled: () => !this.windowActions.canReopen("window"), action: () => this.reopenLastClosedWindow() }
       ] },
       {
         label: this.t("History"),
@@ -2803,11 +3399,11 @@ export class OsBrowserApp extends OsAppShellBase {
       {
         label: this.t("Bookmarks"),
         children: [
-          { id: "browser.bookmark.toggle", label: this.t("Bookmark This Tab"), shortcut: "Ctrl+D", action: () => this.bookmarkBrowserTab({}) },
+          { id: "browser.bookmark.toggle", label: this.t("Bookmark This Tab"), shortcut: "Ctrl+D", action: () => this._bookmarkPressed() },
           { label: this.t("Toggle Bookmarks Bar"), shortcut: "Ctrl+Shift+B", action: () => this.bookmarksBarComponent.toggle() },
           { label: this.t("Bookmark Manager"), shortcut: "Ctrl+Shift+O", action: () => this._openBookmarksManagerPanel() },
           { type: "separator" },
-          ...this.bookmarks.map(bm => ({
+          ...this.bookmarks.slice(0, 40).map(bm => ({
             label: bm.title,
             action: () => this.bus.navigate(this.activeTabId, bm.url)
           }))
@@ -2822,7 +3418,7 @@ export class OsBrowserApp extends OsAppShellBase {
         { label: this.t("Settings"), action: () => this._openSettingsPanel() }
       ] },
       { items: [
-        { id: "browser.tab.close", label: this.t("Close Tab"), shortcut: "Ctrl+W", action: () => this.closeBrowserTab({ tabId: this.activeTabId }) },
+        { id: "browser.tab.close", label: this.t("Close Tab"), shortcut: "Ctrl+W", action: () => this.closeTab(this.activeTabId) },
         { label: this.t("Close Window"), shortcut: "Alt+F4", action: () => window.AppMageWindow?.control?.("close") }
       ] }
     ]);

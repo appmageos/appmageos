@@ -1,0 +1,90 @@
+4	hey app
+3	hey image
+3	hey manage
+3	hey mage
+3	hey Paige
+3	app page
+3	hey magic
+3	hey Madge
+2	image
+2	happy age
+2	hey page
+2	hey app page
+2	hey apps
+2	hey major
+2	app mage
+2	appmage
+2	hey assistant
+2	hey spark
+2	hey map
+2	hey mate
+2	hey Abe
+2	hey Nate
+2	hey April
+2	hey Apple
+2	hey man
+2	hey Maggie
+1	hey adage
+1	hey app made
+1	hey app May
+1	hey up major
+1	hey ape
+1	hey Gage
+1	hey sage
+1	hey cage
+1	hey stage
+1	hey age
+1	hey a message
+1	a happy age
+1	have a page
+1	hey everyone
+1	hey there
+1	okay Google
+1	hey Siri
+1	hey Alexa
+1	happy days
+1	happy mage
+1	hey Matt
+1	hey Midge
+1	hey app manager
+1	hey an image
+1	the app made it
+1	hey, imagine
+1	hey, my age
+1	hey map edge
+1	hey, I'm Abe
+1	open the app
+1	a page
+1	magic
+1	hey, ask me
+1	the image
+1	hey, app
+1	hey, app page
+1	hey, the image
+1	hey, have a match
+1	have a match
+1	hey, Matt, are you there
+1	hey, Paige, come here
+1	open the app
+1	the app is ready
+1	which app made this image
+1	send the image to the app
+1	the image is on the page
+1	a happy age to be
+1	they have managed it
+1	hey, I made a page
+1	is there an app for that
+1	they upgraded the app image
+1	he's a happy major
+1	say, what's on the next page
+1	they match the image
+1	we have much to do
+1	play the next song
+1	open the app store
+1	close this app
+1	hey, how much is it
+1	the average age of an image
+1	stay, imagine that
+1	hey, at my age
+1	grey map, a page
+1	hey, have you eaten

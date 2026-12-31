@@ -108,9 +108,11 @@ METADATA_URL="$PORTAL_URL/artifacts/images/dev/metadata.tar.xz"
 QCOW2_URL="$PORTAL_URL/artifacts/images/dev/appmageos-dev.qcow2"
 UNIFIED_URL="$PORTAL_URL/artifacts/images/dev/appmageos-dev.incus.tar"
 
+# unsigned-download: a development image from the maintainers' own portal, only ever run as a virtual machine
 echo "==> Fetching Incus metadata from $METADATA_URL..."
 if ! curl -f -L --progress-bar -o "$TMP_DIR/metadata.tar.xz" "$METADATA_URL"; then
   echo "==> Trying unified tarball from $UNIFIED_URL..."
+  # unsigned-download: the same development image in one file
   if curl -f -L --progress-bar -o "$TMP_DIR/appmageos-dev.incus.tar" "$UNIFIED_URL"; then
     echo "==> Importing unified Incus image..."
     incus image import "$TMP_DIR/appmageos-dev.incus.tar" --alias appmageos-dev
@@ -129,6 +131,7 @@ if [ ! -w /var/lib/appmage/images ]; then
   TARGET_QCOW2="$TMP_DIR/disk.qcow2"
 fi
 
+# unsigned-download: the disk of the same development image
 curl -f -L --progress-bar -o "$TARGET_QCOW2" "$QCOW2_URL"
 
 # 4. Import into Incus image store

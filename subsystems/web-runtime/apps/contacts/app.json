@@ -6,6 +6,12 @@
   "icon": "appmage-contacts",
   "category": "Office",
   "aliases": ["address book", "people", "phonebook"],
+  "searchWords": {
+    "es": ["agenda de contactos", "libreta de direcciones", "personas", "guía telefónica"],
+    "ar": ["دفتر العناوين", "أشخاص", "دليل الهاتف", "أسماء"],
+    "ta": ["முகவரிப் புத்தகம்", "நபர்கள்", "தொலைபேசி எண்கள்"],
+    "hi": ["पता पुस्तिका", "लोग", "फ़ोनबुक", "फ़ोन नंबर"]
+  },
   "mimeTypes": ["text/vcard", "text/x-vcard"],
   "agentCommandCategories": ["contacts"],
   "pinned": false,

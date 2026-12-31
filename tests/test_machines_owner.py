@@ -23,7 +23,7 @@ PERSON = 4242   # the account being repaired, distinct from the test runner stan
 def account(uid):
     if uid != PERSON:
         raise KeyError(uid)
-    return types.SimpleNamespace(pw_uid=PERSON, pw_gid=PERSON)
+    return types.SimpleNamespace(pw_uid=PERSON, pw_gid=PERSON, pw_name="someone")
 
 
 class MachinesOwnerRepair(unittest.TestCase):
@@ -171,8 +171,20 @@ class MachinesOwnerRepair(unittest.TestCase):
         self.assertEqual(OWNER.repair(PERSON, base=str(self.base / "none"), getpwuid=account), "absent")
         with mock.patch.object(OWNER, "FIRST_PERSON", PERSON + 1):
             self.assertEqual(self.run_repair(), "absent")
+            # The live session is a desktop in use, though its UID is a system account's. Without the folder its graphics
+            # driver kept nothing, and every page translated the same drawing programs again at the start.
+            live = types.SimpleNamespace(pw_uid=PERSON, pw_gid=PERSON, pw_name="appmage")
+            self.assertEqual(OWNER.repair(PERSON, base=str(self.base), getpwuid=lambda _uid: live), "made")
         self.assertEqual(OWNER.repair(9999, base=str(self.base), getpwuid=account), "skipped")
         self.assertEqual(OWNER.repair(0, base=str(self.base), getpwuid=account), "skipped")
+
+    def test_the_live_accounts_cache_is_limited_because_it_is_in_memory(self):
+        script = (REPO / "mkosi.extra/usr/local/bin/appmage-live-session").read_text()
+        self.assertIn("export MESA_SHADER_CACHE_MAX_SIZE=64M\n", script)
+        self.assertIn('MESA_SHADER_CACHE_MAX_SIZE="$MESA_SHADER_CACHE_MAX_SIZE"', next(line for line in script.splitlines() if "set-environment GSK_RENDERER" in line))
+
+    def test_the_live_account_has_the_name_the_image_gives_it(self):
+        self.assertIn(f"\nu {OWNER.LIVE_ACCOUNT} ", "\n" + (REPO / "mkosi.extra/usr/lib/sysusers.d/appmage-live.conf").read_text())
 
     def test_unit_runs_the_repair_before_the_session_server(self):
         unit = (REPO / "subsystems/web-runtime/apps/user-session-server/systemd/appmage-home-data@.service").read_text()

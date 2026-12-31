@@ -1,0 +1,33 @@
+# The development container of AppMageOS (scripts/dev-container.sh): the tools ./scripts/bootstrap.sh would install, the
+# programs the tests call, and Podman for the pinned builder images inside it. Same base and snapshot as
+# subsystems/web-runtime/shell/Dockerfile.build; scripts/bump-archlinux-pin.sh moves them together.
+FROM docker.io/library/archlinux@sha256:a1f78e6a19f19d0f6cd9bf35ec59de31fe0bdeff6a94e968be0276ca255f14cd
+
+RUN f=archlinux-keyring-20261204-1-any.pkg.tar.zst && curl -fsSL --retry 5 --retry-all-errors -o /tmp/$f https://archive.archlinux.org/packages/a/archlinux-keyring/$f && echo "adddf1ca7b3f89731c9821b6dad9f69c438a407bc977ff43c16f7d0cfc1d3303  /tmp/$f" | sha256sum -c - && mkdir /tmp/keys && tar -xf /tmp/$f -C /tmp/keys && pacman-key --add /tmp/keys/usr/share/pacman/keyrings/archlinux.gpg && rm -r /tmp/keys /tmp/$f # packager keys only
+RUN printf 'Server = https://archive.archlinux.org/repos/2026/11/30/$repo/os/$arch\n' > /etc/pacman.d/mirrorlist && \
+    for try in 1 2 3; do pacman -Syu --noconfirm --needed --disable-download-timeout \
+        base-devel git openssh rsync jq curl python python-pipx python-dbus python-gobject python-yaml python-cryptography \
+        nodejs npm just zstd xz unzip openssl clamav ripgrep file procps-ng iproute2 libarchive less nano vim tmux bash-completion \
+        qemu-desktop edk2-ovmf swtpm sshpass virt-viewer ffmpeg \
+        acl attr btrfs-progs dosfstools e2fsprogs gptfdisk squashfs-tools erofs-utils cpio kmod polkit \
+        podman fuse-overlayfs && break; [ "$try" = 3 ] && exit 1; sleep 30; done && \
+    rm -rf /var/cache/pacman/pkg/*
+
+# The person is `dev`, number 1000 here whatever it is outside. The numbers of the containers started inside are the
+# rest of the 65536 this container has. Ubuntu confines every program called /usr/bin/pasta, in containers too, so that
+# the network of a container in here can't be made: Podman takes the copy.
+RUN useradd --create-home --uid 1000 dev && \
+    printf 'dev ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/dev && chmod 0440 /etc/sudoers.d/dev && \
+    printf 'dev:1:999\ndev:1001:64535\n' | tee /etc/subuid > /etc/subgid && \
+    chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap && \
+    printf '[containers]\ncgroups = "disabled"\ndefault_sysctls = []\n[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\nhelper_binaries_dir = ["/usr/local/lib/podman", "/usr/lib/podman", "/usr/bin"]\n' > /etc/containers/containers.conf && \
+    printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > /etc/containers/storage.conf && \
+    install -D -m 0755 /usr/bin/pasta /usr/local/lib/podman/pasta && \
+    install -d -o dev -g dev /runtime
+COPY docker /usr/local/bin/docker
+
+ENV APPMAGE_DEV_CONTAINER=1 XDG_RUNTIME_DIR=/run/user/1000 PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin
+USER dev
+WORKDIR /home/dev
+# /run/user is new at every start, so Podman in here sees a restart as one.
+CMD ["sh", "-c", "sudo install -d -o dev -g dev -m 0700 /run/user/1000 && sudo chown dev:dev /runtime && exec sleep infinity"]

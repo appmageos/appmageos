@@ -175,12 +175,12 @@ export default class AccessibilityPanel {
     const shell = this.shell;
     try {
       const result = await shell.rpc("OSConfigurationRpc.setSetting", { group: "accessibility", key, value });
-      if (result?.ok === false) throw new Error(result.error || this.t("Could not save"));
+      if (result?.ok === false) throw new Error(result.error || "Refused");
       shell.showStatus?.(this.t("Saved"), "success");
       if (key === "liveCaptions" || key === "liveCaptionsSource") setTimeout(() => this._refreshCaptions(), 1200);
     } catch (err) {
       this.log.warn("Accessibility setting failed", { key, error: err?.message });
-      shell.showStatus?.(err?.message || this.t("Could not save"), "error");
+      shell.showStatus?.(this.t("Could not save that change."), "error");
     }
   }
 

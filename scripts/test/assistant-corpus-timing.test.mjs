@@ -54,3 +54,18 @@ test("a task that must change nothing is read once, a second after the reply", (
   assert.equal(r.reads, 1);
   assert.equal(r.slept, 1);
 });
+
+test("a command that lives in the shell is looked for there, one in the app's window is not", () => {
+  const catalogue = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../project/agent-contracts/generated/catalogue.json");
+  const code = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("corpus", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(json.dumps([m.shell_part(name, sys.argv[2]) for name in ("files.quicklook.open", "files.quicklook.state", "files.navigate")]))`;
+  const out = spawnSync("python3", ["-I", "-c", code, runner, catalogue], { encoding: "utf8" });
+  assert.equal(out.status, 0, out.stderr);
+  const [open, state, navigate] = JSON.parse(out.stdout);
+  assert.equal(open[0], "shell:system_overlay");
+  assert.match(open[1], /^files\.quicklook\./u);
+  assert.deepEqual(state, open);
+  assert.equal(navigate, null);
+});

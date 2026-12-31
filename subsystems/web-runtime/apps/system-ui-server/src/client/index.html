@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <!-- The page's content policy, before anything it governs. The hashes are this file's own inline scripts:
        after changing one, run `node scripts/check-page-policy.mjs --write` (build and sync check it). -->
-  <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-eval' 'sha256-X918tLB17w+bs9o2gfSE+zVUqLXENBMOz1bgk5oGYM0=' 'sha256-YxcAdB5xifwvSv7fVlXsivR4HuZ+9P41zyCOdqX3H0U=' 'sha256-AV/a14n8uUJFe/uCWbIKEXeNjJHUFVR4sJM231vpru8=' 'sha256-/lDx3Ru2W/HgKWH0BP6W5/v7+Fidx73VNUfbjjY/jPo=' 'sha256-omnU4AKsnPWB2OGQloVORJCBCVNflIjun8g2qlwcRu0=' 'sha256-gKDozW8yE/csLYwd6CMKjN8RMi10mgmL+g8ZS385TpE='; script-src-attr 'none'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-eval' 'sha256-ZIsvZRIXUN/B8p7ujz6+7ZT20is3DdtnfSQqIjtFRtE=' 'sha256-YxcAdB5xifwvSv7fVlXsivR4HuZ+9P41zyCOdqX3H0U=' 'sha256-AV/a14n8uUJFe/uCWbIKEXeNjJHUFVR4sJM231vpru8=' 'sha256-/lDx3Ru2W/HgKWH0BP6W5/v7+Fidx73VNUfbjjY/jPo=' 'sha256-omnU4AKsnPWB2OGQloVORJCBCVNflIjun8g2qlwcRu0=' 'sha256-gKDozW8yE/csLYwd6CMKjN8RMi10mgmL+g8ZS385TpE='; script-src-attr 'none'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'self'">
   <title>AppMageOS</title>
 
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
@@ -28,11 +28,11 @@
     (function () {
       try {
         var path = window.location.pathname;
-        // Apps load at their own path (/agent, /settings, /apps/<id>/). The primary desktop and
-        // the panel/overlay surfaces stay black or transparent; the browser's new tab is a page.
+        // Apps load at their own path (/agent, /settings, /apps/<id>/). The primary desktop, the
+        // lock and sign-in screens and the panel/overlay surfaces stay black or transparent; the browser's new tab is a page.
         var search = window.location.search;
         var newTab = search.indexOf("overlay=OsBrowserNewTab") >= 0;
-        var shellSurface = path === "/" || path.indexOf("/desktop") === 0 || search.indexOf("overlay=") >= 0 || search.indexOf("panelId=") >= 0;
+        var shellSurface = path === "/" || path.indexOf("/desktop") === 0 || path === "/lock" || path === "/login" || search.indexOf("overlay=") >= 0 || search.indexOf("panelId=") >= 0;
         if (shellSurface && !newTab) return;
         var mode = localStorage.getItem("theme");
         if (mode !== "light" && mode !== "dark") mode = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";

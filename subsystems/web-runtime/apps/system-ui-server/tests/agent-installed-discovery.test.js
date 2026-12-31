@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { AgentInstalledDiscovery } from "../src/server/ai/tools/AgentInstalledDiscovery.js";
 import { AgentToolRegistry, NO_APPROVAL_TOOLS, TOOL_PERMISSION_CATEGORY, TOOL_DEFINITIONS } from "../src/server/ai/tools/AgentToolRegistry.js";
+import { claimCheck, recordOf } from "../src/server/ai/tools/ClaimCheck.js";
+import { ApplicationContract } from "../src/client/core/ApplicationContract.js";
 import { AgentToolLoop } from "../src/server/ai/tools/AgentToolLoop.js";
 
 async function fixture() {
@@ -92,6 +94,36 @@ test("Assistant refuses semantic success without verifier and rejects non-exact 
   controller.executeSemantic = async () => { throw Object.assign(new Error("Controller replaced"), { code: "STALE_TARGET" }); };
   const stale = await registry.execute("os_semantic_ui", { target, kind: "control", id: "wifi.enabled" }, {});
   assert.equal(stale.code, "STALE_TARGET");
+});
+
+test("a change that still goes on is no failure and not done", async () => {
+  const contract = new ApplicationContract();
+  contract.addFeature({ id: "queue", commands: [{ id: "queue.pause", description: "Pause", inputSchema: { type: "object", additionalProperties: false }, execute: () => ({ finished: false }), verify: () => ({ passed: true, pending: true }) }] });
+  let run;
+  contract.connectUi({ registerCommand: definition => { if (definition.id === "queue.pause") run = definition; return () => {}; } });
+  const outcome = await run.run({}), verdict = run.verify({}, outcome);
+  assert.deepEqual([outcome.verification.passed, outcome.verification.pending, verdict], [true, true, { passed: true, pending: true }]);
+  const controller = { executeSemantic: async () => ({ ok: true, results: [{ ok: true, value: { verification: { supported: true, passed: true, pending: true } } }] }) };
+  const registry = new AgentToolRegistry({ getService: async () => controller }, {});
+  const target = { surface: "app:print-queue", appId: "org.appmage.PrintQueue", windowInstanceId: "w1", controllerInstanceId: "c1", generation: 1 };
+  const answer = await registry.execute("os_semantic_ui", { target, kind: "command", id: "print-queue.printer.pause", value: { printer: "office" } }, {});
+  assert.equal(answer.ok, true);
+  assert.notEqual(answer.verified, true);
+  const record = [recordOf("os_semantic_ui", "local-write", answer, "app:print-queue")];
+  assert.ok(claimCheck("Done, the printer is paused.", record, { said: "Pause the printer" }), "not done yet");
+  assert.equal(claimCheck("Please enter the administrator password in the window; the printer isn't paused until then.", record, { said: "Pause the printer" }), null);
+  const elsewhere = [...record, recordOf("os_semantic_ui", "local-write", { ok: true, dispatched: true, verified: true }, "app:media", "playback.muted.set muted")];
+  for (const [reply, all] of [
+    ["I've paused the printer. Please enter the administrator password if the window asks.", record],
+    ["Done, I've paused the printer. You can print again when you want.", record],
+    ["I've paused the printer. It won't print until you resume it.", record],
+    ["I've paused the printer. It is not printing until you resume it.", record],
+    ["I've paused the printer. Two jobs are waiting for you.", record],
+    ["I've paused the printer and muted the sound.", elsewhere],
+  ]) assert.match(claimCheck(reply, all, { said: "Pause the printer" })?.reason || "", /not live yet/u, reply);
+  for (const reply of ["The printer isn't paused until you enter the password.", "The printer won't be paused unless an administrator agrees.", "I've started it; it is waiting for your approval."])
+    assert.equal(claimCheck(reply, record, { said: "Pause the printer" }), null, reply);
+  assert.equal(claimCheck("I've muted the sound. The printer isn't paused yet: it is waiting for the password.", elsewhere, { said: "Pause the printer and mute the sound" }), null);
 });
 
 test("Assistant menu approval binds a server-derived live action and fails stale revisions", async () => {

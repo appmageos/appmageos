@@ -61,7 +61,7 @@ wayfire_toplevel_view surface_host_manager_t::find_host_view(uint32_t host_view_
     {
         for (auto view : wf::get_core().get_all_views())
         {
-            if (view && view->get_id() == host_view_id)
+            if (view && view->is_mapped() && (view->get_id() == host_view_id))
             {
                 return wf::toplevel_cast(view);
             }
@@ -74,7 +74,7 @@ wayfire_toplevel_view surface_host_manager_t::find_host_view(uint32_t host_view_
     // identity must be checked before that generic native application ID.
     for (auto view : wf::get_core().get_all_views())
     {
-        if (view && (view->get_title().find("org.appmage.Machines") != std::string::npos ||
+        if (view && view->is_mapped() && (view->get_title().find("org.appmage.Machines") != std::string::npos ||
                      view->get_title().find("Machines |") != std::string::npos))
         {
             auto tl = wf::toplevel_cast(view);
@@ -84,7 +84,7 @@ wayfire_toplevel_view surface_host_manager_t::find_host_view(uint32_t host_view_
 
     // Fall back to active view
     auto active = wf::get_core().seat->get_active_view();
-    if (active)
+    if (active && active->is_mapped())
     {
         auto tl = wf::toplevel_cast(active);
         if (tl) return tl;
@@ -93,9 +93,39 @@ wayfire_toplevel_view surface_host_manager_t::find_host_view(uint32_t host_view_
     for (auto view : wf::get_core().get_all_views())
     {
         auto tl = wf::toplevel_cast(view);
-        if (tl) return tl;
+        if (tl && tl->is_mapped()) return tl;
     }
     return nullptr;
+}
+
+/**
+ * Takes a slot out of the scene and out of both lists. The caller holds the lock.
+ *
+ * A slot must not outlive its window: without the window as its parent it counts as lying at its offset from the
+ * corner of the screen, and takes the clicks made there.
+ */
+void surface_host_manager_t::release_slot(std::shared_ptr<surface_slot_t> slot)
+{
+    slot->on_host_unmapped.disconnect();
+    surface_view_controller_t::instance().detach_view(slot);
+    if (slot->container_node)
+    {
+        wf::scene::remove_child(slot->container_node);
+    }
+
+    if (!slot->token.empty())
+    {
+        slots_by_token.erase(slot->token);
+    }
+
+    auto it = slots_by_id.find(slot->slot_id);
+    if ((it != slots_by_id.end()) && (it->second == slot))
+    {
+        slots_by_id.erase(it);
+    }
+
+    slot->set_host_view(nullptr);
+    slot->state = slot_state_t::DESTROYED;
 }
 
 void surface_host_manager_t::sweep_expired_reservations()
@@ -150,34 +180,9 @@ std::shared_ptr<surface_slot_t> surface_host_manager_t::find_slot_by_bound_view(
     std::lock_guard<std::mutex> lock(mutex);
     for (const auto& pair : slots_by_id)
     {
-        if (pair.second->bound_view == view)
+        if (pair.second->bound_view() == view)
         {
             return pair.second;
-        }
-    }
-    return nullptr;
-}
-
-std::shared_ptr<surface_slot_t> surface_host_manager_t::find_slot_at_point(wf::pointf_t point)
-{
-    std::lock_guard<std::mutex> lock(mutex);
-    for (const auto& pair : slots_by_id)
-    {
-        const auto& slot = pair.second;
-        if (!slot->visible || !slot->container_node) continue;
-        // Walk every parent transform. node_t::to_global() converts only from
-        // child coordinates into its immediate parent's coordinate system.
-        wf::pointf_t origin = {0, 0};
-        for (wf::scene::node_t *node = slot->container_node.get(); node; node = node->parent())
-        {
-            origin = node->to_global(origin);
-        }
-        double w = slot->local_geometry.width;
-        double h = slot->local_geometry.height;
-        if (point.x >= origin.x && point.x <= origin.x + w &&
-            point.y >= origin.y && point.y <= origin.y + h)
-        {
-            return slot;
         }
     }
     return nullptr;
@@ -234,16 +239,10 @@ void surface_host_manager_t::fini()
     }
 
     std::lock_guard<std::mutex> lock(mutex);
-    for (auto& pair : slots_by_id)
+    while (!slots_by_id.empty())
     {
-        auto slot = pair.second;
-        surface_view_controller_t::instance().detach_view(slot);
-        if (slot->container_node && slot->host_view)
-        {
-            wf::scene::remove_child(slot->container_node);
-        }
+        release_slot(slots_by_id.begin()->second);
     }
-    slots_by_id.clear();
     slots_by_token.clear();
 }
 
@@ -290,17 +289,12 @@ wf::json_t surface_host_manager_t::create_slot(const wf::json_t& request)
     auto existing = slots_by_id.find(slot_id);
     if (existing != slots_by_id.end())
     {
-        surface_view_controller_t::instance().detach_view(existing->second);
-        if (existing->second->container_node)
-        {
-            wf::scene::remove_child(existing->second->container_node);
-        }
-        slots_by_id.erase(existing);
+        release_slot(existing->second);
     }
 
     std::string token = generate_uuid();
     auto slot = std::make_shared<surface_slot_t>(slot_id, token, host_view->get_id());
-    slot->host_view = host_view;
+    slot->set_host_view(host_view);
     slot->local_geometry = wf::geometry_t{(double)x, (double)y, (double)width, (double)height};
     slot->visible = visible;
     slot->state = slot_state_t::WAITING_CLAIM;
@@ -317,12 +311,13 @@ wf::json_t surface_host_manager_t::create_slot(const wf::json_t& request)
 
     slot->on_host_geometry_changed = [slot] (wf::view_geometry_changed_signal*)
     {
-        if (!slot->host_view || (!slot->resize_with_host_x && !slot->resize_with_host_y))
+        auto host = slot->host_view();
+        if (!host || (!slot->resize_with_host_x && !slot->resize_with_host_y))
         {
             return;
         }
 
-        auto host_geometry = slot->host_view->get_geometry();
+        auto host_geometry = host->get_geometry();
         auto geometry = slot->host_resize_anchor_geometry;
         if (slot->resize_with_host_x)
         {
@@ -339,6 +334,23 @@ wf::json_t surface_host_manager_t::create_slot(const wf::json_t& request)
         surface_view_controller_t::instance().update_geometry(slot, geometry);
     };
     host_view->connect(&slot->on_host_geometry_changed);
+
+    // Holds the slot, which holds this handler: a released slot stays in memory (a few hundred bytes) and is never freed in its own handler.
+    slot->on_host_unmapped = [this, slot] (wf::view_unmapped_signal*)
+    {
+        auto embedded = slot->bound_view();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            release_slot(slot);
+        }
+
+        // The program drew for this window only.
+        if (embedded)
+        {
+            embedded->close();
+        }
+    };
+    host_view->connect(&slot->on_host_unmapped);
 
     slots_by_id[slot_id] = slot;
     slots_by_token[token] = slot;
@@ -392,11 +404,12 @@ wf::json_t surface_host_manager_t::update_slot(const wf::json_t& request)
     {
         slot->resize_with_host_y = request["resizeWithHostY"].as_bool();
     }
-    if (request.has_member("resizeWithHostX") || request.has_member("resizeWithHostY") ||
+    auto host = slot->host_view();
+    if (host && (request.has_member("resizeWithHostX") || request.has_member("resizeWithHostY") ||
         request.has_member("x") || request.has_member("y") ||
-        request.has_member("width") || request.has_member("height"))
+        request.has_member("width") || request.has_member("height")))
     {
-        auto host_geometry = slot->host_view->get_geometry();
+        auto host_geometry = host->get_geometry();
         slot->host_resize_anchor_geometry = slot->local_geometry;
         slot->host_resize_anchor_width = host_geometry.width;
         slot->host_resize_anchor_height = host_geometry.height;
@@ -436,20 +449,7 @@ wf::json_t surface_host_manager_t::destroy_slot(const wf::json_t& request)
         return wf::ipc::json_error("slot not found");
     }
 
-    auto slot = it->second;
-    surface_view_controller_t::instance().detach_view(slot);
-
-    if (slot->container_node)
-    {
-        wf::scene::remove_child(slot->container_node);
-    }
-
-    if (!slot->token.empty())
-    {
-        slots_by_token.erase(slot->token);
-    }
-
-    slots_by_id.erase(it);
+    release_slot(it->second);
 
     wf::json_t response;
     response["status"] = "ok";
@@ -488,10 +488,12 @@ wf::json_t surface_host_manager_t::list_slots(const wf::json_t&)
     for (const auto& pair : slots_by_id)
     {
         const auto& s = pair.second;
+        auto host  = s->host_view();
+        auto bound = s->bound_view();
         wf::json_t item;
         item["slotId"] = s->slot_id;
         item["hostViewId"] = static_cast<int64_t>(s->host_view_id);
-        item["boundViewId"] = s->bound_view ? static_cast<int64_t>(s->bound_view->get_id()) : 0;
+        item["boundViewId"] = bound ? static_cast<int64_t>(bound->get_id()) : 0;
         item["x"] = s->local_geometry.x;
         item["y"] = s->local_geometry.y;
         item["width"] = s->local_geometry.width;
@@ -511,29 +513,29 @@ wf::json_t surface_host_manager_t::list_slots(const wf::json_t&)
             item["container_global_y"] = cg.y;
             item["container_parent"] = s->container_node->parent() ? s->container_node->parent()->stringify() : "none";
         }
-        if (s->host_view)
+        if (host)
         {
-            auto hg = s->host_view->get_geometry();
+            auto hg = host->get_geometry();
             item["host_geom_x"] = hg.x;
             item["host_geom_y"] = hg.y;
             item["host_geom_w"] = hg.width;
             item["host_geom_h"] = hg.height;
-            auto srg = s->host_view->get_surface_root_node()->to_global({0, 0});
+            auto srg = host->get_surface_root_node()->to_global({0, 0});
             item["host_sroot_global_x"] = srg.x;
             item["host_sroot_global_y"] = srg.y;
-            auto hrg = s->host_view->get_root_node()->to_global({0, 0});
+            auto hrg = host->get_root_node()->to_global({0, 0});
             item["host_root_global_x"] = hrg.x;
             item["host_root_global_y"] = hrg.y;
         }
-        if (s->bound_view)
+        if (bound)
         {
-            auto bg = s->bound_view->get_bounding_box();
+            auto bg = bound->get_bounding_box();
             item["bound_geom_x"] = bg.x;
             item["bound_geom_y"] = bg.y;
-            auto brg = s->bound_view->get_root_node()->to_global({0, 0});
+            auto brg = bound->get_root_node()->to_global({0, 0});
             item["bound_root_global_x"] = brg.x;
             item["bound_root_global_y"] = brg.y;
-            item["bound_parent"] = s->bound_view->get_root_node()->parent() ? s->bound_view->get_root_node()->parent()->stringify() : "none";
+            item["bound_parent"] = bound->get_root_node()->parent() ? bound->get_root_node()->parent()->stringify() : "none";
         }
         slots_array.append(item);
     }

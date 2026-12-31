@@ -31,7 +31,7 @@ from datetime import datetime
 # A key rotation ships the new key beside the old one (release-engineering.md §7).
 TRUSTED_KEYS_DIR = pathlib.Path("/usr/lib/appmage/update/trusted-keys")
 # Written by build-os.sh into development images only, and read on development images only:
-# extensions built on a developer's machine are signed with that machine's own key.
+# extensions and container images built on a developer's machine are signed with that machine's own key.
 DEVELOPMENT_KEYS_DIR = pathlib.Path("/usr/lib/appmage/update/development-keys")
 DEV_MODE_MARKER = pathlib.Path("/usr/lib/appmage/development-mode")
 # {"releaseSequence": n, "version": ..., "channel": ..., "builtAt": ...}, written by build-os.sh.
@@ -48,6 +48,7 @@ FIELDS = {
     "os-channel": {**_COMMON, "expiresAt": _TIME, "version": _TEXT, "manifest": _TEXT, "manifestSha256": _TEXT},
     "os-manifest": {**_COMMON, "version": _TEXT, "roothash": _TEXT, "root": _TABLE, "verity": _TABLE, "uki": _TABLE},
     "extension": {**_COMMON, "expiresAt": _TIME, "subsystem": _TEXT, "artifacts": _TABLE},
+    "container-image": {**_COMMON, "expiresAt": _TIME, "version": _TEXT, "fingerprint": _TEXT, "artifacts": _TABLE},
 }
 
 
@@ -101,7 +102,7 @@ def _from_the_future(moment):
 
 def _keys(kind):
     folders = [TRUSTED_KEYS_DIR]
-    if kind == "extension" and DEV_MODE_MARKER.exists():
+    if kind in ("extension", "container-image") and DEV_MODE_MARKER.exists():
         folders.append(DEVELOPMENT_KEYS_DIR)
     found = []
     for folder in folders:

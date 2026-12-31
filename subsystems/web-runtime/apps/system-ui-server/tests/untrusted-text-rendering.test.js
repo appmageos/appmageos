@@ -1,7 +1,7 @@
 // app-spec.md §11.3.2: text from outside becomes markup only through the client core.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { escapeHtml, remoteImageHtml, renderUntrusted, safeLink } from "../src/client/core/Security.js";
+import { escapeHtml, loadUntrustedRenderer, remoteImageHtml, renderUntrusted, safeLink } from "../src/client/core/Security.js";
 import { imageFailed, loadRemoteImage } from "../src/client/core/RemoteImages.js";
 import { activeMarkup, HOSTILE, withRenderer } from "./helpers/untrusted-text.js";
 
@@ -42,6 +42,19 @@ test("without the parser or the sanitiser the text is shown as text", () => {
     assert.doesNotMatch(renderUntrusted("<b>x</b>", { format: "html" }), /<b>/u);
   } finally { globalThis.window = before; }
 });
+
+test("markdown keeps its formatting when the editor's script puts its own smaller parser on the page, before or after ours", () => withRenderer(async () => {
+  const ours = window.marked, added = [];
+  const page = { createElement: () => ({}), head: { appendChild(script) { added.push(script.src); if (script.src === "/vendor/marked.js") window.marked = ours; script.onload(); } } };
+  window.marked = Object.assign(() => "", { parse() {}, use() {} });
+  await loadUntrustedRenderer(page);
+  assert.deepEqual(added, ["/vendor/marked.js"]);
+  assert.match(renderUntrusted("**b**"), /<strong>b<\/strong>/u);
+  window.marked = Object.assign(() => "", { parse() {}, use() {} });
+  assert.match(renderUntrusted("**b**"), /<strong>b<\/strong>/u);
+  await loadUntrustedRenderer(page);
+  assert.equal(added.length, 1, "ours is not loaded twice");
+}));
 
 test("links open only web, mail and phone addresses; escaping covers both quotes", () => {
   assert.equal(safeLink("https://a.example/x"), "https://a.example/x");

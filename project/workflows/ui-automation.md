@@ -106,10 +106,11 @@ defects along the way, not just replaying steps.
    Unregistered/native fallback dialogs, password/secret entry, elevation and
    real clipboard/user-activation approvals still require human participation.
    Do not use coordinate clicks or weaken a protection to make a test pass.
-   Exception, dev images only: on instances whose owner allows it, the
-   administrator password dialog is answered with `just instance auth-prompt
-   --instance <name> [--expect <action-id>]`, which streams the user's stored
-   secret into the real dialog (see Dev Instance Tooling). Never type or handle it yourself.
+   Exception: on instances whose owner allows it, the administrator password
+   dialog is answered with `just instance auth-prompt` (dev images: `--expect
+   <action-id>`; release images: first look at the picture it saves), which
+   streams the user's stored secret into the real dialog (see Dev Instance
+   Tooling). Never type or handle it yourself.
 
 8. **If the screen visibly disagrees with what `os-cfg ui eval` reports**
    (a stale frame, no cursor movement), trust the `eval` result — it talks

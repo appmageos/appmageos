@@ -6,17 +6,27 @@
 //   read of a hidden path               -> request_sandbox_access {kind:"read",  target:<path>}
 //   host refused by the network proxy   -> request_sandbox_access {kind:"host",  target:<host>}
 //   session bus / display / devices     -> run_shell_command with unsandboxed: true
+//   system calls the sandbox refuses     -> run_shell_command with unsandboxed: true
 //   system files outside the home       -> run_privileged (root, the user's password)
 import path from "node:path";
 import { within, OUTSIDE_HOME_ROOTS } from "./AgentSandbox.js";
+import { UNKNOWN_CALL_STATUS } from "./seccomp.js";
 const PATH_ERROR = /(?:^|[\s'"`‘])(\/[^\s'"`’:]+)['"`’]?:?\s*(?:[^\n]*?:\s*)?(Read-only file system|Permission denied|No such file or directory|Operation not permitted)/gu;
 const DESKTOP = /(?:Failed to connect to (?:the )?bus|Could not connect to (?:the )?(?:session )?bus|DBUS_SESSION_BUS_ADDRESS|cannot open display|Cannot open display|Failed to connect to Wayland display|WAYLAND_DISPLAY|XDG_RUNTIME_DIR not set|Failed to open \/dev\/|No such device)/u;
 
+// The shell's own line about a program that ended this way, never the words inside a program's output.
+const CALL_FILTER_LINE = /^(?:\S+: line \d+:\s+\d+ Bad system call\s.*|Bad system call(?:\s+\(core dumped\))?\s*)$/mu;
+
+/** Whether the sandbox's call filter ended a program of this command, also when a later part of it succeeded. */
+export function endedByCallFilter({ output = "", exitCode = null }) {
+  return exitCode === UNKNOWN_CALL_STATUS || CALL_FILTER_LINE.test(String(output || ""));
+}
+
 /**
- * @param {{ output: string, plan: object, refusals?: Array<{host:string, reason?:string}>, command?: string }} input
+ * @param {{ output: string, plan: object, refusals?: Array<{host:string, reason?:string}>, command?: string, exitCode?: number }} input
  * @returns {null | { cause: string, kind: string, target?: string, reason: string, escalation: object }}
  */
-export function detectSandboxBlock({ output = "", plan, refusals = [], command = "" }) {
+export function detectSandboxBlock({ output = "", plan, refusals = [], command = "", exitCode = null }) {
   const text = String(output || "");
   // An os-cfg call that needs administrator rights: a shell cannot carry the user's password
   // grant, os_rpc_call can (one password per 5-minute window). Sandboxed or not.
@@ -29,6 +39,13 @@ export function detectSandboxBlock({ output = "", plan, refusals = [], command =
     };
   }
   if (!plan) return null;
+  if (endedByCallFilter({ output: text, exitCode })) {
+    return {
+      cause: "program", kind: "unsandboxed",
+      reason: "The Assistant's sandbox stopped this program: it uses system calls the sandbox doesn't know, as 32-bit programs do. A 64-bit version of the program works.",
+      escalation: { tool: "run_shell_command", args: { command, unsandboxed: true } },
+    };
+  }
   const refused = refusals.find((r) => r?.host);
   if (refused || /Blocked by the Assistant sandbox:/u.test(text)) {
     const host = refused?.host || (text.match(/Blocked by the Assistant sandbox: [^\n]*?\b([a-z0-9-]+(?:\.[a-z0-9-]+)+)\b/iu) || [])[1];

@@ -93,9 +93,23 @@ test("binding fails closed when the child is already gone", async () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a process that had already done its work is not reported as cancelled", async () => withChild(async ({ runner }) => {
+  // Ends well when it is asked to stop, as a tool does that got the signal after its last step.
+  const child = spawn("bash", ["-c", "trap 'exit 0' TERM; echo ready; while :; do sleep 0.05; done"], { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    await new Promise(resolve => child.stdout.once("data", resolve));
+    const task = runner.createTask("app-install", "fixture");
+    task.status = "running";
+    await runner.bindTaskProcess(task, child);
+    await assert.rejects(runner.cancelTask(task.id), { code: "CONTROL_NOT_ACTIONABLE" });
+    assert.equal(task.status, "running", "its producer says how it ended");
+    assert.equal(task.cancelRequested, false);
+  } finally { if (child.exitCode === null) child.kill("SIGKILL"); }
+}));
+
 test("App Center flatpak producers bind the owned child and settle a user cancellation as cancelled", () => {
   const source = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/server/services/app-center/FlatpakSource.js"), "utf8");
   assert.equal((source.match(/taskRunner\.bindTaskProcess\(task, child\)/g) || []).length, 1);
   assert.equal(/task\.pid = child\.pid/.test(source), false, "no producer records a bare PID");
-  assert.equal((source.match(/if \(task\.cancelRequested\) \{\s*taskRunner\.markCancelled\(task\);/g) || []).length, 1);
+  assert.equal((source.match(/if \(task\.cancelRequested && code !== 0\) \{\s*taskRunner\.markCancelled\(task\);/g) || []).length, 1);
 });

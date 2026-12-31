@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { accountStateText, leaveAccount, machineAccountRpc, machineLock, machineLockHtml, personalOnlyNote, unlockSettings } from "../src/client/components/panels/helpers/machineAccountAdmin.js";
+import { accountStateText, machineAccountRpc, machineLock, machineLockHtml, personalOnlyNote, unlockSettings } from "../src/client/components/panels/helpers/machineAccountAdmin.js";
 
 function shell(token = null) {
   const calls = []; const prompts = [];
@@ -69,28 +69,6 @@ test("locked: a machine action comes back as a failure to show, never as a silen
   assert.equal(out.ok, false);
   assert.equal(out.cancelled, undefined, "the card treats cancelled as nothing to report");
   assert.match(out.error, /Unlock Settings/);
-});
-
-test("leaveAccount: confirm, the unlock's approval, and words for every outcome", async () => {
-  const dialogs = [];
-  const make = (answer, reply) => {
-    const s = shell("UNLOCKED");
-    s.destructiveDialog = async (message) => { dialogs.push(message); return answer; };
-    s.rpc = async (method, params, opts = {}) => { s.calls.push([method, params, opts.elevationToken || null]); return reply; };
-    return s;
-  };
-  const no = make(false, { ok: true });
-  assert.deepEqual(await leaveAccount(no), { ok: false, cancelled: true });
-  assert.deepEqual(no.calls, []);
-  const yes = make(true, { ok: true, released: true, portalNotified: true, problems: [] });
-  const done = await leaveAccount(yes);
-  assert.deepEqual(yes.calls, [["AppMageAccountRpc.releaseMachine", {}, "UNLOCKED"]]);
-  assert.match(done.text, /its seat is free/);
-  const later = await leaveAccount(make(true, { ok: true, released: true, portalNotified: false, portalPending: true, problems: [] }));
-  assert.match(later.text, /which it does by itself/);
-  const refused = await leaveAccount(make(true, { ok: false, code: "ADMIN_REQUIRED", error: "Needs an administrator of this computer." }));
-  assert.deepEqual([refused.ok, refused.error], [false, "Needs an administrator of this computer."]);
-  assert.equal(dialogs.length, 4);
 });
 
 test("the state sentence for joined and signed out names the account", () => {

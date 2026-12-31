@@ -15,7 +15,7 @@ const END_KEY = /^(end|endAt|endAtUtc|endDate|endsAt)$/iu;
 const NAME_FIELDS = ["title", "summary", "subject", "displayName", "name", "label", "filename", "path"];
 const NESTED = ["result", "event", "contact", "item", "data", "conversation", "message", "task", "project"];
 // Bookkeeping that changes nothing about what happens. Everything else is said, or the sentence is marked as incomplete.
-const TECHNICAL_KEY = /^(acknowledgeRemoteWrite|surface|windowInstanceId|controllerInstanceId|generation|revision)$/u;
+const TECHNICAL_KEY = /^(acknowledgeRemoteWrite|surface|windowInstanceId|controllerInstanceId|generation|revision|digest)$/u;
 const ZONE_KEY = /^(timezone|startTimezone|endTimezone)$/u;
 const technical = (key, value) => (TECHNICAL_KEY.test(key) && (typeof value !== "object" || value === null)) || (ZONE_KEY.test(key) && value === systemTimeZone());
 const isEmpty = (value) => value === null || value === "" || (typeof value === "object" && !Object.keys(value).length);
@@ -121,6 +121,8 @@ export function operationOf(toolName, args = {}) {
   }
   if (toolName === "os_semantic_ui" && args?.kind === "command" && typeof args?.id === "string") {
     const app = args.target?.appId || null;
+    // Reading a state is described by the state, not by the reader.
+    if (args.id === "app.state.read" && typeof args.value?.id === "string") return { id: app ? `app:${app}:${args.value.id}` : null, command: args.value.id, params: args.value.input && typeof args.value.input === "object" ? args.value.input : {} };
     const value = args.value;
     return { id: app ? `app:${app}:${args.id}` : null, command: args.id, params: value && typeof value === "object" && !Array.isArray(value) ? value : value === undefined ? {} : { value } };
   }
@@ -143,6 +145,8 @@ export function targetReadOf(op, entry, catalogue) {
   if (!keys.length) return null;
   const pick = (key) => {
     if (entry?.check && (entry.checkInput || []).includes(key)) return entry.check;
+    // Reads that take an app's id tell about its windows, its store page or what it saved, never which app it is.
+    if (key === "appId") return null;
     for (const id of typeof catalogue?.ids === "function" ? catalogue.ids() : []) {
       const other = catalogue.get(id);
       if (other?.source === "rpc" && other.check && Array.isArray(other.checkInput) && other.checkInput.length === 1 && other.checkInput[0] === key) return other.check;
@@ -186,9 +190,10 @@ function daysOf({ scope, eventId } = {}, opts) {
 
 /**
  * The card's sentence for one step: what will happen, to what, with which values.
- * @param {{op: object, entry?: object, target?: string|null, timeZone?: string}} input
+ * @param {{op: object, entry?: object, target?: string|null, timeZone?: string, ids?: boolean, named?: string|null}} input
+ *   `ids`: say ids too, except `named`, the one whose thing is the target
  */
-export function plainAction({ op, entry = null, target = null, timeZone } = {}) {
+export function plainAction({ op, entry = null, target = null, timeZone, ids = false, named: namedId = null } = {}) {
   if (!op) return null;
   const opts = { timeZone };
   // Only Calendar's own calls: what a scope means to another app is not known, so there it is said like any input.
@@ -202,7 +207,8 @@ export function plainAction({ op, entry = null, target = null, timeZone } = {}) 
   let start = null;
   for (const [key, value] of inputs) {
     // An id means nothing to a person: the thing it names is the target, read by its name.
-    if (ID_KEY.test(key) && (typeof value === "string" || Array.isArray(value))) continue;
+    // `ids`: the card has to say to what it happens, so an id nobody has a name for is said as it is.
+    if (ID_KEY.test(key) && (typeof value === "string" || Array.isArray(value)) && (!ids || key === namedId)) continue;
     // A group of values without a name of its own is said to be there; an emptied one is said to be empty.
     const said = isEmpty(value) ? "empty" : valueOf(value, key, opts) ?? "…";
     if (labelOf(key) === "start" && start === null) { start = said; continue; }
@@ -258,7 +264,7 @@ const only = (value, keys) => !value || typeof value !== "object" || Object.entr
  * Whether a tool's sentence leaves out something it was given. It goes by the name of each input, so an input nobody has
  * thought of counts as left out. `named`: the id input whose thing the sentence names.
  */
-export function leavesOut(toolName, args = {}, { named = null } = {}) {
+export function leavesOut(toolName, args = {}, { named = null, ids = false } = {}) {
   const given = Object.fromEntries(Object.entries(args || {}).filter(([key, value]) => value !== undefined && value !== null && key !== "approval"));
   const op = operationOf(toolName, given);
   if (toolName === "os_rpc_call" && hasOwnWords(toolName, given)) {
@@ -275,7 +281,7 @@ export function leavesOut(toolName, args = {}, { named = null } = {}) {
     if (!op) return given.value !== undefined;
   } else if (toolName === "os_rpc_call" && !only(given, ["method", "params"])) return true;
   if (op) {
-    return inputsOf(op.params).some(([key, value]) => (ID_KEY.test(key) && (typeof value === "string" || Array.isArray(value)) ? key !== named : !SECRET_KEY.test(key) && saysMore(value)));
+    return inputsOf(op.params).some(([key, value]) => (ID_KEY.test(key) && (typeof value === "string" || Array.isArray(value)) ? key !== named && !ids : !SECRET_KEY.test(key) && saysMore(value)));
   }
   const said = typeof SAID[toolName] === "function" ? SAID[toolName](given) : SAID[toolName];
   if (said) return Object.entries(given).some(([key, value]) => !said.includes(key) && !(toolName === "run_shell_command" && key === "unsandboxed" && value === false));

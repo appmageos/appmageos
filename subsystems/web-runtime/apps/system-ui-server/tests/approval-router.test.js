@@ -76,6 +76,23 @@ test("a request pending across a restart is marked interrupted and every channel
   assert.equal((await after.answer("a1", true)).code, "ALREADY_ANSWERED", "an interrupted request can't be approved later");
 });
 
+test("a yes after the time is refused, also when the timer stood still while the computer slept", async () => {
+  const expired = [];
+  const router = new ApprovalRouter({ file: tmpFile(), onExpire: (r) => expired.push(r.status) });
+  const start = Date.now();
+  router.now = () => start;
+  await router.request({ ...REQUEST, expiresAt: start + 3_600_000 });
+  router.now = () => start + 3_600_001;
+  const late = await router.answer("a1", true, { channel: "device" });
+  assert.equal(late.ok, false);
+  assert.equal(late.code, "ALREADY_ANSWERED");
+  assert.equal(late.request.status, "expired");
+  for (let i = 0; i < 200 && !expired.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await router.get("a1")).status, "expired");
+  assert.deepEqual(expired, ["expired"], "the turn goes on with the refusal, once");
+  router.stop();
+});
+
 test("a timed request expires to a refusal through the router", async () => {
   const calls = [];
   const expired = [];
@@ -170,6 +187,27 @@ test("regression: stopping a thread paused on an approval closes its request, so
   assert.equal(result.stopped, true);
 });
 
+test("regression: Stop also ends a turn whose question no channel took", async () => {
+  const file = tmpFile(), events = [], kept = [];
+  const svc = new AIAgentService({ getService: async () => null, io: { emit: (name, data) => events.push([name, data.approvalId]) } }, {});
+  svc.log = log;
+  svc._activeControllers = new Map();
+  svc.approvalRouter = new ApprovalRouter({ file, channels: [], log });
+  svc._storeForCurrentUser = () => ({ append: async (_threadId, messages) => kept.push(...messages) });
+  const waiting = new Map([["a1", { id: "a1", threadId: "t1", toolName: "run_shell_command", description: "Run: touch notes.txt" }]]);
+  svc.toolLoop = {
+    findPendingApprovalByThread: (threadId) => [...waiting.values()].find((item) => item.threadId === threadId) || null,
+    dropPendingApproval: (id) => { const item = waiting.get(id) || null; waiting.delete(id); return item; },
+  };
+  assert.deepEqual(await svc.stopTurn("other"), { stopped: false });
+  assert.equal(waiting.size, 1, "another conversation's question stays");
+  assert.deepEqual(await svc.stopTurn("t1"), { stopped: true });
+  assert.equal(waiting.size, 0);
+  assert.deepEqual(events, [["agent:approval-withdrawn", "a1"]]);
+  assert.match(kept[0].content, /^Not done:/u);
+  assert.deepEqual(await svc.stopTurn("t1"), { stopped: false });
+});
+
 test("regression: clearing a conversation closes an approval it was still waiting on", async () => {
   const { default: AIAgentService } = await import("../src/server/services/AIAgentService.js");
   const svc = new AIAgentService({ getService: async () => null, io: { emit: () => {} } }, {});
@@ -182,6 +220,7 @@ test("regression: clearing a conversation closes an approval it was still waitin
     cancel: async (id) => { cancelled.push(id); return { ok: true }; },
   };
   svc._storeForCurrentUser = () => ({ clear: async (threadId) => { cleared.push(threadId); } });
+  svc.voiceMemory = { clear: async () => {} };
   await svc.clearHistory("avatar-live");
   assert.deepEqual(cancelled, ["a1"]);
   assert.deepEqual(cleared, ["avatar-live"]);
@@ -224,4 +263,18 @@ test("a request is approved only where everything it does is shown; anywhere els
   const router = new ApprovalRouter({ file: tmpFile() });
   await router.request({ ...CUT, description: "Run shell command: ls ~/Downloads" });
   assert.equal((await router.answer("c1", true, { channel: "notification" })).ok, true, "a short one is still approved from a notification");
+});
+
+test("the buttons of a yes that covers a folder don't say it holds for this one time", async () => {
+  const { approveText, denyText } = await import("../../agent/src/client/components/planApproval.js");
+  const { voiceCardView } = await import("../../agent/src/client/components/voiceCard.js");
+  for (const [folderYes, words] of [[true, ["Approve", "Deny"]], [false, ["Run once", "Don't run"]]]) {
+    let shown = null;
+    const router = new ApprovalRouter({ file: tmpFile(), channels: [new NotificationChannel(async () => ({ addNotification: async (n) => { shown = n; } }))] });
+    const request = { id: "a", threadId: "t", toolName: "os_rpc_call", description: "Changes a.txt", onceOnly: true, folderYes };
+    await router.request(request);
+    assert.deepEqual(shown.actions.map(({ label }) => label), words);
+    for (const card of [request, voiceCardView({ pendingApproval: request }).approval]) assert.deepEqual([approveText(card), denyText(card)], words);
+    router.stop();
+  }
 });

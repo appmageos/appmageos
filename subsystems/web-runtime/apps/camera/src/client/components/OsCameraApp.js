@@ -1,6 +1,6 @@
 import { OsAppShellBase, command, state, escapeHtml } from "@appmage/app-sdk";
-import { CameraModel, RESOLUTIONS, TIMER_CHOICES, isCameraInput, pathBasename } from "../CameraModel.js";
-import { CameraCloser } from "../CameraCloser.js";
+import { CameraModel, RESOLUTIONS, TIMER_CHOICES, isAbsent, isCameraInput, pathBasename } from "../CameraModel.js";
+import { CameraCloser } from "@appmage/app-sdk";
 
 const empty = { type: "object", additionalProperties: false };
 const pathProp = { type: "string", maxLength: 4096 };
@@ -40,8 +40,8 @@ const DIGEST_READ_LIMIT = 32 * 1024 * 1024;
  * when the upload was published.
  */
 async function verifyStored(domain, result) {
-  if (!result?.filePath || !result?.sha256 || !result?.bytes) return { passed: false, reason: "MISSING_RESULT_FIELDS" };
-  if (result.bytes > DIGEST_READ_LIMIT) {
+  if (!result?.filePath || !(result.sha256 || result.partial) || !result?.bytes) return { passed: false, reason: "MISSING_RESULT_FIELDS" };
+  if (result.bytes > DIGEST_READ_LIMIT || !result.sha256) {
     try {
       const meta = await domain.host.rpc("FileManagerRpc.getFileMetadata", { filePath: result.filePath });
       return { passed: meta?.size === result.bytes && !meta?.isDirectory, filePath: result.filePath, fileBytes: meta?.size ?? null, digestCheckedBy: "file-service" };
@@ -71,15 +71,15 @@ export class OsCameraApp extends OsAppShellBase {
   set cameraPrefs(value) { this.model.restoreRemembered(value); }
 
   readCameraState = state({
-    id: "camera.state",
-    description: "Read preview readiness, any camera error with what to do, selected and discovered cameras, settings (mode, timer, mirror, grid, resolution, shutter sound), a running countdown, recording progress and save progress, the last saved capture and recent captures",
+    id: "camera.state", private: { none: "cameras, choices and the places of the last pictures, never a picture" }, returns: "others",
+    description: "Read preview readiness, any camera error with what to do, selected and discovered cameras, the microphone choice and the microphones found, settings (mode, timer, mirror, grid, resolution, shutter sound), a running countdown, recording progress, its sound (on, remote, muted, none, off or lost) and save progress, a notice the person has not dismissed (such as a full disk), the last saved capture and recent captures",
     inputSchema: empty,
     subscribe: (notify) => this.model.subscribe(notify)
   }, () => this.model.snapshot());
 
   listDevices = command({
     id: "camera.list-devices", overlaps: true, risk: "read",
-    description: "Refresh and list the currently connected cameras (webcams and the MageLink phone camera; screen casts are not cameras). Verified by re-enumerating devices.",
+    description: "Refresh and list the currently connected cameras (webcams and the AppMage Link phone camera; screen casts are not cameras). Verified by re-enumerating devices.",
     inputSchema: empty,
     verify: async (_payload, result) => {
           const observed = (await this.model.host.mediaDevices().enumerateDevices()).filter(isCameraInput).map(device => device.deviceId);
@@ -89,7 +89,7 @@ export class OsCameraApp extends OsAppShellBase {
 
   selectDevice = command({
     id: "camera.select-device", overlaps: true, risk: "local-write",
-    description: "Select one currently discovered camera for the live preview; it is remembered for the next opening. Verified by a live track on that device attached to the preview.",
+    description: "Select one currently discovered camera for the live preview; it is remembered for the next opening. A running recording is stopped and saved first. Verified by a live track on that device attached to the preview.",
     inputSchema: selectDeviceSchema,
     timeoutMs: 20_000,
     verify: (payload, result) => ({
@@ -117,6 +117,34 @@ export class OsCameraApp extends OsAppShellBase {
     verify: () => ({ passed: this.model.cameraReady(), selectedDeviceId: this.model.selectedDeviceId || null })
   }, async () => this.model.restart());
 
+  listMicrophones = command({
+    id: "camera.list-microphones", overlaps: true, risk: "read", intents: ["list the microphones for videos"],
+    description: "Refresh and list the microphones a video can use, and the current choice. Their names are readable only after a microphone was on once in this window, so it may turn one on for a moment. Verified by reading the list back.",
+    inputSchema: empty,
+    timeoutMs: 15_000,
+    verify: (_payload, result) => ({ passed: result?.devices?.length === this.model.sound.snapshot().devices.length, microphones: result?.devices?.length ?? null })
+  }, async () => this.model.loadMicrophones());
+
+  selectMicrophone = command({
+    id: "camera.select-microphone", overlaps: true, risk: "local-write", intents: ["film with another microphone", "film without sound"],
+    description: "Choose the sound of videos: auto (the microphone chosen in Settings, Sound), off (no sound), or the ID of a microphone from camera.list-microphones. Remembered for the next opening; not while recording. Verified by reading the choice back.",
+    inputSchema: { type: "object", properties: { microphone: { type: "string", maxLength: 256 } }, required: ["microphone"], additionalProperties: false },
+    timeoutMs: 15_000,
+    enabled: () => !this.model.isRecording(),
+    verify: ({ microphone }) => {
+      const { choice, selectedId } = this.model.sound.snapshot();
+      return { passed: choice === "device" ? selectedId === microphone : choice === microphone, choice, selectedId };
+    }
+  }, async ({ microphone }) => this.model.selectMicrophone(microphone));
+
+  dismissNotice = command({
+    id: "camera.notice.dismiss", overlaps: true, risk: "local-write",
+    description: "Close the notice shown over the preview (camera.state notice). Verified by no notice shown.",
+    inputSchema: empty,
+    enabled: () => this.model.notice !== null,
+    verify: () => ({ passed: this.model.notice === null })
+  }, async () => this.model.dismissNotice());
+
   setSettings = command({
     id: "camera.settings.set", overlaps: true, risk: "local-write",
     description: "Change camera settings: mode (photo or video), timerSeconds (0, 3 or 10, used by the shutter), mirror (preview only), grid (rule-of-thirds lines), resolution (auto, 480p, 720p, 1080p, 1440p, 2160p; reopens the camera) and shutterSound. Remembered between openings. Verified by reading the settings back.",
@@ -131,7 +159,8 @@ export class OsCameraApp extends OsAppShellBase {
 
   takePhoto = command({
     id: "camera.take-photo", risk: "local-write", paths: { filePath: "write" },
-    description: "Capture a still photo from the live preview and store it durably (default the Camera folder in Pictures). delaySeconds (0-10) counts down first, as the self-timer does. An explicit filePath must not already exist. Confirmed by reading the stored file's digest back.",
+    intents: ["take a photo", "take a selfie"],
+    description: "Capture a still photo from the live preview and store it durably (default the Camera folder in Pictures). delaySeconds (0-10) counts down first, as the self-timer does. An explicit filePath ends with .jpg or .png and must not already exist. Confirmed by reading the stored file's digest back.",
     inputSchema: photoSchema,
     enabled: () => this.model.cameraReady() && !this.model.countdown,
     timeoutMs: 30_000,
@@ -147,7 +176,7 @@ export class OsCameraApp extends OsAppShellBase {
 
   toggleRecording = command({
     id: "camera.recording.toggle", risk: "local-write",
-    description: "Start recording when idle, or stop and store the recording (default the Camera folder in Videos) when one is running; the same action as the record button. The recording is written to disk while it runs, so its length is limited only by free space (it fails with NO_SPACE when the disk is full). Confirmed by recorder state, or on stop by the stored file's digest (its size for a recording over 32 MB).",
+    intents: ["record a video of myself", "film with the camera"], description: "Start recording with sound (see camera.select-microphone) when idle, or stop and store the recording (default the Camera folder in Videos) when one is running; the same action as the record button. The recording is written to disk while it runs, so its length is limited only by free space (when the disk fills up, what was written is kept and the result says partial). Confirmed by recorder state, or on stop by the stored file's digest (its size for a recording over 32 MB).",
     inputSchema: empty,
     enabled: () => this.model.cameraReady() || this.model.isRecording(),
     timeoutMs: 30_000,
@@ -156,7 +185,7 @@ export class OsCameraApp extends OsAppShellBase {
 
   recordVideo = command({
     id: "camera.record-video", risk: "local-write", paths: { filePath: "write" },
-    description: "Record a WebM clip of 100 ms to 20 s from the live preview and store it durably (default the Camera folder in Videos). An explicit filePath must not already exist. Confirmed by reading the stored file's digest back.",
+    description: "Record a WebM clip, with sound (see camera.select-microphone), of 100 ms to 20 s from the live preview and store it durably (default the Camera folder in Videos). An explicit filePath must not already exist. If the camera goes away or the disk fills up before the end, what was recorded is saved and the result says endedEarly. Confirmed by reading the stored file's digest back.",
     inputSchema: recordSchema,
     enabled: () => this.model.cameraReady() && !this.model.isRecording(),
     timeoutMs: 30_000,
@@ -172,7 +201,7 @@ export class OsCameraApp extends OsAppShellBase {
   }, async (payload) => this.model.openCapture(payload?.filePath));
 
   copyCapture = command({
-    id: "camera.capture.copy", risk: "local-write", paths: { filePath: "read" },
+    id: "camera.capture.copy", risk: "local-write", everyday: true, paths: { filePath: "read" },
     description: "Copy a photo (as a picture) or video (as a file) this app took to the clipboard, to paste into a chat, an email or Files; the newest when filePath is omitted. The clipboard reads it back.",
     inputSchema: captureSchema,
     enabled: () => this.model.recent.length > 0,
@@ -195,21 +224,21 @@ export class OsCameraApp extends OsAppShellBase {
     verify: async (_payload, result) => {
           if (result?.trashed !== true) return { passed: false };
           try { await this.model.host.rpc("FileManagerRpc.getFileMetadata", { filePath: result.filePath }); return { passed: false, reason: "FILE_STILL_PRESENT" }; }
-          catch { return { passed: true, filePath: result.filePath }; }
+          catch (error) { return isAbsent(error) ? { passed: true, filePath: result.filePath } : { passed: false, reason: "FILE_STATE_UNKNOWN" }; }
         }
   }, async (payload) => this.model.trashCapture(payload?.filePath));
 
   // The title bar's Camera settings toggle, and the same panels the keys and the gallery button open.
   setPanel = command({
-    id: "camera.panel.set", overlaps: true, risk: "local-write",
+    id: "camera.panel.set", overlaps: true, risk: "local-write", everyday: true,
     description: "Show one panel over the preview: settings (resolution, shutter sound), keys (keyboard shortcuts) or gallery (recent photos and videos); none closes it. Verified by the panel shown.",
     inputSchema: { type: "object", properties: { panel: { type: "string", enum: ["none", "settings", "keys", "gallery"] } }, required: ["panel"], additionalProperties: false },
     verify: (payload) => ({ passed: (this.openPanel || "none") === payload.panel, panel: this.openPanel || "none" })
   }, async ({ panel }) => { this.showPanel(panel === "none" ? null : panel); return { panel: this.openPanel || "none" }; });
 
   /**
-   * The camera menu (each connected camera, then Refresh cameras) and the Camera settings
-   * toggle trail the title. The live, recording and saving pills stay on the preview.
+   * The camera menu (each connected camera, then Refresh cameras), in Video mode the microphone menu, and the Camera
+   * settings toggle trail the title. The live, recording and saving pills stay on the preview.
    */
   titlebarSpec() {
     const snap = () => this.model.snapshot();
@@ -224,6 +253,20 @@ export class OsCameraApp extends OsAppShellBase {
               checked: () => this.model.selectedDeviceId === device.id })),
             { id: "refresh", command: "camera.list-devices", label: "Refresh cameras", icon: "arrow-clockwise" }
           ] },
+        { id: "camera.microphone", kind: "menu", icon: "mic", showLabel: true, priority: 75,
+          hidden: () => this.model.settings.mode !== "video",
+          label: () => { const { choice, selectedLabel } = snap().microphone; return choice === "off" ? "No sound" : selectedLabel || "Microphone"; },
+          items: () => {
+            const { devices } = snap().microphone;
+            const row = (id, label, icon) => ({ id, command: "camera.select-microphone", input: { microphone: id }, label, icon,
+              checked: () => { const { choice, selectedId } = this.model.sound.snapshot(); return (choice === "device" ? selectedId : choice) === id; } });
+            return [
+              row("auto", "Microphone from Settings", "mic"),
+              ...devices.map((device, index) => row(device.id, device.label || this.t("Microphone {n}").replace("{n}", String(index + 1)), "mic")),
+              row("off", "No sound", "mic-mute"),
+              { id: "refresh", command: "camera.list-microphones", label: "Refresh microphones", icon: "arrow-clockwise" }
+            ];
+          } },
         { id: "camera.panel.settings", kind: "toggle", command: "camera.panel.set", input: () => ({ panel: this.openPanel === "settings" ? "none" : "settings" }),
           pressed: () => this.openPanel === "settings", icon: "sliders", label: "Camera settings", priority: 70 }
       ]
@@ -231,42 +274,52 @@ export class OsCameraApp extends OsAppShellBase {
   }
 
   static styles = `${OsAppShellBase.styles}
-    .camera-app { --cam-danger:#e5484d; --cam-live:#30a46c; width:100%; height:100%; display:grid; grid-template-rows:1fr auto; background:#000; color:var(--os-text-primary,var(--bs-body-color)); container-type:inline-size; overflow:hidden; }
+    .camera-app {
+      --cam-danger:#e5484d;
+      --cam-live:#30a46c;
+      width:100%; height:100%; display:grid; grid-template-rows:1fr auto; background:var(--os-scrim-color, #000); color:var(--os-text-primary,var(--bs-body-color)); container-type:inline-size; overflow:hidden; }
     .camera-app [hidden] { display:none !important; }
-    .camera-stage { position:relative; min-height:0; display:grid; place-items:center; overflow:hidden; background:#000; }
+    .camera-stage { position:relative; min-height:0; display:grid; place-items:center; overflow:hidden; background:var(--os-scrim-color, #000); }
     .camera-stage video { width:100%; height:100%; object-fit:contain; transition:transform var(--os-motion-duration-base,200ms) var(--os-motion-easing-standard,ease); }
     .camera-app.mirrored .camera-stage video { transform:scaleX(-1); }
     .camera-grid { position:absolute; inset:0; pointer-events:none; background:
-      linear-gradient(to right, transparent calc(33.333% - .5px), rgba(255,255,255,.35) calc(33.333% - .5px), rgba(255,255,255,.35) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), rgba(255,255,255,.35) calc(66.666% - .5px), rgba(255,255,255,.35) calc(66.666% + .5px), transparent calc(66.666% + .5px)),
-      linear-gradient(to bottom, transparent calc(33.333% - .5px), rgba(255,255,255,.35) calc(33.333% - .5px), rgba(255,255,255,.35) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), rgba(255,255,255,.35) calc(66.666% - .5px), rgba(255,255,255,.35) calc(66.666% + .5px), transparent calc(66.666% + .5px)); }
-    .camera-flash { position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; }
-    .camera-flash.go { animation:camera-flash 380ms ease-out; }
+      linear-gradient(to right, transparent calc(33.333% - .5px), color-mix(in srgb, var(--os-on-color, #fff) 35%, transparent) calc(33.333% - .5px), color-mix(in srgb, var(--os-on-color, #fff) 35%, transparent) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), color-mix(in srgb, var(--os-on-color, #fff) 35%, transparent) calc(66.666% - .5px), color-mix(in srgb, var(--os-on-color, #fff) 35%, transparent) calc(66.666% + .5px), transparent calc(66.666% + .5px)),
+      linear-gradient(to bottom, transparent calc(33.333% - .5px), color-mix(in srgb, var(--os-on-color, #fff) 35%, transparent) calc(33.333% - .5px), color-mix(in srgb, var(--os-on-color, #fff) 35%, transparent) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), color-mix(in srgb, var(--os-on-color, #fff) 35%, transparent) calc(66.666% - .5px), color-mix(in srgb, var(--os-on-color, #fff) 35%, transparent) calc(66.666% + .5px), transparent calc(66.666% + .5px)); }
+    .camera-flash { position:absolute; inset:0; background:var(--os-on-color, #fff); opacity:0; pointer-events:none; }
+    .camera-flash.go { animation:camera-flash var(--os-motion-duration-slow, 380ms) ease-out; }
     @keyframes camera-flash { 0% { opacity:.85; } 100% { opacity:0; } }
-    .camera-countdown { position:absolute; inset:0; display:grid; place-items:center; pointer-events:none; font-size:clamp(64px, 22cqi, 180px); font-weight:700; color:#fff; text-shadow:0 4px 24px rgba(0,0,0,.6); }
+    .camera-countdown { position:absolute; inset:0; display:grid; place-items:center; pointer-events:none; font-size:clamp(64px, 22cqi, 180px); font-weight:700; color:var(--os-on-color, #fff); text-shadow:0 4px 24px color-mix(in srgb, var(--os-scrim-color, #000) 60%, transparent); }
     .camera-countdown span { animation:camera-count 1s ease-out; }
     @keyframes camera-count { 0% { transform:scale(1.4); opacity:0; } 25% { transform:scale(1); opacity:1; } 100% { opacity:.85; } }
-    .camera-pills { position:absolute; inset-block-start:0; inset-inline-start:0; max-inline-size:100%; display:flex; align-items:center; gap:8px; padding:10px 12px; color:#fff; z-index:2; flex-wrap:wrap; pointer-events:none; }
-    .camera-pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:var(--os-radius-pill,999px); background:rgba(0,0,0,.5); font-size:var(--os-text-xs,12px); white-space:nowrap; }
+    .camera-pills { position:absolute; inset-block-start:0; inset-inline-start:0; max-inline-size:100%; display:flex; align-items:center; gap:8px; padding:10px 12px; color:var(--os-on-color, #fff); z-index:2; flex-wrap:wrap; pointer-events:none; }
+    .camera-pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:var(--os-radius-pill,999px); background:color-mix(in srgb, var(--os-scrim-color, #000) 50%, transparent); font-size:var(--os-text-xs,12px); white-space:nowrap; }
     .camera-pill i.dot { width:8px; height:8px; border-radius:50%; background:var(--cam-live); box-shadow:0 0 0 3px color-mix(in srgb, var(--cam-live) 35%, transparent); }
     .camera-saving i.bi { font-size:.85em; }
     .camera-rec i.dot { background:var(--cam-danger); box-shadow:none; animation:camera-blink 1s steps(2) infinite; }
     @keyframes camera-blink { 50% { opacity:.2; } }
+    .camera-notice { position:absolute; z-index:3; inset-inline:12px; inset-block-end:12px; margin-inline:auto; max-inline-size:560px; display:flex; align-items:center; gap:10px; padding:10px 10px 10px 14px; border:1px solid var(--os-border-color,rgba(255,255,255,.25)); border-radius:var(--os-radius-md,12px); background:var(--os-surface-1,#1c1c1f); color:var(--os-text-primary,#fff); box-shadow:var(--os-shadow-lg,0 8px 32px rgba(0,0,0,.5)); font-size:var(--os-text-sm,13px); line-height:1.4; }
+    .camera-notice span { flex:1; min-inline-size:0; overflow-wrap:anywhere; }
+    .camera-notice .camera-icon { flex:none; color:inherit; background:transparent; border-color:transparent; }
+    .camera-notice .camera-icon:hover { background:var(--os-hover-bg,#3a3a3f); }
+    .camera-shutter[data-cancel-timer] { place-items:center; color:var(--os-text-primary,#fff); font-size:calc(var(--os-text-base, 14px) * 1.86); }
+    .camera-shutter[data-cancel-timer]::after { content:none; }
+    .camera-shutter[data-cancel-timer]:hover { background:var(--os-hover-bg,#323238); }
     .camera-status { max-width:min(50cqi, 420px); overflow:hidden; text-overflow:ellipsis; }
-    .camera-icon { border:1px solid rgba(255,255,255,.25); border-radius:var(--os-radius-sm,8px); color:#fff; background:rgba(0,0,0,.45); min-height:34px; padding:6px 10px; cursor:pointer; font:inherit; transition:background var(--os-motion-duration-fast,120ms), transform var(--os-motion-duration-fast,120ms), border-color var(--os-motion-duration-fast,120ms); }
+    .camera-icon { border:1px solid color-mix(in srgb, var(--os-on-color, #fff) 25%, transparent); border-radius:var(--os-radius-sm,8px); color:var(--os-on-color, #fff); background:color-mix(in srgb, var(--os-scrim-color, #000) 45%, transparent); min-height:34px; padding:6px 10px; cursor:pointer; font:inherit; transition:background var(--os-motion-duration-fast,120ms), transform var(--os-motion-duration-fast,120ms), border-color var(--os-motion-duration-fast,120ms); }
     .camera-icon { display:inline-grid; place-items:center; min-width:34px; padding:6px; }
-    .camera-icon:hover { background:rgba(255,255,255,.18); border-color:rgba(255,255,255,.45); }
-    .camera-icon:active { transform:scale(.94); background:rgba(255,255,255,.28); }
+    .camera-icon:hover { background:color-mix(in srgb, var(--os-on-color, #fff) 18%, transparent); border-color:color-mix(in srgb, var(--os-on-color, #fff) 45%, transparent); }
+    .camera-icon:active { transform:scale(.94); background:color-mix(in srgb, var(--os-on-color, #fff) 28%, transparent); }
     .camera-icon[aria-pressed="true"] { background:color-mix(in srgb, var(--os-accent,#3b82f6) 70%, transparent); border-color:var(--os-accent,#3b82f6); }
     .camera-icon:focus-visible, .camera-shutter:focus-visible, .camera-record:focus-visible, .camera-mode:focus-visible, .camera-thumb:focus-visible, .camera-card button:focus-visible { outline:2px solid var(--os-accent,#3b82f6); outline-offset:2px; }
     .camera-icon[aria-disabled="true"], .camera-shutter[aria-disabled="true"], .camera-record[aria-disabled="true"] { opacity:.45; cursor:not-allowed; }
     .camera-card { position:absolute; z-index:3; inset-inline:16px; margin-inline:auto; max-width:440px; inset-block-start:50%; transform:translateY(-50%); display:grid; gap:12px; justify-items:center; text-align:center; padding:24px; border-radius:var(--os-card-radius,16px); background:var(--os-surface-1,#1c1c1f); color:var(--os-text-primary,#fff); box-shadow:var(--os-shadow-lg,0 12px 40px rgba(0,0,0,.5)); }
-    .camera-card > i { font-size:40px; color:var(--os-text-secondary,#aaa); }
+    .camera-card > i { font-size:calc(var(--os-text-base, 14px) * 2.86); color:var(--os-text-secondary,#aaa); }
     .camera-card p { margin:0; line-height:1.45; }
     .camera-card button, .camera-panel button { border:1px solid var(--os-border-color,rgba(255,255,255,.2)); border-radius:var(--os-button-radius,8px); padding:8px 16px; background:var(--os-accent,#3b82f6); color:var(--os-on-accent,#fff); cursor:pointer; font:inherit; transition:filter var(--os-motion-duration-fast,120ms), transform var(--os-motion-duration-fast,120ms); }
     .camera-card button:hover, .camera-panel button:hover { filter:brightness(1.1); }
     .camera-card button:active, .camera-panel button:active { transform:scale(.97); }
-    .camera-opening { position:absolute; z-index:1; display:grid; gap:10px; justify-items:center; color:rgba(255,255,255,.8); font-size:var(--os-text-sm,13px); }
-    .camera-opening i { font-size:36px; animation:camera-pulse 1.4s ease-in-out infinite; }
+    .camera-opening { position:absolute; z-index:1; display:grid; gap:10px; justify-items:center; color:color-mix(in srgb, var(--os-on-color, #fff) 80%, transparent); font-size:var(--os-text-sm,13px); }
+    .camera-opening i { font-size:calc(var(--os-text-base, 14px) * 2.57); animation:camera-pulse 1.4s ease-in-out infinite; }
     @keyframes camera-pulse { 50% { opacity:.35; } }
     .camera-panel { position:absolute; z-index:4; inset-block-start:12px; inset-inline-end:12px; width:min(340px, calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; padding:14px; border-radius:var(--os-radius-md,12px); background:var(--os-surface-1,#1c1c1f); color:var(--os-text-primary,#fff); box-shadow:var(--os-shadow-lg,0 12px 40px rgba(0,0,0,.5)); display:grid; gap:12px; animation:camera-panel-in var(--os-motion-duration-base,200ms) var(--os-motion-easing-decelerate,ease-out); }
     @keyframes camera-panel-in { from { opacity:0; transform:translateY(-6px); } }
@@ -274,7 +327,7 @@ export class OsCameraApp extends OsAppShellBase {
     .camera-panel label { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:var(--os-text-sm,13px); }
     .camera-panel select { border:1px solid var(--os-border-color,#444); border-radius:var(--os-radius-sm,8px); padding:6px 8px; background:var(--os-surface-2,#2a2a2e); color:inherit; font:inherit; }
     .camera-keys { display:grid; grid-template-columns:auto 1fr; gap:6px 12px; font-size:var(--os-text-sm,13px); margin:0; }
-    .camera-keys kbd { justify-self:start; padding:2px 7px; border-radius:6px; border:1px solid var(--os-border-color,#555); background:var(--os-surface-2,#2a2a2e); font-family:inherit; font-size:var(--os-text-xs,12px); }
+    .camera-keys kbd { justify-self:start; padding:2px 7px; border-radius:var(--os-radius-sm, 6px); border:1px solid var(--os-border-color,#555); background:var(--os-surface-2,#2a2a2e); font-family:inherit; font-size:var(--os-text-xs,12px); }
     .camera-gallery-list { display:grid; grid-template-columns:repeat(auto-fill, minmax(92px, 1fr)); gap:8px; }
     .camera-gallery-item { position:relative; display:grid; gap:4px; }
     .camera-gallery-item > button.camera-gallery-open { padding:0; aspect-ratio:4/3; border-radius:var(--os-radius-sm,8px); overflow:hidden; background:var(--os-surface-2,#2a2a2e); color:var(--os-text-secondary,#aaa); display:grid; place-items:center; border:2px solid transparent; }
@@ -293,7 +346,7 @@ export class OsCameraApp extends OsAppShellBase {
     .camera-thumb { width:48px; height:48px; border-radius:var(--os-radius-sm,10px); border:2px solid var(--os-border-color,#444); background:var(--os-surface-2,#232327); color:var(--os-text-secondary,#aaa); overflow:hidden; padding:0; cursor:pointer; display:grid; place-items:center; transition:transform var(--os-motion-duration-fast,120ms), border-color var(--os-motion-duration-fast,120ms); }
     .camera-thumb:hover { border-color:var(--os-accent,#3b82f6); transform:scale(1.05); }
     .camera-thumb:active { transform:scale(.95); }
-    .camera-thumb.pop { animation:camera-pop 420ms var(--os-motion-easing-spring,cubic-bezier(.3,1.6,.5,1)); }
+    .camera-thumb.pop { animation:camera-pop var(--os-motion-duration-slow, 420ms) var(--os-motion-easing-spring,cubic-bezier(.3,1.6,.5,1)); }
     @keyframes camera-pop { 0% { transform:scale(.4); } 100% { transform:scale(1); } }
     .camera-thumb img { width:100%; height:100%; object-fit:cover; }
     .camera-shutter, .camera-record { width:68px; height:68px; border-radius:50%; border:4px solid var(--os-text-primary,#fff); padding:4px; cursor:pointer; background:transparent; display:grid; place-items:center; transition:transform var(--os-motion-duration-fast,120ms); }
@@ -303,7 +356,7 @@ export class OsCameraApp extends OsAppShellBase {
     .camera-record::after { content:""; width:100%; height:100%; border-radius:50%; background:var(--cam-danger); transition:border-radius var(--os-motion-duration-base,200ms), transform var(--os-motion-duration-base,200ms); }
     .camera-record:hover::after { transform:scale(.92); }
     .camera-record:active { transform:scale(.94); }
-    .camera-record.active::after { border-radius:8px; transform:scale(.5); }
+    .camera-record.active::after { border-radius:var(--os-radius-md, 8px); transform:scale(.5); }
     .camera-app[data-mode="photo"] .camera-record, .camera-app[data-mode="video"] .camera-shutter { display:none; }
     .camera-app.recording .camera-modes, .camera-app.recording [data-switch] { visibility:hidden; }
     .camera-modes { justify-self:end; display:flex; gap:4px; padding:3px; border-radius:var(--os-radius-pill,999px); background:var(--os-surface-2,#232327); }
@@ -311,7 +364,7 @@ export class OsCameraApp extends OsAppShellBase {
     .camera-mode:hover { color:var(--os-text-primary,#fff); background:var(--os-hover-bg,#323238); }
     .camera-mode[aria-selected="true"] { background:var(--os-accent,#3b82f6); color:var(--os-on-accent,#fff); }
     .camera-limit { position:absolute; inset-inline:0; inset-block-end:0; height:3px; background:transparent; z-index:2; }
-    .camera-limit span { display:block; height:100%; width:0; background:var(--cam-danger); transition:width 300ms linear; }
+    .camera-limit span { display:block; height:100%; width:0; background:var(--cam-danger); transition:width var(--os-motion-duration-slow, 300ms) linear; }
     @container (max-width: 560px) {
       .camera-controls { grid-template-columns:1fr; justify-items:center; padding:10px 12px 12px; gap:10px; }
       .camera-quick, .camera-modes { justify-self:center; }
@@ -381,7 +434,23 @@ export class OsCameraApp extends OsAppShellBase {
     // to a detached <video>. Opening here and waiting would always time out on a real camera. camera.state reports
     // `opening` until the preview is live.
     this.model.open().catch(error => this.log.warn("Camera open failed", { code: error?.code, message: error?.message }));
+    this.model.showCutOff().catch(error => this.log.warn("Cut-off recordings not checked", { code: error?.code, message: error?.message }));
   }
+
+  // ---- closing while recording (UnsavedWorkGuard) -------------------------------------------------------------------
+  unsavedWork() {
+    const name = this.model.unfinishedRecording();
+    return name ? [{ id: "recording", title: name }] : [];
+  }
+
+  /** Closing, logging out and shutting down save the recording first, without a question. A cut or failed one keeps the window once, to say so. */
+  async settleUnsavedWork() {
+    if (!this.model.unfinishedRecording()) return;
+    const saved = await this.model.stopAndSave();
+    if (saved.partial) throw Object.assign(new Error("The recording was cut off"), { code: "RECORDING_CUT_OFF", forPerson: this.model.notice?.message });
+  }
+
+  async saveUnsavedWork() { await this.settleUnsavedWork(); return true; }
 
   template() {
     const t = key => escapeHtml(this.t(key));
@@ -395,9 +464,11 @@ export class OsCameraApp extends OsAppShellBase {
         <div class="camera-pills">
           <span class="camera-pill camera-live" data-live hidden title="${t("This app is using the camera")}"><i class="dot" aria-hidden="true"></i><span>${t("Camera on")}</span></span>
           <span class="camera-pill camera-rec" data-rec hidden><i class="dot" aria-hidden="true"></i><span data-rec-time>00:00</span></span>
+          <span class="camera-pill" data-silent role="status" hidden><i class="bi bi-mic-mute" aria-hidden="true"></i><span data-silent-text></span></span>
           <span class="camera-pill camera-saving" data-saving role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="${t("Saving video")}" hidden><i class="bi bi-hdd" aria-hidden="true"></i><span data-saving-text></span></span>
           <span class="camera-pill camera-status" role="status" aria-live="polite">${t("Starting camera…")}</span>
         </div>
+        <div class="camera-notice" data-notice role="alert" hidden><span data-notice-text></span><button class="camera-icon" data-notice-close title="${t("Dismiss")}" aria-label="${t("Dismiss")}"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
         <div class="camera-card" data-error role="alert" hidden>
           <i class="bi bi-camera-video-off" aria-hidden="true"></i>
           <p data-error-text></p>
@@ -438,6 +509,7 @@ export class OsCameraApp extends OsAppShellBase {
         <div class="camera-capture">
           <button class="camera-thumb" data-gallery title="${t("Recent photos and videos")} (O)" aria-label="${t("Recent photos and videos")}" aria-expanded="false"><i class="bi bi-images" aria-hidden="true"></i></button>
           <button class="camera-shutter" data-photo title="${t("Take photo")} (${t("Space")})" aria-label="${t("Take photo")}"></button>
+          <button class="camera-shutter" data-cancel-timer title="${t("Cancel timer")} (${t("Space")})" aria-label="${t("Cancel timer")}" hidden><i class="bi bi-x-lg" aria-hidden="true"></i></button>
           <button class="camera-record" data-record title="${t("Record video")} (R)" aria-label="${t("Record video")}"></button>
           <button class="camera-icon" data-switch title="${t("Switch camera")} (C)" aria-label="${t("Switch camera")}"><i class="bi bi-arrow-repeat" aria-hidden="true"></i></button>
         </div>
@@ -456,6 +528,8 @@ export class OsCameraApp extends OsAppShellBase {
     const record = this.q("[data-record]");
     human(photo); human(record);
     this.bindCommand(photo, { commandId: "camera.take-photo", input: () => ({ delaySeconds: this.model.settings.timerSeconds }) });
+    this.bindCommand(this.q("[data-cancel-timer]"), { commandId: "camera.timer.cancel" });
+    this.bindCommand(this.q("[data-notice-close]"), { commandId: "camera.notice.dismiss" });
     this.bindCommand(record, { commandId: "camera.recording.toggle" });
     this.bindCommand(this.q("[data-switch]"), { commandId: "camera.next-device" });
     this.bindCommand(this.q("[data-retry]"), { commandId: "camera.restart" });
@@ -540,11 +614,20 @@ export class OsCameraApp extends OsAppShellBase {
     this.q("[data-opening]").hidden = !(snap.opening && !snap.ready && !snap.error);
     const error = this.q("[data-error]");
     error.hidden = !snap.error;
-    this.q(".camera-status").hidden = Boolean(snap.error);   // the card already says it
+    this.q(".camera-status").hidden = Boolean(snap.error || snap.notice);   // the card or the notice already says it
     if (snap.error) this.q("[data-error-text]").textContent = this.t(snap.error.message);
     const countdown = this.q("[data-countdown]");
     countdown.hidden = !snap.countdown;
-    this.q("[data-photo]").setAttribute("aria-label", snap.countdown ? this.t("Cancel timer") : this.t("Take photo"));
+    this.q("[data-photo]").hidden = Boolean(snap.countdown);
+    this.q("[data-cancel-timer]").hidden = !snap.countdown;
+    const notice = this.q("[data-notice]");
+    notice.hidden = !snap.notice;
+    this.q("[data-notice-text]").textContent = snap.notice?.message || "";
+    const silent = snap.recording.active ? { none: "No microphone: recording without sound", off: "No sound", remote: "Sound from the microphone of the remote viewer", muted: "The microphone is muted in Settings", lost: "No sound" }[snap.recording.sound] : null;
+    this.q("[data-silent]").hidden = !silent;
+    if (silent) this.q("[data-silent-text]").textContent = this.t(silent);
+    this.titlebar?.sync();
+    this.unsavedWorkChanged?.();
     this.renderResolutionOptions(snap);
     this.renderLimit(snap.recording);
     this.renderSaving(snap.recording.saving);
@@ -718,13 +801,21 @@ export class OsCameraApp extends OsAppShellBase {
     }
   }
 
-  onGalleryClick(event) {
+  async onGalleryClick(event) {
     const button = event.target.closest?.("button[data-action]");
     const item = this.model.recent[Number(button?.closest(".camera-gallery-item")?.dataset.index)];
     if (!button || !item) return;
-    const commands = { open: this.openCapture, copy: this.copyCapture, folder: this.showCaptureInFiles, trash: this.trashCapture };
-    Promise.resolve(commands[button.dataset.action]?.({ filePath: item.filePath }))
-      .catch(error => { this.log.warn("Gallery action failed", { action: button.dataset.action, code: error?.code, message: error?.message }); this.model.say(`${this.t("That did not work")}: ${error?.message || ""}`); });
+    const action = button.dataset.action, input = { filePath: item.filePath };
+    try {
+      // A command runs only when it is called on its component: taken out into a list, it is refused.
+      if (action === "open") await this.openCapture(input);
+      else if (action === "copy") await this.copyCapture(input);
+      else if (action === "folder") await this.showCaptureInFiles(input);
+      else if (action === "trash") await this.trashCapture(input);
+    } catch (error) {
+      this.log.warn("Gallery action failed", { action, code: error?.code, message: error?.message });
+      this.model.announce("CAPTURE_ACTION_FAILED", this.t("That did not work. Try again."));
+    }
   }
 
   download(blob, name) {

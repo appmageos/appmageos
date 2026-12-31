@@ -1,7 +1,13 @@
 {
   "schemaVersion": 1, "id": "org.appmage.Camera", "kind": "app",
   "name": "Camera", "icon": "appmage-camera", "category": "Graphics",
-  "aliases": ["webcam", "video camera", "cam"], "pinned": false,
+  "aliases": ["webcam", "video camera", "cam"],
+  "searchWords": {
+    "es": ["cámara web", "webcam", "hacer foto", "selfie"],
+    "ar": ["كاميرا", "كاميرا الويب", "تصوير", "التقاط صورة"],
+    "ta": ["வெப்கேம்", "படம் எடு", "செல்ஃபி"],
+    "hi": ["वेबकैम", "फ़ोटो खींचना", "सेल्फ़ी"]
+  }, "pinned": false,
   "launch": {"mode": "component", "route": "/camera", "layout": "src/client/camera-layout.js",
     "component": {"module": "src/client/components/OsCameraApp.js", "export": "OsCameraApp"},
     "policy": "shared", "width": 960, "height": 720},

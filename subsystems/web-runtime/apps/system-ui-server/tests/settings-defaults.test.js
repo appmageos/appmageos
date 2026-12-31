@@ -26,7 +26,7 @@ async function service(defaults = { "desktop-behavior": NEW_BEHAVIOR }) {
   Object.assign(self, {
     dir, systemConfigDir, configDir, settingsCache: new Map(), log: { info() {}, warn() {}, error() {}, debug() {} },
     identity: { requireCurrentUser: () => user },
-    getCurrentUserConfigDir: () => configDir, chownToUser() {}, watchSettingsFile() {}, handleSettingsChanged: async () => {},
+    getCurrentUserConfigDir: () => configDir, chownToUser() {}, watchSettingsFile() {}, announceSettings() {}, ownRevisions: new Map(), applySettings: async () => ({ outcome: {} }),
     getGreeterSettings: async () => ({ theme: "light" }), saveGreeterSettings: async () => {},
   });
   return self;
@@ -135,5 +135,21 @@ test("updateSettingsStrict reads back the group with defaults applied", async ()
     assert.equal(out.snapGrid, "fine");
     assert.equal(out.rememberWorkspace, false);
     assert.deepEqual(await stored(self, "desktop-behavior"), { snapGrid: "fine" });
+  } finally { await rm(self.dir, { recursive: true, force: true }); }
+});
+
+test("Print Queue is in the launcher, also for someone whose stored list copied the old default", async () => {
+  const shipped = JSON.parse(await readFile(new URL("../src/server/defaults/launcher-apps.json", import.meta.url), "utf8"));
+  assert.equal(shipped.hidden.includes("org.appmage.PrintQueue"), false);
+  assert.equal(shipped.hidden.includes("org.appmage.OpenWith"), true);
+  const self = await service({ "launcher-apps": shipped });
+  try {
+    await writeFile(file(self, "launcher-apps"), JSON.stringify({ hidden: ["org.appmage.PrintQueue", ...shipped.hidden, "org.appmage.Chess"] }));
+    await self.applyChangedDefaults(user);
+    assert.deepEqual((await self.getSettings("launcher-apps", user)).hidden, [...shipped.hidden, "org.appmage.Chess"], "the person's own hidden app stays hidden");
+    // Hidden by the person afterwards: it stays hidden at the next start.
+    await self.saveSettings("launcher-apps", { hidden: ["org.appmage.PrintQueue"] }, user);
+    await self.applyChangedDefaults(user);
+    assert.deepEqual((await self.getSettings("launcher-apps", user)).hidden, ["org.appmage.PrintQueue"]);
   } finally { await rm(self.dir, { recursive: true, force: true }); }
 });

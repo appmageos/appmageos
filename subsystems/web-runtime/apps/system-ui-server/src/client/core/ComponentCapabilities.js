@@ -16,13 +16,24 @@ const EMPTY_INPUT = Object.freeze({ type: "object", additionalProperties: false 
 // as a local change, but a click can send or buy: risk: "outward"); it never lowers it.
 // humanOnly: true -- the person's own approval (Allow, Join, Always): the Assistant and stored
 // automations are refused where the press is dispatched (UiController; os-ui-controller §Human-only).
+// asksPerson: true -- called by the Assistant or an automation, a card asks a person each time (core/asks-person.js).
+// Every command that ends in an RPC method with that declaration says so too; the build compares them.
 // background: true -- its effect needs no window on screen (Media's playback.open: music plays in
 // the panel's media control). When the app has to be started for it, its window is created hidden;
 // the app opens only when the person asks for it (for example "play some focus music").
-const COMMAND_FIELDS = new Set(["id", "description", "inputSchema", "enabled", "verify", "timeoutMs", "intents", "evidence", "agent", "everyday", "risk", "humanOnly", "runsCode", "background", "paths", "destinations", "returns", "private", "overlaps"]);
+const COMMAND_FIELDS = new Set(["id", "description", "inputSchema", "enabled", "verify", "timeoutMs", "intents", "evidence", "agent", "everyday", "risk", "humanOnly", "asksPerson", "runsCode", "background", "paths", "destinations", "returns", "private", "overlaps", "sameAction", "loses", "localWhen"]);
 // paths, destinations -- which inputs name a file or an address, and how it is used: { filePath: "read",
 // "attachments[].path": "read", url: "fetch" }. The permission gates read them (app-spec §11.3.1).
-const DECLARED_INPUTS = { paths: ["read", "read-tree", "write", "write-tree", "none"], destinations: ["fetch", "none"] };
+// A path mode can add what follows from another input ("read-tree, write-tree if move"; server/permissions/DeclaredPaths.js
+// lists them all, and the catalogue generator refuses one it doesn't know).
+const DECLARED_INPUTS = { paths: ["read", "read-tree", "write", "write-tree", "write-into", "none"], destinations: ["fetch", "none"] };
+const declaredModeOf = (field, mode) => (field === "paths" && typeof mode === "string" ? mode.split(", ")[0] : mode);
+// sameAction: { "ChatRpc.saveDraft": "why" } -- the command and that RPC method are asked about differently, and why that
+// is right. The build compares them (scripts/lib/same-action.mjs); without a reason they carry the same class.
+// loses: { discardChanges: true } -- with these inputs it throws away what the person had, so it is asked about as
+// "destructive" (server/permissions/Loses.js).
+// localWhen: { lan: "not on" } -- an "outward" command that stays on this computer with these inputs, and then asks no
+// question (server/permissions/LocalWhen.js).
 // overlaps: true -- may run while another of the app's commands is still running, and does not hold others
 // back: for a command whose component settles overlap itself (the newest camera choice wins, a setting is
 // one assignment). Without it a command waits its turn (COMMAND_BUSY), so one that never finishes, such as
@@ -31,7 +42,14 @@ const DECLARED_INPUTS = { paths: ["read", "read-tree", "write", "write-tree", "n
 // apps and settings, and what it was given: never a title, a name or a text somebody else wrote. Without it
 // the answer counts as something that was read (app-spec §11.3.1).
 const DECLARED_RISKS = new Set(["read", "local-write", "outward", "destructive", "privileged"]);
-const STATE_FIELDS = new Set(["id", "description", "inputSchema", "subscribe"]);
+// private and returns: only a state that says both can be read by the Assistant (ApplicationContract.read, app-spec 11.3.3).
+const STATE_FIELDS = new Set(["id", "description", "inputSchema", "subscribe", "intents", "private", "returns"]);
+/** What keeps a state's declaration from counting, or null. `private`: a private kind, or { none: why it holds nothing private }. */
+function stateDeclarationProblem({ private: kind, returns }) {
+  const none = kind && typeof kind === "object" && !Array.isArray(kind) && Object.keys(kind).join() === "none" ? kind.none : null;
+  if (!(typeof kind === "string" && /^[a-z]+$/u.test(kind) && kind !== "none") && !(typeof none === "string" && none.trim().length >= 20)) return "private is the private kind it holds, or { none: \"why it holds nothing private\" }";
+  return ["own", "others"].includes(returns) ? null : "returns is \"own\" (our own words, numbers, what the person named) or \"others\" (titles, names and addresses somebody else wrote)";
+}
 
 function schemaSnapshot(value, depth = 0) {
   if (depth > 16) throw contractError("INVALID_SCHEMA", "Schema nesting exceeds limit");
@@ -79,6 +97,8 @@ function define(kind, metadata, callback) {
   if (copy.overlaps !== undefined && copy.overlaps !== true) throw contractError("INVALID_DEFINITION", "Capability overlaps may only be true");
   if (copy.everyday !== undefined && copy.everyday !== true) throw contractError("INVALID_DEFINITION", "Capability everyday may only be true");
   if (copy.humanOnly !== undefined && copy.humanOnly !== true) throw contractError("INVALID_DEFINITION", "Capability humanOnly may only be true");
+  if (copy.asksPerson !== undefined && copy.asksPerson !== true) throw contractError("INVALID_DEFINITION", "Capability asksPerson may only be true");
+  if (copy.asksPerson && (copy.everyday || copy.humanOnly)) throw contractError("INVALID_DEFINITION", "A command that asks a person each time is neither everyday nor human-only");
   if (copy.humanOnly && copy.everyday) throw contractError("INVALID_DEFINITION", "A human-only command is the person's approval; it cannot also be everyday");
   // runsCode: true -- the command runs arbitrary code (a terminal's input). It always asks the
   // person, even in Auto mode, so it is outward or worse and never everyday.
@@ -86,10 +106,27 @@ function define(kind, metadata, callback) {
   if (copy.runsCode && (copy.everyday || !["outward", "destructive", "privileged"].includes(copy.risk))) throw contractError("INVALID_DEFINITION", "A command that runs code is outward or worse, never everyday");
   if (copy.background !== undefined && copy.background !== true) throw contractError("INVALID_DEFINITION", "Capability background may only be true");
   for (const [field, modes] of Object.entries(DECLARED_INPUTS)) if (copy[field] !== undefined) {
-    if (!copy[field] || typeof copy[field] !== "object" || Array.isArray(copy[field]) || Object.values(copy[field]).some((mode) => !modes.includes(mode))) throw contractError("INVALID_DEFINITION", `Capability ${field} must name inputs with ${modes.join(", ")}`);
+    if (!copy[field] || typeof copy[field] !== "object" || Array.isArray(copy[field]) || Object.values(copy[field]).some((mode) => !modes.includes(declaredModeOf(field, mode)))) throw contractError("INVALID_DEFINITION", `Capability ${field} must name inputs with ${modes.join(", ")}`);
     copy[field] = Object.freeze({ ...copy[field] });
   }
-  if (copy.returns !== undefined && copy.returns !== "own") throw contractError("INVALID_DEFINITION", "Capability returns may only be \"own\"");
+  if (copy.loses !== undefined) {
+    if (!copy.loses || typeof copy.loses !== "object" || Array.isArray(copy.loses) || !Object.keys(copy.loses).length || Object.values(copy.loses).some((value) => !["string", "boolean"].includes(typeof value))) throw contractError("INVALID_DEFINITION", "Capability loses names inputs with a text, true or false");
+    copy.loses = Object.freeze({ ...copy.loses });
+  }
+  if (copy.localWhen !== undefined) {
+    if (copy.risk !== "outward" || !copy.localWhen || typeof copy.localWhen !== "object" || Array.isArray(copy.localWhen) || !Object.keys(copy.localWhen).length || Object.values(copy.localWhen).some((value) => ![true, false, "not on"].includes(value))) throw contractError("INVALID_DEFINITION", "Capability localWhen names yes/no inputs of an outward command with true, false or \"not on\"");
+    copy.localWhen = Object.freeze({ ...copy.localWhen });
+  }
+  if (copy.sameAction !== undefined) {
+    if (!copy.sameAction || typeof copy.sameAction !== "object" || Array.isArray(copy.sameAction) || Object.values(copy.sameAction).some((why) => typeof why !== "string" || why.trim().length < 20)) throw contractError("INVALID_DEFINITION", "Capability sameAction gives a reason for each RPC method it names");
+    copy.sameAction = Object.freeze({ ...copy.sameAction });
+  }
+  if (kind === "state" && (copy.private !== undefined || copy.returns !== undefined || copy.intents !== undefined)) {
+    const problem = stateDeclarationProblem(copy);
+    if (problem) throw contractError("INVALID_DEFINITION", `State ${copy.id}: ${problem}`);
+    if (typeof copy.private === "object") copy.private = Object.freeze({ ...copy.private });
+  }
+  if (kind === "command" && copy.returns !== undefined && copy.returns !== "own") throw contractError("INVALID_DEFINITION", "Capability returns may only be \"own\"");
   if (copy.agent !== undefined && copy.agent !== false) throw contractError("INVALID_DEFINITION", "Capability agent may only be false");
   if (copy.risk !== undefined && !DECLARED_RISKS.has(copy.risk)) throw contractError("INVALID_DEFINITION", "Capability risk must be read, local-write, outward, destructive or privileged");
   if (copy.risk !== undefined && copy.risk !== "local-write" && copy.everyday) throw contractError("INVALID_DEFINITION", "An everyday command is a local change; it cannot also be outward or worse");

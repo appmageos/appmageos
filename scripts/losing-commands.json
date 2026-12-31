@@ -1,0 +1,26 @@
+{
+  "about": "App commands that can discard or replace work and take no `document` (scripts/check-losing-commands.mjs). Written down when the rule came. Take a line out when its command takes `document`; add none.",
+  "exceptions": {
+    "Names one saved thing by its id, path or key, not the content of an open document": [
+      "appcenter.app.change", "appcenter.repository.remove", "calendar.calendar.delete", "calendar.event.delete", "contacts.change.decide",
+      "contacts.contact.delete", "contacts.contact.merge", "contacts.list.delete", "contacts.source.decide", "files.entry.delete", "files.entry.trash",
+      "machines.blueprint.delete", "machines.box.close", "machines.component.delete", "machines.component.reset", "machines.environment.delete",
+      "machines.image.delete", "machines.resource.delete", "machines.workload.delete", "phone.call.delete", "queue.remove", "scanner.page.remove",
+      "screenshot.delete", "studio.project.delete", "studio.render.delete", "task-manager.application.end", "task-manager.process.stop",
+      "task-manager.service.control", "task-manager.startup.remove", "terminal.tab.reset-title", "wallet.credential.delete", "wallet.database.remove"
+    ],
+    "What it can replace is a file named in the call; the permission question holds on to that file": [
+      "browser.bookmarks.export", "browser.page.save", "contacts.file.export", "draw.export.json", "draw.export.png", "files.archive.compress",
+      "files.archive.extract", "files.entry.rename", "office.sheets.new", "office.writer.make-docx"
+    ],
+    "Empties one list or view that the app has only once": [
+      "browser.data.clear", "browser.site-data.clear", "calculator.history.clear", "chat.voice.discard", "phone.history.clear", "queue.clear", "scanner.pages.drop", "terminal.scrollback.clear"
+    ],
+    "Is about an open picture, drawing or screenshot; its app gives no document reference yet": [
+      "photos.folder.trash"
+    ],
+    "Takes the document's own path and the version of the file on disk, which is what it gives up": [
+      "text-editor.disk-change.keep"
+    ]
+  }
+}

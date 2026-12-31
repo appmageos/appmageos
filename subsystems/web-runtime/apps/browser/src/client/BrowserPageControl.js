@@ -201,6 +201,18 @@ function pageAction(args) {
   if (["type", "click", "submit", "consent"].includes(args.action) && !args.dryRun && gate && gate.kind === "challenge" && gate.blocking)
     return { ok: false, code: "HUMAN_CHECK", error: HAND_OFF, humanCheck: gate };
 
+  if (args.action === "images") {
+    const seen = new Set(), images = [];
+    for (const el of all("img")) {
+      const url = el.currentSrc || el.src;
+      // Small ones are icons and tracking dots, not pictures.
+      if (!url || seen.has(url) || !visible(el) || el.naturalWidth < 32 || el.naturalHeight < 32) continue;
+      seen.add(url);
+      images.push({ url: url.length > 4000 ? null : url, description: clean(el.getAttribute("alt") || el.closest("figure")?.querySelector("figcaption")?.innerText, 160), width: el.naturalWidth, height: el.naturalHeight });
+    }
+    images.sort((a, b) => b.width * b.height - a.width * a.height);
+    return { ok: true, ...page(), total: images.length, images: images.slice(0, 40), untrusted: true };
+  }
   if (args.action === "read") {
     all("[data-appmage-ref]").forEach((el) => el.removeAttribute("data-appmage-ref"));
     const items = [];
@@ -310,10 +322,12 @@ function pageAction(args) {
     el.dispatchEvent(new Event("change", { bubbles: true }));
     return { ok: true, label: labelOf(el), value: el.value, expected: text, ...extra };
   };
+  // What is filled in for the person is theirs, like what they type: closing the tab asks first (shell tab_lifecycle.rs).
+  const written = (el, set) => { if (set.ok) (el.ownerDocument?.defaultView || globalThis.window)?.__appmageTyped?.(el); return set; };
   if (args.action === "type") {
     const found = locate({ ...args, onlyField: true }, ["field", "choice"]);
     if (found.error) return { ok: false, code: found.error, error: found.message };
-    return setValue(found.el, args.value, found.guessed);
+    return written(found.el, setValue(found.el, args.value, found.guessed));
   }
   // ASSIST-browserform: a whole form in one step (scene 6: "fill in the enquiry form ... and send
   // it" asked once per field and never got past the first). Each field is named by ref or words;
@@ -329,7 +343,7 @@ function pageAction(args) {
       const name = want.ref ? `ref ${want.ref}` : `"${want.text}"`;
       if (found.error) return { ok: false, code: found.error, error: `${name}: ${found.message}`, filled };
       const kind = kindOf(found.el);
-      const set = setValue(found.el, (kind === "checkbox" || kind === "radio") && typeof want.value === "string" && !/^(true|false|yes|no|on|off|checked|unchecked|0|1)$/i.test(want.value.trim()) ? true : want.value, false);
+      const set = written(found.el, setValue(found.el, (kind === "checkbox" || kind === "radio") && typeof want.value === "string" && !/^(true|false|yes|no|on|off|checked|unchecked|0|1)$/i.test(want.value.trim()) ? true : want.value, false));
       if (!set.ok) return { ...set, error: `${name}: ${set.error}`, filled };
       found.el.setAttribute("data-appmage-filled", "1");
       filled.push({ field: set.label || name, value: set.value, expected: set.expected, ...(found.ambiguous ? { ambiguous: found.ambiguous } : {}) });
@@ -475,6 +489,7 @@ export class BrowserPageControl {
   read(tabId, { query, maxChars = 4000, maxElements = 80 } = {}) {
     return this.run(tabId, { action: "read", query: query || null, maxChars, maxElements });
   }
+  images(tabId) { return this.run(tabId, { action: "images" }); }
   findLink(tabId, target) { return this.run(tabId, { action: "link", ...target }); }
   type(tabId, target, value) { return this.run(tabId, { action: "type", ...target, value }); }
   /** @param {{ref?: number, text?: string, value: string|boolean}[]} fields @param {string} [agree] an agreement box's words the person approved */

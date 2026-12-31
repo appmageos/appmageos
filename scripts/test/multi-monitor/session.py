@@ -164,7 +164,7 @@ def add_output(width, height):
     return next(iter(set(surfaces()) - before))
 
 
-def compositor(outputs, plugins="ipc ipc-rules"):
+def compositor(outputs, plugins="ipc ipc-rules", more=""):
     """Wayfire with these outputs from the start: [(mode, position, scale)], named HEADLESS-1, HEADLESS-2, ..."""
     http.server.ThreadingHTTPServer.allow_reuse_address = True
     threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 7070), Site).serve_forever, daemon=True).start()
@@ -173,6 +173,7 @@ def compositor(outputs, plugins="ipc ipc-rules"):
         f.write(f"[core]\nplugins = {plugins}\nbackground_color = 0 0 0 1\n")
         for i, (mode, position, scale) in enumerate(outputs, 1):
             f.write(f"\n[output:HEADLESS-{i}]\nmode = {mode}@60000\nposition = {position}\nscale = {scale}\n")
+        f.write(more)
     process = subprocess.Popen(["wayfire", "-c", RUN + "/wf.ini"], stdout=open(RUN + "/wayfire.log", "w"), stderr=subprocess.STDOUT)
     until(lambda: glob.glob(RUN + "/wayfire-*.socket"))
     os.environ["WAYLAND_DISPLAY"] = next(os.path.basename(p) for p in glob.glob(RUN + "/wayland-*") if not p.endswith(".lock"))
@@ -186,7 +187,7 @@ def finish(process):
         traceback.print_exc()
         failures += 1
     if failures or os.environ.get("VERBOSE"):
-        for name in ("shell.log", "wayfire.log"):
+        for name in filter(lambda log: os.path.exists(f"{RUN}/{log}"), ("shell.log", "wayfire.log")):
             sys.stdout.write(f"--- {name}\n" + "".join(open(f"{RUN}/{name}").readlines()[-60:]))
     process.terminate()
     sys.exit(1 if failures else 0)

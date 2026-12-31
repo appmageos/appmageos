@@ -113,6 +113,28 @@ class SystemUpdateTests(unittest.TestCase):
         self.assertEqual(self.eng._txn()["state"], "CHECKING")
         self.assertTrue(any(k == "status" for k, _ in self.svc.signals))
 
+    def test_an_update_whose_download_ended_does_not_wait_for_ever(self):
+        """The download is a task: it can be cancelled as one, and a shutdown cancels it too."""
+        from appmage_dbus_server import jobs
+        store = jobs.JobStore(pathlib.Path(self.tmp.name) / "jobs")
+        job = store.create(kind="download.desync-blob", owner_uid=0, title="t", message="m")["jobId"]
+        store.update(job, state="cancelled")
+        whole = store.path_for(job).read_text()
+
+        def after_a_tick():
+            self.eng._set_txn(state="TRANSFERRING_ROOT", rootJobId=job, targetVersion="0.4.0")
+            with mock.patch.object(jobs, "JobStore", lambda: store):
+                self.assertTrue(self.eng.pump())
+            return self.eng._txn()["state"]
+        self.assertEqual("CANCELLED", after_a_tick())
+        store.path_for(job).write_text("[]")
+        self.assertEqual("FAILED", after_a_tick())
+        store.path_for(job).unlink()
+        self.assertEqual("FAILED", after_a_tick())
+        store.path_for(job).write_text(whole)
+        with mock.patch.object(store, "get", side_effect=OSError(5, "Input/output error")):
+            self.assertEqual("TRANSFERRING_ROOT", after_a_tick())
+
     def test_mark_boot_result_detects_rollback(self):
         self.eng._set_txn(state="TRIAL_BOOT", targetVersion="0.2.1", releaseSequence=21)
         with mock.patch.object(self.eng, "_running_version", return_value="0.2.0"):
@@ -148,6 +170,22 @@ class SystemUpdateTests(unittest.TestCase):
             self.eng.mark_boot_result(None)
         self.assertEqual(self.eng._txn()["state"], "SUCCESS")
         self.assertEqual("system_update.keep_new_release", self.svc.log.event.call_args_list[0].args[1])
+
+    def test_a_preference_of_a_wrong_kind_is_refused_and_a_stored_one_counts_as_never_set(self):
+        defaults = json.loads(self.eng.get_preferences(None))["preferences"]
+        for bad in ("[]", "null", "no json", '{"checkAutomatically":"no"}', '{"onlyWhenIdle":1}', '{"maintenanceWindow":"02:00"}',
+                    '{"maintenanceWindow":{"start":"25:00","end":"05:00"}}', '{"maintenanceWindow":{"start":"02:00"}}'):
+            with self.subTest(bad):
+                with self.assertRaises(su.dbus.exceptions.DBusException) as refused:
+                    self.eng.set_preferences(bad, None)
+                self.assertIn("Invalid update preferences", str(refused.exception))
+                self.assertEqual(json.loads(self.eng.get_preferences(None))["preferences"], defaults)
+        for stored in ("[]", '"text"', '{"maintenanceWindow":3,"checkAutomatically":"no"}'):
+            su.PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            su.PREFS_FILE.write_text(stored)
+            self.assertEqual(json.loads(self.eng.get_preferences(None))["preferences"], defaults, stored)
+        window = {"start": "01:30", "end": "04:00"}
+        self.assertEqual(json.loads(self.eng.set_preferences(json.dumps({"maintenanceWindow": window}), None))["preferences"]["maintenanceWindow"], window)
 
     def test_preferences_roundtrip_defaults_preserved(self):
         self.eng.set_preferences(json.dumps({"downloadAutomatically": True}), None)
@@ -252,6 +290,14 @@ class DevImagePreviewTests(SystemUpdateTests):
         self.assertEqual(status["lastCheckError"], "unreachable")
         self.eng._set_txn(state="CHECKING", startedAt=su._now())
         self.assertEqual(json.loads(self.eng.update_status(None))["state"], "CHECKING", "a check in time is left alone")
+
+    def test_an_update_whose_download_never_began_is_ended(self):
+        self.eng._set_txn(state="PREPARING", startedAt=su._now())
+        self.eng.pump()
+        self.assertEqual(self.eng.state(), "PREPARING", "one that has just begun is left alone")
+        self.eng._set_txn(startedAt=su._now() - su.PREPARE_DEADLINE_MS - 1000)
+        self.eng.pump()
+        self.assertEqual(self.eng.state(), "FAILED")
 
     def test_downloads_have_a_connect_deadline(self):
         with mock.patch.object(su.subprocess, "run") as run:
@@ -363,6 +409,41 @@ class DevImagePreviewTests(SystemUpdateTests):
         self.assertIn("--preview", cmd)
         self.assertFalse(any("appmage-os-update-finalize@" in c for c in cmd))
         self.assertEqual(self.eng._txn()["state"], "VERIFYING")
+
+    def finalizing(self, unit, running="0.2.0", **txn):
+        self.eng._set_txn(**{"state": "VERIFYING", "transactionId": "1-0.2.1", "targetVersion": "0.2.1", "failureCode": None, **txn})
+        self.svc.run_command = mock.Mock(side_effect=unit if callable(unit) else lambda args, **_kw: unit if args[1] == "show" else "")
+        boot = pathlib.Path(self.tmp.name) / "boot"
+        boot.mkdir(exist_ok=True)
+        (boot / "appmageos_0.2.1+3-0.efi").touch()
+        with mock.patch.object(self.eng, "_boot_dir", return_value=(boot, "x")), \
+             mock.patch.object(self.eng, "_running_version", return_value=running):
+            self.eng.pump()
+        return self.eng._txn()["state"], sorted(path.name for path in boot.iterdir())
+
+    def test_a_verification_that_ended_without_a_result_fails_and_leaves_nothing_bootable(self):
+        for state in ("VERIFYING", "TRANSFERRING_VERITY"):
+            self.assertEqual(self.finalizing("ActiveState=inactive\nJob=0", state=state), ("FAILED", []))
+        self.assertEqual(self.finalizing("ActiveState=failed\nJob=0"), ("FAILED", []))
+
+    def test_a_result_that_arrives_while_the_worker_ends_counts(self):
+        for change in ({"state": "READY_TO_RESTART"}, {"transactionId": "2-0.2.1"}):
+            def show(args, change=change, **_kw):
+                if args[1] == "show":
+                    self.eng._set_txn(**change)
+                    return "ActiveState=inactive\nJob=0"
+                return ""
+            self.assertEqual(self.finalizing(show), (change.get("state", "VERIFYING"), ["appmageos_0.2.1+3-0.efi"]))
+
+    def test_a_verification_that_runs_or_waits_for_its_start_goes_on(self):
+        for unit in ("ActiveState=activating\nJob=7", "ActiveState=inactive\nJob=7", ""):
+            self.assertEqual(self.finalizing(unit), ("VERIFYING", ["appmageos_0.2.1+3-0.efi"]))
+
+    def test_an_update_that_was_committed_before_a_power_cut_counts_as_installed_once_it_runs(self):
+        self.assertEqual(self.finalizing("ActiveState=inactive\nJob=0", running="0.2.1")[0], "VERIFYING")
+        with mock.patch.object(self.eng, "_running_version", return_value="0.2.1"):
+            self.eng.mark_boot_result(None)
+        self.assertEqual(self.eng._txn()["state"], "SUCCESS")
 
     def test_verified_preview_stops_at_ready_and_arms_nothing(self):
         self.eng._set_txn(state="VERIFYING", preview=True, targetVersion="0.2.1", releaseSequence=21)
@@ -547,6 +628,51 @@ class TargetSlotTests(unittest.TestCase):
         self.assertEqual((txn["targetRootPartition"], txn["targetVerityPartition"]), ("/dev/sda5", "/dev/sda6"))
         # The running slot (the previous good release) is what the UKI prune keeps.
         self.assertEqual(prune.call_args.args[1]["root"], "/dev/sda2")
+
+
+class OtherDriveTests(unittest.TestCase):
+    """A second drive with AppMageOS, such as the stick it was installed from, is never written to. The rows are what
+    lsblk of util-linux 2.42 really prints for these columns: flat, no "children"."""
+
+    setUp = SystemUpdateTests.setUp
+    tearDown = SystemUpdateTests.tearDown
+    HASH = "ab" * 16 + "cd" * 16
+
+    def _pair(self, below_root, shape="flat", stick=True):
+        data, verity = su._halves(self.HASH)
+        def row(disk, number, ptype, uuid, separator=""):
+            return {"path": f"/dev/{disk}{separator}{number}", "parttype": ptype, "partuuid": uuid, "partlabel": "x", "size": "10G", "type": "part", "pkname": disk}
+        # The names sort so that the stick comes first, and its spare slots are the larger ones.
+        drives = {"nvme0n1": [row("nvme0n1", 2, R, data, "p"), row("nvme0n1", 3, V, verity, "p"), row("nvme0n1", 4, R, "0" * 8, "p"), row("nvme0n1", 5, V, "1" * 8, "p")]}
+        if stick:
+            drives = {"sda": [row("sda", 2, R, data), row("sda", 3, V, verity), row("sda", 4, R, "2" * 8), row("sda", 5, V, "3" * 8)], **drives}
+        tops = [{"path": f"/dev/{name}", "type": "disk", "pkname": None} for name in drives]
+        rows = [{**top, "children": drives[name]} for top, name in zip(tops, drives)] if shape == "tree" else \
+            [entry for top, name in zip(tops, drives) for entry in [top, *drives[name]]]
+        def run(args, **_kw):
+            self.assertIn("PKNAME", args[args.index("-o") + 1])
+            return mock.Mock(stdout=json.dumps({"blockdevices": rows}))
+        with mock.patch.object(su.subprocess, "run", side_effect=run), \
+             mock.patch.object(su, "_cmdline_roothash", return_value=self.HASH), \
+             mock.patch.object(su, "_root_partitions", return_value=below_root, create=True), \
+             mock.patch.object(su, "_blk_bytes", side_effect=lambda path: (12 if "sda" in path else 10) * GIB):
+            return self.eng._active_pair(), self.eng._inactive_pair()
+
+    def test_the_target_is_on_the_drive_the_system_runs_from(self):
+        nvme, stick = {"/dev/nvme0n1p2", "/dev/nvme0n1p3"}, {"/dev/sda2", "/dev/sda3"}
+        for shape in ("flat", "tree"):
+            with self.subTest(shape=shape):
+                active, target = self._pair(nvme, shape)
+                self.assertEqual((active["root"], active["verity"]), ("/dev/nvme0n1p2", "/dev/nvme0n1p3"))
+                self.assertEqual((target["root"], target["verity"]), ("/dev/nvme0n1p4", "/dev/nvme0n1p5"))
+                active, target = self._pair(stick, shape)
+                self.assertEqual((active["root"], target["root"], target["verity"]), ("/dev/sda2", "/dev/sda4", "/dev/sda5"))
+
+    def test_nothing_is_written_when_the_running_drive_cannot_be_told(self):
+        with self.assertRaisesRegex(RuntimeError, "told apart"):
+            self._pair(set())
+        active, target = self._pair(set(), stick=False)  # one drive needs no telling apart
+        self.assertEqual((active["root"], target["root"]), ("/dev/nvme0n1p2", "/dev/nvme0n1p4"))
 
 
 class FailureCodeTests(unittest.TestCase):

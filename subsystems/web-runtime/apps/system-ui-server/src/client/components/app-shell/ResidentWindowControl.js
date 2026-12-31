@@ -113,7 +113,7 @@ export class ResidentWindowControl {
   async quit() {
     await this._report({ gone: true });
     window.__appRequestClose = null;
-    window.AppMageWindow?.control?.("close");
+    window.AppMageWindow?.control?.("close", { confirmed: true }); // quitApp() asked about unsaved work
   }
 
   destroy() {

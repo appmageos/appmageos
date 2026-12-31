@@ -1,20 +1,30 @@
+import { ownerContext } from "../helpers/session-owner.js";
+import { cleanLayouts } from "../helpers/os-config/KeyboardLayout.js";
 import { applyColorScheme } from "../helpers/os-config/ColorScheme.js";
 import { describeStyles, matchStyle, looksLike, styleLabel } from "../helpers/os-config/DesktopStyle.js";
 import { DEFAULT_THEME_ID } from "../../client/core/ThemeUx.js";
 import { loadSettingsSchema, settingSpec, checkSettingValue, settingWaitsFor, readSettingValue, writeSettingValue } from "../helpers/os-config/SettingsSchema.js";
 import { available } from "../helpers/availability.js";
-import { changePanel, describePanels } from "../helpers/os-config/PanelLayout.js";
-import { BaseService, withFileLock, writeJsonAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { activePreset, changePanel, describePanels, placedOutputs } from "../helpers/os-config/PanelLayout.js";
+import { withMonitorChoice } from "../../client/core/MonitorPanels.js";
+import { workspaceMode } from "../../client/core/MonitorWorkspaces.js";
+import { DisplayTrial } from "../desktop/DisplayTrial.js";
+import { BaseService, withFileLock, writeJsonAtomic, savedOrInPlace, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { readSettingsObjectStrict } from "../helpers/strict-settings-read.js";
+import { keepUnreadable } from "../helpers/keep-unreadable.js";
 import { posixLocaleFor, languageCodeOf, formatsLocaleFor, systemFormatsFrom, systemLanguageFrom, FORMAT_CATEGORIES } from "../helpers/os-config/PosixLocale.js";
 import { execFile } from "node:child_process";
+import { notInHistory, refusePersonOnly } from "../helpers/person-only-settings.js";
+import { SETTINGS_OWNERS, undoInOwner } from "../helpers/settings-owners.js";
 import { HISTORY_FILE, addEntry, currentActor, currentThread, describeEntry, diffSettings, historyNote, plainNamesOf, recordableGroup, undoPatch, unrecordedKeys } from "../helpers/settings-history.js";
 import { isDeepStrictEqual } from "node:util";
 import { APPLIED_FILE, CHANGED_DEFAULTS, dropFrozenDefaults, storedSettings } from "../helpers/settings-defaults.js";
 import { mergeSettingsByKey, settingsConflict, settingsRevision } from "../helpers/settings-revision.js";
 import { sessionCommand } from "../helpers/session-command.js";
+import { SettingsApplier, applyRule, changedKeys, notInForce, putsBack, reasonAfterPutBack, settingsNotApplied } from "../helpers/settings-apply.js";
+import { notifySettingsNotApplied } from "../desktop/SettingsNotAppliedNotice.js";
 import fs from "node:fs";
-import { access, readdir, readFile, writeFile, mkdir, chown } from "node:fs/promises";
+import { access, readdir, readFile, writeFile, mkdir, chown, rm } from "node:fs/promises";
 
 async function fileExistsSafe(targetPath) {
   try {
@@ -33,13 +43,16 @@ async function readJsonSafe(targetPath) {
     return null;
   }
 }
-import os from "node:os";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { followSystemTimeZone } from "../helpers/system-time-zone.js";
 import { rememberSignInScale } from "../helpers/sign-in-scale.js";
 import { LoginScreenStore } from "../helpers/login-screen.js";
-import { monitorsFromDisplays } from "../desktop/DisplayLayouts.js";
+import { SignInPhotos } from "../helpers/sign-in-photo.js";
+import { MonitorPicture } from "../helpers/monitor-picture.js";
+import { monitorsFromDisplays, realDisplays } from "../desktop/DisplayLayouts.js";
+import { currentMonitors, followsWindow, isOwnScreen } from "../../client/core/DisplayArrangement.js";
+import { changeMonitor, describeMonitors, showsWhatWasAsked } from "../desktop/MonitorArrangement.js";
+import { serverText } from "../desktop/serverText.js";
 import { rescueWindows } from "../desktop/WindowRescue.js";
 
 /** The panels take their place on a changed monitor before windows are fitted beside them. */
@@ -56,6 +69,14 @@ function liveScale(displays) {
   return on ? Number(on.scale) || 1 : null;
 }
 
+/** What a structured answer adds when the save is not in force yet: nothing, or applied "pending" or "later". */
+/** Stored, but not known to work yet: never "verified". */
+const stillAtWork = (saved) => saved?.applied === "pending";
+const appliedLater = (saved) => (["pending", "later"].includes(saved?.applied) ? { applied: saved.applied } : {});
+
+/** Longer than a part may take to bring a setting into force (settings-apply.js gives up after a minute). */
+const TRY_ENDS_MS = 120_000;
+
 export default class OSConfigurationService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
@@ -65,9 +86,28 @@ export default class OSConfigurationService extends BaseService {
     this.settingsCache = new Map();
     // Who wants to hear that a settings group was saved (account sync), with who saved it.
     this.changeListeners = new Set();
+    // What brings a stored group into force besides the helpers bound to it (appliesSettings).
+    this.appliers = new Map();
+    this.applier = new SettingsApplier({ log: this.log });
+    // The revision this server itself put into each file: the file watcher tells other writers by it.
+    this.ownRevisions = new Map();
+    this.monitorPicture = new MonitorPicture(this);
   }
 
-  /** Call fn(name, settings, { by }) after each save; returns a function that stops it. */
+  /**
+   * fn(settings, { name, user, previous }) brings GROUP into force after each save, as a bound helper's onSettingsChanged
+   * does: it throws notInForce() when it can't (helpers/settings-apply.js). Returns a function that stops it.
+   */
+  appliesSettings(group, fn) {
+    if (!this.appliers.has(group)) this.appliers.set(group, new Set());
+    this.appliers.get(group).add(fn);
+    return () => this.appliers.get(group).delete(fn);
+  }
+
+  /** The question whether a display change of the Assistant stays. */
+  get displayTrial() { return this._displayTrial ||= new DisplayTrial(this, this.config?.displayTrial); }
+
+  /** Only hears that a group was saved; what must be in force uses appliesSettings(). Call fn(name, settings, { by, undone, removed, settled }) after each save (undone: the keys that went back because a slow part failed; removed: the keys it took out; settled: resolves to false when the change went back); returns a function that stops it. */
   onSettingsSaved(fn) {
     this.changeListeners.add(fn);
     return () => this.changeListeners.delete(fn);
@@ -100,20 +140,22 @@ export default class OSConfigurationService extends BaseService {
           }
         }
       }
+      // A display change nobody kept, left by a server that crashed while the desktop ran on.
+      if (this.contextManager?.get?.("osUser")) {
+        this.displayTrial.start(this.identity.requireCurrentUser()).catch((err) => this.log.warn("OSConfigurationService: an unkept display change was not looked for", { error: err?.message }));
+      }
     });
   }
 
-  /** Runs fn as the session's own user (uid >= 1000, not the greeter); otherwise as it is. */
+  /** Runs fn as the session's owner; on the login screen as it is. */
   runAsSessionOwner(fn) {
     if (this.contextManager?.get?.("osUser") || typeof this.contextManager?.run !== "function") return fn();
-    let info;
-    try { info = os.userInfo(); } catch { return fn(); }
-    if (!(info.uid >= 1000) || info.username === "greeter") return fn();
-    const osUser = { userId: `unix:${info.uid}`, username: info.username, uid: info.uid, gid: info.gid, home: info.homedir, shell: info.shell, roles: ["os:user"] };
-    return this.contextManager.run({ userId: osUser.userId, osUser, user: osUser, session: { userId: osUser.userId, user: osUser } }, fn);
+    const context = ownerContext();
+    return context ? this.contextManager.run(context, fn) : fn();
   }
 
   async onServerStop() {
+    await this._displayTrial?.stop();
     for (const helper of Object.values(this.helpers)) helper.onDestroy?.();
   }
 
@@ -162,7 +204,11 @@ export default class OSConfigurationService extends BaseService {
     return path.join(user.home, ...parts, ...segments);
   }
 
-  async getSettings(name, user = this.identity.requireCurrentUser()) {
+  /**
+   * One settings group as it applies to the person. "locale" also shows the system's clock settings, which a system service
+   * has to be started for when it was idle; who needs only the language or the formats passes `systemTime: false`.
+   */
+  async getSettings(name, user = this.identity.requireCurrentUser(), { systemTime = true } = {}) {
     if (!name) throw new Error("Settings name is required");
     
     // Redirect greeter configurations to default user
@@ -194,7 +240,7 @@ export default class OSConfigurationService extends BaseService {
         if (userSettings) {
           const merged = { ...defaults, ...userSettings };
           this.settingsCache.set(`${user?.username || 'default'}:${safeName}`, merged);
-        return safeName === "locale" ? this.withSystemTimeSettings(merged, userSettings) : merged;
+        return safeName === "locale" ? this.withSystemTimeSettings(merged, userSettings, systemTime) : merged;
         }
       } catch (err) {
         this.log.warn(`Failed to parse user settings file ${userPath}:`, err);
@@ -207,14 +253,14 @@ export default class OSConfigurationService extends BaseService {
     // still notices when another process creates the file.
     if (Object.keys(defaults).length > 0) {
       this.watchSettingsFile(safeName, userPath, user);
-      return safeName === "locale" ? this.withSystemTimeSettings(defaults, {}) : defaults;
+      return safeName === "locale" ? this.withSystemTimeSettings(defaults, {}, systemTime) : defaults;
     }
 
     return {};
   }
 
   /** OWN is what the person's file keeps (null: unknown, then the language is left as it is). */
-  async withSystemTimeSettings(settings, own = null) {
+  async withSystemTimeSettings(settings, own = null, systemTime = true) {
     // The installer writes the chosen language and formats for the whole system (LANG and LC_TIME in
     // /etc/locale.conf); until the person picks others here, that is what this group reads. The
     // login screen reads the same, so it is in the language chosen at install (TASK-897).
@@ -226,6 +272,7 @@ export default class OSConfigurationService extends BaseService {
       const language = needsLanguage ? systemLanguageFrom(conf) : "";
       if (language) settings = { ...settings, language };
     }
+    if (!systemTime) return settings;
     try {
       const service = await this.appServer.getService("SystemBusSettingsService");
       return { ...settings, ...(await service.getTimeSettings()) };
@@ -242,7 +289,17 @@ export default class OSConfigurationService extends BaseService {
       .map(u => u.username);
   }
 
+  /** The photos people chose to show on the sign-in screen (helpers/sign-in-photo.js). */
+  get signInPhotos() {
+    return this._signInPhotos || (this._signInPhotos = new SignInPhotos({ root1: () => this.appServer.getService("Root1ClientService") }));
+  }
+
+  /** The accounts the sign-in screen offers, each with its photo or null. */
   async getLoginUserRecords() {
+    return Promise.all((await this._loginUserRecords()).map(async (user) => ({ ...user, photo: await this.signInPhotos.url(user.uid) })));
+  }
+
+  async _loginUserRecords() {
     try {
       const homed = await this.appServer.getService("HomedUserService");
       // Forgot password with this computer's recovery key: administrators on an encrypted
@@ -373,24 +430,32 @@ export default class OSConfigurationService extends BaseService {
     return { ...defaults, ...(current || {}) };
   }
 
-  async updateSettingsStrict(name, update, user = this.identity.requireCurrentUser()) {
+  /** Whether the person's own file of this group is there: "kept", "none" or "unreadable". */
+  async storedState(name, user = this.identity.requireCurrentUser()) {
+    const file = path.join(this.getCurrentUserConfigDir(user), `${String(name).replace(/[^a-zA-Z0-9_-]/g, "")}.json`);
+    return readSettingsObjectStrict(file).then((own) => (own ? "kept" : "none"), () => "unreadable");
+  }
+
+  async updateSettingsStrict(name, update, user = this.identity.requireCurrentUser(), { onSaved = null } = {}) {
     if (typeof name !== "string" || !/^[a-zA-Z0-9_-]+$/.test(name) || name.length > 128 || typeof update !== "function")
       throw Object.assign(new Error("Invalid settings update"), { code: "INVALID_SETTINGS" });
     const userPath = path.join(this.getCurrentUserConfigDir(user), `${name}.json`);
-    return withFileLock(userPath, async () => {
+    const { stored, change } = await withFileLock(userPath, async () => {
       const current = await this.getSettingsStrict(name, user);
       const next = await update(structuredClone(current));
-      if (next === null) return structuredClone(current); // the update keeps the group as it is: nothing is written
+      if (next === null) return { stored: structuredClone(current) }; // the update keeps the group as it is: nothing is written
       if (!next || typeof next !== "object" || Array.isArray(next) || Buffer.byteLength(JSON.stringify(next)) > 1024 * 1024)
         throw Object.assign(new Error("Invalid settings object"), { code: "INVALID_SETTINGS" });
-      const snapshot = structuredClone(next);
-      await this._saveSettingsUnlocked(name, snapshot, user);
+      const snapshot = JSON.parse(JSON.stringify(next)); // as the file keeps it: without keys that have no value
+      const change = await this._storeUnlocked(name, snapshot, user);
       // The file keeps only chosen keys; compare the group as it reads (defaults applied).
       const defaults = await this._groupDefaults(name);
       const stored = { ...defaults, ...((await readSettingsObjectStrict(userPath)) || {}) };
       if (!isDeepStrictEqual(stored, { ...defaults, ...snapshot })) throw Object.assign(new Error("Settings readback differs from requested update"), { code: "VERIFICATION_FAILED" });
-      return structuredClone(stored);
+      return { stored: structuredClone(stored), change };
     });
+    if (change) { const saved = await this._inForce(change); onSaved?.(saved); }
+    return stored;
   }
 
   /**
@@ -402,15 +467,18 @@ export default class OSConfigurationService extends BaseService {
   async setAppearanceTheme(mode, user = this.identity.requireCurrentUser()) {
     if (mode !== "light" && mode !== "dark") throw Object.assign(new Error('mode must be "light" or "dark"'), { code: "INVALID_ARGS" });
     // Read and write under the group's lock, so a concurrent save is not overwritten.
-    let current = {};
+    let current = {}, saved = null;
     await this.updateSettingsStrict("appearance", (settings) => {
       current = structuredClone(settings);
       return settings.theme !== mode ? { ...settings, theme: mode } : null;
-    }, user);
+    }, user, { onSaved: (answer) => { saved = answer; } });
     const scheme = await applyColorScheme(this.appServer, mode);
-    if (!scheme.ok) this.log.warn("Colour scheme not applied", { mode, error: scheme.error });
+    if (!scheme.ok) {
+      this.log.warn("Colour scheme not applied", { mode, error: scheme.error });
+      throw settingsNotApplied("appearance", { reason: "APPS_NOT_TOLD", saved: true, cause: notInForce("APPS_NOT_TOLD", scheme.error) });
+    }
     const after = (await this.getSettings("appearance", user) || {}).theme || "light";
-    return { ok: after === mode, verified: after === mode, changed: current.theme !== mode, observed: { theme: after, apps: scheme.ok ? scheme.value : null } };
+    return { ok: after === mode, verified: after === mode && !stillAtWork(saved), changed: current.theme !== mode, observed: { theme: after, apps: scheme.value }, ...appliedLater(saved) };
   }
 
   /**
@@ -435,6 +503,7 @@ export default class OSConfigurationService extends BaseService {
     let checked = null;
     let current = {};
     let before;
+    let saved = null;
     await this.updateSettingsStrict(group, (settings) => {
       current = structuredClone(settings);
       if (spec.each && !(settings[spec.each] || []).length && live?.length) settings = { ...settings, [spec.each]: monitorsFromDisplays(live) };
@@ -442,28 +511,45 @@ export default class OSConfigurationService extends BaseService {
       checked = checkSettingValue(spec, value, before);
       if (checked.error || before === checked.value && !spec.live) return null;
       return writeSettingValue(spec, settings, key, checked.value);
-    }, user);
+    }, user, { onSaved: (answer) => { saved = answer; } });
     if (checked.error) return { ok: false, code: "INVALID_VALUE", error: `${spec.label} ${checked.error}.` };
     const changed = before !== checked.value;
     // A setting the screen shows is checked on the screen, not only in the file (the apply can fail).
-    const after = spec.live === "displays" ? liveScale(await this.getDisplays().catch(() => [])) : readSettingValue(spec, await this.getSettings(group, user) || {}, key);
+    const now = await this._liveSetting(spec, group, key, user);
+    const after = now.value;
     const verified = after === checked.value;
     // Saved, and said to take effect once the setting it needs is on. Not "pending":
     // that sent the model to switch the other one on unasked (2026-12-07 run 153529).
     const waitsOn = verified ? settingWaitsFor(spec, group, current, schema) : null;
-    return { ok: verified, verified, changed, setting: `${group}.${key}`, label: spec.label, observed: { value: after ?? null }, ...(changed ? { previous: before ?? null } : {}),
-      ...(!verified && spec.live ? { error: "Saved, but the screen does not show it." } : {}),
+    const result = { ok: verified, verified: verified && now.inForce !== null && !stillAtWork(saved), changed, setting: `${group}.${key}`, label: spec.label, observed: { value: after ?? null }, ...(changed ? { previous: before ?? null } : {}), ...(now.inForce !== undefined ? { inForce: now.inForce } : {}), ...appliedLater(saved),
+      ...(!verified && spec.live ? { error: spec.live === "power" ? "Saved, but it does not work now: this computer is not protected." : "Saved, but the screen does not show it." } : {}),
       ...(waitsOn ? { waitsOn, note: `Saved. It takes effect once ${waitsOn.label} is on, and ${waitsOn.label} is off now: say so. Turn ${waitsOn.label} on only if the person asked for that too.` } : {}) };
+    return group === "display" ? this.displayTrial.told(result) : result;
   }
 
   /** One user-facing setting's value, label and allowed values. */
   async getSetting(group, key, user = this.identity.requireCurrentUser()) {
     const spec = settingSpec(await loadSettingsSchema(), group, key);
     if (!spec) return { ok: false, code: "UNKNOWN_SETTING", error: `No setting ${group}.${key}.` };
-    const value = spec.live === "displays" ? liveScale(await this.getDisplays().catch(() => []))
-      : readSettingValue(spec, await this.getSettings(group, user) || {}, key);
-    return { setting: `${group}.${key}`, label: spec.label, value: value ?? null, type: spec.type, ...(spec.values ? { values: spec.values } : {}),
+    const { value, ...now } = await this._liveSetting(spec, group, key, user);
+    return { setting: `${group}.${key}`, label: spec.label, value: value ?? null, type: spec.type, ...now, ...(spec.values ? { values: spec.values } : {}),
       ...(spec.min !== undefined ? { min: spec.min, max: spec.max } : {}) };
+  }
+
+  /**
+   * A setting as it is now. The schema's `live` says where that is read: "displays" from the screens, "power" from what
+   * locks this computer. For "power", chosen is what is stored and inForce whether it works (null: not known).
+   */
+  async _liveSetting(spec, group, key, user) {
+    if (spec.live === "displays") return { value: liveScale(await this.getDisplays().catch(() => [])) };
+    const chosen = readSettingValue(spec, await this.getSettings(group, user) || {}, key);
+    if (spec.live !== "power") return { value: chosen };
+    const works = await this.appServer.getService("PowerService").then((power) => power.settingsInForce()).catch((error) => {
+      this.log.warn("What protects this computer was not read", { error: error?.message });
+      return { [key]: null };
+    });
+    const now = key in works ? works[key] : chosen;
+    return { value: now ?? chosen, chosen, inForce: now === null ? null : now === chosen };
   }
 
   /** The preset the desktop style implies (its theme's osPreset), as the panel reads it. */
@@ -475,26 +561,60 @@ export default class OSConfigurationService extends BaseService {
 
   /** The panels on screen now: where each sits, auto-hide, height and applets. */
   async getPanels(user = this.identity.requireCurrentUser()) {
-    return describePanels(await this.getSettings("panel", user) || {}, await this._themePreset(user));
+    return describePanels(await this.getSettings("panel", user) || {}, await this._themePreset(user), await this.placedOutputs(user));
+  }
+
+  /** The monitors that can have panels: [{ name, description, main }]. */
+  async placedOutputs(user = this.identity.requireCurrentUser()) {
+    return placedOutputs(await this.getDisplays().catch(() => []), await this.getSettings("display", user));
+  }
+
+  /** The monitor a request names, or { error } with the ones there are. */
+  async _outputNamed(name, user) {
+    const outputs = await this.placedOutputs(user);
+    const output = outputs.find((o) => o.name === name);
+    return output ? { output, outputs } : { error: `No display ${name}; displays: ${outputs.map((o) => o.name).join(", ") || "none"}` };
+  }
+
+  /**
+   * Which panels a monitor has ("same" as the main one, "none", or its "own", which start as a copy of what it shows)
+   * and whether its dock lists all windows or only that monitor's; read back.
+   */
+  async setMonitorPanels({ monitor, panels, dockWindows }, user = this.identity.requireCurrentUser()) {
+    const { output, outputs, error } = await this._outputNamed(monitor, user);
+    const invalid = error || (output.main && panels !== undefined ? `${monitor} is the main display: its panels are the ones set with setPanel` : null);
+    if (invalid) return { ok: false, code: "INVALID_VALUE", error: invalid };
+    const themePreset = await this._themePreset(user);
+    await this.updateSettingsStrict("panel", (current) => withMonitorChoice(current || {}, activePreset(current, themePreset), output, { panels, dockWindows }), user);
+    const after = describePanels(await this.getSettings("panel", user) || {}, themePreset, outputs.length > 1 ? outputs : [output, output]).monitors.find((m) => m.monitor === monitor);
+    const verified = (panels === undefined || after.panels === panels) && (dockWindows === undefined || after.dockWindows === dockWindows);
+    return { ok: verified, verified, ...after };
   }
 
   /**
    * Move the panel, auto-hide it, resize it, or add/remove an applet (clock, workspaces
    * ...), and read the result back the way the panel resolves it.
    */
-  async setPanel(change, user = this.identity.requireCurrentUser()) {
+  async setPanel({ monitor, ...change }, user = this.identity.requireCurrentUser()) {
+    const named = monitor === undefined ? {} : await this._outputNamed(monitor, user);
+    if (named.error) return { ok: false, code: "INVALID_VALUE", error: named.error };
+    const output = named.output?.main ? null : named.output || null;
     const themePreset = await this._themePreset(user);
     // Change and write under the group's lock, so a concurrent save is not overwritten.
-    let next = null;
+    let next = null, saved = null;
     await this.updateSettingsStrict("panel", (current) => {
-      next = changePanel(current || {}, themePreset, change);
+      next = changePanel(current || {}, themePreset, change, output);
       return next.error ? null : next.settings;
-    }, user);
+    }, user, { onSaved: (answer) => { saved = answer; } });
     if (next.error) return { ok: false, code: "INVALID_VALUE", error: next.error };
-    const after = describePanels(await this.getSettings("panel", user) || {}, themePreset).panels.find((p) => p.id === next.panel.id);
-    const want = describePanels(next.settings, themePreset).panels.find((p) => p.id === next.panel.id);
+    const shown = (settings) => {
+      const all = describePanels(settings || {}, themePreset, output ? [output, output] : []);
+      return (output ? all.monitors[0].ownPanels || [] : all.panels).find((p) => p.id === next.panel.id);
+    };
+    const after = shown(await this.getSettings("panel", user));
+    const want = shown(next.settings);
     const verified = Boolean(after) && JSON.stringify(after) === JSON.stringify(want);
-    return { ok: verified, verified, panel: after || null, ...(next.fromPreset !== "custom" ? { note: `The ${next.fromPreset} layout is now a custom layout (Settings > Dock & Panel can switch back).` } : {}) };
+    return { ok: verified, verified: verified && !stillAtWork(saved), panel: after || null, ...appliedLater(saved), ...(next.fromPreset !== "custom" ? { note: `The ${next.fromPreset} layout is now a custom layout (Settings > Dock & Panel can switch back).` } : {}) };
   }
 
   /** The current desktop style and the others there are (installed, or in App Center). */
@@ -522,6 +642,7 @@ export default class OSConfigurationService extends BaseService {
     }
     if (current.themeId === theme.id) return { ok: true, verified: true, changed: false, observed: { style: theme.id, name: theme.name, looksLike: looksLike(theme)[0] || null } };
     const fields = await this._styleFields(theme.id, current);
+    let saved = null;
     // Apply under the group's lock, so a concurrent save of other appearance keys is kept.
     await this.updateSettingsStrict("appearance", (settings) => {
       const next = { ...settings, ...fields };
@@ -530,9 +651,9 @@ export default class OSConfigurationService extends BaseService {
       // --os-icon-accent-default (or the mode default) applies until the person picks one again.
       delete next.iconAccent;
       return next;
-    }, user);
+    }, user, { onSaved: (answer) => { saved = answer; } });
     const after = (await this.getSettings("appearance", user) || {}).themeId;
-    return { ok: after === theme.id, verified: after === theme.id, changed: true, observed: { style: after, name: theme.name, looksLike: looksLike(theme)[0] || null } };
+    return { ok: after === theme.id, verified: after === theme.id && !stillAtWork(saved), changed: true, observed: { style: after, name: theme.name, looksLike: looksLike(theme)[0] || null }, ...appliedLater(saved) };
   }
 
   /** The appearance keys a desktop style sets: its tokens, GTK, icon and cursor themes and its accent. */
@@ -549,7 +670,8 @@ export default class OSConfigurationService extends BaseService {
 
   /**
    * Save a settings group. Without `expectedRevision` this is the legacy whole-document save and
-   * returns true. With it (settings-app.md "Saving settings and concurrent writers") the
+   * returns true when the settings are in force, { ok: true, applied: "pending" | "later" } when they are not yet, and
+   * throws SETTINGS_NOT_APPLIED when they are not (settings-app.md, "Stored is not yet in force"). With it (settings-app.md "Saving settings and concurrent writers") the
    * save is guarded: it writes only if the stored revision is still `expectedRevision`, otherwise it
    * merges the keys the caller changed (`settings` vs `base`) onto the stored document, and fails
    * with SETTINGS_CONFLICT when another writer changed one of those keys differently.
@@ -560,14 +682,14 @@ export default class OSConfigurationService extends BaseService {
     const userPath = path.join(this.getCurrentUserConfigDir(user), `${safeName}.json`);
     const snapshot = structuredClone(settings);
     if (expectedRevision === undefined || expectedRevision === null) {
-      return withFileLock(userPath, () => this._saveSettingsUnlocked(safeName, snapshot, user));
+      return this._inForce(await withFileLock(userPath, () => this._storeUnlocked(safeName, snapshot, user)));
     }
     if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot))
       throw Object.assign(new Error("Settings must be an object"), { code: "INVALID_SETTINGS" });
-    return withFileLock(userPath, async () => {
+    let merged = false;
+    const change = await withFileLock(userPath, async () => {
       const stored = await this._readStoredSettingsUnlocked(safeName, user);
       let next = snapshot;
-      let merged = false;
       if (stored.revision !== String(expectedRevision)) {
         if (!base || typeof base !== "object" || Array.isArray(base)) throw settingsConflict(safeName, [], stored.revision);
         const result = mergeSettingsByKey(base, snapshot, stored.settings);
@@ -575,10 +697,11 @@ export default class OSConfigurationService extends BaseService {
         next = result.merged;
         merged = true;
       }
-      await this._saveSettingsUnlocked(safeName, next, user);
-      const after = await this._readStoredSettingsUnlocked(safeName, user);
-      return { ok: true, revision: after.revision, settings: after.settings, merged };
+      return this._storeUnlocked(safeName, next, user);
     });
+    const saved = await this._inForce(change);
+    const after = await withFileLock(userPath, () => this._readStoredSettingsUnlocked(safeName, user));
+    return { ok: true, revision: after.revision, settings: after.settings, merged, ...(saved === true ? { applied: "now" } : saved) };
   }
 
   /** A settings group with the revision of its stored file. */
@@ -608,27 +731,45 @@ export default class OSConfigurationService extends BaseService {
     return { settings, own: file || {}, revision: settingsRevision(text) };
   }
 
-  async _saveSettingsUnlocked(name, settings, user) {
+  /** Store a group and start to bring it into force. Call with the group's lock held, then _inForce() with the lock free: a slow part never keeps others from reading. */
+  async _storeUnlocked(name, settings, user) {
     if (!name || !settings) throw new Error("Settings name and payload are required");
     const safeName = String(name).replace(/[^a-zA-Z0-9_-]/g, "");
     const userPath = path.join(this.getCurrentUserConfigDir(user), `${safeName}.json`);
 
     await mkdir(path.dirname(userPath), { recursive: true });
     // The file being replaced: what the file already keeps, and the change to undo.
-    const storedBefore = await readSettingsObjectStrict(userPath).catch(() => null);
+    const storedBefore = await readSettingsObjectStrict(userPath).catch(() => this._keepUnreadable(userPath, user));
     const defaults = await this._groupDefaults(safeName);
+    // Read while the screens still show what was there before.
+    const tried = safeName === "display" ? await this.displayTrial.saving(storedBefore, settings, user) : null;
     // Callers pass the whole group (defaults included); the file keeps only what was chosen.
     const toStore = storedSettings(settings, storedBefore, defaults);
-    await writeJsonAtomic(userPath, toStore);
+    const helpers = this.findHelpersByBinding(safeName);
+    let confirmed;
+    const trying = this._tries(safeName, changedKeys({ ...defaults, ...toStore }, { ...defaults, ...(storedBefore || {}) }));
+    try {
+      refusePersonOnly(safeName, { ...defaults, ...(storedBefore || {}) }, { ...defaults, ...toStore });
+      // A helper can refuse what the computer cannot do: then nothing is written, and the save says why.
+      for (const helper of helpers) await helper.beforeSettingsSaved?.(settings, { user });
+      // In place without the disk's confirmation is saved: everything that follows the file runs, or the screen and the file disagree.
+      confirmed = await savedOrInPlace(writeJsonAtomic(userPath, toStore));
+    } catch (error) {
+      trying.end(false);
+      for (const helper of helpers) await helper.settingsNotSaved?.().catch((failed) => this.log.warn("Not saved, and still shown", { group: safeName, error: failed?.message }));
+      await tried?.failed();
+      throw error?.notInForce ? settingsNotApplied(safeName, { reason: error.code, saved: false, cause: error }) : error;
+    }
     this.chownToUser(userPath, user);
     // The group as it now reads. Histories compare what the group read before and after, so a
     // first save does not record every default as a change "by you".
     settings = settings && typeof settings === "object" && !Array.isArray(settings) ? { ...defaults, ...toStore } : settings;
-    if (recordableGroup(safeName)) await this._recordSettingsChange(safeName, { ...defaults, ...(storedBefore || {}) }, settings, user);
+    const previous = { ...defaults, ...(storedBefore || {}) };
     this.watchSettingsFile(safeName, userPath, user);
     this.settingsCache.set(`${user?.username || 'default'}:${safeName}`, settings);
     this.log.info(`OSConfigurationService: Saved settings '${safeName}'`);
     const revision = settingsRevision(await readFile(userPath, "utf8").catch(() => null));
+    this.ownRevisions.set(userPath, revision);
 
     // Proactively sync appearance theme changes to the system greeter settings
     if (safeName === "appearance" && settings && settings.theme) {
@@ -642,23 +783,148 @@ export default class OSConfigurationService extends BaseService {
       }
     }
 
-    // systemd-timedated remains the policy and state owner; do not duplicate
-    // timezone mutation in Root1 or a shell subprocess.
-    if (safeName === "locale" && settings && settings.timezone) {
-      try {
-        const systemSettings = await this.appServer.getService("SystemBusSettingsService");
-        await systemSettings.setTimezone(settings.timezone);
-        await systemSettings.setNtp(settings.ntp !== false);
-        // The Assistant, notifications and other server-side times follow at once (no restart).
-        followSystemTimeZone(settings.timezone);
-      } catch (error) {
-        this.log.error(`Failed to set system timezone: ${error.message}`);
-      }
+    const removed = Object.keys(previous).filter((key) => settings?.[key] === undefined);
+    this.announceSettings(safeName, settings, revision, { removed, settled: trying.settled });
+    // Started here, so the parts get two saves in the order in which they were stored.
+    const applying = this.applySettings(safeName, settings, { user, previous });
+    // Whether a display change needs the person's yes is settled before the next one may start: it notes what to go back to.
+    if (tried) await ((await applying).outcome?.reason ? tried.failed() : tried.done());
+    return { group: safeName, user, userPath, revision, storedBefore, previous, settings, confirmed, applying, trying };
+  }
+
+  /** These keys of a group hold a value that can still go back. end(stays) settles it; a try nobody ends stays after TRY_ENDS_MS, or the group would never be synced again. */
+  _tries(group, keys) {
+    const all = this.unsettled ||= new Map();
+    if (!all.has(group)) all.set(group, new Set());
+    const one = { keys };
+    one.settled = new Promise((resolve) => { one.end = (stays) => { clearTimeout(one.timer); all.get(group).delete(one); resolve(stays); }; });
+    all.get(group).add(one);
+    one.timer = setTimeout(() => {
+      this.log.warn("A settings change was never settled; it counts as kept", { group, keys });
+      one.end(true);
+    }, this.config?.tryEndsMs ?? TRY_ENDS_MS);
+    one.timer.unref?.();
+    return one;
+  }
+
+  /** The keys of a group whose value can still go back, and when all of them are settled. */
+  unsettledSettings(group) {
+    const tries = [...(this.unsettled?.get(group) || [])];
+    return { keys: new Set(tries.flatMap(({ keys }) => keys)), settled: Promise.all(tries.map(({ settled }) => settled)) };
+  }
+
+  /** The answer of a save, once its change is in force, still at work after the group's time, or refused (it throws). */
+  async _inForce(change) {
+    const { group: safeName, confirmed, trying } = change;
+    const { outcome, finished } = await change.applying.catch((error) => { trying.end(true); throw error; });
+    if (outcome?.reason) {
+      const back = putsBack(safeName, outcome.reason) && await this._putBack(change);
+      trying.end(!back);
+      if (!back) await this._recordChange(change);
+      throw await this._refused(change, outcome, back);
     }
+    if (outcome) trying.end(true);
+    await this._recordChange(change);
+    if (!outcome) finished.then((late) => this._appliedLate(change, late)).finally(() => trying.end(true)).catch((error) => this.log.error("The end of a slow setting was not told", { group: safeName, error: error?.message }));
+    if (confirmed && outcome && !outcome.later) return true;
+    return { ok: true, applied: !outcome ? "pending" : outcome.later ? "later" : "now", ...(confirmed ? {} : { notConfirmed: true }) };
+  }
 
-    await this.handleSettingsChanged(safeName, settings, user, revision);
+  /** The change goes into the history once it is in force, or stays although a part missed it; one that was put back never does. */
+  async _recordChange(change) {
+    const { group, previous, settings, user } = change;
+    if (recordableGroup(group)) change.entryId = await this._recordSettingsChange(group, previous, settings, user);
+  }
 
-    return true;
+  /**
+   * Bring a stored group into force: its bound helpers, then what services gave with appliesSettings().
+   * @returns {Promise<{ outcome: null | { later?: string, reason?: string, cause?: Error }, finished: Promise<object> }>} see SettingsApplier
+   */
+  applySettings(group, settings, { user, previous }) {
+    const context = { name: group, user, previous };
+    // As the person, also when a timer or another service made the change: a part that reads other settings has no request to go by.
+    return this.applier.apply(group, [
+      ...this.findHelpersByBinding(group).filter((helper) => typeof helper.onSettingsChanged === "function").map((helper) => () => helper.onSettingsChanged(settings, context)),
+      ...[...(this.appliers.get(group) || [])].map((fn) => () => fn(settings, context)),
+    ].map((part) => () => this.runAsSessionOwner(part)));
+  }
+
+  /** The error that says what became of a change that was refused: stored, back, or back and not in force either. */
+  async _refused({ group, previous }, { reason, cause }, back) {
+    if (!back) return settingsNotApplied(group, { reason, saved: true, cause });
+    const { outcome, finished } = await back.applying;
+    // The earlier value is still being applied: its end is told like any other late one.
+    if (!outcome) finished.then(async (late) => {
+      if (late.reason && await this._stillHeld(back)) await this.tellNotApplied(settingsNotApplied(group, { reason: late.reason, saved: false, neither: true, cause: late.cause }).details);
+    }).catch((error) => this.log.error("The end of an earlier setting was not told", { group, error: error?.message }));
+    return settingsNotApplied(group, { reason: reasonAfterPutBack(reason, previous, outcome), saved: false, neither: Boolean(outcome?.reason), cause });
+  }
+
+  /** Those of KEYS that still hold what a change stored: somebody may have saved the group since. */
+  static heldKeys(keys, stored, settings) { return keys.filter((key) => isDeepStrictEqual(stored[key], settings[key])); }
+
+  async _stillHeld({ group, user, keys, settings }) {
+    const now = await this.getSettingsStrict(group, user).catch(() => null);
+    return Boolean(now) && OSConfigurationService.heldKeys(keys, now, settings).length > 0;
+  }
+
+  /**
+   * Not in force: what this change set goes back, in the file, on every surface and in the parts that did take it over.
+   * What somebody saved since stays, also in the same group. False: nothing of the change is left, or the disk refuses.
+   * @returns {Promise<false | { keys: string[], settings: object, applying: Promise<object> }>} applying: how the earlier values come into force (applySettings)
+   */
+  async _putBack({ group, user, userPath, storedBefore, previous, settings }, { late = false } = {}) {
+    return withFileLock(userPath, async () => {
+      const defaults = await this._groupDefaults(group);
+      let next, keys, now;
+      try {
+        const stored = (await readSettingsObjectStrict(userPath)) || {};
+        now = { ...defaults, ...stored };
+        keys = OSConfigurationService.heldKeys(changedKeys(settings, previous), now, settings);
+        if (!keys.length) return false;
+        next = { ...stored };
+        for (const key of keys) if (storedBefore && key in storedBefore) next[key] = storedBefore[key]; else delete next[key];
+        if (storedBefore || Object.keys(next).length) { await savedOrInPlace(writeJsonAtomic(userPath, next)); this.chownToUser(userPath, user); }
+        else await rm(userPath, { force: true });
+      } catch (error) {
+        this.log.error("The earlier setting could not be stored again", { group, error: error?.message });
+        return false;
+      }
+      const back = { ...defaults, ...next };
+      const revision = settingsRevision(await readFile(userPath, "utf8").catch(() => null));
+      this.ownRevisions.set(userPath, revision);
+      this.settingsCache.set(`${user?.username || "default"}:${group}`, back);
+      this.announceSettings(group, back, revision, { undone: late ? keys : undefined });
+      // The volumes of the sound system may be newer than the file: they are left alone.
+      const applying = applyRule(group).applyAgain === false ? Promise.resolve({ outcome: {}, finished: Promise.resolve({}) }) : this.applySettings(group, back, { user, previous: now });
+      return { group, user, keys, now, settings: back, applying };
+    });
+  }
+
+  /** How a setting ended that was still being applied when its save answered. A later save of something else in the group changes nothing about it. */
+  async _appliedLate(change, outcome) {
+    if (!outcome.reason) return;
+    const { group, user } = change;
+    if (!await this._stillHeld({ ...change, keys: changedKeys(change.settings, change.previous) })) return; // chosen anew since: that save has its own answer
+    const back = putsBack(group, outcome.reason) && await this._putBack(change, { late: true });
+    change.trying.end(!back);
+    // The history has the change already: it counts as undone, so "undo" does not bring it back.
+    if (back && change.entryId) await historyNote.run({ by: "system", undoOf: change.entryId }, () => this._recordSettingsChange(group, back.now, back.settings, user));
+    await this.tellNotApplied((await this._refused(change, outcome, back)).details);
+  }
+
+  /** For a change whose answer nobody waits for (a slow part, a key press, a file another program wrote): the open Settings page and a notification say it. */
+  async tellNotApplied(details) {
+    this.appServer?.io?.emit?.("settings-not-applied", details);
+    try { await notifySettingsNotApplied({ appServer: this.appServer, details, translate: serverText }); }
+    catch (error) { this.log.warn("The notice of a setting that is not in force failed", { ...details, error: error?.message }); }
+  }
+
+  /** A settings file that can't be read is about to be replaced: a copy is kept. Without that nothing is saved. */
+  async _keepUnreadable(userPath, user) {
+    const kept = await keepUnreadable(userPath, { own: (made) => this.chownToUser(made, user) });
+    this.log.warn("A settings file could not be read; a copy was kept", { file: path.basename(kept) });
+    return null;
   }
 
   /** A group's shipped defaults (src/server/defaults/<group>.json), {} when it has none. */
@@ -692,7 +958,7 @@ export default class OSConfigurationService extends BaseService {
           const stored = await readSettingsObjectStrict(userPath);
           const result = dropFrozenDefaults(stored, groupChanges, history);
           if (result.next) {
-            await writeJsonAtomic(userPath, result.next);
+            await savedOrInPlace(writeJsonAtomic(userPath, result.next));
             this.chownToUser(userPath, user);
             this.settingsCache.set(`${user?.username || 'default'}:${group}`, { ...(await this._groupDefaults(group)), ...result.next });
           }
@@ -706,7 +972,7 @@ export default class OSConfigurationService extends BaseService {
       }
     }
     if (done.length) {
-      await writeJsonAtomic(appliedPath, { version: 1, applied: [...applied, ...done] });
+      await savedOrInPlace(writeJsonAtomic(appliedPath, { version: 1, applied: [...applied, ...done] }));
       this.chownToUser(appliedPath, user);
     }
     return { applied: done, dropped };
@@ -721,7 +987,7 @@ export default class OSConfigurationService extends BaseService {
     try {
       const schema = await loadSettingsSchema().catch(() => ({}));
       const spec = schema.groups?.[group] || {};
-      const changes = diffSettings(before, after, { internal: unrecordedKeys(spec) });
+      const changes = diffSettings(before, after, { internal: { ...unrecordedKeys(spec), ...notInHistory(group) } });
       if (!changes.length) return;
       const { labels, names } = plainNamesOf(spec);
       // A desktop style is named as people ask for it: the system it looks like ("Windows"), else its title.
@@ -735,13 +1001,14 @@ export default class OSConfigurationService extends BaseService {
         const stored = (await readJsonSafe(file)) || {};
         let entries = addEntry(stored.entries, { group, changes, by: note?.by || currentActor(), undoOf: note?.undoOf || null, labels, names, thread: currentThread() });
         if (note?.undoOf) entries = entries.map((e) => (e.id === note.undoOf ? { ...e, undone: true } : e));
-        await writeJsonAtomic(file, { version: 1, entries });
+        await savedOrInPlace(writeJsonAtomic(file, { version: 1, entries }));
         this.chownToUser(file, user);
         return entries[0] || null;
       });
       // A change the Assistant made, for the desktop's action strip (its Undo) and
       // the Settings row it changed.
-      if (latest?.by === "assistant") this.appServer.io?.emit("assistant:settings-change", describeEntry(latest));
+      if (["assistant", "automation"].includes(latest?.by)) this.appServer.io?.emit("assistant:settings-change", describeEntry(latest));
+      return latest?.id || null;
     } catch (error) {
       this.log.warn("OSConfigurationService: settings change not recorded", { group, error: error?.message });
     }
@@ -780,7 +1047,7 @@ export default class OSConfigurationService extends BaseService {
     // (2026-12-07 test laptop, g.undo2.nothing-said: "Done."; uiFontSize: a refused change, then an
     // unrelated text size was "put back to 18").
     const thread = currentThread();
-    const mine = (e) => !thread || (e.by === "assistant" && e.thread === thread);
+    const mine = (e) => !thread || (["assistant", "automation"].includes(e.by) && e.thread === thread);
     const entry = id ? entries.find((e) => e.id === id)
       : redo ? entries.find((e) => e.undoOf && !e.undone && mine(e))
       : entries.find((e) => !e.undone && !e.undoOf && mine(e));
@@ -792,7 +1059,10 @@ export default class OSConfigurationService extends BaseService {
     const safeName = String(entry.group).replace(/[^a-zA-Z0-9_-]/g, "");
     const userPath = path.join(this.getCurrentUserConfigDir(user), `${safeName}.json`);
     const by = currentActor();
-    const outcome = await withFileLock(userPath, async () => {
+    let change = null;
+    const owner = Object.hasOwn(SETTINGS_OWNERS, safeName) ? SETTINGS_OWNERS[safeName] : null;
+    const outcome = owner ? await historyNote.run({ undoOf: entry.id, by }, async () => undoInOwner(owner, await this.appServer.getService(owner.service), entry, user))
+      : await withFileLock(userPath, async () => {
       // The history holds the group as it read (defaults applied), and so is undone against that.
       const current = { ...(await this._groupDefaults(safeName)), ...((await readSettingsObjectStrict(userPath)) || {}) };
       const patch = undoPatch(entry, current);
@@ -807,19 +1077,21 @@ export default class OSConfigurationService extends BaseService {
         const exact = new Set(patch.restored.map((r) => r.key));
         for (const [key, value] of Object.entries(style || {})) if (!exact.has(key) && key !== "themeId") patch.next[key] = value;
       }
-      await historyNote.run({ undoOf: entry.id, by }, () => this._saveSettingsUnlocked(safeName, patch.next, user));
+      change = await historyNote.run({ undoOf: entry.id, by }, () => this._storeUnlocked(safeName, patch.next, user));
       const after = { ...(await this._groupDefaults(safeName)), ...((await readSettingsObjectStrict(userPath)) || {}) };
       const verified = patch.restored.every((r) => isDeepStrictEqual(after[r.key], patch.next[r.key]));
       return { ...patch, verified };
     });
+    const saved = change && await historyNote.run({ undoOf: entry.id, by }, () => this._inForce(change));
     if (!outcome.restored.length) {
+      if (outcome.personOnly) return { ok: false, code: "PERSON_ONLY", error: "Only the person changes this back, in Settings: it lets the Assistant do more without asking.", change: describeEntry(entry), skipped: outcome.skipped };
       return { ok: false, code: "NOTHING_RESTORED", error: "Nothing could be put back.", change: describeEntry(entry), skipped: outcome.skipped };
     }
     // Light/dark also lives in the GTK colour scheme, which a settings save alone doesn't set.
     const theme = outcome.restored.find((r) => safeName === "appearance" && r.key === "theme");
     if (theme && (theme.to === "light" || theme.to === "dark")) await applyColorScheme(this.appServer, theme.to).catch(() => null);
-    return { ok: outcome.verified, verified: outcome.verified, undid: describeEntry(entry),
-      restored: outcome.restored.map((r) => ({ setting: `${safeName}.${r.key}`, ...(r.label ? { label: r.label } : {}), from: r.from, to: r.to })),
+    return { ok: outcome.verified, verified: outcome.verified && !stillAtWork(saved), undid: describeEntry(entry),
+      restored: outcome.restored.map((r) => ({ setting: `${safeName}.${r.key}`, ...(r.label ? { label: r.label } : {}), from: r.from, to: r.to })), ...appliedLater(saved),
       ...(outcome.skipped.length ? { skipped: outcome.skipped } : {}) };
   }
 
@@ -874,22 +1146,23 @@ export default class OSConfigurationService extends BaseService {
     return env;
   }
 
-  async handleSettingsChanged(safeName, settings, user, revision = undefined) {
+  /** Tell every surface and listener what a group holds now. */
+  announceSettings(safeName, settings, revision = undefined, { undone, removed = [], settled } = {}) {
     this.dispatchSettingsChanged(safeName, settings, revision);
     const by = historyNote.getStore()?.by || null;
     for (const listener of this.changeListeners) {
-      try { listener(safeName, settings, { by }); } catch (err) { this.log.warn("Settings listener failed", { name: safeName, error: err?.message }); }
+      try { listener(safeName, settings, { by, undone, removed, settled }); } catch (err) { this.log.warn("Settings listener failed", { name: safeName, error: err?.message }); }
     }
+  }
 
-    const helpers = this.findHelpersByBinding(safeName);
-    for (const helper of helpers) {
-      if (typeof helper.onSettingsChanged !== "function") continue;
-      try {
-        await helper.onSettingsChanged(settings, { name: safeName, user });
-      } catch (err) {
-        this.log.error(`Helper error during settings change of ${safeName}:`, err);
-      }
-    }
+  /** Another program wrote the file: brought into force like a save. Its writer hears nothing, so a failure is told on the screen; the file stays as it was written. */
+  async settingsFileChanged(safeName, settings, user) {
+    const previous = this.getSettingsForUserCached(safeName, user);
+    this.settingsCache.set(`${user?.username || "default"}:${safeName}`, settings);
+    this.announceSettings(safeName, settings);
+    const { finished } = await this.applySettings(safeName, settings, { user, previous });
+    const { reason, cause } = await finished;
+    if (reason) await this.tellNotApplied(settingsNotApplied(safeName, { reason, saved: true, cause }).details);
   }
 
   dispatchSettingsChanged(safeName, settings, revision = undefined) {
@@ -910,11 +1183,13 @@ export default class OSConfigurationService extends BaseService {
     const watcher = fs.watchFile(userPath, { interval: 1000 }, async (current, previous) => {
       if (current.mtimeMs === previous.mtimeMs) return;
       try {
+        const text = await readFile(userPath, "utf8").catch(() => null);
+        if (settingsRevision(text) === this.ownRevisions.get(userPath)) return; // this server's own save: already announced and applied
         const stored = await readJsonSafe(userPath);
         if (stored) {
           // The file keeps only chosen keys; listeners get the group as it reads.
           const settings = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...(await this._groupDefaults(safeName)), ...stored } : stored;
-          await this.handleSettingsChanged(safeName, settings, user);
+          await this.settingsFileChanged(safeName, settings, user);
         }
       } catch (err) {
         this.log.warn(`Failed to process settings file change ${userPath}:`, err);
@@ -933,7 +1208,7 @@ export default class OSConfigurationService extends BaseService {
   }
 
   findHelpersByBinding(name) {
-    return Object.values(this.helpers).filter((helper) => {
+    return Object.values(this.helpers || {}).filter((helper) => {
       if (helper.boundSettingsName === name) return true;
       if (Array.isArray(helper.boundSettingsNames) && helper.boundSettingsNames.includes(name)) return true;
       return false;
@@ -949,30 +1224,55 @@ export default class OSConfigurationService extends BaseService {
     });
   }
 
-  async getDisplays() {
-    return new Promise((resolve) => {
+  /** The screens as the compositor has them. When they can't be read: [], or with `strict` an error (a person or the Assistant asked). */
+  async getDisplays({ strict = false } = {}) {
+    return new Promise((resolve, reject) => {
+      const unread = () => (strict ? reject(Object.assign(new Error("The screens could not be read."), { code: "DISPLAYS_UNREADABLE" })) : resolve([]));
       const user = this.identity.requireCurrentUser();
       const [file, args] = sessionCommand(user, ["wlr-randr"]);
       execFile(file, args, { env: childEnvironment() }, (err, stdout, stderr) => {
         if (err) {
           this.log.error(`wlr-randr command failed: ${stderr || err.message}`);
-          return resolve([]);
+          return unread();
         }
         try {
           const displays = parseWlrRandrOutput(stdout);
           resolve(displays);
         } catch (parseErr) {
           this.log.error(`Failed to parse wlr-randr output: ${parseErr.message}`);
-          resolve([]);
+          unread();
         }
       });
     });
   }
 
+  /** Tells the compositor what the workspace settings say about several monitors, and which one is the main one. */
+  async applyWorkspaceMode() { return this.runAsSessionOwner(() => this._applyWorkspaceMode()); } // also asked at the start, without a request
+
+  async _applyWorkspaceMode() {
+    try {
+      const [settings, display, displays] = await Promise.all([this.getSettings("workspaces"), this.getSettings("display"), this.getDisplays()]);
+      const main = placedOutputs(displays, display).find((output) => output.main)?.name || "";
+      await (await this.appServer.getService("AppMageCompositorService")).setWorkspaceMode(workspaceMode(settings), main);
+    } catch (error) {
+      this.log.warn("The workspaces of several monitors were not set", { error: error?.message });
+    }
+  }
+
   /** Monitors were plugged in, removed or resized: their remembered arrangement, then windows back in reach. */
   async displaysChanged(user = this.identity.requireCurrentUser()) {
+    await this.displayTrial.resume(user);
     const result = await this.helpers["Display"].displaysChanged(user);
-    if (result.changed) this.appServer?.io?.emit("displays-changed", {});
+    if (result.unlit) await this._tellUnlit(result.unlit);
+    if (result.changed) {
+      this.appServer?.io?.emit("displays-changed", {});
+      await this.applyWorkspaceMode();
+      const connected = realDisplays(await this.getDisplays().catch(() => [])).map((d) => d.name);
+      if (connected.length) this.appServer.getService("PowerService").then((power) => power?.monitorsChanged?.(connected))
+        .catch((error) => this.log.warn("Power did not follow the monitors", { error: error?.message }));
+      // Also at sign-in, when the desktop page reports its monitors for the first time.
+      this.monitorPicture?.applyNightLight(user).catch((error) => this.log.warn("Night light not applied", { error: error?.message }));
+    }
     clearTimeout(this._rescueTimer);
     this._rescueTimer = setTimeout(() => {
       this.appServer.getService("AppMageCompositorService").then(rescueWindows)
@@ -980,6 +1280,91 @@ export default class OSConfigurationService extends BaseService {
         .catch((error) => this.log.warn("Windows not checked after a display change", { error: error?.message }));
     }, RESCUE_AFTER_MS);
     this._rescueTimer.unref?.();
+    return result;
+  }
+
+  /** A monitor was connected that the graphics card cannot run beside the others: it stays dark, so say why. */
+  async _tellUnlit(names) {
+    const t = await serverText(this.appServer);
+    const notifications = await this.appServer.getService("OSNotificationService").catch(() => null);
+    await notifications?.addNotification?.({ title: t("This display stays off"), appName: t("Displays"), icon: "video-display", category: "device",
+      text: t("The graphics card can't run {display} together with the other displays. Turn one of them off in Settings, Display.", { display: names.join(", ") }),
+    }).catch((error) => this.log.warn("Notification about a dark display failed", { error: error?.message }));
+  }
+
+  /** The laptop's lid was opened or closed (PowerService). */
+  async lidChanged(closed, user = this.identity.requireCurrentUser()) {
+    await this.helpers["Display"].lidChanged(closed, user);
+    this.appServer?.io?.emit("displays-changed", {});
+  }
+
+  /** Laptop only, the same picture, one desktop across all, or the other monitors only (Super+P). */
+  async getDisplayMode(user = this.identity.requireCurrentUser()) {
+    const { mode, modes, first, monitors, lidClosed } = await this.helpers["Display"].displayModes(user);
+    const power = await this.appServer.getService("PowerService").catch(() => null);
+    return { mode, modes, first, laptop: isOwnScreen({ name: first }), displays: monitors.map((m) => m.name), lidClosed, presentation: Boolean(power?.presenting) };
+  }
+
+  async setDisplayMode(mode, user = this.identity.requireCurrentUser()) {
+    const result = await this.helpers["Display"].setDisplayMode(mode, user);
+    if (result.ok) this.appServer?.io?.emit("displays-changed", {});
+    return this.displayTrial.told(result);
+  }
+
+  /** The connected monitors: name, place, resolution, scale, which is the main one. */
+  async getMonitors(user = this.identity.requireCurrentUser()) {
+    const { displays, monitors, settings } = await this._monitorsNow(user);
+    return { monitors: describeMonitors(displays, monitors, settings.mainMonitor), mode: (await this.helpers["Display"].displayModes(user)).mode, ...(this.displayTrial.open ? { waitsForPersonsYes: true } : {}) };
+  }
+
+  async _monitorsNow(user) {
+    const displays = realDisplays(await this.getDisplays());
+    const settings = await this.getSettings("display", user) || {};
+    return { displays, settings, monitors: currentMonitors(displays, settings.monitors || []) };
+  }
+
+  /** One change to one monitor (desktop/MonitorArrangement.js), saved like Settings > Display and read back. */
+  async setMonitor(change, user = this.identity.requireCurrentUser()) {
+    const now = await this._monitorsNow(user);
+    const wanted = changeMonitor({ ...now, mainMonitor: now.settings.mainMonitor }, change);
+    if (wanted.error) return { ok: false, code: wanted.code, error: wanted.error };
+    try {
+      await this.saveSettings("display", { ...now.settings, monitors: wanted.monitors, ...(wanted.mainMonitor ? { mainMonitor: wanted.mainMonitor } : {}) }, user);
+    } catch (error) {
+      if (!["TOO_MANY_DISPLAYS", "DISPLAY_MODE_REFUSED", "DISPLAYS_ASLEEP"].includes(error?.code)) throw error;
+      return { ok: false, code: error.code, error: error.message };
+    }
+    this.appServer?.io?.emit("displays-changed", {});
+    // The compositor gives a screen its window's size back a moment after its settings changed. The same size as before is possible too.
+    const chosenBefore = now.monitors.filter((m) => !followsWindow(m)).map((m) => m.name);
+    const givenBack = wanted.monitors.filter((m) => followsWindow(m) && chosenBefore.includes(m.name)).map((m) => m.name);
+    const sizeOf = (state, name) => state.displays.find((d) => d.name === name)?.currentMode;
+    let after = await this._monitorsNow(user);
+    for (const end = Date.now() + 2000; Date.now() < end && givenBack.some((name) => sizeOf(after, name) === sizeOf(now, name));) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      after = await this._monitorsNow(user);
+    }
+    const { monitors, displays, settings } = after;
+    const shown = describeMonitors(displays, monitors, settings.mainMonitor);
+    const goal = describeMonitors(now.displays, wanted.monitors, wanted.mainMonitor);
+    const verified = showsWhatWasAsked(goal, shown, wanted.monitors.filter(followsWindow).map((m) => m.name));
+    return this.displayTrial.told({ ok: verified, verified, monitor: shown.find((m) => m.name === wanted.name), ...(verified ? {} : { code: "NOT_APPLIED", error: "Saved, but the displays do not show it." }) });
+  }
+
+  /** Variable refresh rate, 10-bit colour, night light and brightness of each monitor: what it can do, and what is on. */
+  async getMonitorPicture({ monitor } = {}, user = this.identity.requireCurrentUser()) {
+    return { monitors: await this.monitorPicture.get(user, monitor) };
+  }
+
+  async setMonitorPicture(change, user = this.identity.requireCurrentUser()) {
+    return this.displayTrial.told(await this.monitorPicture.set(change, user));
+  }
+
+  /** The person's answer to "Keep these display settings?" (desktop/DisplayTrial.js). */
+  async answerDisplayQuestion({ requestId, keep }) {
+    const result = await this.displayTrial.answer(requestId, keep);
+    // As after Keep in Settings; without it the sign-in screen keeps its size.
+    if (result.kept) await this.rememberSignInScale().catch((error) => this.log.warn("The sign-in screen keeps its scale", { error: error?.message }));
     return result;
   }
 
@@ -1008,18 +1393,18 @@ export default class OSConfigurationService extends BaseService {
     return false;
   }
 
-  async startMicMonitoring() {
+  async startMicMonitoring(owner = null) {
     const user = this.identity.requireCurrentUser();
     const helper = this.helpers["Audio"];
     if (helper && typeof helper.startMicMonitoring === "function") {
-      return helper.startMicMonitoring(user);
+      return helper.startMicMonitoring(user, owner);
     }
   }
 
-  async stopMicMonitoring() {
+  async stopMicMonitoring(owner = null) {
     const helper = this.helpers["Audio"];
     if (helper && typeof helper.stopMicMonitoring === "function") {
-      return helper.stopMicMonitoring();
+      return helper.stopMicMonitoring(owner);
     }
   }
 
@@ -1052,6 +1437,82 @@ export default class OSConfigurationService extends BaseService {
       return helper.getKeyboardState({ language });
     }
     return { layout: "us", variant: "", layoutsList: [] };
+  }
+
+  /** The active layout and the others, for an indicator; `layouts` is empty when the compositor cannot say. */
+  async getActiveKeyboard({ language } = {}) {
+    const compositor = await this.appServer.getService("AppMageCompositorService");
+    return this.helpers["KeyboardLayout"].describeActive(await compositor.keyboard().catch(() => null), { language });
+  }
+
+  /** What is printed on the person's keys where a US keyboard has something else ({ KeyQ: "a" }), for the
+   *  names of shortcuts; {} when the compositor does not answer: then they have their US names. */
+  async keyboardLetters() {
+    const state = await Promise.resolve(this.appServer.getService("AppMageCompositorService")).then((compositor) => compositor.keyboard()).catch(() => null);
+    return state?.latinKeys && typeof state.latinKeys === "object" ? state.latinKeys : {};
+  }
+
+  /** Changes the active layout: { index }, { next: true }, { latin: true }, or { layout }, its code or name. */
+  async switchKeyboardLayout({ language, layout, ...request }) {
+    const compositor = await this.appServer.getService("AppMageCompositorService");
+    if (layout !== undefined) {
+      const wanted = layout.trim().toLowerCase();
+      const { layouts } = await this.getActiveKeyboard({ language });
+      const names = (entry) => [entry.variant ? `${entry.layout}(${entry.variant})` : entry.layout, entry.name, entry.short, entry.layout].map((name) => name.toLowerCase());
+      const index = [(entry) => names(entry).includes(wanted), (entry) => entry.name.toLowerCase().startsWith(wanted)].map((matches) => layouts.findIndex(matches)).find((at) => at >= 0);
+      if (index === undefined) throw Object.assign(new Error("This is not one of the person's keyboard layouts. Add it first."), { code: "KEYBOARD_LAYOUT_UNKNOWN" });
+      request = { index };
+    }
+    const state = await compositor.keyboard(request).catch(() => null);
+    if (!state) throw Object.assign(new Error("The keyboard layout could not be changed."), { code: "KEYBOARD_NOT_CHANGED" });
+    return this.helpers["KeyboardLayout"].describeActive(state, { language });
+  }
+
+  /**
+   * The person's layouts in their order (the first is active after sign-in) and the key that switches.
+   * Answers with what the compositor's configuration holds afterwards, so a failed write is not a success.
+   */
+  async setKeyboardLayouts({ layouts, switchKey }) {
+    const helper = this.helpers["KeyboardLayout"];
+    const chosen = cleanLayouts({ layouts });
+    const { layouts: wanted, unknown } = await helper.complete(chosen, switchKey);
+    if (!chosen.length || chosen.length !== layouts.length || unknown.length) throw Object.assign(new Error("There is no such keyboard layout."), { code: "KEYBOARD_LAYOUT_UNKNOWN" });
+    const stored = await this.getSettings("keyboard-layout").catch(() => null);
+    await this.saveSettings("keyboard-layout", { ...stored, ...wanted[0], layouts: wanted, ...(switchKey ? { switchKey } : {}) });
+    const { layoutsList: _all, ...now } = await helper.getKeyboardState();
+    const code = (list) => list.map((entry) => `${entry.layout}:${entry.variant}`).join();
+    if (code(now.layouts) !== code(wanted)) throw Object.assign(new Error("The keyboard layouts could not be saved."), { code: "KEYBOARD_NOT_SAVED" });
+    return now;
+  }
+
+  /** The login screen: a layout that is not among the computer's, for the person who needs it now. */
+  async useLoginKeyboard({ layout, variant = "", language }) {
+    const helper = this.helpers["KeyboardLayout"], compositor = await this.appServer.getService("AppMageCompositorService");
+    if (!(await helper.registry.has(layout, variant))) throw Object.assign(new Error("There is no such keyboard layout."), { code: "KEYBOARD_LAYOUT_UNKNOWN" });
+    const now = await this.getActiveKeyboard({ language });
+    const same = (entry) => entry.layout === layout && entry.variant === variant;
+    const known = now.layouts.findIndex(same);
+    if (known >= 0) return this.switchKeyboardLayout({ index: known, language });
+    // The Latin one stays: it is what the next person at this screen can always go back to.
+    const others = now.layouts.filter((entry) => entry.layout);
+    const kept = [...others.filter((entry) => entry.latin).slice(0, 1), ...others.filter((entry) => !entry.latin), ...others.filter((entry) => entry.latin).slice(1)].slice(0, 3);
+    const { layouts, switching } = await helper.complete([...kept, { layout, variant }].map((entry) => ({ layout: entry.layout, variant: entry.variant })));
+    await compositor.configureKeyboard({ layout: layouts.map((entry) => entry.layout).join(","), variant: layouts.map((entry) => entry.variant).join(","), options: switching });
+    return this.activateKeyboardLayout({ layout, variant }, { language });
+  }
+
+  /** Makes a layout the active one as soon as the compositor has it: it reads other layouts a moment
+   *  after they were written. Null when the compositor cannot say. */
+  async activateKeyboardLayout({ layout, variant = "" }, { language } = {}) {
+    const deadline = Date.now() + 2000;
+    for (;;) {
+      const { layouts } = await this.getActiveKeyboard({ language });
+      if (!layouts.length) return null;
+      const index = layouts.findIndex((entry) => entry.layout === layout && entry.variant === variant);
+      if (index >= 0) return this.switchKeyboardLayout({ index, language });
+      if (Date.now() >= deadline) throw Object.assign(new Error("The keyboard layout could not be changed."), { code: "KEYBOARD_NOT_CHANGED" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 }
 

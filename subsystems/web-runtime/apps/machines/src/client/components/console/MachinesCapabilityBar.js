@@ -66,7 +66,7 @@ export class MachinesCapabilityBar {
       barClass += " fullscreen-hud";
       if (this.isPinned) {
         barClass += " pinned revealed";
-      }
+      } else if (this.isDropdownOpen) barClass += " revealed";
     }
     this.container.className = barClass;
 
@@ -75,16 +75,16 @@ export class MachinesCapabilityBar {
     leftControls.className = "machines-bar-left";
     leftControls.style.cssText = "display:flex; align-items:center; gap:8px;";
 
-    const compName = this.component?.name || "Virtual Machine";
+    const compName = this.component?.name || this.host.t("Virtual Machine");
     const isRunning = this.component?.live?.health === "running";
-    const badgeText = isDisplay ? "(3D Display)" : (this.activeSurface === "metrics" ? "(Telemetry & Specs)" : `(${this.activeSurface})`);
+    const badgeText = `(${this.host.t({ display: "Display", metrics: "Metrics", terminal: "Terminal", logs: "Live Logs" }[this.activeSurface] || this.activeSurface)})`;
 
     const vmInfo = document.createElement("div");
     vmInfo.className = "machines-bar-vm-info";
     vmInfo.title = this.statusText || compName;
     vmInfo.innerHTML = `
       <span class="env-dot ${isRunning ? "running" : ""}"></span>
-      <span class="machines-bar-vm-name" style="font-weight:700; color:var(--os-text-primary);">${escapeHtml(compName)}</span>
+      <span class="machines-bar-vm-name" style="font-weight:700; color:var(--os-text-primary);" data-i18n-skip>${escapeHtml(compName)}</span>
       <span style="font-size:0.75rem; color:var(--machines-muted);">${escapeHtml(badgeText)}</span>
     `;
     leftControls.appendChild(vmInfo);
@@ -130,7 +130,7 @@ export class MachinesCapabilityBar {
         autoscaleItem.innerHTML = `
           <i class="bi ${this.autoScale ? "bi-check-lg" : "bi-app"}" style="color:${this.autoScale ? "var(--machines-primary, #6366f1)" : "var(--machines-muted)"};"></i>
           <span>${escapeHtml(this.host.t("Auto-Scale Display"))}</span>
-          <span class="machines-dropdown-badge">${this.autoScale ? "1:1 Native" : "Scaled"}</span>
+          <span class="machines-dropdown-badge">${escapeHtml(this.host.t(this.autoScale ? "On" : "Off"))}</span>
         `;
         autoscaleItem.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -200,7 +200,7 @@ export class MachinesCapabilityBar {
         cursorItem.className = "machines-dropdown-item action-cursor";
         cursorItem.innerHTML = `
           <i class="bi bi-cursor"></i>
-          <span>${escapeHtml(this.host.t("Cursor"))}: <strong>${this.cursorMode === "local" ? "Seamless Host" : "Captured"}</strong></span>
+          <span>${escapeHtml(this.host.t("Cursor"))}: <strong>${escapeHtml(this.host.t(this.cursorMode === "local" ? "Moves freely" : "Stays in the machine"))}</strong></span>
         `;
         cursorItem.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -277,29 +277,31 @@ export class MachinesCapabilityBar {
     rightControls.appendChild(fsBtn);
 
     this.container.appendChild(rightControls);
+    this.callbacks.onShown?.();
   }
 
   _onMouseMove(e) {
     if (!this.isFullscreen || !this.container) return;
 
-    // If pinned or dropdown is currently open, keep HUD revealed
-    if (this.isPinned || this.isDropdownOpen) {
-      this.container.classList.add("revealed");
-      return;
-    }
+    // Pinned or with its menu open it stays; else it comes when the mouse is at the top of the screen.
+    if (this.isPinned || this.isDropdownOpen || e.clientY <= 50) this._reveal(true);
+    else if (e.clientY > 80) this._reveal(false);
+  }
 
-    // Reveal when mouse approaches top 50px of viewport
-    if (e.clientY <= 50) {
-      this.container.classList.add("revealed");
-      clearTimeout(this._hudHideTimer);
-      this._hudHideTimer = setTimeout(() => {
-        if (this.isFullscreen && this.container && !this.isPinned && !this.isDropdownOpen) {
-          this.container.classList.remove("revealed");
-        }
-      }, 3500);
-    } else if (e.clientY > 80 && !this.isDropdownOpen) {
-      this.container.classList.remove("revealed");
+  /** The page hears no mouse over an embedded picture, so the bar goes by itself; an open menu keeps it. */
+  _reveal(shown) {
+    clearTimeout(this._hudHideTimer);
+    if (!this.container || !this.isFullscreen) return;
+    if (this.container.classList.contains("revealed") !== shown) {
+      this.container.classList.toggle("revealed", shown);
+      this.callbacks.onShown?.();
     }
+    if (shown && !this.isPinned) this._hudHideTimer = setTimeout(() => this._reveal(this.isDropdownOpen), 3500);
+  }
+
+  /** How much of the top of the whole screen the bar takes now. */
+  shownHeight() {
+    return this.isFullscreen && this.container?.classList.contains("revealed") ? this.container.offsetHeight : 0;
   }
 
   _onClickOutside(e) {

@@ -37,9 +37,13 @@ Settings integrates with the desktop semantic control and automation framework t
   - `settings.admin.toggle`: Awaits the normal elevation/revocation flow. Denial and unchanged state are not successful authorization.
   - `settings.panel.back`: Returns to the page shown before the current one (pages no longer shown are skipped). Verified by the active panel.
   - `settings.search.open`: Opens the highlighted search result (the top match unless Up/Down moved it), the same code path as Enter in the search box, and outlines the matching setting on that page. Verified by the active panel; with no match it fails with `TARGET_NOT_FOUND`.
+  - `settings.person-step.start`: opens the page of a step that only the person can finish (`PersonSteps.js`) and points at its control. Verified by the step in `settings.state`.
+  - `settings.sign-in-photo.show`: puts the person's own picture on the sign-in screen, after their yes (`asksPerson`). Verified by reading the account back.
+- **What the Assistant asks for**: the Assistant can do everything on these pages that a person can. What matters most asks on a card each time (os-ui-controller.md): sync keys and computers, paired devices, permissions of apps and web sites, erasing drives, accounts' leftovers and caches, the server's address, and the Assistant's own rights. The sentences are in `helpers/settings-questions.js`; a target that isn't there asks nobody. A card about the Assistant's own rights lists everything that will no longer be asked.
+- **Closed to the Assistant**, each named so in the method's declaration: passwords, recovery keys and the sync code (`secret`; it opens the page and hears only waiting, done or failed), "I've saved it" and "Keep these display settings?" (`question`), and the last step of a sign-in or of Keep (`inner`). A code shown on a page carries `data-secret`, so no reading step returns it, and no picture of the screen is taken while a code or key is shown.
 - **Title bar**: Settings uses the shell title bar standard (app-spec.md, "Title bar"). Leading: Back (`settings.panel.back`), hidden with no history. Title: the breadcrumb `Section › Page`. Center: the always-visible search (`settings.search.set`, Ctrl+F; typing anywhere outside a field starts it). Trailing: the administrator lock, a human-only control because it opens the native approval. The page itself has no second search box or title. There is no Apply button (below).
 - **States**:
-  - `settings.state`: Synchronous reader exposing `{ activePanel, loadState, isElevated, searchQuery, searchResults, searchHighlight, saveState, lastSave, canGoBack }`. `saveState` is `idle`, `saving`, `saved`, `reverted` or `failed`; `lastSave` is `{ panelId, ok, error?, reverted?, at }`.
+  - `settings.state`: Synchronous reader exposing `{ activePanel, loadState, isElevated, searchQuery, searchResults, searchHighlight, saveState, lastSave, canGoBack, personStep }`. `personStep` is `{ step, panel, which?, state }` with `waiting`, `done` or `failed`. `saveState` is `idle`, `saving`, `saved`, `reverted` or `failed`; `lastSave` is `{ panelId, ok, error?, reverted?, at }`.
   - `settings.panels`: Synchronous reader listing all discoverable panels with metadata, categories, and administrator requirements.
 - **Human UI binding**: Menus invoke root helpers; sidebar typing and semantic search invoke the same ordinary shell method. Native approval remains mandatory. Shared lifecycle registers once and disposes scopes/listeners.
 - **Search keyboard model**: like GNOME Settings and macOS System Settings. While typing, the sidebar is filtered and its top result is highlighted (focus ring, `aria-selected`, and `aria-activedescendant`/`aria-controls` on the title bar's search box); nothing opens. Up/Down move the highlight (wrapping); a changed query resets it to the top. Enter opens the highlighted page (`SettingsSearchHighlight.open`, also `settings.search.open`) and outlines the first row whose text contains the query. Escape clears the search, closes the box and stays on the open page. No match: the sidebar shows "No settings match" (a status line) and Enter does nothing. Enter applies the typed text first if the title bar has not sent it yet.
@@ -79,6 +83,10 @@ Panels must use shell helpers for common UI behavior:
 
 - `shell.setPanelLoading(root, loading, message)` for category switching feedback.
 - `shell.runPanelOperation(options, operation)` for buttons and toggles that perform immediate work.
+  When it fails, the status line shows the page's `errorPrefix` and "Try again in a moment."; the error's own
+  text goes only to the log. A page that knows better throws `new PersonError(shell.t("…"), { code, cause })`
+  from `OperationError.js` inside the operation, and that sentence is shown. It never passes on `error.message`.
+  The same holds for `save()`: a `PersonError` gives "Couldn't save: …", any other failure a sentence of our own.
 - `shell.ensureElevated()` for `settings.system` operations.
 - `shell.showStatus(text, type)` for short status messages.
 
@@ -103,10 +111,12 @@ Settings and the Assistant (`OSConfigurationRpc.setSetting`). Expected behaviour
    the other writer, nothing is written and the call fails with code `SETTINGS_CONFLICT`, naming the
    keys. If `expectedRevision` is stale and no `base` is given, it also fails with `SETTINGS_CONFLICT`.
    A guarded save never silently drops another writer's change.
-4. **Result.** A guarded save returns `{ ok: true, revision, settings, merged }` (`merged` is true
-   when the key merge was used). A save without `expectedRevision` is the unguarded legacy save: it
-   replaces the document and returns `true`, so existing callers keep working until they adopt the
-   guard.
+4. **Result.** A guarded save returns `{ ok: true, revision, settings, merged, applied }` (`merged`
+   is true when the key merge was used). A save without `expectedRevision` is the unguarded legacy
+   save: it replaces the document and returns `true` when the settings are in force, or
+   `{ ok: true, applied }` when they are not yet, so existing callers keep working until they adopt
+   the guard. What `applied` says, and when a save fails although it was stored:
+   [Stored is not yet in force](#stored-is-not-yet-in-force).
 5. **Server read-modify-write.** Server paths that change part of a group (`setSetting`,
    `setAppearanceTheme`, `setPanel`, `setDesktopStyle`) read and write under the group's file lock,
    so a save from another caller cannot land between their read and their write.
@@ -114,12 +124,102 @@ Settings and the Assistant (`OSConfigurationRpc.setSetting`). Expected behaviour
    through `getSettings`, and sends them with every save of that group, so every page is guarded
    without page-specific code. When a save fails with `SETTINGS_CONFLICT`, Settings shows
    "Changed elsewhere" with the keys, reloads the page with the current values, and keeps nothing
-   half-applied. When `SETTINGS_CHANGED` arrives for the open group, the recorded revision and copy
-   follow the new values.
+   half-applied. The recorded revision and copy always belong to what the page shows. When
+   `SETTINGS_CHANGED` arrives for the open group, the new values, their revision and the drawing of
+   the page come in one step. While a change made on the page is not stored yet, that step waits:
+   the page keeps the old revision and copy, so another writer's change is merged or refused and
+   never overwritten; only the page's own save renews them. After a merged save the copy is what the
+   page sent. A page is left only when its changes are stored; a save that takes longer than three
+   seconds keeps the page open and says so. A page takes no input while it is drawn again. Each
+   opening of a page has its own element, settings and view of the shell. What a page still does
+   after it was left (a late answer, a timer, an answered dialog) finishes its own requests, but
+   draws, saves and changes nothing on the page that is open. When that is the same page, opened
+   again, it reads and draws once more, so it shows what was changed. An action that asks for the
+   unlock goes on in its own opening: unlocking updates the lock in the title bar and opens the page
+   anew only where it showed its lock, or when the person unlocked in the title bar. Leaving and
+   closing also wait for the saves a page makes itself, however long ago the change was made; when
+   one fails while the window closes, the window stays open and says so.
 
 Not yet guarded: the desktop canvas widget layout (`desktop-canvas`) and the desktop panel
 (`panel`) still save unguarded from `desktop-shell`; they should adopt the same
 `withRevision`/`expectedRevision`/`base` calls.
+
+## Stored is not yet in force
+
+"Saved" means that the setting works. A setting is a stored value and, for many groups, a part that
+brings it into force: the compositor, the sound system, the clock, other programs. When that part
+fails, the person is told so, in Settings, in quick settings, by `os-cfg` and by the Assistant, and
+the page shows what is really in force.
+
+1. **One answer.** Every way to save (`saveSettings`, `setSetting`, `setAppearanceTheme`, `setPanel`,
+   `setDesktopStyle`, `updateSettingsStrict`) ends in one of these:
+
+   | What happened | Answer |
+   |---|---|
+   | In force | `true`, or `applied: "now"` for a guarded save |
+   | Stored, still being applied when the group's time is up | `applied: "pending"` |
+   | Stored, takes effect by itself later (a keyboard layout at the next sign-in) | `applied: "later"` |
+   | Not in force | the call fails with `SETTINGS_NOT_APPLIED`; `details` is `{ group, reason, saved }` |
+
+   A failure is an error, not a field in the result, so a caller that looks at nothing cannot call it
+   saved. `saved: false` means the earlier value is back, `saved: true` that the new one stays.
+   `neither: true` means that the earlier value is stored again but does not work either; Settings
+   then says so instead of "the earlier setting is back". While a change is `pending`, no answer says
+   `verified`.
+2. **What brings a group into force.** A helper in `helpers/os-config` bound to the group, or a
+   function that a service gives with `OSConfigurationService.appliesSettings(group, fn)`. It returns
+   when the setting is in force, returns `{ later: CODE }` when it takes effect afterwards, and throws
+   `notInForce(CODE, message)` when it is not. It never only logs a failure. An exit code is not always
+   an answer: `gsettings set` ends with 0 when nothing was written, so `OSProcessService.runUserCommand`
+   reads its warning and reports a failure. All parts of a group run,
+   also when one fails. `onSettingsSaved` is for services that only want to hear of a save.
+3. **Time and the way back, per group** (`APPLY_RULES` in `helpers/settings-apply.js`). A save waits
+   for its group's time at most, and waits with the group's file lock free, so a slow part holds up
+   neither the page nor another reader. A part that has not ended after a minute counts as failed.
+   When a part fails, the keys of that change get their earlier values again; they are announced with
+   `SETTINGS_CHANGED` and brought into force. What somebody else saved in the group since stays.
+   Exceptions:
+   - `appearance` and `panel` keep the new value: the desktop reads it directly and shows it already;
+     only another part missed it. `locale` and `regional` keep it when only other programs were not told.
+     `keyboard` keeps it when one shortcut's keys belong to something else: the other shortcuts work,
+     and that one gets its keys when they are free.
+   - `audio` stores the earlier value again but does not send it to the sound system, because volumes
+     also change outside this file.
+4. **A failure after the answer** follows the same rule. The open Settings window hears
+   `settings-not-applied` and shows the reason and the stored values; a notification that opens the
+   right page says it too. It is told also when another key of the group was saved in between. Only
+   when the same key was chosen anew is nothing told: that save has its own answer. An earlier value
+   that is still being applied when the answer is given is told the same way if it fails.
+   When the session server ends between storing and applying, nothing is told. `accessibility`,
+   `desktop-behavior`, `keyboard` and `power` are brought into force again at its next start; the
+   other groups are applied at the next change of the group.
+5. **History.** A change that went back is not in the settings history; one that went back later
+   counts as undone.
+6. **Words.** Reasons are codes; `client/core/SettingsApplyText.js` has a sentence for each, in every
+   language, and a general one for a code it does not know. A new code needs a sentence there.
+7. **What protects shows what works.** For the firewall, the screen lock and the lid, a failure is
+   shown as "Not protected", and the switch shows what this computer does now, whatever is stored:
+   - `FirewallRpc.getPolicy` answers `enabled` (chosen) and `inForce` (the kernel filters by our rules
+     now; `null` when that could not be read). Saving another rule never switches the firewall off
+     because it was not working.
+   - `PowerRpc.getState` answers `lock: { chosen, inForce }`, asked of systemd each time, and
+     `lid: { now, locks }`, which is logind's own action while logind keeps the lid. Only a program
+     that runs counts; one that waits to be started again does not, except in the first 30 seconds
+     after the sign-in, when the answer is `null`.
+   - The lock is looked at once a minute. One that ended is started again; if that does not help, a
+     notification says so once, and again only after the lock had worked.
+   - The Assistant and `os-cfg` get the same answer: settings with `live: "power"` in the settings
+     schema are read from the system, with `chosen` and `inForce` beside the value.
+   - App permissions and disk encryption need nothing extra: a permission is checked in the store at
+     each use, and the encryption page reads the disk itself.
+   - A new setting that protects gets a reason in `PROTECTS` (`settings-apply.js` and
+     `SettingsApplyText.js`) and a state that is read from the system.
+8. **Other writers.** A synced value that does not work on this computer stays as it was here, is not
+   sent back as a change, and does not stop the other groups. A file changed by another program is
+   brought into force the same way, but never written back.
+
+`tests/settings-in-force.test.js` lets every registered group fail and compares the answer, the file and
+the announced value with its rule. A group without a rule, or without a line in that test, fails it.
 
 ## What a group file keeps, and changing a default
 
@@ -147,6 +247,8 @@ top. Expected behaviour (`helpers/settings-defaults.js`, `OSConfigurationService
    each entry runs once: a person who later chooses the old value keeps it after the history
    forgets that choice. A user with no file is just marked done. The pass never fails startup; a
    group that could not be read is tried again next start. Never edit or remove a shipped entry.
+   A list that people add to (the apps hidden from the launcher) is stored whole, so its entry names
+   one item instead (`listed`): that item is taken out of the stored list and the rest stays.
 6. **0.3 entries.** `desktop-behavior.rememberWorkspace` and `desktop-behavior.rememberPosition`,
    both `true` → `false` (apps open where the desktop places them). Found 2026-12-16 on the test laptop: the
    stored file still said `rememberWorkspace: true`, written by the old whole-file save, so apps kept
@@ -164,6 +266,35 @@ descriptors are chosen by whoever owns the radio or device; account display name
 remote provider. Every page renders them with `shell.escapeHtml` (text and attribute contexts) or
 `textContent`, never raw in `innerHTML`. A name such as `<img src=x onerror=alert(1)>` shows as
 that literal text.
+
+## Online Accounts: what a button answers
+
+A failed Pause, Resume or Sync is told to the person in a translated sentence; the error's own text goes to the log.
+
+- `AccountRpc.syncNow` asks the mail, contacts and calendar services (`accounts/AccountSyncNow.js`) and answers per service
+  `done`, `running` (it goes on after 20 seconds) or `failed`, or with a reason: `offline`, `network-sign-in`, `paused`,
+  `nothing`. `lastSyncTime` changes only when every service is done. An account that holds its own connection (WhatsApp) is
+  never asked.
+- A change to an account that can't be saved is undone in memory too; what another call changed meanwhile stays.
+- A sign-in (OAuth or CLI) lasts 10 minutes; one request to the provider 20 seconds. Whichever way it ends, it ends on the
+  server and in the window: `expired`, `cancelled` (`AccountRpc.cancelOAuthFlow`, `cancelCliOnboarding`) or `failed` with a
+  code (`denied`, a network problem, `failed`). `denied` also stands for an access that only an administrator may allow;
+  the sentence then says what to do, from the provider's `signInNote`. An answer that comes after a cancel adds no account.
+  Once the account is being saved a cancel is too late and says so (`cancelled: false`).
+- Events and answers carry codes only, never the provider's words.
+
+## What could not be read, and what was refused
+
+- A page never shows an unread value as a fact: no "up to date", "off", "none" or empty list for a failed read. A page's main
+  read isn't caught, so the shell shows its page with **Try again**; one card or list of a page says it itself
+  (`panelProblems.js`). A page that refreshes by itself keeps what it showed when a later read fails.
+- A service refuses with an error or with `ok: false`; both count as refused. The person reads a sentence of ours, chosen by
+  the code (`helpers/problemWords.js`, `helpers/storageWords.js`); the service's message goes to the log only.
+- A question answered with no, or a refusal, leaves the button usable. A form that a person fills in has no time limit; it
+  ends when the connection to the session ends.
+- A slow search (printers) never holds the page back; what it finds is added when it is there.
+- `SystemRpc.getNetworkInterfaces` (`NETWORK_UNREAD`), `getBluetoothDevices` (`BLUETOOTH_UNREAD`), `getPrinters`
+  (`PRINT_SYSTEM_UNAVAILABLE`) and `discoverPrinters` (`PRINTER_SEARCH_FAILED`) fail with a code instead of an empty answer.
 
 ## Default Applications
 

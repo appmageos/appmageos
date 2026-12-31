@@ -13,6 +13,7 @@ import { AgentToolLoop } from "../src/server/ai/tools/AgentToolLoop.js";
 import { BUILT_IN_PROFILES, normalizeProfile, rememberRuleFor } from "../src/server/ai/permissions/PermissionProfiles.js";
 import { decidePermission } from "../src/server/ai/permissions/PermissionEngine.js";
 import { NotificationChannel } from "../src/server/ai/approvals/ApprovalChannels.js";
+import { endsIn } from "../../user-session-server/src/runtime-kit/TimeSinceStart.js";
 import AIAgentService from "../src/server/services/AIAgentService.js";
 
 const log = { info() {}, warn() {}, error() {}, debug() {} };
@@ -161,31 +162,37 @@ test("denied by the profile or excluded: refused at once, never reaching Root1 a
 function service({ grantValid = true, askEveryTime = false } = {}) {
   const s = Object.create(AIAgentService.prototype);
   s.log = log;
-  const calls = { run: [], revoked: [] };
+  const calls = { run: [], revoked: [], given: [] };
   const elevation = {
-    verifyElevationToken: (token, { appId, scopes }) => (grantValid && token === "tok" && appId === "org.appmage.Agent" && scopes[0] === "agent.run-privileged" ? { elevationId: "e1", expiresAt: Date.now() + 300000 } : null),
+    verifyElevationToken: (token, { appId, scopes }) => (grantValid && token === "tok" && appId === "org.appmage.Agent" && scopes[0] === "agent.run-privileged" ? { elevationId: "e1", ...endsIn(300000) } : null),
+    giveToAssistant: (id, task, until) => { calls.given.push([id, task, until]); },
     revokeElevationToken: async (token) => { calls.revoked.push(token); grantValid = false; return true; },
   };
   const subsystem = { run: async (args, timeout) => { calls.run.push({ args, timeout }); return { ok: true, exitCode: 0, stdout: "done", stderr: "", timedOut: false }; } };
   s.appServer = { getService: async (name) => ({ OSElevationService: elevation, SubsystemService: subsystem })[name] || null };
   s.getAgentConfig = async () => ({ privileged: { askEveryTime } });
-  s.toolLoop = { pendingApprovals: new Map([["a1", { elevation: "agent.run-privileged", toolName: "run_privileged", args: { argv: ["ls"] } }], ["a2", {}]]) };
+  s._approvalRouter = () => ({ answer: async () => ({ ok: true }) });
+  s.toolLoop = { pendingApprovals: new Map([["a1", { threadId: "t1", elevation: "agent.run-privileged", toolName: "run_privileged", args: { argv: ["ls"] } }], ["a2", {}]]) };
   return { s, calls };
 }
 
 test("approving needs the token from the system password dialog; it becomes a short grant", async () => {
   const { s, calls } = service();
-  await assert.rejects(s._acceptElevation("a1", true, null), { code: "ELEVATION_REQUIRED" });
-  await assert.rejects(s._acceptElevation("a1", true, "forged"), { code: "ELEVATION_REQUIRED" });
-  await s._acceptElevation("a1", false, null);
-  await s._acceptElevation("a2", true, null);
-  assert.equal(await s.privilegedGrantActive(), false, "denying or an ordinary approval grants nothing");
-  await s._acceptElevation("a1", true, "tok");
-  assert.equal(await s.privilegedGrantActive(), true);
+  await assert.rejects(s._answerWith("a1", true, "thread", null), { code: "ELEVATION_REQUIRED" });
+  await assert.rejects(s._answerWith("a1", true, "thread", "forged"), { code: "ELEVATION_REQUIRED" });
+  await s._answerWith("a1", false, "thread", null);
+  await s._answerWith("a2", true, "thread", null);
+  assert.equal(await s.privilegedGrantActive(null, { threadId: "t1" }), false, "denying or an ordinary approval grants nothing");
+  await s._answerWith("a1", true, "thread", "tok");
+  assert.equal(await s.privilegedGrantActive(null, { threadId: "t1" }), true);
   const result = await s.runPrivileged({ argv: ["pacman", "-S", "htop"], cwd: "/tmp", timeoutSeconds: 60 }, { threadId: "t1" }, { terminal: fakeTerminal() });
   assert.equal(calls.run[0].args[0], "agent-terminal");
   assert.deepEqual(JSON.parse(calls.run[0].args[1]), { id: "0123456789abcdef01234567", tty: "/dev/pts/7", cwd: "/tmp", timeout: 60, argv: ["pacman", "-S", "htop"] });
   assert.equal(result.ranAs, "root");
+  assert.equal(calls.given[0][1], "assistant:t1");
+  for (const other of [{ threadId: "t2" }, { threadId: "t1", actor: "automation" }, {}]) {
+    assert.equal((await s.runPrivileged({ argv: ["id"] }, other, { terminal: fakeTerminal() })).code, "ELEVATION_REQUIRED", "asked by one conversation, used by another");
+  }
   assert.equal(result.exitCode, 0);
   assert.equal(result.command, "pacman -S htop");
   assert.deepEqual(calls.revoked, [], "the grant lasts its window");
@@ -193,29 +200,29 @@ test("approving needs the token from the system password dialog; it becomes a sh
 
 test("ask every time: the grant is used once; without a grant nothing reaches the session agent", async () => {
   const { s, calls } = service({ askEveryTime: true });
-  assert.equal((await s.runPrivileged({ argv: ["ls"] }, {}, { terminal: fakeTerminal() })).code, "ELEVATION_REQUIRED");
+  assert.equal((await s.runPrivileged({ argv: ["ls"] }, { threadId: "t1" }, { terminal: fakeTerminal() })).code, "ELEVATION_REQUIRED");
   assert.equal(calls.run.length, 0);
-  await s._acceptElevation("a1", true, "tok");
-  await s.runPrivileged({ argv: ["ls"] }, {}, { terminal: fakeTerminal() });
+  await s._answerWith("a1", true, "thread", "tok");
+  await s.runPrivileged({ argv: ["ls"] }, { threadId: "t1" }, { terminal: fakeTerminal() });
   assert.deepEqual(calls.revoked, ["tok"]);
-  assert.equal(await s.privilegedGrantActive(), false);
+  assert.equal(await s.privilegedGrantActive(null, { threadId: "t1" }), false);
   assert.equal((await s.runPrivileged({ argv: ["bash", "-c", "id"] })).code, "EXCLUDED");
 });
 
 test("ask every time: a plan's root commands each run once on one password, and nothing else does", async () => {
   const { s, calls } = service({ askEveryTime: true });
   const items = [["id"], ["dmesg"]].map((argv) => ({ tool: "run_privileged", args: { argv } }));
-  s.toolLoop.pendingApprovals.set("plan", { elevation: "agent.run-privileged", toolName: "request_permissions", args: { items } });
-  const run = async (...argv) => (await s.runPrivileged({ argv }, {}, { terminal: fakeTerminal() })).code;
-  await s._acceptElevation("plan", true, "tok");
+  s.toolLoop.pendingApprovals.set("plan", { threadId: "t1", elevation: "agent.run-privileged", toolName: "request_permissions", args: { items } });
+  const run = async (...argv) => (await s.runPrivileged({ argv }, { threadId: "t1" }, { terminal: fakeTerminal() })).code;
+  await s._answerWith("plan", true, "thread", "tok");
   assert.equal(await run("id"), undefined);
-  assert.equal(await s.privilegedGrantActive({ argv: ["dmesg"] }), true, "the second is not asked about again");
-  assert.equal(await s.privilegedGrantActive({ argv: ["ls"] }), false, "a command the plan did not name is");
+  assert.equal(await s.privilegedGrantActive({ argv: ["dmesg"] }, { threadId: "t1" }), true, "the second is not asked about again");
+  assert.equal(await s.privilegedGrantActive({ argv: ["ls"] }, { threadId: "t1" }), false, "a command the plan did not name is");
   assert.equal(await run("ls"), "ELEVATION_REQUIRED");
   assert.equal(await run("id"), "ELEVATION_REQUIRED", "once each");
   assert.deepEqual(calls.revoked, []);
   // A second approval adds to what is left of the first.
-  await s._acceptElevation("a1", true, "tok");
+  await s._answerWith("a1", true, "thread", "tok");
   assert.equal(await run("ls"), undefined);
   assert.equal(await run("dmesg"), undefined);
   assert.deepEqual(calls.revoked, ["tok"], "closed with the last one");
@@ -224,7 +231,7 @@ test("ask every time: a plan's root commands each run once on one password, and 
 
 test("a script is sent whole and pinned by its SHA-256; excluded scripts never start", async () => {
   const { s, calls } = service();
-  await s._acceptElevation("a1", true, "tok");
+  await s._answerWith("a1", true, "thread", "tok");
   const script = "set -e\r\npacman -S --noconfirm nginx\nsystemctl enable --now nginx\n\n";
   const result = await s.runPrivileged({ script, reason: "web server" }, { threadId: "t1" }, { terminal: fakeTerminal() });
   const sent = JSON.parse(calls.run[0].args[1]);
@@ -232,13 +239,13 @@ test("a script is sent whole and pinned by its SHA-256; excluded scripts never s
   assert.equal(sent.sha256, crypto.createHash("sha256").update(sent.script).digest("hex"));
   assert.equal(sent.argv, undefined);
   assert.equal(result.sha256, sent.sha256);
-  assert.equal((await s.runPrivileged({ script: "sudo id\n" }, {}, { terminal: fakeTerminal() })).code, "EXCLUDED");
+  assert.equal((await s.runPrivileged({ script: "sudo id\n" }, { threadId: "t1" }, { terminal: fakeTerminal() })).code, "EXCLUDED");
   assert.equal(calls.run.length, 1);
 });
 
 test("root jobs need the Assistant's terminal; the one-shot path is gone", async () => {
   const { s, calls } = service();
-  await s._acceptElevation("a1", true, "tok");
+  await s._answerWith("a1", true, "thread", "tok");
   assert.equal((await s.runPrivileged({ argv: ["ls"] }, {})).code, "UNAVAILABLE");
   assert.equal(calls.run.length, 0);
   const root1 = fs.readFileSync(path.join(REPO, "mkosi.extra/usr/lib/appmage/appmage-dbus-server.py"), "utf8");

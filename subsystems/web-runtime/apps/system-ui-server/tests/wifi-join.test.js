@@ -13,7 +13,7 @@ import NetworkService from "../src/server/services/NetworkService.js";
 import DesktopAppRegistryService from "../src/server/services/DesktopAppRegistryService.js";
 import { available } from "../src/server/helpers/availability.js";
 import { classifyWifiFailure, validPassphrase, wifiJoinError } from "../src/server/helpers/wifi-problems.js";
-import { joinWifi, wifiLinkState, wifiLinkWords, wifiProblemWords, WIFI_SETTINGS_LAUNCH, WIFI_FAILURE_SHOWN_MS } from "../src/client/core/WifiJoin.js";
+import { joinWifi, readWifi, wifiLinkState, wifiLinkWords, wifiProblemWords, WIFI_SETTINGS_LAUNCH, WIFI_FAILURE_SHOWN_MS } from "../src/client/core/WifiJoin.js";
 
 const iwdError = (name) => new dbus.DBusError(`net.connman.iwd.${name}`, "Operation failed");
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise((resolve) => setImmediate(resolve)); };
@@ -147,6 +147,29 @@ test("a wrong passphrase ends with WIFI_WRONG_PASSWORD, and the state says so in
   assert.ok(links.some((event) => event.connecting && event.connectingSsid === "Cafe"), "the join was announced as connecting");
   assert.equal(links.at(-1).problem, "wrong-password", "and its end as a wrong password");
   assert.equal(network.credentials.size, 0, "the typed passphrase is not kept by the agent");
+  network.reconnect.stop();
+});
+
+test("Wi-Fi switched off is off, not missing and not unread, so its switch can turn it on again", async () => {
+  const iwd = fakeIwd(), { network } = await service(iwd), whole = iwd.bus.getProxyObject;
+  // As iwd does it: an adapter that is switched off keeps its Device and loses its Station.
+  let powered = false; iwd.props[STATION].Powered = false;
+  iwd.bus.getProxyObject = async (name, path) => { const object = await whole(name, path); return { getInterface: (wanted) => {
+    if (!powered && wanted === "net.connman.iwd.Station") throw new Error("interface not found in proxy object: net.connman.iwd.Station");
+    if (!powered && wanted === "org.freedesktop.DBus.ObjectManager") return { GetManagedObjects: async () => ({ [STATION]: { "net.connman.iwd.Device": {} } }) };
+    const found = object.getInterface(wanted);
+    return !powered && wanted === "org.freedesktop.DBus.Properties" ? { Get: async (of, key) => { if (of.endsWith(".Station")) throw new Error(`Object has no interface ${of}`); return found.Get(of, key); } } : found;
+  } }; };
+  for (let times = 0; times < 2; times++) {
+    const status = await network.getWifiStatus();
+    assert.deepEqual([status.available, status.enabled, status.connected, status.error, status.unread], [true, false, false, undefined, undefined]);
+    assert.deepEqual(await network.scanWifiNetworks(), []);
+  }
+  const read = await readWifi({ rpc: async (method) => (method.endsWith("getWifiStatus") ? network.getWifiStatus() : network.scanWifiNetworks()) });
+  assert.deepEqual([read.status?.available, read.unread], [true, false], "the page's switch stays usable");
+  powered = true; iwd.props[STATION].Powered = true;
+  assert.equal((await network.getWifiStatus()).enabled, true);
+  assert.equal((await network.scanWifiNetworks()).length, 2);
   network.reconnect.stop();
 });
 

@@ -5,7 +5,7 @@ status: active
 date: 2026-06-17
 guide: architecture
 version: 0.1.0
-last_updated: 2026-06-17
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -29,6 +29,28 @@ The built-in app is a reference host for the same reusable terminal component an
 The framework's existing `TerminalManager` is designed for remote VPC PTY servers and is not the local desktop terminal backend. Protocol concepts may be reused, but the OS service must spawn and own local PTYs under the authenticated Unix user without Redis, VPCServer, or container dependencies.
 
 `PtySessionService` is the authenticated session/lifecycle authority, but it does not emulate a PTY in JavaScript and does not load Node native addons into Bun. It starts the existing Rust shell binary in `--pty-helper` mode. The helper drops to the authenticated uid/gid before allocating the PTY, launches the user's login shell through `portable-pty`, and exchanges bounded JSON-line frames for UTF-8 output, input, resize, exit, and termination. This keeps Bun ABI changes out of the terminal's correctness path while avoiding a second daemon or a separate privileged binary.
+
+### One area for each terminal
+
+A program that runs out of memory in a terminal ends alone. The helper of each terminal, and so everything started
+in the tab, runs in a scope of its own below the person's systemd (`app-org.appmage.Terminal-<id>.scope`,
+`helpers/person-program.js`), not in the session server's unit.
+
+- `MemoryMax=75%` and `MemorySwapMax=25%`: the limit is reached before the computer runs short, so the kernel looks
+  for a program to end in this scope only. `MemoryHigh=` is not used: it slows a program down without end instead
+  of ending it.
+- `OOMPolicy=continue`: the default, `stop`, ends the whole scope with the program. The session server's unit has it
+  too, for the other programs it starts.
+- The memory score is raised to 200, as for any program of the person. A child of the session server would keep the
+  server's -900 and be ended last.
+- `TimeoutStopSec=5s` and `SendSIGHUP=yes`: log out ends the terminals within the time that it had before.
+- `systemd-run --scope` becomes the helper, with the same process id. The helper's first frame is `started`. When
+  systemd refuses or doesn't answer within 5 seconds, the terminal starts in the server's area instead, with a warning
+  in the log: it may be needed to repair the computer.
+- The helper follows `memory.events` of its scope and reports each ended program (`out-of-memory`). The server
+  writes the message into the terminal's output, so it is in the backlog for a tab that is opened later.
+
+A restart of the session server still ends every terminal: the helper stops when its connection closes.
 
 ## Client Terminal Library
 

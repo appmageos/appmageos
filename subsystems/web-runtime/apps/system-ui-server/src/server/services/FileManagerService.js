@@ -2,11 +2,13 @@ import { BaseService, childEnvironment } from "../../../../user-session-server/s
 import fs from "fs";
 import fsPromises from "node:fs/promises";
 import path from "path";
-import crypto from "crypto";
 import { spawn as spawnProcess } from "node:child_process";
 import chokidar from "chokidar";
 import { cachedUserDirectories, readUserDirectories } from "../helpers/user-dirs.js";
+import { uploadSessions } from "../helpers/upload-sessions.js";
 import { VirtualArchiveStore, findArchiveSegment as findVirtualArchiveSegment } from "../helpers/virtual-archive.js";
+
+export { moveEntry } from "../helpers/move-entry.js";
 
 export default class FileManagerService extends BaseService {
   constructor(appServer, config = {}) {
@@ -23,6 +25,8 @@ export default class FileManagerService extends BaseService {
     this.identity = await this.appServer.getService("OSIdentityService");
     this.configuration = await this.appServer.getService("OSConfigurationService");
     this.processService = await this.appServer.getService("OSProcessService");
+    // A recording that the last session cut off gets its name now, also when Camera isn't opened again.
+    if (process.env.HOME) uploadSessions.recover({ home: process.env.HOME }).catch(error => this.log.warn("Cut-off uploads were not recovered", { error: error?.message }));
     
     // Register zero-copy local HTTP Range-Request file streaming endpoint
     const fileServer = this.appServer.getFileServer();
@@ -78,7 +82,8 @@ export default class FileManagerService extends BaseService {
             ".png": "image/png",
             ".gif": "image/gif",
             ".webp": "image/webp",
-            ".svg": "image/svg+xml"
+            ".svg": "image/svg+xml",
+            ".pdf": "application/pdf"
           };
           const mimeType = mimeTypes[ext] || "application/octet-stream";
 
@@ -240,135 +245,6 @@ export default class FileManagerService extends BaseService {
   async extractVirtualFile(archive, virtualFilePath) {
     return this.virtualArchives.extract(archive, virtualFilePath);
   }
-}
-
-function moveError(code, message, extra = {}) {
-  return Object.assign(new Error(message), { code, ...extra });
-}
-
-const ERRNO = { ENOENT: 2, EEXIST: 17, EXDEV: 18, EINVAL: 22, ENOSYS: 38, ENOTEMPTY: 39, EOPNOTSUPP: 95 };
-
-/**
- * The one atomic no-replace primitive is the shared `publishEntry` helper (renameat2 RENAME_NOREPLACE). This adapter maps
- * its outcome to an errno-style number so the policy code stays independent of the transport; an unconfirmed outcome is
- * thrown, never guessed.
- */
-async function defaultRenameNoReplace(source, destination) {
-  const { publishEntry } = await import("../helpers/file-entry-publication.js");
-  try {
-    // production always uses the installed helper; host tests (APPMAGE_TEST_ENV=1) may point at the repository copy
-    const helperPath = process.env.APPMAGE_TEST_ENV === "1" ? process.env.APPMAGE_TEST_FILE_ENTRY_HELPER : undefined;
-    await publishEntry(source, destination, { onConflict: "refuse", ...(helperPath ? { helperPath } : {}) });
-    return 0;
-  } catch (error) {
-    const byCode = { TARGET_EXISTS: ERRNO.EEXIST, EEXIST: ERRNO.EEXIST, ENOENT: ERRNO.ENOENT, EXDEV: ERRNO.EXDEV, ENOTEMPTY: ERRNO.ENOTEMPTY, EINVAL: ERRNO.EINVAL, ENOSYS: ERRNO.ENOSYS, EOPNOTSUPP: ERRNO.EOPNOTSUPP };
-    if (error?.code in byCode) return byCode[error.code];
-    throw moveError(error?.code === "OUTCOME_UNKNOWN" ? "OUTCOME_UNKNOWN" : "MOVE_FAILED", error?.message || "The atomic move failed", { cause: error?.code });
-  }
-}
-
-const sameFileIdentity = (left, right) => left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeMs === right.mtimeMs;
-
-/** Remove the source of a copy-based move only while it is still exactly the object that was copied. */
-async function removeCopiedSource(fsp, source, before) {
-  const now = await fsp.lstat(source).catch(() => null);
-  if (!now) return;
-  if (!sameFileIdentity(before, now)) {
-    throw moveError("SOURCE_CHANGED", "The source changed while it was being moved; it was kept and the copy was left at the destination", { source });
-  }
-  await fsp.unlink(source);
-}
-
-/**
- * Move one entry to an exact destination name with an explicit conflict policy.
- *
- * `refuse` is atomic against a competing writer through the shared renameat2(RENAME_NOREPLACE) publication helper for
- * files, symlinks and directories; without that primitive files fall back to link()+unlink() (still atomic no-replace) and directories fail
- * closed. `replace` is POSIX rename() and still fails truthfully for a non-empty directory or a type mismatch.
- * Across devices only a single file or symlink can be moved: it is published under a temporary name in the destination
- * folder and then linked (refuse) or renamed (replace) into place, and the source is removed only if it is unchanged;
- * a directory across devices is refused with CROSS_DEVICE_DIRECTORY, never copied-and-deleted here.
- */
-export async function moveEntry(source, destination, { onConflict = "refuse", renameNoReplace } = {}) {
-  const fsp = fs.promises;
-  if (!["refuse", "replace"].includes(onConflict)) throw moveError("INVALID_CONFLICT_POLICY", "onConflict must be refuse or replace");
-  if (source === destination) throw moveError("SAME_PATH", "Source and destination are the same");
-  const sourceInfo = await fsp.lstat(source).catch(() => null);
-  if (!sourceInfo) throw moveError("SOURCE_MISSING", "Source path does not exist");
-  if (sourceInfo.isDirectory() && destination.startsWith(`${source}${path.sep}`)) {
-    throw moveError("MOVE_INTO_SELF", "A folder cannot be moved into itself");
-  }
-  const parentInfo = await fsp.stat(path.dirname(destination)).catch(() => null);
-  if (!parentInfo?.isDirectory()) throw moveError("DESTINATION_PARENT_MISSING", "The destination folder does not exist");
-  const taken = () => moveError("TARGET_EXISTS", `"${path.basename(destination)}" already exists`, { path: destination });
-  const isDirectory = sourceInfo.isDirectory();
-
-  // publish a file or symlink on the destination device under a temporary name, then put it in place
-  const crossDevice = async () => {
-    if (isDirectory) throw moveError("CROSS_DEVICE_DIRECTORY", "A folder cannot be moved across devices here; copy it and remove the original instead", { path: destination });
-    const temporary = path.join(path.dirname(destination), `.${path.basename(destination)}.${crypto.randomUUID()}.part`);
-    try {
-      if (sourceInfo.isSymbolicLink()) await fsp.symlink(await fsp.readlink(source), temporary);
-      else {
-        const { openFile } = await import("../helpers/open-places.js");
-        const input = await openFile(source); // the file that was looked at, not what has its name by now
-        try {
-          if (!sameFileIdentity(sourceInfo, await input.stat())) throw moveError("SOURCE_CHANGED", "The source changed while it was being moved", { source });
-          await fsp.copyFile(`/proc/self/fd/${input.fd}`, temporary, fs.constants.COPYFILE_EXCL);
-        } finally { await input.close(); }
-      }
-      if (onConflict === "replace") {
-        await fsp.rename(temporary, destination);
-      } else {
-        try {
-          await fsp.link(temporary, destination);
-        } catch (error) {
-          if (error.code === "EEXIST") throw taken();
-          throw error;
-        }
-        await fsp.unlink(temporary);
-      }
-    } catch (error) {
-      await fsp.unlink(temporary).catch(() => {});
-      throw error;
-    }
-    await removeCopiedSource(fsp, source, sourceInfo);
-    return { moved: true, replaced: onConflict === "replace" ? "possible" : false, crossDevice: true };
-  };
-
-  if (onConflict === "replace") {
-    try {
-      await fsp.rename(source, destination);
-      return { moved: true, replaced: "possible", crossDevice: false };
-    } catch (error) {
-      if (error.code === "EXDEV") return crossDevice();
-      throw error;
-    }
-  }
-
-  const primitive = renameNoReplace === undefined ? defaultRenameNoReplace : renameNoReplace;
-  if (primitive) {
-    const errno = await primitive(source, destination);
-    if (errno === 0) return { moved: true, replaced: false, crossDevice: false };
-    if (errno === ERRNO.EEXIST || errno === ERRNO.ENOTEMPTY) throw taken();
-    if (errno === ERRNO.ENOENT) throw moveError("SOURCE_MISSING", "Source path does not exist");
-    if (errno === ERRNO.EXDEV) return crossDevice();
-    if (errno !== ERRNO.EINVAL && errno !== ERRNO.ENOSYS && errno !== ERRNO.EOPNOTSUPP) {
-      throw moveError("MOVE_FAILED", `The move failed (errno ${errno})`, { errno });
-    }
-    // the filesystem has no NOREPLACE support: fall through to the link based file path below
-  }
-  if (isDirectory) throw moveError("ATOMIC_MOVE_UNAVAILABLE", "No atomic no-replace rename is available for folders on this system", { path: destination });
-  try {
-    if (sourceInfo.isSymbolicLink()) await fsp.symlink(await fsp.readlink(source), destination);
-    else await fsp.link(source, destination);
-  } catch (error) {
-    if (error.code === "EEXIST") throw taken();
-    if (error.code === "EXDEV") return crossDevice();
-    throw error;
-  }
-  await removeCopiedSource(fsp, source, sourceInfo);
-  return { moved: true, replaced: false, crossDevice: false };
 }
 
 /**

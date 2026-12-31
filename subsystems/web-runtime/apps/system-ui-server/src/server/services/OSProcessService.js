@@ -5,6 +5,14 @@ import fs from "fs";
 import path from "path";
 
 
+/** gsettings itself, or a script of ours that calls it (the screen reader's keys). */
+const setsDesktopKeys = ([program, flag, script]) => program === "gsettings" || (program === "sh" && flag === "-c" && /\bgsettings set\b/u.test(script));
+
+/** gsettings ends with 0 even when nothing was written; only its warning tells. Returns that line, or null. */
+function settingNotWritten(stderr) {
+  return String(stderr || "").split("\n").find((line) => /failed to commit changes to dconf|settings will not be saved/iu.test(line))?.trim() || null;
+}
+
 export default class OSProcessService extends BaseService {
   async initialize() {
     this.identity = await this.appServer.getService("OSIdentityService");
@@ -86,7 +94,8 @@ export default class OSProcessService extends BaseService {
     return new Promise((resolve) => {
       const child = execFile(resolved.file, resolved.args, { env: resolved.env }, (err, stdout, stderr) => {
         if (timeoutId) clearTimeout(timeoutId);
-        resolve({ success: !err, error: err?.message || null, code: err?.code ?? 0, signal: err?.signal || null, stdout: stdout || "", stderr: stderr || "" });
+        const unwritten = !err && setsDesktopKeys(argv) ? settingNotWritten(stderr) : null;
+        resolve({ success: !err && !unwritten, error: err?.message || unwritten, code: err?.code ?? 0, signal: err?.signal || null, stdout: stdout || "", stderr: stderr || "" });
       });
       // Kill the child if caller specified a timeout (prevents zombie processes)
       if (options.timeout) {

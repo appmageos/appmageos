@@ -48,7 +48,7 @@ export const SCRIPT_FRAMES = Object.freeze(["ExtensionFrame.js", "PreviewEngine.
 export const MESSAGE_HANDLERS = Object.freeze({
   "supervisor.rs": ["appmageWindow"], "lock.rs": ["lock", "backdrops"], "overlay.rs": ["overlay"], "login.rs": ["greeter"],
   // The tab's own five live in a script world its pages cannot reach (PAGE_WORLD); "browser" is the chrome's.
-  "browser.rs": ["tls_bypass", "network_action", "web_content", "retain_tab", "password_manager", "browser"],
+  "browser.rs": ["tls_bypass", "network_action", "retain_tab", "web_content", "tab_edited", "password_manager", "browser"],
   "bridge.rs": ["appmageDialog", "appmageDialogResult"], "experience_bridge.rs": ["experienceBridge"],
   "desktop.rs": ["loader", "desktop", "desktop", "overlay", "loader"], "browser_process.rs": ["browserProcess", "overlay", "loader"],
   "file_access.rs": ["appmageFS"],
@@ -62,20 +62,19 @@ export const ACCESS = Object.freeze(["session", "login", "link"]);
 /** Every path the gateway answers itself. A new one is added here once its caller and its bytes are decided. */
 export const GATEWAY_PATHS = Object.freeze(["/runtime", "/api/health", "/healthz", "/api/session/refresh", "/api/session/app-token", "/rpc",
   "/app-packages/", "/app-sdk/", "/api/", "/node_modules/", "/apps/", "/assets/", "/experience-asset-cache/", "/experience-host/",
-  "/experience-project/", "/logo.png", "/public/logo.png", "/api/chat/media/", "/api/blobs/", "/api/files/stream", "/api/media/stream",
+  "/experience-project/", "/logo.png", "/public/logo.png", "/api/chat/media/", "/api/blobs/", "/api/contacts/photo/", "/api/files/stream", "/api/media/stream",
   "/__appmage/boot.js", "/", "/index.html"]);
 /** Every program that opens a network port, with how it decides whom it answers. Anything else listens on a unix
  *  socket, or is a node:http server that starts with refuseOtherHosts(). */
 export const NETWORK_LISTENERS = Object.freeze({
   "subsystems/web-runtime/apps/user-session-server/src/gateway/GatewayServer.js": "the gateway: classifyHost() first, then the session token",
-  "subsystems/web-runtime/local-speech-server/src/main.rs": "loopback; own_host::is_for_this_listener() before any answer",
   "subsystems/web-runtime/apps/system-ui-server/src/server/ai/sandbox/bridge.mjs": "loopback inside the Assistant's own network namespace, nothing outside it can connect",
   "subsystems/mesh/edge/crates/edge/src/edge.rs": "the public relay server, not part of the OS image; TLS and signed tickets",
 });
 /** The only files that read or write a stored password hash. A password is checked by PAM (appmage-pam-auth), never here. */
 export const PASSWORD_HASH_FILES = Object.freeze({
   "mkosi.extra/usr/lib/appmage/appmage_dbus_server/users.py": "writes the hash of a new account or a new password",
-  "mkosi.extra/usr/lib/appmage/appmage-userctl": "writes the hash of a new account",
+  "mkosi.extra/usr/lib/appmage/appmage_dbus_server/administrators.py": "whether an account has a usable password at all; compares none",
   "mkosi.extra/usr/lib/appmage/migrate-classic-user-to-homed": "moves the hash of a local account into its home record",
   "mkosi.extra/usr/lib/appmage/appmage-installerd.py": "the installer, for an account on a disk that is not running",
 });
@@ -97,9 +96,9 @@ export const OWN_TEXT = Object.freeze({
 /** Every method the page shown before sign-in may call: the ones declared `loginScreen: true`, and no others. */
 export const LOGIN_METHODS = Object.freeze(["AuthRpc.getClientConfig", "AuthRpc.getUserRolePermissions", "AuthRpc.isLoggedIn",
   "AuthRpc.subscribeToAuthorizedChannels", "DesktopSessionRpc.getSessionState", "DesktopSessionRpc.requestAction",
-  "OSConfigurationRpc.getFirstBootStatus", "OSConfigurationRpc.getGreeterSettings", "OSConfigurationRpc.getLoginUserRecords",
+  "OSConfigurationRpc.getActiveKeyboard", "OSConfigurationRpc.getFirstBootStatus", "OSConfigurationRpc.getGreeterSettings", "OSConfigurationRpc.getKeyboardState", "OSConfigurationRpc.getLoginUserRecords",
   "OSConfigurationRpc.getLoginUsers", "OSConfigurationRpc.getSettings", "OSConfigurationRpc.recordLastLoginUser",
-  "OSConfigurationRpc.saveGreeterSettings", "PlatformRpc.getConnectivity", "PlatformRpc.waitForConnectivity",
+  "OSConfigurationRpc.saveGreeterSettings", "OSConfigurationRpc.switchKeyboardLayout", "OSConfigurationRpc.useLoginKeyboard", "PlatformRpc.getConnectivity", "PlatformRpc.waitForConnectivity",
   // A person must see that somebody may be watching before they type a password. {showing, kind} and nothing else.
   "RemoteSignRpc.getLoginSign",
   "SystemRpc.connectHiddenWifi", "SystemRpc.connectWifi", "SystemRpc.getSystemControls", "SystemRpc.getWifiStatus",
@@ -222,12 +221,14 @@ const PROFILED_ELSEWHERE = Object.freeze(["external_app.rs"]);
 
 /** What a view may do is its named profile's (view_profile.rs), never a setting made beside it. */
 export function profileProblems(name, source) {
-  if (name === "view_profile.rs") return [];
   const text = rustCode(source);
+  // Without it the Menu key and Shift+F10 open a menu nobody sees, which takes every later key.
+  if (name === "view_profile.rs") return /pub fn apply\([^}]*\}\s*keep_menu_key\(webview\);/u.test(text) && /action_set_enabled\("menu\.popup", false\)/u.test(source) ? [] : [`${name}: every view keeps the Menu key for its page (keep_menu_key)`];
   const problems = [];
   for (const match of text.matchAll(/\.set_(?:enable_\w+|allow_\w+|media_playback_\w+|hardware_acceleration_policy|javascript_\w+|feature_enabled)\(/gu)) {
     problems.push(`${name}:${lineOf(text, match.index)}: ${match[0].slice(1, -1)}: WebKit settings are set only in view_profile.rs; add it to the profile it belongs to`);
   }
+  if (/\bapply_settings\(/u.test(text) && !/\bkeep_menu_key\(/u.test(text)) problems.push(`${name}: a view that gets shared settings also needs keep_menu_key (view_profile.rs)`);
   const views = WEBVIEWS[name] || 0;
   const profiles = [...text.matchAll(/\bProfile::\w+/gu)].length;
   if (profiles < views && !PROFILED_ELSEWHERE.includes(name)) problems.push(`${name}: ${views} WebViews, ${profiles} view profiles; name one for each (view_profile.rs)`);
@@ -370,7 +371,28 @@ export function eventProblems(name, source, topics) {
     else for (const topic of named.split(",").map((part) => part.trim())) declared(topic, match.index);
   }
   for (const match of text.matchAll(WRAPPED)) declared(match[2], match.index);
+  // The session's server has no such call: with ?. it says nothing, and no window ever hears of the change (Calendar was silent so).
+  for (const match of text.matchAll(/\bappServer\??\.broadcast\b/gu)) problems.push(`${name}:${lineOf(text, match.index)}: appServer.broadcast doesn't exist; events go through appServer.io.emit`);
   return problems;
+}
+
+/** The events a source sends, by name. */
+export function sentEvents(source) {
+  const text = jsCode(source), named = [...source.matchAll(/\/\/ events: ([^\n]+)/gu)].flatMap((match) => match[1].split(",").map((part) => part.trim()));
+  return [...[...text.matchAll(/\bemit(?:Where)?\s*(?:\?\.)?\(\s*(["'`])([^"'`$]+)\1/gu), ...text.matchAll(WRAPPED)].map((match) => match[2]), ...named];
+}
+
+const LISTENS = /\b_?socket\??\.on\??\.?\(\s*(["'`])([^"'`$]+)\1/gu;
+const LISTENS_THROUGH = /\blisten\(\s*(["'`])([^"'`$]+)\1/gu; // a helper of the file: listen = (event, …) => socket.on(event, …)
+/** What the connection itself says; no session sends these. */
+const CONNECTION = new Set(["connect", "connect_error", "disconnect", "reconnect", "rpcResponse"]);
+
+/** A page that waits for an event nobody sends never hears of the change (Mail once missed every added account so). */
+export function unheardProblems(name, source, sent) {
+  const text = jsCode(source);
+  const helper = /\bsocket\??\.on\??\.?\(event,/u.test(text) ? text.matchAll(LISTENS_THROUGH) : [];
+  return [...text.matchAll(LISTENS), ...helper].filter((match) => !sent.has(match[2]) && !CONNECTION.has(match[2]))
+    .map((match) => `${name}:${lineOf(text, match.index)}: listens for "${match[2]}", which nothing sends`);
 }
 
 /** Every inbound event names who may send it, first in its record (session/main.js). */
@@ -466,6 +488,7 @@ export async function check() {
 
   const { EVENT_TOPICS } = await import(pathToFileURL(path.join(root, runtime, "apps/user-session-server/src/shared/event-topics.js")));
   const login = [];
+  const sent = new Set(), pages = [];
   const seen = new Set();
   for (const file of await filesUnder(`${runtime}/shell/src`, (name) => name.endsWith(".rs"))) {
     const name = path.relative(`${runtime}/shell/src`, file);
@@ -495,11 +518,13 @@ export async function check() {
       if (file.endsWith("client/core/LaunchParameters.js")) continue;
       counts.clients += 1;
       const source = await read(file);
+      pages.push([file, source]);
       problems.push(...clientProblems(file, source, allowed), ...frameProblems(file, source), ...sessionProblems(file, source));
     }
     for (const file of await filesUnder(`${folder}/src/server`, script)) {
       const source = await read(file);
       problems.push(...passwordProblems(file, source), ...listenerProblems(file, source), ...eventProblems(file, source, EVENT_TOPICS));
+      for (const topic of sentEvents(source)) sent.add(topic);
       if (source.includes("@rpcMethod(")) login.push(...loginMethods(source));
       if (!source.includes(".registerHandler(")) continue;
       counts.routes += 1;
@@ -515,7 +540,12 @@ export async function check() {
     }
   }
   const session = `${runtime}/apps/user-session-server/src/session`;
-  for (const file of await filesUnder(session, script)) problems.push(...eventProblems(file, await read(file), EVENT_TOPICS));
+  for (const file of await filesUnder(session, script)) {
+    const source = await read(file);
+    problems.push(...eventProblems(file, source, EVENT_TOPICS));
+    for (const topic of sentEvents(source)) sent.add(topic);
+  }
+  for (const [file, source] of pages) problems.push(...unheardProblems(file, source, sent));
   problems.push(...inboundProblems(await read(`${session}/main.js`)));
   for (const method of login) if (!LOGIN_METHODS.includes(method)) problems.push(`${method}: open to the login screen, before anybody has signed in, but not in LOGIN_METHODS`);
   for (const method of LOGIN_METHODS) if (!login.includes(method)) problems.push(`${method}: in LOGIN_METHODS but not declared loginScreen: true`);

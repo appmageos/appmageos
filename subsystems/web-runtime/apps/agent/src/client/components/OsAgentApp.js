@@ -21,11 +21,14 @@ const THREAD_PAGE = 200;
 import { OsAppShellBase, command, state, escapeHtml } from "@appmage/app-sdk";
 import { AgentMessageTimeline, passwordApproval, passwordApprovalHint } from "./AgentMessageTimeline.js";
 import { AgentComposer } from "./AgentComposer.js";
+import { AgentDrafts } from "./AgentDrafts.js";
+import { atWork, holdConversationViews } from "./ConversationViews.js";
 import { AgentRunningStep } from "./AgentRunningStep.js";
 import { AgentPresence } from "./AgentPresence.js";
 import { AgentModelBar } from "./AgentModelBar.js";
 import { AgentControlBox } from "./AgentControlBox.js";
 import { AgentSubAgentsPanel } from "./AgentSubAgentsPanel.js";
+import { ReadAloud } from "./ReadAloud.js";
 import { turnRpcTimedOut, closesHeldApproval, turnRunning } from "./turnRpc.js";
 import { AgentThreadSidebar, AGENT_THREAD_FILTERS } from "./AgentThreadSidebar.js";
 import { flushStreamingText, resumeTarget } from "./toolTrace.js";
@@ -52,18 +55,25 @@ function rememberedSinceFilter() {
 // And AssistantReadiness changing (offline, signed out, AppMage Cloud unreachable).
 const SETUP_REFRESH_TOPICS = ["agent:settings-changed", "SETTINGS_CHANGED", "appmage-account-changed", "assistant-readiness-changed"];
 
+const SETTINGS_RETRY_MS = 5000;
+
 export function launchThread({ lastThreadId = null, last = null, lastStatus = null } = {}, newId = () => `t${Date.now()}_${Math.random().toString(36).slice(2, 8)}`) {
-  if (lastThreadId && last && !last.archived && lastThreadId !== VOICE_THREAD_ID && ["generating", "pendingApproval"].includes(lastStatus?.status)) return lastThreadId;
+  if (lastThreadId && last && !last.archived && lastThreadId !== VOICE_THREAD_ID && (last.draft || ["generating", "pendingApproval"].includes(lastStatus?.status))) return lastThreadId;
   return newId();
 }
 
 export class OsAgentApp extends OsAppShellBase {
+  static { holdConversationViews(this.prototype); }
+
   agentState = state({
-    id: "agent.state", description: "Read the Assistant's actual window, thread/filter, turn and voice status without history, prompts, tool arguments or credentials.",
+    id: "agent.state", description: "Read the Assistant's actual window, thread/filter, turn and voice status, what could not be loaded (problems) and why it can't answer now (notReady), without history, prompts, tool arguments or credentials.",
     subscribe(notify) { this._agentObservers.add(notify); return () => this._agentObservers.delete(notify); }
   }, function () {
     return { phase: this._agentLoaded ? "ready" : "loading", threadId: this.threadId || null,
       threadCount: this.threads.length, messageCount: this.messages.length, filter: this.sidebar?._activeFilter || null,
+      listShown: this.conversationListShown(), readingAloud: Boolean(this.readAloud?.now),
+      problems: [this._threadsProblem && "conversation-list", this._historyProblem && (this._historyProblem === "older" ? "older-messages" : "conversation"), this._settingsProblem && "settings"].filter(Boolean),
+      notReady: this.readiness && !this.readiness.chat ? this.readiness.reason || "unknown" : null,
       ...(this.sidebar?._activeFilter === "since" && Number.isFinite(this.sidebar._since) ? { since: new Date(this.sidebar._since).toISOString() } : {}),
       sending: turnRunning({ sending: this.sending, streaming: this._streamingMsg }), providerBlocked: Boolean(this.disabled),
       pendingApprovalId: this.pendingApproval?.approvalId || this.pendingApproval?.id || null,
@@ -72,7 +82,7 @@ export class OsAgentApp extends OsAppShellBase {
   });
 
   selectSidebarFilter = command({
-    id: "agent.sidebar.filter.set", risk: "local-write", description: "Choose the same local conversation-list filter as the human sidebar menu, or `since` (only conversations started after `since`, an ISO time; kept for new windows until another filter is chosen: a screen recording without earlier chats). No history/flag/provider writes.",
+    id: "agent.sidebar.filter.set", risk: "local-write", everyday: true, description: "Choose the same local conversation-list filter as the human sidebar menu, or `since` (only conversations started after `since`, an ISO time; kept for new windows until another filter is chosen: a screen recording without earlier chats). No history/flag/provider writes.",
     inputSchema: { type: "object", properties: { filter: { type: "string", enum: Object.keys(AGENT_THREAD_FILTERS) }, since: { type: "string", maxLength: 40 } }, required: ["filter"], additionalProperties: false },
     enabled() { return Boolean(this._agentLoaded && this.sidebar?.container); },
     verify(input) { return { passed: this.sidebar._activeFilter === input.filter
@@ -89,13 +99,127 @@ export class OsAgentApp extends OsAppShellBase {
   startNewChat = command({
     id: "agent.thread.new", risk: "local-write", description: "Start a new empty chat, the same as the New chat button: the open conversation stays saved and listed. No history/provider writes.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    enabled() { return Boolean(this._agentLoaded && !this.sending); },
+    enabled() { return Boolean(this._agentLoaded); },
     verify(_input, result) { return { passed: this.threadId === result?.threadId && this.messages.length === 0, scope: "local-thread-view" }; }
   }, async function () {
     await this.newThread();
     for (const notify of this._agentObservers) notify();
     return { threadId: this.threadId, historyChanged: false };
   });
+
+  openThread = command({
+    id: "agent.thread.open", risk: "local-write", description: "Open a conversation of the list in the Assistant window, the same as a click on it. threadId is the id that find gives for a conversation.",
+    intents: ["open that conversation with the assistant", "go back to our earlier chat"],
+    inputSchema: { type: "object", properties: { threadId: { type: "string", maxLength: 128 } }, required: ["threadId"], additionalProperties: false },
+    enabled() { return Boolean(this._agentLoaded); },
+    verify(input) { return { passed: this.threadId === input.threadId && this._historyProblem !== true, scope: "local-thread-view" }; }
+  }, async function ({ threadId }) {
+    await this._listedThread(threadId);
+    await this.switchThread(threadId);
+    this._closeListDrawer();
+    for (const notify of this._agentObservers) notify();
+    return { threadId: this.threadId };
+  });
+
+  renameListedThread = command({
+    id: "agent.thread.rename", risk: "local-write", description: "Give a conversation in the Assistant's list another name, the same as Rename in its menu.",
+    intents: ["rename this conversation with the assistant", "call this chat Holiday"],
+    inputSchema: { type: "object", properties: { threadId: { type: "string", maxLength: 128 }, title: { type: "string", maxLength: 200 } }, required: ["threadId", "title"], additionalProperties: false },
+    enabled() { return Boolean(this._agentLoaded); },
+    verify(input) { return { passed: this.threads.find((t) => t.threadId === input.threadId)?.title === input.title.trim(), scope: "listed-title" }; }
+  }, async function ({ threadId, title }) {
+    if (!title.trim()) throw Object.assign(new Error("A name needs at least one letter"), { code: "INVALID_COMMAND_INPUT" });
+    await this._listedThread(threadId);
+    if (!await this.renameThread(threadId, title.trim())) throw Object.assign(new Error("The conversation couldn't be renamed"), { code: "SAVE_FAILED" });
+    await this._listedThread(threadId); // read again from the store, also when it is further down than the list has loaded
+    return { threadId, title: title.trim() };
+  });
+
+  markListedThread = command({
+    id: "agent.thread.mark", risk: "local-write", description: "Pin, star or archive a conversation in the Assistant's list, or undo it, the same as in its menu. An archived one stays readable under the Archived filter.",
+    intents: ["pin this conversation with the assistant", "archive this conversation with the assistant"],
+    inputSchema: { type: "object", properties: { threadId: { type: "string", maxLength: 128 }, mark: { type: "string", enum: ["pinned", "starred", "archived"] }, on: { type: "boolean" } }, required: ["threadId", "mark", "on"], additionalProperties: false },
+    enabled() { return Boolean(this._agentLoaded); },
+    verify(input) { return { passed: Boolean(this.threads.find((t) => t.threadId === input.threadId)?.[input.mark]) === input.on, scope: "listed-mark" }; }
+  }, async function ({ threadId, mark, on }) {
+    await this._listedThread(threadId);
+    if (!await this.setThreadFlag(threadId, mark, on)) throw Object.assign(new Error("The conversation couldn't be changed"), { code: "SAVE_FAILED" });
+    await this.loadThreads();
+    await this._listedThread(threadId); // read again from the store, not what the window assumed
+    this._renderAll();
+    return { threadId, mark, on };
+  });
+
+  startReadingAloud = command({
+    id: "agent.read-aloud.start", risk: "local-write", timeoutMs: 30_000, description: "Read the Assistant's newest reply in the open conversation aloud, the same as Read aloud under it. The voice service makes the sound.",
+    intents: ["read your last reply aloud", "read that answer to me"],
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    enabled() { return Boolean(this._agentLoaded && !this.voiceModeEnabled); },
+    verify(_input, result) { return { passed: result?.reading === true, scope: "local-playback" }; }
+  }, async function () {
+    const reply = this.messages.findLast((m) => m.role === "assistant" && m.content && !m.pending);
+    if (!reply) throw Object.assign(new Error("There is no reply to read"), { code: "TARGET_NOT_FOUND" });
+    if (!this.readAloud?.reading(reply.id)) await this.speakMessage(reply);
+    return { reading: Boolean(this.readAloud?.reading(reply.id)) };
+  });
+
+  stopReadingAloud = command({
+    id: "agent.read-aloud.stop", risk: "local-write", everyday: true, description: "Stop reading a reply aloud, the same as Stop reading aloud under it. A voice call goes on (agent.voice.interrupt stops the Assistant speaking there).",
+    intents: ["stop reading aloud", "stop reading the reply"],
+    sameAction: { "AudioEngineRpc.stopPlay": "Stops only the reply that this window reads aloud; the method stops any sound by its id." },
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    enabled() { return Boolean(this._agentLoaded); },
+    verify() { return { passed: !this.readAloud?.now, scope: "local-playback" }; }
+  }, async function () {
+    const wasReading = Boolean(this.readAloud?.now);
+    if (this.readAloud) await this.readAloud.stop();
+    return { wasReading, historyChanged: false };
+  });
+
+  // "Try again" in the list and in the conversation is this command.
+  reloadConversations = command({
+    id: "agent.reload", risk: "read", description: "Load the conversation list and the open conversation again, the same as Try again after a failed load. What is on screen stays when it fails again.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    enabled() { return Boolean(this._agentLoaded); },
+    verify(_input, result) { return { passed: result?.loaded === !(this._threadsProblem || this._historyProblem), scope: "local-view" }; }
+  }, async function () {
+    await this.retryLoading();
+    return { loaded: !this._threadsProblem && !this._historyProblem, historyChanged: false };
+  });
+
+  /** Loads again what could not be loaded: the list, the open conversation, or its older messages. Also run when the
+   * window is shown or the connection returns, so nobody has to press anything. */
+  async retryLoading() {
+    if (this._agentDisposed) return;
+    this._retryingLoad ||= (async () => {
+      if (this._threadsProblem) {
+        await this.loadThreads();
+        if (!this._threadsProblem) await this.findThreads({ filter: this.sidebar?._activeFilter || "all", query: this.sidebar?._searchQuery || "" });
+      }
+      if (this._historyProblem === "older") await this.loadOlderHistory();
+      else if (this._historyProblem) await this._reloadMissingHistory();
+    })().finally(() => { this._retryingLoad = null; this._renderAll(); });
+    await this._retryingLoad;
+  }
+
+  /** The newest page of a conversation that could not be opened. What was written here meanwhile stays under it. */
+  async _reloadMissingHistory() {
+    const threadId = this.threadId;
+    let page;
+    try {
+      page = (await this.rpc("AiAgentRpc.getHistoryPage", { threadId, limit: HISTORY_PAGE })) || {};
+    } catch (err) {
+      this.log.warn("The conversation still could not be loaded", { threadId, error: err?.message });
+      return;
+    }
+    if (threadId !== this.threadId || !this._historyProblem || this.sending) return;
+    const since = this.messages[0]?.timestamp ?? Infinity;
+    this._historyProblem = null;
+    this._historyOldestSeq = page.oldestSeq ?? null;
+    this._historyHasMore = Boolean(page.hasMore);
+    this.messages = [...this._toDisplayMessages((page.messages || []).filter((m) => !(m.timestamp >= since))), ...this.messages];
+    if (since === Infinity) await this._rehydrateActiveTurn();
+  }
 
   // The title bar's Chats button is this command (no bar-only path).
   setConversationListShown = command({
@@ -145,7 +269,7 @@ export class OsAgentApp extends OsAppShellBase {
    */
   titlebarSpec() {
     return {
-      title: { text: () => this.conversationTitle() },
+      title: { text: () => { const title = this.conversationTitle(); return title === "New chat" ? title : { name: title }; } },
       leading: [
         { id: "agent.list.set", kind: "toggle", command: "agent.list.set", param: "open", icon: "chat-left-text", label: "Chats", priority: 95,
           pressed: () => this.conversationListShown() }
@@ -154,6 +278,10 @@ export class OsAgentApp extends OsAppShellBase {
         { id: "agent.thread.new", kind: "button", command: "agent.thread.new", icon: "pencil-square", label: "New chat", showLabel: true, priority: 92 }
       ]
     };
+  }
+
+  _tryAgain() {
+    return this.reloadConversations({}).catch((error) => this.log.warn("Loading again failed", { code: error.code, error: error.message }));
   }
 
   selectSidebarFilterFromHuman(filter) {
@@ -386,6 +514,9 @@ export class OsAgentApp extends OsAppShellBase {
     .aga-sidebar-menu-item:hover { background: color-mix(in srgb, var(--bs-body-color) 8%, transparent); }
     .aga-sidebar-menu-item.danger { color: var(--bs-danger); }
     .aga-sidebar-rename-input { width: 100%; font: inherit; font-size: var(--os-field-size); font-weight: 600; border: 1px solid var(--bs-primary); border-radius: var(--os-field-radius); padding: 2px 6px; background: var(--bs-body-bg); color: var(--bs-body-color); }
+    .aga-sidebar-item:has(.aga-openable:focus-visible), .aga-sidebar-search-result:focus-visible { outline: 2px solid var(--bs-primary); outline-offset: -2px; }
+    .aga-sidebar-item .aga-openable { outline: none; }
+    .aga-sidebar-item:focus-within .aga-sidebar-item-menu-btn { opacity: 1; }
     .aga-sidebar-search-result { display: flex; gap: 8px; padding: 8px; border-radius: var(--os-radius-sm); cursor: pointer; }
     .aga-sidebar-search-result:hover { background: color-mix(in srgb, var(--bs-body-color) 6%, transparent); }
     .aga-sidebar-search-result i { flex-shrink: 0; margin-top: 2px; color: var(--bs-secondary-color); }
@@ -395,6 +526,28 @@ export class OsAgentApp extends OsAppShellBase {
 
     .aga-messages { flex: 1; overflow-y: auto; padding: 24px 20px 20px; display: flex; flex-direction: column; gap: 20px; position: relative; }
 
+    .aga-files { display: flex; flex-wrap: wrap; gap: 6px; min-inline-size: 0; }
+    .aga-files[hidden] { display: none; }
+    .aga-bubble > div + .aga-files { margin-block-start: 6px; }
+    .aga-file, .aga-file.aga-shown-open { display: inline-flex; align-items: center; gap: 6px; max-inline-size: 100%; min-inline-size: 0; padding: 3px 10px; border: 1px solid var(--bs-border-color); border-radius: var(--os-radius-sm); background: color-mix(in srgb, var(--bs-body-color) 6%, transparent); color: inherit; font-size: var(--os-text-sm); }
+    .aga-file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .aga-file > button { display: inline-flex; align-items: center; justify-content: center; inline-size: 24px; block-size: 24px; margin-inline-end: -6px; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: var(--os-text-xs); }
+    .aga-file > button:hover { background: color-mix(in srgb, var(--bs-body-color) 14%, transparent); }
+    .aga-file > button:active { transform: scale(.94); }
+    .aga-file > button:focus-visible { outline: 2px solid var(--bs-primary); }
+    .aga-composer-note { color: var(--bs-secondary-color); font-size: var(--os-text-sm); }
+    .aga-composer-note[hidden] { display: none; }
+    .aga-sidebar-working { display: inline-block; inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--bs-primary); animation: aga-working 1.4s ease-in-out infinite; }
+    @keyframes aga-working { 50% { opacity: .3; } }
+    @media (prefers-reduced-motion: reduce) { .aga-sidebar-working { animation: none; } }
+    .aga-sidebar-draft { color: var(--bs-secondary-color); font-style: italic; }
+    .aga-load-problem { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; color: var(--bs-secondary-color); font-size: var(--os-text-sm); text-align: center; overflow-wrap: anywhere; }
+    .aga-load-problem.whole { flex-direction: column; margin: auto; max-inline-size: 420px; padding-block: 32px; font-size: var(--os-text-base); }
+    .aga-load-problem > i { color: var(--bs-warning); }
+    .aga-load-problem.whole > i { font-size: calc(var(--os-text-base) * 2); }
+    .aga-load-problem button { min-block-size: var(--os-field-height); padding-inline: 14px; border: 1px solid var(--bs-border-color); border-radius: var(--os-radius-sm); background: var(--bs-secondary-bg); color: var(--bs-body-color); font: inherit; font-weight: var(--os-button-weight); }
+    .aga-load-problem button:hover { background: color-mix(in srgb, var(--bs-body-color) 12%, var(--bs-secondary-bg)); }
+    .aga-load-problem button:active { transform: translateY(1px); }
     .aga-empty { margin: auto; padding: 32px clamp(4px, 4cqi, 20px); box-sizing: border-box; inline-size: 100%; min-inline-size: 0; text-align: center; color: var(--bs-secondary-color); max-width: 420px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
     .aga-empty-icon-wrap { width: 56px; height: 56px; border-radius: var(--os-radius-md); background: color-mix(in srgb, var(--bs-primary) 15%, transparent); border: 1px solid color-mix(in srgb, var(--bs-primary) 30%, transparent); display: flex; align-items: center; justify-content: center; font-size: calc(var(--os-text-base) * 1.857); color: var(--bs-primary); box-shadow: 0 8px 24px color-mix(in srgb, var(--bs-primary) 18%, transparent); }
     .aga-empty-title { font-size: var(--os-text-md); font-weight: 700; color: var(--bs-body-color); }
@@ -411,6 +564,7 @@ export class OsAgentApp extends OsAppShellBase {
 
     .aga-col { display: flex; flex-direction: column; gap: 5px; min-width: 0; max-width: 88%; }
     .aga-row.user .aga-col { align-items: flex-end; }
+    .aga-row.user .aga-bubble { max-inline-size: 100%; min-inline-size: 0; } /* a long file name is shortened, the message stays in the window */
 
     .aga-bubble { padding: 13px 18px; border-radius: var(--os-radius-md); font-family: var(--app-font-content); font-size: var(--app-font-content-size); line-height: 1.55; word-break: break-word; }
     .aga-bubble.user { background: var(--bs-primary); color: var(--os-on-color); border-end-end-radius: 4px; white-space: pre-wrap; box-shadow: 0 4px 16px color-mix(in srgb, var(--bs-primary) 30%, transparent); }
@@ -452,8 +606,8 @@ export class OsAgentApp extends OsAppShellBase {
 
 
     /* Richer markdown styling */
-    .aga-bubble > :first-child { margin-block-start: 0; }
-    .aga-bubble > :last-child { margin-block-end: 0; }
+    .aga-bubble > :first-child, .aga-bubble > .aga-said:first-child > :first-child { margin-block-start: 0; }
+    .aga-bubble > :last-child, .aga-bubble > .aga-said:last-child > :last-child { margin-block-end: 0; }
     .aga-bubble p { margin-block: 0.5em; line-height: 1.55; }
     .aga-bubble h1, .aga-bubble h2, .aga-bubble h3, .aga-bubble h4 { margin-block: 0.7em 0.35em; line-height: 1.3; font-weight: 700; color: var(--bs-emphasis-color, var(--bs-body-color)); }
     .aga-bubble h1 { font-size: 1.25em; } .aga-bubble h2 { font-size: 1.15em; } .aga-bubble h3 { font-size: 1.05em; } .aga-bubble h4 { font-size: 1em; }
@@ -563,7 +717,7 @@ export class OsAgentApp extends OsAppShellBase {
     .aga-wake-time { font-weight: 400; color: var(--bs-secondary-color); margin-inline-start: auto; font-size: var(--os-text-2xs); }
     .aga-wake-instruction { color: var(--bs-body-color); white-space: pre-wrap; overflow-wrap: anywhere; }
     .aga-trace-text { margin-block: 4px 8px; }
-    .aga-trace-text > :last-child { margin-block-end: 0; }
+    .aga-trace-text > :last-child, .aga-trace-text > .aga-said:last-child > :last-child { margin-block-end: 0; }
     .aga-steer-inline { display: flex; align-items: baseline; gap: 8px; margin-block: 6px 10px; padding: 6px 10px; border-inline-start: 2px solid var(--bs-primary); background: color-mix(in srgb, var(--bs-primary) 7%, transparent); border-radius: 0 8px 8px 0; font-size: var(--os-text-sm); }
     .aga-steer-inline i { color: var(--bs-primary); }
     .aga-steer-inline-label { color: var(--bs-secondary-color); font-size: var(--os-text-xs); white-space: nowrap; }
@@ -616,6 +770,7 @@ export class OsAgentApp extends OsAppShellBase {
      six lines (padding comes from the theme's textarea rule) before it scrolls. */
     .aga-composer-container .aga-input { flex: 0 0 auto; inline-size: 100%; min-block-size: 44px; max-block-size: calc(6lh + 2 * var(--os-space-2, 8px)); font-size: calc(var(--app-font-content-size, var(--os-text-base)) * 1.0); }
     .aga-composer-actions { display: flex; align-items: center; gap: 4px; }
+    .aga-composer-actions :is(.aga-mic-btn, .aga-voicemode-btn).not-ready { opacity: .6; }
     .aga-composer-actions-end { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
     .aga-composer-actions :is(.aga-send-btn, .aga-mic-btn, .aga-voicemode-btn, .aga-attach-btn, .aga-stop-all-btn) { inline-size: 34px; block-size: 34px; font-size: var(--os-text-base); }
     .aga-composer-actions :is(.aga-mic-btn, .aga-voicemode-btn, .aga-attach-btn) { background: transparent; color: var(--bs-secondary-color); }
@@ -635,10 +790,22 @@ export class OsAgentApp extends OsAppShellBase {
       .aga-host .aga-composer-actions .agc-trigger { block-size: 40px; }
     }
 
+    /* A low window with a question waiting: the draft shows one line and scrolls, so that the question isn't pushed out
+       at the top. If it still doesn't fit (large text, a long language), the card scrolls and its buttons stay. */
+    @media (max-height: 640px) {
+      .aga-dock:has(.aga-approval-banner) { max-block-size: 100%; padding-block-start: 0; }
+      .aga-dock:has(.aga-approval-banner) > * { flex: none; }
+      .aga-dock:has(.aga-approval-banner) > .aga-approval-container { flex: 0 1 auto; min-block-size: 0; padding-block: 0; overflow-y: auto; }
+      .aga-dock .aga-approval-banner { gap: 4px; padding-block: 6px; }
+      .aga-dock:has(.aga-approval-banner) .aga-approval-actions { position: sticky; inset-block-end: 0; z-index: 1; background: color-mix(in srgb, var(--bs-warning) 8%, var(--bs-secondary-bg)); }
+      .aga-dock:has(.aga-approval-banner) .aga-input { max-block-size: calc(1lh + 2 * var(--os-space-2, 8px)); overflow-y: auto; }
+    }
+
     /* --- Outer Tool Execution Accordion (DirectToolGroup style) --- */
     .aga-tool-group { margin-block: 8px 12px; border: 1px solid var(--bs-border-color-translucent); border-radius: var(--os-radius-md); background: color-mix(in srgb, var(--bs-body-bg) 60%, var(--bs-secondary-bg)); overflow: hidden; font-size: calc(var(--os-text-base) * 0.893); transition: border-color var(--os-motion-duration-fast); }
     .aga-tool-group.open { border-color: color-mix(in srgb, var(--bs-primary) 35%, var(--bs-border-color)); }
     .aga-tool-group-header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; user-select: none; color: var(--bs-secondary-color); transition: background var(--os-motion-duration-fast), color var(--os-motion-duration-fast); }
+    .aga-tool-group-header:focus-visible, .aga-tool-row-header:focus-visible { outline: 2px solid var(--bs-primary); outline-offset: -2px; border-radius: var(--os-radius-sm); }
     .aga-tool-group-header:hover { background: color-mix(in srgb, var(--bs-body-color) 6%, transparent); color: var(--bs-body-color); }
     .aga-tool-group-chevron { font-size: var(--os-text-2xs); transition: transform var(--os-motion-duration-base) var(--os-motion-easing-standard); flex-shrink: 0; }
     .aga-tool-group.open .aga-tool-group-chevron { transform: rotate(90deg); }
@@ -795,6 +962,11 @@ export class OsAgentApp extends OsAppShellBase {
     this.agentConfig = null;
     this.timeline = null;
     this.composer = null;
+    this.unsent = new AgentDrafts({
+      rpc: (method, params) => this.rpc(method, params),
+      changed: (threadId) => { this._showDraft(threadId); this.unsavedWorkChanged(); },
+      stored: (threadId, preview) => this._draftStored(threadId, preview),
+    });
     this._agentObservers = new Set(); this._agentLoaded = false; this._agentDisposed = false;
     this.applyStyles("OsAgentApp-style", this.constructor.styles);
   }
@@ -804,7 +976,7 @@ export class OsAgentApp extends OsAppShellBase {
 
     this.setMenuModel([
       { label: "Conversation", type: "submenu", children: [
-        { id: "agent.history.clear", label: "Clear Conversation", icon: "trash", action: () => this.clearConversation() },
+        { label: "Clear Conversation", icon: "trash", action: () => this.clearConversation() },
       ]},
       { type: "separator" },
       // Close hides a resident Assistant (it stays ready); Quit really closes it.
@@ -836,7 +1008,8 @@ export class OsAgentApp extends OsAppShellBase {
 
     await this.loadThreads();
     // Opening the Assistant lands on a new chat; the last conversation only while it is still working or waiting on
-    // the person (a turn running, an approval pending). Earlier conversations stay in the list.
+    // the person (a turn running, an approval pending, a message written there and not sent). Earlier conversations
+    // stay in the list.
     const lastThreadId = localStorage.getItem("appmage:agent:lastThreadId");
     const last = lastThreadId ? this.threads.find((t) => t.threadId === lastThreadId) : null;
     const lastStatus = last && !last.archived && lastThreadId !== VOICE_THREAD_ID
@@ -874,6 +1047,7 @@ export class OsAgentApp extends OsAppShellBase {
       // so this is the one place a message left stuck by a missed RPC response gets a
       // chance to self-correct without the user having to switch threads.
       this._reconcileActiveTurn().catch((err) => this.log.warn("Failed to reconcile active turn on focus", err));
+      if (this._historyProblem) await this.retryLoading();
       if (this.threadId) {
         this.rpc("AiAgentRpc.markThreadRead", { threadId: this.threadId }).catch(() => {});
         this._refreshThreadListSoon();
@@ -897,15 +1071,20 @@ export class OsAgentApp extends OsAppShellBase {
     // for a DIFFERENT thread (e.g. a background skill, or -- if ever opened twice --
     // another window) never leaks into this one's bubble.
     this._socket = this.appClient?.rpcClient?.socket || null;
-    this._streamDeltaHandler = ({ threadId, delta }) => {
-      if (threadId !== this.threadId || !this._streamingMsg) return;
+    this._streamDeltaHandler = ({ threadId, delta }) => this._inConversation(threadId, () => {
+      if (!this._streamingMsg) return;
       this._streamingMsg.content = (this._streamingMsg.content || "") + delta;
       delete this._streamingMsg.pending;
       delete this._streamingMsg.modelStatus;
       this._modelInitializing = false;
       this._renderSoon();
-    };
+    });
     this._socket?.on?.("agent:stream-delta", this._streamDeltaHandler);
+    this._reconnectHandler = () => {
+      if (this._settingsProblem) void this._refreshProviderGate().then(() => this._renderAll());
+      if (this._threadsProblem || this._historyProblem) void this.retryLoading();
+    };
+    this._socket?.on?.("connect", this._reconnectHandler);
 
     // First-time-trigger UX fix: on a fresh machine, the very first message (or the very
     // first time a bigger local model is needed) can sit behind a generic "..." pending
@@ -913,8 +1092,8 @@ export class OsAgentApp extends OsAppShellBase {
     // unusual is happening. Real progress already existed server-side (LocalAiOrchestrator's
     // onStatus) but was never wired up until now -- see AIAgentService.converse's
     // onModelStatus. Same threadId-filtered pattern as stream-delta/tool-activity above.
-    this._modelStatusHandler = ({ threadId, phase, percent, kind }) => {
-      if (threadId !== this.threadId || !this._streamingMsg) return;
+    this._modelStatusHandler = ({ threadId, phase, percent, kind }) => this._inConversation(threadId, () => {
+      if (!this._streamingMsg) return;
       this._streamingMsg.modelStatus = { phase, percent, kind };
       // Explicit request: while a local model is genuinely downloading/loading for a turn the
       // user just started, the composer must BLOCK (not silently queue a second message behind
@@ -923,7 +1102,7 @@ export class OsAgentApp extends OsAppShellBase {
       // moves past loading (stream-delta arriving, or "ready"/"error" below).
       this._modelInitializing = phase === "downloading" || phase === "loading_model";
       this._renderSoon();
-    };
+    });
     this._socket?.on?.("agent:model-status", this._modelStatusHandler);
 
     // §8.3's quality-tier nudge: AIAgentService.converse() already persisted this as a real
@@ -932,12 +1111,11 @@ export class OsAgentApp extends OsAppShellBase {
     // already-open window would never actually show the note until the thread was reloaded from
     // scratch. Inserted right before the pending assistant bubble, matching where the server
     // placed it (right after the user's message, before the real reply).
-    this._qualityWarningHandler = ({ threadId, activity, tier, reason, backendName }) => {
-      if (threadId !== this.threadId) return;
+    this._qualityWarningHandler = ({ threadId, activity, backendName }) => this._inConversation(threadId, () => {
       const note = {
         id: this._makeId(),
         role: "system",
-        content: `${backendName} is a lightweight on-device model. Responses may be less capable than a larger model. Manage this in Settings → AI.`,
+        backendName,
         timestamp: Date.now(),
         qualityNote: true,
         qualityNoteActivity: activity,
@@ -945,7 +1123,7 @@ export class OsAgentApp extends OsAppShellBase {
       const insertAt = this._streamingMsg ? this.messages.indexOf(this._streamingMsg) : this.messages.length;
       this.messages.splice(insertAt === -1 ? this.messages.length : insertAt, 0, note);
       this._renderAll();
-    };
+    });
     this._socket?.on?.("agent:quality-warning", this._qualityWarningHandler);
 
     // Live per-tool-call activity (AgentToolLoop's onToolActivity) -- arrives WHILE a
@@ -955,12 +1133,12 @@ export class OsAgentApp extends OsAppShellBase {
     // whichever pending message the in-flight turn is updating (_streamingMsg is set
     // by every send path -- _sendNow/regenerate/resolveApproval -- not just streaming
     // text), same threadId filtering as stream-delta above.
-    this._toolActivityHandler = ({ threadId, phase, callId, toolName, args, description, outcome, resultSummary, reason, passwordUse, interruptible }) => {
-      if (threadId !== this.threadId) return;
-      this.runningStep?.onActivity({ phase, callId, toolName, description, interruptible });
+    this._toolActivityHandler = ({ threadId, phase, callId, toolName, args, description, outcome, resultSummary, reason, passwordUse, interruptible }) => this._inConversation(threadId, () => {
+      const open = this._onScreen();
+      if (open) this.runningStep?.onActivity({ phase, callId, toolName, description, interruptible });
 
       // A voice conversation in this window: the steps show under the spoken reply.
-      const voiceRow = this.voiceModeEnabled ? this._voice?.active : null;
+      const voiceRow = open && this.voiceModeEnabled ? this._voice?.active : null;
       if (voiceRow) {
         const exchanges = voiceRow.exchanges || (voiceRow.exchanges = []);
         let lastAsst = exchanges.filter(e => e.role === "assistant").pop();
@@ -1000,19 +1178,19 @@ export class OsAgentApp extends OsAppShellBase {
         list.push({ callId, toolName, args, description, outcome, resultSummary, reason, ...(passwordUse ? { passwordUse } : {}) });
       }
       this._renderSoon();
-    };
+    });
     this._socket?.on?.("agent:tool-activity", this._toolActivityHandler);
 
     // A steer joined the running turn -- it is drawn inline in the reply, where it
     // landed, so the tools before and after it form their own groups.
-    this._steerDeliveredHandler = ({ threadId, text }) => {
-      if (threadId !== this.threadId || !this._streamingMsg) return;
+    this._steerDeliveredHandler = ({ threadId, text }) => this._inConversation(threadId, () => {
+      if (!this._streamingMsg) return;
       flushStreamingText(this._streamingMsg);
       this._streamingMsg.toolActivity.push({ kind: "steer", content: text, at: Date.now() });
       const row = this.messages.find((m) => m.role === "user" && (m.steering || m.steered) && m.content === text && !m._inline);
       if (row) { row._inline = true; row.steered = true; delete row.steering; }
       this._renderAll();
-    };
+    });
     this._socket?.on?.("agent:steer-delivered", this._steerDeliveredHandler);
 
     // A background skill (runSkill(..., background: true)) can finish on ANY thread,
@@ -1022,13 +1200,10 @@ export class OsAgentApp extends OsAppShellBase {
     // (1) the sidebar's unread badge/preview/ordering needs a refresh regardless of
     // which thread it landed on, and (2) if it landed on the thread that's actually
     // open right now, the new message must appear in the timeline live -- the user
-    // A background skill (runSkill(..., background: true)) can finish on ANY thread,
-    // not just the one currently open -- this is the only source of "another
-    // conversation just got a new message while I'm looking at this one" today. Two
     // shouldn't have to switch away and back to see it.
     this._skillCompletedHandler = ({ threadId, message }) => {
+      this._inConversation(threadId, () => { this.messages = [...this.messages, message]; });
       if (threadId === this.threadId) {
-        this.messages = [...this.messages, message];
         this.rpc("AiAgentRpc.markThreadRead", { threadId }).catch(() => {});
         this._renderAll();
       }
@@ -1047,7 +1222,7 @@ export class OsAgentApp extends OsAppShellBase {
     // An approval answered from another channel (the desktop notification), or
     // closed by expiry/restart. The card here closes; an answered turn resumes on the server
     // and its outcome arrives as agent:turn-outcome like any other.
-    this._approvalResolvedHandler = (request) => {
+    this._approvalResolvedHandler = (request) => { for (const view of this.views.all()) this.views.in(view, () => {
       const current = this.pendingApproval;
       if (!closesHeldApproval(current, request, { sending: this.sending })) return;
       this.pendingApproval = null;
@@ -1056,7 +1231,7 @@ export class OsAgentApp extends OsAppShellBase {
       }
       if (request.channel !== "thread") this.notify?.(this._approvalOutcomeText(request), { severity: "info" });
       this._renderAll();
-    };
+    }); };
     this._socket?.on?.("agent:approval-resolved", this._approvalResolvedHandler);
     // An approval asked in the open conversation is on screen whenever it is pending: a request
     // this window has not got yet (its turn outcome missed, or not here yet) is fetched, and a
@@ -1073,6 +1248,13 @@ export class OsAgentApp extends OsAppShellBase {
 
     this._threadModelHandler = (change) => this.controlBox?.applyRemoteModel(change);
     this._socket?.on?.("agent:thread-model-changed", this._threadModelHandler);
+    // Deleted in another window, on the phone or by a command: closed here too, so nothing is written there any more.
+    this._threadDeletedHandler = ({ threadId, startsAgain } = {}) => {
+      if (!threadId || this._deleting?.has(threadId)) return;
+      if (startsAgain) return void this._beganAnew(threadId);
+      this._closeDeleted(threadId, { elsewhere: true }).catch((err) => this.log.warn("OsAgentApp: a deleted conversation was not closed", err));
+    };
+    this._socket?.on?.("agent:thread-deleted", this._threadDeletedHandler);
     // Context use after each turn; a compaction adds its marker to the thread.
     this._contextHandler = (usage) => {
       if (usage?.threadId !== this.threadId) return;
@@ -1085,6 +1267,9 @@ export class OsAgentApp extends OsAppShellBase {
     this._socket?.on?.("agent:context-changed", this._contextHandler);
     this._permissionHandler = (change) => this.controlBox?.applyRemotePermission(change);
     this._socket?.on?.("agent:permission-changed", this._permissionHandler);
+    // The lock screen ends a dictation (AudioFocusService holds "locked" while the screen is).
+    this._lockHandler = (state) => this.composer?.onSessionLock(Boolean(state?.inhibitors?.includes("locked")));
+    this._socket?.on?.("audio-focus:changed", this._lockHandler);
 
     // Opened on one conversation (launchApp {threadId}, the app's contextKey): e.g. App Center's
     // "Fix with the Assistant" starts a conversation and shows it. Held until the threads load.
@@ -1117,7 +1302,8 @@ export class OsAgentApp extends OsAppShellBase {
       onRename: (threadId, title) => this.renameThread(threadId, title),
       onSetFlag: (threadId, flag, value) => this.setThreadFlag(threadId, flag, value),
       onFilter: filter => this.selectSidebarFilterFromHuman(filter),
-      onNeedMore: () => this.loadMoreThreads(),
+      onNeedMore: () => { if (!this._threadsProblem) this.loadMoreThreads(); },
+      onTryAgain: () => this._tryAgain(),
       onQueryChange: (q) => { clearTimeout(this._findThreadsTimer); this._findThreadsTimer = setTimeout(() => this.findThreads(q), 200); },
     });
     this.sidebar.mount(host);
@@ -1157,8 +1343,10 @@ export class OsAgentApp extends OsAppShellBase {
     }
 
     this.timeline = new AgentMessageTimeline(this, {
-      onNeedOlder: () => this.loadOlderHistory(),
+      onNeedOlder: () => { if (this._historyProblem !== "older") this.loadOlderHistory(); },
+      onTryAgain: () => this._tryAgain(),
       onRegenerate: (msg) => this.regenerate(msg),
+      canRegenerate: (msg) => Boolean(this._questionOf(msg)),
       onApprove: (msg) => this.resolveApproval(msg, true),
       onDeny: (msg) => this.resolveApproval(msg, false),
       onContinue: () => this.continueAfterLimit(),
@@ -1169,12 +1357,13 @@ export class OsAgentApp extends OsAppShellBase {
         this.send(`${this.t("Please do the actions you skipped earlier now (ask me for approval as required):")}\n${list}`);
       },
       onSpeak: (msg) => this.speakMessage(msg),
+      isReading: (msg) => Boolean(this.readAloud?.reading(msg.id)),
       // A starter fills the message box for the user to send or edit.
       onStarter: (text) => {
         const box = this.composer?.textarea;
         if (!box || !text) return;
         box.value = text;
-        box.dispatchEvent(new Event("input", { bubbles: true }));
+        box.dispatchEvent(new Event("input", { bubbles: true })); // kept like typed words
         box.focus();
         box.setSelectionRange?.(text.length, text.length);
       },
@@ -1229,10 +1418,15 @@ export class OsAgentApp extends OsAppShellBase {
       onStopAll: () => this.stopAll(),
       onTranscribe: (blob) => this.transcribe(blob),
       onOpenFileSelector: () => this.openAttachmentSelector(),
+      onPasteFiles: () => this._pastedFiles(),
+      onWrite: (written) => { this.unsent.write(this.threadId, written); this.unsavedWorkChanged(); },
+      onWriteElsewhere: (threadId, added) => this.unsent.add(threadId, added),
       onNotice: (message) => this.notify(message),
       onToggleVoiceMode: () => this.toggleVoiceMode(),
+      onVoiceNotReady: () => this._sayVoiceNotReady(),
     });
     this.composer.mount(dock);
+    this._showDraft();
     main.appendChild(dock);
     // Which step runs, for how long, and Interrupt now.
     this.runningStep = new AgentRunningStep(this, { onInterrupt: () => this.rpc("AiAgentRpc.interruptTool", { threadId: this.threadId }) });
@@ -1289,10 +1483,14 @@ export class OsAgentApp extends OsAppShellBase {
   // previously left the chat fully usable (silently failing per-message)
   // instead of blocking with a clear setup prompt.
   async _refreshProviderGate() {
+    // A read that failed says nothing about the account: what was known stays, and only a real answer shows the setup card.
     try {
-      this.agentConfig = await this.rpc("AiAgentRpc.getAgentSettings");
-      this.availableBackends = await this.rpc("AiAgentRpc.listBackends", { healthyOnly: true, agentOnly: true }).catch(() => []);
-      const assistantAvailable = this.agentConfig?.assistantAvailable !== false && this.availableBackends.length > 0;
+      const config = await this.rpc("AiAgentRpc.getAgentSettings");
+      if (!config) throw new Error("No settings in the answer");
+      this.availableBackends = await this.rpc("AiAgentRpc.listBackends", { healthyOnly: true, agentOnly: true });
+      this.agentConfig = config;
+      this._settingsRead(true);
+      const assistantAvailable = this.agentConfig.assistantAvailable !== false && this.availableBackends?.length > 0;
       // AssistantReadiness decides the setup card. Not signed in and nothing of one's
       // own set up: the AppMage Account sign-in card. Offline or AppMage Cloud unreachable is not
       // "set up AI": the conversation stays readable and the message box says why in one sentence.
@@ -1300,12 +1498,17 @@ export class OsAgentApp extends OsAppShellBase {
       const needsSetup = this.readiness ? (!this.readiness.chat && this.readiness.reason === "needs-account") : !assistantAvailable;
       this.disabled = !this.agentConfig?.enabled || needsSetup;
     } catch (err) {
-      this.log?.warn?.("Failed to check agent settings", err);
-      this.agentConfig = null;
-      this.availableBackends = [];
-      this.readiness = null;
-      this.disabled = true;
+      this.log?.warn?.("Failed to check agent settings", { error: err?.message });
+      this._settingsRead(false);
     }
+  }
+
+  /** Whether the settings could be read. When not, the message box says so and they are read again soon. */
+  _settingsRead(ok) {
+    this._settingsProblem = !ok;
+    clearTimeout(this._settingsTimer);
+    if (ok || this._agentDisposed) return;
+    this._settingsTimer = setTimeout(() => { void this._refreshProviderGate().then(() => this._renderAll()); }, SETTINGS_RETRY_MS);
   }
 
   /** Settings, or the AppMage Account signing in or out (AppMage Cloud comes and goes with it),
@@ -1330,7 +1533,12 @@ export class OsAgentApp extends OsAppShellBase {
       : kind === "local" ? { id: "org.appmage.Settings", tab: "ai-models" }
       // Settings › AppMage Account (its own page since 2026-12-18).
       : { id: "org.appmage.Settings", tab: "appmage-account" };
-    this.rpc("DesktopAppRegistryRpc.launchApp", params).catch(() => {});
+    this.rpc("DesktopAppRegistryRpc.launchApp", params).catch((error) => this._didNotOpen(error));
+  }
+
+  _didNotOpen(error) {
+    this.log.warn("It did not open", { error: error?.message });
+    this.notify(this.t("That didn't work."));
   }
 
   _updateNoProviderOverlay() {
@@ -1384,12 +1592,22 @@ export class OsAgentApp extends OsAppShellBase {
   /** Streamed words and tool steps arrive many times a frame; they are drawn once
    * per frame. A direct _renderAll (a user action) draws now and drops the pending frame. */
   _renderSoon() {
-    if (this._renderFrame || this._agentDisposed) return;
+    if (!this._onScreen() || this._renderFrame || this._agentDisposed) return;
     const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (f) => setTimeout(f, 16);
     this._renderFrame = raf(() => { this._renderFrame = null; this._renderAll(); });
   }
 
+  /** Runs a change on one conversation (ConversationViews); nothing when the window holds nothing of it. */
+  _inConversation(threadId, change) {
+    const view = this.views.get(threadId);
+    return view ? this.views.in(view, change) : undefined;
+  }
+
+  /** Whether what is being changed is the conversation on screen. */
+  _onScreen() { return this.views.current === this.views.open; }
+
   _renderAll() {
+    if (!this._onScreen()) { this._renderList(); return; }
     if (this._renderFrame) {
       (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : clearTimeout)(this._renderFrame);
       this._renderFrame = null;
@@ -1409,6 +1627,7 @@ export class OsAgentApp extends OsAppShellBase {
       // Why the Assistant can't answer right now (offline, network sign-in, AppMage
       // Cloud unreachable), shown in the message box.
       readinessNotice: this.readiness && !this.readiness.chat && this.readiness.reason !== "needs-account" ? this.readiness.message || null : null,
+      settingsProblem: Boolean(this._settingsProblem),
       modelInitializing: Boolean(this._modelInitializing),
       availableBackends: this.availableBackends || [],
       sttAvailable: (this.agentConfig?.standardVoiceEnabled !== false) && (this.agentConfig?.sttAvailable ?? (this.agentConfig?.systemCapabilities ? this.agentConfig.systemCapabilities.includes("stt") : true)),
@@ -1433,17 +1652,25 @@ export class OsAgentApp extends OsAppShellBase {
       voiceModelStatus: this.voiceModelStatus || null,
       voiceRms: this.voiceRms || 0,
       voiceMuted: this.voiceMuted || false,
+      voiceSoundOff: this.voiceSoundOff,
       keepScroll: Boolean(this._keepScroll),
       historyHasMore: Boolean(this._historyHasMore),
+      historyProblem: this._historyProblem || null,
     };
     this.timeline?.render(state);
     this.composer?.render(state);
     this._renderApprovalBanner();
-    this.sidebar?.render({ threads: this.threads, activeThreadId: this.threadId });
+    this._renderList();
     // The bar shows the open conversation's title and whether a turn blocks New chat.
     const bar = `${this.conversationTitle()}\u0001${state.sending}\u0001${this.conversationListShown()}`;
     if (bar !== this._titlebarKey) { this._titlebarKey = bar; this.titlebar?.sync(); }
     for (const notify of this._agentObservers) notify();
+  }
+
+  _renderList() {
+    // Another conversation still at work, so nobody loses sight of it.
+    const working = new Set(this.views.all().filter((view) => atWork(view) && !view.pendingApproval).map((view) => view.threadId));
+    this.sidebar?.render({ threads: this.threads, activeThreadId: this.views.open.threadId, problem: Boolean(this._threadsProblem), working });
   }
 
   /** An optional request in auto mode shows how long until it is skipped. */
@@ -1491,7 +1718,7 @@ export class OsAgentApp extends OsAppShellBase {
     const riskLabel = { read: "Read", "local-write": "Write", outward: "Outward", destructive: "Destructive", privileged: "Administrator" }[elevation ? "privileged" : risk] || "";
     const t = (x) => escapeHtml(this.t(x));
     const detailsBody = isScript
-      ? `<ol class="aga-approval-code">${lines.map((line) => `<li>${escapeHtml(line) || " "}</li>`).join("")}</ol>`
+      ? `<ol class="aga-approval-code" data-i18n-skip>${lines.map((line) => `<li>${escapeHtml(line) || " "}</li>`).join("")}</ol>`
       : (paramText ? `<pre class="aga-approval-code">${escapeHtml(paramText)}</pre>` : "");
     const rememberBody = remember ? `
         <div class="aga-remember-body">
@@ -1517,8 +1744,8 @@ export class OsAgentApp extends OsAppShellBase {
     const plan = isPlan ? plainPlan({ args, formattedInput }) : null;
     const planBody = plan && plan.items.length ? `
         <div class="aga-approval-plan">
-          ${plan.summary ? `<p class="aga-approval-plan-summary">${escapeHtml(plan.summary)}</p>` : ""}
-          <ul class="aga-approval-plan-items">${plan.items.map((item) => `<li>${escapeHtml(item.text)}${item.subject ? ` <span class="aga-approval-plan-subject">${escapeHtml(item.subject)}</span>` : ""}</li>`).join("")}</ul>
+          ${plan.summary ? `<p class="aga-approval-plan-summary" data-i18n-skip>${escapeHtml(plan.summary)}</p>` : ""}
+          <ul class="aga-approval-plan-items" data-i18n-skip>${plan.items.map((item) => `<li>${escapeHtml(item.text)}${item.subject ? ` <span class="aga-approval-plan-subject">${escapeHtml(item.subject)}</span>` : ""}</li>`).join("")}</ul>
           ${plan.checkedWhenRun ? `<p class="aga-approval-note">${t(CHECKED_WHEN_RUN)}</p>` : ""}
         </div>` : "";
     this.approvalBannerContainer.style.display = "block";
@@ -1526,8 +1753,8 @@ export class OsAgentApp extends OsAppShellBase {
       <section class="aga-approval-banner" data-human-only role="region" aria-label="${t("Approval needed")}">
         <div class="aga-approval-line">
           <i class="bi ${elevation ? "bi-shield-lock-fill" : "bi-hand-index-thumb"} aga-approval-icon" aria-hidden="true"></i>
-          ${whole ? `<div class="aga-approval-what is-whole">${said.question ? `<span class="aga-approval-question">${escapeHtml(said.question)}</span>` : ""}<span class="aga-approval-does" tabindex="0">${does}</span></div>`
-            : `<span class="aga-approval-what">${does}</span>`}
+          ${whole ? `<div class="aga-approval-what is-whole">${said.question ? `<span class="aga-approval-question">${escapeHtml(said.question)}</span>` : ""}<span class="aga-approval-does" tabindex="0" data-i18n-skip>${does}</span></div>`
+            : `<span class="aga-approval-what" data-i18n-skip>${does}</span>`}
           ${approval.passwordOnly ? `<span class="aga-approval-note">${t("Allowed; needs your password")}</span>` : ""}
           ${riskLabel ? `<span class="aga-risk-tag" data-risk="${escapeHtml(elevation ? "privileged" : risk)}">${t(riskLabel)}</span>` : ""}
           ${approval.expiresAt ? `<span class="aga-approval-countdown" role="timer" aria-live="off"><span class="aga-countdown-text"></span><span class="aga-countdown-bar"><span class="aga-countdown-fill"></span></span></span>` : ""}
@@ -1587,6 +1814,7 @@ export class OsAgentApp extends OsAppShellBase {
     try {
       const page = await this.rpc("AiAgentRpc.listThreadPage", { limit, include });
       this.threads = page?.threads || [];
+      this._threadsProblem = false;
       this._threadsTotal = page?.total ?? this.threads.length;
       this._threadsLoaded = Math.min(limit, this._threadsTotal);
     } catch (err) {
@@ -1594,9 +1822,11 @@ export class OsAgentApp extends OsAppShellBase {
       try {
         this.threads = (await this.rpc("AiAgentRpc.listThreads", {})) || [];
         this._threadsTotal = this._threadsLoaded = this.threads.length;
+        this._threadsProblem = false;
       } catch (error) {
+        // What was listed stays: an empty list would read as every conversation gone.
         this.log.error("Failed to load thread list", error);
-        this.threads = [];
+        this._threadsProblem = "list";
       }
     }
   }
@@ -1616,9 +1846,11 @@ export class OsAgentApp extends OsAppShellBase {
       this._mergeThreads(page?.threads);
       this._threadsTotal = page?.total ?? this._threadsTotal;
       this._threadsLoaded = Math.min(this._threadsTotal, offset + THREAD_PAGE);
-      this.sidebar?.render({ threads: this.threads, activeThreadId: this.threadId });
+      this._renderList();
     } catch (err) {
       this.log.warn("Loading more conversations failed", { error: err?.message });
+      this._threadsProblem ||= "more";
+      this._renderList();
     } finally {
       this._loadingMoreThreads = false;
     }
@@ -1631,9 +1863,12 @@ export class OsAgentApp extends OsAppShellBase {
     try {
       const page = await this.rpc("AiAgentRpc.listThreadPage", { limit: 200, filter, query });
       this._mergeThreads(page?.threads);
-      this.sidebar?.render({ threads: this.threads, activeThreadId: this.threadId });
+      if (this._threadsProblem === "more") this._threadsProblem = false;
+      this._renderList();
     } catch (err) {
       this.log.warn("Finding conversations failed", { error: err?.message });
+      this._threadsProblem ||= "more";
+      this._renderList();
     }
   }
 
@@ -1643,14 +1878,21 @@ export class OsAgentApp extends OsAppShellBase {
    * open thread too). */
   async switchThread(threadId, { messageIndex } = {}) {
     const alreadyOnThread = threadId === this.threadId;
-    if ((!alreadyOnThread && this.sending)) return;
     if (!alreadyOnThread) {
       this.runningStep?.clear();
+      const held = this.views.get(threadId); // still at work: what is on its page is newer than what is stored
       this.threadId = threadId;
       this.presence?.update();
-      this.pendingApproval = null;
+      if (!held) this.pendingApproval = null;
+      this._renderApprovalBanner(); // at once: a card still on screen would be answered in the conversation just opened
       localStorage.setItem("appmage:agent:lastThreadId", threadId);
-      await this.loadConversation({ reuseSettings: true });
+      this._showDraft();
+      if (held) {
+        this._refreshBars();
+        this._renderAll();
+        await this._reconcileActiveTurn();
+      } else await this.loadConversation({ reuseSettings: true });
+      if (this.threadId !== threadId) return; // yet another one was opened meanwhile
       // Clear this thread's unread badge now that the user is actually looking at it --
       // matches the local copy immediately (no flash of a stale badge) and persists it
       // server-side too.
@@ -1682,11 +1924,13 @@ export class OsAgentApp extends OsAppShellBase {
     this._renderAll();
     try {
       await this.rpc("AiAgentRpc.setThreadFlag", { threadId, flag, value });
+      return true;
     } catch (err) {
       this.log.error(`Failed to set thread ${flag}`, err);
-      this.notify(err.message || this.t("Failed to update conversation."));
+      this.notify(this.t("The conversation couldn't be changed. Try again."));
       await this.loadThreads();
       this._renderAll();
+      return false;
     }
   }
 
@@ -1695,8 +1939,8 @@ export class OsAgentApp extends OsAppShellBase {
    * switches the active thread id to a fresh one and clears the visible transcript,
    * matching that. */
   async newThread() {
-    if (this.sending) return;
     this._closeListDrawer();
+    this.runningStep?.clear();
     this.threadId = `t${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     // While the list shows only new conversations (a recording's `since`), a new chat starts the list
     // again: the earlier takes' chats, teardown turns included, leave it (2026-12-09 test laptop showcase).
@@ -1708,26 +1952,53 @@ export class OsAgentApp extends OsAppShellBase {
     this.presence?.update();
     this.pendingApproval = null;
     this.messages = [];
+    this._showDraft();
+    this._historyProblem = null; // nothing is stored in a new conversation yet
+    this._historyHasMore = false; this._historyOldestSeq = null;
     localStorage.setItem("appmage:agent:lastThreadId", this.threadId);
-    this.modelBar?.refresh();
-    this.subAgentsPanel?.refresh();
-    this.controlBox?.refresh();
+    this._refreshBars();
     this._renderAll();
     this._focusComposer();
   }
 
   async deleteThread(threadId) {
+    (this._deleting ||= new Set()).add(threadId); // the server tells every window, this one as well
     try {
       await this.rpc("AiAgentRpc.deleteThread", { threadId });
     } catch (err) {
       this.log.error("Failed to delete thread", err);
-      this.notify(err.message || this.t("Failed to delete conversation."));
+      this.notify(err?.code === "VOICE_MEMORY_DELETED"
+        ? this.t("The conversation couldn't be deleted, but what the Assistant remembered from your voice calls is gone. Try again.")
+        : this.t("The conversation couldn't be deleted. Try again."));
       return;
+    } finally {
+      this._deleting.delete(threadId);
     }
+    await this._closeDeleted(threadId);
+  }
+
+  /** Voice was deleted and the person already wrote or spoke there again: the old messages go, the new ones stay. */
+  _beganAnew(threadId) {
+    const view = this.views.get(threadId);
+    if (view) this.views.in(view, () => {
+      const asked = this.sending ? this.messages.map((m) => m.role).lastIndexOf("user") : -1;
+      this.messages = asked < 0 ? [] : this.messages.slice(asked);
+      this._historyHasMore = false; this._historyOldestSeq = null;
+      this._renderAll();
+    });
+    this._refreshThreadListSoon();
+  }
+
+  /** A conversation that no longer exists leaves the list and, when it is open, the page. */
+  async _closeDeleted(threadId, { elsewhere = false } = {}) {
+    if (elsewhere && threadId === this.threadId) this.notify(this.t("This conversation was deleted."), { severity: "info" });
+    this.unsent.forget(threadId);
+    this.views.forget(threadId);
     await this.loadThreads();
     if (threadId === this.threadId) {
       // Land on the next most recent thread, or a fresh empty one if that was the last.
-      await this.switchThread(this.threads.find((t) => t.threadId !== VOICE_THREAD_ID)?.threadId || `t${Date.now()}`);
+      await this.switchThread(this.threads.find((t) => t.threadId !== VOICE_THREAD_ID && !t.archived)?.threadId || `t${Date.now()}`);
+      this.views.forget(threadId); // also when it was still at work
     } else {
       this._renderAll();
     }
@@ -1737,7 +2008,16 @@ export class OsAgentApp extends OsAppShellBase {
    * updatedAt changing) -- never awaited/blocking, so it never delays the chat reply
    * the user is actually waiting on. */
   _refreshThreadListSoon() {
-    this.loadThreads().then(() => this.sidebar?.render({ threads: this.threads, activeThreadId: this.threadId })).catch(() => {});
+    this.loadThreads().then(() => this._renderList()).catch(() => {});
+  }
+
+  /** The conversation with this id, also one the list has not loaded yet; never a new empty one under a wrong id. */
+  async _listedThread(threadId) {
+    const inner = /^(?:voip|subagent)-/u.test(threadId); // a call's or a background agent's own: never in the list
+    if (!inner && !this.threads.some((t) => t.threadId === threadId)) this._mergeThreads((await this.rpc("AiAgentRpc.listThreadPage", { limit: 1, include: [threadId] }))?.threads);
+    const thread = inner ? null : this.threads.find((t) => t.threadId === threadId);
+    if (!thread) throw Object.assign(new Error("There is no such conversation"), { code: "TARGET_NOT_FOUND" });
+    return thread;
   }
 
   async renameThread(threadId, title) {
@@ -1745,11 +2025,12 @@ export class OsAgentApp extends OsAppShellBase {
       await this.rpc("AiAgentRpc.renameThread", { threadId, title });
     } catch (err) {
       this.log.error("Failed to rename thread", err);
-      this.notify(err.message || this.t("Failed to rename conversation."));
-      return;
+      this.notify(this.t("The conversation couldn't be renamed. Try again."));
+      return false;
     }
     await this.loadThreads();
     this._renderAll();
+    return true;
   }
 
   async openAttachmentSelector() {
@@ -1775,7 +2056,7 @@ export class OsAgentApp extends OsAppShellBase {
         if (result?.action !== "confirm") return [];
         return result.payload?.paths || (result.payload?.path ? [result.payload.path] : []);
       }).catch((err) => {
-        this.log.error("Failed to open native resource_picker", err);
+        this._didNotOpen(err);
         return [];
       });
     }
@@ -1824,7 +2105,8 @@ export class OsAgentApp extends OsAppShellBase {
     };
     const lines = text.split("\n");
     const bestLine = [...lines].reverse().find((l) => !isNoise(l)) || lines[0];
-    return `${this.t("Something went wrong")}: ${bestLine.trim().slice(0, 160)}`;
+    this.log?.warn?.("A message for a person held a stack trace", { line: bestLine.trim().slice(0, 160) });
+    return this.t("Something went wrong.");
   }
 
   /** Stable per-message id, assigned once at creation and never reassigned --
@@ -1843,27 +2125,35 @@ export class OsAgentApp extends OsAppShellBase {
     // permissions) follow, so they do not queue ahead of it on the session socket. Settings do not
     // depend on the conversation and are kept current by agent:settings-changed, so switching
     // conversations reuses them instead of asking again.
-    const threadId = this.threadId;
+    const threadId = this.threadId, view = this.views.current;
+    this._historyProblem = null;
     const historyRequest = this.rpc("AiAgentRpc.getHistoryPage", { threadId, limit: HISTORY_PAGE });
+    const draft = this.unsent.open(threadId);
     const settingsRequest = reuseSettings && this.agentConfig ? Promise.resolve(this.agentConfig) : this.rpc("AiAgentRpc.getAgentSettings", {});
-    this.modelBar?.refresh();
-    this.subAgentsPanel?.refresh();
-    this.controlBox?.refresh();
+    this._refreshBars();
     const [settings, history] = await Promise.allSettled([settingsRequest, historyRequest]);
     if (settings.status === "fulfilled") {
       this.agentConfig = settings.value;
     } else {
-      this.log.error("Failed to load agent settings", settings.reason);
-      this.agentConfig = { enabled: false };
+      this.log.error("Failed to load agent settings", { error: settings.reason?.message });
+      this._settingsRead(false);
     }
     this.setWindowTitle(this.agentConfig?.name || this.t("Assistant"));
 
-    if (!this.agentConfig?.enabled) {
-      this.disabled = true;
-      this.messages = [];
-      return;
-    }
+    if (this.agentConfig && !this.agentConfig.enabled) this.disabled = true;
+    this.views.in(view, () => this._showNewestPage(threadId, history, draft));
+    if (this.disabled && !this.agentConfig?.enabled) return;
+    await this._rehydrateActiveTurn(view);
+  }
 
+  _refreshBars() {
+    this.modelBar?.refresh();
+    this.subAgentsPanel?.refresh();
+    this.controlBox?.refresh();
+  }
+
+  _showNewestPage(threadId, history, draft) {
+    if (this.agentConfig && !this.agentConfig.enabled) { this.messages = []; return; }
     try {
       // The newest page first; older pages load as the user scrolls up.
       if (history.status === "rejected") throw history.reason;
@@ -1871,23 +2161,30 @@ export class OsAgentApp extends OsAppShellBase {
       this._historyOldestSeq = page.oldestSeq ?? null;
       this._historyHasMore = Boolean(page.hasMore);
       this.messages = this._toDisplayMessages(page.messages || []);
+      void draft.then(() => this.unsent.bringBack(threadId, new Set((page.messages || []).map((m) => m.messageId))));
     } catch (err) {
       this.log.error("Failed to load agent history", err);
       this.messages = [];
       this._historyHasMore = false;
+      this._historyProblem = "conversation";
     }
-
-    await this._rehydrateActiveTurn();
   }
 
   /** A turn on any conversation finished (agent:turn-outcome). */
   async _onTurnOutcome({ threadId, outcome } = {}) {
-    const isActive = threadId === this.threadId;
+    const view = this.views.get(threadId), isActive = view === this.views.open;
     if (isActive) this.runningStep?.clear();
+    if (view && !isActive) {
+      this.views.in(view, () => {
+        if (outcome?.type === "pendingApproval") { this.pendingApproval = outcome.approval; this._pauseStreamingForApproval(); }
+        else if (this._streamingMsg && outcome?.type === "message") { this.applyReply(outcome, this._streamingMsg); this._streamingMsg = null; this._sendQueued(); }
+      });
+    }
     if (isActive) {
       if (this._streamingMsg && outcome?.type === "message") {
         this.applyReply(outcome, this._streamingMsg);
         this._streamingMsg = null;
+        this._sendQueued();
       } else if (outcome?.type === "message" && !this.sending && !this.voiceModeEnabled) {
         // A turn this window did not start -- a reminder firing, another window or device:
         // its messages are only on the server, so the open conversation loads them
@@ -1914,6 +2211,7 @@ export class OsAgentApp extends OsAppShellBase {
   async _reloadNewestHistory(threadId) {
     const page = (await this.rpc("AiAgentRpc.getHistoryPage", { threadId, limit: HISTORY_PAGE })) || {};
     if (threadId !== this.threadId || !Array.isArray(page.messages)) return;
+    this._historyProblem = null;
     this._historyOldestSeq = page.oldestSeq ?? null;
     this._historyHasMore = Boolean(page.hasMore);
     this.messages = this._toDisplayMessages(page.messages);
@@ -1982,17 +2280,53 @@ export class OsAgentApp extends OsAppShellBase {
       return messages;
   }
 
+  // ---- What is written and not sent (AgentDrafts) ----
+
+  _showDraft(threadId = this.threadId) {
+    if (threadId !== this.threadId || !this.composer) return;
+    const { text, files, notSaved } = this.unsent.of(threadId);
+    this.composer.setDraft({ place: threadId, text, files, notSaved });
+  }
+
+  /** The conversation list says where something is written and not sent, also for a chat that was never sent. */
+  _draftStored(threadId, preview) {
+    const thread = this.threads.find((t) => t.threadId === threadId);
+    if ((thread?.draft || null) === preview) return;
+    if (!thread || (!preview && !thread.messageCount)) { this._refreshThreadListSoon(); return; }
+    thread.draft = preview;
+    this._renderList();
+  }
+
+  async _pastedFiles() {
+    try {
+      const got = await this.rpc("ClipboardRpc.read", {});
+      return got?.ok === false ? [] : (got?.paths || [got?.path]).filter(Boolean);
+    } catch (err) {
+      this.log.warn("The clipboard could not be read", { error: err?.message });
+      return [];
+    }
+  }
+
+  // Closing waits until what is half-written is stored (the shared close guard); only when it can't be is the person asked.
+  unsavedWork() {
+    const titles = new Map(this.threads.map((t) => [t.threadId, t.title]));
+    return this.unsent.unstored().map((id) => ({ id, title: titles.get(id) || this.t("New conversation") }));
+  }
+  async settleUnsavedWork() { await this.unsent.flush(); }
+  async saveUnsavedWork() { return this.unsent.flush(); }
+
   /** The page before the oldest loaded message, prepended without moving what
    * the user is looking at. */
   async loadOlderHistory() {
     if (!this._historyHasMore || this._loadingOlder || this._historyOldestSeq == null) return false;
-    this._loadingOlder = true;
-    const threadId = this.threadId;
+    const threadId = this.threadId, view = this.views.current;
+    view._loadingOlder = true;
     try {
       const page = (await this.rpc("AiAgentRpc.getHistoryPage", { threadId, beforeSeq: this._historyOldestSeq, limit: HISTORY_PAGE })) || {};
       if (threadId !== this.threadId) return false;
       this._historyOldestSeq = page.oldestSeq ?? this._historyOldestSeq;
       this._historyHasMore = Boolean(page.hasMore);
+      this._historyProblem = null;
       const older = this._toDisplayMessages(page.messages || []);
       if (!older.length) return false;
       const scroller = this.timeline?.container;
@@ -2004,9 +2338,10 @@ export class OsAgentApp extends OsAppShellBase {
       return true;
     } catch (err) {
       this.log.warn("Failed to load older history", { error: err?.message });
+      if (threadId === this.threadId) { this._historyProblem = "older"; this._keepScroll = true; try { this._renderAll(); } finally { this._keepScroll = false; } }
       return false;
     } finally {
-      this._loadingOlder = false;
+      view._loadingOlder = false;
     }
   }
 
@@ -2020,27 +2355,32 @@ export class OsAgentApp extends OsAppShellBase {
    * thread always re-syncs against the server's actual state first. Only APPENDS a
    * fresh row (unlike _reconcileActiveTurn below, which may need to replace one) --
    * loadConversation always starts from a freshly (re)loaded, turn-free message list. */
-  async _rehydrateActiveTurn() {
-    const status = await this._fetchActiveTurnStatus();
-    if (status?.status === "pendingApproval") {
-      this.pendingApproval = status.approval;
-    } else if (status?.status === "generating") {
-      this.messages.push({ id: this._makeId(), role: "assistant", content: "", pending: true });
-    }
+  async _rehydrateActiveTurn(view = this.views.current) {
+    const status = await this._fetchActiveTurnStatus(view.threadId);
+    this.views.in(view, () => {
+      if (status?.status === "pendingApproval") {
+        this.pendingApproval = status.approval;
+      } else if (status?.status === "generating" && !this._streamingMsg && !this.sending) {
+        // The reply goes on in this row, and Stop is there for it.
+        this._streamingMsg = { id: this._makeId(), role: "assistant", content: "", pending: true };
+        this.messages.push(this._streamingMsg);
+      }
+    });
   }
 
   /** A request for the open conversation that this window has not shown: read the turn's state and show it. */
   async _reconcileApprovalRequest() {
+    const { threadId } = this;
     const status = await this._fetchActiveTurnStatus();
-    if (status?.status !== "pendingApproval" || !status.approval || this.pendingApproval?.id === status.approval.id) return;
+    if (threadId !== this.threadId || status?.status !== "pendingApproval" || !status.approval || this.pendingApproval?.id === status.approval.id) return;
     this.pendingApproval = status.approval;
     this._pauseStreamingForApproval();
     this._renderAll();
   }
 
-  async _fetchActiveTurnStatus() {
+  async _fetchActiveTurnStatus(threadId = this.threadId) {
     try {
-      return await this.rpc("AiAgentRpc.getActiveTurnStatus", { threadId: this.threadId });
+      return await this.rpc("AiAgentRpc.getActiveTurnStatus", { threadId });
     } catch (err) {
       this.log.warn("Failed to check active turn status", err);
       return null;
@@ -2050,8 +2390,9 @@ export class OsAgentApp extends OsAppShellBase {
   async _reconcileActiveTurn() {
     if (this.sending) return; // Do not interrupt locally active RPCs
     if (!this._streamingMsg && !this.pendingApproval) return;
+    const { threadId } = this;
     const status = await this._fetchActiveTurnStatus();
-    if (!status) return;
+    if (!status || threadId !== this.threadId || this.sending) return;
 
     if (status.status === "generating") return;
 
@@ -2144,7 +2485,10 @@ export class OsAgentApp extends OsAppShellBase {
     delete pendingMsg.pending;
     delete pendingMsg.approval;
     pendingMsg.role = "assistant";
-    pendingMsg.content = `(${this.t("error")}) ${err.message || this.t("Something went wrong.")}`;
+    this.log.warn("No answer to a message", { code: err?.code, error: err?.message });
+    if (err?.code === "THREAD_DELETED") this._threadDeletedHandler?.({ threadId: this.threadId }); // this window was not connected when it was deleted
+    pendingMsg.content = this.t("There was no answer. Your message may not have arrived. Press Retry: it never goes twice.");
+    pendingMsg.error = true;
     pendingMsg.timestamp = Date.now();
   }
 
@@ -2153,7 +2497,7 @@ export class OsAgentApp extends OsAppShellBase {
    * is delivered at once too: the request is withdrawn and the Assistant may ask again. */
   async send(text) {
     if (!text || this.disabled) return;
-    if (this.sending && !this.pendingApproval) {
+    if ((this.sending || this._streamingMsg) && !this.pendingApproval) {
       await this._steer(text);
       return;
     }
@@ -2162,9 +2506,10 @@ export class OsAgentApp extends OsAppShellBase {
       return;
     }
     if (this.sending || this.pendingApproval) {
-      this._queuedMessages = this._queuedMessages || [];
       this._queuedMessages.push(text);
-      this.messages.push({ id: this._makeId(), role: "user", content: text, queued: true, timestamp: Date.now() });
+      const row = this._questionRow(text, { queued: true });
+      this.messages.push(row);
+      this.unsent.hold(this.threadId, { messageId: row.messageId, text });
       this._renderAll();
       return;
     }
@@ -2176,36 +2521,68 @@ export class OsAgentApp extends OsAppShellBase {
   async _steerApproval(text) {
     this.pendingApproval = null;
     const msg = this._resumeReplyMessage();
-    const row = { id: this._makeId(), role: "user", content: text, steering: true, timestamp: Date.now() };
+    const row = this._questionRow(text, { steering: true });
     this.messages.push(row);
+    const sent = this._onItsWay(row);
+    await this._runTurn(msg, () => this.rpc("AiAgentRpc.chat", { threadId: this.threadId, message: text, messageId: row.messageId }), {
+      replied: (reply) => { row.steered = true; this.applyReply(reply, msg); },
+      ended: (arrived) => { delete row.steering; if (arrived) row.steered = true; sent(arrived); },
+    });
+  }
+
+  /**
+   * Runs a turn's call for the open conversation. What comes back goes to that conversation, also when another one
+   * is open by then. `ended(arrived)`: whether the server had the message; `failed` says why there is no reply.
+   */
+  async _runTurn(pendingMsg, call, { replied = (reply) => this.applyReply(reply, pendingMsg), failed = (err) => this._applyError(pendingMsg, err), ended = () => {} } = {}) {
+    const view = this.views.current;
     this.sending = true;
-    this._streamingMsg = msg;
+    this._streamingMsg = pendingMsg;
     this._renderAll();
-    let stillRunning = false;
-    try {
-      const reply = await this.rpc("AiAgentRpc.chat", { threadId: this.threadId, message: text });
-      delete row.steering;
-      row.steered = true;
-      this.applyReply(reply, msg);
-    } catch (err) {
-      delete row.steering;
-      if (turnRpcTimedOut(err)) { row.steered = true; stillRunning = true; }
-      else this._applyError(msg, err);
-    } finally {
+    let reply = null, error = null;
+    try { reply = await call(); } catch (err) { error = err; }
+    // A long turn (waiting on its helpers) outlives the client RPC: it is still running on the
+    // server, and its outcome event fills this reply (a false "(error) ... timed out", 2026-12-04).
+    const stillRunning = error ? turnRpcTimedOut(error) : reply?.type === "running";
+    this.views.in(view, () => {
+      ended(!error || stillRunning);
+      if (error && !stillRunning) failed(error);
+      else if (!stillRunning) replied(reply);
       this.sending = false;
-      this._streamingMsg = stillRunning ? msg : null;
+      this._streamingMsg = stillRunning ? pendingMsg : null;
       this._renderAll();
-    }
+      this._sendQueued();
+    });
+    return view;
+  }
+
+  /** The next message written while the turn could not take it. */
+  _sendQueued() {
+    if (!this._queuedMessages.length || this.pendingApproval || this.sending || this._streamingMsg) return;
+    const next = this._queuedMessages.shift();
+    const row = this.messages.find((m) => m.queued && m.content === next);
+    if (row) delete row.queued;
+    this._sendNow(next, { row }).catch((e) => this.log.error("A queued message was not sent", { error: e?.message }));
   }
 
   async _steer(text) {
-    const row = { id: this._makeId(), role: "user", content: text, steering: true, timestamp: Date.now() };
+    const view = this.views.current;
+    const row = this._questionRow(text, { steering: true });
     this.messages.push(row);
+    const sent = this._onItsWay(row);
     this._renderAll();
+    let reply = null, error = null;
     try {
-      const reply = await this.rpc("AiAgentRpc.chat", { threadId: this.threadId, message: text, steer: true });
+      reply = await this.rpc("AiAgentRpc.chat", { threadId: this.threadId, message: text, steer: true, messageId: row.messageId });
+    } catch (err) { error = err; }
+    this.views.in(view, () => {
       delete row.steering;
-      if (reply?.type === "steered") {
+      sent(!error || turnRpcTimedOut(error));
+      if (error) {
+        const failed = { id: this._makeId(), role: "assistant", content: "" };
+        this.messages.push(failed);
+        this._applyError(failed, error);
+      } else if (reply?.type === "steered") {
         row.steered = true;
       } else {
         // The turn had just ended: the server ran this as an ordinary turn instead.
@@ -2213,104 +2590,108 @@ export class OsAgentApp extends OsAppShellBase {
         this.messages.push(answer);
         this.applyReply(reply, answer);
       }
-    } catch (err) {
-      delete row.steering;
-      const failed = { id: this._makeId(), role: "assistant", content: "" };
-      this.messages.push(failed);
-      this._applyError(failed, err);
-    }
-    this._renderAll();
+      this._renderAll();
+    });
   }
 
-  async _sendNow(text, { skipUserAppend = false } = {}) {
-    if (!skipUserAppend) {
-      this.messages.push({ id: this._makeId(), role: "user", content: text, timestamp: Date.now() });
-    }
+  /** The person's message as a row. Its messageId goes to the server with it, so Retry names this question. */
+  _questionRow(text, extra = {}) {
+    return { id: this._makeId(), role: "user", content: text, messageId: globalThis.crypto.randomUUID(), timestamp: Date.now(), ...extra };
+  }
+
+  /** Keeps the message with what is unsent until it arrived; call the result with whether it did. */
+  _onItsWay(row) {
+    const threadId = this.threadId;
+    this.unsent.hold(threadId, { messageId: row.messageId, text: row.content });
+    return (arrived) => (arrived ? this.unsent.release(threadId, row.messageId) : this.unsent.failed(threadId, row.messageId));
+  }
+
+  async _sendNow(text, { row = this._questionRow(text) } = {}) {
+    if (!this.messages.includes(row)) this.messages.push(row);
     const pendingMsg = { id: this._makeId(), role: "assistant", content: "", pending: true };
     this.messages.push(pendingMsg);
-    this.sending = true;
-    this._streamingMsg = pendingMsg;
-    this._renderAll();
-
-    let stillRunning = false;
-    try {
-      // The conversation's model is set in the composer row (setThreadModel), not per send.
-      const reply = await this.rpc("AiAgentRpc.chat", { threadId: this.threadId, message: text });
-      this.applyReply(reply, pendingMsg);
-    } catch (err) {
-      // A long turn (waiting on its helpers) outlives the client RPC: it is still running on the
-      // server, and its outcome event fills this reply (a false "(error) ... timed out", 2026-12-04).
-      if (turnRpcTimedOut(err)) stillRunning = true;
-      else this._applyError(pendingMsg, err);
-    } finally {
-      this.sending = false;
-      this._streamingMsg = stillRunning ? pendingMsg : null;
-      this._renderAll();
-      this._refreshThreadListSoon();
-      if (this._queuedMessages?.length && !this.pendingApproval) {
-        const next = this._queuedMessages.shift();
-        const queuedRow = this.messages.find((m) => m.queued && m.content === next);
-        if (queuedRow) delete queuedRow.queued;
-        this._sendNow(next, { skipUserAppend: true }).catch((e) => this.log.error(e));
-      }
-    }
+    // The conversation's model is set in the composer row (setThreadModel), not per send.
+    await this._runTurn(pendingMsg, () => this.rpc("AiAgentRpc.chat", { threadId: this.threadId, message: text, messageId: row.messageId }), { ended: this._onItsWay(row) });
+    this._refreshThreadListSoon();
   }
 
   /** Stop button: aborts the in-flight generation server-side (AiAgentRpc.stopTurn). */
   async stopGeneration() {
-    if (!this.sending) return;
+    if (!turnRunning({ sending: this.sending, streaming: this._streamingMsg })) return;
     try {
-      await this.rpc("AiAgentRpc.stopTurn", { threadId: this.threadId });
+      const result = await this.rpc("AiAgentRpc.stopTurn", { threadId: this.threadId });
+      // Nothing ran any more: the window had missed the end of the turn.
+      if (result?.stopped === false) await this._reconcileActiveTurn();
     } catch (err) {
-      this.log?.warn?.("Failed to stop generation", err);
+      this.log?.warn?.("Failed to stop generation", { error: err?.message });
+      this.notify(this.t("The Assistant couldn't be stopped. It may still be working. Try again."));
     }
   }
 
   /** Stop all: the turn, everything queued on this conversation, its sub-agents
    * and background jobs. */
   async stopAll() {
+    const view = this.views.current;
     try {
       const result = await this.rpc("AiAgentRpc.stopTurn", { threadId: this.threadId, all: true });
-      // Queued messages and steers the turn never received are gone (the server dropped them).
-      this.messages = this.messages.filter((m) => !m.queued && !(m.role === "user" && (m.steering || m.steered) && !m._inline));
-      this._renderAll();
+      this.views.in(view, () => {
+        for (const m of this.messages) if (m.queued) this.unsent.release(this.threadId, m.messageId);
+        this._queuedMessages = [];
+        // Queued messages and steers the turn never received are gone (the server dropped them).
+        this.messages = this.messages.filter((m) => !m.queued && !(m.role === "user" && (m.steering || m.steered) && !m._inline));
+        this._renderAll();
+      });
       return result;
     } catch (err) {
-      this.log?.warn?.("Failed to stop all", err);
+      this.log?.warn?.("Failed to stop all", { error: err?.message });
+      this.notify(this.t("The Assistant couldn't be stopped. It may still be working. Try again."));
       return null;
     }
   }
 
-  /** Regenerate: re-sends the most recent user message ahead of the given assistant reply. */
+  /** The person's question that `msg` answers, or null: a wake-up's or another program's reply has none to ask again. */
+  _questionOf(msg) {
+    const before = this.messages.slice(0, this.messages.indexOf(msg));
+    const row = before.findLast((m) => m.role === "user" && !m.steered && !m.steering && !m.resumed);
+    return row && !row.source && (!row.wakeKind || row.wakeKind === "user") && (row.messageId || row.seq != null) ? row : null;
+  }
+
+  /** Retry (a reply that failed) and Regenerate: the same question is answered again in its place, never sent as a
+   * second message (server: AskAgain.js). An answer that was there comes back when the new one fails. */
   async regenerate(msg) {
-    if (this.sending || this.disabled) return;
-    const idx = this.messages.indexOf(msg);
-    if (idx === -1) return;
-    let userMsg = null;
-    for (let i = idx - 1; i >= 0; i--) {
-      if (this.messages[i].role === "user") { userMsg = this.messages[i]; break; }
-    }
-    if (!userMsg) return;
-
+    if (this.sending || this.pendingApproval || this.disabled) return;
+    const question = this.messages.includes(msg) ? this._questionOf(msg) : null;
+    if (!question) return;
+    const threadId = this.threadId;
     const pendingMsg = { id: msg.id, role: "assistant", content: "", pending: true };
-    this.messages[idx] = pendingMsg;
-    this.sending = true;
-    this._streamingMsg = pendingMsg;
+    const swap = (from, to) => { const at = this.messages.indexOf(from); if (at !== -1) this.messages[at] = to; };
+    swap(msg, pendingMsg);
+    let reload = false;
+    const view = await this._runTurn(pendingMsg, () => this.rpc("AiAgentRpc.chat", { threadId, message: question.content,
+      retry: { ...(question.messageId ? { messageId: question.messageId } : { seq: question.seq }), ...(msg.error ? {} : { regenerate: true }) } }), {
+      ended: (arrived) => { if (arrived && question.messageId) this.unsent.release(threadId, question.messageId); },
+      replied: (reply) => {
+        if (reply?.type === "notReplaced") {
+          swap(pendingMsg, msg);
+          reload = reply.reason === "moved";
+          this.notify(reload ? this.t("The conversation went on meanwhile, so this message was not answered again.")
+            : this.t("There is no new answer, so the earlier one stays. {{reason}}", { reason: reply.message?.content || "" }).trim(), { severity: "info" });
+          return;
+        }
+        this.applyReply(reply, pendingMsg);
+        // What was added while the first attempt ran is part of the question now.
+        reload = this.messages.slice(this.messages.indexOf(question) + 1, this.messages.indexOf(pendingMsg)).some((m) => m.role === "user");
+      },
+      failed: (err) => {
+        if (msg.error) { this._applyError(pendingMsg, err); return; }
+        this.log.warn("Asking again failed", { threadId, error: err?.message });
+        swap(pendingMsg, msg);
+        this.notify(this.t("There is no new answer, so the earlier one stays. {{reason}}", { reason: "" }).trim());
+      },
+    });
+    if (!reload || view !== this.views.open) return;
+    await this._reloadNewestHistory(threadId).catch((err) => this.log.warn("The conversation was not read again", { error: err?.message }));
     this._renderAll();
-
-    let stillRunning = false;
-    try {
-      const reply = await this.rpc("AiAgentRpc.chat", { threadId: this.threadId, message: userMsg.content });
-      this.applyReply(reply, pendingMsg);
-    } catch (err) {
-      // Still running on the server: the reply stays pending for _reconcileActiveTurn.
-      if (turnRpcTimedOut(err)) stillRunning = true;
-      else this._applyError(pendingMsg, err);
-    } finally {
-      this.sending = false;
-      this._streamingMsg = stillRunning ? pendingMsg : null;
-      this._renderAll();
-    }
   }
 
   /** "Continue" button on a paused (iterationLimitReached) reply. */
@@ -2323,6 +2704,7 @@ export class OsAgentApp extends OsAppShellBase {
     const idx = this.messages.findIndex((m) => m.id === msgId && m.queued);
     if (idx === -1) return;
     const [msg] = this.messages.splice(idx, 1);
+    this.unsent.release(this.threadId, msg.messageId);
     if (this._queuedMessages && msg?.content) {
       const qIdx = this._queuedMessages.indexOf(msg.content);
       if (qIdx !== -1) this._queuedMessages.splice(qIdx, 1);
@@ -2331,7 +2713,9 @@ export class OsAgentApp extends OsAppShellBase {
   }
 
   async resolveApproval(approval, approved, persistOptions = {}) {
-    if (this.sending) return;
+    // The answer belongs to the conversation that asked, whichever one is open by now.
+    const view = this.views.all().find((v) => v.pendingApproval?.id === approval?.id) || this.views.current;
+    if (view.sending) return;
     // A command as administrator is approved with the system password dialog
     // (never typed here); cancelling it leaves the request waiting.
     let elevationToken = null;
@@ -2343,20 +2727,18 @@ export class OsAgentApp extends OsAppShellBase {
         elevationToken = await this.requestElevationForApp({ id: need.appId, name: this.t("Assistant") }, need.scopes, { reason: `${this.t("Assistant")}: ${approval.description || approval.toolName}`, approvalId: approval.id });
       } catch (error) {
         this.log.warn("Administrator authorization failed", { error: error?.message });
+        if (!error?.told) this.notify(this.t("Administrator approval couldn't be asked for. Try again."));
       }
       if (!elevationToken) return;
     }
-    this.pendingApproval = null;
-    this._renderApprovalBanner();
+    await this.views.in(view, () => this._answerApproval(approval, approved, persistOptions, elevationToken));
+    this._refreshThreadListSoon();
+  }
 
-    const pendingMsg = this._resumeReplyMessage();
-    this.sending = true;
-    this._streamingMsg = pendingMsg;
-    this._renderAll();
-
-    let stillRunning = false;
-    try {
-      const reply = await this.rpc("AiAgentRpc.resumeToolApproval", {
+  async _answerApproval(approval, approved, persistOptions, elevationToken) {
+    if (this.pendingApproval?.id === approval.id) this.pendingApproval = null; // a newer request may have come during the password dialog
+    if (this._onScreen()) this._renderApprovalBanner();
+    await this._runTurn(this._resumeReplyMessage(), () => this.rpc("AiAgentRpc.resumeToolApproval", {
         threadId: this.threadId,
         approvalId: approval.id,
         approved,
@@ -2364,24 +2746,15 @@ export class OsAgentApp extends OsAppShellBase {
         ...(persistOptions.persist && persistOptions.pattern ? { pattern: persistOptions.pattern } : {}),
         ...(persistOptions.alsoProfile ? { alsoProfile: true } : {}),
         ...(approved && persistOptions.allowMinutes ? { allowMinutes: persistOptions.allowMinutes } : {}),
-      }, elevationToken ? { elevationToken } : undefined);
-      this.applyReply(reply, pendingMsg);
-    } catch (err) {
-      // Still running on the server: the reply stays pending for _reconcileActiveTurn.
-      if (turnRpcTimedOut(err)) stillRunning = true;
-      else this._applyError(pendingMsg, err);
-    } finally {
-      this.sending = false;
-      this._streamingMsg = stillRunning ? pendingMsg : null;
-      this._renderAll();
-      this._refreshThreadListSoon();
-      if (this._queuedMessages?.length && !this.pendingApproval) {
-        const next = this._queuedMessages.shift();
-        const queuedRow = this.messages.find((m) => m.queued && m.content === next);
-        if (queuedRow) delete queuedRow.queued;
-        this._sendNow(next, { skipUserAppend: true }).catch((e) => this.log.error(e));
-      }
-    }
+      }, elevationToken ? { elevationToken } : undefined), {
+      // Nothing was decided: the request is still waiting, so its card comes back.
+      failed: (err) => {
+        this.log.warn("The answer to a request did not arrive", { code: err?.code, error: err?.message });
+        this._pauseStreamingForApproval();
+        this.pendingApproval ||= approval;
+        this.notify(this.t("That didn't work."));
+      },
+    });
   }
 
   /** Records via AgentComposer, sends the base64 audio to AiAgentRpc.transcribeAudio,
@@ -2398,7 +2771,7 @@ export class OsAgentApp extends OsAppShellBase {
       return result?.text || "";
     } catch (err) {
       this.log.error("Voice transcription failed", err);
-      this.notify(err.message || this.t("Voice transcription failed."));
+      this.notify(this.t("What you said couldn't be turned into text. Try again."));
       return null;
     }
   }
@@ -2427,18 +2800,19 @@ export class OsAgentApp extends OsAppShellBase {
         rpc: (method, params) => this.rpc(method, params),
         socket: this._socket || this.socket,
         log: this.log,
-        rows: () => this.messages,
+        rows: () => (this._callView || this.views.current).messages, // the call's own conversation, whichever one is open
         onChange: () => this._renderSoon(),
         onLevel: (rms) => this.timeline?.updateVoiceWaveform(rms),
-        onError: (msg) => this.notify(msg || this.t("Voice session error")),
-        onEnded: () => { this._voiceThreadId = null; },
+        onError: (msg) => { if (!this.voiceModeEnabled) this._callOver(); this.notify(this.t(msg || "Voice session error")); },
+        onEnded: () => this._callOver(),
       });
     }
     return this._voice;
   }
   get voiceModeEnabled() { return Boolean(this._voice?.enabled); }
   get voiceStatus() { return this._voice?.status || "idle"; }
-  get voiceMuted() { return Boolean(this._voice?.muted); }
+  get voiceMuted() { return Boolean(this._voice?.microphoneSilent); }
+  get voiceSoundOff() { return Boolean(this._voice?.soundOff); }
   get voiceModelStatus() { return this._voice?.modelStatus || null; }
   get voiceRms() { return this._voice?.rms || 0; }
 
@@ -2458,60 +2832,77 @@ export class OsAgentApp extends OsAppShellBase {
     const readiness = this.readiness;
     const unavailable = voiceUnavailableMessage(readiness ? { ...(this.agentConfig || {}), readiness } : this.agentConfig);
     if (unavailable) {
-      const msg = this.t(unavailable);
-      const action = readiness && !readiness.voice ? voiceUnavailableAction(readiness) : "account-sign-in";
-      const target = readinessActionTarget(action, readiness);
-      sayVoiceNotice((method, params) => this.rpc(method, params), readiness, unavailable, this.log);
-      // The shared dialog on this window (the app client has none, so this used to fall through to a
-      // plain OK alert with no way on): the message says what voice needs, the button does it.
-      if (target && typeof this.confirmDialog === "function") {
-        const res = await this.confirmDialog(msg, {
-          title: this.t("Voice isn't ready yet"), labels: { primary: this.t(READINESS_ACTION_LABELS[action]), secondary: this.t("Not now") }, severity: "info", icon: "info",
-        }).catch((error) => { this.log.warn("Voice readiness dialog failed", { error: error?.message }); return false; });
-        if (res === true) await this.rpc(target.method, target.params).catch((error) => this.log.warn("Readiness action failed", { error: error?.message }));
-      } else {
-        this.notify(msg);
-      }
+      await this._sayVoiceNotReady(unavailable);
       return;
     }
     this._voiceThreadId = this.threadId;
+    this._callView = this.views.open;
+    this._callView.inCall = true;
     try {
       await this.voice.start({ threadId: this.threadId, agentName: this.agentConfig?.name, source: "assistant" });
     } catch (err) {
-      this._voiceThreadId = null;
+      this._callOver();
       this.log.error("Voice mode start failed", { error: err?.message });
-      this.notify(err?.message || this.t("Failed to start voice mode."));
+      this.notify(this.t("The voice conversation couldn't be started. Try again."));
+    }
+  }
+
+  /** What voice needs, with the button that does it. Used by the voice conversation and the dictation button. */
+  async _sayVoiceNotReady(unavailable = voiceUnavailableMessage({ ...(this.agentConfig || {}), ...(this.readiness ? { readiness: this.readiness } : {}) }) || "Voice needs your AppMage Account or your own Deepgram account.") {
+    if (this.agentConfig?.standardVoiceEnabled === false) {
+      const open = await this.confirmDialog(this.t("Dictation and reading aloud are turned off in Settings."), {
+        title: this.t("Voice is turned off"), labels: { primary: this.t("Open AI Settings"), secondary: this.t("Not now") }, severity: "info", icon: "info",
+      });
+      if (open === true) this._openAiSetup("settings");
+      return;
+    }
+    const readiness = this.readiness;
+    const msg = this.t(unavailable);
+    const action = readiness && !readiness.voice ? voiceUnavailableAction(readiness) : "account-sign-in";
+    const target = readinessActionTarget(action, readiness);
+    sayVoiceNotice((method, params) => this.rpc(method, params), readiness, unavailable, this.log);
+    // The shared dialog on this window (the app client has none, so this used to fall through to a
+    // plain OK alert with no way on): the message says what voice needs, the button does it.
+    if (target && typeof this.confirmDialog === "function") {
+      const res = await this.confirmDialog(msg, {
+        title: this.t("Voice isn't ready yet"), labels: { primary: this.t(READINESS_ACTION_LABELS[action]), secondary: this.t("Not now") }, severity: "info", icon: "info",
+      }).catch((error) => { this.log.warn("Voice readiness dialog failed", { error: error?.message }); return false; });
+      if (res === true) await this.rpc(target.method, target.params).catch((error) => this._didNotOpen(error));
+    } else {
+      this.notify(msg);
     }
   }
 
   async stopVoiceMode() {
-    this._voiceThreadId = null;
-    await this._voice?.stop();
+    const stopping = this._voice?.stop(); // closes its row first, in its own conversation
+    this._callOver();
+    await stopping;
+  }
+
+  /** No call any more: its conversation is held on only when it is still at work. */
+  _callOver() {
+    const view = this._callView;
+    this._voiceThreadId = this._callView = null;
+    if (view) this.views.in(view, () => { view.inCall = false; });
   }
 
   async setVoiceMuted(muted) { await this._voice?.setMuted(muted); }
 
   async interruptVoice() { await this._voice?.interrupt(); }
 
+  /** Read aloud and its stop: one button on each reply. */
   async speakMessage(msg) {
     if (!msg?.content) return;
-    try {
-      const cleanText = msg.content
-        .replace(/<think>[\s\S]*?<\/think>/gi, "")
-        .replace(/```[\s\S]*?```/g, "")
-        .replace(/`([^`]+)`/g, "$1")
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-        .replace(/[*_~#]/g, "")
-        .trim();
-      if (!cleanText) return;
-
-      const res = await this.rpc("AiAgentRpc.synthesizeAvatarSpeech", { text: cleanText });
-      if (res?.audioBase64) {
-        await this.rpc("AudioEngineRpc.playVoice", { audioBase64: res.audioBase64, mimeType: res.mimeType || "audio/mp3" }).catch(() => {});
-      }
-    } catch (err) {
-      this.log.warn("Speech synthesis failed", err);
-    }
+    this.readAloud ||= new ReadAloud({
+      rpc: (method, params) => this.rpc(method, params),
+      socket: this._socket,
+      changed: () => this._renderAll(),
+      failed: (problem, error) => {
+        this.log.warn("Reading aloud failed", { problem, error: error?.message });
+        this.notify(this.t(problem === "stop" ? "Reading aloud couldn't be stopped. Try again." : "This reply couldn't be read aloud. Try again."));
+      },
+    });
+    await this.readAloud.toggle(msg);
   }
 
   /** Deletes every message of the open conversation, after asking. The messages stay on screen
@@ -2519,8 +2910,10 @@ export class OsAgentApp extends OsAppShellBase {
   async clearConversation() {
     const threadId = this.threadId;
     if (!this.messages.length) return;
-    const confirmed = await this.confirmDialog(this.t("Clear this conversation? All its messages are deleted. This can't be undone."), {
-      title: this.t("Clear conversation"), confirmLabel: this.t("Clear conversation"), isDestructive: true,
+    const confirmed = await this.confirmDialog(threadId === VOICE_THREAD_ID
+      ? this.t("Clear this conversation? All its messages are deleted. What the Assistant remembers from your voice calls is deleted too. This can't be undone.")
+      : this.t("Clear this conversation? All its messages are deleted. This can't be undone."), {
+      title: this.t("Clear conversation"), confirmLabel: this.t("Clear conversation"), isDestructive: true, humanOnly: true,
     });
     if (!confirmed) return;
     try {
@@ -2528,9 +2921,12 @@ export class OsAgentApp extends OsAppShellBase {
       if (result?.success !== true) throw new Error("The server did not confirm the clear");
     } catch (err) {
       this.log.warn("Failed to clear conversation history", { threadId, error: err?.message });
-      this.notify(this.t("The conversation couldn't be cleared. Try again."));
+      this.notify(err?.code === "VOICE_MEMORY_DELETED"
+        ? this.t("The conversation couldn't be cleared, but what the Assistant remembered from your voice calls is gone. Try again.")
+        : this.t("The conversation couldn't be cleared. Try again."));
       return;
     }
+    if (this.unsent.of(threadId).text) this.unsent.add(threadId, {}); // what is written there stays with it
     if (this.threadId !== threadId) return; // another conversation was opened meanwhile
     this.messages = [];
     this._historyHasMore = false; this._historyOldestSeq = null;
@@ -2543,18 +2939,23 @@ export class OsAgentApp extends OsAppShellBase {
 
   destroy() {
     clearInterval(this._countdownTimer);
+    clearTimeout(this._settingsTimer);
     this._agentDisposed = true; this._agentLoaded = false; this._agentObservers.clear();
     if (this._onWindowFocus) window.removeEventListener("focus", this._onWindowFocus);
     this.presence?.stop();
     if (this._reconcileInterval) clearInterval(this._reconcileInterval);
     if (this._streamDeltaHandler) this._socket?.off?.("agent:stream-delta", this._streamDeltaHandler);
+    if (this._reconnectHandler) this._socket?.off?.("connect", this._reconnectHandler);
     if (this._threadModelHandler) this._socket?.off?.("agent:thread-model-changed", this._threadModelHandler);
+    if (this._threadDeletedHandler) this._socket?.off?.("agent:thread-deleted", this._threadDeletedHandler);
     if (this._contextHandler) this._socket?.off?.("agent:context-changed", this._contextHandler);
     if (this._permissionHandler) this._socket?.off?.("agent:permission-changed", this._permissionHandler);
+    if (this._lockHandler) this._socket?.off?.("audio-focus:changed", this._lockHandler);
     if (this._modelStatusHandler) this._socket?.off?.("agent:model-status", this._modelStatusHandler);
     if (this._qualityWarningHandler) this._socket?.off?.("agent:quality-warning", this._qualityWarningHandler);
     if (this._toolActivityHandler) this._socket?.off?.("agent:tool-activity", this._toolActivityHandler);
     this._voice?.stop?.().catch?.(() => {});
+    this.readAloud?.destroy();
     this.runningStep?.destroy();
     if (this._steerDeliveredHandler) this._socket?.off?.("agent:steer-delivered", this._steerDeliveredHandler);
     if (this._skillCompletedHandler) this._socket?.off?.("agent:skill-completed", this._skillCompletedHandler);
@@ -2571,6 +2972,7 @@ export class OsAgentApp extends OsAppShellBase {
     this.modelBar?.destroy?.();
     this.controlBox?.destroy?.();
     this.timeline?.destroy();
+    void this.unsent.flush();
     this.composer?.destroy();
     this.sidebar?.destroy();
     super.destroy();

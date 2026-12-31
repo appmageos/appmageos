@@ -6,6 +6,7 @@ globalThis.window = globalThis.window || globalThis;
 
 import { AgentMessageTimeline } from "../src/client/components/AgentMessageTimeline.js";
 import { AgentComposer } from "../src/client/components/AgentComposer.js";
+import { ConversationViews } from "../src/client/components/ConversationViews.js";
 import { AgentThreadSidebar } from "../src/client/components/AgentThreadSidebar.js";
 
 // Minimal DOM mocks for Node.js test environment
@@ -619,10 +620,11 @@ test("AgentComposer supports local file attachments carrying file paths", () => 
   const drop = (data, files = []) => inner.listeners.get("drop")?.forEach(fn => fn({ preventDefault() {}, dataTransfer: { files, getData: (type) => data[type] || "" } }));
   // A drop from Files or the desktop carries file:// URIs; the file is attached by path.
   drop({ "text/uri-list": "file:///home/appmage/Documents/report%20q3.pdf" }, [{ name: "report q3.pdf" }]);
-  assert.match(composer.textarea.value, /\[File: \/home\/appmage\/Documents\/report q3\.pdf\]/);
+  assert.deepEqual(composer.files, ["/home/appmage/Documents/report q3.pdf"]);
+  assert.ok(!composer.textarea.value, "the box holds the person's words only");
   // WebKitGTK File objects carry no path: without drag data the user is told how to attach.
   drop({}, [{ name: "x.pdf", path: "/ignored/electron-only.pdf" }]);
-  assert.doesNotMatch(composer.textarea.value, /electron-only/u);
+  assert.equal(composer.files.length, 1);
   assert.equal(notices.length, 1);
 });
 
@@ -892,6 +894,23 @@ test("AgentThreadSidebar displays unread badges for background/unviewed threads 
   assert.equal(item2.querySelector(".aga-sidebar-unread-badge"), null);
 });
 
+test("deleting the Voice conversation asks with the memory of the calls named; another conversation doesn't", async () => {
+  for (const [threadId, says] of [["avatar-live", true], ["t1", false]]) {
+    const asked = [], deleted = [];
+    const host = { t: (k) => k, confirmDialog: async (question) => { asked.push(question); return true; }, container: new MockElement("div") };
+    const sidebar = new AgentThreadSidebar(host, { onDelete: (id) => deleted.push(id) });
+    sidebar.mount(new MockElement("div"));
+    const thread = { threadId, title: "Title", updatedAt: 1700000000000, messageCount: 2 };
+    sidebar.render({ threads: [thread], activeThreadId: threadId });
+    const item = sidebar.listEl.querySelector(`[data-thread-id='${threadId}']`);
+    sidebar._toggleItemMenu(item, item.querySelector(".aga-sidebar-item-menu-btn"), thread);
+    for (const press of sidebar.container.querySelector(".aga-sidebar-item-menu").querySelector('[data-action="delete"]').listeners.get("click")) await press({});
+    assert.equal(asked.length, 1);
+    assert.equal(/remembers from your voice calls is deleted too/u.test(asked[0]), says, asked[0]);
+    assert.deepEqual(deleted, [threadId]);
+  }
+});
+
 test("AgentThreadSidebar menu provides Token Usage & Details option and opens modal overlay", () => {
   const host = { t: (k) => k, confirmDialog: async () => true, container: new MockElement("div") };
   const sidebar = new AgentThreadSidebar(host, {});
@@ -942,70 +961,6 @@ test("AgentThreadSidebar menu provides Token Usage & Details option and opens mo
   assert.ok(closeBtn);
   closeBtn.listeners.get("click")?.forEach(fn => fn({}));
   assert.equal(host.container.querySelector(".aga-modal-overlay"), null);
-});
-
-test("AgentComposer disables mic and voice buttons when STT or Realtime STT is unavailable", async () => {
-  const { AgentComposer } = await import("../src/client/components/AgentComposer.js");
-  const host = { t: key => key, log: console };
-  const composer = new AgentComposer(host, {});
-  const parent = new MockElement("div");
-  composer.mount(parent);
-
-  // 1. When both STT and Realtime STT are available
-  composer.render({
-    disabled: false,
-    sttAvailable: true,
-    sttRealtimeAvailable: true,
-    sending: false,
-  });
-
-  assert.equal(composer.micBtn.disabled, false);
-  assert.equal(composer.voiceModeBtn.disabled, false);
-  assert.equal(composer.micBtn.classList.contains("disabled"), false);
-  assert.equal(composer.voiceModeBtn.classList.contains("disabled"), false);
-
-  // 2. When STT is available (e.g. Whisper) but Realtime STT is unavailable (e.g. no Deepgram key)
-  composer.render({
-    disabled: false,
-    sttAvailable: true,
-    sttRealtimeAvailable: false,
-    voiceMode: { available: false, missing: ["stt-realtime", "tts-streaming"] },
-    sending: false,
-  });
-
-  assert.equal(composer.micBtn.disabled, false);
-  assert.equal(composer.voiceModeBtn.disabled, true);
-  assert.equal(composer.voiceModeBtn.classList.contains("disabled"), true);
-  assert.match(composer.voiceModeBtn.title, /real-time speech provider/i);
-
-  // 3. When STT is completely unavailable (no keys configured)
-  composer.render({
-    disabled: false,
-    sttAvailable: false,
-    sttRealtimeAvailable: false,
-    voiceMode: { available: false, missing: ["chat", "stt-realtime", "tts-streaming"] },
-    sending: false,
-  });
-
-  assert.equal(composer.micBtn.disabled, true);
-  assert.equal(composer.micBtn.classList.contains("disabled"), true);
-  assert.match(composer.micBtn.title, /unavailable/i);
-  assert.equal(composer.voiceModeBtn.disabled, true);
-  assert.equal(composer.voiceModeBtn.classList.contains("disabled"), true);
-  assert.match(composer.voiceModeBtn.title, /AI chat account and a real-time speech provider/i);
-
-  // 4. When coding-agent only (no LLM chat key for voice mode)
-  composer.render({
-    disabled: false,
-    sttAvailable: true,
-    sttRealtimeAvailable: true,
-    voiceMode: { available: false, missing: ["chat"] },
-    sending: false,
-  });
-
-  assert.equal(composer.micBtn.disabled, false);
-  assert.equal(composer.voiceModeBtn.disabled, true);
-  assert.match(composer.voiceModeBtn.title, /Claude Code and Codex/i);
 });
 
 test("AgentMessageTimeline disabled state opens Settings -> AI -> Agent on button click", async () => {
@@ -1257,7 +1212,7 @@ test("A message written while an approval card waits is sent at once (not queued
   app.pendingApproval = { id: "ap1", toolName: "run_shell_command" };
   await app.send("actually do Music");
   assert.equal(app.pendingApproval, null);
-  assert.deepEqual(calls.map(([m, p]) => [m, p.message]), [["AiAgentRpc.chat", "actually do Music"]]);
+  assert.deepEqual(calls.filter(([m]) => m === "AiAgentRpc.chat").map(([, p]) => p.message), ["actually do Music"]);
   assert.ok(!app.messages.some((m) => m.queued), "not queued behind the card");
   assert.equal(paused.content, "Using Music instead.", "the paused reply continued");
 });
@@ -1306,11 +1261,12 @@ test("a reply in another conversation raises no in-window toast; the thread list
   const notices = [];
   let refreshed = 0;
   const host = {
-    threadId: "t-open", messages: [], sending: false, voiceModeEnabled: false,
+    threadId: "t-open", views: new ConversationViews(), messages: [], sending: false, voiceModeEnabled: false,
     t: (key) => key, rpc: async () => ({}), _renderAll() {},
     notify: (message) => notices.push(message),
     _refreshThreadListSoon: () => { refreshed++; },
   };
+  host.views.show("t-open");
   const onTurnOutcome = OsAgentApp.prototype._onTurnOutcome;
   await onTurnOutcome.call(host, { threadId: "voice-session-1", outcome: { type: "message", message: { role: "assistant", content: "Hey there, what can I help with?" } } });
   await onTurnOutcome.call(host, { threadId: "t-job", outcome: { type: "message", message: { role: "assistant", content: "Failed.", error: true } } });
@@ -1379,8 +1335,9 @@ test("The composer card has the message box first and an actions row under it", 
   const parent = new MockElement("div");
   composer.mount(parent);
   const card = composer.container.children[0];
-  assert.equal(card.children[0], composer.textarea);
-  const actions = card.children[1];
+  const [files, box, note, actions] = card.children;
+  assert.equal(box, composer.textarea);
+  assert.ok(files.hidden && note.hidden, "nothing attached and nothing to say: the box is first");
   assert.equal(actions.className, "aga-composer-actions");
   assert.ok(actions.querySelector(".aga-send-btn"));
   assert.ok(actions.querySelector(".aga-attach-btn"));

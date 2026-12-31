@@ -1,8 +1,9 @@
 """Administrator-owned Cloud Drive desired state and reconciliation."""
-import json, os, pathlib, pwd, subprocess, tempfile, threading, time, uuid
+import http.client, json, os, pathlib, pwd, shutil, subprocess, tempfile, threading, time, uuid
 import dbus
-from appmage_dbus_server import owner_identity
+from appmage_dbus_server import owner_identity, record_files
 from .schemas import DRIVE_ID, drive_request
+from . import drive_uploads
 
 ROOT = pathlib.Path("/var/lib/appmage/storage")
 
@@ -21,6 +22,9 @@ def normalize_drive(record):
     result["mountPaths"]={str(uid):f"/run/appmage/cloud-drives/{uid}/{result['driveId']}" for uid in uids}
     result["mountPath"]=next(iter(result["mountPaths"].values()),None)
     return result
+
+
+ERASING = threading.Lock()
 
 
 class DriveStore:
@@ -56,23 +60,16 @@ class DriveStore:
         if not isinstance(drive_id,str) or not DRIVE_ID.fullmatch(drive_id): raise ValueError("invalid drive identifier")
         path = self._dir(create=False)/f"{drive_id}.json"
         if not path.exists():raise dbus.exceptions.DBusException("Cloud Drive not found.",name="org.appmage.Root1.Error.InvalidArgument")
-        try:
-            record=json.loads(path.read_text())
-        except Exception:
-            try:
-                corrupt_path = path.with_name(f"{path.name}.corrupt.{int(time.time()*1000)}")
-                path.rename(corrupt_path)
-            except OSError: pass
-            raise ValueError("invalid drive record")
-        if record.get("driveId") != drive_id: raise ValueError("invalid drive record")
-        return normalize_drive(record)
+        record = record_files.read(path, "driveId", "invalid drive record", ("accountId",))
+        try: return normalize_drive(record)
+        except Exception as problem: raise ValueError("invalid drive record") from problem
     def list(self):
         result=[]
         for path in self._dir().glob("*.json"):
             if ".corrupt." in path.name: continue
             try: result.append(self.get(path.stem))
             except (OSError,ValueError,json.JSONDecodeError,dbus.exceptions.DBusException): pass
-        return sorted(result,key=lambda x:x["createdAt"])
+        return record_files.oldest_first(result)
     def update(self, drive_id, **changes):
         allowed={"enabled","serviceState","reason","assignmentMode","assignedUids"}
         if set(changes)-allowed: raise ValueError("unsupported drive field")
@@ -87,7 +84,7 @@ from .store import shown
 from appmage_dbus_server.auth import Subject, Resource, Context, authorize, enforce_authorization
 
 class DriveOperations:
-    def __init__(self, service, store=None): self.service, self.store=service, store or DriveStore()
+    def __init__(self, service, store=None): self.service, self.store, self._asking=service, store or DriveStore(), drive_uploads.OneAtATime()
     @staticmethod
     def public(record): return dict(record)
     @staticmethod
@@ -196,6 +193,22 @@ class DriveOperations:
         paths = {str(item): record["mountPaths"][str(item)] for item in targets if str(item) in record.get("mountPaths", {})}
         return json.dumps({"success": True, "driveId": record["driveId"], "mountPaths": paths, "mountPath": next(iter(paths.values()), None)})
 
+    def uploads(self, drive_id, items_json, sender):
+        """What of these items the caller's own mount still has to upload. The answer comes from the network, so the
+        checks are made here and the returned function asks (on a worker thread)."""
+        record = self.store.get(str(drive_id))
+        subject = Subject(self.service.sender_uid(sender), sender)
+        if not authorize(subject, "use", self._resource(record)).is_allowed() or subject.uid not in self._uids(record):
+            raise dbus.exceptions.DBusException("Drive not found.", name="org.appmage.Root1.Error.InvalidArgument")
+        try: items = drive_uploads.item_names(items_json)
+        except (ValueError, TypeError): raise dbus.exceptions.DBusException("Invalid items.", name="org.appmage.Root1.Error.InvalidArgument")
+        key = (record["driveId"], subject.uid)
+        def ask():
+            try: return json.dumps(self._asking.run(key, lambda: drive_uploads.uploads(drive_uploads.socket_path(*key), items)))
+            except drive_uploads.Busy: raise dbus.exceptions.DBusException("Cloud Drive is being asked already.", name="org.appmage.Root1.Error.Busy")
+            except (OSError, ValueError, http.client.HTTPException): raise dbus.exceptions.DBusException("Cloud Drive did not answer.", name="org.appmage.Root1.Error.OperationFailed")
+        return ask
+
     def set_assignments(self, drive_id, payload_json, sender):
         record = self.store.get(str(drive_id))
         subject = Subject(self.service.sender_uid(sender), sender)
@@ -220,6 +233,7 @@ class DriveOperations:
 
         old = set(self._uids(record))
         new = set(eligible_user_uids() if normalized["assignmentMode"] == "all-users" else normalized["assignedUids"])
+        self._none_waiting(record["driveId"], sorted(old - new))
         if record["enabled"]:
             self._transition("stop", record, sorted(old - new))
         updated = self.store.update(drive_id, assignmentMode=normalized["assignmentMode"], assignedUids=normalized["assignedUids"])
@@ -227,19 +241,76 @@ class DriveOperations:
             self._transition("start", updated, sorted(new - old))
         return json.dumps(self.public(updated))
 
-    def remove(self, drive_id, sender):
+    def _none_waiting(self, drive_id, uids=("*",)):
+        files = sum(drive_uploads.waiting_files(self.store.root, drive_id, uid) for uid in uids)
+        if files:
+            raise dbus.exceptions.DBusException(f"{files} files are still waiting to be uploaded.", name="org.appmage.Root1.Error.UploadsWaiting")
+
+    def waiting(self, query_json, sender):
+        """How many files would be lost with a drive, or with an account of this computer: a number, never names."""
+        subject = Subject(self.service.sender_uid(sender), sender)
+        try:
+            query = json.loads(str(query_json))
+            if set(query) == {"driveId"} and DRIVE_ID.fullmatch(str(query["driveId"])): drive_id, uid = str(query["driveId"]), "*"
+            elif set(query) == {"uid"} and type(query["uid"]) is int and query["uid"] > 0: drive_id, uid = "*", query["uid"]
+            else: raise ValueError("unknown query")
+        except (ValueError, TypeError):
+            raise dbus.exceptions.DBusException("Invalid query.", name="org.appmage.Root1.Error.InvalidArgument")
+        if uid == "*":
+            if not authorize(subject, "read", self._resource(self.store.get(drive_id))).is_allowed():
+                raise dbus.exceptions.DBusException("Drive not found.", name="org.appmage.Root1.Error.InvalidArgument")
+        elif uid != subject.uid and not self.service.is_administrator(subject.uid):
+            raise dbus.exceptions.DBusException("Only an administrator can ask about another account.", name="org.appmage.Root1.Error.NotAuthorized")
+        # Only drives that are still there: what is left of a removed one is given up already.
+        drives = [drive_id] if uid == "*" else [record["driveId"] for record in self.store.list()]
+        def count():
+            try: return json.dumps(self._asking.run(("waiting", subject.uid), lambda: {"files": sum(drive_uploads.waiting_files(self.store.root, drive, uid) for drive in drives)}))
+            except drive_uploads.Busy: raise dbus.exceptions.DBusException("The files are being counted already.", name="org.appmage.Root1.Error.Busy")
+        return count
+
+    def remove(self, drive_id, sender, anyway=False):
+        """`anyway`: files that wait for their upload are lost. Without it the drive stays while there are any."""
         record = self.store.get(str(drive_id))
         subject = Subject(self.service.sender_uid(sender), sender)
         decision = authorize(subject, "delete", self._resource(record))
         enforce_authorization(self.service, sender, decision)
 
+        if anyway: self.service.require_session_agent(sender)  # the desktop asked the person; no other program decides this
+        else: self._none_waiting(record["driveId"])
         self._stop_legacy(record)
         self._transition("stop", record)
+        try:
+            if not anyway: self._none_waiting(record["driveId"])  # written while it was stopping
+        except dbus.exceptions.DBusException:
+            if record["enabled"]: self._transition("start", record)
+            raise
         self.store.delete(record["driveId"])
+        self._forget_cache(record["driveId"])
         self.service.log.event("info", "storage.drive.removed", "Cloud Drive removed.", driveId=record["driveId"], actorUid=subject.uid)
         self.service.platform.refresh()
         return json.dumps({"success": True, "driveId": record["driveId"]})
+    def _forget_cache(self, drive_id):
+        """The copies on this computer go with the drive. Setting them aside first marks them, so a start that finds some goes on."""
+        root = pathlib.Path(self.store.root); aside = root/"vfs-removed"
+        try:
+            aside.mkdir(mode=0o700, exist_ok=True)
+            os.rename(root/"vfs"/drive_id, aside/drive_id)
+        except FileNotFoundError: return
+        except OSError as error: self._cache_left(error); return
+        self._erase_removed()
+    def _cache_left(self, error):
+        self.service.log.event("warning", "storage.drive.cache-left", "The cache of a removed Cloud Drive stays on the disk.", error=type(error).__name__)
+    def _erase_removed(self):
+        """They can be many files, so this never holds up an answer or the start."""
+        aside = pathlib.Path(self.store.root)/"vfs-removed"
+        def erase():
+            with ERASING:
+                for cache in list(aside.iterdir()) if aside.is_dir() else []:
+                    try: shutil.rmtree(cache)
+                    except OSError as error: self._cache_left(error)
+        threading.Thread(target=erase, name="drive-cache", daemon=True).start()
     def reconcile_all(self):
+        self._erase_removed()
         for record in self.store.list():
             if not record.get("enabled"): continue
             try:self._stop_legacy(record);self._transition("start",record); self.store.update(record["driveId"],serviceState="active",reason="reconciled")

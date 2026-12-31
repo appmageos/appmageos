@@ -26,17 +26,22 @@ const CANDIDATES = [
 ].filter(Boolean);
 
 const STOP = new Set(("a an the to of in on for and or my me i am im ive it is be please can you could would will this that with into from at by up so do make turn get"
-  + " right now currently just again really there here hey ok okay thanks").split(" "));
-const SOURCE_ORDER = { command: 0, setting: 1, "app-command": 1, rpc: 2, "ui-control": 3, guide: 4 };
+  + " right now currently just again really there here hey ok okay thanks"
+  + " many have").split(" ")); // "how many meetings do I have" is about meetings, not about what else can be counted
+/** What caps may answer with (below CommandRegistry's MAX_INLINE_CHARS, guides included), and its lines from long to short. */
+const CAPS_CHARS = 11_000;
+const CAPS_LINES = [{}, { words: 80 }, { words: 80, inputs: false }, { words: 45, inputs: false }, { words: 0, inputs: false }];
+const SOURCE_ORDER = { command: 0, setting: 1, "app-command": 1, "app-state": 1, rpc: 2, "ui-control": 3, guide: 4 };
 /** How far the best action must lead the next one to be shown as the best fit. */
 export const BEST_FIT_LEAD = 1.5;
 /** What another app's own command keeps of its score when the request names an app. */
 const OTHER_APP_FACTOR = 0.5;
+/** What an action on the whole computer keeps when the request names another thing. */
+const OTHER_THING_FACTOR = 0.25;
 
-/** Words of a text, lower-cased and lightly stemmed; camelCase and dotted ids split. */
+/** Words of what a person says or reads, lower-cased and lightly stemmed; capitals change nothing. */
 export function words(text) {
   return String(text || "")
-    .replace(/([a-z])([A-Z])/gu, "$1 $2")
     .replace(/['\u2019]/gu, "") // "what's" is one word, not "what" and a stray "s"
     .toLowerCase()
     .split(/[^a-z0-9]+/u)
@@ -44,9 +49,14 @@ export function words(text) {
     .map(stem);
 }
 
+const SPLIT_AT = /([a-z])([A-Z])/gu;
+/** Words of a name or a description in the catalogue: "clearAppState" is its parts and also one word, as a person writes "WhatsApp". */
+const indexWords = (text) => [...new Set([...partWords(text), ...words(text)])];
+const partWords = (text) => words(String(text || "").replace(SPLIT_AT, "$1 $2"));
+
 /** words() without stemming, one for one with it. */
 function rawWords(text) {
-  return String(text || "").replace(/([a-z])([A-Z])/gu, "$1 $2").replace(/['\u2019]/gu, "").toLowerCase()
+  return String(text || "").replace(/['\u2019]/gu, "").toLowerCase()
     .split(/[^a-z0-9]+/u).filter((w) => w && !STOP.has(w));
 }
 
@@ -61,7 +71,7 @@ const SPELLING = Object.freeze({ minimise: "minimize", maximise: "maximize", min
 // "Mute my notifications" is "silence notifications" (2026-12-07 run 160108, g.chain3.night:
 // the third part ranked the sound's mute switch and was said to be impossible).
 const SAME = Object.freeze({ dont: "not", doesnt: "not", whenever: "always", hotkey: "shortcut", hotkeys: "shortcuts", keybinding: "shortcut", keybindings: "shortcuts",
-  silence: "mute", silenced: "muted" });
+  silence: "mute", silenced: "muted", directory: "folder", directories: "folders", appointment: "meeting", appointments: "meetings" });
 function stem(word) {
   word = SPELLING[word] || SAME[word] || word;
   // "copied" and "copies" are "copy" (2026-12-06: "copi" matched nothing, and "the dentist thing
@@ -73,6 +83,39 @@ function stem(word) {
   if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
   return word;
 }
+
+// Words that carry nothing in a request, whatever else it says. "Turn" and "on" do: they are the whole difference
+// between starting and stopping, although words() drops them.
+const COURTESY = new Set("a an the my me this that please can could would you will hey ok okay thanks".split(" "));
+// Words people use for one another, so that a command needs one sentence and not each way to say it.
+const SAID_FOR = new Map(Object.entries({ create: "make", add: "make", switch: "turn", pc: "computer", laptop: "computer", photo: "picture",
+  email: "mail", begin: "start" }).map(([word, as]) => [stem(word), stem(as)]));
+const WISH = /^\s*(?:i (?:want|need|would like) to|id like to|lets|help me)\s/u;
+/** All a sentence says, in any order: what "turn the virtual machine on" and "turn on the virtual machine" share. */
+function wholeRequest(text) {
+  const said = String(text || "").replace(/['\u2019]/gu, "").toLowerCase().replace(WISH, " ").split(/[^a-z0-9]+/u).filter((w) => w && !COURTESY.has(w));
+  const all = said.map(stem).map((w) => SAID_FOR.get(w) || w);
+  // "New folder" is "make a folder", and so is "make a new folder"; "read new messages" is not "make messages".
+  if (all[0] === "new" && all.length > 1) all[0] = "make";
+  return [...new Set(all.includes("make") ? all.filter((w) => w !== "new") : all)].sort().join(" ");
+}
+
+/** The word a sentence starts with, after "please" and the like. */
+const firstWord = (text) => String(text || "").toLowerCase().replace(/['\u2019]/gu, "").replace(WISH, " ").split(/\s+/u).map(wholeRequest).find(Boolean) || "";
+
+/** "12 times 14", "3.5 plus 2": a sum said in words or typed. A date, a phone number or "1920 x 1080" is none. */
+const SUM = /\d\s*(?:times|multiplied by|plus|minus|divided by|[*+×÷])\s*\(?\d/iu;
+/**
+ * What ends or takes away something, or reaches other people, by its risk class; ending the session is "local-write"
+ * and belongs here too. More words in a request then often name something smaller: "turn off the computer screen".
+ */
+const ENDS_SESSION = "rpc:DesktopSessionRpc.requestAction";
+const ends = (entry) => ["destructive", "privileged", "outward"].includes(entry.risk) || entry.id === ENDS_SESSION;
+/** One that takes nothing to act on: a name in the request is then another thing ("restart the router", "turn off the computer fan"). Not what is
+ * done with other people, whose names people say: "end the call with Anna". */
+const endsWhole = (entry) => entry.id === ENDS_SESSION || (["destructive", "privileged"].includes(entry.risk) && (!entry.input || (entry.input.type === "object" && !Object.keys(entry.input.properties || {}).length)) && /^(?:z\.object\(\{\s*\}\)|$)/u.test(String(entry.schema || "")));
+
+const WHICH = new Set(words("last latest first next all both old new"));
 
 /** The shortest word _heard corrects. */
 const HEARD_MIN = 6;
@@ -119,6 +162,8 @@ const NO_VERB = /^(?:the|my|your|its|their|this|that|these|those|a|an)\b/iu;
 const norm = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/gu, "");
 const POINTING = /\b(this|that|these|those|their|theirs|they|them|it|its|here|page|site|website|box|field|button|link)\b/iu;
 const QUESTION = /^\s*(is|are|was|what|what's|whats|which|how|do i|does|did|have i|can you tell|tell me|show me what|check)\b/iu;
+// The same with the occasion first: "Before installing an app, what should you check?"
+const ASKS_BEFORE = /^\s*before\b[^?]*\b(what|which|how)\b[^?]*\?/iu;
 // A lasting choice ("from now on", "whenever it opens", "every time"), not a change made now. Its
 // words are stop words or rare, so "open the text editor on the right two thirds from now on"
 // ranked placeWindow (once) and never the command that remembers (2026-12-07 run 160108,
@@ -145,8 +190,7 @@ const takesTime = (entry) => /\b(inSeconds|atISO|seconds|minutes|durationS(ec)?|
 /** How far below the best a time-taking entry may score and still lead a timed request's hints. */
 const TIMED_NEAR = 0.4;
 
-/** Only reads: a command whose RPC the generator could not trace carries the risk it declares. */
-const reads = (entry) => entry.risk === "read" && (entry.declaredRisk ?? "read") === "read";
+const reads = (entry) => entry.risk === "read";
 const takesApp = (entry) => Boolean(entry.input?.properties?.app || entry.input?.properties?.appId || entry.input?.properties?.apps
   || /\b(app|appId|apps)\s*:/u.test(String(entry.schema || "")));
 
@@ -297,31 +341,39 @@ export class AgentCatalogue {
     this.entries = (document.entries || []).filter((e) => !e.hidden);
     this.byId = new Map((document.entries || []).map((e) => [e.id, e]));
     const df = new Map();
+    const acts = new Map(); // how many commands and settings use a word, guides left out
+    const written = new Set(); // words that stand in the catalogue as such: "text editor" is not the "TextEditor" of an id
     this._docs = this.entries.map((entry) => {
       const app = entry.app || entry.apps?.[0];
       const appInfo = app ? this.apps.find((a) => a.id === app) : null;
       const fields = [
         // example file names in intents ("quick look notes.txt") are left out, as in requests
         [words(String(entry.intents?.join(" ") || "").replace(FILE_NAME, " ")), 3],
-        [words(entry.id.replace(/^(rpc|cmd|app|ui|guide):/u, "")), 2],
-        [words(entry.title), 2],
-        [words(appInfo ? `${appInfo.name} ${appInfo.aliases.join(" ")}` : ""), 1.5],
-        [words(entry.description), 1],
-        [words(inputWords(entry)), 0.75],
+        [indexWords(entry.id.replace(/^(rpc|cmd|app|ui|guide):/u, "")), 2],
+        [indexWords(entry.title), 2],
+        [indexWords(appInfo ? `${appInfo.name} ${appInfo.aliases.join(" ")}` : ""), 1.5],
+        [indexWords(entry.description), 1],
+        [indexWords(inputWords(entry)), 0.75],
       ];
+      for (const w of partWords([entry.intents?.join(" "), entry.id, entry.title, appInfo?.name, appInfo?.aliases.join(" "), entry.description, inputWords(entry)].join(" "))) written.add(w);
       const weights = new Map();
       for (const [list, weight] of fields) for (const w of list) weights.set(w, Math.max(weights.get(w) || 0, weight));
       for (const w of weights.keys()) df.set(w, (df.get(w) || 0) + 1);
+      if (entry.kind !== "guide") for (const w of weights.keys()) acts.set(w, (acts.get(w) || 0) + 1);
       const all = (entry.intents || []).map((intent) => [...new Set(words(String(intent).replace(FILE_NAME, " ")))]);
       const phrases = all.filter((p) => p.length >= 2);
       const singles = new Set(all.filter((p) => p.length === 1).map((p) => p[0]));
-      return { entry, weights, phrases, singles };
+      const whole = new Map((entry.intents || []).map((say) => [wholeRequest(say), firstWord(say)]).filter(([said]) => said)); // its words -> its first one
+      return { entry, weights, phrases, singles, whole, sayable: new Set([...whole.keys()].flatMap((said) => said.split(" "))) };
     });
     const n = this._docs.length;
     this._vocab = [...df.keys()];
+    this._written = written;
     this._heardCache = new Map();
     this._skeletons = null;
     this._df = (w) => df.get(w) || 0;
+    // A word that at most one command uses says no action: it is a name ("Anna" stands in a guide's example).
+    this._isName = (w) => (acts.get(w) || 0) < 2;
     this._idf = (w) => Math.log(1 + n / (1 + (df.get(w) || 0)));
     this._index = true;
   }
@@ -362,12 +414,12 @@ export class AgentCatalogue {
       if (!plain(a) || !plain(b) || STOP.has(a.toLowerCase()) || STOP.has(b.toLowerCase())) continue;
       const joined = `${a}${b}`.toLowerCase();
       if (joined.length < JOINED_MIN) continue;
-      let word = this._df(stem(joined)) > 0 ? joined : null;
+      let word = this._written.has(stem(joined)) ? joined : null;
       if (!word && (this._df(stem(a.toLowerCase())) === 0 || this._df(stem(b.toLowerCase())) === 0)) {
         const key = skeleton(joined);
         if (!this._skeletons) {
           this._skeletons = new Map();
-          for (const v of this._vocab) if (v.length >= JOINED_MIN) this._skeletons.set(skeleton(v), [...(this._skeletons.get(skeleton(v)) || []), v]);
+          for (const v of this._written) if (v.length >= JOINED_MIN) this._skeletons.set(skeleton(v), [...(this._skeletons.get(skeleton(v)) || []), v]);
         }
         const near = this._skeletons.get(key) || [];
         if (near.length === 1 && near[0][0] === joined[0]) word = near[0];
@@ -384,10 +436,11 @@ export class AgentCatalogue {
       this._appNames = [];
       for (const app of this.apps) {
         const proper = new Set([app.name, app.id.split(".").pop()]);
-        for (const name of new Set([...proper, ...app.aliases])) {
-          const nameWords = words(name);
+        // "MageLink" is said as one word or as two.
+        const spoken = [...new Set([...proper, ...app.aliases])].flatMap((name) => [...new Set([name, String(name).replace(SPLIT_AT, "$1 $2")])].map((said) => [name, words(said)]));
+        for (const [name, nameWords] of spoken) {
           // An alias that is an everyday word ("open", "install") names an action, not the app.
-          const raw = String(name).replace(/([a-z])([A-Z])/gu, "$1 $2").split(/[^A-Za-z0-9]+/u).filter(Boolean).length;
+          const raw = String(name).replace(SPLIT_AT, "$1 $2").split(/[^A-Za-z0-9]+/u).filter(Boolean).length;
           const everyday = nameWords.length === 1 && this._df(nameWords[0]) > 25;
           // "Open With" -> "open": a name that is only an everyday word once stop words go is not a mention.
           if (!nameWords.length || (everyday && (!proper.has(name) || nameWords.length < raw))) continue;
@@ -400,6 +453,7 @@ export class AgentCatalogue {
     }
     const apps = new Set();
     const rest = [...q];
+    const names = new Set();
     const raw = rawWords(query); // rest[i] is stem(raw[i]) until a name is taken out
     // "My phone" is the person's phone (MageLink devices), not the Phone app: "check my phone" and
     // "send buy milk to my phone" lost the word and ranked check* RPCs and project tasks
@@ -410,11 +464,13 @@ export class AgentCatalogue {
       for (let i = 0; i + nameWords.length <= rest.length; i += 1) {
         if (!nameWords.every((w, k) => rest[i + k] === w)) continue;
         if (exact && raw[i] !== exact) continue;
+        for (const w of nameWords) names.add(w);
         apps.add(app); rest.splice(i, nameWords.length, "\u0000"); raw.splice(i, nameWords.length, "\u0000");
       }
     }
     return {
       apps: [...apps],
+      names,
       words: [...new Set(rest.filter((w) => w !== "\u0000" && w !== "app" && w !== "window"))],
       // For whole-intent matches, a named app reads as "app" ("is the files app open" ~ "is the app open").
       phrase: new Set(rest.map((w) => (w === "\u0000" ? "app" : w))),
@@ -437,6 +493,7 @@ export class AgentCatalogue {
     // recent files" ranked Quick Look first on "budget" (2026-12-06).
     // It does say the action takes a file: "path" meets commands whose input is a path.
     const fileNamed = new RegExp(FILE_NAME.source, "iu").test(String(query || ""));
+    const asked = String(query || "");
     query = this._joinHeard(String(query || "").replace(FILE_NAME, " path "))
       // "From now on" is all stop words: it is "always", as the catalogue's intents say it.
       .replace(LASTING_PHRASE, " always ");
@@ -450,6 +507,18 @@ export class AgentCatalogue {
     if (!q.length && !mention.apps.length) return [];
     const question = QUESTION.test(String(query));
     const said = new Set(words(query));
+    // The request is a command's own sentence, word for word. "The calculator app" is also "the app" there: "end the
+    // calculator app" is "end the app", not "end the call".
+    const wholes = new Set([wholeRequest(asked)]);
+    if (mention.apps.length === 1 && /\bapp\b/iu.test(asked)) wholes.add(wholeRequest(asked).split(" ").filter((w) => !mention.names.has(w)).join(" "));
+    if (SUM.test(asked)) wholes.add(wholeRequest("calculate the sum"));
+    wholes.delete("");
+    const first = firstWord(asked);
+    const saidWords = [...wholes].map((w) => new Set(w.split(" ")));
+    // "Everything is too small for me, zoom in on the screen": the wish may come after the reason, so each part starts anew.
+    // Not after a colon: what follows it is often text to write down or send.
+    const parts = asked.split(/[,;.!?]\s+/u);
+    const starts = [{ first, said: saidWords }, ...(parts.length > 1 ? parts.map((part) => ({ first: firstWord(part), said: [new Set(wholeRequest(part).split(" "))] })) : [])];
     const scored = [];
     const knownWords = q.filter((w) => this._df(w) > 0);
     const known = knownWords.length || q.length;
@@ -459,7 +528,7 @@ export class AgentCatalogue {
     // g.today.shot.calc-window).
     // Only with two apps named (one acting on the other): "is my camera on" is still the device.
     const appWord = mention.apps.length >= 2 ? new Map(q.map((w) => [w, this.appId(w)]).filter(([, id]) => id && mention.apps.includes(id))) : new Map();
-    for (const { entry, weights, phrases, singles } of this._docs) {
+    for (const { entry, weights, phrases, singles, whole: sentences, sayable } of this._docs) {
       if (entry.kind === "ui" && !includeUi) continue;
       let score = 0;
       let hits = 0;
@@ -469,7 +538,23 @@ export class AgentCatalogue {
         if (weight) { score += weight * this._idf(w); hits += 1; }
       }
       const owned = mention.apps.length && (mention.apps.includes(entry.app) || entry.apps?.some((a) => mention.apps.includes(a)));
-      if (!hits && !owned) continue;
+      // An installed app wrote its sentences itself: they count like this only when the request names that app.
+      const trusted = !entry.external || owned;
+      const own = trusted && [...wholes].some((w) => sentences.has(w));
+      // Of a request for something that ends or takes away, every further word must be from one of its
+      // own sentences, a name, one that only says which ("the last mail") or one that says nothing.
+      const nothingElse = (sentence) => !ends(entry) || saidWords.some((said) => sentence.every((w) => said.has(w))
+        && [...said].every((w) => sentence.includes(w) || STOP.has(w) || WHICH.has(w) || sayable.has(w) || (this._isName(w) && !endsWhole(entry))));
+      // "Call Anna", "install VLC": a command's one-word sentence comes first, and what to act on follows.
+      const verb = trusted && !own && first && sentences.has(first) && nothingElse([first]);
+      // A request that starts like a command's own sentence and says all of it and more: "make a folder called holiday".
+      // One that only mentions it ("before installing an app, what ...") asks something else.
+      let within = 0;
+      if (trusted && !own) for (const [sentence, opening] of sentences) {
+        const all = sentence.split(" ");
+        if (all.length >= 2 && all.length > within && starts.some((part) => part.first === opening && part.said.some((said) => all.every((w) => said.has(w)))) && nothingElse(all)) within = all.length;
+      }
+      if (!hits && !owned && !own && !within) continue;
       // All the request's words matter, not one rare one; a word no entry has ("221b", a name,
       // "openstreetmap") is what to act on and does not dilute the rest: "can you copy 221B Baker
       // Street for me" had no hint at all, and the reply refused to copy it (2026-12-07 test laptop, g.clip.copy6).
@@ -481,8 +566,9 @@ export class AgentCatalogue {
       // g.shot.screen1 tied five Capture entries, and the model started a recording.
       // So does a request whose only known word is one ("can you copy 221B Baker Street for me").
       const whole = knownWords.length === 1 && singles.has(knownWords[0]) ? 1 : 0;
-      const phrase = phrases.reduce((best, p) => (p.every((w) => mention.phrase.has(w) || (p.length >= 3 && said.has(w))) ? Math.max(best, p.length) : best), whole);
+      const phrase = phrases.reduce((best, p) => (p.every((w) => mention.phrase.has(w) || (p.length >= 3 && said.has(w))) ? Math.max(best, p.length) : best), Math.max(whole, 1.5 * within, verb ? 1 : 0));
       if (phrase) score += 1.5 * phrase;
+      if (!own && endsWhole(entry) && q.some((w) => this._isName(w) && !sayable.has(SAID_FOR.get(w) || w))) score *= OTHER_THING_FACTOR;
       if (pointing && hits && entry.app === front) score += 1.5;
       // The named app's own command with every action word beats another area's command that
       // shares the word: "clear the calculator" ran AppStateRpc.clearAppState, ranked under
@@ -502,7 +588,7 @@ export class AgentCatalogue {
       // command that remembers a place first.
       if (nowOnly && !lasting && entry.risk !== "read" && entry.source !== "setting" && LASTING_ENTRY.test(String(entry.description || ""))) score *= NOW_ONLY_FACTOR;
       score -= (SOURCE_ORDER[entry.source] ?? 3) * 0.15; // ties go to commands, then app commands
-      scored.push({ entry, score, ownedAll: Boolean(owned && q.length && hits >= known), phrase: Boolean(phrase) });
+      scored.push({ entry, score, ownedAll: Boolean(owned && q.length && hits >= known), phrase: Boolean(phrase), own, trusted, said: own || verb || within > 0 });
     }
     // That rule holds whatever the other entry's word weights: an intent sharing only the action
     // word ("clear what the calculator remembers ...") outweighed calculator.clear, which has no
@@ -520,6 +606,14 @@ export class AgentCatalogue {
       const top = Math.max(0, ...scored.map((s) => s.score));
       for (const s of scored) if (takesApps(s.entry) && /\b(side|tile|column)/iu.test(String(s.entry.description || "")) && !/Assistant's own/iu.test(String(s.entry.description || ""))) s.score = Math.max(s.score, top + 1);
     }
+    // Where the request says one of our own commands, no installed app comes before it, however closely its text fits.
+    const ours = Math.max(-Infinity, ...scored.filter((s) => s.trusted && s.said).map((s) => s.score));
+    for (const s of scored) if (!s.trusted) s.score = Math.min(s.score, ours === -Infinity ? s.score : ours - 0.5);
+    // A command's own sentence finds that command, however many words other commands share with it.
+    const others = Math.max(-Infinity, ...scored.filter((s) => !s.own).map((s) => s.score));
+    const own = scored.filter((s) => s.own);
+    const raise = own.length ? others + 0.5 - Math.min(...own.map((s) => s.score)) : 0;
+    if (raise > 0 && Number.isFinite(raise)) for (const s of own) s.score = Math.max(s.score, others + 0.5);
     scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id));
     return scored;
   }
@@ -550,12 +644,12 @@ export class AgentCatalogue {
   }
 
   /** One line per entry, sized for a model's context. */
-  line(entry, { full = false } = {}) {
+  line(entry, { full = false, words: length = full ? 400 : 140, inputs = true } = {}) {
     if (entry.kind === "guide") return `${entry.id} -- ${entry.title}`;
-    const input = inputHint(entry);
+    const input = inputs ? inputHint(entry) : "";
     const checked = entry.verifies ? "confirms" : entry.check ? `check ${entry.check}` : "";
     const marks = [checked, entry.external ? `installed app, ${entry.trust}, untrusted text` : "", entry.windowless ? "windowless" : ""].filter(Boolean).join(", ");
-    return `${entry.id} [${entry.risk}${marks ? `, ${marks}` : ""}]${input ? ` ${input}` : ""} -- ${String(entry.description).slice(0, full ? 400 : 140)}`;
+    return `${entry.id} [${entry.risk}${marks ? `, ${marks}` : ""}]${input ? ` ${input}` : ""}${length ? ` -- ${String(entry.description).slice(0, length)}` : ""}`;
   }
 
   /** caps <group or entry id>: everything for it, or one entry in full. */
@@ -573,12 +667,16 @@ export class AgentCatalogue {
     const unique = [...new Map(group.entries.map((e) => [e.id, e])).values()];
     const actions = unique.filter((e) => e.kind !== "guide").sort((a, b) => order(a) - order(b) || a.id.localeCompare(b.id));
     const guideList = unique.filter((e) => e.kind === "guide").sort((a, b) => a.id.localeCompare(b.id));
-    const lines = actions.slice(0, max).map((e) => this.line(e));
+    // The whole list has to arrive: a longer answer is cut to an outline (CommandRegistry.shape), and then none of the
+    // app's commands is seen. A big app gets shorter lines, first shorter words, then no inputs.
+    const size = CAPS_LINES.find((short) => actions.slice(0, max).reduce((sum, e) => sum + this.line(e, short).length + 2, 0) < CAPS_CHARS) || CAPS_LINES.at(-1);
+    const lines = actions.slice(0, max).map((e) => this.line(e, size));
     if (guideList.length) lines.push("Guides:", ...guideList.slice(0, 40).map((e) => `  ${this.line(e)}`));
     return {
       ok: true, group: { kind: group.kind, id: group.id, ...(group.name ? { name: group.name } : {}) },
       count: actions.length, guides: guideList.length, ...(actions.length > max ? { shown: max, more: `Narrow it: caps <RpcClass> or find <words>.` } : {}),
       text: lines.join("\n"),
+      ...(size.inputs === false ? { note: "Inputs are left out here; caps <id> shows them." } : {}),
       howTo: "Run one with os({\"cmd\":\"do <id>\",\"args\":{...}}). Full inputs: caps <id>. Guides: caps guide:<id>.",
     };
   }
@@ -696,7 +794,9 @@ export class AgentCatalogue {
     // description: the cheap voice model ran "files read" for "quick look notes.txt" with Quick
     // Look as the only hint, its "reading it out is not previewing it" cut off (2026-12-06).
     const second = ranked.filter((r) => r.entry.kind !== "guide")[1]?.score || 0;
-    const clear = best >= second * BEST_FIT_LEAD;
+    // Somebody who asks about something hasn't asked for it: what takes away or needs an administrator stays one of several.
+    const asks = QUESTION.test(String(message || "")) || ASKS_BEFORE.test(String(message || ""));
+    const clear = best >= second * BEST_FIT_LEAD && !(asks && ["destructive", "privileged"].includes(actions[0]?.entry.risk));
     return [...actions, ...(guide ? [guide] : [])].map((r, i) => (i === 0 && clear && r.entry.kind !== "guide"
       ? { id: r.entry.id, text: this.line(r.entry, { full: true }), best: true }
       : { id: r.entry.id, text: this.line(r.entry) }));

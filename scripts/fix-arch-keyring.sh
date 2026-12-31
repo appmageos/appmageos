@@ -1,31 +1,15 @@
 #!/usr/bin/env bash
-set -e
+# Gives this host's pacman the Arch packager keys that mkosi needs to check the pinned snapshot of its tools tree
+# (ToolsTreeMirror= in mkosi.conf). A distribution's own archlinux-keyring is often too old for it.
+# Version and checksum of the list: scripts/lib/arch-keyring.sh.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib/arch-keyring.sh"
 
-echo "=== Updating Arch Linux Keyring ==="
-echo "Fetching latest Arch Linux keyring..."
-
-# Extract the filename of the latest keyring from the Arch mirror
-LATEST_KEYRING=$(curl -s https://geo.mirror.pkgbuild.com/core/os/x86_64/ | grep -oE 'archlinux-keyring-[0-9]+-[0-9]+-any\.pkg\.tar\.zst' | tail -n 1)
-
-if [ -z "$LATEST_KEYRING" ]; then
-    echo "Failed to find latest keyring on mirror."
-    exit 1
-fi
-
-echo "Downloading $LATEST_KEYRING..."
-curl -sSL "https://geo.mirror.pkgbuild.com/core/os/x86_64/$LATEST_KEYRING" -o /tmp/keyring.pkg.tar.zst
-
-echo "Extracting keyring..."
-mkdir -p /tmp/keyring
-tar -I zstd -xvf /tmp/keyring.pkg.tar.zst -C /tmp/keyring > /dev/null
-
-echo "Populating host pacman keyring..."
-sudo mkdir -p /usr/share/pacman/keyrings/
-sudo cp -a /tmp/keyring/usr/share/pacman/keyrings/* /usr/share/pacman/keyrings/
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+echo "==> Fetching the Arch packager keys $ARCH_KEYRING_VERSION"
+arch_keyring_files "$work/keys" || { echo "Nothing was installed." >&2; exit 1; }
+sudo install -d -m 0755 /usr/share/pacman/keyrings
+sudo install -m 0644 "$work"/keys/* /usr/share/pacman/keyrings/
 sudo pacman-key --init
 sudo pacman-key --populate archlinux
-
-# Clean up
-rm -rf /tmp/keyring /tmp/keyring.pkg.tar.zst
-
-echo "=== Keyring updated successfully! ==="
+echo "==> The Arch packager keys are up to date."

@@ -336,10 +336,11 @@ export class AgentSandbox extends BaseClass {
   /**
    * @param {{ runtimeDir?: string, uid?: number, user?: string, bunPath?: string,
    *           systemdRun?: string, bwrap?: string, setpriv?: string, systemctl?: string,
-   *           useScope?: boolean }} [options]
+   *           useScope?: boolean, arch?: string }} [options]
    */
   constructor(options = {}, appServer = null) {
     super(appServer);
+    this.arch = options.arch || process.arch;
     this.uid = options.uid ?? process.getuid?.() ?? 1000;
     this.user = options.user || os.userInfo().username;
     this.runtimeDir = options.runtimeDir || path.join(process.env.XDG_RUNTIME_DIR || `/run/user/${this.uid}`, "appmage", "agent-sandbox");
@@ -403,6 +404,7 @@ export class AgentSandbox extends BaseClass {
     const caps = { ok: false, scope: this.useScope, landlock: false, seccomp: false, disableUserns: false, error: null };
     const run = async (argv) => execFileAsync(argv[0], argv.slice(1), { timeout: 15000, env: this._scopeEnv() });
     try {
+      const filter = buildSeccompFilter(this.arch); // throws where no filter exists: then nothing runs
       await access(this.bwrap, constants.X_OK);
       const help = (await run([this.bwrap, "--help"]).catch((e) => ({ stdout: e.stdout || "" }))).stdout;
       caps.disableUserns = /--disable-userns/u.test(help);
@@ -418,7 +420,7 @@ export class AgentSandbox extends BaseClass {
       if (/--seccomp-filter/u.test(setprivHelp)) {
         const probeDir = path.join(this.runtimeDir, `probe-${process.pid}`);
         await mkdir(probeDir, { recursive: true, mode: 0o700 });
-        await writeFile(path.join(probeDir, "seccomp.bpf"), buildSeccompFilter());
+        await writeFile(path.join(probeDir, "seccomp.bpf"), filter);
         caps.seccomp = await run(this._wrap([this.bwrap, ...base, "--ro-bind", probeDir, INSIDE_DIR, "--", this.setpriv, "--seccomp-filter", `${INSIDE_DIR}/seccomp.bpf`, "--", "/usr/bin/true"])).then(() => true, () => false);
         await rm(probeDir, { recursive: true, force: true });
       }
@@ -448,7 +450,7 @@ export class AgentSandbox extends BaseClass {
     const instance = { id, unit, dir, threadId, planKey: plan.key, broker: null, proxy: null };
     this.instances.set(id, instance);
     try {
-      await writeFile(path.join(dir, "seccomp.bpf"), buildSeccompFilter());
+      await writeFile(path.join(dir, "seccomp.bpf"), buildSeccompFilter(this.arch));
       const shim = `#!/bin/sh\nexec ${shellQuote(this.bunPath)} ${shellQuote(path.join(HERE, "os-cfg-shim.mjs"))} "$@"\n`;
       await writeFile(path.join(dir, "bin", "os-cfg"), shim, { mode: 0o755 });
       await writeFile(path.join(dir, "bin", "git"), gitReadsOnly(), { mode: 0o755 });

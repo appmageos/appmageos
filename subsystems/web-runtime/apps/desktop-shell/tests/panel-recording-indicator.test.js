@@ -19,7 +19,7 @@ test("every style's status panel shows the recording indicator, just before the 
       checked++;
       for (const section of ["left", "center", "right"]) {
         const at = result[section].indexOf("recordingindicator");
-        if (at >= 0) assert.ok(["tray", "quicksettings", "clock"].includes(result[section][at + 1]), `${style}: placed before the status area`);
+        if (at >= 0) assert.ok(["keyboardindicator", "tray", "quicksettings", "clock"].includes(result[section][at + 1]), `${style}: placed before the status area`);
       }
     }
   }
@@ -27,7 +27,7 @@ test("every style's status panel shows the recording indicator, just before the 
 });
 
 test("a layout that already has it is unchanged, and a dock-only panel gets none", () => {
-  const placed = { left: [], center: [], right: ["clock", "recordingindicator", "callindicator", "leaseindicator", "remotesession"] };
+  const placed = { left: [], center: [], right: ["clock", "recordingindicator", "callindicator", "leaseindicator", "remotesession", "presentation", "keyboardindicator"] };
   assert.deepEqual(withSystemApplets(placed), placed);
   assert.deepEqual(withSystemApplets({ left: [], center: ["dock"], right: [] }), { left: [], center: ["dock"], right: [] });
 });
@@ -46,6 +46,6 @@ test("every status panel also gets the call indicator before the status area (an
     }
   }
   const once = withSystemApplets({ left: [], center: [], right: ["tray", "clock"] });
-  assert.deepEqual(once.right, ["leaseindicator", "remotesession", "callindicator", "recordingindicator", "tray", "clock"]);
+  assert.deepEqual(once.right, ["leaseindicator", "remotesession", "presentation", "callindicator", "recordingindicator", "keyboardindicator", "tray", "clock"]);
   assert.deepEqual(withSystemApplets(once), once);
 });

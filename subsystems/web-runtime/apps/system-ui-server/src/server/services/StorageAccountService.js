@@ -1,6 +1,7 @@
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { refuseAgentWithoutYes } from "../helpers/agent-actor.js";
 const run = promisify(execFile);
 
 export default class StorageAccountService extends BaseService {
@@ -55,6 +56,19 @@ export default class StorageAccountService extends BaseService {
   getDrive(id) { return this.read(["storage-drive-get", id]); }
   refreshDrive(id) { return this.read(["storage-drive-refresh", id]); }
 
+  /** What of these items (paths inside the drive) is waiting for its upload, and what the service has: drive_uploads.py. */
+  async driveUploads(id, items) {
+    const asking = this._driveQuestions ||= new Map(); // Root1 answers one question for a drive at a time: two moves take turns
+    const mine = (asking.get(id) || Promise.resolve()).catch(() => {}).then(() => this.askDriveUploads(id, items));
+    asking.set(id, mine);
+    try { return await mine; } finally { if (asking.get(id) === mine) asking.delete(id); }
+  }
+
+  async askDriveUploads(id, items) {
+    const { stdout } = await run("/usr/lib/appmage/appmage-rootctl", ["storage-drive-uploads", id, JSON.stringify(items)], { timeout: 100_000, maxBuffer: 2 * 1024 * 1024 });
+    return JSON.parse(stdout);
+  }
+
   async refreshDriveForPath(targetPath) {
     const drives = await this.listDrives();
     const normalized = String(targetPath || "");
@@ -65,7 +79,30 @@ export default class StorageAccountService extends BaseService {
   createDrive(payload) { return this.mutate(["storage-drive-create", JSON.stringify(payload)]); }
   setDriveAssignments(id, payload) { return this.mutate(["storage-drive-assign", id, JSON.stringify(payload)]); }
   setDriveEnabled(id, enabled) { return this.mutate([enabled ? "storage-drive-enable" : "storage-drive-disable", id]); }
-  removeDrive(id) { return this.mutate(["storage-drive-remove", id]); }
+
+  /** How many files are not uploaded yet: of a drive ({ driveId }), or of an account of this computer ({ uid }). */
+  uploadsWaiting(query) {
+    const mine = (this._counting || Promise.resolve()).catch(() => {}).then(() => this.read(["storage-uploads-waiting", JSON.stringify(query)])); // Root1 counts for a person once at a time
+    this._counting = mine;
+    return mine.then(({ files }) => files);
+  }
+
+  /** The files that wait would be lost with the drive, so it stays while there are any (Root1 refuses it too). */
+  async refuseWhileUploading(driveId) {
+    const files = await this.uploadsWaiting({ driveId });
+    if (files) throw Object.assign(new Error(`${files} files are still waiting to be uploaded and would be lost. Only the person can decide that, in Settings › Cloud Drives.`), { code: "UPLOADS_WAITING", files });
+  }
+
+  async removeDrive(id) {
+    await this.refuseWhileUploading(id);
+    return this.mutate(["storage-drive-remove", id]);
+  }
+
+  /** Files that wait for their upload are lost: the person's decision only. */
+  async removeDriveAnyway(id) {
+    refuseAgentWithoutYes("StorageRpc.removeDriveAnyway");
+    return this.mutate(["storage-drive-remove-anyway", id]);
+  }
 
   listSyncPolicies() { return this.read(["sync-policy-list"]); }
   getSyncPolicy(id) { return this.read(["sync-policy-get", id]); }

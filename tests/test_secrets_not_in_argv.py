@@ -54,6 +54,7 @@ class InstallerctlProfileOnStdin(unittest.TestCase):
             (["plan-erase", "disk-1"], ("CreateErasePlan", ("disk-1", raw))),
             (["plan-portable"], ("CreatePortablePlan", (raw,))),
             (["plan-coexist", "disk-1", "{}"], ("CreateCoexistPlan", ("disk-1", "{}", raw))),
+            (["plan-manual", "disk-1", "{}"], ("CreateManualPlan", ("disk-1", "{}", raw))),
             (["plan-reinstall", "disk-1", "retain"], ("CreateReinstallPlan", ("disk-1", "retain", raw))),
         ]
         for argv, expected in cases:
@@ -94,6 +95,12 @@ class DiskKeyNeverInArgv(unittest.TestCase):
         self.pub.write_text("pub")
         self.calls = []
         self.seen_key_files = []
+        # The encrypted drive's header: the recovery key's slot 0, and slot 1 sealed by another medium's key.
+        self.slots = {"0": None, "1": self.sealed("1")}
+
+    @staticmethod
+    def sealed(slot):
+        return {"type": "systemd-tpm2", "keyslots": [slot], "tpm2-blob": "AAFhAAFi"}  # two parts of one byte
 
     def run_fake(self, args, **kwargs):
         args = [str(a) for a in args]
@@ -103,8 +110,14 @@ class DiskKeyNeverInArgv(unittest.TestCase):
                 path = pathlib.Path(arg.split("=", 1)[1])
                 self.seen_key_files.append((path, path.read_bytes(), oct(path.stat().st_mode & 0o777)))
         if args[:2] == ["cryptsetup", "luksDump"]:
-            metadata = {"keyslots": {"0": {}, "1": {}}, "tokens": {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}}}
+            metadata = {"keyslots": {slot: {} for slot in self.slots}, "tokens": {slot: token for slot, token in self.slots.items() if token}}
             return subprocess.CompletedProcess(args, 0, json.dumps(metadata), "")
+        if args[0] == "systemd-cryptenroll":
+            wiped = [arg.split("=", 1)[1].split(",") for arg in args if arg.startswith("--wipe-slot=")]
+            for slot in sum(wiped, []):
+                del self.slots[slot]
+            if not wiped:
+                self.slots["2"] = self.sealed("2")
         return subprocess.CompletedProcess(args, 0, "", "")
 
     def popen_fake(self, args, **kwargs):
@@ -141,13 +154,15 @@ class DiskKeyNeverInArgv(unittest.TestCase):
         programs = [args[0] for args, _stdin, _env in self.calls]
         self.assertIn("systemd-repart", programs)
         self.assertIn("systemd-cryptenroll", programs)
+        self.assertIn("tpm2_load", programs, "the new slot was checked")
+        self.assertEqual(sorted(self.slots), ["0", "2"], "the old medium's slot is gone, the recovery key's stays")
         for args, stdin, env in self.calls:
             self.assertFalse(any(self.key in a for a in args), f"key in argv of {args[0]}")
             self.assertFalse(env and any(self.key in str(v) for v in env.values()), f"key in env of {args[0]}")
         opened = [(args, stdin) for args, stdin, _env in self.calls if args[:2] == ["cryptsetup", "open"]]
         self.assertEqual(opened[0][1], self.key.encode(), "the key reaches cryptsetup on stdin, exact bytes")
-        # repart's --key-file, then the re-enroll's two runs (wipe, enroll) with --unlock-key-file.
-        self.assertEqual(len(self.seen_key_files), 3)
+        # repart's --key-file, then the enroll's --unlock-key-file; wiping the old slot needs no key.
+        self.assertEqual(len(self.seen_key_files), 2)
         for path, data, mode in self.seen_key_files:
             self.assertEqual((data, mode), (self.key.encode(), "0o600"))
             self.assertTrue(str(path).startswith(str(self.scratch)), "under /run/appmage")

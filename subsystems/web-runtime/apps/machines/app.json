@@ -17,6 +17,12 @@
     "compute",
     "instances"
   ],
+  "searchWords": {
+    "es": ["máquina virtual", "máquinas virtuales", "contenedores", "instancias"],
+    "ar": ["آلة افتراضية", "جهاز افتراضي", "أجهزة افتراضية", "حاويات"],
+    "ta": ["மெய்நிகர் இயந்திரம்", "கொள்கலன்"],
+    "hi": ["वर्चुअल मशीन", "आभासी मशीन", "कंटेनर"]
+  },
   "agentCommandCategories": [
     "machines"
   ],
@@ -50,7 +56,8 @@
       "PtySessionService",
       "Root1ClientService",
       "RootJobService",
-      "TaskRunnerService"
+      "TaskRunnerService",
+      "UiControllerService"
     ]
   },
   "permissions": [],
@@ -59,10 +66,7 @@
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsMachinesApp.agent.json",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/OsMachinesApp.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/MachinesHeader.js",
-    "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/MachinesSidebar.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/MachinesStatusStrip.js",
-    "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/cards/MachinesComponentCard.js",
-    "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/cards/MachinesWorkloadCard.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/console/MachinesCapabilityBar.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/console/MachinesConsoleView.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/console/MachinesLogsView.js",
@@ -75,7 +79,6 @@
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/dialogs/MachinesCreateBlueprintDialog.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/dialogs/MachinesCreateContainerDialog.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/dialogs/MachinesCreateEnvironmentDialog.js",
-    "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/dialogs/MachinesCreateResourceDialog.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/dialogs/MachinesCreateSystemContainerDialog.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/dialogs/MachinesCreateVmDialog.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/dialogs/MachinesCreateWorkloadDialog.js",
@@ -85,7 +88,6 @@
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/views/MachinesEnvironmentView.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/views/MachinesImagesView.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/views/MachinesLaunchpadView.js",
-    "subsystems/web-runtime/apps/system-ui-server/src/client/components/machines/views/MachinesWorkloadView.js",
     "subsystems/web-runtime/apps/system-ui-server/src/client/machines-layout.js",
     "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/MachinesBlueprintRpc.js",
     "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/MachinesComponentRpc.js",

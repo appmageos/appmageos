@@ -5,6 +5,8 @@ import sys
 import tempfile
 import time
 import unittest
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -246,6 +248,56 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertEqual(self.store.get(out["jobId"])["metadata"]["chunkCacheDir"], spec["chunkCacheDir"])
         out = json.loads(self.mgr._create({**spec, "provider": "http", "destinationClass": "system-cache"}, owner_uid=1000))
         self.assertIsNone(self.store.get(out["jobId"])["metadata"]["chunkCacheDir"])
+
+    def transfer(self, state):
+        job = self.store.create(kind="download.http", owner_uid=1000, title="t", message="m")["jobId"]
+        self.store.update(job, state=state, pausable=True)
+        return job
+
+    def test_a_resume_while_the_worker_still_pauses_is_not_lost(self):
+        """The worker had been told to pause and was still there: the start did nothing, and then it wrote "paused"."""
+        job = self.transfer("pausing")
+        self.mgr.resume(job, ":1.2")
+        self.assertEqual(["systemctl", "restart", "--no-block", f"appmage-download-worker@{job}.service"], self.svc.commands[-1])
+        self.assertEqual("queued", self.store.stopped(job, "paused", message="Paused.")["state"], "the worker that pauses")
+        self.assertEqual("queued", self.store.unit_ended(job)["state"], "and its unit")
+        self.assertEqual("running", self.store.begin(job, "Transfer started.")["state"], "the worker that starts then")
+
+    def test_the_worker_leaves_a_resumed_transfer_queued(self):
+        loader = SourceFileLoader("download_worker_resumed", str(ROOT / "mkosi.extra/usr/lib/appmage/appmage-download-worker"))
+        worker = module_from_spec(spec_from_loader(loader.name, loader)); loader.exec_module(worker)
+        worker.paused.set()
+        for resumed, end in ((True, "queued"), (False, "paused")):
+            job = self.transfer("running")
+
+            def handler(_metadata, _update, job=job, resumed=resumed):
+                self.store.update(job, state="pausing")
+                if resumed:
+                    self.mgr.resume(job, ":1.2")
+                return "stopped"
+            self.assertEqual(0, worker.run_job(self.store, job, handler, self.store.get(job), None))
+            self.assertEqual(end, self.store.get(job)["state"])
+
+    def test_an_error_of_the_worker_that_pauses_leaves_a_resumed_transfer_queued(self):
+        loader = SourceFileLoader("download_worker_failing", str(ROOT / "mkosi.extra/usr/lib/appmage/appmage-download-worker"))
+        worker = module_from_spec(spec_from_loader(loader.name, loader)); loader.exec_module(worker)
+        for error in (worker.TransferError(worker.NETWORK_UNAVAILABLE, "x"), worker.TransferError("x", "x"), OSError("x"), ValueError("x")):
+            for resumed, end in ((True, "queued"), (False, "failed")):
+                job = self.transfer("running")
+
+                def handler(_metadata, _update, job=job, resumed=resumed, error=error):
+                    self.store.update(job, state="pausing")
+                    if resumed:
+                        self.mgr.resume(job, ":1.2")
+                    raise error
+                status = worker.run_job(self.store, job, handler, self.store.get(job), None)
+                self.assertEqual((resumed, end), (status == 0, self.store.get(job)["state"]))
+
+    def test_only_a_paused_transfer_resumes(self):
+        for state in ("running", "queued", "cancelling", "cancelled", "succeeded", "failed"):
+            job, asked = self.transfer(state), len(self.svc.commands)
+            self.assertEqual(state, json.loads(self.mgr.resume(job, ":1.2"))["job"]["state"])
+            self.assertEqual((state, asked), (self.store.get(job)["state"], len(self.svc.commands)))
 
     def test_rejects_non_http_source(self):
         with self.assertRaises(Exception):

@@ -56,7 +56,7 @@ echo "SENTINEL=$([ -f '"$SENTINEL"' ] && cat '"$SENTINEL"' || echo none)"' 2>/de
 seal_fail() { RECOVERY_KEY=""; it_fail "$@"; }
 
 # ── 1. protected coexist seed ───────────────────────────────────────────────
-it_boot_installer "$N" --image-kind "$KIND" --fixture "$FIXTURE" --tpm
+it_boot_installer "$N" --image-kind "$KIND" --fixture "$FIXTURE" --grow 56G --tpm
 it_ensure_efibootmgr "$N"
 FREE_BYTES="$(it_rpc "$N" listDisks '{}' | jq -r --arg s "$STABLE_ID" 'first(.[]|select(.stableId==$s)) | .estimatedFreeBytes')"
 USE_FREE="$(it_coexist_take "$N" "$FREE_BYTES")"

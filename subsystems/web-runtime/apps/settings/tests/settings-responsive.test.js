@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { browserFonts } from "../../../../../scripts/lib/test-browser-fonts.mjs";
 
 const exec = promisify(execFile);
 const SHELL = new URL("../src/client/components/OsSettingsShell.js", import.meta.url);
@@ -53,7 +54,8 @@ async function render(browser, { width, size }) {
     panelBlock(DEFAULT_APPS, 'class="default-app-controls"')
   ]);
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>${base}</style><style>${css}
-    html, body { margin: 0; } *, *::before, *::after { box-sizing: border-box; transition: none !important; } /* Bootstrap's reboot */
+    html, body { margin: 0; font-family: Inter, sans-serif; } /* the system's font; without a name Chrome takes a narrower one */
+    *, *::before, *::after { box-sizing: border-box; transition: none !important; } /* Bootstrap's reboot */
     .oas-root { inline-size: ${width}px; display: block; }
     .settings-content { display: flex; flex-direction: column; padding: 16px; box-sizing: border-box; }
   </style></head><body>
@@ -89,7 +91,7 @@ async function render(browser, { width, size }) {
     const file = join(dir, "settings.html");
     await writeFile(file, html);
     const { stdout } = await exec(browser, ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--user-data-dir=${join(dir, "profile")}`,
-      "--window-size=1200,900", "--virtual-time-budget=5000", "--dump-dom", `file://${file}`], { timeout: 60_000, maxBuffer: 8 << 20 });
+      "--window-size=1200,900", "--virtual-time-budget=5000", "--dump-dom", `file://${file}`], { env: await browserFonts(dir), timeout: 60_000, maxBuffer: 8 << 20 });
     const json = stdout.match(/<pre id="out">([\s\S]*?)<\/pre>/u)?.[1] ?? "";
     return JSON.parse(json.replace(/&quot;/gu, '"').replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&amp;/gu, "&"));
   } finally {

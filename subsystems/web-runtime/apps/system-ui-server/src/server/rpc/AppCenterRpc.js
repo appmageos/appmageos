@@ -33,7 +33,7 @@ export default class AppCenterRpc extends BaseRpc {
   @rpcMethod({ risk: "read", permission: "system-only", description: "Browse normalized local application catalogs.", schema: z.object({ query: z.string().optional(), provider: provider.optional(), category: z.string().optional(), type: z.string().optional(), contentType: z.enum(["all", "app", "subsystem", "theme", "widget", "applet", "container"]).optional(), limit: z.number().optional(), fast: z.boolean().optional() }).optional() })
   async browse(params = {}) { return (await this.service()).browse(params); }
 
-  @rpcMethod({ risk: "read", permission: "system-only", description: "Get the installed trusted content-extension IDs.", schema: z.object({}).optional() })
+  @rpcMethod({ ownerApps: ["org.appmage.AppCenter", "org.appmage.Settings"], risk: "read", permission: "system-only", description: "Get the installed trusted content-extension IDs.", schema: z.object({}).optional() })
   async getContentExtensions() { return (await this.service()).providers.get("appmage").getContentExtensions(); }
 
   @rpcMethod({ permission: "system-only", description: "Apply an installed theme, widget, or panel applet.", schema: z.object({ appId: z.string() }) })
@@ -42,8 +42,16 @@ export default class AppCenterRpc extends BaseRpc {
   @rpcMethod({ risk: "read", permission: "system-only", description: "Apps installed through the App Center (store, Android and Windows apps). Built-in apps are not listed; for every app on this machine use DesktopAppRegistryRpc.listApps.", schema: z.object({ provider: provider.optional() }).optional() })
   async listInstalled({ provider: providerId = "all" } = {}) { return (await this.service()).listInstalled(providerId, { includeHidden: true }); }
 
-  @rpcMethod({ risk: "read", permission: "system-only", description: "List applications with updates available.", intents: ["which apps have updates", "any app updates"], schema: z.object({ provider: provider.optional() }).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Installed applications with updates available: { apps, unchecked, problem? }. `unchecked` names the sources whose updates could not be checked now; while it is not empty, never say everything is up to date.", intents: ["are my apps up to date", "which apps have updates", "any app updates", "are there app updates"], schema: z.object({ provider: provider.optional() }).optional() })
   async listUpdates({ provider: providerId = "all" } = {}) { return (await this.service()).listUpdates(providerId, { includeHidden: true }); }
+
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Whether apps update by themselves, which apps are left out, and what became of each app at the last look: `waiting`, `asks` or `failed`, with the reason. `waitingFor` says what holds all updates back now (offline, metered, battery, busy, live-session).",
+    intents: ["do my apps update by themselves", "why was this app not updated", "are automatic app updates on"], schema: z.object({}).optional() })
+  async getAutomaticUpdates() { return (await this.service()).automaticUpdates.state(); }
+
+  @rpcMethod({ risk: "local-write", permission: "system-only", check: "AppCenterRpc.getAutomaticUpdates", description: "Turn automatic updates on or off for all apps, or with provider and appId for one app. An update that wants more permissions or comes from another publisher still asks.",
+    intents: ["stop this app from updating by itself", "keep this app on its version", "turn off automatic app updates", "stop updating my apps by yourself", "update my apps automatically", "turn on automatic app updates"], schema: z.object({ enabled: z.boolean(), provider: provider.optional(), appId: z.string().max(165).optional() }) })
+  async setAutomaticUpdates(params) { return (await this.service()).automaticUpdates.set(params); }
 
   @rpcMethod({ risk: "read", permission: "system-only", description: "Get rich details for an application.", schema: z.object({ provider: z.string(), appId: z.string() }) })
   async getAppDetails(params) { return (await this.service()).getAppDetails(params.provider, params.appId); }
@@ -55,7 +63,8 @@ export default class AppCenterRpc extends BaseRpc {
   @rpcMethod({ risk: "read", permission: "system-only", description: "Preview a software transaction. Omit box for the default destination. Only pass a Box ID or name if a particular existing Box was requested.", schema: z.object({ provider: z.string(), appId: z.string(), box, operation: z.enum(["install", "uninstall", "update"]).optional(), repository: z.string().optional() }) })
   async planInstall(params) { return (await this.service()).planInstall(params.provider, params.appId, params.repository, params.box, params.operation); }
 
-  @rpcMethod({ permission: "system-only", check: "AppCenterRpc.listInstalled", intents: ["install an app", "get the app", "download and install"],
+  // From the store it is AppStoreRpc.install by another way, so it asks the same.
+  @rpcMethod({ ownerApps: ["org.appmage.AppCenter", "org.appmage.Settings"], permission: "system-only", asksPerson: ({ provider: from }) => from === "store", check: "AppCenterRpc.listInstalled", intents: ["install an app", "get the app", "download and install"],
     description: "Install an application through its provider. For a theme, widget or panel applet, apply: true also turns it on in the same step (a desktop style is switched to and read back).",
     schema: z.object({ provider: z.string(), appId: z.string(), box, approved, repository: z.string().optional(), apply: z.boolean().optional(), spaceConfirmed: z.boolean().optional() }) })
   async install(params, context) {
@@ -71,7 +80,7 @@ export default class AppCenterRpc extends BaseRpc {
     return { ...installed, applied: await service.providers.get("appmage").applyContentExtension(params.appId) };
   }
 
-  @rpcMethod({ permission: "system-only", check: "AppCenterRpc.listInstalled", intents: ["uninstall the app", "remove the app"],  description: "Uninstall an application through its provider.", schema: z.object({ provider: z.string(), appId: z.string(), box, approved }) })
+  @rpcMethod({ permission: "system-only", check: "AppCenterRpc.listInstalled", intents: ["uninstall the app", "remove the app", "delete the app"],  description: "Uninstall an application through its provider.", schema: z.object({ provider: z.string(), appId: z.string(), box, approved }) })
   async uninstall(params, context) {
     const service = await this.service();
     if (service.operationRequiresElevation(params.provider)) {
@@ -81,7 +90,7 @@ export default class AppCenterRpc extends BaseRpc {
     return service.uninstall(params.provider, params.appId, { destination: params.box, approved: params.approved });
   }
 
-  @rpcMethod({ permission: "system-only", description: "Update one application or all applications for a provider.", schema: z.object({ provider: z.string(), appId: z.string().optional(), box, approved, spaceConfirmed: z.boolean().optional() }) })
+  @rpcMethod({ permission: "system-only", asksPerson: ({ provider: from }) => from === "store", description: "Update one application or all applications for a provider.", schema: z.object({ provider: z.string(), appId: z.string().optional(), box, approved, spaceConfirmed: z.boolean().optional() }) })
   async update(params, context) {
     const service = await this.service();
     if (service.operationRequiresElevation(params.provider)) {

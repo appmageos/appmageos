@@ -62,7 +62,22 @@ export class MediaPlaylistService {
     return this.getPlaylist(id);
   }
 
+  /** Puts one item at place `to` (0 is the first). */
+  async moveItem({ playlistId, itemId, to }) {
+    const { items } = await this.getPlaylist(playlistId);
+    const order = items.map((item) => item.id);
+    const from = order.indexOf(itemId);
+    if (from < 0) throw new Error("This item is not in the playlist");
+    order.splice(Math.min(to, order.length - 1), 0, ...order.splice(from, 1));
+    await this.db.batch([
+      ...order.map((id, position) => ({ type: "run", sql: "UPDATE playlist_items SET position = ? WHERE playlist_id = ? AND id = ?", params: [position, playlistId, id] })),
+      { type: "run", sql: "UPDATE playlists SET updated_at = ? WHERE id = ?", params: [new Date().toISOString(), playlistId] }
+    ]);
+    return this.getPlaylist(playlistId);
+  }
+
   async updatePlaylist({ id, name, description }) {
+    if (name !== undefined && !name.trim()) throw new Error("Playlist name is required");
     const now = new Date().toISOString();
     await this.db.run(`
       UPDATE playlists
@@ -70,7 +85,7 @@ export class MediaPlaylistService {
           description = COALESCE(?, description),
           updated_at = ?
       WHERE id = ?
-    `, [name?.trim(), description?.trim(), now, id]);
+    `, [name?.trim() ?? null, description?.trim() ?? null, now, id]);
 
     return this.getPlaylist(id);
   }
@@ -84,6 +99,7 @@ export class MediaPlaylistService {
   }
 
   async addItem({ playlistId, sourceUri, title, artist = "", album = "", duration = 0, artworkUri = "" }) {
+    await this.getPlaylist(playlistId); // a playlist that is gone says so, instead of keeping the song nowhere
     const now = new Date().toISOString();
     const itemId = `pli_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const maxPosRow = await this.db.get("SELECT MAX(position) as max_pos FROM playlist_items WHERE playlist_id = ?", [playlistId]);
@@ -124,13 +140,14 @@ export class MediaPlaylistService {
 
   async exportM3u(playlistId) {
     const playlist = await this.getPlaylist(playlistId);
+    const line = (text) => String(text ?? "").replace(/[\r\n]+/gu, " "); // a name with a line break would become an entry
     let m3u = "#EXTM3U\n";
-    m3u += `#PLAYLIST:${playlist.name}\n\n`;
+    m3u += `#PLAYLIST:${line(playlist.name)}\n\n`;
 
     for (const item of playlist.items) {
       const dur = Math.round(item.duration);
       const artistTitle = item.artist ? `${item.artist} - ${item.title}` : item.title;
-      m3u += `#EXTINF:${dur},${artistTitle}\n${item.sourceUri}\n`;
+      m3u += `#EXTINF:${dur},${line(artistTitle)}\n${item.sourceUri}\n`;
     }
 
     return m3u;

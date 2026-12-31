@@ -24,9 +24,10 @@ async function realPlace(file) {
 /**
  * Opens the file that was checked, and no other: its real place is opened without following a link in the
  * last part, and what was opened must be at that place. `allowed(real)` says whether the place is still one
- * the call may use. Returns { handle, real }; the caller closes the handle.
+ * the call may use. `make`: a file to write is there already ("no"), must be new ("only"), or either.
+ * Returns { handle, real }; the caller closes the handle.
  */
-export async function openChecked(file, { write = false, allowed = () => true, makeFolder = false } = {}) {
+export async function openChecked(file, { write = false, allowed = () => true, makeFolder = false, make = "either" } = {}) {
   let real = await realPlace(file);
   if (!real || KERNEL_VIEW.test(real) || !allowed(real)) throw Object.assign(new Error("it is not where it was checked"), { code: "MOVED" });
   if (makeFolder) {
@@ -34,7 +35,7 @@ export async function openChecked(file, { write = false, allowed = () => true, m
     if ((await realPlace(file)) !== real) throw Object.assign(new Error("it is not where it was checked"), { code: "MOVED" });
   }
   // Not truncated on opening: nothing is changed before the place is confirmed.
-  const flags = (write ? constants.O_RDWR | constants.O_CREAT : constants.O_RDONLY) | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const flags = (write ? constants.O_RDWR | (make === "no" ? 0 : constants.O_CREAT) | (make === "only" ? constants.O_EXCL : 0) : constants.O_RDONLY) | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   const handle = await open(real, flags, 0o666);
   try {
     if (process.platform === "linux" && (await readlink(`/proc/self/fd/${handle.fd}`)) !== real) throw Object.assign(new Error("it is not where it was checked"), { code: "MOVED" });

@@ -3,16 +3,18 @@ import assert from "node:assert/strict";
 import { MailStateStore } from "../src/client/MailStateStore.js";
 import { MailComposerModal } from "../src/client/components/MailComposerModal.js";
 
-test("Mail store releases its exact socket listeners and pending sync timer", () => {
+test("Mail store releases its exact socket listeners, and a check that ends after it was closed changes nothing", async () => {
   const listeners = new Map();
   const socket = { on(event, callback) { listeners.set(event, callback); }, off(event, callback) { if (listeners.get(event) === callback) listeners.delete(event); } };
-  const store = new MailStateStore({ socket });
+  let finish, calls = 0;
+  const store = new MailStateStore({ socket, rpc: () => { calls += 1; return new Promise((resolve) => { finish = resolve; }); } });
   assert.equal(listeners.size, 2);
-  store._syncDebounceTimer = setTimeout(() => assert.fail("Disposed sync must not run"), 10000);
-  store._syncDebounceTimer.unref?.();
+  const checked = store.syncNow();
   store.destroy();
   assert.equal(listeners.size, 0);
-  assert.equal(store._syncDebounceTimer, null);
+  finish({ success: true, accounts: [] });
+  await checked;
+  assert.equal(calls, 1, "nothing is asked for a closed window");
 });
 
 test("A late editor script cannot recreate an editor after its composer is destroyed", async () => {

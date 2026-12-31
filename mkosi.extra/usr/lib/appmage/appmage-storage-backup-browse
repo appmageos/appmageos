@@ -2,6 +2,7 @@
 """Supervise one read-only, idle-expiring Restic repository browse mount."""
 import os,pathlib,signal,subprocess,sys,tempfile,time
 
+import appmage_modes
 from appmage_logging import StructuredLogger
 from appmage_storage_server.backup import BackupStore,backup_secret_store
 from appmage_storage_server.secrets import SecretStore
@@ -27,7 +28,7 @@ def main():
     identifier=sys.argv[1];policy=BackupStore().get(identifier);account=AccountStore().get(policy["accountId"])
     directory=process=None
     mount=pathlib.Path("/run/appmage/backup-browse")/str(policy["ownerUid"])/identifier
-    mount.parent.mkdir(parents=True,exist_ok=True,mode=0o711);os.chmod(mount.parent,0o711)
+    appmage_modes.folder(mount.parent,0o711)
     mount.mkdir(parents=True,exist_ok=True,mode=0o700);os.chmod(mount,0o700)
     if not os.access(mount,os.W_OK|os.X_OK):raise RuntimeError("backup-browse-mountpoint-inaccessible")
     def stop(*_args):

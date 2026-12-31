@@ -46,8 +46,8 @@ purpose was never clear.
 
 - **Say what to expect.** Every scene opens with narration or a label
   within its first 2-3 s, and no stretch over 8 s goes unexplained (talk in a
-  take does not count). The QA checks `explained` and `musicgap` fail
-  otherwise.
+  take does not count). Under the `film` rules the QA checks
+  `explained` and `musicgap` fail otherwise.
 - **One text at a time.** A label is at most five words, placed at its real
   moment, never over a highlight; a line the picture already shows is spoken
   without a caption (`"caption": false` on its narration clip).

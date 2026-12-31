@@ -133,10 +133,13 @@ test("unavailable profiles reveal a measured error and only explicitly launch a 
         assert.ok(posted.some(p => p.action === "set_chrome_height" && p.height === 154));
         assert.equal(component.profileStorage, undefined);
         assert.equal(component.applicationContract.read("browser.state").value.bookmarksCount, 0);
+        assert.equal(component.applicationContract.read("browser.state").value.spellCheck, null);
+        await assert.rejects(() => component.setBrowserSpellCheck({ enabled: false }), { code: "PROFILE_UNAVAILABLE" });
         assert.equal(component.accountSync, undefined);
         assert.equal(component.newTabSpare, undefined);
         assert.throws(() => component.newTab({ url: "https://private.example/" }), /unavailable/i);
         assert.deepEqual(requests, []);
+        assert.equal(await component.confirmContentClose(), true, "it has no pages to ask, so it closes");
         button.click();
         assert.deepEqual(requests, [["DesktopAppRegistryRpc.launchApp", {
           id: "org.appmage.Browser", startupIntent: "new", browserProfileId: "default"

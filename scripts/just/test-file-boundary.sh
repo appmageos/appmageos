@@ -11,9 +11,9 @@ web="$root/subsystems/web-runtime/apps"
 
 run_tests() {
   export APPMAGE_RELEASE_CHECKS=1
-  (cd "$web/system-ui-server" && bun test --timeout 60000 tests/files-approved-places.test.js tests/files-swapped-folders.test.js \
+  (cd "$web/system-ui-server" && bun test --isolate --timeout 60000 tests/files-approved-places.test.js tests/files-swapped-folders.test.js tests/thumbnails.test.js \
     tests/search-protected-places.test.js tests/files-handed-on.test.js tests/router-approved-places.test.js)
-  (cd "$web/files" && bun test --timeout 60000 tests/files-search.test.js)
+  (cd "$web/files" && bun test --isolate --timeout 60000 tests/files-search.test.js)
 }
 
 # Programs may only be started from /usr when they are confined, so rg and fd must be there. bwrap must also really start.
@@ -38,7 +38,8 @@ if command -v docker >/dev/null; then
   bash "$root/scripts/ensure-shell-builder.sh"
   engine=(docker run --security-opt seccomp=unconfined --security-opt apparmor=unconfined) # bwrap makes namespaces of its own
 elif command -v podman >/dev/null; then
-  want="$(sha256sum "$root/subsystems/web-runtime/shell/Dockerfile.build" | cut -d' ' -f1)"
+  source "$root/scripts/lib/container-recipe.sh"
+  want="$(container_recipe_sha256 "$root/subsystems/web-runtime/shell/Dockerfile.build")"
   have="$(podman image inspect appmage-shell-builder --format '{{index .Config.Labels "org.appmage.builder.source-sha256"}}' 2>/dev/null || true)"
   [[ "$have" == "$want" ]] || { echo "test-file-boundary: the builder image here is missing or not this checkout's (scripts/ensure-shell-builder.sh makes it)" >&2; exit 1; }
   engine=(podman run --userns=keep-id)
@@ -50,11 +51,17 @@ variant=avx2; grep -qw avx2 /proc/cpuinfo || variant=baseline
 bun="$root/.runtime/cache/test-file-boundary/bun-$variant"
 bash "$root/scripts/fetch-bun.sh" "$bun" "$variant"
 
-# A worktree's node_modules can be links into another checkout: those folders are needed too, at their own places.
+# A worktree's node_modules, or single packages in it, can be links into another checkout: the node_modules folders they
+# point into are needed too, at their own places.
 mounts=(-v "$root:$root:ro" -v "$(readlink -f "$bun"):/usr/local/bin/bun:ro")
 while read -r folder; do
   [[ "$folder" == "$root"/* ]] || mounts+=(-v "$folder:$folder:ro")
-done < <(find "$root/subsystems/web-runtime" -name node_modules -prune -type l -exec readlink -f {} + | sort -u)
+done < <({
+  find "$root/subsystems/web-runtime" -name node_modules -prune -type l -exec readlink -f {} +
+  find "$root/subsystems/web-runtime" -name node_modules -prune -type d -print0 |
+    xargs -0 -I{} find {} -mindepth 1 -maxdepth 2 -type l ! -path '*/.bin/*' -printf '%p\0' | xargs -0r readlink -f |
+    sed -n 's|^\(.*/node_modules\)/.*|\1|p'
+} | sort -u)
 
 "${engine[@]}" --rm --user 0 "${mounts[@]}" -e TEST_UID="$(id -u)" -e TEST_GID="$(id -g)" -e SCRIPT="$root/scripts/just/test-file-boundary.sh" \
   appmage-shell-builder bash -euc '

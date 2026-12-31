@@ -24,7 +24,8 @@ const CALLERS = {
 
 const login1 = verbs => verbs.flatMap(v => [`org.freedesktop.login1.${v}`, `org.freedesktop.login1.${v}-multiple-sessions`]);
 const POWER = login1(["reboot", "power-off", "suspend"]);
-const CLOCK = ["org.freedesktop.timedate1.set-timezone", "org.freedesktop.timedate1.set-time", "org.freedesktop.timedate1.set-local-rtc", "org.freedesktop.hostname1.set-static-hostname"];
+const CLOCK = ["org.freedesktop.timedate1.set-timezone", "org.freedesktop.hostname1.set-static-hostname"];
+// Setting the clock is not among them (Root1 SetClock, clock.py): approvals end at a time of day.
 // Caller: what it gets without a password, and why it is not the action's own default.
 const YES = {
   "at the computer": [...POWER, CLOCK[0]],
@@ -39,7 +40,7 @@ const YES = {
   // medium only.
   "administrator, remote session": [...CLOCK, "org.appmage.installer.execute"],
   "live user, remote session": CLOCK,
-  "service appmage-agent": ["org.appmage.remote-session.control", "org.appmage.machine-lost.lock", "org.appmage.machine-removed.clear"],
+  "service appmage-agent": ["org.appmage.remote-session.control", "org.appmage.machine-lost.lock", "org.appmage.machine-removed.clear", "org.appmage.machines.own-image"],
   "service appmage-mesh": ["org.appmage.mesh.manage"],
 };
 
@@ -80,6 +81,14 @@ test("the session agent's mark, which only Root1 can set, never opens power or t
   const { actions, decide } = await load();
   const opened = [...actions].filter(id => decide(id, CALLERS["remote session"], true) === "yes");
   assert.ok(opened.length > 10 && opened.every(id => id.startsWith("org.appmage.") && !id.includes("installer")), opened.join(" "));
+});
+
+test("nobody changes or removes an account past Root1, an administrator with a password neither", async () => {
+  const { decide } = await load();
+  for (const id of ["org.freedesktop.home1.create-home", "org.freedesktop.home1.remove-home", "org.freedesktop.home1.update-home",
+    "org.freedesktop.home1.update-home-by-owner", "org.freedesktop.accounts.user-administration"]) {
+    for (const [name, caller] of Object.entries(CALLERS)) assert.equal(decide(id, caller), "no", `${id}: ${name}`);
+  }
 });
 
 test("a remote session opens without a password for the machine agent only; an administrator is asked for it", async () => {

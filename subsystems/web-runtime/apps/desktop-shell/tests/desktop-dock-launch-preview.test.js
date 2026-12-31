@@ -190,3 +190,19 @@ test("the preview card is anchored in logical pixels and centred on its icon", a
   // The icon's centre on the overlay page: its panel CSS centre, as both pages share this CSS pixel here.
   assert.ok(Math.abs(left + 150 - (748 + 24)) <= 2, `card centred on the icon: left ${left}`);
 });
+
+test("the dock's menu opens without the icon's preview over it, open or still waiting", async () => {
+  const { owner, icon, windowOpened } = fixture();
+  windowOpened();
+  const menus = [], closed = [];
+  owner.showDockContextMenu = (_x, _y, app) => menus.push(app.id);
+  owner.hideHoverPreviews = () => closed.push(true);
+  await icon.fire("mouseenter");
+  await icon.fire("contextmenu"); // before the 350 ms hover delay ran out
+  await wait(420);
+  assert.deepEqual([owner.previews.length, closed.length, menus.length], [0, 1, 1]);
+  await icon.fire("mouseleave");
+  await icon.fire("mouseenter");
+  await wait(420);
+  assert.equal(owner.previews.length, 1, "the next hover shows it");
+});

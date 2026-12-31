@@ -58,6 +58,7 @@ SETTING_KEYS = {
     "defaultUser": _account,
     "autologinUser": _account,
     "autologinEnabled": lambda value: isinstance(value, bool),
+    "lockScreenActions": lambda value: isinstance(value, bool),
     "wallpaper": _text(2048),
     "wallpaperConfig": _object,
 }
@@ -93,20 +94,20 @@ def is_picture(head):
             or (head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis")))
 
 
-def read_sealed_picture(fd):
+def read_sealed_picture(fd, limit=MAX_PICTURE, valid=lambda data: is_picture(data[:16])):
     """The bytes of a sealed memory file. Nothing else is read: a sealed one cannot change or keep root waiting."""
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or fcntl.fcntl(fd, fcntl.F_GET_SEALS) & SEALS != SEALS:
             raise ValueError
-        if not 0 < info.st_size <= MAX_PICTURE:
+        if not 0 < info.st_size <= limit:
             raise ValueError
         data = os.pread(fd, info.st_size, 0)
-        if len(data) != info.st_size or not is_picture(data[:16]):
+        if len(data) != info.st_size or not valid(data):
             raise ValueError
         return data
     except (OSError, ValueError):
-        raise _error("The login screen picture is not valid.", "InvalidArgument") from None
+        raise _error("The picture is not valid.", "InvalidArgument") from None
 
 
 def replace(folder, name, data, owner):

@@ -29,7 +29,8 @@ const policy = z.object({
     process: z.string().optional(),
     action: z.enum(["drop", "accept"]).optional(),
     enabled: z.boolean().optional(),
-  })).max(128).optional(),
+  // The firewall filters ports only. A rule for an application stays readable, so it can be shown and deleted, but not active.
+  }).refine(rule => rule.enabled === false || (rule.type !== "process" && Number.isInteger(rule.port)), { message: "An active rule needs a port: the firewall can't block one application." })).max(128).optional(),
 });
 
 export default class FirewallRpc extends BaseRpc {
@@ -42,14 +43,20 @@ export default class FirewallRpc extends BaseRpc {
     }
     return operation();
   }
-  @rpcMethod({ risk: "read", permission: "system-only", description: "Get the effective AppMage firewall and Supernet routing policy.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "The stored firewall and Supernet routing policy. enabled is what was chosen; inForce says whether the computer filters by it now (true, false, or null when that could not be read). enabled with inForce false means: not protected.",
+    intents: ["is the firewall on", "which ports are open in the firewall"], schema: z.object({}).optional() })
   async getPolicy() { return (await this.service()).getPolicy(); }
-  @rpcMethod({ permission: "system-only", check: "FirewallRpc.getPolicy", description: "Atomically replace the typed AppMage firewall policy generation.", schema: policy })
+  @rpcMethod({ risk: "privileged", permission: "system-only", check: "FirewallRpc.getPolicy", description: "Change the firewall: send only the parts to change. customRules (rules for single ports) and workloads (what Boxes, virtual machines and Android reach) are each replaced as a whole: read FirewallRpc.getPolicy first and send the existing entries too, with yours added, changed or left out.",
+    intents: ["let a port through the firewall", "keep boxes away from my home network", "turn the firewall on"], schema: policy })
   async configure(payload, context) { return this.mutate(context, async () => (await this.service()).configure(payload)); }
-  @rpcMethod({ permission: "system-only", description: "Reapply the persisted AppMage firewall generation.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "privileged", permission: "system-only", description: "Reapply the persisted AppMage firewall generation.", schema: z.object({}).optional() })
   async apply(_payload, context) { return this.mutate(context, async () => (await this.service()).apply()); }
-  @rpcMethod({ risk: "read", permission: "system-only", description: "Whether this computer accepts remote logins over SSH (the OpenSSH server is enabled/running).", schema: z.object({}).optional() })
+  @rpcMethod({ permission: "system-only", description: "Open Settings at Firewall (the button of the notice about virtual machines and Android).", schema: z.object({}).optional() })
+  async openSettings() { return (await this.service()).openSettings(); }
+  @rpcMethod({ risk: "read", permission: "system-only", description: "Whether this computer accepts remote logins over SSH (the OpenSSH server is enabled/running).",
+    intents: ["is ssh turned on", "can somebody log in to this computer from another one"], schema: z.object({}).optional() })
   async getRemoteLogin() { return (await this.service()).getRemoteLogin(); }
-  @rpcMethod({ permission: "system-only", description: "Turn remote login over SSH on or off. Administrator only.", schema: z.object({ enabled: z.boolean() }) })
+  @rpcMethod({ risk: "privileged", permission: "system-only", description: "Turn remote login to this computer over SSH (the OpenSSH server) on or off. Administrator only.",
+    intents: ["turn ssh on", "switch off ssh", "allow logging in from another computer"], schema: z.object({ enabled: z.boolean() }) })
   async setRemoteLogin({ enabled }, context) { return this.mutate(context, async () => (await this.service()).setRemoteLogin(enabled)); }
 }

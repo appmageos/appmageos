@@ -3,8 +3,8 @@ title: "Secure Boot and AppMageOS"
 description: Enroll AppMageOS's key and keep Secure Boot on (recommended for an install), or turn Secure Boot off to try the live USB.
 guide: user
 category: installation
-version: 0.3.0
-last_updated: 2026-12-19
+version: 0.4.0
+last_updated: 2026-12-29
 maturity: implemented
 ---
 
@@ -20,7 +20,7 @@ AppMageOS USB drive may not start until you do one of the two things below.
 - **Only trying the live USB for a while:** turning Secure Boot off is quicker,
   and you can enroll the key later, when you install.
 
-AppMageOS works the same either way. In 0.3 your choice does not change drive
+AppMageOS works the same either way. Your choice does not change drive
 encryption: an encrypted AppMageOS computer unlocks by itself at startup
 whether Secure Boot is on or off, and turning Secure Boot on or off later never
 asks for the recovery key.

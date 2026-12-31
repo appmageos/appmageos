@@ -77,7 +77,7 @@ export class SitePermissionBridge {
     let host = "";
     try { host = new URL(String(detail?.origin || "")).host; } catch { host = ""; }
     const appName = String(detail?.appName || host || "App");
-    const notif = { title: String(detail?.title || appName), text: String(detail?.body || ""), appName, appId: String(detail?.appId || "") || undefined };
+    const notif = { title: String(detail?.title || appName), text: String(detail?.body || ""), appName, appId: String(detail?.appId || "") || undefined, category: "web-page" };
     await this.rpc("NotificationRpc.receiveNotification", { notif });
     return notif;
   }

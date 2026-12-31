@@ -143,7 +143,7 @@ enum ExperienceRequest {
 fn set_input_passthrough(window: &ApplicationWindow) {
     // Give the keyboard back to the desktop (layer-shell overlays only; a toplevel has no such mode).
     if gtk4_layer_shell::is_supported() && window.is_layer_window() {
-        window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+        crate::desktop_keys::set_mode(window, gtk4_layer_shell::KeyboardMode::None);
     }
     if let Some(surface) = window.surface() {
         surface.set_input_region(&cairo::Region::create());

@@ -6,6 +6,12 @@
   "icon": "appmage-calculator",
   "category": "Utilities",
   "aliases": ["calc", "arithmetic", "scientific calculator"],
+  "searchWords": {
+    "es": ["calcular", "cuentas", "matemáticas", "calculadora científica"],
+    "ar": ["آلة حاسبة", "الآلة الحاسبة", "حساب", "رياضيات"],
+    "ta": ["கணிப்பான்", "கணக்கு", "கணிதம்"],
+    "hi": ["गणक", "हिसाब", "गणित", "जोड़"]
+  },
   "pinned": false,
   "launch": {
     "mode": "component",

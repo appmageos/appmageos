@@ -347,7 +347,7 @@ describe("system pages belong to the system origin only", () => {
   // One path per branch of GatewayServer.fetch(); a new route prefix joins this list.
   const ROUTES = ["/", "/desktop", "/desktop?overlay=OsBrowserNewTab", "/settings", "/terminal", "/login", "/index.html", "/api/health", "/healthz",
     "/logo.png", "/assets/icons?name=x", "/core/x.js", "/app-packages/calculator/src/client/x.js", "/app-sdk/index.js", "/node_modules/x.js",
-    "/experience-host/x.html", "/experience-project/p/x.html", "/experience-asset-cache/00", "/api/chat/media/x", "/api/blobs/x",
+    "/experience-host/x.html", "/experience-project/p/x.html", "/experience-asset-cache/00", "/api/chat/media/x", "/api/blobs/x", "/api/contacts/photo/x",
     "/api/files/stream?path=/x", "/api/media/stream?path=/x", "/api/studio/preview/a/b.html", "/apps/x/", "/rpc", "/anything-else"];
   const get = async (route, host, headers = {}) => gateway.fetch(new Request(`http://${host}${route}`, {
     headers: { cookie: `appmage_session=${await liveToken()}`, ...headers },
@@ -391,7 +391,7 @@ describe("system pages belong to the system origin only", () => {
 
   test("files found by the caller's uid go to first-party pages only", async () => {
     callerUid = me.uid;
-    for (const route of ["/api/chat/media/x.jpg", "/api/blobs/x"]) {
+    for (const route of ["/api/chat/media/x.jpg", "/api/blobs/x", "/api/contacts/photo/x.jpg"]) {
       expect((await get(route, "localhost:7070", { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" })).status).toBe(403);
     }
   });

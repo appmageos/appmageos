@@ -593,11 +593,30 @@ Joining is the computer's, signing in the person's:
   `signed-in-not-joined` or `not-joined`, with the account's name kept at join
   (`machine-account.json`). `AppMageAccountRpc.status`, `.devices` and the new
   `.accountState` (no portal call; `os-cfg account state`) carry it; Online
-  Accounts, Portal Connection, the AppMage Account panel and the Quick Settings
-  tile show it.
-- Portal Connection's locked address says "Leave the account first to change
-  the portal" with **Leave the account** beside it; the AppMage Account panel's
-  "Log out" is now **Leave the account** (it frees the seat too).
+  Accounts, the AppMage Account page and the Quick Settings tile show it.
+- The locked server address says "Leave the account first"; the AppMage Account
+  page's "Log out" is now **Leave the account** (it frees the seat too).
+
+## The server address is part of the AppMage Account page (0.4)
+
+There is one page for the account. The separate page Portal Connection is gone.
+
+- The address of the server is the last row of Settings › AppMage Account,
+  **Advanced: server address**, closed by default (`ServerAddressCard.js`). It
+  shows the address, Default or Custom, Save and Reset to default.
+- Only an administrator changes it: locked with Settings, the same RPC
+  (`SupernetRpc.setPortalUrl`) and the same checks in the server and Root1. A
+  person who isn't an administrator sees the address and why it is locked.
+- While the computer is joined to an account the address is locked and points to
+  **Leave the account** in the row Account. That button and the account's state
+  are shown once, there.
+- The page id `portal-connection` still opens the AppMage Account page with this
+  row open: links, search, `settings.panel.open`, saved tasks
+  (`settings/src/client/components/movedPanels.js`).
+- Quick Settings' account detail has one button, **AppMage Account**, that opens
+  the page.
+- An address changed elsewhere is shown when the page is shown again; what the
+  person is typing stays.
 
 ## Known limits
 

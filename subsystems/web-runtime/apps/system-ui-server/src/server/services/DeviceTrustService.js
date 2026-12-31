@@ -6,9 +6,15 @@ import { BaseService } from "../../../../user-session-server/src/runtime-kit/ind
 import { DeviceTrust } from "../devices/trust/DeviceTrust.js";
 import { unrecognisedDefault } from "../devices/trust/unrecognised-default.js";
 import { createDeviceConsentPrompter } from "../devices/trust/DeviceConsentPrompt.js";
-import { currentActor, humanOnlyError } from "../helpers/agent-actor.js";
+import { humanOnlyError, refuseAgentWithoutYes } from "../helpers/agent-actor.js";
+import { personAgreed } from "../helpers/persons-yes.js";
 import { serverText } from "../desktop/serverText.js";
 import { readLinkedLogins } from "../helpers/linked-login.js";
+
+function refuseUnlessPerson(method, byPerson) {
+  refuseAgentWithoutYes(method);
+  if (!byPerson && !personAgreed(method)) throw humanOnlyError(method);
+}
 
 const getUid = () => (typeof process.getuid === "function" ? process.getuid() : 1000);
 const SYNC_FIRST_MS = 30_000;
@@ -100,19 +106,19 @@ export default class DeviceTrustService extends BaseService {
   desktopMayStay(desktop) { return this.trust.desktopMayStay(desktop); }
   desktopIsAllowed(sessionId) { return this.trust.desktopIsAllowed(sessionId); }
 
-  /** Only ever a person's own click in Settings: not the Assistant, a job, the portal or a command line. */
+  /** Only ever a person's own click in Settings, or their yes to the Assistant's card: not a job, the portal or a command line. */
   setPolicy(policy, { byPerson = false } = {}) {
-    if (!byPerson || currentActor()) throw humanOnlyError("DeviceTrustRpc.setPolicy");
+    refuseUnlessPerson("DeviceTrustRpc.setPolicy", byPerson);
     return this.trust.setPolicy(policy);
   }
 
   setPermission(deviceId, use, setting, { byPerson = false } = {}) {
-    if (!byPerson || currentActor()) throw humanOnlyError("DeviceTrustRpc.setPermission");
+    refuseUnlessPerson("DeviceTrustRpc.setPermission", byPerson);
     return this.trust.setPermission(deviceId, use, setting);
   }
 
   setUnrecognised(setting, { byPerson = false } = {}) {
-    if (!byPerson || currentActor()) throw humanOnlyError("DeviceTrustRpc.setUnrecognised");
+    refuseUnlessPerson("DeviceTrustRpc.setUnrecognised", byPerson);
     return this.trust.setUnrecognised(setting);
   }
 }

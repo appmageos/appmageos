@@ -62,6 +62,7 @@ export class QuickSettingsApplet extends DesktopComponentBase {
       if (purposes.has("avatar")) labels.push(this.t("Avatar voice"));
       if (purposes.has("call")) labels.push(this.t("Call"));
       if (purposes.has("recording")) labels.push(this.t("Recording"));
+      if (purposes.has("sound-check")) labels.push(this.t("Sound check"));
       const appSources = captureSources.filter(s => s?.purpose === "app" || s?.purpose === "unknown");
       for (const app of appSources) {
         if (app?.applicationName && !labels.includes(app.applicationName)) {
@@ -89,9 +90,14 @@ export class QuickSettingsApplet extends DesktopComponentBase {
     // connectivity signal. "unknown" and "degraded" show as a plain link.
     const netState = controls.connectivity?.state;
     const netNote = netState === "blocked" ? ` · ${this.t("Sign in to this network")}` : netState === "unavailable" ? ` · ${this.t("No internet")}` : "";
+    // The mark beside the icon, so that it is not said by colour alone.
+    const netIcon = (glyph, title) => {
+      const label = this.escapeAttr(title + netNote);
+      icons.push(`<i class="bi ${glyph}${netClass}" role="img" title="${label}" aria-label="${label}"></i>`);
+    };
     const netClass = netState === "blocked" ? " os-net-sign-in" : netState === "unavailable" ? " os-net-no-internet" : "";
     if (controls.wiredConnected) {
-      icons.push(`<i class="bi bi-ethernet os-wired-connected${netClass}" title="${this.escapeAttr(this.t("Wired connected") + netNote)}"></i>`);
+      netIcon("bi-ethernet os-wired-connected", this.t("Wired connected"));
     } else if (controls.wifiAvailable) {
       const link = wifiLinkState(controls.wifiStatus);
       if (link.phase === "connecting") {
@@ -103,7 +109,7 @@ export class QuickSettingsApplet extends DesktopComponentBase {
         const sig = Number(controls.wifiStatus?.signal || 0);
         const wifiIcon = sig >= 65 ? "bi-wifi" : sig >= 35 ? "bi-wifi-2" : sig > 0 ? "bi-wifi-1" : "bi-wifi";
         const label = controls.wifiStatus.ssid ? `Wi-Fi: ${controls.wifiStatus.ssid} (${sig}%)` : this.t("Wi-Fi connected");
-        icons.push(`<i class="bi ${wifiIcon} os-wifi-connected${netClass}" title="${this.escapeAttr(label + netNote)}"></i>`);
+        netIcon(`${wifiIcon} os-wifi-connected`, label);
       } else if (controls.wifi) {
         const failed = link.phase === "failed" ? wifiLinkWords(link, (key, values) => this.t(key, values)) : null;
         const label = failed || this.t("Wi-Fi disconnected");

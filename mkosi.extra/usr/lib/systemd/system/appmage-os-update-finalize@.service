@@ -6,6 +6,7 @@ ConditionPathExists=/var/lib/appmage/provisioning/installed.json
 
 [Service]
 Type=oneshot
+UMask=0077
 ExecStart=/usr/lib/appmage/appmage-os-update-finalize %i
 TimeoutStartSec=45min
 User=root

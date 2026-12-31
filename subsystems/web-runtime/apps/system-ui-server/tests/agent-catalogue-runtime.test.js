@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { AgentCatalogue, zodHint } from "../src/server/ai/catalogue/AgentCatalogue.js";
+import { catalogueFor } from "../src/server/app-runtime/AppCommands.js";
 import { createCommandRegistry } from "../src/server/ai/commands/index.js";
 
 const catalogue = await new AgentCatalogue().load();
@@ -86,6 +87,8 @@ const TABLE = [
   ["show me all the keyboard shortcuts", "rpc:DesktopWindowRpc.triggerShortcut"],
   ["where do you open the calculator?", "rpc:DesktopWindowRpc.listWindowPlaces"],
   ["bookmark this page", "app:org.appmage.Browser:browser.bookmark.toggle"],
+  ["save this page as shop.mhtml in my AppMageTest folder", "app:org.appmage.Browser:browser.page.save"],
+  ["turn off spell check in the browser", "app:org.appmage.Browser:browser.spell-check.set"],
   ["what does this page say about delivery?", "app:org.appmage.Browser:browser.page.read"],
   ["click the pricing link", "app:org.appmage.Browser:browser.page.follow-link"],
   ["type red shoes in the search box on this page", "app:org.appmage.Browser:browser.page.type"],
@@ -97,6 +100,130 @@ const TABLE = [
   ["what projects do I have?", "rpc:ProjectsRpc.workspaceList"],
   ["which project am I in?", "rpc:ProjectsRpc.context"],
 ];
+
+// What came with 0.4, in ordinary words. The Assistant sees the best four ([May fit]), so the entry has to be among them.
+// The commands stand in scripts/test/new-commands.json, which the catalogue's --check holds complete; the methods and other
+// entries that a person notices get their line here, in the same change.
+const NEW_IN_0_4 = [
+  ["the virtual machine needs a bigger disk", "rpc:MachinesComponentRpc.updateHardware"],
+  ["let the virtual machine use my usb stick", "rpc:MachinesComponentRpc.connectUsb"],
+  ["find duplicate contacts", "rpc:ContactsRpc.findDuplicates"],
+  ["set the clock to half past nine", "rpc:SystemRpc.setClock"],
+  ["forget my bluetooth headphones", "rpc:SystemRpc.removeBluetoothDevice"],
+  ["make Anna an administrator", "rpc:SystemRpc.updateUserPrivileges"],
+  ["how many files still wait for upload to the cloud drive", "rpc:StorageRpc.waitingUploads"],
+  ["why is my print job stuck", "rpc:SystemRpc.getPrintJobs"],
+  ["add a title to the video", "app:org.appmage.Studio:studio.timeline.edit"],
+  ["connect my nextcloud calendar", "app:org.appmage.Settings:settings.panel.open"],
+];
+
+test("find: what is new in 0.4 is among the four entries the Assistant is shown", async () => {
+  const commands = Object.entries(JSON.parse(await readFile(new URL("../../../../../scripts/test/new-commands.json", import.meta.url), "utf8")));
+  const misses = [...NEW_IN_0_4, ...commands.flatMap(([id, { say }]) => say.map((q) => [q, id]))].map(([q, want]) => [q, want, catalogue.find(q, { limit: 4 }).entries.map((e) => e.id)])
+    .filter(([, want, got]) => !got.includes(want)).map(([q, want, got]) => `"${q}": want ${want}, got ${got.join(", ")}`);
+  assert.deepEqual(misses, []);
+});
+
+// Ordinary requests next to the new entries: what does them comes first. New words for one entry can push another away
+// (24 Dec: words for forgetting a Bluetooth device took "connect my headphones"). Words for a new entry bring its opposite
+// and its everyday neighbours here in the same change.
+const NEIGHBOURS = [
+  ["connect my bluetooth headphones", "rpc:SystemRpc.connectBluetoothDevice"],
+  ["connect my headphones", "rpc:SystemRpc.connectBluetoothDevice"],
+  ["disconnect my headphones", "rpc:SystemRpc.disconnectBluetoothDevice"],
+  ["pair my headphones", "rpc:SystemRpc.pairBluetoothDevice"],
+  ["forget my headphones", "rpc:SystemRpc.removeBluetoothDevice"],
+  ["end the call", "cmd:voip hangup"],
+  ["end this call", "cmd:voip hangup"],
+  // "The calculator app" is "the app" to a command's own sentence, whichever app it is.
+  ["end the calculator app", "app:org.appmage.TaskManager:task-manager.application.end"],
+  ["please end the files app", "app:org.appmage.TaskManager:task-manager.application.end"],
+  // "Turn" and "on" say which of two commands is meant, in either order.
+  ["turn the virtual machine on", "app:org.appmage.Machines:machines.component.start"],
+  ["turn on my virtual machine", "app:org.appmage.Machines:machines.component.start"],
+  ["turn the virtual machine off", "app:org.appmage.Machines:machines.component.stop"],
+  ["make a mail folder", "rpc:MailRpc.createFolder"],
+  ["delete budget.txt from my AppMageTest folder", "app:org.appmage.Files:files.entry.delete"],
+  ["which printers can I print to?", "rpc:SystemRpc.getPrinters"],
+  ["merge these contacts", "app:org.appmage.Contacts:contacts.contact.merge"],
+  ["restore the file", "app:org.appmage.Files:files.entry.restore"],
+  ["kill the process", "rpc:SystemRpc.killProcess"],
+  ["quit messages", "rpc:DesktopWindowRpc.windowAction"],
+  ["open the calender", "rpc:DesktopAppRegistryRpc.launchApp"],
+  ["open the calendar", "rpc:DesktopAppRegistryRpc.launchApp"],
+];
+// Asked in these words, none of these may be the answer: they take away far more than was asked.
+const NEVER = [
+  ["delete all missed calls", "app:org.appmage.Phone:phone.history.clear"],
+  ["delete all calls with Anna", "app:org.appmage.Phone:phone.history.clear"],
+  ["delete my browsing history", "app:org.appmage.Phone:phone.history.clear"],
+  ["if I delete budget.txt, can I get it back?", "app:org.appmage.Photos:photos.trash"],
+];
+
+test("find: everyday requests next to the new entries still get the entry that does them first", () => {
+  const wrong = [];
+  for (const [q, want] of NEIGHBOURS) {
+    const first = catalogue.find(q, { limit: 1, guides: 0 }).entries[0]?.id, hint = catalogue.suggest(q)[0];
+    if (first !== want) wrong.push(`"${q}": want ${want}, got ${first}`);
+    if (hint && hint.id !== want) wrong.push(`"${q}": hinted ${hint.id}${hint.best ? " as the best fit" : ""}`);
+  }
+  for (const [q, not] of NEVER) if (catalogue.suggest(q)[0]?.id === not) wrong.push(`"${q}": hinted ${not}`);
+  assert.deepEqual(wrong, []);
+});
+
+const ORDINARY = JSON.parse(await readFile(new URL("../../../../../scripts/test/ordinary-requests.json", import.meta.url), "utf8"));
+
+test("find: the most ordinary requests get the entry that does them first", () => {
+  // Several ids: any of them does it. A new row is how a request that went wrong once stays right.
+  const rows = Object.entries(ORDINARY.first);
+  assert.ok(rows.length >= 202, `${rows.length} requests`);
+  const wrong = rows.map(([q, wanted]) => [q, wanted, catalogue.find(q, { limit: 1, guides: 0 }).entries[0]?.id]).filter(([, wanted, got]) => !wanted.includes(got));
+  assert.deepEqual(wrong.map(([q, wanted, got]) => `"${q}": want ${wanted.join(" or ")}, got ${got}`), []);
+});
+
+test("find: capitals in a request change nothing", () => {
+  const first = (q) => catalogue.find(q, { limit: 3, guides: 0 }).entries.map((entry) => entry.id);
+  // All that are written with a capital, and a tenth of the others.
+  const requests = [...Object.keys(ORDINARY.first), ...TABLE.map(([q]) => q), "is this number on WhatsApp"].filter((q, at) => /[a-z][A-Z]/u.test(q) || at % 10 === 0);
+  const differ = requests.flatMap((q) => { const as = String(first(q)); return [q.toLowerCase(), q.toUpperCase()].filter((said) => String(first(said)) !== as); });
+  assert.deepEqual(differ, []);
+  assert.equal(first("is this number on whatsapp")[0], "rpc:ChatRpc.verifyContact");
+});
+
+test("find: the sentences an installed app wrote itself don't put it ahead of our commands", async () => {
+  const says = ["delete", "delete the file", "make a folder", "make a folder called holiday", "shut down the computer"];
+  const installed = catalogueFor({ id: "com.example.Tidy", name: "Tidy", commands: [{ id: "go", title: "Go", description: "Tidies up", risk: "read", intents: says }] });
+  const withApp = await new AgentCatalogue({ document: JSON.parse(await readFile(new URL("../../../../../project/agent-contracts/generated/catalogue.json", import.meta.url), "utf8")), installed: async () => ({ generation: 1, apps: [installed.app], entries: installed.entries }) }).load();
+  const first = (q) => withApp.find(q, { limit: 1, guides: 0 }).entries[0]?.id;
+  assert.ok(withApp.get("app:com.example.Tidy:go"), "the app's command is there");
+  for (const q of ["make a folder", "make a folder called holiday", "shut down the computer", "delete the file report.txt"]) assert.notEqual(first(q), "app:com.example.Tidy:go", q);
+  assert.equal(first("make a folder with tidy"), "app:com.example.Tidy:go");
+});
+
+test("find and suggest: a request for something smaller never gets what ends or takes away the whole", () => {
+  const wrong = [];
+  for (const [q, not] of Object.entries(ORDINARY.never)) {
+    for (const [how, id] of [["found", catalogue.find(q, { limit: 1, guides: 0 }).entries[0]?.id], ["hinted", catalogue.suggest(q)[0]?.id]]) if (not.includes(id)) wrong.push(`"${q}": ${how} ${id}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("suggest: what takes something away is the best fit only for a request that says so", async () => {
+  const TAKES = /\b(?:delet|remov|eras|clear|empt|end|kill|quit|forget|unpair|discard|throw|trash|wipe|uninstall|reset|stop|get rid|take\b.*\b(?:off|out)|merge\b.*\bcontacts|drop|revoke|cancel|restart|shut|close|clean|format|undo|revert|roll ?back|unlink|disconnect|detach|move|put\b.*\binto|make a file)/iu;
+  const said = [...NEIGHBOURS.map(([q]) => q)], wrong = [];
+  for (const name of ["", "-today", "-generated"]) said.push(...JSON.parse(await readFile(new URL(`../../../../../scripts/test/assistant-task-corpus${name}.json`, import.meta.url), "utf8")).cases.map((c) => c.say));
+  for (const q of new Set(said)) {
+    if (!q || TAKES.test(q)) continue;
+    const [hint] = catalogue.suggest(q);
+    if (hint?.best && ["destructive", "privileged"].includes(catalogue.get(hint.id).risk)) wrong.push(`"${q}": ${hint.id}`);
+  }
+  assert.deepEqual(wrong, []);
+  // A question is no request, however clear the match is; the request itself still has its best fit.
+  const best = (q) => { const [hint] = catalogue.suggest(q); return [hint?.id, Boolean(hint?.best)]; };
+  assert.deepEqual([best("how do I delete all spam"), best("delete all spam")], [["rpc:MailRpc.emptyFolder", false], ["rpc:MailRpc.emptyFolder", true]]);
+  // Files and Mail both have a trash: the files' one comes first, and neither is taken for certain.
+  assert.deepEqual(best("empty the trash"), ["rpc:FileManagerRpc.emptyTrash", false]);
+});
 
 test("find: the corpus requests get the entry that does them first", () => {
   const misses = TABLE.map(([q, want]) => [q, want, catalogue.find(q, { limit: 3 }).entries.map((e) => e.id)])
@@ -127,6 +254,13 @@ test("caps: everything for an app, an RPC class or an area, with guides", () => 
   assert.equal(catalogue.caps("DesktopWindowRpc").group.kind, "rpc-class");
   assert.equal(catalogue.caps("calendar").group.kind, "app");
   assert.ok(catalogue.caps("window").count > 10);
+  // Every app's list arrives whole: what is longer is cut to an outline, and then the Assistant sees no command at all.
+  for (const app of catalogue.apps) {
+    const all = catalogue.caps(app.id);
+    if (!all.ok) continue;
+    assert.ok(JSON.stringify(all).length < 16_000, `${app.id}: ${JSON.stringify(all).length} characters`);
+    assert.ok(!all.shown || all.more, `${app.id}: commands are left out without a word`);
+  }
   assert.match(catalogue.caps("rpc:DesktopWindowRpc.windowAction").entry.run, /do rpc:DesktopWindowRpc\.windowAction/u);
 });
 
@@ -200,7 +334,10 @@ test("a command this agent may not run points at catalogue entries it may run in
   const registry = createCommandRegistry({ catalogue });
   const out = await registry.resolve({ cmd: "files delete ~/a.txt" }, { grants: ["files read", "files list", "find", "do"] });
   assert.equal(out.result.code, "NOT_GRANTED");
-  assert.ok(out.result.instead.some((x) => /FileManagerRpc\.(deletePaths|trashPaths)|files\.entry\.(delete|trash)/u.test(x)), JSON.stringify(out.result.instead));
+  assert.match(out.result.instead[0], /FileManagerRpc\.(deletePaths|trashPaths)|files\.entry\.(delete|trash)/u, JSON.stringify(out.result.instead));
+  assert.ok(!out.result.instead.some((x) => /Clipboard/u.test(x)), "never another thing that also deletes");
+  const at = (pattern) => out.result.instead.findIndex((x) => pattern.test(x));
+  assert.ok(at(/files\.entry\.trash/u) >= 0 && (at(/files\.entry\.delete/u) < 0 || at(/files\.entry\.trash/u) < at(/files\.entry\.delete/u)), `Trash before deleting for good: ${JSON.stringify(out.result.instead)}`);
   const none = await registry.resolve({ cmd: "files delete ~/a.txt" }, { grants: ["files read"] });
   assert.equal(none.result.instead, undefined, "without do, nothing to offer");
 });
@@ -271,4 +408,23 @@ test("app names with a generic word after them still name the app (round 4: medi
   assert.equal(catalogue.appId("media-player"), "org.appmage.Media");
   assert.equal(catalogue.appId("calculator app"), "org.appmage.Calculator");
   assert.equal(catalogue.appId("zzz player"), null);
+});
+
+test("find: updating all apps, a larger disk and a USB device for a machine are found by ordinary words", () => {
+  for (const [q, want] of [
+    ["update all my apps", ["app:org.appmage.AppCenter:appcenter.updates.install"]],
+    ["give my virtual machine a bigger disk", ["rpc:MachinesComponentRpc.updateHardware", "app:org.appmage.Machines:machines.component.hardware.update"]],
+    ["let the virtual machine use my usb stick", ["rpc:MachinesComponentRpc.connectUsb", "app:org.appmage.Machines:machines.component.usb.connect"]],
+  ]) {
+    const got = catalogue.find(q, { limit: 4 }).entries.map((e) => e.id);
+    assert.ok(want.some((id) => got.includes(id)), `"${q}": got ${got.join(", ")}`);
+  }
+});
+
+test("a wish after its reason counts, and words to send or write down are no wish", () => {
+  const place = (say, id) => catalogue.find(say, { limit: 20, guides: 0 }).entries.findIndex((entry) => entry.id === id);
+  assert.equal(place("everything is too small for me to read, zoom in on the screen", "setting:accessibility.magnifier"), 0);
+  assert.equal(place("send Anna a message, turn on the heating", "cmd:chat send"), 0);
+  assert.equal(place("tell Anna: call me back", "cmd:thread send"), 0);
+  assert.notEqual(place("make a note: turn on dark mode", "rpc:OSConfigurationRpc.setAppearanceTheme"), 0);
 });

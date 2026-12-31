@@ -31,6 +31,9 @@ export class BrowserProfileStorage {
     return this.#prefix + key.slice(root.length);
   }
 
+  /** Is `stored`, a key of the browser's own storage, this one? */
+  isKey(key, stored) { return !this.#memory && Boolean(stored) && stored === this.#key(key); }
+
   getItem(key) {
     const scoped = this.#key(key);
     if (this.#memory) return this.#memory.get(scoped) ?? null;
@@ -47,6 +50,14 @@ export class BrowserProfileStorage {
     const scoped = this.#key(key);
     if (this.#memory) this.#memory.delete(scoped);
     else (this.#storage ?? localStorage).removeItem(scoped);
+  }
+
+  /** This profile's keys that start with `prefix`, as `getItem` takes them. */
+  keys(prefix) {
+    const scoped = this.#key(prefix);
+    const storage = this.#storage ?? localStorage;
+    const all = this.#memory ? [...this.#memory.keys()] : Array.from({ length: storage.length }, (_, index) => storage.key(index));
+    return all.filter(key => key?.startsWith(scoped)).map(key => root + key.slice(this.#prefix.length));
   }
 }
 

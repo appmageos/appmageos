@@ -4,6 +4,7 @@ import { OsCalendarPanel } from "./OsCalendarPanel.js";
 import { transientTargetSchema, createTransientTargetGuard } from "../../DesktopTransientTarget.js";
 import { command, state } from "@appmage/app-sdk/component";
 import { OverlayKeyboardNav } from "./overlayKeyboardNav.js";
+import { relativeTime } from "../../RelativeTime.js";
 
 function notificationIdentity(item) {
   const value = item.id;
@@ -14,6 +15,9 @@ function notificationIdentity(item) {
   return { notificationId: valid ? id : null, dismissible: valid && item.category !== "incoming-call", identityCoverage: valid ? "observed" : "not-detected",
     actionIds, actionCoverage: new Set(actionIds).size === actionIds.length ? "observed" : "ambiguous", replySupported: Boolean(item.replyTarget) };
 }
+
+/** How many notifications OSNotificationService keeps. */
+const NOTIFICATIONS_KEPT = 50;
 
 export class OsNotificationCenter extends DesktopComponentBase {
   _notificationTarget = createTransientTargetGuard(this, () => this.root, "Notifications");
@@ -26,7 +30,7 @@ export class OsNotificationCenter extends DesktopComponentBase {
   });
 
   calendarState = state({
-    id: "desktop.calendar.panel.state", description: "Passive current-month calendar date/timezone and aggregate marker availability; no event contents or invented navigation."
+    id: "desktop.calendar.panel.state", description: "The panel calendar: today, the month shown, the selected day, the time zone and whether the month's events are known; no event contents."
   }, function () { return this.calendarPanel?.readAgentState?.() || { active: false, coverage: "not-detected" }; });
 
   clearSnapshot = command({
@@ -214,11 +218,11 @@ export class OsNotificationCenter extends DesktopComponentBase {
     // Bind DND toggle
     const dndBtn = root.querySelector("#dnd-toggle-btn");
     if (dndBtn) {
-      if (this.applicationContract) this.bindCommand(dndBtn, { commandId: "desktop.notifications.dnd.set", input: () => ({ target: this.config.readTransientTarget(), enabled: !this.dndEnabled }) });
+      if (this.applicationContract) this.bindCommand(dndBtn, { commandId: "desktop.notifications.dnd.set", input: () => ({ target: this.config.readTransientTarget(), enabled: !this.dndEnabled }), onError: (error) => this.showNotificationOperationError(root, error) });
       else dndBtn.addEventListener("click", async () => {
         const nextState = !this.dndEnabled;
         try { await this.setDndEnabled(nextState); } catch (err) {
-          this.log.error("Failed to persist DND state:", err);
+          this.showNotificationOperationError(root, err);
         }
       });
     }
@@ -226,9 +230,9 @@ export class OsNotificationCenter extends DesktopComponentBase {
     // Bind Clear All button
     const clearBtn = root.querySelector("#clear-all-notif");
     if (clearBtn) {
-      if (this.applicationContract) this.bindCommand(clearBtn, { commandId: "desktop.notifications.clear", input: () => ({ target: this.config.readTransientTarget(), notificationIds: this.notifications.map(item => String(item.id)) }) });
+      if (this.applicationContract) this.bindCommand(clearBtn, { commandId: "desktop.notifications.clear", input: () => ({ target: this.config.readTransientTarget(), notificationIds: this.notifications.map(item => String(item.id)) }), onError: (error) => this.showNotificationOperationError(root, error) });
       else clearBtn.addEventListener("click", async () => {
-        try { await this.clearNotifications(); } catch (error) { this.log.error("Notification clear failed", error); }
+        try { await this.clearNotifications(); } catch (error) { this.showNotificationOperationError(root, error); }
       });
     }
 
@@ -250,7 +254,7 @@ export class OsNotificationCenter extends DesktopComponentBase {
         }
         if (notif.id != null) this.notifications = this.notifications.filter(n => String(n.id) !== String(notif.id));
         this.notifications.unshift(notif);
-        if (this.notifications.length > 50) this.notifications.pop();
+        // The service keeps NOTIFICATIONS_KEPT and says which one goes ("notification-dismissed"): not always the oldest.
         this.updateNotificationCards(root);
         this.scheduleOverview();
       };
@@ -306,11 +310,11 @@ export class OsNotificationCenter extends DesktopComponentBase {
       return `
       <article class="notif-card" data-id="${this.escapeHtml(n.id)}" tabindex="0">
         <div class="notif-card-header">
-          <strong>${this.escapeHtml(n.title || "")}</strong>
-          <span>${this.escapeHtml(n.time || "")}</span>
+          <strong data-i18n-skip>${this.escapeHtml(n.title || "")}</strong>
+          <span>${this.escapeHtml(relativeTime(n.time, globalThis.document?.documentElement?.lang || globalThis.navigator?.language, Date.now(), this.t("Just now")))}</span>
           ${n.category === "incoming-call" ? "" : `<button class="notif-dismiss" data-id="${this.escapeHtml(n.id)}" aria-label="${this.t("Dismiss")}"><svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>`}
         </div>
-        <p>${this.escapeHtml(n.text || "")}</p>
+        <p class="os-own-text" data-i18n-skip>${this.escapeHtml(n.text || "")}</p>
         ${n.actions.some(action => action.id !== "default") ? `<div class="notif-actions">${n.actions.filter(action => action.id !== "default").map(action => `<button data-human-only data-notification-action="${this.escapeHtml(action.id)}" data-notification-id="${this.escapeHtml(n.id)}">${this.escapeHtml(action.label || "")}</button>`).join("")}</div>` : ""}
         ${n.replyTarget ? `
           <form class="notif-reply" data-notification-id="${this.escapeHtml(n.id)}">
@@ -339,7 +343,7 @@ export class OsNotificationCenter extends DesktopComponentBase {
       if (items.length < OsNotificationCenter.SUMMARY_MIN || this.aiSummaries === false) return "";
       const app = this.escapeHtml(name);
       const done = this._summaries.get(name);
-      if (done?.text) return `<div class="notif-summary" data-summary-app="${app}"><i class="bi bi-stars"></i><p>${this.escapeHtml(done.text)}</p></div>`;
+      if (done?.text) return `<div class="notif-summary" data-summary-app="${app}"><i class="bi bi-stars"></i><p data-i18n-skip>${this.escapeHtml(done.text)}</p></div>`;
       return `<button type="button" class="notif-summarize" data-summarize="${app}" ${done?.busy ? "disabled" : ""}><i class="bi bi-stars"></i>${done?.busy ? this.t("Summarizing…") : this.t("Summarize")}</button>`;
     };
     const overview = this.overviewHtml();
@@ -353,7 +357,7 @@ export class OsNotificationCenter extends DesktopComponentBase {
         <section class="notif-group ${open ? "" : "collapsed"}" data-app="${app}">
           <div class="notif-group-head">
             <button type="button" class="notif-group-title" data-group-toggle="${app}" aria-expanded="${open}">
-              <i class="bi bi-chevron-${open ? "down" : "right"}"></i>${app}<span class="notif-group-count">${items.length}</span>
+              <i class="bi bi-chevron-${open ? "down" : "right"}"></i><span>${this.escapeHtml(this.t(name))}</span><span class="notif-group-count">${items.length}</span>
             </button>
             ${items.length >= OsNotificationCenter.SUMMARY_MIN && !this._summaries.get(name)?.text ? summaryHtml(name, items) : ""}
             ${clearable ? `<button type="button" class="notif-group-clear" data-group-clear="${app}" title="${this.t("Clear")} ${app}">${this.t("Clear")}</button>` : ""}
@@ -373,9 +377,10 @@ export class OsNotificationCenter extends DesktopComponentBase {
       }));
     } else {
       const busy = [...groups].filter(([, items]) => items.length >= OsNotificationCenter.SUMMARY_MIN);
-      cardsContainer.innerHTML = overview + (busy.length ? `<div class="notif-summaries">${busy.map(([name, items]) => `<div class="notif-summary-row"><span>${this.escapeHtml(name)} · ${items.length}</span>${summaryHtml(name, items)}</div>`).join("")}</div>` : "")
+      cardsContainer.innerHTML = overview + (busy.length ? `<div class="notif-summaries">${busy.map(([name, items]) => `<div class="notif-summary-row"><span><span>${this.escapeHtml(this.t(name))}</span> · ${items.length}</span>${summaryHtml(name, items)}</div>`).join("")}</div>` : "")
         + this.notifications.map(cardHtml).join("");
     }
+    if (this.notifications.length >= NOTIFICATIONS_KEPT) cardsContainer.insertAdjacentHTML("beforeend", `<p class="notif-limit">${this.escapeHtml(this.t("Only the newest {count} notifications are kept.", { count: NOTIFICATIONS_KEPT }))}</p>`);
     cardsContainer.querySelectorAll("[data-summarize]").forEach((btn) => btn.addEventListener("click", () => {
       this.summarizeApp(btn.dataset.summarize, root).catch((error) => this.showNotificationOperationError(root, error));
     }));
@@ -400,10 +405,10 @@ export class OsNotificationCenter extends DesktopComponentBase {
 
     // Dismiss single notification
     cardsContainer.querySelectorAll(".notif-dismiss").forEach(btn => {
-      if (this.applicationContract) this.bindCommand(btn, { commandId: "desktop.notifications.dismiss", input: () => ({ target: this.config.readTransientTarget(), notificationId: btn.dataset.id }) });
+      if (this.applicationContract) this.bindCommand(btn, { commandId: "desktop.notifications.dismiss", input: () => ({ target: this.config.readTransientTarget(), notificationId: btn.dataset.id }), onError: (error) => this.showNotificationOperationError(root, error) });
       else btn.addEventListener("click", async (e) => {
         const id = e.currentTarget.dataset.id;
-        try { await this.dismissNotification(id); } catch (error) { this.log.error("Notification dismissal failed", error); }
+        try { await this.dismissNotification(id); } catch (error) { this.showNotificationOperationError(root, error); }
       });
     });
 
@@ -468,10 +473,11 @@ export class OsNotificationCenter extends DesktopComponentBase {
     return result;
   }
 
+  /** Says in the centre that something didn't work: the card or the switch stays as it was. */
   showNotificationOperationError(root, error) {
     if (root !== this.root) return;
     const alert = root?.querySelector?.(".notif-operation-error");
-    if (alert) { alert.hidden = false; alert.textContent = this.t("Operation failed"); }
+    if (alert) { alert.hidden = false; alert.textContent = this.t("That didn't work. Try again."); }
     this.log.warn("Notification operation failed", { code: error?.code || "ACTION_FAILED" });
   }
 
@@ -518,14 +524,27 @@ export class OsNotificationCenter extends DesktopComponentBase {
     // Summaries off or no model: no line at all. Too slow or failed: the counts per app.
     const show = result?.summary && (result.ai || result.reason === "timeout" || result.reason === "error");
     this._overview = { key, text: show ? String(result.summary) : "", ai: Boolean(result?.ai) };
-    this.updateNotificationCards(this.root);
+    this.showOverview();
     this.applicationContract?.notify("desktop.notifications.state");
+  }
+
+  /**
+   * Puts the overview line above the list. It pushes every card down, so while the pointer is on the
+   * list it waits until the pointer has left: a click meant for one card never lands on another.
+   */
+  showOverview() {
+    const cards = this.root?.querySelector(".notif-cards-container");
+    if (this._overview?.text && cards?.matches?.(":hover")) {
+      cards.addEventListener("pointerleave", () => this.showOverview(), { once: true });
+      return;
+    }
+    if (this.active) this.updateNotificationCards(this.root);
   }
 
   overviewHtml() {
     const o = this._overview;
     if (!o?.text || o.key !== this.overviewKey()) return "";
-    return `<div class="notif-summary notif-overview" data-notif-overview data-ai="${o.ai ? "true" : "false"}"><i class="bi ${o.ai ? "bi-stars" : "bi-list-ul"}"></i><p>${this.escapeHtml(o.text)}</p></div>`;
+    return `<div class="notif-summary notif-overview" data-notif-overview data-ai="${o.ai ? "true" : "false"}"><i class="bi ${o.ai ? "bi-stars" : "bi-list-ul"}"></i><p data-i18n-skip>${this.escapeHtml(o.text)}</p></div>`;
   }
 
   /** Asks for a summary of one app's stack (NotificationRpc.summarizeApp) and shows it. */
@@ -622,7 +641,7 @@ export class OsNotificationCenter extends DesktopComponentBase {
     color: var(--os-text-primary);
     display: grid;
     grid-template-columns: 1.15fr 1fr;
-    box-shadow: 0 24px 64px color-mix(in srgb, var(--os-shadow-color) 65%, transparent);
+    box-shadow: var(--os-shadow-xl);
     overflow: hidden;
     font-family: var(--os-font-ui, inherit); /* UI kit: controls use the UI font */
     animation: osOverlayIn var(--os-motion-duration-open) cubic-bezier(0.16, 1, 0.3, 1);
@@ -633,7 +652,7 @@ export class OsNotificationCenter extends DesktopComponentBase {
     background: var(--os-surface-overlay) !important;
     border-color: color-mix(in srgb, var(--os-scrim-color) 14%, transparent) !important;
     color: var(--os-text-primary);
-    box-shadow: 0 24px 64px color-mix(in srgb, var(--os-shadow-color) 18%, transparent);
+    box-shadow: var(--os-shadow-xl);
   }
 
   @keyframes osOverlayIn {
@@ -841,16 +860,16 @@ export class OsNotificationCenter extends DesktopComponentBase {
     margin-top: 6px;
   }
 
-  .notif-summarize { display: inline-flex; align-items: center; gap: 4px; border: 1px solid rgba(127,127,127,.3); background: transparent;
-    color: inherit; border-radius: 999px; padding: 2px 10px; font-size: 11px; cursor: pointer; transition: background var(--os-motion-duration-fast) var(--os-motion-easing-standard), transform var(--os-motion-duration-instant) var(--os-motion-easing-standard); }
-  .notif-summarize:hover { background: rgba(127,127,127,.15); }
+  .notif-summarize { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--os-border-color); background: transparent;
+    color: inherit; border-radius: var(--os-radius-pill, 999px); padding: 2px 10px; font-size: var(--os-text-2xs, 11px); cursor: pointer; transition: background var(--os-motion-duration-fast) var(--os-motion-easing-standard), transform var(--os-motion-duration-instant) var(--os-motion-easing-standard); }
+  .notif-summarize:hover { background: color-mix(in srgb, var(--os-text-primary) 10%, transparent); }
   .notif-summarize:active { transform: scale(.96); }
   .notif-summarize:disabled { opacity: .6; cursor: progress; }
-  .notif-summary { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; margin: 4px 0 8px; border-radius: 10px;
-    background: rgba(127,127,127,.1); font-size: 12px; line-height: 1.4; }
+  .notif-summary { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; margin: 4px 0 8px; border-radius: var(--os-radius-lg, 10px);
+    background: color-mix(in srgb, var(--os-text-primary) 6%, transparent); font-size: var(--os-text-xs, 12px); line-height: 1.4; }
   .notif-summary p { margin: 0; }
   .notif-summaries { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
-  .notif-summary-row { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  .notif-summary-row { display: flex; flex-direction: column; gap: 4px; font-size: var(--os-text-xs, 12px); }
   .notif-reply {
     display: flex;
     gap: 6px;
@@ -955,6 +974,8 @@ export class OsNotificationCenter extends DesktopComponentBase {
     min-inline-size: 18px; padding: 0 5px; border-radius: var(--os-radius-pill, 999px); text-align: center;
     background: color-mix(in srgb, var(--bs-body-color) 10%, transparent); font-weight: 500;
   }
+
+  .notif-limit { margin: 8px 0 0; text-align: center; font-size: var(--os-text-xs); color: var(--os-text-secondary); }
 
   .calendar-host {
     overflow: hidden;

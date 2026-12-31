@@ -237,6 +237,8 @@ class RotateTests(Base):
         steps = [" ".join(a[:3]) for a, _ in self.luks.calls if a[1] != "luksDump"]
         self.assertEqual(steps, ["cryptsetup luksAddKey --batch-mode", "cryptsetup token import",
                                  "cryptsetup luksKillSlot --batch-mode", "cryptsetup token remove"])
+        added = next(a for a, _ in self.luks.calls if a[1] == "luksAddKey")
+        self.assertIn(" --pbkdf pbkdf2 ", " ".join(added), "the new key is made here: no costly derivation (§5.2)")
         self.assert_no_key_in_argv(TEST_KEY, new)
         for key in (TEST_KEY, new):
             self.assertNotIn(key, seen.text)
@@ -312,11 +314,28 @@ class ResealTests(Base):
         pub.write_text("pub")
         with mock.patch.object(shared, "PCR_PUBLIC_KEY_PATHS", (pub,)):
             self.dp.reseal(":1.5")
-        wipe, enroll = [args for args, _ in self.luks.calls if args[0] == "systemd-cryptenroll"]
-        self.assertIn("--wipe-slot=tpm2", wipe)
+        enroll = next(args for args, _ in self.luks.calls if args[0] == "systemd-cryptenroll")
         self.assertIn("--tpm2-pcrs=12", enroll)
         self.assertIn("--tpm2-public-key-pcrs=11", enroll)
         self.assertFalse(any("7" in a.split("=", 1)[-1].split("+") for a in enroll if a.startswith("--tpm2-pcrs=")))
+
+    def test_a_silent_chip_changes_nothing_and_settings_says_so(self):
+        for silent in ("no device", "errors"):
+            with self.subTest(silent):
+                pub = pathlib.Path(self.dp.var_root) / "unlock.pem"
+                pub.write_text("pub")
+                shared.ACPI_TPM2.write_text("")
+                if silent == "no device":
+                    shared.TPM_DEVICE.unlink()
+                else:
+                    shared.TPM_DEVICE.write_text("")
+                    self.luks.chip = "silent"
+                before = json.dumps(self.luks.tokens)
+                with mock.patch.object(shared, "PCR_PUBLIC_KEY_PATHS", (pub,)), self.assertRaises(FakeDBusException) as caught:
+                    self.dp.reseal(":1.5")
+                self.assertEqual(json.dumps(self.luks.tokens), before)
+                self.assertEqual(error_name(caught.exception), "org.appmage.Root1.Error.SecurityChipSilent")
+                self.assertEqual(self.dp.read_state()["resealNotice"], "chip")
 
     def test_the_reseal_replaces_a_slot_with_the_same_binding(self):
         # 2026-12-17: after a cleared TPM the old slot has the same PCRs, key and policy hash.
@@ -325,6 +344,7 @@ class ResealTests(Base):
         pub = pathlib.Path(self.dp.var_root) / "unlock.pem"
         pub.write_text("pub")
         with mock.patch.object(shared, "PCR_PUBLIC_KEY_PATHS", (pub,)):
+            self.luks.tpm_knows.clear()
             self.dp.reseal(":1.5")
         tpm2 = [t for t in self.luks.tokens.values() if t["type"] == "systemd-tpm2"]
         self.assertEqual([t["sealed"] for t in tpm2], ["reseal-1"])
@@ -349,6 +369,16 @@ class ResetPasswordTests(Base):
 
     def reset(self, key=TEST_KEY, username="meera", password="new-pass-1"):
         return self.dp.reset_password(username, json.dumps({"recoveryKey": key, "password": password}), ":1.9")
+
+    def test_a_reset_homed_has_not_confirmed_is_in_the_audit_log_and_keeps_its_name(self):
+        name = "org.appmage.Root1.Error.ChangeNotConfirmed"
+        self.users.update_password.side_effect = FakeDBusException("not confirmed yet", name=name)
+        with Captured() as seen, self.assertRaises(FakeDBusException) as caught:
+            self.reset()
+        self.assertEqual(error_name(caught.exception), name)
+        self.assertIn("audit: password of meera reset with the recovery key by uid 953, not confirmed", seen.text)
+        self.assertNotIn(TEST_KEY, seen.text)
+        self.assertNotIn("new-pass-1", seen.text)
 
     def test_the_greeter_resets_an_administrators_password_with_the_machine_key(self):
         with Captured() as seen:

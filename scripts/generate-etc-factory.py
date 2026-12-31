@@ -23,6 +23,34 @@ def digest(path: pathlib.Path) -> str:
     return value.hexdigest()
 
 
+def missing_from_image(root: pathlib.Path) -> list[str]:
+    """What a live start would lack. It skips ldconfig and systemd-sysusers, because /etc comes from this image
+    (appmage-etc-sync, mark_up_to_date), so the cache and every declared account must be in it."""
+    def names(name):
+        path = root / "etc" / name
+        return {line.split(":", 1)[0] for line in path.read_text().splitlines()} if path.is_file() else set()
+
+    missing = []
+    cache = root / "etc/ld.so.cache"
+    if not cache.is_file() or not cache.stat().st_size:
+        missing.append("etc/ld.so.cache is missing or empty: run ldconfig before this")
+    users, groups = names("passwd"), names("group")
+    declared = {}
+    for folder in ("usr/lib/sysusers.d", "etc/sysusers.d"):
+        declared.update((path.name, path) for path in (root / folder).glob("*.conf"))
+    for name, path in sorted(declared.items()):
+        for line in path.read_text().splitlines():
+            fields = line.split()
+            if len(fields) < 2 or "%" in fields[1]:
+                continue
+            kind = fields[0].rstrip("!")
+            if kind == "u" and fields[1] not in users:
+                missing.append(f"account {fields[1]} of {name}: run systemd-sysusers before this")
+            elif kind == "g" and fields[1] not in groups:
+                missing.append(f"group {fields[1]} of {name}: run systemd-sysusers before this")
+    return missing
+
+
 def main() -> int:
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "/").resolve()
     source = root / "etc"
@@ -31,6 +59,9 @@ def main() -> int:
     preserve_path = root / "usr/lib/appmage/etc-preserve-patterns.json"
     if not source.is_dir():
         raise SystemExit(f"missing assembled etc tree: {source}")
+    missing = missing_from_image(root)
+    if missing:
+        raise SystemExit("the image's /etc is not complete:\n  " + "\n  ".join(missing))
     preserve_document = json.loads(preserve_path.read_text())
     if preserve_document.get("schemaVersion") != 1:
         raise SystemExit("unsupported preserve-pattern manifest")

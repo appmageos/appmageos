@@ -143,6 +143,10 @@ test("after a lost report or a failed re-seal, an administrator can turn automat
   const lost = securityCard({ encrypted: true, tpmBound: false, keyStored: true, lost: { at: 1 } });
   assert.match(lost, /Automatic unlock is off because this computer was reported lost/);
   assert.match(lost, /id="btn-disk-reseal"[^]*Turn automatic unlock back on/);
+  // The chip didn't answer in this start: nothing was changed, so nothing is to be set up again.
+  const silent = securityCard({ encrypted: true, tpmBound: true, keyStored: true, resealNotice: "chip" });
+  assert.match(silent, /sec-disk-chip-silent/);
+  assert.doesNotMatch(silent, /btn-disk-reseal|sec-disk-reseal-failed/);
   const failed = securityCard({ encrypted: true, tpmBound: false, keyStored: true, resealNotice: "failed" });
   assert.match(failed, /the recovery key will be needed at the next startup/);
   assert.match(failed, /id="btn-disk-reseal"[^]*Retry/);

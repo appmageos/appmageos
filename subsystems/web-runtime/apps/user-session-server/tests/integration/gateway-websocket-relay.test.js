@@ -119,4 +119,64 @@ describe("gateway WebSocket to raw Unix relay", () => {
     expect(ws.closed).toBeNull();
     relay.close(ws);
   });
+
+  /** A relay whose connections take what `takes(connection, frame)` says; `connections[n].frames()` is what the runtime got whole. */
+  async function lossRig(takes) {
+    const connections = [];
+    const relay = new WebSocketRelay({ connector: async (_path, callbacks) => {
+      const connection = { callbacks, chunks: [], number: connections.length };
+      connection.frames = () => { const out = [], decoder = new RawFrameDecoder(value => out.push(JSON.parse(value))); decoder.push(Buffer.concat(connection.chunks)); return out; };
+      connections.push(connection);
+      return { end() {}, write(frame) {
+        const count = Math.min(frame.length, takes(connection, frame));
+        connection.chunks.push(Buffer.from(frame.subarray(0, count)));
+        return count;
+      } };
+    }});
+    const ws = fakeSocket({ identity: { uid: "1000", user: "ada", userId: "u-1", appId: "core", transportSocket: "/tmp/transport.sock" } });
+    await relay.open(ws);
+    const say = (frame) => relay.message(ws, JSON.stringify({ v: 1, ...frame }));
+    const reconnected = async () => { for (let i = 0; i < 100 && connections.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 20)); await new Promise(resolve => setTimeout(resolve, 5)); };
+    return { relay, ws, connections, say, reconnected, notes: () => ws.sent.map(m => JSON.parse(m)) };
+  }
+
+  test("a connection lost while it was full and had half a frame leaves nothing behind", async () => {
+    let full = false;
+    const { relay, ws, connections, say, reconnected, notes } = await lossRig((connection, frame) => (connection.number === 0 && full ? 7 : frame.length));
+    full = true;
+    say({ type: "event", topic: "half", data: 1 });
+    say({ type: "request", id: 1, method: "FilesRpc.append" });
+    say({ type: "event", topic: "whole", data: 2 });
+    connections[0].callbacks.close();
+    // Told to have failed: the first three frames. What comes now is for the new runtime.
+    expect(notes()).toEqual([{ v: 1, type: "gateway:upstream-lost", received: 3 }]);
+    say({ type: "request", id: 2, method: "FilesRpc.append" });
+    await reconnected();
+    // Nobody sends a drain for a connection that never was full.
+    expect(connections[1].frames().map(frame => frame.type === "request" ? `request ${frame.id}` : frame.topic || frame.type)).toEqual(["gateway:open", "whole", "request 2"]);
+    say({ type: "request", id: 3, method: "FilesRpc.list" });
+    expect(connections[1].frames().at(-1).id).toBe(3);
+    expect(ws.data.queueBytes).toBe(0);
+    relay.close(ws);
+  });
+
+  test("a connection lost before it took the identity gives the next one a single identity", async () => {
+    const { relay, ws, connections, say, reconnected } = await lossRig((connection, frame) => (connection.number === 0 ? 0 : frame.length));
+    say({ type: "event", topic: "whole", data: 1 });
+    connections[0].callbacks.close();
+    await reconnected();
+    expect(connections[1].frames().map(frame => frame.topic || frame.type)).toEqual(["gateway:open", "whole"]);
+    relay.close(ws);
+  });
+
+  test("half an answer of the lost runtime doesn't garble the first answer of the new one", async () => {
+    const { relay, ws, connections, reconnected, notes } = await lossRig((_connection, frame) => frame.length);
+    connections[0].callbacks.data(encodeFrame({ v: 1, type: "result", id: 1, result: "old" }).subarray(0, 9));
+    connections[0].callbacks.close();
+    await reconnected();
+    connections[1].callbacks.data(encodeFrame({ v: 1, type: "result", id: 2, result: "new" }));
+    expect(notes().filter(frame => frame.type === "result")).toEqual([{ v: 1, type: "result", id: 2, result: "new" }]);
+    expect(ws.closed).toBeNull();
+    relay.close(ws);
+  });
 });

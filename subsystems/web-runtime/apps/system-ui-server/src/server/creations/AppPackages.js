@@ -30,7 +30,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/p
 import { checkScopeFields, manifestScope } from "./AppScope.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { withFileLock, writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { savedOrInPlace, withFileLock, writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { isDeepStrictEqual } from "node:util";
 import { extractImage, keyIdOf, verifyBody, verifyPackage, verifyProvenance, verifyRotation } from "./AppImage.js";
 import { kernelVerity } from "./FsVerity.js";
@@ -288,10 +288,10 @@ export function checkPublisher(state, body, trust) {
  * Install (or update) a signed package file. The same version layout, data folder and rollback
  * for every kind of install; installPolicy decides: signature (unsigned only with policy.allowUnsigned), known-bad list,
  * system-id and id-squatting refusal, publisher key pinning, side-load source permission, no older version, and
- * "asks first when permissions grow" (policy.acceptPermissions).
+ * "asks first when permissions grow" (policy.acceptPermissions: the added ones the person agreed to).
  * @param {{ home: string, file: string, trust: string, grants?: string[], verified?: object,
  *   policy?: { allowUnsigned?: boolean, isSystemId?: (id: string) => boolean, knownBad?: object[],
- *     acceptPermissions?: boolean }, mounts?: object }} input
+ *     acceptPermissions?: string[] }, mounts?: object }} input
  */
 export async function installPackageFile(input) {
   const verified = input.verified || await verifyPackage(input.file);
@@ -388,8 +388,10 @@ async function installVerified({ home, file, trust, publicStore = false, grants 
   const currentManifest = state?.current ? await readJson(path.join(appsRoot(home), body.id, "versions", String(state.current), "app.json")).catch(() => null) : null;
   if (currentManifest) {
     const added = (manifest.permissions || []).filter((p) => !(currentManifest.permissions || []).includes(p));
-    if (added.length && !policy.acceptPermissions) {
-      throw problem("PERMISSIONS_ADDED", `This update asks for more than the installed version: ${added.join(", ")}. Ask the person, then install again accepting the new permissions.`, { added });
+    // A yes is for the permissions the person was shown. The version may have changed since: anything more is asked about again.
+    const agreed = Array.isArray(policy.acceptPermissions) ? policy.acceptPermissions : [];
+    if (added.some((permission) => !agreed.includes(permission))) {
+      throw problem("PERMISSIONS_ADDED", `This update asks for more than the installed version: ${added.join(", ")}. Ask the person about exactly these, then install again with acceptPermissions naming them.`, { added });
     }
   }
   const root = path.join(appsRoot(home), body.id);
@@ -443,14 +445,16 @@ async function installVerified({ home, file, trust, publicStore = false, grants 
     ...(repaired ? { previous: prior.previous ?? null, previousGeneration: prior.previousGeneration } : { previous: prior.current ?? null, previousGeneration: generationOf(prior) }),
     versions: [...prior.versions.filter((v) => v !== repaired), slot].slice(-KEEP_VERSIONS), grants: prior.grants || [], publisher, packageVersion: body.version,
     imageSha256: body.image.sha256, activePublisherKeyId: publisher?.keyId || null, updated: new Date().toISOString() };
-  await writeJsonAtomic(path.join(root, "state.json"), next);
+  // In place without the disk's confirmation: the app is installed, so its permissions are recorded. The older versions stay,
+  // a power cut can bring the earlier state.json back; the next installation clears them.
+  const confirmed = await savedOrInPlace(writeJsonAtomic(path.join(root, "state.json"), next));
   const permissions = await registerPermissions(gate, { first: !state, appId: body.id, name: manifest.name, trust, permissions: manifest.permissions });
-  for (const old of prior.versions.filter((v) => !next.versions.includes(v))) {
+  for (const old of confirmed ? prior.versions.filter((v) => !next.versions.includes(v)) : []) {
     await mounts?.unmount?.({ id: body.id, slot: old }).catch(() => {});
     await discardSlot(root, body.id, String(old), mounts);
   }
   return { app: { ...summary({ ...manifest, trust, version: slot }), packageVersion: body.version, publisher: publisher?.keyId || null, signed: verified.signed },
-    replaced: prior.current ?? null, dataFolder: data, dataKept: dataExisted, imageSize: body.image.size, ...(permissions ? { permissions } : {}) };
+    replaced: prior.current ?? null, dataFolder: data, dataKept: dataExisted, imageSize: body.image.size, ...(permissions ? { permissions } : {}), ...(confirmed ? {} : { notConfirmed: true }) };
 }
 
 /** True when an installed private image can no longer be opened (its fs-verity data is lost). */
@@ -538,9 +542,9 @@ export async function disablePackage({ home, id, reason = "", by = "person", mou
   const state = await readState(home, id);
   if (!state) throw problem("NOT_FOUND", `No installed app "${id}".`);
   const disabled = { reason: String(reason).slice(0, 400), by, at: new Date().toISOString() };
-  await writeJsonAtomic(path.join(appsRoot(home), id, "state.json"), { ...state, disabled });
+  const confirmed = await savedOrInPlace(writeJsonAtomic(path.join(appsRoot(home), id, "state.json"), { ...state, disabled }));
   for (const slot of state.versions) await mounts?.unmount?.({ id, slot }).catch(() => {});
-  return { id, name: state.name, disabled, dataKept: true, dataFolder: appDataFolder(home, id) };
+  return { id, name: state.name, disabled, dataKept: true, dataFolder: appDataFolder(home, id), ...(confirmed ? {} : { notConfirmed: true }) };
 }
 
 export async function enablePackage({ home, id }) {
@@ -548,8 +552,8 @@ export async function enablePackage({ home, id }) {
   if (!state) throw problem("NOT_FOUND", `No installed app "${id}".`);
   const next = { ...state };
   delete next.disabled;
-  await writeJsonAtomic(path.join(appsRoot(home), id, "state.json"), next);
-  return { id, enabled: true };
+  const confirmed = await savedOrInPlace(writeJsonAtomic(path.join(appsRoot(home), id, "state.json"), next));
+  return { id, enabled: true, ...(confirmed ? {} : { notConfirmed: true }) };
 }
 
 /** Point the app back at its previous version (its data folder is untouched). */
@@ -596,9 +600,9 @@ async function rollbackLocked({ home, id, mounts = null, gate = null, verity = k
   if (!isDeepStrictEqual(state.previousGeneration, generationOf(next))) {
     throw problem("BROKEN", "The previous installation no longer matches its recorded generation.");
   }
-  await writeJsonAtomic(path.join(appsRoot(home), id, "state.json"), next);
+  const confirmed = await savedOrInPlace(writeJsonAtomic(path.join(appsRoot(home), id, "state.json"), next));
   const permissions = await registerPermissions(gate, { first: false, appId: id, name: manifest.name, trust: next.trust, permissions: manifest.permissions });
-  return { id, current: next.current, previous: next.previous, ...(permissions ? { permissions } : {}) };
+  return { id, current: next.current, previous: next.previous, ...(permissions ? { permissions } : {}), ...(confirmed ? {} : { notConfirmed: true }) };
 }
 
 /**

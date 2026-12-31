@@ -140,7 +140,7 @@ class InhibitorTest(unittest.TestCase):
         source = MODULE.__loader__.get_source(MODULE.__name__) if hasattr(MODULE, "__loader__") else ""
         execute = source[source.index("def ExecutePlan"):source.index("def GetExecutionProgress") if "def GetExecutionProgress" in source[source.index("def ExecutePlan"):] else None]
         self.assertNotIn("threading.Thread", execute)
-        self.assertEqual(4, execute.count("self.start_execution("))
+        self.assertEqual(5, execute.count("self.start_execution("))
 
 
 if __name__ == "__main__":

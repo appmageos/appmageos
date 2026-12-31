@@ -6,5 +6,5 @@ Icon=appmage-browser
 Terminal=false
 Type=Application
 Categories=Network;WebBrowser;
-MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+MimeType=text/html;application/xhtml+xml;application/x-mimearchive;multipart/related;x-scheme-handler/http;x-scheme-handler/https;
 X-AppMage-Aliases=chrome;firefox;safari;edge;internet;web;browser;

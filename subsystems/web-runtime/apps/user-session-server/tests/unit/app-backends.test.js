@@ -144,13 +144,12 @@ test("equal local service names in different packages are isolated; duplicate RP
 
 test("explicit session background services use deferred startup, not eager greeter startup",async()=> {
   const f=await fixture();
-  const registry=new ServiceRegistry(); registry.registerService("Shared",class{});
+  const registry=new ServiceRegistry({owner:()=>({uid:1000,username:"ada"})}); registry.registerService("Shared",class{});
   try {
     registerApplicationBackends(registry,[{...f.app,backend:{...f.app.backend,startPolicy:"session"}}],{appsRoot:f.root,importer:f.importer});
     await registry.initialize({getContextManager:()=>f.context,getService:name=>registry.getService(name)});
     assert.equal(f.imports.length,0);
-    const getuid=process.getuid; process.getuid=()=>1000;
-    try {await registry.startDeferred();} finally {process.getuid=getuid;}
+    await registry.startDeferred();
     assert.equal(f.counts().initialized,1);
   } finally {await registry.destroy();await f.close();}
 });

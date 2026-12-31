@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Puts one thing on the Wayland clipboard in several types at once.
+
+wl-copy offers what it is given in one type. Copied files need more: the list of files that every
+program reads (text/uri-list), and the mark that says whether they were copied or cut, which file
+managers read from a type of their own. ClipboardService calls this for files; for everything else
+it uses wl-copy.
+
+Standard input: JSON {"offers": {"<type>": "<text>", ...}}. The command ends once the compositor has
+the clipboard; a process in the background answers the programs that paste, until something else is
+copied. It speaks the data-control protocol directly (ext_data_control_v1, or the older
+zwlr_data_control_v1 with the same messages), which needs no window and no focus.
+"""
+import json
+import os
+import signal
+import socket
+import struct
+import sys
+import threading
+
+MANAGERS = ("ext_data_control_manager_v1", "zwlr_data_control_manager_v1")
+ANSWER_SECONDS = 5
+MAX_TYPES = 16
+
+DISPLAY = 1
+REGISTRY, GLOBALS_DONE, SEAT, MANAGER, SOURCE, DEVICE, TAKEN = range(2, 9)
+
+
+class ClipboardError(Exception):
+    pass
+
+
+def text_argument(value):
+    data = value.encode() + b"\0"
+    return struct.pack("=I", len(data)) + data + b"\0" * (-len(data) % 4)
+
+
+def read_text(data, at):
+    size = struct.unpack_from("=I", data, at)[0]
+    return data[at + 4:at + 4 + size - 1].decode("utf-8", "replace"), at + 4 + size + (-size % 4)
+
+
+class Clipboard:
+    def __init__(self, connection, offers):
+        self.connection = connection
+        self.offers = offers
+        self.pending = b""
+        self.fds = []
+        self.globals = {}
+        self.done = set()
+        self.cancelled = False
+
+    def send(self, target, opcode, payload=b""):
+        self.connection.sendall(struct.pack("=II", target, (len(payload) + 8) << 16 | opcode) + payload)
+
+    def messages(self):
+        """The next messages of the compositor; [] at the end of the connection."""
+        while True:
+            found = []
+            while len(self.pending) >= 8:
+                target, word = struct.unpack_from("=II", self.pending)
+                size = word >> 16
+                if size < 8:
+                    raise ClipboardError("The compositor's answer makes no sense")
+                if len(self.pending) < size:
+                    break
+                found.append((target, word & 0xFFFF, self.pending[8:size]))
+                self.pending = self.pending[size:]
+            if found:
+                return found
+            data, fds, _flags, _address = socket.recv_fds(self.connection, 65536, 28)
+            self.fds += fds
+            if not data:
+                return []
+            self.pending += data
+
+    def handle(self, target, opcode, payload):
+        if target == DISPLAY and opcode == 0:  # error
+            raise ClipboardError(read_text(payload, 8)[0])
+        if target == REGISTRY and opcode == 0:  # global
+            name = struct.unpack_from("=I", payload)[0]
+            interface, _end = read_text(payload, 4)
+            self.globals.setdefault(interface, name)
+        elif target in (GLOBALS_DONE, TAKEN) and opcode == 0:
+            self.done.add(target)
+        elif target == DEVICE and opcode == 0:  # data_offer: what is on the clipboard now; not needed here
+            self.send(struct.unpack_from("=I", payload)[0], 1)
+        elif target == SOURCE and opcode == 0:  # send
+            kind, _end = read_text(payload, 0)
+            if self.fds:
+                # Each reader in its own thread: a slow or stuck one never holds up another.
+                threading.Thread(target=answer, args=(self.fds.pop(0), self.offers.get(kind, b"")), daemon=True).start()
+        elif target == SOURCE and opcode == 1:  # cancelled: something else was copied
+            self.cancelled = True
+
+    def wait_for(self, callback):
+        while callback not in self.done:
+            messages = self.messages()
+            if not messages:
+                raise ClipboardError("The compositor closed the connection")
+            for message in messages:
+                self.handle(*message)
+
+    def bind(self, interface, new_id):
+        self.send(REGISTRY, 0, struct.pack("=I", self.globals[interface]) + text_argument(interface) + struct.pack("=II", 1, new_id))
+
+    def take(self):
+        self.send(DISPLAY, 1, struct.pack("=I", REGISTRY))
+        self.send(DISPLAY, 0, struct.pack("=I", GLOBALS_DONE))
+        self.wait_for(GLOBALS_DONE)
+        manager = next((name for name in MANAGERS if name in self.globals), None)
+        if manager is None or "wl_seat" not in self.globals:
+            raise ClipboardError("The compositor has no clipboard control")
+        self.bind("wl_seat", SEAT)
+        self.bind(manager, MANAGER)
+        self.send(MANAGER, 0, struct.pack("=I", SOURCE))
+        for kind in self.offers:
+            self.send(SOURCE, 0, text_argument(kind))
+        self.send(MANAGER, 1, struct.pack("=II", DEVICE, SEAT))
+        self.send(DEVICE, 0, struct.pack("=I", SOURCE))
+        self.send(DISPLAY, 0, struct.pack("=I", TAKEN))
+        self.wait_for(TAKEN)
+
+    def serve(self):
+        while not self.cancelled:
+            messages = self.messages()
+            if not messages:
+                return
+            for message in messages:
+                self.handle(*message)
+
+
+def answer(fd, data):
+    try:
+        with os.fdopen(fd, "wb") as pipe:
+            pipe.write(data)
+    except OSError:
+        pass  # the program that asked has gone
+
+
+def socket_path(environ):
+    name = environ.get("WAYLAND_DISPLAY") or "wayland-0"
+    return name if name.startswith("/") else os.path.join(environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", name)
+
+
+def read_offers(stream):
+    offers = json.load(stream).get("offers")
+    if not isinstance(offers, dict) or not 0 < len(offers) <= MAX_TYPES or not all(isinstance(v, str) for v in offers.values()):
+        raise ClipboardError("Give between one and sixteen types with their text")
+    return {kind: value.encode() for kind, value in offers.items()}
+
+
+def hold(offers, told):
+    """In the background: takes the clipboard, says so on TOLD ("" or what went wrong), and answers until it is over."""
+    try:
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.settimeout(ANSWER_SECONDS)
+        connection.connect(socket_path(os.environ))
+        clipboard = Clipboard(connection, offers)
+        clipboard.take()
+    except (ClipboardError, OSError, ValueError, struct.error) as error:
+        os.write(told, f"1{error}".encode())
+        return
+    os.setsid()
+    os.chdir("/")
+    nothing = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(nothing, fd)
+    os.write(told, b"0")
+    os.close(told)
+    connection.settimeout(None)
+    try:
+        clipboard.serve()
+    except (ClipboardError, OSError, struct.error):
+        pass
+    # A program that still reads gets the rest; the threads end with the process.
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread():
+            thread.join(ANSWER_SECONDS)
+
+
+def main():
+    try:
+        offers = read_offers(sys.stdin)
+    except (ClipboardError, ValueError, AttributeError) as error:
+        print(f"appmage-clipboard-offer: {error}", file=sys.stderr)
+        return 1
+    # The process that answers is the one that takes the clipboard: a program may ask in the same moment, and an
+    # answer begun here would be cut off when this process ends.
+    hears, told = os.pipe()
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    if not os.fork():
+        os.close(hears)
+        try:
+            hold(offers, told)
+        finally:
+            os._exit(0)
+    os.close(told)
+    with os.fdopen(hears, "rb") as pipe:
+        outcome = pipe.read().decode("utf-8", "replace")
+    if outcome == "0":
+        return 0
+    print(f"appmage-clipboard-offer: {outcome[1:] or 'The clipboard could not be taken'}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

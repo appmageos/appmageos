@@ -26,12 +26,12 @@ test("OsBrowserApp source wires modular atomic components via OsBrowserBus", () 
   assert.match(source, /placement: "bottom-start"/);
   assert.match(source, /browserPanelIntent/);
   assert.match(source, /superseded-before-visible/);
-  assert.match(source, /requestAnimationFrame\(\(\) => this\.omniboxComponent\?\.focusAndSelect/);
+  assert.match(source, /requestAnimationFrame\(\(\) => \{ if \(this\.activeTabId === tabId\) this\.omniboxComponent\?\.focusForTyping/);
   assert.match(source, /ctrl && e\.shiftKey && key === "r"/);
   assert.match(source, /this\.bus\.reload\(this\.activeTabId, true\)/);
   assert.match(source, /async clearBrowsingData\(payload = \{\}\)/);
   assert.match(source, /removeItem\("appmage\.browser\.recentlyClosed"\)/);
-  assert.match(source, /removeItem\("appmage\.browser\.session"\)/);
+  assert.match(source, /this\.sessions\.clear\(\)/);
   assert.match(source, /appmage\.browser\.preferences/);
   assert.match(source, /appmage\.browser\.bookmarks/);
   assert.match(source, /oba-private-badge/);

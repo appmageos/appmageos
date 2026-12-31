@@ -172,6 +172,17 @@ export function createTranslator(catalog = {}) {
   return (key, vars = {}) => String(Object.hasOwn(catalog, key) ? catalog[key] : key).replace(/\{(\w+)\}/gu, (m, name) => (vars[name] !== undefined ? String(vars[name]) : m));
 }
 
+/** How often a window with unsaved work repeats that to the session (its lease is ten minutes). */
+const UNSAVED_RENEW_MS = 60_000;
+// The close question's own words: every app shows it, so no app has to translate it.
+const UNSAVED_WORDS = {
+  en: { title: "Save changes?", one: "“{name}” has unsaved changes. Save them first?", many: "{count} items have unsaved changes. Save them first?", save: "Save", all: "Save All", discard: "Don't Save", cancel: "Cancel", failed: "“{name}” could not be saved. Your changes are still here." },
+  es: { title: "¿Guardar los cambios?", one: "«{name}» tiene cambios sin guardar. ¿Quieres guardarlos primero?", many: "{count} elementos tienen cambios sin guardar. ¿Quieres guardarlos primero?", save: "Guardar", all: "Guardar todo", discard: "No guardar", cancel: "Cancelar", failed: "No se pudo guardar «{name}». Tus cambios siguen aquí." },
+  ar: { title: "هل تريد حفظ التغييرات؟", one: "في «{name}» تغييرات غير محفوظة. هل تريد حفظها أولاً؟", many: "عدد العناصر التي فيها تغييرات غير محفوظة: {count}. هل تريد حفظها أولاً؟", save: "حفظ", all: "حفظ الكل", discard: "عدم الحفظ", cancel: "إلغاء", failed: "تعذّر حفظ «{name}». تغييراتك ما زالت هنا." },
+  ta: { title: "மாற்றங்களைச் சேமிக்கவா?", one: "“{name}” இல் சேமிக்காத மாற்றங்கள் உள்ளன. முதலில் சேமிக்கவா?", many: "{count} உருப்படிகளில் சேமிக்காத மாற்றங்கள் உள்ளன. முதலில் சேமிக்கவா?", save: "சேமி", all: "அனைத்தையும் சேமி", discard: "சேமிக்க வேண்டாம்", cancel: "ரத்துசெய்", failed: "“{name}” ஐச் சேமிக்க முடியவில்லை. உங்கள் மாற்றங்கள் இங்கேயே உள்ளன." },
+  hi: { title: "बदलाव सहेजें?", one: "“{name}” में बिना सहेजे बदलाव हैं। पहले उन्हें सहेजें?", many: "{count} आइटम में बिना सहेजे बदलाव हैं। पहले उन्हें सहेजें?", save: "सहेजें", all: "सभी सहेजें", discard: "न सहेजें", cancel: "रद्द करें", failed: "“{name}” सहेजा नहीं जा सका। आपके बदलाव अभी भी यहीं हैं।" },
+};
+
 /** Languages to try, most specific first, ending in English: "pt-BR" -> ["pt-BR", "pt", "en"]. */
 export function languageChain(language = "en") {
   const out = [];
@@ -456,6 +467,12 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
   #capabilities = new Map();
   #states = new Map();
   #messages = createTranslator();
+  #closeQuestion = null;
+  #unsavedLabel = null;
+  #unsavedReported = null;
+  #unsavedTimer = null;
+  #unsavedSending = Promise.resolve();
+  #windowId = crypto.randomUUID().slice(0, 18);
   #language = "en";
   #tabs = null;
   #cleanups = [];
@@ -505,6 +522,7 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
   }
 
   disconnectedCallback() {
+    this.#tellSession(null);
     for (const cleanup of this.#cleanups.splice(0)) { try { cleanup(); } catch {} }
     for (const [, cap] of this.#capabilities) cap.wrapper[BOUND] = null;
   }
@@ -517,7 +535,40 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
   createTab() { return { title: this.t("New tab"), state: {} }; }
   /** Extra menu groups: [{ items: [{ labelKey, commandId, input, hint }] }]. */
   menuItems() { return []; }
-  /** Save work before the window closes. */
+  /** What would be lost if the window closed now: [{ id, title }]. With this and saveUnsavedWork()
+   *  the shell asks Save / Don't Save / Cancel before every close, however it was asked for. */
+  unsavedWork() { return []; }
+  /** Stores one entry of unsavedWork(); return true only when it is really stored. */
+  async saveUnsavedWork() { return false; }
+  /** Call when unsavedWork() may answer differently. The window and the session hear of it: a log
+   *  out, restart, shutdown or update names the unsaved work to the person first. */
+  unsavedWorkChanged() {
+    const items = this.#unsaved();
+    window.AppMageWindow?.control?.("set-unsaved", { unsaved: items.length > 0 });
+    this.#tellSession(items.length ? items.map((item) => String(item.title || "").trim()).filter(Boolean).join(", ").slice(0, 160) || this.appName : null);
+  }
+
+  #tellSession(label) {
+    if (label === this.#unsavedLabel) return;
+    this.#unsavedLabel = label;
+    clearInterval(this.#unsavedTimer);
+    // The session holds it as a lease: a window that crashed must not be named for ever.
+    if (label) this.#unsavedTimer = setInterval(() => this.#reportUnsaved(), UNSAVED_RENEW_MS);
+    this.#reportUnsaved();
+  }
+
+  /** In order, and always the newest state: a late "unsaved" never overtakes "saved". */
+  #reportUnsaved() {
+    this.#unsavedSending = this.#unsavedSending.then(async () => {
+      const label = this.#unsavedLabel;
+      if (label === null && this.#unsavedReported === null) return;
+      try {
+        await appmage.rpc("SessionEndRpc.appUnsaved", { appId: await appmage.appId(), windowId: this.#windowId, ...(label ? { label } : {}) }, { keepalive: true });
+        this.#unsavedReported = label;
+      } catch (error) { this.log.warn("the session was not told about unsaved work", error); }
+    });
+  }
+  /** Last thing before the window closes. Return false to keep it open. */
   async beforeClose() {}
   /** Show a named scene for the store's screenshots (app.json "screenshots"). */
   async showScene() {}
@@ -641,7 +692,7 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
       const verdict = await m.verify.call(this, input, result);
       const passed = typeof verdict === "object" ? verdict?.passed === true : verdict === true;
       if (!passed) throw Object.assign(new Error(`"${id}" ran but its result could not be confirmed.`), { code: "VERIFICATION_FAILED", result });
-      return { ok: true, verified: true, result };
+      return { ok: true, verified: true, ...(verdict?.pending === true ? { pending: true } : {}), result };
     }
     return { ok: true, verified: false, result };
   }
@@ -743,7 +794,7 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
     return this.#dialog({ title: title ?? this.t(titleKey || ""), field: { label: this.t(labelKey || titleKey || ""), value, type }, confirm: this.t(confirmKey), cancel: this.t(cancelKey) });
   }
 
-  #dialog({ title, message = "", field, confirm, cancel, danger }) {
+  #dialog({ title, message = "", field, confirm, cancel, danger, discard = "" }) {
     return new Promise((resolve) => {
       const backdrop = document.createElement("div");
       backdrop.className = "oas-dialog-backdrop";
@@ -752,6 +803,7 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
         <h2 id="${titleId}">${title}</h2>${message ? html`<p>${message}</p>` : ""}
         ${field ? html`<label class="app-field">${field.label}<input name="value" type="${field.type}" value="${field.value}"></label>` : ""}
         <div class="oas-dialog-actions"><button type="button" class="app-button" data-act="cancel">${cancel}</button>
+        ${discard ? html`<button type="button" class="app-button" data-act="discard" data-variant="danger">${discard}</button>` : ""}
         <button type="button" class="app-button" data-act="ok" data-variant="${danger ? "danger" : "primary"}">${confirm}</button></div></div>`.text;
       const previous = this.shadowRoot.activeElement;
       const done = (ok) => {
@@ -759,7 +811,7 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
         previous?.focus?.();
         resolve(field ? (ok ? backdrop.querySelector("input").value : null) : ok);
       };
-      backdrop.addEventListener("click", (e) => { if (e.target === backdrop) done(false); const act = e.target.closest?.("[data-act]")?.dataset.act; if (act) done(act === "ok"); });
+      backdrop.addEventListener("click", (e) => { if (e.target === backdrop) done(false); const act = e.target.closest?.("[data-act]")?.dataset.act; if (act) done(act === "discard" ? "discard" : act === "ok"); });
       backdrop.addEventListener("keydown", (e) => {
         if (e.key === "Escape") { e.preventDefault(); done(false); }
         else if (e.key === "Enter" && field) { e.preventDefault(); done(true); }
@@ -896,11 +948,51 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
 
   /** minimize | toggle-maximize | close, through the window's own bridge (no privileged API). */
   async windowControl(action) {
-    if (action === "close") {
-      try { await this.beforeClose(); } catch (error) { this.log.error("beforeClose failed", error); }
-      if (window.AppMageWindow?.close) return window.AppMageWindow.close();
+    if (action !== "close") return window.AppMageWindow?.control?.(action);
+    if (!(await this.confirmClose())) return undefined;
+    return window.AppMageWindow?.control?.("close", { confirmed: true });
+  }
+
+  #unsaved() {
+    try { return this.unsavedWork() || []; }
+    catch (error) { this.log.error("unsavedWork failed; the window stays open", error); return [{ id: "unknown", title: this.appName }]; }
+  }
+
+  /** May the window close? The shell's window buttons and the OS (Alt+F4, the dock, the Assistant)
+   *  all ask this; one question at a time, and only "Don't Save" gives work up. */
+  confirmClose() {
+    this.#closeQuestion ||= this.#confirmClose()
+      .catch((error) => { this.log.error("the close question failed; the window stays open", error); return false; })
+      .finally(() => { this.#closeQuestion = null; });
+    return this.#closeQuestion;
+  }
+
+  async #confirmClose() {
+    const items = this.#unsaved();
+    if (items.length) {
+      window.AppMageWindow?.control?.("close-question-open");
+      const words = UNSAVED_WORDS[String(this.#language).split("-")[0]] || UNSAVED_WORDS.en;
+      const say = (text, vars) => createTranslator()(text, vars);
+      const one = items.length === 1;
+      const answer = await this.#dialog({ title: words.title, message: one ? say(words.one, { name: items[0].title }) : say(words.many, { count: items.length }),
+        confirm: one ? words.save : words.all, discard: words.discard, cancel: words.cancel });
+      if (answer !== true && answer !== "discard") return false;
+      if (answer === true) {
+        for (const item of items) {
+          let saved = false;
+          try { saved = (await this.saveUnsavedWork(item)) === true; } catch (error) { this.log.error("saving before closing failed", error); }
+          if (!saved) { this.toast(say(words.failed, { name: item.title }), { tone: "error" }); return false; }
+        }
+        if (this.#unsaved().length) return false; // changed again while it was being saved
+      }
     }
-    window.AppMageWindow?.control?.(action);
+    if ((await this.beforeClose()) === false) return false;
+    if (items.length) {
+      // The person let it go or it is saved: the session must not name it once the window is gone.
+      this.#tellSession(null);
+      await Promise.race([this.#unsavedSending, new Promise((resolve) => setTimeout(resolve, 500))]);
+    }
+    return true;
   }
 
   toggleMenu(open) {
@@ -939,7 +1031,13 @@ export class AppShell extends (globalThis.HTMLElement || class {}) {
     on("network", ({ online }) => { this.online = online; this.#root.querySelector(".oas-offline").hidden = online; this.onNetworkChange(online); });
     on("locale", async ({ language }) => { await this.#loadMessages(language); this.#root.remove(); this.#root = this.#buildChrome(); this.shadowRoot.append(this.#root); await this.render(); });
     on("theme", () => this.#placeControls());
-    on("lifecycle", ({ phase }) => { if (phase === "before-close") this.beforeClose().catch((error) => this.log.error("beforeClose failed", error)); });
+    // The page can also go without a close (a log out, a shutdown): the last chance to save state.
+    on("lifecycle", ({ phase }) => { if (phase === "before-close") Promise.resolve().then(() => this.beforeClose()).catch((error) => this.log.error("beforeClose failed", error)); });
+    // The OS asks here before it closes the window (close_guard.rs).
+    const confirmClose = () => this.confirmClose();
+    window.__appmageConfirmClose = confirmClose;
+    this.#cleanups.push(() => { if (window.__appmageConfirmClose === confirmClose) delete window.__appmageConfirmClose; });
+    this.unsavedWorkChanged();
     const offMax = window.AppMageWindow?.onMaximizeChange?.((maximized) => {
       const button = this.#root?.querySelector("[data-action=toggle-maximize]");
       if (!button) return;

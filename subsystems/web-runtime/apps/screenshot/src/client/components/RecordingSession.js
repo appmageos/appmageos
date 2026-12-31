@@ -1,7 +1,9 @@
 import { DesktopComponentBase, command, state, contractError } from "@appmage/app-sdk/component";
+import { cleanSound } from "../SoundLevel.js";
 
 const STATES = new Set(["idle", "recording", "paused", "finalizing", "finished", "failed", "unknown", "starting"]);
 const ACTIVE = new Set(["recording", "paused"]);
+const SOUND_EVERY_MS = 250;
 
 function cleanState(value, now = Date.now()) {
   const recording = ACTIVE.has(value?.state);
@@ -28,12 +30,12 @@ export function recordedMs(snapshot, now = Date.now()) {
 export class RecordingSession extends DesktopComponentBase {
   recordingState = state({
     id: "screenshot.recording.state",
-    description: "The user's recording status (recording, paused, finished ...), its opaque identity and the recorded time so far; errors and paths appear only in this explicit state query.",
+    description: "The user's recording status (recording, paused, finished ...), its opaque identity and the recorded time so far; sound is how loud each recorded source is (peakDb, null: nothing heard now) and for how many seconds it has been silent, so it answers whether the microphone is heard; errors and paths appear only in this explicit state query.",
     subscribe(notify) { return this.subscribe(notify); }
-  }, function () { return { ...this.snapshot(), recordedMs: recordedMs(this.snapshot()) }; });
+  }, function () { return { ...this.snapshot(), recordedMs: recordedMs(this.snapshot()), sound: this.sound }; });
 
   refreshRecording = command({
-    id: "screenshot.recording.refresh", risk: "local-write",
+    id: "screenshot.recording.refresh", risk: "read",
     description: "Read authoritative recording status from the backend and update the recording UI state.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
     verify(_input, result) { return { passed: Boolean(result?.state), state: result?.state || null, recordingId: result?.recordingId || null }; }
@@ -93,6 +95,8 @@ export class RecordingSession extends DesktopComponentBase {
     super(config);
     this._recordingState = cleanState({ state: "idle" });
     this.subscribers = new Set();
+    this.sound = [];
+    this.soundListeners = new Set();
     this.finished = null;
   }
 
@@ -115,6 +119,37 @@ export class RecordingSession extends DesktopComponentBase {
     if (this._componentDisposed) return;
     this._recordingState = cleanState(next);
     for (const listener of [...this.subscribers]) listener(this.snapshot());
+    this.followSound();
+  }
+
+  /** The sound bars: told apart from the state, which changes a few times and not a few times a second. */
+  subscribeSound(listener) { this.soundListeners.add(listener); return () => this.soundListeners.delete(listener); }
+
+  setSound(sound) {
+    this.sound = cleanSound(sound);
+    for (const listener of [...this.soundListeners]) listener(this.sound);
+  }
+
+  /** While recording, asks how loud it is; a recording without sound is asked once. */
+  followSound() {
+    const recording = this._recordingState.state === "recording" ? this._recordingState.recordingId : null;
+    if (recording === this._soundFor) return;
+    this._soundFor = recording;
+    clearTimeout(this._soundTimer);
+    if (this.sound.length) this.setSound([]);
+    if (!recording) return;
+    const ask = async () => {
+      const status = await this.rpc("SystemRpc.getScreencastStatus").catch(error => {
+        this.log.debug("Sound levels unavailable", { code: error?.code });
+        return null;
+      });
+      if (this._soundFor !== recording || this._componentDisposed) return;
+      this.setSound(status?.sound);
+      if (this.sound.length || !status) this._soundTimer = setTimeout(ask, status ? SOUND_EVERY_MS : 2000);
+      this._soundTimer?.unref?.();
+    };
+    this._soundTimer = setTimeout(ask, SOUND_EVERY_MS);
+    this._soundTimer?.unref?.();
   }
 
   onStarted(data = {}) {
@@ -177,7 +212,10 @@ export class RecordingSession extends DesktopComponentBase {
       this._socket.off("screencast-paused", this._onPausedEvent);
       this._socket.off("screencast-resumed", this._onResumedEvent);
     }
+    clearTimeout(this._soundTimer);
+    this._soundFor = undefined;
     super.destroy();
     this.subscribers.clear();
+    this.soundListeners.clear();
   }
 }

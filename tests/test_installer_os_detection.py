@@ -46,6 +46,11 @@ class DetectPartitionOsTest(unittest.TestCase):
                 MODULE.detect_partition_os({"fstype": fstype, "parttype": "8300", "path": "/dev/vda2"})
             self.assertIn(option, run.call_args_list[0].args[0][2].split(","), fstype)
 
+    def test_a_file_system_without_known_options_is_not_mounted(self):
+        with mock.patch.object(MODULE.subprocess, "run") as run:
+            self.assertIsNone(MODULE.detect_linux_os("/dev/vda2", "bcachefs"))
+        run.assert_not_called()
+
     def test_unrecognized_filesystem_is_not_identified(self):
         child = {"fstype": "swap", "parttype": "8200", "path": "/dev/vda4"}
         self.assertIsNone(MODULE.detect_partition_os(child))
@@ -101,14 +106,14 @@ class DetectLinuxOsTest(unittest.TestCase):
                     return_value='PRETTY_NAME="Ubuntu 22.04 LTS"\nNAME="Ubuntu"\n',
                 ), \
                 mock.patch.object(MODULE.os, "rmdir"):
-            result = MODULE.detect_linux_os("/dev/vda2")
+            result = MODULE.detect_linux_os("/dev/vda2", "ext4")
         self.assertEqual(result, {"name": "Ubuntu 22.04 LTS", "kind": "linux", "confidence": "high"})
 
     def test_mount_failure_returns_none(self):
         with mock.patch.object(MODULE.subprocess, "run", return_value=_completed(32)), \
                 mock.patch.object(MODULE.tempfile, "mkdtemp", return_value="/tmp/appmage-osdetect-y"), \
                 mock.patch.object(MODULE.os, "rmdir"):
-            result = MODULE.detect_linux_os("/dev/vda2")
+            result = MODULE.detect_linux_os("/dev/vda2", "ext4")
         self.assertIsNone(result)
 
 

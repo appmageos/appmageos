@@ -1,17 +1,21 @@
+import { newEventMinutes } from "../CalendarStateStore.js";
 import { esc, safeUrl, safeColor } from "../escape.js";
-import { appDialogs } from "@appmage/app-sdk/component";
-import { RecurringEditScopeDialog } from "./RecurringEditScopeDialog.js";
+import { moveOccurrence } from "../move-event.js";
+import { daysBetween, eventDays, eventSpan, isoLocalDate } from "../dates.js";
 export class CalendarMonthView {
   /**
    * The timing for dropping an occurrence on a day (docs/usage.md, Repeating events: drag). A timed event keeps its local time of
    * day and length; an all-day event keeps its length in days. Dates in the grid are local, so the time is set in local time.
    */
-  static movePayload(occ, targetDate) {
-    const [y, m, d] = String(targetDate).split("-").map(Number);
+  static movePayload(occ, targetDate, grabbedDay = null) {
+    // A longer event can be taken by any of its days: that day lands on the target.
+    const span = eventSpan(occ);
+    const into = grabbedDay && span ? Math.max(0, daysBetween(span.first, grabbedDay)) : 0;
+    const [y, m, day] = String(targetDate).split("-").map(Number), d = day - into;
     if (occ.allDay) {
       const days = Math.max(0, Math.round((Date.parse(`${occ.endDate || occ.startDate}T00:00:00Z`) - Date.parse(`${occ.startDate}T00:00:00Z`)) / 86_400_000));
       const end = new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-      return { eventId: occ.id, allDay: true, start: targetDate, end };
+      return { eventId: occ.id, allDay: true, start: new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10), end };
     }
     const start = new Date(occ.startAtUtc);
     const durationMs = new Date(occ.endAtUtc).getTime() - start.getTime();
@@ -24,6 +28,7 @@ export class CalendarMonthView {
     this.container = null;
     this._lastRenderKey = "";
   }
+  t(key, params) { return this.store?.t?.(key, params) ?? key; }
   mount(parentEl) {
     this.container = parentEl;
     this.render(this.store.state);
@@ -38,8 +43,7 @@ export class CalendarMonthView {
     // First day of grid
     const firstDayOfMonth = new Date(year, month, 1);
     const dayOffset = (firstDayOfMonth.getDay() - firstDayOfWeek + 7) % 7;
-    const gridStart = new Date(firstDayOfMonth.getTime() - (dayOffset * 24 * 60 * 60 * 1000));
-    gridStart.setHours(0, 0, 0, 0);
+    const gridStart = new Date(year, month, 1 - dayOffset);
     const activeLang = this.store?.appClient?.tx?.currentLanguage || (typeof document !== "undefined" ? document.documentElement.lang : "en") || "en";
     const baseDays = firstDayOfWeek === 1
       ? [1, 2, 3, 4, 5, 6, 0]
@@ -48,22 +52,14 @@ export class CalendarMonthView {
       const sample = new Date(1970, 0, 4 + d, 12, 0, 0);
       return sample.toLocaleDateString(activeLang, { weekday: "short" });
     });
-    // Group occurrences by local date YYYY-MM-DD
+    // Occurrences by local date: a longer one stands on each of its days
     const eventsByDate = new Map();
+    const gridFirst = isoLocalDate(gridStart), gridLast = isoLocalDate(new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + 41));
     for (const occ of occurrences) {
-      let dateKey = null;
-      if (occ.allDay && occ.startDate) {
-        dateKey = occ.startDate.slice(0, 10);
-      } else if (occ.startAtUtc) {
-        const d = new Date(occ.startAtUtc);
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, "0");
-        const day = String(d.getDate()).padStart(2, "0");
-        dateKey = `${y}-${m}-${day}`;
+      for (const dateKey of eventDays(occ, gridFirst, gridLast)) {
+        if (!eventsByDate.has(dateKey)) eventsByDate.set(dateKey, []);
+        eventsByDate.get(dateKey).push(occ);
       }
-      if (!dateKey) continue;
-      if (!eventsByDate.has(dateKey)) eventsByDate.set(dateKey, []);
-      eventsByDate.get(dateKey).push(occ);
     }
     const toDateKey = (d) => {
       const y = d.getFullYear();
@@ -75,7 +71,7 @@ export class CalendarMonthView {
     const selectedDateStr = toDateKey(new Date(currentDate));
     const cells = [];
     for (let i = 0; i < 42; i++) {
-      const cellDate = new Date(gridStart.getTime() + (i * 24 * 60 * 60 * 1000));
+      const cellDate = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
       const cellDateStr = toDateKey(cellDate);
       const isCurrentMonth = cellDate.getMonth() === month;
       const isToday = cellDateStr === todayStr;
@@ -88,15 +84,16 @@ export class CalendarMonthView {
         const cal = calMap.get(evt.calendarId);
         const color = safeColor(cal?.color);
         const isSelectedEvt = (evt.occurrenceId || evt.id) === selectedOccurrenceId;
-        const timeStr = !evt.allDay && evt.startAtUtc ? new Date(evt.startAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: !state.use24h }) : "";
+        const begins = eventSpan(evt).first === cellDateStr; // the time stands on the first day only
+        const timeStr = !evt.allDay && begins ? new Date(evt.startAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: !state.use24h }) : "";
         return `
           <div class="calendar-event-chip ${evt.allDay ? 'all-day' : ''} ${isSelectedEvt ? 'selected' : ''}" 
                data-event-id="${esc(evt.occurrenceId || evt.id)}"
-               style="${esc(evt.allDay ? `background-color: ${color}; color: var(--os-on-color);` : `border-left-color: ${color};`)}"
+               style="${esc(evt.allDay ? `background-color: ${color}; color: var(--os-on-color);` : `border-inline-start-color: ${color};`)}"
                draggable="true">
             ${!evt.allDay ? `<span class="chip-color-dot" style="background-color: ${esc(color)};"></span>` : ''}
             ${timeStr ? `<span class="chip-time">${esc(timeStr)}</span>` : ''}
-            <span class="chip-title">${esc(evt.title || "(Untitled)")}</span>
+            <span class="chip-title" ${evt.title ? "data-i18n-skip" : ""}>${esc(evt.title || this.t("(Untitled)"))}</span>
             ${evt.conference?.joinUrl ? `<i class="bi bi-camera-video-fill" style="font-size:calc(var(--os-text-base) * 0.643); margin-inline-start:auto; opacity:0.85;"></i>` : ''}
           </div>
         `;
@@ -142,6 +139,7 @@ export class CalendarMonthView {
       chip.ondragstart = (e) => {
         const eventId = chip.getAttribute("data-event-id");
         e.dataTransfer.setData("text/plain", eventId);
+        this._grabbed = { eventId, day: chip.closest?.(".month-grid-cell")?.getAttribute("data-date") || null };
       };
     });
     // Click cell to quick create
@@ -152,7 +150,7 @@ export class CalendarMonthView {
         if (dateStr && this.callbacks.onQuickCreate) {
           const [y, m, d] = dateStr.split("-").map(Number);
           const startDateObj = new Date(y, m - 1, d, 9, 0, 0);
-          const endDateObj = new Date(y, m - 1, d, 10, 0, 0);
+          const endDateObj = new Date(startDateObj.getTime() + newEventMinutes(this.store.state) * 60_000);
           this.callbacks.onQuickCreate({
             startDate: dateStr,
             endDate: dateStr,
@@ -170,35 +168,7 @@ export class CalendarMonthView {
         const targetDate = cell.getAttribute("data-date");
         const occ = this.store.state.occurrences.find(o => (o.occurrenceId || o.id) === eventId);
         if (!occ || !targetDate) return;
-
-        const cal = this.store.state.calendars.find(c => c.id === occ.calendarId);
-        const isRemote = cal?.providerType !== "local";
-
-        const performMove = async (scope, acknowledgeRemoteWrite) => {
-          const updatePayload = { ...CalendarMonthView.movePayload(occ, targetDate), scope, acknowledgeRemoteWrite, notifyAttendees: "none" };
-          await this.store.run("calendar.event.update", updatePayload);
-        };
-
-        const handleScope = async (scope) => {
-          if (isRemote) {
-            // The OS dialog, awaited (never WebKit's stock confirm). Plain text: the dialog escapes it.
-            const ok = await appDialogs.confirm("Move \"{title}\" and sync changes to {calendar}?", {
-              title: "Move event",
-              vars: { title: occ.title || appDialogs.t("event"), calendar: cal?.name || appDialogs.t("remote calendar") },
-              labels: { primary: "Move", secondary: "Cancel" },
-            });
-            if (!ok) return;
-          }
-          await performMove(scope, isRemote);
-        };
-
-        if (occ.isRecurringMaster || occ.isOccurrence) {
-          RecurringEditScopeDialog.show("Move", (scope) => {
-            handleScope(scope);
-          });
-        } else {
-          handleScope("event");
-        }
+        await moveOccurrence(this.store, occ, CalendarMonthView.movePayload(occ, targetDate, this._grabbed?.eventId === eventId ? this._grabbed.day : null));
       };
     });
     // Overflow popover
@@ -222,19 +192,19 @@ export class CalendarMonthView {
     const calMap = new Map(this.store.state.calendars.map(c => [c.id, c]));
     popover.innerHTML = `
       <div class="popover-header">
-        <span>${new Date(dateStr).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</span>
+        <span>${new Date(`${dateStr}T12:00:00`).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</span>
         <button class="icon-btn-sm btn-close-popover">✕</button>
       </div>
       <div class="popover-events-list">
         ${dayEvents.map(evt => {
           const cal = calMap.get(evt.calendarId);
           const color = safeColor(cal?.color);
-          const timeStr = !evt.allDay && evt.startAtUtc ? new Date(evt.startAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "All Day";
+          const timeStr = !evt.allDay && evt.startAtUtc ? new Date(evt.startAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: !this.store.state.use24h }) : (this.store.t?.("All Day") ?? "All Day");
           return `
             <div class="popover-event-item" data-event-id="${esc(evt.occurrenceId || evt.id)}">
               <span class="chip-color-dot" style="background-color: ${esc(color)};"></span>
               <span class="chip-time">${esc(timeStr)}</span>
-              <span class="chip-title">${esc(evt.title || "(Untitled)")}</span>
+              <span class="chip-title" ${evt.title ? "data-i18n-skip" : ""}>${esc(evt.title || this.t("(Untitled)"))}</span>
             </div>
           `;
         }).join("")}

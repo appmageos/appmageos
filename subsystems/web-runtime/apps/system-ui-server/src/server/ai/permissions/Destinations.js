@@ -14,9 +14,9 @@
 // Where a request may connect to at all is another question: helpers/vetted-fetch.js.
 import path from "node:path";
 import { declaredMode, declaredValues } from "../../permissions/DeclaredPaths.js";
-import { osCfgCommand, rpcCallOf } from "../commands/cli/osCfgCommand.js";
+import { osCfgCommand, osCfgMethods, rpcCallOf } from "../commands/cli/osCfgCommand.js";
 import { PUBLIC_SUFFIXES, GOOGLE_HOSTS } from "./PublicHosts.js";
-import { SOURCES, kindsAskedFor } from "./PrivateReads.js";
+import { SOURCES, asksForNotifications, kindsAskedFor, judged } from "./PrivateReads.js";
 import { RPC_TOOLS, realOperations } from "./RealOperation.js";
 import { parseCommandLine } from "./ShellLine.js";
 
@@ -155,7 +155,8 @@ export class AddressTrail {
   person(text) {
     for (const address of addressesIn(text)) this._add(this.given, address);
     for (const kind of kindsAskedFor(text)) this.asked.add(kind);
-    const said = words(text);
+    if (asksForNotifications(text)) this.asked.add("notifications");
+    const said = words(judged(text));
     for (const [i, word] of said.entries()) { this.names.add(word); if (said[i + 1]) this.names.add(word + said[i + 1]); }
   }
 
@@ -267,11 +268,17 @@ export class AddressTrail {
 }
 
 /** The commands that put values into a web page without sending it. */
-const FILLS = new Set(["app:org.appmage.Browser:browser.page.type", "app:org.appmage.Browser:browser.page.fill"]);
-export const fillsPage = (toolName, args) => toolName === "os_semantic_ui" && args?.kind === "command" && FILLS.has(`app:${args.target?.appId}:${args.id}`);
+const FILLS = new Set(["browser.page.type", "browser.page.fill"]);
+export const fillsPage = (toolName, args) => toolName === "os_semantic_ui" && args?.kind === "command" && FILLS.has(args.id);
 
 /** Stands for an address the shell puts together when the line runs. */
 const COMPUTED = "data:computed-by-the-shell";
+
+/** Whether one of these methods declares an input that is opened as an address. */
+async function opensAddresses(methods, declarationOf) {
+  for (const method of methods) if (Object.values((await declarationOf(`rpc:${method}`))?.destinations || {}).some((mode) => mode !== "none")) return true;
+  return false;
+}
 
 /** Every address one call opens, as written. */
 export async function addressesOfCall(toolName, args = {}, { declarationOf = async () => null } = {}) {
@@ -289,16 +296,20 @@ export async function addressesOfCall(toolName, args = {}, { declarationOf = asy
   if (RPC_TOOLS.has(toolName) || toolName === "os_semantic_ui") return (await Promise.all(realOperations(toolName, args).map(ofOperation))).flat();
   if (toolName !== "run_shell_command") return [];
   const out = [];
-  for (const { argv } of parseCommandLine(String(args?.command ?? "")).commands) {
-    const command = argv.length && path.basename(argv[0]) === "os-cfg" ? osCfgCommand(argv) : null;
+  for (const part of parseCommandLine(String(args?.command ?? "")).commands) {
+    const { argv, later = [] } = part;
+    const command = argv.length && path.basename(argv[0]) === "os-cfg" ? osCfgCommand(part) : null;
     if (!command) continue; // a program in the sandbox has the network its profile allows
-    const rest = argv.slice(1);
-    const call = rpcCallOf(argv);
+    const fetches = command.path[0] === "web" && command.path[1] === "fetch";
+    const call = rpcCallOf(part);
+    // A word the shell still changes may become any address, if the command opens one at all or the word is part of one.
+    if (later.length && !call && (fetches || later.some((at) => argv[at].includes("://")) || await opensAddresses(osCfgMethods(part), declarationOf))) out.push(COMPUTED);
+    const rest = argv.slice(1).filter((_word, at) => !later.includes(at + 1));
     if (call) {
       if (call.unreadable) out.push(COMPUTED);
       out.push(...await addressesOfCall("os_rpc_call", { method: call.method, params: call.params }, { declarationOf }));
-    } else if (command.path[0] === "web" && command.path[1] === "fetch") out.push(...rest.slice(2).filter((word) => /[.:]/u.test(word)).map((word) => (/[$`]/u.test(word) ? COMPUTED : word.replace(/^--?url=/u, ""))));
-    else for (const word of rest) if (/:\/\//u.test(word)) out.push(...(/[$`]/u.test(word) ? [COMPUTED] : addressesIn(word)));
+    } else if (fetches) out.push(...rest.slice(2).filter((word) => /[.:]/u.test(word)).map((word) => word.replace(/^--?url=/u, "")));
+    else for (const word of rest) if (/:\/\//u.test(word)) out.push(...addressesIn(word));
   }
   return out;
 }

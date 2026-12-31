@@ -19,6 +19,9 @@ export const CONNECTIVITY_EVENT = "connectivity-changed";
 // In-process only: this computer came onto another network (new Wi-Fi, new address), also when the
 // connectivity state is the same before and after. OnlineGate's onNetworkChange carries it.
 export const NETWORK_CHANGED_EVENT = "network-changed";
+/** In-process: the state of a Root1 fact changed (a Wi-Fi adapter was plugged in). */
+export const LEAVES_CHANGED_EVENT = "platform-leaves-changed";
+const leafStates = (state) => JSON.stringify(Object.entries(state?.operational || {}).map(([id, leaf]) => [id, leaf?.state]).sort());
 export const CONNECTIVITY_STATES = Object.freeze(["available", "degraded", "blocked", "unavailable", "unknown"]);
 export const UNKNOWN_CONNECTIVITY = Object.freeze({ state: "unknown", reason: "not-known", captivePortalUrl: null, clockSuspect: false, since: 0, generation: 0 });
 const WAIT_MAX_MS = 8000;
@@ -125,6 +128,7 @@ export default class PlatformCapabilityService extends BaseService {
     if (changed) this.appServer?.io?.emit("platform-state-changed", state);
     this._publishConnectivity(state.connectivity);
     this._publishNetworkChange(state.networkChangedAt);
+    if (last && leafStates(last) !== leafStates(state)) connectivityBus(this.appServer)?.local.emit(LEAVES_CHANGED_EVENT, {});
     return true;
   }
 

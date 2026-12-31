@@ -6,9 +6,11 @@ const KIND_WORDS = ["video", "videos", "studio", "project", "presentation"];
 /** The person's Studio videos by title, for the launcher and the Assistant's "find". */
 export class StudioSearchProvider extends OmniSearchProvider {
   static id = "studio";
+  static holds = { none: "names of videos" };
   static label = "Studio";
   static icon = "bi bi-camera-reels";
   static priority = 37;
+  static opensOnly = true;
   static defaultEnabled = true;
   static ownThings = true;
   static actions = { video: ["app:org.appmage.Studio:studio.project.select", "rpc:StudioRpc.projectState", "rpc:StudioRpc.renderList", "rpc:StudioRpc.projectPatch"] };
@@ -28,7 +30,7 @@ export class StudioSearchProvider extends OmniSearchProvider {
     // Kept in memory; rebuilt only when Studio writes a document or finishes a render, or a video
     // folder is added or removed (the library folder changes).
     const folder = await stat(studio.libraryRoot).then((st) => st.mtimeMs).catch(() => 0);
-    const library = await this.cached(`${folder}:${studio.libraryChanges ?? 0}`, () => studio.libraryList().catch(() => []));
+    const library = await this.cached(`${folder}:${studio.libraryChanges ?? 0}`, () => studio.libraryList());
     for (const doc of library) {
       const score = Math.max(OmniSearchProvider.nameScore(words, doc.title, { mention: context.mention }), OmniSearchProvider.nameScore(words, doc.id, { mention: context.mention }));
       if (!score) continue;

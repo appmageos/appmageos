@@ -113,7 +113,7 @@ test("agenda view writes hostile event and calendar fields as inert text", () =>
     view.container = element();
     view.render({ occurrences: [hostileOccurrence()], calendars: hostileCalendars, use24h: true, selectedOccurrenceId: null });
     assertInert(view.container.innerHTML);
-    assert.match(view.container.innerHTML, /border-left-color: #3b82f6/u);
+    assert.match(view.container.innerHTML, /border-inline-start-color: #3b82f6/u);
   });
 });
 

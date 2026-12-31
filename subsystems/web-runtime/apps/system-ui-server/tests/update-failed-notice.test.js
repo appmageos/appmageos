@@ -70,3 +70,18 @@ test("without the signal the poll still tells it, once", async () => {
   await updates._pollOnce();
   assert.equal(shown.length, 1);
 });
+
+test("a new version is told only when the person wants it, and told later once they do", async () => {
+  const { updates, shown } = service("en", { state: "AVAILABLE" });
+  let wants = false;
+  updates.getPreferences = async () => ({ preferences: { notifyAvailable: wants } });
+  await updates._pollOnce();
+  assert.equal(shown.length, 0);
+  updates.status = { state: "FAILED", targetVersion: "0.3.1", failureCode: "download" };
+  await updates._pollOnce();
+  assert.equal(shown.length, 1, "a failure is told whatever the switch says");
+  wants = true;
+  updates.status = { state: "AVAILABLE", targetVersion: "0.3.1" };
+  await updates._pollOnce();
+  assert.equal(shown.length, 2);
+});

@@ -41,7 +41,7 @@ describe("engine counters: real values or null, never a stand-in 0", () => {
 
   test("Incus counters read cpu.usage, memory and non-loopback interfaces; missing memory is null", () => {
     const c = incusCounters({ cpu: { usage: 5e9 }, memory: { usage: 0 }, network: { lo: { type: "loopback", counters: { bytes_received: 9, bytes_sent: 9 } }, enp5s0: { counters: { bytes_received: 300, bytes_sent: 120 } } } });
-    expect(c).toEqual({ cpuTimeNs: 5e9, clockNs: null, memoryUsedBytes: null, memoryLimitBytes: null, networkRxBytes: 300, networkTxBytes: 120 });
+    expect(c).toEqual({ cpuTimeNs: 5e9, clockNs: null, memoryUsedBytes: null, memoryLimitBytes: null, networkRxBytes: 300, networkTxBytes: 120, ipv4: null });
   });
 
   test("Incus metric failures throw instead of being swallowed into an error object", async () => {
@@ -100,8 +100,8 @@ describe("the Metrics surface shows only the snapshot", () => {
 
   test("the hardware form shows the stored allocation and Apply sends only changed fields", () => {
     const stored = hardwareFormValues({ hardware: { cpu: { cores: 3 }, memory: { sizeBytes: 512 * 1024 * 1024 } } });
-    expect(stored).toEqual({ cpuCores: 3, memoryMb: 512 });
-    expect(hardwareFormValues({})).toEqual({ cpuCores: null, memoryMb: null });
+    expect(stored).toEqual({ cpuCores: 3, memoryMb: 512, diskGb: null });
+    expect(hardwareFormValues({})).toEqual({ cpuCores: null, memoryMb: null, diskGb: null });
     expect(changedHardware(stored, "3", "512")).toEqual({});
     expect(changedHardware(stored, "4", "512")).toEqual({ cpuCores: 4 });
     expect(changedHardware({ cpuCores: null, memoryMb: null }, "", "")).toEqual({});
@@ -198,15 +198,15 @@ describe("the Metrics surface shows only the snapshot", () => {
 
 describe("logs, terminal and addresses are the component's own", () => {
   test("the Logs surface shows the engine's lines, and on failure a notice, never made-up lines", async () => {
-    const view = new MachinesLogsView({ t: s => s, executeCommand: async (id, input) => { expect(id).toBe("machines.component.logs.read"); expect(input.id).toBe("c1"); return { lines: ["hello", "world"] }; } });
+    const view = new MachinesLogsView({ t: s => s, rpc: async (id, input) => { expect(id).toBe("MachinesComponentRpc.getLogs"); expect(input.id).toBe("c1"); return "hello\nworld\n"; } });
     view.component = { id: "c1", name: "web" };
     await view.fetchLogs();
     expect(view.logs.map(entry => entry.message)).toEqual(["hello", "world"]);
-    const failing = new MachinesLogsView({ t: s => s, executeCommand: async () => { throw new Error("engine down"); } });
+    const failing = new MachinesLogsView({ t: s => s, refusal: (_error, otherwise) => otherwise, rpc: async () => { throw new Error("engine down"); } });
     failing.component = { id: "c1", name: "web", live: { health: "running" } };
     await failing.fetchLogs();
     expect(failing.logs).toEqual([]);
-    expect(failing.notice).toContain("engine down");
+    expect(failing.notice).toBe("The log could not be read. It is tried again while the machine runs.");
   });
 
   test("Podman multiplexed log frames decode to the container's text", () => {

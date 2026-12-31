@@ -35,5 +35,8 @@ printf '{"schemaVersion":1,"installedAt":%d,"installedFrom":"%s"}\n' \
   "${APPMAGE_INSTALL_SOURCE:-disk}" \
   > "$tmp"
 chmod 0644 "$tmp"
+# On the drive before it gets its name: a power cut must not leave an empty marker, which the start-up
+# takes for "not installed" and other programs for "installed".
+sync "$tmp"
 mv "$tmp" "${VAR_ROOT}/lib/appmage/provisioning/installed.json"
 sync -f "${VAR_ROOT}/lib/appmage/provisioning/installed.json"

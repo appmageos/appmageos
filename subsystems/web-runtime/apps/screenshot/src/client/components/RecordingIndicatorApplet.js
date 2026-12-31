@@ -1,11 +1,16 @@
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { recordedMs } from "./RecordingSession.js";
+import { SOUND_ICONS, drawSound, microphoneIsSilent, soundStyles } from "../SoundLevel.js";
+
+/** How long the panel says that a button did nothing. */
+const FAILURE_MS = 8000;
 
 /**
  * The panel's recording indicator, like GNOME's and macOS's: a red dot and the recorded time while a
  * screen recording runs, with Pause/Resume and Stop beside it. Clicking the time stops too. Everything is driven by
  * this panel's RecordingSession (the backend's state), so the time leaves pauses out and the indicator is the same
- * whoever started the recording: the toolbar, a shortcut or the Assistant.
+ * whoever started the recording: the toolbar, a shortcut or the Assistant. A recording with sound has a small bar for
+ * each source, and says so when nothing comes from the microphone.
  */
 export class RecordingIndicatorApplet extends DesktopComponentBase {
   static styles = `
@@ -63,7 +68,12 @@ export class RecordingIndicatorApplet extends DesktopComponentBase {
   0% { opacity: 0.3; transform: scale(0.85); }
   100% { opacity: 1; transform: scale(1.15); }
 }
-@media (prefers-reduced-motion: reduce) { .recording-dot { animation: none; } }`;
+.ri-sound { display: inline-flex; align-items: center; gap: 4px; padding-inline: 4px; }
+.ri-sound .sound-bar { inline-size: 28px; }
+.ri-silent { padding-inline: 4px 8px; max-inline-size: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ri-silent[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .recording-dot { animation: none; } }
+${soundStyles}`;
 
   constructor(config = {}) {
     super(config);
@@ -93,6 +103,8 @@ export class RecordingIndicatorApplet extends DesktopComponentBase {
       </button>
       <button type="button" class="ri-icon ri-pause" data-command="screenshot.recording.pause" title="${t("Pause")}" aria-label="${t("Pause")}"><i class="bi bi-pause-fill"></i></button>
       <button type="button" class="ri-icon ri-stop" data-command="screenshot.recording.stop" title="${t("Stop Recording")}" aria-label="${t("Stop Recording")}"><i class="bi bi-stop-fill"></i></button>
+      ${Object.entries(SOUND_ICONS).map(([source, icon]) => `<span class="ri-sound" data-sound="${source}" aria-hidden="true" hidden><i class="bi ${icon}"></i><span class="sound-bar"><span class="sound-fill"></span></span></span>`).join("")}
+      <span class="ri-silent" role="status" title="${t("No sound from the microphone")}" hidden></span>
     `;
 
     // Capture this session incarnation: a retired button must not retarget a replacement.
@@ -108,18 +120,24 @@ export class RecordingIndicatorApplet extends DesktopComponentBase {
       event.stopPropagation();
       event.preventDefault?.();
       const button = event.target?.closest?.("[data-command]");
+      if ((!button || button === this.element) && event.target?.closest?.(".ri-sound, .ri-silent")) return; // looking at the bars is not a Stop
       if (button?.disabled || this.element.disabled) return;
       const commandId = button?.dataset?.command || "screenshot.recording.stop";
       const recordingId = session.snapshot().recordingId || "";
       const action = commandId === "screenshot.recording.pause" ? session.pauseRecording({ recordingId })
         : commandId === "screenshot.recording.resume" ? session.resumeRecording({ recordingId })
           : session.stopRecording({ recordingId });
-      return action.catch(error => this.log.warn("Recording control failed", { code: error?.code || "RECORDING_CONTROL_FAILED", commandId }));
+      return action.catch(error => {
+        this.log.warn("Recording control failed", { code: error?.code || "RECORDING_CONTROL_FAILED", commandId });
+        this.tellFailure(commandId);
+      });
     };
     this.element.addEventListener("pointerdown", this._onPointerDown);
 
     this._recordingStateCleanup = session.subscribe(status => this.show(status));
+    this._soundCleanup = session.subscribeSound?.(sound => this.showSound(sound));
     this.show(session.snapshot());
+    this.showSound(session.sound || []);
     return this.element;
   }
 
@@ -144,6 +162,30 @@ export class RecordingIndicatorApplet extends DesktopComponentBase {
     if (status.state !== "recording" && this.timer) { clearInterval(this.timer); this.timer = null; }
   }
 
+  /** A button did nothing: said beside the buttons, since a card would take the place of the recording's frame and camera. */
+  tellFailure(commandId) {
+    if (!this.element) return;
+    const words = commandId === "screenshot.recording.pause" ? "The recording could not be paused" : commandId === "screenshot.recording.resume" ? "The recording could not be resumed" : "The recording could not be stopped";
+    const place = this.element.querySelector(".ri-silent"), text = globalThis.translationManager?.t(words) ?? words;
+    clearTimeout(this.failureTimer);
+    Object.assign(place, { hidden: false, textContent: text, title: text });
+    this.failureTimer = setTimeout(() => {
+      this.failureTimer = null;
+      Object.assign(place, { hidden: true, textContent: "", title: globalThis.translationManager?.t("No sound from the microphone") ?? "No sound from the microphone" });
+      this.showSound(this.session?.sound || []);
+    }, FAILURE_MS);
+    this.failureTimer.unref?.();
+  }
+
+  showSound(sound) {
+    drawSound(this.element, sound);
+    if (this.failureTimer) return;
+    const words = this.element?.querySelector?.(".ri-silent"), silent = microphoneIsSilent(sound);
+    if (!words || words.hidden === !silent) return; // said once, not four times a second
+    words.hidden = !silent;
+    words.textContent = silent ? (globalThis.translationManager?.t("No sound from the microphone") ?? "No sound from the microphone") : "";
+  }
+
   tick() {
     if (this.timerSpan && this.session) this.timerSpan.textContent = RecordingIndicatorApplet.format(recordedMs(this.session.snapshot()));
   }
@@ -158,9 +200,11 @@ export class RecordingIndicatorApplet extends DesktopComponentBase {
 
   destroy() {
     this._recordingStateCleanup?.(); this._recordingStateCleanup = null;
+    this._soundCleanup?.(); this._soundCleanup = null;
     if (this.element && this._onPointerDown) this.element.removeEventListener("pointerdown", this._onPointerDown);
     this._onPointerDown = null;
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    clearTimeout(this.failureTimer); this.failureTimer = null;
     this.session = null;
     super.destroy();
   }

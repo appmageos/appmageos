@@ -32,13 +32,15 @@ HANDLERS = {"diagnostic.wait": diagnostic_wait, **STORAGE_HANDLERS, **SECURITY_H
 
 # The rights to become another account and to end its programs. One job needs them: it reads the file that a person hands
 # over with that person's rights (shared_store.copy_as). Every other job gives them up before it does anything, so no program
-# it starts (rclone, restic, ...) has them: with them it could act as any person outside this unit.
+# it starts (rclone, restic, ...) has them. That is less, not a wall: a root program can still ask systemd for a unit, unless
+# it is confined (appmage_storage_server/tool_unit.py).
 PERSON_RIGHTS = 1 << 5 | 1 << 6 | 1 << 7  # CAP_KILL, CAP_SETGID, CAP_SETUID (linux/capability.h)
 ACTS_AS_PERSON = frozenset({"storage.shared.add-model"})
 
 
 def give_up_person_rights():
-    """For this process and all it starts. NoNewPrivileges= in the unit keeps an exec from bringing them back."""
+    """For this process and all it starts. NoNewPrivileges= in the unit keeps an exec from bringing them back.
+    Call it before any thread starts: capset() is for the calling thread, and those it starts later."""
     libc = ctypes.CDLL(None, use_errno=True)
     header = (ctypes.c_uint32 * 2)(0x20080522, 0)  # _LINUX_CAPABILITY_VERSION_3, this process
     sets = (ctypes.c_uint32 * 6)()  # effective, permitted, inheritable; the first three hold rights 0 to 31

@@ -125,7 +125,7 @@ function build(options = {}, domainOptions = {}) {
 const realController = () => { const controller = Object.create(UiController.prototype); controller.commands = new Map(); controller.controls = new Map(); return controller; };
 const code = expected => error => error.code === expected;
 
-test("generated schemas match all seven actual component capability schemas", () => {
+test("generated schemas match all actual component capability schemas", () => {
   const { registry } = build();
   const generated = agentSourceSync("apps");
   const app = generated.apps.find(item => item.id === "org.appmage.OpenWith");
@@ -146,10 +146,10 @@ test("actual component teardown releases model observers and callable helpers", 
   assert.throws(() => app.chooseApp({ appId: "org.appmage.TextEditor" }), code("CONTRACT_CLOSED"));
 });
 
-test("contract describes the 5 commands and 2 states with strict bounded schemas", () => {
+test("contract describes the 6 commands and 2 states with strict bounded schemas", () => {
   const { registry } = build();
   const description = registry.describe();
-  assert.deepEqual(description.commands.map(item => item.id).sort(), ["open-with.always-use.set", "open-with.app.select", "open-with.cancel", "open-with.other-apps.toggle", "open-with.submit"]);
+  assert.deepEqual(description.commands.map(item => item.id).sort(), ["open-with.always-use.set", "open-with.app.get", "open-with.app.select", "open-with.cancel", "open-with.other-apps.toggle", "open-with.submit"]);
   assert.deepEqual(description.states.map(item => item.id).sort(), ["open-with.apps", "open-with.state"]);
   for (const item of [...description.commands, ...description.states]) { assert.equal(item.inputSchema.additionalProperties, false, item.id); assert.ok(item.description.length > 20, item.id); }
 });
@@ -335,6 +335,7 @@ import { CONTROLS, submitPreflight } from "../../../../../scripts/test/open-with
 import { agentSourceSync } from "../../../../../scripts/lib/agent-catalogue-sources.mjs";
 const liveScript = fs.readFileSync(fileURLToPath(new URL("../../../../../scripts/test/open-with-live-contract.mjs", import.meta.url)), "utf8");
 const liveWrapper = fs.readFileSync(fileURLToPath(new URL("../../../../../scripts/just/test-open-with-live.sh", import.meta.url)), "utf8");
+const liveRun = fs.readFileSync(fileURLToPath(new URL("../../../../../scripts/lib/live-contract-run.sh", import.meta.url)), "utf8");
 
 test("every live-fixture control exists in the production chooser markup", () => {
   const source = fs.readFileSync(fileURLToPath(new URL("../src/client/components/OsOpenWithApp.js", import.meta.url)), "utf8");
@@ -369,9 +370,11 @@ test("the live scenario is wired to the production adapter, owns its windows, us
 test("the submit phase is opt-in and the wrapper validates its argument before touching the instance", () => {
   assert.match(liveScript, /process\.argv\[3\] === "submit"/u);
   assert.match(liveScript, /opt-in: pass 'submit'/u);
-  assert.ok(liveWrapper.indexOf("Unsupported argument") < liveWrapper.indexOf("just write"));
-  assert.match(liveWrapper, /appmage-live-lib\.mjs/u);
-  assert.ok(!/ssh|scp|qga/iu.test(liveWrapper));
+  const run = liveWrapper.indexOf("run_live_contract ");
+  assert.ok(run > 0 && liveWrapper.indexOf("Unsupported argument") > 0 && liveWrapper.indexOf("Unsupported argument") < run);
+  assert.match(liveRun, /just write/u);
+  assert.match(liveRun, /\bappmage-live-lib\b/u);
+  assert.ok(!/\b(?:ssh|scp|qga)\b/iu.test(liveWrapper));
 });
 
 test("the chooser is scheduled to close only when verification passes (submit alone never schedules it)", async () => {
@@ -480,7 +483,55 @@ test("the chooser sits centred over the window it came from, sized to its conten
   }
   const source = fs.readFileSync(fileURLToPath(new URL("../src/client/components/OsOpenWithApp.js", import.meta.url)), "utf8");
   assert.match(source, /this\.setDialogHeader\(head\)/u);
+  // The list of more apps must keep its height: squeezed to nothing, it is not counted and the window does not grow.
+  assert.match(source, /\.oow-other-apps-list \{ flex: 0 0 auto;/u);
   const shell = fs.readFileSync(fileURLToPath(new URL("../../system-ui-server/src/client/components/app-shell/OsAppShellBase.js", import.meta.url)), "utf8");
   assert.match(shell, /setDialogHeader\(node\)/u);
   assert.match(shell, /fitDialogToContent\(contentHeight/u);
+});
+
+test("no app opens the file: the chooser offers the one from App Center, shows it there and installs nothing", async () => {
+  const offer = { id: "org.libreoffice.LibreOffice", name: "LibreOffice", provider: "flatpak", tab: "catalog/flatpak/flatpak/org.libreoffice.LibreOffice" };
+  const calls = [];
+  let associations = { mimeType: "application/msword", apps: [], otherApps: [{ id: "org.appmage.Files", name: "Files" }], suggestedApp: offer }, closed = 0;
+  const model = new OpenWithModel({ filePath: "/home/a/letter.doc", backend: { closeSoon: () => { closed++; }, rpc: async (method, params) => { calls.push([method, params]); return method.endsWith("getAssociationsForFile") ? associations : { success: true }; } } });
+  model.setAssociations(associations);
+  assert.equal(model.getState().suggestedApp.name, "LibreOffice");
+  assert.equal(model.getState().canSubmit, false, "Enter opens it in no other app by mistake");
+  assert.deepEqual(await model.getSuggestedApp(), { installed: false, shownInAppCenter: offer.id, name: "LibreOffice" });
+  assert.deepEqual(calls.at(-1), ["DesktopAppRegistryRpc.launchApp", { id: "org.appmage.AppCenter", tab: offer.tab }]);
+  assert.equal(calls.some(([method]) => method.startsWith("AppCenterRpc")), false);
+  assert.equal(closed, 1);
+  associations = { mimeType: "application/msword", apps: [{ id: "org.libreoffice.LibreOffice.writer", name: "LibreOffice Writer" }], otherApps: [], suggestedApp: null };
+  assert.equal((await model.getSuggestedApp()).installed, true);
+  assert.equal(model.getState().suggestedApp, null);
+  assert.equal(model.getState().selectedAppId, "org.libreoffice.LibreOffice.writer");
+  await assert.rejects(model.getSuggestedApp(), { code: "CONTROL_NOT_ACTIONABLE" });
+});
+
+test("App Center does not open: the chooser says so and stays, and the next try clears the message", async () => {
+  const associations = { mimeType: "application/msword", apps: [], otherApps: [], suggestedApp: { id: "org.libreoffice.LibreOffice", name: "LibreOffice", provider: "flatpak", tab: "catalog/x" } };
+  let answer = () => ({ success: false, error: "no" }), closed = 0, drawn = 0;
+  const model = new OpenWithModel({ filePath: "/home/a/letter.doc", delegate: { onStateChange: () => { drawn++; } },
+    backend: { closeSoon: () => { closed++; }, rpc: async (method) => (method.endsWith("getAssociationsForFile") ? associations : answer()) } });
+  model.setAssociations(associations);
+  drawn = 0;
+  await assert.rejects(model.getSuggestedApp(), { code: "LAUNCH_FAILED" });
+  assert.deepEqual([model.getState().error?.code, closed, drawn], ["APP_CENTER_NOT_SHOWN", 0, 1]);
+  assert.equal(OsOpenWithApp.prototype.errorText.call({ t: (text) => text }, model.error), "App Center did not open. Try again.");
+  answer = () => { throw new Error("gone"); };
+  await assert.rejects(model.getSuggestedApp(), /gone/u);
+  assert.equal(model.getState().error?.code, "APP_CENTER_NOT_SHOWN");
+  answer = () => ({ success: true });
+  await model.getSuggestedApp();
+  assert.deepEqual([model.getState().error, closed], [null, 1]);
+});
+
+test("every job of the review is in the lists of what the host and the live check cover", () => {
+  const plan = JSON.parse(fs.readFileSync(fileURLToPath(new URL("./qualification.json", import.meta.url)), "utf8"));
+  const jobs = plan.operationInventory.jobs.map((job) => job.id).sort();
+  // A check may cover some of the jobs only; together they cover all, and none names a job that is not there.
+  for (const check of plan.qualification.checks) assert.deepEqual(check.jobs.filter((job) => !jobs.includes(job)), [], check.id);
+  assert.deepEqual([...new Set(plan.qualification.checks.flatMap((check) => check.jobs))].sort(), jobs);
+  for (const job of jobs) assert.ok(liveScript.includes(`"${job}"`), job);
 });

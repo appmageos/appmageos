@@ -17,7 +17,7 @@ Only account admins make keys. A computer's Settings has no place to type one.
 
 ## Making a key
 
-In MageLink, open **AppMage Account › Add computers without signing in** and
+In AppMage Link, open **AppMage Account › Add computers without signing in** and
 choose **Generate Key**:
 
 - **Expires in (days)** and **Reusable / Multi-use Key**.

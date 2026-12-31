@@ -36,6 +36,8 @@ describe("AI review", () => {
     const changed = beatsOf({ ...plan, layers: plan.layers.map(l => (l.clipId === "b" ? { ...l, in: 9 } : l)) }, state);
     expect(changed[0].hash).toBe(beats[0].hash);
     expect(changed[1].hash).not.toBe(beats[1].hash);
+    const quieter = beatsOf({ ...plan, layers: plan.layers.map(l => (l.clipId === "b" ? { ...l, soundFilters: ["afade=t=in:d=1"] } : l)) }, state);
+    expect(quieter[1].hash).toBe(beats[1].hash); // its pictures are the same
   });
 
   test("one request per scene, two frames per beat; an unchanged beat is never paid for twice", async () => {

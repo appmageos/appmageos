@@ -1,16 +1,39 @@
 // Media facts via ffprobe: duration, video size/frame rate, audio presence.
+import { childInput } from "@appmage/app-sdk/server";
 import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
-export function runProcess(program, args, { env, onStdoutLine, signal, input } = {}) {
+/** A cancelled program gets this long to end by itself; one that hangs on a drive can't. */
+const CANCEL_MS = 3000;
+
+/** Ends `child` when `signal` aborts, and calls `giveUp` when it is still there after that. Returns what to call once the child has ended. */
+export function endOnAbort(child, signal, giveUp) {
+  let timer;
+  const abort = () => {
+    child.kill("SIGTERM");
+    timer = setTimeout(() => { child.kill("SIGKILL"); giveUp(cancelled()); }, CANCEL_MS);
+  };
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
+  return () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); };
+}
+
+const cancelled = () => Object.assign(new Error("cancelled"), { code: "CANCELLED" });
+
+/** Runs a program to its end. With `timeoutMs` the call ends then with the code TIMEOUT, also when the program itself hangs on a drive. */
+export function runProcess(program, args, { env, onStdoutLine, signal, input, timeoutMs } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(program, args, { env, stdio: [input ? "pipe" : "ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let pending = "";
-    const abort = () => child.kill("SIGTERM");
-    signal?.addEventListener("abort", abort, { once: true });
+    const ended = endOnAbort(child, signal, reject);
+    const timer = timeoutMs && setTimeout(() => {
+      child.kill("SIGKILL");
+      ended();
+      reject(Object.assign(new Error(`${path.basename(program)} took too long`), { code: "TIMEOUT" }));
+    }, timeoutMs);
     child.stdout.on("data", chunk => {
       const text = chunk.toString();
       stdout = (stdout + text).slice(-1_000_000);
@@ -22,14 +45,15 @@ export function runProcess(program, args, { env, onStdoutLine, signal, input } =
       }
     });
     child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-20000); });
-    child.on("error", reject);
+    child.on("error", error => { clearTimeout(timer); ended(); reject(error); });
     child.on("close", code => {
-      signal?.removeEventListener("abort", abort);
+      clearTimeout(timer);
+      ended();
       if (pending && onStdoutLine) onStdoutLine(pending);
-      if (signal?.aborted) return reject(Object.assign(new Error("cancelled"), { code: "CANCELLED" }));
+      if (signal?.aborted) return reject(cancelled());
       resolve({ code, stdout, stderr });
     });
-    if (input) child.stdin.end(input);
+    if (input) childInput(child).end(input);
   });
 }
 
@@ -38,13 +62,19 @@ export function runProcess(program, args, { env, onStdoutLine, signal, input } =
 const COMPOSITION_EXT = new Set([".html", ".htm"]);
 const DATA_EXT = new Set([".svg", ".woff", ".woff2", ".ttf", ".otf", ".json", ".glb", ".gltf", ".js", ".mjs", ".css", ".txt"]);
 
-export async function probeMedia(file) {
+/** Long enough for a large file on a slow cloud drive. */
+const PROBE_MS = 10 * 60_000;
+
+export async function probeMedia(file, { signal, timeoutMs = PROBE_MS } = {}) {
   const ext = path.extname(file).toLowerCase();
   if (COMPOSITION_EXT.has(ext) || DATA_EXT.has(ext)) {
     const { size } = await stat(file);
     return { kind: COMPOSITION_EXT.has(ext) ? "composition" : "data", facts: { bytes: size, type: ext.slice(1) } };
   }
-  const { code, stdout, stderr } = await runProcess("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file]);
+  const { code, stdout, stderr } = await runProcess("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file], { signal, timeoutMs }).catch(error => {
+    if (error.code !== "TIMEOUT") throw error;
+    throw Object.assign(new Error("This file took too long to read. If it is on a cloud drive, copy it to this computer first and try again."), { code: "STUDIO_FILE_SLOW" });
+  });
   if (code !== 0) throw new Error(`ffprobe failed for ${file}: ${stderr.trim().slice(-300)}`);
   const info = JSON.parse(stdout);
   const video = info.streams?.find(s => s.codec_type === "video" && s.disposition?.attached_pic !== 1);

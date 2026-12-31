@@ -55,12 +55,12 @@ test("renders the list from DeviceTrustRpc.list, escaped, with Forget and the po
   assert.doesNotMatch(html, /publicKey|presenceKey|BEGIN/u);
 });
 
-test("an RPC refusal is shown as an error, not a crash", async () => {
+test("a list that was not read is told in our words, without the choices", async () => {
   const shell = { t: (s) => s, rpc: async () => ({ ok: false, code: "DEVICE_TRUST_FAILED", error: "No account" }) };
   const container = fakeContainer();
   await new Panel().render(shell, container);
   assert.match(container.innerHTML, /Paired devices could not be read\./u);
-  assert.match(container.innerHTML, /No account/u);
+  assert.doesNotMatch(container.innerHTML, /No account|cd-policy" value|data-unrecognised/u);
 });
 
 test("forgetting asks first and calls revoke only after yes", async () => {

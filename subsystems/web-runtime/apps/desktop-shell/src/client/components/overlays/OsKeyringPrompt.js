@@ -1,323 +1,211 @@
-import { escapeHtml } from "@appmage/app-sdk";
-import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { KeyboardLayoutButton } from "@appmage/app-sdk/component";
+import { OsUnifiedDialog } from "./OsUnifiedDialog.js";
 
-// Keyring spec §7.5: prompt details come from any D-Bus client (labels, collection names, process
-// names), so they are text, never markup, in this privileged overlay.
-// Each is escaped where it is shown.
-
-export class OsKeyringPrompt extends DesktopComponentBase {
-  constructor(appClient, config = {}) {
-    super(appClient, config);
-    this.promptData = null;
-  }
-
-  showPrompt(data) {
-    this.log.info("showPrompt data:", data);
-    this.promptData = data;
+/**
+ * The keyring's questions: may this program use a saved item, unlock a database, set the passphrase
+ * of a new one. It is the shared dialog (OsUnifiedDialog: its opaque card, dimmed page, buttons and
+ * password field) with the keyring's own fields and answer.
+ *
+ * Keyring spec §7.5: the details come from any D-Bus client (labels, collection names, process
+ * names), so they are shown as text (textContent), never markup, in this privileged overlay.
+ */
+export class OsKeyringPrompt extends OsUnifiedDialog {
+  activate(request) {
+    this.promptData = request?.props || null;
+    this.answered = false;
     this.renderContent();
   }
 
   renderContent() {
-    if (!this.root || !this.promptData) return;
-    
-    const { promptId, promptType } = this.promptData;
+    this._keyboardButton?.destroy();
+    this._keyboardButton = null;
+    if (!this.element || !this.promptData) return;
+    const { promptType } = this.promptData;
     const details = this.promptData.details || {};
-    
-    let title = "Keyring Authorization";
-    let body = "";
-    
-    if (promptType === "authorize") {
-      const typeStr = details.type === "write_secret" ? "write" : "read";
-      title = "Access Authorization Required";
-      body = `
-        <div class="prompt-icon">🛡️</div>
-        <p class="prompt-text">
-          Application <strong class="app-highlight">${escapeHtml(details.callerName || "Unknown")}</strong> 
-          requests permission to <strong>${typeStr}</strong> credential 
-          <em class="secret-highlight">"${escapeHtml(details.itemLabel || "Secret")}"</em> in database <strong>${escapeHtml(details.collection)}</strong>.
-        </p>
-        <div class="prompt-actions">
-          <button class="os-btn os-btn-secondary btn-deny">${this.t("Deny")}</button>
-          <button class="os-btn os-btn-primary btn-allow-once">${this.t("Allow Once")}</button>
-          <button class="os-btn os-btn-primary btn-allow-always">${this.t("Always Allow")}</button>
-        </div>
-      `;
-    } else if (promptType === "unlock") {
-      title = "Unlock Keyring Database";
-      body = `
-        <div class="prompt-icon">🔑</div>
-        <p class="prompt-text">
-          Enter the master passphrase to unlock <strong>${escapeHtml(details.name)}</strong>.
-        </p>
-        <div class="prompt-input-group">
-          <input type="password" class="os-input prompt-passphrase" placeholder="${this.t("Passphrase")}" autofocus>
-          <div class="error-message" style="display: none;"></div>
-        </div>
-        <div class="prompt-actions">
-          <button class="os-btn os-btn-secondary btn-cancel">${this.t("Cancel")}</button>
-          <button class="os-btn os-btn-primary btn-unlock">${this.t("Unlock")}</button>
-        </div>
-      `;
-    } else if (promptType === "create") {
-      title = "Set Master Passphrase";
-      body = `
-        <div class="prompt-icon">🆕</div>
-        <p class="prompt-text">
-          Create a secure master passphrase for the new database <strong>${escapeHtml(details.label)}</strong>.
-        </p>
-        <div class="prompt-input-group">
-          <input type="password" class="os-input prompt-passphrase" placeholder="${this.t("New Passphrase")}" autofocus>
-          <input type="password" class="os-input prompt-confirm" placeholder="${this.t("Confirm Passphrase")}">
-          <div class="error-message" style="display: none;"></div>
-        </div>
-        <div class="prompt-actions">
-          <button class="os-btn os-btn-secondary btn-cancel">${this.t("Cancel")}</button>
-          <button class="os-btn os-btn-primary btn-create">${this.t("Create")}</button>
-        </div>
-      `;
-    }
-    
-    this.root.innerHTML = `
-      <div class="os-keyring-prompt-card">
-        <div class="os-keyring-prompt-header">
-          <h3>${title}</h3>
-        </div>
-        <div class="os-keyring-prompt-body">
-          ${body}
-        </div>
-      </div>
-    `;
+    const content = this.contentFor(promptType, details);
+    if (!content) return;
 
-    // Bind event listeners
-    if (promptType === "authorize") {
-      this.root.querySelector(".btn-deny").addEventListener("click", () => this.submitResponse("deny", "once"));
-      this.root.querySelector(".btn-allow-once").addEventListener("click", () => this.submitResponse("allow", "once"));
-      this.root.querySelector(".btn-allow-always").addEventListener("click", () => this.submitResponse("allow", "always"));
-    } else if (promptType === "unlock") {
-      const input = this.root.querySelector(".prompt-passphrase");
-      const btnUnlock = this.root.querySelector(".btn-unlock");
-      const btnCancel = this.root.querySelector(".btn-cancel");
-      
-      input.focus();
-      input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") btnUnlock.click();
+    const card = this.el("article", "oud-card");
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-labelledby", "okp-title");
+    card.setAttribute("aria-describedby", "okp-description");
+    card.tabIndex = -1;
+
+    const origin = this.el("div", "oud-origin");
+    origin.innerHTML = '<i class="bi bi-shield-check"></i><span></span>';
+    origin.querySelector("span").textContent = this.t("AppMageOS system dialog");
+
+    const icon = this.el("div", "oud-icon");
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = `<i class="bi bi-${promptType === "authorize" ? "shield-lock-fill" : "key-fill"}"></i>`;
+    const copy = this.el("div", "oud-copy");
+    // label-ok: our own headings, translated above
+    const title = this.el("h2", "", content.title);
+    title.id = "okp-title";
+    const message = this.el("p", "oud-message", content.message);
+    message.id = "okp-description";
+    copy.append(title, message);
+
+    this.fields = content.fields.map(label => {
+      const { row, input } = this.passphraseField(label);
+      copy.append(row);
+      return input;
+    });
+    if (this.fields.length) {
+      this.errorNode = this.el("p", "okp-error");
+      this.errorNode.setAttribute("role", "alert");
+      // A passphrase is typed with the active keyboard layout: it is shown, and can be changed, here.
+      this._keyboardButton = new KeyboardLayoutButton({
+        appClient: this.appClient,
+        returnFocus: () => (this.fields.find(field => field === document.activeElement) || this.fields[0]).focus(),
       });
-      
-      btnCancel.addEventListener("click", () => this.submitResponse("deny", "once"));
-      btnUnlock.addEventListener("click", () => {
-        const passphrase = input.value;
-        if (!passphrase) {
-          this.showError("Passphrase cannot be empty");
-          return;
-        }
-        this.submitResponse("unlock", "once", passphrase);
-      });
-    } else if (promptType === "create") {
-      const input = this.root.querySelector(".prompt-passphrase");
-      const confirm = this.root.querySelector(".prompt-confirm");
-      const btnCreate = this.root.querySelector(".btn-create");
-      const btnCancel = this.root.querySelector(".btn-cancel");
-      
-      input.focus();
-      confirm.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") btnCreate.click();
-      });
-      
-      btnCancel.addEventListener("click", () => this.submitResponse("deny", "once"));
-      btnCreate.addEventListener("click", () => {
-        const passphrase = input.value;
-        const confirmPass = confirm.value;
-        if (!passphrase) {
-          this.showError("Passphrase cannot be empty");
-          return;
-        }
-        if (passphrase !== confirmPass) {
-          this.showError("Passphrases do not match");
-          return;
-        }
-        this.submitResponse("create", "once", passphrase);
-      });
+      const keyboard = this.el("div", "okp-keyboard");
+      keyboard.append(this._keyboardButton.render());
+      copy.append(this.errorNode, keyboard);
     }
+    const main = this.el("div", "oud-main");
+    main.append(icon, copy);
+
+    // Access to a saved secret is the person's answer: the Assistant cannot press it (UiController).
+    const actions = this.el("footer", "oud-actions");
+    actions.setAttribute("data-human-only", "");
+    for (const { id, label, primary, press } of content.actions) {
+      const button = this.button(label, primary === true);
+      button.dataset.action = id;
+      button.addEventListener("click", press);
+      actions.append(button);
+    }
+    card.append(origin, main, actions);
+    card.addEventListener("keydown", event => this.onKey(event, card));
+    this.element.replaceChildren(card);
+    // Never on "Allow": Enter, meant for the window behind, must not give a secret away.
+    (this.fields[0] || actions.querySelector('[data-action="cancel"]')).focus();
   }
 
-  showError(msg) {
-    const errDiv = this.root.querySelector(".error-message");
-    if (errDiv) {
-      errDiv.textContent = msg;
-      errDiv.style.display = "block";
+  /** Whole sentences, so each language has its own word order. */
+  contentFor(promptType, details) {
+    const cancel = label => ({ id: "cancel", label, press: () => this.submitResponse("deny", "once") });
+    if (promptType === "authorize") {
+      const values = {
+        app: details.callerName || this.t("An application"),
+        item: details.itemLabel || this.t("Untitled item"),
+        keyring: details.collection || "",
+      };
+      return {
+        title: this.t("Allow access to a saved item?"),
+        message: details.type === "write_secret"
+          ? this.t("{app} wants to change “{item}” in the keyring {keyring}.", values)
+          : this.t("{app} wants to read “{item}” in the keyring {keyring}.", values),
+        fields: [],
+        actions: [
+          cancel(this.t("Deny")),
+          { id: "allow-always", label: this.t("Always Allow"), press: () => this.submitResponse("allow", "always") },
+          { id: "allow-once", label: this.t("Allow Once"), primary: true, press: () => this.submitResponse("allow", "once") },
+        ],
+      };
     }
+    // The default keyring opens with its own key: there is no passphrase to ask for.
+    if (promptType === "unlock" && details.opensWithoutPassphrase) return {
+      title: this.t("Unlock keyring"),
+      message: this.t("An application needs the keyring {keyring}. It opens without a passphrase.", { keyring: details.name || "" }),
+      fields: [],
+      actions: [cancel(this.t("Cancel")), { id: "confirm", label: this.t("Unlock"), primary: true, press: () => this.submitResponse("unlock", "once") }],
+    };
+    if (promptType === "unlock") return {
+      title: this.t("Unlock keyring"),
+      message: this.t("Enter the master passphrase of {keyring}.", { keyring: details.name || "" }),
+      fields: [this.t("Passphrase")],
+      actions: [cancel(this.t("Cancel")), { id: "confirm", label: this.t("Unlock"), primary: true, press: () => this.submitPassphrase("unlock") }],
+    };
+    if (promptType === "create") return {
+      title: this.t("Set a master passphrase"),
+      message: this.t("Choose the master passphrase of the new keyring {keyring}.", { keyring: details.label || "" }),
+      fields: [this.t("New Passphrase"), this.t("Confirm Passphrase")],
+      actions: [cancel(this.t("Cancel")), { id: "confirm", label: this.t("Create"), primary: true, press: () => this.submitPassphrase("create") }],
+    };
+    this.log.warn("Unknown keyring prompt", { promptType });
+    return null;
+  }
+
+  passphraseField(label) {
+    const row = this.el("div", "oud-input-wrap okp-field");
+    const input = this.el("input", "oud-input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.placeholder = label;
+    input.setAttribute("aria-label", label);
+    input.addEventListener("input", () => this.showError(""));
+    row.append(input, this.passwordTools(input));
+    return { row, input };
+  }
+
+  onKey(event, card) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.submitResponse("deny", "once");
+    } else if (event.key === "Enter" && this.fields.includes(event.target)) {
+      event.preventDefault();
+      const next = this.fields[this.fields.indexOf(event.target) + 1];
+      if (next) next.focus();
+      else card.querySelector('[data-action="confirm"]').click();
+    } else this.trapFocus(event, card);
+  }
+
+  submitPassphrase(action) {
+    const [passphrase, again] = this.fields.map(field => field.value);
+    if (!passphrase) return this.showError(this.t("Enter a passphrase."));
+    if (again !== undefined && passphrase !== again) return this.showError(this.t("The passphrases don't match."));
+    return this.submitResponse(action, "once", passphrase);
+  }
+
+  showError(message) {
+    if (this.errorNode) this.errorNode.textContent = message;
   }
 
   async submitResponse(action, duration, passphrase = "") {
-    if (!this.promptData) return;
+    if (!this.promptData || this.answered) return;
+    this.answered = true;
     const { promptId } = this.promptData;
     try {
-      const res = await this.rpc("KeyringRpc.respondToPrompt", {
+      await this.rpc("KeyringRpc.respondToPrompt", {
         promptId,
         action: ["allow", "unlock", "create"].includes(action) ? "allow" : "deny",
         duration,
         passphrase
       });
-      this.log.info("submitResponse result:", res);
-    } catch (e) {
-      this.log.error("Failed to submit keyring response:", e);
+    } catch (error) {
+      this.log.error("The keyring answer was not delivered", { error: error?.message });
     }
     window.dispatchEvent(new CustomEvent("desktop-close-overlays"));
   }
 
+  /** Closed: nothing typed stays in the page, and a program still waiting for the answer gets "no". */
+  deactivate() {
+    this._keyboardButton?.destroy();
+    this._keyboardButton = null;
+    const { promptId } = this.promptData || {};
+    if (promptId && !this.answered) {
+      this.rpc("KeyringRpc.respondToPrompt", { promptId, action: "deny", duration: "once", passphrase: "" })
+        .catch(error => this.log.warn("The keyring prompt was closed without an answer", { error: error?.message }));
+    }
+    this.promptData = null;
+    this.fields = [];
+    this.errorNode = null;
+    this.element?.replaceChildren();
+  }
+
   async render() {
-    this.applyStyles();
-    const root = this.el("section", "os-keyring-prompt-wrapper");
-    this.root = root;
-    return root;
+    this.applyStyles("OsKeyringPrompt-style", OsKeyringPrompt.ownStyles);
+    return super.render();
   }
+
+  /** On top of the shared dialog's style, which super.render() applies. */
+  static ownStyles = `
+    .okp-field { margin-block-start: 14px; }
+    .oud-copy .okp-error { color: color-mix(in srgb, var(--bs-danger, #dc3545) 80%, var(--os-text-primary, var(--bs-body-color))); }
+    .okp-error:empty { display: none; }
+    .okp-keyboard { margin-block-start: 10px; }
+  `;
 }
-
-OsKeyringPrompt.styles = `
-  .os-keyring-prompt-wrapper {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    height: 100%;
-    background: transparent;
-  }
-
-  .os-keyring-prompt-card {
-    width: 420px;
-    background: color-mix(in srgb, var(--bs-body-bg) 75%, transparent) !important;
-    backdrop-filter: blur(32px) saturate(140%);
-    -webkit-backdrop-filter: blur(32px) saturate(140%);
-    border: 1px solid color-mix(in srgb, var(--bs-border-color) 40%, transparent) !important;
-    box-shadow: 0 24px 64px color-mix(in srgb, var(--os-shadow-color) 50%, transparent);
-    border-radius: var(--os-card-radius);
-    overflow: hidden;
-    color: var(--bs-body-color);
-    animation: prompt-fade-in var(--os-motion-duration-base) cubic-bezier(0.16, 1, 0.3, 1);
-  }
-
-  @keyframes prompt-fade-in {
-    from {
-      opacity: 0;
-      transform: scale(0.95) translateY(10px);
-    }
-    to {
-      opacity: 1;
-      transform: scale(1) translateY(0);
-    }
-  }
-
-  .os-keyring-prompt-header {
-    padding: 20px 24px 16px;
-    border-bottom: 1px solid color-mix(in srgb, var(--bs-border-color) 20%, transparent);
-  }
-
-  .os-keyring-prompt-header h3 {
-    margin: 0;
-    font-size: 1.15rem;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-  }
-
-  .os-keyring-prompt-body {
-    padding: 24px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 16px;
-  }
-
-  .prompt-icon {
-    font-size: 2.5rem;
-    margin-bottom: 8px;
-  }
-
-  .prompt-text {
-    margin: 0;
-    font-size: 0.95rem;
-    line-height: 1.5;
-    text-align: center;
-    color: color-mix(in srgb, var(--bs-body-color) 85%, transparent);
-  }
-
-  .app-highlight {
-    color: var(--bs-primary, #0d6efd);
-  }
-
-  .secret-highlight {
-    font-style: normal;
-    font-weight: 500;
-    color: var(--bs-warning, #ffc107);
-  }
-
-  .prompt-input-group {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .os-input {
-    width: 100%;
-    padding: 10px 14px;
-    background: color-mix(in srgb, var(--bs-body-bg) 40%, transparent);
-    border: 1px solid color-mix(in srgb, var(--bs-border-color) 30%, transparent);
-    border-radius: var(--os-field-radius);
-    color: var(--bs-body-color);
-    font-size: var(--os-field-size);
-    outline: none;
-    transition: border-color var(--os-motion-duration-base), box-shadow var(--os-motion-duration-base);
-  }
-
-  .os-input:focus {
-    border-color: var(--bs-primary, #0d6efd);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bs-primary, #0d6efd) 25%, transparent);
-  }
-
-  .error-message {
-    font-size: 0.85rem;
-    color: var(--bs-danger, #dc3545);
-    text-align: start;
-    padding-inline-start: 2px;
-  }
-
-  .prompt-actions {
-    width: 100%;
-    display: flex;
-    justify-content: flex-end;
-    gap: 12px;
-    margin-top: 8px;
-  }
-
-  .os-btn {
-    padding: 8px 16px;
-    font-size: var(--os-button-size);
-    font-weight: var(--os-button-weight);
-    border-radius: var(--os-button-radius);
-    border: none;
-    cursor: pointer;
-    transition: background-color var(--os-motion-duration-fast), transform var(--os-motion-duration-fast);
-  }
-
-  .os-btn:active {
-    transform: scale(0.97);
-  }
-
-  .os-btn-primary {
-    background: var(--bs-primary, #0d6efd);
-    color: var(--os-on-color);
-  }
-
-  .os-btn-primary:hover {
-    background: color-mix(in srgb, var(--bs-primary, #0d6efd) 85%, var(--os-scrim-color));
-  }
-
-  .os-btn-secondary {
-    background: color-mix(in srgb, var(--bs-body-color) 12%, transparent);
-    color: var(--bs-body-color);
-  }
-
-  .os-btn-secondary:hover {
-    background: color-mix(in srgb, var(--bs-body-color) 20%, transparent);
-  }
-`;

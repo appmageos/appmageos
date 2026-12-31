@@ -62,6 +62,12 @@ function serviceWith({ settings = {}, services = {} } = {}) {
   return { service, emitted, stored: () => stored };
 }
 
+test("why a restart was stopped pops up also over the app that it names", async () => {
+  const { service } = serviceWith({ services: { DesktopWindowService: { isAppFocused: async () => true } } });
+  const add = async (category) => { await service.addNotification({ title: "Restart", text: "x", appId: "org.appmage.Chat", category }); return service.notifications[0].toast; };
+  assert.deepEqual([await add("general"), await add("session-end")], [false, true]);
+});
+
 test("the service applies the mode on now to each notification and keeps every one", async () => {
   const { service, emitted, stored } = serviceWith();
   const result = await service.setFocusMode({ mode: "work", minutes: 60 });
@@ -175,4 +181,21 @@ test("the minute focus timer reads settings as the session's owner, and a sessio
   svc.configService.runAsSessionOwner = (fn) => fn(); // greeter/root: no owner to run as
   for (let i = 0; i < 5; i += 1) await svc.refreshFocus();
   assert.equal(warnings.length, 1, "the same failure every minute is logged once");
+});
+
+test("presentation mode holds every notification over what is chosen, and choosing off ends it", async () => {
+  const { default: OSNotificationService } = await import("../src/server/services/OSNotificationService.js");
+  assert.equal(activeFocus({ focusMode: "work" }, new Date(), { presenting: true }).source, "presentation");
+  assert.equal(activeFocus({ focusMode: "work" }, new Date(), { presenting: true }).mode.id, "dnd");
+  const svc = Object.create(OSNotificationService.prototype);
+  let stored = {};
+  const power = { presenting: true, setPresentation: async (on) => { power.presenting = on; } };
+  svc.appServer = { io: { emit() {} }, getService: async (name) => { if (name === "PowerService") return power; throw new Error("none"); } };
+  svc.log = { warn() {}, debug() {} };
+  svc.configService = { getSettings: async () => stored, updateSettingsStrict: async (_n, update) => { stored = await update(stored); return stored; } };
+  await svc.refreshFocus();
+  assert.equal(svc.isDndEnabled(), true);
+  await svc.setFocusMode({ mode: "off" });
+  assert.equal(power.presenting, false);
+  assert.equal(svc.isDndEnabled(), false);
 });

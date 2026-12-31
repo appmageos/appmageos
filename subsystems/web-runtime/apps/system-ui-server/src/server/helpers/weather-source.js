@@ -26,6 +26,11 @@ export const WEATHER_SOURCES = Object.freeze(["open-meteo", "fixture"]);
 export const DEFAULT_WEATHER_SOURCE = "open-meteo";
 export const DEV_MARKER = "/usr/lib/appmage/development-mode";
 
+/** Zone names of old, whose cities are found under their present name. */
+const RENAMED_ZONES = Object.freeze({ "Asia/Calcutta": "Asia/Kolkata", "Asia/Saigon": "Asia/Ho_Chi_Minh", "Asia/Katmandu": "Asia/Kathmandu", "Asia/Rangoon": "Asia/Yangon", "Europe/Kiev": "Europe/Kyiv" });
+const canonical = (zone) => { try { return new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone; } catch { return zone; } };
+const sameZone = (a, b) => a === b || canonical(a) === canonical(b);
+
 const failure = (code, message) => Object.assign(new Error(message), { code });
 
 /** The Open-Meteo forecast URL for a place and the fields asked for. */
@@ -39,8 +44,8 @@ export function openMeteoForecastUrl({ latitude, longitude, current = [], daily 
 }
 
 /** The Open-Meteo place-search URL for a town's name. */
-export function openMeteoGeocodeUrl(name) {
-  return `${OPEN_METEO_GEOCODE}?name=${encodeURIComponent(name)}&count=1&format=json`;
+export function openMeteoGeocodeUrl(name, count = 1, language = "") {
+  return `${OPEN_METEO_GEOCODE}?name=${encodeURIComponent(name)}&count=${count}${language ? `&language=${encodeURIComponent(language)}` : ""}&format=json`;
 }
 
 /** YYYY-MM-DD of today plus `offset` days, in local time. */
@@ -146,5 +151,20 @@ export class WeatherSource {
     const resolved = await this.resolve();
     if (resolved.source === "fixture") return (await this.readFixture(resolved.file)).place || null;
     return (await this._get(openMeteoGeocodeUrl(name)))?.results?.[0] || null;
+  }
+
+  /** Places with this name to choose from, the best known first. */
+  async places(name, { limit = 6, language = "" } = {}) {
+    const resolved = await this.resolve();
+    if (resolved.source === "fixture") return [(await this.readFixture(resolved.file)).place].filter(Boolean);
+    return (await this._get(openMeteoGeocodeUrl(name, limit, language)))?.results || [];
+  }
+
+  /** The city a time zone is named after, or null: UTC names none, and a town of that name in another zone is another town. */
+  async placeOfZone(timeZone, { language = "" } = {}) {
+    const zone = RENAMED_ZONES[timeZone] || String(timeZone || "");
+    if (!zone.includes("/") || zone.startsWith("Etc/")) return null;
+    const found = await this.places(zone.split("/").pop().replaceAll("_", " "), { limit: 10, language });
+    return found.find((place) => !place.timezone || sameZone(place.timezone, zone)) || null;
   }
 }

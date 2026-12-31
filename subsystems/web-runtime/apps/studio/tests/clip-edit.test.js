@@ -113,6 +113,45 @@ describe("clipEdit", () => {
     expect(() => clipEditOps(state(), registry, { op: "move", clip: "zz", by: 1 })).toThrow(/no clip zz/);
   });
 
+  test("a sound added as music is a bed to the end of the video: levelled, looped, split and followed by its own length", () => {
+  const state = { document: { fps: 30 }, assets: { assets: [{ id: "v", kind: "video", facts: { duration: 10 } }, { id: "song", kind: "audio", facts: { duration: 4, loudness: { integrated: -10 } } }] },
+    presentation: { tracks: [{ id: "video", kind: "video", clips: [{ id: "a", at: 0, asset: "asset:v" }] }] } };
+  const add = (s, edit) => applyPatch(structuredClone(s), clipEditOps(s, registry, edit).ops);
+  const one = add(state, { op: "insert", asset: "song" });
+  expect(one.presentation.tracks[1]).toMatchObject({ role: "music", clips: [{ id: "c-song", at: 0, loop: true, effects: [{ plugin: "bed", params: { gainDb: -14 } }] }] });
+  // it fills 10 s, so half a second off its end leaves 9.5 s, and a cut at 6 s goes on 2 s into its second round
+  expect(add(one, { op: "trim", clip: "c-song", edge: "out", by: -0.5 }).presentation.tracks[1].clips[0].duration).toBe(9.5);
+  expect(add(one, { op: "split", clip: "c-song", at: 6 }).presentation.tracks[1].clips).toMatchObject([{ duration: 6 }, { in: 2, duration: 4 }]);
+  // another song follows it once the first has played; with no room left it is refused
+  const two = add(one, { op: "insert", asset: "song" });
+  expect(two.presentation.tracks[1].clips).toMatchObject([{ id: "c-song", duration: 4 }, { id: "c-song-2", after: { clip: "c-song", gap: 0 }, loop: true }]);
+  const short = structuredClone(state); short.assets.assets[1].facts.duration = 60;
+  expect(() => clipEditOps(add(short, { op: "insert", asset: "song" }), registry, { op: "insert", asset: "song" })).toThrow(/already plays to the end/);
+});
+
+test("insert without a track: the first that suits the asset, at its end; made when the video has none", () => {
+    const end = after({ op: "insert", asset: "still" });
+    expect(clipOf(end.next, "c-still").after).toEqual({ clip: "c", gap: 0 });
+    expect(end.times["c-still"].at).toBe(9.5);
+
+    const empty = state();
+    empty.presentation.tracks = [];
+    const add = (s, edit) => { const r = clipEditOps(s, registry, { op: "insert", ...edit }); return { ...r, next: applyPatch(structuredClone(s), r.ops) }; };
+    const one = add(empty, { asset: "take" });
+    expect(one.next.presentation.tracks).toMatchObject([{ id: "video", kind: "video", clips: [{ id: "c-take", at: 0 }] }]);
+    const two = add(one.next, { asset: "bed" });
+    expect(two.next.presentation.tracks).toMatchObject([{ id: "video" }, { id: "music", kind: "audio", role: "music", clips: [{ id: "c-bed", asset: "asset:bed", at: 0 }] }]);
+    const three = add(two.next, { asset: "bed", role: "narration" });
+    expect(three.next.presentation.tracks.map(t => t.role ?? t.kind)).toEqual(["video", "music", "narration"]);
+    expect(add(three.next, { asset: "still" }).next.presentation.tracks[0].clips.map(c => c.id)).toEqual(["c-take", "c-still"]);
+
+    // pictures go under a title that was there first
+    const titled = state();
+    titled.presentation.tracks = [{ id: "titles", kind: "composition", muted: false, effects: [], clips: [{ id: "t1", template: "title-card", at: 0, duration: 2, params: { title: "T" }, effects: [] }] }];
+    expect(add(titled, { asset: "still" }).next.presentation.tracks.map(t => t.id)).toEqual(["video", "titles"]);
+    expect(() => clipEditOps(empty, registry, { op: "insert", asset: "still", role: "music" })).toThrow(/role is for a sound/);
+  });
+
   test("ops replace only the clips that changed when a track keeps its clips", () => {
     const { ops } = clipEditOps(state(), registry, { op: "move", clip: "t", by: 1 });
     expect(ops).toEqual([{ op: "replace", path: "/presentation/tracks/1/clips/0", value: expect.objectContaining({ id: "t", with: { clip: "b", offset: 2 } }) }]);

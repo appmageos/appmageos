@@ -7,6 +7,12 @@
   "category": "Graphics",
   "pinned": false,
   "aliases": ["gallery", "images", "pictures", "photo viewer", "pics"],
+  "searchWords": {
+    "es": ["galería", "imágenes", "fotografías", "álbumes"],
+    "ar": ["معرض", "معرض الصور", "صور", "ألبومات"],
+    "ta": ["படங்கள்", "கேலரி", "ஆல்பம்", "போட்டோ"],
+    "hi": ["फ़ोटो", "गैलरी", "चित्र", "एल्बम"]
+  },
   "mimeTypes": ["image/png", "image/jpeg", "image/webp", "image/bmp", "image/gif", "image/svg+xml", "image/avif", "image/vnd.microsoft.icon"],
   "launch": {
     "mode": "component",

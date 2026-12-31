@@ -3,7 +3,7 @@ title: Language & Region Settings
 description: Language pack management, locale formatting, and regional settings.
 guide: user
 version: 0.1.0
-last_updated: 2026-12-16
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -32,4 +32,13 @@ Open **Settings → Language & Region**.
   system has are offered. The panel clock, Files and apps you start afterwards use them; you can
   also ask the Assistant, for example "use Indian date format". Saved as `locale.formats`
   (LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT and LC_PAPER for other programs).
+- **Keyboard layouts**: Up to four, for example English and Tamil. Add one from the list (with its
+  variant, where there are several), move one up or remove it; the first is active after you sign
+  in. Changes work at once. User names and shortcuts need the letters a to z, so English (US) is
+  added when none of your layouts has them.
+- **Key that switches the layout**: Super+Space, Alt+Shift, Ctrl+Shift or Caps Lock; shown with two
+  or more layouts. The panel then shows the active one ("EN", "TA"); click it for the next. It is
+  also on the lock screen and wherever the system asks for a password. The login screen has a menu
+  there with every layout of the system. You can also ask the Assistant, for example "add a Tamil
+  keyboard" or "switch my keyboard to English".
 

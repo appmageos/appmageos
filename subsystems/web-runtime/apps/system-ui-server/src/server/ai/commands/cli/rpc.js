@@ -15,6 +15,7 @@ export const RPC_CLI = defineCliGroup({
   description: "Directly call RPCs and stream events on the OS session runtime",
   commands: {
     call: {
+      evidence: "result",
       description: "Call RpcClass.method with params", risk: "privileged", effect: "destructive",
       args: z.object({ method: z.string().regex(/^[A-Z][A-Za-z0-9]*\.[a-z][A-Za-z0-9]*$/u, "RpcClass.method"), params: z.record(z.any()).optional() }),
       positional: ["method", "params"],

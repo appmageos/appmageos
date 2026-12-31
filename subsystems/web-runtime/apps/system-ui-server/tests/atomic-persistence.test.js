@@ -168,12 +168,12 @@ test("only rebuildable state is saved without a sync", async () => {
   } finally { await fs.rm(tmpDir, { recursive: true, force: true }); }
 });
 
-test("the rebuildable option is used for window memory and model-account marks only", async () => {
+test("the rebuildable option is used for window memory, model-account marks and previews of files only", async () => {
   const root = new URL("../src/server/", import.meta.url).pathname;
   const users = [];
   for (const entry of await fs.readdir(root, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(".js") || entry.name.includes("transpiled")) continue;
     if (/rebuildable: true/.test(await fs.readFile(path.join(entry.parentPath, entry.name), "utf8"))) users.push(entry.name);
   }
-  assert.deepEqual(users.sort(), ["DesktopWindowService.js", "model-account-health.js"]);
+  assert.deepEqual(users.sort(), ["DesktopWindowService.js", "ThumbnailService.js", "model-account-health.js"]);
 });

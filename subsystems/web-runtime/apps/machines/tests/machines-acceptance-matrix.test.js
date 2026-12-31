@@ -6,6 +6,7 @@ import { rm } from "node:fs/promises";
 
 import MachinesService from "../src/server/services/MachinesService.js";
 import { ComponentSourceResolver } from "../src/server/services/machines/managers/ComponentCatalog.js";
+import { NO_ENGINE } from "./helpers/no-engine.js";
 
 describe("Expanded Stage 1 Acceptance Matrix (Ubuntu, Arch, Fedora, AppMageOS, Podman, AppCenter, Reconciliation)", () => {
   let tempDir;
@@ -16,7 +17,7 @@ describe("Expanded Stage 1 Acceptance Matrix (Ubuntu, Arch, Fedora, AppMageOS, P
     const mockAppServer = {
       getService: async (name) => (name === "MachinesService" ? service : null)
     };
-    service = new MachinesService(mockAppServer, { baseDir: tempDir });
+    service = new MachinesService(mockAppServer, { availability: NO_ENGINE, baseDir: tempDir });
     await service.start();
   });
 
@@ -50,7 +51,7 @@ describe("Expanded Stage 1 Acceptance Matrix (Ubuntu, Arch, Fedora, AppMageOS, P
   test("3. Acceptance: Fedora container & VM specification resolution", () => {
     const cont = ComponentSourceResolver.resolve("fedora", "system-container");
     expect(cont.runtimeType).toBe("incus-container");
-    expect(cont.source.alias).toBe("fedora/40");
+    expect(cont.source.alias).toBe("fedora/44");
 
     const vm = ComponentSourceResolver.resolve("fedora", "virtual-machine");
     expect(vm.runtimeType).toBe("incus-vm");

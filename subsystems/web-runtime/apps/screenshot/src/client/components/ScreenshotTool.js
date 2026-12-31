@@ -1,22 +1,28 @@
-import { DesktopComponentBase, OsWindowManager, command, state, contractError } from "@appmage/app-sdk";
+import { DesktopComponentBase, OsWindowManager, command, state, contractError, controlOwnsKey, fieldOwnsKey, cameraLabel, isCameraInput, escapeHtml, requireDocument } from "@appmage/app-sdk";
+import { CAMERA_CORNERS } from "./RecordingCamera.js";
 import { ScreenshotModel, CAPTURE_MODES, MEDIA_TYPES } from "../ScreenshotModel.js";
-import { empty, modeSchema, selectWindowSchema, mediaSchema, cursorSchema, regionSchema, captureSchema, closeSchema, delaySchema, optionsSchema, capturePathSchema, textReadSchema, editOpenSchema, markupSchema, editSaveSchema } from "../ScreenshotSchemas.js";
-import { dimOutside } from "../Annotations.js";
+import { empty, modeSchema, selectWindowSchema, mediaSchema, cursorSchema, regionSchema, captureSchema, closeSchema, delaySchema, optionsSchema, cameraSchema, capturePathSchema, textReadSchema, editOpenSchema, markupSchema, editSaveSchema, editCloseSchema } from "../ScreenshotSchemas.js";
+import { dimOutside, markupProblem } from "../Annotations.js";
 import { CaptureEditor } from "../CaptureEditor.js";
+import { cleanSound, drawSound, microphoneIsSilent, microphoneIsUnknown, soundStyles } from "../SoundLevel.js";
 
-const OPTION_KEYS = ["showCursor", "mic", "desktopAudio", "countdown", "frame"];
+const POINTER_KEYS = ["showCursor", "recordCursor"];   // kept on the model
+const CORNER_WORDS = { "bottom-right": "Bottom right", "bottom-left": "Bottom left", "top-right": "Top right", "top-left": "Top left" };
+const OPTION_KEYS = [...POINTER_KEYS, "mic", "desktopAudio", "countdown", "frame"];
+const CAMERA_KEYS = ["camera", "cameraName", "cameraCorner"];   // the person's choice, by their own press
+const SOUND_EVERY_MS = 150;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 export class ScreenshotTool extends DesktopComponentBase {
   readScreenshotState = state({
-    id: "screenshot.state",
-    description: "Read current screenshot overlay state, active transient target, mode, media type, cursor inclusion, selection coordinates, and selected authoritative window info.",
+    id: "screenshot.state", private: { none: "the tool's choices, windows by title and the last file, never a picture" }, returns: "others",
+    description: "Read what the screenshot tool shows: whether it is open and its target, mode, photo or video, area, windows, the timer and recording options, the camera chosen, a red message (message), and the last file (lastFile).",
     inputSchema: empty,
     subscribe: (listener) => this.model.subscribe(listener)
-  }, () => this.model.getState());
+  }, () => ({ ...this.model.getState(), options: { ...this.options }, message: this.shownError || null, lastFile: this.lastCapture?.path || null }));
 
   setCaptureMode = command({
-    id: "screenshot.mode.set", risk: "local-write",
+    id: "screenshot.mode.set", risk: "local-write", everyday: true,
     description: "Select capture mode: selection (area), screen (full display), or window (authoritative window geometry).",
     inputSchema: modeSchema,
     verify: (_payload, result) => ({
@@ -26,7 +32,7 @@ export class ScreenshotTool extends DesktopComponentBase {
   }, async (payload) => this.model.setMode(payload.mode, payload.target));
 
   selectCaptureWindow = command({
-    id: "screenshot.window.select", risk: "local-write",
+    id: "screenshot.window.select", risk: "local-write", everyday: true,
     description: "Select an authoritative window by ID on the active workspace for window capture.",
     inputSchema: selectWindowSchema,
     verify: (_payload, result) => ({
@@ -47,17 +53,17 @@ export class ScreenshotTool extends DesktopComponentBase {
 
   setCaptureCursor = command({
     id: "screenshot.cursor.set", risk: "local-write",
-    description: "Toggle whether to include the mouse pointer in the captured output.",
+    description: "Show or hide the mouse pointer in the media chosen in the tool: in screenshots, or in recordings when Video is chosen. Two remembered choices; the other one stays as it is.",
     inputSchema: cursorSchema,
     verify: (_payload, result) => ({
-      passed: this.model.showCursor === result?.showCursor,
-      showCursor: this.model.showCursor
+      passed: this.model.pointerIn(result?.mediaType) === result?.showCursor,
+      showCursor: this.model.pointerIn(result?.mediaType)
     })
   }, async (payload) => this.model.setCursor(payload.showCursor, payload.target));
 
   setCaptureRegion = command({
     id: "screenshot.region.set", risk: "local-write",
-    description: "Set selection box bounding coordinates (x, y, width, height) in screen space.",
+    description: "Set the area (x, y, width, height) that Area mode captures, in the overlay's own coordinates; the area must fit on its screen. It is used in mode selection only.",
     inputSchema: regionSchema,
     verify: (_payload, result) => ({
       passed:
@@ -71,8 +77,8 @@ export class ScreenshotTool extends DesktopComponentBase {
 
   capture = command({
     id: "screenshot.capture", risk: "local-write",
-    description: "Execute screenshot capture and persist verified PNG output to user Pictures/Screenshots directory.",
-    inputSchema: captureSchema,
+    description: "Take the screenshot (PNG in Pictures/Screenshots), or start the recording when Video is chosen. Without type, a windowId takes that window, a region that area, and neither of them the mode chosen in the tool. For this one recording: camera (the person's camera in a round picture inside it, or without it), cameraName (as Camera names it, also a phone's; empty: the first one) and cameraCorner; nothing of that is remembered.",
+    inputSchema: captureSchema, timeoutMs: 30_000,   // the timer alone may take 10 s
     verify: (_payload, result) => ({
       // a screenshot is proven by saved bytes; a recording that just started has a target file but no bytes yet
       passed: Boolean(result?.success && result?.filepath && (result?.recording ? Boolean(result?.recordingId) : result?.bytes > 0 && Number(result?.pixel?.width) > 0 && Number(result?.pixel?.height) > 0)),
@@ -88,38 +94,49 @@ export class ScreenshotTool extends DesktopComponentBase {
   }, async (payload) => this.model.capture(payload));
 
   closeCapture = command({
-    id: "screenshot.close", risk: "local-write",
-    description: "Close and dismiss the screenshot capture overlay.",
+    id: "screenshot.close", risk: "local-write", sameAction: { "CaptureRpc.setSettings": "Closing only sends the last area and options that were already set and still wait to be remembered." },
+    description: "Close and dismiss the screenshot capture overlay. Refused while the editor holds unsaved markup (screenshot.edit.save or screenshot.edit.close first).",
     inputSchema: closeSchema,
     verify: () => ({
       passed: !this.model.active || this.model.getTarget() === null,
       closed: true
     })
-  }, async (payload) => this.model.close(payload.target));
+  }, async (payload) => {
+    if (this.editor?.dirty) throw contractError("UNSAVED_CHANGES", "The screenshot editor holds unsaved markup; save or close it first");
+    return this.model.close(payload.target);
+  });
 
   setDelay = command({
-    id: "screenshot.delay.set", risk: "local-write",
+    id: "screenshot.delay.set", risk: "local-write", everyday: true, sameAction: { "SystemRpc.measureSound": "Only shows how loud the sound is while the options are open; it changes nothing and records nothing." },
     description: "Set the timer: wait 0, 3, 5 or 10 seconds (any 0-10) before a screenshot, so a menu can be opened first. Remembered for next time.",
     inputSchema: delaySchema,
-    verify: (input, result) => ({ passed: this.options.delay === input.seconds && result?.delay === input.seconds, delay: this.options.delay })
+    verify: (input, result) => ({ passed: result?.saved === true && this.options.delay === input.seconds, delay: this.options.delay, remembered: result?.saved === true })
   }, async ({ seconds }) => this.updateOptions({ delay: seconds }));
 
   setOptions = command({
-    id: "screenshot.options.set", risk: "local-write",
-    description: "Capture options, remembered: showCursor (pointer in the capture), mic and desktopAudio (sound in a recording), countdown (3-2-1 before recording), frame (outline around the recorded area).",
+    id: "screenshot.options.set", risk: "local-write", everyday: true, sameAction: { "SystemRpc.measureSound": "Only shows how loud the sound is while the options are open; it changes nothing and records nothing." },
+    description: "Capture options, remembered: showCursor (pointer in screenshots), recordCursor (pointer in recordings, on unless switched off), mic and desktopAudio (sound in a recording), countdown (3-2-1 before recording), frame (outline around the recorded area), camera false (leaves the person's camera out of recordings; only the person switches it on for theirs, and screenshot.capture has it for one recording).",
     inputSchema: optionsSchema,
-    verify: (input) => {
-      const passed = Object.entries(input).every(([k, v]) => (k === "showCursor" ? this.showCursor : this.options[k]) === v);
-      return { passed, options: { ...this.options, showCursor: this.showCursor } };
+    verify: (input, result) => {
+      const passed = result?.saved === true && Object.entries(input).every(([k, v]) => (typeof v === "string" ? this.options[k] : this.optionValue(k)) === v);
+      return { passed, remembered: result?.saved === true, options: { ...this.options, ...this.pointerOptions() } };
     }
   }, async (input) => this.updateOptions(input));
 
+  chooseCamera = command({
+    id: "screenshot.camera.choose", risk: "local-write", humanOnly: true,
+    description: "The person's own choice, remembered: their camera in a round picture inside recordings, which camera, and its corner.",
+    inputSchema: cameraSchema,
+    verify: (input) => ({ passed: Object.entries(input).every(([key, value]) => this.options[key] === value) })
+  }, async (input) => this.saveCamera(input));
+
   copyCapture = command({
-    id: "screenshot.copy", risk: "local-write", paths: { path: "read" },
-    description: "Copy a screenshot to the clipboard as a picture: the last one taken, or the PNG at path.",
+    id: "screenshot.copy", risk: "local-write", everyday: true, paths: { path: "read" },
+    description: "Copy a screenshot to the clipboard as a picture: the PNG at path; without path the one in the open editor with its markup (unsaved markup is saved as a copy first, the answer names the file), else the last one taken.",
     inputSchema: capturePathSchema,
     verify: (_input, result) => ({ passed: Boolean(result?.copied), path: result?.path || null })
   }, async ({ path } = {}) => {
+    if (!path && this.editor?.state.image) return this.editor.copy();
     const file = this.capturePath(path);
     const copied = await this.rpc("ClipboardRpc.write", { imagePath: file });
     if (copied?.success === false || copied?.ok === false) throw contractError(copied?.code || "CLIPBOARD_FAILED", copied?.error || "The screenshot was not copied");
@@ -127,7 +144,7 @@ export class ScreenshotTool extends DesktopComponentBase {
   });
 
   readCaptureText = command({
-    id: "screenshot.text.read", risk: "read", paths: { path: "read" },
+    id: "screenshot.text.read", risk: "local-write", everyday: true, paths: { path: "read" },
     description: "Read the text in a screenshot (the last one taken, or the image at path) with on-device OCR; with copy true, put the text on the clipboard. Returns the text.",
     inputSchema: textReadSchema,
     verify: (input, result) => ({ passed: typeof result?.text === "string" && (!input.copy || result.copied === true || result.empty === true), lines: result?.lines ?? 0, empty: Boolean(result?.empty) })
@@ -158,25 +175,28 @@ export class ScreenshotTool extends DesktopComponentBase {
   });
 
   readEditorState = state({
-    id: "screenshot.edit.state",
+    id: "screenshot.edit.state", private: { none: "the tool, the size and the marks the person or the Assistant made, never the picture" }, returns: "others",
     description: "The screenshot editor: whether it is open, which file, the tool and colour, the image size in pixels, the annotations so far and whether there are unsaved edits.",
     inputSchema: empty
   }, () => this.editor?.state || { open: false });
 
   openEditor = command({
     id: "screenshot.edit.open", risk: "local-write", paths: { path: "read" },
-    description: "Open the screenshot editor (markup) on the last screenshot or the PNG at path. Then add markup with screenshot.markup.add and save with screenshot.edit.save.",
+    description: "Open the screenshot editor (markup) on the last screenshot or the PNG at path. Unsaved markup of an earlier session comes back. Refused while another screenshot has unsaved markup. Then add markup with screenshot.markup.add and save with screenshot.edit.save.",
     inputSchema: editOpenSchema,
     verify: (_input, result) => ({ passed: Boolean(this.editor?.state.open && this.editor.state.image), path: this.editor?.state.path || null, image: this.editor?.state.image || null })
   }, async ({ path } = {}) => this.openEditorOn(this.capturePath(path)));
 
   addMarkup = command({
     id: "screenshot.markup.add", destinations: { text: "none" }, risk: "local-write",
-    description: "Add one annotation in the open editor, in image pixels (see screenshot.edit.state for the size): arrow {x,y,x2,y2}, box/highlight/blur/pixelate/crop {x,y,width,height}, text {x,y,text}, step {x,y} (numbered 1,2,3 in order), with an optional color like \"#ff3b30\".",
+    description: "Add one annotation in the open editor, in image pixels (see screenshot.edit.state for the size): arrow {x,y,x2,y2}, box/highlight/blur/pixelate/crop {x,y,width,height}, text {x,y,text}, step {x,y} (numbered 1,2,3 in order), pen {points:[[x,y],...]}, with an optional color like \"#ff3b30\".",
     inputSchema: markupSchema,
     verify: (input, result) => ({ passed: Boolean(result?.added && this.editor?.state.annotations?.kinds.at(-1) === input.kind), count: this.editor?.state.annotations?.count ?? 0 })
   }, async (input) => {
     const editor = this.requireEditor();
+    if (!editor.state.image) throw contractError("TARGET_NOT_READY", "The screenshot is still opening");
+    const problem = markupProblem(input, editor.state.image);
+    if (problem) throw contractError("INVALID_COMMAND_INPUT", problem);
     const item = editor.add(input);
     return { added: item, count: editor.state.annotations.count };
   });
@@ -189,13 +209,26 @@ export class ScreenshotTool extends DesktopComponentBase {
   }, async () => {
     const editor = this.requireEditor();
     const undone = editor.undo();
+    if (!undone) throw contractError("CONTROL_NOT_ACTIONABLE", "There is no markup to undo");
     return { undone, count: editor.state.annotations.count };
+  });
+
+  redoMarkup = command({
+    id: "screenshot.edit.redo", risk: "local-write", intents: ["bring back the markup I undid on the screenshot"],
+    description: "Bring back the annotation that was undone last in the open screenshot editor.",
+    inputSchema: empty,
+    verify: (_input, result) => ({ passed: result?.count === this.editor?.state.annotations?.count, count: this.editor?.state.annotations?.count ?? 0 })
+  }, async () => {
+    const editor = this.requireEditor();
+    const redone = editor.redo();
+    if (!redone) throw contractError("CONTROL_NOT_ACTIONABLE", "Nothing was undone");
+    return { redone, count: editor.state.annotations.count };
   });
 
   saveEdit = command({
     id: "screenshot.edit.save", risk: "local-write",
     description: "Save the edited screenshot: over the original, or with asCopy true as a new file next to it. Returns the saved file.",
-    inputSchema: editSaveSchema,
+    inputSchema: editSaveSchema, timeoutMs: 30_000,
     verify: (_input, result) => ({ passed: Boolean(result?.success && result?.filepath && result?.bytes > 0), filepath: result?.filepath || null, bytes: result?.bytes || 0 })
   }, async ({ asCopy = false } = {}) => {
     const saved = await this.requireEditor().save({ asCopy });
@@ -204,11 +237,16 @@ export class ScreenshotTool extends DesktopComponentBase {
   });
 
   closeEditor = command({
-    id: "screenshot.edit.close", risk: "local-write",
-    description: "Close the screenshot editor (unsaved markup is dropped).",
-    inputSchema: empty,
+    id: "screenshot.edit.close", risk: "local-write", loses: { discardChanges: true }, sameAction: { "CaptureRpc.setSettings": "Closing only sends the last area and options that were already set and still wait to be remembered." },
+    description: "Close the screenshot editor. Unsaved markup is refused unless discardChanges is true and document is the one screenshot.edit.state gave; pass that only when the person wants the markup gone.",
+    inputSchema: editCloseSchema,
     verify: () => ({ passed: !this.editor?.state.open })
-  }, async () => {
+  }, async ({ discardChanges = false, document } = {}) => {
+    if (this.editor?.dirty) {
+      if (!discardChanges) throw contractError("UNSAVED_CHANGES", "The markup is not saved; use screenshot.edit.save, or discardChanges: true when the person does not want it");
+      requireDocument(this.editor, document);
+      this.editor.discard();
+    }
     this.closeEditorAndOverlay();
     return { closed: true };
   });
@@ -242,19 +280,16 @@ export class ScreenshotTool extends DesktopComponentBase {
 
     this.authoritativeWindows = [];
     this.selectedWindow = null;
-    this.options = { delay: 0, mic: false, desktopAudio: false, countdown: true, frame: true };
+    this.options = { delay: 0, mic: false, desktopAudio: false, countdown: true, frame: true, camera: false, cameraName: "", cameraCorner: CAMERA_CORNERS[0] };
     this.lastCapture = null;
     this.editor = null;
 
     this.model.delegate = {
-      onModeChange: () => { this.updateUI(); this.persist({ mode: true }); },
-      onMediaChange: () => { this.updateUI(); this.persist(); },
-      onCursorChange: (showCursor) => {
-        const chk = this.root?.querySelector("#chk-show-cursor");
-        if (chk) chk.checked = showCursor;
-        this.persist();
-      },
-      onRegionChange: () => { this.updateBoxPosition(); this.persist(); },
+      onModeChange: () => { this.updateUI(); this.persist({ mode: this.mode }); },
+      onMediaChange: () => { this.updateUI(); this.followSound(); this.persist({ media: this.mediaType }); },
+      onCursorChange: () => { this.syncOptionControls(); this.persist(this.mediaType === "screencast" ? { recordCursor: this.recordCursor } : { showCursor: this.showCursor }); },
+      onRegionChange: () => { this.updateBoxPosition(); this.persist({ region: this.areaToRemember() }); },
+      screenSize: () => (typeof window !== "undefined" && window.innerWidth > 0 && window.innerHeight > 0 ? { width: Math.floor(window.innerWidth), height: Math.floor(window.innerHeight) } : null),
       getWindowRegion: () => this.getWindowRegion(),
       ensureWindowTarget: () => this.ensureWindowTarget(),
       selectWindow: (windowId) => this.selectWindowById(windowId),
@@ -280,6 +315,9 @@ export class ScreenshotTool extends DesktopComponentBase {
   set mediaType(val) { this.model.mediaType = val; }
   get showCursor() { return this.model.showCursor; }
   set showCursor(val) { this.model.showCursor = val; }
+  get recordCursor() { return this.model.recordCursor; }
+  pointerOptions() { return { showCursor: this.showCursor, recordCursor: this.recordCursor }; }
+  optionValue(key) { return Boolean(POINTER_KEYS.includes(key) ? this.model[key] : this.options[key]); }
   get selection() { return this.model.selection; }
   set selection(val) { this.model.selection = val; }
   get active() { return this.model.active; }
@@ -292,10 +330,22 @@ export class ScreenshotTool extends DesktopComponentBase {
       this.active = true;
       if (this.model) { this.model.active = true; this.model.notify("active"); }
       OsWindowManager.configureWindow("system_overlay", { visible: true, keyboardMode: "exclusive", anchors: "top,bottom,left,right", margins: { top: 0, bottom: 0, left: 0, right: 0 } });
-      void this.openEditorOn(editPath).catch(error => this.showError(error?.message || this.t("Could not open the screenshot")));
+      void this.openEditorOn(editPath, { ask: true }).catch(error => { this.editRefused = error; this.log.warn("The editor did not open", { code: error?.code, error: error?.message }); this.showError(this.t("Could not open the screenshot")); });
+      return;
+    }
+    if (this.editor?.dirty) {
+      // Markup in work comes first: a shortcut pressed while editing brings the editor back, never drops it.
+      this.active = true;
+      if (this.model) { this.model.active = true; this.model.notify("active"); }
+      this.editor.status(this.t("Save or close this screenshot before taking another one."), "error");
+      OsWindowManager.configureWindow("system_overlay", { visible: true, keyboardMode: "exclusive", anchors: "top,bottom,left,right", margins: { top: 0, bottom: 0, left: 0, right: 0 } });
       return;
     }
     if (this.editor?.state.open) this.editor.close();
+    // Every opening starts from the window in use now, not from the one chosen last time.
+    this.selectedWindow = null;
+    this.hoverWindow = null;
+    if (this.model) this.model.selectedWindow = null;
     const quick = request?.props?.quick;
     if (["capture_screen", "capture_window", "screen_record"].includes(quick)) {
       void this.runQuick(quick).catch(error => this.log.warn("Quick capture failed", { quick, code: error?.code, error: error?.message }));
@@ -325,7 +375,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     this.selection.height = h;
 
     this.renderContent();
-    this.resolveGeometry().then(() => { if (this.mode === "window") this.positionWindowHighlight(); }).catch(() => {});
+    this.resolveGeometry().then(() => { if (this.mode === "window") this.positionWindowHighlight(); else if (this.mode === "selection") this.updateBoxPosition(); }).catch(() => {});
     this.refreshAuthoritativeWindows().catch(() => {});
     void this.loadSettings();
 
@@ -339,6 +389,7 @@ export class ScreenshotTool extends DesktopComponentBase {
   }
 
   deactivate() {
+    this.savePersisted();
     this.active = false;
     this.isDrawing = false;
     this.dragStart = null;
@@ -376,6 +427,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     if (!this.root) return;
 
     this.releaseCommandBindings(this.root);
+    this.shownError = "";
 
     this.root.innerHTML = `
       <div class="screenshot-dimmer"></div>
@@ -456,7 +508,7 @@ export class ScreenshotTool extends DesktopComponentBase {
             <div class="menu-group options-group">
               <button type="button" class="menu-btn timer-btn" id="btn-timer" title="${this.t("Timer: wait before taking the screenshot")}" aria-label="${this.t("Timer")}">
                 <i class="bi bi-stopwatch"></i>
-                <span class="timer-label">${this.options.delay ? `${this.options.delay}s` : this.t("No timer")}</span>
+                <span class="timer-label">${this.options.delay ? escapeHtml(`${this.options.delay}s`) : this.t("No timer")}</span>
               </button>
               <div class="options-anchor">
                 <button type="button" class="menu-btn options-btn" id="btn-options" aria-haspopup="true" aria-expanded="false" title="${this.t("Options")}">
@@ -464,12 +516,19 @@ export class ScreenshotTool extends DesktopComponentBase {
                   <span data-i18n="Options">${this.t("Options")}</span>
                 </button>
                 <div class="options-popover glass" role="menu" hidden>
-                  <label class="opt-row switch-toggle"><input type="checkbox" id="chk-show-cursor" data-option="showCursor" ${this.showCursor ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-cursor-fill"></i><span>${this.t("Show pointer")}</span></span></label>
+                  <label class="opt-row switch-toggle"><input type="checkbox" id="chk-show-cursor" data-option="showCursor" ${this.showCursor ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-cursor-fill"></i><span>${this.t("Show pointer in screenshots")}</span></span></label>
                   <div class="opt-heading">${this.t("Recording")}</div>
-                  <label class="opt-row switch-toggle"><input type="checkbox" data-option="mic" ${this.options.mic ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-mic-fill"></i><span>${this.t("Microphone")}</span></span></label>
-                  <label class="opt-row switch-toggle"><input type="checkbox" data-option="desktopAudio" ${this.options.desktopAudio ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-volume-up-fill"></i><span>${this.t("Desktop sound")}</span></span></label>
+                  <label class="opt-row switch-toggle"><input type="checkbox" data-option="recordCursor" ${this.recordCursor ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-cursor-fill"></i><span>${this.t("Show pointer")}</span></span></label>
+                  <label class="opt-row switch-toggle"><input type="checkbox" data-option="mic" ${this.options.mic ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-mic-fill"></i><span>${this.t("Microphone")}</span></span><span class="sound-bar" data-sound="mic" aria-hidden="true" hidden><span class="sound-fill"></span></span></label>
+                  <p class="opt-silent" role="status" hidden>${this.t("No sound from the microphone")}</p>
+                  <label class="opt-row switch-toggle"><input type="checkbox" data-option="desktopAudio" ${this.options.desktopAudio ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-volume-up-fill"></i><span>${this.t("Desktop sound")}</span></span><span class="sound-bar" data-sound="desktop" aria-hidden="true" hidden><span class="sound-fill"></span></span></label>
                   <label class="opt-row switch-toggle"><input type="checkbox" data-option="countdown" ${this.options.countdown ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-hourglass-split"></i><span>${this.t("3-2-1 countdown")}</span></span></label>
                   <label class="opt-row switch-toggle"><input type="checkbox" data-option="frame" ${this.options.frame ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-bounding-box"></i><span>${this.t("Show the recorded area")}</span></span></label>
+                  <label class="opt-row switch-toggle"><input type="checkbox" data-option="camera" ${this.options.camera ? "checked" : ""}><span class="switch-slider"></span><span class="switch-label"><i class="bi bi-person-video2"></i><span>${this.t("My camera")}</span></span></label>
+                  <div class="opt-camera" ${this.options.camera ? "" : "hidden"}>
+                    <select data-choice="cameraName" aria-label="${this.t("Camera")}" title="${this.t("Camera")}"><option value="">${this.t("First camera")}</option></select>
+                    <select data-choice="cameraCorner" aria-label="${this.t("Corner")}" title="${this.t("Corner")}">${CAMERA_CORNERS.map(corner => `<option value="${escapeHtml(corner)}" ${corner === this.options.cameraCorner ? "selected" : ""}>${this.t(CORNER_WORDS[corner])}</option>`).join("")}</select>
+                  </div>
                 </div>
               </div>
             </div>
@@ -543,14 +602,17 @@ export class ScreenshotTool extends DesktopComponentBase {
         event.stopPropagation();
         popover.hidden = !popover.hidden;
         optionsBtn.setAttribute("aria-expanded", String(!popover.hidden));
+        this.followSound();
+        if (!popover.hidden) void this.listCameras();
+      });
+      popover.querySelectorAll("select[data-choice]").forEach(select => {
+        this.bindCommand(select, { commandId: "screenshot.camera.choose", input: () => ({ [select.dataset.choice]: select.value }), event: "change" });
       });
       popover.addEventListener("pointerdown", (event) => event.stopPropagation());
       popover.querySelectorAll("input[data-option]").forEach(input => {
         this.bindCommand(input, {
-          commandId: input.dataset.option === "showCursor" ? "screenshot.cursor.set" : "screenshot.options.set",
-          input: () => input.dataset.option === "showCursor"
-            ? { target: getTarget(), showCursor: input.checked }
-            : { [input.dataset.option]: input.checked },
+          commandId: input.dataset.option === "camera" ? "screenshot.camera.choose" : "screenshot.options.set",
+          input: () => ({ [input.dataset.option]: input.checked }),
           event: "change"
         });
       });
@@ -585,6 +647,10 @@ export class ScreenshotTool extends DesktopComponentBase {
     if (this.box) {
       this.box.addEventListener("pointerdown", (e) => this.onPointerDown(e));
     }
+    // The window under the pointer is a hole in the dimmer (clip-path), so a click there reaches the root.
+    if (this._onRootPointerDown) this.root.removeEventListener("pointerdown", this._onRootPointerDown);
+    this._onRootPointerDown = (e) => { if (this.mode === "window" && e.target === this.root) this.onPointerDown(e); };
+    this.root.addEventListener("pointerdown", this._onRootPointerDown);
 
     // Store and clean up window-level event listeners to prevent duplicate handler accumulation
     if (typeof window !== "undefined") {
@@ -608,17 +674,19 @@ export class ScreenshotTool extends DesktopComponentBase {
    * positions and full-screen mode has no region, so both are normalized here.
    */
   captureButtonInput(target) {
-    const input = { target, type: this.mode, showCursor: Boolean(this.showCursor) };
+    const input = { target, type: this.mode, showCursor: this.model.pointerIn() };
     const raw = this.mode === "selection" ? this.selection : this.mode === "window" ? this.getWindowRegion() : null;
-    const region = ScreenshotTool.wholeRegion(raw);
+    const region = ScreenshotTool.wholeRegion(raw, this.mode === "window" ? this.desk : undefined);
     if (region) input.region = region;
     return input;
   }
 
-  static wholeRegion(raw) {
+  static wholeRegion(raw, corner = { x: 0, y: 0 }) {
     if (!raw || ![raw.x, raw.y, raw.width, raw.height].every(Number.isFinite)) return null;
-    const x = Math.max(0, Math.round(raw.x));
-    const y = Math.max(0, Math.round(raw.y));
+    // Global coordinates: on a monitor left of or above the main one they are below zero. `corner` is
+    // where the monitors begin; what a window has beyond it is on no screen.
+    const x = Math.max(corner.x, Math.round(raw.x));
+    const y = Math.max(corner.y, Math.round(raw.y));
     const region = { x, y, width: Math.max(20, Math.round(raw.x + raw.width) - x), height: Math.max(20, Math.round(raw.y + raw.height) - y) };
     if (Number.isInteger(raw.windowId)) region.windowId = raw.windowId;
     return region;
@@ -626,8 +694,43 @@ export class ScreenshotTool extends DesktopComponentBase {
 
   captureErrorText(error) {
     if (error?.code === "COMMAND_BUSY") return this.t("Still working on the last capture");
+    if (error?.code === "NO_WINDOW_TARGET") return this.t("There is no window to capture here");
+    if (error?.code === "GEOMETRY_UNAVAILABLE") return this.t("The area can't be placed on this screen. Choose Screen instead.");
     if (error?.code === "CONTROL_NOT_ACTIONABLE" || error?.code === "STALE_TARGET") return this.t("The screenshot tool was closed; open it again");
     return error?.message || this.t("Capture failed");
+  }
+
+  /** The person drew, moved or sized the area: the next opening starts with it. */
+  areaChanged() {
+    this.model.notify("region");
+    this.persist({ region: this.areaToRemember() });
+  }
+
+  areaToRemember() {
+    const { x, y, width, height } = this.selection;
+    return width >= 20 && height >= 20 ? { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) } : null;
+  }
+
+  /** Arrow keys move the area, with Ctrl they size it by its right and bottom edge; Shift takes larger steps. */
+  onAreaKey(event) {
+    const step = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] })[event.key];
+    if (!step || this.mode !== "selection" || event.altKey || event.metaKey || this.dragType || this.isDrawing) return false;
+    if (fieldOwnsKey(event) || event.target?.closest?.("input,select,textarea,[role='menu'],[role='listbox']")) return false;   // the arrows are theirs
+    const [dx, dy] = step.map((by) => by * (event.shiftKey ? 10 : 1));
+    if (event.ctrlKey) {
+      this.selection.width = Math.max(20, this.selection.width + dx);
+      this.selection.height = Math.max(20, this.selection.height + dy);
+      this.updateBoxPosition();
+    } else this.moveArea(this.selection.x + dx, this.selection.y + dy);
+    this.areaChanged();
+    return true;
+  }
+
+  /** Puts the area at (x, y), whole on the screen: at an edge it stops, it does not shrink. */
+  moveArea(x, y) {
+    this.selection.x = Math.max(0, Math.min(x, (window.innerWidth || 1920) - this.selection.width));
+    this.selection.y = Math.max(0, Math.min(y, (window.innerHeight || 1080) - this.selection.height));
+    this.updateBoxPosition();
   }
 
   /** Enter captures, Esc closes (or closes the editor); the editor has its own keys. Only while this tool is open. */
@@ -637,7 +740,19 @@ export class ScreenshotTool extends DesktopComponentBase {
       if (this.editor.onKey(event)) event.stopPropagation();
       return;
     }
-    if (event.key === "Escape") {
+    if (controlOwnsKey(event)) {
+      // The bar's main buttons act on pointerdown, which a key never sends; the others get their own click.
+      const button = event.target?.closest?.(".mode-btn,.media-btn,#btn-capture,#btn-close-overlay");
+      if (!button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      return;
+    }
+    if (this.onAreaKey(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       const target = this.model.getTarget();
@@ -651,6 +766,7 @@ export class ScreenshotTool extends DesktopComponentBase {
 
   updateUI() {
     if (!this.root) return;
+    this.root.dataset.mode = this.mode;
 
     // Update active mode buttons
     this.root.querySelectorAll(".mode-btn").forEach(b => {
@@ -667,10 +783,7 @@ export class ScreenshotTool extends DesktopComponentBase {
       captureBtn.className = `capture-trigger ${this.mediaType === "screencast" ? "screencast-mode" : "screenshot-mode"}`;
     }
 
-    const chk = this.root.querySelector("#chk-show-cursor");
-    if (chk) {
-      chk.checked = this.showCursor;
-    }
+    this.syncOptionControls();
 
     if (this.mode === "selection") {
       if (this.box) this.box.style.display = "block";
@@ -850,8 +963,15 @@ export class ScreenshotTool extends DesktopComponentBase {
 
     const label = this.box.querySelector?.(".selection-label");
     if (label) {
-      label.textContent = `${w} × ${h}`;
+      const pixels = this.regionPixels({ x, y, width: w, height: h });
+      label.textContent = `${pixels.width} × ${pixels.height}`;
     }
+  }
+
+  /** The size the saved picture of an area has: real pixels of this monitor, not the page's own. */
+  regionPixels(region) {
+    const { width, height } = this.toScreenRegion(region), scale = this.geometry?.scale || 1;
+    return { width: Math.round(width * scale), height: Math.round(height * scale) };
   }
 
   getWindowRegion() {
@@ -878,6 +998,8 @@ export class ScreenshotTool extends DesktopComponentBase {
     try {
       const displays = (await this.rpc("OSConfigurationRpc.getDisplays")) || [];
       const outputs = displays.filter(display => display?.enabled !== false);
+      const corners = outputs.map(display => String(display.position || "0,0").split(",").map(Number)).filter(corner => corner.every(Number.isFinite));
+      if (corners.length) this.desk = { x: Math.min(...corners.map(([left]) => left)), y: Math.min(...corners.map(([, top]) => top)) };
       const name = this.readOverlayOutput?.() || null;
       const output = outputs.length === 1 ? outputs[0] : outputs.find(display => name && display.name === name);
       if (!output) return (this.geometry = unsupported(`The monitor this overlay is on is not known (${outputs.length} enabled)`));
@@ -902,7 +1024,7 @@ export class ScreenshotTool extends DesktopComponentBase {
       } else if (Math.abs(viewportW - screenW) > 1 || Math.abs(viewportH - screenH) > 1) {
         return (this.geometry = unsupported("The overlay does not cover the output and no panel insets are registered"));
       }
-      return (this.geometry = { supported: true, reason: null, origin: { x: outputX + left, y: outputY + top }, cssPerLogical: k });
+      return (this.geometry = { supported: true, reason: null, origin: { x: outputX + left, y: outputY + top }, cssPerLogical: k, scale: Number(output.scale) > 0 ? Number(output.scale) : 1 });
     } catch (error) {
       return (this.geometry = unsupported(error?.message || "Output geometry is unavailable"));
     }
@@ -1059,9 +1181,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     }
 
     if (this.dragType === "move") {
-      this.selection.x = this.dragStart.boxX + dx;
-      this.selection.y = this.dragStart.boxY + dy;
-      this.updateBoxPosition();
+      this.moveArea(this.dragStart.boxX + dx, this.dragStart.boxY + dy);
       return;
     }
 
@@ -1093,7 +1213,7 @@ export class ScreenshotTool extends DesktopComponentBase {
 
   onPointerUp() {
     if (this.isDrawing || this.dragType) {
-      this.model.notify("region");
+      this.areaChanged();
     }
     this.dragStart = null;
     this.dragType = null;
@@ -1113,7 +1233,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     if (mode === "window") {
       if (!options.region && !this.selectedWindow) await this.ensureWindowTarget();
       const region = options.region || this.getWindowRegion();
-      if (!region) throw new Error("No active window found on current workspace for window capture");
+      if (!region) throw contractError("NO_WINDOW_TARGET", "No active window found on current workspace for window capture");
       return region;
     }
     return null;
@@ -1209,7 +1329,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     this.clearError();
     const mode = options.type || this.mode;
     const mediaType = options.mediaType || this.mediaType;
-    const showCursor = options.showCursor !== undefined ? Boolean(options.showCursor) : this.showCursor;
+    const showCursor = options.showCursor !== undefined ? Boolean(options.showCursor) : this.model.pointerIn(mediaType);
     const copyToClipboard = options.copyToClipboard !== undefined ? Boolean(options.copyToClipboard) : true;
     const delay = mediaType === "screenshot" ? Math.max(0, Math.min(10, Math.round(Number(options.delaySeconds ?? this.options.delay) || 0))) : 0;
     // A timer or a recording gives the screen back to the person; an immediate screenshot keeps the overlay (hidden)
@@ -1220,7 +1340,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     try {
       region = await this.captureRegion(mode, options);
     } catch (err) {
-      this.restoreAfterError(err?.message);
+      this.restoreAfterError(this.captureErrorText(err));
       throw err;
     }
     // "Screen" is the monitor the tool is on, as an area is; read before the overlay goes.
@@ -1228,6 +1348,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     this.hideForCapture();
     if (leaving) this.finishOverlay();
     else await sleep(80);
+    let camera = null;
 
     try {
       if (mediaType === "screenshot") {
@@ -1251,17 +1372,24 @@ export class ScreenshotTool extends DesktopComponentBase {
         return res;
       }
 
+      // The camera opens first: it takes a moment, and its picture should be there when the video begins.
+      const place = { region: region || null, origin: this.geometry?.supported ? this.screenOrigin() : null, output: output || this.readOverlayOutput?.() || null };
+      const chosen = { ...this.options, ...Object.fromEntries(CAMERA_KEYS.filter(key => options[key] !== undefined).map(key => [key, options[key]])) };
+      camera = chosen.camera ? { name: chosen.cameraName, corner: chosen.cameraCorner } : null;
+      if (camera) await this.showCard({ kind: "frame", frame: false, camera, ...place });
       if (this.options.countdown && options.countdown !== false) await this.countdown(3);
+      else if (camera) await sleep(1500);
       const audio = [...(this.options.mic ? ["mic"] : []), ...(this.options.desktopAudio ? ["desktop"] : [])];
-      const res = await this.rpc("SystemRpc.startScreencast", { region: region || undefined, ...(output ? { output } : {}), ...(audio.length ? { audio } : {}) });
-      if (!res || res.success !== true) throw Object.assign(new Error(res?.error || "Screen recording did not start"), { code: "CAPTURE_FAILED" });
+      const res = await this.rpc("SystemRpc.startScreencast", { region: region || undefined, ...(output ? { output } : {}), showCursor, ...(audio.length ? { audio } : {}) });
+      if (!res || res.success !== true) throw Object.assign(new Error(res?.code === "RECORDING_SCREEN_OFF" ? this.t("The screen is off, so there is no picture to record. Turn it on and try again.") : res?.error || "Screen recording did not start"), { code: "CAPTURE_FAILED" });
       this.lastCapture = { kind: "recording", path: res.filepath, recordingId: res.recordingId };
       this.log.info("Screen recording started", { recordingId: res.recordingId, region: Boolean(region), audio });
       // the frame sits just outside the recorded area, so it is never in the video
-      if (this.options.frame && region) void this.showCard({ kind: "frame", region, origin: this.geometry?.supported ? this.screenOrigin() : null, output: this.readOverlayOutput?.() || null });
+      if (camera || (this.options.frame && region)) void this.showCard({ kind: "frame", frame: this.options.frame, ...(camera ? { camera } : {}), ...place });
       return { ...res, recording: true };
     } catch (err) {
       this.log.error("Capture failed:", err);
+      if (camera) await this.showCard({ kind: "frame", camera: false });
       if (leaving) {
         void this.showCard({ kind: "message", tone: "error", text: err?.message || this.t("Capture failed") });
         throw err;
@@ -1296,8 +1424,6 @@ export class ScreenshotTool extends DesktopComponentBase {
     }
     if (quick === "capture_window") {
       await this.refreshAuthoritativeWindows();
-      const active = (this.authoritativeWindows || []).find(win => win.active || win.focused);
-      if (active) this.selectWindowById(active.id);
       return this.triggerCapture({ type: "window", mediaType: "screenshot", delaySeconds: 0, target: this.model.getTarget() });
     }
     return this.triggerCapture({ type: "screen", mediaType: "screenshot", delaySeconds: 0, target: this.model.getTarget() });
@@ -1306,21 +1432,26 @@ export class ScreenshotTool extends DesktopComponentBase {
   // ---- remembered settings (CaptureRpc settings group "screenshot") ------------------------------------------------
 
   async loadSettings() {
+    this._picked = { ...this._unsaved };
     try {
-      const settings = await this.rpc("CaptureRpc.getSettings", {});
-      if (!settings || typeof settings !== "object") return;
+      const stored = await this.rpc("CaptureRpc.getSettings", {});
+      if (!stored || typeof stored !== "object") return;
+      const settings = { ...stored, ...this._picked };   // what was picked while the answer was on its way is newer
       this.settings = settings;
       this._loadingSettings = true;
       if (["selection", "screen", "window"].includes(settings.mode)) this.model.mode = settings.mode;
       if (["screenshot", "screencast"].includes(settings.media)) this.model.mediaType = settings.media;
       this.model.showCursor = Boolean(settings.showCursor);
-      for (const key of ["mic", "desktopAudio", "countdown", "frame"]) if (typeof settings[key] === "boolean") this.options[key] = settings[key];
+      this.model.recordCursor = settings.recordCursor !== false;
+      for (const key of ["mic", "desktopAudio", "countdown", "frame", "camera"]) if (typeof settings[key] === "boolean") this.options[key] = settings[key];
       if (Number.isInteger(settings.delay)) this.options.delay = settings.delay;
+      if (typeof settings.cameraName === "string") this.options.cameraName = settings.cameraName;
+      if (CAMERA_CORNERS.includes(settings.cameraCorner)) this.options.cameraCorner = settings.cameraCorner;
       const r = settings.region;
       const vw = window.innerWidth || 0;
       const vh = window.innerHeight || 0;
       // the last area comes back only if it still fits this screen
-      if (r && r.width >= 20 && r.height >= 20 && r.x >= 0 && r.y >= 0 && r.x + r.width <= vw && r.y + r.height <= vh) {
+      if (!this.isDrawing && !this.dragType && r && r.width >= 20 && r.height >= 20 && r.x >= 0 && r.y >= 0 && r.x + r.width <= vw && r.y + r.height <= vh) {
         Object.assign(this.selection, { x: r.x, y: r.y, width: r.width, height: r.height });
       }
       this.renderContent();
@@ -1332,22 +1463,25 @@ export class ScreenshotTool extends DesktopComponentBase {
     }
   }
 
-  /** Saves the remembered toolbar state. The mode is saved only when the person picked one ({ mode: true }): a saved
-   * mode is kept over the Screen default, so dragging the box or switching Photo/Video must not save it. */
-  persist({ mode = false } = {}) {
+  /** Remembers what was picked, and nothing else: the other values here may still be the defaults, because the stored
+   * ones haven't arrived, and a saved mode is kept over the Screen default. The values are those of the moment of the
+   * choice: a new opening within the wait starts with another area. */
+  persist(picked) {
     if (this._loadingSettings || !this.model?.active) return;
     clearTimeout(this._persistTimer);
-    this._persistMode = this._persistMode || mode;
-    this._persistTimer = setTimeout(() => {
-      const s = this.selection;
-      const patch = {
-        media: this.mediaType, showCursor: this.showCursor,
-        region: s && s.width >= 20 && s.height >= 20 ? { x: Math.round(s.x), y: Math.round(s.y), width: Math.round(s.width), height: Math.round(s.height) } : null
-      };
-      if (this._persistMode) patch.mode = this.mode;
-      this._persistMode = false;
-      void this.rpc("CaptureRpc.setSettings", patch).catch(error => this.log.debug("Capture settings not saved", { code: error?.code }));
-    }, 400);
+    this._picked = { ...this._picked, ...picked };
+    this._unsaved = { ...this._unsaved, ...picked };
+    this._persistTimer = setTimeout(() => this.savePersisted(), 400);
+  }
+
+  /** Sends what persist() put off; also when the tool closes first. */
+  savePersisted() {
+    if (!this._persistTimer) return;
+    clearTimeout(this._persistTimer);
+    this._persistTimer = null;
+    const patch = this._unsaved;
+    this._unsaved = {};
+    void this.rpc("CaptureRpc.setSettings", patch).catch(error => this.log.debug("Capture settings not saved", { code: error?.code }));
   }
 
   async updateOptions(input = {}) {
@@ -1359,16 +1493,32 @@ export class ScreenshotTool extends DesktopComponentBase {
     }
     for (const key of OPTION_KEYS) {
       if (typeof input[key] !== "boolean") continue;
-      if (key === "showCursor") this.model.showCursor = input[key];
+      if (POINTER_KEYS.includes(key)) this.model[key] = input[key];
       else this.options[key] = input[key];
       patch[key] = input[key];
     }
+    if (input.camera === false) this.options.camera = patch.camera = false;
     if (!Object.keys(patch).length) throw contractError("INVALID_COMMAND_INPUT", "Nothing to change");
-    const saved = await this.rpc("CaptureRpc.setSettings", patch).catch(error => ({ success: false, error: error?.message }));
-    if (saved?.success !== true) this.log.warn("Capture options not saved", { error: saved?.error });
-    else this.settings = saved.settings;
+    return this.saveOptions("CaptureRpc.setSettings", patch);
+  }
+
+  /** What the person set themselves. Not remembered: what the Assistant asked for with one recording. */
+  async saveCamera(input = {}) {
+    const patch = Object.fromEntries(CAMERA_KEYS.filter(key => input[key] !== undefined).map(key => [key, input[key]]));
+    if (!Object.keys(patch).length) throw contractError("INVALID_COMMAND_INPUT", "Nothing to change");
+    Object.assign(this.options, patch);
+    return this.saveOptions("CaptureRpc.setCamera", patch);
+  }
+
+  async saveOptions(method, patch) {
+    this._picked = { ...this._picked, ...patch };
+    const saved = await this.rpc(method, patch).catch(error => ({ success: false, error: error?.message }));
+    if (saved?.success !== true) {
+      this.log.warn("Capture options not saved", { error: saved?.error });
+      this.showError(this.t("This choice works now, but it could not be remembered."));
+    } else this.settings = saved.settings;
     this.syncOptionControls();
-    return { ...this.options, showCursor: this.showCursor, saved: saved?.success === true };
+    return { ...this.options, ...this.pointerOptions(), saved: saved?.success === true };
   }
 
   syncOptionControls() {
@@ -1377,8 +1527,67 @@ export class ScreenshotTool extends DesktopComponentBase {
     if (label) label.textContent = this.options.delay ? `${this.options.delay}s` : this.t("No timer");
     this.root.querySelector("#btn-timer")?.classList.toggle("active", this.options.delay > 0);
     this.root.querySelectorAll("input[data-option]").forEach(input => {
-      input.checked = input.dataset.option === "showCursor" ? this.showCursor : Boolean(this.options[input.dataset.option]);
+      input.checked = this.optionValue(input.dataset.option);
     });
+    const camera = this.root.querySelector(".opt-camera");
+    if (camera) camera.hidden = !this.options.camera;
+    this.root.querySelectorAll("select[data-choice]").forEach(select => { select.value = this.options[select.dataset.choice]; });
+    this.followSound();
+  }
+
+  /**
+   * The sound sources whose bars are on the screen: switched on, in the open options of a video. The microphone is
+   * open only while its bar is.
+   */
+  soundShown() {
+    const popover = this.active && !this._componentDisposed && this.mediaType === "screencast" && this.root?.style?.visibility !== "hidden" ? this.root?.querySelector?.(".options-popover") : null;
+    if (!popover || popover.hidden || this.menuWrapper?.style?.display === "none") return [];
+    return [...(this.options.mic ? ["mic"] : []), ...(this.options.desktopAudio ? ["desktop"] : [])];
+  }
+
+  /** Shows how loud the switched-on sources are for as long as their bars are on the screen. */
+  followSound() {
+    if (this._followingSound) return;
+    this._followingSound = true;
+    void (async () => {
+      let asked = false;
+      try {
+        for (let sources = this.soundShown(); sources.length; sources = this.soundShown()) {
+          asked = true;
+          const answer = await this.rpc("SystemRpc.measureSound", { sources });
+          const shown = this.soundShown();
+          this.drawSoundLevels(cleanSound(answer?.sound).filter(item => shown.includes(item.source)));
+          await sleep(SOUND_EVERY_MS);
+        }
+      } catch (error) {
+        this.log.debug("Sound levels unavailable", { code: error?.code });
+      } finally {
+        this._followingSound = false;
+        this.drawSoundLevels([]);
+        if (asked) this.rpc("SystemRpc.measureSound", { sources: [] }).catch(() => {}); // else it ends by itself in 2 s
+      }
+    })();
+  }
+
+  /** The cameras to choose from, the phone's included while it is connected. A chosen one that is away stays listed. */
+  async listCameras() {
+    const select = this.root?.querySelector?.('select[data-choice="cameraName"]');
+    if (!select) return;
+    const devices = await Promise.resolve(globalThis.navigator?.mediaDevices?.enumerateDevices?.()).catch(error => {
+      this.log.debug("The cameras can't be listed", { code: error?.name });
+    }) || [];
+    const names = new Set([...devices.filter(isCameraInput).map(cameraLabel), this.options.cameraName].filter(Boolean));
+    select.innerHTML = [`<option value="">${escapeHtml(this.t("First camera"))}</option>`, ...[...names].map(name => `<option value="${escapeHtml(name)}" data-i18n-skip>${escapeHtml(name)}</option>`)].join("");
+    select.value = this.options.cameraName;
+  }
+
+  drawSoundLevels(sound) {
+    drawSound(this.root, sound);
+    const words = this.root?.querySelector?.(".opt-silent");
+    if (!words) return;
+    const unknown = microphoneIsUnknown(sound);
+    words.hidden = !unknown && !microphoneIsSilent(sound);
+    if (!words.hidden) words.textContent = unknown ? this.t("The microphone can't be measured now") : this.t("No sound from the microphone");
   }
 
   // ---- after the capture: the file commands and the editor --------------------------------------------------------
@@ -1394,18 +1603,25 @@ export class ScreenshotTool extends DesktopComponentBase {
     return this.editor;
   }
 
-  async openEditorOn(path) {
+  async openEditorOn(path, { ask = false } = {}) {
     if (!/\.png$/i.test(String(path))) throw contractError("INVALID_COMMAND_INPUT", "The editor opens PNG screenshots");
     if (!this.active || !this.root?.isConnected) {
       // not opened by the overlay yet: ask the shell for the screenshot surface in edit mode
+      this.editRefused = null;
       await this.rpc("DesktopWindowRpc.openTransientSurface", {
         component: "screenshot", lane: "interactive",
         behavior: { keyboard: "exclusive", dismissOnEscape: false, dismissOnOutsideClick: false, dismissOnFocusLoss: false },
         props: { edit: path }
       });
-      for (let i = 0; i < 40 && !this.editor?.state.image; i++) await sleep(100);
-      if (!this.editor?.state.open) throw contractError("TARGET_NOT_READY", "The editor did not open");
+      for (let i = 0; i < 150 && !this.editor?.state.image && !this.editRefused; i++) await sleep(100);   // a slow computer draws the overlay first
+      if (this.editRefused) throw this.editRefused;
+      if (!this.editor?.state.image) throw contractError("TARGET_NOT_READY", "The editor did not open");
       return this.editor.state;
+    }
+    if (this.editor?.dirty) {
+      if (this.editor.path === path) return this.editor.state;
+      if (!ask) throw contractError("UNSAVED_CHANGES", "Another screenshot has unsaved markup; save or close it first");
+      if (!(await this.editor.mayLeave())) return this.editor.state;
     }
     const host = this.root.querySelector(".ce-host");
     if (!host) throw contractError("TARGET_NOT_READY", "The screenshot overlay is not rendered");
@@ -1416,12 +1632,19 @@ export class ScreenshotTool extends DesktopComponentBase {
     if (this.root) this.root.style.visibility = "visible";
     if (!this.editor) {
       this.applyStyles("CaptureEditor-style", CaptureEditor.styles);
-      this.editor = new CaptureEditor({ host, rpc: (method, payload) => this.rpc(method, payload), t: (s) => this.t(s), log: this.log, onClose: () => this.closeEditorAndOverlay() });
+      this.editor = new CaptureEditor({ host, rpc: (method, payload) => this.rpc(method, payload), t: (s) => this.t(s), log: this.log, onClose: async () => { if (await this.editor.mayLeave()) this.closeEditorAndOverlay(); } });
     } else {
       this.editor.host = host;
     }
-    this.lastCapture = { kind: "screenshot", path };
-    return this.editor.open(path);
+    try {
+      const shown = await this.editor.open(path);
+      if (this.editor.path === path) this.lastCapture = { kind: "screenshot", path };
+      return shown;
+    } catch (error) {
+      // No empty editor over the whole screen: the tool is back, and the reason is shown there.
+      if (this.editor.path === path) { this.editor.close(); this.renderContent(); }
+      throw contractError("OPEN_FAILED", error?.message || "The screenshot could not be opened");
+    }
   }
 
   closeEditorAndOverlay() {
@@ -1431,6 +1654,7 @@ export class ScreenshotTool extends DesktopComponentBase {
   }
 
   showError(message) {
+    this.shownError = String(message || "");
     const banner = typeof this.root?.querySelector === "function" ? this.root.querySelector(".screenshot-error") : null;
     if (!banner) return;
     banner.textContent = String(message || "");
@@ -1442,6 +1666,7 @@ export class ScreenshotTool extends DesktopComponentBase {
   }
 
   destroy() {
+    this.savePersisted();
     this.releaseCommandBindings(this.root);
     for (const [, cleanup] of [...(this._commandBindings?.entries() || [])]) {
       cleanup();
@@ -1450,11 +1675,18 @@ export class ScreenshotTool extends DesktopComponentBase {
     if (typeof window !== "undefined") {
       if (this._onPointerMove) window.removeEventListener("pointermove", this._onPointerMove);
       if (this._onPointerUp) window.removeEventListener("pointerup", this._onPointerUp);
+      if (this._onKeyDown) window.removeEventListener("keydown", this._onKeyDown, true);
     }
     super.destroy();
   }
   // Glassmorphic styling following dynamic AppMageOS Matugen theme guidelines
-  static styles = `
+  static styles = `${soundStyles}
+.opt-row .sound-bar { margin-inline-start: auto; }
+.opt-camera { display: grid; gap: 6px; padding: 0 12px 6px; }
+.opt-camera[hidden] { display: none !important; }
+.opt-camera select { min-block-size: 28px; border-radius: var(--os-radius-sm); border: 1px solid var(--os-border-color); background: var(--os-surface-2); color: var(--os-text-primary); font: inherit; font-size: var(--os-text-sm); max-inline-size: 26ch; }
+.opt-silent { margin: 0; padding: 0 12px 6px; font-size: var(--os-text-sm); color: var(--os-text-secondary); }
+.opt-silent[hidden] { display: none !important; }
   .os-screenshot-overlay {
     position: relative;
     width: 100vw;
@@ -1464,6 +1696,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     pointer-events: none;
     z-index: 100;
   }
+  .os-screenshot-overlay[data-mode="window"] { pointer-events: auto; cursor: pointer; }
 
   .screenshot-dimmer {
     position: absolute;
@@ -1529,7 +1762,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     bottom: -32px;
     left: 50%;
     transform: translateX(-50%);
-    background: rgba(15, 15, 20, 0.85);
+    background: color-mix(in srgb, var(--os-scrim-color) 85%, transparent);
     backdrop-filter: blur(8px);
     border: 1px solid color-mix(in srgb, var(--os-text-primary) 8%, transparent);
     color: var(--os-on-color);
@@ -1562,7 +1795,7 @@ export class ScreenshotTool extends DesktopComponentBase {
     max-width: min(560px, 90vw);
     padding: 10px 16px;
     border-radius: var(--os-radius-md);
-    background: rgba(160, 30, 40, 0.92);
+    background: color-mix(in srgb, var(--os-danger) 70%, var(--os-scrim-color));
     color: var(--os-on-color);
     font-size: var(--os-text-sm);
     z-index: 103;

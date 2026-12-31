@@ -1,6 +1,10 @@
 import { contractError } from "@appmage/app-sdk";
+import { waitingToOpenText } from "@appmage/app-sdk/waiting-to-open";
 import { CALENDAR_VIEWS, calendarShown, calendarWritable } from "./CalendarStateStore.js";
-export const RECURRENCES = ["none", "daily", "weekly", "monthly", "yearly"];
+import { inSeries } from "./dates.js";
+import { ruleParts } from "./repeat-text.js";
+
+export const RECURRENCES = ["none", "daily", "weekdays", "weekly", "monthly", "yearly"];
 export const SCOPES = ["event", "following", "series"];
 export const NOTIFY = ["default", "all", "external_only", "none"];
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -15,6 +19,7 @@ const ms = value => { const time = new Date(value).getTime(); return Number.isFi
  * Writes to remote (provider) calendars are queued for upload,, and the account mails the attendees as `notifyAttendees` says
  * (none unless given). They require an explicit `acknowledgeRemoteWrite`, and results carry the local sync state: remote delivery is never claimed as verified.
  */
+const reminder = (minutesBefore) => ({ method: "os_notification", minutesBefore, providerManaged: false });
 export class CalendarModel {
   constructor({ store, isLive }) {
     this.store = store;
@@ -27,11 +32,15 @@ export class CalendarModel {
   notify() { for (const listener of [...this.listeners]) { try { listener(); } catch { /* observer failure cannot corrupt the model */ } } }
   get state() { return this.store.state; }
   get alive() { return this.isLive() && !this.store.disposed; }
-  get ready() { return this.alive && this.state.loaded === true; }
+  get ready() { return this.alive && this.state.loaded === true && !this.state.waiting; }
   rpc(method, params) { return this.store.rpc(method, params); }
   live() {
     if (!this.alive) throw contractError("STALE_TARGET", "The Calendar window changed or was closed");
     if (!this.state.loaded) throw contractError("TARGET_NOT_READY", "Calendar is still loading");
+    if (this.state.waiting) {
+      const { title, lines } = waitingToOpenText(this.state.waiting, (key, values = {}) => key.replace(/\{(\w+)\}/gu, (all, name) => values[name] ?? all));
+      throw contractError("TARGET_NOT_READY", `${title}. ${lines.join(" ")}`);
+    }
     return this.store;
   }
   isoDate(date) {
@@ -48,16 +57,18 @@ export class CalendarModel {
     if (!this.alive) return { ready: false };
     const state = this.state;
     return {
-      ready: state.loaded === true,
+      ready: state.loaded === true && !state.waiting,
+      waiting: state.waiting ? { reason: state.waiting.reason ?? null, neededBytes: state.waiting.neededBytes ?? null, freeBytes: state.waiting.freeBytes ?? null } : null,
       loading: state.isLoading === true,
       view: CALENDAR_VIEWS.includes(state.activeView) ? state.activeView : "month",
       date: this.isoDate(state.currentDate),
       firstDayOfWeek: state.firstDayOfWeek === 0 ? 0 : 1,
       use24h: state.use24h !== false,
       defaultCalendarId: text(this.store.getDefaultCalendarId(), 128),
+      defaultDurationMinutes: state.defaultDurationMinutes ?? 60, defaultReminderMinutes: state.defaultReminderMinutes === undefined ? 10 : state.defaultReminderMinutes,
       refresh: { at: state.lastRefresh?.at ?? null, ok: state.lastRefresh?.ok ?? null, error: state.lastRefresh?.error ? text(state.lastRefresh.error, 200) : null },
       sync: { syncing: state.isSyncing === true, lastSyncAt: state.lastSyncAt ? text(state.lastSyncAt, 40) : null },
-      search: { active: state.isSearching === true, queryLength: String(state.searchQuery ?? "").length, resultCount: state.searchResults.length },
+      search: { active: state.isSearching === true, failed: state.searchFailed === true, queryLength: String(state.searchQuery ?? "").length, resultCount: state.searchResults.length },
       counts: { occurrences: state.occurrences.length, calendars: state.calendars.length },
       selectedOccurrenceId: state.selectedOccurrenceId ? text(state.selectedOccurrenceId, 160) : null,
       calendars: state.calendars.slice(0, 64).map(calendar => ({
@@ -71,7 +82,7 @@ export class CalendarModel {
     const rows = all.slice(offset, offset + limit).map(item => ({
       id: text(item.occurrenceId || item.id, 160), eventId: text(item.id, 128), title: text(item.title, 128), own: item.own === true, allDay: item.allDay === true,
       start: text(item.allDay ? item.startDate : item.startAtUtc, 40), end: text(item.allDay ? item.endDate : item.endAtUtc, 40),
-      calendarId: text(item.calendarId, 128), recurring: Boolean(item.isRecurringMaster || item.isOccurrence), attendeeCount: (item.attendees || []).length
+      calendarId: text(item.calendarId, 128), recurring: inSeries(item), attendeeCount: (item.attendees || []).length
     }));
     return { total: all.length, offset, returned: rows.length, truncated: offset + rows.length < all.length, rows };
   }
@@ -129,9 +140,9 @@ export class CalendarModel {
   async setSearch({ query }) {
     const store = this.live();
     if (CONTROL.test(query)) throw contractError("INVALID_COMMAND_INPUT", "Search text must be printable");
-    await store.search(query);
-    await this.refreshOk("searching");
-    return { query, resultCount: store.state.searchResults.length };
+    const { results, latest } = await store.search(query);
+    if (!results) throw contractError("CONTROL_NOT_ACTIONABLE", "The search didn't work.");
+    return { query, resultCount: results.length, ...(latest ? {} : { replaced: true }) };
   }
   async focusEvent({ eventId }) {
     const store = this.live();
@@ -148,6 +159,7 @@ export class CalendarModel {
       if (calendar.capabilities?.create === false) throw contractError("CONTROL_NOT_ACTIONABLE", "That calendar is read-only");
       if (!calendarShown(calendar)) throw contractError("CONTROL_NOT_ACTIONABLE", "That calendar is hidden; it cannot be the default");
     }
+    if (patch.noDefaultReminder === true && patch.defaultReminderMinutes !== undefined) throw contractError("INVALID_COMMAND_INPUT", "Give defaultReminderMinutes or noDefaultReminder, not both");
     store.applySettings(patch);
     if (patch.view !== undefined) await store.refreshOccurrences();
     return { applied: patch };
@@ -193,13 +205,17 @@ export class CalendarModel {
       fields[key] = input[key].trim() || null;
     }
     Object.assign(fields, this.timing(input, { required: creating }));
-    if (input.recurrence !== undefined) fields.recurrence = input.recurrence === "none" ? null : { rrule: [`RRULE:FREQ=${input.recurrence.toUpperCase()};INTERVAL=1`] };
+    const repeat = { frequency: input.recurrence, every: input.repeatEvery, until: input.repeatUntil, count: input.repeatCount, forever: input.repeatForever };
+    for (const key of Object.keys(repeat)) if (repeat[key] === undefined) delete repeat[key];
+    if (repeat.until !== undefined && (!DATE.test(repeat.until) || ms(`${repeat.until}T12:00:00`) === null)) throw contractError("INVALID_COMMAND_INPUT", "repeatUntil must be a real YYYY-MM-DD date");
+    if (Object.keys(repeat).length && !(creating && repeat.frequency === "none")) fields.repeat = repeat;
     if (input.conferenceUrl !== undefined) {
       const url = String(input.conferenceUrl).trim();
       if (url && !/^https:\/\/[^\s]+$/u.test(url)) throw contractError("INVALID_COMMAND_INPUT", "conferenceUrl must be an https link (empty removes the meeting)");
-      fields.conference = url ? { type: "google_meet", joinUrl: url } : null;
+      fields.conference = url ? { type: /^https:\/\/meet\.google\.com\//iu.test(url) ? "google_meet" : "link", joinUrl: url } : null;
     }
-    if (input.reminderMinutes !== undefined) fields.reminders = [{ method: "os_notification", minutesBefore: input.reminderMinutes, providerManaged: false }];
+    if (input.noReminder === true) fields.reminders = [];
+    else if (input.reminderMinutes !== undefined) fields.reminders = [reminder(input.reminderMinutes)];
     if (input.attendees !== undefined) {
       fields.attendees = input.attendees.map(attendee => {
         const email = String(attendee.email).trim();
@@ -213,21 +229,30 @@ export class CalendarModel {
     const store = this.live();
     const calendarId = input.calendarId || store.getDefaultCalendarId();
     const target = this.writeTarget(calendarId, { acknowledgeRemoteWrite: input.acknowledgeRemoteWrite, attendees: input.attendees, notifyAttendees: input.notifyAttendees });
-    const fields = this.eventFields(input, { creating: true });
+    const fields = this.eventFields(input, { creating: true }), usual = store.state.defaultReminderMinutes;
+    // The reminder of the settings, as the window's own dialogs give it. Before a whole day it would come in the night: there only on request.
+    if (fields.reminders === undefined && !fields.allDay && Number.isInteger(usual)) fields.reminders = [reminder(usual)];
     const created = await this.rpc("CalendarRpc.createEvent", { ...fields, calendarId, notifyAttendees: target.notifyAttendees });
     if (!created?.id) throw contractError("CONTROL_NOT_ACTIONABLE", "The service returned no event id");
     await store.refreshOccurrences();
     return { eventId: created.id, calendarId, expected: fields, remote: target.calendar.providerType !== "local", syncState: text(created.syncState, 32) };
   }
-  async updateEvent({ eventId, scope = "event", acknowledgeRemoteWrite, notifyAttendees, ...input }) {
+  async updateEvent({ eventId, scope = "event", acknowledgeRemoteWrite, notifyAttendees, calendarId, ...input }) {
     const store = this.live();
     const existing = await this.requireEvent(eventId);
     const target = this.writeTarget(existing.calendarId, { acknowledgeRemoteWrite, attendees: input.attendees, notifyAttendees });
     if (input.allDay !== undefined && input.start === undefined) throw contractError("INVALID_COMMAND_INPUT", "allDay needs start and end");
     const patch = this.eventFields(input, { creating: false });
+    let into = null;
+    if (calendarId !== undefined && calendarId !== existing.calendarId) {
+      if (target.calendar.providerType !== "local") throw contractError("CONTROL_NOT_ACTIONABLE", "An event of an online calendar stays in that calendar; add it to the other one and delete it here");
+      if (inSeries(existing) && !existing.isRecurringMaster && scope !== "series") throw contractError("INVALID_COMMAND_INPUT", "Move the whole series to another calendar (scope series), not one occurrence");
+      into = this.writeTarget(calendarId, { acknowledgeRemoteWrite, attendees: input.attendees, notifyAttendees }).calendar;
+      patch.calendarId = calendarId;
+    }
     if (!Object.keys(patch).length) throw contractError("INVALID_COMMAND_INPUT", "Provide at least one field to change");
-    const occurrence = existing.isOccurrence === true;
-    if (occurrence && scope === "event" && patch.recurrence !== undefined) throw contractError("INVALID_COMMAND_INPUT", "Repeat can't change for one event of a series; choose this and following, or all events");
+    const occurrence = inSeries(existing) && !existing.isRecurringMaster;
+    if (occurrence && scope === "event" && patch.repeat !== undefined) throw contractError("INVALID_COMMAND_INPUT", "Repeat can't change for one event of a series; choose this and following, or all events");
     const updated = await this.rpc("CalendarRpc.updateEvent", { eventId, patch, scope, notifyAttendees: target.notifyAttendees });
     await store.refreshOccurrences();
     // An occurrence edit lands on a new event (this event / following) or on the series (all events): verify that record.
@@ -238,8 +263,8 @@ export class CalendarModel {
       const { allDay, startAtUtc, endAtUtc, startDate, endDate, ...rest } = patch;
       expected = rest;
     }
-    if (occurrence && scope === "event") expected = { ...patch, recurrence: null };
-    return { eventId: resultId, targetId: eventId, scope, expected, remote: target.calendar.providerType !== "local" };
+    if (occurrence && scope === "event") expected = { ...patch, repeat: { frequency: "none" } };
+    return { eventId: resultId, targetId: eventId, scope, expected, remote: (into || target.calendar).providerType !== "local" };
   }
   async deleteEvent({ eventId, scope = "event", acknowledgeRemoteWrite, notifyAttendees }) {
     const store = this.live();
@@ -253,13 +278,19 @@ export class CalendarModel {
   /** True when the readback event satisfies every field the caller asked for. */
   matches(event, expected) {
     if (!event?.id) return false;
+    if (expected.calendarId !== undefined && event.calendarId !== expected.calendarId) return false;
     if (expected.title !== undefined && event.title !== expected.title) return false;
     for (const key of ["description", "location"]) if (expected[key] !== undefined && (event[key] || null) !== expected[key]) return false;
     if (expected.allDay !== undefined && (event.allDay === true) !== expected.allDay) return false;
     if (expected.allDay === true && (event.startDate !== expected.startDate || event.endDate !== expected.endDate)) return false;
     if (expected.allDay === false && (ms(event.startAtUtc) !== ms(expected.startAtUtc) || ms(event.endAtUtc) !== ms(expected.endAtUtc))) return false;
-    if (expected.recurrence !== undefined && Boolean(event.recurrence?.rrule?.length) !== (expected.recurrence !== null)) return false;
+    if (expected.repeat) {
+      const rule = ruleParts(event), { frequency, every, count, until, forever } = expected.repeat;
+      if (frequency === "none" ? rule : !rule) return false;
+      if ((every && (Number(rule.INTERVAL) || 1) !== every) || (count && Number(rule.COUNT) !== count) || (until && !rule.UNTIL) || (forever && (rule.UNTIL || rule.COUNT))) return false;
+    }
     if (expected.conference !== undefined && (event.conference?.joinUrl || null) !== (expected.conference?.joinUrl || null)) return false;
+    if (expected.reminders !== undefined && [event.reminders, expected.reminders].map(list => (list || []).map(item => item.minutesBefore).sort().join()).reduce((a, b) => a !== b)) return false;
     if (expected.attendees !== undefined && (event.attendees || []).length !== expected.attendees.length) return false;
     return true;
   }
@@ -281,6 +312,24 @@ export class CalendarModel {
     await store.refreshCalendars();
     return { calendarId: created.id, name: clean };
   }
+  /** Name and colour of a calendar of this computer; those of an account are changed in the account. */
+  async updateCalendar({ calendarId, name, color }) {
+    const store = this.live(), calendar = this.calendar(calendarId), patch = {};
+    if (calendar.providerType !== "local") throw contractError("CONTROL_NOT_ACTIONABLE", "Only local calendars can be changed here; remote calendars belong to their account");
+    if (name !== undefined) {
+      patch.name = String(name).trim();
+      if (!patch.name || patch.name.length > 64 || CONTROL.test(patch.name)) throw contractError("INVALID_COMMAND_INPUT", "Calendar name must be 1-64 printable characters");
+    }
+    if (color !== undefined) {
+      if (!/^#[0-9a-fA-F]{6}$/u.test(color)) throw contractError("INVALID_COMMAND_INPUT", "color must be #rrggbb");
+      patch.color = color;
+    }
+    if (!Object.keys(patch).length) throw contractError("INVALID_COMMAND_INPUT", "Give a name or a color");
+    await this.rpc("CalendarRpc.updateCalendar", { calendarId, patch });
+    await store.refreshCalendars();
+    await store.refreshOccurrences();
+    return { calendarId, ...patch };
+  }
   async deleteCalendar({ calendarId }) {
     const store = this.live();
     const calendar = this.calendar(calendarId);
@@ -298,15 +347,31 @@ export class CalendarModel {
     const target = this.writeTarget(targetCalendarId, { acknowledgeRemoteWrite, attendees: [], notifyAttendees: "none" });
     const imported = await this.rpc("CalendarRpc.importIcs", { icsContent, targetCalendarId: target.calendar.id });
     await store.refreshOccurrences();
-    return { count: imported?.count ?? 0, eventIds: (imported?.events || []).map(item => item.id).slice(0, 50), calendarId: target.calendar.id, remote: target.calendar.providerType !== "local" };
+    return { count: imported?.count ?? 0, withoutTime: imported?.withoutTime ?? 0, eventIds: (imported?.events || []).map(item => item.id).slice(0, 50), calendarId: target.calendar.id, remote: target.calendar.providerType !== "local" };
   }
-  async exportIcs({ calendarId, eventId }) {
+  /**
+   * iCalendar text for whoever asked by command, whose answer has a limited size: always a complete file with whole events. When not
+   * all fit, `nextEvent` is the number to pass as fromEvent for the rest. The window's own export gets the whole file (exportFile).
+   */
+  async exportIcs({ calendarId, eventId, fromEvent = 0 }) {
     this.live();
     if (calendarId && eventId) throw contractError("INVALID_COMMAND_INPUT", "Provide calendarId or eventId, not both");
     if (calendarId) this.calendar(calendarId);
     const content = await this.rpc("CalendarRpc.exportIcs", { ...(calendarId ? { calendarId } : {}), ...(eventId ? { eventId } : {}) });
     if (typeof content !== "string") throw contractError("CONTROL_NOT_ACTIONABLE", "The service returned no iCalendar text");
-    return { length: content.length, truncated: content.length > 24_000, content: content.slice(0, 24_000), eventCount: (content.match(/BEGIN:VEVENT/gu) || []).length };
+    const events = content.match(/BEGIN:VEVENT[\s\S]*?END:VEVENT\r?\n?/gu) || [];
+    const frame = events.length ? [content.slice(0, content.indexOf(events[0])), content.slice(content.lastIndexOf(events.at(-1)) + events.at(-1).length)] : [content, ""];
+    let upTo = fromEvent, size = frame[0].length + frame[1].length;
+    while (upTo < events.length && (upTo === fromEvent || size + events[upTo].length <= 24_000)) size += events[upTo++].length;
+    const part = frame[0] + events.slice(fromEvent, upTo).join("") + frame[1];
+    return { length: part.length, content: part, eventCount: Math.max(0, upTo - fromEvent), totalEvents: events.length, nextEvent: upTo < events.length ? upTo : null };
+  }
+  async retryUploads({ eventId } = {}) {
+    const store = this.live();
+    const { retried = 0, failed = 0 } = await this.rpc("CalendarRpc.retryUploads", eventId ? { eventId } : {}) || {};
+    await store.refreshUploads();
+    await store.refreshOccurrences();
+    return { retried, failed };
   }
   async syncNow() {
     const store = this.live();

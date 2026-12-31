@@ -1885,9 +1885,9 @@ Whether verified accounts may skip it entirely is Q17.
 - Every new public link's landing page is fetched once by an edge-side
   checker. Login forms on new links, together with brand words, flag the link
   for review.
-- Folder-share files ≤ 100 MB are scanned with ClamAV (open source) on first
-  download. Results are cached by content hash. A malware hit blocks that file
-  and flags the link.
+- Planned, not in 0.4: folder-share files ≤ 100 MB are scanned with ClamAV
+  (open source) on first download, results are cached by content hash, and a
+  malware hit blocks that file and flags the link.
 
 **Reports and takedown:**
 

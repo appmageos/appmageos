@@ -6,6 +6,12 @@
   "icon": "appmage-calendar",
   "category": "Office",
   "aliases": ["schedule", "events", "planner", "agenda", "reminders"],
+  "searchWords": {
+    "es": ["agenda", "eventos", "citas", "recordatorios", "planificador"],
+    "ar": ["تقويم", "مواعيد", "أحداث", "تذكير", "جدول"],
+    "ta": ["காலண்டர்", "நிகழ்வுகள்", "சந்திப்பு", "நினைவூட்டல்", "அட்டவணை"],
+    "hi": ["पंचांग", "कार्यक्रम", "अपॉइंटमेंट", "रिमाइंडर", "तारीख"]
+  },
   "mimeTypes": ["text/calendar", "application/ics"],
   "pinned": false,
   "agentCommandCategories": ["calendar"],

@@ -1,0 +1,42 @@
+#!/usr/bin/bash
+# The first program of a container made from the AppMageOS image (appmageos-in-containers-and-oci-images.md).
+# It does what the initrd does on a computer, then becomes systemd: /etc is writable and kept in /var, filled from
+# the image, and the container counts as installed (no installer, no live account).
+# Needs a writable /var. Starts nothing else, asks for no right of its own.
+set -euo pipefail
+fail() { echo "appmage-container-init: $*" >&2; exit 1; }
+[[ $$ -eq 1 ]] || fail "only as the first program of a container"
+[[ -n "${container:-}" ]] || fail "not in a container (the variable 'container' is not set)"
+[[ -w /var/lib ]] || fail "/var must be writable"
+mountpoint -q /run || mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+umask 022
+
+state=/var/lib/appmage
+install -d -m 0755 "$state/etc" /run/appmage/container-files
+install -d -m 0700 "$state/etc-state"
+
+# Files a container program mounts one by one into /etc (podman, docker): kept, and mounted again over ours.
+given=()
+for name in resolv.conf hosts hostname; do
+  mountpoint -q "/etc/$name" || continue
+  : > "/run/appmage/container-files/$name"
+  mount --bind "/etc/$name" "/run/appmage/container-files/$name"
+  given+=("$name")
+done
+
+mount --bind "$state/etc" /etc
+mount --make-private /etc
+/usr/lib/appmage/appmage-etc-sync --seed
+for name in "${given[@]}"; do
+  rm -f "/etc/$name"; : > "/etc/$name"
+  mount --bind "/run/appmage/container-files/$name" "/etc/$name"
+done
+
+# The live system's account has a password everybody knows in a development image.
+! grep -q '^appmage:' /etc/passwd || usermod --lock appmage
+[[ -s "$state/provisioning/installed.json" ]] || APPMAGE_INSTALL_SOURCE=container /usr/lib/appmage/appmage-mark-installed
+# No login prompt on the container's console: whoever runs the container enters it through the container program. Under
+# Incus the prompt lost its terminal, started again until systemd gave up, and left the container marked as degraded.
+install -d -m 0755 /run/systemd/system
+ln -sfn /dev/null /run/systemd/system/console-getty.service
+exec /usr/lib/systemd/systemd "$@"

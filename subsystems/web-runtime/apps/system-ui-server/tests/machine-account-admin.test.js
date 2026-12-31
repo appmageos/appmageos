@@ -91,6 +91,16 @@ test("signing out without leaving the account needs no administrator", async () 
   assert.deepEqual(h.serviceCalls, [["signOut", {}]]);
 });
 
+test("signing out while the keyring is locked answers that it isn't done, and why", async () => {
+  const h = harness();
+  const service = Object.create(AppMageAccountService.prototype);
+  service.storeOverride = { list: async () => { throw Object.assign(new Error("Your keyring is locked; unlock it (Wallet) and try again."), { code: "KEYRING_LOCKED" }); } };
+  h.account.service = async () => service;
+  const out = await h.account.signOut({}, noToken);
+  assert.deepEqual([out.ok, out.code], [false, "KEYRING_LOCKED"]);
+  assert.match(out.error, /unlock it/);
+});
+
 test("an administrator's approval is checked by Root1 and then joins, releases and changes remote logins", async () => {
   const h = harness();
   const { elevationToken, elevation } = h.grant(["account.machine"]);

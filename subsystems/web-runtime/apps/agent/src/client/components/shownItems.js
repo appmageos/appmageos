@@ -50,15 +50,15 @@ export function shownFromActivity(activity) {
 export function shownItemsHtml(items, t = (s) => s) {
   return items.map((item) => {
     let body;
-    if (item.kind === "list") body = `<ul>${item.items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
-    else if (item.kind === "table") body = `<table>${item.rows.map((r, i) => `<tr>${r.map((c) => (i === 0 ? `<th>${esc(c)}</th>` : `<td>${esc(c)}</td>`)).join("")}</tr>`).join("")}</table>`;
+    if (item.kind === "list") body = `<ul data-i18n-skip>${item.items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+    else if (item.kind === "table") body = `<table data-i18n-skip>${item.rows.map((r, i) => `<tr>${r.map((c) => (i === 0 ? `<th>${esc(c)}</th>` : `<td>${esc(c)}</td>`)).join("")}</tr>`).join("")}</table>`;
     else if (item.kind === "code") body = `<pre>${esc(item.text)}</pre>`;
-    else if (item.kind === "text") body = `<p>${esc(item.text)}</p>`;
+    else if (item.kind === "text") body = `<p data-i18n-skip>${esc(item.text)}</p>`;
     else if (item.kind === "image") body = remoteImageHtml(item.url, { t }); // a person's click loads it
     else {
       const target = item.kind === "link" ? item.url : item.path;
-      body = `<p class="aga-shown-target">${esc(target)}</p><button type="button" class="aga-shown-open" data-kind="${esc(item.kind)}" data-target="${esc(target)}">${esc(t(item.kind === "link" ? "Open in the browser" : "Open"))}</button>`;
+      body = `<p class="aga-shown-target" data-i18n-skip>${esc(target)}</p><button type="button" class="aga-shown-open" data-kind="${esc(item.kind)}" data-target="${esc(target)}">${esc(t(item.kind === "link" ? "Open in the browser" : "Open"))}</button>`;
     }
-    return `<figure class="aga-shown" data-kind="${esc(item.kind)}"><figcaption><i class="bi bi-display" aria-hidden="true"></i> ${esc(item.title)}</figcaption>${body}</figure>`;
+    return `<figure class="aga-shown" data-kind="${esc(item.kind)}"><figcaption><i class="bi bi-display" aria-hidden="true"></i> <span data-i18n-skip>${esc(item.title)}</span></figcaption>${body}</figure>`;
   }).join("");
 }

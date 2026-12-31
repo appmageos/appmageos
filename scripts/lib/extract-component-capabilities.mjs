@@ -8,6 +8,7 @@ export async function extractComponentCapabilities(componentFile, root, { packag
   const require = createRequire(path.join(root, "subsystems/web-runtime/apps/system-ui-server/package.json"));
   const { parse } = require("@babel/parser");
   const helperFile = path.join(root, "subsystems/web-runtime/apps/system-ui-server/src/client/core/ComponentCapabilities.js");
+  const documentSchemaFile = path.join(root, "subsystems/web-runtime/apps/system-ui-server/src/client/components/app-shell/DocumentQuestion.js");
   const commands = [], states = [], gaps = [];
   const visited = new Set();
   const unknown = Symbol("not-detected");
@@ -57,7 +58,9 @@ export async function extractComponentCapabilities(componentFile, root, { packag
     }
     for(const statement of ast.program.body) {
       if(statement.type !== "ImportDeclaration") continue;
-      const imported=await ownedImport(file,statement.source.value);
+      let imported=await ownedImport(file,statement.source.value);
+      // The input schema that names one document is shared by every app with documents.
+      if(statement.source.value === "@appmage/app-sdk" && statement.specifiers.some(item=>item.imported?.name === "DOCUMENT_SCHEMA")) imported=documentSchemaFile;
       if(!imported) continue;
       const dependency=await sourceModule(imported);
       for(const item of statement.specifiers) if(item.type === "ImportSpecifier") {
@@ -179,8 +182,8 @@ export async function extractComponentCapabilities(componentFile, root, { packag
             const key = property.key?.name ?? property.key?.value;
             const allowed = kind === "command"
               // intents, evidence, everyday, agent, risk, humanOnly, runsCode, background: catalogue metadata (TASK-640; ComponentCapabilities).
-              ? ["id", "description", "inputSchema", "enabled", "verify", "timeoutMs", "intents", "evidence", "everyday", "agent", "risk", "humanOnly", "runsCode", "background", "paths", "destinations", "returns", "private", "overlaps"]
-              : ["id", "description", "inputSchema", "subscribe"];
+              ? ["id", "description", "inputSchema", "enabled", "verify", "timeoutMs", "intents", "evidence", "everyday", "agent", "risk", "humanOnly", "asksPerson", "runsCode", "background", "paths", "destinations", "returns", "private", "overlaps", "sameAction", "loses", "localWhen"]
+              : ["id", "description", "inputSchema", "subscribe", "intents", "private", "returns"];
             if (!["ObjectProperty", "ObjectMethod"].includes(property.type) || property.computed || typeof key !== "string"
               || !allowed.includes(key) || properties.has(key) || (property.type === "ObjectMethod" && property.kind !== "method")) supported = false;
             else if (["enabled", "verify", "subscribe"].includes(key) && property.type === "ObjectProperty"
@@ -198,7 +201,7 @@ export async function extractComponentCapabilities(componentFile, root, { packag
               description, inputSchema: schema === unknown ? null : schema,
               schemaCoverage: schema === unknown ? "not-detected" : "source-derived",
               verification: kind === "command" && properties.has("verify"),
-              ...Object.fromEntries(["intents", "evidence", "everyday", "agent", "risk", "humanOnly", "runsCode", "background", "paths", "destinations", "returns", "private"].filter((k) => properties.has(k))
+              ...Object.fromEntries(["intents", "evidence", "everyday", "agent", "risk", "humanOnly", "asksPerson", "runsCode", "background", "paths", "destinations", "returns", "private", "sameAction", "loses", "localWhen"].filter((k) => properties.has(k))
                 .map((k) => [k, literal(properties.get(k).value)]).filter(([, v]) => v !== unknown)),
               schemaExpression: schemaNode ? source.slice(schemaNode.start, schemaNode.end) : "{ type: \"object\", additionalProperties: false }" };
             (kind === "command" ? commands : states).push(entry);

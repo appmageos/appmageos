@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { auditApp } from "../../../../../scripts/check-agent-app-coverage.mjs";
+import { askedProblems, closedProblems } from "../../../../../scripts/lib/asked-and-closed-jobs.mjs";
 import {readQualificationPlan} from "../../../../../scripts/lib/app-qualification-plan.mjs";
 import { agentSource } from "../../../../../scripts/lib/agent-catalogue-sources.mjs";
 
@@ -80,10 +81,10 @@ test("Calculator test inventory stays outside Markdown and runtime capability sh
   assert.equal(app.guidance, null);
   const loaded=await readQualificationPlan(new URL("../../../../../",import.meta.url),app);
   assert.deepEqual(loaded.findings,[]);
-  assert.equal(loaded.authored.operationInventory.jobs.length, 8);
+  assert.equal(loaded.authored.operationInventory.jobs.length, 11);
   const audit = await auditApp(app, contracts, { phase: "prebuild" });
   assert.deepEqual(audit.findings, []);
-  assert.equal(audit.reviewedJobs, 8);
+  assert.equal(audit.reviewedJobs, 11);
 });
 
 test("Terminal's package-owned review does not substitute for installed-image proof", async () => {
@@ -102,14 +103,16 @@ test("Terminal's package-owned review does not substitute for installed-image pr
   assert.ok(audit.findings.some(item=>/installed|stale|unreviewed/u.test(item)), "review metadata alone is not executed image evidence");
 });
 
-test("migrated Print Queue cannot inherit obsolete partial qualification from old AI JSON", async () => {
+test("a migrated app without a plan cannot inherit obsolete partial qualification from old AI JSON", async () => {
   const read = relative => readFile(new URL(relative, repositoryRoot), "utf8");
   const apps = (await agentSource("apps"));
   const contracts = {};
   for (const kind of ["cli", "rpc", "ui"]) contracts[kind] = (await agentSource(kind));
-  const app = apps.apps.find(item => item.id === "org.appmage.PrintQueue");
-  assert.equal(app.coverage.operationInventory, "not-reviewed");
-  assert.equal(app.guidance, null);
+  const printQueue = apps.apps.find(item => item.id === "org.appmage.PrintQueue");
+  assert.equal(printQueue.guidance, null);
+  // The same app from a package that has no plan, with the inventory an old AI file would have brought along.
+  const app = { ...printQueue, package: { ...printQueue.package, name: "no-such-package" },
+    guidance: { appId: printQueue.id, operationInventory: { status: "reviewed", jobs: [{ id: "old-job" }] } } };
   const audit = await auditApp(app, contracts, { phase: "prebuild", requireTracked: false });
   assert.equal(audit.reviewedJobs, 0);
   assert.ok(audit.findings.some(item=>item.startsWith("Qualification plan missing:")));
@@ -126,4 +129,25 @@ test("Open With cancellation has its actual external window observer in generate
   const method = contracts.rpc.methods.find(item => item.id === "DesktopWindowRpc.listWindows");
   assert.ok(method.ownerApps.includes(app.id));
   assert.deepEqual((await auditApp(app, contracts, { phase: "prebuild" })).findings, []);
+});
+
+test("a closed method is no job of the Assistant only for the reason its own declaration gives", () => {
+  const methods = [{ id: "ARpc.answer", agent: false, closed: "question" }, { id: "ARpc.key", agent: false, closed: "secret" }, { id: "ARpc.shut", agent: false }, { id: "ARpc.open" }];
+  const entry = { id: "a.answer", closed: "question", methods: ["ARpc.answer"], reason: "It is the answer to a question the person was asked." };
+  assert.deepEqual(closedProblems(entry, methods), []);
+  for (const wrong of [{ closed: "inner" }, { closed: "whatever" }, { methods: [] }, { methods: undefined }, { methods: ["ARpc.key"] }, { methods: ["ARpc.shut"] }, { methods: ["ARpc.open"] }, { methods: ["ARpc.gone"] }, { reason: "closed" }]) {
+    assert.ok(closedProblems({ ...entry, ...wrong }, methods).length, JSON.stringify(wrong));
+  }
+});
+
+test("a job that asks a person is covered when its operation really does, and says so", () => {
+  const job = { id: "a.erase", execution: { kind: "rpc", reference: "ARpc.erase" } };
+  assert.equal(askedProblems(job, { asksPerson: true }).length, 1, "it has to be said, so that the card is tested");
+  assert.deepEqual(askedProblems({ ...job, asksPerson: true }, { asksPerson: true }), []);
+  assert.deepEqual(askedProblems(job, { asksPerson: true, asksPersonWhen: true }), [], "only with some inputs");
+  assert.equal(askedProblems({ ...job, asksPerson: true }, {}).length, 1, "nobody is asked");
+  const line = { id: "a.approve", execution: { kind: "command", reference: "a approve" }, asksPerson: "ARpc.approve" };
+  assert.deepEqual(askedProblems(line, {}, [{ id: "ARpc.approve", asksPerson: true }]), []);
+  assert.equal(askedProblems(line, {}, [{ id: "ARpc.approve" }]).length, 1);
+  assert.deepEqual(askedProblems({ id: "a.read" }, {}), []);
 });

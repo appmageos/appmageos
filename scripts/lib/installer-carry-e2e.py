@@ -313,7 +313,12 @@ def check_installed(spec):
                                 "tokenSha256Prefix": digest[:12]}
             need(data.get("portalUrl") == account["portalUrl"], f"carried portal URL is {data.get('portalUrl')!r}")
             need((data.get("account") or {}).get("email") == account["email"], "carried account email differs")
-            need(digest == account["tokenSha256"], "carried refresh token differs (sha256)")
+            # Only a token the portal renewed for the install is handed over (AppMageAccountService.handOverForInstall).
+            # The TEST portal can't be reached, so only the account's name may come along.
+            if account.get("joinOffered"):
+                need(digest == account["tokenSha256"], "carried refresh token differs (sha256)")
+            else:
+                need("refreshToken" not in data, "a sign-in was carried that the portal did not renew")
             # The join consent travels with the token only when the flow offered it (owner,
             # 2026-12-17); otherwise the plain path: signed in, not joined, no consent, no approval.
             facts["account"]["joinAtInstall"] = data.get("joinAtInstall")

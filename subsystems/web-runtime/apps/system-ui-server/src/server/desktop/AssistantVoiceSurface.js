@@ -6,6 +6,8 @@
 // and nothing is launched. The wake word, the avatar, the voice shortcut and any launch of the
 // Assistant with a voice intent come here (DesktopAppRegistryService.launchApp routes them).
 
+import { sessionLocked, sessionLockedError } from "./SessionLock.js";
+
 export const ASSISTANT_APP_ID = "org.appmage.Agent";
 export const VOICE_OVERLAY_EVENT = "assistant:voice-overlay";
 export const VOICE_OVERLAY_ACTIONS = Object.freeze(["open", "toggle", "close", "cancel"]);
@@ -31,6 +33,8 @@ export function isAssistantVoiceLaunch(appId, options = {}) {
 export async function openAssistantVoice(appServer, { action = "open", view = "panel", source = "shortcut", activationId = null, modelId = null, requestId = null, anchor = null, surface = null, notice = null } = {}) {
   if (!VOICE_OVERLAY_ACTIONS.includes(action)) throw Object.assign(new Error(`Unknown voice overlay action "${action}"`), { code: "INVALID_INPUT" });
   if (!VOICE_OVERLAY_VIEWS.includes(view)) throw Object.assign(new Error(`Unknown voice overlay view "${view}"`), { code: "INVALID_INPUT" });
+  // The wake word, the key, the launcher, the avatar and os-cfg all open it here.
+  if ((action === "open" || action === "toggle") && await sessionLocked(appServer) !== false) throw sessionLockedError();
   const windows = await appServer?.getService?.("DesktopWindowService");
   const target = windows?.transientTarget?.("system_overlay") || await windows?.awaitTransientTarget?.("system_overlay", 1500);
   if (!target) {

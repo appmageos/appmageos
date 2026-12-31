@@ -3,7 +3,7 @@ title: Third-Party Notices for the Source Repository
 description: Origin and licence of every third-party or generated asset kept in the AppMageOS source repository, with the attribution each one needs.
 guide: developer
 version: 0.3.0
-last_updated: 2026-12-23
+last_updated: 2026-12-28
 maturity: preview
 ---
 
@@ -17,6 +17,12 @@ compatible with distribution in a GPL-3.0 repository.
 The packages inside the OS image (Arch Linux packages and our own rebuilds)
 are listed separately with their corresponding source on
 [os.appmage.online/source](https://os.appmage.online/source).
+
+The Rust crates in our own programs come from crates.io by each program's lock
+file. The build collects their licence texts into
+`/usr/share/licenses/appmage-rust-crates/NOTICE.txt` of the image
+(`scripts/rust-notices.py`) and stops at a crate without a licence, without a
+text, or with a licence that isn't on the script's list.
 
 ## Fonts
 
@@ -38,9 +44,9 @@ fonts.
 
 | Files | Contents | Licence |
 | --- | --- | --- |
-| `office/src/client/vendor/entry-sheets.js`, `entry-slides.js` (+ CSS) | Univer 0.4.2 (`@univerjs/*`), React, RxJS and their dependencies | Apache-2.0; MIT |
+| `office/src/client/vendor/entry-sheets.js` (+ CSS) | Univer 0.4.2 (`@univerjs/*`), React, RxJS and their dependencies | Apache-2.0; MIT |
 | `office/src/client/vendor/entry-writer.js` (+ CSS) | `@casualoffice/docs` (docx editor), ProseMirror, React 18.3.1, Radix UI, docxtemplater, nspell | MIT |
-| `office/src/client/vendor/entry-pdf.js`, `pdf.worker.mjs` | pdf.js (`pdfjs-dist` 4.10.38), Mozilla Foundation | Apache-2.0 |
+| `system-ui-server/src/client/vendor/entry-pdf.js`, `pdf.worker.mjs` | pdf.js (`pdfjs-dist` 4.10.38), Mozilla Foundation | Apache-2.0 |
 | `office/src/client/vendor/mammoth.browser.min.js` | mammoth 1.13.1 | BSD-2-Clause |
 | `office/src/client/vendor/xlsx.full.min.js` | SheetJS Community Edition 0.18.5 | Apache-2.0 |
 | `system-ui-server/src/client/vendor/html2canvas.min.js` | html2canvas 1.4.1 | MIT |
@@ -50,13 +56,29 @@ fonts.
 | `system-ui-server/src/client/vendor/tiptap.js` | Tiptap and ProseMirror | MIT |
 | `text-editor/src/client/vendor/codemirror.js`, `turndown.js` | CodeMirror 6 / Lezer, Turndown | MIT (notices in `NOTICE.md` there) |
 | `agent/src/client/vendor/highlight.js` | highlight.js | BSD-3-Clause (notice in `NOTICE.md` there) |
-| `experience-host/assets/babylon.bundle.js` | Babylon.js 7.54.3 (`@babylonjs/core`), fflate | Apache-2.0; MIT. Rebuilt from `experience-host/build-tools/` |
+| `experience-host/assets/babylon.bundle.js` | Babylon.js 7.54.3 (`@babylonjs/core`) | Apache-2.0. Rebuilt with `npm run build` in `experience-host/build-tools/` |
+| `experience-host/assets/vendor/` | Decoders of Babylon.js 7.54.3 for compressed models and textures: Google Draco, Binomial Basis Universal and KTX2 transcoders, zstddec, meshoptimizer 0.20, fflate 0.8.2 | Apache-2.0 (Draco, Basis Universal, Babylon.js); MIT (meshoptimizer, zstddec, fflate) |
 
 The minified bundles keep few or none of the upstream licence banners.
 **To do:** add a `NOTICE.md` with the licence texts next to the Office and
 `system-ui-server` vendor bundles (as `text-editor` and `agent` already have),
 and record the exact package versions and the build command for each bundle
 so it can be rebuilt from upstream source (tracked by the vendor build task).
+
+### Installed during the build
+
+Other JavaScript packages are not kept in this repository. The image build
+installs exactly the versions in each app's `bun.lock`, and each package keeps
+its own licence file in the image, in
+`/usr/share/appmage/web-runtime/**/node_modules/<package>/`. New in 0.3.1, for
+repeating events in Calendar:
+
+| Package | Contents | Licence |
+| --- | --- | --- |
+| `rrule-temporal` 2.3.2 | Repeat rules of calendar events | MIT |
+| `temporal-polyfill` 1.0.9 | Dates and time zones | MIT |
+| `temporal-spec` 1.0.1 | Type definitions of the above | Apache-2.0 |
+| `temporal-utils` 1.0.5 | Helpers of the above | MIT |
 
 ## Native code and libraries
 
@@ -71,9 +93,10 @@ so it can be rebuilt from upstream source (tracked by the vendor build task).
 
 | Files | Origin | Licence | Action |
 | --- | --- | --- | --- |
+| `mkosi.extra/usr/share/licenses/appmage-ai-models/NOTICE.txt` | Licences, training data and credits of all AI models, made from `ModelRights.js` | Our own text | Made again with `node scripts/check-model-rights.mjs --write` |
 | `mkosi.extra/usr/share/appmage/models/wakeword-sherpa/` | `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`, k2-fsa | Apache-2.0 | Keep; `MODEL.md` records the origin |
 | `silero_vad.onnx` (fetched by `scripts/fetch-silero-vad.sh` for the image, not in this repository) | Silero VAD, Silero Team | MIT | Notice in `mkosi.extra/usr/share/licenses/appmage-speech/` |
-| `mkosi.extra/usr/share/appmage/models/wakeword-mww/hey_appmage.tflite` | Our research model, trained mostly on synthetic speech from a voice whose training data allows research use only | Not cleared for redistribution | Not published until it is retrained from commercially usable data |
+| `mkosi.extra/usr/share/appmage/models/wakeword-mww/hey_appmage.tflite` | Our own model, GPL-3.0-only like our code, made by `scripts/wakeword-training/` from the inputs listed in its README | Every input allows commercial use and redistribution of the result | Keep; credits in the model notice |
 
 ## Sounds and voice
 
@@ -83,7 +106,7 @@ so it can be rebuilt from upstream source (tracked by the vendor build task).
 | `experience-host/assets/default-project/assets/sounds/*.wav` | Synthesised by `scripts/generate-comic-sounds.py` (fixed seed); `chime.wav` and `hum.wav` are short synthetic tones from the same project | GPL-3.0-only (project work) |
 | `system-ui-server/tests/support/fixtures/factory-conveyor/assets/sounds/hum.wav` | Same tone as above | GPL-3.0-only |
 | `system-ui-server/src/server/assets/voice-clips/{en,es}/*.ogg` | Rendered by `scripts/render-voice-clips.mjs` with the Deepgram Aura-2 text-to-speech service | Project work under GPL-3.0-only. The voice is AI-generated and must not be presented as a human recording (Deepgram terms §3.5) |
-| `wakeword-server/tests/fixtures/hey_appmage.wav`, `not_wake.wav` | Synthetic test speech from the wake-word research | Not published until regenerated with commercially usable voices |
+| `wakeword-server/tests/fixtures/hey_appmage.wav`, `not_wake.wav` | Synthetic speech from the Piper `en-us-libritts-high` generator (`scripts/wakeword-training/fixtures.py`) | CC BY 4.0 (LibriTTS) |
 
 ## Images and 3D models
 
@@ -92,9 +115,15 @@ so it can be rebuilt from upstream source (tracked by the vendor build task).
 | `desktop-shell/assets/avatar/models/AppMage_*.vrm` | Built procedurally by the AppMage mascot pipeline (no third-party meshes or textures); VRM metadata allows any use | GPL-3.0-only (project work) |
 | Theme wallpapers and thumbnails under `system-ui-server/src/server/defaults/themes*/` | AppMage artwork; marked `LicenseRef-AppMage` in each `theme.json` | Project work. **To do:** define `LicenseRef-AppMage` (or relabel as GPL-3.0-only / CC-BY-SA-4.0) |
 | `mkosi.extra/usr/share/backgrounds/`, plymouth theme, app icons, `logo.png` | AppMage artwork | Project work; the logo is also covered by `TRADEMARKS.md` |
+| `browser/src/client/BrowserStarterIcons.js` | The site icons of GitHub, DuckDuckGo, Wikipedia, Hacker News and Reddit, as each site shows itself, and our own | Trademarks of their owners; shown only as the icon of a link to that site |
 | `signing/secureboot/microsoft/**/*.der` | Microsoft's published UEFI Secure Boot certificates | Public certificates, redistributed for enrolment only |
 
 ## Fixtures
 
 Office test documents (`*.docx` under `tests/fixtures/`) are generated by the
 project's test corpus scripts.
+
+## English local speech
+
+- [Moonshine](https://github.com/moonshine-ai/moonshine/tree/d8d8fa29d05ca67441a7719e70099f9f48917a93) and the English streaming Small model use the MIT licence. Its vendored ONNX Runtime and nlohmann JSON use MIT. The image includes the upstream notices in `/usr/share/licenses/appmage-speech` and model credits under `appmage-ai-models`.
+- [Phonon 31M English](https://huggingface.co/gradium/phonon-31m-en) and the [English voice files](https://huggingface.co/gradium/phonon-voices) come from Gradium under Apache-2.0. The Rust crates [ptts](https://crates.io/crates/ptts/0.10.2) and [xn](https://crates.io/crates/xn/0.2.16) are used under Apache-2.0. The readiness sample `subsystems/web-runtime/local-speech-server/src/check.pcm` was generated locally with Phonon 31M English. The weights are external build inputs.

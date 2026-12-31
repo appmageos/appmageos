@@ -60,7 +60,23 @@ pub trait StreamSource: Send + Sync {
         None
     }
 
-    /// Tells when the shown monitor went away or changed its shape. Given out once.
+    /// Whether the viewer can choose what is shown (`show`).
+    fn monitor_choice(&self) -> bool {
+        false
+    }
+
+    /// What is shown now.
+    fn view(&self) -> crate::source::monitors::View {
+        crate::source::monitors::View::Main
+    }
+
+    /// Takes over captures that were opened for another view. Gives the new video element and the
+    /// captures of the old one, which end when they are dropped: after the old element stopped.
+    fn show(&mut self, _next: crate::source::captures::Captures) -> Result<(gstreamer::Element, crate::source::captures::Captures), SourceError> {
+        Err(SourceError::NotSupported("this source has no choice of monitors".into()))
+    }
+
+    /// Tells what happens to the monitors. Given out once for every view.
     fn take_monitor_watch(&mut self) -> Option<tokio::sync::mpsc::Receiver<crate::source::monitors::Change>> {
         None
     }

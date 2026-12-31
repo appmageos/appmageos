@@ -18,6 +18,7 @@
 //     check only) -- direct dbus-next D-Bus calls work fine, no session-agent hop needed. cancel()
 //     DOES require session_agent, so it's routed the same way as create().
 
+import { agentAnswer } from "../helpers/root-refusal.js";
 import path from "node:path";
 import net from "node:net";
 import { BaseClass } from "../../../../user-session-server/src/runtime-kit/index.js";
@@ -42,9 +43,7 @@ function callSessionAgent(args, { timeout = 180_000 } = {}) {
     socket.on("end", () => {
       clearTimeout(timer);
       try {
-        const envelope = JSON.parse(response.trim());
-        if (!envelope.ok) throw new Error(envelope.error || "session agent rejected operation");
-        resolve(JSON.parse(envelope.result));
+        resolve(agentAnswer(response));
       } catch (error) {
         reject(error);
       }
@@ -99,7 +98,7 @@ export function resolveDownloadSource({ hfRepo, hfFile, hfRevision = "main", dow
   // TODO(§5.2, §13 item 5): replace with the osPortal resolve-endpoint URL once that contract
   // exists. Direct-to-HuggingFace is a deliberate, temporary placeholder, not the final design.
   // `downloadUrl` is an escape hatch for catalog entries whose real artifact doesn't live on
-  // HuggingFace at all -- e.g. piper-en-single's .tar.bz2 bundle (model + tokens + espeak-ng-data
+  // HuggingFace at all -- e.g. a piper voice's .tar.bz2 bundle (model + tokens + espeak-ng-data
   // together) is only published as a GitHub release asset (k2-fsa/sherpa-onnx, tag "tts-models");
   // the HF repo of the same name only carries the loose, unbundled files. Caught live testing
   // 2026-09-13: the HF-derived URL 404s outright for that entry.
@@ -138,6 +137,8 @@ export class LocalModelDownloadService extends BaseClass {
   static filesForVariant(variant) {
     const proven = (name) => ({
       ...(variant.hfRevision ? { hfRevision: variant.hfRevision } : {}),
+      ...(variant.downloadBase ? { downloadUrl: variant.downloadBase + name } : {}),
+      ...(variant.fileBytes ? { bytes: variant.fileBytes[name] } : {}),
       ...(variant.sha256?.[name] ? { sha256: variant.sha256[name] } : {}),
     });
     if (Array.isArray(variant.hfFiles)) {
@@ -162,6 +163,7 @@ export class LocalModelDownloadService extends BaseClass {
    */
   async downloadEntry(entry, variant, { onProgress = () => {}, signal: outer = null } = {}) {
     const files = LocalModelDownloadService.filesForVariant(variant);
+    if (entry.retired) throw new DownloadFailedError("not-found", `${entry.id} is no longer offered`);
     if (files.length === 0) throw new Error(`Catalog entry '${entry.id}' variant has no downloadable files`);
     // Everyone on the computer uses the model: a file nobody can check is never installed.
     if (!files.every((file) => /^[0-9a-f]{64}$/u.test(file.sha256 || ""))) throw new DownloadFailedError("not-found", `${entry.id}: a file without a known hash`);
@@ -209,6 +211,7 @@ export class LocalModelDownloadService extends BaseClass {
           sources,
           title: `${entry.id} (${file.fileName})`,
           expectedSha256: file.sha256,
+          ...(file.bytes ? { expectedBytes: file.bytes } : {}),
         },
         onUpdate: ({ phase, percent }) => onProgress({
           fileName: file.fileName,
@@ -221,8 +224,9 @@ export class LocalModelDownloadService extends BaseClass {
 
       // From the DownloadManager's cache to the models every account uses: root copies the file there when its
       // hash is the catalogue's, and unpacks an archive (piper: model, tokens and an espeak-ng-data/ folder).
-      // Root1 says where the download is: a folder of this account's own.
-      await this._install(root1, `${entry.kind}/${entry.id}/${file.fileName}`, done.path, signal);
+      // Root1 says where the download is: a folder of this account's own. (0.3.0's Root1 named no path; this runtime can be newer than it.)
+      const cachePath = done?.path || `/var/cache/appmage/downloads/ai-models/${entry.id}/${file.fileName}`;
+      await this._install(root1, `${entry.kind}/${entry.id}/${file.fileName}`, cachePath, signal);
     }
   }
 

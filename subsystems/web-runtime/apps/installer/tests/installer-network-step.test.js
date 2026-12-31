@@ -248,3 +248,48 @@ test("the installer no longer asks the retired DNS-only check", async () => {
   const selector = await readFile(new URL("../src/client/components/NetworkSelector.js", import.meta.url), "utf8");
   assert.doesNotMatch(src + selector, /checkConnectivity/u);
 });
+
+test("a Wi-Fi read that failed is said as that, never as no adapter or no networks (INST-2)", async () => {
+  let broken = true;
+  const answer = value => () => { if (broken) throw new Error("socket closed"); return value; };
+  const { network, emit } = model({ rpc: {
+    "SystemRpc.getWifiStatus": answer({ available: true, enabled: true, connected: false }),
+    "SystemRpc.scanWifiNetworks": answer([{ ssid: "Cafe", signal: 80, secured: true }]),
+  } });
+  emit(conn("unavailable", 1));
+  await network.refreshWifi();
+  let html = renderNetworkStep(network.view());
+  assert.match(html, /The Wi-Fi networks could not be read\. Try again\./u);
+  assert.match(html, /data-network-rescan(?![^>]*disabled)/u, "and it can be tried again");
+  assert.doesNotMatch(html, /No wireless adapter|No Wi-Fi networks found/u);
+  broken = false;
+  await network.rescan();
+  assert.doesNotMatch(renderNetworkStep(network.view()), /could not be read/u);
+  assert.match(renderNetworkStep(network.view()), /data-ssid="Cafe"/u);
+  // Failing later keeps the list a person was looking at.
+  broken = true;
+  await network.refreshWifi();
+  html = renderNetworkStep(network.view());
+  assert.match(html, /data-ssid="Cafe"/u);
+  assert.match(html, /could not be read/u);
+  // With internet over a cable there is nothing to complain about while no list was ever read.
+  const wired = model({ rpc: { "SystemRpc.getWifiStatus": answer({}), "SystemRpc.scanWifiNetworks": answer([]) } });
+  wired.emit(conn("available", 1));
+  await wired.network.refreshWifi();
+  assert.doesNotMatch(renderNetworkStep(wired.network.view()), /could not be read/u);
+});
+
+test("really no adapter, and really no networks, are still said", async () => {
+  const none = model({ rpc: { "SystemRpc.getWifiStatus": () => ({ available: false, enabled: false }), "SystemRpc.scanWifiNetworks": () => { throw new Error("no station"); } } });
+  none.emit(conn("unavailable", 1));
+  await none.network.refreshWifi();
+  assert.match(renderNetworkStep(none.network.view()), /No wireless adapter detected/u);
+  const empty = model({ rpc: { "SystemRpc.scanWifiNetworks": () => [] } });
+  empty.emit(conn("unavailable", 1));
+  await empty.network.refreshWifi();
+  assert.match(renderNetworkStep(empty.network.view()), /No Wi-Fi networks found/u);
+  const silent = model({ rpc: { "SystemRpc.getWifiStatus": () => ({ available: false, enabled: false, unread: true }), "SystemRpc.scanWifiNetworks": () => [] } });
+  silent.emit(conn("unavailable", 1));
+  await silent.network.refreshWifi();
+  assert.match(renderNetworkStep(silent.network.view()), /could not be read/u, "the Wi-Fi service did not answer");
+});

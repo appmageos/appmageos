@@ -12,7 +12,7 @@ import { ownMusicSpans } from "../../render/AudioDesign.js";
 import { dialogueSpans } from "../../render/DialogueLevel.js";
 import { measureSound, spanLoudness } from "../media.js";
 
-export const AUDIO_RULES = Object.freeze({ target: -14, tolerance: 1, truePeak: -1, clipPeak: -0.1, minOverlap: 0.5,
+export const AUDIO_RULES = Object.freeze({ target: -14, tolerance: 1, truePeak: -1, badPeak: 1, clipPeak: -0.1, minOverlap: 0.5,
   dialogueTolerance: 2, dialogueMinSeconds: 1.5, dialogueMaxSpans: 200 });
 
 /**
@@ -89,9 +89,9 @@ export const audio = {
         Object.assign(meta, { integrated: m.integrated, truePeak: m.truePeak, peak: m.peak, clipped: m.clipped, target: rules.target });
         if (m.integrated === null) findings.push(finding("fail", "the mix is silent"));
         else if (Math.abs(m.integrated - rules.target) > rules.tolerance) findings.push(finding("fail", `loudness ${m.integrated} LUFS, target ${rules.target} ±${rules.tolerance} LU`));
-        if (m.truePeak !== null && m.truePeak > rules.truePeak) findings.push(finding("fail", `true peak ${m.truePeak} dBTP is over ${rules.truePeak} dBTP`));
-        if (m.clipped) findings.push(finding("fail", `${m.clipped} clipped samples in the mix`));
-        else if (m.peak !== null && m.peak >= rules.clipPeak) findings.push(finding("fail", `the mix reaches full scale (sample peak ${m.peak} dBFS): clipping`));
+        if (m.truePeak !== null && m.truePeak > rules.truePeak) findings.push(finding("fail", `true peak ${m.truePeak} dBTP is over ${rules.truePeak} dBTP`, { code: m.truePeak > rules.badPeak ? "clipping-badly" : "true-peak" }));
+        if (m.clipped) findings.push(finding("fail", `${m.clipped} clipped samples in the mix`, { code: "clipping" }));
+        else if (m.peak !== null && m.peak >= rules.clipPeak) findings.push(finding("fail", `the mix reaches full scale (sample peak ${m.peak} dBFS): clipping`, { code: "clipping" }));
       }
       // the voices at one level, as heard in the mix
       const spans = judgedDialogue(plan, { min: rules.dialogueMinSeconds, max: rules.dialogueMaxSpans });

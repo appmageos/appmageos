@@ -25,12 +25,12 @@ test("a failed list load and a failed action produce a visible notice; a good lo
   let fail = true;
   const store = new ContactsStateStore({ rpc: async () => { if (fail) throw new Error("service offline"); return { contacts: [], total: 0 }; } });
   await store.refreshContacts(true);
-  assert.equal(OsContactsApp.noticeText(store.state, t, { freshError: false }), "Contacts could not be loaded: service offline");
+  assert.equal(OsContactsApp.noticeText(store.state, t, { freshError: false }), "Contacts could not be loaded. Try again in a moment.");
   fail = false;
   await store.refreshContacts(true);
   assert.equal(OsContactsApp.noticeText(store.state, t, { freshError: false }), "");
   store.setExecutor(async () => { throw new Error("merge refused"); });
   await store.run("contacts.contact.merge", {});
   assert.ok(Number.isFinite(store.state.errorAt), "the failure is time-stamped so the window shows it once");
-  assert.equal(OsContactsApp.noticeText(store.state, t, { freshError: true }), "Something went wrong: merge refused");
+  assert.equal(OsContactsApp.noticeText(store.state, t, { freshError: true }), "That didn't work. Try again in a moment.");
 });

@@ -45,6 +45,7 @@ export class TerminalPanel extends DesktopComponentBase {
     this._titleHandler = ({ sessionId, title } = {}) => this.updateSessionTitle(sessionId, title);
     this.appClient?.socket?.on?.("terminal:title", this._titleHandler);
     this.surfaceComponent.on("exit", event => this.handleSessionExit(event));
+    this.surfaceComponent.on("zoomChanged", ({ steps }) => this.keepZoom(steps));
 
     [this.settings, this.profiles] = await settingsReady;
     
@@ -200,7 +201,8 @@ export class TerminalPanel extends DesktopComponentBase {
   async _retireOwnedSession(id) {
     let outcome;
     try {
-      const result = await this.rpc("TerminalRpc.closeSession", { sessionId: id });
+      // The window's own close has already asked about a running program (OsAppShellBase.runningPrograms).
+      const result = await this.rpc("TerminalRpc.closeSession", { sessionId: id, endProgram: true });
       if (result?.success === true) {
         this.ownedSessionIds?.delete(id);
         const shell = result.shell && typeof result.shell === "object" ? { state: String(result.shell.state || "unknown").slice(0, 24), reason: typeof result.shell.reason === "string" ? result.shell.reason.slice(0, 40) : undefined } : { state: "unknown" };
@@ -259,16 +261,24 @@ export class TerminalPanel extends DesktopComponentBase {
       this.emit("sessionsChanged", this.getState());
       return;
     }
-    return this.closeTab(sessionId);
+    return this.closeTab(sessionId, { endProgram: true });
   }
 
-  async closeTab(id = this.activeId) {
+  /** The live sessions of this panel, by id. */
+  liveSessionIds() {
+    const ended = new Set(this.sessions.filter(item => item.exited).map(item => item.id));
+    return [...new Set([...(this.ownedSessionIds || []), ...this.sessions.map(item => item.id)])].filter(id => !ended.has(id));
+  }
+
+  /** Closes a tab. While a program runs in it this fails with PROGRAM_RUNNING; `endProgram` ends that too. */
+  async closeTab(id = this.activeId, { endProgram = false } = {}) {
     if (!id || this.closingTabs.has(id)) return;
     this.closingTabs.add(id);
     const index = this.sessions.findIndex(item => item.id === id);
     if (index < 0) { this.closingTabs.delete(id); return; }
     try {
-      const closed = await this.rpc("TerminalRpc.closeSession", { sessionId: id });
+      const closed = await this.rpc("TerminalRpc.closeSession", { sessionId: id, ...(endProgram ? { endProgram: true } : {}) });
+      if (closed?.code === "PROGRAM_RUNNING") throw Object.assign(new Error("A program is running in this tab"), { code: closed.code, program: closed.program });
       // what the close actually established, kept apart from "the tab is gone": shell exit as observed by the helper, and
       // descendants never verified (a SIGHUP-ignoring job legitimately outlives its tab)
       this.lastClose = { sessionId: id, shell: closed?.shell || { state: "unknown" }, descendants: "not-verified" };
@@ -409,6 +419,9 @@ export class TerminalPanel extends DesktopComponentBase {
     this.emit("searchChanged", { open: show });
   }
 
+  /** Somebody is in the find bar: its field or one of its buttons has the keyboard. */
+  isSearching() { return !this.searchBar.hidden && this.searchBar.contains(document.activeElement); }
+
   openTabSearch() {
     if (this.config.app) {
       this.config.app.openTabSearch();
@@ -420,6 +433,8 @@ export class TerminalPanel extends DesktopComponentBase {
   clear() { this.surfaceComponent.clear(); }
   copy() { return this.surfaceComponent.copySelection(); }
   paste() { return this.surfaceComponent.pasteClipboard(); }
+  zoom(direction) { return this.surfaceComponent.zoom(direction); }
+  fontSize() { return this.surfaceComponent.fontSize(); }
   focus() { this.surfaceComponent.focus(); }
   /** Event/state consumers never receive attach or stream tokens or backlog output: only these fields leave the panel. */
   publicSession(session) {
@@ -439,7 +454,9 @@ export class TerminalPanel extends DesktopComponentBase {
       ready: Boolean(this.surfaceComponent?.terminal) && !this._destroyed,
       sessions: this.sessions.slice(0, 64).map((session, index) => ({
         id: String(session.id), index, active: session.id === this.activeId,
-        title: text(session.title, 256) ?? "", titleLocked: session.titleLocked === true, profile: text(session.profile, 64)
+        title: text(session.title, 256) ?? "", titleLocked: session.titleLocked === true, profile: text(session.profile, 64),
+        // a tab whose program has ended takes no input; a Box tab stays open like that until it is closed
+        ...(session.exited === true ? { exited: true } : {}), ...(session.boxId ? { box: text(session.boxId, 64) } : {})
       })),
       activeSessionId: this.activeId == null ? null : String(this.activeId),
       orderPersisted: this.orderPersistence ? this.orderPersistence.ok === true : true,
@@ -462,8 +479,29 @@ export class TerminalPanel extends DesktopComponentBase {
   hasSelection() { return this.surfaceComponent.hasSelection(); }
   scrollbackLines() { return this.surfaceComponent.scrollbackLines(); }
 
+  /** The size belongs to the profile of the tab. It is saved once the person has stopped changing it. */
+  keepZoom(steps) {
+    const profile = this.surfaceComponent.session?.profile;
+    if (!profile) return;
+    this.settings = { ...this.settings, textZoom: { ...this.settings?.textZoom, [profile]: steps } };
+    (this.unsavedZoom ||= new Map()).set(profile, steps);
+    clearTimeout(this._zoomTimer);
+    this._zoomTimer = setTimeout(() => this.saveZoom(), 500);
+  }
+
+  async saveZoom() {
+    clearTimeout(this._zoomTimer);
+    const zooms = [...this.unsavedZoom || []];
+    this.unsavedZoom?.clear();
+    for (const [profile, steps] of zooms) {
+      await this.rpc("TerminalRpc.saveSettings", { textZoom: { profile, steps } })
+        .catch(error => this.log.warn("The text size of the terminal could not be saved", error?.message || error));
+    }
+  }
+
   async updateSettings(patch) {
-    this.settings = await this.rpc("TerminalRpc.saveSettings", patch);
+    const saved = await this.rpc("TerminalRpc.saveSettings", patch);
+    this.settings = { ...saved, textZoom: { ...saved?.textZoom, ...this.settings?.textZoom } }; // this window keeps its sizes
     if (patch.renderer) await this.surfaceComponent?.applyRenderer?.(this.settings.renderer);
     if (patch.tabsOrientation && this.config.app) {
       this.config.app.setTabsOrientation(this.settings.tabsOrientation);
@@ -477,6 +515,7 @@ export class TerminalPanel extends DesktopComponentBase {
   destroy() {
     if (this._titleHandler) this.appClient?.socket?.off?.("terminal:title", this._titleHandler);
     this._destroyed = true;
+    this.saveZoom();
     // an embedded panel closes ITS OWN sessions by exact id (the Terminal app's are never in this list); anything else detaches
     if (this.embedded) {
       // every exact id this panel ever created and has not retired, including one whose create call is still in flight (it is

@@ -129,3 +129,58 @@ test("\"and ...\" after the reply was heard is a follow-up of its own", async ()
   assert.equal(sent[0].signal.aborted, true, "a new turn replaces the last one as before");
   engine.isStopped = true;
 });
+
+test("local punctuation at an unfinished request keeps the next phrase in the same turn", async () => {
+  const { engine, sent, cb, open } = rig();
+  assert.equal(engine._needsContinuation("Set a timer for."), false);
+  engine.localSpeech = {};
+  await open();
+  for (const text of ["Turn Bluetooth on.", "Set a timer for five minutes.", "Stop.", "Show me."]) {
+    assert.equal(engine._needsContinuation(text), false, text);
+  }
+  for (const text of ["Start a call with.", "Set the volume to."]) {
+    assert.equal(engine._needsContinuation(text), true, text);
+  }
+  cb().onTranscript({ text: "Set a timer for.", isFinal: true, speechFinal: true });
+  cb().onUtteranceEnd({});
+  await tick(800);
+  assert.equal(sent.length, 0);
+  cb().onTranscript({ text: "Five minutes.", isFinal: true, speechFinal: true });
+  assert.deepEqual(sent.map(s => s.text), ["Set a timer for. Five minutes."]);
+  engine.isStopped = true;
+});
+
+test("local follow-up can take back only an unheard turn before tool dispatch", async () => {
+  for (const mode of ["join", "tool", "heard", "stop", "late", "completed"]) {
+    const engine = new CustomRealtimeVoiceEngine({}, {});
+    engine.log = quiet;
+    engine.localSpeech = {};
+    engine._openSpeech = () => {};
+    let activity;
+    engine.agentService = { converse: (_id, _input, options) => new Promise(resolve => {
+      activity = options.onToolActivity;
+      options.controller.signal.addEventListener("abort", () => resolve({ type: "aborted" }), { once: true });
+    }) };
+    engine.pendingUserText = "Start a video call.";
+    engine._flushUserTurn();
+    if (mode === "tool") activity({ phase: "started", toolName: "os", args: {} });
+    if (mode === "heard") engine._turn.audioStartedAt = Date.now();
+    if (mode === "late") engine._lastSent.at -= 1500;
+    if (mode === "completed") engine._turnActive = false;
+    engine._resumeFragment(mode === "stop" ? "Please stop." : "With Alex.");
+    assert.equal(engine.pendingUserText, mode === "join" ? "Start a video call" : "", mode);
+    engine.interrupt();
+    await engine.turnDone;
+  }
+});
+
+test("a local stop does not become part of an unfinished request", async () => {
+  const { engine, sent, cb, open } = rig();
+  engine.localSpeech = {};
+  await open();
+  cb().onTranscript({ text: "Set a timer for.", isFinal: true, speechFinal: true });
+  cb().onTranscript({ text: "Please", isFinal: false });
+  cb().onTranscript({ text: "Please stop.", isFinal: true, speechFinal: true });
+  assert.deepEqual(sent.map(s => s.text), ["Please stop."]);
+  engine.isStopped = true;
+});

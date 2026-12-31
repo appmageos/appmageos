@@ -1,6 +1,8 @@
 """Keep installer, first boot and the device content service in agreement."""
+import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -68,6 +70,61 @@ class StorageLayout(unittest.TestCase):
             # appmage-portable-write-policy failed on the installed system's first boot).
             self.assertTrue((root / "tmp").is_dir())
             self.assertEqual((root / "tmp").stat().st_mode & 0o7777, 0o1777)
+
+    def under_the_services_umask(self, action):
+        """What ACTION leaves behind when it runs as appmage-installerd does (UMask=0077), on a stand-in for btrfs."""
+        volumes = set()
+
+        def run(argv, **kwargs):
+            if argv[:3] == ["btrfs", "subvolume", "create"]:
+                os.mkdir(argv[3])
+                volumes.add(argv[3])
+            elif argv[0] == "cp":
+                return real_run(argv[:2] + argv[3:], **kwargs)
+            return subprocess.CompletedProcess(argv, int(argv[:3] == ["btrfs", "subvolume", "show"] and argv[3] not in volumes))
+
+        real_run = subprocess.run
+        before = os.umask(0o077)
+        self.addCleanup(os.umask, before)
+        with patch.object(INSTALLER.subprocess, "run", run):
+            action()
+        os.umask(before)
+
+    def test_every_folder_has_its_mode_under_the_services_umask(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.under_the_services_umask(lambda: INSTALLER.ensure_var_subvolumes(root))
+            made = {str(path.relative_to(root)): stat.S_IMODE(path.stat().st_mode) for path in root.rglob("*")}
+        self.assertEqual(0o711, made["lib/incus"], "nobody reaches the socket that starts Incus")
+        self.assertEqual({**INSTALLER.VAR_FOLDER_MODES, "tmp": 0o1777}, made)
+
+    def test_a_folder_that_was_there_keeps_its_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "cache").mkdir()
+            (root / "home/person").mkdir(parents=True)
+            for path, mode in ((root / "cache", 0o755), (root / "home", 0o751), (root / "home/person", 0o700)):
+                os.chmod(path, mode)
+            self.under_the_services_umask(lambda: INSTALLER.ensure_var_subvolumes(root))
+            self.assertEqual([0o755, 0o751, 0o700],
+                             [stat.S_IMODE((root / name).stat().st_mode) for name in ("cache", "home", "home/person")])
+
+    def test_first_boot_repairs_every_folder_the_installer_makes(self):
+        # systemd's own rules (var.conf, home.conf) have these.
+        systemd = {"lib", "log", "cache", "home"}
+        rules = {row[1].removeprefix("/var/"): int(row[2], 8) for row in RULES if row[0] in "dv" and row[2] != "-"}
+        for name, mode in INSTALLER.VAR_FOLDER_MODES.items():
+            if name not in systemd:
+                self.assertEqual(mode, rules.get(name), f"/var/{name} in tmpfiles.d")
+
+    def test_sessions_can_read_that_the_computer_is_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "provisioning"
+            self.under_the_services_umask(
+                lambda: INSTALLER.write_firstboot_provision(folder, {}, {"state": "creating", "staged": {}}))
+            self.assertEqual(0o755, stat.S_IMODE(folder.stat().st_mode))
+            self.assertEqual(0o600, stat.S_IMODE((folder / "firstboot-provision.json").stat().st_mode))
+        self.assertIn(["d", "/var/lib/appmage/provisioning", "0755", "root", "root", "-"], RULES)
 
     def test_a_promoted_cache_gets_no_cow_on_every_directory(self):
         # 2026-12-17 portable install: cache/appmage existed before the cache became a +C

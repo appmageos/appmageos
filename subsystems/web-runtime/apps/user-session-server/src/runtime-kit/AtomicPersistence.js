@@ -72,22 +72,67 @@ export async function withFileLock(filePath, task) {
   return fileLockRegistry.withLock(filePath, task);
 }
 
+// On these a file that was synced before its rename needs only its folder synced after it: ext, btrfs, xfs, f2fs, tmpfs,
+// overlay, ZFS. FAT and exFAT keep a file's size in the folder entry, so there (and on what is not known) the renamed file is
+// synced once more, or a pulled stick can hold it empty. State files live on the first kind: no extra sync for them.
+const RENAME_KEEPS_FILE = new Set([0xEF53, 0x9123683E, 0x58465342, 0xF2F52010, 0x01021994, 0x794C7630, 0x2FC12FC1]);
+const syncsRenamedFile = (type) => !RENAME_KEEPS_FILE.has(type);
+function typeOfSync(dir) {
+  try { return fs.statfsSync(dir).type; } catch { return null; }
+}
+
+// A disk that fails here did not keep the save, and the caller is told. Anything else (a folder that cannot be listed, a
+// disk that cannot sync a folder) is no disk error, and the save counts.
+const DISK_ERRORS = new Set(["EIO", "ENOSPC", "EDQUOT", "EROFS", "ENODEV", "ESTALE", "ETIMEDOUT"]);
+/** The new content is under its name, only the last sync failed: the error says so, and those who watch are told. */
+function publishedError(err, filePath) {
+  err.published = true;
+  persistenceLogger.warn(`Saved, but the disk did not confirm it: ${filePath}: ${err.message}`, { path: filePath, error: err.message, errorCode: err.code });
+  for (const listener of unconfirmedListeners) {
+    try { listener({ path: filePath, code: err.code }); } catch { /* a listener never changes a save */ }
+  }
+  return err;
+}
+const unconfirmedListeners = new Set();
+
+/** Be told of every save that is in place without the disk's confirmation. Returns the function that ends it. */
+export function onUnconfirmedSave(listener) {
+  unconfirmedListeners.add(listener);
+  return () => unconfirmedListeners.delete(listener);
+}
+
+/**
+ * Wait for a save (or a chain that ends in one) whose caller has work left. True: the disk confirmed it. False: the new
+ * content is in place (`error.published`) and only the confirmation is missing, so finish the work and pass
+ * `notConfirmed: true` on; the person is told by one notice (DiskNotConfirmedNotice). Any other error is thrown: nothing
+ * was saved. Do not use it where the next step gives up the only other copy (a key, the source of a move).
+ */
+export async function savedOrInPlace(saving) {
+  try { await saving; return true; }
+  catch (err) { if (err?.published === true) return false; throw err; }
+}
+
+const RENAMED = (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+
 /**
  * Helper to sync the parent directory descriptor to guarantee directory
  * entry durability across abrupt power loss.
  * @param {string} dirPath
  */
 function fsyncDirSync(dirPath) {
+  fsyncEntrySync(dirPath, fs.constants.O_DIRECTORY || 0);
+}
+function fsyncEntrySync(place, flags = 0) {
   try {
-    const dirFd = fs.openSync(dirPath, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY || 0));
+    const dirFd = fs.openSync(place, fs.constants.O_RDONLY | flags);
     try {
       fs.fsyncSync(dirFd);
     } finally {
       fs.closeSync(dirFd);
     }
   } catch (err) {
-    // Non-fatal if filesystem does not support directory fsync (e.g. some tmpfs/fuse mounts)
-    persistenceLogger.debug?.(`Directory fsync note on ${dirPath}: ${err.message}`);
+    if (DISK_ERRORS.has(err?.code)) throw err;
+    persistenceLogger.debug?.(`Fsync note on ${place}: ${err.message}`);
   }
 }
 
@@ -95,16 +140,20 @@ function fsyncDirSync(dirPath) {
  * Async helper to sync the parent directory descriptor.
  * @param {string} dirPath
  */
-async function fsyncDir(dirPath) {
+export async function fsyncDir(dirPath) {
+  await fsyncEntry(dirPath, fs.constants.O_DIRECTORY || 0);
+}
+async function fsyncEntry(place, flags = 0) {
   try {
-    const dirHandle = await fs.promises.open(dirPath, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY || 0));
+    const dirHandle = await fs.promises.open(place, fs.constants.O_RDONLY | flags);
     try {
       await dirHandle.sync();
     } finally {
       await dirHandle.close();
     }
   } catch (err) {
-    persistenceLogger.debug?.(`Async directory fsync note on ${dirPath}: ${err.message}`);
+    if (DISK_ERRORS.has(err?.code)) throw err;
+    persistenceLogger.debug?.(`Async fsync note on ${place}: ${err.message}`);
   }
 }
 
@@ -130,6 +179,7 @@ export function writeAtomicSync(filePath, data, options = {}) {
 
   // Determine mode and ownership preservation
   let targetMode = options.mode !== undefined ? options.mode : 0o600;
+  let inheritedMode = false;
   let targetUid = null;
   let targetGid = null;
 
@@ -138,6 +188,7 @@ export function writeAtomicSync(filePath, data, options = {}) {
       const st = fs.statSync(resolvedPath);
       if (options.mode === undefined) {
         targetMode = st.mode & 0o777;
+        inheritedMode = true;
       }
       targetUid = st.uid;
       targetGid = st.gid;
@@ -148,9 +199,12 @@ export function writeAtomicSync(filePath, data, options = {}) {
   const tempPath = path.join(dir, `.${path.basename(resolvedPath)}.tmp.${process.pid}.${Date.now()}.${randSuffix}`);
 
   let fd = null;
+  let published = false;
   try {
     // 1. Create temporary file with restrictive permissions from the initial open
     fd = fs.openSync(tempPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, targetMode);
+    // The session's umask narrows the mode of a new file: an existing file keeps exactly the permissions it had.
+    if (inheritedMode) fs.fchmodSync(fd, targetMode);
 
     // 2. Write payload
     const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data, options.encoding || "utf8");
@@ -172,10 +226,13 @@ export function writeAtomicSync(filePath, data, options = {}) {
 
     // 5. Atomic POSIX rename
     fs.renameSync(tempPath, resolvedPath);
+    published = true;
 
     // 6. Fsync parent directory to commit directory entry modification durably
+    if (syncsRenamedFile(typeOfSync(dir))) fsyncEntrySync(resolvedPath, RENAMED);
     fsyncDirSync(dir);
   } catch (err) {
+    if (published) throw publishedError(err, resolvedPath);
     if (fd !== null) {
       try { fs.closeSync(fd); } catch {}
     }
@@ -208,8 +265,8 @@ export async function keepMode(handle, mode) {
  * @param {object} [options]
  * @param {number} [options.mode=0o600] - File permissions mode
  * @param {string} [options.encoding="utf8"] - Data encoding if string
- * @param {boolean} [options.preserveMode=true] - Inherit mode from existing target if present, less what the umask takes away. `true`,
- *   said by the caller, keeps it exactly: for a person's own files
+ * @param {boolean} [options.preserveMode=true] - An existing file keeps exactly the permissions it had, whatever the umask.
+ *   Where nobody may change them, the file is saved all the same and stays the tighter one
  * @param {boolean} [options.rebuildable=false] - Only for state the OS can make again: no sync, so a save never
  *   waits for a slow disk. A power cut can lose the last saves or leave a file that cannot be read, so read it
  *   with readJsonSafe and a fallback. Never for settings, accounts, keys or anything a person entered.
@@ -224,6 +281,7 @@ export async function writeAtomic(filePath, data, options = {}) {
   } catch {}
 
   let targetMode = options.mode !== undefined ? options.mode : 0o600;
+  let inheritedMode = false;
   let targetUid = null;
   let targetGid = null;
 
@@ -232,6 +290,7 @@ export async function writeAtomic(filePath, data, options = {}) {
       const st = await fs.promises.stat(resolvedPath);
       if (options.mode === undefined) {
         targetMode = st.mode & 0o777;
+        inheritedMode = true;
       }
       targetUid = st.uid;
       targetGid = st.gid;
@@ -242,14 +301,16 @@ export async function writeAtomic(filePath, data, options = {}) {
   const tempPath = path.join(dir, `.${path.basename(resolvedPath)}.tmp.${process.pid}.${Date.now()}.${randSuffix}`);
 
   let handle = null;
+  let published = false;
   try {
     // 1. Open with restrictive mode
     handle = await fs.promises.open(tempPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, targetMode);
+    // The session's umask narrows the mode of a new file: an existing file keeps exactly the permissions it had.
+    if (inheritedMode || (options.preserveMode === true && targetUid !== null)) await keepMode(handle, targetMode);
 
     // 2. Write payload
     const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data, options.encoding || "utf8");
     await handle.writeFile(buffer);
-    if (options.preserveMode === true && targetUid !== null) await keepMode(handle, targetMode);
 
     // 3. Fsync file
     if (!options.rebuildable) await handle.sync();
@@ -265,10 +326,15 @@ export async function writeAtomic(filePath, data, options = {}) {
 
     // 5. Atomic rename
     await fs.promises.rename(tempPath, resolvedPath);
+    published = true;
 
     // 6. Fsync parent directory
-    if (!options.rebuildable) await fsyncDir(dir);
+    if (!options.rebuildable) {
+      if (syncsRenamedFile(await fs.promises.statfs(dir).then(info => info.type, () => null))) await fsyncEntry(resolvedPath, RENAMED);
+      await fsyncDir(dir);
+    }
   } catch (err) {
+    if (published) throw publishedError(err, resolvedPath);
     if (handle !== null) {
       try { await handle.close(); } catch {}
     }

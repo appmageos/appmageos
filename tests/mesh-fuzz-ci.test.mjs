@@ -31,7 +31,7 @@ test("the runner takes its targets from fuzz/Cargo.toml and fails on a finding",
 
 test("the image is pinned: base by digest, nightly by date, cargo-fuzz by version", async () => {
   const dockerfile = await read("subsystems/mesh/meshd/fuzz/Dockerfile");
-  assert.match(dockerfile, /^FROM rust@sha256:[0-9a-f]{64}$/m);
+  assert.match(dockerfile, /^FROM docker\.io\/library\/rust@sha256:[0-9a-f]{64}$/m);
   assert.match(dockerfile, /MESH_FUZZ_NIGHTLY=nightly-\d{4}-\d{2}-\d{2}/);
   assert.match(dockerfile, /CARGO_FUZZ_VERSION=\d+\.\d+\.\d+/);
   assert.match(dockerfile, /install cargo-fuzz --version "\$\{CARGO_FUZZ_VERSION\}" --locked/);

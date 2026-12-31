@@ -229,9 +229,14 @@ way when you move or trim it: only its gap or offset changes, and the clips
 placed after it follow. Trimming the start of a take also moves where the
 take starts playing, so the picture stays where it was.
 
+The buttons above the timeline do the same without the keys: **Undo**,
+**Redo**, **Split**, **Duplicate** and **Delete**. Split cuts the selected
+clip at the playhead, or the picture under the playhead when nothing is
+selected. A button is dimmed while there is nothing for it to do.
+
 Every gesture is one edit, the same one an agent makes with
 `studio clip-edit` (move, trim, split, delete, ripple-delete, duplicate,
-insert or anchor). It shows the change first and writes it only with
+insert, set or anchor). It shows the change first and writes it only with
 `--apply`. `studio revert <id> <entry>` takes back one entry of the history.
 
 Commands: `studio.timeline.state`, `studio.timeline.select`,

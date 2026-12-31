@@ -1,7 +1,12 @@
 import semver from "semver";
 import { probeDownloadBytes } from "../TaskRunnerService.js";
-import { AppProvider } from "./AppProvider.js";
+import { AppProvider, taskOptions } from "./AppProvider.js";
+import { READY, assertReady, waits } from "./AutomaticUpdates.js";
 
+// Taken-over npm packages are usually found and withdrawn within hours, so nothing installs a new version by itself before this.
+const SETTLED_MS = 24 * 60 * 60 * 1000;
+const REGISTRY = "https://registry.npmjs.org/";
+const REGISTRY_HEADERS = { "user-agent": "AppMageOS-AppCenter/1" };
 
 export class CliSource extends AppProvider {
   get services() { return ["org.appmage.Machines::MachinesService"]; }
@@ -62,8 +67,8 @@ export class CliSource extends AppProvider {
 
   async packageMetadata(record) {
     const encoded = encodeURIComponent(record.package);
-    const response = await fetch(`https://registry.npmjs.org/${encoded}/${encodeURIComponent(record.version)}`, {
-      signal: AbortSignal.timeout(30_000), redirect: "error", headers: { "user-agent": "AppMageOS-AppCenter/1" }
+    const response = await fetch(`${REGISTRY}${encoded}/${encodeURIComponent(record.version)}`, {
+      signal: AbortSignal.timeout(30_000), redirect: "error", headers: REGISTRY_HEADERS
     });
     if (!response.ok) throw new Error(`Registry metadata for ${record.package}@${record.version} returned HTTP ${response.status}.`);
     const metadata = await response.json();
@@ -139,7 +144,7 @@ export class CliSource extends AppProvider {
       semver.gt(tool.version, installed.version));
   }
 
-  async runCliInstall(record, destination, report, expectedGeneration) {
+  async runCliInstall(record, destination, report, expectedGeneration, automatic) {
     this.validateCliRecord(record);
     const boxes = await this.center.boxes();
     const { previous, target } = await this.installationTarget(record, boxes, destination);
@@ -151,7 +156,7 @@ export class CliSource extends AppProvider {
       state.boxTools ||= {};
       state.boxTools[record.id] = { ...record, ...target, installedAt: new Date().toISOString() };
       await this.center.writeState(state, "boxTools", record.id);
-    }, { report, ...transfer, previous, checkAccess: box => this.checkDestination(record, box.network) });
+    }, { report, ...transfer, previous, onlyIdle: automatic, checkAccess: box => this.checkDestination(record, box.network) });
   }
 
   async resolveCliRecord(appId) {
@@ -197,7 +202,29 @@ export class CliSource extends AppProvider {
     return boxes.installationPlan(target, "ubuntu", capacity, downloadBytes);
   }
 
-  async run(operation, appId, { destination } = {}) {
+  /**
+   * When this exact version came out: the catalog's date, else the date of its file at the registry. That one is never before
+   * the publishing, so it can only make a tool wait longer. The package's own page would say it too, but can be 20 MB.
+   */
+  async publishedAt(tool) {
+    if (tool.publishedAt) return tool.publishedAt;
+    try {
+      const { dist } = await this.packageMetadata(tool);
+      if (!String(dist.tarball).startsWith(REGISTRY)) return null;
+      const response = await fetch(dist.tarball, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(15_000), headers: REGISTRY_HEADERS });
+      return response.ok ? response.headers.get("last-modified") : null;
+    } catch (error) {
+      this.center.log.warn("The age of a command-line tool's version is not known", { app: tool.id, error: error.message });
+      return null;
+    }
+  }
+
+  /** A version whose age nobody tells is treated as new. Whether the tool runs is asked in its Box, before the switch. */
+  async automatic(tool) {
+    return Date.now() - Date.parse(await this.publishedAt(tool)) >= SETTLED_MS ? READY : waits("too-new");
+  }
+
+  async run(operation, appId, { destination, ...options } = {}) {
     const record = (await this.center.readState()).boxTools?.[appId];
     if (operation !== "install" && !record) throw new Error("Tool is not installed");
     if (operation === "install" && record) throw new Error("Tool is already installed");
@@ -211,15 +238,16 @@ export class CliSource extends AppProvider {
       } else {
         const report = this.transferReporter(task, runner, tool.name, operation);
         report("setup");
-        await this.runCliInstall(tool, destination, report, record?.generation);
+        if (options.automatic) assertReady(await this.automatic(tool));
+        await this.runCliInstall(tool, destination, report, record?.generation, options.automatic);
       }
-    });
+    }, taskOptions(options));
   }
 
   async updates() {
     const installed = new Map((await this.installed()).map(tool => [tool.id, tool]));
     if (!installed.size) return [];
-    return (await this.browse()).filter(tool => tool.available && this.newer(tool, installed.get(tool.id))).map(tool => ({
+    return (await this.currentCatalog()).filter(tool => tool.available && this.newer(tool, installed.get(tool.id))).map(tool => ({
         ...tool, installed: true, updateAvailable: true, installedVersion: installed.get(tool.id).version
       }));
   }

@@ -1,4 +1,5 @@
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { notInForce } from "../settings-apply.js";
 
 /**
  * When Settings > File search changes (the "file-index" group), the file name index
@@ -12,7 +13,7 @@ export default class FileIndex extends BaseClass {
   }
 
   async onSettingsChanged() {
-    const index = await this.appServer?.getService?.("FileIndexService").catch(() => null);
-    await index?.configure?.();
+    try { await (await this.appServer.getService("FileIndexService")).configure(); }
+    catch (error) { throw notInForce("FILE_SEARCH_NOT_CHANGED", `The file index was not configured: ${error?.message}`, error); }
   }
 }

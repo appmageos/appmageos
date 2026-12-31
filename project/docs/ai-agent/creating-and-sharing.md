@@ -3,7 +3,7 @@ title: Creating and Sharing AppMageOS Artifacts
 description: Project hygiene and truthful guidance for agents creating apps, games, research, media, assets, automation, and distributable work.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-22
+last_updated: 2026-12-25
 maturity: preview
 topic_id: agent.create
 token_budget: 2000
@@ -72,7 +72,7 @@ the person approves). Check and AI review must pass.
   review run again.
 - **Install a package file:** `create install <file>`. SOURCE_NOT_ALLOWED
   (new publisher): ask, then `create allow-source`. PERMISSIONS_ADDED: ask,
-  then pass `acceptPermissions`. UNSIGNED: only the person can,
+  then pass that list in `acceptPermissions`. UNSIGNED: only the person,
   in App Center.
 - **Update and roll back an installed app:** packages/ is not a
   repository. Package into one (`create package <project> <version>` with

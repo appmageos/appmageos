@@ -4,11 +4,12 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { transferEntries } from "../src/server/helpers/background-file-transfer.js";
-import { publishEntry } from "../src/server/helpers/file-entry-publication.js";
+import { publishEntry, verifyEntries } from "../src/server/helpers/file-entry-publication.js";
 
 // A real second filesystem: tmpfs under /dev/shm versus the temporary directory's disk. No simulated EXDEV here.
 const HELPER = fileURLToPath(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage-file-entry.py", import.meta.url));
 const publish = (source, destination, options) => publishEntry(source, destination, { ...options, helperPath: HELPER });
+const verify = (root, digests, options) => verifyEntries(root, digests, { ...options, helperPath: HELPER });
 
 async function twoDevices() {
   const first = await mkdtemp(path.join(os.tmpdir(), "appmage-device-a-"));
@@ -26,7 +27,7 @@ test("a folder moves across two real filesystems with exact content, links and a
     await mkdir(path.join(tree, "sub", "deep"), { recursive: true });
     await writeFile(path.join(tree, "a.txt"), "alpha"); await writeFile(path.join(tree, "sub", "deep", "b.bin"), Buffer.from([9, 8, 7, 0, 255]));
     await symlink("a.txt", path.join(tree, "link"));
-    const { results } = await transferEntries({ sources: [tree], destinationDirectory: d.second, move: true, publish });
+    const { results } = await transferEntries({ sources: [tree], destinationDirectory: d.second, move: true, publish, verify });
     expect(results[0]).toMatchObject({ state: "moved", code: null });
     expect(await readFile(path.join(d.second, "tree", "a.txt"), "utf8")).toBe("alpha");
     expect([...await readFile(path.join(d.second, "tree", "sub", "deep", "b.bin"))]).toEqual([9, 8, 7, 0, 255]);
@@ -47,9 +48,9 @@ test("a cross-filesystem copy refuses an existing folder and a file moves both w
     expect(await readFile(path.join(d.second, "dir", "keep"), "utf8")).toBe("keep");
     expect(await readdir(d.second)).toEqual(["dir"]);
     await writeFile(path.join(d.first, "f.txt"), "f");
-    expect((await transferEntries({ sources: [path.join(d.first, "f.txt")], destinationDirectory: d.second, move: true, publish })).results[0].state).toBe("moved");
+    expect((await transferEntries({ sources: [path.join(d.first, "f.txt")], destinationDirectory: d.second, move: true, publish, verify })).results[0].state).toBe("moved");
     await expect(stat(path.join(d.first, "f.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect((await transferEntries({ sources: [path.join(d.second, "f.txt")], destinationDirectory: d.first, move: true, publish })).results[0].state).toBe("moved");
+    expect((await transferEntries({ sources: [path.join(d.second, "f.txt")], destinationDirectory: d.first, move: true, publish, verify })).results[0].state).toBe("moved");
     expect(await readFile(path.join(d.first, "f.txt"), "utf8")).toBe("f");
   } finally { await d.cleanup(); }
 });

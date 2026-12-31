@@ -71,7 +71,7 @@ To easily manage OS configurations such as automatic login, sessions, and system
 
 ### Usage:
 *   `os-cfg autologin status` — View the current automatic login configuration (enabled status, user, command).
-*   `os-cfg autologin enable <username>` and `disable` exist for configuration compatibility, but autologin must remain disabled for encrypted `systemd-homed` profiles because unattended login cannot unlock the home.
+*   `os-cfg autologin enable <username>` and `disable` change it with Root1's own code (`system_config.py`, `allow_autologin`): only for an account in `/etc/passwd` that is allowed to sign in. Every `systemd-homed` account is refused, whatever its storage, because homed opens a home only with the person's password and nobody types one at startup.
 *   `os-cfg help` — Show the help menu.
 
 ## 5. Systemd Pre-Configuration

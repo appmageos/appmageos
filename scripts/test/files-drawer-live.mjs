@@ -251,7 +251,7 @@ try {
       const found = now.find(item => item.id === id);
       if (found && !found.exited) {
         problems.push(`a drawer shell outlived its window and was retired by its exact id: ${id.slice(0, 8)}`);
-        await rpc("TerminalRpc.closeSession", { sessionId: id }).catch(error => problems.push(`retire ${id.slice(0, 8)}: ${error.message}`));
+        await rpc("TerminalRpc.closeSession", { sessionId: id, endProgram: true }).catch(error => problems.push(`retire ${id.slice(0, 8)}: ${error.message}`));
       }
     }
     const unattributed = now.filter(item => !beforeIds.has(item.id) && !trackedIds.has(item.id) && !item.exited).map(item => item.id.slice(0, 8));
@@ -269,7 +269,7 @@ try {
   } catch (error) { problems.push(`session check: ${error.message}`); }
   if (syntheticId) {
     try {
-      await rpc("TerminalRpc.closeSession", { sessionId: syntheticId });
+      await rpc("TerminalRpc.closeSession", { sessionId: syntheticId, endProgram: true });
       record.syntheticClosed = true;
       await sleep(500);
       const last = await sessions();

@@ -5,7 +5,7 @@
 // and an agent do the same thing. Which gesture is which edit lives in gestures.js.
 import { escapeHtml as esc, fieldOwnsKey } from "@appmage/app-sdk";
 import { TimelineModel, buildTimeline, rulerStep, formatTime } from "./TimelineModel.js";
-import { keyGesture, grabPart, dragGesture } from "./gestures.js";
+import { keyGesture, buttonEdits, grabPart, dragGesture } from "./gestures.js";
 
 const ROW_H = { video: 46, overlays: 26, spark: 26, captions: 22, narration: 34, music: 34, sfx: 28 };
 const MIN_CLIP_PX = 2;
@@ -24,6 +24,12 @@ function linkCss(doc) {
   doc.head.append(link);
 }
 
+// The buttons for what the editing keys do; which edit each makes is gestures.js buttonEdits.
+const TOOLS = [
+  ["undo", "arrow-counterclockwise", "Undo", "Ctrl+Z"], ["redo", "arrow-clockwise", "Redo", "Ctrl+Shift+Z"], ["split", "scissors", "Split", "Ctrl+B"],
+  ["duplicate", "copy", "Duplicate", "Ctrl+D"], ["delete", "trash3", "Delete", "Del"],
+];
+
 const domId = id => `tl-clip-${String(id).replace(/[^A-Za-z0-9_-]/g, "_")}`;
 
 export class TimelineView {
@@ -32,9 +38,10 @@ export class TimelineView {
    * @param act    (id, input) => Promise: seek {t}, select {clips | none}, zoom {pxPerSecond, at} | {fit}, edit {op, clip, …}, undo, redo
    * @param url    a manifest-relative path -> absolute URL (the preview link's base)
    * @param t      translate
+   * @param onSelection  ([ids]) => void: which clips are selected, whenever they are drawn
    */
-  constructor({ root, act, url, t = s => s, log = null }) {
-    Object.assign(this, { root, act, url, t, log });
+  constructor({ root, act, url, t = s => s, log = null, onSelection = null }) {
+    Object.assign(this, { root, act, url, t, log, onSelection });
     this.doc = root.ownerDocument;
     this.win = this.doc.defaultView;
     linkCss(this.doc);
@@ -49,7 +56,9 @@ export class TimelineView {
     this.root.innerHTML = `
       <div class="tl-head">
         <strong>${t("Timeline")}</strong>
-        <span class="tl-note" title="${t("Drag a clip to move it, or its edge to trim. Ctrl+B splits at the playhead, Delete removes, Shift+Delete closes the gap, Ctrl+D duplicates, Alt+arrows trim and Ctrl+arrows move by a frame, Ctrl+Z undoes your own change. The same edits: os-cfg studio clip-edit")}">${t("Editing keys")}</span>
+        <span class="tl-tools" role="toolbar" aria-label="${t("Editing")}">${TOOLS.map(([id, icon, label, keys]) => `
+          <button type="button" class="tl-btn tl-tool" data-tl-tool="${id}" title="${t(label)} (${keys})" disabled><i class="bi bi-${icon}" aria-hidden="true"></i><span>${t(label)}</span></button>`).join("")}</span>
+        <span class="tl-note" title="${t("Drag a clip to move it, or its edge to trim. Ctrl+B splits at the playhead, Delete removes, Shift+Delete closes the gap, Ctrl+D duplicates, Alt+arrows trim and Ctrl+arrows move by a frame, Ctrl+Z undoes your own change.")}">${t("Editing keys")}</span>
         <span class="tl-sel" data-tl-sel data-i18n-skip></span>
         <span class="tl-spacer"></span>
         <button type="button" class="tl-btn" data-tl-zoom="out" title="${t("Zoom out (-)")}" aria-label="${t("Zoom out")}">−</button>
@@ -75,6 +84,13 @@ export class TimelineView {
     this.run = run;
     on(q('[data-tl-zoom="in"]'), "click", () => run("zoom", { pxPerSecond: this.model.pps * 1.5 }));
     on(q('[data-tl-zoom="out"]'), "click", () => run("zoom", { pxPerSecond: this.model.pps / 1.5 }));
+    this.tools = new Map([...this.root.querySelectorAll("[data-tl-tool]")].map(b => [b.dataset.tlTool, b]));
+    for (const [id, b] of this.tools) on(b, "click", e => {
+      const edit = this.toolEdits()[id];
+      if (id === "undo" || id === "redo") run(id, {});
+      else if (edit) run("edit", edit);
+      if (e.detail > 0) this.el.scroll.focus({ preventScroll: true }); // after a press with the pointer the timeline's keys go on working
+    });
     on(this.el.fit, "click", () => run("zoom", { fit: this.model.selection.size ? "selection" : "all" }));
     on(this.el.scroll, "scroll", () => { if (this.model) { this.model.scrollTo(this.el.scroll.scrollLeft / this.model.pps); this.model.follow = this.following(); this.paintRuler(); this.paintMedia(); } });
     on(this.el.scroll, "wheel", e => {
@@ -167,7 +183,7 @@ export class TimelineView {
       const t = i * step;
       ticks.push(`<span class="tl-tick" style="inset-inline-start:${t * pps}px">${formatTime(t, step)}</span>`);
     }
-    const scenes = tl.scenes.map((s, i) => `<div class="tl-band ${i % 2 ? "tl-band-odd" : ""}" data-scene="${esc(s.id)}" style="inset-inline-start:${s.start * pps}px;inline-size:${(s.end - s.start) * pps}px" title="${esc(`${s.title} · ${s.start.toFixed(2)} s`)}"><span>${esc(s.title)}</span></div>`).join("");
+    const scenes = tl.scenes.map((s, i) => `<div class="tl-band ${i % 2 ? "tl-band-odd" : ""}" data-scene="${esc(s.id)}" style="inset-inline-start:${s.start * pps}px;inline-size:${(s.end - s.start) * pps}px" title="${esc(`${s.title} · ${s.start.toFixed(2)} s`)}"><span data-i18n-skip>${esc(s.title)}</span></div>`).join("");
     const markers = tl.markers.map(k => `<i class="tl-marker tl-marker-${esc(k.color ?? "accent")}" style="inset-inline-start:${k.at * pps}px" title="${esc(`${k.label || k.id} · ${Number(k.at).toFixed(2)} s`)}"></i>`).join("");
     this.el.ruler.innerHTML = `<div class="tl-bands">${scenes}</div><div class="tl-ticks">${ticks.join("")}</div>${markers}`;
   }
@@ -249,6 +265,20 @@ export class TimelineView {
     if (!this.model) return;
     if (this.model.followPlayhead(t)) this.el.scroll.scrollLeft = this.model.start * this.model.pps;
     this.paintPlayhead();
+    this.paintTools();
+  }
+
+  toolEdits() {
+    if (!this.model) return {};
+    return buttonEdits({ clips: this.model.timeline.clips, selection: [...this.model.selection], time: this.time, fps: this.model.fps });
+  }
+
+  /** What this window can undo and redo (the host knows the history). */
+  setHistory({ undo = false, redo = false } = {}) { this.history = { undo, redo }; this.paintTools(); }
+
+  paintTools() {
+    const now = { ...this.toolEdits(), ...this.history };
+    for (const [id, b] of this.tools ?? []) if (b.disabled === Boolean(now[id])) b.disabled = !now[id];
   }
 
   paintPlayhead() { this.el.playhead.style.transform = `translateX(${this.time * this.model.pps}px)`; }
@@ -271,6 +301,8 @@ export class TimelineView {
   }
 
   paintSelection() {
+    this.paintTools();
+    this.onSelection?.([...this.model.selection]);
     const sel = this.model.selection;
     for (const [id, el] of this.clipEls) { const on = sel.has(id); el.classList.toggle("tl-selected", on); el.setAttribute("aria-pressed", String(on)); }
     const one = sel.size === 1 ? this.model.timeline.clips.get([...sel][0]) : null;

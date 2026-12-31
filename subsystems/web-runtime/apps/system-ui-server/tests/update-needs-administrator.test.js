@@ -63,11 +63,17 @@ test("starting or stopping a subsystem needs an administrator's approval", async
 
 test("the approved change goes through the session agent, never straight to Root1", async () => {
   const runs = [];
+  let proceed = false;
   const updates = Object.create(OSUpdateService.prototype);
-  updates.appServer = { getService: async (name) => { assert.equal(name, "Root1ClientService"); return { run: async (args) => { runs.push(args); return {}; } }; } };
+  const services = { Root1ClientService: { run: async (args) => { runs.push(args); return {}; } }, SessionEndService: { begin: async () => ({ proceed, code: "CLOSING" }), lastChanges: async () => { runs.push(["windows told"]); } } };
+  updates.appServer = { getService: async (name) => services[name] || assert.fail(name) };
   updates._rootctl = async (args) => assert.fail(`direct: ${args}`);
-  await updates.startUpdate(); await updates.cancelUpdate(); await updates.applyNow();
-  assert.deepEqual(runs, [["system-update-start"], ["system-update-cancel"], ["system-update-apply"]]);
+  await updates.startUpdate(); await updates.cancelUpdate();
+  assert.equal((await updates.applyNow()).accepted, false, "open work comes first");
+  assert.equal(runs.length, 2, "not restarted before the question is answered");
+  proceed = true;
+  await updates.applyNow();
+  assert.deepEqual(runs, [["system-update-start"], ["system-update-cancel"], ["windows told"], ["system-update-apply"]], "the windows save their last changes before the restart");
   const subsystems = Object.create(SubsystemService.prototype);
   const agent = [];
   subsystems.runViaSessionAgent = async (args) => { agent.push(args); return {}; };

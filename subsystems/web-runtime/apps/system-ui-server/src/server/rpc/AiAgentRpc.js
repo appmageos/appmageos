@@ -10,11 +10,16 @@
 //    panel surfaces to the caller; there is deliberately no separate elevation-token
 //    dance here (unlike saveGreeterSettings) since this is a same-session settings toggle,
 //    not a privileged system action requiring a polkit-style re-auth prompt.
+import { helpersFor } from "../ai/permissions/PrivateNotifications.js";
 import { CLIP_KEYS } from "../ai/systemSentences.js";
 import { systemSentencePlayer } from "../core/voice/SystemSentencePlayer.js";
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { randomUUID } from "node:crypto";
 import { DEFAULT_BACKGROUND_MODEL } from "../ai/BackgroundModel.js";
+import { loosensTheRules } from "../ai/UserAiSettingsStore.js";
+import { AVATAR_CHOICES, lookOf, lookPatch } from "../ai/AvatarLook.js";
+import { localVoiceState } from "../ai/LocalSpeech.js";
+import * as ask from "../helpers/settings-questions.js";
 
 // Awaited avatar actions (controlAvatar wait: true) by request id, resolved by avatarActionDone. Module scope: the
 // avatar layer may report back on a different RPC instance than the one that sent the action.
@@ -34,15 +39,19 @@ export default class AiAgentRpc extends BaseRpc {
       model: z.string().optional(),
       steer: z.boolean().optional(),
       voice: z.boolean().optional().describe("Measurement: run as a voice turn (voice profile and model). Only on voice-probe-* threads."),
+      messageId: z.string().regex(/^[\w-]{8,64}$/u).optional().describe("The window's own id for this message, kept with it, so a retry finds it."),
+      retry: z.object({ messageId: z.string().max(64).optional(), seq: z.number().int().min(0).optional(), regenerate: z.boolean().optional() }).optional()
+        .describe("Answer the conversation's last question again, in its place, instead of adding a message: its message id, or its place in the history. regenerate: also when it was answered."),
     }),
   })
-  async chat({ threadId, message, backendId, model, steer, voice }) {
+  async chat({ threadId, message, backendId, model, steer, voice, messageId, retry }) {
     const service = await this.appServer.getService("AIAgentService");
     // A voice turn can only be probed on its own thread: never the user's Voice conversation.
     if (voice && !String(threadId).startsWith("voice-probe-")) throw Object.assign(new Error("voice is only for voice-probe-* threads"), { code: "INVALID_ARGS" });
+    await service.startAgain(threadId);
     // steer: while a turn is running on this thread, deliver the message into it at its next
     // step and return { type: "steered" } at once; otherwise it runs as a normal turn.
-    return service.converse(threadId, message, { backendId, model, ...(steer ? { steer: true } : {}), ...(voice ? { voiceMode: true } : {}) });
+    return service.converse(threadId, message, { backendId, model, ...(steer ? { steer: true } : {}), ...(voice ? { voiceMode: true } : {}), ...(messageId ? { messageId } : {}), ...(retry ? { retry } : {}) });
   }
 
   @rpcMethod({ risk: "read", permission: "system-only",
@@ -86,7 +95,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getThreadModelOptions(threadId);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only",
     risk: "read",
     description: "The models one activity can use, grouped by account (AppMage Cloud with its login's email, each Online Accounts AI account, on-device engines): each model's name, a short note (fast/strong, AppMage plan weight), context window and the thinking levels it supports; plus what Auto resolves to now. Activities: chat, avatar, stt, stt-realtime, tts, tts-streaming, embeddings, image_generation, video_generation. Settings' model pickers read this; nothing changes.",
     intents: ["which models can I use", "list models by account", "what models does each account offer"],
@@ -137,7 +146,7 @@ export default class AiAgentRpc extends BaseRpc {
     return null;
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "List all available AI backends across Online Accounts and local runtimes with capability metadata and zero secrets.",
     schema: z.object({
       capability: z.string().optional(),
@@ -179,7 +188,7 @@ export default class AiAgentRpc extends BaseRpc {
     };
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], risk: "read", permission: "system-only",
     intents: ["can the assistant answer right now", "why is the assistant not working", "is the assistant offline", "do i need to sign in for the assistant"],
     description: "Whether the Assistant can answer right now (AssistantReadiness): { chat, voice, reason: ready | offline | captive-portal | portal-unreachable | needs-account | local-only, action: account-sign-in | network-settings | network-sign-in | retry | null, message (one plain sentence to show and say, null when ready), captivePortalUrl, connectivity }. Pushed on change as the 'assistant-readiness-changed' event. fresh: recompute now instead of the last state.",
     schema: z.object({ fresh: z.boolean().optional() }).optional(),
@@ -200,7 +209,7 @@ export default class AiAgentRpc extends BaseRpc {
     return { played };
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "Get active system-wide AI capabilities and overall Assistant availability.",
     schema: z.object({}).optional(),
   })
@@ -217,6 +226,33 @@ export default class AiAgentRpc extends BaseRpc {
           voiceMode: { available: false, missing: ["chat", "stt-realtime", "tts-streaming"] },
           activeBackendCount: 0,
         };
+  }
+
+  // The person's own unsent words: only their window reads and writes them. The Assistant has no command for it, because
+  // words it put in the message box would be sent as the person's.
+  @rpcMethod({ permission: "system-only", agent: false, pageOnly: true, risk: "read",
+    description: "What is written in a conversation's message box and not sent yet: { text, files, held, revision }. held: messages the window sent that never arrived.",
+    schema: z.object({ threadId: z.string().min(1).max(200) }),
+  })
+  async getDraft({ threadId }) {
+    const service = await this.appServer.getService("AIAgentService");
+    return service.getDraft(threadId);
+  }
+
+  @rpcMethod({ permission: "system-only", agent: false, pageOnly: true, risk: "local-write", check: "AiAgentRpc.getDraft",
+    destinations: { text: "none", "held[].text": "none" }, paths: { "files[]": "read" },
+    description: "Keep what is written in a conversation's message box, made from the draft with this revision. Returns { revision, arrived, preview }, or { conflict, draft } when it was changed elsewhere. arrived: the held messages the server has.",
+    schema: z.object({
+      threadId: z.string().min(1).max(200),
+      text: z.string().max(400_000),
+      files: z.array(z.string().max(4096)).max(200),
+      held: z.array(z.object({ messageId: z.string().max(64), text: z.string().max(400_000), at: z.number().optional() })).max(50),
+      revision: z.number().int().min(0),
+    }),
+  })
+  async saveDraft(draft) {
+    const service = await this.appServer.getService("AIAgentService");
+    return service.saveDraft(draft);
   }
 
   @rpcMethod({ permission: "system-only",
@@ -285,6 +321,15 @@ export default class AiAgentRpc extends BaseRpc {
     return service.listTriggers();
   }
 
+  @rpcMethod({ permission: "system-only", check: "AiAgentRpc.listCountdowns",
+    description: "Start a timer that only alerts the person when it ends (sound and a notification that stays), without waking the Assistant. It counts down in the panel clock; the desktop's Timer widget uses it. Cancel it with cancelTrigger.",
+    schema: z.object({ seconds: z.number().int().min(1).max(86_400), label: z.string().trim().min(1).max(60) }),
+  })
+  async startTimer({ seconds, label }) {
+    const service = await this.appServer.getService("AIAgentService");
+    return service.startTimer({ seconds, label });
+  }
+
   @rpcMethod({ risk: "read", permission: "system-only",
     description: "The timers and reminders counting down now (one-time wake-ups due within a day), soonest first: id, label, dueAt and startedAt (ms), with the server's now. Shown in the panel clock; cancel one with cancelTrigger.",
     intents: ["how long is left on my timer", "is my timer running", "time left on the timer"],
@@ -308,9 +353,10 @@ export default class AiAgentRpc extends BaseRpc {
     description: "List the Assistant's sub-agents (background agents a conversation started), optionally only those under one root conversation: status (running, waiting-approval, waiting-answer, idle, stopped, failed, closed), name, task, model, depth, latest progress, open question and how many events the parent has not seen yet.",
     schema: z.object({ threadId: z.string().max(200).optional(), includeClosed: z.boolean().optional() }).optional(),
   })
-  async listSubAgents({ threadId, includeClosed } = {}) {
+  async listSubAgents({ threadId, includeClosed } = {}, context) {
     const service = await this.appServer.getService("AIAgentService");
-    return service.listSubAgents({ threadId: threadId || null, includeClosed: includeClosed !== false });
+    const { agents } = await service.listSubAgents({ threadId: threadId || null, includeClosed: includeClosed !== false });
+    return helpersFor(agents, { context, trailOf: (id) => service.trailOf(id) });
   }
 
   @rpcMethod({ risk: "read", permission: "system-only",
@@ -426,7 +472,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getHistoryPage(threadId, { beforeSeq, limit });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", agent: false,
     description: "Clear a conversation thread's history.",
     schema: z.object({ threadId: z.string() }),
   })
@@ -444,13 +490,22 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getActiveTurnStatus(threadId);
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "Get the current (admin-configured) agent settings. Readable by any user.",
     schema: z.object({}).optional(),
   })
   async getAgentSettings() {
     const service = await this.appServer.getService("AIAgentService");
     return service.getAgentConfig();
+  }
+
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read", returns: "own",
+    description: "Whether the next voice conversation uses the voice on this computer (state: ready, stopped, checking, waiting, slow, language, memory, sign-in or off). offered is false in a live session or when the image has no voices. Starts nothing.",
+    intents: ["does my voice stay on this computer", "is the voice on this computer ready"],
+    schema: z.object({}).optional(),
+  })
+  async getLocalVoiceState() {
+    return localVoiceState(await this.appServer.getService("AIAgentService"));
   }
 
   @rpcMethod({ permission: "system-only",
@@ -474,6 +529,41 @@ export default class AiAgentRpc extends BaseRpc {
   async setAddressAs({ mode, nickname }) {
     const service = await this.appServer.getService("AIAgentService");
     return service.setAddressAs({ mode, nickname });
+  }
+
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only",
+    risk: "read",
+    description: "How the desktop avatar looks and behaves now (shown, character, size, colours, pattern, voice, wanders, sounds, bubble, actsOutWork), and the choices there are, each with its id and name.",
+    intents: ["which avatars are there", "what colours can the avatar have", "which voice does the avatar have", "how big is the avatar"],
+    schema: z.object({}).optional(),
+  })
+  async getAvatarLook() {
+    const service = await this.appServer.getService("AIAgentService");
+    return { ...lookOf(await service.settingsStore.read()), choices: AVATAR_CHOICES };
+  }
+
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only",
+    risk: "local-write",
+    check: "AiAgentRpc.getAvatarLook",
+    description: "Change how the desktop avatar looks and behaves, for good; send only what changes. shown: it is there at all. character, size, colours, pattern, voice: an id (names in getAvatarLook). wanders: walks about by itself. sounds: makes sounds. bubble: shows what it says in a speech bubble. actsOutWork: moves while the Assistant works.",
+    intents: ["change the look of the avatar", "switch to a different mascot", "make the avatar bigger", "make the avatar smaller", "another avatar character", "change the avatar's colours", "change the avatar's pattern", "change the avatar's voice", "avatar wanders around by itself", "keep the avatar in one place", "mute the avatar's sounds", "show the avatar's speech bubble", "turn the avatar off for good", "turn the avatar on", "stop moving the avatar while you work"],
+    example: { size: "large" },
+    schema: z.object({
+      shown: z.boolean().optional(),
+      character: z.enum(["appmage-spark-v2", "appmage-halo"]).optional(),
+      size: z.enum(["compact", "mini", "standard", "large"]).optional(),
+      colours: z.enum(["royal_purple_shell", "appmage_classic", "orion_ceramic_white", "cyber_violet_neon", "final_for_default", "imperial_gold", "liquid_platinum", "rose_gold_prestige", "royal_sapphire", "cyber_emerald", "solar_phoenix", "dark_void_stealth", "sakura_blossom", "cyberpunk_2077", "oceanic_abyss"]).optional(),
+      pattern: z.enum(["clean", "racing", "equator", "chevrons", "hex", "circuit", "orbital", "diamond", "starburst", "patches", "continents"]).optional(),
+      voice: z.enum(["alloy", "echo", "fable", "onyx", "nova", "shimmer", "ash", "ballad", "coral", "sage", "verse"]).optional(),
+      wanders: z.boolean().optional(), sounds: z.boolean().optional(), bubble: z.boolean().optional(), actsOutWork: z.boolean().optional(),
+    }).strict(),
+  })
+  async setAvatarLook(change) {
+    const service = await this.appServer.getService("AIAgentService");
+    await service.saveAgentSettings(lookPatch(change));
+    const now = lookOf(await service.settingsStore.read());
+    if (Object.entries(change).some(([name, value]) => now[name] !== value)) return { ok: false, code: "VERIFICATION_FAILED", error: "The avatar did not change." };
+    return { ok: true, verified: true, ...Object.fromEntries(Object.keys(change).map((name) => [name, now[name]])) };
   }
 
   @rpcMethod({ permission: "system-only",
@@ -545,7 +635,7 @@ export default class AiAgentRpc extends BaseRpc {
 
   @rpcMethod({ permission: "system-only",
     risk: "read",
-    description: "Where the Assistant's approvals, questions, results and messages reach you: channels per kind in order ('desktop', a desktop notification; 'device', the person's phone or browser through MageLink; WhatsApp and calls later; each channel's label says what the person sees; summary says it in words; whether a phone is connected is ConnectedDevicesRpc.status), how long before it tries the next channel (normal / urgent), whether urgent items break through a focus mode, and whether it stays quiet while you look at that conversation.",
+    description: "Where the Assistant's approvals, questions, results and messages reach you: channels per kind in order ('desktop', a desktop notification; 'device', the person's phone or browser through AppMage Link; WhatsApp and calls later; each channel's label says what the person sees; summary says it in words; whether a phone is connected is ConnectedDevicesRpc.status), how long before it tries the next channel (normal / urgent), whether urgent items break through a focus mode, and whether it stays quiet while you look at that conversation. What was asked from a phone goes to that phone first; what is open when you lock the computer or walk away goes on to the phone at once.",
     intents: ["how does the assistant notify me", "where do assistant approvals go", "where do you send me approval requests", "how will you reach me if I'm away"],
     schema: z.object({}).strict().optional(),
   })
@@ -562,7 +652,7 @@ export default class AiAgentRpc extends BaseRpc {
   @rpcMethod({ permission: "system-only",
     risk: "local-write",
     check: "AiAgentRpc.getNotifySettings",
-    description: "Change where the Assistant's approvals, questions, results and messages reach you. channels: { approval|question|result|message: [channel ids in order] } with ids 'desktop' and 'device' (the person's phone or browser, MageLink; 'send them to my phone' puts device in the list, keeping desktop unless they say otherwise; if ConnectedDevicesRpc.status shows no phone yet, say it takes effect once one is connected); escalateAfterSec: { normal, urgent } (30 s to 24 h); urgentBreaksThrough (true/false: whether urgent requests break through a focus mode); skipWhileViewing (true/false: stay quiet while you look at that conversation).",
+    description: "Change where the Assistant's approvals, questions, results and messages reach you. channels: { approval|question|result|message: [channel ids in order] } with ids 'desktop' and 'device' (the person's phone or browser, AppMage Link; 'send them to my phone' puts device in the list, keeping desktop unless they say otherwise; if ConnectedDevicesRpc.status shows no phone yet, say it takes effect once one is connected); escalateAfterSec: { normal, urgent } (30 s to 24 h); urgentBreaksThrough (true/false: whether urgent requests break through a focus mode); skipWhileViewing (true/false: stay quiet while you look at that conversation).",
     intents: ["send your approvals to my phone", "send approvals to my phone from now on", "notify me on my phone", "stop sending things to my phone", "don't notify me while I'm in the assistant", "notify me even while I'm looking at the conversation", "keep assistant notifications for when I unlock", "let urgent assistant requests through focus mode", "don't let urgent approval requests break through focus mode", "escalate assistant approvals sooner", "wait longer before trying my next channel"],
     example: { escalateAfterSec: { urgent: 60 } },
     schema: z.object({
@@ -597,7 +687,7 @@ export default class AiAgentRpc extends BaseRpc {
     return { ok: true, verified: true, settings: stored };
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only",
     risk: "read",
     description: "The Assistant's work in progress and paused: conversation turns holding a job grant, background agents (running, waiting on approval, stopped -- with why), workflow runs, and what it is waiting for you to see or answer. Work keeps running when its window closes and resumes after a restart or the next login.",
     intents: ["what is the assistant working on", "show paused assistant jobs", "what background agents are running"],
@@ -608,7 +698,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.listJobs();
   }
 
-  @rpcMethod({ destinations: { settings: "fetch" }, permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], destinations: { settings: "fetch" }, permission: "system-only", pageOnly: ({ settings }) => loosensTheRules(settings),
     description: "Save AI settings (supports user and device scope).",
     schema: z.object({
       settings: z.record(z.any()),
@@ -618,6 +708,23 @@ export default class AiAgentRpc extends BaseRpc {
   async saveAgentSettings({ settings, scope }) {
     const service = await this.appServer.getService("AIAgentService");
     return service.saveAgentSettings(settings, { scope });
+  }
+
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only", asksPerson: { own: true, says: ask.ownReview }, risk: "privileged", evidence: "result",
+    description: "Who checks the Assistant's own requests in auto mode (reviewer: a model from listModelChoices, or null for the conversation's own model), and whether every administrator command asks for the password (askPasswordEveryTime). The person agrees each time.",
+    intents: ["change the auto mode reviewer", "ask for my password every time", "stop asking for my password every time"],
+    schema: z.object({
+      reviewer: z.object({ provider: z.string().min(1).max(80), model: z.string().min(1).max(200), backendId: z.string().max(200).optional() }).strict().nullable().optional(),
+      askPasswordEveryTime: z.boolean().optional(),
+    }).strict().refine((input) => input.reviewer !== undefined || input.askPasswordEveryTime !== undefined, { message: "Say reviewer or askPasswordEveryTime." }),
+  })
+  async setOwnReview({ reviewer, askPasswordEveryTime }) {
+    const service = await this.appServer.getService("AIAgentService");
+    const saved = await service.saveAgentSettings({
+      ...(reviewer === undefined ? {} : { autoReviewer: reviewer }),
+      ...(askPasswordEveryTime === undefined ? {} : { privileged: { askEveryTime: askPasswordEveryTime } }),
+    });
+    return { reviewer: saved?.autoReviewer ?? null, askPasswordEveryTime: saved?.privileged?.askEveryTime === true };
   }
 
   @rpcMethod({ permission: "system-only",
@@ -640,7 +747,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.listSupportedProviders();
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "The model catalogue (models.config.js): providers and their known models, for the Settings panel's Model picker.",
     schema: z.object({}).optional(),
   })
@@ -671,7 +778,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getProviderKeyStatus(provider);
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "Get which providers actually implement TTS (synthesizeSpeech)/STT (transcribeAudio) today vs. selectable-but-not-yet-wired, for the Settings voice picker.",
     schema: z.object({}).optional(),
   })
@@ -680,7 +787,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getVoiceCapabilities();
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "Read-only status of the agent's tool-calling loop: whether it is active in the live chat flow, and the permanent hard-exclusion patterns it enforces (not editable here).",
     schema: z.object({}).optional(),
   })
@@ -698,7 +805,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getGlobalPermissionPolicy();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "privileged", permission: "system-only", pageOnly: ({ policy }) => Object.values(policy || {}).includes("auto"),
     sensitive: true,
     description: "Save the global default permission policy (Admin only). Any category omitted from `policy` keeps its current value.",
     schema: z.object({
@@ -725,7 +832,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.getThreadPermissionPolicy(threadId);
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "List the current user's Assistant permission profiles (built-ins first) and which one new threads use: { defaultId, profiles }.",
     schema: z.object({}).optional(),
   })
@@ -733,12 +840,13 @@ export default class AiAgentRpc extends BaseRpc {
     return (await this.appServer.getService("AIAgentService")).listPermissionProfiles();
   }
 
-  @rpcMethod({ permission: "system-only",
-    agent: false,
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only", pageOnly: true,
+    asksPerson: { own: true, says: ask.saveProfile }, paths: { "profile.rules[].folder": "none" }, // stored with the rule, not opened
     sensitive: true,
     description: "Create or replace one of the user's own permission profiles: ordered allow/ask/deny glob rules (command, fileRead, fileWrite, rpc, url, app, secret), riskDefaults per risk class, per-category fallback, the shell sandbox (rule scope sandboxed/unsandboxed; sandbox.network none/allowlist/all and extra hosts) and approvalTimeouts (seconds an optional request waits in auto mode per risk class; 0 never expires). Built-ins cannot be changed; duplicate them.",
+    intents: ["make a permission profile for you"],
     schema: z.object({ profile: z.object({ id: z.string().min(1).max(64), name: z.string().min(1).max(80), description: z.string().max(300).optional(),
-      rules: z.array(z.object({ kind: z.enum(["command", "fileRead", "fileWrite", "rpc", "url", "app", "secret"]), pattern: z.string().min(1).max(500), action: z.enum(["allow", "ask", "deny"]), note: z.string().max(200).optional(), match: z.array(z.string()).max(20).optional(), not_match: z.array(z.string()).max(20).optional(), scope: z.enum(["sandboxed", "unsandboxed", "privileged"]).optional() })).max(500).optional(),
+      rules: z.array(z.object({ kind: z.enum(["command", "fileRead", "fileWrite", "rpc", "url", "app", "secret"]), pattern: z.string().min(1).max(500), action: z.enum(["allow", "ask", "deny"]), note: z.string().max(200).optional(), match: z.array(z.string()).max(20).optional(), not_match: z.array(z.string()).max(20).optional(), scope: z.enum(["sandboxed", "unsandboxed", "privileged"]).optional(), exact: z.boolean().optional(), folder: z.string().max(4096).optional() })).max(500).optional(),
       riskDefaults: z.record(z.string(), z.enum(["allow", "ask", "deny"])).optional(), fallback: z.record(z.string(), z.enum(["allow", "ask", "deny"])).optional(),
       sandbox: z.object({ network: z.enum(["none", "allowlist", "all"]).optional(), hosts: z.array(z.string().max(253)).max(200).optional() }).optional(),
       approvalTimeouts: z.record(z.string(), z.number().int().min(0).max(86400)).optional(),
@@ -750,31 +858,34 @@ export default class AiAgentRpc extends BaseRpc {
     return (await this.appServer.getService("AIAgentService")).savePermissionProfile(profile);
   }
 
-  @rpcMethod({ permission: "system-only",
-    agent: false,
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only",
+    asksPerson: { own: true, says: ask.copyProfile },
     sensitive: true,
     description: "Copy a permission profile (built-in or own) under a new id and name, to edit it.",
+    intents: ["copy a permission profile"],
     schema: z.object({ id: z.string().min(1), newId: z.string().max(64).optional(), name: z.string().max(80).optional() }),
   })
   async duplicatePermissionProfile({ id, newId, name }) {
     return (await this.appServer.getService("AIAgentService")).duplicatePermissionProfile(id, { newId, name });
   }
 
-  @rpcMethod({ permission: "system-only",
-    agent: false,
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only", pageOnly: true,
+    asksPerson: { own: true, says: ask.deleteProfile },
     sensitive: true,
     description: "Delete one of the user's own permission profiles; threads keep their copies.",
+    intents: ["delete a permission profile"],
     schema: z.object({ id: z.string().min(1) }),
   })
   async deletePermissionProfile({ id }) {
     return (await this.appServer.getService("AIAgentService")).deletePermissionProfile(id);
   }
 
-  @rpcMethod({ permission: "system-only",
-    agent: false,
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only", pageOnly: true,
+    asksPerson: { own: true, says: ask.defaultProfile },
     sensitive: true,
     risk: "local-write",
     description: "Choose the permission profile new Assistant threads start with.",
+    intents: ["which permission profile new conversations start with"],
     schema: z.object({ id: z.string().min(1) }),
   })
   async setDefaultPermissionProfile({ id }) {
@@ -789,27 +900,31 @@ export default class AiAgentRpc extends BaseRpc {
     return (await this.appServer.getService("AIAgentService")).getThreadPermissionState(threadId);
   }
 
-  @rpcMethod({ permission: "system-only",
-    agent: false,
-    sensitive: true,
-    description: "Give a thread a fresh copy of a permission profile (also applies 'profile changed — update?').",
+  @rpcMethod({ permission: "system-only", pageOnly: true,
+    asksPerson: { own: true, says: ask.conversationProfile },
+    sensitive: true, risk: "local-write", check: "AiAgentRpc.getThreadPermissionState",
+    intents: ["use another permission profile in this conversation"],
+    example: { threadId: "this", profileId: "default" },
+    description: "Give a conversation (threadId \"this\" for this one) a fresh copy of a permission profile (also applies 'profile changed — update?').",
     schema: z.object({ threadId: z.string(), profileId: z.string().min(1) }),
   })
   async setThreadPermissionProfile({ threadId, profileId }) {
     return (await this.appServer.getService("AIAgentService")).setThreadPermissionProfile(threadId, profileId);
   }
 
-  @rpcMethod({ permission: "system-only",
-    agent: false,
-    sensitive: true,
-    description: "Set a thread's run mode: assisted (unmatched actions ask), auto (a reviewer model decides unmatched actions; risky ones still ask) or locked (unmatched actions are refused). Only the user can change it; the Assistant's own tools cannot.",
+  @rpcMethod({ permission: "system-only", pageOnly: ({ mode }) => mode !== "locked",
+    asksPerson: { own: true, says: ask.conversationMode },
+    sensitive: true, risk: "local-write", check: "AiAgentRpc.getThreadPermissionState",
+    intents: ["switch this conversation to auto mode", "ask me first in this conversation", "lock this conversation"],
+    example: { threadId: "this", mode: "assisted" },
+    description: "Set the run mode of a conversation (threadId \"this\" for this one): assisted (unmatched actions ask), auto (a reviewer model decides unmatched actions; risky ones still ask) or locked (unmatched actions are refused).",
     schema: z.object({ threadId: z.string(), mode: z.enum(["assisted", "auto", "locked"]) }),
   })
   async setThreadRunMode({ threadId, mode }) {
     return (await this.appServer.getService("AIAgentService")).setThreadRunMode(threadId, mode);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", pageOnly: ({ value }) => value !== "approval",
     sensitive: true,
     description: "Override one permission category for one of the current user's own threads (never affects the global default or any other user's threads). Pass value: null to clear the override and revert to inheriting the global default.",
     schema: z.object({
@@ -881,7 +996,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.renameThread(threadId, title);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ permission: "system-only", agent: false,
     description: "Permanently delete a conversation thread (history, compaction archive, and any per-thread permission overrides).",
     schema: z.object({ threadId: z.string() }),
   })
@@ -912,7 +1027,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.markThreadRead(threadId);
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ private: "calls", risk: "read", permission: "system-only",
     description: "Full-message-content search across the current user's own threads (not just titles), for the sidebar's search overlay.",
     schema: z.object({ query: z.string() }),
   })
@@ -921,7 +1036,7 @@ export default class AiAgentRpc extends BaseRpc {
     return service.searchThreadMessages(query);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Agent", "org.appmage.Settings"], permission: "system-only",
     risk: "local-write",
     description: "Broadcast an avatar control action (gesture, emotion, speak, show, hide, goAway, moveTo) to active desktop sessions. moveTo glides the avatar's centre to x,y given as fractions of the desktop (0..1) over durationMs, and holds the spot for holdMs (wandering paused). gesture point points at the screen's side (left|right), else at the target x (fraction of the desktop) from where the avatar stands, else toward the middle of the screen; point_left and point_right name the side directly.",
     schema: z.object({

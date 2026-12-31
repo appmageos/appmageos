@@ -94,6 +94,10 @@ test("Online Accounts: action required only for a rejected account; offline and 
   assert.equal(accountHealthBadge({ health: "offline" }, conn("available")).label, "Connected & Synced", "back online: not stuck on offline");
   assert.equal(accountHealthBadge({ health: "offline" }, null).label, "Offline (Cached)");
   assert.equal(accountHealthBadge({ health: "weird" }, conn("available")).label, "Not checked yet", "an unknown health is not an account problem");
+  const wa = (state, health = "connected") => accountHealthBadge({ health, connection: { state } }, conn("available"));
+  assert.deepEqual([wa("connected").label, wa("disconnected").label, wa("logged_out").label], ["Connected & Synced", "Not connected", "Unlinked on the phone"]);
+  assert.match(wa("disconnected").note, /by itself/u); assert.match(wa("logged_out").note, /Add WhatsApp again/u);
+  assert.equal(accountHealthBadge({ health: "connected", connection: { state: "disconnected" } }, conn("unavailable")).label, "Offline (Cached)", "without internet that is the reason");
   assert.equal(accountHealthBadge({ paused: true, health: "action_required" }, conn("available")).label, "Paused");
   assert.match(accountsNetworkNote(conn("unavailable")), /reconnect by themselves/u);
   assert.match(accountsNetworkNote(conn("blocked")), /sign in first/u);

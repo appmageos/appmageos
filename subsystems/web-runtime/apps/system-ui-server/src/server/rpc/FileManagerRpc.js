@@ -1,4 +1,6 @@
+import { ownPath } from "../helpers/own-path.js";
 import { BaseRpc, rpcMethod, writeAtomic, z, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { replaceFileContent } from "../helpers/replace-file-content.js";
 import { createHash, randomUUID } from "node:crypto";
 import fs, { constants } from "node:fs";
 import {
@@ -14,8 +16,7 @@ import {
   lchown,
   unlink,
   realpath,
-  open,
-  link
+  open
 } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -23,13 +24,21 @@ import { spawn } from "node:child_process";
 const O_PATH = 0o10000000;
 import { moveEntry, runOwnedTool, measureTree } from "../services/FileManagerService.js";
 import { fileSearchSession } from "../helpers/file-search-session.js";
-import { moveToTrash } from "../helpers/trash.js";
+import { withRenames } from "../helpers/rename-helper.js";
+import { trashAll } from "../helpers/trash.js";
+import { wayBack } from "../helpers/trash-notes.js";
+import { publishNew, syncPublished } from "../helpers/publish-new.js";
+import { onRclone, takenOnCloud } from "../helpers/cloud-drive.js";
+import { freeSpaceAt } from "../helpers/storage-space.js";
+import { serverText } from "../desktop/serverText.js";
+import { fileOutcome, fileOutcomeText, fileProgressText, fileReason } from "../../client/core/FileOperationText.js";
 import { confinedTool, secludedTool } from "../helpers/confined-tool.js";
 import { OpenPlaces, forChild, openFile, placeChanged, removeTree, usingPlaces } from "../helpers/open-places.js";
 import { forAnApp, withApprovedPlaces } from "../permissions/ApprovedPlaces.js";
 import { actorFrom, currentActor } from "../helpers/agent-actor.js";
 import { permissionGate, trustOf, SYSTEM_TRUST, appDataFolder } from "../permissions/PermissionGate.js";
 import { createFilePicker } from "../permissions/FilePicker.js";
+import { chosenFiles } from "../helpers/chosen-files.js";
 import { uploadSessions, publishStageError, typedPublishError, UPLOAD_MAX_BYTES } from "../helpers/upload-sessions.js";
 
 async function fileExistsSafe(targetPath) {
@@ -55,10 +64,18 @@ const safeEntryName = z.string().min(1).refine(name => name !== "." && name !== 
   && Buffer.byteLength(name, "utf8") <= 255,
   { message: "Use one basename without separators, dot traversal or control characters" });
 
+/** "a.txt", then "a (2).txt", "a (3).txt" …; "a (2).tar.gz"; a folder "v1.2" becomes "v1.2 (2)". */
+function numbered(name, number, isFolder) {
+  const ext = isFolder ? "" : /(?<=.)\.tar\.[^.]+$/iu.exec(name)?.[0] ?? path.extname(name);
+  return number === 1 ? name : `${name.slice(0, name.length - ext.length)} (${number})${ext}`;
+}
+
 /** Gives an archive task its end. Its results are written before this: who sees that a task has ended may read them. */
 function endArchiveTask(task, end) {
   if (end && task.status !== "cancelled") Object.assign(task, end);
 }
+const SPACE_TIMEOUT_MS = 3000; // a cloud drive that is offline
+const UNKNOWN_SIZE = 2 ** 50; // rclone says 1 PiB when the service has no size
 
 export default class FileManagerRpc extends BaseRpc {
   // Shared owning UI apps, not a permission allowlist. These apps call this
@@ -82,11 +99,7 @@ export default class FileManagerRpc extends BaseRpc {
 
   // Helper to ensure paths are resolved and tildes are expanded safely
   resolvePathSecurely(user, inputPath) {
-    if (!inputPath) throw new Error("Path is required");
-    // A relative path is in the person's home: "Documents/AppMageTest" was made at
-    // /Documents/AppMageTest, the service's own working folder (2026-12-08 run 041554,
-    // g.files.mkdir2: ENOENT, then the folder was made in the wrong place).
-    return path.resolve(user.home, String(inputPath).replace(/^~(?=$|\/)/u, user.home));
+    return ownPath(user.home, inputPath);
   }
 
   /** The archive on the way to `resolved` (findArchiveSegment), opened: { path, at } for the archive functions. */
@@ -141,8 +154,10 @@ export default class FileManagerRpc extends BaseRpc {
   async getPickerPlaces() {
     const { fileManager, user } = await this.getServices();
     const directories = typeof fileManager.refreshUserDirectories === "function" ? await fileManager.refreshUserDirectories(user) : fileManager.getUserDirectories(user);
-    const [drives, inventory] = await Promise.all([
+    // Plugged-in disks come from the service that follows them; the inventory is a stored list and would miss or keep a stick.
+    const [drives, media, inventory] = await Promise.all([
       Promise.resolve(this.appServer.getService("StorageAccountService")).then(service => service.listDrives()).catch(() => []),
+      Promise.resolve().then(() => this.appServer.getService("RemovableMediaService")).then(service => service.list()).catch(() => []),
       Promise.resolve(this.appServer.getService("DiskService")).then(service => service.inventory(false)).catch(() => ({}))
     ]);
     const places = [
@@ -160,7 +175,7 @@ export default class FileManagerRpc extends BaseRpc {
     const isUserVolumeMount = (mountPath, device) => {
       const normalized = path.resolve(mountPath);
       if (systemMounts.has(normalized) || normalized.startsWith("/var/home/") || normalized.startsWith("/run/appmage/")) return false;
-      return device.removable || device.hotplug || normalized.startsWith("/media/") || normalized.startsWith("/run/media/") || normalized.startsWith("/mnt/") || !normalized.startsWith("/var/");
+      return normalized.startsWith("/media/") || normalized.startsWith("/run/media/") || normalized.startsWith("/mnt/") || !normalized.startsWith("/var/");
     };
 
     const cloudDriveCandidates = (Array.isArray(drives) ? drives : []).flatMap(drive => {
@@ -184,7 +199,12 @@ export default class FileManagerRpc extends BaseRpc {
       })
     );
 
-    const mountedDriveCandidates = (Array.isArray(inventory?.devices) ? inventory.devices : []).flatMap(device =>
+    const plugged = (Array.isArray(media) ? media : []).flatMap(disk => disk.volumes.filter(volume => volume.path && !seen.has(volume.path)).map(volume => {
+      seen.add(volume.path);
+      return { label: volume.name || disk.name || path.basename(volume.path), path: volume.path, icon: "usb-drive", kind: "removable", available: true };
+    }));
+
+    const mountedDriveCandidates = (Array.isArray(inventory?.devices) ? inventory.devices : []).filter(device => !(device.removable || device.hotplug)).flatMap(device =>
       (Array.isArray(device.mountpoints) ? device.mountpoints : []).filter(mountPath => mountPath && isUserVolumeMount(mountPath, device)).flatMap(mountPath => {
         const normalized = path.resolve(mountPath);
         if (seen.has(normalized)) return [];
@@ -199,14 +219,14 @@ export default class FileManagerRpc extends BaseRpc {
         return {
           label: device.filesystem?.label || device.label || device.model || device.name || path.basename(normalized) || normalized,
           path: normalized,
-          icon: device.removable || device.hotplug ? "usb-drive" : "device-hdd",
-          kind: device.removable || device.hotplug ? "removable" : "mounted",
+          icon: "device-hdd",
+          kind: "mounted",
           available
         };
       })
     );
 
-    return { places, cloudDrives, mountedDrives };
+    return { places, cloudDrives, mountedDrives: [...plugged, ...mountedDrives] };
   }
 
   @rpcMethod({ risk: "read", paths: { "paths[]": "read" }, permission: "file-picker",
@@ -224,6 +244,7 @@ export default class FileManagerRpc extends BaseRpc {
 
   async checkPicked({ mode, paths }) {
     const { user } = await this.getServices();
+    let exists = false;
     const canonical = await Promise.all(paths.map(async input => {
       const resolved = this.resolvePathSecurely(user, input);
       if (mode === "save-file") {
@@ -233,6 +254,9 @@ export default class FileManagerRpc extends BaseRpc {
         const st = await stat(parent);
         if (!st.isDirectory()) throw new Error("The save location is not a directory.");
         await access(parent, constants.W_OK | constants.X_OK);
+        const target = await stat(path.join(parent, name)).catch(() => null);
+        if (target?.isDirectory()) throw new Error("A folder with this name already exists.");
+        exists ||= Boolean(target);
         return path.join(parent, name);
       }
       const real = await realpath(resolved);
@@ -242,7 +266,7 @@ export default class FileManagerRpc extends BaseRpc {
       await access(real, mode === "open-folder" ? constants.R_OK | constants.X_OK : constants.R_OK);
       return real;
     }));
-    return { paths: canonical, path: canonical[0] };
+    return { paths: canonical, path: canonical[0], ...(mode === "save-file" ? { exists } : {}) };
   }
 
   @rpcMethod({ permission: "file-picker", risk: "read", agent: false,
@@ -269,6 +293,7 @@ export default class FileManagerRpc extends BaseRpc {
       // The picker gives real places. One that leads somewhere else now is not what the person chose.
       if (paths.some((file, index) => file !== picked.paths[index])) throw placeChanged();
       await permissionGate.allowPicked(appId, paths, { folder: mode === "open-folder", writable: mode === "save-file" || writable, remember: picked.remember });
+      if (mode === "save-file") await chosenFiles.note(appId, paths[0]);
     }
     return { paths, path: paths[0], remembered: installed && picked.remember };
   }
@@ -310,13 +335,32 @@ export default class FileManagerRpc extends BaseRpc {
       await storage.refreshDriveForPath(resolved);
     }
 
-    return usingPlaces((places) => this.listFolder(places, resolved, showHidden));
+    const ownTrash = await this.openOwnTrash(user, resolved);
+    const listing = await usingPlaces((places) => this.listFolder(places, resolved, showHidden));
+    if (ownTrash) listing.files = await this.withoutPlaceholder(user, listing.files);
+    return listing;
+  }
+
+  /** True for the person's own Trash folder. A new account has none until something is deleted: it is made here, so an empty Trash opens. */
+  async openOwnTrash(user, resolved) {
+    if (forAnApp() || resolved !== path.join(user.home, ".local/share/Trash/files")) return false;
+    await usingPlaces((places) => places.ownFolder(resolved, { make: { mode: 0o700 } }));
+    return true;
+  }
+
+  /** Accounts made by 0.3 and before got an empty-folder marker in the Trash. Nobody deleted it, so it has no note; one with a note is the person's. */
+  async withoutPlaceholder(user, files) {
+    if (!files.some((file) => file.name === ".gitkeep")) return files;
+    if (await fileExistsSafe(path.join(user.home, ".local/share/Trash/info/.gitkeep.trashinfo"))) return files;
+    return files.filter((file) => file.name !== ".gitkeep");
   }
 
   async listFolder(places, resolved, showHidden) {
     const folder = await places.folder(resolved).catch((error) => {
       if (["PLACE_CHANGED", "PLACE_NOT_APPROVED", "EACCES"].includes(error.code)) throw error;
-      throw new Error(error.code === "ENOTDIR" ? `Path is not a directory: ${resolved}` : `Directory does not exist: ${resolved}`);
+      const gone = ["ENOENT", "ENOTDIR"].includes(error.code);
+      const message = error.code === "ENOTDIR" ? `Path is not a directory: ${resolved}` : gone ? `Directory does not exist: ${resolved}` : `Directory could not be read: ${resolved}`;
+      throw Object.assign(new Error(message), { code: gone ? "ENOENT" : error.code });
     });
     const inside = `${folder.at}/.`;
     const linksFollowed = !forAnApp(); // where a link leads is outside what an app was allowed to see
@@ -382,7 +426,7 @@ export default class FileManagerRpc extends BaseRpc {
     return { files, readOnly };
   }
 
-  @rpcMethod({ paths: { parentPath: "write" }, permission: "files.readwrite",
+  @rpcMethod({ paths: { parentPath: "write, named name" }, permission: "files.readwrite",
     description: "Create a directory.",
     schema: z.object({
       parentPath: z.string().min(1).max(4096),
@@ -395,9 +439,10 @@ export default class FileManagerRpc extends BaseRpc {
     return usingPlaces(async (places) => {
       const target = `${(await places.folder(parent)).at}/${name}`;
       try {
+        if (await onRclone(path.dirname(target)).catch(() => false) && await takenOnCloud(target) !== null) throw Object.assign(new Error("Taken"), { code: "EEXIST" });
         await mkdir(target);
       } catch (error) {
-        if (error.code === "EEXIST") throw new Error("Directory already exists");
+        if (error.code === "EEXIST") throw Object.assign(new Error("Directory already exists"), { code: "EEXIST" });
         throw error;
       }
       if (process.getuid?.() === 0 && Number.isInteger(Number(user?.uid)) && Number.isInteger(Number(user?.gid))) {
@@ -407,7 +452,7 @@ export default class FileManagerRpc extends BaseRpc {
     });
   }
 
-  @rpcMethod({ paths: { parentPath: "write" }, permission: "files.readwrite",
+  @rpcMethod({ paths: { parentPath: "write, named name" }, permission: "files.readwrite",
     description: "Create an empty file.",
     schema: z.object({
       parentPath: z.string().min(1).max(4096),
@@ -420,9 +465,10 @@ export default class FileManagerRpc extends BaseRpc {
     return usingPlaces(async (places) => {
       const target = `${(await places.folder(parent)).at}/${name}`;
       try {
+        if (await onRclone(path.dirname(target)).catch(() => false) && await takenOnCloud(target) !== null) throw Object.assign(new Error("Taken"), { code: "EEXIST" });
         await (await open(target, "wx")).close();
       } catch (error) {
-        if (error.code === "EEXIST") throw new Error("File already exists");
+        if (error.code === "EEXIST") throw Object.assign(new Error("File already exists"), { code: "EEXIST" });
         throw error;
       }
       if (process.getuid?.() === 0 && Number.isInteger(Number(user?.uid)) && Number.isInteger(Number(user?.gid))) {
@@ -432,7 +478,7 @@ export default class FileManagerRpc extends BaseRpc {
     });
   }
 
-  @rpcMethod({ paths: { sourcePath: "write-tree", targetPath: "write" }, permission: "files.readwrite", evidence: "result",
+  @rpcMethod({ loses: { onConflict: "replace" }, paths: { sourcePath: "write-tree", targetPath: "write-tree" }, permission: "files.readwrite", evidence: "result",
     description: "Rename or move a file or folder to an exact destination name. Never replaces an existing entry unless onConflict is replace; the refuse policy is atomic against a competing writer.",
     schema: z.object({
       sourcePath: z.string(),
@@ -453,7 +499,7 @@ export default class FileManagerRpc extends BaseRpc {
         return { success: true, ...await moveEntry(from.at, to.at, { onConflict }) };
       });
     } catch (error) {
-      if (error.code === "TARGET_EXISTS" || error.code === "SOURCE_MISSING" || error.code === "SAME_PATH"
+      if (error.code === "TARGET_EXISTS" || error.code === "LEFT_RENAMED" || error.code === "SOURCE_MISSING" || error.code === "SAME_PATH"
         || error.code === "MOVE_INTO_SELF" || error.code === "DESTINATION_PARENT_MISSING") {
         throw Object.assign(new Error(error.message), { code: error.code });
       }
@@ -473,8 +519,11 @@ export default class FileManagerRpc extends BaseRpc {
     const resolvedPaths = paths.map(p => this.resolvePathSecurely(user, p));
     this.refuseProtectedRemoval(user, fileManager, resolvedPaths);
 
+    const t = await serverText(this.appServer);
+    const about = { count: paths.length, name: path.basename(resolvedPaths[0] || "") };
     // Handle asynchronously via TaskRunner
-    const task = taskRunner.createTask("delete", `Deleting ${paths.length} items...`);
+    const task = taskRunner.createTask("delete", fileProgressText(t, "delete", about), { ...about });
+    taskRunner.transferFolders?.set?.(task.id, resolvedPaths);
     task.status = "running";
     taskRunner.broadcastTasks();
 
@@ -489,8 +538,8 @@ export default class FileManagerRpc extends BaseRpc {
         for (let i = 0; i < resolvedPaths.length; i++) {
           const target = resolvedPaths[i];
           if (isCancelled) { results.push({ path: path.basename(target), state: "cancelled", code: "CANCELLED" }); continue; }
-          task.message = `Deleting: ${path.basename(target)}`;
           const label = path.basename(target);
+          task.message = fileProgressText(t, "delete", { count: 1, name: label });
           try {
             const place = await places.entry(target).catch((error) => { if (["ENOENT", "ENOTDIR"].includes(error.code)) return null; throw error; });
             const info = place && await lstat(place.at).catch(() => null);
@@ -509,29 +558,19 @@ export default class FileManagerRpc extends BaseRpc {
           taskRunner.updateTask(task, {});
         }
 
-        task.metadata = { ...(task.metadata || {}), results: results.slice(0, 256) };
-        const bad = results.filter(item => item.state === "failed" || item.state === "cancelled");
-        if (bad.length === 0) {
-          task.status = "completed";
-          task.message = "Deletion completed successfully";
-        } else if (bad.every(item => item.state === "cancelled")) {
-          task.status = "cancelled";
-          task.message = "Operation cancelled by user";
-        } else {
-          task.status = "failed";
-          task.error = `${bad.length} of ${results.length} items were not deleted (${bad[0].code})`;
-          task.message = `Failed: ${task.error}`;
-        }
-        taskRunner.updateTask(task, {});
-        taskRunner.broadcastTasks();
+        taskRunner.settleFileTask(task, "delete", results, t);
       } catch (err) {
         if (task.status !== "cancelled") {
           task.status = "failed";
-          task.error = err.message;
-          taskRunner.updateTask(task, {});
-          taskRunner.broadcastTasks();
+          task.title = t("Some items were not deleted");
+          task.error = fileReason(t, err.code);
         }
+        this.log?.warn?.("A deletion ended with an error", { code: err.code, error: err.message });
       } finally { await places.close(); }
+      taskRunner.transferFolders?.delete?.(task.id);
+      task.endTime = Date.now();
+      taskRunner.updateTask(task, {});
+      taskRunner.broadcastTasks();
       return task;
     })();
     taskRunner.transferCompletions?.set?.(task.id, completion);
@@ -595,7 +634,9 @@ export default class FileManagerRpc extends BaseRpc {
       fileStat = await stat(at);
     } catch (error) {
       if (["PLACE_CHANGED", "PLACE_NOT_APPROVED"].includes(error.code)) throw error;
-      throw new Error(`File not found: ${resolved}`);
+      // only a file that is really gone is "not found": a caller may write in the place of one that is not there
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      throw Object.assign(new Error(`File not found: ${resolved}`), { code: "ENOENT" });
     }
 
     const metadata = {
@@ -656,7 +697,7 @@ export default class FileManagerRpc extends BaseRpc {
     return metadata;
   }
 
-  @rpcMethod({ destinations: { content: "none" }, paths: { filePath: "write" }, permission: "files.readwrite",
+  @rpcMethod({ loses: { replaces: "filePath" }, destinations: { content: "none" }, paths: { filePath: "write" }, permission: "files.readwrite",
     description: "Write file contents (supporting base64/binary or text).",
     schema: z.object({
       filePath: z.string(),
@@ -667,11 +708,8 @@ export default class FileManagerRpc extends BaseRpc {
   async writeFile({ filePath, content, encoding = "utf8" }) {
     const { user } = await this.getServices();
     const resolved = this.resolvePathSecurely(user, filePath);
-    return usingPlaces(async (places) => {
-      const handle = await openFile((await places.target(resolved)).at, constants.O_WRONLY | constants.O_CREAT);
-      try { await handle.truncate(0); await handle.writeFile(content, encoding); } finally { await handle.close(); }
-      return { success: true };
-    });
+    await replaceFileContent(resolved, content, encoding); // a failed write leaves the old file whole
+    return { success: true };
   }
 
   /** `at`: the file itself; a link in its last part is refused. */
@@ -694,13 +732,13 @@ export default class FileManagerRpc extends BaseRpc {
     } finally { await handle.close(); }
   }
 
-  @rpcMethod({ risk: "read", paths: { filePath: "read" }, permission: "files.read", description: "Read a bounded regular file's SHA-256 and size without returning private contents. A regular member of a supported archive (a virtual path) is hashed from its identity-checked private cache copy; links, folders, ambiguous and oversize members are refused.", schema: z.object({ filePath: z.string().min(1).max(4096) }) })
-  async getFileDigest({ filePath }) {
+  @rpcMethod({ risk: "read", paths: { filePath: "read" }, permission: "files.read", description: "Read a bounded regular file's SHA-256 and size without returning private contents. A regular member of a supported archive (a virtual path) is hashed from its identity-checked private cache copy; links, folders, ambiguous and oversize members are refused. At most 32 MB, with large 4 GB (not for an archive member).", schema: z.object({ filePath: z.string().min(1).max(4096), large: z.boolean().optional() }) })
+  async getFileDigest({ filePath, large = false }) {
     const { user, fileManager } = await this.getServices();
-    return usingPlaces((places) => this.readDigest(places, fileManager, this.resolvePathSecurely(user, filePath)));
+    return usingPlaces((places) => this.readDigest(places, fileManager, this.resolvePathSecurely(user, filePath), large));
   }
 
-  async readDigest(places, fileManager, resolved) {
+  async readDigest(places, fileManager, resolved, large = false) {
     const archiveInfo = typeof fileManager?.findArchiveSegment === "function" ? await fileManager.findArchiveSegment(resolved) : null;
     if (archiveInfo?.virtualPath) {
       const limit = 32 * 1024 * 1024;
@@ -716,20 +754,21 @@ export default class FileManagerRpc extends BaseRpc {
       if (digest.size !== entry.size) throw Object.assign(new Error("The archive entry changed while its digest was read"), { code: "FILE_CHANGED" });
       return digest;
     }
-    return this.hashFile((await places.target(resolved)).at);
+    return this.hashFile((await places.target(resolved)).at, large ? UPLOAD_MAX_BYTES : undefined);
   }
 
-  @rpcMethod({ paths: { filePath: "write" }, permission: "files.readwrite", description: "Atomically write verified bounded base64 bytes as the current Unix user and check on-disk SHA-256. Optional createOnly rejects an existing destination without replacement; ordinary saves preserve existing mode.", schema: z.object({
-    filePath: z.string().min(1).max(4096), contentBase64: z.string().min(1).max(11 * 1024 * 1024),
+  @rpcMethod({ loses: { replaces: "filePath", createOnly: false }, paths: { filePath: "write" }, permission: "files.readwrite", description: "Atomically write verified bounded base64 bytes as the current Unix user and check on-disk SHA-256. Optional createOnly rejects an existing destination without replacement; ordinary saves preserve existing mode.", schema: z.object({
+    filePath: z.string().min(1).max(4096), contentBase64: z.string().max(11 * 1024 * 1024),
     expectedSha256: z.string().regex(/^sha256:[a-f0-9]{64}$/u), createOnly: z.boolean().optional()
   }) })
   async writeFileVerified({ filePath, contentBase64, expectedSha256, createOnly = false }) {
     const { user } = await this.getServices();
-    if (contentBase64.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(contentBase64)) {
+    if (contentBase64.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(contentBase64)) {
       throw Object.assign(new Error("File content must be canonical base64"), { code: "INVALID_BASE64" });
     }
     const bytes = Buffer.from(contentBase64, "base64");
-    if (!bytes.length || bytes.length > 8 * 1024 * 1024 || bytes.toString("base64") !== contentBase64) {
+    // No bytes at all is an empty file: the digest the caller sent says that it is meant.
+    if (bytes.length > 8 * 1024 * 1024 || bytes.toString("base64") !== contentBase64) {
       throw Object.assign(new Error("File content exceeds verified binary-write limit"), { code: "INVALID_BASE64" });
     }
     const actual = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -750,7 +789,7 @@ export default class FileManagerRpc extends BaseRpc {
   /**
    * Publish complete bytes without replacing a concurrently created destination. Every stage reports its own typed
    * code with a fixed message that carries no path and no temporary name; behavior is otherwise unchanged (files
-   * 0600, implicit parents 0700 and left in place on a later failure, hard-link publication without a fallback).
+   * 0600, implicit parents 0700 and left in place on a later failure, publication by publishNew).
    *
    * Failure behavior is unchanged: any error, including one after the destination is already published, fails the operation.
    * A failure AFTER publication carries `published: true` and its own code (PUBLISHED_CLEANUP_FAILED when the private
@@ -768,8 +807,8 @@ export default class FileManagerRpc extends BaseRpc {
     try {
       try { handle = await open(temporary, "wx", 0o600); } catch (error) { throw stage(error, "create"); }
       try { await handle.writeFile(bytes); await handle.sync(); await handle.close(); handle = null; } catch (error) { throw stage(error, "write"); }
-      // link is an atomic no-replace publication; EEXIST also rejects symlinks.
-      try { await link(temporary, at); } catch (error) { throw stage(error, "publish"); }
+      // an atomic no-replace publication; EEXIST also rejects symlinks.
+      try { await publishNew(temporary, at); } catch (error) { throw stage(error, "publish"); }
       published = true;
     } catch (error) {
       primary = error;
@@ -781,8 +820,7 @@ export default class FileManagerRpc extends BaseRpc {
     const afterPublish = code => Object.assign(typed(code), { published: true });
     if (cleanupFailed) throw afterPublish("PUBLISHED_CLEANUP_FAILED");
     try {
-      const parent = await open(`${directory}/.`, "r");
-      try { await parent.sync(); } finally { await parent.close(); }
+      await syncPublished(at);
     } catch { throw afterPublish("PUBLISHED_NOT_DURABLE"); }
   }
 
@@ -791,17 +829,18 @@ export default class FileManagerRpc extends BaseRpc {
   set uploadSessions(value) { this._uploadSessions = value; }
 
   @rpcMethod({ paths: { filePath: "write" }, permission: "files.readwrite", agent: false, risk: "local-write",
-    description: "Open a chunked upload of a file inside your home folder, for content larger than one verified write (such as a long recording). Pieces go to a private temporary file; nothing appears under the final name until finishUpload. Fails with NO_SPACE when free disk space is short.",
+    description: "Open a chunked upload of a file in the home folder, on a disk the person plugged in, or that they chose in the save window, for content larger than one verified write (such as a long recording). Pieces go to a private temporary file; nothing appears under the final name until finishUpload. Fails with NO_SPACE when free disk space is short. keepPartial (home folder only) is for a recording: what was written is kept when a later write fails or the writer is gone (recoverUploads).",
     schema: z.object({
       filePath: z.string().min(1).max(4096),
       createOnly: z.boolean().optional(),
       maxBytes: z.number().int().positive().max(UPLOAD_MAX_BYTES).optional(),
-      expectedBytes: z.number().int().nonnegative().max(UPLOAD_MAX_BYTES).optional()
+      expectedBytes: z.number().int().nonnegative().max(UPLOAD_MAX_BYTES).optional(),
+      keepPartial: z.boolean().optional()
     })
   })
-  async beginUpload({ filePath, createOnly = true, maxBytes, expectedBytes = 0 }, { identity } = {}) {
+  async beginUpload({ filePath, createOnly = true, maxBytes, expectedBytes = 0, keepPartial = false }, { identity } = {}) {
     const { user } = await this.getServices();
-    return this.uploadSessions.begin({ home: user.home, resolved: this.resolvePathSecurely(user, filePath), appId: String(identity?.appId || ""), maxBytes, expectedBytes, createOnly });
+    return this.uploadSessions.begin({ home: user.home, resolved: this.resolvePathSecurely(user, filePath), appId: String(identity?.appId || ""), maxBytes, expectedBytes, createOnly, keepPartial });
   }
 
   @rpcMethod({ permission: "files.readwrite", agent: false, risk: "local-write",
@@ -818,7 +857,7 @@ export default class FileManagerRpc extends BaseRpc {
   }
 
   @rpcMethod({ paths: { filePath: "write" }, permission: "files.readwrite", agent: false, risk: "local-write",
-    description: "Finish a chunked upload: flush it, publish it atomically under its name (or the given filePath; a create-only upload never replaces anything) and read its SHA-256 back from disk. On FILE_EXISTS the upload stays open so it can be finished under another name or aborted.",
+    description: "Finish a chunked upload: flush it, publish it atomically under its name (or the given filePath; a create-only upload never replaces anything) and read its SHA-256 back from disk. FILE_CHANGED: the file to replace was changed since the upload began. On FILE_EXISTS, FILE_CHANGED and OTHER_DISK the upload stays open so it can be finished under another name or aborted.",
     schema: z.object({
       uploadId: z.string().uuid(),
       filePath: z.string().min(1).max(4096).optional(),
@@ -832,14 +871,23 @@ export default class FileManagerRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "files.readwrite", agent: false, risk: "local-write",
-    description: "Abort a chunked upload and remove its temporary file. Nothing is published.",
-    schema: z.object({ uploadId: z.string().uuid() })
+    description: "Abort a chunked upload and remove its temporary file. Nothing is published, except with keep on a keepPartial upload: then what was written is, and recoverUploads names it.",
+    schema: z.object({ uploadId: z.string().uuid(), keep: z.boolean().optional() })
   })
-  async abortUpload({ uploadId }, { identity } = {}) {
-    return this.uploadSessions.abort({ uploadId, appId: String(identity?.appId || "") });
+  async abortUpload({ uploadId, keep = false }, { identity } = {}) {
+    return this.uploadSessions.abort({ uploadId, keep, appId: String(identity?.appId || "") });
   }
 
-  @rpcMethod({ paths: { filePath: "write" }, permission: "files.readwrite", check: "FileManagerRpc.getFileMetadata",
+  @rpcMethod({ permission: "files.readwrite", agent: false, risk: "local-write",
+    description: "Publish this app's uploads with keepPartial whose writer is gone (a crash, a closed window) and return the files made from them since the last call.",
+    schema: z.object({}).optional()
+  })
+  async recoverUploads(_payload = {}, { identity } = {}) {
+    const { user } = await this.getServices();
+    return { files: await this.uploadSessions.recover({ home: user.home, appId: String(identity?.appId || "") }) };
+  }
+
+  @rpcMethod({ intents: ["make the file readable only for me", "nobody else may read this file", "allow others to read the file", "make the script executable"], paths: { filePath: "write" }, permission: "files.readwrite", check: "FileManagerRpc.getFileMetadata",
     description: "Change the ordinary permission bits (chmod, three octal digits such as 644) of a regular file or folder. Special bits are refused, a symlink is never followed, and the mode is applied to the exact inode that was opened.",
     schema: z.object({
       filePath: z.string(),
@@ -901,7 +949,7 @@ export default class FileManagerRpc extends BaseRpc {
     return { latch };
   }
 
-  @rpcMethod({ paths: { "paths[]": "read-tree", archivePath: "write" }, permission: "files.readwrite",
+  @rpcMethod({ loses: { onConflict: "replace" }, paths: { "paths[]": "read-tree", archivePath: "write" }, permission: "files.readwrite",
     description: "Compress files or directories into a NEW archive. Never replaces an existing archive unless onConflict is replace; the archive is written under a hidden temporary name by an owned bsdtar process and published atomically after its confirmed exit.",
     schema: z.object({
       paths: z.array(z.string()).min(1).max(512),
@@ -945,7 +993,8 @@ export default class FileManagerRpc extends BaseRpc {
     const target = await places.target(resolvedArchive);
     uses.list.push(from); uses.write.push(target.folder);
 
-    const task = taskRunner.createTask("compress", `Archiving to ${path.basename(resolvedArchive)}...`, { onConflict });
+    const t = await serverText(this.appServer);
+    const task = taskRunner.createTask("compress", t("Creating \"{name}\"", { name: path.basename(resolvedArchive) }), { onConflict });
     task.status = "running";
     taskRunner.broadcastTasks();
 
@@ -980,12 +1029,12 @@ export default class FileManagerRpc extends BaseRpc {
         await (this.archivePublish || publishEntry)(temporary, target.at, { onConflict, ...(helperPath ? { helperPath } : {}) });
         const info = await lstat(target.at);
         result = { path: label, state: "created", code: null, bytes: info.size, entries: relatives.length };
-        end = { status: "completed", progress: 100, message: "Archive created successfully" };
+        end = { status: "completed", progress: 100, message: fileOutcomeText(t, "compress", fileOutcome([result])) };
       } catch (error) {
         try { await rm(temporary, { force: true }); } catch (cleanupError) { cleanup = { ok: false, code: cleanupError.code || "CLEANUP_FAILED" }; }
         result = { path: label, state: error.code === "CANCELLED" ? "cancelled" : "failed", code: error.code || "ARCHIVE_FAILED" };
         if (error.code === "CANCELLED") { task.message = "Operation cancelled by user"; }
-        else { task.onCancel = null; const error = `The archive was not created (${result.code})`; end = { status: "failed", error, message: `Failed: ${error}` }; }
+        else { task.onCancel = null; const error = fileOutcomeText(t, "compress", fileOutcome([result])); end = { status: "failed", error, message: error }; }
       }
       await places.close().catch((error) => this.log.warn("An archive task could not close a folder", { code: error.code }));
       if (cleanup) result.cleanup = cleanup;
@@ -1001,12 +1050,13 @@ export default class FileManagerRpc extends BaseRpc {
     return { success: true, taskId: task.id, archivePath: resolvedArchive, onConflict };
   }
 
-  @rpcMethod({ paths: { archivePath: "read", targetPath: "write" }, permission: "files.readwrite",
-    description: "Extract an archive into a folder. An owned bsdtar process extracts into a hidden staging folder; after its confirmed exit every top-level entry is published with the conflict policy (refuse by default) and reports its own result.",
+  @rpcMethod({ loses: { onConflict: "replace" }, paths: { archivePath: "read", targetPath: "write-into" }, permission: "files.readwrite",
+    intents: ["unzip the file", "extract the archive", "unpack the zip"],
+    description: "Extract an archive into a folder. An owned bsdtar process extracts into a hidden staging folder; after its confirmed exit every top-level entry is published with the conflict policy and reports its own result. For a name that is there already: refuse (default, that entry fails), replace, keep-both (the new one gets a number) or skip.",
     schema: z.object({
       archivePath: z.string(),
       targetPath: z.string(),
-      onConflict: z.enum(["refuse", "replace"]).optional().default("refuse")
+      onConflict: z.enum(["refuse", "replace", "keep-both", "skip"]).optional().default("refuse")
     })
   })
   async extractArchive({ archivePath, targetPath, onConflict = "refuse" }) {
@@ -1022,7 +1072,8 @@ export default class FileManagerRpc extends BaseRpc {
     const archive = await places.file(resolvedArchive).catch((error) => { throw error.code?.startsWith("PLACE_") ? error : Object.assign(new Error("The archive does not exist"), { code: "SOURCE_MISSING" }); });
     const target = await places.folder(resolvedTarget, { make: {} }).catch((error) => { throw ["ENOTDIR", "EEXIST"].includes(error.code) ? Object.assign(new Error("The target is not a folder"), { code: "INVALID_ARGUMENT" }) : error; });
 
-    const task = taskRunner.createTask("extract", `Extracting ${path.basename(resolvedArchive)}...`, { onConflict });
+    const t = await serverText(this.appServer);
+    const task = taskRunner.createTask("extract", t("Extracting \"{name}\"", { name: path.basename(resolvedArchive) }), { onConflict });
     task.status = "running";
     taskRunner.broadcastTasks();
 
@@ -1048,7 +1099,8 @@ export default class FileManagerRpc extends BaseRpc {
         // the work limits are checked once more on the finished output, because a fast tool can finish between monitor passes
         const finalMeasure = await measureTree(inside, this.archiveLimits || { maxEntries: 200_000, maxBytes: 20 * 1024 ** 3 });
         if (finalMeasure.exceeded) throw Object.assign(new Error("The archive exceeds the extraction limits"), { code: finalMeasure.exceeded });
-        const top = (await readdir(inside)).sort();
+        const entries = await readdir(inside, { withFileTypes: true }), top = entries.map(({ name }) => name).sort();
+        const folders = new Set(entries.filter((entry) => entry.isDirectory()).map(({ name }) => name));
         if (top.length > 256) throw Object.assign(new Error("The archive has more than 256 top-level entries"), { code: "TOO_MANY_ENTRIES" });
         const { publishEntry } = await import("../helpers/file-entry-publication.js");
         const helperPath = process.env.APPMAGE_TEST_ENV === "1" ? process.env.APPMAGE_TEST_FILE_ENTRY_HELPER : undefined;
@@ -1058,26 +1110,35 @@ export default class FileManagerRpc extends BaseRpc {
         if (latch.cancelled) throw Object.assign(new Error("Operation cancelled by user"), { code: "CANCELLED" });
         task.onCancel = null;
         taskRunner.broadcastTasks();
-        for (const name of top) {
-          try {
-            await (this.archivePublish || publishEntry)(`${at}/${name}`, `${target.at}/${name}`, { onConflict, ...(helperPath ? { helperPath } : {}) });
-            results.push({ path: name, state: "extracted", code: null });
-          } catch (error) {
-            results.push({ path: name, state: "failed", code: error.code || "PUBLISH_FAILED" });
+        await withRenames(places, async (renames) => {
+          const publish = (name, as) => (this.archivePublish || publishEntry)(`${at}/${name}`, `${target.at}/${as}`, { onConflict: onConflict === "replace" ? "replace" : "refuse", renames, ...(helperPath ? { helperPath } : {}) });
+          for (const name of top) {
+            for (let number = 1; ; number += 1) {
+              const as = numbered(name, number, folders.has(name));
+              try {
+                await publish(name, as);
+                results.push({ path: name, state: "extracted", code: null, ...(as === name ? {} : { as }) });
+              } catch (error) {
+                if (error.code === "TARGET_EXISTS" && onConflict === "keep-both" && number < 99) continue;
+                if (error.code === "TARGET_EXISTS" && onConflict === "skip") results.push({ path: name, state: "skipped", code: null });
+                else results.push({ path: name, state: "failed", code: error.code || "PUBLISH_FAILED" });
+              }
+              break;
+            }
           }
-        }
-        const failed = results.filter(item => item.state !== "extracted");
-        if (!results.length) end = { status: "failed", error: "The archive contained no entries" };
-        else if (failed.length) end = { status: failed.every(item => item.state === "cancelled") ? "cancelled" : "failed", error: `${failed.length} of ${results.length} entries were not extracted (${failed[0].code})` };
-        else end = { status: "completed", progress: 100, message: "Archive extracted successfully" };
-        end.message ||= `Failed: ${end.error}`;
+        });
+        const failed = results.filter(item => !["extracted", "skipped"].includes(item.state)), said = fileOutcomeText(t, "extract", fileOutcome(results.filter(item => item.state !== "skipped")));
+        if (!results.length) end = { status: "failed", error: t("The archive lists no entries") };
+        else if (failed.length) end = { status: failed.every(item => item.state === "cancelled") ? "cancelled" : "failed", error: said };
+        else end = { status: "completed", progress: 100, message: said };
+        end.message ||= end.error;
       } catch (error) {
         const state = error.code === "CANCELLED" ? "cancelled" : "failed";
         results.length = 0;
         results.push({ path: path.basename(resolvedArchive), state, code: error.code || "ARCHIVE_FAILED" });
         // a cancelled task keeps its status for the service's cancel transition (setting it here races cancelTask)
         if (state === "cancelled") { task.message = "Operation cancelled by user"; }
-        else { task.onCancel = null; const error = `The archive was not extracted (${results[0].code})`; end = { status: "failed", error, message: `Failed: ${error}` }; }
+        else { task.onCancel = null; const error = `${t("The archive could not be extracted")}. ${t("The reason: {reason}.", { reason: fileReason(t, results[0].code) })}`; end = { status: "failed", error, message: error }; }
       } finally {
         try { await removeTree(stage, { force: true }); } catch (error) { cleanup = { ok: false, code: error.code || "CLEANUP_FAILED" }; }
         await places.close().catch((error) => this.log.warn("An archive task could not close a folder", { code: error.code }));
@@ -1099,7 +1160,7 @@ export default class FileManagerRpc extends BaseRpc {
   // --- Streaming & Fast Native Search ---
 
   @rpcMethod({ risk: "read", paths: { directoryPath: "read" }, permission: "files.read",
-    description: "Admit a bounded native regex search on this event connection. Read search status for completion; admission is not success.",
+    description: "Admit a bounded native search for plain text (in a name search, * stands for any characters) on this event connection. Read search status for completion; admission is not success.",
     schema: z.object({
       searchId: z.string().regex(/^search-[a-zA-Z0-9-]{1,100}$/u),
       query: z.string().min(1).max(512).refine(value => !value.includes("\0")),
@@ -1139,7 +1200,21 @@ export default class FileManagerRpc extends BaseRpc {
     }).strict()
   })
   async getSearchStatus({ searchId, ...options }) {
-    return fileSearchSession(this.appServer, this.socket).status(searchId, options);
+    return fileSearchSession(this.appServer, this.socket).read(searchId, options);
+  }
+
+  @rpcMethod({ paths: { directoryPath: "read" }, permission: "files.read", risk: "read",
+    description: "Free and total space of the disk a folder is on, measured now. Both are null when the disk does not say (some cloud drives).",
+    schema: z.object({ directoryPath: z.string().min(1).max(4096) }).strict()
+  })
+  async getFreeSpace({ directoryPath }) {
+    const { user } = await this.getServices();
+    const resolved = this.resolvePathSecurely(user, directoryPath);
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(resolve, SPACE_TIMEOUT_MS, null); });
+    const space = await Promise.race([usingPlaces(async (places) => freeSpaceAt((await places.folder(resolved)).at)).catch(() => null), late]).finally(() => clearTimeout(timer));
+    const known = space && space.totalBytes > 0 && space.totalBytes < UNKNOWN_SIZE;
+    return { availableBytes: known ? space.availableBytes : null, totalBytes: known ? space.totalBytes : null };
   }
 
   // --- Directory Watching ---
@@ -1158,7 +1233,10 @@ export default class FileManagerRpc extends BaseRpc {
       const places = new OpenPlaces();
       try { await fileManager.watchDirectory(this.socket?.id, resolved, { pinned: { places, at: (await places.folder(resolved)).at } }); }
       catch (error) { await places.close(); throw error; }
-    } else await fileManager.watchDirectory(this.socket?.id, resolved);
+    } else {
+      await this.openOwnTrash(user, resolved);
+      await fileManager.watchDirectory(this.socket?.id, resolved);
+    }
     this.setupDisconnectListener(this.socket, fileManager);
     return { success: true };
   }
@@ -1177,47 +1255,53 @@ export default class FileManagerRpc extends BaseRpc {
     return { success: true };
   }
 
-  @rpcMethod({ paths: { "sourcePaths[]": "read-tree", targetDirectory: "write" }, permission: "files.readwrite", check: "FileManagerRpc.listDirectory",
+  @rpcMethod({ loses: { onConflict: "replace" }, paths: { "sourcePaths[]": "read-tree, write-tree if isMove", "replacePaths[]": "read-tree, write-tree if isMove", targetDirectory: "write, named sourcePaths[]" }, permission: "files.readwrite", check: "FileManagerRpc.listDirectory",
     description: "Copy or move files/directories in the background. Never replaces an existing entry unless onConflict is replace; each source ends with its own result on the task.",
     schema: z.object({
-      sourcePaths: z.array(z.string()).min(1).max(512),
+      sourcePaths: z.array(z.string()).min(1).max(5000),
       targetDirectory: z.string(),
       isMove: z.boolean().optional().default(false),
-      onConflict: z.enum(["refuse", "replace"]).optional().default("refuse")
+      onConflict: z.enum(["refuse", "replace"]).optional().default("refuse"),
+      replacePaths: z.array(z.string()).max(5000).optional().default([]).describe("With onConflict replace: only these sourcePaths, which the person agreed to, may replace an existing item; every other one is refused when its name exists")
     })
   })
-  async copyOrMove({ sourcePaths, targetDirectory, isMove = false, onConflict = "refuse" }) {
+  async copyOrMove({ sourcePaths, targetDirectory, isMove = false, onConflict = "refuse", replacePaths = [] }) {
     const { taskRunner, user } = await this.getServices();
     const resolvedSources = sourcePaths.map(p => this.resolvePathSecurely(user, p));
     const resolvedTarget = this.resolvePathSecurely(user, targetDirectory);
-    const result = await taskRunner.runCopyOrMoveTask(resolvedSources, resolvedTarget, isMove, { onConflict });
+    // Whatever may replace something says so in onConflict, which is what the permission question looks at.
+    if (replacePaths.length && onConflict !== "replace") throw Object.assign(new Error("replacePaths needs onConflict: replace"), { code: "INVALID_ARGUMENT" });
+    const result = await taskRunner.runCopyOrMoveTask(resolvedSources, resolvedTarget, isMove, { onConflict: replacePaths.length ? "refuse" : onConflict, replacePaths: replacePaths.map(p => this.resolvePathSecurely(user, p)) });
+    // What was cut leaves the clipboard once it has really been moved. A quick move is over before the service answers.
+    const ended = isMove && taskRunner.transferCompletion(result.taskId);
+    if (isMove) void this.appServer.getService("ClipboardService").then(clipboard => clipboard.cutPasted(resolvedSources, resolvedTarget, ended))
+      .catch(error => this.log?.warn?.("The clipboard could not be cleared after a move", { code: error?.code, error: error?.message }));
     return { success: true, taskId: result.taskId, onConflict };
   }
 
   @rpcMethod({ paths: { "paths[]": "write-tree" }, permission: "files.readwrite", evidence: "result",
-    description: "Move one or multiple paths to the Trash.",
+    description: "Move one or multiple paths to the Trash. An item on another disk is copied there by a background task: it is `pending` with a taskId until that task ends.",
     schema: z.object({
       paths: z.array(z.string())
     })
   })
   async trashPaths({ paths }) {
-    const { user, fileManager } = await this.getServices();
+    const { user, fileManager, taskRunner } = await this.getServices();
     const resolvedPaths = paths.map(p => this.resolvePathSecurely(user, p));
     this.refuseProtectedRemoval(user, fileManager, resolvedPaths);
-    const results = [];
-    for (const resolved of resolvedPaths) results.push(await moveToTrash(user.home, resolved, { named: true }));
-    return { success: results.every(item => item.trashed), results };
+    const { results, taskId } = await trashAll(user.home, resolvedPaths, { named: true, taskRunner });
+    return { success: results.every(item => item.trashed || item.pending), results, ...(taskId ? { taskId } : {}) };
   }
 
-  @rpcMethod({ paths: { "paths[]": "write" }, permission: "files.readwrite", evidence: "result",
-    description: "Restore one or multiple paths from the Trash to their original locations. Never replaces an existing entry unless onConflict is replace; each path reports its own outcome.",
+  @rpcMethod({ loses: { onConflict: "replace" }, paths: { "paths[]": "write, from trash" }, permission: "files.readwrite", evidence: "result",
+    description: "Restore one or multiple paths from the Trash to their original locations. Never replaces an existing entry unless onConflict is replace; each path reports its own outcome. An item from another disk goes back by a background task: it is `pending` with a taskId.",
     schema: z.object({
       paths: z.array(z.string()),
       onConflict: z.enum(["refuse", "replace"]).optional().default("refuse")
     })
   })
   async restorePaths({ paths, onConflict = "refuse" }, { identity } = {}) {
-    return usingPlaces((places) => this.restoreAll(places, { paths, onConflict, identity }));
+    return usingPlaces((places) => withRenames(places, (renames) => this.restoreAll(places, renames, { paths, onConflict, identity })));
   }
 
   /** For an installed app: where a restored item goes is written in the Trash, so the app must be allowed to write there. */
@@ -1228,8 +1312,8 @@ export default class FileManagerRpc extends BaseRpc {
     return withApprovedPlaces(answer.places, run);
   }
 
-  async restoreAll(places, { paths, onConflict, identity }) {
-    const { user } = await this.getServices();
+  async restoreAll(places, renames, { paths, onConflict, identity }) {
+    const { user, taskRunner } = await this.getServices();
     const trashFilesDir = path.join(user.home, ".local/share/Trash/files");
     const trashInfoDir = path.join(user.home, ".local/share/Trash/info");
 
@@ -1250,33 +1334,23 @@ export default class FileManagerRpc extends BaseRpc {
 
       const base = path.basename(resolved);
       const infoPath = `${infos}/${base}.trashinfo`;
-      let originalPath = "";
-      let hadInfo = false;
-      if (await fileExistsSafe(infoPath)) {
-        hadInfo = true;
-        try {
-          const raw = await readFile(infoPath, "utf8");
-          for (const line of raw.split("\n")) {
-            if (line.startsWith("Path=")) {
-              originalPath = line.substring(5).trim();
-              try { originalPath = decodeURIComponent(originalPath); } catch { /* keep the literal path */ }
-              break;
-            }
-          }
-        } catch (err) {
-          this.log.error(`Failed to read trashinfo for ${base}: ${err.message}`);
-        }
-      }
       // metadata that is unreadable or not absolute never silently turns into a different destination
-      if (hadInfo && !path.isAbsolute(originalPath)) {
+      const { hadNote: hadInfo, place: originalPath } = await wayBack(infos, base, user.home);
+      if (!originalPath) {
         results.push({ path: resolved, restored: false, code: "TRASH_METADATA_INVALID" });
         continue;
       }
-      if (!originalPath) originalPath = path.join(user.home, base);
 
       try {
         const to = await this.allowedDestination(identity, originalPath, () => places.entry(originalPath, { make: {} }));
-        const moved = await moveEntry(from.at, to.at, { onConflict });
+        // Back to another disk is a copy that can take long: a background task, checked before the Trash gives the item up.
+        if (!forAnApp() && (await lstat(from.at)).dev !== (await stat(to.folder)).dev) {
+          const { taskId } = await taskRunner.runCopyOrMoveTask([resolved], path.dirname(originalPath), true, { onConflict, names: new Map([[resolved, path.basename(originalPath)]]),
+            onResults: async ([result]) => { if (hadInfo && ["moved", "moved-not-confirmed"].includes(result?.state)) await this.dropTrashInfo(user.home, base); } });
+          results.push({ path: resolved, restored: false, pending: true, taskId, restoredTo: originalPath });
+          continue;
+        }
+        const moved = await moveEntry(from.at, to.at, { onConflict, renames });
         if (hadInfo) await unlink(infoPath).catch(() => {});
         results.push({ path: resolved, restored: true, restoredTo: originalPath, replaced: moved.replaced });
       } catch (error) {
@@ -1284,10 +1358,19 @@ export default class FileManagerRpc extends BaseRpc {
       }
     }
 
-    return { success: results.every(item => item.restored), results };
+    return { success: results.every(item => item.restored || item.pending), results };
+  }
+
+  /** The note of an item that left the Trash. */
+  async dropTrashInfo(home, name) {
+    await usingPlaces(async (places) => {
+      const infos = await places.ownFolder(path.join(home, ".local/share/Trash/info"));
+      await unlink(`${infos.at}/${name}.trashinfo`).catch(() => {});
+    });
   }
 
   @rpcMethod({ permission: "system-only", evidence: "result",
+    intents: ["empty the trash", "empty the bin"],
     description: "Permanently empty all items in the Trash.",
     schema: z.object({}).optional()
   })

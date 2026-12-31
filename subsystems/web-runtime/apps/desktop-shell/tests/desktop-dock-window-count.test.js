@@ -52,6 +52,7 @@ test("two windows with the same title stay two windows in the dock state and its
   root.windows = [];
   root.rpc = async () => windows;
   root.spawnNativeContextMenu = async (_x, _y, _type, items) => items;
+  root.t = (key) => key;
   const items = await root.showDockContextMenu(0, 0, BROWSER, true);
   assert.deepEqual(items.filter(item => item.type === "instance").map(item => item.winId), ["1", "2"]);
 });

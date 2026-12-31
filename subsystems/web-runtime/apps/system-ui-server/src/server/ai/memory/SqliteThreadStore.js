@@ -44,7 +44,8 @@ const FLAGS = Object.keys(FLAG_COLUMNS);
 // The thread list's columns (one message count per row returned, not per thread).
 const THREAD_COLUMNS = `SELECT t.thread_id, t.title, t.pinned, t.starred, t.archived, t.unread_count, t.created_at, t.updated_at,
   t.total_tokens, t.prompt_tokens, t.completion_tokens, t.backend_id, t.model, t.thinking_level, t.no_memory,
-  (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.thread_id) AS message_count
+  (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.thread_id) AS message_count,
+  (SELECT d.preview FROM drafts d WHERE d.thread_id = t.thread_id) AS draft
   FROM threads t`;
 
 function threadFromRow(r) {
@@ -62,10 +63,27 @@ function threadFromRow(r) {
       createdAt: r.created_at || null,
       updatedAt: r.updated_at || null,
       messageCount: r.message_count || 0,
+      draft: r.draft || null, // the first words of what is written there and not sent (AssistantDrafts)
       totalTokens: r.total_tokens || 0,
       promptTokens: r.prompt_tokens || 0,
       completionTokens: r.completion_tokens || 0,
     });
+}
+
+const INSERT_MESSAGE = "INSERT INTO messages (thread_id, seq, role, content, data, created_at) VALUES (?, ?, ?, ?, ?, ?)";
+
+// Every table that keeps something of a conversation. None of them takes a row of a deleted one.
+const CONVERSATION_TABLES = ["threads", "messages", "thread_inbox", "turn_progress", "drafts", "memory_vectors"];
+/** Conversations with a fixed name: the next call there starts a new one, also after it was deleted. */
+export const FIXED_CONVERSATIONS = Object.freeze(["avatar-live", "magelink-voice", "assistant"]);
+
+export const threadDeleted = () => Object.assign(new Error("This conversation was deleted."), { code: "THREAD_DELETED" });
+
+/** The database, with the refusal of the triggers below as an error that names what happened. */
+class ConversationDatabase extends AsyncSqliteDatabase {
+  _call(...args) {
+    return super._call(...args).catch((error) => { throw /THREAD_DELETED/u.test(error?.message || "") ? threadDeleted() : error; });
+  }
 }
 
 export class SqliteThreadStore {
@@ -82,7 +100,7 @@ export class SqliteThreadStore {
     if (this.initPromise) return this.initPromise;
     this.initPromise = (async () => {
       await mkdir(this.dir, { recursive: true, mode: 0o700 });
-      this.sqlite = new AsyncSqliteDatabase(this.dbPath);
+      this.sqlite = new ConversationDatabase(this.dbPath);
       await this.sqlite.init();
       await this._migrateSchema();
       await this._importLegacyJsonIfNeeded();
@@ -236,11 +254,29 @@ export class SqliteThreadStore {
         data TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+      -- What is written in a conversation's message box and not sent yet (AssistantDrafts).
+      CREATE TABLE IF NOT EXISTS drafts (
+        thread_id TEXT PRIMARY KEY,
+        text TEXT NOT NULL,
+        files TEXT NOT NULL,
+        held TEXT NOT NULL,
+        preview TEXT,
+        revision INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
     `);
     const messageColumns = await this.sqlite.all("PRAGMA table_info(messages)");
     if (!messageColumns.some((c) => c.name === "created_at")) {
       await this.sqlite.exec("ALTER TABLE messages ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0");
     }
+    // Deleted stays deleted, whoever writes late (a call, a background task, a wake-up, another window, another
+    // process with this file open) and also after a restart: the database itself refuses. Only ids and times are kept.
+    await this.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS deleted_threads (thread_id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
+      ${CONVERSATION_TABLES.map((table) => `CREATE TRIGGER IF NOT EXISTS trg_${table}_deleted BEFORE INSERT ON ${table}
+      WHEN EXISTS (SELECT 1 FROM deleted_threads WHERE thread_id = NEW.thread_id)
+      BEGIN SELECT RAISE(ABORT, 'THREAD_DELETED'); END;`).join("\n      ")}
+    `);
   }
 
   /** One-time import of any pre-existing JsonThreadStore data (<dir>/threads/*.json +
@@ -261,7 +297,7 @@ export class SqliteThreadStore {
     for (const file of files) {
       const threadId = file.replace(/\.json$/, "");
       const existing = await this.sqlite.get("SELECT thread_id FROM threads WHERE thread_id = ?", [threadId]);
-      if (existing) continue;
+      if (existing || await this.sqlite.get("SELECT 1 AS gone FROM deleted_threads WHERE thread_id = ?", [threadId])) continue;
       let data;
       try {
         data = JSON.parse(await readFile(path.join(this.legacyDir, file), "utf8"));
@@ -356,11 +392,15 @@ export class SqliteThreadStore {
    * inserts -- never touches an existing row. */
   async _insertMessages(threadId, messages) {
     if (!messages.length) return;
+    return this._inOrder(threadId, () => this._insertMessagesNow(threadId, messages));
+  }
+
+  _inOrder(threadId, change) {
     // One append per thread at a time: reading MAX(seq) and inserting are two steps, and a voice
     // steer stored while the turn stored its own messages got the same seq ("UNIQUE constraint
     // failed: messages.thread_id, messages.seq", 2026-12-06), so the steer was lost.
     const chains = (this._appendChains ||= new Map());
-    const run = (chains.get(threadId) || Promise.resolve()).then(() => this._insertMessagesNow(threadId, messages));
+    const run = (chains.get(threadId) || Promise.resolve()).then(change);
     const settled = run.catch(() => {});
     chains.set(threadId, settled);
     settled.then(() => { if (chains.get(threadId) === settled) chains.delete(threadId); });
@@ -371,13 +411,53 @@ export class SqliteThreadStore {
     const row = await this.sqlite.get("SELECT MAX(seq) AS maxSeq FROM messages WHERE thread_id = ?", [threadId]);
     let seq = (row?.maxSeq ?? -1) + 1;
     const now = Date.now();
-    const ops = messages.map((message) => {
-      const content = message?.content != null ? String(message.content) : null;
-      const op = { type: "run", sql: "INSERT INTO messages (thread_id, seq, role, content, data, created_at) VALUES (?, ?, ?, ?, ?, ?)", params: [threadId, seq, message?.role ?? null, content, JSON.stringify(message), now] };
-      seq += 1;
-      return op;
+    await this.sqlite.batch(messages.map((message) => this._insertOp(threadId, seq++, message, now)));
+  }
+
+  /** The end of a conversation, oldest first: [{ seq, message }]. */
+  async lastRows(threadId, limit = 400) {
+    await this._ensure();
+    const rows = await this.sqlite.all("SELECT seq, data FROM messages WHERE thread_id = ? ORDER BY seq DESC LIMIT ?", [threadId, limit]);
+    return rows.reverse().map((r) => ({ seq: r.seq, message: JSON.parse(r.data) }));
+  }
+
+  _removeFrom(threadId, fromSeq) {
+    return [
+      { type: "run", sql: "DELETE FROM messages WHERE thread_id = ? AND seq >= ?", params: [threadId, fromSeq] },
+      { type: "run", sql: "DELETE FROM messages_fts WHERE thread_id = ? AND seq >= ?", params: [threadId, fromSeq] },
+      { type: "run", sql: "DELETE FROM memory_vectors WHERE thread_id = ? AND answer_seq >= ?", params: [threadId, fromSeq] },
+      { type: "run", sql: "UPDATE threads SET context_tokens = NULL, context_tokens_seq = NULL WHERE thread_id = ? AND context_tokens_seq >= ?", params: [threadId, fromSeq] },
+    ];
+  }
+
+  /** Retry and Regenerate (AskAgain): the end of the conversation from `fromSeq` on is taken out, `instead` stands in
+   * its place, both or neither. Returns the rows taken out, for putBack(). The one place where stored messages go
+   * without the person clearing or deleting the conversation. */
+  async takeBack(threadId, fromSeq, instead = []) {
+    await this._ensure();
+    let taken = [];
+    await this._inOrder(threadId, async () => {
+      taken = await this.sqlite.all("SELECT seq, role, content, data, created_at FROM messages WHERE thread_id = ? AND seq >= ? ORDER BY seq", [threadId, fromSeq]);
+      await this.sqlite.batch([...this._removeFrom(threadId, fromSeq), ...instead.map((message, i) => this._insertOp(threadId, fromSeq + i, message, Date.now()))]);
     });
-    await this.sqlite.batch(ops);
+    return taken;
+  }
+
+  /** The rows takeBack() returned stand there again instead of the attempt that failed. What the person added to that attempt follows them, then `after`. */
+  async putBack(threadId, fromSeq, taken, after = []) {
+    await this._ensure();
+    await this._inOrder(threadId, async () => {
+      const since = await this.sqlite.all("SELECT data, created_at FROM messages WHERE thread_id = ? AND seq >= ? ORDER BY seq", [threadId, fromSeq]);
+      const added = since.map((r) => ({ message: JSON.parse(r.data), at: r.created_at })).filter(({ message: m }) => m.role === "user" && m.steered);
+      let seq = taken.length ? taken[taken.length - 1].seq + 1 : fromSeq;
+      await this.sqlite.batch([...this._removeFrom(threadId, fromSeq),
+        ...taken.map((r) => ({ type: "run", sql: INSERT_MESSAGE, params: [threadId, r.seq, r.role, r.content, r.data, r.created_at] })),
+        ...[...added, ...after.map((message) => ({ message, at: Date.now() }))].map(({ message, at }) => this._insertOp(threadId, seq++, message, at))]);
+    });
+  }
+
+  _insertOp(threadId, seq, message, at) {
+    return { type: "run", sql: INSERT_MESSAGE, params: [threadId, seq, message?.role ?? null, message?.content != null ? String(message.content) : null, JSON.stringify(message), at] };
   }
 
   /** Full, permanent display history -- every message ever sent in this thread, in
@@ -583,14 +663,16 @@ export class SqliteThreadStore {
     await this.sqlite.run("UPDATE threads SET title = ? WHERE thread_id = ?", [title, threadId]);
   }
 
-  async clear(threadId) {
+  async clear(threadId) { return this._remove(threadId); }
+
+  /** Everything of a conversation goes in one step; `gone`: it is also marked as deleted first. */
+  async _remove(threadId, { gone = false } = {}) {
     await this._ensure();
-    await this.sqlite.run("DELETE FROM messages WHERE thread_id = ?", [threadId]);
-    await this.sqlite.run("DELETE FROM messages_fts WHERE thread_id = ?", [threadId]);
-    await this.sqlite.run("DELETE FROM memory_vectors WHERE thread_id = ?", [threadId]);
-    await this.sqlite.run("DELETE FROM threads WHERE thread_id = ?", [threadId]);
-    await this.sqlite.run("DELETE FROM thread_inbox WHERE thread_id = ?", [threadId]);
-    await this.sqlite.run("DELETE FROM turn_progress WHERE thread_id = ?", [threadId]);
+    const drop = (table) => ({ type: "run", sql: `DELETE FROM ${table} WHERE thread_id = ?`, params: [threadId] });
+    await this.sqlite.batch([
+      ...(gone ? [{ type: "run", sql: "INSERT OR REPLACE INTO deleted_threads (thread_id, deleted_at) VALUES (?, ?)", params: [threadId, Date.now()] }, drop("drafts")] : []),
+      ...["messages", "messages_fts", "memory_vectors", "threads", "thread_inbox", "turn_progress"].map(drop),
+    ]);
     if (!isPlainId(threadId)) return; // no file was ever kept under such an id
     try {
       await rm(idPath(this.legacyDir, threadId, ".json"), { force: true });
@@ -658,10 +740,18 @@ export class SqliteThreadStore {
     });
   }
 
-  /** Permanently deletes a thread's full display history. */
-  async deleteThread(threadId) {
+  /** Permanently deletes a thread. From here on every write to it fails with THREAD_DELETED. */
+  async deleteThread(threadId) { await this._remove(threadId, { gone: true }); }
+
+  async isDeleted(threadId) {
     await this._ensure();
-    await this.clear(threadId);
+    return Boolean(await this.sqlite.get("SELECT 1 AS gone FROM deleted_threads WHERE thread_id = ?", [threadId]));
+  }
+
+  /** The person starts a new conversation under one of the fixed names. Any other deleted id stays refused. */
+  async startAgain(threadId) {
+    await this._ensure();
+    if (FIXED_CONVERSATIONS.includes(threadId)) await this.sqlite.run("DELETE FROM deleted_threads WHERE thread_id = ?", [threadId]);
   }
 
   /**
@@ -777,6 +867,13 @@ export class SqliteThreadStore {
       sql: "INSERT OR REPLACE INTO memory_vectors (thread_id, user_seq, answer_seq, model, text, vector, created_at) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM threads WHERE thread_id = ? AND no_memory = 0)",
       params: [r.threadId, r.userSeq, r.answerSeq, r.model, r.text, Buffer.from(Float32Array.from(r.vector).buffer), now, r.threadId],
     })));
+  }
+
+  /** How many remembered exchanges each model has indexed: Map(model -> count). */
+  async memoryCounts() {
+    await this._ensure();
+    const rows = await this.sqlite.all("SELECT v.model, COUNT(*) AS count FROM memory_vectors v JOIN threads t ON t.thread_id = v.thread_id WHERE t.no_memory = 0 GROUP BY v.model");
+    return new Map(rows.map((r) => [r.model, Number(r.count)]));
   }
 
   /** Every remembered exchange's vector for `model` (brute-force search; see design §20.9). */

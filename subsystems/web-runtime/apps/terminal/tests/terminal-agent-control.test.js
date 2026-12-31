@@ -66,7 +66,8 @@ class FakePanel {
     this.sessions.push(session); this.activeId = session.id; this.emit("sessionsChanged", this.getState()); return session;
   }
   async selectTab(id) { if (this.sessions.some(item => item.id === id)) { this.activeId = id; this.emit("activeSessionChanged", {}); } }
-  async closeTab(id) {
+  async closeTab(id, { endProgram = false } = {}) {
+    if (this.running?.[id] && !endProgram) throw Object.assign(new Error("running"), { code: "PROGRAM_RUNNING", program: this.running[id] });
     const index = this.sessions.findIndex(item => item.id === id);
     if (index < 0) return;
     this.lastClose = { sessionId: id, shell: this.closeShell || { state: "exited", exitCode: 0 }, descendants: "not-verified" };
@@ -140,7 +141,7 @@ test("inherited Terminal tab commands use the existing panel contract and verify
   assert.equal(registered.size, 0);
 });
 
-test("Terminal helper extraction matches all seventeen runtime schemas and passive model startup", async () => {
+test("Terminal helper extraction matches all eighteen runtime schemas and passive model startup", async () => {
   const root = fileURLToPath(new URL("../../../../../", import.meta.url));
   const file = fileURLToPath(new URL("../src/client/components/OsTerminalApp.js", import.meta.url));
   const extracted = await extractComponentCapabilities(file, root, { packageRoot: fileURLToPath(new URL("../src/client", import.meta.url)) });
@@ -149,7 +150,7 @@ test("Terminal helper extraction matches all seventeen runtime schemas and passi
   assert.equal(app.model.ready, false);
   assert.deepEqual(app.terminalState().sessions, []);
   const description = app.applicationContract.describe();
-  assert.equal(extracted.commands.length, 14);
+  assert.equal(extracted.commands.length, 15);
   assert.equal(extracted.states.length, 3);
   for (const item of [...extracted.commands, ...extracted.states]) {
     const runtime = [...description.commands, ...description.states].find(row => row.id === item.id);
@@ -164,7 +165,7 @@ test("Terminal contract describes strict, bounded commands and one state", () =>
   assert.deepEqual(description.commands.map(item => item.id).sort(), [
     "terminal.clipboard.paste.request", "terminal.find", "terminal.find.set-open", "terminal.input.send", "terminal.new-tab", "terminal.scrollback.clear",
     "terminal.selection.copy.request", "terminal.settings.set", "terminal.tab.close", "terminal.tab.move", "terminal.tab.rename", "terminal.tab.reset-title",
-    "terminal.tab.select", "terminal.window.new"]);
+    "terminal.tab.select", "terminal.window.new", "terminal.zoom"]);
   assert.deepEqual(description.states.map(item => item.id).sort(), ["terminal.request", "terminal.state", "terminal.tabs"]);
   for (const item of [...description.commands, ...description.states]) {
     assert.equal(item.inputSchema.additionalProperties, false, item.id);
@@ -173,6 +174,17 @@ test("Terminal contract describes strict, bounded commands and one state", () =>
   // Clipboard content and shell output are never agent data: copy/paste are approval REQUESTS (no content field) and input.send is confirmed, bounded and returns no output.
   for (const id of ["terminal.selection.copy.request", "terminal.clipboard.paste.request"]) assert.deepEqual(description.commands.find(item => item.id === id).inputSchema.properties ?? {}, {}, `${id} accepts no content`);
   assert.deepEqual(Object.keys(description.commands.find(item => item.id === "terminal.input.send").inputSchema.properties).sort(), ["confirm", "enter", "sessionId", "text"]);
+});
+
+test("terminal.zoom takes one of three directions and reports the size it checked", async () => {
+  const { commands, panel } = build();
+  let size = 13;
+  panel.zoom = direction => (size = direction === "reset" ? 13 : size + (direction === "in" ? 1 : -1));
+  panel.fontSize = () => size;
+  const done = await run(commands, "terminal.zoom", { direction: "in" });
+  assert.equal(done.result.fontSize, 14);
+  await assert.rejects(run(commands, "terminal.zoom", { direction: "huge" }));
+  assert.equal(size, 14);
 });
 
 test("terminal.state is bounded and never exposes tokens, output, or the search text", async () => {
@@ -258,6 +270,34 @@ test("close reports the helper-observed shell scope separately: a still-running 
   }
 });
 
+test("a tab with a running program: the command refuses and names it; endProgram closes", async () => {
+  const { commands, panel } = build();
+  await run(commands, "terminal.new-tab");
+  panel.running = { s2: "make" };
+  await assert.rejects(run(commands, "terminal.tab.close", { sessionId: "s2" }), error => error.code === "PROGRAM_RUNNING" && /"make"/u.test(error.message));
+  assert.equal(panel.sessions.length, 2);
+  assert.equal((await run(commands, "terminal.tab.close", { sessionId: "s2", endProgram: true })).verification.passed, true);
+});
+
+test("a person closing a tab is asked once about its program; only the yes closes it, an idle tab just closes", async () => {
+  const { panel, component } = build();
+  await panel.newTab();
+  const closed = [];
+  const running = [{ sessionId: "s2", title: "build", program: "make", endsWithWindow: false }];
+  let asked = 0, answer = "cancel";
+  Object.assign(component, { panel, t: text => text, askRunning: async () => { asked += 1; return answer; },
+    rpc: async (method, { sessionIds }) => { assert.equal(method, "TerminalRpc.runningPrograms"); return running.filter(item => sessionIds.includes(item.sessionId)); },
+    executeCommand: async (id, input) => { closed.push([id, input]); } });
+  assert.deepEqual(await Promise.all([component.closeTab("s2"), component.closeTab("s2")]), [false, false]);
+  assert.equal(asked, 1);
+  assert.deepEqual(closed, []);
+  answer = "close";
+  assert.equal(await component.closeTab("s2"), true);
+  assert.equal(await component.closeTab("s1"), true);
+  assert.deepEqual(closed, [["terminal.tab.close", { sessionId: "s2", endProgram: true }], ["terminal.tab.close", { sessionId: "s1" }]]);
+  assert.equal(asked, 2);
+});
+
 test("rename validates the title at the domain boundary; reset only applies to locked titles", async () => {
   const { commands } = build();
   await assert.rejects(run(commands, "terminal.tab.reset-title", { sessionId: "s1" }), code("CONTROL_NOT_ACTIONABLE"));
@@ -336,7 +376,7 @@ test("human menu items execute the same contract commands with schema-valid inpu
   for (const item of flatten(menu())) OsAppShellBase.prototype.bindMenuCommand.call(app, item);
   const bound = flatten(menu()).filter(item => item.commandId);
   const ids = new Set(bound.map(item => item.commandId));
-  for (const id of ["terminal.new-tab", "terminal.window.new", "terminal.tab.close", "terminal.tab.reset-title", "terminal.tab.select", "terminal.find.set-open", "terminal.scrollback.clear", "terminal.settings.set"])
+  for (const id of ["terminal.new-tab", "terminal.window.new", "terminal.tab.reset-title", "terminal.tab.select", "terminal.find.set-open", "terminal.scrollback.clear", "terminal.settings.set"])
     assert.ok(ids.has(id), `${id} reachable from the menu`);
   const calls = [];
   const execute = fixture.commands.execute.bind(fixture.commands);
@@ -345,8 +385,11 @@ test("human menu items execute the same contract commands with schema-valid inpu
   const before = fixture.panel.sessions.length;
   await newTab.action();
   assert.equal(fixture.panel.sessions.length, before + 1);
-  const closeItem = bound.find(item => item.commandId === "terminal.tab.close");
-  await closeItem.action();
+  // Close Tab goes through the person's closeTab(), which asks when a program runs.
+  const closing = [];
+  app.closeTab = id => { closing.push(id); return fixture.commands.execute("terminal.tab.close", { sessionId: id }); };
+  await flatten(menu()).find(item => item.labelKey === "Close Tab").action();
+  assert.equal(closing.length, 1);
   assert.equal(fixture.panel.sessions.length, before, "menu Close Tab closed exactly the active tab through the contract");
   const orientation = bound.find(item => item.commandInput?.tabsOrientation === "vertical");
   await orientation.action();
@@ -379,7 +422,8 @@ test("hotkeys and the tab strip run the contract; rename uses the prompt then th
   fixture.panel.nextPrompt = "  deploy  ";
   await hotkeys.get("rename-tab")();
   assert.equal(state(fixture.commands).sessions.find(item => item.id === "s2").title, "deploy");
-  await hotkeys.get("reset-tab-title")();
+  assert.equal(hotkeys.has("reset-tab-title"), false, "Shift+F2 belongs to the program; the menu resets the title");
+  await fixture.commands.execute("terminal.tab.reset-title", { sessionId: "s2" });
   assert.equal(state(fixture.commands).sessions.find(item => item.id === "s2").titleLocked, false);
   fixture.panel.nextPrompt = "";   // dismissed prompt changes nothing and runs no command
   const ranBefore = calls.length;
@@ -501,7 +545,7 @@ test("production registration on the real controller: one connection, duplicate 
 test("the window uses component helper fields without a private registry/registration", () => {
   const source = fs.readFileSync(fileURLToPath(new URL("../src/client/components/OsTerminalApp.js", import.meta.url)), "utf8");
   assert.equal([...source.matchAll(/attachApplicationContract\(/gu)].length, 0);
-  assert.equal([...source.matchAll(/= command\(/gu)].length, 14);
+  assert.equal([...source.matchAll(/= command\(/gu)].length, 15);
   assert.equal([...source.matchAll(/= state\(/gu)].length, 3);
   assert.ok(!source.includes("CommandRegistry"));
   assert.ok(!source.includes("registerCommand("), "no direct controller registration");
@@ -1011,4 +1055,47 @@ test("the tab picker and Assistant open a Box on the existing panel and reject s
   assert.deepEqual(last, { box: { id: component._boxes[0].id } });
   await assert.rejects(run(commands, "terminal.new-tab", { box: "missing" }), code("INVALID_COMMAND_INPUT"));
   await assert.rejects(run(commands, "terminal.new-tab", { box: "tools", profile: "plain" }), code("INVALID_COMMAND_INPUT"));
+});
+
+test("the state lists the Boxes and says which tab has ended; a name that two Boxes have needs the ID", async () => {
+  const { panel, component, commands } = build();
+  const [one, two] = ["8c8f456d-17d3-4bd9-94e2-ea7e9932476f", "9c8f456d-17d3-4bd9-94e2-ea7e9932476f"];
+  component._boxes = [{ name: "tools", id: one, icon: "x" }, { name: "tools", id: two }];
+  panel.sessions.push({ id: "b1", title: "tools", titleLocked: true, profile: "default", boxId: one, exited: true, streamToken: SECRET });
+  const value = state(commands);
+  assert.deepEqual(value.boxes, [{ id: one, name: "tools" }, { id: two, name: "tools" }]);
+  assert.deepEqual([value.sessions.at(-1).exited, value.sessions.at(-1).box, "exited" in value.sessions[0]], [true, one, false]);
+  await assert.rejects(run(commands, "terminal.new-tab", { box: "tools" }), /Several Linux Boxes/u);
+  assert.equal((await run(commands, "terminal.new-tab", { box: two })).verification.passed, true);
+});
+
+test("a tab that can't be opened is told to the person, without the system's own words", async () => {
+  const { panel, component } = build();
+  const told = [];
+  component.alertDialog = async text => { told.push(text); };
+  component.t = text => text;
+  panel.newTab = async () => { throw new Error("podman: exit 125"); };
+  assert.equal(await component.executeCommand("terminal.new-tab", {}), null);
+  assert.deepEqual(told, ["The tab could not be opened. Try again."]);
+});
+
+test("every job has a host check and a live check, and the live script knows it", async () => {
+  const plan = JSON.parse(await fs.promises.readFile(new URL("./qualification.json", import.meta.url), "utf8"));
+  const { JOBS, restoreSettings } = await import("../../../../../scripts/test/terminal-live-contract.mjs");
+  const jobs = plan.operationInventory.jobs.map(job => job.id).sort(), of = kind => [...new Set(plan.qualification.checks.filter(check => check.kind === kind).flatMap(check => check.jobs))].sort();
+  assert.deepEqual(of("host"), jobs);
+  assert.deepEqual(of("live"), jobs);
+  // The tab strip is the same in every app: one shared live script proves its jobs.
+  const shared = plan.qualification.checks.find(check => check.id === "shared-tabs").jobs;
+  assert.deepEqual([...JOBS, ...shared].sort(), jobs);
+  // what the live run changed goes back in the form the service takes
+  let saved = { renderer: "dom", textZoom: { default: 3, plain: 1 } };
+  await restoreSettings(async (method, patch) => {
+    if (method === "TerminalRpc.getSettings") return structuredClone(saved);
+    const { textZoom, ...others } = patch;
+    if (textZoom) assert.deepEqual(Object.keys(textZoom), ["profile", "steps"]);
+    const zooms = { ...saved.textZoom, ...(textZoom ? { [textZoom.profile]: textZoom.steps } : {}) };
+    saved = { ...saved, ...others, textZoom: Object.fromEntries(Object.entries(zooms).filter(([, steps]) => steps)) };
+  }, { renderer: "auto", textZoom: { default: 2 } });
+  assert.deepEqual(saved, { renderer: "auto", textZoom: { default: 2 } });
 });

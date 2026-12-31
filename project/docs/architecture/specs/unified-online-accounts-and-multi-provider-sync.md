@@ -65,6 +65,13 @@ Every provider class implements:
 - `toCanonicalContact / toProviderContact`: Normalizes vCard / People items to unified contact schemas.
 - `toCanonicalMessage / toProviderMessage`: Normalizes chat packets to unified conversation streams.
 
+Calendars are not written in the providers: `accounts/calendars/` has one class
+for CalDAV (also Nextcloud) and one for Microsoft Graph, and
+`provideCalendars(provider, calendars)` gives a provider every call that
+`UnifiedCalendarService` makes, with what the account does about guests
+(`guestNotices`). A provider that lists `calendar` in `supportedServices` and
+can't read calendars fails its sync visibly; it is never skipped.
+
 ### Provider Catalog
 | Category | Provider | ID | Auth Mechanism | Supported Services |
 |---|---|---|---|---|
@@ -72,7 +79,7 @@ Every provider class implements:
 | **Email & Productivity** | **Microsoft 365** | `microsoft` | OAuth2 PKCE (MS Graph) | Mail, Calendar, Contacts, Chat, OneDrive |
 | **Email & Productivity** | **Nextcloud** | `nextcloud` | WebDAV / App Password | Files, Calendar, Contacts, Chat |
 | **Standard Protocols** | **Standard Email** | `imap_smtp` | Password / App Password | Mail (IMAP/SMTP with SSL/TLS) |
-| **Standard Protocols** | **CalDAV / CardDAV** | `caldav_carddav` | Basic / Digest Auth | Calendar, Contacts |
+| **Standard Protocols** | **CalDAV / CardDAV** | `caldav_carddav` | Basic or Digest sign-in over TLS | Calendar, Contacts |
 | **Messaging & Chat** | **WhatsApp** | `whatsapp` | Multi-Device QR Pairing | Chat (Protobuf / E2EE Bridge) |
 | **Messaging & Chat** | **Signal** | `signal` | Companion Device Linking | Chat (Signal Protocol) |
 | **Messaging & Chat** | **Telegram** | `telegram` | Phone Code / QR Auth | Chat (MTProto Protocol) |
@@ -119,6 +126,30 @@ and the loopback redirect, and nothing may be granted because a request carries 
 The provider catalog may expose the public client ID but never
 returns the client secret. User OAuth tokens remain in Keyring and are never
 image inputs.
+
+A provider whose app registration doesn't exist yet reports it
+(`unavailableReason()`: `{ code, text }`). `listProviders()` then has
+`available: false` with that reason, Settings shows the text at the provider,
+and a sign-in is refused with the code. Microsoft is in this state in a build
+without an app ID ([Developer Secrets](../../developer/getting-started/developer-secrets.md#microsoft-accounts)).
+
+What a person should know before the sign-in comes from `signInNote()` (a
+translation key, `signInNote` in `listProviders()`). Settings shows it at the
+sign-in and again when access was refused or the sign-in took too long. Microsoft
+uses it: an organization may leave the approval to its administrator, and
+Microsoft may then show its own page without sending an answer back. The codes in
+Microsoft's texts (`AADSTS…`) are not read: Microsoft says that they change.
+An account keeps the ID of the app it signed in with (`credentials.clientId`), and
+its renewals name that one.
+
+Requests to an account's server go through `accounts/accountHttp.js`: https, or
+http on the local network only; redirects are not followed; an answer from 400
+up is an error with `.status`, and no answer is an error without one. Microsoft
+Graph is reached only through `accounts/MicrosoftGraph.js`, shared by Mail,
+Calendar and Contacts. It renews the sign-in once for several requests, keeps
+the refresh token Microsoft sends with each renewal, sends the sign-in to no
+other server, waits a few seconds at most when asked to, and never repeats a
+POST whose answer is missing.
 
 1. **Client Initiation (`AccountRpc.startOAuthFlow`)**:
    - Generates a cryptographically random 32-byte `code_verifier` and SHA-256 `code_challenge` (`base64url`).

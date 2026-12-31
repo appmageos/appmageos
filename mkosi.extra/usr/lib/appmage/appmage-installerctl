@@ -24,6 +24,8 @@ def bus_failure(error):
         return match.group(1), match.group(2)
     if name.startswith(ERROR_PREFIX):
         return "INSTALLER_FAILED", message
+    if name in ("org.freedesktop.DBus.Error.NoReply", "org.freedesktop.DBus.Error.Timeout"):
+        return "INSTALLER_TIMEOUT", message
     return "INSTALLER_UNREACHABLE", f"{name}: {message}"
 
 
@@ -57,9 +59,15 @@ try:
     elif command == "plan-portable" and len(args) == 1:
         result = api.CreatePortablePlan(profile_from_stdin(), timeout=30)
     elif command == "plan-coexist" and len(args) == 3:
-        result = api.CreateCoexistPlan(args[1], args[2], profile_from_stdin(), timeout=30)
+        result = api.CreateCoexistPlan(args[1], args[2], profile_from_stdin(), timeout=120)
+    elif command == "check-alongside" and len(args) == 2:
+        result = api.CheckAlongside(args[1], timeout=120)
+    elif command == "check-partitions" and len(args) == 3:
+        result = api.CheckPartitionChoices(args[1], args[2], timeout=120)
+    elif command == "plan-manual" and len(args) == 3:
+        result = api.CreateManualPlan(args[1], args[2], profile_from_stdin(), timeout=120)
     elif command == "plan-reinstall" and len(args) == 3:
-        result = api.CreateReinstallPlan(args[1], args[2], profile_from_stdin(), timeout=30)
+        result = api.CreateReinstallPlan(args[1], args[2], profile_from_stdin(), timeout=120)
     elif command == "execute" and len(args) == 2:
         result = api.ExecutePlan(args[1], timeout=1800)
     elif command == "get-progress" and len(args) == 1:
@@ -75,12 +83,16 @@ try:
             "plan-erase <stable-id>|"
             "plan-portable|"
             "plan-coexist <stable-id> <strategy-json>|"
+            "check-alongside <stable-id>|"
+            "check-partitions <stable-id> <choices-json>|"
+            "plan-manual <stable-id> <choices-json>|"
             "plan-reinstall <stable-id> <reset|retain>|"
             "execute <plan-id>|get-progress|key-drives <plan-id>|save-key <plan-id> <device>}\n"
             "  plan-* read the profile JSON (with the password) from standard input.\n"
             "  save-key reads {\"before\": [lines], \"after\": [lines]} from standard input.\n"
             "  strategy-json: "
             '{"useFreeSpaceBytes": N, "shrink": null | {"partition": "/dev/...", "toBytes": N}}'
+            '\n  choices-json: {"p3": "keep|use|format-ext4|format-exfat", "free-<first sector>": "keep|use"}'
         )
     json.loads(str(result))
     print(str(result))

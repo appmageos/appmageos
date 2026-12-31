@@ -2,6 +2,12 @@
   "schemaVersion": 1, "id": "org.appmage.TextEditor", "kind": "app",
   "name": "Text Editor", "icon": "appmage-texteditor", "category": "Utilities", "pinned": true,
   "aliases": ["notepad", "editor", "code", "txt", "text", "gedit", "notes"],
+  "searchWords": {
+    "es": ["bloc de notas", "notas", "texto", "código"],
+    "ar": ["مفكرة", "ملاحظات", "نص", "محرر"],
+    "ta": ["நோட்பேட்", "குறிப்புகள்", "உரை", "குறியீடு"],
+    "hi": ["नोटपैड", "नोट्स", "टेक्स्ट एडिटर", "पाठ", "कोड"]
+  },
   "mimeTypes": ["text/plain", "text/markdown", "application/json", "text/html", "application/javascript", "text/css", "application/xml", "text/xml", "text/x-python", "text/x-shellscript", "text/x-rust", "text/x-log", "application/yaml", "application/toml", "application/x-desktop", "text/x-systemd-unit", "application/sql"],
   "launch": {
     "mode": "component", "route": "/text-editor", "policy": "shared", "contextKey": "filePath",

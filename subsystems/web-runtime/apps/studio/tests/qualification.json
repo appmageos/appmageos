@@ -1,0 +1,1197 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Studio",
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Studio"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/studio/package.json",
+          "subsystems/web-runtime/apps/studio/tests/by-hand.test.js",
+          "subsystems/web-runtime/apps/studio/tests/library-manage.test.js",
+          "subsystems/web-runtime/apps/studio/tests/person-path.test.js",
+          "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+          "subsystems/web-runtime/apps/studio/tests/studio-tabs.test.js",
+          "subsystems/web-runtime/apps/studio/tests/timeline-view.test.js",
+          "subsystems/web-runtime/apps/studio/tests/window-commands.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "create-video",
+          "add-media",
+          "edit-title",
+          "split-and-trim",
+          "clip-sound",
+          "edit-undo",
+          "edit-redo",
+          "export-video",
+          "render-anyway",
+          "job-cancel",
+          "render-play",
+          "render-show-in-files",
+          "render-save",
+          "render-copy",
+          "render-delete",
+          "delete-video",
+          "project-rename",
+          "project-duplicate",
+          "project-select",
+          "project-close",
+          "mode-set",
+          "library-refresh",
+          "cache-stats",
+          "cache-clear",
+          "timeline-check",
+          "timeline-select",
+          "timeline-zoom",
+          "preview-open",
+          "preview-close",
+          "preview-play",
+          "preview-pause",
+          "preview-seek",
+          "preview-step",
+          "preview-rate",
+          "preview-range",
+          "preview-fullscreen",
+          "preview-controls",
+          "preview-format",
+          "preview-guides",
+          "preview-audio",
+          "preview-layers",
+          "preview-quality",
+          "preview-autopause",
+          "preview-apply",
+          "preview-check",
+          "preview-share",
+          "preview-revoke",
+          "new-tab",
+          "select-tab"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "studio/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/studio/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "jobs": [
+          "create-video",
+          "add-media",
+          "edit-title",
+          "split-and-trim",
+          "clip-sound",
+          "edit-undo",
+          "edit-redo",
+          "export-video",
+          "delete-video"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "timeoutMs": 900000
+      },
+      {
+        "id": "shared-tabs-host",
+        "kind": "host",
+        "argv": [
+          "node",
+          "--import",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "--test",
+          "--test-name-pattern=org.appmage.Studio",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "shared-tabs",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/shared-tabs.live.mjs",
+          "org.appmage.Studio"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/shared-tabs.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Studio"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "render-anyway",
+          "library-refresh",
+          "timeline-check"
+        ]
+      },
+      {
+        "id": "window",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "studio/tests/live/window.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/studio/tests/live/window.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "semantic",
+          "verification"
+        ],
+        "jobs": [
+          "render-anyway",
+          "job-cancel",
+          "render-play",
+          "render-show-in-files",
+          "render-save",
+          "render-copy",
+          "render-delete",
+          "project-rename",
+          "project-duplicate",
+          "project-select",
+          "project-close",
+          "mode-set",
+          "library-refresh",
+          "cache-stats",
+          "cache-clear",
+          "timeline-check",
+          "timeline-select",
+          "timeline-zoom",
+          "preview-open",
+          "preview-close",
+          "preview-play",
+          "preview-pause",
+          "preview-seek",
+          "preview-step",
+          "preview-rate",
+          "preview-range",
+          "preview-fullscreen",
+          "preview-controls",
+          "preview-format",
+          "preview-guides",
+          "preview-audio",
+          "preview-layers",
+          "preview-quality",
+          "preview-autopause",
+          "preview-apply",
+          "preview-check",
+          "preview-share",
+          "preview-revoke",
+          "new-tab",
+          "select-tab"
+        ]
+      }
+    ]
+  },
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:29e8940af94bdd076ea1f6911224d304c05c7ea0fbd76103550204f5fbc115e9",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/components/NewVideoDialog.js",
+        "digest": "sha256:8bba2e6b17df62bcc97e47a0af764e4350b8571912ccb90948bbc4aa462f2adc"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/components/TitleDialog.js",
+        "digest": "sha256:bb3430717665d3aff2a9391d31db04a1a39b72bade0c18ef0de89f4513f3964b"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/format-length.js",
+        "digest": "sha256:9ad41c0fcb61b56bf03b5ee247131b438fb737fe54d19a08bb267815e04531d9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/FrameState.js",
+        "digest": "sha256:72279543611d39914b25952dda46a26b229d62ea187c752d3fb73b2ff60e93dc"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/MediaStore.js",
+        "digest": "sha256:51a33bd2e831cd2781b779ba27bbb4b5bddd0bdb3fa31cdd49c9366cb1570c3f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/PageStorage.js",
+        "digest": "sha256:dcaf4f7c153a8e99f9de1c9d8ed81c5ecef2450b679e65cae0c02eafb813f65f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/PlanFollower.js",
+        "digest": "sha256:74a22af7e279dd9e9c89e5e08a77c891488f70b23d6d57b6b9fb97c751d39267"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/PreviewChrome.js",
+        "digest": "sha256:2018289fdf2a348dc43c9505b50e1a4f81be0600387503ed9aade747c2dd5652"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/PreviewClock.js",
+        "digest": "sha256:6b6e700e5fc5d2e97ec392840727a8ac857c60e919c1122766c7a60f8a752143"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/PreviewEngine.js",
+        "digest": "sha256:80971f693be211f6cf27b0bb27ff1f02b89314ace0e270ffcc7c37efcdd18f10"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/PreviewHost.js",
+        "digest": "sha256:f97e39a6626da40bea6068f13917111e69fffaeb686145bf0a50902bd17bbf31"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/PreviewLoader.js",
+        "digest": "sha256:858a352292b3496bdb73469a458e3f725dc175ed5441705e69e351c9aa12154a"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/PreviewPage.js",
+        "digest": "sha256:888c2c47c73b123d8218f1edb660fedc2ba9107cd045ab2abb8777428268c931"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/PreviewPrefs.js",
+        "digest": "sha256:dd2ac7bf12fee52ba8d6295fc7b56dd1e5674af17f0be3f46ec602dce3ffbef9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/SeekKeys.js",
+        "digest": "sha256:f54232cc40b758b5eb04e42c72d02d28e67c5ae567b8fa3102c8fca9eb603da4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/TabPause.js",
+        "digest": "sha256:357371dc0770dd7119802767f60def393cf5fe003c7ff06940b64ac48f9705ae"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/curves.js",
+        "digest": "sha256:b0babc9fe9d70d6eec8f1459e36f67a3f6cb0fa649e63ff8eb107afafb156e7e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/preview/sw.js",
+        "digest": "sha256:ba96d41152649ee0308607b6e9dcfd274287c24b154f1f32369159744fbcf024"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/studio-layout.js",
+        "digest": "sha256:58f04627cc33d5da008e7ca7f6734b85aedc52081a38f1bade3ad497269d4725"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/studio-schemas.js",
+        "digest": "sha256:5769176f76da096ad999d7830bef8c9f4b29b566c01e82be602a6d3420c875d0"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/tabs/ClipPanel.js",
+        "digest": "sha256:2736b8576e0e4bcd871b3dafab7bc5508d4fc797b8d817861211d454fb53630f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/tabs/JobList.js",
+        "digest": "sha256:cb2d46ea48f791e79e9fdc44cbc8c0a12ddb71d37531085b091469d4568ba99e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/tabs/MediaMode.js",
+        "digest": "sha256:b302824c29f14a65d5854e0a7d94b5b879a1c2f5dff91fd2cf5bc45e45e3d488"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/tabs/ProjectTab.js",
+        "digest": "sha256:d0ad7a983b4a08aae743e7cde6fd02ffddb40756c2a331a9d39230b220811665"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/tabs/StudioTabs.js",
+        "digest": "sha256:a586bbef948fb9d410c02268e999730a1745aeee00c2779ea0def2efbf228885"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/tabs/jobs.js",
+        "digest": "sha256:5db4fa36ca7c1129c243a76078afeba4627cac03bdcba2578cc2c741d8f1161d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/tabs/titles.js",
+        "digest": "sha256:e8cbd64669fddf97ba81084749c78d3bcab5f1b8646c1aadba3f4089024b33a4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/timeline/TimelineModel.js",
+        "digest": "sha256:4a9afaaaf1e534058fdd17241ad3e223c1c31dce546268299de8fe05bf191f1d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/timeline/TimelineView.js",
+        "digest": "sha256:55238ccd4660c9f8c1bb14343ef86aa518e4396824b5876bb4c7b80db74f8f70"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/client/timeline/gestures.js",
+        "digest": "sha256:29cfbd4b0eb9f918c412c38a94c1cf03fcbfd660f2281b2ad6cb528c718eec64"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/server/rpc/StudioRpc.js",
+        "digest": "sha256:d4e4a70150a90cc8cb3030ee27b129b2af1511302b2637ae8e9bad51bdba95f5"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/server/services/StudioService.js",
+        "digest": "sha256:f57cba23f430b3e1ec6e0eda0ed515d1d20701b1c57dbae5b6527afa9a5f1fe2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/server/services/StudioLibraryOps.js",
+        "digest": "sha256:41bd0ad9817d26292e82a1392ee2ebc474b70aac6126d90176862db2706c1b2c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/server/services/PreviewLinks.js",
+        "digest": "sha256:7ebfe122fcdc2253bfb68127ef774786e87c45a60a14c381b82158f678b1fcdd"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/server/engine/ClipEdit.js",
+        "digest": "sha256:5afddd8ed9d8fa6c80e63fe5e4080a2471748c094fab56c305c4399febcf8ed7"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/studio/src/server/engine/MediaCopy.js",
+        "digest": "sha256:999097159c65a06aa7be9a30e6ac7959147c1031929da4c4f71708a5591e9d47"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "create-video",
+        "summary": "Make a new video with a title and a shape, and open it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.project.create"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.projectState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/person-path.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/create-video.json"
+      },
+      {
+        "id": "add-media",
+        "summary": "Add videos, pictures and sound from the computer to a video.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.media.add"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.projectState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/person-path.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/add-media.json"
+      },
+      {
+        "id": "edit-title",
+        "summary": "Add a title to a video and change its words.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.timeline.edit"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.projectState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/person-path.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/edit-title.json"
+      },
+      {
+        "id": "split-and-trim",
+        "summary": "Move, split, trim or delete a clip on the timeline.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.timeline.edit"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.projectState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/timeline-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/split-and-trim.json"
+      },
+      {
+        "id": "clip-sound",
+        "summary": "Change how loud a clip is, or silence it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.timeline.edit"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.projectState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/by-hand.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/clip-sound.json"
+      },
+      {
+        "id": "edit-undo",
+        "summary": "Take the last change of a video back.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.edit.undo"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.projectState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/person-path.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/edit-undo.json"
+      },
+      {
+        "id": "edit-redo",
+        "summary": "Make a change again that was taken back.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.edit.redo"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.projectState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/person-path.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/edit-redo.json"
+      },
+      {
+        "id": "export-video",
+        "summary": "Render a video to a file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.render.start"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.renderList"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/person-path.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/export-video.json"
+      },
+      {
+        "id": "render-anyway",
+        "summary": "Render although only the checks stopped the render.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.render.anyway"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.renderJobs"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/by-hand.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/render-anyway.json"
+      },
+      {
+        "id": "job-cancel",
+        "summary": "Stop a render, an import or a copy that runs.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.job.cancel"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.renderJobs"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/person-path.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/job-cancel.json"
+      },
+      {
+        "id": "render-play",
+        "summary": "Play a finished render in Export.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.render.play"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.render.play"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/window-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/render-play.json"
+      },
+      {
+        "id": "render-show-in-files",
+        "summary": "Show a finished render's folder in Files.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.render.show-in-files"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.render.show-in-files"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/render-show-in-files.json"
+      },
+      {
+        "id": "render-save",
+        "summary": "Save a copy of a finished render in a folder, never over another file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.render.save"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.renderJobs"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/person-path.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/render-save.json"
+      },
+      {
+        "id": "render-copy",
+        "summary": "Copy a finished render to paste it into a chat, an email or Files.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.render.copy"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.render.copy"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/render-copy.json"
+      },
+      {
+        "id": "render-delete",
+        "summary": "Move a finished render to the Trash; the video stays.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.render.delete"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.renderList"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/library-manage.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/render-delete.json"
+      },
+      {
+        "id": "delete-video",
+        "summary": "Move a whole video to the Trash, only as it was when it was looked at.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.project.delete"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.libraryList"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/library-manage.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/delete-video.json"
+      },
+      {
+        "id": "project-rename",
+        "summary": "Give a video a new title.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.project.rename"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.projectState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/library-manage.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/project-rename.json"
+      },
+      {
+        "id": "project-duplicate",
+        "summary": "Make a copy of a video with its media.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.project.duplicate"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.libraryList"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/library-manage.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/project-duplicate.json"
+      },
+      {
+        "id": "project-select",
+        "summary": "Open a video, or go to its tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.project.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/project-select.json"
+      },
+      {
+        "id": "project-close",
+        "summary": "Close a video's tab; the video stays.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.project.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/by-hand.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/project-close.json"
+      },
+      {
+        "id": "mode-set",
+        "summary": "Switch a tab between Edit, Media and Export.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.mode.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/mode-set.json"
+      },
+      {
+        "id": "library-refresh",
+        "summary": "Read the list of videos on Home again.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.library.refresh"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.libraryList"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/studio/tests/window-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/library-refresh.json"
+      },
+      {
+        "id": "cache-stats",
+        "summary": "See how much space the kept render work of a video takes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.cache.stats"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.cacheStats"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/studio/tests/window-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/cache-stats.json"
+      },
+      {
+        "id": "cache-clear",
+        "summary": "Delete the kept render work of a video; finished renders stay.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.cache.clear"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.cacheStats"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/window-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/cache-clear.json"
+      },
+      {
+        "id": "timeline-check",
+        "summary": "Check a change of the timeline without making it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.timeline.check"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.timeline.check"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/studio/tests/timeline-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/timeline-check.json"
+      },
+      {
+        "id": "timeline-select",
+        "summary": "Select clips on the timeline.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.timeline.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.timeline.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/timeline-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/timeline-select.json"
+      },
+      {
+        "id": "timeline-zoom",
+        "summary": "Zoom the timeline, or fit it to the window.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.timeline.zoom"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.timeline.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/timeline-view.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/timeline-zoom.json"
+      },
+      {
+        "id": "preview-open",
+        "summary": "Open the live preview of a video, and play it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-open.json"
+      },
+      {
+        "id": "preview-close",
+        "summary": "Close the live preview.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-close.json"
+      },
+      {
+        "id": "preview-play",
+        "summary": "Play the preview.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.play"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-play.json"
+      },
+      {
+        "id": "preview-pause",
+        "summary": "Pause the preview.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.pause"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-pause.json"
+      },
+      {
+        "id": "preview-seek",
+        "summary": "Go to a time, a scene or a clip of the preview.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.seek"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-seek.json"
+      },
+      {
+        "id": "preview-step",
+        "summary": "Step the paused preview by single pictures.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.step"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-step.json"
+      },
+      {
+        "id": "preview-rate",
+        "summary": "Change how fast the preview plays.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.rate"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-rate.json"
+      },
+      {
+        "id": "preview-range",
+        "summary": "Play a part of the preview again and again.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.range"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-range.json"
+      },
+      {
+        "id": "preview-fullscreen",
+        "summary": "Fill the window with the preview, or go back.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.fullscreen"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.fullscreen"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-fullscreen.json"
+      },
+      {
+        "id": "preview-controls",
+        "summary": "Pin or hide the bar and the scene strip over the preview.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.controls"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.controls"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-controls.json"
+      },
+      {
+        "id": "preview-format",
+        "summary": "Show the preview in another shape of the video.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.format"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-format.json"
+      },
+      {
+        "id": "preview-guides",
+        "summary": "Outline the hidden parts of the picture in the preview.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.guides"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.guides"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-guides.json"
+      },
+      {
+        "id": "preview-audio",
+        "summary": "Choose the preview's live sound or the sound of the last render.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.audio"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-audio.json"
+      },
+      {
+        "id": "preview-layers",
+        "summary": "Turn captions, music, voice and other layers on or off in the preview only.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.layers"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.layers"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-layers.json"
+      },
+      {
+        "id": "preview-quality",
+        "summary": "Choose how sharp the preview is.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.quality"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-quality.json"
+      },
+      {
+        "id": "preview-autopause",
+        "summary": "Choose whether the preview pauses while the window is hidden.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.autopause"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-autopause.json"
+      },
+      {
+        "id": "preview-apply",
+        "summary": "Show the newest state of the video in the preview now.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.apply"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-apply.json"
+      },
+      {
+        "id": "preview-check",
+        "summary": "Run the checks that need no render, for the shape that is shown.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.check"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.preview.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tab-scope.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-check.json"
+      },
+      {
+        "id": "preview-share",
+        "summary": "Share the preview as a link that ends by itself, on the network only when asked.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.share"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.previewLinks"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/window-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-share.json"
+      },
+      {
+        "id": "preview-revoke",
+        "summary": "End a shared preview link at once.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "studio.preview.revoke"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "StudioRpc.previewLinks"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/window-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/preview-revoke.json"
+      },
+      {
+        "id": "new-tab",
+        "summary": "Open another Home tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tabs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/new-tab.json"
+      },
+      {
+        "id": "select-tab",
+        "summary": "Go to another tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "studio.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/studio/tests/studio-tabs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/select-tab.json"
+      },
+      {
+        "id": "pin-tab",
+        "summary": "Pin or unpin a tab; a pinned tab stays when several tabs are closed.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.pin.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.pin.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/pin-tab.json"
+      },
+      {
+        "id": "close-several-tabs",
+        "summary": "Close the other tabs, or those to the right; pinned tabs stay, and a tab whose work would be lost is asked about, never closed by the Assistant.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tabs.close-scope"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tabs.close-scope"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Studio/close-several-tabs.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Generic menu transport; the jobs are named by their own commands.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true,
+        "reason": "It reports that a menu entry was chosen and nothing about the result."
+      }
+    ]
+  }
+}

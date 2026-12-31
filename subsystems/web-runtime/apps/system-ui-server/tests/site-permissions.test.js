@@ -123,7 +123,7 @@ test("the desktop carries requests to the server and the answer back to the shel
   await bridge.locate({ requestId: "location-1" });
   assert.deepEqual(posted.at(-1), { action: "location_response", requestId: "location-1", latitude: 12.97, longitude: 77.59, accuracy: 500000 });
   const notif = await bridge.notify({ appId: "web.omnix", appName: "Omnix", origin: "https://omnix.appmage.online", title: "New message", body: "Hi" });
-  assert.deepEqual(notif, { title: "New message", text: "Hi", appName: "Omnix", appId: "web.omnix" });
+  assert.deepEqual(notif, { title: "New message", text: "Hi", appName: "Omnix", appId: "web.omnix", category: "web-page" });
   assert.equal(calls.at(-1)[0], "NotificationRpc.receiveNotification");
   // A failure is a denial, never an allow.
   const failing = new SitePermissionBridge({ target: null, post: (message) => posted.push(message), rpc: async () => { throw new Error("down"); } });

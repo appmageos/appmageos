@@ -6,26 +6,59 @@ const run=promisify(execFile);const ROOTCTL="/usr/lib/appmage/appmage-rootctl";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ACTIONS=new Set(["quarantine","delete","keep-blocked","ignore-once","cancel","confirm","retry","reauthenticate"]);
 
+/** Pauses before a watcher that ended is started again; the last one repeats. */
+const WATCH_RESTART_MS=[1_000,2_000,5_000,15_000];
+
 export default class RootInteractionService extends BaseService{
+  constructor(appServer,config={}){
+    super(appServer,config);
+    this.spawnWatcher=config.spawnWatcher||(()=>spawn(ROOTCTL,["interaction-watch"],{stdio:["ignore","pipe","ignore"]}));
+    this.restartMs=config.restartMs||WATCH_RESTART_MS;
+  }
   async initialize(){
+    this.stopping=false;
+    this.restarts=0;
+    this._watch();
+  }
+  /** The questions as they are when it starts, and again at every change. */
+  _watch(){
+    if(this.stopping||this.watcher)return;
     try {
-      this.watcher = spawn(ROOTCTL,["interaction-watch"], { stdio: ["ignore", "pipe", "ignore"] });
-      this.watcher.on("error", () => { this.watcher = null; });
-      if (this.watcher.stdout) {
-        this.lines = readline.createInterface({ input: this.watcher.stdout });
+      const watcher=this.watcher=this.spawnWatcher();
+      const ended=()=>{
+        if(this.watcher!==watcher)return;
+        this.watcher=null;
+        this._watchAgain();
+      };
+      // One that could not start gives "error" and no "exit".
+      watcher.on("error",ended);
+      watcher.once("exit",ended);
+      if (watcher.stdout) {
+        this.lines = readline.createInterface({ input: watcher.stdout });
         this.lines.on("line", line => {
           try {
             const requests = JSON.parse(line);
-            if (Array.isArray(requests)) this.appServer?.io?.emit("root-interactions-changed", requests);
+            if (!Array.isArray(requests)) return;
+            this.restarts = 0;
+            this.appServer?.io?.emit("root-interactions-changed", requests);
           } catch {}
         });
       }
-      this.watcher.once("exit", () => { this.watcher = null; });
     } catch {
       this.watcher = null;
+      this._watchAgain();
     }
   }
+  /** It ends itself when Root1 restarts (appmage-rootctl). Without a new one, no later question reaches this session. */
+  _watchAgain(){
+    if(this.stopping||this.restartTimer)return;
+    const pause=this.restartMs[Math.min(this.restarts++,this.restartMs.length-1)];
+    this.restartTimer=setTimeout(()=>{this.restartTimer=null;this._watch();},pause);
+    this.restartTimer.unref?.();
+  }
   async destroy(){
+    this.stopping=true;
+    clearTimeout(this.restartTimer);this.restartTimer=null;
     try { this.lines?.close(); } catch {}
     // See RootJobService.destroy() -- fire-and-forget SIGTERM didn't confirm
     // the python3 watcher exited or escalate, a real contributor to

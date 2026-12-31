@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WeatherSource, datedDaily, openMeteoForecastUrl } from "../src/server/helpers/weather-source.js";
-import { weatherForecast } from "../src/server/helpers/weather-forecast.js";
+import { desktopPlace, weatherForecast } from "../src/server/helpers/weather-forecast.js";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
 const RESOLVER = "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/weather-source.js";
@@ -94,4 +94,19 @@ test("a fixture's days with no dates are dated from today, so the weekend always
   const daily = datedDaily({ time: "auto", weather_code: [0, 1, 2, 61] }, now);
   assert.deepEqual(daily.time, ["2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"]);
   assert.deepEqual(datedDaily(FORECAST.daily, now).time, FORECAST.daily.time, "given dates are kept");
+});
+
+test("the city of a time zone is the one in that zone, under its present name, and UTC names none", async () => {
+  const urls = [];
+  const results = [{ name: "Kolkata", timezone: "America/New_York", latitude: 1, longitude: 1 }, { name: "Kolkata", timezone: "Asia/Kolkata", latitude: 22.56, longitude: 88.36 }];
+  const source = new WeatherSource({ env: {}, fetch: async (url) => { urls.push(url); return { ok: true, json: async () => ({ results }) }; } });
+  assert.equal((await source.placeOfZone("Asia/Calcutta")).latitude, 22.56);
+  assert.match(urls[0], /name=Kolkata&count=10/u);
+  assert.equal(await source.placeOfZone("UTC"), null);
+  assert.equal(await source.placeOfZone("Etc/GMT+3"), null);
+  assert.equal(await source.placeOfZone("Europe/Lisbon"), null, "a town of that name elsewhere is another town");
+  await assert.rejects(weatherForecast({ source, timeZone: "UTC" }), { code: "PLACE_NOT_FOUND" });
+  const starter = { widgets: [{ type: "clock", latitude: 12.9716, longitude: 77.5946, location: "Bengaluru" }] };
+  assert.equal(desktopPlace(starter, "Europe/Lisbon"), null, "nobody chose it");
+  assert.equal(desktopPlace(starter, "Asia/Kolkata").location, "Bengaluru");
 });

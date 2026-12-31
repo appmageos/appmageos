@@ -18,6 +18,7 @@ import fcntl
 import dbus
 from gi.repository import GLib
 
+import appmage_modes
 from appmage_dbus_server.connectivity import ConnectivityMonitor
 from appmage_dbus_server.lanes import on_main
 from appmage_dbus_server.system_config import resolve_portal_url
@@ -26,6 +27,7 @@ from appmage_dbus_server.system_config import resolve_portal_url
 NETWORK_INTERFACES = ("org.freedesktop.network1.Manager", "org.freedesktop.network1.Link",
                       "org.freedesktop.resolve1.Manager", "net.connman.iwd.Station",
                       "net.connman.iwd.Device")
+POWER_SUPPLIES = pathlib.Path("/sys/class/power_supply")
 STATIC = pathlib.Path("/run/appmage/platform-capabilities.json")
 STATE = pathlib.Path("/run/appmage/operational-state.json")
 
@@ -206,6 +208,11 @@ class PlatformOperations:
         return links, route, dns
 
     @staticmethod
+    def _wifi_adapter(root="/sys/class/net"):
+        """Whether this computer has a Wi-Fi adapter now (one can be plugged in later)."""
+        return any((path / "phy80211").exists() or (path / "wireless").exists() for path in pathlib.Path(root).glob("*"))
+
+    @staticmethod
     def _network_identity():
         """Which network this is, from local state: each default route's interface, gateway and
         this computer's IPv4 address on it. Compared here only, never published."""
@@ -241,17 +248,22 @@ class PlatformOperations:
             proxy=self.service.bus.get_object("org.freedesktop.NetworkManager","/org/freedesktop/NetworkManager")
             props=dbus.Interface(proxy,"org.freedesktop.DBus.Properties")
             value=int(props.Get("org.freedesktop.NetworkManager","Metered"))
-            if value in {1,3}:return "available","unmetered"
-            if value in {2,4}:return "degraded","metered"
+            # NMMetered: 1 yes, 2 no, 3 guessed yes, 4 guessed no.
+            if value in {2,4}:return "available","unmetered"
+            if value in {1,3}:return "degraded","metered"
             return "unknown","metering-unknown"
         except Exception:return "unknown","manager-state-unavailable"
 
     @staticmethod
     def _power():
         batteries=[];external=[]
-        for path in pathlib.Path("/sys/class/power_supply").glob("*"):
+        for path in POWER_SUPPLIES.glob("*"):
             try: kind=(path/"type").read_text().strip()
             except OSError:continue
+            # The battery of a mouse or a headset (scope "Device") says nothing about this computer's power.
+            try:own=(path/"scope").read_text().strip()!="Device"
+            except OSError:own=True
+            if not own:continue
             if kind=="Battery":
                 try:batteries.append((int((path/"capacity").read_text().strip()),(path/"status").read_text().strip().lower()))
                 except (OSError,ValueError):pass
@@ -336,6 +348,7 @@ class PlatformOperations:
     def _refresh(self, emit):
         with self._lock:
             static, links, route, dns = self._static(), *self._network()
+            wifi_adapter = self._wifi_adapter()
             network_changed_at = self._note_network()
             self._maybe_probe(route,dns)
             internet_state, internet_reason = self._internet()
@@ -362,7 +375,7 @@ class PlatformOperations:
             # keep the old state and Boxes stay refused (a 0.3.0 test laptop, 2026-12-18).
             static_facts = sorted((key, value.get("state"), value.get("usable")) for key, value in
                                   (static.get("capabilities") or {}).items() if isinstance(value, dict)) if static else "unknown"
-            facts = {"static": static_facts, "links": bool(links),
+            facts = {"static": static_facts, "links": bool(links), "wifiAdapter": wifi_adapter,
                      "route": route, "dns": dns, "network": network_changed_at, "internet": internet_state, "connectivity": [connectivity["reason"], connectivity["captivePortalUrl"], connectivity["clockSuspect"]], "metered":metered_state,
                      "providers":provider_state,"power":power_state,"homes":home_state,"accounts":account[:2],"mounts":mounts[:2],"disk": disk_state,"signatures":signatures[:2],"scanner":scanner[:2],"firewall":firewall[:2],"gateway":gateway[:2]}
             fingerprint = json.dumps(facts, sort_keys=True)
@@ -372,6 +385,7 @@ class PlatformOperations:
             generation = self.generation
             dynamic = {
                 "network.link": leaf("network.link", "available" if links else "unavailable", "carrier-present" if links else "no-active-link", generation, evidence={"count": len(links)}),
+                "network.wifiAdapter": leaf("network.wifiAdapter", "available" if wifi_adapter else "unavailable", "present" if wifi_adapter else "not-present", generation),
                 "network.route": leaf("network.route", "available" if route else "unavailable", "default-route" if route else "no-default-route", generation, dependencies=["network.link"]),
                 "network.dns": leaf("network.dns", "available" if dns else "unavailable", "resolver-configured" if dns else "no-resolver", generation, dependencies=["network.route"]),
                 "network.internet": leaf("network.internet", internet_state, internet_reason, generation, dependencies=["network.route", "network.dns"], evidence={"captivePortalUrl": connectivity["captivePortalUrl"], "clockSuspect": connectivity["clockSuspect"], "since": connectivity["since"], "generation": connectivity["generation"]}),
@@ -402,7 +416,7 @@ class PlatformOperations:
                        # When the internet was last probed: a caller that asked for a new check
                        # (PlatformRefresh) knows from it whether this is that check's answer.
                        "connectivityCheckedAt": self.connectivity.checked_at, "observedAt": now_ms()}
-            self.state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+            appmage_modes.folder(self.state_path.parent, 0o755)
             temporary = self.state_path.with_suffix(".tmp")
             temporary.write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
             os.chmod(temporary, 0o644); os.replace(temporary, self.state_path)

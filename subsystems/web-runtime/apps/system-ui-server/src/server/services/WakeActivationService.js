@@ -1,6 +1,8 @@
+import { sessionOwner } from "../helpers/session-owner.js";
 import net from "node:net";
 import { systemSentencePlayer } from "../core/voice/SystemSentencePlayer.js";
 import path from "node:path";
+import { sessionLocked } from "../desktop/SessionLock.js";
 import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 /**
@@ -89,18 +91,9 @@ export default class WakeActivationService extends BaseService {
       registerEndpoints(fileServer.app);
     }
 
-    // NOT uid >= 1000: that idiom correctly excludes the ephemeral live/demo
-    // account elsewhere in this codebase (e.g. OSDesktopInitService, deciding
-    // whether to create real persistent home directories) but was copied here
-    // for an unrelated purpose. The live account is a real, interactive
-    // desktop session -- it's exactly the kind of session wake-word/avatar
-    // should work on for a live/try-before-install boot -- it just happens to
-    // have a system-range uid (confirmed live 2026-09-06: 953, not >=1000).
-    // The only session that genuinely has no business running an interactive
-    // mic listener is root/system automation (uid 0, e.g. an installer's own
-    // privileged process), so exclude only that.
+    // The live session counts too: it is a desktop in use. Only the login screen and root have no business listening.
     const uid = typeof process.getuid === "function" ? process.getuid() : -1;
-    this._runtimeEligible = uid > 0;
+    this._runtimeEligible = Boolean(sessionOwner());
     if (!this._runtimeEligible) {
       this.log.info("WakeActivationService: Native detector disabled for non-desktop session", { uid });
       return;
@@ -118,6 +111,7 @@ export default class WakeActivationService extends BaseService {
     const localBus = this.appServer?.getEventManager?.()?.local;
     if (localBus?.on) {
       this._audioFocusChangedHandler = () => {
+        this._tellLock();
         this.notifyShellConfig().catch((error) => {
           this.log.warn("WakeActivationService: Failed to reconcile audio focus", { error: error?.message });
         });
@@ -254,14 +248,22 @@ export default class WakeActivationService extends BaseService {
     }
   }
 
+  /** While locked the daemon has no microphone (spec section 18). Its own inhibitor, so no later message lifts it. */
+  _tellLock() {
+    if (!this._socket || this._socket.destroyed) return;
+    const locked = this._lockUnread || Boolean(this.audioFocus?.isSessionLocked?.());
+    this._socket.write(`${JSON.stringify({ type: locked ? "inhibit" : "uninhibit", reason: "locked" })}\n`);
+  }
+
   async notifyShellConfig() {
     try {
+      this._lockUnread = await sessionLocked(this.appServer) !== false;
       const aiService = await this.appServer.getService("AIAgentService");
       const aiSettings = aiService?.settingsStore
         ? await aiService.settingsStore.read()
         : (await this.osConfig?.getSettings?.("ai").catch(() => ({})) || {});
       const wakeConfig = aiSettings?.wakeWord || { enabled: false };
-      const isAllowed = Boolean(wakeConfig.enabled && this.audioFocus?.isWakeWordAllowed?.());
+      const isAllowed = Boolean(wakeConfig.enabled && !this._lockUnread && this.audioFocus?.isWakeWordAllowed?.());
 
       if (!wakeConfig.enabled) {
         await this._ensureDaemonStopped();
@@ -317,6 +319,7 @@ export default class WakeActivationService extends BaseService {
         debugLogging: Boolean(wakeConfig.debugLogging),
       };
 
+      this._tellLock();
       if (this._socket && !this._socket.destroyed) {
         this._socket.write(`${JSON.stringify(payload)}\n`);
       }
@@ -399,6 +402,9 @@ export default class WakeActivationService extends BaseService {
       const oldest = Array.from(this.processedActivations).slice(0, 100);
       oldest.forEach(id => this.processedActivations.delete(id));
     }
+
+    // Behind the lock nothing answers: no pill, no chime, no sentence.
+    if (await sessionLocked(this.appServer) !== false) return { success: false, reason: "SESSION_LOCKED" };
 
     // 3. Persisted Configuration Check
     const aiService = await this.appServer.getService("AIAgentService");

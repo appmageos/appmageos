@@ -12,7 +12,8 @@
 // completion, gets the real goal (persistent cwd/env across calls) without that.
 import { spawn } from "child_process";
 import crypto from "crypto";
-import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { personEnvironment, childInput } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { withNormalScore } from "../../helpers/person-program.js";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 200_000; // guard against a runaway command flooding memory
@@ -21,10 +22,10 @@ export class PersistentShellSession {
   /** `command` replaces bash (the Assistant's sandbox launcher); `onDestroy` runs once. */
   constructor({ cwd, env, command = null, onDestroy = null }) {
     this.onDestroy = onDestroy;
-    const [file, ...argv] = command || ["/bin/bash", "--noprofile", "--norc"];
+    const [file, ...argv] = withNormalScore(command || ["/bin/bash", "--noprofile", "--norc"]);
     this.child = spawn(file, argv, {
       cwd,
-      env: childEnvironment({ ...env, PS1: "" }),
+      env: personEnvironment({ ...env, PS1: "" }),
       stdio: ["pipe", "pipe", "pipe"],
       // Its own process group -- a timed-out or killed command (e.g. `sleep 100`)
       // spawned BY this shell is bash's child, not this session's direct child, so
@@ -48,6 +49,14 @@ export class PersistentShellSession {
       this._destroyed = true;
       this._release();
       this._pendingFinish?.(code ?? -1, false);
+    });
+    // Without its program or its folder the shell never runs, and so never exits.
+    this.child.on("error", (error) => {
+      if (this.child.pid) return; // it runs; this was about a signal
+      this._destroyed = true;
+      this._release();
+      this._buffers.stderr = `The shell could not be started (${error?.code || "unknown"}).`;
+      this._pendingFinish?.(127, false);
     });
     this.child.stdout.on("data", (chunk) => this._append("stdout", chunk));
     this.child.stderr.on("data", (chunk) => this._append("stderr", chunk));
@@ -106,7 +115,7 @@ export class PersistentShellSession {
       }, timeoutMs);
 
       try {
-        this.child.stdin.write(`${command}\necho "${marker}:$?"\n`);
+        childInput(this.child).write(`${command}\necho "${marker}:$?"\n`);
       } catch {
         finish(-1, false);
       }
@@ -123,7 +132,7 @@ export class PersistentShellSession {
     if (this._destroyed) return;
     this._destroyed = true;
     this._release();
-    try { this.child.stdin.end(); } catch {}
+    try { childInput(this.child).end(); } catch {}
     // Negative pid = kill the whole process group (see the `detached: true` doc
     // comment above) -- takes down anything the shell spawned too, not just bash
     // itself. Falls back to a plain kill if the group signal fails for any reason

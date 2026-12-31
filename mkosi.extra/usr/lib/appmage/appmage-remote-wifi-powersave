@@ -15,7 +15,10 @@ action="${1:-}"; sid="${2:-}"; final="${3:-}"
 [[ "$sid" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: $0 hold|release <session-id> [--final]" >&2; exit 0; }
 state="${APPMAGE_REMOTE_WIFI_STATE:-/run/appmage/remote-wifi}"
 sessions="${APPMAGE_REMOTE_SESSIONS_DIR:-/run/appmage/remote-sessions}"
+# Only root looks in here: the names in it are the ids of the open sessions. The media unit has no umask of its own.
+umask 077
 mkdir -p "$state/holders"
+chmod 700 "$state" "$state/holders"
 exec 9>"$state/lock"
 flock 9
 

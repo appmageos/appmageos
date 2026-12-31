@@ -211,16 +211,86 @@ For tabbed apps, the tab region order is search/tab-list toggle, new-tab action,
 
 Keyboard commands use the framework `ApplicationClient.hotkeys` / `HotkeyManager` as the single dispatcher. Components register through the `ComponentBase.registerHotkey()` lifecycle adapter so bindings are scoped and automatically removed by `destroy()`. Do not add global `keydown` dispatchers for app commands. Local key handling remains appropriate for established widget interactions such as list navigation, text editing, and ARIA tab behavior.
 
+#### Keys in the menu
+
+A key shown in the window's menu (`shortcut:` of an entry given to `setMenuModel()`) works without anything else: the shell runs that entry, so the key and the entry can't differ (`app-shell/MenuKeys.js`). Do not bind it a second time.
+
+- **The app goes first.** The shell takes a key only when no handler called `preventDefault()`. A handler of your own for a key of the menu always calls it. A key event that code makes itself carries `cancelable: true`; on one that can't be cancelled the call leaves no mark, so the shell leaves that key to the app.
+- **It does nothing** for a hidden or disabled entry, while a person types a key that belongs to the field, for a key of the focused control (Enter and Space on a button, the arrows on a slider), and while a dialog or menu is open (`aria-modal="true"`, `role="dialog"`, `role="menu"`). A dialog on an `osa-modal-backdrop` always has `role="dialog"` and `aria-modal="true"`; without them its keys act on what is behind it. For a panel or notice of your own that covers the app, override `menuKeysPaused(event)`.
+- **Prefer `commandId`** to `action`, so the entry, its key and the Assistant run the same command.
+
+`system-ui-server/tests/menu-keys.test.js` reads the menus of all apps and fails on a key that is none, one shown twice, or one on an entry that does nothing. The keys in right-click menus are not covered by this: the list or the page binds those itself.
+
 #### Keys in text fields
 
 While a person is in a text field, the keys that type, move the caret, select, copy, paste, delete and undo belong to that field. This covers Ctrl+A/C/X/V/Z/Y, Ctrl+Shift+Z, Left, Right, Home and End with or without Shift and Ctrl, Backspace, Delete and every character.
 
 - **A key handler outside the field** (on the window, the document, a list, a menu) starts with `if (fieldOwnsKey(event)) return;`. A handler that refuses `selectstart` asks `textFieldOf(event)` first. Both come from `@appmage/app-sdk/component`. Do not write another test for `INPUT` or `contenteditable`.
+- **A window with a closed inside** (`attachShadow({ mode: "closed" })`) stops its key events at its own root (`keepKeys` in `OsRecoveryKeyReveal.js`): the page can't see that a field in there has the keyboard. `tests/closed-windows-keep-their-keys.test.js` fails on one that doesn't.
 - **`HotkeyManager` already does this.** A hotkey on such a key works only outside text fields.
+- **Enter and Space press the focused button or link first.** `HotkeyManager` leaves both keys, without Ctrl or Alt, to a control that has the focus, so a shortcut on one of them works only when no control has it. A handler of your own on the document or the window asks `controlOwnsKey(event)`.
+- **A slider keeps the keys that move it**: the arrows, Home, End, Page Up and Page Down (`input type="range"`, `role="slider"`); so does a `select`. Radio buttons keep the arrows. **Space on a slider is the app's**, because it does nothing there: in Media it still plays or pauses after the volume was changed. `controlOwnsKey(event)` answers this too.
+- **A mouse click on a tool button gives the focus back** in an app where Space or Enter alone does something: to the canvas or timeline that had it, or to the page. Space then plays or pans instead of pressing the button again. A button reached with Tab keeps both keys, and so does everything in a dialog, a form or a menu. `HotkeyManager` does this for shortcuts registered with it; an app that handles Space itself calls `this.appClient.hotkeys.useSpace()`.
+- **Shift+Tab is `event.key === "Tab"` with `shiftKey`.** WebKitGTK itself reports it as `Unidentified`; the client core (`LatinShortcutKeys.js`) names it before any handler of the page runs, so do not test `event.code`. A page or a dialog that keeps Tab inside must be tried with Shift+Tab on real keys.
 - **A global shortcut** (`wayfire.ini`, the defaults in Settings) needs Super or Alt, or a key that is not used for text. The compositor takes a bound key before any app sees it.
 - **Never change a field's text or selection while a person is in it.** Hold the new value until they leave the field, as the Browser's address bar does, and do not select everything again when the window gets the keyboard back.
 
 `scripts/check-text-field-keys.mjs` (build, `just sync`, `just check-agent-docs`) fails on a handler or a binding that breaks this. When a handler's element can never hold a text field, write `// not-a-text-field: <reason>` above the line that adds it. `system-ui-server/tests/browser/text-field-keys/run.sh` presses the real keys in WebKit.
+
+#### The menu of a text field
+
+Every text field has the same menu: Undo, Cut, Copy, Paste and Select all, and only Paste in a password field, also while its text is shown. It opens with the right mouse button, a long touch, the Menu key and Shift+F10. A new field has it without doing anything: `ApplicationClient` installs `core/EditMenu.js` once for the page, before any other listener. While it is open the field keeps the focus and its selection.
+
+- **Do not add a `contextmenu` listener for a text field**, and none on the window in the capture phase: it would run instead of the menu.
+- **To add an entry or replace the menu**, listen for `EDIT_MENU_EVENT` on the field or above it (from `@appmage/app-sdk/component`) and change `event.detail.items`. `preventDefault()` on it means that the app shows its own menu; write `// own-edit-menu: <reason>` above that line.
+- **A surface that takes text but is no field**, such as the terminal, calls `openEditMenu(field, { x, y }, items)`.
+- **Fields in a closed shadow root** need `watchEditMenu(root)`, because the page can't see into it. `EDIT_MENU_EVENT` is not sent for them and nothing on the page leads to the field. A menu whose field is inside `data-human-only` has that mark too.
+- **The shell's own dialogs** have no page code of ours. Their field keeps the same entries of WebKit's menu (`dialog_menu_keeps` in `shell/src/bridge.rs`).
+- **The lock screen has no menu**, no permission to read the clipboard (`Profile::Lock` in `shell/src/view_profile.rs`) and no button that shows the password: it runs in the locked session, whose clipboard is the owner's. The sign-in screen has a session of its own and keeps Paste.
+- **Spelling suggestions** are not offered: WebKit gives them only in its own menu, not to a page.
+
+`scripts/check-edit-menu.mjs` (build, `just sync`, `just check-agent-docs`) fails on code that takes the menu away. `system-ui-server/tests/browser/edit-menu/run.sh` uses it in WebKit with the mouse, the keyboard and touch.
+
+#### Date fields
+
+Use `<input type="date">` (or `datetime-local`) as it is. After a click into it a person can type the date, `01/03/2027`; the calendar opens from the sign at the field's end and with Alt+Down. `core/DateFields.js` does this for every page, because WebKit opens its calendar on each click and that small window takes all keys. Leave about 30 pixels free at the end of the field for the sign, and add no button of your own for the calendar. `calendar/tests/live/date-field.live.mjs` tries it with a real mouse and keyboard.
+
+#### The menu key
+
+WebKitGTK sends a page no `contextmenu` event for the Menu key or Shift+F10. `core/MenuKey.js`, installed once by `ApplicationClient`, makes that event at the element that has the focus. A menu that listens for `contextmenu` therefore works with the keyboard without more code.
+
+- **Do not handle the two keys in an app.** Listen for `contextmenu`, use `clientX` and `clientY` of the event, and call `preventDefault()`.
+- **A list that keeps the focus on itself** and only marks its current item calls `setMenuKeyTarget(list, () => element)` (from `@appmage/app-sdk/component`) and answers with the element that is meant, or with null for the list's empty area. The same list is used when nothing in the window has the focus. Call the function it returns in `destroy()`.
+- **While a question is open** the page is inert, or a dialog lies over the list: the keys open nothing.
+- **Rows must take the focus** (`tabindex`) or be named this way; otherwise the keyboard reaches no row and no menu.
+- **Give the focus back** to where it was when the menu closes. The shared context menu does so.
+
+`scripts/check-edit-menu.mjs` fails when the page no longer installs it.
+
+#### Global shortcuts and wayfire.ini
+
+A global shortcut is a binding in the person's `wayfire.ini`, which the compositor reloads when it changes. `system-ui-server/src/client/core/ShortcutKeys.js` is the one description of keys, `src/server/desktop/GlobalShortcuts.js` the one list of shortcuts a person can change.
+
+- **Record `event.code`, never `event.key`.** Wayfire compares physical keys and knows them by their evdev names (`KEY_LEFT`, not `KEY_ARROWLEFT`). Use `ShortcutRecorder`, which also follows the Super key: WebKitGTK reports `metaKey: false` while Super is held, so a page shortcut with Super never runs and belongs in the compositor (`scripts/check-text-field-keys.mjs` refuses one). For the Super key itself use `isSuperKey(event)`.
+- **Show keys with `keysOf(value, letters)`.** `letters` (from `getGlobalShortcuts`, on the server `service.keyboardLetters()`) says what is printed on the person's own keyboard; pass it to `normalizeShortcut` and `appMenuKeys` too.
+- **Change one with `OSConfigurationRpc.setShortcut`.** It refuses keys in use (also a plugin's default from Wayfire's metadata), saves the choice as `bindings` in the `keyboard` settings, writes only that option and reads it back. Nothing else writes these options.
+- **A new shortcut** gets its default in both shipped `wayfire.ini` files, an entry in `GLOBAL_SHORTCUTS` when a person may change it, and a name in `ShortcutNames.js`. A key a plugin binds in code goes into `PLUGIN_DEFAULTS`; a test compares that list with the plugin sources.
+- **Only the Settings window can hold the shortcuts back** while it records (`[shortcuts-inhibit]` in `wayfire.ini`, the `record-shortcut` action of `AppMageWindow`).
+
+`system-ui-server/tests/compositor/global-shortcuts/run.sh` presses every key in the real Wayfire and WebKit.
+
+Monitors, pointer, animations, workspaces and power live in the same `wayfire.ini`. The session server changes it only with `changeWayfireIni(service, user, (text) => newText)` from `src/server/desktop/WayfireIni.js`: it reads, changes and writes under one lock, so two settings saved at once both stay, and puts a whole new file in place, so a full disk leaves the old one. Do slow work, such as running a command, before the call. Pass `{ always: true }` only when Wayfire has to read an unchanged file again. `scripts/check-wayfire-ini-writer.mjs` (build, `just sync`) fails on any other write from server code.
+
+The programs that prepare the file at sign-in (`mkosi.extra/usr/lib/appmage/`) can run while the session server does. Both take the kernel's lock on `~/.config/.wayfire.ini.lock` (`flock`) from the read to the write. A program waits at most two seconds and then goes on without it, so a stuck one never holds up a sign-in; root does not take it, because the person owns the folder. The same check fails on a program in `mkosi.extra` that names the file and does not take the lock.
+
+#### Failures reach the person
+
+- **Not known is not empty.** Never turn a failed read into `[]`, a default or a made-up value. In Settings, leave a page's
+  main read uncaught: the shell shows the page of `SettingsReadGuard.js` with Try again.
+- **An action says when it failed**, in a translated sentence, without the raw error. Settings pages use `attempt()`
+  (`panels/helpers/panelProblems.js`). Whatever opens an app or a file from the desktop uses `openOrTell()`
+  (`desktop-shell/src/client/OpenFailure.js`): the launcher or menu is already closed, so it is a notification.
+- **A control that changes nothing is removed**, not shown until somebody builds it.
 
 ### Visual Shell Contract
 
@@ -403,6 +473,24 @@ The framework `TranslationManager` owns document `lang` and `dir`. Layouts and s
 - propagate system locale (`LANG`, `LANGUAGE`, `LC_MESSAGES`) via `systemctl --user set-environment` and `~/.config/environment.d/10-locale.conf` to native processes and WebKit WebViews;
 - test at least one LTR locale and one RTL locale.
 
+### Text direction
+
+The layout follows the interface's language, and each text follows its own content. In Arabic `- milk`, `/home/user`, `+1 202 555 0123` and `5 files` keep their order instead of showing as `milk -`. The shared code does most of it (`core/TextDirection.js`, installed by `ApplicationClient`, and rules in `framework-base.css`):
+
+| Text | What happens | What an app does |
+|---|---|---|
+| Text fields and editors | each paragraph by its first letter; a number from left to right | nothing |
+| A name, path or number in a sentence | `t("… {name}", { name })` keeps the value in its own order | use a placeholder, never join strings |
+| A single text, such as a file name or an address in a list | marked when it needs it; it stays on the side where the layout puts it | give the text an element of its own, not beside an icon or another text |
+| What a person wrote in several paragraphs: a message, a note | each paragraph by its first letter | class `os-own-text` |
+| Code, key names, terminals (`pre`, `code`, `kbd`) | from left to right | nothing |
+
+- **Do not set `direction` or `dir="rtl"`** on a text because the interface is Arabic.
+- **A range** such as `10:00 – 11:00` or `5 - 10` is read in the language's direction and is left alone.
+- **A sentence value can hold two invisible signs** in Arabic. Do not take a file name or a path from a translated sentence.
+
+`system-ui-server/tests/browser/text-direction/run.sh` measures the order on screen in WebKit.
+
 CSS logical properties map layout to writing mode and direction rather than physical sides ([MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_logical_properties_and_values)).
 
 ## Theme Contract
@@ -429,6 +517,14 @@ measure inside larger resizable windows. Their keypad or control matrix must
 not stretch indefinitely with the viewport. Secondary panes become overlays
 at narrow widths, and document-only chrome such as tabs is disabled when the
 application has no document collection.
+
+## Keyboard And Screen Reader Contract
+
+- Everything that the pointer can do works from the keyboard, and the place of the keyboard focus is always visible.
+  An inline `outline: none` takes the ring away and no style sheet can put it back, so markup never has one.
+- A button that shows only a picture has a name: a static `aria-label` with the same words in
+  `data-i18n-aria-label`, or a translated `aria-label` or `title`.
+- `scripts/check-client-controls.mjs` (build, `just sync` and `scripts/test-all.sh`) fails on both. It has no exceptions.
 
 ## Super App Composition Contract
 

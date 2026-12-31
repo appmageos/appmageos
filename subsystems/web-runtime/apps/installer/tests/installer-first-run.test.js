@@ -324,14 +324,30 @@ test("the USB drive's Review says exactly what happens: a new account there, the
   assert.doesNotMatch(app.renderReviewStep(), /installer-keep-files-left/);
 });
 
+/** The key screen opened and closed with Hide. */
+async function looked(app) {
+  const old = globalThis.document, pressed = new Map();
+  const node = sel => ({ sel, addEventListener(type, run) { if (type === "click") pressed.set(sel, run); }, focus() {}, remove() {}, setAttribute() {}, appendChild() {}, querySelectorAll: () => [], hidden: false });
+  const root = { innerHTML: "", activeElement: null, querySelector: node, querySelectorAll: () => [], appendChild() {}, addEventListener() {} };
+  globalThis.document = { activeElement: null, body: { appendChild() {} }, addEventListener() {}, removeEventListener() {}, createElement: () => ({ ...node("host"), attachShadow: () => root }) };
+  try {
+    const shown = app.showRecoveryKey(app.plan);
+    for (let i = 0; i < 20 && !pressed.has('[data-act="done"]'); i += 1) await new Promise(resolve => setImmediate(resolve));
+    pressed.get('[data-act="done"]')();
+    await shown;
+  } finally { globalThis.document = old; }
+}
+
 test("a re-plan names the plan it replaces, so the daemon keeps its recovery key; a changed key is said only to someone who saw the earlier one", async t => {
   const { app } = fixture(t);
   app.rpc = async () => SIGNED_IN;
   await app.loadAccount();
   reviewing(app);
   const calls = [];
-  let next = { recoveryKeyChanged: false };
+  const KEYS = ["cbfhrcvn", "dbfhrcvn", "ebfhrcvn"].map(first => `${first}-hdbrjjgf-ldglbvfe-dfjtbhul-ihtvcrdr-lhlbgjlj-ntgkuvtu-gcdthufe`);
+  let next = { recoveryKeyChanged: false }, key = KEYS[0];
   app.rpc = async (method, params) => {
+    if (method === "RecoveryKeyRpc.take") return { recoveryKey: key };
     if (!method.startsWith("InstallerRpc.")) return null; // the key's reveal is not this test's
     calls.push({ method, params });
     return { id: `plan-${calls.length}`, target: { size: 256e9 }, recoveryKey: { revealId: `r${calls.length}` }, ...next };
@@ -343,21 +359,20 @@ test("a re-plan names the plan it replaces, so the daemon keeps its recovery key
   assert.ok(!JSON.stringify(calls[1].params).includes("r1"), "only the plan id goes back, never the key or its reveal id");
   assert.doesNotMatch(app.renderReviewStep(), /installer-recovery-key-changed/);
   // Another drive, a new key, but the earlier one was never shown: nothing to say.
-  next = { recoveryKeyChanged: true };
+  next = { recoveryKeyChanged: true }; key = KEYS[1];
   await app.changeCarry("settings", true);
   assert.equal(calls[2].params.profile.previousPlan, "plan-2");
   assert.doesNotMatch(app.renderReviewStep(), /installer-recovery-key-changed|Your recovery key changed/);
   // Shown (and so maybe saved to a USB drive), then a new key: Review says the earlier one won't work.
-  app.holdRecoveryKey = async () => true;
-  await app.showRecoveryKey(app.plan);
-  next = { recoveryKeyChanged: true };
+  await looked(app);
+  next = { recoveryKeyChanged: true }; key = KEYS[2];
   await app.changeCarry("settings", false);
   assert.match(app.renderReviewStep(), /data-testid="installer-recovery-key-row"[\s\S]*data-testid="installer-recovery-key-changed"[^>]*>[\s\S]*Your recovery key changed — the earlier one won't work\./);
   // A key-keeping re-plan leaves the notice; looking at the new key ends it.
   next = { recoveryKeyChanged: false };
   await app.changeCarry("settings", true);
   assert.match(app.renderReviewStep(), /installer-recovery-key-changed/);
-  await app.showRecoveryKey(app.plan);
+  await looked(app);
   assert.doesNotMatch(app.renderReviewStep(), /installer-recovery-key-changed/);
   // A refused re-plan keeps the lineage: the next one still names the last plan made.
   app.rpc = async () => { throw Object.assign(new Error("x"), { code: "TARGET_TOO_SMALL" }); };

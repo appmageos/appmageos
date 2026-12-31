@@ -4,6 +4,7 @@ After=appmage-dbus-server.service
 
 [Service]
 Type=exec
+# runs-as-root: the job is a record Root1 wrote after its checks; it takes no other requests
 ExecStart=/usr/lib/appmage/appmage-job-worker %i
 ExecStopPost=/usr/lib/appmage/appmage-job-ended %i
 Restart=no

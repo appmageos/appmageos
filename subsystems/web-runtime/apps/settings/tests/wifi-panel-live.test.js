@@ -4,9 +4,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { ownGlobals } from "./helpers/own-globals.js";
 
-globalThis.window ??= globalThis;
-globalThis.document ??= { activeElement: null };
+ownGlobals({ window: globalThis, document: { activeElement: null } });
 const { default: WifiPanel } = await import("../src/client/components/panels/WifiPanel.js");
 
 const fill = (key, values = {}) => String(key).replace(/\{(\w+)\}/gu, (_m, name) => values[name] ?? "");
@@ -70,5 +70,16 @@ test("a connected network is ticked from the state, not from a stale scan", asyn
   await panel.render(shell, container);
   assert.match(container.innerHTML, /settings-network-row connected\s+" data-ssid="Home"/u);
   assert.doesNotMatch(container.innerHTML, /settings-network-row connected\s+" data-ssid="Cafe"/u);
+  panel.destroy();
+});
+
+test("a Wi-Fi state that could not be read is not shown as no adapter or Wi-Fi off", async () => {
+  const shell = fakeShell([{}]);
+  shell.rpc = async () => { throw new Error("socket closed"); };
+  const panel = new WifiPanel();
+  const container = fakeContainer();
+  await panel.render(shell, container);
+  assert.match(container.innerHTML, /The Wi-Fi networks could not be read\. Try again\./u);
+  assert.doesNotMatch(container.innerHTML, /No wireless adapter detected|Wi-Fi is turned off/u);
   panel.destroy();
 });

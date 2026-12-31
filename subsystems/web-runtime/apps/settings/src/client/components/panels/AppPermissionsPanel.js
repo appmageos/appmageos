@@ -1,3 +1,4 @@
+import { attempt } from "./helpers/panelProblems.js";
 // What each installed app may do (Settings > Apps > App permissions).
 // Lists the permissions each installed app asked for, which you granted, and lets you take one
 // back (it applies to the app's next call) or grant one it asked for. Files and folders you
@@ -19,17 +20,14 @@ export default class AppPermissionsPanel {
   async render(shell, container) {
     this.shell = shell;
     this.container = container;
-    let apps = [];
-    try {
-      apps = (await shell.rpc("AppPermissionsRpc.listApps", {}))?.apps || [];
-    } catch (error) {
-      this.log.warn("Could not read app permissions", error);
-    }
+    const apps = (await shell.rpc("AppPermissionsRpc.listApps", {}))?.apps || [];
     const t = (key, values) => shell.t(key, values);
     const el = (tag, className, text) => {
       const node = document.createElement(tag);
       if (className) node.className = className;
-      if (text !== undefined) node.textContent = text;
+      const written = text && typeof text === "object"; // { name }: an app's own words, never translated
+      if (written) node.setAttribute("data-i18n-skip", "");
+      if (text !== undefined) node.textContent = written ? text.name ?? "" : text;
       return node;
     };
     const group = el("div", "settings-group glass");
@@ -39,7 +37,7 @@ export default class AppPermissionsPanel {
     for (const app of apps) {
       const card = el("section", "app-permissions-app");
       card.dataset.appId = app.appId;
-      card.append(el("h4", "app-permissions-name", app.name || app.appId));
+      card.append(el("h4", "app-permissions-name", { name: app.name || app.appId }));
       card.append(el("small", "app-permissions-id", app.appId));
       if (!app.permissions.length) card.append(el("p", "settings-hint", t("Asks for nothing.")));
       for (const permission of app.permissions) {
@@ -85,14 +83,11 @@ export default class AppPermissionsPanel {
     const group = el("div", "settings-group glass site-permissions");
     group.append(el("h3", "group-title", t("Websites")));
     group.append(el("p", "settings-hint", t("What websites may use, in app windows and in the Browser. Remove an answer and the site asks again.")));
-    let entries = [];
-    let place = null;
-    try {
-      entries = (await shell.rpc("SitePermissionsRpc.list", {}))?.entries || [];
-      place = await shell.rpc("SitePermissionsRpc.location", {});
-    } catch (error) {
-      this.log.warn("Could not read site permissions", error);
-    }
+    const entries = (await shell.rpc("SitePermissionsRpc.list", {}))?.entries || [];
+    const place = await shell.rpc("SitePermissionsRpc.location", {}).catch((error) => {
+      this.log.warn("Could not read which place sites get", { error: error?.message });
+      return null;
+    });
     if (place?.ok && place.source === "timezone") {
       group.append(el("p", "settings-hint site-permissions-location", t("Sites you allow to know your location get the place of your time zone ({place}), not your exact position.", { place: place.label })));
     }
@@ -165,20 +160,14 @@ export default class AppPermissionsPanel {
   }
 
   async forgetSite(entry) {
-    try {
-      await this.shell.rpc("SitePermissionsRpc.forget", { appId: entry.appId, origin: entry.origin, kind: entry.kind });
-    } catch (error) {
-      this.log.warn("Could not remove a site permission", error);
-    }
+    await attempt(this.shell, this.shell.t("The answer was not removed. The site may still use it. Try again."),
+      () => this.shell.rpc("SitePermissionsRpc.forget", { appId: entry.appId, origin: entry.origin, kind: entry.kind }));
     await this.render(this.shell, this.container);
   }
 
   async forgetBrowserSite(origin, kind) {
-    try {
-      AppPermissionsPanel.forgetBrowserDecision(origin, kind);
-    } catch (error) {
-      this.log.warn("Could not remove a Browser site permission", error);
-    }
+    await attempt(this.shell, this.shell.t("The answer was not removed. The site may still use it. Try again."),
+      async () => AppPermissionsPanel.forgetBrowserDecision(origin, kind));
     await this.render(this.shell, this.container);
   }
 
@@ -186,20 +175,15 @@ export default class AppPermissionsPanel {
   async save() {}
 
   async forgetFile(appId, filePath) {
-    try {
-      await this.shell.rpc("AppPermissionsRpc.forgetFile", { appId, path: filePath });
-    } catch (error) {
-      this.log.warn("Could not remove a picked file", error);
-    }
+    await attempt(this.shell, this.shell.t("The file was not removed. The app may still open it. Try again."),
+      () => this.shell.rpc("AppPermissionsRpc.forgetFile", { appId, path: filePath }));
     await this.render(this.shell, this.container);
   }
 
   async change(appId, permission, action) {
-    try {
-      await this.shell.rpc(action === "revoke" ? "AppPermissionsRpc.revoke" : "AppPermissionsRpc.grant", { appId, permission });
-    } catch (error) {
-      this.log.warn("Could not change an app permission", error);
-    }
+    const revoke = action === "revoke";
+    await attempt(this.shell, this.shell.t(revoke ? "The permission was not taken away. The app still has it. Try again." : "The permission was not given. Try again."),
+      () => this.shell.rpc(revoke ? "AppPermissionsRpc.revoke" : "AppPermissionsRpc.grant", { appId, permission }));
     await this.render(this.shell, this.container);
   }
 }

@@ -27,7 +27,7 @@ function fixture(accountCount = 1) {
   const services = { UserAccountService: userAccounts, UnifiedContactsService: null, OSNotificationService: { addNotification: async value => value }, AIAgentService: null };
   const appServer = { io, getService: name => services[name] || null };
   const commands = [];
-  const control = { connect: async handler => { control.handler = handler; }, disconnect() {}, invoke: async command => { commands.push(command); return command === "reginfo" ? "1000 registered 200 OK" : (command.startsWith("dialdir ") ? "call uri: sip:peer@example.test call id: native-call-1" : "ok"); } };
+  const control = { connect: async handler => { control.handler = handler; }, disconnect() {}, invoke: async command => { commands.push(command); return command === "reginfo" ? "1000 registered 200 OK" : (command.startsWith("dialdir ") ? "call uri: sip:peer@example.test call id: native-call-1" : command.startsWith("appmage_mute ") ? `microphone ${command.endsWith(" on") ? "off" : "on"}` : "ok"); } };
   const history = [];
   const database = { init: async () => {}, close() {}, saveCall: call => history.unshift({ ...call }), history: ({ limit = 100, offset = 0 } = {}) => ({ total: history.length, calls: history.slice(offset, offset + limit) }), clear: () => { history.length = 0; } };
   // A fixed weekday afternoon (13:00 US Eastern): the Assistant's calls are checked against the
@@ -202,6 +202,17 @@ test("a number written with spaces, dashes or brackets is dialled as its digits"
   assert.equal(commands.at(-1), "dialdir sip:alice@pbx.example.test;transport=tls audio=sendrecv video=inactive cuser=1000");
 });
 
+test("a call is transferred to an extension at its own server", async () => {
+  const { service, commands } = fixture(1);
+  service.userAccounts = await service.appServer.getService("UserAccountService");
+  const { callId } = await service.dial({ target: "+12025550147", accountId: "account-0" });
+  const native = service.getCall(callId).baresipCallId;
+  await service.transfer(callId, "1004");
+  assert.equal(commands.at(-1), `appmage_transfer ${native} sip:1004@pbx.example.test`);
+  await service.transfer(callId, "sip:anna@office.example.test");
+  assert.equal(commands.at(-1), `appmage_transfer ${native} sip:anna@office.example.test`);
+});
+
 test("a close event with a missing or changed native id terminates the matching active UI leg", async () => {
   const { service } = fixture(1);
   service.userAccounts = await service.appServer.getService("UserAccountService");
@@ -279,6 +290,110 @@ test("canonical UI snapshots are sequenced and atomic call waiting operations ta
   assert.equal(snapshots.at(-1).calls.length, 2);
 });
 
+test("a call stays on hold when the engine reports on it while it is being held", async () => {
+  const { service, control } = fixture(1);
+  service.userAccounts = service.appServer.getService("UserAccountService");
+  const callId = "11111111-1111-4111-8111-111111111111";
+  const report = () => service._handleBaresipEvent({ type: "CALL_LOCAL_SDP", payload: { id: "native", direction: "outgoing", peeruri: "sip:700@pbx.example.test" } });
+  service.baresipCallIds.set("native", callId);
+  service.calls.set(callId, { callId, baresipCallId: "native", state: "ESTABLISHED", direction: "outgoing", accountId: "account-0", held: false, muted: false });
+  control.invoke = async command => { if (/_(hold|resume) /u.test(command)) await report(); return ""; };
+  await service.hold(callId);
+  assert.deepEqual([service.getCall(callId).state, service.getCall(callId).held], ["HELD", true]);
+  await service.resume(callId);
+  assert.deepEqual([service.getCall(callId).state, service.getCall(callId).held], ["ESTABLISHED", false]);
+  // The report began before the hold and ends after it.
+  let found;
+  service._resolveContact = () => new Promise(resolve => { found = resolve; });
+  control.invoke = async () => "";
+  const late = report();
+  await service.hold(callId);
+  found(null);
+  await late;
+  assert.equal(service.getCall(callId).state, "HELD");
+});
+
+test("a waiting voicemail reaches the open Phone window with the state", async () => {
+  const { service, io } = fixture(1);
+  service.userAccounts = service.appServer.getService("UserAccountService");
+  service._findAccountId = () => "account-0";
+  await service._handleBaresipEvent({ type: "MWI_NOTIFY", payload: { accountaor: "sip:1000@pbx.example.test", param: "Messages-Waiting: yes\nVoice-Message: 1/0 (0/0)" } });
+  const state = io.events.filter(event => event.name === "voip-state-changed").at(-1).payload;
+  assert.deepEqual(state.voicemail.map(({ accountId, newMessages }) => [accountId, newMessages]), [["account-0", 1]]);
+});
+
+test("one call read alone says the same as in the list, also that its microphone is off", async () => {
+  const { service } = fixture(1);
+  const callId = "11111111-1111-4111-8111-111111111111";
+  service.calls.set(callId, { callId, baresipCallId: "native", state: "ESTABLISHED", accountId: "account-0", held: false, muted: false });
+  await service.setMuted(callId, true);
+  assert.equal(service.getCall(callId).muted, true);
+  assert.deepEqual(service.getCall(callId), service.listCalls()[0]);
+  await service.setMuted(callId, false);
+  assert.equal(service.getCall(callId).muted, false);
+  assert.equal(service.getCall("22222222-2222-4222-8222-222222222222"), null);
+});
+
+test("muting belongs to the call: another one starts with the microphone on, and going back finds the first as it was left", async () => {
+  const { service, commands, control } = fixture(1);
+  service.userAccounts = service.appServer.getService("UserAccountService");
+  // The engine as it is: a microphone switch for each call, and a bare "mute" flips the call it has selected.
+  const engine = { mics: new Map([["n1", false], ["n2", false], ["n3", false]]), selected: "n1" };
+  const invoke = control.invoke;
+  control.invoke = async (command) => {
+    const [name, id, value] = command.split(" ");
+    if (name === "appmage_mute") engine.mics.set(id, value === "on");
+    if (name === "mute") engine.mics.set(engine.selected, !engine.mics.get(engine.selected));
+    if (["appmage_answer", "appmage_resume"].includes(name)) engine.selected = id;
+    return invoke(command);
+  };
+  const [first, second, third] = ["1", "2", "3"].map((digit) => `${digit.repeat(8)}-1111-4111-8111-111111111111`);
+  const add = (callId, native, state) => { service.calls.set(callId, { callId, baresipCallId: native, state, direction: "incoming", peerUri: `sip:${native}@pbx.example.test`, accountId: "account-0", held: false, muted: false }); service.baresipCallIds.set(native, callId); };
+  const answered = (native) => service._handleBaresipEvent({ type: "CALL_ESTABLISHED", payload: { id: native, direction: "incoming", accountaor: "sip:1000@pbx.example.test", peeruri: `sip:${native}@pbx.example.test` } });
+  const truth = (callId, native, muted, when) => { assert.equal(service.getCall(callId).muted, muted, `${when}: the button`); assert.equal(engine.mics.get(native), muted, `${when}: the microphone`); };
+  add(first, "n1", "ESTABLISHED");
+  await service.setMuted(first, true);
+  truth(first, "n1", true, "the first is muted");
+  add(second, "n2", "INCOMING");
+  await service.holdAndAnswer(first, second);
+  await answered("n2");
+  truth(second, "n2", false, "a second call taken meanwhile");
+  await service.swapCalls(second, first);
+  truth(first, "n1", true, "back to the first");
+  await service.setMuted(first, false);
+  truth(first, "n1", false, "the first is heard again");
+  await service.setMuted(first, true);
+  await service.endAndAnswer(first, second).catch(() => {});
+  add(third, "n3", "ESTABLISHED");
+  truth(third, "n3", false, "a new call");
+  assert.ok(!commands.includes("mute"), "the engine's toggle is never used");
+});
+
+test("a microphone the engine did not change is not said to be off", async () => {
+  const { service, control } = fixture(1);
+  const callId = "11111111-1111-4111-8111-111111111111";
+  service.calls.set(callId, { callId, baresipCallId: "native", state: "ESTABLISHED", accountId: "account-0", held: false, muted: false });
+  for (const invoke of [async () => "command not found (appmage_mute)", async () => "", async () => { throw new Error("no bus"); }]) {
+    control.invoke = invoke;
+    await assert.rejects(service.setMuted(callId, true));
+    assert.equal(service.getCall(callId).muted, false);
+  }
+});
+
+test("a call whose transfer failed is the person's call again, and a held one is still held", async () => {
+  const { service } = fixture(1);
+  service.userAccounts = service.appServer.getService("UserAccountService");
+  const callId = "11111111-1111-4111-8111-111111111111";
+  for (const held of [false, true]) {
+    service.calls.set(callId, { callId, baresipCallId: "native", state: held ? "HELD" : "ESTABLISHED", direction: "incoming", peerUri: "sip:+12025550111@pbx.example.test", accountId: "account-0", held, muted: false });
+    service.baresipCallIds.set("native", callId);
+    await service.transfer(callId, "799");
+    assert.equal(service.getCall(callId).state, "TRANSFERRING");
+    await service._handleBaresipEvent({ type: "TRANSFER_FAILED", payload: { id: "native", direction: "incoming", accountaor: "sip:1000@pbx.example.test", peeruri: "sip:+12025550111@pbx.example.test", param: "404 Not Found" } });
+    assert.equal(service.getCall(callId).state, held ? "HELD" : "ESTABLISHED");
+  }
+});
+
 test("an unanswered inbound call becomes missed and creates a durable callback notification", async () => {
   const { service } = fixture(1);
   service.userAccounts = service.appServer.getService("UserAccountService");
@@ -290,6 +405,7 @@ test("an unanswered inbound call becomes missed and creates a durable callback n
   const call = service.listCalls()[0];
   assert.equal(call.disposition, "missed");
   const missed = notifications.find(item => item.category === "missed-call");
+  assert.deepEqual([missed.title, missed.text], ["Missed call from +15550100", "+15550100"], "the number, not the address on the line's server");
   assert.equal(missed.persistent, true);
   assert.equal(missed.actions[0].rpc, "VoipRpc.dial");
   assert.equal(missed.actions[0].params.accountId, "account-0");
@@ -438,4 +554,32 @@ test("remote close bypasses contact lookup and clears UI on the native event", a
 
   assert.equal(service.calls.get("active-call").state, "ENDED");
   assert.equal(service.getUiState().calls.length, 0);
+});
+
+test("a call is deleted only once it has ended, and what is still being written about it is dropped", async () => {
+  const { service, io } = fixture();
+  const outcomes = [], deleted = [], counted = [];
+  service.database = { ...service.database, deleteCall: async callId => { if (callId === "unknown") return false; deleted.push(callId); return true; }, saveOutcome: async outcome => { outcomes.push(outcome.callId); }, saveUsage: async usage => { counted.push([usage.callId, usage.direction, usage.normalizedPeer, "transcript" in usage].join()); }, clear: async () => {} };
+  service.calls.set("live", { callId: "live", state: "ESTABLISHED", direction: "outgoing" });
+  await assert.rejects(service.deleteCall("live"), { code: "CALL_ACTIVE" });
+  await assert.rejects(service.deleteCall("unknown"), { code: "TARGET_NOT_FOUND" });
+  const ended = callId => ({ callId, state: "ENDED", direction: "outgoing", normalizedTarget: "+12025550147", createdAt: "2026-12-14T18:00:00Z", endedAt: "2026-12-14T18:01:00Z", transcript: [] });
+  for (const callId of ["gone", "cleared", "kept"]) service.calls.set(callId, ended(callId));
+  await service.deleteCall("gone");
+  assert.deepEqual(deleted, ["gone"]);
+  assert.ok(io.events.some(({ name, payload }) => name === "voip-state-changed" && payload.reason === "history-changed"));
+  service._recordAssistantCallNow(service.calls.get("gone"));
+  service.calls.delete("kept");
+  await service.clearHistory();
+  service._recordAssistantCallNow(service.calls.get("cleared"));
+  service._recordAssistantCallNow(ended("kept"));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(outcomes, ["kept"]);
+  assert.deepEqual(counted, ["gone,outgoing,+12025550147,false", "cleared,outgoing,+12025550147,false"], "the Assistant's minutes and the call to this number still count, without what was said");
+});
+
+test("the engine lets go of a call that is ended", () => {
+  const source = fs.readFileSync(new URL("../../../voip-module/appmage_voip.c", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//gu, "");
+  assert.match(source, /"hangup"\)\) \{ ua_hangup\(/u);
+  assert.doesNotMatch(source, /\bcall_hangup\(/u, "it keeps the call; after eight of them no call is possible (tests/live/calls.live.mjs places more)");
 });

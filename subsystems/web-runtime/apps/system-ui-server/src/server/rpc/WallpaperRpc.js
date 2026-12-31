@@ -9,7 +9,7 @@ export default class WallpaperRpc extends BaseRpc {
     }
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], risk: "read", permission: "system-only", loginScreen: true,
     description: "Get the current desktop and login wallpapers.",
     schema: z.object({}).optional()
   })
@@ -18,7 +18,7 @@ export default class WallpaperRpc extends BaseRpc {
     return await service.getWallpapers(context);
   }
 
-  @rpcMethod({ destinations: { config: "fetch" }, permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], destinations: { config: "fetch" }, permission: "system-only",
     description: "Save background configuration for desktop or login targets.",
     schema: z.object({
       target: z.enum(["desktop", "login"]),
@@ -61,7 +61,7 @@ export default class WallpaperRpc extends BaseRpc {
     return await service.findWallpapers(user, { match: params?.match || "", online: params?.online === true, limit: params?.limit || 24 });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ risk: "privileged", permission: "system-only",
     description: "Change the login screen background now: switches to the next picture, no arguments needed. Needs an administrator's approval.",
     schema: z.object({}).optional()
   })

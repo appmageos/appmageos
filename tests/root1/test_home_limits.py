@@ -2,8 +2,10 @@
 btrfs simple quotas only. Root1 never turns full qgroups on and refuses a limit when they are on."""
 from __future__ import annotations
 
+import contextlib
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import types
@@ -60,6 +62,8 @@ class FakeBtrfs:
             if self.enable_ok:
                 self.set_mode("squota" if "--simple" in args else "qgroup")
             return types.SimpleNamespace(returncode=0 if self.enable_ok else 1, stdout="", stderr="")
+        if args[:3] == ["btrfs", "qgroup", "limit"]:
+            return types.SimpleNamespace(returncode=0 if self.enable_ok else 1, stdout="", stderr="")
         raise AssertionError(args)
 
 
@@ -71,6 +75,23 @@ class HomeQuotaTests(unittest.TestCase):
             btrfs.set_mode(value)
             self.assertEqual(home_quota.mode(run=btrfs, sysfs=str(btrfs.sysfs)), value)
         self.assertEqual(home_quota.mode(run=FakeBtrfs(self, fstype="ext4"), sysfs=str(btrfs.sysfs)), "off")
+
+    def test_a_mode_that_cannot_be_read_is_not_called_off(self):
+        btrfs = FakeBtrfs(self, mode="squota")
+        file = btrfs.sysfs / UUID / "qgroups/mode"
+        file.unlink()
+        file.mkdir()   # reading it is an error, for root too
+        silent = lambda args, timeout: types.SimpleNamespace(returncode=1, stdout="", stderr="")  # noqa: E731
+
+        def hangs(args, timeout):
+            raise subprocess.TimeoutExpired(args, timeout)
+        for run in (btrfs, silent, hangs):
+            with self.assertLogs(home_quota.LOG, "WARNING"):
+                self.assertEqual(home_quota.mode(run=run, sysfs=str(btrfs.sysfs)), "unknown")
+            with self.assertLogs(home_quota.LOG, "WARNING"), self.assertRaises(FakeDBusException) as refused:
+                home_quota.ensure_simple("/var", run=run, sysfs=str(btrfs.sysfs))
+            self.assertEqual(error_name(refused.exception), "org.appmage.Root1.Error.HomeLimitsUnavailable")
+        self.assertFalse(any(c[0] == "btrfs" for c in btrfs.calls))
 
     def test_quotas_off_are_turned_on_as_simple_quotas(self):
         btrfs = FakeBtrfs(self)
@@ -91,20 +112,44 @@ class HomeQuotaTests(unittest.TestCase):
                              "full qgroups are never turned on")
 
 
+    def test_a_limit_is_set_and_taken_away_on_the_subvolume(self):
+        btrfs = FakeBtrfs(self)
+        home_quota.limit("/home/meera.homedir", 5 * GIB, run=btrfs)
+        home_quota.limit("/home/meera.homedir", None, run=btrfs)
+        self.assertEqual(btrfs.calls, [["btrfs", "qgroup", "limit", str(5 * GIB), "/home/meera.homedir"],
+                                       ["btrfs", "qgroup", "limit", "none", "/home/meera.homedir"]])
+        with self.assertRaises(FakeDBusException):
+            home_quota.limit("/home/meera.homedir", None, run=FakeBtrfs(self, enable_ok=False))
+
+    def test_a_file_system_that_does_not_answer_is_told_soon(self):
+        waits = []
+
+        def hangs(args, timeout):
+            waits.append(timeout)
+            raise subprocess.TimeoutExpired(args, timeout)
+        with self.assertRaises(FakeDBusException) as refused:
+            home_quota.limit("/home/meera.homedir", 5 * GIB, run=hangs)
+        self.assertEqual(error_name(refused.exception), "org.appmage.Root1.Error.HomeLimitsUnavailable")
+        self.assertLessEqual(max(waits), 20, "Settings waits for the answer")
+
+
 class SetHomeLimitTests(unittest.TestCase):
     def _ops(self, record=None):
         service = mock.Mock()
         service.sender_uid.return_value = 1000
         ops = users.UserOperations(service=service)
+        ops.account_change = contextlib.nullcontext  # the lock: test_last_administrator.py
         self.calls = []
 
         def run(args, *, input_text=None, timeout=120, check=True):
             self.calls.append((list(args), input_text))
             return types.SimpleNamespace(returncode=0, stdout="", stderr="")
-        self.quota = mock.Mock()
-        patches = [mock.patch.object(ops, "run", side_effect=run),
+        self.quota, self.records = mock.Mock(), []
+        patches = [mock.patch.object(ops, "update_record", side_effect=lambda name, new: self.records.append((name, new))),
+                   mock.patch.object(ops, "run", side_effect=run),
                    mock.patch.object(ops, "existing_record",
                                      return_value=record if record is not None else {"userName": "meera", "storage": "subvolume"})]
+        patches.append(mock.patch.object(ops, "inspect_record", side_effect=lambda name: dict(ops.existing_record(name))))
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -113,8 +158,9 @@ class SetHomeLimitTests(unittest.TestCase):
     def limit(self, ops, value, user="meera"):
         return ops.set_home_limit(user, json.dumps({"bytes": value}), ":1.5", quota=self.quota)
 
-    def homectl(self):
-        return [args for args, _ in self.calls if args[0] == "homectl"]
+    def sizes(self):
+        """The limits that btrfs got, and those that were written into the record."""
+        return ([call.args for call in self.quota.limit.call_args_list], [new.get("diskSize") for _name, new in self.records])
 
     def test_admin_action_and_rounded_down_to_whole_gb(self):
         ops, service = self._ops()
@@ -124,14 +170,44 @@ class SetHomeLimitTests(unittest.TestCase):
                          {"diskSize": 20 * GIB})
         self.assertEqual(root.asked, [("org.appmage.users.home-limit", True)])
         self.quota.ensure_simple.assert_called_once_with("/var")
-        self.assertEqual(self.homectl(), [["homectl", "update", "meera", "--no-ask-password", f"--disk-size={20 * GIB}"]])
-        self.assertTrue(all(inp is None for _args, inp in self.calls), "no password, nothing on stdin")
+        home = pathlib.Path("/home/meera.homedir")
+        self.assertEqual(self.sizes(), ([(home, 20 * GIB)], [20 * GIB]))
+        self.assertEqual(self.calls, [], "homectl update wants the person's password: homed is not asked for a new size")
 
     def test_null_clears_the_limit(self):
-        ops, _ = self._ops()
+        ops, _ = self._ops({"userName": "meera", "storage": "subvolume", "diskSize": 20 * GIB})
         self.assertEqual(self.limit(ops, None), {"diskSize": None})
-        self.assertEqual(self.homectl(), [["homectl", "update", "meera", "--no-ask-password", "--disk-size="]])
+        self.assertEqual(self.sizes(), ([(pathlib.Path("/home/meera.homedir"), None)], [None]))
         self.quota.ensure_simple.assert_not_called()
+
+    def test_a_record_that_was_not_written_leaves_the_old_limit(self):
+        ops, _ = self._ops({"userName": "meera", "storage": "subvolume", "diskSize": 20 * GIB})
+        with mock.patch.object(ops, "update_record", side_effect=OSError("disk")), self.assertRaises(OSError):
+            self.limit(ops, 30 * GIB)
+        self.assertEqual([size for _home, size in self.sizes()[0]], [30 * GIB, 20 * GIB])
+
+    def test_a_limit_that_may_have_been_set_after_all_is_taken_back(self):
+        ops, _ = self._ops({"userName": "meera", "storage": "subvolume", "diskSize": 20 * GIB})
+        self.quota.limit.side_effect = [home_quota.unavailable(), None]
+        with self.assertRaises(FakeDBusException) as refused:
+            self.limit(ops, 30 * GIB)
+        self.assertEqual(error_name(refused.exception), "org.appmage.Root1.Error.HomeLimitsUnavailable")
+        self.assertEqual(([size for _home, size in self.sizes()[0]], self.sizes()[1]), ([30 * GIB, 20 * GIB], []))
+
+    def test_without_quotas_a_limit_is_taken_out_of_the_record(self):
+        ops, _ = self._ops({"userName": "meera", "storage": "subvolume", "diskSize": 20 * GIB})
+        self.quota.OFF = self.quota.mode.return_value = home_quota.OFF
+        self.quota.limit.side_effect = home_quota.unavailable()   # btrfs refuses it when quotas are off
+        self.assertEqual(self.limit(ops, None), {"diskSize": None})
+        self.assertEqual(self.sizes(), ([], [None]))
+
+    def test_a_limit_that_may_still_count_is_not_only_taken_out_of_the_record(self):
+        ops, _ = self._ops({"userName": "meera", "storage": "subvolume", "diskSize": 20 * GIB})
+        self.quota.OFF, self.quota.mode.return_value = home_quota.OFF, home_quota.UNKNOWN
+        self.quota.limit.side_effect = home_quota.unavailable()
+        with self.assertRaises(FakeDBusException):
+            self.limit(ops, None)
+        self.assertEqual(self.sizes()[1], [], "the record still says what counts")
 
     def test_refused_without_authorization(self):
         ops, _ = self._ops()
@@ -147,7 +223,22 @@ class SetHomeLimitTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(FakeDBusException) as refused:
                 self.limit(ops, bad)
             self.assertEqual(error_name(refused.exception), "org.appmage.Root1.Error.InvalidArgument")
-        self.assertEqual(self.homectl(), [])
+        self.assertEqual(self.sizes(), ([], []))
+
+    def test_a_limit_below_what_the_person_already_uses_is_refused(self):
+        record = {"userName": "meera", "storage": "subvolume", "status": {"machine": {"diskUsage": 30 * GIB}}}
+        ops, _ = self._ops(record)
+        with mock.patch.object(ops, "machine_id", return_value="machine"):
+            with self.assertRaises(FakeDBusException) as refused:
+                self.limit(ops, 29 * GIB)
+            self.assertEqual(error_name(refused.exception), "org.appmage.Root1.Error.HomeLimitBelowUse")
+            record["status"]["machine"]["diskUsage"] = 30 * GIB + GIB // 2
+            with self.assertRaises(FakeDBusException):  # it would become 30 GiB
+                self.limit(ops, 30 * GIB + GIB * 9 // 10)
+            record["status"]["machine"]["diskUsage"] = 30 * GIB
+            self.assertEqual(self.sizes(), ([], []))
+            self.assertEqual(self.limit(ops, 30 * GIB), {"diskSize": 30 * GIB})
+            self.assertEqual(self.limit(ops, None), {"diskSize": None})
 
     def test_only_subvolume_homes(self):
         for storage in ("directory", "luks", None):
@@ -156,15 +247,15 @@ class SetHomeLimitTests(unittest.TestCase):
                 with self.assertRaises(FakeDBusException) as refused:
                     self.limit(ops, 20 * GIB)
                 self.assertEqual(error_name(refused.exception), "org.appmage.Root1.Error.HomeLimitsUnavailable")
-                self.assertEqual(self.homectl(), [])
+                self.assertEqual(self.sizes(), ([], []))
 
-    def test_full_qgroups_refuse_before_homectl(self):
+    def test_full_qgroups_refuse_before_anything_changes(self):
         ops, _ = self._ops()
         self.quota.ensure_simple.side_effect = home_quota.unavailable()
         with self.assertRaises(FakeDBusException) as refused:
             self.limit(ops, 20 * GIB)
         self.assertEqual(error_name(refused.exception), "org.appmage.Root1.Error.HomeLimitsUnavailable")
-        self.assertEqual(self.homectl(), [])
+        self.assertEqual(self.sizes(), ([], []))
 
     def test_bad_username_is_refused(self):
         ops, _ = self._ops()

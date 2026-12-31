@@ -11,10 +11,14 @@ import types
 import unittest
 from unittest import mock
 
-from tests.installer_test_support import load_installer
+from tests.installer_test_support import load_installer, other_systems_allow
 
 MODULE = load_installer("appmage_installerd_gpt_backup")
 GIB = 1024**3
+
+
+def setUpModule():
+    other_systems_allow(MODULE)
 
 
 class DBusException(Exception):
@@ -110,7 +114,7 @@ class CoexistExecuteRelocatesBackupTest(unittest.TestCase):
                 mock.patch.object(MODULE, "current_appmageos_root_label", return_value="AppMageOS_0.3.0"), \
                 mock.patch.object(MODULE, "write_execution_progress"), mock.patch.object(MODULE, "clear_execution_progress"), \
                 mock.patch.object(MODULE.subprocess, "run", side_effect=run), \
-                mock.patch("pathlib.Path.mkdir"), mock.patch("pathlib.Path.write_text"), \
+                mock.patch("pathlib.Path.mkdir"), mock.patch.object(MODULE.appmage_modes, "folder"), mock.patch("pathlib.Path.write_text"), \
                 mock.patch("pathlib.Path.rmdir"), mock.patch.object(MODULE.os, "chmod"), mock.patch.object(MODULE.os, "replace"):
             MODULE.execute_coexist_install(plan, "pw")
         return calls

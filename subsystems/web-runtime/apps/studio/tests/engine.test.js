@@ -189,6 +189,24 @@ describe("Compiler", () => {
     expect(compile(s, registry, { formatId: "vertical" }).layers.find(l => l.clipId === "c1").fit).toBe("blur");
   });
 
+  test("captions typed by hand are in the caption files, once each and in order", () => {
+    const typed = (regions = []) => {
+      const s = base();
+      s.presentation.captions = { from: "none" };
+      s.presentation.regions = regions;
+      s.presentation.tracks = [s.presentation.tracks[0], { id: "words", kind: "composition", effects: [], clips: [
+        { id: "b", template: "captions", params: { text: "And\n\nback" }, at: 4, duration: 1.5, effects: [] },
+        { id: "a", template: "captions", params: { text: "To the sea" }, at: 1, duration: 2, effects: [] },
+        { id: "x", template: "title-card", params: { title: "OUR TRIP" }, at: 0, duration: 1, effects: [] },
+      ] }];
+      return compile(s, registry);
+    };
+    expect(toSrt(typed().cues)).toBe("1\n00:00:01,000 --> 00:00:03,000\nTo the sea\n\n2\n00:00:04,000 --> 00:00:05,500\nAnd back\n");
+    expect(typed().layers.filter(l => l.trackId === "captions")).toEqual([]); // drawn once, by its own clip
+    const hidden = [{ id: "r1", kind: "overlays", from: { at: 3.5 }, to: { at: 6 }, off: true }];
+    expect(typed(hidden).cues.map(c => c.text)).toEqual(["To the sea"]);
+  });
+
   test("refuses stale assets, unknown durations and empty timelines", () => {
     const s = base(); s.assets.assets[0].stale = true;
     expect(() => compile(s, registry)).toThrow(/stale/);

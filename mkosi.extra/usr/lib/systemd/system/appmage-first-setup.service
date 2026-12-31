@@ -1,0 +1,36 @@
+[Unit]
+Description=AppMageOS setup in place, with values from the program that runs this virtual machine
+Documentation=file:/usr/share/doc/appmage/architecture/design/subsystems/provisioning/installation-and-cloud-init.md
+# Only with the credential, only until the drive is marked installed, and only in a virtual machine:
+# whoever starts one decides over all of it anyway. A start without the credential is the usual live start.
+ConditionVirtualization=vm
+ConditionCredential=appmage.first-setup
+ConditionPathExists=!/var/lib/appmage/provisioning/installed.json
+Requires=dbus.service
+After=dbus.service local-fs.target appmage-live-storage-prepare.service appmage-persistent-storage.service systemd-homed.service
+# Nobody sees the live session, and the installer service doesn't work on the same drive meanwhile.
+Before=greetd.service display-manager.service appmage-installerd.service
+
+[Service]
+Type=oneshot
+# runs-as-root: partitions and fills the drive it started from, like appmage-installerd.service
+ExecStart=/usr/lib/appmage/appmage-first-setup
+ImportCredential=appmage.first-setup
+# Ends with a restart. After a failure the live session goes on, and the next start tries again from the beginning.
+TimeoutStartSec=20min
+UMask=0077
+# The same limits as appmage-installerd.service; the reasons stand there.
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/etc /var /run/appmage
+RuntimeDirectory=cryptsetup systemd/mount-root
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+PrivateTmp=yes
+PrivateDevices=no
+RestrictRealtime=yes
+SystemCallArchitectures=native
+ManagedOOMPreference=omit
+OOMScoreAdjust=-900
+OOMPolicy=continue
+# No [Install]: the link in multi-user.target.wants/ is part of the system, so a computer that updates to it has it too.

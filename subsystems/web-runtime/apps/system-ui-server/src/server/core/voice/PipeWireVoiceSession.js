@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import { joinConversation, CONVERSATION_DELETED } from "./callConversation.js";
 import { spawn as spawnProcess } from "child_process";
 import { randomUUID } from "crypto";
 import { access } from "fs/promises";
@@ -8,6 +9,7 @@ import { PlaybackLevelSchedule, PLAYBACK_FRAME_MS } from "./PlaybackLevelSchedul
 import { systemSentencePlayer } from "./SystemSentencePlayer.js";
 import { VOICE_SENTENCES } from "../../ai/systemSentences.js";
 import { serverText } from "../../desktop/serverText.js";
+import { SoundSwitches } from "../../helpers/sound-switches.js";
 
 // From handing audio to the player to hearing it, about 150 ms. Lip sync, the edge glow and the caption follow
 // the heard audio. (Earlier the voice also passed through the echo canceller's sink, one more 1024-frame
@@ -30,7 +32,7 @@ export const MAX_HOLD_MS = 300;
 // HEALTHY_MS counts as recovered, so a later restart gets the full budget again.
 const RECONNECT_DELAYS_MS = [300, 600, 1200, 2400, 3600, 4800];
 const HEALTHY_MS = 5000;
-import { Logger, childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, childEnvironment, childInput } from "../../../../../user-session-server/src/runtime-kit/index.js";
 
 const MIC_STATS_MS = 3000;
 
@@ -87,7 +89,14 @@ export class PipeWireVoiceSession extends EventEmitter {
     this.playbackRmsPeak = 0;
     this.bargeInFrames = 0;
     this.voiceVolume = 0.85;
-    this.isMicMuted = false;
+    // The computer's switches, not this conversation's own Mute (`muted`).
+    this.switches = new SoundSwitches(appServer, (now) => {
+      if (now.microphoneOff) {
+        this.engine?.clearCaptureHistory?.();
+        this._emitVoiceZero();
+      }
+      this._tellSwitches();
+    });
     this._sysControlHandler = null;
     this.spawn = spawnProcess;
   }
@@ -126,31 +135,23 @@ export class PipeWireVoiceSession extends EventEmitter {
   }
 
   async start() {
+    this._leave = await joinConversation(this.appServer, this);
     // Load Voice category volume and duck background media
     try {
       const audioEngine = await this.appServer.getService("AudioEngineService");
       if (audioEngine) {
         const cats = audioEngine.getCategoryVolumes?.() || {};
         this.voiceVolume = (cats.voice ?? 85) / 100;
-        audioEngine.duckMedia("assistant-voice", 0.25);
+        if (!this.isStopped) this._releaseDuck = audioEngine.beginVoiceDucking?.();
       }
     } catch {}
 
-    // Check system microphone mute status
-    try {
-      const systemRpc = await this.appServer.getService("SystemRpc");
-      if (systemRpc) {
-        const controls = await systemRpc.getSystemControls().catch(() => null);
-        this.isMicMuted = Boolean(controls?.isMicMuted);
-      }
-    } catch {}
+    // Whether the microphone was off before; known before it is opened below.
+    const switchesRead = this.switches.follow().read();
 
     this._sysControlHandler = (data) => {
       if (!data) return;
-      if (data.type === "micMute" || data.type === "mute") {
-        this.isMicMuted = Boolean(data.value);
-        if (this.isMicMuted) this._emitVoiceZero();
-      } else if (data.type === "categoryVolume" && data.category === "voice") {
+      if (data.type === "categoryVolume" && data.category === "voice") {
         this.voiceVolume = Math.max(0, Math.min(1.5, Number(data.value) / 100));
         if (this.playback?.pid) {
           this.spawn("wpctl", ["set-volume", "-p", String(this.playback.pid), this.voiceVolume.toFixed(2)], {
@@ -176,19 +177,40 @@ export class PipeWireVoiceSession extends EventEmitter {
       extraContext: {},
       emitTranscripts: true,
       localBargeInGate: true,
+      // Overlap capture with local startup. Only the selected local recognizer gets this history.
+      beginLocalCapture: async signal => {
+        await switchesRead;
+        if (!signal.aborted && !this.isStopped && !this.capture) this._spawnCapture();
+      },
     });
-    this._wireEngine();
-    await this.engine.start();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    const engine = this.engine;
+    if (!this.isStopped) {
+      this._wireEngine();
+      await engine.start();
+      if (!this.isStopped && !engine.localSpeech) await new Promise((resolve) => setTimeout(resolve, 300));
+    }
     // The engine reports a failed speech-recognition connect as a fatal error, which has
-    // already ended this session -- don't go on to open the microphone.
-    if (this.isStopped) throw new Error("Speech recognition could not connect");
+    // already ended this session -- don't go on to open the microphone. Ended while connecting
+    // (the screen was locked): the connection made meanwhile is closed too.
+    if (this.isStopped) {
+      this.engine = null;
+      await engine.stop();
+      throw new Error("Speech recognition could not connect");
+    }
 
-    this._spawnCapture();
+    await switchesRead;
+    const alreadyCapturing = Boolean(this.capture?.pid);
+    if (!this.capture) this._spawnCapture();
     this._spawnPlayback();
-    await Promise.all([this._awaitSpawn(this.capture, "capture"), this._awaitSpawn(this.playback, "playback")]);
+    await Promise.all([alreadyCapturing ? null : this._awaitSpawn(this.capture, "capture"), this._awaitSpawn(this.playback, "playback")]);
     this.engine.onMediaReady?.();
     this._emitStatus("listening");
+    this._tellSwitches();
+  }
+
+  /** What the pages of this conversation show: whether the computer's microphone or sound is off. */
+  _tellSwitches() {
+    if (!this.isStopped) this._emitClient("agentResponse", { type: "switches", ...this.switches.now });
   }
 
   /** Mic-path summary every MIC_STATS_MS: frames sent to STT vs held back, levels, and state. */
@@ -218,7 +240,7 @@ export class PipeWireVoiceSession extends EventEmitter {
     captureProcess.stdout.on("data", chunk => {
       // Delivered audio for a while: PipeWire is back, so a later restart gets the full retry budget.
       if (this._captureRestarts && Date.now() - startedAt > HEALTHY_MS) this._captureRestarts = 0;
-      if (this.isStopped || this.muted || this.isMicMuted) {
+      if (this.isStopped || this.muted || this.switches.microphoneOff) {
         this._emitVoiceZero();
         return;
       }
@@ -232,7 +254,7 @@ export class PipeWireVoiceSession extends EventEmitter {
       // that repeat what it just said and stops speaking for anything else (your words). Holding
       // the mic back (half duplex) lost everything said over or right after a reply, and on a
       // laptop the loudness gate to break in needed shouting.
-      this.engine?.writeAudioFrame(chunk);
+      this.engine?.writeAudioFrame(chunk, captureRms);
       if (this.captureSuppressed) return; // its own echo is not shown as the user's level
       const now = Date.now();
       if (now - this.lastCaptureLevelAt >= 50) {
@@ -295,9 +317,9 @@ export class PipeWireVoiceSession extends EventEmitter {
   }
 
   _writePlayback(pcm) {
-    if (this.isStopped || !this.playback?.stdin?.writable) return;
+    if (this.isStopped || !childInput(this.playback)?.writable) return;
     try {
-      this.playback.stdin.write(pcm, error => {
+      childInput(this.playback).write(pcm, error => {
         if (error && error.code !== "EPIPE" && !this.isStopped) {
           this.log.warn(`Voice playback write failed: ${error.message}`);
         }
@@ -337,13 +359,16 @@ export class PipeWireVoiceSession extends EventEmitter {
       this._flushPlayback();
       this._emitVoiceZero();
     });
-    this.engine.on("transcript", data => this._emitClient("agentResponse", {
-      type: "voice_transcript",
-      agentName: this.agentConfig.name,
-      speaker: data.speaker,
-      text: data.text,
-      isFinal: data.isFinal,
-    }));
+    this.engine.on("transcript", data => {
+      if (data.speaker === "user" && data.isFinal) void this._personSpoke();
+      this._emitClient("agentResponse", {
+        type: "voice_transcript",
+        agentName: this.agentConfig.name,
+        speaker: data.speaker,
+        text: data.text,
+        isFinal: data.isFinal,
+      });
+    });
     // First-time-trigger UX fix: real download/load-model progress for the STT/TTS runners
     // (CustomRealtimeVoiceEngine's own onStatus wiring), forwarded the same way every other
     // engine event above is -- see ServerVoiceClient.js's "model_status" case client-side.
@@ -474,7 +499,7 @@ export class PipeWireVoiceSession extends EventEmitter {
   _spawnPlayback() {
     if (this.isStopped) return;
     const playback = this.spawn("pacat", this._playbackArgs(), { env: childEnvironment(), stdio: ["pipe", "ignore", "pipe"] });
-    playback.stdin.on("error", error => {
+    childInput(playback, error => {
       if (error.code === "EPIPE" || playback.__appmageExpectedExit || this.isStopped) return;
       this.log.warn(`PipeWire playback stdin failed: ${error.message}`);
     });
@@ -495,7 +520,7 @@ export class PipeWireVoiceSession extends EventEmitter {
     const playback = this.playback;
     this.playback = null;
     if (playback) playback.__appmageExpectedExit = true;
-    playback?.stdin?.destroy();
+    childInput(playback)?.destroy();
     playback?.kill("SIGKILL");
     this._emitVoiceZero();
   }
@@ -596,22 +621,41 @@ export class PipeWireVoiceSession extends EventEmitter {
     this.appServer.io?.emit(event, tagged);
   }
 
-  async stop(reason = "stopped") {
+  /**
+   * A finished sentence of the person is activity like a key press: the screen doesn't go off and lock while they
+   * talk, and does as usual once nobody speaks. The wake word's listening never comes here.
+   */
+  async _personSpoke() {
+    try {
+      const compositor = await this.appServer.getService("AppMageCompositorService");
+      if (this.isStopped) return;
+      await compositor?.call?.("appmage/wake-screens");
+    } catch (error) {
+      this.log.warn("The person's speech was not counted as activity", { error: error?.message });
+    }
+  }
+
+  async stop(reason = "stopped", { finishTurn = false } = {}) {
     this._dropHeld();
     if (this.isStopped) return;
     this.isStopped = true;
+    this._releaseDuck?.();
+    this._leave?.();
     this._stopWordsTicker();
     this._stopLevelTicker();
     this.endReason = reason;
     this._emitVoiceZero();
+    this.switches.stop();
     this.capture?.kill("SIGTERM");
     if (this.captureResumeTimer) {
       clearTimeout(this.captureResumeTimer);
       this.captureResumeTimer = null;
     }
     this._flushPlayback();
+    let turnDone = null;
     if (this.engine) {
-      await this.engine.stop().catch(error => this.log.error(`Voice engine stop failed: ${error.message}`));
+      if (finishTurn) turnDone = this.engine.turnDone || null;
+      await this.engine.stop({ finishTurn }).catch(error => this.log.error(`Voice engine stop failed: ${error.message}`));
       this.engine.removeAllListeners();
       this.engine = null;
     }
@@ -622,16 +666,12 @@ export class PipeWireVoiceSession extends EventEmitter {
       }
       this._sysControlHandler = null;
     }
-    try {
-      const audioEngine = await this.appServer.getService("AudioEngineService");
-      audioEngine?.unduckMedia("assistant-voice");
-    } catch {}
     this._emitClient("voice_session_ended", { reason });
     this.emit("finished");
     // The call ended (hang-up, goodbye or stop); the Assistant remembers it for the
     // next call, in the background.
-    if (this.context?.threadId === "avatar-live") {
-      Promise.resolve(this.appServer.getService("AIAgentService")).then((agent) => agent?.endVoiceCall?.("avatar-live"))
+    if (this.context?.threadId === "avatar-live" && reason !== CONVERSATION_DELETED) {
+      Promise.resolve(turnDone).then(() => this.appServer.getService("AIAgentService")).then((agent) => agent?.endVoiceCall?.("avatar-live"))
         .catch((error) => this.log.warn("PipeWireVoiceSession: remembering the call failed", { error: error?.message }));
     }
     if (this.socket.voiceSession === this) this.socket.voiceSession = null;
@@ -639,6 +679,7 @@ export class PipeWireVoiceSession extends EventEmitter {
 
   setMuted(muted) {
     this.muted = Boolean(muted);
+    if (this.muted) this.engine?.clearCaptureHistory?.();
     return { muted: this.muted };
   }
 

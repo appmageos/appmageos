@@ -74,7 +74,7 @@ test("own cache clears without administrator; another account's needs one", asyn
 test("a refusal is shown in words, not as a raw error", async () => {
   const calls = [];
   const shell = shellFor(calls);
-  shell.rpc = async (method) => { if (method === "DiskRpc.clearCache") throw new Error("Close the app before clearing its cache"); return CACHES; };
+  shell.rpc = async (method) => { if (method === "DiskRpc.clearCache") throw Object.assign(new Error("raw"), { code: "APP_RUNNING" }); return CACHES; };
   const panel = new StorageAnalyzerPanel();
   const container = fakeContainer();
   container.querySelector(".btn-clear-cache").dataset.key = "appmage/studio";
@@ -92,7 +92,7 @@ test("Clean Storage Now asks for the administrator instead of sending the panel'
   await panel.bindEvents(shell, container);
   await container.querySelector("#btn-clean-all").fire("click");
   assert.equal(calls[0].method, "ensureElevated");
-  assert.deepEqual(calls[1], { method: "DiskRpc.cleanStorage", params: { targets: ["caches", "logs", "trash"] }, options: { elevationToken: "admin-token" } });
+  assert.deepEqual(calls[1], { method: "DiskRpc.cleanStorage", params: { targets: ["caches", "trash"] }, options: { elevationToken: "admin-token" } });
 });
 
 const KEPT = { accounts: [

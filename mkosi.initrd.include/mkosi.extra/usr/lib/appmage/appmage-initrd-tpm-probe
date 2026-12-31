@@ -1,0 +1,94 @@
+#!/usr/bin/bash
+# The kernel looks for the security chip once, very early. A chip that answers too slowly at that moment has no driver
+# and no /dev/tpmrm0 until the next start, and the encrypted drive asks for the recovery key (disk-encryption-and-home-storage.md §5.4).
+# Ask the kernel to look again, for a few seconds. This measures nothing and opens nothing: that stays with systemd's own
+# units, which wait for the device up to 5 s (tpm2.target) and then measure and unlock in their usual order.
+set -uo pipefail
+SYS_BUS=${APPMAGE_SYS_BUS:-/sys/bus}
+TPM_DEVICE=${APPMAGE_TPM_DEVICE:-/dev/tpmrm0}
+# No attempt starts later than this, so that a chip found by the last one is still in time for tpm2.target.
+LAST_START_S=${APPMAGE_TPM_PROBE_S:-3}
+# A chip that was found has until then to answer well.
+LAST_ANSWER_S=${APPMAGE_TPM_ANSWER_S:-7}
+CHIP=${APPMAGE_TPM_CLASS:-/sys/class/tpm/tpm0}
+# "looked": this start asked the kernel to look again, so a chip that is there may be ours. "proven": it answered well.
+MARKS=${APPMAGE_TPM_MARKS:-/run/appmage-initrd-tpm-probe}
+# The guarantee against restarting again and again: a firmware variable set before the kernel is asked, and cleared only
+# when a start is complete (appmage-tpm-look-done). It says "tried" and decides nothing but whether to look.
+TRIED=${APPMAGE_TPM_TRIED:-/sys/firmware/efi/efivars/AppMageTpmLook-aed0f2fa-0339-41c9-9c0c-b3889f75f438}
+
+# As before the look: no chip in this start, and the drive asks for the recovery key. The driver may sit on
+# either bus, so the chip itself says where it is.
+let_go() {
+  # No chip came: this start goes on without one, and the next may look again.
+  [[ -e "$TPM_DEVICE" || -e "$CHIP/device" ]] || { : > "$MARKS/gone"; return 0; }
+  local chip
+  chip=$(readlink -f "$CHIP/device")
+  { printf '%s' "${chip##*/}" > "$chip/driver/unbind"; } 2>/dev/null
+  [[ -e "$TPM_DEVICE" ]] || : > "$MARKS/gone"
+  if [[ -e "$TPM_DEVICE" ]]; then echo "appmage-initrd-tpm-probe: the security chip answers too slowly, and its driver kept it" >&2
+  else echo "appmage-initrd-tpm-probe: the security chip answers too slowly to be used in this start" >&2; fi
+}
+
+# ExecStopPost=: whatever ended the look, a chip it brought back and that hasn't proven itself goes away again.
+if [[ "${1:-}" == --release ]]; then
+  [[ -e "$MARKS/looked" && ! -e "$MARKS/proven" ]] && let_go
+  exit 0
+fi
+[[ ! -e "$MARKS/looked" ]] || exit 0   # one look in a start
+if [[ -e "$TRIED" ]]; then
+  echo "appmage-initrd-tpm-probe: no second look: a start with one was not completed" >&2
+  exit 0
+fi
+
+# True when the variable is in the firmware: written in one go (4 bytes of attributes and a "1") and read back.
+# efivarfs keeps nothing back: the write returns when the firmware has stored it, and the read asks the firmware.
+remember() {
+  printf '\007\000\000\0001' > "$TRIED" || return 1
+  [[ "$(od -An -tx1 "$TRIED" | tr -d ' ')" == 0700000031 ]]
+}
+
+# systemd restarts the computer when a chip that is there fails at a measurement, at every start again and before any
+# question. So a chip this look brought back has to answer a few plain reads in time first. A working chip needs well under
+# 0.1 s for one. The reads are spread over more than a second, so that a chip that only answers now and then is seen.
+answers_well() {
+  local value n pcr
+  pcr=$(compgen -G "$CHIP/pcr-*/11" | head -n 1)
+  [[ -n "$pcr" ]] || return 1   # nothing to read is no proof
+  for n in 1 2 3 4 5; do
+    (( n == 1 )) || sleep "0.$n"   # uneven, so that no rhythm of the chip fits
+    value=$(timeout --kill-after=1 0.3 cat "$pcr" 2>/dev/null) && [[ "$value" =~ ^[0-9A-Fa-f]{40,}$ ]] || return 1
+  done
+}
+
+tried=0
+while [[ ! -e "$TPM_DEVICE" ]] && (( SECONDS <= LAST_START_S )); do
+  for bus in platform acpi; do
+    for chip in "$SYS_BUS/$bus/devices/MSFT0101:"*; do
+      [[ -e "$chip" && ! -e "$chip/driver" ]] || continue
+      # Without the mark nothing would let go of the chip later, so no mark, no look.
+      if (( ! tried )) && ! { mkdir -p "$MARKS" && : > "$MARKS/looked" && remember; } 2>/dev/null; then
+        echo "appmage-initrd-tpm-probe: no second look: it could not be remembered for the next start" >&2
+        exit 0
+      fi
+      # Returns when the driver took the chip or gave up.
+      { printf '%s' "${chip##*/}" > "$SYS_BUS/$bus/drivers_probe"; } 2>/dev/null
+      tried=$((tried + 1))
+    done
+  done
+  [[ -e "$TPM_DEVICE" ]] || sleep 0.5
+done
+if [[ ! -e "$TPM_DEVICE" ]]; then
+  [[ ! -e "$MARKS/looked" ]] || : > "$MARKS/gone"
+  echo "appmage-initrd-tpm-probe: the security chip still doesn't answer (attempts: $tried)" >&2
+  exit 0
+fi
+(( tried )) || exit 0   # the kernel's own work: nothing to judge here
+until answers_well; do
+  (( SECONDS <= LAST_ANSWER_S )) && { sleep 0.5; continue; }
+  let_go
+  exit 0
+done
+: > "$MARKS/proven" || { let_go; exit 0; }
+echo "appmage-initrd-tpm-probe: the security chip answers now (attempts: $tried)" >&2
+exit 0

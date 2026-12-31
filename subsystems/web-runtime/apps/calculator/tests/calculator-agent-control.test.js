@@ -32,13 +32,14 @@ function calculator(model = null, controller = null) {
   app.updateMenuCheckmarks = () => {};
   app.updateHistoryList = () => {};
   app.saveHistory = () => {};
+  app.t = key => key;
   return app;
 }
 
 // -----------------------------------------------------------------------------
 // 1. Shared Feature Contract & Capability Inventory
 // -----------------------------------------------------------------------------
-test("Calculator component describes all 8 commands and 2 states with strict schemas", () => {
+test("Calculator component describes all 11 commands and 2 states with strict schemas", () => {
   const model = new CalculatorModel({ loadHistory: false });
   const registry = calculator(model).commands;
   const description = registry.describe();
@@ -46,13 +47,16 @@ test("Calculator component describes all 8 commands and 2 states with strict sch
   assert.equal(description.schemaVersion, 1);
   const commandIds = description.commands.map(c => c.id).sort();
   assert.deepEqual(commandIds, [
+    "calculator.angle.set",
     "calculator.clear",
+    "calculator.copy",
     "calculator.evaluate",
     "calculator.history.clear",
     "calculator.history.list",
     "calculator.history.select",
     "calculator.history.set-visible",
     "calculator.input",
+    "calculator.paste",
     "calculator.scientific.set"
   ]);
 
@@ -68,6 +72,7 @@ test("Calculator component describes all 8 commands and 2 states with strict sch
     "operator",
     "function",
     "decimal",
+    "percent",
     "negate",
     "backspace"
   ]);

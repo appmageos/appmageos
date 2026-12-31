@@ -158,6 +158,6 @@ test("an unknown command offers the entries of the area it names first", async (
   const { AgentCatalogue } = await import("../src/server/ai/catalogue/AgentCatalogue.js");
   const registry = createCommandRegistry();
   registry.catalogue = await new AgentCatalogue().load();
-  assert.equal(registry._unknown("mail search", ["*"]).didYouMean[0], "do rpc:MailRpc.getMessages");
+  assert.equal(registry._unknown("mail search", ["*"]).didYouMean[0], "do rpc:MailRpc.searchMail"); // Mail can search by itself now
   assert.match(registry._unknown("email list", ["*"]).didYouMean.slice(0, 2).join(" "), /rpc:MailRpc\.getMessages/u);
 });

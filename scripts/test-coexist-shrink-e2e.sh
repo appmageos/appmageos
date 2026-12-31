@@ -21,7 +21,7 @@ STABLE_ID="APPMAGE-INSTALLER-TA"
 OTHER_LABEL="ubuntu-root"
 PROFILE_JSON='{"fullName":"E2E Test","username":"e2euser","computerName":"e2e-pc","language":"en_US.UTF-8","keyboard":"us","timezone":"UTC","password":"e2etestpass"}'
 
-it_boot_installer "$N" --image-kind "$KIND" --fixture "$FIXTURE"
+it_boot_installer "$N" --image-kind "$KIND" --fixture "$FIXTURE" --grow 64G
 it_ensure_efibootmgr "$N"
 
 DISKS="$(it_rpc "$N" listDisks '{}')"
@@ -32,16 +32,17 @@ UBUNTU_SIZE="$(jq -r '.size' <<<"$UBU_CHILD")"
 FREE_BYTES="$(echo "$DISKS" | jq -r --arg s "$STABLE_ID" 'first(.[] | select(.stableId==$s)) | .estimatedFreeBytes')"
 [[ -n "$UBU_DEV" && "$UBU_DEV" != "null" ]] || it_fail "[$N] could not find the $OTHER_LABEL partition: $DISKS"
 it_log "[$N] $OTHER_LABEL = $UBU_DEV size=$UBUNTU_SIZE free=$FREE_BYTES"
-[[ "$FREE_BYTES" -lt $((10*1024*1024*1024)) ]] || it_fail "[$N] fixture has too much free space -- shrink path not exercised"
+# AppMageOS needs 36 GiB: two system slots of 10, 1 for the start partition, 15 for data.
+NEED=$((36*1024*1024*1024))
+[[ "$FREE_BYTES" -lt "$NEED" ]] || it_fail "[$N] fixture has too much free space -- shrink path not exercised"
 
 SNAP="$(it_snapshot_foreign_state "$N")"
 
-# Shrink $OTHER_LABEL to 20 GiB (SHRINK_MIN_REMAINING_BYTES) and take
-# everything that frees minus 512 MiB -- installer needs ~17 GiB
-# (root 6G + root-b 6G + xbootldr 1G + var >=4G).
+# Shrink $OTHER_LABEL to 20 GiB (SHRINK_MIN_REMAINING_BYTES) and take what that frees plus the
+# free space behind it, minus 1 GiB: more than the free space alone could give.
 SHRINK_TO=21474836480
-TAKE=$(( UBUNTU_SIZE - SHRINK_TO - 536870912 ))
-[[ "$TAKE" -ge $((17*1024*1024*1024)) ]] || it_fail "[$N] shrinking $OTHER_LABEL to 20G only frees $TAKE, need >=17G"
+TAKE=$(( FREE_BYTES + UBUNTU_SIZE - SHRINK_TO - 1073741824 ))
+[[ "$TAKE" -ge "$NEED" ]] || it_fail "[$N] shrinking $OTHER_LABEL to 20G only gives $TAKE, need $NEED"
 it_run_install "$N" createCoexistPlan \
   "{\"stableId\":\"$STABLE_ID\",\"strategy\":{\"useFreeSpaceBytes\":$TAKE,\"shrink\":{\"partition\":\"$UBU_DEV\",\"toBytes\":$SHRINK_TO}},\"profile\":$PROFILE_JSON}"
 echo "$IT_PLAN_JSON" | grep -q '"action": "shrink"' || it_fail "[$N] plan has no shrink change"

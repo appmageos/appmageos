@@ -3,9 +3,11 @@ title: Installer development
 description: App-private frontend/backend loading with unchanged native installation boundaries.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-17
+last_updated: 2026-12-29
 maturity: preview
 ---
+
+Specification: `project/docs/architecture/specs/first-run-experience-and-connectivity.md`
 
 # Ownership
 
@@ -44,7 +46,7 @@ the first-run views and the Change targets (`language`, `timezone`, `formats`, `
 which return to `returnView`). `installOptions(disks, status)` decides the
 cards and the recommendation; the daemon re-checks everything when it makes the
 plan. Step 2's Continue opens Review, reads `getCarryOver` and makes the plan
-(`createErasePlan`, `createCoexistPlan`, `createReinstallPlan` with
+(`createErasePlan`, `createCoexistPlan`, `createManualPlan`, `createReinstallPlan` with
 `profile.carry: {files, settings}` and `profile.keepSignedIn`, or
 `createPortablePlan` with `profile.keepSignedIn`); Review executes it.
 
@@ -58,9 +60,18 @@ the plan again. `planProfile()` sends `previousPlan` (the last plan's id only) a
 `appmage-installerd`'s `plan_key()` reuses that plan's recovery key when the
 target, the username and the D-Bus caller are the same (a reinstall-keep plan
 carries it forward unused); otherwise it makes a new key and the plan says
-`recoveryKeyChanged`. Review's key row says the key changed only when the person
-had shown the earlier key this session (`showRecoveryKey()` sets `_keySeen`;
-Save to a USB drive is inside that screen), until they show the new one. Opening
+`recoveryKeyChanged`: a key was made before, and this is another one. While an
+installation runs, and after it failed, the daemon keeps the used plan's key (no
+password, no account), so trying again keeps the key; a success drops it.
+
+The person must have looked at exactly the key that will lock the drive. The window
+remembers the key it last showed (module scope only, `seenRecoveryKey`) and compares
+it with the plan's key; no flag or plan id stands in for that. Install now shows the
+key first when they differ, and doesn't install when the key can't be read or shown.
+Review's key row then says that the key changed, until the new one was shown (Save
+to a USB drive is inside that screen). A window opened again knows no earlier key and
+takes the daemon's `recoveryKeyChanged`. After a failure, Install now makes a new plan
+by itself, because a plan runs once. Opening
 "Comes with you" calls `revealCarryPanel()` (`scrollIntoView`, instant under
 reduced motion); the page scrolls, never a box inside the row. The row, its panel,
 list and rows are flex, not grid: WebKitGTK sized the nested grid rows from a
@@ -179,3 +190,26 @@ you per state, Keep me signed in on every path), `tests/ui/eval/installer-accoun
   languages (`scripts/image-size-guard.py locale-gen`: `en_IN`, `en_GB`, `es_MX`, `ar_AE`,
   `ta_LK` and so on), so no locale is added for this; one the system lacks is never offered.
 
+## Refusals: one source for window, `os-cfg` and Assistant
+
+`InstallerRpc.listDisks` answers at once and gives each drive with another system
+`alongside: { checking: true }`. The window then asks `InstallerRpc.checkAlongside` for one
+drive after the other: `refused` is null or the code with which `createCoexistPlan` would
+refuse now, `reason` the sentence. When nothing is refused, `space` has the sizes that can really be
+installed (`choices`: `bytes`, and `toBytes` when the other system's partition has to be made smaller for it).
+`appmage-installerd` tries each one with the rule that places the partitions, so free space in several pieces is
+never counted as one. The slider offers only these sizes; do not work out sizes in the window. While a check runs nothing is recommended that its answer
+could change, and a late answer never changes a choice. Every error of the service has a code and, as its message, the sentence from
+`installerErrors.js`, which the service reads too (`InstallerService.sentence()`). A failed
+installation's progress has the sentence in `reason`. A new code needs its sentence only there.
+
+## Choosing partitions yourself
+
+`ManualPartitionsPanel.js` only shows what the installer service answers. The page
+sends the choices (`{"p3": "use"}`) to `InstallerRpc.checkPartitionChoices` after
+every change; the service returns the rows, the lists for Review, the problems that
+stop the plan and the notices. The plan itself (`createManualPlan`) uses the same code.
+The rules and the partition table write are in `appmage_manual_partitions.py`, which
+starts no program and works on a disk image file, so
+`tests/test_installer_manual_partitions.py` can cut the write after every sector.
+Specification: `project/docs/architecture/specs/installer-manual-partitioning.md`.

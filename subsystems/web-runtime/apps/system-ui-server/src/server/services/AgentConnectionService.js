@@ -227,6 +227,7 @@ export default class AgentConnectionService extends BaseService {
       this.log.info('AgentConnectionService: machine agent owns the control channel');
       return;
     }
+    // uid range: the live session is not a computer of an account; nobody reaches it from outside
     if (uid < 1000 && !this.allowSystemUser) {
       this.log.info(`AgentConnectionService: disabled for system uid=${uid}`);
       return;
@@ -705,6 +706,7 @@ export default class AgentConnectionService extends BaseService {
       about: (id) => remoteSvc.about(id),
       accounts: async () => (await this.appServer.getService('CommandExecutionService')).accounts(),
       machinesOf: async (uid) => (await this.appServer.getService('CommandExecutionService')).machinesOf(uid),
+      trialGuest: async (question) => (await this.appServer.getService('CommandExecutionService'))?.trialGuests?.admits(question) ?? null,
       showDesktop: (id) => remoteSvc.showDesktop(id),
       remember: (id, desktop) => remoteSvc.remember(id, desktop)
     }, this.appServer);
@@ -884,11 +886,12 @@ export default class AgentConnectionService extends BaseService {
     const executor = await this.appServer.getService('CommandExecutionService');
     if (!MACHINE_JOBS.includes(operation) || !payload.name) return executor.executeJob(job);
     const creates = operation === 'machines.instance.create' ? await executor.accountOf(payload) : null;
-    const owner = await (await this._desktops()).job({ name: payload.name, ownerUser: payload.ownerUser || null, requestedBy }, { creates });
+    const step = operation.slice('machines.instance.'.length);
+    const { owner, trialGuest } = await (await this._desktops()).job({ name: payload.name, ownerUser: payload.ownerUser || null, requestedBy }, { step, creates });
     // It runs in the account of the person it was decided for, whatever else the job names. Decided for nobody, it is in
     // nobody's: there a name could be the id of a machine whose owner is here and wasn't asked.
     const { username, ownerUser, ...rest } = payload;
-    return executor.executeJob({ ...job, payload: { ...rest, ...(owner ? { ownerUser: owner } : {}) } });
+    return executor.executeJob({ ...job, payload: { ...rest, ...(owner ? { ownerUser: owner } : {}) } }, { trialGuest });
   }
 
   /** The live remote sessions, for a (re)started AgentManager to adopt (2026-12-04). */
@@ -1047,6 +1050,7 @@ export default class AgentConnectionService extends BaseService {
         if (parts.length >= 4) {
           const [sessionId, uidStr, user, seat] = parts;
           const uid = Number(uidStr);
+          // uid range: accounts of the installed system
           if (seat === 'seat0' && uid >= 1000 && uid < 65534) {
             try {
               const { stdout: sessionInfo } = await execFileAsync('loginctl', ['show-session', sessionId, '-p', 'Type', '-p', 'Active'], { timeout: 2000, encoding: 'utf8' });
@@ -1065,6 +1069,7 @@ export default class AgentConnectionService extends BaseService {
         const userDirs = await readdir('/run/user');
         for (const dir of userDirs) {
           const uid = Number(dir);
+          // uid range: accounts of the installed system
           if (uid >= 1000 && uid < 65534) {
             const files = await readdir(`/run/user/${dir}`).catch(() => []);
             if (files.some(f => f.startsWith('wayland-'))) {

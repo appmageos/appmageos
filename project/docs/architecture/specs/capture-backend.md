@@ -55,6 +55,8 @@ appmage-streamd --record-out FILE --record-video SPEC [--record-audio SPEC]...
   session (`types` 1 screen / 2 window, `cursor_mode` as asked).
 - Video: upstream `pipewiresrc` (dma-buf, straight to the GPU) first, then our
   `appmagepipewiresrc` (system memory; also used for crops, `videocrop`).
+  A crop begins at the area's own first pixel at every scale; only its size is made
+  even, for the encoders (`crop_edges`).
   Encode `vapostproc → NV12 bt709 → vah264enc` (High), else `x264enc`/`openh264enc`.
   BT.709 limited range is converted explicitly.
 - Container: robust MP4 (`mp4mux reserved-moov-update-period=1s`): the header
@@ -137,6 +139,12 @@ unset: a systemd user manager that outlives a logout keeps the value it started
 with, and `unset-environment` cannot remove it. The login screen
 (`start-login-shell`) applies the same decision; it used to inherit `1` from
 `/etc/environment`, which no longer sets it.
+
+For a capture that shows the pointer, wlroots draws it into the screen's picture
+and leaves it there afterwards, until the pointer's image changes; every capture
+without the pointer would have it too. `appmage-capture` gives the pointer back to
+the hardware within about half a second after the last such capture ended
+(`pointer-after-capture.hpp`, `just test-pointer-after-capture`).
 
 VMs keep software cursors. With QEMU's GL virtio GPU a hardware cursor reaches
 QEMU as a top-down GL resource and is shown upside down and offset

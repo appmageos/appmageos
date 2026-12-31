@@ -115,6 +115,11 @@ export class TourSpark {
     }
   }
 
+  /** The tour is over: Spark is quiet and goes back to its own place. */
+  leave() {
+    try { Promise.resolve((this.avatar?.endHosting || this.avatar?.stopHosting)?.call(this.avatar)).catch(() => null); } catch { /* the card is gone either way */ }
+  }
+
   stop() {
     try { this.avatar?.stopHosting?.(); } catch { /* nothing to stop */ }
   }

@@ -3,6 +3,8 @@
  * reads it, so a file's name or an address is always one argument, also where the entry quotes the field code.
  */
 
+import { serverText } from "../desktop/serverText.js";
+
 const STRING_ESCAPES = { s: " ", n: "\n", t: "\t", r: "\r", "\\": "\\" };
 
 /** The words of an Exec line, quotes and escapes resolved. Throws when a quote is not closed. */
@@ -37,7 +39,8 @@ export function execWords(line) {
 
 /**
  * The program and arguments that start LINE, with FILE (a path or an address) where the entry asks for one, or at
- * the end. Without a file its field codes, and the markers Flatpak puts around them, are left out.
+ * the end. Without a file its field codes, and the markers Flatpak puts around them, are left out; the codes the
+ * specification has withdrawn (%d %D %n %N %v %m) always are.
  */
 export function execCommand(line, file = null) {
   const given = file !== null && file !== undefined && file !== "";
@@ -46,7 +49,7 @@ export function execCommand(line, file = null) {
   const argv = [];
   for (let i = 0; i < words.length; i += 1) {
     if (!given && /^@@u?$/u.test(words[i]) && /^%[fFuU]$/u.test(words[i + 1] || "") && words[i + 2] === "@@") { i += 2; continue; }
-    const word = words[i].replace(/%([fFuUick%])/gu, (_all, code) => {
+    const word = words[i].replace(/%([fFuUickdDnNvm%])/gu, (_all, code) => {
       if (code === "%") return "%";
       if (!given || !/[fFuU]/u.test(code)) return "";
       placed = true;
@@ -58,4 +61,15 @@ export function execCommand(line, file = null) {
   if (given && !placed) argv.push(String(file));
   // NAME=value before the program is not in the specification; entries people wrote themselves have it.
   return /^[A-Za-z_]\w*=/u.test(argv[0]) ? ["env", ...argv] : argv;
+}
+
+/** execCommand for an app the person starts: a line that can't be read is said in their language, with the app's name. */
+export async function appCommand(appServer, app, line, file = null) {
+  try {
+    return execCommand(line, file);
+  } catch (error) {
+    if (error.code !== "INVALID_EXEC") throw error;
+    const t = await serverText(appServer);
+    throw Object.assign(new Error(t("{app} can't be started: the command it was installed with is not valid.", { app: app.name || app.id }), { cause: error }), { code: "INVALID_EXEC" });
+  }
 }

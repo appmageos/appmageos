@@ -6,11 +6,12 @@ import os from "node:os";
 import { z } from "zod";
 import { definePack } from "../CommandRegistry.js";
 import { climbs } from "../../permissions/CommandFolder.js";
-import { absolutePath, isPackShape, onAssistant, packCommandsOf, resourceMethodsOf, rpcFor } from "./CliGroup.js";
+import { absolutePath, assistantFlagsOf, commandPath, defined, isPackShape, looksLikePath, methodIdsOf, onAssistant, packCommandsOf, resourceMethodsOf, rpcFor } from "./CliGroup.js";
 import { registerResourceKind } from "../../permissions/ResourceScopes.js";
 import { assertPlainPath } from "../../permissions/VisibleText.js";
 import { checkAgentSelfPath, checkFilePath, touchesSecretStore } from "../../tools/AgentToolExclusions.js";
 import { CLI_GROUPS } from "./groups.js";
+import { leaveOut } from "./leftOut.js";
 
 export { CLI_GROUPS };
 
@@ -40,8 +41,6 @@ function exampleOf(group, name, inputs) {
   return { cmd: [group.namespace, name, ...positional, ...flags].join(" ") };
 }
 
-// A key, or an inline JSON value, is not a path; a value with "/" or "~" is.
-const looksLikePath = (v) => !/^\s*[[{]/u.test(v) && (/[/~]/u.test(v) || /^\.\.?$/u.test(v));
 const refuse = (message, code) => { throw Object.assign(new Error(message), { code }); };
 
 /**
@@ -84,20 +83,33 @@ function onlyDeclared(p, paths, home) {
   return resolved;
 }
 
+/** A command's declared flags, and the other names of its inputs: its own `aliases`, and a flag's name (`--notify` for notifyAttendees). */
+function typedInputs(spec) {
+  const { flags, aliases, json } = assistantFlagsOf(spec);
+  return { flags, json, aliases: { ...aliases, ...spec.aliases } };
+}
+
 /** A CLI group (defineCliGroup) as a command pack for the `os` tool. */
 export function cliPack(group) {
   const commands = {};
   for (const [name, { spec, inputs, positional }] of Object.entries(packCommandsOf(group))) {
+    // What a flag that is not given stands for, as in os-cfg.
+    const defaults = Object.fromEntries(inputs.filter((i) => i.default !== undefined).map((i) => [i.name, i.default]));
+    let example, args;
+    try { example = exampleOf(group, name, inputs); args = z.object(Object.fromEntries(inputs.filter((i) => i.name !== "actor").map((i) => [i.name, zodOf(i)]))); }
+    catch (error) { leaveOut(commandPath(group, name), error); continue; }
     commands[name] = {
       description: spec.description,
       risk: spec.risk,
+      rpcs: methodIdsOf(group, spec),
+      ...(spec.evidence ? { evidence: spec.evidence } : {}),
       ...(spec.intents ? { intents: spec.intents } : {}),
-      ...(spec.examples || exampleOf(group, name, inputs) ? { examples: spec.examples || [exampleOf(group, name, inputs)] } : {}),
-      ...(spec.aliases ? { aliases: spec.aliases } : {}),
+      ...(spec.examples || example ? { examples: spec.examples || [example] } : {}),
+      ...typedInputs(spec),
       ...(spec.quick ? { quick: true } : {}),
       // `actor` (who made the change, in the audit trail) is never the model's to choose: the
       // Assistant signs as itself, as projects write does (assistant:<thread>).
-      args: z.object(Object.fromEntries(inputs.filter((i) => i.name !== "actor").map((i) => [i.name, zodOf(i)]))),
+      args,
       positional,
       // Sync when params is: a command's backing RPC is found by building its call (never
       // running it) from its examples, which an async builder cannot answer.
@@ -108,7 +120,7 @@ export function cliPack(group) {
         const refused = (error) => ({ result: { ok: false, code: error.code === "ENOENT" ? "NOT_FOUND" : error.code || "INVALID_ARGS", error: `${group.namespace} ${name}: ${error.message}`, hint: `${group.namespace} ${name} --help lists its inputs.` } });
         let built, paths;
         try {
-          ({ input, paths } = declaredPaths(inputs, input, home));
+          ({ input, paths } = declaredPaths(inputs, { ...defaults, ...defined(input) }, home));
           if (inputs.some((i) => i.name === "actor")) input = { ...input, actor: `assistant:${ctx.threadId || "assistant"}` };
           built = spec.params(input, { path: (p) => onlyDeclared(p, paths, home) });
         } catch (error) { return refused(error); }
@@ -124,8 +136,8 @@ export function cliPack(group) {
   // Pack-shape commands are already in the registry's form; only the surface marks come off.
   for (const [name, spec] of Object.entries(group.commands)) {
     if (!isPackShape(spec) || !onAssistant(spec)) continue;
-    const { surface, reason, allowance, cliAliases, noJson, cliOptions, flags, ...command } = spec;
-    commands[name] = command;
+    const { surface, reason, allowance, cliAliases, noJson, cliOptions, flags, sameAction, ...command } = spec;
+    commands[name] = { ...command, ...typedInputs(spec) };
   }
   return { ...definePack({ namespace: group.namespace, description: group.description, docs: group.docs,
     ...(group.catalogue !== undefined ? { catalogue: group.catalogue } : {}), ...(group.reference ? { reference: group.reference } : {}), commands }), __fromCliGroup: true };

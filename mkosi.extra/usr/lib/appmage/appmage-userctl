@@ -6,9 +6,8 @@ username="${2:-}"
 
 validate_name() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "Invalid username" >&2; exit 2; }; }
 validate_name "$username"
-allowed_groups() { python3 -I /usr/lib/appmage/appmage_dbus_server/account_groups.py "$@"; }
 
-# The payload of these two goes straight from our stdin to Python's: never
+# The payload of these goes straight from our stdin to Python's: never
 # read into a shell variable, never a here-string (bash spills a large one to
 # a temporary file on disk), never argv.
 case "$action" in
@@ -26,6 +25,10 @@ case "$action" in
     # staged account. {"staged": {...}} on stdin; no password.
     exec python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/appmage"); from appmage_dbus_server.users import cli_provision_storage; sys.exit(cli_provision_storage(sys.argv[1], sys.stdin.read()))' "$username"
     ;;
+  profile|privilege|membership|password)
+    # Root1's own code: one lock and one set of rules for every change of an account.
+    exec python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/appmage"); from appmage_dbus_server.users import cli_change; sys.exit(cli_change(sys.argv[1], sys.argv[2], sys.stdin.read()))' "$action" "$username"
+    ;;
 esac
 
 payload="$(cat)"
@@ -35,46 +38,6 @@ case "$action" in
     # {"erase": true} erases the person's data too. Without it everything is kept, root only.
     [[ "$username" != appmage && "$username" != root ]] || { echo "Protected account" >&2; exit 2; }
     exec python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/appmage"); from appmage_dbus_server.users import cli_remove; sys.exit(cli_remove(sys.argv[1], sys.stdin.read()))' "$username" <<<"$payload"
-    ;;
-  profile)
-    real_name="$(jq -r '.realName // empty' <<<"$payload")"
-    shell="$(jq -r '.shell // empty' <<<"$payload")"
-    args=(update "$username" --no-ask-password)
-    [[ -n "$real_name" ]] && args+=(--real-name "$real_name")
-    [[ -n "$shell" ]] && args+=(--shell "$shell")
-    homectl "${args[@]}"
-    ;;
-  privilege)
-    is_admin="$(jq -r '.isAdmin // false' <<<"$payload")"
-    current="$(homectl inspect "$username" --json=short --export-format=minimal)"
-    if [[ "$is_admin" == true ]]; then
-      updated="$(jq '.memberOf = ((.memberOf // []) + ["wheel"] | unique)' <<<"$current")"
-    else
-      updated="$(jq '.memberOf = ((.memberOf // []) - ["wheel"])' <<<"$current")"
-    fi
-    homectl update "$username" --identity=- --no-ask-password <<<"$updated"
-    ;;
-  membership)
-    group="$(jq -er '.group' <<<"$payload")"
-    enabled="$(jq -r '.enabled // false' <<<"$payload")"
-    [[ "$group" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "Invalid group" >&2; exit 2; }
-    current="$(homectl inspect "$username" --json=short --export-format=minimal)"
-    if [[ "$enabled" == true ]]; then
-      [[ -n "$(allowed_groups "$group")" ]] || { echo "This group is not for people: $group" >&2; exit 2; }
-      updated="$(jq --arg group "$group" '.memberOf = ((.memberOf // []) + [$group] | unique)' <<<"$current")"
-    else
-      updated="$(jq --arg group "$group" '.memberOf = ((.memberOf // []) - [$group])' <<<"$current")"
-    fi
-    homectl update "$username" --identity=- --no-ask-password <<<"$updated"
-    ;;
-  password)
-    password="$(jq -er '.password' <<<"$payload")"
-    # The hash goes through the environment, not argv (argv is world-readable).
-    APPMAGE_PW_HASH="$(printf '%s' "$password" | openssl passwd -6 -stdin)"
-    export APPMAGE_PW_HASH
-    homectl inspect "$username" --json=short --export-format=minimal |
-      jq '.privileged.hashedPassword=[env.APPMAGE_PW_HASH] | del(.signature,.binding,.status)' |
-      homectl update "$username" --identity=- --no-ask-password
     ;;
   *) echo "Usage: appmage-userctl {create|provision-storage|remove|profile|privilege|membership|password} USER" >&2; exit 2 ;;
 esac

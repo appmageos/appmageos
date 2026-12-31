@@ -144,7 +144,7 @@ test("launcher and find: indexed files come back as Files things, typed paths st
     { path: "/home/u/Documents/letter.docx", name: "letter.docx", kind: "file", match: "exact", depth: 1 },
     { path: "/home/u/Documents/letter.docx.bak", name: "letter.docx.bak", kind: "file", match: "prefix", depth: 1 }] }) } }));
   assert.deepEqual((await exact.search("send Letter.docx to Ana", { mention: true })).map((r) => r.ref.id), ["/home/u/Documents/letter.docx"]);
-  assert.deepEqual(await new FileIndexSearchProvider(server({})).search("tax"), []);
+  await assert.rejects(new FileIndexSearchProvider(server({})).search("tax"), /not running/u);
   assert.ok(FileIndexSearchProvider.actions.file.includes("cmd:files read"));
 });
 

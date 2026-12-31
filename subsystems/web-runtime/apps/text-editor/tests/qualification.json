@@ -2,33 +2,41 @@
   "schemaVersion": 1,
   "appId": "org.appmage.TextEditor",
   "operationInventory": {
-    "status": "partial",
-    "scope": "verified-source-and-rich-editing-tabs-search-save-and-drawer; native-save-as-replacement-pending",
-    "sourceDigest": "sha256:a90831b7d13bd37a9ca661193483b2d36320b8ce1f257f822422e721cd2056e3",
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:96751c45be2b7b27e7a327daada87a0b8ae40b28f4076e18cd477c8d13dff00b",
     "reviewedSources": [
       {
         "path": "subsystems/web-runtime/apps/text-editor/src/client/components/OsTextEditorApp.js",
-        "digest": "sha256:a90831b7d13bd37a9ca661193483b2d36320b8ce1f257f822422e721cd2056e3"
+        "digest": "sha256:96751c45be2b7b27e7a327daada87a0b8ae40b28f4076e18cd477c8d13dff00b"
       },
       {
         "path": "subsystems/web-runtime/apps/text-editor/src/client/TextEditorModel.js",
-        "digest": "sha256:8dcecea33e9bf71a3e78efe026078cd7864e09fdb71de7e1aa538b52c20d7a6c"
+        "digest": "sha256:8f2afe98d499712e2475b2ea85721497030572decf5e782e2e44fe74c8ecb9ab"
       },
       {
         "path": "subsystems/web-runtime/apps/text-editor/src/client/RegexSearchRunner.js",
-        "digest": "sha256:50a96f2dbc137ec785623cccb9ea216a56d2c0d5640ac351cb696ee00e3a0155"
+        "digest": "sha256:8256bd944444bb4082282856457c383da9394d62bb60e87e4312de52727ce4aa"
       },
       {
         "path": "subsystems/web-runtime/apps/text-editor/src/client/MarkdownCodec.js",
-        "digest": "sha256:37ca342bc7d834d64eb64eb1c1144c1296da7f0e182fa8f5e727edfa264e5824"
+        "digest": "sha256:64a0c49e5c7a41afa15c7fbe225253257a615770c3ac38c6a9cf7325e5bc3a4f"
       },
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalPanel.js",
-        "digest": "sha256:8ba3ca5ac7407807fb234f21806045a738cc745cdeb01071744d92a7153f6306"
+        "digest": "sha256:3fb60df8c536b0855a0ad900e0641e4837179df52dc4283e85b2698550d5ec1c"
       },
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/client/components/terminal/TerminalSessionAccess.js",
         "digest": "sha256:1bdb4b5c22103b5b522c8c87f8d64ed59a2189bd16e60cb222e712082baeafc8"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/text-editor/src/client/LineDirection.js",
+        "digest": "sha256:03fa920ee825fb808df381cd59ccbdf9558860f453cb751902d29fc7b2c1f0ed"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/text-editor/src/client/focusWhenShown.js",
+        "digest": "sha256:f3a346aaf0fd396240ad7e95c709720886608367e83c11c1f2989d5bf46f751d"
       }
     ],
     "jobs": [
@@ -38,14 +46,17 @@
         "execution": {
           "kind": "semantic-command",
           "reference": "app.state.read",
-          "input": { "id": "text-editor.state" }
+          "input": {
+            "id": "text-editor.state"
+          }
         },
         "verification": {
           "kind": "semantic-state",
           "reference": "text-editor.state"
         },
         "permission": "read",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/read-state.json"
       },
       {
         "id": "read-buffer",
@@ -53,14 +64,17 @@
         "execution": {
           "kind": "semantic-command",
           "reference": "app.state.read",
-          "input": { "id": "text-editor.buffer" }
+          "input": {
+            "id": "text-editor.buffer"
+          }
         },
         "verification": {
           "kind": "semantic-state",
           "reference": "text-editor.buffer"
         },
         "permission": "read",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/read-buffer.json"
       },
       {
         "id": "new-document",
@@ -74,7 +88,8 @@
           "reference": "text-editor.document.new"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/new-document.json"
       },
       {
         "id": "open-document",
@@ -87,8 +102,9 @@
           "kind": "semantic-state",
           "reference": "text-editor.document.open"
         },
-        "permission": "read",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/open-document.json"
       },
       {
         "id": "save-path-bound-tab",
@@ -117,7 +133,8 @@
           "reference": "text-editor.document.save-as"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/save-as-new-file.json"
       },
       {
         "id": "select-tab",
@@ -130,8 +147,9 @@
           "kind": "semantic-state",
           "reference": "text-editor.tab.select"
         },
-        "permission": "read",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/select-tab.json"
       },
       {
         "id": "close-tab",
@@ -145,7 +163,8 @@
           "reference": "text-editor.tab.close"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/close-tab.json"
       },
       {
         "id": "rename-tab",
@@ -159,7 +178,8 @@
           "reference": "text-editor.tab.rename"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/rename-tab.json"
       },
       {
         "id": "set-mode",
@@ -174,31 +194,53 @@
         },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
-        "limitations": "HTML files are source-code only by decision (TASK-476); Markdown outside the representable set is refused rather than converted."
+        "limitations": "HTML files are source-code only by decision (TASK-476); Markdown outside the representable set is refused rather than converted.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/set-mode.json"
       },
       {
         "id": "duplicate-tab",
         "summary": "Copy one live document buffer to an independent unsaved tab without writing or rebinding the source; verify separate edits and unchanged source bytes.",
-        "execution": { "kind": "semantic-command", "reference": "text-editor.tab.duplicate" },
-        "verification": { "kind": "semantic-state", "reference": "text-editor.tab.duplicate" },
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.tab.duplicate"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.tab.duplicate"
+        },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/duplicate-tab.json"
       },
       {
         "id": "shared-new-tab",
         "summary": "Create exactly one document tab through the inherited app tab command; independently observe canonical document state.",
-        "execution": { "kind": "semantic-command", "reference": "app.tab.new" },
-        "verification": { "kind": "semantic-state", "reference": "app.tab.new" },
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.new"
+        },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/shared-new-tab.json"
       },
       {
         "id": "shared-select-tab",
         "summary": "Select an existing exact document tab through the inherited app tab command and verify canonical active-tab identity.",
-        "execution": { "kind": "semantic-command", "reference": "app.tab.select" },
-        "verification": { "kind": "semantic-state", "reference": "app.tab.select" },
-        "permission": "read",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/shared-select-tab.json"
       },
       {
         "id": "append-literal-text",
@@ -241,8 +283,9 @@
           "kind": "semantic-state",
           "reference": "text-editor.search.set-open"
         },
-        "permission": "read",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/toggle-find-panel.json"
       },
       {
         "id": "set-search-options",
@@ -255,8 +298,9 @@
           "kind": "semantic-state",
           "reference": "text-editor.search.options"
         },
-        "permission": "read",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/set-search-options.json"
       },
       {
         "id": "navigate-matches",
@@ -269,8 +313,9 @@
           "kind": "semantic-state",
           "reference": "text-editor.search.navigate"
         },
-        "permission": "read",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/navigate-matches.json"
       },
       {
         "id": "replace-matches",
@@ -284,7 +329,8 @@
           "reference": "text-editor.search.replace"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/replace-matches.json"
       },
       {
         "id": "regex-find-replace",
@@ -298,7 +344,8 @@
           "reference": "text-editor.find"
         },
         "permission": "read",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/regex-find-replace.json"
       },
       {
         "id": "undo",
@@ -312,7 +359,8 @@
           "reference": "text-editor.edit.undo"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/undo.json"
       },
       {
         "id": "redo",
@@ -326,7 +374,8 @@
           "reference": "text-editor.edit.redo"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/redo.json"
       },
       {
         "id": "toggle-format",
@@ -340,7 +389,8 @@
           "reference": "text-editor.format.toggle"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/toggle-format.json"
       },
       {
         "id": "set-word-wrap",
@@ -355,7 +405,8 @@
         },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
-        "limitations": "Applies to the source-code editor only; the preference is not persisted per file."
+        "limitations": "Applies to the source-code editor only; the preference is not persisted per file.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/set-word-wrap.json"
       },
       {
         "id": "toggle-terminal-drawer",
@@ -369,7 +420,8 @@
           "reference": "text-editor.terminal.set-open"
         },
         "permission": "local-write",
-        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js"
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/toggle-terminal-drawer.json"
       },
       {
         "id": "drawer-send-input",
@@ -384,7 +436,8 @@
         },
         "permission": "privileged",
         "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
-        "limitations": "Does not sync the working directory, use the clipboard, or change profiles. The user's Terminal app sessions are not addressable."
+        "limitations": "Does not sync the working directory, use the clipboard, or change profiles. The user's Terminal app sessions are not addressable.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/drawer-send-input.json"
       },
       {
         "id": "drawer-read-output",
@@ -399,15 +452,166 @@
         },
         "permission": "read",
         "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
-        "limitations": "A bounded tail of the scrollback, not a stream; completion of a command is judged by the caller from the output."
+        "limitations": "A bounded tail of the scrollback, not a stream; completion of a command is judged by the caller from the output.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/drawer-read-output.json"
+      },
+      {
+        "id": "print-document",
+        "summary": "Open the print window for the document as it is now, unsaved text included; an empty document is refused.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.document.print"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.document.print"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-print.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/print-document.json",
+        "limitations": "Proves that the print window opens with the right page. The person chooses the printer; nothing is printed by the command."
+      },
+      {
+        "id": "replace-open-text",
+        "summary": "Replace one exact, unique piece of text in an open document; the call names the document's file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.document.replace-text"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.document.replace-text"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-live-document.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/replace-open-text.json"
+      },
+      {
+        "id": "set-encoding",
+        "summary": "Convert the document to another text encoding; refused, changing nothing, when a character has no place in it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.document.set-encoding"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.document.set-encoding"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/set-encoding.json"
+      },
+      {
+        "id": "set-auto-save",
+        "summary": "Turn Auto Save on or off; on, every document with a file is saved about a second after the last change.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.view.auto-save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.view.auto-save"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-live-document.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/set-auto-save.json"
+      },
+      {
+        "id": "save-as-replace",
+        "summary": "Save the document over an existing file with replace: true, after the person agreed (the same question as for other replacing actions; the Save As window asks it itself).",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.document.save-as",
+          "input": {
+            "replace": true
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.document.save-as"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/save-as-replace.json",
+        "limitations": "Without replace an existing file is refused."
+      },
+      {
+        "id": "disk-change-reload",
+        "summary": "The file changed under unsaved edits on the same lines: take the version on disk. Asks first, the edits are lost.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.disk-change.reload"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.disk-change.reload"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-live-document.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/disk-change-reload.json"
+      },
+      {
+        "id": "disk-change-keep",
+        "summary": "The file changed under unsaved edits on the same lines: keep the text in the editor; the next save writes it over the version on disk. Asks first.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.disk-change.keep"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.disk-change.keep"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-live-document.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/disk-change-keep.json"
+      },
+      {
+        "id": "disk-change-compare",
+        "summary": "The file changed under unsaved edits on the same lines: open the version on disk beside the document. Decides nothing.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "text-editor.disk-change.compare"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "text-editor.disk-change.compare"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/text-editor/tests/text-editor-live-document.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/disk-change-compare.json"
+      },
+      {
+        "id": "pin-tab",
+        "summary": "Pin or unpin a tab; a pinned tab stays when several tabs are closed.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.pin.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.pin.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/pin-tab.json"
+      },
+      {
+        "id": "close-several-tabs",
+        "summary": "Close the other tabs, or those to the right; pinned tabs stay, and a tab whose work would be lost is asked about, never closed by the Assistant.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tabs.close-scope"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tabs.close-scope"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TextEditor/close-several-tabs.json"
       }
     ],
     "unsupportedJobs": [
-      {
-        "id": "native-save-as-replace",
-        "summary": "Use the real Save As picker to replace an existing owned document after its confirmation.",
-        "reason": "The existing human-save-as test remains pending fresh native approval. Automatic create-only Save As and refusal of an existing destination do not prove the human replacement path. Drawer visibility, input, output and window-lifetime cleanup passed the full installed scenario; it does not offer Terminal's separate profile/clipboard controls or automatic directory synchronization."
-      },
       {
         "id": "generic-menu-dispatch",
         "summary": "Generic menu transport; actual jobs are named by their semantic capability.",
@@ -474,7 +678,9 @@
           "set-word-wrap",
           "toggle-terminal-drawer",
           "drawer-send-input",
-          "drawer-read-output"
+          "drawer-read-output",
+          "set-encoding",
+          "save-as-replace"
         ]
       },
       {
@@ -484,11 +690,17 @@
           "bun",
           "test",
           "subsystems/web-runtime/apps/text-editor/tests/text-editor.test.js",
-          "subsystems/web-runtime/apps/text-editor/tests/text-editor-markdown-codec.test.js"
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-markdown-codec.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-live-document.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-print.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-other-encodings.test.js"
         ],
         "files": [
           "subsystems/web-runtime/apps/text-editor/tests/text-editor.test.js",
-          "subsystems/web-runtime/apps/text-editor/tests/text-editor-markdown-codec.test.js"
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-markdown-codec.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-live-document.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-print.test.js",
+          "subsystems/web-runtime/apps/text-editor/tests/text-editor-other-encodings.test.js"
         ],
         "gates": [
           "host"
@@ -496,7 +708,14 @@
         "jobs": [
           "read-state",
           "open-document",
-          "save-path-bound-tab"
+          "save-path-bound-tab",
+          "print-document",
+          "replace-open-text",
+          "set-auto-save",
+          "disk-change-reload",
+          "disk-change-keep",
+          "disk-change-compare",
+          "set-encoding"
         ]
       },
       {
@@ -531,10 +750,10 @@
           "select-tab",
           "close-tab",
           "rename-tab",
+          "set-mode",
           "duplicate-tab",
           "shared-new-tab",
           "shared-select-tab",
-          "set-mode",
           "append-literal-text",
           "find-in-active-document",
           "toggle-find-panel",
@@ -548,7 +767,175 @@
           "set-word-wrap",
           "toggle-terminal-drawer",
           "drawer-send-input",
-          "drawer-read-output"
+          "drawer-read-output",
+          "print-document",
+          "replace-open-text",
+          "set-encoding",
+          "set-auto-save",
+          "save-as-replace",
+          "disk-change-reload",
+          "disk-change-keep",
+          "disk-change-compare",
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "text-editor/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/text-editor/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "jobs": [
+          "open-document",
+          "save-path-bound-tab",
+          "save-as-new-file",
+          "replace-matches",
+          "undo",
+          "set-auto-save",
+          "disk-change-keep",
+          "print-document"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ]
+      },
+      {
+        "id": "shared-tabs-host",
+        "kind": "host",
+        "argv": [
+          "node",
+          "--import",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "--test",
+          "--test-name-pattern=org.appmage.TextEditor",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "shared-tabs",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/shared-tabs.live.mjs",
+          "org.appmage.TextEditor"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/shared-tabs.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.TextEditor"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "toggle-find-panel",
+          "set-word-wrap",
+          "toggle-terminal-drawer"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.TextEditor"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-state",
+          "read-buffer",
+          "new-document",
+          "rename-tab",
+          "duplicate-tab",
+          "append-literal-text",
+          "toggle-find-panel",
+          "set-search-options",
+          "navigate-matches",
+          "redo",
+          "toggle-format",
+          "set-word-wrap",
+          "toggle-terminal-drawer",
+          "set-encoding",
+          "disk-change-reload",
+          "disk-change-compare"
         ]
       }
     ]

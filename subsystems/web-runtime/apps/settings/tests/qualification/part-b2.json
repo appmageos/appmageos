@@ -1,0 +1,906 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Settings",
+  "part": "B2",
+  "reviewedSources": [
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/UsersPanel.js",
+      "digest": "sha256:f46ecb456113a265b853d0e5c461c54abb336cb694f89d630f33a60fb67663e8"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/MyAccountPanel.js",
+      "digest": "sha256:3092066752733ef3226cef31caa4cd09ea14b19e1531d18176eb31b067fc536c"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/DisksPanel.js",
+      "digest": "sha256:e3f8f623e110f60c888b0d01092cee5a883b2fe92fdaf8f1a05f17f047dd19b8"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/StorageAnalyzerPanel.js",
+      "digest": "sha256:a77592b491b3abfb6ed8b41921da9b7563a116522814f2160ebbf14ba1ca7ba5"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/storageWords.js",
+      "digest": "sha256:0e3605206a9dccffac1da178cd0387cff7795692bcfa4b586cd02babcc706473"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/SubsystemsPanel.js",
+      "digest": "sha256:cbcce3bc3a2886cf140c63b4d9231e2461cedbd14da735c4798e007eb5eeccc1"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/SystemIdentityPanel.js",
+      "digest": "sha256:6bcf9f044ec847d569a91bff76db2ea80e8515c3395c00a9c44f4a15afeeb47b"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/EnvironmentPanel.js",
+      "digest": "sha256:c50a5fdbd4185b15d5c396eb961bd2c087c7876cd765a83568c18eef059cc662"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/RecentChangesPanel.js",
+      "digest": "sha256:05e4c3868bc23e5e86eff907556210a1127df2c1dd7622ba544b6cbc5a946c48"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "users-list",
+      "page": "users",
+      "summary": "See who has an account on this computer, and who is an administrator.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.listUsersWithDetails"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.listUsersWithDetails"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/account-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/users-list.json"
+    },
+    {
+      "id": "users-sign-in-records",
+      "page": "users",
+      "summary": "See when each person signed in last.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getLoginUserRecords"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getLoginUserRecords"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/accounts-and-disks-say-what-happened.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/users-sign-in-records.json"
+    },
+    {
+      "id": "users-encryption-state",
+      "page": "users",
+      "summary": "See whether this computer encrypts home folders, before an account is made.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskProtectionRpc.getStatus"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskProtectionRpc.getStatus"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/b6-encrypted-home-and-update-preview.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/users-encryption-state.json"
+    },
+    {
+      "id": "users-add",
+      "page": "users",
+      "summary": "Add an account for another person.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.createUser",
+        "input": {
+          "username": "guest1",
+          "password": "made-up-for-the-check",
+          "realName": "Guest One",
+          "isAdmin": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.listUsersWithDetails"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/account-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/users-add.json"
+    },
+    {
+      "id": "users-make-administrator",
+      "page": "users",
+      "summary": "Make a person an administrator or a standard user.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.updateUserPrivileges",
+        "input": {
+          "username": "guest1",
+          "isAdmin": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.listUsersWithDetails"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/users-make-administrator.json"
+    },
+    {
+      "id": "users-edit-profile",
+      "page": "users",
+      "summary": "Change the name or login shell of another account.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.updateUserProfile",
+        "input": {
+          "username": "guest1",
+          "realName": "Guest Two"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.listUsersWithDetails"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/account-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/users-edit-profile.json"
+    },
+    {
+      "id": "users-before-removal",
+      "page": "users",
+      "summary": "See what would be lost with an account, before it is deleted.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.userRemovalNotes",
+        "input": {
+          "username": "guest1"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.userRemovalNotes"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/users-delete-choice.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/users-before-removal.json"
+    },
+    {
+      "id": "users-delete",
+      "page": "users",
+      "summary": "Delete an account and keep its files.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.deleteUser",
+        "input": {
+          "username": "guest1"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.listUsersWithDetails"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/users-delete-choice.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/users-delete.json"
+    },
+    {
+      "id": "my-account-details",
+      "page": "my-account",
+      "summary": "See your own name, role, groups and login shell.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getMyAccount"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getMyAccount"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/accounts-and-disks-say-what-happened.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/my-account-details.json"
+    },
+    {
+      "id": "my-account-name",
+      "page": "my-account",
+      "summary": "Change your own name or login shell.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.updateMyProfile",
+        "input": {
+          "realName": "Guest One"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getMyAccount"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/account-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/my-account-name.json"
+    },
+    {
+      "id": "my-account-photo",
+      "page": "my-account",
+      "summary": "Choose or remove your own picture.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setMyAvatar",
+        "input": {
+          "remove": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getMyAccount"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/account-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/my-account-photo.json"
+    },
+    {
+      "id": "disks-list",
+      "page": "disks",
+      "summary": "See the drives of this computer, their partitions and the storage pool.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.inventory"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.inventory"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/disk-service-answers.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/disks-list.json"
+    },
+    {
+      "id": "disks-plugged-in",
+      "page": "disks",
+      "summary": "See the USB sticks, cards and drives that are plugged in.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "RemovableMediaRpc.list"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "RemovableMediaRpc.list"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/removable-media.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/disks-plugged-in.json"
+    },
+    {
+      "id": "disks-open",
+      "page": "disks",
+      "summary": "Open a plugged-in disk.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "RemovableMediaRpc.open",
+        "input": {
+          "disk": "STICK"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "RemovableMediaRpc.list"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/removable-media.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/disks-open.json"
+    },
+    {
+      "id": "disks-eject",
+      "page": "disks",
+      "summary": "Eject a plugged-in disk so that it can be pulled out.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "RemovableMediaRpc.eject",
+        "input": {
+          "disk": "STICK"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "RemovableMediaRpc.list"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/removable-media.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/disks-eject.json"
+    },
+    {
+      "id": "storage-analyzer-overview",
+      "page": "storage-analyzer",
+      "summary": "See how full this computer is and what uses the space.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.getStorageCategories"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.getStorageCategories"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/storage-security-panels.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/storage-analyzer-overview.json"
+    },
+    {
+      "id": "storage-analyzer-large-folders",
+      "page": "storage-analyzer",
+      "summary": "Find the largest files and folders in a place.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.analyzeDirectory",
+        "input": {
+          "scope": "home"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.analyzeDirectory"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/storage-security-panels.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/storage-analyzer-large-folders.json"
+    },
+    {
+      "id": "storage-analyzer-caches",
+      "page": "storage-analyzer",
+      "summary": "See how large the caches of the apps are.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.getCaches"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.getCaches"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/storage-caches-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/storage-analyzer-caches.json"
+    },
+    {
+      "id": "storage-analyzer-clear-cache",
+      "page": "storage-analyzer",
+      "summary": "Clear the cache of one app.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.clearCache",
+        "input": {
+          "key": "x"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.getCaches"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/storage-caches-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/storage-analyzer-clear-cache.json"
+    },
+    {
+      "id": "storage-analyzer-free-space",
+      "page": "storage-analyzer",
+      "summary": "Empty the Trash and clear the caches of apps that are not open.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.cleanStorage",
+        "input": {
+          "targets": [
+            "trash"
+          ]
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.getStorageCategories"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/storage-trash-asks-first.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/storage-analyzer-free-space.json"
+    },
+    {
+      "id": "storage-analyzer-deleted-accounts",
+      "page": "storage-analyzer",
+      "summary": "See what is kept of deleted accounts.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.listKeptAccounts"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.listKeptAccounts"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/storage-caches-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/storage-analyzer-deleted-accounts.json"
+    },
+    {
+      "id": "subsystems-list",
+      "page": "subsystems",
+      "summary": "See the optional parts of the system and whether they are on.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SubsystemRpc.list"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SubsystemRpc.list"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/accounts-and-disks-say-what-happened.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/subsystems-list.json"
+    },
+    {
+      "id": "subsystems-install",
+      "page": "subsystems",
+      "summary": "Install an optional part of the system.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SubsystemRpc.install",
+        "input": {
+          "id": "example"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SubsystemRpc.list"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/subsystem-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/subsystems-install.json"
+    },
+    {
+      "id": "subsystems-turn-on-off",
+      "page": "subsystems",
+      "summary": "Turn an optional part on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SubsystemRpc.setEnabled",
+        "input": {
+          "id": "example",
+          "enabled": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SubsystemRpc.list"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/subsystem-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/subsystems-turn-on-off.json"
+    },
+    {
+      "id": "subsystems-update",
+      "page": "subsystems",
+      "summary": "Update an optional part.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SubsystemRpc.update",
+        "input": {
+          "id": "example"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SubsystemRpc.list"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/subsystem-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/subsystems-update.json"
+    },
+    {
+      "id": "system-identity-read",
+      "page": "system-identity",
+      "summary": "See this computer's name.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getHardwareInventory"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getHardwareInventory"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/system-identity-read.json"
+    },
+    {
+      "id": "system-identity-rename",
+      "page": "system-identity",
+      "summary": "Change this computer's name.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setHostname",
+        "input": {
+          "hostname": "studio-laptop"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getHardwareInventory"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/environment-and-name.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/system-identity-rename.json"
+    },
+    {
+      "id": "environment-read",
+      "page": "environment",
+      "summary": "See your own environment variables and program folders.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getEnvironmentOverrides"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getEnvironmentOverrides"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/environment-and-name.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/environment-read.json"
+    },
+    {
+      "id": "environment-save",
+      "page": "environment",
+      "summary": "Set your own environment variables and program folders.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.saveEnvironmentOverrides",
+        "input": {
+          "values": {
+            "EDITOR": "nano",
+            "PATH": "~/bin"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getEnvironmentOverrides"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/environment-and-name.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/environment-save.json"
+    },
+    {
+      "id": "recent-changes-list",
+      "page": "recent-changes",
+      "summary": "See which settings changed, when and by whom.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.listSettingsChanges"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.listSettingsChanges"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/recent-changes-page.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/recent-changes-list.json"
+    },
+    {
+      "id": "recent-changes-undo",
+      "page": "recent-changes",
+      "summary": "Undo a change, or make it again.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.undoSettingsChange"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.listSettingsChanges"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/recent-changes-page.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/recent-changes-undo.json"
+    },
+    {
+      "id": "users-home-limit",
+      "page": "users",
+      "summary": "Limit the size of a person's home folder.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setHomeLimit",
+        "input": {
+          "username": "ben",
+          "bytes": 50000000000
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.listUsersWithDetails"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/users-home-limit.json"
+    },
+    {
+      "id": "my-account-sign-in-photo",
+      "page": "my-account",
+      "summary": "Show your photo on the sign-in screen.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.sign-in-photo.show"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.state"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/my-account-sign-in-photo.json"
+    },
+    {
+      "id": "my-account-sign-in-photo-remove",
+      "page": "my-account",
+      "summary": "Take your photo off the sign-in screen.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.removeSignInPhoto"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getMyAccount"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/my-account-sign-in-photo-remove.json"
+    },
+    {
+      "id": "disks-format",
+      "page": "disks",
+      "summary": "Erase and format a drive.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.format",
+        "input": {
+          "deviceId": "disk-a",
+          "inventoryGeneration": 1,
+          "filesystem": "ext4",
+          "label": "New",
+          "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "erase": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.inventory"
+      },
+      "permission": "destructive",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/disks-format.json"
+    },
+    {
+      "id": "disks-pool",
+      "page": "disks",
+      "summary": "Add a drive to the storage pool, take it out, or check the pool.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.btrfs",
+        "input": {
+          "action": "add",
+          "deviceId": "disk-a",
+          "inventoryGeneration": 1,
+          "confirm": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.inventory"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/disks-pool.json"
+    },
+    {
+      "id": "storage-analyzer-others-cache",
+      "page": "storage-analyzer",
+      "summary": "Clear the caches of another account.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.clearAccountCache",
+        "input": {
+          "uid": 1001
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.getCaches"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/storage-analyzer-others-cache.json"
+    },
+    {
+      "id": "storage-analyzer-erase-kept",
+      "page": "storage-analyzer",
+      "summary": "Erase what is kept of a deleted account.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskRpc.eraseKeptAccount",
+        "input": {
+          "target": "leftover-00000000000000000000000000000000"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskRpc.listKeptAccounts"
+      },
+      "permission": "destructive",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/storage-analyzer-erase-kept.json"
+    }
+  ],
+  "unsupportedJobs": [
+    {
+      "id": "users-set-password",
+      "page": "users",
+      "summary": "Give another account a new password.",
+      "closed": "secret",
+      "methods": [
+        "SystemRpc.setUserPassword"
+      ],
+      "reason": "The person types or reads it in the system's own window; the Assistant opens the page and hears only done or not (settings.person-step.start)."
+    },
+    {
+      "id": "my-account-password",
+      "page": "my-account",
+      "summary": "Change your own password.",
+      "closed": "secret",
+      "methods": [
+        "SystemRpc.changeMyPassword"
+      ],
+      "reason": "The person types or reads it in the system's own window; the Assistant opens the page and hears only done or not (settings.person-step.start)."
+    }
+  ],
+  "personOnly": [],
+  "checks": [
+    {
+      "id": "part-b2-host",
+      "kind": "host",
+      "argv": [
+        "bun",
+        "test",
+        "subsystems/web-runtime/apps/settings/tests/accounts-and-disks-say-what-happened.test.js",
+        "subsystems/web-runtime/apps/settings/tests/b6-encrypted-home-and-update-preview.test.js",
+        "subsystems/web-runtime/apps/settings/tests/environment-and-name.test.js",
+        "subsystems/web-runtime/apps/settings/tests/recent-changes-page.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-panels-lifecycle.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-part-b2-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-caches-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-other-owner.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-pages-words.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-trash-asks-first.test.js",
+        "subsystems/web-runtime/apps/settings/tests/users-delete-choice.test.js",
+        "subsystems/web-runtime/apps/settings/tests/users-own-password.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/disk-service-answers.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/environment-overrides.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/human-only-controls.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/my-account.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/removable-media.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/settings-history.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/storage-security-panels.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/subsystem-changes.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/undo-acts-on-what-is-used.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/account-changes.test.js"
+      ],
+      "files": [
+        "subsystems/web-runtime/apps/settings/tests/accounts-and-disks-say-what-happened.test.js",
+        "subsystems/web-runtime/apps/settings/tests/b6-encrypted-home-and-update-preview.test.js",
+        "subsystems/web-runtime/apps/settings/tests/environment-and-name.test.js",
+        "subsystems/web-runtime/apps/settings/tests/recent-changes-page.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-panels-lifecycle.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-part-b2-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-caches-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-other-owner.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-pages-words.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-trash-asks-first.test.js",
+        "subsystems/web-runtime/apps/settings/tests/users-delete-choice.test.js",
+        "subsystems/web-runtime/apps/settings/tests/users-own-password.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/disk-service-answers.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/environment-overrides.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/human-only-controls.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/my-account.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/removable-media.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/settings-history.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/storage-security-panels.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/subsystem-changes.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/undo-acts-on-what-is-used.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/account-changes.test.js"
+      ],
+      "gates": [
+        "host",
+        "negative",
+        "lifecycle"
+      ],
+      "jobs": [
+        "users-list",
+        "users-sign-in-records",
+        "users-encryption-state",
+        "users-add",
+        "users-make-administrator",
+        "users-edit-profile",
+        "users-before-removal",
+        "users-delete",
+        "my-account-details",
+        "my-account-name",
+        "my-account-photo",
+        "disks-list",
+        "disks-plugged-in",
+        "disks-open",
+        "disks-eject",
+        "storage-analyzer-overview",
+        "storage-analyzer-large-folders",
+        "storage-analyzer-caches",
+        "storage-analyzer-clear-cache",
+        "storage-analyzer-free-space",
+        "storage-analyzer-deleted-accounts",
+        "subsystems-list",
+        "subsystems-install",
+        "subsystems-turn-on-off",
+        "subsystems-update",
+        "system-identity-read",
+        "system-identity-rename",
+        "environment-read",
+        "environment-save",
+        "recent-changes-list",
+        "recent-changes-undo"
+      ]
+    },
+    {
+      "id": "part-b2-everyday",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/part-b2.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/part-b2.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "semantic",
+        "human-binding",
+        "verification",
+        "negative",
+        "lifecycle",
+        "cleanup"
+      ],
+      "jobs": [
+        "my-account-details",
+        "my-account-name",
+        "disks-list",
+        "disks-plugged-in",
+        "storage-analyzer-overview",
+        "storage-analyzer-large-folders",
+        "storage-analyzer-caches",
+        "subsystems-list",
+        "system-identity-read",
+        "system-identity-rename",
+        "environment-read",
+        "environment-save",
+        "recent-changes-list",
+        "recent-changes-undo"
+      ]
+    }
+  ]
+}

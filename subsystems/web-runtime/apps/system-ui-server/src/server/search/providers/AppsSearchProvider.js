@@ -1,5 +1,5 @@
 import { OmniSearchProvider } from "../OmniSearchProvider.js";
-import { execCommand } from "../../helpers/desktop-exec.js";
+import { appCommand } from "../../helpers/desktop-exec.js";
 import { ASSISTANT_APP_ID, VOICE_LAUNCH_ACTION, voiceLaunchOptions } from "../../desktop/AssistantVoiceSurface.js";
 
 /**
@@ -7,10 +7,13 @@ import { ASSISTANT_APP_ID, VOICE_LAUNCH_ACTION, voiceLaunchOptions } from "../..
  */
 export class AppsSearchProvider extends OmniSearchProvider {
   static id = "apps";
+  static holds = { none: "names of apps" };
   static label = "Applications";
   static icon = "bi bi-grid-3x3-gap-fill";
   static priority = 20;
+  static opensOnly = true;
   static defaultEnabled = true;
+  static inMemory = true;
 
   async getAppRegistry() {
     return this.appServer.getService("DesktopAppRegistryService");
@@ -21,29 +24,32 @@ export class AppsSearchProvider extends OmniSearchProvider {
     if (!registry) return [];
 
     const apps = await registry.getApps();
-    const q = query.trim().toLowerCase();
+    const q = OmniSearchProvider.fold(query);
     if (!q) return [];
 
+    const { t, names } = await this.language();
     const results = [];
 
     for (const app of apps) {
       if (app.visible === false) continue;
 
-      const name = (app.name || "").toLowerCase();
+      const title = t(app.name || "");
+      const called = names(app.name);
       const id = (app.id || "").toLowerCase();
-      const category = (app.category || "").toLowerCase();
-      const aliases = Array.isArray(app.aliases) ? app.aliases : [];
+      const categories = names(app.category);
+      // The person's words first: they are the ones shown as the reason for the match.
+      const aliases = [app.searchWords?.[t.language], app.aliases].flatMap((words) => (Array.isArray(words) ? words : []));
 
       let score = 0;
       let matchedAlias = null;
 
-      if (name === q) {
+      if (called.includes(q)) {
         score = 600;
-      } else if (name.startsWith(q)) {
+      } else if (called.some(name => name.startsWith(q))) {
         score = 450;
       } else {
         for (const alias of aliases) {
-          const a = String(alias).toLowerCase().trim();
+          const a = OmniSearchProvider.fold(alias);
           if (a === q) {
             score = 580;
             matchedAlias = alias;
@@ -58,9 +64,9 @@ export class AppsSearchProvider extends OmniSearchProvider {
         }
 
         if (score === 0) {
-          if (name.includes(q)) score = 250;
+          if (called.some(name => name.includes(q))) score = 250;
           else if (id.includes(q)) score = 180;
-          else if (category.includes(q)) score = 120;
+          else if (categories.some(category => category.includes(q))) score = 120;
         }
       }
 
@@ -85,14 +91,15 @@ export class AppsSearchProvider extends OmniSearchProvider {
           }
         }
 
-        const subtitle = matchedAlias && name !== q
-          ? `${app.category ? `${app.category} • ` : ""}Matches alias: "${matchedAlias}"`
-          : (app.category ? `${app.category} • ${app.id}` : app.id);
+        const category = app.category ? `${t(app.category)} • ` : "";
+        const subtitle = matchedAlias && !called.includes(q)
+          ? `${category}${t('Matches alias: "{alias}"', { alias: matchedAlias })}`
+          : `${category}${app.id}`;
 
         results.push(
           this.createResult({
             id: app.id,
-            title: app.name,
+            title,
             subtitle,
             icon: `/assets/icons?name=${encodeURIComponent(app.icon || "app")}`,
             iconType: "url",
@@ -135,7 +142,7 @@ export class AppsSearchProvider extends OmniSearchProvider {
       const actionObj = app?.actions?.find(a => a.id === actId);
       if (actionObj?.command) {
         const processService = await this.appServer.getService("OSProcessService");
-        return processService.launchUserCommand(execCommand(actionObj.command));
+        return processService.launchUserCommand(await appCommand(this.appServer, app, actionObj.command));
       }
     }
 

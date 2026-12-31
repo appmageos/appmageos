@@ -2,6 +2,12 @@
   "schemaVersion": 1, "id": "org.appmage.AppCenter", "kind": "app",
   "name": "App Center", "icon": "appmage-appcenter", "category": "System",
   "aliases": ["store", "market", "install", "shop", "app store", "software", "packages"],
+  "searchWords": {
+    "es": ["tienda", "instalar", "aplicaciones", "programas", "software", "paquetes"],
+    "ar": ["متجر", "المتجر", "تثبيت", "تطبيقات", "برامج"],
+    "ta": ["கடை", "நிறுவு", "செயலிகள்", "ஆப்ஸ்", "மென்பொருள்"],
+    "hi": ["स्टोर", "दुकान", "इंस्टॉल", "ऐप्स", "सॉफ़्टवेयर"]
+  },
   "pinned": false, "agentCommandCategories": ["app"],
   "launch": {"mode": "component", "route": "/app-center", "layout": "src/client/app-center-layout.js",
     "component": {"module": "src/client/components/OsAppCenterApp.js", "export": "OsAppCenterApp"},

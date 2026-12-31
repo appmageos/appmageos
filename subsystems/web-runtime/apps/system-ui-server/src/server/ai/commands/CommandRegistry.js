@@ -8,6 +8,7 @@
 // approval, sandbox and event machinery decides and runs it unchanged.
 import { commandIndex, rank } from "./CommandMatcher.js";
 import { EFFECTS } from "./effects.js";
+import { positionalsFor, readFlags } from "./cli/CliGroup.js";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
 const MAX_INLINE_CHARS = 16_000;
@@ -58,6 +59,7 @@ const DEFAULT_LIST_LIMIT = 50;
  * CommandDef: `{ description, args?: ZodObject, positional?: string[], examples?: [{cmd, args?}],
  *   docs?, risk?, words?: { <input>: { <what people say>: value | (args) => value } },
  *   aliases?: { <another name for an input>: <the input> },
+ *   flags?: the command's declared flags (cli/CliGroup.js, flagsOf), json?: its inputs typed as JSON,
  *   to?(args, ctx) -> {tool, args} | {rpc, params}, run?(args, ctx) -> result }`.
  * `words` maps the person's (and the model's) words for an enum input onto its value ("web app"
  * -> app); a function decides from the other inputs and answers undefined when it can't. */
@@ -144,6 +146,13 @@ function coerce(shape, args) {
   return out;
 }
 
+/** Inputs typed as JSON in the command line, parsed as os-cfg parses them; what is not JSON is left for the schema to judge. */
+function fromJson(names, typed) {
+  const out = { ...typed };
+  for (const name of names || []) if (typeof out[name] === "string") try { out[name] = JSON.parse(out[name]); } catch { /* the schema says what is wrong with it */ }
+  return out;
+}
+
 /** The command's own words for its enum inputs (CommandDef.words), applied to what was said. */
 /** An input given under another name the command knows (`aliases`, e.g. the RPC's own field name) goes under its own
  * name, unless that was given too (b2 on default 2026-12-11: "calendar update" given startAtUtc/endAtUtc, the event's
@@ -204,6 +213,14 @@ export function namedLine(t) {
   return `${thingLine(t)}${t.actions?.length ? ` (do ${t.actions.join(", ")})` : ""}`;
 }
 
+/** Whether a catalogue entry belongs to an area a command names: its RPC class, app or command group ("files": Files, FileManagerRpc). */
+export function ofArea(id, area) {
+  const name = String(id).replace(/^(rpc|cmd|app|setting):/u, "");
+  const owner = (String(id).startsWith("app:") ? name.split(":")[0].split(".").pop() : name.split(/[.: ]/u)[0].replace(/rpc$/iu, "")).toLowerCase();
+  const word = area.toLowerCase().replace(/(?<=\w{3})s$/u, "");
+  return word.length >= 3 && owner.length >= 3 && (owner.includes(word) || word.includes(owner));
+}
+
 export class CommandRegistry {
   constructor({ log = null, catalogue = null } = {}) {
     this.log = log;
@@ -244,24 +261,40 @@ export class CommandRegistry {
     const words = [];
     let i = 0;
     for (; i < tokens.length && !tokens[i].startsWith("-"); i += 1) words.push(tokens[i]);
-    const flags = {};
+    const longest = (from) => {
+      for (let n = from.length; n > 0; n -= 1) if (this.commands.has(from.slice(0, n).join(" "))) return n;
+      return 0;
+    };
+    const loose = {}, twice = [];
+    const put = (key, value) => {
+      const name = command?.aliases?.[key] ?? key;
+      if (Object.hasOwn(loose, name) && loose[name] !== value) twice.push(name);
+      loose[name] = value;
+    };
     let help = false;
-    for (; i < tokens.length; i += 1) {
-      const token = tokens[i];
-      if (token === "--help" || token === "-h") { help = true; continue; }
-      if (!token.startsWith("--")) { words.push(token); continue; }
+    // A flag the command does not declare: an input's own name ("--notify-attendees none"), or refused by name later.
+    const other = (token, all, at, out) => {
+      if (token === "--help" || token === "-h") { help = true; return at; }
+      if (!token.startsWith("--")) { out.words.push(token); return at; }
       const [rawKey, inline] = token.slice(2).split(/=(.*)/su);
-      if (rawKey.startsWith("no-")) { flags[camel(rawKey.slice(3))] = false; continue; }
-      if (inline !== undefined) flags[camel(rawKey)] = inline;
-      else if (i + 1 < tokens.length && !tokens[i + 1].startsWith("--")) flags[camel(rawKey)] = tokens[++i];
-      else flags[camel(rawKey)] = true;
+      if (rawKey.startsWith("no-")) { put(camel(rawKey.slice(3)), false); return at; }
+      if (inline !== undefined) put(camel(rawKey), inline);
+      else if (at + 1 < all.length && !all[at + 1].startsWith("--")) { put(camel(rawKey), all[at + 1]); return at + 1; }
+      else put(camel(rawKey), true);
+      return at;
+    };
+    // The command is known from the words before the first flag; its own flags say what follows them, as in os-cfg.
+    let named = longest(words);
+    const command = named ? this.commands.get(words.slice(0, named).join(" ")) : null;
+    const read = readFlags(tokens.slice(command ? named : i), command?.flags || new Map(), other, { yesNo: true });
+    if (!command) {
+      words.push(...read.words);
+      named = longest(words);
     }
-    let path = null;
-    for (let n = words.length; n > 0; n -= 1) {
-      const candidate = words.slice(0, n).join(" ");
-      if (this.commands.has(candidate)) { path = candidate; words.splice(0, n); break; }
-    }
-    return { path, rest: path ? words : tokens.filter((t) => !t.startsWith("-")), flags, help };
+    const path = command?.path || (named ? words.slice(0, named).join(" ") : null);
+    const rest = command ? read.words : path ? words.slice(named) : tokens.filter((t) => !t.startsWith("-"));
+    return { path, rest, flags: { ...loose, ...read.input }, help, missing: read.missing.map((flag) => flag.name),
+      repeated: [...new Set([...read.repeated.map((flag) => flag.name), ...twice, ...Object.keys(loose).filter((name) => Object.hasOwn(read.input, name))])] };
   }
 
   /** Grants are patterns; "!pattern" takes commands back out ("*", "!agent report"). "~pattern"
@@ -426,16 +459,21 @@ export class CommandRegistry {
    * search: VMs, tasks, documents, videos, experiences, contacts, files) with their ids, then the
    * best catalogue entries and guide sections, one line each. `ownSearch` is set by the service.
    */
-  async findText(query, { kind = null } = {}) {
+  async findText(query, { kind = null, threadId = null } = {}) {
     const words = String(query || "").replace(/\s*--kind\s+(\S+)/u, (_, k) => { kind = k; return ""; }).trim();
-    const own = this.ownSearch && words ? await this.ownSearch(words, { kind, limit: 5 }).catch(() => null) : null;
+    const own = this.ownSearch && words ? await this.ownSearch(words, { kind, limit: 5, threadId }).catch(() => ({ items: [], skipped: ["your things"] })) : null;
+    const left = own?.leftOut ? { leftOut: own.leftOut, note: own.note } : {};
     const lines = (items) => items.map((t) => `- ${thingLine(t)}${t.note ? ` (${t.note})` : ""}`);
     const mine = lines((own?.items || []).filter(t => t.owned !== false));
     const available = lines((own?.items || []).filter(t => t.owned === false));
     const matches = [...(mine.length ? ["Your things:", ...mine] : []), ...(available.length ? ["Available:", ...available] : [])];
     const found = kind ? { entries: [], guides: [] } : this.catalogue.find(words, { limit: 8, guides: 3 });
     const can = [...found.entries, ...found.guides].map((e) => this.catalogue.line(e));
-    if (!matches.length && !can.length) return { ok: true, text: `Nothing matches "${words}". Try other words, or caps <app> for everything an app can do.` };
+    // A source that failed or was too slow: what it holds is unknown, so nothing is said about it.
+    const missed = own?.skipped?.length ? { notSearched: own.skipped } : {};
+    if (!matches.length && own?.skipped?.length && (kind || !can.length)) return { ok: true, ...missed, ...left,
+      text: `Nothing found for "${words}" so far, but these didn't answer: ${own.skipped.join(", ")}. It may still be there: run find again before you say that it doesn't exist.` };
+    if (!matches.length && !can.length) return { ok: true, text: `Nothing matches "${words}". Try other words, or caps <app> for everything an app can do.`, ...left };
     // What acts on each kind of thing found, once per kind, with its inputs.
     const kinds = new Map();
     for (const t of own?.items || []) if (t.actions?.length && !kinds.has(t.kind)) kinds.set(t.kind, t.actions);
@@ -444,7 +482,7 @@ export class CommandRegistry {
       return lines.length ? [`For a ${k}:`, ...lines] : [];
     });
     const text = [...(matches.length ? [...matches, ...acts, ...(can.length ? ["Also:"] : [])] : []), ...can].join("\n");
-    return { ok: true, text, ...(own?.skipped?.length ? { notSearched: own.skipped } : {}),
+    return { ok: true, text, ...missed, ...left,
       howTo: `${matches.length ? "Act on a thing with its id in its app's commands (caps <app>). " : ""}Run one: os({"cmd":"do <id>","args":{...}}). Inputs in full: caps <id>.` };
   }
 
@@ -543,6 +581,15 @@ export class CommandRegistry {
       const params = { group, key: rest.join("."), value };
       return { ops: [{ tool: "os_rpc_call", args: { method: "OSConfigurationRpc.setSetting", params } }], command: `do ${entry.id}`, args: params };
     }
+    if (entry.source === "app-state") {
+      if (!ctx.appTarget) return { own: true, result: { ok: false, code: "NO_LIVE_UI", error: "An app's state needs the desktop session." } };
+      const [, appId, state] = entry.id.match(/^app:([^:]+):(.+)$/u) || [];
+      let prepared;
+      try { prepared = await ctx.appTarget(appId, "app.state.read", null, { state }); } catch (error) {
+        return { result: { ok: false, code: error.code || "APP_NOT_READY", error: error.message } };
+      }
+      return { ops: [{ tool: "os_semantic_ui", args: { target: prepared.target, kind: "command", id: "app.state.read", value: { id: state, input } } }], command: `do ${entry.id}`, args: input };
+    }
     if (entry.source === "app-command" && entry.windowless) {
       // An installed app's backend command runs without opening the app, through
       // its sandboxed backend; the approval uses the command's effective risk (AgentToolLoop).
@@ -610,8 +657,10 @@ export class CommandRegistry {
     // The intents say what the command is for in people's words ("delete the file"): with them
     // "files delete" finds the file trash/delete entries, not any entry that deletes something.
     const words = `${command.path} ${command.description || ""} ${(command.intents || []).join(" ")}`;
-    const found = this.catalogue.find(words, { limit: 6, guides: 0 }).entries
-      .map((e) => e.id).filter((id) => !id.startsWith("cmd:"));
+    // Commands are left out before the best are taken: with enough of them ("files move", "files
+    // write") they filled the list, and "files delete" had no file entry left to offer.
+    const found = this.catalogue.rank(words).map((s) => s.entry)
+      .filter((e) => e.kind !== "guide" && !e.id.startsWith("cmd:")).slice(0, 6).map((e) => e.id);
     // The RPC the command itself would call comes first (2026-12-06 test laptop: refused "workflow
     // list" offered ProjectsRpc.workflowList and listWindowPlaces, not WorkflowRpc.list).
     const backing = this._backing(command);
@@ -623,7 +672,15 @@ export class CommandRegistry {
     if (backing?.tool) return [];
     const own = backing?.rpc || null;
     const ownId = own && this.catalogue.get(`rpc:${own}`) ? `rpc:${own}` : null;
-    return [...new Set([...(ownId ? [ownId] : []), ...found])].slice(0, 3);
+    // Then those of the command's own area, and others only when it has none: "files delete" offered forgetting the clipboard.
+    const area = String(command.path).split(" ")[0];
+    const near = found.filter((id) => ofArea(id, area));
+    // What can be undone comes before what cannot: "delete" entries with a "trash" twin name the twin first.
+    const undoable = (id) => {
+      const twin = id.replace(/delete/u, "trash"), entry = twin === id ? null : this.catalogue.get(twin);
+      return entry && !entry.hidden ? [twin, id] : [id];
+    };
+    return [...new Set([...(ownId ? [ownId] : []), ...(near.length ? near : found)].flatMap(undoable))].slice(0, 3);
   }
 
   /**
@@ -674,10 +731,11 @@ export class CommandRegistry {
     // "mail search", was offered contacts and web search, and was answered from chat and memory
     // searches instead of the mail it asked about (2026-12-09 default VM).
     const area = String(words[0] || "").toLowerCase();
-    const owner = (id) => String(id).replace(/^(rpc|cmd|app|setting):/u, "").split(/[.: ]/u)[0].replace(/rpc$/iu, "").toLowerCase().split(".").pop();
-    const ownedBy = (id) => { const o = owner(id); return area.length >= 3 && o.length >= 3 && (o.includes(area) || area.includes(o)); };
+    const ownedBy = (id) => ofArea(id, area);
     const found = this.catalogue?._docs ? this.catalogue.find(text, { limit: 12, guides: 0 }).entries.map((e) => e.id) : [];
-    const entries = [...found.filter(ownedBy), ...found.filter((id) => !ownedBy(id)).slice(0, 3)].slice(0, 5).map((id) => `do ${id}`);
+    // Of the area's own entries, its methods before what works through its window.
+    const own = found.filter(ownedBy);
+    const entries = [...own.filter((id) => !id.startsWith("app:")), ...own.filter((id) => id.startsWith("app:")), ...found.filter((id) => !ownedBy(id)).slice(0, 3)].slice(0, 5).map((id) => `do ${id}`);
     // A command named after the tool it runs ("shell read output" for shell_read_output, 2026-12-11
     // default VM): that command, first. A known group with a wrong verb: the group's commands, with
     // what each does, so the retry picks one instead of searching again.
@@ -730,7 +788,7 @@ export class CommandRegistry {
         // "Nothing matches """ eleven times in one turn, 2026-12-06). None at all: say what to give.
         const words = rest || [args.query, args.words, args.text, args.q, args.name, args.what].find((v) => typeof v === "string" && v.trim()) || "";
         if (!words.trim()) return { own: true, result: { ok: false, code: "INVALID_ARGS", error: "find needs words: os({\"cmd\":\"find pin text editor launcher\"})." } };
-        return this._told(await this.findText(words, { kind: args.kind || null }));
+        return this._told(await this.findText(words, { kind: args.kind || null, threadId: ctx.threadId || null }));
       }
       if (first === "search") return { own: true, result: this.search([second, ...more].join(" ") || args.query, grants) };
       // A catalogue id written without "do" (rpc:X.y, setting:a.b, browser.page.read):
@@ -771,10 +829,19 @@ export class CommandRegistry {
     if (parsed.help) return { own: true, result: this.describe(command.path) };
 
     const fromWords = {};
-    (command.positional || []).forEach((key, index) => {
-      if (index < parsed.rest.length) fromWords[key] = index === command.positional.length - 1 ? parsed.rest.slice(index).join(" ") : parsed.rest[index];
+    const places = positionalsFor(command, command.positional || [], parsed.rest.length, (name) => parsed.flags[name] !== undefined || args?.[name] !== undefined);
+    places.forEach((key, index) => {
+      if (index < parsed.rest.length) fromWords[key] = index === places.length - 1 ? parsed.rest.slice(index).join(" ") : parsed.rest[index];
     });
-    const merged = applyWords(command.words, coerce(command.args?.shape || command.args?._def?.schema?.shape, applyAliases(command.aliases, { ...fromWords, ...parsed.flags, ...(args && typeof args === "object" ? args : {}) })));
+    const said = args && typeof args === "object" ? args : {};
+    const repeated = [...new Set([...parsed.repeated, ...Object.keys(parsed.flags).filter((name) => Object.hasOwn(fromWords, name))])];
+    const empty = parsed.missing.filter((name) => said[name] === undefined);
+    if (empty.length || repeated.length) {
+      return { own: true, result: { ok: false, code: "INVALID_ARGS", error: `Invalid arguments for "${command.path}".`,
+        problems: [...empty.map((name) => `${name}: its flag needs a value`), ...repeated.map((name) => `${name}: given twice; give it once`)], help: this.describe(command.path).text } };
+    }
+    const typed = fromJson(command.json, { ...fromWords, ...parsed.flags });
+    const merged = applyWords(command.words, coerce(command.args?.shape || command.args?._def?.schema?.shape, applyAliases(command.aliases, { ...typed, ...said })));
     let valid = merged;
     if (command.args) {
       const checked = command.args.safeParse(merged);

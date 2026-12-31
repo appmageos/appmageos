@@ -1,0 +1,108 @@
+AI models of AppMageOS: licences, training data and credits
+Made by scripts/check-model-rights.mjs --write from ModelRights.js.
+
+PART OF THE SYSTEM
+
+moonshine-streaming-small
+  Licence: MIT (https://github.com/moonshine-ai/moonshine)
+  Trained on: Public speech collections (Common Voice, AMI, GigaSpeech, LibriSpeech, People's Speech) and speech from the web (https://arxiv.org/abs/2410.15608)
+  Credit: AMI Meeting Corpus (CC BY 4.0)
+  Credit: LibriSpeech (CC BY 4.0)
+
+phonon-31m-en
+  Licence: Apache-2.0 (https://huggingface.co/gradium/phonon-31m-en)
+  Trained on: English speech. The publisher does not list the training recordings. (https://huggingface.co/gradium/phonon-31m-en); the publisher doesn't say in detail
+  Credit: Gradium English voices, https://huggingface.co/gradium/phonon-voices (Apache-2.0)
+
+silero-vad
+  Licence: MIT (https://github.com/snakers4/silero-vad)
+  Trained on: Speech in more than 6000 languages (https://github.com/snakers4/silero-vad); the publisher doesn't say in detail
+
+wakeword-sherpa
+  Licence: Apache-2.0 (https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models)
+  Trained on: GigaSpeech (https://github.com/SpeechColab/GigaSpeech)
+
+wakeword-mww
+  Licence: GPL-3.0-only, AppMageOS's own model (https://github.com/appmageos/appmageos/blob/main/project/docs/developer/third-party-notices.md)
+  Trained on: Synthetic speech from voices whose licences allow commercial use, and public speech, noise and music (https://github.com/appmageos/appmageos/blob/main/scripts/wakeword-training/README.md)
+  Credit: LibriSpeech and LibriTTS (CC BY 4.0)
+  Credit: Hi-Fi TTS, VCTK, Alba and ARU voice recordings (CC BY 4.0)
+  Credit: CMU ARCTIC
+  Credit: MUSAN (CC BY 4.0), with sounds from SoundBible and music by Kevin MacLeod (CC BY 3.0)
+
+DOWNLOADED ONLY WHEN A PERSON CHOOSES IT (Settings > AI Models)
+
+qwen3-0.6b
+  Licence: Apache-2.0 (https://huggingface.co/Qwen/Qwen3-0.6B)
+  Trained on: Text from the web, books, code and synthetic data (https://arxiv.org/abs/2505.09388); the publisher doesn't say in detail
+
+qwen3-1.7b
+  Licence: Apache-2.0 (https://huggingface.co/Qwen/Qwen3-1.7B)
+  Trained on: Text from the web, books, code and synthetic data (https://arxiv.org/abs/2505.09388); the publisher doesn't say in detail
+
+qwen3-4b
+  Licence: Apache-2.0 (https://huggingface.co/Qwen/Qwen3-4B)
+  Trained on: Text from the web, books, code and synthetic data (https://arxiv.org/abs/2505.09388); the publisher doesn't say in detail
+
+qwen3-8b
+  Licence: Apache-2.0 (https://huggingface.co/Qwen/Qwen3-8B)
+  Trained on: Text from the web, books, code and synthetic data (https://arxiv.org/abs/2505.09388); the publisher doesn't say in detail
+
+qwen3-14b
+  Licence: Apache-2.0 (https://huggingface.co/Qwen/Qwen3-14B)
+  Trained on: Text from the web, books, code and synthetic data (https://arxiv.org/abs/2505.09388); the publisher doesn't say in detail
+
+qwen3-32b
+  Licence: Apache-2.0 (https://huggingface.co/Qwen/Qwen3-32B)
+  Trained on: Text from the web, books, code and synthetic data (https://arxiv.org/abs/2505.09388); the publisher doesn't say in detail
+
+lfm2.5-1.2b-instruct
+  Licence: LFM Open License v1.0 (https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct/blob/main/LICENSE)
+  Trained on: Not described (https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct); the publisher doesn't say in detail
+  Limit: the licence allows commercial use only below a yearly revenue: https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct/blob/main/LICENSE
+
+all-minilm-l6-v2
+  Licence: Apache-2.0 (https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
+  Trained on: Over a billion pairs of sentences from public collections, MS MARCO among them (https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
+  Limit: trained on MS MARCO, which may only be used for research: https://microsoft.github.io/msmarco/
+
+bge-small-en-v1.5
+  Licence: MIT (https://huggingface.co/BAAI/bge-small-en-v1.5)
+  Trained on: Pairs of texts from the web (https://huggingface.co/BAAI/bge-small-en-v1.5); the publisher doesn't say in detail
+
+mxbai-embed-large
+  Licence: Apache-2.0 (https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1)
+  Trained on: Pairs of texts from the web and from MS MARCO (https://www.mixedbread.com/blog/mxbai-embed-large-v1); the publisher doesn't say in detail
+  Limit: trained on MS MARCO, which may only be used for research: https://microsoft.github.io/msmarco/
+
+moonshine-tiny
+  Licence: MIT (https://github.com/moonshine-ai/moonshine)
+  Trained on: Public speech collections (Common Voice, AMI, GigaSpeech, LibriSpeech, People's Speech) and speech from the web (https://arxiv.org/abs/2410.15608)
+  Credit: AMI Meeting Corpus (CC BY 4.0)
+  Credit: LibriSpeech (CC BY 4.0)
+
+moonshine-base
+  Licence: MIT (https://github.com/moonshine-ai/moonshine)
+  Trained on: Public speech collections (Common Voice, AMI, GigaSpeech, LibriSpeech, People's Speech) and speech from the web (https://arxiv.org/abs/2410.15608)
+  Credit: AMI Meeting Corpus (CC BY 4.0)
+  Credit: LibriSpeech (CC BY 4.0)
+
+piper-en-ljspeech
+  Licence: public domain (https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/medium/MODEL_CARD)
+  Trained on: LJ Speech: one woman reading public-domain books for LibriVox (https://keithito.com/LJ-Speech-Dataset/)
+  Credit: LJ Speech, Keith Ito and Linda Johnson
+
+piper-en-norman
+  Licence: public domain (https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/norman/medium/MODEL_CARD)
+  Trained on: One man reading public-domain books for LibriVox (https://librivox.org/pages/public-domain/)
+
+kokoro-82m
+  Licence: Apache-2.0 (https://huggingface.co/hexgrad/Kokoro-82M)
+  Trained on: Public-domain and openly licensed recordings, and synthetic speech (https://huggingface.co/hexgrad/Kokoro-82M); the publisher doesn't say in detail
+  Credit: Koniwa (CC BY 3.0), https://github.com/koniwa/koniwa
+  Credit: SIWIS (CC BY 4.0), https://datashare.ed.ac.uk/handle/10283/2353
+
+piper-en-single
+  Licence: MIT (https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/lessac/medium/MODEL_CARD)
+  Trained on: Recordings of one professional speaker (https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/lessac/medium/MODEL_CARD)
+  Limit: trained on Lessac voice, Blizzard Challenge 2013, which may only be used for research: https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html

@@ -57,12 +57,17 @@ export class AppSecrets {
     return { saved: name };
   }
 
+  static async #gone(service, path, itemId) {
+    const gone = await service.deleteSecret({ path, itemId });
+    if (!gone?.success) throw problem("KEYRING_FAILED", gone?.error || "The keyring did not delete it.");
+  }
+
   async delete(appId, name) {
     AppSecrets.#name(name);
     const { service, path, items } = await this.#open();
     const existing = AppSecrets.#own(items, appId).find((i) => i.attributes[KEY_ATTR] === name);
     if (!existing) return { deleted: false };
-    await service.deleteSecret({ path, itemId: existing.id });
+    await AppSecrets.#gone(service, path, existing.id);
     return { deleted: true };
   }
 
@@ -70,7 +75,7 @@ export class AppSecrets {
   async clear(appId) {
     const { service, path, items } = await this.#open();
     const own = AppSecrets.#own(items, appId);
-    for (const item of own) await service.deleteSecret({ path, itemId: item.id });
+    for (const item of own) await AppSecrets.#gone(service, path, item.id);
     return { removed: own.length };
   }
 }

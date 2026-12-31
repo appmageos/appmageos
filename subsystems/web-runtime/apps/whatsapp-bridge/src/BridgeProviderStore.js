@@ -1,7 +1,11 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import { createRequire } from "node:module";
 import { proto } from "@whiskeysockets/baileys";
+
+// Node has no `require` in a module; each engine has its own SQLite, loaded when it is the one running.
+const require = createRequire(import.meta.url);
 
 /**
  * BridgeProviderStore
@@ -233,6 +237,19 @@ export class BridgeProviderStore {
         this.db.prepare("UPDATE history_anchors SET is_exhausted = 1 WHERE conversation_id = ?").run(conversationId);
       }
     } catch {}
+  }
+
+  /**
+   * Forgets the kept copies of a person's deleted messages: one by its id, or a chat's up to a time in seconds.
+   * @returns {object[]} the keys they had
+   */
+  forgetRawMessages({ jids = [], upTo = 0, id = null }) {
+    const which = `remote_jid IN (${jids.map(() => "?").join(",")}) AND ${id ? "provider_message_id" : "timestamp"} ${id ? "=" : "<="} ?`;
+    const args = [...jids, id || upTo];
+    const rows = this.db.prepare(`SELECT key_hash, remote_jid, provider_message_id, from_me, participant FROM raw_envelopes WHERE ${which}`).all(...args);
+    this.db.prepare(`DELETE FROM history_anchors WHERE oldest_key_hash IN (SELECT key_hash FROM raw_envelopes WHERE ${which})`).run(...args);
+    this.db.prepare(`DELETE FROM raw_envelopes WHERE ${which}`).run(...args);
+    return rows.map((row) => ({ remoteJid: row.remote_jid, id: row.provider_message_id, fromMe: Boolean(row.from_me), participant: row.participant }));
   }
 
   getRawMessage(keyOrId) {

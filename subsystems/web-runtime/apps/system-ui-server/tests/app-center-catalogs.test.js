@@ -382,6 +382,21 @@ test("Flatpak installs always resolve to the flathub ostree remote, never a clie
   assert.equal(source.installRemote("untrusted"), "flathub");
 });
 
+test("The details of a Flatpak app that isn't installed offer Install, as its card in the list does", async t => {
+  const service = new AppCenterService({ log: { warn() {} } });
+  const source = service.providers.get("flatpak"), before = globalThis.fetch;
+  t.after(() => { globalThis.fetch = before; });
+  for (const answer of [async () => ({ ok: true, json: async () => ({ name: "LibreOffice" }) }), async () => { throw new Error("no answer"); }]) {
+    globalThis.fetch = answer;
+    source.installed = async () => [];
+    const offered = await service.getAppDetails("flatpak", "org.libreoffice.LibreOffice");
+    assert.deepEqual([offered.installed, offered.available, offered.capabilities.install], [false, true, true]);
+    source.installed = async () => [{ id: "org.libreoffice.LibreOffice", version: "1" }];
+    const there = await service.getAppDetails("flatpak", "org.libreoffice.LibreOffice");
+    assert.deepEqual([there.installed, there.capabilities.install, there.capabilities.remove], [true, false, true]);
+  }
+});
+
 test("durable task phases follow running and terminal status", () => {
   const runner = new TaskRunnerService({ io: null }, { statePath: `/tmp/appmage-task-phase-${process.pid}.json` });
   runner.schedulePersist = () => {};
@@ -514,7 +529,7 @@ test("App Center uses animated skeletons and replaces them through a background 
   assert.match(source, /ac-skeleton-sweep/);
   assert.match(source, /refresh\(\{ fast: true \}\)/);
   assert.match(source, /loadApps\(\{ preserve: true \}\)/);
-  assert.match(source, /requestAnimationFrame[\s\S]*AppMageLoader\?\.hide\(\)/);
+  assert.match(source, /await painted\(\);\s*window\.AppMageLoader\?\.hide\(\)/);
   assert.doesNotMatch(source, /Loading applications\.\.\.|ac-loading-placeholder/);
 });
 
@@ -574,7 +589,7 @@ test("unknown Android installed versions are not falsely advertised as updates",
   configured.providers.get("android").browse = async () => [{ id: "org.example.App", version: "9", versionCode: 900 }];
   configured.providers.get("windows").installed = async () => [];
   configured.providers.get("windows").browse = async () => [];
-  assert.deepEqual(await configured.listUpdates("android"), []);
+  assert.deepEqual((await configured.listUpdates("android")).apps, []);
 });
 
 test("Android mutation persists metadata and validates package removal", () => {
@@ -1206,7 +1221,7 @@ test("a missing pinned base offers setup for an explicit package search without 
     catalogSetup: async profile => { calls.push(profile); return plan; }
   });
   for (const result of [await center.browse({ type: "ubuntu" }), await center.search("hello", "ubuntu")]) {
-    assert.deepEqual(result, { apps: [], providerErrors: [], catalogSetup: plan });
+    assert.deepEqual(result, { apps: [], total: 0, providerErrors: [], catalogSetup: plan });
   }
   assert.deepEqual(calls, ["ubuntu", "ubuntu"]);
   center.boxes = async () => ({
@@ -1609,7 +1624,7 @@ test("a new provider completes discovery through removal with the shared queue a
     assert.equal(task.status, "completed", task.error);
     assert.equal(task.progress, 100);
     assert.equal(center.activeInstalls.size, 0);
-    assert.equal((await center.listUpdates("fixture")).length, operation === "install" ? 1 : 0);
+    assert.equal((await center.listUpdates("fixture")).apps.length, operation === "install" ? 1 : 0);
     if (operation !== "uninstall") assert.equal((await center.launch(...args)).version, tasks.length);
   }
   assert.deepEqual(published.map(records => records.map(record => record.version)), [["1"], ["2"], []]);

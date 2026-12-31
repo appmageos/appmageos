@@ -14,6 +14,696 @@ for why these are kept separate.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- **Talk to the Assistant with a voice that runs on this computer** (English, off by default). Settings › AI Agent › Voice on this computer; 25 voices to choose from. The online voice stays the backup. A sample that is being made can be stopped.
+- The Assistant finds more things asked for in everyday words: checking chats and mail for new messages, blocking somebody in Chat, muting or passing on a call, clearing the call list.
+- **The Assistant can tell what is open in your apps**: tabs, documents, downloads, settings and more. Reading from an app follows the same questions everywhere.
+- **A contact's page shows the lists it is in** and takes it out of one. Before, only the Assistant could take somebody out of a list.
+- **Titles in Media's play queue can be put in another order** with Move up and Move down in their row.
+
+- **Help is an app of its own.** It lists the guides of every app, searches all of them, goes back and forward, and works without the internet. Every app has Help in its menu, which opens that app's guide, and the launcher answers questions such as "how do I add a printer" with the guide that fits. The Help page in Settings is gone; links to it open the app.
+- **AppMageOS can set itself up in a virtual machine before anyone sees a desktop.** The program that starts the machine hands over a name and a password, and the first thing you see is your own sign-in page.
+- **The Assistant can settle a document that changed on disk while you were editing it** in Text Editor: compare the two versions, take the one on disk or keep yours. It can also save over a file that exists. It asks before one version or a file is lost.
+- **Settings › Online Accounts can connect a Microsoft account.** This was not yet tried with a real mailbox. For a work or school account the organization's administrator usually has to allow AppMageOS first; Settings says so.
+- **The Assistant asks before the things that matter most.** Installing from the store, publishing, trusting a source or approving a workflow: a card names exactly what will happen, you answer it each time, and your yes counts for that one action only.
+- **The Assistant can do nearly everything in Settings.** Its own name, instructions, memory and web access only you change; it says so and opens the page. What matters most it asks you on a card each time: syncing computers, paired devices, permissions of apps and web sites, erasing a drive, and what the Assistant itself may do. Passwords and recovery keys you still type and read yourself; it opens the page for you and hears only whether it was done. It can also ask to switch a conversation's mode or permission profile. The cards are in your language. Claude Code and Codex, used as the Assistant, are refused all of this.
+
+- **Notifications no longer move away under the pointer.** The line about all notifications came a moment after the list and pushed it down, so a click could land on another one. It now waits until the pointer has left the list.
+- **Quick Look stays open when you click in it.** Every click inside closed it, so Copy text, Next and the other buttons could not be used with the mouse.
+- App Center: command-line tools update themselves again as promised, once a new version is a day old. The day a version came out was never known, so every tool waited for ever.
+- A slow disk while the system starts no longer costs the overview of what this computer can do: the program that writes it had 3 seconds, now 20.
+- Settings and the Assistant menu in the panel name the wake word "Hey AppMage"; they said "Hey Assistant", which also still works.
+- Settings: typing in some of its windows went to the search field.
+- Firewall: turning it on or changing one rule by command keeps your other rules and what Boxes may reach.
+- The Assistant no longer only promises something that a setting or command can do: it does it, or says plainly what stands in the way.
+- The Assistant finds more of Settings from everyday words: firewall ports, remote login, new devices, phone lines, local AI models, network adapters, hidden Wi-Fi.
+- The Assistant can change how its avatar looks: character, size, colours, pattern, voice, and whether it walks about, makes sounds or shows a speech bubble.
+- App Center: installing the first program into a new Box no longer gives up after a minute on a slow connection, and the window says what it is waiting for.
+- App Center: the Assistant can create the default Box a package format needs and turn on a Box's display, after asking you.
+- **The Assistant can open a chat, show its details, sort the chat list and show one account's chats**, as the menus in Chat do.
+- **The Assistant doesn't listen while the screen is locked.**
+- **Ask the Assistant to tidy its own conversations.** It can open an earlier conversation, rename, pin, star or archive one, and read its last reply aloud. Deleting and clearing stay yours.
+- **The Assistant can limit a website**: it blocks the camera, location, notifications and the like for it, or deletes the data of that one website after asking you. Only you can allow something. It also opens the site permissions and the password manager, and lists the tabs of your other computers.
+- **The Assistant can use the Browser's page tools**: find and mark a word, list and copy pictures, undo or copy in a page, show the source, open the print window or the developer tools, and switch to full screen.
+- **The Assistant works with the Browser's tabs, windows and profiles**: it reopens a closed tab or window, opens a normal or private window, makes a profile, mutes, moves or keeps a tab running, stops loading, opens the homepage and shows or hides the bookmarks bar.
+- **The Assistant finds pages you visited before**, removes one from the history and deletes browsing data. Deleting always asks first. After it has read a website, it also asks before it looks into your history.
+- **The Assistant can change the Browser's settings and the zoom**: homepage, search engine, downloads folder, default zoom, reopening tabs at start, tracking prevention and memory saver.
+- **The Assistant can rename, move or delete a saved bookmark** without opening its page.
+- **The Assistant works with the Browser's downloads**: it lists them, starts one from a link or a picture, cancels, tries again, opens the file or shows it in Files, and empties the list.
+- **Apps from App Center update by themselves.** Library has one switch for all apps, and an app's details one for that app. Updates wait for a good moment: not on a low battery or while you use the app. AppMageOS can't tell yet that a phone hotspot is metered: turn the switch off if your data is limited. An update that wants more permissions or comes from somebody else asks you. The Assistant and `os-cfg app auto-updates` can read and switch it.
+- **The brightness and microphone keys of a laptop work.** Brighter and darker change the laptop's screen, or the monitor in use while only outside monitors are on, and never down to black. The microphone key switches the microphone off and on. They work on the lock screen too, where the microphone key only switches the microphone off, and are in Settings › Keyboard Shortcuts.
+- **A small display shows the new level** after a volume, mute, microphone or brightness key. If a monitor's brightness can't be changed from the computer, it says so.
+- **A call says when the microphone or the sound is off.** The call window, Phone and the Assistant's pill show the two separately, also when they were switched by a key or in Quick Settings.
+- **A projector menu.** `Super+P` chooses laptop screen only, the same picture on all displays, extend the desktop, or second display only.
+- **In a virtual machine the desktop follows the window's size.** Letters stay sharp in full screen and after each resize, also on the sign-in screen. In Settings › Display you can choose a fixed size instead.
+- **Display changes by the Assistant ask before they stay.** The change shows at once; without your **Keep** on the screen within 15 seconds everything goes back by itself.
+- **Monitors by asking.** The Assistant and `os-cfg monitors` tell which monitors are connected and how, place them, change their resolution or size, and switch between the same picture and an extended desktop.
+- **Presentation mode.** The screen stays on, nothing locks or sleeps by itself, and notifications wait until you switch it off, unplug the projector or sign out. The panel shows a sign while it is on; press it to end it. Without a projector it ends by itself after two hours.
+- **Move a window to another monitor by key.** `Super+Shift` and an arrow key send it to the monitor on that side; Move to Display in the window's menu does the same.
+- **Panels on every monitor.** In Settings › Display each monitor shows the same panels as the main one, no panels, or its own; its dock can list only its own windows.
+- **Workspaces on several monitors.** In Settings › Workspaces choose whether all displays switch together, only the main one, or each on its own.
+- **Picture settings for each monitor.** Settings › Display has brightness of external monitors, night light, adaptive refresh and 10-bit colour (experimental), where the monitor and graphics card can do it.
+- **Phone.** The Assistant can search your calls and contacts, show the missed calls, show more of a list and fill in a number on the dial pad. You still press Call yourself. While a call's keypad is open you can type the digits on the keyboard.
+- **Mail shows an account's own folders and Gmail labels**, and makes new folders. A conversation can be moved to a folder.
+- **Undo after Send.** A mail waits a few seconds before it goes; the time is a setting. Mail also has signatures per account, Print, Report Spam and Empty Trash.
+- **Mail works offline.** Read, star, move and delete wait and reach the server later. Unsent mails wait in the Outbox with the reason.
+- **Mail: send later, snooze and rules.** A mail goes at the time you choose, a conversation leaves the inbox until later, and rules move, star or mark new mails as read; a list says what each rule did and can undo it. The computer has to be on for these.
+- **Mail: block a sender, and leave a mailing list.** New mails of a blocked address go to Spam. Unsubscribe shows whom it asks before it does so.
+- **Mail: templates, and several signatures for an account.** Both are in the composer.
+- **Mail: exact searches and saved mails.** Words like `from:`, `subject:` and `has:attachment` narrow a search. A mail can be saved as an `.eml` file, and Mail opens such files.
+- **Mail does more for the Assistant.** It can open a mail, reply, reply to all or forward, choose the sender, a signature or a template, format the text, select mails and change the view. It sends nothing by that, and asks before it loads a mail's remote pictures.
+- **A virtual machine can be changed after it is made.** Its Metrics view inserts and ejects installer discs, shares folders, connects USB devices and makes the disk larger. The Assistant and `os-cfg machines component` can do the same.
+- The Assistant reads what a machine uses now: processor, memory and network.
+- **Virtual machines get a security chip (TPM) and USB devices.** Both were offered, but AppMageOS lacked the parts, so the machine failed at its start. Windows 11 needs the TPM. If a part is ever missing, Machines says so at the switch.
+- **The storage for virtual machines can be seen and made larger.** Images in Machines shows used and free space and makes it larger, as far as the disk can spare. An image that can't fit is refused before it is downloaded. The Assistant and `os-cfg machines storage` can do the same.
+- **Update all in App Center.** One button updates every app that has an update. What it can't do without you is named: changes to look at first, and apps that need an administrator.
+- **An installation in App Center can be cancelled while it waits or downloads.** Nothing is left half installed.
+- **CLI in App Center opens a container's own command line** in the Terminal, for containers that have one.
+- **The window menu places windows.** Right-click a title bar or press Alt+Space: move the window to a half, a quarter or a third, tile the windows, keep where an app opens, and bring back a saved layout.
+- **Media: subtitles.** The video player has a subtitle button for the subtitles inside a film and the .srt and .vtt files beside it. C turns them on and off.
+- **Media by keyboard, and playlists you can rename and reorder.** Tab reaches every list, the arrow keys go through it, Enter plays and the Menu key opens the menu.
+- **Media: choose the library's folders.** Media › Library Folders adds a folder, also on a second disk, or takes one out. New files appear by themselves.
+- **The lock screen has a power button**: suspend, sign out so that someone else can sign in, restart and shut down, but only when nothing is unsaved or running. An administrator can switch it off in Settings > Login Screen.
+- **Your photo on the sign-in and lock screen**, if you want it: the switch is in Settings > My Account and is on for a newly chosen photo. An administrator can take another person's photo away.
+- **Programs that expect Docker work without setting anything up.** Podman answers for them with your own rights, starts when it is asked and stops when idle.
+- **An SSH key's passphrase is asked for once.** Until you log out, `ssh` and `git` use the opened key, in every Terminal tab and program.
+- **AppMageOS can be developed on AppMageOS.** `scripts/dev-container.sh` makes a container with every tool, which can start containers of its own, without administrator rights. The developer guide says what works in it and what doesn't.
+- **The same image can start in a container.** It has a start program for that, and what needs a device or is the host's work stays off there. Nothing changes on a computer.
+- **Each release comes as a container image too**, signed with it. A computer that hosts trials accepts only a signed one, never an older one, and never again one that was taken back.
+- **A trial in a container shows its desktop in the browser**, like one in a virtual machine. It has no password: its screen is never locked, and what needs an administrator says that it isn't possible in a trial.
+- **`tmux` is included**, for several shells in one tab and work that goes on when the tab closes.
+- **Several files at once on the desktop.** Select them with a frame, Ctrl or Shift, then copy, cut, move to the Trash or drag them together.
+- **Set the clock by hand.** In Settings › Date & Time, while automatic network time is off, an administrator can set the date and time.
+- **Night light has a warmth and times.** In Settings › Display you choose how warm the screen gets and when: always, at fixed times, or from sunset to sunrise when you chose a place for the weather.
+- **USB sticks, cards and disks appear in Files by themselves.** They open on their own or with a click, and Eject says when you can pull them out.
+- **Undo in Files.** `Ctrl+Z` takes back a rename, a move and a move to the Trash.
+- **Files shows small previews of pictures and videos**, opens folders in place in the tree view, and prints pictures and text files.
+- **Copy files between Files and other programs.** Copied files can be pasted in the desktop, other apps and other Linux programs, and the other way.
+- **Copies and moves in Files show their progress and can be cancelled.**
+- **The open and save window makes folders, searches and sorts by date.**
+- **A right-click menu in every text field**, with Undo, Cut, Copy, Paste and Select all.
+- **Several keyboard layouts.** Add them in Settings › Language & Region and switch with `Super+Space`, in the panel or on the sign-in screen.
+- **Clear or delete a chat, and delete a message only for you**, also somebody else's. It goes here and on your phone; the others keep theirs.
+- **Mute a chat for 8 hours, a week or always.** The phone gets the same end.
+- **Mark a chat as unread** to come back to it. The mark goes to the phone and comes from it.
+- **Voice messages in Chat.** Record, listen, then send or throw away.
+- **Chat forwards messages and takes pasted or dropped pictures and files.**
+- **Mail has an Outbox.** A mail that couldn't be sent waits there with its reason, to send again, edit or delete.
+- **Mail loads older mail and searches on the mail server.**
+- **Events can move to another calendar, and an online calendar's refusals are shown** with Try again.
+- **Changes to Google contacts reach your account.** Contacts also has an address, birthday, website and picture, finds duplicates, and can undo a merge.
+- **Office saves highlights, notes and drawings in the PDF.**
+- **Office inserts, deletes and moves rows and columns**, and formulas follow.
+- **The Assistant works on documents in Office.** It opens files, formats and replaces words, inserts tables and pictures, handles comments and tracked changes, sets up the page, formats cells, manages sheets, draws in a PDF and undoes a change.
+- **Unsaved work comes back after a crash** in Office, Text Editor, Photos, Draw and the screenshot editor.
+- **Office marks changes** in a Word document with Track Changes, to accept or reject later.
+- **Text Editor prints and converts old text files to UTF-8.**
+- **Photos shows folders and slideshows**, prints, copies, sets the desktop background and moves pictures to the Trash.
+- **Videos from Camera have sound**, and you choose the microphone.
+- **Your camera can be in a screen recording**, and sound bars show whether the microphone is heard.
+- **Scanner puts several pages into one PDF**, uses a document feeder, and shows progress with Cancel.
+- **Print Queue shows each document's name, state and reason**, and has a button to add a printer.
+- **Wallet imports passwords** from other browsers and password managers and makes new ones. The Browser offers the logins kept there.
+- **The Phone's dial pad finds people by number or name.** Single calls can be deleted.
+- **Studio takes your own videos, pictures and music**, with titles, fades, a choice of shape and quality, and a button to cancel a render.
+- **Studio has buttons for undo, redo, split and duplicate** on the timeline.
+- **Draw takes pictures and Excalidraw files**, and shapes can be resized, recoloured and copied.
+- **Calculator writes numbers the way your region does**, with a comma or a point.
+- **Calculator has degrees and radians, percent, and copy and paste.**
+- **Terminal text can be made larger or smaller**, web addresses can be clicked, and the text has a right-click menu.
+- **Resources ends whole apps**, controls your own services and takes apps out of the start at sign-in.
+- **The installer lets you choose partitions yourself.**
+- **Force stop for a machine that hangs**, in Machines.
+- **Mail, phone and app links in the Browser open the right app**, filled in, and other apps only after a question.
+- **A wake-up of the Assistant runs in the conversation that made it**, or in a new one with the same permissions that always asks you. When you delete the conversation, those you asked for go on with its permissions.
+- **The Assistant keeps unsent text and files with their conversation**, takes pasted pictures and files, and can stop reading aloud.
+- **The Assistant's conversation list works with the keyboard**, and another conversation can be open while a reply is written.
+- **The Assistant works with spreadsheets and PDFs**: it reads, fills, sorts and searches them and marks words.
+- Settings › Cloud Drives shows how many files still wait for upload.
+- **Game controllers do more.** Games can use gyro, touchpad, lights and battery of known controllers from Sony, Nintendo, Valve, 8BitDo, HORI, Razer and others.
+- **App Center says what to know about Steam and Heroic** before you install them: who makes the package, and that the makers of some online games don't allow Linux.
+- Windows games in Steam can use the kernel's own way of waiting (`ntsync`), which is loaded at start.
+- **Calendars and contacts of Nextcloud and other CalDAV and CardDAV servers** stay the same on both sides.
+- **Calendar repeats events every weekday or every few weeks, with an end**, and changes one day of an online series. An event changed here and in its account shows both versions, and you choose which one stays.
+- **Contacts imports and exports .vcf files**, in the window and through the Assistant.
+- **The Assistant can open a call, a WhatsApp chat or an email to a contact**, open their website and copy their details, as the buttons in Contacts do. You call or send yourself.
+- Contacts says where each contact is saved, and lets you choose.
+- **AI models show their licence and what limits their use**, before you download them.
+- **You are told when a backup, sync, cloud drive or cloud account stopped** because its settings were damaged, once after you sign in.
+- **Office presents a PDF on the whole screen**, with `F5`, also from the phone and a presenter remote.
+- **Chat shows the members of a WhatsApp group**, adds and removes them, and leaves a group.
+- **A computer can be a host for trials.** An administrator marks it with a file of root's; then the AppMage service may start, show and remove the trial computers it made there itself while nobody is signed in. Everything else on that computer still needs its owner's yes.
+
+### Changed
+- Every published file of a version is read back from its public address and compared before the version is offered.
+- Before a release, every library our own programs use is checked for known security faults.
+- **"Hey AppMage" wakes by mistake far less often.** A new model, trained only on voices and sound that may be used commercially: about 2 false wakes in 10 hours of talk and music instead of 17, and it hears the phrase about as well (95 % in quiet, 84 % with other people talking). Measured with recordings, not yet with many people.
+- **One page for your AppMage Account.** Portal Connection is no longer a page of its own: the server address is on Settings › AppMage Account, in the closed row *Advanced: server address*. Links and saved tasks that open the old page still work. Quick Settings has one button that opens the page.
+- **The Assistant answers where you are.** What you asked for on your phone comes back to that phone first, not to the computer you left. When you lock the computer or walk away, open questions go to the phone at once instead of after some minutes. A long answer after a request you allowed, and one from a sub-agent, is announced too.
+- The volume keys stop at 150 %. Before, a held key went on without an end.
+
+- **Calls show the number.** Someone who is not in your contacts is shown by their number, in Phone, on the call card and in notifications. Before, you saw a technical address, and *Add to contacts* saved it.
+- **Shared Resources in Machines.** Shared volumes, folders and networks can no longer be added to a workload, because no machine ever got them. Entries you have are still listed so that you can delete them. Give a machine a folder under Devices instead.
+- **MageLink is now called AppMage Link**, in every language, in Settings and in the guides. Paired phones and browsers stay paired.
+- **The Assistant asks for its own administrator approval.** Its question says so, covers only that conversation and ends after 5 minutes at most. App Center, Settings and Resources all do this.
+- **An administrator approval you give the Assistant counts for the conversation it was asked in.** Another conversation or an automation asks for its own. The password question says so.
+- **When something is too large to send at once, the app says so** and asks you to choose less. The window stays connected and its other work goes on.
+- The Assistant's permission questions name the web address or server also when it is only stored for later: a new online account, or a stream in Media's history.
+- **The Assistant and files that are already there.** Before it changes one, it asks once for the task and the folder, or the whole project when the folder belongs to one. This now also holds in the Developer profile. Files it wrote itself in the task, and new files, need no question. If the file changed after you answered, nothing is written and it asks again.
+- **The Assistant asks before it unpacks an archive straight into your home folder.**
+- **Fewer questions.** A Studio preview link that stays on this computer, and taking back your trust in a publisher, no longer ask.
+- **Permission profiles and run modes** are changed in the Assistant's window or in Settings. From a terminal, `os-cfg agent` still shows them, copies a profile and sets a conversation to `locked`. The reviewer of Auto mode, the review of what the Assistant builds and the password for each administrator command are loosened only in Settings, too.
+- **Machines only read the folders you share, unless you choose otherwise.** This now holds for app containers too. Machines you already have keep their setting.
+- **The desktop leaves more memory free**, about 260 MB on a computer with 8 GB right after signing in: large memory pages go only to programs that ask for them, such as virtual machines.
+- **Installing with encryption needs about 0.8 GB less memory at its peak**, which matters on a computer with 4 GB. The recovery key is random, so its slot no longer uses the costly derivation meant for passwords. Drives encrypted before keep working.
+- **Phone opens with `Super+Shift+D`.** `Super+P` now opens the projector menu.
+- **Closing a laptop's lid with another monitor connected** switches off only the laptop's own screen; the session goes on beside it.
+- **Office is no longer the app for files it can't open**: presentations, `.odt` and `.doc`. They open in LibreOffice when it is installed. When it isn't, you are told so and one button shows it in App Center with its size; nothing is downloaded by itself.
+- **Every container image the source tree uses is named with its registry**, so the build scripts work with Podman as well as with Docker. Existing builder images stay valid.
+- **Log out, restart and shut down ask one question** about unsaved work and running programs in all apps.
+- **Chat and Contacts ask before many entries go at once** because they are gone on the phone or in the account.
+- **Boxes, Android and virtual machines reach the internet and your network, but no services on this computer.** An administrator can open a port for them, or allow it for virtual machines or Android, in Settings › Firewall. Shared folders work as before.
+- **A Box that was started outside Machines**, for example with Podman in Terminal, opens only after it is stopped. Machines says so.
+- **Critical notifications stay until you close them.**
+- **Calculator starts with degrees.** It used radians without saying so.
+- **Terminal asks before it closes a tab in which a program runs.**
+- **App Center asks before it removes an app** and says when the app's own files go too.
+- Your own files can be restored from a backup without an administrator.
+
+### Removed
+
+- Chat offers WhatsApp only for now. Telegram, Teams and Signal were not finished; they are planned for later versions.
+- Settings no longer offers to block one app in the firewall: it blocked nothing.
+- Settings no longer shows choices that nothing used: models for embeddings, pictures and videos on the page AI Agent, an automatic restart after an update, what happens to unanswered calls on the page Phone, and opening files and folders in tabs on the page Default Apps.
+- **AppMageOS knows what it runs from.** The installer says "this drive" instead of "this USB drive" on a virtual disk or a memory card.
+- **The question for the recovery key says why it appears again.** The explanation was missing on small screens, and always in Arabic, Hindi and Tamil, whose letters the start could not draw at all; the same was true when the encrypted drive was replaced. When the security chip didn't answer in time, it now says so and that a restart may help.
+- **The live session needs less memory.** Malware signatures are no longer updated by themselves there and no longer copied into memory. Settings > Security says so, and you can still update them. On a USB drive with a personal area the update waits until the start is over and memory is free.
+- **Settings > Security shows when malware signatures are out of date** instead of "Active", and says so when an update fails.
+- **The Wi-Fi page is there only when the computer has a Wi-Fi adapter**, and appears as soon as one is plugged in. Without one, offline messages lead to the wired connections.
+
+### Fixed
+- One very large call from an installed app no longer slows down the whole session: it is refused.
+- **An update is written only to the drive AppMageOS runs from**, also when a second drive with AppMageOS is connected, such as the stick it was installed from.
+- **Services that are new in a version also start on computers that update to it**, as on newly installed ones. This holds for the one that lets a slow security chip be looked for again after a completed start, and the one that records that a computer went back to the version before.
+- **An update leaves the boot files of other systems alone.** It removes only AppMageOS's own old boot images, and the one for the system copy it is about to replace goes first, so the start menu never offers a half-written system.
+- **A new version whose login screen doesn't start is taken back.** It was recorded as good before, so the computer kept starting it instead of going back to the version that worked.
+- After an update, a new version that could not be saved as the normal start is saved later by itself, instead of the computer going back to the version before at the next start.
+- Machines: a display opened again right after it was closed keeps its keys and screenshots; the end of the old viewer no longer takes the new one with it.
+- Text Editor: the mark on a found word goes away when the search field is emptied or nothing is found any more.
+- The Assistant's command for its call's microphone leaves a computer microphone off that the person switched off.
+- **Clicking the Assistant without an account shows a button to sign in.** The message was cut off after two lines, and the link under it could not be seen.
+- Browser: New Tab shows the sites you visit most, with their own icons, and its search box uses the search engine you chose. Since 0.3.1 it always showed the same six sites, as globes. Those six, for a new profile, now bring their icons; a site without one shows its first letter.
+- **A new computer's microphone no longer starts so loud that it distorts.** Until you choose a level yourself, it now starts at a moderate one, which helps "Hey AppMage", voice mode and calls hear you. A level you set is not changed.
+- **Echo cancellation rests again when nothing plays**, also after something has used the computer's read-aloud voice.
+- **"Hey AppMage" is heard from the start of a session.** It could stay unheard until the screen had been locked or a voice conversation had ended, while the other wake words worked.
+- **What your computer plays no longer wakes the Assistant.** A video, music or a call that says a wake word is ignored, and you can still say it while something plays.
+- Browser: Enter in the address bar only opens the address. Before, the same key also pressed the button, link or form of the page before that was used last, so a form could be sent again. A key that is held down, or that answers a page's question, no longer reaches the page either, and "Send the form again?" takes the keyboard.
+- Settings › Launcher & Search: an app you hide shows as hidden at once and can be shown again on the same page. The list stays open after each change.
+- After a notification went away, the place where it had been took no clicks, so the window under it could not be closed there until a menu was opened. Clicks now work at once. The same holds for the call window and the avatar.
+- Machines: closing the window while the display of a virtual machine is open ends that display. Before, it stayed behind unseen, and clicks in the launcher and in menus went to it until the next sign-in.
+- The desktop no longer crashes after the window that showed a virtual machine's display has closed. That crash ended the session with every open app.
+- With the display of a virtual machine open, clicks in the launcher, in menus and in windows lying over it work. Before, the display took them and the launcher closed without doing anything.
+- With the display of a virtual machine on the whole screen, the bar with **Exit Fullscreen** comes when the mouse is at the top edge. Before, the display covered it and there was no visible way back.
+- The **Actions** menu over the display of a virtual machine is shown and its entries can be clicked. Before, the display covered it.
+- The Assistant finds the same command however a request is capitalized: "WhatsApp" and "whatsapp" are one word.
+- Ctrl+P in a text in Office opens one print window. Before, a second one followed when the first was closed, and the text could be printed twice.
+- In Settings, Desktop Background goes from a colour or a gradient back to the pictures. Before, the Image tab jumped back with "This picture could not be opened".
+- The clock on the desktop follows another time zone and the 12- or 24-hour choice at once. Before, it showed the old time until the next sign-in.
+- Wi-Fi that was switched off in Settings can be switched on there again. Before, the page said the networks could not be read, and its switch did not work until the next start.
+- The buttons under the photos and videos in Camera work: open, copy, show in Files and move to Trash. Before, a click did nothing.
+- In Media, the menu of a song opens each time. Before, the next menu closed at once after something had been chosen in one.
+- Machines gives an app container the processor and memory chosen with "Apply Hardware". Before, the new numbers were saved, but the container kept its old limits.
+- The search in the Browser's history shows what it finds, and "Show more" goes on to the oldest pages. Before, the list stayed as it was.
+- Asking the Assistant for somebody's phone number looks in Contacts and no longer at WhatsApp.
+- The Assistant understands more everyday words for deleting what a website has saved and for breaking long lines in Text Editor.
+- While an app's file or print window is open, the panel, the launcher and all other apps can still be used. Before, the whole desktop waited for that window.
+- Browser: making a page larger with Control and + works while the page has the keyboard, also when + needs Shift and on the number pad. Control+Shift+F opens the tab search from a page too.
+- **A screen that is off lights up again.** When the session server started again while the screen slept, the screen stayed dark for good: no key and no mouse woke it. The same could happen after another monitor was unplugged or a laptop lid was opened.
+- **Files opens no empty tab for a folder that isn't there.** Asked for one, the Assistant is told so instead of reporting it as open.
+- **A double click on a tab's title renames it again** in Text Editor, Machines and every other app with tabs that can be renamed; the click never reached the title.
+- **The window for choosing items looks right again**: its buttons had no shape or color in Office's row filter, the Browser and every other app that opens it.
+- **Screenshot stays open when it is started from the launcher.** About one time in five the tool closed again at once.
+- Text Editor: a word typed into Find goes there in full. After its first letter the keyboard used to jump into the document, and the rest of the word replaced the text that was found.
+- The launcher opens faster: it keeps its app icons ready between visits. It always opens at the top of the list, and a menu left open in it is gone.
+- The Assistant can pin a tab inside an app's window and close the other tabs, in every app with tabs. Asked to "pin this tab", it put the app into the dock before.
+- The Assistant sees every command of the big apps (Files, Calendar, Mail, Contacts, Machines, Settings). Their lists were too long and reached it cut off, so it said it couldn't change a view or open a panel.
+- Asked to open a file or to show somebody in Contacts, the Assistant puts it on your screen. Sometimes it only read it and said it was open.
+- The Assistant no longer asks before it only changes what you see in Files, Browser, Media, Calculator, Calendar, Mail and the other apps: sort, search, filter, zoom, refresh, go back, switch a tab or pause what plays. Changes to your files, accounts and devices are asked about as before.
+- Asked to check for new mail, the Assistant asks the mail servers instead of reading out what was already here. "Save the file in this mail" saves the attachment, not the mail.
+- Dates can be typed after a click into a date field, in Calendar, Mail and Settings. The small calendar took every key; it now opens from the sign at the end of the field, or with Alt and the down arrow.
+- Office: Find and Replace looks for the word you type. It kept saying "No results found" from the word before, with Replace switched off, and could start with words chosen in another document.
+- The app launcher takes what you type the first time it's opened after the desktop was loaded again, for example after a change of the language. Its search field got no keys before, until the launcher was closed and opened once more.
+- Desktop: after the welcome, Spark goes back to its own place. It stayed in the middle of the screen before, over the windows opened next, and took clicks meant for them.
+- Assistant: Stop also ends a request whose question could not be handed to a window or a notification. Before, the conversation stayed waiting for an answer that nobody could give.
+ **Questions of the system still arrive after an update of its services.** Until the next sign-in, a session could miss a question such as what to do with a blocked file.
+- **Settings in the light look:** the rows of AppMage Account, AI Agent and Launcher & Apps were dark grey with dark text.
+- Desktop: a window size or place that isn't a whole number, as a scaled screen can give, no longer ends the session. It's rounded, and the window manager refuses what it can't read.
+- Machines: **Force stop** ends a container after one second. It waited ten, as long as an ordinary stop.
+- **Screenshot takes what is named.** An area or a window asked for from the Assistant is what ends in the picture, also while the tool stands on Screen. An area that doesn't fit on the screen, and markup without its place, are refused with the reason.
+- **Screenshot says when something didn't work.** A picture that can't be opened leaves no empty editor over the screen, the card stays when Files or the player didn't open, and the panel tells you when Pause or Stop had no effect. After markup was saved, the next screenshot can be taken again. The area you draw is there again next time, and a choice made right as the tool opens no longer resets the others. Also, a picture that can't be opened is refused at once.
+- **The Assistant can copy a screenshot with its markup** and bring back markup that was undone. Markup you gave up is only what was there when you were asked: shapes added meanwhile stay, and so do words you are still typing on the picture.
+- Draw: a click without dragging no longer adds an invisible shape, and the Assistant is told when a shape or a colour can't be drawn.
+- Draw prints with Ctrl+P. The Assistant can save a new drawing under a name and open the print window.
+- Draw: when you agree to clear a drawing or to give up its changes, it counts only for the drawing as it was when you were asked. Shapes from old files with a colour Draw doesn't know can be copied.
+- Photos: added text has the size you chose and reads straight on a turned picture, a click with the brush leaves a dot, Pick color takes the colour under the pointer on turned pictures too, a crop dragged from beside the picture keeps only what it covers, and the zoom buttons zoom about the middle. Clearing or resetting nothing no longer marks the picture as changed.
+- Photos: the Assistant can open and close pictures, paint, write text on a picture, pick a colour and compare with the original, and it is told when a file can't be shown as a picture. Several pictures dropped on Photos all open, and Compare works from the keyboard.
+- Photos: when you agree to lose or replace something, it counts only for the picture you were asked about; if it was changed or closed meanwhile, nothing is done. The Assistant can move a zoomed picture.
+- **Play in Studio always starts the picture.** When the sound was not ready, for example right after signing in, Play could wait without an end. Now the picture starts after three seconds at the latest, and Play pressed again stops it.
+- **Mail:** the Snooze and Move menus above an open mail are no longer cut off beside the list of mails; they move until they can be seen whole.
+- **Studio:** in a small window the first entries of the preview's More menu (Loop scene) were cut off. The menu scrolls now.
+- **Terminal:** a click into the find bar no longer gives the keyboard back to the command line, so what you look for isn't typed as a command.
+- **Help in Settings opens at the top of the page,** not a little further down.
+- **Workspaces on several monitors follow your choice from the moment you sign in,** and a style that moved to the App Store stays yours. Both steps failed without a word at every sign-in.
+- **Settings, Disks: Erase & Format stays off until you tick that everything will be lost**, and the question closes when its page closes or is locked.
+- **The hint in a large text field is in your language.** In every app the grey words in such a field, like "Type a message…" in Chat, stayed English.
+- **Chat: an address is no longer shown as a phone number** under the name of a chat, and "No shared media loaded" is no longer squeezed into a narrow column.
+- **Mail: a mail can't disappear into a folder that no longer exists.** Moving it there, also by a rule, now leaves it where it is and says why.
+- **Phone: ending a call ends it completely.** The call engine kept every ended call in its list, and after eight calls nobody could call you until it was restarted.
+- **Phone: a call on hold is shown as on hold**, and switching between two calls works every time. Before, a call could still say "Connected" after Hold.
+- **Buttons on notifications work.** "Take over", "Take call", the suggested answers to a question the Assistant asks you during a call, "Let agent answer" and "Open Firewall" did nothing when pressed.
+- **Phone shows a new voicemail at once**, not only after the window was opened again.
+- **The launcher and the menus always open again.** When a menu closed at the moment the desktop was drawn anew, no menu, launcher or Quick Settings opened until the next sign-in.
+- **No white flash when the screen locks.** The lock screen is black until its picture is there.
+- **The start shows its text in the right place at every scale.** At 125 % or 150 % "Starting Desktop…" could lie on the logo for a moment.
+- **Chat sends a voice message also when Send is pressed right after Stop.** Before, that press did nothing.
+- **An entry of a right-click menu that can't be used now looks that way**, for example Paste on the desktop while no file is copied. It did nothing before, but looked like the others.
+- **One Caps Lock sign in a password field.** The sign-in screen, the lock screen and the password window showed two next to each other.
+- **Machines: Start works right after a start that failed.** The failed one holds the machine's port for a moment. The next start waits for it, instead of saying that another program uses the port. The Assistant gets the same sentence as the window when a port really is taken.
+- **Wallet: a locked keyring waits in its passphrase field.** Before, you had to click the field first.
+- **Terminal keeps the commands of every tab.** Tabs overwrote each other's history when they closed, and only 500 commands were remembered.
+- **Terminal fills its window down to the last line.** Sometimes two or three rows at the bottom stayed empty.
+- **Terminal has a slim scrollbar** that follows the light and dark look.
+- Switching the sound off no longer makes the Assistant deaf in a running voice conversation; only the microphone's own switch does.
+- A microphone that was already off when a voice conversation or a phone call began is now shown as off.
+- The brightness slider changes only a real screen backlight, never the light of a keyboard or a status lamp.
+- **A window that closes right after a change keeps it**: the open tabs, the last view and the text size of a terminal were lost when they changed in the last two seconds.
+- **Settings › Disks says a drive was added, taken out or formatted only when that is done.** Before, it said so when the work had only started, so a drive could be unplugged too early. The page now shows how far the work is, only offers blank drives for the storage pool, and "Expand" works.
+- **Format refuses drives that are in use or belong to a storage group, and names what is on the drive.**
+- **Removing your picture says when it did not work.** Settings called it removed even if the file could not be deleted.
+- **Guides for Disks, Storage, Environment and Device Name.** Settings' help now covers these pages too.
+- **The Dock Icon Size setting is gone.** It had no effect; the panel's height sets the size.
+- **Settings › Storage frees what it says.** It counts the Trash correctly, says when items could not be deleted, and no longer offers to clear system logs, which did nothing.
+- **Settings › Users, My Account and Subsystems say in plain words why something was not changed**, and never show an empty list or a made-up account when the accounts can't be read.
+- **Settings › Environment & PATH: adding a folder no longer takes the computer's own folders away.** Before, only your folder was searched after the next sign-in, and hardly any program was found. If that happened to you, open the page and save it once. A name or folder that can't be used is said by name.
+- **Settings › Device Name says why a name was not changed**, and says it is changed only when it is.
+- **Undo in Settings › Recent Changes really puts Assistant settings back.** Before, it said so but the Assistant kept the new value. It never brings back a setting that lets the Assistant do more without asking, and the page names changes in plain words.
+- **A monitor keeps its chosen resolution at sign-in.** With a refresh rate such as 143.97 Hz it first came up in its default resolution and then switched. Settings saved by earlier versions are repaired, so a monitor may change its rate once at the first sign-in after the update.
+- **A finished installation is no longer shown as failed on a slow computer.** Tidying up after it took too long there and was counted as a failure.
+- **A security chip that is a little slow at the start gets a second chance.** AppMageOS looks for it again for a few seconds before it asks for the recovery key of an encrypted drive.
+- **Insert picture in Draw and Office shows pictures.** The file window offered only the app's own documents, so a folder full of pictures looked empty until All files was chosen.
+
+- **Calendars can be renamed, given another color and deleted** with the pencil in their row. Before, only the Assistant could do it, and a new name was not shown until the window was opened again.
+- **Open With shows the apps under More apps.** The window stayed as small as before, so the list, and what was found by typing, could lie out of sight.
+- The page of an installed app from the store shows its update, its rating, its text and its pictures again. Before, it never offered an update and always said "No ratings yet".
+- App Center moves the project of an installed app to the Trash after your yes, and says that the installed copy stays. Before, it only said that it didn't work.
+- A description or category you change in the store stays when you publish the next version. Before, the project's old text came back.
+- App Center asks before it removes a repository, says why a Box could not be created or get a display, stops reading a container's logs when their window is closed, and explains failed store actions in plain words. A withdrawal, reply, review or report the store didn't confirm is no longer called done.
+- **Every key shown in an app's menu works.** F5 in Mail and Ctrl+A in Contacts did nothing.
+- **Pinned chats stay at the top of the list in Chat** in every order, and sorting looks at all chats, not only the first 50. The list no longer gets shorter when a message comes in while you are further down.
+- **An open chat keeps its name and details** when it is archived or the filter leaves it out. The details show the contact's picture, say when a chat exists only on this computer, and fetch a photo or file that is not here yet.
+- **A photo's caption is shown once in Chat, and can be edited.** A file is still found by its name after its caption was changed.
+- **Sync in Chat says when an account could not be refreshed**, and changes that can't be made are refused with a reason.
+- **A voice message is in the message box once in Chat**, also when it was offered as cut off and could be saved whole after all.
+- **A location in Chat no longer loads a map picture by itself.** "Open in Maps" shows the map.
+- **The menus above the chat list work with the keyboard.**
+- **Logs in Machines.** The log shows the last lines of a machine that goes off while the log is being read.
+- **Plain words in Machines.** When work on a Box fails, the notification says why in one sentence. Deleting a workload tells how many machines go with it, and what can't be deleted says so.
+- **Watching a machine.** Live Logs follow the machine, Clear View and Copy do what they say, and a display whose viewer can't start is shown another way instead of staying black. The Assistant can read how much a machine uses, its address and what is wrong with it.
+- **Images in Machines.** Launch Instance and Pull use the image you chose. An image that a container was made from can't be deleted any more; before, that container was deleted with it. Machines says when it could not read something, instead of showing an empty list.
+- **Blueprints in Machines can be used.** The three that came with it never worked and are gone. A new one now asks for the image of each machine, asks for the values it needs when you deploy it, and a workload can be saved as a blueprint from its own page.
+- **Machines says why something didn't work.** Its dialogs showed "Failed" on the button, or an engine's own words; an empty name did nothing at all. Now a sentence says what is wrong, and what was entered stays.
+- **Long work in Machines no longer looks failed.** Deleting, starting or changing a large machine used to end with an error after 30 seconds while it was still going on. Machines now says that it goes on, names the work at the bottom of the window and shows how it ended. Cancel is offered only for work that can be cancelled. The Assistant gets the same answer.
+- **Signing out no longer ends the desktop's compositor with an error.** The part for screen sharing still listened while everything was taken down.
+- **A copied picture stays a picture.** While a program for the older X11 display was running, a copied photo or screenshot could turn into unreadable data before it was pasted.
+- **Log Out works in a private remote desktop.** It said it was done, and the desktop stayed open.
+- **The window for choosing a file stands in the middle of a wide screen**, and the whole screen is dimmed behind it. On screens wider than about 1550 pixels it stood too far left and dimmed only a part.
+- Mail is light in the light theme everywhere. The page without an account and the empty pane beside the list were nearly black.
+- **An open app window follows a change between light and dark completely.** The page behind its content kept the old colour until the app was opened again.
+- **A question such as "Save changes?" no longer gets lost** when you open the launcher or a menu before answering. It steps aside and comes back; before, it was gone and the window could not be closed for five minutes.
+- App Center and the search for Box packages look for new lists again after the computer's clock was set back; before, the saved list counted as new until the clock had caught up.
+- **The Trash of a new account is really empty.** It held a hidden marker file. Accounts that have it no longer see it, and the Trash also opens when nothing was ever deleted.
+- **Files says why a name was refused.** A new folder or file with a name that exists or can't be used shows the reason, and so do permissions that are not changed. A preview that doesn't work says so, also for a broken picture, sound or video. Properties no longer shows the default app of the file chosen before.
+- **Moving or deleting files out of a read-only folder is refused before anything starts**, also when only some of them lie in one. The Assistant is told which folder it is.
+
+- **A malware scan now says what was checked and what wasn't**, and why. The quick scan covers Downloads and the Desktop.
+- **Automatic update downloads can be kept off metered networks**; a phone's hotspot isn't recognised as one yet. No notification tells you about a new version when you switched that off.
+- **The avatar keeps the look, size and voice you chose** after you sign in again, and after a change on the page AI Agent.
+- **More of Settings tells you when something didn't work**: AI Agent, AI Models, Avatar, Security, Help and About say it and let you try again. A switch that can't be used now is no longer saved as off.
+- **Settings says when something couldn't be read or changed.** Updates, Network, Bluetooth, Printers, Paired devices, Mesh, Cloud Drives, Sync, Backup and Phone no longer show an unread value as "up to date", "off" or empty, and tell a refusal in plain words. A refused Store name is no longer shown as saved.
+- **Only you decide which accounts the Assistant may use and which calls it answers**, in Settings.
+- **Not letting the Assistant call with a phone line changes only the calls.** Settings › Phone also took the account's other services away from it.
+- **Settings › Printers opens at once.** Found printers are added while the search goes on.
+- **A voice conversation stays in its own conversation.** When you opened another one during the call, what was said next appeared there.
+- **The Assistant says when it couldn't ask for the administrator password.** Before, pressing Allow then did nothing.
+- **The steps of a reply in the Assistant open from the keyboard too**, with Enter or Space on their line.
+- **A conversation that you delete or clear while the Assistant works in it stays deleted.** It came back with only the last reply in it. The Assistant now stops first.
+- **Deleting or clearing the Voice conversation also deletes what the Assistant remembers from your voice calls.** The summaries and facts from the calls stayed, and no screen showed them. The question now says so.
+- **A background task of the Assistant stops when you delete its conversation.** It went on with its next steps. A step already under way may still finish.
+- **What you allowed in a conversation ends when you delete it.** A new Voice conversation still had what was allowed for the rest of the deleted one, and an automation that went on alone took along what you had approved only there. An automation whose permissions can't be copied is paused, and you are told.
+- **Writing to the Assistant after you deleted the Voice conversation starts a new one.** It said that something went wrong until the next voice call.
+- **Deleting a conversation also ends a voice call in it**, closes it in other windows and on the phone, and withdraws its notifications. A late result of a background task no longer brings it back. Wake-ups that you asked for go on in a new conversation.
+- **A password typed for a request that was already refused elsewhere opens nothing.** Before, administrator commands could be open for a moment.
+- **The Assistant says when something didn't work, and keeps what still waits for you.** An answer to a request that didn't arrive brings the request back, also in the voice pill and in the sub-agent panel. The microphone is never shown as muted when it couldn't be muted. Technical error texts are no longer shown.
+- **Enter that finishes a composed word no longer sends the message to the Assistant.** This matters when you write with an input method, for example Tamil, Hindi or Japanese.
+- **Deleting a conversation with the Assistant no longer opens an archived one.**
+- **A reply of the Assistant that contains a table is shown whole.** When the window had just opened, the reply could end at the table's first line and lose its steps.
+- **The Assistant's steps say how they ended in your language.** Opening a file or link and copying a reply now also say when they didn't work.
+- **The Browser also asks before it closes a tab with a form the Assistant filled in for you.** Before, only text you had typed yourself was protected.
+- **The Browser window "This browser profile is unavailable" can be closed again.** Before, its close button did nothing.
+- **A Browser page that stops responding no longer takes your text with it**: when you typed in it, the Browser asks before it closes the page, once for the whole window. *Close Tab* always closes it, and a page nobody typed in still closes at once. The Assistant is told why it can't close such a page.
+- **Sync no longer deletes settings, apps, Wi-Fi networks or accounts by mistake.** Only what you delete is deleted on your other computers. If a computer with 0.3 loses its list, your 0.4 computers bring larger losses back and tell you. Update all your computers.
+- **Your things don't go into another account unasked.** After you sign in with another AppMage Account, sync is off and says so. Turned on, it is like the first time: you choose what syncs, and everything that account has arrives. Before, some of it could stay away without a word.
+- **A damaged settings file is no longer sent as default settings or simply overwritten.** Your settings come back from your account, and a copy of the damaged file is kept.
+- **Browser sync no longer deletes bookmarks or history by mistake.** When the Browser's storage was full, or a second window had an older list, what was missing there was deleted on your other computers too. Now only what you delete is deleted; the rest comes back. Two windows of the same profile no longer undo each other's bookmarks.
+- **The Browser says when a bookmark can't be stored** and shows it neither as added nor as changed. Before, the star lit up and the bookmark was gone after a restart. When the Assistant deletes a lot of browsing data, it says that this still goes on instead of that it failed.
+- **View Page Source says when the source can't be shown.** Nothing happened then.
+- **A Browser window that does not open says so**, from the menu, the keys and a link's menu. *Reopen Closed Tab* and *Reopen Closed Window* are grey when there is nothing to reopen.
+- ***Clear all* in the Browser's history deletes all of it**: closed tabs, saved windows and website icons stayed. When the storage is full, new visits are remembered again and the oldest make room.
+- **Browser zoom keeps the size you chose**: 125 % no longer became 130 %, every open tab of the same website follows, and a new default zoom reaches open tabs.
+- **Save in Browser Settings saves.** The button closed the page and kept nothing. A homepage, search address or folder that can't work is now named on the page, and *Browse* no longer drops your other changes.
+- **The Bookmark Manager no longer saves a text that is no address** as a bookmark's address: it says so and keeps the old one.
+- **A button in the Browser's Downloads list always answers.** *Open* and *Show in Files* did nothing when the file had been moved or deleted, and *Try again* did nothing for some downloads. Now the reason is said.
+- **Opening a page through the Assistant works like the address bar**: an address without `https://` and words to search for are understood. A page that could not load is reported as that, and a site that sends you on to another address no longer counts as failed.
+- **Media leaves no song out**: what you add to the queue while something else plays, and what follows a song you took out, has its turn. Next goes on with Repeat One, too.
+- **Opening Media doesn't change the computer's volume or mute.** Videos are no longer quieter than the volume you set, and the volume keys bring their sound back.
+- **Moving titles in Media's queue no longer leaves some out,** shuffle no longer repeats titles after the queue changed, and playlists that name each other no longer load without an end.
+- **The Assistant plays a whole album,** artist, genre or playlist in Media, also shuffled, and puts a title next in the queue.
+- **Media's radio favorites are yours**: the six stations of the first start don't come back once you took them out, the heart shows in every list, and without a connection no other stations stand in for those you asked for.
+- **Media reads PLS playlists and M3U playlists with places beside them**, and plays stations whose address is such a list. Export says when it failed.
+- **The Assistant is told when Media has no such album, artist or playlist** instead of getting an empty view.
+- **Camera names photos and videos after the time on your clock**, and saves a photo named `.png` as PNG.
+- **Print Queue doesn't call a job cancelled that was printed first**, and doesn't say that a change failed when the print system merely stopped answering. An administrator has time to type the password.
+- **Scanner keeps the scanner and settings fixed while it scans**, also for the Assistant, and a second window shows the running scan instead of an error.
+- **Screen readers name the close, add, remove and back buttons** in Settings, Machines, Media, Calendar, quick settings and the desktop widgets.
+- **Fields in Calendar, the log search in Machines and the colour buttons in Settings show where the keyboard is.**
+- **Settings keeps every change when two follow each other quickly.** Choosing Custom in Dock & Panel and then the panel's edge could put both back.
+  Opening another page right after a change no longer loses it, and a change that the Assistant or another window makes at the same moment is kept too.
+- **Settings says when its pages can't be listed** and offers to try again, instead of loading without end. A message about a failure stays long enough
+  to be read, and a change made just before the window closes is saved, or a message says that it couldn't be. A display change that nobody confirmed comes back when you close Settings. The Assistant is told why a page doesn't apply to this computer.
+- **Accessibility and Windows and snapping are easier to find in Settings.** They are in the group Personalization instead of under Other.
+- **Settings says failures in your language.** When a button, a switch or a save fails, Settings says what didn't work and what to do, instead of a program's own text.
+- **The screenshot tool opens again.** Neither it nor the card after a screenshot loaded: the camera part asked the app SDK for a name that the browser's version didn't have. A check now compares every import in client code with what the browser gets.
+- **Close Other Tabs and Close Tabs to Right close all of them** in Terminal and Machines. They stopped after the first tab.
+- **Machines asks before closing a tab or window ends a program in a machine's terminal**, when Terminal is set to end programs on closing.
+- **The Installer says at once when it can't go next to another system.** After a power cut or with Windows hibernated, **Install alongside** is greyed out with the reason, what to do and **Check again**, instead of being recommended and refused later. `os-cfg` and the Assistant get the same sentence and its code.
+- **The Installer opens once.** On a live system its icon brings the open window forward instead of opening a second one beside it.
+- **The Installer keeps the time zone you chose.** Closing and opening it again could set the clock of the live session back to the place it guessed.
+- **The Installer says what went wrong.** A restart that fails, drives that can't be read and an installer that doesn't answer now have a sentence and a way to try again, and a computer where installing is turned off no longer says that AppMageOS is already installed. The Assistant sees the same, and can set the language, keyboard, time zone, formats and what comes along for you, refresh the drives, and go back or on between the first pages.
+- **The Installer sorts out old signs of a crash or hibernation.** A note of a hibernated system that is on no connected drive no longer blocks for good: you can confirm that it is gone. An EFI partition that only carries the mark of an earlier power cut is accepted when every other system was shut down, and Review says so. A drive check that takes too long has its own message.
+- **A start entry of AppMageOS that the computer had switched off is switched on again.** The Installer and every start of AppMageOS check it, so the computer doesn't pass over AppMageOS and start another system. Entries of other systems stay as they are.
+- **Another system's start-up program stays as it is.** When a Linux installed next to AppMageOS uses the same start-up program, updates of AppMageOS leave that program alone and Settings > Updates says so. A program that can't be read is left alone and named there too. Reinstalling AppMageOS there is refused before anything is written.
+- **Installing next to another system is safer.** The Installer now refuses when Windows or another Linux on the drive is hibernated or wasn't shut down, when its file system has errors, when the drive is part of a RAID array or a Windows dynamic disk, and when the EFI partition is full or damaged. It never repairs or forces another system's file system, and never replaces its start-up program. Next to an encrypted system it asks you to confirm that you shut that system down completely; Windows with BitLocker is installed next to with "Choose partitions yourself". An LVM partition can only be erased, no longer kept. Every refusal names the system and the next step, and "Check again" looks once more. Moving the other system's files is never cut off, however long it takes.
+- **Installing next to Windows is refused while Windows isn't fully shut down.** The installer now notices hibernation, Fast Startup and a disk marked for a check before it changes anything, and says what to do.
+- **The Installer offers only sizes that fit next to Windows.** With free space in several pieces, the slider could start with or reach a size that was refused afterwards. Now every size on it can be installed, and Windows is made smaller only when you ask for more than the free space can hold.
+- **Installing next to another system.** The slider for how much space AppMageOS gets follows the pointer. With too little room next to the other system, the installer says how much is missing, and it no longer recommends erasing a drive that holds another system.
+- **Resources gives the Assistant the same answers as its window.** A list by memory or by description comes in that order, a list that could not be read is no longer reported as empty, and the Assistant can read the graphics card, network, disk and temperature figures.
+- **Resources says when a process can't be ended because the computer needs it**, and when Settings doesn't open from its Startup page.
+- **An app installed a moment ago has its name in Resources** without signing out first.
+- **A limit for a home folder can be set again.** In Settings › Users the change waited two minutes and then failed; it now counts at once, also while the person is signed in. When the system can't tell whether limits are in force, it says so instead of showing one as lifted.
+- Settings: the firewall, the screen lock and the lid show what really works. If one of them was chosen but does not work, its switch is off, the page says "Not protected", and a notification tells you when the screen does not lock by itself.
+- Settings: a change that this computer does not accept is no longer called "Saved". Settings, quick settings and the Assistant say why it did not work, and the earlier setting comes back; a slow change that fails later is told in a notification
+- Settings: a choice made after a longer look at a list, or through a screen reader, also shows "Saved" or why it did not work. It could change back without a word.
+- **The screen reader's switch tells the truth.** When its desktop settings can't be written, the switch says so, and the reader doesn't go on speaking while the switch is off.
+- **Changing a panel you added is no longer called a failure.** Its height or applets were saved, but the Assistant said they weren't when the panel had never been told whether to hide.
+- **Settings > Launcher & Search says when a search setting was not saved.** The switch or number goes back to what is stored.
+- **Settings > Desktop Background uses your own picture.** A picture typed as `~/Pictures/…` now works and is no longer overruled by the style's wallpaper; one that can't be opened is said, and the wallpaper you had stays. Colours, gradients, search tags and world clocks can be reached with the keyboard. Date & Time says when a change could not be checked.
+- **Settings > Appearance and Dock & Panel keep what you chose.** Switching between light and dark no longer replaces your own accent colour. A theme that could not be opened is not saved. An applet is added once and only to the panel you see, deleting a panel asks first, and the page is translated completely.
+- **Settings > Notifications and Windows ask before they delete.** Your own focus mode or a saved layout went at one press, and a new focus mode with the name of another replaced it. A refused change goes back and is said in plain words.
+- **Settings > Display, File Search and Accessibility say what went wrong in plain words.** Screens that could not be read are no longer shown as "no screens", which could then be saved.
+- **A press in Settings does its work once.** On seven pages (Keyboard, Startup Applications, My Account, Login Screen, Date & Time, Mouse & Touchpad, Workspaces) it could run twice, so a shortcut opened two windows and a removed startup app was then "not found". Startup Applications also says a failure in plain words.
+- **Settings > Power and Language & Region show what is really set.** A power mode or language that was not changed stays marked as before, and the page says so. A page whose state can't be read says that too, not invented values.
+- **Your own categories in Settings > Default Applications are kept.** After adding one, the page could not be opened any more. If that happened to you, the page opens again; add the category once more. Only apps that can open a kind of file are offered for it, and a choice that was not saved is no longer "updated". Changes made quickly after each other are all kept, also when you open another page at once.
+- **Settings > Launcher & Search shows which apps are hidden.** An app hidden from the launcher was shown as visible again when the page was opened later. A change that failed is said now.
+- **Settings > Sound shows and says what is so.** The four category volumes were always shown at their first values. A volume or device the sound system refused is no longer "Saved", and a test that can't be heard says why.
+- **Rows in Settings stay inside a medium-wide window.** With a long name or a long translation, the account card and some rows ran past the edge.
+- **The microphone test ends when Settings closes.** The microphone stayed open when the window was closed during the test.
+- **The power mode changes when you choose it.** Settings, quick settings and saving power at low battery were all refused by the system, and the tile showed the new mode anyway. It needs no password, but you have to be at the computer's own screen.
+- **The Assistant asks as for an administrator's work before it changes the firewall or remote login.** The same goes for printers of the whole computer, system updates, container subsystems, the sign-in picture, the management connection and the Assistant's rules for everyone. They always needed the administrator's approval, but the question and the policy treated them as ordinary changes.
+- **Undoing the first change of a mouse or touchpad setting undoes it.** The setting read as before, but the mouse kept the new one, for example swapped buttons.
+- **The desktop rests when nothing happens.** The layer for pop-ups measured itself on every picture, also without a pop-up.
+- **The battery is found on every computer.** On computers that give it another name than usual, the battery level, the warning and saving power at low battery were missing. The battery of a mouse or headset no longer counts as the computer's.
+- **Automatic network time can be turned off and on again.** An administrator approves it, because it is everyone's clock. Before, the system refused it for everybody.
+- **One start in which the security chip doesn't answer no longer costs an encrypted drive its automatic unlock.** The recovery key was then asked for again at the next start. A drive that lost it this way gets it back at the first start that is opened with the key. Settings > Security says when the chip didn't answer.
+- **Phone.** Pressing Call or Save Contact twice makes one call and one contact. Enter saves a new contact and Escape closes the window. A call counts as deleted, and an account as chosen, only once that is really so.
+- **Phone during a call.** A button that doesn't work says so in plain words. An extension you transfer a call to is reached; before, the number went out without its server. The keys you pressed in one call, for example a PIN, are no longer shown in the next. Whether the microphone is off is also right when the Assistant asks about one call. A key you press is heard at once, also the last one. A call that could not be transferred is shown as yours again. A key held down on the keyboard is one tone. Mute is for one call: a second or new call starts with your microphone on and the button says so; before, it could show the microphone as off while the other side heard you.
+- **The Assistant asks before the other side of a call can hear you or the room:** answering, joining, taking a held call back and switching the microphone on. Ending, holding and switching the microphone off need no question.
+- **Closing one installed app no longer stops the others.** The windows of other installed apps that were open turned black and "isn't responding" appeared. Each app now has a page process of its own, so one that hangs or is reloaded leaves the others alone too. An open app needs more memory for it.
+- **Scheduled backups run.** A backup that may not use a metered network never started by itself, because AppMageOS can't tell yet whether a network is metered. It now waits only on a network known to be metered. A phone's hotspot isn't recognised yet: disable the backup while your data is limited.
+- **The Assistant takes the same command flags as `os-cfg`.** It refused `--notify` when changing or deleting an event, `--category` in a web search and `--project`, `--task` and `--kind` for the creator guide. Short flags, lists and defaults now also mean the same on both sides.
+- **Office no longer drops contents of a Word document without a word.** Saving could remove text boxes with their text, charts or diagrams, sometimes unasked and sometimes with the wrong promise that the text stays. Office now counts what would be lost and says it after opening and before saving. The main button saves a copy. Replacing the original keeps the untouched file next to it. The Assistant can't replace such a file without your yes, and the yes counts only for the document as it was then.
+- **Saving content that Office puts back into an emptied file works without a wrong warning.** It said that contents would be lost, and after Cancel the file stayed empty.
+- **Text of a Word table no longer runs off the paper without a word.** A row taller than a page goes on on the next page, a wide floating table stands in the margins, and the text after it goes below it. Where a table still doesn't fit, a bar says on which pages text can't be seen and offers another app; the Assistant knows it too.
+- **A floating table in a Word document no longer loses its last rows on screen and on paper.** One that is taller than a page goes on on the next page like any other table, with the text below it. One that would run off the foot of its page is moved up until it fits.
+- **The details of a Linux app in App Center have the Install button.** They said "Not available" for every Flatpak app that
+  wasn't installed yet, also after "Get LibreOffice" in Office.
+- **Office offers a name when you save a new document**, as the other apps do. The name field was empty.
+- **The Assistant can use Office again after it was reopened with several tabs.** Until each tab had been shown once, it could
+  read nothing about Office's documents. An unsaved new document in another language comes back as a document, not as an empty tab.
+- **The Assistant reads tables and long documents in Office.** Words in tables were missing, and everything after the first 8000 characters.
+- **Insert Picture in Office lets you choose a file** instead of asking for a web address.
+- **Page breaks in a Word document stay as they are.** Each time Office saved a file, it added an empty line before every page break, turned column breaks into page breaks, and moved a break in a paragraph behind its words. A page, column or line break that Office can't keep, for example in a field or a table cell, is now named before you save.
+- **Headings in Office look like headings at once**, also in new documents. They looked like normal text until the file was opened again, and in a document made in Office they never changed, in other apps neither.
+- **Line spacing, indents and the space around a paragraph are saved** when you change them in a document that came from a file. Office showed them and left them out of the file.
+- **Undo takes back one change of the Assistant at a time**, not the one before it too.
+- **The Assistant leaves tracked deletions alone** when it replaces the words around them.
+- **Amounts in an Office spreadsheet get the currency of your region.** It was always the dollar. The Assistant can also use another one that you name.
+- **Zoom works in Office documents**; the buttons did nothing in Writer. In a spreadsheet each sheet has its own zoom.
+- **A save in Office is no longer called failed because you went on typing.** The Assistant now says that the file was written and that newer changes are not in it yet.
+- **Keep Mine in Office keeps the other version too**, next to your file. A file that can't be read for a moment is no longer taken for a deleted one and replaced.
+- **Office offers another app for a file it would damage or can't open**, for example LibreOffice, also for damaged files and files with a password. Nothing is downloaded until you choose Install.
+- **App Center says why a suggested app can't be installed now**, and offers Try again. It showed only its front page before.
+- **An old "always open with Office" for a presentation no longer gets in the way.** The Assistant said the file was open, and Settings showed the choice as working.
+- **LibreOffice is no longer suggested for a file that an app here already opens.**
+- **Text Editor speaks your language in more places:** the "/" list, the kind of text in the status bar, and why a document can't be shown as rich text. The Assistant also gets the position of the cursor in every language.
+- **Adding text to an open document no longer asks as if it were sent to somebody.** This applies to Text Editor and Office Writer.
+- **`thread send --title "Garden jobs" "text"` works**, in `os-cfg` and for the Assistant. The text was taken for the conversation and the command refused.
+- **A flag that takes one value can be given once.** Given twice in one line, `os-cfg` and the Assistant refuse it and name the flag.
+- **The Assistant asks when a command is only known in full once it runs.** This goes for the files, addresses and parameters of an `os-cfg` line in its shell. The same signs in single quotes are plain text.
+- **`os-cfg` takes a relative file name in every command.** Inserting an installer disc, sharing a folder with a machine, importing or exporting contacts and attaching files to a message looked for it in another folder.
+- **After a menu of the desktop closes, the keys stay with the desktop.** They went to the window used before, so Delete could act on a file there.
+- **A print that fails says so.** The dialog closed without a word. A notification now says what to check and opens the printer settings.
+- **The system's own questions can be read again:** the question before a file is replaced (in the print dialog) and before unsaved work is closed have a background, light or dark.
+- **Signing out at the lock screen works with Files, Settings, Media, Calculator or Resources open.** Any open window was taken for unsaved work, so it always said "Unlock first".
+- `Alt+Tab` reaches the windows on every monitor and gives the chosen one the keyboard.
+- **The file window says what is missing**: a name when you press Save without one, a file when you press Open without one. The screen behind it is dimmed to its edges.
+- **Save As and Open start beside the document you have open.** The file window always started in the standard folder, so "Save As" in Text Editor, Office, Draw and Photos put a copy somewhere else.
+- **The Assistant is told that the print window is open.** It waited for the window to be closed and then reported a failure.
+- **A recording of an area shows only that area.** At 125 and 150 % a thin line of what lies beside it could be in the picture, on the left and at the top.
+- **A screenshot or recording without the pointer has no pointer.** After one that showed it, the pointer stayed in the next ones too, until it changed its shape.
+- **A question goes when its window is closed.** It stayed on the screen, did nothing when you answered it, and the next question waited behind it. It now goes with its window or a crashed page and counts as Cancel, and the next question comes up.
+- **In the screenshot tool, clicking a window captures that window.** The click did nothing, and Capture and Alt+Print could take a window chosen earlier instead of the one in use.
+- **Restart and Shut down from the web work.** They always failed before. They are refused while an update is being installed.
+- **Restart and Shut down warn when another signed-in person has unsaved work.** From the web, Restart, Shut down, Log out and Switch user are refused then, and you are told why.
+- **In the live session, apps also work by themselves.** Mail didn't check again after a lost connection, and other background work found no user.
+- **The isolated network for trial machines can be created again**, and takes more than one guest at a time.
+- **Machines can make a system container again.** Each one was given a setting that only virtual machines have, and its creation failed.
+- **`loginctl lock-session` locks the screen.** It did nothing before. Only your password unlocks it.
+- **"… isn't responding" no longer appears while a print window is open,** and goes away by itself when the app answers again.
+- **The launcher finds an app every time.** It could say "No matches found" for an app that was there, most often after a short pause, until you typed another word. Apps and settings now always show at once; files, contacts and other slower results are added below without moving what you are choosing. You see "Searching…" until everything was searched, and the launcher says so when a part couldn't be. Pressing Enter right after typing opens the first result of what you typed; a restart, a program in the terminal or a clipboard entry is only chosen and needs a second Enter. The search box on the desktop works the same way, and the Assistant no longer says that something doesn't exist when a source didn't answer.
+- **Search settings apply at once.** The number of results and the sources you turned off in Settings only changed after the next sign-in.
+- **The Menu key and Shift+F10 no longer block typing.** They took the keyboard away from the window until you clicked in it.
+- **The Menu key and Shift+F10 open the right-click menu in Files, on the desktop and in other apps.** Before, only text fields and a few lists had one.
+- Containers and virtual machines can no longer reach the address where a cloud keeps a computer's settings and keys.
+- A remote desktop of its own, with nobody signed in at the computer, no longer opens a password question about
+  "inhibit system sleep". When the computer can't be kept awake for it, the session goes on and the log says so.
+- **The media keys work for whatever plays**, also a video in the Browser. Next, previous and the seek keys did nothing.
+- **An app's menu in the dock no longer lists actions that did nothing.**
+- **Two things with similar names stay two things.** Themes, creations, start-up programs and mail folders whose names differ only in a sign, or are written in another script, no longer replace each other.
+- **A video's own sound fades with its picture in Studio**, and captions typed by hand are in the subtitle files.
+- **Keys pressed quickly in Studio's preview all count**: Shift+→ twice goes two seconds on, and single steps are not skipped, also when the computer is still fetching the picture. Before, every press until then was lost.
+- **Loop scene in Studio's preview goes on playing.** The picture stood still after the first pass. In a video without scenes it loops the whole video; before, it did nothing.
+- **Opening a Studio video that is gone says so** and no longer leaves an empty tab.
+- **Studio says in your language when something didn't work.** Buttons such as Share, Play and Revoke did nothing without a word, and a new video or the preview showed the technical error text. The progress of a render also goes on after a short interruption.
+- **Studio says when a file takes too long to read**, for example on a slow cloud drive, and reading can be cancelled.
+- **Media opens Albums, Artists and Genres again**, an album or artist opens with a click, and Back works, also in
+  playlists. The sidebar reaches the bottom of the window, and the player shows the title instead of its first letters.
+- The assistant's figure comes back after a full-screen film or window; it stayed away until it was moved.
+- Text Editor: you can type as soon as its window opens.
+- The panel's date reads in the right order in Arabic with formats of another language.
+- Don't Save gives up a new, never saved document in every app with tabs; the next start showed it again.
+- When a window stops a log out, restart or shutdown, a notification says why and names the app. Before, nothing happened and nothing was said.
+- Closing a window with Don't Save while a log out, restart or shutdown waits for it no longer stops the log out.
+- The system's questions stand in the middle of the screen and dim all of it.
+- Media: subtitles from a file show at the first choice and stand above the controls; two in one language have different names;
+  every song keeps its number after it played.
+- **Shift+Tab goes back instead of losing the keyboard**: on the lock and sign-in screen no key reached the password field
+  after it until a click, and dialogs and menus did not keep it inside.
+- Media starts a file from a slow disk at once and adds its title and cover after; files that turned
+  out not to be media are no longer read again at every scan. The window menu opens within a second
+  even when the window list is late, and a radio switched on in Settings ends airplane mode for good.
+- **On the sign-in screen, a Wi-Fi switch that fails says so.** It did nothing before.
+- **A notification that can't be dismissed or cleared says so**, and the notification centre says that it keeps the newest 50.
+- **Airplane mode ends when Wi-Fi or Bluetooth is switched on again.** Its tile stayed marked as on.
+- **The calendar in the panel shows other months, the names of the weekdays and the events of a day.** Its days looked clickable and did nothing.
+- **The desktop's weather is where you are.** It showed Bengaluru for everybody. Now it is the city of your time zone, and another place is chosen by its name instead of coordinates.
+- **The Quick Links widget can be changed:** add, remove and reorder its apps.
+- **Desktop widgets say what they can't do.** A failed forecast said "Updating" for ever, an unreadable system monitor stayed grey, a change that couldn't be saved was lost without a word, and some errors were codes.
+- **Desktop widgets speak your language**, and their month starts on the weekday chosen in Calendar. The News widget says that its stories come from Hacker News.
+- **Media asks before it deletes a playlist** and says when a song could not be added. Albums and songs on its Home page open again, and its lists speak your language.
+- **Albums play in the order of the record**, and two albums of the same name stay apart. Media also shows covers that are inside the songs, the real title of a song opened from Files, and more file types (WMA, AIFF, M4V, MPEG, WMV, FLV, 3GP, TS).
+- **Media says when something doesn't play, and the list goes on.** A line names the title and the reason, with Try again. The next title plays; after three failures in a row the list stops.
+- **Media's visualizer rests while nothing plays**, and Ctrl+Q closes the window as the menu says.
+- **The Assistant's helpers, when they may not delete a file themselves, are pointed to the file commands**, not to clearing the clipboard history. Moving to the Trash comes before deleting for good.
+- **A background you choose stays.** The desktop's start, or a new online picture still being downloaded, could replace the choice or end its rotation. Of two choices made quickly one after the other, the last one stays. A picture on a slow disk no longer holds up what you choose after it.
+- **Extract Here asks when the files are already there**: keep both, replace or skip. It used to fail with a code, shown twice.
+- **Several files compressed together get their folder's name**, with a number when it is taken, and no longer the name of the first file.
+- **A right-click menu opens at the pointer with two windows of one app too.** It took the place of the app's first window.
+- **A search in Files that fails says so**, with Try again. It used to say "No files found". The Assistant and installed apps get an error instead of an empty list, and the reason is in the system log.
+- **Searching in Files works on an installed system.** In 0.3.1 every search failed at once, by name and in contents.
+- **One failed action no longer hides the whole Files window** behind "Application Unresponsive". In Files and Text Editor, a menu entry that didn't work now says so.
+- **Moving many files to the Trash is fast**, and so is taking it back. 60 small files took about 10 seconds.
+- **A question about losing or replacing a document counts only for that document as it was.** When it was edited or closed while the question was open, nothing is lost: the question comes again or you are told. This applies to closing in every app with documents, and to Save As and Reload in Text Editor. In Studio, a video that was changed while you were asked about the Trash stays.
+- **Text Editor keeps a file's line endings.** Editing one line of a file made on Windows no longer changes every line, also when another program changed the file meanwhile. The status bar says CRLF for such a file.
+- **Text Editor can change files that aren't plain UTF-8.** Windows-1252, UTF-16 and UTF-8 files with a byte order mark are saved the way they were stored.
+- **Text Editor saves under any text file name**, such as `server.log`, `table.csv`, `main.c` or `notes`, and also an empty document. A save that fails says why in your language.
+- **Mail gets every new mail, once,** with its files, and follows what was read, starred, moved or deleted on another device.
+- **Mail says when an account can't be checked** and why, instead of showing an empty or old list. An open mail is no longer redrawn at each check, and different conversations with the same subject stay apart.
+- **Formatted text from the Assistant shows formatted in Mail's composer.** Bold, lists and links came as raw signs (`**bold**`) once the editor was loaded.
+- **The search box in the title bar shows a search that the Assistant set or cleared,** also while the cursor is in the box.
+- **Delete Permanently in Mail deletes on the mail server too,** after a question that says how many mails go. The mail used to stay in the server's Trash. Without a connection Mail says that it isn't deleted yet. A conversation that is deleted for good loses only the mails the question counted, and Empty Trash names its number when the Assistant asks.
+- **When the Assistant asks before it sends something, the question names each file that goes along,** with its size. Before it publishes to the store or updates a listing, it names the pictures kept in the project too. A file that goes under another name than it has is shown with both.
+- **A clicked mail notification opens its mail** also when another folder is open. The composer goes back from full size, and closes when its draft was sent or deleted from another place.
+- **One change that can't be sent no longer holds up the others** in an online calendar or in your contacts. It is shown as not sent. An event without a time is refused at once.
+- **Mails go out with the account's address as the sender,** not with the name the account has in Settings.
+- **An online account that can't be read just now is not treated as removed.** Its mails, its sync to your other computers and its running programs stay. When the list of accounts can't be read, the old one is kept and Settings asks whether an account is missing.
+- **About 30 texts in Settings and the launcher that were always English are translated**, for example in Accessibility, My Account and AI Models. The check for missing translations now finds this kind of text too.
+- **Trying a failed encrypted installation again keeps the recovery key you already saw or saved.** It used to make a new key without showing it. Whenever the key does change, for example after choosing another drive or user name, the installer shows the new one before it installs and says that the earlier one no longer works. If the key can't be read, nothing is installed and it offers to check the drive again.
+- **`os-cfg machines` no longer reports a failure for work that still runs.** Making, starting or deleting a machine that takes longer than 10 seconds answers that it goes on and where to see its end. Making the same machine a second time meanwhile is refused.
+- **Launch in Machines starts the machine.** It only made it, and you had to start it yourself.
+- **A running machine shows its network address** as soon as it has one, also a virtual machine. It said "Not available".
+- **The dialog for a new virtual machine shows the chosen cores, memory and disk**, also the sizes a system comes with.
+- **A new disk size of a machine is a real one.** It was saved and shown, but the disk stayed as it was.
+- **Microsoft computers count as real computers.** They were taken for virtual machines, so sleep was off by default.
+- **When a program the Assistant needs can't be started, it says so at once** instead of waiting.
+- **A computer keeps an administrator who can sign in.** The last one can't be made a standard user or deleted, in Settings, with the Assistant or on the command line, and a clear message says what to do first. A home folder limit can't be set below what the person already uses.
+- **Forgot password on the login screen tells what happened, in your language.** When the new password may already be set, it says to try it first.
+- **A Terminal tab is an ordinary shell.** It no longer carries `NODE_ENV=production` and other values of the system's own services, which made `npm install` leave out development packages. New files can be read by others as usual.
+- **`bootstrap.sh` puts build output on the disk you chose** with `APPMAGE_RUNTIME_DIR` also in a fresh clone, and sets up `docker` on computers that have only Podman.
+- **`flatpak` over SSH shows your own apps**, the same ones as in App Center.
+- **Playing sound no longer needs or uses a microphone.** The microphone is switched on only while something records, and a microphone that delivers nothing no longer stops music, videos and calls from being heard.
+- **A program in the Terminal that runs out of memory ends alone.** The tab says so, and the other tabs and the desktop keep running. Before, every terminal closed with it. One tab can use up to three quarters of the memory.
+- **Virtual machines and system containers start on an installed computer.** The installer closed the folder that Machines has to pass through. Computers installed before are repaired when they start.
+- **A live USB drive starts faster.** It no longer rebuilds the list of system libraries at every start, which everything else waited for.
+- **The live desktop appears sooner, most of all without a graphics card.** The graphics driver keeps what it prepared for one part of the desktop and uses it for the others, instead of preparing it again for each. A system service that only containers need is no longer started and waited for at every start.
+- **Large container images can be fetched, built and saved** on a computer with an internal disk. Temporary files had room for 256 MB only; they now use the free space of the disk and are removed at the next start. A USB drive keeps the small area in memory, to spare the drive.
+- **Smart card readers and signing keys are found.** The driver was missing. SSH, Git and GnuPG can use them; only the person at the screen can.
+- **Settings saved at the same moment all stay.** Shortcuts, monitors, pointer, animations, workspaces and power share one file, and a change could undo another one made just before. A setting saved while a session starts stays too.
+- **Holding Super shows the numbers of the dock's apps** while the desktop itself has the keyboard. Super and the number open the app, as before.
+- **Global shortcuts chosen in Settings work at once and stay.** They used to be saved without effect. A shortcut you set long ago that never worked may start working after the update; Settings, Keyboard shows it and can reset it.
+- **Files on the desktop** can be renamed, copied, cut and pasted, also to and from the Files app, and its menu makes a new folder. A failed move to the Trash is told.
+- **The desktop says when something didn't open.** A failed start from the launcher, dock, tray, desktop or calendar shows a notification with the name.
+- **Search that isn't working says so**, instead of "No matches found". The desktop's search box also says when it finds nothing.
+- **Quick Settings** shows progress and failures for Wi-Fi and Bluetooth, names the Performance mode, and keeps the network's name on its tile.
+- **Notifications show when they came.** They said "Now" for ever.
+- **Night light is on again after you sign in**, and its button shows whether it really runs.
+- **Restart, Shut down and Suspend on the sign-in screen** can be tried again after a failure.
+- **Settings says when a page couldn't be read** and offers Try again, instead of showing an empty list or made-up values. Failed changes to permissions, automatic login, printers, updates and the phone are told too.
+- **Launcher & Search in Settings shows your saved choices** and keeps them when you change one. The number of search results is respected.
+- A file pasted or dropped on the desktop appears on the workspace you are on. A second copy of a desktop file, and a dropped file, always went to the first one.
+- Settings no longer offers a search history: nothing was ever kept.
+- Settings no longer offers a switch for the whole search: it switched nothing off.
+- Settings no longer offers dynamic workspaces: the number of workspaces never followed it.
+- Settings no longer offers focus wrapping: the keyboard focus never followed it.
+- **Bluetooth devices can be forgotten**, and an account can be made administrator or standard user, in Settings.
+- **The Browser's address bar keeps what you type**, also when the page redirects or you look something up in another window. A second `Escape` brings the page's address back.
+- **The Browser searches with the engine it names.** The address bar said DuckDuckGo whatever you had chosen, and the New Tab page always searched there.
+- **Every Browser window keeps its own tabs.** After a crash, a log out or a restart all windows come back, each with its own tabs. Before, the last window to save replaced the others. Starting the Browser twice at the same moment shows every tab once.
+- **`Ctrl+D`, `Alt+Left` and `Alt+Right` work in the Browser**: bookmark the page, go back, go forward.
+- **A notification with buttons gives you time to answer.** It stays ten seconds, or as long as its program asks, up to two minutes. It was gone after six.
+- A click on a menu entry with a submenu no longer closes the submenu that the pointer had just opened, and the arrow key goes into it.
+- The first start of a Box's program on a slow or busy computer no longer fails after ten seconds.
+- A program installed in a Box can be opened from the launcher when its package brings more than one launcher entry, such as a settings window. A package installed before needs its next update for this.
+- **Spell check in the Browser.** Text fields underline wrong words in English and Spanish; a right-click offers suggestions and adds your own words. The Assistant can switch it on or off.
+- **Bring your bookmarks along.** The Browser's Bookmark Manager imports the bookmark file of any browser, with its folders, and exports yours.
+- **Save Link As, Save Image As and Save Page As ask where**, and a page is saved with its pictures in one file. The Assistant can save a page too. They put the file into Downloads without a question, and a page lost its pictures.
+- **The Browser's right-click menu copies pictures** and searches the web for the text you marked. In a text field it has *Undo* and *Redo*. Its entries for links and pictures are translated.
+- *Duplicate Tab* in the Browser's tab menu works. It was always grey.
+- **The Browser's History shows the day of each visit** and searches everything it keeps. It showed the last 200 only. *Clear all* asks first.
+- **`Enter` answers a message from a web page.** Where leaving would lose what you typed, it stays on the page.
+- **The launcher finds apps by what they are for in your language**, such as "impresoras" for Print Queue, and the first `Down` key goes to the next result.
+- A Box's notifications and Bluetooth pairing with a code keep working after the desktop's notification service or Bluetooth restarts.
+- **Long copies and moves in Files finish**, also with more than 50 items, and leave no half file. The free space shown is the real one.
+- **Mail gets all new mail**, not only the newest 50, and works with IMAP accounts. Drafts save themselves, attachments show, and different mails with one subject stay apart.
+- **Calendar reminders appear**, repeating events fall on the right days, long events stand on every day, and no event is lost or doubled on its way to Google.
+- **Chat sends several files at once and only once**, opens older media, makes real WhatsApp groups, and says when WhatsApp isn't connected.
+- **Contacts shows everybody**, not only 500 people, and no longer doubles a synced contact you correct.
+- **Sync in Contacts always asks the account**, also right after another sync, and sends at once what still waits.
+- **A sync no longer empties an open dialog in Contacts.** Everybody you select goes into a list, not only the first 50, you can select people over several searches, and a failure says in plain words what to do.
+- **Office's Sort, Filter, Print, Export as PDF and templates work**, and comments are saved in the document.
+- **Spreadsheets with macros (`.xlsm`) open in Office** from Files. The macros stay in the file and are not run.
+- **Photos keeps your edits when you switch tabs**, replaces the original only when you say so, and keeps the picture's date.
+- **A recording in Camera is saved when you close the window or change the camera.**
+- **Screen recordings as WebM or GIF hold the whole recording**, not only 30 seconds.
+- **Phone offers to add a phone account** when there is none.
+- **Phone tells made, received and missed calls apart.**
+- **Media shows and plays a large library completely.**
+- **App Center says when an install, update or removal fails.**
+- **Reset to Clean Base in Machines really makes the machine again**, and its dialogs keep what you entered.
+- **Calculator's wrong answers are repaired**, and its number pad is no longer mirrored in Arabic.
+- **Terminal pastes once with `Ctrl+Shift+V`**, not twice.
+- **Wallet no longer asks for a passphrase the default keyring doesn't have.**
+- **The default keyring always stays in the list.** Before, a program or the Assistant could take it off through the keyring service; only Wallet's window refused.
+- **The Assistant knows which of two similar requests you mean**, such as turning a virtual machine on or off, or ending an app and not a call. It also finds the right command for ordinary requests such as "shut down the computer" and "make a folder".
+- **The launcher works out a sum in words**, such as "what is 12 times 14".
+- **Retry and Regenerate in the Assistant answer in place** instead of sending the question again.
+- **Studio stops a render only when the video is broken**, and you can render anyway.
+- **Studio makes videos with titles on computers without a 3D graphics card**, for example in a virtual machine.
+- **Render is grey in a video with nothing to render**, also while another video is open.
+- **The menu of a video on Studio's Home shows its icons.**
+- **Draw exports and prints the whole drawing.**
+- **The network sign says when the internet itself is gone.**
+- **Open windows change their language completely**, and never reword your own names.
+- **The Timer widget says when it ends, and the Calendar widget shows events.**
+- **The installer's account page works with a keyboard that has no Latin letters.**
+- **The Browser asks before closing a tab in which you typed.** Find in page takes the whole word.
+- The Kokoro voice can be downloaded again.
+- A sync no longer empties a calendar or an address book by mistake: when much is gone at once you are asked, and an answer that is cut off deletes nothing.
+- One contact or event that can't be read no longer stops the rest of the account.
+- A time typed as digits is that time, with or without am and pm, in Calendar and Settings.
+- A calendar file opened from Files is imported, also when Calendar is open already.
+- Calendar reads `.ics` files of other programs more exactly: reminders, meeting links, names with colons and events with a time marked `DATE-TIME`. An event without a day, or with one that can't be read, is left out and counted, not put at today.
+- **Removing an account removes its calendars too.** They stayed, and events with guests in them could not be deleted any more. Settings now says how many changes were never sent, and in which app, and can send them first; while the account is being removed, Mail, Calendar and Contacts take no change for it and say so. Received mail and the list of calls stay. Nothing is deleted in the account, and a calendar an earlier version left behind can be kept on this computer or removed.
+- **Calendar shows at once when an event was changed in two places**, or when an account refused a change. This appeared only after the next change or after opening Calendar again. Open windows and the panel are now told of every change: also what a sync brings, what the Assistant or another window changes, and when the last sync was.
+- **Calendar's search shows what it found.** The list under the title bar stayed away once the search had ended. It now says when it is still searching, when nothing was found and when the search didn't work, and the arrow keys, `Enter` and `Escape` work in it.
+- Calendar's settings for the length and reminder of new events work, and **Email All** and the envelope beside a guest open Mail with the guests filled in. In America, a quick event and the search results no longer show the day before.
+- Servers in your own network without encryption get your password only after they ask for it, and not as plain text when they take a safer way.
+- What an installed app writes into your calendar counts as the app's words, not as yours, when the Assistant reads it.
+- Settings, Recent changes names an app or an automation that changed a setting. It said You.
+- **An update that was interrupted while it was checked no longer blocks later updates.** It ends as failed, and you can start it again.
+- A download you resume right after pausing it no longer ends as failed when the pause ran into an error.
+- **The name you choose when merging contacts stays.** With two contacts of this computer the other name was shown, and a picture could change too. Contacts merged earlier keep what they show.
+- The Assistant can delete a contact while the search in Contacts finds nobody.
+- **Sync in Settings > Online Accounts really syncs** mail, contacts and calendars, and says what couldn't be synced.
+- Pause in Settings > Online Accounts also stops mail and calendars, not only contacts.
+- **A sign-in to an account can be cancelled and ends after 10 minutes.** Settings says why a sign-in, Pause, Resume or Sync didn't work.
+- When the computer refuses a change to an account, Settings now says why in your language.
+- Resources can no longer stop a process the computer can't run without, such as sign-in or an update being installed.
+- Automatic login can no longer be turned on for an account it can't work for. The Login Screen settings say why.
+- A system extension is no longer removed or turned off while a program still uses it. You are told which one.
+- A firewall rule can no longer cut the desktop and the sign-in screen off from this computer's own services.
+- A static network address that would leave the computer without a connection is refused.
+- An automation that only lists the Assistant's wake-ups or reads a creator guide no longer needs an approval. Both were marked as deleting something.
+- Automatic login saved earlier for an account it can't work for no longer keeps other Login Screen settings from being saved. The page says so and has a button to turn it off.
+- Why a system extension was not removed, and why a change to the drive's protection didn't work, is said in your language.
+- When making a new recovery key fails halfway or gets no answer, Settings says that the key may have changed and where to see it, not that nothing happened.
+
+### Security
+
+- **Permissions of app updates.** Your yes to what an update newly asks for counts for the list you saw. If the version that is then ready wants anything more, App Center asks again. The Assistant's question names the permissions too.
+- App Center accepts a repository on another computer only with an https address.
+- **Machines says when a container is open to your network.** A container made with an earlier version may still have open ports. Its page now names them, and **Only this computer** closes them without losing anything in it.
+- **Ports of containers in Machines are closed to the network.** A forwarded port answered to everybody on your network. Now only this computer reaches it, unless you choose Open to the network.
+- **The sign of an open remote session is on every monitor.** A viewer can choose any monitor, so one without a panel, or with a full-screen window, shows the sign at its top edge. The question before a remote desktop says that every screen can be seen.
+- **Changing the clock no longer changes how long a permission lasts.** An administrator's approval, "Allow for 15 minutes", a shown password and the wait after wrong passwords last their time when the clock is set back or forward.
+- **The microphone and the camera are opened for the account at the screen.** The brightness follows the same rule. Accounts made by an earlier version change at the first start after the update.
+- Only an administrator sees how much cache other accounts hold. Everybody sees their own.
+- An account without a password can't answer an administrator prompt.
+- The installer drops passwords and recovery keys from memory when an installation ends, whether it worked or not.
+- The program that carries a desktop's requests to the system can't be read or changed by other programs of the same account.
+- The Assistant's sandbox refuses system calls it doesn't know.
+
 ## [0.3.1] - 2026-12-24
 
 ### Added
@@ -55,6 +745,14 @@ for why these are kept separate.
 
 ### Fixed
 
+- **The brightness slider no longer makes a laptop's screen black.** At its lowest the screen stays at 5 %, as with the brightness keys, also when the Assistant sets it.
+- **Taps, double taps and drags on a remote desktop land where you make them.** A tap from a phone was often made where the pointer had been before, so it seemed to do nothing, a double tap opened nothing and a drag took hold of nothing.
+- **Files moves and copies what you drag onto a folder, a place or the Trash again.** The drop was taken and then nothing happened.
+- **Launcher results stay still while you scroll, press or touch them.** Late results no longer shift a row just as you click it. When a slow place didn't answer, the launcher says that it couldn't be searched, instead of "No matches found".
+- **A private remote desktop starts on a computer without 3D graphics**, for example in a virtual machine. It ended right after the sign-in; now the processor draws it.
+- **A search the Assistant makes in App Center or Settings also shows in the search box when you had just clicked into it.** Before, the box kept your old words and the Assistant said the search had failed.
+- **A window no longer freezes when it has much to send at once.** Closing many Browser tabs together could make the whole window stand still until it was closed.
+- **Windows work again after the session's server restarts at a bad moment.** When it stopped in the middle of a message, a window could stay without answers until it was reloaded.
 - **An encrypted computer opens by itself again.** The start went on while the security chip was still opening the
   personal partition. With a slow chip the key then no longer fitted, and the computer asked for the recovery key or
   stood still at the start picture. The start now waits for the chip.
@@ -79,6 +777,7 @@ for why these are kept separate.
 - **Draw leaves files it can't read alone.** It opened them as an empty page, and saving replaced them. Drawings made by Excalidraw can't be opened yet.
 - **Mail is sent only from the account you chose.** If that account is no longer connected, the mail stays in Drafts.
 - **Qwen3 models of 4B and larger download again.** Their file names in the catalogue were wrong.
+- **The Kokoro voice on this computer can be downloaded.** Its catalogue entry named files that don't exist. It speaks American English, with 20 voices. A weekly check tells the maintainers when a model can no longer be downloaded as listed.
 - **One slow system request no longer holds up the others.** Checking for updates or changing disks could make unrelated settings wait. So could starting a download without a network, or removing a sync that was running.
 - **Cancelling the installation of an AI model, or a full disk, is told as such**, not as a missing file.
 - **Cancelling a download or a background task always ends it**, for every account, and it shows as cancelled instead of failed. A paused download can be cancelled too. A task that a power cut ended no longer shows as running.

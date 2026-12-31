@@ -20,6 +20,7 @@ import { localVoicePicked } from "../src/server/ai/voicePolicy.js";
 import { SENTENCES } from "../src/server/ai/providerFailure.js";
 import { CLIPS_MANIFEST, VOICE_SENTENCES, allowanceClipKey, clipProblems, loadClipDictionaries } from "../src/server/ai/systemSentences.js";
 import { SystemSentencePlayer } from "../src/server/core/voice/SystemSentencePlayer.js";
+import { screenLock } from "./helpers/screen-lock.js";
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 const MONTH = "You've used this month's AI. It's back soon. You can upgrade, or add your own AI account in Settings.";
@@ -188,7 +189,7 @@ test("regression: the wake word while voice is used up shows the note and doesn'
       backendManager: { getReadiness: () => tracker.get() },
     }],
   ]);
-  const service = new WakeActivationService({ getService: async (n) => services.get(n) || null, io: { emit() {} } });
+  const service = new WakeActivationService({ getService: async (n) => services.get(n) || (n === "DesktopWindowService" ? screenLock() : null), io: { emit() {} } });
   await service.initialize();
   service.playActivationSound = async () => { chimes += 1; };
   const res = await service.handleWakeDetected({ target: "assistant", activationId: "w-allow" });
@@ -338,7 +339,7 @@ test("the wake word says the readiness sentence from its clip", async () => {
     ["DesktopAppRegistryService", { launchApp: async () => ({ success: true }) }],
     ["AIAgentService", { settingsStore: { read: async () => ({ wakeWord: { enabled: true, routes: { assistant: { enabled: true } } } }) }, backendManager: { getReadiness: () => tracker.get() } }],
   ]);
-  const service = new WakeActivationService({ getService: async (n) => services.get(n) || null, io: { emit() {} } });
+  const service = new WakeActivationService({ getService: async (n) => services.get(n) || (n === "DesktopWindowService" ? screenLock() : null), io: { emit() {} } });
   await service.initialize();
   service.sentencePlayer = { play: async (key) => { plays.push(key); return { played: true }; } };
   await service.handleWakeDetected({ target: "assistant", activationId: "w-off" });

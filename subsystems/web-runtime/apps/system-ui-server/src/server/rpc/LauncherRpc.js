@@ -100,7 +100,7 @@ export default class LauncherRpc extends BaseRpc {
     return result;
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", check: "LauncherRpc.getRecentFiles",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "local-write", check: "LauncherRpc.getRecentFiles",
     description: "Clear the whole recent files history (the start menu's Recommended list, shared with GTK apps). Files themselves are not touched. To stop keeping it, set file-index.recentFiles to false.",
     intents: ["clear recent files", "clear my file history", "forget recently opened files"],
     schema: z.object({}).optional()

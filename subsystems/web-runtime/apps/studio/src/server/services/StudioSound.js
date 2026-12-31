@@ -17,16 +17,15 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { compile, CompileError } from "../engine/Compiler.js";
 import { LIBRARY_REF } from "../engine/Timeline.js";
 import { buildFfmpegArgs } from "../render/FfmpegGraph.js";
-import { measureLoudness, probeMedia, runProcess } from "../render/MediaProbe.js";
+import { endOnAbort, measureLoudness, probeMedia, runProcess } from "../render/MediaProbe.js";
 import {
-  BED_DEFAULTS, MixScanner, cardLayers, overlayTransitionCuts, cleanMusicFilters, duckingDepth, planSfx, sectionMarks, speechSpans, templateCues,
+  BED_DEFAULTS, BED_LUFS, MixScanner, bedGain, cardLayers, overlayTransitionCuts, cleanMusicFilters, duckingDepth, planSfx, sectionMarks, speechSpans, templateCues,
   takeClicks, voiceGain, SFX_DEFAULTS, SPEECH_ROLES,
 } from "../render/AudioDesign.js";
 import { builtinSounds, localSounds, recipeKey, renderSound, CLEAN_LICENSES, cleanLicense } from "../render/SoundLibrary.js";
 import { childEnvironment } from "@appmage/app-sdk/server";
 
 const r2 = v => Math.round(v * 100) / 100;
-export const BED_LUFS = -24;      // a bed sits about 6 LU under narration before ducking
 export const VOICE_LUFS = -18;    // narration lines matched to this before the master
 export const SFX_TRACK = "sfx-auto";
 
@@ -199,13 +198,13 @@ export async function soundMusic(service, StudioError, { project, sound, asset, 
     if (!apply) {
       const integrated = a.facts.loudness?.integrated;
       return { proposed: true, asset: a.id, license: a.license, loudness: a.facts.loudness,
-        gainDb: Number.isFinite(integrated) ? Math.max(-40, Math.min(20, r2(level - integrated))) : 0, note: "add apply to place the bed" };
+        gainDb: bedGain(integrated, level), note: "add apply to place the bed" };
     }
   }
   const length = Number(a.facts?.duration);
   if (inn !== undefined && length > 0 && inn >= length) throw new StudioError("STUDIO_INVALID_INPUT", `in ${inn} s is past the end of '${a.id}' (${length} s)`);
   const integrated = a.facts.loudness?.integrated;
-  const gainDb = Number.isFinite(integrated) ? Math.max(-40, Math.min(20, r2(level - integrated))) : 0;
+  const gainDb = bedGain(integrated, level);
   const params = { ...bed, gainDb };
   const clip = { id: clipId, asset: `asset:${a.id}`, ...(withClip ? { with: { clip: withClip, offset: 0 } } : { at }), ...(until ? { until: { clip: until, offset: 0 } } : {}),
     ...(inn ? { in: inn } : {}), loop, effects: [{ plugin: "bed", params }] };
@@ -294,8 +293,7 @@ export function decodeMono(file, { rate = 48000, onSamples, signal, filters = nu
   return new Promise((resolve, reject) => {
     const child = spawn("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-i", file, "-vn", ...(filters ? ["-af", filters] : []), ...(channels ? ["-ac", String(channels)] : []), "-ar", String(rate), "-f", "f32le", "pipe:1"], { env: childEnvironment(), stdio: ["ignore", "pipe", "pipe"] });
     let rest = Buffer.alloc(0), stderr = "";
-    const abort = () => child.kill("SIGTERM");
-    signal?.addEventListener("abort", abort, { once: true });
+    const ended = endOnAbort(child, signal, reject);
     child.stdout.on("data", chunk => {
       const buf = rest.length ? Buffer.concat([rest, chunk]) : chunk;
       const whole = buf.length - (buf.length % 4);
@@ -304,9 +302,9 @@ export function decodeMono(file, { rate = 48000, onSamples, signal, filters = nu
       rest = Buffer.from(buf.subarray(whole));
     });
     child.stderr.on("data", c => { stderr = (stderr + c).slice(-4000); });
-    child.on("error", reject);
+    child.on("error", error => { ended(); reject(error); });
     child.on("close", code => {
-      signal?.removeEventListener("abort", abort);
+      ended();
       code === 0 ? resolve() : reject(new Error(`decoding ${path.basename(file)} failed: ${stderr.trim().slice(-300)}`));
     });
   });

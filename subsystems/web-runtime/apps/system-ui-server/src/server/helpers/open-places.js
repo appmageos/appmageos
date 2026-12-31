@@ -18,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { pathOf } from "../permissions/DeclaredPaths.js";
+import { fileSystemType } from "./storage-space.js";
 import { alsoApproved, approvedPlace, forAnApp, realEntry, realPlace } from "../permissions/ApprovedPlaces.js";
 
 const fsp = fs.promises;
@@ -50,7 +51,11 @@ const NUMBERS_CHANGE = new Set([0x4d44, 0x2011bab0, 0x65735546]);
 export function inodeNumbers() {
   const kept = new Map(); // device -> whether its numbers stay
   return async ({ dev, ino }, at) => {
-    if (!kept.has(dev)) kept.set(dev, !NUMBERS_CHANGE.has(Number((await fsp.statfs(at)).type)));
+    if (!kept.has(dev)) {
+      const type = await fileSystemType(at, { statfs: fsp.statfs });
+      if (!type) return ino;   // not known now: compared, and asked again for the next entry
+      kept.set(dev, !NUMBERS_CHANGE.has(type));
+    }
     return kept.get(dev) ? ino : null;
   };
 }
@@ -118,6 +123,9 @@ export class OpenPlaces {
     return { handle, at: viewOf(handle) };
   }
 
+  /** What stays open until `close`, as the starts of the `at` paths. */
+  async openViews() { return [...(await Promise.allSettled(this.#handles.values())).flatMap(({ value }) => (value ? [value] : [])), ...this.#kept].map(viewOf); }
+
   async close() {
     const all = [...this.#handles.values(), ...this.#kept.splice(0).map(async (handle) => handle)];
     this.#handles.clear();
@@ -183,9 +191,11 @@ export function forChild(args) {
  * be the one that was noted with `plan`: the one that was looked at (a source), or the one that we made (a copy in progress).
  */
 export class FolderTree {
-  /** `root`: a path to the tree's top entry, best one from OpenPlaces. `changed` makes the error for a swapped folder. Close it when done. */
-  constructor(root, manifest = [], { changed = placeChanged } = {}) {
+  /** `root`: a path to the tree's top entry, best one from OpenPlaces. `changed` makes the error for a swapped folder;
+   * `setMode(folder, mode)` sets the mode of a folder that was made. Close it when done. */
+  constructor(root, manifest = [], { changed = placeChanged, setMode = fsp.chmod } = {}) {
     this.root = root;
+    this.setMode = setMode;
     this.changed = changed;
     this.folders = new Map();
     this.numbers = inodeNumbers();
@@ -222,7 +232,7 @@ export class FolderTree {
 
   async #leave() {
     const { handle, mode } = this.open.pop();
-    try { if (mode !== undefined) await fsp.chmod(viewOf(handle), mode); } finally { await handle.close(); }
+    try { if (mode !== undefined) await this.setMode(viewOf(handle), mode); } finally { await handle.close(); }
   }
 
   #names(relative) { return [path.basename(this.root), ...(relative ? relative.split(path.sep) : [])]; }

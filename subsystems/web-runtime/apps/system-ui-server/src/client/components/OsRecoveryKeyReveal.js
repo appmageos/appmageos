@@ -9,18 +9,19 @@
 // telemetry, and copying marks it a secret (ClipboardRpc.write secret:true -> wl-copy --sensitive,
 // which clipboard history never stores and clears after 30 s).
 
+import { watchEditMenu } from "../core/EditMenu.js";
 import { escapeHtml } from "../core/Security.js";
 import { qrSvg } from "./qr-code.js";
 
 const STYLE = `
   :host{all:initial}
   .backdrop{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;
-    background:color-mix(in srgb,#000 55%,transparent);font-family:var(--os-font-family,system-ui,sans-serif);
-    color:var(--os-text-primary,#f4f4f5);animation:fade .16s ease-out}
+    background:color-mix(in srgb,var(--os-scrim-color, #000) 55%,transparent);font-family:var(--os-font-family,system-ui,sans-serif);
+    color:var(--os-text-primary,#f4f4f5);animation:fade var(--os-motion-duration-fast, .16s) ease-out}
   .dialog{box-sizing:border-box;inline-size:min(640px,calc(100vw - 32px));max-block-size:calc(100vh - 32px);overflow:auto;
     padding:24px;border-radius:var(--os-radius-lg,14px);background:var(--os-surface-1,#1d1f24);
-    border:1px solid var(--os-border-color,rgba(255,255,255,.12));box-shadow:0 24px 64px rgba(0,0,0,.45);
-    display:flex;flex-direction:column;gap:14px;animation:rise .18s ease-out}
+    border:1px solid var(--os-border-color,rgba(255,255,255,.12));box-shadow:var(--os-shadow-xl, 0 24px 64px rgba(0,0,0,.45));
+    display:flex;flex-direction:column;gap:14px;animation:rise var(--os-motion-duration-base, .18s) ease-out}
   h2{margin:0;font-size:var(--os-text-lg,19px);font-weight:700}
   p{margin:0;line-height:1.55;font-size:var(--os-text-sm,14px);color:var(--os-text-secondary,#c4c4cc)}
   .key{display:grid;grid-template-columns:repeat(4,max-content);justify-content:center;gap:8px 14px;padding:16px;
@@ -30,11 +31,11 @@ const STYLE = `
   .actions{display:flex;flex-wrap:wrap;gap:8px}
   button{font:inherit;font-size:var(--os-text-sm,14px);padding:8px 14px;border-radius:var(--os-radius-sm,8px);cursor:pointer;
     border:1px solid var(--os-border-color,rgba(255,255,255,.18));background:var(--os-surface-3,#30343c);color:inherit;
-    transition:background .12s,transform .08s,box-shadow .12s}
+    transition:background var(--os-motion-duration-fast, .12s),transform var(--os-motion-duration-fast, .08s),box-shadow var(--os-motion-duration-fast, .12s)}
   button:hover{background:var(--os-surface-4,#3a3f48)}
   button:active{transform:scale(.97)}
   button:focus-visible,input:focus-visible{outline:2px solid var(--os-accent,#5b9dff);outline-offset:2px}
-  button.primary{background:var(--os-accent,#3d7eff);border-color:transparent;color:#fff}
+  button.primary{background:var(--os-accent,#3d7eff);border-color:transparent;color:var(--os-on-color, #fff)}
   button.primary:hover{filter:brightness(1.08)}
   button:disabled{opacity:.5;cursor:not-allowed;transform:none}
   label.ack{display:flex;gap:10px;align-items:flex-start;font-size:var(--os-text-sm,14px);line-height:1.45;cursor:pointer}
@@ -44,7 +45,7 @@ const STYLE = `
   .warn{padding:10px 12px;border-radius:var(--os-radius-sm,8px);background:color-mix(in srgb,var(--os-warning,#e0a526) 16%,transparent);
     color:var(--os-text-primary,#f4f4f5);font-size:var(--os-text-sm,14px);line-height:1.45}
   .qr{display:flex;gap:14px;align-items:center;padding:12px;border-radius:var(--os-radius-md,10px);background:var(--os-surface-2,#272a31)}
-  .qr svg{inline-size:132px;block-size:132px;flex:none;border-radius:6px}
+  .qr svg{inline-size:132px;block-size:132px;flex:none;border-radius:var(--os-radius-sm, 6px)}
   .qr p{font-size:var(--os-text-xs,12px)}
   .drives{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:var(--os-radius-md,10px);background:var(--os-surface-2,#272a31)}
   .drives p{font-size:var(--os-text-xs,12px)}
@@ -64,6 +65,12 @@ export function keyGroups(key) {
 /** The text of a saved or printed recovery kit: what it unlocks, where, and the key. */
 export function recoveryKitText({ key, heading, lines = [] }) {
   return [heading, "", ...lines, "", key, ""].join("\n");
+}
+
+/** What is typed here stays here: the page can't see that a field inside has the keyboard, so its own keys, like "type
+ * anywhere to search", would take it. Escape and Tab are the window's own, handled before on the document. */
+function keepKeys(root) {
+  for (const type of ["keydown", "keypress", "keyup"]) root.addEventListener(type, (event) => event.stopPropagation());
 }
 
 /**
@@ -93,6 +100,7 @@ export function openRecoveryKeyReveal(options) {
   host.setAttribute("data-human-only", "");
   host.setAttribute("data-recovery-key-reveal", "");
   const root = host.attachShadow({ mode: "closed" });
+  keepKeys(root);
   const previousFocus = document.activeElement;
   const kit = recoveryKitText({ key, heading: options.kitHeading || options.title, lines: options.kitLines || [] });
   const groups = keyGroups(key);
@@ -100,7 +108,7 @@ export function openRecoveryKeyReveal(options) {
   root.innerHTML = `<style>${STYLE}</style>
     <div class="backdrop">
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rk-title" aria-describedby="rk-intro">
-        <h2 id="rk-title">${escapeHtml(options.title || t("Your recovery key"))}</h2>
+        <h2 id="rk-title">${/* label-ok: our own headings */ escapeHtml(options.title || t("Your recovery key"))}</h2>
         <p id="rk-intro">${escapeHtml(options.intro || "")}</p>
         ${options.warning ? `<div class="warn" role="note">${escapeHtml(options.warning)}</div>` : ""}
         <div class="key" role="group" aria-label="${escapeHtml(t("Recovery key, {n} groups of eight characters", { n: groups.length }))}">
@@ -124,6 +132,10 @@ export function openRecoveryKeyReveal(options) {
         </div>
       </div>
     </div>`;
+  // While it is shown, the Assistant takes no picture of the screen (KeyringService.reportSecretOnScreen).
+  const reportShown = (open) => { rpc?.("KeyringRpc.reportSecretOnScreen", { open, source: "recovery-key" })?.catch?.(() => {}); };
+  const reporting = setInterval(() => reportShown(true), 20_000);
+  reportShown(true);
   document.body.appendChild(host);
 
   const $ = (sel) => root.querySelector(sel);
@@ -135,6 +147,8 @@ export function openRecoveryKeyReveal(options) {
     const finish = (result) => {
       if (finished) return;
       finished = true;
+      clearInterval(reporting);
+      reportShown(false);
       document.removeEventListener("keydown", onKey, true);
       root.innerHTML = "";
       host.remove();
@@ -187,7 +201,7 @@ export function openRecoveryKeyReveal(options) {
         ? `<p>${escapeHtml(t("The list of USB drives could not be read. Select Refresh to try again."))}</p><div class="list">${refresh}</div>`
         : drives.length
           ? `<p>${escapeHtml(t("Choose the USB drive to save the key to. Use a drive you keep away from this computer."))}</p>
-             <div class="list">${drives.map((d, i) => `<button type="button" data-drive="${i}">${escapeHtml(d.name)}</button>`).join("")}${refresh}</div>`
+             <div class="list">${drives.map((d, i) => `<button type="button" data-drive="${i}" data-i18n-skip>${escapeHtml(d.name)}</button>`).join("")}${refresh}</div>`
           : `<p>${escapeHtml(t("Plug in a USB drive, then select Refresh. The USB stick AppMageOS is running from can't be used."))}</p><div class="list">${refresh}</div>`;
       drivesPanel.querySelector('[data-act="drives-refresh"]')?.addEventListener("click", showDrives);
       drivesPanel.querySelectorAll("[data-drive]").forEach((button) => button.addEventListener("click", async () => {
@@ -214,6 +228,7 @@ export function openRecoveryKeyReveal(options) {
       root.appendChild(frame);
       const doc = frame.contentDocument;
       doc.open();
+      // label-ok: our own headings
       doc.write(`<!doctype html><meta charset="utf-8"><title>${escapeHtml(options.kitHeading || options.title || "")}</title>
         <pre style="font:16px/1.6 ui-monospace,monospace;white-space:pre-wrap">${escapeHtml(kit)}</pre>`);
       doc.close();
@@ -247,6 +262,8 @@ export function openRecoveryKeyEntry(options) {
   host.setAttribute("data-human-only", "");
   host.setAttribute("data-recovery-key-entry", "");
   const root = host.attachShadow({ mode: "closed" });
+  keepKeys(root);
+  watchEditMenu(root);
   const previousFocus = document.activeElement;
   root.innerHTML = `<style>${STYLE}
       form{display:flex;flex-direction:column;gap:12px}
@@ -257,7 +274,7 @@ export function openRecoveryKeyEntry(options) {
       .error{min-block-size:1.2em;color:var(--os-danger,#ff6b6b);font-size:var(--os-text-xs,12px)}</style>
     <div class="backdrop">
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rk-title" aria-describedby="rk-intro">
-        <h2 id="rk-title">${escapeHtml(options.title || "")}</h2>
+        <h2 id="rk-title">${/* label-ok: our own headings */ escapeHtml(options.title || "")}</h2>
         <p id="rk-intro">${escapeHtml(options.intro || "")}</p>
         <form novalidate>
           ${fields.map((f, i) => `<label class="field"><span>${escapeHtml(f.label)}</span>

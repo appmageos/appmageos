@@ -79,7 +79,7 @@ test("the title is the open conversation's title, or New chat before it is saved
   const spec = component.titlebarSpec();
   component.threads = [{ threadId: "t-a", title: "Plan the trip" }];
   component.threadId = "t-a";
-  assert.equal(spec.title.text(), "Plan the trip");
+  assert.deepEqual(spec.title.text(), { name: "Plan the trip" }, "a conversation's own title isn't translated");
   component.threadId = "t-new";
   assert.equal(spec.title.text(), "New chat");
 }));

@@ -38,8 +38,10 @@ export default class MachinesConsoleRpc extends BaseRpc {
   })
   async startNativeSession(params) {
     const { s, component, vmName } = await this.ownedVm(params.componentId);
+    const owner = await s.consoleManager.watchWindow(this.socket);
     return await s.consoleManager.startNativeSession({
       ...params,
+      owner,
       componentId: component.id,
       vmName,
       spiceSocket: null

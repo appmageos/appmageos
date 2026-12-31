@@ -7,7 +7,7 @@ user's PipeWire graph (pw-dump) and reports:
                    Audio/Sink), or everything the default sink plays (monitor mode)
   uncancelled_out  playback streams the canceller does not hear (they reach the mic as echo)
   raw_captures     capture streams that read a microphone without going through the canceller
-                   (expected for the wake word: it is paused during voice sessions)
+                   (expected for the wake word while nothing plays; it is paused during voice sessions)
 Exits 1 when sound escapes the reference or a voice/call capture reads the plain microphone.
 """
 import argparse, json, os, pwd, subprocess, sys

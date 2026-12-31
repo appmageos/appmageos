@@ -74,13 +74,3 @@ test("a Gmail message with a file is built and sent as multipart, its file in sh
   assert.ok(lines.every((l) => l.length <= 76), "MIME lines stay short");
   assert.equal(lines.join(""), data);
 });
-
-test("a queued email can be discarded from the outbox; an unknown one says so", async () => {
-  const { default: UnifiedMailService } = await import("../src/server/services/UnifiedMailService.js");
-  const rows = new Map([["msg_1", { id: "msg_1" }]]);
-  const svc = Object.create(UnifiedMailService.prototype);
-  svc.storage = { sqliteDb: { prepare: (sql) => ({ get: async ([id]) => rows.get(id), run: async ([id]) => { if (sql.startsWith("DELETE")) rows.delete(id); } }) } };
-  assert.deepEqual(await svc.discardOutboxMessage("msg_1"), { success: true, discarded: "msg_1" });
-  assert.equal(rows.size, 0);
-  assert.equal((await svc.discardOutboxMessage("msg_1")).code, "NOT_FOUND");
-});

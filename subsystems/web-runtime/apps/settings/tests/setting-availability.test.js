@@ -140,7 +140,7 @@ test("the shell shows an unavailable panel instead of loading it, before the adm
   ownGlobals({ window: { addEventListener() {}, removeEventListener() {} } });
   const { OsSettingsShell } = await import("../src/client/components/OsSettingsShell.js");
   const shell = Object.create(OsSettingsShell.prototype);
-  const content = { innerHTML: "", querySelector: () => null };
+  const content = { cloneNode: () => content, replaceWith() {}, addEventListener() {}, innerHTML: "", querySelector: () => null };
   const root = { querySelector: (s) => (s === ".settings-content" ? content : null) };
   const answer = LIVE("Accounts added while trying AppMageOS are gone after a restart. Add people once it is installed.");
   Object.assign(shell, {

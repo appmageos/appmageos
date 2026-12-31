@@ -18,6 +18,8 @@ Before=shutdown.target
 
 [Service]
 Type=oneshot
+# umask: it makes folders in a person's home, with the modes homes usually have
+UMask=0022
 RemainAfterExit=yes
 # "-": a failed move never stops the environment file from being written (the old layout is used).
 ExecStart=-/usr/lib/appmage/appmage-user-dirs %i --migrate

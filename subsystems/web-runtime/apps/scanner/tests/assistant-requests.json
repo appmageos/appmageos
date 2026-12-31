@@ -1,0 +1,25 @@
+{
+  "appId": "org.appmage.Scanner",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "with": [
+    {"open": "org.appmage.Scanner"}
+  ],
+  "jobs": {
+    "discover-scanners": {"say": "look for a scanner", "also": "SystemRpc\\.getScanners"},
+    "select-device": "use the first scanner in the list",
+    "configure-settings": "scan in black and white at 300 dpi",
+    "scan-document": "scan this page",
+    "cancel-scan": "stop the scan",
+    "remove-page": "take the last page out of the scanned PDF",
+    "save-pages-again": "try again to save the scanned pages",
+    "drop-unsaved-pages": "I don't need the scanned pages that couldn't be saved, drop them",
+    "start-new-document": "that scan is finished, start a new document in the scanner",
+    "open-document": "open what I just scanned",
+    "show-in-files": "show me the scanned file in its folder"
+  }
+}

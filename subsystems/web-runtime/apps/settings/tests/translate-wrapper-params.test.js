@@ -1,10 +1,11 @@
 // A wrapper like `(k) => this.t(k)` drops the replacements, so "{n} seconds" shows raw braces
 // (Windows and snapping › "Ask after"). Every translate wrapper passes them on.
-import { test, expect } from "bun:test";
+import test from "node:test";
+import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
-const ROOT = path.resolve(import.meta.dir, "../..");
+const ROOT = path.resolve(import.meta.dirname, "../..");
 const DROPS_PARAMS = /\((k|key)\)\s*=>\s*(this\.)?(shell\.)?t\(\1\)/;
 
 async function* walk(dir) {
@@ -22,5 +23,5 @@ test("no translate wrapper drops its replacements", async () => {
     const lines = (await readFile(file, "utf8")).split("\n");
     lines.forEach((line, i) => { if (DROPS_PARAMS.test(line)) offenders.push(`${path.relative(ROOT, file)}:${i + 1}`); });
   }
-  expect(offenders).toEqual([]);
+  assert.deepEqual(offenders, []);
 });

@@ -1,31 +1,38 @@
 import { MachinesCreateBoxDialog } from "./dialogs/MachinesCreateBoxDialog.js";
+import { holdModal, pressKeys } from "@appmage/app-sdk/component";
 import { OsAppShellBase, command, state, contractError, escapeHtml } from "@appmage/app-sdk";
+import { refusalWords } from "../MachinesWords.js";
+import { machineProblem, openPortsText } from "./MachineStatus.js";
+import { hostUsbDevices } from "./hostUsb.js";
+import { blueprintParameters, parameterValues } from "../BlueprintWords.js";
 import { MachinesHeader } from "./MachinesHeader.js";
 import { MachinesStatusStrip } from "./MachinesStatusStrip.js";
 import { MachinesEnvironmentView } from "./views/MachinesEnvironmentView.js";
-import { MachinesWorkloadView } from "./views/MachinesWorkloadView.js";
 import { MachinesBlueprintsView } from "./views/MachinesBlueprintsView.js";
 import { MachinesImagesView } from "./views/MachinesImagesView.js";
 import { MachinesConsoleView } from "./console/MachinesConsoleView.js";
 import { MachinesTerminalView } from "./console/MachinesTerminalView.js";
 import { MachinesLogsView } from "./console/MachinesLogsView.js";
-import { MachinesMetricsView } from "./console/MachinesMetricsView.js";
+import { formatBytes, MachinesMetricsView } from "./console/MachinesMetricsView.js";
 import { MachinesLaunchpadView } from "./views/MachinesLaunchpadView.js";
 import { MachinesCreateEnvironmentDialog } from "./dialogs/MachinesCreateEnvironmentDialog.js";
 import { MachinesCreateVmDialog } from "./dialogs/MachinesCreateVmDialog.js";
 import { MachinesCreateContainerDialog } from "./dialogs/MachinesCreateContainerDialog.js";
 import { MachinesCreateWorkloadDialog } from "./dialogs/MachinesCreateWorkloadDialog.js";
 import { MachinesBlueprintDeployDialog } from "./dialogs/MachinesBlueprintDeployDialog.js";
-import { MachinesCreateResourceDialog } from "./dialogs/MachinesCreateResourceDialog.js";
 import { MachinesCreateBlueprintDialog } from "./dialogs/MachinesCreateBlueprintDialog.js";
 import { MachinesCreateSystemContainerDialog } from "./dialogs/MachinesCreateSystemContainerDialog.js";
+import { MachinesGrowStorageDialog } from "./dialogs/MachinesGrowStorageDialog.js";
 import { MachinesPullImageDialog } from "./dialogs/MachinesPullImageDialog.js";
-import { machinesStateSchema, machinesInventorySchema, machinesScopeSelectSchema, machinesTabNewSchema, machinesTabSelectSchema, machinesTabCloseSchema, machinesTabRenameSchema, machinesWorkloadOpenSchema, machinesComponentOpenSchema, machinesRefreshSchema, machinesEnvironmentCreateSchema, machinesEnvironmentDeleteSchema, machinesEnvironmentPoliciesUpdateSchema, machinesWorkloadCreateSchema, machinesWorkloadStartSchema, machinesWorkloadStopSchema, machinesWorkloadDeleteSchema, machinesWorkloadBlueprintSaveSchema, machinesComponentCreateSchema, machinesComponentStartSchema, machinesComponentStopSchema, machinesComponentRestartSchema, machinesComponentPauseSchema, machinesComponentUnpauseSchema, machinesComponentResetSchema, machinesComponentDeleteSchema, machinesComponentHardwareUpdateSchema, machinesComponentLogsReadSchema, machinesTerminalInputSendSchema, machinesConsoleAutoscaleSetSchema, machinesConsoleFullscreenSetSchema, machinesConsoleCursorCaptureSetSchema, machinesConsoleHudPinSetSchema, machinesConsoleKeySendSchema, machinesConsoleScreenshotTakeSchema, machinesConsoleReconnectSchema, machinesResourceCreateSchema, machinesResourceDeleteSchema, machinesBlueprintCreateSchema, machinesBlueprintDeploySchema, machinesBlueprintDeleteSchema, machinesImagePullSchema, machinesImageDeleteSchema, machinesOperationCancelSchema } from "../MachinesSchemas.js";
+import { machinesStateSchema, machinesInventorySchema, machinesScopeSelectSchema, machinesTabNewSchema, machinesTabSelectSchema, machinesTabCloseSchema, machinesTabRenameSchema, machinesWorkloadOpenSchema, machinesComponentOpenSchema, machinesRefreshSchema, machinesEnvironmentCreateSchema, machinesEnvironmentDeleteSchema, machinesEnvironmentPoliciesUpdateSchema, machinesWorkloadCreateSchema, machinesWorkloadStartSchema, machinesWorkloadStopSchema, machinesWorkloadDeleteSchema, machinesWorkloadBlueprintSaveSchema, machinesComponentCreateSchema, machinesComponentStartSchema, machinesComponentStopSchema, machinesComponentRestartSchema, machinesComponentPortsCloseSchema, machinesComponentPauseSchema, machinesComponentUnpauseSchema, machinesComponentResetSchema, machinesComponentDeleteSchema, machinesComponentHardwareUpdateSchema, machinesComponentDevicesListSchema, machinesComponentIsoInsertSchema, machinesComponentFolderShareSchema, machinesComponentUsbConnectSchema, machinesComponentDeviceRemoveSchema, machinesComponentLogsReadSchema, machinesTerminalInputSendSchema, machinesConsoleAutoscaleSetSchema, machinesConsoleFullscreenSetSchema, machinesConsoleCursorCaptureSetSchema, machinesConsoleHudPinSetSchema, machinesConsoleKeySendSchema, machinesConsoleScreenshotTakeSchema, machinesConsoleReconnectSchema, machinesResourceDeleteSchema, machinesBlueprintCreateSchema, machinesBlueprintDeploySchema, machinesBlueprintDeleteSchema, machinesImagePullSchema, machinesStorageReadSchema, machinesStorageGrowSchema, machinesImageDeleteSchema, machinesOperationCancelSchema } from "../MachinesSchemas.js";
 const boxFoldersSchema = { type: "array", maxItems: 32, items: {
   type: "object", properties: { id: { type: "string", maxLength: 240 }, mode: { type: "string", enum: ["ro", "rw"] } },
   required: ["id", "mode"], additionalProperties: false
 } };
 const USER_SCOPE = "user";
+/** Cards, rows and menu entries that are not buttons: the keyboard reaches them through pressKeys. */
+const PRESSED = ".machines-col-item, .machines-scope-menu-item, .machines-dropdown-item, .machines-context-menu-item, .machines-env-card, .machines-env-card-new, .machines-launch-card, .os-catalog-card, .distro-card, .img-card, .preset-card, .type-card, .section-toggle-comps, .section-toggle-res";
+const MENUS = ".machines-scope-menu, .machines-comp-dropdown, .machines-capability-dropdown, .machines-dropdown-menu, .machines-context-menu";
 const ROW_LIMIT = 100;
 const LOG_LINE_LIMIT = 200;
 const LOG_LINE_CHARS = 240;
@@ -73,7 +80,8 @@ const COLLECTIONS = {
     rpc: "MachinesImageRpc.list",
     params: {
       category: "all"
-    }
+    },
+    rows: "images"
   }
 };
 const COLLECTION_KINDS = Object.keys(COLLECTIONS);
@@ -107,6 +115,8 @@ const frozen = component => Boolean(component) && (component.live?.health === "p
 // A human click that lands while another command is settling waits its turn (the contract runs one command at a time).
 const HUMAN_COMMAND_WAIT_MS = 15_000;
 const EVENT_RELOAD_DELAY_MS = 150;
+// Less than the 30 seconds a command may take with its re-reading and check, and than another click waits (HUMAN_COMMAND_WAIT_MS).
+const LONG_ANSWER_MS = 12_000;
 
 /**
  * OsMachinesApp — Master Desktop Shell Application Coordinator for Machines V1
@@ -158,7 +168,7 @@ export class OsMachinesApp extends OsAppShellBase {
 
   boxClose = command({
     id: "machines.box.close", risk: "destructive",
-    description: "Stop or permanently delete a Box after confirmation. The returned task ID verifies submission.",
+    description: "Stop or permanently delete a Box after confirmation. The returned taskId says that the work was submitted, not that it is done: read the task before saying so.",
     inputSchema: { type: "object", properties: { name: { type: "string", maxLength: 64 }, remove: { type: "boolean" }, confirm: { type: "boolean" } }, required: ["name","confirm"], additionalProperties: false },
     verify: (_input, result) => ({ passed: Boolean(result?.taskId) })
   }, function ({ name, remove, confirm }) {
@@ -167,7 +177,7 @@ export class OsMachinesApp extends OsAppShellBase {
   });
 
   machinesState = state({
-    id: "machines.state",
+    id: "machines.state", private: { none: "the open tabs of Machines and counts, no terminal output" }, returns: "others",
     description: "Read whether Machines finished loading (and which collections failed to load), the active scope and tab, every open tab, whether the active component tab's terminal is connected, collection counts and whether a dialog is open.",
     inputSchema: machinesStateSchema,
     subscribe: function (notify) {
@@ -177,8 +187,8 @@ export class OsMachinesApp extends OsAppShellBase {
     return this.machineSnapshot();
   });
   machinesInventory = state({
-    id: "machines.inventory",
-    description: "List one collection (environments, workloads, components, resources, blueprints, images or operations; at most 100 rows per page) as ids, names and lifecycle state only. Components include health and provider status. Filter workloads/components/resources by environmentId or workloadId.",
+    id: "machines.inventory", private: { none: "the person's machines, images and running operations with their state" }, returns: "others",
+    description: "List one collection (environments, workloads, components, resources, blueprints, images or operations; at most 100 rows per page) as ids, names and state. Components include health, provider status, address, whether they are a Box and, when something is wrong, the reason (problem); environments include their defaults and limits (policies); images include the reference to make a machine from or to pull. Filter workloads/components/resources by environmentId or workloadId.",
     inputSchema: machinesInventorySchema,
     subscribe: function (notify) {
       return this.machineSubscribe(notify);
@@ -187,8 +197,8 @@ export class OsMachinesApp extends OsAppShellBase {
     return this.machineInventory(input);
   });
   machinesScopeSelect = command({
-    id: "machines.scope.select", risk: "local-write",
-    description: "Switch the current tab to an environment (by exact id), the Blueprints catalog, the Images catalog or the launchpad. Verified against the active tab's scope.",
+    id: "machines.scope.select", risk: "local-write", everyday: true,
+    description: "Switch the current tab to an environment (by exact id; Boxes are components of the workload that machines.box.inventory names, in the Default environment), the Blueprints catalog, the Images catalog or the launchpad. Verified against the active tab's scope.",
     inputSchema: machinesScopeSelectSchema,
     enabled: function () {
       return this.machineReady;
@@ -249,7 +259,7 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesTabSelect = command({
-    id: "machines.tab.select", risk: "local-write",
+    id: "machines.tab.select", risk: "local-write", everyday: true,
     description: "Make an open tab active by exact tab id (see machines.state). Verified against the active tab id.",
     inputSchema: machinesTabSelectSchema,
     enabled: function () {
@@ -274,7 +284,7 @@ export class OsMachinesApp extends OsAppShellBase {
   });
   machinesTabClose = command({
     id: "machines.tab.close", risk: "local-write",
-    description: "Close an open tab by exact tab id. The last tab cannot be closed. Verified by the tab being gone.",
+    description: "Close an open tab by exact tab id. The last tab cannot be closed. While a program may be running in the tab's terminal and would end with it (Terminal's setting for closing), this fails with PROGRAM_RUNNING; endProgram: true ends the program too, only when the person asked for that. Verified by the tab being gone.",
     inputSchema: machinesTabCloseSchema,
     enabled: function () {
       return this.machineReady;
@@ -285,12 +295,19 @@ export class OsMachinesApp extends OsAppShellBase {
         passed: !this.machineHasTab(input.tabId)
       };
     }
-  }, function ({
-    tabId
+  }, async function ({
+    tabId,
+    endProgram = false
   }) {
     const app = this.machineLive();
-    if (!(app._tabs || []).some(tab => tab.id === tabId)) throw contractError("TARGET_NOT_FOUND", "No tab has that id");
-    if (app._tabs.length <= 1) throw contractError("CONTROL_NOT_ACTIONABLE", "The last tab cannot be closed");
+    const check = () => {
+      if (!(app._tabs || []).some(tab => tab.id === tabId)) throw contractError("TARGET_NOT_FOUND", "No tab has that id");
+      if (app._tabs.length <= 1) throw contractError("CONTROL_NOT_ACTIONABLE", "The last tab cannot be closed");
+    };
+    check();
+    if (!endProgram && await app.programEndsWithTab(tabId)) throw contractError("PROGRAM_RUNNING", "A program may be running in this tab's terminal, and closing ends it. Ask the person; if they want it ended, close again with endProgram: true.");
+    this.machineLive();
+    check();
     app.removeTab(tabId);
     this.machineNotify();
     return {
@@ -388,7 +405,7 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesRefresh = command({
-    id: "machines.refresh", risk: "local-write",
+    id: "machines.refresh", risk: "local-write", everyday: true,
     description: "Re-read every collection from the owning Machines services. Verified when no load is still in progress; failed collections stay listed in machines.state.",
     inputSchema: machinesRefreshSchema,
     enabled: function () {
@@ -454,26 +471,27 @@ export class OsMachinesApp extends OsAppShellBase {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      return {
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => ({
         passed: (await this.machineFetchEnvironment(input.id)) === null
-      };
+      }));
     }
   }, async function (input) {
     const app = this.machineLive();
     this.machineRequireConfirm(input, "Deleting an environment");
     const env = this.machineEnvironment(input.id);
-    if (env.isDefault) throw contractError("CONTROL_NOT_ACTIONABLE", "The Default environment cannot be deleted");
+    if (env.isDefault) throw contractError("DEFAULT_ENVIRONMENT", "The Default environment cannot be deleted");
     const plan = await app.rpc("MachinesEnvironmentRpc.planDelete", {
       id: input.id,
       scope: USER_SCOPE
     });
     const children = Number(plan?.workloadsCount || 0) + Number(plan?.componentsCount || 0) + Number(plan?.resourcesCount || 0);
-    if (children > 0) throw contractError("CONTROL_NOT_ACTIONABLE", `The environment still has ${plan.workloadsCount} workload(s), ${plan.componentsCount} component(s) and ${plan.resourcesCount} resource(s): delete them first`);
-    const removed = await app.rpc("MachinesEnvironmentRpc.delete", {
+    if (children > 0) throw contractError("ENVIRONMENT_NOT_EMPTY", `The environment still has ${plan.workloadsCount} workload(s), ${plan.componentsCount} component(s) and ${plan.resourcesCount} resource(s): delete them first`);
+    const { answer: removed, goesOn } = await this.machineLong("MachinesEnvironmentRpc.delete", {
       id: input.id,
       scope: USER_SCOPE
     });
+    if (goesOn) return { id: input.id, ...goesOn };
     if (removed === false) throw contractError("OPERATION_FAILED", "The service did not delete the environment");
     await this.machineReload(["environments"]);
     app.afterEntityRemoved?.({
@@ -553,25 +571,26 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesWorkloadStart = command({
-    id: "machines.workload.start", risk: "local-write",
+    id: "machines.workload.start", overlaps: true, risk: "local-write",
     description: "Start a workload's components in dependency order. Verified only that every component of that workload reports running; a start that exceeds the deadline continues in the background, so read machines.inventory afterwards.",
     inputSchema: machinesWorkloadStartSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      return this.verifyMachineWorkload(input, ["running"]);
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, () => this.verifyMachineWorkload(input, ["running"]));
     }
   }, async function ({
     id
   }) {
     const app = this.machineLive();
     this.machineWorkload(id);
-    await app.rpc("MachinesWorkloadRpc.start", {
+    const { goesOn } = await this.machineLong("MachinesWorkloadRpc.start", {
       id,
       scope: USER_SCOPE
     });
+    if (goesOn) return { id, ...goesOn };
     await this.machineReload(["workloads", "components"]);
     return {
       id,
@@ -579,15 +598,15 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesWorkloadStop = command({
-    id: "machines.workload.stop", risk: "local-write",
+    id: "machines.workload.stop", overlaps: true, risk: "local-write",
     description: "Stop a workload's components in reverse dependency order (force kills). Refused while it holds a throwaway component, which stopping would erase. Verified that every component reports stopped.",
     inputSchema: machinesWorkloadStopSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      return this.verifyMachineWorkload(input, ["stopped"]);
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, () => this.verifyMachineWorkload(input, ["stopped"]));
     }
   }, async function ({
     id,
@@ -595,11 +614,12 @@ export class OsMachinesApp extends OsAppShellBase {
   }) {
     const app = this.machineLive();
     this.machineWorkload(id);
-    await app.rpc("MachinesWorkloadRpc.stop", {
+    const { goesOn } = await this.machineLong("MachinesWorkloadRpc.stop", {
       id,
       force: force === true,
       scope: USER_SCOPE
     });
+    if (goesOn) return { id, ...goesOn };
     await this.machineReload(["workloads", "components"]);
     return {
       id,
@@ -607,26 +627,27 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesWorkloadDelete = command({
-    id: "machines.workload.delete", risk: "destructive",
-    description: "DESTRUCTIVE: delete one workload and all its components by exact id. Needs confirm:true after the user approves. Verified by the owning service listing neither the workload nor its components.",
+    id: "machines.workload.delete", overlaps: true, risk: "destructive",
+    description: "DESTRUCTIVE: delete one workload and all its components by exact id with everything in them, also disks, snapshots and the data app containers keep in their own volumes. Shared folders are not touched. Say so when you ask. Needs confirm:true after the user approves. Verified by the owning service listing neither the workload nor its components.",
     inputSchema: machinesWorkloadDeleteSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      return {
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => ({
         passed: (await this.machineFetchWorkload(input.id)) === null && (await this.machineFetchComponents(input.id)).length === 0
-      };
+      }));
     }
   }, async function (input) {
     const app = this.machineLive();
     this.machineRequireConfirm(input, "Deleting a workload");
     const workload = this.machineWorkload(input.id);
-    const removed = await app.rpc("MachinesWorkloadRpc.delete", {
+    const { answer: removed, goesOn } = await this.machineLong("MachinesWorkloadRpc.delete", {
       id: input.id,
       scope: USER_SCOPE
     });
+    if (goesOn) return { id: input.id, ...goesOn };
     if (removed === false) throw contractError("OPERATION_FAILED", "The service did not delete the workload");
     await this.machineReload(["workloads", "components", "resources"]);
     app.afterEntityRemoved?.({
@@ -639,7 +660,7 @@ export class OsMachinesApp extends OsAppShellBase {
   });
   machinesWorkloadBlueprintSave = command({
     id: "machines.workload.blueprint.save", risk: "local-write",
-    description: "Save a workload as a reusable blueprint (the name defaults to '<workload>-blueprint') and show the Blueprints catalog. Verified by reading the blueprint back from the owning service.",
+    description: "Save a workload as a reusable blueprint (the name defaults to '<workload>-blueprint') and show the Blueprints catalog. It keeps each machine's image, size, environment variables, ports and order, not what is inside it, its shared folders or devices. Refused for a workload with Boxes. Verified by reading the blueprint back from the owning service.",
     inputSchema: machinesWorkloadBlueprintSaveSchema,
     enabled: function () {
       return this.machineReady;
@@ -676,8 +697,9 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesComponentCreate = command({
-    id: "machines.component.create", risk: "local-write", paths: { "source.isoPath": "read", "devices[].path": "none", "devices[].containerPath": "none" },
-    description: "Create a VM, system container or application container component. Omit workloadId to create it in a new '<name>-stack' workload (removed again if creation fails). Leave ephemeral out, so the VM keeps its disk: ephemeral:true makes a throwaway one, deleted with its disk when it stops or this computer restarts, only when the user asked for that. Provisioning continues in the background: verified only that the component record exists and is not in error; read its health from machines.inventory.",
+    id: "machines.component.create", risk: "local-write",
+    sameAction: { "MachinesWorkloadRpc.delete": "Takes back only the empty workload this same command made, when the component could not be made." }, paths: { "source.isoPath": "read", "mounts[].host": "write-tree", "mounts[].container": "none", "devices[].path": "none", "devices[].containerPath": "none" },
+    description: "Create a VM, system container or application container component. A port leads to a container from this computer only; openToNetwork:true lets others on the network in, only when the user asked for that. A VM takes no ports: it is reached at its own address (machines.inventory). devices (a device file) and networkMode:host are for application containers and open this computer to the programs in it. Omit workloadId to create it in a new '<name>-stack' workload (removed again if creation fails). start:true starts it as soon as it is made; otherwise it stays stopped. Leave ephemeral out, so the VM keeps its disk: ephemeral:true makes a throwaway one, deleted with its disk when it stops or this computer restarts, only when the user asked for that. Provisioning continues in the background: verified only that the component record exists and is not in error; read its health from machines.inventory.",
     inputSchema: machinesComponentCreateSchema,
     enabled: function () {
       return this.machineReady;
@@ -712,6 +734,7 @@ export class OsMachinesApp extends OsAppShellBase {
     const {
       workloadId: _ignored,
       environment,
+      start,
       ...rest
     } = input;
     const spec = {
@@ -719,6 +742,7 @@ export class OsMachinesApp extends OsAppShellBase {
       name,
       workloadId,
       asyncProvisioning: true,
+      ...(start ? { startWhenReady: true } : {}),
       scope: USER_SCOPE
     };
     if (Array.isArray(environment)) spec.environmentVariables = Object.fromEntries(environment.map(item => [item.name, item.value]));
@@ -743,49 +767,69 @@ export class OsMachinesApp extends OsAppShellBase {
     }
   });
   machinesComponentStart = command({
-    id: "machines.component.start", risk: "local-write",
-    description: "Start one component by exact id. Verified by the owning service reporting it running.",
+    id: "machines.component.start", overlaps: true, risk: "local-write",
+    intents: ["start the virtual machine", "start the VM", "turn the virtual machine on", "turn the VM on", "switch the virtual machine on", "boot the VM"],
+    description: "Start one component by exact id. Refused when its disk is missing (providerStatus Missing in machines.inventory): it is never made anew by itself, and machines.component.reset makes a new, empty one after the user approves. Verified by the owning service reporting it running.",
     inputSchema: machinesComponentStartSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      return this.verifyMachineComponent(input, ["running"]);
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, () => this.verifyMachineComponent(input, ["running"]));
     }
   }, function (input) {
     return this.machineLifecycle("start", input);
   });
   machinesComponentStop = command({
-    id: "machines.component.stop", risk: "local-write",
+    id: "machines.component.stop", overlaps: true, risk: "local-write",
+    intents: ["stop the virtual machine", "turn the virtual machine off", "turn the VM off", "shut the virtual machine down"],
     description: "Stop one component by exact id (force kills). Its disk is kept. A throwaway one (throwaway:true in machines.inventory) is refused, because stopping would erase it: delete it instead, after the user approves. Verified by the owning service reporting it stopped.",
     inputSchema: machinesComponentStopSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      return this.verifyMachineComponent(input, ["stopped"]);
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, () => this.verifyMachineComponent(input, ["stopped"]));
     }
   }, function (input) {
     return this.machineLifecycle("stop", input);
   });
   machinesComponentRestart = command({
-    id: "machines.component.restart", risk: "local-write",
+    id: "machines.component.restart", overlaps: true, risk: "local-write",
     description: "Restart one component by exact id. Verified by the owning service reporting it running.",
     inputSchema: machinesComponentRestartSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      return this.verifyMachineComponent(input, ["running"]);
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, () => this.verifyMachineComponent(input, ["running"]));
     }
   }, function (input) {
     return this.machineLifecycle("restart", input);
   });
+  machinesComponentPortsClose = command({
+    id: "machines.component.ports.close", overlaps: true, risk: "local-write",
+    intents: ["let only this computer reach the ports of my container", "close the open port of my container"],
+    description: "Let only this computer reach the ports of a container, when openPorts in machines.inventory lists some that others on the network can reach. An app container is stopped and made again with everything in it, also its volumes, and runs again if it ran; a system container goes on running. If it fails the machine is as it was before. Verified by the owning service listing no open port any more.",
+    inputSchema: machinesComponentPortsCloseSchema,
+    enabled: function () {
+      return this.machineReady;
+    },
+    timeoutMs: 30000,
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => ({
+        passed: !openPortsText(await this.machineFetchComponent(input.id), words => words)
+      }));
+    }
+  }, function (input) {
+    if (!openPortsText(this.machineComponent(input.id), words => words)) throw contractError("CONTROL_NOT_ACTIONABLE", "This machine has no port that is open to the network");
+    return this.machineLifecycle("closePorts", input);
+  });
   machinesComponentPause = command({
-    id: "machines.component.pause", risk: "local-write",
+    id: "machines.component.pause", overlaps: true, risk: "local-write",
     description: "Freeze one running component by exact id. Verified by the owning service reporting it paused/frozen.",
     inputSchema: machinesComponentPauseSchema,
     enabled: function () {
@@ -804,7 +848,7 @@ export class OsMachinesApp extends OsAppShellBase {
     return this.machineLifecycle("pause", input);
   });
   machinesComponentUnpause = command({
-    id: "machines.component.unpause", risk: "local-write",
+    id: "machines.component.unpause", overlaps: true, risk: "local-write",
     description: "Resume one frozen component by exact id. Verified by the owning service reporting it running.",
     inputSchema: machinesComponentUnpauseSchema,
     enabled: function () {
@@ -818,41 +862,42 @@ export class OsMachinesApp extends OsAppShellBase {
     return this.machineLifecycle("unpause", input);
   });
   machinesComponentReset = command({
-    id: "machines.component.reset", risk: "destructive",
-    description: "DESTRUCTIVE: make a throwaway component again from its image, deleting everything in it, then run it. A component that keeps its disk is refused. Needs confirm:true after the user approves. Verified by the owning service reporting it running.",
+    id: "machines.component.reset", overlaps: true, risk: "destructive",
+    description: "DESTRUCTIVE: make a component again from its image and start it, deleting everything in it, also its snapshots and, of an app container, the data it kept in its own volumes such as a database (shared folders are not touched). Needs confirm:true after the user approves. Continues in the background, because fetching the image can take minutes: verified only that it began; machines.inventory shows it running when done. If it fails, the old one is kept as it was.",
     inputSchema: machinesComponentResetSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
     verify: async function (input) {
-      return this.verifyMachineComponent(input, ["running"]);
+      return this.verifyMachineComponent(input, ["creating", "running"]);
     }
   }, async function (input) {
     this.machineRequireConfirm(input, "Resetting a component to its clean baseline");
-    return this.machineLifecycle("reset", input);
+    return this.machineLifecycle("reset", { ...input, background: true });
   });
   machinesComponentDelete = command({
-    id: "machines.component.delete", risk: "destructive",
-    description: "DESTRUCTIVE: delete one component and its engine instance by exact id. Needs confirm:true after the user approves. Verified by the owning service no longer listing it.",
+    id: "machines.component.delete", overlaps: true, risk: "destructive",
+    description: "DESTRUCTIVE: delete one component by exact id with everything in it: the disk and snapshots of a virtual machine or system container, the files of an app container and the data it keeps in its own volumes such as a database. Shared folders and volumes with a name are not touched. Say so when you ask. Fails with DATA_LEFT when the component is gone but such a volume could not be deleted. Needs confirm:true after the user approves. Verified by the owning service no longer listing it.",
     inputSchema: machinesComponentDeleteSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      return {
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => ({
         passed: (await this.machineFetchComponent(input.id)) === null
-      };
+      }));
     }
   }, async function (input) {
     const app = this.machineLive();
     this.machineRequireConfirm(input, "Deleting a component");
     const component = this.machineComponent(input.id);
-    const removed = await app.rpc("MachinesComponentRpc.delete", {
+    const { answer: removed, goesOn } = await this.machineLong("MachinesComponentRpc.delete", {
       id: input.id,
       scope: USER_SCOPE
     });
+    if (goesOn) return { id: input.id, ...goesOn };
     if (removed === false) throw contractError("OPERATION_FAILED", "The service did not delete the component");
     await this.machineReload(["components", "workloads", "resources"]);
     app.afterEntityRemoved?.({
@@ -864,29 +909,34 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesComponentHardwareUpdate = command({
-    id: "machines.component.hardware.update", risk: "local-write",
-    description: "Set a component's CPU cores and/or memory (MiB). Verified by reading the stored hardware back from the owning service; the result's applied flag is the engine's own answer (false means the instance limits did not change).",
+    id: "machines.component.hardware.update", overlaps: true, risk: "local-write",
+    intents: ["give the virtual machine a larger disk", "give the virtual machine more memory", "more processor cores for the virtual machine"],
+    description: "Set a component's CPU cores, memory (MiB) and/or disk (GiB; it can only grow, and diskAtNextStart says that the new size counts from the next start). Verified by reading the stored hardware back from the owning service; the result's applied flag is the engine's own answer (false means the instance limits did not change).",
     inputSchema: machinesComponentHardwareUpdateSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      const found = await this.machineFetchComponent(input.id);
-      const cores = found?.hardware?.cpu?.cores;
-      const bytes = found?.hardware?.memory?.sizeBytes;
-      return {
-        passed: Boolean(found) && (input.cpuCores === undefined || cores === input.cpuCores) && (input.memoryMb === undefined || bytes === input.memoryMb * 1024 * 1024),
-        cores,
-        memoryBytes: bytes
-      };
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => {
+        const found = await this.machineFetchComponent(input.id);
+        const cores = found?.hardware?.cpu?.cores;
+        const bytes = found?.hardware?.memory?.sizeBytes;
+        const disk = found?.hardware?.disk?.sizeBytes;
+        return {
+          passed: Boolean(found) && (input.cpuCores === undefined || cores === input.cpuCores) && (input.memoryMb === undefined || bytes === input.memoryMb * 1024 * 1024) && (input.diskGb === undefined || disk === input.diskGb * 1024 ** 3),
+          cores,
+          memoryBytes: bytes,
+          diskBytes: disk ?? null
+        };
+      });
     }
   }, async function ({
     id,
     cpuCores,
-    memoryMb
+    memoryMb,
+    diskGb
   }) {
-    const app = this.machineLive();
     this.machineComponent(id);
     const hardware = {};
     if (cpuCores !== undefined) hardware.cpu = {
@@ -896,23 +946,141 @@ export class OsMachinesApp extends OsAppShellBase {
       sizeBytes: memoryMb * 1024 * 1024,
       sizeString: `${memoryMb}MiB`
     };
-    if (!Object.keys(hardware).length) throw contractError("INVALID_COMMAND_INPUT", "Give cpuCores and/or memoryMb");
-    const updated = await app.rpc("MachinesComponentRpc.updateHardware", {
+    if (diskGb !== undefined) hardware.diskGb = diskGb;
+    if (!Object.keys(hardware).length) throw contractError("INVALID_COMMAND_INPUT", "Give cpuCores, memoryMb and/or diskGb");
+    const { answer: updated, goesOn } = await this.machineLong("MachinesComponentRpc.updateHardware", {
       id,
       hardware,
       scope: USER_SCOPE
     });
+    if (goesOn) return { id, ...goesOn };
     await this.machineReload(["components"]);
     // `applied` is the engine's own answer: false means the stored intent changed but the instance limits did not.
     return {
       id,
       cpuCores: cpuCores ?? null,
       memoryMb: memoryMb ?? null,
+      diskGb: diskGb ?? null,
+      diskAtNextStart: Boolean(updated?.diskAtNextStart),
       applied: updated?.providerApplied !== false,
       ...(updated?.providerError ? {
         engineError: text(updated.providerError, 200)
       } : {})
     };
+  });
+  machinesComponentDevicesList = command({
+    id: "machines.component.devices.list", intents: ["which discs and folders does this virtual machine have"], risk: "read",
+    description: "Read what is put into a VM or system container: installer discs (iso), shared folders and USB devices, each with its device name, and its disk's size. can names the kinds it takes; usbHere lists the USB devices of this computer that could be connected (id, name), and is missing when they could not be read.",
+    inputSchema: machinesComponentDevicesListSchema,
+    enabled: function () {
+      return this.machineReady;
+    },
+    timeoutMs: 30000,
+    verify: function (input, result) {
+      return { passed: result?.id === input.id && Array.isArray(result.devices) };
+    }
+  }, async function ({ id, ...input }) {
+    const app = this.machineLive();
+    this.machineComponent(id);
+    const [devices, usbHere] = await Promise.all([app.rpc("MachinesComponentRpc.listDevices", { id, ...input, scope: USER_SCOPE }),
+      hostUsbDevices((...call) => app.rpc(...call)).catch(() => undefined)]);
+    return { ...devices, ...(usbHere ? { usbHere: usbHere.slice(0, 64) } : {}) };
+  });
+  machinesComponentMetricsRead = command({
+    id: "machines.component.metrics.read", risk: "read",
+    intents: ["how much memory does my virtual machine use", "is the container busy"],
+    description: "Read what one running component uses now: CPU (percent of one core), memory used and its limit in bytes, network bytes per second. It takes two samples a second apart. A value the engine doesn't give is null, never an estimate; available:false with reason not-running or engine-error when there are none.",
+    inputSchema: machinesComponentDevicesListSchema,
+    enabled: function () {
+      return this.machineReady;
+    },
+    timeoutMs: 30000
+  }, async function ({ id }) {
+    const app = this.machineLive();
+    this.machineComponent(id);
+    let sample = await app.rpc("MachinesMetricsRpc.getSnapshot", { componentId: id });
+    if (sample?.available && sample.metrics?.measuring) {
+      await sleep(1000);
+      sample = await app.rpc("MachinesMetricsRpc.getSnapshot", { componentId: id });
+    }
+    return { id, health: text(sample?.health || "unknown", 24), available: sample?.available === true, ...(sample?.reason ? { reason: text(sample.reason, 32) } : {}), metrics: sample?.metrics || null };
+  });
+  machinesComponentIsoInsert = command({
+    id: "machines.component.iso.insert", overlaps: true, intents: ["put an iso into the virtual machine", "insert an installer disc into the VM"], risk: "local-write", paths: { path: "read" },
+    description: "Put an installer disc (.iso file) into a VM's drive, in place of the one in it. startFrom: the VM starts from the disc at its next start. Verified by reading the drive back.",
+    inputSchema: machinesComponentIsoInsertSchema,
+    enabled: function () {
+      return this.machineReady;
+    },
+    timeoutMs: 30000,
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => {
+        const { devices } = await this.machineLive().rpc("MachinesComponentRpc.listDevices", { id: input.id, scope: USER_SCOPE });
+        return { passed: devices.some(item => item.kind === "iso" && item.startsFrom === Boolean(input.startFrom)), devices };
+      });
+    }
+  }, async function ({ id, ...input }) {
+    this.machineComponent(id);
+    const { answer, goesOn } = await this.machineLong("MachinesComponentRpc.insertIso", { id, ...input, scope: USER_SCOPE });
+    return goesOn ? { id, ...goesOn } : answer;
+  });
+  machinesComponentFolderShare = command({
+    id: "machines.component.folder.add", overlaps: true, intents: ["share a folder with the virtual machine"], risk: "outward", paths: { path: "write-tree", guestPath: "none" },
+    description: "Share one of the person's folders with a VM at guestPath inside it; programs in the VM can read it, and also change it only with readOnly:false. Verified by reading the machine's folders back.",
+    inputSchema: machinesComponentFolderShareSchema,
+    enabled: function () {
+      return this.machineReady;
+    },
+    timeoutMs: 30000,
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => {
+        const { devices } = await this.machineLive().rpc("MachinesComponentRpc.listDevices", { id: input.id, scope: USER_SCOPE });
+        return { passed: devices.some(item => item.kind === "folder" && item.guestPath === input.guestPath.replace(/(.)\/+$/u, "$1")), devices };
+      });
+    }
+  }, async function ({ id, ...input }) {
+    this.machineComponent(id);
+    const { answer, goesOn } = await this.machineLong("MachinesComponentRpc.shareFolder", { id, ...input, scope: USER_SCOPE });
+    return goesOn ? { id, ...goesOn } : answer;
+  });
+  machinesComponentUsbConnect = command({
+    id: "machines.component.usb.connect", overlaps: true, risk: "outward",
+    intents: ["use my USB stick in the virtual machine", "pass a USB device to the VM"],
+    description: "Connect a USB device of this computer (vendor:product id) to a VM or system container; this computer can't use it meanwhile. Verified by reading the machine's devices back.",
+    inputSchema: machinesComponentUsbConnectSchema,
+    enabled: function () {
+      return this.machineReady;
+    },
+    timeoutMs: 30000,
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => {
+        const { devices } = await this.machineLive().rpc("MachinesComponentRpc.listDevices", { id: input.id, scope: USER_SCOPE });
+        return { passed: devices.some(item => item.usb === input.usb.toLowerCase()), devices };
+      });
+    }
+  }, async function ({ id, ...input }) {
+    this.machineComponent(id);
+    const { answer, goesOn } = await this.machineLong("MachinesComponentRpc.connectUsb", { id, ...input, scope: USER_SCOPE });
+    return goesOn ? { id, ...goesOn } : answer;
+  });
+  machinesComponentDeviceRemove = command({
+    id: "machines.component.device.detach", overlaps: true, intents: ["eject the installer disc", "stop sharing the folder with the VM"], risk: "local-write",
+    description: "Eject an installer disc, stop sharing a folder or give a USB device back, by its device name from machines.component.devices.list. The file, folder or device itself is not touched.",
+    inputSchema: machinesComponentDeviceRemoveSchema,
+    enabled: function () {
+      return this.machineReady;
+    },
+    timeoutMs: 30000,
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => {
+        const { devices } = await this.machineLive().rpc("MachinesComponentRpc.listDevices", { id: input.id, scope: USER_SCOPE });
+        return { passed: !devices.some(item => item.device === input.device), devices };
+      });
+    }
+  }, async function ({ id, ...input }) {
+    this.machineComponent(id);
+    const { answer, goesOn } = await this.machineLong("MachinesComponentRpc.removeDevice", { id, ...input, scope: USER_SCOPE });
+    return goesOn ? { id, ...goesOn } : answer;
   });
   machinesComponentLogsRead = command({
     id: "machines.component.logs.read", risk: "read",
@@ -969,13 +1137,13 @@ export class OsMachinesApp extends OsAppShellBase {
     this.machineRequireConfirm(input, "Running text in a component's shell");
     const component = this.machineComponent(input.id);
     if (this.machineHealthOf(component) !== "running") throw contractError("CONTROL_NOT_ACTIONABLE", "The component is not running");
-    const text = String(input.text);
-    if (!text.length || /[\x00-\x1f\x7f]/u.test(text)) throw contractError("INVALID_COMMAND_INPUT", "Printable text without control characters is required");
+    const typed = String(input.text);
+    if (!typed.length || /[\x00-\x1f\x7f]/u.test(typed)) throw contractError("INVALID_COMMAND_INPUT", "Printable text without control characters is required");
     const sessionId = app.terminalSessionFor?.(input.id);
     if (!sessionId) throw contractError("CONTROL_NOT_ACTIONABLE", "Open the component's terminal first (machines.component.open with view terminal) and wait until it is connected");
     const accepted = await app.rpc("TerminalRpc.writeInput", {
       sessionId,
-      data: input.enter === false ? text : `${text}\r`
+      data: input.enter === false ? typed : `${typed}\r`
     });
     if (accepted?.accepted !== true) throw contractError("OPERATION_FAILED", "The terminal did not accept the input");
     return {
@@ -1135,7 +1303,7 @@ export class OsMachinesApp extends OsAppShellBase {
     };
   });
   machinesConsoleKeySend = command({
-    id: "machines.console.key.send", risk: "outward",
+    id: "machines.console.key.send", risk: "outward", runsCode: true,
     description: "Send a named key combination to the VM display. Verified only that the viewer queued it on the SPICE inputs channel (its queued counter rose and it names this combination); that the guest acted on it is NOT observable.",
     inputSchema: machinesConsoleKeySendSchema,
     enabled: function () {
@@ -1235,45 +1403,9 @@ export class OsMachinesApp extends OsAppShellBase {
       id
     };
   });
-  machinesResourceCreate = command({
-    id: "machines.resource.create", risk: "local-write", paths: { "config.hostPath": "write-tree", "config.containerPath": "none" },
-    description: "Create a shared volume, mount or network resource in an environment (optionally owned by one workload). Verified by reading it back from the owning service.",
-    inputSchema: machinesResourceCreateSchema,
-    enabled: function () {
-      return this.machineReady;
-    },
-    timeoutMs: 30000,
-    verify: async function (input, result) {
-      const found = await this.machineFetchResource(result.id);
-      return {
-        passed: Boolean(found) && found.type === input.type && found.environmentId === input.environmentId
-      };
-    }
-  }, async function (input) {
-    const app = this.machineLive();
-    this.machineEnvironment(input.environmentId);
-    if (input.workloadId) this.machineWorkload(input.workloadId);
-    const created = await app.rpc("MachinesResourceRpc.create", {
-      environmentId: input.environmentId,
-      ...(input.workloadId ? {
-        workloadId: input.workloadId
-      } : {}),
-      name: this.machineRequireText(input.name, "name"),
-      type: input.type,
-      config: input.config || {},
-      scope: USER_SCOPE
-    });
-    if (!created?.id) throw contractError("OPERATION_FAILED", "The service did not return the created resource");
-    await this.machineReload(["resources"]);
-    return {
-      id: created.id,
-      name: text(created.name, 64),
-      type: text(created.type, 24)
-    };
-  });
   machinesResourceDelete = command({
     id: "machines.resource.delete", risk: "destructive",
-    description: "DESTRUCTIVE: delete one non-external resource by exact id. Needs confirm:true after the user approves. Verified by the owning service no longer listing it.",
+    description: "DESTRUCTIVE: delete one entry of an environment's shared resources by exact id. Such an entry is a note from an earlier version: no machine ever got the volume, folder or network it names, and new ones are not made. Give a machine a folder with machines.component.folder.add instead. Needs confirm:true after the user approves. Verified by the owning service no longer listing it.",
     inputSchema: machinesResourceDeleteSchema,
     enabled: function () {
       return this.machineReady;
@@ -1300,7 +1432,7 @@ export class OsMachinesApp extends OsAppShellBase {
   });
   machinesBlueprintCreate = command({
     id: "machines.blueprint.create", risk: "local-write",
-    description: "Save a new blueprint made of named components. Verified by reading it back from the owning service.",
+    description: "Save a new blueprint made of named components, each with the image it is made from (source.reference: an app container's image such as docker.io/library/nginx, or images:ubuntu/24.04 for a system container or VM), its environment variables, ports and what it starts after. A VM takes no ports, and those of a container stay closed to the network. Images are not looked up here: a wrong name shows when it is deployed. To keep an existing setup, save its workload instead (machines.workload.blueprint.save). Verified by reading it back from the owning service.",
     inputSchema: machinesBlueprintCreateSchema,
     enabled: function () {
       return this.machineReady;
@@ -1316,8 +1448,17 @@ export class OsMachinesApp extends OsAppShellBase {
     blueprint
   }) {
     const app = this.machineLive();
+    const nameless = blueprint.components.find(item => !item.source.reference?.trim());
+    if (nameless) throw contractError("INVALID_COMMAND_INPUT", `"${text(nameless.name, 64)}" needs source.reference: the image it is made from`);
     const saved = await app.rpc("MachinesBlueprintRpc.save", {
-      blueprint,
+      blueprint: {
+        ...blueprint,
+        components: blueprint.components.map(({ environment, ports, ...item }) => ({
+          ...item,
+          environmentVariables: Object.fromEntries((environment || []).map(({ name, value }) => [name, value])),
+          ports: (ports || []).map(({ host, container, protocol }) => ({ guestPort: container, ...(host ? { hostPort: host } : {}), protocol: protocol || "tcp" }))
+        }))
+      },
       scope: USER_SCOPE
     });
     if (!saved?.id) throw contractError("OPERATION_FAILED", "The service did not return the saved blueprint");
@@ -1329,31 +1470,43 @@ export class OsMachinesApp extends OsAppShellBase {
   });
   machinesBlueprintDeploy = command({
     id: "machines.blueprint.deploy", risk: "outward",
-    description: "Apply a blueprint into an environment, creating a workload with its components and resources, then show the environment. Verified by the new workload existing and recording that blueprint.",
+    sameAction: { "MachinesBlueprintRpc.apply": "The word deploy makes the command ask; both make a workload on this computer and publish nothing." },
+    description: "Make a new workload with the blueprint's components in an environment, then show the environment. They are made but not started: start the workload afterwards (machines.workload.start). parameters gives the values the blueprint asks for; machines.inventory kind blueprints lists them, with required. Verified by the new workload existing and recording that blueprint.",
     inputSchema: machinesBlueprintDeploySchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
     verify: async function (input, result) {
-      const found = result.workloadId ? await this.machineFetchWorkload(result.workloadId) : null;
-      return {
-        passed: Boolean(found) && found.blueprintId === input.blueprintId && found.environmentId === input.environmentId,
-        workloadId: result.workloadId
-      };
+      return this.verifyMachineLong(result, async () => {
+        const found = result.workloadId ? await this.machineFetchWorkload(result.workloadId) : null;
+        return {
+          passed: Boolean(found) && found.blueprintId === input.blueprintId && found.environmentId === input.environmentId,
+          workloadId: result.workloadId
+        };
+      });
     }
   }, async function ({
     blueprintId,
-    environmentId
+    environmentId,
+    parameters = []
   }) {
     const app = this.machineLive();
-    this.machineBlueprint(blueprintId);
+    const blueprint = this.machineBlueprint(blueprintId);
     this.machineEnvironment(environmentId);
-    const workload = await app.rpc("MachinesBlueprintRpc.apply", {
+    const values = parameterValues(blueprint, parameters);
+    const missing = blueprintParameters(blueprint).filter(row => row.required && !Object.hasOwn(values, row.name)).map(row => row.name);
+    if (missing.length) throw contractError("INVALID_COMMAND_INPUT", `The blueprint needs a value for: ${missing.join(", ")}`);
+    const { answer: workload, goesOn } = await this.machineLong("MachinesBlueprintRpc.apply", {
       blueprintId,
       environmentId,
+      ...(Object.keys(values).length ? { parameters: values } : {}),
       scope: USER_SCOPE
     });
+    if (goesOn) {
+      app.openEnvironment(environmentId);
+      return { environmentId, ...goesOn };
+    }
     await this.machineReload(["workloads", "components", "resources"]);
     app.openEnvironment(environmentId);
     return {
@@ -1387,6 +1540,38 @@ export class OsMachinesApp extends OsAppShellBase {
     return {
       id: input.id
     };
+  });
+  machinesStorageRead = command({
+    id: "machines.storage.read", intents: ["how much storage do my virtual machines have"], risk: "read",
+    description: "Read the storage virtual machines and system containers share, in bytes: size, used, free, the most it can be made (maxSizeBytes) and whether it can grow now (canGrow, else reason).",
+    inputSchema: machinesStorageReadSchema,
+    enabled: function () {
+      return this.machineReady;
+    },
+    timeoutMs: 15000,
+    verify: function (_input, result) {
+      return { passed: result?.sizeBytes > 0 };
+    }
+  }, async function () {
+    return this.machineLive().rpc("MachinesResourceRpc.getStorage");
+  });
+  machinesStorageGrow = command({
+    id: "machines.storage.grow", intents: ["make the storage for virtual machines larger"], risk: "local-write",
+    description: "Make the storage virtual machines and system containers share larger, to sizeGb GiB in all. It can't be made smaller again; more than the disk can spare is refused. Verified by reading it back.",
+    inputSchema: machinesStorageGrowSchema,
+    enabled: function () {
+      return this.machineReady;
+    },
+    timeoutMs: 30000,
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => {
+        const storage = await this.machineLive().rpc("MachinesResourceRpc.getStorage");
+        return { passed: storage.sizeBytes >= input.sizeGb * 1024 ** 3, sizeBytes: storage.sizeBytes };
+      });
+    }
+  }, async function ({ sizeGb }) {
+    const { answer, goesOn } = await this.machineLong("MachinesResourceRpc.growStorage", { sizeGb });
+    return goesOn || answer;
   });
   machinesImagePull = command({
     id: "machines.image.pull", risk: "local-write",
@@ -1426,23 +1611,25 @@ export class OsMachinesApp extends OsAppShellBase {
   });
   machinesImageDelete = command({
     id: "machines.image.delete", risk: "destructive",
-    description: "DESTRUCTIVE: delete one cached image by exact id and type. Needs confirm:true after the user approves. Verified by the owning service no longer listing that cached image.",
+    description: "DESTRUCTIVE: delete one cached image by exact id and type, with all its names. Refused (IMAGE_IN_USE) while a container made from it exists; VMs and system containers keep their own copy. Needs confirm:true after the user approves. Verified by the owning service no longer listing that cached image.",
     inputSchema: machinesImageDeleteSchema,
     enabled: function () {
       return this.machineReady;
     },
     timeoutMs: 30000,
-    verify: async function (input) {
-      // The engine deletes an image through an asynchronous operation: poll until it is gone, bounded.
-      const gone = images => !images.some(image => image.id === input.id && image.isCached === true);
-      let images = await this.machineFetchImages();
-      for (let attempt = 0; attempt < 40 && !gone(images); attempt += 1) {
-        await sleep(250);
-        images = await this.machineFetchImages();
-      }
-      return {
-        passed: gone(images)
-      };
+    verify: async function (input, result) {
+      return this.verifyMachineLong(result, async () => {
+        // The engine deletes an image through an asynchronous operation: poll until it is gone, bounded.
+        const gone = images => !images.some(image => image.id === input.id && image.isCached === true);
+        let images = await this.machineFetchImages(input.type);
+        for (let attempt = 0; attempt < 40 && !gone(images); attempt += 1) {
+          await sleep(250);
+          images = await this.machineFetchImages(input.type);
+        }
+        return {
+          passed: gone(images)
+        };
+      });
     }
   }, async function (input) {
     const app = this.machineLive();
@@ -1452,10 +1639,11 @@ export class OsMachinesApp extends OsAppShellBase {
     const row = (app.images || []).find(item => item.id === input.id);
     if (!row) throw contractError("TARGET_NOT_FOUND", "No cached image has that id");
     if (row.isCached !== true) throw contractError("CONTROL_NOT_ACTIONABLE", "That image is a catalog entry that is not cached");
-    await app.rpc("MachinesImageRpc.delete", {
+    const { goesOn } = await this.machineLong("MachinesImageRpc.delete", {
       type: providerType,
       id: input.id
     });
+    if (goesOn) return { id: input.id, ...goesOn };
     await this.machineReload(["images"]);
     return {
       id: input.id
@@ -1463,7 +1651,7 @@ export class OsMachinesApp extends OsAppShellBase {
   });
   machinesOperationCancel = command({
     id: "machines.operation.cancel", risk: "local-write",
-    description: "Cancel one running background operation by exact id. Verified by the owning service reporting it cancelled.",
+    description: "Cancel one running background operation, such as an image download, by exact id. Refused for work that can't be stopped halfway (cancellable:false in machines.inventory): it ends by itself. Verified by the owning service reporting it cancelled.",
     inputSchema: machinesOperationCancelSchema,
     enabled: function () {
       return this.machineReady;
@@ -1507,8 +1695,6 @@ export class OsMachinesApp extends OsAppShellBase {
     return this.machineAlive && Boolean(this.contentEl) && this.loadState?.status !== "loading";
   }
   /** True once the shell exists, so a refresh may run even while the first load is still failing. */
-
-  /** True once the shell exists, so a refresh may run even while the first load is still failing. */
   get machineMounted() {
     return this.machineAlive && Boolean(this.contentEl);
   }
@@ -1517,8 +1703,6 @@ export class OsMachinesApp extends OsAppShellBase {
     if (!this.machineReady) throw contractError("TARGET_NOT_READY", "Machines is still loading");
     return this;
   }
-
-  // ---- lookups (exact ids only; never names or positions) --------------------------------------------------------------------
 
   // ---- lookups (exact ids only; never names or positions) --------------------------------------------------------------------
 
@@ -1570,9 +1754,10 @@ export class OsMachinesApp extends OsAppShellBase {
     const results = await Promise.all(kinds.map(async kind => {
       const spec = COLLECTIONS[kind];
       try {
-        const value = await app.rpc(spec.rpc, spec.params);
+        const answer = await app.rpc(spec.rpc, spec.params);
+        const value = spec.rows ? answer?.[spec.rows] : answer;
         if (!Array.isArray(value)) throw new Error("Invalid Machines collection");
-        return [kind, value, null];
+        return [kind, value, null, spec.rows ? answer.unread || [] : []];
       } catch (error) {
         return [kind, null, text(error?.message || error, 200)];
       }
@@ -1582,12 +1767,14 @@ export class OsMachinesApp extends OsAppShellBase {
       ...(app.loadState?.errors || {})
     };
     const current = [];
-    for (const [kind, value, error] of results) {
+    for (const [kind, value, error, unread] of results) {
       if (latest.get(kind) !== request) continue;
       current.push(kind);
       if (error) errors[kind] = error;else {
         app[kind] = value;
         delete errors[kind];
+        if (kind === "images") app.imagesUnread = unread;
+        if (unread.length) errors[kind] = `Not read: ${unread.join(", ")}`;
       }
     }
     if (!current.length) return;
@@ -1610,11 +1797,13 @@ export class OsMachinesApp extends OsAppShellBase {
       runtimeType: text(component.runtimeType, 32),
       health: text(this.machineHealthOf(component), 24),
       providerStatus: text(component.live?.providerStatus || "", 32),
-      throwaway: component.throwaway === true
+      throwaway: component.throwaway === true,
+      box: Boolean(component.box),
+      address: component.live?.ipv4 ? text(component.live.ipv4, 64) : null,
+      ...(component.live?.openPorts?.length ? { openPorts: component.live.openPorts.slice(0, 32) } : {}),
+      ...(machineProblem(component, words => words) ? { problem: machineProblem(component, words => words), errorCode: text(component.live?.errorCode || "", 48) || null } : {})
     };
   }
-
-  /** At most TAB_LIMIT tabs, but the active tab is always among them so a state read never hides the tab being acted on. */
 
   /** At most TAB_LIMIT tabs, but the active tab is always among them so a state read never hides the tab being acted on. */
   machineBoundedTabs(app) {
@@ -1673,8 +1862,6 @@ export class OsMachinesApp extends OsAppShellBase {
   }
 
   /** Bounded, deliberate summaries: ids, names and lifecycle state only. */
-
-  /** Bounded, deliberate summaries: ids, names and lifecycle state only. */
   machineInventory({
     kind,
     environmentId,
@@ -1698,6 +1885,7 @@ export class OsMachinesApp extends OsAppShellBase {
           id: text(item.id, 64),
           name: text(item.name, 64),
           isDefault: item.isDefault === true,
+          policies: { lifecycle: item.policies?.lifecycle || {}, quotas: item.policies?.quotas || {} },
           health: text(item.live?.health || "unknown", 24)
         }));
         break;
@@ -1728,7 +1916,9 @@ export class OsMachinesApp extends OsAppShellBase {
           id: text(item.id, 96),
           name: text(item.metadata?.name, 64),
           category: text(item.metadata?.category, 32),
-          components: (item.components || []).length
+          components: (item.components || []).length,
+          machines: (item.components || []).slice(0, 32).map(({ name, runtimeType, source }) => ({ name: text(name, 64), runtimeType: text(runtimeType, 32), image: text(source?.reference || source?.alias, 128) })),
+          parameters: blueprintParameters(item).slice(0, 32).map(({ name, type, description, required }) => ({ name: text(name, 64), type, description: text(description, 160), required }))
         }));
         break;
       case "images":
@@ -1737,6 +1927,7 @@ export class OsMachinesApp extends OsAppShellBase {
           name: text(item.name, 96),
           type: text(item.type, 24),
           provider: text(item.provider, 16),
+          reference: item.type === "container" ? text(item.source?.reference || item.names?.[0], 160) : item.source?.type === "iso" ? null : item.names?.[0] ? `images:${text(item.names[0], 150)}` : null,
           status: text(item.status, 16),
           cached: item.isCached === true
         }));
@@ -1747,7 +1938,9 @@ export class OsMachinesApp extends OsAppShellBase {
           type: text(item.type, 32),
           status: text(item.status, 16),
           progress: Math.round(Number(item.progress) || 0),
-          message: text(item.message, 160)
+          message: text(item.message, 160),
+          cancellable: item.status === "running" && item.metadata?.cancellable !== false,
+          ...(item.error ? { error: text(item.error, 200) } : {})
         }));
         break;
       default:
@@ -1758,13 +1951,12 @@ export class OsMachinesApp extends OsAppShellBase {
       ready: this.machineReady,
       kind,
       total: rows.length,
+      ...(kind === "images" && app.imagesUnread?.length ? { unread: app.imagesUnread } : {}),
       offset,
       rows: page,
       truncated: rows.length > offset + page.length
     };
   }
-
-  // ---- independent read-back (the owning service, not the window's own copy) ---------------------------------------------------
 
   // ---- independent read-back (the owning service, not the window's own copy) ---------------------------------------------------
 
@@ -1803,19 +1995,77 @@ export class OsMachinesApp extends OsAppShellBase {
 
   // ---- navigation ------------------------------------------------------------------------------------------------------------
 
+  /**
+   * Work that can take minutes, such as deleting a large machine. The service answers within LONG_ANSWER_MS: with the result, or
+   * that the work goes on as an operation; the command then ends with `goesOn` instead of running into its time limit, which
+   * said that it failed while it was still being done. A failure re-reads what it may have left changed.
+   */
+  async machineLong(method, params) {
+    const app = this.machineLive();
+    let answer;
+    const work = async () => {
+      try { answer = await app.rpc(method, { ...params, answerWithinMs: LONG_ANSWER_MS }); }
+      catch (error) { this.scheduleReload(["components", "workloads"]); throw error; }
+      return answer;
+    };
+    await this.machineAlone(method, params.id, work);
+    if (answer?.stillRunning !== true) return { answer };
+    await this.machineReload(["operations"]);
+    return { goesOn: { stillRunning: true, operationId: text(answer.operationId, 64), message: text(answer.message, 400) } };
+  }
+
+  /**
+   * One piece of work at a time for a machine: a second one is refused and says why. Other machines, tabs and reading go on, so
+   * the commands that change a machine carry `overlaps`. Work that goes on in the service keeps its machines until it ends.
+   */
+  async machineAlone(method, id, work) {
+    const [service] = method.split(".");
+    const ids = service === "MachinesComponentRpc" ? [id]
+      : service === "MachinesWorkloadRpc" ? [id, ...(this.components || []).filter(item => item.workloadId === id).map(item => item.id)] : [];
+    const atWork = this._machinesAtWork ||= new Map();   // id -> true, or the operation that goes on
+    for (const operationId of new Set(ids.map(one => atWork.get(one)).filter(one => typeof one === "string"))) {
+      if ((await this.machineFetchOperation(operationId))?.status === "running") continue;
+      for (const [one, held] of atWork) if (held === operationId) atWork.delete(one);
+    }
+    if (ids.some(one => atWork.has(one))) throw contractError("COMPONENT_BUSY", "This machine is still being changed by the last command. Nothing was done. Wait until that is finished; other machines can be used meanwhile");
+    for (const one of ids) atWork.set(one, true);
+    let goesOn;
+    try {
+      const answer = await work();
+      if (answer?.stillRunning === true) goesOn = text(answer.operationId, 64);
+      return answer;
+    } finally { for (const one of ids) if (goesOn) atWork.set(one, goesOn); else atWork.delete(one); }
+  }
+
+  /** DONE checks finished work. Work that goes on is confirmed by its operation; one that failed meanwhile ends with its reason. */
+  async verifyMachineLong(result, done) {
+    if (result?.stillRunning !== true) return done();
+    const operation = await this.machineFetchOperation(result.operationId);
+    if (operation?.status === "failed") throw contractError(operation.errorCode || "OPERATION_FAILED", operation.error || "The work in the background failed");
+    return { passed: Boolean(operation) && operation.status !== "cancelled", status: operation?.status || "missing", operationId: result.operationId };
+  }
   async machineLifecycle(method, {
     id,
-    force
+    force,
+    background
   }) {
-    const app = this.machineLive();
     this.machineComponent(id);
-    await app.rpc(`MachinesComponentRpc.${method}`, {
+    const params = {
       id,
       ...(force === true ? {
         force: true
       } : {}),
+      ...(background === true ? { background: true } : {}),
       scope: USER_SCOPE
-    });
+    };
+    if (["start", "stop", "restart", "closePorts"].includes(method)) {
+      const { goesOn } = await this.machineLong(`MachinesComponentRpc.${method}`, params);
+      if (goesOn) return { id, ...goesOn };
+    } else {
+      const app = this.machineLive();
+      try { await this.machineAlone(`MachinesComponentRpc.${method}`, id, () => app.rpc(`MachinesComponentRpc.${method}`, params)); }
+      catch (error) { this.scheduleReload(["components", "workloads"]); throw error; }
+    }
     await this.machineReload(["components", "workloads"]);
     return {
       id,
@@ -1874,10 +2124,9 @@ export class OsMachinesApp extends OsAppShellBase {
   async machineFetchOperation(id) {
     return ((await this.rpc("MachinesOperationRpc.list")) || []).find(item => item.id === id) || null;
   }
-  async machineFetchImages() {
-    return (await this.rpc("MachinesImageRpc.list", {
-      category: "all"
-    })) || [];
+  /** The images of one kind; an engine that doesn't answer is a failure here, so its images never count as gone. */
+  async machineFetchImages(type) {
+    return (await this.rpc("MachinesImageRpc.list", { category: imageProviderType(type) })).images;
   }
   async verifyMachineComponent(input, wanted, label = "component") {
     const component = await observe(() => this.machineFetchComponent(input.id), healthIs(...wanted));
@@ -2395,6 +2644,32 @@ export class OsMachinesApp extends OsAppShellBase {
       box-shadow: 0 0 6px var(--os-success);
     }
 
+    .env-dot.failed {
+      background: var(--os-danger);
+    }
+
+    .env-dot.paused {
+      background: var(--os-warning);
+    }
+
+    .machines-notice {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+      font-size: var(--os-text-sm);
+      color: var(--os-text-primary);
+      background: color-mix(in srgb, var(--os-warning) 14%, transparent);
+      border-block-end: 1px solid var(--machines-border);
+      flex-shrink: 0;
+    }
+
+    .machines-notice > span {
+      flex: 1 1 160px;
+      min-inline-size: 0;
+    }
+
     /* Buttons */
     .machines-btn {
       display: inline-flex;
@@ -2520,8 +2795,7 @@ export class OsMachinesApp extends OsAppShellBase {
     /* Status Strip */
     .machines-status-strip {
       min-block-size: 28px;
-      block-size: 28px;
-      padding-inline: 16px;
+      padding: 2px 16px;
       display: flex;
       align-items: center;
       gap: 10px;
@@ -2646,6 +2920,8 @@ export class OsMachinesApp extends OsAppShellBase {
       display: none !important;
     }
 
+    :is(${PRESSED}):focus-visible { outline: 2px solid var(--os-accent, #6366f1); outline-offset: -2px; }
+
     /* Modals & Overlays */
     .machines-modal-overlay {
       position: fixed !important;
@@ -2721,6 +2997,7 @@ export class OsMachinesApp extends OsAppShellBase {
       gap: 6px !important;
     }
 
+    .machines-dialog-said { margin:0; padding:10px 24px; color:var(--os-danger); font-size:0.8125rem; line-height:1.4; flex-shrink:0; }
     .machines-form-label {
       font-size: 0.8125rem !important;
       font-weight: 600 !important;
@@ -2818,6 +3095,27 @@ export class OsMachinesApp extends OsAppShellBase {
       color: var(--os-text-primary) !important;
       border-color: var(--machines-border) !important;
     }
+    .vm-usb-found { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 6px; font-size: 0.75rem; color: var(--machines-muted); }
+    .vm-usb-found .usb-pill { padding: 4px 10px; font-size: 0.75rem; text-align: start; }
+    .vm-switch-why { margin-block-start: 4px; font-size: 0.75rem; color: var(--machines-muted); overflow-wrap: anywhere; }
+    .pill-btn[aria-pressed="true"] { background: var(--machines-primary, #6366f1) !important; color: var(--os-on-color) !important; font-weight: 700; }
+    .machines-storage { margin-block-end: 20px; padding: 14px 18px; border: 1px solid var(--machines-border); border-radius: var(--os-radius-sm); background: var(--os-surface-1); font-size: 0.8125rem; color: var(--os-text-primary); }
+    .machines-storage-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+    .machines-storage-text { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+    .machines-storage p { margin: 4px 0 0; color: var(--machines-muted); }
+    .machines-storage progress { display: block; width: 100%; height: 6px; margin-block-start: 10px; accent-color: var(--machines-primary, var(--os-accent)); }
+    .machines-devices { margin-block-end: 28px; font-size: 0.8125rem; color: var(--os-text-primary); }
+    .machines-devices h3 { font-size: 0.9375rem; font-weight: 700; margin: 0 0 12px; }
+    .machines-devices p { margin: 0 0 10px; color: var(--machines-muted); overflow-wrap: anywhere; }
+    .machines-devices ul { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--machines-border); border-radius: var(--os-radius-sm); background: var(--os-surface-1, #ffffff); }
+    .machines-device { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 14px; }
+    .machines-device + .machines-device { border-block-start: 1px solid var(--machines-border); }
+    .machines-device-text { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+    .machines-device-text span, .machines-device-text small { color: var(--machines-muted); }
+    .machines-device-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-end: 12px; }
+    .machines-device-form { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; margin-block-end: 12px; border: 1px solid var(--machines-border); border-radius: var(--os-radius-sm); }
+    .machines-devices .machines-device-refusal { color: var(--os-danger); }
+    .machine-hw-said:not(:empty) { padding: 10px 14px; border-block-start: 1px solid var(--machines-border); font-size: 0.8125rem; }
     .machines-btn-secondary:hover:not([disabled]) {
       background: var(--os-hover-bg, rgba(125, 125, 125, 0.1)) !important;
     }
@@ -3010,6 +3308,7 @@ export class OsMachinesApp extends OsAppShellBase {
     this.components = [];
     this.blueprints = [];
     this.images = [];
+    this.imagesUnread = []; // the kinds whose engine didn't answer
     this.operations = [];
     this.resources = [];
     this.loadState = {
@@ -3022,7 +3321,6 @@ export class OsMachinesApp extends OsAppShellBase {
     this._tabs = [];
     this.activeTabId = null;
     this.currentViewInstance = null;
-    this.sidebar = null;
     this.header = null;
     this.statusStrip = null;
     this.contentEl = null;
@@ -3033,6 +3331,7 @@ export class OsMachinesApp extends OsAppShellBase {
   }
   async initialize() {
     this.createShell();
+    this.stopPressKeys = pressKeys(this.container?.ownerDocument?.body, { press: PRESSED, menus: MENUS });
     this.setWindowTitle(this.t("Machines"));
     this.setMenuModel([{
       id: "machines.tab.new",
@@ -3045,9 +3344,7 @@ export class OsMachinesApp extends OsAppShellBase {
       labelKey: "Close Tab",
       icon: "x-lg",
       hint: "Ctrl+W",
-      action: () => this.runCommand("machines.tab.close", {
-        tabId: this.activeTabId
-      })
+      action: () => this.closeTab(this.activeTabId)
     }, {
       type: "separator"
     }, {
@@ -3079,8 +3376,8 @@ export class OsMachinesApp extends OsAppShellBase {
       onNewVm: () => this.showCreateVmDialog(),
       onNewContainer: () => this.showCreateContainerDialog(),
       onNewSystemContainer: () => this.showCreateSystemContainerDialog(),
+      onNewBox: () => this.showCreateBoxDialog(this.currentTab?.workloadId || null),
       onNewWorkload: () => this.showCreateWorkloadDialog(),
-      onNewResource: () => this.showCreateResourceDialog(),
       onNewBlueprint: () => this.showCreateBlueprintDialog(),
       onNewEnv: () => this.showCreateEnvironmentDialog(),
       onPullImage: () => this.switchScope({
@@ -3154,15 +3451,13 @@ export class OsMachinesApp extends OsAppShellBase {
 
   /** Called by the domain after collections were re-read: refresh everything derived from them. */
   afterCollectionsChanged(kinds = []) {
+    this.statusStrip?.setUnread?.(Object.keys(this.loadState?.errors || {}));
     if (kinds.includes("operations")) this.statusStrip?.setOperations(this.operations);
-    if (kinds.includes("environments")) {
-      const defaultEnv = this.environments.find(e => e.isDefault) || this.environments[0];
-      this.sidebar?.setEnvironments(this.environments, defaultEnv?.id);
-    }
     if (!this._shellRendered || this.destroyed) return;
+    if (kinds.every(kind => kind === "operations")) return;
     if (kinds.some(kind => kind !== "operations" && kind !== "images")) this.pruneStaleTabs();
     this.updateTabs();
-    this.renderCurrentTabWorkspace();
+    this.renderCurrentTabWorkspace({ refresh: true });
   }
 
   /** An entity was removed: drop tabs that pointed at it and retarget a removed environment's tabs to the default one. */
@@ -3296,8 +3591,9 @@ export class OsMachinesApp extends OsAppShellBase {
         component.live = {
           ...(component.live || {}),
           health: payload.currentHealth,
+          errorCode: payload.errorCode ?? null,
           providerStatus: payload.providerStatus ?? component.live?.providerStatus,
-          ipv4: payload.ipv4 ?? component.live?.ipv4
+          ipv4: "ipv4" in payload ? payload.ipv4 : component.live?.ipv4
         };
         this.machineNotify();
         this.afterCollectionsChanged(["components"]);
@@ -3312,6 +3608,8 @@ export class OsMachinesApp extends OsAppShellBase {
         this.machineNotify();
         this.afterCollectionsChanged(["operations"]);
       }
+      // What went on in the background has ended, well or not: the window shows what is there now.
+      if (["operation.completed", "operation.failed", "operation.unknown"].includes(type)) this.scheduleReload(COLLECTION_KINDS.filter(kind => kind !== "operations"));
       return;
     }
     const kinds = {
@@ -3400,11 +3698,61 @@ export class OsMachinesApp extends OsAppShellBase {
       tabId
     });
   }
-  onTabClosed(tabId) {
-    if (this._tabs.length > 1) this.runCommand("machines.tab.close", {
-      tabId
-    });
+
+  /** The person closes a tab (its button, the menus, Ctrl+W, Delete): asks when that ends a program in the tab's terminal. */
+  closeTab(id) {
+    const key = String(id ?? "");
+    const closing = (this._closingTabs ||= new Map());
+    if (!closing.has(key)) closing.set(key, this._askAndCloseTab(key).finally(() => closing.delete(key)));
+    return closing.get(key);
   }
+
+  async _askAndCloseTab(tabId) {
+    const open = () => this._tabs.length > 1 && this._tabs.some(tab => tab.id === tabId);
+    if (!open()) return false;
+    const sessionId = this.terminalEndingWithTab(tabId);
+    const answer = sessionId ? await this.unsavedGuard.confirmTerminalTab(sessionId) : "idle";
+    if (!answer || !open()) return false;
+    try {
+      await this.executeCommand("machines.tab.close", { tabId, ...(answer === "end" ? { endProgram: true } : {}) });
+      return true;
+    } catch (error) {
+      // A program started just after nothing was running: ask about it too.
+      if (error.code === "PROGRAM_RUNNING") return this._askAndCloseTab(tabId);
+      await this.showCommandFailure("machines.tab.close", error);
+      return false;
+    }
+  }
+
+  /** For the Assistant's close of several tabs: a running program is refused as in machines.tab.close, nobody is waited for. */
+  async closeTabUnattended(id) { await this.executeCommand("machines.tab.close", { tabId: String(id) }); return true; }
+
+  /** The terminals of this window, for the shared question when the window closes. */
+  terminalPanels() {
+    const ids = [...(this._cachedViews?.values() || [])].map(view => view.session?.id).filter(Boolean);
+    return ids.length ? [{ liveSessionIds: () => ids }] : [];
+  }
+
+  /**
+   * Only what really ends: with Terminal's setting "keep until log out" the program runs on and nobody is asked. Seen from
+   * outside, the program is always the one that connects to the machine, so its name would say nothing.
+   */
+  async runningPrograms(sessionIds) {
+    return (await super.runningPrograms(sessionIds)).filter(item => item.endsWithWindow).map(item => ({ ...item, program: "" }));
+  }
+
+  /** The terminal session that goes with this tab; null when there is none or another tab shows the same machine. */
+  terminalEndingWithTab(tabId) {
+    const componentId = this._tabs.find(tab => tab.id === tabId)?.componentId;
+    if (!componentId || this._tabs.some(tab => tab.id !== tabId && tab.componentId === componentId)) return null;
+    return this._cachedViews?.get(`term:${componentId}`)?.session?.id ?? null;
+  }
+
+  async programEndsWithTab(tabId) {
+    const sessionId = this.terminalEndingWithTab(tabId);
+    return Boolean(sessionId) && (await this.unsavedGuard.programsIn(sessionId)).length > 0;
+  }
+
   openLaunchpadTab() {
     const newTab = {
       id: `tab-${crypto.randomUUID()}`,
@@ -3479,42 +3827,42 @@ export class OsMachinesApp extends OsAppShellBase {
       if (!title) {
         if (tab.componentId) {
           const comp = this.components.find(c => c.id === tab.componentId);
-          const name = comp?.name || "Component";
+          const name = comp?.name || this.t("Component");
           if (tab.subView === "display") {
-            title = `${name} (Display)`;
+            title = `${name} (${this.t("Display")})`;
             icon = "display";
           } else if (tab.subView === "terminal") {
-            title = `${name} (Terminal)`;
+            title = `${name} (${this.t("Terminal")})`;
             icon = "terminal";
           } else if (tab.subView === "logs") {
-            title = `${name} (Logs)`;
+            title = `${name} (${this.t("Logs")})`;
             icon = "file-text";
           } else if (tab.subView === "metrics") {
-            title = `${name} (Metrics)`;
+            title = `${name} (${this.t("Metrics")})`;
             icon = "speedometer2";
           } else {
             title = name;
             icon = comp?.boxIcon || "cpu";
           }
         } else if (tab.scope?.type === "launchpad") {
-          title = "New Tab";
+          title = this.t("New Tab");
           icon = "plus-circle";
         } else if (tab.workloadId) {
           const wl = this.workloads.find(w => w.id === tab.workloadId);
-          title = wl ? wl.name : "Workload";
+          title = wl ? wl.name : this.t("Workload");
           icon = "layers";
         } else if (tab.scope?.type === "environment") {
           const env = this.environments.find(e => e.id === tab.scope.id);
-          title = env ? env.name : "Environment";
+          title = env ? env.name : this.t("Environment");
           icon = "folder2";
         } else if (tab.scope?.type === "blueprints") {
-          title = "Blueprints";
+          title = this.t("Blueprints");
           icon = "boxes";
         } else if (tab.scope?.type === "images") {
-          title = "Images";
+          title = this.t("Images");
           icon = "disc";
         } else {
-          title = "Machines";
+          title = this.t("Machines");
           icon = "cpu";
         }
       }
@@ -3539,9 +3887,13 @@ export class OsMachinesApp extends OsAppShellBase {
       this.statusStrip.setOperations(this.operations);
     }
   }
-  renderCurrentTabWorkspace() {
+  /** `refresh`: something changed, but nobody went anywhere. The open view gets the new data and is not made anew (switchView). */
+  renderCurrentTabWorkspace({ refresh = false } = {}) {
     const tab = this.currentTab;
     if (!tab) return;
+    const place = JSON.stringify([tab.id, tab.scope, tab.workloadId, tab.componentId, tab.subView]);
+    this._keepView = refresh && place === this._place;
+    this._place = place;
 
     // 1. Dedicated Component Surface (Display, Terminal, Logs, Metrics)
     if (tab.componentId && tab.subView !== "overview") {
@@ -3549,7 +3901,6 @@ export class OsMachinesApp extends OsAppShellBase {
         this.header.container.style.display = "none";
       }
       const comp = this.components.find(c => c.id === tab.componentId);
-      this.header?.setContext(comp, tab.subView);
       if (tab.subView === "display") {
         this.switchView(MachinesConsoleView, view => view.setComponent(comp));
       } else if (tab.subView === "terminal") {
@@ -3571,7 +3922,6 @@ export class OsMachinesApp extends OsAppShellBase {
 
     // 2. Launchpad (New Tab)
     if (tab.scope?.type === "launchpad") {
-      this.header?.setContext(null, null);
       this.switchView(MachinesLaunchpadView, view => {
         view.setData(this.environments, this.workloads, this.components);
         view.callbacks = {
@@ -3582,6 +3932,7 @@ export class OsMachinesApp extends OsAppShellBase {
           onOpenScope: scope => {
             this.switchScope(scope);
           },
+          onOpenBoxes: () => this.openBoxes(),
           onOpenComponent: (comp, subView) => {
             this.openComponentInNewTab(comp, subView);
           },
@@ -3596,7 +3947,6 @@ export class OsMachinesApp extends OsAppShellBase {
     // 3. Environment Workspace (Flagship 3-Column Canvas)
     if (tab.scope?.type === "environment") {
       const env = this.environments.find(e => e.id === tab.scope.id) || this.environments[0];
-      this.header?.setContext(null, null);
       this.switchView(MachinesEnvironmentView, view => {
         view.setEnvironmentData(env, this.workloads.filter(w => w.environmentId === env?.id), this.components, tab);
       });
@@ -3605,14 +3955,12 @@ export class OsMachinesApp extends OsAppShellBase {
 
     // 4. Global Catalogs
     if (tab.scope?.type === "blueprints") {
-      this.header?.setContext(null, null);
       this.switchView(MachinesBlueprintsView, view => view.setBlueprints(this.blueprints));
       return;
     }
     if (tab.scope?.type === "images") {
-      this.header?.setContext(null, null);
-      this.switchView(MachinesImagesView, view => view.setImages(this.images));
-      this.loadImages();
+      this.switchView(MachinesImagesView, view => view.setImages(this.images, this.imagesUnread));
+      if (!this._keepView) this.loadImages(); // its answer comes back here as a refresh
       return;
     }
   }
@@ -3732,43 +4080,6 @@ export class OsMachinesApp extends OsAppShellBase {
     this.renderCurrentTabWorkspace();
     this.saveSession();
   }
-  openWorkloadInNewTab(workloadId) {
-    const wl = this.workloads.find(w => w.id === workloadId);
-    if (!wl) return;
-    const tab = {
-      id: `tab-${crypto.randomUUID()}`,
-      scope: {
-        type: "environment",
-        id: wl.environmentId
-      },
-      workloadId: wl.id,
-      componentId: null,
-      subView: "overview",
-      customTitle: null
-    };
-    this._tabs.push(tab);
-    this.activeTabId = tab.id;
-    this.updateTabs();
-    this.renderCurrentTabWorkspace();
-    this.saveSession();
-  }
-  openScopeInNewTab(scope) {
-    const tab = {
-      id: `tab-${crypto.randomUUID()}`,
-      scope: {
-        ...scope
-      },
-      workloadId: null,
-      componentId: null,
-      subView: "overview",
-      customTitle: null
-    };
-    this._tabs.push(tab);
-    this.activeTabId = tab.id;
-    this.updateTabs();
-    this.renderCurrentTabWorkspace();
-    this.saveSession();
-  }
   showContextMenu(x, y, items) {
     const existing = document.querySelector(".machines-context-menu");
     if (existing) existing.remove();
@@ -3794,6 +4105,7 @@ export class OsMachinesApp extends OsAppShellBase {
         continue;
       }
       const row = document.createElement("div");
+      row.className = "machines-context-menu-item";
       row.style.cssText = `
         display: flex;
         align-items: center;
@@ -3827,6 +4139,11 @@ export class OsMachinesApp extends OsAppShellBase {
     setTimeout(() => document.addEventListener("pointerdown", closeListener), 10);
   }
   switchView(ViewClass, initCallback, cacheKey = null) {
+    // The same place again: a VM's screen, a terminal and what is typed in a form stay.
+    if (this._keepView && this.currentViewInstance instanceof ViewClass) {
+      initCallback(this.currentViewInstance);
+      return;
+    }
     if (this.currentViewInstance && typeof this.currentViewInstance.destroy === "function") {
       this.currentViewInstance.destroy();
     }
@@ -3856,11 +4173,10 @@ export class OsMachinesApp extends OsAppShellBase {
       ...options
     });
     dialog.render();
-    dialogHost.addEventListener("click", e => {
-      if (e.target === dialogHost) {
-        dialogHost.remove();
-      }
-    });
+    dialogHost.setAttribute("role", "dialog");
+    dialogHost.setAttribute("aria-modal", "true");
+    // A click beside the dialog does nothing: it used to throw away everything entered. Escape, Cancel and the X close it.
+    holdModal(dialogHost);
     return dialog;
   }
 
@@ -3890,45 +4206,42 @@ export class OsMachinesApp extends OsAppShellBase {
     if (env) await this.switchScope({ type: "environment", id: env.id });
     if (createIfEmpty) this.showCreateBoxDialog();
   }
-  showCreateVmDialog(envId = null, workloadId = null) {
+  showCreateVmDialog(envId = null, workloadId = null, image = null) {
     const targetEnvId = envId || this.currentTab?.scope?.id || this.environments[0]?.id;
     this.openOverlay(MachinesCreateVmDialog, {
       environments: this.environments,
       workloads: this.workloads,
       defaultEnvId: targetEnvId,
-      defaultWorkloadId: workloadId
+      defaultWorkloadId: workloadId,
+      image
     });
   }
-  showCreateContainerDialog(envId = null, workloadId = null) {
+  showCreateContainerDialog(envId = null, workloadId = null, image = null) {
     const targetEnvId = envId || this.currentTab?.scope?.id || this.environments[0]?.id;
     this.openOverlay(MachinesCreateContainerDialog, {
       isSystemContainer: false,
       environments: this.environments,
       workloads: this.workloads,
       defaultEnvId: targetEnvId,
-      defaultWorkloadId: workloadId
+      defaultWorkloadId: workloadId,
+      image
     });
   }
-  showCreateSystemContainerDialog(envId = null, workloadId = null) {
+  showCreateSystemContainerDialog(envId = null, workloadId = null, image = null) {
     const targetEnvId = envId || this.currentTab?.scope?.id || this.environments[0]?.id;
     this.openOverlay(MachinesCreateSystemContainerDialog, {
       environments: this.environments,
       workloads: this.workloads,
       defaultEnvId: targetEnvId,
-      defaultWorkloadId: workloadId
+      defaultWorkloadId: workloadId,
+      image
     });
   }
   showPullImageDialog() {
     this.openOverlay(MachinesPullImageDialog);
   }
-  showCreateResourceDialog(envId = null, workloadId = null) {
-    const targetEnvId = envId || this.currentTab?.scope?.id || this.environments[0]?.id;
-    this.openOverlay(MachinesCreateResourceDialog, {
-      environments: this.environments,
-      workloads: this.workloads,
-      defaultEnvId: targetEnvId,
-      defaultWorkloadId: workloadId
-    });
+  showGrowStorageDialog(storage) {
+    this.openOverlay(MachinesGrowStorageDialog, { storage });
   }
   showCreateBlueprintDialog() {
     this.openOverlay(MachinesCreateBlueprintDialog);
@@ -3936,14 +4249,13 @@ export class OsMachinesApp extends OsAppShellBase {
   showCreateComponentDialog(workloadId = null, envId = null) {
     this.showCreateVmDialog(envId, workloadId);
   }
-  showDeployBlueprintDialog(blueprintId = null) {
-    const bp = this.blueprints.find(b => b.id === blueprintId) || {
-      id: blueprintId,
-      name: "Deploy Blueprint"
-    };
+  showDeployBlueprintDialog(blueprintId, activeTab = "deploy") {
+    const bp = this.blueprints.find(b => b.id === blueprintId);
+    if (!bp) return;
     const targetEnvId = this.currentTab?.scope?.id || this.environments[0]?.id;
     this.openOverlay(MachinesBlueprintDeployDialog, {
       blueprint: bp,
+      activeTab,
       environments: this.environments,
       defaultEnvId: targetEnvId
     });
@@ -3954,10 +4266,12 @@ export class OsMachinesApp extends OsAppShellBase {
   /**
    * Run a contract command for a human action and return its result. Human actions are serialized in arrival order (the contract
    * runs one command at a time, so a click that lands while another command is settling waits its turn instead of being dropped).
+   * One that changes a single machine doesn't stand in that line, and nothing waits for it (machineAlone).
    * Errors are thrown to the caller, which shows them in its own dialog.
    */
   executeCommand(id, input = {}) {
     const clean = JSON.parse(JSON.stringify(input));
+    if (this.applicationContract.commands.get(id)?.overlaps) return this.executeCommandNow(id, clean);
     const turn = (this._humanQueue || Promise.resolve()).then(() => this.executeCommandNow(id, clean));
     this._humanQueue = turn.catch(() => null);
     return turn;
@@ -3985,26 +4299,42 @@ export class OsMachinesApp extends OsAppShellBase {
     try {
       return await this.executeCommand(id, input);
     } catch (error) {
-      if (this.destroyed) return null;
-      this.log.warn("Machines command failed", {
-        commandId: id,
-        code: error.code,
-        message: error.message
-      });
-      await this.alertDialog(this.diskRefusal(error) || error.message, {
-        title: this.t("Machines"),
-        severity: "error",
-        icon: "error"
-      }).catch(() => {});
+      await this.showCommandFailure(id, error);
       return null;
     }
   }
 
-  /** The words for a stop that was refused to protect a disk (ComponentManager, IncusProvider.keepDisk). */
-  diskRefusal(error) {
-    if (error.code === "KEEP_DISK_FAILED") return this.t("The VM was not stopped, because its disk would have been deleted and that couldn't be changed. Nothing was deleted. Try again.");
-    if (error.code === "THROWAWAY_STOP") return this.t("Stopping would delete a throwaway VM, so nothing was stopped. Open the VM and choose Stop there.");
-    return null;
+  /** The sentence for something that didn't work: never an engine's own words, which are in the log. */
+  refusal(error, otherwise) { return refusalWords(error, text => this.t(text), otherwise); }
+
+  async showCommandFailure(id, error) {
+    if (this.destroyed) return;
+    this.log.warn("Machines command failed", {
+      commandId: id,
+      code: error.code,
+      message: error.message
+    });
+    await this.alertDialog(this.refusal(error), {
+      title: this.t("Machines"),
+      severity: "error",
+      icon: "error"
+    }).catch(() => {});
+  }
+
+  /**
+   * For the question before a deletion: that data in the containers' own volumes, such as a database, goes too, and how much it is
+   * when the engine says so in time. Empty when there is none. For a reset the question itself says it, so only the amount.
+   */
+  async ownDataWords(comps, { onlyAmount = false } = {}) {
+    const containers = comps.filter(comp => comp?.runtimeType === "podman-container" && !comp.box);
+    if (!containers.length) return "";
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(resolve, 4000, [null]); });
+    const asked = Promise.all(containers.map(comp => this.rpc("MachinesComponentRpc.get", { id: comp.id, scope: USER_SCOPE, withOwnData: true }).then(found => found?.ownData, () => null)));
+    const own = await Promise.race([asked, late]).finally(() => clearTimeout(timer));
+    if (own.every(one => one?.volumes === 0)) return "";
+    if (own.every(one => Number.isFinite(one?.bytes))) return this.t("Its own volumes hold {size} of data, which is deleted too.", { size: formatBytes(own.reduce((sum, one) => sum + one.bytes, 0)) });
+    return onlyAmount ? "" : this.t("Data in its own volumes, such as a database, is deleted too.");
   }
 
   /** The one destructive-confirmation prompt the views and header use (a native, human-only dialog). */
@@ -4057,18 +4387,16 @@ export class OsMachinesApp extends OsAppShellBase {
       description: description || ""
     });
   }
-  createResource(params) {
-    return this.executeCommand("machines.resource.create", params);
-  }
   createBlueprint(blueprint) {
     return this.executeCommand("machines.blueprint.create", {
       blueprint
     });
   }
-  deployBlueprint(blueprintId, environmentId) {
+  deployBlueprint(blueprintId, environmentId, parameters = []) {
     return this.executeCommand("machines.blueprint.deploy", {
       blueprintId,
-      environmentId
+      environmentId,
+      ...(parameters.length ? { parameters } : {})
     });
   }
   pullImage({
@@ -4088,8 +4416,14 @@ export class OsMachinesApp extends OsAppShellBase {
   /** Stopping a throwaway VM erases it, so it is asked about and done as a deletion. True once all of COMPS are gone. */
   async stopThrowaways(comps, message) {
     if (!await this.confirmDestructive(message, { title: "Stop and delete", confirmLabel: "Stop and delete" })) return false;
-    for (const comp of comps) if (!await this.deleteComponent(comp.id)) return false;
-    return true;
+    // One that is still being deleted is not gone yet: what comes after it, such as stopping the workload, would be refused.
+    let gone = true;
+    for (const comp of comps) {
+      const result = await this.runCommand("machines.component.delete", { id: comp.id, confirm: true });
+      if (!result) return false;
+      if (result.stillRunning) gone = false;
+    }
+    return gone;
   }
   async stopWorkload(id) {
     const throwaways = (this.components || []).filter(comp => comp.workloadId === id && comp.throwaway);
@@ -4110,9 +4444,24 @@ export class OsMachinesApp extends OsAppShellBase {
       id
     })) !== null;
   }
+  /** For one that doesn't react: like pulling the plug. The views ask first. */
+  async forceStopComponent(id) {
+    return (await this.runCommand("machines.component.stop", {
+      id,
+      force: true
+    })) !== null;
+  }
   async restartComponent(id) {
     return (await this.runCommand("machines.component.restart", {
       id
+    })) !== null;
+  }
+  /** After a question where it stops the machine: only an app container has to be made again. */
+  async closeComponentPorts(comp) {
+    const question = this.t("{name} is stopped and made again with everything in it. It runs again after a moment. Programs on this computer still reach its ports, others on your network no longer do.", { name: comp.name });
+    if (comp.runtimeType === "podman-container" && await this.confirmDialog(question, { title: this.t("Only this computer"), labels: { primary: this.t("Make it again"), secondary: this.t("Cancel") } }) !== true) return false;
+    return (await this.runCommand("machines.component.ports.close", {
+      id: comp.id
     })) !== null;
   }
   async pauseComponent(id) {
@@ -4205,6 +4554,7 @@ export class OsMachinesApp extends OsAppShellBase {
     });
   }
   destroy() {
+    this.stopPressKeys?.();
     this._machinesListeners.clear();
     this.header?.destroy?.();
     this.header = null;
@@ -4224,6 +4574,9 @@ export class OsMachinesApp extends OsAppShellBase {
     if (this.currentViewInstance && typeof this.currentViewInstance.destroy === "function") {
       this.currentViewInstance.destroy();
     }
+    // Terminals of other tabs are kept alive while the window is open; with it they end.
+    for (const view of this._cachedViews?.values() || []) if (view !== this.currentViewInstance) view.destroy?.(true);
+    this._cachedViews?.clear();
     super.destroy();
   }
 }

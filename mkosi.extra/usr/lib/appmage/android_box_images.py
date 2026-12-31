@@ -121,7 +121,7 @@ def stage(root, variant, mirror, fetch=download):
         raise ValueError("Invalid Android image request")
     images = root / "images"
     cache = root / "runtime"
-    images.mkdir(exist_ok=True)
+    images.mkdir(mode=0o755, exist_ok=True)  # shared-mode: public system images; the Box's own unit decides
     cache.mkdir(mode=0o700, exist_ok=True)
     marker = cache / "transfer"
     marker.unlink(missing_ok=True)

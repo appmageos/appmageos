@@ -8,6 +8,7 @@ function filesApp(listDirectory = async () => ({ files: [{ name: "note.txt" }] }
   const app = Object.create(OsFileManagerApp.prototype);
   app._tabs = [{ id: "tab-1", path: "/home/user", history: ["/home/user"], historyIndex: 0, selectedItems: [] }];
   app.activeTabId = "tab-1";
+  app.t = text => text;
   app._workspaceLoadId = 0;
   app.workspaceLoadState = { tabId: null, directoryPath: null, loadId: 0, phase: "not-ready", entryCount: null };
   app.breadcrumbs = { setPath: () => {} };

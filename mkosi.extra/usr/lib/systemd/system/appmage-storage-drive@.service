@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=notify
 NotifyAccess=main
+# runs-as-root: mounts with CAP_SYS_ADMIN and no other right; takes no requests
 ExecStart=/usr/lib/appmage/appmage-storage-drive %i
 Restart=on-failure
 # A stop (SIGTERM) after rclone unmounts is a clean exit, not a failure.

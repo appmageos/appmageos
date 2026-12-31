@@ -327,6 +327,28 @@ test("the router: an installed app is refused before a module loads; system and 
   await permissionGate.remove("local.me.Notes");
 });
 
+test("an installed app's call with too many values is refused before its schema looks at them; the person's own surfaces keep theirs", async () => {
+  const registry = new ServiceRegistry(), context = new RequestContext();
+  let looked = 0;
+  class ListRpc extends BaseRpc { async take({ items }) { return { taken: items.length }; } }
+  defineRpcMethod(ListRpc, "take", { permission: "clipboard.write", schema: (value) => { looked += 1; return Array.isArray(value?.items); } });
+  registry.registerRpc(ListRpc);
+  await registry.initialize({ getContextManager: () => context, getService: (n) => registry.getService(n) });
+  const transport = new EventTransport({ logger: { error() {} } });
+  const router = new RpcRouter({ registry, context, transport, appServer: null, limits: { maxAppCallValues: 50 }, logger: { error() {} } });
+  const call = async (identity, items) => {
+    const ws = { bufferedAmount: 0, sent: [], send(text) { this.sent.push(JSON.parse(text)); return text.length; }, close() {} };
+    await router.handle(transport.attach(ws, { userId: "unix:1000", session: {}, permissions: ["*"], ...identity }), requestEnvelope("1", "ListRpc.take", { items }));
+    return ws.sent[0];
+  };
+  const app = { appId: "local.me.Lists", trust: "local" }, flat = Array(60).fill(1), nested = Array(6).fill(Array(10).fill(1));
+  for (const items of [flat, nested]) assert.equal((await call(app, items)).error?.code, "PAYLOAD_TOO_LARGE");
+  assert.equal(looked, 0);
+  assert.notEqual((await call(app, [1])).error?.code, "PAYLOAD_TOO_LARGE");
+  assert.equal(looked, 1);
+  assert.equal((await call({ appId: "user-session-server" }, flat)).result?.taken, 60);
+});
+
 test("the login screen (greeter) cannot reach the AI-agent call bridge: system-only plus the voip.agent.use capability", async (t) => {
   const source = await readFile(new URL("../src/server/rpc/VoipRpc.js", import.meta.url), "utf8");
   for (const method of ["answerWithAgent", "agentDial", "attachAgent", "detachAgent"]) {

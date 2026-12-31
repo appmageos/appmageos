@@ -6,12 +6,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { openAssistantVoice, relayVoicePill, VOICE_OVERLAY_EVENT, VOICE_PILL_EVENT } from "../src/server/desktop/AssistantVoiceSurface.js";
 import { VOICE_PILL_EVENT as CLIENT_EVENT } from "../src/client/core/AssistantIsland.js";
+import { screenLock } from "./helpers/screen-lock.js";
 
 function fakeServer() {
   const toOverlay = [], broadcast = [];
   const target = { emit: (e, p) => toOverlay.push([e, p]) };
   return { toOverlay, broadcast, appServer: {
-    getService: async (name) => (name === "DesktopWindowService" ? { transientTarget: () => target } : null),
+    getService: async (name) => (name === "DesktopWindowService" ? { ...screenLock(), transientTarget: () => target } : null),
     io: { emit: (e, p) => broadcast.push([e, p]) },
   } };
 }

@@ -10,14 +10,14 @@ const profileId = { type: "string", maxLength: 64 };
 
 export class OsTerminalApp extends OsAppShellBase {
   terminalState = state({
-    id: "terminal.state",
-    description: "Read the bounded Terminal state: tabs (id, title, locked title, profile, active), settings, profiles, find-bar visibility. Never includes shell output, input or attachment tokens.",
+    id: "terminal.state", private: "terminal", returns: "others",
+    description: "Read the bounded Terminal state: tabs (id, title, locked title, profile, active, exited when its program has ended, box), settings, profiles, the available Linux Boxes (id, name), find-bar visibility. Never includes shell output, input or attachment tokens.",
     inputSchema: empty,
     subscribe: notify => this.model.subscribe(notify)
-  }, () => this.model.snapshot());
+  }, () => ({ ...this.model.snapshot(), boxes: (this._boxes || []).slice(0, 64).map(box => ({ id: String(box.id).slice(0, 64), name: String(box.name).slice(0, 64) })) }));
 
   terminalTabs = state({
-    id: "terminal.tabs",
+    id: "terminal.tabs", returns: "others", private: "terminal", intents: ["how many terminal tabs are open", "which terminal tabs do I have"],
     description: "List tabs whose title contains the query (case-insensitive; empty lists all), at most 64 with id, index, title and active flag. Never includes shell output.",
     inputSchema: { type: "object", properties: { query: { type: "string", maxLength: 256 } }, additionalProperties: false },
     subscribe: notify => this.model.subscribe(notify)
@@ -32,7 +32,7 @@ export class OsTerminalApp extends OsAppShellBase {
 
   terminalNewTab = command({
     id: "terminal.new-tab", risk: "local-write",
-    description: "Open a tab in this window using a local profile or an exact Linux Box name or ID.",
+    description: "Open a tab in this window using a local profile, or in a Linux Box given by its exact name or ID (both are in terminal.state).",
     inputSchema: { type: "object", properties: { profile: profileId, box: { type: "string", maxLength: 64 } }, additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
@@ -42,15 +42,14 @@ export class OsTerminalApp extends OsAppShellBase {
         }
   }, input => {
     if (input.box === undefined) return this.model.newTab(input);
-    const target = this._boxes?.find(item => item.id === input.box || item.name === input.box);
-    if (!target || input.profile !== undefined) throw contractError("INVALID_COMMAND_INPUT", "Select one available Linux Box without a local profile");
-    return this.model.newTab({ box: { id: target.id } });
+    if (input.profile !== undefined) throw contractError("INVALID_COMMAND_INPUT", "Give a Linux Box or a local profile, not both");
+    return this.model.newTab({ box: { id: this.model.box(this._boxes || [], input.box).id } });
   });
 
   terminalTabClose = command({
     id: "terminal.tab.close", risk: "local-write",
-    description: "Close exactly one tab by session id. Closing the last tab opens a fresh shell, as in the human UI. Success means the tab and its PTY session are gone; the result also reports, separately, what the PTY helper observed about the shell it spawned (shell.state exited, still-running or unknown) and that descendant jobs are not verified: programs that ignore hangup legitimately outlive a closed tab.",
-    inputSchema: bySession,
+    description: "Close exactly one tab by session id. While a program runs in it (anything but a shell at its prompt) this fails with PROGRAM_RUNNING and names it; endProgram: true ends the program too, only when the person asked for that. Closing the last tab opens a fresh shell, as in the human UI. Success means the tab and its PTY session are gone; the result also reports, separately, what the PTY helper observed about the shell it spawned (shell.state exited, still-running or unknown) and that descendant jobs are not verified: programs that ignore hangup legitimately outlive a closed tab.",
+    inputSchema: { ...bySession, properties: { sessionId, endProgram: { type: "boolean" } } },
     enabled: () => this.model.ready,
     verify: (input, result) => {
           const state = this.model.snapshot();
@@ -60,7 +59,7 @@ export class OsTerminalApp extends OsAppShellBase {
   }, input => this.model.closeTab(input));
 
   terminalTabSelect = command({
-    id: "terminal.tab.select", risk: "local-write",
+    id: "terminal.tab.select", risk: "local-write", everyday: true,
     description: "Activate one tab, by exact session id or relatively (next/previous).",
     inputSchema: { type: "object", properties: { sessionId, relative: { type: "string", enum: ["next", "previous"] } }, additionalProperties: false },
     enabled: () => this.model.ready,
@@ -113,6 +112,14 @@ export class OsTerminalApp extends OsAppShellBase {
     verify: (_input, result) => ({ passed: result.found === this.model.panel.hasSelection(), found: result.found, selected: this.model.panel.hasSelection() })
   }, input => this.model.find(input));
 
+  terminalZoom = command({
+    id: "terminal.zoom", risk: "local-write", everyday: true, intents: ["make the terminal text larger", "make the terminal text smaller"],
+    description: "Make the terminal text one step larger (in) or smaller (out), or the size of the settings again (reset). Kept for the profile of the active tab. Returns the size in pixels; at the largest or smallest size it stays.",
+    inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["in", "out", "reset"] } }, required: ["direction"], additionalProperties: false },
+    enabled: () => this.model.ready,
+    verify: (_input, result) => ({ passed: this.model.panel.fontSize() === result.fontSize, fontSize: this.model.panel.fontSize() })
+  }, input => this.model.zoom(input));
+
   terminalSettingsSet = command({
     id: "terminal.settings.set", risk: "local-write",
     description: "Change one or more Terminal settings with exact values: closeBehavior, renderer, tabsOrientation, defaultProfile (a profile id), restoreLastSession.",
@@ -157,7 +164,7 @@ export class OsTerminalApp extends OsAppShellBase {
 
   terminalSelectionCopyRequest = command({
     id: "terminal.selection.copy.request", risk: "local-write",
-    description: "Ask the user to approve copying the current terminal selection to the clipboard. The user allows or denies in the window; the selection is never returned to you. Verified only that the approval prompt is waiting; read terminal.request for the outcome.",
+    description: "Ask the user to approve copying the current terminal selection to the clipboard. The user allows or denies in the window; the selection is never returned to you. Verified only that the approval prompt is waiting; the user sees the outcome in the window, so ask them.",
     inputSchema: empty,
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
@@ -166,7 +173,7 @@ export class OsTerminalApp extends OsAppShellBase {
 
   terminalClipboardPasteRequest = command({
     id: "terminal.clipboard.paste.request", risk: "local-write",
-    description: "Ask the user to approve pasting the clipboard into the active shell. The user allows or denies in the window; the clipboard content is never read by you. Verified only that the approval prompt is waiting; read terminal.request for the outcome.",
+    description: "Ask the user to approve pasting the clipboard into the active shell. The user allows or denies in the window; the clipboard content is never read by you. Verified only that the approval prompt is waiting; the user sees the outcome in the window, so ask them.",
     inputSchema: empty,
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
@@ -227,6 +234,9 @@ export class OsTerminalApp extends OsAppShellBase {
       });
     };
 
+    // A click or a return to the window: the find bar keeps the keyboard while somebody writes in it.
+    const backToTerminal = () => requestAnimationFrame(() => { if (!this.panel?.isSearching()) focusTerminal(); });
+
     // Listen to parent app shell events
     this.on("tab-selected", async ({ id }) => {
       await this.executeCommand("terminal.tab.select", { sessionId: String(id) });
@@ -237,7 +247,6 @@ export class OsTerminalApp extends OsAppShellBase {
     this.model.showPrompt = kind => this.showClipboardPrompt(kind);
     this.model.hidePrompt = () => this.hideClipboardPrompt();
     this.model.promptRendered = () => Boolean(this.approvalEl?.isConnected);
-    this.on("tab-closed", ({ id }) => this.executeCommand("terminal.tab.close", { sessionId: String(id) }));
     this.on("tab-rename-requested", ({ id, title }) => this.promptRename(String(id), title));
 
     // Listen to app:open-tab events from the socket
@@ -246,7 +255,10 @@ export class OsTerminalApp extends OsAppShellBase {
       this._openTabHandler = async ({ appId, windowInstanceId, tab }) => {
         const myWindowId = new URLSearchParams(window.location.search).get("windowInstanceId");
         if (appId === "org.appmage.Terminal" && (windowInstanceId === myWindowId || !windowInstanceId)) {
-          await this.panel.openLaunchTab(tab).catch(error => this.log.error("Tab launch failed", error));
+          await this.panel.openLaunchTab(tab).catch(error => {
+            this.log.error("Tab launch failed", error);
+            this.tellTabNotOpened();
+          });
           focusTerminal();
         }
       };
@@ -271,6 +283,7 @@ export class OsTerminalApp extends OsAppShellBase {
       if (this._boxRequest !== version || this.destroyed) return;
       this._boxes = Array.isArray(boxes) ? boxes.filter(box => !box.pending && ["ubuntu", "arch"].includes(box.profile)) : [];
       this.refreshMenu();
+      this.model.notify();
     };
     socket?.on("boxes-changed", this._refreshBoxes);
     this._refreshBoxes();
@@ -287,20 +300,23 @@ export class OsTerminalApp extends OsAppShellBase {
       { type: "separator" },
       { label: this.t("Machines") + " · " + this.t("Boxes"), icon: "gear",
         action: () => this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Machines", tab: "boxes" }) }
-    ]));
+    ]), { openTab: async () => {
+      await this.executeCommand("terminal.new-tab", {});
+      focusTerminal();
+    } });
     this.refreshMenu();
     this.registerHotkeys();
 
     // Focus the active terminal on first open, window focus, visibility change, and workspace click
-    this._onWindowFocus = focusTerminal;
+    this._onWindowFocus = backToTerminal;
     window.addEventListener("focus", this._onWindowFocus);
     window.addEventListener("pageshow", this._onWindowFocus);
     window.addEventListener("desktop-window-focused", this._onWindowFocus);
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) focusTerminal();
+      if (!document.hidden) backToTerminal();
     });
-    this.workspaceHost.addEventListener("pointerdown", focusTerminal);
-    this.workspaceHost.addEventListener("click", focusTerminal);
+    this.workspaceHost.addEventListener("pointerdown", backToTerminal);
+    this.workspaceHost.addEventListener("click", backToTerminal);
 
     await super.initialize();
     focusTerminal();
@@ -325,9 +341,15 @@ export class OsTerminalApp extends OsAppShellBase {
       catch (error) {
         if (error.code === "COMMAND_BUSY" && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 25)); continue; }
         this.log.warn("Terminal command failed", { commandId: id, code: error.code, message: error.message });
+        if (id === "terminal.new-tab") this.tellTabNotOpened();
         return null;
       }
     }
+  }
+
+  /** Not waited for: what the person does next must not stand behind this dialog. */
+  tellTabNotOpened() {
+    if (!this.destroyed) this.alertDialog?.(this.t("The tab could not be opened. Try again."), { title: this.t("Terminal"), severity: "error", icon: "error" })?.catch?.(() => {});
   }
 
   /** A drag in the shared tab strip already reordered the strip: bring the panel (and the persisted order) in line through the SAME command an agent uses. */
@@ -382,13 +404,14 @@ export class OsTerminalApp extends OsAppShellBase {
   }
 
   renderStartupError(host, error) {
+    this.log.error("Terminal could not start", { message: error?.message });
     host.replaceChildren();
     const errorView = this.el("section", "ota-error");
     errorView.setAttribute("role", "alert");
     errorView.append(
       this.el("i", "bi bi-exclamation-triangle"),
       this.el("h1", "", this.t("Terminal could not start")),
-      this.el("p", "", error?.message || this.t("An unexpected terminal error occurred.")),
+      this.el("p", "", this.t("An unexpected terminal error occurred.")),
       this.button("btn btn-primary", this.t("Retry"), () => location.reload())
     );
     host.appendChild(errorView);
@@ -396,8 +419,7 @@ export class OsTerminalApp extends OsAppShellBase {
 
   registerHotkeys() {
     this.registerHotkey("new-window", { key: "n", ctrlKey: true, shiftKey: true }, this.t("Open a new terminal window"), () => this.openNewWindow());
-    this.registerHotkey("rename-tab", { key: "F2" }, this.t("Rename the active terminal tab"), () => this.promptRename());
-    this.registerHotkey("reset-tab-title", { key: "F2", shiftKey: true }, this.t("Restore the automatic terminal tab title"), () => this.executeCommand("terminal.tab.reset-title", { sessionId: this.activeSessionId() }));
+    this.registerHotkey("rename-tab", { key: "r", ctrlKey: true, shiftKey: true }, this.t("Rename the active terminal tab"), () => this.promptRename());
     this.registerHotkey("find", { key: "f", ctrlKey: true, shiftKey: true }, this.t("Find in terminal"), () => this.executeCommand("terminal.find.set-open", { open: true }));
     this.registerHotkey("search-tabs", { key: "a", ctrlKey: true, shiftKey: true }, this.t("Search terminal tabs"), () => this.panel.openTabSearch());
     this.registerHotkey("copy", { key: "c", ctrlKey: true, shiftKey: true }, this.t("Copy terminal selection"), () => this.panel.copy());
@@ -406,6 +428,36 @@ export class OsTerminalApp extends OsAppShellBase {
     for (let index = 0; index < 9; index += 1) {
       this.registerHotkey(`select-tab-${index + 1}`, { key: String(index + 1), altKey: true }, this.t("Select terminal tab"), () => this.selectTabAt(index));
     }
+  }
+
+  /** Every terminal of this window; the shared close question looks at what runs in them. */
+  terminalPanels() { return this.panel ? [this.panel] : []; }
+
+  /** The person closes a tab (its button, the menus, Ctrl+Shift+W, Delete): asks when a program runs in it. */
+  closeTab(id) {
+    const key = String(id ?? "");
+    const closing = (this._closingTabs ||= new Map());
+    if (!closing.has(key)) closing.set(key, this._askAndCloseTab(key).finally(() => closing.delete(key)));
+    return closing.get(key);
+  }
+
+  /** For the Assistant's close of several tabs: a running program is refused as in terminal.tab.close, nobody is waited for. */
+  async closeTabUnattended(id) { await this.model.closeTab({ sessionId: String(id) }); return true; }
+
+  async _askAndCloseTab(id) {
+    if (!this.panel?.sessions.some(item => item.id === id)) return false;
+    const answer = await this.unsavedGuard.confirmTerminalTab(id);
+    if (!answer) return false;
+    // The program may have ended, and its tab with it, while the question was open.
+    // Waits until it is closed, so closing several tabs goes on only then.
+    if (!this.panel?.sessions.some(item => item.id === id)) return true;
+    try { await this.executeCommand("terminal.tab.close", { sessionId: id, ...(answer === "end" ? { endProgram: true } : {}) }); }
+    catch (error) {
+      // A program started just after nothing was running: ask about it too.
+      if (error.code === "PROGRAM_RUNNING") return this._askAndCloseTab(id);
+      throw error;
+    }
+    return true;
   }
 
   activeSessionId() { return this.panel?.getSafeState().activeSessionId ?? ""; }
@@ -440,9 +492,10 @@ export class OsTerminalApp extends OsAppShellBase {
         label: box.name, icon: box.icon || "box-seam", commandId: "terminal.new-tab", commandInput: { box: box.id }
       })) }] : []),
       { id: "terminal.new-window", labelKey: "New Window", icon: "window-plus", hint: "Ctrl+Shift+N", commandId: "terminal.window.new", commandInput: {} },
-      { id: "terminal.close-tab", labelKey: "Close Tab", icon: "x-lg", hint: "Ctrl+Shift+W", disabled: !state.sessions.length, commandId: "terminal.tab.close", commandInput: activeInput },
-      { labelKey: "Rename Tab", icon: "pencil", hint: "F2", disabled: !state.sessions.length, action: () => this.promptRename() },
-      { labelKey: "Reset Automatic Title", icon: "arrow-counterclockwise", hint: "Shift+F2", disabled: !active?.titleLocked, commandId: "terminal.tab.reset-title", commandInput: activeInput },
+      // Through closeTab(), which asks the person about a running program; an agent uses terminal.tab.close.
+      { labelKey: "Close Tab", icon: "x-lg", hint: "Ctrl+Shift+W", disabled: !state.sessions.length, action: () => this.closeTab(this.activeSessionId()) },
+      { labelKey: "Rename Tab", icon: "pencil", hint: "Ctrl+Shift+R", disabled: !state.sessions.length, action: () => this.promptRename() },
+      { labelKey: "Reset Automatic Title", icon: "arrow-counterclockwise", disabled: !active?.titleLocked, commandId: "terminal.tab.reset-title", commandInput: activeInput },
       { labelKey: "Next Tab", icon: "arrow-right", hint: "Ctrl+PageDown", disabled: state.sessions.length < 2, commandId: "terminal.tab.select", commandInput: { relative: "next" } },
       { labelKey: "Previous Tab", icon: "arrow-left", hint: "Ctrl+PageUp", disabled: state.sessions.length < 2, commandId: "terminal.tab.select", commandInput: { relative: "previous" } },
       // Human-only by design: tab search is a shell search UI; copy/paste touch the clipboard and the PTY (agents use TerminalRpc).
@@ -452,6 +505,10 @@ export class OsTerminalApp extends OsAppShellBase {
       { labelKey: "Paste", icon: "clipboard", hint: "Ctrl+Shift+V", action: () => this.panel.paste() },
       { id: "terminal.find.menu", labelKey: "Find", icon: "search", hint: "Ctrl+Shift+F", commandId: "terminal.find.set-open", commandInput: { open: true } },
       { id: "terminal.clear", labelKey: "Clear", icon: "eraser", hint: "Ctrl+Shift+K", commandId: "terminal.scrollback.clear", commandInput: {} },
+      { type: "separator" },
+      { id: "terminal.zoom.in", labelKey: "Zoom In", icon: "zoom-in", hint: "Ctrl++", commandId: "terminal.zoom", commandInput: { direction: "in" } },
+      { id: "terminal.zoom.out", labelKey: "Zoom Out", icon: "zoom-out", hint: "Ctrl+-", commandId: "terminal.zoom", commandInput: { direction: "out" } },
+      { id: "terminal.zoom.reset", labelKey: "Reset Zoom", icon: "aspect-ratio", hint: "Ctrl+0", commandId: "terminal.zoom", commandInput: { direction: "reset" } },
       { type: "separator" },
       {
         type: "submenu", labelKey: "When closing a window", icon: "clock-history", children: [

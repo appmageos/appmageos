@@ -1,7 +1,7 @@
 """Homed-aware User Home Sync layered on managed general Sync policies."""
 import json,os,pathlib,pwd,tempfile,threading,time,uuid
 import dbus
-from appmage_dbus_server import owner_identity
+from appmage_dbus_server import owner_identity, record_files
 from .schemas import DRIVE_ID,HOME_SYNC_CLASSES,home_sync_request
 from .sync import SyncPolicyStore,home_is_active
 
@@ -36,15 +36,7 @@ class HomeSyncStore:
         if not isinstance(identifier,str) or not DRIVE_ID.fullmatch(identifier):raise ValueError("invalid Home Sync identifier")
         path = self._dir(create=False)/f"{identifier}.json"
         if not path.exists():raise dbus.exceptions.DBusException("User Home Sync profile not found.",name="org.appmage.Root1.Error.InvalidArgument")
-        try:
-            record=json.loads(path.read_text())
-        except Exception:
-            try:
-                corrupt_path = path.with_name(f"{path.name}.corrupt.{int(time.time()*1000)}")
-                path.rename(corrupt_path)
-            except OSError: pass
-            raise ValueError("invalid Home Sync record")
-        if record.get("homeSyncId")!=identifier:raise ValueError("invalid Home Sync record")
+        record = record_files.read(path, "homeSyncId", "invalid Home Sync record", ("accountId",))
         return record
     def list(self):
         result=[]
@@ -52,7 +44,7 @@ class HomeSyncStore:
             if ".corrupt." in path.name: continue
             try:result.append(self.get(path.stem))
             except (OSError,ValueError,json.JSONDecodeError,dbus.exceptions.DBusException):pass
-        return sorted(result,key=lambda x:x["createdAt"])
+        return record_files.oldest_first(result)
     def update(self,identifier,**changes):
         if set(changes)-{"enabled","state","reason","lastRunAt"}:raise ValueError("unsupported Home Sync field")
         with self.lock:

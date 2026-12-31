@@ -113,7 +113,7 @@ test("a card that could not be checked is approved only where its script is show
   assert.deepEqual(shown.actions.map((a) => a.id), ["deny"]);
   assert.match(shown.text, /could not be checked/u);
   const claimed = [];
-  const service = { _approvalRouter: () => ({ get: async () => ({ id: "a", threadId: "t", descriptionUnchecked: true }) }), _acceptElevation: async () => {}, _claimApproval: async (...a) => { claimed.push(a); return {}; }, _queueApprovalResume: async () => {} };
+  const service = { _approvalRouter: () => ({ get: async () => ({ id: "a", threadId: "t", descriptionUnchecked: true }) }), _answerWith: AIAgentService.prototype._answerWith, _checkElevation: async () => null, _claimApproval: async (...a) => { claimed.push(a); return {}; }, _queueApprovalResume: async () => {} };
   await assert.rejects(AIAgentService.prototype.answerApproval.call(service, "a", true, { channel: "device" }), { code: "NEEDS_ASSISTANT_WINDOW" });
   assert.equal(claimed.length, 0);
   assert.equal((await AIAgentService.prototype.answerApproval.call(service, "a", false)).status, "denied");

@@ -84,3 +84,14 @@ test("Task Manager's title bar fits at 1200 and 400 px, in both directions", { t
     assert.deepEqual(ltr[1200].steps, []);
   } finally { app.destroy(); }
 });
+
+test("a language change leaves the window's name Resources (TASKM-8)", () => {
+  const app = manager();
+  try {
+    const titles = [];
+    app.setWindowTitle = title => { titles.push(title); };
+    app.retranslateUi = () => {};
+    app.onLanguageChanged("es", "ltr");
+    assert.ok(!titles.includes("Task Manager"), titles.join(", "));
+  } finally { app.destroy(); }
+});

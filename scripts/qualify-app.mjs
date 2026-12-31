@@ -7,12 +7,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import {readQualificationPlan} from "./lib/app-qualification-plan.mjs";
+import { CLOSED_FOR } from "./lib/closed-for.mjs";
 import {auditApp} from "./check-agent-app-coverage.mjs";
 import { readAgentSources } from "./lib/agent-catalogue-sources.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const GATES = ["host", "human-binding", "semantic", "verification", "negative", "lifecycle", "cleanup"];
 const exec = promisify(execFile);
+// Settings, the largest app, reaches past 512.
+const MOST_FILES = 2048;
 const digest = value => `sha256:${createHash("sha256").update(value).digest("hex")}`;
 const identifier = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value);
 let parseSource;
@@ -53,6 +56,18 @@ async function file(root, relative) {
   if (!result.startsWith(`${await realpath(root)}${path.sep}`)) throw new Error("Path escapes repository");
   return result;
 }
+/** The file in the repository that an import means. Two kinds are not where the import says. */
+export async function importedFile(root, source, specifier) {
+  const named = path.posix.normalize(path.posix.join(path.posix.dirname(source), specifier));
+  const there = (relative) => stat(path.join(root, relative)).then(() => true, () => false);
+  if (await there(named)) return named;
+  // Built from the source beside it and not in the repository: what counts is the source.
+  if (named.endsWith(".transpiled.mjs")) return named.slice(0, -".transpiled.mjs".length);
+  // test-app-script.sh puts the shared helpers of scripts/test beside a live script when it runs.
+  const helper = `scripts/test/${path.posix.basename(named)}`;
+  if (source.includes("/tests/") && await there(helper)) return helper;
+  return named;
+}
 export function validatePlan(app, authored) {
   const findings = [];
   const inventory = authored.operationInventory;
@@ -64,6 +79,8 @@ export function validatePlan(app, authored) {
   const ids = jobs.map(job => job.id);
   if (!ids.length || ids.some(id => !identifier(id)) || new Set(ids).size !== ids.length) findings.push("Nonempty unique supported jobs required");
   for (const excluded of inventory?.unsupportedJobs || []) {
+    // Closed for a reason the code itself gives: auditApp proves it (lib/asked-and-closed-jobs.mjs).
+    if (Object.hasOwn(CLOSED_FOR, excluded.closed)) continue;
     if (!(excluded.nonJobCapability === true && excluded.semanticCapability === "app.menu.invoke")) findings.push(`Unsupported user operation: ${excluded.id}`);
   }
   const capabilities = new Set(jobs.map(job => job.execution?.reference));
@@ -126,13 +143,13 @@ export async function qualificationContext(appId, root = ROOT) {
   // Hash local import closure: model/shared-base changes invalidate evidence too.
   const hashes = {};
   for (const source of sources) {
-    if (sources.size > 512) { findings.push("Dependency closure exceeds 512 files"); break; }
+    if (sources.size > MOST_FILES) { findings.push(`Dependency closure exceeds ${MOST_FILES} files`); break; }
     try {
       const bytes = await readFile(await file(root, source));
       hashes[source] = digest(bytes);
       if (/\.[cm]?js$/u.test(source)) {
         for (const specifier of relativeImports(bytes.toString())) {
-          const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(source), specifier));
+          const dependency = await importedFile(root, source, specifier);
           if (/\.[cm]?js$/u.test(dependency)) sources.add(dependency);
         }
       }
@@ -144,6 +161,38 @@ export async function qualificationContext(appId, root = ROOT) {
   for (const source of authored.operationInventory?.reviewedSources || []) if (hashes[source.path] !== source.digest) findings.push(`Reviewed source stale: ${source.path}`);
   return { app, authored, findings, fingerprint: findings.some(item => item.startsWith("Qualification source invalid:") || item.startsWith("Dependency closure exceeds"))
     ? null : digest(JSON.stringify({ app, hashes: Object.entries(hashes).sort() })) };
+}
+/** How long a check may take: three minutes, or what it says; never over 30. */
+// A live check is a person's work with real clicks: it gets the whole half hour unless it says otherwise.
+export const checkTimeout = check => Math.min(30 * 60_000, Math.max(180_000, Number(check.timeoutMs) || (check.kind === "live" ? 30 * 60_000 : 0)));
+/** The last JSON object a live check printed, on one line or spread over several. Only an object that starts at the edge counts. */
+export function lastResult(stdout) {
+  const lines = stdout.trimEnd().split("\n");
+  for (let start = lines.length - 1; start >= 0; start--) {
+    if (!lines[start].startsWith("{")) continue;
+    const end = lines[start].trimEnd() === "{" ? lines.indexOf("}", start) : start;
+    if (end < 0) continue;
+    try { return JSON.parse(lines.slice(start, end + 1).join("\n")); } catch { /* not a result, look further up */ }
+  }
+  return undefined;
+}
+/** Runs one check of an app's plan and keeps its output: { record, live }. The one way a check is run, here and in test-apps-live.mjs. */
+export async function runCheck(root, appId, check, { instance, uid }) {
+  const argv = check.argv.map(arg => arg === "{instance}" ? instance : arg === "{uid}" ? uid : arg);
+  let stdout = "", stderr = "", code = 0;
+  try { ({ stdout, stderr } = await exec(argv[0], argv.slice(1), { cwd: root, timeout: checkTimeout(check), maxBuffer: 8 * 1024 * 1024, env: { ...process.env, NODE_TEST_CONTEXT: "" } })); }
+  catch (error) { stdout = error.stdout || ""; stderr = error.stderr || ""; code = error.code || 1; }
+  let live;
+  if (check.kind === "live") {
+    live = lastResult(stdout);
+  }
+  const skip = /# SKIP|# skipped [1-9]|\b[1-9]\d* skip\b/iu.test(`${stdout}\n${stderr}`);
+  const liveValid = check.kind !== "live" || ((live?.ok === true || live?.passed === true) && live.qualification?.cleanup === true && live.qualification?.exactTarget === true && check.jobs.every(job => live.qualification?.jobs?.includes(job)) && check.gates.every(gate => live.qualification?.gates?.includes(gate)));
+  // Private local evidence, never printed or placed in generated contracts.
+  // Preserve failures too, so diagnosis does not require repeating effects.
+  const retained = await retainCheckOutput(root, appId, check.id, stdout, stderr);
+  const record = { id: check.id, passed: code === 0 && !skip && liveValid, code, skipped: skip, ...retained, live: check.kind === "live" ? live?.qualification : undefined };
+  return { record, live };
 }
 export async function qualifyApp(appId, { root = ROOT, run = false, instance, uid, owner, requestId } = {}) {
   const before = await qualificationContext(appId, root);
@@ -160,20 +209,7 @@ export async function qualifyApp(appId, { root = ROOT, run = false, instance, ui
     }
     evidence = { schemaVersion: 1, appId, fingerprint: before.fingerprint, instance, uid, owner, requestId, at: new Date().toISOString(), checks: [] };
     for (const check of before.authored.qualification.checks) {
-      const argv = check.argv.map(arg => arg === "{instance}" ? instance : arg === "{uid}" ? uid : arg);
-      let stdout = "", stderr = "", code = 0;
-      try { ({ stdout, stderr } = await exec(argv[0], argv.slice(1), { cwd: root, timeout: 180000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, NODE_TEST_CONTEXT: "" } })); }
-      catch (error) { stdout = error.stdout || ""; stderr = error.stderr || ""; code = error.code || 1; }
-      let live;
-      if (check.kind === "live") {
-        for (const line of stdout.trim().split("\n").reverse()) { try { live = JSON.parse(line); break; } catch {} }
-      }
-      const skip = /# SKIP|# skipped [1-9]|\b[1-9]\d* skip\b/iu.test(`${stdout}\n${stderr}`);
-      const liveValid = check.kind !== "live" || ((live?.ok === true || live?.passed === true) && live.qualification?.cleanup === true && live.qualification?.exactTarget === true && check.jobs.every(job => live.qualification?.jobs?.includes(job)) && check.gates.every(gate => live.qualification?.gates?.includes(gate)));
-      // Private local evidence, never printed or placed in generated contracts.
-      // Preserve failures too, so diagnosis does not require repeating effects.
-      const retained = await retainCheckOutput(root, appId, check.id, stdout, stderr);
-      evidence.checks.push({ id: check.id, passed: code === 0 && !skip && liveValid, code, skipped: skip, ...retained, live: check.kind === "live" ? live?.qualification : undefined });
+      evidence.checks.push((await runCheck(root, appId, check, { instance, uid })).record);
       if (!evidence.checks.at(-1).passed) break;
     }
     const after = await qualificationContext(appId, root);

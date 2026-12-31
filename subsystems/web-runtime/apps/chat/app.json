@@ -11,12 +11,16 @@
     "im",
     "sms",
     "whatsapp",
-    "telegram",
     "messaging"
   ],
+  "searchWords": {
+    "es": ["mensajes", "mensajería", "conversaciones", "sms"],
+    "ar": ["رسائل", "الرسائل", "دردشة", "مراسلة", "محادثات"],
+    "ta": ["செய்திகள்", "உரையாடல்", "குறுஞ்செய்தி"],
+    "hi": ["संदेश", "मैसेज", "बातचीत"]
+  },
   "mimeTypes": [
-    "x-scheme-handler/whatsapp",
-    "x-scheme-handler/tg"
+    "x-scheme-handler/whatsapp"
   ],
   "agentCommandCategories": [
     "chat"

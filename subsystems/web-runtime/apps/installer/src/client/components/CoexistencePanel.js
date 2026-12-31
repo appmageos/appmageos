@@ -1,6 +1,7 @@
 import { escapeHtml } from "@appmage/app-sdk";
 import { gb } from "./format.js";
 import { t } from "./i18n.js";
+import { BITLOCKER_NOTICE } from "./ManualPartitionsPanel.js";
 
 // Mirrors the daemon's minimum (appmage-installerd.py): two
 // SYSTEM_SLOT_BYTES root slots (10 GiB each), two SYSTEM_SLOT_VERITY_BYTES
@@ -22,11 +23,23 @@ export const SHRINK_MIN_REMAINING_BYTES = 20 * 1024 ** 3;
 // shrink computed to land EXACTLY on the requested amount, with zero
 // slack, would always be rejected server-side by exactly this much.
 export const COEXIST_FREE_SPACE_MARGIN_BYTES = 64 * 1024 ** 2;
+/** A Windows drive locked with BitLocker stays, but its start-up checks notice the new menu. */
+export const hasBitLocker = disk => (disk?.children || []).some(child => String(child.fstype || "").toLowerCase() === "bitlocker");
+const bitLockerNotice = disk => (hasBitLocker(disk) ? `<div class="installer-notice warning" role="note" data-testid="installer-bitlocker"><i class="bi bi-key" aria-hidden="true"></i><p>${escapeHtml(BITLOCKER_NOTICE())}</p></div>` : "");
+/**
+ * What the installer service offers for this drive: the sizes it has tried with the rule that the plan and the
+ * installation place partitions by (appmage-installerd.py alongside_space()), each with the new size of the other
+ * system's partition. The size page shows only these. Without it (the drive is still being checked, so nothing can be
+ * chosen yet) the sums below only estimate the room.
+ */
+const offeredSpace = disk => disk?.alongside?.space || null;
 const SHRINKABLE_FSTYPES = new Set(["ntfs", "ext4", "ext3", "ext2", "btrfs"]);
 
 export function shrinkCandidates(disk) {
   const osPartitions = new Set((disk.detectedOperatingSystems || []).map(os => os.partition));
+  const offered = offeredSpace(disk);
   return (disk.children || [])
+    .filter(child => !offered || child.path === offered.partition)
     .filter(child => child.type === "part" && osPartitions.has(child.path) && SHRINKABLE_FSTYPES.has(String(child.fstype || "").toLowerCase()))
     .map(child => ({
       partition: child.path,
@@ -85,12 +98,46 @@ export function computeShrink(disk, useFreeSpaceBytes) {
 // every disk, visibly matching a live screenshot showing "24.5 GiB
 // available" when the real number was several GiB higher.
 export function maxAvailableBytes(disk) {
+  const offered = offeredSpace(disk);
+  if (offered) return offered.choices.at(-1)?.bytes ?? offered.roomBytes;
   const candidates = shrinkCandidates(disk);
   const maxFreedByShrink = candidates.reduce((max, c) => Math.max(max, c.sizeBytes - SHRINK_MIN_REMAINING_BYTES), 0);
   return Math.max(Number(disk.estimatedFreeBytes || 0), 0) + maxFreedByShrink;
 }
 
+/** The smallest and largest size the slider goes to, and its step. */
+function sliderRange(disk) {
+  const offered = offeredSpace(disk);
+  const max = roomForAppMageOS(disk);
+  if (offered?.choices.length) return { min: offered.choices[0].bytes, max, step: offered.stepBytes };
+  return { min: ROUGH_REQUIRED_BYTES, max: Math.max(max, ROUGH_REQUIRED_BYTES), step: 1024 ** 3 };
+}
+
+/** The most AppMageOS can get next to the other system. */
+export function roomForAppMageOS(disk) {
+  if (offeredSpace(disk)) return maxAvailableBytes(disk);
+  return Math.max(Math.floor(maxAvailableBytes(disk)) - COEXIST_FREE_SPACE_MARGIN_BYTES, 0);
+}
+
+/** The offered size nearest to BYTES, with the shrink it needs. */
+function strategyFor(disk, bytes) {
+  const offered = offeredSpace(disk);
+  if (!offered?.choices.length) return { useFreeSpaceBytes: bytes, shrink: computeShrink(disk, bytes) };
+  const choice = offered.choices.reduce((best, one) => (Math.abs(one.bytes - bytes) < Math.abs(best.bytes - bytes) ? one : best));
+  const partition = (disk.children || []).find(child => child.path === offered.partition);
+  return {
+    useFreeSpaceBytes: choice.bytes,
+    shrink: choice.toBytes ? { partition: offered.partition, fromBytesApprox: Number(partition?.size || 0), toBytes: choice.toBytes } : null
+  };
+}
+
 export function defaultStrategy(disk) {
+  const offered = offeredSpace(disk);
+  if (offered) {
+    // The most that leaves the other system as it is; else three times the minimum, like below.
+    const unchanged = offered.choices.filter(choice => !choice.toBytes).at(-1);
+    return strategyFor(disk, unchanged?.bytes ?? (offered.choices.length ? ROUGH_REQUIRED_BYTES * 3 : offered.roomBytes));
+  }
   // Never exceeds what's actually achievable (free space + best possible
   // shrink) -- proposing more would silently mislead the user, even
   // though the daemon would ultimately reject it too. Floors at the
@@ -179,25 +226,31 @@ function renderDiskUsageBar(disk, strategy) {
   </div>`;
 }
 
+const shrinkNoteText = (candidate, strategy) => (strategy.shrink
+  ? t("To make room, {partition} is made smaller, to {size}. Everything on it is kept.", { partition: candidate.label, size: gb(strategy.shrink.toBytes) })
+  : t("There is enough free space already, so {partition} is not changed. Moving the slider further right makes it smaller to give AppMageOS more room.", { partition: candidate.label }));
+
+// "Not touched" only while no partition of the other system is made smaller.
+const untouchedTitle = (system, strategy) => (strategy.shrink ? t("{system} will not be erased", { system }) : t("Your existing system is not touched"));
+const systemLabel = disk => (disk.detectedOperatingSystems || []).map(os => os.name).join(", ") || t("Your existing system");
+
 export function renderStrategyForm(disk, strategy) {
   const candidates = shrinkCandidates(disk);
-  const osLabel = (disk.detectedOperatingSystems || []).map(os => os.name).join(", ") || t("Your existing system");
-  const totalAvailable = Math.max(Math.floor(maxAvailableBytes(disk)) - COEXIST_FREE_SPACE_MARGIN_BYTES, 0);
-  const willShrink = Boolean(strategy.shrink);
-  return `<section class="installer-section installer-flow installer-coexist-strategy">
+  const osLabel = systemLabel(disk);
+  const totalAvailable = roomForAppMageOS(disk);
+  const { min, max, step } = sliderRange(disk);
+  return `<section class="installer-section installer-flow installer-coexist-strategy" data-human-only>
     <div><p class="installer-eyebrow">${t("DISK SPACE")}</p><h2>${t("How much space should AppMageOS use?")}</h2>
-    <p>${escapeHtml(t("{system} stays as it is. AppMageOS uses only the space you choose below.", { system: osLabel }))}</p></div>
+    <p>${escapeHtml(t("{system} will not be erased. AppMageOS uses only the space you choose below.", { system: osLabel }))}</p></div>
     ${renderDiskUsageBar(disk, strategy)}
     <div class="installer-coexist-slider">
       <label for="coexist-space-range"><span>${t("AppMageOS gets")}</span><strong data-coexist-space-value>${escapeHtml(gb(strategy.useFreeSpaceBytes))}</strong></label>
-      <input id="coexist-space-range" type="range" min="${ROUGH_REQUIRED_BYTES}" max="${Math.max(totalAvailable, ROUGH_REQUIRED_BYTES)}" step="${1024 ** 3}" value="${escapeHtml(strategy.useFreeSpaceBytes)}">
-      <div class="installer-coexist-slider-labels"><span>${escapeHtml(t("{size} minimum", { size: gb(ROUGH_REQUIRED_BYTES) }))}</span><span>${escapeHtml(candidates.length ? t("{size} available after resizing", { size: gb(totalAvailable) }) : t("{size} available", { size: gb(totalAvailable) }))}</span></div>
+      <input id="coexist-space-range" type="range" min="${escapeHtml(min)}" max="${escapeHtml(max)}" step="${escapeHtml(step)}" value="${escapeHtml(strategy.useFreeSpaceBytes)}">
+      <div class="installer-coexist-slider-labels"><span>${escapeHtml(t("{size} minimum", { size: gb(min) }))}</span><span>${escapeHtml(candidates.length ? t("{size} available after resizing", { size: gb(totalAvailable) }) : t("{size} available", { size: gb(totalAvailable) }))}</span></div>
     </div>
-    ${candidates.length ? `<p class="installer-coexist-shrink-note" data-shrink-note>${willShrink
-        ? escapeHtml(t("To make room, {partition} is made smaller, to {size}. Everything on it is kept.", { partition: candidates[0].label, size: gb(strategy.shrink.toBytes) }))
-        : escapeHtml(t("There is enough free space already, so {partition} is not changed. Moving the slider further right makes it smaller to give AppMageOS more room.", { partition: candidates[0].label }))
-      }</p>` : ""}
-    <div class="installer-notice"><i class="bi bi-shield-check"></i><div><strong>${t("Your existing system is not touched")}</strong><p>${candidates.length ? t("Only the space you choose above is used. If a partition is made smaller, everything on it is kept. Everything else on this drive stays as it is.") : t("Only the space you choose above is used. Everything else on this drive stays as it is.")}</p></div></div>
+    ${candidates.length ? `<p class="installer-coexist-shrink-note" data-shrink-note>${escapeHtml(shrinkNoteText(candidates[0], strategy))}</p>` : ""}
+    <div class="installer-notice"><i class="bi bi-shield-check"></i><div><strong data-untouched-title>${escapeHtml(untouchedTitle(osLabel, strategy))}</strong><p>${candidates.length ? t("Only the space you choose above is used. If a partition is made smaller, everything on it is kept. Everything else on this drive stays as it is.") : t("Only the space you choose above is used. Everything else on this drive stays as it is.")}</p></div></div>
+    ${bitLockerNotice(disk)}
   </section>`;
 }
 
@@ -220,15 +273,17 @@ function refreshUsageBar(root, disk, strategy) {
 export function attachStrategyEvents(root, disk, strategy, onChange) {
   const range = root.querySelector("#coexist-space-range");
   range?.addEventListener("input", () => {
-    strategy.useFreeSpaceBytes = clampBytes(range.value, ROUGH_REQUIRED_BYTES, Number(range.max));
-    strategy.shrink = computeShrink(disk, strategy.useFreeSpaceBytes);
+    Object.assign(strategy, strategyFor(disk, clampBytes(range.value, sliderRange(disk).min, Number(range.max))));
     root.querySelector("[data-coexist-space-value]").textContent = gb(strategy.useFreeSpaceBytes);
     refreshUsageBar(root, disk, strategy);
-    // The shrink note's own wording (whether a shrink happens at all,
-    // and the resulting size) depends on the same derived state, so a
-    // full re-render is simplest and cheap enough for a slider drag.
-    onChange();
+    // Only the words change while the slider moves: drawing the page again would replace the
+    // slider under the pointer, and the drag would end at its first step.
+    const note = root.querySelector("[data-shrink-note]");
+    if (note) note.textContent = shrinkNoteText(shrinkCandidates(disk)[0], strategy);
+    const title = root.querySelector("[data-untouched-title]");
+    if (title) title.textContent = untouchedTitle(systemLabel(disk), strategy);
   });
+  range?.addEventListener("change", () => onChange());
 }
 
 // Review's details for installing alongside. No acknowledgement checkbox: the
@@ -246,6 +301,7 @@ export function renderReview(disk, plan) {
       <div><i class="bi bi-check2"></i><span>${escapeHtml(t("Make a {size} space for your files and apps", { size: gb(varChange.sizeBytes) }))}</span></div>
       <div><i class="bi bi-check2"></i><span>${escapeHtml(t("Add AppMageOS to the start-up menu. {system} stays there too.", { system: (disk.detectedOperatingSystems || []).map(os => os.name).join(", ") }))}</span></div>
     </div>
+    ${bitLockerNotice(disk)}
   </section>`;
 }
 
@@ -255,8 +311,8 @@ export function renderReview(disk, plan) {
 // install's /home, app state, etc.) gets wiped or reused as-is.
 export function renderReinstallModeChoice(disk, mode) {
   const osName = escapeHtml((disk.detectedOperatingSystems || []).find(os => os.name === "AppMageOS")?.name || "AppMageOS");
-  return `<section class="installer-section installer-reinstall-mode">
-    <h2>${t("Reinstall")} ${osName}</h2>
+  return `<section class="installer-section installer-reinstall-mode" data-human-only>
+    <h2>${t("Reinstall")} <span data-i18n-skip>${osName}</span></h2>
     <p>${t("An existing AppMageOS install was found on this drive. Choose what happens to its data.")}</p>
     <label class="installer-reinstall-option">
       <input type="radio" name="reinstall-mode" value="retain" ${mode === "retain" ? "checked" : ""}>

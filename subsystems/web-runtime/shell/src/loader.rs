@@ -40,10 +40,6 @@ impl ShellLoader {
 
         // 2. Spinner + Label layer: centered horizontally at Y = 70%
         let spinner_box = GtkBox::new(Orientation::Vertical, 16);
-        spinner_box.set_halign(Align::Center);
-        spinner_box.set_valign(Align::Start);
-        let spinner_top_margin = ((screen_height as f64 * 0.70) as i32 - 24).max(100);
-        spinner_box.set_margin_top(spinner_top_margin);
 
         let spinner = Spinner::new();
         spinner.set_halign(Align::Center);
@@ -84,10 +80,6 @@ impl ShellLoader {
 
         // 3. Logo layer: anchored at bottom center with 5% bottom margin (Y ≈ 94-95%)
         let logo_box = GtkBox::new(Orientation::Vertical, 0);
-        logo_box.set_halign(Align::Center);
-        logo_box.set_valign(Align::End);
-        let logo_bottom_margin = ((screen_height as f64 * 0.05) as i32).max(25);
-        logo_box.set_margin_bottom(logo_bottom_margin);
 
         let logo = Picture::for_filename(WATERMARK_PATH);
         logo.set_can_shrink(false);
@@ -97,6 +89,28 @@ impl ShellLoader {
 
         logo_box.append(&logo);
         container.add_overlay(&logo_box);
+
+        // Placed from the height the window has now, at every layout. The height known when the
+        // loader is made can be that of another scale: at 1080 lines with 125 % the page has 864,
+        // and margins counted from 1080 put the text on the logo.
+        let placed_logo = logo_box.clone();
+        container.connect_get_child_position(move |overlay, child| {
+            let (width, height) = (overlay.width(), overlay.height());
+            let natural = |widget: &gtk4::Widget| {
+                let wide = widget.measure(Orientation::Horizontal, -1).1.min(width.max(1));
+                (wide, widget.measure(Orientation::Vertical, wide).1)
+            };
+            let (wide, high) = natural(child);
+            let logo_high = natural(placed_logo.upcast_ref()).1;
+            let is_logo = child == placed_logo.upcast_ref::<gtk4::Widget>();
+            let (spinner_top, logo_top) = layer_tops(height, if is_logo { 0 } else { high }, logo_high);
+            Some(gtk4::gdk::Rectangle::new(
+                (width - wide) / 2,
+                if is_logo { logo_top } else { spinner_top },
+                wide,
+                high,
+            ))
+        });
 
         // The layers above are positioned from the window's allocation, and a
         // layer-shell window's first frames can be laid out before the
@@ -196,18 +210,28 @@ impl ShellLoader {
 
 /// Reveal the loader once its allocation is (nearly) the full screen height
 /// and the surface has been at its monitor's scale for `SCALE_SETTLE_US`, or
-/// after `REVEAL_FALLBACK_US` whatever the state. Times are frame-clock µs.
+/// after `REVEAL_FALLBACK_US` once it has any height at all. Times are frame-clock µs.
 const SCALE_SETTLE_US: i64 = 300_000;
 const REVEAL_FALLBACK_US: i64 = 1_200_000;
 
 fn loader_reveal_ready(allocated_height: i32, screen_height: i32, settled_us: i64, elapsed_us: i64) -> bool {
     let full = allocated_height > 0 && allocated_height * 10 >= screen_height.max(1) * 9;
-    (full && settled_us >= SCALE_SETTLE_US) || elapsed_us >= REVEAL_FALLBACK_US
+    (full && settled_us >= SCALE_SETTLE_US) || (allocated_height > 0 && elapsed_us >= REVEAL_FALLBACK_US)
 }
+
+/// The top edges of the spinner layer (its spinner centred at 70 % of the height) and of the logo
+/// (5 % above the bottom). The spinner layer moves up when it would reach into the logo.
+fn layer_tops(height: i32, spinner_layer_height: i32, logo_height: i32) -> (i32, i32) {
+    let logo_top = (height - (height / 20).max(25) - logo_height).max(0);
+    let wanted = (height * 7 / 10 - 24).max(100);
+    (wanted.min(logo_top - LAYER_GAP - spinner_layer_height).max(0), logo_top)
+}
+
+const LAYER_GAP: i32 = 16;
 
 #[cfg(test)]
 mod reveal_tests {
-    use super::loader_reveal_ready;
+    use super::{layer_tops, loader_reveal_ready, LAYER_GAP, WATERMARK_HEIGHT};
 
     #[test]
     fn waits_for_full_height() {
@@ -228,6 +252,25 @@ mod reveal_tests {
     #[test]
     fn falls_back_after_timeout() {
         assert!(loader_reveal_ready(480, 1080, 0, 1_200_000));
+    }
+
+    #[test]
+    fn never_shows_layers_that_have_no_place_yet() {
+        assert!(!loader_reveal_ready(0, 1080, 0, 3_052_000));
+    }
+
+    #[test]
+    fn the_text_never_reaches_the_logo() {
+        // 1080 lines at 100, 125, 140 and 150 %, 2160 at 200 %; with one line of text, and with the
+        // two lines and buttons of an error.
+        for height in [1080, 864, 768, 720, 1080 * 2 / 2] {
+            for layer in [84, 150] {
+                let (spinner, logo) = layer_tops(height, layer, WATERMARK_HEIGHT);
+                assert!(spinner + layer + LAYER_GAP <= logo, "{height}: {spinner} + {layer} reaches {logo}");
+                assert!(logo + WATERMARK_HEIGHT <= height);
+            }
+        }
+        assert_eq!(layer_tops(1080, 84, WATERMARK_HEIGHT), (732, 946));
     }
 }
 

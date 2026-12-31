@@ -152,6 +152,7 @@ test("an inode that already has setuid, setgid or sticky is refused and keeps ev
 // ---- the real panel code on a small DOM stand in: behavior, not source text ------------------------------------------------------------
 class FakeNode {
   constructor(tag, className = "", text = "") { this.tag = tag; this.className = className; this.textContent = text; this.children = []; this.listeners = {}; this.style = {}; this.dataset = {}; }
+  setAttribute(name, value) { (this.attributes ||= {})[name] = String(value); }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(node) { this.children.push(node); return node; }
   replaceChildren(...nodes) { this.children = [...nodes]; }
@@ -180,6 +181,7 @@ test("the panel shows an ordinary entry editable and an entry with special bits 
   const checks = normal.nodes.filter(node => /ofm-perm-check/u.test(node.className));
   const octal = normal.nodes.find(node => /ofm-prop-octal/u.test(node.className));
   assert.equal(checks.length, 9);
+  assert.equal(checks[0].attributes["aria-label"], "Owner: Read", "each box says whose right it is");
   assert.ok(checks.every(node => node.disabled !== true) && octal.disabled !== true && octal.value === "644");
   // an invalid or four digit entry is reset and nothing is sent
   octal.value = "4755"; octal.fire("change");

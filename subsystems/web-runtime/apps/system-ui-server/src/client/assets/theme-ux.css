@@ -234,7 +234,7 @@
 .os-launcher-file:hover { background: var(--os-surface-hover, rgba(127, 127, 127, 0.12)); }
 .os-launcher-file:active { transform: scale(0.98); background: var(--os-surface-active, rgba(127, 127, 127, 0.2)); }
 .os-launcher-file:focus-visible { outline: 2px solid var(--os-accent-default, #3b82f6); outline-offset: -2px; background: var(--os-surface-hover, rgba(127, 127, 127, 0.12)); }
-.os-launcher-file-icon { flex: none; font-size: 26px; line-height: 1; color: var(--os-accent-default, #3b82f6); }
+.os-launcher-file-icon { flex: none; font-size: calc(var(--os-text-base, 14px) * 1.86); line-height: 1; color: var(--os-accent-default, #3b82f6); }
 .os-launcher-file-icon.bi-file-earmark-pdf-fill { color: #e5484d; }
 .os-launcher-file-icon.bi-file-earmark-word-fill { color: #2b7cd3; }
 .os-launcher-file-icon.bi-file-earmark-excel-fill, .os-launcher-file-icon.bi-file-earmark-spreadsheet-fill { color: #1f9d55; }

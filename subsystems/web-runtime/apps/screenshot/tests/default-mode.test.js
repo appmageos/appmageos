@@ -42,5 +42,11 @@ test("only an explicit mode pick saves the mode; dragging the area or switching 
   tool.model.setRegion({ x: 20, y: 20, width: 200, height: 100, target: TARGET }); // debounced into the same save
   await new Promise(resolve => setTimeout(resolve, 450));
   assert.equal(saved.at(-1).mode, "window");
+  const before = saved.length;
+  tool.model.setRegion({ x: 20, y: 20, width: 300, height: 100, target: TARGET });
+  tool.deactivate();
+  assert.deepEqual([saved.length, saved.at(-1).region?.width], [before + 1, 300], "closing the tool doesn't lose the last area");
+  await new Promise(resolve => setTimeout(resolve, 450));
+  assert.equal(saved.length, before + 1, "sent once");
   tool.destroy();
 }));

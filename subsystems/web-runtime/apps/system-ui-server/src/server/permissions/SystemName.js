@@ -10,3 +10,10 @@ export function readsAsSystem(name) {
 
 /** Line breaks, control characters and direction overrides: with them a name can show as another one. */
 export const HIDDEN_IN_NAMES = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+
+/** An app's own words inside a question of the system: one short line, without characters that hide or reorder it. */
+export function shortAppText(text, max = 60) {
+  const line = String(text ?? "").replace(/[\p{Cc}\u2028\u2029\s]+/gu, " ").replace(/[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu, "").trim();
+  const signs = Array.from(line);
+  return signs.length > max ? `${signs.slice(0, max - 1).join("").trimEnd()}…` : line;
+}

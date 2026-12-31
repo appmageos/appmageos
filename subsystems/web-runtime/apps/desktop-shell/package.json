@@ -11,6 +11,6 @@
     "three": "0.180.0"
   },
   "scripts": {
-    "test": "node --test --test-concurrency=1 tests/*.test.js"
+    "test": "node --import ../../../../scripts/lib/test-home-preload.mjs --test --test-concurrency=1 tests/*.test.js"
   }
 }

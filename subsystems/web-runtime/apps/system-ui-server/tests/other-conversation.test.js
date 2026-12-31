@@ -12,6 +12,9 @@ import { HANDS_OVER } from "../src/server/ai/permissions/OtherConversation.js";
 import { CLI_GROUPS } from "../src/server/ai/commands/cli/groups.js";
 import { rpcMethodsOf } from "../src/server/ai/commands/cli/CliGroup.js";
 import { BUILT_IN_PROFILES } from "../src/server/ai/permissions/PermissionProfiles.js";
+import { AgentTriggerRunner } from "../src/server/ai/triggers/AgentTriggerRunner.js";
+import { SubAgentManager } from "../src/server/ai/subagents/SubAgentManager.js";
+import { AgentTriggerStore } from "../src/server/ai/triggers/AgentTriggerStore.js";
 import { ThreadPermissionStore } from "../src/server/ai/permissions/ThreadPermissionStore.js";
 import { AgentCatalogue } from "../src/server/ai/catalogue/AgentCatalogue.js";
 import { createCommandRegistry } from "../src/server/ai/commands/index.js";
@@ -47,11 +50,11 @@ const SEND = {
   "rpc by title": rpc("WorkflowRpc.sendToThread", { title: "Garden jobs", text: "x" }),
   line: shell("os-cfg thread send garden x"),
   "line by title": shell("os-cfg thread send --title 'Garden jobs'"),
+  "line by title, with the text": shell("os-cfg thread send --title 'Garden jobs' 'Water them'"),
   "line with both": shell("os-cfg thread send --title Other garden x"),
   "rpc line": shell(`os-cfg rpc call WorkflowRpc.sendToThread '{"threadId":"garden","text":"x"}'`),
   "line beside another": shell("true && os-cfg thread send garden x"),
   "line outside the sandbox": shell("os-cfg thread send garden x", { unsandboxed: true }),
-  "wake-up": ["manage_triggers", { action: "create", type: "schedule", inSeconds: 60, instruction: "x", targetThreadId: "garden" }],
   voice: ["os_semantic_ui", { kind: "command", id: "agent.voice.send", target: { appId: "org.appmage.Agent" }, value: { text: "x" } }],
 };
 const START = { rpc: rpc("WorkflowRpc.newThread", { title: "a", agenda: "b" }), line: shell("os-cfg thread new --title a --agenda b") };
@@ -100,10 +103,12 @@ test("a script in the sandbox and a CLI runtime don't pass either", async () => 
     for (const argv of [["thread", "send", "garden", "x"], ["thread", "new", "--title", "a", "--agenda", "b"], ["rpc", "call", "WorkflowRpc.sendToThread", '{"threadId":"garden","text":"x"}']]) {
       assert.equal((await loop.toolRegistry._authorizeSandboxOsCfg("t", argv)).ok, false, `${argv.join(" ")}, ${profile.id}`);
     }
-    const service = new AgentPermissionService({ getService: async () => null }, { policyOf: async () => ({ osCfg: "auto", shell: "auto", triggers: "auto", profile }), homeOf: () => HOME });
+    const service = new AgentPermissionService({ getService: async () => null }, { policyOf: async () => ({ osCfg: "auto", shell: "auto", triggers: "auto", profile }), homeOf: () => HOME, titleOf: async () => "Garden jobs" });
     for (const way of ["rpc", "line"]) {
       const [toolName, args] = SEND[way];
-      assert.notEqual((await service.evaluatePermissionRequest({ threadId: "t", toolName, args })).decision, "auto", `${way}, ${profile.id}`);
+      const found = await service.evaluatePermissionRequest({ threadId: "t", toolName, args });
+      assert.notEqual(found.decision, "auto", `${way}, ${profile.id}`);
+      if (found.decision === "approval") assert.match(found.reason, /"Garden jobs"/u, "the question says why and names it");
     }
   }
 });
@@ -122,7 +127,7 @@ function services(t) {
   const store = new ThreadPermissionStore(dir), started = [], global = { shell: "approval", osCfg: "approval" };
   const agent = Object.assign(Object.create(AIAgentService.prototype), {
     permissionPolicyStore: { read: async () => ({ ...global }) }, _threadPermissionStoreForCurrentUser: () => store,
-    _profileStoreForCurrentUser: () => ({ getDefault: async () => BUILT_IN_PROFILES.find((profile) => profile.id === "developer") }),
+    _profileStoreForCurrentUser: () => ({ getDefault: async () => BUILT_IN_PROFILES.find((profile) => profile.id === "developer"), get: async (id) => BUILT_IN_PROFILES.find((profile) => profile.id === id) || null }),
     getAgentConfig: async () => ({}), _runAsOwner: (fn) => fn(), _storeForCurrentUser: () => ({ setTitle: async () => {} }),
     converse: async (threadId) => { started.push({ threadId, ...(await store.getProfileState(threadId)), overrides: await store.getOverrides(threadId) }); },
   });
@@ -132,7 +137,7 @@ function services(t) {
     for (let at = 0; result.ok && started.length === had && at < 200; at += 1) await new Promise((resolve) => setTimeout(resolve, 5));
     return result;
   };
-  return { store, started, newThread };
+  return { agent, store, started, newThread, dir };
 }
 
 test("a new conversation has the permissions of the one that starts it", async (t) => {
@@ -167,6 +172,34 @@ test("every os-cfg command that hands work to a conversation is in the list", as
   assert.deepEqual(found.sort(), Object.keys(HANDS_OVER).filter((id) => id.startsWith("cli:")).sort());
 });
 
+test("a wake-up is made for this conversation or a new one, never for some other", async () => {
+  const loop = newLoop(), made = [];
+  loop.toolRegistry.appServer.getService = async () => ({ createTrigger: async (trigger) => { made.push(trigger.targetThreadId); return trigger; } });
+  const wake = (targetThreadId) => ["manage_triggers", { action: "create", type: "schedule", inSeconds: 60, instruction: "x", ...(targetThreadId ? { targetThreadId } : {}) }];
+  for (const profile of PROFILES) for (const mode of MODES) assert.equal((await decide(loop, ...wake("garden"), profile, mode)).decision, "deny", `${profile.id}, ${mode}`);
+  assert.match((await loop.toolRegistry.execute(...wake("garden"), { threadId: "t" })).error, /this conversation, or in a new one/u);
+  for (const target of [undefined, "t", "new"]) {
+    assert.notEqual((await decide(loop, ...wake(target), BUILT_IN_PROFILES[0], "assisted")).decision, "deny");
+    await loop.toolRegistry.execute(...wake(target), { threadId: "t" });
+  }
+  assert.deepEqual(made, ["t", "t", null]);
+});
+
+test("a wake-up saved before for another conversation runs in a new one, with its maker's permissions and never in Auto", async (t) => {
+  const { agent, store, started, dir } = services(t);
+  const triggers = new AgentTriggerStore(path.join(dir, "wake"));
+  await store.setProfileState("maker", { profile: BUILT_IN_PROFILES.find((profile) => profile.id === "read-only"), mode: "auto" });
+  const due = { type: "schedule", config: { atISO: new Date(Date.now() - 1000).toISOString() }, instruction: "x" };
+  await triggers.create({ ...due, createdByThreadId: "maker", targetThreadId: "garden" });
+  await triggers.create({ ...due, createdByThreadId: "maker", targetThreadId: "maker" });
+  const runner = new AgentTriggerRunner({ appServer: { io: { on() {}, off() {} }, getService: async () => null }, agentService: agent, store: triggers, log: quiet });
+  await runner._sweep();
+  for (let at = 0; started.length < 2 && at < 200; at += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  runner.stop?.();
+  assert.deepEqual(Object.fromEntries(started.map(({ threadId, profile, mode }) => [threadId.startsWith("trigger-") ? "new" : threadId, [profile?.id, mode]])),
+    { new: ["read-only", "assisted"], maker: ["read-only", "auto"] });
+});
+
 // Every place that starts a turn. A new one is judged here: can the Assistant reach it, and with whose permissions?
 const STARTS_TURNS = {
   "services/OsWorkflowService.js": 2,         // in OtherConversation.js
@@ -185,4 +218,42 @@ test("every place that starts a turn is known here", () => {
     if (count) found[name] = count;
   }
   assert.deepEqual(found, STARTS_TURNS);
+});
+
+test("deleting a conversation ends the Assistant's own wake-ups there and in its sub-agents, and no others", async (t) => {
+  const { agent, store, started, dir } = services(t);
+  const subAgents = new SubAgentManager({ userConfigDir: dir, host: {}, file: path.join(dir, "subagents.json") });
+  await subAgents._mutate((agents) => agents.push(
+    { id: "a", parentThreadId: "maker", childThreadId: "sub-a", status: "closed", events: [] },
+    { id: "b", parentThreadId: "sub-a", childThreadId: "sub-b", status: "closed", events: [] },
+    { id: "c", parentThreadId: "garden", childThreadId: "sub-c", status: "closed", events: [] }));
+  const triggers = new AgentTriggerStore(path.join(dir, "wake"));
+  const kept = [];
+  let failing = false;
+  Object.assign(agent, {
+    triggerStore: triggers, _subAgents: () => subAgents, log: quiet, toolLoop: {}, _activeControllers: new Map(), _endWork: async () => {}, _stopVoiceCalls: async () => {}, _forgetTraces: async () => {}, appServer: { io: { emit() {} } }, identity: { requireCurrentUser: () => ({}) }, osConfig: { getCurrentUserConfigDir: () => dir },
+    _storeForCurrentUser: () => ({ setTitle: async () => {}, deleteThread: async (id) => { kept.push(id); } }),
+  });
+  agent.triggerRunner = new AgentTriggerRunner({ appServer: { io: { on() {}, off() {} }, getService: async () => null }, agentService: agent, store: triggers, log: quiet });
+  const due = { type: "schedule", config: { atISO: new Date(Date.now() - 1000).toISOString() } };
+  const add = (instruction, createdByThreadId, targetThreadId, setUpWords = "") => triggers.create({ ...due, instruction, createdByThreadId, targetThreadId, setUpWords });
+  await add("here", "maker", "maker"); await add("in a new one", "maker", null); await add("sub-agent", "sub-a", "sub-a");
+  await add("its sub-agent", "sub-b", null); await add("asked for in a sub-agent", "sub-b", "sub-b", "Every morning"); await add("no maker", null, "maker");
+  await add("other", "garden", "garden"); await add("other's sub-agent", "sub-c", "sub-c"); await add("timer", null, null); await add("another's for this one", "garden", "maker");
+  await store.setProfileState("maker", { profile: BUILT_IN_PROFILES.find((profile) => profile.id === "read-only"), mode: "assisted" });
+
+  const write = triggers._writeAll;
+  triggers._writeAll = async (...args) => { if (failing) throw new Error("disk full"); return write.apply(triggers, args); };
+  failing = true;
+  await assert.rejects(agent.deleteThread("maker"), /disk full/u);
+  assert.deepEqual([kept, (await store.getProfileState("maker")).profile?.id], [[], "read-only"], "nothing is deleted when they can't be cancelled");
+  failing = false;
+
+  assert.deepEqual(await agent.deleteThread("maker"), { success: true });
+  assert.deepEqual((await triggers.list()).map((one) => one.instruction), ["asked for in a sub-agent", "other", "other's sub-agent", "timer", "another's for this one"]);
+  await agent.triggerRunner._sweep();
+  for (let at = 0; started.length < 5 && at < 200; at += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  agent.triggerRunner.stop();
+  assert.equal(started.length, 5);
+  assert.ok(!started.some(({ threadId }) => ["maker", "sub-a", "sub-b"].includes(threadId)), "the deleted conversation doesn't come back");
 });

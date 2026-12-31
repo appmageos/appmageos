@@ -6,6 +6,8 @@
 
 // A collapsible row like Settings › AI Agent; the field and Save are its detail.
 import { escapeHtml } from "@appmage/app-sdk";
+import { cardProblemHtml } from "./helpers/panelProblems.js";
+import { inWords } from "./helpers/problemWords.js";
 import { accordionRowHtml, bindAccordion, OpenRows } from "./helpers/settingsAccordion.js";
 
 const MIN = 2;
@@ -33,9 +35,12 @@ export default class StorePublisherNameCard {
   }
 
   async load() {
-    try { this.status = await this.rpc("status"); } catch (err) {
+    try {
+      this.status = await this.rpc("status");
+      if (this.status?.ok === false) throw Object.assign(new Error(this.status.error || "Refused"), { code: this.status.code });
+    } catch (err) {
       this.log.warn("Store account status failed:", err?.message || err);
-      this.status = null;
+      this.status = { unread: true };
     }
   }
 
@@ -48,6 +53,11 @@ export default class StorePublisherNameCard {
   paint() {
     if (!this.host) return;
     const s = this.status;
+    if (s?.unread) {
+      this.host.innerHTML = cardProblemHtml(this.t("Your name in the Store couldn't be read."), this.t("Try again"));
+      this.host.querySelector?.('[data-action="retry-card"]')?.addEventListener("click", async () => { await this.load(); this.paint(); });
+      return;
+    }
     if (!s?.signedIn || !s.publisher?.publisherId) { this.host.innerHTML = ""; return; }
     const name = this.currentName();
     const busy = this.busy ? "disabled" : "";
@@ -91,11 +101,11 @@ export default class StorePublisherNameCard {
     this.error = "";
     this.paint();
     try {
-      this.status = await this.rpc("setPublisherName", { displayName });
+      this.status = await inWords(this, this.log, () => this.rpc("setPublisherName", { displayName }), "The name could not be saved.");
       this.notice = this.t("Saved. The Store shows {name} on your apps.", { name: this.currentName() || displayName });
       return true;
     } catch (err) {
-      this.error = err?.message || this.t("The name could not be saved.");
+      this.error = err.message;
       return false;
     } finally {
       this.busy = false;

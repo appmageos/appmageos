@@ -2,7 +2,7 @@
 // tooling (appmage-remote-sessionctl) discovers the user's compositor and imports it into the
 // user manager — that pointed xdg-desktop-portal-wlr at Studio's invisible display.
 import { test, expect } from "bun:test";
-import { mkdtemp, readdir, rm, writeFile, chmod, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile, chmod, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HeadlessDisplay } from "../src/server/render/HeadlessDisplay.js";
@@ -40,4 +40,37 @@ test("the headless display binds its socket in a private directory, not beside t
     await rm(runtimeDir, { recursive: true, force: true });
     await rm(bin, { recursive: true, force: true });
   }
+});
+
+// As wayfire logs it; without 3D the card refuses the compositor's buffers and no frame is ever shown.
+const withCard = (card) => `#!/usr/bin/env bun
+import net from "node:net";
+import path from "node:path";
+import { appendFileSync } from "node:fs";
+const renderer = process.env.WLR_RENDERER ?? "gles2";
+appendFileSync(path.join(import.meta.dir, "started"), renderer + "\\n");
+if (renderer === "gles2") console.log("[render/gles2/renderer.c:541] GL renderer: ${card}" + "\\n" + "x".repeat(9000));
+net.createServer().listen(path.join(process.env.XDG_RUNTIME_DIR, "wayland-7"), () => console.log("Using socket name wayland-7"));
+process.on("SIGTERM", () => process.exit(0));
+`;
+
+test("with a 3D card the display uses it, without one it draws without OpenGL, and knows that the next time", async () => {
+  const runtimeDir = await mkdtemp(path.join(os.tmpdir(), "studio-runtime-"));
+  const started = async card => {
+    const bin = await mkdtemp(path.join(os.tmpdir(), "studio-fake-wayfire-"));
+    const wayfire = path.join(bin, "wayfire");
+    await writeFile(wayfire, withCard(card), { mode: 0o755 });
+    const display = new HeadlessDisplay({ width: 64, height: 64, runtimeDir, wayfire, startTimeoutMs: 10000 });
+    try {
+      await display.start();
+      expect((await stat(display.socket)).isSocket()).toBe(true);
+      return (await readFile(path.join(bin, "started"), "utf8")).trim().split("\n");
+    } finally { await display.stop(); await rm(bin, { recursive: true, force: true }); }
+  };
+  try {
+    expect(await started("Mesa Intel(R) Graphics")).toEqual(["gles2"]);
+    expect(await started("llvmpipe (LLVM 23.1.5, 256 bits)")).toEqual(["gles2", "pixman"]);
+    expect(await started("llvmpipe (LLVM 23.1.5, 256 bits)")).toEqual(["pixman"]);
+    expect(await readdir(runtimeDir)).toEqual([]);
+  } finally { await rm(runtimeDir, { recursive: true, force: true }); }
 });

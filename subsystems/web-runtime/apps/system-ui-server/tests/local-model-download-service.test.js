@@ -7,7 +7,7 @@ import { LOCAL_MODEL_CATALOG, getCatalogEntry } from "../src/server/ai/LocalMode
 /** A fake DownloadManager D-Bus client: each created job immediately reports the scripted state
  * sequence on successive .get() calls (default: one "running" tick then "succeeded"), so tests
  * exercise the real polling loop without a live D-Bus daemon or real network. */
-function makeFakeRoot1({ stateSequence = ["running", "succeeded"], failWith = null, installWith = null, removeWith = null } = {}) {
+function makeFakeRoot1({ stateSequence = ["running", "succeeded"], failWith = null, installWith = null, removeWith = null, namesPath = true } = {}) {
   const createdJobs = [];
   const installs = [];
   const removed = [];
@@ -28,8 +28,7 @@ function makeFakeRoot1({ stateSequence = ["running", "succeeded"], failWith = nu
       const tick = ticksByJob.get(jobId) ?? 0;
       ticksByJob.set(jobId, tick + 1);
       const state = stateSequence[Math.min(tick, stateSequence.length - 1)];
-      return { ok: true, job: { jobId, state, progress: tick === 0 ? 0 : 100, reason: state === "failed" ? "simulated failure" : null,
-        path: `/var/cache/appmage/downloads/ai-models/u1000/${createdJobs.find((job) => job.jobId === jobId)?.spec.artifact}` } }; // where Root1 says it is
+      return { ok: true, job: { jobId, state, progress: tick === 0 ? 0 : 100, reason: state === "failed" ? "simulated failure" : null, ...(namesPath ? { path: `/var/cache/appmage/downloads/ai-models/u1000/${createdJobs.find((job) => job.jobId === jobId)?.spec.artifact}` } : {}) } };
     },
   };
 }
@@ -99,6 +98,13 @@ describe("LocalModelDownloadService.downloadEntry", () => {
     expect(progressTicks.at(-1).percent).toBe(100);
   });
 
+  test("a Root1 of 0.3.0 names no path: its one folder is used", async () => {
+    const root1 = makeFakeRoot1({ namesPath: false });
+    const entry = getCatalogEntry("qwen3-0.6b");
+    await new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 }).downloadEntry(entry, entry.variants[0]);
+    expect(root1.installs).toEqual([{ name: "llm/qwen3-0.6b/Qwen3-0.6B-Q4_K_M.gguf", path: "/var/cache/appmage/downloads/ai-models/qwen3-0.6b/Qwen3-0.6B-Q4_K_M.gguf" }]);
+  });
+
   test("each file is asked for and installed with the hash the catalogue lists", async () => {
     const root1 = makeFakeRoot1();
     const service = new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 });
@@ -119,7 +125,6 @@ describe("LocalModelDownloadService.downloadEntry", () => {
 
   test("every model the catalogue offers names the hash of each file, and its revision", () => {
     for (const entry of LOCAL_MODEL_CATALOG) for (const variant of entry.variants) {
-      if (variant.unpublished) continue;
       for (const file of LocalModelDownloadService.filesForVariant(variant)) {
         expect(`${entry.id} ${file.fileName} ${file.sha256}`).toMatch(/ [0-9a-f]{64}$/u);
         if (!file.downloadUrl) expect(`${entry.id} ${file.hfRevision}`).toMatch(/ [0-9a-f]{40}$/u);
@@ -185,4 +190,25 @@ describe("LocalModelDownloadService.downloadEntry", () => {
     await expect(service.downloadEntry({ id: "broken", kind: "llm" }, {})).rejects.toThrow(/no downloadable files/);
     expect(root1.createdJobs.length).toBe(0);
   });
+});
+
+test("a model that is no longer offered is never fetched", async () => {
+  const root1 = makeFakeRoot1();
+  const entry = getCatalogEntry("piper-en-single");
+  await expect(new LocalModelDownloadService(null, { root1Client: root1, pollIntervalMs: 1 }).downloadEntry(entry, entry.variants[0])).rejects.toMatchObject({ code: "not-found" });
+  expect(root1.createdJobs).toEqual([]);
+});
+
+test("bundled English speech has a fixed source, revision, length and digest for every file", () => {
+  for (const id of ["moonshine-streaming-small", "phonon-31m-en"]) {
+    const entry = getCatalogEntry(id);
+    expect(entry.bundled).toBe(true);
+    const variant = entry.variants[0];
+    const files = LocalModelDownloadService.filesForVariant(variant);
+    expect(files.reduce((sum, file) => sum + file.bytes, 0)).toBe(variant.downloadBytes);
+    for (const file of files) {
+      expect(file.sha256).toMatch(/^[a-f0-9]{64}$/u);
+      expect(resolveDownloadSource(file)[0]).toMatch(/^https:\/\/(download\.moonshine\.ai\/model\/small-streaming-en\/quantized_26_11_02|huggingface\.co\/gradium\/phonon-31m-en\/resolve\/[a-f0-9]{40})\//u);
+    }
+  }
 });

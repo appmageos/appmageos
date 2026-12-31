@@ -8,7 +8,7 @@ export const tab = { type: "string", maxLength: 1000 };
 export const tabScope = { type: "object", properties: { tab }, additionalProperties: false };
 export const modeSchema = {
   type: "object",
-  properties: { mode: { type: "string", enum: ["story", "edit", "media", "review", "export"] }, tab },
+  properties: { mode: { type: "string", enum: ["edit", "media", "export"] }, tab },
   required: ["mode"],
   additionalProperties: false,
 };
@@ -18,13 +18,46 @@ export const projectSchema = {
   required: ["project"],
   additionalProperties: false,
 };
+const project = { type: "string", maxLength: 1000 };
+const title = { type: "string", maxLength: 300 };
+export const deleteSchema = { type: "object", properties: { project, revision: { type: "string", maxLength: 128 } }, required: ["project", "revision"], additionalProperties: false };
+export const renameSchema = { type: "object", properties: { project, title }, required: ["project", "title"], additionalProperties: false };
+export const duplicateSchema = { type: "object", properties: { project, title }, required: ["project"], additionalProperties: false };
 export const renderSchema = {
   type: "object",
   properties: { tab,
     format: { type: "string", maxLength: 64 },
     draft: { type: "boolean" },
     scene: { type: "string", maxLength: 128 },
+    quality: { type: "string", enum: ["best", "standard", "small"] },
   },
+  additionalProperties: false,
+};
+// The person's own files into a video; a job of a video, by id.
+const soundRole = { type: "string", enum: ["narration", "dialogue", "music", "sfx", "ambient"] };
+export const mediaAddSchema = {
+  type: "object",
+  properties: { tab, files: { type: "array", items: { type: "string", maxLength: 2000 }, maxItems: 100 }, place: { type: "boolean" }, role: soundRole },
+  required: ["files"],
+  additionalProperties: false,
+};
+export const jobSchema = {
+  type: "object",
+  properties: { tab, job: { type: "string", maxLength: 64 } },
+  required: ["job"],
+  additionalProperties: false,
+};
+// A copy of a finished render (key, default the newest) in a folder of the person's.
+export const renderSaveSchema = {
+  type: "object",
+  properties: { tab, key: { type: "string", maxLength: 64 }, folder: { type: "string", maxLength: 2000 } },
+  additionalProperties: false,
+};
+// A final render the checks refused (job), made as it is.
+export const renderAnywaySchema = {
+  type: "object",
+  properties: { tab, job: { type: "string", maxLength: 64 }, reason: { type: "string", maxLength: 400 } },
+  required: ["job"],
   additionalProperties: false,
 };
 export const cacheClearSchema = {
@@ -147,9 +180,10 @@ export const previewAudioSchema = {
 };
 
 // The viewer's layer toggles (PreviewEngine.setLayers): each kind on or off, live; the document is not touched.
+const layer = { type: "boolean" };
 export const previewLayersSchema = {
   type: "object",
-  properties: { tab, ...Object.fromEntries(["captions", "music", "voice", "sfx", "highlights", "spark"].map(k => [k, { type: "boolean" }])) },
+  properties: { tab, captions: layer, music: layer, voice: layer, sfx: layer, highlights: layer, spark: layer },
   additionalProperties: false,
 };
 
@@ -180,10 +214,18 @@ export const timelineSelectSchema = {
   additionalProperties: false,
 };
 // One timeline edit (StudioRpc.clipEdit): the same words as os-cfg studio clip-edit.
+// A title's words and look: what each template takes (an empty one is taken out).
+const words = { type: "string", maxLength: 300 };
+const titleParams = {
+  type: "object",
+  properties: { title: words, kicker: words, subtitle: words, text: words, detail: words, headline: words, cta: words, url: words,
+    background: { type: "string", enum: ["transparent", "brand"] }, position: { type: "string", enum: ["bottom", "upper-third"] } },
+  additionalProperties: false,
+};
 export const timelineEditSchema = {
   type: "object",
   properties: { tab,
-    op: { type: "string", enum: ["move", "trim", "split", "delete", "ripple-delete", "duplicate", "insert", "anchor"] },
+    op: { type: "string", enum: ["move", "trim", "split", "delete", "ripple-delete", "duplicate", "insert", "set", "anchor"] },
     clip: { type: "string", maxLength: 200 },
     to: { type: "number", minimum: 0, maximum: 36000 },
     by: { type: "number", minimum: -36000, maximum: 36000 },
@@ -191,6 +233,12 @@ export const timelineEditSchema = {
     edge: { type: "string", enum: ["in", "out"] },
     at: { type: "number", minimum: 0, maximum: 36000 },
     asset: { type: "string", maxLength: 200 },
+    role: soundRole,
+    template: { type: "string", enum: ["title-card", "lower-third", "captions", "end-card"] },
+    params: titleParams,
+    volume: { type: "number", minimum: 0, maximum: 4 },
+    fadeIn: { type: "number", minimum: 0, maximum: 10 },
+    fadeOut: { type: "number", minimum: 0, maximum: 10 },
     after: { type: "string", maxLength: 200 },
     with: { type: "string", maxLength: 200 },
     in: { type: "number", minimum: 0, maximum: 36000 },

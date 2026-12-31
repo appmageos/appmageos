@@ -4,6 +4,11 @@ import { esc, safeImageSrc } from "../escape.js";
  * Modal for creating and managing custom contact lists and tags.
  */
 
+/** Adds every given contact; the command takes at most 50 at a time. */
+export async function addToList(store, listId, contactIds) {
+  for (let at = 0; at < contactIds.length; at += 50) await store.execute("contacts.list.membership.set", { listId, contactIds: contactIds.slice(at, at + 50), isMember: true });
+}
+
 export class ContactListModal {
   constructor(store) {
     this.store = store;
@@ -18,8 +23,13 @@ export class ContactListModal {
     if (activeModal !== "list" && activeModal !== "confirm") {
       this.container.innerHTML = "";
       this.container.style.display = "none";
+      this._shown = null;
       return;
     }
+    // Something else changed (a sync, a list): what is being typed or confirmed stays.
+    const shown = modalData || activeModal;
+    if (this._shown === shown) return;
+    this._shown = shown;
 
     this.container.style.display = "block";
 
@@ -27,7 +37,7 @@ export class ContactListModal {
       const { title, message, confirmText, confirmColor, onConfirm } = modalData || {};
       this.container.innerHTML = `
         <div class="osa-modal-backdrop" style="position:fixed; inset:0; background:color-mix(in srgb, var(--os-scrim-color) 65%, transparent); display:flex; align-items:center; justify-content:center; z-index:9999; backdrop-filter:blur(12px); padding:20px;">
-          <div class="osa-modal-card" style="background:var(--os-surface-overlay, #181822); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-radius:var(--os-radius-md); width:100%; max-width:440px; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 60px color-mix(in srgb, var(--os-shadow-color) 60%, transparent);">
+          <div class="osa-modal-card" role="dialog" aria-modal="true" style="background:var(--os-surface-overlay, #181822); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-radius:var(--os-radius-md); width:100%; max-width:440px; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 60px color-mix(in srgb, var(--os-shadow-color) 60%, transparent);">
             <div style="padding:18px 20px; border-bottom:1px solid var(--os-border-color, rgba(255,255,255,0.08));">
               <h3 style="margin:0; font-size:var(--os-text-md); font-weight:700; color:var(--os-on-color);">${esc(title || 'Confirm Action')}</h3>
             </div>
@@ -45,11 +55,19 @@ export class ContactListModal {
       `;
 
       this.container.querySelector("#btn-cancel-confirm")?.addEventListener("click", () => this.store.closeModal());
-      this.container.querySelector("#btn-action-confirm")?.addEventListener("click", async () => {
-        if (typeof onConfirm === "function") {
-          await onConfirm();
+      const confirm = this.container.querySelector("#btn-action-confirm");
+      confirm?.addEventListener("click", async () => {
+        if (confirm.disabled) return;
+        confirm.disabled = true;
+        const { dialog } = this.store;
+        try {
+          if (typeof onConfirm === "function") await onConfirm();
+          this.store.closeModal(dialog);
+        } catch (err) {
+          this.store.log.error("A confirmed action failed", { code: err.code, message: err.message });
+          this.store.showFailure(this.store.wordsFor(null, err));
+          confirm.disabled = false;
         }
-        this.store.closeModal();
       });
       return;
     }
@@ -58,14 +76,14 @@ export class ContactListModal {
     const hasSelection = selectedContactIds.size > 0;
     this.container.innerHTML = `
       <div class="osa-modal-backdrop" style="position:fixed; inset:0; background:color-mix(in srgb, var(--os-scrim-color) 65%, transparent); display:flex; align-items:center; justify-content:center; z-index:9999; backdrop-filter:blur(12px); padding:20px;">
-        <div class="osa-modal-card" style="background:var(--os-surface-overlay, #181822); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-radius:var(--os-radius-md); width:100%; max-width:480px; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 60px color-mix(in srgb, var(--os-shadow-color) 60%, transparent);">
+        <div class="osa-modal-card" role="dialog" aria-modal="true" style="background:var(--os-surface-overlay, #181822); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); border-radius:var(--os-radius-md); width:100%; max-width:480px; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 60px color-mix(in srgb, var(--os-shadow-color) 60%, transparent);">
           
           <div style="padding:16px 20px; border-bottom:1px solid var(--os-border-color, rgba(255,255,255,0.08)); display:flex; align-items:center; justify-content:space-between;">
             <div style="display:flex; align-items:center; gap:10px;">
               <div style="width:32px; height:32px; border-radius:var(--os-radius-sm); background:linear-gradient(135deg, var(--os-accent) 0%, color-mix(in srgb, var(--os-accent) 72%, var(--os-scrim-color)) 100%); display:flex; align-items:center; justify-content:center; color:var(--os-on-color);">
                 <i class="bi bi-tag-fill" style="font-size:calc(var(--os-text-base) * 1.071);"></i>
               </div>
-              <h3 style="margin:0; font-size:var(--os-text-md); font-weight:700; color:var(--os-on-color);">${hasSelection ? `Add ${selectedContactIds.size} Contacts to List` : 'Create Contact List'}</h3>
+              <h3 style="margin:0; font-size:var(--os-text-md); font-weight:700; color:var(--os-on-color);">${esc(this.store.t(hasSelection ? (selectedContactIds.size === 1 ? "Add 1 contact to a list" : "Add {count} contacts to a list") : "Create Contact List", { count: selectedContactIds.size }))}</h3>
             </div>
             <button id="btn-close-list-modal" style="background:none; border:none; color:var(--os-text-secondary, #adb5bd); cursor:pointer; font-size:var(--os-text-lg); padding:4px;" title="Close" data-i18n-title="Close">
               <i class="bi bi-x-lg"></i>
@@ -81,9 +99,9 @@ export class ContactListModal {
                     <button class="btn-select-existing-list" data-list-id="${esc(l.id)}" style="display:flex; align-items:center; justify-content:space-between; padding:10px 14px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); border-radius:var(--os-radius-sm); color:var(--os-on-color); cursor:pointer; font-size:var(--os-text-sm); font-weight:600;">
                       <span style="display:flex; align-items:center; gap:8px;">
                         <i class="${esc(l.icon || 'bi bi-tag-fill')}" style="color:${esc(l.color || '#0d6efd')};"></i>
-                        <span>${esc(l.name)}</span>
+                        <span data-i18n-skip>${esc(l.name)}</span>
                       </span>
-                      <span style="font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd);">${esc(l.contactCount || 0)} contacts</span>
+                      <span style="font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd);">${esc(this.store.t(l.contactCount === 1 ? "1 contact" : "{count} contacts", { count: l.contactCount || 0 }))}</span>
                     </button>
                   `).join("")}
                 </div>
@@ -128,7 +146,7 @@ export class ContactListModal {
 
               <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
                 <button type="submit" style="padding:8px 18px; border-radius:var(--os-radius-sm); background:linear-gradient(135deg, var(--os-accent) 0%, color-mix(in srgb, var(--os-accent) 72%, var(--os-scrim-color)) 100%); border:none; color:var(--os-on-color); font-size:var(--os-text-sm); font-weight:600; cursor:pointer;">
-                  Create List
+                  ${esc(this.store.t("Create List"))}
                 </button>
               </div>
             </form>
@@ -151,13 +169,13 @@ export class ContactListModal {
         const listId = btn.dataset.listId;
         const contactIds = Array.from(this.store.getState().selectedContactIds);
         if (listId && contactIds.length > 0) {
+          const { dialog } = this.store;
           try {
-            await this.store.execute("contacts.list.membership.set", { listId, contactIds: contactIds.slice(0, 50), isMember: true });
-            this.store.clearSelection();
-            this.store.closeModal();
+            await addToList(this.store, listId, contactIds);
+            if (this.store.closeModal(dialog)) this.store.clearSelection();
           } catch (err) {
             this.store.log.error("Add to list failed", { message: err.message });
-            this.store.setState({ error: String(err.message || err).slice(0, 200) });
+            this.store.showFailure(this.store.wordsFor("contacts.list.membership.set", err));
           }
         }
       });
@@ -172,17 +190,17 @@ export class ContactListModal {
       const icon = this.container.querySelector("#select-list-icon")?.value || "bi bi-tag-fill";
 
       if (!name) return;
+      const { dialog } = this.store, contactIds = Array.from(this.store.getState().selectedContactIds);
       try {
         const created = await this.store.execute("contacts.list.create", { name, color, icon });
-        const contactIds = Array.from(this.store.getState().selectedContactIds);
         if (created?.result?.listId && contactIds.length > 0) {
-          await this.store.execute("contacts.list.membership.set", { listId: created.result.listId, contactIds: contactIds.slice(0, 50), isMember: true });
-          this.store.clearSelection();
+          await addToList(this.store, created.result.listId, contactIds);
+          if (this.store.dialog === dialog) this.store.clearSelection();
         }
-        this.store.closeModal();
+        this.store.closeModal(dialog);
       } catch (err) {
         this.store.log.error("Failed to create list", { message: err.message });
-        this.store.setState({ error: String(err.message || err).slice(0, 200) });
+        this.store.showFailure(this.store.wordsFor("contacts.list.membership.set", err));
       }
     });
   }

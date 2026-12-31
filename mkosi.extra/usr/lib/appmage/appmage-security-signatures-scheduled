@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Decides whether the scheduled update of the malware signatures runs now.
+
+Started by appmage-security-signatures.timer (never in a live session without a personal area; the timer has that
+condition). An installed system always updates. AppMageOS on a USB drive starts from slow storage and often on a
+computer with little memory, and an update takes several hundred MB: there it waits until the start is over and
+memory is free, and the timer tries again. An update that a person starts, or that a scan needs, runs
+appmage-security-signatures.service directly and never comes here.
+"""
+import json
+import pathlib
+import subprocess
+
+from appmage_logging import StructuredLogger
+
+LOG = StructuredLogger("appmage-security-signatures-scheduled")
+CAPABILITIES = pathlib.Path("/run/appmage/platform-capabilities.json")
+START_IS_OVER_S = 15 * 60
+FREE_MEMORY_KIB = 1536 * 1024
+UPDATE = ["/usr/bin/systemctl", "start", "appmage-security-signatures.service"]
+
+
+def media(path=CAPABILITIES):
+    """environment.media: live, portable (AppMageOS on a USB drive) or installed; "unknown" when it can't be read."""
+    try:
+        return str(json.loads(path.read_text(encoding="utf-8"))["environment"]["media"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+
+
+def reason_to_wait(where, uptime_s, available_kib):
+    if where == "installed":
+        return None
+    if uptime_s < START_IS_OVER_S:
+        return "just-started"
+    if available_kib < FREE_MEMORY_KIB:
+        return "little-memory"
+    return None
+
+
+def available_kib(path=pathlib.Path("/proc/meminfo")):
+    for line in path.read_text(encoding="ascii").splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1])
+    return 0
+
+
+def main():
+    where = media()
+    uptime_s = float(pathlib.Path("/proc/uptime").read_text(encoding="ascii").split()[0])
+    reason = reason_to_wait(where, uptime_s, available_kib())
+    if reason:
+        LOG.event("info", "security.signatures.waits", "The scheduled signature update waits.", reason=reason, media=where)
+        return 0
+    return subprocess.run(UPDATE, stdin=subprocess.DEVNULL, check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

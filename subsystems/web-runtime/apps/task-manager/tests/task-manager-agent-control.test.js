@@ -71,7 +71,7 @@ test("all generated Task Manager schemas match actual frozen component schemas",
 });
 
 test("actual component close disposes its model and retained callable capabilities",()=>{
-  const {app,model}=build();assert.equal(model.listeners.size,2);
+  const {app,model}=build();assert.equal(model.listeners.size,3); // one for each readable state
   app.destroy();assert.equal(model.listeners.size,0);
   assert.throws(()=>app.openView({view:"processes"}),code("CONTRACT_CLOSED"));
 });
@@ -79,9 +79,9 @@ test("actual component close disposes its model and retained callable capabiliti
 test("contract describes strict bounded commands and states; scope widening is not a command", () => {
   const { commands } = build();
   const description = commands.describe();
-  assert.deepEqual(description.commands.map(item => item.id).sort(), ["task-manager.application.processes.show", "task-manager.filter.set", "task-manager.inspect", "task-manager.inspector.close", "task-manager.process.stop",
-    "task-manager.refresh", "task-manager.scope.release", "task-manager.sort.set", "task-manager.view.open"]);
-  assert.deepEqual(description.states.map(item => item.id).sort(), ["task-manager.list", "task-manager.state"]);
+  assert.deepEqual(description.commands.map(item => item.id).sort(), ["task-manager.application.end", "task-manager.application.processes.show", "task-manager.filter.set", "task-manager.inspect", "task-manager.inspector.close", "task-manager.process.stop",
+    "task-manager.refresh", "task-manager.scope.release", "task-manager.service.control", "task-manager.sort.set", "task-manager.startup.remove", "task-manager.view.open"]);
+  assert.deepEqual(description.states.map(item => item.id).sort(), ["task-manager.list", "task-manager.performance", "task-manager.state"]);
   for (const item of [...description.commands, ...description.states]) { assert.equal(item.inputSchema.additionalProperties, false, item.id); assert.ok(item.description.length > 20, item.id); }
   assert.match(description.commands.find(item => item.id === "task-manager.process.stop").description, /DESTRUCTIVE/u);
 });
@@ -197,6 +197,14 @@ test("a failed signal surfaces the owning RPC error and never reports success", 
   await assert.rejects(run(fixture, "task-manager.process.stop", { key: "100:a", pid: 100 }), error => error.code === "CONTROL_NOT_ACTIONABLE" && /elevation/u.test(error.message));
 });
 
+test("a process the computer needs is not stopped, and the person is told so in their language", async () => {
+  const fixture = build();
+  fixture.app.t = (text) => `translated: ${text}`;
+  fixture.app.killResult = { success: false, code: "NEEDED_BY_COMPUTER", error: "Root's own words" };
+  await assert.rejects(run(fixture, "task-manager.process.stop", { key: "100:a", pid: 100 }), error => error.code === "CONTROL_NOT_ACTIONABLE"
+    && error.message.startsWith("translated: This computer needs that process to run."));
+});
+
 test("a replaced window or unready page fails structurally", async () => {
   const fixture = build();
   fixture.app.liveFlag = false;
@@ -251,7 +259,7 @@ test("human actions go through the executor and every UI-bound commandId exists 
   assert.ok(!source.includes("installAgentViewCommand"), "the legacy callback-backed registration is gone");
 });
 
-test("a failed human stop shows the existing error dialog with the real reason", async () => {
+test("a failed human stop shows the existing error dialog, in words and without raw errors", async () => {
   const fixture = build();
   const { app } = fixture;
   app.killResult = { success: false, error: "Administrator elevation is required." };
@@ -260,7 +268,7 @@ test("a failed human stop shows the existing error dialog with the real reason",
   app.alertDialog = async message => { alerts.push(message); };
   await OsTaskManagerApp.prototype.performAction.call(app, "end");
   assert.equal(alerts.length, 1);
-  assert.match(alerts[0], /elevation/u);
+  assert.equal(alerts[0], "alpha could not be ended.");
 });
 
 test("TM3: the inspector builds its controls once per inspected item and later samples only patch text", () => {
@@ -268,7 +276,7 @@ test("TM3: the inspector builds its controls once per inspected item and later s
   const { app } = fixture;
   let rebuilds = 0;
   const nodes = new Map();
-  const body = { firstElementChild: null, set innerHTML(_value) { rebuilds += 1; nodes.clear(); this.firstElementChild = {}; }, querySelector(selector) { if (!nodes.has(selector)) nodes.set(selector, { textContent: "" }); return nodes.get(selector); } };
+  const body = { firstElementChild: null, set innerHTML(_value) { rebuilds += 1; nodes.clear(); this.firstElementChild = {}; }, querySelector(selector) { if (!nodes.has(selector)) nodes.set(selector, { textContent: "", dataset: {} }); return nodes.get(selector); } };
   app.inspector = { classList: classes(), querySelector: () => body };
   app.releaseCommandBindings = () => {};
   app.num = value => String(value); app.bytes = value => String(value);
@@ -330,7 +338,7 @@ test("real click events on the window reach the shared executor and change state
   await listeners.get("click")({ target: target([["th[data-sort]", { dataset: { sort: "pid" }, closest: () => ({ dataset: { table: "processes" } }) }]]) });
   assert.deepEqual(app.sort.processes, ["pid", "asc"], "a second click toggles through the same command");
   assert.equal(listeners.has("input"), false, "the filter is the title bar search, not a page field");
-  await listeners.get("click")({ target: target([["tr[data-key]", { dataset: { kind: "processes", key: "100:a" } }]]) });
+  await listeners.get("click")({ target: target([["[data-kind=\"processes\"][data-key]", { dataset: { kind: "processes", key: "100:a" } }]]) });
   assert.equal(app.selected?.key, "100:a");
   const ids = new Set(seen.map(([id]) => id));   // repeats are runCommand retrying a still-settling (COMMAND_BUSY) command
   for (const id of ["task-manager.view.open", "task-manager.sort.set", "task-manager.inspect"]) assert.ok(ids.has(id), `${id} ran through the shared executor`);
@@ -447,7 +455,7 @@ test("A failed services query is shown and reported, never rendered as an empty 
   });
   await assert.rejects(OsTaskManagerApp.prototype.refreshServices.call(app), code("SERVICE_QUERY_FAILED"));
   assert.equal(app.services, kept, "the last known rows are kept, not replaced by an empty list");
-  assert.match(label.textContent, /Unable to read services: Unable to query user services/u);
+  assert.match(label.textContent, /^The services could not be read\. Try again\.$/u);
   assert.deepEqual(app.servicesError, { code: "SERVICE_QUERY_FAILED", message: "Unable to query user services" });
   assert.equal(warnings.length, 1);
   assert.ok(notified >= 1);
@@ -476,7 +484,7 @@ test("Failed or malformed startup reads preserve rows, show the error and fail t
   });
   await assert.rejects(app.refreshStartup(), code("STARTUP_QUERY_FAILED"));
   assert.equal(app.startup, kept);
-  assert.match(label.textContent, /Read denied/u);
+  assert.match(label.textContent, /^The startup applications could not be read\. Try again\.$/u);
   app.rpc = async () => null;
   await assert.rejects(app.refreshStartup(), code("STARTUP_QUERY_FAILED"));
   assert.equal(app.startup, kept);
@@ -557,8 +565,42 @@ test("review-fix: a recycled pid, another user's identical sleep, or a different
 
 test("the GPU card shows own and shared memory, and never 0 for a card without figures", async () => {
   const { OsTaskManagerApp } = await import("../src/client/components/OsTaskManagerApp.js");
-  const view = { bytes: (n) => `${n}B`, t: (text, values = {}) => text.replace(/\{(\w+)\}/gu, (_, key) => values[key]) };
+  const view = { ofText: OsTaskManagerApp.prototype.ofText, bytes: (n) => `${n}B`, t: (text, values = {}) => text.replace(/\{(\w+)\}/gu, (_, key) => values[key]) };
   const texts = (gpu) => OsTaskManagerApp.prototype.gpuMemoryTexts.call(view, gpu);
   assert.deepEqual(texts({ memoryUsedBytes: 3, memoryTotalBytes: 5, sharedUsedBytes: 0, sharedTotalBytes: 9 }), ["3B of 5B", "0B of 9B shared"]);
   assert.deepEqual(texts({ memoryUsedBytes: null, memoryTotalBytes: null, sharedUsedBytes: null, sharedTotalBytes: null }), ["This graphics card gives no memory figures"]);
+});
+
+test("an approval the person gave in this window is the person's: an agent lists, counts and ends only their own processes", async () => {
+  const fixture = build({
+    processes: [
+      { key: "100:a", pid: 100, name: "alpha", cmd: "alpha", cpu: 5, mem: 1000, state: "S", user: "me", own: true },
+      { key: "300:c", pid: 300, name: "rootd", cmd: `rootd ${SECRET}`, cpu: 1, mem: 7, state: "S", user: "0", own: false }
+    ],
+    applications: [{ id: "app-1", name: "Files", kind: "AppMage", cpu: 6, memoryBytes: 1007, processCount: 2, pids: [100, 300] }, { id: "app-2", name: "Daemon", kind: "System", cpu: 1, memoryBytes: 7, processCount: 1, pids: [300] }]
+  });
+  const { app, commands, killed } = fixture;
+  Object.assign(app, { allScope: true, elevationToken: "person", mergedApplications: () => app.snapshot.applications });
+  app.services.push({ name: "sshd.service", scope: "system", load: "loaded", active: "active", sub: "running", desc: "Remote" });
+  const agent = { actor: "assistant" };
+  const seen = (kind, by) => commands.read("task-manager.list", { kind }, by).value.rows.map(row => row.name);
+  assert.deepEqual([seen("processes"), seen("services"), seen("applications")], [["alpha", "rootd"], ["pipewire.service", "sshd.service"], ["Files", "Daemon"]]);
+  assert.deepEqual([seen("processes", agent), seen("services", agent), seen("applications", agent)], [["alpha"], ["pipewire.service"], ["Files"]]);
+  assert.equal(commands.read("task-manager.list", { kind: "applications" }, agent).value.rows[0].memoryBytes, 1000);
+  assert.throws(() => commands.read("task-manager.state", {}, agent), code("STATE_NOT_FOR_AGENTS"));     // what the window shows is the person's
+  assert.deepEqual(app.model.snapshot("assistant").counts, { applications: 1, processes: 1, services: 1, startup: 1 });
+  await assert.rejects(commands.execute("task-manager.process.stop", { key: "300:c", pid: 300 }, agent), code("TARGET_NOT_FOUND"));
+  await assert.rejects(commands.execute("task-manager.inspect", { kind: "processes", key: "300:c" }, agent), code("TARGET_NOT_FOUND"));
+  await assert.rejects(commands.execute("task-manager.application.end", { applicationId: "app-2" }, agent), code("TARGET_NOT_FOUND"));
+  assert.deepEqual(killed, []);
+  await commands.execute("task-manager.process.stop", { key: "300:c", pid: 300 });     // the person's own click still works
+  assert.deepEqual(killed.map(item => item.pid), [300]);
+});
+
+test("the search count tells an agent nothing about the hidden command lines", async () => {
+  const { commands } = build();
+  const count = async (query, by) => (await commands.execute("task-manager.filter.set", { view: "processes", query }, by)).result.visible;
+  assert.equal(await count("hunter2"), 1);                                  // the window's own search looks there too
+  assert.equal(await count("hunter2", { actor: "assistant" }), 0);
+  assert.equal(await count("alpha", { actor: "assistant" }), 1);
 });

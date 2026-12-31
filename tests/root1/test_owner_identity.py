@@ -9,6 +9,7 @@ import pathlib
 import sys
 import tempfile
 import types
+import time
 import unittest
 
 
@@ -130,6 +131,65 @@ class ReusedUidTests(unittest.TestCase):
         self.accounts.update({0: FIRST, 961: FIRST})
         self.assertIsNone(owner_identity.resolve(0))
         self.assertIsNone(owner_identity.resolve(961))
+
+
+class DamagedRecordTests(unittest.TestCase):
+    """A file that is no whole record any more still holds what the account did (paths, addresses)."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = pathlib.Path(temp.name)
+        for relative in ("storage/jobs", "storage/accounts", "storage/secrets"):
+            (self.root / relative).mkdir(parents=True)
+
+    def damaged(self, relative, name, text):
+        path = self.root / relative / name
+        path.write_text(text)
+        return path
+
+    def test_it_goes_with_its_account_and_comes_back_when_the_removal_is_undone(self):
+        hers = self.damaged("storage/jobs", "a.json.damaged", '{"metadata":{"ownerUid":1002},"ownerUid":1001,"title":"Copy of my let')
+        account = self.damaged("storage/accounts", "b.json.corrupt.1700000000000", '{"ownerUid": 1001, "accountId": 5}')
+        secret = self.damaged("storage/secrets", "b.cred", "sealed")
+        his = self.damaged("storage/jobs", "c.json.damaged", '{"ownerUid":1002}')
+        nearly = self.damaged("storage/jobs", "d.json.damaged", '{"ownerUid":10011}')
+        moved = owner_identity.retire_records(1001, "v", root=self.root)
+        self.assertEqual([False, False, False, True, True], [path.exists() for path in (hers, account, secret, his, nearly)])
+        self.assertEqual(3, len(moved))
+        self.assertEqual(0, owner_identity.restore_retired(1001, "v", root=self.root))
+        self.assertTrue(hers.exists() and account.exists() and secret.exists())
+
+    def test_one_that_names_nobody_goes_after_a_month_and_a_whole_record_never(self):
+        lost = self.damaged("storage/jobs", "a.json.damaged", '{"message":"Copying /home/x')
+        whole = self.damaged("storage/jobs", "b.json", '{"ownerUid":1001}')
+        day = 86400
+        self.assertEqual(0, owner_identity.forget_damaged(self.root, now=lost.stat().st_ctime + 29 * day))
+        self.assertEqual(1, owner_identity.forget_damaged(self.root, now=lost.stat().st_ctime + 31 * day))
+        self.assertEqual([False, True], [lost.exists(), whole.exists()])
+
+    def test_a_damaged_name_without_an_identifier_takes_no_data(self):
+        for folder in ("storage/sync-policies", "storage/sync/other"):
+            (self.root / folder).mkdir(parents=True)
+        self.damaged("storage/sync-policies", ".json.corrupt.1", "{")
+        owner_identity.forget_damaged(self.root, now=time.time() + 31 * 86400)
+        self.assertTrue((self.root / "storage/sync/other").exists())
+
+    def test_its_sign_in_goes_with_it_and_what_nobody_can_get_again_stays(self):
+        old = time.time() + 31 * 86400
+        self.damaged("storage/accounts", "a.json.corrupt.1", "{")
+        self.damaged("storage/accounts", "b.json.corrupt.1", "{")
+        self.damaged("storage/accounts", "b.json", "{}")
+        for folder in ("storage/backup-policies", "storage/backup-secrets", "storage/backup-cache/c", "storage/drives", "storage/vfs/d"):
+            (self.root / folder).mkdir(parents=True)
+        self.damaged("storage/backup-policies", "c.json.corrupt.1", "{")
+        self.damaged("storage/drives", "d.json.corrupt.1", "{")
+        kept = [self.damaged("storage/secrets", "b.cred", "x"), self.damaged("storage/backup-secrets", "c.cred", "x"),
+                self.damaged("storage/vfs/d", "unsent", "x")]
+        gone = [self.damaged("storage/secrets", "a.cred", "x"), self.damaged("storage/backup-cache/c", "index", "x")]
+        self.assertEqual(4, owner_identity.forget_damaged(self.root, now=old))
+        self.assertEqual([True] * 3, [path.exists() for path in kept])
+        self.assertEqual([False] * 2, [path.exists() for path in gone])
 
 
 class RetirementAcrossSubvolumesTests(unittest.TestCase):

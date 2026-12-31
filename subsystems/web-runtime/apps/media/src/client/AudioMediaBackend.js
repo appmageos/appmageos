@@ -87,7 +87,10 @@ export class AudioMediaBackend {
     if (!msg || typeof msg !== "object") return;
     if (msg.type !== "state") return;
 
-    const trackIdentity = msg.track?.sourceUri || msg.track?.stationuuid || msg.track?.id || null;
+    const identity = track => track?.sourceUri || track?.stationuuid || track?.id || null;
+    const trackIdentity = identity(msg.track);
+    // The end of a track that was replaced meanwhile says nothing about the one that is loading.
+    if (msg.status === "error" && msg.track && this._loadingTrack && trackIdentity !== identity(this._loadingTrack)) return;
     const trackChanged = trackIdentity !== this._lastTrackIdentity;
     this._lastTrackIdentity = trackIdentity;
     this.currentTrack = msg.track || this.currentTrack;
@@ -125,6 +128,7 @@ export class AudioMediaBackend {
     this.currentTrack = track || this.currentTrack;
     this._currentTime = 0;
     this._loaded = false;
+    this._loadingTrack = this.currentTrack;
 
     // Directly call AudioEngineRpc
     if (this.appClient?.rpc) {

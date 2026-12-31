@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { rootReason } from "../helpers/root-refusal.js";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { access, readdir, stat, rm, unlink } from "node:fs/promises";
 
@@ -15,7 +16,12 @@ import os from "os";
 import { readUserDirectories } from "../helpers/user-dirs.js";
 import { userDataHome, userStore } from "../helpers/user-data-paths.js";
 import { appsRoot, appDataRoot } from "../creations/AppPackages.js";
-import CacheTier from "../helpers/CacheTier.js";
+import CacheTier, { sizeOf } from "../helpers/CacheTier.js";
+import { serverText } from "../desktop/serverText.js";
+import { mediaReason } from "../../client/core/RemovableMediaText.js";
+
+const REFUSALS = Object.freeze({ DiskChanged: "DISK_CHANGED", DiskJobRunning: "DISK_JOB_RUNNING", DiskInUse: "DISK_IN_USE", DiskInGroup: "DISK_IN_GROUP", DiskHasSystem: "DISK_HAS_SYSTEM",
+  DiskNotEmpty: "DISK_NOT_EMPTY", DiskNotEncrypted: "DISK_NOT_ENCRYPTED", NoStoragePool: "NO_STORAGE_POOL" });
 
 export default class DiskService extends BaseService {
   async root(args, timeout = 60_000) {
@@ -68,10 +74,6 @@ export default class DiskService extends BaseService {
     return (await this.appServer.getService("PlatformCapabilityService"))[refresh ? "refreshDiskInventory" : "getDiskInventory"]();
   }
 
-  async removable(payload) {
-    return this.root(["disk-removable", payload.action, payload.deviceId, String(payload.inventoryGeneration)]);
-  }
-
   async format(payload) {
     const inventory = await this.inventory(false);
     const devices = inventory?.devices || [];
@@ -87,14 +89,40 @@ export default class DiskService extends BaseService {
       devices.some(d => d.parentKernelName === target?.kernelName && d.mountpoints?.some(m => m === "/" || m === "/var" || m.startsWith("/boot")));
 
     if (isSystem || isPoolMember) {
-      throw new Error("Safety Protection: Active operating system drives and drives attached to the Storage Pool cannot be formatted while active.");
+      throw Object.assign(new Error("Safety Protection: Active operating system drives and drives attached to the Storage Pool cannot be formatted while active."), { code: "DISK_IN_USE" });
     }
 
-    return this.root(["disk-format", JSON.stringify(payload)]);
+    return this.work("disk-format", await this.closedFirst(target, inventory, payload));
   }
 
   async btrfs(payload) {
-    return this.root(["disk-btrfs", JSON.stringify(payload)], 31 * 60_000);
+    if (payload.action !== "add") return this.work("disk-btrfs", payload);
+    const inventory = await this.inventory(false);
+    return this.work("disk-btrfs", await this.closedFirst((inventory?.devices || []).find(d => d.deviceId === payload.deviceId), inventory, payload));
+  }
+
+  /** Root1 starts the job and answers at once; why it refused comes as a code the page has words for. */
+  async work(request, payload) {
+    try { return await this.root([request, JSON.stringify(payload)]); }
+    catch (error) {
+      const code = REFUSALS[rootReason(error)];
+      throw code ? Object.assign(new Error(error.message), { code }) : error;
+    }
+  }
+
+  /**
+   * A plugged-in disk opens by itself, and Root1 changes only a closed one: close it, then name the inventory that shows
+   * it closed. Only for the inventory the person confirmed; a disk that changed since is refused by Root1.
+   */
+  async closedFirst(target, inventory, payload) {
+    if (!target || inventory.generation !== payload.inventoryGeneration) return payload;
+    const media = await Promise.resolve().then(() => this.appServer.getService("RemovableMediaService")).catch(() => null);
+    const released = await media?.release(target.kernelName);
+    if (released && !released.ok) throw Object.assign(new Error(mediaReason(await serverText(this.appServer), released)), { code: "DISK_NOT_CLOSED" });
+    if (!released?.closed) return payload;
+    const fresh = await this.inventory(true);
+    return fresh?.devices?.some(d => d.deviceId === target.deviceId && d.majorMinor === target.majorMinor)
+      ? { ...payload, inventoryGeneration: fresh.generation } : payload;
   }
 
   async storageRoots() {
@@ -248,65 +276,32 @@ export default class DiskService extends BaseService {
     };
   }
 
-  async cleanStorage({ targets = ["caches", "trash", "logs"] } = {}) {
-    let freedBytes = 0;
-    const cleaned = [];
+  /** Clears the caches of apps that are not open and empties the Trash. Answers what was really freed, and what is `left`. */
+  async cleanStorage({ targets = ["caches", "trash"] } = {}) {
+    let freedBytes = 0, left = 0;
     const skipped = [];
-
-    let userHome = os.homedir();
-    try {
-      const identity = await this.appServer.getService("OSIdentityService").catch(() => null);
-      const user = identity?.getCurrentUser?.();
-      if (user?.home) userHome = user.home;
-    } catch {}
-
-    const removeFilesInDir = async (dirPath) => {
-      let bytes = 0;
-      if (!(await fileExistsSafe(dirPath))) return 0;
-      try {
-        const files = await readdir(dirPath).catch(() => []);
-        for (const file of files) {
-          const p = path.join(dirPath, file);
-          try {
-            const st = await stat(p);
-            bytes += st.size;
-            if (st.isDirectory()) {
-              await rm(p, { recursive: true, force: true });
-            } else {
-              await unlink(p);
-            }
-          } catch {}
-        }
-      } catch {}
-      return bytes;
-    };
-
     if (targets.includes("caches")) {
       // The cache tier (XDG_CACHE_HOME), every app that is not running (helpers/CacheTier.js).
       // Never /var/tmp: it is shared by every account and holds files of running programs.
       const result = await this.cacheTier().clearAll();
       freedBytes += result.freedBytes;
-      cleaned.push("caches");
-      if (result.skipped.length) skipped.push(...result.skipped);
+      skipped.push(...result.skipped);
     }
-
     if (targets.includes("trash")) {
-      const trashDir = path.join(userHome, ".local", "share", "Trash");
-      if (await fileExistsSafe(trashDir)) {
-        freedBytes += await removeFilesInDir(trashDir);
-        cleaned.push("trash");
+      const home = (await this.appServer.getService("OSIdentityService")).getCurrentUser()?.home || os.homedir();
+      const trash = path.join(home, ".local/share/Trash"), before = await sizeOf(trash);
+      const names = await readdir(path.join(trash, "files")).catch((error) => { if (error.code === "ENOENT") return []; throw error; });
+      for (const name of names) {
+        try {
+          await rm(path.join(trash, "files", name), { recursive: true, force: true });
+          await rm(path.join(trash, "info", `${name}.trashinfo`), { force: true });
+        } catch (error) {
+          left += 1;
+          this.log.warn("An item stayed in the Trash", { code: error?.code });
+        }
       }
+      freedBytes += Math.max(0, before - await sizeOf(trash));
     }
-
-    if (targets.includes("logs")) {
-      // Clean archived logs
-      const oldLogs = "/var/log/journal";
-      if (await fileExistsSafe(oldLogs)) {
-        cleaned.push("logs");
-      }
-    }
-
-    // What was really freed: the 0.2 code reported at least 240 MB whatever happened.
-    return { freedBytes, cleanedTargets: cleaned, skipped };
+    return { freedBytes, cleanedTargets: targets, skipped, left };
   }
 }

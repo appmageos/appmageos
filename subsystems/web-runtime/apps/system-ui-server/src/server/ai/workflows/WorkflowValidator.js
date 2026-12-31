@@ -1,7 +1,7 @@
 // Everything about a workflow is checked before it is stored, so an agent cannot save one
 // that would fail later at 3 a.m.: its shape, each command and its arguments, every template
 // reference, every condition, that loops and waits are bounded, unique ids and unreachable steps.
-// It also lists the approvals the workflow needs. Errors name the step, the field and what was
+// It also lists the approvals the workflow needs, and the kinds of the person's own things it reads. Errors name the step, the field and what was
 // expected, so the model can fix them.
 //
 // Commands are looked up through `commandInfo(cmd)` (from the session: the command packs, the
@@ -32,16 +32,20 @@ const EXAMPLE = {
 /**
  * @param {object} workflow
  * @param {{ commandInfo?: (cmd: string) => Promise<{exists: boolean, id?: string, risk?: string, didYouMean?: string[],
- *   checkArgs?: (args: object, opts: {dynamicKeys: Set<string>}) => Promise<string[]>}> }} [options]
- * @returns {Promise<{ok: boolean, errors: object[], warnings: object[], approvals: object[], scripts: object[], digest: string|null, stats: object}>}
+ *   checkArgs?: (args: object, opts: {dynamicKeys: Set<string>}) => Promise<string[]>}>,
+ *   readsOf?: {command: (cmd: string, args: object) => Promise<string[]>, script: (text: string) => Promise<string[]>, asksPerson: (text: string) => Promise<string|null>} }} [options]
+ *   readsOf: the private kinds a step reads, and why a script may not be saved: it holds a line that carries the person's
+ *     own yes (permissions/WorkflowReads.js stepKinds). A line only known when it runs is refused then.
+ * @returns {Promise<{ok: boolean, errors: object[], warnings: object[], approvals: object[], private: string[], scripts: object[], digest: string|null, stats: object}>}
  */
-export async function validateWorkflow(workflow, { commandInfo = null } = {}) {
+export async function validateWorkflow(workflow, { commandInfo = null, readsOf = null } = {}) {
   const errors = [];
   const warnings = [];
   const err = (at, code, message, expected, step = null) => errors.push({ at, ...(step ? { step } : {}), code, message, ...(expected ? { expected } : {}) });
   const warn = (at, code, message, step = null) => warnings.push({ at, ...(step ? { step } : {}), code, message });
   const approvals = new Map();
   const scripts = [];
+  const reads = new Set();
   const stats = { steps: 0, commands: 0 };
 
   if (!workflow || typeof workflow !== "object" || Array.isArray(workflow)) {
@@ -84,6 +88,7 @@ export async function validateWorkflow(workflow, { commandInfo = null } = {}) {
     return {
       ok: errors.length === 0, errors, warnings,
       approvals: [...approvals.values()],
+      private: [...reads],
       scripts,
       digest: errors.length === 0 ? digestOf(workflow) : null,
       stats,
@@ -142,7 +147,12 @@ export async function validateWorkflow(workflow, { commandInfo = null } = {}) {
       case "script": {
         if (typeof step.script !== "string" || !step.script.trim() || step.script.length > 4000) err(at, "SCRIPT_REQUIRED", '"script" is the exact shell text to run (1-4000 characters)', EXAMPLE.script, id);
         else if (hasTemplate(step.script)) err(`${at}.script`, "SCRIPT_TEMPLATE", "A script's text is approved exactly, so it cannot contain templates; pass values with a do step instead", "plain shell text", id);
-        else scripts.push({ at, step: id || null, text: step.script });
+        else {
+          scripts.push({ at, step: id || null, text: step.script });
+          for (const kind of await readsOf?.script(step.script) || []) reads.add(kind);
+          const asks = await readsOf?.asksPerson(step.script);
+          if (asks) err(`${at}.script`, "ASKS_PERSON", `Nobody can give the person's yes in a script. ${asks}`, undefined, id);
+        }
         if (step.cwd !== undefined && typeof step.cwd !== "string") err(`${at}.cwd`, "BAD_CWD", '"cwd" is a folder path', null, id);
         checkOnError(step, at, id);
         addApproval("shell run", "local-write", at, `script: ${String(step.script).slice(0, 120)}`);
@@ -307,9 +317,10 @@ export async function validateWorkflow(workflow, { commandInfo = null } = {}) {
     }
     if (info.useScript) { err(`${at}.do`, "USE_SCRIPT", `Terminal commands ("${step.do}") run as script steps, whose exact text is approved`, EXAMPLE.script, id); return; }
     if (info.agent === false) { err(`${at}.do`, "NOT_FOR_AGENTS", `"${step.do}" is not available to agents or workflows`, null, id); return; }
-    const risk = typeof info.riskFor === "function" ? info.riskFor(args) : info.risk;
+    const risk = typeof info.riskFor === "function" ? await info.riskFor(args) : info.risk;
     if (risk === "privileged") { err(`${at}.do`, "PRIVILEGED", `"${step.do}" needs your administrator password each time, so it cannot run inside a workflow`, "run it yourself, or leave it out", id); return; }
     if (risk && risk !== "read") addApproval(step.do.trim(), risk, at);
+    for (const kind of await readsOf?.command(step.do.trim(), args) || []) reads.add(kind);
     // Arguments are checked against the command's own schema. Templates over the sample event
     // are checked with the sample's values; a value only known at run time (a step's result) is
     // checked for presence here and for type when the step runs.
@@ -332,6 +343,8 @@ export async function validateWorkflow(workflow, { commandInfo = null } = {}) {
   function addApproval(command, risk, at, detail = null) {
     const key = `${command}\u0000${detail || ""}`;
     const entry = approvals.get(key) || { command, risk, steps: [], ...(detail ? { detail } : {}) };
+    const order = ["read", "local-write", "outward", "destructive"]; // two steps with one command: the stronger is approved
+    if (order.indexOf(risk) > order.indexOf(entry.risk)) entry.risk = risk;
     entry.steps.push(at);
     approvals.set(key, entry);
   }

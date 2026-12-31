@@ -51,7 +51,7 @@ test("Chat capability schemas derive without executing callbacks and obey readin
     packageRoot: fileURLToPath(new URL("../src/client/", import.meta.url))
   });
   assert.deepEqual(extracted.gaps, []); assert.equal(extracted.states.length, 1);
-  assert.deepEqual(extracted.commands.map(c => c.id).sort(), ["chat.compose.open", "chat.filter.set", "chat.search.set", "chat.sync.now"]);
+  assert.deepEqual(extracted.commands.map(c => c.id).sort(), ["chat.compose.open", "chat.conversation.open", "chat.filter.set", "chat.list.arrange", "chat.message.forward", "chat.message.open", "chat.search.set", "chat.sync.now", "chat.voice.discard", "chat.voice.record", "chat.voice.stop"]);
   const described = Object.fromEntries(contract.describe().commands.map(c => [c.id, c.inputSchema]));
   for (const c of extracted.commands) assert.deepEqual(c.inputSchema, described[c.id], c.id);
   const retained = component.selectChatFilter; component.destroy();
@@ -101,3 +101,65 @@ test("Chat's title bar fits at 1200 and 400 px, in both directions", { skip: !ch
   assert.deepEqual(ltr[1200].steps, []);
   assert.ok(ltr[400].searchIcon > 0 && !ltr[400].search, `at 400 px the search is an icon (${ltr[400].steps})`);
 }));
+
+test("the Assistant opens a chat unread, arranges the list and hears when the list could not be loaded", () => withChat(async (component) => {
+  let down = false; const read = [];
+  component.store.rpc = async (method, params) => {
+    if (down && method === "ChatRpc.getConversations") throw new Error("gone");
+    if (method === "ChatRpc.markConversationRead") read.push(params);
+    return method === "ChatRpc.getConversation" ? (params.conversationId === "ann" ? { id: "ann", title: "Ann" } : null) : [];
+  };
+  component.store.state.sources = [{ id: "wa_1", providerType: "whatsapp" }];
+  await component.openChat({ conversationId: "ann", details: true });
+  assert.deepEqual([component.store.state.activeConversationId, component.store.state.rightPanelMode, component.store.state.isRightPanelOpen, read.length], ["ann", "info", true, 0]);
+  assert.equal((await component.openChat({ conversationId: "nobody" })).result.success, false);
+  assert.equal(component.store.state.activeConversationId, "ann");
+  await component.arrangeChatList({ sort: "alphabetical", sourceId: "wa_1" });
+  assert.deepEqual([component.store.state.activeSort, component.store.state.activeSourceId], ["alphabetical", "wa_1"]);
+  await component.arrangeChatList({ reset: true });
+  assert.deepEqual([component.store.state.activeSort, component.store.state.activeSourceId], ["recent", null]);
+  down = true;
+  await assert.rejects(component.selectChatFilter({ filter: "unread" }));
+}));
+
+test("the Assistant hears when a chat could not be opened at a message", () => withChat(async (component) => {
+  let down = false;
+  component.store.rpc = async (method, params) => {
+    if (down && method === "ChatRpc.getMessages") throw new Error("gone");
+    return method === "ChatRpc.getConversation" && params.conversationId === "ann" ? { id: "ann", title: "Ann" } : method === "ChatRpc.getConversation" ? null : [];
+  };
+  const open = async (conversationId) => (await component.openChatMessage({ conversationId, messageId: "m1" })).result;
+  assert.equal((await open("nobody")).success, false);
+  assert.equal(component.store.state.activeConversationId, null);
+  down = true;
+  assert.equal((await open("ann")).success, false);
+}));
+
+test("a chat whose messages could not be loaded is loaded again when the Assistant opens it again", () => withChat(async (component) => {
+  let down = true;
+  component.store.rpc = async (method) => {
+    if (down && method === "ChatRpc.getMessages") throw new Error("gone");
+    return method === "ChatRpc.getConversation" ? { id: "ann", title: "Ann" } : [];
+  };
+  const open = async () => (await component.openChat({ conversationId: "ann" })).result;
+  assert.equal((await open()).success, false);
+  down = false;
+  assert.equal((await open()).success, true);
+  assert.equal(component.store.state.messagesError, null);
+}));
+
+test("every job has a host check; it has a live check whose script knows it, or says why it was not tried live", async () => {
+  const text = async (name) => readFile(new URL(name, import.meta.url), "utf8");
+  const plan = JSON.parse(await text("./qualification.json")), { jobs } = plan.operationInventory;
+  const of = (kind) => [...new Set(plan.qualification.checks.filter((check) => check.kind === kind).flatMap((check) => check.jobs))].sort();
+  assert.deepEqual(of("host"), jobs.map((job) => job.id).sort());
+  const untried = jobs.filter((job) => job.limitations?.some((why) => why.startsWith("Not tried live"))).map((job) => job.id);
+  assert.deepEqual([...of("live"), ...untried].sort(), jobs.map((job) => job.id).sort());
+  // A live script runs when it is read, so its jobs are taken from its text.
+  for (const { jobs: checked, files, gates } of plan.qualification.checks.filter((check) => check.kind === "live")) {
+    // A try that says it was not run is none.
+    const script = (await text(`./live/${files[0].split("/").at(-1)}`)).replace(/^.*\.notRun\(.*$/gmu, ""), ways = new Map();
+    for (const [, job, way] of script.matchAll(/\bjob: (\[[^\]]+\]|"[a-z-]+"), way: "(\w+)"/gu)) for (const id of [JSON.parse(job)].flat()) ways.set(id, (ways.get(id) || new Set()).add(way));
+    assert.deepEqual([...ways].filter(([, tried]) => tried.size === 4 || !gates.includes("lifecycle")).map(([id]) => id).sort(), [...checked].sort(), files[0]);
+  }
+});

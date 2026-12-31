@@ -159,9 +159,8 @@ describe("every route says what it returns", () => {
   test("received chat files are data with the type of their bytes; Experience projects are not on the system host", async () => {
     root = await mkdtemp(join(tmpdir(), "appmage-assets-"));
     const me = process.getuid();
-    for (const kind of ["media", "blobs"]) await mkdir(join(root, "appmage", "chat", kind), { recursive: true });
+    await mkdir(join(root, "appmage", "chat", "media"), { recursive: true });
     await writeFile(join(root, "appmage", "chat", "media", "a.jpg"), PNG);
-    await writeFile(join(root, "appmage", "chat", "blobs", "page.html"), "<h1>page</h1>");
     const project = join(root, "appmage", "experience", "projects", "p");
     await mkdir(project, { recursive: true });
     await writeFile(join(project, "index.html"), "<h1>project</h1>");
@@ -172,9 +171,12 @@ describe("every route says what it returns", () => {
     const media = await get("/api/chat/media/a.jpg");
     expectInert(media, "image/png");
     expect(Buffer.from(await media.arrayBuffer())).toEqual(PNG);
-    const blob = await get("/api/blobs/page.html");
-    expectInert(blob, "application/octet-stream");
-    expect(await blob.text()).toBe("<h1>page</h1>");
+    await mkdir(join(root, "appmage", "contacts", "blobs", "photos"), { recursive: true });
+    await writeFile(join(root, "appmage", "contacts", "blobs", "photos", "a.jpg"), PNG);
+    const picture = await get("/api/contacts/photo/a.jpg");
+    expectInert(picture, "image/png");
+    expect(Buffer.from(await picture.arrayBuffer())).toEqual(PNG);
+    expect((await get("/api/contacts/photo/..%2Fa.jpg")).status).toBe(404);
     expect((await get("/experience-project/p/index.html")).status).toBe(404);
   });
 });

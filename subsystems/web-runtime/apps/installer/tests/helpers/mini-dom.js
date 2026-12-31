@@ -31,6 +31,9 @@ class MiniNode {
   querySelector(selector) { for (const el of this.descendants()) if (el.matches(selector)) return el; return null; }
   set innerHTML(html) { for (const c of this.children) c.parentNode = null; this.children = []; parseInto(this, String(html)); }
   get innerHTML() { return ""; }
+  append(...nodes) { for (const node of nodes) { node.remove(); node.parentNode = this; this.children.push(node); } }
+  replaceChildren(...nodes) { for (const child of this.children) child.parentNode = null; this.children = []; this.append(...nodes); }
+  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; }
 }
 
 export class MiniElement extends MiniNode {
@@ -49,7 +52,9 @@ export class MiniElement extends MiniNode {
   hasAttribute(k) { return this.attrs.has(k); }
   toggleAttribute(k, on) { if (on ?? !this.attrs.has(k)) this.attrs.set(k, ""); else this.attrs.delete(k); }
   get id() { return this.getAttribute("id") || ""; }
+  set id(v) { this.setAttribute("id", v); }
   get className() { return this.getAttribute("class") || ""; }
+  set className(v) { this.setAttribute("class", v); }
   get classList() {
     const el = this;
     const list = () => el.className.split(/\s+/u).filter(Boolean);

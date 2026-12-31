@@ -5,12 +5,13 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import os from "node:os";
 import path from "node:path";
 import { transferControls, transferEntries } from "../src/server/helpers/background-file-transfer.js";
-import { publishEntry } from "../src/server/helpers/file-entry-publication.js";
+import { publishEntry, verifyEntries } from "../src/server/helpers/file-entry-publication.js";
 import { removeTree } from "../src/server/helpers/open-places.js";
 import { PermissionGate } from "../src/server/permissions/PermissionGate.js";
 
 const HELPER = path.resolve(import.meta.dir, "../../../../../mkosi.extra/usr/lib/appmage/appmage-file-entry.py");
 const publish = (source, destination, options) => publishEntry(source, destination, { ...options, helperPath: HELPER });
+const verify = (root, digests, options) => verifyEntries(root, digests, { ...options, helperPath: HELPER });
 const APP = "com.example.notes";
 let root, own, outside, src, dst, before;
 
@@ -143,7 +144,7 @@ test("a folder is copied and moved where inode numbers change (FAT, exFAT, FUSE)
     fs.chmodSync(path.join(dst, "tree/sub"), 0o700); fs.rmSync(path.join(dst, "tree"), { recursive: true }); fs.chmodSync(path.join(src, "tree/sub"), 0o700);
     let first = true; // to another disk: copied, then the source is removed
     const across = async (...args) => { if (first) { first = false; throw Object.assign(new Error("other disk"), { code: "EXDEV" }); } return publish(...args); };
-    expect((await run({ move: true, publish: across })).results[0]).toMatchObject({ state: "moved", code: null });
+    expect((await run({ move: true, publish: across, verify })).results[0]).toMatchObject({ state: "moved", code: null });
     expect(fs.existsSync(path.join(src, "tree"))).toBe(false);
     expect((await run({ sources: [path.join(dst, "tree")], destinationDirectory: src, move: true })).results[0]).toMatchObject({ state: "moved", code: null });
   } finally { for (const at of [src, dst]) if (fs.existsSync(path.join(at, "tree/sub"))) fs.chmodSync(path.join(at, "tree/sub"), 0o700); }

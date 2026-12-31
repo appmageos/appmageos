@@ -3,6 +3,7 @@
 import path from "node:path";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { isRightToLeftLanguage, isolated } from "../../client/core/TextDirection.js";
 
 const I18N_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../client/i18n");
 const cache = new Map();
@@ -27,11 +28,11 @@ export async function serverText(appServer) {
   let language = "en";
   try {
     const osConfig = await appServer?.getService?.("OSConfigurationService");
-    language = String((await osConfig?.getSettings?.("locale"))?.language || "en").slice(0, 2).toLowerCase();
+    language = String((await osConfig?.getSettings?.("locale", undefined, { systemTime: false }))?.language || "en").slice(0, 2).toLowerCase();
   } catch { /* English */ }
   if (!/^[a-z]{2}$/u.test(language)) language = "en";
   const dict = await dictionary(language);
-  const t = (key, params = {}) => Object.entries(params).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), dict[key] || key);
+  const t = (key, params = {}) => (dict[key] || key).replace(/\{(\w+)\}/gu, (whole, name) => (Object.hasOwn(params, name) ? String(isolated(params[name], isRightToLeftLanguage(language))) : whole)); // once over the text: a name that holds {x} or $& stays as it is
   // The language too, for dates and times formatted in it (Intl).
   t.language = language;
   return t;

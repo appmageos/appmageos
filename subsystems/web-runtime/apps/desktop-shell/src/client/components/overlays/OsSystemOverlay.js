@@ -1,5 +1,5 @@
 import { escapeHtml } from "@appmage/app-sdk";
-import { surfacePlacement } from "@appmage/app-sdk/presets";
+import { findOutput, knownOutputs, panelsOn, panelWindowId, surfacePlacement } from "@appmage/app-sdk/presets";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { OsWindowManager, overlayBus } from "@appmage/app-sdk/hosting";
 import { ISLAND_REQUEST_KEY, onIsland } from "@appmage/app-sdk/voice";
@@ -7,16 +7,17 @@ import { getEffectivePanelSettings } from "@appmage/app-sdk/presets";
 import { AgentAvatarLayer } from "../avatar/AgentAvatarLayer.js";
 import { ScreenEdgeGlow, EDGE_GLOW_TONES, EDGE_GLOW_MOTIONS } from "./ScreenEdgeGlow.js";
 import { AssistantActionOverlay } from "./AssistantActionOverlay.js";
+import { LevelDisplay } from "./LevelDisplay.js";
 import { LiveCaptionsOverlay } from "./LiveCaptionsOverlay.js";
 import { reassertAvatarRegion, registerOverlayRegion, clearOverlayRegion, releaseOverlayRegion, setOverlayRegionScale } from "./OverlayInteractionRegionManager.js";
 import { syncToastRegions } from "./ToastRegionSync.js";
-import { OverlayStack } from "./OverlayStack.js";
+import { ANSWER_AFTER_MS, OverlayStack } from "./OverlayStack.js";
 import { OverlayPlacement } from "./OverlayPlacement.js";
 import { oneOutputTargets } from "./WorkspaceOverviewLayout.js";
 import { fullscreenCovers } from "../../FullscreenWindows.js";
 import { cssPerLogicalOf, cssPointToLogical, cssRectToLogical, logicalRectToCss, measureCssPerLogical, windowAnchorInPage } from "../../CoordinateSpace.js";
 import { edgeOf, isSideEdge, panelAt, panelLayout, popupPlacement, regionAnchor } from "../../PanelGeometry.js";
-import { contractError } from "@appmage/app-sdk/component";
+import { contractError, painted } from "@appmage/app-sdk/component";
 import { command, state } from "@appmage/app-sdk/component";
 import { installUiController, timeSurfaceOpen } from "@appmage/app-sdk/hosting";
 import { isHostedAppComponent } from "@appmage/app-sdk/hosting";
@@ -26,10 +27,31 @@ export const PREPARED_OVERLAYS = Object.freeze(["launcher", "shortcuts"]);
 // Parts that live beside menus and panels instead of replacing them: opening or closing a menu never
 // hides them (the call card, dock previews, the capture card, the Assistant's voice orb and panel).
 export const AMBIENT_CONTAINERS = Object.freeze(["calls", "window_preview", "capture_card", "assistant_voice"]);
+import { besideSurface } from "./besideSurface.js";
 // Popups of panel applets: each opens next to its applet (placePopup).
 export const PANEL_POPUPS = Object.freeze(["launcher", "quick", "calendar", "tasks", "cloudsync", "systemmonitor", "agent"]);
+// What a surface shows as its own card: a press inside is for it, a press anywhere else is outside and closes it.
+export const OVERLAY_CARDS = ".oud-card, .unified-dialog-card, .orp-card, .os-launcher, .os-quick-settings, .os-notifications, .os-context-menu, .container-tasks, .container-cloudsync, .container-systemmonitor, .os-screenshot-overlay, .os-workspace-overview, .oss-card, .odm-card, .obtp, .os-cloudsync-overlay-host, .os-agent-overlay-host, .os-sys-overlay-host, .os-transient-status, .os-notification-toast, .os-window-preview, .os-capture-card, .oql-card";
 // The Assistant's voice overlay requests from the server (AssistantVoiceSurface.js).
 export const VOICE_OVERLAY_EVENT = "assistant:voice-overlay";
+// How long a pop-up stays when it is longer than usual. A reminder of an event waits a minute: six seconds pass unseen.
+const TOAST_MS = { "missed-call": 8000, "calendar-reminder": 60_000 };
+const LONGEST_TOAST_MS = 120_000;
+
+/**
+ * How long a pop-up stays, in ms. Infinity: until the person closes it, acts on it, or its sender withdraws
+ * it (a critical one, or a sender that asked for no end). A sender's own time (`popupMs`) counts up to two
+ * minutes. One with buttons waits longer than one that is only read.
+ */
+export function toastTime(notif = {}) {
+  if (notif.urgency === "critical" || notif.popupMs === 0) return Infinity;
+  if (notif.popupMs > 0) return Math.min(notif.popupMs, LONGEST_TOAST_MS);
+  const answers = notif.replyTarget || (Array.isArray(notif.actions) && notif.actions.some(action => action?.id && action.id !== "default"));
+  return TOAST_MS[notif.category] || (answers ? 10_000 : 6000);
+}
+
+/** What a pop-up over other windows is drawn on: never see-through, whatever the theme's surfaces are (the blur reaches only this page, not the windows behind). */
+const POPUP_BACKGROUND = "background:linear-gradient(var(--os-surface-1) 0 0),var(--os-surface-0);background:linear-gradient(var(--os-surface-1) 0 0),rgb(from var(--os-surface-0) r g b / 1)";
 
 /** The output whose geometry the overlay uses: its own when the shell said, else the active one, else the first. */
 export function overlayGeometryOutput(targets, overlayOutput, activeOutput) {
@@ -134,12 +156,14 @@ export class OsSystemOverlay extends DesktopComponentBase {
     const children = Object.values(this.instances || {});
     this.instances = {}; this.activeOverlay = null; this.activeTransient = null;
     const pending = children.map(child => Promise.resolve().then(() => child.destroy?.()));
+    this._stack?.settle();
     try { this.avatarLayer?.dispose(); } catch (error) { pending.push(Promise.reject(error)); }
     this._offIslandRequest?.();
     this._offIslandRequest = null;
     try { this.edgeGlow?.dispose(); } catch (error) { pending.push(Promise.reject(error)); }
     try { this.assistantActions?.dispose(); } catch (error) { pending.push(Promise.reject(error)); }
     try { this.liveCaptions?.dispose(); } catch (error) { pending.push(Promise.reject(error)); }
+    try { this.levelDisplay?.dispose(); } catch (error) { pending.push(Promise.reject(error)); }
     this.avatarLayer = null;
     this._root?.remove(); this._root = null;
     this.toastRegion = null; this.statusHost = null; this.notificationToastHost = null; this.containers = null;
@@ -148,6 +172,18 @@ export class OsSystemOverlay extends DesktopComponentBase {
       if (errors.length) throw new AggregateError(errors, "Overlay child disposal failed");
     });
     return this._overlayDisposePromise;
+  }
+
+  /**
+   * The window lost the keyboard: what is open closes, unless the loss belongs to what was open before it. All surfaces share one
+   * window, which gives the keyboard back and takes it again when one opens another (the launcher the Screenshot tool). That loss
+   * is heard while the next one is still opening, or just after.
+   */
+  focusWasLost() {
+    const age = Date.now() - (this._lastOpenTime || 0);
+    if (this._transitioning || age < 500) return void this.log.info("Ignoring a focus loss of the surface before this one:", age);
+    this.log.info("Focus lost from Gtk shell — resetting activeOverlay.");
+    this.closeActiveSurface();
   }
 
   _listenOverlay(target, name, handler) {
@@ -308,12 +344,20 @@ export class OsSystemOverlay extends DesktopComponentBase {
    * one it covers.
    */
   async placeForRequest(request) {
-    if (!request?.place || request.lane === "stacked" || this._outputPin) return;
-    const { placed, moved } = await this.placement.place(request.place);
-    this._requestedOutput = null; // the overlay is where it was asked to be; nothing is under way
-    if (!placed) this.log.warn("The overlay did not reach the monitor it was called from", { component: request.component });
-    // The server placed a window's popup for the monitor the overlay was on.
-    if (moved && request.anchorSpace) {
+    if (request?.place && request.lane !== "stacked" && !this._outputPin) {
+      const { placed } = await this.placement.place(request.place);
+      this._requestedOutput = null; // the overlay is where it was asked to be; nothing is under way
+      if (!placed) this.log.warn("The overlay did not reach the monitor it was called from", { component: request.component });
+    }
+    this.placeAnchor(request);
+  }
+
+  /**
+   * A window's popup in this page's pixels, from the geometry of the monitor the overlay is on now. The server's own
+   * answer uses what this page registered last, and that can be from the monitor before.
+   */
+  placeAnchor(request) {
+    if (request?.anchorSpace) {
       request.resolvedAnchor = windowAnchorInPage({ ...request.anchorSpace, insets: this.readViewportGeometry()?.insets, cssPerLogical: cssPerLogicalOf(this.computeViewportScale()), dpr: window.devicePixelRatio });
     }
   }
@@ -331,7 +375,10 @@ export class OsSystemOverlay extends DesktopComponentBase {
     this._requestedOutput = null;
     // The frame around a recorded area belongs to one monitor.
     if (this.captureCardRequest?.props?.kind === "frame") this.instances?.capture_card?.activate(this.captureCardRequest);
+    else this.instances?.capture_card?.overlayMoved?.();   // its camera may be on behind a thumbnail, or with no card at all
     if (this._lastCompositorState) this.noteCompositorState(this._lastCompositorState);
+    // The page's new size can come before this report, and was then measured against the monitor before.
+    void this._registerTransientHost?.();
     // A moved surface starts click-through: give it back exactly the region this page wants.
     reassertAvatarRegion();
   }
@@ -405,10 +452,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
       // Only an auto-hidden panel lies under this page: the others keep their space free of it.
       const point = this.onOutput({ x, y });
       const panel = panelAt(point, this.panelsHere());
-      const panelOutput = panel && this.placement.surfaceOutputs.get(`panel_${panel.id}`);
-      const isInsidePanel = Boolean(panel && (!panelOutput || panelOutput === this._overlayOutput));
-
-      if (isInsidePanel) {
+      if (panel) {
         this.log.debug("[trace] pointerdown insidePanel branch. activeTransient.component=", this.activeTransient?.component, "dismissOnOutsideClick=", this.activeTransient?.behavior?.dismissOnOutsideClick);
         if (this.activeTransient?.behavior?.dismissOnOutsideClick === false) return;
         this.log.info("Pointerdown on panel - forwarding click and closing overlay.");
@@ -418,7 +462,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
         if (socket) {
           socket.emit("forward-panel-click", {
             ...point,
-            panelId: panel.id,
+            surface: panelWindowId(panel.id, this.monitor()),
             activeOverlay: previousActiveOverlay
           });
         }
@@ -427,8 +471,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
 
       // A click that already closed a stacked surface (Quick Look's backdrop) is not also outside the one under it.
       if (this.clickBelongsToClosedSurface(e.target)) return;
-      const activeCard = e.target.closest(".oud-card, .unified-dialog-card, .orp-card, .os-launcher, .os-quick-settings, .os-notifications, .os-context-menu, .container-tasks, .container-cloudsync, .container-systemmonitor, .os-screenshot-overlay, .os-workspace-overview, .oss-card, .obtp, .os-cloudsync-overlay-host, .os-agent-overlay-host, .os-sys-overlay-host, .os-transient-status, .os-notification-toast, .os-window-preview, .os-capture-card");
-      if (!activeCard) {
+      if (!e.target.closest(OVERLAY_CARDS)) {
         this.log.debug("[trace] pointerdown outside-card branch. activeTransient.component=", this.activeTransient?.component, "dismissOnOutsideClick=", this.activeTransient?.behavior?.dismissOnOutsideClick, "target=", e.target.tagName, e.target.className);
         if (this.activeTransient?.behavior?.dismissOnOutsideClick === false) return;
         this.log.info("Pointerdown outside active component — closing overlay.");
@@ -454,13 +497,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
         this.log.debug("[trace] overlay-focus-lost suppressed by dismissOnFocusLoss:false");
         return;
       }
-      const timeSinceOpen = Date.now() - (this._lastOpenTime || 0);
-      if (timeSinceOpen < 500) {
-        this.log.info("Ignoring stale focus loss event right after activation:", timeSinceOpen);
-        return;
-      }
-      this.log.info("Focus lost from Gtk shell — resetting activeOverlay.");
-      this.closeActiveSurface();
+      this.focusWasLost();
     });
 
     // Listen to close request from sub-components
@@ -497,6 +534,8 @@ export class OsSystemOverlay extends DesktopComponentBase {
           this.panelSettings = this.loadPanelSettings();
           this.updateAlignment(root);
           void this._registerTransientHost?.();
+        } else if (data.name === "notifications") {
+          this.placeToasts(data.settings);
         }
       };
 
@@ -543,9 +582,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
           this.closeCaptureCard(null, { notify: false });
           return;
         }
-        if (this._stack?.isUnder(requestId, generation)) { void this.closeActiveSurface().then(() => this.closeActiveSurface()); return; }
-        if (this.activeTransient?.requestId !== requestId || this.activeTransient?.generation !== generation) return;
-        this.closeActiveSurface();
+        this.endedByServer({ requestId, generation });
       };
 
       socket.on("SETTINGS_CHANGED", this._onSettingsChanged);
@@ -611,7 +648,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
         if (this._componentDisposed) return;
         try {
           this.panelSettings = this.loadPanelSettings();
-          const viewportInsets = this.computeViewportInsets();
+          const viewportInsets = this.readViewportGeometry().insets;
           const viewportScale = this.computeViewportScale();
           await this.rpc("DesktopWindowRpc.registerTransientSurfaceHost", { role: "system_overlay", viewportInsets, ...(viewportScale ? { viewportScale } : {}) });
         } catch (error) {
@@ -663,6 +700,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
       keyring_prompt: this.el("div", "overlay-container container-keyring-prompt"),
       workspaces: this.el("div", "overlay-container container-workspaces"),
       shortcuts: this.el("div", "overlay-container container-shortcuts"),
+      displays: this.el("div", "overlay-container container-displays"),
       browser_panel: this.el("div", "overlay-container container-browser-panel"),
       calls: this.el("div", "overlay-container container-calls"),
       dialog: this.el("div", "overlay-container container-dialog"),
@@ -696,6 +734,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
         keyring_prompt: { type: "OsKeyringPrompt", name: "overlay-keyring-prompt" },
         workspaces: { type: "OsWorkspaceOverview", name: "overlay-workspaces" },
         shortcuts: { type: "OsShortcutSheet", name: "overlay-shortcuts" },
+        displays: { type: "OsDisplayModes", name: "overlay-displays" },
         browser_panel: { type: "OsBrowserTransientPanel", name: "overlay-browser-panel" },
         calls: { type: "CallSurfaceOverlay", name: "overlay-calls" },
         dialog: { type: "OsUnifiedDialog", name: "overlay-dialog" },
@@ -754,6 +793,8 @@ export class OsSystemOverlay extends DesktopComponentBase {
       readViewport: () => ({ insets: this.readViewportGeometry()?.insets || {}, cssPerLogical: this.computeViewportScale()?.cssPerLogical || 1,
         windows: (this._compositorTarget?.windows || []).filter(w => !w.minimized && w.width > 0 && w.height > 0) }),
       avatar: this.avatarLayer });
+    // The new level after a volume, microphone or brightness key.
+    this.levelDisplay = new LevelDisplay({ mountRoot: root, socket: overlaySocket, t: (key, params) => this.t(key, params), moveTo: output => this.followActiveOutput(output) });
     // Live captions (Settings > Accessibility), click-through, only while they are on.
     this.liveCaptions = new LiveCaptionsOverlay({ mountRoot: root, socket: overlaySocket, rpc: this.rpc.bind(this), t: (key, params) => this.t(key, params) });
     this._avatarInitPromise = this.avatarLayer.init().catch(err => {
@@ -766,9 +807,16 @@ export class OsSystemOverlay extends DesktopComponentBase {
     this.toastRegion.appendChild(this.statusHost);
     this.notificationToastHost = this.el("div", "os-notification-toast-host");
     this.toastRegion.appendChild(this.notificationToastHost);
+    this.closeAllToasts = this.el("button", "os-notification-close-all");
+    this.closeAllToasts.type = "button";
+    this.closeAllToasts.hidden = true;
+    this.closeAllToasts.textContent = this.t("Close all");
+    this.closeAllToasts.onclick = () => this.dismissAllNotificationToasts();
+    this.toastRegion.appendChild(this.closeAllToasts);
     // The after-capture card stacks with the toasts (the column follows the panel's edge).
     this.toastRegion.appendChild(this.captureCardSlot());
     root.appendChild(this.toastRegion);
+    void this.rpc("OSConfigurationRpc.getSettings", { name: "notifications" }).then((settings) => this.placeToasts(settings)).catch(() => {});
     this._startToastRegionSync();
     this._root = root;
     return root;
@@ -802,18 +850,39 @@ export class OsSystemOverlay extends DesktopComponentBase {
     this._listenOverlay(window, "resize", schedule);
   }
 
+  /** On an ultrawide monitor the toasts can come up nearer to the middle, where the person looks (CSS below). */
+  placeToasts(settings) {
+    this.toastRegion?.classList.toggle("near-middle", settings?.wideScreens === "middle");
+  }
+
   /** The toast column's place for the Screenshot app's after-capture card (created once, before the card). */
   captureCardSlot() {
     this._captureCardSlot ||= this.el("div", "os-capture-card-slot");
     return this._captureCardSlot;
   }
 
+  /** More pop-ups than fit scroll in their list, with the newest in sight; two or more that stay can be closed together. */
+  _fitToasts() {
+    const host = this.notificationToastHost, newest = host.lastElementChild;
+    host.classList.toggle("scrolls", host.scrollHeight > host.clientHeight + 1);
+    if (newest !== this._newestToast && !host.matches(":hover")) host.scrollTop = host.scrollHeight;
+    this._newestToast = newest;
+    // Written only when it differs: the observer that starts this measurement also hears a write of the same value.
+    const few = host.querySelectorAll(".os-notification-toast.stays:not(.dismissing)").length < 2;
+    if (this.closeAllToasts.hidden !== few) this.closeAllToasts.hidden = few;
+  }
+
   _syncToastRegions() {
+    if (this.notificationToastHost) this._fitToasts();
     syncToastRegions(this.toastRegion, this._toastRegionState, { registerRegion: registerOverlayRegion, clearRegion: clearOverlayRegion });
   }
 
   dismissNotificationToast(id) {
     if (id != null) this._notificationToasts?.get(String(id))?.();
+  }
+
+  dismissAllNotificationToasts() {
+    for (const dismiss of [...(this._notificationToasts?.values() || [])]) dismiss();
   }
 
   showNotificationToast(notif) {
@@ -832,7 +901,10 @@ export class OsSystemOverlay extends DesktopComponentBase {
     // The server's focus decision (allowed apps and people, app priority) already set
     // toast:false for a held one; only an older record without it falls back to the DND flag.
     if (!notif.focus && localStorage.getItem("appmage.dnd_enabled") === "true" && notif.urgency !== "critical") return;
+    if (notif.data?.taskId) this.statusHost?.querySelector(`[data-task-id="${CSS.escape(String(notif.data.taskId))}"]`)?.remove(); // it says the same
     const toast = this.el("div", "os-notification-toast");
+    const time = toastTime(notif), stays = time === Infinity;
+    if (stays) toast.classList.add("stays");
     const iconClass = notif.icon?.startsWith("bi-") ? notif.icon : "bi-bell-fill";
     // The "default" action is what clicking the notification does (freedesktop spec); it is not a button.
     // The others are the person's own (data-human-only): one may answer the Assistant's approval.
@@ -840,15 +912,16 @@ export class OsSystemOverlay extends DesktopComponentBase {
     toast.innerHTML = `
       <div class="os-notification-toast-head">
         <i class="bi ${escapeHtml(iconClass)}"></i>
-        <strong></strong>
+        <strong data-i18n-skip></strong>
         <span class="os-notification-toast-app"></span>
+        ${time > 10_000 ? `<button type="button" class="os-task-status-dismiss" data-notification-close aria-label="${escapeHtml(this.t("Close"))}" title="${escapeHtml(this.t("Close"))}">&times;</button>` : ""}
       </div>
-      <p></p>
+      <p data-i18n-skip></p>
       ${buttons.length || notif.replyTarget ? `<div class="os-notification-toast-actions">${notif.replyTarget ? `<button type="button" data-notification-reply></button>` : ""}${buttons.map(() => `<button type="button" data-human-only data-notification-action></button>`).join("")}</div>` : ""}
     `;
-    toast.querySelector("strong").textContent = notif.title || "Notification";
+    toast.querySelector("strong").textContent = notif.title || "Notification"; if (notif.title) toast.querySelector("strong").dataset.i18nSkip = "";
     toast.querySelector(".os-notification-toast-app").textContent = notif.appName || "System";
-    toast.querySelector("p").textContent = notif.text || notif.body || "";
+    toast.querySelector("p").textContent = notif.text || notif.body || ""; toast.querySelector("p").dataset.i18nSkip = "";
     toast.querySelectorAll("[data-notification-action]").forEach((button, index) => {
       const action = buttons[index];
       button.textContent = action.label || action.id;
@@ -860,6 +933,8 @@ export class OsSystemOverlay extends DesktopComponentBase {
         dismiss();
       });
     });
+    // Closing takes the pop-up away only: the notification stays in the centre.
+    toast.querySelector("[data-notification-close]")?.addEventListener("click", event => { event.stopPropagation(); dismiss(); });
     // Reply opens the notification centre, where the card has its reply box (the toast
     // surface never takes the keyboard, so typing happens there).
     const replyButton = toast.querySelector("[data-notification-reply]");
@@ -898,7 +973,19 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (key !== null) (this._notificationToasts ??= new Map()).set(key, dismiss);
     this.notificationToastHost.appendChild(toast);
     this._animateOverlay(() => toast.classList.add("visible"));
-    timer = this._deferOverlay(dismiss, notif.category === "missed-call" ? 8000 : 6000);
+    if (stays) return;
+    // The time stands still while the pointer is on it, so a long one can be read to the end.
+    let left = time, since;
+    const run = () => { since = Date.now(); timer = this._deferOverlay(dismiss, left); };
+    toast.addEventListener("pointerenter", () => {
+      if (!timer) return;
+      clearTimeout(timer);
+      this._overlayTimers.delete(timer);
+      timer = null;
+      left = Math.max(2000, left - (Date.now() - since));
+    });
+    toast.addEventListener("pointerleave", () => { if (!timer && !toast.classList.contains("dismissing")) run(); });
+    run();
   }
 
   showLifecycleStatus({ id, name, state, error } = {}) {
@@ -910,14 +997,14 @@ export class OsSystemOverlay extends DesktopComponentBase {
     card.dataset.launchId = id;
     card.innerHTML = '<div class="spinner"></div><div><strong></strong><span></span></div>';
     card.querySelector("strong").textContent = this.t(failed ? "Failed" : "Starting...");
-    card.querySelector("span").textContent = failed ? [name, error].filter(Boolean).join(" · ") : name;
+    card.querySelector("span").textContent = failed ? [name, error && this.t(error)].filter(Boolean).join(" · ") : name; card.querySelector("span").dataset.i18nSkip = "";
     if (failed) card.querySelector(".spinner")?.remove();
     this.statusHost.appendChild(card);
     this._deferOverlay(() => card.remove(), failed ? 5000 : 360000);
   }
 
   showTaskStatus(task = {}) {
-    if (!this.statusHost || !["pending", "running", "completed", "failed"].includes(task.status)) return;
+    if (!this.statusHost || !["pending", "running", "completed", "failed", "cancelled"].includes(task.status)) return;
     // Typed presentation channels own their own finite-job UI. Sync is shown
     // by CloudSyncApplet/CloudSyncOverlay; rendering it here as well creates a
     // second unsolicited popup for every periodic reconciliation.
@@ -943,13 +1030,14 @@ export class OsSystemOverlay extends DesktopComponentBase {
     this.dismissedTaskIds ||= new Set();
     this.terminalTaskIds ||= new Set();
     const taskId = String(task.id);
-    const terminal = ["completed", "failed"].includes(task.status);
+    const terminal = ["completed", "failed", "cancelled"].includes(task.status);
     // A backend may replay the final durable job record more than once. Do
     // not recreate a successful toast after its dismissal timer has fired.
     if (terminal && this.terminalTaskIds.has(taskId)) return;
     if (!terminal) this.terminalTaskIds.delete(taskId);
     if (this.dismissedTaskIds.has(taskId)) return;
     let card = this.statusHost.querySelector(`[data-task-id="${CSS.escape(String(task.id))}"]`);
+    if (!card && task.status === "cancelled") return; // the person did it: only the card that is there has to end
     if (!card) {
       card = this.el("div", "os-transient-status os-task-status");
       card.dataset.taskId = String(task.id);
@@ -983,7 +1071,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
     }
     const indeterminate = !terminal && task.metadata?.indeterminate === true;
     const pct = task.progress !== undefined && task.progress !== null ? Math.round(task.progress) : 0;
-    card.querySelector(".os-task-status-title").textContent = task.description || task.title || "Background task";
+    card.querySelector(".os-task-status-title").textContent = task.description || task.title || "Background task"; if (task.description || task.title) card.querySelector(".os-task-status-title").dataset.i18nSkip = "";
     card.querySelector(".os-task-status-desc").textContent = task.error || task.message || "Working…";
     card.querySelector(".os-task-status-pct").textContent = indeterminate ? "" : `${pct}%`;
     const fill = card.querySelector(".os-task-status-fill");
@@ -998,14 +1086,15 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (icon) {
       if (task.status === "completed") icon.className = "bi bi-check-circle-fill text-success";
       else if (task.status === "failed") icon.className = "bi bi-exclamation-triangle-fill text-danger";
+      else if (task.status === "cancelled") icon.className = "bi bi-x-circle";
       else icon.className = "bi bi-arrow-repeat spin text-primary";
     }
     if (terminal) {
       this.terminalTaskIds.add(taskId);
       card.classList.toggle("failed", task.status === "failed");
-      // Successful work is a transient notification. Failures remain until
+      // Successful and cancelled work is a transient notification. Failures remain until
       // explicitly dismissed so the user cannot miss an actionable problem.
-      if (task.status === "completed") this._deferOverlay(() => card.remove(), 4000);
+      if (task.status !== "failed") this._deferOverlay(() => card.remove(), 4000);
     }
   }
 
@@ -1037,6 +1126,16 @@ export class OsSystemOverlay extends DesktopComponentBase {
     this.placePopup();
   }
 
+  /** The monitor this page is on; null when not known. */
+  monitor() {
+    return findOutput(knownOutputs(), this._overlayOutput);
+  }
+
+  /** The settings of the panels on that monitor. */
+  monitorPanels() {
+    return panelsOn(this.panelSettings, "custom", this.monitor());
+  }
+
   /** The panels as they lie on the monitor this page is on, and its size, in logical pixels. */
   panelsHere() {
     const insets = this.readViewportGeometry()?.insets || {};
@@ -1044,7 +1143,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
     const end = this.onOutput({ x: window.innerWidth, y: window.innerHeight });
     const size = { width: end.x + num(insets.right), height: end.y + num(insets.bottom) };
     // A monitor without a panel reserves nothing at its edge: no room is left for one there.
-    const panels = (this.panelSettings?.panels || []).filter(panel => panel.autoHide || num(insets[edgeOf(panel)]) > 0);
+    const panels = this.monitorPanels().filter(panel => panel.autoHide || num(insets[edgeOf(panel)]) > 0);
     return panelLayout(panels, size);
   }
 
@@ -1065,7 +1164,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
     const request = this.activeTransient;
     if (request?.source?.coordinateSpace === "output" && request.component === key) return this.inPage(request.resolvedAnchor || {});
     const { panels, area } = this.panelsHere();
-    const id = String(this.activeSourcePanelId || surfacePlacement(this.panelSettings?.panels, key)?.panelId);
+    const id = String(this.activeSourcePanelId || surfacePlacement(this.monitorPanels(), key)?.panelId);
     const across = isSideEdge(edge) ? { width: 0, x: edge === "right" ? area.x + area.width : area.x } : { height: 0, y: edge === "bottom" ? area.y + area.height : area.y };
     const panel = panels.get(id) || { ...area, ...across, edge };
     return this.inPage(regionAnchor(this.resolveOverlayRegion(key), panel, { rtl: globalThis.document?.documentElement?.dir === "rtl" }));
@@ -1092,6 +1191,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
     for (const side of sides.slice(0, 4)) container.style.setProperty(side, place[side] === undefined ? "auto" : `${place[side]}px`);
     container.style.setProperty("max-width", `${place.maxWidth}px`);
     container.style.setProperty("max-height", `${place.maxHeight}px`);
+    this.makeRoomForSurface();
     if (globalThis.ResizeObserver && this._popupSize?.target !== container) {
       this._popupSize?.observer.disconnect();
       const observer = new ResizeObserver(() => { if (this.activeOverlay === key) this.placePopup(key); });
@@ -1100,13 +1200,31 @@ export class OsSystemOverlay extends DesktopComponentBase {
     }
   }
 
+  /**
+   * What is open can be read whole: the Assistant's figure stands behind it (not in the welcome tour, where it
+   * points at things), and notifications show beside a popup that is in their place.
+   */
+  makeRoomForSurface() {
+    this.avatarLayer?.setBehind(Boolean(this.activeOverlay) && !this.assistantActions?.touring);
+    const column = this.toastRegion;
+    if (!column?.style) return;
+    for (const side of ["left", "right"]) column.style.removeProperty(side);
+    const surface = PANEL_POPUPS.includes(this.activeOverlay) ? this.containers?.[this.activeOverlay] : null;
+    if (!surface?.offsetWidth) return;
+    const box = element => ({ left: element.offsetLeft, top: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight });
+    const place = besideSurface({ surface: box(surface), view: { width: window.innerWidth, height: window.innerHeight },
+      toasts: { ...box(column), fromBottom: this._root?.classList?.contains("panel-bottom") } });
+    if (!place) return;
+    for (const side of ["left", "right"]) column.style.setProperty(side, place[side] === undefined ? "auto" : `${place[side]}px`);
+  }
+
   resolveOverlayRegion(key) {
     if (this.activeSourceRegion) return this.activeSourceRegion;
-    return surfacePlacement(this.panelSettings?.panels, key)?.region || (key === "quick" || key === "calendar" ? "right" : "left");
+    return surfacePlacement(this.monitorPanels(), key)?.region || (key === "quick" || key === "calendar" ? "right" : "left");
   }
 
   resolveOverlayEdge(key) {
-    const panels = this.panelSettings?.panels || [];
+    const panels = this.monitorPanels();
     return surfacePlacement(panels, key)?.edge || panels[0]?.position || this.panelSettings?.position || "top";
   }
 
@@ -1119,7 +1237,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
       ...(["screenshot", "window_preview", "capture_card", "workspaces"].includes(key) ? { readViewportGeometry: () => this.readViewportGeometry() } : {}),
       // The overlays that place compositor mirrors convert their boxes with this page's CSS pixel size (PreviewMirrorRect).
       ...(["window_preview", "workspaces", "screenshot", "capture_card"].includes(key) ? { readViewportScale: () => this.computeViewportScale() } : {}),
-      ...(["window_preview", "screenshot", "capture_card"].includes(key) ? { readOverlayOutput: () => this._overlayOutput || null } : {}),
+      ...(["window_preview", "screenshot", "capture_card", "workspaces"].includes(key) ? { readOverlayOutput: () => this._overlayOutput || null } : {}),
       ...(["quick", "launcher", "screenshot", "calendar", "systemmonitor", "agent", "cloudsync", "tasks"].includes(key) ? { readTransientTarget: () => this.activeOverlay === key && this.activeTransient
         ? { requestId: this.activeTransient.requestId, generation: this.activeTransient.generation } : null,
         readTransientProps: () => (this.activeOverlay === key ? { ...(this.activeTransient?.props || {}) } : {}) } : {}),
@@ -1267,6 +1385,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
 
     this.activeOverlay = key;
     overlayBus().setOpenMenu(key);
+    this.makeRoomForSurface();
     this.activeTransient = request || {
       component: key,
       behavior: {
@@ -1323,7 +1442,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
       this.log.info("Displaying Context Menu overlay");
 
       // Deactivate previous active instance
-      if (this.activeOverlay && this.instances[this.activeOverlay]) {
+      if (this.activeOverlay && this.instances[this.activeOverlay] && !this._stack?.keeps(this.activeOverlay)) {
         if (typeof this.instances[this.activeOverlay].deactivate === "function") {
           this.instances[this.activeOverlay].deactivate();
         }
@@ -1331,12 +1450,13 @@ export class OsSystemOverlay extends DesktopComponentBase {
 
       // Hide all containers
       Object.keys(this.containers).forEach(k => {
-        if (AMBIENT_CONTAINERS.includes(k)) return;
+        if (AMBIENT_CONTAINERS.includes(k) || this._stack?.keeps(k)) return;
         this.containers[k].style.display = "none";
       });
 
       this.activeOverlay = "context_menu";
       overlayBus().setOpenMenu("context_menu");
+      this.makeRoomForSurface();
 
       await this.placeForRequest(request);
       if (this._componentDisposed) throw contractError("CONTRACT_CLOSED", "Overlay closed while it moved");
@@ -1452,10 +1572,16 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (request.component === "capture_card") return this.showCaptureCard(request);
     // A menu or panel replaces a hover card.
     if (this.windowPreviewRequest) this.closeWindowPreview();
-    // Lane "stacked" opens above the surface showing now; anything else replaces both.
+    // Lane "stacked" opens above the surface showing now; anything else replaces both, but a question or
+    // a file window only steps aside and comes back.
     this._stack ||= new OverlayStack();
     if (request.lane === "stacked") { if (OverlayStack.stacks(request, this)) this._stack.push(this); }
-    else if (this._stack.active) this._closeStackedTop({ native: false });
+    else {
+      if (this._stack.active) this._closeStackedTop({ native: false });
+      if (OverlayStack.covers(request, this)) this._stack.push(this, { hide: true });
+    }
+    this._stack.settle();
+    this._questionBackAt = 0;
     this.activeTransient = request;
     this.activeSourcePanelId = request.props?.sourcePanelId || null;
     this.activeSourceEdge = request.props?.sourceEdge || null;
@@ -1466,7 +1592,6 @@ export class OsSystemOverlay extends DesktopComponentBase {
     const key = request.component;
     if (!this.containers?.[key]) return;
     await this.activateCachedComponent(key, root, request);
-    if (key === "keyring_prompt") this.instances?.keyring_prompt?.showPrompt(request.props || {});
     // The power button's Ask opens Quick Settings on its power view.
     if (key === "quick" && request.props?.view) this.instances?.quick?.selectQuickView?.(request.props.view).catch((error) => this.log.warn("Quick Settings view not opened", { view: request.props.view, error: error?.message }));
   }
@@ -1481,6 +1606,8 @@ export class OsSystemOverlay extends DesktopComponentBase {
     const instance = this.instances.window_preview || await this.createOverlayComponent("window_preview");
     this.windowPreviewRequest = request;
     while (this._transitioning) await this._transitioning;
+    // Never over a menu: the card would cover its lines.
+    if (["context_menu", "app_shell_menu"].includes(this.activeTransient?.component)) return this.closeWindowPreview(request);
     // Beside an open menu it cannot move the overlay: on another monitor there is no preview until the menu closes.
     if (this.activeOverlay && this.placement.isElsewhere(request.place)) return this.closeWindowPreview(request);
     if (!this.activeOverlay) await this.placeForRequest(request);
@@ -1532,11 +1659,15 @@ export class OsSystemOverlay extends DesktopComponentBase {
 
   closeCaptureCard(target = null, { notify = true } = {}) {
     const request = this.captureCardRequest;
-    if (!request) return;
+    if (!request) {
+      if (!this.instances?.capture_card?.showsCamera?.() && this.containers?.capture_card) this.containers.capture_card.style.display = "none";
+      return;
+    }
     if (target && (target.requestId !== request.requestId || target.generation !== request.generation)) return;
     this.captureCardRequest = null;
     this.instances?.capture_card?.deactivate();
-    if (this.containers?.capture_card) this.containers.capture_card.style.display = "none";
+    // The camera's picture in a recording outlives the countdown and a thumbnail; it asks to close when it ends.
+    if (this.containers?.capture_card && !this.instances?.capture_card?.showsCamera?.()) this.containers.capture_card.style.display = "none";
     releaseOverlayRegion("capture-card");
     if (notify) {
       this.rpc("DesktopWindowRpc.closeTransientSurface", { requestId: request.requestId, generation: request.generation, reason: "dismissed" }).catch(() => {});
@@ -1588,18 +1719,32 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (transient?.requestId) {
       this.rpc("DesktopWindowRpc.closeTransientSurface", { requestId: transient.requestId, generation: transient.generation, reason: "dismissed" }).catch(() => {});
     }
-    this._stack.pop(this);
+    if (this._stack.pop(this)?.hidden) this._questionBackAt = Date.now();
     overlayBus().setOpenMenu(this.activeOverlay || "");
+    this.makeRoomForSurface();
     if (native) OsWindowManager.configureWindow("system_overlay", { visible: true, keyboardMode: this.activeTransient?.behavior?.keyboard || "exclusive" });
+  }
+
+  /**
+   * The server ended a surface: the one on top or the one under it. Each close names its surface, so a
+   * question that has just come back is closed too, and nothing else is.
+   */
+  async endedByServer({ requestId, generation }) {
+    const is = (transient) => transient?.requestId === requestId && transient?.generation === generation;
+    const close = async (transient) => { if (transient) await this.closeActiveSurface({ requestId: transient.requestId, generation: transient.generation }).catch(() => {}); };
+    if (this._stack?.isUnder(requestId, generation)) await close(this.activeTransient);
+    if (is(this.activeTransient)) await close(this.activeTransient);
   }
 
   async closeActiveSurface(expectedTarget = null) {
     if (this._componentDisposed) throw contractError("CONTRACT_CLOSED", "Overlay is closed");
     this.log.debug("[trace] closeActiveSurface() called. activeOverlay=", this.activeOverlay, "activeTransient.component=", this.activeTransient?.component, new Error("stack"));
     if (!this.activeOverlay || this._closing) return;
+    // The click that closed the menu above a question must not answer the question too.
+    if (!expectedTarget && Date.now() - (this._questionBackAt || 0) < ANSWER_AFTER_MS) return;
     // A close asked for a stacked surface ends only that one, once: an outside click and the
     // surface's own close arrive together, and the second must not close what was under it.
-    const asked = this.activeTransient;
+    const asked = this.activeTransient, above = Boolean(this._stack?.active);
     // Closing and activation share one transition lock
     // against re-entering itself (_closing), but did nothing to stop an
     // to prevent an activation from starting concurrently and interleaving its
@@ -1613,13 +1758,14 @@ export class OsSystemOverlay extends DesktopComponentBase {
     if (expectedTarget?.signal?.aborted) throw contractError("CANCELLED", "Overlay dismissal cancelled before transition");
     if (expectedTarget && (!this.activeTransient || this.activeTransient.requestId !== expectedTarget.requestId || this.activeTransient.generation !== expectedTarget.generation))
       throw contractError("STALE_TARGET", "The overlay incarnation changed during transition");
-    if (asked?.lane === "stacked" && this.activeTransient !== asked) return;
+    if ((above || asked?.lane === "stacked") && this.activeTransient !== asked) return;
     let resolveTransition;
     this._transitioning = new Promise(resolve => { resolveTransition = resolve; });
     this._closing = true;
 
     try {
       if (this._stack?.active) return void this._closeStackedTop();
+      this._stack?.settle();
       this.log.info("Closing active overlay:", this.activeOverlay);
       const key = this.activeOverlay;
       const transient = this.activeTransient;
@@ -1643,6 +1789,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
 
       this.activeOverlay = null;
       overlayBus().setOpenMenu("");
+      this.makeRoomForSurface();
 
       if (transient) {
         this.rpc("DesktopWindowRpc.closeTransientSurface", {
@@ -1653,7 +1800,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
       }
 
       // Let the browser paint the blank state before hiding the window
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await painted();
       await new Promise(resolve => setTimeout(resolve, 50));
       if (this._componentDisposed) throw contractError("CONTRACT_CLOSED", "Overlay closed before native dismissal");
 
@@ -1690,6 +1837,7 @@ export class OsSystemOverlay extends DesktopComponentBase {
 OsSystemOverlay.styles = `
   .os-system-overlay-wrapper {
     position: relative;
+    isolation: isolate; /* the figure can stand behind an open surface (z-index -1) and still be on this page */
     width: 100vw;
     height: 100vh;
     overflow: hidden;
@@ -1774,17 +1922,9 @@ OsSystemOverlay.styles = `
     background: transparent;
   }
 
-  .container-keyring-prompt {
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 420px;
-    height: fit-content;
-    background: transparent;
-  }
-
   .container-workspaces { inset:0; width:100vw; height:100vh; }
   .container-shortcuts { inset:0; width:100vw; height:100vh; }
+  .container-displays { inset:0; width:100vw; height:100vh; }
   .container-quick-look { inset:0; width:100vw; height:100vh; }
 `;
 
@@ -1802,6 +1942,7 @@ OsSystemOverlay.styles += `
   .panel-bottom .os-toast-region{bottom:4px;right:8px}
   .panel-left .os-toast-region{top:8px;left:4px}
   .panel-right .os-toast-region{top:8px;right:4px}
+  @media (min-aspect-ratio: 2/1) { .os-toast-region.near-middle{inset-inline-start:auto!important;inset-inline-end:33vw!important} }
   .os-transient-status-host {
     display: flex;
     flex-direction: column;
@@ -1817,9 +1958,7 @@ OsSystemOverlay.styles += `
     padding: 12px 14px;
     border: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.12));
     border-radius: var(--os-radius-md);
-    background: color-mix(in srgb, var(--bs-body-bg, #0f172a) 92%, transparent);
-    backdrop-filter: blur(24px) saturate(160%);
-    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    ${POPUP_BACKGROUND};
     box-shadow: 0 16px 40px color-mix(in srgb, var(--os-shadow-color) 45%, transparent);
     color: var(--os-text-primary, var(--bs-body-color));
     pointer-events: auto;
@@ -1939,19 +2078,22 @@ OsSystemOverlay.styles += `
   .os-transient-status.failed {
     border-color: color-mix(in srgb, var(--os-danger) 40%, transparent);
   }
-  .os-notification-toast-host{inline-size:100%;display:flex;flex-direction:column;gap:10px;pointer-events:none}
+  .os-notification-toast-host{inline-size:100%;display:flex;flex-direction:column;gap:10px;pointer-events:none;max-block-size:60vh}
+  .os-notification-toast-host.scrolls{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--os-text-secondary) transparent;pointer-events:auto}.os-notification-toast-host.scrolls .os-notification-toast{box-shadow:none}
+  .os-notification-close-all{align-self:flex-end;pointer-events:auto;cursor:pointer;padding:6px 14px;border-radius:var(--os-radius-md);${POPUP_BACKGROUND};border:1px solid var(--os-border-color, var(--bs-border-color-translucent));color:var(--os-text-primary, var(--bs-body-color));font-size:var(--os-text-xs);transition:filter var(--os-motion-duration-fast)}
+  .os-notification-close-all[hidden]{display:none}.os-notification-close-all:hover{filter:brightness(1.12)}.os-notification-close-all:active{transform:scale(.97)}
   .os-capture-card-slot{display:flex;flex-direction:column;align-items:flex-end;pointer-events:none}
   .os-capture-card-slot:empty{display:none}
-  .os-notification-toast{box-sizing:border-box;pointer-events:auto;cursor:pointer;padding:16px;border-radius:var(--os-radius-md);background:color-mix(in srgb,var(--os-surface-1, var(--bs-secondary-bg)) 85%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--os-border-color, var(--bs-border-color-translucent));box-shadow:0 8px 32px color-mix(in srgb, var(--os-shadow-color) 25%, transparent);color:var(--os-text-primary, var(--bs-body-color));opacity:0;transform:translateY(-20px);transition:opacity var(--os-motion-duration-base) var(--os-motion-easing-standard),transform var(--os-motion-duration-base) var(--os-motion-easing-standard)}
+  .os-notification-toast{box-sizing:border-box;flex:none;pointer-events:auto;cursor:pointer;padding:16px;border-radius:var(--os-radius-md);${POPUP_BACKGROUND};border:1px solid;border-color:var(--os-border-color, var(--bs-border-color-translucent));box-shadow:0 8px 32px color-mix(in srgb, var(--os-shadow-color) 45%, transparent);color:var(--os-text-primary, var(--bs-body-color));opacity:0;transform:translateY(-20px);transition:opacity var(--os-motion-duration-base) var(--os-motion-easing-standard),transform var(--os-motion-duration-base) var(--os-motion-easing-standard)}
   .os-notification-toast.visible{opacity:1;transform:translateY(0)}
   .os-notification-toast.dismissing{opacity:0;transform:translateY(-20px)}
   .os-notification-toast-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
   .os-notification-toast-head i{font-size:var(--os-text-lg);color:var(--os-accent, var(--bs-primary))}
   .os-notification-toast-head strong{font-size:var(--os-text-base);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .os-notification-toast-app{font-size:calc(var(--os-text-base) * 0.714);opacity:.6}
-  .os-notification-toast p{margin:0;font-size:var(--os-text-xs);line-height:1.4;opacity:.9;word-break:break-word}
-  .os-notification-toast-actions{display:flex;gap:8px;margin-top:12px}.os-notification-toast-actions button{flex:1;border:0;border-radius:var(--os-radius-sm);padding:8px;background:var(--os-accent,var(--bs-primary));color:var(--os-on-color);font-weight:650;cursor:pointer}.os-notification-toast-actions button:hover{filter:brightness(1.12)}.os-notification-toast-actions button:active{transform:scale(.97)}
-  .container-calls{display:none;position:fixed!important;inset:auto 18px 18px auto!important;width:min(390px,calc(100vw - 36px))!important;height:auto!important;pointer-events:auto;z-index:21000;transform:none!important}.os-call-surface{display:block;color:var(--os-text-primary,#fff)}.os-call-card{padding:16px;border:1px solid color-mix(in srgb,var(--os-accent,#678cff) 38%,var(--os-border-color,#333));border-radius:var(--os-card-radius);background:color-mix(in srgb,var(--os-surface-1,#171a20) 90%,transparent);backdrop-filter:blur(22px);box-shadow:0 18px 50px color-mix(in srgb, var(--os-shadow-color) 42%, transparent)}.os-call-card.incoming{animation:os-call-arrive var(--os-motion-duration-base) var(--os-motion-easing-standard)}.os-call-card header,.os-call-person,.os-call-actions,.os-call-waiting>div{display:flex;align-items:center}.os-call-card header{justify-content:space-between;cursor:grab;touch-action:none}.os-call-card header:active{cursor:grabbing}.os-call-card button{border:0;color:inherit;cursor:pointer;transition:transform var(--os-motion-duration-fast),filter var(--os-motion-duration-fast),background var(--os-motion-duration-fast)}.os-call-card button:hover{filter:brightness(1.15);transform:translateY(-1px)}.os-call-card header button{background:transparent;padding:6px}.os-call-kicker{font-size:var(--os-text-2xs);text-transform:uppercase;letter-spacing:.08em;color:var(--os-accent,#89a7ff);font-weight:750}.os-call-person{gap:12px;margin:13px 0}.os-call-person strong,.os-call-person span{display:block}.os-call-person strong{font-size:var(--os-text-lg)}.os-call-person span{font-size:var(--os-text-xs);opacity:.7;margin-top:2px}.os-call-avatar{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font-size:calc(var(--os-text-base) * 1.714);background:color-mix(in srgb,var(--os-accent,#678cff) 25%,transparent)}.os-call-actions{gap:8px;justify-content:center}.os-call-actions button{flex:1;min-width:54px;padding:10px 5px;border-radius:var(--os-radius-md);background:var(--os-surface-3,#303640)}.os-call-actions button i,.os-call-actions button span{display:block}.os-call-actions button i{font-size:var(--os-text-lg)}.os-call-actions button span{font-size:calc(var(--os-text-base) * 0.714);margin-top:4px}.os-call-actions .answer{background:#209b55}.os-call-actions .danger{background:#c94343}.os-call-actions .selected,.os-call-card footer .selected{background:var(--os-accent,#587ff0)}.os-call-waiting{padding:10px;margin:10px 0;border-radius:var(--os-radius-sm);background:color-mix(in srgb, var(--os-text-primary) 6%, transparent);font-size:var(--os-text-xs)}.os-call-waiting>div{gap:5px;margin-top:8px}.os-call-waiting button,.os-call-card footer button{padding:7px;border-radius:var(--os-radius-sm);background:var(--os-surface-3,#303640)}.os-call-card footer{display:flex;gap:6px;overflow:auto;margin-top:10px}.os-call-card footer button{white-space:nowrap;font-size:var(--os-text-2xs)}@keyframes os-call-arrive{from{opacity:0;transform:translateY(18px) scale(.97)}}
+  .os-notification-toast-app{font-size:calc(var(--os-text-base) * 0.714);color:var(--os-text-secondary)}
+  .os-notification-toast p{margin:0;font-size:var(--os-text-xs);line-height:1.4;word-break:break-word}
+  .os-notification-toast-actions{display:flex;gap:8px;margin-top:12px}.os-notification-toast-actions button{flex:1;border:0;border-radius:var(--os-radius-sm);padding:8px;background:var(--os-accent,var(--bs-primary));color:var(--os-on-accent);font-weight:650;cursor:pointer}.os-notification-toast-actions button:hover{filter:brightness(1.12)}.os-notification-toast-actions button:active{transform:scale(.97)}
+  .container-calls{display:none;position:fixed!important;inset:auto 18px 18px auto!important;width:min(390px,calc(100vw - 36px))!important;height:auto!important;pointer-events:auto;z-index:21000;transform:none!important}.os-call-surface{display:block;color:var(--os-text-primary,#fff)}.os-call-card{padding:16px;border:1px solid color-mix(in srgb,var(--os-accent,#678cff) 38%,var(--os-border-color,#333));border-radius:var(--os-card-radius);background:color-mix(in srgb,var(--os-surface-1,#171a20) 90%,transparent);backdrop-filter:blur(22px);box-shadow:0 18px 50px color-mix(in srgb, var(--os-shadow-color) 42%, transparent)}.os-call-card.incoming{animation:os-call-arrive var(--os-motion-duration-base) var(--os-motion-easing-standard)}.os-call-card header,.os-call-person,.os-call-actions,.os-call-waiting>div{display:flex;align-items:center}.os-call-card header{justify-content:space-between;cursor:grab;touch-action:none}.os-call-card header:active{cursor:grabbing}.os-call-card button{border:0;color:inherit;cursor:pointer;transition:transform var(--os-motion-duration-fast),filter var(--os-motion-duration-fast),background var(--os-motion-duration-fast)}.os-call-card button:hover{filter:brightness(1.15);transform:translateY(-1px)}.os-call-card header button{background:transparent;padding:6px}.os-call-kicker{font-size:var(--os-text-2xs);text-transform:uppercase;letter-spacing:.08em;color:var(--os-accent,#89a7ff);font-weight:750}.os-call-person{gap:12px;margin:13px 0}.os-call-person strong,.os-call-person span{display:block}.os-call-person strong{font-size:var(--os-text-lg)}.os-call-person span{font-size:var(--os-text-xs);opacity:.7;margin-top:2px}.os-call-avatar{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font-size:calc(var(--os-text-base) * 1.714);background:color-mix(in srgb,var(--os-accent,#678cff) 25%,transparent)}.os-call-actions{gap:8px;justify-content:center}.os-call-actions button{flex:1;min-width:54px;padding:10px 5px;border-radius:var(--os-radius-md);background:var(--os-surface-3,#303640)}.os-call-actions button i,.os-call-actions button span{display:block}.os-call-actions button i{font-size:var(--os-text-lg)}.os-call-actions button span{font-size:calc(var(--os-text-base) * 0.714);margin-top:4px}.os-call-actions .answer{background:#209b55}.os-call-actions .danger{background:#c94343}.os-call-actions .selected,.os-call-card footer .selected{background:var(--os-accent,#587ff0)}.os-call-switch{margin-block-start:8px;font-size:var(--os-text-xs);color:var(--os-text-secondary)}.os-call-waiting{padding:10px;margin:10px 0;border-radius:var(--os-radius-sm);background:color-mix(in srgb, var(--os-text-primary) 6%, transparent);font-size:var(--os-text-xs)}.os-call-waiting>div{gap:5px;margin-top:8px}.os-call-waiting button,.os-call-card footer button{padding:7px;border-radius:var(--os-radius-sm);background:var(--os-surface-3,#303640)}.os-call-card footer{display:flex;gap:6px;overflow:auto;margin-top:10px}.os-call-card footer button{white-space:nowrap;font-size:var(--os-text-2xs)}@keyframes os-call-arrive{from{opacity:0;transform:translateY(18px) scale(.97)}}
   .container-calls{inset:76px 18px auto auto!important;width:min(360px,calc(100vw - 36px))!important;max-height:calc(100vh - 94px)!important;overflow:visible!important}
   @keyframes os-status-spin{to{transform:rotate(360deg)}}
   :root:is([data-launcher="fullscreen-grid"],[data-launcher="paged-grid"]) .container-launcher{inset:0!important;width:100vw!important;height:100vh!important;transform:none!important}
@@ -1965,6 +2107,7 @@ OsSystemOverlay.styles += `
   }
 
   .container-dialog,
+  .container-keyring-prompt,
   .container-resource-picker {
     position: fixed !important;
     inset: 0 !important;
@@ -1981,12 +2124,19 @@ OsSystemOverlay.styles += `
     pointer-events: auto !important;
   }
   .container-dialog.active,
+  .container-keyring-prompt.active,
   .container-resource-picker.active {
     display: flex !important;
   }
-  .container-dialog > *,
-  .container-resource-picker > * {
-    max-width: 90vw;
+  .container-dialog > :not(.oud),
+  .container-keyring-prompt > :not(.oud),
+  .container-resource-picker > :not(.orp) {
+    max-width: min(90vw, 1400px);
     max-height: 90vh;
+  }
+  /* The picker fills the screen and sizes its own card; the container already dims what is behind. */
+  .container-resource-picker > .orp {
+    background: none;
+    backdrop-filter: none;
   }
 `;

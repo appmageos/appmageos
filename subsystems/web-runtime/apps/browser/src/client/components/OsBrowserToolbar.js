@@ -55,7 +55,7 @@ export class OsBrowserToolbar extends DesktopComponentBase {
     .oba-profile-chip:active { transform: scale(0.96); }
     .oba-profile-chip:focus-visible { outline: none; box-shadow: var(--os-focus-ring); }
     .oba-profile-chip[aria-expanded="true"] { background: color-mix(in srgb, var(--oba-profile-color) 28%, transparent); }
-    .oba-profile-avatar { display: grid; place-items: center; inline-size: 22px; block-size: 22px; border-radius: var(--os-radius-full, 50%); background: var(--oba-profile-color); color: var(--os-text-on-accent, #fff); font-size: 11px; font-weight: 700; line-height: 1; flex-shrink: 0; }
+    .oba-profile-avatar { display: grid; place-items: center; inline-size: 22px; block-size: 22px; border-radius: var(--os-radius-full, 50%); background: var(--oba-profile-color); color: var(--os-text-on-accent, #fff); font-size: var(--os-text-2xs, 11px); font-weight: 700; line-height: 1; flex-shrink: 0; }
     .oba-profile-name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .oba-profile-chip[data-compact="true"] { padding-inline: 2px; border-color: transparent; background: transparent; }
     .oba-profile-chip[data-compact="true"] .oba-profile-name { display: none; }
@@ -152,7 +152,7 @@ this.navGroupComponent = await this.initializeChild(new OsBrowserNavGroup({ appC
     avatar.setAttribute("aria-hidden", "true");
     if (id === "default") avatar.innerHTML = '<i class="bi bi-person-fill"></i>';
     else avatar.textContent = (String(name).match(/[\p{L}\p{N}]/u)?.[0] || "?").toLocaleUpperCase();
-    const text = this.el("span", "oba-profile-name", name);
+    const text = this.el("span", "oba-profile-name", { name });
     text.setAttribute("data-i18n-skip", "");
     chip.append(avatar, text);
     chip.addEventListener("click", () => this.emit("profile-menu-requested", { anchorEl: chip }));

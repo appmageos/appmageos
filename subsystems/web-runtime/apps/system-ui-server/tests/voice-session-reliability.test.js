@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import EventEmitter from "events";
 import { CustomRealtimeVoiceEngine } from "../src/server/core/voice/engines/CustomRealtimeVoiceEngine.js";
 import { PipeWireVoiceSession } from "../src/server/core/voice/PipeWireVoiceSession.js";
+import { VoiceEngineFactory } from "../src/server/core/voice/engines/VoiceEngineFactory.js";
+import { SocketVoiceSession } from "../src/server/core/voice/SocketVoiceSession.js";
 import RealtimeVoiceService from "../src/server/services/RealtimeVoiceService.js";
 import AudioFocusService from "../src/server/services/AudioFocusService.js";
 import { ServerVoiceClient } from "../src/client/core/ServerVoiceClient.js";
+import { screenLock } from "./helpers/screen-lock.js";
 
 // Voice mode and avatar audio "work sometimes, stop sometimes". Each test here
 // pins one way a session went silently dead on the old code.
@@ -165,7 +168,7 @@ describe("one owner cannot stop another owner's voice session", () => {
   test("stop with a stale session id is refused; status reports the running one", async () => {
     let n = 0;
     const focus = new AudioFocusService({});
-    const service = new RealtimeVoiceService({ getService: async (name) => (name === "AudioFocusService" ? focus : null), io: { emit() {} } }, {
+    const service = new RealtimeVoiceService({ getService: async (name) => (name === "AudioFocusService" ? focus : name === "DesktopWindowService" ? screenLock() : null), io: { emit() {} } }, {
       sessionFactory: () => new FakeSession(`vs-${++n}`),
     });
     const started = await service.start(null, {}, { owner: "avatar", threadId: "avatar-live" });
@@ -246,5 +249,51 @@ describe("ServerVoiceClient follows only its own session", () => {
     server.socket.emit("connect");
     await tick(5);
     expect(stops).toEqual(["lost-on-reconnect"]);
+  });
+});
+
+describe("conversation media level", () => {
+  test("native local and online sessions release on disconnect, web audio releases on failure, phones leave playback alone", async () => {
+    const focus = new AudioFocusService({});
+    let count = 0;
+    const services = {
+      AudioFocusService: focus, DesktopWindowService: screenLock(),
+      AudioEngineService: { beginVoiceDucking() { count++; return () => { count--; }; } },
+    };
+    const server = { getService: async name => services[name] ?? null, io: { emit() {} } };
+    const original = VoiceEngineFactory.create;
+    VoiceEngineFactory.create = async (_, { agentConfig }) => Object.assign(new EventEmitter(), {
+      localSpeech: agentConfig.localSpeechEnabled, async start() {}, async stop() {},
+    });
+    try {
+      const voice = new RealtimeVoiceService(server, {
+        sessionFactory(...args) {
+          const session = new PipeWireVoiceSession(...args);
+          session.switches = { follow() { return this; }, async read() {}, stop() {}, now: {} };
+          session._spawnCapture = session._spawnPlayback = session._awaitSpawn = () => {};
+          return session;
+        },
+      });
+      for (const localSpeechEnabled of [true, false]) {
+        const socket = new EventEmitter();
+        const { session } = await voice.start(socket, { localSpeechEnabled });
+        expect(count).toBe(1);
+        socket.emit("disconnect");
+        await tick();
+        expect(count).toBe(0);
+        await session.stop();
+        expect(count).toBe(0);
+      }
+      for (const remote of [false, true]) {
+        const session = new SocketVoiceSession(server, new EventEmitter(), {}, { remote });
+        await session.start();
+        expect(count).toBe(remote ? 0 : 1);
+        session.engine.emit("error", new Error("failed"));
+        await tick();
+        expect(count).toBe(0);
+      }
+    } finally {
+      VoiceEngineFactory.create = original;
+    }
   });
 });

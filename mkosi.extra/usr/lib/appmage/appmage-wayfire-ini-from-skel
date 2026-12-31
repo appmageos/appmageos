@@ -10,14 +10,20 @@ section per monitor (Display.js). Copying skel over it threw the chosen scale aw
 session start (seen 2026-12-17 on a test VM: a 200% scale came back at the skel's 125%). So the
 file becomes skel, minus skel's own [output:*] sections, plus the person's [output:*] sections.
 With no saved sections, skel's file is used as it ships. Idempotent; never fails the login.
+
+The session server's settings change the same file under the same lock (WayfireIni.js). After two seconds
+this goes on without it: a stuck program never holds up a sign-in.
 """
+import fcntl
 import logging
 import os
 import re
 import sys
 import tempfile
+import time
 
 LOG = logging.getLogger("appmage-wayfire-ini-from-skel")
+LOCK_WAIT_S = 2
 HEADER = re.compile(r"^\s*\[(.+)\]\s*$")
 
 
@@ -47,6 +53,26 @@ def merged(user_text, skel_text):
     return f"{body}\n\n{outputs}\n"
 
 
+def take_lock(directory):
+    """The lock of the wayfire.ini in DIRECTORY, held until this program ends; None without it."""
+    if os.geteuid() == 0:
+        return None  # a person could point the lock's name at another file
+    try:
+        lock = os.open(os.path.join(directory, ".wayfire.ini.lock"), os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return None
+    deadline = time.monotonic() + LOCK_WAIT_S
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except OSError:
+            if time.monotonic() >= deadline:
+                LOG.warning("wayfire.ini is locked by another program; going on without the lock")
+                return None
+            time.sleep(0.02)
+
+
 def main(argv):
     if len(argv) != 3:
         LOG.error("usage: appmage-wayfire-ini-from-skel <user wayfire.ini> <skel wayfire.ini>")
@@ -56,13 +82,14 @@ def main(argv):
         skel_text = open(skel_path, encoding="utf-8").read()
     except OSError:
         return 0
+    directory = os.path.dirname(user_path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    take_lock(directory)
     try:
         user_text = open(user_path, encoding="utf-8").read()
     except OSError:
         user_text = ""
     text = merged(user_text, skel_text)
-    directory = os.path.dirname(user_path) or "."
-    os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)

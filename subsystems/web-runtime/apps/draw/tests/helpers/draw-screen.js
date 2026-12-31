@@ -5,7 +5,7 @@ import { OsAppShellBase } from "@appmage/app-sdk";
 import { drawComponent } from "./draw-component-fixture.js";
 import { SoftwareCanvas } from "../../../system-ui-server/tests/helpers/software-canvas.js";
 
-class Element {
+export class Element {
   constructor(tag, sink) { Object.assign(this, { tagName: String(tag).toUpperCase(), style: {}, dataset: {}, children: [], listeners: new Map(), attributes: {}, isConnected: true, title: "", textContent: "", innerHTML: "", classList: { add() {}, remove() {}, toggle() {} } }); sink?.push(this); }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(node) { this.children.push(node); return node; }
@@ -14,8 +14,18 @@ class Element {
   setAttribute(k, v) { this.attributes[k] = v; }
   getAttribute(k) { return this.attributes[k] ?? null; }
   removeAttribute(k) { delete this.attributes[k]; }
+  replaceChildren(...nodes) { this.children = nodes; }
+  focus() { this.focused = true; }
+  querySelector() { return null; }
   querySelectorAll() { return []; }
   getBoundingClientRect() { return { left: 0, top: 0, width: 200, height: 150 }; }
+}
+
+/** The window's canvas: the software one, with the listeners the app adds. */
+class ScreenCanvas extends SoftwareCanvas {
+  listeners = new Map();
+  addEventListener(type, fn) { this.listeners.set(type, [...(this.listeners.get(type) || []), fn]); }
+  getBoundingClientRect() { return { left: 0, top: 0, width: this.width, height: this.height }; }
 }
 
 const sha = (b) => `sha256:${createHash("sha256").update(b).digest("hex")}`;
@@ -46,20 +56,20 @@ export function fileService(files = {}, { fail = () => null } = {}) {
 }
 
 /** answer(type, message, options) for dialogs; pick(mode, options) for the file picker. */
-export async function drawnApp({ files = {}, fail, answer = () => null, pick = () => null, config = {} } = {}) {
-  const made = [], asked = [], picks = [], alerts = [], toasts = [];
+export async function drawnApp({ files = {}, fail, answer = () => null, pick = () => null, config = {}, t }  = {}) {
+  const hotkeys = new Map(), made = [], asked = [], picks = [], alerts = [], toasts = [];
   const service = fileService(files, { fail });
   const app = drawComponent(config);
   Object.assign(app, {
-    rpc: service.rpc, t: (text, vars = {}) => String(text).replace(/\{(\w+)\}/gu, (_, name) => vars[name]),
-    setMenuModel(menu) { this.menuModel = menu; }, setTabs() {}, setWindowTitle(title) { this.shownTitle = title; }, registerHotkey() {}, scheduleSaveTabsState() {}, emit() {},
+    rpc: service.rpc, t: t || ((text, vars = {}) => String(text).replace(/\{(\w+)\}/gu, (_, name) => vars[name])),
+    setMenuModel(menu) { this.menuModel = menu; }, setTabs() {}, setWindowTitle(title) { this.shownTitle = title; }, registerHotkey(name, shortcut, label, fn) { hotkeys.set([shortcut.ctrlKey && "Ctrl", shortcut.shiftKey && "Shift", shortcut.key].filter(Boolean).join("+"), { label, fn }); }, scheduleSaveTabsState() {}, emit() {},
     showDialog: async (type, message, options) => { if (type === "alert") { alerts.push(message); return true; } asked.push({ type, message, options }); return answer(type, message, options); },
     showFileSelectorDialog: async (mode, patterns, options) => { picks.push({ mode, patterns, options }); return pick(mode, options); },
     createCanvas: (w, h) => new SoftwareCanvas(w, h),
     appClient: { notifier: { toast: (message) => toasts.push(message) } },
   });
   app._log = { debug() {}, info() {}, warn() {}, error() {} };
-  const document = { createElement: (tag) => (tag === "canvas" ? new SoftwareCanvas(200, 150) : new Element(tag, made)), getElementById: () => null, addEventListener() {}, removeEventListener() {}, head: { append() {}, appendChild() {} } };
+  const document = { createElement: (tag) => (tag === "canvas" ? new ScreenCanvas(200, 150) : new Element(tag, made)), getElementById: () => null, addEventListener() {}, removeEventListener() {}, head: { append() {}, appendChild() {} } };
   const page = globalThis.document, base = OsAppShellBase.prototype.initialize;
   globalThis.document = document;
   OsAppShellBase.prototype.initialize = async function initialize() { this.workspaceHost = new Element("div"); };
@@ -68,7 +78,11 @@ export async function drawnApp({ files = {}, fail, answer = () => null, pick = (
     await app.initialize();
   } finally { globalThis.document = page; OsAppShellBase.prototype.initialize = base; }
   const buttons = made.filter((node) => node.tagName === "BUTTON");
-  return { app, buttons, asked, picks, alerts, toasts, ...service, button: (title) => buttons.find((b) => b.title === title) };
+  /** The pointer on the canvas, in screen pixels. A drag is down, one move and up. */
+  const pointer = async (type, x, y) => { for (const fn of app.canvas.listeners.get(`pointer${type}`) || []) await fn({ button: 0, pointerId: 1, clientX: x, clientY: y, target: app.canvas }); };
+  const drag = async (from, to) => { await pointer("down", ...from); await pointer("move", ...to); await pointer("up", ...to); };
+  const press = async (keys) => { await hotkeys.get(keys).fn({}); };
+  return { app, hotkeys, pointer, drag, press, made, buttons, asked, picks, alerts, toasts, ...service, button: (title) => buttons.find((b) => b.title === title) };
 }
 
 /** A person's click: every listener the button has, then time for what it started. */

@@ -69,7 +69,7 @@ test("regression b2: one command makes a Word document from text, saved and open
   assert.equal(text, "Launch summary\nVersion 0.3 ships on Friday.", "the text replaces the blank document's placeholder");
 });
 
-test("a document already at that path is never replaced; a relative path is refused", async t => {
+test("a document already at that path is replaced only when asked for; a relative path is refused", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "appmage-office-make-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const { app } = officeWithNewWriterTabs(t, home);
@@ -79,6 +79,8 @@ test("a document already at that path is never replaced; a relative path is refu
   assert.equal(await readFile(destination, "utf8"), "the person's own document");
   assert.deepEqual(app.documentTabs.filter(tab => tab.docType === "writer"), [], "the refused document's tab is closed, not left behind");
   await assert.rejects(app.makeWriterDocx({ path: "notes.docx", text: "x" }), { code: "DOCUMENT_SAVE_PATH_INVALID" });
+  await app.makeWriterDocx({ path: destination, text: "new text", onConflict: "replace" });
+  assert.notEqual(await readFile(destination, "utf8"), "the person's own document", "replaced when the person said so");
 });
 
 // 2026-12-10 default b2: "~/Documents/Launch summary.docx" was refused ("needs a canonical absolute

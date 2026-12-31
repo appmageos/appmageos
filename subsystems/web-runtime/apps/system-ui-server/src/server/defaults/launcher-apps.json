@@ -1,6 +1,5 @@
 {
   "hidden": [
-    "org.appmage.PrintQueue",
     "org.appmage.OpenWith",
     "cups",
     "com.github.baresip",

@@ -13,6 +13,8 @@
 // AppMageGatewayProvider (AppBuilder framework/server/helpers/ai-inference/), per §9's explicit
 // "already-solved problem, port don't reinvent" instruction -- not re-derived here.
 
+import { openRecognizer, streamPhonon } from "./SpeechTransport.js";
+import { socketFetch } from "./LocalSpeech.js";
 import { AIProviderBase } from "./providers/AIProviderBase.js";
 
 /** Ported from AppMageGatewayProvider._parseSSE -- handles [DONE], blank lines, comment lines. */
@@ -214,15 +216,14 @@ export class LocalAIProvider extends AIProviderBase {
     const { text, voice, speed = 1.0 } = options;
     if (!text?.trim()) throw new Error("LocalAIProvider.synthesizeSpeech: text required.");
     const handle = await this._ensureRunner("tts", options);
-    const res = await this._fetch(`http://${handle.host}:${handle.port}/v1/audio/speech`, {
+    const post = handle.socket ? opts => socketFetch(handle.socket, "/v1/audio/speech", opts)
+      : opts => this._fetch(`http://${handle.host}:${handle.port}/v1/audio/speech`, opts);
+    const res = await post({
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: text.trim(), voice, speed }),
       signal: options.signal,
     });
-    if (!res.ok) {
-      const body = await res.text?.().catch(() => "");
-      throw new Error(`LocalAIProvider.synthesizeSpeech: runner returned ${res.status}${body ? `: ${body}` : ""}`);
-    }
+    if (!res.ok) throw new Error("Local synthesis failed (" + res.status + ")");
     const arrayBuf = await res.arrayBuffer();
     const buffer = Buffer.from(arrayBuf);
     return { audioBuffer: buffer, audioBase64: buffer.toString("base64"), mimeType: "audio/wav", voice: voice || this.apiConfig.model };
@@ -234,13 +235,17 @@ export class LocalAIProvider extends AIProviderBase {
    * becomes available, honoring `options.connectionTracker`/`options.signal` for barge-in
    * (CustomRealtimeVoiceEngine.interrupt() calls `connectionTracker.connection.close()`).
    *
-   * The runner (sherpa-onnx OfflineTts, subsystems/web-runtime/local-speech-server) synthesizes
+   * Phonon streams PCM as each sentence is generated. Legacy sherpa-onnx synthesizes
    * one whole utterance per request -- there is no token-by-token incremental synthesis the way
    * Deepgram's Aura streams it. This buffers text at the same sentence-boundary granularity
    * DeepgramProvider itself uses before flushing, then synthesizes and yields each sentence's
    * audio as one chunk (a real, disclosed latency/granularity difference, not a hidden gap).
    */
   async* streamSpeech(textStreamIterator, options = {}) {
+    if (this.catalogService?.getEntry?.(this.apiConfig.model)?.family === "phonon") {
+      yield* streamPhonon(this, textStreamIterator, options);
+      return;
+    }
     let closed = false;
     const connectionTracker = options.connectionTracker;
     if (connectionTracker) connectionTracker.connection = { close: () => { closed = true; } };
@@ -285,70 +290,10 @@ export class LocalAIProvider extends AIProviderBase {
     throw new Error("LocalAIProvider: batch transcribeAudio is not supported; local STT is streaming-only (§3). Use startLiveTranscription().");
   }
 
-  /**
-   * Full-duplex realtime STT -- mirrors DeepgramProvider.startLiveTranscription's exact
-   * callback contract (onConnectionStateChange, onSpeechStart, onTranscript, onError) and return
-   * shape ({sendAudio, close, keepAlive}), so CustomRealtimeVoiceEngine works identically
-   * whether it's talking to Deepgram or local-ai-engine. Wire protocol to the runner itself
-   * (subsystems/web-runtime/local-speech-server's /v1/stt) is internal, not Deepgram's -- see
-   * that crate's own header comment for the {event: speech_start|transcript|vad_stop} shape.
-   *
-   * Moonshine (the local STT model family, §3) only exists as an offline/batch sherpa-onnx model
-   * -- the runner VAD-segments audio and decodes each full utterance in one pass, so transcripts
-   * only ever arrive as one isFinal:true result per utterance, never Deepgram-style incremental
-   * `isFinal:false` partials. `speechFinal` is set equal to `isFinal` here since the runner has no
-   * separate finer-grained signal to distinguish them.
-   */
   async startLiveTranscription(options = {}) {
-    this.log.info("startLiveTranscription: calling _ensureRunner('stt')");
-    const handle = await this._ensureRunner("stt", options);
-    this.log.info(`startLiveTranscription: _ensureRunner resolved, handle=${JSON.stringify(handle)}`);
-    const wsUrl = `ws://${handle.host}:${handle.port}/v1/stt`;
-    const callbacks = options.callbacks || {};
-    // Global WHATWG WebSocket (native in Bun/Node), matching DeepgramProvider's own
-    // onopen/onmessage/onclose/onerror idiom -- not the Node "ws" package's EventEmitter API
-    // (`.on(...)`), which isn't even a dependency of this app (a real bug in an earlier draft
-    // of this method: `await import("ws")` would have thrown at runtime, never actually
-    // exercised because nothing had reached local realtime STT/TTS through the uniform
-    // AIInferenceManager path until this pass wired that routing up).
-    this.log.info(`startLiveTranscription: opening WS to ${wsUrl}`);
-    const ws = this._WebSocketImpl ? new this._WebSocketImpl(wsUrl) : new WebSocket(wsUrl);
-
-    await new Promise((resolve, reject) => {
-      ws.onopen = () => { this.log.info("startLiveTranscription: ws.onopen fired"); resolve(); };
-      ws.onerror = (err) => { this.log.error("startLiveTranscription: ws.onerror fired", err); reject(err); };
-    });
-    this.log.info("startLiveTranscription: WS open, proceeding");
-    callbacks.onConnectionStateChange?.("open");
-
-    ws.onclose = () => callbacks.onConnectionStateChange?.("closed");
-    ws.onerror = (err) => callbacks.onError?.(err);
-    ws.onmessage = (event) => {
-      let msg;
-      try { msg = JSON.parse(typeof event.data === "string" ? event.data : event.data.toString("utf8")); } catch { return; }
-      if (msg.event === "speech_start") {
-        callbacks.onSpeechStart?.();
-      } else if (msg.event === "transcript") {
-        callbacks.onTranscript?.({
-          text: msg.text || "",
-          isFinal: Boolean(msg.isFinal),
-          speechFinal: Boolean(msg.isFinal),
-          confidence: msg.confidence ?? 1.0,
-        });
-      } else if (msg.event === "vad_stop") {
-        callbacks.onMetadata?.(msg);
-      }
-    };
-
-    return {
-      sendAudio: (buffer) => { if (ws.readyState === ws.OPEN) ws.send(buffer); },
-      close: () => { if (ws.readyState === ws.OPEN) { ws.send("close"); ws.close(1000, "Client closed"); } },
-      keepAlive: () => {},
-    };
+    return openRecognizer(await this._ensureRunner("stt", options), options, this._WebSocketImpl || WebSocket);
   }
 
-  // Explicit scope decisions (§9): vision/image/video are not implemented for v1, same as the
-  // Appbuilder reference provider's own unsupported-modality stubs.
   async analyzeImage() { throw new Error("LocalAIProvider: vision (analyzeImage) is not supported in this version — out of scope, see §9."); }
   async generateImage() { throw new Error("LocalAIProvider: generateImage not supported (opt-in plumbing only, §3)."); }
   async generateVideo() { throw new Error("LocalAIProvider: generateVideo not supported."); }

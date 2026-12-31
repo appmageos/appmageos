@@ -2,7 +2,7 @@
 // The compositor holds the screen lock, and only the right password gives it back
 // (project/docs/architecture/design/subsystems/web-runtime/apps/lock-screen-app.md). Fails when a part of that is missing:
 // the plugin in both copies of wayfire.ini and for existing people, the service that starts the lock screen again,
-// and the one place that takes and gives back the lock.
+// the one place that takes and gives back the lock, and that logind is told, because root's service asks logind.
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -11,13 +11,16 @@ const SHELL = "subsystems/web-runtime/shell/src";
 const INI = ["mkosi.extra/etc/skel/.config/wayfire.ini", "mkosi.extra/usr/share/factory/etc/skel/.config/wayfire.ini"];
 const PREPARE = "mkosi.extra/usr/lib/appmage/appmage-compositor-prepare";
 const PAGES = "subsystems/web-runtime/apps/desktop-shell/src/client/components";
+const SERVER = "subsystems/web-runtime/apps/system-ui-server/src/server";
+const DISKS = "mkosi.extra/usr/lib/appmage/appmage_dbus_server/removable_media.py";
 const UNIT = "mkosi.extra/usr/lib/systemd/user/os-shell-lock.service";
 const COMPOSITOR = "subsystems/wayfire-remote/src";
 const PROGRAMS = [["mkosi.extra/usr/lib/appmage", /^[^.]+$|\.(?:py|sh)$/u], ["mkosi.extra/usr/lib/systemd", /\.(?:service|conf)$/u], ["subsystems/web-runtime/apps/system-ui-server/src/server", /\.m?js$/u], [SHELL, /\.rs$/u]];
 const ACCOUNTS = "mkosi.extra/usr/lib/systemd/system/systemd-homed.service.d/10-appmage-restart.conf";
 
 /** `read(path)` gives a file's text; `shell` and `compositor` are the source files of the shell and of our compositor plugin, `programs` those of the services and scripts. */
-export async function screenLockProblems(read, shell, compositor, programs) {
+export async function screenLockProblems(readFrom, shell, compositor, programs) {
+  const read = async (file) => { try { return await readFrom(file); } catch (error) { if (error?.code === "ENOENT") return ""; throw error; } };
   const problems = [];
   // Whoever locks starts the lock's service: its result says whether the screen is locked.
   for (const file of programs) {
@@ -82,10 +85,28 @@ export async function screenLockProblems(read, shell, compositor, programs) {
   for (const page of [`${PAGES}/lock/OsLockScreen.js`, `${PAGES}/login/OsLoginShell.js`]) {
     if (!/this\._stopTab = keepTabInside\(document, root\);/u.test(await read(page))) problems.push(`${page}: Tab stays inside the page (TabRing.js)`);
   }
+  // Ending a locked session goes through the one strict check, before anything else is looked at.
+  const session = await read("subsystems/web-runtime/apps/system-ui-server/src/server/services/DesktopSessionService.js");
+  if (!/async requestAction\(action, context = \{\}\) \{(?:\s*\/\/[^\n]*)*\s*const ending = normalizeAction\(action\);\s*if \(ending && \(context\?\.atLockScreen === true \|\| await sessionLocked\(this\.appServer\) !== false\)\) return this\.endLockedSession\(ending\);/u.test(session)) {
+    problems.push("DesktopSessionService.js: requestAction starts with the check of a locked screen (LockedExit.js)");
+  }
+  if (!/requestAction", \{ action, atLockScreen: true \}/u.test(await read(`${PAGES}/lock/SessionPowerMenu.js`))) problems.push(`${PAGES}/lock/SessionPowerMenu.js: says that the lock screen asks`);
   // The session server reads the mark: it is there before the service is ready, and gone before the compositor unlocks.
   if (!/lock_mark::set\(\)[\s\S]{0,400}?ready_when_shown\(/u.test(lock) || !/lock_mark::clear\(\)[\s\S]{0,200}?\.lock\.unlock\(\)/u.test(lock)) {
     problems.push(`${SHELL}/lock.rs: the lock's mark is set before ready_when_shown() and cleared before unlock()`);
   }
+
+  // Root's service opens no disk behind a lock and learns of the lock from logind only: without these it would never know.
+  if (!/session\.get\("LockedHint"\)/u.test(await read(DISKS))) problems.push(`${DISKS}: a disk is opened without asking logind whether the screen is locked`);
+  if (!/\.SetLockedHint\(locked\)/u.test(await read(`${SERVER}/desktop/LockedHint.js`))) problems.push(`${SERVER}/desktop/LockedHint.js: does not tell logind that the screen is locked`);
+  const windows = await read(`${SERVER}/services/DesktopWindowService.js`);
+  if (!/this\.lockedHint = new LockedHint\(/u.test(windows) || !/onLockUnit: \(unit\) => this\.lockedHint\.unitChanged\(unit\)/u.test(windows)) problems.push(`${SERVER}/services/DesktopWindowService.js: the lock screen's state does not reach logind`);
+  // loginctl lock-session: logind only passes the request on. Its "Unlock" is never followed, only the password opens the screen.
+  if (!/new LockSignal\(\{[^\n]*requestAction\("lock"\)/u.test(windows) || !/member='Lock'`/u.test(await read(`${SERVER}/desktop/LockSignal.js`))) problems.push(`${SERVER}/desktop/LockSignal.js: a lock that logind asks for does not lock the screen`);
+  for (const file of programs) {
+    if (/member\s*={2,3}\s*["']Unlock["']|member=["']?Unlock\b|connect_unlock\b|["']Unlock["']\s*,\s*["']org\.freedesktop\.login1/u.test(await read(file))) problems.push(`${file}: follows logind's Unlock; only the password opens the screen`);
+  }
+  if (!/onLockUnit\?\.\(\{ state, mark \}\)/u.test(await read(`${SERVER}/ai/notify/SessionPresenceSource.js`))) problems.push(`${SERVER}/ai/notify/SessionPresenceSource.js: does not pass on the lock screen's state`);
   return problems;
 }
 

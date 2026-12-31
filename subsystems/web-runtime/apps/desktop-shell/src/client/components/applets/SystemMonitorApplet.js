@@ -60,7 +60,6 @@ export class SystemMonitorApplet extends DesktopComponentBase {
 
     const socket = this.appClient?.socket || this.appClient?.rpcClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
     socket?.on?.("system-metrics-snapshot", this._snapshotHandler);
-    socket?.on?.("system-monitor-settings-changed", this._onSettingsUpdate);
     this.subscribe();
     this._renewal = setInterval(() => this.subscribe(), 20_000);
     return this.element;
@@ -104,6 +103,7 @@ export class SystemMonitorApplet extends DesktopComponentBase {
         // The theme's --os-metric-* colour, made readable on this panel (AppearanceManager); a
         // fixed dark-mode colour here was pale on light panels.
         const iconPart = showIcons ? `<i class="bi bi-${metric.icon} os-metric-${escapeHtml(id in values ? id : "cpu")}"></i>` : "";
+        // label-ok: a measured value
         return `<span class="system-monitor-badge-item" data-metric="${escapeHtml(id)}">${iconPart}<span class="system-monitor-val" data-val="${escapeHtml(id)}">${metric.text}</span></span>`;
       }).join(`<span class="system-monitor-divider"></span>`);
       this.element.innerHTML = badgeHtml;
@@ -113,6 +113,7 @@ export class SystemMonitorApplet extends DesktopComponentBase {
         const valEl = this.element.querySelector(`[data-val="${id}"]`);
         const text = values[id]?.text || "--";
         if (valEl && valEl.textContent !== text) {
+          // label-ok: a measured value
           valEl.textContent = text;
         }
       }
@@ -191,7 +192,6 @@ export class SystemMonitorApplet extends DesktopComponentBase {
     if (this._onStorage) window.removeEventListener("storage", this._onStorage);
     const socket = this.appClient?.socket || this.appClient?.rpcClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
     if (socket && this._snapshotHandler) socket.off("system-metrics-snapshot", this._snapshotHandler);
-    if (socket && this._onSettingsUpdate) socket.off("system-monitor-settings-changed", this._onSettingsUpdate);
     super.destroy();
   }
 }

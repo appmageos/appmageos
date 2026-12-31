@@ -19,11 +19,22 @@ GROUP = 8
 FORMATTED_LENGTH = RAW_BYTES * 2 + (RAW_BYTES * 2 // GROUP - 1)  # 71
 
 
+class GeneratedKey(str):
+    """A key this computer made itself from 256 random bits; only make() creates one. A keyslot for it needs no
+    costly key derivation (disk-encryption-and-home-storage.md §5.2). Where a key comes from is the only thing
+    that says so, never its length or look: a typed, stored or copied key is an ordinary str and keeps
+    cryptsetup's defaults (argon2id)."""
+
+
+def is_generated(key):
+    return isinstance(key, GeneratedKey)
+
+
 def make():
     """A new recovery key: 256 random bits, dashed modhex."""
     raw = secrets.token_bytes(RAW_BYTES)
     text = "".join(MODHEX[b >> 4] + MODHEX[b & 0xF] for b in raw)
-    return "-".join(text[i:i + GROUP] for i in range(0, len(text), GROUP))
+    return GeneratedKey("-".join(text[i:i + GROUP] for i in range(0, len(text), GROUP)))
 
 
 def normalize(value):

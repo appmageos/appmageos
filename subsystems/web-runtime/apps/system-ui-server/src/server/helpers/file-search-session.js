@@ -6,8 +6,9 @@ import path from "node:path";
 import { confinedTool } from "./confined-tool.js";
 import { FolderTree, OpenPlaces } from "./open-places.js";
 import { linkedPlaces, searchExclusions } from "../ai/permissions/ProtectedPlaces.js";
-import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
+const log = Logger.getLogger("os-core", "FileSearch");
 const owners = new WeakMap();
 const MAX_RESULTS = 500;
 const MAX_RESULT_BYTES = 512 * 1024;
@@ -31,6 +32,13 @@ export function fileSearchSession(appServer, socket) {
   return session;
 }
 
+/** What was typed is text. In a name search with a "*", "*" stands for any characters and "?" for one, over the whole name. */
+export function namePattern(query) {
+  if (!query.includes("*")) return ["--fixed-strings", query];
+  const regex = query.replace(/[.+^${}()|[\]\\]/gu, "\\$&").replace(/\*+/gu, ".*").replace(/\?/gu, ".");
+  return ["--regex", `^${regex}$`];
+}
+
 export function searchArguments({ query, directoryPath, searchContent, recursive = true, filters = {}, byPerson = false, realDirectory = directoryPath }, homeDir = os.homedir(), linked = []) {
   if (typeof query !== "string" || !query || query.length > 512 || query.includes("\0") || !path.isAbsolute(directoryPath) || directoryPath.includes("\0")) throw fail("INVALID_SEARCH_INPUT", "Use a nonempty bounded query and an absolute folder");
   const extension = filters.extension;
@@ -43,12 +51,14 @@ export function searchArguments({ query, directoryPath, searchContent, recursive
   if (extension) args.push(searchContent ? "--glob" : "--extension", searchContent ? `*.${extension}` : extension);
   // Protected places are not searched. rg reads a glob from the folder it runs in, fd from the folder it searches.
   for (const place of searchExclusions(realDirectory, homeDir, process.env, { linked, byPerson })) args.push(...(searchContent ? ["--glob", `!${place}`] : ["--exclude", place]));
-  args.push("--", query, directoryPath);
+  const [mode, pattern] = searchContent ? ["--fixed-strings", query] : namePattern(query);
+  args.push(mode, "--", pattern, directoryPath);
   return { bin, args, cwd: directoryPath };
 }
 
 export class FileSearchSession {
-  constructor(socket, { spawnChild = spawn, deadlineMs = 30_000, retainMs = 0 } = {}) {
+  constructor(socket, { spawnChild = spawn, deadlineMs = 30_000, retainMs = 0, logger = log } = {}) {
+    this.log = logger;
     this.socket = socket;
     this.spawnChild = spawnChild;
     this.deadlineMs = deadlineMs;
@@ -83,7 +93,7 @@ export class FileSearchSession {
       clearTimeout(old.expiry);
       this.records.delete(old.searchId);
     }
-    const record = { searchId: input.searchId, directoryPath: input.directoryPath, phase: "running", results: [], pending: [], batchTimer: null, bytes: 0, truncated: false, errorCode: null, child: null, deadline: null, expiry: null, places, lstat: null };
+    const record = { searchId: input.searchId, directoryPath: input.directoryPath, phase: "running", mode: bin === "rg" ? "text" : "name", began: Date.now(), results: [], pending: [], batchTimer: null, bytes: 0, truncated: false, errorCode: null, child: null, deadline: null, expiry: null, places, lstat: null };
     const tree = new FolderTree(`${at}/.`);
     // The folders are closed only when the look at a result that is still going on has ended: it uses them.
     let looking = null;
@@ -110,11 +120,13 @@ export class FileSearchSession {
     this.emit("search-result-chunk", { searchId: record.searchId, matches });
   }
 
-  finish(record, phase, errorCode = null) {
+  /** `facts`: how the search program ended. The log names neither the folder nor what was searched for. */
+  finish(record, phase, errorCode = null, facts = {}) {
     if (record.phase !== "running") return;
     this.flush(record);
     record.phase = phase;
     record.errorCode = errorCode;
+    if (phase === "failed") this.log.warn("A search for files did not work", { code: errorCode, mode: record.mode, found: record.results.length, ms: Date.now() - record.began, ...facts });
     clearTimeout(record.deadline);
     // Owned child handle, never a bare PID. No process can be silently retargeted.
     if (record.child && record.child.exitCode === null && record.child.signalCode === null) {
@@ -179,14 +191,14 @@ export class FileSearchSession {
 
   async run(record, bin, args, at) {
     // It runs in the open folder and names everything from there. (The folder's own name may lead elsewhere by now.)
-    const tool = confinedTool(bin, [...args.slice(0, -1), "."], { read: [at] });
-    const child = this.spawnChild(tool.command, tool.args, { stdio: ["ignore", "pipe", "pipe", ...tool.stdio], shell: false, cwd: `/proc/${process.pid}${at.slice("/proc/self".length)}`,
+    const tool = confinedTool(bin, [...args.slice(0, -1), "."], { read: [at], cwd: at });
+    const child = this.spawnChild(tool.command, tool.args, { stdio: ["ignore", "pipe", "pipe", ...tool.stdio], shell: false,
       env: childEnvironment({ LD_LIBRARY_PATH: "/usr/lib/appmage/file-search/lib" }) });
     record.child = child;
     let stderr = "";
     child.stderr.on("data", bytes => { stderr = (stderr + bytes.toString()).slice(0, 4096); });
     const closed = new Promise(resolve => {
-      child.once("error", error => { this.finish(record, "failed", error.code === "ENOENT" ? "NATIVE_SEARCH_UNAVAILABLE" : "SEARCH_FAILED"); resolve({ code: null, signal: null }); });
+      child.once("error", error => { this.finish(record, "failed", error.code === "ENOENT" ? "NATIVE_SEARCH_UNAVAILABLE" : "SEARCH_FAILED", { notStarted: error.code || "unknown" }); resolve({ code: null, signal: null }); });
       child.once("close", (code, signal) => resolve({ code, signal }));
     });
     let pending = Buffer.alloc(0);
@@ -211,7 +223,8 @@ export class FileSearchSession {
     }
     const { code, signal } = await closed;
     if (record.phase !== "running") return;
-    if (signal || stderr || (code !== 0 && !(bin === "rg" && code === 1))) this.finish(record, "failed", "SEARCH_PROCESS_FAILED");
+    if (code === 127) return this.finish(record, "failed", "NATIVE_SEARCH_UNAVAILABLE"); // there is no such program
+    if (signal || stderr || (code !== 0 && !(bin === "rg" && code === 1))) this.finish(record, "failed", "SEARCH_PROCESS_FAILED", { exitCode: code, signal, complained: Boolean(stderr) });
     else this.finish(record, "completed");
   }
 
@@ -221,6 +234,13 @@ export class FileSearchSession {
     if (!record) throw fail("TARGET_NOT_FOUND", "No owned search with that ID");
     const rows = record.results.slice(offset, offset + limit).map(({ content, ...row }) => includeContent ? { ...row, content } : row);
     return { searchId, directoryPath: record.directoryPath, phase: record.phase, count: record.results.length, truncated: record.truncated, errorCode: record.errorCode, offset, returned: rows.length, rows };
+  }
+
+  /** For whoever asks what was found: a search that did not work is an error, never "nothing found". What it found before it failed is given, with its phase. */
+  read(searchId, options) {
+    const answer = this.status(searchId, options);
+    if (answer.phase === "failed" && !answer.count) throw fail("SEARCH_FAILED", `The search did not work (${answer.errorCode}). It is not known whether anything matches. Try again.`);
+    return answer;
   }
 
   cancel(searchId) {

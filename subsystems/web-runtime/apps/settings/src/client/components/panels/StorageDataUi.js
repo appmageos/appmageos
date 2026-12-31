@@ -1,3 +1,5 @@
+import { reasonWords, storageProblem } from "./helpers/storageWords.js";
+
 export const storageDataStyles = `
   .sd-page{display:flex;flex-direction:column;gap:18px;max-width:1120px;margin:0 auto;padding-bottom:28px}
   .sd-hero{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px;align-items:center;padding:22px;border:1px solid var(--os-border-color,var(--bs-border-color));border-radius:var(--os-radius-md);background:linear-gradient(135deg,var(--os-surface-2,rgba(255,255,255,.07)),var(--os-surface-1,rgba(0,0,0,.08)))}
@@ -28,7 +30,7 @@ export function storageReason(record,panel){
   if(isOtherOwner(record))return `<strong class="sd-bad" data-testid="storage-other-owner">${panel.esc(panel.t("This can't run: its storage account belongs to another person. Remove it, then create it again with your own account."))}</strong>`;
   // Root1 (worker_handlers.py): restic could not read everything as the person whose files they are.
   if(record?.reason==="backup-complete-unreadable")return `<strong class="sd-bad" data-testid="backup-unreadable">${panel.esc(panel.t("Backed up, but some files could not be read and are not in the backup."))}</strong>`;
-  return panel.esc(record?.reason);
+  return panel.esc(reasonWords(record?.reason, panel));
 }
 
 export function parseIgnoreRules(value){
@@ -135,11 +137,15 @@ export const defaultHomeIgnoreRules=[
   "**/*.sock"
 ];
 
-export async function openStorageDialog({title,description="",body,submitLabel="Save",onSubmit,shell}){
+/** Opens the form and saves it. Never throws: a failure is told in a dialog. It stays open until the person answers; there is no time limit. */
+export async function openStorageDialog({title,description="",body,submitLabel="Save",onSubmit,shell,panel}){
+  const tell=error=>window.AppMageDialog?.alert?.(storageProblem(error,panel),{title:panel.t("Not saved"),severity:"error",icon:"error"});
   shell ||= {appClient:window.appClient||window.__AB_SESSION__?.appClient,rpc(method,params){return this.appClient.rpcClient.call(method,params,{});}};
-  const requestId=crypto.randomUUID(),socket=shell.appClient?.rpcClient?.socket||shell.appClient?.socket;
-  window.__appmageAcquireModalBlocker?.("Waiting for your response…");
-  const result=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{socket.off("transient-surface-result",onResult);window.__appmageReleaseModalBlocker?.();reject(new Error("The storage editor timed out."));},300000);const onResult=event=>{if(event?.requestId!==requestId)return;clearTimeout(timeout);socket.off("transient-surface-result",onResult);window.__appmageReleaseModalBlocker?.();resolve(event.action==="confirm"?event.payload:null);};socket.on("transient-surface-result",onResult);});
-  try{await shell.rpc("DesktopWindowRpc.openTransientSurface",{requestId,component:"resource_picker",lane:"modal",source:{appId:"org.appmage.Settings",windowInstanceId:"singleton-org.appmage.Settings",coordinateSpace:"window"},anchor:{x:0,y:0,width:0,height:0},placement:"center",behavior:{keyboard:"exclusive",dismissOnEscape:true,dismissOnOutsideClick:false,dismissOnFocusLoss:false},props:{kind:"form",title,description,body,submitLabel},deadlineMs:300000});}catch(error){window.__appmageReleaseModalBlocker?.();throw error;}
-  const payload=await result;if(!payload)return null;const values=payload.values||{};const data={get:name=>values[name]};const elements=new Proxy({}, {get(_target,name){const value=values[name];return {value,selectedOptions:Array.isArray(value)?value.map(item=>({value:String(item)})):[]};}});try{await onSubmit(data,{elements});}catch(error){await window.AppMageDialog?.alert?.(error?.message||"The operation could not be completed.",{title:"Unable to save",severity:"error",icon:"error"});throw error;}return payload;
+  const opened={},requestId=crypto.randomUUID(),socket=shell.appClient?.rpcClient?.socket||shell.appClient?.socket;
+  window.__appmageAcquireModalBlocker?.(panel.t("Waiting for your response…"));
+  const result=new Promise(resolve=>{const end=payload=>{socket.off("transient-surface-result",onResult);socket.off("disconnect",onLost);window.__appmageReleaseModalBlocker?.();resolve(payload);};const onResult=event=>{if(event?.requestId===requestId)end(event.action==="confirm"?event.payload:null);};
+    // The desktop forgets its open forms when the connection to it is lost.
+    const onLost=()=>end(null);socket.on("transient-surface-result",onResult);socket.on("disconnect",onLost);opened.failed=onLost;});
+  try{await shell.rpc("DesktopWindowRpc.openTransientSurface",{requestId,component:"resource_picker",lane:"modal",source:{appId:"org.appmage.Settings",windowInstanceId:"singleton-org.appmage.Settings",coordinateSpace:"window"},anchor:{x:0,y:0,width:0,height:0},placement:"center",behavior:{keyboard:"exclusive",dismissOnEscape:true,dismissOnOutsideClick:false,dismissOnFocusLoss:false},props:{kind:"form",title,description,body,submitLabel}});}catch(error){opened.failed();await tell(error);return null;}
+  const payload=await result;if(!payload)return null;const values=payload.values||{};const data={get:name=>values[name]};const elements=new Proxy({}, {get(_target,name){const value=values[name];return {value,selectedOptions:Array.isArray(value)?value.map(item=>({value:String(item)})):[]};}});try{await onSubmit(data,{elements});}catch(error){await tell(error);return null;}return payload;
 }

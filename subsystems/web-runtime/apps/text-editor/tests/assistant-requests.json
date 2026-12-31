@@ -1,0 +1,58 @@
+{
+  "appId": "org.appmage.TextEditor",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "with": [
+    {"tree": "$HOME/Documents/AppMageTestText", "files": {"note.md": "# Note\n\nBuy milk and bread. Milk is cheap.\n", "other.txt": "other\n"}},
+    {"open": "org.appmage.TextEditor"},
+    {"app": "org.appmage.TextEditor", "command": "text-editor.document.open", "value": {"path": "$HOME/Documents/AppMageTestText/note.md"}}
+  ],
+  "after": [
+    {"each": {"app": "org.appmage.TextEditor", "state": "text-editor.state", "path": "tabs", "find": {"dirty": true}}, "app": "org.appmage.TextEditor", "command": "text-editor.tab.close", "value": {"tabId": "$id", "discardChanges": true, "document": "$document"}},
+    {"close": "org.appmage.TextEditor"},
+    {"remove": "$HOME/Documents/AppMageTestText"}
+  ],
+  "jobs": {
+    "read-state": {"say": "which files are open in the text editor?", "also": "text-editor|app\\.state\\.read|files read"},
+    "read-buffer": {"say": "what does the text in my editor say?", "also": "text-editor|app\\.state\\.read|files read"},
+    "new-document": {"say": "start an empty text", "also": "app\\.tab\\.new"},
+    "open-document": {"say": "open Documents/AppMageTestText/other.txt in the text editor", "also": "files open|app open|openFile"},
+    "save-path-bound-tab": {"say": "save the text", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.append-plain-text", "value": {"text": "more", "path": "$HOME/Documents/AppMageTestText/note.md"}}], "also": "text-editor\\.document\\.save"},
+    "save-as-new-file": "save this text as copy.md in Documents/AppMageTestText",
+    "select-tab": {"say": "go to the other text tab", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.document.new"}], "also": "app\\.tab\\.select"},
+    "close-tab": {"say": "close this text tab", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.document.new"}], "also": "app\\.tab\\.close"},
+    "rename-tab": "call this editor tab AppMageTest",
+    "set-mode": "switch the text editor to formatted text instead of code",
+    "duplicate-tab": "make a second copy of this text in a new tab",
+    "shared-new-tab": {"say": "open a new tab in the text editor", "also": "text-editor\\.document\\.new"},
+    "shared-select-tab": {"say": "switch to the first tab in the text editor", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.document.new"}], "also": "text-editor\\.tab\\.select"},
+    "append-literal-text": {"say": "write \"and eggs\" at the end of my text", "also": "text-editor\\."},
+    "find-in-active-document": {"say": "find the word milk in my text", "also": "text-editor\\.search"},
+    "toggle-find-panel": "open find and replace in the text editor",
+    "set-search-options": "in the editor's search, tell capital and small letters apart",
+    "navigate-matches": {"say": "go to the next match in the text", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.find", "value": {"query": "milk"}}]},
+    "replace-matches": {"say": "replace every milk with juice in my text", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.mode.set", "value": {"mode": "code"}}, {"app": "org.appmage.TextEditor", "command": "text-editor.find", "value": {"query": "milk"}}], "also": "text-editor\\.document\\.replace"},
+    "regex-find-replace": {"say": "find every word that starts with b in my text", "also": "text-editor\\.|files read"},
+    "undo": {"say": "undo what I typed last in the editor", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.append-plain-text", "value": {"text": "more", "path": "$HOME/Documents/AppMageTestText/note.md"}}]},
+    "redo": {"say": "put back what I just undid in the editor", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.append-plain-text", "value": {"text": "more", "path": "$HOME/Documents/AppMageTestText/note.md"}}, {"app": "org.appmage.TextEditor", "command": "text-editor.edit.undo"}]},
+    "toggle-format": "turn bold on in the text editor, for what I type next",
+    "set-word-wrap": "break long lines in the text editor",
+    "toggle-terminal-drawer": "open the terminal in the text editor",
+    "drawer-send-input": {"say": "type ls in the text editor's terminal and press Enter", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.terminal.set-open", "value": {"open": true}}], "also": "terminal"},
+    "drawer-read-output": {"say": "what does the text editor's terminal say?", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.terminal.set-open", "value": {"open": true}}], "also": "terminal"},
+    "print-document": "print this text",
+    "replace-open-text": {"say": "change \"Milk is cheap\" to \"Milk is dear\" in my text", "also": "text-editor\\.|edit_file"},
+    "set-encoding": "save this text in Latin-1 instead of UTF-8",
+    "set-auto-save": "save my texts by itself from now on",
+    "save-as-replace": {"say": "save the text that is open in the text editor as Documents/AppMageTestText/other.txt and replace what is in it", "also": "text-editor\\."},
+    "disk-change-reload": "the file changed on the disk, take the version from the disk",
+    "disk-change-keep": "the file changed on the disk, keep what I have in the editor",
+    "disk-change-compare": "the file changed on the disk, show me both versions",
+    "pin-tab": "pin this editor tab",
+    "close-several-tabs": {"say": "close the other tabs in the text editor", "setup": [{"app": "org.appmage.TextEditor", "command": "text-editor.document.new"}]}
+  }
+}

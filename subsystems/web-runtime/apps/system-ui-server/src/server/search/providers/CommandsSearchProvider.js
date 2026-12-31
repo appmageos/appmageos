@@ -5,6 +5,7 @@ import { OmniSearchProvider } from "../OmniSearchProvider.js";
  */
 export class CommandsSearchProvider extends OmniSearchProvider {
   static id = "commands";
+  static holds = { none: "names of programs" };
   static label = "Terminal Commands";
   static icon = "bi bi-terminal-fill";
   static priority = 45;

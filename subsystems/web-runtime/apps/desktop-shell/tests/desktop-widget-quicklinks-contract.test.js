@@ -4,7 +4,7 @@ import { OsDesktopCanvas } from "../src/client/components/desktop/OsDesktopCanva
 import { createCanvasFixture } from "./helpers/desktop-canvas-fixture.js";
 
 function fixture() {
-  const owner = createCanvasFixture();
+  const owner = createCanvasFixture({ t: value => value });
   const target = { widgetId: "owned", workspace: "0,0", appId: "org.appmage.Settings" };
   const widget = { id: target.widgetId, type: "quicklinks", links: [{ appId: target.appId, label: "Settings" }] };
   owner.currentWorkspaceKey = target.workspace; owner.layout = { widgets: [widget] };
@@ -42,12 +42,12 @@ test("Quick Links shares native launch verification without popup dismissal or i
   } finally { f.contract.destroy(); }
 });
 
-test("Quick Links errors are visible literal typed codes; replaced widget/native identity cannot verify", async () => {
+test("Quick Links errors are words on screen and typed codes in the state; replaced widget/native identity cannot verify", async () => {
   const f = fixture();
   try {
     f.owner.rpc = async () => { throw Object.assign(new Error("private backend detail"), { code: "BACKEND_UNAVAILABLE" }); };
     await assert.rejects(f.contract.execute("desktop.widget.quicklinks.open", f.target), { code: "BACKEND_UNAVAILABLE" });
-    assert.equal(f.error().textContent, "BACKEND_UNAVAILABLE"); assert.equal(f.error().role, "alert");
+    assert.equal(f.error().textContent, "Couldn't open"); assert.equal(f.error().role, "alert");
     assert.deepEqual(f.owner.readWidgetQuickLinks(f.target).error, { code: "BACKEND_UNAVAILABLE" });
     assert.equal(JSON.stringify(f.owner.readWidgetQuickLinks(f.target)).includes("private backend detail"), false);
     f.owner.rpc = async method => {

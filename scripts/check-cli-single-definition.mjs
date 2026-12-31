@@ -6,7 +6,8 @@
 //   - a commander definition in os-cfg.js (`.command(`, `.option(`, ...) or commander used elsewhere;
 //   - an os-cfg command whose path no spec defines (run os-cfg and compare its tree);
 //   - a command pack made outside cli/index.js (`definePack(`), or a registry filled by hand;
-//   - a pack in the os tool's registry that was not built from a spec.
+//   - a pack in the os tool's registry that was not built from a spec;
+//   - a command whose definition is wrong: at run time it is left out and named in the log (cli/leftOut.js).
 // Run: node scripts/check-cli-single-definition.mjs
 import { execFile } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
@@ -92,7 +93,10 @@ try {
     }
   }
   const { stdout } = await promisify(execFile)(process.execPath, [osCfg, "commands", "--json"], { cwd: root, maxBuffer: 1 << 26 });
-  for (const command of JSON.parse(stdout).commands) {
+  const { leftOutCommands } = await import(path.join(commandsDir, "cli/leftOut.js"));
+  const tree = JSON.parse(stdout), wrong = new Map([...leftOutCommands(), ...(tree.leftOut || [])].map((item) => [item.path, item.reason]));
+  for (const [command, reason] of wrong) problems.push(`${command}: ${reason}`);
+  for (const command of tree.commands) {
     if (command.action && !specPaths.has(command.path)) problems.push(`os-cfg ${command.path} is not defined by a CLI group spec (server/ai/commands/cli/)`);
     if (!command.action && !specGroups.has(command.path)) problems.push(`os-cfg ${command.path} is a command group no spec defines`);
   }

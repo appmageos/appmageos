@@ -90,7 +90,7 @@ function build({ disk = {}, tabs } = {}) {
   for (const tab of app.documentTabs) if (tab.path && !(tab.path in files)) files[tab.path] = tab.content;
   mount(app.documentTabs[0]);
   app.model.dispose();
-  app.model = new TextEditorModel({ app, supportedExtensions: [".txt", ".md"], richExtensions: [".md"] });
+  app.model = new TextEditorModel({ app, richExtensions: [".md"] });
   app.initializeCapabilities();
   app.markCapabilitiesReady();
   return { app, socket, rpcCalls, written, files, engines, tab: app.documentTabs[0], cm: () => app.cmEditor };
@@ -178,6 +178,75 @@ test("overlapping edits are never silently overwritten: the bar offers Reload / 
   fixture.app.liveDocs.dispose();
 });
 
+/** A document with "mine" typed over the line that "theirs" changed on disk. */
+async function clash(options) {
+  const fixture = build(options);
+  fixture.app._startLiveDocuments();
+  fixture.app._autoSave = false;
+  fixture.cm().dispatch({ changes: [{ from: 6, to: 10, insert: "mine" }] });
+  await writeOnDisk(fixture, fixture.tab.path, "alpha\ntheirs\ngamma\n");
+  return { ...fixture, run: (id, input = {}) => fixture.app.applicationContract.execute(id, input) };
+}
+const refused = code => error => error.code === code;
+const disk = (fixture, id = String(fixture.tab.id)) => fixture.app.model.snapshot().tabs.find(tab => tab.id === id).diskVersion;
+const documentOf = (fixture, id = fixture.app.model.snapshot().activeTabId) => fixture.app.model.snapshot().tabs.find(tab => tab.id === id).document;
+
+test("the three choices of the bar are commands: Compare decides nothing, Reload takes the disk, Keep leaves the text", async () => {
+  const one = await clash();
+  const id = String(one.tab.id);
+  const compared = await one.run("text-editor.disk-change.compare");
+  assert.equal(compared.verification.passed, true);
+  assert.equal(one.app.currentTab.content, "alpha\ntheirs\ngamma\n");
+  assert.equal(one.app.currentTab.path, null);
+  assert.equal(one.app.model.snapshot().tabs[0].changedOnDisk, true, "still to be decided");
+  // the comparison is the active tab now; the only document that waits is meant
+  const reloaded = await one.run("text-editor.disk-change.reload", { document: documentOf(one, id) });
+  assert.equal(reloaded.verification.passed, true);
+  assert.equal(reloaded.result.tabId, id);
+  assert.equal(one.tab.content, "alpha\ntheirs\ngamma\n");
+  assert.equal(one.tab.dirty, false);
+  assert.equal(one.written.length, 0);
+  await assert.rejects(one.run("text-editor.disk-change.reload", { document: documentOf(one, id) }), refused("CONTROL_NOT_ACTIONABLE"), "nothing waits any more");
+  one.app.liveDocs.dispose();
+
+  const two = await clash();
+  await assert.rejects(two.run("text-editor.disk-change.keep", { path: "/home/u/other.txt", diskVersion: disk(two) }), refused("STALE_TARGET"), "the file that would be written is the one named");
+  assert.equal(two.app.model.snapshot().tabs[0].changedOnDisk, true);
+  const kept = await two.run("text-editor.disk-change.keep", { tabId: String(two.tab.id), path: two.tab.path, diskVersion: disk(two) });
+  assert.equal(kept.verification.passed, true);
+  assert.equal(kept.result.savesByItself, false, "Auto Save is off: the caller has to save");
+  assert.equal(two.cm().text, "alpha\nmine\ngamma\n");
+  assert.equal(two.tab.dirty, true);
+  assert.equal(two.files["/home/u/notes.txt"], "alpha\ntheirs\ngamma\n", "the file is written by the next save, not by the choice");
+  two.app.liveDocs.dispose();
+});
+
+test("a choice names its document: one that doesn't wait, or one of several, is refused and nothing changes", async () => {
+  const fixture = await clash({ tabs: [["/home/u/notes.txt", "alpha\nbeta\ngamma\n"], ["/home/u/b.txt", "alpha\nbeta\ngamma\n"], ["/home/u/c.txt", "c\n"]] });
+  const [, second, third] = fixture.app.documentTabs;
+  await assert.rejects(fixture.run("text-editor.disk-change.keep", { tabId: String(third.id), path: third.path, diskVersion: 1 }), refused("CONTROL_NOT_ACTIONABLE"));
+  await assert.rejects(fixture.run("text-editor.disk-change.keep", { tabId: "gone", path: "/home/u/notes.txt", diskVersion: 1 }), refused("TARGET_NOT_FOUND"));
+  Object.assign(second, { content: "alpha\nmine\ngamma\n", dirty: true });
+  await writeOnDisk(fixture, second.path, "alpha\ntheirs\ngamma\n");
+  fixture.app.selectTab(third.id);
+  await assert.rejects(fixture.run("text-editor.disk-change.reload"), refused("INVALID_COMMAND_INPUT"), "it never says by itself which one is meant");
+  assert.deepEqual(fixture.app.model.snapshot().tabs.map(tab => tab.changedOnDisk), [true, true, false]);
+  assert.equal(second.content, "alpha\nmine\ngamma\n");
+  fixture.app.liveDocs.dispose();
+});
+
+test("the bar's buttons run the same commands; what can lose text is asked about, Compare is not", async () => {
+  const fixture = await clash();
+  const ran = [];
+  fixture.app.runCommand = (id, input) => { ran.push([id, input.tabId ?? input.document.tabId]); return Promise.resolve(null); };
+  for (const button of fixture.app.changeBar.element.children.filter(child => child.tag === "button")) button.click();
+  const id = String(fixture.tab.id);
+  assert.deepEqual(ran, [["text-editor.disk-change.reload", id], ["text-editor.disk-change.keep", id], ["text-editor.disk-change.compare", id]]);
+  const risk = name => fixture.app.applicationContract.commands.get(`text-editor.disk-change.${name}`).risk;
+  assert.deepEqual([risk("reload"), risk("keep"), risk("compare")], ["destructive", "destructive", "local-write"]);
+  fixture.app.liveDocs.dispose();
+});
+
 test("Keep Mine writes the person's version over the outside change", async () => {
   const fixture = build();
   fixture.app._startLiveDocuments();
@@ -238,8 +307,8 @@ test("the Assistant edits the open buffer with text-editor.document.replace-text
   assert.equal(fixture.tab.dirty, true);
   fixture.cm().undo();
   assert.equal(fixture.cm().text, "my alpha\nbeta\ngamma\n", "Ctrl+Z removes exactly the Assistant's change");
-  await assert.rejects(fixture.app.applicationContract.execute("text-editor.document.replace-text", { find: "a", replace: "b" }), error => error.code === "FIND_NOT_UNIQUE");
-  await assert.rejects(fixture.app.applicationContract.execute("text-editor.document.replace-text", { find: "zeta", replace: "b" }), error => error.code === "FIND_NOT_FOUND");
+  await assert.rejects(fixture.app.applicationContract.execute("text-editor.document.replace-text", { path: "/home/u/notes.txt", find: "a", replace: "b" }), error => error.code === "FIND_NOT_UNIQUE");
+  await assert.rejects(fixture.app.applicationContract.execute("text-editor.document.replace-text", { path: "/home/u/notes.txt", find: "zeta", replace: "b" }), error => error.code === "FIND_NOT_FOUND");
   fixture.app.liveDocs.dispose();
 });
 
@@ -261,5 +330,31 @@ test("a rich Markdown tab merges an outside edit on another line: the editor's o
   assert.match(md.content, /Second DISK\./u, "the outside edit is merged in");
   assert.equal(md.originalContent, "# Title\n\nFirst.\n\nSecond DISK.\n");
   assert.equal(md.dirty, true);
+  fixture.app.liveDocs.dispose();
+});
+
+test("Reload is for the document that was looked at: edits made since stay, and another tab in front is not touched", async () => {
+  const fixture = await clash({ tabs: [["/home/u/notes.txt", "alpha\nbeta\ngamma\n"], ["/home/u/b.txt", "b\n"]] });
+  const id = String(fixture.tab.id), looked = documentOf(fixture, id);
+  fixture.tab.content = "alpha\nmine and more\ngamma\n";
+  await assert.rejects(fixture.run("text-editor.disk-change.reload", { document: looked }), refused("STALE_TARGET"));
+  assert.equal(fixture.tab.content, "alpha\nmine and more\ngamma\n");
+  assert.equal(fixture.app.model.snapshot().tabs[0].changedOnDisk, true, "it still waits for a choice");
+  const now = documentOf(fixture, id);
+  fixture.app.selectTab(fixture.app.documentTabs[1].id);
+  assert.equal((await fixture.run("text-editor.disk-change.reload", { document: now })).result.tabId, id);
+  assert.equal(fixture.app.documentTabs[1].content, "b\n");
+  fixture.app.liveDocs.dispose();
+});
+
+test("Keep Mine is for the version on disk that was looked at: a file that changed once more waits again", async () => {
+  const fixture = await clash();
+  const looked = disk(fixture), input = { path: fixture.tab.path };
+  assert.equal(disk(fixture), looked, "looking changes nothing");
+  await writeOnDisk(fixture, fixture.tab.path, "alpha\ntheirs again\ngamma\n");
+  await assert.rejects(fixture.run("text-editor.disk-change.keep", { ...input, diskVersion: looked }), refused("STALE_TARGET"));
+  assert.equal(fixture.app.model.snapshot().tabs[0].changedOnDisk, true);
+  assert.equal((await fixture.run("text-editor.disk-change.keep", { ...input, diskVersion: disk(fixture) })).verification.passed, true);
+  assert.equal(disk(fixture), null);
   fixture.app.liveDocs.dispose();
 });

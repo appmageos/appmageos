@@ -53,6 +53,19 @@ test("the contract set classifies known operations correctly", () => {
   assert.equal(cli.get("voip").risk, "read", "a group without an action only prints help");
 });
 
+test("writing into an open document stays on this computer: \"text\" is a verb only at the start of a name", () => {
+  assert.equal(classifyRisk({ name: "textContact" }).risk, "outward");
+  // an os-cfg command starts with its group: "chat text-contact" sends a text
+  assert.equal(classifyRisk({ name: "chat text-contact", grouped: true }).risk, "outward");
+  assert.equal(classifyRisk({ name: "text-editor replace-text", grouped: true }).risk, classifyRisk({ name: "replace" }).risk);
+  assert.equal(classifyRisk({ name: "replace-text" }).risk, classifyRisk({ name: "replace" }).risk);
+  assert.equal(classifyRisk({ name: "sendText" }).risk, "outward", "the verb before it decides");
+  const app = new Map(JSON.parse(fs.readFileSync(path.join(root, "project/agent-contracts/generated/catalogue.json"), "utf8")).entries.map((entry) => [entry.id, entry]));
+  for (const id of ["app:org.appmage.TextEditor:text-editor.append-plain-text", "app:org.appmage.TextEditor:text-editor.document.replace-text", "app:org.appmage.Office:office.writer.append-plain-text"]) {
+    assert.equal(app.get(id).risk, "local-write", id);
+  }
+});
+
 test("credentials and the agent's own access are marked sensitive", () => {
   for (const id of ["KeyringRpc.getSecrets", "KeyringRpc.saveSecret", "AccountRpc.setAgentAccess", "AccountRpc.upsertApiKeyAccount"]) {
     assert.equal(rpc.get(id).sensitive, true, id);
@@ -123,4 +136,11 @@ test("other tools are unaffected and unreadable contracts fall back to the polic
   assert.equal(await l._operationRisk("run_shell_command", { command: "ls" }), null);
   l.toolRegistry.discovery.readShard = async () => { throw new Error("gone"); };
   assert.equal(await l._operationRisk("os_rpc_call", { method: "MailRpc.sendMail" }), null);
+});
+
+test("no os-cfg command hides the verb \"text\" behind a subgroup, where it would not count as sending", () => {
+  const catalogue = JSON.parse(fs.readFileSync(new URL("../../../../../project/agent-contracts/generated/catalogue.json", import.meta.url), "utf8"));
+  const paths = catalogue.sources.cli.commands.map((command) => command.path);
+  assert.ok(paths.length > 100);
+  assert.deepEqual(paths.filter((name) => name.split(/\s+/u).slice(2).some((word) => /^text(-|$)/u.test(word))), []);
 });

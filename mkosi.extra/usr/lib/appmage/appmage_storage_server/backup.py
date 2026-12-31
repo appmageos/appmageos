@@ -4,7 +4,7 @@ from __future__ import annotations
 import json,os,pathlib,pwd,secrets,shutil,tempfile,threading,time,uuid
 import dbus
 import appmage_user_dirs
-from appmage_dbus_server import owner_identity
+from appmage_dbus_server import authorization,owner_identity,record_files
 from contextlib import ExitStack, contextmanager
 
 from .schemas import DRIVE_ID,attach_repository,backup_policy_request,backup_sources,own_data_only,recovery_passphrase
@@ -123,15 +123,7 @@ class BackupStore:
         if not isinstance(identifier,str) or not DRIVE_ID.fullmatch(identifier):raise ValueError("invalid backup identifier")
         path = self._dir(create=False)/f"{identifier}.json"
         if not path.exists():raise dbus.exceptions.DBusException("Backup policy not found.",name="org.appmage.Root1.Error.InvalidArgument")
-        try:
-            record=json.loads(path.read_text())
-        except Exception:
-            try:
-                corrupt_path = path.with_name(f"{path.name}.corrupt.{int(time.time()*1000)}")
-                path.rename(corrupt_path)
-            except OSError: pass
-            raise ValueError("invalid backup record")
-        if record.get("backupId")!=identifier:raise ValueError("invalid backup record")
+        record = record_files.read(path, "backupId", "invalid backup record", ("accountId",))
         return record
 
     def _stored(self):
@@ -167,8 +159,8 @@ class BackupStore:
         result=[]
         for record in self._stored():
             try:result.append(self._verified(record))
-            except (OSError,ValueError,dbus.exceptions.DBusException):pass
-        return sorted(result,key=lambda item:item["createdAt"])
+            except Exception:pass  # its fields say something else than ours do: it is no plan to run
+        return record_files.oldest_first(result)
     def update(self,identifier,**changes):
         allowed={"enabled","repositoryState","state","reason","lastJobId","lastRunAt","nextRunAt","snapshots","recoveryKeyAddedAt"}
         if set(changes)-allowed:raise ValueError("unsupported backup field")
@@ -263,6 +255,12 @@ class BackupOperations:
             assigned_uids=[s["assignedUid"] for s in record.get("sources", []) if s.get("assignedUid") is not None]
         )
 
+    def _may_see(self, record, subject):
+        """A plan with data of the computer names its folders: its owner and administrators see it, nobody else."""
+        resource = self._resource(record)
+        return authorize(subject, "read", resource).is_allowed() and (
+            resource.scope != "device" or owner_identity.owns(record, subject.uid) or authorization.is_administrator(subject.uid))
+
     def _others_need_administrator(self, record, decision, sender):
         """The plan's owner may do this alone only while everything in the plan is the owner's own. With anything of the
         computer or of other people in the plan, root asks for an administrator, whatever the desktop asked."""
@@ -286,19 +284,27 @@ class BackupOperations:
                 # A bound account was removed or replaced. The plan never runs again, but its
                 # owner still sees it (and can remove it) instead of it vanishing.
                 item, changed = stored, True
-            decision = authorize(subject, "read", self._resource(item))
-            if decision.is_allowed():
+            if self._may_see(item, subject):
                 public = self.public(shown(self.service.storage_accounts.store, item))
                 if changed:
                     public.update(state="suspended", reason="account-identity-changed", enabled=False)
                 result.append(public)
         return json.dumps(result)
 
-    def get(self,identifier,sender):
+    def _shown_to(self, identifier, sender):
+        """The plan whose folders SENDER opens or closes: under the rule of reading it, and never one they may not see."""
         record = self.store.get(str(identifier))
         subject = Subject(self.service.sender_uid(sender), sender)
         decision = authorize(subject, "read", self._resource(record))
-        if not decision.is_allowed():
+        enforce_authorization(self.service, sender, decision)
+        if decision.is_allowed() and not self._may_see(record, subject):
+            raise dbus.exceptions.DBusException("Backup policy not found.", name="org.appmage.Root1.Error.InvalidArgument")
+        return record
+
+    def get(self,identifier,sender):
+        record = self.store.get(str(identifier))
+        subject = Subject(self.service.sender_uid(sender), sender)
+        if not self._may_see(record, subject):
             raise dbus.exceptions.DBusException("Backup policy not found.", name="org.appmage.Root1.Error.InvalidArgument")
         return json.dumps(self.public(shown(self.service.storage_accounts.store, record)))
 
@@ -505,20 +511,14 @@ class BackupOperations:
         return json.dumps(self.service.jobs.public(job))
 
     def browse_open(self,identifier,sender):
-        record=self.store.get(str(identifier))
-        subject = Subject(self.service.sender_uid(sender), sender)
-        decision = authorize(subject, "read", self._resource(record))
-        enforce_authorization(self.service, sender, decision)
+        record = self._shown_to(identifier, sender)
         if record.get("repositoryState")!="ready":raise dbus.exceptions.DBusException("Backup repository is not ready.",name="org.appmage.Root1.Error.OperationFailed")
         unit=f"appmage-storage-backup-browse@{record['backupId']}.service"
         try:self.service.run_command(["systemctl","reload-or-restart",unit],timeout=60)
         except Exception:raise dbus.exceptions.DBusException("Backup browser could not be mounted.",name="org.appmage.Root1.Error.OperationFailed")
         return json.dumps(self.public(self.store.get(identifier)))
     def browse_close(self,identifier,sender):
-        record=self.store.get(str(identifier))
-        subject = Subject(self.service.sender_uid(sender), sender)
-        decision = authorize(subject, "read", self._resource(record))
-        enforce_authorization(self.service, sender, decision)
+        record = self._shown_to(identifier, sender)
         # Idempotent: stopping an already-stopped browse unit is not an error.
         try:self.service.run_command(["systemctl","stop",f"appmage-storage-backup-browse@{record['backupId']}.service"],timeout=45)
         except Exception:pass

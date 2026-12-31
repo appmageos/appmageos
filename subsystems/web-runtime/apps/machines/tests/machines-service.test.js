@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { rm } from "node:fs/promises";
 import MachinesService from "../src/server/services/MachinesService.js";
+import { NO_ENGINE } from "./helpers/no-engine.js";
 
 describe("MachinesService (Master Domain Orchestrator)", () => {
   let tempDir;
@@ -19,7 +20,7 @@ describe("MachinesService (Master Domain Orchestrator)", () => {
       }
     };
 
-    service = new MachinesService(mockAppServer, {
+    service = new MachinesService(mockAppServer, { availability: NO_ENGINE,
       baseDir: tempDir
     });
   });
@@ -88,10 +89,31 @@ describe("MachinesService (Master Domain Orchestrator)", () => {
     expect(service._eventSubscriptions).toHaveLength(0);
   });
 
+  test("Podman's engine is asked nothing until Machines has a container there; a Box doesn't count", async () => {
+    const asked = [];
+    const quiet = new MachinesService({ getService: async () => null }, { baseDir: path.join(tempDir, "quiet") });
+    quiet.incusProvider.isDaemonRunning = async () => false;
+    quiet.podmanProvider.listInstances = async () => { asked.push("list"); return []; };
+    quiet.podmanProvider.subscribeEvents = async () => { asked.push("events"); return () => {}; };
+    try {
+      await quiet.start();
+      quiet.stateStore.setComponentIntent({ id: "box", name: "box", runtimeType: "podman-container", box: {} });
+      await quiet.reconcile();
+      quiet._attachProviderEvents({ incus: false });
+      expect(asked).toEqual([]);
+
+      quiet.stateStore.setComponentIntent({ id: "web", name: "web", runtimeType: "podman-container" });
+      await quiet.reconcile();
+      quiet.componentManager.onPodmanActivity();
+      quiet.componentManager.onPodmanActivity();
+      expect(asked).toEqual(["list", "events"]);
+    } finally { await quiet.stop(); }
+  });
+
   test("4. ServiceRegistry lifecycle hooks: initialize() and destroy() delegate to start() and stop()", async () => {
     let startCalled = false;
     let stopCalled = false;
-    const testSvc = new MachinesService({ getService: async () => null }, { baseDir: tempDir });
+    const testSvc = new MachinesService({ getService: async () => null }, { availability: NO_ENGINE, baseDir: tempDir });
     testSvc.start = async () => { startCalled = true; };
     testSvc.stop = async () => { stopCalled = true; };
 

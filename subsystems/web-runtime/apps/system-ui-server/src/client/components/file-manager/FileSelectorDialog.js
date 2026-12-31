@@ -1,6 +1,8 @@
 import { DesktopComponentBase } from "../DesktopComponentBase.js";
 import { path } from "../../helpers/path.js";
 import { fieldOwnsKey } from "../../core/TextFieldKeys.js";
+import { fileReason } from "../../core/FileOperationText.js";
+import { sessionFormatsTag } from "../OsRegionFormats.js";
 
 export class FileSelectorDialog extends DesktopComponentBase {
   static lastSelectedPath = "~";
@@ -107,7 +109,7 @@ export class FileSelectorDialog extends DesktopComponentBase {
     /* Column header row */
     .ofm-dialog-list-header {
       display: grid;
-      grid-template-columns: 20px minmax(0, 1fr) 80px 100px;
+      grid-template-columns: 20px minmax(0, 1fr) 80px minmax(0, 150px) 80px;
       gap: 0;
       padding: 0 12px;
       border-block-end: 1px solid var(--bs-border-color-translucent, rgba(255,255,255,0.08));
@@ -141,19 +143,14 @@ export class FileSelectorDialog extends DesktopComponentBase {
       overflow-y: auto;
       padding: 4px 0;
     }
-    .ofm-dialog-browser-list:empty::after {
-      content: "No files";
-      display: block;
-      padding: 24px;
-      text-align: center;
-      color: var(--bs-secondary-color);
-      font-size: var(--os-text-xs);
-    }
+    .ofm-dialog-empty { padding: 24px; text-align: center; color: var(--bs-secondary-color); font-size: var(--os-text-xs); }
+    .ofm-dialog-search { flex: 0 1 190px; min-inline-size: 90px; }
+    .ofm-dialog-new-folder { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-block-end: 1px solid var(--bs-border-color-translucent, rgba(255,255,255,0.08)); }
 
     /* File row */
     .ofm-browser-item {
       display: grid;
-      grid-template-columns: 20px minmax(0, 1fr) 80px 100px;
+      grid-template-columns: 20px minmax(0, 1fr) 80px minmax(0, 150px) 80px;
       gap: 0;
       align-items: center;
       padding: 3px 12px;
@@ -194,6 +191,13 @@ export class FileSelectorDialog extends DesktopComponentBase {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+    .ofm-item-date { font-size: var(--os-text-2xs); color: var(--bs-secondary-color, #64748b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* A narrow window keeps the name readable: the date goes first. */
+    .ofm-dialog-browser-pane { container-type: inline-size; }
+    @container (max-width: 480px) {
+      .ofm-dialog-list-header, .ofm-browser-item { grid-template-columns: 20px minmax(0, 1fr) 70px 70px; }
+      .ofm-dialog-date { display: none; }
     }
     .ofm-item-size {
       font-size: var(--os-text-2xs);
@@ -272,6 +276,11 @@ export class FileSelectorDialog extends DesktopComponentBase {
     this.multiSelect = config.multiSelect || false;
     this.onSelect = config.onSelect || (() => {});
     this.onCancel = config.onCancel || (() => {});
+    // Saving: the ending a name gets when the person types none, and the question before an existing
+    // file is replaced (off only for an app that asks it itself).
+    this.defaultExtension = String(config.defaultExtension || "").toLowerCase();
+    this.askReplace = this.mode === "save-file" && config.askReplace !== false;
+    this.replaceTarget = null;
 
     let startPath = "~";
     let initialSelectedName = "";
@@ -280,7 +289,7 @@ export class FileSelectorDialog extends DesktopComponentBase {
         startPath = path.dirname(config.path);
         initialSelectedName = path.basename(config.path);
       } else {
-        startPath = config.path;
+        startPath = config.path.replace(/(.)\/+$/u, "$1");
       }
     } else {
       startPath = FileSelectorDialog.lastSelectedPath || "~";
@@ -298,10 +307,16 @@ export class FileSelectorDialog extends DesktopComponentBase {
       isDir: false
     } : null;
     this.selectedItems = new Map(this.selectedItem ? [[this.selectedItem.path, this.selectedItem]] : []);
+    /** The name to save under. It stays while the person changes folder, sorts or picks a type. */
+    this.saveName = String(config.suggestedName || initialSelectedName || "");
     this.container = null;
 
+    this.listed = null;       // everything in the folder; this.items is what the search shows of it
+    this.searchText = "";
+    this.newFolder = null;    // { name, error } while the person names a new folder
+
     // Sort state
-    this._sortBy = "name";    // "name" | "type" | "size"
+    this._sortBy = "name";    // "name" | "type" | "date" | "size"
     this._sortAsc = true;
 
     this.applyStyles("FileSelectorDialog-style", this.constructor.styles);
@@ -314,7 +329,7 @@ export class FileSelectorDialog extends DesktopComponentBase {
     const item = this.items[at];
     this.selectedItem = item;
     if (this.multiSelect) this.selectedItems = new Map([[item.path, item]]);
-    if (this.nameInput && !item.isDir) this.nameInput.value = item.name;
+    if (this.nameInput && !item.isDir) this.nameInput.value = this.saveName = item.name;
     const rows = [...(this.container?.querySelectorAll(".ofm-browser-item") || [])];
     rows.forEach((row, i) => { row.setAttribute("data-selected", String(i === at)); row.setAttribute("aria-selected", String(i === at)); row.tabIndex = i === at ? 0 : -1; });
     rows[at]?.focus();
@@ -337,6 +352,12 @@ export class FileSelectorDialog extends DesktopComponentBase {
     this.container.tabIndex = 0;
 
     this.handleKeyDown = (e) => {
+      if (this.replaceTarget) {
+        // Only the two buttons answer the question; Enter in the name never replaces a file.
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.answerReplace(false); }
+        else if (e.key === "Enter" && !e.target?.closest?.("button")) { e.preventDefault(); e.stopPropagation(); }
+        return;
+      }
       if (fieldOwnsKey(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
@@ -389,15 +410,26 @@ export class FileSelectorDialog extends DesktopComponentBase {
       this._history.push(this.currentPath);
       this._historyIndex = this._history.length - 1;
     }
+    const directoryPath = this.currentPath;
+    if (this.listedPath !== directoryPath) { this.searchText = ""; this.newFolder = null; }
+    this.listedPath = directoryPath;
+    const load = this._load = Symbol(directoryPath); // a slower answer for an earlier folder is not shown in this one
     try {
-      const res = await this.rpc("FileManagerRpc.listDirectory", { directoryPath: this.currentPath });
+      const res = await this.rpc("FileManagerRpc.listDirectory", { directoryPath });
+      if (this._load !== load) return;
+      this.listError = null;
       this.items = res.files || [];
       if ((this.mode === "open-file" || this.mode === "save-file") && this.filters.length > 0) {
         this.items = this.items.filter(f => f.isDir || this.matchesFilters(f.name));
       }
+      this.listed = this.items;
       this.render();
     } catch (err) {
+      if (this._load !== load) return;
       this.log.error("Dialog listing failed:", err);
+      this.items = this.listed = [];
+      this.listError = this.t("This folder could not be opened: {reason}.", { reason: fileReason((key, params) => this.t(key, params), err?.code) });
+      this.render();
     }
   }
 
@@ -426,6 +458,9 @@ export class FileSelectorDialog extends DesktopComponentBase {
       } else if (this._sortBy === "type") {
         va = a.isDir ? "" : (a.name.split(".").pop() || "").toLowerCase();
         vb = b.isDir ? "" : (b.name.split(".").pop() || "").toLowerCase();
+      } else if (this._sortBy === "date") {
+        va = Number(a.mtime) || 0;
+        vb = Number(b.mtime) || 0;
       } else if (this._sortBy === "size") {
         va = Number(a.size) || 0;
         vb = Number(b.size) || 0;
@@ -450,20 +485,20 @@ export class FileSelectorDialog extends DesktopComponentBase {
   }
 
   formatType(item) {
-    if (item.isDir) return "Folder";
+    if (item.isDir) return this.t("Folder");
     const ext = item.name.split(".").pop();
-    if (!ext || ext === item.name) return "File";
+    if (!ext || ext === item.name) return this.t("File");
     return ext.toUpperCase();
   }
 
   /** Build breadcrumb segments from currentPath */
   buildCrumbs() {
     const parts = this.currentPath.replace(/\/$/, "").split("/").filter(Boolean);
-    const crumbs = [{ label: "Root", path: "/" }];
+    const crumbs = [{ label: this.t("Root"), path: "/" }];
     let accum = "";
     for (const part of parts) {
       accum += "/" + part;
-      const label = part === "appmage" && accum.startsWith("/home/") ? "Home" : part;
+      const label = part === "appmage" && accum.startsWith("/home/") ? this.t("Home") : part;
       crumbs.push({ label, path: accum });
     }
     return crumbs;
@@ -473,7 +508,8 @@ export class FileSelectorDialog extends DesktopComponentBase {
     this.currentPath = p;
     FileSelectorDialog.lastSelectedPath = p;
     this.selectedItem = null;
-    if (this.nameInput) this.nameInput.value = "";
+    this.replaceTarget = null;
+    if (this.nameInput) this.nameInput.value = this.mode === "save-file" ? this.saveName : "";
     this.updateBrowser(true);
   }
 
@@ -495,6 +531,95 @@ export class FileSelectorDialog extends DesktopComponentBase {
     this.updateBrowser(false);
   }
 
+  formatDate(mtime) {
+    return mtime ? new Date(mtime).toLocaleString(sessionFormatsTag() || [], { dateStyle: "medium", timeStyle: "short" }) : "";
+  }
+
+  /** Shows the items whose name has the search text; the rows stay, so typing is not interrupted. */
+  applySearch() {
+    const wanted = this.searchText.trim().toLowerCase();
+    this.items = (this.listed || this.items).filter(item => !wanted || item.name.toLowerCase().includes(wanted));
+    if (wanted) this.dropHiddenChoice();
+    const rows = this.items.map(item => this.rows.get(item.path)).filter(Boolean);
+    if (rows.length) return this.list.replaceChildren(...rows);
+    const empty = this.el("div", "ofm-dialog-empty", this.listError || (wanted ? this.t("Nothing in this folder has that name") : this.t("Empty folder")));
+    if (this.listError) empty.setAttribute("role", "alert");
+    this.list.replaceChildren(empty);
+  }
+
+  /** What the search hides is no longer chosen: "Open" takes only what can be seen. A name to save under stays. */
+  dropHiddenChoice() {
+    const shown = new Set(this.items.map(item => item.path));
+    const hidden = (this.listed || []).filter(item => !shown.has(item.path) && (this.selectedItem?.path === item.path || this.selectedItems.has(item.path)));
+    for (const item of hidden) {
+      this.selectedItems.delete(item.path);
+      const row = this.rows.get(item.path);
+      row?.setAttribute("data-selected", "false"); row?.setAttribute("aria-selected", "false");
+      if (this.selectedItem?.path !== item.path) continue;
+      this.selectedItem = null;
+      if (this.nameInput && this.mode !== "save-file") this.nameInput.value = "";
+    }
+  }
+
+  searchField() {
+    const field = this.el("input", "ofm-dialog-input ofm-dialog-search");
+    field.type = "search";
+    field.value = this.searchText;
+    field.placeholder = this.t("Search this folder");
+    field.setAttribute("aria-label", field.placeholder);
+    field.addEventListener("input", () => { this.searchText = field.value; this.applySearch(); });
+    field.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter" || e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); this.selectIndex(0); }
+      else if (e.key === "Escape" && field.value) { e.preventDefault(); e.stopPropagation(); field.value = this.searchText = ""; this.applySearch(); }
+    });
+    return field;
+  }
+
+  /** The row that asks for the name of a new folder in the shown folder. */
+  newFolderRow() {
+    const row = this.el("div", "ofm-dialog-new-folder");
+    const field = this.newFolderInput = this.el("input", "ofm-dialog-input");
+    field.type = "text";
+    field.value = this.newFolder.name;
+    field.placeholder = this.t("New Folder");
+    field.setAttribute("aria-label", this.t("New Folder"));
+    field.addEventListener("input", () => { this.newFolder.name = field.value; });
+    const close = () => { this.newFolder = null; this.render(); };
+    row.addEventListener("keydown", (e) => {
+      if (e.isComposing || !["Enter", "Escape"].includes(e.key)) return;
+      e.stopPropagation(); // neither chooses a file nor closes the picker
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      else if (e.target === field) { e.preventDefault(); void this.createFolder(); }
+    });
+    row.append(field, this.button("ofm-dialog-btn ofm-dialog-btn-secondary", this.t("Cancel"), close),
+      this.button("ofm-dialog-btn ofm-dialog-btn-primary", this.t("Create"), () => void this.createFolder()));
+    if (this.newFolder.error) { const error = this.el("div", "ofm-dialog-selection-error", this.newFolder.error); error.setAttribute("role", "alert"); row.append(error); }
+    return row;
+  }
+
+  /** Makes the folder and goes into it; what went wrong is said beside the name, which stays. */
+  async createFolder() {
+    const asked = this.newFolder;
+    const name = asked?.name.trim();
+    if (!name || asked.busy) return;
+    const parentPath = this.currentPath;
+    asked.busy = true;
+    try {
+      if (name === "." || name === ".." || /[\/\0]/u.test(name)) throw Object.assign(new Error("Not a name for a folder"), { code: "EINVAL" });
+      const made = await this.rpc("FileManagerRpc.createDirectory", { parentPath, name });
+      if (this.newFolder !== asked) return; // cancelled, or another folder is shown by now
+      this.newFolder = null;
+      this._navigate(made.path);
+    } catch (error) {
+      this.log.warn("The new folder was not made", { code: error?.code, error: error?.message });
+      asked.busy = false;
+      if (this.newFolder !== asked) return;
+      asked.error = this.t("The folder was not created: {reason}.", { reason: fileReason((key, params) => this.t(key, params), error?.code) });
+      this.render();
+    }
+  }
+
   _setSort(col) {
     if (this._sortBy === col) {
       this._sortAsc = !this._sortAsc;
@@ -507,6 +632,7 @@ export class FileSelectorDialog extends DesktopComponentBase {
 
   render() {
     this.container.replaceChildren();
+    if (this.listed) this.items = this.listed;
     this.sortItems();
 
     // --- Toolbar (Back / Forward / Breadcrumb) ---
@@ -541,8 +667,16 @@ export class FileSelectorDialog extends DesktopComponentBase {
       });
       bc.appendChild(btn);
     });
-    toolbar.appendChild(bc);
+    toolbar.append(bc, this.searchField());
+    if (this.mode !== "open-file") {
+      const add = this.button("ofm-dialog-nav-btn", '<i class="bi bi-folder-plus"></i>', () => { this.newFolder ||= { name: "" }; this.render(); });
+      add.title = this.t("New Folder");
+      add.setAttribute("aria-label", add.title);
+      add.disabled = Boolean(this.listError);
+      toolbar.appendChild(add);
+    }
     this.container.appendChild(toolbar);
+    if (this.newFolder) this.container.appendChild(this.newFolderRow());
 
     // --- Main workspace ---
     const workspace = this.el("div", "ofm-dialog-workspace");
@@ -596,14 +730,16 @@ export class FileSelectorDialog extends DesktopComponentBase {
     const header = this.el("div", "ofm-dialog-list-header");
     const iconCol = this.el("div", "ofm-dialog-col-btn"); // no sort on icon col
     iconCol.innerHTML = "";
-    const nameCol = this.button("ofm-dialog-col-btn", "Name", () => this._setSort("name"));
+    const nameCol = this.button("ofm-dialog-col-btn", this.t("Name"), () => this._setSort("name"));
     if (this._sortBy === "name") nameCol.dataset.sort = this._sortAsc ? "asc" : "desc";
-    const typeCol = this.button("ofm-dialog-col-btn", "Type", () => this._setSort("type"));
+    const typeCol = this.button("ofm-dialog-col-btn", this.t("Type"), () => this._setSort("type"));
     if (this._sortBy === "type") typeCol.dataset.sort = this._sortAsc ? "asc" : "desc";
-    const sizeCol = this.button("ofm-dialog-col-btn", "Size", () => this._setSort("size"));
+    const dateCol = this.button("ofm-dialog-col-btn ofm-dialog-date", this.t("Date Modified"), () => this._setSort("date"));
+    if (this._sortBy === "date") dateCol.dataset.sort = this._sortAsc ? "asc" : "desc";
+    const sizeCol = this.button("ofm-dialog-col-btn", this.t("Size"), () => this._setSort("size"));
     sizeCol.style.justifyContent = "flex-end";
     if (this._sortBy === "size") sizeCol.dataset.sort = this._sortAsc ? "asc" : "desc";
-    header.append(iconCol, nameCol, typeCol, sizeCol);
+    header.append(iconCol, nameCol, typeCol, dateCol, sizeCol);
     browserPane.appendChild(header);
 
     // File list
@@ -611,6 +747,8 @@ export class FileSelectorDialog extends DesktopComponentBase {
     list.setAttribute("role", "listbox");
     if (this.multiSelect) list.setAttribute("aria-multiselectable", "true");
 
+    this.list = list;
+    this.rows = new Map();
     for (const item of this.items) {
       const row = this.el("div", "ofm-browser-item");
       const selected = this.multiSelect ? this.selectedItems.has(item.path) : this.selectedItem?.path === item.path;
@@ -622,11 +760,13 @@ export class FileSelectorDialog extends DesktopComponentBase {
       const iconEl = this.el("i", `bi ${item.isDir ? "bi-folder-fill" : this._fileIcon(item.name)} ofm-item-icon`);
       if (item.isDir) iconEl.dataset.folder = "true";
 
-      const nameEl = this.el("span", "ofm-item-name", item.name);
+      const nameEl = this.el("span", "ofm-item-name", { name: item.name });
       const typeEl = this.el("span", "ofm-item-type", this.formatType(item));
       const sizeEl = this.el("span", "ofm-item-size", this.formatSize(item.size, item.isDir));
 
-      row.append(iconEl, nameEl, typeEl, sizeEl);
+      const dateEl = this.el("span", "ofm-item-date ofm-dialog-date", this.formatDate(item.mtime));
+
+      row.append(iconEl, nameEl, typeEl, dateEl, sizeEl);
 
       row.addEventListener("click", (event) => {
         if(this.multiSelect){
@@ -636,7 +776,7 @@ export class FileSelectorDialog extends DesktopComponentBase {
         }
         list.querySelectorAll(".ofm-browser-item").forEach(r => { r.setAttribute("data-selected", "false"); r.setAttribute("aria-selected", "false"); r.tabIndex = -1; });this.selectedItem = item;row.setAttribute("data-selected", "true");row.setAttribute("aria-selected", "true");row.tabIndex = 0;
         if (this.nameInput && !item.isDir) {
-          this.nameInput.value = item.name;
+          this.nameInput.value = this.saveName = item.name;
           this.nameInput.focus();
         }
       });
@@ -649,15 +789,10 @@ export class FileSelectorDialog extends DesktopComponentBase {
         }
       });
 
-      list.appendChild(row);
+      this.rows.set(item.path, row);
     }
 
-    if (this.items.length === 0) {
-      const empty = this.el("div", "");
-      empty.style.cssText = "padding:24px;text-align:center;color:var(--bs-secondary-color);font-size:var(--os-text-xs)";
-      empty.textContent = (globalThis.translationManager?.t("Empty folder") ?? "Empty folder");
-      list.appendChild(empty);
-    }
+    this.applySearch();
 
     browserPane.appendChild(list);
     workspace.appendChild(browserPane);
@@ -677,13 +812,15 @@ export class FileSelectorDialog extends DesktopComponentBase {
       this.mode === "save-file" ? this.t("Save As:") : this.t("Selection:"));
     this.nameInput = this.el("input", "ofm-dialog-input");
     this.nameInput.type = "text";
-    this.nameInput.value = this.selectedItem ? this.selectedItem.name : "";
+    this.nameInput.value = this.mode === "save-file" ? this.saveName : (this.selectedItem ? this.selectedItem.name : "");
     this.nameInput.placeholder = this.mode === "open-folder"
       ? this.t("Select a folder")
       : this.t("Enter filename");
     this.nameInput.readOnly = this.mode !== "save-file";
+    this.nameInput.addEventListener("input", () => { this.saveName = this.nameInput.value; });
     // Keep keydown working even when focused in input
     this.nameInput.addEventListener("keydown", (e) => {
+      if (this.replaceTarget) return;
       if (e.key === "Enter") { e.preventDefault(); this.confirmSelection(); }
       else if (e.key === "Escape") { e.preventDefault(); this.onCancel(); }
     });
@@ -695,7 +832,8 @@ export class FileSelectorDialog extends DesktopComponentBase {
       const filterLabel = this.el("span", "ofm-dialog-input-label", this.t("File type:"));
       const filterSelect = this.el("select", "ofm-dialog-filter");
       this.filterGroups.forEach((group, index) => {
-        const option = this.el("option", "", `${this.t(group.label)} (${group.patterns.join(", ")})`);
+        // a long list of endings would stretch the field past the dialog; its name says enough
+        const option = this.el("option", "", group.patterns.length > 8 ? this.t(group.label) : `${this.t(group.label)} (${group.patterns.join(", ")})`);
         option.value = String(index);
         option.selected = index === this.activeFilterIndex;
         filterSelect.append(option);
@@ -703,12 +841,25 @@ export class FileSelectorDialog extends DesktopComponentBase {
       filterSelect.onchange = () => {
         this.activeFilterIndex = Number(filterSelect.value) || 0;
         this.filters = this.filterGroups[this.activeFilterIndex]?.patterns || ["*"];
+        this.saveName = this.nameForType(this.saveName);
         this.selectedItem = null;
         this.selectedItems.clear();
         void this.updateBrowser(false);
       };
       filterRow.append(filterLabel, filterSelect);
       footer.append(filterRow);
+    }
+
+    if (this.replaceTarget) {
+      const question = this.el("div", "ofm-dialog-selection-error", this.t("“{name}” already exists. Replace it?", { name: path.basename(this.replaceTarget.path) }));
+      question.setAttribute("role", "alert");
+      const row = this.el("div", "ofm-dialog-buttons");
+      const keep = this.button("ofm-dialog-btn ofm-dialog-btn-secondary", this.t("Cancel"), () => this.answerReplace(false));
+      row.append(keep, this.button("ofm-dialog-btn ofm-dialog-btn-primary", this.t("Replace"), () => this.answerReplace(true)));
+      footer.append(question, row);
+      this.container.appendChild(footer);
+      setTimeout(() => keep.focus(), 20);
+      return this.container;
     }
 
     const btnRow = this.el("div", "ofm-dialog-buttons");
@@ -721,7 +872,8 @@ export class FileSelectorDialog extends DesktopComponentBase {
 
     // Re-focus the input after re-render to keep keyboard capture
     setTimeout(() => {
-      if (this.nameInput) {
+      if (this.newFolder) this.newFolderInput?.focus();
+      else if (this.nameInput) {
         this.nameInput.focus();
         if (this.nameInput.value) this.nameInput.select();
       }
@@ -760,7 +912,7 @@ export class FileSelectorDialog extends DesktopComponentBase {
     if(this.multiSelect){
       const items=[...this.selectedItems.values()].filter(item=>this.mode==="open-folder"?item.isDir:!item.isDir);
       if(!items.length&&this.mode==="open-folder")items.push({path:this.currentPath,name:path.basename(this.currentPath),isDir:true});
-      if(!items.length)return;
+      if(!items.length)return this.missing(this.t("Choose a file first."));
       candidates=items.map(item=>item.path);
       return this.finishValidatedSelection(candidates);
     }
@@ -778,20 +930,69 @@ export class FileSelectorDialog extends DesktopComponentBase {
 
     const customName = this.nameInput ? this.nameInput.value.trim() : "";
     if (this.mode === "save-file") {
-      if (!customName) return;
-      return this.finishValidatedSelection([path.join(this.currentPath, customName)]);
+      if (!customName) return this.missing(this.t("Enter a name for the file."));
+      return this.finishValidatedSelection([path.join(this.currentPath, this.nameWithEnding(customName))]);
     } else if (this.selectedItem) {
       return this.finishValidatedSelection([this.selectedItem.path]);
     }
+    return this.missing(this.t("Choose a file first."));
+  }
+
+  /** Says under the list what is still missing; the name field is ready for it. */
+  missing(text) {
+    this.selectionError = text;
+    this.render();
+    if (this.mode === "save-file") setTimeout(() => this.nameInput?.focus(), 20);
+  }
+
+  /** The plain endings (".png") of one entry of the type list; none for "All files". */
+  endingsOf(group) {
+    return (group?.patterns || []).map(pattern => String(pattern).toLowerCase().replace(/^\*(?=\.)/u, "")).filter(ending => /^\.[a-z0-9.+-]+$/u.test(ending));
+  }
+
+  /** The name with an ending: the chosen type's, else the app's. A name that already has one of the
+   * listed endings (or any ending, under "All files") is kept as typed. */
+  nameWithEnding(name) {
+    if (!this.defaultExtension) return name;
+    const lower = name.toLowerCase();
+    if (this.filterGroups.some(group => this.endingsOf(group).some(ending => lower.endsWith(ending) && lower !== ending))) return name;
+    const endings = this.endingsOf(this.filterGroups[this.activeFilterIndex]);
+    if (!endings.length && /[^.]\.[^.\s]+$/u.test(name)) return name;
+    return `${name.replace(/\.+$/u, "")}${endings.includes(this.defaultExtension) || !endings.length ? this.defaultExtension : endings[0]}`;
+  }
+
+  /** Choosing another type changes the ending of the name to it. */
+  nameForType(name) {
+    const endings = this.endingsOf(this.filterGroups[this.activeFilterIndex]);
+    if (!this.defaultExtension || !name || !endings.length) return name;
+    const lower = name.toLowerCase();
+    if (endings.some(ending => lower.endsWith(ending))) return name;
+    const old = this.filterGroups.flatMap(group => this.endingsOf(group)).find(ending => lower.endsWith(ending) && lower !== ending);
+    return old ? name.slice(0, -old.length) + endings[0] : name;
+  }
+
+  answerReplace(replace) {
+    const target = this.replaceTarget;
+    this.replaceTarget = null;
+    if (replace && target) return this.finishSelection(target);
+    this.render();
+  }
+
+  finishSelection(validated) {
+    FileSelectorDialog.lastSelectedPath=this.currentPath;
+    this.onSelect({path:validated.path,paths:validated.paths,items:validated.paths.map(selectedPath=>({path:selectedPath,isDir:this.mode==="open-folder"}))});
   }
 
   async finishValidatedSelection(paths) {
+    this.selectionError = null;
     try {
       const validated=await this.rpc("FileManagerRpc.validatePickerSelection",{mode:this.mode,paths});
-      FileSelectorDialog.lastSelectedPath=this.currentPath;
-      this.onSelect({path:validated.path,paths:validated.paths,items:validated.paths.map(selectedPath=>({path:selectedPath,isDir:this.mode==="open-folder"}))});
+      if(this.askReplace&&validated.exists){this.replaceTarget=validated;this.render();return;}
+      this.finishSelection(validated);
     } catch(error) {
-      this.selectionError=error?.message||this.t("That selection is not available.");
+      this.log.warn("The file picker's choice was refused",{code:error?.code,message:error?.message});
+      const system=/^E[A-Z]+$/u.test(error?.code||"")||/^E[A-Z]+:/u.test(error?.message||"");
+      this.selectionError=(!system&&error?.message)||this.t("That selection is not available.");
       this.render();
     }
   }

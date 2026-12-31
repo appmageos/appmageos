@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import CommandExecutionService from "../src/server/services/CommandExecutionService.js";
+import AgentConnectionService from "../src/server/services/AgentConnectionService.js";
+import dbus from "../src/server/helpers/dbus.js";
+
+const { DBusError } = dbus;
 
 test("CommandExecutionService: machines.instance.create fallback to IncusProvider", async () => {
   const incusCalls = [];
@@ -262,6 +266,25 @@ test("CommandExecutionService: system.console.status and system.console.switch-u
   assert.equal(lockRes.ok, true);
 
   assert.deepEqual(calls, ["switchConsoleUser", "logoutConsoleUser", "lockConsole"]);
+});
+
+test("a refused restart, shutdown or log out reaches the portal as refused, with the reason in words", async () => {
+  const methods = { "system.console.switch-user": "RemoteSessionSwitchConsoleUser", "system.console.logout": "RemoteSessionLogoutConsoleUser",
+    "system.power.reboot": "RemoteSessionReboot", "system.power.shutdown": "RemoteSessionPoweroff" };
+  const reasons = { UnsavedWork: ["UNSAVED_WORK", "Somebody at this computer has unsaved work."],
+    UpdateRunning: ["UPDATE_RUNNING", "An update is being installed on this computer."], ShutdownHeld: ["SHUTDOWN_HELD", "A program on this computer has to finish first."] };
+  for (const [cmd, method] of Object.entries(methods)) {
+    for (const [name, [code, words]] of Object.entries(reasons)) {
+      const execution = new CommandExecutionService({}, { fakeRoot: { [method]: async () => { throw new DBusError(`org.appmage.Root1.Error.${name}`, "for the log"); } } });
+      const sent = [];
+      const agent = Object.assign(Object.create(AgentConnectionService.prototype), {
+        ws: { readyState: 1, send: (text) => sent.push(JSON.parse(text)) }, log: { info() {}, warn() {}, error() {} },
+        _executeCommand: (operation, payload) => execution.executeJob({ jobId: "j1", operation, payload }),
+      });
+      await agent._handleFrame({ type: "cmd", commandId: "c1", cmd, payload: {} });
+      assert.deepEqual(sent, [{ type: "cmd-result", commandId: "c1", ok: false, error: `${code}: ${words}`, code }], cmd);
+    }
+  }
 });
 
 test("CommandExecutionService: a console or power action that root did not do is a failed job", async () => {

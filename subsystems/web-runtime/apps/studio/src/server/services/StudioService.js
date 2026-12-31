@@ -5,6 +5,8 @@ import { readdir, stat, mkdtemp, rm, rename, writeFile, readFile } from "node:fs
 import { BaseService, ensureDir, readJsonSafe, writeJsonAtomic } from "@appmage/app-sdk/server";
 import { StudioDocument, StudioDocumentError, revisionOf } from "../engine/StudioDocument.js";
 import { clipEditOps, ClipEditError } from "../engine/ClipEdit.js";
+import { duplicateDocument, toTrash } from "./StudioLibraryOps.js";
+import { saveCopy } from "../engine/MediaCopy.js";
 import { createDefaultRegistry } from "../engine/plugins/builtins.js";
 import { loadTemplateLibrary, refreshTemplateLibrary } from "../engine/plugins/library.js";
 import { loadSparkVersion } from "../engine/plugins/spark.js";
@@ -14,9 +16,9 @@ import { DerivationGraph } from "../engine/DerivationGraph.js";
 import { OfflineRenderer, DRAFT } from "../render/OfflineRenderer.js";
 import { SceneCache } from "../render/SceneCache.js";
 import { runBenchmark, BENCHMARK } from "../render/RenderBenchmark.js";
-import { withDocumentSettings } from "../render/RenderSettings.js";
+import { RENDER_QUALITIES, withDocumentSettings } from "../render/RenderSettings.js";
 import { checkParity, PARITY } from "../render/ParityCheck.js";
-import { probeMedia, runProcess } from "../render/MediaProbe.js";
+import { measureLoudness, probeMedia, runProcess } from "../render/MediaProbe.js";
 import { grabFrames } from "../render/FrameGrab.js";
 import { libraryCard } from "./StudioLibraryCard.js";
 import { trimSilence, tightenSpeech, estimateWords, compareTranscript, speechSegments, alignSays, alignReplies, CAPTIONED_MARKS } from "../render/AudioTrim.js";
@@ -46,6 +48,10 @@ function overridePathOps(overrides = {}, format, clip, keys) {
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_JOBS_KEPT = 50;
+// Where a file may be imported from besides the home folder: the system's own sounds and pictures, and connected
+// drives and cameras (udisks mounts them under /run/media/<user>), read with the person's own rights.
+const DRIVE_ROOTS = ["/run/media/", "/media/", "/mnt/"];
+const IMPORT_ROOTS = ["/usr/share/", ...DRIVE_ROOTS];
 
 export class StudioError extends Error {
   constructor(code, message, details) {
@@ -216,8 +222,51 @@ export default class StudioService extends BaseService {
     if (!ID_RE.test(id ?? "")) throw new StudioError("STUDIO_INVALID_PROJECT", "id uses lowercase letters, digits and dashes");
     try {
       await StudioDocument.create(this.resolveProjectDir(id), { id, title, kind, fps, formats, locale, links }, { actor, registry: this.registry });
+      this.libraryChanged("created", { project: id, title });
       return this.projectState({ project: id });
     } catch (err) { throw this.mapError(err); }
+  }
+
+  /** Refuse to take a video away from under its own work: a waiting or running job, or a take being recorded. */
+  assertIdle(dir) {
+    const mine = project => { try { return Boolean(project) && this.resolveProjectDir(project) === dir; } catch { return false; } };
+    if ([...this.jobs.values()].some(e => ["queued", "running"].includes(e.job.status) && mine(e.job.project)) || mine(this.capturing?.project))
+      throw new StudioError("STUDIO_BUSY", "this video is still being worked on (a render, an import or a recording); cancel it or wait for it first");
+  }
+
+  /** A copy of a video under a new id and title, without its renders and history: a job (type "duplicate"). */
+  async projectDuplicate({ project, id, title, actor, background = false }) {
+    if (!ID_RE.test(id ?? "")) throw new StudioError("STUDIO_INVALID_PROJECT", "id uses lowercase letters, digits and dashes");
+    const doc = await this.open(project), target = this.resolveProjectDir(id);
+    const name = title ?? `${(await doc.read()).document.title} (2)`;
+    return this.queuedJob({ type: "duplicate", phase: "copy", project, file: name, actor: actor ?? null },
+      async ({ signal, progress }) => {
+        const copy = await duplicateDocument(doc, target, { id, title: name, actor, signal, onProgress: ({ copied, total }) => progress(total ? copied / total : 1) });
+        this.libraryChanged("created", { project: id, title: name });
+        return copy;
+      },
+      { queue: "importQueue", ...(background ? { waitMs: 0 } : {}) });
+  }
+
+  /** Move a whole video (its folder) to the Trash; refused while it is being worked on, or when it is no longer at `ifRevision`. */
+  async projectDelete({ project, ifRevision }) {
+    const doc = await this.open(project);
+    this.assertIdle(doc.dir);
+    if (ifRevision && (await doc.state(this.registry)).revision !== ifRevision) throw new StudioError("STUDIO_CONFLICT", "this video changed since it was looked at; nothing was deleted. Read its state again");
+    const { title } = (await doc.read()).document;
+    const trashName = await toTrash(this.home, doc.dir, this.trashOptions);
+    StudioDocument.changes += 1;
+    this.libraryChanged("deleted", { project, title });
+    return { project, trashed: true, trashName };
+  }
+
+  /** Move one finished render's video to the Trash; its record stays, so putting the file back brings it back. */
+  async renderDelete({ project, key }) {
+    const rec = (await this.renderList({ project })).find(r => r.key === key && r.path);
+    if (!rec) throw new StudioError("STUDIO_NOT_FOUND", `no finished render '${key}' with its video`);
+    const trashName = await toTrash(this.home, rec.path, this.trashOptions);
+    this.libraryChanged("render-deleted", { project, key });
+    return { project, key, trashed: true, trashName };
   }
 
   async projectState({ project }) {
@@ -225,10 +274,25 @@ export default class StudioService extends BaseService {
     return doc.state(this.registry);
   }
 
+  /** Tell every Studio window that the library changed (created, renamed, deleted, render-deleted). */
+  libraryChanged(action, details) {
+    try { this.appServer?.io?.emit?.("studio:library", { action, ...details }); } catch (err) { this.log.debug("library event not delivered", { error: err.message }); }
+  }
+
+  /** Do `work` on a document; when its title is another one afterwards (an edit, an undo), the windows hear of it. */
+  async watchTitle(project, doc, work) {
+    const before = (await doc.read()).document.title;
+    const result = await work();
+    const title = (await doc.read()).document.title;
+    if (title !== before) this.libraryChanged("renamed", { project, title });
+    return result;
+  }
+
   async projectPatch({ project, ops, ifRevision, actor, note }) {
     const doc = await this.open(project);
     let r;
-    try { r = await doc.patch(ops, { actor, ifRevision, note, registry: this.registry }); } catch (err) { throw this.mapError(err); }
+    const patch = () => doc.patch(ops, { actor, ifRevision, note, registry: this.registry });
+    try { r = await (Array.isArray(ops) && ops.some(op => op?.path === "" || String(op?.path).startsWith("/document")) ? this.watchTitle(project, doc, patch) : patch()); } catch (err) { throw this.mapError(err); }
     // a clip that names a library sound (asset "library:<id>") gets it imported now, so it plays at once
     const lib = await this.libraryReady(doc, { actor });
     if (!lib.imported.length && !lib.problems.length) return r;
@@ -242,13 +306,13 @@ export default class StudioService extends BaseService {
 
   async projectUndo({ project, actor }) {
     const doc = await this.open(project);
-    try { return await doc.undo({ actor }); } catch (err) { throw this.mapError(err); }
+    try { return await this.watchTitle(project, doc, () => doc.undo({ actor })); } catch (err) { throw this.mapError(err); }
   }
 
   /** Selective undo of one history entry (StudioDocument.revert). */
   async projectRevert({ project, entry, actor }) {
     const doc = await this.open(project);
-    try { return await doc.revert(entry, { actor, registry: this.registry }); } catch (err) { throw this.mapError(err); }
+    try { return await this.watchTitle(project, doc, () => doc.revert(entry, { actor, registry: this.registry })); } catch (err) { throw this.mapError(err); }
   }
 
   /**
@@ -273,18 +337,32 @@ export default class StudioService extends BaseService {
   }
 
   // ── assets ──
-  async assetsImport({ project, file, id, license, actor }) {
+  /**
+   * Copy a file into the document as an asset. A job (type "import": copied bytes as its fraction, cancelled with
+   * renderCancel), on its own queue, so a large copy never waits for a render nor holds one up. The call answers with
+   * the asset when the copy is quick, else {pending, job}; `background: true` answers {job} at once.
+   */
+  async assetsImport({ project, file, id, license, actor, background = false }) {
     if (typeof license === "string") license = { id: license };
     const doc = await this.open(project);
     const abs = path.resolve(file);
-    if (!abs.startsWith(this.home + path.sep) && !abs.startsWith("/usr/share/")) throw new StudioError("STUDIO_PATH_OUTSIDE_HOME", `import from your home folder (or /usr/share): ${abs}`);
+    if (![this.home + path.sep, ...IMPORT_ROOTS].some(root => abs.startsWith(root))) throw new StudioError("STUDIO_PATH_OUTSIDE_HOME", `import from your home folder, a connected drive or /usr/share: ${abs}`);
     const info = await stat(abs).catch(() => null);
     if (!info?.isFile()) throw new StudioError("STUDIO_FILE_NOT_FOUND", `not a file: ${abs}`);
-    const probed = await probeMedia(abs);
-    if (!probed.kind) throw new StudioError("STUDIO_UNSUPPORTED_MEDIA", `no audio or video stream in ${abs}`);
-    try {
-      return await doc.importMedia(abs, { id, kind: probed.kind, facts: { ...probed.facts, sourceName: path.basename(abs) }, license, actor, registry: this.registry });
-    } catch (err) { throw this.mapError(err); }
+    const name = path.basename(abs);
+    return this.queuedJob({ type: "import", phase: "copy", project, file: name, bytes: info.size, actor: actor ?? null }, async ({ signal, progress }) => {
+      const probed = await probeMedia(abs, { signal, timeoutMs: this.probeMs }).catch(err => {
+        if (err.code === "CANCELLED") throw err;
+        if (err.code === "STUDIO_FILE_SLOW") throw new StudioError(err.code, err.message);
+        this.log.info("a file could not be read as media", { file: name, error: err.message });
+        return { kind: null };
+      });
+      if (!probed.kind) throw new StudioError("STUDIO_UNSUPPORTED_MEDIA", `no picture or sound that Studio can read in ${name}`);
+      // how loud a sound is, so it can be placed as music at the right level at once (ClipEdit.js insert)
+      const loudness = probed.kind === "audio" ? { loudness: await measureLoudness(abs, { signal }) } : {};
+      return doc.importMedia(abs, { id, kind: probed.kind, facts: { ...probed.facts, sourceName: name, ...loudness }, license, actor, registry: this.registry,
+        signal, onProgress: ({ copied, total }) => progress(total ? copied / total : 1) });
+    }, { queue: "importQueue", ...(background ? { waitMs: 0 } : {}) });
   }
 
   async assetsWhy({ project, asset }) {
@@ -338,9 +416,10 @@ export default class StudioService extends BaseService {
   }
 
   // ── rendering (serialized queue; status polled or streamed as studio:render events) ──
-  renderStart({ project, format, exporter, force, actor, draft, scene, play, qaOverride, expectEngine }) {
+  renderStart({ project, format, exporter, force, actor, draft, scene, play, qaOverride, expectEngine, quality }) {
+    if (quality) exporter = { ...RENDER_QUALITIES[quality], ...(exporter ?? {}) };
     const job = {
-      id: randomUUID(), project, format: format ?? null, draft: Boolean(draft), scene: scene ?? null, play: Boolean(play), status: "queued", phase: "queued", fraction: 0,
+      id: randomUUID(), project, format: format ?? null, quality: quality ?? null, draft: Boolean(draft), scene: scene ?? null, play: Boolean(play), status: "queued", phase: "queued", fraction: 0,
       qaOverride: qaOverride ?? null, expectEngine: expectEngine ?? null,
       actor: actor ?? null, createdAt: new Date().toISOString(), result: null, error: null,
     };
@@ -363,13 +442,14 @@ export default class StudioService extends BaseService {
       if (state.errors.length) throw new StudioError("STUDIO_INVALID_DOCUMENT", "the document has validation errors", { problems: state.errors });
       // A final render passes the QA gate first (qa/StudioQa.renderGate): refused on a failure unless overridden, logged.
       if (!job.draft && !job.scene) job.qa = await this.renderGate(doc, state, { project: job.project, format: job.format, override: job.qaOverride, actor: job.actor, expectEngine: job.expectEngine });
+      const checks = job.draft || job.scene ? {} : await qa.renderChecks(this, StudioError, doc, state, { format: job.format, override: job.qaOverride, actor: job.actor });
       // A draft starts from the draft tier's encoder settings; only what the caller names overrides them (the schema's
       // final-quality defaults must not).
       // the document's render settings (presentation.render: motion blur, ducking, master), then what this render names
       const params = this.registry.parseParams("mp4", withDocumentSettings(state, job.draft ? { ...DRAFT.exporter, ...(exporter ?? {}) } : (exporter ?? {})));
       let last = 0;
       job.result = await this.renderer.render(doc, state, {
-        formatId: job.format ?? undefined, exporter: params, force, draft: job.draft, scene: job.scene ?? null, signal: controller.signal,
+        formatId: job.format ?? undefined, exporter: params, force, draft: job.draft, scene: job.scene ?? null, signal: controller.signal, ...checks,
         onProgress: p => {
           job.phase = p.phase;
           job.fraction = Math.round(p.fraction * 1000) / 1000;
@@ -654,6 +734,23 @@ export default class StudioService extends BaseService {
     const removed = await cache.clear({ kinds: project ? kinds : [], shared });
     this.log.info("studio cache cleared", { project: project ?? null, kinds: project ? kinds ?? "all" : [], shared, files: removed.files });
     return { project: project ?? null, shared, ...removed };
+  }
+
+  /**
+   * Copy a finished render into a folder of the person's (default Videos), named after the video, never over another
+   * file. A job (type "save") with the copied bytes as its fraction, stopped by renderCancel.
+   */
+  async renderSave({ project, key, folder, actor, background = false }) {
+    const doc = await this.open(project);
+    const rec = (await this.renderList({ project })).find(r => (key ? r.key === key : r.path));
+    if (!rec?.path) throw new StudioError("STUDIO_NOT_FOUND", key ? `no finished render '${key}' with its video` : "no finished render to save");
+    const dir = path.resolve(folder ?? path.join(this.home, "Videos"));
+    if (![this.home + path.sep, ...DRIVE_ROOTS].some(root => `${dir}/`.startsWith(root))) throw new StudioError("STUDIO_PATH_OUTSIDE_HOME", `save into your home folder or a connected drive: ${dir}`);
+    if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new StudioError("STUDIO_FILE_NOT_FOUND", `not a folder: ${dir}`);
+    const title = String((await doc.read()).document.title).replace(/[\u0000-\u001f/\\:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, "").slice(0, 80) || project;
+    return this.queuedJob({ type: "save", phase: "copy", project, file: `${title}.mp4`, bytes: rec.bytes ?? null, actor: actor ?? null },
+      ({ signal, progress }) => saveCopy(rec.path, dir, `${title}.mp4`, { signal, onProgress: ({ copied, total }) => progress(total ? copied / total : 1) }),
+      { queue: "importQueue", ...(background ? { waitMs: 0 } : {}) });
   }
 
   async renderList({ project }) {
@@ -1280,8 +1377,10 @@ export default class StudioService extends BaseService {
    * with its write still to land behind the caller's back (s09d dry run on a test laptop, 2026-12-11: two music beds
    * timed out at 30 s, then applied late), and a pending job can still be cancelled before it starts.
    * `waitMs: 0` returns `{job}` at once (a caller that follows the job itself).
+   * `queue`: the line it waits in; "queue" is the renders' (work that needs the CPU), "importQueue" copies files.
+   * work({signal, progress}): progress(fraction) is published at most twice a second.
    */
-  async queuedJob(meta, work, { waitMs = this.jobWaitMs ?? QUEUED_JOB_WAIT_MS } = {}) {
+  async queuedJob(meta, work, { waitMs = this.jobWaitMs ?? QUEUED_JOB_WAIT_MS, queue = "queue" } = {}) {
     const job = {
       id: randomUUID(), project: null, ...meta, status: "queued", phase: "queued", fraction: 0,
       createdAt: new Date().toISOString(), startedAt: null, result: null, error: null,
@@ -1290,12 +1389,17 @@ export default class StudioService extends BaseService {
     this.jobs.set(job.id, { job, controller });
     this.pruneJobs();
     this.publish(job);
-    const run = this.queue.then(async () => {
+    let published = 0;
+    const progress = (fraction) => {
+      job.fraction = Math.round(Math.min(1, Math.max(0, fraction)) * 1000) / 1000;
+      if (Date.now() - published > 500) { published = Date.now(); this.publish(job); }
+    };
+    const run = (this[queue] ?? Promise.resolve()).then(async () => {
       try {
         if (controller.signal.aborted) throw new StudioError("STUDIO_CANCELLED", `job '${job.id}' was cancelled before it started; nothing was changed`);
         job.status = "running"; job.phase = meta.phase ?? "running"; job.startedAt = new Date().toISOString();
         this.publish(job);
-        const result = await work({ signal: controller.signal });
+        const result = await work({ signal: controller.signal, progress });
         job.result = result; job.status = "done"; job.phase = "done"; job.fraction = 1;
         if (result?.warnings) job.warnings = result.warnings;
         return result;
@@ -1310,7 +1414,7 @@ export default class StudioService extends BaseService {
         this.publish(job);
       }
     });
-    this.queue = run.catch(() => {});
+    this[queue] = run.catch(() => {});
     if (waitMs <= 0) { run.catch(() => {}); return { job: { ...job } }; }
     let timer;
     const first = await Promise.race([run.then((value) => ({ value }), (error) => ({ error })), new Promise((resolve) => { timer = setTimeout(() => resolve(null), waitMs); })]);

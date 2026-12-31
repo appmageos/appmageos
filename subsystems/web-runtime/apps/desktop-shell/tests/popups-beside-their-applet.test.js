@@ -198,6 +198,7 @@ test("a panel's page knows where it is on its monitor from the saved panels", ()
   withPage({ width: 64, height: 832, screen: { width: 1536, height: 864 } }, () => {
     const panel = Object.create(OsDesktopPanel.prototype);
     Object.assign(panel, { panelId: "side", panelContext: { position: "left", thickness: 64 }, panelSettings: {}, rawSettings: { presetMode: "custom", panels: [{ id: "bar", position: "top", height: 32 }, { id: "side", position: "left", height: 64 }] } });
+    panel.resolveSpecificPanelSettings(panel.rawSettings);
     assert.deepEqual(panel.outputRect(), { x: 0, y: 32, width: 64, height: 832, edge: "left", autoHide: false });
     assert.deepEqual(panel.anchorFor({ x: 10, y: 100, width: 40, height: 40 }), { x: 0, y: 132, width: 64, height: 40 });
   });

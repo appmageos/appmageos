@@ -1,0 +1,10 @@
+#!/usr/bin/bash
+# This start is complete, so the next one may look again for a security chip the kernel's own look missed
+# (appmage-initrd-tpm-probe; disk-encryption-and-home-storage.md §5.4). Only a start that got through with the chip, or
+# in which the look ended without one, says that. A start that was denied the look says nothing: the variable stays.
+set -euo pipefail
+TRIED=${APPMAGE_TPM_TRIED:-/sys/firmware/efi/efivars/AppMageTpmLook-aed0f2fa-0339-41c9-9c0c-b3889f75f438}
+[[ -e "$TRIED" ]] || exit 0
+[[ -e "${APPMAGE_TPM_DEVICE:-/dev/tpmrm0}" || -e "${APPMAGE_TPM_MARKS:-/run/appmage-initrd-tpm-probe}/gone" ]] || exit 0
+chattr -i "$TRIED" 2>/dev/null || true   # efivarfs protects it with the immutable flag
+unlink "$TRIED"

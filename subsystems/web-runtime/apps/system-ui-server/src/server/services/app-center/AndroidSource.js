@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { pipeline } from "node:stream/promises";
 import { catalogSize, formatCatalogSize } from "./AppProvider.js";
 import { BoxAppProvider } from "./BoxAppProvider.js";
+import { asks } from "./AutomaticUpdates.js";
 import { waydroidEnvironment } from "../../helpers/user-data-paths.js";
 import path from "node:path";
 import fs from "node:fs";
@@ -137,7 +138,7 @@ export class AndroidSource extends BoxAppProvider {
 
   async loadAndroidCatalog(repository, baseUrl) {
     const cacheKey = `${repository.id}:${baseUrl}`;
-    if (this.androidCatalogCache?.key === cacheKey && Date.now() - this.androidCatalogCache.loadedAt < 6 * 60 * 60 * 1000) {
+    if (this.androidCatalogCache?.key === cacheKey && Math.abs(Date.now() - this.androidCatalogCache.loadedAt) < 6 * 60 * 60 * 1000) {
       return this.androidCatalogCache.apps;
     }
     if (this.androidCatalogPromise) return this.androidCatalogPromise;
@@ -145,7 +146,7 @@ export class AndroidSource extends BoxAppProvider {
       const normalizedPath = path.join(this.center.catalogCache, `android-${repository.id}-normalized-v4.json`);
       try {
         const stat = await fs.promises.stat(normalizedPath);
-        if (Date.now() - stat.mtimeMs < 6 * 60 * 60 * 1000) {
+        if (Math.abs(Date.now() - stat.mtimeMs) < 6 * 60 * 60 * 1000) {
           const apps = JSON.parse(await fs.promises.readFile(normalizedPath, "utf8"));
           this.androidCatalogCache = { key: cacheKey, loadedAt: stat.mtimeMs, apps };
           return apps;
@@ -287,6 +288,9 @@ export class AndroidSource extends BoxAppProvider {
 
   collection = "androidApps";
   suffix = ".apk";
+  // Android refuses to go back to the version before, and replacing a package ends the running app.
+  async automatic() { return asks("no-way-back"); }
+
   newer(app, current) {
     return Number(current.versionCode) > 0 && Number(app.versionCode) > Number(current.versionCode);
   }

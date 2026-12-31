@@ -39,6 +39,7 @@ function service(saved = {}) {
 const EXPECTED = [
   ["shell-desktop.log", "org.appmage.TextEditor"],
   ["notes.txt", "org.appmage.TextEditor"],
+  ["letter.eml", "org.appmage.Mail"], // also a mail whose first lines no content check knows
   ["README.md", "org.appmage.TextEditor"],
   ["config.json", "org.appmage.TextEditor"],
   ["data.xml", "org.appmage.TextEditor"],
@@ -129,4 +130,97 @@ test("text-like types descend from text/plain; media and archives do not", async
   }
   for (const mime of ["image/png", "video/mp4", "application/zip", "application/pdf", "application/octet-stream"]) assert.equal(isTextMime(mime), false, mime);
   assert.equal(mimeLineage("text/x-log")[1], "text/plain");
+});
+
+// Office is offered only for what it opens; the list is Office's own (OfficeFormats.js).
+const OFFICE = new URL("../../office/", import.meta.url);
+const LIBREOFFICE = { id: "org.libreoffice.LibreOffice.impress", name: "LibreOffice Impress", rawCommand: "flatpak run org.libreoffice.LibreOffice --impress %U",
+  mimeTypes: ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.oasis.opendocument.presentation", "application/vnd.ms-powerpoint", "application/vnd.oasis.opendocument.text", "application/msword"] };
+
+async function officeFormats() {
+  const { fileType } = await import("../src/client/core/FileTypes.js");
+  const { formatOf } = await import(new URL("src/client/core/OfficeFormats.js", OFFICE));
+  const source = fs.readFileSync(new URL("src/client/core/OfficeFormats.js", OFFICE), "utf8");
+  const names = [...source.matchAll(/^ {2}"(\.\w+)":/gmu)].map(([, extension]) => extension);
+  assert.ok(names.length > 10);
+  return names.map((extension) => ({ name: `file${extension}`, mime: fileType(`file${extension}`).mime, opens: formatOf(`file${extension}`).opens }));
+}
+
+test("Office declares no file type it cannot open, in its manifest and in its desktop entry", async () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL("app.json", OFFICE), "utf8")).mimeTypes;
+  const entry = fs.readFileSync(new URL("../../../../../mkosi.extra/usr/share/applications/org.appmage.Office.desktop", import.meta.url), "utf8");
+  const desktop = /^MimeType=(.*)$/mu.exec(entry)[1].split(";").filter(Boolean);
+  const closed = (await officeFormats()).filter(({ opens }) => !opens);
+  assert.ok(closed.length >= 5);
+  for (const { name, mime } of closed) assert.deepEqual([name, manifest.includes(mime), desktop.includes(mime)], [name, false, false]);
+  assert.deepEqual(manifest.filter((mime) => !desktop.includes(mime)), [], "both say the same");
+});
+
+// The parents the system's own database gives these types: without care they open in Files, as archives.
+test("an office document is never opened as an archive", async () => {
+  const { handlerDistance } = await import("../src/client/core/FileTypes.js");
+  const db = { aliases: {}, parents: { "application/java-archive": ["application/zip"], "application/vnd.ms-powerpoint.presentation.macroenabled.12": ["application/vnd.openxmlformats-officedocument.presentationml.presentation"] } };
+  const formats = (await officeFormats()).filter(({ mime }) => /officedocument|opendocument|msword|ms-/u.test(mime));
+  for (const { mime } of formats) db.parents[mime] = [/msword|ms-/u.test(mime) ? "application/x-ole-storage" : "application/zip"];
+  for (const { name, mime } of formats) assert.equal(handlerDistance(["application/zip", "application/x-ole-storage"], mime, db), -1, name);
+  assert.equal(handlerDistance(["application/zip"], "application/vnd.ms-powerpoint.presentation.macroEnabled.12", db), -1);
+  assert.equal(handlerDistance(["application/zip"], "application/java-archive", db), 1, "a real archive still is one");
+});
+
+test("a file Office cannot open: LibreOffice from App Center is offered, and nothing is installed", async () => {
+  for (const { name, opens } of await officeFormats()) {
+    const svc = service(), launched = [];
+    svc.queryXdgMimeDefault = async () => { throw new Error("none"); };
+    svc.launchApp = async (id, options) => { launched.push([id, options.filePath]); return { success: true }; };
+    const file = touch(name);
+    const result = await svc.openFile(file);
+    if (opens) { assert.equal(result.code, undefined, name); continue; }
+    assert.deepEqual(launched, [["org.appmage.OpenWith", file]], name);
+    assert.deepEqual([result.opened, result.code, result.suggestedApp.name, result.suggestedApp.tab], [false, "NO_APP_FOR_FILE_TYPE", "LibreOffice", "catalog/flatpak/flatpak/org.libreoffice.LibreOffice"], name);
+    assert.match(result.note, /only after a yes/u);
+    assert.equal((await svc.getAssociationsForFile(file)).suggestedApp.id, "org.libreoffice.LibreOffice");
+  }
+  assert.equal((await service().getAssociationsForFile(touch("photo.png"))).suggestedApp, null);
+});
+
+test("with LibreOffice installed the file opens there at once, and a .docx stays with Office", async () => {
+  for (const name of ["talk.pptx", "talk.odp", "talk.ppt", "letter.odt", "letter.doc"]) {
+    const svc = service(), launched = [];
+    svc.apps.push(LIBREOFFICE);
+    svc.launchApp = async (id, options) => { launched.push([id, options.filePath]); return { success: true }; };
+    const file = touch(name);
+    assert.equal((await svc.openFile(file)).code, undefined);
+    assert.deepEqual(launched, [[LIBREOFFICE.id, file]]);
+    assert.equal((await svc.getAssociationsForFile(file)).suggestedApp, null);
+  }
+  const svc = service();
+  svc.apps.push({ ...LIBREOFFICE, mimeTypes: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"] });
+  assert.equal((await svc.getAssociationsForFile(touch("report.docx"))).defaultAppId, "org.appmage.Office");
+});
+
+// The person has only Office: it opens .docx, so nothing needs to be installed for it, and only Office itself, which can
+// see that saving would damage a file, asks who else could open it.
+test("an app is suggested only when nothing here opens the file; the app that asks can leave itself out", async () => {
+  const docx = touch("report.docx"), pptx = touch("talk.pptx"), svc = service();
+  assert.equal((await svc.getAssociationsForFile(docx)).suggestedApp, null);
+  assert.equal((await svc.fileHandlers("application/vnd.openxmlformats-officedocument.wordprocessingml.document")).suggestedApp, null);
+  assert.equal((await svc.getAssociationsForFile(docx, { exceptAppId: "org.appmage.Office" })).suggestedApp.name, "LibreOffice");
+  assert.equal((await svc.getAssociationsForFile(pptx)).suggestedApp.name, "LibreOffice");
+  svc.apps.push({ ...LIBREOFFICE, mimeTypes: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"] });
+  assert.equal((await svc.getAssociationsForFile(docx, { exceptAppId: "org.appmage.Office" })).suggestedApp, null);
+});
+
+test("an old 'always open with Office' for a presentation is not used, wherever it is kept; a valid choice is", async () => {
+  const pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  for (const [saved, system] of [[{ [pptx]: "org.appmage.Office" }, null], [{}, "org.appmage.Office"], [{ [pptx]: "org.appmage.Office" }, "org.appmage.Office"]]) {
+    const svc = service(saved), launched = [];
+    svc.queryXdgMimeDefault = async () => { if (!system) throw new Error("none"); return system; };
+    svc.launchApp = async (id) => { launched.push(id); return { success: true }; };
+    const result = await svc.openFile(touch("talk.pptx"));
+    assert.deepEqual([launched, result.opened, result.code], [["org.appmage.OpenWith"], false, "NO_APP_FOR_FILE_TYPE"]);
+  }
+  const svc = service({ "text/x-log": "vim" }), launched = [];
+  svc.launchApp = async (id) => { launched.push(id); return { success: true }; };
+  await svc.openFile(touch("a.log"));
+  assert.deepEqual(launched, ["vim"]);
 });

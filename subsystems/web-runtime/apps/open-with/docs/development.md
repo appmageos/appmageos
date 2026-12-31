@@ -3,14 +3,16 @@ title: Open With development and tests
 description: Package ownership, component helpers, registry readback and isolated fixture testing.
 guide: developer
 version: 0.2.0
-last_updated: 2026-10-14
+last_updated: 2026-12-25
 maturity: preview
 ---
+
+Specification: `project/docs/architecture/specs/open-with-app-agent-control.md`
 
 # Development and tests
 
 This package owns its manifest, layout, root component, real chooser model,
-Markdown and tests. Five command and two state fields use the common SDK and
+Markdown and tests. Six command and two state fields use the common SDK and
 executor. Human buttons, checkbox and keys use that same path. Rendering and
 translations are unchanged; semantic IDs are independent of localized labels.
 The shared base owns registration/readiness/disposal. The model owns selection,

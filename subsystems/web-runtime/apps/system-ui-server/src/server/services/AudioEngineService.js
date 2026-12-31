@@ -1,4 +1,4 @@
-import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment, childInput } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { spawn, execFile } from "child_process";
 import { promisify } from "node:util";
 import fs from "fs/promises";
@@ -90,9 +90,31 @@ export default class AudioEngineService extends BaseService {
     this.duckReasons = new Map();
   }
 
+  // Each conversation owns its reason and an unlinked PipeWire node. WirePlumber
+  // sees the node disappear even if this session server dies without cleanup.
+  beginVoiceDucking() {
+    const reason = Symbol("assistant-voice");
+    this.duckMedia(reason, 0.25);
+    let marker;
+    try {
+      marker = this.spawn("setpriv", [
+        "--pdeathsig", "KILL", "--", "pw-cat", "--playback", "--raw", "--target=0",
+        "--media-role", "Voice", "-P", "node.name=appmage-voice-duck node.passive=true node.hidden=true", "-",
+      ], { stdio: "ignore", env: childEnvironment() });
+      marker.once("error", error => this.log.warn("Voice ducking marker unavailable", { code: error.code }));
+    } catch (error) {
+      this.log.warn("Voice ducking marker unavailable", { code: error.code });
+    }
+    return () => {
+      if (!this.duckReasons.has(reason)) return;
+      marker?.kill();
+      this.unduckMedia(reason);
+    };
+  }
+
   /**
    * Ducks background media volume when a higher-priority stream (voice, call, notification) is active.
-   * @param {string} reason Unique identifier for the ducking source (e.g. "assistant-voice", "phone-call", "notification")
+   * @param {string|symbol} reason Unique identifier for the ducking source (e.g. "assistant-voice", "phone-call", "notification")
    * @param {number} duckRatio Target volume ratio (e.g. 0.25 for 25% volume)
    */
   duckMedia(reason, duckRatio = 0.25) {
@@ -103,7 +125,7 @@ export default class AudioEngineService extends BaseService {
 
   /**
    * Removes a ducking reason and restores media volume if no other higher-priority streams are active.
-   * @param {string} reason
+   * @param {string|symbol} reason
    */
   unduckMedia(reason) {
     if (!this.duckReasons) return;
@@ -713,6 +735,7 @@ export default class AudioEngineService extends BaseService {
       env: childEnvironment()
     });
 
+    const input = childInput(child);
     const session = {
       sessionId,
       role,
@@ -720,13 +743,13 @@ export default class AudioEngineService extends BaseService {
       channels,
       process: child,
       write: (chunk) => {
-        if (child.stdin && !child.stdin.destroyed) {
-          child.stdin.write(chunk);
+        if (input && !input.destroyed) {
+          input.write(chunk);
         }
       },
       end: () => {
-        if (child.stdin && !child.stdin.destroyed) {
-          child.stdin.end();
+        if (input && !input.destroyed) {
+          input.end();
         }
       },
       destroy: () => {

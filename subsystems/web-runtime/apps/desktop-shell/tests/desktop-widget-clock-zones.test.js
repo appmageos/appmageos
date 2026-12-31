@@ -26,14 +26,14 @@ test("invalid persisted Clock/World zones cannot stop later widgets or rewrite s
   for (const type of ["clock", "world"]) {
     const owner = createCanvasFixture();
     const broken = { id: "bad", type, zones: ["Not/A_Timezone"] };
-    owner.layout = { widgets: [broken, { id: "next", type: "timer" }] }; owner.localeSettings = { use24h: true };
+    owner.layout = { widgets: [broken, { id: "next", type: "timer" }] }; owner.localeSettings = { use24h: true }; owner.t = value => value;
     owner.renderTimerWidget = () => { calls++; }; owner.renderClockWidget = () => { rendered++; };
     let calls = 0, rendered = 0;
     const body = { dataset: { renderedWorld: "previous", renderedClock: "previous" } }, other = { dataset: {} };
     const host = { querySelector: selector => selector.includes('"bad"') ? body : other };
     const before = structuredClone(owner.layout);
     owner.refreshWidgets(host);
-    assert.equal(body.textContent, "INVALID_TIME_ZONE"); assert.equal(calls, 1); assert.equal(rendered, 0);
+    assert.match(body.textContent, /time zones isn't known/u); assert.equal(calls, 1); assert.equal(rendered, 0);
     assert.deepEqual(owner.layout, before); assert.equal(body.dataset.renderedWorld, undefined);
     broken.zones = ["UTC"]; owner.refreshWidgets(host);
     assert.equal(calls, 2);
@@ -55,7 +55,7 @@ test("actual configuration rejects zones before presentation, weather or persist
   globalThis.FormData = class { get(key) { return key === "zones" ? "Not/A_Timezone" : key === "size" ? "default" : ".5"; } };
   try {
     owner.showWidgetConfiguration(widget); submit({ preventDefault() {}, currentTarget: form });
-    assert.equal(region.textContent, "INVALID_TIME_ZONE"); assert.equal(mutations, 0); assert.equal(saves, 0); assert.equal(removed, false);
+    assert.match(region.textContent, /time zones isn't known/u); assert.equal(mutations, 0); assert.equal(saves, 0); assert.equal(removed, false);
     assert.deepEqual(widget, { id: "owned", type: "world", zones: ["UTC"], opacity: .9 });
   } finally { globalThis.FormData = FormDataBefore; }
 });
@@ -117,4 +117,18 @@ test("weather-off omits weather markup and invalid existing zones are not partia
   f.widget.zones = ["bad/zone"]; const before = structuredClone(f.widget);
   assert.throws(() => f.owner.commitWidgetClock(f.widget, { latitude: 0 }), { code: "INVALID_TIME_ZONE" });
   assert.deepEqual(f.widget, before); f.contract.destroy();
+});
+
+test("the desktop's clock follows another time zone and the 12-hour clock without a new drawing of the desktop", () => {
+  const listeners = {}, body = { dataset: {} }, clock = { id: "c", type: "clock", zones: [], showWeather: false };
+  const owner = createCanvasFixture({ appClient: { socket: { on: (name, run) => { listeners[name] = run; } } }, t: (value) => value });
+  owner.layout = { widgets: [clock] }; owner.localeSettings = { timezone: "Asia/Tokyo", use24h: true };
+  owner.element = { isConnected: true, querySelector: () => body };
+  owner.followLocale(); owner.refreshWidgets(owner.element);
+  assert.match(body.innerHTML, /Asia\/Tokyo/u);
+  listeners.SETTINGS_CHANGED({ name: "dock", settings: { timezone: "Europe/Paris" } }); assert.match(body.innerHTML, /Asia\/Tokyo/u);
+  listeners.SETTINGS_CHANGED({ name: "locale", settings: { timezone: "Asia/Kolkata" } });
+  assert.match(body.innerHTML, /Asia\/Kolkata/u); assert.doesNotMatch(body.innerHTML, /[AP]M/u);
+  listeners.SETTINGS_CHANGED({ name: "locale", settings: { timezone: "Asia/Kolkata", use24h: false } });
+  assert.match(body.innerHTML, /[AP]M/u);
 });

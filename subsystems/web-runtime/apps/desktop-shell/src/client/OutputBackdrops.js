@@ -22,7 +22,13 @@ export function pictureRects(layout, picture, screen, scale = 1) {
     return rects;
   }
   const fit = (layout === "contain" ? Math.min : Math.max)(screen.width / pw, screen.height / ph);
-  return at(pw * fit, ph * fit);
+  const [rect] = at(pw * fit, ph * fit);
+  // The side that must stay in the picture (DesktopWallpaperBackground.js).
+  if (layout === "cover-top") rect.y = 0;
+  else if (layout === "cover-bottom") rect.y = screen.height - rect.height;
+  else if (layout === "cover-left") rect.x = 0;
+  else if (layout === "cover-right") rect.x = screen.width - rect.width;
+  return [rect];
 }
 
 /** A monitor's size in device pixels. */

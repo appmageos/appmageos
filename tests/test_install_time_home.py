@@ -223,11 +223,11 @@ class InstallTimeHomeBase(unittest.TestCase):
         source = (ROOT / "mkosi.extra/usr/lib/appmage/appmage-installerd.py").read_text()
         # Every plan kind gets its key from plan_key (a re-plan keeps it) and keeps
         # it in memory with the password.
-        self.assertEqual(source.count('"_recoveryKey": key, **key_private, **self.carried(profile_json, sender), **carry}'), 2)
+        self.assertEqual(source.count('"_recoveryKey": key, **key_private, **self.carried(profile_json, sender), **carry}'), 3)
         # A reinstall that keeps the account, or a plan without a new encrypted var, makes no key.
         self.assertIn('profile, kept=bool(kept),\n                                                     enabled=mode_arg == "reset" and encryption["enabled"])', source)
         self.assertEqual(source.count("return recovery_key.make(), private"), 1)
-        self.assertEqual(source.count("return plan_reply("), 4)
+        self.assertEqual(source.count("return plan_reply("), 5)
 
     def reset(self):
         shutil.rmtree(self.var)

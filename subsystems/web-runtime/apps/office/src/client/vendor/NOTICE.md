@@ -2,14 +2,49 @@
 
 Licence notices for the bundled third-party code in this folder. The minified bundles keep few of the upstream banners; these notices accompany them.
 
-## entry-sheets.js, entry-slides.js (+ CSS): Univer 0.4.2 (@univerjs/*)
+## Changes made here
+
+Each is marked "AppMageOS change" in `entry-writer.js`, `entry-writer.css` and `entry-sheets.js`. Put them back after an
+update of the bundle; `tests/browser/editors/print.mjs`, `tests/browser/editors/table.mjs`,
+`tests/browser/editors/references.mjs`, `tests/browser/editors/pdf.mjs`, `tests/browser/editors/cut.mjs` and
+`tests/office-no-outside-servers.test.js` fail without them.
+
+- The editor's shortcuts act only in the document on screen, and its page setup can be opened from outside.
+- It gives the comments in the form a Word file holds them.
+- A table row taller than a page goes on on the next page (`tallRow` and what it uses). A floating table wider than the text
+  stands in the margins (`floatingTableX`), and text goes beside a floating table only where there is room (`noRoomBeside`).
+  A place counted from the text is counted from there, not from the top of the page (`floatingTableY`, `standsLower`).
+  A floating table that is taller than a page stands in the text and goes on on the next page; one that would run off the
+  foot of the paper is moved up (`leavesPaper`, `floatingTableBelow`, `pagesOfBlocks`).
+- It exports the two functions that paint and empty one page (`paintPage`, `clearPage`), to measure what is outside the paper.
+- Its page setup, tracked changes and comments can be used from outside, and it exports `TextSelection`: the commands of
+  `writer/WriterEdits.js` do the same as its own windows and cards (`tests/browser/editors/everyday.mjs` fails without it).
+- A page or column break is written where it was read: in the paragraph it ends, before the words it stands before
+  (`breakStandsFirst`), and a column break stays one (`tests/browser/editors/breaks.mjs` fails without it).
+- Its find window forgets the last result as soon as another word is typed, and starts with the words chosen in this document,
+  not with ones chosen in another.
+- A style chosen from outside gives the words its look at once, and takes it away again, as its own style list does
+  (`executeCommand`; `tests/browser/editors/styles.mjs` fails without it).
+- Spacing, indents, borders and what keeps lines together are written when they changed since the file was read
+  (`paragraphLookRead`), and a space of 0 too; it also exports `closeHistory`, so that each command is one step to undo
+  (`tests/browser/editors/styles.mjs` and `everyday.mjs` fail without them).
+- Fonts come from this computer, never from a font server.
+- The words of its status bar and of its right-click menu can be translated like its other words.
+- Its translation, dictionary and command window are out: they send text of the document to public websites.
+- The sheet engine also exports its fill and clipboard services, so that Office can move the references of
+  copied formulas, the one that tells SUBTOTAL which rows a filter hides, and the one that forgets formulas
+  read with the old meaning of a name (`tests/browser/editors/lines.mjs` fails without it).
+- It exports the place where the engine reads its formulas (`FormulaDataModel`), so that references to formatted
+  tables, other workbooks and newer functions get the right value or keep the file's.
+
+## entry-sheets.js (+ CSS): Univer 0.4.2 (@univerjs/*)
 
 Apache-2.0. Licensed under the Apache License, Version 2.0 (full text at the end of this file).
 
 Copyright DreamNum Co., Ltd. and the Univer contributors
 
 
-## React 18 (bundled in entry-sheets.js, entry-slides.js, entry-writer.js)
+## React 18 (bundled in entry-sheets.js, entry-writer.js)
 
 MIT License
 
@@ -33,7 +68,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-## RxJS (bundled in entry-sheets.js, entry-slides.js)
+## RxJS (bundled in entry-sheets.js)
 
 Apache-2.0. Licensed under the Apache License, Version 2.0 (full text at the end of this file).
 
@@ -63,13 +98,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-
-## entry-pdf.js, pdf.worker.mjs: pdf.js (pdfjs-dist 4.10.38)
-
-Apache-2.0. Licensed under the Apache License, Version 2.0 (full text at the end of this file).
-
-Copyright Mozilla Foundation and the pdf.js contributors
-
 
 ## mammoth.browser.min.js: mammoth 1.13.1
 

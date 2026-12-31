@@ -1,0 +1,5 @@
+# The smart card service listens from the moment a card reader or a signing key with a card in it is connected, also when it
+# is there at the start. Without one there is no socket and no service. The device itself belongs to the service (group
+# pcscd, 92_pcscd_ccid.rules); who may use a card is decided by its polkit policy: the person at the screen.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:0b0000:*", \
+  TAG+="systemd", ENV{SYSTEMD_WANTS}+="pcscd.socket"

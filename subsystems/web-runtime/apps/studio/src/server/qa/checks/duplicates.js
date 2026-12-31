@@ -33,7 +33,7 @@ export const duplicates = {
       if (spoken < rules.minOverlap) continue;
       const at = Math.min(a.at + (s - a.from), b.at + (s - b.from));
       findings.push(finding("fail", `${r2(spoken)} s of "${a.asset}" (take ${r2(s)}-${r2(e)} s) is heard twice: ${a.clip} (${a.kind}) and ${b.clip} (${b.kind}); mute one`,
-        { at, clip: b.clip, scene: sceneAt(plan, at), data: { asset: a.asset, take: [r2(s), r2(e)], clips: [a.clip, b.clip] } }));
+        { at, clip: b.clip, scene: sceneAt(plan, at), code: "heard-twice", data: { asset: a.asset, take: [r2(s), r2(e)], clips: [a.clip, b.clip] } }));
     }
     return { findings, meta: { sources: sources.length, speechMaps: speech?.size ?? 0 } };
   },

@@ -1,11 +1,12 @@
-import { OsAppShellBase, command, state } from "@appmage/app-sdk";
+import { OsAppShellBase, command, contractError, state } from "@appmage/app-sdk";
 import { CalculatorModel } from "../CalculatorModel.js";
 import { CalculatorShortcutManager } from "../CalculatorShortcutManager.js";
+import { decimalSign, plainSum, shownSum } from "../CalculatorNumbers.js";
 import { CalculatorWindowSizer, CALCULATOR_MODE_SIZES } from "../CalculatorWindowSize.js";
 
 const EMPTY_INPUT = { type: "object", additionalProperties: false };
 const EDIT_INPUT = { type: "object", properties: {
-  action: { type: "string", enum: ["digit", "operator", "function", "decimal", "negate", "backspace"] },
+  action: { type: "string", enum: ["digit", "operator", "function", "decimal", "percent", "negate", "backspace"] },
   value: { type: "string", maxLength: 16 }
 }, required: ["action"], additionalProperties: false };
 const HISTORY_TARGET = { type: "object", properties: {
@@ -34,6 +35,7 @@ export class OsCalculatorApp extends OsAppShellBase {
       min-inline-size: 320px;
     }
     .osa-calc-display-panel {
+      position: relative;
       background: color-mix(in srgb, var(--bs-secondary-bg) 45%, transparent);
       border: 1px solid var(--bs-border-color-translucent);
       border-radius: var(--os-radius-md, 12px);
@@ -48,6 +50,7 @@ export class OsCalculatorApp extends OsAppShellBase {
       backdrop-filter: blur(10px);
       -webkit-backdrop-filter: blur(10px);
     }
+    .osa-calc-angle { position: absolute; inset-block-start: 10px; inset-inline-start: 14px; font-size: var(--os-text-xs); color: var(--bs-secondary-color); }
     .osa-calc-formula {
       font-size: var(--os-text-base);
       color: var(--bs-secondary-color);
@@ -451,37 +454,7 @@ export class OsCalculatorApp extends OsAppShellBase {
     this.createShell();
     this.commands = this.applicationContract;
 
-    this.setMenuModel([
-      {
-        label: "View",
-        type: "submenu",
-        children: [
-          {
-            id: "calculator.scientific.set",
-            commandId: "calculator.scientific.set",
-            label: "Scientific Mode",
-            type: "checkbox",
-            checked: () => this.model.isScientific,
-            commandInput: () => !this.model.isScientific
-          },
-          {
-            id: "calculator.history.set-visible",
-            commandId: "calculator.history.set-visible",
-            label: "History Tape",
-            type: "checkbox",
-            checked: () => this.model.isHistoryOpen,
-            commandInput: () => !this.model.isHistoryOpen
-          }
-        ]
-      },
-      { type: "separator" },
-      {
-        labelKey: "Close",
-        icon: "x-lg",
-        hint: "Alt+F4",
-        action: () => window.AppMageWindow?.control("close")
-      }
-    ]);
+    this.updateMenuCheckmarks();
 
     const host = this.el("div", "osa-calc-host");
     this.workspaceHost.appendChild(host);
@@ -491,14 +464,15 @@ export class OsCalculatorApp extends OsAppShellBase {
     host.appendChild(main);
 
     // Display Panel
-    const displayPanel = this.el("div", "osa-calc-display-panel");
+    const displayPanel = this.el("div", "osa-calc-display-panel os-number-pad");
     this.formulaEl = this.el("div", "osa-calc-formula", "");
     this.inputEl = this.el("div", "osa-calc-input", "0");
-    displayPanel.append(this.formulaEl, this.inputEl);
+    this.angleEl = this.el("div", "osa-calc-angle", "");
+    displayPanel.append(this.angleEl, this.formulaEl, this.inputEl);
     main.appendChild(displayPanel);
 
     // Keypad Wrapper
-    const keypadWrapper = this.el("div", "osa-calc-keypad-wrapper");
+    const keypadWrapper = this.el("div", "osa-calc-keypad-wrapper os-number-pad");
     main.appendChild(keypadWrapper);
 
     // Scientific grid
@@ -536,7 +510,8 @@ export class OsCalculatorApp extends OsAppShellBase {
     this.shortcutManager = new CalculatorShortcutManager(
       this.model,
       this.commands,
-      err => this.log.warn("Shortcut execution error:", err)
+      err => this.log.warn("Shortcut execution error:", err),
+      { onCopy: () => void this.copyFromPerson(), onPaste: text => void this.pasteFromPerson(text) }
     );
     if (typeof window !== "undefined") {
       this.shortcutManager.attach(window);
@@ -582,13 +557,13 @@ export class OsCalculatorApp extends OsAppShellBase {
   }
 
   applyInput = command({ id: "calculator.input", risk: "local-write", returns: "own",
-    description: "Perform bounded editing on the calculator display (digit, operator, function, decimal, negate, backspace).",
+    description: "Perform bounded editing on the calculator display (digit, operator, function, decimal, percent, negate, backspace).",
     inputSchema: EDIT_INPUT,
     verify(_input, result) { return { passed: this.model.currentInput === result?.value, value: this.model.currentInput, formula: this.model.currentFormula }; }
   }, function (input) { return this.model.input(input); });
 
   evaluateExpression = command({ id: "calculator.evaluate", risk: "read", returns: "own",
-    description: "Work out a sum in the Calculator app, shown on its display (opens the app if needed): enter a bounded arithmetic/scientific expression and read its result and history record. Use it whenever the person names the calculator.",
+    description: "Work out a sum in the Calculator app, shown on its display (opens the app if needed): enter a bounded arithmetic/scientific expression and read its result and history record. 200+10% is 220 and 200×10% is 20. sin, cos and tan use the unit in calculator.state angleUnit (degrees unless changed with calculator.angle.set). Use it whenever the person names the calculator.",
     // "work out 12 times 7 in the calculator" only opened the app.
     // 2026-12-06: "use the calculator to do the square root of 144" and "put 18.5 times 4 into
     // the calculator" opened it or answered from memory.
@@ -600,17 +575,35 @@ export class OsCalculatorApp extends OsAppShellBase {
       formula: this.model.currentFormula, value: this.model.currentInput }; }
   }, function (expression) { return this.model.evaluate(expression); });
 
+  copyDisplay = command({ id: "calculator.copy", risk: "local-write", everyday: true, intents: ["copy the calculation result"], returns: "own",
+    description: "Copy the number or sum on the Calculator's display to the clipboard.", inputSchema: EMPTY_INPUT,
+    enabled() { return this.model.currentInput !== "Error"; },
+    verify(_input, result) { return { passed: result?.copied === true, value: result?.value }; }
+  }, async function () { return this.copyValue(); });
+
+  pasteText = command({ id: "calculator.paste", risk: "local-write", intents: ["paste a number into the calculator"], returns: "own",
+    description: "Put a number or sum on the Calculator's display without working it out. It carries on after an operator, otherwise it replaces the display; text that is neither is refused.",
+    inputSchema: { type: "object", properties: { text: { type: "string", maxLength: 256 } }, required: ["text"], additionalProperties: false },
+    verify(_input, result) { return { passed: this.model.currentInput === result?.value, value: this.model.currentInput }; }
+  }, function ({ text }) { return this.model.paste(text); });
+
+  setAngleUnit = command({ id: "calculator.angle.set", risk: "local-write", everyday: true, intents: ["use degrees", "use radians", "calculate angles in degrees"], returns: "own",
+    description: "Set whether sin, cos and tan take degrees (deg) or radians (rad); kept for the next time.",
+    inputSchema: { type: "string", enum: ["deg", "rad"] },
+    verify(unit) { return { passed: this.model.angleUnit === unit, unit: this.model.angleUnit }; }
+  }, function (unit) { return this.model.setAngleUnit(unit); });
+
   clearDisplay = command({ id: "calculator.clear", risk: "local-write", returns: "own", everyday: true,
     description: "Reset the current formula and display to zero without deleting history.", inputSchema: EMPTY_INPUT,
     verify() { return { passed: this.model.currentInput === "0" && this.model.currentFormula === "", formula: this.model.currentFormula, value: this.model.currentInput }; }
   }, function () { return this.model.clear(); });
 
-  setScientificMode = command({ id: "calculator.scientific.set", risk: "local-write", returns: "own",
-    description: "Set scientific keypad visibility to an exact boolean state.", inputSchema: { type: "boolean" },
+  setScientificMode = command({ id: "calculator.scientific.set", intents: ["scientific calculator", "sine and cosine buttons", "basic calculator"], risk: "local-write", everyday: true, returns: "own",
+    description: "Show or hide the scientific keys (sine, cosine, roots, logarithm): true or false.", inputSchema: { type: "boolean" },
     verify(enabled) { return { passed: this.model.isScientific === enabled, enabled: this.model.isScientific }; }
   }, function (enabled) { return this.model.setScientific(enabled); });
 
-  setHistoryVisible = command({ id: "calculator.history.set-visible", risk: "local-write", returns: "own",
+  setHistoryVisible = command({ id: "calculator.history.set-visible", risk: "local-write", everyday: true, returns: "own",
     description: "Set history tape visibility to an exact boolean state.", inputSchema: { type: "boolean" },
     verify(enabled) { return { passed: this.model.isHistoryOpen === enabled, enabled: this.model.isHistoryOpen }; }
   }, function (enabled) { return this.model.setHistoryVisible(enabled); });
@@ -620,7 +613,7 @@ export class OsCalculatorApp extends OsAppShellBase {
     verify(_input, result) { return { passed: JSON.stringify(this.model.listHistory().entries) === JSON.stringify(result?.entries), count: this.model.history.length }; }
   }, function () { return this.model.listHistory(); });
 
-  selectHistoryEntry = command({ id: "calculator.history.select", risk: "local-write",
+  selectHistoryEntry = command({ id: "calculator.history.select", risk: "local-write", everyday: true,
     description: "Select an exact current history entry by index plus unchanged formula/result, not index alone.", inputSchema: HISTORY_TARGET,
     enabled() { return this.model.history.length > 0; },
     verify(_input, result) { return { passed: this.model.currentFormula === result?.formula && this.model.currentInput === result?.value,
@@ -633,11 +626,11 @@ export class OsCalculatorApp extends OsAppShellBase {
     verify() { return { passed: this.model.history.length === 0, count: this.model.history.length }; }
   }, function () { return this.model.clearHistory(); });
 
-  readCalculatorState = state({ id: "calculator.state",
+  readCalculatorState = state({ id: "calculator.state", private: { none: "the sum on the display and the mode, numbers the person or the Assistant typed" }, returns: "own",
     description: "Read current calculator display, formula, and mode state",
     subscribe(notify) { return this.model.subscribe(notify); }
   }, function () { return { formula: this.model.currentFormula, value: this.model.currentInput,
-    isScientific: this.model.isScientific, isHistoryOpen: this.model.isHistoryOpen,
+    isScientific: this.model.isScientific, isHistoryOpen: this.model.isHistoryOpen, angleUnit: this.model.angleUnit,
     historyCount: this.model.history.length, hasError: this.model.currentInput === "Error" }; });
 
   readHistoryState = state({ id: "calculator.history",
@@ -698,9 +691,10 @@ export class OsCalculatorApp extends OsAppShellBase {
         buttonConfig: { commandId: "calculator.input", input: { action: "operator", value: "+" } }
       },
 
-      // Scientific Mode is the title bar's toggle; 0 takes the two cells, as on a desk calculator.
-      { label: "0", class: "wide", buttonConfig: { commandId: "calculator.input", input: { action: "digit", value: "0" } } },
-      { label: ".", class: "", buttonConfig: { commandId: "calculator.input", input: { action: "decimal" } } },
+      // Scientific Mode is the title bar's toggle.
+      { label: "%", class: "op", buttonConfig: { commandId: "calculator.input", input: { action: "percent" } } },
+      { label: "0", class: "", buttonConfig: { commandId: "calculator.input", input: { action: "digit", value: "0" } } },
+      { label: decimalSign(), class: "", buttonConfig: { commandId: "calculator.input", input: { action: "decimal" } } },
       {
         label: "=",
         class: "equals",
@@ -736,14 +730,79 @@ export class OsCalculatorApp extends OsAppShellBase {
       { label: "^", class: "sci", buttonConfig: { commandId: "calculator.input", input: { action: "operator", value: "^" } } },
 
       { label: "(", class: "sci", buttonConfig: { commandId: "calculator.input", input: { action: "digit", value: "(" } } },
-      // History Tape is the title bar's toggle; the closing bracket takes the freed cell.
-      { label: ")", class: "sci wide", buttonConfig: { commandId: "calculator.input", input: { action: "digit", value: ")" } } }
+      // The key names the unit in use and changes to the other one.
+      { label: this.angleName(), class: "sci angle", buttonConfig: { commandId: "calculator.angle.set", input: () => (this.model.angleUnit === "deg" ? "rad" : "deg") } },
+      { label: ")", class: "sci", buttonConfig: { commandId: "calculator.input", input: { action: "digit", value: ")" } } }
     ];
 
     for (const k of keys) {
       const className = k.class ? `osa-calc-btn ${k.class}` : "osa-calc-btn";
       const btn = this.button(className, this.escapeHtml(k.label), k.buttonConfig);
+      if (k.class.includes("angle")) {
+        this.angleBtn = btn;
+        this.updateAngle();
+      }
       this.sciGrid.appendChild(btn);
+    }
+  }
+
+  angleName() { return this.model.angleUnit === "deg" ? this.t("Deg") : this.t("Rad"); }
+
+  /** The key and, whenever it matters for the answer, the display say which unit angles are in. */
+  updateAngle() {
+    const degrees = this.model.angleUnit === "deg";
+    const words = degrees ? this.t("Angles are in degrees. Press to use radians.") : this.t("Angles are in radians. Press to use degrees.");
+    if (this.angleBtn) {
+      this.angleBtn.textContent = this.angleName();
+      this.angleBtn.title = words;
+      this.angleBtn.setAttribute?.("aria-label", words);
+    }
+    if (this.angleEl) {
+      this.angleEl.textContent = this.angleName();
+      this.angleEl.title = degrees ? this.t("Angles in Degrees") : this.t("Angles in Radians");
+      this.angleEl.hidden = !this.model.anglesMatter;
+    }
+  }
+
+  async copyValue() {
+    const value = this.model.currentInput;
+    if (value === "Error") throw contractError("CONTROL_NOT_ACTIONABLE", "There is no result to copy");
+    try { await navigator.clipboard.writeText(value); }
+    catch {
+      const done = await this.rpc("ClipboardRpc.write", { text: value }).catch(() => null);
+      if (done?.ok !== true) throw contractError("CLIPBOARD_FAILED", "The clipboard did not take it");
+    }
+    return { copied: true, value };
+  }
+
+  say(text, type = "info") {
+    const notifier = this.appClient?.notifier;
+    if (notifier?.toast) notifier.toast(text, { type, title: this.t("Calculator") });
+  }
+
+  async copyFromPerson() {
+    if (this.model.currentInput === "Error") return this.say(this.t("There is no result to copy."), "warning");
+    try { await this.commands.execute("calculator.copy", {}); this.say(this.t("Copied")); }
+    catch (error) {
+      this.log.warn("The result was not copied", { code: error?.code });
+      this.say(this.t("The result could not be copied."), "warning");
+    }
+  }
+
+  /** `text` comes with the paste event; the menu has none and asks the clipboard. */
+  async pasteFromPerson(text = null) {
+    let pasted = text;
+    if (pasted === null) {
+      try { pasted = await navigator.clipboard.readText(); }
+      catch (error) {
+        this.log.warn("The clipboard was not read", { error: error?.name });
+        return this.say(this.t("Press Ctrl+V to paste."));
+      }
+    }
+    try { await this.commands.execute("calculator.paste", { text: plainSum(String(pasted)).slice(0, 256) }); }
+    catch (error) {
+      this.log.warn("The clipboard text was not taken", { code: error?.code });
+      this.say(this.t("The clipboard doesn't hold a number or a sum."), "warning");
     }
   }
 
@@ -754,7 +813,7 @@ export class OsCalculatorApp extends OsAppShellBase {
     const header = this.el("div", "osa-calc-history-header", this.t("History"));
     const clearBtn = this.button(
       "osa-calc-history-clear-btn",
-      "Clear",
+      this.t("Clear"),
       { commandId: "calculator.history.clear" }
     );
     // When the tape opens as a drawer over the calculator, it needs its own way out.
@@ -778,15 +837,15 @@ export class OsCalculatorApp extends OsAppShellBase {
 
     if (this.model.history.length === 0) {
       this.historyListEl.appendChild(
-        this.el("div", "osa-calc-history-empty", "No recent calculations")
+        this.el("div", "osa-calc-history-empty", this.t("No recent calculations"))
       );
       return;
     }
 
     this.model.history.forEach((item, index) => {
       const el = this.el("div", "osa-calc-history-item");
-      const formula = this.el("span", "osa-calc-history-item-formula", item.formula);
-      const result = this.el("span", "osa-calc-history-item-result", item.result);
+      const formula = this.el("span", "osa-calc-history-item-formula os-number-pad", shownSum(item.formula));
+      const result = this.el("span", "osa-calc-history-item-result os-number-pad", shownSum(item.result));
       el.append(formula, result);
 
       this.bindCommand(el, {
@@ -800,6 +859,7 @@ export class OsCalculatorApp extends OsAppShellBase {
 
   syncFromModel() {
     this.updateDisplay();
+    this.updateAngle();
     if (this.sciGrid) {
       if (this.model.isScientific) {
         this.sciGrid.classList.add("active");
@@ -819,12 +879,13 @@ export class OsCalculatorApp extends OsAppShellBase {
   }
 
   updateDisplay() {
-    if (this.formulaEl) this.formulaEl.textContent = this.model.currentFormula;
+    if (this.formulaEl) this.formulaEl.textContent = shownSum(this.model.currentFormula);
     if (this.inputEl) {
-      this.inputEl.textContent = this.model.currentInput;
-      if (this.model.currentInput.length > 12) {
+      const shown = shownSum(this.model.currentInput);
+      this.inputEl.textContent = shown;
+      if (shown.length > 12) {
         this.inputEl.style.fontSize = "calc(var(--os-text-base) * 1.857)";
-      } else if (this.model.currentInput.length > 8) {
+      } else if (shown.length > 8) {
         this.inputEl.style.fontSize = "calc(var(--os-text-base) * 2.286)";
       } else {
         this.inputEl.style.fontSize = "calc(var(--os-text-base) * 2.714)";
@@ -834,6 +895,9 @@ export class OsCalculatorApp extends OsAppShellBase {
 
   updateMenuCheckmarks() {
     this.setMenuModel([
+      { label: this.t("Copy"), icon: "copy", hint: "Ctrl+C", action: () => void this.copyFromPerson() },
+      { label: this.t("Paste"), icon: "clipboard", hint: "Ctrl+V", action: () => void this.pasteFromPerson() },
+      { type: "separator" },
       {
         label: "View",
         type: "submenu",
@@ -853,6 +917,14 @@ export class OsCalculatorApp extends OsAppShellBase {
             type: "checkbox",
             checked: () => this.model.isHistoryOpen,
             commandInput: () => !this.model.isHistoryOpen
+          },
+          {
+            id: "calculator.angle.set",
+            commandId: "calculator.angle.set",
+            label: this.t("Angles in Degrees"),
+            type: "checkbox",
+            checked: () => this.model.angleUnit === "deg",
+            commandInput: () => (this.model.angleUnit === "deg" ? "rad" : "deg")
           }
         ]
       },

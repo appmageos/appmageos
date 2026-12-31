@@ -8,14 +8,14 @@ import { ownGlobals } from "./helpers/own-globals.js";
 ownGlobals({ window: {} });
 const { default: UpdatesPanel } = await import("../src/client/components/panels/UpdatesPanel.js");
 
-async function press(state, act, { administrator = true, answer = "ELEV", others = false } = {}) {
+async function press(state, act, { administrator = true, answer = "ELEV", others = false, startProgram = "own" } = {}) {
   const calls = [];
   const shell = {
     elevationToken: null, t: (s) => s, escapeHtml: (s) => String(s), log: { warn() {} },
     async ensureElevated() { calls.push(["asked"]); if (!answer) throw new Error("not granted"); return answer; },
     async rpc(m, p, o) {
       if (m === "OSElevationRpc.getStatus") return { canAttemptElevation: administrator };
-      if (m === "UpdateRpc.getStatus") return { state, targetVersion: "0.3.1", runningVersion: "0.3.0" };
+      if (m === "UpdateRpc.getStatus") return { state, targetVersion: "0.3.1", runningVersion: "0.3.0", startProgram };
       if (m === "UpdateRpc.getPreferences") return { preferences: {} };
       if (m === "UpdateRpc.getHistory") return { history: [] };
       calls.push([m, o?.elevationToken || null]);
@@ -37,6 +37,12 @@ const ACTS = [["AVAILABLE", "download", "UpdateRpc.startUpdate"], ["VERIFYING", 
 
 test("each change asks an administrator first and carries the approval", async () => {
   for (const [state, act, rpc] of ACTS) assert.deepEqual((await press(state, act)).calls, [["asked"], [rpc, "ELEV"]], act);
+});
+
+test("the page says when another system's start-up program is left as it is", async () => {
+  assert.match((await press("IDLE", "check", { startProgram: "other-system" })).html, /updates-start-program[\s\S]+Another system on this computer/);
+  assert.match((await press("IDLE", "check", { startProgram: "unreadable" })).html, /updates-start-program[\s\S]+could not check the start-up program/);
+  assert.doesNotMatch((await press("IDLE", "check")).html, /updates-start-program/);
 });
 
 test("without the approval nothing is sent", async () => {

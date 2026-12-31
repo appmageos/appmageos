@@ -1,14 +1,15 @@
 import crypto from "crypto";
 import { BaseClass } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { chatSendFailure } from "./ChatOutbox.js";
+
+/** How often a change the chat service refuses is tried before it ends. */
+const MAX_REFUSALS = 8;
 
 /**
  * ChatMutationEngine
- * High-reliability outbox and mutation queue for AppMageOS Unified Chat.
- * Ensures:
- * 1. Immediate optimistic UI feedback and local SQLite commit.
- * 2. Strict per-conversation serial ordering (messages A, B, C never send out of order).
- * 3. Exponential retry with jitter on network disconnects.
- * 4. Reconciliation for uncertain send states.
+ * Queue for changes to what is already in a conversation (edit, delete, reaction, read, pin, archive, mute, block):
+ * in order per conversation, tried again with a growing pause. Making one twice changes nothing, so it repeats them
+ * freely. Messages are not sent here: ChatOutbox does that.
  */
 export class ChatMutationEngine extends BaseClass {
   constructor(options = {}, appServer = null) {
@@ -16,15 +17,19 @@ export class ChatMutationEngine extends BaseClass {
     this.storage = options.storage;
     this.providerSender = options.providerSender || (async () => {});
     this._activeLanes = new Set(); // Active conversationIds currently flushing
+    this.gaveUp = options.gaveUp || (async () => {});
+    this.retryMs = options.retryMs ?? 1000;
+    this._refusals = new Map(); // mutation id -> how often the service said no
     this._isFlushing = false;
     this._stopped = false;
   }
 
-  async enqueueMutation(conversationId, operation, payload, messageId = null) {
+  /** A change ready to be stored; whoever stores it with something else then calls triggerLane. */
+  static mutation(conversationId, operation, payload, messageId = null) {
     const mutationId = crypto.randomUUID();
     const now = new Date().toISOString();
 
-    const mutation = {
+    return {
       id: mutationId,
       conversation_id: conversationId,
       message_id: messageId,
@@ -38,7 +43,10 @@ export class ChatMutationEngine extends BaseClass {
       created_at: now,
       updated_at: now
     };
+  }
 
+  async enqueueMutation(conversationId, operation, payload, messageId = null) {
+    const mutation = ChatMutationEngine.mutation(conversationId, operation, payload, messageId);
     await this.storage.createMutation(mutation);
     this.triggerLane(conversationId);
     return mutation;
@@ -70,39 +78,33 @@ export class ChatMutationEngine extends BaseClass {
           });
 
           // Dispatch mutation to provider adapter
-          const sendResult = await this.providerSender(pending.operation, conversationId, payload, pending.message_id);
+          await this.providerSender(pending.operation, conversationId, payload, pending.message_id);
 
           await this.storage.updateMutation(pending.id, {
             state: "completed",
             updated_at: new Date().toISOString()
           });
-
-          if (pending.message_id) {
-            await this.storage.updateMessage(pending.message_id, {
-              localState: sendResult?.status || "server_acknowledged",
-              providerMessageId: sendResult?.providerMessageId || null
-            });
-          }
         } catch (err) {
           this.log.warn(`Mutation ${pending.id} failed (attempt ${pending.attempt_count + 1}): ${err.message}`);
 
-          const isUncertain = err.code === "ECONNRESET" || err.isUncertain;
-          const nextAttemptDelayMs = Math.min(60000, Math.pow(2, pending.attempt_count) * 1000 + Math.random() * 500);
+          // Without a connection it waits as long as needed. An answer that stays "no" ends it, so the changes after it go on.
+          const refusals = chatSendFailure(err).status === "waiting" ? 0 : (this._refusals.get(pending.id) || 0) + 1;
+          this._refusals.set(pending.id, refusals);
+          if (refusals >= MAX_REFUSALS) {
+            this._refusals.delete(pending.id);
+            await this.storage.updateMutation(pending.id, { state: "failed", last_error: err.message, updated_at: new Date().toISOString() });
+            await this.gaveUp(pending);
+            continue;
+          }
+          const nextAttemptDelayMs = Math.min(60000, (Math.pow(2, pending.attempt_count) + Math.random() / 2) * this.retryMs);
           const nextAttemptAt = new Date(Date.now() + nextAttemptDelayMs).toISOString();
 
           await this.storage.updateMutation(pending.id, {
-            state: isUncertain ? "uncertain" : "retry",
+            state: "retry",
             next_attempt_at: nextAttemptAt,
             last_error: err.message,
             updated_at: new Date().toISOString()
           });
-
-          if (pending.message_id) {
-            await this.storage.updateMessage(pending.message_id, {
-              localState: isUncertain ? "uncertain" : "failed",
-              failureReason: err.message
-            });
-          }
 
           // Break lane loop on error to preserve strict sequence
           const retryTimer = setTimeout(() => this.triggerLane(conversationId), nextAttemptDelayMs + 25);
@@ -117,6 +119,7 @@ export class ChatMutationEngine extends BaseClass {
 
   async flushAllPending() {
     if (this._stopped) return;
+    await this.storage.resumeInterruptedMutations?.();
     const conversationIds = await this.storage.getDistinctPendingMutationConversations();
     for (const convId of conversationIds) {
       this.triggerLane(convId);

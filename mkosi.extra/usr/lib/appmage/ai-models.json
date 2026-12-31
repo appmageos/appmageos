@@ -80,6 +80,46 @@
     },
     "archive": null
   },
+  "tts/piper-en-ljspeech": {
+    "files": {
+      "vits-piper-en_US-ljspeech-medium.tar.bz2": "3dfb4b759d8be032a4903a9538d128b0fda2a06ab1de6cbc2d93a97e2dd83dba"
+    },
+    "archive": "vits-piper-en_US-ljspeech-medium"
+  },
+  "tts/piper-en-norman": {
+    "files": {
+      "vits-piper-en_US-norman-medium.tar.bz2": "1f32065d480abe9abc7c7f91442125d0b34c1cc065d1e600466cac408eabf3b8"
+    },
+    "archive": "vits-piper-en_US-norman-medium"
+  },
+  "tts/kokoro-82m": {
+    "files": {
+      "kokoro-int8-multi-lang-v1_0.tar.bz2": "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653"
+    },
+    "archive": "kokoro-int8-multi-lang-v1_0"
+  },
+  "stt/moonshine-streaming-small": {
+    "files": {
+      "adapter.ort": "100d4806a3ba19b739fa9ae5c952e4d5267983090eea4a085e08d3e0bfd6875b",
+      "cross_kv.ort": "aa0ed033b7065ef744c36dce00228c708b43f2f2410e8ec782a960105c8595f7",
+      "decoder_kv.ort": "e4fae3869851b861177b5e1619c77ec9262365b2747ec322298d11753e88b38d",
+      "encoder.ort": "f61486dc7b017cee99196366dcc977a173f45f2f387b0b7977695d0f0565d234",
+      "frontend.model.ort": "4a8d5ef7e99a5e3011dbf09ffac4176056587f2aec20f885d606b9f55fbed408",
+      "frontend.weights.ort": "5379f3dfebe849c6cbacf84f0aa7441956f9572efe1720d44aa267e7dff93056",
+      "streaming_config.json": "26f02b6afb22d60871a5efd85c3d38e569cc0ddb6c5eb6e93d3260152ae8a47a",
+      "tokenizer.bin": "6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d"
+    },
+    "archive": null
+  },
+  "tts/phonon-31m-en": {
+    "files": {
+      "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "config.json": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+      "model.q4k.gguf": "b89e867e995b45835cbe30564fe360178fb39f1fe457c13e1e559c2e4260e4f3",
+      "tokenizer.json": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936"
+    },
+    "archive": null
+  },
   "tts/piper-en-single": {
     "files": {
       "vits-piper-en_US-lessac-medium.tar.bz2": "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e"

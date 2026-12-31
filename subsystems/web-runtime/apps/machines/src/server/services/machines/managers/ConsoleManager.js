@@ -16,6 +16,9 @@ import { Logger, childEnvironment } from "@appmage/app-sdk/server";
  * Remote WebRTC Fallback (preserved strictly for /try remote web access):
  *  Incus VM -> spice_webrtc_bridge.py -> WebRTC -> <video>
  */
+/** How long the page of a window may take to connect again before it counts as closed. A live page needs a tenth of a second. */
+const BACK_WITHIN_MS = 3000;
+
 const VM_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/u;
 
 /** The only SPICE socket a console may use is the one derived from the VM's own runtime name; nothing else is accepted. */
@@ -29,17 +32,22 @@ export function spiceSocketFor(vmName, requested = null) {
 export class ConsoleManager {
   constructor(options = {}) {
     this.bridgeDir = options.bridgeDir || null;
+    this.viewerBin = options.viewerBin || "/usr/bin/appmage-spice-viewer";
+    this.viewerTries = options.viewerTries || 30; // each 100 ms
     this.bridgeVm = null; // the VM whose bridge answers offers and candidates
     this.bridges = new Map(); // vmName -> bridge process
     this.appServer = options.appServer || null;
     this.log = Logger.getLogger("machines-console-manager");
     this.activeSessions = new Map(); // sessionId -> sessionDetails
-    this.nativeSessions = new Map(); // sessionId -> { proc, slotId, token, controlSocketPath }
+    this.nativeSessions = new Map(); // sessionId -> { proc, slotId, token, controlSocketPath, owner }
+    this.watchedSockets = new WeakSet(); // connections of windows whose end is awaited, once each
+    this.backWithinMs = options.backWithinMs ?? BACK_WITHIN_MS;
+    this.startingSessions = new Set(); // { owner, left } of displays whose viewer isn't ready yet
   }
 
   // --- Local Native SurfaceHost Console Path ---
 
-  async startNativeSession({ componentId, vmName = "ubuntu-3d-vm", spiceSocket = null, slotId, hostViewId = 0, x = 0, y = 0, width = 960, height = 600 }) {
+  async startNativeSession({ componentId, vmName = "ubuntu-3d-vm", spiceSocket = null, slotId, hostViewId = 0, x = 0, y = 0, width = 960, height = 600, owner = null }) {
     const targetSpice = spiceSocketFor(vmName, spiceSocket);
     const sessionId = `native-${componentId || vmName}`;
 
@@ -78,7 +86,7 @@ export class ConsoleManager {
     }
 
     // 2. Spawn minimal standalone SPICE viewer
-    const viewerBin = "/usr/bin/appmage-spice-viewer";
+    const viewerBin = this.viewerBin;
     if (!fs.existsSync(viewerBin)) {
       throw new Error(`Viewer binary ${viewerBin} not found`);
     }
@@ -103,15 +111,24 @@ export class ConsoleManager {
 
     viewerProc.on("exit", (code, signal) => {
       this.log.info(`appmage-spice-viewer exited for ${sessionId} (code=${code}, signal=${signal})`);
-      this.nativeSessions.delete(sessionId);
+      // A viewer that was told to quit may end after the next one for this machine is up: only its own entry goes with it.
+      if (this.nativeSessions.get(sessionId)?.proc === viewerProc) this.nativeSessions.delete(sessionId);
     });
 
     // 3. Poll for control socket ready (max 3 seconds)
-    for (let i = 0; i < 30; i++) {
+    const starting = { owner, left: false };
+    this.startingSessions.add(starting);
+    let ready = false;
+    for (let i = 0; i < this.viewerTries && !ready && viewerProc.exitCode === null && !viewerProc.signalCode; i++) {
       await new Promise(r => setTimeout(r, 100));
-      if (fs.existsSync(controlSocketPath)) {
-        break;
-      }
+      ready = fs.existsSync(controlSocketPath);
+    }
+    this.startingSessions.delete(starting);
+    if (!ready || starting.left) {
+      // Not a session: the window would stay black, and every key and screenshot would fail. The window now tries the other way.
+      try { viewerProc.kill("SIGTERM"); } catch {}
+      await compositor.call("appmage/surface-host/destroy-slot", { slotId: effectiveSlotId }).catch(() => {});
+      throw Object.assign(new Error("The viewer for this display did not start"), { code: "VIEWER_NOT_STARTED" });
     }
 
     const sessionData = {
@@ -122,6 +139,7 @@ export class ConsoleManager {
       controlSocketPath,
       proc: viewerProc,
       vmName,
+      owner,
       spiceSocket: targetSpice,
       createdAt: new Date().toISOString()
     };
@@ -242,6 +260,38 @@ export class ConsoleManager {
     } finally {
       await handle.close();
     }
+  }
+
+  /** Awaits the end of the window behind a connection and returns its name as the owner of displays. A page that only lost its connection keeps them. */
+  async watchWindow(socket) {
+    if (!socket?.id) return null;
+    const pages = this.appServer ? (await this.appServer.getService("UiControllerService").catch(() => null))?.clients : null;
+    const owner = pages?.get(socket.id)?.controllerInstanceId || socket.id;
+    this.watchConnection(socket, owner, pages);
+    return owner;
+  }
+
+  watchConnection(socket, owner, pages) {
+    if (this.watchedSockets.has(socket)) return;
+    this.watchedSockets.add(socket);
+    socket.on("disconnect", () => {
+      const timer = setTimeout(() => {
+        const back = [...(pages?.values() || [])].find((page) => page.controllerInstanceId === owner && page.socket && page.socket.id !== socket.id);
+        if (back) this.watchConnection(back.socket, owner, pages);
+        else this.ownerGone(owner).catch((error) => this.log.warn("The display of a closed window was not ended", { error: error?.message }));
+      }, this.backWithinMs);
+      timer.unref?.();
+    });
+  }
+
+  /**
+   * The window that showed the displays is gone and could not say so. A viewer without its window keeps its place on the screen,
+   * unseen, and takes every click meant for the launcher and the menus.
+   */
+  async ownerGone(owner) {
+    for (const starting of this.startingSessions) if (starting.owner === owner) starting.left = true;
+    const left = [...this.nativeSessions].filter(([, session]) => owner && session.owner === owner);
+    for (const [sessionId] of left) await this.closeNativeSession(sessionId);
   }
 
   async closeNativeSession(sessionId) {

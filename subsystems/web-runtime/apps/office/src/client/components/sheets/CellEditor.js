@@ -8,22 +8,31 @@ const UP = 0, RIGHT = 1, DOWN = 2, LEFT = 3;
  * Escape gives up, and leaving the field or saving keeps what was typed.
  */
 export class CellEditor {
-  constructor({ host, label, position, read, write, move }) {
-    Object.assign(this, { host, position, read, write, move });
+  constructor({ host, label, position, read, write, move, changed }) {
+    Object.assign(this, { host, position, read, write, move, changed });
     this.field = host.ownerDocument.createElement("textarea");
     this.field.className = "oof-cell-editor";
     this.field.setAttribute("aria-label", label);
     this.field.rows = 1;
     this.field.hidden = true;
     this.field.addEventListener("keydown", event => this._onFieldKey(event));
-    this.field.addEventListener("input", () => this._fit());
+    this.field.addEventListener("input", () => { this._fit(); this.changed?.(); });
     this.field.addEventListener("blur", () => this.commit());
     for (const name of ["pointerdown", "mousedown", "wheel", "copy", "cut", "paste", "keyup", "keypress"]) this.field.addEventListener(name, event => event.stopPropagation());
     this._onKey = (event) => this._onGridKey(event);
     host.addEventListener("keydown", this._onKey, true);
+    // The engine's keys (arrows, Enter, Tab, Delete, copy, undo) work only while its own cell editor has the focus, which
+    // it tells by this mark; here the grid itself has it.
+    this._onFocus = (event) => { if (this._isGrid(event.target)) event.target.dataset.uComp = "editor"; };
+    host.addEventListener("focusin", this._onFocus, true);
   }
 
+  _isGrid(element) { return element instanceof this.host.ownerDocument.defaultView.HTMLCanvasElement; }
+
   get active() { return !this.field.hidden; }
+
+  /** Something was typed that is not in the cell yet. */
+  get pending() { return this.active && this.field.value !== this.before; }
 
   /** A letter typed while a cell is selected replaces the cell; F2 opens it with its content. */
   _onGridKey(event) {
@@ -92,12 +101,14 @@ export class CellEditor {
     const text = this.field.value;
     this.field.hidden = true;
     if (text !== this.before) this.write(this.target, text);
+    this.changed?.();
   }
 
-  cancel() { this.field.hidden = true; }
+  cancel() { this.field.hidden = true; this.changed?.(); }
 
   destroy() {
     this.host.removeEventListener("keydown", this._onKey, true);
+    this.host.removeEventListener("focusin", this._onFocus, true);
     this.field.remove();
   }
 }

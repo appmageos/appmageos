@@ -37,6 +37,7 @@ import tempfile
 import threading
 import time
 
+import appmage_modes
 import dbus
 
 LOG = logging.getLogger("appmage-dbus-server.mesh")
@@ -263,7 +264,7 @@ class MeshOperations:
     # -- desired state and boot reconcile -------------------------------------------------
     @staticmethod
     def _write_intent(enabled, actor_uid):
-        INTENT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        INTENT_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(INTENT_FILE.parent, 0o700)
         fd, name = tempfile.mkstemp(prefix=".intent.", dir=INTENT_FILE.parent)
         try:
@@ -283,7 +284,7 @@ class MeshOperations:
         if enabled is None:
             SWITCH_FILE.unlink(missing_ok=True)
             return
-        SWITCH_FILE.parent.mkdir(parents=True, exist_ok=True)
+        appmage_modes.folder(SWITCH_FILE.parent, 0o755)
         fd, name = tempfile.mkstemp(prefix=".mesh-switch.", dir=SWITCH_FILE.parent)
         try:
             with os.fdopen(fd, "w") as out:

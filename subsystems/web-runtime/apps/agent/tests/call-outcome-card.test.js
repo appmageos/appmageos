@@ -15,7 +15,7 @@ test("the card shows the target, status, summary, facts, what was agreed and kep
   assert.match(html, /Done/u);
   assert.match(html, /1:35/u);
   assert.match(html, /2 attempts/u);
-  assert.match(html, /<dt>Reference<\/dt>\s*<dd>55821<\/dd>/u);
+  assert.match(html, /<dt>Reference<\/dt>\s*<dd data-i18n-skip>55821<\/dd>/u);
   assert.match(html, /Agreed for you[\s\S]*Tuesday 10:30/u);
   assert.match(html, /Kept off the call[\s\S]*a code/u);
   assert.match(html, /data-followup="Add it to my calendar"/u);

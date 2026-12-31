@@ -32,15 +32,17 @@ function database(stores) {
 }
 
 async function mount(t, stores) {
-  const before = { window: globalThis.window, document: globalThis.document, indexedDB: globalThis.indexedDB };
+  const before = { window: globalThis.window, document: globalThis.document, indexedDB: globalThis.indexedDB, MutationObserver: globalThis.MutationObserver, ResizeObserver: globalThis.ResizeObserver };
   t.after(() => Object.assign(globalThis, before));
   const db = database(stores);
-  Object.assign(globalThis, { window: {}, indexedDB: db });
+  const Observer = class { observe() {} disconnect() {} };
+  Object.assign(globalThis, { window: {}, indexedDB: db, MutationObserver: Observer, ResizeObserver: Observer });
   const adapter = Object.create(WriterEngineAdapter.prototype);
   let desktop;
-  Object.assign(adapter, { vendor: null, applyStyles() {}, loadStylesheet() {}, el: () => ({ append() {} }), ribbonBar: { render: () => ({}) },
+  Object.assign(adapter, { vendor: null, applyStyles() {}, loadStylesheet() {}, el: () => ({ append() {}, setAttribute() {} }), ribbonBar: { render: () => ({}) },
     loadVendor: async () => ({ React: { createRef: () => ({}) }, ReactDOM: { createRoot: () => { desktop = globalThis.window.__deskApp__?.isDesktop; return {}; } } }) });
   await adapter.mount({ replaceChildren() {} });
+  t.after(() => adapter.destroy());
   await new Promise(resolve => { setImmediate(resolve); });
   return { desktop, log: db.log };
 }
@@ -79,7 +81,7 @@ test("the versions of all documents that were filed together are removed, and so
 
 function shownEditor() {
   const adapter = Object.create(WriterEngineAdapter.prototype), shown = [];
-  Object.assign(adapter, { documentVersion: 0, editorRef: { current: null }, shellApp: { markActiveTabDirty() {}, uiController: { register() {} } },
+  Object.assign(adapter, { t: text => text, documentVersion: 0, editorRef: { current: null }, shellApp: { markActiveTabDirty() {}, uiController: { register() {} } },
     vendor: { React: { createElement: (_type, props, child) => ({ props, child }) }, DocxEditor() {} }, reactRoot: { render: element => shown.push(element.child.props) } });
   return { adapter, shown };
 }

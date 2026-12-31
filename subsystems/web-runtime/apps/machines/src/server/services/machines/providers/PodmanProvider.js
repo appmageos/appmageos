@@ -1,6 +1,7 @@
 import http from "node:http";
 import { BaseProvider } from "@appmage/app-sdk/compute";
 import { Logger } from "@appmage/app-sdk/server";
+import { writeOut } from "../managers/Replaced.js";
 
 /**
  * PodmanProvider — High-Performance Libpod REST Client over Unix Domain Socket
@@ -8,6 +9,10 @@ import { Logger } from "@appmage/app-sdk/server";
  * Connects directly to rootless `/run/user/<uid>/podman/podman.sock`.
  * Supports Port Mappings, Volume Mounts, Environment Variables, Devices, and Resource Constraints.
  */
+/** A container or image that Podman's record knows while its files are gone: the power went before they were written. */
+const DAMAGED = /\/overlay\/[0-9a-f]{64}: no such file or directory/u;
+/** The scheduler's period in microseconds: a quota of one whole period is one processor. */
+const CPU_PERIOD = 100_000;
 const finite = value => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 
 /** Normalize one libpod stats entry. Network counters come from the per-interface map; an empty map means none. */
@@ -60,8 +65,10 @@ export class PodmanProvider extends BaseProvider {
   constructor(options = {}) {
     super("podman");
     this.log = Logger.getLogger("machines-podman-provider");
-    const uid = process.getuid?.() ?? 1000;
-    this.socketPath = options.socketPath || `/run/user/${uid}/podman/podman.sock`;
+    const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
+    this.socketPath = options.socketPath || `${runtime}/podman/podman.sock`;
+    this.portReleaseMs = options.portReleaseMs ?? 15_000;
+    this.failedStarts = new Map();   // container -> when its last start failed
   }
 
   /** `options.signal` aborts an in-flight request (used to make image-pull cancellation real). */
@@ -90,6 +97,7 @@ export class PodmanProvider extends BaseProvider {
               const err = new Error(msg);
               err.statusCode = res.statusCode;
               err.data = parsed;
+              if (res.statusCode === 500 && DAMAGED.test(msg)) err.code = "INSTANCE_DAMAGED";
               reject(err);
             }
           } catch {
@@ -141,6 +149,7 @@ export class PodmanProvider extends BaseProvider {
         state: c.State,
         status: c.Status,
         created: c.Created,
+        startedAt: c.StartedAt,
         labels: c.Labels || {},
         origin: c.Labels?.["appmage.origin"] || (c.Labels?.["io.appmage.managed"] ? "machines" : "developer"),
         ports: c.Ports || []
@@ -156,12 +165,32 @@ export class PodmanProvider extends BaseProvider {
     }
   }
 
-  async getInstance(nameOrId) {
-    return await this._request("GET", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}/json`);
+  /** With `size`, SizeRw says how many bytes were written in it since it was made. That takes longer. */
+  async getInstance(nameOrId, { size = false } = {}) {
+    try { return await this._request("GET", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}/json${size ? "?size=true" : ""}`); } catch (error) {
+      // Its deletion was cut off: what the engine then misses first differs, but its list still knows it.
+      if (error.statusCode === 500 && !error.code && (await this.listInstancesStrict().catch(() => [])).some(({ name, id, state }) => state === "removing" && [name, id].includes(nameOrId))) error.code = "INSTANCE_DAMAGED";
+      throw error;
+    }
   }
 
-  async createInstance(spec) {
+  /** Where the engine keeps images, and where it puts one together. */
+  async imageFolders() {
+    const { store = {} } = await this._request("GET", "/v4.0.0/libpod/info");
+    return { store: store.graphRoot || null, temporary: store.imageCopyTmpDir || null };
+  }
+
+  /** Resolves when all that the engine has made so far is on the disk: containers, images, volumes and its record are on one file system. */
+  async writeOut() {
+    const { store } = await this.imageFolders();
+    if (!store) throw new Error("Podman did not say where it keeps its files");
+    await writeOut(store);
+  }
+
+  async createInstance(spec, options = {}) {
+    // For this computer only, unless opening the port to the network was chosen: without an address the engine takes every one.
     const portmappings = Array.isArray(spec.ports) ? spec.ports.map(p => ({
+      host_ip: p.openToNetwork === true ? "0.0.0.0" : "127.0.0.1",
       host_port: Number(p.host),
       container_port: Number(p.container),
       protocol: p.protocol || "tcp"
@@ -185,10 +214,13 @@ export class PodmanProvider extends BaseProvider {
       image: spec.source?.reference || spec.image,
       env: spec.environmentVariables || {},
       command: spec.command ? (Array.isArray(spec.command) ? spec.command : spec.command.split(" ")) : undefined,
+      ...(Array.isArray(spec.entrypoint) && spec.entrypoint.length ? { entrypoint: spec.entrypoint } : {}),
+      ...(spec.hostname ? { hostname: spec.hostname } : {}),
       terminal: true,
       stdin: true,
       portmappings,
       mounts,
+      ...(spec.volumes?.length ? { volumes: spec.volumes } : {}),
       devices,
       labels: {
         "io.appmage.managed": "true",
@@ -212,23 +244,44 @@ export class PodmanProvider extends BaseProvider {
     }
     if (spec.hardware?.cpu?.cores) {
       payload.resource_limits = payload.resource_limits || {};
-      payload.resource_limits.cpu = { quota: spec.hardware.cpu.cores * 100000 };
+      payload.resource_limits.cpu = { quota: Math.round(spec.hardware.cpu.cores * CPU_PERIOD), period: CPU_PERIOD };
     }
 
     this.log.info(`Creating Podman container '${payload.name}' (${payload.image}) with ${portmappings.length} ports, ${mounts.length} mounts`);
+    await this.ensureImage(payload.image, options);   // the create call itself never downloads one
     const created = await this._request("POST", "/v4.0.0/libpod/containers/create", payload);
     return created;
   }
 
+  /** A start that fails holds the container's ports a moment longer, so the next one waits for them instead of blaming another program. */
   async startInstance(nameOrId) {
     this.log.info(`Starting Podman container '${nameOrId}'`);
-    return await this._request("POST", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}/start`);
+    const failedAt = this.failedStarts.get(nameOrId);
+    const patience = failedAt !== undefined && Date.now() - failedAt < 60_000 ? Date.now() + this.portReleaseMs : 0;
+    this.failedStarts.delete(nameOrId);
+    for (;;) {
+      try {
+        return await this._request("POST", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}/start`);
+      } catch (err) {
+        if (err.statusCode === 304) return true;   // it runs already
+        if (!/address already in use|port is already allocated/iu.test(err.message)) {
+          this.failedStarts.set(nameOrId, Date.now());
+          throw err;
+        }
+        if (Date.now() >= patience) {
+          this.log.warn(`'${nameOrId}' was not started, a port is taken`, { error: err.message });
+          throw Object.assign(new Error("Another machine or program already uses a port of this machine. Stop that one, then start this machine."), { code: "PORT_IN_USE", statusCode: err.statusCode, cause: err });
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(500, this.portReleaseMs)));
+      }
+    }
   }
 
   async stopInstance(nameOrId, force = false) {
     this.log.info(`Stopping Podman container '${nameOrId}'`);
     try {
-      return await this._request("POST", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}/stop?t=${force ? 1 : 10}`);
+      // `timeout`, not `t`: Podman's own routes ignore the Docker name and then wait their usual ten seconds.
+      return await this._request("POST", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}/stop?timeout=${force ? 1 : 10}`);
     } catch (err) {
       if (err.statusCode === 304) {
         this.log.debug(`Container '${nameOrId}' was already stopped (HTTP 304)`);
@@ -251,9 +304,41 @@ export class PodmanProvider extends BaseProvider {
     return await this._request("POST", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}/unpause`);
   }
 
-  async deleteInstance(nameOrId) {
+  /** With its own volumes, unless `keepVolumes`: then another container has them now. This address knows `volumes`; the `v` of Docker's is ignored here. */
+  async deleteInstance(nameOrId, { keepVolumes = false } = {}) {
     this.log.info(`Deleting Podman container '${nameOrId}'`);
-    return await this._request("DELETE", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}?force=true&v=true`);
+    return await this._request("DELETE", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}?force=true&volumes=${!keepVolumes}`);
+  }
+
+  /** What a container has in it, except its volumes, as an image of that name ("place/name:tag"). Returns the name. Only Docker's format holds a health check. */
+  async keepAsImage(nameOrId, image) {
+    this.log.info(`Keeping what is in Podman container '${nameOrId}' as an image`);
+    const [, repo, tag] = /^(.+):([^:/]+)$/u.exec(image);
+    await this._request("POST", `/v4.0.0/libpod/commit?format=docker&container=${encodeURIComponent(nameOrId)}&repo=${encodeURIComponent(repo)}&tag=${encodeURIComponent(tag)}`);
+    return image;
+  }
+
+  async getVolume(name) { return await this._request("GET", `/v4.0.0/libpod/volumes/${encodeURIComponent(name)}/json`); }
+
+  /** Refused by the engine while a container uses it. */
+  async deleteVolume(name) { return await this._request("DELETE", `/v4.0.0/libpod/volumes/${encodeURIComponent(name)}`); }
+
+  /** The names of all containers that use a volume, also stopped ones. */
+  async volumeUsers(name) {
+    const found = await this._request("GET", `/v4.0.0/libpod/containers/json?all=true&filters=${encodeURIComponent(JSON.stringify({ volume: [name] }))}`);
+    if (!Array.isArray(found)) throw new Error("Podman did not say which containers use the volume");
+    return found.map(c => (c.Names?.[0] || "").replace(/^\//, ""));
+  }
+
+  /** Bytes in each volume, by name. The engine counts them now, which can take a while. */
+  async volumeSizes() {
+    const { Volumes } = await this._request("GET", "/v4.0.0/libpod/system/df");
+    return new Map((Volumes || []).map(volume => [volume.VolumeName, volume.Size]));
+  }
+
+  async renameInstance(nameOrId, newName) {
+    this.log.info(`Renaming Podman container '${nameOrId}' to '${newName}'`);
+    return await this._request("POST", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}/rename?name=${encodeURIComponent(newName)}`);
   }
 
   /**
@@ -299,11 +384,102 @@ export class PodmanProvider extends BaseProvider {
 
   async pullImage(imageRef, { signal } = {}) {
     this.log.info(`Pulling OCI image '${imageRef}'`);
-    return await this._request("POST", `/v4.0.0/libpod/images/pull?reference=${encodeURIComponent(imageRef)}`, null, { signal });
+    const answer = await this._request("POST", `/v4.0.0/libpod/images/pull?reference=${encodeURIComponent(imageRef)}`, null, { signal });
+    // The engine answers 200 before it starts and reports a failure as a line of the body.
+    const lines = typeof answer === "string" ? answer.split("\n").flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }) : [answer];
+    const failure = lines.find(line => line?.error)?.error;
+    if (failure) throw Object.assign(new Error(failure), { code: "IMAGE_PULL_FAILED" });
+    // Downloaded means it is on the disk. One image that a power cut left without its files makes the engine's whole list fail.
+    await this.writeOut().catch((error) => this.log.warn(`The image '${imageRef}' may not be on the disk yet`, { error: error.message }));
+    return lines.at(-1);
+  }
+
+  /** Download an image that is not on this computer yet. One that is there is used as it is, also without a network. */
+  async ensureImage(imageRef, { signal, onDownload } = {}) {
+    try {
+      await this._request("GET", `/v4.0.0/libpod/images/${encodeURIComponent(imageRef)}/exists`);
+      return;
+    } catch (error) {
+      if (error.statusCode !== 404) throw error;
+    }
+    onDownload?.();
+    try {
+      await this.pullImage(imageRef, { signal });
+    } catch (error) {
+      this.log.warn(`The image '${imageRef}' could not be downloaded`, { error: error.message });
+      throw Object.assign(new Error("The image could not be downloaded. Check its name and your internet connection, then try again."), { code: "IMAGE_PULL_FAILED", cause: error });
+    }
+  }
+
+  /**
+   * Delete an image that only Machines made and uses, unless a container was made from it. A copy that was cut off can leave a
+   * remnant that is no container any more and still holds the image; only force removes that.
+   */
+  async deleteOwnImage(name) {
+    const { Id: id = null } = await this._request("GET", `/v4.0.0/libpod/images/${encodeURIComponent(name)}/json`).catch((error) => {
+      if (error.statusCode === 404 || error.code === "INSTANCE_DAMAGED") return {};
+      throw error;
+    });
+    return await this._deleteUnusedImage(name, (container) => container.Image === name || (id && container.ImageID === id));
+  }
+
+  /** By force, which would take containers along: so the engine is asked right before that whether one was made from it. */
+  async _deleteUnusedImage(image, uses) {
+    const containers = await this._request("GET", "/v4.0.0/libpod/containers/json?all=true");
+    if (!Array.isArray(containers)) throw new Error("Podman did not say which containers there are");
+    if (containers.some(uses)) return false;
+    try { await this._request("DELETE", `/v4.0.0/libpod/images/${encodeURIComponent(image)}?force=true`); } catch (error) { if (error.statusCode !== 404) throw error; }
+    return true;
+  }
+
+  /**
+   * Delete an image with all its names, unless a container was made from it, running or not. Never by force: that takes the
+   * containers and what is in them along.
+   */
+  async deleteImage(id) {
+    const inUse = (cause) => Object.assign(new Error("A container was made from this image. Delete the container first."), { code: "IMAGE_IN_USE", cause });
+    const { Id: full = id, RepoTags: names } = await this._request("GET", `/v4.0.0/libpod/images/${encodeURIComponent(id)}/json`).catch((error) => {
+      if (error.code !== "INSTANCE_DAMAGED") throw error;
+      return { Id: id };   // its files are gone since a power cut: the engine can't describe it, but still deletes it
+    });
+    const containers = await this._request("GET", "/v4.0.0/libpod/containers/json?all=true");
+    if ((containers || []).some(container => container.ImageID === full)) throw inUse();
+    try {
+      for (const name of names?.length ? names : [full]) await this._request("DELETE", `/v4.0.0/libpod/images/${encodeURIComponent(name)}`);
+    } catch (error) {
+      if (error.statusCode === 409) throw inUse(error);   // one was made in the meantime
+      throw error;
+    }
   }
 
   async listImages() {
-    return await this._request("GET", "/v4.0.0/libpod/images/json");
+    const list = () => this._request("GET", "/v4.0.0/libpod/images/json");
+    try { return await list(); } catch (error) {
+      // One image without its files, from a download or a copy that a power cut ended, and the engine lists none at all.
+      if (error.code !== "INSTANCE_DAMAGED" || !await this.dropHalfImages()) throw error;
+      return await list();
+    }
+  }
+
+  /**
+   * Deletes the images whose files are not on the disk, and only those that no container was made from. The engine's own repair
+   * would remove more than that. Returns how many went. Whoever asks meanwhile waits for the same check: it reads the whole store.
+   */
+  async dropHalfImages() {
+    this._dropping ||= this._dropHalfImages().finally(() => { this._dropping = null; });
+    return await this._dropping;
+  }
+
+  async _dropHalfImages() {
+    const { Images: found } = await this._request("POST", "/v5.0.0/libpod/system/check?quick=true");
+    const half = Object.entries(found || {}).filter(([, problems]) => (problems || []).some((problem) => DAMAGED.test(problem))).map(([id]) => id);
+    let gone = 0;
+    for (const id of half) {   // force also takes a remnant that is no container
+      if (!await this._deleteUnusedImage(id, (container) => container.ImageID === id)) continue;
+      this.log.warn("An image without its files was deleted", { image: id });
+      gone++;
+    }
+    return gone;
   }
 
   async subscribeEvents(onEvent) {
@@ -344,8 +520,10 @@ export class PodmanProvider extends BaseProvider {
   async updateInstanceResources(nameOrId, { cpuCores, memoryBytes }) {
     this.log.info(`Updating Podman container resources for '${nameOrId}'`);
     const payload = {};
-    if (memoryBytes) payload.memory = memoryBytes;
-    if (cpuCores) payload.cpu_quota = cpuCores * 100000;
+    // The engine takes the same shape as at creation. Memory and swap together are twice the memory, as it sets them itself:
+    // left alone, the old figure would forbid more memory than it.
+    if (memoryBytes) payload.memory = { limit: memoryBytes, swap: memoryBytes * 2 };
+    if (cpuCores) payload.cpu = { quota: Math.round(cpuCores * CPU_PERIOD), period: CPU_PERIOD };
     return await this._request("POST", `/v4.0.0/libpod/containers/${encodeURIComponent(nameOrId)}/update`, payload);
   }
 }

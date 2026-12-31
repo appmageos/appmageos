@@ -1,5 +1,6 @@
 // A VM keeps its disk when it stops. Until 2026-12 the create dialog marked every VM ephemeral, and Incus deletes an ephemeral
 // VM, disk included, whenever it stops. Existing ones are corrected; a throwaway VM is an explicit choice and stopping it asks.
+// A machine whose disk is missing is never silently made anew. docs/usage.md, "What happens to a VM's disk".
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import crypto from "node:crypto";
 import os from "node:os";
@@ -14,6 +15,7 @@ import { ComponentManager } from "../src/server/services/machines/managers/Compo
 import { WorkloadManager } from "../src/server/services/machines/managers/WorkloadManager.js";
 import { constructMachines } from "./helpers/construct-machines.js";
 import { fakeIncus } from "./helpers/fake-incus.js";
+import { NO_ENGINE } from "./helpers/no-engine.js";
 
 const UID = process.getuid();
 
@@ -25,7 +27,7 @@ async function build() {
   const stateStore = new MachinesStateStore(eventBus);
   const incusProvider = new IncusProvider({ socketPath: incus.socketPath });
   const podmanProvider = { listInstances: async () => [] };
-  const manager = new ComponentManager({ metadataStore, stateStore, eventBus, incusProvider, podmanProvider });
+  const manager = new ComponentManager({ availability: NO_ENGINE, metadataStore, stateStore, eventBus, incusProvider, podmanProvider });
   const workloads = new WorkloadManager({ metadataStore, stateStore, eventBus, componentManager: manager });
   const wl = await workloads.createWorkload({ environmentId: crypto.randomUUID(), name: "stack" }, "user", UID);
   const create = (name, extra = {}) => manager.createComponent({
@@ -77,7 +79,7 @@ describe("VM disks", () => {
 
   test("the service corrects old VMs when it starts, before anybody opens Machines", async () => {
     const comp = await ctx.legacy("old");
-    await MachinesService.prototype.reconcile.call({ log: { info() {}, debug() {} }, incusProvider: ctx.incusProvider, podmanProvider: ctx.podmanProvider, stateStore: ctx.stateStore, componentManager: ctx.manager }, { incus: true });
+    await MachinesService.prototype.reconcile.call({ _hasPodmanComponents: MachinesService.prototype._hasPodmanComponents, log: { info() {}, debug() {} }, incusProvider: ctx.incusProvider, podmanProvider: ctx.podmanProvider, stateStore: ctx.stateStore, componentManager: ctx.manager }, { incus: true });
     expect(ctx.vm(comp)).toMatchObject({ ephemeral: false, status: "Running", disk: "holiday photos" });
   });
 
@@ -106,11 +108,10 @@ describe("VM disks", () => {
     expect(ctx.vm(comp).disk).toBe("holiday photos");
   });
 
-  test("an old record whose VM is gone is made again as a VM that keeps its disk", async () => {
+  test("restarting an old VM makes it keep its disk first, in case the restart stops halfway", async () => {
     const comp = await ctx.legacy("old");
-    ctx.incus.instances.clear();
-    await ctx.manager.startComponent(comp.id, "user", UID);
-    expect(ctx.vm(comp).ephemeral).toBe(false);
+    await ctx.manager.restartComponent(comp.id, "user", UID);
+    expect(ctx.vm(comp)).toMatchObject({ status: "Running", ephemeral: false, disk: "holiday photos" });
   });
 
   test("a chosen throwaway stays one, but Stop refuses to erase it; Delete does, also while it runs", async () => {
@@ -132,17 +133,110 @@ describe("VM disks", () => {
     await expect(ctx.workloads.stopWorkload(ctx.wl.id, false, "user", UID)).rejects.toMatchObject({ code: "THROWAWAY_STOP" });
     expect([ctx.vm(kept).status, ctx.vm(trial).status]).toEqual(["Running", "Running"]);
   });
+});
 
-  test("Reset makes a throwaway again from its image and refuses a VM that keeps its disk", async () => {
-    const kept = await ctx.create("db");
-    ctx.vm(kept).disk = "records";
-    await expect(ctx.manager.resetComponent(kept.id, "user", UID)).rejects.toMatchObject({ code: "RESET_KEEPS_DISK" });
-    expect(ctx.vm(kept).disk).toBe("records");
-    const trial = await ctx.create("trial", { ephemeral: true });
-    await ctx.manager.startComponent(trial.id, "user", UID);
-    ctx.vm(trial).disk = "junk";
-    await ctx.manager.resetComponent(trial.id, "user", UID);
-    expect(ctx.vm(trial)).toMatchObject({ status: "Running", ephemeral: true, disk: "fresh" });
+// Start and Restart used to create an empty VM under the old name and report it running when the engine no longer had the VM.
+describe("a machine whose disk is missing", () => {
+  let ctx;
+  beforeEach(async () => { ctx = await build(); });
+  afterEach(async () => { await ctx.close(); });
+  const live = (comp) => ctx.stateStore.getComponent(comp.id).live;
+  const created = () => ctx.incus.requests.filter((request) => request === "POST /1.0/instances").length;
+  const aged = async (comp) => ctx.stateStore.setComponentIntent(await ctx.metadataStore.saveComponent({ ...await ctx.record(comp), createdAt: new Date(Date.now() - 3_600_000).toISOString() }, "user", UID));
+
+  test("is not started, restarted or made anew, also not one of the old default", async () => {
+    for (const comp of [await ctx.create("work"), await ctx.legacy("old")]) {
+      ctx.incus.instances.clear();
+      const before = created();
+      await expect(ctx.manager.startComponent(comp.id, "user", UID)).rejects.toMatchObject({ code: "DISK_MISSING", message: expect.stringContaining(comp.name) });
+      await expect(ctx.manager.restartComponent(comp.id, "user", UID)).rejects.toMatchObject({ code: "DISK_MISSING" });
+      expect(created()).toBe(before);
+      expect(ctx.incus.instances.size).toBe(0);
+      expect(live(comp)).toMatchObject({ health: "error", errorCode: "DISK_MISSING" });
+    }
+  });
+
+  test("is listed as missing, also when it was running, and its record is kept", async () => {
+    const comps = [await ctx.create("work"), await ctx.legacy("old")];
+    for (const comp of comps) await aged(comp);
+    await ctx.manager.startComponent(comps[0].id, "user", UID);
+    ctx.incus.instances.clear();
+    const listed = await ctx.manager.listComponents(undefined, "user", UID);
+    expect(listed.map((comp) => [comp.live.health, comp.live.errorCode, comp.live.providerStatus])).toEqual([["error", "DISK_MISSING", "Missing"], ["error", "DISK_MISSING", "Missing"]]);
+  });
+
+  test("brought back from a backup, it is an ordinary stopped machine again", async () => {
+    const comp = await ctx.create("work"), backup = ctx.vm(comp);
+    ctx.incus.instances.clear();
+    await ctx.manager.listComponents(undefined, "user", UID);
+    ctx.incus.instances.set(comp.runtimeName, Object.assign(backup, { disk: "thesis" }));
+    await ctx.manager.listComponents(undefined, "user", UID);
+    expect(live(comp)).toMatchObject({ health: "stopped", errorCode: null, error: null });
+    await ctx.manager.startComponent(comp.id, "user", UID);
+    expect(ctx.vm(comp).disk).toBe("thesis");
+  });
+
+  test("an engine that doesn't answer is not a missing disk", async () => {
+    const comp = await ctx.create("work");
+    await ctx.incus.close();
+    await expect(ctx.manager.startComponent(comp.id, "user", UID)).rejects.not.toMatchObject({ code: "DISK_MISSING" });
+    await ctx.manager.listComponents(undefined, "user", UID);
+    expect(live(comp)).toMatchObject({ health: "unknown" });
+  });
+
+  test("its workload is refused as a whole: nothing in it is stopped or started", async () => {
+    const kept = await ctx.create("db"), lost = await ctx.create("web");
+    await ctx.manager.startComponent(kept.id, "user", UID);
+    ctx.incus.instances.delete(lost.runtimeName);
+    await expect(ctx.workloads.restartWorkload(ctx.wl.id, "user", UID)).rejects.toMatchObject({ code: "DISK_MISSING", message: expect.stringContaining("web") });
+    expect(ctx.incus.requests.filter((request) => request.startsWith("PUT"))).toHaveLength(1);
+    await ctx.manager.stopComponent(kept.id, false, "user", UID);
+    await expect(ctx.workloads.startWorkload(ctx.wl.id, "user", UID)).rejects.toMatchObject({ code: "DISK_MISSING" });
+    expect(ctx.vm(kept).status).toBe("Stopped");
+    expect(created()).toBe(2);
+  });
+
+  test("Reset, which asks first, makes a new one", async () => {
+    const comp = await ctx.create("work");
+    ctx.incus.instances.clear();
+    await ctx.manager.listComponents(undefined, "user", UID);
+    await ctx.manager.resetComponent(comp.id, "user", UID);
+    expect(ctx.vm(comp)).toMatchObject({ status: "Running", disk: "fresh" });
+    expect(live(comp)).toMatchObject({ health: "running", errorCode: null });
+  });
+
+  test("one that could never be made has nothing to lose: Start tries again, and once it exists that is over", async () => {
+    ctx.incus.refuse.create = 500;
+    await expect(ctx.create("work")).rejects.toThrow("no space left");
+    const [comp] = await ctx.metadataStore.listComponents("user", UID);
+    await expect(ctx.manager.startComponent(comp.id, "user", UID)).rejects.toThrow("no space left");
+    ctx.incus.refuse.create = null;
+    await ctx.manager.startComponent(comp.id, "user", UID);
+    expect(ctx.vm(comp)).toMatchObject({ status: "Running", disk: "fresh" });
+    ctx.incus.instances.clear();
+    await expect(ctx.manager.startComponent(comp.id, "user", UID)).rejects.toMatchObject({ code: "DISK_MISSING" });
+  });
+
+  test("a throwaway that is gone goes from the list, as before", async () => {
+    const comp = await ctx.create("trial", { ephemeral: true });
+    await aged(comp);
+    ctx.incus.instances.clear();
+    expect(await ctx.manager.listComponents(undefined, "user", UID)).toEqual([]);
+  });
+});
+
+describe("a missing disk in the window", () => {
+  test("the event marks it, and the refusal is told in plain words", () => {
+    const app = constructMachines();
+    app.t = (text) => text;
+    Object.assign(app, { components: [{ id: "k", live: { health: "running" } }], machineNotify() {}, afterCollectionsChanged() {} });
+    const store = new MachinesStateStore({ publish: (type, event) => app.handleMachinesEvent({ type, ...event }) });
+    store.setComponentIntent({ id: "k", workloadId: "w", environmentId: "e" });
+    store.updateComponentLive("k", { health: "error", errorCode: "DISK_MISSING", error: "gone" });
+    expect(app.components[0].live).toMatchObject({ health: "error", errorCode: "DISK_MISSING" });
+    store.updateComponentLive("k", { health: "stopped" });
+    expect(app.components[0].live).toMatchObject({ health: "stopped", errorCode: null });
+    expect(app.refusal({ code: "DISK_MISSING" })).toContain("nothing new was made");
   });
 });
 

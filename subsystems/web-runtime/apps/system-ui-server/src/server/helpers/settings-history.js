@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { randomBytes } from "node:crypto";
 import { elevationNeeds } from "./elevation-needs.js";
+import { writer } from "./whose-words.js";
 
 export const HISTORY_FILE = "settings-history.json";
 export const HISTORY_LIMIT = 100;
@@ -20,9 +21,9 @@ const SKIP_GROUP = /^(online_accounts|supernet|wallpaper-state|desktop-canvas|se
 /** Set while undo runs, so its own save is recorded as the undo of that entry. */
 export const historyNote = new AsyncLocalStorage();
 
-/** Who is changing settings now: the Assistant's RPC calls run inside its call context. */
+/** Who is changing settings now: "you", "assistant", "automation" or "app" (whose-words.js). */
 export function currentActor() {
-  return elevationNeeds.getStore() ? "assistant" : "you";
+  return { person: "you" }[writer()] || writer();
 }
 
 /** The Assistant conversation making the change, if any (its RPC call context). */
@@ -109,7 +110,7 @@ export function addEntry(entries, { group, changes, by, undoOf = null, labels = 
   // Only the person's own saves coalesce (a slider being dragged). Each of the Assistant's changes
   // is a request of its own: "like Windows", then "now like a Mac" within a few seconds became one
   // change, and "undo that" went back past Windows (2026-12-09 showcase s04).
-  const sameKeys = last && by !== "assistant" && last.group === group && last.by === by && (last.thread || null) === (thread || null) && !last.undoOf && !undoOf && !last.undone
+  const sameKeys = last && by === "you" && last.group === group && last.by === by && (last.thread || null) === (thread || null) && !last.undoOf && !undoOf && !last.undone
     && last.changes.length === named.length && named.every((c) => last.changes.some((l) => l.key === c.key));
   if (sameKeys && now - Date.parse(last.at) < COALESCE_MS) {
     const merged = { ...last, at: new Date(now).toISOString(), changes: last.changes.map((l) => {

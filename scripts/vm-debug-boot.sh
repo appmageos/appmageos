@@ -49,6 +49,8 @@ done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
+source scripts/lib/vm-firmware.sh
+OVMF_CODE="$(vm_firmware code)"
 
 IMAGE_DIR="dist/$IMAGE_KIND"
 IMAGE_ID="appmageos-$IMAGE_KIND"
@@ -68,7 +70,7 @@ rm -f "$SOCK" "$MONITOR"
 qemu-system-x86_64 -m 8G -smp 6 -machine q35 \
     -accel kvm -cpu host \
     -boot menu=off,strict=on \
-    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,file=".runtime/OVMF_VARS_${INSTANCE_NAME}.fd" \
     -netdev user,id=net0 -device virtio-net-pci,netdev=net0,romfile= \
     -drive file="$BOOT_IMAGE",format=qcow2,if=none,id=hd0 \

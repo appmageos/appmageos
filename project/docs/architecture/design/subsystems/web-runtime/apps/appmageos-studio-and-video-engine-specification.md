@@ -9,7 +9,7 @@ created: 2026-12-02T10:40:37.399Z
 updated: 2026-12-02T18:00:00.000Z
 tags: [studio, video, screen-recording, screenshots, live-streaming, publishing, ai-agents, presentations, avatar, brimlight]
 links: []
-last_updated: 2026-12-19
+last_updated: 2026-12-23
 maturity: planned
 ---
 # AppMageOS Studio and Video Engine Specification
@@ -801,8 +801,31 @@ Each check comes from a real miss found in a video review and has a test on that
 (`tests/qa-*.test.js`). A check that lacks its inputs reports `skip` with the
 reason; it never passes silently.
 
+**Rule sets.** A person's video is stopped only when it is broken; matters of
+taste are theirs. The checks are the same for every project, and the set the
+project chooses (`presentation.qa.rules`, `qa/RuleSets.js`) says what a failure
+means:
+
+| Set | Stops a final render | Warns | Notes |
+| --- | --- | --- | --- |
+| `everyday` (default) | `files`; text outside the picture; sound that clips badly (true peak over +1 dBTP); `capture` when a take can't be read; `engine` when the caller names one. An empty timeline does not compile | `musicgap` when music stops part-way; `duplicates`; `narration` cut off or silent; `privacy`; `audio` at full scale | everything else; no music at all is the note "No music"; `bed` is left out, `musicgap` covers it |
+| `film` | every failing check in the table below | as the check gives it | |
+
+The showcase writes `film` into its document, and its own check uses it. A
+document the showcase made before the field existed (its history says so) keeps
+`film`. Before an everyday render only the files and the plan are looked at.
+Text outside the picture is known once the titles are drawn, and stops the
+render before the picture is encoded; a mix without the default master's
+limiter is measured before it is joined. Under `film`, text outside the picture
+stays a warning of the render. A person can render past a stop, with the reason
+logged, except past a lost or damaged file.
+
+The render job carries the result for the person and the agent alike: `qa`
+`{passed, rules, warnings, notes}`, and on a refusal `error.details.findings`.
+
 | Check | Fails when |
 | --- | --- |
+| `files` | a file the video plays is gone, empty or can't be read (ffprobe) |
 | `captions` | the caption audit (`engine/CaptionAudit.js`) fails a line: captioned twice, no heard speech, wake word alone, last word missing, start more than 0.2 s from the speech, two lines over a drawing |
 | `narration` | a narration clip has no voiced audio, a length its words cannot fit, a failed speech verification, or is trimmed before its last word; a script line is not voiced or not placed |
 | `replies` | an ask is shown but its reply is not, or a shown reply is cut at either end or in the middle (reply = recorded reply event, else the Assistant's speech up to the next ask) |

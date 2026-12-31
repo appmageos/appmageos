@@ -64,6 +64,10 @@
       "browser": "./src/client/region-formats.js",
       "default": "./region-formats.js"
     },
+    "./calculation": {
+      "browser": "./src/client/calculation.js",
+      "default": "./calculation.js"
+    },
     "./download-status": {
       "browser": "./src/client/download-status.js",
       "default": "./download-status.js"
@@ -71,6 +75,22 @@
     "./update-failure": {
       "browser": "./src/client/update-failure.js",
       "default": "./update-failure.js"
+    },
+    "./app-name": {
+      "browser": "./src/client/app-name.js",
+      "default": "./app-name.js"
+    },
+    "./contact-places": {
+      "browser": "./src/client/contact-places.js",
+      "default": "./contact-places.js"
+    },
+    "./time-field": {
+      "browser": "./src/client/time-field.js",
+      "default": "./time-field.js"
+    },
+    "./waiting-to-open": {
+      "browser": "./src/client/waiting-to-open.js",
+      "default": "./waiting-to-open.js"
     },
     "./server": "./src/server/index.js",
     "./compute": "./src/server/compute.js",

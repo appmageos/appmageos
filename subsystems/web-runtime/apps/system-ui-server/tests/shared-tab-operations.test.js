@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pinSharedTab, verifySharedPin, closeSharedTabs, verifySharedClose } from "../src/client/components/app-shell/SharedTabOperations.js";
+import { CLOSE_TABS, PIN_TAB } from "../src/client/components/app-shell/SharedTabCommands.js";
 import { OsAppShellBase } from "../src/client/components/app-shell/OsAppShellBase.js";
 import { menuEntryFlags } from "../src/client/components/app-shell/AppMenuState.js";
 import { TerminalPanel } from "../src/client/components/terminal/TerminalPanel.js";
@@ -19,6 +20,21 @@ test("shared explicit pin is typed/idempotent and survives derived metadata refr
   assert.equal(owner.tabs.find(tab => tab.id === "b").pinned, true);
   owner.setTabs([{ id: "b", pinned: false }], "b"); assert.equal(owner.tabs[0].pinned, false);
   assert.throws(() => pinSharedTab(owner, { tabId: "b", pinned: "true" }), { code: "INVALID_COMMAND_INPUT" });
+});
+test("without an id the tab in front is meant, and the answer names it", async () => {
+  const owner = fixture();
+  assert.deepEqual(pinSharedTab(owner, { pinned: true }), { tabId: "a", pinned: true });
+  const closed = await closeSharedTabs(owner, { scope: "others" });
+  assert.equal(verifySharedClose(owner, closed).passed, true);
+  assert.deepEqual(new Set(owner.tabs.map((tab) => tab.id)), new Set(["a", "p"]));
+});
+test("the Assistant's catalogue has the tab commands of every window with tabs, in plain words", async () => {
+  const { buildCatalogue } = await import("../../../../../scripts/lib/agent-catalogue.mjs");
+  const { entries } = buildCatalogue({ rpcMethods: [], commands: [], guides: [], settings: [], blocked: () => false, apps: [{ id: "org.appmage.Files", commands: [{ ...PIN_TAB, shared: true }, { ...CLOSE_TABS, shared: true }] }] });
+  const pin = entries.find((entry) => entry.id === "app:org.appmage.Files:app.tab.pin.set");
+  assert.match(pin.description, /Not the app's icon in the dock/u);
+  assert.equal(pin.everyday, true);
+  assert.equal(entries.find((entry) => entry.id.endsWith(":app.tabs.close-scope")).risk, "local-write");
 });
 test("sequential bulk closure preserves original pinned and later-created tabs", async () => {
   const owner = fixture(); const calls = []; let inFlight = 0;

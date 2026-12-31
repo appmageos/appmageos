@@ -6,7 +6,8 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import HelpRpc, { onlineDocsUrl, stripFrontMatter, guideTitle } from "../src/server/rpc/HelpRpc.js";
+import HelpRpc, { onlineDocsUrl } from "../src/server/rpc/HelpRpc.js";
+import { GuideLibrary, stripFrontMatter, guideTitle } from "../src/server/help/GuideLibrary.js";
 import { AgentInstalledDiscovery } from "../src/server/ai/tools/AgentInstalledDiscovery.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
@@ -38,10 +39,11 @@ test("AC2: an installed guide is read from the app's docs folder, front matter r
   await writeFile(path.join(root, "outside.md"), "# secret\n");
 
   const rpc = rpcWithPortal({ url: "https://unused.test" });
-  rpc._discovery = new AgentInstalledDiscovery({ contractsRoot, appsRoot });
+  rpc._library = new GuideLibrary(rpc.appServer, { discovery: new AgentInstalledDiscovery({ contractsRoot, appsRoot }) });
   const guide = await rpc.getGuide({ reference: "org.appmage.Settings/panels/index" });
   assert.equal(guide.ok, true);
   assert.equal(guide.reference, "org.appmage.Settings/panels/index");
+  assert.equal(guide.builtIn, true);
   assert.equal(guide.title, "Settings guide");
   assert.doesNotMatch(guide.markdown, /^---/u);
   assert.match(guide.markdown, /\[Display\]\(display\.md\)/u);
@@ -53,9 +55,9 @@ test("AC2: an installed guide is read from the app's docs folder, front matter r
 });
 
 test("AC2: the guide Help opens first exists in the installed layout (repository = /usr/share/appmage/web-runtime)", async () => {
-  const { HELP_HOME } = await import("../../settings/src/client/components/panels/helpers/helpGuide.js");
+  const { HELP_HOME } = await import("../../help/src/client/helpGuide.js");
   const rpc = rpcWithPortal({ url: "https://unused.test" });
-  rpc._discovery = new AgentInstalledDiscovery({ contractsRoot: path.join(repo, "project/agent-contracts/generated"), appsRoot: path.join(repo, "subsystems/web-runtime/apps") });
+  rpc._library = new GuideLibrary(rpc.appServer, { discovery: new AgentInstalledDiscovery({ contractsRoot: path.join(repo, "project/agent-contracts/generated"), appsRoot: path.join(repo, "subsystems/web-runtime/apps") }) });
   const guide = await rpc.getGuide({ reference: HELP_HOME });
   assert.equal(guide.ok, true, JSON.stringify(guide));
   assert.ok(guide.title.length > 0);

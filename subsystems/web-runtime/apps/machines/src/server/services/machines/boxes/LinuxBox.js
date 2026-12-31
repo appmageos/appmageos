@@ -1,10 +1,12 @@
 import { writeJsonAtomic, childEnvironment } from "@appmage/app-sdk/server";
+import { deleteReplaced, writeOut } from "../managers/Replaced.js";
 import { accessBindings, accessMounts } from "./BoxProject.js";
 import { execFile, spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { lstat, mkdir, readFile, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { boxNetworkEnvironment, checkRunning, startGuarded } from "./BoxNetwork.js";
 import { checkBoxCapacity, containerPlan } from "./BoxAdmission.js";
 
 // Only measure the isolated worker while a fetch is active. One outstanding
@@ -110,6 +112,9 @@ export function boxPolicy(box) {
     media: { sound: box.sound !== false, microphone: box.sound !== false && box.microphone === true, camera: box.camera === true } };
 }
 
+// Longer than TimeoutStartSec of appmage-box-session@.service, so that systemd says what went wrong.
+const SESSION_START_MS = 50_000;
+
 async function busService(box, action) {
   const directory = busDirectory(box);
   const runtime = path.dirname(directory);
@@ -127,7 +132,7 @@ async function busService(box, action) {
     return;
   }
   await exec("/usr/bin/systemctl", ["--user", action === "ensure" ? "start" : action,
-    "appmage-box-session@" + box.id + ".service"], { timeout: 15000,
+    "appmage-box-session@" + box.id + ".service"], { timeout: action === "stop" ? 15000 : SESSION_START_MS,
     env: { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: "unix:path=" + runtime + "/bus" } });
   if (action !== "stop" && !await ready()) throw new Error("Box desktop services did not start");
   if (action === "stop") await clearBusDirectory(box);
@@ -146,9 +151,10 @@ async function clearBusDirectory(box) {
 export class LinuxBox {
   settings(box) { return { icon: linuxProfile(box.profile).icon, folderRoot: "/files", sections: ["network", "linux-display", ...(box.display ? ["box-media"] : []), ...(box.isDefault ? [] : ["managed-project"])] }; }
 
-  constructor({ run, bun, scratch, desktopService = busService, podmanArgs = [], networkBackend = "pasta" } = {}) {
+  constructor({ run, bun, scratch, desktopService = busService, podmanArgs = [], networkBackend = "pasta", guard = {} } = {}) {
     this.desktopService = desktopService;
     this.networkBackend = networkBackend;
+    this.guard = guard;
     this.podmanArgs = ["--remote=false", ...podmanArgs];
     this.scratch = scratch || path.join(process.env.XDG_DATA_HOME || process.env.XDG_CACHE_HOME || path.join(process.env.HOME, ".cache"), "appmage-boxes");
     this.bun = bun;
@@ -159,10 +165,19 @@ export class LinuxBox {
         ? ["/usr/bin/nice", "-n", "10", "/usr/bin/ionice", "-c", "2", "-n", "7", "/usr/bin/podman"]
         : ["/usr/bin/podman"];
       return exec(cmd[0], [...cmd.slice(1), ...this.podmanArgs, ...args], {
-        timeout: 600000, maxBuffer, env: childEnvironment({ TMPDIR: this.scratch })
+        timeout: 600000, maxBuffer, env: childEnvironment({ TMPDIR: this.scratch, ...(networkBackend === "pasta" && boxNetworkEnvironment()) })
       });
     });
   }
+
+  async writeOut() {
+    const folder = (await this.run(["info", "--format", "{{.Store.GraphRoot}}"])).stdout.trim();
+    if (!folder.startsWith("/")) throw new Error("Podman did not say where it keeps its files");
+    await writeOut(folder);
+  }
+
+  /** The container of a Box. What the person keeps is in its home volume, never in here. */
+  async deleteInstance(id) { await this.run(["rm", id]); }
 
   async preflight(profile, creating = false, extra = 0) {
     return checkBoxCapacity(await this.resourcePlan(profile, creating, extra));
@@ -174,6 +189,15 @@ export class LinuxBox {
     const match = /^true (\/.+)$/.exec(stdout.trim());
     if (!match || process.getuid() === 0 || process.arch !== "x64") throw new Error("Boxes require local rootless Podman on x86-64");
     return containerPlan(profile, match[1], this.scratch, creating, extra);
+  }
+
+  // slirp4netns is for development computers without pasta; nothing guards it there.
+  startOnly(id, online) {
+    return startGuarded(this.run, id, { ...this.guard, online: online && this.networkBackend === "pasta" });
+  }
+
+  checkRunning(id, online) {
+    return checkRunning(this.run, id, { ...this.guard, online: online && this.networkBackend === "pasta" });
   }
 
   networkArgs(box) {
@@ -273,7 +297,10 @@ export class LinuxBox {
     const current = await this.inspect(box);
     if (current?.running) throw new Error("Stop this Box before changing access");
     await this.homeVolume(box, "verify");
-    if (current) await this.run(["rm", current.id]);
+    // Nothing of the person's is in the old container (its root is read-only), but the new one is made from an image that may
+    // have been put together just now: that is on the disk first. The new one can't be made beside the old one: a Box is found
+    // by its one fixed name. If this is cut off, the Box stays "pending" in its record, and a retry makes the container.
+    if (current) await deleteReplaced(this, current.id);
     // A newly created Box may lose Display before its first start. Its
     // empty mount directory then has no systemd unit to remove it.
     if (!desktopBus(box)) await clearBusDirectory(box);
@@ -378,7 +405,7 @@ export class LinuxBox {
         ...options, ...command]);
       const id = stdout.trim();
       if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid installer identity");
-      await this.run(["start", id]);
+      await this.startOnly(id, !options.includes("--network=none"));
       return await operation(id);
     } finally { await this.clearInstaller(box); }
   }
@@ -390,6 +417,7 @@ export class LinuxBox {
   }
 
   async startContainer(box, current, admitStart) {
+    if (current.running) await this.checkRunning(current.id, box.network !== false);
     if (!current.running) {
       await admitStart();
       if (desktopBus(box)) {
@@ -400,7 +428,7 @@ export class LinuxBox {
     if (desktopBus(box)) await this.desktopService(box, current.running ? "ensure" : "start");
     if (!current.running) {
       try {
-        await this.run(["start", current.id]);
+        await this.startOnly(current.id, box.network !== false);
         if (!(await this.inspect(box))?.running) throw new Error("Box failed to start");
       } catch (error) {
         if (desktopBus(box) && (await this.inspect(box))?.running === false) await this.desktopService(box, "stop");
@@ -459,7 +487,7 @@ export class LinuxBox {
           }
         }
       }
-      if (remove) await this.run(["rm", current.id]);
+      if (remove) await this.deleteInstance(current.id);
       const after = await this.inspect(box);
       if (remove ? after : after?.id !== current.id || after.running !== false) throw new Error("Box shutdown was not confirmed");
     }

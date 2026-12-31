@@ -8,7 +8,7 @@ version: 0.1.0
 created: 2026-12-04T15:11:55.229Z
 updated: 2026-12-04T15:11:55.229Z
 tags: [assistant, tools, os-cfg, voice, prompt-caching]
-last_updated: 2026-12-19
+last_updated: 2026-12-25
 maturity: planned
 ---
 # Assistant Tool Engine
@@ -197,7 +197,9 @@ is not copied.
   When the voice session stops (`PipeWireVoiceSession.stop`: hang-up, goodbye or stop), one
   model call writes the summary and at most 3 new facts to `<agent config>/voice-memory.json`
   (atomic, file-locked). Secrets are excluded by the summary prompt. Memory off (the thread's
-  memory setting) means no block and no summary. The block changes only between calls, so it
+  memory setting) means no block and no summary. Deleting or clearing the Voice conversation
+  deletes the file (`VoiceMemory.clear`), and a summary still being written then is dropped:
+  no screen lists this memory, so it can't stay behind. The block changes only between calls, so it
   stays inside the cached prompt.
 - **Large results:** a result over 16,000 characters comes back as an outline (every field,
   each list as its count and first three items, long text cut) plus a ref; `read <ref>` with

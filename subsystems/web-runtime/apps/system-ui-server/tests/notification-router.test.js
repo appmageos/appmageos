@@ -124,3 +124,99 @@ test("By default every kind goes to the desktop, then the person's phone or brow
   const s = normalizeNotifySettings();
   for (const kind of ["approval", "question", "result", "message"]) assert.deepEqual(s.channels[kind], ["desktop", "device"], kind);
 });
+
+// Work that was started on a phone answers on that phone.
+function withPhone({ devices = 1, trusted = false, settings = {} } = {}) {
+  const base = setup({ settings: { channels: undefined, ...settings } });
+  const device = fakeChannel("device", { trusted });
+  device.items = [];
+  device.deliver = async (item) => { device.delivered.push(item.id); device.items.push(item); return devices > 0; };
+  base.router.addChannel(device);
+  return { ...base, device };
+}
+const settle = () => new Promise((r) => setImmediate(r));
+const desk = { threadId: "t1", visible: true, focused: true };
+const onPhone = { ...desk, deviceId: "phone-a" };
+
+test("a turn from a phone: the phone comes first at an unlocked desk, also with the conversation open there, and the desktop is next", async () => {
+  const { router, presence, desktop, device, fire } = withPhone();
+  presence.report("win1", desk);
+  for (const kind of ["result", "approval"]) {
+    assert.equal((await router.route({ id: kind, kind, threadId: "t1", deviceId: "phone-a" })).state, "delivered", kind);
+  }
+  assert.deepEqual([device.delivered, desktop.delivered], [["result", "approval"], []]);
+  assert.equal(device.items[0].deviceId, "phone-a", "that device, not all");
+  assert.equal(await fire(), 900_000);
+  assert.deepEqual(desktop.delivered, ["result"]);
+  // Coming to the conversation at the computer afterwards is seeing it.
+  await router.seen("t1");
+  assert.deepEqual(device.withdrawn.map(([id]) => id), ["result"]);
+});
+
+test("a phone that can't be woken costs no waiting: the desktop gets it at once", async () => {
+  const { router, desktop, device } = withPhone({ devices: 0 });
+  await router.route({ id: "r1", kind: "result", threadId: "t1", deviceId: "phone-a" });
+  assert.deepEqual([device.delivered, desktop.delivered], [["r1"], ["r1"]]);
+});
+
+test("an approval that may not go to a phone stays at the computer, whoever started the turn", async () => {
+  const { router, presence, desktop, device } = withPhone();
+  presence.report("win1", desk);
+  assert.equal((await router.route({ id: "s1", kind: "approval", threadId: "t1", deviceId: "phone-a", sensitive: true })).state, "in-app");
+  presence.report("win1", { visible: false });
+  await settle();
+  assert.deepEqual([device.delivered, desktop.delivered], [[], ["s1"]]);
+});
+
+test("a phone that shows the conversation has seen it, whatever the computer's screen does", async () => {
+  for (const away of [() => {}, (p) => p.setLocked(true), (p) => p.setIdle(true)]) {
+    const { router, presence, desktop, device } = withPhone();
+    away(presence);
+    presence.report("device:c1", onPhone);
+    assert.equal((await router.route({ id: "r1", kind: "result", threadId: "t1" })).state, "seen");
+    assert.equal((await router.route({ id: "a1", kind: "approval", threadId: "t1", deviceId: "phone-a" })).state, "in-app");
+    assert.deepEqual([device.delivered, desktop.delivered], [[], []]);
+    presence.remove("device:c1"); // put away unanswered
+    await settle();
+    assert.deepEqual(device.delivered, ["a1"]);
+  }
+});
+
+test("another phone that shows the conversation doesn't stand in for the one that asked", async () => {
+  const { router, presence, device } = withPhone();
+  presence.report("device:c2", { ...onPhone, deviceId: "tablet" });
+  assert.equal((await router.route({ id: "a1", kind: "approval", threadId: "t1", deviceId: "phone-a" })).state, "delivered");
+  assert.deepEqual(device.delivered, ["a1"]);
+});
+
+test("what only the computer may answer is shown there too while the phone shows the conversation", async () => {
+  const { router, presence, desktop, device } = withPhone();
+  presence.report("device:c1", onPhone);
+  await router.route({ id: "w1", kind: "approval", threadId: "t1", deviceId: "phone-a", request: { id: "w1", windowOnly: true } });
+  assert.deepEqual([device.delivered, desktop.delivered], [[], ["w1"]]);
+});
+
+for (const [how, leave] of [["locks", (p) => p.setLocked(true)], ["goes idle", (p) => p.setIdle(true)]]) {
+  test(`what waits on the desktop goes on at once when the person ${how}, and only once`, async () => {
+    const { router, presence, desktop, device, timers } = withPhone();
+    await router.route({ id: "q1", kind: "question", threadId: "t1" });
+    await router.route({ id: "s1", kind: "approval", threadId: "t1", sensitive: true });
+    assert.deepEqual([desktop.delivered, device.delivered], [["q1", "s1"], []]);
+    leave(presence);
+    await settle();
+    assert.deepEqual(device.delivered, ["q1"], "never the one that may not leave the computer");
+    assert.equal(timers.length, 0, "its old timer is gone");
+    presence.setLocked(false); presence.setIdle(false); leave(presence);
+    await settle();
+    assert.deepEqual([desktop.delivered, device.delivered], [["q1", "s1"], ["q1"]]);
+  });
+}
+
+test("a focus mode still keeps things off the phone when the person leaves", async () => {
+  const { router, presence, device, state } = withPhone();
+  state.focus = true;
+  await router.route({ id: "q1", kind: "question", threadId: "t1" });
+  presence.setLocked(true);
+  await settle();
+  assert.deepEqual(device.delivered, []);
+});

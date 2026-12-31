@@ -24,7 +24,7 @@ export class TabPause {
 
   sync() {
     if (this.doc.visibilityState === "hidden") {
-      if (this.enabled && this.engine.clock.playing) { this.resume = true; this.engine.pause(); }
+      if (this.enabled && (this.engine.clock.playing || this.engine.starting)) { this.resume = true; this.engine.pause(); }
     } else if (this.resume) {
       this.resume = false;
       // the person paused or seeked elsewhere meanwhile (a key in another way): only a still-paused engine resumes

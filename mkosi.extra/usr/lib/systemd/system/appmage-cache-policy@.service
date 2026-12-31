@@ -13,6 +13,7 @@ Before=shutdown.target
 
 [Service]
 Type=oneshot
+UMask=0077
 RemainAfterExit=yes
 ExecStart=/usr/lib/appmage/appmage-cache-policy login %i
 TimeoutStartSec=30s

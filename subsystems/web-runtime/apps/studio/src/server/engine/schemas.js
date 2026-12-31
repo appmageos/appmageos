@@ -212,7 +212,9 @@ export const PresentationSchema = z.object({
   markers: z.array(z.object({ id, at: seconds, label: z.string().max(200).default(""), color: z.enum(["accent", "warning", "info"]).optional() }).strict()).max(500).optional(),
   // QA settings that belong to this document (qa/checks/silentaction.js): how long a stretch of action may go without
   // speech, and the stretches that are silent on purpose (timeline seconds, or a clip: all of it or from/to in it).
+  // `rules`: the set the checks are judged by (qa/RuleSets.js): everyday (the default) or film.
   qa: z.object({
+    rules: z.enum(["everyday", "film"]).optional(),
     silentAction: z.object({
       minSeconds: z.number().finite().min(1).max(120).optional(),
       intentionallySilent: z.array(z.object({

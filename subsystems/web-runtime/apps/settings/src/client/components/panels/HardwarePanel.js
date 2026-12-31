@@ -20,15 +20,7 @@ export default class HardwarePanel {
 
   async render(shell, container) {
     this.shell = shell;
-    const h = await shell.rpc("SystemRpc.getHardwareInventory").catch(() => ({
-      hostname: "localhost",
-      kernel: "6.x",
-      architecture: "x86_64",
-      renderer: "Unavailable",
-      drm: [],
-      pci: [],
-      usb: []
-    }));
+    const h = await shell.rpc("SystemRpc.getHardwareInventory");
 
     const groups = [
       [shell.t("Graphics & Display Adapters"), (h.drm || []).map(d => ({ title: `${d.card} · ${d.driver || shell.t("no driver")}`, detail: d.id, icon: "display" }))],
@@ -41,7 +33,7 @@ export default class HardwarePanel {
         <header class="settings-device-header">
           <div>
             <h2 data-i18n="Hardware & Drivers">${shell.t("Hardware & Drivers")}</h2>
-            <p>${shell.escapeHtml(h.hostname)} · Linux ${shell.escapeHtml(h.kernel)} · ${shell.escapeHtml(h.architecture)}</p>
+            <p><span data-i18n-skip>${shell.escapeHtml(h.hostname)}</span> · Linux ${shell.escapeHtml(h.kernel)} · ${shell.escapeHtml(h.architecture)}</p>
           </div>
           <button class="settings-btn" data-refresh-hardware data-i18n="Refresh"><i class="bi bi-arrow-clockwise"></i> ${shell.t("Refresh")}</button>
         </header>
@@ -56,13 +48,13 @@ export default class HardwarePanel {
 
         ${groups.map(([name, items]) => `
           <div class="settings-group glass" style="margin-top: 16px;">
-            <h3 class="group-title">${escapeHtml(name)}</h3>
+            <h3 class="group-title">${/* label-ok: our own headings */ escapeHtml(name)}</h3>
             <div class="settings-device-list" style="margin-top: 8px;">
               ${items.map(item => `
                 <div class="settings-network-row">
                   <i class="bi bi-${escapeHtml(item.icon || "cpu")}" style="font-size: var(--os-text-lg);"></i>
                   <span>
-                    <strong>${shell.escapeHtml(item.title)}</strong>
+                    <strong data-i18n-skip>${shell.escapeHtml(item.title)}</strong>
                     <small>${shell.escapeHtml(item.detail)}</small>
                   </span>
                 </div>

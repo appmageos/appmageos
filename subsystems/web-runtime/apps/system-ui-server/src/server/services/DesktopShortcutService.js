@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
-import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { openAssistantVoice } from "../desktop/AssistantVoiceSurface.js";
+import { LevelKeys } from "../desktop/LevelKeys.js";
 import { allowedWhileLocked } from "../desktop/SessionLock.js";
 
 /**
@@ -16,6 +16,17 @@ const SURFACE_OF = {
   tasks: { component: "tasks", lane: "interactive" },
   workspace_overview: { component: "workspaces", lane: "interactive" },
   shortcuts: { component: "shortcuts", lane: "interactive" },
+  displays: { component: "displays", lane: "interactive" },
+};
+
+/** What each media key asks of the active player. */
+const MEDIA_KEYS = {
+  media_play_pause: { action: "toggle" },
+  media_stop: { action: "stop" },
+  media_next: { action: "next" },
+  media_prev: { action: "previous" },
+  media_seek_forward: { action: "seek", seconds: 10 },
+  media_seek_backward: { action: "seek", seconds: -10 },
 };
 
 export default class DesktopShortcutService extends BaseService {
@@ -24,6 +35,23 @@ export default class DesktopShortcutService extends BaseService {
     Promise.resolve(this.appServer.getService("AudioEngineService"))
       .then((audio) => audio?.playEvent?.("audio-volume-change"))
       .catch((error) => this.log.debug?.("Volume tick not played", { error: error?.message }));
+  }
+
+  /** The keys for loudness, the microphone and the brightness; the answer says the level after it. */
+  async _levelKey(action) {
+    this._levels ||= new LevelKeys(this.appServer, { log: this.log, volumeTick: () => this._volumeTick() });
+    const { kind, unavailable, ...level } = await this._levels.press(action);
+    if (!unavailable) return { action, success: true, ...level };
+    const error = kind === "brightness" ? "The brightness of this screen can't be changed from the computer." : "No sound device answered.";
+    return { action, success: false, code: "NOT_AVAILABLE", error };
+  }
+
+  /** Media keys act on whatever plays: a browser tab, the Media app, any MPRIS player. */
+  async _mediaKey(action) {
+    const playback = await this.appServer.getService("MediaPlaybackService");
+    const result = await playback.control(MEDIA_KEYS[action]);
+    if (!result?.ok) this.log.info("Media key had no effect", { action, code: result?.code, player: result?.player });
+    return { action, success: result?.ok === true, ...(result?.code ? { code: result.code, error: result.error } : {}) };
   }
 
   async execute(rawAction, { open, view } = {}) {
@@ -102,47 +130,19 @@ export default class DesktopShortcutService extends BaseService {
       case "files":
         return (await apps()).launchApp("org.appmage.Files", { startupIntent: "default" });
       case "volume_up":
-        execFile("wpctl", ["set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"], { env: childEnvironment() }, () => this._volumeTick());
-        this.appServer.io?.emit("trigger-desktop-shortcut", { action });
-        this.appServer.io?.emit("system-controls-changed", { type: "volume" });
-        return { action, success: true };
       case "volume_down":
-        execFile("wpctl", ["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"], { env: childEnvironment() }, () => this._volumeTick());
-        this.appServer.io?.emit("trigger-desktop-shortcut", { action });
-        this.appServer.io?.emit("system-controls-changed", { type: "volume" });
-        return { action, success: true };
       case "volume_mute":
-        execFile("wpctl", ["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], { env: childEnvironment() });
-        this.appServer.io?.emit("trigger-desktop-shortcut", { action });
-        this.appServer.io?.emit("system-controls-changed", { type: "mute" });
-        return { action, success: true };
-      case "media_play_pause": {
-        try {
-          const audioEngine = await this.appServer.getService("AudioEngineService");
-          const state = audioEngine?.getPlaybackState();
-          if (state?.status === "playing") {
-            audioEngine?.pauseTrack();
-          } else {
-            audioEngine?.resumeTrack();
-          }
-        } catch {}
-        this.appServer.io?.emit("trigger-desktop-shortcut", { action });
-        return { action, success: true };
-      }
-      case "media_stop": {
-        try {
-          const audioEngine = await this.appServer.getService("AudioEngineService");
-          audioEngine?.stopTrack();
-        } catch {}
-        this.appServer.io?.emit("trigger-desktop-shortcut", { action });
-        return { action, success: true };
-      }
+      case "mic_mute":
+      case "brightness_up":
+      case "brightness_down":
+        return this._levelKey(action);
+      case "media_play_pause":
+      case "media_stop":
       case "media_next":
       case "media_prev":
       case "media_seek_forward":
       case "media_seek_backward":
-        this.appServer.io?.emit("trigger-desktop-shortcut", { action });
-        return { action, success: true };
+        return this._mediaKey(action);
       case "quick_settings":
         // The power button's Ask opens it on the power view.
         return toggleSurface("quick", "interactive", typeof view === "string" && /^[a-z-]{1,20}$/u.test(view) ? { view } : {});
@@ -168,10 +168,20 @@ export default class DesktopShortcutService extends BaseService {
         return (await this.appServer.getService("AppMageCompositorService")).switchRelative(-1, 0);
       case "workspace_right":
         return (await this.appServer.getService("AppMageCompositorService")).switchRelative(1, 0);
+      case "window_snap_left":
+      case "window_snap_right":
+        return (await windows()).snapWindow(action.slice("window_snap_".length));
+      case "window_monitor_left":
+      case "window_monitor_right":
+      case "window_monitor_up":
+      case "window_monitor_down":
+        return (await windows()).arrangeWindow({ monitor: action.slice("window_monitor_".length) });
       case "workspace_overview":
         return toggleSurface("workspaces");
       case "shortcuts":
         return toggleSurface("shortcuts");
+      case "displays":
+        return toggleSurface("displays");
       // Super+Alt+S turns the screen reader on or off through the same setting as
       // Settings > Accessibility and the Assistant, so all three always agree.
       case "screen_reader": {
@@ -183,8 +193,15 @@ export default class DesktopShortcutService extends BaseService {
           await config.setSetting("accessibility", "screenReader", enabled);
           return enabled;
         };
-        const enabled = await (config.runAsSessionOwner ? config.runAsSessionOwner(toggle) : toggle());
-        return { action, success: true, screenReader: enabled };
+        const asOwner = (fn) => (config.runAsSessionOwner ? config.runAsSessionOwner(fn) : fn());
+        try {
+          return { action, success: true, screenReader: await asOwner(toggle) };
+        } catch (error) {
+          if (error?.code !== "SETTINGS_NOT_APPLIED") throw error;
+          // A key press has nobody to answer to: the notification says it.
+          await asOwner(() => config.tellNotApplied(error.details));
+          return { action, success: false, code: error.code, reason: error.details.reason };
+        }
       }
       case "logout":
         return (await session()).requestAction("logout");

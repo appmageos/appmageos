@@ -272,7 +272,16 @@ class BoxSession(unittest.TestCase):
         self.assertEqual(closed, [(local, 3)])
         self.assertEqual(records[-1][1]["id"], 57)
         self.assertNotIn(57, service.notices)
+        # The desktop's notification service restarts: the Box's next notice reaches the new one.
         self.assertTrue(owner)
+        host.release_name(name)
+        native.remove_from_connection()
+        later = self.connection(host_dir)
+        again = desktop["NotificationService"](later)
+        renamed = dbus.service.BusName(name, later)
+        notify(app)
+        self.assertEqual(records[-1][1]["dbusId"], again._next_id - 1)
+        self.assertTrue(renamed)
 
 
 if __name__ == "__main__":

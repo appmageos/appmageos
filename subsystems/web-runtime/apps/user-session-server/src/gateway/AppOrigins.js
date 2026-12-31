@@ -163,11 +163,34 @@ export function appSecurityHeaders(origin, grants = []) {
   };
 }
 
-/** The Experience origin's headers: no framing by other pages, nothing more. */
+/**
+ * An Experience reaches no other server (app-spec §11.2). Inline scripts, `blob:` scripts, eval and
+ * WebAssembly are how the runtime loads projects and how the model and texture decoders work.
+ */
+export function experienceContentSecurityPolicy() {
+  return [
+    "default-src 'none'",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
+    "connect-src 'self' data: blob:",
+    "worker-src 'self' blob:",
+    "child-src 'self' blob:",
+    "frame-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
+/** The Experience origin's headers: no framing by other pages and no other server. */
 export function experienceSecurityHeaders() {
   return {
     "x-frame-options": "DENY",
-    "content-security-policy": "frame-ancestors 'none'",
+    "content-security-policy": experienceContentSecurityPolicy(),
     "x-content-type-options": "nosniff",
     // Same-origin requests keep their Referer: the gateway serves the person's projects only to
     // requests that come from this page (GatewayServer.fromExperiencePage).

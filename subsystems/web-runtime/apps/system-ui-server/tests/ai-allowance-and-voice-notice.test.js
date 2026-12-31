@@ -22,6 +22,7 @@ import AIAgentService, { failoverNotice } from "../src/server/services/AIAgentSe
 import OSNotificationService from "../src/server/services/OSNotificationService.js";
 import AppMageAccountService from "../src/server/services/AppMageAccountService.js";
 import { CustomRealtimeVoiceEngine } from "../src/server/core/voice/engines/CustomRealtimeVoiceEngine.js";
+import { screenLock } from "./helpers/screen-lock.js";
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 const LOCAL_OFF = { id: "local-ai-engine", type: "local", providerId: "local-ai-engine", capabilities: ["chat", "tool-agent"], health: "off" };
@@ -74,7 +75,7 @@ test("regression: the wake word signed out says voice needs an AI account that s
       backendManager: { getReadiness: async () => readiness },
     }],
   ]);
-  const service = new WakeActivationService({ getService: async (n) => services.get(n) || null, io: { emit() {} } });
+  const service = new WakeActivationService({ getService: async (n) => services.get(n) || (n === "DesktopWindowService" ? screenLock() : null), io: { emit() {} } });
   await service.initialize();
   service.playActivationSound = async () => { chimes += 1; };
   const res = await service.handleWakeDetected({ target: "assistant", activationId: "w-2" });
@@ -96,7 +97,7 @@ test("regression: the wake word with an own account that can't talk says so (not
       backendManager: { getReadiness: async () => readiness },
     }],
   ]);
-  const service = new WakeActivationService({ getService: async (n) => services.get(n) || null, io: { emit() {} } });
+  const service = new WakeActivationService({ getService: async (n) => services.get(n) || (n === "DesktopWindowService" ? screenLock() : null), io: { emit() {} } });
   await service.initialize();
   service.playActivationSound = async () => {};
   await service.handleWakeDetected({ target: "assistant", activationId: "w-3" });

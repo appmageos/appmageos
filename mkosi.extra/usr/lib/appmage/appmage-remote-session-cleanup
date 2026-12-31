@@ -38,7 +38,9 @@ if [[ "$scope" == over ]]; then
   fi
   [[ "$mode" == input ]] || exit 0
   systemctl stop --no-block "appmage-remote-input@$sid.service"
-  rm -rf -- "$dir"
+  # The same lock as remote_state.py: nobody writes the session's state while it goes.
+  mkdir -p -m 700 "${dir%/*}/.locks"
+  (umask 077; flock -w 15 "${dir%/*}/.locks/$sid.descriptor" rm -rf -- "$dir")
   /usr/lib/appmage/appmage-remote-wifi-powersave release "$sid" --final
   echo "input-only session $sid is over"
   exit 0

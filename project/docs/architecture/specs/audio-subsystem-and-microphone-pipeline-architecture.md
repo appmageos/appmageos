@@ -3,7 +3,7 @@ title: AppMageOS Audio Subsystem, Acoustic Echo Cancellation & Microphone Archit
 description: Comprehensive platform architecture specification covering the unified audio engine, PipeWire WebRTC echo cancellation, single volume source of truth, category controls, and priority media ducking.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-06
+last_updated: 2026-12-28
 maturity: preview
 document_stage: production
 ---
@@ -94,9 +94,24 @@ for factory materialization). The file itself explains each setting; in short:
 - **`monitor.mode = true`**: every sound is in the reference (the Assistant's voice, chimes,
   notifications, media, calls), and playback never passes through the canceller: no added
   latency for media or video. Voice playback and baresip play to the default sink.
-- **On demand.** The capture and reference streams are passive: the canceller never wakes the
-  microphone or the speakers. It works only while the microphone runs for a capture and the
-  default sink is playing. With nothing playing, the sink suspends and it does nothing.
+- **The microphone runs only while something records.** PipeWire runs all streams of the
+  echo-cancel module together: while its inputs are linked, any sound that plays also runs the
+  microphone, and passive links do not prevent that. So
+  `/usr/share/wireplumber/scripts/appmage/echo-cancel-on-demand.lua` lets WirePlumber link
+  `echo-cancel-capture` and `echo-cancel-sink` only while a client of `echo-cancel-source` is
+  running (a connected but paused client does not count), and has it unlink them half a second after the
+  last one stops. WirePlumber then closes the idle microphone after its usual 5 seconds.
+  WirePlumber still chooses the devices: when a microphone is unplugged during a call, the
+  canceller moves to the next one. A Bluetooth headset is asked for its microphone only while
+  something records, so music keeps the better sound profile.
+- **Playback never waits for a microphone.** With nothing recording, no microphone is in the
+  graph of the speakers. While recording, both run together and the speaker is the clock
+  (`priority.driver` in `wireplumber.conf.d/60-appmage-echo-cancel.conf`), so sound goes on even when the
+  microphone delivers nothing. If the script cannot load, WirePlumber starts without it.
+- **What counts as playing.** The wake word reads through the canceller while a stream that is
+  not paused plays on the default output. Speech Dispatcher's streams are left out: its output
+  modules open them when it starts and never pause them, so they would keep the canceller running
+  for good. The cost: the screen reader's own voice is not cancelled for the wake word.
 - **Mono, 48 kHz.** 16 kHz was tried: the canceller stopped cancelling in the lab.
 - **Not a smart filter.** Making it a WirePlumber smart filter would put it in front of every
   capture, including the always-on wake word, so it would run whenever anything played. The wake
@@ -116,8 +131,8 @@ with nobody using its output.
 | Lab, `just voice-aec-lab`: Assistant voice in the clean mic vs the user's voice | -91 dB | -91 dB |
 | Lab: a notification played while listening, clean mic vs user | **-9 dB** (heard) | -91 dB |
 | Lab: the user after 8 s of silence (sink suspended) | -30 dB (passes) | -30 dB (passes) |
-| Lab: first audio after starting to record the clean source (median of 8) | 162 ms | 167 ms |
-| Test laptop: canceller CPU while working | ~5% of one core (stereo), all the time the wake word ran | 3.3% of one core (mono), only while something plays |
+| Lab: first audio after starting to record the clean source (median of 8) | 162 ms | about 230 ms, the microphone is linked first |
+| Test laptop: canceller CPU while working | ~5% of one core (stereo), all the time the wake word ran | 3.3% of one core (mono), only while something records from it |
 | Test laptop: xruns on the clean source while recording, 10 s | 30 | 0 |
 | Added latency for media/video playback | 0 (never routed) | 0 (never routed) |
 | Assistant voice playback path | pw-cat, then the canceller's sink (+1 quantum, ~21 ms) | pw-cat to the speakers |
@@ -125,6 +140,9 @@ with nobody using its output.
 The lab is a PipeWire 1.6.12 and WirePlumber 0.5.19 graph in Docker: a speaker, a microphone,
 and a "room" loopback that carries the speaker into the microphone 40 ms later. Its echo is
 digital and linear, so it shows which sounds are cancelled, not how well a real room cancels.
+`just voice-aec-lab --on-demand` checks the two rules above: playback without a microphone in
+use, a microphone without data, unplugging one during a recording, and stopping a recording
+while a sound plays.
 `just voice-aec-audit --instance <name>` lists the live graph's gaps: sound outside the
 reference, and captures reading the plain microphone.
 
@@ -145,6 +163,20 @@ In consumer audio UX, users sometimes question why there are multiple volume sli
   - Guarantees zero byte transmission to speech recognition providers while muted.
 
 ---
+
+### The level a microphone starts at
+
+A microphone with no saved volume starts at its own base volume (the hardware's 0 dB) plus 30 dB,
+at most 100 %. WirePlumber's own default is 100 %, the top of the hardware range: on a laptop codec
+with its base volume at -60 dB that is +60 dB (capture and boost both at +30 dB) and the signal
+clips. A device whose base volume is 100 %, as USB microphones usually report, stays at 100 %.
+There is no list of devices.
+
+`/usr/share/wireplumber/scripts/appmage/default-input-gain.lua` does this between WirePlumber's
+`device/apply-route-props` (reads the saved volume) and `device/apply-routes` (sets the route). A
+saved volume is never replaced, and the starting level is not saved. A `monitor.alsa.rules` entry
+with `audio.volume` does not work here: ALSA devices with profiles take their volume from the
+route.
 
 ## 3. Android-Style Category Volume Controls
 
@@ -193,73 +225,15 @@ Categories:
 
 ## 4. Priority Audio Ducking Engine
 
-To prevent jarring volume overlap and ensure voice interactions and incoming calls are intelligible, `AudioEngineService` provides an automated, stack-based audio ducking engine.
+Desktop Assistant conversations lower music and video to 25% of the current linear level until the last conversation ends. This covers local and online speech, including desktop web audio. A conversation using the phone's microphone and speaker leaves the computer alone.
 
-### Ducking Hierarchy & Targets
+`AudioEngineService` gives each conversation a distinct ducking reason. Its own decoder applies the lowest active ratio, including calls and notifications. For other apps each conversation owns a hidden, unlinked `pw-cat` playback node with no audio input. Ending the session removes the node. Linux sends the marker a death signal if its parent exits. The marker connects to neither a speaker nor a microphone.
 
-```
-           +---------------------------------------------+
-           |       Active Background Media Playback      |
-           |             (100% Master Volume)            |
-           +---------------------------------------------+
-                                  |
-               +------------------+------------------+
-               |                                     |
-    [Incoming/Active Call]                [Voice Assistant Invoked]
-     Ducks media to 15%                      Ducks media to 25%
-               |                                     |
-               +------------------+------------------+
-                                  |
-                       [Notification Alert]
-                        Ducks media to 45%
-                                  |
-                                  v
-           +---------------------------------------------+
-           |   wpctl set-volume -p <mediaPid> <minRatio> |
-           |          Stream Attenuation Only            |
-           +---------------------------------------------+
-```
+The optional WirePlumber policy watches these nodes in the person's PipeWire graph. It adjusts only output streams labelled Music, Movie or Video, including new streams. It skips `appmage-media-playback` to avoid applying the same reduction twice. Calls, voice, alerts and streams with no known media role keep their levels. This means a browser that supplies no role may keep playing at full volume.
 
-### Implementation Details in `AudioEngineService.js`
+The policy follows channel levels and mute through the temporary software gain. It leaves the saved stream controls and the output device untouched. The last marker's removal returns playback to the latest channel levels. If the policy or marker is unavailable, the conversation and the decoder's own ducking still work.
 
-```javascript
-duckMedia(reason, duckRatio = 0.25) {
-  if (!this.duckReasons) this.duckReasons = new Map();
-  this.duckReasons.set(reason, Math.max(0.0, Math.min(1.0, duckRatio)));
-  this._applyMediaDucking();
-}
-
-unduckMedia(reason) {
-  if (!this.duckReasons) return;
-  this.duckReasons.delete(reason);
-  this._applyMediaDucking();
-}
-
-_applyMediaDucking() {
-  if (!this.mediaProcess || this.mediaProcess.killed || !this.mediaProcess.pid) return;
-
-  let targetRatio = 1.0;
-  if (this.duckReasons && this.duckReasons.size > 0) {
-    for (const ratio of this.duckReasons.values()) {
-      if (ratio < targetRatio) targetRatio = ratio;
-    }
-  }
-
-  const effectiveVol = (this.mediaVolume * targetRatio).toFixed(2);
-  spawn("wpctl", ["set-volume", "-p", String(this.mediaProcess.pid), effectiveVol], {
-    stdio: ["ignore", "ignore", "ignore"],
-    env: {
-      ...process.env,
-      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() || 1000}`
-    }
-  });
-}
-```
-
-### Why PID-Targeted Attenuation (`wpctl -p`) Is Critical
-- Attenuating via `wpctl set-volume -p <PID>` adjusts only the PipeWire audio stream belonging to the background media player.
-- **Zero Master Slider Drift**: The user's system volume slider in Quick Settings remains unchanged.
-- **Zero Global Muting**: Other sound streams (the assistant's reply, the caller's voice, the notification tone) play at their calibrated full category volume without being attenuated.
+Use `just voice-aec-lab --ducking` to measure a tone on the virtual speaker through volume changes, mute, overlapping sessions and release.
 
 ---
 

@@ -85,9 +85,11 @@ class Desktop:
         raise RuntimeError(f"{app}: its page never became ready")
     def place(self, surface, find):
         """the middle of an element, as fractions of the screen; `find` is JavaScript that gives the element. Full-screen surfaces and the top panel only."""
-        r = self.page(surface, f"const e={find};if(!e)return null;const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,r.width]")
+        r = self.page(surface, f"const e={find};if(!e)return null;const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,r.width,innerHeight]")
         if not r or not r[2]: raise LookupError("not on the screen: " + find[:80])
-        return r[0] / self.w, r[1] / self.h
+        # An overlay may begin below the top panel: its own zero is then that much further down on the screen.
+        top = 0 if surface == "shell:panel" else self.h - r[3]
+        return r[0] / self.w, (r[1] + top) / self.h
 
     def do(self, action, kind, act, limit=2.5, quiet=True, **extra):
         """one measured input; act sends it and returns its time"""

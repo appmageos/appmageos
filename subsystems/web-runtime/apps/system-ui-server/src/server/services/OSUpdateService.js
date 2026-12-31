@@ -130,7 +130,16 @@ export default class OSUpdateService extends BaseService {
   // administrator window (Root1's authorization table), because polkit cannot ask this service's caller.
   async startUpdate()  { return this._asAdministrator(['system-update-start'], 'System update'); }
   async cancelUpdate() { return this._asAdministrator(['system-update-cancel'], 'System update'); }
-  async applyNow()     { return this._asAdministrator(['system-update-apply'], 'System update'); }
+  /** Restart into the downloaded update, through the same gate as every other restart: what is
+   * unsaved or busy is asked about first. Not answered yet -> { accepted: false, code }. */
+  async applyNow() {
+    const apply = () => this._asAdministrator(['system-update-apply'], 'System update');
+    const ending = await this.appServer.getService('SessionEndService');
+    const gate = await ending.begin('reboot', { origin: 'update', perform: apply });
+    if (!gate.proceed) return { accepted: false, code: gate.code, requestId: gate.requestId, message: gate.message };
+    await ending.lastChanges().catch((error) => this.log.warn('OSUpdateService: the windows were not told', { error: error?.message }));
+    return apply();
+  }
   async getHistory()       { return this._rootctl(['system-update-history'], 30_000); }
   async getPreferences()   { const api = await this._root1(); return this._parse(await this._call(api, 'GetUpdatePreferences')); }
   async setPreferences(p)  { return this._asAdministrator(['system-update-set-preferences', JSON.stringify(p || {})], 'Update preferences'); }
@@ -167,9 +176,17 @@ export default class OSUpdateService extends BaseService {
     if (!kind) return;
     const key = `${kind}:${status.targetVersion || ''}`;
     if (this._lastNotifiedFor === key && !again) return;
+    // Not marked as told: with the switch on again, the next look tells about this version.
+    if (kind === 'available' && !await this._tellsAvailable()) return;
     this._lastNotifiedFor = key;
     await this._writeNotifiedState(key);
     await this._notify(kind, status);
+  }
+
+  /** "Notify me when updates are available"; told when the setting can't be read. */
+  async _tellsAvailable() {
+    try { return (await this.getPreferences())?.preferences?.notifyAvailable !== false; }
+    catch (err) { this.log.warn?.(`OSUpdateService: preferences not read: ${err.message}`); return true; }
   }
 
   /** The buttons only open Settings > Updates: downloading and installing ask an administrator there. */

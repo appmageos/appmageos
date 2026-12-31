@@ -1,4 +1,5 @@
 import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
+import { sayInDialog, workInDialog } from "./DialogWork.js";
 
 
 /**
@@ -24,7 +25,7 @@ export class MachinesCreateWorkloadDialog extends DesktopComponentBase {
             <i class="bi bi-stack" style="color:var(--os-accent, #6366f1); font-size:1.25rem;"></i>
             <span style="font-size:1.0625rem; font-weight:700;">${escapeHtml(this.t("New Workload Stack"))}</span>
           </div>
-          <button type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
             <i class="bi bi-x-lg" style="font-size:0.8125rem;"></i>
           </button>
         </div>
@@ -38,7 +39,7 @@ export class MachinesCreateWorkloadDialog extends DesktopComponentBase {
           <div class="machines-form-group">
             <label class="machines-form-label">${escapeHtml(this.t("Target Environment"))}</label>
             <select class="machines-form-select" id="workload-env">
-              ${this.environments.map(e => `<option value="${escapeHtml(e.id)}" ${e.id === this.defaultEnvId ? "selected" : ""}>${escapeHtml(e.name)}</option>`).join("")}
+              ${this.environments.map(e => `<option value="${escapeHtml(e.id)}" ${e.id === this.defaultEnvId ? "selected" : ""} data-i18n-skip>${escapeHtml(e.name)}</option>`).join("")}
             </select>
           </div>
 
@@ -70,18 +71,12 @@ export class MachinesCreateWorkloadDialog extends DesktopComponentBase {
       const name = this.container.querySelector("#workload-name")?.value?.trim();
       const envId = this.container.querySelector("#workload-env")?.value;
       const desc = this.container.querySelector("#workload-desc")?.value?.trim() || "";
-      if (!name || !envId) return;
+      if (!name || !envId) return void sayInDialog(this, this.t("Enter a name."), this.container.querySelector("#workload-name"));
 
-      submitBtn.disabled = true;
-      submitBtn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> ${escapeHtml(this.t("Creating..."))}`;
 
-      try {
+      await workInDialog(this, submitBtn, this.t("Creating..."), async () => {
         await this.app?.createWorkload(envId, name, desc);
-        this.close();
-      } catch (err) {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = `<i class="bi bi-exclamation-circle"></i> ${escapeHtml(this.t("Create Failed"))}`;
-      }
+      });
     });
 
     const input = this.container.querySelector("#workload-name");

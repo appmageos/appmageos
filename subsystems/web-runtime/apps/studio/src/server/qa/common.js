@@ -4,9 +4,9 @@
 export const r2 = v => Math.round(v * 100) / 100;
 export const r3 = v => Math.round(v * 1000) / 1000;
 
-/** One finding: severity fail (blocks a final render), warn (shown, does not block) or info. */
-export function finding(severity, message, { at = null, until = null, clip = null, scene = null, data } = {}) {
-  return { severity, message, at: at === null ? null : r2(at), until: until === null ? null : r2(until), clip, scene, ...(data !== undefined ? { data } : {}) };
+/** One finding: severity fail (blocks a final render), warn (shown, does not block) or info. `code` names what it is, for the rule sets (qa/RuleSets.js) and for the words a person reads. */
+export function finding(severity, message, { at = null, until = null, clip = null, scene = null, code, data } = {}) {
+  return { severity, message, at: at === null ? null : r2(at), until: until === null ? null : r2(until), clip, scene, ...(code ? { code } : {}), ...(data !== undefined ? { data } : {}) };
 }
 
 /** Assets by id and by media path. */

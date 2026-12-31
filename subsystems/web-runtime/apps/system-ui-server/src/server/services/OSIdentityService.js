@@ -97,6 +97,7 @@ export default class OSIdentityService extends BaseService {
 
   isRegularLoginUser(user) {
     const uid = Number(user?.uid);
+    // uid range: accounts of the installed system
     return Number.isInteger(uid) && uid >= REGULAR_UID_MIN && uid < REGULAR_UID_MAX;
   }
 

@@ -6,6 +6,10 @@
 //  - a selectstart handler refuses every selection without asking textFieldOf(event);
 //  - a compositor binding (wayfire.ini, the session's own bindings, the Settings defaults) uses a text key;
 //  - the Browser window's native shortcuts name one.
+// It fails too when a handler on the document or the window takes Enter or Space from a focused button or link without asking
+// controlOwnsKey(event).
+// It also fails when a page waits for the Super key with another key: WebKitGTK never sets metaKey while Super is held,
+// so such a shortcut does nothing. The compositor runs shortcuts with Super. (`ctrlKey || metaKey` is fine.)
 //
 // A handler on the field itself (its receiver is called ...input, ...search, ...field, ...textarea) is the field's own.
 // Exemption: `// not-a-text-field: <reason>` on the line that adds the listener, or on the line above it.
@@ -23,6 +27,7 @@ const traverse = require("@babel/traverse").default;
 
 const KEY_EVENTS = new Set(["keydown", "keypress", "keyup", "beforeinput"]);
 const EDITING = new Set(["ArrowLeft", "ArrowRight", "Home", "End", "Backspace", "Delete", "Insert", " ", "Space", "Spacebar", "KeyA", "KeyC", "KeyV", "KeyX", "KeyY", "KeyZ"]);
+const PRESSING = new Set(["Enter", " ", "Space", "Spacebar", "NumpadEnter"]);
 const FIELD_RECEIVER = /(?:input|inputEl|search|field|textarea|goto|user|pass)$/iu;
 const EXEMPT = /not-a-text-field: \S/u;
 
@@ -58,7 +63,7 @@ export function keyHandlerProblems(source) {
   });
 
   // What the handler does, following the functions of this module that it hands the event to.
-  const inspect = (node, seen = new Set(), out = { stops: false, asks: false, keys: false, named: false }) => {
+  const inspect = (node, seen = new Set(), out = { stops: false, asks: false, asksControl: false, keys: false, named: false, presses: false }) => {
     if (!node || seen.has(node)) return out;
     seen.add(node);
     if (node.type === "CallExpression" && nameOf(node.callee) === "bind") return inspect(node.callee.object, seen, out);
@@ -70,6 +75,7 @@ export function keyHandlerProblems(source) {
         const name = nameOf(p.node.callee);
         if (/^(?:preventDefault|stopPropagation|stopImmediatePropagation)$/u.test(name || "")) out.stops = true;
         else if (/^(?:fieldOwnsKey|textFieldOf)$/u.test(name || "")) out.asks = true;
+        else if (name === "controlOwnsKey") out.asksControl = true;
         else if (functions.has(name) && p.node.arguments.some((a) => /^(?:e|ev|event)$/u.test(a.name || ""))) for (const f of functions.get(name)) inspect(f, seen, out);
       },
       StringLiteral(p) { if (EDITING.has(p.node.value)) out.keys = true; },
@@ -79,6 +85,7 @@ export function keyHandlerProblems(source) {
         const text = sides.find((s) => s.type === "StringLiteral")?.value;
         if (text !== undefined && sides.some((s) => /key|code/iu.test(nameOf(s) || nameOf(s.callee?.object) || ""))) {
           out.named = true;
+          if (PRESSING.has(text)) out.presses = true;
           if (/^[acvxyz]$/iu.test(text)) out.keys = true;
         }
         if (sides.some((s) => nameOf(s) === "length" && nameOf(s.object) === "key")) out.keys = true;
@@ -94,10 +101,30 @@ export function keyHandlerProblems(source) {
     if (EXEMPT.test(lines[line - 1]) || EXEMPT.test(lines[line - 2] || "")) continue;
     if (FIELD_RECEIVER.test(nameOf(receiver) || "")) continue;
     const found = inspect(handler);
+    if (/^key/u.test(event) && found.stops && found.presses && !found.asksControl && /^(?:document|window|body)$/u.test(nameOf(receiver) || "")) problems.push([line, "a key handler that takes Enter or Space from a focused button or link: return when controlOwnsKey(event)"]);
     if (!found.stops || found.asks) continue;
     if (event === "selectstart") problems.push([line, "a selectstart handler that refuses selection in text fields too: ask textFieldOf(event)"]);
     else if (found.keys || !found.named) problems.push([line, "a key handler that can take a text field's keys: return when fieldOwnsKey(event)"]);
   }
+  return problems;
+}
+
+// Files that may still wait for Super, each with a reason; none now.
+const KNOWN_SUPER = new Set([]);
+
+/** Page code that can only work if a key event said Super is held: [line, text]. */
+export function superKeyProblems(source) {
+  const problems = [];
+  const add = (node, text) => problems.push([node.loc.start.line, `${text}: a page never sees Super with another key; bind it in the compositor (GlobalShortcuts.js)`]);
+  traverse(parse(source, { sourceType: "module", plugins: ["decorators-legacy", "classProperties"], errorRecovery: true }), {
+    "MemberExpression|OptionalMemberExpression"(p) {
+      if (nameOf(p.node) !== "metaKey" || !/^(?:e|ev|evt|event)$/u.test(nameOf(p.node.object) || "")) return;
+      const { parent } = p;
+      if ((parent.type === "LogicalExpression" && parent.operator === "&&") || (/^(?:IfStatement|ConditionalExpression)$/u.test(parent.type) && parent.test === p.node)) add(p.node, "waits for metaKey");
+    },
+    ObjectProperty(p) { if (nameOf(p.node.key) === "metaKey" && p.node.value.value === true) add(p.node, "a shortcut with metaKey: true"); },
+    StringLiteral(p) { if (/^Meta\+\w+$/u.test(p.node.value)) add(p.node, `the shortcut "${p.node.value}"`); },
+  });
   return problems;
 }
 
@@ -159,6 +186,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   for (const file of scripts) {
     const source = readFileSync(file, "utf8");
     if (file.includes("/src/client/") && /key(?:down|press|up)|selectstart|beforeinput/u.test(source)) add(file, keyHandlerProblems(source));
+    if (file.includes("/src/client/") && /metaKey|["']Meta\+/u.test(source)) {
+      const found = superKeyProblems(source), known = KNOWN_SUPER.has(path.relative(ROOT, file));
+      if (!known) add(file, found);
+      else if (!found.length) add(file, [[1, "does not wait for Super any more: delete its entry in KNOWN_SUPER of this check"]]);
+    }
     if (source.includes("KEY_")) add(file, quotedBindingProblems(source));
   }
   for (const file of walk(path.join(ROOT, "mkosi.extra"), (f) => /wayfire[\w-]*\.ini$/u.test(f))) add(file, bindingProblems(readFileSync(file, "utf8")));

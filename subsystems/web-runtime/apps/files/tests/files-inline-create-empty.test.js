@@ -46,7 +46,7 @@ function browser({ items = [], withGrid = false, execute } = {}) {
   else if (withGrid) { const grid = new Node("div", "ofm-browser-grid"); grid.appendChild(new Node("div", "ofm-browser-item")); container.appendChild(grid); }
   const executed = [];
   Object.assign(instance, {
-    container, items, _isEditingInline: false, t: value => value, el: (tag, className = "", text = "") => new Node(tag, className, text),
+    container, items, _isEditingInline: false, t: value => value, alertDialog: async () => {}, el: (tag, className = "", text = "") => new Node(tag, className, text),
     log: { error() {}, warn() {} },
     app: { execute: async (id, input) => { executed.push([id, input]); if (execute) return execute(id, input); return {}; } }
   });

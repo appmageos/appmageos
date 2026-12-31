@@ -63,6 +63,8 @@ test("ContactsStorage initializes and persists isolated contacts store safely", 
   assert.equal(storage2.contactData.get("d1").valueText, "Alex");
 
   // Cleanup
+  await storage.sqliteDb.close();
+  await storage2.sqliteDb.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -199,6 +201,7 @@ test("ContactsAggregationEngine automatically merges raw contacts sharing normal
   assert.equal(updatedAggregate.sourcesCount, 3);
 
   // Cleanup
+  await storage.sqliteDb.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 

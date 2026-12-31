@@ -429,6 +429,22 @@ test("desktop exports use a single literal owned binary", async () => {
   }
 });
 
+test("a package with several launcher entries opens as the program it is named after", async () => {
+  const { inspectDesktop } = await import("../src/server/services/machines/boxes/BoxPackages.js");
+  const inspect = async (name, entries) => {
+    const files = Object.fromEntries(Object.entries(entries).map(([id, exec]) => ["/usr/share/applications/" + id + ".desktop", "[Desktop Entry]\nType=Application\nExec=" + exec + "\n"]));
+    const run = async (...args) => args[0] === "head" ? files[args.at(-1)] : "";
+    const found = await inspectDesktop(run, Object.keys(files), ["pad", "pad-tool", "view"].map(command => "/usr/bin/" + command), name);
+    return [found.graphical, found.desktop?.nativeIds[0]];
+  };
+  assert.deepEqual(await inspect("pad", { "org.x.pad-settings": "pad --preferences", "org.x.pad": "pad %U" }), [true, "org.x.pad"]);
+  assert.deepEqual(await inspect("pad", { "a": "pad-tool", "org.x.pad": "pad %U" }), [true, "org.x.pad"]);
+  assert.deepEqual(await inspect("pad-gtk", { "org.x.view-tool": "view", "org.x.view": "view %f" }), [true, "org.x.view"], "none has the package's name");
+  assert.deepEqual(await inspect("pad", { "one": "pad" }), [true, "one"]);
+  assert.deepEqual(await inspect("pad", { "one": "sh -c pad", "two": "pad --x" }), [true, undefined], "none can be opened safely");
+  assert.deepEqual(await inspect("pad", {}), [undefined, undefined]);
+});
+
 test("ubuntu GUI grant is stopped-only and independent of the package image", { skip: !store, timeout: 360000 }, async t => {
   const session = await testDisplay(t);
   const baseDir = await mkdtemp(store + "/box-display-");

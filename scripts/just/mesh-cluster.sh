@@ -9,8 +9,8 @@
 #   Names: meshp2-mongo-1..3, meshp2-nats-1..3.
 # The URLs to give tests: see `just mesh-cluster status`.
 set -euo pipefail
-MONGO_IMAGE="${MESH_TEST_MONGO_IMAGE:-mongo:8.0}"
-NATS_IMAGE="${MESH_TEST_NATS_IMAGE:-nats:2.15.2-alpine}"
+MONGO_IMAGE="${MESH_TEST_MONGO_IMAGE:-docker.io/library/mongo:8.0}"
+NATS_IMAGE="${MESH_TEST_NATS_IMAGE:-docker.io/library/nats:2.15.2-alpine}"
 DATA=/dev/shm/meshp2
 MONGO_URL="mongodb://127.0.0.1:27101,127.0.0.1:27102,127.0.0.1:27103/?replicaSet=rs0"
 NATS_URL="nats://127.0.0.1:14231,nats://127.0.0.1:14232,nats://127.0.0.1:14233"

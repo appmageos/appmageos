@@ -56,7 +56,9 @@ export default class RemoteSessionService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
     this.uid = Number(config.uid ?? (typeof process.getuid === "function" ? process.getuid() : 1000));
+    // uid range: the live session is not shared or watched from outside
     this.disabled = this.uid < 1000 && config.allowSystemUser !== true;
+    // uid range: system services keep theirs under /run/appmage
     const registryDir = config.registryDir || (this.uid < 1000
       ? "/run/appmage/machine-agent/remote-session-registry"
       : `/run/user/${this.uid}/appmage/remote-session-registry`);
@@ -152,6 +154,38 @@ export default class RemoteSessionService extends BaseService {
     };
   }
 
+  /** ContainerDesktops: a trial's container streams its own desktop. */
+  async _containerDesktops() {
+    return (await this.appServer.getService?.("CommandExecutionService"))?.containerDesktops ?? null;
+  }
+
+  /** A trial's container: the same session for the portal as a virtual machine's screen, but opened in the guest. */
+  async _requestContainerSession(request, displayTarget, desktops) {
+    const { sessionId, vmName } = request;
+    if (!request.agentManagerUrl) throw new Error("A remote session needs the address of its relay");
+    const state = await desktops.open(vmName, { ...request, displayTarget, policy: { audioOutput: true, microphone: true, clipboard: true, persistent: true } });
+    await this.registry.upsert({
+      sessionId, state, mode: "vm", container: true, username: vmName,
+      // For a guest that started again: its desktop is opened anew, for this session only.
+      vmRequest: { vmName, agentManagerUrl: request.agentManagerUrl, signalingToken: request.signalingToken || "", turnServer: request.turnServer || null },
+      displayTarget, policy: request.policy || {}, createdAt: new Date().toISOString()
+    });
+    return { ok: true, sessionId, mode: "vm", displayTarget, signaling: "agent-manager-websocket", state };
+  }
+
+  async _reconnectContainerSession(session, request) {
+    const { sessionId, username: name, vmRequest } = session;
+    const desktops = await this._containerDesktops();
+    const news = { signalingToken: request.signalingToken || vmRequest.signalingToken, turnServer: request.turnServer ?? vmRequest.turnServer };
+    let state;
+    try { state = await desktops.reconnect(name, { sessionId, ...news }); } catch (error) {
+      if (error.code !== "NOT_FOUND") throw error;
+      state = await desktops.open(name, { sessionId, ...vmRequest, ...news, displayTarget: session.displayTarget || {} });
+    }
+    await this.registry.patch(sessionId, { state, vmRequest: { ...vmRequest, ...news } });
+    return { ok: true, sessionId, state, mode: "vm" };
+  }
+
   async _requestVmSession(request, displayTarget) {
     const sessionId = String(request.sessionId || "").trim();
     const vmName = request.vmName || request.targetUsername || "appmage-gui-vm";
@@ -159,6 +193,8 @@ export default class RemoteSessionService extends BaseService {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(String(vmName)) || String(vmName).includes("..")) {
       throw new Error("Invalid virtual machine name");
     }
+    const desktops = await this._containerDesktops();
+    if (await desktops?.isContainer(vmName)) return this._requestContainerSession({ ...request, sessionId, vmName }, displayTarget, desktops);
     const spiceSocket = `/run/incus/${vmName}/qemu.spice`;
 
     if (!request.agentManagerUrl) throw new Error("A remote session needs the address of its relay");
@@ -260,7 +296,8 @@ export default class RemoteSessionService extends BaseService {
     const displayTarget = RemoteDisplayTarget.normalize(displayTargetInput);
 
     if (session.mode === "vm" || session.mode === "spice") {
-      try {
+      if (session.container) await (await this._containerDesktops()).resize(session.username, { sessionId, displayTarget });
+      else try {
         await this._sendStreamdControl("StreamControl:UpdateSession", {
           sessionId,
           displayTarget: {
@@ -334,6 +371,7 @@ export default class RemoteSessionService extends BaseService {
    * relay link dropped) or is gone (daemon restart) is recreated from the original request.
    */
   async _reconnectVmSession(session, request) {
+    if (session.container) return this._reconnectContainerSession(session, request);
     const { sessionId } = session;
     const started = Date.now();
     let details = null;
@@ -393,10 +431,12 @@ export default class RemoteSessionService extends BaseService {
     if (!session) return { ok: true, message: "Session not found" };
     if (session.mode === "vm" || session.mode === "spice") {
       try {
-        await this._sendStreamdControl("StreamControl:CloseSession", { sessionId, reason: "Session closed by user" });
+        if (session.container) await (await this._containerDesktops()).close(session.username, { sessionId });
+        else await this._sendStreamdControl("StreamControl:CloseSession", { sessionId, reason: "Session closed by user" });
       } catch (err) {
-        this.log.warn(`StreamControl:CloseSession failed sid=${sessionId}: ${err.message}`);
-        if (keepOnFailure) throw err;
+        this.log.warn(`RemoteSessionService: closing the screen of a machine failed sid=${sessionId}: ${err.message}`);
+        // A container streams by itself until it is told or removed: its session stays listed, so it is told again.
+        if (keepOnFailure || session.container) throw err;
       }
     } else {
       try {

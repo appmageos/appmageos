@@ -63,7 +63,7 @@ test("monitor preference writes publish only after exact persistence readback", 
     const target = owner.config.readTransientTarget();
     const result = await owner.applicationContract.execute("desktop.monitor.icons.set", { target, enabled: false });
     assert.equal(result.verification.passed, true); assert.equal(owner.settings.showIcons, false);
-    assert.deepEqual(events, ["system-monitor-settings-changed", "system-monitor-settings-changed"]);
+    assert.deepEqual(events, ["system-monitor-settings-changed"]);
     const moved = await owner.applicationContract.execute("desktop.monitor.widget.move", { target, id: "memory", direction: "up" });
     assert.equal(moved.verification.passed, true);
     assert.equal(owner.loadSettings().widgets[0].id, "memory");

@@ -1,10 +1,12 @@
-import { privateReadWords } from "./privateReadWords.js";
+import { privateReadWords, workflowReadWords } from "./privateReadWords.js";
 import { shownFromActivity, shownItemsHtml } from "./shownItems.js";
 import { approveText, denyText, FILES_CHANGED, UNCHECKED_DESCRIPTION } from "./planApproval.js";
 import { callOutcomeHtml, normalizeOutcome } from "./callOutcomeCard.js";
 import { sourcesFromActivity, sourcesHtml } from "./citations.js";
-import { Logger, escapeHtml, loadUntrustedRenderer, renderUntrusted } from "@appmage/app-sdk";
+import { Logger, escapeHtml, fieldOwnsKey, loadUntrustedRenderer, renderUntrusted } from "@appmage/app-sdk";
 import { groupCounts, groupState, isSubAgentReport, steersShownInline, traceSegments, wakeOf } from "./toolTrace.js";
+import { loadProblemHtml } from "./loadProblem.js";
+import { messageHtml } from "./attachments.js";
 
 // AgentMessageTimeline
 // Renders the AI Agent app's conversation feed: assistant replies as markdown (always through
@@ -140,7 +142,7 @@ export class AgentMessageTimeline {
       if (!btn) return;
       const target = btn.dataset.target;
       const call = btn.dataset.kind === "link" ? ["DesktopAppRegistryRpc.openUrl", { url: target }] : ["DesktopAppRegistryRpc.openFile", { filePath: target }];
-      Promise.resolve(this.host.rpc?.(...call)).catch((err) => this.host.log?.warn?.("Opening it failed", { error: err?.message }));
+      Promise.resolve(this.host.rpc?.(...call)).catch((err) => this._didNotWork("Opening it failed", err));
     });
 
     this.scrollBtn = document.createElement("button");
@@ -198,7 +200,7 @@ export class AgentMessageTimeline {
     const toolSig = (msg.toolActivity || []).map((t) => (t.kind ? `${t.kind}:${String(t.content || "").length}` : `${t.callId || ""}:${t.outcome || "running"}`)).join(",");
     const isLatest = this._isLatestAssistantMessage(msg) ? 1 : 0;
     const modelStatusSig = msg.modelStatus ? `${msg.modelStatus.phase}:${msg.modelStatus.kind}:${msg.modelStatus.percent ?? ""}` : "";
-    return `${msg.role}|${msg.content}|${msg.pending ? 1 : 0}|${msg.queued ? 1 : 0}|${msg.steered ? 1 : msg.steering ? 2 : 0}|${msg.timestamp || ""}|${toolSig}|${msg.error ? 1 : 0}|${msg.stopped ? 1 : 0}|${msg.iterationLimitReached ? 1 : 0}|${isLatest}|${modelStatusSig}`;
+    return `${msg.role}|${msg.content}|${msg.pending ? 1 : 0}|${msg.queued ? 1 : 0}|${msg.steered ? 1 : msg.steering ? 2 : 0}|${msg.timestamp || ""}|${toolSig}|${msg.error ? 1 : 0}|${msg.stopped ? 1 : 0}|${msg.iterationLimitReached ? 1 : 0}|${isLatest}|${modelStatusSig}|${this.callbacks?.isReading?.(msg) ? 1 : 0}`;
   }
 
   /** The latest assistant reply of the current turn: worked out once per render (it used to
@@ -225,7 +227,8 @@ export class AgentMessageTimeline {
     this._latestAssistantId = this._latestAssistantIdOf(messages);
     this._lastAgentName = agentName;
 
-    const wantEmptyKind = state.disabled ? "disabled" : (messages.length === 0 ? "empty" : null);
+    // A conversation that could not be loaded never looks like an empty or a new one.
+    const wantEmptyKind = state.disabled ? "disabled" : messages.length ? null : state.historyProblem ? "problem" : "empty";
     if (wantEmptyKind) {
       if (this._nodeById.size) {
         this.container.innerHTML = "";
@@ -234,10 +237,12 @@ export class AgentMessageTimeline {
       }
       if (this._emptyStateKind !== wantEmptyKind) {
         this._emptyStateNode?.remove();
-        this._emptyStateNode = wantEmptyKind === "disabled" ? this._buildDisabledState() : this._buildEmptyState(state);
+        this._emptyStateNode = wantEmptyKind === "disabled" ? this._buildDisabledState()
+          : wantEmptyKind === "problem" ? this._buildLoadProblem("This conversation couldn't be loaded. It's still saved.", "whole") : this._buildEmptyState(state);
         this._emptyStateKind = wantEmptyKind;
         this.container.appendChild(this._emptyStateNode);
       }
+      this._problemRow?.remove(); this._problemRow = null;
       this._renderEmbeddedVoice(state);
       return;
     }
@@ -247,8 +252,11 @@ export class AgentMessageTimeline {
       this._emptyStateKind = null;
     }
 
+    // Messages are here, but not the ones before them.
+    if (!state.historyProblem) { this._problemRow?.remove(); this._problemRow = null; }
+    else if (!this._problemRow) this.container.prepend(this._problemRow = this._buildLoadProblem("Earlier messages couldn't be loaded. They're still saved."));
     const seenIds = new Set();
-    let prevNode = null;
+    let prevNode = this._problemRow || null;
     // A steer already drawn inside its turn's trace is not drawn again on its own.
     const inlineSteers = steersShownInline(messages);
     this._cancelRest();
@@ -370,7 +378,7 @@ export class AgentMessageTimeline {
           <i class="bi ${modelStatusText ? "bi-download" : icon}"></i>
           <span>${escapeHtml(modelStatusText || statusText)}</span>
         </div>
-        <div class="aga-voice-hint">${escapeHtml(modelStatusText ? this.host.t("One-time setup -- this will be instant next time") : this.host.t("Speak naturally or tap interrupt anytime"))}</div>
+        <div class="aga-voice-hint">${escapeHtml(modelStatusText ? this.host.t("One-time setup -- this will be instant next time") : state.voiceSoundOff ? this.host.t("Sound is off") : this.host.t("Speak naturally or tap interrupt anytime"))}</div>
       </div>
 
       <div class="aga-voice-waveform">
@@ -430,8 +438,18 @@ export class AgentMessageTimeline {
       </button>
     `;
     el.querySelector(".aga-empty-settings-btn")?.addEventListener("click", () => {
-      this.host?.rpc?.("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Settings", tab: "ai-agent" }).catch(() => {});
+      this.host?.rpc?.("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Settings", tab: "ai-agent" }).catch((err) => this._didNotWork("Settings did not open", err));
     });
+    return el;
+  }
+
+  /** What could not be loaded, and Try again. */
+  _buildLoadProblem(text, extraClass = "") {
+    const el = document.createElement("div");
+    el.className = `aga-load-problem ${extraClass}`;
+    el.setAttribute("role", "alert");
+    el.innerHTML = loadProblemHtml(text, (key) => this.host.t(key));
+    el.querySelector("button").addEventListener("click", () => this.callbacks.onTryAgain?.());
     return el;
   }
 
@@ -458,15 +476,10 @@ export class AgentMessageTimeline {
 
   _rerenderMarkdownAssistantBubbles() {
     if (!this._rendererReady) return;
-    for (const [id, node] of this._nodeById) {
-      const bubble = node.querySelector?.(".aga-bubble.assistant");
-      if (!bubble) continue;
-      const sig = this._signatureById.get(id) || "";
-      const content = sig.split("|")[1];
-      if (content) {
-        bubble.innerHTML = this._renderMarkdown(content);
-        this._highlightCodeBlocks(bubble);
-      }
+    // The whole message is drawn again from what is held of it: its words (which may contain any sign), steps and notes.
+    for (const msg of this._lastState?.messages || []) {
+      const node = this._nodeById.get(msg.id);
+      if (node?.querySelector?.(".aga-bubble.assistant")) this._updateMessage(node, msg, this._lastAgentName);
     }
   }
 
@@ -502,7 +515,7 @@ export class AgentMessageTimeline {
           setTimeout(() => {
             copyBtn.innerHTML = `<i class="bi bi-clipboard"></i> <span>${escapeHtml(this.host.t("Copy"))}</span>`;
           }, 1500);
-        } catch {}
+        } catch (err) { this._didNotWork("The code was not copied", err); }
       });
 
       wrapper.appendChild(header);
@@ -545,8 +558,8 @@ export class AgentMessageTimeline {
     row.innerHTML = `<div class="aga-wake-marker" role="note">
       <i class="bi bi-lightning-charge-fill" aria-hidden="true"></i>
       <div class="aga-wake-body">
-        <div class="aga-wake-head"><span>${escapeHtml(this.host.t("Woke up"))}</span>${wake.reason ? `<span class="aga-wake-reason">${escapeHtml(wake.reason)}</span>` : ""}${time ? `<span class="aga-wake-time">${escapeHtml(time)}</span>` : ""}</div>
-        ${wake.instruction ? `<div class="aga-wake-instruction" dir="auto">${escapeHtml(wake.instruction)}</div>` : ""}
+        <div class="aga-wake-head"><span>${escapeHtml(this.host.t("Woke up"))}</span>${wake.reason ? `<span class="aga-wake-reason" data-i18n-skip>${escapeHtml(wake.reason)}</span>` : ""}${time ? `<span class="aga-wake-time">${escapeHtml(time)}</span>` : ""}</div>
+        ${wake.instruction ? `<div class="aga-wake-instruction" dir="auto" data-i18n-skip>${escapeHtml(wake.instruction)}</div>` : ""}
       </div>
     </div>`;
     return row;
@@ -658,34 +671,35 @@ export class AgentMessageTimeline {
         item.innerHTML = `
           <div class="aga-voice-exchange-speaker"><i class="bi ${speakerIcon}"></i> ${escapeHtml(speakerName)}</div>
           ${toolHtml}
-          <div class="aga-voice-exchange-text">${escapeHtml(ex.content || "")}</div>
+          <div class="aga-voice-exchange-text" data-i18n-skip>${escapeHtml(ex.content || "")}</div>
           ${shownItemsHtml(shownFromActivity(ex.toolActivity), (k) => this.host.t(k))}
         `;
         body.appendChild(item);
       }
 
-      body.querySelectorAll(".aga-tool-group-header").forEach((grpHeader) => {
-        grpHeader.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const key = grpHeader.dataset.toolGroupKey;
-          if (!key) return;
-          if (!this._expandedTools) this._expandedTools = new Set();
-          if (this._expandedTools.has(key)) this._expandedTools.delete(key);
-          else this._expandedTools.add(key);
-          this._fillVoiceSession(card, header, body, msg, agentName);
-        });
-      });
+      this._wireSteps(body, () => this._fillVoiceSession(card, header, body, msg, agentName));
+    }
+  }
 
-      body.querySelectorAll(".aga-tool-row-header").forEach((rowHeader) => {
-        rowHeader.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const key = rowHeader.dataset.toolKey;
-          if (!key) return;
-          if (!this._expandedTools) this._expandedTools = new Set();
-          if (this._expandedTools.has(key)) this._expandedTools.delete(key);
-          else this._expandedTools.add(key);
-          this._fillVoiceSession(card, header, body, msg, agentName);
-        });
+  /** The steps of a reply open and close by a click, or by Enter or Space on their line. `draw` draws them again. */
+  _wireSteps(place, draw) {
+    const lines = () => [...place.querySelectorAll(".aga-tool-group-header, .aga-tool-row-header")];
+    const keyOf = (line) => line.dataset.toolGroupKey || line.dataset.toolKey;
+    for (const line of lines()) {
+      const key = keyOf(line);
+      if (!key) continue;
+      const toggle = (event) => {
+        event.stopPropagation();
+        this._expandedTools ||= new Set();
+        if (!this._expandedTools.delete(key)) this._expandedTools.add(key);
+        draw();
+      };
+      line.addEventListener("click", toggle);
+      line.addEventListener("keydown", (event) => {
+        if (event.target !== line || fieldOwnsKey(event) || !["Enter", " "].includes(event.key)) return;
+        event.preventDefault();
+        toggle(event);
+        lines().find((next) => keyOf(next) === key)?.focus(); // the line was drawn anew
       });
     }
   }
@@ -701,6 +715,10 @@ export class AgentMessageTimeline {
       row.classList.remove("queued-row");
     }
 
+    // What a person wrote stays as it is when the language changes; the labels beside it follow.
+    const written = isUser && !(msg.queued || msg.steered || msg.steering);
+    if (written) bubble.setAttribute("data-i18n-skip", "");
+    else bubble.removeAttribute?.("data-i18n-skip");
     const typingDots = `<span class="aga-typing"><span></span><span></span><span></span></span>`;
     if (isUser && msg.queued) {
       bubble.innerHTML = `
@@ -710,7 +728,7 @@ export class AgentMessageTimeline {
             <i class="bi bi-x-lg"></i>
           </button>
         </div>
-        <div class="aga-queued-content">${escapeHtml(msg.content || "")}</div>
+        <div class="aga-queued-content" data-i18n-skip>${messageHtml(msg.content, (k, v) => this.host.t(k, v))}</div>
       `;
       bubble.querySelector(".aga-queued-cancel-btn")?.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -721,7 +739,7 @@ export class AgentMessageTimeline {
       const label = msg.steered ? this.host.t("Steered into the running turn") : this.host.t("Sending to the running turn…");
       bubble.innerHTML = `
         <div class="aga-steer-header"><i class="bi bi-signpost-split"></i> ${escapeHtml(label)}</div>
-        <div class="aga-steer-content">${escapeHtml(msg.content || "")}</div>
+        <div class="aga-steer-content" data-i18n-skip>${messageHtml(msg.content, (k, v) => this.host.t(k, v))}</div>
       `;
     } else if (msg.pending && !(Array.isArray(msg.toolActivity) && msg.toolActivity.length)) {
       bubble.innerHTML = msg.modelStatus
@@ -729,7 +747,7 @@ export class AgentMessageTimeline {
         : typingDots;
     } else if (msg.role === "system" && msg.qualityNote) {
       bubble.innerHTML = `
-        <div class="aga-quality-note-text">${escapeHtml(msg.content || "")}</div>
+        <div class="aga-quality-note-text">${escapeHtml(this._qualityNote(msg))}</div>
         <button type="button" class="aga-quality-note-dismiss-btn">${escapeHtml(this.host.t("Don't show again"))}</button>
       `;
       bubble.querySelector(".aga-quality-note-dismiss-btn")?.addEventListener("click", (e) => {
@@ -738,6 +756,8 @@ export class AgentMessageTimeline {
         e.currentTarget.textContent = this.host.t("Won't show again");
         this.callbacks.onDismissQualityWarning?.(msg.qualityNoteActivity || "chat");
       });
+    } else if (isUser && /^\[File: /mu.test(msg.content || "")) {
+      bubble.innerHTML = messageHtml(msg.content, (k, v) => this.host.t(k, v));
     } else if (isUser || msg.role === "system") {
       bubble.textContent = msg.content || "";
     } else {
@@ -771,30 +791,7 @@ export class AgentMessageTimeline {
         this.callbacks.onDoSkipped?.(this._skippedOf(msg));
       });
 
-      // Wire interactive outer tool group accordion and inner tool rows
-      bubble.querySelectorAll(".aga-tool-group-header").forEach((header) => {
-        header.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const key = header.dataset.toolGroupKey;
-          if (!key) return;
-          if (!this._expandedTools) this._expandedTools = new Set();
-          if (this._expandedTools.has(key)) this._expandedTools.delete(key);
-          else this._expandedTools.add(key);
-          this._updateMessage(row, msg, this._lastAgentName);
-        });
-      });
-
-      bubble.querySelectorAll(".aga-tool-row-header").forEach((header) => {
-        header.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const key = header.dataset.toolKey;
-          if (!key) return;
-          if (!this._expandedTools) this._expandedTools = new Set();
-          if (this._expandedTools.has(key)) this._expandedTools.delete(key);
-          else this._expandedTools.add(key);
-          this._updateMessage(row, msg, this._lastAgentName);
-        });
-      });
+      this._wireSteps(bubble, () => this._updateMessage(row, msg, this._lastAgentName));
     }
 
     meta.innerHTML = "";
@@ -826,15 +823,17 @@ export class AgentMessageTimeline {
       const speakBtn = document.createElement("button");
       speakBtn.className = "aga-meta-btn";
       speakBtn.type = "button";
-      speakBtn.title = this.host.t("Read aloud");
-      speakBtn.innerHTML = `<i class="bi bi-volume-up"></i>`;
+      const reading = Boolean(this.callbacks?.isReading?.(msg));
+      speakBtn.title = this.host.t(reading ? "Stop reading aloud" : "Read aloud");
+      speakBtn.ariaPressed = String(reading);
+      speakBtn.innerHTML = `<i class="bi ${reading ? "bi-stop-fill" : "bi-volume-up"}" aria-hidden="true"></i>`;
       speakBtn.addEventListener("click", () => this.callbacks.onSpeak?.(msg));
       // A read-only timeline (a sub-agent's conversation) passes no handlers.
       if (this.callbacks.onSpeak) meta.appendChild(speakBtn);
 
       // Only show Retry / Regenerate and Continue on the latest assistant message to avoid breaking conversation consistency
       const isLatest = this._isLatestAssistantMessage(msg);
-      if (isLatest && this.callbacks.onRegenerate) {
+      if (isLatest && this.callbacks.onRegenerate && this.callbacks.canRegenerate?.(msg) !== false) {
         const regenBtn = document.createElement("button");
         regenBtn.className = msg.error ? "aga-meta-btn aga-retry-btn" : "aga-meta-btn";
         regenBtn.type = "button";
@@ -862,16 +861,22 @@ export class AgentMessageTimeline {
    * bigger model than what's already resident) can take a real, multi-minute local model
    * download -- this turns LocalAiOrchestrator's onStatus progress (see AIAgentService.
    * converse's onModelStatus) into a one-line explanation instead of a silent "..." bubble. */
+  /** A one-time setup of the on-device AI, in whole sentences. */
   _formatModelStatus({ phase, percent, kind } = {}) {
-    const kindLabel = { llm: this.host.t("language"), embed: this.host.t("embedding"), stt: this.host.t("speech-to-text"), tts: this.host.t("text-to-speech") }[kind] || this.host.t("AI");
+    const t = (text, vars) => this.host.t(text, vars), voice = kind === "stt" || kind === "tts";
     if (phase === "downloading") {
-      const pct = Number.isFinite(percent) ? ` (${Math.round(percent)}%)` : "";
-      return `${this.host.t("Downloading")} ${kindLabel} ${this.host.t("model, one-time setup")}${pct}…`;
+      return Number.isFinite(percent)
+        ? t(voice ? "Downloading the on-device voice, a one-time setup: {{percent}}%" : "Downloading the on-device AI, a one-time setup: {{percent}}%", { percent: Math.round(percent) })
+        : t(voice ? "Downloading the on-device voice, a one-time setup…" : "Downloading the on-device AI, a one-time setup…");
     }
-    if (phase === "loading_model") {
-      return `${this.host.t("Starting")} ${kindLabel} ${this.host.t("model")}…`;
-    }
-    return this.host.t("Preparing local AI model…");
+    if (phase === "loading_model") return t(voice ? "Starting the on-device voice…" : "Starting the on-device AI…");
+    return t("Preparing local AI model…");
+  }
+
+  /** Notes stored before they carried the model's name have it at the start of their English text. */
+  _qualityNote({ backendName, content = "" }) {
+    const name = backendName || /^(.+) is a lightweight on-device model\./u.exec(content)?.[1];
+    return name ? this.host.t("{{name}} is a small on-device model, so its answers may be less good than a larger one's. You can choose another in Settings › AI.", { name }) : content;
   }
 
   /** The turn's trace, rebuilt into tool groups split by the model's in-between
@@ -884,7 +889,7 @@ export class AgentMessageTimeline {
         return `<div class="aga-steer-inline"><i class="bi bi-people" aria-hidden="true"></i><span class="aga-steer-inline-label">${escapeHtml(this.host.t("Your helpers reported back"))}</span></div>`;
       }
       if (segment.type === "steer") {
-        return `<div class="aga-steer-inline"><i class="bi bi-signpost-split" aria-hidden="true"></i><span class="aga-steer-inline-label">${escapeHtml(this.host.t("You, while it worked"))}</span><span class="aga-steer-inline-text">${escapeHtml(segment.content)}</span></div>`;
+        return `<div class="aga-steer-inline"><i class="bi bi-signpost-split" aria-hidden="true"></i><span class="aga-steer-inline-label">${escapeHtml(this.host.t("You, while it worked"))}</span><span class="aga-steer-inline-text" data-i18n-skip>${escapeHtml(segment.content)}</span></div>`;
       }
       return `<div class="aga-trace-text">${this._renderMarkdown(segment.content)}</div>`;
     }).join("");
@@ -919,12 +924,12 @@ export class AgentMessageTimeline {
         return `<div class="aga-tool-row"><div class="aga-tool-row-header">
           <i class="bi bi-key aga-tool-icon"></i>
           <span class="aga-tool-name">${escapeHtml(use.account)}</span>
-          <span class="aga-tool-desc">${escapeHtml(use.origin)}</span>
+          <span class="aga-tool-desc" data-i18n-skip>${escapeHtml(use.origin)}</span>
           <time datetime="${date.toISOString()}">${escapeHtml(date.toLocaleString())}</time>
           <span class="aga-tool-status-badge">${escapeHtml(Object.hasOwn(labels, use.outcome) ? labels[use.outcome] : this.host.t("Failed"))}</span>
         </div></div>`;
       }
-      const statusLabel = outcome.toUpperCase();
+      const statusLabel = this._outcomeWord(outcome);
       const statusCls = `aga-tool-status-badge ${outcome}`;
 
       const argsStr = entry.args ? (typeof entry.args === "object" ? JSON.stringify(entry.args, null, 2) : String(entry.args)) : "";
@@ -932,10 +937,10 @@ export class AgentMessageTimeline {
       const whyStr = this._permissionWhy(entry.permission);
 
       return `<div class="aga-tool-row${isExpanded ? " expanded" : ""}">
-        <div class="aga-tool-row-header" data-tool-key="${escapeHtml(key)}" title="${escapeHtml(entry.description || entry.toolName)}">
+        <div class="aga-tool-row-header" role="button" tabindex="0" aria-expanded="${isExpanded}" data-tool-key="${escapeHtml(key)}" title="${escapeHtml(entry.description || entry.toolName)}">
           <i class="bi ${icon} aga-tool-icon"></i>
           <span class="aga-tool-name">${escapeHtml(entry.toolName)}</span>
-          ${entry.description ? `<span class="aga-tool-desc">${escapeHtml(entry.description)}</span>` : ""}
+          ${entry.description ? `<span class="aga-tool-desc" data-i18n-skip>${escapeHtml(entry.description)}</span>` : ""}
           ${this._riskTag(entry)}
           <span class="${escapeHtml(statusCls)}">${escapeHtml(statusLabel)}</span>
           <i class="bi bi-chevron-${isExpanded ? "up" : "down"}" style="font-size:calc(var(--os-text-base) * 0.714);margin-inline-start:4px;color:var(--bs-secondary-color);"></i>
@@ -949,7 +954,7 @@ export class AgentMessageTimeline {
     }).join("");
 
     return `<div class="aga-tool-group${isGroupOpen ? " open" : ""}">
-      <div class="aga-tool-group-header" data-tool-group-key="${escapeHtml(groupKey)}">
+      <div class="aga-tool-group-header" role="button" tabindex="0" aria-expanded="${isGroupOpen}" data-tool-group-key="${escapeHtml(groupKey)}">
         <i class="bi bi-chevron-right aga-tool-group-chevron"></i>
         <span class="aga-tool-group-dot ${dotCls}"></span>
         <span class="aga-tool-group-summary">${escapeHtml(summary.head)}${summary.detail ? `<span class="aga-tool-group-detail">${escapeHtml(summary.detail)}</span>` : ""}</span>
@@ -958,6 +963,14 @@ export class AgentMessageTimeline {
         ${rows}
       </div>
     </div>`;
+  }
+
+  /** How a step ended, each a literal key for the translation check. */
+  _outcomeWord(outcome) {
+    const t = (text) => this.host.t(text);
+    const words = { running: t("Running"), executed: t("Done"), success: t("Done"), generated: t("Done"), failed: t("Failed"), refused: t("Refused"),
+      denied: t("Denied"), blocked: t("Blocked"), skipped: t("Skipped"), interrupted: t("Interrupted"), withdrawn: t("Withdrawn") };
+    return Object.hasOwn(words, outcome) ? words[outcome] : outcome;
   }
 
   _skippedOf(msg) {
@@ -969,7 +982,7 @@ export class AgentMessageTimeline {
     const skipped = this._skippedOf(msg);
     if (!skipped.length) return "";
     const t = (text, vars) => this.host.t(text, vars);
-    const items = skipped.map((s) => `<li>${escapeHtml(s.description || s.toolName)}</li>`).join("");
+    const items = skipped.map((s) => `<li data-i18n-skip>${escapeHtml(s.description || s.toolName)}</li>`).join("");
     return `<div class="aga-skipped" role="group" aria-label="${escapeHtml(t("Skipped actions"))}">
       <div class="aga-skipped-title"><i class="bi bi-hourglass-bottom"></i> ${escapeHtml(skipped.length === 1 ? t("Skipped 1 action: no response in time") : t("Skipped {{count}} actions: no response in time", { count: skipped.length }))}</div>
       <ul>${items}</ul>
@@ -994,6 +1007,7 @@ export class AgentMessageTimeline {
     }
     if (permission.source === "unsandboxed") return t("Runs outside the sandbox, so it asks you first");
     if (permission.privateRead) return privateReadWords(permission.privateRead, t);
+    if (permission.approves) return workflowReadWords(permission.approves, t);
     if (permission.rule) {
       const vars = { kind: permission.rule.kind, pattern: permission.rule.pattern };
       return permission.decision === "allow" ? t("Allowed by your profile rule {{kind}} “{{pattern}}”", vars)
@@ -1013,13 +1027,19 @@ export class AgentMessageTimeline {
   _renderMarkdown(content) {
     const t = (key, values) => this.host.t(key, values);
     return String(content || "").split(/<think>([\s\S]*?)(?:<\/think>|$)/giu).map((part, i) => {
-      if (i % 2 === 0) return part.trim() ? renderUntrusted(part, { t }) : "";
+      if (i % 2 === 0) return part.trim() ? `<div class="aga-said" data-i18n-skip>${renderUntrusted(part, { t })}</div>` : "";
       if (!part.trim()) return "";
       return `<details class="aga-thought-fold">
         <summary><i class="bi bi-lightbulb-fill"></i> <span>${escapeHtml(t("Thought Process"))}</span><i class="bi bi-chevron-down fold-chevron"></i></summary>
-        <div class="aga-thought-content">${escapeHtml(part.trim()).replace(/\n/g, "<br>")}</div>
+        <div class="aga-thought-content" data-i18n-skip>${escapeHtml(part.trim()).replace(/\n/g, "<br>")}</div>
       </details>`;
     }).join("") || "<p></p>";
+  }
+
+  /** The reason is for the log; the person reads that it didn't work. */
+  _didNotWork(what, err) {
+    this.host.log?.warn?.(what, { error: err?.message });
+    this.host.notify?.(this.host.t("That didn't work."));
   }
 
   async _copyMessage(msg, btn) {
@@ -1029,7 +1049,7 @@ export class AgentMessageTimeline {
       icon.className = "bi bi-check2";
       setTimeout(() => { icon.className = "bi bi-clipboard"; }, 1200);
     } catch (err) {
-      this.host.log?.warn?.("Failed to copy message to clipboard", err);
+      this._didNotWork("The reply was not copied", err);
     }
   }
 
@@ -1065,7 +1085,7 @@ export class AgentMessageTimeline {
       if (toolName === "run_privileged") argsHtml = `${msg.approval.descriptionUnchecked ? `<p class="aga-approval-note is-unchecked" role="alert">${escapeHtml(this.host.t(UNCHECKED_DESCRIPTION))}</p>` : ""}<details${msg.approval.descriptionUnchecked ? " open" : ""}><summary>${escapeHtml(this.host.t("Show script"))}</summary><pre class="aga-tool-detail-body">${escapeHtml(msg.approval.formattedInput || argsStr)}</pre></details>`;
     }
 
-    desc.innerHTML = `<div style="font-size:calc(var(--os-text-base) * 0.893);color:var(--bs-body-color);line-height:1.45;margin-bottom:6px;">${escapeHtml(msg.approval?.description || "")}</div>${msg.approval?.filesChanged ? `<p class="aga-approval-note is-unchecked" role="alert">${escapeHtml(this.host.t(FILES_CHANGED))}</p>` : ""}${argsHtml}`;
+    desc.innerHTML = `<div style="font-size:calc(var(--os-text-base) * 0.893);color:var(--bs-body-color);line-height:1.45;margin-bottom:6px;" data-i18n-skip>${escapeHtml(msg.approval?.description || "")}</div>${msg.approval?.filesChanged ? `<p class="aga-approval-note is-unchecked" role="alert">${escapeHtml(this.host.t(FILES_CHANGED))}</p>` : ""}${argsHtml}`;
 
     card.querySelector(".aga-approval-resolved, .aga-approval-actions")?.remove();
     if (msg.resolved) {

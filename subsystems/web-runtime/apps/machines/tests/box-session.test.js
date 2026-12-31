@@ -95,3 +95,12 @@ test("a folder grant is refused when the folder resolver names no Desktop, inste
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("a slow computer has time to start a Box's desktop services, and systemd gives up before we do", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const read = file => readFile(new URL(file, import.meta.url), "utf8");
+  const unit = Number(/^TimeoutStartSec=(\d+)$/m.exec(await read("../../../../../mkosi.extra/usr/lib/systemd/user/appmage-box-session@.service"))[1]);
+  const wait = Number(/SESSION_START_MS = ([\d_]+)/.exec(await read("../src/server/services/machines/boxes/LinuxBox.js"))?.[1].replaceAll("_", "")) / 1000;
+  assert.ok(unit >= 30, "10 s were too few");
+  assert.ok(wait > unit && wait < 60, "the launcher's own request ends after 60 s");
+});

@@ -10,6 +10,7 @@ ConditionPathExistsGlob=/var/lib/systemd/home/*.identity
 
 [Service]
 Type=oneshot
+UMask=0077
 RemainAfterExit=yes
 ExecStart=/usr/lib/appmage/appmage-account-identity-upgrade
 

@@ -2,7 +2,7 @@
 // found, and the right ways are not.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { check, HELPERS, INHERITS } from "../check-child-environment.mjs";
+import { check, HELPERS, INHERITS, PERSON_SHELLS } from "../check-child-environment.mjs";
 
 const spawner = 'import { spawn } from "node:child_process";\n';
 const kinds = (code, options) => check(spawner + code, options).map((f) => f.kind);
@@ -45,6 +45,13 @@ test("the shared helper, single values and paths are fine", () => {
   assert.deepEqual(kinds("const env = { ...process.env };", { file: HELPERS[0] }), []);
 });
 
+test("a shell for a person gets a person's environment, not the one of our helpers", () => {
+  for (const file of PERSON_SHELLS) {
+    assert.deepEqual(kinds('spawn("a", [], { env: childEnvironment(env) });', { file }), ["person"]);
+    assert.deepEqual(kinds('spawn("a", [], { env: personEnvironment(env) });', { file }), []);
+  }
+});
+
 test("a program started without env is found under every name the starter has", () => {
   for (const code of [
     'spawn("ffmpeg", ["-i", file]);',
@@ -68,4 +75,10 @@ test("a listed helper, a system question and a method of the same name need no e
     'spawn(file, args, { env: childEnvironment() });',
     "const found = /x/u.exec(text); terminal.spawn(command);",
   ]) assert.deepEqual(kinds(code), [], code);
+});
+
+test("a path through the server's own /proc/<pid> is found: a release image closes it to the programs it starts", () => {
+  for (const code of ["spawn('ls', [], { env: childEnvironment(), cwd: `/proc/${process.pid}/fd/3` });", "const cwd = '/proc/' + process.pid + '/fd/3';", "const at = path.join('/proc', String(process.pid), 'fd');"])
+    assert.deepEqual(kinds(code), ["proc"], code);
+  for (const code of ["const at = `/proc/self/fd/${handle.fd}`;", "const stat = `/proc/${pid}/stat`;", "const own = `/proc/${child.pid}/stat`;", "const part = `${file}.${process.pid}.part`;"]) assert.deepEqual(kinds(code), [], code);
 });

@@ -4,11 +4,11 @@
   "operationInventory": {
     "status": "reviewed",
     "scope": "all-user-visible-jobs",
-    "sourceDigest": "sha256:f9872d9189e2355d1d3b88eec92789a61482005f59dd5cc566a259a2e70a51c9",
+    "sourceDigest": "sha256:c65348fe07c4193581180ea4a4da11e0d7849b2907dcd5fec1a82a33e105ba45",
     "reviewedSources": [
       {
         "path": "subsystems/web-runtime/apps/open-with/src/client/OpenWithModel.js",
-        "digest": "sha256:11650e5198e5856fcddc07ae43261292cc40b63826347d59ddc450042e415f8d"
+        "digest": "sha256:63909e1d2064cbe23e8577ef7fe76626ff509c91fc87b19e3441a0c8533a5c1e"
       }
     ],
     "jobs": [
@@ -23,7 +23,7 @@
           "kind": "semantic-state",
           "reference": "open-with.app.select"
         },
-        "permission": "read",
+        "permission": "local-write",
         "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
       },
       {
@@ -37,7 +37,7 @@
           "kind": "semantic-state",
           "reference": "open-with.other-apps.toggle"
         },
-        "permission": "read",
+        "permission": "local-write",
         "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
       },
       {
@@ -51,7 +51,7 @@
           "kind": "semantic-state",
           "reference": "open-with.always-use.set"
         },
-        "permission": "read",
+        "permission": "local-write",
         "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
       },
       {
@@ -79,7 +79,21 @@
           "kind": "rpc",
           "reference": "DesktopWindowRpc.listWindows"
         },
-        "permission": "read",
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
+      },
+      {
+        "id": "show-offered-application",
+        "summary": "show the application offered for a file that nothing here opens in App Center",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "open-with.app.get"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
         "test": "subsystems/web-runtime/apps/open-with/tests/open-with-agent-control.test.js"
       }
     ],
@@ -118,7 +132,8 @@
           "toggle-other-applications",
           "set-default-preference",
           "submit-file",
-          "cancel-chooser"
+          "cancel-chooser",
+          "show-offered-application"
         ]
       },
       {
@@ -149,7 +164,70 @@
           "toggle-other-applications",
           "set-default-preference",
           "submit-file",
-          "cancel-chooser"
+          "cancel-chooser",
+          "show-offered-application"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.OpenWith"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "cleanup"
+        ],
+        "jobs": [
+          "set-default-preference",
+          "cancel-chooser",
+          "show-offered-application"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "open-with/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/open-with/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "semantic",
+          "verification"
+        ],
+        "jobs": [
+          "select-application",
+          "toggle-other-applications",
+          "set-default-preference",
+          "submit-file",
+          "cancel-chooser",
+          "show-offered-application"
         ]
       }
     ]

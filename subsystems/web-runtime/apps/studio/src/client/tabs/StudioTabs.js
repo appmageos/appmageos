@@ -2,7 +2,8 @@
 // project is open, and which tab a command acts on. No DOM: OsStudioApp draws the strip from it, and the
 // tests drive it directly.
 
-export const MODES = ["story", "edit", "media", "review", "export"];
+// The modes that are built. Story and Review (UI spec §2) join the list when a person can work in them.
+export const MODES = ["edit", "media", "export"];
 export const DEFAULT_MODE = "edit";
 const STATE_VERSION = 1;
 

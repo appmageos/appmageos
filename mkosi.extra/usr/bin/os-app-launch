@@ -5,8 +5,8 @@
 
 xdg-open, the file chooser's portal and native programs start an app by its desktop entry. This asks the person's
 session server to open it, as the launcher does, with the person's own rights and without a shell. The Browser takes
-http, https and file addresses; every other app takes files and folders on this computer. Mail, Phone and Chat open for
-a link of their kind, without its address.
+http, https and file addresses; every other app takes files and folders on this computer. A link of an app's own kind
+(mailto:, tel:, ...) goes to openUrl, where the session checks every field of it first.
 
 Exit codes: 0 opened, 1 the session could not open it, 2 the request was refused before it was sent.
 """
@@ -21,11 +21,11 @@ from urllib.parse import unquote, urlsplit
 
 OS_CFG = "/usr/bin/os-cfg"
 BROWSER = "org.appmage.Browser"
-# xdg-open hands the address on even where the entry takes none.
+# The links an app's entry claims.
 LINKS = {
     "org.appmage.Mail": ("mailto",),
     "org.appmage.Phone": ("tel", "sip", "sips"),
-    "org.appmage.Chat": ("whatsapp", "tg", "signal"),
+    "org.appmage.Chat": ("whatsapp",),
 }
 MOST_ITEMS = 20  # one entry can be given a whole selection
 SECONDS = 30
@@ -36,7 +36,7 @@ class Refused(Exception):
 
 
 def request(app, item):
-    """What DesktopAppRegistryRpc.launchApp is asked for one address or file."""
+    """(method of DesktopAppRegistryRpc, what it is asked) for one address or file."""
     if "\0" in item or len(item) > 8192:
         raise Refused("this address can't be opened")
     scheme = re.match(r"([A-Za-z][A-Za-z0-9+.-]*):", item)
@@ -45,9 +45,9 @@ def request(app, item):
             raise Refused(f"{app} opens files, not web addresses")
         if not urlsplit(item).hostname:
             raise Refused("this web address has no site in it")
-        return {"id": app, "url": item, "startupIntent": "new"}
+        return "launchApp", {"id": app, "url": item, "startupIntent": "new"}
     if scheme and scheme[1].lower() in LINKS.get(app, ()):
-        return {"id": app}
+        return "openUrl", {"url": item}
     if scheme and scheme[1].lower() == "file":
         parts = urlsplit(item)
         if parts.netloc not in ("", "localhost") or not parts.path.startswith("/"):
@@ -60,16 +60,16 @@ def request(app, item):
     if "\0" in file or not os.path.exists(file):
         raise Refused("this file doesn't exist")
     if app == BROWSER:  # it opens addresses only
-        return {"id": app, "url": pathlib.Path(file).as_uri(), "startupIntent": "new"}
-    return {"id": app, "filePath": file}
+        return "launchApp", {"id": app, "url": pathlib.Path(file).as_uri(), "startupIntent": "new"}
+    return "launchApp", {"id": app, "filePath": file}
 
 
-def open_app(params):
+def open_app(method, params):
     try:
         encoded = base64.urlsafe_b64encode(json.dumps(params).encode()).decode()
     except UnicodeEncodeError:
         raise Refused("this file's name can't be read") from None
-    call = subprocess.run([OS_CFG, "rpc", "call", "DesktopAppRegistryRpc.launchApp", "--params-base64", encoded],
+    call = subprocess.run([OS_CFG, "rpc", "call", f"DesktopAppRegistryRpc.{method}", "--params-base64", encoded],
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=SECONDS, check=False)
     return call.returncode == 0
 
@@ -82,8 +82,8 @@ def main(argv):
     try:
         if len(items) > MOST_ITEMS:
             raise Refused(f"at most {MOST_ITEMS} files can be opened at once")
-        requests = [request(app, item) for item in items] or [{"id": app}]
-        opened = [open_app(params) for params in requests]
+        requests = [request(app, item) for item in items] or [("launchApp", {"id": app})]
+        opened = [open_app(*one) for one in requests]
     except (Refused, ValueError) as error:
         print(f"os-app-launch: {error}", file=sys.stderr)
         return 2

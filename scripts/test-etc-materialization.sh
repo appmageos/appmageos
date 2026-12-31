@@ -53,6 +53,11 @@ grep -Fq '/etc/systemd/user/graphical-session.target.wants/appmage-desktop-shell
 install -d "$test_root/etc/pam.d" "$test_root/etc/ssh" "$test_root/etc/greetd" "$test_root/etc/systemd/user/graphical-session.target.wants" "$test_root/usr/lib/appmage" "$test_root/var/lib/appmage"
 install -m0644 "$repo_root/mkosi.extra/usr/lib/appmage/etc-preserve-patterns.json" "$test_root/usr/lib/appmage/etc-preserve-patterns.json"
 printf 'root:x:0:0:root:/root:/bin/bash\n' > "$test_root/etc/passwd"
+if "$repo_root/scripts/generate-etc-factory.py" "$test_root" 2>/dev/null; then
+  echo "an image without the linker's cache was accepted" >&2
+  exit 1
+fi
+printf 'cache\n' > "$test_root/etc/ld.so.cache"
 printf 'machine-one\n' > "$test_root/etc/hostname"
 printf 'auth required pam_v1.so\n' > "$test_root/etc/pam.d/appmage-remote"
 printf 'host-key\n' > "$test_root/etc/ssh/ssh_host_ed25519_key"
@@ -75,7 +80,7 @@ fi
 # to root, so an unprivileged host cannot apply the resulting ownership. Do not
 # relax the materializer for that fixture. The Just recipe owns the container.
 etc_sync_crate="$repo_root/subsystems/web-runtime/etc-sync"
-(cd "$etc_sync_crate" && cargo build --release --quiet)
+(cd "$etc_sync_crate" && cargo build --release --locked --quiet)
 install -m0755 "$etc_sync_crate/target/release/appmage-etc-sync" "$test_root/usr/lib/appmage/appmage-etc-sync"
 if grep -Fq 'root.join("run/' "$etc_sync_crate/src/main.rs"; then
   echo "materializer lock depends on host /run before switch-root" >&2
@@ -89,6 +94,8 @@ install -d "$test_root/etc"
 grep -Fx 'machine-one' "$test_root/etc/hostname" >/dev/null
 grep -Fx 'root:x:0:0:root:/root:/bin/bash' "$test_root/etc/passwd" >/dev/null
 grep -Fx 'auth required pam_v1.so' "$test_root/etc/pam.d/appmage-remote" >/dev/null
+# systemd's ConditionNeedsUpdate=/etc is false: ldconfig and sysusers don't run at each start of a live drive.
+test ! "$test_root/usr" -nt "$test_root/etc/.updated"
 
 printf 'machine-custom\n' > "$test_root/etc/hostname"
 printf 'root:changed:0:0:root:/root:/bin/bash\n' > "$test_root/etc/passwd"

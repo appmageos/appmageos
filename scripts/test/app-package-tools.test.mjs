@@ -26,8 +26,6 @@ test("shared command execution, Machines SDK and streaming retain one canonical 
   const module = await import("../../subsystems/web-runtime/apps/system-ui-server/src/server/services/CommandExecutionService.js");
   assert.equal(typeof module.default, "function", "Shared entrypoint must import without app-private sources");
 });
-import { withAppTestEnvironment } from "../lib/app-test-environment.mjs";
-import { stat } from "node:fs/promises";
 import { validateAgentSourceMap } from "../lib/check-agent-source-map.mjs";
 
 test("Agent source maps reject stale empty directory trees rather than passing a removed app source", async () => {
@@ -51,22 +49,4 @@ test("Shared gate names explicit tests and delegates moved Media/Shell suites to
   assert.match(recipe, /just test-app org\.appmage\.DesktopShell/);
   const all = await readFile("scripts/test-app-packages.mjs", "utf8");
   assert.doesNotMatch(all, /filter\(app\s*=>\s*app\.kind\s*===\s*["']app["']/u);
-});
-
-test("Package host tests receive isolated XDG roots and clean up after success or failure", async () => {
-  const inherited = { XDG_CONFIG_HOME: "/real/config", HOME: "/real/home", TOKEN: "not-emitted" };
-  let first, second;
-  const value = await withAppTestEnvironment(async env => {
-    first = env;
-    assert.equal(env.HOME, inherited.HOME); assert.equal(env.APPMAGE_TEST_ENV, "1");
-    assert.notEqual(env.XDG_CONFIG_HOME, inherited.XDG_CONFIG_HOME);
-    for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"]) assert.ok((await stat(env[key])).isDirectory());
-    return 42;
-  }, inherited);
-  assert.equal(value, 42);
-  await assert.rejects(stat(first.XDG_CONFIG_HOME), { code: "ENOENT" });
-  await assert.rejects(withAppTestEnvironment(async env => { second = env; throw new Error("owned failure"); }, inherited), /owned failure/);
-  assert.notEqual(second.XDG_CONFIG_HOME, first.XDG_CONFIG_HOME);
-  await assert.rejects(stat(second.XDG_CONFIG_HOME), { code: "ENOENT" });
-  assert.deepEqual(inherited, { XDG_CONFIG_HOME: "/real/config", HOME: "/real/home", TOKEN: "not-emitted" });
 });

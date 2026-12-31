@@ -3,7 +3,7 @@ title: Developer Quickstart
 description: Prepare a host with bootstrap, run the checks, and start the AppMageOS development VM.
 guide: developer
 version: 0.3.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -14,7 +14,8 @@ AppMageOS development targets an Arch-based image, but the supported host workfl
 ## Prerequisites
 
 - An x86_64 Linux host: Ubuntu 24.04+ / Debian 13+, Fedora 41+ or Arch Linux, with hardware
-  virtualization (KVM) for the dev VM.
+  virtualization (KVM) for the dev VM. On AppMageOS itself: the
+  [development container](../building/develop-on-appmageos.md).
 - About 60 GB free disk, 8 GB RAM (16 GB recommended), and `sudo` for installing host packages.
 
 Prepare a fresh clone once. The script is idempotent and asks for `sudo` only to install packages:

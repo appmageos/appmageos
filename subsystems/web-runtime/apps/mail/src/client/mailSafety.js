@@ -61,3 +61,6 @@ export function safeMimeType(type) {
   const value = String(type || "").trim().toLowerCase();
   return /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/u.test(value) ? value : "application/octet-stream";
 }
+
+/** Written text as the editor holds it: blank lines separate paragraphs. */
+export const textHtml = (text) => String(text).split(/\n{2,}/u).map((p) => `<p>${esc(p).replace(/\n/gu, "<br>")}</p>`).join("");

@@ -3,7 +3,7 @@ title: Date & Time Settings
 description: Timezone selection, 12h/24h format, and NTP network time synchronization.
 guide: user
 version: 0.1.0
-last_updated: 2026-12-16
+last_updated: 2026-12-25
 maturity: preview
 ---
 
@@ -19,7 +19,13 @@ Open **Settings → Date & Time**.
 
 ## Controls
 
-- **Automatic NTP Sync**: Enable automatic network time synchronization via NTP servers.
+- **Automatic Network Time**: the clock follows the time servers on the internet. It is the clock of
+  everyone on this computer, so an administrator has to approve turning it on or off. The switch always
+  shows what the computer does.
+- **Set the date and time**: shown only while automatic network time is off. Choose the date and time
+  in this computer's time zone and press **Set**. It is the clock of everyone on this computer, so an
+  administrator has to approve it. All open approvals end with it: the next protected change asks
+  again.
 - **System Timezone**: one line with the place, its local time and UTC offset ("India — Kolkata ·
   5:32 PM (UTC+5:30)") and **Change**. Change opens one search field: type a city, a country (all
   its time zones), a familiar city that is not a zone name ("Bengaluru", "San Francisco") or an
@@ -35,12 +41,10 @@ Open **Settings → Date & Time**.
 
 ## What a change does
 
-Each change (a time zone picked from the list, network time, the clock format, a world clock) is
-saved at once, with no password: the time zone is the computer's, and whoever is at it may set
+Each change (a time zone picked from the list, the clock format, a world clock) is
+saved at once, with no password (network time and the clock itself need an administrator): the time zone is the computer's, and whoever is at it may set
 it (a remote session needs an administrator, set up by the system's rules). Settings saves the format choices and
-asks the system time service (systemd-timedated) to set the time zone and network time, then reads
-the system's own values back. If the system did not take the time zone or the network-time choice
-(for example the account may not change system time, or network time is not available on this
-computer), the change fails with a message saying so;
+asks the system time service (systemd-timedated) to set the time zone, then reads
+the system's own value back. If the system did not take it, the change fails with a message saying so;
 it never reports success for a change the system did not make. The page then shows the system's
-real values.
+real values. If the values can't be read back, the page says that too.

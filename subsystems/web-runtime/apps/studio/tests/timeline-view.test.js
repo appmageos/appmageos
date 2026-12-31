@@ -232,11 +232,11 @@ describe("filmstrip sprites and waveform peaks", () => {
 });
 
 describe("parity: every timeline gesture is a Studio command", () => {
-  test("the view's actions are seek, select and zoom, and Studio runs each as its command", async () => {
+  test("the view's actions are edit, seek, select and zoom, and Studio runs each as its command", async () => {
     const view = await readFile(new URL("../src/client/timeline/TimelineView.js", import.meta.url), "utf8");
     const studio = (await readFile(new URL("../src/client/components/OsStudioApp.js", import.meta.url), "utf8")) + (await readFile(new URL("../src/client/tabs/ProjectTab.js", import.meta.url), "utf8"));
     const acts = new Set([...view.matchAll(/run\("([a-z]+)"/g)].map(m => m[1]));
-    expect([...acts].sort()).toEqual(["seek", "select", "zoom"]); // and run(edit.id) / run(g.id) from gestures.js below
+    expect([...acts].sort()).toEqual(["edit", "seek", "select", "zoom"]); // edit: the toolbar's buttons (gestures.js buttonEdits); and run(edit.id) / run(g.id) from gestures.js below
     expect(studio).toMatch(/seek: \(\{ t \}\) => run\(app\.seekPreview, \{ t \}\)/);
     expect(studio).toMatch(/select: input => run\(app\.selectTimeline, input\)/);
     expect(studio).toMatch(/zoom: input => run\(app\.zoomTimeline, input\)/);
@@ -245,7 +245,7 @@ describe("parity: every timeline gesture is a Studio command", () => {
     expect(view).not.toMatch(/Read-only/);
     expect(view).toMatch(/this\.run\(edit\.id, edit\.input\)/);
     expect(view).toMatch(/this\.run\(g\.id, g\.input\)/);
-    expect(studio).toMatch(/edit: input => said\(run\(app\.editTimeline, input\)\)/);
+    expect(studio).toMatch(/edit: input => said\(run\(app\.editTimeline, input\), input\)/);
     expect(studio).toMatch(/undo: \(\) => said\(run\(app\.undoEdit, \{\}\)\)/);
     expect(studio).toMatch(/redo: \(\) => said\(run\(app\.redoEdit, \{\}\)\)/);
     for (const id of ["studio.timeline.edit", "studio.edit.undo", "studio.edit.redo"]) expect(studio).toContain(`id: "${id}"`);

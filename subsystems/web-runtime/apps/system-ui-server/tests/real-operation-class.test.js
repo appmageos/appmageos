@@ -41,7 +41,11 @@ const CASES = {
   "UiControllerRpc.executeSemantic": [
     [{ target: { appId: TERMINAL }, operation: { kind: "command", id: "terminal.input.send", value: { text: "true", enter: true } } }, typed],
     [{ target: { appId: "org.appmage.TextEditor" }, operation: { kind: "command", id: "text-editor.terminal.send-input", value: { text: "true" } } }, newShell],
-    [{ target: { appId: "org.appmage.Calculator" }, operation: { kind: "command", id: "calculator.history.clear" } }, app("org.appmage.Calculator", "calculator.history.clear")]],
+    [{ target: { appId: "org.appmage.Calculator" }, operation: { kind: "command", id: "calculator.history.clear" } }, app("org.appmage.Calculator", "calculator.history.clear")],
+    // The target names no app: the strictest command of that name.
+    ...[{ controllerInstanceId: "c1", generation: 1 }, { surface: "shell:system_overlay" }, { surface: `app:${TERMINAL}` }].map((target) => [{ target, operation: { kind: "command", id: "terminal.input.send", value: { text: "true", enter: true } } }, typed]),
+    [{ target: { surface: "shell:system_overlay" }, operation: { kind: "command", id: "screenshot.delete", value: {} } }, app("org.appmage.Screenshot", "screenshot.delete", {})],
+    [{ target: { controllerInstanceId: "c1" }, operation: { kind: "command", id: "sample.unknown" } }, "outward"]],
   "UiControllerRpc.runBatch": [
     [{ surface: `app:${TERMINAL}`, steps: [{ action: "semantic", kind: "command", id: "terminal.input.send", value: { text: "true" } }] }, typed],
     [{ surface: "desktop", steps: [{ action: "eval", code: "return 1" }] }, newShell]],
@@ -111,6 +115,19 @@ test("a wrapped operation has the class of the direct call: every wrapper, route
     }
   }
   assert.ok(compared > 1000, `${compared} comparisons`);
+});
+
+test("os-cfg ui act has the class of the command it runs", async () => {
+  const loop = newLoop();
+  await loop.openTrail("t", { userText: "hello" });
+  for (const target of [{ appId: TERMINAL }, { surface: "shell:system_overlay" }, { app: "org.appmage.Calculator" }]) for (const verb of ["act", "semantic"]) {
+    const command = `os-cfg ui ${verb} ${quote(JSON.stringify({ ...target, controllerInstanceId: "c1", generation: 1 }))} command terminal.input.send --value=${quote(JSON.stringify({ text: "true", enter: true }))}`;
+    const risk = await loop._riskClass("run_shell_command", { command }, {});
+    const own = await loop._riskClass(...typed, {});
+    assert.deepEqual([risk.risk, risk.runsCode], [own.risk, true], command);
+  }
+  const zoom = await loop._riskClass("run_shell_command", { command: `os-cfg ui act ${quote(JSON.stringify({ appId: "org.appmage.Calculator", controllerInstanceId: "c1", generation: 1 }))} command calculator.angle.set` }, {});
+  assert.ok(!zoom.runsCode);
 });
 
 test("an operation that only opens or shows something is not made stricter", async () => {

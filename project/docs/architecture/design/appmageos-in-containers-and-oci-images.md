@@ -9,7 +9,7 @@ created: 2026-12-17T05:19:41.049Z
 updated: 2026-12-17T06:30:00.000Z
 tags: [containers, oci, podman, docker, incus, nspawn, kubernetes, wsl, remote-desktop, gpu]
 links: []
-last_updated: 2026-12-19
+last_updated: 2026-12-25
 maturity: planned
 document_stage: draft
 ---
@@ -479,6 +479,15 @@ One switch, detected, never configured by hand:
   installer, disk/encryption/update-slot UI and power actions that make no
   sense, and shows container equivalents.
 
+**Built for 0.4:** these units have `ConditionVirtualization=!container`, checked by
+`scripts/check-package-profiles.sh`: systemd-firstboot, greetd, iwd, bluetooth, upower,
+power-profiles-daemon, podman (with its restart, auto-update and clean-up units), and our installer, live account
+and Incus display watcher. `systemd-machine-id-commit` does run: it keeps the machine ID, or every start of a
+container would be a first start again. On a computer or in a virtual machine nothing changes.
+
+Memory and processor figures: under Incus, `lxcfs` (part of the image) shows the container its own limits, so the
+panel is right without code of ours. Other container programs show the host's figures.
+
 ## 7. Subsystem inventory
 
 Classification: **works** as-is · **switch** needs a container-mode switch or
@@ -539,6 +548,49 @@ containers (with reason).
 ### 8.2 Start program: `appmage-container-init`
 
 Runs as PID 1 for milliseconds, then `exec /usr/lib/systemd/systemd`.
+
+**Built for 0.4** (`mkosi.extra/usr/lib/appmage/appmage-container-init`, in the one image that computers use too;
+nothing starts it there). It refuses to run anywhere but as the first program of a container, needs a writable
+`/var`, binds `/var/lib/appmage/etc` on `/etc`, runs `appmage-etc-sync --seed`, puts a mounted
+`/etc/resolv.conf`, `/etc/hosts` and `/etc/hostname` back over it, and marks the container as installed
+(`installedFrom: container`). The live system's account is locked, as the initrd does. Checked with systemd-nspawn on the 0.3.1 root: `running`, no failed unit. The steps
+below that it does not do yet: the shared entry point with the initrd (step 2), seeding an empty `/var`, and the
+render node group (step 4).
+
+**In Machines** (`own-images.js`, `IncusProvider.createInstance`): a system container made from our own image, and no other,
+gets this start program (`raw.lxc: lxc.init.cmd`) and `security.nesting`. The property `os: AppMageOS` alone proves
+nothing, because anyone can write it into an image. The image's fingerprint must also be in
+`/var/lib/appmage/own-container-images.json`; a record that anyone but root could have written is ignored. The
+container is made from that fingerprint, not from the image's name. Every `raw.*` setting and `security.privileged` from
+a request, a machine's record or an image is dropped for a container. Each such container has its own range of a million
+user IDs (`security.idmap.isolated`, `security.idmap.size`), shared with no other one of this kind; root's range
+holds 999 of them, because Incus leaves out the first 65,536 IDs. An ordinary container isn't isolated: it uses the start of the
+whole range and so shares IDs with some of these, which is why a host for trials has none. Limits for memory, processors and network are not
+set here: whoever asks for the container gives them.
+
+**Its picture.** A container has no screen that the host could show. On a host for trials it streams a private desktop of its
+own: [Try AppMageOS in the Cloud](../specs/cloud-try-compute-pool.md) §9.7. An ordinary container can't be shown this way.
+
+**The record of our own images** (Root1 `OwnImageRecord` and `OwnImageForget`, `appmage_dbus_server/own_images.py`). Root1
+is its only writer:
+
+- **A caller names a version, nothing else.** The machine agent may ask (`appmage-rootctl own-image-record 0.4.0`), or an
+  administrator. Root fetches `releases/<version>/container.json` and its signature from this computer's own portal,
+  checks it like every signed file ([Release engineering](../specs/release-engineering.md) §7.4.1) and records the
+  fingerprint in it. Root doesn't read the image: Incus computes the fingerprint from the content, so another image never
+  matches. The caller gets the two files' names, sizes and SHA-256 and downloads them itself.
+- **An older image is refused.** The highest release sequence ever recorded stays in the record. The two newest images stay
+  listed, and going back to the other one of them is possible; nothing older comes in, also after the newest was taken off.
+  The release the computer itself runs is a limit too, because a new host has no record yet. Images that the machine agent
+  imported itself (it marks them `appmage.own-container` in Incus) and that are no longer listed are deleted from Incus when a
+  new one comes, also when a corrected image has taken over the name. An image a person made stays, whatever it is called.
+- **The portal can't be reached:** nothing is recorded, and what was recorded stays. An image that is already here and on
+  the record is used without asking the portal.
+- **Taking an image off** (`own-image-forget <fingerprint>`, an administrator with the password): it never comes back; a
+  corrected build has another fingerprint. No new container is made from it as ours. **Containers that already run from it
+  go on running** with their settings, and can be stopped and removed; a trial's container can't be started again. Whoever takes an image off because it is unsafe
+  ends these containers too; on a host for trials that is draining the host.
+- **A damaged record** is not replaced by an empty one, because that would bring back what was taken off.
 
 1. Write `/run/appmage/container` (runtime name from `$container`, or detected).
 2. Call `appmage-root-setup --root / --var-mode auto` (the boot-path split's entry

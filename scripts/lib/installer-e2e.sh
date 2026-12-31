@@ -32,6 +32,10 @@
 set -uo pipefail
 
 IT_ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=vm-disks.sh
+source "$IT_ROOT_DIR/scripts/lib/vm-disks.sh"
+# What this run makes it may delete again; any other disk is kept under a new name (vm-disks.sh).
+export APPMAGE_VM_RUN_ID="${APPMAGE_VM_RUN_ID:-$$-$(date +%s)}"
 IT_ARTIFACT_ROOT="${IT_ARTIFACT_ROOT:-$IT_ROOT_DIR/dist/test-artifacts}"
 
 # All diagnostics go to stderr so a function's stdout stays clean for
@@ -417,20 +421,22 @@ lsblk -nrpso NAME,TYPE "$r" | awk "\$2==\"disk\"{print \$1}" | grep -qx "$d" && 
 }
 
 # it_boot_installer <name> --image-kind dev|release
-#                          [--blank-target 32G | --fixture <path>] [--keep-target] [--tpm]
+#                          [--blank-target 32G | --fixture <path> [--grow 56G]] [--keep-target] [--tpm]
+# --grow: this run's copy of the fixture is a disk of that size; the room is free space behind its partitions.
 # --keep-target: don't wipe the instance/target disk -- re-enter the
 # installer against the disk a previous install left behind (reinstall).
 # --tpm: the VM gets a virtual TPM 2.0 (swtpm, scripts/lib/vm-tpm.sh), for the
 # encrypted-install tests (TASK-910). The cold boot reuses the same TPM.
 it_boot_installer() {
   local name="$1"; shift
-  local kind="dev" blank="32G" fixture="" keep_target=false tpm_args=()
+  local kind="dev" blank="32G" fixture="" grow="" keep_target=false tpm_args=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --tpm) tpm_args=(--tpm); shift ;;
       --image-kind) kind="$2"; shift 2 ;;
       --blank-target) blank="$2"; shift 2 ;;
       --fixture) fixture="$2"; shift 2 ;;
+      --grow) grow="$2"; shift 2 ;;
       --keep-target) keep_target=true; shift ;;
       *) it_fail "it_boot_installer: unknown arg $1" ;;
     esac
@@ -452,7 +458,7 @@ it_boot_installer() {
     # strict bootindex. Regenerate the EFI vars so firmware boots the
     # removable medium again; the reinstall test re-seeds stale AppMageOS
     # entries itself (it_seed_stale_boot_entries) to exercise dedup.
-    rm -f "$IT_ROOT_DIR/.runtime/OVMF_VARS_${name}.fd"
+    vm_disk_clear "$IT_ROOT_DIR/.runtime/OVMF_VARS_${name}.fd" || it_fail "[$name] could not reset the EFI vars"
     ( cd "$IT_ROOT_DIR" && just instance start --name "$name" ) >/dev/null \
       || it_fail "[$name] could not restart the installer VM"
     it_wait_graphical "$name" 60 || it_fail "[$name] installer VM did not come back up"
@@ -468,17 +474,14 @@ it_boot_installer() {
   _it_set "$name" "tpm=${#tpm_args[@]}"
 
   it_log "[$name] tearing down any previous instance"
-  ( cd "$IT_ROOT_DIR" && just instance delete --name "$name" --force ) >/dev/null 2>&1 || true
-
-  local disk_dir="${APPMAGE_VM_DISK_DIR:-$IT_ROOT_DIR/.runtime/vm-disks}"
-  rm -f "$disk_dir/installer-target-${name}.qcow2" "$disk_dir/installer-target-fixture-${name}.qcow2"
+  vm_instance_clear "$IT_ROOT_DIR" "$name" || it_fail "[$name] an older disk is in the way"
 
   if [[ -n "$fixture" ]]; then
     [[ -f "$fixture" ]] || it_fail "fixture not found: $fixture"
-    export APPMAGE_INSTALLER_TARGET_FIXTURE="$(readlink -f "$fixture")"
+    export APPMAGE_INSTALLER_TARGET_FIXTURE="$(readlink -f "$fixture")" APPMAGE_VM_FIXTURE_SIZE="$grow"
     _it_set "$name" "target_kind=fixture"
   else
-    unset APPMAGE_INSTALLER_TARGET_FIXTURE || true
+    unset APPMAGE_INSTALLER_TARGET_FIXTURE APPMAGE_VM_FIXTURE_SIZE || true
     export APPMAGE_VM_INSTALLER_TARGET_SIZE="$blank"   # honoured by run-vm.sh if set; else 32G default
     _it_set "$name" "target_kind=blank"
   fi
@@ -494,6 +497,10 @@ it_boot_installer() {
   it_resolve_uid "$name"
   it_wait_installer_session "$name" || it_fail "[$name] installer session (uid $(_it_get "$name" uid)) never came up"
   it_log "[$name] installer VM up (session uid $(_it_get "$name" uid))"
+  if [[ -n "$fixture" && -n "$grow" ]]; then   # the partition table still ends where the smaller disk did
+    it_sh "$name" 'd=$(lsblk -dn -o PATH,SERIAL | awk "index(\$0,\"APPMAGE-INSTALLER-TA\"){print \$1; exit}"); [ -n "$d" ] && sgdisk -e "$d" >/dev/null && udevadm settle' \
+      || it_fail "[$name] the fixture's partition table could not be moved to the larger disk's end"
+  fi
 
   if [[ "$kind" == "dev" ]]; then
     it_deploy_installer_code "$name"
@@ -612,8 +619,16 @@ it_deploy_installer_code() {
     /usr/lib/appmage/appmage-installerd.py:mkosi.extra/usr/lib/appmage/appmage-installerd.py \
     /usr/lib/appmage/appmage_disk_protection.py:mkosi.extra/usr/lib/appmage/appmage_disk_protection.py \
     /usr/lib/appmage/appmage_install_progress.py:mkosi.extra/usr/lib/appmage/appmage_install_progress.py \
+    /usr/lib/appmage/appmage_keyboard.py:mkosi.extra/usr/lib/appmage/appmage_keyboard.py \
+    /usr/lib/appmage/appmage_manual_partitions.py:mkosi.extra/usr/lib/appmage/appmage_manual_partitions.py \
+    /usr/lib/appmage/appmage_other_systems.py:mkosi.extra/usr/lib/appmage/appmage_other_systems.py \
+    /usr/lib/appmage/appmage_drive_checks.py:mkosi.extra/usr/lib/appmage/appmage_drive_checks.py \
+    /usr/lib/appmage/appmage_modes.py:mkosi.extra/usr/lib/appmage/appmage_modes.py \
     /usr/lib/appmage/appmage_secureboot_keys.py:mkosi.extra/usr/lib/appmage/appmage_secureboot_keys.py \
     /usr/lib/appmage/appmage-installerctl:mkosi.extra/usr/lib/appmage/appmage-installerctl \
+    /usr/lib/appmage/appmage_dbus_server/homed_record.py:mkosi.extra/usr/lib/appmage/appmage_dbus_server/homed_record.py \
+    /usr/lib/appmage/appmage_dbus_server/polkit.py:mkosi.extra/usr/lib/appmage/appmage_dbus_server/polkit.py \
+    /usr/lib/appmage/appmage_dbus_server/recovery_key.py:mkosi.extra/usr/lib/appmage/appmage_dbus_server/recovery_key.py \
     /usr/lib/appmage/appmage_dbus_server/users.py:mkosi.extra/usr/lib/appmage/appmage_dbus_server/users.py \
     /usr/lib/systemd/system/appmage-installerd.service:mkosi.extra/usr/lib/systemd/system/appmage-installerd.service \
     /usr/share/polkit-1/rules.d/49-appmage-live-installer.rules:mkosi.extra/usr/share/polkit-1/rules.d/49-appmage-live-installer.rules
@@ -699,7 +714,7 @@ it_rpc() {
   uid="$(_it_get "$name" uid)"
   case "$json" in *\'*) it_fail "it_rpc: single quote in JSON payload is not supported" ;; esac
   script="$(mktemp "$IT_ROOT_DIR/.runtime/it-rpc-${name}.XXXXXX")"
-  printf '#!/bin/bash\nos-cfg rpc call InstallerRpc.%s '\''%s'\'' --uid %s\n' "$method" "$json" "$uid" > "$script"
+  printf '#!/bin/bash\nos-cfg rpc call InstallerRpc.%s '\''%s'\'' --uid %s --timeout 60000\n' "$method" "$json" "$uid" > "$script"
   ( cd "$IT_ROOT_DIR" && just write --instance "$name" "/tmp/$(basename "$script")" "$script" ) >/dev/null
   local out rc
   out="$( ( cd "$IT_ROOT_DIR" && just run --instance "$name" -- "bash /tmp/$(basename "$script")" ) )"; rc=$?
@@ -1061,8 +1076,8 @@ it_teardown() {
     return 0
   fi
   pkill -f "process=qemu-${name}-coldboot" 2>/dev/null || true
-  ( cd "$IT_ROOT_DIR" && just instance delete --name "$name" --force ) >/dev/null 2>&1 || true
-  rm -f "$IT_ROOT_DIR/.runtime/coldboot-usb-${name}.qcow2" "$(_it_state "$name")"
+  vm_instance_clear "$IT_ROOT_DIR" "$name" || it_warn "[$name] its files could not be cleared"
+  rm -f "$(_it_state "$name")"
   it_log "[$name] torn down"
 }
 

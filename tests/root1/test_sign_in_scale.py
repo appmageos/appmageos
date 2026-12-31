@@ -49,6 +49,12 @@ class Machine(unittest.TestCase):
     def keep(self, **scales): return scale.remember({k.replace("_", "-"): v for k, v in scales.items()}, self.state, self.drm)
     def greeter(self, wait=0): return scale.greeter_scales(self.state, self.drm, wait)
 
+    def test_the_greeter_runs_the_file_by_itself(self):
+        """start-login-shell starts it with -I: no other module of ours can be imported then."""
+        run = subprocess.run([sys.executable, "-I", str(APPMAGE / "appmage_sign_in_scale.py"), "--greeter-config",
+                              str(self.root / "out.ini"), "--base", str(BASE)], capture_output=True, text=True, timeout=30)
+        self.assertEqual((0, ""), (run.returncode, run.stderr))
+
 
 class RememberedScale(Machine):
     def test_the_kept_scale_is_used_for_that_screen(self):

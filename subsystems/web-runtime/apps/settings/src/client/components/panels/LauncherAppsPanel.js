@@ -1,3 +1,4 @@
+import { appName, appNameMark } from "@appmage/app-sdk/app-name";
 import { escapeHtml } from "@appmage/app-sdk";
 export default class LauncherAppsPanel {
   get log() {
@@ -15,7 +16,7 @@ export default class LauncherAppsPanel {
     this.allApps = [];
     this.hiddenApps = [];
     this.providers = [];
-    this.omniConfig = { providers: {}, searchHistoryEnabled: true, maxResults: 20 };
+    this.omniConfig = { providers: {}, maxResults: 20 };
   }
 
   t(key, replacements) {
@@ -29,34 +30,21 @@ export default class LauncherAppsPanel {
     this.shell = shell;
 
     // Fetch data in parallel
-    const [appsResult, launcherSettings, providersResult, omniSettings] = await Promise.all([
-      shell.rpc("DesktopAppRegistryRpc.listApps").catch(err => {
-        this.log.warn("Failed to list apps:", err);
-        return [];
-      }),
-      shell.rpc("OSConfigurationRpc.getSettings", { name: "desktop.launcher" }).catch(() => ({})),
-      shell.rpc("OmniSearchRpc.listProviders").catch(err => {
-        this.log.warn("Failed to list OmniSearch providers:", err);
-        return [];
-      }),
-      shell.rpc("OSConfigurationRpc.getSettings", { name: "omnisearch" }).catch(() => ({}))
+    // Not caught: the shell says the page couldn't be opened, rather than an empty list of apps or an invented one of
+    // search providers.
+    const [apps, providers, omniSettings] = await Promise.all([
+      shell.rpc("DesktopAppRegistryRpc.listApps"),
+      shell.rpc("OmniSearchRpc.listProviders"),
+      shell.rpc("OSConfigurationRpc.getSettings", { name: "omnisearch" })
     ]);
 
-    this.allApps = Array.isArray(appsResult) ? appsResult : [];
-    this.hiddenApps = Array.isArray(launcherSettings?.hiddenApps) ? launcherSettings.hiddenApps : [];
-    this.providers = Array.isArray(providersResult) && providersResult.length > 0 ? providersResult : [
-      { id: "apps", label: "Applications", icon: "bi-grid-fill", priority: 10, defaultEnabled: true },
-      { id: "settings", label: "Settings", icon: "bi-gear-fill", priority: 20, defaultEnabled: true },
-      { id: "contacts", label: "Contacts & People", icon: "bi-person-lines-fill", priority: 30, defaultEnabled: true },
-      { id: "files", label: "Files & Folders", icon: "bi-folder2-open", priority: 40, defaultEnabled: true },
-      { id: "system", label: "System Actions", icon: "bi-power", priority: 50, defaultEnabled: true },
-      { id: "commands", label: "Terminal Commands", icon: "bi-terminal-fill", priority: 60, defaultEnabled: true },
-      { id: "calculator", label: "Calculator", icon: "bi-calculator-fill", priority: 10, defaultEnabled: true },
-      { id: "units", label: "Units Converter", icon: "bi-arrow-left-right", priority: 15, defaultEnabled: true },
-      { id: "currency", label: "Currency Converter", icon: "bi-currency-exchange", priority: 16, defaultEnabled: true },
-      { id: "timezone", label: "World Clocks & Timezones", icon: "bi-clock-fill", priority: 17, defaultEnabled: true },
-      { id: "web", label: "Web Search", icon: "bi-globe", priority: 90, defaultEnabled: false }
-    ];
+    this.allApps = Array.isArray(apps) ? apps : [];
+    // The registry says which apps the launcher shows (its launcher-apps settings, with the shipped ones).
+    this.hiddenApps = this.allApps.filter((app) => app.visible === false).map((app) => app.id);
+    this.providers = Array.isArray(providers) ? providers : [];
+
+    // What was chosen before; a change below saves all of it again with the one difference.
+    this.omniConfig = { ...omniSettings, providers: { ...omniSettings?.providers }, maxResults: Number(omniSettings?.maxResults ?? omniSettings?.general?.maxResults) || 20 };
 
     const systemApps = [];
     const androidApps = [];
@@ -96,51 +84,25 @@ export default class LauncherAppsPanel {
               <div class="settings-accordion-icon"><i class="bi bi-search"></i></div>
               <div class="settings-accordion-info">
                 <h4 class="settings-accordion-title">${this.t("OmniSearch Engine & Configuration")}</h4>
-                <span class="settings-accordion-subtitle">${this.t("Instant universal search, sub-10ms targets, and result caps")}</span>
+                <span class="settings-accordion-subtitle">${this.t("How many results a search shows")}</span>
               </div>
             </div>
             <div class="settings-accordion-actions">
-              <span class="pa-badge pa-badge-connected" style="font-size: calc(var(--os-text-base) * 0.714);">
-                <span></span>&lt; 10ms ${this.t("Target")}
-              </span>
-              <label class="settings-switch" title="${this.t("Enable/Disable OmniSearch")}">
-                <input type="checkbox" id="omnisearch-master-toggle" ${this.omniConfig.enabled !== false ? "checked" : ""}>
-                <span></span>
-              </label>
               <i class="bi bi-chevron-down settings-accordion-chevron"></i>
             </div>
           </div>
           <div class="settings-accordion-body">
             <div class="settings-row" style="padding: 10px 16px; align-items: center; justify-content: space-between;">
               <div class="row-info" style="display: flex; flex-direction: column;">
-                <span class="row-label" style="font-weight: 600; font-size: var(--os-text-sm);">${this.t("Search History")}</span>
-                <span class="row-desc" style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${this.t("Save recent queries locally for quick autocomplete suggestions.")}</span>
-              </div>
-              <label class="settings-switch">
-                <input type="checkbox" id="omnisearch-history-toggle" ${this.omniConfig.searchHistoryEnabled !== false ? "checked" : ""}>
-                <span></span>
-              </label>
-            </div>
-
-            <div class="settings-row" style="padding: 10px 16px; align-items: center; justify-content: space-between;">
-              <div class="row-info" style="display: flex; flex-direction: column;">
                 <span class="row-label" style="font-weight: 600; font-size: var(--os-text-sm);">${this.t("Maximum Search Results")}</span>
                 <span class="row-desc" style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${this.t("Maximum number of prioritized matches rendered across all categories.")}</span>
               </div>
               <select id="omnisearch-max-results" class="settings-select form-select" style="max-width: 140px;">
-                <option value="10" ${this.omniConfig.maxResults === 10 ? "selected" : ""} data-i18n="10 results">10 results</option>
-                <option value="20" ${(this.omniConfig.maxResults || 20) === 20 ? "selected" : ""} data-i18n="20 results">20 results</option>
-                <option value="30" ${this.omniConfig.maxResults === 30 ? "selected" : ""} data-i18n="30 results">30 results</option>
-                <option value="50" ${this.omniConfig.maxResults === 50 ? "selected" : ""} data-i18n="50 results">50 results</option>
+                <option value="10" ${this.omniConfig.maxResults === 10 ? "selected" : ""} data-i18n="10 results">${this.t("10 results")}</option>
+                <option value="20" ${(this.omniConfig.maxResults || 20) === 20 ? "selected" : ""} data-i18n="20 results">${this.t("20 results")}</option>
+                <option value="30" ${this.omniConfig.maxResults === 30 ? "selected" : ""} data-i18n="30 results">${this.t("30 results")}</option>
+                <option value="50" ${this.omniConfig.maxResults === 50 ? "selected" : ""} data-i18n="50 results">${this.t("50 results")}</option>
               </select>
-            </div>
-
-            <div class="settings-row" style="padding: 10px 16px; align-items: center; justify-content: space-between;">
-              <div class="row-info" style="display: flex; flex-direction: column;">
-                <span class="row-label" style="font-weight: 600; font-size: var(--os-text-sm);">${this.t("Incremental Stream Updates")}</span>
-                <span class="row-desc" style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${this.t("Renders sub-10ms instant results first, streaming async providers without moving selection.")}</span>
-              </div>
-              <span class="badge bg-secondary-subtle text-secondary" style="font-size: var(--os-text-2xs); padding: 4px 8px; border-radius: var(--os-radius-sm);">${this.t("Enabled")}</span>
             </div>
           </div>
         </div>
@@ -311,7 +273,7 @@ export default class LauncherAppsPanel {
             ${iconHtml}
           </div>
           <div style="min-width: 0; flex: 1;">
-            <div style="font-weight: 600; font-size: var(--os-text-sm); color: var(--os-text-primary, var(--bs-heading-color));">${this.shell.escapeHtml(app.name)}</div>
+            <div style="font-weight: 600; font-size: var(--os-text-sm); color: var(--os-text-primary, var(--bs-heading-color));" ${appNameMark(app)}>${this.shell.escapeHtml(appName(app, (text) => this.shell.t(text)))}</div>
             <div style="font-size: var(--os-text-2xs); color: var(--os-text-secondary, var(--bs-secondary-color)); font-family: var(--app-font-terminal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${this.shell.escapeHtml(app.id)}</div>
           </div>
         </div>
@@ -345,46 +307,37 @@ export default class LauncherAppsPanel {
       };
     });
 
-    // 2. OmniSearch Master Toggle
-    const masterToggle = container.querySelector("#omnisearch-master-toggle");
-    if (masterToggle) {
-      masterToggle.addEventListener("change", async () => {
-        this.omniConfig.enabled = masterToggle.checked;
-        await this.saveOmniConfig(shell);
-      });
-    }
-
-    // 3. Search History Toggle
-    const historyToggle = container.querySelector("#omnisearch-history-toggle");
-    if (historyToggle) {
-      historyToggle.addEventListener("change", async () => {
-        this.omniConfig.searchHistoryEnabled = historyToggle.checked;
-        await this.saveOmniConfig(shell);
-      });
-    }
-
-    // 4. Max Results Select
+    // 2. Max Results Select
     const maxResultsSelect = container.querySelector("#omnisearch-max-results");
     if (maxResultsSelect) {
       maxResultsSelect.addEventListener("change", async () => {
+        const before = this.omniConfig.maxResults;
         this.omniConfig.maxResults = parseInt(maxResultsSelect.value, 10) || 20;
-        await this.saveOmniConfig(shell);
+        if (await this.saveOmniConfig(shell)) return;
+        this.omniConfig.maxResults = before;
+        maxResultsSelect.value = String(before || 20);
       });
     }
 
-    // 5. Provider Toggles
+    // 3. Provider Toggles
     container.querySelectorAll(".provider-toggle").forEach(toggle => {
       toggle.addEventListener("change", async (e) => {
         const providerId = e.target.dataset.id;
         const isEnabled = e.target.checked;
 
         if (!this.omniConfig.providers) this.omniConfig.providers = {};
+        const before = this.omniConfig.providers[providerId];
         this.omniConfig.providers[providerId] = {
           ...(this.omniConfig.providers[providerId] || {}),
           enabled: isEnabled
         };
 
-        await this.saveOmniConfig(shell);
+        if (!await this.saveOmniConfig(shell)) {
+          if (before) this.omniConfig.providers[providerId] = before;
+          else delete this.omniConfig.providers[providerId];
+          e.target.checked = !isEnabled;
+          return;
+        }
 
         // Update active providers badge count
         const activeCount = this.providers.filter(p => {
@@ -397,7 +350,7 @@ export default class LauncherAppsPanel {
       });
     });
 
-    // 6. App Visibility Filter Input
+    // 4. App Visibility Filter Input
     const filterInput = container.querySelector("#app-visibility-search");
     if (filterInput) {
       filterInput.addEventListener("input", (e) => {
@@ -415,7 +368,7 @@ export default class LauncherAppsPanel {
       });
     }
 
-    // 7. App Visibility Toggles
+    // 5. App Visibility Toggles
     container.querySelectorAll(".app-visibility-toggle").forEach(toggle => {
       toggle.onchange = async () => {
         const appId = toggle.dataset.id;
@@ -423,6 +376,7 @@ export default class LauncherAppsPanel {
         toggle.disabled = true;
         try {
           await shell.rpc("DesktopAppRegistryRpc.toggleAppVisibility", { appId, visible });
+          shell.showStatus?.(this.t("Saved"), "success");
           if (visible) {
             const idx = this.hiddenApps.indexOf(appId);
             if (idx >= 0) this.hiddenApps.splice(idx, 1);
@@ -435,8 +389,9 @@ export default class LauncherAppsPanel {
             badge.innerHTML = `<span></span>${shown} / ${this.allApps.length} ${this.t("Shown")}`;
           }
         } catch (err) {
-          this.log.error("Failed to toggle app visibility:", err);
+          this.log.warn("App visibility not changed", { appId, error: err?.message });
           toggle.checked = !visible;
+          shell.showStatus?.(this.t("Could not save that change."), "error");
         } finally {
           toggle.disabled = false;
         }
@@ -444,15 +399,16 @@ export default class LauncherAppsPanel {
     });
   }
 
+  /** True when it was saved; otherwise the page has said so and the caller puts its control back. */
   async saveOmniConfig(shell) {
     try {
-      await shell.rpc("OSConfigurationRpc.saveSettings", {
-        name: "omnisearch",
-        settings: this.omniConfig
-      });
-      this.log.info("Saved OmniSearch configuration:", this.omniConfig);
+      const result = await shell.rpc("OSConfigurationRpc.saveSettings", { name: "omnisearch", settings: this.omniConfig });
+      if (result?.ok === false) throw Object.assign(new Error("Refused"), { code: result.code });
+      return true;
     } catch (err) {
-      this.log.error("Failed to save OmniSearch settings:", err);
+      this.log.warn("Search settings not saved", { code: err?.code, error: err?.message });
+      shell.showStatus?.(this.t("Could not save that change."), "error");
+      return false;
     }
   }
 

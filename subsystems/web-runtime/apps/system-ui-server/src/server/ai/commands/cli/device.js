@@ -10,12 +10,12 @@ import { DEVICE_CAPABILITIES } from "../../../devices/connector/ConnectedDevices
 const text = (what) => z.object({ text: z.string().min(1).describe(what), title: z.string().optional(), urgent: z.boolean().optional() });
 
 const BY_COMMAND = {
-  send: { risk: "outward", effect: { effect: "outward", target: () => "device:own" }, description: "Send a message to my phone or browser (MageLink); the result says if it arrived", intents: ["send this to my phone", "put a note on my phone", "ping my phone"],
+  send: { risk: "outward", sameAction: { "ConnectedDevicesRpc.send": "Reaches only the person's own devices, as notifications do; the command says outward so that help shows the text leaves this computer." }, effect: { effect: "outward", target: () => "device:own" }, description: "Send a message to my phone or browser (AppMage Link); the result says if it arrived", intents: ["send this to my phone", "put a note on my phone", "ping my phone"],
     examples: [{ cmd: "device send \"Buy milk on the way home\"" }], args: text("What to show"), positional: ["text"],
     to: (a) => ({ rpc: "ConnectedDevicesRpc.send", params: a }) },
   // The answer comes back to the conversation that asked (ConnectedDevicesRpc.send's threadId).
   ask: { surface: "assistant-only", reason: "The answer comes back to the conversation that asked; a terminal has none to receive it (os-cfg device send sends a note).",
-    risk: "outward", effect: { effect: "outward", target: () => "device:own" }, description: "Ask me a question on my phone; the answer comes back to this conversation", intents: ["ask me on my phone", "ask me on my phone whether", "check with me on my phone"],
+    risk: "outward", sameAction: { "ConnectedDevicesRpc.send": "Reaches only the person's own devices, as notifications do; the command says outward so that help shows the text leaves this computer." }, effect: { effect: "outward", target: () => "device:own" }, description: "Ask me a question on my phone; the answer comes back to this conversation", intents: ["ask me on my phone", "ask me on my phone whether", "check with me on my phone"],
     examples: [{ cmd: "device ask \"Shall I book the 9:40 train?\"" }], args: text("The question"), positional: ["text"],
     to: (a) => ({ rpc: "ConnectedDevicesRpc.send", params: { ...a, ask: true } }) },
 };
@@ -28,6 +28,6 @@ for (const cap of DEVICE_CAPABILITIES) if (cap.now && cap.command && BY_COMMAND[
 
 export const DEVICE_CLI = defineCliGroup({
   namespace: "device",
-  description: "My phone and browsers on my AppMage Account (MageLink): status, send a message, ask a question; what they cannot do yet",
+  description: "My phone and browsers on my AppMage Account (AppMage Link): status, send a message, ask a question; what they cannot do yet",
   commands,
 });

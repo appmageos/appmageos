@@ -88,7 +88,7 @@ test("Mail readiness/disposal and source-derived schemas use the shared foundati
   const extracted = await extractComponentCapabilities(fileURLToPath(new URL("../src/client/components/OsMailApp.js", import.meta.url)), root, {
     packageRoot: fileURLToPath(new URL("../src/client/", import.meta.url))
   });
-  assert.deepEqual(extracted.gaps, []); assert.deepEqual(extracted.commands.map(c => c.id).sort(), ["mail.compose.open", "mail.composer.read", "mail.composer.write", "mail.search.set", "mail.sync.now"]); assert.equal(extracted.states.length, 1);
+  assert.deepEqual(extracted.gaps, []); assert.deepEqual(extracted.commands.map(c => c.id).sort(), ["mail.attachment.save", "mail.compose.open", "mail.composer.attach", "mail.composer.attachment.remove", "mail.composer.close", "mail.composer.discard", "mail.composer.read", "mail.composer.recipients.set", "mail.composer.sender.set", "mail.composer.signature.set", "mail.composer.template.insert", "mail.composer.write", "mail.conversation.print", "mail.draft.open", "mail.folder.open", "mail.list.older", "mail.message.open", "mail.message.save", "mail.pictures.show", "mail.reply.open", "mail.rules.open", "mail.search.set", "mail.selection.set", "mail.send.undo", "mail.settings.open", "mail.sync.now", "mail.view.set"]); assert.equal(extracted.states.length, 1);
   const described = Object.fromEntries(contract.describe().commands.map(c => [c.id, c.inputSchema]));
   for (const c of extracted.commands) assert.deepEqual(c.inputSchema, described[c.id], c.id);
   const retained = component.composeNewMail; component.destroy();

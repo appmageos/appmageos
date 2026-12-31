@@ -27,7 +27,7 @@ const fakeRoot = () => ({ hidden: false, querySelector: () => null, querySelecto
 function session(app, model) {
   const s = Object.create(ProjectTab.prototype);
   Object.assign(s, { app, model, root: fakeRoot(), document: { document: { id: model.project, title: model.project } }, lint: { ok: true }, renders: [], jobs: [], playing: null,
-    preview: null, previewInfo: null, previewBusy: false, previewHost: null, previewChrome: null, timeline: null, timelineFrame: 0, suspended: null, previewOpenInput: {} });
+    preview: null, previewInfo: null, previewBusy: false, previewHost: null, previewChrome: null, timeline: null, timelineFrame: 0, suspended: null, previewOpenInput: {}, placing: new Map(), hiddenJobs: new Set(), seenJobs: new Set(), ownNext: new Map(), settled: Promise.resolve() });
   s.opened = 0;
   s.openPreview = async function ({ format } = {}) { this.opened += 1; this.preview = new FakeEngine(0); this.preview.plan.format.id = format ?? "wide"; this.previewInfo = { revision: "r1" }; this.model.previewOpen = true; return { tab: this.id }; };
   s.renderFormatPicker = () => {};
@@ -77,13 +77,13 @@ describe("tab scope", () => {
     expect(app.tabsModel.activeId).toBe(b.id);
     const m1 = await app.setMode({ mode: "export" });
     expect(m1.result).toMatchObject({ tab: b.id, project: "beta", mode: "export" });
-    const m2 = await app.setMode({ mode: "review", tab: "alpha" });
+    const m2 = await app.setMode({ mode: "media", tab: "alpha" });
     expect(m2.result.tab).toBe(a.id);
-    expect([a.model.mode, b.model.mode]).toEqual(["review", "export"]);
+    expect([a.model.mode, b.model.mode]).toEqual(["media", "export"]);
     expect(app.tabsModel.activeId).toBe(b.id); // a mode change acts in place, it does not front the tab
     expect(app.readStudioState({}).tabs.map(t => t.project)).toEqual(["alpha", "beta"]);
     expect(app.readStudioState({}).project).toBe("beta");
-    expect(app.readStudioState({ tab: a.id }).mode).toBe("review");
+    expect(app.readStudioState({ tab: a.id }).mode).toBe("media");
   });
 
   test("with Home in front, a command that names nothing is AMBIGUOUS_TARGET; naming one works", async () => {
@@ -96,6 +96,20 @@ describe("tab scope", () => {
     expect(() => app.readPreviewState({})).toThrow();
     expect((await app.setMode({ mode: "media", tab: "alpha" })).result.tab).toBe(a.id);
     expect(app.readStudioState({}).home).toBe(true); // the overview still answers, listing the tabs
+  });
+
+  test("a video that is gone leaves no empty tab, and what was in front is in front again", async () => {
+    const app = fixture();
+    const { b } = await twoProjects(app);
+    const mount = app.mountSession;
+    app.mountSession = function (tab) { const s = mount.call(this, tab); if (tab.project === "gone") { s.load = async () => { throw Object.assign(new Error("no project 'gone'"), { code: "STUDIO_NOT_FOUND" }); }; s.document = null; } return s; };
+    await expect(app.selectProject({ project: "gone" })).rejects.toMatchObject({ code: "STUDIO_NOT_FOUND" });
+    expect(app.tabsModel.tabs.map(tab => tab.project)).toEqual(["alpha", "beta"]);
+    expect(app.tabsModel.activeId).toBe(b.id);
+    await app.newHomeTab();
+    await expect(app.selectProject({ project: "gone" })).rejects.toMatchObject({ code: "STUDIO_NOT_FOUND" });
+    expect(app.tabsModel.active.kind).toBe("home");
+    expect(app.tabsModel.tabs.map(tab => tab.project)).toEqual(["alpha", "beta", null]);
   });
 
   test("opening an open project focuses its tab (one tab per project)", async () => {
@@ -254,5 +268,86 @@ describe("opening the preview again rebuilds its chrome", () => {
     s.previewChrome = null; // closePreviewEngine destroyed it before the new engine
     expect(() => s.renderPreviewSection()).toThrow("rebuilt");
     expect(rebuilt).toBe(1);
+  });
+});
+
+describe("the preview's controls, as commands", () => {
+  const opened = async () => {
+    const app = fixture();
+    const { b: s } = await twoProjects(app);
+    await app.openPreview({});
+    const engine = s.preview;
+    Object.assign(engine, { byId: new Map(), audioMode: "live", quality: "540p", guides: {}, shown: { captions: true, music: true },
+      async step(frames) { this.t = Math.max(0, this.t + frames / 30); return this.t; }, scenes: () => [{ id: "intro", start: 2, end: 5 }],
+      setGuides(g) { this.guides = g; }, async setAudioMode(mode) { this.audioMode = mode; return mode; },
+      setLayers(l) { Object.assign(this.shown, l); return this.shown; }, layers() { return this.shown; }, async setQuality(quality) { this.quality = quality; return { quality }; } });
+    s.previewHost = { kept: {}, paused: true, stop() {}, remember(v) { Object.assign(this.kept, v); }, setTabPause(on) { this.paused = on; return on; }, state() { return { pauseWhenHidden: this.paused, waiting: false }; },
+      async check() { s.previewInfo = { revision: "r2" }; } };
+    s.updateTransport = () => {};
+    return { app, s, engine };
+  };
+  const passes = async run => { const { result, verification } = await run; expect(verification.passed).toBe(true); return result; };
+
+  test("pause, step, speed, loop and full window change what plays", async () => {
+    const { app, s, engine } = await opened();
+    await passes(app.playPreview({}));
+    await passes(app.pausePreview({}));
+    expect(engine.clock.playing).toBe(false);
+    await app.playPreview({});
+    await passes(app.stepPreview({ frames: 3 }));
+    expect([engine.clock.playing, Math.round(engine.t * 30)]).toEqual([false, 3]);
+    await passes(app.ratePreview({ rate: 1.5 }));
+    expect([engine.clock.rate, s.previewHost.kept.rate]).toEqual([1.5, 1.5]);
+    await passes(app.rangePreview({ scene: "intro" }));
+    expect(engine.loop).toEqual({ from: 2, to: 5 });
+    await expect(app.rangePreview({ scene: "none" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(engine.loop).toEqual({ from: 2, to: 5 });
+    await passes(app.rangePreview({ loop: false }));
+    expect(engine.loop).toBe(null);
+    await passes(app.fullscreenPreview({ on: true }));
+    await passes(app.fullscreenPreview({ on: false }));
+    expect(s.previewFullscreen).toBe(false);
+  });
+
+  test("sound, layers, picture, guides and the pause in the background are switched and kept", async () => {
+    const { app, s, engine } = await opened();
+    await passes(app.audioPreview({ mode: "exact" }));
+    await passes(app.layersPreview({ music: false }));
+    expect(engine.shown).toEqual({ captions: true, music: false });
+    await passes(app.qualityPreview({ quality: "1080p" }));
+    expect(s.previewHost.kept).toMatchObject({ audio: "exact", quality: "1080p" });
+    await passes(app.guidesPreview({ redactions: true }));
+    await passes(app.autopausePreview({ on: false }));
+    expect(s.previewHost.paused).toBe(false);
+    expect((await passes(app.applyPreview({}))).applied).toBe(true);
+  });
+
+  test("the bar over the video is pinned and hidden, and needs an open preview", async () => {
+    const { app, s } = await opened();
+    await expect(app.controlsPreview({ autoHide: false })).rejects.toMatchObject({ code: "TARGET_NOT_READY" });
+    s.previewChrome = { toolbar: { pinned: false, visible: true }, scenes: { pinned: false }, pin(part, on) { this[part].pinned = on; }, reveal() { this.toolbar.visible = true; }, hide() { this.toolbar.visible = this.toolbar.pinned; },
+      state() { return { toolbar: this.toolbar, scenes: this.scenes }; }, destroy() {} };
+    await passes(app.controlsPreview({ visible: false }));
+    expect(s.previewChrome.toolbar.visible).toBe(false);
+    await passes(app.controlsPreview({ autoHide: false, scenes: true, visible: true }));
+    expect(s.previewChrome.state()).toEqual({ toolbar: { pinned: true, visible: true }, scenes: { pinned: true } });
+  });
+
+  test("the checks start once, for the shape that is shown", async () => {
+    const { app, s } = await opened();
+    const asked = [];
+    app.rpc = async (name, params) => { asked.push([name, params.format, params.ai]); return { ok: true, data: { job: "q1" } }; };
+    s.renderQa = s.followQa = () => {};
+    await passes(app.checkPreview({}));
+    expect(asked).toEqual([["StudioRpc.qaRun", "wide", false]]);
+    await expect(app.checkPreview({})).rejects.toMatchObject({ code: "TARGET_NOT_READY" });
+  });
+
+  test("closing the preview ends its player, and Edit has nothing left to play", async () => {
+    const { app, s, engine } = await opened();
+    s.renderPreviewSection = () => {};
+    await passes(app.closePreview({}));
+    expect([engine.destroyed, s.preview]).toEqual([true, null]);
+    await expect(app.playPreview({})).rejects.toBeTruthy();
   });
 });

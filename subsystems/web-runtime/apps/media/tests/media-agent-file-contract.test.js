@@ -25,7 +25,7 @@ test("playlist sidebar discards stale reads and cannot update after destruction"
 });
 
 test("playlist names and IDs are DOM data, not executable markup", () => {
-  const make = () => ({ children: [], attributes: {}, append(...children) { this.children.push(...children); }, appendChild(child) { this.children.push(child); },
+  const make = () => ({ children: [], attributes: {}, dataset: {}, append(...children) { this.children.push(...children); }, appendChild(child) { this.children.push(child); },
     replaceChildren() { this.children = []; }, setAttribute(key, value) { this.attributes[key] = value; }, addEventListener() {} });
   const old = globalThis.document;
   globalThis.document = { createElement: make };
@@ -37,6 +37,7 @@ test("playlist names and IDs are DOM data, not executable markup", () => {
     const button = list.children[0];
     assert.equal(button.attributes['data-playlist-id'], '\" onclick=bad()');
     assert.equal(button.children[1].textContent, '<img src=x onerror=bad()>');
+    assert.equal(button.children[1].dataset.i18nSkip, "", "a playlist's own name is never translated");
     assert.equal(button.innerHTML, undefined);
   } finally { if (old === undefined) delete globalThis.document; else globalThis.document = old; }
 });

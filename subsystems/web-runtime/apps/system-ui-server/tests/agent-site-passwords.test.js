@@ -628,7 +628,7 @@ test("password decisions cannot be claimed, remembered or extended by stale clie
       const loop = Object.create(AgentToolLoop.prototype);
       loop.pendingApprovals = new Map([["id", pending]]);
       let claimed = false;
-      const service = { toolLoop: loop, _acceptElevation: async () => {}, _claimApproval: async () => {
+      const service = { toolLoop: loop, _answerWith: async () => {
         claimed = true; return { answered: true };
       } };
       await assert.rejects(Service.prototype.resumeToolApproval.call(service, "t", "id", true, options), { code: "ONE_TIME_ONLY" });

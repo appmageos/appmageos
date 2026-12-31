@@ -5,9 +5,11 @@ import { OmniSearchProvider } from "../OmniSearchProvider.js";
  */
 export class ContactsSearchProvider extends OmniSearchProvider {
   static id = "contacts";
+  static holds = { none: "names and numbers of contacts, as ContactsRpc.searchContacts answers without a question" };
   static label = "Contacts";
   static icon = "bi bi-person-lines-fill";
   static priority = 30;
+  static opensOnly = true;
   static defaultEnabled = true;
   static ownThings = true;
   static actions = { contact: ["rpc:ContactsRpc.getContact"] };
@@ -32,8 +34,8 @@ export class ContactsSearchProvider extends OmniSearchProvider {
       const primaryEmail = c.emails?.[0]?.value || "";
       const org = c.organization || "";
 
-      // A synced photo URL reaches the launcher's <img src>: only http(s) and inline raster images qualify.
-      const photoUrl = /^(https?:\/\/|data:image\/(png|jpe?g|gif|webp);base64,)/iu.test(String(c.photoUrl || "")) ? c.photoUrl : "";
+      // A synced photo URL reaches the launcher's <img src>: only http(s), inline raster images and pictures chosen here qualify.
+      const photoUrl = /^(https?:\/\/|\/api\/contacts\/photo\/|data:image\/(png|jpe?g|gif|webp);base64,)/iu.test(String(c.photoUrl || "")) ? c.photoUrl : "";
       let subtitle = primaryPhone || primaryEmail;
       if (org) subtitle = subtitle ? `${org} • ${subtitle}` : org;
 

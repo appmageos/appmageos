@@ -13,9 +13,9 @@ const dock = { id: "dock", layout: layout([]) };
 const sessions = [{ sessionId: "s1", mode: "shadow", viewer: "yes" }];
 const film = (output, extra = {}) => ({ fullscreen: true, active: true, workspace: { output, x: 0, y: 0 }, ...extra });
 const state = { targets: both.map((output) => ({ output, workspaceX: 0, workspaceY: 0, current: true })) };
-const on = (known) => signOutputs({ sessions, panels: [status], outputs, state, ...known });
+const on = ({ panels = [status], second = panels, ...known }) => signOutputs({ sessions, panels: (output) => (output.main ? panels : second), outputs, state, ...known });
 
-test("a visible panel with a status area is enough; without one every monitor shows the sign", () => {
+test("a visible panel with a status area is enough on its own monitor; every other monitor shows the sign itself", () => {
   const rows = [
     [{}, [], "in the panel"],
     [{ panels: [dock, status] }, [], "one of the panels has it"],
@@ -24,8 +24,12 @@ test("a visible panel with a status area is enough; without one every monitor sh
     [{ panels: [dock] }, both, "no status area"],
     [{ panels: [{ ...status, autoHide: true }] }, both, "a panel that hides itself"],
     [{ panels: [{ id: "old" }] }, both, "a panel whose layout is not known"],
-    [{ windows: [film("eDP-1")] }, both, "a full-screen window over the panel"],
-    [{ windows: [film("HDMI-A-1")] }, [], "full screen on the other monitor: the panel is still there"],
+    [{ windows: [film("eDP-1")] }, ["eDP-1"], "a full-screen window over one panel"],
+    [{ windows: [film("HDMI-A-1")] }, ["HDMI-A-1"], "full screen on the other monitor"],
+    [{ windows: [film("eDP-1"), film("HDMI-A-1")] }, both, "full screen on both"],
+    [{ second: [] }, ["HDMI-A-1"], "no panel on the second monitor, which can be watched too"],
+    [{ second: [dock] }, ["HDMI-A-1"], "a panel of its own without a status area"],
+    [{ panels: [], second: [status] }, ["eDP-1"], "the panel is only on the second monitor"],
     [{ windows: [film("eDP-1", { minimized: true })] }, [], "a minimized one"],
     [{ experience: true }, both, "a full-screen Experience"],
     [{ sessions: [{ sessionId: "s1", mode: "shadow", viewer: null }], panels: [] }, both, "not known who watches"],
@@ -62,7 +66,9 @@ test("it follows the session, the windows, the panels and the monitors", async (
   d.heard["remote-sign-changed"]({ sessions });
   assert.deepEqual(d.ids(), [], "the panel shows it");
   d.heard["desktop-window-state-changed"]([film("eDP-1")]);
-  assert.deepEqual(d.ids(), signs);
+  assert.deepEqual(d.ids(), signs.slice(0, 1), "the other monitor's panel shows it");
+  d.heard["desktop-window-state-changed"]([film("eDP-1"), film("HDMI-A-1")]);
+  assert.deepEqual(d.ids().sort(), [...signs].sort());
   for (const name of both) {
     const sign = d.open.get(`remote_sign_${name}`);
     assert.deepEqual([sign.layer, sign.output, sign.visible], ["overlay", name, true], "above every window, on its own monitor");
@@ -80,7 +86,7 @@ test("it follows the session, the windows, the panels and the monitors", async (
 });
 
 test("a desktop that starts while a session is open asks for it, and an unanswered question hides nothing", async () => {
-  const answers = { "RemoteSignRpc.getSessions": { sessions }, "DesktopWindowRpc.listWindows": [film("eDP-1")] };
+  const answers = { "RemoteSignRpc.getSessions": { sessions }, "DesktopWindowRpc.listWindows": [film("eDP-1"), film("HDMI-A-1")] };
   const d = desk({ answers });
   await d.started;
   assert.deepEqual(d.ids(), signs);

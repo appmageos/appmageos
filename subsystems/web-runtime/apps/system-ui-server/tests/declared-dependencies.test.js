@@ -23,17 +23,39 @@ async function* sources(dir) {
   }
 }
 
-test("every bare import under src/server is a declared dependency", async () => {
-  const pkg = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
-  const declared = new Set([...Object.keys(pkg.dependencies || {}), ...Object.keys(pkg.devDependencies || {})]);
-  const builtins = new Set(builtinModules);
+/** Packages imported by the code under `dir` that neither `pkg` declares nor `provided` names, each with its file. */
+async function undeclared(dir, pkg, provided) {
+  const declared = new Set([pkg.name, ...Object.keys(pkg.dependencies || {}), ...Object.keys(pkg.devDependencies || {})]);
+  const builtins = new Set(["bun", ...builtinModules]);
   const missing = [];
-  for await (const file of sources(path.join(root, "src/server"))) {
+  for await (const file of sources(dir)) {
     // Comments quote words such as from "calculator"; only code counts.
     const code = (await fs.readFile(file, "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$|\s\/\/\s.*$/gm, "");
     for (const [, name] of code.matchAll(SPECIFIER)) {
-      if (!builtins.has(name) && !declared.has(name) && !PROVIDED.has(name)) missing.push(`${name} (${path.relative(root, file)})`);
+      if (!builtins.has(name) && !declared.has(name) && !provided.has(name)) missing.push(`${name} (${path.relative(root, file)})`);
     }
   }
+  return missing;
+}
+const absent = (value) => (error) => { if (error.code === "ENOENT") return value; throw error; };
+const manifest = async (dir) => JSON.parse(await fs.readFile(path.join(dir, "package.json"), "utf8"));
+
+test("every bare import under src/server is a declared dependency", async () => {
+  assert.deepEqual(await undeclared(path.join(root, "src/server"), await manifest(root), PROVIDED), []);
+});
+
+// An app that imports what it doesn't declare works only where another install happens to provide it.
+const PAGE = new Map([["@appmage/studio", new Map(["spark", "three", "@pixiv/three-vrm"].map((name) => [name, "the render page's import map"]))]]);
+test("every other app and package declares what its code imports", async () => {
+  const missing = [];
+  let checked = 0;
+  for (const group of [path.dirname(root), path.resolve(root, "../../packages")]) for (const entry of await fs.readdir(group, { withFileTypes: true })) {
+    const dir = path.join(group, entry.name);
+    const pkg = entry.isDirectory() && dir !== root ? await manifest(dir).catch(absent(null)) : null;
+    if (!pkg) continue;
+    checked += 1;
+    missing.push(...await undeclared(path.join(dir, "src"), pkg, PAGE.get(pkg.name) || new Map()).catch(absent([])));
+  }
+  assert.ok(checked > 25, `only ${checked} packages found`);
   assert.deepEqual(missing, []);
 });

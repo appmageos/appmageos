@@ -1,3 +1,5 @@
+import { warmPhonon } from "../../../ai/SpeechTransport.js";
+import { openLocalSpeech } from "../../../ai/LocalSpeech.js";
 // server/core/voice/engines/CustomRealtimeVoiceEngine.js
 // 100% AppBuilder Framework CustomRealtimeVoiceEngine.
 // Full duplex streaming STT (Deepgram Nova-2), pipelined streaming LLM -> streaming TTS (Deepgram Aura),
@@ -238,28 +240,28 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
 
   async start() {
     const { agentConfig = {}, systemContext = {} } = this.context;
-    this.aiInfManager = (await this.appServer.getService("AIInferenceService")).manager;
+    const inference = await this.appServer.getService("AIInferenceService");
+    this.aiInfManager = inference.manager;
     this.agentService = await this.appServer.getService("AIAgentService");
 
-    // 1. STT Configuration
-    // sttProvider/ttsProvider were computed by the caller (RealtimeAiRpc/AgentVoiceSession, via
-    // resolveRealtimeVoiceAgentConfig) but never actually read or forwarded here -- a real,
-    // confirmed bug: even when the caller correctly resolved "local-ai-engine" as the provider,
-    // this engine ignored it and called AIInferenceManager.startLiveTranscription()/streamSpeech()
-    // with no `provider` option at all, silently falling back to its own hardcoded-deepgram
-    // inference. Reading and forwarding these makes provider selection explicit and authoritative
-    // rather than relying on AIInferenceManager's best-effort model-name inference.
-    this.sttProvider = agentConfig.sttProvider || null;
-    this.sttModel = agentConfig.sttModel || "nova-2";
-
-    // 2. TTS Configuration
-    this.ttsProvider = agentConfig.ttsProvider || null;
-    this.ttsModel = agentConfig.ttsModel || "deepgram-aura-tts";
-    // "aura-2-thalia-en" (Deepgram Aura-2, the same default AppMage Cloud uses; was the older Aura-1 "aura-asteria-en") is a Deepgram voice id -- only a meaningful default when Deepgram is
-    // actually the resolved provider; local-ai-engine's runner ignores the `voice` field
-    // entirely (its VITS model has exactly one voice), so leave it unset rather than send a
-    // Deepgram-shaped value to a provider that doesn't use it.
-    this.ttsVoice = agentConfig.ttsVoice || (this.ttsProvider === "deepgram" ? "aura-2-thalia-en" : undefined);
+    if (agentConfig.localSpeechEnabled === true && this.context.mode === "local") {
+      this._openingLocal = true;
+      try {
+        this.localSpeech = await openLocalSpeech(inference.localOrchestrator, this.appServer, this.agentService, {
+          voice: agentConfig.localSpeechVoice, capture: this.context.beginLocalCapture,
+        });
+      } finally {
+        this._openingLocal = false;
+        if (!this.localSpeech) this.clearCaptureHistory();
+      }
+      if (this.isStopped) return;
+    }
+    const speech = this.localSpeech ?? agentConfig;
+    this.sttProvider = speech.sttProvider || null;
+    this.sttModel = speech.sttModel || "nova-2";
+    this.ttsProvider = speech.ttsProvider || null;
+    this.ttsModel = speech.ttsModel || "deepgram-aura-tts";
+    this.ttsVoice = speech.ttsVoice || (this.ttsProvider === "deepgram" ? "aura-2-thalia-en" : undefined);
     this.ttsSampleRate = 24000;
 
     this.threadId = systemContext.threadId || "avatar-live";
@@ -268,6 +270,18 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
     this.log.info(`[CustomEngine] Config: STT=${this.sttModel}, TTS=${this.ttsModel}, Voice=${this.ttsVoice}`);
 
     await this._connectSTT();
+    if (this.localSpeech && this.sttConnection && !this.isStopped && !this._skipWarmup) {
+      const controller = this._warmup = new AbortController();
+      void warmPhonon(this.ttsVoice, controller.signal).finally(() => {
+        if (this._warmup === controller) this._warmup = null;
+      });
+    }
+  }
+
+  _cancelWarmup() {
+    this._skipWarmup = true;
+    this._warmup?.abort();
+    this._warmup = null;
   }
 
   /** Called by AgentVoiceSession once an outbound call's RTP media is actually flowing.
@@ -314,7 +328,11 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
   // but deaf: the close was only logged. Now it reconnects (3 tries, backoff), holding the
   // audio meanwhile, and if that fails emits a fatal "error" so the session ends visibly.
   async _connectSTT() {
-    const opened = await this._openSTT();
+    let opened = await this._openSTT();
+    if (!opened && this.localSpeech && !this.isStopped) {
+      if (await this.localSpeech.restart("stt") && !this.isStopped) opened = await this._openSTT();
+      if (!opened) this.localSpeech.failed();
+    }
     if (!opened) {
       // Refused because the allowance is used up: ended with which window and when it's back.
       if (allowanceRefusal(this._sttError)) { this._onVoiceAllowance(this._sttError, "stt"); return; }
@@ -328,6 +346,14 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
     if (this._sttReconnecting || this.isStopped || this._allowanceEnding) return;
     this._sttReconnecting = true;
     try {
+      if (this.localSpeech) {
+        if (await this.localSpeech.restart("stt") && !this.isStopped && await this._openSTT()) return;
+        if (!this.isStopped) {
+          this.localSpeech.failed();
+          await this._endWithSentence(VOICE_SENTENCES.serviceUnavailable);
+        }
+        return;
+      }
       if (!this._sttAttempts || Date.now() - (this._sttOpenedAt || 0) > STT_STABLE_MS) this._sttAttempts = 0;
       while (!this.isStopped && this._sttAttempts < STT_MAX_RECONNECTS) {
         const delay = STT_BACKOFF_MS * 2 ** this._sttAttempts;
@@ -361,6 +387,7 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
       const keyterms = await loadVoiceKeyterms(this.appServer).catch(() => []);
       const connection = await this.aiInfManager.startLiveTranscription(this.sttModel, {
         provider: this.sttProvider,
+        ...(this.localSpeech ? { localSpeech: this.localSpeech, evictionPriority: 5 } : {}),
         keyterms,
         // First-time-trigger UX fix (same rationale as AIAgentService.converse's onModelStatus):
         // ensureRunner()'s real download/load-model progress was never surfaced for the STT
@@ -418,6 +445,7 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
           // The words stopped (a gap after the last word, by word timing).
           onUtteranceEnd: (info) => this.runInRequestContext(() => this._onUtteranceEnd(info)),
           onSpeechStart: () => this.runInRequestContext(() => {
+            if (this.localSpeech) this._cancelWarmup();
             // Its own voice also starts "speech": while that may be in the mic, only words
             // (onTranscript, echo-filtered) count as the user starting to talk.
             if (this._inEchoWindow()) return;
@@ -456,6 +484,14 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
         return false;
       }
       this.sttConnection = connection;
+      if (this._openingFrames) {
+        const frames = this._openingFrames;
+        this._openingFrames = null;
+        for (const frame of frames) this.writeAudioFrame(frame);
+      } else if (this.localSpeech && this._recentPcm?.length) {
+        this._noteSttAudio(this._recentPcm);
+        connection.sendAudio(this._recentPcm);
+      }
       this.log.info(`STT Connected.`);
       return true;
     } catch (e) {
@@ -465,8 +501,35 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
     }
   }
 
-  writeAudioFrame(buffer) {
+  clearCaptureHistory() {
+    this._openingFrames = null;
+    this._recentPcm = null;
+  }
+
+  writeAudioFrame(buffer, captureRms = 0) {
     if (this.isStopped) return;
+    if (captureRms > 0.01 && (this._openingLocal || this.localSpeech) && !this._skipWarmup) this._cancelWarmup();
+    if (this._openingLocal || this._openingFrames) {
+      // Keep the first words while both runners open, separate from reconnect history.
+      if (!this._openingFrames) { this._openingFrames = []; this._openingBytes = 0; }
+      if (this._openingBytes + buffer.length <= 2 * 32000) {
+        this._openingFrames.push(Buffer.from(buffer));
+        this._openingBytes += buffer.length;
+      }
+      return;
+    }
+    if (this.localSpeech) {
+      // Time the continuation at capture, before recognition adds its delay.
+      const last = this._lastSent;
+      if (last && captureRms > 0.01 && Date.now() - last.at <= 1200) last.heardMore = true;
+      // Retain just 300 ms of 16 kHz mono s16 for a replacement socket.
+      const tail = buffer.subarray(-9600);
+      const previous = this._recentPcm;
+      this._recentPcm = previous && tail.length < 9600
+        ? Buffer.concat([previous.subarray(tail.length - 9600), tail])
+        : Buffer.from(tail);
+      if (!this.sttConnection) return;
+    }
     if (this.sttConnection) {
       this._noteSttAudio(buffer);
       this.sttConnection.sendAudio(buffer);
@@ -523,7 +586,9 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
       this._interimTail = isFinal ? "" : said;
       this._interimStart = !isFinal && typeof data.start === "number" ? data.start : null;
     }
-    if (said) this._resumeFragment(said);
+    // A partial "please" can become "please stop". Wait for the local
+    // final before taking a previous request back.
+    if (said && (!this.localSpeech || isFinal)) this._resumeFragment(said);
     if (said) {
       this._recordCut();
       // The person is talking (status and caption only). Whether that stops its own speech is
@@ -548,6 +613,7 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
     // Since 2026-12-04: Deepgram's final results are consecutive PIECES of the utterance,
     // not a growing transcript: they are joined. Keeping only the latest lost the start of
     // long sentences, and flushing 300 ms after any piece cut people off mid-sentence.
+    if (this.localSpeech && this.pendingUserText && isStopUtterance(said)) this.pendingUserText = "";
     this.pendingUserText = joinSpeech(this.pendingUserText, said);
     clearTimeout(this.speechFinalTimer);
     if (speechFinal) this._scheduleFlush(this.pendingUserText);
@@ -597,11 +663,18 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
     // A clause that carries on ("and tell me the weather") joins the turn just sent while its
     // reply has not been heard yet; once it has, it is a follow-up of its own.
     const unheard = this._turnToken === last.token && this._turnActive && !(this._turn?.spokenChars > 0);
-    if (!last.fragment && !(unheard && CONTINUES.test(String(said).trim()))) return;
+    if (this.localSpeech) {
+      // Even an apparently harmless tool can have effects. Never replay a
+      // turn after dispatch, playback or completion.
+      const turn = this._turn;
+      if (!this._turnActive || !turn || turn.token !== last.token || turn.signal.aborted ||
+          turn.toolStarted || turn.audioStartedAt) return;
+      if (!last.heardMore && Date.now() - last.at > 1200) return;
+    } else if (!last.fragment && !(unheard && CONTINUES.test(String(said).trim()))) return;
     last.resumed = true;
     this.log.info("Voice: the person went on after a fragment; its turn is taken back", { fragment: maskTyped(last.text), heard: maskTyped(said) });
     if (this._turnToken === last.token && this._turnActive) this.interrupt();
-    this.pendingUserText = last.text;
+    this.pendingUserText = this.localSpeech ? last.text.replace(/[.]$/u, "") : last.text;
   }
 
   /** Words that only repeat the end of the utterance just sent (within REPEAT_MS). */
@@ -615,10 +688,18 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
 
   /** The user paused. A sentence that plainly goes on ("can you", "and the") waits a little
    * longer for the rest; anything else is sent now. */
+  _needsContinuation(text) {
+    if (isUnfinished(text) || isFragment(text)) return true;
+    if (!this.localSpeech) return false;
+    // Local punctuation can follow a dangling preposition at a pause.
+    const words = requestWords(text);
+    return REQUEST_START.has(words[0]) && /^(a|an|the|to|of|for|with|my|your|at|from)$/u.test(words.at(-1));
+  }
+
   _scheduleFlush(text) {
     clearTimeout(this.speechFinalTimer);
     if (isWakeOnly(text)) this.speechFinalTimer = setTimeout(() => this._flushUserTurn(), this.wakeHoldMs ?? WAKE_HOLD_MS);
-    else if (isUnfinished(text) || isFragment(text)) this.speechFinalTimer = setTimeout(() => this._flushUserTurn(), UNFINISHED_HOLD_MS);
+    else if (this._needsContinuation(text)) this.speechFinalTimer = setTimeout(() => this._flushUserTurn(), UNFINISHED_HOLD_MS);
     else this._flushUserTurn();
   }
 
@@ -633,8 +714,8 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
     if (!text || this.isStopped) return;
 
     // A fragment sent (after the hold) can still be taken back if the person goes on (_resumeFragment).
-    this._lastSent = { text, at: Date.now(), fragment: isFragment(text) || isUnfinished(text) };
     this.log.info(`👤 USER TRANSCRIPT: "${text}"`);
+    this._lastSent = { text, at: Date.now(), fragment: this._needsContinuation(text) };
     this.fullTranscript.push({ speaker: "user", text, timestamp: new Date() });
     this.emit("transcript", { speaker: "user", text, isFinal: true });
     if (this._turnGate && this._turnGate(text) === false) {
@@ -701,6 +782,13 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
     this._lastCut = { heard: heardPrefix(spoken.spokenText, playedMs), at: Date.now() };
   }
 
+  /** The conversation was cleared during the call: the next turn doesn't bring back what was said before. */
+  forgetConversation() {
+    this._lastSpoken = null;
+    this._lastCut = null;
+    this.fullTranscript = [];
+  }
+
   _closeSpeech(turn) {
     const segment = turn.segment;
     turn.segment = null;
@@ -731,6 +819,7 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
         audioStream = await Promise.race([
           Promise.resolve(this.aiInfManager.streamSpeech(this.ttsModel, queue, {
             provider: this.ttsProvider,
+            ...(this.localSpeech ? { localSpeech: this.localSpeech, evictionPriority: 5 } : {}),
             signal,
             voice: this.ttsVoice,
             sample_rate: this.ttsSampleRate,
@@ -746,7 +835,13 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
         ]);
       } catch (e) {
         if (allowanceRefusal(e)) { this._onVoiceAllowance(e, "tts"); return; }
-        if (!signal.aborted && !segment.closed) this.log.error("TTS stream setup error", e);
+        if (!signal.aborted && !segment.closed) {
+          this.log.error("TTS stream setup error", e);
+          if (this.localSpeech) {
+            this.localSpeech.failed();
+            await this._endWithSentence(VOICE_SENTENCES.serviceUnavailable);
+          }
+        }
       }
       if (!audioStream) return;
       try {
@@ -769,7 +864,13 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
         }
       } catch (e) {
         if (allowanceRefusal(e)) this._onVoiceAllowance(e, "tts");
-        else if (e.name !== "AbortError" && !segment.closed) this.log.error("Audio Stream Error", e);
+        else if (e.name !== "AbortError" && !segment.closed) {
+          this.log.error("Audio Stream Error", e);
+          if (this.localSpeech && !signal.aborted && !this.isStopped) {
+            this.localSpeech.failed();
+            await this._endWithSentence(VOICE_SENTENCES.serviceUnavailable);
+          }
+        }
       }
       // All audio for the text pushed so far has arrived (not when cut short).
       if (!signal.aborted && !segment.closed) this.emit("speech_audio_done");
@@ -932,7 +1033,8 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
 
   /** Says a system sentence from its clip: { played, durationMs } (played false: no clip). */
   async _playSentence(key) {
-    if (!key) return { played: false, durationMs: 0 };
+    // Never aloud at the computer for a conversation held from a phone, or for one that is over.
+    if (!key || this.isStopped || this.context?.systemContext?.remote === true) return { played: false, durationMs: 0 };
     return Promise.resolve(this.sentencePlayer?.play?.(key)).then((r) => r || { played: false, durationMs: 0 }).catch(() => ({ played: false, durationMs: 0 }));
   }
 
@@ -948,7 +1050,7 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
   }
 
   _speak(turn, text) {
-    if (!text || turn.muted) return;
+    if (!text || turn.muted || this.isStopped) return;
     if (this._speechFilter) {
       turn.filter ||= this._speechFilter();
       this._speakNow(turn, turn.filter.push(text));
@@ -965,7 +1067,8 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
   }
 
   _speakNow(turn, text) {
-    if (!text) return;
+    if (!text || this.isStopped) return;
+    if (this.localSpeech) this._cancelWarmup();
     (this._botTextLog ||= []).push({ text, at: Date.now() });
     if (!turn.segment) this._openSpeech(turn);
     turn.segment.queue.push(text);
@@ -1047,8 +1150,12 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
     }
   }
 
-  async _processTurn(inputText, extra = {}) {
-    if (this.isStopped) return;
+  _processTurn(inputText, extra = {}) {
+    if (this.isStopped) return Promise.resolve();
+    return (this.turnDone = this._runTurn(inputText, extra));
+  }
+
+  async _runTurn(inputText, extra) {
     this.interrupt();
     const turnToken = (this._turnToken = (this._turnToken || 0) + 1);
     this._turnActive = true;
@@ -1094,6 +1201,7 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
           // when the model said nothing yet, a short line is spoken so the wait is never silent.
           onToolActivity: (entry) => {
             if (signal.aborted || entry?.phase !== "started") return;
+            turn.toolStarted = true;
             const step = stepLabel(entry);
             this.emit("step", { label: step?.label || null });
             if (step?.preamble && !turn.spokenChars && !turn.preambled && !turn.muted) {
@@ -1187,9 +1295,20 @@ export class CustomRealtimeVoiceEngine extends VoiceEngine {
     }
   }
 
-  async stop() {
+  /** finishTurn: the running turn goes on silently (its speech stops, its work and its result don't). */
+  async stop({ finishTurn = false } = {}) {
+    this._cancelWarmup();
+    this.clearCaptureHistory();
     this.isStopped = true;
-    this.interrupt();
+    clearTimeout(this.speechFinalTimer);
+    if (finishTurn && this._turnActive && this._turn) {
+      const turn = this._turn;
+      turn.muted = true;
+      clearTimeout(turn.resumeTimer);
+      this._closeSpeech(turn);
+      this.botSpeaking = false;
+      this.emit("speech_stopped");
+    } else this.interrupt();
 
     if (this.sttConnection) {
       try {

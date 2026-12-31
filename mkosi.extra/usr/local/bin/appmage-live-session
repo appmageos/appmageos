@@ -36,6 +36,8 @@ if [ -d "$shader_cache" ] && [ ! -L "$shader_cache" ] && [ -O "$shader_cache" ];
 else
   export MESA_SHADER_CACHE_DISABLE=true
 fi
+# The folder is in memory here. The desktop needs 3 MB of it; the driver's own limit is 1 GB.
+export MESA_SHADER_CACHE_MAX_SIZE=64M
 export GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="$shader_cache"
 
 # On a fully installed system (disk install, a persisted live USB, or a
@@ -78,8 +80,12 @@ done
 # every session start (2026-12-17). appmage-wayfire-ini-from-skel does both.
 mkdir -p "$HOME/.config"
 if [[ -f /etc/skel/.config/wayfire.ini ]]; then
-  /usr/lib/appmage/appmage-wayfire-ini-from-skel "$HOME/.config/wayfire.ini" /etc/skel/.config/wayfire.ini \
-    || cp /etc/skel/.config/wayfire.ini "$HOME/.config/wayfire.ini"
+  # Without Python the shipped file still goes in place, whole, under the settings' lock when it is free within two seconds.
+  /usr/lib/appmage/appmage-wayfire-ini-from-skel "$HOME/.config/wayfire.ini" /etc/skel/.config/wayfire.ini || (
+    cd "$HOME/.config" || exit
+    if { exec 9>>.wayfire.ini.lock; } 2>/dev/null; then flock -w 2 9 || true; fi
+    cp /etc/skel/.config/wayfire.ini .wayfire.ini.new && mv -f .wayfire.ini.new wayfire.ini
+  ) || true
 fi
 
 # The installer used to be launched here via a dropped-in
@@ -116,7 +122,7 @@ rm -f "$HOME/.config/autostart/org.appmage.Installer.desktop"
   done
 ) &
 
-systemctl --user set-environment GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="$shader_cache" MESA_SHADER_CACHE_DISABLE="$MESA_SHADER_CACHE_DISABLE"
+systemctl --user set-environment GSK_RENDERER=gl VK_ICD_FILENAMES=/nonexistent MESA_SHADER_CACHE_DIR="$shader_cache" MESA_SHADER_CACHE_DISABLE="$MESA_SHADER_CACHE_DISABLE" MESA_SHADER_CACHE_MAX_SIZE="$MESA_SHADER_CACHE_MAX_SIZE"
 # Cursor mode and user compositor config: hardware cursors on physical
 # GPUs so captures and remote streams can leave the pointer out; software cursors
 # only on virtual GPUs. Decided per machine at every login, never globally.

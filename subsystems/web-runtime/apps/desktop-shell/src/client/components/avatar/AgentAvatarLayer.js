@@ -60,6 +60,12 @@ export class AgentAvatarLayer {
     this._actions = 0;
   }
 
+  /** Behind an open menu, panel or question (true), or in front of everything but the notifications. */
+  setBehind(behind) {
+    this._behind = behind;
+    if (this._dom) this._dom.layer.style.zIndex = behind ? "-1" : "15000";
+  }
+
   /** Build the DOM layer (always cheap — no Three.js import happens here). */
   _mountDom() {
     if (this._dom) return this._dom;
@@ -100,6 +106,7 @@ export class AgentAvatarLayer {
     this.mountRoot.appendChild(layer);
 
     this._dom = { layer, canvas, uiLayer, bubble };
+    this.setBehind(Boolean(this._behind));
     return this._dom;
   }
 
@@ -852,7 +859,11 @@ export class AgentAvatarLayer {
   async host({ at = null, pointX = null, wave = false, text = null } = {}) {
     if (!this.isAvailable()) return false;
     const c = this.controller;
-    if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) await c.glideTo?.({ x: at.x, y: at.y, holdMs: 90_000 })?.catch?.(() => null);
+    if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) {
+      this._hostedFrom ??= c.getState?.()?.position || null;
+      this._hosting = Promise.resolve(c.glideTo?.({ x: at.x, y: at.y, holdMs: 90_000 })).catch(() => null);
+      this._hostedAt = await this._hosting;
+    }
     if (wave) c.playAnimation?.("wave");
     else if (Number.isFinite(pointX)) c.pointAt?.({ x: pointX });
     if (text) await c.speak?.({ text });
@@ -871,6 +882,25 @@ export class AgentAvatarLayer {
     const speaking = Boolean(this.controller?.getState?.()?.isSpeaking);
     try { this.controller?.cancelSpeech?.(); } catch { /* nothing playing */ }
     if (speaking) this.rpc?.("AudioEngineRpc.stopAll", { role: "Voice" })?.catch?.(() => null);
+  }
+
+  /**
+   * The host is done: Spark goes back to where it stood before, or it would stay in the middle, over the windows
+   * that open there, and take their clicks. Somebody who moved it meanwhile chose its place: then it stays.
+   */
+  async endHosting() {
+    this.stopHosting();
+    const from = this._hostedFrom;
+    this._hostedFrom = null;
+    if (!from) return false;
+    await this._hosting;
+    const now = this.controller?.getState?.()?.position, at = this._hostedAt;
+    // Hosting began again meanwhile: that one's end brings Spark back.
+    if (this._hostedFrom) { this._hostedFrom = from; return false; }
+    if (!now || (at && Math.hypot(now.x - at.x, now.y - at.y) > 2)) return false;
+    const { width, height } = this.footprint() || { width: 0, height: 0 };
+    await this.controller.glideTo?.({ x: (from.x + width / 2) / (window.innerWidth || 1920), y: (from.y + height / 2) / (window.innerHeight || 1080), holdMs: 0 })?.catch?.(() => null);
+    return true;
   }
 
   /** Really shows or hides the avatar. The controller's hide() only records the

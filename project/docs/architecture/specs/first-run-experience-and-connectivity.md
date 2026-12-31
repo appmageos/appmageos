@@ -63,7 +63,15 @@ or keeps its own online flag.
   2 of the URL spec), so there is no second default. Every request has a
   timeout (5 s HTTP, 6 s HTTPS, 3 s above which HTTPS is `degraded`); the
   probe runs in a worker thread, never on the D-Bus loop. While `available`
-  it re-checks every 15 min. `clockSuspect` is set when TLS rejects the
+  it re-checks after 15 to 19 min; every wait has a random part of up to a
+  quarter, so that many computers don't ask at the same moment. The internet can also go away while the cable or
+  the Wi-Fi stays connected, which changes nothing locally: while `available`
+  the monitor reads the kernel's packet counters every 10 s (no traffic) and
+  asks step 2's endpoint at once when programs send again and again without an
+  answer. When that one answers, the alarm was false: our portal is not asked,
+  the full check stays where it was, and the next alarms wait 1, 2, 4 and then
+  5 min each. So a computer that is online asks the portal at most 4 times an
+  hour; only in a network that blocks step 2's endpoint does an alarm ask it too. `clockSuspect` is set when TLS rejects the
   portal's certificate as expired or not yet valid, or when the HTTP `Date`
   differs from ours by more than a day. The state is in Root1's platform
   payload as `connectivity` and in the `network.internet` leaf.
@@ -81,6 +89,9 @@ or keeps its own online flag.
 - **Session:** `PlatformCapabilityService.getConnectivity()` plus one event,
   `connectivity-changed`. The Wi-Fi-only `network-connectivity-changed` event
   and DNS-only `SystemRpc.checkConnectivity` are retired onto it.
+- **What a person sees:** the panel's network icon gets a mark and says "No
+  internet" (or "Sign in to this network") in its tooltip and to a screen
+  reader; Quick Settings says it in a line of its own, for a cable as for Wi-Fi.
 - **Clients:** one helper on `DesktopComponentBase` and the app SDK's
   `appmage.on("network")`, both fed by that event.
 
@@ -411,6 +422,18 @@ to clients on change:
 - The installer shortcut, the desktop and the panel are the same components as
   on an installed system; live-only behaviour is a flag they read, not a fork.
 
+### Work in the background knows whose session it is
+
+The live session is a full desktop, so what an app does by itself works there
+too: Mail checks again after a lost connection, reminders and timed tasks run.
+Its account is a system account with a UID below 1000. A service that works
+without a request therefore never compares the UID; it asks `sessionOwner()`
+(`system-ui-server/src/server/helpers/session-owner.js`), which answers with the
+person, the live account, or nobody on the login screen. Three things stay off
+in the live session on purpose: access from other devices, the standard folders,
+and the power rules, since an install that runs must not be put to sleep.
+`scripts/check-session-owner.mjs` fails on a UID range without its reason.
+
 ### As built: Try or Install and the AppMage Account (2026-12-16)
 
 - **One app.** Try or Install is the installer's own first screen, not a
@@ -459,7 +482,8 @@ to clients on change:
   with a new plan when they changed).
 - **Time zone guess** (a location lookup like Ubuntu's installer): a non-UTC live zone, else where the computer roughly is, else the
   country of the language or keyboard, marked Suggested; a zone the person
-  picked is never replaced. `SystemRpc.guessLocation` (`RegionService`,
+  picked is never replaced. The live zone is read before the location is asked
+  for, so a quick answer can't replace a zone chosen earlier in the live session. `SystemRpc.guessLocation` (`RegionService`,
   `helpers/geoip-location.js`) sends one `GET https://geoip.ubuntu.com/lookup`
   only while the signal is `available`: 5 s for the whole answer, once a boot,
   one more try on the next change to `available` after a failure, then none.
@@ -496,10 +520,15 @@ to clients on change:
   the registry cannot be read. A pick saves `keyboard-layout`
   `{ layout, variant }` at once and `KeyboardLayout` writes `xkb_layout` and
   `xkb_variant` into the session's `wayfire.ini`, which Wayfire reloads, so the
-  next key press (the password fields included) uses it.
+  next key press (the password fields included) uses it. A layout without a to
+  z gets `us` next to it ([Keyboard Layouts](keyboard-layouts.md)). The account
+  step starts with the one that types a to z, because the username and computer
+  name take only those and the login screen starts the same way; the active
+  layout, the switch key and a button are on the page (`AccountKeyboard.js`).
 - **Carried to the installed system** (TASK-897). The profile's `keyboard` and
   `keyboardVariant` become the system keyboard with
-  `localectl set-x11-keymap <layout> "" <variant>` (`appmage-firstboot` on disk
+  `localectl set-x11-keymap <layouts> "" <variants> [options]`, the same list
+  with a Latin layout and the switch key (`appmage-firstboot` on disk
   installs, `persist_live_settings` on the USB drive); localed also picks the
   closest console keymap. `set-keymap gb` used to fail (no console keymap
   "gb") and left everything on us. localed keeps the layout in
@@ -641,7 +670,8 @@ resolver, not checks spread through apps.
   `boot:<switch>`, `setting:<group>.<key>`, or a platform leaf
   (`network.internet`, `workloads.kvm`). The answer is `{ id, available,
   reason, words, action }`; `reason` is `live-session`, `machine-policy`,
-  `offline`, `network-sign-in`, `media-<x>` or `<leaf>-<state>`. `words` is
+  `offline`, `network-sign-in`, `part-missing` (a part of the image that a
+  virtual machine's device needs isn't there), `media-<x>` or `<leaf>-<state>`. `words` is
   the English sentence and also the translation key (clients show
   `t(words)`; all five dictionaries carry them). `action` is the next step,
   `{ kind, label, rpc, params }`: install (only where the installer applies),
@@ -720,21 +750,17 @@ fact applied by systemd and is not scanned.
 
 ### Help works offline (TASK-903, 2026-12-22)
 
-- **Requirement:** Settings' Help opens the guides installed with the OS, so
-  it works offline; the online documentation address comes from
+- **Requirement:** Help opens the guides installed with the OS, so it works
+  offline; the online documentation address comes from
   `OSSupernet.getPortalUrl()`, never a fixed host.
-- **As built:** "Documentation & Help" opens **System › Help**
-  (`settings/.../panels/HelpPanel.js`). It reads the people's Settings guide
-  (`org.appmage.Settings/panels/index`) from disk through
-  `HelpRpc.getGuide` (the Assistant's installed-guide reader,
-  `AgentInstalledDiscovery.appDoc`), renders it with the vendored marked and
-  DOMPurify (pictures, which point at the website, are left out), and opens
-  linked installed guides in place. **Read the online documentation** asks
+- **As built:** Help is an app of its own since 0.4 ([The Help app](help-app.md)).
+  It reads the guides from disk through `HelpRpc` (the Assistant's
+  installed-guide reader, `AgentInstalledDiscovery.appDoc`) and renders them
+  with the vendored marked and DOMPurify (pictures, which point at the website,
+  are left out). **Read the online documentation** asks
   `HelpRpc.getOnlineDocsUrl` (`<portal>/docs`) and opens the Browser; it is
   greyed with a translated note while `unavailable` or `blocked` and follows
-  `connectivity-changed`. *Addition:* `HelpRpc` is platform-wide
-  (`agentScope: "global"`), so other apps can show their own guides the same
-  way.
+  `connectivity-changed`.
 
 ## 6. Browser first-run speed
 

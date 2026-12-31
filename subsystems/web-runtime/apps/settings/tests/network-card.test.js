@@ -38,7 +38,7 @@ test("joined: the computer's link and the private network, nothing when not join
   const html = c.host.innerHTML;
   assert.match(html, /data-testid="network-card"/);
   assert.match(html, /⟦Private network⟧/);
-  for (const v of ["m-1", "s-1", "https://portal.example", "⟦Connected⟧", "⟦Degraded⟧", "100.83.12.7", "relay only", "⟦Mesh⟧"]) assert.ok(html.includes(v), v);
+  for (const v of ["m-1", "s-1", "https://portal.example", "⟦Connected⟧", "⟦Degraded⟧", "100.83.12.7", "working right now.⟧", "⟦Mesh⟧"]) assert.ok(html.includes(v), v);
   assert.match(html, /data-net-act="mesh-off"(?![^>]*disabled)[^>]*>[^]*?⟦Turn the mesh off⟧/);
   assert.doesNotMatch(html, /Supernet|Retry|needs-login|other-mesh/, "no baseline VPN words or states");
   const off = card({ enrolled: false });
@@ -119,8 +119,9 @@ test("one home: the private network lives on Settings › Mesh; the AppMage Acco
   const online = fs.readFileSync(new URL("OnlineAccountsPanel.js", panels), "utf8");
   assert.doesNotMatch(online, /NetworkCard|AppMageAccountCard|AccountSyncCard/, "not mixed with outside accounts");
   assert.ok(!fs.existsSync(new URL("ProAccountPanel.js", panels)), "no separate Supernet page");
+  const moved = fs.readFileSync(new URL("../src/client/components/movedPanels.js", import.meta.url), "utf8");
   const shell = fs.readFileSync(new URL("../src/client/components/OsSettingsShell.js", import.meta.url), "utf8");
-  assert.match(shell, /proaccount: \{ panel: "mesh" \}/, "old links open the Mesh page");
+  assert.match(moved, /proaccount: \{ panel: "mesh" \}/, "old links open the Mesh page");
   assert.match(shell, /activeTab !== "mesh"\) return;\s*await this\.activePanelInstance\?\.networkCard/, "live link changes refresh the row on Mesh");
 
   // The summary row: the status badge and address, and its header opens the Mesh page.

@@ -30,6 +30,31 @@ export const APPLICATION_PACKAGES = [
         "gemini",
         "bot"
       ],
+      "searchWords": {
+        "es": [
+          "ia",
+          "inteligencia artificial",
+          "ayudante",
+          "bot"
+        ],
+        "ar": [
+          "ذكاء اصطناعي",
+          "الذكاء الاصطناعي",
+          "مساعد",
+          "روبوت"
+        ],
+        "ta": [
+          "செயற்கை நுண்ணறிவு",
+          "ஏஐ",
+          "உதவி"
+        ],
+        "hi": [
+          "एआई",
+          "कृत्रिम बुद्धिमत्ता",
+          "असिस्टेंट",
+          "मदद"
+        ]
+      },
       "pinned": false,
       "launchMode": "component",
       "component": "OsAgentApp",
@@ -102,6 +127,37 @@ export const APPLICATION_PACKAGES = [
         "software",
         "packages"
       ],
+      "searchWords": {
+        "es": [
+          "tienda",
+          "instalar",
+          "aplicaciones",
+          "programas",
+          "software",
+          "paquetes"
+        ],
+        "ar": [
+          "متجر",
+          "المتجر",
+          "تثبيت",
+          "تطبيقات",
+          "برامج"
+        ],
+        "ta": [
+          "கடை",
+          "நிறுவு",
+          "செயலிகள்",
+          "ஆப்ஸ்",
+          "மென்பொருள்"
+        ],
+        "hi": [
+          "स्टोर",
+          "दुकान",
+          "इंस्टॉल",
+          "ऐप्स",
+          "सॉफ़्टवेयर"
+        ]
+      },
       "pinned": false,
       "agentCommandCategories": [
         "app"
@@ -156,9 +212,37 @@ export const APPLICATION_PACKAGES = [
         "web",
         "browser"
       ],
+      "searchWords": {
+        "es": [
+          "internet",
+          "web",
+          "páginas web",
+          "explorador web"
+        ],
+        "ar": [
+          "إنترنت",
+          "الإنترنت",
+          "ويب",
+          "متصفح",
+          "مواقع"
+        ],
+        "ta": [
+          "இணையம்",
+          "இன்டர்நெட்",
+          "வலை",
+          "பிரவுசர்"
+        ],
+        "hi": [
+          "इंटरनेट",
+          "वेब",
+          "वेबसाइट"
+        ]
+      },
       "mimeTypes": [
         "text/html",
         "application/xhtml+xml",
+        "application/x-mimearchive",
+        "multipart/related",
         "x-scheme-handler/http",
         "x-scheme-handler/https"
       ],
@@ -237,6 +321,31 @@ export const APPLICATION_PACKAGES = [
         "arithmetic",
         "scientific calculator"
       ],
+      "searchWords": {
+        "es": [
+          "calcular",
+          "cuentas",
+          "matemáticas",
+          "calculadora científica"
+        ],
+        "ar": [
+          "آلة حاسبة",
+          "الآلة الحاسبة",
+          "حساب",
+          "رياضيات"
+        ],
+        "ta": [
+          "கணிப்பான்",
+          "கணக்கு",
+          "கணிதம்"
+        ],
+        "hi": [
+          "गणक",
+          "हिसाब",
+          "गणित",
+          "जोड़"
+        ]
+      },
       "pinned": false,
       "launchMode": "component",
       "component": "OsCalculatorApp",
@@ -286,6 +395,36 @@ export const APPLICATION_PACKAGES = [
         "agenda",
         "reminders"
       ],
+      "searchWords": {
+        "es": [
+          "agenda",
+          "eventos",
+          "citas",
+          "recordatorios",
+          "planificador"
+        ],
+        "ar": [
+          "تقويم",
+          "مواعيد",
+          "أحداث",
+          "تذكير",
+          "جدول"
+        ],
+        "ta": [
+          "காலண்டர்",
+          "நிகழ்வுகள்",
+          "சந்திப்பு",
+          "நினைவூட்டல்",
+          "அட்டவணை"
+        ],
+        "hi": [
+          "पंचांग",
+          "कार्यक्रम",
+          "अपॉइंटमेंट",
+          "रिमाइंडर",
+          "तारीख"
+        ]
+      },
       "mimeTypes": [
         "text/calendar",
         "application/ics"
@@ -345,6 +484,30 @@ export const APPLICATION_PACKAGES = [
         "video camera",
         "cam"
       ],
+      "searchWords": {
+        "es": [
+          "cámara web",
+          "webcam",
+          "hacer foto",
+          "selfie"
+        ],
+        "ar": [
+          "كاميرا",
+          "كاميرا الويب",
+          "تصوير",
+          "التقاط صورة"
+        ],
+        "ta": [
+          "வெப்கேம்",
+          "படம் எடு",
+          "செல்ஃபி"
+        ],
+        "hi": [
+          "वेबकैम",
+          "फ़ोटो खींचना",
+          "सेल्फ़ी"
+        ]
+      },
       "pinned": false,
       "launchMode": "component",
       "component": "OsCameraApp",
@@ -392,12 +555,35 @@ export const APPLICATION_PACKAGES = [
         "im",
         "sms",
         "whatsapp",
-        "telegram",
         "messaging"
       ],
+      "searchWords": {
+        "es": [
+          "mensajes",
+          "mensajería",
+          "conversaciones",
+          "sms"
+        ],
+        "ar": [
+          "رسائل",
+          "الرسائل",
+          "دردشة",
+          "مراسلة",
+          "محادثات"
+        ],
+        "ta": [
+          "செய்திகள்",
+          "உரையாடல்",
+          "குறுஞ்செய்தி"
+        ],
+        "hi": [
+          "संदेश",
+          "मैसेज",
+          "बातचीत"
+        ]
+      },
       "mimeTypes": [
-        "x-scheme-handler/whatsapp",
-        "x-scheme-handler/tg"
+        "x-scheme-handler/whatsapp"
       ],
       "pinned": false,
       "agentCommandCategories": [
@@ -450,6 +636,31 @@ export const APPLICATION_PACKAGES = [
         "people",
         "phonebook"
       ],
+      "searchWords": {
+        "es": [
+          "agenda de contactos",
+          "libreta de direcciones",
+          "personas",
+          "guía telefónica"
+        ],
+        "ar": [
+          "دفتر العناوين",
+          "أشخاص",
+          "دليل الهاتف",
+          "أسماء"
+        ],
+        "ta": [
+          "முகவரிப் புத்தகம்",
+          "நபர்கள்",
+          "தொலைபேசி எண்கள்"
+        ],
+        "hi": [
+          "पता पुस्तिका",
+          "लोग",
+          "फ़ोनबुक",
+          "फ़ोन नंबर"
+        ]
+      },
       "mimeTypes": [
         "text/vcard",
         "text/x-vcard"
@@ -625,6 +836,16 @@ export const APPLICATION_PACKAGES = [
       },
       {
         "kind": "component",
+        "id": "keyboard-indicator-applet",
+        "host": "shell:panel",
+        "entry": {
+          "component": "KeyboardIndicatorApplet",
+          "componentSource": "subsystems/web-runtime/apps/desktop-shell/src/client/components/applets/KeyboardIndicatorApplet.js",
+          "componentUrl": "/app-packages/desktop-shell/src/client/components/applets/KeyboardIndicatorApplet.js"
+        }
+      },
+      {
+        "kind": "component",
         "id": "launcher-applet",
         "host": "shell:panel",
         "entry": {
@@ -725,6 +946,16 @@ export const APPLICATION_PACKAGES = [
       },
       {
         "kind": "component",
+        "id": "os-display-modes",
+        "host": "shell:system_overlay",
+        "entry": {
+          "component": "OsDisplayModes",
+          "componentSource": "subsystems/web-runtime/apps/desktop-shell/src/client/components/overlays/OsDisplayModes.js",
+          "componentUrl": "/app-packages/desktop-shell/src/client/components/overlays/OsDisplayModes.js"
+        }
+      },
+      {
+        "kind": "component",
         "id": "os-keyring-prompt",
         "host": "shell:system_overlay",
         "entry": {
@@ -801,6 +1032,16 @@ export const APPLICATION_PACKAGES = [
           "component": "OsWorkspaceOverview",
           "componentSource": "subsystems/web-runtime/apps/desktop-shell/src/client/components/overlays/OsWorkspaceOverview.js",
           "componentUrl": "/app-packages/desktop-shell/src/client/components/overlays/OsWorkspaceOverview.js"
+        }
+      },
+      {
+        "kind": "component",
+        "id": "presentation-applet",
+        "host": "shell:panel",
+        "entry": {
+          "component": "PresentationApplet",
+          "componentSource": "subsystems/web-runtime/apps/desktop-shell/src/client/components/applets/PresentationApplet.js",
+          "componentUrl": "/app-packages/desktop-shell/src/client/components/applets/PresentationApplet.js"
         }
       },
       {
@@ -934,6 +1175,35 @@ export const APPLICATION_PACKAGES = [
         "diagram",
         "excalidraw"
       ],
+      "searchWords": {
+        "es": [
+          "dibujar",
+          "pintar",
+          "boceto",
+          "pizarra",
+          "diagrama"
+        ],
+        "ar": [
+          "الرسم",
+          "تلوين",
+          "لوح أبيض",
+          "سبورة",
+          "مخطط"
+        ],
+        "ta": [
+          "வரை",
+          "ஓவியம்",
+          "வெண்பலகை",
+          "வரைபடம்"
+        ],
+        "hi": [
+          "चित्र",
+          "चित्रकारी",
+          "पेंट",
+          "व्हाइटबोर्ड",
+          "आरेख"
+        ]
+      },
       "mimeTypes": [
         "application/vnd.excalidraw+json"
       ],
@@ -985,6 +1255,33 @@ export const APPLICATION_PACKAGES = [
         "folders",
         "file manager"
       ],
+      "searchWords": {
+        "es": [
+          "carpetas",
+          "explorador de archivos",
+          "gestor de archivos",
+          "documentos",
+          "directorio"
+        ],
+        "ar": [
+          "ملفات",
+          "مجلدات",
+          "المجلدات",
+          "مدير الملفات",
+          "مستكشف الملفات"
+        ],
+        "ta": [
+          "கோப்புறைகள்",
+          "கோப்பு மேலாளர்",
+          "ஆவணங்கள்"
+        ],
+        "hi": [
+          "फ़ोल्डर",
+          "फ़ाइल प्रबंधक",
+          "फ़ाइल मैनेजर",
+          "दस्तावेज़"
+        ]
+      },
       "mimeTypes": [
         "inode/directory",
         "application/zip",
@@ -1022,6 +1319,98 @@ export const APPLICATION_PACKAGES = [
     ]
   },
   {
+    "id": "org.appmage.Help",
+    "kind": "app",
+    "package": "help",
+    "manifestSource": "subsystems/web-runtime/apps/help/app.json",
+    "docsSource": "subsystems/web-runtime/apps/help/docs/index.md",
+    "entrypoints": [
+      {
+        "name": "main",
+        "route": "/help",
+        "layoutSource": "subsystems/web-runtime/apps/help/src/client/help-layout.js",
+        "componentSource": "subsystems/web-runtime/apps/help/src/client/components/OsHelpApp.js",
+        "component": "OsHelpApp",
+        "layoutUrl": "/app-packages/help/src/client/help-layout.js",
+        "componentUrl": "/app-packages/help/src/client/components/OsHelpApp.js"
+      }
+    ],
+    "registry": {
+      "id": "org.appmage.Help",
+      "name": "Help",
+      "icon": "appmage-help",
+      "category": "System",
+      "aliases": [
+        "guide",
+        "guides",
+        "manual",
+        "documentation",
+        "docs",
+        "instructions",
+        "how do i",
+        "how to",
+        "user guide",
+        "support"
+      ],
+      "searchWords": {
+        "es": [
+          "ayuda",
+          "guía",
+          "guías",
+          "manual",
+          "documentación",
+          "instrucciones",
+          "cómo se hace",
+          "cómo puedo"
+        ],
+        "ar": [
+          "مساعدة",
+          "دليل",
+          "أدلة",
+          "كتيب",
+          "وثائق",
+          "تعليمات",
+          "كيف"
+        ],
+        "ta": [
+          "உதவி",
+          "வழிகாட்டி",
+          "கையேடு",
+          "ஆவணங்கள்",
+          "எப்படி"
+        ],
+        "hi": [
+          "मदद",
+          "सहायता",
+          "गाइड",
+          "मार्गदर्शिका",
+          "दस्तावेज़",
+          "निर्देश",
+          "कैसे"
+        ]
+      },
+      "pinned": false,
+      "launchMode": "component",
+      "component": "OsHelpApp",
+      "route": "/help",
+      "launchPolicy": "singleton",
+      "contextKey": "tab",
+      "width": 1040,
+      "height": 720,
+      "package": "help",
+      "packageSource": "subsystems/web-runtime/apps/help/app.json",
+      "componentSource": "subsystems/web-runtime/apps/help/src/client/components/OsHelpApp.js",
+      "layoutSource": "subsystems/web-runtime/apps/help/src/client/help-layout.js",
+      "docsSource": "subsystems/web-runtime/apps/help/docs/index.md"
+    },
+    "backend": {
+      "mode": "none"
+    },
+    "permissions": [],
+    "dependencies": [],
+    "contributions": []
+  },
+  {
     "id": "org.appmage.Installer",
     "kind": "app",
     "package": "installer",
@@ -1048,6 +1437,28 @@ export const APPLICATION_PACKAGES = [
         "install",
         "installer"
       ],
+      "searchWords": {
+        "es": [
+          "instalar",
+          "instalación",
+          "instalar el sistema"
+        ],
+        "ar": [
+          "تثبيت",
+          "تنصيب",
+          "تثبيت النظام"
+        ],
+        "ta": [
+          "நிறுவு",
+          "நிறுவல்",
+          "அமைப்பு"
+        ],
+        "hi": [
+          "इंस्टॉल",
+          "स्थापना",
+          "सिस्टम इंस्टॉल"
+        ]
+      },
       "pinned": false,
       "launchMode": "component",
       "component": "OsInstallerApp",
@@ -1112,6 +1523,29 @@ export const APPLICATION_PACKAGES = [
         "compute",
         "instances"
       ],
+      "searchWords": {
+        "es": [
+          "máquina virtual",
+          "máquinas virtuales",
+          "contenedores",
+          "instancias"
+        ],
+        "ar": [
+          "آلة افتراضية",
+          "جهاز افتراضي",
+          "أجهزة افتراضية",
+          "حاويات"
+        ],
+        "ta": [
+          "மெய்நிகர் இயந்திரம்",
+          "கொள்கலன்"
+        ],
+        "hi": [
+          "वर्चुअल मशीन",
+          "आभासी मशीन",
+          "कंटेनर"
+        ]
+      },
       "pinned": false,
       "agentCommandCategories": [
         "machines"
@@ -1145,7 +1579,8 @@ export const APPLICATION_PACKAGES = [
         "PtySessionService",
         "Root1ClientService",
         "RootJobService",
-        "TaskRunnerService"
+        "TaskRunnerService",
+        "UiControllerService"
       ]
     },
     "permissions": [],
@@ -1181,6 +1616,30 @@ export const APPLICATION_PACKAGES = [
         "thunderbird",
         "gmail"
       ],
+      "searchWords": {
+        "es": [
+          "correo electrónico",
+          "email",
+          "bandeja de entrada",
+          "mensajes de correo"
+        ],
+        "ar": [
+          "بريد إلكتروني",
+          "البريد الإلكتروني",
+          "إيميل",
+          "صندوق الوارد"
+        ],
+        "ta": [
+          "மின்னஞ்சல்",
+          "இமெயில்",
+          "உள்பெட்டி"
+        ],
+        "hi": [
+          "ईमेल",
+          "इनबॉक्स",
+          "डाक"
+        ]
+      },
       "mimeTypes": [
         "message/rfc822",
         "x-scheme-handler/mailto"
@@ -1238,6 +1697,44 @@ export const APPLICATION_PACKAGES = [
         "podcasts",
         "songs"
       ],
+      "searchWords": {
+        "es": [
+          "música",
+          "reproductor",
+          "canciones",
+          "vídeos",
+          "películas",
+          "radio",
+          "podcasts"
+        ],
+        "ar": [
+          "موسيقى",
+          "الموسيقى",
+          "أغاني",
+          "مشغل",
+          "فيديو",
+          "أفلام",
+          "راديو",
+          "بودكاست"
+        ],
+        "ta": [
+          "இசை",
+          "பாடல்கள்",
+          "வீடியோ",
+          "திரைப்படம்",
+          "வானொலி",
+          "பாட்காஸ்ட்"
+        ],
+        "hi": [
+          "संगीत",
+          "गाने",
+          "वीडियो",
+          "फ़िल्म",
+          "प्लेयर",
+          "रेडियो",
+          "पॉडकास्ट"
+        ]
+      },
       "mimeTypes": [
         "audio/mpeg",
         "audio/mp4",
@@ -1321,16 +1818,41 @@ export const APPLICATION_PACKAGES = [
         "documents",
         "office"
       ],
+      "searchWords": {
+        "es": [
+          "documentos",
+          "hojas de cálculo",
+          "presentaciones",
+          "diapositivas",
+          "procesador de textos"
+        ],
+        "ar": [
+          "مستندات",
+          "المستندات",
+          "جداول البيانات",
+          "عروض تقديمية",
+          "شرائح"
+        ],
+        "ta": [
+          "ஆவணங்கள்",
+          "விரிதாள்",
+          "விளக்கக்காட்சி",
+          "ஸ்லைடு"
+        ],
+        "hi": [
+          "दस्तावेज़",
+          "ऑफ़िस",
+          "स्प्रेडशीट",
+          "प्रस्तुति",
+          "स्लाइड"
+        ]
+      },
       "mimeTypes": [
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "application/msword",
-        "application/vnd.oasis.opendocument.text",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "application/vnd.ms-excel",
+        "application/vnd.ms-excel.sheet.macroenabled.12",
         "application/vnd.oasis.opendocument.spreadsheet",
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "application/vnd.ms-powerpoint",
-        "application/vnd.oasis.opendocument.presentation",
         "application/pdf",
         "text/csv",
         "text/tab-separated-values"
@@ -1426,6 +1948,34 @@ export const APPLICATION_PACKAGES = [
         "telephone",
         "phone"
       ],
+      "searchWords": {
+        "es": [
+          "teléfono",
+          "llamar",
+          "llamada",
+          "llamadas",
+          "marcar"
+        ],
+        "ar": [
+          "هاتف",
+          "الهاتف",
+          "اتصال",
+          "مكالمة",
+          "مكالمات"
+        ],
+        "ta": [
+          "தொலைபேசி",
+          "அழைப்பு",
+          "அழை",
+          "போன்"
+        ],
+        "hi": [
+          "फ़ोन",
+          "कॉल",
+          "टेलीफ़ोन",
+          "डायल"
+        ]
+      },
       "mimeTypes": [
         "x-scheme-handler/tel",
         "x-scheme-handler/sip",
@@ -1484,6 +2034,32 @@ export const APPLICATION_PACKAGES = [
         "photo viewer",
         "pics"
       ],
+      "searchWords": {
+        "es": [
+          "galería",
+          "imágenes",
+          "fotografías",
+          "álbumes"
+        ],
+        "ar": [
+          "معرض",
+          "معرض الصور",
+          "صور",
+          "ألبومات"
+        ],
+        "ta": [
+          "படங்கள்",
+          "கேலரி",
+          "ஆல்பம்",
+          "போட்டோ"
+        ],
+        "hi": [
+          "फ़ोटो",
+          "गैलरी",
+          "चित्र",
+          "एल्बम"
+        ]
+      },
       "mimeTypes": [
         "image/png",
         "image/jpeg",
@@ -1540,6 +2116,32 @@ export const APPLICATION_PACKAGES = [
         "print",
         "spooler"
       ],
+      "searchWords": {
+        "es": [
+          "impresoras",
+          "impresora",
+          "imprimir",
+          "impresión"
+        ],
+        "ar": [
+          "طابعة",
+          "طابعات",
+          "الطابعات",
+          "طباعة"
+        ],
+        "ta": [
+          "அச்சுப்பொறி",
+          "அச்சுப்பொறிகள்",
+          "அச்சிடு",
+          "பிரிண்டர்"
+        ],
+        "hi": [
+          "प्रिंटर",
+          "प्रिंट",
+          "छपाई",
+          "मुद्रण"
+        ]
+      },
       "pinned": false,
       "launchMode": "component",
       "component": "OsPrintQueueApp",
@@ -1586,6 +2188,27 @@ export const APPLICATION_PACKAGES = [
         "scan",
         "document scanner"
       ],
+      "searchWords": {
+        "es": [
+          "escanear",
+          "digitalizar",
+          "escáner de documentos"
+        ],
+        "ar": [
+          "ماسح",
+          "مسح ضوئي",
+          "مسح المستندات"
+        ],
+        "ta": [
+          "ஸ்கேன்",
+          "ஆவண ஸ்கேனர்",
+          "வருடி"
+        ],
+        "hi": [
+          "स्कैन",
+          "दस्तावेज़ स्कैनर"
+        ]
+      },
       "pinned": false,
       "launchMode": "component",
       "component": "OsScannerApp",
@@ -1636,6 +2259,28 @@ export const APPLICATION_PACKAGES = [
         "printscreen",
         "prtscr"
       ],
+      "searchWords": {
+        "es": [
+          "captura",
+          "pantallazo",
+          "recorte",
+          "grabar pantalla"
+        ],
+        "ar": [
+          "التقاط الشاشة",
+          "تصوير الشاشة",
+          "تسجيل الشاشة"
+        ],
+        "ta": [
+          "ஸ்கிரீன்ஷாட்",
+          "திரைப் பதிவு",
+          "திரையைப் பிடி"
+        ],
+        "hi": [
+          "स्क्रीन कैप्चर",
+          "स्क्रीन रिकॉर्डिंग"
+        ]
+      },
       "pinned": false,
       "launchMode": "transient",
       "component": "ScreenshotTool",
@@ -1714,6 +2359,31 @@ export const APPLICATION_PACKAGES = [
         "options",
         "configuration"
       ],
+      "searchWords": {
+        "es": [
+          "configuración",
+          "preferencias",
+          "opciones",
+          "panel de control"
+        ],
+        "ar": [
+          "إعدادات",
+          "تفضيلات",
+          "خيارات",
+          "لوحة التحكم"
+        ],
+        "ta": [
+          "விருப்பங்கள்",
+          "கட்டுப்பாட்டுப் பலகம்",
+          "செட்டிங்ஸ்"
+        ],
+        "hi": [
+          "प्राथमिकताएँ",
+          "विकल्प",
+          "नियंत्रण कक्ष",
+          "सेटिंग"
+        ]
+      },
       "pinned": false,
       "launchMode": "component",
       "component": "OsSettingsApp",
@@ -1770,6 +2440,36 @@ export const APPLICATION_PACKAGES = [
         "promo video",
         "captions"
       ],
+      "searchWords": {
+        "es": [
+          "editor de vídeo",
+          "editar vídeo",
+          "vídeo",
+          "presentación",
+          "subtítulos"
+        ],
+        "ar": [
+          "محرر الفيديو",
+          "تحرير الفيديو",
+          "مونتاج",
+          "فيديو",
+          "عرض تقديمي",
+          "ترجمة"
+        ],
+        "ta": [
+          "வீடியோ எடிட்டர்",
+          "வீடியோ திருத்தி",
+          "வீடியோ",
+          "வசன வரிகள்"
+        ],
+        "hi": [
+          "वीडियो एडिटर",
+          "वीडियो संपादक",
+          "वीडियो",
+          "प्रस्तुति",
+          "उपशीर्षक"
+        ]
+      },
       "pinned": false,
       "agentCommandCategories": [
         "studio"
@@ -1833,6 +2533,35 @@ export const APPLICATION_PACKAGES = [
         "system monitor",
         "activity monitor"
       ],
+      "searchWords": {
+        "es": [
+          "administrador de tareas",
+          "monitor del sistema",
+          "procesos",
+          "memoria",
+          "rendimiento"
+        ],
+        "ar": [
+          "مدير المهام",
+          "مراقب النظام",
+          "العمليات",
+          "الذاكرة",
+          "الأداء"
+        ],
+        "ta": [
+          "பணி மேலாளர்",
+          "கணினி கண்காணிப்பு",
+          "செயல்முறைகள்",
+          "நினைவகம்"
+        ],
+        "hi": [
+          "कार्य प्रबंधक",
+          "टास्क मैनेजर",
+          "सिस्टम मॉनिटर",
+          "प्रक्रियाएँ",
+          "मेमोरी"
+        ]
+      },
       "pinned": false,
       "launchMode": "component",
       "component": "OsTaskManagerApp",
@@ -1884,6 +2613,28 @@ export const APPLICATION_PACKAGES = [
         "zsh",
         "sh"
       ],
+      "searchWords": {
+        "es": [
+          "consola",
+          "línea de comandos",
+          "símbolo del sistema"
+        ],
+        "ar": [
+          "سطر الأوامر",
+          "موجه الأوامر",
+          "وحدة التحكم"
+        ],
+        "ta": [
+          "டெர்மினல்",
+          "கட்டளை வரி",
+          "கன்சோல்"
+        ],
+        "hi": [
+          "कमांड लाइन",
+          "कंसोल",
+          "कमांड"
+        ]
+      },
       "pinned": true,
       "launchMode": "component",
       "component": "OsTerminalApp",
@@ -1934,6 +2685,33 @@ export const APPLICATION_PACKAGES = [
         "gedit",
         "notes"
       ],
+      "searchWords": {
+        "es": [
+          "bloc de notas",
+          "notas",
+          "texto",
+          "código"
+        ],
+        "ar": [
+          "مفكرة",
+          "ملاحظات",
+          "نص",
+          "محرر"
+        ],
+        "ta": [
+          "நோட்பேட்",
+          "குறிப்புகள்",
+          "உரை",
+          "குறியீடு"
+        ],
+        "hi": [
+          "नोटपैड",
+          "नोट्स",
+          "टेक्स्ट एडिटर",
+          "पाठ",
+          "कोड"
+        ]
+      },
       "mimeTypes": [
         "text/plain",
         "text/markdown",
@@ -1999,6 +2777,32 @@ export const APPLICATION_PACKAGES = [
         "payments",
         "cards"
       ],
+      "searchWords": {
+        "es": [
+          "pagos",
+          "tarjetas",
+          "cartera",
+          "contraseñas"
+        ],
+        "ar": [
+          "مدفوعات",
+          "بطاقات",
+          "محفظة",
+          "كلمات المرور"
+        ],
+        "ta": [
+          "கட்டணங்கள்",
+          "அட்டைகள்",
+          "வாலட்",
+          "கடவுச்சொற்கள்"
+        ],
+        "hi": [
+          "भुगतान",
+          "कार्ड",
+          "बटुआ",
+          "पासवर्ड"
+        ]
+      },
       "pinned": false,
       "launchMode": "component",
       "component": "OsWalletApp",

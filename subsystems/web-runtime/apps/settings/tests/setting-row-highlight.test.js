@@ -16,11 +16,11 @@ function el({ id = "", cls = "", setting = null, text = "", parent = null, tag =
 function panel() {
   const motionRow = el({ cls: "settings-row", text: "Reduce motion Turn off animations" });
   const motion = el({ id: "appearance-reduced-motion", tag: "input", parent: motionRow });
-  const tabsRow = el({ cls: "settings-row", setting: "desktop-behavior.openInTabs", text: "Open Files & Folders in Tabs" });
+  const miniRow = el({ cls: "settings-row", setting: "desktop-behavior.miniPosition", text: "Mini window position" });
   const fontRow = el({ cls: "settings-row", text: "Interface font Inter" });
   const font = el({ id: "typography-uiFont", tag: "input", parent: fontRow });
   const clockRow = el({ cls: "settings-row", text: "Use 24-hour clock" });
-  const rows = [motionRow, tabsRow, fontRow, clockRow];
+  const rows = [motionRow, miniRow, fontRow, clockRow];
   const controls = [motion, font];
   const root = {
     querySelector: (sel) => {
@@ -29,12 +29,12 @@ function panel() {
     },
     querySelectorAll: (sel) => (sel.startsWith("input[id]") ? controls : rows),
   };
-  return { root, motionRow, tabsRow, fontRow, clockRow };
+  return { root, motionRow, miniRow, fontRow, clockRow };
 }
 
 test("a row is found by data-setting, by its control's id, or by its label", () => {
   const p = panel();
-  assert.equal(findSettingRow(p.root, { group: "desktop-behavior", key: "openInTabs" }), p.tabsRow);
+  assert.equal(findSettingRow(p.root, { group: "desktop-behavior", key: "miniPosition" }), p.miniRow);
   assert.equal(findSettingRow(p.root, { group: "appearance", key: "reducedMotion" }), p.motionRow, "appearance-reduced-motion");
   assert.equal(findSettingRow(p.root, { group: "appearance", key: "uiFont" }), p.fontRow, "typography-uiFont");
   assert.equal(findSettingRow(p.root, { group: "locale", key: "use24h", label: "Use 24-hour clock (true = 24h)" }), p.clockRow, "by label");

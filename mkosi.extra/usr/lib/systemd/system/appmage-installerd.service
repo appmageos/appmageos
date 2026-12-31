@@ -1,5 +1,7 @@
 [Unit]
 Description=AppMageOS privileged installer service
+# Not in a container (appmageos-in-containers-and-oci-images.md).
+ConditionVirtualization=!container
 # Only run on uninstalled systems. Once installed.json exists in /var the
 # installer is permanently disabled on that installation.
 ConditionPathExists=!/var/lib/appmage/provisioning/installed.json
@@ -9,6 +11,7 @@ Requires=dbus.service
 [Service]
 Type=dbus
 BusName=org.appmage.Installer1
+# runs-as-root: writes the target drive; live media only, and polkit asks before a plan runs
 ExecStart=/usr/lib/appmage/appmage-installerd.py
 Restart=on-failure
 RestartSec=2s
@@ -44,6 +47,7 @@ SystemCallArchitectures=native
 # appmage-desktop-shell.service for the full reasoning.
 ManagedOOMPreference=omit
 OOMScoreAdjust=-900
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

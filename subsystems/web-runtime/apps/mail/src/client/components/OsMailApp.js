@@ -1,5 +1,11 @@
-import { OsAppShellBase, command, state, contractError, textFieldOf } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, contractError, escapeHtml, textFieldOf } from "@appmage/app-sdk";
+import { waitingToOpenText } from "@appmage/app-sdk/waiting-to-open";
 import { MailStateStore } from "../MailStateStore.js";
+import { MailFolders } from "../MailFolders.js";
+import { PRINT_STYLE, printableMail } from "../printMail.js";
+import { MailFileView } from "./MailFileView.js";
+import { MailRulesDialog } from "./MailRulesDialog.js";
+import { MailSettingsDialog } from "./MailSettingsDialog.js";
 import { MailSidebar } from "./MailSidebar.js";
 import { MailMessageList } from "./MailMessageList.js";
 import { MailDetailPane } from "./MailDetailPane.js";
@@ -11,10 +17,12 @@ export class OsMailApp extends OsAppShellBase {
     subscribe(notify) { this._mailObservers.add(notify); return () => this._mailObservers.delete(notify); }
   }, function () {
     const value = this.store?.getState() || {};
-    return { phase: this._mailLoaded ? "ready" : "loading", loading: Boolean(value.isLoading), syncing: Boolean(value.isSyncing),
+    const { reason = null, neededBytes = null, freeBytes = null } = value.waiting || {};
+    return { phase: !this._mailLoaded ? "loading" : value.waiting ? "waiting" : "ready", waiting: value.waiting ? { reason, neededBytes, freeBytes } : null, loading: Boolean(value.isLoading), syncing: Boolean(value.isSyncing),
       accountCount: value.accounts?.length || 0, folder: value.activeFolder || null, accountId: value.activeAccountId || null,
       filter: value.activeFilter || null, query: String(value.searchQuery || "").slice(0, 256), queryTruncated: String(value.searchQuery || "").length > 256,
-      messageCount: value.messages?.length || 0, selectedMessageId: value.selectedMessageId || null, selectionCount: value.selectedMessageIds?.size || 0,
+      messageCount: value.messages?.length || 0, loadFailed: Boolean(value.loadFailed), noOlderMail: Boolean(value.older?.done), searchComplete: value.searchQuery ? value.serverSearch?.complete ?? null : null,
+      accountProblems: (value.accounts || []).filter(a => a.problem).map(a => ({ accountId: a.accountId, code: a.problem.code, lastCheckedAt: a.lastSyncAt || null })), changesWaitingForServer: (value.accounts || []).reduce((sum, a) => sum + (a.waitingChanges || 0), 0), selectedMessageId: value.selectedMessageId || null, selectionCount: value.selectedMessageIds?.size || 0,
       composer: { open: Boolean(value.composer?.isOpen), mode: value.composer?.mode || null, dirty: Boolean(value.composer?.isDirty) },
       dataVerification: "view-state-only" };
   });
@@ -22,7 +30,7 @@ export class OsMailApp extends OsAppShellBase {
   composeNewMail = command({
     id: "mail.compose.open", risk: "local-write", description: "Open a blank local composer through the same callback as New Message. Does not save or send mail; refuses an existing composer.",
     inputSchema: { type: "object", additionalProperties: false },
-    enabled() { return Boolean(this._mailLoaded && this.store); },
+    enabled() { return this.mailIsOpen(); },
     verify() { return { passed: this.store.getState().composer.isOpen === true && this.composerModal?.container?.style.display !== "none"
       && Boolean(this.composerModal?.container?.querySelector(".mail-composer-window")), scope: "local-composer-rendered" }; }
   }, function () {
@@ -35,10 +43,10 @@ export class OsMailApp extends OsAppShellBase {
   // person typing in it; saving is the composer's own autosave, sending stays the person's.
   composerRead = command({
     id: "mail.composer.read", risk: "read", private: "mail",
-    description: "Read the open composer's draft as the person sees it: recipients, subject and the text written so far (up to 8000 characters). Use it to finish or rewrite a draft that is open on screen.",
+    description: "Read the open composer's draft as the person sees it: its draftId and account, recipients (To, Cc, Bcc), attached files, subject and the text written so far (up to 8000 characters; bodyHtml too when it is formatted). Use it to finish or rewrite a draft that is open on screen.",
     inputSchema: { type: "object", additionalProperties: false },
-    enabled() { return Boolean(this._mailLoaded && this.store?.getState().composer?.isOpen); },
-    verify(_input, result) { return { passed: typeof result?.body === "string", scope: "open-composer" }; }
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify(_input, result) { return { passed: this.store.getState().composer?.isOpen === true && Boolean(result?.accountId), scope: "open-composer" }; }
   }, function () {
     if (!this.store.getState().composer?.isOpen || !this.composerModal) throw contractError("CONTROL_NOT_ACTIONABLE", "No draft is open in Mail");
     return this.composerModal.readOpenDraft();
@@ -46,37 +54,298 @@ export class OsMailApp extends OsAppShellBase {
 
   composerWrite = command({
     id: "mail.composer.write", destinations: { body: "none", subject: "none" }, risk: "local-write",
-    description: "Replace the open composer's text (and its subject when given) with the finished draft, as typing would; the draft is saved, never sent. Blank lines separate paragraphs. Read it first with mail.composer.read and keep what the person wrote.",
-    inputSchema: { type: "object", properties: { body: { type: "string", maxLength: 20000 }, subject: { type: "string", maxLength: 300 } }, required: ["body"], additionalProperties: false },
-    enabled() { return Boolean(this._mailLoaded && this.store?.getState().composer?.isOpen); },
-    verify(input, result) { const norm = t => String(t || "").replace(/\s+/g, " ").trim(); return { passed: norm(result?.body).startsWith(norm(input.body).slice(0, 200)), scope: "open-composer" }; }
-  }, function (input) {
+    description: "Replace the open composer's text (and its subject when given) with the finished draft, as typing would; the draft is saved, never sent. Blank lines separate paragraphs; with format markdown bold, italic, lists, headings, quotes, code and links (web and mail addresses) are formatted, <u> underlines. The signature and the mail that is answered stay below it. Read it first with mail.composer.read and keep what the person wrote.",
+    inputSchema: { type: "object", properties: { body: { type: "string", maxLength: 20000 }, subject: { type: "string", maxLength: 300 }, format: { type: "string", enum: ["text", "markdown"] } }, required: ["body"], additionalProperties: false },
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify(input) { const norm = t => String(t || "").replace(/\s+/g, " ").trim(), now = norm(this.composerModal?.readOpenDraft().body); return { passed: input.format === "markdown" ? now !== "" : now.startsWith(norm(input.body).slice(0, 200)), scope: "open-composer" }; }
+  }, async function (input) {
     if (!this.store.getState().composer?.isOpen || !this.composerModal) throw contractError("CONTROL_NOT_ACTIONABLE", "No draft is open in Mail");
     if (!String(input.body ?? "").trim()) throw contractError("INVALID_COMMAND_INPUT", "body is the draft's text and cannot be empty");
-    return { ...this.composerModal.writeOpenDraft(input), saved: "autosave", sent: false };
+    return { ...(await this.composerModal.writeOpenDraft(input)), saved: "autosave", sent: false };
+  });
+
+  _openComposer() {
+    if (!this.store?.getState().composer?.isOpen || !this.composerModal) throw contractError("CONTROL_NOT_ACTIONABLE", "No draft is open in Mail");
+    return this.composerModal;
+  }
+
+  openMail = command({
+    id: "mail.message.open", risk: "local-write", intents: ["open that mail in the window", "show me this email"], description: "Show one mail in the Mail window, as clicking it does; it is marked as read. messageId comes from MailRpc.getMessages and can be of any folder. A draft opens in the composer.",
+    inputSchema: { type: "object", properties: { messageId: { type: "string", maxLength: 512 } }, required: ["messageId"], additionalProperties: false },
+    enabled() { return this.mailIsOpen(); },
+    verify({ messageId }) { const { selectedMessageId, composer } = this.store.getState(); return { passed: selectedMessageId === messageId || composer?.draft?.draftId === messageId, scope: "view-message-only" }; }
+  }, async function ({ messageId }) {
+    if (!(await this.store.openMessage(messageId))) throw contractError("CONTROL_NOT_ACTIONABLE", this.store.getState().actionReport?.notice || "The mail was not opened");
+    return { opened: true };
+  });
+
+  openReply = command({
+    id: "mail.reply.open", destinations: { body: "none" }, risk: "local-write", intents: ["reply to this mail", "answer everyone", "forward this mail"],
+    description: "Open an answer to a mail in the composer, as Reply, Reply All and Forward do: people, subject, the quoted mail and, for forward, its files are filled in. type is reply, replyAll or forward. body is written above the signature and the quoted mail. Without messageId it is the open mail. A draft that is open is saved and closed first. Sends nothing.",
+    inputSchema: { type: "object", properties: { messageId: { type: "string", maxLength: 512 }, type: { type: "string", enum: ["reply", "replyAll", "forward"] }, body: { type: "string", maxLength: 20000 } }, additionalProperties: false },
+    enabled() { return this.mailIsOpen(); },
+    verify({ type = "reply" }) { const { composer } = this.store.getState(); return { passed: composer?.isOpen === true && Boolean(type === "forward" ? composer.draft?.isForward : composer.draft?.isReply), scope: "open-composer" }; }
+  }, async function ({ messageId, type = "reply", body = "" }) {
+    const { selectedMessage, messages, threadMessages } = this.store.getState();
+    const mail = messageId ? [...threadMessages, ...messages].find(m => m.id === messageId) || { id: messageId, bodyOmitted: true } : selectedMessage;
+    if (!mail) throw contractError("CONTROL_NOT_ACTIONABLE", "No mail is open; give a messageId from MailRpc.getMessages");
+    if (mail.flags?.draft) throw contractError("INVALID_COMMAND_INPUT", "That is a draft; mail.draft.open goes on with it");
+    if (!(await this.store.openReplyComposer(mail, type, { body }))) throw contractError("CONTROL_NOT_ACTIONABLE", this.store.getState().actionReport?.notice || "The draft that is open could not be saved, so it stays");
+    return { opened: true, type, sent: false };
+  });
+
+  composerSender = command({
+    id: "mail.composer.sender.set", risk: "local-write", intents: ["send this draft from my work account"], description: "Choose the account the open draft is sent from, as From does; the signature follows. accountId comes from MailRpc.getInboxes. Sends nothing.",
+    inputSchema: { type: "object", properties: { accountId: { type: "string", maxLength: 256 } }, required: ["accountId"], additionalProperties: false },
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify({ accountId }, result) { return { passed: result?.accountId === accountId, scope: "open-composer" }; }
+  }, function ({ accountId }) {
+    const composer = this._openComposer();
+    if (!this.store.getState().accounts.some(a => a.accountId === accountId)) throw contractError("INVALID_COMMAND_INPUT", "There is no such account; MailRpc.getInboxes lists them");
+    return { ...composer.setSender(accountId), sent: false };
+  });
+
+  composerSignature = command({
+    id: "mail.composer.signature.set", paths: { name: "none" }, risk: "local-write", intents: ["use my other signature in this mail", "leave the signature out"], description: "Choose the signature of the open draft, as the composer's Signature menu does. name is one of the sender's signatures from MailRpc.getMailSettings; without a name it is the account's usual one; none true takes the signature out.",
+    inputSchema: { type: "object", properties: { name: { type: "string", maxLength: 200 }, none: { type: "boolean" } }, additionalProperties: false },
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify(_input, result) { return { passed: this.store.getState().composer?.isOpen === true && Boolean(result?.accountId), scope: "open-composer" }; }
+  }, function ({ name = "", none = false }) {
+    const composer = this._openComposer(), chosen = none ? { text: "" } : this.store.signaturesOf(composer._sender()).find(s => s.name === name);
+    if (!chosen) throw contractError("INVALID_COMMAND_INPUT", "The sender has no such signature; MailRpc.getMailSettings lists them");
+    return { ...composer.useSignature(chosen.text), sent: false };
+  });
+
+  composerTemplate = command({
+    id: "mail.composer.template.insert", risk: "local-write", intents: ["put my template into this mail"], description: "Put a saved template into the open draft, as choosing it under Templates does. templateId comes from MailRpc.getTemplates. A subject that is there stays. Sends nothing.",
+    inputSchema: { type: "object", properties: { templateId: { type: "string", maxLength: 256 } }, required: ["templateId"], additionalProperties: false },
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify(_input, result) { return { passed: this.store.getState().composer?.isOpen === true && Boolean(result?.accountId), scope: "open-composer" }; }
+  }, async function ({ templateId }) {
+    this._openComposer();
+    const template = ((await this.store.rpc("MailRpc.getTemplates", {}))?.templates || []).find(t => t.id === templateId);
+    if (!template) throw contractError("INVALID_COMMAND_INPUT", "There is no such template; MailRpc.getTemplates lists them");
+    return { ...this._openComposer().insertTemplate(template), sent: false };
+  });
+
+  setView = command({
+    id: "mail.view.set", risk: "local-write", everyday: true, intents: ["show only unread mail", "make the mail sidebar small", "write the mail in full size"],
+    description: "Change how the Mail window shows things, as its own buttons do; only what is given changes. filter: which mails the open list shows. background: light or dark behind the text of a mail. sidebar: full or icons. composer: docked beside the mails or full. conversation: unfold or fold every mail of the open one.",
+    inputSchema: { type: "object", properties: { filter: { type: "string", enum: ["all", "unread", "starred", "attachments"] }, background: { type: "string", enum: ["dark", "light"] }, sidebar: { type: "string", enum: ["full", "icons"] }, composer: { type: "string", enum: ["docked", "full"] }, conversation: { type: "string", enum: ["unfolded", "folded"] } }, additionalProperties: false },
+    enabled() { return this.mailIsOpen(); },
+    verify(input) { const now = this._viewNow(); return { passed: ["filter", "background", "sidebar", "composer"].every(k => input[k] === undefined || now[k] === input[k]), scope: "view-only" }; }
+  }, async function ({ filter, background, sidebar, composer, conversation }) {
+    if (composer) { this._openComposer(); this.store.setComposerMode(composer === "full" ? "full" : "dock"); }
+    if (background) this.store.setThemeMode(background);
+    if (sidebar) this.sidebar.setCollapsed(sidebar === "icons");
+    if (conversation) {
+      if (!this.store.getState().selectedMessage) throw contractError("CONTROL_NOT_ACTIONABLE", "No mail is open");
+      this.detailPane.unfoldAll(conversation === "unfolded");
+    }
+    if (filter) await this.store.setFilter(filter);
+    return this._viewNow();
+  });
+
+  _viewNow() {
+    const { activeFilter, themeMode, composer } = this.store.getState();
+    return { filter: activeFilter, background: themeMode === "light" ? "light" : "dark", sidebar: this.sidebar?.isCollapsed ? "icons" : "full", composer: !composer?.isOpen ? null : composer.mode === "full" ? "full" : "docked" };
+  }
+
+  setSelection = command({
+    id: "mail.selection.set", risk: "local-write", everyday: true, intents: ["select all mails in the list", "clear the mail selection"], description: "Mark rows of the open list, as their checkboxes do: rows all or none, or exactly the messageIds given. It only marks them. To archive, move or delete mails use the MailRpc methods with their ids.",
+    inputSchema: { type: "object", properties: { rows: { type: "string", enum: ["all", "none"] }, messageIds: { type: "array", items: { type: "string", maxLength: 512 }, maxItems: 500 } }, additionalProperties: false },
+    enabled() { return this.mailIsOpen(); },
+    verify(_input, result) { return { passed: this.store.getState().selectedMessageIds.size === result?.selected, scope: "view-selection-only" }; }
+  }, function ({ rows, messageIds }) {
+    if (Boolean(rows) === Boolean(messageIds)) throw contractError("INVALID_COMMAND_INPUT", "Give either rows or messageIds");
+    const { messages } = this.store.getState();
+    if (messageIds?.some(id => !messages.some(m => m.id === id))) throw contractError("INVALID_COMMAND_INPUT", "The open list does not show all of these mails");
+    if (rows === "all") this.store.selectAllMessages(); else this.store.setState({ selectedMessageIds: new Set(messageIds || []) });
+    return { selected: this.store.getState().selectedMessageIds.size };
+  });
+
+  showPictures = command({
+    id: "mail.pictures.show", risk: "outward", intents: ["load the pictures of this mail"], description: "Load the remote pictures of the open conversation, as Load Once does; always true also loads them from now on for mails of this sender. It tells the sender that and when the mail was read, so do it only when the person asks.",
+    inputSchema: { type: "object", properties: { always: { type: "boolean" } }, additionalProperties: false },
+    enabled() { return this.mailIsOpen() && Boolean(this.store.getState().selectedMessage); },
+    verify(_input, result) { return { passed: result?.shown === true, scope: "open-conversation" }; }
+  }, function ({ always = false }) {
+    if (!this.detailPane.showPictures({ always })) throw contractError("CONTROL_NOT_ACTIONABLE", "No picture is held back in the open conversation");
+    return { shown: true, always };
+  });
+
+  draftOpen = command({
+    id: "mail.draft.open", risk: "local-write", intents: ["open my draft", "go on with the draft"], description: "Open a saved draft in the composer where it was left, as clicking it in Drafts does. messageId comes from MailRpc.getMessages with virtualFolder drafts. A draft already open is saved and closed first. Sends nothing.",
+    inputSchema: { type: "object", properties: { messageId: { type: "string", maxLength: 256 } }, required: ["messageId"], additionalProperties: false },
+    enabled() { return this.mailIsOpen(); },
+    verify(input) { return { passed: this.store.getState().composer?.draft?.draftId === input.messageId, scope: "open-composer" }; }
+  }, async function ({ messageId }) {
+    if (!(await this.store.openDraft(messageId))) throw contractError("CONTROL_NOT_ACTIONABLE", "That is not a saved draft, or the open one could not be saved");
+    return { opened: true, sent: false };
+  });
+
+  composerRecipients = command({
+    id: "mail.composer.recipients.set", destinations: { to: "none", cc: "none", bcc: "none" }, risk: "local-write", intents: ["change who the draft goes to", "add someone in cc"],
+    description: "Set who the open draft goes to: each list given (to, cc, bcc; email addresses) replaces that field, a list left out stays as it is. The draft is saved, never sent.",
+    inputSchema: { type: "object", properties: { to: { type: "array", items: { type: "string", maxLength: 320 }, maxItems: 100 }, cc: { type: "array", items: { type: "string", maxLength: 320 }, maxItems: 100 }, bcc: { type: "array", items: { type: "string", maxLength: 320 }, maxItems: 100 } }, additionalProperties: false },
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify(input, result) { return { passed: ["to", "cc", "bcc"].every(f => !input[f] || JSON.stringify(result?.[f]) === JSON.stringify(input[f])), scope: "open-composer" }; }
+  }, function (input) { return { ...this._openComposer().setRecipients(input), sent: false }; });
+
+  composerAttach = command({
+    id: "mail.composer.attach", paths: { path: "read" }, destinations: { path: "none" }, risk: "local-write", intents: ["attach a file to the draft"],
+    description: "Attach a file from the home folder to the open draft, as the Attach button does. The draft is saved, never sent.",
+    inputSchema: { type: "object", properties: { path: { type: "string", maxLength: 4096 } }, required: ["path"], additionalProperties: false },
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify(input, result) { return { passed: (result?.attachments || []).some(a => a.filename === input.path.split("/").pop()), scope: "open-composer" }; }
+  }, async function ({ path }) { return { ...(await this._openComposer().attachPath(path)), sent: false }; });
+
+  composerDetach = command({
+    id: "mail.composer.attachment.remove", paths: { filename: "none" }, risk: "local-write", description: "Take a file off the open draft by its name, as its ✕ does. The file itself is untouched.",
+    inputSchema: { type: "object", properties: { filename: { type: "string", maxLength: 512 } }, required: ["filename"], additionalProperties: false },
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify(_input, result) { return { passed: Array.isArray(result?.attachments), scope: "open-composer" }; }
+  }, function ({ filename }) {
+    const left = this._openComposer().removeAttachment(filename);
+    if (!left) throw contractError("INVALID_COMMAND_INPUT", "No file with that name is attached");
+    return { ...left, sent: false };
+  });
+
+  composerClose = command({
+    id: "mail.composer.close", risk: "local-write", description: "Save the open draft and close the composer, as its ✕ or Escape does. The draft stays in Drafts; nothing is sent.",
+    inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify() { return { passed: !this.store.getState().composer?.isOpen, scope: "open-composer" }; }
+  }, async function () {
+    this._openComposer();
+    if (!(await this.store.closeComposer())) throw contractError("CONTROL_NOT_ACTIONABLE", "The draft could not be saved, so it stays open");
+    return { closed: true, saved: true, sent: false };
+  });
+
+  composerDiscard = command({
+    id: "mail.composer.discard", risk: "local-write", intents: ["discard the draft"],
+    sameAction: { "MailRpc.moveMessages": "The word discard makes the command ask; the draft goes to the Trash, where it can be taken back." }, description: "Discard the open draft, as the composer's bin button does: it closes and the draft goes to Trash, where it can be restored.",
+    inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return Boolean(this.mailIsOpen() && this.store.getState().composer?.isOpen); },
+    verify() { return { passed: !this.store.getState().composer?.isOpen, scope: "open-composer" }; }
+  }, async function () {
+    if (!(await this._openComposer().discard())) throw contractError("CONTROL_NOT_ACTIONABLE", "The draft was not discarded and stays open");
+    return { discarded: true, inTrash: true };
   });
 
   // The title bar's search and Sync are these commands, so a person, the UI Controller and
   // the Assistant all take the same path.
   searchMail = command({
-    id: "mail.search.set", risk: "local-write", description: "Search the open mailbox, as typing in the title bar's search does (from:, to:, subject:, is:unread, has:attachment work). An empty query clears the search.",
+    id: "mail.search.set", risk: "local-write", everyday: true, description: "Search the open mailbox, as typing in the title bar's search does (from:, to:, cc:, subject:, filename:, larger:5M, is:unread, has:attachment, in:sent, label: and a minus before a word work). An empty query clears the search.",
     inputSchema: { type: "object", properties: { query: { type: "string", maxLength: 512 } }, required: ["query"], additionalProperties: false },
-    enabled() { return Boolean(this._mailLoaded && this.store); },
+    enabled() { return this.mailIsOpen(); },
     verify(input) { return { passed: (this.store.getState().searchQuery || "") === input.query, scope: "view-search-only" }; }
   }, async function ({ query }) { await this.store.setSearchQuery(query); return { query, searched: true }; });
 
   syncMail = command({
-    id: "mail.sync.now", risk: "outward", evidence: "result", description: "Check every mail account for new mail now, as the title bar's Sync button does; resolves once the check has finished. Sends nothing.",
+    id: "mail.sync.now", risk: "local-write", evidence: "result", intents: ["check for new mail", "get my new mails now"], description: "Check every mail account for new mail now, as the title bar's Sync button does; resolves once the check has finished. problems names the accounts that could not be checked and why; running true means it still goes on. Mail already waiting in the Outbox is sent too, as at every check.",
     inputSchema: { type: "object", additionalProperties: false },
-    enabled() { return Boolean(this._mailLoaded && this.store); }
-  }, async function () { await this.store.syncNow(); return { requested: true, sent: false }; });
+    enabled() { return this.mailIsOpen(); }
+  }, async function () { return { requested: true, ...(await this.store.syncNow()), sent: false }; });
 
-  static FOLDER_TITLES = Object.freeze({ "all-inboxes": "All Inboxes", unread: "Unread", starred: "Starred", drafts: "Drafts", sent: "Sent", outbox: "Outbox", archive: "Archive", trash: "Trash", inbox: "Inbox" });
+  openFolder = command({
+    id: "mail.folder.open", intents: ["show my sent mail", "open my drafts"], paths: { folder: "none" }, risk: "local-write", description: "Show a folder in the Mail window, as clicking it in the sidebar does. folder is all-inboxes, inbox, unread, starred, snoozed, sent, drafts, outbox, archive, spam, trash or a folder id from MailRpc.getInboxes; accountId limits it to one account.",
+    inputSchema: { type: "object", properties: { folder: { type: "string", maxLength: 256 }, accountId: { type: "string", maxLength: 256 } }, required: ["folder"], additionalProperties: false },
+    enabled() { return this.mailIsOpen(); },
+    verify(input) { return { passed: this.store.getState().activeFolder === input.folder, scope: "view-folder-only" }; }
+  }, async function ({ folder, accountId }) {
+    const owner = this.store.getState().accounts.find(a => (!accountId || a.accountId === accountId) && (a.folders || []).some(f => f.id === folder));
+    if (!Object.hasOwn(OsMailApp.FOLDER_TITLES, folder) && !owner) throw contractError("INVALID_COMMAND_INPUT", "There is no such folder; MailRpc.getInboxes lists them");
+    await this.store.setFolder(folder, folder.startsWith("folder_") ? owner.accountId : accountId || "all");
+    return { folder, shown: this.store.getState().messages.length };
+  });
+
+  olderMail = command({
+    id: "mail.list.older", risk: "local-write", intents: ["load older mail"], evidence: "result", description: "Load older mail into the open list, as the button at its end does: from this computer first, then from the mail servers. added is the number of new rows, done means there is none older, problems says which server could not be asked.",
+    inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return this.mailIsOpen(); }
+  }, async function () { return this.store.loadMoreMessages(); });
+
+  printMail = command({
+    id: "mail.conversation.print", risk: "local-write", evidence: "result", description: "Open the system's print window for the open conversation. The person chooses the printer there, or Print to File to make a PDF; nothing is printed before that.",
+    intents: ["print this email", "save this email as pdf"],
+    inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return this.mailIsOpen() && Boolean(this.store.getState().selectedMessage); }
+  }, function () { return { printWindowOpened: this.printConversation() }; });
+
+  saveMail = command({
+    id: "mail.message.save", risk: "local-write", evidence: "result", description: "Save the open mail itself as a file (.eml) in Downloads. For a file that came in a mail use mail.attachment.save. MailRpc.saveMail does it for any mail.",
+    intents: ["save this email as a file"],
+    inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return this.mailIsOpen() && Boolean(this.store.getState().selectedMessage); }
+  }, async function () {
+    const saved = await this.store.saveMailAsFile(this.store.getState().selectedMessage);
+    if (!saved) throw contractError("CONTROL_NOT_ACTIONABLE", this.store.getState().actionReport?.notice || "The mail was not saved");
+    return saved;
+  });
+
+  openRules = command({
+    id: "mail.rules.open", risk: "local-write", description: "Open Rules: what happens by itself with new mails, and what the rules did. fromOpenMail starts a rule for the sender of the open mail; nothing is saved before the person says so. MailRpc.previewRule and saveRule do it without the window.",
+    inputSchema: { type: "object", properties: { fromOpenMail: { type: "boolean" } }, additionalProperties: false },
+    enabled() { return this.mailIsOpen(); },
+    verify() { return { passed: this.rulesDialog.isOpen, scope: "mail-rules-dialog" }; }
+  }, async function ({ fromOpenMail = false } = {}) {
+    const mail = fromOpenMail ? this.store.getState().selectedMessage : null;
+    if (fromOpenMail && !mail?.from?.address) throw contractError("CONTROL_NOT_ACTIONABLE", "No mail is open");
+    await this.rulesDialog.open(mail ? { match: { from: mail.from.address } } : null);
+    return { opened: true };
+  });
+
+  openSettings = command({
+    id: "mail.settings.open", intents: ["open my mail signature settings", "change how long I can undo sending"], risk: "local-write", description: "Open Signature and Sending: the signature of each account and how long Send can be undone. MailRpc.setMailSettings changes them without the window.",
+    inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return this.mailIsOpen(); },
+    verify() { return { passed: this.settingsDialog.isOpen, scope: "mail-settings-dialog" }; }
+  }, function () {
+    if (!this.settingsDialog.open(this.store.getState().composer?.draft?.accountId || this.store.getState().activeAccountId)) throw contractError("CONTROL_NOT_ACTIONABLE", "Connect a mail account first");
+    return { opened: true };
+  });
+
+  undoSend = command({
+    id: "mail.send.undo", intents: ["undo sending this mail", "take back the mail I just sent"], risk: "local-write", description: "Take back the mail that was just sent from the composer, as the Undo button does; it opens again as a draft. Works only during the seconds before it goes.",
+    inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return this.mailIsOpen() && Boolean(this.store.getState().actionReport?.undo); },
+    verify() { return { passed: this.store.getState().composer?.isOpen === true, scope: "open-composer" }; }
+  }, async function () {
+    if (!(await this.store.undoSend())) throw contractError("CONTROL_NOT_ACTIONABLE", "The mail is on its way already");
+    return { undone: true, sent: false };
+  });
+
+  /** W15 */
+  printConversation() {
+    const { selectedMessage, threadMessages } = this.store.getState();
+    if (!selectedMessage) return false;
+    const messages = (threadMessages?.length ? threadMessages : [selectedMessage]).filter((m) => m.id === selectedMessage.id || !m.flags?.draft);
+    const page = document.createElement("div");
+    page.innerHTML = /* html-ok: escaped and sanitised in printMail.js */ printableMail(messages, (date) => this.detailPane._formatFullDate(date));
+    this._printPreview(page, PRINT_STYLE);
+    return true;
+  }
+
+  saveFile = command({
+    id: "mail.attachment.save", risk: "local-write", intents: ["save the attachment", "save the file in the mail"], evidence: "result", description: "Save a file of a mail to Downloads, as clicking it in the mail does. index is its place among the mail's attachments, from 0; messageId comes from MailRpc.getMessages.",
+    inputSchema: { type: "object", properties: { messageId: { type: "string", maxLength: 512 }, index: { type: "integer", minimum: 0 } }, required: ["messageId", "index"], additionalProperties: false },
+    enabled() { return this.mailIsOpen(); }
+  }, async function ({ messageId, index }) {
+    const { messages, threadMessages } = this.store.getState();
+    const message = [...threadMessages, ...messages].find(m => m.id === messageId) || await this.store.rpc("MailRpc.getMessage", { messageId });
+    if (!message?.attachments?.[index]) throw contractError("INVALID_COMMAND_INPUT", "That mail has no such file");
+    const saved = await this.store.saveAttachment(message, index);
+    if (!saved) throw contractError("CONTROL_NOT_ACTIONABLE", this.store.getState().actionReport?.notice || "The file was not saved");
+    return saved;
+  });
+
+  static FOLDER_TITLES = Object.freeze({ "all-inboxes": "All Inboxes", unread: "Unread", starred: "Starred", drafts: "Drafts", sent: "Sent", outbox: "Outbox", archive: "Archive", trash: "Trash", spam: "Spam", inbox: "Inbox", snoozed: "Snoozed" });
 
   titlebarSpec() {
     const state = () => this.store?.getState() || {};
     return {
-      title: { text: () => OsMailApp.FOLDER_TITLES[state().activeFolder] || "Mail" },
+      title: { text: () => OsMailApp.FOLDER_TITLES[state().activeFolder] || (state().accounts || []).flatMap(a => a.folders || []).find(f => f.id === state().activeFolder)?.name || "Mail" },
       center: { id: "mail.search.set", kind: "search", command: "mail.search.set", param: "query", placeholder: "Search mail...", shortcut: "Ctrl+F",
         priority: 90, minWidth: 140, maxWidth: 320, value: () => state().searchQuery || "" },
       trailing: [
@@ -85,6 +354,9 @@ export class OsMailApp extends OsAppShellBase {
       ]
     };
   }
+
+  /** Loaded, and the mails can be used: not while Mail waits for free space. */
+  mailIsOpen() { return Boolean(this._mailLoaded && this.store && !this.store.getState().waiting); }
 
   composeMailFromHuman() {
     return this.composeNewMail({}).catch(error => this.log.warn("Mail composer operation failed", { code: error.code, message: error.message }));
@@ -185,7 +457,7 @@ export class OsMailApp extends OsAppShellBase {
     .dot-badge {
       position: absolute;
       top: 6px;
-      right: 8px;
+      inset-inline-end: 8px;
       width: 8px;
       height: 8px;
       min-width: 8px;
@@ -435,7 +707,7 @@ export class OsMailApp extends OsAppShellBase {
       border: 1px solid color-mix(in srgb, var(--os-warning) 40%, transparent);
       background: color-mix(in srgb, var(--os-warning) 12%, transparent);
       font-size: var(--os-text-xs);
-      animation: mail-report-in 160ms ease-out;
+      animation: mail-report-in var(--os-motion-duration-fast) var(--os-motion-easing-standard);
     }
     @keyframes mail-report-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
     .mail-action-report .report-title { font-weight: 600; margin-bottom: 4px; }
@@ -446,6 +718,9 @@ export class OsMailApp extends OsAppShellBase {
       background: none; border: none; color: inherit; cursor: pointer; border-radius: var(--os-radius-xs);
     }
     .mail-action-report .report-dismiss:hover { background: color-mix(in srgb, var(--os-text-primary) 10%, transparent); }
+    .mail-list-end { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 12px; text-align: center; font-size: var(--os-text-xs); color: var(--os-text-secondary); }
+    .mail-list-end:empty { display: none; }
+    .mail-action-report .account-problem { margin-block-end: 4px; }
     .bulk-btn {
       background: none;
       border: none;
@@ -661,7 +936,7 @@ export class OsMailApp extends OsAppShellBase {
     }
     .mail-hover-actions {
       position: absolute;
-      right: 12px;
+      inset-inline-end: 12px;
       bottom: 8px;
       display: none;
       background: var(--os-surface-1, #1c1c24);
@@ -716,7 +991,7 @@ export class OsMailApp extends OsAppShellBase {
       flex: 1 1 0%;
       display: flex;
       flex-direction: column;
-      background: var(--os-surface-base, #13131a);
+      background: var(--os-surface-0, var(--bs-body-bg));
       position: relative;
       overflow: hidden;
     }
@@ -769,6 +1044,9 @@ export class OsMailApp extends OsAppShellBase {
       color: var(--os-danger);
       background: color-mix(in srgb, var(--os-danger) 15%, transparent);
     }
+    [dir="rtl"] .account-chevron-btn:not(.expanded) svg, [dir="rtl"] .icon-action-btn:is(#btn-top-reply, #btn-top-reply-all, #btn-top-forward) svg, [dir="rtl"] .card-quick-reply-btn svg, [dir="rtl"] .bottom-action-pill svg { transform: scaleX(-1); }
+    .composer-content-area .ProseMirror :is(p, h1, h2, h3, li, blockquote) { text-align: start; }
+
     /* Resizers */
     .pane-resizer {
       width: 4px;
@@ -814,8 +1092,8 @@ export class OsMailApp extends OsAppShellBase {
     .advanced-search-popover {
       position: absolute;
       top: 48px;
-      left: 8px;
-      right: 8px;
+      inset-inline-start: 8px;
+      inset-inline-end: 8px;
       box-sizing: border-box;
       background: var(--os-surface-2, #23232c);
       border: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.14));
@@ -937,7 +1215,9 @@ export class OsMailApp extends OsAppShellBase {
     .move-folder-menu {
       position: absolute;
       top: calc(100% + 4px);
-      right: 0;
+      inset-inline-end: 0;
+      max-block-size: min(60vh, 420px);
+      overflow-y: auto;
       background: var(--os-surface-2, #23232c);
       border: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.12));
       border-radius: var(--os-radius-sm);
@@ -971,7 +1251,38 @@ export class OsMailApp extends OsAppShellBase {
       text-align: start;
       width: 100%;
     }
-    .move-folder-menu .menu-item:hover {
+    .mail-settings-root { position: absolute; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--os-scrim-color) 55%, transparent); }
+    .mail-settings-card { display: flex; flex-direction: column; gap: 8px; inline-size: min(460px, 100%); max-block-size: 100%; overflow-y: auto; padding: 20px; background: var(--os-surface-1); border: 1px solid var(--os-border-color); border-radius: var(--os-card-radius); box-shadow: var(--os-shadow-lg); font-size: var(--os-text-sm); }
+    .mail-settings-card h2 { margin: 0 0 4px; font-size: var(--os-text-md); }
+    .mail-settings-card textarea { resize: vertical; font-family: inherit; }
+    .mail-signature-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .mail-signature-row select { flex: 1 1 140px; min-inline-size: 0; }
+    .mail-blocked-senders { display: flex; flex-direction: column; gap: 6px; max-block-size: 160px; overflow-y: auto; }
+    .mail-blocked-address { flex: 1 1 140px; min-inline-size: 0; overflow-wrap: anywhere; align-self: center; }
+    .mail-settings-card.mail-rules-card { inline-size: min(620px, 100%); }
+    .mail-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 0; border-block-end: 1px solid var(--os-border-color); }
+    .mail-rule-text { flex: 1 1 220px; min-inline-size: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+    .mail-rule-text span, .mail-rules-done li, .mail-rule-found { font-size: var(--os-text-sm); color: var(--os-text-secondary); }
+    .mail-rule-problem { color: var(--os-danger) !important; }
+    .mail-rules-done, .mail-rule-found ul { margin: 0; padding-inline-start: 18px; max-block-size: 180px; overflow-y: auto; overflow-wrap: anywhere; }
+    .mail-rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 8px; }
+    .mail-rule-grid label { display: flex; flex-direction: column; gap: 4px; }
+    .mail-rule-check { display: flex; align-items: center; gap: 8px; }
+    .mail-settings-card.mail-file-card { inline-size: min(820px, 100%); block-size: 100%; }
+    .mail-file-head { display: flex; flex-direction: column; gap: 2px; font-size: var(--os-text-sm); color: var(--os-text-secondary); overflow-wrap: anywhere; }
+    .mail-file-head b { color: var(--os-text-primary); }
+    .mail-file-frame { flex: 1 1 200px; min-block-size: 160px; inline-size: 100%; border: 1px solid var(--os-border-color); border-radius: var(--os-radius-sm); }
+    .mail-file-files { display: flex; flex-wrap: wrap; gap: 6px; max-block-size: 120px; overflow-y: auto; }
+    .mail-file-files button { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .mail-settings-error { color: var(--os-danger); min-block-size: 1.2em; }
+    .move-folder-wrapper { position: relative; display: inline-flex; }
+    .mail-folder-bar { justify-content: flex-end; padding: 6px 10px 0; }
+    .subfolder-row { display: flex; align-items: center; min-inline-size: 0; }
+    .subfolder-row .subfolder-item { flex: 1 1 auto; min-inline-size: 0; }
+    .remove-folder-btn { opacity: 0; background: none; border: none; color: var(--os-text-secondary); cursor: pointer; padding: 4px 6px; border-radius: var(--os-button-radius); transition: opacity 120ms; }
+    .subfolder-row:hover .remove-folder-btn, .remove-folder-btn:focus-visible { opacity: 1; }
+    .remove-folder-btn:hover { background: color-mix(in srgb, var(--os-text-primary) 10%, transparent); }
+    .move-folder-menu .menu-item:hover, .move-folder-menu .menu-item:focus-visible {
       background: color-mix(in srgb, var(--os-text-primary) 8%, transparent);
     }
     .move-folder-menu .menu-divider {
@@ -1635,137 +1946,6 @@ export class OsMailApp extends OsAppShellBase {
       color: var(--os-on-color);
     }
 
-    /* Show Original Modal */
-    .mail-show-original-overlay {
-      position: fixed;
-      inset: 0;
-      background: color-mix(in srgb, var(--os-scrim-color) 70%, transparent);
-      backdrop-filter: blur(8px);
-      z-index: 9999;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-      animation: fadeIn var(--os-motion-duration-fast) var(--os-motion-easing-standard);
-    }
-    .mail-show-original-card {
-      width: 100%;
-      max-width: 860px;
-      max-height: 85vh;
-      background: var(--os-surface-1, #1e1e28);
-      border: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.15));
-      border-radius: var(--os-card-radius);
-      box-shadow: 0 24px 64px color-mix(in srgb, var(--os-shadow-color) 60%, transparent);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-    .original-modal-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 16px 20px;
-      border-bottom: 1px solid color-mix(in srgb, var(--os-text-primary) 8%, transparent);
-      background: var(--os-surface-2, #242432);
-    }
-    .original-modal-title {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: calc(var(--os-text-base) * 1.071);
-      font-weight: 600;
-      color: var(--os-text-primary, #ffffff);
-    }
-    .original-close-btn {
-      background: none;
-      border: none;
-      color: var(--os-text-secondary, #94a3b8);
-      font-size: var(--os-button-size);
-      cursor: pointer;
-      padding: 4px 8px;
-      border-radius: var(--os-button-radius);
-    }
-    .original-close-btn:hover {
-      background: color-mix(in srgb, var(--os-text-primary) 10%, transparent);
-      color: var(--os-on-color);
-    }
-    .original-modal-meta-grid {
-      padding: 16px 20px;
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px 16px;
-      background: color-mix(in srgb, var(--os-scrim-color) 20%, transparent);
-      border-bottom: 1px solid color-mix(in srgb, var(--os-text-primary) 6%, transparent);
-    }
-    .meta-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: calc(var(--os-text-base) * 0.893);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .meta-label {
-      font-weight: 600;
-      color: var(--os-text-secondary, #94a3b8);
-      min-width: 80px;
-    }
-    .meta-val {
-      color: var(--os-text-primary, #e2e8f0);
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .meta-val.pass {
-      color: var(--os-success);
-      font-weight: 600;
-    }
-    .original-raw-container {
-      flex: 1 1 0%;
-      overflow: auto;
-      padding: 16px 20px;
-      background: var(--os-surface-0, #141418);
-      font-family: var(--app-font-terminal);
-      font-size: var(--os-text-xs);
-      line-height: 1.5;
-      color: var(--os-text-muted);
-    }
-    .original-raw-container pre {
-      margin: 0;
-      white-space: pre-wrap;
-      word-break: break-all;
-    }
-    .original-modal-footer {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 10px;
-      padding: 14px 20px;
-      border-top: 1px solid color-mix(in srgb, var(--os-text-primary) 8%, transparent);
-      background: var(--os-surface-1, #1e1e28);
-    }
-    .orig-action-btn {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 8px 14px;
-      border-radius: var(--os-button-radius);
-      background: color-mix(in srgb, var(--os-text-primary) 8%, transparent);
-      color: var(--os-text-primary, #ffffff);
-      border: 1px solid color-mix(in srgb, var(--os-text-primary) 10%, transparent);
-      font-size: var(--os-text-xs);
-      font-weight: var(--os-button-weight);
-      cursor: pointer;
-    }
-    .orig-action-btn:hover {
-      background: color-mix(in srgb, var(--os-text-primary) 15%, transparent);
-    }
-    .orig-action-btn.primary {
-      background: var(--os-accent, #6366f1);
-      border-color: var(--os-accent, #6366f1);
-      font-weight: 600;
-    }
-
     .no-selection-state {
       flex: 1 1 0%;
       display: flex;
@@ -1804,7 +1984,7 @@ export class OsMailApp extends OsAppShellBase {
       transition: all var(--os-motion-duration-base) var(--os-motion-easing-standard);
     }
     .mail-composer-window.docked {
-      right: 28px;
+      inset-inline-end: 28px;
       bottom: 28px;
       width: 820px;
       max-width: calc(100vw - 56px);
@@ -1813,8 +1993,8 @@ export class OsMailApp extends OsAppShellBase {
     }
     .mail-composer-window.fullscreen {
       top: 16px;
-      left: 20px;
-      right: 20px;
+      inset-inline-start: 20px;
+      inset-inline-end: 20px;
       bottom: 20px;
     }
     .composer-header {
@@ -1991,7 +2171,7 @@ export class OsMailApp extends OsAppShellBase {
       margin-bottom: 0.7em;
     }
     .composer-content-area .ProseMirror blockquote {
-      border-left: 3px solid color-mix(in srgb, var(--os-accent) 40%, transparent);
+      border-inline-start: 3px solid color-mix(in srgb, var(--os-accent) 40%, transparent);
       margin: 0.8em 0;
       padding-inline-start: 12px;
       color: var(--os-text-muted);
@@ -2062,6 +2242,31 @@ export class OsMailApp extends OsAppShellBase {
       font-weight: var(--os-button-weight);
       cursor: pointer;
     }
+    .composer-menu-wrapper { position: relative; display: inline-flex; }
+    .move-folder-menu.composer-menu { inset-block: auto calc(100% + 6px); inset-inline: 0 auto; inline-size: min(300px, 80vw); }
+    .footer-right .move-folder-menu.composer-menu { inset-inline: auto 0; }
+    .move-folder-menu.composer-menu.snooze-menu { inset-block: calc(100% + 4px) auto; inset-inline: auto 0; }
+    .composer-menu .menu-item { justify-content: space-between; }
+    .composer-menu .menu-row { display: flex; align-items: center; }
+    .composer-menu .menu-row .menu-item { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+    .composer-menu .menu-remove { flex: none; padding: 6px 8px; background: none; border: none; border-radius: var(--os-radius-sm); color: var(--os-text-secondary); cursor: pointer; }
+    .composer-menu .menu-remove:hover, .composer-menu .menu-remove:focus-visible { background: var(--os-surface-1); color: var(--os-danger); }
+    .composer-menu .menu-item span + span { color: var(--os-text-secondary); font-size: var(--os-text-xs); }
+    .send-later-own { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+    .send-later-own input { flex: 1 1 110px; min-inline-size: 0; padding: 6px 8px; border: 1px solid var(--os-border-color); border-radius: var(--os-radius-sm); background: var(--os-surface-1); color: var(--os-text-primary); font: inherit; }
+    .menu-note { margin: 0; padding: 6px 10px; font-size: var(--os-text-xs); color: var(--os-text-secondary); white-space: normal; }
+    .outbox-header-banner { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 14px; font-size: var(--os-text-xs); font-weight: 500; background: color-mix(in srgb, var(--os-accent) 10%, transparent); border-block-end: 1px solid color-mix(in srgb, var(--os-accent) 20%, transparent); }
+    .mail-item-card.outbox-card { border-inline-start: 3px solid var(--os-warning); cursor: default; }
+    .mail-item-card.outbox-card.sending { border-inline-start-color: var(--os-accent); }
+    .outbox-reason { margin-block-start: 4px; font-size: var(--os-text-xs); color: var(--os-text-secondary); white-space: normal; }
+    .outbox-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 8px; }
+    .outbox-btn { font-size: var(--os-text-xs); padding: 4px 10px; border-radius: var(--os-button-radius); border: 1px solid color-mix(in srgb, var(--os-text-primary) 20%, transparent); background: transparent; color: var(--os-text-primary); cursor: pointer; transition: background 120ms ease; }
+    .outbox-btn:hover { background: color-mix(in srgb, var(--os-text-primary) 10%, transparent); }
+    .outbox-btn:active { background: color-mix(in srgb, var(--os-text-primary) 18%, transparent); }
+    .outbox-btn.primary { background: var(--os-accent); border-color: transparent; color: var(--os-on-color); }
+    .outbox-btn:disabled { opacity: 0.5; cursor: default; }
+    .draft-status-pill { font-size: var(--os-text-2xs); color: var(--os-text-secondary); }
+    .draft-status-pill.failed { color: var(--os-warning); }
     .save-draft-btn {
       padding: 8px 12px;
       border-radius: var(--os-button-radius);
@@ -2086,7 +2291,7 @@ export class OsMailApp extends OsAppShellBase {
     .contact-autocomplete-dropdown {
       position: absolute;
       top: calc(100% + 4px);
-      left: 0;
+      inset-inline-start: 0;
       min-width: 280px;
       max-width: 100%;
       z-index: 10000;
@@ -2104,7 +2309,8 @@ export class OsMailApp extends OsAppShellBase {
       padding: 8px 12px;
       cursor: pointer;
     }
-    .suggestion-item:hover {
+    .recipient-pill.invalid { background: color-mix(in srgb, var(--os-danger) 18%, transparent); color: var(--os-danger); text-decoration: underline wavy; }
+    .suggestion-item:hover, .suggestion-item.active {
       background: color-mix(in srgb, var(--os-text-primary) 8%, transparent);
     }
     .sugg-avatar {
@@ -2140,7 +2346,7 @@ export class OsMailApp extends OsAppShellBase {
       position: absolute;
       inset: 0;
       z-index: 100;
-      background: rgba(15, 17, 26, 0.94);
+      background: color-mix(in srgb, var(--os-surface-0, var(--bs-body-bg)) 94%, transparent);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
       display: flex;
@@ -2214,7 +2420,6 @@ export class OsMailApp extends OsAppShellBase {
       border-radius: 50%;
     }
     .chip-dot.google { background: #ea4335; }
-    .chip-dot.microsoft { background: #00a4ef; }
     .chip-dot.imap { background: var(--os-success); }
     .mail-no-acc-actions {
       display: flex;
@@ -2277,16 +2482,15 @@ export class OsMailApp extends OsAppShellBase {
     this.applyStyles("OsMailApp-style", this.constructor.styles);
   }
 
-  async initialize() {
-    await super.initialize();
-    this.setWindowTitle(this.t("Mail"));
-
-    this.setMenuModel([
+  menuEntries() {
+    return [
       {
         label: "File",
         items: [
           { id: "mail.compose.open", label: "New Message", shortcut: "Ctrl+N", action: () => this.composeMailFromHuman() },
           { id: "mail.sync", label: "Sync Inboxes", shortcut: "F5", action: () => this.titlebarCommand("mail.sync.now", {}).catch(() => null) },
+          { id: "mail.print", label: "Print…", shortcut: "Ctrl+P", action: () => this.titlebarCommand("mail.conversation.print", {}).catch(() => null) },
+          { id: "mail.message.save", label: "Save Mail as File", action: () => this.titlebarCommand("mail.message.save", {}).catch(() => null) },
           { separator: true },
           { label: "Close Window", action: () => window.AppMageWindow?.control("close") }
         ]
@@ -2295,7 +2499,11 @@ export class OsMailApp extends OsAppShellBase {
         label: "Edit",
         items: [
           { id: "mail.selection.all", label: "Select All", shortcut: "Ctrl+A", action: () => this.store?.selectAllMessages() },
-          { id: "mail.selection.clear", label: "Clear Selection", action: () => this.store?.clearSelection() }
+          { id: "mail.selection.clear", label: "Clear Selection", action: () => this.store?.clearSelection() },
+          { separator: true },
+          { id: "mail.rules", label: "Rules…", action: () => this.titlebarCommand("mail.rules.open", {}).catch(() => null) },
+          { id: "mail.rules.fromMail", label: "Make a Rule from This Mail…", action: () => this.titlebarCommand("mail.rules.open", { fromOpenMail: true }).catch(() => null) },
+          { id: "mail.settings", label: "Signature and Sending…", action: () => this.titlebarCommand("mail.settings.open", {}).catch(() => null) }
         ]
       },
       {
@@ -2307,20 +2515,34 @@ export class OsMailApp extends OsAppShellBase {
           { id: "mail.filter.all", label: "Filter: All", action: () => this.store?.setFilter("all") }
         ]
       }
-    ]);
+    ];
+  }
+
+  async initialize() {
+    await super.initialize();
+    this.setWindowTitle(this.t("Mail"));
+
+    this.setMenuModel(this.menuEntries());
 
     const workspace = this.el("div", "mail-app-workspace");
     this.workspaceHost.appendChild(workspace);
 
     this.store = new MailStateStore(this.appClient);
-    this.sidebar = new MailSidebar(this.store);
-    this.messageList = new MailMessageList(this.store);
+    this.folders = new MailFolders(this.store, { prompt: (msg, opts) => this.promptDialog(msg, opts), confirm: (msg, opts) => this.confirmDialog(msg, opts), alert: (msg, opts) => this.alertDialog(msg, opts) });
+    this.sidebar = new MailSidebar(this.store, this.folders);
+    this.messageList = new MailMessageList(this.store, this.folders);
     this.detailPane = new MailDetailPane(this.store, {
+      folders: this.folders,
+      print: () => this.titlebarCommand("mail.conversation.print", {}).catch(() => null),
       confirmDialog: (msg, opts) => this.confirmDialog(msg, opts),
       alertDialog: (msg, opts) => this.alertDialog(msg, opts),
       showDialog: (type, msg, opts) => this.showDialog(type, msg, opts)
     });
     this.composerModal = new MailComposerModal(this.store, this.appClient);
+    this.store.confirm = (message, options) => this.confirmDialog(message, options);
+    this.store.openSettings = () => this.titlebarCommand("mail.settings.open", {}).catch(() => null);
+    this.store.prompt = (message, options) => this.promptDialog(message, options);
+    this.composerModal.onSaveState = () => this.unsavedWorkChanged();
 
     // Initial widths from localStorage
     const savedSidebarWidth = parseInt(localStorage.getItem("appmage.mail.sidebarWidth") || "240", 10);
@@ -2352,6 +2574,15 @@ export class OsMailApp extends OsAppShellBase {
     workspace.appendChild(resizer2);
     this.detailPane.mount(workspace);
     this.composerModal.mount(workspace);
+    this.settingsDialog = new MailSettingsDialog(this.store);
+    this.settingsDialog.mount(workspace);
+    this.rulesDialog = new MailRulesDialog(this.store);
+    this.rulesDialog.mount(workspace);
+    this.fileView = new MailFileView(this.store, {
+      document: ({ bodyHtml, bodyText }) => this.detailPane._buildIframeDoc("file", bodyHtml, bodyText, this.store.getState().themeMode, false),
+      guard: (iframe) => this.detailPane._guardFrameLinks(iframe), date: (text) => this.detailPane._formatFullDate(text), size: (bytes) => this.detailPane._formatBytes(bytes)
+    });
+    this.fileView.mount(workspace);
 
     this._initResizers(workspace, resizer1, resizer2);
 
@@ -2363,6 +2594,7 @@ export class OsMailApp extends OsAppShellBase {
     this._mailSubscription = this.store.subscribe((state) => {
       this._updateOverlay(state);
       for (const notify of this._mailObservers) notify();
+      this.unsavedWorkChanged();
     });
 
     this._bindGlobalKeybindings();
@@ -2370,11 +2602,14 @@ export class OsMailApp extends OsAppShellBase {
     // Support deep-linking via app:open-tab socket events or initial URL parameters
     const socket = this.appClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
     if (socket) {
-      this._openMailTab = (data) => {
+      this._openMailTab = async (data) => {
         const windowId = new URLSearchParams(window.location.search).get("windowInstanceId");
         if (data?.appId === "org.appmage.Mail" && data.windowInstanceId === windowId) {
-          if (data.to || data.tab === "compose") {
-            this.store.openComposer({ to: data.to ? [data.to] : [] });
+          await this.store.opened();
+          if (data.mail || data.to || data.tab === "compose") {
+            void this.openMailFromLink(data.mail || { to: data.to ? [data.to] : [] });
+          } else if (data.filePath) {
+            void this.fileView.open(String(data.filePath));
           } else if (data.messageId) {
             // A mail notification clicked (OSNotificationService.activate): open that mail.
             void this.openMessageWhenLoaded(String(data.messageId));
@@ -2385,28 +2620,49 @@ export class OsMailApp extends OsAppShellBase {
       socket.on("app:open-tab", this._openMailTab);
     }
 
-    const toParam = this.launchIntent.to;
+    const linked = this.launchIntent.mail || (this.launchIntent.to ? { to: [this.launchIntent.to] } : null);
     const messageParam = this.launchParameter("messageId");
 
     await this.store.loadInitialData();
     this._mailLoaded = true;
     for (const notify of this._mailObservers) notify();
-    if (toParam) {
-      this.store.openComposer({ to: [toParam] });
+    if (linked || messageParam) await this.store.opened();
+    if (this.launchIntent.file) await this.fileView.open(String(this.launchIntent.file));
+    if (linked) {
+      await this.openMailFromLink(linked);
     } else if (messageParam) {
       await this.openMessageWhenLoaded(messageParam);
     }
   }
 
+  /**
+   * A mail link, Email in Contacts or a search result: opens the composer filled in, and sends nothing.
+   * The text can come from a web page (client/core/LinkTargets.js has cleaned it), so only the fields the
+   * composer shows are taken, and never an attachment. A draft that is open is saved, never lost.
+   */
+  async openMailFromLink({ to = [], cc = [], bcc = [], subject = "", body = "", linkId = null } = {}) {
+    // A window that just opened gets the same link twice: with its launch ticket and as an event.
+    const key = linkId || JSON.stringify([to, cc, bcc, subject, body]);
+    if (this._linkOpening === key) return false;
+    this._linkOpening = key;
+    if (!linkId) setTimeout(() => { if (this._linkOpening === key) this._linkOpening = null; }, 1000);
+    for (let tries = 0; !this._mailLoaded && tries < 50; tries += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (!this._mailLoaded || this.store?._disposed) return false;
+    const people = (list) => list.map((address) => ({ name: String(address), address: String(address), email: String(address) }));
+    // A mail that is open is saved as a draft first; when it can't be, it stays and says why.
+    return this.store.openComposer({
+      accountId: this.store.getState().accounts?.[0]?.accountId || "default",
+      to: people(to), cc: people(cc), bcc: people(bcc), subject: String(subject),
+      // Plain text: the composer escapes it.
+      bodyHtml: "", bodyText: String(body), attachments: []
+    });
+  }
+
   /** Opens one mail by id once the first load is done (a notification click can arrive before it). */
   async openMessageWhenLoaded(messageId) {
     for (let tries = 0; !this._mailLoaded && tries < 50; tries += 1) await new Promise((resolve) => setTimeout(resolve, 100));
-    if (!this.store.state.messages?.some((message) => message.id === messageId)) {
-      this.log.info("The notified mail is not in the open folder", { found: false });
-      return false;
-    }
-    await this.store.selectMessage(messageId);
-    return true;
+    if (!this._mailLoaded || this.store?._disposed) return false;
+    return this.store.openMessage(messageId);
   }
 
   _initResizers(workspace, resizer1, resizer2) {
@@ -2433,7 +2689,8 @@ export class OsMailApp extends OsAppShellBase {
 
     const onMouseMove = (e) => {
       if (!activeDrag) return;
-      const deltaX = e.clientX - startX;
+      // From right to left the first pane is on the right, so pulling to the left makes it wider.
+      const deltaX = (e.clientX - startX) * (getComputedStyle(workspace).direction === "rtl" ? -1 : 1);
       if (activeDrag === "sidebar") {
         const newWidth = Math.max(160, Math.min(380, Math.round(startWidth + deltaX)));
         this.sidebar.container.style.width = `${newWidth}px`;
@@ -2475,7 +2732,16 @@ export class OsMailApp extends OsAppShellBase {
     if (!this.overlayEl) return;
     const hasAccounts = Array.isArray(state.accounts) && state.accounts.length > 0;
 
-    if (!hasAccounts && !state.isLoading) {
+    if (state.waiting) {
+      const { title, lines } = waitingToOpenText(state.waiting, (key, values) => this.t(key, values));
+      this.overlayEl.style.display = "flex";
+      this.overlayEl.innerHTML = `
+        <div class="mail-no-accounts-modal-card" role="status">
+          <h2 class="mail-no-acc-title">${escapeHtml(title)}</h2>
+          ${lines.map((line) => `<p class="mail-no-acc-desc">${escapeHtml(line)}</p>`).join("")}
+        </div>
+      `;
+    } else if (!hasAccounts && !state.isLoading) {
       this.overlayEl.style.display = "flex";
       this.overlayEl.innerHTML = `
         <div class="mail-no-accounts-modal-card">
@@ -2495,14 +2761,11 @@ export class OsMailApp extends OsAppShellBase {
               <span data-i18n="Google / Gmail">Google / Gmail</span>
             </div>
             <div class="mail-provider-chip">
-              <div class="chip-dot microsoft"></div>
-              <span data-i18n="Microsoft 365">Microsoft 365</span>
-            </div>
-            <div class="mail-provider-chip">
               <div class="chip-dot imap"></div>
               <span data-i18n="Custom IMAP / SMTP">Custom IMAP / SMTP</span>
             </div>
           </div>
+          ${Object.values(state.notYet || {}).map((text) => `<p class="mail-no-acc-desc">${escapeHtml(globalThis.translationManager?.t(text) ?? text)}</p>`).join("")}
 
           <div class="mail-no-acc-actions">
             <button class="mail-cta-btn primary" id="fs-add-account-btn">
@@ -2541,8 +2804,16 @@ export class OsMailApp extends OsAppShellBase {
     }
   }
 
+  /** A dialog or the notice covers everything the menu's keys act on; a mail that is being written keeps them while typing. */
+  menuKeysPaused(event) {
+    const state = this.store?.getState() || {};
+    return Boolean(this.settingsDialog?.isOpen || this.rulesDialog?.isOpen || this.fileView?.isOpen || state.waiting || (state.composer?.isOpen && textFieldOf(event)));
+  }
+
   _bindGlobalKeybindings() {
     this._mailKeydown = (e) => {
+      if (this.settingsDialog?.isOpen || this.rulesDialog?.isOpen || this.fileView?.isOpen) return;
+      if (this.store?.getState().waiting) return; // the notice covers everything these keys act on
       const isInput = Boolean(textFieldOf(e));
       const state = this.store?.getState() || {};
       const messages = state.messages || [];
@@ -2563,7 +2834,9 @@ export class OsMailApp extends OsAppShellBase {
         return;
       }
 
+      if (e.key === "F5") { e.preventDefault(); this.store?.syncNow(); return; }
       if (isInput) return;
+      if ((e.ctrlKey || e.metaKey) && e.key === "[") { e.preventDefault(); this.sidebar?.setCollapsed(!this.sidebar.isCollapsed); return; }
 
       // Mail usage.md M6: Ctrl+A, x, Shift+I and Shift+U.
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "a" || e.key === "A")) {
@@ -2584,12 +2857,17 @@ export class OsMailApp extends OsAppShellBase {
         }
       }
       if (e.ctrlKey || e.metaKey || e.altKey) {
-        if (!(e.key === "n" || e.key === "r")) return;
+        if (!(e.key === "n" || e.key === "r" || e.key === "p")) return;
       }
 
       if ((e.ctrlKey || e.metaKey) && e.key === "n") {
         e.preventDefault();
         this.composeMailFromHuman();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "p") {
+        e.preventDefault();
+        this.titlebarCommand("mail.conversation.print", {}).catch(() => null);
+      } else if (e.key === "p") {
+        return;
       } else if ((e.ctrlKey || e.metaKey) && e.key === "r") {
         e.preventDefault();
         this.store?.syncNow();
@@ -2633,6 +2911,11 @@ export class OsMailApp extends OsAppShellBase {
           e.preventDefault();
           this.store?.trashSelectedMessages();
         }
+      } else if (e.key === "!") {
+        if (state.selectedMessageId || state.selectedMessageIds?.size) {
+          e.preventDefault();
+          this.store?.spamMessages();
+        }
       } else if (e.key === "s") {
         if (state.selectedMessage) {
           e.preventDefault();
@@ -2651,6 +2934,14 @@ export class OsMailApp extends OsAppShellBase {
     window.addEventListener("keydown", this._mailKeydown);
   }
 
+  // Closing waits until the open draft is stored (the shared close guard); only when it can't be is the person asked.
+  unsavedWork() {
+    if (!this.composerModal?.hasUnstored()) return [];
+    return [{ id: "draft", title: this.store.getState().composer?.draft?.subject || this.t("New Message") }];
+  }
+  async settleUnsavedWork() { await this.composerModal.saveForLeaving(); }
+  async saveUnsavedWork() { return this.composerModal.saveForLeaving(); }
+
   destroy() {
     this._mailLoaded = false;
     this._mailSubscription?.(); this._mailSubscription = null;
@@ -2663,6 +2954,9 @@ export class OsMailApp extends OsAppShellBase {
     if (this.messageList) this.messageList.destroy();
     if (this.detailPane) this.detailPane.destroy();
     if (this.composerModal) this.composerModal.destroy();
+    this.settingsDialog?.destroy();
+    this.fileView?.destroy();
+    this.rulesDialog?.destroy();
     this.store?.destroy();
     super.destroy();
   }

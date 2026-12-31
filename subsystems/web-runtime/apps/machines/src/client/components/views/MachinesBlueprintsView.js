@@ -1,7 +1,8 @@
 
+import { blueprintWords } from "../../BlueprintWords.js";
 import { escapeHtml } from "@appmage/app-sdk";
 /**
- * MachinesBlueprintsView — Reusable environments catalog with Deploy, Edit, and Delete
+ * MachinesBlueprintsView — the saved blueprints, with Deploy, Inspect and Delete
  */
 export class MachinesBlueprintsView {
   get log() {
@@ -41,7 +42,7 @@ export class MachinesBlueprintsView {
           ${escapeHtml(this.host.t("Blueprints"))}
         </h2>
         <p class="machines-env-desc" style="font-size:0.875rem; color:var(--machines-muted); margin:4px 0 0 0;">
-          ${escapeHtml(this.host.t("Pre-configured environments and workloads you can deploy in one click."))}
+          ${escapeHtml(this.host.t("Workloads you saved, to make again in any environment."))}
         </p>
       </div>
       <button type="button" class="machines-btn machines-btn-primary action-new-bp">
@@ -58,46 +59,18 @@ export class MachinesBlueprintsView {
     grid.className = "machines-card-grid";
     grid.style.cssText = "display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px;";
 
-    const builtIns = [
-      {
-        id: "bp-appmage-dev",
-        metadata: {
-          name: "AppMageOS Development",
-          description: "Full OS build and runtime environment with mkosi, QEMU, and Wayfire tooling.",
-          category: "OS Engineering"
-        },
-        components: ["AppMageOS VM (8GB RAM)", "Arch Builder Container", "Sysroot Volume"]
-      },
-      {
-        id: "bp-web-stack",
-        metadata: {
-          name: "Web Application Stack",
-          description: "Modern web stack with Node.js, PostgreSQL, and Redis containers.",
-          category: "Web & Database"
-        },
-        components: ["Node.js 22 Runtime", "PostgreSQL 16", "Redis 7"]
-      },
-      {
-        id: "bp-ai-sandbox",
-        metadata: {
-          name: "AI / ML Sandbox",
-          description: "GPU-accelerated Python environment with PyTorch and Ollama.",
-          category: "AI / Machine Learning"
-        },
-        components: ["PyTorch CUDA Container", "Ollama LLM Runner"]
-      }
-    ];
+    if (!this.blueprints.length) grid.innerHTML = `
+      <div style="grid-column:1 / -1; padding:48px 24px; text-align:center; color:var(--machines-muted); font-size:0.875rem;">
+        <i class="bi bi-boxes" style="font-size:2rem; display:block; margin-bottom:8px; opacity:0.6;" aria-hidden="true"></i>
+        ${escapeHtml(this.host.t("No blueprints yet. Set up a workload the way you want it and choose Save as Blueprint, or make one here."))}
+      </div>`;
 
-    const allBps = [...builtIns, ...this.blueprints.filter(b => !builtIns.some(bi => bi.id === b.id))];
-
-    for (const bp of allBps) {
+    for (const bp of this.blueprints) {
       const card = document.createElement("div");
       card.className = "machines-card";
       card.style.cssText = "background:var(--machines-card-bg, var(--os-surface-1)); border:1px solid var(--machines-border); border-radius:var(--os-radius-sm); padding:18px; display:flex; flex-direction:column; justify-content:space-between; box-shadow:0 2px 8px color-mix(in srgb, var(--os-shadow-color) 4%, transparent);";
 
-      const title = bp.metadata?.name || bp.name || "Blueprint";
-      const desc = bp.metadata?.description || bp.description || "";
-      const cat = bp.metadata?.category || "Custom Stack";
+      const { title, description: desc, category: cat, skipTitle, skipDescription } = blueprintWords(bp, (text) => this.host.t(text));
 
       const compList = Array.isArray(bp.components) ? bp.components : [];
 
@@ -109,7 +82,7 @@ export class MachinesBlueprintsView {
                 <i class="bi bi-boxes"></i>
               </div>
               <div>
-                <div style="font-size:0.9375rem; font-weight:700; color:var(--os-text-primary); line-height:1.2;">
+                <div style="font-size:0.9375rem; font-weight:700; color:var(--os-text-primary); line-height:1.2;" ${skipTitle ? "data-i18n-skip" : ""}>
                   ${escapeHtml(title)}
                 </div>
                 <div style="font-size:0.6875rem; color:var(--os-accent, #6366f1); font-weight:600; margin-top:2px;">
@@ -117,14 +90,12 @@ export class MachinesBlueprintsView {
                 </div>
               </div>
             </div>
-            ${bp.id.startsWith("bp-") && !bp.id.includes("-") ? "" : `
-              <button type="button" class="machines-mini-btn action-del-bp" title="Delete Blueprint" data-i18n-title="Delete Blueprint" style="width:28px; height:28px; color:var(--machines-muted);">
-                <i class="bi bi-trash" style="font-size:0.75rem;"></i>
-              </button>
-            `}
+            <button type="button" class="machines-mini-btn action-del-bp" title="Delete Blueprint" data-i18n-title="Delete Blueprint" style="width:28px; height:28px; color:var(--machines-muted);">
+              <i class="bi bi-trash" style="font-size:0.75rem;"></i>
+            </button>
           </div>
 
-          <div style="font-size:0.8125rem; color:var(--machines-muted); margin-bottom:14px; line-height:1.4; min-height:36px;">
+          <div style="font-size:0.8125rem; color:var(--machines-muted); margin-bottom:14px; line-height:1.4; min-height:36px;" ${skipDescription ? "data-i18n-skip" : ""}>
             ${escapeHtml(desc)}
           </div>
 
@@ -135,10 +106,10 @@ export class MachinesBlueprintsView {
             </div>
             <div style="display:flex; flex-wrap:wrap; gap:4px;">
               ${compList.length === 0 ? `
-                <span style="font-size:0.75rem; color:var(--machines-muted);" data-i18n="Standard stack">Standard stack</span>
+                <span style="font-size:0.75rem; color:var(--machines-muted);" data-i18n="No machines">No machines</span>
               ` : compList.map(c => `
                 <span style="font-size:0.6875rem; background:var(--os-surface-2, #f1f5f9); color:var(--os-text-primary); padding:2px 8px; border-radius:var(--os-radius-pill); border:1px solid var(--machines-border); font-weight:500;">
-                  <i class="bi bi-layers me-1" style="color:var(--os-accent, #6366f1);"></i> ${escapeHtml(typeof c === "string" ? c : c.name)}
+                  <i class="bi bi-layers me-1" style="color:var(--os-accent, #6366f1);"></i> <span data-i18n-skip>${escapeHtml(c.name)}</span>
                 </span>
               `).join("")}
             </div>
@@ -160,11 +131,11 @@ export class MachinesBlueprintsView {
       });
 
       card.querySelector(".action-edit-bp")?.addEventListener("click", () => {
-        this.host.showDeployBlueprintDialog(bp.id);
+        this.host.showDeployBlueprintDialog(bp.id, "inspect");
       });
 
       card.querySelector(".action-del-bp")?.addEventListener("click", async () => {
-        const confirmed = await this.host.confirmDestructive(`Are you sure you want to delete blueprint "${title}"?`, { title: "Delete Blueprint", isDestructive: true });
+        const confirmed = await this.host.confirmDestructive(this.host.t("Delete the blueprint {name}?", { name: title }), { title: "Delete Blueprint", isDestructive: true });
         if (confirmed) {
           await this.host.deleteBlueprint?.(bp.id);
         }

@@ -20,6 +20,7 @@ export function clipboardMatches(items, query, { limit = 5 } = {}) {
 
 export class ClipboardSearchProvider extends OmniSearchProvider {
   static id = "clipboard";
+  static holds = ["clipboard"];
   static label = "Clipboard History";
   static icon = "bi bi-clipboard";
   static priority = 60;
@@ -28,8 +29,9 @@ export class ClipboardSearchProvider extends OmniSearchProvider {
   async history() {
     if (this._cache && Date.now() - this._cache.at < CACHE_MS) return this._cache.items;
     const service = await this.appServer.getService("ClipboardService").catch(() => null);
-    const read = service ? await service.history({ limit: 100 }).catch(() => null) : null;
-    const items = read?.ok ? read.items : [];
+    const read = service ? await service.history({ limit: 100 }) : { ok: true, items: [] };
+    if (!read?.ok) throw new Error(read?.error || "The clipboard history can't be read");
+    const items = read.items;
     this._cache = { at: Date.now(), items };
     return items;
   }

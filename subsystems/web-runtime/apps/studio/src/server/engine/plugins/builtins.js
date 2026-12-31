@@ -19,7 +19,7 @@ export function registerBuiltins(registry) {
   // ── effects (offline: ffmpeg filter fragments applied to one clip) ──
   registry.register({
     id: "fade", kind: "effect", title: "Fade",
-    description: "Fade a video clip in and/or out through transparency, or an audio clip through volume.",
+    description: "Fade a video clip in and/or out through transparency, its own sound with it, or an audio clip through volume.",
     executors: ["offline"],
   }, z.object({ in: z.number().min(0).max(10).default(0.4), out: z.number().min(0).max(10).default(0.4) }), {
     video: ({ params, duration }) => [
@@ -180,7 +180,7 @@ export function registerBuiltins(registry) {
 
   registry.register({
     id: "srt", kind: "exporter", title: "SRT captions",
-    description: "Caption cues as SubRip text, generated from the narration track.",
+    description: "Caption cues as SubRip text, from the narration, the takes' spoken lines and captions typed by hand.",
     reads: ["structure", "presentation"],
   }, z.object({}), {});
 

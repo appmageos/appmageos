@@ -18,13 +18,17 @@ LISTENS = re.compile("|".join((
     rf"""(?:listen|bind)\([^)\n]*["'`]{ANY}(?::\d+)?["'`]""",
     rf"""\b(?:host|hostname|address)\s*[:=]\s*["']{ANY}["']""",
     rf"""(?:tcp|udp):{ANY}:""",
+    r"""\?\s*["'](?:0\.0\.0\.0|\[?::\]?)["']\s*:""",   # chosen by a condition: `open ? "0.0.0.0" : "127.0.0.1"`
+    r"""\?[^?:\n]*["'][^"'\n]*["']\s*:\s*["'](?:0\.0\.0\.0|\[?::\]?)["']""",   # and the other way round
     rf"""^\s*Listen(?:Stream|Datagram)=\s*(?:\d+|{ANY}:\d+)\s*$""",
     r"""\b(?:Ipv[46]Addr::UNSPECIFIED|INADDR_ANY)\b""",
 )), re.M)
 # file: reason
 ALLOWED = {
     "subsystems/web-runtime/apps/system-ui-server/src/server/services/machines/providers/IncusProvider.js":
-        "a port a person publishes from a virtual machine; the firewall keeps it to this computer until they add a rule",
+        "a port of a system container that a person opened to the network; without that choice it is for this computer only",
+    "subsystems/web-runtime/apps/machines/src/server/services/machines/providers/PodmanProvider.js":
+        "a port of a container that a person opened to the network; without that choice it is for this computer only",
 }
 
 

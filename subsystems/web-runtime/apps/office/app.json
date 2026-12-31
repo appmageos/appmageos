@@ -17,16 +17,18 @@
     "documents",
     "office"
   ],
+  "searchWords": {
+    "es": ["documentos", "hojas de cálculo", "presentaciones", "diapositivas", "procesador de textos"],
+    "ar": ["مستندات", "المستندات", "جداول البيانات", "عروض تقديمية", "شرائح"],
+    "ta": ["ஆவணங்கள்", "விரிதாள்", "விளக்கக்காட்சி", "ஸ்லைடு"],
+    "hi": ["दस्तावेज़", "ऑफ़िस", "स्प्रेडशीट", "प्रस्तुति", "स्लाइड"]
+  },
   "mimeTypes": [
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/msword",
-    "application/vnd.oasis.opendocument.text",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.ms-excel",
+    "application/vnd.ms-excel.sheet.macroenabled.12",
     "application/vnd.oasis.opendocument.spreadsheet",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.oasis.opendocument.presentation",
     "application/pdf",
     "text/csv",
     "text/tab-separated-values"

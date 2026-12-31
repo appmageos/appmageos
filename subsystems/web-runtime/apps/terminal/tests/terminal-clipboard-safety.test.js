@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TerminalSurface, parseOsc52, sanitizePasteText, isMultilinePaste, OSC52_MAX_CHARS } from "../../system-ui-server/src/client/components/terminal/TerminalSurface.js";
+import { HotkeyManager } from "../../system-ui-server/src/client/core/HotkeyManager.js";
 
 // Spec: ../docs/usage.md, "Expected behaviour". Each test names the rule it checks.
 
@@ -95,7 +96,7 @@ test("key rule: Ctrl+Shift+V pastes once and suppresses the browser's own paste;
   let pastes = 0; let copies = 0;
   item.pasteClipboard = () => { pastes += 1; return Promise.resolve(true); };
   item.copySelection = () => { copies += 1; return Promise.resolve(true); };
-  const key = code => ({ type: "keydown", ctrlKey: true, shiftKey: true, code, key: code.slice(3).toLowerCase(), prevented: false, preventDefault() { this.prevented = true; } });
+  const key = code => ({ type: "keydown", ctrlKey: true, shiftKey: true, code, key: code.slice(3).toLowerCase(), prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } });
   const v = key("KeyV");
   assert.equal(item.handleTerminalKey(v), false);
   assert.equal(v.prevented, true, "the native paste would deliver the text a second time");
@@ -105,6 +106,44 @@ test("key rule: Ctrl+Shift+V pastes once and suppresses the browser's own paste;
   assert.equal(pastes, 1); assert.equal(copies, 1);
   const plain = { type: "keydown", ctrlKey: true, shiftKey: false, code: "KeyV", key: "v", preventDefault() { throw new Error("plain Ctrl+V belongs to the program"); } };
   assert.equal(item.handleTerminalKey(plain), true);
+});
+
+test("key rule: Ctrl+Shift+V reaches the shell once although the app has the same shortcut, also when the key is held", async () => {
+  const saved = { document: globalThis.document, Element: globalThis.Element };
+  const listeners = [];
+  globalThis.document = { addEventListener: (type, listener) => listeners.push(listener), removeEventListener() {} };
+  globalThis.Element = class {};
+  try {
+    const { item, sent } = surface({ bracketed: true });
+    const hotkeys = new HotkeyManager({ appClient: { Logger: class { warn() {} } } });
+    hotkeys.register("paste", { key: "v", ctrlKey: true, shiftKey: true }, "Paste", () => item.pasteClipboard());
+    const press = repeat => {
+      const event = { type: "keydown", ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, code: "KeyV", key: "V", repeat, target: null,
+        preventDefault() {}, stopPropagation() { this.stopped = true; } };
+      item.handleTerminalKey(event);
+      if (!event.stopped) for (const listener of listeners) listener(event); // the event bubbles to the document
+    };
+    await withClipboard({ readText: async () => "banana" }, async () => { press(false); press(true); await new Promise(resolve => setImmediate(resolve)); });
+    assert.deepEqual(sent, ["banana"]);
+  } finally { Object.assign(globalThis, saved); }
+});
+
+test("paste rule: a native paste (middle click, Shift+Insert) is taken over whole and delivered once", async () => {
+  const saved = globalThis.document;
+  const { item, sent } = surface({ bracketed: true });
+  const handlers = {};
+  globalThis.document = { getElementById: () => ({}), head: { appendChild() {} }, querySelector: () => ({}) };
+  try {
+    item.el = () => ({ setAttribute() {}, appendChild() {}, addEventListener: (type, handler, capture) => { handlers[type] = { handler, capture }; } });
+    item.appClient.socket.on = () => {};
+    await item.initialize().catch(() => {}); // the listener is attached before the libraries, which a test has not
+  } finally { globalThis.document = saved; }
+  const event = { target: { closest: () => ({}) }, clipboardData: { getData: () => "apple" }, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  handlers.paste.handler(event);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, ["apple"]);
+  assert.equal(handlers.paste.capture, true, "before xterm's own paste listeners");
+  assert.equal(event.prevented && event.stopped, true);
 });
 
 test("OSC 52 rule: valid writes decode UTF-8 and multiline text; reads and bad input are refused", () => {
@@ -193,4 +232,21 @@ test("link rule: only http(s) links ask, and the real address is shown before an
   assert.deepEqual(opened, []);
   prompts[0].confirm();
   assert.deepEqual(opened, ["https://example.com/real?x=1"]);
+});
+
+test("a clipboard that refuses is told in the terminal, for the keys, the menu and a program's request", async () => {
+  const { item, prompts, sent } = surface();
+  item.container ??= {};
+  item.terminal.getSelection = () => "text";
+  const refuse = async () => { throw Object.assign(new Error("no"), { name: "NotAllowedError" }); };
+  await withClipboard({ writeText: refuse, readText: refuse }, async () => {
+    assert.equal(await item.copySelection(), false);
+    assert.equal(await item.pasteClipboard(), false);
+    item.prompt = null;
+    item.handleClipboardSequence(`c;${b64("wanted")}`);
+    prompts.at(-1).confirm();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  assert.deepEqual(prompts.map(prompt => prompt.message).filter((_, index) => index !== 2), ["Could not copy to clipboard", "The clipboard could not be read.", "Could not copy to clipboard"]);
+  assert.deepEqual(sent, []);
 });

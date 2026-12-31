@@ -65,7 +65,7 @@ const setUp = async () => {
   const service = new FileManagerService({ io }, {});
   rpc = Object.create(FileManagerRpc.prototype);
   rpc.log = service.log = { info() {}, warn() {}, error() {}, debug() {} };
-  rpc.appServer = { io }; rpc.archiveTool = "tar";
+  rpc.appServer = { io, getService: async () => ({ cutPasted: async () => ({ cleared: false }) }) }; rpc.archiveTool = "tar";
   rpc.socket = Object.assign(new EventEmitter(), { id: "socket-1", send: true });
   const send = rpc.socket.emit.bind(rpc.socket);
   rpc.socket.emit = (topic, data) => { emitted.push([topic, data]); send(topic, data); return true; };
@@ -103,6 +103,7 @@ const CALLS = {
   listDirectory: [["", (change) => call("listDirectory", { directoryPath: sub }, change), (r) => expect(r.files.map((f) => f.name).sort()).toEqual(["f.txt", "tree"])]],
   readFile: [["", (change) => call("readFile", { filePath: inSub("f.txt") }, change), (r) => expect(r.content).toBe("the app's text")]],
   getFileMetadata: [["", (change) => call("getFileMetadata", { filePath: inSub("f.txt") }, change), (r) => expect(r).toMatchObject({ size: 14, isDirectory: false, permissionsString: expect.stringContaining("rw") })]],
+  getFreeSpace: [["", (change) => call("getFreeSpace", { directoryPath: sub }, change), (r) => expect(r.totalBytes).toBeGreaterThan(0)]],
   getFileDigest: [["", (change) => call("getFileDigest", { filePath: inSub("f.txt") }, change), (r) => expect(r.sha256).toBe(sha("the app's text"))]],
   searchFiles: [
     ["names", search(false), (r) => expect(r.rows.map((row) => row.path).sort()).toEqual([inSub("f.txt"), inSub("tree/a.txt"), inSub("tree/deep/b.txt")])],
@@ -176,8 +177,9 @@ const nothingGotOut = (result) => {
 };
 for (const [name, calls] of Object.entries(CALLS)) for (const [what, run, holds, never] of calls) {
   const title = `${name}${what && ` (${what})`}`;
-  // (names are searched with fd, which not every test machine has)
-  test.skipIf(!REQUIRED && title === "searchFiles (names)" && !Bun.which("fd"))(`${title}: works for an installed app in its own folder`, async () => { holds(await run(() => {})); });
+  // (names are searched with fd and contents with rg, which not every test machine has)
+  const tool = { "searchFiles (names)": "fd", "searchFiles (content)": "rg" }[title];
+  test.skipIf(!REQUIRED && tool && !Bun.which(tool))(`${title}: works for an installed app in its own folder`, async () => { holds(await run(() => {})); });
   for (const [swapped, swap] of [["the folder", swapFolder], ["the file", swapFile]]) {
     test(`${title}: ${swapped} is swapped for a link after the permission: nothing outside is read or changed`, async () => {
       const result = await run(swap).catch((error) => ({ code: error.code, message: error.message }));

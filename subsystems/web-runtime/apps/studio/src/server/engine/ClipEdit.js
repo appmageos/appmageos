@@ -10,11 +10,24 @@
 //   delete        {clip}                          remove; clips placed from it stay where they are
 //   ripple-delete {clip}                          remove and close the gap: what followed it moves up
 //   duplicate     {clip}                          a copy right after it
-//   insert        {asset, track, at | after, in?, out?, duration?}  a new clip of a document asset
+//   insert        {asset, track?, role?, at? | after?, in?, out?, duration?}  a new clip of a document asset. Without a
+//                                                 track: the first that suits it (a video track for a video or a picture,
+//                                                 an audio track of `role`, default music, for a sound), made when there
+//                                                 is none. Without at or after: at the end of that track. A sound added
+//                                                 as music (role music, or no track and no role) is a bed: levelled, low
+//                                                 under speech, faded, playing to the end of the video
+//   insert        {template, params?, track?, at? | after?, duration?}  a title: a clip of a template (title-card,
+//                                                 lower-third, captions, end-card, …) over the pictures; without a
+//                                                 track, the first one above every picture, made when there is none
+//   set           {clip, params?, volume?, fadeIn?, fadeOut?}  params change a title: merged into it, an empty one is
+//                                                 taken out. volume (0 silent, 1 as it is, up to 4) is the clip's own
+//                                                 sound; fades are seconds (0 none): of the picture for a picture, of
+//                                                 picture and sound for a video, of the sound for a sound (a music bed's own fades)
 //   anchor        {clip, after | with | at}       re-anchor, keeping where the clip is now
 import { resolveTimeline, clipDuration, resolveAssetRef } from "./Timeline.js";
+import { bedGain } from "../render/AudioDesign.js";
 
-export const CLIP_EDIT_OPS = Object.freeze(["move", "trim", "split", "delete", "ripple-delete", "duplicate", "insert", "anchor"]);
+export const CLIP_EDIT_OPS = Object.freeze(["move", "trim", "split", "delete", "ripple-delete", "duplicate", "insert", "set", "anchor"]);
 
 const round = v => Math.round(v * 1000) / 1000;
 const clone = v => JSON.parse(JSON.stringify(v));
@@ -22,6 +35,9 @@ const clone = v => JSON.parse(JSON.stringify(v));
 export class ClipEditError extends Error {
   constructor(message, code = "STUDIO_CLIP_EDIT", details) { super(message); this.code = code; if (details) this.details = details; }
 }
+
+/** Whether a clip's length is "to the end of the video". */
+const fillsTimeline = c => Boolean(c.loop) && !c.until && c.duration === undefined;
 
 /** Where every clip is: {track, index, clip} by id, and its resolved start and duration. */
 function locate(state, registry) {
@@ -31,6 +47,11 @@ function locate(state, registry) {
   for (const track of resolved.presentation.tracks) {
     for (const c of track.clips) times.set(c.id, { at: c.at, duration: clipDuration(c, resolveAssetRef(c.asset, assets), registry, []) });
   }
+  // a looping sound without an end of its own fills to the end of the video (Compiler.js), so that is its length here
+  const fills = resolved.presentation.tracks.flatMap(t => t.clips).filter(fillsTimeline);
+  const others = [...times].filter(([id]) => !fills.some(c => c.id === id)).map(([, t]) => t.at + t.duration);
+  const end = state.presentation.duration ?? (others.length ? Math.max(...others) : null);
+  for (const c of fills) if (end !== null && end > c.at) times.set(c.id, { at: c.at, duration: round(end - c.at) });
   const where = new Map();
   state.presentation.tracks.forEach((track, t) => track.clips.forEach((clip, index) => where.set(clip.id, { t, index, clip })));
   return { where, times, assets };
@@ -57,6 +78,77 @@ function pinOne(track, i) {
   const c = track.clips[i];
   if (!c) return;
   for (const field of ["after", "with", "until"]) if (c[field]?.clip === "previous") c[field] = { ...c[field], clip: previousOf(track, i) ?? c[field].clip };
+}
+
+const AUDIO_ROLES = ["narration", "dialogue", "music", "sfx", "ambient"];
+
+/** The track a new clip of this kind goes on: the first that suits it, else a new one in its place in the stack. */
+function trackFor(tracks, kind, role) {
+  const sound = kind === "audio";
+  if (role !== undefined && (!sound || !AUDIO_ROLES.includes(role))) throw new ClipEditError(`role is for a sound: one of ${AUDIO_ROLES.join(", ")}`, "INVALID_ARGS");
+  if (!sound && !["video", "image"].includes(kind)) throw new ClipEditError(`a ${kind} asset does not go on the timeline by itself`, "INVALID_ARGS");
+  const wanted = sound ? role ?? "music" : null;
+  const found = tracks.find(t => !t.muted && (sound ? t.kind === "audio" && (t.role ?? "sfx") === wanted : t.kind === "video"));
+  if (found) return { track: found, made: false };
+  const track = sound ? { id: uniqueId(wanted, new Set(tracks.map(t => t.id))), kind: "audio", role: wanted, muted: false, clips: [], effects: [] }
+    : { id: uniqueId("video", new Set(tracks.map(t => t.id))), kind: "video", muted: false, clips: [], effects: [] };
+  // tracks stack bottom to top: the pictures go under every title that is already there
+  if (sound) tracks.push(track); else tracks.unshift(track);
+  return { track, made: true };
+}
+
+/** The track a title goes on: the first above every picture, else a new one there. */
+function titleTrack(tracks) {
+  const above = tracks.findLastIndex(t => t.kind === "video");
+  const found = tracks.find((t, i) => i > above && t.kind === "composition" && !t.muted);
+  if (found) return { track: found, made: false };
+  const track = { id: uniqueId("titles", new Set(tracks.map(t => t.id))), kind: "composition", muted: false, clips: [], effects: [] };
+  tracks.splice(tracks.findLastIndex(t => t.kind !== "audio") + 1, 0, track);
+  return { track, made: true };
+}
+
+/** A template's params with `changes` merged in (empty or null takes one out), as the template accepts them. */
+function mergeParams(registry, template, params, changes) {
+  const next = { ...params };
+  for (const [key, value] of Object.entries(changes ?? {})) if (value === null || value === "") delete next[key]; else next[key] = value;
+  try { registry.parseParams(template, next); } catch (err) {
+    throw new ClipEditError(`${template}: ${err.issues?.map(i => `${i.path.join(".")} ${i.message}`).join("; ") ?? err.message}`, "INVALID_ARGS");
+  }
+  return next;
+}
+
+/** A clip's fades: its music bed's own, else its fade effect; none left takes the effect out. */
+function setFades(clip, { fadeIn, fadeOut }, length) {
+  const bed = clip.effects?.find(e => e.plugin === "bed");
+  const fade = bed ?? clip.effects?.find(e => e.plugin === "fade");
+  const keys = bed ? ["fadeIn", "fadeOut"] : ["in", "out"];
+  const params = { ...(bed ? {} : { in: 0, out: 0 }), ...fade?.params };
+  if (fadeIn !== undefined) params[keys[0]] = round(Math.min(fadeIn, length));
+  if (fadeOut !== undefined) params[keys[1]] = round(Math.min(fadeOut, length));
+  if (bed) { clip.effects = clip.effects.map(e => (e === bed ? { ...e, params } : e)); return; }
+  const others = (clip.effects ?? []).filter(e => e !== fade);
+  clip.effects = params.in > 0 || params.out > 0 ? [...others, { plugin: "fade", params }] : others;
+}
+
+/** The end of a track as a placement: after its last clip, so the new one follows it when it is trimmed or moved. */
+function endOf(track, times) {
+  let last = null;
+  for (const c of track.clips) { const t = times.get(c.id); if (t && (!last || t.at + t.duration > last.end)) last = { id: c.id, end: t.at + t.duration }; }
+  return last ? { after: last.id } : { at: 0 };
+}
+
+/**
+ * Room for one more piece of music: music that plays to the end of the video stops after it has played once, and the
+ * new one follows. When it does not even get to its own end, there is no room, and that is said.
+ */
+function makeRoomForMusic(track, times, assets) {
+  const filling = track.clips.find(fillsTimeline);
+  if (!filling) return;
+  const once = Number(resolveAssetRef(filling.asset, assets)?.facts?.duration) - Number(filling.in ?? 0);
+  if (!(once > 0) || times.get(filling.id).duration - once < 1) {
+    throw new ClipEditError(`the music ${filling.id} already plays to the end of the video; shorten or delete it to add more`, "MUSIC_FULL");
+  }
+  filling.duration = round(once);
 }
 
 /** Set a clip's start to `start`, through its anchor when it has one. */
@@ -161,7 +253,10 @@ export function clipEditOps(state, registry, edit) {
     const asset = resolveAssetRef(clip.asset, assets);
     if (clip.asset && asset?.kind !== "image") {
       if (clip.in && typeof clip.in === "object") second.in = { ...clip.in, offset: round((clip.in.offset ?? 0) + first) };
-      else second.in = round(Number(clip.in ?? 0) + first);
+      else {
+        const from = round(Number(clip.in ?? 0) + first), source = Number(asset?.facts?.duration);
+        second.in = clip.loop && source > 0 ? round(from % source) : from; // a looping sound is somewhere in one of its rounds
+      }
     }
     // the first part ends at the cut; the second keeps the original end (its until or out, else the rest of the length)
     if (clip.duration !== undefined || (!second.until && second.out === undefined)) { second.duration = round(time.duration - first); delete second.out; }
@@ -216,15 +311,27 @@ export function clipEditOps(state, registry, edit) {
     focus = copy.id;
     summary = `duplicated ${clip.id} as ${copy.id}`;
   } else if (op === "insert") {
-    const asset = assets.get(String(edit.asset ?? "").replace(/^asset:/, ""));
-    if (!asset) throw new ClipEditError(`no asset ${edit.asset} in this document`, "TARGET_NOT_FOUND");
-    const track = next.tracks.find(t => t.id === edit.track);
+    const title = edit.template !== undefined;
+    if (title === (edit.asset !== undefined)) throw new ClipEditError("insert takes an asset or a template", "INVALID_ARGS");
+    if (title && !(registry.has(edit.template) && registry.get(edit.template).manifest.kind === "template")) throw new ClipEditError(`no template ${edit.template}`, "TARGET_NOT_FOUND");
+    if (title && [edit.role, edit.in, edit.out].some(v => v !== undefined)) throw new ClipEditError("a template takes params, track, at, after and duration", "INVALID_ARGS");
+    const asset = title ? null : assets.get(String(edit.asset).replace(/^asset:/, ""));
+    if (!title && !asset) throw new ClipEditError(`no asset ${edit.asset} in this document`, "TARGET_NOT_FOUND");
+    const { track, made } = edit.track ? { track: next.tracks.find(t => t.id === edit.track) } : title ? titleTrack(next.tracks) : trackFor(next.tracks, asset.kind, edit.role);
     if (!track) throw new ClipEditError(`no track ${edit.track}`, "TARGET_NOT_FOUND");
-    if (edit.after === undefined && edit.at === undefined) throw new ClipEditError("insert takes at or after", "INVALID_ARGS");
-    const clip = { id: uniqueId(edit.id ?? `c-${asset.id}`, allIds), asset: `asset:${asset.id}`, params: {}, effects: [] };
+    if (title && track.kind !== "composition") throw new ClipEditError(`track ${track.id} does not take titles`, "INVALID_ARGS");
+    const music = asset?.kind === "audio" && (edit.role ?? (edit.track ? null : "music")) === "music";
+    if (music && edit.after === undefined && edit.at === undefined) makeRoomForMusic(track, times, assets);
+    if (edit.after === undefined && edit.at === undefined) edit = { ...edit, ...endOf(track, times) };
+    const clip = title ? { id: uniqueId(edit.id ?? "title", allIds), template: edit.template, params: mergeParams(registry, edit.template, {}, edit.params), effects: [] }
+      : { id: uniqueId(edit.id ?? `c-${asset.id}`, allIds), asset: `asset:${asset.id}`, params: {}, effects: [] };
     if (edit.in !== undefined) clip.in = edit.in;
     if (edit.out !== undefined) clip.out = edit.out;
     if (edit.duration !== undefined) clip.duration = edit.duration;
+    if (music) {
+      if (edit.out === undefined) clip.loop = true;
+      clip.effects = [{ plugin: "bed", params: { gainDb: bedGain(asset.facts?.loudness?.integrated) } }];
+    }
     let position = track.clips.length;
     if (edit.after !== undefined) {
       const target = need(edit.after);
@@ -241,6 +348,22 @@ export function clipEditOps(state, registry, edit) {
     track.clips.splice(position, 0, clip);
     focus = clip.id;
     summary = `inserted ${clip.id} on ${track.id}`;
+    if (made) return { ops: [{ op: "add", path: `/presentation/tracks/${next.tracks.indexOf(track)}`, value: track }], clip: focus, summary: `${summary} (a new track)` };
+  } else if (op === "set") {
+    const { clip, track, time } = need(edit.clip);
+    if ([edit.params, edit.volume, edit.fadeIn, edit.fadeOut].every(v => v === undefined)) throw new ClipEditError("set takes params, volume, fadeIn or fadeOut", "INVALID_ARGS");
+    if (edit.params !== undefined) {
+      if (!clip.template) throw new ClipEditError(`clip ${clip.id} is not a title`, "INVALID_ARGS");
+      clip.params = mergeParams(registry, clip.template, clip.params, edit.params);
+    }
+    if (track.kind === "composition" && [edit.volume, edit.fadeIn, edit.fadeOut].some(v => v !== undefined)) throw new ClipEditError(`clip ${clip.id} is a title: it has no sound, and fades by itself`, "INVALID_ARGS");
+    if (edit.volume !== undefined) {
+      const asset = resolveAssetRef(clip.asset, assets);
+      if (asset?.kind === "image" || (asset?.kind === "video" && asset.facts?.hasAudio === false)) throw new ClipEditError(`clip ${clip.id} has no sound`, "NO_SOUND");
+      if (edit.volume === 1) delete clip.volume; else clip.volume = round(edit.volume);
+    }
+    if (edit.fadeIn !== undefined || edit.fadeOut !== undefined) setFades(clip, edit, time.duration);
+    summary = `changed ${clip.id}`;
   } else if (op === "anchor") {
     const { clip, time } = need(edit.clip);
     const set = [edit.after, edit.with, edit.at].filter(v => v !== undefined);

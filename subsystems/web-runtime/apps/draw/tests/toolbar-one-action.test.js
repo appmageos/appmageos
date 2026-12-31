@@ -28,6 +28,7 @@ test("Zoom moves one step per click", async () => {
 test("Clear asks first: Cancel keeps the drawing, Clear empties it as one step back", async () => {
   let answer = false;
   const { app, button, asked } = await drawnApp({ answer: () => answer });
+  app.newUntitledTab();
   for (const x of [0, 20]) app.model.addElement(rect(x));
   await click(button("Clear Canvas"));
   assert.equal(asked.length, 1);

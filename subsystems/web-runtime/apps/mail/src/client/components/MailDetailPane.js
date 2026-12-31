@@ -1,6 +1,27 @@
 import { Logger } from "@appmage/app-sdk";
 import { frameTokenCss, followFrameTokens } from "@appmage/app-sdk/appearance";
+import { askWhere } from "@appmage/app-sdk/contact-places";
+import { readAttachment } from "../attachmentUpload.js";
+import { bindMoveMenu } from "../MailFolders.js";
+import { askToUnsubscribe } from "../unsubscribe.js";
+import { changeBlock } from "../blockSender.js";
+import { SNOOZE, bindSendLater, longTime } from "../sendLater.js";
+
+const CLOCK = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>`;
+import { SPAM_ICON } from "./MailSidebar.js";
 import { esc, previewText, mailFrameCsp, mailLinkAction, safeAttachmentName, safeMimeType } from "../mailSafety.js";
+
+const MAX_PICTURE_BYTES = 10 * 1024 * 1024;
+// Something a mail would load from elsewhere: an address in a place that loads, not a link to click.
+const REMOTE = /(?:<(?:img|video|audio|source|input|image|link)\b[^>]*?(?:src|srcset|href|poster)\s*=\s*["']?\s*(?:https?:)?\/\/)|url\s*\(\s*["']?\s*(?:https?:)?\/\/|\bbackground\s*=\s*["']?\s*(?:https?:)?\/\/|@import/iu;
+/** A content id as both the mail's text and its part write it. */
+const cidName = (cid) => { const plain = String(cid || "").replace(/^<|>$/gu, ""); try { return decodeURIComponent(plain); } catch { return plain; } };
+const dataUrl = async (blob) => {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 8192) binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
+  return `data:${blob.type};base64,${btoa(binary)}`;
+};
 
 const tr = (key, values) => globalThis.translationManager?.t(key, values) ?? key;
 
@@ -9,16 +30,14 @@ export class MailDetailPane {
   constructor(store, callbacks = {}) {
     this.store = store;
     this.callbacks = callbacks;
+    this.folders = callbacks.folders || null; // MailFolders
     this.container = document.createElement("main");
     this.container.className = "mail-detail-pane";
-    this.collapsedThreads = new Set();
     this.expandedMessageIds = new Set();
     this.collapsedMessageIds = new Set();
-    this.loadRemoteImages = false;
-    this.inlineReplyType = "reply";
-    this.showFormattingToolbar = false;
-    this.inlineTipTap = null;
-    this.inlineAttachments = [];
+    this._imagesFor = null; // the conversation "Load Once" was chosen for (S3)
+    this._pictures = new Map(); // pictures that are part of a mail: "message id/cid" -> data URL, or "" while it is fetched
+    this._frameHeights = new Map();
     this.unsubscribe = this.store.subscribe((state) => this.render(state));
   }
 
@@ -30,10 +49,6 @@ export class MailDetailPane {
   destroy() {
     for (const stop of this._frameFollowers || []) stop();
     this._frameFollowers = [];
-    if (this.inlineTipTap) {
-      this.inlineTipTap.destroy();
-      this.inlineTipTap = null;
-    }
     if (this.unsubscribe) this.unsubscribe();
     this.container.remove();
   }
@@ -78,8 +93,24 @@ export class MailDetailPane {
     return "";
   }
 
+  /** Asks where the sender is saved (Contacts usage.md), then saves. */
+  async _saveSender({ email, name }) {
+    const displayName = name || email.split("@")[0];
+    const sources = await this.store.rpc("ContactsRpc.listSources", {}).catch(() => []);
+    const sourceId = await askWhere({ showDialog: this.callbacks.showDialog, name: name || email, sources, t: tr });
+    if (!sourceId) return;
+    try {
+      await this.store.rpc("ContactsRpc.createContact", { displayName, emails: [{ value: email, label: "work" }], sourceId });
+    } catch (error) {
+      this.log.warn("The sender could not be saved in Contacts", { code: error.code, error: error.message });
+      await this.callbacks.alertDialog(tr("The contact couldn't be saved. Check what you typed and try again."), { title: tr("Add to Contacts") });
+      return;
+    }
+    await this.callbacks.alertDialog(tr("{name} is in Contacts now.", { name: displayName }), { title: tr("Add to Contacts") });
+  }
+
   _buildIframeDoc(msgId, bodyHtml, bodyText, themeMode, allowRemoteImages) {
-    let content = bodyHtml || `<pre style="font-family: inherit; white-space: pre-wrap; margin: 0; line-height: 1.55;">${esc(bodyText || "")}</pre>`;
+    let content = (bodyHtml && this._withOwnPictures(msgId, bodyHtml)) || `<pre style="font-family: inherit; white-space: pre-wrap; unicode-bidi: plaintext; margin: 0; line-height: 1.55;">${esc(bodyText || "")}</pre>`;
 
     // If remote images not allowed, replace external http img sources with placeholder
     if (!allowRemoteImages) {
@@ -138,10 +169,41 @@ export class MailDetailPane {
           </style>
         </head>
         <body>
-          <div id="email-content-root">${content}</div>
+          <div id="email-content-root" dir="auto">${content}</div>
         </body>
       </html>
     `;
+  }
+
+  /** R8: `cid:` names a picture sent with the mail. It is put in once it is here; until then the place stays empty. */
+  _withOwnPictures(msgId, html) {
+    if (!this._pictures?.size) return html;
+    return html.replace(/(["'(])cid:([^"'()\s>]+)/giu, (whole, before, cid) => {
+      const url = this._pictures.get(`${msgId}/${cidName(cid)}`);
+      return url ? before + url : whole;
+    });
+  }
+
+  /** Fetches the pictures the shown mails refer to, once each, and draws again when they are here. */
+  _loadOwnPictures(messages) {
+    const wanted = [];
+    for (const msg of messages) {
+      const used = new Set([...String(msg.bodyHtml || "").matchAll(/["'(]cid:([^"'()\s>]+)/giu)].map(m => cidName(m[1])));
+      (msg.attachments || []).forEach((att, index) => {
+        const key = `${msg.id}/${cidName(att.cid)}`;
+        if (!att.cid || !used.has(cidName(att.cid)) || this._pictures.has(key)) return;
+        if (!/^image\/(?:png|jpe?g|gif|webp|bmp)$/iu.test(att.contentType || "") || att.sizeBytes > MAX_PICTURE_BYTES) return;
+        this._pictures.set(key, "");
+        wanted.push(readAttachment((method, args) => this.store.rpc(method, args), { messageId: msg.id, index, contentType: att.contentType.toLowerCase() })
+          .then(dataUrl).then(url => { this._pictures.set(key, url); }, error => this.log.warn("A picture of the mail was not read", { code: error?.code, error: error?.message })));
+      });
+    }
+    if (wanted.length) Promise.all(wanted).then(() => { if (this.container.isConnected !== false) this.render(this.store.getState()); });
+  }
+
+  /** S3: remote pictures show for the conversation they were allowed for, and for mails of a trusted sender. Nothing else. */
+  _imagesAllowed(msg) {
+    return (this._imagesFor && this._imagesFor === (msg.threadId || msg.id)) || this._getTrustedSenders().includes(String(msg.from?.address || "").toLowerCase().trim());
   }
 
   /**
@@ -193,11 +255,12 @@ export class MailDetailPane {
   }
 
   render(state) {
-    const { selectedMessage, threadMessages, themeMode, accounts } = state;
+    const { selectedMessage, threadMessages, themeMode } = state;
     const scrollArea = this.container.querySelector(".mail-detail-scroll-area");
-    const prevScrollTop = scrollArea ? scrollArea.scrollTop : 0;
 
     if (!selectedMessage) {
+      if (this._drawn === "none") return;
+      this._drawn = "none"; this._currentMsgId = null; this._imagesFor = null;
       this.container.innerHTML = `
         <div class="no-selection-state">
           <svg viewBox="0 0 24 24" width="64" height="64" fill="none" stroke="currentColor" stroke-width="1.5" class="empty-icon">
@@ -211,26 +274,47 @@ export class MailDetailPane {
       return;
     }
 
-    if (this._currentMsgId !== selectedMessage.id) {
-      this._currentMsgId = selectedMessage.id;
+    const conversation = selectedMessage.threadId || selectedMessage.id;
+    const sameConversation = this._currentMsgId !== null && this._conversation === conversation;
+    const prevScrollTop = sameConversation && scrollArea ? scrollArea.scrollTop : 0;
+    this._currentMsgId = selectedMessage.id;
+    if (!sameConversation) {
+      this._conversation = conversation;
       this.expandedMessageIds.clear();
       this.collapsedMessageIds.clear();
+      this._imagesFor = null;
+      this._pictures.clear();
+      this._frameHeights.clear();
     }
 
     const rawMessages = (threadMessages && threadMessages.length > 0) ? threadMessages : [selectedMessage];
-    const messages = rawMessages.filter(m => !m.flags?.draft || ((m.bodyText && m.bodyText.trim()) || (m.bodyHtml && m.bodyHtml.trim())));
+    const messages = rawMessages.filter(m => m.id === selectedMessage.id || !m.flags?.draft || ((m.bodyText && m.bodyText.trim()) || (m.bodyHtml && m.bodyHtml.trim())));
+    const isDraft = Boolean(selectedMessage.flags?.draft);
     const isStarred = Boolean(selectedMessage.flags?.starred);
     const isUnread = Boolean(selectedMessage.flags?.unread);
-    const hasRemoteImgs = /<img|url\s*\(|srcset|background\s*=|<link|<video|<audio/iu.test(selectedMessage.bodyHtml || "");
-    const fromAddress = selectedMessage.from?.address || "";
-    const isTrustedSender = this._getTrustedSenders().includes(fromAddress.toLowerCase());
-    const shouldAllowImages = this.loadRemoteImages || isTrustedSender;
-
-    // Available folders across connected accounts
-    const accountObj = accounts.find(a => a.accountId === selectedMessage.accountId) || accounts[0];
-    const customFolders = accountObj?.folders || [];
+    // A mail that was unread when it was opened stays unfolded when it is read.
+    for (const m of messages) if (m.flags?.unread && !this.collapsedMessageIds.has(m.id)) this.expandedMessageIds.add(m.id);
+    const latestId = messages[messages.length - 1]?.id;
+    const unfolded = (m) => this.expandedMessageIds.has(m.id) || (!this.collapsedMessageIds.has(m.id) && m.id === latestId);
+    const blocked = messages.filter(m => unfolded(m) && REMOTE.test(m.bodyHtml || "") && !this._imagesAllowed(m));
+    const fromAddress = blocked[blocked.length - 1]?.from?.address || "";
+    this._blockedFrom = blocked.length ? fromAddress : null;
 
     const isTrashed = state.activeFolder === "trash" || Boolean(selectedMessage.flags?.trashed) || selectedMessage.folderId === "trash";
+
+    const canSnooze = !isTrashed && !selectedMessage.flags?.draft && !selectedMessage.flags?.archived && (!selectedMessage.folderId || selectedMessage.folderId === "inbox");
+    const isBlocked = (address) => (state.blockedSenders || []).includes(address.toLowerCase()), mine = (address) => (state.accounts || []).some(a => String(a.email).toLowerCase() === address.toLowerCase());
+    const inSpam = state.activeFolder === "spam" || selectedMessage.folderId === "spam";
+
+    // R10: what is on screen already is not drawn again, so the place in the text, a selection and an open menu stay.
+    const drawn = JSON.stringify([selectedMessage.id, themeMode, isTrashed, isDraft, inSpam, state.blockedSenders, selectedMessage.snoozedUntil, canSnooze, blocked.map(m => m.id),
+      messages.map(m => [m.id, m.revision, m.subject, m.date, m.from, m.to, m.cc, m.unsubscribe, (m.bodyHtml || "").length, (m.bodyText || "").length, Boolean(m.bodyOmitted), Boolean(m.flags?.draft), unfolded(m), this._imagesAllowed(m), (m.attachments || []).map(a => [a.filename, a.sizeBytes])]),
+      [...this._pictures].map(([key, url]) => [key, url.length])]);
+    if (drawn === this._drawn) {
+      this._showFlags(isStarred, isUnread, state.isLoadingThread || state.isSyncing);
+      return;
+    }
+    this._drawn = drawn;
 
     this.container.innerHTML = `
       <div class="mail-detail-progress-bar ${state.isLoadingThread || state.isSyncing ? "active" : ""}"></div>
@@ -252,6 +336,7 @@ export class MailDetailPane {
               </svg>
             </button>
           ` : `
+            ${isDraft ? `<button class="icon-action-btn primary-action-btn" id="btn-continue-draft" data-i18n="Continue writing">Continue writing</button>` : `
             <!-- Top Fast Reply Actions -->
             <button class="icon-action-btn primary-action-btn" id="btn-top-reply" title="Reply (R)" data-i18n-title="Reply (R)">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
@@ -272,16 +357,17 @@ export class MailDetailPane {
                 <path d="M4 18v-2a4 4 0 0 1 4-4h12"></path>
               </svg>
             </button>
+            `}
 
             <div style="width: 1px; height: 18px; background: color-mix(in srgb, var(--os-text-primary) 10%, transparent); margin: 0 4px;"></div>
 
-            <button class="icon-action-btn ${isStarred ? "starred" : ""}" id="btn-star" title="${isStarred ? "Unstar" : "Star"}">
+            <button class="icon-action-btn ${isStarred ? "starred" : ""}" id="btn-star" title="${esc(tr(isStarred ? "Unstar" : "Star"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="${isStarred ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2">
                 <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
               </svg>
             </button>
 
-            <button class="icon-action-btn" id="btn-mark-unread" title="${isUnread ? "Mark as Read" : "Mark as Unread"}">
+            <button class="icon-action-btn" id="btn-mark-unread" title="${esc(tr(isUnread ? "Mark as Read" : "Mark as Unread"))}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
                 <polyline points="22,6 12,13 2,6"></polyline>
@@ -296,6 +382,12 @@ export class MailDetailPane {
               </svg>
             </button>
 
+            ${selectedMessage.snoozedUntil ? `<button class="icon-action-btn" id="btn-unsnooze" title="${esc(tr("Back to Inbox Now"))}" aria-label="${esc(tr("Back to Inbox Now"))}">${CLOCK}<span>${esc(tr("Until {time}", { time: longTime(selectedMessage.snoozedUntil) }))}</span></button>`
+              : canSnooze ? `<div class="composer-menu-wrapper"><button class="icon-action-btn" id="btn-snooze" title="${esc(tr("Snooze"))}" aria-label="${esc(tr("Snooze"))}">${CLOCK}</button>
+              <div class="move-folder-menu composer-menu snooze-menu" id="snooze-menu" role="menu" style="display: none;"></div></div>` : ""}
+
+            <button class="icon-action-btn" id="btn-spam" title="${esc(tr(inSpam ? "Not Spam" : "Report Spam"))}" aria-label="${esc(tr(inSpam ? "Not Spam" : "Report Spam"))}">${SPAM_ICON(16)}${inSpam ? `<span>${esc(tr("Not Spam"))}</span>` : ""}</button>
+
             <div class="move-folder-wrapper" style="position: relative; display: inline-flex;">
               <button class="icon-action-btn" id="btn-move-folder" title="Move to Folder" data-i18n-title="Move to Folder">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
@@ -304,17 +396,13 @@ export class MailDetailPane {
                   <polyline points="9 14 12 17 15 14"></polyline>
                 </svg>
               </button>
-              <div class="move-folder-menu" id="move-folder-menu" style="display: none;">
-                <div class="menu-header" data-i18n="Move to...">Move to...</div>
-                <button class="menu-item" data-move-dest="inbox" data-i18n="📥 Inbox">📥 Inbox</button>
-                <button class="menu-item" data-move-dest="archive" data-i18n="📦 Archive">📦 Archive</button>
-                <button class="menu-item" data-move-dest="trash" data-i18n="🗑️ Trash">🗑️ Trash</button>
-                ${customFolders.length > 0 ? `<div class="menu-divider"></div>` : ""}
-                ${customFolders.map(f => `
-                  <button class="menu-item" data-move-dest="${esc(f.id)}">📁 ${esc(f.name)}</button>
-                `).join("")}
+              <div class="move-folder-menu" id="move-folder-menu" role="menu" style="display: none;">
               </div>
             </div>
+
+            <button class="icon-action-btn" id="btn-print" title="Print (Ctrl+P)" data-i18n-title="Print (Ctrl+P)">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+            </button>
 
             <button class="icon-action-btn" id="btn-theme-toggle" title="Toggle Light / Dark Canvas" data-i18n-title="Toggle Light / Dark Canvas">
               ${themeMode === "light" ? `
@@ -347,19 +435,19 @@ export class MailDetailPane {
       <div class="mail-detail-scroll-area">
         <div class="thread-subject-header">
           <div class="subject-title-row">
-            <h1 class="thread-subject-text">${esc(selectedMessage.subject || tr("(No Subject)"))}</h1>
+            <h1 class="thread-subject-text" dir="auto" ${selectedMessage.subject ? "data-i18n-skip" : ""}>${esc(selectedMessage.subject || tr("(No Subject)"))}</h1>
             <div class="thread-meta-badge">
-              <span>${messages.length} message${messages.length > 1 ? "s" : ""}</span>
+              <span>${esc(tr("Messages: {count}", { count: messages.length }))}</span>
               ${messages.length > 1 ? `
                 <button class="thread-toggle-all-btn" id="btn-toggle-all-messages">
-                  ${messages.every(m => this.expandedMessageIds.has(m.id)) ? "Collapse all" : "Expand all"}
+                  ${esc(tr(messages.every(m => this.expandedMessageIds.has(m.id)) ? "Collapse all" : "Expand all"))}
                 </button>
               ` : ""}
             </div>
           </div>
         </div>
 
-        ${hasRemoteImgs && !shouldAllowImages ? `
+        ${blocked.length ? `
           <div class="remote-images-banner-sleek">
             <div class="banner-text">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
@@ -378,19 +466,20 @@ export class MailDetailPane {
         <div class="thread-messages-stack">
           ${messages.map((msg, index) => {
             const isLatest = index === messages.length - 1;
-            const isUnread = Boolean(msg.flags?.unread);
-            const isExpanded = this.expandedMessageIds.has(msg.id) ||
-              (!this.collapsedMessageIds.has(msg.id) && (isLatest || isUnread || messages.length === 1));
-            const msgFromName = msg.from?.name || msg.from?.address || "Unknown";
+            const isExpanded = unfolded(msg);
+            const msgFromName = msg.from?.name || msg.from?.address || tr("Unknown");
             const msgFromAddress = msg.from?.address || "";
             const toList = (msg.to || []).map(t => typeof t === "string" ? t : (t.name || t.address || t.email)).join(", ");
-            const attachments = msg.attachments || [];
+            const ccList = (msg.cc || []).map(t => typeof t === "string" ? t : (t.name || t.address || t.email)).join(", ");
+            // A picture shown in the text is not listed a second time.
+            const attachments = (msg.attachments || []).map((att, index) => ({ att, index })).filter(({ att }) => !(att.inline && att.cid && this._pictures.get(`${msg.id}/${cidName(att.cid)}`)));
+            const height = this._frameHeights.get(msg.id);
 
             if (!isExpanded) {
               return `
                 <div class="collapsed-message-strip" data-id="${esc(msg.id)}" title="Click to expand message" data-i18n-title="Click to expand message">
-                  <div class="collapsed-avatar">${esc(msgFromName.slice(0, 2).toUpperCase())}</div>
-                  <span class="collapsed-sender">${esc(msgFromName)}</span>
+                  <div class="collapsed-avatar" data-i18n-skip>${esc(msgFromName.slice(0, 2).toUpperCase())}</div>
+                  <span class="collapsed-sender" data-i18n-skip>${esc(msgFromName)}</span>
                   <span class="collapsed-snippet">${esc(previewText(msg.snippet || ""))}</span>
                   <span class="collapsed-date">${esc(this._formatFullDate(msg.date))}</span>
                   <button class="expand-strip-btn" data-id="${esc(msg.id)}" title="Expand message" data-i18n-title="Expand message">
@@ -406,12 +495,12 @@ export class MailDetailPane {
               <div class="message-card ${isLatest ? "latest" : ""}" data-id="${esc(msg.id)}">
                 <div class="message-card-header" data-id="${esc(msg.id)}" style="cursor: pointer;">
                   <div class="message-sender-left">
-                    <div class="message-sender-avatar">
+                    <div class="message-sender-avatar" data-i18n-skip>
                       ${esc(msgFromName.slice(0, 2).toUpperCase())}
                     </div>
                     <div class="message-sender-info">
                       <div class="sender-title-row">
-                        <span class="sender-name">${esc(msgFromName)}</span>
+                        <span class="sender-name" data-i18n-skip>${esc(msgFromName)}</span>
                         ${msgFromAddress ? `<span class="sender-address">&lt;${esc(msgFromAddress)}&gt;</span>` : ""}
                         ${msgFromAddress ? `
                           <button class="btn-contact-action" data-email="${esc(msgFromAddress)}" data-name="${esc(msgFromName)}" title="Add or View in Contacts" data-i18n-title="Add or View in Contacts">
@@ -424,9 +513,13 @@ export class MailDetailPane {
                             <span data-i18n="+ Contact">+ Contact</span>
                           </button>
                         ` : ""}
+                        ${msg.unsubscribe && !inSpam ? (msg.unsubscribe.done ? `<span class="sender-address">${esc(tr("Unsubscribed"))}</span>`
+                          : `<button class="btn-contact-action btn-unsubscribe" data-id="${esc(msg.id)}">${esc(tr("Unsubscribe"))}</button>`) : ""}
+                        ${msgFromAddress && !mine(msgFromAddress) && !msg.flags?.draft ? `<button class="btn-contact-action btn-block" data-id="${esc(msg.id)}">${esc(tr(isBlocked(msgFromAddress) ? "Unblock" : "Block"))}</button>` : ""}
                       </div>
                       <div class="sender-meta-row">
                         <span class="recipient-summary">${esc(tr("to {list}", { list: toList || tr("me") }))}</span>
+                        ${ccList ? `<span class="recipient-summary">${esc(tr("Cc: {list}", { list: ccList }))}</span>` : ""}
                       </div>
                     </div>
                   </div>
@@ -434,21 +527,21 @@ export class MailDetailPane {
                   <div class="message-card-header-right">
                     <span class="message-timestamp">${esc(this._formatFullDate(msg.date))}</span>
                     <div class="message-card-actions">
-                      <button class="card-quick-reply-btn" data-action="reply" data-id="${esc(msg.id)}" title="Reply (R)" data-i18n-title="Reply (R)">
+                      <button class="card-quick-reply-btn" data-action="reply"${msg.flags?.draft ? ` style="display: none"` : ""} data-id="${esc(msg.id)}" title="Reply (R)" data-i18n-title="Reply (R)">
                         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
                           <polyline points="9 17 4 12 9 7"></polyline>
                           <path d="M20 18v-2a4 4 0 0 0-4-4H4"></path>
                         </svg>
                         <span data-i18n="Reply">Reply</span>
                       </button>
-                      <button class="card-quick-reply-btn" data-action="replyAll" data-id="${esc(msg.id)}" title="Reply All (A)" data-i18n-title="Reply All (A)">
+                      <button class="card-quick-reply-btn" data-action="replyAll"${msg.flags?.draft ? ` style="display: none"` : ""} data-id="${esc(msg.id)}" title="Reply All (A)" data-i18n-title="Reply All (A)">
                         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
                           <polyline points="7 17 2 12 7 7"></polyline>
                           <polyline points="12 17 7 12 12 7"></polyline>
                           <path d="M22 18v-2a4 4 0 0 0-4-4H7"></path>
                         </svg>
                       </button>
-                      <button class="card-quick-reply-btn" data-action="forward" data-id="${esc(msg.id)}" title="Forward (F)" data-i18n-title="Forward (F)">
+                      <button class="card-quick-reply-btn" data-action="forward"${msg.flags?.draft ? ` style="display: none"` : ""} data-id="${esc(msg.id)}" title="Forward (F)" data-i18n-title="Forward (F)">
                         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
                           <polyline points="15 17 20 12 15 7"></polyline>
                           <path d="M4 18v-2a4 4 0 0 1 4-4h12"></path>
@@ -470,12 +563,13 @@ export class MailDetailPane {
                 </div>
 
                 <div class="message-body-container">
-                  <iframe
+                  ${msg.bodyOmitted ? `<div class="loading-state"><span data-i18n="Loading messages...">Loading messages...</span></div>` : `<iframe
                     class="email-body-iframe"
                     id="iframe-${esc(msg.id)}"
                     sandbox="allow-same-origin"
-                    srcdoc="${esc(this._buildIframeDoc(msg.id, msg.bodyHtml, msg.bodyText, themeMode, shouldAllowImages))}"
-                  ></iframe>
+                    srcdoc="${esc(this._buildIframeDoc(msg.id, msg.bodyHtml, msg.bodyText, themeMode, this._imagesAllowed(msg)))}"
+                    data-id="${esc(msg.id)}"${height ? ` style="height: ${esc(height)}px"` : ""}
+                  ></iframe>`}
                 </div>
 
                 ${attachments.length > 0 ? `
@@ -484,11 +578,11 @@ export class MailDetailPane {
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
                       </svg>
-                      <span>${attachments.length} Attachment${attachments.length > 1 ? "s" : ""}</span>
+                      <span>${esc(tr("Attachments: {count}", { count: attachments.length }))}</span>
                     </div>
                     <div class="attachments-grid">
-                      ${attachments.map((att, attIndex) => `
-                        <div class="attachment-card" data-message-id="${esc(msg.id)}" data-index="${attIndex}">
+                      ${attachments.map(({ att, index }) => `
+                        <div class="attachment-card" data-message-id="${esc(msg.id)}" data-index="${esc(index)}">
                           <div class="att-icon">
                             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
                               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -517,7 +611,7 @@ export class MailDetailPane {
         </div>
 
         <!-- Quick Action Trigger Pills at bottom of thread -->
-        <div class="thread-bottom-action-buttons">
+        <div class="thread-bottom-action-buttons"${isDraft ? ` style="display: none"` : ""}>
           <button class="bottom-action-pill primary" id="bottom-reply-btn" title="Reply to thread" data-i18n-title="Reply to thread">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="9 17 4 12 9 7"></polyline>
@@ -544,171 +638,54 @@ export class MailDetailPane {
       </div>
     `;
 
-    this._bindEvents(selectedMessage, fromAddress, messages);
+    this._bindEvents(selectedMessage, messages);
+    const area = this.container.querySelector(".mail-detail-scroll-area");
+    if (area && prevScrollTop) area.scrollTop = prevScrollTop;
+    this._loadOwnPictures(messages.filter(unfolded));
   }
 
-  _getInlineRecipientsSummary(msg) {
-    if (!msg) return "";
-    if (this.inlineReplyType === "forward") {
-      return "Forwarding message (enter recipient in popout or send)";
+  /** The star and the read mark change without drawing the mail again. */
+  _showFlags(isStarred, isUnread, busy) {
+    this.container.querySelector(".mail-detail-progress-bar")?.classList.toggle("active", Boolean(busy));
+    const star = this.container.querySelector("#btn-star");
+    if (star) {
+      star.classList.toggle("starred", isStarred);
+      star.title = isStarred ? tr("Unstar") : tr("Star");
+      star.querySelector("svg")?.setAttribute("fill", isStarred ? "currentColor" : "none");
     }
-    if (this.inlineReplyType === "replyAll") {
-      const allTo = [
-        msg.from?.address || msg.from?.name,
-        ...(msg.to || []).map(t => typeof t === "string" ? t : (t.address || t.email))
-      ].filter(Boolean);
-      return `To: ${Array.from(new Set(allTo)).join(", ")}`;
-    }
-    return `To: ${msg.from?.name ? `${msg.from.name} <${msg.from.address || ""}>` : (msg.from?.address || "")}`;
+    const read = this.container.querySelector("#btn-mark-unread");
+    if (read) read.title = isUnread ? tr("Mark as Read") : tr("Mark as Unread");
   }
 
-  async _mountInlineTipTap(selectedMessage) {
-    const editorEl = this.container.querySelector("#inline-tiptap-editor");
-    if (!editorEl) return;
-
-    if (this.inlineTipTap) {
-      this.inlineTipTap.destroy();
-      this.inlineTipTap = null;
-    }
-
-    try {
-      if (!window.TipTap) {
-        await new Promise((resolve, reject) => {
-          const script = document.createElement("script");
-          script.src = "/vendor/tiptap.js";
-          script.onload = resolve;
-          script.onerror = reject;
-          document.head.appendChild(script);
-        });
-      }
-
-      const { Editor, StarterKit } = window.TipTap || {};
-      if (Editor && StarterKit) {
-        this.inlineTipTap = new Editor({
-          element: editorEl,
-          extensions: [StarterKit],
-          content: "",
-          autofocus: false
-        });
-
-        // Wire formatting buttons
-        this.container.querySelectorAll(".inline-formatting-toolbar .fmt-btn").forEach(btn => {
-          btn.addEventListener("click", (e) => {
-            e.preventDefault();
-            const cmd = btn.getAttribute("data-cmd");
-            if (!this.inlineTipTap) return;
-            const chain = this.inlineTipTap.chain().focus();
-            if (cmd === "bold") chain.toggleBold().run();
-            else if (cmd === "italic") chain.toggleItalic().run();
-            else if (cmd === "underline") chain.toggleUnderline?.() ? chain.toggleUnderline().run() : chain.toggleBold().run();
-            else if (cmd === "strike") chain.toggleStrike().run();
-            else if (cmd === "bulletList") chain.toggleBulletList().run();
-            else if (cmd === "orderedList") chain.toggleOrderedList().run();
-            else if (cmd === "blockquote") chain.toggleBlockquote().run();
-            else if (cmd === "codeBlock") chain.toggleCodeBlock().run();
-          });
-        });
-      }
-    } catch (err) {
-      this.log.warn("TipTap inline load fallback:", err);
-      editorEl.contentEditable = "true";
-    }
+  /** M12. Like Empty Trash it asks first: nothing brings these mails back. */
+  async deleteForGood(message) {
+    const threadId = message.threadId || message.id, ids = await this.store.trashedOf(threadId);
+    if (!ids) return null;
+    if (!(await this.callbacks.confirmDialog?.(ids.length === 1 ? tr("Delete this mail for good? It is deleted on the mail server too. This can't be undone.") : tr("Delete {count} mails of this conversation for good? They are deleted on the mail server too. This can't be undone.", { count: ids.length }), { title: tr("Delete Permanently"), confirmLabel: tr("Delete for good") }))) return null;
+    return this.store.deleteThread(threadId, true, ids);
   }
 
-  _showOriginalModal(msg) {
-    const existing = document.querySelector("#mail-show-original-modal");
-    if (existing) existing.remove();
-
-    const modal = document.createElement("div");
-    modal.id = "mail-show-original-modal";
-    modal.className = "mail-show-original-overlay";
-
-    const headers = [
-      `Message-ID: ${msg.messageIdHeader || msg.id}`,
-      `Date: ${msg.date}`,
-      `From: ${msg.from?.name || ""} <${msg.from?.address || ""}>`,
-      `To: ${(msg.to || []).map(t => typeof t === "string" ? t : (t.name || t.address || t.email)).join(", ")}`,
-      msg.cc?.length ? `Cc: ${msg.cc.map(t => typeof t === "string" ? t : (t.name || t.address || t.email)).join(", ")}` : "",
-      `Subject: ${msg.subject || ""}`,
-      `MIME-Version: 1.0`,
-      `Content-Type: ${msg.bodyHtml ? "text/html; charset=UTF-8" : "text/plain; charset=UTF-8"}`
-    ].filter(Boolean).join("\r\n");
-
-    const rawEml = `${headers}\r\n\r\n${msg.bodyHtml || msg.bodyText || ""}`;
-
-    modal.innerHTML = `
-      <div class="mail-show-original-card">
-        <div class="original-modal-header">
-          <div class="original-modal-title">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 2 14 8 20 8"></polyline>
-              <line x1="16" y1="13" x2="8" y2="13"></line>
-              <line x1="16" y1="17" x2="8" y2="17"></line>
-            </svg>
-            <span data-i18n="Original Message Details">Original Message Details</span>
-          </div>
-          <button class="original-close-btn" id="orig-close-btn">✕</button>
-        </div>
-
-        <div class="original-modal-meta-grid">
-          <div class="meta-row"><span class="meta-label" data-i18n="Message-ID:">Message-ID:</span><span class="meta-val">${esc(msg.messageIdHeader || msg.id)}</span></div>
-          <div class="meta-row"><span class="meta-label" data-i18n="Created:">Created:</span><span class="meta-val">${new Date(msg.date).toUTCString()}</span></div>
-          <div class="meta-row"><span class="meta-label" data-i18n="From:">From:</span><span class="meta-val">${esc(msg.from?.name || "")} &lt;${esc(msg.from?.address || "")}&gt;</span></div>
-          <div class="meta-row"><span class="meta-label" data-i18n="To:">To:</span><span class="meta-val">${esc((msg.to || []).map(t => typeof t === "string" ? t : (t.name || t.address)).join(", ") || tr("me"))}</span></div>
-          <div class="meta-row"><span class="meta-label" data-i18n="Subject:">Subject:</span><span class="meta-val">${esc(msg.subject || tr("(No Subject)"))}</span></div>
-          <div class="meta-row"><span class="meta-label" data-i18n="Security:">Security:</span><span class="meta-val pass" data-i18n="SPF: PASS · DKIM: PASS · DMARC: PASS">SPF: PASS · DKIM: PASS · DMARC: PASS</span></div>
-        </div>
-
-        <div class="original-raw-container">
-          <pre><code>${esc(rawEml)}</code></pre>
-        </div>
-
-        <div class="original-modal-footer">
-          <button class="orig-action-btn" id="orig-copy-btn">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-            </svg>
-            <span data-i18n="Copy Raw Headers">Copy Raw Headers</span>
-          </button>
-          <button class="orig-action-btn primary" id="orig-download-btn">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            <span data-i18n="Download .eml">Download .eml</span>
-          </button>
-        </div>
-      </div>
-    `;
-
-    document.body.appendChild(modal);
-
-    modal.querySelector("#orig-close-btn")?.addEventListener("click", () => modal.remove());
-    modal.addEventListener("click", (e) => {
-      if (e.target === modal) modal.remove();
-    });
-
-    modal.querySelector("#orig-copy-btn")?.addEventListener("click", () => {
-      navigator.clipboard.writeText(rawEml).then(() => {
-        this.log?.info?.("Raw message headers copied to clipboard!");
-      });
-    });
-
-    modal.querySelector("#orig-download-btn")?.addEventListener("click", () => {
-      const blob = new Blob([rawEml], { type: "message/rfc822" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${(msg.subject || "message").replace(/[^a-zA-Z0-9_-]/g, "_")}.eml`;
-      a.click();
-      URL.revokeObjectURL(url);
-    });
+  /** S3. Remote pictures of the open conversation, once or from now on for this sender. Null when it blocks none; else whose they are. */
+  showPictures({ always = false } = {}) {
+    const from = this._blockedFrom, { selectedMessage } = this.store.getState();
+    if (from === null || from === undefined || !selectedMessage) return null;
+    if (always && from) this._addTrustedSender(from); else this._imagesFor = selectedMessage.threadId || selectedMessage.id;
+    this.render(this.store.getState());
+    return { from };
   }
 
-  _bindEvents(selectedMessage, fromAddress, messages = []) {
+  /** Unfolds or folds every mail of the open conversation. */
+  unfoldAll(unfold) {
+    const { selectedMessage, threadMessages } = this.store.getState();
+    for (const { id } of threadMessages?.length ? threadMessages : [selectedMessage].filter(Boolean)) {
+      (unfold ? this.expandedMessageIds : this.collapsedMessageIds).add(id);
+      (unfold ? this.collapsedMessageIds : this.expandedMessageIds).delete(id);
+    }
+    this.render(this.store.getState());
+  }
+
+  _bindEvents(selectedMessage, messages = []) {
+    this.container.querySelector("#btn-continue-draft")?.addEventListener("click", () => this.store.openDraft(selectedMessage.id));
     // Fast Reply action buttons (Top Bar, Bottom Pills, Card Headers)
     this.container.querySelector("#btn-top-reply")?.addEventListener("click", () => {
       this.store.openReplyComposer(selectedMessage, "reply");
@@ -750,14 +727,10 @@ export class MailDetailPane {
       this.store.openReplyComposer(selectedMessage, "forward");
     });
 
-    this.container.querySelector("#qr-show-original-btn")?.addEventListener("click", () => {
-      this._showOriginalModal(selectedMessage);
-    });
-
     // Star
     this.container.querySelector("#btn-star")?.addEventListener("click", () => {
-      const currentStar = Boolean(selectedMessage.flags?.starred);
-      this.store.setFlags(selectedMessage.id, { starred: !currentStar });
+      const { selectedMessage: now } = this.store.getState();
+      this.store.setFlags(selectedMessage.id, { starred: !(now?.id === selectedMessage.id ? now : selectedMessage).flags?.starred });
     });
 
     // Mark as Unread
@@ -770,28 +743,15 @@ export class MailDetailPane {
       this.store.moveMessages([selectedMessage.id], "archive");
     });
 
-    // Move to folder dropdown
-    const moveBtn = this.container.querySelector("#btn-move-folder");
-    const moveMenu = this.container.querySelector("#move-folder-menu");
-    if (moveBtn && moveMenu) {
-      moveBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        moveMenu.style.display = moveMenu.style.display === "none" ? "block" : "none";
-      });
+    this.container.querySelector("#btn-unsnooze")?.addEventListener("click", () => this.store.snooze([selectedMessage.id], null));
+    bindSendLater(this.container.querySelector("#btn-snooze"), this.container.querySelector("#snooze-menu"), { esc, rpc: (...call) => this.store.rpc(...call), words: SNOOZE, send: (until) => this.store.snooze([selectedMessage.id], until) });
 
-      moveMenu.querySelectorAll("[data-move-dest]").forEach(item => {
-        item.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const dest = item.getAttribute("data-move-dest");
-          moveMenu.style.display = "none";
-          if (dest) this.store.moveMessages([selectedMessage.id], dest);
-        });
-      });
+    this.container.querySelector("#btn-print")?.addEventListener("click", () => this.callbacks.print?.());
+    this.container.querySelector("#btn-spam")?.addEventListener("click", () => this.store.spamMessages([selectedMessage.id]));
 
-      document.addEventListener("click", () => {
-        moveMenu.style.display = "none";
-      }, { once: true });
-    }
+    bindMoveMenu(this.container.querySelector("#btn-move-folder"), this.container.querySelector("#move-folder-menu"), {
+      esc, targets: () => this.folders?.targets([selectedMessage]) || [], move: (to) => this.store.moveMessages([selectedMessage.id], to)
+    });
 
     // Restore from Trash
     this.container.querySelector("#btn-restore-trash")?.addEventListener("click", () => {
@@ -799,10 +759,7 @@ export class MailDetailPane {
     });
 
     // Permanent Delete thread from Trash
-    this.container.querySelector("#btn-trash-permanent")?.addEventListener("click", () => {
-      const threadId = selectedMessage.threadId || selectedMessage.id;
-      this.store.deleteThread(threadId, true);
-    });
+    this.container.querySelector("#btn-trash-permanent")?.addEventListener("click", () => this.deleteForGood(selectedMessage));
 
     // Trash (Move full conversation thread to Trash)
     this.container.querySelector("#btn-trash")?.addEventListener("click", () => {
@@ -816,19 +773,10 @@ export class MailDetailPane {
     });
 
     // Remote images: Load Once
-    this.container.querySelector("#btn-load-images-once")?.addEventListener("click", () => {
-      this.loadRemoteImages = true;
-      this.render(this.store.getState());
-    });
+    this.container.querySelector("#btn-load-images-once")?.addEventListener("click", () => this.showPictures());
 
     // Remote images: Always from Sender
-    this.container.querySelector("#btn-load-images-always")?.addEventListener("click", () => {
-      if (fromAddress) {
-        this._addTrustedSender(fromAddress);
-      }
-      this.loadRemoteImages = true;
-      this.render(this.store.getState());
-    });
+    this.container.querySelector("#btn-load-images-always")?.addEventListener("click", () => this.showPictures({ always: true }));
 
     // Attachment Downloads
     this.container.querySelectorAll(".attachment-card").forEach(card => {
@@ -840,12 +788,24 @@ export class MailDetailPane {
           link.href = `data:${safeMimeType(att.contentType)};base64,${att.dataBase64}`;
           link.download = safeAttachmentName(att.filename);
           link.click();
-        }
+        } else if (att) void this.store.saveAttachment(owner, Number(card.getAttribute("data-index")));
       });
     });
 
     // Contact action (View in Contacts or Quick Add with AppMageOS dialogs)
-    this.container.querySelectorAll(".btn-contact-action").forEach(btn => {
+    this.container.querySelectorAll(".btn-unsubscribe").forEach(btn => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const msg = messages.find(m => m.id === btn.getAttribute("data-id"));
+      if (msg) void askToUnsubscribe({ store: this.store, message: msg, confirm: this.callbacks.confirmDialog, log: this.log });
+    }));
+
+    this.container.querySelectorAll(".btn-block").forEach(btn => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const msg = messages.find(m => m.id === btn.getAttribute("data-id"));
+      if (msg?.from?.address) void changeBlock({ store: this.store, address: msg.from.address, confirm: this.callbacks.confirmDialog, log: this.log });
+    }));
+
+    this.container.querySelectorAll(".btn-contact-action:not(.btn-unsubscribe):not(.btn-block)").forEach(btn => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const email = btn.getAttribute("data-email");
@@ -854,56 +814,27 @@ export class MailDetailPane {
           const res = await this.store.rpc("ContactsRpc.listContacts", { search: email });
           if (res?.contacts && res.contacts.length > 0) {
             const c = res.contacts[0];
-            const lists = (c.lists || []).map(l => l.name || l).join(", ") || "General";
+            const lists = (c.lists || []).map(l => l.name || l).join(", ") || tr("General");
             if (this.callbacks?.alertDialog) {
-              await this.callbacks.alertDialog(`Email: ${email}\nLists: ${lists}`, {
+              await this.callbacks.alertDialog(`${email}\n${tr("Lists: {lists}", { lists })}`, {
                 title: c.displayName || c.name || name
               });
             }
           } else {
-            let add = false;
-            if (this.callbacks?.confirmDialog) {
-              add = await this.callbacks.confirmDialog(`Would you like to save "${name || email}" to your Contacts?`, {
-                title: "Add Contact"
-              });
-            }
-            if (add) {
-              await this.store.rpc("ContactsRpc.createContact", {
-                name: name || email.split("@")[0],
-                emails: [{ value: email, label: "work" }]
-              });
-              if (this.callbacks?.alertDialog) {
-                await this.callbacks.alertDialog(`Added ${name || email} to Contacts!`, { title: "Contact Saved" });
-              }
-            }
+            await this._saveSender({ email, name });
           }
         } catch (err) {
-          this.log.warn("Contact action note:", err.message);
+          this.log.warn("The contact was not shown or saved", { code: err?.code, error: err?.message });
+          await this.callbacks?.alertDialog?.(tr("That did not work. Try again."), { title: tr("Contacts") });
         }
       });
-    });
-
-    // Quick Reply trigger
-    this.container.querySelector("#quick-reply-trigger")?.addEventListener("click", () => {
-      focusInlineReply("reply");
     });
 
     // Toggle all messages in thread
     this.container.querySelector("#btn-toggle-all-messages")?.addEventListener("click", () => {
       const isLatest = (id) => id === messages[messages.length - 1]?.id;
       const allExpanded = messages.every(m => this.expandedMessageIds.has(m.id) || (!this.collapsedMessageIds.has(m.id) && isLatest(m.id)));
-      if (allExpanded) {
-        messages.forEach(m => {
-          this.collapsedMessageIds.add(m.id);
-          this.expandedMessageIds.delete(m.id);
-        });
-      } else {
-        messages.forEach(m => {
-          this.expandedMessageIds.add(m.id);
-          this.collapsedMessageIds.delete(m.id);
-        });
-      }
-      this.render(this.store.getState());
+      this.unfoldAll(!allExpanded);
     });
 
     // Expanding a collapsed message strip
@@ -975,7 +906,9 @@ export class MailDetailPane {
           const doc = iframe.contentDocument || iframe.contentWindow?.document;
           if (doc?.body) {
             const h = Math.ceil(doc.body.scrollHeight || doc.documentElement.scrollHeight || 60);
-            iframe.style.height = `${Math.max(60, h + 10)}px`;
+            const height = Math.max(60, h + 10);
+            iframe.style.height = `${height}px`;
+            this._frameHeights.set(iframe.getAttribute("data-id"), height);
           }
         } catch (err) {}
       };

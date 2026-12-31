@@ -4,7 +4,8 @@ set -euo pipefail
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dockerfile="$root_dir/subsystems/web-runtime/shell/Dockerfile.build"
 image="appmage-shell-builder"
-source_sha256="$(sha256sum "$dockerfile" | cut -d' ' -f1)"
+source "$root_dir/scripts/lib/container-recipe.sh"
+source_sha256="$(container_recipe_sha256 "$dockerfile")"
 current="$(docker image inspect "$image" --format '{{index .Config.Labels "org.appmage.builder.source-sha256"}}' 2>/dev/null || true)"
 
 if [[ "$current" != "$source_sha256" ]]; then

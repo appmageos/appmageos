@@ -1,5 +1,7 @@
 import { escapeHtml } from "@appmage/app-sdk";
 import { appDialogs } from "@appmage/app-sdk/component";
+import { ChatStateStore } from "../ChatStateStore.js";
+import { clock, day, fileNameOf, kindLabel, kindName, ownText, pressWithKeys, said, tr } from "../words.js";
 /**
  * ChatMessageTimeline
  * High-performance WhatsApp-style message timeline:
@@ -11,6 +13,39 @@ import { appDialogs } from "@appmage/app-sdk/component";
  * - Scroll anchoring for infinite scroll
  */
 const MEDIA_KINDS = new Set(["image", "video", "audio", "voice", "voice_note", "sticker", "document", "file"]);
+
+/** What the mark next to the time says (docs/usage.md S3): icon, words, and a class of its own. */
+const DELIVERY = {
+  waiting: ["bi-clock", "Waiting to be sent", ""],
+  sending: ["bi-clock", "Sending…", ""],
+  failed: ["bi-exclamation-circle-fill", "Not sent", "error"],
+  uncertain: ["bi-question-circle-fill", "May have arrived", "error"],
+  local: ["bi-pc-display", "Only on this computer", ""],
+  sent: ["bi-check2", "Sent", ""],
+  delivered: ["bi-check2-all", "Delivered", "delivered"],
+  read: ["bi-check2-all", "Read", "read"]
+};
+const voiceSeconds = (part) => part.metadata?.duration || Math.round((part.metadata?.durationMs || 0) / 1000);
+const AS_STATE = { queued: "waiting", server_acknowledged: "sent", received: "sent", played: "read" };
+
+export function deliveryMark(msg) {
+  const state = msg.outbox?.status || AS_STATE[msg.localState] || msg.localState;
+  const [icon, words, kind] = DELIVERY[state] || DELIVERY.sent;
+  return `<i class="bi ${icon} status-tick ${kind}" role="img" title="${escapeHtml(tr(words))}" aria-label="${escapeHtml(tr(words))}"></i>`;
+}
+
+/** Why a message is not sent, and what the person can do about it. */
+export function unsentCard(msg) {
+  const { outbox } = msg;
+  if (!outbox || outbox.status === "sending" || (outbox.status === "waiting" && outbox.reason.code === "WAITING")) return "";
+  const button = (action, label) => `<button class="unsent-btn" data-outbox-action="${action}" data-msg-id="${escapeHtml(msg.id)}">${escapeHtml(tr(label))}</button>`;
+  const again = outbox.reason.code === "EARLIER_FILES" ? "" : button("send", outbox.status === "waiting" ? "Try now" : "Send again");
+  return `
+    <div class="chat-unsent ${escapeHtml(outbox.status)}" role="status">
+      <div class="unsent-reason">${escapeHtml(tr(outbox.reason.text, outbox.reason.values))}</div>
+      <div class="unsent-actions">${again}${outbox.status === "uncertain" ? button("sent", "It was sent") : ""}${button("delete", "Delete")}</div>
+    </div>`;
+}
 
 export class ChatMessageTimeline {
   constructor(store, callbacks = {}) {
@@ -24,14 +59,48 @@ export class ChatMessageTimeline {
   /** Edit a sent message in the OS dialog (never WebKit's stock prompt). */
   async _editMessage(msgId, current) {
     const next = await appDialogs.prompt("Edit message", { title: "Edit message", defaultValue: current, labels: { primary: "Save", secondary: "Cancel" } });
-    if (typeof next === "string" && next !== current && next.trim()) this.store.editMessage(msgId, next.trim());
+    if (typeof next === "string" && next !== current && next.trim()) await this._done(this.store.editMessage(msgId, next.trim()));
   }
 
-  /** Deleting for everyone cannot be undone: the destructive OS dialog, awaited. */
-  async _deleteMessage(msgId) {
-    if (await appDialogs.destructive("Delete this message for everyone? This cannot be undone.", { title: "Delete message", labels: { primary: "Delete", secondary: "Cancel" } })) {
-      this.store.deleteMessage(msgId);
+  /** What could not be done is said, in the words the answer gives. */
+  _done(work) { return said(work); }
+
+  /** The buttons of a message that is not sent. What may have arrived is sent again only after the person said so. */
+  async outboxAction(action, msgId) {
+    const msg = this.store.state.activeMessages.find(m => m.id === msgId);
+    if (action === "send") {
+      const doubt = msg?.outbox?.status === "uncertain";
+      if (doubt && !(await appDialogs.confirm(tr("This message may have arrived already. Send it again?"), { title: tr("Send again"), labels: { primary: tr("Send again"), secondary: tr("Cancel") } }))) return null;
+      return this._done(this.store.retryMessage(msgId, { sendAgain: doubt }));
     }
+    if (action === "sent") return this._done(this.store.markMessageSent(msgId));
+    if (action === "delete") return this._deleteMessage(msgId);
+    return null;
+  }
+
+  /** Deleting cannot be undone: the OS dialog, awaited. One's own message goes for everyone or only for oneself. */
+  async _deleteMessage(msgId) {
+    const msg = this.store.state.activeMessages.find(m => m.id === msgId);
+    if (msg?.outbox) {
+      // Nobody has it yet: it is taken back.
+      if (await appDialogs.destructive(tr("Do not send this message? It is deleted."), { title: tr("Delete message"), labels: { primary: tr("Delete"), secondary: tr("Cancel") } })) await this._done(this.store.deleteMessage(msgId));
+      return;
+    }
+    if (!msg?.isFromSelf || msg.deletedAt) {
+      // WhatsApp isn't told who wrote it, which it needs in a group: whether the phone follows is its decision.
+      const inGroup = this._activeIsGroup && !msg?.isFromSelf;
+      if (await appDialogs.destructive(inGroup ? "Delete this message for you? It goes from this computer, but your phone may still show it. The others keep it." : "Delete this message for you? It goes here and on your phone. The others keep it.", { title: "Delete message", labels: { primary: "Delete for me", secondary: "Cancel" } })) await this._done(this.store.deleteMessage(msgId, { onlyForMe: true }));
+      return;
+    }
+    const answer = await appDialogs.show("choice", "Delete this message? For you it goes here and on your phone, and the others keep it. This can't be undone.", {
+      title: "Delete message", isDestructive: true,
+      actions: [
+        { id: "cancel", value: "cancel", label: tr("Cancel"), primary: true },
+        { id: "me", value: "me", label: tr("Delete for me"), tone: "danger" },
+        { id: "everyone", value: "everyone", label: tr("Delete for everyone"), tone: "danger" }
+      ]
+    });
+    if (answer === "me" || answer === "everyone") await this._done(this.store.deleteMessage(msgId, { onlyForMe: answer === "me" }));
   }
 
   mount(parentEl) {
@@ -52,6 +121,7 @@ export class ChatMessageTimeline {
     // never double-binds (the old per-render _bindEvents would stack
     // listeners on every unchanged row during a history-sync burst).
     this.container.addEventListener("click", (e) => this._onClick(e));
+    pressWithKeys(this.container);
     this.render(this.store.state);
   }
 
@@ -59,21 +129,33 @@ export class ChatMessageTimeline {
     this._closeMediaViewer();
   }
 
+  async copyText(msgId) {
+    const text = ChatStateStore.forwardable(this.store.state.activeMessages.find(m => m.id === msgId))?.text;
+    const wrote = text ? await this.store.rpc("ClipboardRpc.write", { text }) : null;
+    return { success: Boolean(wrote) && wrote.ok !== false, error: "The text could not be copied." };
+  }
+
   _onClick(e) {
     const el = e.target.closest("[data-msg-id], #btn-pinned-banner, .reaction-pill");
     if (!el) return;
     const msgId = el.getAttribute("data-msg-id");
     if (el.id === "btn-pinned-banner") {
-      const t = this.container.querySelector(`#msg-${msgId}`);
-      if (t) { t.scrollIntoView({ behavior: "smooth", block: "center" }); t.classList.add("highlight-pulse"); setTimeout(() => t.classList.remove("highlight-pulse"), 2000); }
+      void this._done(this.store.openMessage(this.store.state.activeConversationId, msgId));
+      return;
+    }
+    if (el.dataset?.outboxAction) {
+      el.disabled = true;
+      void this.outboxAction(el.dataset.outboxAction, msgId).finally(() => { el.disabled = false; });
       return;
     }
     if (el.classList.contains("reaction-pill")) {
       const emoji = el.getAttribute("data-emoji");
-      if (msgId && emoji) this.store.addReaction(msgId, emoji);
+      if (msgId && emoji) void this._done(this.store.toggleReaction(msgId, emoji));
       return;
     }
-    if (el.classList.contains("btn-quick-react")) { e.stopPropagation(); if (msgId) this.store.addReaction(msgId, "❤️"); return; }
+    if (el.classList.contains("btn-quick-react")) { e.stopPropagation(); if (msgId) void this._done(this.store.toggleReaction(msgId, "❤️")); return; }
+    if (el.classList.contains("btn-copy-msg")) { void this._done(this.copyText(msgId)); return; }
+    if (el.classList.contains("btn-forward-msg")) { void this._done(this.store.startForward(msgId)); return; }
     if (el.classList.contains("btn-reply-msg")) {
       e.stopPropagation();
       const m = this.store.state.activeMessages.find(x => x.id === msgId);
@@ -83,13 +165,12 @@ export class ChatMessageTimeline {
     if (el.classList.contains("btn-pin-msg")) {
       e.stopPropagation();
       const isPinned = el.getAttribute("data-pinned") === "1";
-      if (msgId) (isPinned ? this.store.unpinMessage(msgId) : this.store.pinMessage(msgId));
+      if (msgId) void this._done(isPinned ? this.store.unpinMessage(msgId) : this.store.pinMessage(msgId));
       return;
     }
     if (el.classList.contains("btn-edit-msg")) {
       const m = this.store.state.activeMessages.find(x => x.id === msgId);
-      const current = m?.parts?.find(p => p.kind === "text")?.textContent || "";
-      this._editMessage(msgId, current);
+      this._editMessage(msgId, ownText(m));
       return;
     }
     if (el.classList.contains("btn-delete-msg")) {
@@ -107,7 +188,7 @@ export class ChatMessageTimeline {
     }
     // Audio / document placeholder -> fetch bytes on demand.
     const other = e.target.closest(".part-audio-placeholder, .part-file-card");
-    if (other && msgId && !(other.tagName === "A")) this.store.requestMessageMedia?.(msgId);
+    if (other && msgId && !(other.tagName === "A")) this.store.requestMessageMedia(msgId);
   }
 
   // --- In-app media viewer (lightbox) ---------------------------------------
@@ -152,6 +233,7 @@ export class ChatMessageTimeline {
       </div>`;
     document.body.appendChild(overlay);
     this._viewer = { overlay, items, cur };
+    if (this._mediaFetch(items[cur].msgId)?.error) this.store.state.mediaFetches.delete(items[cur].msgId); // opening it again tries again
 
     const close = () => this._closeMediaViewer();
     overlay.querySelector(".cmv-close").addEventListener("click", close);
@@ -183,10 +265,15 @@ export class ChatMessageTimeline {
     const it = this._viewer.items[this._viewer.cur];
     const fresh = this.store.state.activeMessages.find(m => m.id === it.msgId);
     const part = fresh?.parts?.[it.partIndex];
-    if (part && (part.blobId || part.mediaState === "available") && this._viewer.pending) {
-      this._viewer.items[this._viewer.cur] = { ...it, msg: fresh, part };
+    const arrived = part && (part.blobId || part.mediaState === "available");
+    if (this._viewer.pending && (arrived || this._mediaFetch(it.msgId)?.error !== this._viewer.error)) {
+      this._viewer.items[this._viewer.cur] = { ...it, msg: fresh || it.msg, part: part || it.part };
       this._viewerRender();
     }
+  }
+
+  _mediaFetch(msgId) {
+    return this.store.state.mediaFetches?.get(msgId);
   }
 
   _viewerRender() {
@@ -198,8 +285,13 @@ export class ChatMessageTimeline {
     const { src, full } = this._mediaSrcFor(part);
     const stage = v.overlay.querySelector(".cmv-stage");
     v.pending = !full && (part.kind !== "sticker");
-    if (!src) {
-      stage.innerHTML = `<div class="cmv-loading" data-i18n="Loading…">Loading…</div>`;
+    const error = v.error = v.pending ? this._mediaFetch(it.msgId)?.error : undefined;
+    if (error) {
+      stage.innerHTML = `<div class="cmv-loading" role="alert">${src ? `<img src="${escapeHtml(src)}" class="cmv-media cmv-lowres" />` : ""}
+        <span>${escapeHtml(error)}</span><button class="btn btn-sm cmv-retry">${escapeHtml(tr("Try again"))}</button></div>`;
+      stage.querySelector(".cmv-retry").addEventListener("click", () => this.store.requestMessageMedia(it.msgId));
+    } else if (!src) {
+      stage.innerHTML = `<div class="cmv-loading">${escapeHtml(tr(part.kind === "sticker" ? "This file is not available any more. Ask for it to be sent again." : "Loading…"))}</div>`;
     } else if (part.kind === "video") {
       stage.innerHTML = full
         ? `<video src="${escapeHtml(src)}" controls autoplay class="cmv-media"></video>`
@@ -208,11 +300,11 @@ export class ChatMessageTimeline {
       stage.innerHTML = `<img src="${escapeHtml(src)}" class="cmv-media ${full ? "" : "cmv-lowres"}" />`;
     }
     v.overlay.querySelector(".cmv-meta").textContent =
-      `${it.kind === "sticker" ? "Sticker" : it.kind[0].toUpperCase() + it.kind.slice(1)} · ${v.cur + 1}/${v.items.length}`;
+      `${kindName(it.kind)} · ${v.cur + 1}/${v.items.length}`;
     v.overlay.querySelector(".cmv-download").hidden = !full;
     v.overlay.querySelector(".cmv-prev").hidden = v.items.length < 2;
     v.overlay.querySelector(".cmv-next").hidden = v.items.length < 2;
-    if (!full && part.kind !== "sticker") this.store.requestMessageMedia?.(it.msgId);
+    if (v.pending && !this._mediaFetch(it.msgId)) this.store.requestMessageMedia(it.msgId);
   }
 
   _viewerDownload() {
@@ -225,7 +317,7 @@ export class ChatMessageTimeline {
     if (!src || !full) return;
     const a = document.createElement("a");
     a.href = src;
-    a.download = part.metadata?.originalFilename || part.metadata?.fileName || `${it.kind}-${it.msgId}`;
+    a.download = fileNameOf(part);
     document.body.appendChild(a); a.click(); a.remove();
   }
 
@@ -242,7 +334,8 @@ export class ChatMessageTimeline {
     if (!this.container) return;
     const { activeMessages, activeConversationId, isConversationLoading } = state;
     // Sender labels only make sense in group chats.
-    this._activeIsGroup = state.conversations?.find(c => c.id === activeConversationId)?.kind === "group";
+    const open = this.store.getActiveConversation?.() ?? state.conversations?.find(c => c.id === activeConversationId);
+    this._activeIsGroup = open?.kind === "group";
 
     // Fast path: same conversation, already rendered a non-empty timeline ->
     // patch incrementally instead of tearing the whole DOM down. This is what
@@ -278,6 +371,17 @@ export class ChatMessageTimeline {
       return;
     }
 
+    if (activeMessages.length === 0 && state.messagesError) {
+      this.container.innerHTML = `
+        <div class="chat-timeline-placeholder" role="alert">
+          <div class="placeholder-subtext">${escapeHtml(state.messagesError)}</div>
+          <button class="btn btn-secondary btn-sm" id="btn-reload-messages">${escapeHtml(tr("Try again"))}</button>
+        </div>
+      `;
+      this.container.querySelector("#btn-reload-messages")?.addEventListener("click", () => void this.store.selectConversation(activeConversationId));
+      return;
+    }
+
     if (activeMessages.length === 0) {
       // Confirmed live 2026-08-27, user's own words: "threads cannot exist
       // without messages exchanged." A conversation that already has real
@@ -286,13 +390,11 @@ export class ChatMessageTimeline {
       // requestConversationBackfill) is NOT the same as a conversation
       // that's genuinely brand new (started fresh via New Message, nothing
       // sent yet). The old copy claimed the former was the latter.
-      const conv = state.conversations.find(c => c.id === activeConversationId);
-      const emptyText = conv?.lastActivityAt
-        ? "Loading messages…"
-        : "No messages yet. Send a message to start the conversation!";
+      const emptyText = !open?.lastActivityAt ? "No messages yet. Send a message to start the conversation!"
+        : state.waitingForHistory ? "Loading messages…" : "The messages of this chat are not on this computer. New ones appear here.";
       this.container.innerHTML = `
         <div class="chat-timeline-empty">
-          <div class="empty-bubble">${emptyText}</div>
+          <div class="empty-bubble">${escapeHtml(tr(emptyText))}</div>
         </div>
       `;
       return;
@@ -310,21 +412,7 @@ export class ChatMessageTimeline {
     // is a pure client-side lookup, no extra RPC needed.
     const messagesById = new Map(activeMessages.map(m => [m.id, m]));
     const pinnedList = state.pinnedMessagesMap?.get(activeConversationId) || [];
-    let pinnedHeaderHtml = "";
-    if (pinnedList.length > 0) {
-      const topPin = pinnedList[0];
-      const pinMsg = messagesById.get(topPin.messageId);
-      const pinPreview = pinMsg?.parts?.[0]?.textContent || "Pinned message";
-      pinnedHeaderHtml = `
-        <div class="chat-pinned-banner" id="btn-pinned-banner" data-msg-id="${escapeHtml(topPin.messageId)}">
-          <div class="pinned-banner-icon"><i class="bi bi-pin-angle-fill"></i></div>
-          <div class="pinned-banner-content">
-            <span class="pinned-banner-title">Pinned Message (${pinnedList.length})</span>
-            <span class="pinned-banner-preview">${this._escapeHtml(pinPreview)}</span>
-          </div>
-        </div>
-      `;
-    }
+    const pinnedHeaderHtml = this._renderedPins = this._pinnedBanner(pinnedList, messagesById);
 
     for (let i = 0; i < activeMessages.length; i++) {
       const msg = activeMessages[i];
@@ -375,7 +463,10 @@ export class ChatMessageTimeline {
     this._renderedConversationId = activeConversationId;
     this._renderedInner = this.container.querySelector("#chat-timeline-inner");
     this._renderedSig = new Map(activeMessages.map(m => [m.id, this._messageSignature(m, pinnedList)]));
-    if (this._pendingOlderLoad) {
+    const wentTo = this._goTo(state);
+    if (wentTo) {
+      this._pendingOlderLoad = false;
+    } else if (this._pendingOlderLoad) {
       this._pendingOlderLoad = false;
       this.container.scrollTop = this.container.scrollHeight - prevScrollHeight + prevScrollTop;
     } else if (conversationChanged || this._isAutoScrolling) {
@@ -384,13 +475,49 @@ export class ChatMessageTimeline {
         if (!image.complete) image.addEventListener("load", () => this.scrollToBottom(), { once: true });
       });
     }
-    if (conversationChanged) this._isAutoScrolling = true;
+    if (conversationChanged) this._isAutoScrolling = !wentTo;
+  }
+
+  /** Brings the message the person opened into view, once, and marks it for a moment. */
+  _goTo(state) {
+    const row = state.goTo && this.container.querySelector(`#msg-${state.goTo}`);
+    if (!row) return false;
+    state.goTo = null;
+    this._isAutoScrolling = false;
+    row.scrollIntoView({ block: "center" });
+    row.classList.add("highlight-pulse");
+    setTimeout(() => row.classList.remove("highlight-pulse"), 2000);
+    return true;
+  }
+
+  /** The language or the formats changed: everything is written anew. */
+  redraw() {
+    this._renderedConversationId = null;
+    this.render(this.store.state);
   }
 
   _messageSignature(m, pinnedList = []) {
     const isPinned = pinnedList.some(p => p.messageId === m.id) ? 1 : 0;
     const rx = (m.reactions || []).map(r => r.reaction).join(",");
-    return `${m.localState || ""}|${m.editedAt || ""}|${m.deletedAt || ""}|${isPinned}|${rx}|${(m.parts || []).map(p => `${p.kind}:${p.blobId || ""}:${p.mediaState || ""}:${p.metadata?.thumbnailBlobId || ""}:${(p.textContent || "").length}`).join(";")}`;
+    const fetch = this._mediaFetch(m.id);
+    return `${fetch?.busy ? "busy" : fetch?.error || ""}|${m.localState || ""}|${m.outbox?.status || ""}|${m.outbox?.reason?.code || ""}|${m.editedAt || ""}|${m.deletedAt || ""}|${isPinned}|${rx}|${(m.parts || []).map(p => `${p.kind}:${p.blobId || ""}:${p.mediaState || ""}:${p.metadata?.thumbnailBlobId || ""}:${m.outbox ? p.textContent || "" : (p.textContent || "").length}`).join(";")}`;
+  }
+
+  /** The newest pinned message, above the messages; "" when nothing is pinned. */
+  _pinnedBanner(pinnedList, messagesById) {
+    if (!pinnedList.length) return "";
+    const topPin = pinnedList[0];
+    const pinMsg = messagesById.get(topPin.messageId);
+    const pinPreview = pinMsg ? this._quotedSnippetText(pinMsg) : "";
+    return `
+      <div class="chat-pinned-banner" id="btn-pinned-banner" role="button" tabindex="0" data-msg-id="${escapeHtml(topPin.messageId)}">
+        <div class="pinned-banner-icon"><i class="bi bi-pin-angle-fill"></i></div>
+        <div class="pinned-banner-content">
+          <span class="pinned-banner-title">${escapeHtml(tr("Pinned"))} (${pinnedList.length})</span>
+          <span class="pinned-banner-preview" data-i18n-skip>${this._escapeHtml(pinPreview)}</span>
+        </div>
+      </div>
+    `;
   }
 
   // Incremental patch for the common cases (tail append of new messages,
@@ -430,6 +557,13 @@ export class ChatMessageTimeline {
     const nearBottom = this.container.scrollHeight - (this.container.scrollTop + this.container.clientHeight) < 120;
     const prevScrollHeight = this.container.scrollHeight;
     const prevScrollTop = this.container.scrollTop;
+
+    const banner = this._pinnedBanner(pinnedList, messagesById);
+    if (banner !== this._renderedPins) {
+      this.container.querySelector("#btn-pinned-banner")?.remove();
+      inner.insertAdjacentHTML("beforebegin", banner);
+      this._renderedPins = banner;
+    }
 
     // In-place updates for kept rows whose signature changed.
     for (const id of kept) {
@@ -474,6 +608,7 @@ export class ChatMessageTimeline {
 
     this._renderedSig = newSig;
 
+    if (this._goTo(state)) return;
     if (this._pendingOlderLoad) {
       this._pendingOlderLoad = false;
       this.container.scrollTop = this.container.scrollHeight - prevScrollHeight + prevScrollTop;
@@ -483,60 +618,46 @@ export class ChatMessageTimeline {
   }
 
   _quotedSnippetText(quoted) {
-    const textPart = (quoted.parts || []).find(p => p.kind === "text");
-    if (textPart?.textContent) return this._escapeHtml(textPart.textContent.slice(0, 120));
-    const first = (quoted.parts || [])[0];
-    if (!first) return "";
-    const labels = { image: "📷 Photo", video: "🎥 Video", audio: "🎤 Audio", voice: "🎤 Voice message", document: "📄 Document", sticker: "💟 Sticker", location: "📍 Location", contact: "👤 Contact" };
-    return labels[first.kind] || `[${first.kind}]`;
+    const text = (quoted.parts || []).find(p => p.textContent)?.textContent;
+    return text ? text.slice(0, 120) : kindLabel(quoted.parts?.[0]?.kind);
   }
 
   _renderMessageBubble(msg, isConsecutive, messagesById = new Map(), pinnedList = []) {
     const isOut = msg.isFromSelf;
-    const timeStr = new Date(msg.sentAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true });
+    const timeStr = clock(msg.sentAt);
     const isPinned = pinnedList.some(p => p.messageId === msg.id);
 
     // Status icon
-    let statusIcon = "";
-    if (isOut) {
-      if (msg.localState === "sending" || msg.localState === "queued") {
-        statusIcon = `<i class="bi bi-clock status-tick" title="Sending…" data-i18n-title="Sending…"></i>`;
-      } else if (msg.localState === "read") {
-        statusIcon = `<i class="bi bi-check2-all status-tick read" title="Read" data-i18n-title="Read"></i>`;
-      } else if (msg.localState === "delivered" || msg.localState === "server_acknowledged") {
-        statusIcon = `<i class="bi bi-check2-all status-tick delivered" title="Delivered" data-i18n-title="Delivered"></i>`;
-      } else if (msg.localState === "failed") {
-        statusIcon = `<i class="bi bi-exclamation-circle-fill status-tick error" title="Failed to send" data-i18n-title="Failed to send"></i>`;
-      } else {
-        statusIcon = `<i class="bi bi-check2 status-tick" title="Sent" data-i18n-title="Sent"></i>`;
-      }
-    }
+    const statusIcon = isOut ? deliveryMark(msg) : "";
+    // Nobody has it yet, so there is nothing to react to, answer or pin.
+    const unsent = Boolean(msg.outbox);
+    const editable = isOut && !msg.deletedAt && (!unsent || msg.outbox.status === "failed" || msg.outbox.status === "waiting");
 
     const quoted = msg.replyToMessageId ? messagesById.get(msg.replyToMessageId) : null;
     const quotedHtml = quoted ? `
-      <div class="chat-bubble-quoted">
-        <span class="chat-bubble-quoted-sender">${this._escapeHtml(quoted.isFromSelf ? "You" : (quoted.senderName || "Contact"))}</span>
+      <div class="chat-bubble-quoted" data-i18n-skip>
+        <span class="chat-bubble-quoted-sender">${this._escapeHtml(quoted.isFromSelf ? tr("You") : (quoted.senderName || tr("Contact")))}</span>
         <span class="chat-bubble-quoted-text">${escapeHtml(this._quotedSnippetText(quoted))}</span>
       </div>
     ` : "";
 
     const partsHtml = msg.deletedAt
-      ? `<div class="part-text chat-message-deleted"><i class="bi bi-ban"></i> This message was deleted</div>`
-      : (msg.parts || []).map(p => this._renderMessagePart(p)).join("");
+      ? `<div class="part-text chat-message-deleted"><i class="bi bi-ban"></i> ${escapeHtml(tr("This message was deleted"))}</div>`
+      : (msg.parts || []).map(p => this._renderMessagePart(p, msg.id)).join("");
 
     let reactionsHtml = "";
     if (msg.reactions && msg.reactions.length > 0) {
-      const counts = {};
+      const counts = {}, mine = msg.reactions.find(r => r.identityId === "me")?.reaction;
       for (const r of msg.reactions) {
         counts[r.reaction] = (counts[r.reaction] || 0) + 1;
       }
       reactionsHtml = `
         <div class="chat-bubble-reactions">
           ${Object.entries(counts).map(([emoji, count]) => `
-            <span class="reaction-pill" data-msg-id="${escapeHtml(msg.id)}" data-emoji="${this._escapeHtml(emoji)}">
+            <button class="reaction-pill ${emoji === mine ? "mine" : ""}" aria-pressed="${emoji === mine}" data-msg-id="${escapeHtml(msg.id)}" data-emoji="${this._escapeHtml(emoji)}">
               <span>${this._escapeHtml(emoji)}</span>
               ${count > 1 ? `<span class="reaction-count">${count}</span>` : ''}
-            </span>
+            </button>
           `).join("")}
         </div>
       `;
@@ -544,9 +665,9 @@ export class ChatMessageTimeline {
 
     return `
       <div class="chat-message-row ${isOut ? 'outgoing' : 'incoming'} ${isConsecutive ? 'consecutive' : ''}" data-msg-id="${escapeHtml(msg.id)}" id="msg-${escapeHtml(msg.id)}">
-        <div class="chat-bubble ${isOut ? 'outgoing' : 'incoming'} ${isPinned ? 'is-pinned' : ''}">
-          ${this._activeIsGroup && !isOut && !isConsecutive && msg.senderName && !/^\+?[\d•\s]+$/.test(msg.senderName) ? `<div class="chat-bubble-sender">${this._escapeHtml(msg.senderName)}</div>` : ''}
-          ${isPinned ? `<div class="chat-bubble-pin-badge"><i class="bi bi-pin-angle-fill"></i> Pinned</div>` : ''}
+        <div tabindex="-1" class="chat-bubble ${isOut ? 'outgoing' : 'incoming'} ${isPinned ? 'is-pinned' : ''}">
+          ${this._activeIsGroup && !isOut && !isConsecutive && msg.senderName && !/^\+?[\d•\s]+$/.test(msg.senderName) ? `<div class="chat-bubble-sender" data-i18n-skip>${this._escapeHtml(msg.senderName)}</div>` : ''}
+          ${isPinned ? `<div class="chat-bubble-pin-badge"><i class="bi bi-pin-angle-fill"></i> ${escapeHtml(tr("Pinned"))}</div>` : ''}
 
           <div class="chat-bubble-content">
             ${quotedHtml}
@@ -558,20 +679,23 @@ export class ChatMessageTimeline {
             ${msg.editedAt ? `<span class="chat-bubble-edited" data-i18n="edited">edited</span>` : ''}
             ${statusIcon}
           </div>
+          ${isOut ? unsentCard(msg) : ""}
 
           <!-- Quick Actions Trigger on Hover -->
           <div class="chat-bubble-hover-actions">
-            <button class="hover-action-btn btn-quick-react" data-msg-id="${escapeHtml(msg.id)}" title="React" data-i18n-title="React">😊</button>
-            <button class="hover-action-btn btn-reply-msg" data-msg-id="${escapeHtml(msg.id)}" title="Reply" data-i18n-title="Reply">
+            ${ChatStateStore.forwardable(msg)?.text ? `<button class="hover-action-btn btn-copy-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(tr("Copy"))}" aria-label="${escapeHtml(tr("Copy"))}"><i class="bi bi-copy"></i></button>` : ""}
+            ${!unsent && ChatStateStore.forwardable(msg) ? `<button class="hover-action-btn btn-forward-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(tr("Forward"))}" aria-label="${escapeHtml(tr("Forward"))}"><i class="bi bi-forward"></i></button>` : ""}
+            ${unsent ? "" : `<button class="hover-action-btn btn-quick-react" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(tr("React"))}" aria-label="${escapeHtml(tr("React"))}">😊</button>
+            <button class="hover-action-btn btn-reply-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(tr("Reply"))}" aria-label="${escapeHtml(tr("Reply"))}">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="9 17 4 12 9 7"></polyline>
                 <path d="M20 18v-2a4 4 0 0 0-4-4H4"></path>
               </svg>
             </button>
-            <button class="hover-action-btn btn-pin-msg" data-msg-id="${escapeHtml(msg.id)}" data-pinned="${isPinned ? '1' : '0'}" title="${isPinned ? 'Unpin' : 'Pin'}">
+            <button class="hover-action-btn btn-pin-msg" data-msg-id="${escapeHtml(msg.id)}" data-pinned="${isPinned ? '1' : '0'}" title="${escapeHtml(tr(isPinned ? "Unpin" : "Pin"))}" aria-label="${escapeHtml(tr(isPinned ? "Unpin" : "Pin"))}">
               <i class="bi ${isPinned ? 'bi-pin-fill' : 'bi-pin-angle'}"></i>
-            </button>
-            ${isOut && !msg.deletedAt ? `<button class="hover-action-btn btn-edit-msg" data-msg-id="${escapeHtml(msg.id)}" title="Edit" data-i18n-title="Edit"><i class="bi bi-pencil"></i></button><button class="hover-action-btn btn-delete-msg" data-msg-id="${escapeHtml(msg.id)}" title="Delete" data-i18n-title="Delete"><i class="bi bi-trash"></i></button>` : ''}
+            </button>`}
+            ${editable ? `<button class="hover-action-btn btn-edit-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(tr("Edit"))}" aria-label="${escapeHtml(tr("Edit"))}"><i class="bi bi-pencil"></i></button>` : ""}${msg.outbox?.status !== "sending" ? `<button class="hover-action-btn btn-delete-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(tr("Delete"))}" aria-label="${escapeHtml(tr("Delete"))}"><i class="bi bi-trash"></i></button>` : ''}
           </div>
 
           ${reactionsHtml}
@@ -580,13 +704,13 @@ export class ChatMessageTimeline {
     `;
   }
 
-  _renderMessagePart(part) {
+  _renderMessagePart(part, msgId = null) {
     if (part.kind === "text") {
-      return `<div class="part-text">${this._formatText(part.textContent || "")}</div>`;
+      return `<div class="part-text os-own-text" data-i18n-skip>${this._formatText(part.textContent || "")}</div>`;
     }
 
     if (part.kind === "unsupported" || part.mediaState === "unsupported") {
-      return `<div class="part-unsupported"><i class="bi bi-question-circle"></i> ${this._escapeHtml(part.textContent || "Unsupported message")}</div>`;
+      return `<div class="part-unsupported"><i class="bi bi-question-circle"></i> ${this._escapeHtml(part.textContent || tr("This message can't be shown here."))}</div>`;
     }
 
     const mediaFilename = part.metadata?.mediaPath ? part.metadata.mediaPath.split("/").pop() : null;
@@ -595,49 +719,52 @@ export class ChatMessageTimeline {
     const expired = part.mediaState === "expired" || part.mediaState === "permanent_failure";
     const downloadable = !mediaSrc && !expired && MEDIA_KINDS.has(part.kind);
 
-    const dlHint = expired
+    const fetch = this._mediaFetch(msgId);
+    const dlHint = !mediaSrc && fetch
+      ? `<span class="media-hint" role="status">${escapeHtml(fetch.busy ? tr("Loading…") : fetch.error)}</span>`
+      : expired
       ? `<span class="media-hint" data-i18n="Media expired">Media expired</span>`
       : (downloadable ? `<span class="media-hint" data-i18n="Tap to download">Tap to download</span>` : "");
 
     if (part.kind === "image") {
       return `
-        <div class="part-image-card" data-msg-thumb="${downloadable ? '1' : ''}">
+        <div class="part-image-card" role="button" tabindex="0" data-msg-thumb="${downloadable ? '1' : ''}">
           ${mediaSrc ? `
-            <img class="timeline-media-img" src="${escapeHtml(mediaSrc)}" alt="Photo" data-img-fallback="next" />
+            <img class="timeline-media-img" src="${escapeHtml(mediaSrc)}" alt="${escapeHtml(kindName("image"))}" data-img-fallback="next" />
           ` : (thumbSrc ? `
             <div class="timeline-media-thumbwrap">
-              <img class="timeline-media-img" src="${escapeHtml(thumbSrc)}" alt="Photo preview" />
+              <img class="timeline-media-img" src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(kindName("image"))}" />
               <div class="media-dl-badge"><i class="bi bi-download"></i></div>
             </div>
           ` : '')}
           <div class="part-image-placeholder" ${(mediaSrc || thumbSrc) ? 'style="display:none;"' : ''}>
             <i class="bi bi-image"></i>
-            <span>${this._escapeHtml(part.metadata?.originalFilename || "Photo")}</span>
+            <span${part.metadata?.originalFilename ? " data-i18n-skip" : ""}>${this._escapeHtml(part.metadata?.originalFilename || kindName("image"))}</span>
             ${dlHint}
           </div>
-          ${part.textContent ? `<div class="part-caption">${this._formatText(part.textContent)}</div>` : ''}
+          ${part.textContent ? `<div class="part-caption" data-i18n-skip>${this._formatText(part.textContent)}</div>` : ''}
         </div>
       `;
     }
 
     if (part.kind === "video") {
       return `
-        <div class="part-video-card" data-msg-thumb="${downloadable ? '1' : ''}">
+        <div class="part-video-card" role="button" tabindex="0" data-msg-thumb="${downloadable ? '1' : ''}">
           ${mediaSrc ? `
             <video class="timeline-media-video" controls preload="metadata" src="${escapeHtml(mediaSrc)}"></video>
           ` : (thumbSrc ? `
             <div class="timeline-media-thumbwrap">
-              <img class="timeline-media-img" src="${escapeHtml(thumbSrc)}" alt="Video preview" />
+              <img class="timeline-media-img" src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(kindName("video"))}" />
               <div class="media-dl-badge"><i class="bi bi-play-fill"></i></div>
             </div>
           ` : `
             <div class="part-video-placeholder">
               <i class="bi bi-play-circle-fill"></i>
-              <span>${this._escapeHtml(part.metadata?.originalFilename || "Video")}</span>
+              <span${part.metadata?.originalFilename ? " data-i18n-skip" : ""}>${this._escapeHtml(part.metadata?.originalFilename || kindName("video"))}</span>
               ${dlHint}
             </div>
           `)}
-          ${part.textContent ? `<div class="part-caption">${this._formatText(part.textContent)}</div>` : ''}
+          ${part.textContent ? `<div class="part-caption" data-i18n-skip>${this._formatText(part.textContent)}</div>` : ''}
         </div>
       `;
     }
@@ -646,21 +773,21 @@ export class ChatMessageTimeline {
       return `
         <div class="part-audio-card">
           ${mediaSrc ? `<audio class="timeline-audio" controls preload="none" src="${escapeHtml(mediaSrc)}"></audio>`
-            : `<div class="part-audio-placeholder"><i class="bi bi-mic-fill"></i><span>${part.kind === "audio" ? "Audio" : "Voice message"}</span>${dlHint}</div>`}
-          <span class="audio-duration">${part.metadata?.duration ? `${Math.floor(part.metadata.duration / 60)}:${String(Math.floor(part.metadata.duration % 60)).padStart(2, '0')}` : ''}</span>
+            : `<div class="part-audio-placeholder" role="button" tabindex="0"><i class="bi bi-mic-fill"></i><span>${escapeHtml(kindName(part.kind))}</span>${dlHint}</div>`}
+          <span class="audio-duration">${voiceSeconds(part) ? `${Math.floor(voiceSeconds(part) / 60)}:${String(Math.floor(voiceSeconds(part) % 60)).padStart(2, '0')}` : ''}</span>
         </div>
       `;
     }
 
     if (part.kind === "file" || part.kind === "document") {
       return `
-        <div class="part-file-card">
+        <div class="part-file-card" ${mediaSrc ? "" : 'role="button" tabindex="0"'}>
           <div class="file-icon"><i class="bi bi-file-earmark-text-fill"></i></div>
           <div class="file-info">
-            <div class="file-name">${this._escapeHtml(part.metadata?.originalFilename || part.metadata?.fileName || "Document")}</div>
-            <div class="file-size">${this._formatSize(part.metadata?.size || part.metadata?.fileLength || part.metadata?.fileSize || 0)}${dlHint ? ` · ${expired ? "expired" : "tap to download"}` : ""}</div>
+            <div class="file-name" data-i18n-skip>${this._escapeHtml(fileNameOf(part))}</div>
+            <div class="file-size">${this._formatSize(part.metadata?.size || part.metadata?.fileLength || part.metadata?.fileSize || 0)}${dlHint ? ` · ${dlHint}` : ""}</div>
           </div>
-          ${mediaSrc ? `<a href="${escapeHtml(mediaSrc)}" download class="file-download-btn" title="Download" data-i18n-title="Download"><i class="bi bi-download"></i></a>` : `<i class="bi bi-download file-download-btn"></i>`}
+          ${mediaSrc ? `<a href="${escapeHtml(mediaSrc)}" download="${escapeHtml(fileNameOf(part))}" class="file-download-btn" title="Download" data-i18n-title="Download"><i class="bi bi-download"></i></a>` : `<i class="bi bi-download file-download-btn"></i>`}
         </div>
       `;
     }
@@ -668,7 +795,7 @@ export class ChatMessageTimeline {
     if (part.kind === "sticker") {
       return `
         <div class="part-sticker-card">
-          ${mediaSrc ? `<img class="timeline-sticker-img" src="${escapeHtml(mediaSrc)}" alt="Sticker" />` : `<div class="sticker-fallback">💟 Sticker ${dlHint}</div>`}
+          ${mediaSrc ? `<img class="timeline-sticker-img" src="${escapeHtml(mediaSrc)}" alt="${escapeHtml(kindName("sticker"))}" />` : `<div class="sticker-fallback">${escapeHtml(kindLabel("sticker"))} ${dlHint}</div>`}
         </div>
       `;
     }
@@ -678,15 +805,13 @@ export class ChatMessageTimeline {
       const lng = Number(part.metadata?.degreesLongitude);
       const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
       const maps = hasCoords ? `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=16/${lat}/${lng}` : null;
-      const staticImg = hasCoords ? `https://staticmap.openstreetmap.de/staticmap.php?center=${lat},${lng}&zoom=15&size=280x140&markers=${lat},${lng},red-pushpin` : null;
       return `
         <div class="part-location-card">
-          ${staticImg ? `<img class="location-static-map" src="${staticImg}" alt="Map" data-img-fallback="remove" />` : ""}
           <div class="location-row">
             <div class="location-icon"><i class="bi bi-geo-alt-fill"></i></div>
             <div class="location-info">
-              <div class="location-title">${this._escapeHtml(part.metadata?.name || "Location")}${part.metadata?.isLive ? " · Live" : ""}</div>
-              <div class="location-address">${this._escapeHtml(part.metadata?.address || (hasCoords ? `${lat.toFixed(5)}, ${lng.toFixed(5)}` : ""))}</div>
+              <div class="location-title" data-i18n-skip>${this._escapeHtml(part.metadata?.name || kindName("location"))}${part.metadata?.isLive ? ` · ${escapeHtml(tr("Live"))}` : ""}</div>
+              <div class="location-address" data-i18n-skip>${this._escapeHtml(part.metadata?.address || (hasCoords ? `${lat.toFixed(5)}, ${lng.toFixed(5)}` : ""))}</div>
               ${maps ? `<a class="location-open" href="${maps}" target="_blank" rel="noopener" data-i18n="Open in Maps">Open in Maps</a>` : ""}
             </div>
           </div>
@@ -699,23 +824,18 @@ export class ChatMessageTimeline {
         <div class="part-contact-card">
           <div class="contact-icon"><i class="bi bi-person-badge-fill text-primary"></i></div>
           <div class="contact-info">
-            <div class="contact-name">${this._escapeHtml(part.metadata?.displayName || "Contact Card")}</div>
-            <div class="contact-vcard">${this._escapeHtml(part.metadata?.vcard || '')}</div>
+            <div class="contact-name" data-i18n-skip>${this._escapeHtml(part.metadata?.displayName || kindName("contact"))}</div>
+            <div class="contact-vcard" data-i18n-skip>${this._escapeHtml(part.metadata?.vcard || '')}</div>
           </div>
         </div>
       `;
     }
 
-    return `<div class="part-unsupported">Message (${escapeHtml(part.kind)})</div>`;
+    return `<div class="part-unsupported">${escapeHtml(tr("This message can't be shown here."))}</div>`;
   }
 
   _formatDateSeparator(date) {
-    const now = new Date();
-    if (date.toDateString() === now.toDateString()) return "Today";
-    const yesterday = new Date(now);
-    yesterday.setDate(yesterday.getDate() - 1);
-    if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
-    return date.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+    return day(date, { weekday: "long", month: "long", day: "numeric" });
   }
 
   _formatSize(bytes) {
@@ -756,85 +876,5 @@ export class ChatMessageTimeline {
     if (this.container) {
       this.container.scrollTop = this.container.scrollHeight;
     }
-  }
-
-  _bindEvents() {
-    // Quick react button click
-    this.container.querySelectorAll(".btn-quick-react").forEach(btn => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const msgId = btn.getAttribute("data-msg-id");
-        if (msgId) {
-          this.store.addReaction(msgId, "❤️");
-        }
-      });
-    });
-
-    // Reply button click
-    this.container.querySelectorAll(".btn-reply-msg").forEach(btn => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const msgId = btn.getAttribute("data-msg-id");
-        const msg = this.store.state.activeMessages.find(m => m.id === msgId);
-        if (msg) {
-          this.store.setReplyingTo(msg);
-        }
-      });
-    });
-
-    // Reaction pill click
-    this.container.querySelectorAll(".reaction-pill").forEach(pill => {
-      pill.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const msgId = pill.getAttribute("data-msg-id");
-        const emoji = pill.getAttribute("data-emoji");
-        if (msgId && emoji) {
-          this.store.addReaction(msgId, emoji);
-        }
-      });
-    });
-
-    this.container.querySelectorAll(".btn-edit-msg").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const msgId = btn.getAttribute("data-msg-id");
-        const msg = this.store.state.activeMessages.find(item => item.id === msgId);
-        const current = msg?.parts?.find(part => part.kind === "text")?.textContent || "";
-        this._editMessage(msgId, current);
-      });
-    });
-
-    // Pinned banner click (scroll to message)
-    this.container.querySelector("#btn-pinned-banner")?.addEventListener("click", (e) => {
-      const msgId = e.currentTarget.getAttribute("data-msg-id");
-      const targetEl = this.container.querySelector(`#msg-${msgId}`);
-      if (targetEl) {
-        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
-        targetEl.classList.add("highlight-pulse");
-        setTimeout(() => targetEl.classList.remove("highlight-pulse"), 2000);
-      }
-    });
-
-    // Pin / Unpin message button click
-    this.container.querySelectorAll(".btn-pin-msg").forEach(btn => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const msgId = btn.getAttribute("data-msg-id");
-        const isPinned = btn.getAttribute("data-pinned") === "1";
-        if (msgId) {
-          if (isPinned) {
-            this.store.unpinMessage(msgId);
-          } else {
-            this.store.pinMessage(msgId);
-          }
-        }
-      });
-    });
-
-    this.container.querySelectorAll(".btn-delete-msg").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const msgId = btn.getAttribute("data-msg-id");
-        if (msgId) this._deleteMessage(msgId);
-      });
-    });
   }
 }

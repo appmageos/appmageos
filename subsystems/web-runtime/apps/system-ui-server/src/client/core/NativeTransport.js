@@ -1,4 +1,8 @@
+import { tooLarge, tooLargeText } from "./MessageSize.js";
+
 const OPEN = 1;
+/** How soon a full socket is looked at again. */
+const DRAIN_WAIT_MS = 4;
 const LOCAL_EVENTS = new Set([
   "connect", "disconnect", "connect_error", "rpcResponse", "transport:error",
   "transport:binary", "transport:frame", "transport:sequence-gap", "transport:resync-required",
@@ -36,7 +40,9 @@ export class NativeTransport {
     this.sequences = new Map();
     this.queue = [];
     this.queueBytes = 0;
-    this.inFlight = new Set();
+    // Request id -> its place among the frames given to this socket; 0 while it still waits in the queue.
+    this.inFlight = new Map();
+    this.framesSent = 0;
     this.socket = null;
     this.connected = false;
     this.closed = false;
@@ -86,7 +92,7 @@ export class NativeTransport {
   disconnect(code = 1000, reason = "client disconnect") {
     this.closed = true;
     clearTimeout(this.timer);
-    clearTimeout(this.drainTimer);
+    this._stopDrainTimer();
     clearInterval(this.refreshTimer);
     this.timer = null;
     this.refreshTimer = null;
@@ -135,24 +141,18 @@ export class NativeTransport {
   }
 
   sendRequest(request) {
-    this.inFlight.add(request.id);
-    this.send({ v: 1, type: "request", ...request });
+    this.inFlight.set(request.id, 0);
+    try {
+      this.send({ v: 1, type: "request", ...request }, request.id);
+    } catch (error) {
+      this.inFlight.delete(request.id);
+      throw error;
+    }
   }
 
   cancelRequest(id) {
     this.inFlight.delete(id);
-    this.queue = this.queue.filter((payload) => {
-      try {
-        const frame = JSON.parse(payload);
-        if (frame.type === "request" && frame.id === id) {
-          this.queueBytes -= payload.length;
-          return false;
-        }
-        return true;
-      } catch {
-        return true;
-      }
-    });
+    this._dropQueued((waiting) => waiting === id);
     this.send({ v: 1, type: "cancel", id });
   }
 
@@ -165,14 +165,16 @@ export class NativeTransport {
     this.off(topic, callback);
   }
 
-  send(frame) {
+  send(frame, requestId = null) {
     const payload = typeof frame === "string" ? frame : JSON.stringify(frame);
+    // The gateway closes the connection of a page that sends more, and with it every other call that waits for an answer.
+    if (tooLarge(payload)) throw Object.assign(new Error(tooLargeText()), { code: "PAYLOAD_TOO_LARGE" });
     if (
       this.socket?.readyState === OPEN &&
       this.queue.length === 0 &&
       (this.socket.bufferedAmount || 0) <= this.maxBufferedAmount
     ) {
-      this.socket.send(payload);
+      this._put(payload, requestId);
       return;
     }
     if (this.queueBytes + payload.length > this.maxQueueBytes) {
@@ -181,7 +183,7 @@ export class NativeTransport {
       this._dispatch("transport:error", error);
       throw error;
     }
-    this.queue.push(payload);
+    this.queue.push({ payload, requestId });
     this.queueBytes += payload.length;
     this._scheduleDrain();
   }
@@ -190,6 +192,7 @@ export class NativeTransport {
     if (socket !== this.socket) return;
     this.connected = true;
     this.attempt = 0;
+    this.framesSent = 0;
     this.sequences.clear();
     for (const topic of this.subscriptions.keys()) {
       this._sendImmediate({ v: 1, type: "subscribe", topic, sequence: 0 });
@@ -201,14 +204,13 @@ export class NativeTransport {
 
   _onClose(socket, event) {
     if (socket !== this.socket) return;
-    clearTimeout(this.drainTimer);
+    this._stopDrainTimer();
     clearInterval(this.refreshTimer);
-    this.drainTimer = null;
     this.refreshTimer = null;
     this.socket = null;
     const wasConnected = this.connected;
     this.connected = false;
-    this._failInFlight("Connection closed before the RPC response arrived");
+    this._failInFlight("Connection closed before the RPC response arrived", [...this.inFlight.keys()]);
     this._dispatch("disconnect", event.reason || "transport close");
     this._scheduleReconnect(wasConnected);
   }
@@ -223,14 +225,17 @@ export class NativeTransport {
     }, immediate ? this.reconnectMinMs : delay);
   }
 
-  _failInFlight(message) {
-    for (const id of this.inFlight) {
+  /** What is told to have failed is never sent afterwards: the caller may ask again, and it would run twice. */
+  _failInFlight(message, ids) {
+    const failed = new Set(ids);
+    this._dropQueued((id) => failed.has(id));
+    for (const id of failed) this.inFlight.delete(id);
+    for (const id of failed) {
       this._dispatch("rpcResponse", {
         id,
         error: { code: "TRANSPORT_DISCONNECTED", message, retryable: true },
       });
     }
-    this.inFlight.clear();
   }
 
   /**
@@ -277,9 +282,12 @@ export class NativeTransport {
     else if (frame.type === "gateway:upstream-lost") {
       // The relay lost the session runtime. Requests already handed to it
       // will never be answered by the replacement; fail them now (retryable)
-      // instead of leaving each caller to its own timeout. Requests sent from
-      // here on are queued by the relay and reach the new runtime.
-      this._failInFlight("Session runtime restarted before the RPC response arrived");
+      // instead of leaving each caller to its own timeout. `received` is how
+      // many frames the relay had when it lost the runtime: later ones, and
+      // those still waiting here, reach the new runtime, so they don't fail.
+      const received = frame.received ?? Infinity;
+      this._failInFlight("Session runtime restarted before the RPC response arrived",
+        [...this.inFlight].filter(([, place]) => place > 0 && place <= received).map(([id]) => id));
       this._dispatch("disconnect", "session runtime restarting");
     }
     else if (frame.type === "gateway:upstream-reconnected") {
@@ -321,41 +329,58 @@ export class NativeTransport {
     for (const callback of [...(this.listeners.get(event) || [])]) callback(...args);
   }
 
+  /** The one place a frame goes to the socket: the gateway counts them too (gateway:upstream-lost). */
+  _put(payload, requestId = null) {
+    this.socket.send(payload);
+    this.framesSent += 1;
+    if (requestId !== null && this.inFlight.has(requestId)) this.inFlight.set(requestId, this.framesSent);
+  }
+
+  _dropQueued(isDropped) {
+    this.queue = this.queue.filter(({ payload, requestId }) => {
+      if (requestId === null || !isDropped(requestId)) return true;
+      this.queueBytes -= payload.length;
+      return false;
+    });
+  }
+
   _sendImmediate(frame) {
-    this.socket.send(typeof frame === "string" ? frame : JSON.stringify(frame));
+    this._put(typeof frame === "string" ? frame : JSON.stringify(frame));
   }
 
   _flush() {
-    clearTimeout(this.drainTimer);
-    this.drainTimer = null;
+    this._stopDrainTimer();
     while (
       this.queue.length &&
       this.socket?.readyState === OPEN &&
       (this.socket.bufferedAmount || 0) <= this.maxBufferedAmount
     ) {
-      const payload = this.queue.shift();
+      const { payload, requestId } = this.queue.shift();
       this.queueBytes -= payload.length;
-      this.socket.send(payload);
+      this._put(payload, requestId);
     }
     if (this.queue.length && this.socket?.readyState === OPEN) this._scheduleDrain();
+  }
+
+  _stopDrainTimer() {
+    if (!this.drainTimer) return;
+    clearTimeout(this.drainTimer);
+    this.drainTimer = null;
+    this._drainScheduled = false;
   }
 
   _scheduleDrain() {
     if (this._drainScheduled || this.socket?.readyState !== OPEN) return;
     this._drainScheduled = true;
-    if (typeof queueMicrotask === "function") {
-      queueMicrotask(() => {
-        this._drainScheduled = false;
-        this._flush();
-      });
-    } else {
-      setTimeout(() => {
-        this._drainScheduled = false;
-        this._flush();
-      }, 0);
-    }
+    const drain = () => {
+      this._drainScheduled = false;
+      this._flush();
+    };
+    // A full socket empties only while the page's event loop runs. Trying again in a microtask would keep it from
+    // running: the page would stand still for good. So a full one is looked at again after a moment.
+    if ((this.socket.bufferedAmount || 0) > this.maxBufferedAmount) this.drainTimer = setTimeout(drain, DRAIN_WAIT_MS);
+    else queueMicrotask(drain);
   }
-
 
   _startSessionRefresh(intervalMs) {
     clearInterval(this.refreshTimer);

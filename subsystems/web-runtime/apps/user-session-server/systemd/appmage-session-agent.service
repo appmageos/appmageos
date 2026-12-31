@@ -38,6 +38,7 @@ RestrictRealtime=yes
 # appmage-desktop-shell.service for the full reasoning.
 ManagedOOMPreference=omit
 OOMScoreAdjust=-900
+OOMPolicy=continue
 
 [Install]
 WantedBy=graphical-session.target

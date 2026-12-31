@@ -11,16 +11,21 @@ import { WhatsAppBridgeServer } from "../../whatsapp-bridge/src/bridge-server.js
 import WhatsAppBridgeManager from "../src/server/services/WhatsAppBridgeManager.js";
 import UserAccountService from "../src/server/services/UserAccountService.js";
 import UnifiedChatService from "../src/server/services/UnifiedChatService.js";
+import UnifiedContactsService from "../src/server/services/UnifiedContactsService.js";
 import { ChatStorage } from "../src/server/chat/ChatStorage.js";
 import { ChatBlobStore } from "../src/server/chat/ChatBlobStore.js";
+import { chatSendFailure } from "../src/server/chat/ChatOutbox.js";
 
 const OLD = "+12025550111", NEW = "+12025550122", ALL = [2, 1, 1];
 const pause = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (done, what) => {
+  for (const end = Date.now() + 20_000; !done();) { assert.ok(Date.now() < end, `${what} did not happen`); await pause(5); }
+};
 
 async function withHome(run) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "wa-number-")), home = { dir, notices: [], contacts: new Set(), session: null };
+  const dir = await mkdtemp(path.join(os.tmpdir(), "wa-number-")), home = { dir, notices: [], contacts: new Set(), session: null, reports: [] };
   const accountsPath = path.join(dir, "accounts.json"), me = { uid: process.getuid(), username: "demo", ownerId: "user:demo", home: dir };
-  home.saved = async () => Object.fromEntries(JSON.parse(await readFile(accountsPath, "utf8")).map((a) => [a.id, a.username]));
+  home.saved = async () => Object.fromEntries([JSON.parse(await readFile(accountsPath, "utf8"))].flatMap((kept) => kept.accounts || kept).map((a) => [a.id, a.username]));
   home.save = (accounts) => writeFile(accountsPath, JSON.stringify(accounts.map(([id, username]) => ({ id, providerId: "whatsapp", ownerId: "user:demo", scope: "user", assignedUid: me.uid, username, label: "WhatsApp", health: "offline" }))));
   home.stop = async () => {
     const { manager, accounts, chat, bridge } = home.session;
@@ -46,13 +51,21 @@ async function withHome(run) {
     await chat.initialize();
     const manager = services.WhatsAppBridgeManager = new WhatsAppBridgeManager(app);
     manager.getSocketPath = () => socketPath; manager._accountStateDirs = () => [];
+    const connected = manager._handleBridgeConnected.bind(manager);
+    manager._handleBridgeConnected = (...report) => { const taken = connected(...report); home.reports.push(taken); return taken; };
     home.session = { manager, accounts, chat, bridge };
   };
+  /** Waits until a connection that ACT brings about was heard of and dealt with, however busy the computer is. With `held`, only until it waits for its turn. */
+  home.heard = async (act, { held = false } = {}) => {
+    const before = home.reports.length;
+    await act();
+    await until(() => home.reports.length > before, "the report of the connection");
+    await (held ? pause() : Promise.all(home.reports));
+  };
   /** The link that is there comes up: no QR code. */
-  home.connect = async (phone, id = "wa_1") => {
+  home.connect = async (phone, id = "wa_1", how = {}) => {
     await home.session.manager.ensureBridge(id);
-    home.session.bridge.engine.simulateSuccessfulPairing(phone, "Demo");
-    await pause();
+    await home.heard(() => home.session.bridge.engine.simulateSuccessfulPairing(phone, "Demo"), how);
   };
   /** The person scans a new QR code. */
   home.link = async (phone, id = "wa_1") => {
@@ -107,5 +120,129 @@ test("another account under the same saved number is replaced only by a link jus
   await home.connect(OLD, "wa_2");
   assert.deepEqual([await home.left(), Object.keys(await home.saved())], [ALL, ["wa_1", "wa_2"]]);
   await home.link(OLD, "wa_2");
-  assert.deepEqual([await home.left(), Object.keys(await home.saved())], [[0, 0, 0], ["wa_2"]]);
+  for (let i = 0; i < 200 && (await home.saved()).wa_1; i++) await pause(50); // the old account goes in several written steps
+  assert.deepEqual([await home.left(), Object.keys(await home.saved())], [ALL, ["wa_2"]], "its chats go on under the new link");
+}));
+
+test("a message sent after another number was linked, but before this service knows of it, waits", () => withHome(async (home) => {
+  await home.start();
+  await home.link(OLD);
+  const { manager, bridge } = home.session, send = () => manager._send("wa_1", "sendMessage", { conversationId: "12025550199@s.whatsapp.net", text: "Hello" });
+  assert.equal((await send()).status, "sent");
+  bridge.engine.user = { id: `${NEW}@s.whatsapp.net`, phone: NEW }; // connected there; the news is still on its way
+  assert.equal(chatSendFailure(await send().catch((error) => error)).status, "waiting");
+  await home.connect(NEW);
+  assert.equal((await send()).status, "sent");
+}));
+
+test("an account that shows the number it had sends while another account's turn takes long", () => withHome(async (home) => {
+  await home.save([["wa_1", OLD]]);
+  await home.start();
+  const { manager } = home.session;
+  let go;
+  manager._connectedTurn = new Promise((resolve) => { go = resolve; });
+  await home.connect(OLD, "wa_1", { held: true });
+  assert.equal(manager._numberUnchecked.has("wa_1"), false);
+  await home.connect(NEW, "wa_1", { held: true });
+  assert.equal(manager._numberUnchecked.has("wa_1"), true, "another number is looked at first");
+  go(); await Promise.all(home.reports);
+}));
+
+test("the connection of an account: what is said after a restart is true, and which accounts connect doesn't change", () => withHome(async (home) => {
+  const say = () => { const { health, connection } = home.session.accounts.getAccount("wa_1"); return [health, connection?.state]; };
+  await home.start();
+  await home.link(OLD);
+  await home.session.manager._handleBridgeDisconnected("wa_1", { status: "disconnected" });
+  assert.deepEqual(say(), ["connected", "disconnected"], "in use, and not reached now");
+  assert.equal((await home.session.chat.getSources()).find((s) => s.id === "wa_1").connection, "disconnected");
+  await home.connect(OLD);
+  assert.deepEqual(say(), ["connected", "connected"]);
+  await home.start();
+  assert.deepEqual(say(), ["connected", "disconnected"], "not connected yet, whatever was saved");
+  assert.ok(home.session.accounts.getAccount("wa_1").connection.lastConnectedAt);
+  await home.connect(OLD);
+  await home.session.manager._handleBridgeDisconnected("wa_1", { status: "logged_out" });
+  await home.session.manager._handleBridgeDisconnected("wa_1", { status: "disconnected" }); // it tried once more
+  await home.start();
+  assert.deepEqual(say(), ["connected", "logged_out"], "unlinked stays said, and the account still connects at a start as before");
+  await home.connect(OLD);
+  assert.deepEqual(say(), ["connected", "connected"]);
+}));
+
+test("every report of a lost connection is passed on as often as before: Chat asks the bridges to connect with each", () => withHome(async (home) => {
+  await home.start();
+  await home.link(OLD);
+  const { manager } = home.session, seen = [];
+  for (const event of ["user-accounts-changed", "online-accounts-changed"]) manager.appServer.io.on(event, () => seen.push(event));
+  for (let i = 0; i < 2; i += 1) await manager._handleBridgeDisconnected("wa_1", { status: "disconnected" });
+  assert.deepEqual(seen, ["user-accounts-changed", "online-accounts-changed", "user-accounts-changed", "online-accounts-changed"]);
+}));
+
+test("an account that is handed out can't be changed by its reader; the choice to sync contacts is saved", () => withHome(async (home) => {
+  await home.start();
+  await home.link(OLD);
+  const { accounts } = home.session;
+  assert.throws(() => { accounts.getAccount("wa_1").health = "disconnected"; }, TypeError);
+  assert.throws(() => { accounts.listAccounts()[0].services.contacts.enabled = false; }, TypeError);
+  await UnifiedContactsService.prototype.setSourceSyncEnabled.call({ storage: { sources: new Map() }, userAccountService: accounts, log: { warn() {} }, removeSource: async () => {}, syncSource: async () => {} }, "wa_1", false);
+  await home.start();
+  assert.equal(home.session.accounts.getAccount("wa_1").services.contacts.enabled, false);
+}));
+
+test("the notice about another number is in the person's language", () => withHome(async (home) => {
+  await home.start();
+  const { manager } = home.session, service = manager.appServer.getService;
+  manager.appServer.getService = async (name) => (name === "OSConfigurationService" ? { getSettings: async () => ({ language: "es" }) } : service(name));
+  await home.link(OLD); await home.link(NEW);
+  assert.deepEqual(home.notices, ["Se vinculó otro número de WhatsApp"]);
+}));
+
+for (const crashed of ["the session server and its bridge", "only the session server"]) test(`a QR code was shown, then ${crashed} ended: a scan with another number still clears the old number's chats, once`, () => withHome(async (home) => {
+  /** The next session start; the one before never heard of the scan. */
+  const scanned = async (phone) => {
+    await home.start();
+    const { manager, bridge } = home.session;
+    if (crashed.startsWith("only")) await home.heard(() => { bridge.engine.simulateSuccessfulPairing(phone, "Demo"); return manager.ensureBridge("wa_1"); }); else await home.connect(phone);
+  };
+  await home.start();
+  await home.link(OLD);
+  await home.write();
+  home.session.bridge.engine.status = "disconnected";
+  assert.equal((await home.session.manager.startPairing("wa_1")).status, "qr_ready");
+  await scanned(NEW);
+  assert.deepEqual([await home.left(), home.contacts.size, await home.saved()], [[0, 0, 0], 0, { wa_1: NEW }]);
+  await home.write();
+  await home.stop();
+  await home.save([["wa_1", OLD]]); // a wrong note after that is no new link
+  await scanned(NEW);
+  assert.deepEqual([await home.left(), await home.saved()], [ALL, { wa_1: NEW }]);
+}));
+
+test("a connection that was cut off while it waited for its turn isn't said to be there", () => withHome(async (home) => {
+  await home.start();
+  await home.link(OLD);
+  const { manager, bridge, accounts } = home.session, state = () => accounts.getAccount("wa_1").connection.state;
+  let go;
+  manager._connectedTurn = new Promise((resolve) => { go = resolve; });
+  await home.connect(OLD, "wa_1", { held: true });
+  bridge.engine.emit("connection-state", { status: "disconnected" });
+  await until(() => manager._lastReport.get("wa_1") === "disconnected", "the report of the lost connection");
+  go(); await Promise.all(home.reports);
+  assert.equal(state(), "disconnected");
+  await home.connect(OLD);
+  assert.equal(state(), "connected");
+}));
+
+test("an account that was only missing in the list for a moment can connect again; a removed one can't", () => withHome(async (home) => {
+  await home.start();
+  await home.link(OLD);
+  await home.write();
+  const { manager, accounts } = home.session, { getAccount } = accounts;
+  accounts.getAccount = () => null;
+  await home.connect(OLD);
+  accounts.getAccount = getAccount;
+  await home.connect(OLD);
+  assert.deepEqual([await home.left(), (await home.session.chat.getSources()).find((s) => s.id === "wa_1").connection], [ALL, "connected"]);
+  await manager.removeAccount("wa_1");
+  await assert.rejects(manager.ensureBridge("wa_1"), /not connected/u);
 }));

@@ -26,6 +26,8 @@ export class ServerVoiceClient {
       // Where the spoken reply is (SpokenWordsTracker on the server).
       else if (data?.type === "speech_progress") this.emit("speechProgress", data);
       else if (data?.type === "step") this.emit("step", data.label || null);
+      // The computer's own microphone and sound switches: { microphoneOff, soundOff }.
+      else if (data?.type === "switches") this.emit("switches", data);
       // First-time-trigger UX: real local-ai-engine download/load-model progress for the
       // STT/TTS runner behind this voice session (see CustomRealtimeVoiceEngine's onStatus
       // wiring) -- {kind: "stt"|"tts", phase: "downloading"|"loading_model", percent}.
@@ -114,7 +116,7 @@ export class ServerVoiceClient {
   }
 
   async interrupt() {
-    await this.rpc("RealtimeAiRpc.interruptVoiceSession", this._sessionParams()).catch(() => {});
+    await this.rpc("RealtimeAiRpc.interruptVoiceSession", this._sessionParams());
     this.emit("volume", 0);
   }
 

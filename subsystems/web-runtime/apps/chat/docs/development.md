@@ -3,9 +3,11 @@ title: Chat development
 description: App-owned renderer and real store, shared messaging engines and migration tests.
 guide: developer
 version: 0.2.0
-last_updated: 2026-10-20
+last_updated: 2026-12-25
 maturity: preview
 ---
+
+Specification: `project/docs/architecture/specs/unified-chat-architecture.md`
 
 # Ownership and tests
 
@@ -33,3 +35,24 @@ regressions. `just test-chat-live <instance> <uid>` uses an owned empty-conversa
 must leave conversations, sources, messages, drafts and preferences untouched.
 Provider/account/send/media functionality needs separate authorized fixtures;
 structural migration is not exhaustive Chat or release-image qualification.
+
+## Voice messages
+
+`VoiceRecorder.js` records; the rules a person sees are V1-V5 in [usage](usage.md). While
+recording, each new piece goes to `ChatRpc.keepVoicePiece` and lies on the disk
+(`chat/VoicePieces.js`), so a crash loses a few seconds and not the recording. The finished
+recording is an ordinary file of the draft: the outbox sends it, and nothing sends it by itself.
+
+## Many chats gone at once
+
+`chat/GoneChats.js` holds the limit of rule D4 in usage. Chats over the limit stay in the list,
+`getSources` counts them in `deletedOnPhone`, and only an answer (`ChatRpc.answerDeletedChats`)
+removes or keeps them. A provider that lost its data therefore can't empty the list here.
+
+## Group members
+
+The members are never stored: `ChatRpc.getGroupMembers` asks the running WhatsApp program each time and
+does not start one. Adding, removing and leaving go straight to it, not through the outbox: a change that
+could not be made at once must not happen hours later. Its answer is given for each person, and no answer
+is reported as not confirmed (rules G1-G5 in [usage](usage.md)). The commands are outward, so the
+Assistant's use of them is asked about.

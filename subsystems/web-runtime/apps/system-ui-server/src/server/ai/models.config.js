@@ -548,18 +548,45 @@ export default {
       latency: "<200ms",
       voices: voices.deepgram,
     },
+    // On-device voices: the ids of LocalModelCatalog.js.
     // No explicit `voices` array -- the underlying sherpa-onnx VITS/piper model genuinely has
     // exactly one voice (unlike Deepgram/OpenAI/ElevenLabs, which each expose several), so
     // VoiceSelectorRpc.getVoices()'s own fallback branch (`else if (model.type === "tts")`)
     // correctly surfaces a single "default" voice option rather than this file fabricating a
     // named voice id for a model that doesn't have one.
     {
-      id: "piper-en-single",
-      name: "Local Piper (On-Device TTS, Free)",
+      id: "piper-en-ljspeech",
+      name: "Local Piper, woman's voice (On-Device TTS, Free)",
       provider: "local-ai-engine",
       type: "tts",
       realtime: true,
       pricing: { per1MChars: 0 },
+    },
+    {
+      id: "piper-en-norman",
+      name: "Local Piper, man's voice (On-Device TTS, Free)",
+      provider: "local-ai-engine",
+      type: "tts",
+      realtime: true,
+      pricing: { per1MChars: 0 },
+    },
+    {
+      // Retired in LocalModelCatalog.js: only offered where it is on disk.
+      id: "piper-en-single",
+      name: "Local Piper, earlier voice (On-Device TTS, Free)",
+      provider: "local-ai-engine",
+      type: "tts",
+      realtime: true,
+      pricing: { per1MChars: 0 },
+    },
+    {
+      id: "kokoro-82m",
+      name: "Local Kokoro (On-Device TTS, Free)",
+      provider: "local-ai-engine",
+      type: "tts",
+      realtime: true,
+      pricing: { per1MChars: 0 },
+      voices: voices.kokoro,
     },
     {
       id: "eleven_flash_v2_5",

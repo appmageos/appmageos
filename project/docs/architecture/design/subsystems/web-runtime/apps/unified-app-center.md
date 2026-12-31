@@ -5,7 +5,7 @@ status: active
 date: 2026-08-11
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-15
+last_updated: 2026-12-26
 maturity: concept
 ---
 
@@ -81,6 +81,10 @@ Generic extension administration remains separate.
 ```
 
 Stable AppMage IDs remain independent from runtime IDs when needed. Provider-specific metadata is retained in a namespaced field and cannot alter common filtering semantics.
+
+A record can carry a `notice`: one or two plain sentences a person should know before installing. It is written in English in the
+provider (`FlatpakSource.notices`), translated by App Center, and shown on the card of an app that isn't installed and in its details.
+Search, browse, plan, details and installed answers all carry it, so the Assistant can say it. Example: [Steam and Heroic](../../gaming/steam-and-games.md).
 
 ## 4. Provider interface
 
@@ -400,18 +404,17 @@ does not expose a traditional package manager. Podman, its Docker-compatible
 CLI, Compose support, and rootless overlay storage are therefore present in all
 preview image profiles rather than an optional developer-only profile.
 
-OSPortal publishes `/public/app-center/catalogs/oci.json`; the image carries an
-equivalent fallback at `/usr/share/appmage/catalogs/oci.json`. OCI is
-allowlist-first. Records must use fully qualified, versioned image references;
-the mutable `latest` tag is rejected. AppMageOS also rejects privileged mode,
+OSPortal publishes `/public/app-center/catalogs/oci.json`. OCI is
+allowlist-first. Records name a fully qualified image by its content
+(`repository@sha256:…`), which the portal looks up for the line the entry names
+(section 17); the mutable `latest` tag is rejected. AppMageOS also rejects privileged mode,
 host network/PID/IPC namespaces, devices, and host-path mounts even if a catalog
 override attempts to introduce them.
 
-Every OSPortal-managed catalog publishes an immutable integer revision. The OS
-declares the expected revision in its managed repository definition and includes
-it in the disk-cache key for AppMage, Windows, CLI, and OCI catalogs. Updating a
-catalog therefore requires an intentional revision bump and cannot silently
-reuse bytes from a previous qualified release.
+Every OSPortal-managed catalog publishes an integer revision, which is part of
+the disk-cache key on the computer. It changes when the shape or the choice of
+apps needs a fresh copy, not when an app has a new version: versions change
+inside a revision, and computers read the feed again after minutes.
 
 Managed workloads are generated as per-user Quadlets, making the user systemd
 manager the sole lifecycle owner. They run rootless with `no-new-privileges`,
@@ -450,3 +453,101 @@ favorites. Applet Apply adds the selected applet to the active workspace panel;
 applet removal purges it from the base layout, declared panels, and every
 workspace-local panel profile so stale serialized placements cannot reappear.
 Reinstallation restores availability only and never silently reapplies content.
+
+## 17. Versions and automatic updates
+
+Apps in the App Center catalog follow the publisher's newest version and update
+by themselves. A fixed version is optional and set only where one specific app
+needs it.
+
+### 17.1 Where a version comes from
+
+The portal looks up versions; nobody types a version or a checksum. The feed
+keeps its shape with a concrete version and checksum, so a computer that has not
+been updated profits too.
+
+| Source | Newest version | Checksum |
+|---|---|---|
+| Command-line tools | the npm registry's `latest` | the registry's sha512 |
+| Containers | the line the entry names, such as `postgres:17-alpine` | the registry's digest; the feed carries `image@sha256:…` |
+| Windows | the public winget package list, x64 MSI, only from the publisher's own address | the list's sha256 |
+| Flatpak, Android, Store | the source's own index, read by the computer | the source's own |
+
+- The last good answer stays when a source is down. A record without a checksum
+  is never published. The computer still checks every checksum.
+- A container that keeps data names its major version and never moves to the next
+  one by itself. A new major version is a new entry with its own data. The old
+  entry stays for those who have it, marked `supportEnded` with its `successor`, if there is one;
+  App Center says that it gets no more updates and does not offer it to others. An app that left the catalog
+  is named in the feed's `retired` list, and those who have it are told the same.
+- A container that keeps something and whose image has no line for a major version says why it may follow all versions:
+  `follows: "reason"`. The same test fails on an entry with neither.
+- An entry may carry `pin: { version, reason }`. The reason is mandatory, and a
+  test fails on a version or checksum typed without one.
+
+### 17.2 What updates by itself
+
+Automatic updates are on by default. One switch in App Center's Library turns
+them off for all apps, and one in an app's details for that app.
+
+| Source | Automatic when | Otherwise |
+|---|---|---|
+| Command-line tools | same package and command, 24 hours old, not running, and the new version starts | waits, or the old version stays |
+| Store | same publisher key, no added permission, no open window | asks |
+| Windows | same publisher address, the app is closed | asks, or waits |
+| Containers | same image name, stopped, and it keeps no data | asks |
+| Flatpak | same source and name, no added permission, not running | asks, or waits |
+| Android | never: Android can't go back to the version before | asks |
+| Packages of a Linux Box | never: their exact changes are approved one by one | asks |
+
+Each source checks this when it looks, and again on the exact version its task is
+about to install.
+
+"Asks" means the update stays under **Updates Available** with its reason, and
+one notification says so. Nothing is accepted for the person.
+
+### 17.3 When
+
+- App Center looks a few minutes after sign-in and every six hours.
+- It waits while the computer is offline or on a metered connection, on battery
+  at 30 % or less, and while another app change runs. When it can't be told whether
+  the connection is metered, updates go ahead. AppMageOS can't tell this yet for
+  the networks that it connects by itself, a phone hotspot among them. It does nothing while
+  AppMageOS is only being tried from its install drive.
+- One update runs at a time, as a normal task in Task Runner. The person can
+  cancel it like any other.
+- A failed update keeps the version before and is tried again after a day, or
+  when a newer version is out.
+
+### 17.4 The version before
+
+- A command-line tool is installed beside the old one and started once
+  (`--version`). If the old one starts and the new one does not, nothing changes.
+- A Windows app is updated in a copy of its folder; the copy replaces the old one
+  only when the installer has finished and the program is there.
+- A container is started once with the new version, watched as for any update
+  (section 15) and stopped again. If it does not run, the version before is back.
+- Store and Flatpak apps are switched only when the new version is completely
+  downloaded and checked. App Center can't open a window for the person to see
+  whether an app works, so for these and for Windows apps a version that is
+  complete but broken shows only when the app is opened.
+
+### 17.5 Control by the Assistant
+
+`AppCenterRpc.getAutomaticUpdates` and `setAutomaticUpdates` are the two methods
+behind the switches. The general command for a single setting refuses these and
+names `setAutomaticUpdates`; `OSConfigurationRpc.saveSettings`, which saves a whole
+group, can still write them; `os-cfg app auto-updates` and `app auto-updates set` (the
+same in the Assistant's `os` tool) call them. The answer names for each app that
+was not updated what it waits for or asks.
+
+### 17.6 Additions
+
+These go beyond the requirement:
+
+- Command-line tools wait until a version is 24 hours old, because taken-over npm
+  packages are usually found and withdrawn within hours. The portal sends the
+  publish time as `publishedAt`; a version without one counts as too new. **Update**
+  installs it at once.
+- The 30 % battery limit, the six hours and the one-day pause after a failure.
+- An entry whose line ended is offered only to those who already have it.

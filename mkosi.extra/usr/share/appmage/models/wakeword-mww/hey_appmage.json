@@ -1,0 +1,18 @@
+{
+  "type": "micro",
+  "wake_word": "Hey AppMage",
+  "author": "AppMageOS (scripts/wakeword-training, 2026-12-28)",
+  "website": "",
+  "model": "hey_appmage.tflite",
+  "trained_languages": ["en"],
+  "version": 3,
+  "keyword_id": "hey_appmage",
+  "covers": ["hey_app_mage", "appmage", "app_mage"],
+  "micro": {
+    "probability_cutoff": 0.76,
+    "feature_step_size": 10,
+    "sliding_window_size": 5,
+    "tensor_arena_size": 30000,
+    "minimum_esphome_version": "2024.7.0"
+  }
+}

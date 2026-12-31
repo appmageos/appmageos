@@ -6,9 +6,14 @@ auth       requisite    pam_nologin.so
 # is refused for it here, as SSH is in sshd_config.d/20-appmage-live-account.conf. Matched by name,
 # not uid (its uid differs per image: 947 on the 0.3.0 stick); the installer reserves the name
 # (USERNAME_RESERVED), and installed systems lock the account anyway.
-auth       requisite    pam_succeed_if.so user != appmage quiet
+# One exception: in the container of an online trial root signs this account in, with a random password for that moment.
+# Asked for this account only (others skip the line); root's own program answers yes only in such a container and only
+# while it signs in (appmage_dbus_server/trial_desktop.py). Anything else, also a program that is missing, is a no.
+auth       [success=1 default=ignore] pam_succeed_if.so user != appmage quiet
+auth       requisite    pam_exec.so quiet /usr/lib/appmage/appmage-trial-desktop signing-in
 auth       include      system-local-login
-account    requisite    pam_succeed_if.so user != appmage quiet
+account    [success=1 default=ignore] pam_succeed_if.so user != appmage quiet
+account    requisite    pam_exec.so quiet /usr/lib/appmage/appmage-trial-desktop signing-in
 account    include      system-local-login
 session    include      system-local-login
 # Login history at notice level (after pam_systemd, which sets the session).

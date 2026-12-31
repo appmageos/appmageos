@@ -40,7 +40,7 @@ export function languageList(available = null, formatLocales = null) {
 // registry) cannot be read.
 export const KEYBOARDS = Object.freeze([
   { code: "us", label: () => t("English (US)") }, { code: "gb", label: () => t("English (UK)") },
-  { code: "in", label: () => t("Indian (English)") }, { code: "es", label: () => t("Spanish") },
+  { code: "in", label: () => t("Indian (Devanagari)") }, { code: "es", label: () => t("Spanish") },
   { code: "fr", label: () => t("French") }, { code: "de", label: () => t("German") },
   { code: "it", label: () => t("Italian") }, { code: "ara", label: () => t("Arabic") },
   { code: "jp", label: () => t("Japanese") },
@@ -93,7 +93,7 @@ export function renderNetworkLine(phase, { finding = false } = {}) {
   const net = networkLine(phase, finding);
   const connect = phase === "sign-in" || phase === "offline";
   return `<p class="installer-field wide installer-network-line installer-status-bar ${net.tone}" data-testid="installer-network-line" data-phase="${escapeHtml(phase || "checking")}"${finding && phase === "connected" ? ' data-finding="true"' : ""}>
-    <i class="bi ${net.icon}" aria-hidden="true"></i><span role="status">${escapeHtml(net.text)}</span>${connect ? `<button type="button" class="installer-link-button" id="installer-region-connect">${t("Connect")}</button>` : ""}</p>`;
+    <i class="bi ${net.icon}" aria-hidden="true"></i><span role="status">${/* label-ok: our own sentence about the network */ escapeHtml(net.text)}</span>${connect ? `<button type="button" class="installer-link-button" id="installer-region-connect">${t("Connect")}</button>` : ""}</p>`;
 }
 
 /** "Plug in your computer" under LOW_BATTERY_PERCENT when not charging, or "". */

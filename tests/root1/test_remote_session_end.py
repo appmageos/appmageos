@@ -92,19 +92,22 @@ class EndTests(unittest.TestCase):
         for part in ("media", "input"):
             self.systemd.start(UNIT.format(part, sid), ignores if part == "media" else None)
 
+    def open_sessions(self):
+        return [path.name for path in self.sessions.iterdir() if path.name != ".locks"]
+
     def signs(self):
         return [session["sessionId"] for session in json.loads(self.root.here("sender"))["sessions"]]
 
     def test_a_session_that_ends_when_asked_goes_at_once(self):
         self.open("a")
         self.root.close("a", "sender")
-        self.assertEqual((self.signs(), list(self.sessions.iterdir()), self.systemd.running), ([], [], {}))
+        self.assertEqual((self.signs(), self.open_sessions(), self.systemd.running), ([], [], {}))
         self.assertFalse([call for call in self.systemd.calls if call[1] == "kill"], "no force without need")
 
     def test_a_worker_that_ignores_the_request_is_ended_by_force(self):
         self.open("a", ignores="stop")
         self.root.close("a", "sender")
-        self.assertEqual((self.signs(), list(self.sessions.iterdir()), self.systemd.running), ([], [], {}))
+        self.assertEqual((self.signs(), self.open_sessions(), self.systemd.running), ([], [], {}))
 
     def test_a_worker_that_cannot_be_ended_keeps_its_folder_and_its_sign(self):
         self.open("a", ignores="all")

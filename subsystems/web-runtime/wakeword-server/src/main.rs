@@ -15,16 +15,19 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::Command;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
 
 mod mww;
+mod playback;
 
 const SAMPLE_RATE: usize = 16000;
 const FRAME_DURATION_MS: usize = 30; // 30ms WebRTC VAD frames
 const SAMPLES_PER_FRAME: usize = (SAMPLE_RATE * FRAME_DURATION_MS) / 1000; // 480 samples = 960 bytes
 const BYTES_PER_FRAME: usize = SAMPLES_PER_FRAME * 2;
 const MAX_RING_BUFFER_SAMPLES: usize = 80000; // 5.0s max ring buffer capacity
+/// The canceller's cleaned microphone (60-echo-cancel.conf); it runs only while something records from it.
+const ECHO_CANCELLED_SOURCE: &str = "echo-cancel-source";
 const DEFAULT_SOCKET_NAME: &str = "appmage-wakeword.sock";
 const DEFAULT_SHERPA_MODEL_DIR: &str = "/usr/share/appmage/models/wakeword-sherpa";
 
@@ -463,10 +466,19 @@ pub struct WakeWordManager {
     speech_active: Arc<Mutex<bool>>,
     event_tx: broadcast::Sender<WakeDetectedEvent>,
     child_pid: Arc<Mutex<Option<u32>>>,
+    /// The connection that configured this server. Without one the microphone stays closed: nobody would
+    /// hear the wake word, and nobody could say that the screen is locked.
+    owner: Arc<Mutex<Option<u64>>>,
     diag: Arc<Mutex<AudioDiagnostics>>,
     last_speech_time: Arc<Mutex<Option<Instant>>>,
     /// microWakeWord models (src/mww.rs), always fed; the phrases they cover are left out of sherpa.
     mww: Arc<Mutex<Option<mww::MwwDetector>>>,
+    /// Held while models are loaded or unloaded: both kinds come and go together. An unload between the
+    /// two halves of a load left sherpa loaded and the microWakeWord phrases heard by nobody.
+    models_change: Arc<Mutex<()>>,
+    /// Where the microWakeWord models and the TFLite library are (options, so a test can name its own).
+    mww_dir: String,
+    tflite_lib: String,
 }
 
 struct SherpaWakeWordModel {
@@ -493,13 +505,38 @@ impl WakeWordManager {
             speech_active: Arc::new(Mutex::new(false)),
             event_tx,
             child_pid: Arc::new(Mutex::new(None)),
+            owner: Arc::new(Mutex::new(None)),
             diag: Arc::new(Mutex::new(AudioDiagnostics::default())),
             last_speech_time: Arc::new(Mutex::new(None)),
             mww: Arc::new(Mutex::new(None)),
+            models_change: Arc::new(Mutex::new(())),
+            mww_dir: env::var("APPMAGE_WAKEWORD_MWW_DIR").unwrap_or_else(|_| mww::DEFAULT_MWW_MODEL_DIR.to_string()),
+            tflite_lib: env::var("APPMAGE_WAKEWORD_TFLITE").unwrap_or_else(|_| mww::DEFAULT_TFLITE_LIB.to_string()),
         }
     }
 
+    /// `client` configured this server and is still connected.
+    pub fn take_over(&self, client: u64) {
+        *self.owner.lock().unwrap() = Some(client);
+    }
+
+    /// `client` is gone: when it was the one in charge, listening ends until the next one configures it.
+    pub fn client_gone(&self, client: u64) {
+        {
+            let mut owner = self.owner.lock().unwrap();
+            if *owner != Some(client) {
+                return;
+            }
+            *owner = None;
+        }
+        self.kill_audio_child();
+        self.unload_models();
+    }
+
     pub fn is_active(&self) -> bool {
+        if self.owner.lock().unwrap().is_none() {
+            return false;
+        }
         let cfg = self.config.lock().unwrap();
         let inhib = self.inhibitors.lock().unwrap();
         cfg.enabled && inhib.is_empty()
@@ -509,7 +546,7 @@ impl WakeWordManager {
         let cfg = self.config.lock().unwrap().clone();
         let inhib = self.inhibitors.lock().unwrap().clone();
         let has_model = self.kw_model.lock().unwrap().is_some() || self.mww.lock().unwrap().is_some();
-        let active = cfg.enabled && inhib.is_empty();
+        let active = cfg.enabled && inhib.is_empty() && self.owner.lock().unwrap().is_some();
 
         StatusResponse {
             ok: true,
@@ -677,6 +714,7 @@ impl WakeWordManager {
     }
 
     pub fn load_models(&self) {
+        let _change = self.models_change.lock().unwrap();
         let (custom_dir, debug, threshold, score, phrases) = {
             let cfg = self.config.lock().unwrap();
             (
@@ -690,10 +728,9 @@ impl WakeWordManager {
 
         // microWakeWord first: the phrases its models cover are not given to sherpa.
         let mut phrases = phrases;
-        let mww_dir = env::var("APPMAGE_WAKEWORD_MWW_DIR").unwrap_or_else(|_| mww::DEFAULT_MWW_MODEL_DIR.to_string());
-        let tflite = env::var("APPMAGE_WAKEWORD_TFLITE").unwrap_or_else(|_| mww::DEFAULT_TFLITE_LIB.to_string());
-        let detector = if std::path::Path::new(&mww_dir).is_dir() {
-            match mww::MwwDetector::load(std::path::Path::new(&tflite), std::path::Path::new(&mww_dir)) {
+        let (mww_dir, tflite) = (&self.mww_dir, &self.tflite_lib);
+        let detector = if std::path::Path::new(mww_dir).is_dir() {
+            match mww::MwwDetector::load(std::path::Path::new(tflite), std::path::Path::new(mww_dir)) {
                 Ok(d) => {
                     for covered in d.covered_ids() {
                         phrases.remove(&covered);
@@ -784,6 +821,7 @@ impl WakeWordManager {
     }
 
     pub fn unload_models(&self) {
+        let _change = self.models_change.lock().unwrap();
         let mut model_lock = self.kw_model.lock().unwrap();
         *model_lock = None;
         *self.mww.lock().unwrap() = None;
@@ -1088,9 +1126,82 @@ pub fn get_socket_path() -> PathBuf {
     }
 }
 
+/// The source the wake word reads from. While the computer plays something and the person left the
+/// microphone on "default", that is the echo-cancelled one; otherwise what they set.
+fn capture_target(configured: &str, playing: bool) -> Option<String> {
+    let default = configured.is_empty() || configured == "default";
+    match (default, playing) {
+        (true, true) => Some(ECHO_CANCELLED_SOURCE.to_string()),
+        (true, false) => None,
+        (false, _) => Some(configured.to_string()),
+    }
+}
+
+/// One running `pw-record` and the frames it delivers. Dropping it ends the process.
+struct Capture {
+    target: Option<String>,
+    child: tokio::process::Child,
+    frames: mpsc::Receiver<[i16; SAMPLES_PER_FRAME]>,
+}
+
+impl Capture {
+    fn start(target: Option<String>) -> std::io::Result<Self> {
+        let mut cmd = Command::new("pw-record");
+        cmd.arg("--raw")
+            .arg("--rate")
+            .arg(SAMPLE_RATE.to_string())
+            .arg("--channels")
+            .arg("1")
+            .arg("--format")
+            .arg("s16")
+            .arg("--media-role")
+            .arg("Production")
+            .arg("--properties")
+            .arg("application.name=appmage-wakeword-detection node.name=appmage-wakeword-capture media.role=Production");
+        if let Some(ref target) = target {
+            cmd.arg("--target").arg(target);
+        }
+        cmd.arg("-");
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        let mut child = cmd.spawn()?;
+        let mut stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("pw-record has no output"))?;
+        let (tx, frames) = mpsc::channel(16);
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut buffer = [0u8; BYTES_PER_FRAME];
+            loop {
+                if let Err(err) = stdout.read_exact(&mut buffer).await {
+                    if err.kind() != ErrorKind::UnexpectedEof {
+                        log_event("error", "wake.capture.read_failed", format!("Audio stream read error: {err}"));
+                    }
+                    return;
+                }
+                let mut frame = [0i16; SAMPLES_PER_FRAME];
+                for (sample, bytes) in frame.iter_mut().zip(buffer.chunks_exact(2)) {
+                    *sample = i16::from_le_bytes([bytes[0], bytes[1]]);
+                }
+                if tx.send(frame).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Self { target, child, frames })
+    }
+}
+
+/// The next frame of a capture that is being prepared; never returns when there is none.
+async fn first_frame(next: &mut Option<Capture>) -> Option<[i16; SAMPLES_PER_FRAME]> {
+    match next {
+        Some(capture) => capture.frames.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn run_audio_capture(manager: Arc<WakeWordManager>) {
-    let mut buffer = [0u8; BYTES_PER_FRAME];
-    let mut frame = [0i16; SAMPLES_PER_FRAME];
+    let (now_tx, now_rx) = watch::channel(false);
+    let (held_tx, mut playing) = watch::channel(false);
+    tokio::spawn(playback::watch_playback(now_tx));
+    tokio::spawn(playback::follow(now_rx, held_tx));
 
     loop {
         if !manager.is_active() {
@@ -1108,28 +1219,9 @@ async fn run_audio_capture(manager: Arc<WakeWordManager>) {
             }
         }
 
-        let audio_source = { manager.config.lock().unwrap().audio_source.clone() };
-
-        let mut cmd = Command::new("pw-record");
-        cmd.arg("--raw")
-            .arg("--rate")
-            .arg(SAMPLE_RATE.to_string())
-            .arg("--channels")
-            .arg("1")
-            .arg("--format")
-            .arg("s16")
-            .arg("--media-role")
-            .arg("Production")
-            .arg("--properties")
-            .arg("application.name=appmage-wakeword-detection node.name=appmage-wakeword-capture media.role=Production");
-
-        if audio_source != "default" && !audio_source.is_empty() {
-            cmd.arg("--target").arg(&audio_source);
-        }
-        cmd.arg("-");
-        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-
-        let mut child = match cmd.spawn() {
+        let configured = { manager.config.lock().unwrap().audio_source.clone() };
+        let now_playing = *playing.borrow_and_update();
+        let mut capture = match Capture::start(capture_target(&configured, now_playing)) {
             Ok(c) => c,
             Err(err) => {
                 log_event(
@@ -1141,45 +1233,42 @@ async fn run_audio_capture(manager: Arc<WakeWordManager>) {
                 continue;
             }
         };
+        *manager.child_pid.lock().unwrap() = capture.child.id();
 
-        if let Some(id) = child.id() {
-            let mut pid_lock = manager.child_pid.lock().unwrap();
-            *pid_lock = Some(id);
-        }
-
-        let mut stdout = match child.stdout.take() {
-            Some(out) => out,
-            None => continue,
-        };
-
+        // A capture that replaces the running one. The old one is read until the new one delivers,
+        // so nothing said during the move is lost.
+        let mut next: Option<Capture> = None;
         let start_time = Instant::now();
-        use tokio::io::AsyncReadExt;
         while manager.is_active() {
-            match stdout.read_exact(&mut buffer).await {
-                Ok(_) => {
-                    for i in 0..SAMPLES_PER_FRAME {
-                        frame[i] = i16::from_le_bytes([buffer[i * 2], buffer[i * 2 + 1]]);
+            tokio::select! {
+                frame = capture.frames.recv() => match frame {
+                    Some(frame) => { manager.process_audio_chunk(&frame); }
+                    None => break,
+                },
+                frame = first_frame(&mut next) => {
+                    let replacement = next.take();
+                    if let (Some(frame), Some(replacement)) = (frame, replacement) {
+                        capture = replacement;
+                        *manager.child_pid.lock().unwrap() = capture.child.id();
+                        manager.process_audio_chunk(&frame);
                     }
-                    manager.process_audio_chunk(&frame);
                 }
-                Err(err) => {
-                    if err.kind() != ErrorKind::UnexpectedEof {
-                        log_event(
-                            "error",
-                            "wake.capture.read_failed",
-                            format!("Audio stream read error: {err}"),
-                        );
-                    }
-                    break;
+                Ok(()) = playing.changed() => {
+                    let now_playing = *playing.borrow_and_update();
+                    let wanted = capture_target(&configured, now_playing);
+                    next = if wanted == capture.target {
+                        None
+                    } else {
+                        log_event("info", "wake.capture.source", format!("Listening through {}", wanted.as_deref().unwrap_or("the microphone")));
+                        Capture::start(wanted).ok()
+                    };
                 }
             }
         }
 
-        let _ = child.kill().await;
-        {
-            let mut pid_lock = manager.child_pid.lock().unwrap();
-            *pid_lock = None;
-        }
+        drop(next);
+        let _ = capture.child.kill().await;
+        *manager.child_pid.lock().unwrap() = None;
 
         // Prevent spin-loops if pw-record exits immediately or PipeWire is not ready
         if start_time.elapsed() < Duration::from_secs(2) {
@@ -1194,6 +1283,7 @@ async fn handle_client(
     mut stream: UnixStream,
     manager: Arc<WakeWordManager>,
     mut event_rx: broadcast::Receiver<WakeDetectedEvent>,
+    client: u64,
 ) {
     let (reader, mut writer) = stream.split();
     let mut buf_reader = BufReader::new(reader);
@@ -1218,6 +1308,7 @@ async fn handle_client(
                                 match cmd {
                                     ClientCommand::UpdateConfig { .. } => {
                                         manager.update_config(cmd);
+                                        manager.take_over(client);
                                         let status = manager.get_status();
                                         if let Ok(json) = serde_json::to_string(&status) {
                                             let _ = writer.write_all(format!("{}\n", json).as_bytes()).await;
@@ -1291,6 +1382,7 @@ async fn run_test_mic() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = WakeWordConfig::default();
     config.debug_logging = true;
     let manager = Arc::new(WakeWordManager::new(config, event_tx));
+    manager.take_over(0); // no session connects here; this run is the owner
     manager.load_models();
 
     let capture_mgr = manager.clone();
@@ -1311,6 +1403,7 @@ async fn run_test_wav(wav_path: &str) -> Result<(), Box<dyn std::error::Error>> 
     let mut config = WakeWordConfig::default();
     config.debug_logging = true;
     let manager = Arc::new(WakeWordManager::new(config, event_tx));
+    manager.take_over(0); // no session connects here; this run is the owner
     manager.load_models();
 
     let samples = wave.samples();
@@ -1431,13 +1524,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Accept client connections
+    let mut clients: u64 = 0;
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
+                clients += 1;
+                let client = clients;
                 let mgr = manager.clone();
                 let rx = event_tx.subscribe();
                 tokio::spawn(async move {
-                    handle_client(stream, mgr, rx).await;
+                    handle_client(stream, mgr.clone(), rx, client).await;
+                    mgr.client_gone(client);
                 });
             }
             Err(err) => {
@@ -1455,6 +1552,66 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_microphone_is_open_only_for_a_connected_and_unlocked_session() {
+        let (tx, _rx) = broadcast::channel(4);
+        let manager = WakeWordManager::new(WakeWordConfig::default(), tx);
+        assert!(!manager.is_active(), "nobody configured it yet");
+        manager.take_over(1);
+        assert!(manager.is_active());
+        manager.add_inhibitor("locked".into());
+        manager.remove_inhibitor("voice-session");
+        assert!(!manager.is_active(), "the end of a conversation doesn't lift the lock");
+        manager.remove_inhibitor("locked");
+        assert!(manager.is_active());
+        manager.take_over(2);
+        manager.client_gone(1);
+        assert!(manager.is_active(), "an older connection ends later than the new one starts");
+        manager.client_gone(2);
+        assert!(!manager.is_active() && !manager.get_status().is_listening);
+    }
+
+    /// The start of a session: the capture loop, still without an owner, unloads while the first
+    /// configuration is loading. Afterwards either both kinds of model are there or neither.
+    #[test]
+    fn an_unload_during_a_load_leaves_no_phrase_unheard() {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let models = repo.join("mkosi.extra/usr/share/appmage/models/wakeword-mww");
+        let lib = env::var_os("APPMAGE_WAKEWORD_TFLITE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo.join(".runtime/tflite-c/libtensorflowlite_c.so"));
+        if !models.join("hey_appmage.tflite").exists() {
+            eprintln!("skipped: no Hey AppMage model in this checkout");
+            return;
+        }
+        assert!(lib.exists(), "{} is missing: run `just tflite-c` first", lib.display());
+        let (tx, _rx) = broadcast::channel(4);
+        let mut manager = WakeWordManager::new(WakeWordConfig::default(), tx);
+        manager.mww_dir = models.to_string_lossy().into_owned();
+        manager.tflite_lib = lib.to_string_lossy().into_owned();
+        let manager = Arc::new(manager);
+        let loading = manager.clone();
+        let load = std::thread::spawn(move || loading.load_models());
+        // microWakeWord is there first; sherpa is still loading.
+        while manager.mww.lock().unwrap().is_none() {
+            assert!(!load.is_finished() || manager.mww.lock().unwrap().is_some(), "the model did not load");
+            std::thread::yield_now();
+        }
+        manager.unload_models();
+        load.join().unwrap();
+        let sherpa = manager.kw_model.lock().unwrap().is_some();
+        let micro = manager.mww.lock().unwrap().is_some();
+        assert_eq!(sherpa, micro, "sherpa loaded: {sherpa}, microWakeWord loaded: {micro}");
+    }
+
+    #[test]
+    fn the_wake_word_reads_past_the_computers_own_sound() {
+        assert_eq!(capture_target("default", false), None, "nothing plays: the microphone, no canceller");
+        assert_eq!(capture_target("default", true).as_deref(), Some("echo-cancel-source"));
+        assert_eq!(capture_target("", true).as_deref(), Some("echo-cancel-source"));
+        assert_eq!(capture_target("usb-mic", true).as_deref(), Some("usb-mic"), "a source the person chose stays");
+    }
 
     #[test]
     fn test_runtime_keyword_grammar_uses_stable_ids() {
@@ -1521,6 +1678,7 @@ mod tests {
     fn test_inhibitor_and_zero_cost_disable() {
         let (tx, _) = broadcast::channel(16);
         let manager = WakeWordManager::new(WakeWordConfig::default(), tx);
+        manager.take_over(1);
         assert!(manager.is_active());
 
         manager.add_inhibitor("audio-focus".to_string());

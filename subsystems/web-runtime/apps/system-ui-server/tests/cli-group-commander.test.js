@@ -6,7 +6,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Command } from "commander";
 import { z } from "zod";
-import { asksAgain, defineCliGroup, registerCliGroups } from "../src/server/ai/commands/cli/CliGroup.js";
+import { asksAgain, checkCliGroup, defineCliGroup, registerCliGroups } from "../src/server/ai/commands/cli/CliGroup.js";
+import { leftOutCommands } from "../src/server/ai/commands/cli/leftOut.js";
 import { cliPack } from "../src/server/ai/commands/cli/index.js";
 import { STUDIO_CLI } from "../src/server/ai/commands/cli/studio.js";
 import { MACHINES_CLI } from "../src/server/ai/commands/cli/machines.js";
@@ -56,11 +57,11 @@ test("os-cfg machines keeps its short names and calls each subgroup's own RPC cl
   const list = await cli([MACHINES_CLI], ["machines", "env", "list"]);
   assert.deepEqual([list.rpc, list.params], ["MachinesEnvironmentRpc.list", { scope: "user" }]);
   const stop = await cli([MACHINES_CLI], ["machines", "wl", "stop", "w1", "-f", "--scope", "device"]);
-  assert.deepEqual([stop.rpc, stop.params], ["MachinesWorkloadRpc.stop", { id: "w1", force: true, scope: "device" }]);
+  assert.deepEqual([stop.rpc, stop.params], ["MachinesWorkloadRpc.stop", { id: "w1", force: true, scope: "device", answerWithinMs: 10_000 }]);
   const vm = await cli([MACHINES_CLI], ["machines", "comp", "create", "e1", "w1", "box", "incus-vm", "debian/13", "--memory", "4GiB", "--cores", "2", "--ephemeral"]);
   assert.deepEqual([vm.rpc, vm.params], ["MachinesComponentRpc.create", { environmentId: "e1", workloadId: "w1", name: "box", runtimeType: "incus-vm",
     source: { type: "local", alias: "debian/13", reference: "debian/13", remote: "images", vm: true }, hardware: { memory: { sizeString: "4GiB" }, cpu: { cores: 2 } },
-    ephemeral: true, scope: "user" }]);
+    ephemeral: true, scope: "user", answerWithinMs: 10_000 }]);
   const pod = await cli([MACHINES_CLI], ["machines", "component", "create", "e1", "w1", "web", "podman-container", "nginx"]);
   assert.deepEqual(pod.params.source, { type: "oci", reference: "nginx" });
   const op = await cli([MACHINES_CLI], ["machines", "op", "cancel", "o1"]);
@@ -74,7 +75,7 @@ test("an accounts view reads the account and answers the same part on both sides
   const readRpc = async (method, params) => { reads.push(method); return method === "AccountRpc.getAccount" ? (params.accountId === "a1" ? account : null) : { healthy: true }; };
   const registry = createCommandRegistry();
   const status = await registry.resolve({ cmd: "accounts status a1" }, { readRpc });
-  assert.deepEqual(status.result, { id: "a1", providerId: "google", label: "Work", health: "connected", paused: false, lastSyncTime: null, updatedAt: null, statusMessage: null });
+  assert.deepEqual(status.result, { id: "a1", providerId: "google", label: "Work", health: "connected", connection: null, paused: false, lastSyncTime: null, updatedAt: null, statusMessage: null });
   assert.deepEqual((await registry.resolve({ cmd: "accounts services list a1" }, { readRpc })).result, { mail: { enabled: true } });
   assert.deepEqual((await registry.resolve({ cmd: "accounts assignments list a1" }, { readRpc })).result.assignedScope, "all_local_users");
   assert.equal((await registry.resolve({ cmd: "accounts status nope" }, { readRpc })).result.code, "NOT_FOUND");
@@ -95,9 +96,9 @@ test("a file an os command reads is held to the Assistant's file rules (never th
 
 test("a path is a property of its input: undeclared ones are refused, declared ones go to the profile's file rules", async () => {
   const group = (input) => ({ namespace: "x", description: "X", rpcClass: "X", commands: { a: { description: "Reads a thing", risk: "read", rpc: "a", params: () => ({}), ...input } } });
-  assert.throws(() => defineCliGroup(group({ args: ["file"] })), /names a file or folder/u);
-  assert.throws(() => defineCliGroup(group({ options: [{ flag: "--body-file <path>", description: "B" }] })), /names a file or folder/u);
-  assert.throws(() => defineCliGroup(group({ args: [{ name: "file", path: "maybe" }] })), /path is read, write/u);
+  assert.throws(() => checkCliGroup(group({ args: ["file"] })), /names a file or folder/u);
+  assert.throws(() => checkCliGroup(group({ options: [{ flag: "--body-file <path>", description: "B" }] })), /names a file or folder/u);
+  assert.throws(() => checkCliGroup(group({ args: [{ name: "file", path: "maybe" }] })), /path is read, write/u);
   // A path read without being declared is refused in the os tool, never read.
   const sneaky = defineCliGroup({ namespace: "y", description: "Y", rpcClass: "Y", commands: { a: { description: "Reads a thing", risk: "read", options: [{ flag: "--name <n>", description: "N" }],
     rpc: "a", params: (a, ctx) => ({ file: ctx.path(a.name) }) } } });
@@ -370,8 +371,9 @@ test("nothing in the os tool grants the Assistant a permission or changes its pr
     const { ops } = await registry.resolve({ cmd: path, args }, { homeDir: "/home/u" });
     for (const op of ops) assert.ok(asks.has(op.tool), `${path} -> ${op.tool}`);
   }
-  // Setting a profile or mode is an AiAgentRpc call the tool layer refuses, whichever command carries it.
-  for (const method of ["setThreadRunMode", "setThreadPermissionProfile", "savePermissionProfile", "duplicatePermissionProfile", "deletePermissionProfile", "setDefaultPermissionProfile"]) {
+  // Profiles and modes ask the person on a card each time, whichever command carries them (asks-person.test.js); a single
+  // category and the computer's policy stay out of reach.
+  for (const method of ["saveThreadPermissionOverride", "saveGlobalPermissionPolicy"]) {
     assert.equal(isAssistantSelfService(`AiAgentRpc.${method}`), true, method);
   }
   // No command resolves to one: try each with no input (those needing input refuse).
@@ -411,7 +413,8 @@ test("a cli-only command runs os-cfg's own action and is not in the os tool", as
   });
   assert.equal(seen.length, 1);
   assert.ok(!cliPack(STUDIO_CLI).commands.restore);
-  assert.throws(() => registerCliGroups(new Command(), [STUDIO_CLI], { actions: {} }), /cli-only: os-cfg must supply its action/u);
+  registerCliGroups(new Command(), [defineCliGroup({ namespace: "noaction", description: "X", commands: { a: { description: "Has no action", risk: "read", surface: "cli-only", reason: "only a terminal can do this" } } })], { actions: {} });
+  assert.match(leftOutCommands().find((item) => item.path === "noaction a").reason, /cli-only: os-cfg must supply its action/u);
 });
 
 test("a pack-shape command takes the same inputs on os-cfg, and an assistant-only one is not there", async () => {
@@ -430,8 +433,8 @@ test("a pack-shape command takes the same inputs on os-cfg, and an assistant-onl
   registerCliGroups(program, [group], { run() {}, resolve() {}, actions: {} });
   assert.deepEqual(program.commands[0].commands.map((c) => c.name()), ["send"]);
   assert.deepEqual(Object.keys(cliPack(group).commands).sort(), ["mine", "send"]);
-  assert.throws(() => defineCliGroup({ namespace: "x", description: "X", commands: { a: { description: "A", surface: "cli-only", risk: "read" } } }), /say why/u);
-  assert.throws(() => defineCliGroup({ namespace: "x", description: "X", commands: { a: { description: "Hold", risk: "read", rpc: "a", params: () => ({}) } }, rpcClass: "X" }), /at least 12 characters/u);
+  assert.throws(() => checkCliGroup({ namespace: "x", description: "X", commands: { a: { description: "A", surface: "cli-only", risk: "read" } } }), /say why/u);
+  assert.throws(() => checkCliGroup({ namespace: "x", description: "X", commands: { a: { description: "Hold", risk: "read", rpc: "a", params: () => ({}) } }, rpcClass: "X" }), /at least 12 characters/u);
 });
 
 test("Box settings send one explicit change and revocation stays distinct from omission", async () => {

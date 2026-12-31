@@ -18,12 +18,12 @@ const times = { startAtUtc: "2031-03-14T09:00:00.000Z", endAtUtc: "2031-03-14T10
 async function fixture(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "appmage-guest-mail-"));
   const accounts = { getAccount: () => ({ id: "acc", providerId: "google" }), getCredentials: async () => ({ accessToken: "made-up" }), storeCredentials: async () => {} };
-  const service = new UnifiedCalendarService({ broadcast() {}, getService: async () => accounts }, { baseDir: directory });
+  const service = new UnifiedCalendarService({ io: { emit() {}, on() {} }, getService: async () => accounts }, { baseDir: directory });
   const provider = accountProviderRegistry.getProvider("google");
   const urls = [];
   const answer = (kind) => async (url) => { urls.push([kind, new URL(url).searchParams.get("sendUpdates")]); return { id: "remote-1", etag: "e" }; };
-  Object.assign(provider, { _httpPost: answer("create"), _httpPatch: answer("update"), _httpDelete: answer("delete") });
-  t.after(async () => { for (const name of ["_httpPost", "_httpPatch", "_httpDelete"]) delete provider[name]; await service.storage.db.close(); await rm(directory, { recursive: true, force: true }); });
+  Object.assign(provider, { _httpPost: answer("create"), _httpPatch: answer("update"), _httpDelete: answer("delete"), _httpGet: async () => ({ id: "remote-1", etag: "e" }) });
+  t.after(async () => { for (const name of ["_httpGet", "_httpPost", "_httpPatch", "_httpDelete"]) delete provider[name]; await service.storage.db.close(); await rm(directory, { recursive: true, force: true }); });
   await service.storage.init();
   const local = await service.storage.ensureDefaultLocalCalendar();
   const online = await service.storage.createCalendar({ accountId: "acc", providerType: "google", providerCalendarId: "main", name: "Work", isVisible: true, capabilities: { create: true } });
@@ -91,7 +91,7 @@ test("whether guests are reached: never from a local calendar, always where the 
 });
 
 test("a provider that uploads events says what guests get", () => {
-  const silent = [...accountProviderRegistry._providers.values()].filter(({ instance }) => instance?.createCalendarEvent && !instance.guestNotices?.choices?.none);
+  const silent = [...accountProviderRegistry._providers.values()].filter(({ instance }) => instance?.createCalendarEvent && !instance.guestNotices?.choices?.all);
   assert.deepEqual(silent.map(({ Class }) => Class.id), []);
   assert.ok(new GoogleProvider().guestNotices.quietReachesGuests);
 });
@@ -101,7 +101,7 @@ function element() {
   const children = new Map();
   return { innerHTML: "", textContent: "", style: {}, dataset: {}, value: "", checked: false,
     querySelector(selector) { if (!children.has(selector)) children.set(selector, element()); return children.get(selector); },
-    querySelectorAll() { return []; }, appendChild() {}, remove() {}, setAttribute() {}, getAttribute() { return null; }, focus() {} };
+    querySelectorAll() { return []; }, appendChild() {}, remove() {}, setAttribute() {}, getAttribute() { return null; }, focus() {}, addEventListener() {} };
 }
 const calendars = [{ id: "local", name: "Local", providerType: "local", guestNotices: null }, { id: "work", name: "Work", providerType: "google", guestNotices: { choices: ["all", "external_only", "none"], quietReachesGuests: true } }];
 
@@ -113,7 +113,7 @@ async function editor(initial, act) {
     EventEditorModal.show(initial, { state: { calendars }, getDefaultCalendarId: () => "work", execute: async (...call) => saved.push(call) });
     const at = (id) => root.querySelector(id);
     Object.assign(at("#event-calendar"), { value: initial.calendarId || "work" });
-    at("#event-start-date").value = "2031-03-14"; at("#event-repeat").value = "none"; at("#event-reminder").value = "10";
+    at("#event-start-date").value = "2031-03-14"; at("#event-start-time").value = "09:00"; at("#event-end-time").value = "10:00"; at("#event-repeat").value = "none"; at("#event-reminder").value = "10";
     await act?.(at);
     await at("#event-editor-form").onsubmit({ preventDefault() {} });
     return { at, input: saved[0][1] };

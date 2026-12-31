@@ -1,8 +1,8 @@
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { BrowserProfileStorage } from "../BrowserProfileStorage.js";
-import { OsBrowserHistoryStore } from "../OsBrowserHistoryStore.js";
-import { BrowserFaviconCache } from "../BrowserFaviconCache.js";
-import { resolveAddressInput } from "../OsBrowserSettingsStore.js";
+import { siteOf, whenHandedOver } from "../BrowserNewTabContent.js";
+import { starterIcon } from "../BrowserStarterIcons.js";
+import { OsBrowserSettingsStore, resolveAddressInput } from "../OsBrowserSettingsStore.js";
 
 const DEFAULT_DIALS = [
   { title: "AppMage OS", url: "https://os.appmage.online" },
@@ -45,6 +45,7 @@ export class OsBrowserNewTab extends DesktopComponentBase {
     .oba-dial-item:hover { transform: translateY(-3px); background: var(--os-surface-2, rgba(255,255,255,0.08)); border-color: var(--os-border-color, rgba(255,255,255,0.12)); box-shadow: var(--os-shadow-sm, 0 4px 12px rgba(0,0,0,0.2)); color: inherit; }
     .oba-dial-icon-wrap { inline-size: 48px; block-size: 48px; border-radius: var(--os-radius-md); background: var(--os-surface-2, rgba(255,255,255,0.08)); display: grid; place-items: center; font-size: calc(var(--os-text-base) * 1.571); color: var(--os-accent, #6366f1); overflow: hidden; }
     .oba-dial-icon-img { inline-size: 28px; block-size: 28px; object-fit: contain; }
+    .oba-dial-letter { inline-size: 100%; block-size: 100%; border-radius: inherit; display: grid; place-items: center; font-weight: 600; background: hsl(var(--dial-hue) 45% 38%); color: var(--os-on-color); }
     .oba-dial-title { font-size: var(--os-text-xs); font-weight: 500; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-inline-size: 90px; }
     .oba-dial-remove { position: absolute; inset-block-start: 4px; inset-inline-end: 4px; inline-size: 18px; block-size: 18px; border-radius: 50%; background: color-mix(in srgb, var(--os-scrim-color) 60%, transparent); color: color-mix(in srgb, var(--os-on-color) 70%, transparent); display: none; place-items: center; font-size: calc(var(--os-text-base) * 0.714); border: 0; cursor: pointer; }
     .oba-dial-item:hover .oba-dial-remove { display: grid; }
@@ -59,12 +60,9 @@ export class OsBrowserNewTab extends DesktopComponentBase {
     this.bus = config.bus;
     this.tabId = config.tabId;
     const params = new URLSearchParams(window.location.search);
-    this.profileStorage = new BrowserProfileStorage({
-      profileId: params.get("browserProfileId") ?? "default",
-      incognito: params.get("incognito") === "true"
-    });
-    this.historyStore = new OsBrowserHistoryStore(this.profileStorage);
-    this.faviconCache = new BrowserFaviconCache(this.profileStorage);
+    const profileId = params.get("browserProfileId") ?? "default", incognito = params.get("incognito") === "true";
+    this.profileStorage = new BrowserProfileStorage({ profileId, incognito });
+    this.content = null; // what the window hands over (BrowserNewTabContent.js)
     this.dials = [];
     this.applyStyles("OsBrowserNewTab-style", this.constructor.styles);
   }
@@ -80,44 +78,29 @@ export class OsBrowserNewTab extends DesktopComponentBase {
   // Chrome's grid has); dismissals are remembered by origin so they don't
   // reappear the next time this page loads.
   _loadDials() {
-    const hidden = this._loadHiddenOrigins();
-    const entries = this.historyStore.get();
-    if (!entries.length) return DEFAULT_DIALS.filter(d => !hidden.has(this._extractDomain(d.url)));
-
-    const byOrigin = new Map();
-    for (const entry of entries) {
-      const domain = this._extractDomain(entry.url);
-      if (!domain || hidden.has(domain)) continue;
-      const existing = byOrigin.get(domain);
-      if (existing) {
-        existing.visitCount += entry.visitCount || 1;
-        if ((entry.lastVisitTime || 0) > existing.lastVisitTime) {
-          existing.lastVisitTime = entry.lastVisitTime;
-          existing.url = entry.url;
-          existing.favicon = entry.favicon || existing.favicon;
-        }
-      } else {
-        byOrigin.set(domain, {
-          title: domain, url: entry.url, favicon: entry.favicon || null,
-          visitCount: entry.visitCount || 1, lastVisitTime: entry.lastVisitTime || 0
-        });
-      }
-    }
-    const ranked = [...byOrigin.values()]
-      .sort((a, b) => b.visitCount - a.visitCount || b.lastVisitTime - a.lastVisitTime)
-      .slice(0, MAX_MOST_VISITED);
-    return ranked.length ? ranked : DEFAULT_DIALS.filter(d => !hidden.has(this._extractDomain(d.url)));
+    const hidden = new Set([...this._loadHiddenOrigins()].map((domain) => domain.replace(/^www\./u, "")));
+    const visible = (dials) => dials.filter((dial) => !hidden.has(siteOf(dial.url)));
+    const visited = visible(this.content?.dials ?? []);
+    return visited.length ? visited.slice(0, MAX_MOST_VISITED) : visible(DEFAULT_DIALS);
   }
 
   /**
-   * A tile's icon comes only from this profile's own store: the icon cache, else the icon its
-   * history entry kept. Never an icon service on the internet (that told a third party every
-   * site in Most Visited, and showed nothing offline). No stored icon: the globe glyph.
+   * A tile's icon comes only from this profile's own store, else it is the one the app brings for
+   * the sites it offers itself. Never an icon service on the internet (that told a third party every
+   * site in Most Visited, and showed nothing offline). No icon at all: the site's first letter.
    */
   _dialIcon(dial) {
-    const cached = this.faviconCache?.get(dial?.url);
-    if (cached) return cached;
-    return BrowserFaviconCache.accepts(dial?.favicon) ? dial.favicon : null;
+    return dial.icon || starterIcon(dial.url);
+  }
+
+  /** The first letter of the site on a colour that is always the same for it; a globe when its name has none we can show. */
+  _letterTile(domain) {
+    const name = domain.replace(/^www\./u, ""), letter = name.startsWith("xn--") ? "" : name.match(/[\p{L}\p{N}]/u)?.[0];
+    if (!letter) return this.el("i", "bi bi-globe");
+    const tile = this.el("span", "oba-dial-letter", { name: letter.toLocaleUpperCase() });
+    tile.setAttribute("aria-hidden", "true");
+    tile.style.setProperty("--dial-hue", String([...name].reduce((sum, one) => (sum * 31 + one.codePointAt(0)) % 360, 7)));
+    return tile;
   }
 
   _loadHiddenOrigins() {
@@ -177,7 +160,10 @@ export class OsBrowserNewTab extends DesktopComponentBase {
     this.grid = this.el("div", "oba-newtab-grid");
     this._onVisible = () => this._showDials(document.hidden);
     document.addEventListener("visibilitychange", this._onVisible);
-    this._onVisible();
+    // Again each time: a site's icon can arrive, or the history be deleted, while this page is open.
+    this._stopContent = whenHandedOver((content) => { this.content = content; this._shown = false; this._showDials(document.hidden); });
+    // Empty for a moment rather than other sites first.
+    this._contentWait = setTimeout(() => { this.content ??= {}; this._showDials(document.hidden); }, 1500);
 
     // Privacy footer
     this.footer = this.el("div", "oba-newtab-footer");
@@ -188,7 +174,7 @@ export class OsBrowserNewTab extends DesktopComponentBase {
   }
 
   _showDials(hidden) {
-    if (hidden || this._shown) return;
+    if (hidden || this._shown || !this.content) return;
     this._shown = true;
     this.dials = this._loadDials();
     this._renderGrid();
@@ -196,6 +182,8 @@ export class OsBrowserNewTab extends DesktopComponentBase {
 
   destroy() {
     document.removeEventListener("visibilitychange", this._onVisible);
+    this._stopContent?.();
+    clearTimeout(this._contentWait);
     super.destroy();
   }
 
@@ -228,14 +216,14 @@ export class OsBrowserNewTab extends DesktopComponentBase {
         img.src = faviconUrl;
         img.alt = "";
         img.onerror = () => {
-          img.replaceWith(this.el("i", "bi bi-globe"));
+          img.replaceWith(this._letterTile(domain));
         };
         iconWrap.appendChild(img);
       } else {
-        iconWrap.innerHTML = `<i class="bi bi-globe"></i>`;
+        iconWrap.append(this._letterTile(domain));
       }
 
-      const dialTitle = this.el("span", "oba-dial-title", dial.title);
+      const dialTitle = this.el("span", "oba-dial-title", { name: dial.title });
 
       const removeBtn = this.el("button", "oba-dial-remove");
       removeBtn.type = "button";
@@ -287,7 +275,7 @@ export class OsBrowserNewTab extends DesktopComponentBase {
   }
 
   _parseUrlOrSearch(input) {
-    return resolveAddressInput(input, "https://duckduckgo.com/?q=");
+    return resolveAddressInput(input, this.content?.search ?? OsBrowserSettingsStore.engineOf(OsBrowserSettingsStore.DEFAULTS).url);
   }
 
 }

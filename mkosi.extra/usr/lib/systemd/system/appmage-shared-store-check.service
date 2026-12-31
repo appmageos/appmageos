@@ -5,6 +5,7 @@ After=systemd-tmpfiles-setup.service multi-user.target
 
 [Service]
 Type=exec
+# runs-as-root: reads root's shared store once; takes no requests
 ExecStart=/usr/lib/appmage/appmage-shared-store-check
 Nice=19
 CPUSchedulingPolicy=idle

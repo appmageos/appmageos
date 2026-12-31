@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { seekKey } from "../src/client/preview/SeekKeys.js";
+import { OsStudioApp } from "../src/client/components/OsStudioApp.js";
 
 const at = { t: 30, from: 0, to: 100, scenes: [{ start: 0, end: 20 }, { start: 20, end: 50 }, { start: 50, end: 100 }] };
 const k = (key, mods = {}) => seekKey({ key, ...mods }, at);
@@ -37,6 +38,20 @@ describe("preview seek keys", () => {
     const page = await readFile(new URL("../src/client/preview/PreviewPage.js", import.meta.url), "utf8");
     const chrome = await readFile(new URL("../src/client/preview/PreviewChrome.js", import.meta.url), "utf8");
     expect(page).toMatch(/seekKey\(e, \{ t: engine\.clock\.time\(\)/);
-    expect(chrome).toMatch(/const move = seekKey\(e,/);
+    expect(chrome).toMatch(/const move = seekKey\(e, \{ t: this\.engine\?\.clock\?\.time\(\)/);
+  });
+  test("Shift+→ pressed twice before the first picture is there goes two seconds on", () => {
+    const keys = new Map(), app = Object.create(OsStudioApp.prototype);
+    let asked = 0; // the engine's clock is at the time asked for; `t` stays at the picture on the screen
+    Object.defineProperties(app, {
+      seekPreview: { value: async ({ t }) => { asked = t; } }, t: { value: key => key }, log: { value: { warn() {}, debug() {} } },
+      registerHotkey: { value: (name, _combo, _label, run) => { keys.set(name, run); return () => {}; } },
+      sessions: { value: new Map([["trip", { preview: { t: 0, clock: { time: () => asked, playing: false } } }]]) }, shownId: { value: "trip" },
+    });
+    app.registerPreviewKeys();
+    keys.get("preview-fwd-1s")(); keys.get("preview-fwd-1s")();
+    expect(asked).toBe(2);
+    keys.get("preview-back-1s")();
+    expect(asked).toBe(1);
   });
 });

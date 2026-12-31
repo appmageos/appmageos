@@ -2,8 +2,8 @@
 title: Applications, Boxes and System Extensions
 description: Safe discovery and management of apps, repositories, immutable extensions, and compatibility runtimes.
 guide: developer
-version: 0.3.0
-last_updated: 2026-12-15
+version: 0.3.1
+last_updated: 2026-12-24
 maturity: preview
 topic_id: agent.software
 token_budget: 1000
@@ -17,6 +17,10 @@ Read the provider's current plan and explain the destination and access before
 changing software. Repository changes require an explicit request. When find
 or [Named here] shows a name as already installed (on this computer or from a
 provider), say so and plan no Box install unless a second copy is asked for.
+
+A search, browse or plan answer can carry a `notice` (Steam and Heroic do). Tell
+the person what it says before you install. Never promise that a certain game
+runs. Signing in, buying and accepting terms are the person's own steps.
 
 Android and Windows through Wine use per-user Boxes in Machines. App Center
 can create a default Box during installation. Curated command-line tools run

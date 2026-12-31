@@ -49,10 +49,12 @@ pub const RTC_GUARD_SCRIPT: &str = r#"(() => {
 
 /// Injected into every frame, in the Browser's private script world (pages cannot see it).
 /// Pauses playing silent media when the page is hidden and resumes it when shown, and records
-/// controls a person typed into, so a discard never loses unsaved input.
+/// controls a person typed into or had filled in by the Assistant, so nothing unsaved is lost unasked.
 pub const TAB_LIFECYCLE_SCRIPT: &str = r#"(() => {
   // One bit per document, never a URL, form value or identifier supplied by the page.
   const report = () => window.webkit?.messageHandlers?.retain_tab?.postMessage(true);
+  // Somebody typed here: the chrome then tells the session there may be something to ask about.
+  const typed = () => window.webkit?.messageHandlers?.tab_edited?.postMessage(true);
   const retain = () => {
     if (window.__appmageKeepDocument) return;
     window.__appmageKeepDocument = true;
@@ -60,6 +62,7 @@ pub const TAB_LIFECYCLE_SCRIPT: &str = r#"(() => {
   };
   window.addEventListener("pageshow", event => {
     if (event.persisted && window.__appmageKeepDocument) report();
+    if (event.persisted && edited.length) typed();
   });
   document.addEventListener("appmage-retain-peer", retain, true);
   const pausedWhileHidden = new Set();
@@ -76,13 +79,17 @@ pub const TAB_LIFECYCLE_SCRIPT: &str = r#"(() => {
   });
   const edited = [];
   window.__appmageEdited = edited;
-  document.addEventListener("input", (event) => {
-    const el = event.composedPath ? event.composedPath()[0] : event.target;
-    if (!event.isTrusted || !el || edited.some((r) => r.deref() === el)) return;
+  // Also called by the page control when the Assistant fills in a field for the person (BrowserPageControl.js).
+  const record = window.__appmageTyped = (el) => {
+    if (!el || edited.some((r) => r.deref() === el)) return;
     // Only the top frame and frames reachable from it can be probed at discard time.
     try { void window.top.document; } catch { retain(); }
+    if (!edited.length) typed();
     edited.push(new WeakRef(el));
     if (edited.length > 64) { retain(); edited.shift(); }
+  };
+  document.addEventListener("input", (event) => {
+    if (event.isTrusted) record(event.composedPath ? event.composedPath()[0] : event.target);
   }, true);
   // A submit event can be cancelled or fail. Only navigation resets the record.
 })();"#;
@@ -121,6 +128,34 @@ pub const DISCARD_PROBE_SCRIPT: &str = r#"(() => {
     return false;
   };
   return JSON.stringify({ dirty: dirtyIn(window), x: Math.round(window.scrollX), y: Math.round(window.scrollY) });
+})()"#;
+
+/// Evaluated in the tab's top frame (private world) before the person's tab or window closes: true
+/// when closing would lose writing worth a question. As in GNOME Web, one short single-line field
+/// (a search, a filter) is not; a text area, a rich-text area, two filled fields or one long one is.
+/// Unlike the discard probe, what it cannot see is no reason to ask.
+pub const TYPED_TEXT_SCRIPT: &str = r#"(() => {
+  const lines = [];
+  const search = (el) => el.type === "search" || /^(combobox|searchbox)$/.test(el.getAttribute("role") || "") || Boolean(el.closest("[role=search], search"));
+  const writing = (win) => {
+    let record;
+    try { void win.document; record = win.__appmageEdited; } catch { return false; }
+    for (const ref of Array.isArray(record) ? record : []) {
+      const el = ref.deref();
+      if (!el || !el.isConnected) continue;
+      if (el.isContentEditable) { if ((el.textContent || "").trim()) return true; continue; }
+      const tag = (el.tagName || "").toLowerCase();
+      const text = String(el.value || "").trim();
+      if (!text || el.value === el.defaultValue || search(el)) continue;
+      if (tag === "textarea") return true;
+      if (tag === "input" && /^(text|email|tel|url|number)$/.test(el.type)) lines.push(text);
+    }
+    for (let i = 0; i < win.frames.length; i++) {
+      try { if (writing(win.frames[i])) return true; } catch {}
+    }
+    return false;
+  };
+  return writing(window) || lines.length > 1 || lines.some((text) => text.length > 50);
 })()"#;
 
 /// Capture state of a tab, as WebKit reports it.

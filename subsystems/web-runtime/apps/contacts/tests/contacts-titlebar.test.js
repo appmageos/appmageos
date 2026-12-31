@@ -50,6 +50,24 @@ test("Contacts' title bar fits at 1200 and 400 px, in both directions", { skip: 
     const rtl = await measureTitlebar(chrome, component.titlebarSpec(), { appName: "Contacts", widths: [400], dir: "rtl", stills, name: "contacts" });
     for (const [width, result] of [...Object.entries(ltr), ["400-rtl", rtl[400]]]) assert.deepEqual(layoutProblems(result, parseInt(width, 10)), [], `${width}: ${JSON.stringify(result)}`);
     assert.deepEqual(ltr[1200].steps, []);
+    // LIVE-27, and the longest translation of each label.
+    const words = await Promise.all(["en", "es", "ar", "ta", "hi"].map(async (lang) => JSON.parse(await readFile(new URL(`../../system-ui-server/src/client/i18n/${lang}.json`, import.meta.url), "utf8"))));
+    const longest = (label) => words.map((dictionary) => dictionary[label] || label).sort((a, b) => b.length - a.length)[0];
+    const spec = component.titlebarSpec();
+    for (const item of spec.trailing) item.label = longest(item.label);
+    for (const dir of ["ltr", "rtl"]) {
+      const long = await measureTitlebar(chrome, spec, { appName: "Contacts", widths: [700, 1100, 1300], dir });
+      for (const [width, result] of Object.entries(long)) {
+        assert.deepEqual(layoutProblems(result, Number(width)), [], `${width} ${dir}: ${JSON.stringify(result)}`);
+        // At 700 px a long label has no room beside a search field one can still read, so New Contact may
+        // become its icon there (the title then may shrink). Nothing else gives way, and every control stays.
+        const allowed = width === "700" ? ["label:contacts.editor.open", "title"] : [];
+        assert.deepEqual(result.steps.filter((step) => !allowed.includes(step)), [], `everything stays in the bar at ${width} px, ${dir}`);
+        assert.ok(result.search >= 140 && result.title > 0, `search field and title are there at ${width} px, ${dir}: ${JSON.stringify(result)}`);
+        for (const id of ["contacts.sync.now", "contacts.editor.open"]) assert.ok(result.commands.includes(id), `${id} at ${width} px, ${dir}`);
+        for (const item of spec.trailing) assert.ok(result.shown.includes(item.label), `${item.label} is seen at ${width} px, ${dir}: ${result.shown}`);
+      }
+    }
     assert.ok(ltr[400].searchIcon > 0 && !ltr[400].search, `at 400 px the search is an icon (${ltr[400].steps})`);
   } finally { destroyContactsComponent(component); }
 });

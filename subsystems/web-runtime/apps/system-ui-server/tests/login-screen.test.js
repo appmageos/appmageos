@@ -89,6 +89,28 @@ test("a saved picture goes to Root1, and only the login screen's own session rot
   const own = wallpapers(t, pc.store(true), rotating);
   await own.setupTimerForTarget("login");
   assert.deepEqual(Object.keys(own.timers), ["login"]);
+  const waiting = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+  const one = waiting();
+  await Promise.all([own.setupTimerForTarget("login"), own.setupTimerForTarget("login")]);
+  assert.equal(waiting(), one, "two setups at once leave one timer: another would rotate the picture twice and never stop");
   await own.rotateWallpaperForTarget("login", undefined, true);
   assert.equal(await readFile(path.join(pc.dir, "wallpaper", "current-login-wallpaper.jpg"), "utf8"), "PICTURE");
+});
+
+test("a picture chosen for the login screen during a rotation's download stays", async (t) => {
+  const pc = await computer(t), realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const state = { config: { type: "dynamic", dynamicConfig: { source: "picsum" } }, resolved: "/assets/current-login-wallpaper.jpg", lastRotated: Date.now() };
+  const own = wallpapers(t, pc.store(true), state);
+  let release, asked;
+  const held = new Promise((resolve) => { release = resolve; }), begun = new Promise((resolve) => { asked = resolve; });
+  globalThis.fetch = async () => { asked(); await held; return new Response("ROTATED", { status: 200, headers: { "content-type": "image/jpeg" } }); };
+  const rotation = own.rotateWallpaperForTarget("login", undefined, true);
+  await begun;
+  await own.saveBackgroundSettings("login", { type: "image", value: path.join(pc.dir, "mine.png") }, null);
+  release();
+  await rotation;
+  assert.equal(await readFile(path.join(pc.dir, "wallpaper", "current-login-wallpaper.jpg"), "utf8"), "PICTURE");
+  assert.equal(JSON.parse(await readFile(path.join(pc.dir, "wallpaper", "wallpaper-state.json"), "utf8")).config.type, "image");
+  assert.deepEqual(await readdir(path.join(pc.dir, "work")), [], "nothing is left behind");
 });

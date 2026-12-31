@@ -10,12 +10,17 @@ appmage-locale token. The text comes from the one set of i18n dictionaries
     scripts/generate-initrd-unlock-strings.py           # write
     scripts/generate-initrd-unlock-strings.py --check   # fail when stale
 
-Output: one line per language and string, `<lang>\\t<id>\\t<text>`, read by
-appmage-initrd-var-unlock with bash alone (no JSON parser in the initrd).
+Output: `<lang>\\t<id>\\t<text>` lines, read by appmage-initrd-var-unlock with
+bash alone (no JSON parser in the initrd). A text that doesn't fit into one
+Plymouth message has several lines with the same id, shown in turn: Plymouth
+refuses a message of more than 255 bytes, and draws nothing of a line that is
+wider than the screen. A line break inside a message is written as `\\n`.
 """
 import json
 import pathlib
+import re
 import sys
+import textwrap
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 I18N = ROOT / "subsystems/web-runtime/apps/system-ui-server/src/client/i18n"
@@ -24,11 +29,39 @@ LANGUAGES = ("en", "es", "ar", "hi", "ta")
 STRINGS = (
     ("title", "Enter this computer's recovery key"),
     ("help", "The drive didn't unlock by itself. This can happen after a firmware update or a repair. "
-             "The key is 64 letters and numbers in 8 groups."),
+             "The key is 64 letters and numbers in 8 groups. The keyboard here is always English (US)."),
+    ("slow", "This computer's security chip didn't answer in time. Restarting the computer may help. "
+             "The key is 64 letters and numbers in 8 groups. The keyboard here is always English (US)."),
     ("wrong", "That key didn't work. Check it and try again."),
     ("replaced", "The encrypted storage of this computer is missing or was replaced, so startup stopped. "
                  "Turn the computer off and check its drive, or start it from AppMageOS installation media."),
 )
+PAGE_BYTES = 250   # Plymouth's limit is 255
+PAGE_LINES = 2     # tests/test_disk_protection.py PlymouthPromptLayout: room between prompt and logo
+LINE_CHARS = 80
+
+
+def pages(text):
+    """The text as Plymouth messages. A sentence that doesn't fit into the rest of a message starts the next one."""
+    def fits(lines):
+        return len(lines) <= PAGE_LINES and len("\n".join(lines).encode()) <= PAGE_BYTES
+
+    result = []
+    for sentence in re.split(r"(?<=[.।؟?!]) (?!UU)", text):
+        lines = textwrap.wrap(sentence, LINE_CHARS, break_long_words=False, break_on_hyphens=False)
+        if result and fits(result[-1] + lines):
+            result[-1] += lines
+            continue
+        page = []
+        for line in lines:
+            if page and not fits(page + [line]):
+                result.append(page)
+                page = []
+            page.append(line)
+        result.append(page)
+    if not all(map(fits, result)):
+        raise SystemExit(f"doesn't fit into Plymouth messages: {text}")
+    return ["\n".join(page) for page in result]
 
 
 def render():
@@ -41,7 +74,8 @@ def render():
                 raise SystemExit(f"{language}.json has no translation for: {source}")
             if "\t" in text or "\n" in text:
                 raise SystemExit(f"{language}.json: a tab or newline in: {source}")
-            lines.append(f"{language}\t{string_id}\t{text}")
+            for page in pages(text):
+                lines.append(f"{language}\t{string_id}\t" + page.replace("\n", "\\n"))
     return "\n".join(lines) + "\n"
 
 

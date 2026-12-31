@@ -13,7 +13,7 @@ function fakeDom(t) {
   const old = globalThis.document;
   const element = () => ({ addEventListener() {}, focus() {}, remove() {}, setAttribute() {}, appendChild() {}, disabled: false, checked: false });
   let html = "";
-  const root = {
+  const root = { addEventListener() {},
     set innerHTML(value) { html = value; }, get innerHTML() { return html; },
     querySelector: sel => (sel === '[data-act="save"]' && !html.includes('data-act="save"')) ? null
       : sel === '[data-act="cancel"]' && !html.includes('data-act="cancel"') ? null : element(),

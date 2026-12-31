@@ -4,11 +4,17 @@ import json
 import logging
 import os
 import pathlib
-import pwd
 import re
+import subprocess
+import sys
 import tempfile
+import time
+import types
 
+import appmage_modes
 import dbus
+
+from . import administrators, owner_identity
 
 LOG = logging.getLogger("appmage-dbus-server.system-config")
 
@@ -74,9 +80,8 @@ def resolve_portal_url():
 
 def _open_folder(folder):
     """The folder of these files. Other accounts pass through it: the sign-in screen reads its display scale there,
-    every session the policy of this computer. Root1's umask (0077) would close it; each file has its own mode."""
-    folder.mkdir(parents=True, exist_ok=True)
-    os.chmod(folder, 0o755)
+    every session the policy of this computer. Each file has its own mode."""
+    appmage_modes.folder(folder, 0o755)
 
 
 def _write_autologin(record):
@@ -124,6 +129,39 @@ def drop_autologin(username, run):
     return record
 
 
+def allow_autologin(username):
+    """Refuse automatic login for an account that could not be signed in at startup; the computer would start without
+    a desktop for it. homed opens a home folder only with the person's password, whatever its storage, and nobody types
+    one then (systemd's pam_systemd_home and homework.c)."""
+    try:
+        homed = owner_identity.homed_record(username) is not None
+        allowed = homed or any(user.pw_name == username for user in administrators.classic_can_sign_in(time.time()))
+    except (owner_identity.IdentityUnavailable, OSError):
+        raise dbus.exceptions.DBusException(
+            "This computer could not check that account. Automatic login was not changed. Try again in a moment.",
+            name="org.appmage.Root1.Error.OperationFailed") from None
+    if homed:
+        raise dbus.exceptions.DBusException(
+            "This account's home folder opens only with its password, so it can't log in automatically.",
+            name="org.appmage.Root1.Error.AutologinNeedsPassword")
+    if not allowed:
+        raise dbus.exceptions.DBusException(
+            "There is no account of that name that is allowed to sign in, so it can't log in automatically.",
+            name="org.appmage.Root1.Error.AutologinNotAllowed")
+
+
+def cli_autologin(raw_config):
+    """`os-cfg autologin enable|disable` (root only, the configuration on stdin): the same change with the same rules."""
+    def run(args, timeout):
+        subprocess.run(args, timeout=timeout, check=True)
+    try:
+        SystemConfigurationOperations(types.SimpleNamespace(run_command=run)).configure_autologin(raw_config, None)
+        return 0
+    except dbus.exceptions.DBusException as error:
+        sys.stderr.write(f"{error.get_dbus_message()}\n")
+        return 1
+
+
 class SystemConfigurationOperations:
     def __init__(self, service):
         self.service = service
@@ -145,18 +183,7 @@ class SystemConfigurationOperations:
         record = {"schemaVersion": 1, "enabled": enabled}
         if enabled:
             username = str(config.get("username") or "")
-            try:
-                user = pwd.getpwnam(username)
-            except KeyError:
-                raise dbus.exceptions.DBusException(
-                    "Autologin user does not exist.",
-                    name="org.appmage.Root1.Error.InvalidArgument",
-                )
-            if pathlib.Path(user.pw_shell).name in {"nologin", "false"}:
-                raise dbus.exceptions.DBusException(
-                    "Autologin requires a regular login user.",
-                    name="org.appmage.Root1.Error.InvalidArgument",
-                )
+            allow_autologin(username)
             record["username"] = username
         _write_autologin(record)
         self.service.run_command(["/usr/lib/appmage/appmage-etc-sync"], timeout=60)

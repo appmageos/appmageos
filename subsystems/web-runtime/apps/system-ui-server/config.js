@@ -245,6 +245,7 @@ export default {
     SecurityService: { enabled: true },
     StorageAccountService: { enabled: true },
     DiskService: { enabled: true },
+    RemovableMediaService: { enabled: true },
     SystemMetricsService: { enabled: true },
     SubsystemService: {
       enabled: true

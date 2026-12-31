@@ -20,13 +20,22 @@ test("each answer has its own words, and none shows the system's text", () => {
 test("the wait follows the clock, so a suspend in between does not make it longer", () => {
   let now = 0, next = null;
   const seen = [];
-  const stop = countDown(15, { onTick: (left) => seen.push(left), onEnd: () => seen.push("end"), now: () => now, setTimer: (fn) => { next = fn; return 1; }, clearTimer: () => { next = null; } });
+  const stop = countDown(15, { onTick: (left) => seen.push(left), onEnd: () => seen.push("end"), now: () => now, elapsed: () => 0, setTimer: (fn) => { next = fn; return 1; }, clearTimer: () => { next = null; } });
   now = 1000; next();
   now = 60_000; next();
   assert.deepEqual(seen, [15, 14, "end"]);
   stop();
-  countDown(5, { onTick: () => {}, onEnd: () => {}, now: () => now, setTimer: (fn) => { next = fn; return 1; }, clearTimer: () => { next = null; } })();
+  countDown(5, { onTick: () => {}, onEnd: () => {}, now: () => now, elapsed: () => 0, setTimer: (fn) => { next = fn; return 1; }, clearTimer: () => { next = null; } })();
   assert.equal(next, null);
+});
+
+test("a clock set back a year does not keep the field closed", () => {
+  let now = 0, page = 0, next = null;
+  const seen = [];
+  countDown(15, { onTick: (left) => seen.push(left), onEnd: () => seen.push("end"), now: () => now, elapsed: () => page, setTimer: (fn) => { next = fn; return 1; }, clearTimer: () => {} });
+  now = -365 * 24 * 3600_000; page = 1000; next();
+  now += 14_000; page = 15_000; next();
+  assert.deepEqual(seen, [15, 14, "end"]);
 });
 
 test("the lock screen gives the field back after a failure, whatever it was", async () => {

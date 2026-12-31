@@ -11,14 +11,18 @@ import { TranslationManager } from "./TranslationManager.js";
 import { PWAPlatform } from "./PWAPlatform.js";
 import { PushManager } from "./PushManager.js"; 
 import { ReactiveDataStore } from "./ReactiveDataStore.js";
-import { PermissionsAPI } from "./PermissionsAPI.js";
 import { HotkeyManager } from "./HotkeyManager.js";
 import { AppearanceManager } from "./AppearanceManager.js";
 import { installImagePaintFix } from "./ImagePaintFix.js";
 import { installRemoteImages } from "./RemoteImages.js";
 import { loadSanitizer } from "./Security.js";
+import { installDateFields } from "./DateFields.js";
+import { installEditMenu } from "./EditMenu.js";
+import { installMenuKey } from "./MenuKey.js";
 import { installFocusModality } from "./FocusModality.js";
+import { installTextDirection } from "./TextDirection.js";
 import { installScriptDialogGuard } from "./ScriptDialogGuard.js";
+import { installLatinShortcutKeys } from "./LatinShortcutKeys.js";
 import { ExperienceRuntimeBridge } from "./ExperienceRuntimeBridge.js";
 import { receiveLaunchIntent } from "./LaunchParameters.js";
 
@@ -78,7 +82,6 @@ export class ApplicationClient {
     window.__appmageTranslate = (key) => this.tx.t(key);
     this.platform = null;
     this.pushManager = null;
-    this.permissions = new PermissionsAPI({ appClient: this });
     this.rds = null;
     this.hotkeys = new HotkeyManager({ appClient: this });
     this.appearance = new AppearanceManager({ appClient: this });
@@ -92,6 +95,16 @@ export class ApplicationClient {
     }
     // A focus ring only after keyboard use, never after a click or a script's focus().
     if (typeof document !== "undefined") installFocusModality(document);
+    // The right-click menu of every text field; before any listener of the page.
+    if (typeof window !== "undefined") installEditMenu(window);
+    // A date can be typed after a click into its field.
+    if (typeof window !== "undefined") installDateFields(window);
+    // The Menu key and Shift+F10 for every other right-click menu.
+    if (typeof window !== "undefined") installMenuKey(window);
+    // Left-to-right texts keep their order in a right-to-left interface.
+    if (typeof window !== "undefined") installTextDirection(window);
+    // Shortcuts in a layout without a-z; before any listener of the page.
+    if (typeof window !== "undefined") installLatinShortcutKeys(window, () => this.rpcClient?.call("OSConfigurationRpc.getActiveKeyboard", {}));
     if (typeof window !== "undefined") {
       // Our pages' alert/confirm/prompt never reach WebKit's stock GTK dialog unseen.
       installScriptDialogGuard(window, { logger: new Logger("ScriptDialogGuard") });
@@ -155,12 +168,6 @@ export class ApplicationClient {
 
 
     this.events = new EventManager(this.socket);
-
-    this.events.local.on("USER_LOGGED_IN", () => {
-      this.onReady(() => {
-        this.permissions.promptFirstTimePermissions().catch(() => {});
-      });
-    });
 
     if (this.config.session?.enabled) {
       this.sessionTokenHandler = new SessionTokenHandler(
@@ -264,11 +271,6 @@ export class ApplicationClient {
     this._initialized = true;
     this.events.fireLocal("ALL_MODULES_INITIALIZED");
     window.uiProgressManager?.hide?.();
-
-    // Cold boot check: if the user is already logged in, check permissions after initialization completes
-    if (this.isLoggedIn()) {
-      this.permissions.promptFirstTimePermissions().catch(() => {});
-    }
 
   }
 

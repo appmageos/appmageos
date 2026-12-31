@@ -10,6 +10,9 @@
 // Confirmed live 2026-08-26 ("no progress when clearing") that closing
 // immediately on click gave no feedback at all, indistinguishable from a
 // dialog that silently did nothing.
+/** Said by this panel, or by the app when the panel is gone. */
+export const CLEAR_FAILED = "Some of this data could not be deleted and may still be on this computer. Try again.";
+
 export class ClearDataPanel {
   constructor(host) {
     this.host = host;
@@ -49,6 +52,12 @@ export class ClearDataPanel {
     }
 
     host.container.append(renderHeader());
+    const failed = props.failed;
+    if (failed) {
+      const message = host.el("div", "obtp-failed", host.t(CLEAR_FAILED));
+      message.setAttribute("role", "alert");
+      host.container.append(message);
+    }
 
     const rangeRow = host.el("div", "obtp-row");
     rangeRow.style.padding = "4px 8px 10px";
@@ -62,7 +71,7 @@ export class ClearDataPanel {
     ]) {
       const opt = host.el("option", "", label);
       opt.value = value;
-      if (value === "all") opt.selected = true;
+      if (value === (failed?.timeRange || "all")) opt.selected = true;
       rangeSelect.append(opt);
     }
     rangeRow.append(rangeSelect);
@@ -74,6 +83,7 @@ export class ClearDataPanel {
       { type: "cache", label: host.t("Cached images and files"), checked: true },
       { type: "storage", label: host.t("Local and session storage") }
     ];
+    if (failed?.types) for (const check of checks) check.checked = failed.types.includes(check.type);
     const inputs = [];
     for (const check of checks) {
       const row = host.el("label", "obtp-check-row");
@@ -92,13 +102,18 @@ export class ClearDataPanel {
 
     const actions = host.el("div", "obtp-actions");
     const cancelBtn = host.button("obtp-btn", host.t("Cancel"), () => host.finish("cancel"));
+    const chosen = () => inputs.filter(i => i.input.checked && !i.input.disabled).map(i => i.type);
     const deleteBtn = host.button("obtp-btn obtp-btn-primary", host.t("Delete data"), () => {
-      const types = inputs.filter(i => i.input.checked && !i.input.disabled).map(i => i.type);
+      const types = chosen();
       this.clearing = true;
       host._renderProps({ kind: "clear-data" });
       requestAnimationFrame(() => host._place(host.request));
       host.interact("clear", { timeRange: rangeSelect.value, types });
     });
+    // Nothing chosen: nothing would be deleted, so it can't say it was.
+    const sync = () => { deleteBtn.disabled = !chosen().length; };
+    for (const { input } of inputs) input.addEventListener("change", sync);
+    sync();
     deleteBtn.style.background = "var(--bs-danger, #ef4444) !important";
     deleteBtn.style.borderColor = "var(--bs-danger, #ef4444) !important";
 

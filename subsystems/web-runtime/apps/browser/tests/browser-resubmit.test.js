@@ -11,7 +11,7 @@ const ask = async ({ active = "tab", result, fail, move = false }) => {
     async _openBrowserPanel(kind, options) {
       assert.equal(kind, "resubmit");
       assert.equal(options.anchorEl, anchor);
-      assert.equal(options.keyboard, "on-demand");
+      assert.equal(options.keyboard, "exclusive", "Enter answers the question, not the page");
       assert.equal(options.dismissOnOutsideClick, true);
       assert.deepEqual(options.props, { origin: "https://example.org" });
       if (move) this.activeTabId = "other";

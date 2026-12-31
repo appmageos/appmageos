@@ -11,5 +11,6 @@ test("a plain launch opens a new chat unless the last conversation is busy", () 
   assert.equal(launchThread({ lastThreadId: "t-old", last, lastStatus: { status: "generating" } }, fresh), "t-old");
   assert.equal(launchThread({ lastThreadId: "t-old", last, lastStatus: { status: "pendingApproval" } }, fresh), "t-old");
   assert.equal(launchThread({ lastThreadId: "t-old", last: { ...last, archived: true }, lastStatus: { status: "generating" } }, fresh), "t-new");
+  assert.equal(launchThread({ lastThreadId: "t-old", last: { ...last, draft: "Dear" }, lastStatus: { status: "idle" } }, fresh), "t-old", "something is written there and not sent");
   assert.equal(launchThread({}, fresh), "t-new");
 });

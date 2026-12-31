@@ -12,6 +12,7 @@
 import crypto from "node:crypto";
 import { siteOf } from "./SiteMatch.js";
 import { isTypedRef, typedValue, typedValues } from "./TypedSecrets.js";
+import { randomPassword } from "../../../client/core/RandomPassword.js";
 
 export const MASK = "••••";
 const MIN_REDACT_LENGTH = 6; // shorter keyring values ("admin", "1234") would mangle ordinary text
@@ -354,6 +355,9 @@ export class AgentSecrets {
   /** Whether this conversation created the secret (secret_generate): using it asks nothing more. */
   createdIn(threadId, name) { return this.createdByThread.get(threadId)?.has(String(name ?? "").trim().toLowerCase()) === true; }
 
+  /** Using them asks again. The values used stay known: a program that still runs may print one, and it is hidden. */
+  forgetCreated(threadId) { this.createdByThread.delete(threadId); }
+
   forget(threadId) { this.usedByThread.delete(threadId); this.createdByThread.delete(threadId); }
 }
 
@@ -392,16 +396,4 @@ function writtenForms(value) {
 function kindOf(item) {
   const a = item?.attributes || {};
   return String(a.type || a.kind || (a.url || a.origin ? "website login" : "password"));
-}
-
-function randomPassword(length, symbols) {
-  const alphabet = `ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789${symbols ? "-_.:!@#%+=" : ""}`;
-  let out = "";
-  while (out.length < length) {
-    for (const byte of crypto.randomBytes(length * 2)) {
-      if (byte < 256 - (256 % alphabet.length)) out += alphabet[byte % alphabet.length];
-      if (out.length === length) break;
-    }
-  }
-  return out;
 }

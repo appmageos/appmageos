@@ -31,6 +31,8 @@ Read [`README.md`](README.md) and
 [Build AppMageOS from Source](project/docs/developer/building/build-from-source.md).
 In short:
 
+- On AppMageOS, work in the development container: `./scripts/dev-container.sh`
+  (guide: `project/docs/developer/building/develop-on-appmageos.md`).
 - Run `./scripts/bootstrap.sh` once (x86_64 Ubuntu 24.04+/Debian 13+,
   Fedora 41+ or Arch; about 60 GB free disk, 8 GB RAM). It installs the host
   tools (a container engine, `just`, QEMU/KVM, Node.js 22+, Bun, mkosi) and
@@ -47,6 +49,12 @@ In short:
   commands, run `just agent-catalogue` first and commit the result.
 - Also run the tests for the area you changed. `just --list | grep test` shows
   the test recipes. Native code is built and tested in the Docker builder image.
+- Start Bun's tests with `bun test --isolate`. Without it all files share one
+  global object, and a `window` that one file puts in place breaks the next.
+- Tests get a temporary home folder and never touch yours. Run `bun test` in the
+  app's own folder, and see
+  [Testing and Validation](project/docs/developer/testing/testing-and-validation.md)
+  before you add another way to start tests.
 
 [`AGENTS.md`](AGENTS.md) has the full rules for working in this repository.
 They apply to people and AI tools alike.

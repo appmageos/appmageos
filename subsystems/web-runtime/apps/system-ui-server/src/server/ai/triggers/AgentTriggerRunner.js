@@ -3,6 +3,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import { AgentMonitor } from "./AgentMonitor.js";
 import { isOneTime, countdownLabel } from "./Countdowns.js";
+import { wakesIn } from "../permissions/OtherConversation.js";
 
 const execFileAsync = promisify(execFile);
 const SWEEP_INTERVAL_MS = 5000;
@@ -58,6 +59,7 @@ export class AgentTriggerRunner {
     await this._resyncFileWatchers();
     await this._resyncEventListeners();
     await this._resyncMonitors();
+    this._sweepWhenDue(await this.store.list());
   }
 
   async _resyncMonitors() {
@@ -95,6 +97,8 @@ export class AgentTriggerRunner {
     for (const monitor of this._monitors.values()) monitor.stop().catch(() => {});
     this._monitors.clear();
     if (this._sweepTimer) clearInterval(this._sweepTimer);
+    this._sweepTimer = null;
+    clearTimeout(this._dueTimer);
     for (const watcher of this._fileWatchers.values()) watcher.close();
     this._fileWatchers.clear();
     for (const [eventName, handler] of this._eventListeners) this.appServer.io?.off?.(eventName, handler);
@@ -155,7 +159,21 @@ export class AgentTriggerRunner {
     }
   }
 
-  async _sweep() {
+  /** One pass at a time: two together could let a due timer go off twice. */
+  _sweep() {
+    return this._sweeping ||= this._sweepOnce().finally(() => { this._sweeping = null; });
+  }
+
+  /** A person's timer goes off on its second, not at the next regular pass. */
+  _sweepWhenDue(triggers) {
+    clearTimeout(this._dueTimer);
+    const next = Math.min(...triggers.filter((t) => t.enabled && t.config?.alertOnly).map((t) => Date.parse(t.config.atISO) - Date.now()).filter((ms) => ms > 0));
+    if (!this._sweepTimer || !(next <= SWEEP_INTERVAL_MS)) return;
+    this._dueTimer = setTimeout(() => this._sweep().catch((err) => this.log.warn(`Trigger sweep failed: ${err.message}`)), next + 5);
+    this._dueTimer.unref?.();
+  }
+
+  async _sweepOnce() {
     await this.resync();
     const now = Date.now();
     const allTriggers = await this.store.list();
@@ -165,7 +183,9 @@ export class AgentTriggerRunner {
         const dueAt = new Date(trigger.config.atISO).getTime();
         if (!Number.isFinite(dueAt) || dueAt > now) continue;
         await this._fire(trigger.id, `Scheduled wake-up (was due ${trigger.config.atISO})`);
-        if (trigger.config.repeatEveryMs) {
+        if (trigger.config.alertOnly) {
+          await this.store.remove(trigger.id); // done: nothing to look back at
+        } else if (trigger.config.repeatEveryMs) {
           await this.store.update(trigger.id, { config: { ...trigger.config, atISO: new Date(now + trigger.config.repeatEveryMs).toISOString() } });
         } else {
           await this.store.update(trigger.id, { enabled: false });
@@ -177,6 +197,7 @@ export class AgentTriggerRunner {
         await this.store.update(trigger.id, { enabled: false });
       }
     }
+    this._sweepWhenDue(allTriggers);
   }
 
   async _isProcessAlive(config) {
@@ -216,10 +237,22 @@ export class AgentTriggerRunner {
     }
     try {
       await this.store.update(triggerId, { lastFiredAt: new Date().toISOString(), fireCount: (trigger.fireCount || 0) + 1 });
-      const targetThreadId = trigger.targetThreadId || `trigger-${trigger.id}-${Date.now()}`;
-      const instruction = `[TRIGGER FIRED] ${reasonText}\n\nYour instruction for this wake-up: "${trigger.instruction}"`;
-      const queued = this.runAsOwner(() => this.agentService.converse(targetThreadId, instruction, { wakeKind: kind, wakeInstruction: String(trigger.instruction ?? ""), setUpWords: String(trigger.setUpWords ?? ""), coalesceKey }));
-      Promise.resolve(queued).catch((err) => this.log.warn(`Trigger ${triggerId} turn failed: ${err.message}`));
+      // A timer a person set on the desktop only alerts them: no Assistant turn, so it needs no model and no connection.
+      if (!trigger.config?.alertOnly) {
+        // One saved before for another conversation runs in a new one.
+        const here = wakesIn(trigger);
+        const targetThreadId = here || `trigger-${trigger.id}-${Date.now()}`;
+        if (trigger.ownConversation) { // its conversation was deleted: a new one starts here, with its name
+          await this.runAsOwner(() => this.agentService.renameThread(targetThreadId, countdownLabel(trigger)));
+          await this.store.update(triggerId, { ownConversation: false });
+        }
+        const instruction = `[TRIGGER FIRED] ${reasonText}\n\nYour instruction for this wake-up: "${trigger.instruction}"`;
+        const queued = this.runAsOwner(async () => {
+          if (!here && trigger.createdByThreadId) await this.agentService.inheritPermissions(targetThreadId, trigger.createdByThreadId, { unattended: true });
+          return this.agentService.converse(targetThreadId, instruction, { wakeKind: kind, wakeInstruction: String(trigger.instruction ?? ""), setUpWords: String(trigger.setUpWords ?? ""), coalesceKey });
+        });
+        Promise.resolve(queued).catch((err) => this.log.warn(`Trigger ${triggerId} turn failed: ${err.message}`));
+      }
       const notifications = await this.runAsOwner(() => this.appServer.getService("OSNotificationService")).catch(() => null);
       // A timer or reminder going off is an alert the person hears and sees until they
       // dismiss it, not a note that the Assistant woke up.
@@ -227,7 +260,8 @@ export class AgentTriggerRunner {
         title: "Time's up",
         text: countdownLabel(trigger),
         appName: "Clock",
-        appId: "org.appmage.Agent",
+        // A desktop timer isn't the Assistant's: with its window in front the alert would not pop up.
+        appId: trigger.config?.alertOnly ? null : "org.appmage.Agent",
         category: "timer",
         urgency: "critical",
         persistent: true,

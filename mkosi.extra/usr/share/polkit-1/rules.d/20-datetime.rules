@@ -1,10 +1,11 @@
 // Native systemd configuration APIs remain the policy owners. Local
 // administrators may change machine locale identity without a second prompt;
 // the Settings RPC still applies its own role/elevation policy where required.
+// The clock itself is not among them: every approval and certificate ends at a time of day. Settings sets it
+// through Root1 (SetClock) with an administrator's approval; anything else is asked for the password. That
+// includes set-local-rtc: it can set the clock from the hardware clock.
 polkit.addRule(function(action, subject) {
     if ((action.id == "org.freedesktop.timedate1.set-timezone" ||
-         action.id == "org.freedesktop.timedate1.set-time" ||
-         action.id == "org.freedesktop.timedate1.set-local-rtc" ||
          action.id == "org.freedesktop.hostname1.set-static-hostname") &&
         (subject.user == "appmage" || subject.isInGroup("wheel"))) {
         return polkit.Result.YES;

@@ -7,7 +7,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { FileSearchSession, fileSearchSession, searchArguments } from "../../system-ui-server/src/server/helpers/file-search-session.js";
+import { FileSearchSession, fileSearchSession, namePattern, searchArguments } from "../../system-ui-server/src/server/helpers/file-search-session.js";
 import { FilesSearchModel } from "../src/client/FilesSearchModel.js";
 import { filesContract } from "./helpers/files-component-fixture.js";
 import { OsFileManagerApp } from "../src/client/components/OsFileManagerApp.js";
@@ -55,6 +55,30 @@ test("native arguments isolate option-shaped queries and constrain extension/dep
   const own = searchArguments({ query: "--absolute-path", directoryPath: "/tmp/test", searchContent: false });
   assert.deepEqual(own.args.slice(-3), ["--", "--absolute-path", "/tmp/test"]);
   assert.throws(() => searchArguments({ query: "x", directoryPath: "/tmp", filters: { extension: "txt,*.secret" } }), { code: "INVALID_SEARCH_INPUT" });
+});
+
+test("FILES-11: a name is searched as typed; only a * makes a pattern, over the whole name", () => {
+  const finds = (query, name) => { const [mode, pattern] = namePattern(query); return mode === "--fixed-strings" ? name.toLowerCase().includes(pattern.toLowerCase()) : new RegExp(pattern, "iu").test(name); };
+  for (const [query, yes, no] of [["*.pdf", "Bill.PDF", "a.pdf.txt"], ["notes (1)", "my notes (1).md", "notes 1.md"], ["c++", "c++.txt", "ccc"], ["what?", "what?.txt", "whats.txt"],
+    ["report*", "Report 2.odt", "my report"], ["a[1]*.t?t", "a[1] x.txt", "a1 x.txt"], ["$x*", "$x.y", "x"]]) {
+    assert.ok(finds(query, yes), `${query} finds ${yes}`);
+    assert.ok(!finds(query, no), `${query} does not find ${no}`);
+  }
+  assert.ok(searchArguments({ query: "c++", directoryPath: "/tmp", searchContent: true }).args.includes("--fixed-strings"));
+});
+
+const hostHasFd = process.env.APPMAGE_RELEASE_CHECKS === "1" || spawnSync("fd", ["--version"], { stdio: "ignore" }).status === 0;
+test("FILES-11: the real name search finds *.pdf, c++ and notes (1)", { skip: hostHasFd ? false : "fd is not installed on this host" }, async () => {
+  const f = await fixture();
+  f.session.spawnChild = spawn;
+  try {
+    for (const name of ["Bill.PDF", "c++.txt", "notes (1).md", "other"]) await writeFile(`${f.root}/${name}`, "");
+    for (const [index, [query, name]] of [["*.pdf", "Bill.PDF"], ["c++", "c++.txt"], ["notes (1)", "notes (1).md"]].entries()) {
+      await f.session.start({ searchId: `search-name-${index}`, query, directoryPath: f.root, searchContent: false });
+      const found = await f.wait(`search-name-${index}`);
+      assert.deepEqual([found.phase, found.rows.map(row => row.path)], ["completed", [`${f.root}/${name}`]], query);
+    }
+  } finally { await f.cleanup(); }
 });
 
 test("a query that looks like an option of the search program is searched for", async () => {
@@ -111,7 +135,7 @@ test("a search that is cancelled while it looks at a result leaves no folder ope
       go(); await delay(100);
     } finally { fs.promises.open = real; }
     assert.equal(f.session.status("search-0").phase, "cancelled");
-    assert.equal(open(), before);
+    assert.ok(open() <= before, `${open()} open, ${before} before`); // fewer: one of an earlier test closed meanwhile
   } finally { await f.cleanup(); }
 });
 
@@ -189,7 +213,7 @@ test("bounds kill excessive output and expose truncation, timeout and malformed 
 // without one reports this case as skipped rather than as a Files failure.
 const hostHasRipgrep = process.env.APPMAGE_RELEASE_CHECKS === "1" || spawnSync("rg", ["--version"], { stdio: "ignore" }).status === 0; // the release check skips nothing
 
-test("real ripgrep JSON search handles leading hyphens, depth, extension, invalid regex and no results", { skip: hostHasRipgrep ? false : "ripgrep (rg) is not installed on this host" }, async () => {
+test("real ripgrep JSON search handles leading hyphens, depth, extension, signs and no results", { skip: hostHasRipgrep ? false : "ripgrep (rg) is not installed on this host" }, async () => {
   const f = await fixture();
   f.session.spawnChild = spawn;
   try {
@@ -197,8 +221,12 @@ test("real ripgrep JSON search handles leading hyphens, depth, extension, invali
     await mkdir(`${f.root}/nested`); await writeFile(`${f.root}/nested/other.txt`, "needle\n");
     await f.session.start({ searchId: "search-real", query: "--help", directoryPath: f.root, searchContent: true, recursive: false, filters: { extension: "txt" } });
     const result = await f.wait("search-real"); assert.equal(result.phase, "completed"); assert.equal(result.count, 1); assert.equal(result.rows[0].path, `${f.root}/colon:é.txt`);
-    await f.session.start({ searchId: "search-bad-regex", query: "[", directoryPath: f.root, searchContent: true });
-    assert.equal((await f.wait("search-bad-regex")).phase, "failed");
+    await writeFile(`${f.root}/signs.txt`, "use c++ [here]\n");
+    for (const [index, query] of ["[", "c++", "c++ [here]"].entries()) {
+      await f.session.start({ searchId: `search-signs-${index}`, query, directoryPath: f.root, searchContent: true });
+      const found = await f.wait(`search-signs-${index}`);
+      assert.deepEqual([found.phase, found.count], ["completed", 1], query);
+    }
   } finally { await f.cleanup(); }
 });
 
@@ -257,5 +285,64 @@ test("late admission after tab change cancels the exact owned child and does not
     assert.equal(f.session.status(model.current.searchId).phase, "cancelled");
     model.accept("chunk", { searchId: model.current.searchId, matches: [{ path: `${f.root}/old`, name: "old" }] });
     assert.deepEqual(app.searchResults, []);
+  } finally { await model.retire(); await f.cleanup(); }
+});
+
+/** A search whose program never starts, as on a system that refuses it. */
+async function failing() {
+  const lines = [], f = await fixture();
+  const session = new FileSearchSession(f.socket, { retainMs: 5000, logger: { warn: (text, fields) => lines.push({ text, ...fields }) }, spawnChild: () => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, kill() {} });
+    setTimeout(() => { child.emit("error", Object.assign(new Error("refused"), { code: "EACCES" })); child.stdout.end(); }, 5);
+    return child;
+  } });
+  return { ...f, session, lines, cleanup: async () => { session.dispose(); await f.cleanup(); } };
+}
+
+test("a failed search is an error for whoever asks what it found, and the log says why without a name", async () => {
+  const f = await failing();
+  try {
+    const { default: FileManagerRpc } = await import("../../system-ui-server/src/server/rpc/FileManagerRpc.js");
+    const appServer = {}, rpc = Object.assign(Object.create(FileManagerRpc.prototype), { appServer, socket: f.socket });
+    await f.session.start({ searchId: "search-failing", query: "secretword", directoryPath: f.root, searchContent: false });
+    while (f.session.status("search-failing").phase === "running") await delay(2);
+    assert.throws(() => f.session.read("search-failing"), { code: "SEARCH_FAILED" });
+    fileSearchSession(appServer, f.socket).read = () => { throw Object.assign(new Error("asked"), { code: "ASKED_THROUGH_READ" }); };
+    await assert.rejects(rpc.getSearchStatus({ searchId: "search-failing" }), { code: "ASKED_THROUGH_READ" });
+    assert.equal(f.lines.length, 1);
+    assert.deepEqual([f.lines[0].code, f.lines[0].notStarted, f.lines[0].mode], ["SEARCH_FAILED", "EACCES", "name"]);
+    assert.ok(!JSON.stringify(f.lines).includes("secretword") && !JSON.stringify(f.lines).includes(f.root));
+  } finally { await f.cleanup(); }
+});
+
+test("a failed search says so with Try again: no 'No files found', no code, and no empty list for an agent", async () => {
+  const { FileBrowser } = await import("../src/client/components/FileBrowser.js"), { FileStatusBar } = await import("../src/client/components/FileStatusBar.js");
+  const el = (tag, className = "", text = "") => ({ tag, className, own: text, children: [], attributes: {}, listeners: {}, append(...nodes) { this.children.push(...nodes); }, appendChild(node) { this.children.push(node); return node; },
+    replaceChildren() { this.children = []; }, setAttribute(name, value) { this.attributes[name] = value; }, addEventListener(type, run) { this.listeners[type] = run; }, get text() { return this.own + this.children.map(child => child.text).join(" "); } });
+  const f = await failing(), container = el("div"), bar = Object.assign(Object.create(FileStatusBar.prototype), { container: el("div"), t: text => text, el });
+  const ran = [], browser = Object.assign(Object.create(FileBrowser.prototype), { container, items: [], _previews: { clear() {} }, t: text => text, el, setItems(items) { this.items = items; this.render(); } });
+  const app = { activeTabId: "tab-1", currentPath: f.root, searchMode: "name", searchRecursive: true, searchResults: [], browser, handleSelectionChanged() {}, log: { warn() {} }, run: (id, input) => ran.push([id, input]),
+    statusBar: { setSearchLoading() {}, setStats() {}, setSearchError: (...args) => { bar.renders = true; bar.setSearchError(...args); } } };
+  bar.app = app; browser.app = app; bar.render = function render() { this.container.replaceChildren(); if (this.searchError) FileStatusBar.prototype.render.call(this); };
+  Object.assign(bar, { items: [], selected: [], tasks: [] });
+  let model;
+  const domain = { app, alive: true, live: () => app, notify() {}, rpc: async (method, input) => (method.endsWith("searchFiles") ? f.session.start(input) : method.endsWith("getSearchStatus") ? f.session.read(input.searchId) : f.session.cancel(input.searchId)) };
+  f.socket.emit = (topic, data) => model.accept(topic === "search-result-chunk" ? "chunk" : "terminal", data);
+  app.searchModel = model = new FilesSearchModel(domain);
+  try {
+    const { searchId } = await model.start({ query: "needle", extension: "txt" });
+    assert.equal(container.text.trim(), "Searching…", "nothing is said to be missing while it goes on");
+    while (model.snapshot().phase === "running") await delay(2);
+    assert.match(container.text, /The search didn't work\./u);
+    assert.ok(!/No files found/u.test(container.text) && !/[A-Z]+_[A-Z]+/u.test(container.text + bar.container.text), container.text + bar.container.text);
+    assert.match(bar.container.text, /The search didn't work\./u);
+    assert.throws(() => model.results({ searchId }), { code: "SEARCH_FAILED" });
+    await model.cancel({ searchId });
+    assert.equal(await model.ended(searchId), true, "a failed search counts as ended when it is cancelled");
+    container.children[0].children.at(-1).listeners.click();
+    assert.deepEqual(ran, [["files.search.start", { query: "needle", mode: "name", recursive: true, extension: "txt" }]]);
+    app.searchResults.push({ path: "/a", name: "a" }); model.publish();
+    assert.match(bar.container.text, /Some results may be missing/u);
+    assert.equal(model.results({ searchId }).rows.length, 1, "what it found before stays");
   } finally { await model.retire(); await f.cleanup(); }
 });

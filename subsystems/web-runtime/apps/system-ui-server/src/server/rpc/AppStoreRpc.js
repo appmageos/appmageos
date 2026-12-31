@@ -1,6 +1,7 @@
 // The AppMageOS store on this computer: the person's store account, publishing what the
 // Assistant built for them (and following it through review), and installing, updating, rating
 // and reviewing store apps. See services/AppStoreService.js. Outward calls carry risk "outward".
+import { AgreedPermissions } from "../creations/AgreedPermissions.js";
 import { describePermissions } from "../permissions/AppPermissions.js";
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 
@@ -8,6 +9,8 @@ const appId = z.string().min(3).max(120).describe("The app's id, like local.me.W
 const submissionId = z.string().min(3).max(120).describe("From create submission list / create publish");
 
 export default class AppStoreRpc extends BaseRpc {
+  static ownerApps = ["org.appmage.AppCenter"];
+
   service() {
     return this.appServer.getService("AppStoreService");
   }
@@ -28,7 +31,7 @@ export default class AppStoreRpc extends BaseRpc {
   }
 
   // ── account ──
-  @rpcMethod({ permission: "system-only", risk: "read", everyday: true,
+  @rpcMethod({ ownerApps: ["org.appmage.AppCenter", "org.appmage.Settings"], permission: "system-only", risk: "read", everyday: true,
     description: "The person's AppMageOS store account on this computer: signed in or not (signing in happens only in App Center › My creations, never through the Assistant), their publisher name, and whether this computer's publisher key is registered as an upload key.",
     intents: ["am I signed in to the store", "my store account", "is my publisher key registered"],
     schema: z.object({}).optional(),
@@ -80,7 +83,7 @@ export default class AppStoreRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).listPublisherKeys());
   }
 
-  @rpcMethod({ permission: "system-only", risk: "outward", check: "AppStoreRpc.status",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "outward", check: "AppStoreRpc.status",
     description: "Set the name the AppMageOS Store shows as the publisher of the signed-in account's apps (2 to 60 characters). Until it is set the store uses the account's name, or \"Publisher\" when the account has none. Returns the store account status.",
     intents: ["change my publisher name", "set my name in the store", "rename me as a publisher"],
     example: { displayName: "Alex Rivera" },
@@ -90,7 +93,7 @@ export default class AppStoreRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).setPublisherName(input));
   }
 
-  @rpcMethod({ permission: "system-only", risk: "outward", check: "AppStoreRpc.publisherKeys",
+  @rpcMethod({ permission: "system-only", asksPerson: "create key revoke <keyId>", risk: "outward", check: "AppStoreRpc.publisherKeys",
     description: "Revoke one of this computer's publisher keys, with the person's approval: at the store when it is the signed-in account's (packages signed with it are no longer accepted there), and here (it never signs a store upload again). The key stays in the Wallet so apps installed from it keep working; the next publish as that account makes a new key. A key of another account needs that account signed in (SIGN_IN_AS_OWNER).",
     intents: ["revoke my publisher key", "revoke this computer's upload key"],
     example: { keyId: "0123456789abcdef0123456789abcdef" },
@@ -158,7 +161,7 @@ export default class AppStoreRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).removeScreenshot(input));
   }
 
-  @rpcMethod({ paths: { "screenshots[]": "read" }, permission: "system-only", risk: "outward", check: "AppStoreRpc.submissions",
+  @rpcMethod({ paths: { "screenshots[]": "read" }, permission: "system-only", asksPerson: "create publish <project>", risk: "outward", check: "AppStoreRpc.submissions",
     description: "Publish a creation project to the AppMageOS store, with the person's approval: the same run check and AI review as packaging, a signed .appmage (the next version after the store's latest unless given), a listing with the package's icon and screenshots (the files named, else the run check's, else a capture of the app's window, opened for it if needed; with none it stops with SCREENSHOTS_NEEDED: ask the person for some), then submitted for the store's checks and review. Returns the submission's status, any problems with how to fix each, and the next step. Needs the person signed in (App Center › My creations).",
     intents: ["publish my app to the store", "submit my widget to the app store", "put my app in the store", "resubmit my app"],
     example: { project: "app-local-me-watertracker", description: "Track how much water you drink in a day." },
@@ -277,11 +280,11 @@ export default class AppStoreRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).details(input));
   }
 
-  @rpcMethod({ permission: "system-only", risk: "outward", check: "AppStoreRpc.search",
+  @rpcMethod({ permission: "system-only", asksPerson: "app store install <appId>", risk: "outward", check: "AppStoreRpc.search",
     description: "Install an app from the AppMageOS store, with the person's approval: downloaded from the store, checked against the app's store key and listed digest, installed read-only and pinned to that store key (records the install so the person can rate it).",
     intents: ["install the app from the store", "get that store app", "install the top rated one"],
     example: { appId: "local.me.WaterTracker" },
-    schema: z.object({ appId, acceptPermissions: z.boolean().optional() }).strict(),
+    schema: z.object({ appId, acceptPermissions: AgreedPermissions.optional() }).strict(),
   })
   async install(input) {
     return this.runStoreTask("install", input);
@@ -296,11 +299,11 @@ export default class AppStoreRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).updates());
   }
 
-  @rpcMethod({ permission: "system-only", risk: "outward", check: "AppStoreRpc.updates",
-    description: "Update a store app, fetching only the chunks of the new image it lacks; it must still be signed by the store key it was installed with. An update that asks for more permissions stops with PERMISSIONS_ADDED (and what was added): ask the person, then pass acceptPermissions.",
+  @rpcMethod({ permission: "system-only", asksPerson: ({ acceptPermissions }) => Boolean(acceptPermissions?.length), risk: "outward", check: "AppStoreRpc.updates",
+    description: "Update a store app, fetching only the chunks of the new image it lacks; it must still be signed by the store key it was installed with. An update that asks for more permissions stops with PERMISSIONS_ADDED (and what was added): ask the person about these, then pass acceptPermissions with that list. When the version then wants anything more, it stops again.",
     intents: ["update the store app", "update my apps from the store"],
     example: { appId: "local.me.WaterTracker" },
-    schema: z.object({ appId, acceptPermissions: z.boolean().optional() }).strict(),
+    schema: z.object({ appId, acceptPermissions: AgreedPermissions.optional() }).strict(),
   })
   async update(input) {
     return this.runStoreTask("update", input);

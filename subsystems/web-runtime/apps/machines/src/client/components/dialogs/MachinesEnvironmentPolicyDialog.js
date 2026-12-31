@@ -1,4 +1,5 @@
 import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
+import { workInDialog } from "./DialogWork.js";
 
 
 /**
@@ -30,9 +31,9 @@ export class MachinesEnvironmentPolicyDialog extends DesktopComponentBase {
         <div class="machines-modal-header" style="flex-shrink: 0; padding: 14px 24px;">
           <div style="display:flex; align-items:center; gap:10px;">
             <i class="bi bi-shield-check" style="color:var(--os-accent, #6366f1); font-size:1.25rem;"></i>
-            <span style="font-size:1.0625rem; font-weight:700;">${escapeHtml(this.environment.name)} — ${escapeHtml(this.t("Governance & Policies"))}</span>
+            <span style="font-size:1.0625rem; font-weight:700;"><span data-i18n-skip>${escapeHtml(this.environment.name)}</span> — ${escapeHtml(this.t("Governance & Policies"))}</span>
           </div>
-          <button type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
             <i class="bi bi-x-lg" style="font-size:0.8125rem;"></i>
           </button>
         </div>
@@ -49,52 +50,32 @@ export class MachinesEnvironmentPolicyDialog extends DesktopComponentBase {
         <div class="machines-modal-body" style="overflow-y: auto; flex: 1; padding: 18px 20px;">
           <div id="tab-content-lifecycle" style="display: ${this.activeTab === "lifecycle" ? "block" : "none"};">
             <div style="font-size:0.8125rem; color:var(--machines-muted); margin-bottom:14px;">
-              ${escapeHtml(this.t("Set default lifecycle policies inherited by all workloads and components in this environment."))}
+              ${escapeHtml(this.t("For every machine in this environment that has no setting of its own."))}
             </div>
 
             <div class="machines-form-group" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; background:var(--os-surface-2, rgba(255,255,255,0.02)); padding:10px 12px; border-radius:var(--os-radius-sm); border:1px solid var(--machines-border);">
               <div>
-                <div style="font-size:0.8125rem; font-weight:600; color:var(--os-text-primary);">${escapeHtml(this.t("Auto-Start on Host Boot"))}</div>
-                <div style="font-size:0.75rem; color:var(--machines-muted);">${escapeHtml(this.t("Automatically start workloads when AppMageOS boots"))}</div>
+                <div style="font-size:0.8125rem; font-weight:600; color:var(--os-text-primary);">${escapeHtml(this.t("Start when you log in"))}</div>
+                <div style="font-size:0.75rem; color:var(--machines-muted);">${escapeHtml(this.t("The machines start by themselves each time you log in. Until then they stay off."))}</div>
               </div>
               <input type="checkbox" id="pol-autostart" ${lc.autoStart ? "checked" : ""} style="cursor:pointer; width:18px; height:18px;" />
             </div>
 
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:14px;">
               <div class="machines-form-group">
-                <label class="machines-form-label">${escapeHtml(this.t("Boot Priority (0 - 100)"))}</label>
+                <label class="machines-form-label">${escapeHtml(this.t("Start order (higher starts first)"))}</label>
                 <input type="number" class="machines-form-input" id="pol-boot-priority" value="${escapeHtml(lc.bootPriority ?? 0)}" min="0" max="100" />
               </div>
               <div class="machines-form-group">
-                <label class="machines-form-label">${escapeHtml(this.t("Boot Delay (Seconds)"))}</label>
+                <label class="machines-form-label">${escapeHtml(this.t("Wait before each start (seconds)"))}</label>
                 <input type="number" class="machines-form-input" id="pol-boot-delay" value="${escapeHtml(lc.bootDelaySeconds ?? 0)}" min="0" max="300" />
               </div>
-            </div>
-
-            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:14px;">
-              <div class="machines-form-group">
-                <label class="machines-form-label">${escapeHtml(this.t("Restart Policy on Crash"))}</label>
-                <select class="machines-form-input" id="pol-restart-policy">
-                  <option value="no" ${lc.restartPolicy === "no" ? "selected" : ""} data-i18n="Never Restart (no)">Never Restart (no)</option>
-                  <option value="on-failure" ${(!lc.restartPolicy || lc.restartPolicy === "on-failure") ? "selected" : ""} data-i18n="On Failure (on-failure)">On Failure (on-failure)</option>
-                  <option value="always" ${lc.restartPolicy === "always" ? "selected" : ""} data-i18n="Always Restart (always)">Always Restart (always)</option>
-                </select>
-              </div>
-              <div class="machines-form-group">
-                <label class="machines-form-label">${escapeHtml(this.t("Max Crash Retries"))}</label>
-                <input type="number" class="machines-form-input" id="pol-max-restarts" value="${escapeHtml(lc.maxRestartsOnCrash ?? 5)}" min="1" max="50" />
-              </div>
-            </div>
-
-            <div class="machines-form-group">
-              <label class="machines-form-label">${escapeHtml(this.t("Host Graceful Shutdown Timeout (Seconds)"))}</label>
-              <input type="number" class="machines-form-input" id="pol-shutdown-timeout" value="${escapeHtml(lc.shutdownTimeoutSeconds ?? 30)}" min="5" max="300" />
             </div>
           </div>
 
           <div id="tab-content-quotas" style="display: ${this.activeTab === "quotas" ? "block" : "none"};">
             <div style="font-size:0.8125rem; color:var(--machines-muted); margin-bottom:14px;">
-              ${escapeHtml(this.t("Define hardware limits and quotas for aggregate resource pooling (set 0 for unlimited)."))}
+              ${escapeHtml(this.t("The most that all machines in this environment may have together (0 = no limit). A new machine or a change that goes over is refused. Machines you already have stay as they are."))}
             </div>
 
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:14px;">
@@ -113,18 +94,10 @@ export class MachinesEnvironmentPolicyDialog extends DesktopComponentBase {
               <input type="number" class="machines-form-input" id="quota-disk" value="${maxDiskGb}" min="0" max="4096" />
             </div>
 
-            <div class="machines-form-group" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; background:var(--os-surface-2, rgba(255,255,255,0.02)); padding:10px 12px; border-radius:var(--os-radius-sm); border:1px solid var(--machines-border);">
-              <div>
-                <div style="font-size:0.8125rem; font-weight:600; color:var(--os-text-primary);">${escapeHtml(this.t("Allow Resource Overcommit"))}</div>
-                <div style="font-size:0.75rem; color:var(--machines-muted);">${escapeHtml(this.t("Permit shared virtual core and memory oversubscription across workloads"))}</div>
-              </div>
-              <input type="checkbox" id="quota-overcommit" ${quotas.allowOvercommit !== false ? "checked" : ""} style="cursor:pointer; width:18px; height:18px;" />
-            </div>
-
             <div class="machines-form-group" style="display:flex; align-items:center; justify-content:space-between; background:var(--os-surface-2, rgba(255,255,255,0.02)); padding:10px 12px; border-radius:var(--os-radius-sm); border:1px solid var(--machines-border);">
               <div>
-                <div style="font-size:0.8125rem; font-weight:600; color:var(--os-text-primary);">${escapeHtml(this.t("Allow GPU / 3D Acceleration Passthrough"))}</div>
-                <div style="font-size:0.75rem; color:var(--machines-muted);">${escapeHtml(this.t("Allow containers and virtual machines to access host GPU nodes"))}</div>
+                <div style="font-size:0.8125rem; font-weight:600; color:var(--os-text-primary);">${escapeHtml(this.t("Allow 3D graphics"))}</div>
+                <div style="font-size:0.75rem; color:var(--machines-muted);">${escapeHtml(this.t("New machines may use this computer's graphics processor"))}</div>
               </div>
               <input type="checkbox" id="quota-gpu" ${quotas.allowGpuPassthrough !== false ? "checked" : ""} style="cursor:pointer; width:18px; height:18px;" />
             </div>
@@ -166,48 +139,34 @@ export class MachinesEnvironmentPolicyDialog extends DesktopComponentBase {
 
     const saveBtn = this.container.querySelector(".action-save-policies");
     saveBtn?.addEventListener("click", async () => {
-      saveBtn.disabled = true;
-      saveBtn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> ${escapeHtml(this.t("Saving..."))}`;
 
       const autoStart = this.container.querySelector("#pol-autostart")?.checked ?? false;
       const bootPriority = parseInt(this.container.querySelector("#pol-boot-priority")?.value, 10) || 0;
       const bootDelaySeconds = parseInt(this.container.querySelector("#pol-boot-delay")?.value, 10) || 0;
-      const restartPolicy = this.container.querySelector("#pol-restart-policy")?.value || "on-failure";
-      const maxRestartsOnCrash = parseInt(this.container.querySelector("#pol-max-restarts")?.value, 10) || 5;
-      const shutdownTimeoutSeconds = parseInt(this.container.querySelector("#pol-shutdown-timeout")?.value, 10) || 30;
 
       const maxCpuCores = parseInt(this.container.querySelector("#quota-cpu")?.value, 10) || 0;
       const maxMemGb = parseInt(this.container.querySelector("#quota-mem")?.value, 10) || 0;
       const maxDiskGb = parseInt(this.container.querySelector("#quota-disk")?.value, 10) || 0;
-      const allowOvercommit = this.container.querySelector("#quota-overcommit")?.checked ?? true;
       const allowGpuPassthrough = this.container.querySelector("#quota-gpu")?.checked ?? true;
 
       const updatedPolicies = {
         lifecycle: {
           autoStart,
           bootPriority,
-          bootDelaySeconds,
-          restartPolicy,
-          maxRestartsOnCrash,
-          shutdownTimeoutSeconds
+          bootDelaySeconds
         },
         quotas: {
           maxCpuCores,
           maxMemoryBytes: maxMemGb * 1024 * 1024 * 1024,
           maxDiskBytes: maxDiskGb * 1024 * 1024 * 1024,
-          allowOvercommit,
           allowGpuPassthrough
         }
       };
 
-      try {
+      await workInDialog(this, saveBtn, this.t("Saving..."), async () => {
         // The shared command saves and then re-reads the environment from the owning service.
         await this.app.updateEnvironmentPolicies(this.environment.id, updatedPolicies);
-        this.close();
-      } catch (err) {
-        saveBtn.disabled = false;
-        saveBtn.innerHTML = `<i class="bi bi-exclamation-circle"></i> ${escapeHtml(this.t("Save Failed"))}`;
-      }
+      });
     });
   }
 

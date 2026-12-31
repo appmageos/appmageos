@@ -3,9 +3,11 @@ title: Machines development
 description: Package ownership, component helpers, private backend and safe reusable tests.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-12
+last_updated: 2026-12-25
 maturity: preview
 ---
+
+Specification: `project/docs/architecture/design/subsystems/web-runtime/machines-app.md`
 
 # Development and testing
 

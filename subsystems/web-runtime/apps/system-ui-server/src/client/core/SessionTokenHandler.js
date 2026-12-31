@@ -148,9 +148,7 @@ export class SessionTokenHandler extends ComponentBase {
         if (newStatus !== this._cachedLoginStatus) {
           this._cachedLoginStatus = newStatus;
           if (newStatus) {
-            this.appClient.setSharedData('user', response.user);
-            this.appClient.setSharedData('userId', response.user._id);
-
+            // isLoggedIn() has already shared who it is.
             this.appClient.events.fireLocal("USER_LOGGED_IN");
           } else {
             this.appClient.events.fireLocal("USER_LOGGED_OUT");

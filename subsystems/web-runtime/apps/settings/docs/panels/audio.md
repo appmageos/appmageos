@@ -1,27 +1,40 @@
 ---
-title: Audio & Sound Settings
-description: PipeWire volume controls, input/output device selection, and audio stream routing.
+title: Sound Settings
+description: Volume, the speaker and microphone in use, system sounds, and tests for both.
 guide: user
 version: 0.1.0
-last_updated: 2026-12-16
+last_updated: 2026-12-25
 maturity: preview
 ---
 
-# Audio & Sound Settings
+# Sound Settings
 
-PipeWire volume controls, input/output device selection, and audio stream routing.
+Volume, the speaker and microphone in use, system sounds, and tests for both.
 
+## Open Sound settings
 
+Open **Settings → Sound**.
 
-## Open Audio Settings
+## Devices and volume
 
-Open **Settings → Audio**.
+- **Output Volume** and **Output Device**: how loud, and which speaker or headset plays.
+- **Input Volume** and **Input Device**: the microphone and how sensitive it is.
+- The speaker and microphone buttons mute and unmute.
 
-## PipeWire Audio Controls
+Every device keeps its own volume: choosing another one changes no volume. A change is saved when the
+sound system has taken it over; if it has not, the page says so and shows what is in use.
 
-- **Output Devices**: Select active playback device (Headphones, Speakers, HDMI Audio).
-- **Input Devices**: Select active microphone device and adjust input gain levels.
-- **Application Volume Mix**: Adjust volume levels independently for individual running media apps.
+## Sound categories
+
+**Sound Categories & Volumes** sets how loud media, notifications, calls and the Assistant's voice are,
+each on its own. Quick Settings shows the same four volumes.
+
+## Tests
+
+- **Speaker Test** plays a tone on the left or the right speaker.
+- **Microphone Test** shows how loud the microphone hears you. It stops when you leave the page.
+
+If a test can't start, or the sound is muted, the page says so.
 
 ## System sounds
 

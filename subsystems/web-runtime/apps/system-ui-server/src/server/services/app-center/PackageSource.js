@@ -73,6 +73,7 @@ class PackageSource extends AppProvider {
     if (!installed.length) return [];
     const boxes = await this.center.boxes();
     const rows = await boxes.searchPackages(this.definition.id, installed.map(item => item.packageName));
+    if (rows.some(row => row.stale)) this.center.noteCatalogFallback?.({ savedCopy: true, network: false });
     const available = new Map(rows.map(row => [row.name, row]));
     const updates = [];
     for (const item of installed) {

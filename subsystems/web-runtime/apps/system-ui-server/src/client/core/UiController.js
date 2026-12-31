@@ -1,6 +1,7 @@
 import { watchPageTimings } from "./OpenTiming.js";
 import { installAccessibleNames } from "./AccessibleNames.js";
 import { installCaretFollow } from "./CaretFollow.js";
+import { pageActor, watchPerson } from "./PageActor.js";
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -19,6 +20,21 @@ function legacyKeyCode(key, code) {
   return 0;
 }
 
+// What a person alone may read (a recovery code on a page) carries data-secret: it leaves the page through no reading step.
+const SECRET = "[data-secret]";
+const holdsSecret = (element) => Boolean(element.closest?.(SECRET) || element.querySelector?.(SECRET));
+// What says only which element it is; any other attribute (title, aria-label, data-…) may repeat the secret.
+const OPEN_ATTRIBUTES = new Set(["id", "class", "type", "role", "data-secret"]);
+function withoutSecrets(element) {
+  if (element.closest?.(SECRET)) return null;
+  const copy = element.cloneNode(true);
+  for (const one of copy.querySelectorAll(SECRET)) { one.textContent = "***"; for (const { name } of [...one.attributes]) if (!OPEN_ATTRIBUTES.has(name)) one.removeAttribute(name); }
+  return copy;
+}
+/** The attributes of an element. Inside what only a person may read they are named, not read out. */
+export const attributesOf = (element) => Object.fromEntries([...element.attributes].map(({ name, value }) => [name, !OPEN_ATTRIBUTES.has(name) && element.closest?.(SECRET) ? "***" : value]));
+export const textOf = (element) => (holdsSecret(element) ? withoutSecrets(element)?.textContent ?? "***" : element.textContent);
+
 function elementState(element) {
   const rect = element.getBoundingClientRect();
   const style = getComputedStyle(element);
@@ -26,16 +42,16 @@ function elementState(element) {
     tag: element.tagName.toLowerCase(),
     id: element.id || null,
     classes: [...element.classList],
-    text: element.textContent?.trim() || "",
+    text: textOf(element)?.trim() || "",
     // never echo a secret back in batch results
-    value: !("value" in element) ? null : element.type === "password" ? (element.value ? "***" : "") : element.value,
+    value: !("value" in element) ? null : element.type === "password" || element.closest?.(SECRET) ? (element.value ? "***" : "") : element.value,
     checked: "checked" in element ? Boolean(element.checked) : null,
     disabled: "disabled" in element ? Boolean(element.disabled) : false,
     visible: rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none",
     display: style.display,
     position: style.position,
     focused: document.activeElement === element,
-    attributes: Object.fromEntries([...element.attributes].map(attribute => [attribute.name, attribute.value])),
+    attributes: attributesOf(element),
     rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
   };
 }
@@ -59,6 +75,15 @@ const isHumanOnlyElement = (element) => Boolean(element?.closest?.("[data-human-
 // Sending a form (submit, Enter) presses its default button: a form holding a human-only control
 // counts as one.
 const sendsHumanOnlyForm = (element) => Boolean((element?.form || element?.closest?.("form"))?.querySelector?.("[data-human-only]"));
+
+// What a window shows only because the person approved it as administrator (data-person-approved) is for the person. An agent reads
+// nothing in it by selector; the app's own commands answer it with what belongs to the person's account.
+const PERSON_APPROVED = "[data-person-approved]";
+function refusePersonApproved(actor, elements) {
+  if (actor && elements.some(element => element?.closest?.(PERSON_APPROVED) || element?.querySelector?.(PERSON_APPROVED))) {
+    throw semanticError("PERSON_APPROVED", "This view shows what the person approved for themselves. Use the app's commands and states instead.");
+  }
+}
 
 function semanticError(code, message) {
   const error = new Error(message);
@@ -156,7 +181,7 @@ export class UiController {
       visible: typeof descriptor.visible === "function" ? descriptor.visible() !== false : descriptor.visible !== false,
       enabled: typeof descriptor.disabled === "function" ? !descriptor.disabled() : !descriptor.disabled,
       checked: typeof descriptor.checked === "function" ? Boolean(descriptor.checked()) : descriptor.checked === undefined ? null : Boolean(descriptor.checked),
-      ...(descriptor.humanOnly === true ? { humanOnly: true } : {}) };
+      ...(descriptor.asksPerson === true ? { asksPerson: true } : {}), ...(descriptor.humanOnly === true ? { humanOnly: true } : {}) };
   }
 
   controlState([id, entry]) {
@@ -235,7 +260,7 @@ export class UiController {
       if (!state.visible || !state.enabled) throw semanticError("CONTROL_NOT_ACTIONABLE", `App command is not actionable: ${step.id}`);
       if (step.operation && step.operation !== "activate") throw semanticError("OPERATION_NOT_SUPPORTED", `App commands support only activate: ${step.id}`);
       if (actor && state.humanOnly) throw semanticError("HUMAN_ONLY", `${step.id}: ${HUMAN_ONLY}`);
-      try { result = await descriptor.run?.(step.value); }
+      try { result = await descriptor.run?.(step.value, { actor }); }
       catch (error) {
         if (registrations.get(retainedKey) !== retainedRegistration) throw semanticError("STALE_TARGET", "Component was replaced during command execution");
         throw error;
@@ -253,7 +278,7 @@ export class UiController {
       const liveState = live.state;
       if (liveState?.enabled === false || liveState?.disabled === true || liveState?.visible === false) throw semanticError("CONTROL_NOT_ACTIONABLE", `Semantic control is not actionable: ${step.id}`);
       if (descriptor.run) {
-        try { result = await descriptor.run(step.value, operation); }
+        try { result = await descriptor.run(step.value, operation, { actor }); }
         catch (error) {
           if (registrations.get(retainedKey) !== retainedRegistration) throw semanticError("STALE_TARGET", "Component was replaced during control execution");
           throw error;
@@ -270,14 +295,14 @@ export class UiController {
     }
     const verifier = descriptor.verifier || descriptor.verify;
     let verification = null;
-    try { verification = typeof verifier === "function" ? await verifier(step.value, result) : null; }
+    try { verification = typeof verifier === "function" ? await verifier(step.value, result, { actor }) : null; }
     catch (error) {
       if (registrations.get(retainedKey) !== retainedRegistration) throw semanticError("STALE_TARGET", "Component changed during verification");
       throw error;
     }
     if (registrations.get(retainedKey) !== retainedRegistration) throw semanticError("STALE_TARGET", "Component changed during execution/verification");
     if (before.controllerInstanceId !== this.instanceId || before.generation !== this.generation) throw semanticError("STALE_TARGET", "UI incarnation changed during execution/verification");
-    return { result: result ?? null, before: this.semanticExecutionState(before), after: this.semanticExecutionState(), verification: verification === null ? { supported: false } : { supported: true, passed: verification === true || verification?.passed === true, evidence: verification } };
+    return { result: result ?? null, before: this.semanticExecutionState(before), after: this.semanticExecutionState(), verification: verification === null ? { supported: false } : { supported: true, passed: verification === true || verification?.passed === true, ...(verification?.pending === true ? { pending: true } : {}), evidence: verification } };
   }
 
   detectSurface() {
@@ -298,7 +323,7 @@ export class UiController {
     if (step.state === "enabled") return !elementState(element).disabled;
     if (step.state === "disabled") return elementState(element).disabled;
     if (step.state === "focused") return document.activeElement === element;
-    if (step.text !== undefined && !element.textContent?.includes(String(step.text))) return false;
+    if (step.text !== undefined && !textOf(element)?.includes(String(step.text))) return false;
     if (step.attribute !== undefined && element.getAttribute(step.attribute) !== String(step.value ?? "")) return false;
     return true;
   }
@@ -323,6 +348,8 @@ export class UiController {
     if (action === "navigate") { this.appClient.layoutEngine?.navigate(step.path); return step.path; }
     if (action === "url") return window.location.href;
     if (action === "title") return document.title;
+    if (actor && step.selector) refusePersonApproved(actor, [...document.querySelectorAll(step.selector)]);
+    if (action === "active") refusePersonApproved(actor, [document.activeElement]);
     if (action === "active") return document.activeElement ? elementState(document.activeElement) : null;
     if (action === "wait") { await this.waitFor(step); return true; }
     if (action === "count") return document.querySelectorAll(step.selector).length;
@@ -362,6 +389,7 @@ export class UiController {
       return elementState(target);
     }
     const element = step.selector ? await this.waitFor(step) : document.activeElement || document.body;
+    refusePersonApproved(actor, [element]);
     if (actor && !["inspect", "focus", "hover", "scroll", "text", "html", "attribute", "snapshot"].includes(action)
       && (isHumanOnlyElement(element) || (["submit", "key"].includes(action) && sendsHumanOnlyForm(element)))) {
       throw semanticError("HUMAN_ONLY", HUMAN_ONLY);
@@ -466,8 +494,8 @@ export class UiController {
         return { error: String(err?.message || err) };
       }
     }
-    if (action === "text") return element.textContent;
-    if (action === "html") return element.outerHTML;
+    if (action === "text") return textOf(element);
+    if (action === "html") return holdsSecret(element) ? withoutSecrets(element)?.outerHTML ?? "***" : element.outerHTML;
     if (action === "attribute") return element.getAttribute(step.name);
     if (action === "key") {
       element.focus();
@@ -559,7 +587,8 @@ export class UiController {
         let value;
         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
           try {
-            value = step.action === "semantic" ? await this.executeSemantic(step, payload.actor || null) : await this.runStep(step, payload.actor || null);
+            value = await pageActor.during({ turn: payload.requestId, task: payload.task }, () => step.action === "semantic"
+              ? this.executeSemantic(step, payload.actor || null) : this.runStep(step, payload.actor || null));
             succeeded = true;
             lastError = null;
             break;
@@ -589,6 +618,7 @@ export function installUiController(appClient) {
   if (!appClient || win.__appmageUiController) return win.__appmageUiController;
   const controller = new UiController(appClient);
   controller.initialize();
+  watchPerson(win);
   win.__appmageUiController = controller;
   // Desktop, panel and login surfaces do not extend OsAppShellBase. Their
   // operational readiness still follows ApplicationClient initialization,

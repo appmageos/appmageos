@@ -84,8 +84,8 @@ Human controls (rail buttons, toolbar icons, adjustment sliders, paint tools, ke
 | `photos.paint.clear` | `{}` | Clears raster paint layer while preserving underlying photo. |
 | `photos.undo` | `{}` | Undoes last adjustment, transform, crop, or paint operation. |
 | `photos.redo` | `{}` | Redoes previously undone operation. |
-| `photos.save` | `{ filePath? }` | Persists image via `FileManagerRpc.writeFileVerified` with cryptographic SHA-256 digest verification. |
-| `photos.export` | `{ filePath? }` | Exports PNG copy to disk via `FileManagerRpc.writeFileVerified` with verified SHA-256 digest proof (or browser download dispatch returning unverified). |
+| `photos.save` | `{ filePath?, replace? }` | Writes the picture whole and reads its SHA-256 back. An original photo or any other existing file is replaced only with `replace: true`. |
+| `photos.export` | `{ filePath?, replace? }` | Writes a copy in the format of the ending (PNG, JPEG, WebP, BMP), or a new file in Pictures when no path is given, with the same proof. |
 
 ### Meaningful State Readers
 

@@ -21,13 +21,16 @@ import { CreationReviewer, reviewFiles } from "../creations/CreationReview.js";
 import { renderPages } from "../creations/CreationRender.js";
 import { dataHomeOf, listPackages, listSources, rollbackPackage, uninstallPackage } from "../creations/AppPackages.js";
 import { invalidate as invalidateInstalledApps } from "../app-runtime/InstalledApps.js";
+import { fileKey } from "../helpers/file-key.js";
 import { extensionsRoot, installFolder, listInstalled, readInstalled, removeInstalled } from "../desktop/UserExtensions.js";
 import { DEFAULT_BACKGROUND_MODEL } from "../ai/BackgroundModel.js";
 import { CreationPackages } from "../creations/CreationPackages.js";
 import { AppRootLeases } from "../creations/AppRootLeases.js";
 import { fullAppStarter } from "../creations/AppStarters.js";
 import { moveToTrash } from "../helpers/trash.js";
+import { nameDeleted } from "../sync/nameDeleted.js";
 import { themeFiles } from "../helpers/theme-files.js";
+import { keptAnyway } from "../helpers/settings-apply.js";
 
 const KEEP_VERSIONS = 5;
 const REVIEW_TTL_MS = 30 * 60 * 1000;
@@ -285,7 +288,7 @@ export default class CreationService extends BaseService {
 
   // ── deploy / rollback ──
   stateDir(kind, id) {
-    return path.join(this.root(), `${kind}-${String(id).replace(/[^A-Za-z0-9._-]/gu, "_")}`);
+    return path.join(this.root(), `${kind}-${fileKey(id)}`);
   }
 
   async readState(kind, id) {
@@ -378,7 +381,7 @@ export default class CreationService extends BaseService {
     if (creation.kind === "theme") {
       const themes = await this.appServer.getService("ThemeService");
       const { userDir } = await themes.getDirectories();
-      const file = path.join(userDir, `${creation.id.replace(/[^a-zA-Z0-9.-]/gu, "_")}.json`);
+      const file = path.join(userDir, `${fileKey(creation.id)}.json`);
       if (!(await stat(file).catch(() => null))) return false;
       await mkdir(target, { recursive: true });
       const theme = await themes.getTheme(creation.id);
@@ -457,7 +460,7 @@ export default class CreationService extends BaseService {
       // current one). Left to a next step, the model often stopped at "installed, not applied yet" (b4 on a test VM 2026-12-11).
       if (apply) {
         const config = await this.appServer.getService("OSConfigurationService");
-        const switched = await config.setDesktopStyle(theme.id).catch((error) => ({ ok: false, error: error.message }));
+        const switched = await config.setDesktopStyle(theme.id).catch((error) => ({ ok: keptAnyway(error), observed: { style: theme.id, notEverywhere: error.details?.reason }, error: error.message }));
         if (switched?.ok) return { verified: result.verified, path: result.path, applied: true, desktopStyle: switched.observed };
         return { verified: result.verified, path: result.path, applied: false, applyError: switched?.error || "the switch was not confirmed",
           next: `Installed but not switched: OSConfigurationRpc.setDesktopStyle {"style":"${theme.id}"}, then read OSConfigurationRpc.getDesktopStyle.` };
@@ -520,13 +523,13 @@ export default class CreationService extends BaseService {
    * What of this creation is installed on this computer, or null: a deploy that is live, or
    * (an app) an installed package. The install is a separate copy of the project's files.
    */
-  async installedCopy(creation) {
+  async installedCopy(creation, apps = null) {
     const state = await this.readState(creation.kind, creation.id);
     const deployed = state && state.current !== null && state.current !== undefined && state.current !== -1;
     // An app is installed when its package is: the deploy record alone said INSTALLED after
     // uninstallApp had removed it and answered NOT_FOUND (2026-12-09 showcase s09).
     if (creation.kind === "app") {
-      const app = (await listPackages(this.dataHome())).find((a) => a.id === creation.id);
+      const app = (apps || await listPackages(this.dataHome())).find((a) => a.id === creation.id);
       if (!app) return null;
       return deployed ? { kind: "app", id: creation.id, via: "deploy", version: state.current } : { kind: "app", id: creation.id, via: "package", version: app.version };
     }
@@ -598,12 +601,15 @@ export default class CreationService extends BaseService {
       if (deployed) Object.assign(deployed, { name: deployed.name || details.name, version: details.version, changedAt: details.changedAt });
       else out.push({ kind: creation.kind, id: creation.id, ...details, project: registration.id, current: -1, previous: -1, draft: true });
     }
-    for (const entry of out) entry.projectHere = here.has(entry.project);
-    return { creations: out, apps: await listPackages(this.dataHome()), sources: await listSources(this.dataHome()) };
+    const apps = await listPackages(this.dataHome());
+    // Installed is what deleteProject calls installed, a copy that came from the store included.
+    for (const entry of out) Object.assign(entry, { projectHere: here.has(entry.project), installed: Boolean(await this.installedCopy(entry, apps)) });
+    return { creations: out, apps, sources: await listSources(this.dataHome()) };
   }
 
   async uninstallApp({ appId, keepData, expectedStore }) {
     const result = await uninstallPackage({ home: this.dataHome(), id: appId, keepData, expectedStore, mounts: this.packages().mounts(), gate: this.packages().gate() });
+    await nameDeleted(this.appServer, "apps", [appId], this.log);
     // A deployed creation of this id is no longer installed: its record says so (a later deploy
     // installs it again; a rollback has nothing to go back from).
     const state = await this.readState("app", appId);

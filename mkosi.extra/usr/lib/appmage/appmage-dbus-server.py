@@ -29,18 +29,27 @@ from appmage_dbus_server.cache_admin import CacheAdminOperations
 from appmage_dbus_server.interactions import InteractionOperations
 from appmage_dbus_server.firewall import FirewallOperations
 from appmage_dbus_server.mesh import MeshOperations
+from appmage_dbus_server.monitor_brightness import MonitorBrightnessOperations
 from appmage_dbus_server.machines_network import MachinesNetworkOperations
+from appmage_dbus_server.own_images import OwnImageOperations
+from appmage_dbus_server import polkit
 from appmage_dbus_server.printers import PrinterOperations
 from appmage_dbus_server.remote_login import RemoteLoginOperations
+from appmage_dbus_server.clock import ClockOperations
+from appmage_dbus_server.power_mode import PowerModeOperations
 from appmage_dbus_server.sign_in_scale import SignInScaleOperations
+from appmage_dbus_server.removable_media import RemovableMediaOperations
+from appmage_dbus_server.removable_media_end import DisksLeftOpen
 from appmage_dbus_server.login_screen import LoginScreenOperations
-from appmage_dbus_server import account_erase
+from appmage_dbus_server.sign_in_photos import SignInPhotoOperations
+from appmage_dbus_server import account_erase, owner_identity
 from appmage_dbus_server.agent_commands import AgentCommandOperations
 from appmage_dbus_server.app_images import AppImageOperations
 from appmage_dbus_server.ai_policy import AiPolicyOperations
 from appmage_dbus_server.network import NetworkOperations
 from appmage_dbus_server.platform import PlatformOperations
 from appmage_dbus_server.remote_sessions import RemoteSessionOperations
+from appmage_dbus_server import extension_use
 from appmage_dbus_server.subsystems import SubsystemOperations
 from appmage_dbus_server.android_box import AndroidBoxOperations
 from appmage_dbus_server.system_control import SystemControlOperations
@@ -88,7 +97,7 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
         self.log = LOG
         self.start_authorization()
         self.elevation = ElevationOperations(self)
-        self.authority = authorization.polkit_authority(bus)
+        self.authority = polkit.authority(bus)
         self.subsystems = SubsystemOperations(self)
         self.android_box = AndroidBoxOperations(self)
         self.system_control = SystemControlOperations(self)
@@ -104,10 +113,17 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
         self.firewall = FirewallOperations(self)
         self.mesh = MeshOperations(self)
         self.machines_network = MachinesNetworkOperations(self)
+        self.own_images = OwnImageOperations(self)
         self.remote_login = RemoteLoginOperations(self)
         self.printers = PrinterOperations(self)
+        self.clock = ClockOperations(self)
+        self.power_mode = PowerModeOperations(self)
         self.sign_in_scale = SignInScaleOperations(self)
+        self.removable_media = RemovableMediaOperations(self)
+        DisksLeftOpen(self.removable_media).watch(bus)
         self.login_screen = LoginScreenOperations(self)
+        self.sign_in_photos = SignInPhotoOperations(self)
+        self.monitor_brightness = MonitorBrightnessOperations(self)
         self.agent_commands = AgentCommandOperations(self)
         self.app_images = AppImageOperations(self)
         self.network = NetworkOperations(self)
@@ -135,6 +151,7 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
         left_over = self.jobs.left_over()  # before anything can start a job
         self.reconcile_drives()
         self.lanes.run("jobs", lambda: self.jobs.settle(left_over), lambda _value: None, self._background_failed)
+        self.lanes.run("storage", owner_identity.forget_damaged, lambda _value: None, self._background_failed)
         # An account change that a crash or a power cut left open, and data still to be erased.
         self._settling = False
         GLib.idle_add(self.settle_accounts)
@@ -179,7 +196,7 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
                 completed.stderr.strip()
                 or completed.stdout.strip()
                 or f"exit {completed.returncode}",
-                name="org.appmage.Root1.Error.OperationFailed",
+                name="org.appmage.Root1.Error." + extension_use.REASONS.get(completed.returncode, "OperationFailed"),
             )
         return completed.stdout.strip()
 
@@ -243,16 +260,18 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
         return json.dumps(self.disks.refresh(), separators=(",", ":"))
 
     # Every account's cache size, and an idle account's cache cleared (cache_admin.py).
-    @dbus.service.method(INTERFACE, in_signature="", out_signature="s")
-    def CacheAccounts(self):
-        return self.cache_admin.accounts()
+    @dbus.service.method(INTERFACE, in_signature="", out_signature="s", sender_keyword="sender")
+    def CacheAccounts(self, sender=None):
+        return self.cache_admin.accounts(sender)
 
     @dbus.service.method(INTERFACE, in_signature="u", out_signature="s", sender_keyword="sender")
     def CacheClear(self, uid, sender=None):
         return self.cache_admin.clear(int(uid), sender)
 
-    @dbus.service.method(INTERFACE,in_signature="ssu",out_signature="s",sender_keyword="sender")
-    def DiskRemovable(self,action,device_id,generation,sender=None):return self.disks.removable(action,device_id,int(generation),sender)
+    # USB sticks, cards and external disks: open, close, eject. Writing out the last data takes as long as the stick needs.
+    @dbus.service.method(INTERFACE, in_signature="ss", out_signature="s", sender_keyword="sender", async_callbacks=("reply", "error"))
+    def RemovableMedia(self, action, volume, sender=None, reply=None, error=None):
+        self.mesh.run_detached(self.removable_media.begin(action, volume, sender), reply, error)
 
     @dbus.service.method(INTERFACE,in_signature="s",out_signature="s",sender_keyword="sender")
     def DiskFormat(self,payload,sender=None):return self.disks.format(payload,sender)
@@ -346,6 +365,12 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
     def StorageDriveRefresh(self, drive_id, sender=None):
         return self.storage_drives.refresh(drive_id, sender)
 
+    @dbus.service.method(INTERFACE, in_signature="ss", out_signature="s", sender_keyword="sender", async_callbacks=("reply", "error"))
+    def StorageDriveUploads(self, drive_id, items_json, sender=None, reply=None, error=None):
+        try: work = self.storage_drives.uploads(drive_id, items_json, sender)
+        except Exception as failure: return error(failure)  # noqa: BLE001 - every failure goes back to the caller
+        self.mesh.run_detached(work, reply, error)
+
     @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
     def StorageDriveCreate(self, payload_json, sender=None):
         return self.storage_drives.create(payload_json, sender)
@@ -361,6 +386,16 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
     @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
     def StorageDriveRemove(self, drive_id, sender=None):
         return self.storage_drives.remove(drive_id, sender)
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
+    def StorageDriveRemoveAnyway(self, drive_id, sender=None):
+        return self.storage_drives.remove(drive_id, sender, anyway=True)
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender", async_callbacks=("reply", "error"))
+    def StorageUploadsWaiting(self, query_json, sender=None, reply=None, error=None):
+        try: work = self.storage_drives.waiting(query_json, sender)
+        except Exception as failure: return error(failure)  # noqa: BLE001 - every failure goes back to the caller
+        self.mesh.run_detached(work, reply, error)
 
     @dbus.service.method(INTERFACE, in_signature="", out_signature="s", sender_keyword="sender")
     def SyncPolicyList(self, sender=None): return self.storage_sync.list(sender)
@@ -472,6 +507,12 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
     @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
     def MachinesNetworkIsolate(self, payload_json, sender=None): return self.machines_network.isolate(payload_json, sender)
 
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
+    def OwnImageRecord(self, version, sender=None): return self.own_images.record(version, sender)
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
+    def OwnImageForget(self, fingerprint, sender=None): return self.own_images.forget(fingerprint, sender)
+
     @dbus.service.method(INTERFACE, in_signature="", out_signature="s", sender_keyword="sender")
     def RemoteLoginGet(self, sender=None): return self.remote_login.get(sender)
 
@@ -496,6 +537,19 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
 
     @dbus.service.method(INTERFACE, in_signature="h", out_signature="s", sender_keyword="sender")
     def LoginScreenPictureSet(self, picture, sender=None): return self.login_screen.set_picture(picture, sender)
+
+    # The photo beside a name on the sign-in screen: the caller's own, also a sealed memory file. An
+    # administrator may take somebody else's away (sign_in_photos.py).
+    @dbus.service.method(INTERFACE, in_signature="h", out_signature="s", sender_keyword="sender")
+    def SignInPhotoSet(self, picture, sender=None): return self.sign_in_photos.set(picture, sender)
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
+    def SignInPhotoRemove(self, whose, sender=None): return self.sign_in_photos.remove(whose, sender)
+
+    # Brightness of an external monitor, read or set, in its own lane (monitor_brightness.py). No password, as for the
+    # laptop's own screen. The caller's agent, and an active desktop at this computer.
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
+    def MonitorBrightness(self, payload, sender=None): return self.monitor_brightness.run(payload, sender)
 
     @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender", async_callbacks=("reply", "error"))
     def AppImageContent(self, payload, sender=None, reply=None, error=None):
@@ -640,6 +694,21 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
     @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
     def SetUpdatePreferences(self, payload_json, sender=None):
         return self.system_update.set_preferences(payload_json, sender)
+
+    @dbus.service.method(INTERFACE, in_signature="x", out_signature="s", sender_keyword="sender")
+    def SetClock(self, milliseconds, sender=None):
+        """This computer's clock, by hand (clock.py): administrator only, refused while automatic time is on."""
+        return self.clock.set(milliseconds, sender)
+
+    @dbus.service.method(INTERFACE, in_signature="b", out_signature="s", sender_keyword="sender")
+    def SetAutomaticTime(self, enabled, sender=None):
+        """Automatic network time on or off (clock.py): administrator only, like the time itself."""
+        return self.clock.set_automatic(enabled, sender)
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender")
+    def SetPowerMode(self, mode, sender=None):
+        """Performance, balanced or power saver (power_mode.py): the person at this computer's own screen."""
+        return self.power_mode.set(mode, sender)
 
     @dbus.service.method(INTERFACE, in_signature="ss", out_signature="s", sender_keyword="sender")
     def SetAiDevicePolicy(self, name, payload_json, sender=None):
@@ -847,11 +916,8 @@ class RootService(authorization.RootAuthorization, dbus.service.Object):
                 LOG.error("after %s of an account: %s", action, problem)
             answer(value)
 
-        # Creating or removing an account waits on homed, units and disks; a password on PAM.
-        if str(action) in (*self.users.SLOW, "password"):
-            self.mesh.run_detached(work, lambda value: done(reply, value), lambda value: done(error, value))
-        else:
-            done(reply, work())
+        # Every change waits for the one before it, and for homed; a removal for units and disks too.
+        self.mesh.run_detached(work, lambda value: done(reply, value), lambda value: done(error, value))
 
     def settle_accounts(self):
         """Finish or undo open account changes off the main loop, and again every minute until

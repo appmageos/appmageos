@@ -86,6 +86,25 @@ fn is_transparent_overlay_surface(id: &str) -> bool {
     matches!(id, "system_overlay" | "experience_overlay")
 }
 
+/// What a second `create_window` for a surface that is already there does with it.
+#[derive(Debug, PartialEq)]
+enum DeclaredAgain {
+    Show,
+    Hide,
+    Keep,
+}
+
+/// A reloaded desktop page declares its surfaces again. An always-mapped overlay is never hidden by that: its own
+/// page may have mapped it already, and the first menu opened on a surface that was unmapped gets no keyboard.
+fn declared_again(id: &str, is_layer_shell: bool, visible: Option<bool>) -> DeclaredAgain {
+    match visible {
+        Some(true) => DeclaredAgain::Show,
+        None if !is_layer_shell => DeclaredAgain::Show,
+        Some(false) if !is_transparent_overlay_surface(id) => DeclaredAgain::Hide,
+        _ => DeclaredAgain::Keep,
+    }
+}
+
 /// The overlay page learns which output it is on. A full-screen overlay is not pinned at creation, so on
 /// two outputs it lands where the compositor puts it; the page needs that output's geometry (work area, logical
 /// size) to place menus, mirrors and input regions. Sent when the surface enters an output and on request.
@@ -217,8 +236,7 @@ pub fn run(app: &Application) {
     // 1. Initialize a global CSS provider to make all native parent window containers
     // fully transparent so that WebKit's CSS opacity and blur blend natively with Wayland.
     let provider = gtk4::CssProvider::new();
-    let clear = crate::bridge::CLEAR_BACKGROUND;
-    provider.load_from_data(&format!("window {{ {clear} }}"));
+    provider.load_from_data(&crate::bridge::window_background_css());
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("Failed to initialize GDK display"),
         &provider,
@@ -377,9 +395,16 @@ pub fn run(app: &Application) {
             }
         }
         let main_name = main.connector().map(|name| name.to_string()).unwrap_or_default();
+        // A panel of one monitor ends with it; the desktop page makes it again when the monitor is back.
+        for id in crate::outputs::take_unplugged(|name| monitor_named(name).is_some()) {
+            let gone = window_map_for_outputs.borrow_mut().remove(&id);
+            if let Some((win, _)) = gone {
+                win.destroy();
+            }
+        }
         let connected = crate::outputs::connected_names();
         let moving: Vec<(ApplicationWindow, String)> = window_map_for_outputs.borrow().iter().filter_map(|(id, (win, _))| {
-            if id == "desktop" || !win.is_layer_window() {
+            if id == "desktop" || !win.is_layer_window() || crate::outputs::has_own_monitor(id) {
                 return None; // asking an app window for its monitor only fills the log with warnings
             }
             let on = win.monitor();
@@ -417,6 +442,7 @@ pub fn run(app: &Application) {
     // else for that lookup to work.
     window_map.borrow_mut().insert("desktop".to_string(), (window.clone(), webview.clone()));
     crate::web_app::set_desktop_view(&webview);
+    crate::desktop_keys::watch(&window);
     // The desktop forwards "window not responding" reports to the server, and is
     // itself a shell surface that recovers by itself.
     crate::responsiveness::set_reporter(&webview);
@@ -492,7 +518,7 @@ fn handle_desktop_message(
             if let Some((win, webview)) = window_map.borrow().get(id) {
                 let layer_str = data["layer"].as_str().unwrap_or("top");
                 let is_layer_shell = layer_str != "toplevel" && layer_str != "none";
-                let visible = data["visible"].as_bool().unwrap_or(!is_layer_shell);
+                let declared = declared_again(id, is_layer_shell, data["visible"].as_bool());
                 // Reusing a window must NOT reload its webview to reflect a
                 // different context (e.g. Settings relaunched on a different
                 // tab, or Files/Text Editor/Office/Draw/Photos/Terminal
@@ -503,8 +529,11 @@ fn handle_desktop_message(
                 // event and switches/opens the right tab in place (see
                 // DesktopAppRegistryService.launchApp) -- the native layer's
                 // only job on reuse is show/present/focus.
-                if visible {
+                if declared == DeclaredAgain::Show {
                     win.show();
+                    if !win.is_layer_window() {
+                        crate::desktop_keys::window_raised();
+                    }
                     // A web app hidden in the tray is back: its tray icon says so.
                     crate::app_window_options::shown(id);
                     if win.is_layer_window() && (id == "launcher" || id == "context_menu") {
@@ -519,14 +548,24 @@ fn handle_desktop_message(
                         }
                         gtk4::glib::ControlFlow::Break
                     });
-                } else if data["visible"].as_bool().is_some() {
+                } else if declared == DeclaredAgain::Hide {
                     if win.is_layer_window() && (id == "launcher" || id == "context_menu") {
-                        win.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+                        crate::desktop_keys::set_mode(&win, gtk4_layer_shell::KeyboardMode::None);
                     }
                     win.hide();
                 }
                 return;
             }
+
+            // A panel of one monitor (outputs.rs, "own monitor"). Unplugged meanwhile: the page is told and asks again.
+            let own_output = data["output"].as_str().filter(|_| sender.kind == crate::external_app::SenderKind::Desktop);
+            let own_monitor = own_output.and_then(monitor_named);
+            if own_output.is_some() && own_monitor.is_none() {
+                return;
+            }
+            // Its page may live in the web process of another shell surface, which saves most of a page's memory.
+            let related = data["sharePageWith"].as_str().filter(|_| own_output.is_some())
+                .and_then(|other| window_map.borrow().get(other).map(|(_, webview)| webview.clone()));
 
             let title = data["title"].as_str().unwrap_or("AppMageOS Subsurface");
             let layer_str = data["layer"].as_str().unwrap_or("top");
@@ -571,8 +610,8 @@ fn handle_desktop_message(
                 };
                 win.set_layer(layer);
                 // Without a monitor it would open on whichever one is active, and move at every plug and unplug.
-                if let Some(main) = crate::outputs::main_monitor() {
-                    win.set_monitor(&main);
+                if let Some(monitor) = own_monitor.clone().or_else(crate::outputs::main_monitor) {
+                    win.set_monitor(&monitor);
                 }
 
                 // Anchors configuration
@@ -610,6 +649,7 @@ fn handle_desktop_message(
                 }
 
                 win.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::OnDemand);
+                crate::desktop_keys::watch_surface(&win);
 
                 // Focus-loss handler moved after WebView instantiation below.
 
@@ -721,7 +761,7 @@ fn handle_desktop_message(
             // An installed app's view joins its trust group's pool (external_app.rs).
             let external_view = external.as_ref().map(|ext| {
                 let content_manager = UserContentManager::new();
-                let view = crate::external_app::pool_webview(crate::external_app::Pool::for_trust(&ext.trust), &content_manager);
+                let view = crate::external_app::pool_webview(crate::external_app::Pool::for_trust(&ext.trust), &frame_info.permissions.app_id, &content_manager);
                 (content_manager, view)
             });
             let web_app_view = web_app_view.or(external_view);
@@ -796,7 +836,7 @@ fn handle_desktop_message(
                     if data["action"].as_str() == Some("close") {
                         if let Some(w) = win_weak.upgrade() {
                             if is_layer_shell_for_close {
-                                w.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+                                crate::desktop_keys::set_mode(&w, gtk4_layer_shell::KeyboardMode::None);
                                 if is_system_overlay_for_close {
                                     // Keep the Wayland surface mapped: clear the input region so all
                                     // pointer events pass through to the desktop below.
@@ -838,10 +878,15 @@ fn handle_desktop_message(
                 (None, Some((webview, _))) => webview,
                 (None, None) => {
                     let policies = crate::bridge::default_website_policies();
-                    WebView::builder()
-                        .user_content_manager(&sub_content_manager)
-                        .website_policies(&policies)
-                        .build()
+                    let mut view = WebView::builder().user_content_manager(&sub_content_manager).website_policies(&policies);
+                    if let Some(related) = &related {
+                        view = view.related_view(related);
+                    }
+                    let view = view.build();
+                    if let Some(related) = &related {
+                        crate::supervisor::share_process(&view, related);
+                    }
+                    view
                 }
             };
             if external.is_some() {
@@ -1196,7 +1241,7 @@ fn handle_desktop_message(
                     };
                 }
                 if is_layer_shell {
-                    win.set_keyboard_mode(kb_mode);
+                    crate::desktop_keys::set_mode(&win, kb_mode);
                 }
                 win.show();
                 let webview_weak = webview.downgrade();
@@ -1210,7 +1255,7 @@ fn handle_desktop_message(
                 });
             } else {
                 if is_layer_shell {
-                    win.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+                    crate::desktop_keys::set_mode(&win, gtk4_layer_shell::KeyboardMode::None);
                 }
                 win.hide();
             }
@@ -1220,6 +1265,9 @@ fn handle_desktop_message(
             }
             if is_layer_shell {
                 report_never_shown(id, &win);
+            }
+            if let Some(output) = own_output {
+                crate::outputs::set_own_monitor(id, output);
             }
             window_map
                 .borrow_mut()
@@ -1276,7 +1324,7 @@ fn handle_desktop_message(
                             };
                         }
                         if win.is_layer_window() {
-                            win.set_keyboard_mode(kb_mode);
+                            crate::desktop_keys::set_mode(&win, kb_mode);
                         }
                         if is_transparent_overlay_surface(id) {
                             if !win.is_visible() {
@@ -1321,7 +1369,7 @@ fn handle_desktop_message(
                         }
                     } else {
                         if win.is_layer_window() {
-                            win.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+                            crate::desktop_keys::set_mode(&win, gtk4_layer_shell::KeyboardMode::None);
                         }
                         if is_transparent_overlay_surface(id) {
                             // Keep the surface mapped; clear the input region so clicks pass through.
@@ -1390,7 +1438,7 @@ fn handle_desktop_message(
                         _ => gtk4_layer_shell::KeyboardMode::OnDemand,
                     };
                     if win.is_layer_window() {
-                        win.set_keyboard_mode(kb_mode);
+                        crate::desktop_keys::set_mode(&win, kb_mode);
                     }
                 }
 
@@ -1508,9 +1556,21 @@ fn handle_desktop_message(
             let Some(id) = data["id"].as_str() else {
                 return;
             };
-            GIVEN.with_borrow_mut(|given| given.remove(id));
-            if let Some((win, _)) = window_map.borrow_mut().remove(id) {
-                win.destroy();
+            let win = window_map.borrow().get(id).map(|(win, _)| win.clone());
+            let map = window_map.clone();
+            let id = id.to_string();
+            // With unsaved work in it the window is asked first (tray Quit, memory pressure).
+            let gone: Rc<dyn Fn()> = Rc::new(move || {
+                GIVEN.with_borrow_mut(|given| given.remove(&id));
+                crate::outputs::forget_own_monitor(&id);
+                let removed = map.borrow_mut().remove(&id);
+                if let Some((win, _)) = removed {
+                    win.destroy();
+                }
+            });
+            match win {
+                Some(win) => crate::close_guard::destroy(&win, gone),
+                None => gone(),
             }
         }
         // Development/debug ONLY (explicitly marked, per the shared-shell
@@ -1703,5 +1763,25 @@ mod toplevel_min_size_tests {
         assert_eq!(toplevel_min_size(720, 680), (320, 200));
         assert_eq!(toplevel_min_size(300, 150), (300, 150));
         assert_eq!(toplevel_min_size(-1, -1), (320, 200));
+    }
+}
+
+#[cfg(test)]
+mod declared_again_tests {
+    use super::{declared_again, DeclaredAgain};
+
+    #[test]
+    fn a_reloaded_desktop_never_hides_an_always_mapped_overlay() {
+        assert_eq!(declared_again("system_overlay", true, Some(false)), DeclaredAgain::Keep);
+        assert_eq!(declared_again("experience_overlay", true, Some(false)), DeclaredAgain::Keep);
+        assert_eq!(declared_again("system_overlay", true, None), DeclaredAgain::Keep);
+    }
+
+    #[test]
+    fn other_surfaces_follow_the_declaration() {
+        assert_eq!(declared_again("panel", true, Some(false)), DeclaredAgain::Hide);
+        assert_eq!(declared_again("panel", true, None), DeclaredAgain::Keep);
+        assert_eq!(declared_again("panel", true, Some(true)), DeclaredAgain::Show);
+        assert_eq!(declared_again("org.appmage.Settings", false, None), DeclaredAgain::Show);
     }
 }

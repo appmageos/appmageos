@@ -1,8 +1,11 @@
-import { BaseService, machineBootAllowed, MACHINE_FEATURE_WORDS, MACHINE_POLICY_PATH, depositRecoveryKey, available, serverText, freeSpaceAt } from "@appmage/app-sdk/server";
+import { BaseService, machineBootAllowed, MACHINE_POLICY_PATH, depositRecoveryKey, available, serverText, freeSpaceAt, systemDrive, childInput } from "@appmage/app-sdk/server";
 import { execFile } from "child_process";
 import { lstat, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { installerErrorMessage, installerErrorSentence, portableErrorMessage, OTHER_SYSTEM_CODES } from "../../client/components/installerErrors.js";
+import { translatedBy } from "../../client/components/i18n.js";
+import { setSystemDrive } from "../../client/components/driveText.js";
 
 // The daemon guard below mirrors appmage-installerd's own refusal on this marker, which changes
 // mid-boot when a USB drive is made persistent; whether installing is offered is isOffered().
@@ -156,10 +159,10 @@ export default class InstallerService extends BaseService {
 
   async requireNotInstalled() {
     if (await this.isInstalled()) {
-      throw Object.assign(new Error("The installer is unavailable on an installed system."), { code: "INSTALLED_SYSTEM" });
+      throw Object.assign(new Error(await this.sentence("INSTALLED_SYSTEM")), { code: "INSTALLED_SYSTEM" });
     }
     if (!await machineBootAllowed("installer", this.policyPath || MACHINE_POLICY_PATH)) {
-      throw Object.assign(new Error(MACHINE_FEATURE_WORDS.installer), { code: "MACHINE_POLICY", feature: "installer" });
+      throw Object.assign(new Error(await this.sentence("MACHINE_POLICY")), { code: "MACHINE_POLICY", feature: "installer" });
     }
   }
 
@@ -172,12 +175,12 @@ export default class InstallerService extends BaseService {
     try {
       ({ stdout } = await this.execInstallerctl(args, { timeout, input }));
     } catch (error) {
-      throw this.installerFailure(args[0], error);
+      throw await this.installerFailure(args[0], error, args[1]);
     }
     try {
       return JSON.parse(stdout.trim());
     } catch {
-      throw this.installerFailure(args[0], { stderr: JSON.stringify({ code: "INSTALLER_BAD_REPLY", detail: "installerctl printed no JSON" }) });
+      throw await this.installerFailure(args[0], { stderr: JSON.stringify({ code: "INSTALLER_BAD_REPLY", detail: "installerctl printed no JSON" }) });
     }
   }
 
@@ -185,15 +188,36 @@ export default class InstallerService extends BaseService {
    * first-run spec §4: the window gets a stable code and maps it to a translated
    * sentence with the next step. installerctl's stderr is one JSON line {code, detail}; the
    * detail (paths, command output) goes to this log only, never into the error the page sees.
+   * The error's message is that same sentence, for os-cfg and the Assistant.
    */
-  installerFailure(command, error) {
+  async installerFailure(command, error, stableId) {
     let reported = null;
     const lines = String(error?.stderr || "").trim().split("\n");
     try { reported = JSON.parse(lines[lines.length - 1]); } catch {}
-    const code = INSTALLER_CODE.test(String(reported?.code || "")) ? reported.code
+    let code = INSTALLER_CODE.test(String(reported?.code || "")) ? reported.code
       : error?.killed ? "INSTALLER_TIMEOUT" : "INSTALLER_FAILED";
+    // Nothing was written yet: the drive's checks took too long, which says more than "restart".
+    if (code === "INSTALLER_TIMEOUT" && /^(plan-|check-)/.test(String(command))) code = "DRIVE_CHECK_TOO_SLOW";
     this.log.warn("installer.daemon.failed", { command, code, detail: String(reported?.detail ?? error?.stderr ?? "").slice(0, 2000) });
-    return Object.assign(new Error("The installer could not finish this step."), { code });
+    return Object.assign(new Error(await this.sentence(code, /^(plan-|check-)/.test(String(command)) ? await this.aboutDrive(code, stableId) : {})), { code });
+  }
+
+  /** The drive as last listed and the firmware's note, where the sentence for CODE names the other system on it. */
+  async aboutDrive(code, stableId) {
+    if (!stableId || !OTHER_SYSTEM_CODES.includes(code) || code === "DRIVE_CHECK_TOO_SLOW") return {};
+    const status = code === "OTHER_SYSTEM_HIBERNATED" ? await this.run(["status"]).catch(() => null) : null;
+    return { disk: (this.lastDisks || []).find(disk => disk.stableId === stableId), note: status?.hibernationNote };
+  }
+
+  /** What the window says for CODE, in the person's language. DISK and NOTE name the other system. */
+  async sentence(code, about = {}) {
+    return this.inTheirLanguage(() => installerErrorSentence(code, about));
+  }
+
+  async inTheirLanguage(make) {
+    const [say, drive] = await Promise.all([serverText(this.appServer), systemDrive().catch(() => null)]);
+    setSystemDrive(drive);
+    return translatedBy(say, make);
   }
 
   /** installerctl with INPUT on its stdin (closed right after, empty when there is none). */
@@ -202,26 +226,64 @@ export default class InstallerService extends BaseService {
       const child = execFile("/usr/lib/appmage/appmage-installerctl", args, { timeout }, (error, stdout, stderr) => {
         if (error) { error.stderr = stderr; reject(error); } else resolve({ stdout, stderr });
       });
-      child.stdin.on("error", () => {}); // a client that exits early must not crash the server
-      child.stdin.end(input);
+      childInput(child).end(input);
     });
   }
 
   async status() {
     if (await this.isInstalled()) return { available: false, mode: "installed", portableSetupAvailable: false, reason: "installed-system" };
     if (!await machineBootAllowed("installer", this.policyPath || MACHINE_POLICY_PATH)) return { available: false, mode: "turned-off", portableSetupAvailable: false, reason: "machine-policy" };
-    return this.run(["status"]);
+    // Which kind of drive AppMageOS runs from, for the words ("this USB drive" or "this drive").
+    const [status, drive] = await Promise.all([this.run(["status"]), systemDrive()]);
+    return { ...status, systemDrive: drive };
   }
-  listDisks() { return this.run(["disks"]); }
+  /**
+   * The drives, at once. Whether AppMageOS can go next to another system on a drive takes a look at that system, which a
+   * slow drive takes long for: alongside: { checking: true } until checkAlongside() is asked for that drive.
+   */
+  async listDisks() {
+    const disks = await this.run(["disks"]);
+    if (!Array.isArray(disks)) return disks;
+    for (const disk of disks) {
+      const systems = disk.detectedOperatingSystems || [];
+      if (systems.length && !systems.some(system => system.name === "AppMageOS") && !(disk.ineligibleReasons || []).includes("running-system-source")) disk.alongside = { checking: true };
+    }
+    this.lastDisks = disks;
+    return disks;
+  }
+
+  /** { refused: null, space: the sizes to offer } or { refused: code, reason: sentence } for one drive, from the checks that the plan makes itself. */
+  async checkAlongside(stableId) {
+    let refused, space;
+    // What could not be asked is refused too.
+    try {
+      const answer = await this.run(["check-alongside", stableId], 125_000);
+      refused = answer?.refused ?? null;
+      space = answer?.space;
+    }
+    catch (error) {
+      if (["INSTALL_RUNNING", "INSTALLED_SYSTEM", "MACHINE_POLICY"].includes(error.code)) throw error;
+      refused = error.code;
+    }
+    return refused ? { refused, reason: await this.sentence(refused, await this.aboutDrive(refused, stableId)) } : { refused: null, ...(space ? { space } : {}) };
+  }
   // The profile carries the first person's password: it goes to installerctl on stdin, never in
   // argv (any local user can read another process's argv through /proc).
   async createErasePlan(stableId, profile) { return this.planWithRecoveryKey(["plan-erase", stableId], await this.withAccount(await this.withCarry(profile))); }
   // The portable USB keeps the live session's files where they are, so no files or settings are
   // copied; the AppMage Account goes with the plan exactly as on a disk ("Keep me signed in" on
   // every install path): the new person's home gets it while homed creates it.
-  async createPortablePlan(profile) { return this.planWithRecoveryKey(["plan-portable"], await this.withAccount(await this.withCarry(profile, { carry: false }))); }
+  async createPortablePlan(profile) {
+    const plan = await this.planWithRecoveryKey(["plan-portable"], await this.withAccount(await this.withCarry(profile, { carry: false })));
+    this.portablePlanId = plan?.planId;
+    return plan;
+  }
   async createCoexistPlan(stableId, strategy, profile) {
     return this.planWithRecoveryKey(["plan-coexist", stableId, JSON.stringify(strategy)], await this.withAccount(await this.withCarry(profile)));
+  }
+  checkPartitionChoices(stableId, choices) { return this.run(["check-partitions", stableId, JSON.stringify(choices)], 125_000); }
+  async createManualPlan(stableId, choices, profile) {
+    return this.planWithRecoveryKey(["plan-manual", stableId, JSON.stringify(choices)], await this.withAccount(await this.withCarry(profile)));
   }
   async createReinstallPlan(stableId, mode, profile) {
     return this.planWithRecoveryKey(["plan-reinstall", stableId, mode], await this.withAccount(await this.withCarry(profile)));
@@ -270,7 +332,9 @@ export default class InstallerService extends BaseService {
    * key on the reveal screen, so the plan object, UI Controller state and traces never hold it.
    */
   async planWithRecoveryKey(args, profile) {
-    const plan = await this.run(args, 30_000, JSON.stringify(profile));
+    // The checks of another system on the drive read its file systems, which a slow drive takes a while for.
+    // Longer than installerctl's own 120 s, which then says what happened.
+    const plan = await this.run(args, 125_000, JSON.stringify(profile));
     if (plan && typeof plan.recoveryKey === "string") {
       const revealId = depositRecoveryKey(plan.recoveryKey, { purpose: "installer", username: plan.profile?.username });
       plan.recoveryKey = { revealId, mustBeSaved: true };
@@ -291,6 +355,7 @@ export default class InstallerService extends BaseService {
     await this.requireNotInstalled();
     // The plan's carried sign-in (if any) stays held in this session until the install ends.
     try { await (await this.appServer.getService("AppMageAccountService")).confirmHandOver?.(); } catch {}
+    this.portableRun = Boolean(planId) && planId === this.portablePlanId; // which words a failure gets
     return this.run(["execute", planId], 30 * 60_000);
   }
   /** The installer window was closed: while an install runs, say it goes on (a notification). */
@@ -309,6 +374,8 @@ export default class InstallerService extends BaseService {
     // After a successful install the live session signs out of the carried account (never revoked:
     // that would end the installed system's copy); after a failure it keeps using it.
     if (progress?.complete) await this.settleAccountHandOver(progress.success === true);
-    return progress;
+    if (!progress?.complete || progress.success !== false) return progress;
+    const code = INSTALLER_CODE.test(String(progress.error || "")) ? progress.error : "INSTALL_FAILED";
+    return { ...progress, reason: await this.inTheirLanguage(() => (this.portableRun ? portableErrorMessage : installerErrorMessage)({ code })) };
   }
 }

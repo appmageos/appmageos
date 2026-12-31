@@ -28,6 +28,7 @@ export class SkillJobRunner {
     this.eventBus = eventBus;
     this.log = log;
     this.jobs = new Map(); // jobId -> job record
+    this._controllers = new Map(); // jobId -> AbortController, only while it runs
   }
 
   /**
@@ -47,6 +48,8 @@ export class SkillJobRunner {
     const jobId = crypto.randomUUID();
     const job = { jobId, threadId, skillId: skill.id, status: "running", startedAt: Date.now() };
     this.jobs.set(jobId, job);
+    const controller = new AbortController();
+    this._controllers.set(jobId, controller);
     this.eventBus.emit("skill:started", { jobId, threadId, skillId: skill.id, instruction, context });
 
     const run = async () => {
@@ -56,9 +59,14 @@ export class SkillJobRunner {
         : null;
       try {
         const outcome = await this.toolLoop.startTurn(
-          { threadId, config, history, homeDir, policy, maxIterations: skill.maxIterations, onToolActivity },
+          { threadId, config, history, homeDir, policy, maxIterations: skill.maxIterations, onToolActivity, signal: controller.signal },
           instruction,
         );
+        // Stopped with its conversation: nobody is left to tell, and nothing to store it in.
+        if (controller.signal.aborted) {
+          job.status = "stopped";
+          return outcome;
+        }
         if (timedOut) {
           job.status = "timedOut";
           this.eventBus.emit("skill:timedOut", { jobId, threadId, skillId: skill.id, context });
@@ -75,12 +83,17 @@ export class SkillJobRunner {
         }
         return outcome;
       } catch (err) {
+        if (controller.signal.aborted) {
+          job.status = "stopped";
+          return { type: "stopped", message: { role: "assistant", content: "", timestamp: Date.now(), stopped: true } };
+        }
         job.status = "failed";
         job.error = err.message;
         this.eventBus.emit("skill:failed", { jobId, threadId, skillId: skill.id, error: err.message, context });
         throw err;
       } finally {
         if (timeoutTimer) clearTimeout(timeoutTimer);
+        this._controllers.delete(jobId);
       }
     };
 
@@ -94,6 +107,14 @@ export class SkillJobRunner {
       return { jobId, status: "running" };
     }
     return run();
+  }
+
+  /** Ends the runs of a conversation, like the Stop button ends a turn: no further step starts.
+   * @returns {number} how many were running */
+  stopThread(threadId) {
+    const running = this.listJobsForThread(threadId).map((job) => this._controllers.get(job.jobId)).filter(Boolean);
+    for (const controller of running) controller.abort();
+    return running.length;
   }
 
   getJob(jobId) {

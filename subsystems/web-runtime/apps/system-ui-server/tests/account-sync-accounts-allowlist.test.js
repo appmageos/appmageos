@@ -58,6 +58,29 @@ test("a locked keyring skips the round: nothing on the account is deleted or rep
   assert.deepEqual(portal.live("accounts").map((r) => r.payload), before);
 }));
 
+test("a list of accounts that was not read whole deletes nothing on the account; a removed one goes", () => withHomes(async (home) => {
+  const portal = fakePortal(), svc = await computer({ portal, home: path.join(home, "a"), settings: fakeSettings(DEFAULTS()) }), added = [];
+  const list = [{ id: "a1", providerId: "imap-smtp", label: "Work", username: "me@w", authMode: "credentials" }], creds = { a1: { email: "me@w", password: "p" } };
+  const use = (now, state) => { svc.personalOverride = { accounts: accountsAdapter({ accounts: { ...accounts(now, creds), accountState: () => state, addAccount: async (a) => { added.push(a.id); } }, providerOf }) }; };
+  use(list, "here");
+  await svc.setSync({ on: true });
+  await svc.syncPersonal("accounts");
+  assert.equal(portal.live("accounts").length, 1);
+  use([], "unknown");
+  await svc.syncPersonal("accounts");
+  assert.deepEqual([portal.live("accounts").length, added], [1, ["a1"]], "it stays on the account and comes back from there");
+  use([], "here");
+  await svc.syncPersonal("accounts");
+  assert.deepEqual([portal.live("accounts").length, added], [1, ["a1"]], "an account that is here, but can't be shown just now, is neither deleted nor written over");
+  use(list, "here"); delete creds.a1; // its sign-in can't be read
+  await svc.syncPersonal("accounts");
+  assert.deepEqual([portal.live("accounts").length, added], [1, ["a1"]]);
+  use([], "removed");
+  await svc.noteDeleted("accounts", ["a1"]);
+  await svc.syncPersonal("accounts");
+  assert.equal(portal.live("accounts").length, 0);
+}));
+
 test("accounts sync only for a login that opted in", () => withHomes(async (home) => {
   const portal = fakePortal();
   const svc = await computer({ portal, home: path.join(home, "a"), settings: fakeSettings(DEFAULTS()) });

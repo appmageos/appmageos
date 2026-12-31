@@ -60,20 +60,26 @@ const TYPES = {
   zip: ["application/zip", "archive"], tar: ["application/x-tar", "archive"], gz: ["application/gzip", "archive"],
   tgz: ["application/x-compressed-tar", "archive"], xz: ["application/x-xz", "archive"],
   bz2: ["application/x-bzip2", "archive"], zst: ["application/zstd", "archive"], "7z": ["application/x-7z-compressed", "archive"],
+  jar: ["application/java-archive", "archive"], cab: ["application/vnd.ms-cab-compressed", "archive"], lzma: ["application/x-lzma", "archive"],
   rar: ["application/vnd.rar", "archive"], lz4: ["application/x-lz4", "archive"],
   // documents
   pdf: ["application/pdf", "pdf"], doc: ["application/msword", "document"],
+  docm: ["application/vnd.ms-word.document.macroenabled.12", "document"], dotx: ["application/vnd.openxmlformats-officedocument.wordprocessingml.template", "document"],
+  dotm: ["application/vnd.ms-word.template.macroenabled.12", "document"],
   docx: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "document"],
   odt: ["application/vnd.oasis.opendocument.text", "document"], rtf: ["application/rtf", "document"],
   xls: ["application/vnd.ms-excel", "spreadsheet"],
+  xlsm: ["application/vnd.ms-excel.sheet.macroenabled.12", "spreadsheet"], xltx: ["application/vnd.openxmlformats-officedocument.spreadsheetml.template", "spreadsheet"],
+  xlsb: ["application/vnd.ms-excel.sheet.binary.macroenabled.12", "spreadsheet"],
   xlsx: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "spreadsheet"],
   ods: ["application/vnd.oasis.opendocument.spreadsheet", "spreadsheet"], csv: ["text/csv", "spreadsheet"],
   tsv: ["text/tab-separated-values", "spreadsheet"], ppt: ["application/vnd.ms-powerpoint", "presentation"],
+  pptm: ["application/vnd.ms-powerpoint.presentation.macroenabled.12", "presentation"], potx: ["application/vnd.openxmlformats-officedocument.presentationml.template", "presentation"],
   pptx: ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "presentation"],
   odp: ["application/vnd.oasis.opendocument.presentation", "presentation"],
   epub: ["application/epub+zip", "ebook"], mobi: ["application/x-mobipocket-ebook", "ebook"],
   // text
-  txt: ["text/plain", "text"], md: ["text/markdown", "text"], markdown: ["text/markdown", "text"],
+  txt: ["text/plain", "text"], eml: ["message/rfc822", "text"], md: ["text/markdown", "text"], markdown: ["text/markdown", "text"],
   log: ["text/x-log", "text"], ini: ["text/plain", "text"], conf: ["text/plain", "text"], cfg: ["text/plain", "text"],
   rst: ["text/x-rst", "text"], tex: ["text/x-tex", "text"], diff: ["text/x-patch", "text"], patch: ["text/x-patch", "text"],
   properties: ["text/x-java-properties", "text"], desktop: ["application/x-desktop", "text"],
@@ -81,7 +87,7 @@ const TYPES = {
   mount: ["text/x-systemd-unit", "text"], target: ["text/x-systemd-unit", "text"], path: ["text/x-systemd-unit", "text"],
   network: ["text/x-systemd-unit", "text"], netdev: ["text/x-systemd-unit", "text"],
   // web
-  html: ["text/html", "web"], htm: ["text/html", "web"], css: ["text/css", "code"],
+  html: ["text/html", "web"], htm: ["text/html", "web"], mhtml: ["application/x-mimearchive", "web"], mht: ["application/x-mimearchive", "web"], css: ["text/css", "code"],
   // code
   js: ["application/javascript", "code"], mjs: ["application/javascript", "code"], cjs: ["application/javascript", "code"],
   ts: ["text/plain", "code"], jsx: ["text/jsx", "code"], tsx: ["text/tsx", "code"], rs: ["text/x-rust", "code"], py: ["text/x-python", "code"],
@@ -137,8 +143,25 @@ export function fileType(name) {
 }
 
 /** MIME type for a file name, or null when the extension is not known (callers may then sniff). */
+// Which files can have a small preview (specs/picture-previews.md).
+const PREVIEW_PICTURES = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"]);
+const PREVIEW_VIDEOS = new Set(["mp4", "m4v", "mkv", "webm", "mov", "avi", "ogv", "wmv", "flv", "mpg", "mpeg", "3gp", "mts", "m2ts"]);
+
+/** "picture", "video" or null. */
+export function previewKind(name) {
+  const ending = /\.([^./]+)$/u.exec(String(name))?.[1].toLowerCase();
+  return PREVIEW_PICTURES.has(ending) ? "picture" : PREVIEW_VIDEOS.has(ending) ? "video" : null;
+}
+
 export function mimeTypeFor(name) {
   return fileType(name).mime;
+}
+
+/** May a file with this name hold plain text? Yes for text types, for an ending nobody knows and for no ending;
+ * no for a name that belongs to another kind of file (a picture, an archive, an Office document). */
+export function isTextName(name) {
+  const mime = mimeTypeFor(name);
+  return !mime || isTextMime(mime);
 }
 
 /** The whole table (extension -> MIME), for callers that index it, e.g. Open With routing. */
@@ -178,12 +201,17 @@ export const MIME_PARENTS = Object.freeze({
   "application/x-ruby": ["text/plain"], "application/x-awk": ["text/plain"], "application/x-subrip": ["text/plain"],
   "application/x-mpegurl": ["text/plain"], "application/vnd.apple.mpegurl": ["application/x-mpegurl"],
   "application/ics": ["text/calendar"], "application/xhtml+xml": ["application/xml"], "text/x-log": ["text/plain"],
-  "image/svg+xml": ["application/xml"], "application/rtf": ["text/plain"],
+  "image/svg+xml": ["application/xml"], "application/rtf": ["text/plain"], "message/rfc822": ["text/plain"],
   // An empty file is text you can start writing in.
   "inode/x-empty": ["text/plain"], "application/x-zerosize": ["text/plain"]
 });
 
 const OCTET_STREAM = "application/octet-stream";
+
+/** Office documents are stored as archives, and the system database says so. Nobody wants to see one as a folder of parts. */
+const OFFICE_DOCUMENT = /^application\/(?:vnd\.(?:oasis\.opendocument|openxmlformats-officedocument|ms-(?:word|excel|powerpoint))\b|msword\b)/u;
+const CONTAINERS = new Set(["application/zip", "application/x-ole-storage"]);
+export const isOfficeDocument = (mime) => OFFICE_DOCUMENT.test(String(mime || "").toLowerCase());
 
 /**
  * `mime` followed by its aliases and every ancestor, nearest first, without duplicates. `db` adds a system
@@ -204,7 +232,7 @@ export function mimeLineage(mime, db = null) {
     if (canonical) queue.unshift(canonical);
     for (const [alias, target] of Object.entries(MIME_ALIASES)) if (target === type) queue.push(alias);
     if (db?.aliases) for (const [alias, target] of Object.entries(db.aliases)) if (target === type) queue.push(alias);
-    const parents = [...(MIME_PARENTS[type] || []), ...(db?.parents?.[type] || [])];
+    const parents = [...(MIME_PARENTS[type] || []), ...(db?.parents?.[type] || [])].filter((parent) => !(isOfficeDocument(type) && CONTAINERS.has(parent)));
     const [major, sub = ""] = type.split("/");
     const suffix = sub.includes("+") ? sub.slice(sub.lastIndexOf("+") + 1) : "";
     if (suffix === "xml") parents.push("application/xml");

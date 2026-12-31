@@ -64,11 +64,8 @@ export default class FileSearchPanel {
       style.textContent = STYLES;
       document.head.appendChild(style);
     }
-    this.status = await shell.rpc("FileIndexRpc.getStatus").catch((err) => {
-      this.log.warn("File index status unavailable", { error: err?.message });
-      return null;
-    });
-    const s = this.status || { enabled: true, showHidden: false, recentFiles: true, includedFolders: [], excludedFolders: [] };
+    // Not caught: without it the page would show switches that are not what is set.
+    const s = this.status = await shell.rpc("FileIndexRpc.getStatus");
     const esc = (v) => shell.escapeHtml(String(v ?? ""));
     const folderRow = (list, folder) => `
       <div class="fsp-folder" data-folder-row data-list="${list}" data-path="${esc(folder)}">
@@ -159,15 +156,17 @@ export default class FileSearchPanel {
   }
 
   async bindEvents(shell, container) {
-    const run = async (button, work, done) => {
+    const run = async (button, work, done, failure = "Could not save that change.") => {
       if (button) button.disabled = true;
       try {
-        await work();
+        const result = await work();
+        if (result?.ok === false) throw Object.assign(new Error(result.error || "Refused"), { code: result.code });
         if (done) shell.showStatus?.(this.t(done), "success");
         await shell.refreshActivePanel?.(shell.element || shell.container || document);
       } catch (err) {
         this.log.warn("File search setting failed", { error: err?.message });
-        shell.showStatus?.(err?.message || this.t("Could not save"), "error");
+        const unusable = ["NOT_A_FOLDER", "INVALID_PATH"].includes(err?.code);
+        shell.showStatus?.(this.t(unusable ? "This folder can't be used. Choose another one." : failure), "error");
         if (button) button.disabled = false;
       }
     };
@@ -177,12 +176,12 @@ export default class FileSearchPanel {
     // Recent files (the start menu's Recommended) and its history.
     container.querySelector("#file-index-recent")?.addEventListener("change", (e) => run(null, () => setSetting("recentFiles", e.target.checked)));
     const clearRecent = container.querySelector("#file-index-clear-recent");
-    clearRecent?.addEventListener("click", () => run(clearRecent, () => shell.rpc("LauncherRpc.clearRecentFiles"), "Recent files cleared"));
+    clearRecent?.addEventListener("click", () => run(clearRecent, () => shell.rpc("LauncherRpc.clearRecentFiles"), "Recent files cleared", "The history was not cleared. Try again."));
     const rebuild = container.querySelector("#file-index-rebuild");
-    rebuild?.addEventListener("click", () => run(rebuild, () => shell.rpc("FileIndexRpc.rebuild"), "Rebuilding the file index"));
+    rebuild?.addEventListener("click", () => run(rebuild, () => shell.rpc("FileIndexRpc.rebuild"), "Rebuilding the file index", "The index could not be rebuilt. Try again."));
     container.querySelectorAll("[data-add-folder]").forEach((button) => button.addEventListener("click", () => run(button, async () => {
       const folder = await this.pickFolder(shell, button.dataset.addFolder);
-      if (folder) await shell.rpc("FileIndexRpc.addFolder", { list: button.dataset.addFolder, path: folder });
+      if (folder) return shell.rpc("FileIndexRpc.addFolder", { list: button.dataset.addFolder, path: folder });
     })));
     container.querySelectorAll("[data-remove-folder]").forEach((button) => button.addEventListener("click", () => {
       const row = button.closest("[data-folder-row]");

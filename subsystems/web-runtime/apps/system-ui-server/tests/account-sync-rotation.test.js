@@ -48,11 +48,16 @@ async function settled({ portal, b, c }, key, oldKey) {
 test("an uninterrupted removal: all collections re-encrypted, others get the key, the removed one is cut off", SLOW, () => withHomes(async (home) => {
   const f = await fleet(home);
   const oldKey = Buffer.from(await f.a.localKey());
+  // Since when each computer names its deletions: what the row says, else the row's own change number.
+  const names = (k) => Object.fromEntries(f.portal.live("meta").filter((r) => r.id.startsWith("names-")).map((r) => [r.id, Number(decryptRecord(k, "meta", r.id, r.payload).since) || Number(r.modified)]));
+  const since = names(oldKey);
+  assert.equal(Object.keys(since).length, 3);
   await f.a.removeComputer({ computerId: await f.id(f.c) });
   const key = await f.a.localKey();
   assert.notDeepEqual(key, oldKey);
   assert.equal(f.portal.generation, 1);
   assert.equal((await f.a.status()).rotation, null);
+  assert.deepEqual(names(key), since, "since when each computer names its deletions is kept");
   await settled(f, key, oldKey);
 }));
 

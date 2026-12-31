@@ -1,18 +1,30 @@
-// Fixture setup uses diagnostic inspection; all app operations use its semantic contract.
+// Every job of Draw's review, once, on a running system. Fixture setup uses diagnostic inspection; all app operations use
+// its semantic contract. The clipboard is used; everything else lies in one folder of the script's own.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, writeFile, rm, readFile, chmod, chown } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, readFile, chown } from "node:fs/promises";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { semanticResult } from "./appmage-live-lib.mjs";
 import { restoreOwnedTabStorage } from "./owned-tab-storage.mjs";
 
+/** The jobs of tests/qualification.json this script checks on a running system, and the command of each. */
+const JOBS = {
+  "shared-new-tab": "app.tab.new", "shared-select-tab": "app.tab.select", "select-element": "draw.selection.set", "move-element": "draw.element.move",
+  "resize-element": "draw.element.resize", "duplicate-element": "draw.element.duplicate", "delete-element": "draw.element.delete", "insert-picture": "draw.picture.insert",
+  "copy-element": "draw.element.copy", "paste": "draw.paste", "set-tool": "draw.tool.set", "set-style": "draw.style.set", "set-background": "draw.background.set",
+  "set-zoom": "draw.zoom.set", "pan-canvas": "draw.canvas.pan", "add-element": "draw.element.add", "undo": "draw.undo", "redo": "draw.redo", "clear-canvas": "draw.canvas.clear",
+  "export-png": "draw.export.png", "export-json": "draw.export.json", "document-new": "draw.document.new", "document-open": "draw.document.open", "tab-select": "draw.tab.select",
+  "tab-close": "draw.tab.close", "document-save": "document.save", "document-save-as": "draw.document.save-as", "print": "draw.print"
+};
+
 const exec = promisify(execFile);
+// The answer of a refused command stands on standard output; the message only repeats the command that was sent.
+const answered = (what) => (error) => new RegExp(what, "iu").test(`${error.stdout || ""} ${error.stderr || ""} ${error.code || ""}`);
 const uid = process.argv[2];
 assert.match(uid || "", /^\d+$/);
 const instance = `draw-test-${crypto.randomUUID()}`;
 const directory = await mkdtemp("/tmp/appmage-draw-test-");
-await chmod(directory, 0o777);
 let target;
 const STORAGE_KEY = "oas-draw-tabs-state";
 let storageTarget;
@@ -72,9 +84,11 @@ async function storageDiagnostic(code) {
   return response.results[0].value;
 }
 
+const frontDocument = async () => { const { tabs, activeTabId } = (await command("app.state.read", { id: "draw.tabs" })).value; return tabs.find((tab) => tab.id === activeTabId).document; };
 const state = async () => (await command("app.state.read", { id: "draw.state" })).value;
 const sessionGid = Number((await exec("getent", ["passwd", uid])).stdout.trim().split(":")[3]);
 assert.ok(Number.isInteger(sessionGid), "session user's primary group must resolve");
+await chown(directory, Number(uid), sessionGid);   // the folder is private; the app saves in it as the person
 
 try {
 // Preflight isolation check
@@ -276,7 +290,7 @@ assert.equal(preflightSurfaces.length, 0, "PREFLIGHT_DIRTY: unexpected existing 
   assert.equal((await state()).activeTool, "triangle");
 
   // 9. Semantic command: draw.canvas.clear
-  const clearRes = await command("draw.canvas.clear", {});
+  const clearRes = await command("draw.canvas.clear", { document: await frontDocument() });
   assert.equal(clearRes.cleared, true);
   assert.equal((await state()).elementCount, 0);
 
@@ -302,7 +316,7 @@ assert.equal(preflightSurfaces.length, 0, "PREFLIGHT_DIRTY: unexpected existing 
   assert.equal(exportDocRes.exported, true);
 
   // Close tab2 with discardChanges: true
-  const closeTabRes = await command("draw.tab.close", { tabId: tab2Id, discardChanges: true });
+  const closeTabRes = await command("draw.tab.close", { tabId: tab2Id, discardChanges: true, document: await frontDocument() });
   assert.equal(closeTabRes.closedTabId, tab2Id);
 
   // Open the saved drawing
@@ -318,15 +332,49 @@ assert.equal(preflightSurfaces.length, 0, "PREFLIGHT_DIRTY: unexpected existing 
   const tabsRes = await command("app.state.read", { id: "draw.tabs" });
   assert.ok(Array.isArray(tabsRes.value.tabs));
 
-  // 12. Negative tests: invalid tool and stale target generation
+  // 12. Shapes in a new drawing: size, copy, background, picture, clipboard; then its first name and the print window
+  const shapes = async () => (await command("app.state.read", { id: "draw.elements" })).value.elements;
+  const { tabId: shapesTab } = await command("draw.document.new", {});
+  const { element: box } = await command("draw.element.add", { element: { type: "rect", x: 10, y: 10, w: 100, h: 50, color: "#00ff00" } });
+  assert.deepEqual((await command("draw.element.resize", { elementId: box.id, x: 20, y: 30, w: 200, h: 80 })).bounds, { x: 20, y: 30, w: 200, h: 80 });
+  const { element: twin } = await command("draw.element.duplicate", { elementId: box.id, deltaX: 0, deltaY: 100 });
+  assert.deepEqual([twin.x, twin.y, twin.w, twin.h], [20, 130, 200, 80]);
+  await command("draw.element.delete", { elementId: twin.id });
+  assert.deepEqual((await shapes()).map(({ id }) => id), [box.id]);
+  await assert.rejects(command("draw.element.delete", { elementId: twin.id }));
+  await command("draw.background.set", { color: "#102030" });
+  await command("draw.element.copy", { elementId: box.id });
+  const { elements: pasted } = await command("draw.paste", {});
+  assert.deepEqual([pasted.length, pasted[0].type, pasted[0].w], [1, "rect", 200]);
+  const picturePath = `${directory}/picture.png`;
+  await exec("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=red:s=30x20", "-frames:v", "1", picturePath]);
+  await chown(picturePath, Number(uid), sessionGid);
+  await command("draw.picture.insert", { filePath: picturePath, x: 300, y: 200 });
+  assert.equal((await shapes()).length, 3);
+  const namedPath = `${directory}/named.excalidraw`;
+  await command("draw.document.save-as", { filePath: namedPath });
+  const named = JSON.parse(await readFile(namedPath, "utf8"));
+  assert.deepEqual([named.background, named.elements.length, named.elements[0].w], ["#102030", 3, 200]);
+  assert.equal((await command("app.state.read", { id: "draw.tabs" })).value.tabs.find((tab) => tab.id === shapesTab).path, namedPath);
+  await assert.rejects(command("draw.document.save-as", { filePath: savedDocPath }), answered("FILE_EXISTS"));
+  // The print window belongs to the person: only that Draw hands it the whole drawing is checked.
+  await diagnostic(`const comp = Object.values(app.layoutEngine.componentManager.componentInstances).find(item => item.constructor.name === 'OsDrawApp');
+    comp._printPreview = (page) => { window.__drawPrinted = page.querySelector('img').src.length; }; return true;`);
+  assert.equal((await command("draw.print", {})).printWindowOpened, true);
+  assert.ok(await diagnostic(`const size = window.__drawPrinted; delete window.__drawPrinted;
+    delete Object.values(app.layoutEngine.componentManager.componentInstances).find(item => item.constructor.name === 'OsDrawApp')._printPreview; return size;`) > 1000);
+  await command("draw.tab.select", { tabId: openRes.tabId });
+  assert.equal((await command("app.state.read", { id: "draw.tabs" })).value.activeTabId, openRes.tabId);
+
+  // 13. Negative tests: invalid tool and stale target generation
   await assert.rejects(
     command("draw.tool.set", { tool: "invalid-tool-name" }),
-    /INVALID_COMMAND_INPUT|schema|invalid/i
+    answered("INVALID_COMMAND_INPUT")
   );
 
   await assert.rejects(
     cli(["ui", "semantic", JSON.stringify({ ...target, generation: target.generation + 999 }), "command", "draw.tool.set", "--value", JSON.stringify({ tool: "brush" })]),
-    error => /generation changed/i.test(error.message || "") || /generation changed/i.test(error.stderr || "") || /STALE_TARGET/i.test(error.message || "")
+    answered("STALE_TARGET|generation changed")
   );
 
 } finally {
@@ -372,27 +420,7 @@ process.stdout.write(JSON.stringify({
     cleanup: true,
     exactTarget: true,
     gates: ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"],
-    jobs: [
-      "shared-new-tab",
-      "shared-select-tab",
-      "set-tool",
-      "set-style",
-      "set-zoom",
-      "pan-canvas",
-      "add-element",
-      "select-element",
-      "move-element",
-      "undo",
-      "redo",
-      "clear-canvas",
-      "export-png",
-      "export-json",
-      "document-new",
-      "document-open",
-      "tab-select",
-      "tab-close",
-      "document-save"
-    ]
+    jobs: Object.keys(JOBS)
   },
   scope: "isolated semantic draw operations, tool switching, style configuration, zoom controls, canvas panning, vector elements, undo/redo stack, destructive clear, durable PNG and JSON export, tab and document lifecycle (new, open, select, close, save), human button click parity, and owned window cleanup"
 }) + "\n");

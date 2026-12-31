@@ -3,7 +3,7 @@ title: AppMageOS Local AI Engine Architecture
 description: Frozen local inference architecture and phased hardware-aware integration requirements, with implementation gaps tracked separately.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-24
+last_updated: 2026-12-28
 maturity: preview
 document_stage: frozen-specification
 ---
@@ -215,11 +215,11 @@ instead of five, and why T0/T1 boundaries moved up from the original research dr
 
 | Tier | Definition | LLM default | STT default | TTS default | Embed default | Image gen | Target combined AI footprint |
 |---|---|---|---|---|---|---|---|
-| **T0 — Ultra-lean (the `/try` floor)** | No dGPU, ~4GB RAM total | **Qwen3-0.6B-Instruct**, Q4_K_M, grammar-constrained | **Moonshine tiny** (via sherpa-onnx, streaming+VAD) | **Piper** (single voice) | **all-MiniLM-L6-v2** (~22M, MIT) | Off | **~1–1.3GB** resident, aggressive idle-unload if still tight |
-| **T1 — CPU-capable stretch** | No dGPU, 5–8GB RAM | **Qwen3-1.7B-Instruct**, Q4_K_M | Moonshine base (streaming+VAD) | Piper (Kokoro if room) | all-MiniLM-L6-v2 or bge-small-en-v1.5 | Off | ~1.5–2GB |
-| **T2 — CPU-generous / entry GPU** | 8–16GB RAM *or* 4–8GB VRAM (incl. AMD/Intel via Vulkan) | Qwen3-4B (CPU) or Qwen3-8B (GPU-offloaded), Q4_K_M | Moonshine base/medium-streaming | Kokoro-82M | bge-small/base-en-v1.5 | Off / SD1.5 opt-in | ~3–5GB |
-| **T3 — Mid GPU** | 8–16GB VRAM | Qwen3-14B, Q4_K_M/Q5_K_M | Moonshine medium-streaming | Kokoro-82M | bge-base-en-v1.5 or mxbai-embed-large | SDXL-Turbo opt-in | budget-driven, GPU-resident |
-| **T4 — High GPU** | 16GB+ VRAM | Qwen3-32B (or MoE), Q4–Q6 | Moonshine medium-streaming (or sherpa-onnx streaming Zipformer for max accuracy) | Kokoro-82M / Qwen3-TTS or Orpheus-TTS (cloning/expressive, opt-in) | mxbai-embed-large | SDXL/FLUX.1-schnell opt-in | budget-driven, GPU-resident |
+| **T0 — Ultra-lean (the `/try` floor)** | No dGPU, ~4GB RAM total | **Qwen3-0.6B-Instruct**, Q4_K_M, grammar-constrained | **Moonshine tiny** (via sherpa-onnx, streaming+VAD) | **Piper**, public-domain voice (`piper-en-ljspeech`) | **all-MiniLM-L6-v2** (~22M, MIT) | Off | **~1–1.3GB** resident, aggressive idle-unload if still tight |
+| **T1 — CPU-capable stretch** | No dGPU, 5–8GB RAM | **Qwen3-1.7B-Instruct**, Q4_K_M | Moonshine base (streaming+VAD) | Piper, same voice | all-MiniLM-L6-v2 or bge-small-en-v1.5 | Off | ~1.5–2GB |
+| **T2 — CPU-generous / entry GPU** | 8–16GB RAM *or* 4–8GB VRAM (incl. AMD/Intel via Vulkan) | Qwen3-4B (CPU) or Qwen3-8B (GPU-offloaded), Q4_K_M | Moonshine base/medium-streaming | Piper, same voice (Kokoro-82M optional) | bge-small/base-en-v1.5 | Off / SD1.5 opt-in | ~3–5GB |
+| **T3 — Mid GPU** | 8–16GB VRAM | Qwen3-14B, Q4_K_M/Q5_K_M | Moonshine medium-streaming | Piper, same voice (Kokoro-82M optional) | bge-base-en-v1.5 or mxbai-embed-large | SDXL-Turbo opt-in | budget-driven, GPU-resident |
+| **T4 — High GPU** | 16GB+ VRAM | Qwen3-32B (or MoE), Q4–Q6 | Moonshine medium-streaming (or sherpa-onnx streaming Zipformer for max accuracy) | Piper, same voice (Kokoro-82M optional) / Qwen3-TTS or Orpheus-TTS (cloning/expressive, opt-in) | mxbai-embed-large | SDXL/FLUX.1-schnell opt-in | budget-driven, GPU-resident |
 
 **Embedding model added to the default set** (was previously catalog-schema-only, not part of
 `computeDefaultSet(tier)` — corrected per review: "we need by default a tts, stt, llm and an
@@ -268,11 +268,13 @@ Notes:
 - Qwen3's published size ladder (0.6B/1.7B/4B/8B/14B/30B-A3B-MoE/32B) is exactly granular enough
   to give T0/T1 real floor options while staying one family end-to-end — confirm exact 2026
   release naming/license at implementation time per §13.
-- Kokoro's real quantized footprint (the research draft's "~2-3GB VRAM" figure looks inflated for
-  an 82M-parameter model — likely an unquantized/runtime-overhead estimate) needs an empirical
-  measurement in Phase 1/2; if it turns out much smaller in practice, it can move down to T1 or
-  even T0 as the default, replacing Piper. Don't hand-wave this — measure before locking the T1
-  default.
+- **The default voice is a public-domain Piper voice at every tier.** `piper-en-ljspeech` was trained on the LJ
+  Speech recordings, `piper-en-norman` (a man's voice, optional) on LibriVox recordings. Kokoro-82M is optional and
+  offered only as the converted package that our speech server can run.
+- **Retired models.** `retired: { replacedBy }` in the catalogue takes a model out of the offer: it is no default, it is
+  neither listed nor downloaded any more. A computer that has it goes on using it, nothing deletes it, and Settings
+  says which default follows it. The first retired one is `piper-en-single`, whose recordings may only be used for
+  research.
 - Image generation is **opt-in plumbing only** at every tier (per review decision): catalog
   entries and a runtime child-process type exist, eligibility-gated same as everything else, but
   it is **never** part of the auto-downloaded default set — a user must explicitly enable it.
@@ -311,6 +313,16 @@ Rules:
 }
 ```
 
+- **Rights.** Nobody gets a model with a limit on commercial use without choosing it. `ModelRights.js` records for
+  every catalogue model, and for every model inside the image: its licence, what it was trained on, a link to where
+  the publisher states each, and any limit. `scripts/check-model-rights.mjs` (image build and `just sync`) fails when
+  a default or built-in model has a licence that limits commercial use, was trained on research-only data whose
+  publisher doesn't exempt models, or has no source link. "Not published in detail" is recorded and shown, and doesn't
+  fail. Exceptions are named in the script, each with what ends it.
+- A model with a limit may be a choice: Settings › AI Models says the limit in its row, before the download, and lists
+  the licences, training data and credits of all models. The image's
+  `/usr/share/licenses/appmage-ai-models/NOTICE.txt` is made from the same record. The weekly source check opens every
+  link.
 - The catalog file itself is fetched/cached the same way the app/package catalog already comes
   from osPortal (`project/docs/architecture/specs/osportal-operator-interface-and-try-infrastructure.md`
   §`/operator/catalog` — reuse that sync/versioning mechanism rather than inventing a second one);
@@ -1093,3 +1105,44 @@ ceilings genuinely enforced, real `/v1/chat/completions` inference. Two concrete
     should be cross-checked against §3's per-tier `maxNCtx` budgets — a T0/T1 machine that *does*
     want reasoning-mode output for a specific request needs enough context headroom for it, which
     the current tier budgets weren't sized against.
+
+## Local English speech runner for 0.4
+
+Local speech uses the existing per-user Rust runner. English streaming recognition uses Moonshine Small. Phonon 31M q4k sends audio as it is generated. The shell, Settings and model defaults do not change as part of this runner change. The caller owns availability, local-only policy, provider choice, the last 300 ms of microphone audio and persistence of the speed check. A conversation keeps its initial provider. The wake word path remains independent.
+
+The runner uses one private Unix socket per direction, checks peer identity, bounds pending audio and exits after two minutes without use. Recognition runs on a worker and coalesces speculative updates under load. It passes complete audio to Moonshine's detector. The older batch models retain Silero. A new synthesis request cancels the previous stream. A failed or truncated stream is never a successful response. See the wire contract and offline benchmark in `subsystems/web-runtime/local-speech-server/PROTOCOL.md`.
+For streaming recognition the queue holds up to 30 seconds of PCM. Send the text message `finalize` to flush a phrase and keep the WebSocket and its keyterms. A recognized phrase ends with its final transcript and `vad_stop`. Use `close` to flush and disconnect. Each queued flush counts as 800 bytes against the backlog.
+
+After the local recognizer connects, the session can request one silent Phonon warm-up over the existing speech socket (`warmup: true`). The runner uses a fixed short phrase and discards the first frame without sending audio to playback. Warm-up skips a busy runner. Speech, a real reply, session stop or a two-second deadline cancels it. A running native calculation can finish its current frame. This step never delays listening, changes the readiness verdict or retries through a network provider.
+
+Streaming Moonshine uses a 0.32 voice probability threshold to retain short continuations after pauses. It may compute a provisional result after 150 ms of quiet within the first eight seconds. It tries at most once per phrase and once per second of audio, only when caught up. The server estimates background noise from the lower fifth of 10 ms energy measurements in up to 300 ms of microphone history. It freezes the estimate when speech starts. After speech, 300 ms of observed quiet ends the phrase and leaves the connection open for the next one. This also works beyond the eight-second preview limit. The server checks the remaining quiet samples against the room estimate, with a minimum noise floor of one 16-bit PCM count to accommodate echo cancellation. A renewed signal, missing confirmation samples or one second without an endpoint triggers full replay. Very soft sounds that resemble steady background noise can still escape detection. Keep sending audio through pauses. A pause of 300 ms or more can split a sentence. After an automatic endpoint the recognizer primes the next stream with 200 ms of zeros. This gives the detector a baseline when the next word starts immediately. The padding never confirms an endpoint.
+
+For local speech the Assistant can join a continuation captured within 1.2 seconds of the preceding final to the same request. The existing fragment hold also covers unfinished requests that local recognition punctuates. Taking back a turn requires an active, unheard reply with no tool dispatched. A stop command stays separate. The check treats every tool as potentially having effects.
+
+### Native Assistant calls
+
+The optional `localSpeechEnabled` preference defaults to false. A native call opened by the button or wake word checks it once. Signed-out, live, installer and web audio sessions keep their existing routes. An installed, signed-in English session needs 1.5 GiB available at opening (both runners together peak at about 400 MiB), the image's verified models and a passing speed result for both runners. The decision has 1.5 seconds cold or 300 ms with both runners ready. Without a current positive result, or on timeout, the existing configured speech route applies. That route can be online. A late local start can serve the next call. The model answering questions is selected independently and may receive recognized words online.
+
+The speed check runs in the background after enabling the preference or after sign-in. It uses synthetic audio and runs on mains power or above 30 percent battery when the computer is quiet. A protected cache records only a digest covering device, executable, architecture, model and voice revisions and thread count, and the speed verdict. The client never downloads a missing bundled voice model. The existing VoiceSelectorRpc offers the 25 bundled Phonon voices through local-ai-engine and uses the same runner for previews. The preference `localSpeechVoice` stores the lowercase name. Missing or unknown names select Zoey.
+
+Calls keep the same history, memory, approvals, summary, diagnostics and turn report as online speech. Existing diagnostics can include recognized words. The new transport and speed check do not log samples, words or keyterms. The private sockets carry PCM, keyterms and speech events. Opening capture overlaps local startup and keeps the first frames until recognition connects. A replacement socket receives the latest 300 ms. Muting discards buffered audio. Existing echo rejection, interruption and thinking pauses apply. Phonon buffers 200 or 450 ms as indicated by the runner, plays by sentence and cancels queued audio on interruption. Both directions share one restart allowance. A failed recovery ends the call without forwarding captured audio or a partial sentence elsewhere. The next call uses the ordinary route.
+
+Implementation additions. The background check is scheduled one minute after session initialization and deferred in one-minute steps during high load, low battery, a voice call or a running Assistant turn. The load gate checks CPU utilization below 35 percent and ten-second CPU and memory pressure below 10 and 1 percent respectively. Initial capture holds at most two seconds of mono 16 kHz PCM in RAM. The live memory reading supplements the boot profile.
+
+### Build and data
+
+The image and full development sync share `scripts/fetch-moonshine.sh`. The image build first runs `scripts/fetch-speech-inputs.mjs`, which fetches what the cache lacks and keeps a file only when its size and SHA-256 match. Run it once before a full development sync. Compilation and staging are offline. The cache is `.runtime/cache/local-speech`, or the absolute path in `APPMAGE_SPEECH_CACHE`:
+
+- `moonshine/` contains the upstream Git repository with commit `d8d8fa29d05ca67441a7719e70099f9f48917a93`. The build checks its Git archive and the architecture-specific ONNX Runtime library against SHA-256 pins.
+- `models/moonshine/download.moonshine.ai/model/small-streaming-en/quantized_26_11_02/` contains the eight listed files. The release uses only the listening ABI, with synthesis, text embeddings and speaker identification excluded from its exports.
+- `models/phonon-31m-en/` contains the English model, tokenizer, config and licence. `models/phonon-voices/` contains 25 English safetensors. SpeechModels.js holds the file names, byte sizes, revisions and hashes for staging. All are checked before use. A missing or different file stops the build. No model download is started by the runner.
+
+Each Linux speech runner asks the kernel to disable transparent huge pages for its own process before loading models. Large pages can keep sparsely used recognition buffers resident. A refused request leaves the runner available. The offline benchmark reports `AnonHugePages` in KiB alongside PSS.
+
+The session launcher sets a fixed 4 MiB glibc mmap threshold for streaming Moonshine so large temporary buffers can return to the OS. Phonon uses one glibc arena to share freed space between workers. Both retain two compute threads. The settings apply only to these runners. Measure both processes together through the initial check, preview and a conversation. A direct binary probe bypasses the launcher settings.
+
+The immutable files occupy 204,238,388 bytes before compression under `/usr/share/appmage/models/speech`. The newer engine loads its own local ONNX Runtime only for streaming recognition. Sherpa links its existing runtime statically. The streaming model reads initializers directly from read-only mappings, with prepacking, CPU arena and worker spinning disabled. Phonon's Rust tensor loader copies GGUF tensors into private memory. Only process exit guarantees all memory is returned. Measure anonymous and file-backed PSS separately. The two-thread option limits intra-op parallelism per session, not the total count of sleeping threads.
+
+### Validation
+
+Run `just bench-speech` on a prepared checkout. No OS image is needed. Measure deadlines, exact recognition, word errors and private memory on target machines before changing defaults. The synthetic probe only measures the speed of one fixed utterance. A real microphone, speaker echo, cold start, interruptions and a live boot require separate checks.

@@ -1,12 +1,15 @@
 import { esc, safeImageSrc } from "../escape.js";
 import { deleteContacts, deleteQuestion } from "../contactDeletion.js";
-import { ComponentBase, state as agentState } from "@appmage/app-sdk";
+import { ComponentBase, fieldOwnsKey, state as agentState } from "@appmage/app-sdk";
 /**
  * ContactsListPane
  * High-performance middle list pane for AppMageOS Contacts.
  * Implements chunked/virtualized rendering for 1,500+ contacts, real-time search,
  * in-app filter popovers, and batch multi-select operations.
  */
+
+/** What contacts.contact.merge takes: one contact that stays and 49 that go into it. */
+const MOST_MERGED = 50;
 
 export class ContactsListPane extends ComponentBase {
   readListView = agentState({
@@ -59,14 +62,14 @@ export class ContactsListPane extends ComponentBase {
       <div id="contacts-selection-toolbar-wrap" class="selection-toolbar" style="display:none; padding:8px 14px; background:color-mix(in srgb, var(--os-accent, #6366f1) 16%, var(--os-surface-1, #181822)); border-bottom:1px solid var(--os-border-color, rgba(255,255,255,0.1)); align-items:center; justify-content:space-between;">
         <div style="display:flex; align-items:center; gap:8px;">
           <input type="checkbox" id="checkbox-select-all" class="contact-checkbox" title="Select All" data-i18n-title="Select All" style="cursor:pointer; width:16px; height:16px;">
-          <span id="selection-count-label" style="font-size:var(--os-text-xs); font-weight:600;" data-i18n="0 selected">0 selected</span>
+          <span id="selection-count-label" style="font-size:var(--os-text-xs); font-weight:600;" ></span>
         </div>
         <div class="selection-actions" style="display:flex; align-items:center; gap:6px;">
-          <button id="btn-batch-merge" class="btn-sm-action" disabled title="Merge selected contacts" data-i18n-title="Merge selected contacts" style="display:inline-flex; align-items:center; gap:4px; padding:4px 8px; border-radius:var(--os-radius-sm); background:var(--os-surface-2, rgba(255,255,255,0.1)); border:1px solid var(--os-border-color, rgba(255,255,255,0.15)); color:var(--os-on-color); font-size:var(--os-text-2xs); font-weight:600; cursor:pointer;">
-            <i class="bi bi-intersect"></i> Merge
+          <button id="btn-batch-merge" class="btn-sm-action" disabled style="display:inline-flex; align-items:center; gap:4px; padding:4px 8px; border-radius:var(--os-radius-sm); background:var(--os-surface-2, rgba(255,255,255,0.1)); border:1px solid var(--os-border-color, rgba(255,255,255,0.15)); color:var(--os-on-color); font-size:var(--os-text-2xs); font-weight:600; cursor:pointer;">
+            <i class="bi bi-intersect"></i> <span data-i18n="Merge">Merge</span>
           </button>
           <button id="btn-batch-list" class="btn-sm-action" disabled title="Add to list" data-i18n-title="Add to list" style="display:inline-flex; align-items:center; gap:4px; padding:4px 8px; border-radius:var(--os-radius-sm); background:var(--os-surface-2, rgba(255,255,255,0.1)); border:1px solid var(--os-border-color, rgba(255,255,255,0.15)); color:var(--os-on-color); font-size:var(--os-text-2xs); font-weight:600; cursor:pointer;">
-            <i class="bi bi-tag-fill"></i> List
+            <i class="bi bi-tag-fill"></i> <span data-i18n="List">List</span>
           </button>
           <button id="btn-batch-delete" class="btn-sm-action" disabled title="Delete selected" data-i18n-title="Delete selected" style="display:inline-flex; align-items:center; gap:4px; padding:4px 8px; border-radius:var(--os-radius-sm); background:color-mix(in srgb, var(--os-danger) 15%, transparent); border:1px solid color-mix(in srgb, var(--os-danger) 30%, transparent); color:var(--os-danger); font-size:var(--os-text-2xs); font-weight:600; cursor:pointer;">
             <i class="bi bi-trash"></i>
@@ -74,7 +77,7 @@ export class ContactsListPane extends ComponentBase {
         </div>
       </div>
 
-      <div style="flex:1; overflow-y:auto; overflow-x:hidden;" id="contacts-cards-list"></div>
+      <div style="flex:1; overflow-y:auto; overflow-x:hidden;" id="contacts-cards-list" tabindex="0" role="listbox" data-i18n-aria-label="Contacts" aria-label="Contacts"></div>
     `;
 
     // The search field is the title bar's (contacts.search.set).
@@ -96,7 +99,7 @@ export class ContactsListPane extends ComponentBase {
     this.container.querySelector("#btn-batch-merge")?.addEventListener("click", () => {
       const selectedIds = Array.from(this.store.getState().selectedContactIds);
       if (selectedIds.length >= 2) {
-        this.store.openMergeModal(selectedIds);
+        this.store.openMergeModal(selectedIds, { candidates: this.store.contactsOf(selectedIds) });
       }
     });
 
@@ -107,10 +110,9 @@ export class ContactsListPane extends ComponentBase {
 
     // Batch Delete Button
     this.container.querySelector("#btn-batch-delete")?.addEventListener("click", () => {
-      const { selectedContactIds, contacts } = this.store.getState();
-      const ids = [...selectedContactIds];
+      const ids = [...this.store.getState().selectedContactIds];
       this.store.openConfirmModal({
-        ...deleteQuestion(ids.map(id => contacts.find(contact => contact.id === id) || { id }), (key, params) => this.t(key, params)),
+        ...deleteQuestion(this.store.contactsOf(ids), (key, params) => this.t(key, params)),
         confirmColor: "#ef4444",
         onConfirm: async () => {
           await deleteContacts(this.store, ids);
@@ -120,6 +122,7 @@ export class ContactsListPane extends ComponentBase {
 
     // Infinite Scroll Chunking Listener
     const listEl = this.container.querySelector("#contacts-cards-list");
+    listEl?.addEventListener("keydown", event => { if (!fieldOwnsKey(event)) this._onListKey(event); });
     listEl?.addEventListener("scroll", () => {
       if (listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 200) {
         const state = this.store.getState();
@@ -154,7 +157,7 @@ export class ContactsListPane extends ComponentBase {
           ${sources.map(s => `
             <div class="dropdown-item ${activeFilter.sourceId === s.id ? 'active' : ''}" data-source-id="${esc(s.id)}" style="padding:6px 10px; border-radius:var(--os-radius-sm); font-size:var(--os-text-xs); cursor:pointer; display:flex; align-items:center; gap:8px;">
               <i class="bi bi-${s.providerType === 'whatsapp' ? 'whatsapp text-success' : s.providerType === 'google' ? 'google text-danger' : 'person-fill'}"></i>
-              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(s.displayName || s.name || s.id)}</span>
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" data-i18n-skip>${esc(s.displayName || s.name || s.id)}</span>
             </div>
           `).join("")}
         </div>
@@ -173,7 +176,7 @@ export class ContactsListPane extends ComponentBase {
           ${lists.map(l => `
             <div class="dropdown-item ${activeFilter.listId === l.id ? 'active' : ''}" data-list-id="${esc(l.id)}" style="padding:6px 10px; border-radius:var(--os-radius-sm); font-size:var(--os-text-xs); cursor:pointer; display:flex; align-items:center; gap:8px;">
               <i class="${esc(l.icon || 'bi bi-tag-fill')}" style="color:${esc(l.color || '#0d6efd')};"></i>
-              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(l.name)}</span>
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" data-i18n-skip>${esc(l.name)}</span>
             </div>
           `).join("")}
         </div>
@@ -298,13 +301,16 @@ export class ContactsListPane extends ComponentBase {
     }
 
     const countLabel = this.container.querySelector("#selection-count-label");
-    if (countLabel) countLabel.textContent = `${count} selected`;
+    if (countLabel) countLabel.textContent = this.t("{count} selected", { count });
 
     const selectAllCb = this.container.querySelector("#checkbox-select-all");
     if (selectAllCb) selectAllCb.checked = allSelected;
 
     const btnMerge = this.container.querySelector("#btn-batch-merge");
-    if (btnMerge) btnMerge.disabled = count < 2;
+    if (btnMerge) {
+      btnMerge.disabled = count < 2 || count > MOST_MERGED;
+      btnMerge.title = this.t(count > MOST_MERGED ? "At most {count} contacts can be merged at once" : "Merge selected contacts", { count: MOST_MERGED });
+    }
 
     const btnList = this.container.querySelector("#btn-batch-list");
     if (btnList) btnList.disabled = count === 0;
@@ -316,7 +322,7 @@ export class ContactsListPane extends ComponentBase {
     if (btnToggle) {
       btnToggle.style.background = isMulti ? "var(--os-accent, #6366f1)" : "";
       btnToggle.style.color = isMulti ? "#fff" : "";
-      btnToggle.querySelector("span").textContent = isMulti ? "Cancel" : "Select";
+      btnToggle.querySelector("span").textContent = this.t(isMulti ? "Cancel" : "Select");
     }
   }
 
@@ -346,7 +352,7 @@ export class ContactsListPane extends ComponentBase {
       const avatarSrc = safeImageSrc(c.avatarUrl || c.photoUrl || c.photoBlobId);
 
       return `
-        <div class="contact-item-card ${isSelected ? 'selected' : ''}" data-contact-id="${esc(c.id)}" style="display:flex; align-items:center; gap:12px; padding:10px 14px; border-bottom:1px solid var(--os-border-color, rgba(255,255,255,0.04)); cursor:pointer; transition:all var(--os-motion-duration-fast) var(--os-motion-easing-standard);">
+        <div class="contact-item-card ${isSelected ? 'selected' : ''}" data-contact-id="${esc(c.id)}" id="contact-card-${esc(c.id)}" role="option" aria-selected="${isMulti ? isChecked : isSelected}" style="display:flex; align-items:center; gap:12px; padding:10px 14px; border-bottom:1px solid var(--os-border-color, rgba(255,255,255,0.04)); cursor:pointer; transition:all var(--os-motion-duration-fast) var(--os-motion-easing-standard);">
           ${isMulti ? `
             <input type="checkbox" class="contact-checkbox contact-item-checkbox" data-id="${esc(c.id)}" ${isChecked ? 'checked' : ''} style="cursor:pointer; width:16px; height:16px;">
           ` : ''}
@@ -358,10 +364,10 @@ export class ContactsListPane extends ComponentBase {
           `}
           <div style="flex:1; min-width:0;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
-              <span style="font-size:var(--os-text-sm); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--os-text-primary);">${esc(c.displayName || 'Unnamed')}</span>
+              <span style="font-size:var(--os-text-sm); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--os-text-primary);" ${c.displayName ? "data-i18n-skip" : ""}>${esc(c.displayName || this.t('Unnamed'))}</span>
               ${c.starred ? `<i class="bi bi-star-fill contact-card-star" style="color:var(--os-warning); font-size:var(--os-text-xs);"></i>` : ''}
             </div>
-            <div style="font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px;">
+            <div style="font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px;" data-i18n-skip>
               ${esc(subtitle)}
             </div>
           </div>
@@ -372,7 +378,7 @@ export class ContactsListPane extends ComponentBase {
     if (this.renderedChunkLimit < contacts.length) {
       listContainer.innerHTML += `
         <div style="padding:12px; text-align:center; font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd);">
-          Showing ${this.renderedChunkLimit} of ${contacts.length} contacts
+          ${esc(this.t("Showing {count} of {total} contacts", { count: this.renderedChunkLimit, total: contacts.length }))}
         </div>
       `;
     }
@@ -397,14 +403,32 @@ export class ContactsListPane extends ComponentBase {
     });
   }
 
+  /** Up, Down, Home and End move through the people; the list keeps the focus, so it survives every redraw. */
+  _onListKey(event) {
+    if (fieldOwnsKey(event) || event.ctrlKey || event.altKey || event.metaKey || event.target.closest?.("input, button")) return;
+    const state = this.store.getState(), { contacts } = state;
+    if (!contacts.length) return;
+    const at = contacts.findIndex(contact => contact.id === state.selectedContactId);
+    if (event.key === " " && (state.isMultiSelectMode || state.selectedContactIds.size)) { event.preventDefault(); if (at >= 0) this.toggleSelected(contacts[at].id); return; }
+    const next = { ArrowDown: at + 1, ArrowUp: at < 0 ? 0 : at - 1, Home: 0, End: contacts.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    if (!contacts[next]) return;
+    if (next >= this.renderedChunkLimit) this.renderedChunkLimit = next + 60;
+    const contactId = contacts[next].id;
+    return Promise.resolve(this.store.run("contacts.select", { contactId })).then(() => {
+      const list = this.container.querySelector("#contacts-cards-list"), card = [...(list?.children || [])].find(item => item.dataset?.contactId === contactId);
+      card?.scrollIntoView?.({ block: "nearest" });
+      if (card) list.setAttribute("aria-activedescendant", card.id);
+    });
+  }
+
   toggleSelected(contactId) {
-    const ids = new Set(this.store.getState().selectedContactIds);
-    if (ids.has(contactId)) ids.delete(contactId); else ids.add(contactId);
-    return this.store.run("contacts.selection.set", { multiSelect: true, contactIds: [...ids] });
+    const change = this.store.getState().selectedContactIds.has(contactId) ? "remove" : "add";
+    return this.store.run("contacts.selection.set", { multiSelect: true, contactIds: [contactId], change });
   }
 
   destroy() {
-    clearTimeout(this._searchTimer);
     if (this._documentClick) document.removeEventListener("click", this._documentClick);
     if (this.unsubscribe) {
       this.unsubscribe();

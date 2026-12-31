@@ -5,7 +5,8 @@
 //      leads to a stricter place)                            -> deny, with what to do instead
 //   1. the profile's deny rules                              -> deny (always wins)
 //   2. sensitive operations (credentials, the agent's own access) and operations that run
-//      arbitrary code (runsCode: a terminal's input, exec)     -> ask the user, every mode
+//      arbitrary code (runsCode: a terminal's input, exec) or put the camera into a recording (usesCamera) -> ask the user, every mode
+//      A call that needs a person's yes each time (AsksPerson.js) comes before all of these.
 //      So do the person's mail, chats, clipboard and terminal once somebody else's text is in the conversation and
 //      they did not ask for them themselves (PrivateReads.js).
 //   3. the profile's ask rules (written by the user)         -> ask the user, every mode
@@ -31,8 +32,9 @@ import path from "path";
 import { namesClimbingPath } from "./CommandFolder.js";
 import { allowedByRules } from "./EarlierYes.js";
 import { privateReadReason } from "./PrivateReads.js";
+import { approvedKindsReason } from "./WorkflowReads.js";
 import { forOtherConversation } from "./OtherConversation.js";
-import { BUILT_IN_PROFILES, matchRules, namesNoCommand, privilegedRuleFor } from "./PermissionProfiles.js";
+import { BUILT_IN_PROFILES, isShippedRule, matchRules, namesNoCommand, privilegedRuleFor } from "./PermissionProfiles.js";
 
 const DEFAULT_PROFILE = BUILT_IN_PROFILES[0];
 const POLICY_TO_DECISION = { auto: "allow", approval: "ask", allow: "allow", ask: "ask", deny: "deny" };
@@ -42,7 +44,7 @@ const POLICY_TO_DECISION = { auto: "allow", approval: "ask", allow: "allow", ask
  * @param {string} input.toolName
  * @param {object} input.args
  * @param {{homeDir:string, extraRoots?:string[]}} input.scope
- * @param {{risk:string, sensitive?:boolean, runsCode?:boolean, refused?:string, outside?:string, unreadable?:boolean, address?:string, privateRead?:{kind:string, source:string}, conversation?:object}|null} [input.operationRisk]
+ * @param {{risk:string, sensitive?:boolean, runsCode?:boolean, usesCamera?:boolean, refused?:string, outside?:string, unreadable?:boolean, address?:string, privateRead?:{kind:string, source:string}, conversation?:object, approves?:string[]}|null} [input.operationRisk]
  * @param {object} [input.policy] - the thread's resolved category policy, plus .profile / .mode
  * @param {{matches?:Function}} [input.approvalStore]
  * @param {(toolName:string)=>boolean} [input.requiresApproval]
@@ -91,11 +93,20 @@ function decide({ toolName, args = {}, scope = {}, operationRisk = null, policy 
     if (allowedByRules(profile, toolName, args, { homeDir, files: operationRisk?.files })) return { decision: "allow", source: "rule", rule: ref };
     return finish({ decision: "ask", source: own ? "rule" : "privileged", ...(ref ? { rule: ref } : {}), ...(match?.action === "ask" && ["fileRead", "fileWrite"].includes(match.rule.kind) ? { protectedFile: true } : {}), reason: "Runs as administrator (root)." });
   }
+  // A call that needs a person's yes each time (`asksPerson` on the method, core/asks-person.js): this one, with these inputs.
+  if (operationRisk?.asksPerson) {
+    const { approves } = operationRisk;
+    return { decision: mode === "locked" ? "deny" : "ask", source: "gate", everyTime: true, asksPerson: operationRisk.asksPerson, ...(approves?.length ? { approves } : {}),
+      reason: approves?.length ? approvedKindsReason(approves) : "This always asks you." };
+  }
+  // Approving a workflow that reads the person's things: theirs to decide in every mode, and the card says what it reads.
+  if (operationRisk?.approves?.length) return { decision: mode === "locked" ? "deny" : "ask", source: "gate", approves: operationRisk.approves, reason: approvedKindsReason(operationRisk.approves) };
   if (operationRisk?.sensitive) return { decision: mode === "locked" ? "deny" : "ask", source: "gate", reason: "Touches credentials or the Assistant's own access." };
   // Security review 2026-12-07: typing into a terminal (or exec in a machine) runs anything,
   // os-cfg calls closed to the Assistant among them. The person decides each time, never the
   // Auto reviewer or a profile's class default.
   if (operationRisk?.runsCode) return { decision: mode === "locked" ? "deny" : "ask", source: "gate", reason: "Runs commands of its own (a terminal or a machine's shell)." };
+  if (operationRisk?.usesCamera) return { decision: mode === "locked" ? "deny" : "ask", source: "gate", reason: "Your camera's picture will be in the recording." };
   if (operationRisk?.privateRead) return { decision: mode === "locked" ? "deny" : "ask", source: "gate", privateRead: operationRisk.privateRead, reason: privateReadReason(operationRisk.privateRead) };
   if (match?.action === "ask") return finish({ decision: "ask", source: "rule", rule: ruleRef(match), reason: match.why ? `${match.why} (${match.rule.pattern})` : undefined });
   // The file tools open the very path that was checked; a command or an RPC gets it as written (CommandFolder.js).
@@ -109,7 +120,12 @@ function decide({ toolName, args = {}, scope = {}, operationRisk = null, policy 
   }
   // An address the Assistant wrote itself (Destinations.js): only a rule about addresses answers for it.
   if (operationRisk?.address && !(match?.action === "allow" && match.rule.kind === "url")) return finish({ decision: "ask", source: "address", outward: true, reason: `Opens a web address: ${operationRisk.address}.` });
-  if (match?.action === "allow") return { decision: "allow", source: "rule", rule: ruleRef(match) };
+  // A profile we ship lets its folders be edited; replacing what is already there still needs one yes for the task. A rule
+  // the person made themselves is that yes.
+  const own = operationRisk?.replaces && match?.action === "allow"
+    ? matchRules({ ...profile, rules: (profile.rules || []).filter((rule) => !isShippedRule(rule)) }, toolName, args, { homeDir, files: operationRisk?.files }) : match;
+  if (own?.action === "allow") return { decision: "allow", source: "rule", rule: ruleRef(own) };
+  const shipped = match?.action === "allow";
   // An administrator RPC: open like any other action; its password is asked for
   // when it runs, unless a window from the user's password is open.
   if (risk === "privileged") return finish({ decision: "ask", source: "privileged", reason: "Needs administrator rights (your password)." });
@@ -148,7 +164,9 @@ function decide({ toolName, args = {}, scope = {}, operationRisk = null, policy 
       if (operationRisk?.everyday) return { decision: "allow", source: "everyday", reason: "An everyday control you asked for." };
     } else {
       // outward, destructive: never allowed by a class default (normalizeProfile refuses it).
-      return finish({ decision: "ask", source: "risk", outward: risk === "outward" });
+      // Files the thread may not write at all are not asked about.
+      if (operationRisk?.replaces && (profile.fallback?.fileWrite || policy?.fileWrite) === "deny") return { decision: "deny", source: "category", category: "fileWrite", reason: `The "${profile.name}" profile does not allow fileWrite actions.` };
+      return finish({ decision: "ask", source: "risk", outward: risk === "outward", ...(shipped ? { folderByReviewer: true } : {}), ...(operationRisk?.replaces ? { reason: "Changes a file that is already there." } : {}) });
     }
   }
 

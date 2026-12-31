@@ -1,5 +1,5 @@
 import { BaseRpc, rpcMethod, z } from "@appmage/app-sdk/server";
-import { machineId, MachineScope } from "../services/machines/types/MachinesTypes.js";
+import { answerWithinMs, machineId, MachineScope } from "../services/machines/types/MachinesTypes.js";
 
 export default class MachinesBlueprintRpc extends BaseRpc {
   constructor(req, appServer) {
@@ -35,18 +35,18 @@ export default class MachinesBlueprintRpc extends BaseRpc {
       blueprintId: machineId,
       environmentId: machineId,
       parameters: z.record(z.any()).optional(),
-      scope: MachineScope.optional()
+      scope: MachineScope.optional(), answerWithinMs
     })
   })
   async apply(params) {
     const s = await this.service();
-    return await s.blueprintManager.applyBlueprint(
+    return await s.operationManager.answerWithin(params.answerWithinMs, { type: "blueprint.apply", description: "making the machines of the blueprint" }, () => s.blueprintManager.applyBlueprint(
       params.blueprintId,
       params.environmentId,
       params.parameters || {},
       params.scope || "user",
       this.context?.uid
-    );
+    ));
   }
 
   @rpcMethod({ permission: "system-only", check: "MachinesBlueprintRpc.list", description: "Delete a blueprint", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })

@@ -80,7 +80,7 @@ def is_proven(name, handle):
 def _own_folder(path):
     """A folder of the store that only root changes, made or taken over."""
     try:
-        os.mkdir(path, 0o755)
+        os.mkdir(path, 0o700)  # its owner and mode are set below
     except FileExistsError:
         pass
     with folder(path) as handle:
@@ -216,10 +216,10 @@ def _ledger(model):
     return LEDGER / (model.replace("/", ".") + ".json")
 
 
-def note_owner(model, uid):
-    """Who added a model may delete it. The first account stays."""
+def note_owner(model, uid, anew=False):
+    """Who added a model may delete it. The first account stays, unless its files are gone (ANEW)."""
     LEDGER.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not _ledger(model).exists():
+    if anew or not _ledger(model).exists():
         owner_identity._atomic_write(_ledger(model), owner_identity.stamp({"ownerUid": int(uid), "model": model}))
 
 
@@ -256,6 +256,8 @@ def add_model(uid, name, source, is_cancelled=lambda: False, progress=lambda _pa
     _own_folder(target)
     with folder(target) as names:
         there = is_proven(file, names)
+        # The check of old entries may have removed what another account had: then the model is this one's.
+        anew = not there and not set(os.listdir(names)) & (set(entry["files"]) - {file})
     if not there:
         with incoming(MODELS) as (path, handle):
             if copy_as(uid, source, handle, is_cancelled=is_cancelled, limit=MAX_MODEL, progress=progress) != sha256:
@@ -263,7 +265,7 @@ def add_model(uid, name, source, is_cancelled=lambda: False, progress=lambda _pa
             _publish(path, handle, target / file)
     if entry.get("archive") and not (there and (target / entry["archive"]).is_dir()):
         _unpack(target / file, target)
-    note_owner(model, uid)
+    note_owner(model, uid, anew)
     _drop_download(uid, source)
 
 

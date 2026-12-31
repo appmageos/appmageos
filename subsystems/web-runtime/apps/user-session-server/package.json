@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "check": "node --check src/gateway/main.js && node --check src/session/main.js",
-    "test": "bun test tests/unit/gateway-*.test.js tests/unit/session-*.test.js tests/unit/production-boundary.test.js tests/integration/*.test.js && node --test --test-reporter=spec tests/unit/client-rpc-transport.test.js",
+    "test": "node ../../../../scripts/run-bun-suite.mjs . && node --import ../../../../scripts/lib/test-home-preload.mjs --test --test-reporter=spec tests/unit/client-rpc-transport.test.js",
     "build": "bun build src/gateway/main.js --target=bun --minify --outdir=dist/gateway && bun build src/session/main.js --target=bun --minify --outdir=dist/session",
     "start:gateway": "bun src/gateway/main.js",
     "start:session": "bun src/session/main.js"

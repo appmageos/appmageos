@@ -70,15 +70,15 @@ done
 [[ -n "$INSTANCE" && "$INSTANCE" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "Usage: cold-boot-vm.sh <instance> [--keep-installer-usb]" >&2; exit 2; }
 
 OVMF_VARS=".runtime/OVMF_VARS_${INSTANCE}.fd"
-OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
+source "$ROOT_DIR/scripts/lib/vm-firmware.sh"
+OVMF_CODE="$(vm_firmware code)"
 MACHINE=q35
 SB_ARGS=()
 if [[ "$SECURE_BOOT" == true ]]; then
-  OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
-  [[ -f "$OVMF_CODE" ]] || { echo "No Secure Boot firmware at $OVMF_CODE (package ovmf)." >&2; exit 1; }
+  OVMF_CODE="$(vm_firmware secboot)"
   MACHINE=q35,smm=on
   SB_ARGS=(-global driver=cfi.pflash01,property=secure,value=on)
-  [[ -f "$OVMF_VARS" ]] || { install -m 0644 /usr/share/OVMF/OVMF_VARS_4M.fd "$OVMF_VARS"; echo "==> Secure Boot: new NVRAM in Setup Mode ($OVMF_VARS)" >&2; }
+  [[ -f "$OVMF_VARS" ]] || { install -m 0644 "$(vm_firmware vars)" "$OVMF_VARS"; echo "==> Secure Boot: new NVRAM in Setup Mode ($OVMF_VARS)" >&2; }
 fi
 [[ -f "$OVMF_VARS" ]] || {
   echo "No EFI NVRAM for instance '$INSTANCE' at $OVMF_VARS." >&2
@@ -144,8 +144,11 @@ if [[ "$KEEP_USB" == true ]]; then
   # how instance.sh's vm_pid_for() finds the run-vm.sh process, and we
   # don't want `just instance` mistaking this cold-boot QEMU for one.
   USB_OVERLAY=".runtime/coldboot-usb-${INSTANCE}.qcow2"
-  rm -f "$USB_OVERLAY"
+  # shellcheck source=lib/vm-disks.sh
+  source "$ROOT_DIR/scripts/lib/vm-disks.sh"
+  vm_disk_clear "$USB_OVERLAY"
   qemu-img create -q -f qcow2 -F raw -b "$(readlink -f "$BASE_IMAGE")" "$USB_OVERLAY"
+  vm_disk_made "$USB_OVERLAY"
   echo "==> Also attaching the installer USB (removable): $USB_OVERLAY"
   USB_ARGS=(
     -drive "file=$USB_OVERLAY,format=qcow2,if=none,id=installerusb"

@@ -16,14 +16,22 @@ export function parseDatabaseHeader(text) {
   return { built: fields[1], version, signatures };
 }
 
+/** The build time in a header ("08 Dec 2026 06-27 +0000") in milliseconds, or null. */
+export function databaseBuildTime(built) {
+  const time = Date.parse(String(built ?? "").replace(/(\d\d)-(\d\d)(?= [+-]\d{4}$)/u, "$1:$2"));
+  return Number.isFinite(time) ? time : null;
+}
+
+/** New signatures come out every day; ClamAV itself warns after seven days. No date counts as old. */
+export const signaturesOutdated = (lastUpdated, now = Date.now()) => !(now - lastUpdated <= 7 * 24 * 60 * 60 * 1000) || !lastUpdated;
+
 /**
  * Reads every *.cvd / *.cld in `dir`. Returns the summed signature count (null when no database could be
- * read), the newest file's mtime, and a version label such as "daily 28205".
+ * read), when the daily signatures were made (a copy of the image's own set is not new), and a version label such as "daily 28205".
  */
 export async function readSignatureDatabases(dir = "/var/lib/clamav") {
   const names = await fs.promises.readdir(dir).catch(() => []);
   let signatureCount = null;
-  let lastUpdated = null;
   let dbVersion = null;
   const databases = [];
   for (const name of names.filter(n => /\.(cvd|cld)$/u.test(n)).sort()) {
@@ -41,13 +49,12 @@ export async function readSignatureDatabases(dir = "/var/lib/clamav") {
         await handle.close().catch(() => {});
       }
     }
-    if (!lastUpdated || stat.mtimeMs > lastUpdated) lastUpdated = stat.mtimeMs;
     if (!header) continue;
     const base = name.replace(/\.(cvd|cld)$/u, "");
-    databases.push({ name: base, version: header.version, signatures: header.signatures });
+    databases.push({ name: base, version: header.version, signatures: header.signatures, builtAt: databaseBuildTime(header.built) });
     signatureCount = (signatureCount ?? 0) + header.signatures;
   }
   const daily = databases.find(d => d.name === "daily") ?? databases[0];
   if (daily) dbVersion = `${daily.name} ${daily.version}`;
-  return { signatureCount, lastUpdated, dbVersion, databases };
+  return { signatureCount, lastUpdated: daily?.builtAt ?? null, dbVersion, databases };
 }

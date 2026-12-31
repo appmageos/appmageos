@@ -1,5 +1,11 @@
-import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
+import { DesktopComponentBase, contractError, loadPdfEngine } from "@appmage/app-sdk";
 import { PdfRibbonBar } from "./PdfRibbonBar.js";
+import { PdfMarks, lockOf } from "./PdfMarks.js";
+import { PdfMarkTools } from "./PdfMarkTools.js";
+import { findText, quadsOf, rectOf, textIn } from "./PdfText.js";
+import { PdfPresentation } from "./PdfPresentation.js";
+
+const PRINT_DPI = 200;
 
 export class PdfEngineAdapter extends DesktopComponentBase {
   static styles = `
@@ -144,83 +150,6 @@ export class PdfEngineAdapter extends DesktopComponentBase {
       box-shadow: 0 0 10px rgba(234, 88, 12, 0.8);
       z-index: 20;
     }
-    .oof-pdf-annotation-canvas {
-      position: absolute;
-      left: 0;
-      top: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      cursor: default;
-    }
-    .oof-pdf-annotation-canvas.active-draw {
-      pointer-events: auto;
-      cursor: crosshair;
-    }
-    .oof-pdf-note-pin {
-      position: absolute;
-      z-index: 20;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 28px;
-      height: 28px;
-      background: var(--os-warning);
-      color: #713f12;
-      border-radius: 50%;
-      font-size: var(--os-text-base);
-      box-shadow: 0 3px 10px color-mix(in srgb, var(--os-shadow-color) 30%, transparent);
-      border: 2px solid var(--os-on-color);
-      transform: translate(-50%, -50%);
-      transition: transform var(--os-motion-duration-fast);
-    }
-    .oof-pdf-note-pin:hover {
-      transform: translate(-50%, -50%) scale(1.15);
-    }
-    .oof-pdf-note-card {
-      position: absolute;
-      z-index: 30;
-      background: #fef08a;
-      color: #713f12;
-      border: 1px solid var(--os-warning);
-      border-radius: var(--os-card-radius);
-      padding: 8px 10px;
-      font-size: var(--os-text-xs);
-      box-shadow: 0 4px 16px color-mix(in srgb, var(--os-shadow-color) 35%, transparent);
-      width: 220px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      transform: translate(12px, 12px);
-    }
-    .oof-pdf-note-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-weight: 600;
-      font-size: var(--os-text-2xs);
-      border-bottom: 1px solid color-mix(in srgb, var(--os-warning) 40%, transparent);
-      padding-bottom: 3px;
-    }
-    .oof-pdf-note-textarea {
-      background: transparent;
-      border: none;
-      outline: none;
-      resize: vertical;
-      min-height: 48px;
-      color: #713f12;
-      font-family: inherit;
-      font-size: var(--os-text-xs);
-    }
-    .oof-pdf-note-del {
-      background: transparent;
-      border: none;
-      cursor: pointer;
-      color: #991b1b;
-      padding: 0 2px;
-      font-weight: bold;
-    }
   `;
 
   constructor(session, shellApp) {
@@ -239,13 +168,15 @@ export class PdfEngineAdapter extends DesktopComponentBase {
     this.fitMode = "width"; // "width" | "page" | "custom"
     this.annotationMode = "none"; // "none" | "highlight" | "note" | "draw"
     
-    // Notes & Drawings
-    this.notes = []; // array of { id, page, xPct, yPct, text }
-    this.drawings = new Map(); // pageNum -> array of { path, color, width }
+    this.documentVersion = 0;
+    this.saveAsOnly = null;
+    this.lock = null; // "signed" | "protected"
+    this.marks = null;
+    this.markTools = new PdfMarkTools(this);
     
     // Find State
     this.searchTerm = "";
-    this.matches = []; // array of { id, page, element, text }
+    this.matches = []; // { page, elements, text, around }
     this.matchIndex = 0;
 
     // Performance & Scoped Lifecycle controls
@@ -257,6 +188,7 @@ export class PdfEngineAdapter extends DesktopComponentBase {
     this.thumbCancelToken = { cancelled: false };
 
     this.vendor = null;
+    this.presentation = new PdfPresentation(this);
     this.ribbonBar = new PdfRibbonBar(this);
     this.loadPersistedSettings();
   }
@@ -276,7 +208,7 @@ export class PdfEngineAdapter extends DesktopComponentBase {
 
       const docData = JSON.parse(localStorage.getItem(this.storageKey) || "{}");
       if (docData.rotation) this.rotation = docData.rotation;
-      if (Array.isArray(docData.notes)) this.notes = docData.notes;
+      this.docData = docData;
     } catch {}
   }
 
@@ -290,15 +222,11 @@ export class PdfEngineAdapter extends DesktopComponentBase {
       };
       localStorage.setItem("oof-pdf-preferences", JSON.stringify(globalPref));
 
-      const docData = {
-        rotation: this.rotation,
-        notes: this.notes
-      };
-      localStorage.setItem(this.storageKey, JSON.stringify(docData));
+      localStorage.setItem(this.storageKey, JSON.stringify({ ...this.docData, rotation: this.rotation }));
     } catch {}
   }
 
-  loadVendor() { return import(new URL("../../vendor/entry-pdf.js", import.meta.url).href); }
+  async loadVendor() { return { pdfjsLib: await loadPdfEngine() }; }
 
   async mount(containerElement) {
     if (this._disposed) return;
@@ -328,12 +256,33 @@ export class PdfEngineAdapter extends DesktopComponentBase {
       const vendor = await this.loadVendor();
       if (this._disposed) return;
       this.vendor = vendor;
-      if (this.vendor?.pdfjsLib) {
-        this.vendor.pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("../../vendor/pdf.worker.mjs", import.meta.url).href;
-      }
     }
 
     this.setupResizeObserver();
+    this._onKey ||= (event) => this.handleKey(event);
+    document.addEventListener("keydown", this._onKey);
+  }
+
+  /** Page keys turn pages wherever the focus is, also when it is on a button; F5 presents. */
+  handleKey(event) {
+    if (event.defaultPrevented || !this.pdfDoc || !this.presentation.on && !this.container?.getClientRects().length) return;
+    if (this.presentation.key(event)) return event.preventDefault();
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.target?.closest?.("input, textarea, [contenteditable='true'], dialog, .modal")) return;
+    if (event.key === "PageDown") this.scrollInPage(1) || this.nextPage();
+    else if (event.key === "PageUp") this.scrollInPage(-1) || this.prevPage();
+    else return;
+    event.preventDefault();
+  }
+
+  /** Goes on inside a page that is taller than the window; false at its end, where the page turns. */
+  scrollInPage(direction) {
+    const page = this.canvasWrapper?.querySelector(`.oof-pdf-page-container[data-page-number="${this.currentPage}"]`)?.getBoundingClientRect();
+    if (!page) return false;
+    const view = this.canvasWrapper.getBoundingClientRect();
+    const hidden = direction > 0 ? page.bottom - view.bottom : view.top - page.top;
+    if (hidden <= 2 || page.bottom <= view.top || page.top >= view.bottom) return false;
+    this.canvasWrapper.scrollBy({ top: direction * Math.min(hidden, view.height * 0.9) });
+    return true;
   }
 
   setupResizeObserver() {
@@ -365,70 +314,174 @@ export class PdfEngineAdapter extends DesktopComponentBase {
     }
   }
 
-  async createNew() {
-    this.canvasWrapper.innerHTML = `<div style="color:var(--os-on-color);margin-top:40px;font-size:var(--os-text-base);">${this.t("No PDF loaded. Open a PDF document to begin reading.")}</div>`;
-  }
-
-  async openFile({ base64 }) { return this.open(base64); }
-
-  async open(serializedData) {
-    if (!this.vendor || !this.canvasWrapper) return;
+  /** Opens a file's bytes. Throws a coded error instead of showing anything that is not in the file. */
+  async openFile({ bytes }) {
     const { pdfjsLib } = this.vendor;
-
     this.thumbCancelToken.cancelled = true;
     this.cancelAllRenderTasks();
-
+    const lookedAt = bytes.slice();
     try {
-      let loadingTask;
-      let rawBase64 = "";
+      this.loading = pdfjsLib.getDocument({ data: bytes.slice() });   // the engine takes the memory it gets
+      this.pdfDoc = await this.loading.promise;
+      this.lock = await lockOf(this.pdfDoc, lookedAt);
+    } catch (error) {
+      if (this._disposed) return;
+      this.log.warn("A PDF could not be opened", { name: error?.name, message: error?.message });
+      throw contractError(error?.name === "PasswordException" ? "DOCUMENT_ENCRYPTED" : "DOCUMENT_DAMAGED", "The PDF could not be read");
+    }
+    if (this._disposed) return;
+    this.saveAsOnly = this.lock === "signed" ? "signed" : null;
+    this.marks = new PdfMarks({ pdf: this.pdfDoc, pdfjs: pdfjsLib, author: await this.shellApp.personName?.(), changed: pages => this._marksChanged(pages) });
+    this.ribbonBar.updateUIState();
+    await this._keepOldNotes();
 
-      if (typeof serializedData === "string" && serializedData.length > 0 && !serializedData.startsWith("/")) {
-        rawBase64 = (serializedData.includes(",") ? serializedData.split(",")[1] : serializedData).replace(/[\r\n\s]/g, "");
-      } else if (this.session.path) {
-        const fileContent = await this.shellApp.readDocumentFile(this.session.path, "base64");
-        rawBase64 = (fileContent || "").replace(/[\r\n\s]/g, "");
-      }
+    if (this.fitMode === "width") await this.fitWidth();
+    else if (this.fitMode === "page") await this.fitPage();
+    else await this.renderAllPages();
+    if (this.showSidebar) this.renderThumbnailsProgressive();
+  }
 
-      if (rawBase64) {
-        const binaryStr = atob(rawBase64);
-        const len = binaryStr.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-          bytes[i] = binaryStr.charCodeAt(i);
-        }
-        loadingTask = pdfjsLib.getDocument({ data: bytes.buffer });
-      } else if (this.session.path) {
-        loadingTask = pdfjsLib.getDocument(this.session.path);
-      } else {
-        await this.createNew();
-        return;
-      }
-
-      this.pdfDoc = await loadingTask.promise;
-      this.ribbonBar.updateUIState();
-
-      if (this.fitMode === "width") {
-        await this.fitWidth();
-      } else if (this.fitMode === "page") {
-        await this.fitPage();
-      } else {
-        await this.renderAllPages();
-      }
-
-      if (this.showSidebar) {
-        this.renderThumbnailsProgressive();
-      }
-    } catch (err) {
-      this.log.error("PDF.js failed to open document:", err);
-      this.canvasWrapper.innerHTML = `<div style="color:var(--bs-danger, #ef4444);margin-top:40px;">Failed to render PDF: ${escapeHtml(err.message)}</div>`;
+  /** Notes an earlier version kept only on this computer go into the PDF, where every program finds them. They stay unsaved until the person saves. */
+  async _keepOldNotes() {
+    const notes = Array.isArray(this.docData?.notes) ? this.docData.notes.filter(({ page }) => page >= 1 && page <= this.pdfDoc.numPages) : [], left = [];
+    if (!notes.length || this.lock === "protected") return;
+    for (const { page: number, xPct, yPct, text } of notes) {
+      const words = text === "Note: Add your comment here..." ? "" : String(text || "").trim();
+      if (!(await this.marks.read(number)).some(mark => mark.kind === "note" && mark.text === words)) left.push({ number, xPct, yPct, words });
+    }
+    if (!left.length) { delete this.docData.notes; this.savePersistedSettings(); return; }
+    for (const { number, xPct, yPct, words } of left) {
+      const page = await this.pdfDoc.getPage(number), viewport = page.getViewport({ scale: 1, rotation: this._turned(page) });
+      this.marks.note(number, viewport.convertToPdfPoint(xPct * viewport.width, yPct * viewport.height), words);
     }
   }
+
+  _marksChanged(pages) {
+    this.documentVersion += 1;
+    this.shellApp.markTabDirty(this.session, true);
+    this.shellApp.documentNoteChanged?.();
+    for (const page of pages) this._drawAgain(page);
+  }
+
+  _drawAgain(page) {
+    if (this.renderedPages.delete(page)) {
+      try { this.pageRenderTasks.get(page)?.cancel(); } catch { /* it had ended */ }
+      this.renderPageCanvas(page);
+    }
+    this.sidebar?.querySelector(`.oof-pdf-thumb-card[data-thumb-page="${page}"] .oof-pdf-thumb-canvas`)?.remove();
+    if (this.showSidebar) void this.renderSingleThumbnail(page);
+  }
+
+  // ── What the app asks of every editor ──
+  canSave(extension) { return extension === ".pdf" && Boolean(this.marks); }
+  commitPending() { this.markTools.commit(); }
+  hasPending() { return this.markTools.hasPending; }
+  exportBytes() { return this.marks.toBytes(); }
+  /** Marks are added behind the pages, which are written back byte for byte. */
+  lossesIn() { return null; }
+  undo() { this.commitPending(); return this.marks?.undo(); }
+  redo() { this.commitPending(); return this.marks?.redo(); }
+
+  // ── Marks by words, for the Assistant ──
+  async _places(words, only) {
+    if (only && only > this.pdfDoc.numPages) throw contractError("PDF_PAGE_MISSING", `This PDF has ${this.pdfDoc.numPages} pages`);
+    const places = [];
+    for (let page = only || 1; page <= (only || this.pdfDoc.numPages); page += 1) {
+      const text = await this.markTools.text(page);
+      for (const range of findText(text, words)) places.push({ page, quads: quadsOf(text, ...range), text: text.text.slice(...range) });
+    }
+    if (!places.length) throw contractError("PDF_TEXT_NOT_FOUND", only ? `These words are not on page ${only}` : "These words are not in this PDF; a scanned page has no words to find");
+    return places;
+  }
+
+  /** Searches as the person does in the ribbon, and says where the words are. */
+  async searchWords(words) {
+    this.ribbonBar.searchInput.value = words;
+    await this.search(words);
+    return this.matches.map(({ page, around }) => ({ page, around }));
+  }
+
+  /** The words of the pages from one on; whole pages, until the answer is long enough. */
+  async readPages({ from = this.currentPage, to = from } = {}) {
+    const { numPages } = this.pdfDoc, last = Math.min(Math.max(from, to), numPages), pages = [];
+    if (from > numPages) throw contractError("PDF_PAGE_MISSING", `This PDF has ${numPages} pages`);
+    let letters = 0, page = from;
+    for (; page <= last; page += 1) {
+      const text = (await this.markTools.text(page)).text.trim();
+      if (pages.length && letters + text.length > 20_000) break;
+      letters += text.length;
+      pages.push({ page, text: text.slice(0, 20_000) });
+    }
+    return { pageCount: numPages, pages, truncated: page <= last || pages.some(({ text }) => text.length === 20_000), ...(page <= last ? { next: page } : {}) };
+  }
+
+  _mustAllowMarks() { this.commitPending(); if (this.lock === "protected") throw contractError("PDF_PROTECTED", "Whoever made this PDF does not allow highlights and notes in it"); }
+
+  async highlightWords({ text, page }) {
+    this._mustAllowMarks();
+    const places = await this._places(text, page);
+    if (places.length > 500) throw contractError("PDF_TOO_MANY_PLACES", `These words are there ${places.length} times; use longer words or one page`);
+    return this.marks.highlight(places);
+  }
+
+  async addNote({ text, page = null, near = null }) {
+    this._mustAllowMarks();
+    if (!text.trim()) throw contractError("PDF_NOTE_EMPTY", "A note needs words");
+    if (near) {
+      const [place] = await this._places(near, page), [left, , right, high] = rectOf(place.quads[0]);
+      return this.marks.note(place.page, [left - 24 >= 0 ? left - 24 : right + 4, high], text);
+    }
+    const number = page || this.currentPage;
+    if (number > this.pdfDoc.numPages) throw contractError("PDF_PAGE_MISSING", `This PDF has ${this.pdfDoc.numPages} pages`);
+    const item = await this.pdfDoc.getPage(number), viewport = item.getViewport({ scale: 1, rotation: this._turned(item) });
+    return this.marks.note(number, viewport.convertToPdfPoint(24, 24), text);
+  }
+
+  /** Lines drawn by hand: points as parts of the page as it is on screen, from its top left corner. */
+  async drawLine({ page, points }) {
+    this._mustAllowMarks();
+    if (page > this.pdfDoc.numPages) throw contractError("PDF_PAGE_MISSING", `This PDF has ${this.pdfDoc.numPages} pages`);
+    const item = await this.pdfDoc.getPage(page), viewport = item.getViewport({ scale: 1, rotation: this._turned(item) });
+    return this.marks.draw(page, points.flatMap(([x, y]) => viewport.convertToPdfPoint(x * viewport.width, y * viewport.height)));
+  }
+
+  /** What of the document is on screen, and how. */
+  view() { return { page: this.currentPage, pages: this.pdfDoc.numPages, zoom: Math.round(this.scale * 100), fit: this.fitMode === "custom" ? null : this.fitMode, rotation: this.rotation, layout: this.layoutMode, thumbnails: Boolean(this.showSidebar) }; }
+
+  async setView({ page, zoom, fit, rotation, layout, thumbnails }) {
+    if (page > this.pdfDoc.numPages) throw contractError("PDF_PAGE_MISSING", `This PDF has ${this.pdfDoc.numPages} pages`);
+    if (layout && layout !== this.layoutMode) await this.setPageLayout(layout);
+    if (rotation !== undefined && rotation !== this.rotation) await this.rotate(rotation - this.rotation);
+    if (thumbnails !== undefined && thumbnails !== Boolean(this.showSidebar)) await this.toggleThumbnails();
+    if (fit) await (fit === "width" ? this.fitWidth() : this.fitPage());
+    else if (zoom) this.adjustZoom(zoom / 100 - this.scale);
+    if (page) this.goToPage(page);
+  }
+
+  async removeMarks(ids) {
+    this._mustAllowMarks();
+    const all = await this.listMarks(), chosen = ids.map(id => all.find(mark => mark.id === id));
+    if (!chosen.length || chosen.includes(undefined)) throw contractError("PDF_MARK_MISSING", "One of these marks is not in this PDF; list them again");
+    this.marks.remove([...new Set(chosen)]);
+    return chosen;
+  }
+
+  async listMarks() {
+    const all = [];
+    for (let page = 1; page <= this.pdfDoc.numPages; page += 1) for (const mark of await this.marks.on(page)) {
+      all.push(mark.kind === "highlight" && !mark.text && mark.quads ? { ...mark, text: textIn(await this.markTools.text(page), mark.quads) } : mark);   // the words themselves are not in the mark
+    }
+    return all;
+  }
+
+  /** A page as its file turns it, plus the turn the person chose. */
+  _turned(page) { return ((page.rotate || 0) + this.rotation) % 360; }
 
   async getBasePageDimensions(pageNum = 1) {
     if (!this.pdfDoc) return { width: 612, height: 792 };
     try {
       const page = await this.pdfDoc.getPage(pageNum);
-      const unscaledVp = page.getViewport({ scale: 1.0, rotation: this.rotation });
+      const unscaledVp = page.getViewport({ scale: 1.0, rotation: this._turned(page) });
       return { width: unscaledVp.width, height: unscaledVp.height };
     } catch {
       return { width: 612, height: 792 };
@@ -449,6 +502,8 @@ export class PdfEngineAdapter extends DesktopComponentBase {
   async renderAllPages() {
     if (!this.pdfDoc || !this.canvasWrapper) return;
     this.cancelAllRenderTasks();
+    this.markTools.commit();
+    this.markTools.forget();
     this.canvasWrapper.replaceChildren();
 
     if (this.layoutMode === "dual") {
@@ -509,53 +564,56 @@ export class PdfEngineAdapter extends DesktopComponentBase {
 
     try {
       const page = await this.pdfDoc.getPage(p);
-      const viewport = page.getViewport({ scale: this.scale, rotation: this.rotation });
+      const viewport = page.getViewport({ scale: this.scale, rotation: this._turned(page) });
 
       pageContainer.style.width = `${viewport.width}px`;
       pageContainer.style.height = `${viewport.height}px`;
 
-      let canvas = pageContainer.querySelector(".oof-pdf-page-canvas");
-      if (!canvas) {
-        canvas = document.createElement("canvas");
-        canvas.className = "oof-pdf-page-canvas";
-        pageContainer.appendChild(canvas);
-      }
+      const old = pageContainer.querySelector(".oof-pdf-page-canvas"), canvas = document.createElement("canvas");
+      canvas.className = "oof-pdf-page-canvas";
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
       canvas.style.width = `${viewport.width}px`;
       canvas.style.height = `${viewport.height}px`;
-
-      let annotCanvas = pageContainer.querySelector(".oof-pdf-annotation-canvas");
-      if (!annotCanvas) {
-        annotCanvas = document.createElement("canvas");
-        annotCanvas.className = `oof-pdf-annotation-canvas ${this.annotationMode === "draw" || this.annotationMode === "highlight" ? "active-draw" : ""}`;
-        this.bindAnnotationEvents(annotCanvas, p, pageContainer);
-        pageContainer.appendChild(annotCanvas);
-      }
-      annotCanvas.width = Math.floor(viewport.width);
-      annotCanvas.height = Math.floor(viewport.height);
-      annotCanvas.style.width = `${viewport.width}px`;
-      annotCanvas.style.height = `${viewport.height}px`;
-
-      // Render persisted notes
-      const pageNotes = this.notes.filter(n => n.page === p);
-      pageNotes.forEach(note => this.renderNoteOnPage(note, pageContainer));
+      if (!old) pageContainer.prepend(canvas);   // else the page stays on screen until the new picture is ready
+      this.markTools.show(p, pageContainer, viewport);
 
       const renderContext = {
         canvasContext: canvas.getContext("2d"),
-        viewport
+        viewport,
+        annotationMode: this.vendor.pdfjsLib.AnnotationMode.ENABLE_STORAGE   // with the marks that are not in the file yet
       };
 
       const renderTask = page.render(renderContext);
+      try { this.pageRenderTasks.get(p)?.cancel(); } catch { /* it had ended */ }
       this.pageRenderTasks.set(p, renderTask);
       await renderTask.promise;
+      if (this.pageRenderTasks.get(p) !== renderTask) return;   // a newer picture of this page is coming
       this.pageRenderTasks.delete(p);
+      if (old) pageContainer.querySelector(".oof-pdf-page-canvas")?.replaceWith(canvas);
     } catch (err) {
-      this.renderedPages.delete(p);
+      if (err?.name !== "RenderingCancelledException") this.renderedPages.delete(p);   // a cancelled one was started anew
       if (err?.name !== "RenderingCancelledException") {
         this.log.warn(`Page ${p} render failed:`, err);
       }
     }
+  }
+
+  /** Every page as a picture at print resolution, so it looks as it does here. */
+  async printable() {
+    if (!this.pdfDoc) return null;
+    const pages = [], sizes = [], canvas = document.createElement("canvas");
+    for (let number = 1; number <= this.pdfDoc.numPages; number += 1) {
+      const page = await this.pdfDoc.getPage(number), paper = page.getViewport({ scale: 1, rotation: this._turned(page) });
+      const viewport = page.getViewport({ scale: Math.min(PRINT_DPI / 72, 4000 / Math.max(paper.width, paper.height)), rotation: this._turned(page) });
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      await page.render({ canvasContext: canvas.getContext("2d"), viewport, intent: "print", annotationMode: this.vendor.pdfjsLib.AnnotationMode.ENABLE_STORAGE }).promise;
+      pages.push(`<img class="p${number}" alt="" src="${canvas.toDataURL("image/jpeg", 0.92)}">`);
+      sizes.push(`@page p${number} { size: ${paper.width}pt ${paper.height}pt; } .p${number} { page: p${number}; width: ${paper.width}pt; height: ${paper.height}pt; }`);
+    }
+    canvas.width = canvas.height = 0;
+    return { html: pages.join(""), css: `@page { margin: 0; } @media print { body { margin: 0; } } img { display: block; break-after: page; } img:last-child { break-after: auto; }\n${sizes.join("\n")}` };
   }
 
   setupScrollPageTracker() {
@@ -584,121 +642,6 @@ export class PdfEngineAdapter extends DesktopComponentBase {
     });
   }
 
-  renderNoteOnPage(note, pageContainer) {
-    if (pageContainer.querySelector(`.oof-pdf-note-pin[data-note-id="${note.id}"]`)) return;
-
-    const pin = this.el("div", "oof-pdf-note-pin", "📌");
-    pin.dataset.noteId = note.id;
-    pin.style.left = `${note.xPct * 100}%`;
-    pin.style.top = `${note.yPct * 100}%`;
-
-    let card = null;
-
-    pin.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (card) {
-        card.remove();
-        card = null;
-        return;
-      }
-      card = this.el("div", "oof-pdf-note-card");
-      card.style.left = `${note.xPct * 100}%`;
-      card.style.top = `${note.yPct * 100}%`;
-
-      const header = this.el("div", "oof-pdf-note-header");
-      header.append(this.el("span", "", "Sticky Note"));
-      const delBtn = this.el("button", "oof-pdf-note-del", "✕");
-      delBtn.title = (globalThis.translationManager?.t("Delete Note") ?? "Delete Note");
-      delBtn.addEventListener("click", (delEv) => {
-        delEv.stopPropagation();
-        this.notes = this.notes.filter(n => n.id !== note.id);
-        this.savePersistedSettings();
-        pin.remove();
-        card.remove();
-      });
-      header.append(delBtn);
-
-      const textarea = this.el("textarea", "oof-pdf-note-textarea");
-      textarea.value = note.text || "";
-      textarea.placeholder = (globalThis.translationManager?.t("Type note comment...") ?? "Type note comment...");
-      textarea.addEventListener("input", () => {
-        note.text = textarea.value;
-        this.savePersistedSettings();
-      });
-
-      card.append(header, textarea);
-      pageContainer.appendChild(card);
-      textarea.focus();
-    });
-
-    pageContainer.appendChild(pin);
-  }
-
-  bindAnnotationEvents(canvas, pageNum, pageContainer) {
-    let isDrawing = false;
-    const ctx = canvas.getContext("2d");
-
-    // Click handler for Sticky Notes
-    pageContainer.addEventListener("click", (e) => {
-      if (this.annotationMode !== "note") return;
-      if (e.target.closest(".oof-pdf-note-pin") || e.target.closest(".oof-pdf-note-card")) return;
-
-      const rect = pageContainer.getBoundingClientRect();
-      const clickX = e.clientX - rect.left;
-      const clickY = e.clientY - rect.top;
-      const xPct = Math.max(0, Math.min(1, clickX / rect.width));
-      const yPct = Math.max(0, Math.min(1, clickY / rect.height));
-
-      const newNote = {
-        id: crypto.randomUUID(),
-        page: pageNum,
-        xPct,
-        yPct,
-        text: "Note: Add your comment here..."
-      };
-
-      this.notes.push(newNote);
-      this.savePersistedSettings();
-      this.renderNoteOnPage(newNote, pageContainer);
-      this.setAnnotationMode("none");
-    });
-
-    // Drawing handler for Pen / Highlighter
-    canvas.addEventListener("mousedown", (e) => {
-      if (this.annotationMode !== "draw" && this.annotationMode !== "highlight") return;
-
-      isDrawing = true;
-      const rect = canvas.getBoundingClientRect();
-      ctx.beginPath();
-      ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top);
-
-      if (this.annotationMode === "highlight") {
-        ctx.strokeStyle = "rgba(253, 224, 71, 0.4)";
-        ctx.lineWidth = 18;
-        ctx.lineCap = "square";
-      } else {
-        ctx.strokeStyle = "#ef4444";
-        ctx.lineWidth = 2.5;
-        ctx.lineCap = "round";
-      }
-    });
-
-    canvas.addEventListener("mousemove", (e) => {
-      if (!isDrawing) return;
-      const rect = canvas.getBoundingClientRect();
-      ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top);
-      ctx.stroke();
-    });
-
-    canvas.addEventListener("mouseup", () => {
-      if (isDrawing) {
-        isDrawing = false;
-        ctx.closePath();
-        this.savePersistedSettings();
-      }
-    });
-  }
-
   // ==========================================
   // SCOPED PROGRESSIVE THUMBNAILS
   // ==========================================
@@ -716,7 +659,7 @@ export class PdfEngineAdapter extends DesktopComponentBase {
       card.dataset.thumbPage = String(p);
       const placeholder = this.el("div", "oof-pdf-thumb-placeholder");
       card.appendChild(placeholder);
-      const label = this.el("div", "oof-pdf-thumb-label", `Page ${p}`);
+      const label = this.el("div", "oof-pdf-thumb-label", this.t("Page {page}", { page: p }));
       card.appendChild(label);
 
       card.addEventListener("click", () => {
@@ -741,7 +684,7 @@ export class PdfEngineAdapter extends DesktopComponentBase {
 
     try {
       const page = await this.pdfDoc.getPage(p);
-      const viewport = page.getViewport({ scale: 0.18, rotation: this.rotation });
+      const viewport = page.getViewport({ scale: 0.18, rotation: this._turned(page) });
 
       const thumbCanvas = document.createElement("canvas");
       thumbCanvas.className = "oof-pdf-thumb-canvas";
@@ -750,7 +693,8 @@ export class PdfEngineAdapter extends DesktopComponentBase {
 
       const renderContext = {
         canvasContext: thumbCanvas.getContext("2d"),
-        viewport
+        viewport,
+        annotationMode: this.vendor.pdfjsLib.AnnotationMode.ENABLE_STORAGE
       };
 
       await page.render(renderContext).promise;
@@ -879,22 +823,23 @@ export class PdfEngineAdapter extends DesktopComponentBase {
   }
 
   setAnnotationMode(mode) {
+    this.commitPending();
+    if (mode !== "none" && this.lock === "protected") { void this.shellApp._alert(this.protectedReason); return; }
     this.annotationMode = this.annotationMode === mode ? "none" : mode;
-    const annotCanvases = this.canvasWrapper?.querySelectorAll(".oof-pdf-annotation-canvas");
-    annotCanvases?.forEach(c => {
-      if (this.annotationMode === "draw" || this.annotationMode === "highlight") {
-        c.classList.add("active-draw");
-      } else {
-        c.classList.remove("active-draw");
-      }
-    });
+    this.markTools.setMode();
     this.ribbonBar.updateUIState();
   }
 
-  clearAnnotations() {
-    this.notes = [];
-    this.savePersistedSettings();
-    this.renderAllPages();
+  get protectedReason() { return this.t("Whoever made this PDF doesn't allow highlights and notes in it, so Office can't add any."); }
+
+  /** Takes every highlight, drawing and note away, those of the file too; undo brings them back. */
+  async clearAnnotations() {
+    this.commitPending();
+    if (this.lock === "protected") { await this.shellApp._alert(this.protectedReason); return; }
+    const all = await this.listMarks();
+    if (!all.length) return;
+    if (all.some(({ isFromFile }) => isFromFile) && !await this.shellApp.confirmDialog(this.t("Delete all {count} highlights, drawings and notes, also those that other people made?", { count: all.length }), { title: this.t("Clear Markup"), confirmLabel: this.t("Delete") })) return;
+    this.marks.remove(all);
   }
 
   // ==========================================
@@ -907,6 +852,7 @@ export class PdfEngineAdapter extends DesktopComponentBase {
   }
 
   async search(term) {
+    const searching = this._searching = {};
     this.searchTerm = (term || "").trim();
     this.matches = [];
     this.matchIndex = 0;
@@ -917,66 +863,25 @@ export class PdfEngineAdapter extends DesktopComponentBase {
       return;
     }
 
-    const lowerTerm = this.searchTerm.toLowerCase();
-
-    for (let p = 1; p <= this.pdfDoc.numPages; p++) {
-      const page = await this.pdfDoc.getPage(p);
-      const textContent = await page.getTextContent();
-      const viewport = page.getViewport({ scale: this.scale, rotation: this.rotation });
-      const pageEl = this.canvasWrapper.querySelector(`.oof-pdf-page-container[data-page-number="${p}"]`);
-      if (!pageEl) continue;
-
-      let layer = pageEl.querySelector(".oof-pdf-search-layer");
-      if (!layer) {
-        layer = this.el("div", "oof-pdf-search-layer");
-        pageEl.appendChild(layer);
-      }
-
-      for (const item of textContent.items) {
-        const str = item.str || "";
-        const lowerStr = str.toLowerCase();
-        let startIdx = 0;
-
-        while ((startIdx = lowerStr.indexOf(lowerTerm, startIdx)) !== -1) {
-          const [scaleX, skewY, skewX, scaleY, tx, ty] = item.transform;
-          const fontHeight = Math.sqrt(scaleY * scaleY + skewY * skewY) || 12;
-          const charWidth = (item.width || (str.length * 7)) / (str.length || 1);
-
-          const matchStartX = tx + (startIdx * charWidth);
-          const matchWidth = this.searchTerm.length * charWidth;
-
-          const pdfRect = [matchStartX, ty, matchStartX + matchWidth, ty + fontHeight];
-          const viewRect = viewport.convertToViewportRectangle(pdfRect);
-
-          const x = Math.min(viewRect[0], viewRect[2]);
-          const y = Math.min(viewRect[1], viewRect[3]);
-          const w = Math.max(8, Math.abs(viewRect[2] - viewRect[0]));
-          const h = Math.max(6, Math.abs(viewRect[3] - viewRect[1]));
-
-          const matchId = `match-${this.matches.length}`;
-          const matchRect = this.el("div", "oof-pdf-match-rect");
-          matchRect.id = matchId;
-          matchRect.style.left = `${x}px`;
-          matchRect.style.top = `${y}px`;
-          matchRect.style.width = `${w}px`;
-          matchRect.style.height = `${h}px`;
-
-          const matchIdxCapture = this.matches.length;
-          matchRect.addEventListener("click", (e) => {
-            e.stopPropagation();
-            this.matchIndex = matchIdxCapture;
-            this.highlightCurrentMatch(this.matchIndex);
-          });
-
-          layer.appendChild(matchRect);
-          this.matches.push({
-            id: matchId,
-            page: p,
-            element: matchRect,
-            text: str.substr(startIdx, this.searchTerm.length)
-          });
-          startIdx += Math.max(1, this.searchTerm.length);
-        }
+    const { searchTerm, pdfDoc } = this, isCurrent = () => this._searching === searching && this.pdfDoc === pdfDoc && !this._disposed;
+    for (let number = 1; number <= pdfDoc.numPages; number += 1) {
+      const text = await this.markTools.text(number), page = await pdfDoc.getPage(number);
+      if (!isCurrent()) return;   // another search, or the document was closed
+      const pageEl = this.canvasWrapper.querySelector(`.oof-pdf-page-container[data-page-number="${number}"]`);
+      const ranges = pageEl ? findText(text, searchTerm) : [];
+      if (!ranges.length) continue;
+      const viewport = page.getViewport({ scale: this.scale, rotation: this._turned(page) });
+      const layer = this.el("div", "oof-pdf-search-layer");
+      pageEl.appendChild(layer);
+      for (const range of ranges) {
+        const index = this.matches.length, elements = quadsOf(text, ...range).map(quad => {
+          const [left, top, right, bottom] = viewport.convertToViewportRectangle(rectOf(quad)), rect = this.el("div", "oof-pdf-match-rect");
+          Object.assign(rect.style, { left: `${Math.min(left, right)}px`, top: `${Math.min(top, bottom)}px`, width: `${Math.max(4, Math.abs(right - left))}px`, height: `${Math.max(6, Math.abs(bottom - top))}px` });
+          rect.addEventListener("click", event => { event.stopPropagation(); this.matchIndex = index; this.highlightCurrentMatch(index); });
+          layer.appendChild(rect);
+          return rect;
+        });
+        this.matches.push({ page: number, elements, text: text.text.slice(...range), around: text.text.slice(Math.max(0, range[0] - 60), range[1] + 60).replace(/\s+/gu, " ").trim() });
       }
     }
 
@@ -1005,16 +910,16 @@ export class PdfEngineAdapter extends DesktopComponentBase {
       });
     }
 
-    if (match.element) {
-      match.element.classList.add("current-match");
-      match.element.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
-    }
+    for (const element of match.elements) element.classList.add("current-match");
+    match.elements[0]?.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
 
     this.goToPage(match.page);
   }
 
   destroy() {
     this._disposed = true;
+    if (this._onKey) document.removeEventListener("keydown", this._onKey);
+    if (this.pdfDoc) this.presentation.stop();
     clearTimeout(this._resizeTimer);
     this._resizeTimer = null;
     this.thumbCancelToken.cancelled = true;
@@ -1031,6 +936,8 @@ export class PdfEngineAdapter extends DesktopComponentBase {
       this.scrollObserver.disconnect();
       this.scrollObserver = null;
     }
-    this.pdfDoc = null;
+    this.markTools?.forget();
+    void this.loading?.destroy();
+    this.loading = this.pdfDoc = null;
   }
 }

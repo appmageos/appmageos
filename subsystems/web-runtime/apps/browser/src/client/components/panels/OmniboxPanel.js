@@ -36,7 +36,7 @@ export class OmniboxPanel {
       iconSpan.style.flexShrink = "0";
       iconSpan.innerHTML = getSuggestionIcon(item.icon);
 
-      const mainSpan = host.el("span", "obtp-row-main", item.text || "");
+      const mainSpan = host.el("span", "obtp-row-main", { name: item.text || "" });
       if (isSelected) {
         mainSpan.style.fontWeight = "var(--os-weight-semibold, 600)";
       }

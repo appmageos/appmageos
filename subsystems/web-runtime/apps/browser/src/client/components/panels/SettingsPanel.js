@@ -88,7 +88,7 @@ export class SettingsPanel {
     downloadsInput.value = settings.downloadsDir || "";
     downloadsInput.placeholder = host.t("Default (Downloads folder)");
     downloadsInput.style.flex = "1 1 auto";
-    const browseBtn = host.button("obtp-btn", host.t("Browse…"), () => host.interact("browse-downloads-dir"));
+    const browseBtn = host.button("obtp-btn", host.t("Browse…"), () => host.interact("browse-downloads-dir", chosen()));
     downloadsInputRow.append(downloadsInput, browseBtn);
     dlCard.append(dlLabel, downloadsInputRow);
     form.append(dlCard);
@@ -109,7 +109,8 @@ export class SettingsPanel {
 
     const zoomLabel = host.el("span", "obtp-row-main", host.t("Default zoom level"));
     const zoomSelect = host.el("select", "obtp-select");
-    for (const level of [0.5, 0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 2]) {
+    const levels = [0.5, 0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 2], zoomNow = Number(settings.defaultZoom) || 1;
+    for (const level of levels.includes(zoomNow) ? levels : [...levels, zoomNow].sort((a, b) => a - b)) {
       const opt = host.el("option", "", `${Math.round(level * 100)}%`);
       opt.value = String(level);
       if (Number(settings.defaultZoom) === level) opt.selected = true;
@@ -133,6 +134,14 @@ export class SettingsPanel {
     trackingInput.checked = settings.trackingPreventionEnabled !== false;
     trackingRow.append(trackingInput, host.el("span", "obtp-row-main", host.t("Enable tracking prevention")));
 
+    const spellingRow = host.el("label", "obtp-check-row");
+    spellingRow.style.margin = "0";
+    spellingRow.style.padding = "6px 0";
+    const spellingInput = host.el("input", "obtp-checkbox");
+    spellingInput.type = "checkbox";
+    spellingInput.checked = settings.spellCheck !== false;
+    spellingRow.append(spellingInput, host.el("span", "obtp-row-main", host.t("Check spelling in text fields (English and Spanish)")));
+
     // Hidden tabs idle this long are discarded to free memory and reloaded when selected.
     const saverRow = host.el("label", "obtp-check-row");
     const saver = host.el("input", "obtp-checkbox");
@@ -150,32 +159,43 @@ export class SettingsPanel {
     discardSelect.disabled = !saver.checked;
     saver.onchange = () => { discardSelect.disabled = !saver.checked; };
     const discardMinutes = Number(settings.discardIdleMinutes) || 10;
-    for (const [minutes, label] of [[5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"], [60, "1 hour"]]) {
-      const opt = host.el("option", "", host.t(label));
+    const idleTimes = [[5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"], [60, "1 hour"]];
+    if (!idleTimes.some(([minutes]) => minutes === discardMinutes)) idleTimes.unshift([discardMinutes, "{count} minutes"]);
+    for (const [minutes, label] of idleTimes) {
+      const opt = host.el("option", "", host.t(label, { count: minutes }));
       opt.value = String(minutes);
       if (discardMinutes === minutes) opt.selected = true;
       discardSelect.append(opt);
     }
     discardRow.append(discardLabel, discardSelect);
 
-    zoomCard.append(zoomRow, restoreRow, trackingRow, saverRow, discardRow);
+    zoomCard.append(zoomRow, restoreRow, trackingRow, spellingRow, saverRow, discardRow);
     form.append(zoomCard);
     host.container.append(form);
 
+    // What the page shows now: also sent with Browse, so that no change is lost when the folder comes back.
+    const chosen = () => ({
+      homepage: homeInput.value.trim() || "about:newtab",
+      searchEngine: engineSelect.value,
+      searchEngineCustomUrl: customUrlInput.value.trim(),
+      downloadsDir: downloadsInput.value.trim(),
+      defaultZoom: Number(zoomSelect.value),
+      restoreTabsOnStartup: restoreInput.checked,
+      trackingPreventionEnabled: trackingInput.checked,
+      spellCheck: spellingInput.checked,
+      memorySaver: saver.checked,
+      discardIdleMinutes: Number(discardSelect.value)
+    });
+    if (props.problem) {
+      const problem = host.el("div", "obtp-failed", host.t(props.problem));
+      problem.setAttribute("role", "alert");
+      host.container.append(problem);
+    }
     const actions = host.el("div", "obtp-actions");
     actions.append(
       host.button("obtp-btn", host.t("Cancel"), () => host.finish("cancel")),
-      host.button("obtp-btn obtp-btn-primary", host.t("Save"), () => host.finish("save", {
-        homepage: homeInput.value.trim() || "about:newtab",
-        searchEngine: engineSelect.value,
-        searchEngineCustomUrl: customUrlInput.value.trim(),
-        downloadsDir: downloadsInput.value.trim(),
-        defaultZoom: Number(zoomSelect.value),
-        restoreTabsOnStartup: restoreInput.checked,
-        trackingPreventionEnabled: trackingInput.checked,
-        memorySaver: saver.checked,
-        discardIdleMinutes: Number(discardSelect.value)
-      }))
+      // Asked, not finished: the page stays until the Browser has taken the settings, and shows why when it did not.
+      host.button("obtp-btn obtp-btn-primary", host.t("Save"), () => host.interact("save", chosen()))
     );
     host.container.append(actions);
   }

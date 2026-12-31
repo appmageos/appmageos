@@ -4,12 +4,13 @@
  * Every other session asks Root1 through the session agent, which needs an administrator's open approval; light
  * or dark alone needs none. Every failure throws: nobody is told that something was saved when it was not.
  */
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { copyFile, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 
 export const LOGIN_SCREEN_DIR = "/var/lib/appmage";
-const SETTING_KEYS = ["theme", "defaultUser", "autologinUser", "autologinEnabled", "wallpaper", "wallpaperConfig"];
+const SETTING_KEYS = ["theme", "defaultUser", "autologinUser", "autologinEnabled", "lockScreenActions", "wallpaper", "wallpaperConfig"];
 const BACKGROUND_KEYS = ["config", "resolved", "picture", "lastRotated"];
 const DOMAIN = "Login screen";
 
@@ -44,6 +45,14 @@ export class LoginScreenStore {
     await writeFile(this.settingsFile, JSON.stringify({ ...current, ...pick(settings, [...SETTING_KEYS, "lastUser"]) }, null, 2), "utf8");
   }
 
+  /** The saved settings, {} before the first save. A file that is there and can't be read is an error. */
+  async readSettings() {
+    const text = await readFile(this.settingsFile, "utf8").catch((error) => { if (error?.code === "ENOENT") return ""; throw error; });
+    const settings = text.trim() ? JSON.parse(text) : {};
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("The login screen's settings are damaged");
+    return settings;
+  }
+
   async saveBackground(state) {
     const background = pick(state, BACKGROUND_KEYS);
     if (!this.own) return this.ask("login-screen-set", JSON.stringify({ background }));
@@ -54,7 +63,7 @@ export class LoginScreenStore {
 
   async savePicture(file) {
     if (!this.own) return this.ask("login-screen-picture-set", file);
-    const partial = `${this.pictureFile}.${process.pid}.part`;
+    const partial = `${this.pictureFile}.${randomUUID()}.part`; // two saves can overlap
     try {
       await copyFile(file, partial);
       await rename(partial, this.pictureFile);

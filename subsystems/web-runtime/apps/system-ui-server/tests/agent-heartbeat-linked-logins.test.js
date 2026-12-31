@@ -38,6 +38,7 @@ test("linkedLogins: each login's own record, owner-checked; osVersion from os-re
     assert.deepEqual(hb.linkedLogins, [{ localUser: "alice", portalUserId: "user_abc123" }]);
     assert.equal(hb.osVersion, "0.3.0-dev.42");
     await forgetLinkedLogin({ dir, uid });
+    assert.deepEqual(JSON.parse(await readFile(path.join(dir, `${uid}.json`), "utf8")), {}, "the name stays taken");
     assert.deepEqual((await heartbeat(dir, rel)).linkedLogins, []);
     const bad = await heartbeat(path.join(dir, "missing"), path.join(dir, "missing-release"));
     assert.deepEqual(bad.linkedLogins, []);

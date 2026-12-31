@@ -95,6 +95,7 @@ test("opening a conversation asks for the settings and the newest page together"
   let releaseSettings;
   app.threadId = "t1";
   app.t = (k) => k;
+  app.unsent = { open: async () => {}, bringBack() {}, of: () => ({ text: "", files: [] }) };
   app.setWindowTitle = () => {};
   app.log = { error() {}, warn() {}, info() {} };
   app._toDisplayMessages = (m) => m;
@@ -142,6 +143,7 @@ test("switching conversations reuses the settings and asks for the history befor
   app.threads = [];
   app.agentConfig = { enabled: true, name: "A" };
   app.t = (k) => k;
+  app.unsent = { open: async () => {}, bringBack() {}, of: () => ({ text: "", files: [] }) };
   app.setWindowTitle = () => {};
   app.log = { error() {}, warn() {}, info() {} };
   app._toDisplayMessages = (m) => m;

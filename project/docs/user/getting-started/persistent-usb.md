@@ -2,8 +2,8 @@
 title: "Portable USB"
 description: Turn your AppMageOS USB drive into a portable system that keeps your files, apps and settings.
 guide: user
-version: 0.3.0
-last_updated: 2026-12-19
+version: 0.4.0
+last_updated: 2026-12-29
 maturity: implemented
 ---
 
@@ -19,7 +19,7 @@ Nothing on the computer's own drive is touched.
 
 This uses the exact same USB drive you'd use for
 [Try It Live](./live-mode.md) — there's no separate "persistent" image to
-download. If you haven't written `AppMageOS-0.3.0-x86_64.img` to a USB drive
+download. If you haven't written `AppMageOS-0.4.0-x86_64.img` to a USB drive
 yet, see
 [Writing the Image to a USB Drive](./download-and-verify.md#step-4-write-the-image-to-a-usb-drive)
 (Etcher, Rufus, GNOME Disks, or `dd` — whichever suits your computer) and

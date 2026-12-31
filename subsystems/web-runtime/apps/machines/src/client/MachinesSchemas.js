@@ -92,6 +92,9 @@ export const machinesTabCloseSchema = {
     "tabId": {
       "type": "string",
       "maxLength": 64
+    },
+    "endProgram": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -231,25 +234,6 @@ export const machinesEnvironmentPoliciesUpdateSchema = {
               "type": "integer",
               "minimum": 0,
               "maximum": 3600
-            },
-            "restartPolicy": {
-              "type": "string",
-              "enum": [
-                "no",
-                "always",
-                "on-failure",
-                "unless-stopped"
-              ]
-            },
-            "maxRestartsOnCrash": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 20
-            },
-            "shutdownTimeoutSeconds": {
-              "type": "integer",
-              "minimum": 5,
-              "maximum": 300
             }
           },
           "additionalProperties": false
@@ -271,9 +255,6 @@ export const machinesEnvironmentPoliciesUpdateSchema = {
               "type": "number",
               "minimum": 0,
               "maximum": 10000000000000000
-            },
-            "allowOvercommit": {
-              "type": "boolean"
             },
             "allowGpuPassthrough": {
               "type": "boolean"
@@ -532,6 +513,9 @@ export const machinesComponentCreateSchema = {
               "tcp",
               "udp"
             ]
+          },
+          "openToNetwork": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -642,6 +626,9 @@ export const machinesComponentCreateSchema = {
         "bridge",
         "host"
       ]
+    },
+    "start": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -697,6 +684,8 @@ export const machinesComponentRestartSchema = {
   ],
   "additionalProperties": false
 };
+
+export const machinesComponentPortsCloseSchema = machinesComponentRestartSchema;
 
 export const machinesComponentPauseSchema = {
   "type": "object",
@@ -778,10 +767,116 @@ export const machinesComponentHardwareUpdateSchema = {
       "type": "integer",
       "minimum": 256,
       "maximum": 4194304
+    },
+    "diskGb": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65536
     }
   },
   "required": [
     "id"
+  ],
+  "additionalProperties": false
+};
+
+export const machinesComponentDevicesListSchema = {
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "maxLength": 64
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "additionalProperties": false
+};
+
+export const machinesComponentIsoInsertSchema = {
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "path": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "startFrom": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "path"
+  ],
+  "additionalProperties": false
+};
+
+export const machinesComponentFolderShareSchema = {
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "path": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "guestPath": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "readOnly": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "path",
+    "guestPath"
+  ],
+  "additionalProperties": false
+};
+
+export const machinesComponentUsbConnectSchema = {
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "usb": {
+      "type": "string",
+      "maxLength": 9
+    }
+  },
+  "required": [
+    "id",
+    "usb"
+  ],
+  "additionalProperties": false
+};
+
+export const machinesComponentDeviceRemoveSchema = {
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "device": {
+      "type": "string",
+      "maxLength": 64
+    }
+  },
+  "required": [
+    "id",
+    "device"
   ],
   "additionalProperties": false
 };
@@ -968,75 +1063,6 @@ export const machinesConsoleReconnectSchema = {
   "additionalProperties": false
 };
 
-export const machinesResourceCreateSchema = {
-  "type": "object",
-  "properties": {
-    "environmentId": {
-      "type": "string",
-      "maxLength": 64
-    },
-    "workloadId": {
-      "type": "string",
-      "maxLength": 64
-    },
-    "name": {
-      "type": "string",
-      "maxLength": 64
-    },
-    "type": {
-      "type": "string",
-      "enum": [
-        "volume",
-        "mount",
-        "network"
-      ]
-    },
-    "config": {
-      "type": "object",
-      "properties": {
-        "hostPath": {
-          "type": "string",
-          "maxLength": 512
-        },
-        "containerPath": {
-          "type": "string",
-          "maxLength": 512
-        },
-        "readOnly": {
-          "type": "boolean"
-        },
-        "subnet": {
-          "type": "string",
-          "maxLength": 64
-        },
-        "bridgeName": {
-          "type": "string",
-          "maxLength": 64
-        },
-        "nat": {
-          "type": "boolean"
-        },
-        "sizeGb": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65536
-        },
-        "fsType": {
-          "type": "string",
-          "maxLength": 16
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  "required": [
-    "environmentId",
-    "name",
-    "type"
-  ],
-  "additionalProperties": false
-};
-
 export const machinesResourceDeleteSchema = {
   "type": "object",
   "properties": {
@@ -1119,9 +1145,70 @@ export const machinesBlueprintCreateSchema = {
                   }
                 },
                 "required": [
-                  "type"
+                  "type",
+                  "reference"
                 ],
                 "additionalProperties": false
+              },
+              "environment": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "maxLength": 64
+                    },
+                    "value": {
+                      "type": "string",
+                      "maxLength": 1024
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "ports": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "container": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "protocol": {
+                      "type": "string",
+                      "enum": [
+                        "tcp",
+                        "udp"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "container"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "dependsOn": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "string",
+                  "maxLength": 64
+                }
               }
             },
             "required": [
@@ -1158,6 +1245,28 @@ export const machinesBlueprintDeploySchema = {
     "environmentId": {
       "type": "string",
       "maxLength": 64
+    },
+    "parameters": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [
@@ -1181,6 +1290,27 @@ export const machinesBlueprintDeleteSchema = {
   "required": [
     "id",
     "confirm"
+  ],
+  "additionalProperties": false
+};
+
+export const machinesStorageReadSchema = {
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+};
+
+export const machinesStorageGrowSchema = {
+  "type": "object",
+  "properties": {
+    "sizeGb": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1048576
+    }
+  },
+  "required": [
+    "sizeGb"
   ],
   "additionalProperties": false
 };

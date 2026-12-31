@@ -19,13 +19,14 @@ import os from "node:os";
 import path from "node:path";
 import { sign } from "node:crypto";
 import { assertMachineFeature } from "../helpers/machine-policy.js";
-import { BaseService, withFileLock, writeJsonAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, withFileLock, savedOrInPlace, writeJsonAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { packageByteLimit, readEnvelope, verifyPackage } from "../creations/AppImage.js";
-import { STORE_CATEGORIES, listingCategory, listingIcon, readNamedScreenshots, screenshotType, screenshotsNeeded } from "../creations/StoreListing.js";
+import { STORE_CATEGORIES, keepListingWords, listingCategory, listingIcon, listingWords, readNamedScreenshots, screenshotType, screenshotsNeeded } from "../creations/StoreListing.js";
 import { mergeCreations, publishBlocker, reviewReport, storeStateFor } from "../creations/StoreCreationState.js";
 import { complianceSummary, scoreApp } from "../creations/AppCompliance.js";
 import { describePermissions } from "../permissions/AppPermissions.js";
 import { viewForApp } from "../helpers/assistant-actions.js";
+import { fileAt } from "../helpers/file-at.js";
 import { runScreenshotProcess } from "../helpers/screenshot-capture.js";
 import { APP_ID_PATTERN, installPackageFile, listPackages } from "../creations/AppPackages.js";
 import { compareVersions } from "../creations/AppUpdates.js";
@@ -41,6 +42,7 @@ const CATALOG_TTL_MS = 5 * 60 * 1000;
 const KILL_LIST_FIRST_MS = 45 * 1000;
 const KILL_LIST_EVERY_MS = 6 * 60 * 60 * 1000;
 const MAX_SCREENSHOT = 1024 * 1024;
+const base64 = (pictures) => pictures.map(({ bytes }) => bytes.toString("base64"));
 const MAX_LISTING_SHOTS = 5;
 // The wide view of a listing picture: a window opened at this size (never a resized one).
 const WIDE_WINDOW = Object.freeze({ width: 1280, height: 800 });
@@ -267,7 +269,7 @@ export default class AppStoreService extends BaseService {
   async writeInstalls(value) {
     const file = await this.installsFile();
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    await writeJsonAtomic(file, value, { mode: 0o600 });
+    await savedOrInPlace(writeJsonAtomic(file, value, { mode: 0o600 }));
   }
 
   // ── account ──
@@ -477,7 +479,10 @@ export default class AppStoreService extends BaseService {
   }
 
   /** The run check's screenshots (light and dark), as listing screenshots. */
-  async checkScreenshots(projectRoot) {
+  async checkScreenshots(projectRoot) { return base64(await this.checkPictures(projectRoot)); }
+
+  /** Their places and bytes: what is sent, and what the question before it names. */
+  async checkPictures(projectRoot) {
     const dir = path.join(projectRoot, "artifacts", "check");
     const names = (await readdir(dir).catch(() => [])).filter((n) => /\.(png|jpe?g)$/iu.test(n)).sort();
     const out = [];
@@ -485,7 +490,7 @@ export default class AppStoreService extends BaseService {
       const file = path.join(dir, name);
       const info = await stat(file).catch(() => null);
       if (!info || info.size > MAX_SCREENSHOT) continue;
-      out.push((await readFile(file)).toString("base64"));
+      out.push({ file, bytes: await readFile(file) });
       if (out.length >= 3) break;
     }
     return out;
@@ -666,13 +671,39 @@ export default class AppStoreService extends BaseService {
       .sort((a, b) => Number(a.match(/\d+/u)[0]) - Number(b.match(/\d+/u)[0])).slice(0, MAX_LISTING_SHOTS).map((n) => path.join(dir, n));
   }
 
-  async listingShots(projectRoot) {
+  async listingShots(projectRoot) { return base64(await this.listingPictures(projectRoot)); }
+
+  async listingPictures(projectRoot) {
     const out = [];
     for (const file of await this.listingFiles(projectRoot)) {
       const bytes = await readFile(file).catch(() => null);
-      if (bytes && bytes.length <= MAX_SCREENSHOT && screenshotType(bytes)) out.push(bytes.toString("base64"));
+      if (bytes && bytes.length <= MAX_SCREENSHOT && screenshotType(bytes)) out.push({ file, bytes });
     }
     return out;
+  }
+
+  /**
+   * The pictures that publish, or only a listing update, sends to the store: those named, else the ones kept in the
+   * project (as listingScreenshots chooses them). `more`: how many new ones publish still takes and sends.
+   */
+  async filesThatGo({ project, screenshots, listingOnly = false }) {
+    if (screenshots?.length) return { files: await Promise.all(screenshots.map((place) => fileAt(place))), more: 0 };
+    const { projectRoot, folder } = await (await this.creations()).creationFolder(project);
+    const saved = await this.listingPictures(projectRoot);
+    const pictures = saved.length || listingOnly ? saved : await this.checkPictures(projectRoot);
+    const files = pictures.map(({ file, bytes }) => ({ name: path.basename(file), sizeBytes: bytes.length }));
+    if (listingOnly) return { files, more: 0 };
+    const { creation } = await readCreation(folder);
+    const manifest = creation?.kind === "app" ? JSON.parse(await readFile(path.join(folder, "app.json"), "utf8").catch(() => "{}")) : creation;
+    return { files, more: await this.newPictures(manifest?.kind || creation?.kind, creation?.id, files.length) };
+  }
+
+  /** How many pictures publish takes itself when the listing has `have`: of an installed app's window up to three, of an experience one. */
+  async newPictures(kind, appId, have) {
+    if (kind === "experience") return have ? 0 : 1;
+    if (!["app", "web"].includes(kind) || have >= STORE_RECOMMENDED_SHOTS) return 0;
+    const installed = (await listPackages(await this.dataHome())).some((a) => a.id === appId && !a.broken && !a.disabled);
+    return installed ? STORE_RECOMMENDED_SHOTS - have : 0;
   }
 
   async saveListingShot(projectRoot, bytes) {
@@ -809,8 +840,19 @@ export default class AppStoreService extends BaseService {
     }
     const listing = await this.portal().rpc("StoreRpc.updateListing", { appId: creation.id, ...(screenshots.length ? { screenshots } : {}),
       ...(description !== undefined ? { description } : {}), ...(category !== undefined ? { category: listingCategory(category, creation.kind) } : {}) });
+    await this.keepWords(projectRoot, await this.manifestOf(creation, folder), creation, { description, category });
     this.log.info("Store listing updated", { appId: creation.id, screenshots: screenshots.length });
     return { ok: true, verified: true, project: projectId, appId: creation.id, ...listing, next: "The store shows the new listing now." };
+  }
+
+  /** The store has taken them already: not being able to keep them here is no failure of that. */
+  async keepWords(projectRoot, manifest, creation, words) {
+    await keepListingWords(this.listingDir(projectRoot), manifest, creation, words)
+      .catch((error) => this.log.warn("The listing's words could not be kept for the next version", { error: error.message }));
+  }
+
+  async manifestOf(creation, folder) {
+    return creation.kind === "app" ? JSON.parse(await readFile(path.join(folder, "app.json"), "utf8").catch(() => "{}")) : creation;
   }
 
   /** The listing's screenshots: named files, else the saved listing ones, else the run check's, else the app's window. */
@@ -823,8 +865,8 @@ export default class AppStoreService extends BaseService {
     const fromCheck = saved.length ? saved : await this.checkScreenshots(projectRoot);
     if (["app", "web"].includes(kind)) {
       if (fromCheck.length >= STORE_RECOMMENDED_SHOTS) return fromCheck;
-      const installed = (await listPackages(await this.dataHome())).some((a) => a.id === appId && !a.broken && !a.disabled);
-      if (!installed) {
+      const count = await this.newPictures(kind, appId, fromCheck.length);
+      if (!count) {
         if (fromCheck.length) return fromCheck;
         throw screenshotsNeeded(projectId, kind, "it isn't installed on this computer, so its window can't be opened");
       }
@@ -832,7 +874,7 @@ export default class AppStoreService extends BaseService {
       const scenes = (Array.isArray(manifest.screenshots) ? manifest.screenshots : []).map((entry) => entry?.scene);
       const shots = this.captureOverride
         ? [await this.captureOverride(appId)].filter(Boolean)
-        : await this.captureAppWindows(appId, { projectRoot, count: STORE_RECOMMENDED_SHOTS - fromCheck.length, skip: fromCheck, scenes });
+        : await this.captureAppWindows(appId, { projectRoot, count, skip: fromCheck, scenes });
       const all = [...fromCheck, ...shots];
       if (all.length) return all;
       throw screenshotsNeeded(projectId, kind, "its window did not appear");
@@ -874,9 +916,10 @@ export default class AppStoreService extends BaseService {
     const { envelope } = await readEnvelope(built.file);
     const icons = await this.appServer.getService("IconService").catch(() => null);
     const icon = await listingIcon(envelope.body, manifest, { resolveIcon: icons?.resolveIcon ? (name) => icons.resolveIcon(name) : null });
+    const words = await listingWords(this.listingDir(projectRoot), manifest, creation);
     const listing = {
-      description: String(description || manifest.description || creation.description || creation.request || creation.name).slice(0, 4000),
-      category: listingCategory(category || manifest.category || creation.category, manifest.kind || creation.kind),
+      description: String(description || words.description || creation.name).slice(0, 4000),
+      category: listingCategory(category || words.category, manifest.kind || creation.kind),
       screenshots: shots,
       ...(icon ? { icon } : {}),
       // How much of what built-in apps support it supports (AppCompliance): shown, never a gate.
@@ -885,6 +928,7 @@ export default class AppStoreService extends BaseService {
     const packageBytes = await readFile(built.file);
     const submission = await this.portal().rpc("StoreRpc.submit", { package: packageBytes.toString("base64"), listing }, { timeoutMs: 180_000 });
     await this.rememberSubmission(submission, projectId, signer.keyId);
+    await this.keepWords(projectRoot, manifest, creation, { description: description || undefined, category: category || undefined });
     return { ok: true, verified: Boolean(submission?.submissionId), project: projectId, file: built.file, version: built.version,
       uploadKey: key.registered ? "registered now" : "already registered", publisherKey: { keyId: signer.keyId, account: key.account }, listing: { screenshots: shots.length, icon: Boolean(icon), ...(built.compliance ? { compliance: `${built.compliance.score}/${built.compliance.total} (${built.compliance.percent}%)` } : {}) },
       submission: this.summary(submission), next: nextSteps(submission, { project: projectId }) };
@@ -965,6 +1009,7 @@ export default class AppStoreService extends BaseService {
     const suggestedId = blockers.some((b) => b.fix === "change-id") ? suggestId(kind, creation, this.userName()) : null;
     const installed = ["app", "web"].includes(kind) ? (await listPackages(await this.dataHome()).catch(() => [])).some((a) => a.id === creation.id && !a.broken && !a.disabled) : null;
     const listing = await this.listingShots(projectRoot);
+    const words = await listingWords(this.listingDir(projectRoot), manifest, creation);
     const shots = listing.length ? listing : await this.checkScreenshots(projectRoot);
     const permissions = describePermissions(manifest.permissions);
     let compliance = null;
@@ -977,8 +1022,8 @@ export default class AppStoreService extends BaseService {
     }
     return {
       ok: true, project: projectId, id: creation.id, kind, name: creation.name || manifest.name || creation.id, version, liveVersion, suggestedId, installed,
-      description: String(manifest.description || creation.description || creation.request || "").slice(0, 4000),
-      category: listingCategory(manifest.category || creation.category, kind), categories: STORE_CATEGORIES,
+      description: String(words.description).slice(0, 4000),
+      category: listingCategory(words.category, kind), categories: STORE_CATEGORIES,
       permissions,
       screenshots: { count: shots.length, source: listing.length ? "listing" : shots.length ? "check" : "none", max: MAX_LISTING_SHOTS,
         canCapture: ["app", "web", "experience"].includes(kind), willCapture, previews: shots.slice(0, MAX_LISTING_SHOTS).map((data) => `data:${screenshotType(Buffer.from(data, "base64")) || "image/png"};base64,${data}`) },
@@ -1150,7 +1195,7 @@ export default class AppStoreService extends BaseService {
   }
 
   /** Install a store app: downloaded from the store, checked against its listed store key and digest. */
-  async install({ appId, acceptPermissions = false, report }) {
+  async install({ appId, acceptPermissions = [], report }) {
     const app = await this.entry(appId, { refresh: true });
     let download = null;
     try {
@@ -1221,7 +1266,7 @@ export default class AppStoreService extends BaseService {
   }
 
   /** Update a store app with only the chunks it lacks; stops with PERMISSIONS_ADDED when it would ask for more. */
-  async update({ appId, acceptPermissions = false, report }) {
+  async update({ appId, acceptPermissions = [], report }) {
     const local = (await this.installed())[appId];
     if (!local) throw problem("NOT_FOUND", `"${appId}" was not installed from the AppMageOS store.`);
     const app = await this.entry(appId, { refresh: true });

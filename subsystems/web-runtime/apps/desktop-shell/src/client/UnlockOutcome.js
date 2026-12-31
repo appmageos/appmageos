@@ -12,12 +12,14 @@ export function unlockOutcome(error, t) {
   return { text: waitSeconds ? t("Too many attempts. Try again in {time}.", { time: clockText(waitSeconds) }) : t("Too many attempts. Wait a few minutes, then try again."), waitSeconds };
 }
 
-/** Counts a wait down by the clock, so it is right after a suspend too. Returns a function that stops it. */
-export function countDown(seconds, { onTick, onEnd, now = Date.now, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (id) => clearTimeout(id) }) {
-  const end = now() + seconds * 1000;
+/** Counts a wait down. The clock of the day includes a suspend, the page's own time can't be set by anyone: the one
+ * that is further decides, so a clock set back never keeps the field closed. The server decides when a password is
+ * checked again. Returns a function that stops it. */
+export function countDown(seconds, { onTick, onEnd, now = Date.now, elapsed = () => performance.now(), setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (id) => clearTimeout(id) }) {
+  const end = now() + seconds * 1000, endElapsed = elapsed() + seconds * 1000;
   let timer = null;
   const step = () => {
-    const left = Math.ceil((end - now()) / 1000);
+    const left = Math.ceil(Math.min(end - now(), endElapsed - elapsed()) / 1000);
     if (left <= 0) { timer = null; onEnd(); return; }
     onTick(left);
     timer = setTimer(step, 1000);

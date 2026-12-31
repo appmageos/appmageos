@@ -3,7 +3,7 @@ title: Terminal usage and safety
 description: Exact tab targets, structured discovery and explicit shell/clipboard authorization.
 guide: user
 version: 0.3.0
-last_updated: 2026-12-16
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -29,12 +29,77 @@ spawned shell's observed state. It does not prove all descendant jobs terminated
 
 These rules are the contract the Terminal code and its tests implement.
 
+### What a tab starts with
+
+- A tab is a login shell with your own environment. Nothing about the system's own services is in it, `NODE_ENV` for
+  example, and new files have the usual rights.
+- The rows fill the window down to its last line, whichever way the text is drawn.
+- SSH keys, programs that expect Docker and `tmux` work without preparation:
+  see Terminal Basics in the user guide (`docs show guide:user/containers-and-cli/terminal-basics`).
+
+- A tab that can't be opened, for example because its Box doesn't start, is told in the window.
+- `terminal.state` lists the Boxes a tab can be opened in, and says `exited` for a tab whose program has ended: such a
+  tab takes no input. A Box tab stays open like that, so that its last lines can be read.
+
+### Command history
+
+- Every command is kept as soon as it is typed, from all tabs, and stays after a crash or a restart. The Up key and
+  `Ctrl+R` go through the commands of the own tab first, then through those kept before the tab was opened.
+- 50,000 commands are remembered. A command with a space in front of it is not kept, nor is one typed twice in a row.
+  Settings of your own in `~/.bashrc` win. This is for bash; other shells use their own settings.
+
+### Closing a tab or window
+
+- Closing a tab in which a program runs asks first and names the program. Only
+  **Close Anyway** ends it; Cancel, Escape and a dialog that went away keep the
+  tab. A shell at its prompt closes without a question.
+- Closing the window asks the same way, but only about programs that end with it:
+  tabs set to close with the window or to restart fresh, and Box tabs. Tabs kept
+  until log out keep running, so nothing is asked. The terminal inside Files and
+  Text Editor always ends with its window, so there it asks. With unsaved work in
+  the same window it is one question.
+- Log out, restart and shut down end every terminal, also tabs kept until log out.
+  Their one question names the programs together with unsaved work. **When these
+  finish** waits for the programs.
+- A program is what is in the foreground, or stopped with Ctrl+Z. A job put in
+  the background with `&` is not asked about. When the system can't see what a
+  tab runs, it asks.
+- The Assistant's `terminal.tab.close` fails with `PROGRAM_RUNNING` while a program
+  runs. `endProgram: true` ends it, and is only for when the person asked for that.
+
+### A program that needs too much memory
+
+- Each tab has an area of its own. When the memory for it is full, the system ends the program that uses the
+  most in that tab, not the tab, the other tabs or the desktop. If the shell itself was the largest, the tab ends.
+- The tab says it in the person's language: "A program in this terminal needed more memory than there is and was
+  ended." A tab that was in the background shows it when it is opened.
+- The programs of one tab together can use three quarters of the computer's memory and a quarter of its swap, so
+  that the desktop stays usable. A program that should have more can be started outside the tab's area:
+  `systemd-run --user --scope <program>`.
+- Terminal reads (`TerminalRpc.listSessions` and `readOutputSnapshot`) then have `endedForMemory`, the number of
+  programs ended this way in that tab. An exit code of 137 without it has another cause.
+- A program in a Box or container belongs to that container and its limits, so the tab doesn't report it.
+  The same goes for a command that the Assistant runs in its sandbox.
+
+### Keys
+
+- **Ctrl+Shift+T** opens a tab with the default profile at once. The button beside the tabs
+  opens a menu with the Boxes too.
+- **Ctrl+Shift+R** renames the tab. **F2** and the other function keys always go to the program.
+- **Ctrl++**, **Ctrl+-** and **Ctrl+0** make the text larger, smaller and normal again, also in the
+  terminals inside other apps. The Terminal keeps the size for the profile of the tab, so its next tab
+  or window starts with it; a window that is already open keeps its own size. The size for all
+  terminals is in Settings, and the steps of a profile are on top of it.
+
 ### Copy and paste by a person
 
 - **Ctrl+Shift+C** copies the selection, and **Ctrl+Shift+V** pastes the
   clipboard. The menu's Copy and Paste do the same. Each key press acts once:
   the browser's own paste is suppressed for these keys, so text is never
   pasted twice. Plain Ctrl+C and Ctrl+V still go to the program as control keys.
+- **Right-click** the terminal, or press the Menu key: Copy, Paste and Select
+  all. A program that uses the mouse itself, such as an editor or a file
+  manager, gets the right button instead; hold Shift to open the menu there.
 - Every paste (keys, menu, right-click or middle-click paste, or an approved
   assistant request) goes through one path:
   - control characters other than tab and newline are removed, including
@@ -47,6 +112,7 @@ These rules are the contract the Terminal code and its tests implement.
   - when bracketed paste is off and the text has more than one line, the
     Terminal asks "Paste N lines?" first. Each line could run as a command.
     Cancel sends nothing.
+- When the system refuses to give or take the clipboard, the Terminal says so.
 - A paste that sends nothing reports that nothing was pasted. Clipboard text
   is never written to logs.
 
@@ -70,11 +136,16 @@ These rules are the contract the Terminal code and its tests implement.
   can't make the Terminal type text into the shell. The only replies are the
   standard harmless status replies (cursor position, terminal type and mode
   queries).
-- **Links (OSC 8):** only `http` and `https` links are clickable. Plain
-  addresses in the text are not turned into links.
+- **Links:** only `http` and `https` links are clickable: those a program marks
+  as links (OSC 8), and plain addresses in the text, also when they run over
+  several lines of a narrow window. A full stop, comma or bracket after an
+  address isn't part of it.
   Hovering a link shows its real address. A click asks "Open this link?" and
-  shows the full address, which may differ from the text the program printed.
-  The link opens only after **Open**.
+  shows the full address with the name of the site in bold; it may differ from
+  the text the program printed. Letters that look like others and invisible
+  characters are written out (`xn--…`, `%E2%80%8B`). **Open** opens exactly the
+  address shown. A longer address than 8,192 characters isn't opened, and the
+  Terminal says so.
 - Output never writes files and never starts programs.
 
 ### Text and resize
@@ -89,7 +160,7 @@ stream tokens.
 
 [Overview](index.md) · [Development](development.md)
 
-## Linux Box tabs in the 0.3 preview
+## Linux Box tabs
 
 Use New Tab to choose the local terminal or a Box you already created in Machines. A stopped Box starts when you open it. Box tabs close with their guest process and do not automatically restore as local shells. Close a tab to disconnect, or stop the Box in Machines to end its other processes too.
 

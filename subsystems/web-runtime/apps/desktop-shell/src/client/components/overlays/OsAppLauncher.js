@@ -1,20 +1,27 @@
 import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
-import { contractError, fieldOwnsKey } from "@appmage/app-sdk/component";
+import { contractError, controlOwnsKey, fieldOwnsKey } from "@appmage/app-sdk/component";
 import { command, state } from "@appmage/app-sdk/component";
+import { appName, appNameMark } from "@appmage/app-sdk/app-name";
+import { tellOpenFailed } from "../../OpenFailure.js";
+import { leftOutOf, reportedResults } from "../../ReportedResults.js";
+import { relativeTime } from "../../RelativeTime.js";
+import { EMPTY_TEXT, ListPointer, SearchRun, withLateResults } from "../../SearchRun.js";
 
 export class OsAppLauncher extends DesktopComponentBase {
   static RECENT_KEY = "appmage.launcher.recent";
   launcherState = state({
-    id: "desktop.launcher.state", description: "Bounded live launcher query/category and result identities; excludes provider action payloads."
+    id: "desktop.launcher.state", description: "Bounded live launcher query/category and result identities; excludes provider action payloads. Results of private kinds, such as what the person copied, are not listed or counted (leftOut)."
   }, function () {
+    const results = reportedResults(this.omniResults), left = this.searchQuery ? leftOutOf(this.omniPrivateKinds) : {};
     return {
       active: this.isLauncherReady(), query: this.searchQuery, category: this.activeCategory,
       revision: this._resultRevision || 0, loading: Boolean(this.isSearching), error: this.searchError || null, actionError: this.actionError || null,
-      selectedItemId: this.selectedItemId, categories: this.buildCategoryTabs(this.apps).slice(0, 32),
+      // A choice that is not told would say that a result of a left-out kind is chosen, so none is told.
+      selectedItemId: left.leftOut ? null : this.selectedItemId, categories: this.buildCategoryTabs(this.apps).slice(0, 32),
       apps: (this.filteredApps || []).slice(0, 128).map(app => ({ id: app.id, name: String(app.name || "").slice(0, 256) })),
-      totalResults: this.omniResults.length, truncated: this.omniResults.length > 128,
-      results: this.omniResults.slice(0, 128).map(item => ({ id: item.id, providerId: item.providerId,
+      totalResults: results.length, truncated: results.length > 128, ...left,
+      results: results.slice(0, 128).map(item => ({ id: item.id, providerId: item.providerId,
         title: String(item.title || "").slice(0, 256), actions: (item.actions || []).slice(0, 16).map(action => ({ id: action.id, elevated: Boolean(action.elevated) })) }))
     };
   });
@@ -67,7 +74,7 @@ export class OsAppLauncher extends DesktopComponentBase {
     verify({ query }) { return { passed: this.isLauncherReady() && this.searchQuery === query.trim().toLowerCase() && !this.isSearching && !this.searchError, scope: "ui-search" }; }
   }, async function ({ query }, { signal }) {
     await this.onSearchInput(query, { strict: true, signal });
-    return { query: this.searchQuery, revision: this._resultRevision, count: this.omniResults.length };
+    return { query: this.searchQuery, revision: this._resultRevision, count: reportedResults(this.omniResults).length, ...(this.searchQuery ? leftOutOf(this.omniPrivateKinds) : {}) };
   });
 
   chooseCategory = command({
@@ -99,8 +106,14 @@ export class OsAppLauncher extends DesktopComponentBase {
   }
 
   resetState() {
+    this.closeAppMenu();
+    const list = this.root?.querySelector(".os-launcher-grid-wrapper");
+    if (list) list.scrollTop = 0;
     this._searchGeneration++;
     this._resultRevision++;
+    this._run?.cancel();
+    this._run = null;
+    this.sayStatus("");
     this.searchError = null;
     this.isSearching = false;
     const wasFiltered = this.activeCategory !== "All" || Boolean(this.searchQuery);
@@ -178,8 +191,13 @@ export class OsAppLauncher extends DesktopComponentBase {
     if (!this.apps || this.apps.length === 0) {
       this.loadApps(this.root);
     } else if (this.root) {
-      this.rebuildCategoryTabs(this.root);
-      this.filterAndRenderApps(this.root);
+      // App and language changes rebuild the grid in place. Keyboard navigation
+      // changes tab stops and selection, so discard that state on the next open.
+      const grid = this.root.querySelector(".os-launcher-grid");
+      if (!grid?.querySelector(".os-launcher-app") || grid.querySelector("[aria-selected], .selected")) {
+        this.rebuildCategoryTabs(this.root);
+        this.filterAndRenderApps(this.root);
+      }
       // Recently opened files change between opens.
       if (document.documentElement.dataset.launcherRecommended === "true") this.renderSections(this.root).catch((err) => this.log.warn("Launcher sections failed", err));
     }
@@ -313,6 +331,7 @@ export class OsAppLauncher extends DesktopComponentBase {
       <div class="os-launcher-search-container">
         <i class="bi bi-search os-launcher-search-icon"></i>
         <input class="os-launcher-search" data-i18n="Search apps, settings, contacts, files, math..." data-i18n-placeholder="Search apps, settings, contacts, files, math..." data-i18n-aria-label="Search" placeholder="${this.t("Search apps, settings, contacts, files, math...")}" aria-label="${this.t("Search")}" autofocus>
+        <div class="os-launcher-status" role="status"></div>
         <div class="os-launcher-spinner" title="${this.t("Searching...")}">
           <div class="spinner-dot"></div>
         </div>
@@ -338,6 +357,8 @@ export class OsAppLauncher extends DesktopComponentBase {
       </div>
     `;
 
+    this._pointer?.stop();
+    this._pointer = new ListPointer(root.querySelector(".os-launcher-grid"), root.querySelector(".os-launcher-grid-wrapper"), ".os-omnisearch-item");
     const searchInput = root.querySelector(".os-launcher-search");
     searchInput.addEventListener("input", (e) => {
       this.onSearchInput(e.target.value);
@@ -400,6 +421,11 @@ export class OsAppLauncher extends DesktopComponentBase {
       const isSearchFocused = document.activeElement === searchInput;
       const isCatFocused = catBtns.includes(document.activeElement);
       const isSelectionActive = this.selectedIndex >= 0;
+
+      if (isOmniMode && (e.key === "ArrowDown" || e.key === "ArrowUp") && this._run) {
+        if (this._run.tooSoon) { e.preventDefault(); return; }
+        if (!this._run.answered) this._run.choseOld = true;
+      }
 
       // Escape key handling
       if (e.key === "Escape") {
@@ -493,6 +519,9 @@ export class OsAppLauncher extends DesktopComponentBase {
         return;
       }
 
+      // With nothing chosen in the list, Enter and Space press the button that has the focus.
+      if (!isSelectionActive && !isCatFocused && controlOwnsKey(e)) return;
+
       // Enter key handling (Primary action or elevated action with Ctrl+Enter)
       if (e.key === "Enter") {
         e.preventDefault();
@@ -504,11 +533,13 @@ export class OsAppLauncher extends DesktopComponentBase {
           return;
         }
 
+        const actionId = e.ctrlKey ? "elevated" : "default";
+        // A key that is held down is one Enter, not many.
+        if (isOmniMode && (e.repeat || this._run?.tooSoon || this.openFirstWhenFound(e.ctrlKey))) return;
         const targetIndex = this.selectedIndex >= 0 ? this.selectedIndex : (items.length > 0 ? 0 : -1);
         if (targetIndex >= 0) {
           if (isOmniMode && targetIndex < this.omniResults.length) {
             const item = this.omniResults[targetIndex];
-            const actionId = e.ctrlKey ? "elevated" : "default";
             this.handleOmniAction(item, actionId);
           } else if (!isOmniMode && targetIndex < this.filteredApps.length) {
             this.handleLaunch(this.filteredApps[targetIndex], { elevated: e.ctrlKey });
@@ -541,8 +572,9 @@ export class OsAppLauncher extends DesktopComponentBase {
           e.preventDefault();
           if (isOmniMode || catBtns.length === 0) {
             if (items.length > 0) {
-              this.selectedIndex = 0;
-              this.selectedItemId = isOmniMode ? this.omniResults[0]?.id : null;
+              // The first result is chosen while typing (Enter opens it), so Down goes to the next one.
+              this.selectedIndex = Math.min(this.selectedIndex + 1, items.length - 1);
+              this.selectedItemId = isOmniMode ? this.omniResults[this.selectedIndex]?.id : null;
               this.updateSelectionHighlight(items);
             }
           } else {
@@ -558,14 +590,14 @@ export class OsAppLauncher extends DesktopComponentBase {
           return;
         }
         const choosesCategory = !fieldOwnsKey(e) || (!searchInput.value && !e.ctrlKey && !e.shiftKey);
-        if (choosesCategory && e.key === "ArrowRight" && (!searchInput.value || searchInput.selectionStart === searchInput.value.length)) {
+        if (choosesCategory && OsAppLauncher.sideStep(e.key) === 1 && (!searchInput.value || searchInput.selectionStart === searchInput.value.length)) {
           if (!this.searchQuery && catBtns.length > 0) {
             e.preventDefault();
             selectCategoryByOffset(1);
             return;
           }
         }
-        if (choosesCategory && e.key === "ArrowLeft" && (!searchInput.value || searchInput.selectionStart === 0)) {
+        if (choosesCategory && OsAppLauncher.sideStep(e.key) === -1 && (!searchInput.value || searchInput.selectionStart === 0)) {
           if (!this.searchQuery && catBtns.length > 0) {
             e.preventDefault();
             selectCategoryByOffset(-1);
@@ -577,12 +609,12 @@ export class OsAppLauncher extends DesktopComponentBase {
 
       // ZONE 2: Category Pills Bar (Grid Mode)
       if (isCatFocused && !isOmniMode) {
-        if (e.key === "ArrowRight") {
+        if (OsAppLauncher.sideStep(e.key) === 1) {
           e.preventDefault();
           selectCategoryByOffset(1);
           return;
         }
-        if (e.key === "ArrowLeft") {
+        if (OsAppLauncher.sideStep(e.key) === -1) {
           e.preventDefault();
           selectCategoryByOffset(-1);
           return;
@@ -648,13 +680,13 @@ export class OsAppLauncher extends DesktopComponentBase {
           }
           return;
         }
-        if (!isOmniMode && e.key === "ArrowRight") {
+        if (!isOmniMode && OsAppLauncher.sideStep(e.key) === 1) {
           e.preventDefault();
           this.selectedIndex = (currentIndex + 1) % N;
           this.updateSelectionHighlight(items);
           return;
         }
-        if (!isOmniMode && e.key === "ArrowLeft") {
+        if (!isOmniMode && OsAppLauncher.sideStep(e.key) === -1) {
           e.preventDefault();
           this.selectedIndex = (currentIndex - 1 + N) % N;
           this.updateSelectionHighlight(items);
@@ -754,11 +786,7 @@ export class OsAppLauncher extends DesktopComponentBase {
         this.log.info("WebSocket event: desktopAppsChanged received. Refreshing AppLauncher...");
         await this.loadApps(root);
       });
-      socket.on("omnisearch:stream", (streamData) => {
-        if (this.searchQuery && streamData?.query?.toLowerCase() === this.searchQuery) {
-          this.handleStreamUpdate(streamData);
-        }
-      });
+      socket.on("omnisearch:stream", (streamData) => this.handleStreamUpdate(streamData));
     }
 
     return root;
@@ -768,13 +796,15 @@ export class OsAppLauncher extends DesktopComponentBase {
     try {
       const rawApps = await this.rpc("DesktopAppRegistryRpc.listApps");
       this.apps = (rawApps || []).slice().sort((a, b) => {
-        const nameA = (this.t(a.name) || a.name || "").toLowerCase();
-        const nameB = (this.t(b.name) || b.name || "").toLowerCase();
+        const nameA = appName(a, (name) => this.t(name)).toLowerCase();
+        const nameB = appName(b, (name) => this.t(name)).toLowerCase();
         return nameA.localeCompare(nameB);
       });
+      this.appsFailed = false;
     } catch (err) {
       this.log.error("Failed to load apps list in AppLauncher:", err);
       this.apps = [];
+      this.appsFailed = true;
     }
     this.rebuildCategoryTabs(root || this.root);
     this.filterAndRenderApps(root || this.root);
@@ -813,7 +843,7 @@ export class OsAppLauncher extends DesktopComponentBase {
       for (const app of apps.slice(0, 18)) {
         const item = this.button("os-launcher-app", `
           <div class="app-icon-container">${this.renderAppIcon(app, 32)}</div>
-          <span class="app-name-label" title="${this.escapeHtml(this.t(app.name))}">${this.escapeHtml(this.t(app.name))}</span>
+          <span class="app-name-label" ${appNameMark(app)} title="${this.escapeHtml(appName(app, (name) => this.t(name)))}">${this.escapeHtml(appName(app, (name) => this.t(name)))}</span>
         `, () => this.handleLaunch(app));
         this.attachAppMenu(item, app);
         if (title === "Pinned") this.attachPinReorder(item, app);
@@ -865,7 +895,7 @@ export class OsAppLauncher extends DesktopComponentBase {
       const item = this.button("os-launcher-file", `
         <i class="${OsAppLauncher.fileIcon(file.name)}" aria-hidden="true"></i>
         <span class="os-launcher-file-text">
-          <span class="os-launcher-file-name">${this.escapeHtml(file.name)}</span>
+          <span class="os-launcher-file-name" data-i18n-skip>${this.escapeHtml(file.name)}</span>
           <span class="os-launcher-file-meta">${this.escapeHtml(when || file.folder || "")}</span>
         </span>
       `, () => this.openPath(file.path));
@@ -876,14 +906,13 @@ export class OsAppLauncher extends DesktopComponentBase {
       item.addEventListener("keydown", (event) => {
         const items = [...list.querySelectorAll(".os-launcher-file")];
         const at = items.indexOf(item);
-        const move = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 2, ArrowUp: -2 }[event.key];
+        const move = OsAppLauncher.sideStep(event.key) || { ArrowDown: 2, ArrowUp: -2 }[event.key];
         if (move !== undefined || event.key === "Tab") {
           // Within the list: arrows move between files (two columns); Tab is the browser's own.
           event.stopPropagation();
           if (move !== undefined) {
             event.preventDefault();
-            const step = document.documentElement.dir === "rtl" && Math.abs(move) === 1 ? -move : move;
-            items[at + step]?.focus();
+            items[at + move]?.focus();
           }
         } else if (event.key === "Enter") {
           event.preventDefault();
@@ -918,23 +947,12 @@ export class OsAppLauncher extends DesktopComponentBase {
 
   static RECOMMENDED_LIMIT = 6;
 
-  /** "5 minutes ago", "yesterday", in the person's language (Intl); justNow under a minute; "" for no time. */
-  static relativeTime(iso, locale, now = Date.now(), justNow = "") {
-    const at = Date.parse(iso || "");
-    if (!Number.isFinite(at)) return "";
-    const seconds = Math.round((at - now) / 1000);
-    if (Math.abs(seconds) < 60 && justNow) return justNow;
-    const steps = [["second", 60], ["minute", 60], ["hour", 24], ["day", 7], ["week", 4.35], ["month", 12], ["year", Infinity]];
-    let value = seconds;
-    for (const [unit, size] of steps) {
-      if (Math.abs(value) < size) {
-        if (unit === "second") value = 0;
-        try { return new Intl.RelativeTimeFormat(locale || undefined, { numeric: "auto" }).format(Math.round(value), unit === "second" ? "minute" : unit); }
-        catch { return ""; }
-      }
-      value /= size;
-    }
-    return "";
+  static relativeTime(...args) { return relativeTime(...args); }
+
+  /** 1 for the arrow that points to the next item, -1 for the previous one, 0 for other keys. In Arabic the next item is on the left. */
+  static sideStep(key, dir = document.documentElement.dir) {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[key] || 0;
+    return dir === "rtl" && step ? -step : step;
   }
 
   /** A Bootstrap icon for a file by its extension. */
@@ -992,6 +1010,7 @@ export class OsAppLauncher extends DesktopComponentBase {
   }
 
   closeAppMenu() {
+    this._menuRequest = null;
     this._appMenu?.remove();
     this._appMenu = null;
     document.removeEventListener("pointerdown", this._appMenuOutside, true);
@@ -999,11 +1018,14 @@ export class OsAppLauncher extends DesktopComponentBase {
 
   async openAppMenu(app, anchor) {
     this.closeAppMenu();
+    if (!this.active) return;
+    const request = this._menuRequest = {};
     const launcherPinsShown = document.documentElement.dataset.launcherPinned === "true";
     const [launcherPins, dockPins] = await Promise.all([
       launcherPinsShown ? this.loadLauncherPins() : Promise.resolve([]),
       this.rpc("DesktopWindowRpc.getPinnedAppIds").catch(() => []),
     ]);
+    if (request !== this._menuRequest || !this.active || !anchor.isConnected) return;
     const inLauncher = launcherPins.includes(app.id);
     const inDock = Array.isArray(dockPins) && dockPins.includes(app.id);
     const entries = [
@@ -1015,7 +1037,7 @@ export class OsAppLauncher extends DesktopComponentBase {
         run: () => this.rpc("DesktopWindowRpc.setAppPinned", { appId: app.id, pinned: !inDock }) },
       { label: "App info", icon: "bi bi-info-circle", run: () => this.rpc("DesktopAppRegistryRpc.launchApp", { appId: "org.appmage.Settings", tab: "launcher-apps" }) },
     ];
-    this.showLauncherMenu(entries, anchor, this.t(app.name));
+    this.showLauncherMenu(entries, anchor, appName(app, (name) => this.t(name)));
   }
 
   /** The launcher's own small menu at an item (apps and Recommended files). */
@@ -1098,7 +1120,9 @@ export class OsAppLauncher extends DesktopComponentBase {
     const generation = ++this._searchGeneration;
     this._resultRevision++;
     this.searchError = null;
+    this._run?.cancel();
     const current = () => generation === this._searchGeneration && this.active && !signal?.aborted;
+    const replaced = () => { if (strict) throw contractError("STALE_TARGET", "Launcher search was replaced or cancelled"); };
     const trimmed = query.trim();
     const prevQuery = this.searchQuery;
     this.searchQuery = trimmed.toLowerCase();
@@ -1106,11 +1130,14 @@ export class OsAppLauncher extends DesktopComponentBase {
     if (input && input.value !== query) input.value = query;
 
     if (prevQuery !== this.searchQuery) {
+      if (this.activeActionMenuIndex >= 0) this.closeActionMenu(); // it belonged to a row of the search before
       this.selectedItemId = null;
       this.selectedIndex = 0;
+      this._pointer?.reset();
     }
 
     if (!trimmed) {
+      this._run = null;
       this.hideSpinner();
       this.omniResults = [];
       this.omniCategories = [];
@@ -1118,27 +1145,25 @@ export class OsAppLauncher extends DesktopComponentBase {
       this.selectedItemId = null;
       this.filterAndRenderApps(this.root);
       this.isSearching = false;
+      this.sayStatus("");
       this.applicationContract?.notify("desktop.launcher.state");
       return;
     }
 
     this.showSpinner();
     this.isSearching = true;
+    const run = this._run = new SearchRun(trimmed, { onLate: (late) => this.whenListFree(run, () => this.addLateResults(late)), onEnd: () => this.whenListFree(run, () => this.onSearchEnded(run)) });
 
     try {
-      const response = await this.rpc("OmniSearchRpc.query", {
-        query: trimmed,
-        category: "All"
-      });
+      const response = await this.rpc("OmniSearchRpc.query", { ...run.request, category: "All" });
 
       // Ignore stale responses
-      if (!current()) {
-        if (strict) throw contractError("STALE_TARGET", "Launcher search was replaced or cancelled");
-        return;
-      }
+      if (!current()) return replaced();
 
+      if (this.activeActionMenuIndex >= 0) this.closeActionMenu(); // opened on a row of the list before
       this.omniResults = response.results || [];
       this.omniCategories = response.categories || [];
+      this.omniPrivateKinds = response.privateKinds || [];
 
       // Preserve selection by stable item ID if present
       if (this.selectedItemId) {
@@ -1151,40 +1176,90 @@ export class OsAppLauncher extends DesktopComponentBase {
       if (this.selectedIndex >= 0 && this.omniResults[this.selectedIndex]) {
         this.selectedItemId = this.omniResults[this.selectedIndex].id;
       }
+      run.answer(response);
+      if (!run.ended || this.omniResults.length) this.showResults(); // the end of a search without a result has drawn that
     } catch (err) {
-      if (!current()) { if (strict) throw contractError("STALE_TARGET", "Launcher search was replaced or cancelled"); return; }
+      if (!current()) return replaced();
       this.log.error("OmniSearchRpc.query error:", err);
       this.omniResults = [];
       this.searchError = "QUERY_FAILED";
+      run.end();
       if (strict) throw err;
-    } finally {
-      if (current()) {
-        this.hideSpinner(); this.isSearching = false;
-        this.filterAndRenderApps(this.root);
-        this.applicationContract?.notify("desktop.launcher.state");
-      }
+    }
+    // Who asks for the result, not for the sight of it, gets all of it.
+    if (strict) {
+      await run.settled;
+      if (!current()) replaced();
     }
   }
 
-  handleStreamUpdate(streamData) {
-    if (!this.active || streamData?.query !== this.searchQuery || !Array.isArray(streamData?.items)) return;
+  /** The list on screen as it is now; an Enter that waited for its first row may open it. `told`: the state changed too. */
+  showResults({ told = true } = {}) {
+    // The rows are drawn anew: the chosen one keeps the keyboard focus if a row had it.
+    const focused = globalThis.document?.activeElement?.closest?.(".os-omnisearch-item");
+    this.filterAndRenderApps(this.root);
+    if (focused) this.root.querySelectorAll(".os-omnisearch-item")[this.selectedIndex]?.focus({ preventScroll: true });
+    const run = this._run, first = this.omniResults[Math.max(0, this.selectedIndex)];
+    if (run && !run.ended && !first) this.sayStatus(this.t(EMPTY_TEXT.searching));
+    if (told) this.applicationContract?.notify("desktop.launcher.state");
+    if (run?.opensNow(first)) void this.handleOmniAction(first, "default");
+  }
 
-    // Merge new items avoiding duplicates
-    const existingIds = new Set(this.omniResults.map(r => r.id));
-    const newItems = streamData.items.filter(item => !existingIds.has(item.id));
+  /** Every source has answered, or its time is up. */
+  onSearchEnded(run) {
+    if (run !== this._run) return;
+    this.hideSpinner();
+    this.isSearching = false;
+    const found = this.omniResults.length;
+    // The failure of a whole search has its own alert.
+    this.sayStatus(this.searchError ? "" : found ? this.t("Results: {count}", { count: found }) : run.failed.length ? "" : this.t(EMPTY_TEXT.none, { query: this.searchQuery }));
+    if (!found) this.filterAndRenderApps(this.root);
+    this.applicationContract?.notify("desktop.launcher.state");
+  }
 
-    if (newItems.length > 0) {
-      this.omniResults = [...this.omniResults, ...newItems].sort((a, b) => (b.score || 0) - (a.score || 0));
+  /**
+   * Enter was pressed while the list on screen is not yet the one of the words typed, or while nothing was found so far:
+   * the first result opens when it comes, if it only opens something (SearchRun.enterEarly). False when the list is there to
+   * choose from.
+   */
+  openFirstWhenFound(elevated = false) {
+    const run = this._run;
+    if (!run || run.ended || (run.answered && this.omniResults.length)) return false;
+    run.enterEarly({ elevated });
+    return true;
+  }
 
-      if (this.selectedItemId) {
-        const foundIdx = this.omniResults.findIndex(r => r.id === this.selectedItemId);
-        this.selectedIndex = foundIdx >= 0 ? foundIdx : 0;
-      }
+  /** For screen readers: what a sighted person sees in the list. */
+  sayStatus(text) {
+    const status = this.root?.querySelector?.(".os-launcher-status");
+    if (status && status.textContent !== text) status.textContent = text;
+  }
 
-      this.filterAndRenderApps(this.root);
-      this._resultRevision++;
-      this.applicationContract?.notify("desktop.launcher.state");
-    }
+  handleStreamUpdate(late) {
+    if (this.active) this._run?.take(late);
+  }
+
+  /** While a button or a finger is down on the list it stays as it is. */
+  whenListFree(run, change) {
+    const mine = () => { if (run === this._run) change(); };
+    if (this._pointer) this._pointer.whenFree(mine);
+    else mine();
+  }
+
+  addLateResults(late) {
+    // Drawing the list again would take an open "More Actions" menu away and put another row under the pointer.
+    if (this.activeActionMenuIndex >= 0) { (this._lateWhileMenu ||= []).push([this._run, late]); return; }
+    const held = Math.max(this.selectedIndex, this._pointer?.held ?? -1);
+    const results = withLateResults(this.omniResults, late, this.omniResults.length ? held : -1);
+    if (!results) return;
+    if (!this.omniResults.length) this.selectedIndex = 0;
+    // The person sees them all; a new revision would tell a program that something of a left-out kind matched.
+    const known = new Set(this.omniResults), told = reportedResults(results).some((item) => !known.has(item));
+    this.omniResults = results;
+    this.selectedItemId = results[this.selectedIndex]?.id ?? null;
+    if (told) this._resultRevision++;
+    if (this._pointer) this._pointer.redraw(() => this.showResults({ told }));
+    else this.showResults({ told });
   }
 
   // ─── Category Tab System ──────────────────────────────────────────────────
@@ -1318,8 +1393,8 @@ export class OsAppLauncher extends DesktopComponentBase {
       if (activeProviderFilter) return app.provider === activeProviderFilter;
       return normCat(app.category).toLowerCase() === this.activeCategory.toLowerCase();
     }).sort((a, b) => {
-      const nameA = (this.t(a.name) || a.name || "").toLowerCase();
-      const nameB = (this.t(b.name) || b.name || "").toLowerCase();
+      const nameA = appName(a, (name) => this.t(name)).toLowerCase();
+      const nameB = appName(b, (name) => this.t(name)).toLowerCase();
       return nameA.localeCompare(nameB);
     });
 
@@ -1327,7 +1402,8 @@ export class OsAppLauncher extends DesktopComponentBase {
 
     if (matchingApps.length === 0) {
       this.selectedIndex = -1;
-      grid.innerHTML = `<div class="os-launcher-empty">${this.t("No applications found in this category.")}</div>`;
+      if (this.appsFailed) this.renderFailure(grid, "Your apps couldn't be loaded.", () => this.loadApps(this.root));
+      else grid.innerHTML = `<div class="os-launcher-empty">${this.t("No applications found in this category.")}</div>`;
       return;
     }
 
@@ -1337,7 +1413,7 @@ export class OsAppLauncher extends DesktopComponentBase {
         <div class="app-icon-container">
           ${iconHtml}
         </div>
-        <span class="app-name-label" data-i18n="${this.escapeHtml(app.name)}" title="${this.escapeHtml(this.t(app.name))}">${this.escapeHtml(this.t(app.name))}</span>
+        <span class="app-name-label" ${appNameMark(app)} title="${this.escapeHtml(appName(app, (name) => this.t(name)))}">${this.escapeHtml(appName(app, (name) => this.t(name)))}</span>
       `, this.applicationContract ? undefined : () => this.handleLaunch(app));
       // The app menu first: its long-press guard on click is a capture listener.
       this.attachAppMenu(item, app);
@@ -1360,10 +1436,27 @@ export class OsAppLauncher extends DesktopComponentBase {
     });
   }
 
+  /** What could not be read is never shown as "nothing here": say so, and offer to try again. */
+  renderFailure(grid, message, retry) {
+    const box = this.el("div", "os-launcher-empty");
+    box.setAttribute("role", "alert");
+    box.append(this.el("p", "", this.t(message)), this.button("os-secondary-btn", this.escapeHtml(this.t("Try again")), () => { retry(); }));
+    grid.replaceChildren(box);
+  }
+
   renderOmniResults(grid) {
     if (this.omniResults.length === 0) {
       this.selectedIndex = -1;
-      grid.innerHTML = `<div class="os-launcher-empty">${this.escapeHtml(this.t("No matches found for \"{query}\".", { query: this.searchQuery }))}</div>`;
+      if (this.searchError) {
+        this.renderFailure(grid, "Search isn't working right now.", () => this.onSearchInput(this.root?.querySelector(".os-launcher-search")?.value || this.searchQuery));
+        return;
+      }
+      const empty = this._run?.empty || "none";
+      if (empty === "unsure") {
+        this.renderFailure(grid, EMPTY_TEXT.unsure, () => this.onSearchInput(this.root?.querySelector(".os-launcher-search")?.value || this.searchQuery));
+        return;
+      }
+      grid.innerHTML = `<div class="os-launcher-empty">${this.escapeHtml(this.t(EMPTY_TEXT[empty], { query: this.searchQuery }))}</div>`;
       return;
     }
 
@@ -1506,6 +1599,10 @@ export class OsAppLauncher extends DesktopComponentBase {
 
   closeActionMenu() {
     this.activeActionMenuIndex = -1;
+    // What came late meanwhile, once it is clear that no other menu opens instead.
+    if (this._lateWhileMenu?.length) queueMicrotask(() => {
+      if (this.activeActionMenuIndex < 0) for (const [run, late] of this._lateWhileMenu.splice(0)) if (run === this._run) this.addLateResults(late);
+    });
     const popovers = this.root?.querySelectorAll(".omni-action-popover");
     popovers?.forEach(p => p.remove());
   }
@@ -1641,6 +1738,7 @@ export class OsAppLauncher extends DesktopComponentBase {
     } catch (err) {
       this.log.error("Failed to launch application from Launcher:", err);
       if (options.strict) throw err;
+      await tellOpenFailed(this, appName(app, (text) => this.t(text)), err);
       return { success: false, code: err.code || "LAUNCH_FAILED" };
     }
   }
@@ -1707,6 +1805,15 @@ OsAppLauncher.styles = `
     box-sizing: border-box;
     display: flex;
     align-items: center;
+  }
+
+  .os-launcher-status {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .os-launcher-search-icon {

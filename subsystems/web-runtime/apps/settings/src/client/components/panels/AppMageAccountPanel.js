@@ -2,6 +2,7 @@ import AppMageAccountCard from "./AppMageAccountCard.js";
 import StorePublisherNameCard from "./StorePublisherNameCard.js";
 import AccountSyncCard from "./AccountSyncCard.js";
 import NetworkCard from "./NetworkCard.js";
+import ServerAddressCard, { SERVER_ADDRESS_SECTION } from "./ServerAddressCard.js";
 import { ACCORDION_PAGE_STYLE } from "./helpers/settingsAccordion.js";
 
 /**
@@ -10,6 +11,7 @@ import { ACCORDION_PAGE_STYLE } from "./helpers/settingsAccordion.js";
  * and sync across computers. Online Accounts keeps only outside services (Google, Microsoft, email, chat, cloud
  * drives, AI keys). The private network's details are on Settings › Mesh ("private network
  * details can be part of mesh right?"); this page shows its status in one row that opens that page.
+ * Last comes the address of the AppMage server, closed (ServerAddressCard.js; the page Portal Connection until 0.4).
  *
  * Laid out like Settings › AI Agent ("can we cleanly follow the process like in other settings
  * pages"): the page title once, then one collapsible row per subject (icon tile, title, one line, a status badge)
@@ -22,7 +24,7 @@ export default class AppMageAccountPanel {
   static position = 104;
   static adminOnly = false;
   static immediate = true;
-  static keywords = ["appmage account", "pro account", "appmage login", "sign in", "plan", "upgrade", "ai usage", "subscription", "billing", "private network", "supernet", "mesh", "sync", "store name"];
+  static keywords = ["appmage account", "pro account", "appmage login", "sign in", "plan", "upgrade", "ai usage", "subscription", "billing", "private network", "supernet", "mesh", "sync", "store name", "portal connection", "portal url", "server address", "osportal", "self-hosted"];
 
   get log() {
     return this.shell?.log || this._log || (this._log = new window.Logger("AppMageAccountPanel"));
@@ -51,6 +53,7 @@ export default class AppMageAccountPanel {
         <div id="store-publisher-card-host"></div>
         <div id="network-card-host"></div>
         <div id="account-sync-card-host"></div>
+        <div id="server-address-card-host"></div>
       </section>
       <style>
         .aa-page { display:flex; flex-direction:column; }
@@ -60,15 +63,34 @@ export default class AppMageAccountPanel {
         ${ACCORDION_PAGE_STYLE}
       </style>`;
     this.destroyCards();
-    const mount = (Card, host, name, opts) => {
+    // A redraw (Settings unlocked, another language) keeps the section that is open.
+    const section = options?.section ?? shell?.activeTabOptions?.section;
+    const mounted = [], started = Date.now();
+    const mount = (Card, host, name, opts, after = null) => {
       const card = new Card(this);
-      card.mount(container.querySelector(host), opts).catch((err) => this.log.warn(`${name} card failed:`, err?.message || err));
+      mounted.push(card.mount(container.querySelector(host), opts).then(after).catch((err) => this.log.warn(`${name} card failed:`, err?.message || err)));
       return card;
     };
-    this.appmageCard = mount(AppMageAccountCard, "#appmage-account-card-host", "AppMage Account");
+    this.appmageCard = mount(AppMageAccountCard, "#appmage-account-card-host", "AppMage Account", undefined,
+      () => this.addressCard?.paint()); // it knows now whether this person is an administrator
     this.publisherCard = mount(StorePublisherNameCard, "#store-publisher-card-host", "Store name");
     this.networkCard = mount(NetworkCard, "#network-card-host", "Private network", { summary: true });
     this.syncCard = mount(AccountSyncCard, "#account-sync-card-host", "Sync");
+    this.addressCard = mount(ServerAddressCard, "#server-address-card-host", "Server address", { focus: section === SERVER_ADDRESS_SECTION });
+    // The rows above it grow while they load: bring the opened one back, unless the person had time to scroll.
+    const { addressCard } = this;
+    if (section === SERVER_ADDRESS_SECTION) void Promise.all(mounted).then(() => { if (addressCard === this.addressCard && Date.now() - started < 3000) addressCard?.show(); });
+  }
+
+  /** The Account row's last answer (AppMageAccountRpc.status), or null. */
+  accountStatus() { return this.appmageCard?.status || null; }
+
+  /** The computer joined or left on the Account row: the server address is locked or free now. */
+  accountChanged() { return this.addressCard?.refresh(); }
+
+  /** Unlocking Settings draws the page again: SECTION is open then too (null: closed). */
+  keepSection(section) {
+    if (this.shell) this.shell.activeTabOptions = section ? { section } : {};
   }
 
   /** sync-p1: a Google or Microsoft account from another computer finishes signing in on Online Accounts. */
@@ -84,8 +106,8 @@ export default class AppMageAccountPanel {
   }
 
   destroyCards() {
-    for (const card of [this.appmageCard, this.publisherCard, this.networkCard, this.syncCard]) card?.destroy?.();
-    this.appmageCard = this.publisherCard = this.networkCard = this.syncCard = null;
+    for (const card of [this.appmageCard, this.publisherCard, this.networkCard, this.syncCard, this.addressCard]) card?.destroy?.();
+    this.appmageCard = this.publisherCard = this.networkCard = this.syncCard = this.addressCard = null;
   }
 
   destroy() {

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { access, mkdir } from "node:fs/promises";
+import { access, mkdir, realpath, stat } from "node:fs/promises";
 
 async function fileExistsSafe(targetPath) {
   try {
@@ -16,7 +16,7 @@ import crypto from "crypto";
  * ChatBlobStore
  * Manages media, audio/voice notes, and document attachments for Unified Chat.
  * Utilizes content-addressed storage (SHA-256) under ~/.local/share/appmage/chat/blobs/
- * and provides staging area with Antivirus scanning integration.
+ * and provides a staging area. Nothing scans the files yet, so none is recorded as clean.
  */
 export class ChatBlobStore {
   constructor(options = {}) {
@@ -28,6 +28,16 @@ export class ChatBlobStore {
   async init() {
     await mkdir(this.blobsDir, { recursive: true, mode: 0o700 });
     await mkdir(this.stagingDir, { recursive: true, mode: 0o700 });
+  }
+
+  /** Where a received file of this name really is, or null: a plain name only, and a file inside the media folder, not behind a link that leads out. */
+  async mediaFile(name) {
+    if (typeof name !== "string" || !name || /[/\\\0]/u.test(name) || name === "." || name === "..") return null;
+    try {
+      const folder = await realpath(path.join(this.baseDir, "media"));
+      const file = await realpath(path.join(folder, name));
+      return path.dirname(file) === folder && (await stat(file)).isFile() ? file : null;
+    } catch { return null; }
   }
 
   computeSha256(buffer) {
@@ -53,13 +63,14 @@ export class ChatBlobStore {
     const storagePath = path.join(subDir, fileName);
 
     if (!(await fileExistsSafe(storagePath))) {
-      // Written new and renamed: never through a link, and two writers of the same content don't meet.
+      // Complete or not there: a file cut short by a full disk must not pass for this content later. Written new and
+      // renamed: never through a link, and two writers of the same content don't meet.
       const part = path.join(subDir, `.${crypto.randomUUID()}.part`);
       try {
-        await fs.promises.writeFile(part, buffer, { flag: "wx", mode: 0o600 });
+        await fs.promises.writeFile(part, buffer, { flag: "wx", mode: 0o600, flush: true });
         await fs.promises.rename(part, storagePath);
       } catch (error) {
-        await fs.promises.rm(part, { force: true });
+        await fs.promises.rm(part, { force: true }).catch(() => {});
         throw error;
       }
     }
@@ -73,7 +84,7 @@ export class ChatBlobStore {
       size: buffer.length,
       storagePath,
       downloadState: "available",
-      scanState: metadata.scanState || "clean",
+      scanState: metadata.scanState || "not-scanned",
       width: metadata.width || null,
       height: metadata.height || null,
       durationMs: metadata.durationMs || null,

@@ -11,7 +11,19 @@ async function fileExistsSafe(targetPath) {
 }
 import path from "path";
 import os from "os";
+import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { AsyncSqliteDatabase } from "../database/AsyncSqliteDatabase.js";
+import { changeOnce } from "../database/changeOnce.js";
+import { whyNotOpen } from "../database/opensByItself.js";
+import { takeOverOperations } from "./ChatOutbox.js";
+
+/** What this version's database has that 0.3.0's does not. 0.3.0 keeps working on it: it ignores the added columns. */
+const VERSION = 1;
+const ADDED_COLUMNS = Object.freeze({
+  conversations: ["merged_into TEXT"],
+  chat_drafts: ["revision INTEGER NOT NULL DEFAULT 1"],
+  chat_outbox: ["attempt_id TEXT", "error_code TEXT", "error_detail TEXT"]
+});
 
 /**
  * ChatSqliteDatabase
@@ -25,6 +37,20 @@ export class ChatSqliteDatabase {
     this.blobsDir = path.join(this.baseDir, "blobs");
     this.stagingDir = path.join(this.baseDir, "staging");
     this.sqlite = null;
+    this.changeOptions = options.changeOptions || {};
+  }
+
+  get log() { return this._log || (this._log = Logger.getLogger("ChatSqliteDatabase")); }
+
+  /** The one-time change: the new columns, and the messages 0.3.0 left in its queue, all in one step. */
+  async _changes(db) {
+    const steps = [];
+    for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
+      const there = new Set((await db.all(`PRAGMA table_info(${table})`)).map((c) => c.name));
+      for (const column of columns) if (!there.has(column.split(" ")[0])) steps.push({ type: "exec", sql: `ALTER TABLE ${table} ADD COLUMN ${column}` });
+    }
+    steps.push({ type: "exec", sql: "CREATE INDEX IF NOT EXISTS idx_outbox_message ON chat_outbox (message_id); CREATE INDEX IF NOT EXISTS idx_messages_provider_id ON messages (provider_message_id);" });
+    return [...steps, ...await takeOverOperations(db)];
   }
 
   _resolveUserBaseDir() {
@@ -50,7 +76,14 @@ export class ChatSqliteDatabase {
       this.sqlite = new AsyncSqliteDatabase(this.dbPath);
       await this.sqlite.init();
       await this._migrateSchema();
-    })();
+      await changeOnce({ db: this.sqlite, dbPath: this.dbPath, version: VERSION, build: (db) => this._changes(db), log: this.log, ...this.changeOptions });
+    })().catch(async (error) => {
+      // Nothing was changed. The next use tries again, for example once there is room on the disk.
+      const opened = this.sqlite;
+      this.sqlite = null; this.initPromise = null;
+      await opened?.close().catch(() => {});
+      throw await whyNotOpen({ app: "chat", dbPath: this.dbPath, error, freeBytes: this.changeOptions.freeBytes });
+    });
     return this.initPromise;
   }
 
@@ -83,6 +116,21 @@ export class ChatSqliteDatabase {
   async batch(operations) {
     await this._ensure();
     return this.sqlite.batch(operations);
+  }
+
+  /**
+   * Runs the changes so that they are on the disk, not only in memory, when this returns: what a person wrote, and
+   * the note that a message is being sent, must also survive a power cut. Everything else keeps the cheaper setting.
+   */
+  async durably(work) {
+    this._durable = (this._durable || 0) + 1;
+    try {
+      await this.exec("PRAGMA synchronous = FULL;");
+      return await work();
+    } finally {
+      this._durable -= 1;
+      if (!this._durable) await this.exec("PRAGMA synchronous = NORMAL;").catch(() => {});
+    }
   }
 
   prepare(sql) {
@@ -404,6 +452,17 @@ export class ChatSqliteDatabase {
         pinned_at TEXT NOT NULL,
         expires_at TEXT,
         created_at TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, provider_message_id)
+      );
+    `);
+
+    // What a person deleted only for themselves (Chat usage.md D5, D7): a message by the provider's id for it, or, with
+    // an empty id, everything of a chat up to a time. History that comes later doesn't bring it back.
+    await this.exec(`
+      CREATE TABLE IF NOT EXISTS chat_removed (
+        conversation_id TEXT NOT NULL,
+        provider_message_id TEXT NOT NULL DEFAULT '',
+        sent_at TEXT NOT NULL,
         PRIMARY KEY (conversation_id, provider_message_id)
       );
     `);

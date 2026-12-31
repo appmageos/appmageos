@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CalculatorWindowSizer, calculatorWindowSize, CALCULATOR_MODE_SIZES } from "../src/client/CalculatorWindowSize.js";
+import { browserFonts } from "../../../../../scripts/lib/test-browser-fonts.mjs";
 
 const exec = promisify(execFile);
 const COMPONENT = new URL("../src/client/components/OsCalculatorApp.js", import.meta.url);
@@ -28,8 +29,8 @@ async function componentCss() {
   return source.slice(start, source.indexOf("`;", start)).replace("${OsAppShellBase.styles}", "");
 }
 
-// As rendered: the last key of each grid takes two cells (the wide 0, and the closing bracket).
-const keys = (n, cls) => Array.from({ length: n }, (_, i) => `<button class="osa-calc-btn ${cls}${i === n - 1 ? " wide" : ""}">${i}</button>`).join("");
+// As rendered: every key takes one cell.
+const keys = (n, cls) => Array.from({ length: n }, (_, i) => `<button class="osa-calc-btn ${cls}">${i}</button>`).join("");
 
 async function fixture({ width, height, scientific, history }) {
   const [base, css] = await Promise.all([readFile(BASE_CSS, "utf8"), componentCss()]);
@@ -42,8 +43,8 @@ async function fixture({ width, height, scientific, history }) {
     <div class="osa-calc-main">
       <div class="osa-calc-display-panel"><div class="osa-calc-formula">12+30 =</div><div class="osa-calc-input">42</div></div>
       <div class="osa-calc-keypad-wrapper">
-        <div class="osa-calc-sci-grid${scientific ? " active" : ""}">${keys(11, "sci")}</div>
-        <div class="osa-calc-grid">${keys(19, "")}</div>
+        <div class="osa-calc-sci-grid${scientific ? " active" : ""}">${keys(12, "sci")}</div>
+        <div class="osa-calc-grid">${keys(20, "")}</div>
       </div>
     </div>
     <div class="osa-calc-history${history ? " active" : ""}">
@@ -83,7 +84,7 @@ async function render(browser, options) {
     const file = join(dir, "calc.html");
     await writeFile(file, await fixture(options));
     const { stdout } = await exec(browser, ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--user-data-dir=${join(dir, "profile")}`,
-      "--window-size=1200,900", "--virtual-time-budget=5000", "--dump-dom", `file://${file}`], { timeout: 60_000, maxBuffer: 8 << 20 });
+      "--window-size=1200,900", "--virtual-time-budget=5000", "--dump-dom", `file://${file}`], { env: await browserFonts(dir), timeout: 60_000, maxBuffer: 8 << 20 });
     const json = stdout.match(/<pre id="out">([\s\S]*?)<\/pre>/u)?.[1] ?? "";
     return JSON.parse(json.replace(/&quot;/gu, '"').replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&amp;/gu, "&"));
   } finally {
@@ -143,7 +144,7 @@ for (const scientific of [false, true]) {
     const r = await render(browser, { width: scientific ? 600 : 360, height: 360, scientific, history: false });
     assert.equal(r.outside, 0, "no key below the window");
     assert.ok(!r.overflowsWindow, "the calculator fits its window");
-    assert.equal(r.buttons, scientific ? 30 : 19);   // 19 standard keys (0 is wide), 11 scientific (Sci and Hist moved to the title bar)
+    assert.equal(r.buttons, scientific ? 32 : 20);   // 20 standard keys, 12 scientific (Sci and Hist are in the title bar)
   });
 }
 

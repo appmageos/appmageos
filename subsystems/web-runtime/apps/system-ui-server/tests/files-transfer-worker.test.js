@@ -4,11 +4,12 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { transferEntries, transferControls } from "../src/server/helpers/background-file-transfer.js";
-import { publishEntry } from "../src/server/helpers/file-entry-publication.js";
+import { publishEntry, verifyEntries } from "../src/server/helpers/file-entry-publication.js";
 import TaskRunnerService from "../src/server/services/TaskRunnerService.js";
 
 const HELPER = fileURLToPath(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage-file-entry.py", import.meta.url));
 const realPublish = (source, destination, options) => publishEntry(source, destination, { ...options, helperPath: HELPER });
+const realVerify = (root, digests, options) => verifyEntries(root, digests, { ...options, helperPath: HELPER });
 /** Simulates a second device: a rename of the user's own source reports EXDEV, a staged entry renames normally. */
 const crossDevice = (source, destination, options) => (path.basename(source).startsWith(".appmage-transfer-") ? realPublish(source, destination, options) : Promise.reject(Object.assign(new Error("xdev"), { code: "EXDEV" })));
 
@@ -19,7 +20,7 @@ async function area() {
   return { root, src, dst, cleanup: () => rm(root, { recursive: true, force: true }) };
 }
 const names = directory => readdir(directory).then(list => list.sort());
-const run = (a, options) => transferEntries({ destinationDirectory: a.dst, publish: realPublish, ...options });
+const run = (a, options) => transferEntries({ destinationDirectory: a.dst, publish: realPublish, verify: realVerify, ...options });
 
 test("Cancellation after the EOF checkpoint refuses publication and removes complete staging", async () => {
   const a = await area();

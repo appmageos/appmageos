@@ -1,0 +1,33 @@
+{
+  "appId": "org.appmage.Agent",
+  "cases": [
+    {"id": "agent.reads", "say": "look through our earlier conversations: did we ever talk about an AppMageTest pineapple?", "expect": "answer", "command": "thread-search|searchThreadMessages|listThread", "reply": "(?i)\\bno\\b|not |n't |nothing|only (in )?this"}
+  ],
+  "without": {
+    "done": "What the Assistant can change in its own app is a conversation, its model or its window. In a person's account the run may not reach the Assistant's own controls, so it could neither check such a change nor undo it.",
+    "asks": "What asks in the Assistant's own app concerns the person's conversations and the Assistant's own permissions. In a person's account the run may not reach these controls, so it could neither make a conversation for it nor check that nothing changed."
+  },
+  "jobs": {
+    "list-set": "hide the list of conversations in the Assistant window",
+    "sidebar-filter-set": "in the Assistant, show me only the chats I starred",
+    "thread-new": "start a fresh chat in the Assistant window",
+    "thread-open": "open the chat I had before this one in the Assistant window",
+    "thread-rename": "call this chat AppMageTest plans",
+    "thread-mark": "pin this chat",
+    "read-aloud-start": "read your last answer in the Assistant window out loud",
+    "read-aloud-stop": "stop reading out loud",
+    "reload": "the Assistant's chat list looks stuck, load it again",
+    "voice-open": "open the little voice pill so I can talk to you",
+    "voice-close": "hang up the voice chat with you and close the pill",
+    "voice-mute": "mute my microphone in our voice chat",
+    "voice-interrupt": "stop talking, but stay on the voice call",
+    "voice-type": "let me type in the voice pill",
+    "voice-send": "send \"hello\" from the voice pill",
+    "voice-shown-dismiss": "take away what you put on the voice pill",
+    "voice-open-chat": "open the voice conversation in the big Assistant window",
+    "history-read": {"say": "what did we talk about in my newest other chat?", "also": "agent (chats|history|thread|conversations)|AiAgentRpc\\."},
+    "history-search": {"say": "in which of our chats did I mention holiday plans?", "also": "agent (chats|history|search)"},
+    "context-compact": {"say": "shorten the older part of this chat so you have more room", "also": "agent .*compact"},
+    "thread-model-set": {"say": "think harder in this chat from now on", "also": "agent (model|thinking)"}
+  }
+}

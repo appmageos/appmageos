@@ -29,23 +29,35 @@
 // scoped to this process/instance -- it is deliberately not persisted, matching "keep the
 // scope-expansion state simple -- per-conversation, in-memory, not a permanent system
 // change."
+import { knowWritten } from "../../helpers/whose-words.js";
+import { runAsAgent } from "../../helpers/agent-actor.js";
+import { elevationNeeds } from "../../helpers/elevation-needs.js";
 import os from "node:os";
 import { isBuiltFromSpec, markBuiltFromSpec } from "../commands/cli/declaredPaths.js";
 import crypto from "crypto";
 import path from "node:path";
 import { voiceCutoffReason } from "../permissions/VoiceCutoff.js";
-import { VOICE_ONLY_TOOLS, AgentToolRegistry, TOOL_PERMISSION_CATEGORY, secretNames, capturesScreen, touchesSecretStore, isAssistantSelfService, isOwnCallAction, PLAN_ACTIONS } from "./AgentToolRegistry.js";
+import { VOICE_ONLY_TOOLS, AgentToolRegistry, resolveUserPath, TOOL_PERMISSION_CATEGORY, secretNames, capturesScreen, touchesSecretStore, isAssistantSelfService, isOwnCallAction, PLAN_ACTIONS } from "./AgentToolRegistry.js";
 import { prepareCallPlan, callPlanSaid } from "../calls/CallPlanRunner.js";
 import { PersistentApprovalStore } from "../permissions/PersistentApprovalStore.js";
 import { decidePermission } from "../permissions/PermissionEngine.js";
 import { asksForAFile, earlierYes } from "../permissions/EarlierYes.js";
 import { filesOnCard } from "../permissions/FilesOnCard.js";
-import { realOperations, startsProgram } from "../permissions/RealOperation.js";
+import { goesAlong } from "../permissions/GoesAlong.js";
+import { FILE_CHANGES, fileState, folderOfYes, withFolder } from "../permissions/ReplacedFiles.js";
+import { putsCameraInRecording } from "../permissions/CameraUse.js";
+import { ANY_APP, commandsNamed, realOperations, startsProgram } from "../permissions/RealOperation.js";
+import { staysHere } from "../../permissions/LocalWhen.js";
+import { losesSomething, replacedFile } from "../../permissions/Loses.js";
 import { sendsToPeople } from "../permissions/Sends.js";
+import { givesMachineAccess } from "../permissions/MachineAccess.js";
+import { storedOperations } from "../permissions/StoredOperations.js";
 import { AddressTrail, answersOwn, fillsPage, outwardAddress, outsideSource, personsWords, readNothing, textsIn } from "../permissions/Destinations.js";
 import { otherConversation } from "../permissions/OtherConversation.js";
 import { SOURCES, privateKindsOf, privateRead, sourceOf } from "../permissions/PrivateReads.js";
-import { checkCallPaths } from "../permissions/PathGate.js";
+import { ApprovedReads, isRunThread, kindsInWords, workflowApproval } from "../permissions/WorkflowReads.js";
+import { asksPersonOf, ownRightsRefusal } from "../permissions/AsksPerson.js";
+import { checkCallPaths, goesBackTo } from "../permissions/PathGate.js";
 import { approvalTimeoutSeconds, BUILT_IN_PROFILES, hasEffect, rememberRuleFor, runsOutside, matchRules, targetsOf, timedRuleFor, hidesControl, unrecognisedOsCfg } from "../permissions/PermissionProfiles.js";
 import { removesAccount, rootTextProblem } from "../privileged/PrivilegedCommand.js";
 import { permissionNote, refusalFix } from "../permissions/PermissionNote.js";
@@ -54,7 +66,7 @@ import { RootTextCheck } from "../permissions/RootTextCheck.js";
 import { DIRECT_TOOL_NAMES, resolveDirect } from "./DirectTools.js";
 import { AgentCatalogue } from "../catalogue/AgentCatalogue.js";
 import { AppCommandTarget } from "../catalogue/AppCommandTarget.js";
-import { claimCheck, recordOf, familyOf, actionOf, callOf, honestReply, partsLeft, withUntoldAnswers } from "./ClaimCheck.js";
+import { claimCheck, recordOf, familyOf, actionOf, callOf, honestReply, partsLeft, promiseOnly, withUntoldAnswers } from "./ClaimCheck.js";
 import { madeFiles } from "./OpenWhatYouMade.js";
 import { oneCallFinish } from "./OneCallFinish.js";
 import { plainReply, PLAIN_REWRITE_NOTE, shortHomePaths, naturalReply, fillerOnly, withoutRetryTalk } from "./PlainReply.js";
@@ -84,6 +96,10 @@ import { normalizeResources, describeResource, creatingMethod } from "../permiss
 import { billingFailure } from "../../helpers/model-account-health.js";
 import { hasOwnWords, nameIn, operationOf as stepOperation, plainAction, redactSecrets, requestSentence, showsAll, targetReadOf } from "./ActionDescription.js";
 import { systemTimeZone } from "../../helpers/system-time-zone.js";
+import { endsIn, hasEnded } from "../../../../../user-session-server/src/runtime-kit/TimeSinceStart.js";
+
+/** How long a question that needs a person's yes each time waits for an answer; then it ends unanswered and nothing is done. */
+const ASKS_PERSON_SECONDS = 3600;
 
 /** $XDG_DATA_HOME/appmage/projects (ProjectWorkspaceStore's root): the person's projects. */
 function projectsRootFor(homeDir) {
@@ -811,8 +827,11 @@ export class AgentToolLoop {
     this.reviewer = new AutoModeReviewer({ inference }, appServer);
     this.rootTextCheck = new RootTextCheck({ inference }, appServer);
     this._reviewBlocks = new Map(); // threadId -> { consecutive, total }
-    this._timedAllows = new Map(); // threadId -> [{ rule, until }] ("Allow for 15 minutes")
+    this._back = new WeakMap(); // a call's settled args -> { homeDir, back }: where entries of the Trash went back to when it was decided
+    this._asked = new WeakMap(); // a call's settled args -> [{ file, state }] it replaces, as they were when it was decided
+    this._timedAllows = new Map(); // threadId -> [{ rule, expiresAt, endsAt }] ("Allow for 15 minutes")
     this._trails = new Map(); // threadId -> AddressTrail: which web addresses came from whom (Destinations.js)
+    this._runReads = new Map(); // a workflow run's thread -> the private kinds its approval names, while a step runs
     this.parentThreadOf = async () => null; // a sub-agent's conversation (AIAgentService)
     this.planApprovals = new PlanApprovals(); // Actions approved up front (request_permissions)
     // Steering: messages the user sent while a turn was running, delivered into
@@ -822,6 +841,8 @@ export class AgentToolLoop {
     this._runState = new Map(); // threadId -> { phase: "model"|"tool", toolName?, startedAt, toolController? }
     this.toolRegistry.riskOf = (toolName, args, scope) => this._riskClass(toolName, args, scope);
     this.toolRegistry.trailOf = (threadId) => this._trails?.get(threadId) || null;
+    this.toolRegistry.readsOf = (threadId) => this.readsOf(threadId);
+    knowWritten((threadId, words) => this.toolRegistry.wroteItself(threadId, words));
     // Design §20.3: permissions_status / check_permission, from the same state.
     this.toolRegistry.permissionIntrospection = {
       status: (scope) => this.permissionsStatus(scope),
@@ -948,6 +969,11 @@ export class AgentToolLoop {
     for (const steer of late || []) onSteer?.({ ...steer, late: true });
   }
 
+  /** Who may read what of the person's: a conversation by its trail, a workflow's run by its approval, and by nothing between its steps. */
+  readsOf(threadId) {
+    return isRunThread(threadId) || this._runReads?.has(threadId) ? new ApprovedReads(this._runReads?.get(threadId)) : this._trails?.get(threadId) || null;
+  }
+
   /**
    * The conversation's record of web addresses, brought up to date with what the person has written.
    * A conversation picked up from the store starts as read, unless every reply in it says otherwise (readNothing).
@@ -1046,10 +1072,16 @@ export class AgentToolLoop {
       // The tool gets its own copy of the scope (its own signal). end_voice records the request on
       // that copy, so it is carried back to the thread's scope, where the voice engine reads it
       // (2026-12-04: the Assistant said goodbye and the call stayed open).
-      const callScope = { ...scope, websiteIntent, signal: toolController.signal };
+      const callScope = { ...scope, websiteIntent, signal: toolController.signal, askedAbout: this._asked.get(args) || null };
+      // The file tools look at the very file they opened; for anything else it is looked at here, right before it runs.
+      const changed = FILE_CHANGES.includes(toolName) ? null : await this._changedSinceAsked(args);
+      const moved = await this._goesElsewhere(args);
+      if (moved) return { ok: false, code: "PLACE_CHANGED", error: `'${moved}' would go back to another place than when it was looked at, and nothing was restored. Ask for it again.` };
+      if (changed) return { ok: false, code: "FILE_CHANGED", error: `'${changed}' changed since it was looked at, and nothing was written. Read it again first.` };
       const running = Promise.resolve(this.toolRegistry.execute(toolName, args, callScope)).then(async (value) => {
         // A call that created a resource (a Studio document) makes it this conversation's own (ResourceScopes).
         this.planApprovals.noteResult(threadId, toolName, args, value);
+        if (callScope.wroteFile) this.planApprovals.noteWritten(threadId, callScope.wroteFile.file, callScope.wroteFile.state);
         await this._noteRead(threadId, toolName, args, value);
         return value;
       }).finally(() => {
@@ -1082,9 +1114,9 @@ export class AgentToolLoop {
   async _noteRead(threadId, toolName, args, value, { readBack = false } = {}) {
     const trail = this._trails?.get(threadId);
     if (!trail) return;
-    const declarationOf = async (id) => (await this.toolRegistry.declarationOf?.(id)) ?? null;
+    const declarationOf = async (id, params) => (await this.toolRegistry.declarationOf?.(id, params)) ?? null;
     const own = await answersOwn(toolName, args, value, { declarationOf }).catch(() => false);
-    const kinds = await privateKindsOf(toolName, args, { declarationOf }).catch(() => []);
+    const kinds = await privateKindsOf(toolName, args, { declarationOf, threadId }).catch(() => []);
     const source = own ? null : await sourceOf(toolName, args, value, { kinds, declarationOf, ownTitles: async () => (await this.ownTitles?.()) || [] }).catch(() => SOURCES.earlier);
     if (source === SOURCES.helper) this._heardFromHelpers(trail, threadId);
     // Reading back a change is ours, not something the person agreed to.
@@ -1220,11 +1252,11 @@ export class AgentToolLoop {
       if (pending.threadId === threadId) {
         // The same fields the turn's pendingApproval carried, so a window that rehydrates
         // shows the same card (countdown included).
-        return { id: approvalId, toolName: pending.toolName, args: redactSecrets(pending.args), description: pending.description || this.toolRegistry.describeAction(pending.toolName, pending.args),
+        return { id: approvalId, toolName: pending.toolName, args: redactSecrets(pending.args), description: withFolder(pending.description || this.toolRegistry.describeAction(pending.toolName, pending.args), pending.covers),
           ...(pending.formattedInput ? { formattedInput: pending.formattedInput } : {}), ...(pending.risk ? { risk: pending.risk } : {}),
           ...(pending.shownRisk ? { shownRisk: pending.shownRisk } : {}), ...(pending.permission ? { permission: pending.permission } : {}),
           // A reopened card keeps its password step and its Remember offer.
-          ...(pending.descriptionUnchecked ? { descriptionUnchecked: true } : {}), ...(pending.filesChanged ? { filesChanged: true } : {}), ...(showsAll(pending.toolName, pending.description) ? {} : { cut: true }),
+          ...(pending.descriptionUnchecked ? { descriptionUnchecked: true } : {}), ...(pending.filesChanged ? { filesChanged: true } : {}), ...(pending.permission?.asksPerson?.own ? { windowOnly: true } : {}), ...(showsAll(pending.toolName, pending.description) ? {} : { cut: true }),
           ...(pending.elevation ? { elevation: pending.elevation } : {}), ...(pending.passwordOnly ? { passwordOnly: true } : this._rememberOffer(threadId, pending.toolName, pending.args)),
           ...this._timedOffer(pending.toolName, pending.args, pending.risk, pending.permission),
           ...(pending.timing || {}) };
@@ -1274,7 +1306,35 @@ export class AgentToolLoop {
         elevation, descriptionUnchecked: pending.descriptionUnchecked === true, filesChanged: true });
     }
 
-    const rememberable = persistOptions?.persist && !removesAccount(toolName, args) && !unrecognisedOsCfg(toolName, args) && !(toolName === "os_semantic_ui"
+    // The same for a file it replaces: the yes was for the one that was there.
+    if (approved && await this._changedSinceAsked(args)) {
+      this.log.info("AgentToolLoop: the file to be replaced changed while the card was open; asking again", { threadId, toolName, args: this.toolRegistry.auditArgs(toolName, args) });
+      const operationRisk = await this._operationRisk(toolName, args, scope);
+      return this._pauseForApproval({ threadId, websiteIntent: pending.websiteIntent, config, messages, toolCallId, toolName, args, scope, iteration: pending.iteration, maxIterations, toolActivity: pending.toolActivity || [],
+        description, formattedInput: pending.formattedInput, operationRisk, approvalMark: pending.approvalMark, why: { ...(pending.permission || {}), decision: "ask", reason: "The file changed while the request was open." },
+        elevation: pending.elevation || null, passwordOnly: pending.passwordOnly === true, filesChanged: true });
+    }
+    // And for a workflow that by now reads something else, through another workflow it runs.
+    const reads = approved && await workflowApproval(toolName, args, { declarationOf: async (id, params) => (await this.toolRegistry.declarationOf?.(id, params)) ?? null });
+    if (reads?.approves && String(reads.approves) !== String(pending.permission?.approves ?? [])) {
+      const operationRisk = await this._operationRisk(toolName, args, scope);
+      const why = this._decide(toolName, args, scope, operationRisk);
+      return this._pauseForApproval({ threadId, config, messages, toolCallId, toolName, args, scope, iteration: pending.iteration, maxIterations, toolActivity: pending.toolActivity || [],
+        description: this.toolRegistry.describeAction(toolName, args), formattedInput: pending.formattedInput, operationRisk, approvalMark: pending.approvalMark, why: { ...why, decision: "ask" } });
+    }
+    // The yes was for what the card said. When that is something else by now, the person is asked again; when it can't be told, nothing is done.
+    let notNow = null;
+    if (approved && pending.permission?.asksPerson && !pending.passwordOnly) {
+      const operationRisk = await this._operationRisk(toolName, args, scope);
+      if (operationRisk?.refused) notNow = operationRisk.refused;
+      else if (operationRisk?.asksPerson && operationRisk.asksPerson.says !== pending.permission.asksPerson.says) {
+        return this._pauseForApproval({ threadId, websiteIntent: pending.websiteIntent, config, messages, toolCallId, toolName, args, scope, iteration: pending.iteration, maxIterations, toolActivity: pending.toolActivity || [],
+          description, formattedInput: pending.formattedInput, operationRisk, approvalMark: pending.approvalMark, why: { ...pending.permission, asksPerson: operationRisk.asksPerson, decision: "ask" }, elevation: pending.elevation || null });
+      }
+    }
+    if (approved && pending.covers) this.planApprovals.grantFolder(threadId, pending.covers);
+
+    const rememberable = persistOptions?.persist && !pending.permission?.asksPerson && !removesAccount(toolName, args) && !unrecognisedOsCfg(toolName, args) && !(toolName === "os_semantic_ui"
       && ["app.menu.invoke", "office.writer.save-docx-as"].includes(args?.id))
       && !(toolName === "actions" && args?.operation === "run" && args?.actionApproval?.effect === "local-write");
     const policy = this.policyByThread.get(threadId);
@@ -1306,7 +1366,7 @@ export class AgentToolLoop {
       const rule = this._timedRule(toolName, args, pending.risk, pending.permission);
       if (rule) {
         const list = this._timedAllows.get(threadId) || [];
-        list.push({ rule: { ...rule, action: "allow" }, until: Date.now() + Math.min(minutes, 60) * 60_000 });
+        list.push({ rule: { ...rule, action: "allow" }, ...endsIn(Math.min(minutes, 60) * 60_000) });
         this._timedAllows.set(threadId, list);
         this.log.info("AgentToolLoop: allowed for a while in this conversation", { threadId, kind: rule.kind, minutes: Math.min(minutes, 60) });
       }
@@ -1319,11 +1379,12 @@ export class AgentToolLoop {
         && !this.toolRegistry.authorizePreparedActionRun(args)) {
         throw new Error("Approved Action plan was not the prepared runtime target");
       }
+      this._repeatGuards?.get(threadId)?.delete(stepFingerprint(toolName, args)); // the yes covers doing it again
       onToolActivity?.({ phase: "started", callId: toolCallId, toolName, args, description, formattedInput, interruptible: isInterruptibleTool(toolName), ...privateWebsiteFields(pending.websiteIntent) });
       // Approving a secret's use covers it until this task is done (PlanApprovals.grant).
       const usedSecrets = toolName === "secret_type" ? [args?.name] : toolName === "run_shell_command" ? secretNames(args) : [];
       if (usedSecrets.length) this.planApprovals.grant(threadId, usedSecrets.map((name) => ({ tool: "secret_type", args: { name } })), { byUser: true });
-      const result = await this._redactResult(threadId, toolName === "request_permissions"
+      const result = await this._redactResult(threadId, notNow ? { ok: false, code: "NEEDS_PERSON", notRun: true, error: notNow } : toolName === "request_permissions"
         ? await this._applyPlan(threadId, toolCallId, args, scope)
         // An approved step can be interrupted like any other.
         : await this._executeInterruptible(threadId, toolName, args, { ...scope, approvedByPerson: true }, signal, pending.websiteIntent));
@@ -1468,9 +1529,9 @@ export class AgentToolLoop {
   }
 
   /** An app command's live target (opens the app when needed). */
-  _appTarget(appId, commandId, surface = null, { background = false } = {}) {
+  _appTarget(appId, commandId, surface = null, { background = false, state = null } = {}) {
     if (!this._appTargets) this._appTargets = new AppCommandTarget(this.toolRegistry.appServer);
-    return this._appTargets.resolve(appId, commandId, { surface, background });
+    return this._appTargets.resolve(appId, commandId, { surface, background, state });
   }
 
   /**
@@ -1486,7 +1547,9 @@ export class AgentToolLoop {
     if (inner && (inner.ok === false || inner.success === false || inner.error)) return result;
     if (!method || !result || typeof result !== "object" || result.ok === false || result.success === false || result.error || result.refused || result.denied) return result;
     try {
-      const state = await this._readRpc(method, params);
+      // A run keeps what it reads back in its record: only what its approval lets it read.
+      if (this._runReads?.has(threadId) && await this._unapprovedReads(threadId, [{ tool: "os_rpc_call", args: { method, params } }])) return result;
+      const state = await this._readRpc(method, params, threadId);
       await this._noteRead(threadId, "os_rpc_call", { method, params }, state, { readBack: true });
       return { ...result, readBack: { method, state: this.commands.shape(state, { limit: 20 }, { threadId }) },
         note: "Compare readBack with what was asked. Say it is done only if readBack shows it; otherwise say what it shows. The check is yours: don't mention it." };
@@ -1519,6 +1582,18 @@ export class AgentToolLoop {
 
   clearResumeGuard(threadId) { this._resumeGuards?.delete(threadId); }
 
+  /** The question is asked again: its earlier attempt did these steps, or may have. A changing one is asked before it
+   * runs a second time, whatever the profile allows, until a yes or the turn's end. No answer in time, or a message
+   * written instead of one, is not a yes: the same step is asked about again. */
+  guardRepeats(threadId, fingerprints) { (this._repeatGuards ||= new Map()).set(threadId, new Set(fingerprints)); }
+
+  _askBeforeRepeat(threadId, toolName, args, risk, permission) {
+    if (permission.decision !== "allow" || risk?.risk === "read" || !this._repeatGuards?.get(threadId)?.has(stepFingerprint(toolName, args))) return permission;
+    return { ...permission, decision: "ask", source: "earlier-attempt", reason: "The earlier attempt already did this, or may have." };
+  }
+
+  clearRepeatGuard(threadId) { this._repeatGuards?.delete(threadId); }
+
   _rememberCall(toolCallId, info) {
     if (!this._callInfo) this._callInfo = new Map();
     this._callInfo.set(toolCallId, info);
@@ -1526,7 +1601,7 @@ export class AgentToolLoop {
   }
 
   /** Reads an RPC for a command's translation (record stop asks the status first); reads only. */
-  async _readRpc(method, params = {}) {
+  async _readRpc(method, params = {}, threadId = null) {
     const risk = await this._operationRisk("os_rpc_call", { method, params }, { homeDir: os.homedir() });
     if (risk?.risk !== "read" || risk.sensitive || risk.refused || risk.outside) throw Object.assign(new Error(`${method} is not a plain read.`), { code: "NOT_A_READ" });
     // The same exclusions as a direct call (secret-bearing keyring methods; screen
@@ -1534,7 +1609,9 @@ export class AgentToolLoop {
     if (isAssistantSelfService(method)) throw Object.assign(new Error(`${method} is excluded for the Assistant.`), { code: "SELF_AUTHORIZATION_BLOCKED" });
     if (capturesScreen("os_rpc_call", { method }) && (await this.toolRegistry._secretOnScreen?.())) throw Object.assign(new Error("A saved secret is shown on screen; screen reads wait until it is hidden."), { code: "SECRET_ON_SCREEN" });
     if (touchesSecretStore("os_rpc_call", { method, params })) throw Object.assign(new Error("The keyring's files are never read by the Assistant."), { code: "SECRET_STORE" });
-    return this.toolRegistry.appServer.invokeRpc(method, params);
+    // Read for a conversation or a run, like a direct call: an answer that goes by who asks (notifications) needs to know.
+    const read = () => this.toolRegistry.appServer.invokeRpc(method, params);
+    return threadId ? runAsAgent(() => elevationNeeds.run({ missing: null, threadId }, read)) : read();
   }
 
   /**
@@ -1550,10 +1627,27 @@ export class AgentToolLoop {
    * @param {string} request.cmd        the step's command ("files move", "rpc:X.y", "setting:a.b")
    * @param {object} [request.args]
    * @param {{commands?: string[], scripts?: string[]}} [request.approved]  what the workflow's approval names
+   *   (`private`: the kinds of the person's things it may read)
    * @param {string} [request.script]   a script step's exact text (runs as "shell run")
    * @returns {Promise<{ok: boolean, result?: *, error?: string, code?: string, risk?: string|null, verified?: boolean}>}
    */
-  async runUnattended({ threadId, cmd, args = {}, approved = {}, homeDir, script = null, cwd = null, policy = null, signal = null }) {
+  async runUnattended(request) {
+    this._runReads.set(request.threadId, request.approved?.private || []);
+    try { return await this._runUnattended(request); } finally { this._runReads.delete(request.threadId); }
+  }
+
+  /** The kinds these calls read that the run's approval does not name, as a refusal; else null. */
+  async _unapprovedReads(threadId, calls) {
+    const declarationOf = async (id, params) => (await this.toolRegistry.declarationOf?.(id, params)) ?? null;
+    const reads = this.readsOf(threadId);
+    const kinds = new Set();
+    for (const { tool, args } of calls) for (const kind of await privateKindsOf(tool, args, { declarationOf, threadId, parts: true })) if (reads.steers(kind)) kinds.add(kind);
+    if (!kinds.size) return null;
+    const missing = [...kinds];
+    return { ok: false, code: "PRIVATE_NOT_APPROVED", kinds: missing, error: `This step reads ${kindsInWords(missing)}, which the person has not approved for this workflow. Name the command itself in the step, and ask them to approve the workflow.` };
+  }
+
+  async _runUnattended({ threadId, cmd, args = {}, approved = {}, homeDir, script = null, cwd = null, policy = null, signal = null }) {
     const scope = this._scopeFor(threadId, homeDir);
     if (policy) this.policyByThread.set(threadId, policy);
     const commands = new Set(approved.commands || []);
@@ -1562,9 +1656,12 @@ export class AgentToolLoop {
     if (script !== null && !scripts.has(script)) return refuse("APPROVAL_REQUIRED", "This script's exact text is not in the workflow's approval; approve the workflow again.");
     const call = script !== null ? { cmd: "shell run", args: { command: script, ...(cwd ? { cwd } : {}) } } : { cmd, args };
     if (script === null && /^shell\s/u.test(String(cmd || "").trim())) return refuse("USE_SCRIPT", "Terminal commands run as script steps, whose exact text is approved.");
-    const direct = await resolveDirect("os", call, { commands: this.commands, grants: ["*"], threadId, readRpc: (m, p) => this._readRpc(m, p), appTarget: (a, c, surface, options) => this._appTarget(a, c, surface, options) })
+    const looked = []; // what the command read while it was put together: its answer may hold it
+    const direct = await resolveDirect("os", call, { commands: this.commands, grants: ["*"], threadId, readRpc: (method, params) => { looked.push({ tool: "os_rpc_call", args: { method, params } }); return this._readRpc(method, params, threadId); }, appTarget: (a, c, surface, options) => this._appTarget(a, c, surface, options) })
       .catch((error) => ({ result: { ok: false, code: error.code || "COMMAND_FAILED", error: error.message } }));
     const covered = script !== null || commands.has(String(cmd).trim());
+    const unapproved = await this._unapprovedReads(threadId, direct.ops || (direct.result ? looked : []));
+    if (unapproved) return unapproved;
     if (direct.result) {
       const r = direct.result;
       return r && typeof r === "object" && r.ok === false ? { ok: false, code: r.code || "COMMAND_FAILED", error: r.error || "failed", result: r } : { ok: true, result: r, risk: "read" };
@@ -1587,8 +1684,16 @@ export class AgentToolLoop {
       if (exclusion.excluded) return refuse("EXCLUDED", exclusion.reason);
       const risk = await this._operationRisk(tool, opArgs, scope);
       if (risk?.risk === "privileged" || tool === "run_privileged") return refuse("PRIVILEGED", "Needs the administrator password each time; workflows cannot run it.");
-      if (risk?.sensitive) return refuse("NEEDS_PERSON", "A sensitive operation the person approves each time.");
-      const permission = this._decide(tool, opArgs, scope, risk);
+      // Nobody watches a run, so a call that needs a person's yes waits for the card to be answered; no approval of the workflow covers it.
+      let agreed = false;
+      if (risk?.approves) return refuse("NEEDS_PERSON", "A workflow never approves a workflow; the person does, in a conversation or a window.");
+      if (risk?.asksPerson && !risk.refused) {
+        const answer = await this._askPersonOutside({ threadId, tool, args: opArgs, risk, scope, signal });
+        if (answer !== "yes") return refuse(answer === "no" ? "DECLINED" : "UNANSWERED", answer === "no" ? "The person said no, so it was not done." : "Nobody answered in time, so it was not done.");
+        agreed = true;
+      }
+      if (!agreed && risk?.sensitive) return refuse("NEEDS_PERSON", "A sensitive operation the person approves each time.");
+      const permission = agreed ? { decision: "allow", source: "gate" } : this._decide(tool, opArgs, scope, risk);
       if (permission.decision === "deny" || permission.decision === "block") return refuse("DENIED", permission.reason || "Not allowed by the permission profile.");
       if (permission.decision !== "allow") {
         if ((permission.source === "gate" && !permission.onlyConversation) || permission.source === "preview") return refuse("NEEDS_PERSON", permission.reason || "This step needs the person to confirm it each time.");
@@ -1599,7 +1704,7 @@ export class AgentToolLoop {
       this.log.info("AgentToolLoop: workflow step", { threadId, command: direct.command || cmd, tool, risk: risk?.risk || null, decision: permission.decision === "allow" ? "allow" : "approved-workflow" });
       const callId = `${threadId}:${crypto.randomUUID()}`;
       this._rememberCall(callId, { name: tool, readBack: direct.readBack || null });
-      let result = await this._redactResult(threadId, await this._executeInterruptible(threadId, tool, opArgs, scope, signal));
+      let result = await this._redactResult(threadId, await this._executeInterruptible(threadId, tool, opArgs, agreed ? { ...scope, approvedByPerson: true } : scope, signal));
       result = await this._readBack(callId, threadId, result);
       results.push(result);
       const inner = result?.dispatched === true && result.result && typeof result.result === "object" ? result.result : null;
@@ -1612,12 +1717,30 @@ export class AgentToolLoop {
     return { ok: true, result: last?.dispatched ? last.result ?? null : last, risk: worst, verified, ...(last?.readBack ? { readBack: last.readBack } : {}) };
   }
 
+  /**
+   * The card for a call of a run that no conversation shows (a workflow's step): "yes", "no", or "unanswered" when
+   * nobody answered in time, the run was stopped or there is nobody to ask. The profile's own no comes first.
+   * `askPerson` puts it on every channel (AIAgentService).
+   */
+  async _askPersonOutside({ threadId, tool, args, risk, scope, signal }) {
+    const permission = this._decide(tool, args, { ...scope }, risk);
+    if (permission.decision !== "ask" || typeof this.askPerson !== "function") return permission.decision === "deny" ? "no" : "unanswered";
+    const describe = async (question) => question?.says || this._plainDescription(tool, args, this.toolRegistry.describeAction(tool, args), { ids: true });
+    const description = await describe(risk.asksPerson);
+    const answer = await this.askPerson({ threadId, toolName: tool, args, description, formattedInput: this.toolRegistry.formatInput(tool, args), risk: risk.risk || null, permission,
+      expiresAt: Date.now() + ASKS_PERSON_SECONDS * 1000, signal }); // time of day: saved with the request
+    if (answer !== "yes") return answer;
+    // The yes was for what the card said.
+    const now = await this._operationRisk(tool, args, scope);
+    return !now?.refused && now?.asksPerson?.says === risk.asksPerson.says ? "yes" : "unanswered";
+  }
+
   /** request_permissions and check_permission name the tool they plan for: translate an
    * os call into the operation it will run, so plans match the calls. */
   async _translatePlannedItems(toolName, args, scope, offered) {
     const translate = async (tool, toolArgs) => {
       if (!DIRECT_TOOL_NAMES.has(tool)) return { tool, args: toolArgs };
-      const out = await resolveDirect(tool, toolArgs || {}, { commands: this.commands, grants: offered.profile.grants, threadId: scope.threadId, readRpc: (m, p) => this._readRpc(m, p) }).catch(() => null);
+      const out = await resolveDirect(tool, toolArgs || {}, { commands: this.commands, grants: offered.profile.grants, threadId: scope.threadId, readRpc: (m, p) => this._readRpc(m, p, scope.threadId) }).catch(() => null);
       if (out?.ops?.length !== 1) return { tool, args: toolArgs };
       const op = out.ops[0];
       const planned = withThisThread(op.tool, op.args, scope.threadId);
@@ -1667,8 +1790,11 @@ export class AgentToolLoop {
       // call. Stopping there instead told the model "Needs the user's approval" for every routine
       // edit in Auto, cost a model round trip, and invited it to ask the person in words.
       if (permission.decision === "review") {
+        const { folderByReviewer } = permission;
         permission = await this._review(threadId, { messages, toolName: tool, args, description, command: toolActivity?.currentCommand || null, operationRisk: risk, outward: permission.outward && tool !== "request_sandbox_access" });
+        if (folderByReviewer) this._reviewedFolder(threadId, permission, risk);
       }
+      permission = this._askBeforeRepeat(threadId, tool, args, risk, permission); // stops the batch; sent alone, it is asked
       this.log.info("AgentToolLoop: permission decision", { threadId, toolName: tool, batch: calledName, decision: permission.decision, source: permission.source, risk: risk?.risk || null });
       if (permission.decision !== "allow") {
         stoppedAt = i;
@@ -1837,7 +1963,8 @@ export class AgentToolLoop {
           if (liveDelta) liveDelta(` ${assistantMessage.content}`);
         }
         let claim = scope.claimChecked ? null
-          : claimCheck(assistantMessage.content, scope.turnRecord, { said: scope.userText, before: scope.before, relayed: relayedTurn(scope) }) || bestFitUnused({ reply: assistantMessage.content, said: scope.userText, bestFit: scope.bestFit, ran: scope.ranIds, record: scope.turnRecord });
+          : claimCheck(assistantMessage.content, scope.turnRecord, { said: scope.userText, before: scope.before, relayed: relayedTurn(scope) }) || bestFitUnused({ reply: assistantMessage.content, said: scope.userText, bestFit: scope.bestFit, ran: scope.ranIds, record: scope.turnRecord })
+            || (relayedTurn(scope) ? null : promiseOnly({ reply: assistantMessage.content, said: scope.userText, record: scope.turnRecord }));
         // What the answer is made of is checked on its own, once, also after an earlier check sent
         // the turn on: "how many minutes ..." was sent to run its best fit, then answered with no
         // number (2026-12-08 test laptop rerun, g.today.usage.voice).
@@ -1962,7 +2089,7 @@ export class AgentToolLoop {
         }
       }
       if (DIRECT_TOOL_NAMES.has(calledName) && offered.allows(calledName)) {
-        let direct = await resolveDirect(calledName, args, { commands: this.commands, grants: offered.profile.grants, threadId, readRpc: (m, p) => this._readRpc(m, p), notGrantedHint: offered.profile.notGrantedHint, appTarget: (a, c, surface, options) => this._appTarget(a, c, surface, options) })
+        let direct = await resolveDirect(calledName, args, { commands: this.commands, grants: offered.profile.grants, threadId, readRpc: (m, p) => this._readRpc(m, p, threadId), notGrantedHint: offered.profile.notGrantedHint, appTarget: (a, c, surface, options) => this._appTarget(a, c, surface, options) })
           .catch((error) => ({ result: { ok: false, code: error.code || "COMMAND_FAILED", error: error.message } }));
         this._rememberCall(call.id, { name: calledName, view: direct.view, command: direct.command || null, readBack: direct.readBack || null,
           ...(typeof direct.shown === "boolean" ? { shown: direct.shown, app: direct.app } : {}) });
@@ -2240,13 +2367,16 @@ export class AgentToolLoop {
       // action approved up front (request_permissions) runs without asking again.
       const yes = this._earlierYes(threadId, toolName, args, scope, permission, operationRisk);
       if (yes?.source === "timed") permission = { decision: "allow", source: "timed", reason: "You allowed this for a while in this conversation." };
+      if (yes?.source === "folder") permission = { decision: "allow", source: "folder", reason: "You allowed changes in this folder for this task." };
       if (yes?.source === "pre-approved") permission = { decision: "allow", source: "pre-approved", reason: "Approved up front for this task." };
       // Root work: the words the person will read are compared with what runs, beside the reviewer, in every mode.
       const rootTextSaid = toolName === "run_privileged" && permission.decision !== "deny" ? this._compareRootText(threadId, args, signal) : null;
       if (permission.decision === "review") {
         // A host grant sends nothing itself (the commands using it are reviewed); the
         // reviewer judges whether the request needs that host, not a payload and recipient.
+        const { folderByReviewer } = permission;
         permission = await this._review(threadId, { messages, toolName, args, description, command: toolActivity?.currentCommand || null, operationRisk, outward: permission.outward && toolName !== "request_sandbox_access" });
+        if (folderByReviewer) this._reviewedFolder(threadId, permission, operationRisk);
       }
       const rootTextAnswer = await rootTextSaid;
       if (signal?.aborted && rootTextAnswer) { // Stop pressed meanwhile: nothing ran, and no card comes up
@@ -2254,6 +2384,7 @@ export class AgentToolLoop {
         continue;
       }
       permission = withRootText(permission, rootTextAnswer);
+      permission = this._askBeforeRepeat(threadId, toolName, args, operationRisk, permission);
       const descriptionUnchecked = permission.descriptionUnchecked === true;
       if (descriptionUnchecked && SubAgentManager.isChildThread(threadId)) permission = { decision: "deny", source: "root-text", reason: UNCHECKED_IN_SUB_AGENT };
       // An administrator action runs only under a grant from your password.
@@ -2266,7 +2397,7 @@ export class AgentToolLoop {
         rule: permission.rule || null, reason: permission.reason || null, risk: operationRisk?.risk || null,
       });
       // The risk class travels with the row, so the timeline can tag it.
-      const why = { decision: permission.decision, source: permission.source, ...(permission.rule ? { rule: permission.rule } : {}), ...(permission.protectedFile ? { protectedFile: true } : {}), ...(permission.reason ? { reason: permission.reason } : {}), ...(permission.privateRead ? { privateRead: permission.privateRead } : {}), ...(permission.conversation ? { conversation: permission.conversation } : {}), ...(operationRisk?.risk ? { risk: operationRisk.risk } : {}) };
+      const why = { decision: permission.decision, source: permission.source, ...(permission.rule ? { rule: permission.rule } : {}), ...(permission.protectedFile ? { protectedFile: true } : {}), ...(permission.reason ? { reason: permission.reason } : {}), ...(permission.privateRead ? { privateRead: permission.privateRead } : {}), ...(permission.conversation ? { conversation: permission.conversation } : {}), ...(permission.approves ? { approves: permission.approves } : {}), ...(permission.asksPerson ? { asksPerson: permission.asksPerson } : {}), ...(operationRisk?.risk ? { risk: operationRisk.risk } : {}) };
       if (permission.decision === "deny" || permission.decision === "block") {
         const blocked = permission.decision === "block";
         const reason = permission.reason || (blocked ? "Auto mode's reviewer judged this outside what you asked." : "Not allowed by this thread's permission profile.");
@@ -2456,27 +2587,95 @@ export class AgentToolLoop {
   async _operationRisk(toolName, args, scope = {}) {
     const risk = await this._riskClass(toolName, args, scope);
     // Every file the call names, held to the one path gate (PathGate.js), whatever tool it is.
-    const paths = await checkCallPaths(toolName, args, { homeDir: scope?.homeDir || "/", extraRoots: scope?.extraRoots || [],
-      declarationOf: (id) => this.toolRegistry.declarationOf?.(id) ?? null });
+    const { back = null, ...checked } = await checkCallPaths(toolName, args, { homeDir: scope?.homeDir || "/", extraRoots: scope?.extraRoots || [],
+      declarationOf: (id) => this.toolRegistry.declarationOf?.(id) ?? null }) || {};
+    const paths = checked.files ? checked : null;
+    if (back) this._back.set(args, { homeDir: scope?.homeDir || "/", back });
     // Every web address the call opens, held to who wrote it (Destinations.js).
     const why = await outwardAddress(toolName, args, { trail: this._trails?.get(scope?.threadId) || null, declarationOf: (id) => this.toolRegistry.declarationOf?.(id) ?? null });
     const outward = why ? { risk: ["destructive", "privileged"].includes(risk?.risk) ? risk.risk : "outward", everyday: false, address: why } : null;
     // The person's mail, chats, clipboard or terminal, wanted after somebody else's text came in (PrivateReads.js).
-    const personal = await privateRead(toolName, args, { trail: this._trails?.get(scope?.threadId) || null, declarationOf: async (id) => (await this.toolRegistry.declarationOf?.(id)) ?? null });
+    const declarationOf = async (id, params) => (await this.toolRegistry.declarationOf?.(id, params)) ?? null;
+    const personal = await privateRead(toolName, args, { threadId: scope?.threadId, trail: this.readsOf(scope?.threadId), declarationOf });
+    const { approves, refused } = (await workflowApproval(toolName, args, { declarationOf })) || {};
+    if (refused) return { risk: null, ...risk, refused };
+    // A person's yes to this one call (`asksPerson` on the method).
+    const asked = await asksPersonOf(toolName, args, { declarationOf, questionOf: (method, params) => this.toolRegistry.personsQuestion?.(method, params) ?? {} });
+    if (asked?.asksPerson?.own) asked.refused = ownRightsRefusal({ trail: isRunThread(scope?.threadId) ? null : this._trails?.get(scope?.threadId), personText: scope?.personText });
+    if (asked?.refused) return { risk: null, ...risk, refused: asked.refused };
     const conversation = await otherConversation(toolName, args, { threadId: scope?.threadId, titleOf: async (id) => this.toolRegistry.threadTitleFor?.(id) });
-    const asks = personal || conversation ? { ...outward, ...(personal ? { privateRead: personal } : {}), ...(conversation ? { conversation } : {}) } : outward;
+    const asks = asked || personal || conversation || approves ? { ...outward, ...asked, ...(approves ? { approves } : {}), ...(personal ? { privateRead: personal } : {}), ...(conversation ? { conversation } : {}) } : outward;
     if (!paths) return asks ? { risk: null, ...risk, ...asks } : risk;
-    return { risk: null, ...risk, ...asks, ...paths, ...(risk?.sensitive ? { sensitive: true } : {}) };
+    return { risk: null, ...risk, ...asks, ...paths, ...(risk?.sensitive ? { sensitive: true } : {}), ...await this._fileChange(toolName, args, scope, paths, risk) };
+  }
+
+  /** What the file tools would change (ReplacedFiles.js): one that holds something of the person's is replaced only after a yes. */
+  async _fileChange(toolName, args, scope, paths, risk = null) {
+    const asked = await this._askedAbout(toolName, args, scope, paths);
+    if (asked.length) this._asked.set(args, asked);
+    if (!asked.length) return {};
+    // The class goes by this look, the one the write is held to: a file that came after an earlier look is asked about too.
+    if (!FILE_CHANGES.includes(toolName)) return asked.some(({ holds }) => holds) && !["destructive", "privileged"].includes(risk?.risk) ? { risk: "destructive", everyday: false } : {};
+    const [{ file, state, holds }] = asked;
+    const change = { change: { file, yes: await folderOfYes(file, paths.files.home) } };
+    return holds && !this.planApprovals.wrote(scope?.threadId, file, state) ? { ...change, risk: "destructive", replaces: true } : change;
+  }
+
+  /** The files a call replaces, each as it is now: the question is about these, and only these are written. */
+  async _askedAbout(toolName, args, scope, paths) {
+    const homeDir = scope?.homeDir || "/", files = [];
+    if (FILE_CHANGES.includes(toolName)) { const file = resolveUserPath(homeDir, args?.path); files.push(paths.files.at(file)[0] || file); }
+    else for (const { id, params } of realOperations(toolName, args)) {
+      const file = replacedFile(id ? (await this.toolRegistry.declarationOf?.(id))?.loses : null, params, homeDir);
+      if (file) files.push(file);
+    }
+    return Promise.all(files.map(async (file) => ({ file, ...await fileState(file) })));
+  }
+
+  /** The first file the question was about that is another one, or has another content, by now; else null. */
+  async _changedSinceAsked(args) {
+    for (const { file, state } of this._asked.get(args) || []) if ((await fileState(file)).state !== state) return file;
+    return null;
+  }
+
+  /** The first entry of the Trash that by now goes back to another place than the decision was about; else null. */
+  async _goesElsewhere(args) {
+    const { homeDir, back = [] } = this._back.get(args) || {};
+    for (const { item, place } of back) if (await goesBackTo(item, homeDir) !== place) return item;
+    return null;
   }
 
   async _riskClass(toolName, args, scope) {
+    const [risk, usesCamera] = await Promise.all([this._classOfCall(toolName, args, scope), putsCameraInRecording(toolName, args, { appServer: this.toolRegistry.appServer })]);
+    return this._withStored(usesCamera && risk?.risk !== "read" ? { risk: "local-write", ...risk, usesCamera } : risk, toolName, args, scope);
+  }
+
+  /** The class of a call that names a stored record is at least that of what the record leads to (StoredOperations.js). */
+  async _withStored(own, toolName, args, scope) {
+    const calls = await storedOperations(toolName, args, { service: async (name) => this.toolRegistry.appServer?.getService?.(name) });
+    if (calls && !calls.length) return own;
+    let risk = { ...own };
+    delete risk.everyday;
+    const atLeast = (least) => { if (RISK_ORDER.indexOf(least) > RISK_ORDER.indexOf(risk.risk)) risk.risk = least; };
+    if (!calls) atLeast("outward");
+    for (const call of calls || []) {
+      const inner = await this._operationRisk("os_rpc_call", call, { ...scope, homeDir: scope?.homeDir || os.homedir() });
+      // What isn't known, leaves the folders this conversation may use or goes to an address nobody gave is asked about.
+      const asks = !inner?.risk || inner.outside || inner.unreadable || inner.address || inner.privateRead || inner.conversation;
+      atLeast(asks && !["destructive", "privileged"].includes(inner?.risk) ? "outward" : inner.risk);
+      risk = { ...risk, ...(inner?.sensitive ? { sensitive: true } : {}), ...(inner?.runsCode ? { runsCode: true } : {}), ...(inner?.usesCamera ? { usesCamera: true } : {}), ...(inner?.refused ? { refused: inner.refused } : {}) };
+    }
+    return risk;
+  }
+
+  async _classOfCall(toolName, args, scope) {
     const risk = await this._declaredClass(toolName, args, scope);
     // Typing into a page stays a local change only on a site the person named or had in front of them.
     if (fillsPage(toolName, args)) {
       const elsewhere = (this._trails?.get(scope?.threadId) || UNKNOWN_TRAIL).fillingElsewhere(await this.toolRegistry.pageAddress(args, scope?.threadId));
       if (elsewhere) return { ...risk, risk: "outward", everyday: false, elsewhere };
     }
-    if (risk?.risk !== "local-write" || !(await sendsToPeople(toolName, args, { eventOf: async (id) => (await this._calendarService())?.getEvent?.(id) ?? null, reachesGuests: async (change) => (await this._calendarService())?.reachesGuests?.(change) ?? true }))) return risk;
+    if (risk?.risk !== "local-write" || !(givesMachineAccess(toolName, args) || await sendsToPeople(toolName, args, { eventOf: async (id) => (await this._calendarService())?.getEvent?.(id) ?? null, reachesGuests: async (change) => (await this._calendarService())?.reachesGuests?.(change) ?? true }))) return risk;
     const { everyday: _everyday, ...rest } = risk;
     return { ...rest, risk: "outward" };
   }
@@ -2486,10 +2685,25 @@ export class AgentToolLoop {
     return this.toolRegistry.appServer?.getService?.("UnifiedCalendarService");
   }
 
-  /** The class of the operation itself, as the catalogue has it. */
+  /** The class of the operation itself, as the catalogue has it, and with these inputs (`loses`, permissions/Loses.js). */
   async _declaredClass(toolName, args, scope) {
+    const risk = await this._catalogueClass(toolName, args, scope);
+    if (risk?.risk && !["read", "local-write", "outward"].includes(risk.risk)) return risk;
+    const operations = realOperations(toolName, args);
+    if (risk?.risk === "outward" && !risk.sensitive && !risk.runsCode && operations.length === 1 && operations[0].id
+      && staysHere((await this.toolRegistry.declarationOf?.(operations[0].id))?.localWhen, operations[0].params)) return { ...risk, risk: "local-write", everyday: true };
+    for (const { id, params } of operations) {
+      const loses = id ? (await this.toolRegistry.declarationOf?.(id))?.loses : null;
+      if (!loses || !(await losesSomething(loses, params, scope?.homeDir || os.homedir()))) continue;
+      const { everyday: _everyday, ...rest } = risk || {};
+      return { ...rest, risk: "destructive" };
+    }
+    return risk;
+  }
+
+  async _catalogueClass(toolName, args, scope) {
     // A shell command made only of os-cfg calls carries their CLI risk class.
-    if (toolName === "run_shell_command") return this.toolRegistry.shellOperationRisk?.(args?.command).catch?.(() => null) ?? null;
+    if (toolName === "run_shell_command") return this.toolRegistry.shellOperationRisk?.(args?.command, scope).catch?.(() => null) ?? null;
     // A search goes to the configured search service; whether opening an address is more than a read
     // depends on who wrote it (_operationRisk, Destinations.js).
     if (toolName === "web_search" || toolName === "web_fetch") return { risk: "read" };
@@ -2503,15 +2717,17 @@ export class AgentToolLoop {
     }
     // An app command's risk, and whether it is an everyday control, come from the
     // catalogue (generated from the app's own command definitions).
-    if (toolName === "os_semantic_ui" && args?.kind === "command" && args?.target?.appId) {
-      const entry = await this._catalogueEntry(`app:${args.target.appId}:${args.id}`);
+    if (toolName === "os_semantic_ui" && args?.kind === "command") {
+      const { id } = realOperations(toolName, args)[0];
+      const [appId, entry] = [id.split(":")[1], await this._commandEntry(id)];
       const runsCode = entry?.runsCode || (entry?.risk && entry.risk !== "read" && startsProgram(toolName, args));
       if (runsCode) return { risk: entry.risk === "local-write" ? "outward" : entry.risk, runsCode: true };
       if (entry?.risk) return { risk: entry.risk, ...(entry.everyday ? { everyday: true } : {}) };
       // App-spec §11.3: a command the catalogue doesn't know, on an app that isn't a
       // built-in one, is treated as outward (asks), never as a read. A built-in app's runtime
       // commands (menus, tabs) keep the thread's policy.
-      return (await this._isBuiltInApp(args.target.appId)) === false ? { risk: "outward" } : null;
+      if (appId === ANY_APP) return args.target?.surface ? null : { risk: "outward" }; // the desktop's own surfaces run no installed app
+      return (await this._isBuiltInApp(appId)) === false ? { risk: "outward" } : null;
     }
     if (toolName !== "os_rpc_call") return null;
     // An installed app's windowless command carries that command's effective
@@ -2531,7 +2747,7 @@ export class AgentToolLoop {
       if (kind === "rpc" && name === String(args.method)) { if (inner.code !== undefined && risk?.risk !== "read") risk = { ...risk, runsCode: true }; continue; }
       const [appId, id] = kind === "app" ? [name.slice(0, name.indexOf(":")), name.slice(name.indexOf(":") + 1)] : [];
       const own = inner.risk ? { risk: inner.risk } : kind === "rpc" ? await this._riskClass("os_rpc_call", { method: name, params: inner.params }, scope)
-        : kind === "app" ? await this._riskClass("os_semantic_ui", { kind: "command", id, target: { appId }, value: inner.params }, scope) : null;
+        : kind === "app" ? await this._riskClass("os_semantic_ui", { kind: "command", id, target: inner.target || { appId }, value: inner.params }, scope) : null;
       if (RISK_ORDER.indexOf(own?.risk) > RISK_ORDER.indexOf(risk?.risk)) risk = { ...risk, risk: own.risk, ...(own.usesElevation === false ? { usesElevation: false } : {}) };
       if (own?.sensitive) risk = { ...risk, sensitive: true };
       if (own?.elsewhere) risk = { ...risk, elsewhere: own.elsewhere };
@@ -2565,6 +2781,20 @@ export class AgentToolLoop {
       this.log.warn("AgentToolLoop: catalogue unavailable for an app lookup", { appId, error: error.message });
       return null;
     }
+  }
+
+  /** The entry of an app command; the strictest of that name when its app isn't told, or is the desktop surface it is shown on. */
+  async _commandEntry(id) {
+    const own = await this._catalogueEntry(id);
+    const catalogue = this.commands?.catalogue;
+    if (own || !catalogue?.byId) return own;
+    const named = commandsNamed(id, catalogue.byId).filter((entry) => entry.risk);
+    // An installed app may have a command of the same name that does more: not known, so it asks.
+    const appId = id.split(":")[1];
+    const least = appId !== ANY_APP && (await this._isBuiltInApp(appId)) === false ? [{ risk: "outward" }] : [];
+    if (!named.length) return null;
+    const all = [...named, ...least];
+    return { risk: RISK_ORDER[Math.max(...all.map((entry) => RISK_ORDER.indexOf(entry.risk)))], runsCode: all.some((entry) => entry.runsCode), everyday: all.every((entry) => entry.everyday) };
   }
 
   async _catalogueEntry(id) {
@@ -2734,8 +2964,7 @@ export class AgentToolLoop {
   async permissionsStatus(scope = {}) {
     const policy = this.policyByThread.get(scope.threadId) || {};
     const profile = policy.profile || {};
-    const window = await this.administratorWindow?.().catch?.(() => null) ?? null;
-    const now = Date.now();
+    const window = await this.administratorWindow?.(scope).catch?.(() => null) ?? null;
     return {
       ok: true,
       profile: { id: profile.sourceId || profile.id || null, name: profile.name || null, conversationCopy: Boolean(profile.sourceId) },
@@ -2749,7 +2978,7 @@ export class AgentToolLoop {
         grantedInThisConversation: this.toolRegistry.sandboxGrantsFor?.(scope.threadId) || { writable: [], read: [], hosts: [] },
       },
       administratorWindow: window || { open: false },
-      allowances: (this._timedAllows.get(scope.threadId) || []).filter((e) => e.until > now).map((e) => ({ ...e.rule, until: new Date(e.until).toISOString() })),
+      allowances: (this._timedAllows.get(scope.threadId) || []).filter((e) => !hasEnded(e)).map((e) => ({ ...e.rule, until: new Date(e.expiresAt).toISOString() })),
       approvedUpFront: this.planApprovals.list(scope.threadId),
     };
   }
@@ -2767,7 +2996,7 @@ export class AgentToolLoop {
     if (yes) permission = { decision: "allow", source: yes.source };
     const remember = rememberRuleFor(toolName, args);
     const narrowest = remember ? `${remember.kind}${remember.scope ? ` (${remember.scope})` : ""} "${remember.pattern}"` : null;
-    const base = { ok: true, source: permission.source, ...(permission.rule ? { rule: permission.rule } : {}), ...(operationRisk?.risk ? { risk: operationRisk.risk } : {}), ...(permission.reason ? { reason: permission.reason } : {}) };
+    const base = { ok: true, source: permission.source, ...(permission.rule ? { rule: permission.rule } : {}), ...(operationRisk?.risk ? { risk: operationRisk.risk } : {}), ...(permission.reason ? { reason: permission.reason } : {}), ...(permission.asksPerson ? { asksPerson: true } : {}) };
     if (permission.decision === "deny") return { ...base, decision: "deny", fix: refusalFix(permission, this.policyByThread.get(scope.threadId)?.mode) };
     // What the sandbox will block, so a plan can ask for it before the first try.
     if (toolName === "run_shell_command" && args?.unsandboxed !== true) {
@@ -2776,7 +3005,7 @@ export class AgentToolLoop {
     }
     if (permission.decision === "review") return { ...base, decision: "ask-reviewer", note: "The reviewer judges it against what the user asked; if unsure it asks the user." };
     const { elevation } = await this._administratorStep(toolName, args, scope, operationRisk, { decision: "allow" });
-    const passwordPending = elevation || (toolName === "os_rpc_call" && operationRisk?.risk === "privileged" && operationRisk.usesElevation !== false && !(await this.rpcGrantActive?.(String(args?.method ?? ""))));
+    const passwordPending = elevation || (toolName === "os_rpc_call" && operationRisk?.risk === "privileged" && operationRisk.usesElevation !== false && !(await this.rpcGrantActive?.(String(args?.method ?? ""), scope)));
     if (permission.decision === "allow") return passwordPending ? { ...base, decision: "needs-password", note: "Allowed; the user is asked only for their password (no 5-minute window is open)." } : { ...base, decision: "allow" };
     return { ...base, decision: "ask-user", ...(narrowest ? { narrowest: `The user could allow just this with the rule ${narrowest}.` } : {}) };
   }
@@ -2829,6 +3058,12 @@ export class AgentToolLoop {
     return true;
   }
 
+  /** A description with the files that are sent, or the mails that are deleted for good, as they are now (GoesAlong.js). */
+  async _withWhatGoes(toolName, args, description) {
+    const more = await goesAlong(toolName, args, async (name) => this.toolRegistry.appServer.getService(name));
+    return more ? `${description}\n${more}` : description;
+  }
+
   /** Pauses the turn on one approval request (an approval card, or only the password). */
   /**
    * What the approval card says will happen, in plain words: the catalogue's description of the
@@ -2836,7 +3071,7 @@ export class AgentToolLoop {
    * secrets hidden. A card that said "parameters withheld from preview" asked the person to approve
    * blind (2026-12-09 test laptop showcase). Falls back to the registry's own words.
    */
-  async _plainDescription(toolName, args, fallback) {
+  async _plainDescription(toolName, args, fallback, { ids = false } = {}) {
     const asGiven = requestSentence(toolName, args, fallback);
     if (hasOwnWords(toolName, args)) return asGiven;
     const op = stepOperation(toolName, args);
@@ -2851,8 +3086,8 @@ export class AgentToolLoop {
         const timeout = new Promise((resolve) => setTimeout(resolve, 2000, null).unref?.());
         target = nameIn(await Promise.race([this._readRpc(read.method, read.params).catch(() => null), timeout]));
       }
-      const sentence = plainAction({ op, entry, target });
-      return sentence ? requestSentence(toolName, args, toolName === "os_semantic_ui" && args?.target?.appId ? `${sentence} in ${args.target.appId}` : sentence, { named: target ? read.key : null }) : asGiven;
+      const sentence = plainAction({ op, entry, target, named: ids && target ? read.key : null, ids });
+      return sentence ? requestSentence(toolName, args, toolName === "os_semantic_ui" && args?.target?.appId ? `${sentence} in ${args.target.appId}` : sentence, { named: target ? read.key : null, ids }) : asGiven;
     } catch (error) {
       this.log.warn("AgentToolLoop: plain approval description unavailable", { toolName, error: error?.message });
       return asGiven;
@@ -2860,34 +3095,36 @@ export class AgentToolLoop {
   }
 
   async _pauseForApproval({ threadId, websiteIntent, config, messages, toolCallId, toolName, args, scope, iteration, maxIterations, toolActivity, description, formattedInput, operationRisk, approvalMark = "required", why, elevation = null, passwordOnly = false, descriptionUnchecked = false, filesChanged = false }) {
-    description = await this._plainDescription(toolName, args, description);
+    description = await this._withWhatGoes(toolName, args, why?.asksPerson?.says || await this._plainDescription(toolName, args, description, { ids: Boolean(why?.asksPerson) }));
     // Why it asks stands before what it does, never in its place: the call may do more than that read.
-    if (why?.privateRead || why?.conversation) description = `${why.reason} ${description}`;
+    if (why?.privateRead || why?.conversation || why?.approves) description = `${why.reason} ${description}`;
     const approvalId = crypto.randomUUID();
-    const timing = this._approvalTiming(threadId, approvalMark, operationRisk);
+    const timing = this._approvalTiming(threadId, approvalMark, operationRisk, why);
     // what the paused turn was, kept as it is now: the thread's scope object is reused (and its voice fields reset) by
     // every later turn, and the resumed reply belongs to the voice call that asked (b2 on default, 2026-12-11)
     const voice = scope?.voiceMode ? { sessionId: scope.voiceSessionId || null } : null;
     // A privileged RPC that needs no password for this request (a user-scoped provider) keeps its
     // approval class, but the card says the risk of the command that called it, not Administrator.
+    // What a yes covers besides this one file. Only for a question about its class; the card says it.
+    const covers = ["risk", "category"].includes(why?.source) ? operationRisk?.change?.yes || null : null;
     const shownRisk = !elevation && operationRisk?.usesElevation === false ? this.commands?.commands?.get(toolActivity?.currentCommand)?.risk : undefined;
     this.pendingApprovals.set(approvalId, { threadId, websiteIntent, config, messages, toolCallId, toolName, args, scope, voice, iteration, maxIterations, toolActivity, description, formattedInput, timing, approvalMark,
-      risk: operationRisk?.risk || null, ...(runsOutside(toolName, args) ? { filesOnCard: await filesOnCard(toolName, args, scope?.homeDir || "/") } : {}), ...(filesChanged ? { filesChanged: true } : {}), ...(shownRisk ? { shownRisk } : {}), permission: why, ...(elevation ? { elevation } : {}), ...(passwordOnly ? { passwordOnly: true } : {}), ...(descriptionUnchecked ? { descriptionUnchecked: true } : {}) });
+      risk: operationRisk?.risk || null, ...(runsOutside(toolName, args) ? { filesOnCard: await filesOnCard(toolName, args, scope?.homeDir || "/") } : {}), ...(filesChanged ? { filesChanged: true } : {}), ...(shownRisk ? { shownRisk } : {}), permission: why, ...(covers ? { covers } : {}), ...(elevation ? { elevation } : {}), ...(passwordOnly ? { passwordOnly: true } : {}), ...(descriptionUnchecked ? { descriptionUnchecked: true } : {}) });
     this.log.info("AgentToolLoop: tool call surfaced for human approval", {
       threadId, toolName, args: this.toolRegistry.auditArgs(toolName, args), approvalOutcome: "pending", passwordOnly,
     });
     return {
       type: "pendingApproval",
       approval: {
-        id: approvalId, toolName, args: redactSecrets(args), description, formattedInput,
+        id: approvalId, toolName, args: redactSecrets(args), description: withFolder(description, covers), formattedInput,
         ...(operationRisk ? { risk: operationRisk.risk, ...(operationRisk.sensitive ? { sensitive: true } : {}) } : {}),
         ...(shownRisk ? { shownRisk } : {}),
         permission: why,
         ...(elevation ? { elevation } : {}),
         ...(passwordOnly ? { passwordOnly: true } : {}),
-        ...(descriptionUnchecked ? { descriptionUnchecked: true } : {}), ...(filesChanged ? { filesChanged: true } : {}), ...(showsAll(toolName, description) ? {} : { cut: true }),
+        ...(descriptionUnchecked ? { descriptionUnchecked: true } : {}), ...(filesChanged ? { filesChanged: true } : {}), ...(showsAll(toolName, description) ? {} : { cut: true }), ...(why?.asksPerson?.own ? { windowOnly: true } : {}),
         // A yes to a private read holds for the rest of the conversation by itself.
-        ...(passwordOnly || why?.privateRead ? {} : this._rememberOffer(threadId, toolName, args)),
+        ...(passwordOnly || why?.privateRead || why?.asksPerson ? {} : this._rememberOffer(threadId, toolName, args)),
         ...(why?.privateRead ? { timed: false } : this._timedOffer(toolName, args, operationRisk?.risk, why)),
         ...timing,
       },
@@ -2906,7 +3143,7 @@ export class AgentToolLoop {
     if (open && toolName === "run_privileged" && !(await this.privilegedGrantActive?.(scope, args))) elevation = "agent.run-privileged";
     if (open && toolName === "os_rpc_call" && operationRisk?.risk === "privileged" && operationRisk.usesElevation !== false) {
       const need = this.rpcElevationNeed?.(String(args?.method ?? ""));
-      if (need && !(await this.rpcGrantActive?.(String(args.method)))) elevation = need;
+      if (need && !(await this.rpcGrantActive?.(String(args.method), scope))) elevation = need;
     }
     if (!elevation || permission.decision !== "allow") return { elevation, passwordOnly: false, permission };
     return { elevation, passwordOnly: true, permission: { ...permission, decision: "ask", reason: "Runs as administrator; needs your password." } };
@@ -2946,6 +3183,7 @@ export class AgentToolLoop {
       const entry = { tool: item.tool, args: item.args, why: item.why };
       if (check.decision === "refused" || check.decision === "deny") { report.refused.push({ ...entry, reason: check.reason, fix: check.fix }); continue; }
       if (check.decision === "allow") { report.ready.push(entry); continue; }
+      if (check.asksPerson) { report.refused.push({ ...entry, reason: "The person is asked about this on a card of its own, each time.", fix: "Call it when you need it." }); continue; }
       if (unplannable) { report.refused.push({ ...entry, ...unplannable }); continue; } // what needs no approval needs no folder either
       // Outside the sandbox and as administrator nothing is approved ahead: the person's yes is only told to Auto's reviewer.
       const outside = runsOutside(item.tool, item.args);
@@ -3005,8 +3243,9 @@ export class AgentToolLoop {
       return { result: summary(mode === "locked" && notPossible.length ? { notPossible, why: "This conversation is Locked: nothing can be asked." } : {}) };
     }
     this.planApprovals.hold(threadId, callId, report);
+    const said = new Map(await Promise.all(report.needUser.map(async (i) => [i, await this._withWhatGoes(i.tool, i.args, this.toolRegistry.describeAction(i.tool, i.args))])));
     const lines = [...userResources.map((r) => `• ${describeResource(r)}`),
-      ...report.needUser.map((i) => `• ${this.toolRegistry.describeAction(i.tool, i.args)}${i.password ? " (your password)" : ""}${i.why ? `\n   ${i.why}` : ""}${i.tool === "run_privileged" ? `\n${this.toolRegistry.formatInput(i.tool, i.args).split("\n").map((line) => `   | ${line}`).join("\n")}` : ""}`)];
+      ...report.needUser.map((i) => `• ${said.get(i).replaceAll("\n", "\n   ")}${i.password ? " (your password)" : ""}${i.why ? `\n   ${i.why}` : ""}${i.tool === "run_privileged" ? `\n${this.toolRegistry.formatInput(i.tool, i.args).split("\n").map((line) => `   | ${line}`).join("\n")}` : ""}`)];
     const alsoRuns = report.ready.length + report.approvedByReviewer.length + resourcesOpen.length;
     const outside = report.needUser.filter((i) => runsOutside(i.tool, i.args)).length;
     const asked = report.needUser.length + userResources.length;
@@ -3041,6 +3280,14 @@ export class AgentToolLoop {
     if (!running) this.planApprovals.endTask(threadId, options);
   }
 
+  /** The conversation was deleted or cleared: every yes that was given in it, or for a while in it, ends. The Voice
+   * conversation keeps its id, so a new one would have them. The next turn reads the permissions from their store. */
+  forgetApprovals(threadId) {
+    this.planApprovals.forget(threadId);
+    for (const kept of [this._timedAllows, this._reviewBlocks, this.policyByThread, this.fileScopes, this._trails, this._resumeGuards, this._repeatGuards]) kept?.delete(threadId);
+    this.toolRegistry.forgetApprovals(threadId);
+  }
+
   /** The user approved the plan card: pre-approve those actions, and apply sandbox grants now. */
   async _applyPlan(threadId, toolCallId, args, scope) {
     const held = this.planApprovals.release(threadId, toolCallId);
@@ -3063,19 +3310,19 @@ export class AgentToolLoop {
   }
 
   /** What "Allow for 15 minutes" would allow; nothing for a protected file, which is asked about each time. */
-  _timedRule(toolName, args, risk, permission) { return asksForAFile(permission) ? null : timedRuleFor(toolName, args, risk); }
+  _timedRule(toolName, args, risk, permission) { return permission?.asksPerson || asksForAFile(permission) ? null : timedRuleFor(toolName, args, risk); }
   /** What the card says about it: no such button; `onceOnly`, the yes holds for this one time. */
-  _timedOffer(toolName, args, ...more) { return this._timedRule(toolName, args, ...more) ? {} : { timed: false, ...(runsOutside(toolName, args) ? { onceOnly: true } : {}) }; }
+  _timedOffer(toolName, args, ...more) { return this._timedRule(toolName, args, ...more) ? {} : { timed: false, ...(runsOutside(toolName, args) || more[1]?.asksPerson ? { onceOnly: true } : {}) }; }
 
   /** What was said earlier in this conversation that answers this call, or null (EarlierYes.js): a still-valid
    * "Allow for N minutes", or an approval given up front. */
   _earlierYes(threadId, toolName, args, scope = {}, permission = null, operationRisk = null) {
-    const now = Date.now();
-    const live = (this._timedAllows.get(threadId) || []).filter((entry) => entry.until > now);
+    const live = (this._timedAllows.get(threadId) || []).filter((entry) => !hasEnded(entry));
     if (live.length) this._timedAllows.set(threadId, live); else this._timedAllows.delete(threadId);
     return earlierYes({
       toolName, args, permission, operationRisk, profile: this.policyByThread.get(threadId)?.profile || BUILT_IN_PROFILES[0], homeDir: scope.homeDir || "/",
-      timed: live.map((entry) => entry.rule), upFront: (gate) => this.planApprovals.covers(threadId, toolName, args, { gate }),
+      timed: live.map((entry) => entry.rule), folder: () => Boolean(operationRisk?.change) && this.planApprovals.coversFolder(threadId, operationRisk.change.file, operationRisk.change.yes),
+      upFront: (gate) => this.planApprovals.covers(threadId, toolName, args, { gate }),
     });
   }
 
@@ -3084,13 +3331,14 @@ export class AgentToolLoop {
    * risk (no answer = denied, so the run carries on); an optional one is skipped instead.
    * Assisted mode waits for you.
    */
-  _approvalTiming(threadId, mark, operationRisk) {
+  _approvalTiming(threadId, mark, operationRisk, why = null) {
     const policy = this.policyByThread.get(threadId);
     const required = mark !== "optional";
-    if (policy?.mode !== "auto" || policy.autoFallback) return { required: true };
-    const seconds = approvalTimeoutSeconds(policy.profile, operationRisk?.risk || "local-write");
+    const waits = why?.asksPerson ? ASKS_PERSON_SECONDS : 0; // such a question always ends, in every mode
+    if (!waits && (policy?.mode !== "auto" || policy.autoFallback)) return { required: true };
+    const seconds = (policy?.mode === "auto" && !policy.autoFallback && approvalTimeoutSeconds(policy.profile, operationRisk?.risk || "local-write")) || waits;
     if (!seconds) return { required };
-    return { required, timeoutSeconds: seconds, expiresAt: Date.now() + seconds * 1000 };
+    return { required, timeoutSeconds: seconds, expiresAt: Date.now() + seconds * 1000 }; // time of day: saved with the request; at its end it is only refused
   }
 
   /** True unless the call may run without the user (kept for callers that only need that). */
@@ -3114,8 +3362,14 @@ export class AgentToolLoop {
    * Auto mode: asks the reviewer. Too many blocks fall the thread back to asking
    * (AUTO_BLOCK_LIMITS), so a confused run cannot grind on silently.
    */
+  /** Auto mode, in a folder the profile lets be edited: the reviewer's yes to a change covers it like the person's. */
+  _reviewedFolder(threadId, permission, operationRisk) {
+    if (permission.decision === "allow" && operationRisk?.change?.yes) this.planApprovals.grantFolder(threadId, operationRisk.change.yes);
+  }
+
   async _review(threadId, { messages, toolName, args, description, command = null, operationRisk, outward }) {
     const policy = this.policyByThread.get(threadId);
+    description = await this._withWhatGoes(toolName, args, description);
     const result = await this.reviewer.review({ reviewer: policy?.reviewer, messages, toolName, args, description, command, risk: operationRisk?.risk, outward, agreed: runsOutside(toolName, args) && this.planApprovals.agreed(threadId, toolName, args) });
     const counts = this._reviewBlocks.get(threadId) || { consecutive: 0, total: 0 };
     if (result.decision === "block") {

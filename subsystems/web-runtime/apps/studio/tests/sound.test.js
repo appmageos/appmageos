@@ -311,9 +311,23 @@ describe("master", () => {
       const depth = duckingDepth(wet, { dry, window: 0.1, speech: speechSpans(plan.audio), sections: sectionMarks(plan), duration: 20 });
       expect(Math.abs(depth.depthDb - 12)).toBeLessThan(0.5);
       expect(Math.abs(depth.betweenChange)).toBeLessThan(0.5);
-      // no clicks or clipping in the master
+      // The click sound is in the mix, begins at its 7 s to the sample, and changes nothing before.
+      const samples = async (state, name) => {
+        const file = path.join(dir, name), all = [];
+        await run("ffmpeg", buildFfmpegArgs(compile(state, registry), { mediaPath: r => files[r], overlayPath: () => "", out: file, streams: "a", premaster: true }));
+        await decodeMono(file, { rate: 48000, onSamples: x => { for (const v of x) all.push(v); } });
+        return all;
+      };
+      const silent = { ...s, presentation: { ...s.presentation, tracks: s.presentation.tracks.filter(t => t.id !== "sfx-auto") } };
+      const withClick = await samples(s, "with.wav"), without = await samples(silent, "without.wav");
+      const differs = withClick.flatMap((v, i) => (Math.abs(v - without[i]) > 1e-4 ? [i] : []));
+      expect(differs[0]).toBe(7 * 48000);
+      expect(differs.at(-1)).toBeLessThan(7.07 * 48000);
+      // No clipping, and no click but that sound's own start (the encoder spreads it into the 10 ms before).
       const scan = await scanFile(out);
-      expect(scan).toMatchObject({ clicks: [], clippedRuns: 0 });
+      expect(scan.clippedRuns).toBe(0);
+      expect(classifyClicks(scan.clicks, plan)).toMatchObject({ speech: [], other: [] });
+      expect(scan.clicks.every(t => t >= 6.98 && t <= 7)).toBe(true);
       expect(scan.peakDb).toBeLessThan(-1);
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, 120000);

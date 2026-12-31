@@ -81,11 +81,12 @@ export const DEFAULTS = () => ({
   accessibility: { cursorSize: "normal" },
 });
 
-export async function computer({ scope = "account store ai sync", portal, keyStore = memoryStore(), deviceKeyStore = memoryStore(), pendingKeyStore = memoryStore(), home, settings = null, clipboard = null, notes = null, services = {} } = {}) {
+export async function computer({ scope = "account store ai sync", portal, keyStore = memoryStore(), deviceKeyStore = memoryStore(), pendingKeyStore = memoryStore(), home, settings = null, clipboard = null, notes = null, services = {}, signedIn = null } = {}) {
   const svc = new AccountSyncService({ getService: async (name) => {
     if (name === "AppMageAccountService") return {
       accountSession: () => ({ current: async () => ({ token: "t", scope }) }),
-      portalUrl: async () => "http://portal.test",
+      portalUrl: async () => signedIn?.()?.portalUrl || "http://portal.test",
+      ...(signedIn ? { activeLogin: async () => signedIn()?.login || null } : {}), // who is signed in: { login: { attributes }, portalUrl }
       status: async () => ({ signedIn: true, scope }),
     };
     if (services[name]) return services[name];

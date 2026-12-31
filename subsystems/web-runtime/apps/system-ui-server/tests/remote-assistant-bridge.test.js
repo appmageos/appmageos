@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
@@ -304,16 +305,17 @@ function fakeAppServer(trust) {
     { id: "ap-0000000001", threadId: "t1", toolName: "send_email", description: "Send an email", status: "pending" },
     { id: "ap-0000000root", threadId: "t1", toolName: "run_shell_command", description: "sudo", status: "pending", elevation: "agent.run-privileged" },
   ];
-  let store = null;
-  const contextManager = { run: (ctx, fn) => { store = ctx; try { return fn(); } finally { store = null; } }, get: (k) => store?.[k] };
+  const store = new AsyncLocalStorage(); // as the real one: it holds over an await
+  const contextManager = { run: (ctx, fn) => store.run(ctx, fn), get: (k) => store.getStore()?.[k] };
   const io = {
     on: (t, h) => { if (!handlers.has(t)) handlers.set(t, new Set()); handlers.get(t).add(h); },
     off: (t, h) => handlers.get(t)?.delete(h),
     emit: (t, d) => { for (const h of handlers.get(t) || []) h(d); },
   };
   const service = {
+    startAgain: async () => {},
     converse: async (threadId, message, options) => {
-      contexts.push(store);
+      contexts.push(store.getStore());
       calls.push(["converse", threadId, message, options]);
       io.emit("agent:stream-delta", { threadId, delta: "Hel" });
       io.emit("agent:stream-delta", { threadId, delta: "lo" });
@@ -321,6 +323,9 @@ function fakeAppServer(trust) {
       io.emit("not-forwarded", { secret: true });
       return { type: "reply", content: "Hello" };
     },
+    reportViewing: (viewer, state) => { calls.push(["reportViewing", viewer, state]); return { ok: true }; },
+    viewerGone: (viewer) => { calls.push(["viewerGone", viewer]); },
+    turnOrigins: { devices: {}, belongsTo(origin, deviceId) { this.devices[origin] = deviceId; } },
     stopTurnsFrom: async (origins) => { calls.push(["stopTurnsFrom", origins]); return { stopped: 2 }; },
     listThreads: async () => [{ id: "t1" }],
     listApprovalRequests: async () => approvals,
@@ -684,4 +689,32 @@ test("bridge: a channel closed as revoked ends its turns and says so once; a dro
       if (ends) assert.match(said[0][1], /no longer has access to this computer, so the Assistant stopped/);
     } finally { await c.stop(); }
   }
+});
+
+test("a device learns that something is written and not sent, never what", async () => {
+  const threads = [{ threadId: "t1", title: "Trip", draft: "I never told anybody" }, { threadId: "t2", title: "Tax", draft: null }];
+  const svc = { listThreads: async () => threads, listThreadPage: async () => ({ threads, total: 2 }) };
+  const page = await REMOTE_METHODS["AiAgentRpc.listThreadPage"].run(svc, {});
+  for (const list of [page.threads, await REMOTE_METHODS["AiAgentRpc.listThreads"].run(svc)]) {
+    assert.deepEqual(list.map((t) => [t.title, t.draft]), [["Trip", true], ["Tax", null]]);
+  }
+  assert.equal(page.total, 2);
+  for (const method of ["AiAgentRpc.getDraft", "AiAgentRpc.saveDraft"]) assert.equal(REMOTE_METHODS[method], undefined);
+});
+
+test("bridge: a phone says what it shows for its own channel only, and that ends with the channel", async () => {
+  const c = await connected();
+  const viewer = `device:${c.channelId}`, viewing = () => c.fake.calls.filter(([name]) => /view/iu.test(name));
+  try {
+    const shown = { threadId: "t1", visible: true, focused: true };
+    assert.equal((await c.call(1, "AiAgentRpc.reportViewing", shown)).ok, true);
+    assert.deepEqual(viewing(), [["reportViewing", viewer, { ...shown, deviceId: c.device.deviceId }]]);
+    assert.deepEqual((await c.fake.appServer.getService("AIAgentService")).turnOrigins.devices, { [c.channelId]: c.device.deviceId });
+    for (const forged of [{ deviceId: "another" }, { viewerId: "local" }]) {
+      assert.equal((await c.call(`f${Object.keys(forged)[0]}`, "AiAgentRpc.reportViewing", { ...shown, ...forged })).error.code, "INVALID_ARGS");
+    }
+    await c.router.handle({ type: "device-channel-close", channelId: c.channelId, reason: "closed" });
+    for (let i = 0; i < 200 && viewing().length < 2; i++) await tick();
+    assert.deepEqual(viewing()[1], ["viewerGone", viewer]);
+  } finally { await c.stop(); }
 });

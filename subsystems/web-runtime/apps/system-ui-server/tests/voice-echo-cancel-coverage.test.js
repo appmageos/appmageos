@@ -41,10 +41,14 @@ describe("echo cancellation hears every sound, and runs only while needed", () =
       const sink = block(text, "sink\\.props");
       expect(source["node.name"]).toBe("echo-cancel-source");
       // Not a smart filter: putting it in front of every capture kept it running for the
-      // always-on wake word. Capture and reference stay passive.
+      // always-on wake word.
       expect(text).not.toMatch(/filter\.smart\s*=\s*true/);
-      expect(capture["node.passive"]).toBeUndefined();
-      expect(sink["node.passive"]).toBeUndefined();
+      // Without a target the inputs wait; WirePlumber gives them one only while something records.
+      expect(capture["node.linger"]).toBe("true");
+      expect(sink["node.linger"]).toBe("true");
+      // The names the WirePlumber script looks for.
+      expect(capture["node.name"]).toBe("echo-cancel-capture");
+      expect(sink["node.name"]).toBe("echo-cancel-sink");
       // Mono end to end (3.3% of a core on a test laptop, against ~5% stereo). Not 16 kHz: the
       // canceller stopped cancelling at 16 kHz in the lab.
       expect(text).toMatch(/audio\.channels\s*=\s*1/);
@@ -55,6 +59,40 @@ describe("echo cancellation hears every sound, and runs only while needed", () =
       expect(sink["node.link-group"]).not.toBe(source["node.link-group"]);
     });
   }
+
+  test("WirePlumber links the canceller's inputs only while something records", async () => {
+    // Behaviour: `just voice-aec-lab --on-demand`. Here: the script is installed, loaded without
+    // being able to stop WirePlumber, and knows the canceller's nodes.
+    const wp = path.join(repo, "mkosi.extra/usr/share/wireplumber");
+    const conf = withoutComments(await readFile(path.join(wp, "wireplumber.conf.d/60-appmage-echo-cancel.conf"), "utf8"));
+    const script = await readFile(path.join(wp, "scripts/appmage/echo-cancel-on-demand.lua"), "utf8");
+    expect(conf).toMatch(/name\s*=\s*appmage\/echo-cancel-on-demand\.lua/);
+    expect(conf).toMatch(/wants\s*=\s*\[\s*appmage\.echo-cancel-on-demand\s*\]/);
+    expect(conf).toMatch(/main\s*=\s*\{\s*appmage\.policy\s*=\s*required\s*\}/);
+    for (const name of ["echo-cancel-source", "echo-cancel-capture", "echo-cancel-sink"]) expect(script).toContain(`"${name}"`);
+  });
+
+  test("a microphone with no saved volume starts at its base volume plus a fixed gain", async () => {
+    const wp = path.join(repo, "mkosi.extra/usr/share/wireplumber");
+    const conf = withoutComments(await readFile(path.join(wp, "wireplumber.conf.d/60-appmage-default-volume.conf"), "utf8"));
+    const script = await readFile(path.join(wp, "scripts/appmage/default-input-gain.lua"), "utf8");
+    expect(conf).toMatch(/name\s*=\s*appmage\/default-input-gain\.lua/);
+    // Loaded only when something wants it: a profile entry "optional" alone never loads a script.
+    expect(conf).toMatch(/wants\s*=\s*\[\s*appmage\.default-input-gain\s*\]/);
+    expect(conf).toMatch(/main\s*=\s*\{\s*appmage\.volumes\s*=\s*required\s*\}/);
+    // Between reading the saved volume and setting the route, so a saved one is never replaced.
+    expect(script).toContain('after = { "device/apply-route-props" }');
+    expect(script).toContain('before = { "device/apply-routes" }');
+    expect(script).toContain("math.min (1.0, volume_base");
+  });
+
+  test("a speaker, not a microphone, is the clock while both run", async () => {
+    const conf = withoutComments(await readFile(path.join(repo, "mkosi.extra/usr/share/wireplumber/wireplumber.conf.d/60-appmage-echo-cancel.conf"), "utf8"));
+    for (const [section, node] of [["alsa", "alsa_output"], ["bluez", "bluez_output"]]) {
+      const rule = new RegExp(`monitor\\.${section}\\.rules\\s*=\\s*\\[[\\s\\S]*?~${node}\\.\\*[\\s\\S]*?priority\\.driver\\s*=\\s*(\\d+)`).exec(conf);
+      expect(Number(rule?.[1])).toBeGreaterThan(2609); // WirePlumber's highest microphone priority
+    }
+  });
 
   test("the factory copy matches /etc", async () => {
     const [a, b] = await Promise.all(confPaths.map((rel) => readFile(path.join(repo, rel), "utf8")));

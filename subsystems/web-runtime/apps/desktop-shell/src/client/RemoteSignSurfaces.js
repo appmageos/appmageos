@@ -7,17 +7,16 @@ const COVERING = ["fullscreen", "overlay"];
 const SIZE = { width: 200, height: 36 };
 
 /**
- * The monitors that show the sign of an open remote session in a small surface of its own: every one of them, as soon
- * as no panel certainly shows it. A panel is not enough when it has no status area, hides itself, or lies under a
- * full-screen window or an Experience over the whole monitor. Doubt shows the sign: nobody is watched without seeing it.
+ * The monitors that show the sign of an open remote session in a small surface of its own: every one whose own panels do
+ * not certainly show it, because the viewer can choose any monitor. A panel is not enough when it has no status area,
+ * hides itself, or lies under a full-screen window or an Experience over the whole monitor. Doubt shows the sign:
+ * nobody is watched without seeing it. `panels(output)` are the panels of a monitor.
  */
-export function signOutputs({ sessions = [], panels = [], outputs = [], windows = [], state = null, experience = false }) {
+export function signOutputs({ sessions = [], panels = () => [], outputs = [], windows = [], state = null, experience = false }) {
   if (!sessions.length) return [];
-  // Panels are on the main monitor.
-  const main = outputs.find((output) => output.main);
-  const inPanel = main && !experience && panels.some((panel) => !panel.autoHide && hasStatusArea(panel.layout))
-    && !fullscreenCovers(windows, { output: main.name, state });
-  return inPanel ? [] : outputs.map((output) => output.name);
+  const inPanel = (output) => !experience && (panels(output) || []).some((panel) => !panel.autoHide && hasStatusArea(panel.layout))
+    && !fullscreenCovers(windows, { output: output.name, state });
+  return outputs.filter((output) => !inPanel(output)).map((output) => output.name);
 }
 
 /** Opens and closes those surfaces. They are above every window and take only their own small area. */
@@ -59,7 +58,7 @@ export class RemoteSignSurfaces {
   }
 
   update() {
-    const wanted = signOutputs({ ...this.known, panels: this.panels() || [], outputs: this.view.__appmageOutputs || [] });
+    const wanted = signOutputs({ ...this.known, panels: this.panels, outputs: this.view.__appmageOutputs || [] });
     for (const name of this.shown) if (!wanted.includes(name)) this.close(name);
     for (const name of wanted) if (!this.shown.has(name)) this.open(name);
     if (!this.asked) return;

@@ -20,6 +20,8 @@
 //   ocrRegion            async ({asset, media, t, region}) -> text, for highlight text checks
 //   captionFrames        async ({layer, t}) -> {overlay RGBA, picture RGB} | null: a caption cue alone and the render there
 //   run                  process runner (MediaProbe.runProcess); without it the media checks are skipped
+//   rules                the rule set the findings are judged by (qa/RuleSets.js): film (default here) or everyday
+//   mediaFile            media path -> file on this machine, for the files check
 //   only / skip          check ids to run / leave out; options: per-check rule overrides
 // A check that lacks its inputs is `skip` with the reason, never a silent pass. Status fail blocks a final render.
 import { captions } from "./checks/captions.js";
@@ -43,10 +45,14 @@ import { capture } from "./checks/capture.js";
 import { captioncontrast } from "./checks/captioncontrast.js";
 import { explained } from "./checks/explained.js";
 import { musicgap } from "./checks/musicgap.js";
+import { files } from "./checks/files.js";
+import { canStop, judge } from "./RuleSets.js";
 
-export const CHECKS = Object.freeze([captions, lastword, narration, replies, replycaptions, duplicates, highlights, camera, look, capture, engine, backdrop, frames, silentaction, captioncontrast, spark, audio, bed, privacy, explained, musicgap]);
+export const CHECKS = Object.freeze([files, captions, lastword, narration, replies, replycaptions, duplicates, highlights, camera, look, capture, engine, backdrop, frames, silentaction, captioncontrast, spark, audio, bed, privacy, explained, musicgap]);
 /** The checks that read only the plan and the document (fast: run inline before every render). */
 export const PLAN_CHECKS = Object.freeze(["captions", "lastword", "narration", "replies", "replycaptions", "duplicates", "highlights", "camera", "look", "capture", "engine", "backdrop", "explained", "musicgap"]);
+/** What an everyday video is checked for before a render: its files and its plan (nothing is rendered yet to measure). */
+export const BEFORE_RENDER = Object.freeze(["files", ...PLAN_CHECKS]);
 export const REPORT_VERSION = 1;
 
 /** Whether a finding is in the run's scope: the scene when one is named (a finding naming another scene is not), and the range. */
@@ -58,7 +64,7 @@ export function inScope(f, { range, scene }) {
 
 export async function runQa(input) {
   const started = Date.now();
-  const { plan, state } = input;
+  const { plan, state, rules = "film" } = input;
   const wanted = CHECKS.filter(c => (!input.only?.length || input.only.includes(c.id)) && !(input.skip ?? []).includes(c.id));
   const results = [];
   for (const check of wanted) {
@@ -69,8 +75,10 @@ export async function runQa(input) {
     } catch (err) {
       r = { error: err.message };
     }
-    const findings = (r.findings ?? []).filter(f => inScope(f, input));
-    const status = r.error ? "error" : r.skipped ? "skip" : findings.some(f => f.severity === "fail") ? "fail" : findings.some(f => f.severity === "warn") ? "warn" : "pass";
+    if (r.error && !canStop(rules, check.id)) r = { skipped: `the check threw: ${r.error}` };
+    const findings = judge(rules, check.id, (r.findings ?? []).filter(f => inScope(f, input)));
+    const has = s => findings.some(f => f.severity === s);
+    const status = r.error ? "error" : r.skipped ? "skip" : has("fail") ? "fail" : has("warn") ? "warn" : rules === "everyday" && has("info") ? "note" : "pass";
     results.push({ id: check.id, title: check.title, status, ...(r.skipped ? { reason: r.skipped } : {}), ...(r.error ? { reason: `the check threw: ${r.error}` } : {}),
       findings: findings.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity)), meta: r.meta ?? {}, ms: Date.now() - t0 });
   }
@@ -79,10 +87,10 @@ export async function runQa(input) {
   return {
     schemaVersion: REPORT_VERSION, kind: "studio-qa",
     document: plan.documentId ?? state?.document?.id ?? null, revision: state?.revision ?? null, planKey: input.planKey ?? null,
-    format: plan.format?.id ?? null, range: input.range ?? null, createdAt: new Date().toISOString(), ms: Date.now() - started,
+    format: plan.format?.id ?? null, rules, partial: Boolean(input.only?.length || input.skip?.length), range: input.range ?? null, createdAt: new Date().toISOString(), ms: Date.now() - started,
     engine: input.engine ?? null,
     pass: count("fail") === 0 && count("error") === 0,
-    summary: { pass: count("pass"), warn: count("warn"), fail: count("fail"), skip: count("skip"), error: count("error"), failures },
+    summary: { pass: count("pass"), warn: count("warn"), fail: count("fail"), skip: count("skip"), note: count("note"), error: count("error"), failures },
     checks: results,
     ai: null,
   };

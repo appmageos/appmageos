@@ -9,7 +9,7 @@
 // Places are stored relative to the work area (WindowSlots), in the user's settings
 // (window-places.json), so they survive a screen-size change and a restart.
 import { findAppWindow } from "./WindowActions.js";
-import { viewFor, placeWindow } from "./WindowPlacement.js";
+import { viewFor, placeWindow, requestedWindow } from "./WindowPlacement.js";
 import { slotName, placeOf, relativeRect, relativeOf } from "./WindowSlots.js";
 import { onItsWorkspace } from "./WindowMemory.js";
 
@@ -58,9 +58,9 @@ export default class WindowPlaces {
     return this.appByName?.(app)?.id || app;
   }
 
-  /** The open window of an app with its geometry and work area, or null. */
-  async _geometry(c, app) {
-    const win = findAppWindow(await this.windows.listWindows(), app);
+  /** The open window of an app (or exactly the one of `exact`: windowId, expectedIncarnation) with its geometry and work area, or null. */
+  async _geometry(c, app, exact = {}) {
+    const win = requestedWindow(await this.windows.listWindows(), { app, ...exact });
     if (!win) return null;
     const view = viewFor(await c.listViews(), win);
     if (!view) return null;
@@ -99,7 +99,7 @@ export default class WindowPlaces {
    */
   async place(request) {
     const first = await placeWindow(this.windows, await this.compositor(), request, this.placeOptions);
-    if (first.code !== "NO_WINDOW" || !request?.app) return first;
+    if (first.code !== "NO_WINDOW" || !request?.app || request.windowId) return first;
     const slot = request.slot ?? request.side;
     const where = slot !== undefined && slotName(slot) ? { slot: slotName(slot) } : request.rect?.relative ? { rect: request.rect } : null;
     const opened = await this.openInto(request.app, where);
@@ -118,7 +118,7 @@ export default class WindowPlaces {
    * Remember where an app's windows go: a slot or rect given, or (neither) where its window is now.
    * Its next windows open there. Placing it now as well when it is open and a place was given.
    */
-  async remember({ app, slot, rect }) {
+  async remember({ app, windowId, expectedIncarnation, slot, rect }) {
     if (!app) return fail("Name the app.", "INVALID_INPUT");
     const appId = this._appId(app);
     let place;
@@ -138,7 +138,7 @@ export default class WindowPlaces {
         place = { rect: relativeRect(now.workarea, rect) };
       }
     } else {
-      const now = await this._geometry(await this.compositor(), app);
+      const now = await this._geometry(await this.compositor(), app, { windowId, expectedIncarnation });
       if (!now) return fail(`${app} has no open window to remember.`, "NO_WINDOW");
       place = placeOf(now.workarea, now.rect);
     }
@@ -177,7 +177,8 @@ export default class WindowPlaces {
   }
 
   /** Several apps side by side: 2 halves, 3 columns, 4 quarters, a grid past that. Each confirmed. */
-  async tile({ apps }) {
+  async tile({ apps, windowIds }) {
+    if (windowIds?.length) return this._tileWindows([...new Set(windowIds)]);
     const names = [...new Set((apps || []).filter(Boolean))];
     if (names.length < 2) return fail("Name two or more apps to tile.", "INVALID_INPUT");
     const places = tileRects(names.length);
@@ -195,6 +196,21 @@ export default class WindowPlaces {
     const failed = results.filter((r) => !r.ok);
     return { ok: failed.length === 0, verified: failed.length === 0, tiled: results.filter((r) => r.ok).map((r) => r.app),
       ...(failed.length ? { failed: failed.map((r) => ({ app: r.app, error: r.error })) } : {}) };
+  }
+
+  /** Exactly these windows side by side, the first on the left. */
+  async _tileWindows(ids) {
+    if (ids.length < 2) return fail("Give two or more windows to tile.", "INVALID_INPUT");
+    const places = tileRects(ids.length);
+    const c = await this.compositor();
+    const results = [];
+    for (const [index, windowId] of ids.entries()) {
+      const { slot, rect } = places[index];
+      results.push({ windowId, ...(await placeWindow(this.windows, c, { windowId, ...(slot ? { slot } : { rect: { ...rect, relative: true } }) }, this.placeOptions)) });
+    }
+    const failed = results.filter((r) => !r.ok);
+    return { ok: failed.length === 0, verified: failed.length === 0, tiled: results.filter((r) => r.ok).map((r) => r.windowId),
+      ...(failed.length ? { failed: failed.map((r) => ({ windowId: r.windowId, code: r.code, error: r.error })) } : {}) };
   }
 
   /** Save the open windows (all, or those of apps) and where they are, under a name. */

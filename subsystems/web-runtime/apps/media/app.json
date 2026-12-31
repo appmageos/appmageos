@@ -4,6 +4,12 @@
   "kind": "app",
   "name": "Media",
   "aliases": ["media player", "music player", "music", "video player", "player", "radio", "podcasts", "songs"],
+  "searchWords": {
+    "es": ["música", "reproductor", "canciones", "vídeos", "películas", "radio", "podcasts"],
+    "ar": ["موسيقى", "الموسيقى", "أغاني", "مشغل", "فيديو", "أفلام", "راديو", "بودكاست"],
+    "ta": ["இசை", "பாடல்கள்", "வீடியோ", "திரைப்படம்", "வானொலி", "பாட்காஸ்ட்"],
+    "hi": ["संगीत", "गाने", "वीडियो", "फ़िल्म", "प्लेयर", "रेडियो", "पॉडकास्ट"]
+  },
   "icon": "appmage-media",
   "category": "AudioVideo",
   "pinned": false,

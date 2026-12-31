@@ -19,7 +19,7 @@ Managing wireless networks, access points, and security credentials.
 
 ## Overview
 
-The Wi-Fi settings panel handles wireless hardware state, network discovery, and connection credentials using NetworkManager backend services.
+The Wi-Fi settings panel handles wireless hardware state, network discovery, and connection credentials.
 
 ## Wi-Fi Management
 

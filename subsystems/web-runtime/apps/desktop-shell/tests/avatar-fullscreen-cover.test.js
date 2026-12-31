@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fullscreenCovers } from "../src/client/FullscreenWindows.js";
 import { AgentAvatarLayer } from "../src/client/components/avatar/AgentAvatarLayer.js";
+import { AgentAvatarController } from "../src/client/components/avatar/core/AgentAvatarController.js";
 import { OsSystemOverlay } from "../src/client/components/overlays/OsSystemOverlay.js";
 import { registerAvatarRegion, computeRegions } from "../src/client/components/overlays/OverlayInteractionRegionManager.js";
 
@@ -103,4 +104,14 @@ test("the overlay feeds it the windows, the workspaces and its own output", () =
   view._overlayOutput = "HDMI-A-1"; view.updateAvatarCover();
   view.noteWindows([]);
   assert.deepEqual(seen, [true, true, false, true, false, false]);
+});
+
+test("an avatar that is shown again is drawn again, also after its drawing went to sleep", () => {
+  const controller = Object.create(AgentAvatarController.prototype);
+  let tier = "dormant"; // 30 s without anything to do: no more frames, the last picture stands until the layer is hidden
+  Object.assign(controller, { state: { patch() {} }, lifecycle: { isEnabled: true, wake: (next) => { tier = next || "active"; } } });
+  controller.hide();
+  assert.equal(tier, "dormant");
+  controller.show();
+  assert.equal(tier, "active");
 });

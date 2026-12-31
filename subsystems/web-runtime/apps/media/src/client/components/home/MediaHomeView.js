@@ -1,8 +1,9 @@
 import { Logger } from "@appmage/app-sdk";
-import { escapeMediaText as esc, mediaImageHtml } from "../../MediaSearch.js";
+import { escapeMediaText as esc, listProblemHtml, mediaImageHtml, nameMark, readAllMedia, songsOf } from "../../MediaSearch.js";
 const tr = (key, values) => globalThis.translationManager?.t(key, values) ?? key;
 // "Unknown Artist" is also the library's stored sentinel; translate only for display, never the stored value.
 const displayArtist = artist => (!artist || artist === "Unknown Artist") ? tr("Unknown Artist") : artist;
+const displayAlbum = album => (!album || album === "Unknown Album") ? tr("Unknown Album") : album;
 export class MediaHomeView {
   get log() { return this._log || (this._log = (typeof window !== "undefined" && window.Logger) ? new window.Logger(this.constructor.name) : new Logger(this.constructor.name)); }
   constructor({ workspaceState, workspaceController, playbackController, appClient }) {
@@ -22,6 +23,7 @@ export class MediaHomeView {
 
   async loadData() {
     this.isLoading = true;
+    this.loadError = null;
     this._render();
 
     try {
@@ -31,6 +33,7 @@ export class MediaHomeView {
         this.data = homeState || {};
       }
     } catch (err) {
+      this.loadError = err.message;
       this.log.warn("Failed to load home state:", err);
     } finally {
       this.isLoading = false;
@@ -50,7 +53,7 @@ export class MediaHomeView {
     const hue2 = (hue1 + 50) % 360;
     const bgGradient = `linear-gradient(135deg, hsl(${hue1}, 65%, 22%), hsl(${hue2}, 70%, 14%))`;
     const initial = name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "FM";
-    const sub = st.countrycode || st.codec || "LIVE";
+    const sub = st.countrycode || st.codec || tr("LIVE");
     const hasFavicon = Boolean(st.favicon && typeof st.favicon === "string" && st.favicon.trim().length > 0);
 
     return `
@@ -85,10 +88,10 @@ export class MediaHomeView {
       : (hasLocal ? radioLocal : (radioPopular || []));
 
     const radioSectionTitle = hasFavorites
-      ? `<i class="bi bi-heart-fill" style="color: #ec4899;"></i> Favorite Radio Stations`
+      ? `<i class="bi bi-heart-fill" style="color: #ec4899;"></i> ${esc(tr("Favorite Radio Stations"))}`
       : (hasLocal
-          ? `<i class="bi bi-geo-alt-fill" style="color: var(--os-accent);"></i> Regional Live Radio`
-          : `<i class="bi bi-broadcast" style="color: var(--os-accent);"></i> Popular Live Radio`);
+          ? `<i class="bi bi-geo-alt-fill" style="color: var(--os-accent);"></i> ${esc(tr("Regional Live Radio"))}`
+          : `<i class="bi bi-broadcast" style="color: var(--os-accent);"></i> ${esc(tr("Popular Live Radio"))}`);
 
     const cur = this.playback?.state?.currentTrack;
     const isPlaying = this.playback?.state?.status === "playing" || this.playback?.state?.status === "loading";
@@ -96,7 +99,7 @@ export class MediaHomeView {
     const continueWatchingHtml = continueWatching.length > 0 ? `
       <section class="media-section">
         <div class="media-section-header">
-          <h2 class="media-section-title"><i class="bi bi-play-circle-fill" style="color: #ec4899;"></i> Continue Watching</h2>
+          <h2 class="media-section-title"><i class="bi bi-play-circle-fill" style="color: #ec4899;"></i> ${esc(tr("Continue Watching"))}</h2>
         </div>
         <div class="media-card-grid media-grid-videos">
           ${continueWatching.map(v => `
@@ -109,8 +112,8 @@ export class MediaHomeView {
                 </button>
               </div>
               <div class="media-card-body">
-                <div class="media-card-title media-truncate">${esc(v.title)}</div>
-                <div class="media-card-subtitle">${Number(v.progressPercent) || 0}% watched</div>
+                <div class="media-card-title media-truncate" data-i18n-skip>${esc(v.title)}</div>
+                <div class="media-card-subtitle">${esc(tr("{percent}% watched", { percent: Number(v.progressPercent) || 0 }))}</div>
               </div>
             </div>
           `).join("")}
@@ -136,8 +139,8 @@ export class MediaHomeView {
                 </button>
               </div>
               <div class="media-card-body">
-                <div class="media-card-title media-truncate">${esc(st.name)}</div>
-                <div class="media-card-subtitle media-truncate">${esc(st.country || "Live Stream")} • ${esc(st.codec || "MP3")}</div>
+                <div class="media-card-title media-truncate" data-i18n-skip>${esc(st.name)}</div>
+                <div class="media-card-subtitle media-truncate">${esc(st.country || tr("Live Stream"))} • ${esc(st.codec || "MP3")}</div>
               </div>
             </div>
             `;
@@ -149,7 +152,7 @@ export class MediaHomeView {
     const albumsHtml = recentAlbums.length > 0 ? `
       <section class="media-section">
         <div class="media-section-header">
-          <h2 class="media-section-title"><i class="bi bi-disc-fill" style="color: #06b6d4;"></i> Recent Albums</h2>
+          <h2 class="media-section-title"><i class="bi bi-disc-fill" style="color: #06b6d4;"></i> ${esc(tr("Recent Albums"))}</h2>
           <button type="button" class="media-btn-link media-link-music" data-i18n="View Music Library &rarr;">View Music Library &rarr;</button>
         </div>
         <div class="media-card-grid media-grid-albums">
@@ -162,8 +165,8 @@ export class MediaHomeView {
                 </button>
               </div>
               <div class="media-card-body">
-                <div class="media-card-title media-truncate">${esc(alb.album)}</div>
-                <div class="media-card-subtitle media-truncate">${esc(alb.artist || "Various Artists")}</div>
+                <div class="media-card-title media-truncate" ${nameMark(alb.album)}>${esc(displayAlbum(alb.album))}</div>
+                <div class="media-card-subtitle media-truncate" ${nameMark(alb.artist)}>${esc(!alb.artist || alb.artist === "Unknown Artist" ? tr("Various Artists") : alb.artist)}</div>
               </div>
             </div>
           `).join("")}
@@ -174,15 +177,15 @@ export class MediaHomeView {
     const quickListenHtml = recentSongs.length > 0 ? `
       <section class="media-section">
         <div class="media-section-header">
-          <h2 class="media-section-title"><i class="bi bi-music-note-list" style="color: var(--os-accent);"></i> Quick Listen</h2>
+          <h2 class="media-section-title"><i class="bi bi-music-note-list" style="color: var(--os-accent);"></i> ${esc(tr("Quick Listen"))}</h2>
         </div>
         <div class="media-quick-songs">
           ${recentSongs.slice(0, 5).map(s => `
-            <div class="media-song-row" data-path="${esc(s.file_path)}">
+            <div class="media-song-row" data-path="${esc(s.resource_path)}">
               <div class="media-song-thumb"><i class="bi bi-music-note"></i></div>
               <div class="media-song-info">
-                <div class="media-song-title media-truncate">${esc(s.title || s.filename)}</div>
-                <div class="media-song-artist media-truncate">${esc(displayArtist(s.artist))} • ${esc(s.album || "Single")}</div>
+                <div class="media-song-title media-truncate" data-i18n-skip>${esc(s.title)}</div>
+                <div class="media-song-artist media-truncate"><span ${nameMark(s.artist)}>${esc(displayArtist(s.artist))}</span> • <span ${nameMark(s.album)}>${esc(!s.album || s.album === "Unknown Album" ? tr("Single") : s.album)}</span></div>
               </div>
               <div class="media-song-duration">${this._formatDuration(s.duration)}</div>
             </div>
@@ -205,13 +208,13 @@ export class MediaHomeView {
     const genresHtml = `
       <section class="media-section">
         <div class="media-section-header">
-          <h2 class="media-section-title"><i class="bi bi-grid-3x3-gap-fill" style="color: var(--os-success);"></i> Explore by Genre & Mood</h2>
+          <h2 class="media-section-title"><i class="bi bi-grid-3x3-gap-fill" style="color: var(--os-success);"></i> ${esc(tr("Explore by Genre & Mood"))}</h2>
         </div>
         <div class="media-tags-cloud">
           ${GENRES.map(g => `
             <button type="button" class="media-tag-pill media-genre-pill" data-tag="${g.tag}">
               <i class="bi bi-${g.icon}"></i>
-              <span>${g.name}</span>
+              <span>${esc(tr(g.name))}</span>
             </button>
           `).join("")}
         </div>
@@ -224,23 +227,22 @@ export class MediaHomeView {
           <i class="bi bi-music-note-beamed media-hero-icon"></i>
           <div class="media-hero-content">
             <h1 class="media-hero-title" data-i18n="AppMageOS Media">AppMageOS Media</h1>
-            <p class="media-hero-desc">
-              High-fidelity local music and video playback, network streaming, and instant access to thousands of live worldwide radio stations.
-            </p>
+            <p class="media-hero-desc">${esc(tr("High-fidelity local music and video playback, network streaming, and instant access to thousands of live worldwide radio stations."))}</p>
             <div class="media-hero-actions">
               <button type="button" class="media-btn media-btn-primary media-btn-scan">
-                <i class="bi bi-arrow-repeat"></i> Scan Music & Videos
+                <i class="bi bi-arrow-repeat"></i> ${esc(tr("Scan Music & Videos"))}
               </button>
               <button type="button" class="media-btn media-btn-ghost media-link-radio">
-                <i class="bi bi-broadcast"></i> Explore Radio Directory
+                <i class="bi bi-broadcast"></i> ${esc(tr("Explore Radio Directory"))}
               </button>
               <button type="button" class="media-btn media-btn-ghost media-btn-open-url">
-                <i class="bi bi-link-45deg"></i> Open URL Stream
+                <i class="bi bi-link-45deg"></i> ${esc(tr("Open URL Stream"))}
               </button>
             </div>
           </div>
         </div>
 
+        ${this.loadError ? /* html-ok: fixed texts, escaped there */ listProblemHtml() : ""}
         ${continueWatchingHtml}
         ${radioHtml}
         ${genresHtml}
@@ -278,10 +280,11 @@ export class MediaHomeView {
     });
 
     this.element.querySelectorAll(".media-album-card").forEach(card => {
-      card.addEventListener("click", () => {
+      card.addEventListener("click", (e) => {
         const album = card.getAttribute("data-album");
         const artist = card.getAttribute("data-artist");
-        this.controller.showAlbumDetail(album, artist);
+        if (e.target.closest(".media-play-overlay-btn")) { void this._playAlbum(album, artist); return; }
+        this.controller.viewAlbum(album, artist);
       });
     });
 
@@ -295,7 +298,7 @@ export class MediaHomeView {
     this.element.querySelectorAll(".media-genre-pill").forEach(pill => {
       pill.addEventListener("click", () => {
         const tag = pill.getAttribute("data-tag");
-        this.controller.navigateToTab("radio", { tag });
+        this.controller.viewStationsOf(tag);
       });
     });
 
@@ -312,12 +315,21 @@ export class MediaHomeView {
     });
 
     this.element.querySelector(".media-btn-scan")?.addEventListener("click", () => {
-      this.controller.scanLibrary();
+      this.controller.scanLibrary().catch((error) => this.log.warn("The library could not be scanned", { error: error?.message }));
     });
+
+    this.element.querySelector(".media-btn-view-retry")?.addEventListener("click", () => { void this.loadData(); });
 
     this.element.querySelector(".media-btn-open-url")?.addEventListener("click", () => {
       this.controller.openNetworkUrlModal();
     });
+  }
+
+  async _playAlbum(album, artist) {
+    try {
+      const songs = await readAllMedia((method, input) => this.appClient.rpc(method, input), "MediaRpc.getSongs", songsOf("album", album, artist));
+      if (songs.length > 0) await this.playback.playQueue(songs, 0);
+    } catch (error) { this.log.warn("The album could not be loaded for playing", { error: error?.message }); }
   }
 
   _formatDuration(seconds) {

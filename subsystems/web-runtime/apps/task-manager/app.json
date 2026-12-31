@@ -2,6 +2,12 @@
   "schemaVersion": 1, "id": "org.appmage.TaskManager", "kind": "app",
   "name": "Resources", "icon": "appmage-taskmanager", "category": "System",
   "aliases": ["task manager", "taskmgr", "top", "htop", "process", "processes", "system monitor", "activity monitor"],
+  "searchWords": {
+    "es": ["administrador de tareas", "monitor del sistema", "procesos", "memoria", "rendimiento"],
+    "ar": ["مدير المهام", "مراقب النظام", "العمليات", "الذاكرة", "الأداء"],
+    "ta": ["பணி மேலாளர்", "கணினி கண்காணிப்பு", "செயல்முறைகள்", "நினைவகம்"],
+    "hi": ["कार्य प्रबंधक", "टास्क मैनेजर", "सिस्टम मॉनिटर", "प्रक्रियाएँ", "मेमोरी"]
+  },
   "pinned": false,
   "launch": {"mode": "component", "route": "/task-manager", "layout": "src/client/task-manager-layout.js",
     "component": {"module": "src/client/components/OsTaskManagerApp.js", "export": "OsTaskManagerApp"},

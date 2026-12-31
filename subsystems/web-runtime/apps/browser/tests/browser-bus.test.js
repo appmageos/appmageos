@@ -101,7 +101,7 @@ test("native browser keeps the measured header and page in one flow and destroys
   assert.doesNotMatch(source, /top_spacer|chrome_height_spacer|root\.add_overlay\(chrome_webview\)/);
   assert.match(source, /root\.connect_destroy/);
   assert.match(source, /webview\.terminate_web_process\(\)/);
-  assert.match(source, /connect_close_request/);
+  assert.match(source, /install_webview_close_teardown\(window, chrome_webview, Some\(end_pages\)\)/);
   assert.match(source, /terminate_browser_tabs/);
   const supervisor = readSource("../../shell/src/supervisor.rs");
   assert.match(supervisor, /install_webview_close_teardown/);
@@ -175,7 +175,7 @@ test("native close detaches content from the GTK stack before dropping the windo
   assert.match(source, /let popup_handler = content_wv\.connect_local\("create"/);
   assert.match(source, /tab\.webview\.disconnect\(tab\.popup_handler\)/);
   assert.match(source, /native_bridge::register\(chrome_cm, "browser", &[^\n]*, move \|raw_str\| \{\s*if state_clone\.is_closing\.get\(\) \{ return; \}/);
-  assert.match(source, /GtkWindowExt::set_focus\(win, None::<&gtk4::Widget>\)/);
+  assert.match(source, /GtkWindowExt::set_focus\(&win, None::<&gtk4::Widget>\)/);
 });
 
 test("the last native tab releases its session without waiting for GTK destruction", () => {

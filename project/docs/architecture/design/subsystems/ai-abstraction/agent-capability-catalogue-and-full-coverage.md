@@ -6,10 +6,10 @@ description: "How the Assistant reaches everything a person can do in AppMageOS:
 guide: architecture
 version: 0.2.0
 created: 2026-12-04T20:42:45.094Z
-updated: 2026-12-05T00:00:00.000Z
+updated: 2026-12-25T00:00:00.000Z
 tags: [assistant, agents, catalogue, coverage, contracts]
 links: [architecture/design/subsystems/ai-abstraction/voice-workers-and-shortcuts, architecture/design/subsystems/ai-abstraction/assistant-tool-engine, architecture/design/subsystems/web-runtime/app-spec]
-last_updated: 2026-12-12
+last_updated: 2026-12-25
 maturity: preview
 ---
 # Agent capability catalogue and full coverage
@@ -75,6 +75,9 @@ The other fields, each only when needed:
 
 App commands (`command({...})`) take the same `intents`, `evidence`, `everyday` and `agent` fields, and must declare `risk` (`read`, `local-write`, `outward`, `destructive` or `privileged`; the generator refuses a command without it, app-spec §11.3). `ComponentCapabilities` checks their form.
 
+States that say what they hold (`private`, `returns`) become entries of their own, source `app-state`; the others are
+counted in `coverage.statesNotListed` ([app specification](../web-runtime/app-spec.md) §11.3.3).
+
 ### 3.2 What the generator works out by itself
 
 - **Risk** from the method's verb (`set` → local change). It is **privileged** when the code asks for root: `appmage-rootctl`, `Root1`, polkit or `verifyElevationToken`. Calls are followed one level into services. Today they aren't: `FirewallRpc.apply` asks for root inside `FirewallService` but is marked local change.
@@ -90,6 +93,71 @@ App commands (`command({...})`) take the same `intents`, `evidence`, `everyday` 
 - **Settings keys** come from one schema, `system-ui-server/src/server/helpers/os-config/settings-schema.json`. Each group lists the keys a person changes (type, range, choices, intents) and the keys that are `internal` (changed only through their own action, e.g. the theme id). The generator emits one entry per key, `setting:<group>.<key>` (local change, everyday, verified). Running it calls `OSConfigurationRpc.setSetting {group, key, value}`, which refuses unknown keys, internal keys and bad values, saves one key and reads it back. The build fails when the schema and the defaults drift apart (a key in the defaults that the schema neither lists nor marks internal).
 - **Declared risk for app commands:** a command may say `risk: "outward" | "destructive" | "privileged"` (e.g. clicking a button on a web page can send something). The catalogue takes the higher of this and the risk inferred from the name. `everyday` is only allowed with a local change.
 - **Settings that a layout overrides:** the panel follows its layout preset, so a flat `panel.position` is ignored. Such things get their own action that changes what is drawn (`OSConfigurationRpc.setPanel`; it turns the current preset into a custom layout first), not a setting entry.
+
+### 3.2b One action, one question
+
+The same action can often be reached as an os command, an app command and an RPC method. All of them carry the same
+risk and the same marks (`everyday`, `runsCode`, `sensitive`), so that the person is asked the same whichever way it is
+reached. The generator follows each command to the RPC methods it ends in (`scripts/lib/same-action.mjs`) and fails when:
+
+- a command is less strict than a method it reaches;
+- a command ends in one change only, and that method is less strict than the command.
+
+A difference that is right gets its reason where the command is defined, never in a list elsewhere:
+`sameAction: { "ChatRpc.saveDraft": "Only puts the text in the box; the person sends it." }`. A reason for a method that no
+longer differs fails too.
+
+An os command's entry shows the highest of its own risk and that of the methods its spec names. A method that installs
+software or trusts a source of it declares `risk: "outward"` or higher, and so asks in every profile.
+A command that ends in one of the engine's tools has the class of the action it names (`manage_triggers` with
+`list` is a read, with `create` it isn't), or of the tool's worst action when the code doesn't name one. The
+classes stand in `TOOL_RISK` (`scripts/lib/agent-catalogue.mjs`); the build fails for a tool or an action that
+is missing there.
+
+### 3.2c A class that depends on the input
+
+Some operations lose what the person had only with certain inputs: a copy that replaces a file, a tab closed without
+saving. Their risk is the one of the ordinary case, and `loses` (on `@rpcMethod` and `command`) says with which inputs
+something is lost:
+
+| `loses` | Something is lost when |
+|---|---|
+| `{ onConflict: "replace" }` | the input has this value |
+| `{ asCopy: false }` | the input is false or left out |
+| `{ replaces: "filePath", createOnly: false }` | the file this input names is there and not empty, and the other inputs match |
+
+Such a call counts as `destructive`: the person is asked in every profile. Writing a new file is not affected. An operation
+whose old content can be brought back (an undo step, the Trash) has nothing to declare. The generator fails when an
+operation takes `onConflict`, `replace`, `overwrite` or `discardChanges` and doesn't say when it loses something.
+
+The question is about the file that is there when it is decided. Right before the call runs the file is looked at again:
+when it changed, appeared or is another one, nothing is written and the person is asked again.
+
+**An open document is held the same way.** A command that can lose or replace a document's unsaved work takes
+`document: DOCUMENT_SCHEMA` (`{ tabId, name, version }`, from `@appmage/app-sdk`). The app's state gives it for every tab
+with `documentReference(app, tab)`, the question shows it, and `requireDocument(app, document)` returns the tab when the
+command runs: a document that was closed, renamed, edited or given another file since then is `STALE_TARGET` and nothing
+is done. For a person's question an app calls `this.askAboutDocument(tab, ask)`: it returns the answer, or `null` when the
+document changed meanwhile, and the person has been told. The shared "Save changes?" asks once more about work that was
+changed while it was open; that second answer counts, so a file that keeps changing never holds a window. An app whose work is not in `tab.content` answers `documentMark(tab)` with a counter of its
+edits. `tests/document-question.test.js` changes the tab, the text and the file while a question is open.
+`scripts/check-losing-commands.mjs` (build, `just sync`) fails on a new app command that can discard or replace work and
+takes no `document`. The commands from before this rule are in `scripts/losing-commands.json` with their reasons; that
+list only gets shorter.
+
+The Assistant's own `write_file` and `edit_file` follow the same rule, with one yes for a task and a folder: the project
+the file belongs to (the nearest folder with `.git`) with its subfolders, else the files directly in its folder. The card
+says so. Files directly in the home folder and hidden files are asked about one by one. What the Assistant wrote itself in
+this task, and nobody changed since, needs no question. A rule the person made for a folder is a yes; the ones a built-in
+profile ships are not. Claude Code and Codex go by the same rule, and by the same yes: one for a
+task and a folder. Their task is one turn (longer only while a background job of the
+Assistant runs in the same conversation); a question still open when the turn ends is taken back. They start only where the person's own rules allow changing files and running
+commands.
+
+The other way round, an operation that is `outward` can stay on this computer with some inputs. `localWhen` says with
+which: `{ allowed: false }` (given as false), `{ muted: true }` (given as true) or `{ lan: "not on" }` (false or left out).
+Such a call asks no question. The
+generator accepts it only on an `outward` operation and only for yes/no inputs.
 
 ### 3.3 The existing automation action registry
 
@@ -144,6 +212,41 @@ Syncing one app (`just sync app <id>`) replaces that app's part of the installed
 
 Removed: `scripts/generate-agent-contracts.mjs`, the `just agent-contracts` recipe, the five shard files and their digest manifest, the Assistant's `ContractRetriever` (the second, embedding-based index), `os_discover`'s `contract_search`, `contract_get`, `app_list` and `app_get`, the `contracts` command pack, and the per-turn ("turn") lookup mode (that setting now means "stored"). `os_discover` keeps facts, guides and live UI targets. `AiAgentRpc.searchOperations` now runs the catalogue search.
 
+### 4.2 A new command arrives complete
+
+Every command that is new since the last release, an app command or an os-cfg command, is
+described in the app's guide, is found by at least one everyday request, has a test, and
+stands in the changelog. `just agent-catalogue --check` compares with the last release and
+fails with one line for each missing part, saying what to add and where. There is no list of
+exceptions; a command that only a person may use says so in its own metadata and is hidden.
+
+| Part | What the check looks at |
+| --- | --- |
+| Guide | The section named in the table exists, and one paragraph, list item or table row of it has two of the words that a person says for the command. Words scattered over the section don't count. The check can't judge whether the text is good. It describes the ability for people; commands and their inputs stay in the catalogue. |
+| Everyday request | Each sentence in the table finds the command among the four entries the Assistant is shown. This also holds for commands of earlier releases that keep a row. Every command, new or released, is also found by each of its own example sentences (`intents`). |
+| Test | A test names the command's id or its os-cfg words, or, in the app's own tests, runs the field it is declared in. The table itself doesn't count. |
+| Changelog | The words given in the table stand in `CHANGELOG.md` above the last release: under `[Unreleased]`, or under the new number while a release is built. |
+
+- The most ordinary requests ("shut down the computer", "make a folder") stand in
+  `scripts/test/ordinary-requests.json` with the entry that does each. That entry must come
+  first. A second list names what must never come first, for requests that ask for something
+  smaller than an action that ends or takes away ("turn off the computer screen"). A request
+  that found the wrong command gets a row in one of the two. Sentences that an installed app
+  wrote itself never come before a command of ours that the request says, unless it names that app.
+- The table is `scripts/test/new-commands.json`, one row for each command. It holds only
+  what the code can't say: the sentences, the section and the changelog words.
+- `project/agent-contracts/released-commands.json` lists the commands of the last release,
+  written from its tag by `node scripts/generate-agent-catalogue.mjs --released <tag>`, right
+  after the release ([release-engineering.md](../../../specs/release-engineering.md) §9).
+  Where the tag is present, the check also compares the list with it.
+- A renamed command counts as new.
+- New words for one command can take a request away from its neighbour. Such requests, with the
+  entry that must come first, stand in `tests/agent-catalogue-runtime.test.js`. An entry that
+  deletes something, or needs an administrator, is the best fit only for a request that says so.
+- Methods (RPCs) are not covered by the check: agents reach most of them through a command.
+  Those that a person notices get a sentence in the same test.
+- What the check can't judge is whether the section is good and the test strong. A reviewer does.
+
 ## 5. The catalogue
 
 ```json
@@ -179,6 +282,8 @@ Removed: `scripts/generate-agent-contracts.mjs`, the `just agent-contracts` reci
   asks the VM engines for live state; state comes from the Machines commands.
 - Every turn, a message that names one of those things ("stop testvm") also carries a
   `[Named here]` line with its id (at most 2, 300 ms cap), so no lookup call is needed.
+  `[Not searched yet]` names the sources that failed or were slower; `find` waits up to 2 seconds
+  and reports them as `notSearched`. Until they have answered, a thing is not "not there".
 - `caps` (§5.2a) lists a whole app or group.
 - **Vectors are not built.** They would only help wording that shares no words with the
   right entry. Decide from corpus measurement (how often `find` or `[May fit]` misses); if
@@ -278,6 +383,39 @@ The runner also flags a **false claim**: a reply that says it was done while the
 Runner features: `keep` (snapshot and restore settings groups); setup kinds `settings` (patch), `tree` (files in a sandbox folder under `~/Documents/AppMageTest`), `remove` and `browse` (Browser on a local test site); checks `expect`, `find`, `changed: true` (differs from before the request), matchers (`key!`, `key>`, `key<`, `key~`), `replyFrom` (the reply must contain a live value; whole numbers may be said as words) and UI reads (`app.state.read`, `browser.page.read`).
 
 **Only what changed runs.** `just assistant-task-corpus <instance> <uid> <corpus> <pin> @changed` runs a task when it is new, failed last time, or its fingerprint changed: the task, the model, the core Assistant files, and the catalogue entries it used last time with their source files (`scripts/test/assistant-corpus-select.py`). `@all` runs everything; an id prefix runs those tasks.
+
+### 7.1.1 Each app's own requests
+
+An app's live script runs its commands itself. That does not show that the Assistant finds them, or
+that the person is asked. So each app keeps up to three requests in ordinary words in its
+`tests/assistant-requests.json`: one that only reads (`answer`), one that changes something harmless
+(`done`) and one that must ask first (`asks`). A kind an app can't have is named with its reason in
+`without`.
+
+`just assistant-app-requests <instance> <app|all>` types them to the Assistant on an instance
+where somebody is signed in, each once, and prints one table row per app and the cost. It uses only
+app commands and RPCs, so it runs on an installed release image too. It doesn't start while one of the
+tested apps is open, because it closes them between requests. A request passes when:
+- the step named in `command` ran, or was asked about;
+- the state (`check`) or the answer (`reply`) is right;
+- a harmless change asked nothing;
+- for `asks`: a question came, the state was untouched while it was open, and still is after it was declined.
+
+The question's look on the screen is shown by the Assistant app's own live script, not here.
+
+**One request for every job.** `jobs` in the same file has ordinary words for each job of the app's
+`qualification.json`, or a reason (`why`) for not asking it on a shared computer.
+`just assistant-app-requests <instance> <app> - jobs` asks them (`jobs=<id>,<id>` only these).
+`scripts/test/assistant-request-results.mjs` judges each from the steps that ran and the questions
+that came, and keeps it as level 3 of `just app-status`: right, missed, not asked (done without the
+question a person has to answer) or wrong (something else was changed). The last two are never
+acceptable. `check` says besides which state has to be there afterwards, `also` which other steps do
+the same job. `--again` judges a kept run once more without the Assistant.
+
+A job may need an account, a machine or a video. Then the app brings
+`tests/live/stand-in.live.mjs`: it makes them on this computer only (a mail server, a messenger, a
+telephone exchange, test cameras), holds them while the requests run and removes them at the end. A
+request's setup asks it for a situation with `{"standIn": "ring"}`.
 
 ### 7.2 The core slice
 

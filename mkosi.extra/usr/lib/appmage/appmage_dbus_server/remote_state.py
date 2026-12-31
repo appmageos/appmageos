@@ -5,6 +5,8 @@ their sockets and logs beside it: the folder is root's, its group is the session
 bit keeps every file with the one who made it. Used by Root1, appmage-remote-login-session.py and, as a
 program, by appmage-remote-sessionctl.
 """
+import contextlib
+import fcntl
 import json
 import os
 import pathlib
@@ -29,6 +31,14 @@ SEAT = "seat0"
 LOGIN_ACCOUNTS = ("greeter", "appmage-agent")  # they show the login screen; nobody is signed in as them
 SOMEONE_ELSE = 4  # exit status of `share` and `watch`
 WAITS = 5  # exit status of `share`
+
+
+LOCK_SECONDS = 15
+LOCKS = ".locks"  # beside the sessions; no session can have that name
+
+
+class Busy(TimeoutError):
+    """Another program of this computer still works on the session."""
 
 
 class NotShared(Exception):
@@ -86,6 +96,8 @@ def prepare(directory, gid):
         os.fchmod(fd, 0o711)
     finally:
         os.close(fd)
+    # Before any unit of the session starts: appmage-remote-input@.service may write only what is there by then.
+    (directory.parent / LOCKS).mkdir(mode=0o700, exist_ok=True)
     try:
         directory.mkdir(mode=0o700)
     except FileExistsError:
@@ -96,6 +108,46 @@ def prepare(directory, gid):
         os.fchmod(fd, 0o1770)
     finally:
         os.close(fd)
+
+
+@contextlib.contextmanager
+def locked(directory, what="descriptor", seconds=LOCK_SECONDS):
+    """One at a time, between all programs of root. Whoever changes the descriptor reads, changes and writes it inside this:
+    otherwise the later write brings back what the other one had changed. Not nested for the same `what`.
+
+    The lock is in a folder for root only: a file in the session's own folder could be held by its account."""
+    directory = pathlib.Path(directory)
+    folder = directory.parent / LOCKS
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(folder / f"{directory.name}.{what}", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Busy("The remote session is busy") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def changing(directory):
+    """The descriptor to change in place; written at the end, not when something was raised."""
+    with locked(directory):
+        descriptor = read(directory)
+        yield descriptor
+        write(directory, descriptor)
+
+
+def remove(directory):
+    """End of a session, or of one that a newer one replaces: nobody is writing its descriptor meanwhile."""
+    with locked(directory):
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def read(directory):
@@ -182,6 +234,11 @@ def people_signed_in():
     return {int(item["uid"]) for item in _people(timeout=1)}
 
 
+def sessions_of(uid):
+    """logind's names for that person's open sessions."""
+    return [str(item["session"]) for item in _people(timeout=1) if int(item["uid"]) == int(uid)]
+
+
 def wayland_display(uid):
     """The account's desktop: the lowest wayland-N. Higher ones are private headless compositors."""
     runtime = RUN_USER / str(int(uid))
@@ -223,14 +280,15 @@ def share(directory):
 
     A session that may show the login screen (`awaitsYes`) doesn't go on to the desktop of the person who signs in
     before the machine agent has their yes: until Root1's reconnect says so, it shows and controls nothing."""
-    descriptor = read(directory)
-    target = shared_screen(descriptor.get("sharedUser"), descriptor.get("allowLoginScreen") is True)
-    if target["username"] and descriptor.get("awaitsYes") is True:
-        raise WaitsForYes("This desktop waits for the yes of the person who signed in.")
-    if any(descriptor.get(key) != value for key, value in target.items()):
-        descriptor.update(target)
-        hand_over(directory, target["uid"], target["gid"], descriptor)
-    return descriptor
+    with locked(directory):
+        descriptor = read(directory)
+        target = shared_screen(descriptor.get("sharedUser"), descriptor.get("allowLoginScreen") is True)
+        if target["username"] and descriptor.get("awaitsYes") is True:
+            raise WaitsForYes("This desktop waits for the yes of the person who signed in.")
+        if any(descriptor.get(key) != value for key, value in target.items()):
+            descriptor.update(target)
+            hand_over(directory, target["uid"], target["gid"], descriptor)
+        return descriptor
 
 
 def watch(directory, interval=0.25):
@@ -262,7 +320,8 @@ def main(argv):
             watch(directory)
         elif action == "end":
             os.close(_folder(directory))
-            shutil.rmtree(directory)
+            with locked(directory):
+                shutil.rmtree(directory)
         else:
             raise SystemExit(main.__doc__)
     except NotShared as reason:

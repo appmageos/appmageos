@@ -3,8 +3,8 @@ title: "Running in a Virtual Machine"
 description: How to evaluate AppMageOS in a VM on Windows, macOS, or Linux.
 guide: user
 category: installation
-version: 0.3.0
-last_updated: 2026-12-19
+version: 0.4.0
+last_updated: 2026-12-29
 maturity: implemented
 ---
 
@@ -28,7 +28,7 @@ any other program.
 You'll need the raw `.img` file either way — see
 [Download & Verify](./download-and-verify.md) if you haven't
 downloaded and decompressed it yet. Give the virtual machine a disk of at
-least 40 GB if you plan to install AppMageOS inside it (0.2 needed 20 GB).
+least 40 GB if you plan to install AppMageOS inside it.
 
 ## VirtualBox (Windows, macOS, Linux)
 
@@ -42,7 +42,7 @@ least 40 GB if you plan to install AppMageOS inside it (0.2 needed 20 GB).
    (8 GB) if you plan to try the Android Box** — see
    [System Requirements](./system-requirements.md).
 5. **Hard disk**: choose **Use an existing virtual hard disk file**, click
-   the folder icon, and select your decompressed `AppMageOS-0.3.0-x86_64.img`
+   the folder icon, and select your decompressed `AppMageOS-0.4.0-x86_64.img`
    file directly — you do not need to create a new virtual disk.
 6. Click **Create**.
 7. Before starting it, select the new VM, click **Settings**:
@@ -52,8 +52,8 @@ least 40 GB if you plan to install AppMageOS inside it (0.2 needed 20 GB).
 8. Click **Start** to boot AppMageOS.
 
 > [!WARNING]
-> VirtualBox is a **secondary, community-tested target** for this Technical
-> Preview — QEMU/KVM is what AppMageOS is actually developed and verified
+> VirtualBox is a **secondary, community-tested target**.
+> QEMU/KVM is what AppMageOS is actually developed and verified
 > against. VirtualBox should work fine for exploring the desktop and apps,
 > but if 3D acceleration isn't available, expect software-rendered graphics
 > (slower, but functional) rather than a hard failure.
@@ -79,7 +79,7 @@ qemu-system-x86_64 \
   -display default,show-cursor=on \
   -device virtio-net-pci,netdev=n1 \
   -netdev user,id=n1 \
-  -drive file=AppMageOS-0.3.0-x86_64.img,format=raw,if=virtio
+  -drive file=AppMageOS-0.4.0-x86_64.img,format=raw,if=virtio
 ```
 
 ### Key Parameters Explained
@@ -96,7 +96,7 @@ command line:
 
 1. Open **Virt-Manager** on your host system.
 2. Select **New Virtual Machine** → **Import existing disk image**.
-3. Browse and select `AppMageOS-0.3.0-x86_64.img`.
+3. Browse and select `AppMageOS-0.4.0-x86_64.img`.
 4. Set OS type to **Arch Linux** or **Generic Linux 2024**.
 5. Memory: **8192 MB** (or **4096 MB** for desktop-only), CPUs: **4**.
 6. Select **VirtIO** for Display Graphics, Storage, and Network Adapter.
@@ -104,7 +104,7 @@ command line:
 
 ## VMware
 
-VMware hasn't been tested with AppMageOS 0.3. It may
+VMware hasn't been tested with AppMageOS 0.4. It may
 work similarly to VirtualBox (import the raw `.img` as a disk), but treat it
 as unverified — use VirtualBox or QEMU/KVM if you want a target that's
 actually been checked.

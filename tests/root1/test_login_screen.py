@@ -107,7 +107,7 @@ class LoginScreen(unittest.TestCase):
         self.refused("NotAuthorized", self.ask, THEME, person)
 
     def test_only_known_values_are_saved(self):
-        for settings in ({"theme": "x"}, {"theme": 1}, {"defaultUser": "../a"}, {"defaultUser": "a\n"}, {"autologinEnabled": 1},
+        for settings in ({"theme": "x"}, {"theme": 1}, {"defaultUser": "../a"}, {"defaultUser": "a\n"}, {"autologinEnabled": 1}, {"lockScreenActions": "no"},
                          {"lastUser": "a"}, {"wallpaper": "a\nb"}, {"wallpaper": "a" * 3000}, {"wallpaperConfig": []}, {}, [], None):
             self.refused("InvalidArgument", self.ask, json.dumps({"settings": settings}))
         for background in ({"resolved": 1}, {"lastRotated": True}, {"lastRotated": -1}, {"path": "/etc"}, {}):

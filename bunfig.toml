@@ -1,0 +1,3 @@
+# A test never touches the person's own folders (scripts/lib/test-home.mjs).
+[test]
+preload = ["./scripts/lib/test-home-preload.mjs"]

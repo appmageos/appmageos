@@ -4,10 +4,18 @@ import { OsPhotosApp } from "../src/client/components/OsPhotosApp.js";
 import { PhotosModel, DEFAULT_ADJUSTMENTS, ADJUSTMENT_LIMITS } from "../src/client/PhotosModel.js";
 import { photosComponent, photoContract } from "./helpers/photos-component-fixture.js";
 import { UiController } from "../../system-ui-server/src/client/core/UiController.js";
+import { documentReference } from "@appmage/app-sdk";
 import fs from "node:fs";
 import { agentSourceSync } from "../../../../../scripts/lib/agent-catalogue-sources.mjs";
 
-test("all seventeen generated Photos schemas match the actual component", () => {
+/** One open tab, and what a command that loses its work asks for. */
+function oneTab(app) {
+  const tab = { id: "one", title: "one.png" };
+  Object.assign(app, { documentTabs: [tab], activeTabId: tab.id });
+  return documentReference(app, tab);
+}
+
+test("the generated Photos schemas match the actual component", () => {
   const app = photosComponent();
   app.initializeCapabilities();
   app.markCapabilitiesReady();
@@ -31,13 +39,13 @@ test("Real shared lifecycle registers once and disposes exact Photos capabilitie
   app.initializeCapabilities();
   app.markCapabilitiesReady();
   const registered = [...controller.commands.keys()];
-  assert.equal(registered.length, 16);
+  assert.equal(registered.length, 35);
   app.initializeCapabilities();
   assert.deepEqual([...controller.commands.keys()], registered, "managed initialization is idempotent");
   assert.throws(() => controller.registerCommand(controller.commands.get(registered[0])), /Duplicate agent command id/u);
   assert.deepEqual([...controller.commands.keys()], registered, "duplicate rejection preserves existing registration");
   const model = app.model;
-  assert.equal(model.listeners.size, 3);
+  assert.equal(model.listeners.size, 4);
   app.destroy();
   assert.equal(model.listeners.size, 0);
   assert.equal(controller.commands.size, 0);
@@ -97,8 +105,8 @@ function createPhotosApp() {
 // -----------------------------------------------------------------------------
 // 1. Capability Inventory & Schema Verification
 // -----------------------------------------------------------------------------
-test("Actual component describes all 14 commands and 3 states with strict schemas", () => {
-  const domain = new PhotosModel();
+test("Actual component describes all 33 commands and 6 states with strict schemas", () => {
+  const domain = new PhotosModel({ hasImage: true });
   const registry = photoContract(domain);
   const description = registry.describe();
 
@@ -107,15 +115,34 @@ test("Actual component describes all 14 commands and 3 states with strict schema
   assert.deepEqual(commandIds, [
     "photos.adjustment.set",
     "photos.adjustments.reset",
+    "photos.background.set",
     "photos.brush.set",
+    "photos.color.pick",
+    "photos.copy",
     "photos.crop.apply",
+    "photos.crop.select",
     "photos.export",
+    "photos.folder.close",
+    "photos.folder.open",
+    "photos.folder.select",
+    "photos.folder.show",
+    "photos.folder.trash",
+    "photos.open",
+    "photos.original.show",
+    "photos.paint.add",
     "photos.paint.clear",
+    "photos.picture.step",
+    "photos.print",
     "photos.redo",
     "photos.save",
     "photos.selection.cancel",
+    "photos.show-in-files",
+    "photos.slideshow.set",
+    "photos.tab.close",
     "photos.tool.set",
     "photos.transform",
+    "photos.trash",
+    "photos.trash.restore",
     "photos.undo",
     "photos.workspace.set",
     "photos.zoom.set"
@@ -124,8 +151,11 @@ test("Actual component describes all 14 commands and 3 states with strict schema
   const stateIds = description.states.map(s => s.id).sort();
   assert.deepEqual(stateIds, [
     "photos.adjustments",
+    "photos.folder",
     "photos.history",
-    "photos.state"
+    "photos.slideshow",
+    "photos.state",
+    "photos.tabs"
   ]);
 
   // Workspace schema
@@ -204,7 +234,7 @@ test("Photos states read synchronously and notify subscribers on changes", async
 // 3. Workspace Switching & Tool Selection
 // -----------------------------------------------------------------------------
 test("photos.workspace.set and photos.tool.set switch modes with verification", async () => {
-  const domain = new PhotosModel();
+  const domain = new PhotosModel({ hasImage: true });
   const registry = photoContract(domain);
 
   const wsOutcome = await registry.execute("photos.workspace.set", { workspace: "paint" });
@@ -230,7 +260,7 @@ test("photos.workspace.set and photos.tool.set switch modes with verification", 
 // 4. Zoom Modes & Custom Factors
 // -----------------------------------------------------------------------------
 test("photos.zoom.set handles fit, fill, actual, and custom bounded factors", async () => {
-  const domain = new PhotosModel();
+  const domain = new PhotosModel({ hasImage: true });
   const registry = photoContract(domain);
 
   await registry.execute("photos.zoom.set", { mode: "fill" });
@@ -258,7 +288,7 @@ test("photos.zoom.set handles fit, fill, actual, and custom bounded factors", as
 // 5. Transforms, Inversion, and History Stacking
 // -----------------------------------------------------------------------------
 test("Photos validation rejects without partial state changes and normalizes negative turns", () => {
-  const domain = new PhotosModel();
+  const domain = new PhotosModel({ hasImage: true });
   const before = domain.getState();
   assert.throws(() => domain.setZoom("custom", 100), /between 0.05 and 32/u);
   assert.deepEqual(domain.getState(), before, "invalid zoom cannot change mode");
@@ -269,7 +299,7 @@ test("Photos validation rejects without partial state changes and normalizes neg
 });
 
 test("photos.transform applies rotation and flips, creating undoable history", async () => {
-  const domain = new PhotosModel();
+  const domain = new PhotosModel({ hasImage: true });
   const registry = photoContract(domain);
 
   // Rotate right 90 degrees
@@ -278,15 +308,15 @@ test("photos.transform applies rotation and flips, creating undoable history", a
   assert.equal(domain.rotation, 90);
   assert.equal(domain.history.canUndo, true);
 
-  // Flip horizontal
+  // Flip horizontal: on a picture turned on its side that is the opened picture's other axis
   const flip = await registry.execute("photos.transform", { kind: "flipX" });
   assert.equal(flip.verification.passed, true);
-  assert.equal(domain.flipX, true);
+  assert.equal(domain.flipY, true);
 
   // Undo flip
   const undoOutcome = await registry.execute("photos.undo", {});
   assert.equal(undoOutcome.verification.passed, true);
-  assert.equal(domain.flipX, false);
+  assert.equal(domain.flipY, false);
   assert.equal(domain.rotation, 90);
 
   // Undo rotation
@@ -303,8 +333,8 @@ test("photos.transform applies rotation and flips, creating undoable history", a
 // 6. Non-Destructive Adjustments & Reset
 // -----------------------------------------------------------------------------
 test("photos.adjustment.set bounds values per property and photos.adjustments.reset restores defaults", async () => {
-  const domain = new PhotosModel();
-  const registry = photoContract(domain);
+  const domain = new PhotosModel({ hasImage: true });
+  const app = photosComponent(), registry = photoContract(domain, app), document = oneTab(app);
 
   // Set brightness to 150
   const adjOutcome = await registry.execute("photos.adjustment.set", {
@@ -340,7 +370,7 @@ test("photos.adjustment.set bounds values per property and photos.adjustments.re
   );
 
   // Reset adjustments
-  const resetOutcome = await registry.execute("photos.adjustments.reset", {});
+  const resetOutcome = await registry.execute("photos.adjustments.reset", { document });
   assert.equal(resetOutcome.verification.passed, true);
   assert.deepEqual(domain.adjustments, DEFAULT_ADJUSTMENTS);
 
@@ -354,17 +384,15 @@ test("photos.adjustment.set bounds values per property and photos.adjustments.re
 // 7. Brush Configuration
 // -----------------------------------------------------------------------------
 test("photos.brush.set configures colors and bounded stroke width", async () => {
-  const domain = new PhotosModel();
+  const domain = new PhotosModel({ hasImage: true });
   const registry = photoContract(domain);
 
   const brushOutcome = await registry.execute("photos.brush.set", {
     primaryColor: "#ff0000",
-    secondaryColor: "#00ff00",
     strokeWidth: 24
   });
   assert.equal(brushOutcome.verification.passed, true);
   assert.equal(domain.primaryColor, "#ff0000");
-  assert.equal(domain.secondaryColor, "#00ff00");
   assert.equal(domain.strokeWidth, 24);
 
   // Rejects stroke width < 1 or > 80
@@ -381,7 +409,7 @@ test("photos.brush.set configures colors and bounded stroke width", async () => 
 // -----------------------------------------------------------------------------
 // 8. Selection, Crop Lifecycle, and Transform Guard
 // -----------------------------------------------------------------------------
-test("photos.crop.apply requires valid selection and unrotated baseline", async () => {
+test("photos.crop.apply requires a valid selection", async () => {
   let cropApplied = false;
   const domain = new PhotosModel({
     dimensions: { width: 1000, height: 800 },
@@ -409,16 +437,10 @@ test("photos.crop.apply requires valid selection and unrotated baseline", async 
   domain.setSelection({ x: 100, y: 100, width: 400, height: 300 });
   assert.equal(registry.describe().commands.find(c => c.id === "photos.crop.apply").enabled, true);
 
-  // If rotation exists, crop is disabled until rotation is resolved
+  // A turned picture can be cropped too: the selection is on the picture itself
   domain.rotation = 90;
-  assert.equal(registry.describe().commands.find(c => c.id === "photos.crop.apply").enabled, false);
-  await assert.rejects(
-    registry.execute("photos.crop.apply", {}),
-    /Unavailable: photos.crop.apply/
-  );
+  assert.equal(registry.describe().commands.find(c => c.id === "photos.crop.apply").enabled, true);
 
-  // Reset rotation and apply crop
-  domain.rotation = 0;
   const cropOutcome = await registry.execute("photos.crop.apply", {});
   assert.equal(cropOutcome.verification.passed, true);
   assert.equal(cropApplied, true);
@@ -428,7 +450,7 @@ test("photos.crop.apply requires valid selection and unrotated baseline", async 
 });
 
 test("photos.selection.cancel clears active selection", async () => {
-  const domain = new PhotosModel();
+  const domain = new PhotosModel({ hasImage: true });
   const registry = photoContract(domain);
 
   domain.setSelection({ x: 50, y: 50, width: 200, height: 150 });
@@ -445,13 +467,14 @@ test("photos.selection.cancel clears active selection", async () => {
 test("photos.paint.clear dispatches to delegate and marks dirty", async () => {
   let cleared = false;
   const domain = new PhotosModel({
+    hasImage: true,
     delegate: {
       onClearPaint: () => { cleared = true; }
     }
   });
-  const registry = photoContract(domain);
+  const app = photosComponent(), registry = photoContract(domain, app), document = oneTab(app);
 
-  const outcome = await registry.execute("photos.paint.clear", {});
+  const outcome = await registry.execute("photos.paint.clear", { document });
   assert.equal(outcome.verification.passed, true);
   assert.equal(cleared, true);
   assert.equal(domain.isDirty, true);
@@ -657,7 +680,7 @@ test("OsPhotosApp.savePhoto and exportToFile enforce writeFileVerified hash proo
 // 11. UiController Integration
 // -----------------------------------------------------------------------------
 test("Photos connects to UiController with verified execution", async () => {
-  const domain = new PhotosModel();
+  const domain = new PhotosModel({ hasImage: true });
   const registry = photoContract(domain);
   const controller = Object.create(UiController.prototype);
   controller.commands = new Map();

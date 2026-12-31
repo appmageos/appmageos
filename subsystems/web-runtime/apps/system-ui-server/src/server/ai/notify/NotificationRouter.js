@@ -9,6 +9,11 @@
 //   return. While the screen is locked, desktop delivery is held (holdWhileLocked) and happens
 //   when they unlock, with one "what waited" summary (onReturn). Presence comes from the
 //   Assistant windows' reports and the session's lock/idle state (SessionPresenceSource).
+// - Started from a phone or browser (`deviceId`): that device comes first, also while the person's
+//   session is in use, and the desktop is the next channel. The computer's window being open on the
+//   conversation doesn't count as seen for it; coming to that window afterwards does. A device that
+//   shows the conversation counts as looking at it, whatever the computer's screen does.
+// - Leaving the desk (idle or locked) sends on at once what only the desktop has.
 // - Escalation: still open after the urgency's delay -> the next channel, and so on.
 // - Focus modes and quiet hours: only local channels (the desktop, which holds the toast itself)
 //   and no escalation, unless the item is urgent and urgent items may break through.
@@ -20,7 +25,7 @@
 //   withdrawn from every channel it reached.
 //
 // Channels implement { id, trusted, local, available?(presence), deliver(item), withdraw(item,
-// outcome) }. The desktop and device (MageLink phone/browser) channels exist; WhatsApp and calls plug in later.
+// outcome) }. A deliver that answers false reached nobody: the next channel gets the item at once. The desktop and device (MageLink phone/browser) channels exist; WhatsApp and calls plug in later.
 // Nothing here polls: presence changes and timers drive it, and routing an item is a few map
 // operations, so a turn that routes nothing pays nothing.
 
@@ -59,10 +64,10 @@ export function normalizeNotifySettings(input = {}) {
   };
 }
 
-/** Where the person is: which conversation each Assistant window shows, and the lock state. */
+/** Where the person is: which conversation each Assistant window or connected device shows, and the lock state. */
 export class Presence {
   constructor() {
-    this.viewers = new Map(); // viewerId -> { threadId, visible, focused }
+    this.viewers = new Map(); // viewerId -> { threadId, visible, focused, deviceId } (deviceId: a phone or browser, null: a window here)
     this.locked = false;
     this.idle = false;
     this.listeners = new Set();
@@ -72,9 +77,9 @@ export class Presence {
 
   _changed() { for (const fn of this.listeners) { try { fn(); } catch { /* a listener never breaks presence */ } } }
 
-  report(viewerId, { threadId = null, visible = false, focused = false } = {}) {
+  report(viewerId, { threadId = null, visible = false, focused = false, deviceId = null } = {}) {
     const id = String(viewerId);
-    const next = { threadId: threadId ? String(threadId) : null, visible: Boolean(visible), focused: Boolean(focused) };
+    const next = { threadId: threadId ? String(threadId) : null, visible: Boolean(visible), focused: Boolean(focused), deviceId: deviceId ? String(deviceId) : null };
     const prev = this.viewers.get(id);
     if (prev && prev.threadId === next.threadId && prev.visible === next.visible && prev.focused === next.focused) return false;
     if (!next.threadId || !next.visible) this.viewers.delete(id); else this.viewers.set(id, next);
@@ -103,9 +108,15 @@ export class Presence {
   /** Not at the desk: idle or locked. */
   away() { return this.locked || this.idle; }
 
-  isViewing(threadId) {
-    if (this.away() || !threadId) return false;
-    for (const viewer of this.viewers.values()) if (viewer.threadId === threadId && viewer.visible && viewer.focused) return true;
+  /** An Assistant window of this computer shows it, and the person is at the desk. */
+  isViewing(threadId) { return !this.away() && this._shownTo(threadId, (viewer) => !viewer.deviceId); }
+
+  /** A phone or browser shows it: any, or only `deviceId`. */
+  isViewingOnDevice(threadId, deviceId = null) { return this._shownTo(threadId, (viewer) => (deviceId ? viewer.deviceId === deviceId : Boolean(viewer.deviceId))); }
+
+  _shownTo(threadId, whose) {
+    if (!threadId) return false;
+    for (const viewer of this.viewers.values()) if (viewer.threadId === threadId && viewer.visible && viewer.focused && whose(viewer)) return true;
     return false;
   }
 }
@@ -126,6 +137,7 @@ export class NotificationRouter {
     this.clearTimer = clearTimer;
     this.onReturn = onReturn;
     this.wasLocked = presence.locked;
+    this.wasAway = presence.away();
     this.open = new Map(); // id -> { item, settings, order, delivered: string[], state, timer }
     this.presence.onChange(() => this._presenceChanged());
   }
@@ -136,7 +148,8 @@ export class NotificationRouter {
   }
 
   /**
-   * Routes one item: { id, kind, threadId, title, text, urgency: "normal"|"urgent", sensitive, data }.
+   * Routes one item: { id, kind, threadId, title, text, urgency: "normal"|"urgent", sensitive, data,
+   * deviceId?: the device whose turn it belongs to }.
    * @returns {Promise<{ routed: boolean, state: string, delivered: string[] }>}
    */
   async route(input) {
@@ -144,7 +157,7 @@ export class NotificationRouter {
     const existing = this.open.get(item.id);
     if (existing) return this._view(existing);
     const settings = normalizeNotifySettings(await this.settings());
-    const viewing = !item.channels && settings.skipWhileViewing && this.presence.isViewing(item.threadId);
+    const viewing = !item.channels && settings.skipWhileViewing && this._looking({ item, settings });
     // A result or message shown in the conversation they are looking at is seen: done.
     if (viewing && (item.kind === "result" || item.kind === "message")) {
       return { id: item.id, kind: item.kind, threadId: item.threadId, routed: false, state: "seen", delivered: [] };
@@ -187,6 +200,13 @@ export class NotificationRouter {
     }
   }
 
+  /** What this conversation still has waiting is withdrawn: its results and messages, or everything (`all`). */
+  async forget(threadId, { all = false } = {}) {
+    for (const { item } of [...this.open.values()]) {
+      if (item.threadId === threadId && (all || item.kind === "result" || item.kind === "message")) await this.close(item.id, { status: "interrupted" });
+    }
+  }
+
   list() { return [...this.open.values()].map((entry) => this._view(entry)); }
 
   _item(input) {
@@ -197,6 +217,7 @@ export class NotificationRouter {
       threadId: input.threadId ? String(input.threadId) : null,
       urgency: input.urgency === "urgent" ? "urgent" : "normal",
       sensitive: Boolean(input.sensitive),
+      deviceId: input.deviceId ? String(input.deviceId) : null,
       channels: Array.isArray(input.channels) && input.channels.length
         ? [...new Set(input.channels.map(String).filter((id) => CHANNEL_ID.test(id)))].slice(0, 8) : null,
     };
@@ -213,6 +234,18 @@ export class NotificationRouter {
     this.open.delete(id);
   }
 
+  /** The device in the person's hand shows this item. An approval it may not answer there still needs the computer. */
+  _onDevice({ item }) {
+    if (item.kind === "approval" && (item.request?.windowOnly || (item.sensitive && !this.channels.get("device")?.trusted))) return false;
+    return this.presence.isViewingOnDevice(item.threadId, item.deviceId);
+  }
+
+  /** The person looks at the conversation of this item: on a device, or here when it isn't on its way to a device. */
+  _looking(entry) {
+    if (this._onDevice(entry)) return true;
+    return this.presence.isViewing(entry.item.threadId) && !(entry.item.deviceId && this._order(entry).channels.some((channel) => !channel.local));
+  }
+
   /** The channels this item may use now, in the order presence and the settings give. */
   _order(entry) {
     const { item, settings } = entry;
@@ -222,11 +255,13 @@ export class NotificationRouter {
       .filter((channel) => channel
         && !(item.kind === "approval" && item.sensitive && !channel.trusted)
         && !(quiet && !channel.local)
-        // Asked for by name: tried even when the last delivery found nobody (a phone may have joined since).
-        && (item.channels || channel.available?.(this.presence) !== false));
-    // Away from the desk: the first channel that reaches them elsewhere; the desktop keeps it
+        // A device that already shows it needs no push, also when only the computer may answer it.
+        && !(channel.id === "device" && !item.channels && settings.skipWhileViewing && this.presence.isViewingOnDevice(item.threadId, item.deviceId))
+        // Asked for by name, or the device that asked: tried even when the last delivery found nobody (a phone may have joined since).
+        && (item.channels || (item.deviceId && channel.id === "device") || channel.available?.(this.presence) !== false));
+    // Away from the desk, or asked from a device: the first channel that reaches them elsewhere; the desktop keeps it
     // for their return.
-    if (this.presence.away() && !item.channels) usable.sort((a, b) => Number(Boolean(a.local)) - Number(Boolean(b.local)));
+    if ((this.presence.away() || item.deviceId) && !item.channels) usable.sort((a, b) => Number(Boolean(a.local)) - Number(Boolean(b.local)));
     return { channels: usable, quiet };
   }
 
@@ -245,11 +280,13 @@ export class NotificationRouter {
     }
     entry.delivered.push(next.id);
     entry.state = "delivered";
-    try { await next.deliver(structuredClone(entry.item)); } catch (error) {
+    let reached;
+    try { reached = await next.deliver(structuredClone(entry.item)); } catch (error) {
       this.log?.warn?.("NotificationRouter: deliver failed", { channel: next.id, id: entry.item.id, error: error?.message });
     }
+    if (reached === false && !entry.timer) return this._deliverNext(entry); // nobody there: no reason to wait
     const more = channels.some((channel) => !entry.delivered.includes(channel.id));
-    if (more && !quiet && this.open.has(entry.item.id)) {
+    if (more && !quiet && !entry.timer && this.open.has(entry.item.id)) {
       const delayMs = entry.settings.escalateAfterSec[entry.item.urgency] * 1000;
       entry.timer = this.setTimer(() => {
         entry.timer = null;
@@ -276,12 +313,25 @@ export class NotificationRouter {
     return waited;
   }
 
+  /** The person left the desk: what only the desktop has goes to where they are now, not after the old delay. */
+  _sendOn() {
+    for (const entry of [...this.open.values()]) {
+      if (entry.state !== "delivered" || entry.item.channels || entry.delivered.some((id) => !this.channels.get(id)?.local)) continue;
+      if (this._onDevice(entry) || !this._order(entry).channels.some((channel) => !channel.local)) continue;
+      if (entry.timer) { this.clearTimer(entry.timer); entry.timer = null; }
+      this._deliverNext(entry).catch((error) => this.log?.warn?.("NotificationRouter: sending on failed", { id: entry.item.id, error: error?.message }));
+    }
+  }
+
   _presenceChanged() {
     const unlocked = this.wasLocked && !this.presence.locked;
     this.wasLocked = this.presence.locked;
     if (unlocked) this._deliverHeld().catch((error) => this.log?.warn?.("NotificationRouter: delivery after unlock failed", { error: error?.message }));
+    const left = !this.wasAway && this.presence.away();
+    this.wasAway = this.presence.away();
+    if (left) this._sendOn();
     for (const entry of this.open.values()) {
-      if (entry.state !== "in-app" || this.presence.isViewing(entry.item.threadId)) continue;
+      if (entry.state !== "in-app" || this._looking(entry)) continue;
       entry.state = "pending";
       this._deliverNext(entry).catch((error) => this.log?.warn?.("NotificationRouter: delivery after leaving failed", { id: entry.item.id, error: error?.message }));
     }

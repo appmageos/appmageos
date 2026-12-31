@@ -145,7 +145,9 @@ test("Box sessions use a server-resolved argument vector and never restore as a 
   service.spawnPtyHelper = config => {
     assert.equal(config.env.CONTAINERS_STORAGE_CONF, undefined);
     assert.equal(config.shell, "/usr/bin/podman");
-    assert.deepEqual(config.argv, argv);
+    // the one addition is the mark that finds this terminal's programs (terminal-running-programs.test.js)
+    assert.match(config.argv[2], /^--env=APPMAGE_TERMINAL=[0-9a-f-]{36}$/u);
+    assert.deepEqual(config.argv.toSpliced(2, 1), argv);
     return spawn(config);
   };
   assert.equal((await service.createSession(USER, "s", { box })).boxId, box.id);
@@ -177,4 +179,21 @@ test("Terminal must attach the requested Box tab exactly once before reporting l
   registry.launchApp = async () => { throw new Error("window unavailable"); };
   await assert.rejects(service.openBoxTab(id), /window unavailable/);
   assert.equal(service.boxLaunches.size, 0);
+}));
+
+test("the text size of each profile is saved beside the other settings, also when two windows save at once", async () => withHome(async (home, service) => {
+  delete service.getSettings;
+  const user = { ...USER };
+  assert.deepEqual((await service.getSettings(user)).textZoom, {});
+  await Promise.all([
+    service.saveSettings(user, { textZoom: { profile: "default", steps: 3 } }),
+    service.saveSettings(user, { textZoom: { profile: "work", steps: -2 } }),
+    service.saveSettings(user, { renderer: "dom" })
+  ]);
+  const settings = await service.getSettings(user);
+  assert.deepEqual([settings.textZoom, settings.renderer, settings.fontSize], [{ default: 3, work: -2 }, "dom", 13]);
+  await service.saveSettings(user, { textZoom: { profile: "default", steps: 0 } });
+  assert.deepEqual((await service.getSettings(user)).textZoom, { work: -2 }, "the normal size needs no entry");
+  await fs.promises.writeFile(service.settingsPath(user), JSON.stringify({ textZoom: { a: "x", b: 1000, c: 1 }, renderer: "dom" }));
+  assert.deepEqual((await service.getSettings(user)).textZoom, { c: 1 });
 }));

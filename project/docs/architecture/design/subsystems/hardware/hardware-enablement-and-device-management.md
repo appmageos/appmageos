@@ -5,7 +5,7 @@ date: 2026-06-29
 description: Technical preview documentation for Hardware Enablement and Device Management.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-23
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -135,6 +135,22 @@ hard-coding a host per invocation:
 just instance create --name my-device --type hardware --host 192.0.2.20 --user root
 just run --instance my-device -- "systemctl status iwd"
 ```
+
+## Smart cards and signing keys
+
+- **Packages:** `ccid` (the driver for USB readers and for keys with a card in them) and `opensc` (the PKCS#11 module
+  `/usr/lib/opensc-pkcs11.so` and tools such as `opensc-tool -l`). Its tray program is removed from the image.
+- **Runs only when needed:** `62-appmage-smart-cards.rules` starts `pcscd.socket` when a reader is connected, also when it
+  is there at the start. The service itself starts when a program asks for it and ends when nobody has used it for a while.
+  Without a reader there is neither. A few old readers without the USB class for smart cards don't start it; for them,
+  `systemctl start pcscd.socket`.
+- **Who reaches it:** the device belongs to the service's own account. For each program the service asks polkit; its policy
+  allows the person at the screen and refuses everybody else: other accounts, SSH and remote desktop. No rule of ours
+  may change that (`tests/test_smart_cards.py`).
+- **GnuPG** uses the same service (`/etc/gnupg/scdaemon.conf`) instead of taking the USB device for itself. It still uses
+  a card alone while it has it open, and others wait; `gpgconf --kill scdaemon` gives it back. Its shared mode
+  (`pcsc-shared`) is off, because its manual calls it dangerous.
+- **Not included:** Boxes, installed apps and the Assistant's sandbox don't see the service. Passkeys (FIDO) don't use it.
 
 ## Installer safety and readiness
 

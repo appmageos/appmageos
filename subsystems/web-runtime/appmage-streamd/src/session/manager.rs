@@ -40,12 +40,7 @@ impl SessionManager {
                     .and_then(|v| v.as_str())
                     .unwrap_or("wayland-1")
                     .to_string();
-                let node = params
-                    .source_config
-                    .get("pipewireNode")
-                    .and_then(|v| v.as_u64())
-                    .map(|v| v as u32);
-                Box::new(ShadowSessionSource::new(params.session_id.clone(), display, node))
+                Box::new(ShadowSessionSource::new(params.session_id.clone(), display))
             }
             "input" => {
                 let display = params.source_config.get("waylandDisplay").and_then(|v| v.as_str())

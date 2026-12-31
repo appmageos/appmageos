@@ -2,6 +2,16 @@
 
 Licence notices for the bundled third-party code in this folder.
 
+## entry-pdf.js, pdf.worker.mjs: pdf.js (pdfjs-dist 4.10.38)
+
+Apache-2.0. Licensed under the Apache License, Version 2.0 (full text at the end of this file).
+
+Copyright Mozilla Foundation and the pdf.js contributors
+
+AppMageOS change in `pdf.worker.mjs` (marked there; put it back after an update, or `office/tests/browser/editors/pdf.mjs`
+fails): the engine writes a note on a page (annotation type 101), and new words into a note of the file.
+
+
 ## html2canvas.min.js: html2canvas 1.4.1
 
 MIT License

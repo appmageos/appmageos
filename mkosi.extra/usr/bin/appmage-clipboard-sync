@@ -9,6 +9,7 @@
 import base64
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -80,6 +81,28 @@ def decode_wayland_value(line):
     )
 
 
+# This bridge carries text only. A picture read as text is broken, and putting that back would replace the
+# picture itself; files would lose the file list and the copy/cut mark. The compositor itself gives those to
+# the X11 program in front, and takes them from it, with all their types. The text handed over before is then
+# forgotten (an empty line from the watcher), so that copying the same text again hands it over again.
+TEXT = r"^(text/plain(;.*)?|UTF8_STRING|STRING|TEXT)$"
+MORE_THAN_TEXT = r"^(text/uri-list$|image/)"
+WATCH_TEXT = f"""types=$(wl-paste --list-types 2>/dev/null)
+if grep -qE '{TEXT}' <<<"$types" && ! grep -qE '{MORE_THAN_TEXT}' <<<"$types"; then base64 -w0; else cat >/dev/null; fi; echo"""
+
+
+def only_text(types):
+    return any(re.search(TEXT, name) for name in types) and not any(re.search(MORE_THAN_TEXT, name) for name in types)
+
+
+def x11_has_text(env_x11):
+    offered = subprocess.run(
+        ["xclip", "-selection", "clipboard", "-o", "-t", "TARGETS"],
+        capture_output=True, text=True, env=env_x11, timeout=2,
+    )
+    return offered.returncode == 0 and only_text(offered.stdout.split())
+
+
 def x11_to_wayland():
     while True:
         env_x11 = x11_env()
@@ -93,6 +116,10 @@ def x11_to_wayland():
             )
             if notified.returncode != 0:
                 retry_delay()
+                continue
+            if not x11_has_text(env_x11):
+                with lock:
+                    last_value[0] = ""
                 continue
             result = subprocess.run(
                 ["xclip", "-selection", "clipboard", "-o"],
@@ -126,7 +153,7 @@ def watch_wayland_once():
     # clipboard content (e.g. copied code) can't be split across reads.
     try:
         proc = subprocess.Popen(
-            ["wl-paste", "--watch", "bash", "-c", "base64 -w0; echo"],
+            ["wl-paste", "--watch", "bash", "-c", WATCH_TEXT],
             stdout=subprocess.PIPE,
             env=env_wl,
         )
@@ -136,7 +163,9 @@ def watch_wayland_once():
             except (ValueError, UnicodeError):
                 continue
             with lock:
-                if value and value != last_value[0]:
+                if not value:
+                    last_value[0] = ""
+                elif value != last_value[0]:
                     last_value[0] = value
                     env_x11 = x11_env()
                     if env_x11 is None:

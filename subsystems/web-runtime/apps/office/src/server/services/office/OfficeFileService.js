@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { writeAtomic, withFileLock } from "@appmage/app-sdk/server";
+import { savedOrInPlace, writeAtomic, withFileLock } from "@appmage/app-sdk/server";
 
 export class OfficeFileService {
   constructor(appServer) { this.appServer = appServer; }
@@ -33,9 +33,10 @@ export class OfficeFileService {
       const data = typeof content === "string" && content.startsWith("data:")
         ? Buffer.from(content.slice(content.indexOf(",") + 1), "base64")
         : typeof content === "object" && content !== null ? JSON.stringify(content, null, 2) : String(content);
-      await writeAtomic(fullPath, data);
+      // In place without the disk's confirmation: the document is saved, and the next save needs its new time.
+      const confirmed = await savedOrInPlace(writeAtomic(fullPath, data));
       const value = await this.stat(fullPath);
-      return { success: true, stat: { size: value.size, mtime: value.mtime, inode: value.inode } };
+      return { success: true, stat: { size: value.size, mtime: value.mtime, inode: value.inode }, ...(confirmed ? {} : { notConfirmed: true }) };
     });
   }
 }

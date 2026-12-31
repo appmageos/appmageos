@@ -1,3 +1,4 @@
+import { sessionOwner } from "../../../system-ui-server/src/server/helpers/session-owner.js";
 import { getRpcMethods } from "../runtime-kit/ComponentMetadata.js";
 import { protocolError } from "../shared/protocol.js";
 import { Logger } from "../runtime-kit/Logger.js";
@@ -75,7 +76,8 @@ export class ServiceRegistry {
   #deferredDone = false;
   #waits = WAITS;
 
-  constructor({ waits } = {}) { if (waits) this.#waits = { ...WAITS, ...waits }; }
+  #owner = sessionOwner;
+  constructor({ waits, owner } = {}) { if (waits) this.#waits = { ...WAITS, ...waits }; if (owner) this.#owner = owner; }
 
   registerService(name, serviceOrFactory, config = {}) {
     if (this.#initialized) throw new Error("Cannot register a service after initialization");
@@ -341,9 +343,9 @@ export class ServiceRegistry {
     // that ~4.2s of the credential-submit-to-new-session-start gap was this
     // exact greeter instance's own deferred-service pipeline running to
     // completion in the background, which also held its own session scope
-    // open (delaying PAM/logind from closing it) the whole time. Real
-    // desktop users (uid >= 1000) are unaffected -- this only skips it for
-    // system/service accounts, matching the existing per-service pattern
+    // open (delaying PAM/logind from closing it) the whole time. A
+    // person's session and the live one are unaffected -- this only skips it
+    // for the other system accounts, matching the existing per-service pattern
     // already used by WakeActivationService for the same distinction
     // ("disabled for non-desktop session"). If some future greeter feature
     // genuinely needs a specific deferred service (e.g. a login-screen
@@ -351,7 +353,7 @@ export class ServiceRegistry {
     // reverting this -- eager services already run for every session,
     // greeter included, and are the actual boot-critical few.
     const uid = typeof process.getuid === "function" ? process.getuid() : -1;
-    if (uid >= 0 && uid < 1000) {
+    if (!this.#owner()) {
       log.info("boot-timing: skipping deferred-service phase for non-desktop (system-account) session", { uid });
       bootMark("session-services-deferred-ready");
       return;

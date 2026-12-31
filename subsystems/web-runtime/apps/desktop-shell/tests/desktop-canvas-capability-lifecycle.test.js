@@ -50,10 +50,10 @@ test("all Canvas schemas derive statically and match actual runtime fields", asy
   const note = new DesktopNotesWidget({ canvas, widget: { id: "owned", type: "notes" } });
   const noteContract = note.initializeCapabilities();
   try {
-    assert.equal(result.commands.length, 31); assert.equal(result.states.length, 12);
+    assert.equal(result.commands.length, 32); assert.equal(result.states.length, 12);
     assert.deepEqual(result.gaps, []);
     assert.ok(result.commands.every(item => item.verification && ["OsDesktopCanvas", "DesktopNotesWidget"].includes(item.component)));
-    assert.equal(result.commands.filter(item => item.component === "OsDesktopCanvas").length, 23);
+    assert.equal(result.commands.filter(item => item.component === "OsDesktopCanvas").length, 24);
     assert.equal(contract.commands.has("desktop.widget.note.text.set"), false, "Canvas must not aggregate child commands");
     assert.deepEqual(result.commands.map(item => item.id), [...contract.commands.keys(), ...noteContract.commands.keys()].filter(id => id !== "app.state.read" && id !== "app.events.read").sort());
     for (const kind of ["commands", "states"]) for (const metadata of result[kind]) {

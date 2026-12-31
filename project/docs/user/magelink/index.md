@@ -10,9 +10,9 @@ maturity: preview
 # AppMage Account and Your Computers
 
 Your **AppMage Account** joins your computers together. On your computer it is
-called AppMage Account; on the web it is called **MageLink**. With it, your
-settings and apps follow you, your computers reach each other, and your phone
-can work with them.
+called AppMage Account; on the web and on your phone it is called
+**AppMage Link**. With it, your settings and apps follow you, your computers
+reach each other, and your phone can work with them.
 
 ## On your computer
 
@@ -22,7 +22,7 @@ can work with them.
 - [**The private network (mesh)**](../apps/settings/panels/mesh.md) &mdash; How your computers reach each other, directly or through a relay.
 - [**Use your phone with your computer**](use-your-phone.md) &mdash; Your phone as a touchpad, keyboard or webcam, and Assistant chat.
 
-## On the web (MageLink)
+## On the web (AppMage Link)
 
 - [**AppMage Account**](appmage-account.md) &mdash; Signing in on the web.
 - [**Account overview**](account-overview.md) &mdash; The account at a glance, scoped to what you may see.

@@ -4,7 +4,8 @@
 // sentence. The page follows NetworkService's state live ("system-controls-changed", type
 // "wifi-link"): the row being joined says "Connecting…", the header says what is happening, and a
 // connection made from the panel or lost on its own redraws the page without leaving it.
-import { joinWifi, wifiLinkState, wifiLinkWords, escapeHtml } from "@appmage/app-sdk/component";
+import { joinWifi, readWifi, WIFI_UNREAD_WORDS, wifiLinkState, wifiLinkWords, escapeHtml } from "@appmage/app-sdk/component";
+import { attempt } from "./helpers/panelProblems.js";
 
 const signalIcon = signal => signal >= 70 ? "bi-wifi" : signal >= 35 ? "bi-wifi-2" : "bi-wifi-1";
 // A burst of link events (connecting, connected, the address) is one redraw.
@@ -22,6 +23,8 @@ export default class WifiPanel {
     return key;
   }
 
+  // Without an adapter the resolver's answer is shown instead, with the way to the wired page.
+  static requires = ["network.wifiAdapter"];
   static id = "wifi";
   static label = "Wi-Fi";
   static icon = "bi bi-wifi";
@@ -32,12 +35,11 @@ export default class WifiPanel {
   async render(shell, container) {
     this.shell = shell;
     this.container = container;
-    const [status, networks] = await Promise.all([
-      shell.rpc("SystemRpc.getWifiStatus").catch(() => ({ available: false, enabled: false })),
-      shell.rpc("SystemRpc.scanWifiNetworks").catch(() => [])
-    ]);
+    const read = await readWifi({ rpc: (method, params) => shell.rpc(method, params) });
+    const status = read.status || { available: false, enabled: false };
     this.status = status;
-    this.networks = Array.isArray(networks) ? networks : [];
+    this.networks = read.networks;
+    this.unread = read.unread;
     this.view = "visible";
     container.innerHTML = `
       <section class="settings-device-panel" data-testid="wifi-settings-panel">
@@ -63,6 +65,7 @@ export default class WifiPanel {
     const words = wifiLinkWords(wifiLinkState(status), t);
     if (words) return words;
     if (status?.connected) return `${t("Connected to")} ${status.ssid || ""}`.trim();
+    if (this.unread) return t(WIFI_UNREAD_WORDS);
     if (!status?.available) return t("No wireless adapter detected");
     return status.enabled ? t("Not connected") : t("Wi-Fi is turned off");
   }
@@ -70,6 +73,7 @@ export default class WifiPanel {
   rowsHtml(status) {
     const t = (key, values) => this.shell.t(key, values);
     const link = wifiLinkState(status);
+    if (!this.networks.length && this.unread) return `<p class="settings-empty" role="alert">${t(WIFI_UNREAD_WORDS)}</p>`;
     if (!this.networks.length) return `<p class="settings-empty">${status?.enabled ? t("No networks found") : t("Wi-Fi is turned off")}</p>`;
     return this.networks.map(network => {
       const connected = link.phase === "connected" && network.ssid === status.ssid;
@@ -106,8 +110,10 @@ export default class WifiPanel {
     if (!this.container || !this.shell) return;
     // The visible list stays as scanned (Scan again redraws it); which row is connected or being
     // joined comes from the state.
-    const status = await this.shell.rpc("SystemRpc.getWifiStatus").catch(() => this.status);
-    this.status = status || this.status;
+    const read = await readWifi({ rpc: (method, params) => this.shell.rpc(method, params), scan: false, previous: { status: this.status, networks: this.networks } });
+    this.status = read.status || this.status;
+    // A list whose scan failed stays marked until the next scan; anything else follows this read.
+    this.unread = read.unread || Boolean(this.unread && this.status?.enabled);
     const summary = this.container.querySelector("[data-wifi-summary]");
     if (summary) summary.textContent = this.summary(this.status);
     const power = this.container.querySelector('[data-testid="wifi-power"]');
@@ -163,7 +169,8 @@ export default class WifiPanel {
   async bindEvents(shell, container) {
     const power = container.querySelector('[data-testid="wifi-power"]');
     power?.addEventListener("change", async event => {
-      await shell.rpc("SystemRpc.setWifiPower", { enabled: event.target.checked }).catch(error => this.log.warn?.("Wi-Fi power not changed", { code: error?.code }));
+      const enabled = event.target.checked;
+      await attempt(shell, shell.t(enabled ? "Wi-Fi was not turned on. Try again." : "Wi-Fi was not turned off. Try again."), () => shell.rpc("SystemRpc.setWifiPower", { enabled }), { button: power });
       await this.rerender(shell, container);
     });
     if (power) shell.registerAgentControl(power, {
@@ -172,7 +179,12 @@ export default class WifiPanel {
       run: async value => { await shell.rpc("SystemRpc.setWifiPower", { enabled: Boolean(value) }); await this.rerender(shell, container); },
       verifier: async value => ({ passed: Boolean((await shell.rpc("SystemRpc.getWifiStatus")).enabled) === Boolean(value), expected: Boolean(value) })
     });
-    container.querySelector('[data-action="refresh"]')?.addEventListener("click", () => this.rerender(shell, container));
+    container.querySelector('[data-action="refresh"]')?.addEventListener("click", (event) => {
+      const list = container.querySelector('[data-testid="wifi-network-list"]');
+      event.currentTarget.disabled = true;
+      if (list) list.innerHTML = `<p class="settings-empty" role="status">${shell.t("Searching…")}</p>`;
+      return this.rerender(shell, container);
+    });
     container.querySelector('[data-action="saved"]')?.addEventListener("click", () => this.showSaved(shell, container));
     // No Wi-Fi adapter ("Open Wi-Fi settings" from an offline notice lands here): the wired page.
     container.querySelector('[data-action="wired"]')?.addEventListener("click", () => shell.openPanel?.("network"));
@@ -189,7 +201,8 @@ export default class WifiPanel {
 
   /** Saved networks: automatic connection on or off, and Forget (asked first). */
   async showSaved(shell, container) {
-    const known = await shell.rpc("SystemRpc.getKnownWifiNetworks").catch(() => []);
+    let known = [];
+    if (!await attempt(shell, shell.t("The saved networks couldn't be read. Try again."), async () => { known = await shell.rpc("SystemRpc.getKnownWifiNetworks"); })) return;
     const list = container.querySelector(".settings-device-list");
     if (!list) return;
     this.view = "saved";
@@ -203,6 +216,7 @@ export default class WifiPanel {
       } catch (error) {
         toggle.checked = !toggle.checked;
         this.log.warn?.("Wi-Fi automatic connection not changed", { code: error?.code });
+        await shell.alertDialog(shell.t("Couldn't change the Wi-Fi connection. Try again."), { title: shell.t("Wi-Fi didn't change"), severity: "error", icon: "error", labels: { primary: shell.t("Close") } });
       }
     }));
     list.querySelectorAll("[data-forget-ssid]").forEach(button => button.addEventListener("click", async () => {

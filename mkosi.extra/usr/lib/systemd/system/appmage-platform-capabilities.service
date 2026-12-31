@@ -6,8 +6,11 @@ Before=appmage-dbus-server.service user-session-gateway.service
 
 [Service]
 Type=oneshot
+# umask: every account reads the list of what this computer can do
+UMask=0022
 ExecStart=/usr/lib/appmage/appmage-platform-capabilities
-TimeoutStartSec=3s
+# Takes milliseconds, but a slow disk can hold every program back for seconds while the system starts.
+TimeoutStartSec=20s
 RemainAfterExit=yes
 NoNewPrivileges=yes
 PrivateTmp=yes

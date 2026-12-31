@@ -1,4 +1,5 @@
 // framework/client/core/TranslationManager.js
+import { isolated } from "./TextDirection.js";
 
 export class TranslationManager {
     constructor(appClient) {
@@ -15,6 +16,9 @@ export class TranslationManager {
         // "ar-XB" also switches to RTL). Never offered to users, never saved:
         // text on screen without brackets did not go through translation.
         this.pseudoLocale = null;
+        // What t() returned last, by the text itself: on a language change the text on screen is
+        // traced back to its key (retranslateShownText).
+        this._given = new Map();
         this._observer = null;
         this._pendingRoots = new Set();
         this.translationSelectors = null; // Initialize
@@ -217,8 +221,9 @@ export class TranslationManager {
         this._observer.observe(document.documentElement, { childList: true, subtree: true });
     }
 
-    // Content that is never UI text: user documents, terminals, code.
-    static SKIP_SELECTOR = '[contenteditable="true"], [data-i18n-skip], .xterm, pre, code, textarea, script, style';
+    // Content that is never UI text: user documents, terminals, code. A text area is not among them: what somebody
+    // wrote in it is left alone (see the steps for texts), but its placeholder and labels are ours.
+    static SKIP_SELECTOR = '[contenteditable="true"], [data-i18n-skip], .xterm, pre, code, script, style';
 
     isSkipped(element) {
         return Boolean(element?.closest?.(TranslationManager.SKIP_SELECTOR));
@@ -244,6 +249,7 @@ export class TranslationManager {
             const dir = mode === "ar-XB" ? "rtl" : (this.availableLanguages.find(lang => lang.code === this.currentLanguage)?.dir || "ltr");
             document.documentElement.setAttribute("dir", dir);
         }
+        this.retranslateShownText();
         this.applyTranslations();
         // The same events as a real language switch, so components re-render.
         const dir = mode === "ar-XB" ? "rtl" : (this.availableLanguages.find(lang => lang.code === this.currentLanguage)?.dir || "ltr");
@@ -326,6 +332,7 @@ export class TranslationManager {
             } catch {}
         }
         await this.loadTranslations(languageCode);
+        this.retranslateShownText();
         this.applyTranslations();
         this.appClient?.events?.local?.emit('displayLanguageChanged', { language: languageCode });
         if (typeof window !== "undefined" && window.dispatchEvent) {
@@ -614,6 +621,63 @@ export class TranslationManager {
 
     }
 
+    static GIVEN_LIMIT = 5000;
+    // Attributes with text for people, and the marker of the ones applyTranslations() does itself.
+    static TEXT_ATTRIBUTES = { title: "data-i18n-title", placeholder: "data-i18n-placeholder", "aria-label": "data-i18n-aria-label", alt: null };
+
+    _remember(text, key, replacements) {
+        // A finished text that goes through t() again (an app's title in the title bar) is not a key: its first key stays.
+        const first = text === key && !this.hasKey(key) ? this._given.get(text) : null;
+        this._given.delete(text);
+        this._given.set(text, first || { key, replacements });   // at the end: the newest is forgotten last
+        if (this._given.size > TranslationManager.GIVEN_LIMIT) this._given.delete(this._given.keys().next().value);
+    }
+
+    /**
+     * Text a component wrote with t() carries no key, so after a language change it stayed in the
+     * old language until the component drew itself again, and a window showed two languages. Every
+     * text on screen that t() returned in this window is replaced by the same text in the new
+     * language. Runs before applyTranslations(), whose marked elements are left to it.
+     */
+    retranslateShownText(root = (typeof document !== "undefined" ? document.body : null)) {
+        const before = this._given;
+        this._given = new Map();
+        const now = new Map();
+        const translated = text => {
+            if (!now.has(text)) {
+                const { key, replacements } = before.get(text);
+                now.set(text, text);   // a value that contains itself ends here
+                const values = replacements && typeof replacements === "object"
+                    ? Object.fromEntries(Object.entries(replacements).map(([name, value]) => [name, before.has(value) ? translated(value) : value]))
+                    : replacements;
+                now.set(text, this.t(key, values));
+            }
+            return now.get(text);
+        };
+        // All of them, so that text which is not on screen now is still known at the next change.
+        for (const text of before.keys()) translated(text);
+        if (!root) return;
+        const visit = node => {
+            if (node.nodeType === 3) {
+                const text = node.nodeValue.trim();
+                if (before.has(text) && translated(text) !== text) node.nodeValue = node.nodeValue.replace(text, () => translated(text));
+                return;
+            }
+            if (node.nodeType !== 1 || node.matches?.(TranslationManager.SKIP_SELECTOR)) return;
+            for (const [name, marker] of Object.entries(TranslationManager.TEXT_ATTRIBUTES)) {
+                const text = node.getAttribute(name);
+                if (text && before.has(text) && !(marker && node.hasAttribute(marker))) node.setAttribute(name, translated(text));
+            }
+            const marked = node.hasAttribute("data-i18n") || node.tagName === "TEXTAREA"; // what somebody wrote is theirs
+            for (const child of node.childNodes) if (!(marked && child.nodeType === 3)) visit(child);
+        };
+        visit(root);
+    }
+
+    isRightToLeft() {
+        return this.pseudoLocale === "ar-XB" || this.availableLanguages?.find(lang => lang.code === this.currentLanguage)?.dir === "rtl";
+    }
+
     // Alias some components use.
     translate(key, replacements = null) { return this.t(key, replacements); }
 
@@ -630,10 +694,13 @@ export class TranslationManager {
 
         if (replacements && typeof replacements === 'object') {
             // {variable} and {{variable}}; unknown placeholders are kept.
+            const rtl = this.isRightToLeft();
             translatedString = translatedString.replace(/\{{1,2}\s*(\w+)\s*\}{1,2}/g, (match, variableName) =>
-                Object.prototype.hasOwnProperty.call(replacements, variableName) ? replacements[variableName] : match);
+                Object.prototype.hasOwnProperty.call(replacements, variableName) ? isolated(replacements[variableName], rtl) : match);
         }
 
-        return this.pseudoLocale ? `⟦ ${translatedString} ⟧` : translatedString;
+        const text = this.pseudoLocale ? `⟦ ${translatedString} ⟧` : translatedString;
+        this._remember(text, key, replacements);
+        return text;
     }
 }

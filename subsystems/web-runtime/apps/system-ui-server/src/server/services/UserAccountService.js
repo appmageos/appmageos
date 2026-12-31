@@ -1,10 +1,17 @@
+import { sessionOwner } from "../helpers/session-owner.js";
 import { protectedStore } from "../helpers/user-data-paths.js";
 import { BaseService, Scope, normalizeScope, writeJsonAtomic, readJsonSafe, withFileLock, childEnvironment, idPath, serverSecret } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { accountProviderRegistry } from "../accounts/AccountProviderRegistry.js";
+import { AccountListFile } from "../accounts/AccountListFile.js";
+import { currentActor, losesUnsentError } from "../helpers/agent-actor.js";
+import { forgetAccountData, unsentChanges } from "../accounts/AccountData.js";
+import { accountBeingRemovedError } from "../accounts/accountRemoval.js";
+import { RemovedAccounts } from "../chat/RemovedAccounts.js";
 import { isPrivacyError } from "../accounts/accountPrivacy.js";
+import { nameDeleted } from "../sync/nameDeleted.js";
+import { syncAccountNow } from "../accounts/AccountSyncNow.js";
 import fs from "fs";
 import path from "path";
-import os from "os";
 import crypto from "crypto";
 import https from "https";
 import http from "http";
@@ -12,9 +19,16 @@ import { CONNECTIVITY_EVENT, isOffline } from "./PlatformCapabilityService.js";
 import { isExplicitRejection } from "../accounts/accountFailure.js";
 import { networkProblem, sessionConnectivity } from "../helpers/network-problem.js";
 import { refuseOtherHosts } from "../../../../user-session-server/src/shared/own-host.js";
+import { refuseOwnAccess } from "../helpers/person-only-settings.js";
 
-/** How long a started sign-in waits for its answer; the callback listener closes with it. */
-const OAUTH_FLOW_TTL_MS = 600_000;
+/** How long a started sign-in waits for the person; then it has expired and leaves nothing behind. */
+const SIGN_IN_TTL_MS = 600_000;
+/** How long the provider may take to answer one request of a sign-in. */
+const SIGN_IN_REQUEST_MS = 20_000;
+// The provider's answers for "access was not allowed": by the person, or because an administrator has to allow it first.
+const ACCESS_REFUSED = new Set(["access_denied", "consent_required", "interaction_required"]);
+/** How many ended sign-ins are remembered for a window that asks what became of its own. */
+const ENDED_SIGN_INS = 50;
 const NETWORK_ERROR_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"]);
 
 /** True when a request failed before the provider answered (no route, DNS, timeout, reset). */
@@ -26,15 +40,38 @@ export function isNetworkFailure(error) {
   return error instanceof TypeError && /fetch failed|network/i.test(String(error.message || ""));
 }
 
+/** Providers with a connection of their own that comes and goes while the account stays as it is. */
+const HOLDS_CONNECTION = new Set(["whatsapp"]);
+
+/** What is known of a connection after a start: not there yet, and unlinked stays unlinked. */
+const lastConnection = (saved) => ({ state: saved?.state === "logged_out" ? "logged_out" : "disconnected", lastConnectedAt: saved?.lastConnectedAt || null });
+
+const REMOVALS = path.basename(protectedStore("online-accounts-removals"));
+
+/** What callers get. A change to it would be lost, or worse, half kept, so it is refused: accounts change through the methods here. */
+function readOnlyCopy(descriptor) {
+  const freeze = (value) => { if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); } return value; };
+  return freeze(structuredClone(descriptor));
+}
+
 export default class UserAccountService extends BaseService {
   constructor(appServer) {
     super(appServer);
     this._accounts = new Map();
+    this._listWhole = false; // nothing is missing in the list (accountListWhole)
+    this._missingRemoved = false; // what is missing in it was removed by an earlier version, or the person said so
+    this._mainUnread = false; // the stored list itself could not be read: it is kept before it is written over
+    this._takenIn = []; // kept lists whose accounts are all here, but not yet stored
+    this._removing = new Map(); // account id -> its removal that is still running
+    this._leaving = new Map(); // account id -> how many calls remove it just now, from the last count of its unsent changes on
+    this._removedHere = new Set(); // ids of the accounts the person removed; stored with the list
     this._serviceDefaults = {}; // Scoped defaults by service: { [service]: accountId }
     this._credentialsStore = new Map(); // In-memory secret cache / Keyring shadow
     this._pendingOAuthSessions = new Map();
     this._oauthFlowResults = new Map();
+    this._savingSignIns = new Set(); // sign-ins whose account is being saved
     this._pendingCliOnboardings = new Map();
+    this.signInTtlMs = SIGN_IN_TTL_MS;
     this._networkState = "available"; // "available" | "degraded" | "blocked" | "unavailable"
     this._refreshTimer = null;
     this.identity = null;
@@ -58,9 +95,14 @@ export default class UserAccountService extends BaseService {
     await this._loadAccounts();
     this._subscribePlatformCapabilities();
     this._startAutoRefreshLoop();
+    // Later: it asks for the services of the apps, which are not there yet.
+    this._removalsTimer = setTimeout(() => this._finishRemovals().catch((error) => this.log?.warn?.("Removals of accounts could not be finished", { error: error?.message })), 15_000);
+    this._removalsTimer.unref?.();
   }
 
   async onServerStop() {
+    clearTimeout(this._removalsTimer);
+    for (const session of [...this._pendingOAuthSessions.values(), ...this._pendingCliOnboardings.values()]) clearTimeout(session.timer);
     this._closeLoopbackServer();
     this._unsubscribePlatformCapabilities();
     if (this._refreshTimer) {
@@ -69,6 +111,8 @@ export default class UserAccountService extends BaseService {
     }
   }
 
+  _sessionOwner() { return sessionOwner(); }
+
   _getAuthenticatedUser() {
     if (!this.identity) return null;
     try {
@@ -76,18 +120,10 @@ export default class UserAccountService extends BaseService {
       if (user) return user;
     } catch {}
 
-    // When running inside a dedicated per-user session worker (UID >= 1000)
-    // where contextManager may not have an active RPC in flight (e.g. on service boot or background sync),
-    // resolve the session worker's own Unix identity directly:
-    if (typeof process.getuid === "function") {
-      const uid = process.getuid();
-      if (uid >= 1000 && this.identity.resolveUserByUid) {
-        try {
-          return this.identity.resolveUserByUid(uid);
-        } catch {}
-      }
-    }
-    return null;
+    // No request is running (the start of a service, a sync in the background): it is the owner of this session,
+    // also of the live one. The login screen has none.
+    const owner = this._sessionOwner();
+    try { return owner && this.identity.resolveUserByUid ? this.identity.resolveUserByUid(owner.uid) : null; } catch { return null; }
   }
 
   _getAccountsFilePath(targetUser = null) {
@@ -175,43 +211,9 @@ export default class UserAccountService extends BaseService {
       return;
     }
 
-    let loadedCount = 0;
-
-    // Single canonical metadata store via OSConfigurationService
-    if (this.configService?.getSettings) {
-      try {
-        const settings = await this.configService.getSettings("online_accounts", user);
-        const list = Array.isArray(settings) ? settings : (Array.isArray(settings?.accounts) ? settings.accounts : []);
-        if (list.length > 0) {
-          for (const item of list) {
-            if (!this._accounts.has(item.id)) {
-              this._accounts.set(item.id, this._normalizeLoadedAccount(item));
-              loadedCount++;
-            }
-          }
-        }
-      } catch (err) {
-        this.log?.warn?.(`OSConfigurationService load notice: ${err.message}`);
-      }
-    } else {
-      const accountsFile = this._getAccountsFilePath(user);
-      if (accountsFile && fs.existsSync(accountsFile)) {
-        try {
-          const content = await fs.promises.readFile(accountsFile, "utf8");
-          const list = JSON.parse(content);
-          if (Array.isArray(list)) {
-            for (const item of list) {
-              if (!this._accounts.has(item.id)) {
-                this._accounts.set(item.id, this._normalizeLoadedAccount(item));
-                loadedCount++;
-              }
-            }
-          }
-        } catch (err) {
-          this.log?.warn?.(`File load notice: ${err.message}`);
-        }
-      }
-    }
+    const before = this._accounts.size;
+    await this._readStoredAccounts(user);
+    const loadedCount = this._accounts.size - before;
 
     // Restore credentials into memory cache from Keyring
     for (const [accId] of this._accounts) {
@@ -223,9 +225,70 @@ export default class UserAccountService extends BaseService {
       } catch {}
     }
 
+    if (this._takenIn.length) await this._saveAccounts(user).catch((error) => this.log?.warn?.("The completed list of accounts could not be stored", { code: error?.code, error: error?.message }));
+
     if (loadedCount > 0) {
       this.log?.info?.(`Restored ${loadedCount} account(s) on server boot.`);
     }
+  }
+
+  _listFile(user) {
+    if (!this.configService?.getSettings) {
+      const file = this._getAccountsFilePath(user);
+      return new AccountListFile({ file, log: this.log, readMain: async () => {
+        const text = file ? await fs.promises.readFile(file, "utf8").catch((error) => { if (error.code === "ENOENT") return null; throw error; }) : null;
+        return text === null ? null : JSON.parse(text);
+      } });
+    }
+    const folder = this.configService.getCurrentUserConfigDir?.(user);
+    return new AccountListFile({ readLoose: () => this.configService.getSettings("online_accounts", user), file: folder ? path.join(folder, path.basename(this._getAccountsFilePath(user))) : null, log: this.log, readMain: async () => {
+      // getSettings answers a file it can't read with the defaults, so the strict one is asked where there is one.
+      const stored = await (this.configService.getSettingsStrict ? this.configService.getSettingsStrict("online_accounts", user) : this.configService.getSettings("online_accounts", user));
+      return stored && Object.keys(stored).length ? stored : null;
+    } });
+  }
+
+  /** Takes in the accounts of the stored lists that are not here yet, and says how much is known (accountState). */
+  async _readStoredAccounts(user) {
+    const { lists, whole, mainRead, closed, files } = await this._listFile(user).read();
+    let left = false;
+    for (const { accounts, removed } of lists) {
+      for (const id of removed) if (!this._accounts.has(id)) this._removedHere.add(id);
+      for (const item of accounts) {
+        if (this._accounts.has(item.id) || this._removedHere.has(item.id)) continue;
+        try { this._accounts.set(item.id, this._normalizeLoadedAccount(item)); } catch (error) {
+          left = true;
+          this.log?.warn?.("A stored online account could not be taken in", { code: error?.code, error: error?.message });
+        }
+      }
+    }
+    Object.assign(this, { _listWhole: whole && !left, _missingRemoved: closed && !left, _mainUnread: !mainRead || left, _takenIn: whole && !left ? files : [] });
+  }
+
+  /**
+   * "here", "removed", or "unknown". Only "removed" allows deleting or hiding what belongs to an account: getAccount() and
+   * listAccounts() also leave out accounts that exist. Removed is what a person removed: it is written down with the list; in a list
+   * of an earlier version, read whole, it is what is missing.
+   */
+  accountState(accountId) {
+    if (this._accounts.has(accountId)) return "here";
+    return this._removedHere.has(accountId) || this._missingRemoved ? "removed" : "unknown";
+  }
+
+  /** False while accounts may be missing because a stored list could not be read. */
+  accountListWhole() { return this._listWhole; }
+
+  /** The person says that no account is missing. The lists that could not be read are kept, but not asked again. */
+  async confirmAccountList() {
+    const user = this._getAuthenticatedUser();
+    if (!user) throw new Error("Authenticated OS user context is required.");
+    await this._saveAccounts(user); // it may be readable by now; else this keeps the old list
+    if (!this._listWhole) {
+      await this._listFile(user).settle();
+      Object.assign(this, { _listWhole: true, _missingRemoved: true });
+      await this._saveAccounts(user);
+    }
+    return { whole: true };
   }
 
   _normalizeLoadedAccount(item) {
@@ -246,6 +309,7 @@ export default class UserAccountService extends BaseService {
       avatarUrl: item.avatarUrl || null,
       health: item.health || (this._networkState === "available" ? "connected" : "offline"),
       statusMessage: item.statusMessage || null,
+      ...(HOLDS_CONNECTION.has(item.providerId) ? { connection: lastConnection(item.connection) } : {}),
       lastSyncTime: item.lastSyncTime || new Date().toISOString(),
       services: item.services || {},
       agentAccess: item.agentAccess || {
@@ -296,13 +360,24 @@ export default class UserAccountService extends BaseService {
     };
   }
 
-  async _saveAccounts(targetUser = null) {
+  /** One after another: a list that was just written must not be taken for the one that could not be read. */
+  _saveAccounts(targetUser = null) {
+    const saved = (this._saving || Promise.resolve()).then(() => this._writeAccounts(targetUser));
+    this._saving = saved.catch(() => {});
+    return saved;
+  }
+
+  async _writeAccounts(targetUser) {
     const user = targetUser || this._getAuthenticatedUser();
     if (!user && !(this.appServer?.isTestEnvironment || process.env.NODE_ENV === "test" || process.env.APPMAGE_TEST_ENV)) {
       this.log?.error?.("Session user context cannot be established; failing closed for user accounts save");
       throw new Error("Authenticated OS user context is required to persist online accounts.");
     }
 
+    // What could not be read before may be readable now; else the stored list says that it is not all there was.
+    if (user && !this._listWhole) await this._readStoredAccounts(user);
+    if (user && this._mainUnread) { await this._listFile(user).keepUnread(); this._mainUnread = false; }
+    const known = { removed: [...this._removedHere], ...(this._missingRemoved ? { missingRemoved: true } : {}), ...(this._listWhole ? {} : { incomplete: true }) };
     const list = Array.from(this._accounts.values()).map(acc => {
       const sanitized = this._sanitizeDescriptor(acc);
       // Omit dynamic runtime fields from disk serialization
@@ -312,14 +387,16 @@ export default class UserAccountService extends BaseService {
 
     // Single canonical metadata store via OSConfigurationService
     if (this.configService?.saveSettings) {
-      await this.configService.saveSettings("online_accounts", { accounts: list }, user);
+      await this.configService.saveSettings("online_accounts", { accounts: list, ...known }, user);
     } else {
       const p = this._getAccountsFilePath(user);
       if (p) {
         await fs.promises.mkdir(path.dirname(p), { recursive: true, mode: 0o700 });
-        await writeJsonAtomic(p, list, { mode: 0o600 });
+        await writeJsonAtomic(p, { accounts: list, ...known }, { mode: 0o600 });
       }
     }
+
+    if (user && this._takenIn.length) { await this._listFile(user).forget(this._takenIn); this._takenIn = []; }
 
     this.appServer?.io?.emit?.("user-accounts-changed", this.listAccounts());
     this.appServer?.getEventManager?.()?.fireLocal?.("online-accounts-changed", { action: "updated" });
@@ -412,8 +489,9 @@ export default class UserAccountService extends BaseService {
     }
   }
 
+  /** Nothing for an account the person removed: a call that was still running may bring a renewed sign-in after that. */
   async storeCredentials(accountId, credentials) {
-    if (!credentials) return;
+    if (!credentials || this._removedHere.has(accountId)) return;
     const acc = this._accounts.get(accountId);
     if (acc?.authMode === "cli_session") {
       return;
@@ -438,6 +516,7 @@ export default class UserAccountService extends BaseService {
     } catch (err) {
       this.log?.warn?.(`KeyringService saveSecret notice: ${err.message}`);
     }
+    if (this._removedHere.has(accountId)) await this.removeCredentials(accountId); // removed while this was being written
   }
 
   async getCredentials(accountId) {
@@ -507,23 +586,26 @@ export default class UserAccountService extends BaseService {
     return creds;
   }
 
+  /** @returns {Promise<boolean>} whether the sign-in is gone; false when the keyring is locked or can't be written */
   async removeCredentials(accountId) {
     this._credentialsStore.delete(accountId);
     try {
       const keyring = this.keyringService || await this.appServer?.getService?.("KeyringService");
-      if (keyring) {
-        const defaultDb = path.join(keyring.keyringDir, "default.db");
-        await keyring.deleteSecret({ path: defaultDb, itemId: `account_${accountId}` });
-      }
+      if (!keyring) return true; // without one nothing was stored
+      if (typeof keyring.initKeyrings === "function") await keyring.initKeyrings();
+      const gone = await keyring.deleteSecret({ path: path.join(keyring.keyringDir, "default.db"), itemId: `account_${accountId}` });
+      if (gone?.success === true) return true;
+      this.log?.warn?.("The sign-in of an account could not be deleted", { code: gone?.code, error: gone?.error });
     } catch (err) {
-      this.log?.warn?.(`KeyringService deleteSecret notice: ${err.message}`);
+      this.log?.warn?.("The sign-in of an account could not be deleted", { code: err?.code, error: err?.message });
     }
+    return false;
   }
 
   listAccounts(filter = {}) {
     let list = Array.from(this._accounts.values())
       .filter(a => this._isVisibleToCurrentCaller(a))
-      .map(a => this._sanitizeDescriptor(a));
+      .map(a => readOnlyCopy(this._sanitizeDescriptor(a)));
     if (filter.providerId) {
       list = list.filter(a => a.providerId === filter.providerId);
     }
@@ -575,15 +657,15 @@ export default class UserAccountService extends BaseService {
   getAccount(accountId) {
     const acc = this._accounts.get(accountId);
     if (!acc || !this._isVisibleToCurrentCaller(acc)) return null;
-    const sanitized = this._sanitizeDescriptor(acc);
     const provider = accountProviderRegistry.getProvider(acc.providerId);
-    return {
-      ...sanitized,
+    return Object.freeze({
+      ...readOnlyCopy(this._sanitizeDescriptor(acc)),
       authSpec: provider?.getAuthSpec() || null
-    };
+    });
   }
 
   async addAccount(payload) {
+    refuseOwnAccess({ config: payload.config, credentials: payload.credentials });
     const providerId = payload.providerId || payload.provider;
     const { label, username, displayName, avatarUrl, credentials, services, config, agentAccess, isDefault } = payload;
     const provider = accountProviderRegistry.getProvider(providerId);
@@ -700,6 +782,8 @@ export default class UserAccountService extends BaseService {
       keyringRef: `keyring_secret_${accountId}`
     };
 
+    if (payload.id) await this._removalEnded(accountId);
+    this._removedHere.delete(accountId); // first: a removed account's sign-in is not stored
     if (credentials && authMode !== "cli_session") {
       await this.storeCredentials(accountId, credentials);
     }
@@ -763,6 +847,7 @@ export default class UserAccountService extends BaseService {
   }
 
   async updateAccount(payload) {
+    refuseOwnAccess(payload);
     const { accountId, label, services, config, paused, scope, agentAccess, isDefault } = payload;
     const acc = this._accounts.get(accountId);
     if (!acc || !this._isVisibleToCurrentCaller(acc)) throw new Error(`Account not found: ${accountId}`);
@@ -784,53 +869,76 @@ export default class UserAccountService extends BaseService {
       }
     }
 
-    if (label !== undefined) acc.label = String(label).trim();
+    // Not kept, not so here either: what this call changed goes back, and only that. Others may change the account meanwhile.
+    const undo = [];
+    const set = (target, key, value) => {
+      const had = Object.hasOwn(target, key), before = target[key];
+      target[key] = value;
+      undo.unshift(() => { if (target[key] !== value) return; if (had) target[key] = before; else delete target[key]; });
+    };
+    if (label !== undefined) set(acc, "label", String(label).trim());
     if (scope !== undefined) {
       const normalized = normalizeScope(scope, Scope.USER);
       if (normalized === Scope.GROUP || normalized === Scope.ORGANIZATION) {
+        for (const back of undo) back();
         throw new Error(`Scope '${normalized}' is not supported.`);
       }
-      acc.scope = normalized;
+      set(acc, "scope", normalized);
     }
-    if (isDefault !== undefined) acc.isDefault = Boolean(isDefault);
+    if (isDefault !== undefined) set(acc, "isDefault", Boolean(isDefault));
     if (paused !== undefined) {
-      acc.paused = Boolean(paused);
-      acc.health = acc.paused ? "paused" : "connected";
+      set(acc, "paused", Boolean(paused));
+      set(acc, "health", acc.paused ? "paused" : "connected");
     }
     if (services) {
       for (const [key, val] of Object.entries(services)) {
-        if (acc.services[key]) {
-          acc.services[key] = { ...acc.services[key], ...val };
-        }
+        if (acc.services[key]) set(acc.services, key, { ...acc.services[key], ...val });
       }
     }
     if (agentAccess) {
-      acc.agentAccess = {
+      set(acc, "agentAccess", {
         enabled: agentAccess.enabled !== undefined ? Boolean(agentAccess.enabled) : (acc.agentAccess?.enabled ?? true),
         services: Array.isArray(agentAccess.services) ? agentAccess.services : (acc.agentAccess?.services || [])
-      };
+      });
     }
     if (config && typeof config === "object") {
       const forbiddenKeys = new Set(["apiKey", "key", "secret", "password", "token", "accessToken", "refreshToken", "clientSecret", "secretAccessKey", "applicationKey"]);
       for (const [k, v] of Object.entries(config)) {
-        if (!forbiddenKeys.has(k)) {
-          acc.config[k] = v;
-        }
+        if (!forbiddenKeys.has(k)) set(acc.config, k, v);
       }
     }
 
-    acc.updatedAt = new Date().toISOString();
-    await this._saveAccounts();
+    set(acc, "updatedAt", new Date().toISOString());
+    try {
+      await this._saveAccounts();
+    } catch (error) {
+      for (const back of undo) back();
+      throw error;
+    }
     return this.getAccount(accountId);
   }
 
-  /** Whose account the provider says this is (a WhatsApp account can be linked with another number). getAccount() gives a copy: a change to that is not kept. */
-  async setProviderIdentity(accountId, { username, displayName }) {
+  /** Whose account the provider says this is now (a WhatsApp account may be linked with another number). `connected`: false when it was cut off again since it said so. */
+  async setProviderIdentity(accountId, { username, displayName, connected = true }) {
     const acc = this._accounts.get(accountId);
     if (!acc || !this._isVisibleToCurrentCaller(acc)) throw new Error(`Account not found: ${accountId}`);
     if (username) acc.username = String(username);
     if (displayName) acc.displayName = String(displayName);
+    if (connected && HOLDS_CONNECTION.has(acc.providerId)) acc.connection = { state: "connected", lastConnectedAt: new Date().toISOString() };
     acc.updatedAt = new Date().toISOString();
+    await this._saveAccounts();
+  }
+
+  /**
+   * The provider's connection ended: "disconnected" (it comes back by itself) or "logged_out" (the person has to link it
+   * again). Kept beside `health`, which says whether the account is in use and so decides what connects at a start.
+   */
+  async setConnection(accountId, state) {
+    const acc = this._accounts.get(accountId);
+    if (!acc || !this._isVisibleToCurrentCaller(acc)) throw new Error(`Account not found: ${accountId}`);
+    const before = acc.connection || {};
+    // Trying again after it was unlinked ends as "disconnected" too; it stays unlinked until it connects.
+    if (before.state !== "logged_out") acc.connection = { state, lastConnectedAt: before.state === "connected" ? new Date().toISOString() : before.lastConnectedAt || null };
     await this._saveAccounts();
   }
 
@@ -902,15 +1010,18 @@ export default class UserAccountService extends BaseService {
 
   async syncNow(accountId, serviceType) {
     const acc = this._accounts.get(accountId);
-    if (!acc) throw new Error(`Account not found: ${accountId}`);
-    if (this._networkState === "unavailable" || this._networkState === "blocked") {
-      return { success: false, reason: "offline" };
-    }
-
+    if (!acc || !this._isVisibleToCurrentCaller(acc)) throw new Error(`Account not found: ${accountId}`);
+    const signal = await sessionConnectivity(this.appServer);
+    const connectivity = isOffline(signal) ? signal : { state: this._networkState };
+    // What holds a connection of its own (WhatsApp) is kept up to date over it; there is nothing to ask for.
+    const provider = HOLDS_CONNECTION.has(acc.providerId) ? null : accountProviderRegistry.getProvider(acc.providerId);
+    const result = await syncAccountNow({ account: readOnlyCopy(acc), provider, appServer: this.appServer, connectivity, log: this.log, only: serviceType || null });
+    // The time of a sync is only kept for one that was made.
+    if (!result.success || result.status) return result;
     acc.lastSyncTime = new Date().toISOString();
-    acc.updatedAt = new Date().toISOString();
+    acc.updatedAt = acc.lastSyncTime;
     await this._saveAccounts();
-    return { success: true, timestamp: acc.lastSyncTime };
+    return { ...result, timestamp: acc.lastSyncTime };
   }
 
   /**
@@ -1091,7 +1202,37 @@ export default class UserAccountService extends BaseService {
         deps.syncPolicies.length ? `Sync: ${syncLabels}` : null,
         deps.backups.length ? `Backups: ${backupLabels}` : null
       ].filter(Boolean).join("; ");
-      throw new Error(`Cannot remove account ${accountId}: Active storage dependencies exist (${details}). Use --force to proceed.`);
+      throw Object.assign(new Error(`Cannot remove account ${accountId}: Active storage dependencies exist (${details}). Use --force to proceed.`), { code: "ACCOUNT_IN_USE" });
+    }
+    // Not even by force: files that wait for their upload would be lost with the sign-in.
+    if (deps.drives.length) {
+      const storage = await this.appServer.getService("StorageAccountService");
+      for (const drive of deps.drives) await storage.refuseWhileUploading?.(drive.driveId);
+    }
+
+    // Not even by force either: only a person's yes to this many (AccountRpc.accountRemoval says how many) loses them.
+    const agreed = options.loseUnsent;
+    if (agreed !== undefined && currentActor()) throw losesUnsentError();
+    // From this count on no app takes a change for the account: it would be lost without having been named.
+    this._leaving.set(accountId, (this._leaving.get(accountId) || 0) + 1);
+    try { return await this._removeCounted(accountId, acc, agreed, deps); } finally {
+      const others = this._leaving.get(accountId) - 1;
+      if (others) this._leaving.set(accountId, others); else this._leaving.delete(accountId);
+    }
+  }
+
+  /** Whether the account is being removed at this moment; false again when the removal was refused. */
+  isBeingRemoved(accountId) { return this._leaving.has(accountId); }
+
+  /** For every app, where a change for an account begins (accounts/accountRemoval.js). */
+  refuseWhileRemoving(accountId) { if (this.isBeingRemoved(accountId)) throw accountBeingRemovedError(accountId); }
+
+  async _removeCounted(accountId, acc, agreed, deps) {
+    const unsent = await this.unsentOf(accountId);
+    if (unsent.unknown.length ? agreed !== "unknown" : unsent.count > (Number.isInteger(agreed) ? agreed : 0)) {
+      const apps = Object.entries(unsent.apps).map(([app, count]) => `${app}: ${count}`).join(", ");
+      const how = unsent.unknown.length ? `${unsent.unknown.join(", ")} can't say just now whether changes were never sent to the account; they would be lost` : `Changes that were never sent to the account would be lost (${apps})`;
+      throw Object.assign(new Error(`${how}. Nothing was removed. The person decides: in Settings › Online Accounts, Remove asks them and can send the changes first; in their own terminal, --lose-unsent ${unsent.unknown.length ? "unknown" : unsent.count} is their yes. The Assistant can't give it.`), { code: "UNSENT_CHANGES", unsent });
     }
 
     const provider = accountProviderRegistry.getProvider(acc.providerId);
@@ -1108,28 +1249,83 @@ export default class UserAccountService extends BaseService {
       }
     }
 
-    // Clean up contacts source
-    try {
-      const unifiedContactsService = await this.appServer?.getService?.("UnifiedContactsService");
-      if (unifiedContactsService) {
-        await unifiedContactsService.removeSource?.(`source_${accountId}`);
-      }
-    } catch {}
+    const left = await this._whileRemoving(accountId, async () => {
+      // Noted first, so that a removal that is cut off is finished at the next start. Without room for the note the data still goes.
+      await this._removals()?.add(accountId).catch((error) => this.log?.warn?.("The removal of an account could not be noted", { code: error?.code, error: error?.message }));
+      this._accounts.delete(accountId);
+      this._removedHere.add(accountId);
+      await this._saveAccounts();
+      if (acc.scope !== Scope.DEVICE) await nameDeleted(this.appServer, "accounts", [accountId], this.log);
+      this.appServer?.io?.emit("online-accounts-changed", { action: "removed", accountId });
+      this.appServer?.getEventManager?.()?.fireLocal?.("online-accounts-changed", { action: "removed", accountId });
+      // Only now: the removal is written down, so nothing goes of an account that is still there after all.
+      return this._forgetData(accountId);
+    });
+    return { success: true, dependenciesAffected: deps.totalCount, ...(left.length ? { finishesLater: left } : {}) };
+  }
 
-    // Notify StorageAccountService of removal so it can mark dependent resources as account_unavailable
-    try {
-      const storage = await this.appServer?.getService?.("StorageAccountService");
-      if (storage) {
-        await storage.notifyAccountRemoved?.(accountId, { force });
-      }
-    } catch {}
+  /** What is lost when this account is removed: changes made here that it doesn't have yet (AccountData.js). */
+  async removalOf(accountId) {
+    const acc = this._accounts.get(accountId);
+    if (!acc || !this._isVisibleToCurrentCaller(acc)) throw new Error(`Account not found: ${accountId}`);
+    const signal = await sessionConnectivity(this.appServer).catch(() => null);
+    const online = signal ? !isOffline(signal) : this._networkState === "available";
+    const unsent = await this.unsentOf(accountId);
+    const canSend = Boolean(online && !acc.paused && (unsent.count || unsent.unknown.length) && await this._answersNow(accountId));
+    return { unsent, canSend };
+  }
 
-    await this.removeCredentials(accountId);
-    this._accounts.delete(accountId);
-    await this._saveAccounts();
-    this.appServer?.io?.emit("online-accounts-changed", { action: "removed", accountId });
-    this.appServer?.getEventManager?.()?.fireLocal?.("online-accounts-changed", { action: "removed", accountId });
-    return { success: true, dependenciesAffected: deps.totalCount };
+  /** Whether the account's server answers and takes the sign-in just now; what the list says of it can be hours old. */
+  async _answersNow(accountId) {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(false), 10_000); });
+    try { return await Promise.race([this.testConnection(accountId).then((result) => result?.healthy === true, () => false), late]); } finally { clearTimeout(timer); }
+  }
+
+  unsentOf(accountId) { return unsentChanges(async (name) => this.appServer?.getService?.(name), accountId, this.log); }
+
+  /** The accounts whose data is not all gone yet, beside the list of accounts; null where that is no file. */
+  _removals() {
+    let folder = null;
+    try {
+      const user = this._getAuthenticatedUser();
+      folder = this.configService?.getSettings ? this.configService.getCurrentUserConfigDir?.(user) : path.dirname(this._getAccountsFilePath(user));
+    } catch { /* nobody is signed in */ }
+    return folder ? new RemovedAccounts(path.join(folder, REMOVALS)) : null;
+  }
+
+  /** The sign-in and the data of a removed account; the note stays while something is left. @returns {Promise<string[]>} what is left */
+  async _forgetData(accountId) {
+    const signIn = await this.removeCredentials(accountId) === true ? [] : ["Sign-in"];
+    const left = [...signIn, ...await forgetAccountData(async (name) => this.appServer?.getService?.(name), accountId, this.log)];
+    if (!left.length) await this._removals()?.drop(accountId).catch((error) => this.log?.warn?.("The note about a removed account could not be taken out", { error: error?.message }));
+    return left;
+  }
+
+  _whileRemoving(accountId, work) {
+    const run = work().finally(() => { if (this._removing.get(accountId) === run) this._removing.delete(accountId); });
+    this._removing.set(accountId, run);
+    return run;
+  }
+
+  /**
+   * Before an account comes back with the id it had (from the person's other computers): its removal here ends first, else that
+   * would take the new sign-in and calendars, or a change the person agreed to lose would be sent after all.
+   */
+  async _removalEnded(accountId) {
+    await this._removing.get(accountId)?.catch(() => {});
+    if (!this._removedHere.has(accountId) || !(await this._removals()?.list() || []).includes(accountId)) return;
+    const left = (await this._whileRemoving(accountId, () => this._forgetData(accountId))).filter((what) => what !== "Sign-in"); // the new one takes its place
+    if (left.length) throw Object.assign(new Error(`This account was removed here and its data is not all gone yet (${left.join(", ")}). Try again later.`), { code: "REMOVAL_NOT_FINISHED" });
+    await this._removals()?.drop(accountId);
+  }
+
+  /** Goes on with removals that were cut off. Only what a person removed: an account that is merely missing keeps everything. */
+  async _finishRemovals() {
+    for (const accountId of await this._removals()?.list() || []) {
+      if (this._accounts.has(accountId)) await this._removals().drop(accountId); // it was not removed in the end, or was added again
+      else if (this._removedHere.has(accountId) && !this._removing.has(accountId)) await this._whileRemoving(accountId, () => this._forgetData(accountId));
+    }
   }
 
   /**
@@ -1157,6 +1353,7 @@ export default class UserAccountService extends BaseService {
       status: "authenticating",
       authSession
     });
+    this._limitCliOnboarding(accountId);
 
     return {
       onboardingId: accountId,
@@ -1166,11 +1363,21 @@ export default class UserAccountService extends BaseService {
     };
   }
 
+  /** A sign-in nobody finishes ends by itself, and its half-made profile with it. */
+  _limitCliOnboarding(onboardingId) {
+    const session = this._pendingCliOnboardings.get(onboardingId);
+    if (!session) return;
+    clearTimeout(session.timer);
+    session.timer = setTimeout(() => {
+      this.cancelCliOnboarding(onboardingId).catch((error) => this.log?.warn?.("An expired CLI sign-in was not cleaned up", { error: error?.message }));
+    }, this.signInTtlMs);
+    session.timer.unref?.();
+  }
+
+  /** "authenticating", "ready", or "expired": the time limit is over, it was cancelled, or this server started anew. */
   async checkCliOnboarding(onboardingId) {
     const session = this._pendingCliOnboardings.get(onboardingId);
-    if (!session) {
-      throw new Error(`No active CLI onboarding found with ID: ${onboardingId}`);
-    }
+    if (!session) return { onboardingId, status: "expired" };
 
     const cliRuntime = await this.appServer?.getService?.("CliRuntimeManager");
     const adapter = cliRuntime?.getAdapter(onboardingId);
@@ -1204,6 +1411,9 @@ export default class UserAccountService extends BaseService {
       throw new Error("CLI authentication has not been completed on the provider.");
     }
 
+    if (this._pendingCliOnboardings.get(onboardingId) !== session) throw Object.assign(new Error("The sign-in was ended."), { code: "SIGN_IN_EXPIRED" });
+    clearTimeout(session.timer); // from here on its profile belongs to the account, and a cancel comes too late
+    session.saving = true;
     const account = await this.addAccount({
       id: onboardingId,
       providerId: session.providerId,
@@ -1216,18 +1426,20 @@ export default class UserAccountService extends BaseService {
         runtimeType: "cli",
         boxManaged: true
       }
-    });
+    }).catch((error) => { session.saving = false; this._limitCliOnboarding(onboardingId); throw error; });
     this._pendingCliOnboardings.delete(onboardingId);
     return account;
   }
 
   async cancelCliOnboarding(onboardingId) {
     const session = this._pendingCliOnboardings.get(onboardingId);
-    if (!session) return { cancelled: true };
+    if (!session) return { cancelled: !this._accounts.has(onboardingId) };
+    if (session.saving) return { cancelled: false, onboardingId };
 
+    clearTimeout(session.timer);
+    this._pendingCliOnboardings.delete(onboardingId);
     const cliRuntime = await this.appServer?.getService?.("CliRuntimeManager");
     await cliRuntime?.removeProfile?.(session.providerId, onboardingId);
-    this._pendingCliOnboardings.delete(onboardingId);
 
     return { cancelled: true, onboardingId };
   }
@@ -1249,6 +1461,10 @@ export default class UserAccountService extends BaseService {
     if (authSpec.type !== "oauth2" && authSpec.mode !== "oauth2") {
       throw new Error(`Provider ${providerId} does not support OAuth2 flow`);
     }
+
+    // A sign-in that can't work is not started: the provider would refuse an app it doesn't know, in words nobody understands.
+    const unavailable = payload.clientId ? null : provider.unavailableReason?.();
+    if (unavailable) throw Object.assign(new Error(unavailable.text), { code: unavailable.code });
 
     const codeVerifier = crypto.randomBytes(32).toString("base64url");
     const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
@@ -1273,7 +1489,7 @@ export default class UserAccountService extends BaseService {
     // Do not bind a callback port until provider application credentials
     // have passed preflight. A failed preflight must leave no stale listener.
     const loopbackPort = await this._startLoopbackServer(7071);
-    const effectiveRedirectUri = redirectUri || `http://127.0.0.1:${loopbackPort}/auth/callback/oauth`;
+    const effectiveRedirectUri = redirectUri || `http://${authSpec.redirectHost || "127.0.0.1"}:${loopbackPort}/auth/callback/oauth`;
 
     const params = new URLSearchParams({
       client_id: clientId,
@@ -1284,7 +1500,7 @@ export default class UserAccountService extends BaseService {
       code_challenge_method: "S256",
       state,
       access_type: "offline",
-      prompt: "consent"
+      prompt: authSpec.prompt || "consent"
     });
 
     const fullAuthUrl = `${authSpec.authUrl}?${params.toString()}`;
@@ -1295,6 +1511,7 @@ export default class UserAccountService extends BaseService {
       codeVerifier,
       redirectUri: effectiveRedirectUri,
       clientId,
+      ownClientId: Boolean(payload.clientId),
       clientSecret,
       ownerUid: this._getCurrentOwnerUid(),
       ownerId: this._getCurrentOwnerId(),
@@ -1302,10 +1519,8 @@ export default class UserAccountService extends BaseService {
     };
     this._pendingOAuthSessions.set(state, sessionData);
     this._oauthFlowResults.set(state, { status: "waiting", providerId, updatedAt: Date.now() });
-
-    clearTimeout(this._oauthTimer);
-    this._oauthTimer = setTimeout(() => { this._pendingOAuthSessions.clear(); this._closeLoopbackServer(); }, OAUTH_FLOW_TTL_MS);
-    this._oauthTimer.unref?.();
+    sessionData.timer = setTimeout(() => this._endOAuthFlow(state, "expired"), this.signInTtlMs);
+    sessionData.timer.unref?.();
 
     return {
       authUrl: fullAuthUrl,
@@ -1335,17 +1550,13 @@ export default class UserAccountService extends BaseService {
           }
           try {
             await this.completeOAuthFlow({ code, state, error });
-            this._oauthFlowResults.set(state, { status: "completed", updatedAt: Date.now() });
             res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
             res.end(this._oauthCallbackPage(true));
             this.log?.info?.("Online account sign-in completed");
           } catch (err) {
-            const message = err?.message || "OAuth completion failed";
-            this._oauthFlowResults.set(state, { status: "failed", message, updatedAt: Date.now() });
-            this.appServer?.io?.emit?.("account:oauth-failed", { state, message });
             res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
             res.end(this._oauthCallbackPage(false));
-            this.log?.warn?.(`OAuth completion error: ${message}`);
+            this.log?.warn?.("Online account sign-in was not finished", { code: err?.code });
           }
         } else {
           res.writeHead(404);
@@ -1380,8 +1591,6 @@ export default class UserAccountService extends BaseService {
   }
 
   _closeLoopbackServer() {
-    clearTimeout(this._oauthTimer);
-    this._oauthTimer = null;
     this._loopbackServer?.close();
     this._loopbackServer = null;
     this._loopbackPort = null;
@@ -1395,6 +1604,32 @@ export default class UserAccountService extends BaseService {
     return `<!DOCTYPE html><html><head><title>${title}</title></head><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0f172a;color:#f8fafc"><h2>${title}</h2><p>${message}</p></body></html>`;
   }
 
+  /** A waiting sign-in ends without an account: "expired", "cancelled" or "failed" (with why, as a code). True if it was still going on. */
+  _endOAuthFlow(state, status, code = null) {
+    clearTimeout(this._pendingOAuthSessions.get(state)?.timer);
+    this._pendingOAuthSessions.delete(state);
+    if (!this._pendingOAuthSessions.size) this._closeLoopbackServer();
+    if (this._oauthFlowResults.get(state)?.status !== "waiting") return false;
+    this._noteOAuthResult(state, { status, ...(code ? { code } : {}) });
+    // Whoever cancelled it knows; otherwise the window that waits is told.
+    if (status !== "cancelled") this.appServer?.io?.emit?.("account:oauth-failed", { state, status, code: code || status });
+    return true;
+  }
+
+  _noteOAuthResult(state, result) {
+    this._oauthFlowResults.set(state, { ...result, updatedAt: Date.now() });
+    for (const [old, { status }] of this._oauthFlowResults) {
+      if (this._oauthFlowResults.size <= ENDED_SIGN_INS) break;
+      if (status !== "waiting") this._oauthFlowResults.delete(old);
+    }
+  }
+
+  /** The person doesn't want to go on: the listener closes, and an answer that still comes adds no account. Too late (false) once the account is being saved. */
+  cancelOAuthFlow(state) {
+    if (this._savingSignIns.has(state)) return { cancelled: false };
+    return { cancelled: this._endOAuthFlow(state, "cancelled") };
+  }
+
   checkOAuthFlow(state) {
     const result = this._oauthFlowResults.get(state);
     if (result) return { ...result };
@@ -1402,15 +1637,32 @@ export default class UserAccountService extends BaseService {
     return { status: "expired" };
   }
 
+  /** The provider's answer to a sign-in. Fails with a code ("denied", "expired", a network problem, "failed"); the provider's own words go to the log only. */
   async completeOAuthFlow(payload = {}) {
-    const { code, state, error } = payload;
+    const { state } = payload;
     // Sign-ins live in this process only, and each one is used once.
     const session = this._pendingOAuthSessions.get(state);
+    clearTimeout(session?.timer);
     this._pendingOAuthSessions.delete(state);
     if (!this._pendingOAuthSessions.size) this._closeLoopbackServer();
-    if (!session) throw new Error("Invalid or expired OAuth state parameter");
+    const failure = (code) => Object.assign(new Error("The sign-in didn't finish."), { code });
+    if (!session) throw failure("expired");
+    let account;
+    try {
+      account = await this._finishOAuthFlow(session, payload);
+    } catch (error) {
+      const code = ACCESS_REFUSED.has(payload.error || error.oauthError) ? "denied" : isNetworkFailure(error) ? networkProblem(await sessionConnectivity(this.appServer)) : "failed";
+      this.log?.warn?.("Online account sign-in failed", { providerId: session.providerId, code, error: error?.message });
+      this._endOAuthFlow(state, "failed", code);
+      throw failure(code);
+    }
+    this._noteOAuthResult(state, { status: "completed" });
+    this.appServer?.io?.emit?.("account:oauth-completed", { account, providerId: session.providerId, state });
+    return account;
+  }
+
+  async _finishOAuthFlow(session, { code, state, error }) {
     if (error) throw new Error(`OAuth error: ${String(error).slice(0, 200)}`);
-    if (Date.now() - session.createdAt > OAUTH_FLOW_TTL_MS) throw new Error("OAuth session state has expired (exceeded 10 minute limit)");
 
     const provider = accountProviderRegistry.getProvider(session.providerId);
     if (!provider) throw new Error(`Provider not found: ${session.providerId}`);
@@ -1433,12 +1685,15 @@ export default class UserAccountService extends BaseService {
     const tokenRes = await fetch(tokenUrl, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: tokenParams.toString()
+      body: tokenParams.toString(),
+      signal: AbortSignal.timeout(SIGN_IN_REQUEST_MS)
     });
 
     if (!tokenRes.ok) {
       const text = await tokenRes.text();
-      throw new Error(`Token exchange failed (${tokenRes.status}): ${text}`);
+      let oauthError = null;
+      try { oauthError = JSON.parse(text).error; } catch { /* not the provider's answer */ }
+      throw Object.assign(new Error(`Token exchange failed (${tokenRes.status}): ${text}`), { oauthError });
     }
 
     const tokens = await tokenRes.json();
@@ -1446,7 +1701,8 @@ export default class UserAccountService extends BaseService {
     if (authSpec.userInfoUrl && tokens.access_token) {
       try {
         const userRes = await fetch(authSpec.userInfoUrl, {
-          headers: { Authorization: `Bearer ${tokens.access_token}` }
+          headers: { Authorization: `Bearer ${tokens.access_token}` },
+          signal: AbortSignal.timeout(SIGN_IN_REQUEST_MS)
         });
         if (userRes.ok) {
           userInfo = await userRes.json();
@@ -1456,7 +1712,9 @@ export default class UserAccountService extends BaseService {
       }
     }
 
-    const email = userInfo.email || userInfo.userPrincipalName || `user@${session.providerId}`;
+    const email = userInfo.email || userInfo.mail || userInfo.userPrincipalName || "";
+    // Without its address the account could neither be told from another one nor send a mail.
+    if (!email) throw new Error("The account's address could not be read. Try again.");
     const displayName = userInfo.name || userInfo.displayName || email;
 
     const accountPayload = {
@@ -1470,17 +1728,17 @@ export default class UserAccountService extends BaseService {
         refreshToken: tokens.refresh_token,
         expiresAt: tokens.expires_in ? Date.now() + (tokens.expires_in * 1000) : null,
         tokenType: tokens.token_type || "Bearer",
-        scope: tokens.scope
+        scope: tokens.scope,
+        // A renewal must name the app registration of the sign-in: one of the person's own, or ours without a secret, whose id can
+        // change with an update. Then only new sign-ins use the new one.
+        ...(session.ownClientId || !session.clientSecret ? { clientId: session.clientId } : {})
       }
     };
 
-    const newAccount = await this.addAccount({ ...accountPayload, ownerUid: session.ownerUid, ownerId: session.ownerId });
-
-    try {
-      this.appServer?.io?.emit?.("account:oauth-completed", { account: newAccount, providerId: session.providerId, state });
-      // addAccount already announced it ("online-accounts-changed", added) in the owner's session.
-    } catch {}
-
-    return newAccount;
+    if (this._oauthFlowResults.get(state)?.status === "cancelled") throw new Error("Cancelled while the provider answered");
+    // addAccount announces it ("online-accounts-changed", added) in the owner's session.
+    this._savingSignIns.add(state);
+    try { return await this.addAccount({ ...accountPayload, ownerUid: session.ownerUid, ownerId: session.ownerId }); }
+    finally { this._savingSignIns.delete(state); }
   }
 }

@@ -18,4 +18,5 @@ Restart=always
 RestartSec=200ms
 TimeoutStopSec=10
 OOMScoreAdjust=100
+OOMPolicy=continue
 Nice=5

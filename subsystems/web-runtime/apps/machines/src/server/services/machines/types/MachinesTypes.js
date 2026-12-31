@@ -23,6 +23,10 @@ export const OPAQUE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 export const isOpaqueId = value => typeof value === "string" && OPAQUE_ID_PATTERN.test(value) && !value.includes("..");
 export const machineId = z.string().regex(OPAQUE_ID_PATTERN, "Invalid identifier").refine(value => !value.includes(".."), "Invalid identifier");
 
+/** For a caller that can't wait long (os-cfg, the Assistant): see OperationManager.answerWithin. */
+export const answerWithinMs = z.number().int().min(100).max(600_000).optional()
+  .describe("Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again");
+
 export const MachineScope = z.enum([
   "user",
   "device"
@@ -138,12 +142,24 @@ export const ComponentSourceSchema = z.object({
 
 export const LifecyclePolicySchema = z.object({
   autoStart: z.boolean().default(false),
+  // autoStart was set for this machine itself. Without it, `false` is only the default and the environment decides.
+  autoStartChosen: z.boolean().optional(),
   bootPriority: z.number().int().default(1),
   bootDelaySeconds: z.number().int().nonnegative().default(0),
   restartPolicy: z.enum(["no", "always", "on-failure", "unless-stopped"]).default("on-failure"),
   maxRestartsOnCrash: z.number().int().min(0).max(20).default(3),
   shutdownTimeoutSeconds: z.number().int().min(5).max(300).default(30)
 }).default({});
+
+/** Whether, in which order and after which wait a machine starts when its owner logs in: its own setting, else its environment's. */
+export function loginStart(comp, environment) {
+  const own = comp?.lifecyclePolicy || {}, shared = environment?.policies?.lifecycle || {};
+  return {
+    start: Boolean(own.autoStart || (!own.autoStartChosen && shared.autoStart)),
+    priority: own.bootPriority > 1 ? own.bootPriority : shared.bootPriority ?? own.bootPriority ?? 1,
+    delaySeconds: own.bootDelaySeconds || shared.bootDelaySeconds || 0
+  };
+}
 
 // Component intent (persisted metadata)
 export const ComponentSchema = z.object({
@@ -205,7 +221,9 @@ export const ComponentSchema = z.object({
   ports: z.array(z.object({
     host: z.number().int(),
     container: z.number().int(),
-    protocol: z.string().default("tcp")
+    protocol: z.string().default("tcp"),
+    // Others on the network reach it too. Not in a blueprint: whoever makes the machine decides.
+    openToNetwork: z.boolean().optional()
   })).default([]),
   mounts: z.array(z.object({
     host: z.string(),
@@ -223,6 +241,9 @@ export const ComponentSchema = z.object({
   ephemeral: z.boolean().default(false),
   // Somebody chose a throwaway VM: it is erased when it stops. `ephemeral` without this comes from an old default.
   throwaway: z.boolean().default(false),
+  // Creating its instance failed and left nothing, so making it at the next start can't replace a disk that was lost.
+  neverMade: z.boolean().default(false),
+  closingPorts: z.boolean().default(false).describe("Set before the ports of a container are closed and taken back when that is done or was refused"),
   networkMode: z.enum(["bridge", "host"]).default("bridge"),
   // Strict: an unsupported choice such as `privileged` is rejected, never silently downgraded to the unprivileged default.
   security: z.object({
@@ -287,8 +308,8 @@ export const EnvironmentSchema = z.object({
     maxDiskBytes: z.number().int().positive().optional(),
     allowOvercommit: z.boolean().default(true),
     allowGpuPassthrough: z.boolean().default(true),
-    // Resource limits chosen in the policy dialog. 0 means "no limit". These are stored intent: nothing here is enforced by the
-    // service yet, and callers must not present them as an enforced quota.
+    // The most all machines of the environment may have together; 0 means "no limit". ComponentManager._assertWithinLimits
+    // refuses a new machine or a change above it. `allowOvercommit` is only stored, and no surface offers it.
     quotas: z.object({
       maxCpuCores: z.number().int().min(0).optional(),
       maxMemoryBytes: z.number().min(0).optional(),
@@ -301,7 +322,8 @@ export const EnvironmentSchema = z.object({
       autoStopOnHostShutdown: z.boolean().default(true),
       gracefulShutdownTimeoutSeconds: z.number().int().default(30),
       staggerDelaySeconds: z.number().int().default(2),
-      // Defaults inherited by components (read by MachinesService auto-start and the component lifecycle policy).
+      // Used for machines without a setting of their own (loginStart). The three after bootDelaySeconds are only stored, and no
+      // surface offers them.
       autoStart: z.boolean().optional(),
       bootPriority: z.number().int().min(0).optional(),
       bootDelaySeconds: z.number().int().min(0).optional(),

@@ -83,7 +83,7 @@ test("every token the kit uses has a default in the token layer", async () => {
   const defined = new Set([...themes.matchAll(/(--os-[a-z0-9-]+)\s*:/gu)].map((m) => m[1]));
   const used = new Set([...kit.slice(kit.indexOf("@layer base {")).matchAll(/var\((--os-[a-z0-9-]+)/gu)].map((m) => m[1]));
   // Set at runtime by AppearanceTokens (the user's font and size), or by a theme with a fallback given at use.
-  const runtime = new Set(["--os-font-family", "--os-accent", "--os-text-transform-heading", "--os-border-width", "--os-border-color", "--os-text-primary", "--os-text-secondary", "--os-text-muted", "--os-surface-0", "--os-surface-1", "--os-surface-2", "--os-accent-strong", "--os-on-accent", "--os-on-color", "--os-danger", "--os-focus-border", "--os-font-display", "--os-font-heading-weight"]);
+  const runtime = new Set(["--os-font-family", "--os-accent", "--os-text-transform-heading", "--os-border-width", "--os-border-color", "--os-text-primary", "--os-text-secondary", "--os-text-muted", "--os-surface-0", "--os-surface-1", "--os-surface-2", "--os-accent-strong", "--os-on-accent", "--os-on-color", "--os-danger", "--os-focus-border", "--os-font-display", "--os-font-heading-weight", "--os-context-menu-bg"]);
   const missing = [...used].filter((name) => !defined.has(name) && !runtime.has(name));
   assert.deepEqual(missing, []);
   for (const name of ["--os-font-ui", "--os-space-1", "--os-space-4", "--os-sidebar-item-size", "--os-sidebar-item-height", "--os-sidebar-heading-size", "--os-list-row-height", "--os-page-title-font"]) assert.ok(defined.has(name), name);
@@ -97,7 +97,6 @@ const SIDEBARS = {
   "settings/src/client/components/OsSettingsShell.js": ["os-sidebar\"", "os-sidebar-item ", "os-sidebar-heading\""],
   "task-manager/src/client/components/OsTaskManagerApp.js": ["os-sidebar\"", "os-sidebar-item", "os-sidebar-heading\""],
   "media/src/client/components/shell/MediaSidebar.js": ["os-sidebar ", "os-sidebar-item ", "os-sidebar-heading "],
-  "machines/src/client/components/MachinesSidebar.js": ["os-sidebar-section ", "os-sidebar-item "],
   "contacts/src/client/components/ContactsSidebar.js": ["os-sidebar ", "os-sidebar-item ", "os-sidebar-heading\""],
   "chat/src/client/components/ChatSidebar.js": ["os-sidebar-section ", "os-sidebar-item ", "os-sidebar-heading "],
   "mail/src/client/components/MailSidebar.js": ["os-sidebar ", "os-sidebar-item ", "os-sidebar-heading "],

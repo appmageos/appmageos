@@ -63,6 +63,18 @@ export function clipGainDb({ env, level } = {}, t) {
   return (env?.length ? envelopeDb(env, t) : 0) + (level?.length ? envelopeDb(level, t) : 0);
 }
 
+/** How much of a clip its fade leaves at clip time t (0 to 1): the graph's fade and afade filters (builtins.js `fade`). */
+export function fadeAt(filters = [], t) {
+  let left = 1;
+  for (const f of filters) {
+    const m = typeof f === "string" ? /^a?fade=t=(in|out):st=([\d.]+):d=([\d.]+)(?::alpha=1)?$/.exec(f) : null;
+    if (!m) continue;
+    const done = Math.min(1, Math.max(0, (t - Number(m[2])) / Number(m[3])));
+    left *= m[1] === "in" ? done : 1 - done;
+  }
+  return left;
+}
+
 /**
  * Where in its media a sound clip is at clip time `local`: `in + local`, wrapped by the media's length when the clip
  * loops (a music bed shorter than the film). The live preview stopped the bed at the end of its file (181.97 s, the

@@ -71,10 +71,17 @@ export class OsContextMenu extends DesktopComponentBase {
 
   deactivate() {
     this.active = false;
+    this.stopPlacing();
     if (this.root) this.root.innerHTML = "";
   }
 
+  stopPlacing() {
+    if (this._place) window.removeEventListener?.("resize", this._place);
+    this._place = null;
+  }
+
   renderMenu(config) {
+    this.stopPlacing();
     this.openedAt = performance.now();
     this.root.innerHTML = "";
     if (!config) {
@@ -94,6 +101,10 @@ export class OsContextMenu extends DesktopComponentBase {
     const visibleItems = () => Array.from(menu.querySelectorAll(".menu-item:not([disabled])"))
       .filter(el => el.style.display !== "none");
 
+    // The row the arrow keys go into: the focused one, else the one the pointer has opened.
+    const submenuRow = (focused) => focused?.classList?.contains("menu-item-submenu") ? focused
+      : focused?.classList?.contains("menu-item") ? null : openSubmenu?.owner;
+
     menu.addEventListener("keydown", (e) => {
       if (fieldOwnsKey(e)) return; // the search field
       const activeElement = document.activeElement;
@@ -110,11 +121,11 @@ export class OsContextMenu extends DesktopComponentBase {
         e.preventDefault();
         e.stopPropagation();
         itemsList[menuIndex(e.key, currentIndex, itemsList.length)]?.focus();
-      } else if (currentIndex !== -1 && activeElement.classList.contains("menu-item-submenu") && this.isOpenSubmenuKey(e, activeElement)) {
+      } else if (submenuRow(activeElement) && this.isOpenSubmenuKey(e, submenuRow(activeElement))) {
         // The arrow toward the submenu opens it with its first item focused.
         e.preventDefault();
         e.stopPropagation();
-        activeElement.dispatchEvent(new CustomEvent("menu-submenu-open-keyboard"));
+        submenuRow(activeElement).dispatchEvent(new CustomEvent("menu-submenu-open-keyboard"));
       } else if (e.key === "Enter") {
         if (currentIndex !== -1) {
           e.preventDefault();
@@ -171,10 +182,9 @@ export class OsContextMenu extends DesktopComponentBase {
           row.setAttribute("aria-expanded", "true");
         };
         // Hover-to-open (matches every native OS menu bar's submenu
-        // behavior), not click -- confirmed live 2026-08-27 requested in
-        // place of the click-toggle this shipped with initially. Click
-        // still works too (keyboard/touch users have no hover), toggling
-        // exactly as before.
+        // behavior). A click opens it too and never closes it: the pointer
+        // is on the row then, so it is open already, and on a touch screen
+        // the "hover" comes just before the click.
         row.addEventListener("mouseenter", () => {
           if (openSubmenu && openSubmenu.owner !== row) openSubmenu.close();
           openSubmenuNow();
@@ -184,11 +194,11 @@ export class OsContextMenu extends DesktopComponentBase {
         });
         row.addEventListener("click", (e) => {
           e.stopPropagation();
-          if (openSubmenu?.owner === row) { closeSubmenu(); return; }
           openSubmenuNow();
           // Enter/Space on the row (a click with no pointer position) goes into the submenu.
           if (e.detail === 0) this.focusSubmenuFirst(openSubmenu?.panel);
         });
+        row.addEventListener("menu-submenu-close-keyboard", closeSubmenu);
         row.addEventListener("menu-submenu-open-keyboard", () => {
           openSubmenuNow();
           this.focusSubmenuFirst(openSubmenu?.panel);
@@ -217,8 +227,9 @@ export class OsContextMenu extends DesktopComponentBase {
         menu.appendChild(divider);
       } else if (item.type === "header") {
         const header = this.el("div", "menu-header");
-        header.setAttribute("data-i18n", item.label);
-        header.textContent = this.t(item.label);
+        if (item.literal) header.setAttribute("data-i18n-skip", "");
+        else header.setAttribute("data-i18n", item.label);
+        header.textContent = item.literal ? item.label : this.t(item.label);
         menu.appendChild(header);
       } else {
         menu.appendChild(this.renderActionItem(item, config));
@@ -239,24 +250,47 @@ export class OsContextMenu extends DesktopComponentBase {
     menu.style.margin = "0";
 
     this.root.appendChild(menu);
-    // Clamp before the first frame (reading the size lays it out now), so it never appears
-    // unclamped and then moves (no layout jumps).
-    const placed = menu.getBoundingClientRect();
-    if (config.edge) {
-      const place = popupPlacement({
-        anchor: config.anchor, edge: config.edge, size: { width: placed.width || 220, height: placed.height || 200 },
-        view: { width: window.innerWidth, height: window.innerHeight }, gap: 10, align: "start", rtl: document.documentElement?.dir === "rtl"
-      });
-      for (const side of ["top", "bottom", "left", "right"]) menu.style[side] = place[side] === undefined ? "auto" : `${place[side]}px`;
-    } else {
-      menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - (placed.width || 220) - 8))}px`;
-      menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - (placed.height || 200) - 8))}px`;
-    }
+    // Placed before the first frame (reading the size lays it out now), so it never appears unclamped and then moves.
+    // Placed again when the overlay takes its real size (it may still have the size of its last use, or none, while it
+    // is being shown) or icons arrive: otherwise the end of a long menu can lie below the screen.
+    this._place = () => this.placeMenu(menu, config);
+    this._place();
+    window.addEventListener?.("resize", this._place);
     requestAnimationFrame(() => {
+      this._place?.();
       menu.classList.add("active");
       if (searchInput) searchInput.focus();
       else menu.focus();
     });
+  }
+
+  /** At the pointer, or beside a panel; moved only as far as needed to be whole on the screen. */
+  placeMenu(menu, config) {
+    // offsetWidth/Height: the opening animation scales what getBoundingClientRect gives.
+    const placed = menu.getBoundingClientRect();
+    const size = { width: menu.offsetWidth || placed.width || 220, height: menu.offsetHeight || placed.height || 200 };
+    if (config.edge) {
+      const place = popupPlacement({
+        anchor: config.anchor, edge: config.edge, size,
+        view: { width: window.innerWidth, height: window.innerHeight }, gap: 10, align: "start", rtl: document.documentElement?.dir === "rtl"
+      });
+      for (const side of ["top", "bottom", "left", "right"]) menu.style[side] = place[side] === undefined ? "auto" : `${place[side]}px`;
+      return;
+    }
+    this.keepOnScreen(menu, { left: Number(config.x) || 0, top: Number(config.y) || 0 }, size);
+  }
+
+  /**
+   * A menu that does not fit beside the point it was asked for is held by the screen's right or bottom edge, not by a
+   * size measured now: it stays whole when it still grows (its font or icons arrive).
+   */
+  keepOnScreen(menu, { left, top }, { width, height }) {
+    const right = left + (width || 220) + 8 > window.innerWidth, bottom = top + (height || 200) + 8 > window.innerHeight;
+    menu.style.left = right ? "auto" : `${Math.max(8, left)}px`;
+    menu.style.right = right ? "8px" : "auto";
+    menu.style.top = bottom ? "auto" : `${Math.max(8, top)}px`;
+    menu.style.bottom = bottom ? "8px" : "auto";
+    menu.style.maxWidth = "calc(100% - 16px)";
   }
 
   // A real Chrome-style flyout for a `type: "submenu"` item (History,
@@ -297,7 +331,7 @@ export class OsContextMenu extends DesktopComponentBase {
       } else if (e.key === "Escape" || e.key === (rtl ? "ArrowRight" : "ArrowLeft")) {
         e.preventDefault();
         e.stopPropagation();
-        anchorRow.click();
+        anchorRow.dispatchEvent(new CustomEvent("menu-submenu-close-keyboard"));
         anchorRow.focus();
       } else if (e.key === "Enter" && index !== -1) {
         e.preventDefault();
@@ -317,14 +351,12 @@ export class OsContextMenu extends DesktopComponentBase {
     this.root.appendChild(panel);
     const anchorRect = anchorRow.getBoundingClientRect();
     // Placed before the first frame, like the menu itself.
-    const rect = panel.getBoundingClientRect();
+    const rect = { width: panel.offsetWidth, height: panel.offsetHeight };
     const rtl = getComputedStyle(anchorRow).direction === "rtl";
     let left = rtl ? anchorRect.left - rect.width : anchorRect.right;
     if (left + rect.width > window.innerWidth - 8) left = anchorRect.left - rect.width;
     if (left < 8) left = rtl ? 8 : Math.min(anchorRect.left, window.innerWidth - rect.width - 8);
-    const top = Math.max(8, Math.min(anchorRect.top, window.innerHeight - rect.height - 8));
-    panel.style.left = `${left}px`;
-    panel.style.top = `${top}px`;
+    this.keepOnScreen(panel, { left, top: anchorRect.top }, rect);
     requestAnimationFrame(() => panel.classList.add("active"));
     return panel;
   }
@@ -346,11 +378,13 @@ export class OsContextMenu extends DesktopComponentBase {
       : `<i class="bi bi-${this.escapeHtml(item.icon)}"></i> `;
     const iconHtml = checkIcon || standardIcon || (isInstance ? '<i class="bi bi-window-sidebar"></i> ' : "");
 
-    const labelHtml = `<div class="menu-item-left">${iconHtml}<span data-i18n="${this.escapeHtml(item.label)}">${this.escapeHtml(this.t(item.label))}</span></div>`;
+    // literal: a name a person gave (a layout, a window's title), shown as it is in every language.
+    const words = item.literal ? `<span data-i18n-skip>${this.escapeHtml(item.label)}</span>` : `<span data-i18n="${this.escapeHtml(item.label)}">${this.escapeHtml(this.t(item.label))}</span>`;
+    const labelHtml = `<div class="menu-item-left">${iconHtml}${words}</div>`;
     const shortcutHtml = item.shortcut ? `<span class="menu-shortcut">${this.escapeHtml(item.shortcut)}</span>` : "";
 
     const btn = this.button(className, `${labelHtml}${shortcutHtml}`, () => {
-      this.log.info(`Clicked menu item: ${item.label} (${item.action})`);
+      this.log.info("Clicked menu item", { action: item.action }); // no label: it can be a window's title
 
       const clickId = crypto.randomUUID();
 
@@ -374,7 +408,7 @@ export class OsContextMenu extends DesktopComponentBase {
         }).catch(err => this.log.warn("Failed to complete transient action:", err));
       } else {
         this.closeNativeMenu();
-        this.rpc("DesktopWindowRpc.triggerMenuAction", { ...item, appId: config.appId, customCommand: item.command, clickId, timestamp: Date.now() })
+        this.rpc("DesktopWindowRpc.triggerMenuAction", { ...item, appId: config.appId, clickId, timestamp: Date.now() })
           .catch(err => this.log.warn("Failed to trigger menu action over RPC:", err));
       }
 
@@ -383,7 +417,6 @@ export class OsContextMenu extends DesktopComponentBase {
         appId: config.appId,
         action: item.action,
         winId: item.winId,
-        customCommand: item.command,
         elevated: item.elevated,
         clickId,
         timestamp: Date.now()
@@ -525,6 +558,12 @@ OsContextMenu.styles = `
   }
   .menu-item:hover {
     background: var(--os-hover-bg, var(--os-hover-bg));
+  }
+  .menu-item:disabled,
+  .menu-item:disabled:hover {
+    background: transparent;
+    cursor: default;
+    opacity: 0.45;
   }
   .menu-item.active {
     background: var(--os-active-bg, var(--os-active-bg));

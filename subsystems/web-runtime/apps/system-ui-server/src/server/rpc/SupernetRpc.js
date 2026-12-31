@@ -1,5 +1,6 @@
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { requireMachineAdmin } from "../helpers/machine-account-admin.js";
+import * as ask from "../helpers/settings-questions.js";
 
 /**
  * SupernetRpc (OS system-ui-server)
@@ -23,13 +24,13 @@ import { requireMachineAdmin } from "../helpers/machine-account-admin.js";
 const HTTP_PORTAL_URL_ALLOWLIST_PATTERN = /^http:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2|os-dev\.appmage\.online)(:|\/|$)/;
 
 export default class SupernetRpc extends BaseRpc {
-  @rpcMethod({ risk: "read", permission: "system-only", description: 'This computer\'s account enrolment, portal link and mesh status (the mesh status object as supernet)', schema: z.object({}).optional() })
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], risk: "read", permission: "system-only", description: 'This computer\'s account enrolment, portal link and mesh status (the mesh status object as supernet)', schema: z.object({}).optional() })
   async getStatus(_, context) {
     return (await this.appServer.getService('OSSupernet')).getStatus();
   }
 
   /** "Try again" beside the control channel (Quick Settings, Settings, os-cfg, the Assistant). */
-  @rpcMethod({ permission: "system-only", risk: "local-write", check: "SupernetRpc.getStatus",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "local-write", check: "SupernetRpc.getStatus",
     description: 'Try the control channel (this computer\'s link to its AppMage Account) again now. Checks the internet first and tries nothing without it. Safe to repeat. Answers { result: connected|trying|offline|failed|lost|agent-down|not-joined, message, status }.',
     schema: z.object({ opened: z.boolean().optional().describe('A view that shows the link was opened while it is down, nobody pressed: tries at most every 15 s') }).strict().optional() })
   async retryConnection({ opened = false } = {}) {
@@ -44,7 +45,7 @@ export default class SupernetRpc extends BaseRpc {
    * @param {string} joiningKey   - XXXXX-XXXXX-XXXXX-XXXXX
    * @param {string} [portalUrl]  - Optional override; omit to use the OS build default
    */
-  @rpcMethod({ destinations: { portalUrl: "fetch" }, permission: "system-only", check: "SupernetRpc.getStatus",
+  @rpcMethod({ destinations: { portalUrl: "fetch" }, risk: "privileged", permission: "system-only", check: "SupernetRpc.getStatus",
     description: 'Enroll machine with a joining key. Needs an administrator of this computer (approved in Settings with their password; never by the Assistant).',
     schema: z.object({
       joiningKey: z.string(),
@@ -59,7 +60,7 @@ export default class SupernetRpc extends BaseRpc {
     return result;
   }
 
-  @rpcMethod({ permission: "system-only", check: "SupernetRpc.getStatus", description: 'Remove local enrollment. Needs an administrator of this computer.', schema: z.object({}).optional() })
+  @rpcMethod({ risk: "privileged", permission: "system-only", check: "SupernetRpc.getStatus", description: 'Remove local enrollment. Needs an administrator of this computer.', schema: z.object({}).optional() })
   async detach(_, context) {
     await requireMachineAdmin(this.appServer, context?.elevationToken);
     const svc = await this.appServer.getService('OSSupernet');
@@ -72,7 +73,7 @@ export default class SupernetRpc extends BaseRpc {
    * Override the portal URL for self-hosted deployments.
    * Pass null to revert to the build-time default.
    */
-  @rpcMethod({ destinations: { url: "fetch" }, permission: "system-only", agent: false,
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], destinations: { url: "fetch" }, permission: "system-only", check: "SupernetRpc.getStatus", asksPerson: { says: ask.portal },
     description: 'Override the portal URL (for self-hosted deployments)',
     schema: z.object({
       url: z.string().url().refine(value => value.startsWith('https://') || HTTP_PORTAL_URL_ALLOWLIST_PATTERN.test(value), {

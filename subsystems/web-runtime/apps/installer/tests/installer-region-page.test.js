@@ -260,7 +260,7 @@ test("back online, the page finds the time zone and the unchosen time zone and f
   liveStorage(t); resetTimezoneTable(ROWS);
   const app = open(t, "?tab=first-run");
   Object.assign(app.profile, { language: "en_US.UTF-8", timezone: "America/New_York", formats: "en_US.UTF-8" });
-  app.timezoneSuggested = true; app.formatLocales = ["en_US.UTF-8", "en_IN.UTF-8"];
+  app.timezoneSuggested = true; app.systemTimezone = ""; app.formatLocales = ["en_US.UTF-8", "en_IN.UTF-8"];
   app.network = { phase: "offline", online: false, dispose() {} }; app.online = false;
   assert.match(app.renderNetworkLine(), /No internet\. Connect/);
   let answer;
@@ -283,7 +283,7 @@ test("back online, the page finds the time zone and the unchosen time zone and f
 test("the guess never replaces a picked zone, says nothing about finding, and the finding line has a deadline", async t => {
   liveStorage(t); resetTimezoneTable(ROWS);
   const app = open(t, "?tab=first-run");
-  Object.assign(app.profile, { timezone: "Europe/Madrid", formats: "es_ES.UTF-8" }); app.timezoneChosen = true; app.formatsChosen = true;
+  Object.assign(app.profile, { timezone: "Europe/Madrid", formats: "es_ES.UTF-8" }); app.timezoneChosen = true; app.formatsChosen = true; app.systemTimezone = "";
   let answer;
   app.rpc = () => new Promise(resolve => { answer = resolve; });
   app.network = { phase: "connected", online: true, dispose() {} };
@@ -535,4 +535,26 @@ test("step 2 keeps what is typed: a redraw while typing puts the names and passw
   assert.equal(app.profile.username, "jl", "a typed username is never replaced, even after a redraw");
   const source = fs.readFileSync(new URL("../src/client/components/OsInstallerApp.js", import.meta.url), "utf8");
   assert.doesNotMatch(source, /name="password"[^>]*value=/, "passwords never go into the markup");
+});
+
+test("opening the installer again: the zone chosen before stays, also when the network answers first", async t => {
+  liveStorage(t); resetTimezoneTable(ROWS); rememberRegionConfirmed();
+  const app = open(t), asked = [], saved = [];
+  app.profile.timezone = ""; app.render = () => {};
+  let zoneIsRead; const zone = new Promise(done => { zoneIsRead = done; });
+  app.rpc = async (method, params) => {
+    asked.push(method);
+    if (method === "SystemRpc.getTimezone") { await zone; return { timezone: "Europe/Madrid" }; }
+    if (method === "SystemRpc.guessLocation") return { timezone: "Asia/Kolkata", countryCode: "IN" };
+    if (method === "OSConfigurationRpc.saveSettings") saved.push(params.settings.timezone);
+    return method === "OSConfigurationRpc.getSettings" ? { timezone: "Europe/Madrid", settings: { timezone: "Europe/Madrid" } } : null;
+  };
+  const live = app.loadLiveState();
+  app.askWhereThisIs();                       // the network model says "online"
+  await new Promise(done => setTimeout(done, 20));
+  zoneIsRead(); await live;
+  await new Promise(done => setTimeout(done, 20));
+  assert.equal(app.profile.timezone, "Europe/Madrid");
+  assert.deepEqual(saved.filter(one => one && one !== "Europe/Madrid"), []);
+  assert.ok(asked.includes("SystemRpc.guessLocation"), "the location is still asked for once the zone is known");
 });

@@ -20,7 +20,7 @@ NATIVE_SOURCES=(
   subsystems/web-runtime/apps/system-ui-server/src/client/components/app-shell/OsAppShellBase.js
   subsystems/web-runtime/apps/browser/src/client/BrowserPageFavicon.js
   subsystems/web-runtime/apps/system-ui-server/src/server/permissions/SitePermissions.js
-  tests/remote-capture scripts/build-remote-input.sh scripts/build-remote-capture-poc.sh scripts/build-spice-viewer.sh scripts/native-build.sh
+  tests/remote-capture scripts/build-remote-input.sh scripts/build-remote-capture-poc.sh scripts/build-spice-viewer.sh scripts/native-build.sh scripts/lib/container-recipe.sh
   scripts/fetch-sherpa-onnx.sh mkosi.extra/usr/share/licenses/appmage-speech/provenance.json
 )
 NATIVE_PROGRAMS=(
@@ -40,7 +40,8 @@ NATIVE_PROGRAMS=(
   .runtime/build/remote-capture-poc/{libgstappmagepipewire,libappmage-remote,libappmage-capture,libappmage-a11y}.so
 )
 die() { echo "native-build: $*" >&2; exit 1; }
-builder_of() { sha256sum "$1/subsystems/web-runtime/shell/Dockerfile.build" | cut -d' ' -f1; }
+source "$(dirname "${BASH_SOURCE[0]}")/lib/container-recipe.sh"
+builder_of() { container_recipe_sha256 "$1/subsystems/web-runtime/shell/Dockerfile.build"; }
 
 # Inside the builder image, in the folder with the sources.
 compile() {
@@ -48,12 +49,11 @@ compile() {
   bash scripts/fetch-sherpa-onnx.sh
   for crate in shell wakeword-server pty-helper session-agent file-index etc-sync pam-auth-helper appmage-streamd; do
     features=(); [[ "$crate" == shell ]] && features=(--features dev-dialog-automation) # a development instance only, as in sync-all.sh
-    [[ "$crate" == wakeword-server ]] && features=(--locked)
     echo "==> $crate"
-    (cd "subsystems/web-runtime/$crate" && cargo build --release "${features[@]}")
+    (cd "subsystems/web-runtime/$crate" && cargo build --release --locked "${features[@]}")
   done
   echo "==> platform capabilities and meshd"
-  (cd subsystems/platform-capabilities && cargo build --release)
+  (cd subsystems/platform-capabilities && cargo build --release --locked)
   (cd subsystems/mesh/meshd && cargo build --release --locked --target-dir "$PWD/../target")
   echo "==> C programs"
   mkdir -p .runtime/build
@@ -97,7 +97,7 @@ esac; done
 [[ "$cpus" =~ ^[0-9]+$ && "$dir" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "invalid --cpus or --dir"
 commit="$(git -C "$root" rev-parse --verify "$rev^{commit}")"
 name="$(basename "$root")"; work="$dir/$name"; [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid checkout name"
-builder="$(git -C "$root" show "$commit:subsystems/web-runtime/shell/Dockerfile.build" | sha256sum | cut -d' ' -f1)"
+builder="$(git -C "$root" show "$commit:subsystems/web-runtime/shell/Dockerfile.build" | container_recipe_sha256)"
 stage="$(mktemp -d)"; trap 'rm -rf -- "$stage"' EXIT
 git -C "$root" archive --format=tar.gz -o "$stage/sources.tgz" "$commit" -- "${NATIVE_SOURCES[@]}"
 cat > "$stage/build.sh" <<REMOTE

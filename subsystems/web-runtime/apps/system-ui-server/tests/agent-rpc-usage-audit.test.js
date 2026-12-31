@@ -41,7 +41,7 @@ test("RPC-use audit distinguishes owned Assistant calls from missing Calendar me
 
 test("global RPC scope is source-declared and extracted, never inferred from an empty owner list", async () => {
   const methods = (await agentSource("rpc")).methods;
-  const globalClasses = ["AudioEngineRpc", "DesktopAppRegistryRpc", "DesktopWindowRpc",
+  const globalClasses = ["AudioEngineRpc", "ClipboardRpc", "DesktopAppRegistryRpc", "DesktopWindowRpc",
     "NotificationRpc", "OSElevationRpc", "SystemRpc", "TaskRunnerRpc"];
   for (const className of globalClasses) {
     const source = await readFile(new URL(`../src/server/rpc/${className}.js`, import.meta.url), "utf8");

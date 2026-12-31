@@ -60,10 +60,10 @@ test("rapid switches publish and save only the final selection after the handler
     component.selectTab("b");
     component.selectTab("c");
     assert.deepEqual(published, []);
-    assert.equal(storage.has("appmage.browser.session"), false);
+    assert.equal(storage.has("appmage.browser.session_owned"), false);
     await new Promise(resolve => setTimeout(resolve, 80));
     assert.deepEqual(published, ["c"]);
-    assert.equal(JSON.parse(storage.get("appmage.browser.session")).activeTabId, "c");
+    assert.equal(JSON.parse(storage.get("appmage.browser.session_owned")).activeTabId, "c");
   });
 });
 
@@ -77,7 +77,7 @@ test("unload flushes the last switch once and private sessions remain off disk",
       assert.equal(publishes, 0);
       component._beforeUnload();
       assert.equal(publishes, 1);
-      assert.equal(storage.has("appmage.browser.session"), !incognito);
+      assert.equal(storage.has("appmage.browser.session_owned"), !incognito);
       await new Promise(resolve => setTimeout(resolve, 80));
       assert.equal(publishes, 1);
     }, { incognito });
@@ -89,7 +89,7 @@ test("opening a tab commits immediately without a delayed duplicate", async () =
     let publishes = 0;
     component._publishBrowserController = () => publishes++;
     const tab = component.newTab({ url: "about:blank" });
-    assert.equal(JSON.parse(storage.get("appmage.browser.session")).activeTabId, tab.id);
+    assert.equal(JSON.parse(storage.get("appmage.browser.session_owned")).activeTabId, tab.id);
     assert.equal(publishes, 1);
     await new Promise(resolve => setTimeout(resolve, 80));
     assert.equal(publishes, 1);

@@ -70,7 +70,7 @@ class InputSessionTest(unittest.TestCase):
 
         with mock.patch.object(MODULE.subprocess, "run", side_effect=run), mock.patch.object(MODULE, "KILLED_SECONDS", 0):
             self.ops.cleanup_stale(new, "alice", mode)
-        return sorted(p.name for p in self.root.iterdir())
+        return sorted(p.name for p in self.root.iterdir() if p.name != ".locks")
 
     def test_a_desktop_session_and_an_input_session_leave_each_other_alone(self):
         self.session("pad", "input")

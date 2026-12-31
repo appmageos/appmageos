@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { Logger } from "@appmage/app-sdk/server";
 
+const LATE = Symbol("late");
+
 /**
  * OperationManager — Manages Asynchronous Cancellable Background Tasks
  */
@@ -38,6 +40,32 @@ export class OperationManager {
     });
 
     return { id, signal: abortController.signal };
+  }
+
+  /**
+   * Runs WORK and gives its result. A caller that can't wait for all of it names a time (`ms`): after that it gets
+   * { stillRunning: true, operationId, message } and the work goes on as an operation, whose end `operation inspect` tells.
+   * Without this a caller with a time limit of its own reported a failure for a machine that was still being made, and asking
+   * again would have made a second one.
+   */
+  async answerWithin(ms, { type, description, metadata = {} }, work) {
+    if (!ms) return await work();
+    const running = Promise.resolve().then(work);
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, ms, LATE); });
+    const first = await Promise.race([running, late]).finally(() => clearTimeout(timer));
+    if (first !== LATE) return first;
+    const { id } = this.createOperation(type, description, { ...metadata, cancellable: false });
+    this.updateProgress(id, 0, "Still running");
+    running.then((result) => {
+      if (result?.endUnknown) this.endUnknown(id);
+      else this.completeOperation(id, result && typeof result === "object" ? result : { value: result });
+    }, (error) => {
+      if (error?.code === "OPERATION_PENDING") this.endUnknown(id);
+      else this.failOperation(id, error);
+    });
+    return { stillRunning: true, operationId: id,
+      message: `Not finished yet: ${description}. It goes on by itself, so don't start it again. "machines operation inspect ${id}" tells when it is done and whether it failed.` };
   }
 
   updateProgress(id, progress, message) {
@@ -78,6 +106,7 @@ export class OperationManager {
 
     op.status = "failed";
     op.error = error instanceof Error ? error.message : String(error);
+    if (error?.code) op.errorCode = String(error.code);
     op.message = `Failed: ${op.error}`;
     op.completedAt = new Date().toISOString();
     op.updatedAt = op.completedAt;
@@ -89,10 +118,28 @@ export class OperationManager {
     });
   }
 
+  /** Our own wait has ended, the engine may still be at work: neither done nor failed. */
+  endUnknown(id) {
+    const op = this.operations.get(id);
+    if (!op || op.status !== "running") return;
+
+    op.status = "unknown";
+    op.message = "The engine has not said how this ended and may still be at work. Look at the machine itself; don't start it again.";
+    op.completedAt = new Date().toISOString();
+    op.updatedAt = op.completedAt;
+
+    this.abortControllers.delete(id);
+    this.eventBus.publish("operation.unknown", {
+      source: "operation",
+      payload: { operation: op }
+    });
+  }
+
   cancelOperation(id) {
     const op = this.operations.get(id);
     const controller = this.abortControllers.get(id);
     if (!op || op.status !== "running") return false;
+    if (op.metadata?.cancellable === false) throw Object.assign(new Error("This can't be cancelled; it ends by itself."), { code: "NOT_CANCELLABLE" });
 
     controller?.abort();
     this.abortControllers.delete(id);

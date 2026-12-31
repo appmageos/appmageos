@@ -59,6 +59,7 @@ function card(config = {}) {
     request: null, timers: new Set(), hover: false, pinned: false, busy: false,
     toastSlot: config.slot === false ? null : new FakeNode("div", { class: "os-capture-card-slot" }),
     element: new FakeNode("div", { class: "os-capture-card-host" }),
+    content: new FakeNode("div", { class: "os-capture-card-content" }),
     setRegion: rect => calls.regions.push(rect),
     setKeyboard: mode => calls.keyboard.push(mode),
     requestClose: target => calls.closed.push(target),
@@ -76,7 +77,7 @@ test("the thumbnail goes into the toast column, so it stacks with the notificati
   component.activate(shot);
   const thumb = component.toastSlot.querySelector(".cc-thumb");
   assert.ok(thumb, "in the toast slot");
-  assert.equal(component.element.querySelector(".cc-thumb"), null, "not floating on its own");
+  assert.equal(component.content.querySelector(".cc-thumb"), null, "not floating on its own");
   // The toast region sync registers its rectangle; the card does not claim a second one.
   assert.deepEqual(calls.regions.filter(Boolean), []);
   component.clearTimers();

@@ -1,6 +1,10 @@
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { PipeWireVoiceSession } from "../core/voice/PipeWireVoiceSession.js";
-import { FocusType } from "./AudioFocusService.js";
+import { FocusType, SESSION_LOCKED } from "./AudioFocusService.js";
+import { sessionLocked } from "../desktop/SessionLock.js";
+import { serverText } from "../desktop/serverText.js";
+
+const ENDED_BY_LOCK = "assistant-voice-ended-by-lock";
 
 /**
  * Owns the single native microphone/speaker session in this per-user server.
@@ -22,11 +26,28 @@ export default class RealtimeVoiceService extends BaseService {
     return new PipeWireVoiceSession(this.appServer, socket, agentConfig, context);
   }
 
+  /** Only a clear "not locked" lets the Assistant use the computer's microphone. */
+  async _locked(audioFocus) {
+    return await sessionLocked(this.appServer) !== false || Boolean(audioFocus?.isSessionLocked?.());
+  }
+
+  /** After unlocking, one line says why the conversation is over. */
+  async _sayEndedByLock() {
+    const t = await serverText(this.appServer);
+    const notifications = await this.appServer.getService("OSNotificationService");
+    await notifications?.addNotification?.({
+      id: ENDED_BY_LOCK, title: t("The voice conversation ended when the screen was locked."),
+      appName: t("Assistant"), appId: "org.appmage.Agent", icon: "bi-mic-mute", category: "assistant", urgency: "low", transient: true,
+    });
+  }
+
   async start(socket, agentConfig, context = {}) {
     const audioFocus = await this.appServer.getService("AudioFocusService");
+    if (await this._locked(audioFocus)) return { success: false, reason: SESSION_LOCKED };
     const threadId = context.threadId || "assistant";
     const ownerId = context.owner || (threadId === "avatar-live" ? "avatar" : "assistant");
-    const focusType = context.focusType || (threadId === "avatar-live" ? FocusType.AVATAR_VOICE : FocusType.ASSISTANT_VOICE);
+    // Never from the request: another type (a call, a recording) would keep its focus when the screen locks.
+    const focusType = threadId === "avatar-live" ? FocusType.AVATAR_VOICE : FocusType.ASSISTANT_VOICE;
     const activationId = context.activationId || null;
 
     // 1. Idempotency Check: Same session or same activation already in-flight / active
@@ -44,13 +65,18 @@ export default class RealtimeVoiceService extends BaseService {
     }
 
     // 2. Acquire AudioFocus
+    let lockedMeanwhile = false;
     const focusResult = audioFocus.acquire(
       ownerId,
       focusType,
       { activationId, threadId },
       async (preemptReason) => {
         this.log.warn(`RealtimeVoiceService: Session for '${ownerId}' preempted: ${preemptReason}`);
-        await this.stop();
+        if (preemptReason !== SESSION_LOCKED) return this.stop();
+        lockedMeanwhile = true;
+        const talking = Boolean(this.session);
+        if (talking) audioFocus.whenUnlocked(() => this._sayEndedByLock().catch((error) => this.log.warn("RealtimeVoiceService: the ending was not said", { error: error?.message })));
+        await this.stop(true, { reason: "session-locked", finishTurn: true });
       }
     );
 
@@ -72,6 +98,14 @@ export default class RealtimeVoiceService extends BaseService {
     // If a different session is still shutting down, wait for it
     if (this.session) {
       await this.stop(false); // Stop session without releasing our newly acquired focus
+    }
+
+    // Locked while this was being prepared: no microphone is opened.
+    if (lockedMeanwhile || await this._locked(audioFocus)) {
+      audioFocus.release(focusResult.focusId, focusType);
+      if (this.activeFocusId === focusResult.focusId) this.activeFocusId = null;
+      await wakeActivation?.resumeAfterVoice?.("voice-session");
+      return { success: false, reason: SESSION_LOCKED };
     }
 
     const session = this.createSession(socket, agentConfig, context);
@@ -136,6 +170,7 @@ export default class RealtimeVoiceService extends BaseService {
       }
       await session.stop().catch(() => {});
       await wakeActivation?.resumeAfterVoice?.("voice-session");
+      if (lockedMeanwhile) return { success: false, reason: SESSION_LOCKED };
       throw error;
     }
 
@@ -167,7 +202,8 @@ export default class RealtimeVoiceService extends BaseService {
     return Boolean(voiceSessionId && this.session && this.session.voiceSessionId && this.session.voiceSessionId !== voiceSessionId);
   }
 
-  async stop(releaseFocus = true) {
+  /** finishTurn: what the Assistant was already asked goes on without a voice. */
+  async stop(releaseFocus = true, { reason, finishTurn = false } = {}) {
     const session = this.session;
     const focusId = this.activeFocusId;
     const focusType = this.sessionContext?.focusType;
@@ -177,7 +213,7 @@ export default class RealtimeVoiceService extends BaseService {
     this.activeFocusId = null;
 
     if (session) {
-      await session.stop();
+      await session.stop(reason, { finishTurn });
     }
 
     if (releaseFocus && focusId) {

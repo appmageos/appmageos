@@ -2,9 +2,9 @@
 // member to their login here: access profiles, the computer page). Ids only: one file per login,
 // /var/lib/appmage/linked-logins/<uid>.json = {portalUserId}, owned by that login (the directory is
 // sticky and world-writable, like /tmp). The machine agent believes a file only when its owner is
-// the uid in its name, so a login can speak only for itself. Written on sign-in, removed on
-// sign-out (AppMageAccountService).
-import { readdir, lstat, readFile, rm, mkdir } from "node:fs/promises";
+// the uid in its name, so a login can speak only for itself. Written on sign-in, emptied on
+// sign-out (AppMageAccountService): the file stays, so no other account can take its name.
+import { readdir, lstat, readFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
 
@@ -20,7 +20,8 @@ export async function recordLinkedLogin(portalUserId, { dir = LINKED_LOGINS_DIR,
 }
 
 export async function forgetLinkedLogin({ dir = LINKED_LOGINS_DIR, uid = process.getuid() } = {}) {
-  await rm(path.join(dir, `${uid}.json`), { force: true });
+  const file = path.join(dir, `${uid}.json`);
+  if (await lstat(file).catch(() => null)) await writeJsonAtomic(file, {}, { mode: 0o644 });
 }
 
 /** On the machine agent: [{uid, portalUserId}] from owner-checked regular files. */

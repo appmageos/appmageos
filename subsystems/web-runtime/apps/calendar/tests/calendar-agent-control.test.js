@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { CalendarStateStore } from "../src/client/CalendarStateStore.js";
 import { CalendarModel } from "../src/client/CalendarModel.js";
 import { calendarComponent, destroyCalendarComponent } from "./helpers/calendar-component-fixture.js";
+import { RecurrenceEngine } from "../../system-ui-server/src/server/calendar/RecurrenceEngine.js";
 import { esc, safeUrl } from "../src/client/escape.js";
 import { isoLocalDate, shiftMonth } from "../src/client/dates.js";
 
@@ -20,6 +21,7 @@ function backend({ failOccurrences = false } = {}) {
   const events = new Map();
   const calls = [];
   let counter = 0;
+  const ruled = (event, { repeat, ...change }) => ({ ...change, ...(repeat ? { recurrence: RecurrenceEngine.withRepeat({ ...event, ...change }, repeat) } : {}) });
   const rpc = async (method, params = {}) => {
     calls.push([method, params]);
     switch (method) {
@@ -33,8 +35,8 @@ function backend({ failOccurrences = false } = {}) {
         return [...events.values()].filter(event => ids.includes(event.calendarId)).map(event => ({ ...event }));
       }
       case "CalendarRpc.getEvent": { const event = events.get(params.eventId); return event ? { ...event } : null; }
-      case "CalendarRpc.createEvent": { const id = `ev${++counter}`; const event = { id, ...params, syncState: calendars.get(params.calendarId)?.providerType === "local" ? "clean" : "pending_create" }; events.set(id, event); return { ...event }; }
-      case "CalendarRpc.updateEvent": { const event = events.get(params.eventId); if (!event) throw new Error("not found"); Object.assign(event, params.patch); return { ...event }; }
+      case "CalendarRpc.createEvent": { const id = `ev${++counter}`; const event = { id, ...ruled({}, params), syncState: calendars.get(params.calendarId)?.providerType === "local" ? "clean" : "pending_create" }; events.set(id, event); return { ...event }; }
+      case "CalendarRpc.updateEvent": { const event = events.get(params.eventId); if (!event) throw new Error("not found"); Object.assign(event, ruled(event, params.patch)); return { ...event }; }
       case "CalendarRpc.deleteEvent": events.delete(params.eventId); return { id: params.eventId, deleted: true };
       case "CalendarRpc.searchEvents": return [...events.values()].filter(event => JSON.stringify(event).toLowerCase().includes(params.query.toLowerCase())).slice(0, params.limit).map(event => ({ ...event }));
       case "CalendarRpc.importIcs": { const created = []; for (const match of params.icsContent.matchAll(/SUMMARY:(.*)/gu)) { const id = `ev${++counter}`; const event = { id, title: match[1], calendarId: params.targetCalendarId, allDay: false, startAtUtc: "2030-01-01T09:00:00.000Z", endAtUtc: "2030-01-01T10:00:00.000Z" }; events.set(id, event); created.push(event); } return { count: created.length, events: created }; }
@@ -65,15 +67,15 @@ test("production constructor mounts subscriptions before async app initializatio
   const app = calendarComponent();
   try {
     assert.equal(app.commands.read("calendar.state",{}).value.ready,false);
-    assert.equal(app.commands.describe().commands.length,16);
+    assert.equal(app.commands.describe().commands.length,18);
   } finally {destroyCalendarComponent(app);}
 });
 
 test("contract describes strict bounded commands and states; RSVP and conflict resolution are not commands", async () => {
   const { commands } = await build();
   const description = commands.describe();
-  assert.deepEqual(description.commands.map(item => item.id).sort(), ["calendar.calendar.create", "calendar.calendar.delete", "calendar.date.set", "calendar.event.create", "calendar.event.delete", "calendar.event.read",
-    "calendar.event.select", "calendar.event.update", "calendar.ics.export", "calendar.ics.import", "calendar.navigate", "calendar.search.set", "calendar.settings.set", "calendar.sync.now", "calendar.view.set", "calendar.visibility.set"]);
+  assert.deepEqual(description.commands.map(item => item.id).sort(), ["calendar.calendar.create", "calendar.calendar.delete", "calendar.calendar.update", "calendar.date.set", "calendar.event.create", "calendar.event.delete", "calendar.event.read",
+    "calendar.event.select", "calendar.event.update", "calendar.ics.export", "calendar.ics.import", "calendar.navigate", "calendar.search.set", "calendar.settings.set", "calendar.sync.now", "calendar.uploads.retry", "calendar.view.set", "calendar.visibility.set"]);
   assert.deepEqual(description.states.map(item => item.id).sort(), ["calendar.occurrences", "calendar.state"]);
   for (const item of [...description.commands, ...description.states]) { assert.equal(item.inputSchema.additionalProperties, false, item.id); assert.ok(item.description.length > 20, item.id); }
   assert.ok(!description.commands.some(item => /respond|rsvp|conflict/u.test(item.id)));
@@ -102,7 +104,10 @@ test("create and update verify by readback with stable ids; invalid timing is re
   assert.equal(created.verification.passed, true);
   const id = created.result.eventId;
   assert.equal(fixture.fake.events.get(id).title, "Standup");
-  assert.deepEqual(fixture.fake.events.get(id).recurrence, { rrule: ["RRULE:FREQ=WEEKLY;INTERVAL=1"] });
+  assert.deepEqual(fixture.fake.events.get(id).recurrence, { rrule: ["RRULE:FREQ=WEEKLY"] });
+  assert.equal((await fixture.commands.execute("calendar.event.update", { eventId: id, repeatEvery: 2, repeatUntil: "2030-06-01", scope: "series" })).verification.passed, true);
+  assert.match(fixture.fake.events.get(id).recurrence.rrule[0], /^RRULE:FREQ=WEEKLY;INTERVAL=2;UNTIL=203006/u);
+  await assert.rejects(fixture.commands.execute("calendar.event.update", { eventId: id, repeatUntil: "2030-02-30", scope: "series" }), code("INVALID_COMMAND_INPUT"));
   assert.equal(fixture.fake.events.get(id).notifyAttendees ?? "none", "none", "notifications default to none");
   const updated = await fixture.commands.execute("calendar.event.update", { eventId: id, title: "Standup (moved)", start: "2030-03-04T10:00:00Z", end: "2030-03-04T10:15:00Z", scope: "series" });
   assert.equal(updated.verification.passed, true);
@@ -188,7 +193,20 @@ test("delete, select, calendars, visibility and settings are confirmed independe
   await assert.rejects(fixture.commands.execute("calendar.settings.set", {}), code("INVALID_COMMAND_INPUT"));
   await assert.rejects(fixture.commands.execute("calendar.settings.set", { defaultCalendarId: "cal_ro" }), code("CONTROL_NOT_ACTIONABLE"));
   await assert.rejects(fixture.commands.execute("calendar.settings.set", { firstDayOfWeek: 3 }), code("INVALID_COMMAND_INPUT"));
+  const changed = await fixture.commands.execute("calendar.calendar.update", { calendarId: cal, name: "Renamed", color: "#445566" });
+  assert.equal(changed.verification.passed, true);
+  assert.deepEqual([fixture.fake.calendars.get(cal).name, fixture.fake.calendars.get(cal).color], ["Renamed", "#445566"]);
+  for (const bad of [{}, { name: " " }, { color: "red" }]) await assert.rejects(fixture.commands.execute("calendar.calendar.update", { calendarId: cal, ...bad }), code("INVALID_COMMAND_INPUT"));
+  await assert.rejects(fixture.commands.execute("calendar.calendar.update", { calendarId: "cal_remote", name: "Mine" }), code("CONTROL_NOT_ACTIONABLE"));
   assert.equal((await fixture.commands.execute("calendar.calendar.delete", { calendarId: cal })).verification.passed, true);
+});
+
+test("a person changes and deletes a calendar of this computer in its row; an online one has no such button", () => {
+  const sidebar = read("CalendarSidebar.js"), app = read("OsCalendarApp.js"), dialog = read("AddCalendarModal.js");
+  assert.match(sidebar, /providerType === "local" \? `<button[^`]*calendar-change-btn/u);
+  assert.match(sidebar, /calendars\.map\(\(\{ id, name, color \}\) => \[id, name, color\]\)/u, "a new name or color is shown at once");
+  assert.match(dialog, /execute\("calendar\.calendar\.update"/u);
+  assert.match(app, /if \(ok && await this\.store\.run\("calendar\.calendar\.delete"/u, "deleting asks first");
 });
 
 test("navigation and search are verified, and a failing refresh is reported instead of silently stale", async () => {
@@ -241,7 +259,7 @@ test("a replaced window or unloaded store fails structurally; listeners, sockets
   const handlers = new Map();
   const socket = { on: (name, fn) => handlers.set(name, fn), off: (name, fn) => { if (handlers.get(name) === fn) handlers.delete(name); } };
   const store = new CalendarStateStore({ socket, rpc: async () => [] });
-  assert.equal(handlers.size, 3);
+  assert.equal(handlers.size, 4);
   const app = calendarComponent(store), registry = app.commands;
   for (let i = 0; i < 50; i++) {
     const isolated = new CalendarStateStore({rpc: async () => []});
@@ -500,10 +518,11 @@ test("ImportIcs prefers local calendar and refuses implicit remote upload", asyn
 });
 
 test("CalendarMonthView drag preserves recurrence scope and suppresses silent attendee notifications", async () => {
-  const monthViewSource = read("CalendarMonthView.js");
-  assert.ok(monthViewSource.includes("RecurringEditScopeDialog"), "CalendarMonthView must import RecurringEditScopeDialog");
-  assert.ok(monthViewSource.includes('RecurringEditScopeDialog.show("Move"'), "CalendarMonthView must prompt for recurrence scope on drag");
-  assert.ok(monthViewSource.includes('notifyAttendees: "none"'), "CalendarMonthView drag must use notifyAttendees: 'none' to avoid silent guest notifications");
+  // Both grids hand a drag to the one place that asks and saves.
+  for (const view of ["CalendarMonthView.js", "CalendarWeekView.js"]) assert.match(read(view), /moveOccurrence\(this\.store, occ, /u, view);
+  const source = read("../move-event.js");
+  assert.match(source, /RecurringEditScopeDialog\.show\(resize \? "Edit" : "Move"/u, "must prompt for recurrence scope on drag");
+  assert.match(source, /notifyAttendees: mails \? "all" : "none"/u, "a drag mails nobody, or it is asked");
 });
 
 
@@ -584,4 +603,11 @@ test("a failed fire-and-forget action is recorded with a fresh timestamp so the 
   const first = fixture.store.state.errorAt;
   assert.equal(fixture.store.state.error, "offline");
   assert.ok(Number.isFinite(first));
+});
+
+test("a calendar command that reaches the account is marked so on its RPC too", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../src/server/rpc/CalendarRpc.js", import.meta.url), "utf8");
+  const risks = Object.fromEntries([...source.matchAll(/@rpcMethod\(([\s\S]*?)\)\s*(?:async )?(\w+)\(/gu)].map((item) => [item[2], /risk: "([\w-]+)"/u.exec(item[1])?.[1]]));
+  assert.deepEqual([risks.resolveConflict, risks.retryUploads, risks.respondToEvent], ["outward", "outward", "outward"]);
 });

@@ -190,6 +190,7 @@ export class WidgetBase extends ComponentBase {
             const titleElement = document.createElement("div");
             titleElement.classList.add("widget-title");
             titleElement.setAttribute("data-i18n", this.title);
+            // label-ok: our own name of the widget
             titleElement.textContent = this.title;
             titleBar.appendChild(titleElement);
 

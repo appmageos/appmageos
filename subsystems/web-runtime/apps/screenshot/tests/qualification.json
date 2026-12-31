@@ -2,41 +2,77 @@
   "schemaVersion": 1,
   "appId": "org.appmage.Screenshot",
   "operationInventory": {
-    "status": "pending-review",
+    "status": "reviewed",
     "scope": "all-user-visible-jobs",
-    "sourceDigest": "sha256:3f2f4434899a78b0f98db3813da7488b746896fbf206b73e567c1e4adbf4fd76",
+    "sourceDigest": "sha256:2a3be60c54e3f6450cb4e760732231fd933fc88932b7b617f7c9e115267bde45",
     "reviewedSources": [
       {
         "path": "subsystems/web-runtime/apps/screenshot/src/client/components/ScreenshotTool.js",
-        "digest": "sha256:3f2f4434899a78b0f98db3813da7488b746896fbf206b73e567c1e4adbf4fd76"
+        "digest": "sha256:2a3be60c54e3f6450cb4e760732231fd933fc88932b7b617f7c9e115267bde45"
       },
       {
         "path": "subsystems/web-runtime/apps/screenshot/src/client/ScreenshotModel.js",
-        "digest": "sha256:96c48db63503607f9f731f891832fba3d276eb46d9d5b2060dcc275bd8a011c4"
+        "digest": "sha256:d1d0871047a9702a83c979b17e3a5d6bdabe36c29737f4e9ff99151568971d8f"
       },
       {
         "path": "subsystems/web-runtime/apps/screenshot/src/client/components/RecordingSession.js",
-        "digest": "sha256:77d356bfe62912c33ee423cc9f6b08fd2c308ae108bfd775005b6fa6a8c6aac4"
+        "digest": "sha256:d772ac146edc11ed0b7fe2882326b3f0bc7b73052d424c1f0e752e26feafdf7a"
       },
       {
         "path": "subsystems/web-runtime/apps/screenshot/src/client/components/RecordingIndicatorApplet.js",
-        "digest": "sha256:861fdf493b43e222589101baf14d7f413a10eec70c145839ceab94d3ebca843d"
+        "digest": "sha256:0c073e742257d243eef8820c5533e86783b4c2300eb5336e2dab3546d8ea44ec"
       },
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/screenshot-capture.js",
-        "digest": "sha256:6060141f50a4373f797fa0a2fe17e503139a74eb3946a6f52eda93e6dec2a1c0"
+        "digest": "sha256:6fd954b14883919d1eab6d28ec20563936c95d8a16512fb8243f8a874e16d05c"
       },
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/screencast-session.js",
-        "digest": "sha256:94c28c57ca1ddac8367a93daff49449ed453ed6f5e0b15dbe79e51468014c6a1"
+        "digest": "sha256:cc4727fb1d057931bcedfb39da79b31ee634c64465043bf6ee8807ee1f8f031a"
       },
       {
         "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/SystemRpc.js",
-        "digest": "sha256:703050b4ee863dc5e273373b5d8acd5d5b6c352fe347b1f26a2f2bfd36e5200f"
+        "digest": "sha256:17a4638df2e02b1424781623ffd84eaaad35b42cecb828f1633ae3d83d7b7a57"
       },
       {
         "path": "subsystems/web-runtime/apps/screenshot/src/client/ScreenshotSchemas.js",
-        "digest": "sha256:2f244c29bc1781742f1f7c5c633e237a46287f702cafc60f51e23e696bac3ea1"
+        "digest": "sha256:02c1b049fb4f7a4298f5c4cd65c9617d273683bedf755c2080f5102924ad73a8"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/CaptureEditor.js",
+        "digest": "sha256:7a304d03f8a9720fc7a82661f64ae96dd30bac25a903e47ffadeccee2f156c1e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/Annotations.js",
+        "digest": "sha256:e255bb02186a20bab9f786cf5827955e858ce7565bde8ab60165f75c127722f2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/MarkupStore.js",
+        "digest": "sha256:8d0697ffc0375fc2b427bb66a0a65372fe9f4560ceaeca59cbd2cf4a9af3b959"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/SoundLevel.js",
+        "digest": "sha256:e38f2484ec79346da494f1e79b368ceef93acef969b0403b6520f17f94093218"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/components/CaptureCard.js",
+        "digest": "sha256:897fe04222c3880f09bfd903745fb1f566bd4c3493704c3629b0d2fe05e227a6"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/screenshot/src/client/components/RecordingCamera.js",
+        "digest": "sha256:ebbfb54d2c83fea5b1556f548aa0f9347ffd87c70fe83eacbc3b38d48686388e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/CaptureRpc.js",
+        "digest": "sha256:08db89103b6950d20610efa9b29e183d0ca075643f7b623d399c82872441076c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/OcrRpc.js",
+        "digest": "sha256:4f6527bb0ad14f7010d58803f2019dceb40636a2483c6000608ecef23313eaaf"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/capture-files.js",
+        "digest": "sha256:f54c28ddf1ae3a467d29a46ec3a1cc68289f1ebab5f05f5fd6509f2471b0659c"
       }
     ],
     "jobs": [
@@ -165,6 +201,230 @@
         },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-recording-panel.test.js"
+      },
+      {
+        "id": "set-delay",
+        "summary": "Set the timer: 0 to 10 seconds before a screenshot, remembered; a longer one is refused.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.delay.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.delay.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "set-options",
+        "summary": "Switch the pointer, sound, countdown and frame of captures on or off, remembered; the camera can only be switched off.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.options.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.options.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "choose-camera",
+        "summary": "The person's own switch: their camera in recordings, which one and in which corner. The Assistant is refused.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.camera.choose"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.camera.choose"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "copy",
+        "summary": "Copy a screenshot to the clipboard as a picture: the one at path, in the open editor, or the last one.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.copy"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.copy"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "read-text",
+        "summary": "Read the words in a screenshot on this computer, and copy them when asked.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.text.read"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.text.read"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "delete",
+        "summary": "Move a screenshot or recording to the Trash; a file that is no capture is refused.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "edit-open",
+        "summary": "Open a screenshot in the editor; markup of an earlier session comes back.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.edit.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.edit.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "edit-markup",
+        "summary": "Add an arrow, box, highlight, text, blur, number, line or crop, in pixels of the picture.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.markup.add"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.markup.add"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "edit-undo",
+        "summary": "Take the last mark back.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.edit.undo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.edit.undo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "edit-redo",
+        "summary": "Bring back the mark that was taken back last.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.edit.redo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.edit.redo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "edit-save",
+        "summary": "Save the marked picture over the original, or as a copy next to it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.edit.save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.edit.save"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "edit-close",
+        "summary": "Close the editor; unsaved marks are given up only with a yes for this picture.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.edit.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.edit.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js"
+      },
+      {
+        "id": "recording-pause",
+        "summary": "Pause the named recording; the pause is not in the video.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.recording.pause"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.recording.pause"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-recording-panel.test.js"
+      },
+      {
+        "id": "recording-resume",
+        "summary": "Go on with the named paused recording, in the same video.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "screenshot.recording.resume"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "screenshot.recording.resume"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/screenshot/tests/screenshot-recording-panel.test.js"
+      },
+      {
+        "id": "trim-recording",
+        "summary": "Cut a recording to a part, as a new file next to it unless replace is true.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "CaptureRpc.trimRecording"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "CaptureRpc.trimRecording"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/capture-tools.test.js"
+      },
+      {
+        "id": "convert-recording",
+        "summary": "Make a GIF or a WebM of a recording, next to it.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "CaptureRpc.convertRecording"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "CaptureRpc.convertRecording"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/capture-tools.test.js"
       }
     ],
     "unsupportedJobs": []
@@ -181,13 +441,47 @@
           "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js",
           "subsystems/web-runtime/apps/system-ui-server/tests/screenshot-recorder.test.js",
           "subsystems/web-runtime/apps/screenshot/tests/screenshot-recording-panel.test.js",
-          "subsystems/web-runtime/apps/screenshot/tests/managed-scope.test.js"
+          "subsystems/web-runtime/apps/screenshot/tests/managed-scope.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/area-with-keys.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/capture-button.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/capture-card-stay.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/capture-rework.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/default-mode.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/editor-keeps-markup.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/fractional-scale.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/pointer-and-long-work.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/recording-camera.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/recording-session-lifecycle.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/several-monitors.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/sound-bars.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/video-dmabuf-sink.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/what-is-named-is-taken.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/window-mode.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/live-checks.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/capture-tools.test.js"
         ],
         "files": [
           "subsystems/web-runtime/apps/screenshot/tests/screenshot-agent-control.test.js",
           "subsystems/web-runtime/apps/system-ui-server/tests/screenshot-recorder.test.js",
           "subsystems/web-runtime/apps/screenshot/tests/screenshot-recording-panel.test.js",
-          "subsystems/web-runtime/apps/screenshot/tests/managed-scope.test.js"
+          "subsystems/web-runtime/apps/screenshot/tests/managed-scope.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/area-with-keys.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/capture-button.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/capture-card-stay.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/capture-rework.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/default-mode.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/editor-keeps-markup.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/fractional-scale.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/pointer-and-long-work.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/recording-camera.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/recording-session-lifecycle.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/several-monitors.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/sound-bars.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/video-dmabuf-sink.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/what-is-named-is-taken.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/window-mode.test.js",
+          "subsystems/web-runtime/apps/screenshot/tests/live-checks.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/capture-tools.test.js"
         ],
         "gates": [
           "host",
@@ -204,7 +498,23 @@
           "capture",
           "close",
           "recording-refresh",
-          "recording-stop"
+          "recording-stop",
+          "set-delay",
+          "set-options",
+          "choose-camera",
+          "copy",
+          "read-text",
+          "delete",
+          "edit-open",
+          "edit-markup",
+          "edit-undo",
+          "edit-redo",
+          "edit-save",
+          "edit-close",
+          "recording-pause",
+          "recording-resume",
+          "trim-recording",
+          "convert-recording"
         ]
       },
       {
@@ -220,7 +530,8 @@
           "scripts/just/test-screenshot-live.sh",
           "scripts/test/screenshot-live-contract.mjs",
           "scripts/test/appmage-live-lib.mjs",
-          "scripts/test/owned-app-fixture.mjs"
+          "scripts/test/owned-app-fixture.mjs",
+          "scripts/lib/live-contract.sh"
         ],
         "gates": [
           "semantic",
@@ -240,6 +551,59 @@
           "close",
           "recording-refresh",
           "recording-stop"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "screenshot/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/screenshot/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "set-mode",
+          "select-window",
+          "set-media",
+          "set-cursor",
+          "set-region",
+          "capture",
+          "close",
+          "recording-refresh",
+          "recording-stop",
+          "set-delay",
+          "set-options",
+          "choose-camera",
+          "copy",
+          "read-text",
+          "delete",
+          "edit-open",
+          "edit-markup",
+          "edit-undo",
+          "edit-redo",
+          "edit-save",
+          "edit-close",
+          "recording-pause",
+          "recording-resume",
+          "trim-recording",
+          "convert-recording"
         ]
       }
     ]

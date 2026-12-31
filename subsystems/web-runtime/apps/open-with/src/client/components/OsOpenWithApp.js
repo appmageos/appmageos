@@ -1,4 +1,5 @@
-import { OsAppShellBase, command, state, fileTypes } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, fileTypes, controlOwnsKey } from "@appmage/app-sdk";
+import { appName, appNameMark } from "@appmage/app-sdk/app-name";
 import { OpenWithModel } from "../OpenWithModel.js";
 
 const empty = {
@@ -42,7 +43,7 @@ const alwaysUseSchema = {
 
 export class OsOpenWithApp extends OsAppShellBase {
   readChooserState = state({
-    id: "open-with.state",
+    id: "open-with.state", private: { none: "the file being opened and the app chosen for it, never its contents" }, returns: "others",
     description: "Read current Open With chooser state, target file path, resolved MIME type, selected application, default application, and other apps visibility",
     inputSchema: empty,
     subscribe: (notify) => this.model.subscribe(notify)
@@ -66,7 +67,7 @@ export class OsOpenWithApp extends OsAppShellBase {
   }, async (payload) => this.model.selectApp(payload.appId));
 
   toggleOtherApplications = command({
-    id: "open-with.other-apps.toggle", risk: "local-write",
+    id: "open-with.other-apps.toggle", risk: "local-write", everyday: true,
     description: "Toggle or set the visibility of other registered applications in the chooser. Verified against the rendered list.",
     inputSchema: toggleOtherAppsSchema,
     verify: (_payload, result) => {
@@ -87,6 +88,7 @@ export class OsOpenWithApp extends OsAppShellBase {
 
   submitFile = command({
     id: "open-with.submit", risk: "outward",
+    sameAction: { "DesktopAppRegistryRpc.setFileAssociation": "The word submit makes the command ask; it opens a file here and sends nothing." },
     description: "Open the file with the selected application and, if always-use is set, persist it as the default for the file type. Confirmed by re-reading the association store and observing the launched window or process. The chooser closes shortly after a successful submit.",
     inputSchema: empty,
     enabled: () => Boolean(this.model.selectedAppId && this.model.filePath) && !this.model.submitting,
@@ -97,6 +99,13 @@ export class OsOpenWithApp extends OsAppShellBase {
           return outcome;
         }
   }, async () => this.model.submit());
+
+  getApp = command({
+    id: "open-with.app.get", intents: ["get the app that opens this file"], risk: "local-write", evidence: "result",
+    description: "No app here opens this file: show the offered app (suggestedApp in open-with.state) in App Center, with its size and Install. Downloads and installs nothing by itself.",
+    inputSchema: empty,
+    enabled: () => Boolean(this.model.offeredApp())
+  }, async () => this.model.getSuggestedApp());
 
   cancelChooser = command({
     id: "open-with.cancel", risk: "local-write", evidence: "event",
@@ -177,7 +186,7 @@ export class OsOpenWithApp extends OsAppShellBase {
       border: 1px solid var(--bs-border-color); border-radius: var(--os-radius-sm);
       background: var(--os-surface-2, var(--bs-tertiary-bg)); color: inherit;
     }
-    .oow-other-apps-list { max-block-size: 200px; overflow-y: auto; }
+    .oow-other-apps-list { flex: 0 0 auto; max-block-size: 200px; overflow-y: auto; }
     .oow-error {
       display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: var(--os-radius-sm);
       font-size: var(--os-text-xs); color: var(--bs-danger-text-emphasis, var(--bs-danger));
@@ -198,6 +207,7 @@ export class OsOpenWithApp extends OsAppShellBase {
     .oow-btn-primary { background: var(--os-accent, var(--bs-primary)); color: var(--os-on-color); border-color: transparent; }
     .oow-btn-primary:hover { filter: brightness(1.08); }
     .oow-btn:hover:not(.oow-btn-primary) { background: var(--os-hover-bg); }
+    .oow-get { align-self: flex-start; }
     .oow-btn:active { transform: scale(.98); }
     .oow-btn:focus-visible { outline: 2px solid var(--os-focus-ring, var(--os-accent)); outline-offset: 1px; }
     .oow-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -265,7 +275,7 @@ export class OsOpenWithApp extends OsAppShellBase {
 
   handleDialogKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    const interactive = ["BUTTON", "INPUT", "A", "SELECT", "TEXTAREA"].includes(String(event.target?.tagName || "").toUpperCase());
+    const interactive = controlOwnsKey(event) || ["INPUT", "TEXTAREA"].includes(String(event.target?.tagName || "").toUpperCase());
     const commandId = event.key === "Escape" ? "open-with.cancel" : event.key === "Enter" && !interactive ? "open-with.submit" : null;
     if (!commandId) return;
     event.preventDefault?.();
@@ -295,7 +305,8 @@ export class OsOpenWithApp extends OsAppShellBase {
         mimeType: associations.mimeType,
         apps: associations.apps || [],
         defaultAppId: associations.defaultAppId,
-        otherApps: Array.isArray(associations.otherApps) ? associations.otherApps : []
+        otherApps: Array.isArray(associations.otherApps) ? associations.otherApps : [],
+        suggestedApp: associations.suggestedApp
       });
       this.renderContent();
     } catch (err) {
@@ -354,7 +365,12 @@ export class OsOpenWithApp extends OsAppShellBase {
     const tiles = this.el("div", "oow-apps-list oow-tiles");
     tiles.setAttribute("role", "listbox");
     tiles.setAttribute("aria-label", this.t("Apps that open this file"));
-    if (this.recommendedApps.length === 0) {
+    const offered = this.model.offeredApp();
+    if (offered) {
+      body.append(this.el("div", "oow-empty", `${this.t("No app on this computer opens this type of file.")} ${this.t("{app} can open it. You get it in App Center.", { app: offered.name })}`));
+      body.append(this.button("oow-btn oow-btn-primary oow-get", this.escapeHtml(this.t("Get {app}", { app: offered.name })), { commandId: "open-with.app.get" }));
+      body.append(this.el("div", "oow-empty", this.t("App Center shows its size first. Nothing is downloaded until you choose Install. Then open the file again.")));
+    } else if (this.recommendedApps.length === 0) {
       body.append(this.el("div", "oow-empty", this.t("No app on this computer opens this type of file. Pick one from more apps.")));
     } else {
       for (const app of this.recommendedApps) tiles.appendChild(this.renderAppItem(app));
@@ -423,7 +439,7 @@ export class OsOpenWithApp extends OsAppShellBase {
       ? this.t("Always open .{ext} files with {app}", { ext: facts.ext, app: selectedName || this.t("this app") })
       : this.t("Always open this type of file with {app}", { app: selectedName || this.t("this app") });
     checkboxLabel.append(checkbox, this.el("span", "", alwaysText));
-    footer.appendChild(checkboxLabel);
+    if (this.selectedAppId || !offered) footer.appendChild(checkboxLabel);   // with no app to choose there is nothing to remember
     if (this.selectedAppId && !rememberable && this.mimeType) {
       footer.appendChild(this.el("div", "oow-hint", (this.t("{app} can open this file once, but it is not made for this type, so it can't be remembered.", { app: selectedName || this.t("This app") }))));
     }
@@ -518,6 +534,7 @@ export class OsOpenWithApp extends OsAppShellBase {
   errorText(error) {
     const code = error?.code || "";
     if (error?.launched) return this.t("The file opened, but this choice could not be remembered. It will ask again next time.");
+    if (code === "APP_CENTER_NOT_SHOWN") return this.t("App Center did not open. Try again.");
     if (code === "LAUNCH_NOT_OBSERVED" || code === "LAUNCH_FAILED" || code === "APP_NOT_FOUND") return this.t("That app did not open. Try another app.");
     if (code === "CONTROL_NOT_ACTIONABLE") return this.t("This app can't be remembered for this type of file. Untick the box or pick a recommended app.");
     return this.t("The file could not be opened. Try again.");
@@ -553,7 +570,7 @@ export class OsOpenWithApp extends OsAppShellBase {
     const glyph = /^(bi-)?[a-z0-9-]{1,64}$/u.test(rawIcon) && rawIcon.startsWith("bi-") ? rawIcon : "bi-app";
     const icon = `<span class="oow-app-icon"><img src="/assets/icons?name=${encodeURIComponent(iconName)}" alt="" loading="lazy" decoding="async"><span class="os-img-fallback"><i class="${this.escapeHtml(glyph)}" aria-hidden="true"></i></span></span>`;
     const badge = !compact ? `<span class="oow-app-badge">${this.escapeHtml(isDefault ? this.t("Default") : " ")}</span>` : "";
-    const label = `${icon}<span class="oow-app-name">${this.escapeHtml(app.name)}</span>${badge}`;
+    const label = `${icon}<span class="oow-app-name" ${appNameMark(app)}>${this.escapeHtml(appName(app, (name) => this.t(name)))}</span>${badge}`;
 
     const item = this.button(
       `oow-app-item${isSelected ? " active" : ""}`,
@@ -567,7 +584,7 @@ export class OsOpenWithApp extends OsAppShellBase {
     item.setAttribute("role", "option");
     item.setAttribute("aria-selected", String(isSelected));
     if (isDefault) item.setAttribute("data-default", "true");
-    item.title = app.name || app.id;
+    item.title = appName(app, (name) => this.t(name));
     item.dataset.appId = app.id;
     item.tabIndex = isSelected ? 0 : -1;
     // not-a-text-field: an app row

@@ -144,3 +144,10 @@ describe("the person's own background choice beats the defaults", () => {
     expect(stored).toEqual({ provider: "gemini", model: "gemini-4-hydrogen", thinkingLevel: "low", chosen: true });
   });
 });
+
+it("an on-device voice that is no longer offered is a choice only where it is downloaded", () => {
+  const ids = (backend) => modelChoiceGroups({ activity: "tts", backends: [backend] })[0].models.map((m) => m.id);
+  expect(ids(local)).not.toContain("piper-en-single");
+  expect(ids(local)).toContain("piper-en-ljspeech");
+  expect(ids({ ...local, downloaded: { tts: ["piper-en-single"] } })).toContain("piper-en-single");
+});

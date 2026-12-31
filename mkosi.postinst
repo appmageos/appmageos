@@ -75,12 +75,12 @@ systemd-sysusers
 # instead of duplicating its logic here.
 if [[ "${IMAGE_ID:-}" =~ ^appmageos-dev(-container)?$ ]] && [ -f /etc/passwd ] && ! grep -q "^appmage:" /etc/passwd; then
     # Ensure standard groups exist before adding the user
-    for g in wheel video audio render input; do
+    for g in wheel render kvm; do
         grep -q "^$g:" /etc/group || groupadd -r "$g" || true
     done
     # Generate SHA-512 hash for 'appmage' to bypass PAM chpasswd issues in chroot
     ENC_PASS=$(openssl passwd -6 appmage)
-    useradd -m -G wheel,video,audio,render,input -p "$ENC_PASS" -s /bin/bash appmage
+    useradd -m -G wheel,render,kvm -p "$ENC_PASS" -s /bin/bash appmage
 fi
 
 # Rootless Podman requires subordinate ID ranges. Keep this conditional so the
@@ -247,6 +247,10 @@ chown -R root:root /etc
 # must not be touched) so a future sudoers.d addition can't silently
 # reintroduce this.
 chmod 0440 /etc/sudoers.d/*
+
+# The linker's cache as ldconfig.service would write it, for the libraries of this image. A live drive starts with this
+# one and doesn't make it again (appmage-etc-sync, mark_up_to_date).
+ldconfig -i -X
 
 # Capture the fully assembled configuration tree only after packages, mkosi
 # overlays, sysusers and all image customization have finished. Runtime /etc

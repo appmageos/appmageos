@@ -20,6 +20,9 @@ would fail the build. For a future approved comparison record the exact
 package digest, guest image pair, booted kernel configuration, renderer
 and observed results for each run.
 
+The build also needs a file `source-commit` with the reviewed commit of
+Arch's `linux` packaging. There is none until the experiment is approved.
+
 ## Related
 
 [Linux 7.3 Kconfig](https://github.com/torvalds/linux/blob/v7.3/drivers/android/Kconfig)

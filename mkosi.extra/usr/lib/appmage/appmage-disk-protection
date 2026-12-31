@@ -18,7 +18,8 @@ It also records in the firmware that this disk's var is encrypted (remember_encr
 initrd refuses another one in its place.
 
 It records lastRecoveryBootAt and a pending notice for administrators
-(resealNotice: "done" | "failed"), which Settings › Security shows once.
+(resealNotice: "done" | "failed" | "chip": the TPM didn't work in this start and nothing was changed),
+which Settings › Security shows. The next start that opens by itself clears the last two.
 Unprotected, live and 0.2 machines: nothing to do, exit 0.
 The key is never read into this process: systemd-cryptenroll reads the file.
 """
@@ -77,8 +78,14 @@ def boot(var_root="/var", run=subprocess.run, now=None, lock_dir=None):
         if method == "recovery":
             update["lastRecoveryBootAt"] = now
         if not disk.reseal_needed(state, method):
-            if method == "tpm2" and not state.get("firstBootResealDone"):
-                update["firstBootResealDone"] = True
+            if method == "tpm2":
+                if device:
+                    disk.finish_reseal(device, var_root, run)
+                if not state.get("firstBootResealDone"):
+                    update["firstBootResealDone"] = True
+                if state.get("resealNotice") in ("failed", "chip"):  # it opened by itself: that is over
+                    state = {k: v for k, v in state.items() if k not in ("resealNotice", "resealFailedAt")}
+                    update.setdefault("firstBootResealDone", True)
             if update:
                 disk.write_state(var_root, {**state, **update})
             return 0
@@ -88,7 +95,8 @@ def boot(var_root="/var", run=subprocess.run, now=None, lock_dir=None):
             disk.reseal(device, var_root, run)
         except disk.DiskProtectionError as error:
             LOG.error("automatic unlock could not be set up again (%s)", error.code)
-            disk.write_state(var_root, {**state, **update, "resealNotice": "failed", "resealFailedAt": now})
+            disk.write_state(var_root, {**state, **update, "resealNotice": disk.reseal_failed_notice(error, device, run),
+                                        "resealFailedAt": now})
             return 1
         LOG.info("automatic unlock set up again (unlocked with %s)", method or "unknown")
         disk.write_state(var_root, {**state, **update, "firstBootResealDone": True, "resealNotice": "done",

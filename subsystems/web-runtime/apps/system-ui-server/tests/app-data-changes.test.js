@@ -173,3 +173,35 @@ test("the app shell reloads and redraws when its data changed elsewhere", async 
   version += 1;
   for (const w of wakers.splice(0)) w();
 });
+
+test("the app shell tells the session about unsaved work, once per change, and takes it back", async () => {
+  class Notes extends shellSdk.AppShell {
+    items = [];
+    unsavedWork() { return this.items; }
+  }
+  const shell = new Notes();
+  let failing = false;
+  answer = async (method) => { if (failing && method === "SessionEndRpc.appUnsaved") return { ok: false, code: "DOWN", error: "down" }; return {}; };
+  const told = () => rpcCalls.filter((c) => c.method === "SessionEndRpc.appUnsaved").map((c) => c.params);
+  shell.unsavedWorkChanged();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(told().length, 0, "nothing unsaved: nothing said");
+  shell.items = [{ id: "1", title: "Shopping" }, { id: "2", title: "Trip" }];
+  shell.unsavedWorkChanged(); shell.unsavedWorkChanged();
+  await until(() => told().length === 1);
+  assert.equal(told()[0].appId, "local.me.HabitTracker");
+  assert.equal(told()[0].label, "Shopping, Trip");
+  shell.items = [];
+  shell.unsavedWorkChanged();
+  await until(() => told().length === 2);
+  assert.equal(told()[1].label, undefined);
+  assert.equal(told()[1].windowId, told()[0].windowId);
+  // A session that does not answer never stops the window; the next change is still told.
+  failing = true;
+  shell.items = [{ id: "1", title: "Again" }]; shell.unsavedWorkChanged();
+  await until(() => told().length === 3);
+  failing = false;
+  shell.disconnectedCallback();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(told().slice(3).every((p) => p.label === undefined), "a window that is gone is not named");
+});

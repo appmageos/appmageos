@@ -184,6 +184,35 @@ test("sign out revokes at the portal and keeps the computer joined unless asked"
   assert.equal(again.detached.length, 1);
 });
 
+test("a keyring that refuses to delete: signing out doesn't say it is done, and can be repeated", async () => {
+  const { service, opened } = harness();
+  await service.startSignIn({});
+  await browserReturns(opened, { code: "CODE-6" });
+  const remove = service.storeOverride.remove;
+  service.storeOverride.remove = async () => { throw Object.assign(new Error("Locked"), { code: "KEYRING_FAILED" }); };
+  const kept = await service.signOut({});
+  assert.deepEqual([kept.ok, kept.verified, kept.removed, kept.code, kept.signedIn], [false, false, false, "KEYRING_FAILED", true]);
+  assertNoSecrets(kept, "signOut()");
+  service.storeOverride.remove = remove;
+  const gone = await service.signOut({});
+  assert.deepEqual([gone.ok, gone.removed, gone.signedIn], [true, true, false]);
+});
+
+test("a locked keyring is not 'nothing saved': signing out says so, and works once it is unlocked", async () => {
+  const { service, opened, portal } = harness();
+  await service.startSignIn({});
+  await browserReturns(opened, { code: "CODE-7" });
+  const list = service.storeOverride.list;
+  service.storeOverride.list = async () => { throw Object.assign(new Error("Your keyring is locked"), { code: "KEYRING_LOCKED" }); };
+  await assert.rejects(service.signOut({}), { code: "KEYRING_LOCKED" }); // the RPC answers { ok: false } with it
+  assert.deepEqual(portal.revoked, []);
+  service.storeOverride.list = list;
+  assert.equal((await service.logins()).length, 1);
+  const gone = await service.signOut({});
+  assert.deepEqual([gone.ok, gone.removed, gone.signedIn, portal.revoked.length], [true, true, false, 1]);
+  assert.equal((await service.signOut({})).ok, true); // nothing saved any more: nothing to do
+});
+
 test("the store uses the Online Accounts AppMage sign-in first, and its own sign-in otherwise", async () => {
   const { default: AppStoreService } = await import("../src/server/services/AppStoreService.js");
   const { service, opened } = harness();

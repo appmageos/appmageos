@@ -20,6 +20,9 @@ import json
 import logging
 import os
 import pathlib
+import re
+import shutil
+import stat
 import tempfile
 import time
 import uuid as uuidlib
@@ -62,6 +65,10 @@ RECORD_DATA = (
     ("storage/jobs", "storage/restores", "{id}"),
 )
 
+# What goes with a damaged record that is removed after a while. The rest stays, for nobody can get it again: a drive's
+# cache may hold changes that were never sent, a backup's secret is the only key to it, and restores are people's files.
+FORGOTTEN_DATA = ("storage/secrets", "storage/sync", "storage/backup-cache")
+
 # homed's error for a name or UID it does not manage is NoSuchHome (bus-common-errors.h).
 _NO_HOME = ("org.freedesktop.home1.NoSuchHome", "org.freedesktop.home1.NoHomeForUID", "org.freedesktop.home1.NoHomeForUser",
             "org.freedesktop.home1.UnknownUser")
@@ -74,6 +81,25 @@ class IdentityUnavailable(Exception):
 def _homed(method, value, matches, timeout):
     """homed's record for one name or UID, or None when homed says there is none. Any other answer
     raises IdentityUnavailable: "homed did not answer" must never read as "the account is gone"."""
+    answer = _ask(method, value, timeout=timeout)
+    if answer is None:
+        return None
+    try:
+        record = json.loads(str(answer[0]))
+    except ValueError as error:
+        raise IdentityUnavailable("invalid homed record") from error
+    if not isinstance(record, dict) or not matches(record):
+        raise IdentityUnavailable("homed returned another account")
+    return record
+
+
+def homed_names():
+    """The name of every account homed knows."""
+    return [str(home[0]) for home in (_ask("ListHomes", timeout=15) or [])]
+
+
+def _ask(method, *arguments, timeout):
+    """homed's answer, or None when it says that there is no such account."""
     import dbus  # Lazy: unit tests replace RESOLVER instead of D-Bus.
     from dbus.mainloop import NULL_MAIN_LOOP
     bus = None
@@ -82,18 +108,12 @@ def _homed(method, value, matches, timeout):
         bus = dbus.SystemBus(private=True, mainloop=NULL_MAIN_LOOP)
         manager = dbus.Interface(
             bus.get_object("org.freedesktop.home1", "/org/freedesktop/home1"), "org.freedesktop.home1.Manager")
-        raw, _, _ = getattr(manager, method)(value, timeout=timeout)
-        record = json.loads(str(raw))
-        if not isinstance(record, dict) or not matches(record):
-            raise IdentityUnavailable("homed returned another account")
-        return record
+        return getattr(manager, method)(*arguments, timeout=timeout)
     except dbus.exceptions.DBusException as error:
         name = error.get_dbus_name() if hasattr(error, "get_dbus_name") else getattr(error, "name", "")
         if name in _NO_HOME:
             return None
         raise IdentityUnavailable(str(name or "homed unavailable")) from None
-    except ValueError as error:
-        raise IdentityUnavailable("invalid homed record") from error
     finally:
         if bus is not None:
             bus.close()
@@ -210,6 +230,60 @@ def _records(root):
                 continue
             if isinstance(record, dict):
                 yield relative, path, record
+
+
+# Names of files that were no whole record any more (record_files, JobStore.set_damaged_aside).
+DAMAGED = re.compile(r"\.json\.(damaged|corrupt\.\d+)$")
+DAMAGED_KEPT_DAYS = 30
+
+
+def _damaged(root):
+    for relative in RECORD_DIRS:
+        try:
+            entries = sorted((pathlib.Path(root) / relative).iterdir())
+        except FileNotFoundError:
+            continue
+        yield from ((relative, path) for path in entries if DAMAGED.search(path.name))
+
+
+def owner_in(path):
+    """The UID a damaged record names, or None. Its fields are in the order of the alphabet, and only what a job or a
+    decision holds comes before the owner: the last one named is the record's own."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(descriptor, "rb") as source:
+            found = re.findall(rb'"ownerUid"\s*:\s*(\d{1,10})\b', source.read(16 * 1024 * 1024))
+    except OSError:
+        return None
+    return int(found[-1]) if found else None
+
+
+def _remove(path):
+    """First the data, then its record: when this fails, the record stays and the next start tries again."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def forget_damaged(root=STATE, now=None):
+    """Remove damaged records after a while, with the data that is of no use without them: many no longer say whose
+    they are, so no removal takes them along. Returns the number removed."""
+    limit, removed = (now or time.time()) - DAMAGED_KEPT_DAYS * 86400, 0
+    for relative, path in list(_damaged(root)):
+        try:
+            info = os.lstat(path)
+            if info.st_ctime < limit and not stat.S_ISDIR(info.st_mode):  # ctime: when it got this name
+                identifier = path.name.partition(".")[0]
+                if identifier and not os.path.lexists(path.with_name(f"{identifier}.json")):  # else a new record uses the data
+                    for folder, data, name in RECORD_DATA:
+                        if folder == relative and data in FORGOTTEN_DATA:
+                            _remove(pathlib.Path(root) / data / name.format(id=identifier))
+                path.unlink()
+                removed += 1
+        except OSError as problem:
+            LOG.warning("The damaged record %s stays: %s", path, problem)
+    return removed
 
 
 def stamp_legacy(uid, account_uuid, root=STATE):
@@ -350,6 +424,12 @@ def retire_records(uid, vault_name, root=STATE, *, strict=True):
                 for folder, data, name in RECORD_DATA:
                     if folder == relative:
                         move(data, name.format(id=path.stem))
+                move(relative, path.name)
+        for relative, path in list(_damaged(root)):
+            if owner_in(path) == uid:
+                for folder, data, name in RECORD_DATA:
+                    if folder == relative:
+                        move(data, name.format(id=path.name.partition(".")[0]))
                 move(relative, path.name)
         for cache in sorted((root / "storage/vfs").glob(f"*/{uid}")):
             move(ASSIGNED_CACHES, cache.parent.name)

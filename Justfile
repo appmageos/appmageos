@@ -19,7 +19,7 @@ default:
 # Idempotently sets up the local development machine
 setup-dev:
     @echo "Setting up Dev Environment..."
-    @./scripts/setup-dev.sh
+    @./scripts/bootstrap.sh
 
 # Fixes the Arch Linux pacman keyring on the host (required for mkosi bootstrapping)
 fix-keyring:
@@ -56,17 +56,22 @@ test-release-signing:
 
 # Box desktop bridge on two isolated D-Bus daemons.
 test-box-session:
-    @/usr/bin/python3 -B tests/test_box_session.py
+    @node scripts/with-test-home.mjs /usr/bin/python3 -B tests/test_box_session.py
+
+# The development container: all tools and Podman, without root and without a package manager (AppMageOS itself).
+# On a computer without just: scripts/dev-container.sh. create | enter | run <command> | status | stop | remove.
+dev-container *args:
+    @bash ./scripts/dev-container.sh "$@"
 
 # Storage service checks on disposable local fixtures.
 test-storage:
-    @python3 -B -m unittest discover -s tests/storage
+    @node scripts/with-test-home.mjs python3 -B -m unittest discover -s tests/storage
 
 # TASK-107 cache tier: boot write policy (persistent No_COW cache, 0.2 migration, slow-device
 # caps), per-account cache budget/LUKS placement, installer No_COW subvolume. Also run by
 # check-portable-write-policy.sh in the build.
 test-cache-policy:
-    @python3 -B -m unittest tests.test_storage_write_policy tests.test_cache_policy tests.test_installer_storage_layout
+    @node scripts/with-test-home.mjs python3 -B -m unittest tests.test_storage_write_policy tests.test_cache_policy tests.test_installer_storage_layout
 
 # Desktop shell (Rust) tests in the pinned native builder; the image build runs them too.
 test-shell *args:
@@ -105,13 +110,14 @@ test-disk-encryption-e2e *args:
 # VM/hardware needed. See TASK-162 for the remaining lifecycle-level scope.
 test-instance-tooling:
     @./scripts/test/test-instance-tooling.sh
-    @node --test scripts/test/justfile-args-safety.test.mjs
-    @node --test scripts/test/instance-command-replay.test.mjs
-    @node --test scripts/test/instance-start-detach.test.mjs
+    @node scripts/with-test-home.mjs node --test scripts/test/justfile-args-safety.test.mjs
+    @node scripts/with-test-home.mjs node --test scripts/test/instance-command-replay.test.mjs scripts/test/instance-copy-retry.test.mjs
+    @node scripts/with-test-home.mjs node --test scripts/test/instance-start-detach.test.mjs
     @./scripts/test/vm-tpm.test.sh
     @./scripts/test/remote-vm.test.sh
-    @node --test scripts/test/instance-auth-prompt.test.mjs
-    @python3 scripts/test/qga-synchronization.test.py
+    @node scripts/with-test-home.mjs node --test scripts/test/instance-auth-prompt.test.mjs
+    @node scripts/with-test-home.mjs python3 scripts/test/instance-type-secret.test.py
+    @node scripts/with-test-home.mjs python3 scripts/test/qga-synchronization.test.py
 
 # Hostile-argument dry-run check of every parameterised recipe (see the rule at the top).
 # Fail when a third-party project or client name (list in .runtime/private-names.txt, outside the repo) is in the index.
@@ -119,7 +125,7 @@ check-private-names *args:
     @node scripts/check-private-names.mjs "$@"
 
 check-justfile:
-    @node --test scripts/test/justfile-args-safety.test.mjs
+    @node scripts/with-test-home.mjs node --test scripts/test/justfile-args-safety.test.mjs
 
 # Refresh the signed ClamAV baseline embedded in newly built/live images.
 refresh-security-signatures:
@@ -270,20 +276,7 @@ theme-thumbs *args:
     @node scripts/theme-thumbnails.mjs "$@"
 
 check-agent-docs:
-    @node scripts/check-agent-runtime-docs.mjs
-    @node scripts/check-cli-single-definition.mjs
-    @node scripts/check-availability-single-source.mjs
-    @node scripts/check-protected-places.mjs
-    @node scripts/check-server-fetches.mjs
-    @node scripts/check-client-html-sinks.mjs
-    @node scripts/check-page-policy.mjs
-    @node scripts/check-text-field-keys.mjs
-    @node scripts/check-desktop-entries.mjs
-    @node scripts/check-child-environment.mjs
-    @node scripts/check-shell-commands.mjs
-    @node scripts/check-shell-bridge.mjs
-    @node scripts/check-screen-lock.mjs
-    @python3 scripts/check-rust-tls.py
+    @scripts/check-source-rules.sh
 
 # Put every crate's target/ on the dev-data disk (symlinked) and report sizes; --check only reports.
 cargo-targets *args:
@@ -294,7 +287,7 @@ pty-helper action:
     @bash scripts/just/pty-helper.sh "$1"
 
 test-scoped-source-sync:
-    @bun test scripts/test/scoped-source-sync.test.mjs scripts/test/app-sync-plan.test.mjs scripts/test/app-package-manifests.test.mjs scripts/test/app-package-backends.test.mjs scripts/test/scoped-agent-contracts.test.mjs scripts/test/app-package-docs.test.mjs scripts/test/app-sync-readiness.test.mjs scripts/test/app-sync-stage.test.mjs scripts/test/app-sync-admission.test.mjs scripts/test/app-package-tools.test.mjs scripts/test/stage-app-packages.test.mjs scripts/test/perf-budget-check.test.mjs scripts/test/write-budget.test.mjs scripts/test/engine-survey.test.mjs scripts/test/desktop-latency.test.mjs
+    @bun test --isolate scripts/test/scoped-source-sync.test.mjs scripts/test/app-sync-plan.test.mjs scripts/test/app-package-manifests.test.mjs scripts/test/app-package-backends.test.mjs scripts/test/scoped-agent-contracts.test.mjs scripts/test/app-package-docs.test.mjs scripts/test/app-sync-readiness.test.mjs scripts/test/app-sync-stage.test.mjs scripts/test/app-sync-admission.test.mjs scripts/test/app-package-tools.test.mjs scripts/test/stage-app-packages.test.mjs scripts/test/perf-budget-check.test.mjs scripts/test/write-budget.test.mjs scripts/test/engine-survey.test.mjs scripts/test/desktop-latency.test.mjs
 
 # App-owned tests/dependencies, without an image build or instance mutation.
 app-deps app_id *args:
@@ -311,6 +304,10 @@ test-apps:
 
 app-compile app_id:
     @node scripts/app-package-tools.mjs compile {{quote(app_id)}}
+
+# A home folder limit set, refused and lifted on a test machine, with two accounts of its own
+test-home-limit-live *args:
+    @bash scripts/just/test-home-limit-live.sh "$@"
 
 test-notifications-live *args:
     @bash scripts/just/test-notifications-live.sh "$@"
@@ -332,18 +329,18 @@ test-desktop-tasks-live *args:
 
 # Shared contract + Media domain/UI regression tests; does not claim live qualification.
 test-app-contracts:
-    @cd subsystems/web-runtime/apps/system-ui-server && node --test tests/ui-readiness.test.js
-    @cd subsystems/web-runtime/apps/system-ui-server && bun test tests/agent-contract-entries.test.js tests/agent-installed-discovery.test.js tests/desktop-window-incarnation.test.js tests/os-cfg-command-discovery.test.js
-    @cd subsystems/web-runtime/apps/system-ui-server && bun test tests/quick-audio-contract.test.js tests/latest-command-queue.test.js tests/system-control-command.test.js tests/notification-dnd-contract.test.js tests/os-notification-update-action.test.js
-    @cd subsystems/web-runtime/apps/system-ui-server && bun test tests/background-task-backend.test.js
-    @cd subsystems/web-runtime/apps/system-ui-server && bun test tests/terminal-rpc-restore-schema.test.js
+    @cd subsystems/web-runtime/apps/system-ui-server && node --import ./tests/test-env.js --test tests/ui-readiness.test.js
+    @cd subsystems/web-runtime/apps/system-ui-server && bun test --isolate tests/agent-contract-entries.test.js tests/agent-installed-discovery.test.js tests/desktop-window-incarnation.test.js tests/os-cfg-command-discovery.test.js
+    @cd subsystems/web-runtime/apps/system-ui-server && bun test --isolate tests/quick-audio-contract.test.js tests/latest-command-queue.test.js tests/system-control-command.test.js tests/notification-dnd-contract.test.js tests/os-notification-update-action.test.js
+    @cd subsystems/web-runtime/apps/system-ui-server && bun test --isolate tests/background-task-backend.test.js
+    @cd subsystems/web-runtime/apps/system-ui-server && bun test --isolate tests/terminal-rpc-restore-schema.test.js
     @cd subsystems/web-runtime/apps/system-ui-server && node --import ./tests/test-env.js --test tests/file-entry-publication.test.js
-    @node --test scripts/test/live-result-adapter.test.mjs scripts/test/fixture-fingerprint.test.mjs scripts/test/scoped-source-sync.test.mjs scripts/test/text-editor-live-evidence.test.mjs scripts/test/owned-app-fixture.test.mjs
+    @node scripts/with-test-home.mjs node --test scripts/test/live-result-adapter.test.mjs scripts/test/fixture-fingerprint.test.mjs scripts/test/scoped-source-sync.test.mjs scripts/test/text-editor-live-evidence.test.mjs scripts/test/owned-app-fixture.test.mjs
     @cd subsystems/web-runtime/apps/system-ui-server && node --import ./tests/test-env.js --test --test-concurrency=1 tests/application-contract.test.js tests/ui-controller.test.js tests/semantic-application-control.test.js tests/media-decoder.test.js
-    @cd subsystems/web-runtime/apps/system-ui-server && bun test tests/audio-engine-service.test.js
+    @cd subsystems/web-runtime/apps/system-ui-server && bun test --isolate tests/audio-engine-service.test.js
     @cd subsystems/web-runtime/apps/system-ui-server && node --import ./tests/test-env.js --test tests/command-binding.test.js tests/app-shell-document-load.test.js
     @cd subsystems/web-runtime/apps/system-ui-server && node --import ./tests/test-env.js --test tests/strict-settings-read.test.js tests/transient-surfaces.test.js
-    @cd subsystems/web-runtime/apps/user-session-server && bun test tests/unit/gateway-media-routing.test.js tests/unit/gateway-app-package.test.js
+    @cd subsystems/web-runtime/apps/user-session-server && bun test --isolate tests/unit/gateway-media-routing.test.js tests/unit/gateway-app-package.test.js
     @cd subsystems/web-runtime/apps/system-ui-server && node --import ./tests/test-env.js --test tests/component-capability-extraction.test.js tests/component-capability-lifecycle.test.js
     @just test-app org.appmage.Media
     @just test-app org.appmage.DesktopShell
@@ -379,7 +376,7 @@ test-text-editor-live *args:
     @bash scripts/just/test-text-editor-live.sh "$@"
 
 test-instance-usb:
-    @python3 scripts/test/instance-usb.test.py
+    @node scripts/with-test-home.mjs python3 scripts/test/instance-usb.test.py
 
 test-desktop-windows-live *args:
     @bash scripts/just/test-desktop-windows-live.sh "$@"
@@ -486,9 +483,20 @@ assistant-turn-report *args:
 assistant-task-corpus *args:
     @bash scripts/just/assistant-task-corpus.sh "$@"
 
+# Per app two or three requests in ordinary words, typed to the real Assistant: right command, right
+# result, the question before the change, nothing done without it; then a table and the cost.
+# Usage: just assistant-app-requests <instance> <app|all> [backend,model,thinking]
+assistant-app-requests *args:
+    @bash scripts/just/assistant-app-requests.sh "$@"
+
+# Measure native local voice with a synthetic microphone on an isolated test graph.
+local-speech-probe *args:
+    @bash scripts/just/local-speech-probe.sh "$@"
+
 # TASK-686: echo cancellation. The lab measures how loud played sound is in each capture path
 # (PipeWire + WirePlumber of the image's versions, in Docker); the audit lists live bypasses.
-# Usage: just voice-aec-lab [<git-ref>]   |   just voice-aec-audit --instance <name> [--uid <uid>]
+# --on-demand checks that playback needs no microphone and none runs unless something records.
+# Usage: just voice-aec-lab [--on-demand] [<git-ref>]   |   just voice-aec-audit --instance <name> [--uid <uid>]
 voice-aec-lab *args:
     @bash scripts/just/voice-aec-lab.sh "$@"
 
@@ -571,16 +579,44 @@ test-task-manager-live *args:
 agent-app-coverage:
     @node scripts/check-agent-app-coverage.mjs
 
+# Usage: just test-apps-live --instance <n> [--app <id>] [--changed [--since <ref>]] [--rerun] [--uid <uid>]
+# --rerun leaves out what passed on the same code and image: only failed, changed and new checks run.
+# Before a merge: just test-apps-live --scripts --since <branch>   (new abilities without a live script)
+# Every app's live checks on one instance, as a table per app; "not run" never counts as passed.
+test-apps-live *args:
+    @node scripts/test-apps-live.mjs "$@"
+
+# How complete each app is, one page per app and a total in .runtime/app-status, from the plans, live results, docs and tasks.
+app-status *args:
+    @node scripts/app-status.mjs "$@"
+
+# One app's own live script, while writing it.
+test-app-script *args:
+    @bash scripts/just/test-app-script.sh "$@"
+
+# One shell file that tries the sync between two or three test computers, with a portal of our own.
+test-sync-trial *args:
+    @bash scripts/just/test-sync-trial.sh "$@"
+
 qualify-app *args:
     @node scripts/qualify-app.mjs "$@"
+
+# Fill an app's tests/qualification.json with what the code knows about abilities that have no job yet;
+# what only reading can judge stays open and fails the coverage check. --list shows what is open per app.
+draft-app-review *args:
+    @node scripts/draft-app-review.mjs "$@"
 
 # Re-record an app's reviewed source fingerprints after reading the diffs since its last review
 # (lists the stale files and diffs; --reviewed records them).
 refresh-app-review *args:
     @node scripts/refresh-app-review.mjs "$@"
 
+# Put the review parts of a large app (tests/qualification/*.json) together: <appId> [--check]
+join-app-review *args:
+    @node scripts/join-app-review.mjs "$@"
+
 test-app-qualification:
-    @node --test scripts/test/menu-command-extraction.test.mjs scripts/test/app-qualification.test.mjs scripts/test/app-qualification-plan.test.mjs tests/agent-app-coverage.test.mjs subsystems/web-runtime/apps/system-ui-server/tests/agent-app-coverage.test.js
+    @node scripts/with-test-home.mjs node --test scripts/test/test-apps-live.test.mjs scripts/test/app-status.test.mjs scripts/test/test-app-script.test.mjs scripts/test/draft-app-review.test.mjs scripts/test/menu-command-extraction.test.mjs scripts/test/app-qualification.test.mjs scripts/test/app-qualification-plan.test.mjs scripts/test/join-app-review.test.mjs scripts/test/test-browser-fonts.test.mjs tests/agent-app-coverage.test.mjs subsystems/web-runtime/apps/system-ui-server/tests/agent-app-coverage.test.js
 
 # Report literal client RPC calls that lack explicit generated app ownership.
 # Static app-owned imports are traversed; dynamic dispatch is intentionally unknown.
@@ -650,6 +686,10 @@ test-remote-input-pointer:
 test-touchpad:
     @./scripts/test/touchpad/headless.sh
 
+# After a capture that shows the pointer, the pointer leaves the screen's picture again (headless Wayfire).
+test-pointer-after-capture:
+    @./scripts/test/pointer-after-capture/headless.sh
+
 # A remote desktop session with several monitors: which one is shown, rotation, unplugging.
 test-remote-desktop-monitors *args:
     @./scripts/test/remote-desktop-monitors/headless.sh "$@"
@@ -657,6 +697,14 @@ test-remote-desktop-monitors *args:
 # Our Wayfire plugin with several monitors: mirroring keeps the picture's shape, windows return to a monitor plugged in again.
 test-monitor-plugin *args:
     @./scripts/test/monitor-plugin/headless.sh "$@"
+
+# A program's picture inside another window (the display of a virtual machine): its place goes with the window, in a headless Wayfire.
+test-window-slots *args:
+    @./scripts/test/window-slots/headless.sh "$@"
+
+# Two and more keyboard layouts in a real Wayfire: the switch key, every keyboard on the same layout, a settings change keeps it.
+test-keyboard-layouts *args:
+    @./scripts/test/keyboard-layouts/headless.sh "$@"
 
 # The real shell on two headless monitors: wallpaper on each, plugging, unplugging, the lock screen.
 test-multi-monitor *args:
@@ -682,7 +730,7 @@ voip-sim-party *args:
 # Validates preview package removals, retained capabilities, and profile isolation.
 check-package-profiles:
     @./scripts/check-package-profiles.sh
-    @node --test scripts/test/check-assertions.test.mjs scripts/test/package-profiles.test.mjs
+    @node scripts/with-test-home.mjs node --test scripts/test/check-assertions.test.mjs scripts/test/package-profiles.test.mjs
 
 # Validate the existing disposable-write policy without an OS build or mutation.
 check-portable-write-policy:
@@ -719,12 +767,16 @@ docs:
 check-update-channel channel="stable":
     @./scripts/check-update-channel.sh "$1"
 
+# Whether every AI model of the catalogue can still be downloaded as listed (weekly in CI, needs the network)
+check-model-sources:
+    @node scripts/check-model-sources.mjs
+
 # Every check CI runs: docs, agent catalogue, private names and each app's own suite (no VM or image).
 test-all:
     @./scripts/test-all.sh
 
 check-docs:
-    @node --test scripts/test/documentation-metadata.test.mjs
+    @node scripts/with-test-home.mjs node --test scripts/test/documentation-metadata.test.mjs
     @node scripts/check-docs.mjs
 
 # Validate JavaScript syntax, scope safety, and localization completeness
@@ -763,6 +815,7 @@ check-image-size-budget *args:
 check-i18n:
     @node scripts/i18n-tool.js --check
     @python3 scripts/generate-initrd-unlock-strings.py --check
+    @python3 scripts/check-start-texts.py
 
 # Wake-word reliability (TASK-614): synthetic espeak-ng samples -> the real VAD + keyword
 # spotter (`appmage-wakeword-server --eval`, in the builder container) -> false accept/reject.
@@ -848,7 +901,7 @@ test-real-agent-discovery instance uid:
     @bash ./scripts/just/test-real-agent-discovery.sh "$1" "$2"
 
 test-real-agent-probe:
-    @python3 -m unittest discover -s tests -p test_real_agent_probe.py
+    @node scripts/with-test-home.mjs python3 -m unittest discover -s tests -p test_real_agent_probe.py
 
 # --- Legacy surface: fully removed 2026-09-06 (TASK-163) ---
 #
@@ -1090,3 +1143,7 @@ mesh-cluster *args:
 profile-session-services *args:
     @just write --instance default /tmp/profile-session-services.py ./scripts/profile-session-services.py
     @just run --instance default -- python3 /tmp/profile-session-services.py "$@"
+
+# Test the existing local speech runner and its pinned native dependency offline.
+bench-speech *args:
+    @bash scripts/just/bench-speech.sh "$@"

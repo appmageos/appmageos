@@ -138,6 +138,14 @@ A result counts as read by the Assistant unless its operation declares `returns:
 with our own words, numbers, ids, names of apps and settings, and what it was given. Never declare it for a result that
 can hold a title, a name or a text somebody else wrote.
 
+### What ends by itself says who renews it
+
+A token, key, certificate, lease or permission with an end is listed in
+`project/agent-contracts/lifetimes.policy.json`: what it is, how long it lasts, and who renews it or why it may end.
+Name its length with TTL, LIFETIME, EXPIRY, VALIDITY, LEASE, ROTATE_AFTER, VALID_DAYS, MAX_AGE or
+TICKET_MS, so that `scripts/check-lifetimes.mjs` (build and `just sync`) sees it; it fails on one without an entry.
+Something a person counts on, such as a joined computer, never ends because of a date alone.
+
 ### Untrusted text is rendered through the shared helper
 
 Text from a model, the network, a file or another program reaches the page only through `escapeHtml`
@@ -171,12 +179,20 @@ request). What a caller may use is declared where the entry is:
 - **RPC:** `permission` in `@rpcMethod` (installed apps), and `loginScreen: true` when the page
   before sign-in needs it; such a method is also listed in `LOGIN_METHODS`.
 - **Event sent:** a line in `shared/event-topics.js`. An event reaches an installed app only as an
-  answer on its own connection or under a permission it holds.
+  answer on its own connection or under a permission it holds. A page listens only for events
+  that something sends.
 - **Event accepted:** `audience` in `INBOUND_EVENTS` (`session/main.js`).
 - **HTTP route:** `access` in its record.
 
 Anything undeclared is the person's alone, and `scripts/check-shell-bridge.mjs` fails the build on it.
 Never keep a second list of what a role may call.
+
+### A missing account is not a removed account
+
+The list of online accounts can be unreadable or damaged, and `getAccount()`/`listAccounts()` also leave
+out an account whose owner can't be told at the moment. Whatever deletes, stops or hides something
+because an account is gone asks `UserAccountService.accountState(id)` and does it only for `"removed"`,
+never for `"unknown"` or without an answer, or acts on the `online-accounts-changed` event with the action `removed`.
 
 ### Agent docs and finding things: one home per fact
 
@@ -303,7 +319,7 @@ the Markdown.
 *   **The Orchestrator:** We use `just` as our command runner. Do not manually string together complex bash commands (like `mkosi` or Docker builds) during task execution.
 *   **First setup:** on a fresh clone run `./scripts/bootstrap.sh` once (container runtime, `just`, QEMU/OVMF, `.runtime`, the pinned builder image), then `just build-os dev`.
 *   **Agent Workflow:** Always type `just` to see available commands. If a task requires a new repetitive workflow, do not just run it in the shell—create a new recipe in the `Justfile` and write supporting scripts in the `scripts/` folder.
-*   **Idempotency:** Any script you write (e.g., `setup-dev.sh`) must be idempotent so it can be run multiple times safely.
+*   **Idempotency:** Any script you write (e.g., `bootstrap.sh`) must be idempotent so it can be run multiple times safely.
 *   **Git-declared image inputs:** Development and release builds consume only paths declared in the Git index. Modified tracked files are included from the working tree, but a brand-new file is excluded until `git add <path>` declares it. Ignored files never enter an image. `just build-os` fails if any non-ignored untracked file exists, so add legitimate source or ignore genuine local state. Release builds additionally require every declared change to be committed and the worktree/index to be clean. Staging is not permission to commit; never commit without explicit approval.
 
 *   **Root installs only what is signed:** anything root downloads and then installs, merges, mounts or boots passes through `appmage_dbus_server/signed_artifacts.py` ([release-engineering.md](project/docs/architecture/specs/release-engineering.md) §7.4.1). `scripts/check-root-downloads.py` (build, `just sync`, `scripts/test-all.sh`) enforces it. A new `mkosi.version` needs a new number in `mkosi.release-sequence`.
@@ -347,6 +363,8 @@ the Markdown.
 
 ## 8. Containerized Building & Testing (Docker)
 Because the host OS (e.g., Ubuntu) may lack specific development library versions (like `gtk4-layer-shell` or `webkitgtk-6.0`) or pkg-config setup required by the target OS, always use the cached local Docker builder image `appmage-shell-builder` for compiling and running test suites:
+*   **On AppMageOS or any computer with only Podman**, work in the development container: `just dev-container` (guide: [Develop on AppMageOS](project/docs/developer/building/develop-on-appmageos.md)).
+*   **Container images are named with their registry** (`docker.io/library/…`), because Podman has no default one; `node scripts/check-container-images.mjs` checks it.
 *   **Builder provenance:** Run `scripts/ensure-shell-builder.sh` before direct Docker invocations. It validates the Dockerfile-derived label and rebuilds from the digest-pinned Arch base and dated Arch Linux Archive snapshot when necessary. `just sync` and `scripts/build-os.sh` do this automatically.
 *   **All build output goes into `.runtime`.** `.runtime` is a plain folder created by `./scripts/bootstrap.sh`, or a link to `APPMAGE_RUNTIME_DIR` when that is set (e.g. a fast external disk). Every crate's `target` is an absolute symlink to `.runtime/cargo-target/<checkout>/<crate-path-slug>` (`scripts/lib/cargo-target.sh`), never a directory inside the source tree. A git worktree without `.runtime` gets one pointing at the main checkout's runtime. Builds refuse to start with less than 8 GB free in `.runtime`. `just cargo-targets [--check]` links every crate and reports sizes; `just sync`, `scripts/build-os.sh`, `just pty-helper` and `just test-streaming` link and guard automatically.
 *   **Compile the Shell Binary** (ad hoc): link first, and mount the runtime path at its own absolute path, or the `target` symlink dangles inside the container:
@@ -388,6 +406,8 @@ For controller registration, UI readiness, selector actions, replayable batches,
 **A started program never gets the server's environment.** Build it with `childEnvironment(extra)`, read a
 secret with `serverSecret(name)`, and put no value of the environment into a command, log, unit or file
 (`scripts/check-child-environment.mjs`; "What a started program gets" in the privilege-elevation spec).
+Write to its input only through `childInput(child)`: when a program ended early, its caller must hear of it, not only the log
+(`scripts/check-child-input.mjs`).
 
 **Tabs and web apps never show the system origin.** The session token is given only to views that
 can load nothing else. What a Browser tab may load is decided in one place, `shell/src/tab_policy.rs`;
@@ -400,6 +420,12 @@ channel gets a line in `ACTIONS` (`shell/src/bridge_policy.rs`): who may send it
 a window. A view with a channel calls `bridge_policy::lock_to_first_party`; another site opens in the
 Browser. Untrusted content goes in a sandboxed frame without `allow-same-origin`.
 `scripts/check-shell-bridge.mjs` enforces it.
+
+**A guest of this computer reaches only what it needs on it.** Boxes, Android and virtual machines get names,
+addresses and the internet; anything else on the computer needs a person's rule in Settings, Firewall. Never open a
+port for one guest or start a Box's container yourself: `render_guests` (`firewall.py`) and `startGuarded()`
+(`BoxNetwork.js`) are the only places. `scripts/check-box-network.py` (build and `just sync`) enforces it; see "Guests
+of this computer" in [the firewall policy](project/docs/architecture/specs/firewall-and-supernet-routing-policy.md).
 
 **A service that answers every local program has no rights of its own.** The gateway runs as
 `user-session-gateway` with no capability and no home folder in sight. What it needs from root arrives as a
@@ -674,16 +700,20 @@ in scripts/CI without separately parsing the JSON to check success.
     and real clipboard/user-activation approvals remain human gates. Never
     automate secret entry, bypass approval or guess coordinates. See the
     [UI workflow](project/workflows/ui-automation.md), step 7.
-    **One exception, dev images only:** the administrator password dialog
-    may be answered with
-    `just instance auth-prompt --instance <n> [--user <u>] [--expect <action-id>]`
-    on instances whose owner allows it (for demo recording and testing). It
-    streams the password the user stored with `set-login-secret` over stdin
-    and the shell types it into the real dialog's own field and clicks its
-    own button, so the dialog still appears and PAM still decides. The
-    secret is never seen: never open, print, copy or move it, never type a
-    password yourself, and never add a polkit rule or token that skips the
-    dialog. Shot lists use `{"auth": {"expect": "…"}}`. Details:
+    **One exception:** the administrator password dialog may be answered with
+    `just instance auth-prompt --instance <n> [--user <u>]`, only on instances
+    listed in `.runtime/agent-login-instances.txt` (for demo recording and
+    testing). It streams the password the user stored with `set-login-secret`
+    over stdin into the real dialog's own field, so the dialog still appears
+    and PAM still decides. On a dev image, `--expect <action-id>` names the
+    dialog. On a release image it takes two steps: the first saves a picture
+    of the screen and types nothing; look at it, and only if the dialog is the
+    one you opened, run it again with `--look <id> --requester "<app>"
+    --purpose "<what for>"` as the dialog says. It refuses without that, and
+    when the dialog, the screen or the focus changed. The secret is never
+    seen: never open, print, copy or move it, never type a password yourself,
+    and never add a polkit rule, a token or a weaker image setting that skips
+    the dialog. Shot lists use `{"auth": {"expect": "…"}}`. Details:
     [Dev Instance Tooling](project/docs/architecture/specs/dev-instance-tooling.md).
 *   **A real compositor-level rendering freeze was hit and is still
     unexplained**: mid-install, the installer window stopped presenting new

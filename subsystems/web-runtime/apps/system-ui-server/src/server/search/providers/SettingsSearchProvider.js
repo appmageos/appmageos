@@ -24,14 +24,14 @@ const SETTINGS_PANEL_KEYWORDS = {
   security: ["lock screen", "password", "pin", "keyring", "encryption"],
   firewall: ["ports", "ufw", "nftables", "rules", "traffic", "block"],
   "my-account": ["profile", "user", "name", "picture", "password", "avatar"],
-  "online-accounts": ["google", "microsoft", "whatsapp", "telegram", "nextcloud", "imap", "smtp", "sip", "ai"],
+  "online-accounts": ["google", "microsoft", "whatsapp", "nextcloud", "imap", "smtp", "sip", "ai"],
   "connected-devices": ["magelink", "my phone", "trusted devices", "connected devices", "pair device", "forget device", "remove device", "lost phone"],
   phone: ["dialer settings", "voip", "sip", "calls", "webrtc"],
   users: ["accounts", "add user", "remove user", "permissions", "sudo"],
   greeter: ["login screen", "autologin", "welcome"],
-  "portal-connection": ["osportal", "remote management", "telemetry"],
-  // The AppMage Account panel: its old name stays a search alias. Since
-  // 2026-12-13 it opens Online Accounts' private-network section (Settings MOVED_PANELS).
+  // Moved into the AppMage Account page (Settings movedPanels.js): this opens it with that row open.
+  "portal-connection": ["server address", "portal connection", "portal url", "osportal", "self-hosted", "remote management"],
+  // The AppMage Account panel: its old name stays a search alias.
   "appmage-account": ["appmage account", "pro account", "appmage login", "enrollment", "subscription", "license", "billing", "private network", "supernet", "mesh"],
   startup: ["autostart", "login items", "boot apps"],
   "default-apps": ["file associations", "mime types", "default browser", "default mail"],
@@ -47,14 +47,17 @@ const SETTINGS_PANEL_KEYWORDS = {
 };
 
 /** Panels whose title isn't their id in title case. */
-const SETTINGS_PANEL_TITLES = { "appmage-account": "AppMage Account" };
+const SETTINGS_PANEL_TITLES = {
+  "appmage-account": "AppMage Account", "portal-connection": "Advanced: server address", background: "Desktop Background", "mouse-touchpad": "Mouse & Touchpad", dock: "Dock & Panel",
+  locale: "Date & Time", wifi: "Wi-Fi", "storage-analyzer": "Storage & Space Analyzer", disks: "Disks & Partitions",
+  "connected-devices": "Connected devices", greeter: "Login Screen", "default-apps": "Default Applications", audio: "Sound"
+};
 
 const SETTINGS_SUBSECTION_KEYWORDS = [
   { id: "whatsapp", panelId: "online-accounts", name: "WhatsApp", category: "messaging", keywords: ["whatsapp", "wa", "messages", "meta"], icon: "bi bi-whatsapp" },
   { id: "twilio", panelId: "online-accounts", name: "Twilio / SIP", category: "telephony", keywords: ["twilio", "sip", "trunk", "voip", "phone provider"], icon: "bi bi-telephone-outbound" },
   { id: "google", panelId: "online-accounts", name: "Google Account", category: "cloud", keywords: ["google", "gmail", "gdrive", "calendar sync", "oauth"], icon: "bi bi-google" },
   { id: "microsoft", panelId: "online-accounts", name: "Microsoft 365", category: "cloud", keywords: ["microsoft", "office365", "outlook", "onedrive", "azure"], icon: "bi bi-microsoft" },
-  { id: "telegram", panelId: "online-accounts", name: "Telegram", category: "messaging", keywords: ["telegram", "tg", "bot"], icon: "bi bi-telegram" },
   { id: "nextcloud", panelId: "online-accounts", name: "Nextcloud", category: "cloud_storage", keywords: ["nextcloud", "owncloud", "webdav", "caldav", "carddav"], icon: "bi bi-cloud-check" },
   { id: "imap_smtp", panelId: "online-accounts", name: "Email (IMAP/SMTP)", category: "email", keywords: ["email", "imap", "smtp", "mail account"], icon: "bi bi-envelope-at" },
   { id: "sip", panelId: "online-accounts", name: "SIP / VoIP Account", category: "telephony", keywords: ["sip", "voip", "pbx", "freeswitch", "asterisk"], icon: "bi bi-telephone" },
@@ -68,27 +71,31 @@ const SETTINGS_SUBSECTION_KEYWORDS = [
  */
 export class SettingsSearchProvider extends OmniSearchProvider {
   static id = "settings";
+  static holds = { none: "names of settings" };
   static label = "Settings";
   static icon = "bi bi-gear-wide-connected";
   static priority = 25;
+  static opensOnly = true;
   static defaultEnabled = true;
+  static inMemory = true;
 
   async search(query) {
-    const q = query.trim().toLowerCase();
+    const q = OmniSearchProvider.fold(query);
     if (!q) return [];
 
     const configRpc = await this.appServer.getService("OSConfigurationService");
     if (!configRpc) return [];
 
+    const { t, names } = await this.language();
     const results = [];
 
     // 1. Check specific sub-sections / provider entries (e.g. WhatsApp, Twilio, Google in Online Accounts)
     for (const sub of SETTINGS_SUBSECTION_KEYWORDS) {
       let score = 0;
-      const titleLower = sub.name.toLowerCase();
-      if (titleLower === q) score = 560;
-      else if (titleLower.startsWith(q)) score = 430;
-      else if (titleLower.includes(q)) score = 290;
+      const called = names(sub.name);
+      if (called.includes(q)) score = 560;
+      else if (called.some(name => name.startsWith(q))) score = 430;
+      else if (called.some(name => name.includes(q))) score = 290;
       else if (sub.keywords.some(k => k === q)) score = 410;
       else if (sub.keywords.some(k => k.startsWith(q))) score = 280;
       else if (sub.keywords.some(k => k.includes(q))) score = 170;
@@ -97,8 +104,8 @@ export class SettingsSearchProvider extends OmniSearchProvider {
         results.push(
           this.createResult({
             id: `panel:${sub.panelId}:${sub.id}`,
-            title: sub.name,
-            subtitle: `Settings > Online Accounts > ${sub.name}`,
+            title: t(sub.name),
+            subtitle: `${t("Settings")} > ${t("Online Accounts")} > ${t(sub.name)}`,
             icon: sub.icon || "bi bi-person-badge",
             category: "Settings",
             badge: "ACCOUNT",
@@ -120,27 +127,29 @@ export class SettingsSearchProvider extends OmniSearchProvider {
 
     // 2. Check main panels
     for (const [panelId, keywords] of Object.entries(SETTINGS_PANEL_KEYWORDS)) {
-      const panelTitle = SETTINGS_PANEL_TITLES[panelId] || panelId
+      const idTitle = panelId
         .split("-")
         .map(w => w.charAt(0).toUpperCase() + w.slice(1))
         .join(" ");
+      const panelTitle = SETTINGS_PANEL_TITLES[panelId] || idTitle;
 
       let score = 0;
-      const titleLower = panelTitle.toLowerCase();
+      const called = names(panelTitle, idTitle);
+      const words = names(...keywords);
 
-      if (titleLower === q) score = 550;
-      else if (titleLower.startsWith(q)) score = 420;
-      else if (titleLower.includes(q)) score = 280;
-      else if (keywords.some(k => k === q)) score = 380;
-      else if (keywords.some(k => k.startsWith(q))) score = 260;
-      else if (keywords.some(k => k.includes(q))) score = 160;
+      if (called.includes(q)) score = 550;
+      else if (called.some(name => name.startsWith(q))) score = 420;
+      else if (called.some(name => name.includes(q))) score = 280;
+      else if (words.includes(q)) score = 380;
+      else if (words.some(k => k.startsWith(q))) score = 260;
+      else if (words.some(k => k.includes(q))) score = 160;
 
       if (score > 0) {
         results.push(
           this.createResult({
             id: `panel:${panelId}`,
-            title: panelTitle,
-            subtitle: `Settings > ${panelTitle}`,
+            title: t(panelTitle),
+            subtitle: `${t("Settings")} > ${t(panelTitle)}`,
             icon: "bi bi-gear-fill",
             category: "Settings",
             badge: "SETTING",

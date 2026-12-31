@@ -1,10 +1,13 @@
 #define _GNU_SOURCE
 
 #include <security/pam_appl.h>
+#include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,16 +68,51 @@ static int putenv_pair(pam_handle_t *handle, const char *name, const char *value
     return status;
 }
 
+#ifndef DRI_FOLDER
+#define DRI_FOLDER "/dev/dri"
+#endif
+
+/* Can this card make a picture the compositor can draw into? Some have a render node that opens and then refuses every
+ * buffer (a virtual machine without 3D graphics), and the compositor does not start on one. So a buffer is really made,
+ * in a process of its own: a driver that crashes or hangs ends there. libgbm is loaded only here, after root's rights
+ * are given up. */
+static int card_draws(const char *render_node) {
+    pid_t child = fork();
+    if (child == 0) {
+        signal(SIGALRM, SIG_DFL);
+        alarm(5);
+        dup2(STDERR_FILENO, STDOUT_FILENO); /* standard output carries the answer to the caller */
+        void *library = dlopen("libgbm.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!library) _exit(1);
+        void *(*create_device)(int);
+        void *(*create_buffer)(void *, uint32_t, uint32_t, uint32_t, uint32_t);
+        *(void **) &create_device = dlsym(library, "gbm_create_device");
+        *(void **) &create_buffer = dlsym(library, "gbm_bo_create");
+        int node = open(render_node, O_RDWR | O_CLOEXEC);
+        void *device = node >= 0 && create_device && create_buffer ? create_device(node) : NULL;
+        const uint32_t xrgb8888 = 0x34325258, rendering = 1 << 2; /* GBM_FORMAT_XRGB8888, GBM_BO_USE_RENDERING */
+        _exit(device && create_buffer(device, 64, 64, xrgb8888, rendering) ? 0 : 1);
+    }
+    int status = 0;
+    if (child < 0) return 0;
+    while (waitpid(child, &status, 0) < 0) if (errno != EINTR) return 0;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* The first card that really draws, else the processor. Called as the person who signs in. */
 static void configure_renderer(void) {
-    char render_node[64];
+    char render_node[256];
     for (int index = 128; index < 192; index++) {
-        snprintf(render_node, sizeof(render_node), "/dev/dri/renderD%d", index);
-        if (access(render_node, R_OK | W_OK) == 0) {
+        snprintf(render_node, sizeof(render_node), DRI_FOLDER "/renderD%d", index);
+        if (access(render_node, R_OK | W_OK) == 0 && card_draws(render_node)) {
             setenv("WLR_RENDER_DRM_DEVICE", render_node, 1);
             unsetenv("WLR_RENDERER");
             return;
         }
     }
+    unsetenv("WLR_RENDER_DRM_DEVICE");
+    setenv("WLR_RENDERER", "pixman", 1);
+    fprintf(stderr, "private desktop: no graphics card can draw it, so the processor does\n");
 }
 
 static void apply_environment(pam_handle_t *handle, const struct passwd *user,
@@ -117,7 +155,6 @@ static void apply_environment(pam_handle_t *handle, const struct passwd *user,
     setenv("XDG_CURRENT_DESKTOP", "AppMageOS", 1);
     setenv("XDG_SESSION_DESKTOP", "AppMageOS", 1);
     setenv("WLR_BACKENDS", "headless", 1);
-    configure_renderer();
     setenv("WLR_HEADLESS_OUTPUTS", "1", 1);
     setenv("WLR_HEADLESS_OUTPUT_WIDTH", width, 1);
     setenv("WLR_HEADLESS_OUTPUT_HEIGHT", height, 1);
@@ -169,16 +206,26 @@ int main(int argc, char **argv) {
     if (status != PAM_SUCCESS) { fail(handle, status, "authenticate"); goto finish; }
     status = pam_acct_mgmt(handle, 0);
     if (status != PAM_SUCCESS) { fail(handle, status, "account"); goto finish; }
+    /* No system account gets a desktop. The one exception is the live system's account in a container of an online
+     * trial: /etc/pam.d/appmage-remote has just asked root's own program for it (account step above), which says yes
+     * only there and only while it signs the account in. PAM goes by the name that was given, so that one counts too. */
+    struct passwd *user = getpwnam(username);
+    if (!user || (user->pw_uid < 1000 && (user->pw_uid == 0 || strcmp(username, "appmage") != 0 || strcmp(user->pw_name, "appmage") != 0))) {
+        dprintf(STDOUT_FILENO, "ERROR account Remote login requires a regular user\n");
+        status = PAM_USER_UNKNOWN;
+        goto finish;
+    }
+    const uid_t admitted_uid = user->pw_uid;
     status = pam_setcred(handle, PAM_ESTABLISH_CRED);
     if (status != PAM_SUCCESS) { fail(handle, status, "credentials"); goto finish; }
     dprintf(STDOUT_FILENO, "VERIFIED\n");
     fflush(stdout);
     status = pam_open_session(handle, 0);
     if (status != PAM_SUCCESS) { fail(handle, status, "session"); goto revoke; }
-
-    struct passwd *user = getpwnam(username);
-    if (!user || user->pw_uid < 1000) {
-        dprintf(STDOUT_FILENO, "ERROR account Remote login requires a regular user\n");
+    /* Read again: a PAM module may have used the C library's one buffer for this answer. */
+    user = getpwnam(username);
+    if (!user || user->pw_uid != admitted_uid) {
+        dprintf(STDOUT_FILENO, "ERROR account The account changed while it signed in\n");
         status = PAM_USER_UNKNOWN;
         goto close_session;
     }
@@ -197,6 +244,8 @@ int main(int argc, char **argv) {
             setgid(user->pw_gid) != 0 || setuid(user->pw_uid) != 0) {
             _exit(126);
         }
+        explicit_bzero(password, capacity);
+        configure_renderer();
         if (chdir(target_dir) != 0 && chdir("/") != 0) {
             _exit(126);
         }

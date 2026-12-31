@@ -18,5 +18,6 @@ ProtectHome=read-only
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX
 Restart=on-failure
-TimeoutStartSec=10
+# About 1 s; more than 10 s on a slow or busy computer. LinuxBox.js waits a little longer than this.
+TimeoutStartSec=45
 TimeoutStopSec=5

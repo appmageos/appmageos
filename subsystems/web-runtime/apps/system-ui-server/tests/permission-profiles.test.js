@@ -332,7 +332,8 @@ test("only a person can change password permission or the active approval profil
   for (const method of ["savePermissionProfile", "duplicatePermissionProfile", "deletePermissionProfile",
     "setDefaultPermissionProfile", "setThreadPermissionProfile", "setThreadRunMode"]) {
     const declaration = source.split("@rpcMethod(").find(part => part.includes("async " + method + "("));
-    assert.match(declaration, /agent: false/);
+    // Asked in the Assistant's own window each time (own); never the Assistant's own decision.
+    assert.match(declaration, /asksPerson: \{ own: true/, method);
     if (method === "savePermissionProfile") {
       assert.match(declaration, /useSavedPasswords: z.boolean/);
       assert.match(declaration, /"secret"/);

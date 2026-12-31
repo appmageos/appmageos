@@ -1,11 +1,12 @@
 import { contractError, validateContractInput } from "../../core/ApplicationContract.js";
+import { CLOSE_SCOPE_SCHEMA, PIN_SCHEMA } from "./SharedTabCommands.js";
 
-const tabId = { type: "string", maxLength: 256 };
-export const PIN_SCHEMA = { type: "object", additionalProperties: false, required: ["tabId", "pinned"], properties: { tabId, pinned: { type: "boolean" } } };
-export const CLOSE_SCOPE_SCHEMA = { type: "object", additionalProperties: false, required: ["tabId", "scope"], properties: {
-  tabId, scope: { type: "string", enum: ["others", "right"] },
-  expectedTabIds: { type: "array", maxItems: 256, items: tabId }
-} };
+const REFUSED = {
+  PROGRAM_RUNNING: "A program may be running in a tab, and closing would end it. Ask the person, then close that tab alone.",
+  CONTROL_NOT_ACTIONABLE: "A tab has unsaved changes or can't be closed now. Save it, or close it alone.",
+  PERSON_DECISION_NEEDED: "A page wants the person's answer before it closes.",
+  KEPT_BY_PERSON: "The person kept a tab open."
+};
 function tabs(owner) {
   if (owner.destroyed || owner._destroyed || !Array.isArray(owner.tabs)) throw contractError("STALE_TARGET", "Tab window is unavailable");
   const ids = owner.tabs.map(tab => String(tab.id));
@@ -18,8 +19,11 @@ function exact(owner, id) {
   if (!tab) throw contractError("TARGET_NOT_FOUND", "Requested tab is absent");
   return tab;
 }
-export function pinSharedTab(owner, input) {
-  validateContractInput(input, PIN_SCHEMA);
+/** The tab that is meant: the one named, else the one in front. */
+const meant = (owner, input) => ({ ...input, tabId: input.tabId ?? String(owner.activeTabId ?? "") });
+export function pinSharedTab(owner, given) {
+  validateContractInput(given, PIN_SCHEMA);
+  const input = meant(owner, given);
   const tab = exact(owner, input.tabId);
   if (Boolean(tab.pinned) !== input.pinned) owner.setTabPinned(tab.id, input.pinned);
   return { tabId: input.tabId, pinned: input.pinned };
@@ -33,8 +37,18 @@ export async function closeSharedTabs(owner, input, { interactive = false } = {}
   try { return await closeSnapshot(owner, input, interactive); }
   finally { if (owner._sharedTabCloseToken === token) owner._sharedTabCloseToken = null; }
 }
-async function closeSnapshot(owner, input, interactive) {
-  validateContractInput(input, CLOSE_SCOPE_SCHEMA);
+/** Some apps close a tab by a command of their own that ends a moment later: a tab counts as closed once it is gone. */
+async function gone(owner, id, ms) {
+  const end = Date.now() + ms;
+  while (tabs(owner).some(tab => String(tab.id) === id)) {
+    if (Date.now() >= end) return false;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return true;
+}
+async function closeSnapshot(owner, given, interactive) {
+  validateContractInput(given, CLOSE_SCOPE_SCHEMA);
+  const input = meant(owner, given);
   if (owner.config?.tabsClosable === false) throw contractError("CONTROL_NOT_ACTIONABLE", "This window does not allow tab closure");
   const original = [...tabs(owner)], anchor = exact(owner, input.tabId);
   const ids = original.map(tab => String(tab.id));
@@ -55,9 +69,16 @@ async function closeSnapshot(owner, input, interactive) {
     guard(); const id = String(target.id), current = exact(owner, id);
     if (documents.has(id) && document(id) !== documents.get(id)) throw contractError("STALE_TARGET", "Target document was replaced");
     if (current.pinned || current.closable === false || (!interactive && (current.dirty || document(id)?.dirty))) throw contractError("STALE_TARGET", "A target tab changed while closing");
-    await owner.closeTab(current.id);
+    let answer;
+    try { answer = await (interactive ? owner.closeTab(current.id) : owner.closeTabUnattended(current.id)); }
+    catch (error) {
+      if (interactive) throw error;
+      // Our own words only: an app's error may carry a program's or page's name, and this command answers only with ids.
+      throw contractError(error.code || "CONTROL_NOT_ACTIONABLE", `${REFUSED[error.code] || "A tab could not be closed."} Closed before that: ${closedIds.length} of ${selected.length} tabs; the others are still open.`);
+    }
     guard();
-    if (tabs(owner).some(tab => String(tab.id) === id)) throw contractError("CANCELLED", "Tab close was cancelled or not completed");
+    if (answer === false || !(await gone(owner, id, owner.config?.tabCloseWaitMs ?? 5000))) throw contractError("CANCELLED", "Tab close was cancelled or not completed");
+    guard();
     closedIds.push(id);
   }
   return { anchorId: input.tabId, closedIds, protectedIds };

@@ -1,12 +1,13 @@
 import { escapeHtml } from "@appmage/app-sdk";
 import { MachinesCapabilityBar } from "./MachinesCapabilityBar.js";
 import { formatRuntimeType } from "../views/MachinesEnvironmentView.js";
+import { MachinesDevicesPanel, changeRefusal, diskGbOf } from "./MachinesDevicesPanel.js";
 
 
 export const METRICS_POLL_MS = 2000;
 const MIB = 1024 * 1024;
 
-function formatBytes(bytes) {
+export function formatBytes(bytes) {
   if (bytes >= 1024 * MIB) return `${(bytes / (1024 * MIB)).toFixed(1)} GiB`;
   if (bytes >= MIB) return `${Math.round(bytes / MIB)} MiB`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
@@ -21,7 +22,7 @@ export function describeMetrics(snapshot, t = s => s) {
   const na = t("Not available");
   if (!snapshot) return { cpu: t("Measuring…"), memory: na, network: { rx: na, tx: na }, cpuBar: null, memoryBar: null, note: null };
   if (!snapshot.available) {
-    const note = snapshot.reason === "not-running" ? t("Not running") : (snapshot.error ? `${na}: ${snapshot.error}` : na);
+    const note = snapshot.reason === "not-running" ? t("Not running") : t("The usage could not be read. It is tried again every 2 seconds.");
     return { cpu: na, memory: na, network: { rx: na, tx: na }, cpuBar: null, memoryBar: null, note };
   }
   const m = snapshot.metrics || {};
@@ -46,17 +47,20 @@ export function hardwareFormValues(component) {
   const bytes = component?.hardware?.memory?.sizeBytes;
   return {
     cpuCores: Number.isInteger(cores) && cores > 0 ? cores : null,
-    memoryMb: typeof bytes === "number" && bytes > 0 ? Math.round(bytes / MIB) : null
+    memoryMb: typeof bytes === "number" && bytes > 0 ? Math.round(bytes / MIB) : null,
+    diskGb: diskGbOf(component)
   };
 }
 
 /** Only the fields the person changed; an empty or unchanged field is not sent. */
-export function changedHardware(initial, cpuText, memText) {
+export function changedHardware(initial, cpuText, memText, diskText) {
   const out = {};
   const cpu = Number.parseInt(String(cpuText ?? "").trim(), 10);
   const mem = Number.parseInt(String(memText ?? "").trim(), 10);
   if (Number.isInteger(cpu) && cpu > 0 && cpu !== initial?.cpuCores) out.cpuCores = cpu;
   if (Number.isInteger(mem) && mem > 0 && mem !== initial?.memoryMb) out.memoryMb = mem;
+  const disk = Number.parseInt(String(diskText ?? "").trim(), 10);
+  if (Number.isInteger(disk) && disk > 0 && disk !== initial?.diskGb) out.diskGb = disk;
   return out;
 }
 
@@ -85,11 +89,42 @@ export class MachinesMetricsView {
     };
   }
 
+  /** As the service decides it (MachinesTypes.js, loginStart): the machine's own choice, else its environment's. */
+  startsAtLogin() {
+    const own = this.component?.lifecyclePolicy || {};
+    const environment = (this.host.environments || []).find(item => item.id === this.component?.environmentId);
+    return Boolean(own.autoStart || (!own.autoStartChosen && environment?.policies?.lifecycle?.autoStart));
+  }
+
   setComponent(component) {
     if (component?.id !== this.component?.id) this.snapshot = null;
     this.component = component;
-    this.render();
+    this.devices?.setComponent(component);
+    // What is typed in the hardware form stays: nothing is drawn again for news that isn't shown here, and else it is put back.
+    if (this.shownPart() !== this._shown) {
+      const typed = this.typedHardware();
+      this.render();
+      this.putBack(typed);
+    }
     this.startPolling();
+  }
+
+  shownPart() {
+    const c = this.component;
+    return JSON.stringify([c?.id, c?.name, c?.runtimeType, c?.live?.health, c?.live?.ipv4, c?.hardware, c?.lifecyclePolicy]);
+  }
+
+  /** The fields that differ from what the form was filled with, and which one has the focus. */
+  typedHardware() {
+    const fields = ["comp-hw-cpu", "comp-hw-mem", "comp-hw-disk"].map(id => this.container?.querySelector?.(`#${id}`)).filter(Boolean);
+    const id = this._filledFor;
+    return { id, focus: fields.find(field => field === document.activeElement)?.id, values: fields.filter(field => field.value !== (this._filled[field.id] ?? "")).map(field => [field.id, field.value]) };
+  }
+
+  putBack({ id, focus, values }) {
+    if (id !== this.component?.id) return;
+    for (const [field, value] of values) this.container.querySelector(`#${field}`).value = value;
+    if (focus) this.container.querySelector(`#${focus}`).focus();
   }
 
   mount(parentEl) {
@@ -121,7 +156,8 @@ export class MachinesMetricsView {
       const snapshot = await this.host.rpc("MachinesMetricsRpc.getSnapshot", { componentId });
       if (!this._destroyed && this.component?.id === componentId) this.snapshot = snapshot;
     } catch (error) {
-      if (!this._destroyed && this.component?.id === componentId) this.snapshot = { componentId, available: false, reason: "rpc-error", error: String(error?.message || error).slice(0, 200) };
+      if (this.snapshot?.reason !== "rpc-error") this.log.warn("The usage of a machine could not be read", { code: error?.code, error: error?.message });
+      if (!this._destroyed && this.component?.id === componentId) this.snapshot = { componentId, available: false, reason: "rpc-error" };
     } finally {
       this._inFlight = false;
     }
@@ -138,6 +174,7 @@ export class MachinesMetricsView {
     set(".metric-net-rx", view.network.rx);
     set(".metric-net-tx", view.network.tx);
     set(".metric-note", view.note || this.host.t("Sampled from the engine every 2 seconds"));
+    if (this.snapshot?.available) set(".machine-address", this.snapshot.ipv4 || this.host.t("Not available"));
     bar(".metric-cpu-bar", view.cpuBar);
     bar(".metric-mem-bar", view.memoryBar);
   }
@@ -150,6 +187,9 @@ export class MachinesMetricsView {
     const view = describeMetrics(this.snapshot, s => this.host.t(s));
     const hw = hardwareFormValues(this.component);
     const ipv4 = this.component?.live?.ipv4 || null;
+    this._shown = this.shownPart();
+    this._filledFor = this.component?.id;
+    this._filled = { "comp-hw-cpu": String(hw.cpuCores ?? ""), "comp-hw-mem": String(hw.memoryMb ?? ""), "comp-hw-disk": String(hw.diskGb ?? "") };
 
     // 1. Top Capability Switcher Bar (only when in dedicated tab)
     // Each render replaces the bar; the old one must release its document listeners first.
@@ -172,7 +212,7 @@ export class MachinesMetricsView {
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:24px;">
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="env-dot ${this.component?.live?.health === "running" ? "running" : ""}" style="width:10px; height:10px;"></span>
-          <h2 style="margin:0; font-size:1.125rem; font-weight:750; color:var(--os-text-primary);">${escapeHtml(compName)} ${escapeHtml(this.host.t("Telemetry"))}</h2>
+          <h2 style="margin:0; font-size:1.125rem; font-weight:750; color:var(--os-text-primary);"><span data-i18n-skip>${escapeHtml(compName)}</span> ${escapeHtml(this.host.t("Telemetry"))}</h2>
         </div>
         <div style="font-size:0.75rem; color:var(--machines-muted); display:flex; align-items:center; gap:6px;">
           <span class="metric-note">${escapeHtml(view.note || this.host.t("Sampled from the engine every 2 seconds"))}</span>
@@ -230,11 +270,11 @@ export class MachinesMetricsView {
           <tbody>
             <tr style="border-bottom:1px solid var(--machines-border);">
               <td style="padding:10px 14px; color:var(--machines-muted); width:35%;">${escapeHtml(this.host.t("Instance Type"))}</td>
-              <td style="padding:10px 14px; font-weight:600; color:var(--os-text-primary);">${escapeHtml(formatRuntimeType(this.component?.runtimeType))}</td>
+              <td style="padding:10px 14px; font-weight:600; color:var(--os-text-primary);">${escapeHtml(this.host.t(formatRuntimeType(this.component?.runtimeType)))}</td>
             </tr>
             <tr style="border-bottom:1px solid var(--machines-border);">
               <td style="padding:10px 14px; color:var(--machines-muted);">${escapeHtml(this.host.t("Network Address"))}</td>
-              <td style="padding:10px 14px; font-family:var(--os-font-mono, monospace); color:var(--os-text-primary);">${escapeHtml(ipv4 || this.host.t("Not available"))}</td>
+              <td class="machine-address" style="padding:10px 14px; font-family:var(--os-font-mono, monospace); color:var(--os-text-primary); user-select:text;">${escapeHtml(ipv4 || this.host.t("Not available"))}</td>
             </tr>
             <tr style="border-bottom:1px solid var(--machines-border);">
               <td style="padding:10px 14px; color:var(--machines-muted);">${escapeHtml(this.host.t("Allocated CPU Cores"))}</td>
@@ -242,15 +282,25 @@ export class MachinesMetricsView {
                 <input type="number" id="comp-hw-cpu" class="machines-form-input" style="width:90px; padding:4px 8px; font-size:0.8125rem;" min="1" max="64" value="${escapeHtml(hw.cpuCores ?? "")}" placeholder="${escapeHtml(this.host.t("Not set"))}" />
               </td>
             </tr>
-            <tr>
+            <tr style="border-bottom:1px solid var(--machines-border);">
               <td style="padding:10px 14px; color:var(--machines-muted);">${escapeHtml(this.host.t("RAM Memory (MB)"))}</td>
               <td style="padding:6px 14px;">
                 <input type="number" id="comp-hw-mem" class="machines-form-input" style="width:120px; padding:4px 8px; font-size:0.8125rem;" min="256" step="256" value="${escapeHtml(hw.memoryMb ?? "")}" placeholder="${escapeHtml(this.host.t("Not set"))}" />
               </td>
             </tr>
+            ${hw.diskGb ? `<tr>
+              <td style="padding:10px 14px; color:var(--machines-muted);"><label for="comp-hw-disk">${escapeHtml(this.host.t("Disk (GB)"))}</label></td>
+              <td style="padding:6px 14px;">
+                <input type="number" id="comp-hw-disk" class="machines-form-input" style="width:120px; padding:4px 8px; font-size:0.8125rem;" min="${escapeHtml(hw.diskGb)}" step="1" value="${escapeHtml(hw.diskGb)}" />
+                <small style="color:var(--machines-muted);">${escapeHtml(this.host.t("A disk can be made larger, not smaller."))}</small>
+              </td>
+            </tr>` : ""}
           </tbody>
         </table>
+        <div class="machine-hw-said" role="status">${/* label-ok: our own sentence about the change */ escapeHtml(this._hwSaid?.id === this.component?.id ? this._hwSaid?.text || "" : "")}</div>
       </div>
+
+      <div class="machines-devices-place"></div>
 
       <!-- Governance & Lifecycle Policy (Collapsed & Read-Only) -->
       <details style="background:var(--os-surface-1, #ffffff); border:1px solid var(--machines-border); border-radius:var(--os-radius-sm); margin-bottom:28px; overflow:hidden;">
@@ -267,8 +317,8 @@ export class MachinesMetricsView {
           <table style="width:100%; border-collapse:collapse; font-size:0.8125rem; margin-top:10px;">
             <tbody>
               <tr style="border-bottom:1px solid var(--machines-border);">
-                <td style="padding:8px 0; color:var(--machines-muted); width:45%;">${escapeHtml(this.host.t("Auto-Start on Host Boot"))}</td>
-                <td style="padding:8px 0; font-weight:600; color:var(--os-text-primary);">${this.component?.lifecyclePolicy?.autoStart ? `<span style="color:var(--os-success);">● ${escapeHtml(this.host.t("Enabled"))}</span>` : `<span style="color:var(--machines-muted);">○ ${escapeHtml(this.host.t("Disabled"))}</span>`}</td>
+                <td style="padding:8px 0; color:var(--machines-muted); width:45%;">${escapeHtml(this.host.t("Start when you log in"))}</td>
+                <td style="padding:8px 0; font-weight:600; color:var(--os-text-primary);">${this.startsAtLogin() ? `<span style="color:var(--os-success);">● ${escapeHtml(this.host.t("Enabled"))}</span>` : `<span style="color:var(--machines-muted);">○ ${escapeHtml(this.host.t("Disabled"))}</span>`}</td>
               </tr>
               <tr style="border-bottom:1px solid var(--machines-border);">
                 <td style="padding:8px 0; color:var(--machines-muted);">${escapeHtml(this.host.t("Crash Restart Policy"))}</td>
@@ -292,11 +342,23 @@ export class MachinesMetricsView {
       </details>
     `;
 
+    if (this.component) {
+      if (!this.devices) { this.devices = new MachinesDevicesPanel(this.host, this.log); this.devices.setComponent(this.component); }
+      content.querySelector(".machines-devices-place")?.replaceWith(this.devices.el);
+    }
+
     const saveHwBtn = content.querySelector(".action-save-hw");
     saveHwBtn?.addEventListener("click", async () => {
       const t = key => escapeHtml(this.host.t(key));
       const label = (icon, key) => { saveHwBtn.innerHTML = `<i class="bi ${icon}"></i> <span>${t(key)}</span>`; };
-      const changes = changedHardware(hw, content.querySelector("#comp-hw-cpu")?.value, content.querySelector("#comp-hw-mem")?.value);
+      const changes = changedHardware(hw, content.querySelector("#comp-hw-cpu")?.value, content.querySelector("#comp-hw-mem")?.value, content.querySelector("#comp-hw-disk")?.value);
+      const id = this.component.id;
+      const say = text => {
+        this._hwSaid = { id, text };
+        const place = this.container?.querySelector(".machine-hw-said");
+        if (place && this.component?.id === id) place.textContent = text;
+      };
+      say("");
       const restore = () => setTimeout(() => {
         if (this._destroyed) return;
         saveHwBtn.disabled = false;
@@ -313,11 +375,16 @@ export class MachinesMetricsView {
         const result = await this.host.updateComponentHardware(this.component.id, changes);
         const refreshed = (this.host.components || []).find(item => item.id === this.component.id);
         if (refreshed) this.component = refreshed;
-        if (result?.applied === false) label("bi-exclamation-triangle", "Saved, not applied to the running instance");
+        if (result?.stillRunning) {
+          label("bi-hourglass-split", "Applying…");
+          say(this.host.t("This takes longer than usual and goes on by itself. Machines shows it below until it is done."));
+        } else if (result?.applied === false) label("bi-exclamation-triangle", "Saved, not applied to the running instance");
         else label("bi-check2", "Applied");
+        if (result?.diskAtNextStart) say(this.host.t("The disk gets its new size when the machine starts the next time."));
       } catch (err) {
         this.log.warn(`Hardware update failed: ${err?.message || err}`);
         label("bi-exclamation-circle", "Apply failed");
+        say(changeRefusal(err, text => this.host.t(text)));
       }
       restore();
     });
@@ -339,6 +406,7 @@ export class MachinesMetricsView {
     document.removeEventListener("fullscreenchange", this._fsHandler);
     this.capabilityBar?.destroy();
     this.capabilityBar = null;
+    this.devices?.destroy();
     this.container?.remove();
   }
 }

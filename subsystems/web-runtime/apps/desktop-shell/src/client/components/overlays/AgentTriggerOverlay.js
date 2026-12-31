@@ -338,11 +338,11 @@ export class AgentTriggerOverlay extends DesktopComponentBase {
 
       <div class="os-agent-overlay-divider"></div>
 
-      <!-- 3. Wake-Word Detection ('Hey Assistant') -->
+      <!-- 3. Wake-Word Detection ('Hey AppMage') -->
       <div class="os-agent-overlay-row">
         <span style="display:flex;align-items:center;gap:8px;">
           <i class="bi bi-mic-fill" style="font-size:var(--os-text-base);color:var(--os-warning);"></i>
-          <span>${this.t("Wake-Word ('Hey Assistant')")}</span>
+          <span>${this.t("Wake-Word ('Hey AppMage')")}</span>
         </span>
         <label class="os-agent-overlay-switch">
           <input type="checkbox" data-role="wakeword-toggle" ${isWakeOn ? "checked" : ""}>

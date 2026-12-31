@@ -7,9 +7,11 @@ unlock script with stub tools.
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -64,6 +66,25 @@ class Unlock(unittest.TestCase):
         (self.work / "tpmrm0").touch()
         (self.efi / f"StubDevicePartUUID-{disk.LOADER_GUID}").write_bytes(b"\6\0\0\0" + (UUID.upper() + "\0").encode("utf-16-le"))
 
+    def tearDown(self):
+        """No program of the unlock script outlives it: its message loop once ran on for ever on every test machine."""
+        ends = time.monotonic() + 2
+        while (left := self.left_running()) and time.monotonic() < ends:
+            time.sleep(0.05)
+        for pid in left:
+            os.kill(pid, signal.SIGKILL)
+        self.assertEqual(left, [], "still running after the script ended")
+
+    def left_running(self):
+        found = []
+        for entry in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+            try:
+                if str(self.work).encode() in entry.read_bytes():
+                    found.append(int(entry.parent.name))
+            except OSError:
+                pass  # it ended meanwhile
+        return found
+
     def run_main(self, fs_type="crypto_LUKS", tpm=True, measured="yes", var=True, pcrextend_rc=0):
         log = self.work / "log"
         log.unlink(missing_ok=True)
@@ -83,7 +104,7 @@ install() {{ :; }}; mark() {{ :; }}; ensure_enter_initrd_measured() {{ :; }}
 resolve_var() {{ {'echo /dev/vdb3' if var else 'return 1'}; }}
 ask_recovery_key() {{ echo "ask-recovery-key" >> {log}; }}
 splash_message() {{ echo "message $1" >> {log}; }}
-sleep() {{ [[ $1 == 30 ]] && exit 7; command sleep "$1"; }}
+sleep() {{ [[ $1 == 30 ]] && {{ until grep -q ^message {log}; do command sleep 0.05; done; exit 7; }}; command sleep "$1"; }}
 main
 """
         result = subprocess.run(["bash", "-c", overrides], capture_output=True, text=True, timeout=30, env={
@@ -120,6 +141,45 @@ main
             self.assertIn("Falta el almacenamiento cifrado", steps[1])
             self.assertFalse((self.work / "result").exists())
         self.assertEqual(self.run_main()[0], 0, "its own encrypted var starts as before")
+
+    def messages(self, body):
+        """What the splash is told while `body` runs in the real script."""
+        log = self.work / "log"
+        log.unlink(missing_ok=True)
+        subprocess.run(["bash", "-c", f"""
+source "{UNLOCK}"
+MAPPER_NAME=appmage-test-none; TPM_WAIT_S=1; TPM_ATTACH_S=1; MESSAGE_S=0.1
+ensure_enter_initrd_measured() {{ :; }}; has_tpm2_token() {{ :; }}; prompt_language() {{ echo "${{TEST_LANGUAGE:-en}}"; }}
+splash_message() {{ printf '%s\\0' "$1" >> {log}; }}
+systemd-ask-password() {{ sleep 1; echo {'-'.join(['cbdefghi'] * 8)}; }}
+{body}
+"""], check=True, capture_output=True, timeout=30, env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "APPMAGE_TPM_DEVICE": str(self.work / "tpmrm0"), "TEST_LANGUAGE": "ta",
+            "APPMAGE_UNLOCK_STRINGS": str(TREE / "usr/lib/appmage/var-unlock-strings.tsv")})
+        return log.read_text().split("\0")[:-1]
+
+    def test_the_question_says_when_the_security_chip_did_not_answer(self):
+        script = self.bin / "systemd-cryptsetup"
+        for attach, first in (("exec sleep 20", "பாதுகாப்புச் சிப் உரிய நேரத்தில்"), ("exit 1", "இயக்ககம் தானாகத் திறக்கவில்லை")):
+            script.write_text(f"#!/usr/bin/env bash\n{attach}\n")
+            script.chmod(0o755)
+            shown = self.messages("open_with_key() { :; }; try_tpm2 /dev/vdb3 || ask_recovery_key /dev/vdb3")
+            self.assertIn(first, shown[0])
+            self.assertTrue(any("64" in text for text in shown), "a long text is shown in turn, whole")
+            self.assertTrue(all(len(text.encode()) <= 255 and "\\n" not in text for text in shown))
+            self.assertEqual(shown[-1], "", "nothing is left on the screen after the key")
+
+    def test_a_chip_the_kernel_got_no_answer_from_is_told_apart_from_a_computer_without_one(self):
+        (self.work / "tpmrm0").unlink()
+        for table, first in ((True, "பாதுகாப்புச் சிப் உரிய நேரத்தில்"), (False, "இயக்ககம் தானாகத் திறக்கவில்லை")):
+            (self.work / "TPM2").touch() if table else (self.work / "TPM2").unlink(missing_ok=True)
+            shown = self.messages(f"ACPI_TPM2={self.work}/TPM2; open_with_key() {{ :; }}; try_tpm2 /dev/vdb3 || ask_recovery_key /dev/vdb3")
+            self.assertIn(first, shown[0])
+
+    def test_a_wrong_key_is_said_first_and_the_help_comes_back(self):
+        shown = self.messages("tries=0; open_with_key() { (( tries++ )) && return 0; return 2; }; HELP=help; ask_recovery_key /dev/vdb3")
+        wrong = next(i for i, text in enumerate(shown) if "வேலை செய்யவில்லை" in text)
+        self.assertIn("தானாகத் திறக்கவில்லை", shown[wrong + 1])
 
     def test_other_disks_and_a_new_unprotected_install_are_not_refused(self):
         disk.remember_encrypted_install("en", self.efi)

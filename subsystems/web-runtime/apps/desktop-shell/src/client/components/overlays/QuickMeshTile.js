@@ -24,7 +24,7 @@ export function meshTileHtml(tile, t, esc) {
   return `
         <button class="grid-toggle-btn ${tile.active ? "active" : ""} ${tile.warning ? "warning" : ""}" id="quick-mesh" type="button" data-testid="quick-mesh">
           <div class="toggle-icon"><i class="bi bi-diagram-3"></i></div>
-          <div class="toggle-label">${esc(t("Mesh"))}<br><small>${esc(tile.text)}</small></div>
+          <div class="toggle-label">${esc(t("Mesh"))}<br><small>${/* label-ok: our own words for the state */ esc(tile.text)}</small></div>
         </button>`;
 }
 
@@ -39,6 +39,7 @@ export function applyMeshTile(button, tile) {
   button.classList.toggle("active", Boolean(tile.active));
   button.classList.toggle("warning", Boolean(tile.warning));
   const small = button.querySelector("small");
+  // label-ok: our own words for the state
   if (small) small.textContent = tile.text;
 }
 

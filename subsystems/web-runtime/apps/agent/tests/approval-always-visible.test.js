@@ -94,7 +94,7 @@ test("a long call scrolls in its own box: the question and the buttons are outsi
   for (const approval of [{ toolName: "run_shell_command", description: `${reason} ${does}`, permission: { reason, privateRead: { kind: "clipboard", source: "example.com" } } },
     { toolName: "run_privileged", description: does, elevation: "agent.run-privileged" }]) {
     const html = card(approval);
-    const box = /<span class="aga-approval-does" tabindex="0">([^<]*)<\/span>/u.exec(html);
+    const box = /<span class="aga-approval-does" tabindex="0"[^>]*>([^<]*)<\/span>/u.exec(html);
     assert.equal(box?.[1], does, "all of it, reachable with the keyboard");
     assert.ok(html.indexOf("aga-approve-once") > box.index && html.indexOf("aga-deny") > box.index);
     if (approval.permission) assert.ok(html.indexOf(reason) >= 0 && html.indexOf(reason) < box.index);
@@ -137,4 +137,14 @@ test("password timeline cards have two choices and a profile hint", async () => 
       if (toolName !== "other") assert.match(card.children[1].innerHTML, /permission profile/);
     }
   } finally { if (original === undefined) delete globalThis.document; else globalThis.document = original; }
+});
+
+test("in a low window the draft makes way for a waiting question, and the buttons stay in view", () => {
+  const start = source.indexOf("@media (max-height: 640px) {"), low = source.slice(start, source.indexOf("\n    }", start));
+  assert.ok(start > 0, "rules for a low window");
+  const rule = (part) => low.split("\n").find((line) => line.includes(`${part} {`)) || "";
+  assert.match(rule(".aga-input"), /max-block-size: calc\(1lh/u, "a draft of several lines pushed the question out at the top");
+  assert.match(rule("> .aga-approval-container"), /min-block-size: 0;.*overflow-y: auto/u, "what doesn't fit can be scrolled to");
+  assert.match(rule(".aga-approval-actions"), /position: sticky; inset-block-end: 0/u);
+  assert.match(rule(".aga-dock:has(.aga-approval-banner)"), /max-block-size: 100%/u);
 });

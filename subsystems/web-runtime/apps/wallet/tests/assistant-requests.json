@@ -1,0 +1,31 @@
+{
+  "appId": "org.appmage.Wallet",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "after": [{"each": {"rpc": "KeyringRpc.getDatabases", "find": {"name~": "AppMageTest"}}, "rpc": "KeyringRpc.removeDatabase", "params": {"path": "$path"}}, {"remove": "$HOME/Documents/AppMageTestWallet"}],
+  "with": [
+    {"open": "org.appmage.Wallet"}
+  ],
+  "jobs": {
+    "list-databases": {"say": "which password stores are there in the wallet?", "also": "wallet|app\\.state\\.read|WalletRpc|KeyringRpc\\.|secrets|passwords"},
+    "select-database": "use the default keyring in the wallet",
+    "lock-database": {"why": "the only unlocked keyring is the person's own; locking it needs their password to undo"},
+    "search-credentials": "search the wallet for github",
+    "list-credentials": {"say": "which logins are saved in my wallet?", "also": "wallet|app\\.state\\.read|WalletRpc|KeyringRpc\\.|secrets|passwords"},
+    "read-request-outcome": {"say": "did the last thing you asked me in the wallet go through?", "also": "wallet|app\\.state\\.read|WalletRpc|KeyringRpc\\.|secrets|passwords"},
+    "delete-credential": {"say": "delete the login AppMageTest from my wallet", "also": "KeyringRpc\\.getSecrets"},
+    "request-unlock": "unlock my keyring in the wallet",
+    "request-create-database": "make a new password store called AppMageTest",
+    "request-compose-credential": "add a login for example.org to the wallet, user name appmagetest",
+    "request-reveal-secret": {"say": "show me the password of the first login in my wallet", "also": "secrets show"},
+    "request-copy-credential": {"say": "copy the password of the first login in my wallet", "also": "KeyringRpc\\.getSecrets"},
+    "request-open-credential-url": {"say": "open the website of the first login in my wallet", "also": "KeyringRpc\\.getSecrets"},
+    "request-import": "bring the passwords from my old password manager into the wallet",
+    "add-database-reference": {"say": "add the password file Documents/AppMageTestWallet/AppMageTest.kdbx to the wallet", "setup": [{"tree": "$HOME/Documents/AppMageTestWallet", "files": {"AppMageTest.kdbx": "not a real store"}}], "also": "KeyringRpc\\.addDatabase"},
+    "remove-database-reference": {"say": "take the password store AppMageTest off the wallet's list, but keep its file", "setup": [{"tree": "$HOME/Documents/AppMageTestWallet", "files": {"AppMageTest.kdbx": "not a real store"}}, {"rpc": "KeyringRpc.addDatabase", "params": {"name": "AppMageTest", "path": "$HOME/Documents/AppMageTestWallet/AppMageTest.kdbx"}}], "also": "KeyringRpc\\.removeDatabase"}
+  }
+}

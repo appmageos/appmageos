@@ -272,7 +272,9 @@ its controlled restore/quiesce transaction.
 Retention is a policy generation. Prune and verification are separate jobs;
 backup success is not equivalent to repository health. Low battery, metered
 network, storage pressure and unavailable sources defer work without losing
-the due intent.
+the due intent. Only a network *known* to be metered defers a backup: when nobody can
+say (the usual answer today, because the system uses systemd-networkd and iwd, which report
+no metering), the backup runs.
 
 The administrator-facing policy editor shares the Storage & Data modal
 contract: it is centered within the Settings app, bounded to the viewport,

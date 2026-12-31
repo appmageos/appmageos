@@ -3,6 +3,7 @@ import { spawn, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { standardUserDirectories } from "./user-dirs.js";
+import { SoundLevels, readStatusLines } from "./sound-levels.js";
 import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const MP4_CONTAINERS = new Set(["moov", "trak", "mdia", "minf", "stbl"]);
@@ -183,6 +184,9 @@ export async function verifyMp4File(filePath, { maxMoovBytes = 16 * 1024 * 1024 
   }
 }
 
+/** What the recorder calls a refusal, and the code it has here. */
+const RECORDER_ERRORS = { "screen-off": "RECORDING_SCREEN_OFF" };
+
 function recorderError(code, message, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra });
 }
@@ -245,8 +249,8 @@ export class ScreencastRecorder {
    * `readyOn`: "status" waits for the recorder's own `{"event":"started"}` stdout line (appmage-streamd: the first
    * frame was captured); "file" waits for the output file to appear (wf-recorder). `fileFlag` names the output file.
    */
-  constructor({ spawnImpl = spawn, listRecorders = listUserRecorders, verifyOutput = verifyMp4File, statImpl = stat, readyOn = "status", fileFlag = "--record-out", startTimeoutMs = 20000, stopTimeoutMs = 10000, stopMarginMs = STREAMD_STOP_MARGIN_MS, maxStopTimeoutMs = 120000, growthWindowMs = 2000, killWaitMs = 2000, pollMs = 50, onChange = () => {}, now = () => Date.now() } = {}) {
-    Object.assign(this, { spawnImpl, listRecorders, verifyOutput, statImpl, readyOn, fileFlag, startTimeoutMs, stopTimeoutMs, stopMarginMs, maxStopTimeoutMs, growthWindowMs, killWaitMs, pollMs, onChange, now });
+  constructor({ spawnImpl = spawn, listRecorders = listUserRecorders, verifyOutput = verifyMp4File, statImpl = stat, readyOn = "status", fileFlag = "--record-out", startTimeoutMs = 20000, stopTimeoutMs = 10000, stopMarginMs = STREAMD_STOP_MARGIN_MS, maxStopTimeoutMs = 120000, growthWindowMs = 2000, killWaitMs = 2000, pollMs = 50, onChange = () => {}, onScreen = () => {}, now = () => Date.now() } = {}) {
+    Object.assign(this, { spawnImpl, listRecorders, verifyOutput, statImpl, readyOn, fileFlag, startTimeoutMs, stopTimeoutMs, stopMarginMs, maxStopTimeoutMs, growthWindowMs, killWaitMs, pollMs, onChange, onScreen, now });
     this.current = null;
     this.last = null;
     this.starting = false;
@@ -269,7 +273,8 @@ export class ScreencastRecorder {
     try {
       const foreign = await this.listRecorders();
       if (foreign.length) throw recorderError("RECORDING_UNKNOWN_ACTIVE", "A recorder this session did not start is running; it was not stopped or replaced");
-      record = { recordingId: randomUUID(), filePath, startedAt: this.now(), state: "starting", child: null, stderr: "", exitCode: null, signal: null, error: null, exited: false, spawnError: null, waiters: [], stopPromise: null };
+      record = { recordingId: randomUUID(), filePath, startedAt: this.now(), state: "starting", child: null, stderr: "", exitCode: null, signal: null, error: null, exited: false, spawnError: null, waiters: [], stopPromise: null,
+        sound: new SoundLevels(args.filter((_, at) => args[at - 1] === "--record-audio"), { now: this.now }) };
       const markExited = () => {
         if (record.exited) return;
         record.exited = true;
@@ -285,29 +290,21 @@ export class ScreencastRecorder {
       });
       child.on("close", (code, signal) => { record.exitCode = code; record.signal = signal; markExited(); });
       child.stderr?.on("data", chunk => { record.stderr = `${record.stderr}${chunk}`.slice(-2048); });
-      let pending = "";
-      child.stdout?.on("data", chunk => {
-        pending += chunk;
-        let newline;
-        while ((newline = pending.indexOf("\n")) >= 0) {
-          const line = pending.slice(0, newline).trim();
-          pending = pending.slice(newline + 1);
-          let status = null;
-          try { status = JSON.parse(line); } catch { continue; }
-          if (status?.event === "started") record.status = status;
-          if (status?.event === "error") record.statusError = String(status.message || "recording failed");
-        }
-        if (pending.length > 65536) pending = "";
+      readStatusLines(child.stdout, status => {
+        if (status.event === "level") return record.sound.note(status);
+        if (status.event === "started") { record.status = status; record.sound.restart(); }
+        if (status.event === "screen") this._noteScreen(record, status.on === true);
+        if (status.event === "error") { record.statusError = String(status.message || "recording failed"); record.errorCode = RECORDER_ERRORS[status.code] || null; }
       });
 
       const deadline = this.now() + this.startTimeoutMs;
       for (;;) {
         await new Promise(resolve => setTimeout(resolve, this.pollMs));
         if (record.exited && record.spawnError) throw this._failStart(record, recorderError("RECORDER_UNAVAILABLE", `Cannot start ${command}: ${record.spawnError.message}`));
-        if (record.exited) throw this._failStart(record, recorderError("RECORDER_EXITED", record.statusError || record.stderr.trim() || `${command} exited immediately (${record.exitCode ?? record.signal})`));
+        if (record.exited) throw this._failStart(record, recorderError(record.errorCode || "RECORDER_EXITED", record.statusError || record.stderr.trim() || `${command} exited immediately (${record.exitCode ?? record.signal})`));
         if (record.statusError) {
           await this._terminate(record);
-          throw this._failStart(record, recorderError("RECORDER_EXITED", record.statusError));
+          throw this._failStart(record, recorderError(record.errorCode || "RECORDER_EXITED", record.statusError));
         }
         if (this.readyOn === "status" ? Boolean(record.status) : await this.statImpl(filePath).then(info => info.isFile(), () => false)) break;
         if (this.now() > deadline) {
@@ -324,7 +321,7 @@ export class ScreencastRecorder {
           record.state = "failed";
           record.error = record.stderr.trim() || `recorder exited unexpectedly (${record.exitCode ?? record.signal})`;
           this.last = this.snapshot(record);
-          this.onChange("failed", this.last);
+          this.onChange("failed", { ...this.last, unasked: true });
         }
       });
       if (record.exited) {
@@ -335,6 +332,14 @@ export class ScreencastRecorder {
     } finally {
       this.starting = false;
     }
+  }
+
+  /** The recorded screen went off (lid, power button) or came back. A screen that is off gives no pictures. */
+  _noteScreen(record, on) {
+    if (on === (record.screenOffAt === undefined)) return;
+    const offMs = on ? this.now() - record.screenOffAt : 0;
+    record.screenOffAt = on ? undefined : this.now();
+    if (record === this.current && record.state === "recording") this.onScreen({ on, offMs }, this.snapshot(record));
   }
 
   _failStart(record, error, unsettled = false) {
@@ -455,9 +460,19 @@ export class ScreencastRecorder {
     return this.last;
   }
 
+  screenOff() {
+    return this.current?.state === "recording" && this.current.screenOffAt !== undefined;
+  }
+
+  /** How loud each recorded sound track is now; empty when nothing with sound is being recorded. */
+  sound() {
+    return this.current?.state === "recording" ? this.current.sound.read() : [];
+  }
+
   snapshot(record) {
     return { recordingId: record.recordingId, state: record.state, filepath: record.filePath, startedAt: record.startedAt, endedAt: record.endedAt || null, bytes: record.bytes ?? null, error: record.error || null, exitCode: record.exitCode, ownedChildMayLive: !record.exited,
-      encoder: record.status?.encoder ?? null, source: record.status?.source ?? null, baseTimeMonotonicNs: record.status?.baseTimeMonotonicNs ?? null };
+      encoder: record.status?.encoder ?? null, source: record.status?.source ?? null, baseTimeMonotonicNs: record.status?.baseTimeMonotonicNs ?? null,
+      screenOff: record.state === "recording" && record.screenOffAt !== undefined };
   }
 
   async status() {

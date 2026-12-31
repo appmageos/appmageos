@@ -5,9 +5,9 @@
 // { generation, media, unavailable: [{ id, reason, words, action }] }.
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { available, availabilitySummary, setAvailabilitySource, AVAILABILITY_EVENT } from "../helpers/availability.js";
-import { CONNECTIVITY_EVENT } from "./PlatformCapabilityService.js";
+import { CONNECTIVITY_EVENT, LEAVES_CHANGED_EVENT } from "./PlatformCapabilityService.js";
 
-const fingerprint = (summary) => JSON.stringify([summary.media, summary.unavailable.map((a) => [a.id, a.reason, a.words, a.action?.kind || null])]);
+const fingerprint = (summary) => JSON.stringify([summary.media, summary.unavailable.map((a) => [a.id, a.reason, a.words, a.action?.kind || null, a.action?.panel || null])]);
 
 export default class AvailabilityService extends BaseService {
   async initialize() {
@@ -20,8 +20,8 @@ export default class AvailabilityService extends BaseService {
     });
     const local = this.appServer?.getEventManager?.()?.local;
     if (local?.on) {
-      this._onConnectivity = () => { this.recompute().catch((error) => this.log.warn("availability.recompute.failed", { error: error?.message })); };
-      local.on(CONNECTIVITY_EVENT, this._onConnectivity);
+      this._onChange = () => { this.recompute().catch((error) => this.log.warn("availability.recompute.failed", { error: error?.message })); };
+      for (const event of [CONNECTIVITY_EVENT, LEAVES_CHANGED_EVENT]) local.on(event, this._onChange);
     }
   }
 
@@ -64,8 +64,9 @@ export default class AvailabilityService extends BaseService {
   }
 
   async destroy() {
-    if (this._onConnectivity) this.appServer?.getEventManager?.()?.local?.off?.(CONNECTIVITY_EVENT, this._onConnectivity);
-    this._onConnectivity = null;
+    const local = this.appServer?.getEventManager?.()?.local;
+    if (this._onChange) for (const event of [CONNECTIVITY_EVENT, LEAVES_CHANGED_EVENT]) local?.off?.(event, this._onChange);
+    this._onChange = null;
     setAvailabilitySource(null);
   }
 }

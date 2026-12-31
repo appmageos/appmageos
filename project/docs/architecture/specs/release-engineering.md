@@ -3,7 +3,7 @@ title: Release Engineering
 description: Versioning, changelog, release-notes, and build-numbering policy for AppMageOS.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-24
+last_updated: 2026-12-25
 maturity: preview
 ---
 
@@ -28,8 +28,10 @@ An image built after a release and before the next one carries the next
 version with a pre-release suffix in `mkosi.version`, so it can never be
 mistaken for the released version or for the next final one: after 0.2.0,
 the next build is `0.3.0-alpha.1`, then `-alpha.2`, and so on. OS updates are
-ordered by the channel's `releaseSequence`, not by this string. The release
-cut (§9, step 6) sets the final `X.Y.Z`.
+ordered by the channel's `releaseSequence`, not by this string: the final
+release needs a higher number than any test image or candidate before it, or a
+computer that runs one of them would call itself up to date. A release build
+stops when it isn't. The release cut (§9, step 6) sets the final `X.Y.Z`.
 
 ### 1.2 Image size, slot layout and custom packages
 
@@ -266,6 +268,7 @@ part of the decision.
 | `channels/<channel>.json` (`os-channel`) | update key | product, kind, channel, profile, architecture, release sequence at or above the floor, issue time, **expiry**, version, manifest hash |
 | `releases/<v>/manifest.json` (`os-manifest`) | update key | the same binding, the pointer's version and sequence, root hash and artifact hashes. No expiry of its own: it is only accepted through the hash in a pointer that has one |
 | `appmage-<id>.payload.json` (`extension`) | update key | the same binding, expiry, the extension's id, the image's size and SHA-256; never lower than the sequence last installed |
+| `releases/<v>/container.json` (`container-image`) | update key | the same binding, expiry, the version asked for, sizes and SHA-256 of the image's two files and the fingerprint Incus gives it; never older than one recorded before |
 | an app package's `package.json` | the package's publisher key (ed25519), or the App Center's key for that app | the app's ID, the image's fs-verity digest; for device content also its SHA-256 and size. Details: [app packages](app-packages-format-install-and-updates.md) §4 |
 
 - **Floor.** A computer never installs a release below the higher of its image's own sequence
@@ -281,11 +284,16 @@ part of the decision.
   `publish-os-update.sh` publishes it.
 - **Warning before the end.** From 30 days before the expiry `just check-update-channel` fails and says what to
   run. `.github/workflows/update-channel.yml` runs it every Monday on the public repository, where a failed run
-  mails the maintainers. `publish-os-update.sh` refuses to upload a pointer with less than 30 days left.
+  mails the maintainers. While the channel isn't published (404) the run passes with a warning that says so.
+  `publish-os-update.sh` refuses to upload a pointer with less than 30 days left.
 - **Issue time.** Information issued more than a day in the future is refused like an expired one, because then
   the date here or the date of the signing is wrong. A lost clock is not used for this.
 - **Before the commit.** The finalize step compares the staged manifest with the verified hash, reads
   the root hash out of the UKI and stops if either differs or if the person cancelled.
+- **The container image** is made and signed by `package-os-update.sh` in the same step as the manifest and the channel
+  pointer (`package-container-image.sh`). `publish-os-update.sh` publishes no release without it, with files that differ
+  from the description, or with a signature that no trusted release key made. A release image accepts no test key;
+  development images also accept the workspace's own key.
 - **Extensions** come from the computer's own portal over https. `publish-subsystems.sh` binds and
   signs each description. An extension installed earlier keeps working; its next install or update is
   verified. Development images also accept the workspace's own key and http.
@@ -318,6 +326,8 @@ kept only so old 0.2 downloads can still be checked.
 
 Known gap it does **not** catch: a crash mid-build between writing the image and writing `version.json` could leave a stale `version.json` next to a newer artifact, or vice versa. The workflow's step ordering (§9) minimizes this window but doesn't eliminate a crash-mid-step case; re-running `build-installer-media` regenerates both together and is the recovery path if this is ever suspected.
 
+**`scripts/check-source-rules.sh`** is the one list of checks of the source tree. The image build, `just sync` and `scripts/test-all.sh` all call it, so a tree that passes one of them passes the checks of the others. A new check gets its line there; `scripts/test/check-source-rules.test.mjs` fails on a check that is in no list, and on a second list. It is run after every merge, before the next one.
+
 ### 8.1 Subsystem sysext compatibility (`SYSEXT_LEVEL`)
 
 The [Android and Wine Box providers](linux-boxes.md) are outside the extension release process. For optional `systemd-sysext` images, extension release files must declare `ID=appmageos` and `SYSEXT_LEVEL=2026.06`. `systemd-sysext` merges an extension only when these match the host's `os-release`, so a core release that changes either value without matching subsystem images leaves every installed subsystem unmerged after the upgrade.
@@ -339,11 +349,12 @@ Implemented as the release workflow (§2 describes the mechanism; this is its co
 5. **Bump `mkosi.version` and `mkosi.release-sequence`** (§7.4.1).
 6. **Commit** — `chore(release): vX.Y.Z`.
 7. **Build** — produces the image, and generates `BUILD_ID` + `version.json` as part of the build step.
-8. **Verify artifact** — real check: `curl -I` (HEAD, not GET) with an adequate timeout against the built file, plus checksum match. (Fixes the current broken GET-with-10s-timeout check in `publish-release.sh`.)
+8. **Verify artifact** — the checksum matches the built file.
 9. **Tag** — annotated `vX.Y.Z`, on the release commit.
-10. **Publish** — push artifact + `version.json` + checksum to the download host.
-11. **Post-publish verification** — live artifact returns 200, `version.json` matches the tag, downloads page reflects the new version.
+10. **Publish** — push artifact and checksum to the download host, read them back from the public address, then push `version.json`.
+11. **Post-publish verification** — `version.json` matches the tag, the downloads page reflects the new version, and a computer with the previous release updates from the public address.
 12. **Push** — commit and tag to remote.
+13. **Start the next list of new commands** — `node scripts/generate-agent-catalogue.mjs --released vX.Y.Z`, and commit `released-commands.json`. From then on a command counts as new when this release did not have it ([catalogue §4.2](../design/subsystems/ai-abstraction/agent-capability-catalogue-and-full-coverage.md)).
 
 Any step failing halts the workflow. No step is skipped or reordered "because it's probably fine."
 
@@ -361,6 +372,11 @@ It requires 206 with the exact Content-Range and a stable ETag for fixed,
 random, open-ended, suffix and last-byte ranges, and 416 past the end. With
 `--resume-check` the download is interrupted, resumed with `curl -C -` and
 must match the published .sha256.
+
+The publish scripts read every published file back with GET from its public address and compare it with the local one
+(`scripts/check-published.py`) before the channel pointer or `version.json` is written. An answer to HEAD is no proof: an
+address that was asked for before its file was uploaded can go on answering "not found" from the cache.
+`scripts/clear-download-cache.py <address>...` clears such single addresses.
 
 Download clients resume with Range and If-Range. On a 200 reply to a ranged
 request, or a 416 whose total size differs from the partial file, they

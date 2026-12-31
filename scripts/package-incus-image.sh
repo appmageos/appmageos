@@ -127,6 +127,8 @@ tar -C "$TMP_DIR" -cf "$OUT_UNIFIED" metadata.yaml
 # `appmageos-<version>` and verify `sha256`).
 QCOW2_SHA256="$(sha256sum "$OUT_QCOW2" | cut -d' ' -f1)"
 METADATA_SHA256="$(sha256sum "$OUT_METADATA" | cut -d' ' -f1)"
+# What Incus calls the image: the digest of both files, metadata first.
+FINGERPRINT="$(cat "$OUT_METADATA" "$OUT_QCOW2" | sha256sum | cut -d' ' -f1)"
 cat > "$DIST_DIR/image.json" <<EOF
 {
   "os": "AppMageOS",
@@ -140,6 +142,7 @@ cat > "$DIST_DIR/image.json" <<EOF
   "alias": "appmageos-${VERSION}",
   "metadataFile": "metadata.tar.xz",
   "metadataSha256": "${METADATA_SHA256}",
+  "fingerprint": "${FINGERPRINT}",
   "unifiedTarFile": "$(basename "$OUT_UNIFIED")",
   "publishedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }

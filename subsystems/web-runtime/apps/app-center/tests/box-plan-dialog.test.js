@@ -82,10 +82,40 @@ test("a Box that is still being set up is not called broken (2026-12-18)", t => 
   assert.match(app.boxProblemText({ message: "raw" }), /could not be checked/);
   // Every refusal from Box admission says what is short (test laptop, 2026-12-19: memory read as "could not be checked").
   const admission = { BOX_RAM_BUSY: /free memory/, BOX_RAM_LIMIT: /free memory/, BOX_MIN_RAM: /enough memory/,
-    BOX_DISK_FULL: /disk space/, BOX_PREREQUISITE: /graphics acceleration/ };
+    BOX_DISK_FULL: /disk space/, BOX_PREREQUISITE: /graphics acceleration/, BOX_NETWORK_UNGUARDED: /Restart the computer/ };
   for (const [code, words] of Object.entries(admission)) {
     const text = app.boxProblemText({ code, message: "Close other apps. memory needs 805306368 bytes, 567242752 available." });
     assert.match(text, words, code);
     assert.doesNotMatch(text, /could not be checked|bytes/, code);
   }
+});
+
+test("the first plan of a new Box may take minutes, and the dialog says what it waits for", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = appCenterComponent();
+  t.after(() => app.destroy());
+  const fields = { select: { value: "" }, strong: { textContent: "" }, section: { textContent: "", replaceChildren() { this.textContent = ""; }, append() {} }, '[value="install"]': {} };
+  const dialog = { querySelector: key => fields[key], showModal() { this.open = true; },
+    close(value) { this.open = false; this.returnValue = value; this.onclose(); }, remove() {} };
+  let limit;
+  app.state = { providers: [{ id: "ubuntu", boxTarget: true }] };
+  app.el = tag => tag === "dialog" ? dialog : { append() {} };
+  app.workspaceHost = { appendChild() {} };
+  app.t = key => key;
+  app.escape = key => key;
+  app.rpc = async (method, params, options) => {
+    if (method !== "AppCenterRpc.planInstall") return null;
+    limit = options?.timeoutMs;
+    return new Promise(() => {});
+  };
+  const result = app.confirmBoxInstall({ id: "ubuntu", boxTarget: true }, "galculator", undefined, "install");
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.ok(limit >= 120_000, "it waits longer than the usual minute");
+  assert.equal(fields.section.textContent, "Checking…");
+  t.mock.timers.tick(5_000);
+  assert.match(fields.section.textContent, /Still checking.*few minutes/);
+  assert.equal(fields['[value="install"]'].disabled, true, "nothing can be installed before the plan is there");
+  dialog.close("cancel");
+  assert.equal(await result, null);
+  assert.match(app.boxProblemText({ code: "RPC_TIMEOUT" }), /took too long/);
 });

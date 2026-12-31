@@ -1,5 +1,5 @@
-import { access, readFile, writeFile } from "node:fs/promises";
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { applyToWayfireIni } from "../../desktop/WayfireIni.js";
 import { setIniKeys } from "./CompositorAnimations.js";
 
 /**
@@ -54,12 +54,6 @@ export default class WindowSnapping extends BaseClass {
   }
 
   async onSettingsChanged(settings, { user = null } = {}) {
-    const iniPath = user ? this.service.getCurrentUserPath(user, ".config", "wayfire.ini") : this.service.getCurrentUserPath(".config", "wayfire.ini");
-    try { await access(iniPath); } catch { return; }
-    const content = await readFile(iniPath, "utf8");
-    const next = snappingIni(content, settings || {});
-    if (next === content) return;
-    await writeFile(iniPath, next, "utf8");
-    this.log.info(`Window snapping to edges ${settings?.snapToEdges !== false ? "on" : "off"}`);
+    if (await applyToWayfireIni(this.service, user, (content) => snappingIni(content, settings || {}))) this.log.info(`Window snapping to edges ${settings?.snapToEdges !== false ? "on" : "off"}`);
   }
 }

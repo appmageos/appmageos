@@ -4,7 +4,8 @@
 //! | profile    | shows                                    | developer tools  | asks for camera, place, ... |
 //! |------------|------------------------------------------|------------------|-----------------------------|
 //! | System     | desktop, panels, our own apps            | development image | allowed                    |
-//! | SignIn     | the sign-in and the lock screen          | never            | refused                     |
+//! | SignIn     | the sign-in screen                       | never            | refused, but Paste works    |
+//! | Lock       | the lock screen                          | never            | refused, the clipboard too  |
 //! | Dialog     | an OS dialog (the shell's own text)      | never            | refused                     |
 //! | Experience | an Experience                            | development image | the person decides         |
 //! | Installed  | an app from the store or a file          | development image | the person decides         |
@@ -20,6 +21,7 @@ use webkit6::{Settings, WebView};
 pub enum Profile {
     System,
     SignIn,
+    Lock,
     Dialog,
     Experience,
     Installed,
@@ -41,7 +43,7 @@ impl Profile {
 
     fn developer_tools(self, development: bool) -> bool {
         match self {
-            Self::SignIn | Self::Dialog => false,
+            Self::SignIn | Self::Lock | Self::Dialog => false,
             Self::Tab => true,
             Self::System | Self::Experience | Self::Installed | Self::WebApp => development,
         }
@@ -51,7 +53,7 @@ impl Profile {
     /// writes there, on no image: its lines would say where the person has been.
     fn console_in_log(self, development: bool) -> bool {
         match self {
-            Self::System | Self::SignIn | Self::Dialog | Self::Experience => true,
+            Self::System | Self::SignIn | Self::Lock | Self::Dialog | Self::Experience => true,
             Self::Installed | Self::WebApp => development,
             Self::Tab => false,
         }
@@ -61,9 +63,16 @@ impl Profile {
     pub fn permission(self) -> Option<bool> {
         match self {
             Self::System => Some(true),
-            Self::SignIn | Self::Dialog => Some(false),
+            Self::SignIn | Self::Lock | Self::Dialog => Some(false),
             Self::Experience | Self::Installed | Self::WebApp | Self::Tab => None,
         }
+    }
+
+    /// Where Paste in the menu of a text field (EditMenu.js) works although the page may do nothing else: the sign-in
+    /// screen, whose session is its own. Never the lock screen: it runs in the locked session, so its clipboard holds
+    /// what the owner copied, and somebody else may be standing there.
+    pub fn may_read_clipboard(self) -> bool {
+        self == Self::SignIn || self.permission() == Some(true)
     }
 }
 
@@ -71,6 +80,23 @@ impl Profile {
 pub fn apply(webview: &WebView, profile: Profile) {
     if let Some(settings) = WebViewExt::settings(webview) {
         apply_settings(&settings, profile);
+    }
+    keep_menu_key(webview);
+}
+
+/// The Menu key and Shift+F10 stay with the page. WebKit translates keys with a text field of GTK's inside every view,
+/// which nobody sees. That field opened its own menu for these two keys, and the menu took every later key: the page
+/// got none until its window was opened again.
+///
+/// Every view passes here, the Browser's tabs too, so a print that fails is noticed here as well.
+pub fn keep_menu_key(webview: &WebView) {
+    crate::print_notice::watch(webview);
+    let mut child = webview.first_child();
+    while let Some(widget) = child {
+        if widget.is::<gtk4::TextView>() {
+            widget.action_set_enabled("menu.popup", false);
+        }
+        child = widget.next_sibling();
     }
 }
 
@@ -82,14 +108,16 @@ pub fn apply_settings(settings: &Settings, profile: Profile) {
     settings.set_enable_developer_extras(profile.developer_tools(development));
     settings.set_enable_write_console_messages_to_stdout(profile.console_in_log(development));
     match profile {
-        Profile::System | Profile::SignIn | Profile::Experience => {
+        Profile::System | Profile::SignIn | Profile::Lock | Profile::Experience => {
             settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Always);
             settings.set_enable_webgl(true);
             settings.set_media_playback_requires_user_gesture(false);
             settings.set_media_playback_allows_inline(true);
             settings.set_enable_webaudio(true);
-            settings.set_enable_webrtc(profile != Profile::SignIn);
-            settings.set_enable_media_stream(profile != Profile::SignIn);
+            // Not for an Experience: such a connection goes around its content policy (AppOrigins.js), which keeps it
+            // from other servers. Camera and microphone (media stream) are separate.
+            settings.set_enable_webrtc(profile == Profile::System);
+            settings.set_enable_media_stream(!matches!(profile, Profile::SignIn | Profile::Lock));
             // An Experience draws with WebGL. With WebGPU on, WebKit sends all canvas content through its GPU
             // process, which does not start on some hardware: the canvas then shows nothing and reports no error.
             features(settings, &["WebGPU"], profile != Profile::Experience);
@@ -143,16 +171,35 @@ mod tests {
 
     #[test]
     fn a_release_image_has_no_developer_tools_outside_the_browser() {
-        for profile in [Profile::System, Profile::SignIn, Profile::Dialog, Profile::Experience, Profile::Installed, Profile::WebApp] {
+        for profile in [Profile::System, Profile::SignIn, Profile::Lock, Profile::Dialog, Profile::Experience, Profile::Installed, Profile::WebApp] {
             assert!(!profile.developer_tools(false), "{profile:?}");
         }
         assert!(Profile::System.developer_tools(true));
-        for profile in [Profile::SignIn, Profile::Dialog] {
+        for profile in [Profile::SignIn, Profile::Lock, Profile::Dialog] {
             assert!(!profile.developer_tools(true) && profile.permission() == Some(false), "{profile:?}");
         }
         for profile in [Profile::Experience, Profile::Installed, Profile::WebApp, Profile::Tab] {
             assert_eq!(profile.permission(), None, "{profile:?}: the person is asked");
         }
         assert!(!Profile::Installed.console_in_log(false) && !Profile::Tab.console_in_log(true));
+    }
+
+    #[test]
+    fn an_experience_goes_without_webrtc() {
+        let source = include_str!("view_profile.rs");
+        let start = source.find("Profile::System | Profile::SignIn | Profile::Lock | Profile::Experience => {").unwrap();
+        let arm = &source[start..start + source[start..].find("Profile::Dialog => {").unwrap()];
+        assert!(arm.contains("settings.set_enable_webrtc(profile == Profile::System);"));
+        assert_eq!(arm.matches("set_enable_webrtc").count(), 1);
+    }
+
+    #[test]
+    fn the_lock_screen_may_not_read_the_clipboard() {
+        assert!(!Profile::Lock.may_read_clipboard() && Profile::Lock.permission() == Some(false));
+        assert!(Profile::SignIn.may_read_clipboard() && !Profile::Dialog.may_read_clipboard());
+        let (lock, login) = (include_str!("lock.rs"), include_str!("login.rs"));
+        assert!(lock.contains("Profile::Lock)") && !lock.contains("Profile::SignIn") && !lock.contains("connect_permission_request"));
+        assert!(login.contains("Profile::SignIn)") && !login.contains("Profile::Lock"));
+        assert!(include_str!("bridge.rs").contains("let paste = profile.may_read_clipboard() && request.is::<webkit6::ClipboardPermissionRequest>();"));
     }
 }

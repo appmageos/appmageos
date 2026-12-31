@@ -35,6 +35,10 @@
 #    Virtual GPUs get WEBKIT_DISABLE_DMABUF_ATLAS=1 (the atlas is uploaded through GL instead);
 #    physical GPUs keep the DMA-BUF atlas with an explicit 0 (WebKit only reads "1").
 #
+# Steps 2 to 3a change wayfire.ini under the lock that the session server's settings take too (WayfireIni.js):
+# it can be running already, and a setting saved in that moment would be lost. After two seconds they go on without
+# the lock, so a stuck program never holds up a sign-in; the kernel frees the lock when its holder ends.
+#
 # Prints `WLR_NO_HARDWARE_CURSORS=<0|1>`, `WEBKIT_GST_DMABUF_SINK_DISABLED=<0|1>` and
 # `WEBKIT_DISABLE_DMABUF_ATLAS=<0|1>`; the caller exports all three.
 set -u
@@ -66,6 +70,11 @@ case "$mode" in
 esac
 
 ini="${HOME:-}/.config/wayfire.ini"
+# Not as root: a person could point the lock's name at another file.
+if [ -n "${HOME:-}" ] && [ -f "$ini" ] && [ "$(id -u)" != 0 ] && { exec 9>>"${ini%/*}/.wayfire.ini.lock"; } 2>/dev/null; then
+  flock -w 2 9 2>/dev/null || true
+fi
+
 if [ -n "${HOME:-}" ] && [ -f "$ini" ]; then
   python3 - "$ini" <<'PY' || true
 import re, sys, os, tempfile
@@ -185,6 +194,7 @@ if mine_span and skel_span:
             os.chown(p, owner.st_uid, owner.st_gid)
 PY
 fi
+{ exec 9>&-; } 2>/dev/null || true
 
 echo "WLR_NO_HARDWARE_CURSORS=$software"
 echo "WEBKIT_GST_DMABUF_SINK_DISABLED=$video_dmabuf_disabled"

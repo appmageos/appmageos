@@ -5,7 +5,7 @@ date: 2026-06-19
 description: Technical preview documentation for Rust Shell Global Dialog Bridge.
 guide: architecture
 version: 0.1.1
-last_updated: 2026-12-23
+last_updated: 2026-12-24
 maturity: planned
 ---
 
@@ -118,6 +118,8 @@ requested scopes; it is not a root browser session.
 
 ## Design Rules
 
+- A question dims the whole screen and its card stands in the middle; a size limit applies to
+  the card, never to the dimmed layer.
 - Use the Rust dialog bridge for OS-level prompts, privilege prompts, and
   destructive shell confirmations.
 - Keep normal app workflow modals inside the app when no OS trust boundary is
@@ -185,6 +187,19 @@ unhandled. Three layers keep it from ever appearing for our pages:
 Rust tests: `script_dialogs_map_to_os_dialog_requests` and
 `every_first_party_webview_routes_script_dialogs`. The second fails if a shell
 WebView is created without the dialog bridge, or if the bridge stops routing.
+
+## A page that waits for our dialog is not "not responding"
+
+`window.print()` and the script dialogs stop the page until the person answers. The shell watches
+every page that doesn't answer (`shell/src/responsiveness.rs`), so:
+
+- A dialog of ours that stops its page holds an `Asking` (`responsiveness::asking(&view)`) as long as
+  it is open. The print dialog of every watched page and the script dialogs do; a new one of this kind must too.
+- While it is held, the page is only looked at again later: no notice, no reload of the desktop's own pages.
+- For printing, the wait ends when WebKit reports "finished" or frees the print operation (Cancel). Limit: after
+  Print is pressed it lasts until the pages are drawn, so a page that hangs just then is not reported.
+- An answer that comes after a check was given up still counts. "… isn't responding" goes away by itself
+  as soon as the page answers.
 
 ## Confirmed long actions: visible progress
 

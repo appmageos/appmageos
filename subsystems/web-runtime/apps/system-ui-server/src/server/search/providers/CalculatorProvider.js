@@ -1,61 +1,35 @@
 import { OmniSearchProvider } from "../OmniSearchProvider.js";
+import { evaluateTyped, formatNumber, typedSum, usesAngles } from "../../../client/core/CalculatorExpression.js";
 
 /**
- * CalculatorProvider: Evaluates pure mathematical expressions.
+ * CalculatorProvider: works out a sum typed into the launcher, with the Calculator's own parser (same answer in both).
  */
 export class CalculatorProvider extends OmniSearchProvider {
   static id = "calculator";
+  static holds = { none: "results are worked out from the query" };
   static label = "Calculator";
   static icon = "bi bi-calculator";
   static priority = 10;
   static defaultEnabled = true;
+  static inMemory = true;
 
   async search(query) {
-    const trimmed = query.trim();
+    const trimmed = typedSum(query);
     if (!trimmed || trimmed.length < 2) return [];
 
-    // Ensure query contains mathematical operators or functions
-    if (!/^[\d\s+\-*/^%().,eE]+$/.test(trimmed) && !/^(sqrt|sin|cos|tan|log|abs|pow|pi|e)\b/i.test(trimmed)) {
-      return [];
-    }
-
-    // Sanitize for safe math evaluation
-    const safeExpr = trimmed
-      .replace(/×/g, "*")
-      .replace(/÷/g, "/")
-      .replace(/\^/g, "**")
-      .replace(/pi/gi, "Math.PI")
-      .replace(/e\b/gi, "Math.E")
-      .replace(/sqrt\(/gi, "Math.sqrt(")
-      .replace(/sin\(/gi, "Math.sin(")
-      .replace(/cos\(/gi, "Math.cos(")
-      .replace(/tan\(/gi, "Math.tan(")
-      .replace(/log\(/gi, "Math.log10(")
-      .replace(/abs\(/gi, "Math.abs(");
-
-    // Disallow dangerous characters or assignments
-    if (/[a-zA-Z_$]/.test(safeExpr.replace(/Math\.(PI|E|sqrt|sin|cos|tan|log10|abs)/g, ""))) {
-      return [];
-    }
+    // Only what looks like a sum; everything else is a search for something else.
+    if (!/^[\d(.√π-]/u.test(trimmed) && !/^(?:sqrt|sin|cos|tan|log|ln|abs)\(|^(?:pi|e)\b/iu.test(trimmed)) return [];
 
     try {
-      // Evaluate safe mathematical expression
-      const func = new Function(`"use strict"; return (${safeExpr});`);
-      const value = func();
-
-      if (typeof value !== "number" || !Number.isFinite(value) || Number.isNaN(value)) {
-        return [];
-      }
-
-      const formatted = Number.isInteger(value)
-        ? value.toLocaleString()
-        : parseFloat(value.toFixed(8)).toLocaleString();
+      const { expression, value } = evaluateTyped(trimmed);
+      const text = formatNumber(value);
+      const [, whole, rest] = /^(-?\d+)(.*)$/u.exec(text);
 
       return [
         this.createResult({
           id: `math:${trimmed}`,
-          title: `= ${formatted}`,
-          subtitle: `Expression: ${trimmed}`,
+          title: `= ${whole.replace(/\B(?=(?:\d{3})+$)/gu, ",")}${rest}`,
+          subtitle: `Expression: ${trimmed}${usesAngles(expression) ? " (angles in degrees)" : ""}`,
           badge: "Calculator",
           icon: "bi bi-calculator-fill",
           score: 800,
@@ -65,8 +39,8 @@ export class CalculatorProvider extends OmniSearchProvider {
           ],
           payload: {
             action: "clipboard-copy",
-            text: String(value),
-            expression: trimmed
+            text,
+            expression
           }
         })
       ];

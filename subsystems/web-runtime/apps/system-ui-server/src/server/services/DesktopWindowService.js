@@ -23,6 +23,7 @@ import os from "os";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { CompositorKeys } from "../desktop/CompositorKeys.js";
 import { LockedHint } from "../desktop/LockedHint.js";
+import { LockSignal } from "../desktop/LockSignal.js";
 import { SessionLock, lockedKeys, sessionLockedError } from "../desktop/SessionLock.js";
 import { askWindowBridge, openWindowStream } from "../desktop/WindowBridge.js";
 import { WindowModes } from "../desktop/WindowModes.js";
@@ -35,12 +36,18 @@ import { readJsonSafe as readJsonFile, writeJsonAtomic } from "../../../../user-
 import { stat } from "node:fs/promises";
 import { appByName } from "../desktop/AppNames.js";
 import { findAppWindow } from "../desktop/WindowActions.js";
+import { viewFor } from "../desktop/WindowPlacement.js";
+import { nextSnap } from "../desktop/WindowSlots.js";
+import { monitorsOf, moveToMonitor, pickMonitor } from "../desktop/WindowMonitor.js";
 import { pairWindowWorkspaces } from "../desktop/WindowWorkspaces.js";
+import { workspaceOutput } from "../../client/core/MonitorWorkspaces.js";
 import { pinScope, pinnedFor, withPinned, workspaceNumber } from "../desktop/DockPins.js";
 import { WindowLayout } from "../desktop/WindowLayout.js";
 import { isAnchor, DEFAULT_MINI_ANCHOR, MARGIN } from "../desktop/anchors.js";
 import { windowAnchorInHost } from "../desktop/TransientAnchorSpace.js";
+import { TransientAskers } from "../desktop/TransientAskers.js";
 import { transientPlace } from "../desktop/TransientPlace.js";
+import { chosenFiles } from "../helpers/chosen-files.js";
 import path from "path";
 
 const MAX_STREAM_FRAME = 4 * 1024 * 1024;
@@ -50,12 +57,23 @@ const SHOWN_WITHIN_MS = 5000;
 // Caller ids many OS clients share (not one app): transient results go to the exact connection.
 const SHARED_CALLER_IDS = new Set(["user-session-server", "os-core", "com.appmage.core", "desktop"]);
 
+const SHELL_HOSTS = new Set(["com.appmage.shell.desktop", "com.appmage.shell.apphost"]);
+
+/**
+ * The app of a window that the shell hosts, or null: the end of its title now, "… | <instance> - AppMageOS - <app>", which
+ * the shell writes last (desktop.rs, app_window_title). Never remembered and never guessed from a name, unlike `appId`.
+ */
+function shellAppId(win) {
+  if (!SHELL_HOSTS.has(win.app_id)) return null;
+  return /^[\s\S]* \| [^\s|]+ - AppMageOS - ([\w.-]+)$/u.exec(String(win.title || ""))?.[1] || null;
+}
+
 export default class DesktopWindowService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
     this.windows = [];
     this.lastWindowsJson = "";
-    this.appHostWindowMap = new Map(); // winId -> appId
+    this.appHostWindowMap = new Map(); // winId -> { appId, incarnation }: the compositor uses the id of a closed window again
     this.startWindowWatcher();
     this.minimizedByShowDesktop = [];
     this.transientHostSocketId = null;
@@ -90,15 +108,38 @@ export default class DesktopWindowService extends BaseService {
       if (process.env.APPMAGE_TEST_ENV !== "1" && process.env.NODE_ENV !== "test") {
         this.lockedHint = new LockedHint({ log: this.log });
         this.sessionLock = new SessionLock({
-          log: this.log, onChange: (locked) => this._onSessionLock(locked), onLockUnit: (unit) => this.lockedHint.unitChanged(unit),
+          log: this.log, onChange: (locked) => this._onSessionLock(locked), onLockUnit: (unit) => this.lockedHint.unitChanged(unit), onRead: () => this._tellSessionLock(),
         });
         void this.sessionLock.start();
+        this.lockSignal = new LockSignal({ log: this.log, lock: async () => (await this.appServer.getService("DesktopSessionService")).requestAction("lock") });
+        void this.lockSignal.start();
       }
       setTimeout(() => this.windowMemory().start().catch((error) => this.log.warn(`Window memory did not start: ${error.message}`)), 1500).unref?.();
     }
   }
 
   async isSessionLocked() { return Boolean(await this.sessionLock?.isLocked()); }
+
+  /** Whether "not locked" was really read (SessionLock.js, sessionLocked). */
+  sessionLockKnown() { return this.sessionLock?.known === true; }
+
+  /**
+   * Tells `listener` at every change of the lock, and now: true locked, false unlocked, null not read (not yet, or not any more).
+   * Returns the way to stop it.
+   */
+  onSessionLock(listener) {
+    (this.lockListeners ||= new Set()).add(listener);
+    listener(this._lockState());
+    return () => this.lockListeners.delete(listener);
+  }
+
+  _lockState() { return this.sessionLock?.locked ? true : this.sessionLockKnown() ? false : null; }
+
+  _tellSessionLock() {
+    for (const listener of this.lockListeners || []) {
+      try { listener(this._lockState()); } catch (error) { this.log.error("A listener of the screen lock failed", { error: error?.message }); }
+    }
+  }
 
   /** Volume, media, the power button and the screen reader keep working on the lock screen. */
   async _holdLockedKeys(locked) {
@@ -128,6 +169,7 @@ export default class DesktopWindowService extends BaseService {
    * unfinished answer isn't lost; dialogs that waited in the queue open after unlocking.
    */
   _onSessionLock(locked) {
+    this._tellSessionLock(); // first: the Assistant's microphone closes at once
     void this._holdLockedKeys(locked);
     if (!locked) { void this.activateNextModal(); return; }
     // Escape belongs to the lock screen, not to the Assistant's pill behind it.
@@ -332,6 +374,13 @@ export default class DesktopWindowService extends BaseService {
     const record = { id, state: "normal", ...windowState };
     this.windows.push(record);
     return record;
+  }
+
+  /** The open windows, or an error when the compositor doesn't say: "none" is then never the answer. */
+  async listOpenWindows() {
+    const response = await askWindowBridge("/toplevels");
+    if (!response.ok || !Array.isArray(response.value)) throw new Error("The open windows can't be read");
+    return this.normalizeToplevelSnapshot(response.value);
   }
 
   async listCompositorWindows() {
@@ -653,7 +702,63 @@ export default class DesktopWindowService extends BaseService {
   /** Snap an app's window to a side, keep it on top, or move it to a workspace; confirmed. */
   /** Place an app's window; an app with no window is opened there (WindowPlaces.place). */
   async placeWindow(request) {
+    if (typeof request?.monitor === "string") {
+      const picked = pickMonitor(await monitorsOf(this.appServer), request.monitor);
+      if (picked.error) return { ok: false, verified: false, code: "NO_SUCH_MONITOR", error: picked.error };
+      request = { ...request, monitor: picked };
+    }
     return (await this._places()).place(request);
+  }
+
+  /** A window of the window list by its id, else the one in front: {win, view, compositor}, or {error}. */
+  async _windowAndView(id) {
+    const windows = await this.listCompositorWindows();
+    const win = id ? windows.find((w) => String(w.compositorId || w.id) === String(id)) : windows.find((w) => w.active && !w.minimized);
+    const compositor = await this.appServer.getService("AppMageCompositorService");
+    const view = win && viewFor(await compositor.listViews(), win);
+    return view ? { win, view, compositor } : { error: { ok: false, code: "NO_WINDOW", error: id ? "That window is not open any more." : "No window is in front." } };
+  }
+
+  /** A window (by its id, or the one in front) to another monitor, with the keyboard, or to a part of its own. */
+  async arrangeWindow({ id, monitor, slot }) {
+    const picked = monitor ? pickMonitor(await monitorsOf(this.appServer), monitor) : null;
+    if (picked?.error) return { ok: false, code: "NO_SUCH_MONITOR", error: picked.error };
+    const { win, view, compositor, error } = await this._windowAndView(id);
+    if (error) return error;
+    if (picked) return moveToMonitor(compositor, { id: Number(view.id), ...picked, focus: true });
+    return this.placeWindow({ app: win.appId, windowId: win.id, slot });
+  }
+
+  /**
+   * An app's second window on another monitor, full screen, with the keyboard left where it was: slides on the
+   * projector while the notes stay on the laptop (openOnOtherMonitor in the app SDK).
+   */
+  async openOnOtherMonitor({ appId, fullscreen = true, ...options }, { waitMs = 8000 } = {}) {
+    if ((await monitorsOf(this.appServer)).length < 2) return { ok: false, code: "NO_MONITOR_THERE", error: "There is no other monitor to show it on." };
+    const before = (await this.listCompositorWindows()).find((w) => w.active && !w.minimized);
+    const { windowInstanceId } = await (await this.appServer.getService("DesktopAppRegistryService")).launchApp(appId, { ...options, startupIntent: "new" });
+    const until = Date.now() + waitMs;
+    let win = null;
+    while (windowInstanceId && !win && Date.now() < until) {
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      win = (await this.listCompositorWindows()).find((w) => w.windowInstanceId === windowInstanceId && Number.isInteger(w.viewId));
+    }
+    if (!win) return { ok: false, code: "NO_WINDOW", error: "The window did not open.", windowInstanceId };
+    const moved = await moveToMonitor(await this.appServer.getService("AppMageCompositorService"), { id: win.viewId, direction: "next" });
+    if (!moved.ok) return { ...moved, windowInstanceId };
+    const id = String(win.compositorId || win.id);
+    if (fullscreen) await this.performWindowAction({ id, action: "fullscreen" });
+    if (before) await this.performWindowAction({ id: String(before.compositorId || before.id), action: "activate" });
+    return { ...moved, windowInstanceId };
+  }
+
+  /** The window in front to the left or right side; pressed again, the next sensible width there. */
+  async snapWindow(side) {
+    const { win, view, compositor, error } = await this._windowAndView();
+    if (error) return error;
+    const now = await compositor.call("appmage/set-view-geometry", { id: Number(view.id), query: true });
+    if (!now?.workarea) return { ok: false, code: "COMPOSITOR_REFUSED", error: String(now?.error || "No work area") };
+    return this.placeWindow({ app: win.appId, windowId: win.id, slot: nextSnap(now.workarea, now, side) });
   }
 
   /**
@@ -737,8 +842,7 @@ export default class DesktopWindowService extends BaseService {
       try {
         apps = (await this.listAvailableApps()) || [];
       } catch {}
-      const owner = compositorWindows.find(win => {
-        if (source.windowInstanceId && String(win.title || "").includes(source.windowInstanceId)) return true;
+      const ofApp = win => {
         if (source.appId) {
           const winAppId = win.appId || win.app_id;
           if (winAppId === source.appId) return true;
@@ -749,7 +853,11 @@ export default class DesktopWindowService extends BaseService {
           }
         }
         return false;
-      }) || (source.appId ? compositorWindows.find(win => win.active) : null);
+      };
+      // An app can have several windows: the very one that asked, then the app's active one, then any of it.
+      const owner = compositorWindows.find(win => source.windowInstanceId && String(win.title || "").includes(source.windowInstanceId))
+        || compositorWindows.find(win => win.active && ofApp(win)) || compositorWindows.find(ofApp)
+        || (source.appId ? compositorWindows.find(win => win.active) : null);
 
       if (owner) {
         found.output = owner.output || null;
@@ -761,6 +869,7 @@ export default class DesktopWindowService extends BaseService {
     }
     const windows = await this.listCompositorWindows();
     const owner = windows.find(win => source.windowInstanceId && (win.windowInstanceId === source.windowInstanceId || String(win.title || "").includes(source.windowInstanceId)))
+      || windows.find(win => win.active && source.appId && win.appId === source.appId)
       || windows.find(win => source.appId && win.appId === source.appId)
       || windows.find(win => win.active);
     if (!owner) throw new Error("TRANSIENT_SOURCE_WINDOW_NOT_FOUND");
@@ -768,20 +877,23 @@ export default class DesktopWindowService extends BaseService {
   }
 
   /** The monitor an overlay opens on (TransientPlace); null leaves it where it is. */
-  async overlayPlace(source = {}, windowOutput = null) {
+  async overlayPlace(source = {}, windowOutput = null, component = null) {
     const compositor = await Promise.resolve(this.appServer?.getService?.("AppMageCompositorService")).catch(() => null);
-    return transientPlace({ source, windowOutput, compositor });
+    return transientPlace({ source, windowOutput, compositor, component });
   }
 
-  async openTransientSurface(request = {}, { requester = null } = {}) {
+  async openTransientSurface(request = {}, { requester = null, socketId = null } = {}) {
     const allowedComponents = new Set([
       "launcher", "quick", "calendar", "context_menu", "tasks", "cloudsync", "systemmonitor", "screenshot",
       "keyring_prompt", "workspaces", "app_shell_menu", "browser_panel", "resource_picker", "dialog", "agent", "window_preview",
+      "displays", // Super+P
       "shortcuts", // TASK-661: the Super+/ keyboard shortcut sheet
       // The capture countdown, recording frame and after-capture thumbnail (lane "ambient": a dock hover card does not replace it)
       "capture_card", "quick_look"
     ]);
     if (!allowedComponents.has(request.component)) throw new Error("TRANSIENT_COMPONENT_NOT_REGISTERED");
+    // The camera's picture is opened by the Screenshot tool itself, which lives in the overlay's own page; by nobody else.
+    if (request.component === "capture_card" && request.props?.camera && !(socketId && socketId === this.transientHostSocketId)) throw Object.assign(new Error("Only Screenshot shows the camera in a recording"), { code: "CAMERA_NOT_ALLOWED" });
     if (await this.isSessionLocked()) throw sessionLockedError();
     const ensureDeadline = () => {
       if (request.notAfter !== undefined && (!Number.isFinite(request.notAfter) || request.notAfter <= Date.now())) throw Object.assign(new Error("Popup preparation deadline elapsed"), { code: "COMMAND_TIMEOUT" });
@@ -805,6 +917,11 @@ export default class DesktopWindowService extends BaseService {
     // available above the Layer::Top app-dialog host. App modality must not
     // disable Launcher, Quick Settings, context menus or accessibility UI.
     const requestId = request.requestId || crypto.randomUUID();
+    if (socketId && request.lane === "modal") {
+      this._uiControllers = await this.appServer.getService("UiControllerService").catch(() => null);
+      this._residents = (await this.appServer.getService("DesktopAppRegistryService").catch(() => null))?.residentWindows?.();
+    }
+    const askerPage = socketId && request.lane === "modal" ? this.transientAskers.page(socketId) : null;
     const active = this.activeTransientByLane.get(lane);
     const isSameSource = active && (
       (!request.source?.appId || active.source?.appId === request.source.appId) &&
@@ -831,7 +948,7 @@ export default class DesktopWindowService extends BaseService {
     const resolvedAnchor = request.placement === "center"
       ? await this.resolveTransientAnchor(request.source, request.anchor, found).catch(() => ({ x: 0, y: 0, width: 0, height: 0 }))
       : await this.resolveTransientAnchor(request.source, request.anchor, found);
-    const place = await this.overlayPlace(request.source, found.output);
+    const place = await this.overlayPlace(request.source, found.output, request.component);
     const openedAt = Date.now();
     const deadlineMs = Number(request.deadlineMs);
     if (requester) (this.transientRequesters ||= new Map()).set(requestId, requester);
@@ -853,6 +970,7 @@ export default class DesktopWindowService extends BaseService {
     if (lane === "modal" && previous) {
       if (this.transientModalQueue.length >= 32) throw new Error("TRANSIENT_MODAL_QUEUE_FULL");
       this.transientModalQueue.push(record);
+      this.transientAskers.watch(requestId, socketId, askerPage);
       return { success:true, requestId, generation, lane, queued:true };
     }
     const target = this.transientTarget(targetRole) || await this.awaitTransientTarget(targetRole);
@@ -867,6 +985,7 @@ export default class DesktopWindowService extends BaseService {
     if (previous) target.emit("transient-surface-close", { requestId: previous.requestId, generation: previous.generation, reason: "replaced" });
     this.activeTransientByLane.set(lane, record);
     this._armTransientExpiry(record);
+    this.transientAskers.watch(requestId, socketId, askerPage);
     target.emit("transient-surface-open", record);
     this.appServer?.io?.emit("transient-surface-open", record);
     this._noteTransient("open", record);
@@ -932,26 +1051,27 @@ export default class DesktopWindowService extends BaseService {
     timer.unref?.();
   }
 
+  /** Who asked for the open surfaces, and whether they are still there (desktop/TransientAskers.js). */
+  get transientAskers() {
+    return (this._transientAskers ||= new TransientAskers({
+      sockets: () => this.appServer?.io?.sockets?.sockets,
+      clients: () => this._uiControllers?.clients,
+      isHidden: (id) => [...(this._residents?.windows?.values() || [])].some((window) => window.windowInstanceId === id),
+      gone: (requestId) => {
+        const entry = [...this.activeTransientByLane.values(), ...(this.transientModalQueue || [])].find((item) => item.requestId === requestId);
+        if (entry) this.closeTransientSurface({ requestId, generation: entry.generation, reason: "source-destroyed" }).catch(() => {});
+      }
+    }));
+  }
+
+  /** Takes away what a closed window asked, also what still waits behind another question, and what is past its deadline. */
   async reconcileTransientSources(windows = []) {
-    const now = Date.now();
-    const closes = [];
-    for (const entry of this.activeTransientByLane.values()) {
-      const sourceWindow = entry.source?.windowInstanceId;
-      // singleton-* IDs are synthetic identifiers constructed by OsAppShellBase.openMenu()
-      // when no real windowInstanceId is present in the URL (singleton apps only ever have
-      // one window, so there is nothing to track). By design, setWindowTitle() strips the
-      // "singleton-" prefix from the native Wayfire title, so these IDs never appear in the
-      // compositor window list — skipping the check here prevents the menu from being
-      // force-closed immediately after opening on Settings, Calculator, etc.
-      const isSyntheticSingleton = sourceWindow && sourceWindow.startsWith("singleton-");
-      const sourceGone = sourceWindow && !isSyntheticSingleton && !windows.some(win => win.windowInstanceId === sourceWindow);
-      const expired = Number.isFinite(entry.expiresAt) && now >= entry.expiresAt;
-      if (sourceGone || expired) {
-        closes.push(this.closeTransientSurface({
-          requestId: entry.requestId,
-          generation: entry.generation,
-          reason: sourceGone ? "source-destroyed" : "timeout"
-        }));
+    const now = Date.now(), gone = this.transientAskers.windows(windows), closes = [];
+    // The waiting ones first, or one of them would come up only to go again.
+    for (const entry of [...(this.transientModalQueue || []), ...this.activeTransientByLane.values()]) {
+      const sourceGone = gone(entry);
+      if (sourceGone || (Number.isFinite(entry.expiresAt) && now >= entry.expiresAt)) {
+        closes.push(this.closeTransientSurface({ requestId: entry.requestId, generation: entry.generation, reason: sourceGone ? "source-destroyed" : "timeout" }));
       }
     }
     await Promise.all(closes);
@@ -960,6 +1080,7 @@ export default class DesktopWindowService extends BaseService {
   async updateTransientSurface({ requestId, generation, patch = {} }) {
     const entry = [...this.activeTransientByLane.values()].find(item => item.requestId === requestId);
     if (!entry || entry.generation !== generation) return { success: false, stale: true };
+    if (entry.component === "capture_card" && patch.props?.camera) throw Object.assign(new Error("Only Screenshot shows the camera in a recording"), { code: "CAMERA_NOT_ALLOWED" });
     const next = { ...entry, props: { ...(entry.props || {}), ...(patch.props || {}) } };
     this.activeTransientByLane.set(entry.lane, next);
     this.transientTarget(entry.targetRole)?.emit("transient-surface-update", { requestId, generation, patch });
@@ -1063,11 +1184,17 @@ export default class DesktopWindowService extends BaseService {
     this.transientResultWaiters?.delete(requestId);
   }
 
+  get chosenFiles() { return this.config?.chosenFiles || chosenFiles; }
+
   async triggerTransientAction({ requestId, generation, action, payload = null }) {
     const entry = [...this.activeTransientByLane.values()].find(item => item.requestId === requestId);
     if (!entry || entry.generation !== generation) return { success: false, stale: true };
     this.activeTransientByLane.delete(entry.lane);
     const result = { requestId, generation, reason: "action", action, payload };
+    // The person's finished choice in the save window (after "Replace it?"), noted for the app that opened the window.
+    if (entry.component === "resource_picker" && entry.props?.mode === "save-file" && action === "confirm") {
+      await this.chosenFiles.note(this.transientRequesters?.get(requestId)?.appId, payload?.path).catch((error) => this.log.warn("The chosen file could not be noted", { code: error?.code }));
+    }
     this.emitTransientResult(result);
     this.transientTarget(entry.targetRole)?.emit("transient-surface-close", result);
     if (entry.lane === "modal") void this.activateNextModal();
@@ -1115,6 +1242,7 @@ export default class DesktopWindowService extends BaseService {
       sequence: Number.isSafeInteger(win.sequence) ? win.sequence : null,
       appId: app?.id || win.app_id || win.id,
       nativeAppId: win.app_id || null,
+      shellAppId: shellAppId(win),
       title: displayTitle,
       windowInstanceId: windowInstanceId,
       icon: app?.icon || win.app_id || "window",
@@ -1134,9 +1262,10 @@ export default class DesktopWindowService extends BaseService {
 
   findAppForCompositorWindow(win, apps) {
     // 1. Check our cached mapping first
-    if (this.appHostWindowMap.has(win.id)) {
-      const cachedAppId = this.appHostWindowMap.get(win.id);
-      const exact = apps.find(app => app.id === cachedAppId);
+    const incarnation = win.incarnation || null;
+    const cached = this.appHostWindowMap.get(win.id);
+    if (cached && cached.incarnation === incarnation) {
+      const exact = apps.find(app => app.id === cached.appId);
       if (exact) return exact;
     }
 
@@ -1152,7 +1281,7 @@ export default class DesktopWindowService extends BaseService {
         if (targetAppId) {
           const exact = apps.find(app => String(app.id).toLowerCase() === targetAppId.toLowerCase());
           if (exact) {
-            this.appHostWindowMap.set(win.id, exact.id);
+            this.appHostWindowMap.set(win.id, { appId: exact.id, incarnation });
             return exact;
           }
         }
@@ -1166,7 +1295,7 @@ export default class DesktopWindowService extends BaseService {
           return id === titleNormalized || name === titleNormalized || String(app.id).toLowerCase().endsWith(`.${titleNormalized}`);
         });
         if (matchByNameOrId) {
-          this.appHostWindowMap.set(win.id, matchByNameOrId.id);
+          this.appHostWindowMap.set(win.id, { appId: matchByNameOrId.id, incarnation });
           return matchByNameOrId;
         }
       }
@@ -1252,7 +1381,8 @@ export default class DesktopWindowService extends BaseService {
     let number = Number.isInteger(workspace) ? workspace : null;
     if (number === null) {
       const compositor = await this.appServer.getService("AppMageCompositorService").catch(() => null);
-      const target = compositor?.currentTarget?.() || (await compositor?.refresh?.().catch(() => null), compositor?.currentTarget?.());
+      const shown = () => compositor?.currentTarget?.(workspaceOutput(compositor.state) || null);
+      const target = shown() || (await compositor?.refresh?.().catch(() => null), shown());
       number = workspaceNumber(target);
     }
     return pinScope({ isolate: true, workspace: number });

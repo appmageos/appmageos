@@ -3,7 +3,7 @@ title: Assistant workflows and safety
 description: Exact threads, explicit tool decisions and independent runtime verification.
 guide: user
 version: 0.3.0
-last_updated: 2026-12-08
+last_updated: 2026-12-25
 maturity: preview
 ---
 
@@ -27,6 +27,45 @@ it said next, and so on. A message you send while it works appears inside the
 reply where it landed ("You, while it worked"), and the steps after it start a new
 group. The same layout comes back after a reload, an approval pause, an error or
 reopening the window.
+
+When the list, a conversation, its older messages or a search can't be loaded, the
+window says so in that place and offers Try again (the app's `agent.reload` command).
+It never shows an empty list or a new chat instead: what is stored is still there.
+It also tries again by itself when the window is shown and when the connection returns.
+
+Retry (under a reply that failed) and Regenerate answer the same question again in its
+place: the question is never added a second time. What you added while the first attempt
+ran becomes part of it. If there is no new answer, the earlier one stays and the window
+says why. Retry of a message that did get its answer shows that answer. Nothing is
+replaced once the conversation has gone on. Steps the first attempt already did, such as
+a file it wrote, are not undone, also when it broke off with an error: the message that says
+so lists them. The Assistant is told about them, and if it wants to do the same changing step
+once more, it asks you first, whatever the conversation's profile allows.
+
+You can open another conversation or start a new chat while the Assistant works. The reply
+goes on in its own conversation, a dot in the list shows which one is at work, and an
+approval it needs waits there.
+
+The conversation list works with the keyboard: Tab reaches it at the open conversation, the
+arrow keys, Home and End move in it, Enter opens, and Shift+F10 or the menu key opens a
+conversation's menu. Search results work the same way.
+
+## Write a message, attach files
+
+What you write stays in the conversation you wrote it in, with its attached files. It is
+stored about a second after you stop typing, so it is still there after opening another
+conversation, closing the window, a crash or a restart. The list marks such a conversation
+with **Draft**, also a new chat you never sent anything in, and the Assistant opens on it
+the next time. If it can't be stored (a full disk), the message box says so and keeps
+trying, and closing the window asks first. A message that never reached the Assistant is
+back in the message box when you open the conversation again; one that did reach it isn't.
+A password you state in a message is stored masked, here as in the conversation.
+What isn't sent stays on this computer: a paired phone sees only that there is a draft.
+
+Attach files with the paperclip, by dropping them from Files or the desktop, or by pasting
+a copied picture or copied files. Each is shown by its name above the message, with a
+button to take it out; in the conversation it opens the file. The Assistant reads the file
+where it is.
 
 ## Switch model and thinking level
 
@@ -70,6 +109,10 @@ sees that it was interrupted. Stop ends the reply and drops anything queued on
 the thread. Messages from triggers, background jobs and other sources queue
 behind yours and run one at a time per thread.
 
+**Read aloud** under a reply speaks it with the voice chosen in Settings. The button is
+**Stop reading aloud** while it speaks; you can also ask the Assistant to read its last reply aloud (`agent.read-aloud.start`) or to stop. If a reply can't be read aloud, or the Assistant can't be
+stopped, the window says so.
+
 ## The Assistant orb
 
 The Assistant lives in the panel as a small **orb**. When you talk to it, a dark
@@ -101,13 +144,22 @@ app it floats on its own near the edge.
   conversation at the same time.
 - **Buttons** (point at the pill, or tap it on a touch screen): microphone on/off,
   type instead (the microphone pauses while you type), open the full Assistant, and
-  end voice (while it speaks: interrupt). **Escape** closes the pill.
+  end voice (while it speaks: interrupt). **Escape** closes the pill. If the computer's
+  own microphone is off, the pill says "Microphone off", and its button switches it on
+  again. "Sound is off" means that you can only read the answers; it still hears you.
 - **It talks like a call:** short spoken answers. Lists, tables, links, files and code
   appear in the pill instead of being read out. Longer things open in their app.
 - **Approvals** appear in the pill with Approve and Deny. You approve on screen,
-  never by voice. Passwords and administrator requests open the full window.
+  never by voice. Passwords and administrator requests open the full window. When your
+  answer couldn't be delivered, the pill says so and the request comes back.
+- **When something doesn't work,** the pill says so: voice that didn't start, a typed
+  message that didn't go, or a microphone that couldn't be muted (it is then shown as on).
 - **Ending:** say goodbye and the Assistant answers, then hangs up by itself; or click
   the orb or end. The pill goes back into the orb a moment later.
+- **Locked screen:** the Assistant doesn't listen while the screen is locked. Locking ends
+  the conversation; what you already asked for is finished, and questions wait until you
+  unlock. While you talk, the screen doesn't lock by itself. A conversation from your
+  paired phone goes on.
 
 The Assistant window itself is always the full chat window; it has no mini window.
 Its two buttons next to the message box stay in the window:
@@ -116,6 +168,9 @@ Its two buttons next to the message box stay in the window:
 | --- | --- |
 | Voice conversation (sound wave, Ctrl+Shift+V) | a voice conversation in the conversation open in the window, shown right there; press it again to end it |
 | Microphone ("Voice input") | dictation: what you say is typed into the message box for you to send |
+
+When voice can't work yet, both buttons are dimmed but can still be pressed: the window says
+what voice needs and offers it, for example signing in to the AppMage Account.
 
 ## Mini window
 
@@ -157,6 +212,7 @@ With **Settings > Assistant > Wake-Word Detection** on, say:
 - "Hey Spark" works only while the avatar is on and its wake route ("Wake the Avatar")
   is enabled; until then it isn't listened for.
 - Listening runs on this computer; no audio leaves it until a phrase is heard.
+- While the screen is locked, wake words are not listened for.
 - If you had kept the old default avatar phrase "Hey Avatar", it becomes "Hey Spark".
 
 ## Wake-ups and monitors
@@ -174,6 +230,12 @@ monitor runs inside the conversation's sandbox, wakes it at most once a minute b
 default (later matches are grouped), and stops after a day unless set otherwise. See
 or cancel them with `os-cfg agent triggers list` and `os-cfg agent triggers cancel
 <id>`.
+
+A wake-up runs in the conversation that made it, or in a new one that has the same
+permissions but always asks you (never Auto). It can't be set for another conversation; one
+saved for another conversation in an earlier version runs in a new one. When you
+delete a conversation, the wake-ups you asked for in it or in its sub-agents go on in new
+conversations; those the Assistant set for its own work end.
 
 A wake-up appears in the conversation as a dashed marker ("Woke up", what
 matched, the instruction, the time), not as a message from you. A conversation a
@@ -197,7 +259,8 @@ arrives.
 - **Approvals:** its approval requests appear in that conversation's sub-agent panel,
   and as a desktop notification, labelled with the sub-agent's name.
 - **The panel:** above the messages, it shows each sub-agent's status, model and
-  progress, with Stop, Resume and Close.
+  progress, with Stop, Resume and Close. When the list can't be read again, the panel keeps
+  what it showed, so a waiting request doesn't disappear.
 - **Talking to it:** ask "what are you working on?", "stop that" or "change it to …".
 - **From a terminal:** `os-cfg agent subagents list` and `os-cfg agent subagents
   stop|resume|close <id>`.
@@ -259,8 +322,8 @@ work the same way.
   request shows **Allowed; needs your password**. You are never asked twice. The
   exception is a root command whose description could not be checked: its card comes first.
 - After you enter it, further administrator work that your permission profile
-  allows (or the reviewer approves) runs for 5 minutes without asking again, like
-  `sudo`. The password covers only the kind of operation it was given for. Turn on
+  allows (or the reviewer approves) runs for 5 minutes without asking again, in
+  this conversation. The password covers only the kind of operation it was given for. Turn on
   Settings > Assistant > **Ask for the password for every administrator command**
   to be asked each time.
 - In a permission profile, give a command rule the scope **As administrator**
@@ -284,6 +347,9 @@ refer back to it.
 
 - The index is built on this device. Deleting a conversation removes it from
   memory.
+- From your voice calls it keeps short summaries and a few lasting facts for the
+  next call. They belong to the **Voice** conversation: deleting or clearing it
+  deletes them too, and the question says so.
 - To keep one conversation out, open its ⋮ menu and choose **Don't remember**.
 - Turn memory off in Settings > Assistant > **Remember across conversations**. A
   permission profile can also turn it on or off for its conversations.
@@ -368,6 +434,9 @@ work, such as "from now on"), or until a time you named ("for the next two
 hours"). The card says which. Reading password and key folders, such as
 `~/.ssh`, `~/.gnupg` or `~/.config/gh`, always asks you, even in Auto.
 
+When your answer to a request couldn't be delivered, the window says so and the card comes
+back, so you can answer again.
+
 Inspect the exact proposal, arguments and approval identity before resolving it.
 Human approval is a decision, not an implicit automation step. Discovering the
 RPC does not authorize a tool, persistent permission rule, filesystem write or
@@ -377,6 +446,14 @@ external communication. Verify the same proposal's resulting turn/tool state.
 
 A **permission profile** says what the Assistant may do without asking. Each
 conversation has its own copy, shown in the header next to its run mode.
+
+You can also ask the Assistant to switch a conversation's run mode or profile. A
+card in the Assistant's window then says which conversation it is and what you
+would no longer be asked about. You answer it there each time, not by voice, on
+your phone or in a notification. In Locked mode the Assistant can't ask for it;
+switch back yourself. When Claude Code or Codex works as the Assistant, it can't
+do this or anything else that needs your yes each time, such as installing from
+the store or erasing a drive. Do it yourself, or use the built-in Assistant.
 
 The profile has rules, written as patterns, that **allow**, **ask** or **deny**.
 They cover commands (`git status*`), files you read or write (`~/Projects/**`), OS
@@ -428,7 +505,7 @@ Built-in profiles:
 | --- | --- |
 | **Default** | Looking at things, and read-only commands such as `ls`, `df` and `git status`. Changes ask. |
 | **Read-only** | The same reads. Every change, send or delete is refused. |
-| **Developer** | Default, plus builds, tests (`npm test`, `cargo build`, `just`) and edits in `~/Projects`. |
+| **Developer** | Default, plus builds, tests (`npm test`, `cargo build`, `just`) and new files in `~/Projects`. Changing files that are already there asks once per task and folder. |
 
 Make your own in **Settings → AI Agent → Permissions**: **Duplicate** a profile,
 then edit its rules, and **Use for new conversations** to make it the default.
@@ -449,7 +526,9 @@ The **run mode** is chosen per conversation in the header:
   denied, so the run carries on. Sending something runs without asking only when your own
   message said what to send and to whom. After 3 blocked actions in a row (or 20
   in a conversation), Auto pauses and asks you again; choose Auto to resume. Pick
-  the reviewer model under **Settings → AI Agent → Permissions**.
+  the reviewer model under **Settings → AI Agent → Permissions**. With **Same as the
+  conversation's model**, the model of each conversation reviews; choose one to have the same
+  reviewer whatever model a conversation uses.
 - **Locked**: only what the profile allows runs. The rest is refused without
   asking, which suits unattended runs.
 
@@ -476,6 +555,13 @@ shows on the conversation and as a desktop notification with **Approve** and
 voice conversation, the Assistant tells you the request is on your screen; it never
 takes a spoken "yes" as approval. A request still waiting when the Assistant restarts
 is closed without running anything.
+
+**Where it reaches you.** Questions and finished answers come to where you are. What you asked for on your
+phone comes back to that phone first, and to the computer if you don't react. What you started at the computer
+shows there; when you lock it or walk away, what is still open goes to your phone at once. Nothing is announced
+while you look at the conversation, here or on the phone. A request that only the computer may take, such as one
+for an administrator, stays there. You choose the order in Settings › Assistant, or ask "how will you reach me
+when I'm away?".
 
 **Countdowns in auto mode.** In auto mode every request shows a countdown. If you
 don't answer in time, the action is not done (never approved), and the Assistant
@@ -511,15 +597,38 @@ From a terminal, the same controls are available:
 - `os-cfg agent profiles list|show|duplicate|save|remove|set-default`
 - `os-cfg agent thread show|set-profile|set-mode`
 
+What lets the Assistant do more without asking is your own choice in a window: Settings, the conversation or the Assistant's card. From a terminal
+you can look, copy a profile and set a conversation to `locked`; the other changes are refused there. The same holds for the
+reviewer model, the review of what the Assistant builds and the password for every administrator command: a program can make
+them stricter, never looser. `os-cfg accounts provision` saves the rest of its plan and names what it left to you.
+
 ## Manage threads and presentation
 
 Each conversation in the list shows its title, how long ago it changed and unread
 replies. The title bar names the open conversation ("New chat" until it is saved).
 
-**Clear conversation** asks first: it deletes the messages of the open conversation for good.
+A conversation's menu renames it, pins, stars or archives it, or deletes it. You can also ask
+for it: "rename this conversation", "pin this conversation", "archive this conversation" or "go back to our
+chat about the holiday". The Assistant changes only a conversation that is in the list
+(`agent.thread.rename`, `agent.thread.mark`, `agent.thread.open`). Deleting and clearing are
+yours alone: the Assistant has no command for them.
 
-List history/metadata/status before rename, flag, clear or delete, and read back
-the exact record afterward. Destructive history operations require authorization.
+**Clear conversation** asks first: it deletes the messages of the open conversation for good.
+When the Assistant still works in a conversation that you clear or delete, it stops first, and what
+waited there doesn't run. If it can't be stopped within ten seconds, nothing is deleted and the window says so.
+
+A deleted conversation stays deleted. A voice call in it ends, also one on your phone. A background task
+stops: a step already under way may finish, no other one starts, and its result is dropped. Other open windows close it, its waiting notifications go, and
+the list of approval requests keeps only that something was answered, not what it was. A wake-up that you asked
+for goes on in a new conversation with its own name, permission profile, mode and refusals; one the Assistant had set for its own work there ends.
+What you allowed only in the deleted conversation doesn't go along, so the automation may ask once more. If its permissions
+can't be copied, it is paused and a notification says so.
+Deleting or clearing a conversation also ends what you allowed for a while or for the rest of it, such as **Allow for 15 minutes**.
+Clearing during a voice call doesn't end the call: what you say afterwards is stored, what was cleared doesn't come back.
+Deleting or clearing the **Voice** conversation also deletes what the Assistant remembers from your voice calls.
+
+List history/metadata/status before rename or flag, and read back
+the exact record afterward.
 The sidebar's local filter command and human dropdown share one callback; this
 only changes presentation, not thread flags or messages. Pinned excludes archived
 and unpinned conversations. A provider-blocked composer remains blocked.

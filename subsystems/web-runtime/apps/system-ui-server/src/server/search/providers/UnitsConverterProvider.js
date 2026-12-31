@@ -60,10 +60,12 @@ const UNIT_CONVERSIONS = {
  */
 export class UnitsConverterProvider extends OmniSearchProvider {
   static id = "units";
+  static holds = { none: "results are worked out from the query" };
   static label = "Unit Converter";
   static icon = "bi bi-arrow-left-right";
   static priority = 12;
   static defaultEnabled = true;
+  static inMemory = true;
 
   async search(query) {
     const trimmed = query.trim().toLowerCase();

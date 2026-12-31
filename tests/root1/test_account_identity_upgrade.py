@@ -53,22 +53,22 @@ class AccountIdentityUpgradeTests(unittest.TestCase):
         job = json.loads((self.records / "storage/jobs/old.json").read_text())
         self.assertEqual(identity, job["ownerUuid"])
 
-    def test_an_account_of_an_earlier_release_leaves_the_input_group_once(self):
+    def test_an_account_of_an_earlier_release_leaves_the_groups_nobody_is_in_once(self):
         self.tool.run()
         record = self.load()
-        record["memberOf"] = ["audio", "input", "users", "wheel", "family"]
+        record["memberOf"] = ["audio", "input", "render", "users", "video", "wheel", "family"]
         record["signature"] = [{"data": upgrade.sign(upgrade.canonical(record), self.private), "key": self.public.read_text()}]
         self.identity.write_text(json.dumps(record))
         self.assertEqual({"alice": "regrouped"}, self.tool.run())
         after = self.load()
-        self.assertEqual(["audio", "users", "wheel", "family"], after["memberOf"])
+        self.assertEqual(["render", "users", "wheel", "family"], after["memberOf"])
         self.assertGreater(after["lastChangeUSec"], record["lastChangeUSec"], "homed takes the newer record into the home")
         self.assertTrue(upgrade.verify(upgrade.canonical(after), after["signature"][0]["data"], self.public))
         self.assertEqual(record["uuid"], after["uuid"])
         self.assertEqual({"alice": "unchanged"}, self.tool.run())
 
     def test_the_groups_of_0_3_0_are_signed_the_way_homed_reads_them(self):
-        # As 0.3.0 made its accounts. Signed in this order without "input", homed refused the record and the
+        # As 0.3.0 made its accounts. Signed in this order without the retired groups, homed refused the record and the
         # account came back with a new UID.
         self.tool.run()
         record = self.load()
@@ -77,7 +77,7 @@ class AccountIdentityUpgradeTests(unittest.TestCase):
         self.identity.write_text(json.dumps(record))
         self.assertEqual({"alice": "regrouped"}, self.tool.run())
         after = self.load()
-        self.assertEqual(["audio", "video", "kvm", "wheel", "render", "users", "incus-admin"], after["memberOf"])
+        self.assertEqual(["kvm", "wheel", "render", "users", "incus-admin"], after["memberOf"])
         self.assertEqual({"m": {"uid": UID}}, after["binding"])
 
     def test_second_run_changes_nothing(self):

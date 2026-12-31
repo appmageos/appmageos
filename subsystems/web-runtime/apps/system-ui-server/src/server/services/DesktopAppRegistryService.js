@@ -16,7 +16,7 @@ async function fileExistsSafe(targetPath) {
 import os from "os";
 import path from "path";
 import { execFile, spawn } from "node:child_process";
-import { execCommand } from "../helpers/desktop-exec.js";
+import { appCommand } from "../helpers/desktop-exec.js";
 import crypto from "crypto";
 import chokidar from "chokidar";
 import { ResidentWindows, DEFAULT_RESIDENT_BUDGET } from "../desktop/ResidentWindows.js";
@@ -26,10 +26,13 @@ import { forChild, usingPlaces } from "../helpers/open-places.js";
 import { alsoApproved } from "../permissions/ApprovedPlaces.js";
 import { mimeTable } from "../../client/core/FileTypes.js";
 import { loadSystemMimeDb, opensFiles, pickDefault, rankHandlers } from "../desktop/MimeHandlers.js";
+import { noAppAnswer, suggestedAppFor } from "../desktop/SuggestedApps.js";
+import { serverText } from "../desktop/serverText.js";
 import { checkScopeFields, discoverAppManifest, installedLocalOrigin, manifestScope, normalizeScope } from "../creations/AppScope.js";
 import { appTray, appWindowOptionsStore, effectiveWindowOptions } from "../desktop/AppWindowOptions.js";
 import { LaunchTickets } from "../desktop/LaunchTickets.js";
 import { addressMayCarry } from "../../client/core/LaunchParameters.js";
+import { chatFromLink, dialTargetFromLink, linkFromMail, mailFromLink } from "../../client/core/LinkTargets.js";
 import { opensOutsideTheSystem } from "../desktop/OpenableAddress.js";
 import { workspaceLaunchPlan } from "../desktop/WorkspaceLaunch.js";
 /** Launch options naming one item inside an app (OSNotificationService targets): URL and app:open-tab carry them. */
@@ -198,6 +201,7 @@ export default class DesktopAppRegistryService extends BaseService {
       let mimeList = [];
       let keywordsList = [];
       let aliasesList = [];
+      const searchWords = {};
 
       let currentSection = "";
       let actionConfigs = {}; // actionId -> { name, exec }
@@ -212,7 +216,11 @@ export default class DesktopAppRegistryService extends BaseService {
         }
 
         if (currentSection === "[Desktop Entry]") {
-          if (line.startsWith("Name=")) {
+          const translated = /^(?:Name|Keywords)\[([a-z]{2})[^\]]*\]=(.+)$/u.exec(line);
+          if (translated) {
+            // The app's name and search words in other languages: the launcher finds it by them.
+            (searchWords[translated[1]] ||= []).push(...translated[2].split(";").map(word => word.trim()).filter(Boolean));
+          } else if (line.startsWith("Name=")) {
             name = line.substring(5);
           } else if (line.startsWith("Exec=")) {
             execCmd = line.substring(5);
@@ -297,7 +305,8 @@ export default class DesktopAppRegistryService extends BaseService {
         pinned: false,
         actions,
         mimeTypes: mimeList,
-        aliases: [...new Set([...keywordsList, ...aliasesList])]
+        aliases: [...new Set([...keywordsList, ...aliasesList])],
+        ...(Object.keys(searchWords).length ? { searchWords } : {})
       };
     } catch (err) {
       this.log.error(`Error parsing desktop file ${filePath}:`, err);
@@ -370,7 +379,8 @@ export default class DesktopAppRegistryService extends BaseService {
           category: existing.category || app.category,
           actions: [...(existing.actions || []), ...(app.actions || [])],
           mimeTypes: [...new Set([...(existing.mimeTypes || []), ...(app.mimeTypes || [])])],
-          aliases: [...new Set([...(existing.aliases || []), ...(app.aliases || [])])]
+          aliases: [...new Set([...(existing.aliases || []), ...(app.aliases || [])])],
+          searchWords: { ...app.searchWords, ...existing.searchWords }
         };
       } else {
         if (!app.icon || app.icon === "app") {
@@ -475,6 +485,7 @@ export default class DesktopAppRegistryService extends BaseService {
           ].filter(Boolean))],
           pinned: false,
           aliases: managed.aliases || [],
+          searchWords: managed.searchWords || {},
           mimeTypes: managed.mimeTypes || []
         });
       }
@@ -584,8 +595,16 @@ export default class DesktopAppRegistryService extends BaseService {
     }
     
     config.hidden = Array.from(hidden);
-    await configServer.saveSettings("launcher-apps", config, sessionUser);
-    
+    // The list says it before the setting is stored: storing tells the open pages, and they read the list at once.
+    const app = this.apps?.find((one) => one.id === appId), before = app?.visible;
+    if (app) app.visible = Boolean(visible);
+    try {
+      await configServer.saveSettings("launcher-apps", config, sessionUser);
+    } catch (error) {
+      if (app) app.visible = before;
+      throw error;
+    }
+
     await this.refresh();
     return { success: true, appId, visible };
   }
@@ -808,6 +827,46 @@ export default class DesktopAppRegistryService extends BaseService {
     }
   }
 
+  /**
+   * For an app in a process of its own, which knows nothing of one already running: true when its window is open (it is
+   * brought forward) or just starting. False: the caller starts it, and until its window shows a second launch is the same one.
+   */
+  async ownProcessRuns(app) {
+    const starting = (this.startingWindows ??= new Set());
+    if (starting.has(app.id)) return true;
+    const windows = await this.appServer.getService("DesktopWindowService").catch(() => null);
+    if (windows?.listCompositorWindows && await this.raiseOpenWindow(app, windows)) return true;
+    if (starting.has(app.id)) return true; // launched meanwhile
+    starting.add(app.id);
+    void Promise.resolve().then(() => windows.waitForApplicationWindow([app.id])).catch(() => {}).finally(() => starting.delete(app.id));
+    return false;
+  }
+
+  /** True once the app's open window is in front, false when it has none. A window that can't be raised is an error, not a success. */
+  async raiseOpenWindow(app, windows) {
+    const find = async () => (await windows.listCompositorWindows()).find((win) => win.appId === app.id || win.nativeAppId === app.id);
+    const open = await find();
+    if (!open) return false;
+    let problem = "the compositor did not find it";
+    try {
+      const compositor = await this.appServer.getService("AppMageCompositorService");
+      // The compositor's own number; `compositorId` is the window bridge's name for the window and means nothing to it.
+      const answer = await compositor.call("appmage/focus-view", Number.isInteger(open.viewId) ? { id: open.viewId } : { appId: app.id });
+      if (answer?.focused === true) return true;
+      if (answer?.error) problem = answer.error;
+    } catch (error) { problem = error.message; }
+    const still = await find();
+    if (!still) return false; // closed meanwhile
+    try {
+      await windows.performWindowAction({ id: String(still.compositorId || still.id), action: "activate", ...(still.nativeIncarnation ? { expectedIncarnation: still.nativeIncarnation } : {}) });
+      return true;
+    } catch (error) {
+      this.log.error(`The open window of ${app.id} could not be brought forward`, { focus: problem, activate: error.message });
+      const t = await serverText(this.appServer);
+      throw Object.assign(new Error(t("{app} is open, but its window could not be brought forward. Close it from the dock, then open it again.", { app: t(app.name || app.id) })), { code: "WINDOW_NOT_RAISED" });
+    }
+  }
+
   /** Brings a single-window app's window to the current workspace, without switching. */
   async moveWindowHere(app, { viewId, x, y }) {
     try {
@@ -833,6 +892,8 @@ export default class DesktopAppRegistryService extends BaseService {
     // Settings on its last page ("Open Wi-Fi settings").
     const settingsPage = id === "org.appmage.Settings" && !options.tab && /^settings:\/\/([a-z0-9-]+)\/?$/iu.exec(String(options.url || ""));
     if (settingsPage) options = { ...options, tab: settingsPage[1].toLowerCase(), url: null };
+    // Settings' Help page is the app Help since 0.4: links and saved tasks that name the page open the app.
+    if (id === "org.appmage.Settings" && options.tab === "help") return this.launchApp("org.appmage.Help", { ...options, tab: "org.appmage.Settings", elevated: false, elevationToken: null });
     const profile = options.browserProfileId;
     if (profile !== undefined) {
       if (id !== BROWSER_APP_ID || typeof profile !== "string" ||
@@ -912,7 +973,7 @@ export default class DesktopAppRegistryService extends BaseService {
     }
 
     if (app.launchMode === "native") {
-      const command = execCommand(app.rawCommand || app.command, options.filePath || null);
+      const command = await appCommand(this.appServer, app, app.rawCommand || app.command, options.filePath || options.url || null);
       const result = await this.processService.launchUserCommand(command, elevation ? { secretEnv: { APPMAGE_ELEVATION_TOKEN: options.elevationToken } } : {});
       if (!result.success) this.log.error(`Failed to start ${app.id}:`, result.error);
       this.launchedNativeApps.set(app.id, app);
@@ -974,6 +1035,8 @@ export default class DesktopAppRegistryService extends BaseService {
       if (options.tab) target.tab = String(options.tab);
       if (options.filePath) target.file = String(options.filePath);
       if (app.contextKey && app.contextKey !== "filePath" && app.id !== BROWSER_APP_ID && typeof contextValue === "string") target[app.contextKey] ??= contextValue;
+      if (options.mail) target.mail = options.mail;
+      if (options.chat) target.chat = options.chat;
       if (Object.entries(target).every(([name, value]) => addressMayCarry(name, value))) {
         for (const [name, value] of Object.entries(target)) routeUrl.searchParams.set(name, value);
       } else {
@@ -1099,7 +1162,7 @@ export default class DesktopAppRegistryService extends BaseService {
           // genuinely fresh window the component's own startup already
           // handles its initial file/tab from the URL, and every listener
           // dedups by path/tab so a redundant delivery is a harmless no-op.
-          if (contextValue !== undefined || options.tab || options.filePath || options.url || options.contactId || options.to || ITEM_TARGET_KEYS.some((key) => options[key])) {
+          if (contextValue !== undefined || options.tab || options.filePath || options.url || options.contactId || options.to || options.mail || options.chat || ITEM_TARGET_KEYS.some((key) => options[key])) {
             // The launch options, minus what is the caller's own (its identity and any elevation
             // token: this goes to every page), and the window it is for last -- a caller's empty
             // windowInstanceId used to overwrite it, so windows that match on it (Browser)
@@ -1131,6 +1194,10 @@ export default class DesktopAppRegistryService extends BaseService {
         };
       }
 
+      // The Installer has one window, also when a new one is asked for: two could both start an installation.
+      const single = !elevation && (reuseWindow || app.launchPolicy === "singleton");
+      if (single && await this.ownProcessRuns(app)) return { success: true, mode: "native", elevated: false, reused: true, windowInstanceId };
+
       // Elevated windows remain process-isolated so their short-lived token is
       // never injected into the ordinary desktop shell. --client-decorated
       // tells GTK to draw no native titlebar at all: the page draws the same
@@ -1142,7 +1209,10 @@ export default class DesktopAppRegistryService extends BaseService {
       // bar and took a GTK header bar instead.
       const command = ["/usr/bin/shell", "--app-mode", "--client-decorated", "--app-id", app.id, "--window-instance", String(windowInstanceId), "--app-url", routeUrl.toString()];
       const result = await this.processService.launchUserCommand(command);
-      if (!result.success) this.log.error(`Failed to run shell app window ${app.id}:`, result.error);
+      if (!result.success) {
+        if (single) this.startingWindows.delete(app.id);
+        this.log.error(`Failed to run shell app window ${app.id}:`, result.error);
+      }
       this.launchedNativeApps.set(app.id, { ...app, command: "/usr/bin/shell" });
       return { success: true, mode: "native", elevated: Boolean(elevation), windowInstanceId };
     }
@@ -1393,12 +1463,15 @@ export default class DesktopAppRegistryService extends BaseService {
 
     // 1-2. The person's saved choice for the type (or a parent type), else the best app that opens it
     // (its own type or a parent: text/x-log opens in the Text Editor through text/plain).
-    let appId = (await this.fileHandlers(mimeType)).defaultAppId;
+    const handlers = await this.fileHandlers(mimeType);
+    let appId = handlers.defaultAppId;
 
     // 3. Fall back to system defaults via xdg-mime query
     if (!appId) {
       try {
         appId = await this.queryXdgMimeDefault(mimeType);
+        // An old choice for an app that says itself that it doesn't open this type: as if there was none.
+        if (handlers.otherApps.some((app) => app.id === appId)) appId = null;
       } catch (err) {
         // ignore
       }
@@ -1416,7 +1489,8 @@ export default class DesktopAppRegistryService extends BaseService {
     // 5. Fallback: Open With application
     try {
       this.log.info(`No default app or launch failed. Launching Open With for ${targetPath}`);
-      return await this.launchApp("org.appmage.OpenWith", { ...options, filePath: targetPath });
+      const chooser = await this.launchApp("org.appmage.OpenWith", { ...options, filePath: targetPath });
+      return !appId && handlers.suggestedApp ? { ...chooser, ...noAppAnswer(handlers.suggestedApp) } : chooser;
     } catch (err) {
       this.log.error(`Failed to launch Open With for ${targetPath}: ${err.message}. Falling back to xdg-open.`);
     }
@@ -1442,7 +1516,9 @@ export default class DesktopAppRegistryService extends BaseService {
 
     const scheme = parsedUrl.protocol.replace(/:$/, "").toLowerCase();
     const mimeType = `x-scheme-handler/${scheme}`;
-    this.log.info(`DesktopAppRegistryService: opening an address with ${mimeType}`);
+    // The scheme only: a mail link carries addresses and text.
+    this.log.info(`Opening a ${scheme} address`);
+    if (!["http", "https", "file"].includes(scheme)) return this.openAppLink(parsedUrl.href, scheme, options);
 
     // 1. Check user configured default associations (desktop.associations)
     let appId = null;
@@ -1505,6 +1581,33 @@ export default class DesktopAppRegistryService extends BaseService {
     return { success: xdgRes.success, mode: "xdg-open", error: xdgRes.error };
   }
 
+  /**
+   * A link that is not a web page (mailto:, tel:, another app's own scheme) opens in the app for that
+   * scheme: the person's saved choice, else the app that declares it. Never in the Browser, which can
+   * only show an error for it (CON-6, BRW-3). A link never sends or dials: it fills in what the
+   * person then sends or dials (client/core/LinkTargets.js).
+   */
+  async openAppLink(url, scheme, options = {}) {
+    let delivered = { url };
+    if (scheme === "mailto") {
+      const mail = mailFromLink(url);
+      delivered = { url: linkFromMail(mail), mail: { ...mail, linkId: crypto.randomUUID() } };
+    } else if (["tel", "sip", "sips"].includes(scheme)) {
+      const target = dialTargetFromLink(url);
+      if (!target) throw Object.assign(new Error("This link has no phone number that can be called"), { code: "INVALID_INPUT" });
+      delivered = { url: target.startsWith("sip:") ? target : `tel:${target}` };
+    }
+    const mimeType = `x-scheme-handler/${scheme}`;
+    const appId = (await this.fileHandlers(mimeType)).defaultAppId || await this.queryXdgMimeDefault(mimeType).catch(() => null);
+    if (!appId) throw Object.assign(new Error("No app on this computer opens this kind of link"), { code: "NO_LINK_HANDLER" });
+    if (appId === "org.appmage.Chat") {
+      const chat = scheme === "whatsapp" ? chatFromLink(url) : null;
+      if (!chat) throw Object.assign(new Error("Chat can't open this kind of link"), { code: "INVALID_INPUT" });
+      delivered = { chat: { ...chat, linkId: crypto.randomUUID() } };
+    }
+    return this.launchApp(appId, { ...options, ...delivered });
+  }
+
   queryXdgMimeDefault(mimeType) {
     return new Promise((resolve, reject) => {
       execFile("xdg-mime", ["query", "default", mimeType], { env: childEnvironment() }, (err, stdout) => {
@@ -1517,7 +1620,8 @@ export default class DesktopAppRegistryService extends BaseService {
     });
   }
 
-  async getAssociationsForFile(filePath) {
+  /** `exceptAppId`: the app that asks for others, because it can't show this file or would damage it. */
+  async getAssociationsForFile(filePath, { exceptAppId = null } = {}) {
     const fileManager = await this.appServer.getService("FileManagerService");
     const resolvedPath = this.resolveFilePath(filePath);
     const archiveInfo = await fileManager.findArchiveSegment(resolvedPath);
@@ -1542,7 +1646,9 @@ export default class DesktopAppRegistryService extends BaseService {
       otherApps: handlers.otherApps.map(brief),
       defaultAppId: handlers.defaultAppId,
       defaultSource: handlers.defaultSource,
-      savedFor: handlers.savedFor
+      savedFor: handlers.savedFor,
+      // An app in App Center for this type, while no app here (other than the one that asks) opens it; else null.
+      suggestedApp: exceptAppId ? suggestedAppFor(mimeType, handlers.apps.filter((app) => app.id !== exceptAppId)) : handlers.suggestedApp
     };
   }
 
@@ -1578,7 +1684,7 @@ export default class DesktopAppRegistryService extends BaseService {
     const { appId: defaultAppId, savedFor } = chosen;
     const handlerIds = new Set(ranked.map((a) => a.id));
     const otherApps = apps.filter((a) => !handlerIds.has(a.id) && a.id !== "org.appmage.OpenWith" && opensFiles(a));
-    return { mimeType, apps: ranked, otherApps, defaultAppId, defaultSource, savedFor, db };
+    return { mimeType, apps: ranked, otherApps, defaultAppId, defaultSource, savedFor, suggestedApp: suggestedAppFor(mimeType, ranked), db };
   }
 
   async setFileAssociation(mimeType, appId) {

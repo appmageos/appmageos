@@ -131,6 +131,7 @@ class UserRemoveCliTests(unittest.TestCase):
              mock.patch.object(users.account_runtime, "stop"), mock.patch.object(users.account_runtime, "quiet"), \
              mock.patch.object(ops, "removal_identity", return_value=(60100, users.uuid.uuid4())), \
              mock.patch.object(ops, "existing_record", return_value={}), \
+             mock.patch.object(users.owner_identity, "homed_record", return_value={}), \
              mock.patch.object(ops, "settle", return_value=True), \
              mock.patch.object(ops, "logind_user_state", return_value=None), \
              mock.patch.object(users.app_content, "begin_retirement", return_value=False), \

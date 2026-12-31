@@ -1,5 +1,5 @@
 import { Logger } from "@appmage/app-sdk";
-import { escapeMediaText as esc, filterMediaRecords, mediaImageHtml, readMediaRpc } from "../../MediaSearch.js";
+import { escapeMediaText as esc, filterMediaRecords, listProblemHtml, mediaImageHtml, mediaText as t, nameMark, readMediaRpc } from "../../MediaSearch.js";
 
 export class PlaylistLibraryView {
   get log() { return this._log || (this._log = (typeof window !== "undefined" && window.Logger) ? new window.Logger(this.constructor.name) : new Logger(this.constructor.name)); }
@@ -61,20 +61,21 @@ export class PlaylistLibraryView {
 
     this.element.innerHTML = `
       <div class="media-section-header">
-        <h2 class="media-section-title"><i class="bi bi-collection-play-fill"></i> Playlists (${this.playlists.length})</h2>
+        <h2 class="media-section-title"><i class="bi bi-collection-play-fill"></i> ${esc(t("Playlists ({count})", { count: this.playlists.length }))}</h2>
         <button type="button" class="media-btn media-btn-primary media-btn-create-pl">
           <i class="bi bi-plus-lg"></i>
           <span data-i18n="Create Playlist">Create Playlist</span>
         </button>
       </div>
+      <p class="media-view-status" role="status"></p>
 
       <div class="media-playlists-content">
         ${this.isLoading ? `
           <div class="media-loading-state"><div class="media-spinner"></div><span data-i18n="Loading playlists...">Loading playlists...</span></div>
-        ` : (this.playlists.length === 0 ? `
+        ` : (this.loadError ? listProblemHtml() : this.playlists.length === 0 ? `
           <div class="media-empty-view">
             <i class="bi bi-music-player"></i>
-            <h3>${this.state.searchQuery ? "No matching playlists" : "No custom playlists yet"}</h3>
+            <h3>${esc(this.state.searchQuery ? t("No matching playlists") : t("No custom playlists yet"))}</h3>
             <p data-i18n="Create a playlist to organize your favorite songs and streams.">Create a playlist to organize your favorite songs and streams.</p>
             <button type="button" class="media-btn media-btn-primary media-btn-create-pl">
               <i class="bi bi-plus-lg"></i>
@@ -92,8 +93,8 @@ export class PlaylistLibraryView {
                   </button>
                 </div>
                 <div class="media-card-body">
-                  <div class="media-card-title media-truncate">${esc(pl.name)}</div>
-                  <div class="media-card-subtitle">${Number(pl.itemCount) || 0} songs • ${Math.round((Number(pl.duration) || 0) / 60)} mins</div>
+                  <div class="media-card-title media-truncate" data-i18n-skip>${esc(pl.name)}</div>
+                  <div class="media-card-subtitle">${esc(this._sizeText(pl))}</div>
                 </div>
               </div>
             `).join("")}
@@ -116,13 +117,17 @@ export class PlaylistLibraryView {
         </div>
         <div class="media-detail-info">
           <div class="media-detail-tag" data-i18n="PLAYLIST">PLAYLIST</div>
-          <h1 class="media-detail-title">${esc(pl.name)}</h1>
-          <p class="media-detail-desc">${esc(pl.description || "Custom Playlist")}</p>
-          <div class="media-detail-meta">${Number(pl.itemCount) || 0} tracks • ${Math.round((Number(pl.duration) || 0) / 60)} minutes</div>
+          <h1 class="media-detail-title" data-i18n-skip>${esc(pl.name)}</h1>
+          <p class="media-detail-desc" ${pl.description ? "data-i18n-skip" : ""}>${esc(pl.description || t("Custom Playlist"))}</p>
+          <div class="media-detail-meta">${esc(this._sizeText(pl))}</div>
           <div class="media-detail-actions">
             <button type="button" class="media-btn media-btn-primary media-btn-pl-play">
               <i class="bi bi-play-fill"></i>
               <span data-i18n="Play All">Play All</span>
+            </button>
+            <button type="button" class="media-btn media-btn-ghost media-btn-pl-rename">
+              <i class="bi bi-pencil"></i>
+              <span data-i18n="Rename">Rename</span>
             </button>
             <button type="button" class="media-btn media-btn-ghost media-btn-pl-export" title="Export as M3U" data-i18n-title="Export as M3U">
               <i class="bi bi-download"></i>
@@ -133,12 +138,13 @@ export class PlaylistLibraryView {
               <span data-i18n="Delete">Delete</span>
             </button>
           </div>
+          <p class="media-view-status" role="status"></p>
         </div>
       </div>
 
       <div class="media-music-content">
         ${items.length === 0 ? `
-            <div class="media-empty-view"><p>${this.state.searchQuery ? "No matching tracks." : "Playlist is empty. Add songs from your Music Library."}</p></div>
+            <div class="media-empty-view"><p>${esc(this.state.searchQuery ? t("No matching tracks.") : t("Playlist is empty. Add songs from your Music Library."))}</p></div>
         ` : `
           <table class="media-table">
             <thead>
@@ -147,17 +153,20 @@ export class PlaylistLibraryView {
                 <th data-i18n="Title">Title</th>
                 <th data-i18n="Artist">Artist</th>
                 <th style="width: 80px; text-align: end" data-i18n="Duration">Duration</th>
-                <th style="width: 40px"></th>
+                <th style="width: 132px"></th>
               </tr>
             </thead>
             <tbody>
               ${items.map((item, idx) => `
                 <tr class="media-table-row" data-source-index="${pl.items.indexOf(item)}" data-item="${esc(JSON.stringify(item))}">
                   <td class="media-row-num">${idx + 1}</td>
-                  <td class="media-row-title"><div class="media-truncate">${esc(item.title)}</div></td>
-                  <td class="media-row-artist"><div class="media-truncate">${esc(item.artist || "")}</div></td>
+                  <td class="media-row-title"><div class="media-truncate" data-i18n-skip>${esc(item.title)}</div></td>
+                  <td class="media-row-artist"><div class="media-truncate" ${nameMark(item.artist)}>${esc(item.artist === "Unknown Artist" ? t("Unknown Artist") : item.artist || "")}</div></td>
                   <td class="media-row-dur" style="text-align: end">${this._formatTime(item.duration)}</td>
-                  <td class="media-row-actions">
+                  <td class="media-row-actions" style="white-space: nowrap">
+                    ${this.state.searchQuery ? "" : `
+                    <button type="button" class="media-btn-icon media-btn-pl-move" data-item-id="${esc(item.id)}" data-to="${idx - 1}" title="Move up" data-i18n-title="Move up" ${idx === 0 ? "disabled" : ""}><i class="bi bi-arrow-up"></i></button>
+                    <button type="button" class="media-btn-icon media-btn-pl-move" data-item-id="${esc(item.id)}" data-to="${idx + 1}" title="Move down" data-i18n-title="Move down" ${idx === items.length - 1 ? "disabled" : ""}><i class="bi bi-arrow-down"></i></button>`}
                     <button type="button" class="media-btn-icon media-btn-remove-pl-item" data-item-id="${esc(item.id)}" title="Remove from playlist" data-i18n-title="Remove from playlist">
                       <i class="bi bi-x-lg"></i>
                     </button>
@@ -169,6 +178,59 @@ export class PlaylistLibraryView {
         `}
       </div>
     `;
+  }
+
+  _sizeText(pl) { return `${t("{count} songs", { count: Number(pl.itemCount) || 0 })} • ${t("{count} min", { count: Math.round((Number(pl.duration) || 0) / 60) })}`; }
+
+  /** A change of the open playlist: it is drawn from the answer, and a failure is said instead of looking done. */
+  async _change(method, input, failed) {
+    try {
+      const changed = await this.appClient.rpc(method, input);
+      if (this._destroyed) return false;
+      if (changed?.items) { this.activePlaylist = changed; this._render(); this._bind(); }
+      await this.workspace.refreshPlaylists?.();
+      return true;
+    } catch (error) {
+      this._sayFailed(failed, error);
+      return false;
+    }
+  }
+
+  _sayFailed(failed, error) {
+    this.log.warn("Playlist action failed", { failed, error: error?.message });
+    this._say(t(failed));
+  }
+
+  _say(text) {
+    const status = this.element.querySelector(".media-view-status");
+    if (status) status.textContent = text;
+  }
+
+  /** Plays a playlist from its card in the list. */
+  async play(id) {
+    this._say("");
+    try {
+      const { items } = await this.appClient.rpc("MediaRpc.getPlaylist", { id });
+      if (items?.length > 0) await this.playback.playQueue(items, 0);
+      else this._say(t("Playlist is empty. Add songs from your Music Library."));
+    } catch (error) { this._sayFailed("The playlist could not be loaded. Try again.", error); }
+  }
+
+  async rename() {
+    const { id, name } = this.activePlaylist;
+    const answer = (await this.workspace.dialogs.prompt(t("New name for this playlist"), { title: t("Rename playlist"), defaultValue: name, labels: { primary: t("Rename"), secondary: t("Cancel") } }))?.trim();
+    if (answer && answer !== name) await this._change("MediaRpc.updatePlaylist", { id, name: answer }, "The playlist could not be renamed. Try again.");
+  }
+
+  async delete() {
+    const { id, name } = this.activePlaylist;
+    const sure = await this.workspace.dialogs.destructive(t("Delete the playlist “{name}”? Its songs stay in your library.", { name }), { title: t("Delete Playlist"), labels: { primary: t("Delete"), secondary: t("Cancel") } });
+    if (sure && await this._change("MediaRpc.deletePlaylist", { id }, "The playlist could not be deleted. Try again.")) this.state.clearViewDetail();
+  }
+
+  async move(itemId, to) {
+    if (!await this._change("MediaRpc.movePlaylistItem", { playlistId: this.activePlaylist.id, itemId, to }, "The playlist could not be changed. Try again.")) return;
+    [...this.element.querySelectorAll(".media-table-row")][to]?.focus();
   }
 
   _subscribePlayback() {
@@ -190,6 +252,13 @@ export class PlaylistLibraryView {
   _bind() {
     this._subscribePlayback();
 
+    this.element.querySelector(".media-btn-view-retry")?.addEventListener("click", () => { this.ready = this._fetchData(); });
+    this.element.querySelector(".media-btn-pl-rename")?.addEventListener("click", () => void this.rename());
+    this.element.querySelectorAll(".media-btn-pl-move").forEach(btn => btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void this.move(btn.dataset.itemId, Number(btn.dataset.to));
+    }));
+
     // Create playlist button
     this.element.querySelectorAll(".media-btn-create-pl").forEach(btn => {
       btn.addEventListener("click", () => this.workspace.openCreatePlaylistModal());
@@ -202,9 +271,7 @@ export class PlaylistLibraryView {
         const name = card.getAttribute("data-name");
         const playBtn = e.target.closest(".media-play-overlay-btn");
         if (playBtn) {
-          this.appClient.rpc("MediaRpc.getPlaylist", { id }).then(pl => {
-            if (pl.items?.length > 0) this.playback.playQueue(pl.items, 0);
-          });
+          void this.play(id);
         } else {
           this.workspace.viewPlaylist(id, name);
           this._fetchData();
@@ -228,45 +295,33 @@ export class PlaylistLibraryView {
     // Export M3U
     this.element.querySelector(".media-btn-pl-export")?.addEventListener("click", async () => {
       if (!this.activePlaylist) return;
-      const m3uContent = await this.appClient.rpc("MediaRpc.exportPlaylistM3u", { id: this.activePlaylist.id });
+      let m3uContent;
+      try { m3uContent = await this.appClient.rpc("MediaRpc.exportPlaylistM3u", { id: this.activePlaylist.id }); }
+      catch (error) { this._sayFailed("The playlist could not be exported. Try again.", error); return; }
       const blob = new Blob([m3uContent], { type: "application/x-mpegurl" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${this.activePlaylist.name.replace(/[^a-zA-Z0-9_-]/g, "_")}.m3u`;
+      a.download = `${this.activePlaylist.name.replace(/[\p{Cc}/\\:*?"<>|]/gu, "_").replace(/^\.+/u, "").slice(0, 80).trim() || "playlist"}.m3u`;
       a.click();
       URL.revokeObjectURL(url);
     });
 
     // Delete Playlist
-    this.element.querySelector(".media-btn-pl-delete")?.addEventListener("click", async () => {
-      if (!this.activePlaylist) return;
-      if (this.activePlaylist) {
-        await this.appClient.rpc("MediaRpc.deletePlaylist", { id: this.activePlaylist.id });
-        await this.workspace.refreshPlaylists?.();
-        this.state.clearViewDetail();
-      }
-    });
+    this.element.querySelector(".media-btn-pl-delete")?.addEventListener("click", () => void this.delete());
 
     // Remove item
     this.element.querySelectorAll(".media-btn-remove-pl-item").forEach(btn => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
-        const itemId = btn.getAttribute("data-item-id");
-        this.activePlaylist = await this.appClient.rpc("MediaRpc.removePlaylistItem", {
-          playlistId: this.activePlaylist.id,
-          itemId
-        });
-        await this.workspace.refreshPlaylists?.();
-        this._render();
-        this._bind();
+        await this._change("MediaRpc.removePlaylistItem", { playlistId: this.activePlaylist.id, itemId: btn.getAttribute("data-item-id") }, "The playlist could not be changed. Try again.");
       });
     });
 
     // Single click track in playlist -> play queue
     this.element.querySelectorAll(".media-table-row").forEach(row => {
       row.addEventListener("click", (e) => {
-        if (e.target.closest(".media-btn-remove-pl-item")) return;
+        if (e.target.closest(".media-row-actions")) return;
         if (this.activePlaylist?.items?.length > 0) {
           this.playback.playQueue(this.activePlaylist.items, Number(row.dataset.sourceIndex));
         }

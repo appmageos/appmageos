@@ -213,7 +213,8 @@ SUMS
   # A file with the content that the last build compiled gets its old time back,
   # so ninja compiles only what a new or changed patch touches.
   for file in "${patched[@]}"; do
-    if cmp -s "$file" "$kept/$file"; then touch -r "$kept/$file" "$file" || return 1; fi
+    if cmp -s "$file" "$kept/$file"; then touch -r "$kept/$file" "$file" || return 1
+    elif [[ -e $kept/$file ]]; then touch "$file" || return 1; fi
   done
 }
 PATCH

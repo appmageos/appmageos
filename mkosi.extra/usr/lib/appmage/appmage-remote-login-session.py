@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Authenticate and supervise one private AppMageOS Wayland session."""
 
+import contextlib
 import json
 import os
 import pathlib
@@ -55,11 +56,11 @@ def return_to_greeter(directory, descriptor):
     remote_state.hand_over(directory, agent.pw_uid, agent.pw_gid, descriptor)
 
 
-def record_startup_error(directory, descriptor, message):
-    descriptor["loginState"] = "startup-failed"
-    descriptor["startupError"] = message
-    descriptor["failedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    remote_state.write(directory, descriptor)
+def record_startup_error(directory, message):
+    with remote_state.changing(directory) as descriptor:
+        descriptor["loginState"] = "startup-failed"
+        descriptor["startupError"] = message
+        descriptor["failedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def has_active_graphical_session(username):
@@ -371,13 +372,15 @@ def main():
             if startup_error:
                 print(f"private desktop startup failed: {startup_error}", file=sys.stderr, flush=True)
                 end_desktop(process)
-                record_startup_error(session_dir, descriptor, startup_error)
+                record_startup_error(session_dir, startup_error)
                 send(connection, {"type": "auth-result", "ok": False, "error": startup_error})
                 return 1
 
-            update_descriptor(
-                session_dir, descriptor, username, uid, gid, wayland_display,
-            )
+            # Read again: a viewer that came back meanwhile has brought a new token.
+            with remote_state.locked(session_dir):
+                update_descriptor(
+                    session_dir, remote_state.read(session_dir), username, uid, gid, wayland_display,
+                )
             send(connection, {"type": "auth-result", "ok": True, "username": username})
             listener.close()
             socket_path.unlink(missing_ok=True)
@@ -398,12 +401,21 @@ def main():
             # replace the authenticated capture/input workers without changing
             # the portal session ID used for reconnect.
             subprocess.run(["systemctl", "stop", f"appmage-remote-input@{session_id}.service"], check=False)
-            return_to_greeter(session_dir, descriptor)
-            subprocess.run(["systemctl", "restart", f"appmage-remote-media@{session_id}.service"], check=False)
+            media = f"appmage-remote-media@{session_id}.service"
+            # In a trial's container root signs the account in again (trial_desktop.py): its viewer never sees a login screen.
+            # "viewer" keeps a reconnect of the trial from starting the stream between these two steps.
+            by_root = remote_state.read(session_dir).get("signedInByRoot") is True
+            with remote_state.locked(session_dir, "viewer", 60) if by_root else contextlib.nullcontext():
+                if by_root:
+                    subprocess.run(["systemctl", "stop", media], check=False)
+                with remote_state.locked(session_dir):
+                    return_to_greeter(session_dir, remote_state.read(session_dir))
+            if not by_root:
+                subprocess.run(["systemctl", "restart", media], check=False)
             os.execv(sys.executable, [sys.executable, __file__, session_id])
 
-    descriptor["loginState"] = "locked"
-    remote_state.write(session_dir, descriptor)
+    with remote_state.changing(session_dir) as descriptor:
+        descriptor["loginState"] = "locked"
     return 1
 
 

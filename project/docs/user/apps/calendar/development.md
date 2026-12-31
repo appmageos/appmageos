@@ -3,12 +3,14 @@ title: Calendar Development
 description: Package ownership, shared engine, component fields and regression tests.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-10
+last_updated: 2026-12-25
 maturity: preview
 ---
 
 <!-- Generated from subsystems/web-runtime/apps/calendar/docs/development.md by just agent-catalogue. Edit that source, not this publication input. -->
 
+
+Specification: `project/docs/architecture/design/subsystems/web-runtime/apps/calendar-app.md`
 
 # Calendar development
 
@@ -80,3 +82,8 @@ Private backend sync requires an explicitly admitted session refresh:
 `just sync --instance <instance> --app org.appmage.Calendar --shared-component-api`.
 Inspect `--dry-run` first; this restarts session runtime/native UI, not merely
 the app. No OS image build is necessary. [Back to Calendar](../calendar.md).
+
+## Times a person types
+
+The forms are listed in [usage](usage.md). Text that isn't a time stays in the field and is never
+guessed. Commands and RPCs take exact times only.

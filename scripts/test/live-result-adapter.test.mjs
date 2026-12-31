@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { semanticResult } from "./appmage-live-lib.mjs";
+import { semanticResult, sharedTabResult } from "./appmage-live-lib.mjs";
 const target = { controllerInstanceId: "test-controller", generation: 4 };
 const response = (result, after = target) => ({ ok: true, results: [{ ok: true, value: { result, after, verification: { supported: true, passed: true } } }] });
 
@@ -23,4 +23,13 @@ test("unsupported verification never becomes a supported success", () => {
   const outcome = semanticResult(response({ result: {}, verification: { supported: false } }), target, "legacy.operation");
   assert.equal(outcome.verification.supported, false);
   assert.equal(outcome.verification.passed, undefined);
+});
+test("the window's own tab commands count only with the window's proof", () => {
+  const answer = response({ closedIds: ["b"] });
+  assert.deepEqual(sharedTabResult(answer, target, "app.tabs.close-scope").data.closedIds, ["b"]);
+  assert.deepEqual(semanticResult(answer, target, "app.tabs.close-scope").data.closedIds, ["b"], "either helper asks for the same proof");
+  const without = (verification) => ({ ok: true, results: [{ ok: true, value: { result: {}, after: target, verification } }] });
+  assert.throws(() => sharedTabResult(without({ supported: true, passed: false }), target, "app.tab.new"));
+  for (const read of [sharedTabResult, semanticResult]) assert.throws(() => read(without({ supported: false }), target, "app.tab.new"));
+  assert.throws(() => sharedTabResult(response({}, { ...target, generation: 5 }), target, "app.tab.new"), /STALE_TARGET/);
 });

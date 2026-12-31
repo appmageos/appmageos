@@ -128,6 +128,27 @@ test("the service: no recall for wake-ups, sub-agents, or when memory is off; to
   assert.equal((await svc.memoryTool("search_memory", { query: "wifi" }, { threadId: "new" })).code, "MEMORY_OFF");
 });
 
+test("what was said in a phone call comes along only when it was asked for, or before anybody else's text", async () => {
+  const { default: AIAgentService } = await import("../src/server/services/AIAgentService.js");
+  const { AddressTrail } = await import("../src/server/ai/permissions/Destinations.js");
+  const store = await seeded();
+  await store.append("voip-c1", ex("The wifi regulatory domain is set by the shop", "Thank you, noted."));
+  const memory = new ConversationMemory({ store: async () => store, embedder: async () => embedder(), log: quiet });
+  await memory.indexPending();
+  assert.deepEqual((await memory.recall("new", "the wireless keeps disconnecting again")).ids, ["wifi#0"]);
+  assert.ok((await memory.recall("new", "what was said about the wireless in my last call")).ids.includes("voip-c1#0"));
+  const svc = new AIAgentService({ getService: async () => null, io: { emit: () => {} } }, {});
+  Object.assign(svc, { log: quiet, _storeForCurrentUser: () => store, conversationMemory: memory, _threadTurnConfig: async () => ({}), resolvePermissionPolicy: async () => ({ profile: { memory: { crossConversation: "inherit" } } }) });
+  const trail = new AddressTrail();
+  svc.toolLoop = { _trails: new Map([["new", trail]]) };
+  const search = async () => { const { results, leftOut = 0 } = await svc.memoryTool("search_memory", { query: "regulatory domain" }, { threadId: "new" }); return [results.map((r) => r.conversation).sort(), leftOut]; };
+  assert.deepEqual(await search(), [["voip-c1", "wifi"], 0]);
+  trail.heardFrom("example.com");
+  assert.deepEqual(await search(), [["wifi"], 1]);
+  trail.person("look in my calls from last week");
+  assert.deepEqual(await search(), [["voip-c1", "wifi"], 0]);
+});
+
 test("the same question from several conversations is recalled once", async () => {
   const store = await seeded();
   await store.append("wifi2", ex("My wifi keeps dropping on the Aspen", "Same fix: regulatory domain IN."));
@@ -168,4 +189,55 @@ test("a remembered conversation says whether it holds only the person's words an
     assert.equal((await svc.memoryTool("search_memory", { query: "regulatory domain" }, { threadId: "new" })).own, own, what);
     assert.equal((await svc.memoryTool("read_conversation", { conversation: "wifi", message: 0 }, { threadId: "new" })).own, own, what);
   }
+});
+
+test("another search model: the earlier index answers until the new one is complete, and battery saver stops the work", async () => {
+  const store = newStore();
+  for (let i = 0; i < 20; i += 1) await store.append(`t${i}`, ex(`pasta recipe number ${i}`, "Boil it."));
+  await store.append("wifi", ex("My wifi keeps dropping", "We set the regulatory domain."));
+  const asked = { old: 0, new: 0 };
+  const model = (id) => ({ modelId: id, embed: async (texts) => { asked[id] += texts.length; return embedder().embed(texts); } });
+  const log = [];
+  const make = (chosen, over = {}) => new ConversationMemory({ store: async () => store, embedder: async () => chosen, pause: async (ms) => { log.push(ms); }, log: quiet, ...over });
+  await make(model("old")).indexPending();
+  assert.equal((await store.memoryCounts()).get("old"), 21);
+
+  const chosen = { ...model("new"), others: [model("old")] };
+  const saving = make(chosen, { mayRebuild: async () => false });
+  await store.append("later", ex("Send the invoice to the accountant", "Sent."));
+  assert.equal(await saving.indexPending(), 1, "the new exchange is found at once");
+  await saving._rebuilding;
+  assert.equal(asked.new, 0, "nothing is made while battery saver is on");
+  const find = async (memory) => (await memory.search("the wireless is unstable", { limit: 1 }))[0];
+  assert.equal((await find(saving)).threadId, "wifi");
+  assert.equal(asked.new, 0, "the earlier index answered");
+
+  let steps = 0;
+  const memory = make(chosen, { mayRebuild: async () => { steps += 1; return steps <= 2; } });
+  await memory.indexPending();
+  await memory._rebuilding;
+  assert.equal((await store.memoryCounts()).get("new"), 16, "in small steps");
+  assert.ok(log.every((ms) => ms >= 1000), "with pauses");
+  const before = asked.new;
+  assert.equal((await find(memory)).threadId, "wifi");
+  assert.equal(asked.new, before, "still the earlier index");
+
+  steps = -100;
+  await memory.indexPending();
+  await memory._rebuilding;
+  assert.equal((await store.memoryCounts()).get("new"), 22);
+  const oldAsked = asked.old;
+  assert.equal((await find(memory)).threadId, "wifi");
+  assert.equal(asked.old, oldAsked, "now the new index answers");
+  await store.append("last", ex("One more pasta recipe", "Yes."));
+  await memory.indexPending();
+  assert.deepEqual([(await store.memoryCounts()).get("old"), (await store.memoryCounts()).get("new")], [22, 23]);
+});
+
+test("recall uses the model's own scale", async () => {
+  const store = await seeded();
+  const make = (recall) => new ConversationMemory({ store: async () => store, embedder: async () => ({ ...embedder(), recall }), log: quiet });
+  await make().indexPending();
+  assert.ok(await make().recall("new", "the wireless keeps disconnecting again"));
+  assert.equal(await make({ alone: 1.01, withKeyword: 1.01 }).recall("new", "the wireless keeps disconnecting again"), null);
 });

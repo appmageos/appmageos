@@ -3,6 +3,7 @@
 
 import readline from "readline";
 import { BaseCliAdapter } from "./BaseCliAdapter.js";
+import { childInput } from "../../../../../user-session-server/src/runtime-kit/ChildInput.js";
 
 export class ClaudeCodeAdapter extends BaseCliAdapter {
   constructor(appServer, options = {}) {
@@ -62,12 +63,13 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
       type: "user",
       message: { role: "user", content: prompt }
     }) + "\n";
-    proc.stdin.write(initialMessage);
+    childInput(proc).write(initialMessage);
 
     const rl = readline.createInterface({
       input: proc.stdout,
       crlfDelay: Infinity
     });
+    proc.ended.then(({ error }) => { if (error) rl.close(); }); // nothing will come
 
     for await (const line of rl) {
       if (signal?.aborted) break;
@@ -102,9 +104,9 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
           const toolArgs = event.input || event.args || {};
           const callId = event.id || `call_${Date.now()}`;
 
-          await this.answerCall({ threadId, toolName, args: toolArgs, callId, cwd: validatedCwd, description: `Claude Code requested to execute ${toolName}` }, (approved, reason) => {
+          await this.answerCall({ threadId, toolName, args: toolArgs, callId, cwd: validatedCwd, proc, signal, description: `Claude Code requested to execute ${toolName}` }, (approved, reason) => {
             const answer = { type: "permission_response", id: callId, approved, ...(approved || !reason ? {} : { reason }) };
-            try { proc.stdin.write(`${JSON.stringify(answer)}\n`); } catch {}
+            try { childInput(proc).write(`${JSON.stringify(answer)}\n`); } catch {}
           });
         }
       } catch (err) {
@@ -112,23 +114,8 @@ export class ClaudeCodeAdapter extends BaseCliAdapter {
       }
     }
 
-    return new Promise((resolve, reject) => {
-      proc.on("close", (code) => {
-        if (signal?.aborted) {
-          return resolve({
-            type: "stopped",
-            content: fullText,
-            runtimeSessionId: capturedSessionId
-          });
-        }
-        resolve({
-          type: "message",
-          content: fullText,
-          runtimeSessionId: capturedSessionId,
-          exitCode: code
-        });
-      });
-      proc.on("error", reject);
-    });
+    const { code, error } = await proc.ended;
+    if (signal?.aborted) return { type: "stopped", content: fullText, runtimeSessionId: capturedSessionId };
+    return { type: "message", content: fullText, runtimeSessionId: capturedSessionId, exitCode: error ? 127 : code ?? 1 }; // 127: it could not be started; null: ended by a signal
   }
 }

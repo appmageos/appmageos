@@ -1,5 +1,5 @@
 import { escapeHtml as esc } from "@appmage/app-sdk";
-import { accountHealthBadge, accountsNetworkNote, connectionTestWords } from "./helpers/accountHealth.js";
+import { accountHealthBadge, accountsNetworkNote, accountSyncWords, connectionTestWords, signInProblemWords } from "./helpers/accountHealth.js";
 
 // Account labels, user names and display names come from the person or the remote provider: text, never markup
 // (settings-app.md, "Rendering names from devices, networks, accounts and apps").
@@ -19,6 +19,7 @@ export default class OnlineAccountsPanel {
 
   constructor() {
     this.accounts = [];
+    this.listWhole = null; // false: accounts may be missing
     this.catalog = { categories: [], providers: [] };
     this.shell = null;
     this.selectedAccount = null;
@@ -29,6 +30,72 @@ export default class OnlineAccountsPanel {
   async accountProblem(error, sentence, title) {
     this.log.warn("online-accounts.action-failed", { code: error?.code, error: error?.message || String(error || "") });
     await this.shell.alertDialog(sentence, { title, severity: "error", icon: "error", labels: { primary: this.t("Close") } });
+  }
+
+  _closeModal() {
+    this._leaveSignIn();
+    const modal = this.container?.querySelector?.("#oa-modal-container") || document.querySelector("#oa-modal-container");
+    if (modal) modal.innerHTML = "";
+  }
+
+  /** The sign-in on the page is left, whichever way (Cancel, close, back, another page): it ends here and on the server. */
+  _leaveSignIn() {
+    const end = this._endSignIn;
+    this._endSignIn = null;
+    end?.();
+  }
+
+  _modalOpen() { return Boolean(this.container?.querySelector?.("#oa-modal-container")?.childElementCount); }
+
+  accountNotRemoved(error) {
+    const inUse = ["ACCOUNT_IN_USE", "UPLOADS_WAITING"].includes(error?.code);
+    return this.accountProblem(error, inUse ? this.t("A cloud drive, a sync or a backup still uses this account. Remove it first, then remove the account.") : this.t("This account couldn't be removed. Try again."), this.t("Account not removed"));
+  }
+
+  /** Asks, with what would be lost, then removes. True when the account is gone. */
+  async _removeAccount(accountId) {
+    let sent = false;
+    for (;;) {
+      const slow = setTimeout(() => this.shell.showStatus?.(this.t("Checking…"), "info"), 700); // the server is asked whether it answers
+      const { unsent, canSend } = await this.shell.rpc("AccountRpc.accountRemoval", { accountId }).then((answer) => (answer?.unsent ? answer : null), () => null) || { unsent: { count: 0, apps: {}, unknown: ["?"] }, canSend: false };
+      clearTimeout(slow);
+      const unknown = unsent.unknown.length > 0;
+      const text = [this.t("Its sign-in is deleted from this computer, and apps stop using it. You can add it again later."),
+        this.t("Its calendars, contacts and chats go from this computer too. Nothing is deleted in the account."),
+        this.t("Received mail and the list of calls stay on this computer."),
+        sent && (unsent.count || unknown) ? this.t("Not everything could be sent to the account.") : "",
+        unsent.count ? this.t("Changes that were never sent to the account and will be lost: {count}", { count: unsent.count }) : "",
+        unknown ? this.t("It can't be checked just now whether other changes were never sent to the account. They would be lost.") : ""].filter(Boolean).join("\n\n");
+      const answer = await this._askRemoval(text, { unsent, unknown, canSend });
+      if (answer === "send") {
+        this.shell.showStatus?.(this.t("Sending…"), "info");
+        await this.shell.rpc("AccountRpc.syncNow", { accountId }).catch((error) => this.log?.warn?.("Changes could not be sent before an account is removed", { code: error?.code, error: error?.message }));
+        sent = true;
+        continue; // counted and asked again: sending is not yet a yes to removing
+      }
+      if (answer !== "remove") return false;
+      try {
+        const done = await this.shell.rpc("AccountRpc.removeAccount", { accountId, ...(unknown ? { loseUnsent: "unknown" } : unsent.count ? { loseUnsent: unsent.count } : {}) });
+        if (done?.finishesLater?.length) this.shell.showStatus?.(this.t("The account was removed. The rest of its data goes the next time you log in."), "info");
+        return true;
+      } catch (error) {
+        if (error?.code === "UNSENT_CHANGES") continue; // more came in meanwhile: asked again, with the new number
+        await this.accountNotRemoved(error);
+        return false;
+      }
+    }
+  }
+
+  /** "remove", "send" or "cancel". Where changes are lost, only a person can answer. */
+  async _askRemoval(text, { unsent, unknown, canSend }) {
+    const title = this.t("Remove this account?");
+    if (!unsent.count && !unknown) return await this.shell.destructiveDialog(text, { title, labels: { primary: this.t("Remove"), secondary: this.t("Cancel") } }) ? "remove" : "cancel";
+    const items = Object.entries(unsent.apps || {}).map(([app, count]) => `${this.t(app)}: ${count}`);
+    return this.shell.choiceDialog(text, { title, isDestructive: true, humanOnly: true, ...(items.length ? { items } : {}), actions: [
+      { id: "cancel", value: "cancel", label: this.t("Cancel") },
+      ...(canSend ? [{ id: "send", value: "send", label: this.t("Send first") }] : []),
+      { id: "remove", value: "remove", label: this.t("Remove and lose the changes"), tone: "danger" }
+    ] });
   }
 
   t(key, replacements) {
@@ -47,16 +114,14 @@ export default class OnlineAccountsPanel {
     if (!this._unsubscribeConnectivity && typeof shell.onConnectivity === "function") {
       this._unsubscribeConnectivity = shell.onConnectivity((connectivity) => this._connectivityChanged(connectivity));
     }
-    try {
-      [this.accounts, this.catalog] = await Promise.all([
-        shell.rpc("AccountRpc.listAccounts").catch(() => []),
-        shell.rpc("AccountRpc.getProviderCatalog").catch(() => ({ categories: [], providers: [] }))
-      ]);
-    } catch (err) {
-      this.log.warn("Failed to fetch data:", err);
-      this.accounts = [];
-    }
+    this._watchAccounts();
+    [this.accounts, this.catalog] = await Promise.all([
+      shell.rpc("AccountRpc.listAccounts"),
+      shell.rpc("AccountRpc.getProviderCatalog")
+    ]);
+    this.listWhole = await shell.rpc("AccountRpc.accountListWhole").then((answer) => answer?.whole ?? null, () => null);
 
+    this._leaveSignIn();
     container.innerHTML = `
       <style>
         .oa-card {
@@ -250,8 +315,8 @@ export default class OnlineAccountsPanel {
             <h2 data-i18n="Online Accounts" style="margin:0; font-size:var(--os-text-xl, 20px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color));">
               ${this.t("Online Accounts")}
             </h2>
-            <p data-i18n="Connect your Google, Microsoft, Nextcloud, WhatsApp, Signal, Telegram, and Email accounts to unify Mail, Calendar, Contacts, and Chat in AppMageOS." style="margin:6px 0 0; font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color));">
-              ${this.t("Connect your Google, Microsoft, Nextcloud, WhatsApp, Signal, Telegram, and Email accounts to unify Mail, Calendar, Contacts, and Chat in AppMageOS.")}
+            <p data-i18n="Connect your Google, Nextcloud, WhatsApp, and Email accounts to unify Mail, Calendar, Contacts, and Chat in AppMageOS." style="margin:6px 0 0; font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color));">
+              ${this.t("Connect your Google, Nextcloud, WhatsApp, and Email accounts to unify Mail, Calendar, Contacts, and Chat in AppMageOS.")}
             </p>
           </div>
           <button class="settings-btn settings-btn-primary" id="btn-add-online-account" style="display:flex; align-items:center; gap:8px; font-weight:600; font-size:var(--os-text-sm, 13px); height:36px; padding:0 16px;">
@@ -260,6 +325,7 @@ export default class OnlineAccountsPanel {
         </header>
 
         ${this._networkNoteHtml()}
+        ${this._missingNoteHtml()}
 
         <!-- Connected Accounts List -->
         <div class="settings-device-list" style="display:flex; flex-direction:column; gap:12px;">
@@ -307,8 +373,7 @@ export default class OnlineAccountsPanel {
         if (providerObj) {
           setTimeout(() => {
             this._openAddAccountModal();
-            const modalBody = this.container?.querySelector("#oa-modal-body") || document.querySelector("#oa-modal-body");
-            if (modalBody) this._openProviderSetupModal(providerObj, modalBody);
+            if (providerObj.available !== false) this._renderProviderSetupForm(providerObj);
           }, 80);
         } else {
           setTimeout(() => this._openAddAccountModal(targetCategory), 50);
@@ -331,14 +396,47 @@ export default class OnlineAccountsPanel {
     </div>`;
   }
 
+  /** The stored list could not be read, all of it: only the person knows whether something is missing. */
+  _missingNoteHtml() {
+    if (this.listWhole !== false) return "";
+    return `<div class="settings-group glass" role="status" data-testid="online-accounts-missing" style="display:flex; flex-flow:row wrap; align-items:center; gap:12px; padding:12px 16px; margin-bottom:12px; border-radius:var(--os-radius-md);">
+      <i class="bi bi-question-circle" style="color:var(--os-warning);"></i>
+      <span style="flex:1 1 240px; font-size:var(--os-text-sm, 13px);">${esc(this.t("The list of your accounts could not be read completely. Is an account missing here? Then add it again."))}</span>
+      <button class="settings-btn" data-oa-nothing-missing data-human-only>${esc(this.t("Nothing is missing"))}</button>
+    </div>`;
+  }
+
+  async _nothingMissing(container) {
+    const sure = await this.shell.destructiveDialog(this.t("Accounts that are not in this list then count as removed. They also leave the accounts you sync, and Empty Trash deletes their mails."), { title: this.t("Is no account missing?"), labels: { primary: this.t("Nothing is missing"), secondary: this.t("Cancel") } });
+    if (!sure) return;
+    try { await this.shell.rpc("AccountRpc.confirmAccountList", {}); } catch (error) {
+      await this.accountProblem(error, this.t("That did not work. Try again."), this.t("Online Accounts"));
+    }
+    await this.render(this.shell, container);
+  }
+
   /** A change of the signal: redraw once (not while a dialog is open; then at its close). */
   _connectivityChanged(connectivity) {
     const before = this.connectivityState?.state;
     this.connectivityState = connectivity;
     if (!this.container || before === connectivity?.state) return;
     // A dialog is open: change the badges and the note in place instead of redrawing under it.
-    if (this.container.querySelector?.("#oa-modal-container")?.childElementCount) { this._patchNetworkState(); return; }
+    if (this._modalOpen()) { this._patchNetworkState(); return; }
     this.render(this.shell, this.container).catch((err) => this.log.warn("Online Accounts redraw failed:", err?.message || err));
+  }
+
+  /** An account connected or was cut off: its badge follows while the page is open. */
+  _watchAccounts() {
+    const socket = this.shell?.appClient?.socket || (typeof window !== "undefined" && (window.appClient?.socket || window.__AB_SESSION__?.appClient?.socket));
+    if (this._unwatchAccounts || !socket?.on) return;
+    const changed = async ({ action } = {}) => {
+      if (["added", "removed"].includes(action) && this.container && !this._modalOpen()) return this.render(this.shell, this.container).catch((err) => this.log.warn("Online Accounts redraw failed:", err?.message || err));
+      if (!["state_changed", "connected"].includes(action)) return;
+      try { this.accounts = await this.shell.rpc("AccountRpc.listAccounts"); } catch { return; }
+      if (this.container) this._patchNetworkState();
+    };
+    socket.on("online-accounts-changed", changed);
+    this._unwatchAccounts = () => socket.off?.("online-accounts-changed", changed);
   }
 
   _patchNetworkState() {
@@ -349,6 +447,8 @@ export default class OnlineAccountsPanel {
       const badge = accountHealthBadge(acc, this.connectivityState);
       badgeEl.className = `oa-badge-status ${OnlineAccountsPanel.BADGE_CLASS[badge.kind]}`;
       badgeEl.innerHTML = `<i class="bi ${badge.icon}"></i> ${esc(this.t(badge.label))}`;
+      const noteEl = card.querySelector(".oa-connection-note");
+      if (noteEl) { noteEl.hidden = !badge.note; noteEl.textContent = badge.note ? this.t(badge.note) : ""; }
     }
     const note = this.container.querySelector(".oa-network-note");
     const html = this._networkNoteHtml();
@@ -359,15 +459,20 @@ export default class OnlineAccountsPanel {
 
   _bindNetworkNote() {
     this.container?.querySelector("[data-oa-network-sign-in]")?.addEventListener("click", () => {
-      this.shell.rpc("PlatformRpc.openNetworkSignIn", {}).catch((err) => this.log.warn("Network sign-in failed:", err?.message || err));
+      this.shell.rpc("PlatformRpc.openNetworkSignIn", {}).catch((err) => this.accountProblem(err, this.t("The sign-in page of this network couldn't be opened. Try again."), this.t("Online Accounts")));
     });
   }
+
+  static CLI_POLL_MS = 2000;
 
   static BADGE_CLASS = Object.freeze({ paused: "oa-badge-paused", connected: "oa-badge-connected", offline: "oa-badge-offline", action: "oa-badge-action", unknown: "oa-badge-paused" });
 
   destroy() {
     this._unsubscribeConnectivity?.();
     this._unsubscribeConnectivity = null;
+    this._unwatchAccounts?.();
+    this._unwatchAccounts = null;
+    this._leaveSignIn();
     this.container = null;
   }
 
@@ -398,7 +503,7 @@ export default class OnlineAccountsPanel {
           </div>
           <div style="min-width:0;">
             <div style="display:flex; align-items:center; gap:10px;">
-              <h4 style="margin:0; font-size:var(--os-text-base, 14px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+              <h4 style="margin:0; font-size:var(--os-text-base, 14px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" data-i18n-skip>
                 ${esc(acc.label || acc.displayName || acc.username)}
               </h4>
               <span class="oa-badge-status ${esc(statusClass)}">
@@ -406,8 +511,9 @@ export default class OnlineAccountsPanel {
               </span>
             </div>
             <p style="margin:3px 0 8px; font-size:var(--os-text-xs, 12px); color:var(--os-text-secondary, var(--bs-secondary-color)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-              ${acc.username ? `${esc(acc.username)} &bull; ` : ''}${esc(acc.providerName)}
+              ${acc.username ? `<span data-i18n-skip>${esc(acc.username)}</span> &bull; ` : ''}${esc(acc.providerName)}
             </p>
+            <p class="oa-connection-note" role="status" ${badge.note ? "" : "hidden"} style="margin:0 0 8px; font-size:var(--os-text-xs, 12px); color:var(--os-text-secondary, var(--bs-secondary-color));">${badge.note ? esc(this.t(badge.note)) : ""}</p>
             <div style="display:flex; flex-wrap:wrap; gap:6px;">
               ${serviceChips.map(sc => {
                 const isEnabled = services[sc.key]?.enabled;
@@ -457,26 +563,21 @@ export default class OnlineAccountsPanel {
             await this.shell.rpc("AccountRpc.pauseAccount", { accountId: id });
           }
         } catch (err) {
-          this.log.error("Failed to toggle pause:", err);
+          await (isPaused ? this.accountProblem(err, this.t("This account couldn't be resumed. Try again."), this.t("Account not resumed"))
+            : this.accountProblem(err, this.t("This account couldn't be paused. Try again."), this.t("Account not paused")));
         } finally {
           this.render(this.shell, container);
         }
       });
     });
 
+    container.querySelectorAll("[data-oa-nothing-missing]").forEach((btn) => btn.addEventListener("click", () => this._nothingMissing(container)));
+
     container.querySelectorAll(".btn-card-delete-account").forEach(btn => {
       btn.addEventListener("click", async (e) => {
         const id = e.currentTarget.dataset.id;
-        if (await this.shell.destructiveDialog(this.t("Its sign-in is deleted from this computer, and apps stop using it. You can add it again later."),{title:this.t("Remove this account?"),labels:{primary:this.t("Remove"),secondary:this.t("Cancel")}})) {
-          btn.disabled = true;
-          try {
-            await this.shell.rpc("AccountRpc.removeAccount", { accountId: id });
-          } catch (err) {
-            await this.accountProblem(err, this.t("This account couldn't be removed. Try again."), this.t("Account not removed"));
-          } finally {
-            this.render(this.shell, container);
-          }
-        }
+        btn.disabled = true;
+        try { if (await this._removeAccount(id)) await this.render(this.shell, container); } finally { btn.disabled = false; }
       });
     });
 
@@ -487,11 +588,12 @@ export default class OnlineAccountsPanel {
         const icon = btn.querySelector("i");
         if (icon) icon.classList.add("spin");
         try {
-          await this.shell.rpc("AccountRpc.syncNow", { accountId: id });
+          await this._tellSync(await this.shell.rpc("AccountRpc.syncNow", { accountId: id }));
         } catch (err) {
-          this.log.error("Sync failed:", err);
+          await this.accountProblem(err, this.t(accountSyncWords(null).words), this.t("Account not synced"));
         } finally {
-          setTimeout(() => this.render(this.shell, container), 600);
+          if (this.container && !this._modalOpen()) this.render(this.shell, container);
+          else { btn.disabled = false; icon?.classList.remove("spin"); }
         }
       });
     });
@@ -505,7 +607,16 @@ export default class OnlineAccountsPanel {
     });
   }
 
+  /** What became of a sync, never more than the server says: synced, still going on, or why not. */
+  async _tellSync(result) {
+    const answer = accountSyncWords(result);
+    if (answer.ok) return this.shell.showStatus?.(this.t(answer.words), answer.running ? "info" : "success");
+    const services = (answer.failed || []).map((name) => this.t(name)).join(", ");
+    return this.accountProblem({ code: result?.reason }, this.t(answer.words, { services }), this.t("Account not synced"));
+  }
+
   _openAddAccountModal(targetCategory = null) {
+    this._leaveSignIn();
     const modalContainer = this.container?.querySelector("#oa-modal-container") || document.querySelector("#oa-modal-container");
     if (!modalContainer) return;
 
@@ -519,7 +630,7 @@ export default class OnlineAccountsPanel {
             <h3 style="margin:0; font-size:var(--os-text-lg, 16px); font-weight:700;" data-i18n="Add Online Account">
               ${this.t("Add Online Account")}
             </h3>
-            <button class="btn-close-modal" style="background:none; border:none; color:var(--os-text-secondary, var(--bs-secondary-color)); font-size:calc(var(--os-text-base) * 1.429); cursor:pointer;">
+            <button aria-label="Close" data-i18n-aria-label="Close" class="btn-close-modal" style="background:none; border:none; color:var(--os-text-secondary, var(--bs-secondary-color)); font-size:calc(var(--os-text-base) * 1.429); cursor:pointer;">
               <i class="bi bi-x-lg"></i>
             </button>
           </div>
@@ -544,7 +655,7 @@ export default class OnlineAccountsPanel {
                           <div class="oa-provider-item" data-provider-id="${p.id}" data-preset-id="${preset.id}">
                             <i class="${preset.icon || p.icon}" style="font-size:calc(var(--os-text-base) * 1.571); color:var(--os-accent, var(--bs-primary)); flex-shrink:0;"></i>
                             <div style="min-width:0;">
-                              <span style="font-size:var(--os-text-sm, 13px); font-weight:600; color:var(--os-text-primary, var(--bs-body-color)); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                              <span style="font-size:var(--os-text-sm, 13px); font-weight:600; color:var(--os-text-primary, var(--bs-body-color)); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" data-i18n-skip>
                                 ${preset.name}
                               </span>
                               <span style="font-size:var(--os-text-2xs); color:var(--os-text-secondary); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
@@ -554,12 +665,16 @@ export default class OnlineAccountsPanel {
                           </div>
                         `);
                       }
+                      const notYet = p.available === false ? this.t(p.unavailableReason?.text || "Not available yet.") : "";
                       return `
-                        <div class="oa-provider-item" data-provider-id="${p.id}">
+                        <div class="oa-provider-item" data-provider-id="${p.id}"${notYet ? ' data-unavailable="true" aria-disabled="true" style="opacity:0.65; cursor:default;"' : ""}>
                           <i class="${p.icon}" style="font-size:calc(var(--os-text-base) * 1.571); color:var(--os-accent, var(--bs-primary)); flex-shrink:0;"></i>
-                          <span style="font-size:var(--os-text-sm, 13px); font-weight:600; color:var(--os-text-primary, var(--bs-body-color));">
-                            ${p.name}
-                          </span>
+                          <div style="min-width:0;">
+                            <span style="font-size:var(--os-text-sm, 13px); font-weight:600; color:var(--os-text-primary, var(--bs-body-color)); display:block;" data-i18n-skip>
+                              ${p.name}
+                            </span>
+                            ${notYet ? `<span style="font-size:var(--os-text-2xs); color:var(--os-text-secondary); display:block;" data-i18n="${esc(p.unavailableReason?.text || "Not available yet.")}">${esc(notYet)}</span>` : ""}
+                          </div>
                         </div>
                       `;
                     }).join("")}
@@ -572,16 +687,14 @@ export default class OnlineAccountsPanel {
       </div>
     `;
 
-    modalContainer.querySelector(".btn-close-modal").addEventListener("click", () => {
-      modalContainer.innerHTML = "";
-    });
+    modalContainer.querySelector(".btn-close-modal").addEventListener("click", () => this._closeModal());
 
     modalContainer.querySelectorAll(".oa-provider-item").forEach(item => {
       item.addEventListener("click", () => {
         const pId = item.dataset.providerId;
         const presetId = item.dataset.presetId || null;
         const provider = providers.find(p => p.id === pId);
-        if (provider) this._renderProviderSetupForm(provider, presetId);
+        if (provider && provider.available !== false) this._renderProviderSetupForm(provider, presetId);
       });
     });
   }
@@ -593,7 +706,8 @@ export default class OnlineAccountsPanel {
   finishSyncedSignIn(pending) {
     const provider = (this.catalog?.providers || []).find((p) => p.id === pending?.providerId);
     if (!provider) return false;
-    this._openAddAccountModal();
+    this._openAddAccountModal(); // says so for a provider that can't be signed in to yet
+    if (provider.available === false) return false;
     this._renderProviderSetupForm(provider);
     return true;
   }
@@ -601,6 +715,7 @@ export default class OnlineAccountsPanel {
   _renderProviderSetupForm(provider, initialPresetId = null) {
     const modalBody = this.container?.querySelector("#oa-modal-body") || document.querySelector("#oa-modal-body");
     if (!modalBody) return;
+    this._leaveSignIn();
 
     const authSpec = provider.authSpec || { type: "credentials", fields: [] };
     if (authSpec.type === "cli_session" || authSpec.type === "cli_status" || provider.authMode === "cli_session") {
@@ -660,13 +775,14 @@ export default class OnlineAccountsPanel {
       authFieldsHtml = `
         <div style="padding:24px 20px; text-align:center; background:var(--os-surface-2, rgba(255,255,255,0.03)); border-radius:var(--os-radius-sm); margin-bottom:16px;">
           <i class="${provider.icon}" style="font-size:calc(var(--os-text-base) * 3); color:var(--os-accent, var(--bs-primary)); display:block; margin-bottom:12px;"></i>
-          <h4 style="margin:0 0 6px; font-size:var(--os-text-base, 14px); font-weight:700;">${provider.name}</h4>
+          <h4 style="margin:0 0 6px; font-size:var(--os-text-base, 14px); font-weight:700;" data-i18n-skip>${provider.name}</h4>
           <p style="margin:0 0 16px; font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color));" data-i18n="Click below to open the official sign-in page in a secure browser window.">
             ${this.t("Click below to open the official sign-in page in a secure browser window.")}
           </p>
           <button type="button" class="settings-btn settings-btn-primary" id="btn-trigger-oauth" style="padding:10px 28px; font-weight:600; font-size:var(--os-text-sm, 13px);">
             <i class="bi bi-box-arrow-up-right me-2"></i> <span>${this.t("Sign in with")} ${provider.name.split(" ")[0]}</span>
           </button>
+          ${this._signInNoteHtml(provider)}
         </div>
       `;
     } else if (authSpec.type === "qr_pairing") {
@@ -703,7 +819,7 @@ export default class OnlineAccountsPanel {
             <div class="oa-preset-pills">
               ${presets.map(p => `
                 <button type="button" class="oa-preset-pill ${p.id === activePreset?.id ? 'active' : ''}" data-preset-id="${p.id}">
-                  <i class="${p.icon || 'bi bi-hdd-network'}"></i> ${p.name}
+                  <i class="${p.icon || 'bi bi-hdd-network'}"></i> <span data-i18n-skip>${p.name}</span>
                 </button>
               `).join("")}
             </div>
@@ -726,7 +842,7 @@ export default class OnlineAccountsPanel {
           <label style="display:block; font-size:var(--os-text-xs, 12px); font-weight:600; margin-bottom:4px;" data-i18n="Account Label (Optional)">
             ${this.t("Account Label (Optional)")}
           </label>
-          <input class="settings-input" id="account-label" type="text" placeholder="${activePreset ? activePreset.name : 'e.g. Work, Personal'}" value="${activePreset && activePreset.id !== 'custom' ? activePreset.name : ''}" style="width:100%; height:36px; padding:0 10px;">
+          <input class="settings-input" id="account-label" type="text" placeholder="${activePreset ? activePreset.name : this.shell.t("e.g. Work, Personal")}" value="${activePreset && activePreset.id !== 'custom' ? activePreset.name : ''}" style="width:100%; height:36px; padding:0 10px;">
         </div>
 
         <div class="oa-grid-2" style="margin-bottom:16px;">
@@ -758,12 +874,12 @@ export default class OnlineAccountsPanel {
 
     modalBody.innerHTML = `
       <div style="display:flex; align-items:center; gap:12px; margin-bottom:18px; padding-bottom:12px; border-bottom:1px solid var(--os-border-color, var(--bs-border-color));">
-        <button id="btn-back-to-catalog" class="settings-btn" style="padding:4px 8px; font-size:var(--os-text-xs);">
+        <button aria-label="Back" data-i18n-aria-label="Back" id="btn-back-to-catalog" class="settings-btn" style="padding:4px 8px; font-size:var(--os-text-xs);">
           <i class="bi bi-arrow-left"></i>
         </button>
         <div style="display:flex; align-items:center; gap:10px;">
           <i class="${activePreset?.icon || provider.icon}" id="oa-header-icon" style="font-size:calc(var(--os-text-base) * 1.714); color:var(--os-accent, var(--bs-primary));"></i>
-          <h4 id="oa-header-title" style="margin:0; font-size:var(--os-text-base, 14px); font-weight:700;">${activePreset && activePreset.id !== 'custom' ? `${activePreset.name} (${provider.name})` : provider.name}</h4>
+          <h4 id="oa-header-title" style="margin:0; font-size:var(--os-text-base, 14px); font-weight:700;" data-i18n-skip>${activePreset && activePreset.id !== 'custom' ? `${activePreset.name} (${provider.name})` : provider.name}</h4>
         </div>
       </div>
 
@@ -794,7 +910,7 @@ export default class OnlineAccountsPanel {
           const headerIcon = modalBody.querySelector("#oa-header-icon");
           const headerTitle = modalBody.querySelector("#oa-header-title");
           if (headerIcon) headerIcon.className = activePreset.icon || provider.icon;
-          if (headerTitle) headerTitle.textContent = activePreset.id !== 'custom' ? `${activePreset.name} (${provider.name})` : provider.name;
+          if (headerTitle) { headerTitle.textContent = activePreset.id !== 'custom' ? `${activePreset.name} (${provider.name})` : provider.name; headerTitle.dataset.i18nSkip = ""; }
 
           const guideContainer = modalBody.querySelector("#oa-preset-guide");
           const guideText = modalBody.querySelector("#oa-preset-guide-text");
@@ -839,8 +955,6 @@ export default class OnlineAccountsPanel {
     if (provider.id === "whatsapp") {
       const qrStatus = modalBody.querySelector("#oa-qr-status");
       const qrContainer = modalBody.querySelector("#oa-qr-container");
-      if (qrStatus) qrStatus.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span> ${this.t("Connecting to WhatsApp...")}`;
-      
       const renderQr = (data) => {
         if (!qrContainer) return;
         const imgUrl = data.qrDataUrl || (data.qrCode?.startsWith("data:") ? data.qrCode : null);
@@ -850,32 +964,37 @@ export default class OnlineAccountsPanel {
         }
       };
 
-      this.shell.rpc("AccountRpc.startWhatsAppPairing").then(res => {
-        if (res?.qrDataUrl || res?.qrCode) renderQr(res);
-      }).catch(err => {
-        if (qrStatus) {
-          qrStatus.innerHTML = `<i class="bi bi-exclamation-triangle-fill text-warning me-1"></i> ${esc(err.message || this.t("Bridge Offline"))}`;
+      const pair = async () => {
+        if (qrStatus) qrStatus.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span> ${this.t("Connecting to WhatsApp...")}`;
+        try {
+          const res = await this.shell.rpc("AccountRpc.startWhatsAppPairing");
+          if (res?.qrDataUrl || res?.qrCode) renderQr(res);
+        } catch (err) {
+          this.log.warn("online-accounts.whatsapp-pairing-failed", { code: err?.code, error: err?.message || String(err || "") });
+          if (!qrStatus) return;
+          qrStatus.innerHTML = `<i class="bi bi-exclamation-triangle-fill text-warning me-1"></i> ${esc(this.t("WhatsApp couldn't be reached. Check the internet connection."))}
+            <button type="button" class="settings-btn ms-2" data-oa-pair-again>${esc(this.t("Try again"))}</button>`;
+          qrStatus.querySelector("[data-oa-pair-again]")?.addEventListener("click", pair);
         }
-      });
+      };
+      pair();
 
       // Listen on realtime socket events
       const socket = this.shell?.appClient?.socket || window.appClient?.socket || window.__AB_SESSION__?.appClient?.socket;
       if (socket) {
         socket.on("whatsapp-qr-update", renderQr);
-        socket.on("whatsapp-connection-state", async (state) => {
+        const connectionState = async (state) => {
           if (state.qrDataUrl || state.qrCode) renderQr(state);
           if (state.status === "connected") {
-            const modalEl = document.querySelector("#oa-modal-container");
-            if (modalEl) modalEl.innerHTML = "";
+            this._closeModal();
             this.shell.showStatus?.(this.t("WhatsApp connected successfully!"), "success");
             const panelContainer = document.querySelector('[data-testid="online-accounts-panel"]')?.parentElement || this.container;
             if (panelContainer) await this.render(this.shell, panelContainer);
           }
-        });
-        socket.on("online-accounts-changed", async () => {
-          const panelContainer = document.querySelector('[data-testid="online-accounts-panel"]')?.parentElement || this.container;
-          if (panelContainer) await this.render(this.shell, panelContainer);
-        });
+        };
+        socket.on("whatsapp-connection-state", connectionState);
+        // An account that is added later shows by itself (_watchAccounts).
+        this._endSignIn = () => { socket.off?.("whatsapp-qr-update", renderQr); socket.off?.("whatsapp-connection-state", connectionState); };
       }
     }
 
@@ -884,7 +1003,7 @@ export default class OnlineAccountsPanel {
     });
 
     modalBody.querySelector(".btn-cancel-setup").addEventListener("click", () => {
-      document.querySelector("#oa-modal-container").innerHTML = "";
+      this._closeModal();
     });
 
     // Handle OAuth Trigger
@@ -893,14 +1012,21 @@ export default class OnlineAccountsPanel {
       btnOAuth.addEventListener("click", async () => {
         btnOAuth.disabled = true;
         btnOAuth.innerHTML = `<i class="bi bi-arrow-repeat spin me-2"></i> ${this.t("Opening Browser...")}`;
+        let oauth = null, left = false;
+        const cancel = () => { if (oauth) this._cancelOAuth(oauth.state); };
+        this._endSignIn = () => { left = true; cancel(); };
         try {
-          const oauth = await this.shell.rpc("AccountRpc.startOAuthFlow", {
+          oauth = await this.shell.rpc("AccountRpc.startOAuthFlow", {
             providerId: provider.id,
             launchBrowser: true
           });
+          if (left) { cancel(); return; } // left before there was anything to cancel
           await this._openBrowserUrl(oauth.authUrl);
+          if (left) return;
           this._renderOAuthWaitingView(provider, oauth);
         } catch (err) {
+          if (left) return;
+          this._leaveSignIn();
           await this.accountProblem(err, this.t("The sign-in page couldn't be opened. Check the internet connection and try again."), this.t("Sign-in didn't start"));
           btnOAuth.disabled = false;
           btnOAuth.innerHTML = `<i class="bi bi-box-arrow-up-right me-2"></i> <span>${this.t("Sign in with")} ${provider.name.split(" ")[0]}</span>`;
@@ -967,7 +1093,7 @@ export default class OnlineAccountsPanel {
             credentials,
             ...(Object.keys(config).length ? { config } : {})
           });
-          document.querySelector("#oa-modal-container").innerHTML = "";
+          this._closeModal();
           const container = document.querySelector('[data-testid="online-accounts-panel"]')?.parentElement || this.container;
           if (container) this.render(this.shell, container);
         } catch (err) {
@@ -976,6 +1102,10 @@ export default class OnlineAccountsPanel {
         }
       });
     }
+  }
+
+  _cancelOAuth(state) {
+    this.shell.rpc("AccountRpc.cancelOAuthFlow", { state }).catch((err) => this.log.warn("A sign-in was not cancelled:", err?.message || err));
   }
 
   async _openBrowserUrl(url) {
@@ -1014,12 +1144,12 @@ export default class OnlineAccountsPanel {
   async _renderCliOnboardingSetup(provider, authSpec, modalBody) {
     modalBody.innerHTML = `
       <div style="display:flex; align-items:center; gap:12px; margin-bottom:18px; padding-bottom:12px; border-bottom:1px solid var(--os-border-color, var(--bs-border-color));">
-        <button id="btn-back-to-catalog" class="settings-btn" style="padding:4px 8px; font-size:var(--os-text-xs);">
+        <button aria-label="Back" data-i18n-aria-label="Back" id="btn-back-to-catalog" class="settings-btn" style="padding:4px 8px; font-size:var(--os-text-xs);">
           <i class="bi bi-arrow-left"></i>
         </button>
         <div style="display:flex; align-items:center; gap:10px;">
           <i class="${provider.icon}" style="font-size:calc(var(--os-text-base) * 1.714); color:var(--os-accent, var(--bs-primary));"></i>
-          <h4 style="margin:0; font-size:var(--os-text-base, 14px); font-weight:700;">${provider.name}</h4>
+          <h4 style="margin:0; font-size:var(--os-text-base, 14px); font-weight:700;" data-i18n-skip>${provider.name}</h4>
         </div>
       </div>
       ${authSpec.note ? `<p class="oa-cli-note" style="margin:0 0 14px; font-size:var(--os-text-xs); color:var(--os-text-secondary);">${this.t(authSpec.note)}</p>` : ""}
@@ -1035,7 +1165,13 @@ export default class OnlineAccountsPanel {
       this._openAddAccountModal();
     });
 
-    const cliStatus = await this.shell.rpc("AccountRpc.checkCliAppStatus", { providerId: provider.id }).catch(() => ({ installed: false }));
+    let cliStatus;
+    try { cliStatus = await this.shell.rpc("AccountRpc.checkCliAppStatus", { providerId: provider.id }); } catch (err) {
+      // Not "not installed": that would offer to install a tool that may be there.
+      await this.accountProblem(err, this.t("Whether the tool this account needs is installed couldn't be checked. Try again."), this.t("Online Accounts"));
+      if (modalBody.isConnected !== false) this._openAddAccountModal();
+      return;
+    }
     const content = modalBody.querySelector("#oa-cli-content");
     const loading = modalBody.querySelector("#oa-cli-loading");
     if (loading) loading.style.display = "none";
@@ -1059,7 +1195,7 @@ export default class OnlineAccountsPanel {
                 <i class="bi bi-download text-primary" style="font-size:var(--os-text-lg);"></i>
                 <span style="font-size:var(--os-text-sm); font-weight:600;">${this.t("Package Installation Required")}</span>
               </div>
-              <p style="margin:0 0 12px; font-size:var(--os-text-xs); color:var(--os-text-secondary);">${provider.name} ${this.t("must be installed from App Center before you can sign in.")}</p>
+              <p style="margin:0 0 12px; font-size:var(--os-text-xs); color:var(--os-text-secondary);"><span data-i18n-skip>${provider.name}</span> ${this.t("must be installed from App Center before you can sign in.")}</p>
               <button type="button" id="btn-install-cli-pkg" class="settings-btn settings-btn-primary" style="padding:6px 18px; font-size:var(--os-text-xs);">
                 <i class="bi bi-download me-1"></i> ${this.t("Install from App Center")}
               </button>
@@ -1088,7 +1224,7 @@ export default class OnlineAccountsPanel {
       `;
 
       content.querySelector(".btn-cancel-setup")?.addEventListener("click", () => {
-        document.querySelector("#oa-modal-container").innerHTML = "";
+        this._closeModal();
       });
 
       content.querySelector("#btn-install-cli-pkg")?.addEventListener("click", async () => {
@@ -1143,56 +1279,80 @@ export default class OnlineAccountsPanel {
         </div>
       `;
 
-      let onboardingId = null;
-      let pollInterval = null;
-
-      const cleanup = async () => {
-        if (pollInterval) clearInterval(pollInterval);
-        if (onboardingId) {
-          await this.shell.rpc("AccountRpc.cancelCliOnboarding", { onboardingId }).catch(() => {});
-        }
-        document.querySelector("#oa-modal-container").innerHTML = "";
+      let onboardingId = null, timer = null, over = false;
+      const cancel = (id) => this.shell.rpc("AccountRpc.cancelCliOnboarding", { onboardingId: id }).catch((err) => this.log.warn("A CLI sign-in was not cancelled:", err?.message || err));
+      const end = () => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        if (onboardingId) cancel(onboardingId);
       };
-
-      content.querySelector("#btn-abort-cli-auth")?.addEventListener("click", cleanup);
+      const fail = async (err, sentence, title) => {
+        if (over) return;
+        end();
+        if (this._endSignIn === end) this._endSignIn = null;
+        await this.accountProblem(err, sentence, title);
+        if (content.isConnected !== false) renderMainForm(true);
+      };
+      this._endSignIn = end;
+      content.querySelector("#btn-abort-cli-auth")?.addEventListener("click", () => this._closeModal());
 
       try {
-        const startRes = await this.shell.rpc("AccountRpc.startCliOnboarding", { providerId: provider.id, label });
-        onboardingId = startRes.onboardingId;
-
-        pollInterval = setInterval(async () => {
-          try {
-            const check = await this.shell.rpc("AccountRpc.checkCliOnboarding", { onboardingId });
-            if (check.status === "ready") {
-              clearInterval(pollInterval);
-              pollInterval = null;
-
-              content.innerHTML = `
-                <div style="padding:32px 20px; text-align:center;">
-                  <i class="bi bi-check-circle-fill text-success" style="font-size:calc(var(--os-text-base) * 3); display:block; margin-bottom:12px;"></i>
-                  <h5 style="margin:0 0 6px; font-size:calc(var(--os-text-base) * 1.071); font-weight:700;">${this.t("Authentication Verified!")}</h5>
-                  <p style="font-size:var(--os-text-xs); color:var(--os-text-secondary); margin:0 0 16px;">${this.t("Adding account to Online Accounts...")}</p>
-                </div>
-              `;
-
-              await this.shell.rpc("AccountRpc.completeCliOnboarding", { onboardingId, label });
-              setTimeout(() => {
-                document.querySelector("#oa-modal-container").innerHTML = "";
-                const container = document.querySelector('[data-testid="online-accounts-panel"]')?.parentElement || this.container;
-                if (container) this.render(this.shell, container);
-              }, 600);
-            }
-          } catch (e) {
-            // keep polling
-          }
-        }, 2000);
+        const started = await this.shell.rpc("AccountRpc.startCliOnboarding", { providerId: provider.id, label });
+        if (over) { cancel(started.onboardingId); return; } // left before there was anything to cancel
+        onboardingId = started.onboardingId;
       } catch (err) {
-        await this.accountProblem(err, this.t("The sign-in couldn't start. Try again."), this.t("Sign-in didn't start"));
-        renderMainForm(true);
+        await fail(err, this.t("The sign-in couldn't start. Try again."), this.t("Sign-in didn't start"));
+        return;
       }
+
+      let missed = 0;
+      const next = () => { timer = setTimeout(poll, OnlineAccountsPanel.CLI_POLL_MS); };
+      const poll = async () => {
+        let check;
+        try {
+          check = await this.shell.rpc("AccountRpc.checkCliOnboarding", { onboardingId });
+          missed = 0;
+        } catch (err) {
+          if (over) return;
+          if (++missed < 5) { next(); return; }
+          await fail(err, this.t(signInProblemWords("failed")), this.t("Sign-in didn't finish"));
+          return;
+        }
+        if (over) return;
+        if (check.status === "expired") { await fail({ code: "expired" }, this.t(signInProblemWords("expired")), this.t("Sign-in didn't finish")); return; }
+        if (check.status !== "ready") { next(); return; }
+
+        content.innerHTML = `
+          <div style="padding:32px 20px; text-align:center;">
+            <i class="bi bi-check-circle-fill text-success" style="font-size:calc(var(--os-text-base) * 3); display:block; margin-bottom:12px;"></i>
+            <h5 style="margin:0 0 6px; font-size:calc(var(--os-text-base) * 1.071); font-weight:700;">${this.t("Authentication Verified!")}</h5>
+            <p style="font-size:var(--os-text-xs); color:var(--os-text-secondary); margin:0 0 16px;">${this.t("Adding account to Online Accounts...")}</p>
+          </div>
+        `;
+        this._endSignIn = null; // closing the window now doesn't undo it
+        try {
+          await this.shell.rpc("AccountRpc.completeCliOnboarding", { onboardingId, label });
+          over = true;
+        } catch (err) {
+          await fail(err, this.t(signInProblemWords("failed")), this.t("Sign-in didn't finish"));
+          return;
+        }
+        if (content.isConnected === false) return;
+        this._closeModal();
+        const container = document.querySelector('[data-testid="online-accounts-panel"]')?.parentElement || this.container;
+        if (container) this.render(this.shell, container);
+      };
+      next();
     };
 
     renderMainForm(cliStatus.installed);
+  }
+
+  /** What the provider wants people to know before they sign in. */
+  _signInNoteHtml(provider) {
+    if (!provider.signInNote) return "";
+    return `<p class="oa-sign-in-note" style="margin:16px auto; max-width:440px; font-size:var(--os-text-xs, 12px); color:var(--os-text-secondary, var(--bs-secondary-color)); line-height:1.5;" data-i18n="${esc(provider.signInNote)}">${esc(this.t(provider.signInNote))}</p>`;
   }
 
   _renderOAuthWaitingView(provider, oauthSession) {
@@ -1211,6 +1371,7 @@ export default class OnlineAccountsPanel {
         <p style="margin:0 auto 20px; max-width:440px; font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); line-height:1.5;" data-i18n="Complete the authorization in your browser window. AppMageOS will automatically detect the sign-in.">
           ${this.t("Complete the authorization in your browser window. AppMageOS will automatically detect the sign-in.")}
         </p>
+        ${this._signInNoteHtml(provider)}
 
         <div style="display:flex; justify-content:center; gap:10px; margin-bottom:20px;">
           <button class="settings-btn" id="btn-reopen-oauth-browser" style="font-size:var(--os-text-xs, 12px); padding:8px 16px;">
@@ -1241,40 +1402,42 @@ export default class OnlineAccountsPanel {
     });
 
     const cleanupAndRefresh = () => {
-      document.querySelector("#oa-modal-container").innerHTML = "";
+      this._closeModal();
       const container = document.querySelector('[data-testid="online-accounts-panel"]')?.parentElement;
       if (container) this.render(this.shell, container);
     };
 
-    modalBody.querySelector(".btn-cancel-setup")?.addEventListener("click", () => {
-      socket?.off?.("account:oauth-completed", onOAuthDone);
-      socket?.off?.("online-accounts-changed", onOAuthDone);
-      socket?.off?.("account:oauth-failed", onOAuthFailed);
-      window.removeEventListener("focus", onFocus);
-      document.querySelector("#oa-modal-container").innerHTML = "";
-    });
+    modalBody.querySelector(".btn-cancel-setup")?.addEventListener("click", () => this._closeModal());
 
     // Auto-complete only after the backend confirms token exchange and persistence.
     const socket = this.shell?.appClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
     let flowSettled = false;
+    const stopListening = () => {
+      socket?.off?.("account:oauth-completed", onOAuthDone);
+      socket?.off?.("account:oauth-failed", onOAuthFailed);
+      window.removeEventListener("focus", onFocus);
+    };
+    this._endSignIn = () => {
+      stopListening();
+      if (flowSettled) return;
+      flowSettled = true;
+      this._cancelOAuth(oauthSession.state);
+    };
     const onOAuthDone = (result = {}) => {
       if (result.state && result.state !== oauthSession.state) return;
       if (flowSettled) return;
       flowSettled = true;
       cleanupAndRefresh();
-      socket?.off?.("account:oauth-completed", onOAuthDone);
-      socket?.off?.("account:oauth-failed", onOAuthFailed);
-      window.removeEventListener("focus", onFocus);
     };
     const onOAuthFailed = async (result = {}) => {
       if (result.state && result.state !== oauthSession.state) return;
       if (flowSettled) return;
       flowSettled = true;
-      socket?.off?.("account:oauth-completed", onOAuthDone);
-      socket?.off?.("account:oauth-failed", onOAuthFailed);
-      window.removeEventListener("focus", onFocus);
-      await this.accountProblem(result, this.t("The sign-in didn't finish. Try signing in again."), this.t("Sign-in didn't finish"));
-      cleanupAndRefresh();
+      this._leaveSignIn();
+      // The provider's own page may have asked for an approval and sent no answer: then the sign-in just takes too long.
+      const note = ["denied", "expired"].includes(result.code) && provider.signInNote ? ` ${this.t(provider.signInNote)}` : "";
+      await this.accountProblem(result, this.t(signInProblemWords(result.code)) + note, this.t("Sign-in didn't finish"));
+      if (modalBody.isConnected !== false) this._renderProviderSetupForm(provider); // a sign-in works once: a new one starts from here
     };
     socket?.on?.("account:oauth-completed", onOAuthDone);
     socket?.on?.("account:oauth-failed", onOAuthFailed);
@@ -1283,8 +1446,9 @@ export default class OnlineAccountsPanel {
       try {
         const result = await this.shell.rpc("AccountRpc.checkOAuthFlow", { state: oauthSession.state });
         if (result.status === "completed") onOAuthDone();
-        if (result.status === "failed") await onOAuthFailed(result);
-      } catch {}
+        if (["failed", "expired"].includes(result.status)) await onOAuthFailed({ code: result.code || result.status });
+        if (result.status === "cancelled" && !flowSettled) { flowSettled = true; this._closeModal(); }
+      } catch (err) { this.log.warn("The state of a sign-in could not be read:", err?.message || err); }
     };
     window.addEventListener("focus", onFocus);
 
@@ -1317,11 +1481,9 @@ export default class OnlineAccountsPanel {
           state: oauthSession.state,
           codeVerifier: oauthSession.codeVerifier
         });
-        cleanupAndRefresh();
+        onOAuthDone();
       } catch (err) {
-        await this.accountProblem(err, this.t("The sign-in didn't finish. Try signing in again."), this.t("Sign-in didn't finish"));
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = `<i class="bi bi-check-lg me-1"></i> ${this.t("Complete Sign-In")}`;
+        await onOAuthFailed({ code: err?.code, message: err?.message });
       }
     };
 
@@ -1345,11 +1507,11 @@ export default class OnlineAccountsPanel {
           <div style="padding:18px 24px; border-bottom:1px solid var(--os-border-color, var(--bs-border-color)); display:flex; justify-content:space-between; align-items:center;">
             <div style="display:flex; align-items:center; gap:10px;">
               <i class="${esc(acc.providerIcon)}" style="font-size:calc(var(--os-text-base) * 1.571); color:var(--os-accent, var(--bs-primary));"></i>
-              <h3 style="margin:0; font-size:var(--os-text-lg, 16px); font-weight:700;">
+              <h3 style="margin:0; font-size:var(--os-text-lg, 16px); font-weight:700;" data-i18n-skip>
                 ${esc(acc.label || acc.displayName)}
               </h3>
             </div>
-            <button class="btn-close-modal" style="background:none; border:none; color:var(--os-text-secondary, var(--bs-secondary-color)); font-size:calc(var(--os-text-base) * 1.429); cursor:pointer;">
+            <button aria-label="Close" data-i18n-aria-label="Close" class="btn-close-modal" style="background:none; border:none; color:var(--os-text-secondary, var(--bs-secondary-color)); font-size:calc(var(--os-text-base) * 1.429); cursor:pointer;">
               <i class="bi bi-x-lg"></i>
             </button>
           </div>
@@ -1397,9 +1559,9 @@ export default class OnlineAccountsPanel {
                 ${Object.entries(services).map(([key, val]) => `
                   <label style="display:flex; align-items:center; justify-content:space-between; padding:10px 14px; border-radius:var(--os-radius-sm); background:var(--os-surface-2, rgba(255,255,255,0.03)); border:1px solid var(--os-border-color, var(--bs-border-color)); cursor:pointer;">
                     <div style="display:flex; align-items:center; gap:8px; font-size:var(--os-text-sm, 13px); font-weight:600; text-transform:capitalize;">
-                      <i class="bi bi-check2-circle text-primary"></i> ${this.t(key)}
+                      <i class="bi bi-check2-circle text-primary"></i> ${esc(this.t(key))}
                     </div>
-                    <input type="checkbox" id="svc-toggle-${key}" ${val.enabled ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;">
+                    <input type="checkbox" id="svc-toggle-${esc(key)}" ${val.enabled ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;">
                   </label>
                 `).join("")}
               </div>
@@ -1455,9 +1617,13 @@ export default class OnlineAccountsPanel {
         if (chk) updatedServices[key] = { enabled: chk.checked };
       });
 
+      const callerId = modalContainer.querySelector("#cfg-sip-caller-id-number")?.value.trim();
+      if (callerId && !/^\+[1-9]\d{6,14}$/.test(callerId)) {
+        await this.shell.alertDialog(this.t("Write the caller ID with + and the country code, for example +12125551234."), { title: this.t("Changes not saved"), severity: "error", icon: "error", labels: { primary: this.t("Close") } });
+        return;
+      }
       try {
         const callerIdNumber = modalContainer.querySelector("#cfg-sip-caller-id-number")?.value.trim();
-        if (callerIdNumber && !/^\+[1-9]\d{6,14}$/.test(callerIdNumber)) throw new Error(this.t("Outbound caller ID must use E.164 format, for example +12125551234"));
         await this.shell.rpc("AccountRpc.updateAccount", {
           accountId: acc.id,
           label: newLabel,
@@ -1474,8 +1640,7 @@ export default class OnlineAccountsPanel {
     });
 
     modalContainer.querySelector("#btn-delete-account").addEventListener("click", async () => {
-      if (await this.shell.destructiveDialog(this.t("Its sign-in is deleted from this computer, and apps stop using it. You can add it again later."),{title:this.t("Remove this account?"),labels:{primary:this.t("Remove"),secondary:this.t("Cancel")}})) {
-        await this.shell.rpc("AccountRpc.removeAccount", { accountId: acc.id });
+      if (await this._removeAccount(acc.id)) {
         modalContainer.innerHTML = "";
         const container = document.querySelector('[data-testid="online-accounts-panel"]')?.parentElement;
         if (container) this.render(this.shell, container);

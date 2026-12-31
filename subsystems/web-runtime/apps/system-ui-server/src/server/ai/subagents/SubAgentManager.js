@@ -134,6 +134,14 @@ export class SubAgentManager extends BaseClass {
       && (!rootThreadId || a.rootThreadId === rootThreadId) && (includeClosed || a.status !== "closed"));
   }
 
+  /** The conversations of all sub-agents below this one, closed ones too. */
+  async childThreadsBelow(threadId) {
+    const found = new Set([threadId]);
+    for (const parentThreadId of found) for (const agent of await this.list({ parentThreadId })) if (agent.childThreadId) found.add(agent.childThreadId);
+    found.delete(threadId);
+    return [...found];
+  }
+
   async get(agentId) {
     return (await this._read()).find((a) => a.id === agentId) || null;
   }
@@ -633,6 +641,9 @@ export class SubAgentManager extends BaseClass {
     }
     return stopped;
   }
+
+  /** A new conversation starts under a name whose old one was deleted (the Voice conversation). */
+  startAgain(parentThreadId) { this._closedParents?.delete(parentThreadId); }
 
   async closeThread(parentThreadId) {
     // The conversation is going away: nothing its sub-agents do may wake it (that would

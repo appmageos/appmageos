@@ -278,6 +278,8 @@ export function compile(state, registry, { formatId } = {}) {
         const motion = resolveMotion(clip, clipOverride, { format, duration, problems });
         const stage = compileStage(clip, clipOverride, { format, duration, asset, assets, problems }); // backdrop, device, tilt
         const filters = [];
+        const soundFilters = []; // what the same effects do to the clip's own sound: it fades with its picture
+        const hasAudio = asset.kind === "video" && asset.facts?.hasAudio === true;
         const preFilters = []; // effects on the recording itself, before the camera (redact)
         let handlesScale = false;
         const layerOptions = {};
@@ -294,13 +296,14 @@ export function compile(state, registry, { formatId } = {}) {
           const params = registry.parseParams(e.plugin, e.params);
           // Effects work on the clip's own content size (its box), not the whole frame.
           (p.impl.preCamera ? preFilters : filters).push(...p.impl.video({ params, duration, fps, width: motion?.content.w ?? format.width, height: motion?.content.h ?? format.height }));
+          if (hasAudio && p.impl.audio) soundFilters.push(...p.impl.audio({ params, duration }));
           if (p.impl.handlesScale) handlesScale = true;
         }
         // Lines spoken in the recording (`say` and `spark` marks) caption the clip that plays them (below, in timeline order).
         if ((clip.volume ?? 1) > 0) takeCaptionClips.push({ clip, asset, duration, order: 0 });
         layers.push({ ...base, type: "media", mediaKind: asset.kind, media: asset.media, in: clip.in ?? 0, filters, ...(preFilters.length ? { preFilters } : {}), handlesScale, fit, focus,
           ...(motion ? { motion } : {}), ...(stage ? { stage } : {}), ...layerOptions, ...(transitionIn ? { transitionIn, sourceDuration: asset.facts?.duration ?? null } : {}),
-          hasAudio: asset.kind === "video" && asset.facts?.hasAudio === true, volume: clip.volume ?? 1, ...(clip.music ? { music: true } : {}),
+          hasAudio, volume: clip.volume ?? 1, ...(soundFilters.length ? { soundFilters } : {}), ...(clip.music ? { music: true } : {}),
           // a take's own voices (the person, the Assistant), levelled with the narration (render/DialogueLevel.js)
           ...(asset.facts?.take ? { take: true } : {}), ...(clip.speech ? { speech: clipSpeech(clip, duration) } : {}) });
         continue;
@@ -425,7 +428,8 @@ export function compile(state, registry, { formatId } = {}) {
   applySafeAreas(layers, assets, format);
 
   // a loop with its own length (until a clip, or a duration: a phone ringing for 6 s) counts; one that fills does not
-  const ends = [...layers, ...audio.filter(a => !a.loop || a.untilSet)].map(l => l.at + l.duration);
+  const timed = [...layers, ...audio.filter(a => !a.loop || a.untilSet)];
+  const ends = (timed.length ? timed : audio).map(l => l.at + l.duration); // music alone: as long as it is
   const duration = round(state.presentation.duration ?? (ends.length ? Math.max(...ends) : 0));
   if (duration <= 0) problems.push("the timeline is empty");
   if (problems.length) throw new CompileError(problems);
@@ -462,8 +466,17 @@ export function compile(state, registry, { formatId } = {}) {
     ...(notes.length ? { notes } : {}),
   };
   applyRegions(plan, state, registry, { assets, problems });
+  plan.cues = [...plan.cues, ...typedCues(plan.layers)].sort((a, b) => a.start - b.start);
   if (problems.length) throw new CompileError(problems);
   return applySoundDesign(plan);
+}
+
+/** Captions typed by hand (a caption clip on a track) as cues, so the caption files have them. One a region hides is left out. */
+function typedCues(layers) {
+  return layers.filter(l => l.type === "overlay" && l.trackId !== "captions" && (l.template === "captions" || /^caption-/.test(l.template ?? "")))
+    .map(l => ({ start: l.at, end: round(l.at + l.duration), text: String(l.params?.text ?? "").replace(/\s+/g, " ").trim(), typed: true, off: l.off ?? [] }))
+    .filter(c => c.text && !c.off.some(([s, e]) => (c.start + c.end) / 2 >= s && (c.start + c.end) / 2 < e))
+    .map(({ off, ...cue }) => cue);
 }
 
 /** SubRip text for cues. */

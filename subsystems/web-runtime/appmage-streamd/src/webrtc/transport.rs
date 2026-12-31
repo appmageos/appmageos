@@ -7,6 +7,8 @@ use crate::control::protocol::{DisplayTarget, IceServerConfig};
 use crate::runtime::GlibBridge;
 use crate::session::capabilities::SourceCapabilities;
 use crate::session::viewer::VIEWER;
+use crate::source::captures::{CaptureError, Captures};
+use crate::source::monitors::View;
 use crate::source::traits::StreamSource;
 use crate::webrtc::signaling::{IceCandidateObject, SignalingMessage};
 
@@ -31,6 +33,8 @@ pub struct WebRtcTransport {
     input_dispatcher: Arc<std::sync::Mutex<Option<Arc<crate::webrtc::data_channel::DataChannelDispatcher>>>>,
     last_display_config: Arc<Mutex<Option<(i32, i32, i32, bool)>>>,
     initial_display_target: Option<DisplayTarget>,
+    /// What the viewer asked for last: another monitor is fitted into the same space.
+    display_target: Arc<Mutex<Option<DisplayTarget>>>,
     /// DTLS fingerprint of the browser peer the current webrtcbin answered (one peer per webrtcbin).
     peer_fingerprint: Arc<Mutex<Option<String>>>,
     /// Drains incoming tracks no source consumes; reconnected to every peer's webrtcbin.
@@ -69,6 +73,7 @@ impl WebRtcTransport {
             input_worker: Arc::new(std::sync::Mutex::new(None)),
             input_dispatcher: Arc::new(std::sync::Mutex::new(None)),
             last_display_config: Arc::new(Mutex::new(None)),
+            display_target: Arc::new(Mutex::new(initial_display_target.clone())),
             initial_display_target,
             peer_fingerprint: Arc::new(Mutex::new(None)),
             fallback: Arc::new(std::sync::Mutex::new(None)),
@@ -499,6 +504,7 @@ impl WebRtcTransport {
 
     /// `source_size` is the size of the captured picture (`StreamSource::picture_size`).
     pub async fn apply_display_target(&self, target: &DisplayTarget, source_size: Option<(i32, i32)>) -> Result<(), String> {
+        *self.display_target.lock().await = Some(target.clone());
         let pipeline_opt = self.pipeline.lock().await.clone();
         if let Some(pipeline) = pipeline_opt {
             let (width, height) = crate::source::geometry::fit_display_target(target, source_size);
@@ -642,6 +648,38 @@ impl WebRtcTransport {
         tokio::task::spawn_blocking(move || pause.set(&changed, paused)).await.map_err(|e| e.to_string())??;
         if !paused {
             tokio::spawn(ask_for_picture(self.source.clone(), pipeline, self.session_id.clone()));
+        }
+        Ok(())
+    }
+
+    /// Shows another view of the desktop in the running stream: the connection, the sound and the
+    /// numbering of the video go on, and the first new picture is a keyframe. An error before the video
+    /// was touched leaves the old view (`false`); after it, the session cannot go on (`true`).
+    pub async fn show(&self, view: View) -> Result<(), (CaptureError, bool)> {
+        let next = Captures::open(view).await.map_err(|e| (e, false))?;
+        let broken = |e: String| (CaptureError::Failed(e), true);
+        let pipeline = self.pipeline.lock().await.clone().ok_or((CaptureError::Failed("no pipeline".into()), false))?;
+        let paused = self.video_pause.is_paused();
+        if !paused {
+            self.pause_video(true).await.map_err(broken)?;
+        }
+        let (element, last, size) = {
+            let mut source = self.source.lock().await;
+            let (element, last) = source.show(next).map_err(|e| broken(e.to_string()))?;
+            (element, last, source.picture_size())
+        };
+        let pause = self.video_pause.clone();
+        tokio::task::spawn_blocking(move || {
+            let replaced = pause.replace_source(&pipeline, element);
+            drop(last);
+            replaced
+        }).await.map_err(|e| broken(e.to_string()))?.map_err(broken)?;
+        let (width, height) = size.unwrap_or((1280, 720));
+        let target = self.display_target.lock().await.clone()
+            .unwrap_or(DisplayTarget { width: width as u32, height: height as u32, dpr: 1.0 });
+        self.apply_display_target(&target, size).await.map_err(broken)?;
+        if !paused {
+            self.pause_video(false).await.map_err(broken)?;
         }
         Ok(())
     }

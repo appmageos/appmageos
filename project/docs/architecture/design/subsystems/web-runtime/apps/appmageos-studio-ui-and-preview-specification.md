@@ -632,9 +632,15 @@ Rules:
 | `studio.library.refresh` | command | local-write | existing | `libraryList` count |
 | `studio.project.select` | command | local-write, everyday | existing; opens the project in a tab: focuses its tab when open, else the active Home tab or a new tab (§1) | active tab's project + loaded |
 | `studio.project.create` | command | local-write | `{id?, title, kind, formats, locale?}` → `StudioRpc.projectCreate`, then open | `projectState` |
+| `studio.project.rename` | command | local-write | `{project, title}` → `projectPatch` of `/document/title` | library title |
+| `studio.project.duplicate` | command | local-write | `{project, title?}` → `StudioRpc.projectDuplicate`: a job; media copied, renders and history not | job, then library |
+| `studio.project.delete` | command | destructive | `{project}` → `StudioRpc.projectDelete`: to the Trash; refused while a job of it runs | gone from the library, tab closed |
+| `studio.render.anyway` | command | local-write | `{job, reason?}` → `StudioRpc.renderStart` with `qaOverride`, for a final render the checks refused; same format and quality; logged | new job |
+| `studio.render.save` | command | local-write | `{key?, folder?}` → `StudioRpc.renderSave`: a copy named after the video, never over a file | job |
+| `studio.render.delete` | command | destructive | `{key}` → `StudioRpc.renderDelete`: the video file to the Trash | render has no file |
 | `studio.project.close` | command | local-write, everyday | closes the project's tab (the last one leaves Home) | tab gone |
 | `studio.project.open-window` | command | local-write | `{project}` → new window (`startupIntent: "new"`) | window registered |
-| `studio.mode.set` | command | local-write, everyday | `{mode: story\|edit\|media\|review\|export}` | mode |
+| `studio.mode.set` | command | local-write, everyday | `{mode: edit\|media\|export}` (story and review are offered once they are built; until then nothing in the window names them) | mode |
 | `studio.edit.undo` | command | local-write | `{scope?: "mine"\|"latest"}` → `projectRevert` of this actor's latest live entry (default) or `projectUndo` | history head |
 | `studio.edit.redo` | command | local-write | reverts the latest revert made by this actor | history head |
 | `studio.project.linkTask` | command | local-write | `{taskRef}` → patch `document.links.taskRef` | readback |

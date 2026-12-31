@@ -3,6 +3,7 @@
 
 import readline from "readline";
 import { BaseCliAdapter } from "./BaseCliAdapter.js";
+import { childInput } from "../../../../../user-session-server/src/runtime-kit/ChildInput.js";
 
 export class CodexCliAdapter extends BaseCliAdapter {
   constructor(appServer, options = {}) {
@@ -62,12 +63,13 @@ export class CodexCliAdapter extends BaseCliAdapter {
       type: "user",
       prompt
     }) + "\n";
-    proc.stdin.write(initialMessage);
+    childInput(proc).write(initialMessage);
 
     const rl = readline.createInterface({
       input: proc.stdout,
       crlfDelay: Infinity
     });
+    proc.ended.then(({ error }) => { if (error) rl.close(); }); // nothing will come
 
     for await (const line of rl) {
       if (signal?.aborted) break;
@@ -95,30 +97,15 @@ export class CodexCliAdapter extends BaseCliAdapter {
           const toolArgs = event.command ? { command: event.command } : { path: event.path, content: event.diff };
           const callId = event.id || `call_${Date.now()}`;
 
-          await this.answerCall({ threadId, toolName, args: toolArgs, callId, cwd: validatedCwd, description: event.description || `Codex requested to run ${toolName}` }, (approved) => {
-            try { proc.stdin.write(`${JSON.stringify({ type: "approval_response", id: callId, decision: approved ? "allow" : "deny" })}\n`); } catch {}
+          await this.answerCall({ threadId, toolName, args: toolArgs, callId, cwd: validatedCwd, proc, signal, description: event.description || `Codex requested to run ${toolName}` }, (approved) => {
+            try { childInput(proc).write(`${JSON.stringify({ type: "approval_response", id: callId, decision: approved ? "allow" : "deny" })}\n`); } catch {}
           });
         }
       } catch (err) {}
     }
 
-    return new Promise((resolve, reject) => {
-      proc.on("close", (code) => {
-        if (signal?.aborted) {
-          return resolve({
-            type: "stopped",
-            content: fullText,
-            runtimeSessionId: capturedSessionId
-          });
-        }
-        resolve({
-          type: "message",
-          content: fullText,
-          runtimeSessionId: capturedSessionId,
-          exitCode: code
-        });
-      });
-      proc.on("error", reject);
-    });
+    const { code, error } = await proc.ended;
+    if (signal?.aborted) return { type: "stopped", content: fullText, runtimeSessionId: capturedSessionId };
+    return { type: "message", content: fullText, runtimeSessionId: capturedSessionId, exitCode: error ? 127 : code ?? 1 }; // 127: it could not be started; null: ended by a signal
   }
 }

@@ -44,13 +44,13 @@ describe("opening projects", () => {
     expect(last.active).toBe(m.active.id);
   });
 
-  test("modes are per tab and only the five", () => {
+  test("modes are per tab and only the built ones", () => {
     const m = model();
     m.home();
     const a = m.openProject("alpha").tab, b = m.openProject("beta").tab;
     m.setMode(a.id, "export");
     expect([a.mode, b.mode]).toEqual(["export", "edit"]);
-    expect(MODES).toEqual(["story", "edit", "media", "review", "export"]);
+    expect(MODES).toEqual(["edit", "media", "export"]);
     expect(code(() => m.setMode(a.id, "color"))).toBe("INVALID_INPUT");
   });
 
@@ -119,4 +119,19 @@ describe("session restore", () => {
     expect(r.active).toMatchObject({ project: "a", mode: "edit" });
     expect(StudioTabs.restore({ v: 99, tabs: [{ kind: "project", project: "a" }] }).tabs.map(t => t.kind)).toEqual(["home"]);
   });
+});
+
+test("the open projects are remembered when the window goes, before their timer would have done it", async () => {
+  const { OsStudioApp } = await import("../src/client/components/OsStudioApp.js");
+  const before = globalThis.localStorage, kept = [];
+  globalThis.localStorage = { setItem: (_key, text) => kept.push(JSON.parse(text)) };
+  try {
+    const m = model(), app = Object.assign(Object.create(OsStudioApp.prototype), { tabsModel: m, config: {} });
+    m.openProject("alpha", "Alpha");
+    app.tabsChanged();
+    await app.keepLastChanges({ closing: true });
+    expect(JSON.stringify(kept)).toContain("alpha");
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(kept).toHaveLength(1);
+  } finally { globalThis.localStorage = before; }
 });

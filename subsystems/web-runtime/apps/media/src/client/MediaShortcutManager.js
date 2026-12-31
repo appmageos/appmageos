@@ -1,10 +1,10 @@
-import { textFieldOf } from "@appmage/app-sdk/component";
+import { controlOwnsKey, textFieldOf } from "@appmage/app-sdk/component";
 
 export class MediaShortcutManager {
   /**
    * @param {object} commandRegistry the app's command contract
    * @param {Function} [onError]
-   * @param {{ isVideoFullscreen?: () => boolean, canFullscreen?: () => boolean }} [video] F toggles, Escape leaves video fullscreen
+   * @param {{ isVideoFullscreen?: () => boolean, canFullscreen?: () => boolean, toggleSubtitles?: () => void, closeWindow?: () => void }} [video] F toggles, C turns subtitles on or off, Escape leaves video fullscreen; Ctrl+Q closes the window
    */
   constructor(commandRegistry, onError, video = {}) {
     this.commands = commandRegistry;
@@ -27,8 +27,16 @@ export class MediaShortcutManager {
       this.dispatch("workspace.fullscreen.set", false);
       return;
     }
+    // In a dialog or a menu the keys are for its buttons.
+    if (e.target?.closest?.('[role="dialog"], [role="menu"]')) return;
     const tag = e.target?.tagName?.toLowerCase();
     if (e.defaultPrevented || e.isComposing || tag === "input" || textFieldOf(e)) {
+      return;
+    }
+
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === "KeyQ" && this.video.closeWindow) {
+      e.preventDefault();
+      if (!e.repeat) this.video.closeWindow();
       return;
     }
 
@@ -39,7 +47,7 @@ export class MediaShortcutManager {
       }
       return;
     }
-    if (e.altKey) return;
+    if (e.altKey || controlOwnsKey(e)) return; // a button reached with Tab, a slider
 
     if (e.code === "Space") {
       e.preventDefault();
@@ -67,6 +75,9 @@ export class MediaShortcutManager {
     } else if (e.code === "KeyP" && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
       this.dispatch("playback.previous");
+    } else if (e.code === "KeyC" && !e.shiftKey && this.video.toggleSubtitles) {
+      e.preventDefault();
+      this.video.toggleSubtitles();
     } else if (e.code === "KeyF" && !e.shiftKey) {
       const active = Boolean(this.video.isVideoFullscreen?.());
       if (!active && this.video.canFullscreen && !this.video.canFullscreen()) return;

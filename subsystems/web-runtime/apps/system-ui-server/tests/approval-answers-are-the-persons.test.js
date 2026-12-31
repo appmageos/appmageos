@@ -8,6 +8,7 @@ import AiAgentRpc from "../src/server/rpc/AiAgentRpc.js.transpiled.mjs";
 import NotificationRpc from "../src/server/rpc/NotificationRpc.js.transpiled.mjs";
 import UiControllerRpc from "../src/server/rpc/UiControllerRpc.js.transpiled.mjs";
 import OSNotificationService from "../src/server/services/OSNotificationService.js";
+import { DEFAULT_AI_SETTINGS, SETTINGS_BESIDE_THE_RULES, SETTINGS_THAT_LOOSEN } from "../src/server/ai/UserAiSettingsStore.js";
 import { runAsAgent } from "../src/server/helpers/agent-actor.js";
 import { refusedForMarkedProgram } from "../src/core/agent-self-services.js";
 import { EventTransport } from "../../user-session-server/src/session/EventTransport.js";
@@ -66,9 +67,37 @@ test("the approval's notification button works for the person only", async () =>
   assert.deepEqual(ran, []);
 });
 
+test("what lets the Assistant do more unasked is chosen in a window; a program may only make it stricter", async () => {
+  const { call, ran } = await session();
+  const profile = { id: "mine", name: "Mine", rules: [] };
+  const looser = [["savePermissionProfile", { profile }], ["deletePermissionProfile", { id: "mine" }], ["setDefaultPermissionProfile", { id: "mine" }], ["setThreadPermissionProfile", { threadId: "t", profileId: "mine" }],
+    ["setThreadRunMode", { threadId: "t", mode: "auto" }], ["setThreadRunMode", { threadId: "t", mode: "assisted" }], ["setThreadRunMode", { threadId: "t" }], ["saveThreadPermissionOverride", { threadId: "t", category: "shell", value: "auto" }],
+    ["saveThreadPermissionOverride", { threadId: "t", category: "shell", value: null }], ["saveGlobalPermissionPolicy", { policy: { osCfg: "approval", shell: "auto" } }]];
+  for (const [name, params] of looser) assert.equal((await call(`AiAgentRpc.${name}`, params, PROGRAM)).error?.code, "PAGE_ONLY", `${name} ${JSON.stringify(params)}`);
+  assert.deepEqual(ran, []);
+  const stricter = [["setThreadRunMode", { threadId: "t", mode: "locked" }], ["saveThreadPermissionOverride", { threadId: "t", category: "shell", value: "approval" }], ["saveGlobalPermissionPolicy", { policy: { shell: "approval" } }]];
+  for (const [name, params] of stricter) assert.equal((await call(`AiAgentRpc.${name}`, params, PROGRAM)).error, undefined, name);
+  for (const [name, params] of looser.filter(([, params]) => params.mode !== undefined || !("threadId" in params) || "profileId" in params || "value" in params)) assert.equal((await call(`AiAgentRpc.${name}`, params, PAGE)).error, undefined, `${name} from a window`);
+});
+
+test("a setting that decides what is asked is loosened in a window only, and every setting says whether it does", async () => {
+  const { call, ran } = await session();
+  const save = (settings, scope) => ["AiAgentRpc.saveAgentSettings", { settings, ...(scope ? { scope } : {}) }];
+  const looser = [save({ autoReviewer: { provider: "p", model: "m" } }), save({ autoReviewer: null }), save({ enabled: true, autoReviewer: { provider: "p", model: "m" } }, "device"), save({ creationReview: false }),
+    save({ creationReview: null }), save({ privileged: { askEveryTime: false } }), save({ privileged: null }), ["CreationRpc.setReview", { enabled: false }], save({ aNewSetting: true })];
+  for (const [method, params] of looser) assert.equal((await call(method, params, PROGRAM)).error?.code, "PAGE_ONLY", JSON.stringify(params));
+  assert.deepEqual(ran, []);
+  for (const [method, params] of looser) assert.equal((await call(method, params, PAGE)).error, undefined, JSON.stringify(params));
+  const free = [save({ creationReview: true, privileged: { askEveryTime: true } }), save({ enabled: true, routing: {}, provider: "p", model: "m" }), save({ avatar: { enabled: false } }), ["CreationRpc.setReview", { enabled: true }]];
+  for (const [method, params] of free) assert.equal((await call(method, params, PROGRAM)).error, undefined, JSON.stringify(params));
+  const listed = [...Object.keys(SETTINGS_THAT_LOOSEN), ...SETTINGS_BESIDE_THE_RULES];
+  assert.equal(new Set(listed).size, listed.length, "on one list only");
+  assert.deepEqual(Object.keys(DEFAULT_AI_SETTINGS).filter((name) => !listed.includes(name)), [], "a new setting: does it decide what the Assistant may do without asking? Put it on one of the two lists in UserAiSettingsStore.js");
+});
+
 test("the Assistant's own controls are closed to every program it started, with or without its mark", async () => {
   const { call, ran } = await session();
-  for (const [method, params] of [["AiAgentRpc.chat", { threadId: "t", message: "hi" }], ["AiAgentRpc.getAgentSettings", {}], ["AiAgentRpc.setThreadRunMode", { threadId: "t", mode: "assisted" }]]) {
+  for (const [method, params] of [["AiAgentRpc.chat", { threadId: "t", message: "hi" }], ["AiAgentRpc.getAgentSettings", {}], ["AiAgentRpc.setThreadRunMode", { threadId: "t", mode: "locked" }]]) {
     assert.equal((await call(method, params, STARTED)).error?.code, "NOT_FOR_AGENTS", method);
     assert.equal((await call(method, params, PROGRAM, { actor: "assistant" })).error?.code, "NOT_FOR_AGENTS", method);
   }

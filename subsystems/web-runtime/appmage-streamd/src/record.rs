@@ -16,6 +16,8 @@
 //! Status goes to stdout as one JSON object per line:
 //!   {"event":"started", "baseTimeMonotonicNs", "firstFrameMonotonicNs", "encoder", "source", …}
 //!   {"event":"stopped", "frames", "seconds"} | {"event":"error", "message"}
+//!   {"event":"level", "track", "peak"}  how loud audio track N is, ten times a second while it gets sound (dB)
+//!   {"event":"screen", "on"}  the recorded screen went off or came back (screen_on.rs)
 //! File timestamps are running time on the system monotonic clock: a frame at PTS t
 //! was captured at baseTimeMonotonicNs + t, the same clock as the compositor event log.
 //! Stop with SIGINT/SIGTERM (finishes the file) or --record-max-seconds.
@@ -47,7 +49,7 @@ pub struct RecordOptions {
     pub max_seconds: Option<f64>,
 }
 
-fn emit(value: serde_json::Value) {
+pub(crate) fn emit(value: serde_json::Value) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{}", value);
@@ -135,7 +137,46 @@ fn encode_chains(opts: &RecordOptions) -> Vec<(&'static str, String)> {
     chains
 }
 
-fn audio_chain(spec: &str, index: usize) -> Result<String, String> {
+/// The name sources know the recorder by. The microphone sign in the panel names it and must not take it for the
+/// remote desktop's own stream ("appmage-streamd"), which it does not show.
+const RECORDER_CLIENT_NAME: &str = "AppMageOS recorder";
+/// The same for measuring, which records nothing.
+const SOUND_CHECK_CLIENT_NAME: &str = "AppMageOS sound check";
+
+/// Measures what passes and changes nothing. In front of audiorate: that one fills a silent hour with silence in one
+/// go when sound comes back, and each tenth of a second of it would be a message.
+fn level_meter(index: usize) -> String {
+    if is_element_available("level") {
+        format!(" ! level name=alevel{index} interval=100000000 post-messages=true")
+    } else {
+        String::new()
+    }
+}
+
+/// `{"event":"level","track":N,"peak":dB}` from a level element's message: the louder channel, one decimal, null for
+/// digital silence, which GStreamer reports as about -350 dB (24 bits end at -144).
+pub(crate) fn level_event(msg: &gst::Message) -> Option<serde_json::Value> {
+    let gst::MessageView::Element(element) = msg.view() else { return None };
+    let structure = element.structure().filter(|s| s.name() == "level")?;
+    let track: usize = msg.src()?.name().strip_prefix("alevel")?.parse().ok()?;
+    let peaks = structure.get::<gst::glib::ValueArray>("peak").ok()?;
+    let peak = peaks.iter().filter_map(|v| v.get::<f64>().ok()).fold(f64::NEG_INFINITY, f64::max);
+    let peak = (peak > -300.0).then(|| (peak * 10.0).round() / 10.0);
+    Some(json!({"event": "level", "track": track, "peak": peak}))
+}
+
+/// The same source and meter as a recording's track, with nothing behind them (measure.rs).
+pub(crate) fn measuring_chain(spec: &str, index: usize) -> Result<String, String> {
+    let device = audio_device(spec)?;
+    let meter = level_meter(index);
+    if meter.is_empty() {
+        return Err("the sound meter is not installed (GStreamer level)".into());
+    }
+    Ok(format!("{} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2{meter} ! fakesink sync=false",
+        audio_source(spec, &device, is_element_available("pipewiresrc")).replace(RECORDER_CLIENT_NAME, SOUND_CHECK_CLIENT_NAME)))
+}
+
+fn audio_device(spec: &str) -> Result<String, String> {
     let device = match spec {
         "desktop" => "@DEFAULT_MONITOR@".to_string(),
         "mic" => "@DEFAULT_SOURCE@".to_string(),
@@ -145,6 +186,12 @@ fn audio_chain(spec: &str, index: usize) -> Result<String, String> {
     if device.contains(|c: char| c == '"' || c == '!' || c.is_whitespace()) {
         return Err(format!("invalid audio device name '{}'", device));
     }
+    Ok(device)
+}
+
+fn audio_chain(spec: &str, index: usize) -> Result<String, String> {
+    let device = audio_device(spec)?;
+    let meter = level_meter(index);
     let encoder = if is_element_available("opusenc") {
         "opusenc bitrate=160000"
     } else {
@@ -153,7 +200,7 @@ fn audio_chain(spec: &str, index: usize) -> Result<String, String> {
     Ok(format!(
         // audiorate: a monitor sends nothing while the desktop is silent; filling those holes with silence keeps
         // later sound in sync with the picture in every player and editor.
-        "{} name=asrc{index} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! audiorate \
+        "{} name=asrc{index} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2{meter} ! audiorate \
          ! {encoder} name=aenc{index} ! queue ! mux.",
         audio_source(spec, &device, is_element_available("pipewiresrc"))))
 }
@@ -296,15 +343,16 @@ impl AudioDrain {
 fn audio_source(spec: &str, device: &str, pipewire: bool) -> String {
     let pulse = |device: &str| format!(
         "pulsesrc device=\"{device}\" do-timestamp=true provide-clock=false buffer-time={SOURCE_BUFFER_US} latency-time=20000");
+    let microphone = |device: &str| format!("{} client-name=\"{RECORDER_CLIENT_NAME}\"", pulse(device));
     if !pipewire {
-        return pulse(device);
+        return if spec == "desktop" { pulse(device) } else { microphone(device) };
     }
     match spec {
         // the default output's monitor (follows the default sink)
         "desktop" => "pipewiresrc stream-properties=\"props,stream.capture.sink=true\" do-timestamp=true".to_string(),
         // the default input: pulsesrc without a device follows it
-        "mic" => pulse(device).replace(" device=\"@DEFAULT_SOURCE@\"", ""),
-        _ => pulse(device),
+        "mic" => microphone(device).replace(" device=\"@DEFAULT_SOURCE@\"", ""),
+        _ => microphone(device),
     }
 }
 
@@ -454,23 +502,28 @@ enum AttemptResult {
     Failed(String),
 }
 
+/// What to cut from a picture of `size` for `region`, given in the units of `reference`: left, top, right, bottom.
+/// The region begins at its own first pixel, also at 125 %, where that pixel can be odd: the picture is still RGB here.
+/// Only the size has to be even, for the encoders.
+fn crop_edges(size: [i32; 2], region: [f64; 4], reference: Option<[f64; 2]>) -> [i32; 4] {
+    let units = reference.unwrap_or([size[0] as f64, size[1] as f64]);
+    let even = |v: i32| v / 2 * 2;
+    let along = |axis: usize| {
+        let (whole, scale) = (size[axis], size[axis] as f64 / units[axis].max(1.0));
+        let start = ((region[axis] * scale).round() as i32).clamp(0, (whole - 2).max(0));
+        let length = even((region[axis + 2] * scale).round() as i32).clamp(2, even(whole - start).max(2));
+        (start, whole - start - length)
+    };
+    let ((left, right), (top, bottom)) = (along(0), along(1));
+    [left, top, right, bottom]
+}
+
 fn set_crop(crop_el: &gst::Element, caps: &gst::CapsRef, region: [f64; 4], reference: Option<[f64; 2]>) {
     let Some(s) = caps.structure(0) else { return };
     let (Ok(w), Ok(h)) = (s.get::<i32>("width"), s.get::<i32>("height")) else { return };
-    let (rw, rh) = reference.map(|r| (r[0], r[1])).unwrap_or((w as f64, h as f64));
-    let (sx, sy) = (w as f64 / rw.max(1.0), h as f64 / rh.max(1.0));
-    let even = |v: f64| ((v.max(0.0) as i32) / 2) * 2;
-    // Round the origin and the size, then derive the far edges, so the output is exactly the requested size.
-    let left = even(region[0] * sx).min(w - 2);
-    let top = even(region[1] * sy).min(h - 2);
-    let width = even((region[2] * sx).round()).clamp(2, w - left);
-    let height = even((region[3] * sy).round()).clamp(2, h - top);
-    let right = w - left - width;
-    let bottom = h - top - height;
-    crop_el.set_property("left", left);
-    crop_el.set_property("top", top);
-    crop_el.set_property("right", right);
-    crop_el.set_property("bottom", bottom);
+    for (edge, cut) in ["left", "top", "right", "bottom"].into_iter().zip(crop_edges([w, h], region, reference)) {
+        crop_el.set_property(edge, cut);
+    }
 }
 
 fn run_attempt(attempt: &Attempt, opts: &RecordOptions, portal_fd: Option<i32>, stop: Arc<AtomicBool>)
@@ -600,7 +653,11 @@ fn run_attempt(attempt: &Attempt, opts: &RecordOptions, portal_fd: Option<i32>, 
             break;
         }
         if let Some(msg) = bus.timed_pop_filtered(gst::ClockTime::from_mseconds(100),
-            &[gst::MessageType::Error, gst::MessageType::Eos]) {
+            &[gst::MessageType::Error, gst::MessageType::Eos, gst::MessageType::Element]) {
+            if let Some(event) = level_event(&msg) {
+                emit(event);
+                continue;
+            }
             match msg.view() {
                 gst::MessageView::Eos(_) => break,
                 gst::MessageView::Error(err) => {
@@ -681,8 +738,29 @@ pub async fn run(opts: RecordOptions) -> i32 {
     match run_inner(opts).await {
         Ok(()) => 0,
         Err(message) => {
-            emit(json!({"event": "error", "message": message}));
+            let code = (message == SCREEN_OFF).then_some("screen-off");
+            emit(json!({"event": "error", "message": message, "code": code}));
             2
+        }
+    }
+}
+
+/// The recorded screen is off and does not come on.
+const SCREEN_OFF: &str = "the screen is off, so there is no picture to record";
+
+/// Holds the screen on for a recording of it. A compositor that can't is no reason not to record.
+async fn keep_screen_on(target: &Option<serde_json::Value>) -> Result<(), String> {
+    let wanted = target.as_ref().filter(|target| target["type"] == "output").and_then(|target| target["name"].as_str()).map(str::to_string);
+    let held = tokio::task::spawn_blocking(move || {
+        let connection = wayland_client::Connection::connect_to_env().map_err(|error| error.to_string())?;
+        crate::screen_on::keep_on(connection, wanted, |on| emit(json!({"event": "screen", "on": on})))
+    });
+    match held.await.map_err(|error| error.to_string())? {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(SCREEN_OFF.into()),
+        Err(error) => {
+            tracing::warn!(%error, "the screen can't be kept on during this recording");
+            Ok(())
         }
     }
 }
@@ -710,6 +788,7 @@ async fn run_inner(opts: RecordOptions) -> Result<(), String> {
     }
 
     let portal_stream = if let VideoSource::Portal { types, target } = &video {
+        keep_screen_on(target).await?;
         if let Some(target) = target {
             portal::queue_capture_target(target)?;
         }
@@ -766,6 +845,26 @@ async fn run_inner(opts: RecordOptions) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_recorded_area_begins_with_its_own_first_pixel_at_every_scale() {
+        // The screen is 1920 × 1080 pixels; the area is given in the units of its scale.
+        for (percent, left, width) in [(100, 100, 320), (125, 125, 400), (150, 150, 480), (200, 200, 640)] {
+            let units = [1920.0 * 100.0 / percent as f64, 1080.0 * 100.0 / percent as f64];
+            let [l, t, r, b] = super::crop_edges([1920, 1080], [100.0, 100.0, 320.0, 240.0], Some(units));
+            assert_eq!((l, t), (left, left), "{percent} %");
+            assert_eq!((1920 - l - r, 1080 - t - b), (width, width * 3 / 4), "{percent} %");
+        }
+    }
+
+    #[test]
+    fn a_recorded_area_has_an_even_size_and_stays_on_the_screen() {
+        for region in [[101.0, 33.0, 33.0, 21.0], [1535.0, 863.0, 50.0, 50.0], [-5.0, -5.0, 2000.0, 2000.0], [1.0, 1.0, 1535.0, 863.0]] {
+            let [l, t, r, b] = super::crop_edges([1920, 1080], region, Some([1536.0, 864.0]));
+            assert!([l, t, r, b].iter().all(|cut| *cut >= 0), "{region:?}: {l} {t} {r} {b}");
+            assert!((1920 - l - r) % 2 == 0 && (1080 - t - b) % 2 == 0 && l + r < 1920 && t + b < 1080, "{region:?}");
+        }
+    }
+
     #[test]
     fn watchdog_waits_for_the_finish_limit_plus_a_margin() {
         use std::time::Duration;
@@ -825,6 +924,50 @@ mod tests {
         assert!(audio_source("desktop", "@DEFAULT_MONITOR@", false).contains("buffer-time="));
         let chain = audio_chain("mic:appmage_showcase_take_source", 0).unwrap();
         assert!(chain.starts_with("pulsesrc device=\"appmage_showcase_take_source\""), "{chain}");
+    }
+
+    /// Each track says how loud it is, under its own number; silence is null.
+    #[test]
+    fn a_track_says_how_loud_it_is() {
+        gst::init().unwrap();
+        if !is_element_available("level") || !is_element_available("audiotestsrc") {
+            return;
+        }
+        assert!(audio_chain("mic", 1).unwrap().contains("level name=alevel1"));
+        for (volume, index, expected) in [("0.5", 0usize, Some(-6.0)), ("0.0", 3, None)] {
+            let pipeline = gst::parse::launch(&format!(
+                "audiotestsrc num-buffers=40 volume={volume} ! audio/x-raw,rate=48000,channels=2{} ! fakesink", level_meter(index)))
+                .unwrap().downcast::<gst::Pipeline>().unwrap();
+            pipeline.set_state(gst::State::Playing).unwrap();
+            let bus = pipeline.bus().unwrap();
+            let mut events = Vec::new();
+            while let Some(msg) = bus.timed_pop(gst::ClockTime::from_seconds(5)) {
+                if let Some(event) = level_event(&msg) { events.push(event); }
+                if matches!(msg.view(), gst::MessageView::Eos(_) | gst::MessageView::Error(_)) { break; }
+            }
+            let _ = pipeline.set_state(gst::State::Null);
+            let event = events.last().expect("no level was measured");
+            assert_eq!(event["track"], index);
+            match expected {
+                Some(db) => assert!((event["peak"].as_f64().unwrap() - db).abs() < 0.5, "{event}"),
+                None => assert!(event["peak"].is_null(), "{event}"),
+            }
+        }
+    }
+
+    /// The panel's microphone sign names the recorder; as "appmage-streamd" it was taken for the remote desktop.
+    #[test]
+    fn a_microphone_track_carries_the_recorders_name() {
+        for (spec, device) in [("mic", "@DEFAULT_SOURCE@"), ("mic:usb-mic", "usb-mic")] {
+            for pipewire in [true, false] {
+                assert!(audio_source(spec, device, pipewire).contains("client-name=\"AppMageOS recorder\""), "{spec}");
+            }
+        }
+        assert!(!audio_source("desktop", "@DEFAULT_MONITOR@", true).contains("client-name"));
+        gst::init().unwrap();
+        if let Ok(measuring) = measuring_chain("mic", 0) {
+            assert!(measuring.contains("client-name=\"AppMageOS sound check\"") && !measuring.contains("recorder"), "{measuring}");
+        }
     }
 
     #[test]

@@ -26,9 +26,15 @@ export function isExplicitRejection(error) {
 
 /**
  * The error a provider's HTTP helper rejects with for an answer that is not 2xx: the status and the
- * OAuth error code ride along so isExplicitRejection does not have to guess from the text.
+ * OAuth error code ride along so isExplicitRejection does not have to guess from the text. With the answer's headers also
+ * `.retryAfterMs`, when the server says how long to wait.
  */
-export function providerAnswerError(statusCode, json) {
+export function providerAnswerError(statusCode, json, headers = null) {
   const message = json?.error_description || json?.error?.message || (typeof json?.error === "string" ? json.error : null) || `HTTP ${statusCode}`;
-  return Object.assign(new Error(message), { status: statusCode, oauthError: typeof json?.error === "string" ? json.error : null });
+  const error = Object.assign(new Error(message), { status: statusCode, oauthError: typeof json?.error === "string" ? json.error : null, reason: json?.error?.status || null });
+  if (typeof json?.error?.code === "string") error.code = json.error.code; // the service's own name for it (Microsoft Graph)
+  const after = String(headers?.["retry-after"] ?? "").trim();
+  const wait = /^\d+$/u.test(after) ? Number(after) * 1000 : after ? Date.parse(after) - Date.now() : NaN;
+  if (Number.isFinite(wait)) error.retryAfterMs = Math.max(0, wait);
+  return error;
 }

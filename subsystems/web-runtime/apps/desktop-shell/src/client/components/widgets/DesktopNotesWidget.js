@@ -179,9 +179,9 @@ export class DesktopNotesWidget extends DesktopComponentBase {
   noteChecklistMarkup(widget) {
     const tasks = Array.isArray(widget.tasks) ? widget.tasks : [];
     return `
-      <form class="note-task-form"><input name="task" placeholder="${this.t("Add a task")}" autocomplete="off"><button type="submit"><i class="bi bi-plus-lg"></i></button></form>
+      <form class="note-task-form"><input name="task" placeholder="${this.t("Add a task")}" autocomplete="off"><button aria-label="Add" data-i18n-aria-label="Add" type="submit"><i class="bi bi-plus-lg"></i></button></form>
       <div class="note-task-list">
-        ${tasks.length ? tasks.map(task => `<label class="note-task-row"><input type="checkbox" data-note-task="${this.escape(task.id)}" ${task.done ? "checked" : ""}><span>${this.escape(task.text)}</span><button type="button" data-remove-note-task="${this.escape(task.id)}"><i class="bi bi-x"></i></button></label>`).join("") : `<p class="widget-empty">${this.t("No tasks yet.")}</p>`}
+        ${tasks.length ? tasks.map(task => `<label class="note-task-row"><input type="checkbox" data-note-task="${this.escape(task.id)}" ${task.done ? "checked" : ""}><span data-i18n-skip>${this.escape(task.text)}</span><button aria-label="Remove" data-i18n-aria-label="Remove" type="button" data-remove-note-task="${this.escape(task.id)}"><i class="bi bi-x"></i></button></label>`).join("") : `<p class="widget-empty">${this.t("No tasks yet.")}</p>`}
       </div>
     `;
   }

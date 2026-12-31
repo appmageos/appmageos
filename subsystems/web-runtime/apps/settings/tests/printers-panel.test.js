@@ -7,10 +7,11 @@ import { ownGlobals } from "./helpers/own-globals.js";
 ownGlobals({ window: {}, FormData: class { constructor(form) { this.form = form; } get(name) { return this.form[name] ?? null; } } });
 const { default: PrintersPanel } = await import("../src/client/components/panels/PrintersPanel.js");
 
-async function open({ administrator = true, answer = "ELEV", fails = false } = {}) {
-  const calls = [], handlers = {}, status = { textContent: "" };
+async function open({ administrator = true, answer = "ELEV", fails = false, sure = true } = {}) {
+  const calls = [], handlers = {}, said = [];
   const shell = {
     elevationToken: null, t: (s) => s, escapeHtml: (s) => String(s), log: { warn() {} },
+    confirmDialog: async () => sure, alertDialog: async (text) => { said.push(text); },
     async ensureElevated() { calls.push(["asked"]); if (!answer) throw new Error("not granted"); return answer; },
     async rpc(method, params, options) {
       if (method === "OSElevationRpc.getStatus") return { canAttemptElevation: administrator };
@@ -23,7 +24,7 @@ async function open({ administrator = true, answer = "ELEV", fails = false } = {
   };
   const on = (name, dataset = {}) => ({ dataset, addEventListener: (_event, run) => { handlers[name] = run; } });
   const container = { innerHTML: "",
-    querySelector: (selector) => ({ "[data-add-printer]": on("add"), "[data-printer-status]": status })[selector] || null,
+    querySelector: (selector) => ({ "[data-add-printer]": on("add") })[selector] || null,
     querySelectorAll: (selector) => {
       const name = { "[data-remove-printer]": "remove", "[data-default-printer]": "default" }[selector];
       return name && container.innerHTML.includes(`data-${name}-printer="Office"`) ? [on(name, { [`${name}Printer`]: "Office" })] : [];
@@ -31,7 +32,7 @@ async function open({ administrator = true, answer = "ELEV", fails = false } = {
   const panel = new PrintersPanel();
   await panel.render(shell, container);
   await panel.bindEvents(shell, container);
-  return { calls, handlers, status, html: container.innerHTML };
+  return { calls, handlers, said, html: container.innerHTML };
 }
 const submit = { preventDefault() {}, currentTarget: { name: "Office", uri: "ipp://p/ipp" } };
 
@@ -61,8 +62,16 @@ test("someone who can't approve reads who can", async () => {
   assert.match(html, /data-add-printer style="display: none/);
 });
 
+test("a printer is removed only after a yes", async () => {
+  const { calls, handlers } = await open({ sure: false });
+  await handlers.remove();
+  assert.deepEqual(calls, []);
+});
+
 test("a printer that can't be added is said in words", async () => {
-  const { status, handlers } = await open({ fails: true });
+  const { said, handlers } = await open({ fails: true });
   await handlers.add(submit);
-  assert.match(status.textContent, /^The printer couldn't be added\./);
+  await handlers.remove();
+  assert.match(said[0], /^The printer was not added\./);
+  assert.match(said[1], /^\{name\} was not removed\./);
 });

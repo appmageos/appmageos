@@ -27,6 +27,7 @@ export class ThreadCardChannel {
 
 /** What a notification adds when it can't show everything: it can only be denied there. */
 const WINDOW_ONLY = {
+  own: "This changes what the Assistant may do. Open the Assistant to answer it.",
   files: "A file this command uses changed while you were deciding. Open the Assistant to check it again.",
   unchecked: "This description could not be checked. Open the Assistant to see exactly what runs.",
   cut: "This is not everything. Open the Assistant to see it in full and approve it.",
@@ -69,8 +70,8 @@ export class NotificationChannel extends BaseClass {
       persistent: true,
       data: { threadId: request.threadId, approvalId: request.id },
       actions: [
-        ...(request.elevation || why ? [] : [{ id: "approve", label: request.onceOnly ? "Run once" : "Approve", rpc: "AiAgentRpc.answerApproval", params: { approvalId: request.id, approved: true } }]),
-        { id: "deny", label: request.onceOnly ? "Don't run" : "Deny", rpc: "AiAgentRpc.answerApproval", params: { approvalId: request.id, approved: false } },
+        ...(request.elevation || why ? [] : [{ id: "approve", label: request.onceOnly && !request.folderYes ? "Run once" : "Approve", rpc: "AiAgentRpc.answerApproval", params: { approvalId: request.id, approved: true } }]),
+        { id: "deny", label: request.onceOnly && !request.folderYes ? "Don't run" : "Deny", rpc: "AiAgentRpc.answerApproval", params: { approvalId: request.id, approved: false } },
       ],
     });
   }

@@ -3,6 +3,7 @@
 // facts about the user. When a call ends, one short model call writes its summary and any new
 // facts. Older things are found with `memory search`. The block changes only between calls,
 // so within a call it is part of the cached prompt.
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import { readJsonSafe, writeJsonAtomic, withFileLock } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import { textsIn } from "../permissions/Destinations.js";
@@ -71,6 +72,8 @@ export class VoiceMemory {
     this.summarize = summarize;
     this.log = log;
     this._ending = new Set();
+    /** Goes up with every clear(). A summary that belongs to an earlier count is never kept. */
+    this.cleared = 0;
   }
 
   _file() {
@@ -111,11 +114,12 @@ export class VoiceMemory {
 
   /**
    * A call ended: summarise it and keep the summary and new facts. Never throws; a call with
-   * nothing said, or one already being ended, is skipped.
+   * nothing said, or one already being ended, is skipped. `since`: the `cleared` count from before the
+   * messages were read; what was said before a clear is not remembered, also when its summary takes long.
    */
-  async endCall(voiceSessionId, messages, { ownName = true } = {}) {
+  async endCall(voiceSessionId, messages, { ownName = true, since = this.cleared } = {}) {
     const file = this._file();
-    if (!file || !voiceSessionId || this._ending.has(voiceSessionId)) return null;
+    if (!file || !voiceSessionId || since !== this.cleared || this._ending.has(voiceSessionId)) return null;
     const said = messages.filter((m) => m?.role === "user" && !m.harnessNote && typeof m.content === "string" && m.content.trim());
     if (!said.length) return null;
     this._ending.add(voiceSessionId);
@@ -131,6 +135,7 @@ export class VoiceMemory {
         return null;
       }
       return await withFileLock(file, async () => {
+        if (since !== this.cleared) return null;
         const data = await this.read();
         if (data.calls.some((c) => c.voiceSessionId === voiceSessionId)) return null;
         const endedAt = Date.now();
@@ -152,9 +157,10 @@ export class VoiceMemory {
     }
   }
 
-  /** Forget everything (the user asked, or memory is off). */
+  /** Forget everything: the Voice conversation was deleted or cleared. */
   async clear() {
+    this.cleared += 1; // before anything is awaited: a summary being written now stops counting
     const file = this._file();
-    if (file) await withFileLock(file, () => writeJsonAtomic(file, { calls: [], facts: [] }));
+    if (file) await withFileLock(file, () => rm(file, { force: true }));
   }
 }

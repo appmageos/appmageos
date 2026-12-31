@@ -4,7 +4,7 @@ description: Placing interactive widgets on the desktop canvas.
 guide: user
 category: desktop
 version: 0.1.0
-last_updated: 2026-10-13
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -20,7 +20,8 @@ AppMageOS supports live interactive widgets placed directly on the desktop canva
 
 ## Available Widgets
 
-- **Clock & Weather Widget**: Displays local weather forecast, temperature, and digital time on canvas.
+- **Clock & Weather Widget**: The time and the weather now. It starts with the city of your time zone.
+- **News Widget**: The top stories of Hacker News.
 - **Sticky Notes Widget**: Floating quick text notepad on the desktop.
 - **System Status / Graphs**: Live resource summaries and charts.
 - **Calendar, Timer, World Clocks and Quick Links**: Optional widgets available
@@ -33,6 +34,22 @@ AppMageOS supports live interactive widgets placed directly on the desktop canva
 - Right-click anywhere on the Desktop Canvas and select **Add Desktop Widgets**.
 - Click the **X** button on any widget header to remove it from the desktop canvas.
 - Drag widgets across the desktop canvas grid to reposition them.
+
+### Choose the weather place
+
+Open the widget's settings, type a town and choose **Search**, then pick the
+place from the list. Leave the field empty for the city of your time zone.
+
+### Choose the apps of Quick Links
+
+Open the widget's settings. **Add an app** adds one; the arrows change the order
+and the cross removes an app.
+
+### When something can't be read or saved
+
+A widget says when the weather or the system monitor can't be read, and tries
+again by itself. When a change to your desktop can't be saved, a line at the
+bottom of the desktop says so until it is saved.
 
 Closing a sticky note archives it rather than deleting its content. Recent closed
 notes appear in the Add Widgets gallery; restoring one preserves its text,
@@ -48,8 +65,8 @@ provides input schemas; do not guess labels or DOM positions.
 
 Notes support title/text/color/mode/checklist and archive restoration. Calendar
 widgets expose Gregorian month/date/Today operations with persisted readback.
-Quick Links launch existing links and verify native window identity; that does
-not prove the destination application is ready or a domain task completed.
+Quick Links launch existing links and verify native window identity;
+`desktop.widget.quicklinks.set` sets which apps they are. That does not prove the destination application is ready or a domain task completed.
 Geometry/custom configuration and every optional widget's entire behavior are
 not yet fully qualified. These commands are desktop-widget capabilities, not
 the Calendar application or a second automation registry.

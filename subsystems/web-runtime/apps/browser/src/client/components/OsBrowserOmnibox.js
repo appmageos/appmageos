@@ -1,5 +1,6 @@
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
-import { resolveAddressInput } from "../OsBrowserSettingsStore.js";
+import { isAppLink } from "../BrowserAppLinks.js";
+import { OsBrowserSettingsStore, resolveAddressInput } from "../OsBrowserSettingsStore.js";
 import { isNewTabUrl } from "../BrowserTabLifecycle.js";
 import { errorPageBadge } from "../BrowserNetworkNotice.js";
 
@@ -49,7 +50,8 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
     this.historyStore = config.historyStore || null;
     this.isIncognito = config.isIncognito !== false;
     this.selectedSuggestionIndex = -1;
-    this.defaultSearchEngine = "https://duckduckgo.com/?q=";
+    // Asked each time, so the engine that searches is the one that is named, also after another window changed it.
+    this.searchEngine = config.searchEngine || (() => OsBrowserSettingsStore.engineOf(OsBrowserSettingsStore.DEFAULTS));
     this.applyStyles("OsBrowserOmnibox-style", this.constructor.styles);
   }
 
@@ -71,12 +73,11 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
 
     this.urlInput = this.el("input", "oba-url-input");
     this.urlInput.type = "text";
-    this.urlInput.placeholder = this.t("Search with DuckDuckGo or enter address");
     this.urlInput.spellcheck = false;
     this.urlInput.autocomplete = "off";
 
     this.btnBookmark = this.button("oba-mini-btn", '<i class="bi bi-star"></i>', () => this.emit("bookmark-toggle-requested"));
-    this.btnBookmark.title = this.t("Bookmark this tab (Ctrl+D)");
+    this.showTexts();
 
     this.btnLoginKey = this.button("oba-mini-btn oba-login-key", '<i class="bi bi-key" aria-hidden="true"></i>', () => {
       if (this.btnLoginKey.getAttribute("aria-disabled") !== "true") this.emit("login-key-requested");
@@ -115,6 +116,8 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
           this.emit("suggestions-change", { items, selectedIndex: this.selectedSuggestionIndex });
         }
       } else if (e.key === "Enter") {
+        // The page gets the keyboard below. A key nobody took goes on to it and presses what has its focus: a form is sent.
+        e.preventDefault();
         if (this.selectedSuggestionIndex >= 0 && items[this.selectedSuggestionIndex]) {
           this.submitUrl(items[this.selectedSuggestionIndex].value || "");
         } else {
@@ -122,12 +125,16 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
         }
         this._setSuggestionsOpen(false);
       } else if (e.key === "Escape") {
+        // The first Escape closes the list, the next one brings the page's address back.
+        const listOpen = this.suggestionsPopover.dataset.open === "true";
         this._setSuggestionsOpen(false);
+        if (!listOpen && this._edited) { this._showAddress(); this.urlInput.select(); }
       }
     });
 
-    this.urlInput.addEventListener("input", () => this._handleOmniboxInput(this.urlInput.value));
+    this.urlInput.addEventListener("input", () => { this._edited = true; this._handleOmniboxInput(this.urlInput.value); });
     this.urlInput.addEventListener("focus", () => {
+      this.showTexts();
       // The window coming back gives the field its focus again: what was selected stays selected.
       if (this._windowLeft) { this._windowLeft = false; return; }
       this.urlInput.select();
@@ -135,7 +142,9 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
     this.urlInput.addEventListener("blur", () => {
       // The field stays the active element when the keyboard went to the page or another window.
       this._windowLeft = document.activeElement === this.urlInput;
-      this._showHeldAddress();
+      // What a person typed stays, also while they look something up in another window; an address that
+      // was held back only for their focus or selection shows now.
+      if (!this._edited || !this.urlInput.value.trim()) this._showAddress();
       clearTimeout(this._blurTimer);
       this._blurTimer = setTimeout(() => this._setSuggestionsOpen(false), 150);
     });
@@ -161,7 +170,7 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
   }
 
   setActiveTab(tabId) {
-    if (tabId !== this.activeTabId) { this._heldAddress = null; this._otherTab = true; }
+    if (tabId !== this.activeTabId) this._otherTab = true;
     this.activeTabId = tabId;
     this._renderLoginKey();
   }
@@ -194,8 +203,16 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
 
   submitUrl(raw) {
     const parsed = this.parseUrlOrSearch(raw);
-    this._heldAddress = null;
-    this.urlInput.value = parsed;
+    this._edited = false;
+    if (isAppLink(parsed)) {
+      // Mail or Phone opens; the tab and its address stay as they are.
+      this._setSuggestionsOpen(false);
+      this.urlInput.blur();
+      this.emit("app-link", { tabId: this.activeTabId || this.bus?.activeTabId, url: parsed });
+      return;
+    }
+    this._address = parsed;
+    this._showAddress();
     this.updateSecurityBadge(parsed);
     const targetTabId = this.activeTabId || this.bus?.activeTabId;
     this.bus?.navigate(targetTabId, parsed);
@@ -213,7 +230,12 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
     if (/^!w\s+/i.test(trimmed)) return `https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(trimmed.slice(3).trim())}`;
     if (/^!gh\s+/i.test(trimmed)) return `https://github.com/search?q=${encodeURIComponent(trimmed.slice(4).trim())}`;
 
-    return resolveAddressInput(trimmed, this.defaultSearchEngine);
+    return resolveAddressInput(trimmed, this.searchEngine().url);
+  }
+
+  showTexts() {
+    if (this.urlInput) this.urlInput.placeholder = this.t("Search with {engine} or enter address", { engine: this.searchEngine().name });
+    if (this.btnBookmark) this.btnBookmark.title = this.t("Bookmark this tab (Ctrl+D)");
   }
 
   _handleOmniboxInput(query) {
@@ -228,7 +250,7 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
     matches.push({
       type: "search",
       text: trimmed,
-      hint: this.t("Search with DuckDuckGo"),
+      hint: this.t("Search with {engine}", { engine: this.searchEngine().name }),
       icon: "search",
       value: trimmed
     });
@@ -332,7 +354,7 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
   setPageProblem(problem, knownSecure = null) {
     const had = Boolean(this.pageProblem);
     this.pageProblem = problem?.url ? { url: problem.url, cause: problem.cause || null } : null;
-    const url = this.urlInput?.value;
+    const url = this._address;
     if ((had || this.pageProblem) && url && !OsBrowserOmnibox.isInternalUrl(url)) this.updateSecurityBadge(url, knownSecure);
   }
 
@@ -354,16 +376,18 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
   }
 
   /**
-   * Shows the page's address. While a person is in the field the text and the selection are theirs
-   * (as in Epiphany's location entry): a redirect or a page changing its address is held until they
-   * leave the field. Another tab's address is shown at once.
+   * Shows the page's address (B-ADDR-6). While a person is in the field the text and the selection
+   * are theirs: a redirect or a page changing its address waits until they leave the field unchanged,
+   * press Escape or open something. Another tab's address, and a page that moves on while the keyboard
+   * is elsewhere, are shown at once: the bar never names another page than the one on the screen for long.
    */
   setValue(url) {
-    const shown = OsBrowserOmnibox.isInternalUrl(url) ? "" : url || "";
-    if (document.activeElement === this.urlInput && document.hasFocus() && !this._otherTab) this._heldAddress = shown === this.urlInput.value ? null : { text: shown };
-    else { this._heldAddress = null; this.urlInput.value = shown; }
+    const internal = OsBrowserOmnibox.isInternalUrl(url);
+    this._address = internal ? "" : url || "";
+    const inField = document.activeElement === this.urlInput && document.hasFocus();
+    if (!inField || this._otherTab) this._showAddress();
     this._otherTab = false;
-    if (OsBrowserOmnibox.isInternalUrl(url)) {
+    if (internal) {
       this.securityBadge.dataset.secure = "true";
       this.securityBadge.innerHTML = '<i class="bi bi-compass"></i>';
       this.securityBadge.title = this.t("AppMageOS New Tab");
@@ -372,9 +396,15 @@ export class OsBrowserOmnibox extends DesktopComponentBase {
     this.updateSecurityBadge(url);
   }
 
-  _showHeldAddress() {
-    if (this._heldAddress) this.urlInput.value = this._heldAddress.text;
-    this._heldAddress = null;
+  _showAddress() {
+    this._edited = false;
+    if (this._address !== undefined && this.urlInput.value !== this._address) this.urlInput.value = this._address;
+  }
+
+  /** For a new tab: ready to type, and what was typed meanwhile is not selected (the next key would replace it). */
+  focusForTyping() {
+    if (document.activeElement !== this.urlInput) this.urlInput.focus();
+    if (!this._edited) this.urlInput.select();
   }
 
   focusAndSelect() {

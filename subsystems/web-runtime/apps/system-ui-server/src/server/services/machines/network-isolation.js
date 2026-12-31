@@ -24,6 +24,7 @@
 //
 // Pure: everything takes the Incus client and the host's addresses as arguments.
 import { createHash } from "node:crypto";
+import { BlockList } from "node:net";
 
 export const DEFAULT_ISOLATION_ACL = "appmage-isolated-egress";
 export const ISOLATION_KEYS = Object.freeze({
@@ -32,15 +33,21 @@ export const ISOLATION_KEYS = Object.freeze({
   network: "user.appmage.isolation.network",
 });
 
-/** Never-internet IPv4 ranges (RFC 6890 special-purpose, plus CGNAT which the mesh uses). */
+/**
+ * Never-internet IPv4 ranges (RFC 6890 special-purpose, plus CGNAT which the mesh uses), and the one public
+ * address where a cloud answers its own computers (Azure). Names come from the bridge, never from there.
+ */
 export const DENY_V4 = Object.freeze([
   "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
   "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
-  "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+  "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "168.63.129.16/32",
 ]);
-/** Never-internet IPv6 ranges (ULA covers the mesh ULA). */
+/**
+ * Never-internet IPv6 ranges (ULA covers the mesh ULA). The IPv4-mapped range ::ffff:0:0/96 is written as the /95 around
+ * it (the rest of that is reserved): Incus reads the /96 as IPv4 and then can't create the network at all.
+ */
 export const DENY_V6 = Object.freeze([
-  "::1/128", "::ffff:0:0/96", "64:ff9b:1::/48", "100::/64", "2001:db8::/32", "fc00::/7", "fe80::/10", "ff00::/8",
+  "::1/128", "::fffe:0:0/95", "64:ff9b:1::/48", "100::/64", "2001:db8::/32", "fc00::/7", "fe80::/10", "ff00::/8",
 ]);
 export const WEB_TCP_PORTS = Object.freeze(["80", "443"]);
 export const WEB_UDP_PORTS = Object.freeze(["443"]);
@@ -141,11 +148,30 @@ export function policyInputs({ acl = DEFAULT_ISOLATION_ACL, site, extraDeny = []
   };
 }
 
+// One list per family: in a shared one, the IPv4-mapped range would match every IPv4 address.
+const NEVER = { ipv4: new BlockList(), ipv6: new BlockList() };
+for (const [family, ranges] of [["ipv4", DENY_V4], ["ipv6", DENY_V6]]) {
+  for (const range of ranges) { const [net, bits] = range.split("/"); NEVER[family].addSubnet(net, Number(bits), family); }
+}
+
+/**
+ * The host's addresses that no never-internet range holds already. The others add nothing to the drop list, and they come
+ * and go: a bridge counts as up only while a guest runs on it, so the first guest changed the policy and the second one
+ * was refused.
+ */
+function hostDenies(addresses) {
+  return cidrs(addresses, "Host address").filter((c) => {
+    const [net, bits] = c.split("/");
+    const family = c.includes(":") ? "ipv6" : "ipv4";
+    return bits !== (family === "ipv6" ? "128" : "32") || !NEVER[family].check(net, family);
+  });
+}
+
 /** The ACL document for validated inputs and the host's addresses. Deterministic. */
 export function compileIsolationAcl(inputs, hostAddresses = []) {
   const v4 = new Set(DENY_V4);
   const v6 = new Set(DENY_V6);
-  for (const c of [...cidrs(hostAddresses, "Host address"), ...(inputs.site.publicAddresses || []), ...inputs.extraDeny]) {
+  for (const c of [...hostDenies(hostAddresses), ...(inputs.site.publicAddresses || []), ...inputs.extraDeny]) {
     (c.includes(":") ? v6 : v4).add(c);
   }
   const rule = (r) => ({ action: r.action, state: "enabled", description: r.description, source: "", destination: r.destination || "",

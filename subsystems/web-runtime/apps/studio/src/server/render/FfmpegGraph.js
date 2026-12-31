@@ -257,7 +257,7 @@ export function buildFfmpegArgs(plan, { mediaPath, overlayPath, overlayBox = nul
     if (!wantVideo) {
       if (layer.type === "overlay" || layer.mediaKind === "image" || !(layer.hasAudio && layer.volume > 0)) return;
       const input = decoded(["-ss", num(layer.in), "-t", num(layer.duration), "-i", mediaPath(layer.media)]);
-      graph.push(`[${input}:a]${["aformat=sample_rates=48000:channel_layouts=stereo", "asetpts=PTS-STARTPTS", ...levelFilters(layer.level), `volume=${num(layer.volume)}`, `adelay=${Math.round(layer.at * 1000)}:all=1`].join(",")}[la${i}]`);
+      graph.push(`[${input}:a]${["aformat=sample_rates=48000:channel_layouts=stereo", "asetpts=PTS-STARTPTS", ...levelFilters(layer.level), ...(layer.soundFilters ?? []), `volume=${num(layer.volume)}`, `adelay=${Math.round(layer.at * 1000)}:all=1`].join(",")}[la${i}]`);
       audioStreams.push({ label: `la${i}`, role: "visual", duck: null });
       return;
     }
@@ -279,7 +279,7 @@ export function buildFfmpegArgs(plan, { mediaPath, overlayPath, overlayBox = nul
       placed = mediaChain(`${input}:v`, layer, i, graph, { W, H, F, at, blurSpans }, { decoded, mediaPath });
       if (wantAudio && layer.hasAudio && layer.volume > 0) {
         const label = `la${i}`;
-        graph.push(`[${input}:a]${["aformat=sample_rates=48000:channel_layouts=stereo", "asetpts=PTS-STARTPTS", ...levelFilters(layer.level), `volume=${num(layer.volume)}`, `adelay=${Math.round(layer.at * 1000)}:all=1`].join(",")}[${label}]`);
+        graph.push(`[${input}:a]${["aformat=sample_rates=48000:channel_layouts=stereo", "asetpts=PTS-STARTPTS", ...levelFilters(layer.level), ...(layer.soundFilters ?? []), `volume=${num(layer.volume)}`, `adelay=${Math.round(layer.at * 1000)}:all=1`].join(",")}[${label}]`);
         audioStreams.push({ label, role: "visual", duck: null });
       }
     }
@@ -307,7 +307,9 @@ export function buildFfmpegArgs(plan, { mediaPath, overlayPath, overlayBox = nul
   plan.audio.forEach((clip, j) => {
     const input = clip.loop
       ? addInput(["-stream_loop", "-1", "-ss", num(clip.in), "-i", mediaPath(clip.media)])
-      : addInput(["-ss", num(clip.in), "-t", num(clip.duration), "-i", mediaPath(clip.media)]);
+      // No "-ss 0" for a FLAC: it changes nothing there, but ffmpeg 6.1 then loses one of a single frame, as our click
+      // sounds are. AAC keeps it: it decides where the encoder's lead-in ends.
+      : addInput([...(clip.in > 0 || !/\.flac$/iu.test(clip.media) ? ["-ss", num(clip.in)] : []), "-t", num(clip.duration), "-i", mediaPath(clip.media)]);
     const label = `a${j}`;
     // the dialogue level (DialogueLevel.js) after the clip's own effects, before the sound design's and regions' gain
     const filters = clip.level?.length ? [...clip.filters.slice(0, clip.levelAt ?? clip.filters.length), ...levelFilters(clip.level), ...clip.filters.slice(clip.levelAt ?? clip.filters.length)] : clip.filters;

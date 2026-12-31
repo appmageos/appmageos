@@ -117,14 +117,6 @@ class SecurityOperations:
         event = self._event_for_action(identifier, sender, "ignore-once")
         if event is None:
             return json.dumps({"success": True, "eventId": str(identifier), "state": "allowed-once"})
-        quarantine_id=event.get("quarantineId")
-        orig_path=event.get("path")
-        if quarantine_id and orig_path:
-            qpath=QUARANTINE/str(quarantine_id)
-            dest=pathlib.Path(orig_path)
-            if qpath.exists() and not qpath.is_symlink():
-                dest.parent.mkdir(parents=True,exist_ok=True)
-                shutil.move(str(qpath),str(dest))
         self.store.update(str(identifier),state="released",decision="ignore-once",quarantineId=None)
         return json.dumps({"success":True,"eventId":identifier,"state":"released"},separators=(",",":"))
     def config_get(self,sender):
@@ -154,8 +146,12 @@ class SecurityOperations:
         if not valid_job_id(identifier):raise dbus.exceptions.DBusException("Invalid restore identifier.",name="org.appmage.Root1.Error.InvalidArgument")
         restore=self.service.jobs.store.get(identifier);uid=self.service.sender_uid(sender)
         if (uid!=0 and not owner_identity.owns(restore,uid)) or restore["kind"]!="storage.backup.restore-stage" or restore["state"]!="succeeded" or restore.get("metadata",{}).get("securityState")!="pending-scan":raise dbus.exceptions.DBusException("Restore is not awaiting a scan.",name="org.appmage.Root1.Error.InvalidArgument")
-        self.service.require(sender, STORAGE_ADMIN)
-        with self._restore_access(restore):
+        from appmage_storage_server.schemas import own_data_only
+        with self._restore_access(restore) as policy:
+            # The plan's owner scans and finishes a restore of only their own data alone. What the scan finds is
+            # another matter: an administrator decides about found malware (_event_for_action, apply_interaction).
+            if not own_data_only(policy["sources"], restore["ownerUid"]):
+                self.service.require(sender, STORAGE_ADMIN)
             return self._start_scan(identifier, restore["ownerUid"])
 
     def _start_scan(self, identifier, owner_uid):
@@ -193,11 +189,11 @@ class SecurityOperations:
         from appmage_storage_server.backup import pinned_restore
         with ExitStack() as locks:
             try:
-                locks.enter_context(pinned_restore(restore))
+                policy = locks.enter_context(pinned_restore(restore))
             except (ValueError, RuntimeError, OSError, dbus.exceptions.DBusException) as exc:
                 raise dbus.exceptions.DBusException("Restore account is unavailable.",
                                                     name="org.appmage.Root1.Error.OperationFailed") from exc
-            yield
+            yield policy
 
     def _decide_restore(self, restore_id, metadata, event_id, event, action):
         if event.get("decision")==action and metadata.get("securityDecision")==action:return

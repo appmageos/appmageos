@@ -20,10 +20,21 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { semanticResult } from "./appmage-live-lib.mjs";
+import { asPerson, handsOf } from "./real-hands.mjs";
 
 const exec = promisify(execFile);
 const TERMINAL_ID = "org.appmage.Terminal";
-export const JOBS = Object.freeze(["new-tab", "close-tab", "select-tab", "rename-tab", "reset-tab-title", "find-open", "find-text", "clear-scrollback", "change-settings", "new-window", "read-state", "search-tabs", "reorder-tabs", "type-shell-input", "copy-selection", "paste-clipboard", "shared-new-tab", "shared-select-tab"]);
+/** The saved sizes come back as one map and are written one profile at a time; the other settings are written as they were read. */
+export async function restoreSettings(rpc, before) {
+  const { textZoom = {}, ...others } = before;
+  await rpc("TerminalRpc.saveSettings", others);
+  const now = (await rpc("TerminalRpc.getSettings")).textZoom || {};
+  for (const profile of new Set([...Object.keys(now), ...Object.keys(textZoom)])) {
+    if ((now[profile] || 0) !== (textZoom[profile] || 0)) await rpc("TerminalRpc.saveSettings", { textZoom: { profile, steps: textZoom[profile] || 0 } });
+  }
+}
+
+export const JOBS = Object.freeze(["new-tab", "close-tab", "select-tab", "rename-tab", "reset-tab-title", "find-open", "find-text", "clear-scrollback", "change-settings", "zoom", "new-window", "read-state", "search-tabs", "reorder-tabs", "type-shell-input", "copy-selection", "paste-clipboard", "shared-new-tab", "shared-select-tab"]);
 export const GATES = Object.freeze(["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"]);
 export const CONTROLS = Object.freeze({ addTab: ".oas-add-tab-button" });
 export const tabSelector = id => `.oas-tab[data-tab-id=${JSON.stringify(id)}]`;
@@ -85,7 +96,9 @@ async function humanPaste(uid) {
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const user = (await exec("id", ["-nu", uid])).stdout.trim();
   const wl = async (tool, args = [], { input, binary = false } = {}) => {
-    const child = exec("runuser", ["-u", user, "--", "env", `XDG_RUNTIME_DIR=/run/user/${uid}`, "WAYLAND_DISPLAY=wayland-1", tool, ...args], { encoding: binary ? "buffer" : "utf8", timeout: 15000, maxBuffer: 16 * 1024 * 1024 });
+    // wl-copy stays behind to serve the clipboard and would keep our output open: it gets none.
+    const quiet = tool === "wl-copy" ? ["sh", "-c", 'exec "$@" >/dev/null 2>&1', "sh"] : [];
+    const child = exec("runuser", ["-u", user, "--", "env", `XDG_RUNTIME_DIR=/run/user/${uid}`, "WAYLAND_DISPLAY=wayland-1", ...quiet, tool, ...args], { encoding: binary ? "buffer" : "utf8", timeout: 15000, maxBuffer: 16 * 1024 * 1024 });
     if (input !== undefined) child.child.stdin.end(input);
     return (await child).stdout;
   };
@@ -129,7 +142,8 @@ async function humanPaste(uid) {
     await command("terminal.clipboard.paste.request", {});
     for (const deadline = Date.now() + 15000; Date.now() < deadline;) { if ((await stateOf("terminal.request")).request?.promptOpen) break; await sleep(250); }
     await writeFile(readyFile, `${instance}\n`, { mode: 0o644 });
-    process.stdout.write(`HUMAN_ACTION_REQUIRED: click "Allow" for Terminal paste (110 s), then "Allow" for copying its synthetic selection (40 s), instance ${instance}. No Enter is sent.\n`);
+    const allow = () => handsOf(uid).click(target, ".ota-allow");
+    await asPerson(`click "Allow" for Terminal paste (110 s), instance ${instance}. No Enter is sent.`, allow);
     let final = null;
     for (const deadline = Date.now() + 110000; Date.now() < deadline;) {
       const current = (await stateOf("terminal.request")).request;
@@ -153,6 +167,7 @@ async function humanPaste(uid) {
     await sleep(150);
     assert.notEqual(sha(await wl("wl-paste", ["--no-newline"], { binary: true })), sha(synthetic), "copy must replace a distinct clipboard value, not merely observe the earlier paste fixture");
     await command("terminal.selection.copy.request", {});
+    await asPerson('click "Allow" for copying the synthetic selection (40 s).', allow);
     let copied = null;
     for (const deadline = Date.now() + 40000; Date.now() < deadline;) {
       const current = (await stateOf("terminal.request")).request;
@@ -178,7 +193,7 @@ async function humanPaste(uid) {
     });
     await attempt("close the shell sessions this run created", async () => {
       if (!owned.baseline) return;
-      for (const id of (await rpc("TerminalRpc.listSessions")).map(item => item.id)) if (!owned.baseline.includes(id)) await rpc("TerminalRpc.closeSession", { sessionId: id });
+      for (const id of (await rpc("TerminalRpc.listSessions")).map(item => item.id)) if (!owned.baseline.includes(id)) await rpc("TerminalRpc.closeSession", { sessionId: id, endProgram: true });
       assert.deepEqual((await rpc("TerminalRpc.listSessions")).map(item => item.id).sort(), owned.baseline, "PTY sessions not restored");
     });
     if (owned.restore) await attempt("restore saved tab layout and selection", () => restoreBaseline(rpc, owned.restore));
@@ -473,7 +488,10 @@ async function main() {
       const admitted = await rpc("TerminalRpc.writeInput", { sessionId: tab, data: typed });
       assert.equal(admitted.accepted, true);
       const before = await until(async () => { const pids = await sleeperPids(needle); return pids.length === 1 ? pids : null; }, { timeout: 10000, message: `${label}: the foreground job to start` });
-      const closed = await command("terminal.tab.close", { sessionId: tab });
+      // Closing ends the program, so it is refused until the caller says that the person wants that.
+      await assert.rejects(command("terminal.tab.close", { sessionId: tab }), /PROGRAM_RUNNING|still running/u, `${label}: closing without a word about the program is refused`);
+      assert.deepEqual(await sleeperPids(needle), before, `${label}: the refused close ended nothing`);
+      const closed = await command("terminal.tab.close", { sessionId: tab, endProgram: true });
       created.splice(created.indexOf(tab), 1);
       assert.ok(!(await state()).sessions.some(item => item.id === tab), `${label}: the tab is gone from the window`);
       await until(async () => !(await ptyIds()).includes(tab), { message: `${label}: the PTY session to be gone` });
@@ -590,11 +608,28 @@ async function main() {
     assert.equal((await state()).settings.tabsOrientation, flip);
     assert.equal((await rpc("TerminalRpc.getSettings")).tabsOrientation, flip, "owning RPC must agree");
     covered.add("change-settings");
+    // ---- text size: a step, kept for the profile of the tab by the owning service, and back -----------------------------------------
+    const zoomState = await state(), zoomProfile = zoomState.sessions.find(item => item.active)?.profile;
+    assert.ok(zoomProfile, "the active tab has a profile");
+    const steps = async () => (await rpc("TerminalRpc.getSettings")).textZoom?.[zoomProfile] || 0;
+    const normal = (await command("terminal.zoom", { direction: "reset" })).data.fontSize;
+    const larger = (await command("terminal.zoom", { direction: "in" })).data.fontSize;
+    assert.ok(larger > normal, "one step in is larger");
+    await until(async () => (await steps()) === 1, { message: "the service to keep the larger size" });
+    assert.equal((await command("terminal.zoom", { direction: "out" })).data.fontSize, normal);
+    await until(async () => (await steps()) === 0, { message: "the service to keep the normal size" });
+    covered.add("zoom");
     await rejects(command("terminal.settings.set", { renderer: "crt" }), /INVALID_COMMAND_INPUT/u, "unknown renderer");
 
     // ---- human parity: real clicks on the tab strip, read back from state AND the PTY service ------------------------------------------
     const beforeClick = await ptyIds();
     await batch("add-tab-click", [{ action: "click", selector: CONTROLS.addTab }]);
+    // The add button opens a menu: a local terminal, one in a Box, or the Boxes view.
+    const localRow = '.os-context-menu .menu-item:has([data-i18n="Local terminal"])';
+    const chosenFile = path.join(scratch, "add-tab-menu.json");
+    await writeFile(chosenFile, JSON.stringify({ steps: [{ action: "wait", selector: localRow, state: "visible", timeoutMs: 8000 }, { action: "click", selector: localRow }] }));
+    const chosen = await cli(["ui", "batch", chosenFile, "--surface", "shell:system_overlay"], { allowFailure: true });
+    assert.equal(chosen.ok, true, `the add button's menu offers a local terminal: ${JSON.stringify(chosen.results?.filter(step => !step.ok))}`);
     const humanTab = await until(async () => (await state()).sessions.find(item => !created.includes(item.id) && !initial.sessions.some(known => known.id === item.id))?.id, { message: "the add button to open a new tab" });
     created.push(humanTab);
     assert.equal((await ptyIds()).length, beforeClick.length + 1, "the owning service created exactly one more PTY");
@@ -685,14 +720,14 @@ async function main() {
     });
     if (restore.baseline) {
       await attempt("close PTY sessions created by this run", async () => {
-        for (const id of await ptyIds()) if (!restore.baseline.includes(id)) await rpc("TerminalRpc.closeSession", { sessionId: id });
+        for (const id of await ptyIds()) if (!restore.baseline.includes(id)) await rpc("TerminalRpc.closeSession", { sessionId: id, endProgram: true });
         const final = await until(async () => { const ids = await ptyIds(); return JSON.stringify(ids) === JSON.stringify(restore.baseline) ? ids : null; }, { timeout: 10000, message: "the PTY list to equal the recorded baseline" });
         assert.deepEqual(final, restore.baseline);
       });
     }
     if (restore.settings) {
       await attempt("restore Terminal settings", async () => {
-        await rpc("TerminalRpc.saveSettings", restore.settings);
+        await restoreSettings(rpc, restore.settings);
         assert.deepEqual(await rpc("TerminalRpc.getSettings"), restore.settings, "settings not restored exactly");
       });
     }
@@ -877,12 +912,12 @@ async function restoreMain() {
       await until(async () => !(await listWindows()).some(item => item.appId === TERMINAL_ID && owned.includes(item.windowInstanceId)), { timeout: 15000, message: "owned Terminal windows to disappear" });
     });
     await attempt("close every PTY this run caused", async () => {
-      for (const item of await sessions()) await rpc("TerminalRpc.closeSession", { sessionId: item.id });
+      for (const item of await sessions()) await rpc("TerminalRpc.closeSession", { sessionId: item.id, endProgram: true });
       await until(async () => (await sessions()).length === 0, { timeout: 15000, message: "the PTY list to be empty again" });
     });
     if (restore.settings) {
       await attempt("restore Terminal settings", async () => {
-        await rpc("TerminalRpc.saveSettings", restore.settings);
+        await restoreSettings(rpc, restore.settings);
         assert.deepEqual(await rpc("TerminalRpc.getSettings"), restore.settings, "settings not restored exactly");
       });
     }

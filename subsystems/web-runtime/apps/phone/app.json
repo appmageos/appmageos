@@ -6,6 +6,12 @@
   "icon": "appmage-phone",
   "category": "Network",
   "aliases": ["dialer", "call", "voip", "telephone", "phone"],
+  "searchWords": {
+    "es": ["teléfono", "llamar", "llamada", "llamadas", "marcar"],
+    "ar": ["هاتف", "الهاتف", "اتصال", "مكالمة", "مكالمات"],
+    "ta": ["தொலைபேசி", "அழைப்பு", "அழை", "போன்"],
+    "hi": ["फ़ोन", "कॉल", "टेलीफ़ोन", "डायल"]
+  },
   "pinned": false,
   "agentCommandCategories": ["voip"],
   "mimeTypes": ["x-scheme-handler/tel", "x-scheme-handler/sip", "x-scheme-handler/sips"],

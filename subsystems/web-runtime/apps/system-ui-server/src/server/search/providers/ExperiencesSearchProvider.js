@@ -8,6 +8,7 @@ const KIND_WORDS = ["experience", "experiences", "show", "open", "me"];
 /** The experiences in the person's Experience project, by title, for the launcher and "find". */
 export class ExperiencesSearchProvider extends OmniSearchProvider {
   static id = "experiences";
+  static holds = { none: "names of Experiences" };
   static label = "Experiences";
   static icon = "bi bi-stars";
   static priority = 38;
@@ -27,10 +28,9 @@ export class ExperiencesSearchProvider extends OmniSearchProvider {
     if (!runtime?.listEntryPoints) return [];
     // The default project is set up once; the list is kept until its experience.yaml changes.
     this._project ||= runtime.ensureDefaultProject().then((p) => p.path).catch((err) => { this._project = null; throw err; });
-    const project = await this._project.catch(() => null);
-    if (!project) return [];
+    const project = await this._project;
     const changed = await stat(path.join(project, "experience.yaml")).then((st) => st.mtimeMs).catch(() => 0);
-    const entries = await this.cached(changed, () => runtime.listEntryPoints({ project }).catch(() => []));
+    const entries = await this.cached(changed, () => runtime.listEntryPoints({ project }));
     const results = [];
     for (const entry of entries) {
       const score = Math.max(OmniSearchProvider.nameScore(words, entry.title, { mention: context.mention }), OmniSearchProvider.nameScore(words, entry.id.replace(/-/gu, " "), { mention: context.mention }));

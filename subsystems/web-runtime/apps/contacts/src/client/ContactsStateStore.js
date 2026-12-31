@@ -1,3 +1,5 @@
+import { failureWords, syncFailureWords } from "./failureWords.js";
+
 /**
  * ContactsStateStore
  * Central reactive state store for the AppMageOS Contacts application.
@@ -34,12 +36,11 @@ export class ContactsStateStore {
       // Outcome of the last owning-RPC list refresh. An RPC failure is recorded here instead of being shown as an empty list.
       lastRefresh: { at: null, ok: null, error: null },
       lastSync: null,
-      activeModal: null, // "editor" | "merge" | "list" | "confirm" | null
+      activeModal: null, // "editor" | "merge" | "duplicates" | "vcard" | "list" | "confirm" | null
       modalData: null,
       error: null
     };
     this.subscribers = new Set();
-    this._searchDebounceTimer = null;
     this._initSocket();
   }
 
@@ -48,18 +49,17 @@ export class ContactsStateStore {
       (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
     if (socket) {
       this._socket = socket;
-      this._onContactsChanged = () => { this.refreshContacts(false); };
+      this._onContactsChanged = () => { this.refreshContacts(false); this.refreshSources(); this.refreshLists(); };
       this._onAccountsChanged = () => { this.refreshSources(); };
       socket.on("contacts-changed", this._onContactsChanged);
-      socket.on("accounts-changed", this._onAccountsChanged);
+      socket.on("online-accounts-changed", this._onAccountsChanged);
     }
   }
 
   /** Release the socket listeners and timers this store owns; the window calls this from destroy(). */
   dispose() {
     this._socket?.off?.("contacts-changed", this._onContactsChanged);
-    this._socket?.off?.("accounts-changed", this._onAccountsChanged);
-    clearTimeout(this._searchDebounceTimer);
+    this._socket?.off?.("online-accounts-changed", this._onAccountsChanged);
     this.subscribers.clear();
     this.disposed = true;
   }
@@ -84,11 +84,19 @@ export class ContactsStateStore {
     return this._execute(commandId, input);
   }
 
+  t(key, params) { return this.appClient?.t?.(key, params) ?? key.replace(/\{(\w+)\}/gu, (whole, name) => params?.[name] ?? whole); }
+
+  /** The window's notice for something that failed, in words a person can use. */
+  showFailure(words) { this.setState({ error: words, errorAt: Date.now() }); }
+
+  /** The sentence for a failed command. */
+  wordsFor(commandId, error) { return commandId === "contacts.sync.now" && error?.code !== "COMMAND_BUSY" ? syncFailureWords(this.state, (key, params) => this.t(key, params)) : this.t(failureWords(error)); }
+
   /** Fire-and-forget form for event handlers: failures are logged and recorded, never thrown into the DOM event. */
   run(commandId, input = {}) {
     return this.execute(commandId, input).catch(err => {
       this.log.warn("Contacts command failed", { commandId, code: err.code, message: err.message });
-      this.setState({ error: String(err.message || err).slice(0, 200), errorAt: Date.now() });
+      this.showFailure(this.wordsFor(commandId, err));
       return null;
     });
   }
@@ -152,14 +160,13 @@ export class ContactsStateStore {
   async refreshCounts() {
     try {
       const [allRes, starRes] = await Promise.all([
-        this.rpc("ContactsRpc.listContacts", { countOnly: true }).catch(() => ({ total: 0 })),
-        this.rpc("ContactsRpc.listContacts", { starred: true, countOnly: true }).catch(() => ({ total: 0 }))
+        this.rpc("ContactsRpc.listContacts", { countOnly: true }),
+        this.rpc("ContactsRpc.listContacts", { starred: true, countOnly: true })
       ]);
-      this.setState({
-        totalAllCount: allRes?.total || this.state.totalAllCount,
-        totalStarredCount: starRes?.total || this.state.totalStarredCount
-      });
-    } catch {}
+      this.setState({ totalAllCount: allRes?.total ?? this.state.totalAllCount, totalStarredCount: starRes?.total ?? this.state.totalStarredCount });
+    } catch (err) {
+      this.log.warn("Contacts could not be counted", { message: err.message });   // the last known numbers stay
+    }
   }
 
   async refreshSources() {
@@ -181,11 +188,26 @@ export class ContactsStateStore {
     }
   }
 
+  /** Every contact of the current filter: the service answers a page at a time. */
+  async readAllContacts(options) {
+    const byId = new Map();
+    for (let offset = 0, total = 1; offset < total;) {
+      const page = await this.rpc("ContactsRpc.listContacts", offset ? { ...options, offset } : options);
+      const contacts = page?.contacts || [];
+      for (const contact of contacts) byId.set(contact.id, contact);
+      if (!contacts.length) break;
+      offset += contacts.length;
+      total = Number(page.total) || 0;
+    }
+    return [...byId.values()];
+  }
+
   async refreshContacts(setInitialSelection = false) {
+    const turn = this._refreshTurn = (this._refreshTurn || 0) + 1;
     try {
-      const res = await this.rpc("ContactsRpc.listContacts", this.currentFilterOptions());
-      const contacts = res?.contacts || [];
-      const totalCount = res?.total || contacts.length;
+      const contacts = await this.readAllContacts(this.currentFilterOptions());
+      if (turn !== this._refreshTurn) return;   // a later search or filter has its own answer
+      const totalCount = contacts.length;
 
       let selectedContactId = this.state.selectedContactId;
       let selectedContact = this.state.selectedContact;
@@ -210,48 +232,45 @@ export class ContactsStateStore {
         !this.state.activeFilter.hasEmail;
 
       const totalAllCount = isNoFilter ? totalCount : this.state.totalAllCount;
+      // The whole address book was read: who isn't in it any more isn't selected any more either.
+      const everybody = isNoFilter && new Set(contacts.map(contact => contact.id));
+      const selectedContactIds = everybody ? new Set([...this.state.selectedContactIds].filter(id => everybody.has(id))) : this.state.selectedContactIds;
 
       this.setState({
         contacts,
         totalCount,
-        totalAllCount: totalAllCount || totalCount,
+        totalAllCount,
         selectedContactId,
         selectedContact,
+        selectedContactIds,
         lastRefresh: { at: Date.now(), ok: true, error: null }
       });
+      // Not a new search or filter but a change of the address book: how many there are may have changed too.
+      if (!setInitialSelection) await this.refreshCounts();
     } catch (err) {
+      if (turn !== this._refreshTurn) return;
       this.log.warn("listContacts failed:", err.message);
       // Keep the previous list: an RPC failure must not look like "no contacts match".
       this.setState({ lastRefresh: { at: Date.now(), ok: false, error: String(err.message || err).slice(0, 200) } });
     }
   }
 
-  toggleFilterOption(key) {
-    const activeFilter = { ...this.state.activeFilter, [key]: !this.state.activeFilter[key] };
-    this.setActiveFilter(activeFilter);
+  /** The records of these contacts, also of selected ones that the current search hides. */
+  contactsOf(ids) {
+    const shown = new Map(this.state.contacts.map(contact => [contact.id, contact]));
+    return ids.map(id => shown.get(id) || this._selected?.get(id) || { id });
   }
 
-  setSearchQuery(query) {
-    this.setState({ searchQuery: query });
-    clearTimeout(this._searchDebounceTimer);
-    this._searchDebounceTimer = setTimeout(() => {
-      this.refreshContacts(true);
-    }, 150);
+  /** Selects exactly these contacts. Their records are kept: a search for the next person hides the ones selected before. */
+  setSelected(ids, isMultiSelectMode) {
+    this._selected = new Map(this.contactsOf(ids).map(contact => [contact.id, contact]));
+    this.setState({ selectedContactIds: new Set(ids), isMultiSelectMode });
   }
 
   setActiveFilter(filterPartial) {
     const activeFilter = { ...this.state.activeFilter, ...filterPartial };
     this.setState({ activeFilter });
     return this.refreshContacts(true);
-  }
-
-  toggleFilter(key) {
-    const activeFilter = {
-      ...this.state.activeFilter,
-      [key]: !this.state.activeFilter[key]
-    };
-    this.setState({ activeFilter });
-    this.refreshContacts(true);
   }
 
   selectContact(contactId) {
@@ -273,27 +292,6 @@ export class ContactsStateStore {
     }).catch(err => { this.log.warn("getContact failed:", err.message); });
   }
 
-  toggleSelectContactId(contactId) {
-    const selectedContactIds = new Set(this.state.selectedContactIds);
-    if (selectedContactIds.has(contactId)) {
-      selectedContactIds.delete(contactId);
-    } else {
-      selectedContactIds.add(contactId);
-    }
-    this.setState({
-      selectedContactIds,
-      isMultiSelectMode: selectedContactIds.size > 0 || this.state.isMultiSelectMode
-    });
-  }
-
-  selectAllContacts() {
-    const selectedContactIds = new Set(this.state.contacts.map(c => c.id));
-    this.setState({
-      selectedContactIds,
-      isMultiSelectMode: true
-    });
-  }
-
   clearSelection() {
     this.setState({
       selectedContactIds: new Set(),
@@ -301,154 +299,8 @@ export class ContactsStateStore {
     });
   }
 
-  toggleMultiSelectMode() {
-    const isMultiSelectMode = !this.state.isMultiSelectMode;
-    this.setState({
-      isMultiSelectMode,
-      selectedContactIds: isMultiSelectMode ? this.state.selectedContactIds : new Set()
-    });
-  }
-
-  async toggleStar(contactId) {
-    const target = this.state.contacts.find(c => c.id === contactId) || this.state.selectedContact;
-    if (!target) return;
-    const newStarred = !target.starred;
-
-    // Optimistic UI update
-    const contacts = this.state.contacts.map(c => c.id === contactId ? { ...c, starred: newStarred } : c);
-    let selectedContact = this.state.selectedContact;
-    if (selectedContact && selectedContact.id === contactId) {
-      selectedContact = { ...selectedContact, starred: newStarred };
-    }
-    this.setState({ contacts, selectedContact });
-
-    try {
-      await this.rpc("ContactsRpc.setFavorite", { id: contactId, starred: newStarred });
-    } catch (err) {
-      this.log.warn("setStarred error:", err.message);
-      this.refreshContacts(false);
-    }
-  }
-
-  async saveContact(contactData) {
-    try {
-      if (!contactData || typeof contactData !== "object") {
-        throw Object.assign(new Error("A contact payload is required"), { code: "CONTACT_PAYLOAD_INVALID" });
-      }
-      if (contactData.sourceId && contactData.sourceId !== "source_local") {
-        throw Object.assign(new Error("This editor can save only to the local address book"), { code: "CONTACT_SOURCE_WRITE_UNSUPPORTED" });
-      }
-      const notes = typeof contactData.notes === "string"
-        ? (contactData.notes.trim() ? [contactData.notes.trim()] : [])
-        : (Array.isArray(contactData.notes) ? contactData.notes : []);
-      const payload = {
-        displayName: contactData.displayName,
-        phones: contactData.phones,
-        emails: contactData.emails,
-        organizations: contactData.organizations,
-        notes,
-        ...(contactData.photoBlobId ? { photoBlobId: contactData.photoBlobId } : {}),
-        ...(Array.isArray(contactData.listIds) ? { listIds: contactData.listIds } : {})
-      };
-      const contactId = contactData.id || contactData.contactId;
-      const res = contactId
-        ? await this.rpc("ContactsRpc.updateContact", { contactId, ...payload })
-        : await this.rpc("ContactsRpc.createContact", payload);
-      if (!res?.id) throw Object.assign(new Error("Contact save returned no aggregate ID"), { code: "CONTACT_SAVE_UNVERIFIED" });
-      await this.refreshContacts(false);
-      this.selectContact(res.id);
-      this.closeModal();
-      return res;
-    } catch (err) {
-      this.log.error("saveContact error:", err);
-      throw err;
-    }
-  }
-
-  async deleteContact(contactId) {
-    try {
-      await this.rpc("ContactsRpc.deleteContact", { id: contactId });
-      const selectedContactIds = new Set(this.state.selectedContactIds);
-      selectedContactIds.delete(contactId);
-      this.setState({ selectedContactIds });
-      await this.refreshContacts(true);
-    } catch (err) {
-      this.log.error("deleteContact error:", err);
-      throw err;
-    }
-  }
-
-  async deleteSelectedContacts() {
-    const ids = Array.from(this.state.selectedContactIds);
-    if (ids.length === 0) return;
-    try {
-      await Promise.all(ids.map(id => this.rpc("ContactsRpc.deleteContact", { id }).catch(() => {})));
-      this.clearSelection();
-      await this.refreshContacts(true);
-    } catch (err) {
-      this.log.error("deleteSelectedContacts error:", err);
-      throw err;
-    }
-  }
-
-  async mergeContacts(targetContactId, sourceContactIds) {
-    try {
-      const res = await this.rpc("ContactsRpc.mergeContacts", {
-        targetContactId,
-        sourceContactIds
-      });
-      this.clearSelection();
-      this.closeModal();
-      await this.refreshContacts(false);
-      if (res?.id) {
-        this.selectContact(res.id);
-      }
-      return res;
-    } catch (err) {
-      this.log.error("mergeContacts error:", err);
-      throw err;
-    }
-  }
-
-  async createList(name, color = "#0d6efd", icon = "bi-tag-fill") {
-    try {
-      const res = await this.rpc("ContactsRpc.createList", { name, color, icon });
-      await this.refreshLists();
-      this.closeModal();
-      return res;
-    } catch (err) {
-      this.log.error("createList error:", err);
-      throw err;
-    }
-  }
-
-  async deleteList(listId) {
-    try {
-      await this.rpc("ContactsRpc.deleteList", { listId });
-      if (this.state.activeFilter.listId === listId) {
-        this.setActiveFilter({ listId: "all" });
-      }
-      await this.refreshLists();
-    } catch (err) {
-      this.log.error("deleteList error:", err);
-      throw err;
-    }
-  }
-
-  async addContactsToList(contactIds, listId) {
-    try {
-      await this.rpc("ContactsRpc.batchSetListMembership", { contactIds, listId, isMember: true });
-      this.clearSelection();
-      this.closeModal();
-      await this.refreshContacts(false);
-    } catch (err) {
-      this.log.error("addContactsToList error:", err);
-      throw err;
-    }
-  }
-
   async syncNow() {
-    this.setState({ isSyncing: true });
+    this.setState({ isSyncing: true, lastSync: null });
     try {
       const result = await this.rpc("ContactsRpc.syncNow", {});
       // Per-source outcomes from the service are kept (bounded) instead of being reduced to one boolean.
@@ -468,45 +320,55 @@ export class ContactsStateStore {
       }
     } catch (err) {
       this.log.warn("syncNow error:", err.message);
-      this.setState({ error: String(err.message || err).slice(0, 200) });
       throw err;
     } finally {
       this.setState({ isSyncing: false });
     }
   }
 
-  openEditorModal(contact = null) {
-    this.setState({
-      activeModal: "editor",
-      modalData: contact ? JSON.parse(JSON.stringify(contact)) : null
-    });
+  /** A person is typing in the open dialog, or was asked something: nothing else takes its place. */
+  get dialogBusy() { return ["editor", "list", "confirm"].includes(this.state.activeModal); }
+
+  /** Opens a dialog unless that would throw away what is being typed; says whether it did. */
+  openModal(activeModal, modalData) {
+    if (this.dialogBusy) return false;
+    this._dialog = {};
+    this.setState({ activeModal, modalData });
+    return true;
   }
 
-  openMergeModal(candidateIds = []) {
-    this.setState({
-      activeModal: "merge",
-      modalData: { candidateIds }
-    });
+  openEditorModal(contact = null) { return this.openModal("editor", contact ? JSON.parse(JSON.stringify(contact)) : null); }
+
+  /** `candidates`: the contacts themselves, when the list may not show them; `thenDuplicates`: go back to the duplicates afterwards. */
+  openMergeModal(candidateIds = [], { candidates = null, thenDuplicates = false } = {}) {
+    return this.openModal("merge", { candidateIds, candidates, thenDuplicates });
+  }
+
+  openFileModal(data) { return this.openModal("vcard", data); }
+
+  openDuplicatesModal(groups) {
+    return this.openModal("duplicates", { groups });
   }
 
   openListModal(list = null) {
-    this.setState({
-      activeModal: "list",
-      modalData: list ? JSON.parse(JSON.stringify(list)) : null
-    });
+    return this.openModal("list", list ? JSON.parse(JSON.stringify(list)) : null);
   }
 
   openConfirmModal(options) {
-    this.setState({
-      activeModal: "confirm",
-      modalData: options
-    });
+    return this.openModal("confirm", options);
   }
 
-  closeModal() {
+  /** The dialog that is open now. Work begun in it closes only this one when it ends: closeModal(dialog). */
+  get dialog() { return this._dialog; }
+
+  /** @returns {boolean} false when it isn't open any more: the person closed it, and may be typing in another */
+  closeModal(dialog = this._dialog) {
+    if (dialog !== this._dialog) return false;
+    this._dialog = null;
     this.setState({
       activeModal: null,
       modalData: null
     });
+    return true;
   }
 }

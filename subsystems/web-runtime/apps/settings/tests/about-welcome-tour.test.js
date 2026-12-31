@@ -4,8 +4,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { ownGlobals } from "./helpers/own-globals.js";
 
-globalThis.window ??= {};
+ownGlobals({ window: {} });
 const { default: AboutPanel } = await import("../src/client/components/panels/AboutPanel.js");
 
 function button() {

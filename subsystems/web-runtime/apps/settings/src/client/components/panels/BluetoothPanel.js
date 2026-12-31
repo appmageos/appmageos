@@ -4,6 +4,7 @@
 // having to find a refresh button. Scanning stops when the panel goes away,
 // or after SCAN_DURATION_MS to save power (the refresh button restarts it).
 import { escapeHtml } from "@appmage/app-sdk";
+import { attempt } from "./helpers/panelProblems.js";
 const REFRESH_MS = 2000;
 const SCAN_DURATION_MS = 120000;
 
@@ -39,10 +40,9 @@ export default class BluetoothPanel {
 
   async render(shell, container) {
     this.shell = shell;
-    const [status, devices] = await Promise.all([
-      shell.rpc("SystemRpc.getBluetoothStatus").catch(() => ({ available: false, enabled: false })),
-      shell.rpc("SystemRpc.getBluetoothDevices").catch(() => [])
-    ]);
+    // Not caught: a state that can't be read is the shell's page with Try again, not "no adapter" or "turned off".
+    const [status, devices] = await Promise.all([shell.rpc("SystemRpc.getBluetoothStatus"), shell.rpc("SystemRpc.getBluetoothDevices")]);
+    if (status.error) throw Object.assign(new Error("Bluetooth state unread"), { code: "BLUETOOTH_UNREAD" });
     this.status = status; this.devices = devices;
     container.innerHTML = this.markup(status, devices);
     if (status.enabled && !this.refreshTimer) await this.startScan(shell, container);
@@ -51,8 +51,9 @@ export default class BluetoothPanel {
   markup(status, devices) {
     const scanning = status.enabled && Date.now() < this.scanUntil;
     const subtitle = !status.available ? this.t("No Bluetooth adapter detected")
-      : status.enabled ? this.t("Visible as this computer") : this.t("Bluetooth is turned off");
+      : status.enabled ? this.t("Put a device in pairing mode to find it here.") : this.t("Bluetooth is turned off");
     const empty = !status.enabled ? this.t("Turn on Bluetooth to find devices")
+      : this.scanFailed ? this.t("The search for devices didn't start. Search again.")
       : scanning ? this.t("Searching for devices…") : this.t("No devices found. Make sure the device is in pairing mode, then search again.");
     return `
       <section class="settings-device-panel" data-testid="bluetooth-settings-panel">
@@ -74,12 +75,16 @@ export default class BluetoothPanel {
     const label = busy === "pairing" ? this.t("Pairing…") : busy === "connecting" ? this.t("Connecting…") : busy === "disconnecting" ? this.t("Disconnecting…")
       : action === "disconnect" ? this.t("Disconnect") : action === "connect" ? this.t("Connect") : this.t("Pair");
     const state = error ? escapeHtml(error) : device.connected ? this.t("Connected") : device.paired ? this.t("Paired") : this.t("Available");
-    return `<div class="settings-network-row" data-testid="bluetooth-device"><i class="bi bi-bluetooth"></i><span><strong>${escapeHtml(device.name)}</strong><small class="${error ? "text-danger" : ""}">${state}</small></span><button class="settings-btn" data-address="${escapeHtml(device.address)}" data-bt-action="${action}" ${busy ? "disabled" : ""}>${label}</button></div>`;
+    return `<div class="settings-network-row" data-testid="bluetooth-device"><i class="bi bi-bluetooth"></i><span><strong data-i18n-skip>${escapeHtml(device.name)}</strong><small class="${error ? "text-danger" : ""}">${state}</small></span><button class="settings-btn" data-address="${escapeHtml(device.address)}" data-bt-action="${action}" ${busy ? "disabled" : ""}>${label}</button>${device.paired ? `<button class="settings-btn" data-bt-forget="${escapeHtml(device.address)}" ${busy ? "disabled" : ""}>${this.t("Forget")}</button>` : ""}</div>`;
   }
 
   async startScan(shell, container) {
     this.scanUntil = Date.now() + SCAN_DURATION_MS;
-    await shell.rpc("SystemRpc.startBluetoothDiscovery").catch(error => this.log.warn?.("Bluetooth discovery failed to start:", error?.message));
+    this.scanFailed = false;
+    await shell.rpc("SystemRpc.startBluetoothDiscovery").catch(error => {
+      this.scanFailed = true; this.scanUntil = 0;
+      this.log.warn?.("Bluetooth discovery failed to start:", error?.message);
+    });
     this.scheduleRefresh(shell, container);
   }
 
@@ -120,16 +125,30 @@ export default class BluetoothPanel {
         await shell.rpc("SystemRpc.setBluetoothPower", { enabled: event.target.checked });
       } catch (error) {
         this.log.warn?.("Bluetooth power change failed:", error?.message);
+        shell.showStatus?.(this.t("Bluetooth was not changed. Try again."), "error");
       }
       clearTimeout(this.refreshTimer); this.refreshTimer = null;
-      await this.render(shell, container);
-      this.bindEvents(shell, container);
+      await this.refresh(shell, container);
+      if (this.status?.enabled) { await this.startScan(shell, container); await this.refresh(shell, container); }
     });
     container.querySelector('[data-action="scan"]')?.addEventListener("click", async () => {
       await this.startScan(shell, container);
       await this.refresh(shell, container);
     });
+    container.querySelectorAll("[data-bt-forget]").forEach(button => button.addEventListener("click", () => this.forget(shell, container, button.dataset.btForget)));
     container.querySelectorAll("[data-bt-action]").forEach(button => button.addEventListener("click", () => this.runAction(shell, container, button.dataset.btAction, button.dataset.address)));
+  }
+
+  /** Forget a paired device: a pairing that broke can only be made again after this. */
+  async forget(shell, container, address) {
+    const device = (this.devices || []).find((item) => item.address === address);
+    if (!device || this.busy.has(address)) return;
+    const name = device.name || address;
+    const sure = await shell.confirmDialog(shell.t("You'll have to pair it again to use it with this computer."), { title: shell.t("Forget {name}?", { name }), labels: { primary: shell.t("Forget"), secondary: shell.t("Cancel") } });
+    if (!sure) return;
+    this.errors.delete(address);
+    await attempt(shell, shell.t("{name} was not forgotten. Try again.", { name }), () => shell.rpc("SystemRpc.removeBluetoothDevice", { address }));
+    await this.refresh(shell, container);
   }
 
   async runAction(shell, container, action, address) {
@@ -142,7 +161,7 @@ export default class BluetoothPanel {
     try {
       await shell.rpc(method, { address });
     } catch (error) {
-      this.errors.set(address, action === "pair" ? this.t("Pairing failed. Put the device in pairing mode and try again.") : (error?.message || this.t("Failed")));
+      this.errors.set(address, action === "pair" ? this.t("Pairing failed. Put the device in pairing mode and try again.") : this.t(action === "connect" ? "Couldn't connect" : "Couldn't disconnect"));
     } finally {
       this.busy.delete(address);
       await this.refresh(shell, container);

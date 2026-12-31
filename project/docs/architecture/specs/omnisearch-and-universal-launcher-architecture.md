@@ -3,7 +3,7 @@ title: AppMageOS OmniSearch and Universal Launcher Architecture
 description: Canonical architecture and implementation specification for the low-latency, pluggable OmniSearch engine, universal launcher UI, provider registry, cross-app deep linking, keyboard navigation, and settings integration.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-15
+last_updated: 2026-12-25
 maturity: preview
 ---
 
@@ -118,6 +118,12 @@ export class OmniSearchProvider {
   /** Whether the provider is enabled by default in new user profiles */
   static defaultEnabled = true;
 
+  /** Answers from memory alone (apps, settings, calculations): always part of the first answer */
+  static inMemory = false;
+
+  /** Enter on a result only opens or shows something; nothing runs, ends, is copied or changed */
+  static opensOnly = false;
+
   constructor(appServer, config = {}) {
     this.appServer = appServer;
     this.config = config;
@@ -187,6 +193,33 @@ interface OmniSearchResult {
 
 ---
 
+### 4.3 How a search ends
+
+A search is one round over all active providers (`search/SearchRound.js`), the same for the launcher, the search box on the
+desktop, the Assistant's `find` and its `[Named here]` line. It says "nothing found" only when that is known.
+
+1. **The first answer comes after 100 ms at most,** sooner when every provider is done. Apps, settings and the other
+   providers with `inMemory` are always in it: they read no file and start no service while a person types. The person's
+   language is read at the start and again when it changes (`OmniSearchProvider.readLanguage`), without the clock settings of
+   the `locale` group: these come from a system service that ends when idle and takes a quarter of a second to start.
+   If an `inMemory` provider is held up, for example by the first list of apps after sign-in, the answer waits for it.
+2. **Slower providers follow.** Each sends its results as `omnisearch:stream` to the page that asked, with the `searchId`
+   of the search. After 2 seconds the round ends: what has not answered is stopped and named.
+   A new search of the same page stops the one before at once, which then sends nothing more.
+3. **The answer names what is missing:** `pending` (still searching) and `failed`. If any was pending, a last message
+   follows with `done: true`, `failed` and `skipped` (no answer in time).
+4. **A provider that cannot read its data throws.** It never returns an empty list for a failed read, or keeps one. If only
+   a part is missing (one damaged project, a file index still being built), it calls `context.incomplete()` and is named in
+   `failed` beside its results. The file index counts as empty only when it is turned off in Settings. The log gets one line
+   until the provider works again.
+5. **The Assistant** gets `skipped` with the names of the providers that failed or were too slow. `find` waits up to 2
+   seconds and then reports them as `notSearched`; the `[Named here]` line keeps its 300 ms and is followed by
+   `[Not searched yet]`. Neither says that a thing doesn't exist while one is named.
+
+`tests/omnisearch-late-results.test.js` holds this with providers that take 400 ms and 3 s and one that fails.
+
+---
+
 ## 5. Built-in Core Search Providers
 
 ### 5.1 Applications Provider (`AppsProvider`)
@@ -213,7 +246,7 @@ interface OmniSearchResult {
   * Connectivity: `wifi`, `network`, `bluetooth`, `printers`
   * Storage & Cloud: `cloud-drives`, `sync`, `backup`, `storage-analyzer`, `disks`
   * Security: `security`, `firewall`
-  * Accounts: `my-account`, `online-accounts`, `phone`, `users`, `greeter`, `portal-connection`, `proaccount`
+  * Accounts: `my-account`, `online-accounts`, `phone`, `users`, `greeter`, `appmage-account`; the old ids `portal-connection` (now the row "Advanced: server address" of `appmage-account`, still found by its own words) and `proaccount` open the page they moved into
   * Apps: `startup`, `default-apps`, `launcher-apps`, `omnisearch`
   * System: `subsystems`, `hardware`, `system-identity`, `environment`, `about`
   * AI: `ai-agent`, `avatar`
@@ -356,6 +389,24 @@ stateDiagram-v2
      * If query is non-empty -> Clear query and return to Grid Mode.
      * If query is empty -> Dismiss launcher overlay.
    * `PageUp` / `PageDown`: Fast scroll by 5 items.
+5. **While sources are still searching** (§4.3; `SearchRun.js` in the desktop shell, used by the launcher and by the search
+   box on the desktop):
+   * An empty list says "Searching…" until every source has answered or its time is up, then "No matches found". If a source
+     failed or didn't answer in time, it says that some places couldn't be searched and offers to try again. A status line says the same to screen
+     readers, and the number of results at the end.
+   * Late results are sorted in by rank, but only below the chosen row and below the row under a moving pointer. These rows
+     never move. After scrolling with the wheel or a finger, that is every row down to the last one in sight.
+   * While a mouse button or a finger is down on the list it isn't drawn again (`ListPointer` in `SearchRun.js`), so a click
+     lands on the row it was aimed at. What came meanwhile is added right after.
+   * `Enter` before the answer opens the first result of the words typed when it comes, never one of the list before. More
+     typing or closing the launcher forgets it.
+   * Such an `Enter` only ever opens. The person has not seen what comes first, so it acts only on results marked `opens`:
+     their provider declares `opensOnly` (apps, settings, files, contacts, windows, projects, Studio, machines) and the
+     result doesn't say otherwise (a file that starts a program, "New Virtual Machine"). Restart, sign out, terminal
+     programs, clipboard entries and every provider without the mark are shown and chosen and need a second `Enter`.
+     `Ctrl+Enter` never acts early. The end of a double press and a key held down don't count as a second `Enter`.
+   * If a row of the list before was chosen with the arrow keys while the new list was on its way, `Enter` and the arrow keys
+     do nothing to the new list in its first tenth of a second.
 
 ---
 
@@ -367,8 +418,7 @@ stateDiagram-v2
 {
   "general": {
     "maxResultsPerCategory": 5,
-    "maxTotalResults": 25,
-    "searchHistoryEnabled": true,
+    "maxResults": 20,
     "debounceMs": 50,
     "enableCalculator": true,
     "enableWebSearchFallback": true
@@ -408,7 +458,7 @@ stateDiagram-v2
 3. **Command Injection Prevention**:
    * All file paths and binary commands dispatched to `OSProcessService` are sanitized using POSIX-compliant shell quoting (`shellQuote()`).
 4. **Third-Party Provider Sandboxing**:
-   * Third-party search plugins placed in `~/.local/share/appmage/search-providers/` execute with an asynchronous `timeoutMs` limit (150ms max). Any provider exceeding this limit is aborted via `AbortController` and dropped from the current query turn.
+   * Third-party search plugins placed in `~/.local/share/appmage/search-providers/` follow the same limits as the others (§4.3): after 2 seconds a provider is aborted via `AbortController` and named as not searched.
 
 ---
 

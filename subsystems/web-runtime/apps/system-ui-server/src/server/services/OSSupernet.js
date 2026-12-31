@@ -299,7 +299,7 @@ export default class OSSupernet {
     // pointing at the wrong deployment, so the override is locked until the
     // user detaches.
     if (this.enrolled) {
-      throw Object.assign(new Error('Leave the account first to change the portal (Settings › Portal Connection › Leave the account).'), { code: 'ACCOUNT_JOINED' });
+      throw Object.assign(new Error('Leave the account first to change the portal (Settings › AppMage Account › Leave the account).'), { code: 'ACCOUNT_JOINED' });
     }
     if (url) {
       await this.validatePortalUrl(url);

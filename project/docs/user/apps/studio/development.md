@@ -3,12 +3,14 @@ title: Studio development and tests
 description: Engine structure, the offline renderer, invariants, plugins and tests for the Studio app.
 guide: developer
 version: 0.5.0
-last_updated: 2026-12-19
+last_updated: 2026-12-25
 maturity: preview
 ---
 
 <!-- Generated from subsystems/web-runtime/apps/studio/docs/development.md by just agent-catalogue. Edit that source, not this publication input. -->
 
+
+Specification: `project/docs/architecture/design/subsystems/web-runtime/apps/appmageos-studio-ui-and-preview-specification.md`
 
 # Studio development and tests
 
@@ -77,6 +79,10 @@ command only a terminal can run says `surface: "cli-only"` with its reason.
 - **Deterministic plans.** `compile()` is pure; the same document and format
   give byte-identical plans, and the render cache key is the plan hash plus
   media hashes plus exporter parameters (plus the draft tier or scene).
+- **A render stops only for a broken video.** Other findings of the QA gate are shown with
+  "Render anyway"; that is a person's decision (`qaOverride` with its reason, logged).
+- **Shape and quality are choices of a render**, not of the document (`format`, `quality`).
+  "Save a copy" (`StudioRpc.renderSave`) copies a finished render and changes no project.
 - **Async I/O only** in the service path; the overlay renderer is a separate
   process.
 - **Nothing on the user's screen.** Overlays render on a private headless

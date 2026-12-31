@@ -16,7 +16,8 @@ test("Actual Browser helpers perform tab CRUD, strict targeting and native URL v
   for (const input of ["https://wrong.example", { url: 123 }, { url: "x", extra: true }])
     await assert.rejects(component.navigateBrowser(input), { code: "INVALID_COMMAND_INPUT" });
   await assert.rejects(component.selectBrowserTab({ tabId: "missing" }), { code: "TARGET_NOT_READY" });
-  assert.equal(contract.describe().commands.length, 16); // + browser.page.consent; ASSIST-browserform: + browser.page.fill assert.equal(contract.describe().states.length, 3);
+  assert.equal(contract.describe().commands.length, 57);
+  assert.equal(contract.describe().states.length, 7);
 }));
 
 test("Browser navigation cannot verify from optimistic chrome state alone", async () => withBrowser(async ({ component, contract }) => {

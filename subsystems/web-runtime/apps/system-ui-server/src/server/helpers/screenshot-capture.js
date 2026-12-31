@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { open, stat, mkdir } from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { childInput } from "../../../../user-session-server/src/runtime-kit/ChildInput.js";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -48,7 +49,7 @@ export function runScreenshotProcess(command, args, { env, stdinFile = null, tim
       finish({ success: false, error: `${command} timed out` });
     }, timeoutMs);
     child.stderr.on("data", chunk => { stderr = `${stderr}${chunk}`.slice(-2048); });
-    child.stdin.on("error", error => finish({ success: false, error: error.message }));
+    childInput(child, error => finish({ success: false, error: error.message }));
     child.on("error", error => finish({ success: false, error: error.message }));
     // The process's own exit is the completion signal. `close` also waits for every inherited stdio pipe, and wl-copy
     // forks a background selection owner that keeps stderr open for as long as the clipboard content lives, which made a
@@ -64,9 +65,9 @@ export function runScreenshotProcess(command, args, { env, stdinFile = null, tim
         kill();
         finish({ success: false, error: error.message });
       });
-      input.pipe(child.stdin);
+      input.pipe(childInput(child));
     } else {
-      child.stdin.end();
+      childInput(child).end();
     }
   });
 }

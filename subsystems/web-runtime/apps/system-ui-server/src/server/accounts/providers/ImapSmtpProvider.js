@@ -1,6 +1,9 @@
 import { BaseAccountProvider } from "../BaseAccountProvider.js";
 import { isExplicitRejection } from "../accountFailure.js";
-import { openMailConnection, mailArgument } from "../MailConnection.js";
+import { ImapMailbox } from "../../mail/boxes/ImapMailbox.js";
+import { ImapSession } from "../../mail/boxes/ImapSession.js";
+import { buildMimeMessage, mailbox } from "../../mail/mimeMessage.js";
+import { sendOverSmtp } from "../../mail/smtpSend.js";
 
 export default class ImapSmtpProvider extends BaseAccountProvider {
   /** An extra certificate authority for tests; people add theirs to the computer's trust store. */
@@ -56,7 +59,8 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
 
     const startTime = Date.now();
     try {
-      await this._probeSocket(host, port, useSsl);
+      const session = await ImapSession.open({ host, port, ssl: useSsl, user: creds.email, password: creds.password, ca: this._ca });
+      session.close();
       const latencyMs = Date.now() - startTime;
       return {
         healthy: true,
@@ -83,203 +87,11 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
     }
   }
 
-  async _probeSocket(host, port, ssl = true) {
-    const { socket } = await openMailConnection({ protocol: "imap", host, port, ssl, timeoutMs: 6000, ca: this._ca });
-    socket.on("error", () => {});
-    socket.end();
-    return true;
-  }
-
-  async fetchMessages(credentials, options = {}, onTokenRefreshed = null) {
-    const creds = credentials || {};
-    const host = creds.imapHost;
-    const port = Number(creds.imapPort || 993);
-    const useSsl = creds.imapSsl !== false;
-    const email = creds.email;
-    const password = creds.password;
-
-    if (!host || !email || !password) {
-      throw new Error("Missing IMAP connection credentials (host, email, or password)");
-    }
-
-    const login = [email, password].map(value => `"${mailArgument(value).replace(/[\\"]/g, "\\$&")}"`).join(" ");
-    const { socket, greeted } = await openMailConnection({ protocol: "imap", host, port, ssl: useSsl, ca: this._ca });
-
-    return new Promise((resolve, reject) => {
-      const timeout = 12000;
-      let timer = setTimeout(() => {
-        if (socket) socket.destroy();
-        reject(new Error(`IMAP connection timed out (${host}:${port})`));
-      }, timeout);
-
-      let buffer = "";
-      let tagCount = 0;
-      const nextTag = () => `A${++tagCount}`;
-
-      const messages = [];
-      let currentTag = "";
-      let pendingCallback = null;
-
-      const sendCommand = (cmd, cb) => {
-        currentTag = nextTag();
-        pendingCallback = cb;
-        socket.write(`${currentTag} ${cmd}\r\n`);
-      };
-
-      socket.on("data", (chunk) => {
-        buffer += chunk.toString("utf-8");
-
-        // Check if server greeting received
-        if (tagCount === 0 && buffer.includes("* OK")) {
-          buffer = "";
-          start();
-          return;
-        }
-
-        // Process active command response
-        if (currentTag && buffer.includes(`${currentTag} `)) {
-          const resp = buffer;
-          buffer = "";
-          const isOk = resp.includes(`${currentTag} OK`);
-          const cb = pendingCallback;
-          pendingCallback = null;
-          if (cb) {
-            if (isOk) cb(null, resp);
-            else cb(new Error(resp), resp);
-          }
-        }
-      });
-
-      const start = () => {
-          // Step 1: Login
-          sendCommand(`LOGIN ${login}`, (err, res) => {
-            if (err) {
-              clearTimeout(timer);
-              socket.end();
-              return reject(new Error(`IMAP Login failed: ${err}`));
-            }
-            // Step 2: Select INBOX
-            sendCommand(`SELECT "INBOX"`, (err, res) => {
-              if (err) {
-                clearTimeout(timer);
-                socket.end();
-                return reject(new Error(`IMAP Select INBOX failed: ${err}`));
-              }
-              // Step 3: Search messages
-              sendCommand(`UID SEARCH ALL`, (err, searchRes) => {
-                if (err) {
-                  clearTimeout(timer);
-                  socket.end();
-                  return resolve({ messages: [] });
-                }
-
-                const uidMatch = searchRes.match(/\* SEARCH ([\d\s]+)/);
-                const uids = uidMatch ? uidMatch[1].trim().split(/\s+/).filter(Boolean) : [];
-
-                if (uids.length === 0) {
-                  clearTimeout(timer);
-                  socket.write(`${nextTag()} LOGOUT\r\n`);
-                  socket.end();
-                  return resolve({ messages: [] });
-                }
-
-                // Fetch top 30 latest messages
-                const fetchUids = uids.slice(-30).join(",");
-                sendCommand(`UID FETCH ${fetchUids} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT])`, (err, fetchRes) => {
-                  clearTimeout(timer);
-                  socket.write(`${nextTag()} LOGOUT\r\n`);
-                  socket.end();
-
-                  // Parse raw IMAP fetch responses into canonical messages
-                  const parsedMsgs = this._parseImapFetchResult(fetchRes, creds.id || "imap_acc");
-                  resolve({ messages: parsedMsgs, nextCursor: null });
-                });
-              });
-            });
-          });
-      };
-
-      socket.on("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-      if (greeted) start(); // the greeting came before STARTTLS
-    });
-  }
-
-  _parseImapFetchResult(rawBuffer, accountId) {
-    const messages = [];
-    const chunks = rawBuffer.split(/\* \d+ FETCH/g).filter(Boolean);
-
-    for (const chunk of chunks) {
-      try {
-        const uidMatch = chunk.match(/UID (\d+)/);
-        const uid = uidMatch ? uidMatch[1] : `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        const flags = chunk.match(/FLAGS \((.*?)\)/)?.[1] || "";
-        const isUnread = !flags.includes("\\Seen");
-        const isStarred = flags.includes("\\Flagged");
-
-        // Parse headers
-        const subject = (chunk.match(/^Subject:\s*(.*)$/im)?.[1] || "(No Subject)").trim();
-        const fromRaw = (chunk.match(/^From:\s*(.*)$/im)?.[1] || "").trim();
-        const toRaw = (chunk.match(/^To:\s*(.*)$/im)?.[1] || "").trim();
-        const msgIdHeader = (chunk.match(/^Message-ID:\s*(.*)$/im)?.[1] || "").trim();
-        const dateHeader = (chunk.match(/^Date:\s*(.*)$/im)?.[1] || "").trim();
-        const inReplyTo = (chunk.match(/^In-Reply-To:\s*(.*)$/im)?.[1] || "").trim();
-        const references = (chunk.match(/^References:\s*(.*)$/im)?.[1] || "").trim();
-
-        const fromMatch = fromRaw.match(/^(.*?)\s*<(.+?)>$/) || [null, fromRaw, fromRaw];
-        const fromName = (fromMatch[1] || "").replace(/"/g, "").trim() || fromMatch[2];
-        const fromEmail = fromMatch[2] || fromRaw;
-
-        const toList = toRaw.split(",").map(t => {
-          const m = t.trim().match(/^(.*?)\s*<(.+?)>$/) || [null, t.trim(), t.trim()];
-          return { name: (m[1] || "").replace(/"/g, "").trim(), address: m[2] };
-        }).filter(t => t.address);
-
-        // Body extraction
-        let bodyText = "";
-        let bodyHtml = "";
-        const bodyMatch = chunk.match(/\r\n\r\n([\s\S]*)/);
-        if (bodyMatch) {
-          const rawBody = bodyMatch[1].replace(/\)\r\n$/, "").trim();
-          if (rawBody.includes("<html") || rawBody.includes("<div") || rawBody.includes("<p>")) {
-            bodyHtml = rawBody;
-            bodyText = rawBody.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-          } else {
-            bodyText = rawBody;
-            bodyHtml = `<pre style="font-family:inherit;white-space:pre-wrap;">${rawBody}</pre>`;
-          }
-        }
-
-        messages.push({
-          id: `imap_${uid}`,
-          providerMessageId: uid,
-          threadId: inReplyTo || msgIdHeader || `th_imap_${uid}`,
-          messageIdHeader: msgIdHeader,
-          inReplyTo: inReplyTo || null,
-          references: references || null,
-          accountId,
-          folderId: "inbox",
-          from: { name: fromName, address: fromEmail },
-          to: toList,
-          subject,
-          snippet: (bodyText || "").slice(0, 120),
-          bodyText,
-          bodyHtml: bodyHtml || bodyText,
-          date: dateHeader ? new Date(dateHeader).toISOString() : new Date().toISOString(),
-          flags: {
-            unread: isUnread,
-            starred: isStarred,
-            draft: false,
-            trashed: false,
-            archived: false
-          }
-        });
-      } catch (err) {}
-    }
-
-    return messages;
+  /** The mailbox MailSync reads and changes. */
+  async openMailbox(credentials) {
+    const { imapHost: host, imapPort, imapSsl, email: user, password } = credentials || {};
+    if (!host || !user || !password) throw new Error("Missing IMAP connection credentials (host, email, or password)");
+    return ImapMailbox.open({ host, port: Number(imapPort || 993), ssl: imapSsl !== false, user, password, ca: this._ca });
   }
 
   async sendMessage(credentials, draft, onTokenRefreshed = null) {
@@ -293,105 +105,12 @@ export default class ImapSmtpProvider extends BaseAccountProvider {
       throw new Error("Missing SMTP connection credentials (host, email, or password)");
     }
 
-    const crypto = await import("crypto");
-
-    const fromAddress = draft.from || email;
-    const toAddresses = (draft.to || []).map(t => typeof t === "string" ? t : (t.address || t.email)).filter(Boolean);
-    const ccAddresses = (draft.cc || []).map(t => typeof t === "string" ? t : (t.address || t.email)).filter(Boolean);
-    const bccAddresses = (draft.bcc || []).map(t => typeof t === "string" ? t : (t.address || t.email)).filter(Boolean);
-    const allRecipients = Array.from(new Set([...toAddresses, ...ccAddresses, ...bccAddresses]));
-
-    if (allRecipients.length === 0) {
-      throw new Error("No recipient addresses provided for SMTP delivery");
-    }
-
-    const messageId = `<${crypto.randomUUID()}@appmage.online>`;
-    const dateStr = new Date().toUTCString();
-
-    let rawMime = `From: ${fromAddress}\r\n`;
-    rawMime += `To: ${toAddresses.join(", ")}\r\n`;
-    if (ccAddresses.length > 0) rawMime += `Cc: ${ccAddresses.join(", ")}\r\n`;
-    rawMime += `Subject: =?UTF-8?B?${Buffer.from(draft.subject || "").toString("base64")}?=\r\n`;
-    rawMime += `Date: ${dateStr}\r\n`;
-    rawMime += `Message-ID: ${messageId}\r\n`;
-    if (draft.inReplyTo) rawMime += `In-Reply-To: ${draft.inReplyTo}\r\n`;
-    if (draft.references) rawMime += `References: ${draft.references}\r\n`;
-    rawMime += `MIME-Version: 1.0\r\n`;
-
-    const attachments = draft.attachments || [];
-    if (attachments.length > 0) {
-      const boundary = `====AppMage_SMTP_${crypto.randomBytes(8).toString("hex")}====`;
-      rawMime += `Content-Type: multipart/mixed; boundary="${boundary}"\r\n\r\n`;
-      rawMime += `--${boundary}\r\n`;
-      if (draft.bodyHtml) {
-        rawMime += `Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${Buffer.from(draft.bodyHtml).toString("base64")}\r\n\r\n`;
-      } else {
-        rawMime += `Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${Buffer.from(draft.bodyText || "").toString("base64")}\r\n\r\n`;
-      }
-      for (const att of attachments) {
-        rawMime += `--${boundary}\r\n`;
-        rawMime += `Content-Type: ${att.contentType || "application/octet-stream"}; name="${att.filename || "attachment"}"\r\n`;
-        rawMime += `Content-Disposition: attachment; filename="${att.filename || "attachment"}"\r\n`;
-        rawMime += `Content-Transfer-Encoding: base64\r\n\r\n${att.dataBase64 || ""}\r\n\r\n`;
-      }
-      rawMime += `--${boundary}--\r\n`;
-    } else {
-      if (draft.bodyHtml) {
-        rawMime += `Content-Type: text/html; charset=utf-8\r\n\r\n${draft.bodyHtml}`;
-      } else {
-        rawMime += `Content-Type: text/plain; charset=utf-8\r\n\r\n${draft.bodyText || ""}`;
-      }
-    }
-
-    const envelope = [`MAIL FROM:<${mailArgument(fromAddress)}>`, ...allRecipients.map(r => `RCPT TO:<${mailArgument(r)}>`)];
-    const { socket, greeted } = await openMailConnection({ protocol: "smtp", host, port, timeoutMs: 15000, ca: this._ca });
-
-    return new Promise((resolve, reject) => {
-      const timeout = 15000;
-      let timer = setTimeout(() => {
-        if (socket) socket.destroy();
-        reject(new Error(`SMTP connection timed out (${host}:${port})`));
-      }, timeout);
-
-      let step = 0;
-      const steps = [
-        `EHLO appmage.local`,
-        `AUTH LOGIN`,
-        Buffer.from(email).toString("base64"),
-        Buffer.from(password).toString("base64"),
-        ...envelope,
-        `DATA`,
-        `${rawMime}\r\n.`,
-        `QUIT`
-      ];
-
-      socket.on("data", (chunk) => {
-        const line = chunk.toString("utf-8");
-        const code = parseInt(line.slice(0, 3), 10);
-
-        if (code >= 400) {
-          clearTimeout(timer);
-          socket.write("QUIT\r\n");
-          socket.end();
-          return reject(new Error(`SMTP Error ${code}: ${line.trim()}`));
-        }
-
-        if (step < steps.length) {
-          const nextCmd = steps[step++];
-          socket.write(`${nextCmd}\r\n`);
-        } else {
-          clearTimeout(timer);
-          socket.end();
-          resolve({ success: true, messageId });
-        }
-      });
-
-      socket.on("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-      if (greeted) socket.write(`${steps[step++]}\r\n`); // the greeting came before STARTTLS
-    });
+    const recipients = [...new Set([...(draft.to || []), ...(draft.cc || []), ...(draft.bcc || [])].map(r => mailbox(r).address).filter(Boolean))];
+    if (recipients.length === 0) throw new Error("No recipient addresses provided for SMTP delivery");
+    const from = draft.from || email;
+    const { raw, messageId } = buildMimeMessage({ ...draft, from });
+    await sendOverSmtp({ host, port, user: email, password, from: mailbox(from).address, recipients, raw, ca: this._ca });
+    return { success: true, messageId };
   }
 
   toCanonicalMessage(imapMsg) {

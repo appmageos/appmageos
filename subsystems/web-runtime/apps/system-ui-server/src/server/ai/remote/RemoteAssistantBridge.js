@@ -17,13 +17,14 @@
 // org.appmage.MageLink and the device id in the request context; permission profiles, approvals
 // and job grants apply unchanged. A turn keeps running when the phone drops,
 // and ends when the channel is closed as "revoked": the device, or its right, was removed.
+import { ownerContext } from "../../helpers/session-owner.js";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { unlink, chmod, mkdir, open as openFile, rename, stat } from "node:fs/promises";
-import { BaseClass, childEnvironment, idPath } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseClass, childEnvironment, childInput, idPath } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import { DevTicketGate, FileMachineKey, TrustServiceGate, requestDigest } from "./DeviceChannelTrust.js";
 import { MachineChannel, APP_ID } from "./MachineChannel.js";
 import { FrameDecoder, encodeFrame } from "./LocalFrames.js";
@@ -71,11 +72,7 @@ export function defaultSocketPath(uid = process.getuid?.() ?? 1000) {
   return path.join(process.env.APPMAGE_SESSION_ROOT || "/run/appmage/sessions", String(uid), SOCKET_NAME);
 }
 
-function ownerContext(extra) {
-  const info = os.userInfo();
-  const osUser = { userId: `unix:${info.uid}`, username: info.username, uid: info.uid, gid: info.gid, home: info.homedir, shell: info.shell, roles: ["os:user"] };
-  return { userId: osUser.userId, osUser, user: osUser, session: { userId: osUser.userId, user: osUser }, appId: APP_ID, ...extra };
-}
+const remoteContext = (extra) => ({ ...ownerContext(os.userInfo()), appId: APP_ID, ...extra });
 
 const isStubTicket = (ticket) => {
   if (ticket?.stub === true) return true;
@@ -231,6 +228,7 @@ export class RemoteAssistantBridge extends BaseClass {
     this.channels.delete(channelId);
     if (entry.channel.state !== "closed") entry.channel.close(reason, message);
     this._stopRtc(entry);
+    if (entry.viewing) Promise.resolve(this.appServer.getService("AIAgentService")).then((service) => service.viewerGone(`device:${channelId}`)).catch(() => {});
     const deviceId = entry.channel.device?.deviceId;
     if (reason === REVOKED) {
       // The voice session ends after its turns are taken, so they are counted as stopped.
@@ -303,7 +301,7 @@ export class RemoteAssistantBridge extends BaseClass {
   }
 
   _toPeer(entry, message) {
-    try { entry.rtc?.child.stdin.write(JSON.stringify(message) + "\n"); } catch {}
+    try { childInput(entry.rtc?.child)?.write(JSON.stringify(message) + "\n"); } catch {}
   }
 
   _fromPeer(channelId, entry, child, msg) {
@@ -349,7 +347,7 @@ export class RemoteAssistantBridge extends BaseClass {
     const rtc = entry.rtc;
     entry.rtc = null;
     if (!rtc) return;
-    try { rtc.child.stdin.end(JSON.stringify({ t: "close" }) + "\n"); } catch {}
+    try { childInput(rtc.child).end(JSON.stringify({ t: "close" }) + "\n"); } catch {}
     setTimeout(() => { try { rtc.child.kill(); } catch {} }, 500).unref?.();
   }
 
@@ -394,7 +392,7 @@ export class RemoteAssistantBridge extends BaseClass {
     const parsed = spec.schema.safeParse(message.params ?? undefined);
     if (!parsed.success) return fail("INVALID_ARGS", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 400));
     if (typeof spec.verified === "function" && spec.verified(parsed.data) && !(entry.ticketVerified && entry.approvals)) {
-      return fail("NEEDS_VERIFIED_DEVICE", "Only a signed-in MageLink device that can approve steps can widen what the Assistant may do unasked.");
+      return fail("NEEDS_VERIFIED_DEVICE", "Only a signed-in AppMage Link device that can approve steps can widen what the Assistant may do unasked.");
     }
     entry.pending++;
     try {
@@ -409,7 +407,7 @@ export class RemoteAssistantBridge extends BaseClass {
 
   _as(extra, fn) {
     const cm = this.appServer.getContextManager?.();
-    return typeof cm?.run === "function" ? cm.run(ownerContext(extra), fn) : fn();
+    return typeof cm?.run === "function" ? cm.run(remoteContext(extra), fn) : fn();
   }
 
   async _run(channelId, entry, method, spec, params) {
@@ -417,8 +415,15 @@ export class RemoteAssistantBridge extends BaseClass {
     const device = entry.channel.device;
     const extra = { requestId: `device:${channelId}:${method}`, rpcMethod: method, deviceId: device.deviceId, channel: "device" };
     const run = (fn) => this._as(extra, fn);
-    if (spec.voice) return run(() => this._voice(entry, spec.voice, params, ownerContext({ ...extra, turnOrigin: channelId })));
+    service.turnOrigins?.belongsTo?.(channelId, device.deviceId);
+    if (spec.voice) return run(() => this._voice(entry, spec.voice, params, remoteContext({ ...extra, turnOrigin: channelId })));
     if (spec.upload) return this._upload(entry, params);
+    if (spec.viewing) {
+      entry.viewing = true;
+      const result = await run(() => spec.run(service, params, { origin: channelId, deviceId: device.deviceId }));
+      if (this.channels.get(channelId) !== entry) service.viewerGone(`device:${channelId}`); // it left meanwhile
+      return result;
+    }
     if (!spec.approval) return run(() => spec.run(service, params, { origin: channelId }));
     return run(() => this._answerApproval(service, entry, params));
   }
@@ -427,6 +432,7 @@ export class RemoteAssistantBridge extends BaseClass {
 
   async _voice(entry, action, params, context) {
     if (action === "start") {
+      if (![...this.channels.values()].includes(entry)) throw Object.assign(new Error("The connection ended."), { code: "CHANNEL_CLOSED" });
       entry.voice ||= new RemoteVoice({ appServer: this.appServer, send: (m) => entry.channel.sendMessage(m), sessionFactory: this.voiceSessionFactory });
       return entry.voice.start({ threadId: params?.threadId || null, requestContext: context });
     }

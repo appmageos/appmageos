@@ -3,6 +3,7 @@
 // The server resolves the value (AgentSecrets.fillValue: only on the site it was saved for) and
 // runs the fixed script below in the tab; the script only ever reports how many fields it
 // filled and their labels.
+// page-names: document location getComputedStyle HTMLInputElement
 
 /**
  * Runs inside the page. Self-contained: serialized with toString() and called with one JSON

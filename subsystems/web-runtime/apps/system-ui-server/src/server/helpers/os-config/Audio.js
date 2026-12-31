@@ -1,7 +1,12 @@
 import { execFile, spawn } from "child_process";
 import os from "node:os";
-import { childEnvironment } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { childEnvironment, childInput } from "../../../../../user-session-server/src/runtime-kit/index.js";
 import { sessionCommand } from "../session-command.js";
+import { notInForce } from "../settings-apply.js";
+
+/** The name appmage-streamd's recording mode gives itself when it opens a microphone (record.rs). */
+const RECORDER_CLIENT_NAME = "AppMageOS recorder";
+const SOUND_CHECK_CLIENT_NAME = "AppMageOS sound check";   // the bars of the recording options: nothing is recorded
 
 export default class Audio {
   constructor(service) {
@@ -181,6 +186,7 @@ export default class Audio {
 
   onDestroy() {
     this._destroyed = true;
+    this.micProcess?.kill("SIGTERM");
     clearTimeout(this.micPrivacyRefreshTimer);
     clearTimeout(this.stateBroadcastTimer);
     clearTimeout(this.micPrivacyOffTimer);
@@ -222,8 +228,9 @@ export default class Audio {
     if (!settings) return;
     const user = context?.user || this.service.identity.requireCurrentUser();
     const state = await this._readState(user);
-    const sink = state?.sinks.find(node => node.isDefault);
-    const source = state?.sources.find(node => node.isDefault);
+    if (!state) throw notInForce("SOUND_NOT_CHANGED", "wpctl status gave no answer");
+    const sink = state.sinks.find(node => node.isDefault);
+    const source = state.sources.find(node => node.isDefault);
     const steps = [];
 
     const sinkSwitch = settings.defaultSinkId !== undefined && settings.defaultSinkId !== null
@@ -251,8 +258,10 @@ export default class Audio {
         steps.push(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", settings.inputMuted ? "1" : "0"]);
       }
     }
-    for (const step of steps) await this._run(user, step);
+    const refused = [];
+    for (const step of steps) if (await this._run(user, step) === null) refused.push(step.join(" "));
     if (steps.length) this._scheduleStateBroadcast(0);
+    if (refused.length) throw notInForce("SOUND_NOT_CHANGED", `Refused: ${refused.join("; ")}`);
   }
 
   async getAudioState() {
@@ -260,7 +269,8 @@ export default class Audio {
     const state = await this._readState(user);
     if (!state) {
       this.service.log.error("Audio Helper: wpctl status failed");
-      return { volume: 50, muted: false, inputVolume: 50, inputMuted: false, sinks: [], sources: [] };
+      // Never an invented volume: a page showed it as real, and saved it.
+      throw Object.assign(new Error("The sound system did not answer."), { code: "AUDIO_STATE_UNREADABLE" });
     }
     const defaultSink = state.sinks.find(s => s.isDefault);
     const defaultSource = state.sources.find(s => s.isDefault);
@@ -327,21 +337,22 @@ export default class Audio {
         }
       });
       
-      proc.stdin.write(buffer);
-      proc.stdin.end();
+      childInput(proc).end(buffer);
     });
   }
 
-  startMicMonitoring(user) {
-    if (this.micProcess) {
-      this.stopMicMonitoring();
-    }
+  /**
+   * The microphone test: records and publishes how loud it is, until stopped. OWNER is the connection of the window
+   * that asked. Resolves once the recorder runs; a recorder that ends by itself is published as MIC_LEVEL { ended }.
+   */
+  async startMicMonitoring(user, owner = null) {
+    this.stopMicMonitoring();
 
     const [file, args] = this.runCmd(user, ["pw-record", "--raw", "--format", "s16", "--rate", "8000", "--channels", "1", "-"]);
     const proc = spawn(file, args, { env: childEnvironment(), stdio: ["ignore", "pipe", "pipe"] });
 
     this.micProcess = proc;
-    this._refreshMicPrivacy();
+    this.micOwner = owner;
     let lastEmitTime = 0;
     let currentPeak = 0;
 
@@ -372,23 +383,30 @@ export default class Audio {
       this.service.log.debug(`pw-record stderr: ${errChunk.toString().trim()}`);
     });
 
-    proc.on("error", (err) => {
-      this.service.log.error(`Audio Helper: Microphone monitoring process error: ${err.message}`);
+    proc.once("exit", (code) => {
+      proc.ended = true;
+      if (this.micProcess !== proc) return; // stopped
+      this.micProcess = null;
+      this.service.log.warn("Audio Helper: the microphone test ended by itself", { code });
+      this.service.appServer.io?.emit("MIC_LEVEL", { level: 0, ended: true });
+      this._refreshMicPrivacy();
     });
+    await new Promise((resolve, reject) => { proc.once("spawn", resolve); proc.once("error", reject); }).catch((error) => {
+      if (this.micProcess === proc) this.micProcess = null;
+      this.service.log.error("Audio Helper: the microphone test did not start", { error: error.message });
+      throw Object.assign(new Error("The microphone could not be recorded."), { code: "MIC_TEST_FAILED" });
+    });
+    this._refreshMicPrivacy();
+    return { ok: true };
   }
 
-  stopMicMonitoring() {
-    if (this.micProcess) {
-      try {
-        this.micProcess.kill("SIGTERM");
-        setTimeout(() => {
-          try { this.micProcess?.kill("SIGKILL"); } catch {}
-        }, 100);
-      } catch (err) {
-        // ignore
-      }
-      this.micProcess = null;
-    }
+  /** Stops the microphone test; with OWNER only if that connection started it. */
+  stopMicMonitoring(owner = null) {
+    const proc = this.micProcess;
+    if (!proc || (owner && this.micOwner !== owner)) return;
+    this.micProcess = null;
+    proc.kill("SIGTERM");
+    setTimeout(() => { if (!proc.ended) proc.kill("SIGKILL"); }, 100).unref?.();
     this._refreshMicPrivacy();
   }
 }
@@ -419,11 +437,14 @@ export function getRunningCaptureSources(graph) {
     const capturesSink = props["stream.capture.sink"] === true || String(props["stream.capture.sink"] || "").toLowerCase() === "true";
     const isMonitor = capturesSink || searchable.includes(".monitor") || searchable.includes("monitor of sink") || searchable.includes("sink.monitor") || props["device.class"] === "monitor";
     // The remote session's mic relay (appmage_remote_mic) only carries the viewer's browser mic; an app recording it shows as itself.
-    const isRemoteStreaming = searchable.includes("streamd") || searchable.includes("remote-stream") || searchable.includes("remotestream") || searchable.includes("appmage_remote_mic");
+    const isSoundCheck = applicationName === SOUND_CHECK_CLIENT_NAME;
+    const isRecorder = isSoundCheck || applicationName === RECORDER_CLIENT_NAME;
+    const isRemoteStreaming = !isRecorder && (searchable.includes("streamd") || searchable.includes("remote-stream") || searchable.includes("remotestream") || searchable.includes("appmage_remote_mic"));
 
     let purpose = "unknown";
     if (isRemoteStreaming) purpose = "remote-streaming";
     else if (isMonitor) purpose = "monitor-playback";
+    else if (isRecorder) purpose = isSoundCheck ? "sound-check" : "recording";
     else if (searchable.includes("wakeword") || searchable.includes("wake-word")) purpose = "wake-word";
     else if (searchable.includes("live-captions")) purpose = "captions";
     else if (searchable.includes("avatar")) purpose = "avatar";
@@ -531,11 +552,14 @@ export function parsePactlSourceOutputs(stdout) {
 
     const isMonitor = searchable.includes(".monitor") || searchable.includes("monitor of sink") || searchable.includes("sink.monitor") || /Source:\s*\d+.*monitor/i.test(block);
     // The remote session's mic relay (appmage_remote_mic) only carries the viewer's browser mic; an app recording it shows as itself.
-    const isRemoteStreaming = searchable.includes("streamd") || searchable.includes("remote-stream") || searchable.includes("remotestream") || searchable.includes("appmage_remote_mic");
+    const isSoundCheck = applicationName === SOUND_CHECK_CLIENT_NAME;
+    const isRecorder = isSoundCheck || applicationName === RECORDER_CLIENT_NAME;
+    const isRemoteStreaming = !isRecorder && (searchable.includes("streamd") || searchable.includes("remote-stream") || searchable.includes("remotestream") || searchable.includes("appmage_remote_mic"));
 
     let purpose = "unknown";
     if (isRemoteStreaming) purpose = "remote-streaming";
     else if (isMonitor) purpose = "monitor-playback";
+    else if (isRecorder) purpose = isSoundCheck ? "sound-check" : "recording";
     else if (searchable.includes("wakeword") || searchable.includes("wake-word")) purpose = "wake-word";
     else if (searchable.includes("live-captions")) purpose = "captions";
     else if (searchable.includes("avatar")) purpose = "avatar";

@@ -3,7 +3,7 @@ title: Dev Instance Tooling
 description: The single, canonical way to create, run commands on, fetch logs from, and tear down dev/test machines — QEMU VMs and real SSH-reachable hardware alike — and the rule agents must follow when extending it.
 guide: architecture
 version: 0.2.1
-last_updated: 2026-12-23
+last_updated: 2026-12-25
 maturity: preview
 ---
 
@@ -20,6 +20,11 @@ No automatic GTK/software fallback is applied. See
 `just sync --help` (or `-h`) lists the current scopes and native additions
 without taking the deployment lock or contacting an instance. Help is not an
 admission grant; source checkpoints and instance reservations still apply.
+
+A sync reaches the machine that was named, or none. An instance this checkout
+doesn't know is refused (in a git worktree `.runtime` has to be a link to the
+main checkout's runtime), a missing development key is refused instead of a
+password question, and a lost connection is reported as that.
 
 For independent package sync, a first migration or changed launch entrypoints
 requires `--shared-component-api` and an exclusive whole-instance sync lease.
@@ -264,7 +269,9 @@ Recipe arguments never reach the host shell as text: the Justfile sets `position
 `just sync -a` sends app code only. The administrator's password goes from the app code through the session agent
 to Root1, so the three must be from the same version: with an older session agent every administrator prompt fails
 ("The session privilege agent is unavailable"). `just sync -a` therefore refuses a machine whose session agent is
-older than this request (0.3.0 images and before); run the full `just sync` once. The full sync copies files under
+older than this request (0.3.0 images and before); run the full `just sync` once. The helper programs in
+`/usr/lib/appmage` aren't sent either: copying in Files needs `appmage-clipboard-offer`, so on an image from before
+it Files can't copy until a full sync. The full sync copies files under
 `/etc` such as the network's and the firewall's rules but doesn't put them to use: reboot after it.
 
 ### Command execution and uncertain outcomes
@@ -365,12 +372,51 @@ just instance clear-login-secret --instance laptop [--user alex]
   while a slow systemd-homed unlock is still running.
 - Without `--user`, the instance's only stored user is used.
 
+### Opening the lock screen: `just instance unlock`
+
+```bash
+just instance unlock --instance laptop [--user alex]
+```
+
+`login` can't open a lock screen: the user is still signed in. `unlock` types the stored password into it with a
+virtual keyboard, like a person at the machine, so it works on dev and release images. The password takes the same
+way as for `login` (stdin only) and PAM decides. `scripts/lib/instance-type-secret-guest.py` runs as root for that
+moment and is not installed.
+
+- It types only while the accessibility service reports that the focused element is the password field of
+  `/usr/bin/shell --lock-mode`, and asks again before every key. If the field loses the keyboard, typing stops, nothing
+  is sent (exit 2), and what was typed is removed once the field has the keyboard again.
+- One attempt. A wrong password isn't repeated, because repeated failures lock the account (exit 1).
+- `login` on a release image works the same way at the login screen, because scripted access to that page is off
+  there. It chooses the account first and types only when the screen shows that account.
+- Not locked: succeeds without typing. Only instances in the owner's allow-list; only the `us` keyboard layout.
+
 ### Answering an admin password prompt: `just instance auth-prompt`
+
+On a **release image** the dialog list below doesn't exist, so it takes two steps:
+
+```bash
+just instance auth-prompt --instance laptop            # saves a picture of the screen; no password is sent
+just instance auth-prompt --instance laptop --look <id> --requester "Settings" --purpose "Manage storage"
+```
+
+- Only the administrator dialog is answered, as on dev images: in English, for this user, and not after it refused a
+  password. A Wi-Fi or app password dialog is refused, and so is a page in an app's window that looks like the dialog:
+  the compositor must not list the dialog among the ordinary windows.
+- The agent looks at the picture and passes on what the dialog says: which app asks and for what. The tool doesn't
+  tell those words itself. It refuses when the dialog doesn't say them.
+- A look counts once and for 5 minutes. It refuses when the dialog's words changed since, or more of the screen than
+  the clock and the text cursor.
+- The password is typed as for `unlock`: only into the password field of that dialog, asked again before every key.
+  It stops when the field loses the keyboard. The real dialog appears and PAM decides; the image has no weaker setting
+  for this.
+- The picture is in `.runtime/auth-look/` (0600) and is deleted after the second step, whatever its result. Without a
+  second step it stays until the next look at that instance: delete it, because it can show what else is on the screen.
 
 Since 2026-12-09, on dev instances, agents may answer the
 administrator password dialog ("Administrator Privileges", the elevation
 prompt behind `OSElevationRpc.requestElevation`), so demo recordings and
-tests do not wait for the developer. Dev images only, and the
+tests do not wait for the developer. What follows is the way on dev images. The
 secret is never seen by the agent.
 
 ```bash
@@ -400,8 +446,8 @@ just instance auth-prompt --instance default [--user alex] [--wait 30] [--expect
   dialogs (admin elevation). Alerts, confirmations and app secret prompts
   (e.g. a Wi-Fi password) are never answered.
 - **Refuses** (exit 2) when the instance is not one of the authorized dev
-  instances (the allow-list in the tool), the image is not a dev image
-  (checked on the host before the secret is sent, and again in the guest),
+  instances (the allow-list in the tool), the instance doesn't
+  answer (asked before the secret is sent),
   no secret is stored (it tells the developer to run `set-login-secret`), the
   prompt is for another user (its declared user or the shell process's
   uid), or `--expect` matches none of the prompt's action ids (its
@@ -418,6 +464,40 @@ just instance auth-prompt --instance default [--user alex] [--wait 30] [--expect
   `just instance auth-prompt` while the take runs.
   `os-cfg ui auth-prompt --user <u> --list` shows the dialogs without
   reading a password.
+
+#### In an app's live script
+
+`APPMAGE_LIVE_PASSWORD=1 just test-app-script <instance> <uid> settings/tests/live/administrator.live.mjs` answers the dialogs
+that the script announces itself, with `PASSWORD MAY BE GIVEN <action id>: <what for>` on stderr just before it opens one.
+`scripts/just/live-password.sh` is the only place that does this. It calls `auth-prompt --expect <action id>`, answers only
+`settings.system` (Settings' own unlock), and nothing more after an answer that did not work. The recovery key, joining or
+leaving an account and the mesh stay with a person.
+
+### Answering Wallet's own question: `just instance wallet-prompt`
+
+Wallet asks for the person's login password before it shows or copies a saved
+password. That question is part of Wallet's window, not the administrator
+dialog, so `auth-prompt` never answers it. A test that proves showing and
+copying with an entry of its own needs this answer:
+
+```bash
+just instance wallet-prompt --instance default [--user alex] [--wait 30] --entry "Made up 1"
+```
+
+- **Same stored secret, same way as `unlock`:** it goes over stdin to a root
+  program on the instance, which types it with a virtual keyboard. PAM decides
+  as for a person. Nothing in Wallet knows about this tool, its window stays
+  sealed for scripts and the Assistant, and no grant or check is skipped.
+- **One question only:** the focused element must be the field "Login password"
+  on Wallet's own page of the system origin, in the desktop shell, and the
+  question must be to show or copy exactly the entry in `--entry`, in English.
+  This is asked again before every key.
+- **Refuses** (exit 2) on a release image, on an instance that is not on the
+  allow-list, on a locked screen, for exporting a keyring, for another entry,
+  and when the question already refused a password. One attempt; a wrong
+  password is exit 1, no question within `--wait` is exit 3.
+- **Use it only for an entry the test made itself.** The answer holds for two
+  minutes in that Wallet window, so the test closes the window at its end.
 
 ### Moving the real pointer: `just instance pointer`
 
@@ -443,6 +523,76 @@ drawn into every frame and a capture's `cursor_mode=hidden` cannot remove it.
 Physical GPUs use hardware cursors, so there hidden captures leave it out.
 Takes on a VM therefore depend on parking the pointer. The VM setting
 (`/etc/appmage/compositor-cursor`) is left at software for now (2026-12-10).
+
+### Trying the apps end to end: `just test-apps-live`
+
+`just test-apps-live --instance <n> [--app <id>] [--changed [--since <ref>]] [--rerun]` runs every app's live
+checks on one instance and prints a table per app: passed, failed, not run. It needs the instance for
+itself. The checks are those of kind `live` in each app's `tests/qualification.json`; there is no
+second list. `scripts/qualify-app.mjs` runs each of them, here and for a release.
+
+A check whose job needs an administrator names the question in the plan (`"administrator": "system.monitor.all"`).
+While it runs, only that question is answered, with `just instance auth-prompt` and its rules.
+
+- **Not run is not passed.** An ability without a live check, and a job whose script lacks one of
+  its four cases, is shown as not run. The exit code is 0 only when everything passed, 1 when
+  something failed, 3 when something was only not run.
+- **A failure comes with a picture** of the screen, taken when the case failed. Results and pictures
+  are in `.runtime/app-live/<time>/`. On the instance they lie in the run's own private folder, together
+  with the script, and are removed after they were fetched: they show the person's screen.
+- **Every check's last result is kept** in `.runtime/app-live/results/<instance>/<app id>.json`, with the
+  commit, the image and a fingerprint of the app's code, scripts and plan. It is written after each check,
+  so a run that was cut off loses only the check it was in.
+- **`--rerun`** repeats only what failed, what changed and what never ran. A check is left out when none of
+  its cases failed on the same fingerprint and the same image; its saved result is shown again, and "not
+  run" stays "not run". The fingerprint is the one of `just qualify-app`: the app's files with everything
+  they import, and the sources its plan names. Server code that the plan doesn't name isn't in it, so run
+  everything once without `--rerun` before a release.
+- **What is on the machine** is not checked against the commit. Sync the commit first, then test.
+- **`just app-status [--app <id>]`** puts these results together with each app's plan, specification,
+  guides, translations, changelog and tasks: one page per app and `index.md` in `.runtime/app-status/`.
+  A result of older code is shown as "older", and nothing unknown counts as passed. What a complete app
+  needs is in [Application Structure and Control](../design/subsystems/web-runtime/app-spec.md), "When an
+  app is complete".
+- **The result of a check** is the last JSON object it prints, on one line or over several. A check starts
+  with its app closed and closes it again, so that the next one can open it from the launcher.
+- **`--changed`** takes the files changed since `--since` (default `master`), also those not committed
+  yet. A file in an app's folder picks that app. Any other file that ends up on the system picks all
+  apps. Markdown and `project/` pick none.
+- **`--scripts --since <branch>`** needs no instance. It names every new or changed ability that no
+  live check covers, and fails if there is one. Run it before a merge into that branch. It compares
+  what the catalogue says about an ability, so it doesn't see a change that is only in the code.
+- **Release images** refuse clicks, typing and scripts from outside (`RAW_UI_DISABLED`), and that
+  stays so. There the scripts open the app without the launcher and run only the Assistant's cases
+  and those that need no click. Every other case is shown as not run, so a release image never gets
+  exit code 0. The person's cases need a development or test image built from the same commit.
+
+How to write a script is in [Application Structure and Control](../design/subsystems/web-runtime/app-spec.md), section 9.
+`just test-app-script <instance> <uid> <app>/tests/live/<name>.live.mjs [app id]` runs a single one while you write it;
+the app id is for a script that several apps share. A script may import helpers beside the library
+(`./<name>.mjs` in `scripts/test/`) and its own app's (`../helpers/<name>.js`): both come along.
+
+#### The store's jobs need a portal made for tests
+
+`app-center/tests/live/store.live.mjs` publishes, reviews, installs, rates and takes down two small apps. It never uses
+the public store: it runs against a test portal on the instance and says "not run" without one. Any portal does that
+speaks the store's API, listens on `127.0.0.1` and has a private folder (mode 0700) with `portal.json`:
+
+```json
+{ "url": "http://127.0.0.1:4999", "accounts": [{ "email": "…", "password": "…" }, { "email": "…", "password": "…" }], "decisions": "/root/store-test/decisions.sock" }
+```
+
+The first account publishes, the second is a customer. Both are made for the run and signed in to nothing else.
+`decisions` is a Unix socket for the store's reviewer: `POST /` with
+`{ "decision": "approve" | "reject" | "request-changes" | "pull", "appId": "…", "reason": "…" }` decides about the newest
+submission of that app and answers `{ "ok": true }` or `{ "error": { "message": "…" } }`.
+
+```bash
+APPMAGE_LIVE_STORE=/root/store-test just test-app-script <instance> <uid> app-center/tests/live/store.live.mjs
+```
+
+The script points the computer at the portal with `appmage-rootctl system-portal-set` and back again at the end. It
+doesn't start when the account is signed in to a store or has apps from one.
 
 ### Pulling a VM's network cable: `just instance network`
 
@@ -580,6 +730,21 @@ host and port are the KVM host's address and a forwarded guest SSH port, so
 `run`, `write`, `pull`, `logs`, `sync`, `login` and `screenshot` work on it
 unchanged. A public clone does not have the remote-VM tooling.
 
+Such a VM runs without the host's graphics card: it gets a plain virtio
+display and draws in software, because a fault in the card's driver can stop
+the whole host. `configure --gpu` asks for the card. It is not kept: the next
+`configure` without `--gpu` gives it up again. `install` brings the setting to
+the host; until then `start` refuses, and also while the launcher on the host
+is an older one that always uses the card. `status` shows it as `GPU=`. A result that depends on drawing speed or on the card says which of the
+two it was measured with.
+
+USB sticks for a disposable remote VM are emulated from a file on the KVM
+host, never one of its real devices: `just instance remote-vm stick-plug
+--name <n> --stick <id> [--size 2G]`, `stick-pull` (as if pulled out by hand;
+the data is kept), `stick-throttle … --read-mbps <n> --write-mbps <n>
+--write-iops <n> | --off` for a slow stick, and `stick-delete --confirm <n>`
+once the VM is stopped. A new stick is empty: format it in the guest.
+
 ## Transport: picked automatically, never chosen by the caller
 
 `just run`/`just logs` resolve the right transport from the instance's
@@ -622,6 +787,11 @@ unaccelerated fallback (`--graphics qxl` was removed 2026-08-22 —
 confirmed live it crash-loops this OS's compositor, not a safe headless
 option).
 
+A headless VM has a sound card without a host behind it (`-audio driver=none`):
+apps in the guest play and record as usual, but nothing reaches this
+computer's speakers and nothing is heard through its microphone. Only an
+interactive VM uses the host's sound.
+
 Screenshot/log/exec tooling never depends on what's attached to the
 QEMU display output in the first place — `screenshot_fix.py` runs `grim`
 *inside* the guest over QGA and shares the result back via a 9p mount, so
@@ -633,6 +803,7 @@ headless vs. interactive makes no difference to it.
 .runtime/
   instances.json                    # the registry -- scripts/lib/instance-store.sh owns this file format
   boot-<name>-<image>.raw.qcow2      # type=vm: persistent COW disk overlay
+  <any of these>.kept-<date>         # an older disk, UEFI settings or TPM state, kept instead of deleted
   OVMF_VARS_<name>.fd                # type=vm: UEFI NVRAM
   instance-<name>.log                # type=vm: boot/run-vm.sh output
   dev-login/<name>/<user>            # login secret from `just instance set-login-secret` (0600; agents never read it)
@@ -641,6 +812,31 @@ headless vs. interactive makes no difference to it.
 /tmp/qemu-monitor-<name>.sock        # type=vm: QEMU HMP monitor socket
 .runtime/vm-disks/installer-target-<name>.qcow2   # type=vm, --installer only (APPMAGE_VM_DISK_DIR overrides)
 ```
+
+### A VM's disk is never deleted by itself
+
+A disk overlay holds the difference to the image it was made from. After the image is built anew, the
+overlay no longer fits, but it may hold accounts and work. So:
+
+- Which image a disk was made on is noted beside it (`<disk>.base`: the image's size, date and a sum over
+  parts of its content). `just instance start` compares that at every start and stops when the image is
+  another one. It names the disk, its size and its date, and changes nothing. A disk from before this
+  note goes by the file dates once, and then gets the note.
+- There are two ways on. `just instance start --name <n> --fresh-disk` keeps the old disk, its UEFI
+  settings, its virtual TPM and, with `--installer`, the old target disk under a new name with the date,
+  and makes new ones. Or put the image the disk was made on back in its place, with its own date
+  (`cp -p`), and start again.
+- `just build-os` refuses to replace an image that a running VM uses, and names the disks of stopped VMs
+  that fit only the image it replaces.
+- The test scripts (`installer-e2e.sh`, `test-upgrade-e2e.sh`, `upgrade-e2e-boot-clone.sh`,
+  `cold-boot-vm.sh`) delete only files that the same run made. Any other file in their way is kept in
+  the same manner. `boot-pendrive.sh` uses a folder of its own for each run.
+- `just instance delete` is the one command that deletes a VM's state. It prints every file it deletes
+  and leaves the kept ones.
+
+All of this is in `scripts/lib/vm-disks.sh`; use it in every script that makes or replaces such a file.
+`scripts/test/vm-disks.test.sh` fails on a script that deletes one directly. Kept files take up space:
+`just instance list` says how many there are and how large. Remove them by hand once nobody needs them.
 
 ## Where Rust build output lives
 

@@ -9,7 +9,7 @@ created: 2026-12-05T18:27:19.623Z
 updated: 2026-12-06T00:00:00.000Z
 tags: [ui, theming, tokens, typography, accessibility, motion]
 links: []
-last_updated: 2026-12-06
+last_updated: 2026-12-23
 maturity: planned
 ---
 # UI Token Consistency
@@ -54,16 +54,14 @@ or `transition: .2s ease` is a place no setting and no theme can reach. Audit an
 | Reduced motion | `--os-motion-duration-*` → 0, and the global `[data-reduced-motion]` rule | yes | yes | yes | — |
 
 Surfaces where an option still does not fully reach:
-- **Colour literals left per component** (947, down from 2706): mostly fixed decorative
+- **Colour literals left per component** (820, down from 2706): mostly fixed decorative
   palettes (Assistant voice card, desktop sticky-note tints, Settings background swatches,
   App Center category art, installer showcase), the boot progress overlay
   (`UIProgressManager`, runs before settings load) and the avatar catalogue (identity). Light
   mode and high contrast do not restyle these.
-- **Shadows written out** (362): coloured glows, focus rings drawn with `box-shadow`, insets.
-  Plain drop shadows now use `--os-shadow-xs…xl`.
-- **Durations left** (62): decorative loops longer than 600 ms (spinners, pulses), kept literal
-  so reduced motion does not turn them into a 0 ms flicker; the global reduced-motion rule
-  still stops them.
+- **Drop shadows written out** (204). Plain ones use `--os-shadow-xs…xl`.
+- **Loops longer than 600 ms** (spinners, pulses) keep their duration, so reduced motion does not
+  turn them into a 0 ms flicker; the global reduced-motion rule still stops them.
 - **Canvas content** that is the person's own (Draw, Photos editor, PDF pages) keeps its
   colours by design.
 
@@ -115,11 +113,18 @@ colours a person chose (calendars, contacts, notes, Draw, Photos); the print doc
 ## Keeping it this way
 
 - The [UI Kit](ui-kit.md) gives each kind of element (sidebar, list row, toolbar, tabs, buttons, fields, cards, page titles) one tokenized look shared by all apps; `system-ui-server/tests/ui-kit.test.js` keeps app sidebars on it.
-- `system-ui-server/tests/ui-token-consistency.test.js` (scanner in
-  `tests/helpers/ui-token-scan.js`): no px font size and no literal font family in any
-  first-party client style (one allowlisted print document); literal colours, px radii,
-  written-out shadows and literal durations per file never grow past
-  `tests/fixtures/ui-token-baseline.json` (lower a number when you remove some).
+- `node scripts/check-ui-tokens.mjs` runs in `just sync`, `just check-agent-docs` and the image build, and
+  `system-ui-server/tests/ui-token-consistency.test.js` tests it. The scanner is
+  `tests/helpers/ui-token-scan.js`; its rules, in `UiKitLint.js`, are the ones that creations must pass too.
+  A new place fails at once: with a test alone, over a hundred files and rules had passed their limits in two weeks.
+- `tests/fixtures/ui-token-baseline.json`: how many old places a file may still have. Limits only go
+  down; after a clean-up, `node scripts/check-ui-tokens.mjs --lower` takes them down. Never raise one.
+- `tests/fixtures/ui-fixed-styles.json`: the exact values that are right as they are, each file with
+  its reason: a document or picture of the person, a printed page, a QR code, a page that also runs
+  without a theme. Any other value in such a file still counts.
+- No finding: a fallback (`var(--os-radius-md, 8px)`), a definition on its own line
+  (`--tl-video: rgba(…)`, for an app's own palette), a ring, inset line or glow without offset in a
+  theme colour, a corner up to 3 px, a loop longer than 600 ms.
 - `system-ui-server/tests/appearance-reaches-base-styles.test.js` runs the real
   `AppearanceManager` and resolves the shared base styles' `var()` chains: a font-size change
   resizes `body` and the type scale; an accent change recolours the focus ring and selection

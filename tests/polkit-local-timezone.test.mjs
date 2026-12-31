@@ -41,3 +41,11 @@ test("only set-timezone: the clock, network time and RTC mode are unchanged", as
     assert.equal(await decide(action, {}), null, `${action}, with every rule loaded`);
   }
 });
+
+test("nothing moves the clock without a password, for an administrator either", async () => {
+  // set-local-rtc can set the clock from the hardware clock, and every approval ends at a time of day.
+  const administrator = { user: "asha", isInGroup: (group) => group === "wheel" };
+  for (const action of ["org.freedesktop.timedate1.set-time", "org.freedesktop.timedate1.set-local-rtc"]) {
+    assert.equal(await decide(action, administrator), null, action);
+  }
+});

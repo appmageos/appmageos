@@ -2,7 +2,8 @@
 // only API-key ones, so a restore brings the phone line back (2026-12-04).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { provisionCredentialAccount } from "../src/bin/provision-accounts.js";
+import { readFileSync } from "node:fs";
+import { provisionAssistantSettings, provisionCredentialAccount } from "../src/bin/provision-accounts.js";
 
 const entry = {
   provider: "sip-voip",
@@ -76,4 +77,21 @@ test("a B2 account listed with an empty user name is found again, so a re-run ad
     throw new Error(`unexpected ${method}`);
   };
   assert.deepEqual(await provisionCredentialAccount(b2, rpc), { provider: "backblaze-b2", action: "unchanged", accountId: "demo-b2" });
+});
+
+test("the settings only the person may choose are refused by themselves; the others of the plan are saved", async () => {
+  const { assistant } = JSON.parse(readFileSync(new URL("../../../../../scripts/provisioning/ai-accounts.dev.json", import.meta.url), "utf8"));
+  const saved = {}, plan = { ...assistant, enabled: true, routing: { chat: { mode: "auto" } } };
+  const rpc = (refuses) => async (method, { settings, scope }) => {
+    assert.deepEqual([method, scope], ["AiAgentRpc.saveAgentSettings", "user"]);
+    if (refuses && "autoReviewer" in settings) throw Object.assign(new Error("PAGE_ONLY"), { code: "PAGE_ONLY" });
+    Object.assign(saved, settings);
+  };
+  const report = await provisionAssistantSettings(plan, rpc(true));
+  const { autoReviewer, ...others } = plan;
+  assert.deepEqual(saved, others);
+  assert.deepEqual(report.map(({ keys, action }) => [keys, action]), [[Object.keys(others), undefined], [["autoReviewer"], "skipped"]]);
+  await provisionAssistantSettings(plan, rpc(false));
+  assert.deepEqual(saved.autoReviewer, autoReviewer, "on a development image all of it");
+  await assert.rejects(provisionAssistantSettings(plan, async () => { throw Object.assign(new Error("x"), { code: "OTHER" }); }), { code: "OTHER" });
 });

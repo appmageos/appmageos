@@ -10,6 +10,8 @@ import { PersistentApprovalStore } from "./PersistentApprovalStore.js";
 import { checkShellCommand, checkFilePath, checkAgentSelfPath } from "../tools/AgentToolExclusions.js";
 import { TOOL_PERMISSION_CATEGORY } from "../tools/AgentToolRegistry.js";
 import { decidePermission } from "./PermissionEngine.js";
+import { earlierYes } from "./EarlierYes.js";
+import { withFolder } from "./ReplacedFiles.js";
 import { outwardAddress } from "./Destinations.js";
 import { otherConversation } from "./OtherConversation.js";
 import { privateRead } from "./PrivateReads.js";
@@ -46,7 +48,11 @@ export class AgentPermissionService extends BaseClass {
     this.homeOf = options.homeOf; // the person's home folder: protected places are always looked for from there
     this.declarationOf = options.declarationOf; // what an RPC declares about its inputs (AgentToolRegistry.declarationOf)
     this.trailOf = options.trailOf; // the conversation's record of web addresses (AgentToolLoop.openTrail)
+    this.readsOf = options.readsOf || options.trailOf; // the same for private reads; a workflow's run has its approval instead (AgentToolLoop.readsOf)
+    this.changeOf = options.changeOf; // what a file tool would change that is already there (AgentToolLoop._fileChange)
+    this.foldersOf = options.foldersOf; // where a yes to changing files is kept for the task (PlanApprovals, the same as the built-in Assistant's)
     this.riskOf = options.riskOf; // the class of the operation a call really runs (AgentToolLoop._riskClass)
+    this.titleOf = options.titleOf; // a conversation's title, for a question that names it
     this.pendingApprovals = new Map(); // approvalId -> { id, threadId, toolName, args, description, formattedInput, callId, resumeCallback, scope, createdAt }
   }
 
@@ -58,10 +64,11 @@ export class AgentPermissionService extends BaseClass {
    * @param {string} [params.action] - Normalized action (e.g. "shell.execute", "file.write")
    * @param {string} [params.resource] - Target command or path
    * @param {object} [params.args] - Exact parameters passed to tool
+   * @param {boolean} [params.replaces] - judge a file change as one of a file that is already there
    * @param {string|null} [params.cwd] - the folder the caller works in: relative names are read from it, "~" and protected places never
    * @returns {Promise<{ decision: "auto" | "approval" | "deny", reason?: string, fatal?: boolean, requiresUserPrompt?: boolean, category?: string }>}
    */
-  async evaluatePermissionRequest({ threadId, toolName, action, resource, args = {}, cwd = null }) {
+  async evaluatePermissionRequest({ threadId, toolName, action, resource, args = {}, cwd = null, replaces = false }) {
     let homeDir;
     let policy;
     let folder;
@@ -76,7 +83,7 @@ export class AgentPermissionService extends BaseClass {
       policy = null;
     }
     if (!policy?.profile) return { decision: "deny", reason: UNKNOWN_CONVERSATION, fatal: true };
-    const result = await this._evaluate({ threadId, action, call: this._asToolCall({ toolName, action, resource, args }), homeDir,
+    const result = await this._evaluate({ threadId, action, replaces, call: this._asToolCall({ toolName, action, resource, args }), homeDir,
       // The folder the person chose for the conversation is theirs to work in, unless the home itself is in it.
       folder, extraRoots: path.relative(folder, realHome).startsWith("..") ? [folder] : [],
       // CLI runtimes have no reviewer hook; auto mode asks there.
@@ -87,19 +94,19 @@ export class AgentPermissionService extends BaseClass {
   }
 
   /**
-   * Whether a program that changes files and runs commands without asking us may work in this folder for this conversation:
+   * Whether a program that changes files, also those already there, and runs commands without asking us may work in this folder for this conversation:
    * both are free there, and the profile has no ask or deny rule of the person's own, which such a program would not hold to.
    */
   async mayWorkAlone({ threadId, cwd }) {
-    const free = async (toolName, args) => (await this.evaluatePermissionRequest({ threadId, toolName, args, cwd })).decision === "auto";
-    if (!(await free("write_file", { path: "new-file" })) || !(await free("run_shell_command", { command: "any-program" }))) return false;
+    const free = async (toolName, args, replaces = false) => (await this.evaluatePermissionRequest({ threadId, toolName, args, cwd, replaces })).decision === "auto";
+    if (!(await free("write_file", { path: "new-file" }, true)) || !(await free("run_shell_command", { command: "any-program" }))) return false;
     const { profile, mode } = await this.policyOf(threadId);
     if (mode === "locked") return false;
     const known = new Set(BUILT_IN_PROFILES.flatMap((own) => own.rules || []).map((rule) => `${rule.kind} ${rule.action} ${rule.pattern}`));
     return (profile.rules || []).every((rule) => rule.action === "allow" || known.has(`${rule.kind} ${rule.action} ${rule.pattern}`));
   }
 
-  async _evaluate({ threadId, action, call, homeDir, folder, extraRoots, policy }) {
+  async _evaluate({ threadId, action, replaces, call, homeDir, folder, extraRoots, policy }) {
     const { toolName } = call;
     // Names are read from the working folder; "~" stays the person's home.
     const args = { ...call.args };
@@ -146,22 +153,27 @@ export class AgentPermissionService extends BaseClass {
     // The same path gate as the built-in Assistant (PathGate.js). A CLI runtime's own file tools open the file themselves.
     const operationRisk = await checkCallPaths(toolName, args, { homeDir, extraRoots, declarationOf: this.declarationOf });
     const address = await outwardAddress(toolName, args, { trail: this.trailOf?.(threadId) || null, declarationOf: this.declarationOf });
-    const personal = await privateRead(toolName, args, { trail: this.trailOf?.(threadId) || null, declarationOf: this.declarationOf });
-    const conversation = await otherConversation(toolName, args, { threadId });
+    const personal = await privateRead(toolName, args, { threadId, trail: this.readsOf?.(threadId) || null, declarationOf: this.declarationOf });
+    const conversation = await otherConversation(toolName, args, { threadId, titleOf: this.titleOf });
     if (operationRisk?.refused) return { decision: "deny", reason: operationRisk.refused, fatal: true };
     // A stricter class than a change on this computer counts here too; a read or a local change stays with the category.
     const own = await this.riskOf?.(toolName, args, { homeDir, threadId });
-    const strict = own && (own.runsCode || own.sensitive || ["outward", "destructive", "privileged"].includes(own.risk)) ? own : null;
+    const strict = own && (own.runsCode || own.usesCamera || own.sensitive || ["outward", "destructive", "privileged"].includes(own.risk)) ? own : null;
+    // Changing a file that is already there asks here as in the built-in Assistant (ReplacedFiles.js); one yes covers the task and the folder.
+    const change = replaces ? { risk: "destructive", replaces } : operationRisk?.files && await this.changeOf?.(toolName, args, { homeDir, threadId }, operationRisk);
     const result = decidePermission({
-      operationRisk: (operationRisk || address || strict || personal || conversation) && { risk: null, ...strict, ...operationRisk, ...(strict?.sensitive ? { sensitive: true } : {}), ...(address ? { risk: ["destructive", "privileged"].includes(strict?.risk) ? strict.risk : "outward", address } : {}), ...(personal ? { privateRead: personal } : {}), ...(conversation ? { conversation } : {}) }, toolName, args, scope: { homeDir, extraRoots }, policy,
+      operationRisk: (operationRisk || change?.replaces || address || strict || personal || conversation) && { risk: null, ...strict, ...operationRisk, ...(change?.replaces ? change : {}), ...(strict?.sensitive ? { sensitive: true } : {}), ...(address ? { risk: ["destructive", "privileged"].includes(strict?.risk) ? strict.risk : "outward", address } : {}), ...(personal ? { privateRead: personal } : {}), ...(conversation ? { conversation } : {}) }, toolName, args, scope: { homeDir, extraRoots }, policy,
       approvalStore: this.approvalStore, categoryOf,
     });
     this.log?.info?.("AgentPermissionService: permission decision", { threadId, toolName, decision: result.decision, source: result.source, rule: result.rule || null });
     if (result.decision === "allow") return { decision: "auto", reason: result.rule ? `Allowed by profile rule "${result.rule.pattern}"` : result.source === "saved-rule" ? "Allowed by persistent approval rule" : undefined, category: result.category, rule: result.rule };
     if (result.decision === "deny") return { decision: "deny", reason: result.reason || "Denied by this thread's permission profile", fatal: false, rule: result.rule };
+    const agreed = () => Boolean(change?.change) && Boolean(this.foldersOf?.()?.coversFolder(threadId, change.change.file, change.change.yes));
+    if (earlierYes({ toolName, args, permission: result, folder: agreed, homeDir })) return { decision: "auto", reason: "Allowed by your yes for this folder in this task", category: result.category };
     // Voice mode asks like any other turn; the approval router shows the request
     // on screen (thread card and notification), never by voice.
-    return { decision: "approval", requiresUserPrompt: true, category: result.category || categoryOf[toolName] || "unknown", rule: result.rule };
+    return { decision: "approval", requiresUserPrompt: true, category: result.category || categoryOf[toolName] || "unknown", rule: result.rule,
+      ...(["risk", "category"].includes(result.source) && change?.change?.yes ? { covers: change.change.yes } : {}), ...(result.reason ? { reason: result.reason } : {}) };
   }
 
   /** Maps an action-style request from a CLI runtime onto the built-in tool it resembles. */
@@ -192,7 +204,8 @@ export class AgentPermissionService extends BaseClass {
   /**
    * Registers a pending human approval and emits Socket.io notification.
    */
-  createPendingApproval({ threadId, toolName, args = {}, description = "", formattedInput = "", callId = null, resumeCallback, scope = {} }) {
+  createPendingApproval({ threadId, toolName, args = {}, description = "", formattedInput = "", callId = null, resumeCallback, scope = {}, covers = null, outside = null }) {
+    description = withFolder(description, covers); // the card says what the yes covers
     const approvalId = crypto.randomUUID();
     const pending = {
       id: approvalId,
@@ -205,6 +218,9 @@ export class AgentPermissionService extends BaseClass {
       onceOnly: true,
       resumeCallback,
       scope,
+      covers,
+      // A question no conversation waits for (askOnce): { risk, sensitive, expiresAt }.
+      ...(outside ? { outside } : {}),
       createdAt: Date.now()
     };
     this.pendingApprovals.set(approvalId, pending);
@@ -221,11 +237,27 @@ export class AgentPermissionService extends BaseClass {
         args,
         description,
         formattedInput,
-        onceOnly: true
+        onceOnly: true,
+        ...(covers ? { folderYes: true } : {})
       });
     }
 
     return pending;
+  }
+
+  /**
+   * Asks a person about one call of a run that no conversation shows, on every channel, and waits: "yes", "no", or
+   * "unanswered" when the time is over or the run was stopped.
+   */
+  askOnce({ threadId, toolName, args, description, formattedInput, risk = null, permission = null, expiresAt, signal = null }) {
+    if (signal?.aborted) return Promise.resolve("unanswered");
+    return new Promise((resolve) => {
+      let stop = null;
+      const pending = this.createPendingApproval({ threadId, toolName, args, description, formattedInput, outside: { risk, permission, expiresAt },
+        resumeCallback: (approved, { expired = false } = {}) => { signal?.removeEventListener("abort", stop); resolve(approved ? "yes" : expired || signal?.aborted ? "unanswered" : "no"); return { approved }; } });
+      stop = () => this.withdrawApprovals(threadId, pending.id);
+      signal?.addEventListener("abort", stop, { once: true });
+    });
   }
 
   findPendingApprovalByThread(threadId) {
@@ -240,19 +272,34 @@ export class AgentPermissionService extends BaseClass {
   }
 
   /**
+   * The turn that asked is over: its open questions (or the one named) are answered no and their cards go. A yes that
+   * comes later finds nothing, so it can't cover the next task.
+   */
+  withdrawApprovals(threadId, approvalId = null) {
+    for (const pending of [...this.pendingApprovals.values()]) {
+      if (pending.threadId !== threadId || (approvalId && pending.id !== approvalId)) continue;
+      this.pendingApprovals.delete(pending.id);
+      pending.resumeCallback?.(false);
+      Promise.resolve(this.onWithdrawn?.(pending)).catch((error) => this.log?.warn?.("AgentPermissionService: withdrawing an approval failed", { approvalId: pending.id, error: error?.message }));
+    }
+  }
+
+  /**
    * Resolves an outstanding approval decision.
    * Called by AiAgentRpc.resumeToolApproval or AIAgentService.resumeToolApproval.
    */
-  async resolveApprovalDecision(approvalId, approved) {
+  async resolveApprovalDecision(approvalId, approved, { expired = false } = {}) {
     const pending = this.pendingApprovals.get(approvalId);
     if (!pending) {
       throw new Error("This approval request is no longer pending (it may have already been resolved, or the server restarted).");
     }
     this.pendingApprovals.delete(approvalId);
 
-    // A yes to Claude Code or Codex holds for this one time: a saved rule would cover everything the tool does.
+    // A yes to Claude Code or Codex holds for this one time, or for the folder its card named until the task is done:
+    // a saved rule would cover everything the tool does.
+    if (approved && pending.covers) this.foldersOf?.()?.grantFolder(pending.threadId, pending.covers);
     if (typeof pending.resumeCallback === "function") {
-      return await pending.resumeCallback(Boolean(approved));
+      return await pending.resumeCallback(Boolean(approved), { expired });
     }
 
     return { approved: Boolean(approved) };

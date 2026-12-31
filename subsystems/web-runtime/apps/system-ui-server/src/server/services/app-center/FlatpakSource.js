@@ -2,12 +2,29 @@ import path from "node:path";
 import { readdir } from "node:fs/promises";
 import { dataHomeOf } from "../../creations/AppPackages.js";
 import { spawn } from "node:child_process";
-import { AppProvider, catalogSize, formatCatalogSize } from "./AppProvider.js";
+import { AppProvider, catalogSize, formatCatalogSize, taskOptions } from "./AppProvider.js";
+import { READY, asks, waits } from "./AutomaticUpdates.js";
+import { addedPermissions } from "./FlatpakPermissions.js";
+
+const COMMIT = /^[a-f0-9]{64}$/;
+const REF = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[a-z0-9_]+\/[A-Za-z0-9._-]+$/;
 
 
 export class FlatpakSource extends AppProvider {
   static definition = { id: "flatpak", name: "Flatpak", icon: "box-seam", runtimeType: "flatpak", executable: "flatpak" };
   static repository = { provider: "flatpak", id: "appmage-flatpak", name: "AppMage Curated Flatpak Apps", portalPath: "/public/app-center/catalogs/flatpak.json", enabled: true, systemDefault: true, managedBy: "osportal", catalogRevision: 2 };
+
+  // What a person should know before installing. English here, for the Assistant and os-cfg; App Center shows the
+  // translation (the text is its key in the dictionaries).
+  static notices = Object.freeze({
+    "com.valvesoftware.Steam": "This package is made by volunteers on Flathub, not by Valve. Many Windows games run on Linux, but not all: the makers of some online games don't allow it.",
+    "com.heroicgameslauncher.hgl": "Heroic is made by its own community, not by Epic, GOG or Amazon. Many Windows games run on Linux, but not all: the makers of some online games don't allow it."
+  });
+
+  /** `{ notice }` for an app that has one, else nothing. */
+  static noticeOf(id) {
+    return Object.hasOwn(FlatpakSource.notices, id) ? { notice: FlatpakSource.notices[id] } : {};
+  }
 
   // All transactions, including update-all, mutate this session’s single user repository.
   get operationGroup() { return "flatpak:user"; }
@@ -39,7 +56,7 @@ export class FlatpakSource extends AppProvider {
       const entry = await registry.parseDesktopFile(path.join(dir, name));
       if (!entry) return record;
       return { ...record, icon: entry.icon === "app" ? record.icon : entry.icon,
-        nativeAppIds: entry.nativeAppIds, mimeTypes: entry.mimeTypes, aliases: entry.aliases };
+        nativeAppIds: entry.nativeAppIds, mimeTypes: entry.mimeTypes, aliases: entry.aliases, searchWords: entry.searchWords };
     }));
   }
 
@@ -57,7 +74,8 @@ export class FlatpakSource extends AppProvider {
       categories: [record.category || "utilities"], sizeBytes, size: formatCatalogSize(sizeBytes),
       provider: "flatpak", runtimeType: "flatpak", contentType: "app",
       repository: repository.id || "appmage-flatpak", catalogSource: repository.name || "AppMage Curated Flatpak Apps",
-      available: true, runtimeState: "ready", installScope: "user", removable: true, launchable: true
+      available: true, runtimeState: "ready", installScope: "user", removable: true, launchable: true,
+      ...FlatpakSource.noticeOf(id)
     };
   }
 
@@ -107,15 +125,44 @@ export class FlatpakSource extends AppProvider {
       const icon = "https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/" + id + ".png";
       return { id, runtimeId: id, desktopCommandId: id, name: name || id, version, repository, provider: "flatpak",
         runtimeType: "flatpak", categories: this.center.inferCategories(id + " " + name), installed: true,
-        updateAvailable: updates, available: true, runtimeState: "ready", icon, size: size?.trim() || null };
+        updateAvailable: updates, available: true, runtimeState: "ready", icon, size: size?.trim() || null, ...FlatpakSource.noticeOf(id) };
     });
   }
 
   installed() { return this.inventory(false); }
   updates() { return this.inventory(true); }
 
+  /**
+   * `flatpak update -y` accepts everything, also new permissions and another name. So the newest commit is compared with the
+   * installed one first, and the update is then bound to exactly that commit.
+   */
+  async automatic({ id }) {
+    this.validateApplicationId(id);
+    // By its full name with architecture and branch: the short one can mean another branch at the source.
+    const { stdout: list } = await this.flatpak(["list", "--user", "--app", "--columns=application,ref,origin"]);
+    const mine = list.split("\n").map(line => line.trim().split("\t")).filter(([application]) => application === id);
+    const [, short = "", origin = ""] = mine[0] || [];
+    if (mine.length !== 1 || !REF.test(short) || !short.startsWith(`${id}/`) || !origin) return asks("unknown");
+    const ref = `app/${short}`;
+    const remote = (...args) => this.center.run("flatpak", ["remote-info", "--user", ...args, origin, ref], { timeout: 60_000, env: { ...this.userEnv, LC_ALL: "C" } }).then(({ stdout }) => stdout);
+    const commit = (await remote("--show-commit")).trim();
+    if (!COMMIT.test(commit)) return asks("unknown");
+    if (/^\s*End-of-life-rebase:/im.test(await remote(`--commit=${commit}`))) return asks("name");
+    const { stdout: installed } = await this.flatpak(["info", "--user", "--show-metadata", ref]);
+    const added = addedPermissions(installed, await remote(`--commit=${commit}`, "--show-metadata"));
+    if (added.length) return asks("permissions", added);
+    const { stdout: running } = await this.flatpak(["ps", "--columns=application"]);
+    if (running.split("\n").some(line => line.trim() === id)) return waits("in-use");
+    return { ...READY, options: { commit, ref } };
+  }
+
+  async plan(appId, options) {
+    return { ...await super.plan(appId, options), ...FlatpakSource.noticeOf(appId) };
+  }
+
   async details(appId) {
-    const details = { id: appId, name: appId, icon: "https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/" + appId + ".png" };
+    // available as in the lists; without it the details would offer no Install
+    const details = { id: appId, name: appId, available: true, runtimeState: "ready", icon: "https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/" + appId + ".png", ...FlatpakSource.noticeOf(appId) };
     try {
       const response = await fetch(`https://flathub.org/api/v2/appstream/${appId}`, { signal: AbortSignal.timeout(2500) });
       if (response.ok) {
@@ -171,7 +218,8 @@ export class FlatpakSource extends AppProvider {
 
   installRemote() { return "flathub"; }
 
-  async run(operation, appId) {
+  async run(operation, appId, options = {}) {
+    if (options.automatic && !(appId && COMMIT.test(options.commit || "") && options.ref?.startsWith(`app/${appId}/`))) throw new Error("An automatic update names the version that was checked");
     if (!appId && operation !== "update") throw new Error("Missing Flatpak application");
     if (appId) this.validateApplicationId(appId);
     return this.task(operation, appId, async (task, taskRunner) => {
@@ -188,7 +236,8 @@ export class FlatpakSource extends AppProvider {
         await this.center.checkDiskSpace(catalogRecord?.name || appId, requiredBytes, FlatpakSource.installationRoot(this.userEnv));
         args.push(repository);
       }
-      if (appId) args.push(appId);
+      if (options.automatic) args.push(`--commit=${options.commit}`, options.ref);
+      else if (appId) args.push(appId);
       // -y confirms prompts. Closing stdin prevents a TTY wait while preserving progress output.
       const child = spawn("flatpak", args, { env: this.userEnv, stdio: ["ignore", "pipe", "pipe"] });
       taskRunner.bindTaskProcess(task, child).catch(error => this.center.log.warn("Flatpak controls unavailable", error));
@@ -208,7 +257,7 @@ export class FlatpakSource extends AppProvider {
         child.once("error", reject);
         child.once("close", resolve);
       });
-      if (task.cancelRequested) {
+      if (task.cancelRequested && code !== 0) {
         taskRunner.markCancelled(task);
         return;
       }
@@ -216,6 +265,6 @@ export class FlatpakSource extends AppProvider {
       if (appId && (await this.installed()).some(app => app.id === appId) !== (operation !== "uninstall")) {
         throw new Error("Flatpak did not confirm " + operation + " of " + appId);
       }
-    });
+    }, taskOptions(options));
   }
 }

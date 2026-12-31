@@ -1,0 +1,1300 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Office",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:7ce0d343b0d6168fb03ab218e61e76c11622ed99a55bb0a1ff0726f67225ac2e",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/OsOfficeApp.js",
+        "digest": "sha256:7ce0d343b0d6168fb03ab218e61e76c11622ed99a55bb0a1ff0726f67225ac2e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/writer/WriterEngineAdapter.js",
+        "digest": "sha256:1789eb6c9edbe0838aa562f1911f7fa42f9ba338a8a90febf498c210036a1170"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/writer/WriterEdits.js",
+        "digest": "sha256:dbe799f977432e2fbc396c37185b4c11809198f6e2976a6d52a877b718b35fe3"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/writer/WriterRibbonBar.js",
+        "digest": "sha256:3c65e8b84ba2b900ce01dabdb178bd9c0cea25fbfd852ea0fb436f83afbc626f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/sheets/SheetsEngineAdapter.js",
+        "digest": "sha256:2cb588f5e344163cfe3c21d2342f273efc87aad280dcea9dbc6c63cdad83da22"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/sheets/SheetCells.js",
+        "digest": "sha256:fd498401ec21e9a0e16e549b9b23e09206ee5e3068acd6444d82cd81351781cc"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/sheets/SheetLook.js",
+        "digest": "sha256:5693199833cdb0387a23d033ecb6c494b5934f71c0b13483b063b3338038dfec"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/sheets/RowsAndColumns.js",
+        "digest": "sha256:a3b6541b5d85a3266e4303eafcaddf897eb76b09a977fb41f3efaf6e069c98f0"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/sheets/TableTools.js",
+        "digest": "sha256:f3a5be01d8214454ebfa7df88521c267c7db08e79ed004ef25d600347e8876b7"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/sheets/SheetsRibbonBar.js",
+        "digest": "sha256:3eaba8694156471c910e8333dd9aabc67bdb20754faae485956536024280d730"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/pdf/PdfEngineAdapter.js",
+        "digest": "sha256:a366014828ef69bece59a1f653209c749c97c8720aebb11a538aa05000b0cf01"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/pdf/PdfMarks.js",
+        "digest": "sha256:e4a9ce72456b6b334933c5396c7100d0bc4db82f086f4b8bc2c06b8a5cdf6a3d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/pdf/PdfMarkTools.js",
+        "digest": "sha256:6cb04d80e056e3089434774b15429edd3cd3db50d1a8b3b3f7dcc2e93767772b"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/pdf/PdfPresentation.js",
+        "digest": "sha256:1c7b0e68edc3901174180e86d219398c96a937237cd575d9cae61c640bea87c2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/components/pdf/PdfRibbonBar.js",
+        "digest": "sha256:65d7adfd02307c87441a5cd7d918c04d61ff809087483ee2c186524e02537697"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/core/OfficeFormats.js",
+        "digest": "sha256:453abe3f03afa3739bb12af879028a4f69db14894118c4aaf00fcb5ca9aed5e8"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/core/OfficePictures.js",
+        "digest": "sha256:672d1d523f2b51f88f417830780e744a000c7b6ec82c465fa22949a53abc5b31"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/core/OfficeDocumentFiles.js",
+        "digest": "sha256:e783d5f4681e43359b62f7240319bcba1359c246beef3af4143020935b108a77"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/office/src/client/core/OfficeRecovery.js",
+        "digest": "sha256:55f1ab8d35082c9aafd536f7505d7dcbfca69c61f5a0f179019438be1e7a038b"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "read-state",
+        "summary": "Read which documents are open and, of the one on screen, its kind, file, unsaved work, view and what the bar above it says; never its text.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "office.state"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/read-state.json"
+      },
+      {
+        "id": "open-file",
+        "summary": "Open a file, or show its tab.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/open-file.json"
+      },
+      {
+        "id": "new-from-template",
+        "summary": "Start a letter, report, budget or invoice from a template.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.new-from-template"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.new-from-template"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-new-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/new-from-template.json"
+      },
+      {
+        "id": "save",
+        "summary": "Save the open document to its own file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.save"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.save"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-losses.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/save.json"
+      },
+      {
+        "id": "save-as",
+        "summary": "Save the open document as a new file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.save-as"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.save-as"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-losses.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/save-as.json"
+      },
+      {
+        "id": "undo-and-redo",
+        "summary": "Undo or redo the last change.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.undo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.undo"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/undo-and-redo.json"
+      },
+      {
+        "id": "choose-version",
+        "summary": "Choose between the unsaved work and a file that changed on disk.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.choose-version"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.choose-version"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/choose-version.json"
+      },
+      {
+        "id": "change-view",
+        "summary": "Go to a page, zoom, turn, lay out pages, show thumbnails or the outline.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.view"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.view"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/change-view.json"
+      },
+      {
+        "id": "close-tab",
+        "summary": "Close a tab without losing unsaved work unasked.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.tab.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.tab.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/close-tab.json"
+      },
+      {
+        "id": "new-document",
+        "summary": "Start an empty text document.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.new"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/new-document.json"
+      },
+      {
+        "id": "make-word-file",
+        "summary": "Make a saved Word document from text in one step.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.make-docx"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.make-docx"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-make-docx.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/make-word-file.json"
+      },
+      {
+        "id": "read-document",
+        "summary": "Read the open text document with its tables, in parts.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.read"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.read"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/read-document.json"
+      },
+      {
+        "id": "find-text",
+        "summary": "Count the places of words in the open text document.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.find-text"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.find-text"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/agent-office-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/find-text.json"
+      },
+      {
+        "id": "add-paragraphs",
+        "summary": "Add paragraphs at the end of the open text document.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.append-plain-text"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.append-plain-text"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/agent-office-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/add-paragraphs.json"
+      },
+      {
+        "id": "save-word-file",
+        "summary": "Save the open Word document.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.save-docx"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.save-docx"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-docx-save.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/save-word-file.json"
+      },
+      {
+        "id": "save-word-file-as",
+        "summary": "Save the open text document as a new Word file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.save-docx-as"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.save-docx-as"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-docx-save.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/save-word-file-as.json"
+      },
+      {
+        "id": "track-changes",
+        "summary": "Turn change tracking on or off.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.track-changes"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.track-changes"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-new-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/track-changes.json"
+      },
+      {
+        "id": "format-text",
+        "summary": "Change the look of words and paragraphs, headings and lists.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.format"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.format"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/format-text.json"
+      },
+      {
+        "id": "replace-text",
+        "summary": "Replace or delete words.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.replace"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.replace"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/replace-text.json"
+      },
+      {
+        "id": "insert-content",
+        "summary": "Insert paragraphs, a table, a page break, a picture or a link.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.insert"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.insert"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/insert-content.json"
+      },
+      {
+        "id": "read-comments",
+        "summary": "List the comments of the text document.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.comments"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.comments"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/read-comments.json"
+      },
+      {
+        "id": "change-comments",
+        "summary": "Add, answer, resolve, reopen or delete a comment.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.comment"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.comment"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/change-comments.json"
+      },
+      {
+        "id": "read-changes",
+        "summary": "List the tracked changes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.changes"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.changes"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/read-changes.json"
+      },
+      {
+        "id": "settle-changes",
+        "summary": "Accept or reject tracked changes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.settle-changes"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.settle-changes"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/settle-changes.json"
+      },
+      {
+        "id": "set-up-page",
+        "summary": "Set the paper, its direction and the margins.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.writer.page-setup"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.writer.page-setup"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/set-up-page.json"
+      },
+      {
+        "id": "new-spreadsheet",
+        "summary": "Make a spreadsheet, empty or from rows, saved or not.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.sheets.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.sheets.new"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/new-spreadsheet.json"
+      },
+      {
+        "id": "read-spreadsheet",
+        "summary": "Read cells and formulas of a sheet.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.sheets.read"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.sheets.read"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/read-spreadsheet.json"
+      },
+      {
+        "id": "fill-cells",
+        "summary": "Fill in cells and formulas.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.sheets.write"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.sheets.write"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/fill-cells.json"
+      },
+      {
+        "id": "sort-rows",
+        "summary": "Sort a table by a column.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.sheets.sort"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.sheets.sort"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/sort-rows.json"
+      },
+      {
+        "id": "filter-rows",
+        "summary": "Show only the rows with chosen values.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.sheets.filter"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.sheets.filter"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/filter-rows.json"
+      },
+      {
+        "id": "show-all-rows",
+        "summary": "Take a filter away.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.sheets.show-all-rows"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.sheets.show-all-rows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/show-all-rows.json"
+      },
+      {
+        "id": "change-rows-and-columns",
+        "summary": "Insert, delete or move rows and columns.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.sheets.rows-and-columns"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.sheets.rows-and-columns"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-new-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/change-rows-and-columns.json"
+      },
+      {
+        "id": "format-cells",
+        "summary": "Change the look, number format, size or merging of cells.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.sheets.format"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.sheets.format"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/format-cells.json"
+      },
+      {
+        "id": "change-sheets",
+        "summary": "Add, show, rename, move or delete a sheet.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.sheets.sheet"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.sheets.sheet"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/change-sheets.json"
+      },
+      {
+        "id": "search-pdf",
+        "summary": "Find words in a PDF.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.pdf.search"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.pdf.search"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/search-pdf.json"
+      },
+      {
+        "id": "read-pdf",
+        "summary": "Read the pages of a PDF.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.pdf.read"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.pdf.read"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/read-pdf.json"
+      },
+      {
+        "id": "read-marks",
+        "summary": "List highlights, drawings and notes of a PDF.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.pdf.marks"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.pdf.marks"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/office-new-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/read-marks.json"
+      },
+      {
+        "id": "highlight-pdf",
+        "summary": "Highlight words in a PDF.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.pdf.highlight"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.pdf.highlight"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/highlight-pdf.json"
+      },
+      {
+        "id": "note-in-pdf",
+        "summary": "Put a note on a page of a PDF.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.pdf.note"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.pdf.note"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/note-in-pdf.json"
+      },
+      {
+        "id": "draw-in-pdf",
+        "summary": "Draw a line on a page of a PDF.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.pdf.draw"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.pdf.draw"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/draw-in-pdf.json"
+      },
+      {
+        "id": "remove-marks",
+        "summary": "Remove marks from a PDF.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.pdf.remove-marks"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.pdf.remove-marks"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/remove-marks.json"
+      },
+      {
+        "id": "present-pdf",
+        "summary": "Present a PDF page by page.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.pdf.present"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.pdf.present"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-new-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/present-pdf.json"
+      },
+      {
+        "id": "shared-new-tab",
+        "summary": "Open a new tab with the start page, through the tab command every app shares.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.new"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/shared-new-tab.json"
+      },
+      {
+        "id": "shared-select-tab",
+        "summary": "Bring a tab to the front, through the tab command every app shares.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.select"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/shared-select-tab.json"
+      },
+      {
+        "id": "print",
+        "summary": "Open the print window for the document on screen; the person prints there.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.print"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.print"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-new-commands.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/print.json"
+      },
+      {
+        "id": "open-with",
+        "summary": "Show the Open With window for the open file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.open-with"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.open-with"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/open-with.json"
+      },
+      {
+        "id": "open-in-another-app",
+        "summary": "Open a file Office can't show in the app that can, or show that app in App Center.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "office.document.open-elsewhere"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "office.document.open-elsewhere"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/office/tests/office-losses.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/open-in-another-app.json"
+      },
+      {
+        "id": "pin-tab",
+        "summary": "Pin or unpin a tab; a pinned tab stays when several tabs are closed.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.pin.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.pin.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/pin-tab.json"
+      },
+      {
+        "id": "close-several-tabs",
+        "summary": "Close the other tabs, or those to the right; pinned tabs stay, and a tab whose work would be lost is asked about, never closed by the Assistant.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tabs.close-scope"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tabs.close-scope"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Office/close-several-tabs.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "cell-by-cell-selection",
+        "summary": "Select cells or words on screen the way a pointer does.",
+        "reason": "Commands name words, ranges and pages themselves, so nothing depends on a selection. office.writer.format takes what the person selected when no words are given."
+      },
+      {
+        "id": "clipboard",
+        "summary": "Cut, copy and paste through the system clipboard.",
+        "reason": "The clipboard belongs to the person. Text and cells are read, inserted and replaced by their own commands without it."
+      },
+      {
+        "id": "page-setup-by-section",
+        "summary": "Give single sections of a Word document their own paper or margins.",
+        "reason": "The vendored editor's page setup changes only the last section; office.writer.page-setup says so."
+      },
+      {
+        "id": "insert-drawing-or-chart",
+        "summary": "Insert shapes, text boxes or charts.",
+        "reason": "Office can't make or edit them for anybody yet; it keeps the ones in spreadsheets and warns when a Word file would lose them."
+      },
+      {
+        "id": "edit-presentations",
+        "summary": "Open or edit presentations and .odt, .doc files.",
+        "reason": "Office doesn't read these formats; office.document.open-elsewhere opens the app that does."
+      },
+      {
+        "id": "print-without-the-window",
+        "summary": "Print to a printer without the print window.",
+        "reason": "Choosing the printer and pressing Print stay with the person."
+      },
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke any entry of Office's menu through generic menu dispatch.",
+        "reason": "The generic app.menu.invoke reports dispatch only and has no check of its own; every job above has its own command.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Office"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/office/package.json",
+          "subsystems/web-runtime/apps/office/tests/office-fixture.mjs",
+          "subsystems/web-runtime/apps/office/tests/agent-office-control.test.js",
+          "subsystems/web-runtime/apps/office/tests/office-docx-save.test.js",
+          "subsystems/web-runtime/apps/office/tests/office-everyday.test.js",
+          "subsystems/web-runtime/apps/office/tests/office-losses.test.js",
+          "subsystems/web-runtime/apps/office/tests/office-make-docx.test.js",
+          "subsystems/web-runtime/apps/office/tests/office-new-commands.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "read-state",
+          "open-file",
+          "new-from-template",
+          "save",
+          "save-as",
+          "undo-and-redo",
+          "choose-version",
+          "change-view",
+          "close-tab",
+          "new-document",
+          "make-word-file",
+          "read-document",
+          "find-text",
+          "add-paragraphs",
+          "save-word-file",
+          "save-word-file-as",
+          "track-changes",
+          "format-text",
+          "replace-text",
+          "insert-content",
+          "read-comments",
+          "change-comments",
+          "read-changes",
+          "settle-changes",
+          "set-up-page",
+          "new-spreadsheet",
+          "read-spreadsheet",
+          "fill-cells",
+          "sort-rows",
+          "filter-rows",
+          "show-all-rows",
+          "change-rows-and-columns",
+          "format-cells",
+          "change-sheets",
+          "search-pdf",
+          "read-pdf",
+          "read-marks",
+          "highlight-pdf",
+          "note-in-pdf",
+          "draw-in-pdf",
+          "remove-marks",
+          "present-pdf",
+          "shared-new-tab",
+          "shared-select-tab",
+          "print",
+          "open-with",
+          "open-in-another-app"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-office-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-office-live.sh",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/office-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/owned-app-fixture.mjs",
+          "scripts/test/small-pdf.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-state",
+          "open-file",
+          "new-from-template",
+          "save",
+          "save-as",
+          "undo-and-redo",
+          "choose-version",
+          "change-view",
+          "close-tab",
+          "new-document",
+          "make-word-file",
+          "read-document",
+          "find-text",
+          "add-paragraphs",
+          "save-word-file",
+          "save-word-file-as",
+          "track-changes",
+          "format-text",
+          "replace-text",
+          "insert-content",
+          "read-comments",
+          "change-comments",
+          "read-changes",
+          "settle-changes",
+          "set-up-page",
+          "new-spreadsheet",
+          "read-spreadsheet",
+          "fill-cells",
+          "sort-rows",
+          "filter-rows",
+          "show-all-rows",
+          "change-rows-and-columns",
+          "format-cells",
+          "change-sheets",
+          "search-pdf",
+          "read-pdf",
+          "read-marks",
+          "highlight-pdf",
+          "note-in-pdf",
+          "draw-in-pdf",
+          "remove-marks",
+          "present-pdf",
+          "shared-new-tab",
+          "shared-select-tab"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "office/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/office/tests/live/everyday.live.mjs",
+          "subsystems/web-runtime/apps/office/tests/by-hand.mjs",
+          "subsystems/web-runtime/apps/office/tests/small-docx.mjs",
+          "scripts/test/small-pdf.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "new-document",
+          "save",
+          "format-text",
+          "replace-text",
+          "fill-cells",
+          "sort-rows",
+          "highlight-pdf",
+          "close-tab"
+        ]
+      },
+      {
+        "id": "safety",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "office/tests/live/safety.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/office/tests/live/safety.live.mjs",
+          "subsystems/web-runtime/apps/office/tests/by-hand.mjs",
+          "subsystems/web-runtime/apps/office/tests/own-tabs.mjs",
+          "subsystems/web-runtime/apps/office/tests/small-docx.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "save",
+          "save-as",
+          "read-state",
+          "close-tab",
+          "open-file"
+        ]
+      },
+      {
+        "id": "installed-human",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-office-live",
+          "{instance}",
+          "{uid}",
+          "human"
+        ],
+        "files": [
+          "scripts/just/test-office-live.sh",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/office-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/owned-app-fixture.mjs",
+          "scripts/test/small-pdf.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "verification",
+          "cleanup"
+        ],
+        "jobs": [
+          "print",
+          "open-with",
+          "open-in-another-app"
+        ],
+        "requiresHuman": true
+      },
+      {
+        "id": "shared-tabs-host",
+        "kind": "host",
+        "argv": [
+          "node",
+          "--import",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "--test",
+          "--test-name-pattern=org.appmage.Office",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "shared-tabs",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/shared-tabs.live.mjs",
+          "org.appmage.Office"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/shared-tabs.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Office"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-state",
+          "open-file",
+          "new-from-template",
+          "save-as",
+          "undo-and-redo",
+          "choose-version",
+          "change-view",
+          "make-word-file",
+          "read-document",
+          "find-text",
+          "add-paragraphs",
+          "save-word-file",
+          "save-word-file-as",
+          "track-changes",
+          "insert-content",
+          "read-comments",
+          "change-comments",
+          "read-changes",
+          "settle-changes",
+          "set-up-page",
+          "new-spreadsheet",
+          "read-spreadsheet",
+          "filter-rows",
+          "show-all-rows",
+          "change-rows-and-columns",
+          "format-cells",
+          "change-sheets",
+          "search-pdf",
+          "read-pdf",
+          "read-marks",
+          "note-in-pdf",
+          "draw-in-pdf",
+          "remove-marks",
+          "present-pdf",
+          "print",
+          "open-with",
+          "open-in-another-app"
+        ]
+      },
+      {
+        "id": "live-more",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "office/tests/live/more.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/office/tests/live/more.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/small-pdf.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "verification"
+        ],
+        "jobs": [
+          "read-state",
+          "open-file",
+          "new-from-template",
+          "save-as",
+          "undo-and-redo",
+          "choose-version",
+          "change-view",
+          "make-word-file",
+          "read-document",
+          "find-text",
+          "add-paragraphs",
+          "save-word-file",
+          "save-word-file-as",
+          "track-changes",
+          "insert-content",
+          "read-comments",
+          "change-comments",
+          "read-changes",
+          "settle-changes",
+          "set-up-page",
+          "new-spreadsheet",
+          "read-spreadsheet",
+          "filter-rows",
+          "show-all-rows",
+          "change-rows-and-columns",
+          "format-cells",
+          "change-sheets",
+          "search-pdf",
+          "read-pdf",
+          "read-marks",
+          "note-in-pdf",
+          "draw-in-pdf",
+          "remove-marks",
+          "present-pdf",
+          "shared-new-tab",
+          "shared-select-tab",
+          "print",
+          "open-with",
+          "open-in-another-app"
+        ]
+      }
+    ]
+  }
+}

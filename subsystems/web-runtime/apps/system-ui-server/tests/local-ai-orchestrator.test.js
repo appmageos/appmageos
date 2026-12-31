@@ -1,7 +1,23 @@
 import { test, expect, describe } from "bun:test";
 
-import { LocalAiOrchestrator, RunnerState } from "../src/server/ai/LocalAiOrchestrator.js";
+import { speechBin } from "../src/server/ai/LocalSpeech.js";
+import { DefaultRunnerLauncher, LocalAiOrchestrator, RunnerState } from "../src/server/ai/LocalAiOrchestrator.js";
+import { LOCAL_MODEL_CATALOG } from "../src/server/ai/LocalModelCatalog.js";
+import voices from "../src/server/ai/voices.config.js";
+import { readFile } from "node:fs/promises";
 import { ModelState } from "../src/server/ai/LocalModelRegistry.js";
+
+test("only the bundled speech runners receive their own allocator settings", () => {
+  const env = (mode, flag, bin = speechBin) =>
+    DefaultRunnerLauncher.environment([bin, "--mode", mode, flag], "/run/user/example/voice.sock");
+  const base = env("stt", "--tokens");
+  expect(base.XDG_RUNTIME_DIR).toBe("/run/user/example");
+  expect(base.MALLOC_MMAP_THRESHOLD_).toBeUndefined();
+  expect(base.MALLOC_ARENA_MAX).toBeUndefined();
+  expect(env("stt", "--moonshine-dir")).toEqual({ ...base, MALLOC_MMAP_THRESHOLD_: "4194304" });
+  expect(env("tts", "--phonon-dir")).toEqual({ ...base, MALLOC_ARENA_MAX: "1" });
+  expect(env("tts", "--phonon-dir", "other")).toEqual(base);
+});
 
 function makeFakeLauncher() {
   const startCalls = [];
@@ -188,15 +204,60 @@ describe("LocalAiOrchestrator._execCommandFor — live-verified against a real l
     expect(cmd[cmd.indexOf("--vits-data-dir") + 1]).toBe(`${dir}/espeak-ng-data`);
   });
 
-  test("a tts entry from an unsupported family (e.g. kokoro) throws a clear error instead of guessing a command", async () => {
-    const registry = makeFakeRegistry({ "kokoro-82m": { state: ModelState.DOWNLOADED, variant: {} } });
-    const catalogService = makeFakeCatalogService({ "kokoro-82m": { id: "kokoro-82m", kind: "tts", family: "kokoro" } });
+  test("every model that is offered has a runner command, so what can be downloaded can also be used", async () => {
+    const budget = { maxNCtx: 4096, preferredGpuLayers: 0 };
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      for (const variant of entry.variants) {
+        const registry = makeFakeRegistry({ [entry.id]: { state: ModelState.DOWNLOADED, variant } });
+        const orchestrator = new LocalAiOrchestrator(null, {
+          runnerLauncher: makeFakeLauncher(), hardwareProfiler: makeFakeHardwareProfiler(), catalogService: makeFakeCatalogService({ [entry.id]: entry }),
+          downloadService: makeFakeDownloadService(), registry, computeEligibility: ALWAYS_ELIGIBLE, downloadOnDemand: true,
+        });
+        expect(orchestrator._execCommandFor(entry.id, 8000, budget).join(" ")).not.toContain("undefined");
+      }
+    }
+  });
+
+  test("a tts entry from an unknown family throws a clear error instead of guessing a command", async () => {
+    const registry = makeFakeRegistry({ other: { state: ModelState.DOWNLOADED, variant: {} } });
+    const catalogService = makeFakeCatalogService({ other: { id: "other", kind: "tts", family: "matcha" } });
     const orchestrator = new LocalAiOrchestrator(null, {
       runnerLauncher: makeFakeLauncher(), hardwareProfiler: makeFakeHardwareProfiler(), catalogService,
       downloadService: makeFakeDownloadService(), registry, computeEligibility: ALWAYS_ELIGIBLE, downloadOnDemand: true,
     });
 
-    await expect(orchestrator.ensureRunner("tts-kokoro-82m", "kokoro-82m")).rejects.toThrow(/kokoro.*no runner command/);
+    await expect(orchestrator.ensureRunner("tts-other", "other")).rejects.toThrow(/matcha.*no runner command/);
+  });
+
+  test("every model the catalogue offers can be started: offering one nobody can run is a download for nothing", async () => {
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      const launcher = makeFakeLauncher();
+      const orchestrator = new LocalAiOrchestrator(null, {
+        runnerLauncher: launcher, hardwareProfiler: makeFakeHardwareProfiler(), catalogService: makeFakeCatalogService({ [entry.id]: entry }),
+        downloadService: makeFakeDownloadService(), registry: makeFakeRegistry({ [entry.id]: { state: ModelState.DOWNLOADED, variant: entry.variants[0] } }),
+        computeEligibility: ALWAYS_ELIGIBLE, downloadOnDemand: true,
+      });
+      await orchestrator.ensureRunner(`runner-${entry.id}`, entry.id);
+      expect(launcher.startCalls[0].opts.execCommand.join(" ")).not.toContain("undefined");
+    }
+  });
+
+  test("kokoro starts on its unpacked folder, and the voices people choose are the ones its server knows", async () => {
+    const entry = LOCAL_MODEL_CATALOG.find((item) => item.id === "kokoro-82m");
+    const launcher = makeFakeLauncher();
+    const orchestrator = new LocalAiOrchestrator(null, {
+      runnerLauncher: launcher, hardwareProfiler: makeFakeHardwareProfiler(), catalogService: makeFakeCatalogService({ [entry.id]: entry }),
+      downloadService: makeFakeDownloadService(), registry: makeFakeRegistry({ [entry.id]: { state: ModelState.DOWNLOADED, variant: entry.variants[0] } }),
+      computeEligibility: ALWAYS_ELIGIBLE, downloadOnDemand: true,
+    });
+    await orchestrator.ensureRunner("tts-kokoro-82m", "kokoro-82m");
+    const cmd = launcher.startCalls[0].opts.execCommand;
+    expect(cmd[cmd.indexOf("--kokoro-dir") + 1]).toBe("/var/lib/appmage/ai-models/tts/kokoro-82m/kokoro-int8-multi-lang-v1_0");
+
+    const server = await readFile(new URL("../../../local-speech-server/src/main.rs", import.meta.url), "utf8");
+    const known = server.split("const KOKORO_VOICES")[1].split("];")[0].match(/[abefhijmpz][fm]_[a-z]+/gu);
+    expect(voices.kokoro.map((voice) => voice.id).sort()).toEqual([...known].sort());
+    expect(server).toContain(`KOKORO_DEFAULT_VOICE: &str = "${voices.kokoro[0].id}"`);
   });
 });
 

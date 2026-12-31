@@ -113,8 +113,8 @@ test("every command with arguments has an example, and every example is a valid 
     if (required && !(command.examples || []).length) problems.push(`${command.path}: no example`);
     for (const ex of command.examples || []) {
       const out = await registry.resolve({ cmd: ex.cmd || command.path, args: ex.args }, { readRpc: async () => ({ state: "recording", recordingId: "r1" }) });
-      // A valid call that looked for the person's own things (a contact, a playlist) in this empty test data.
-      if (out.result && ["NOT_FOUND", "NOTHING_TO_PLAY"].includes(out.result.code)) continue;
+      // A valid call that looked for the person's own things (a contact, a playlist, a display) in this empty test data.
+      if (out.result && ["NOT_FOUND", "NOTHING_TO_PLAY", "DISPLAY_NOT_FOUND"].includes(out.result.code)) continue;
       // A view that reads and answers (accounts status: part of one account) answers here directly.
       if (out.result && out.result.ok !== false && !out.result.code) continue;
       if (out.result) problems.push(`${command.path}: example ${JSON.stringify(ex)} -> ${out.result.code}: ${out.result.problems || out.result.error}`);

@@ -1,23 +1,17 @@
 {
  "about": "TASK ui-token-consistency: literal colours, px corner radii, written-out shadows and literal transition/animation durations per file, which may only go down. Use tokens (themes.css, project/docs/architecture/design/ui/ui-token-consistency.md). Lower a count when you remove some; never raise one.",
  "files": {
-  "agent/src/client/components/AssistantIsland.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 2,
-   "motion": 0
-  },
   "agent/src/client/components/OsAgentApp.js": {
    "color": 1,
-   "radius": 4,
-   "shadow": 32,
-   "motion": 10
+   "radius": 2,
+   "shadow": 22,
+   "motion": 3
   },
   "app-center/src/client/components/OsAppCenterApp.js": {
    "color": 19,
-   "radius": 2,
-   "shadow": 8,
-   "motion": 3
+   "radius": 0,
+   "shadow": 0,
+   "motion": 0
   },
   "browser/src/client/components/OsBrowserApp.js": {
    "color": 8,
@@ -28,26 +22,8 @@
   "browser/src/client/components/OsBrowserNewTab.js": {
    "color": 0,
    "radius": 0,
-   "shadow": 4,
-   "motion": 0
-  },
-  "browser/src/client/components/OsBrowserOmnibox.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 2,
-   "motion": 0
-  },
-  "browser/src/client/components/OsBrowserToolbar.js": {
-   "color": 0,
-   "radius": 0,
    "shadow": 1,
    "motion": 0
-  },
-  "browser/src/client/components/OsBrowserTransientPanel.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 10,
-   "motion": 1
   },
   "browser/src/client/components/panels/AuthPanel.js": {
    "color": 1,
@@ -64,37 +40,19 @@
   "calculator/src/client/components/OsCalculatorApp.js": {
    "color": 0,
    "radius": 0,
-   "shadow": 6,
+   "shadow": 4,
    "motion": 0
   },
   "calendar/src/client/components/AddCalendarModal.js": {
    "color": 9,
    "radius": 0,
-   "shadow": 2,
-   "motion": 0
-  },
-  "calendar/src/client/components/CalendarAgendaView.js": {
-   "color": 1,
-   "radius": 0,
-   "shadow": 0,
+   "shadow": 1,
    "motion": 0
   },
   "calendar/src/client/components/CalendarConflictModal.js": {
    "color": 0,
    "radius": 0,
    "shadow": 1,
-   "motion": 0
-  },
-  "calendar/src/client/components/CalendarHeader.js": {
-   "color": 1,
-   "radius": 0,
-   "shadow": 0,
-   "motion": 0
-  },
-  "calendar/src/client/components/CalendarMonthView.js": {
-   "color": 2,
-   "radius": 0,
-   "shadow": 0,
    "motion": 0
   },
   "calendar/src/client/components/CalendarSettingsModal.js": {
@@ -109,20 +67,14 @@
    "shadow": 0,
    "motion": 0
   },
-  "calendar/src/client/components/CalendarWeekView.js": {
-   "color": 2,
-   "radius": 0,
-   "shadow": 0,
-   "motion": 0
-  },
   "calendar/src/client/components/EventDetailModal.js": {
-   "color": 12,
+   "color": 11,
    "radius": 0,
    "shadow": 1,
    "motion": 0
   },
   "calendar/src/client/components/EventEditorModal.js": {
-   "color": 1,
+   "color": 0,
    "radius": 0,
    "shadow": 2,
    "motion": 0
@@ -145,16 +97,10 @@
    "shadow": 1,
    "motion": 0
   },
-  "camera/src/client/components/OsCameraApp.js": {
-   "color": 1,
-   "radius": 0,
-   "shadow": 0,
-   "motion": 0
-  },
   "chat/assets/chat.css": {
    "color": 10,
    "radius": 1,
-   "shadow": 14,
+   "shadow": 11,
    "motion": 0
   },
   "chat/src/client/components/ChatConversationHeader.js": {
@@ -176,13 +122,13 @@
    "motion": 0
   },
   "chat/src/client/components/ChatSidebar.js": {
-   "color": 4,
+   "color": 3,
    "radius": 0,
    "shadow": 0,
    "motion": 0
   },
   "chat/src/client/components/OsChatApp.js": {
-   "color": 4,
+   "color": 1,
    "radius": 0,
    "shadow": 0,
    "motion": 0
@@ -226,14 +172,8 @@
   "contacts/src/client/components/ContactsSidebar.js": {
    "color": 2,
    "radius": 0,
-   "shadow": 1,
-   "motion": 0
-  },
-  "contacts/src/client/components/OsContactsApp.js": {
-   "color": 0,
-   "radius": 0,
    "shadow": 0,
-   "motion": 1
+   "motion": 0
   },
   "contacts/src/client/components/QuickContactCard.js": {
    "color": 1,
@@ -241,17 +181,11 @@
    "shadow": 2,
    "motion": 0
   },
-  "desktop-shell/src/client/components/applets/AgentTriggerApplet.js": {
+  "desktop-shell/src/client/components/applets/CloudSyncApplet.js": {
    "color": 0,
    "radius": 0,
    "shadow": 1,
    "motion": 0
-  },
-  "desktop-shell/src/client/components/applets/CloudSyncApplet.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 7,
-   "motion": 2
   },
   "desktop-shell/src/client/components/applets/MediaApplet.js": {
    "color": 1,
@@ -259,19 +193,7 @@
    "shadow": 0,
    "motion": 0
   },
-  "desktop-shell/src/client/components/applets/SystemMonitorApplet.js": {
-   "color": 6,
-   "radius": 0,
-   "shadow": 1,
-   "motion": 0
-  },
   "desktop-shell/src/client/components/applets/TaskRunnerApplet.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 7,
-   "motion": 2
-  },
-  "desktop-shell/src/client/components/applets/WorkspacesApplet.js": {
    "color": 0,
    "radius": 0,
    "shadow": 1,
@@ -286,25 +208,25 @@
   "desktop-shell/src/client/components/desktop/OsDesktopCanvas.js": {
    "color": 37,
    "radius": 2,
-   "shadow": 8,
-   "motion": 1
+   "shadow": 7,
+   "motion": 0
   },
   "desktop-shell/src/client/components/desktop/OsDesktopRoot.js": {
-   "color": 18,
+   "color": 17,
    "radius": 0,
-   "shadow": 4,
-   "motion": 2
+   "shadow": 3,
+   "motion": 0
   },
   "desktop-shell/src/client/components/lock/OsLockScreen.js": {
    "color": 6,
    "radius": 0,
-   "shadow": 3,
+   "shadow": 0,
    "motion": 0
   },
   "desktop-shell/src/client/components/login/OsLoginShell.js": {
    "color": 2,
    "radius": 0,
-   "shadow": 18,
+   "shadow": 2,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/AgentTriggerOverlay.js": {
@@ -317,12 +239,12 @@
    "color": 0,
    "radius": 0,
    "shadow": 1,
-   "motion": 1
+   "motion": 0
   },
   "desktop-shell/src/client/components/overlays/OsAppLauncher.js": {
-   "color": 2,
-   "radius": 1,
-   "shadow": 11,
+   "color": 1,
+   "radius": 0,
+   "shadow": 9,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/OsCalendarPanel.js": {
@@ -334,37 +256,37 @@
   "desktop-shell/src/client/components/overlays/OsContextMenu.js": {
    "color": 0,
    "radius": 0,
-   "shadow": 3,
+   "shadow": 2,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/OsKeyringPrompt.js": {
    "color": 0,
    "radius": 0,
-   "shadow": 2,
+   "shadow": 1,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/OsNotificationCenter.js": {
-   "color": 1,
+   "color": 0,
    "radius": 0,
-   "shadow": 3,
+   "shadow": 1,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/OsQuickSettings.js": {
    "color": 0,
    "radius": 0,
-   "shadow": 9,
+   "shadow": 4,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/OsSystemOverlay.js": {
    "color": 4,
-   "radius": 2,
+   "radius": 0,
    "shadow": 6,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/OsUnifiedDialog.js": {
    "color": 0,
    "radius": 0,
-   "shadow": 6,
+   "shadow": 1,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/OsWindowPreview.js": {
@@ -374,28 +296,22 @@
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/OsWorkspaceOverview.js": {
-   "color": 17,
+   "color": 16,
    "radius": 0,
-   "shadow": 3,
-   "motion": 0
-  },
-  "desktop-shell/src/client/components/overlays/ScreenEdgeGlow.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 4,
+   "shadow": 0,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/SystemMonitorOverlay.js": {
    "color": 5,
-   "radius": 2,
+   "radius": 0,
    "shadow": 1,
    "motion": 0
   },
   "desktop-shell/src/client/components/overlays/TaskRunnerOverlay.js": {
    "color": 7,
-   "radius": 2,
-   "shadow": 3,
-   "motion": 2
+   "radius": 0,
+   "shadow": 2,
+   "motion": 0
   },
   "desktop-shell/src/client/components/widgets/DesktopNotesWidget.js": {
    "color": 15,
@@ -410,7 +326,7 @@
    "motion": 0
   },
   "draw/src/client/components/OsDrawApp.js": {
-   "color": 6,
+   "color": 5,
    "radius": 0,
    "shadow": 0,
    "motion": 0
@@ -423,15 +339,9 @@
   },
   "files/src/client/components/FilePreviewPanel.js": {
    "color": 3,
-   "radius": 2,
-   "shadow": 0,
-   "motion": 0
-  },
-  "files/src/client/components/FileStatusBar.js": {
-   "color": 0,
    "radius": 0,
    "shadow": 0,
-   "motion": 1
+   "motion": 0
   },
   "files/src/client/components/OsFileManagerApp.js": {
    "color": 8,
@@ -457,22 +367,10 @@
    "shadow": 3,
    "motion": 0
   },
-  "machines/src/client/components/MachinesHeader.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 3,
-   "motion": 0
-  },
-  "machines/src/client/components/MachinesSidebar.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 0,
-   "motion": 0
-  },
   "machines/src/client/components/OsMachinesApp.js": {
    "color": 6,
-   "radius": 3,
-   "shadow": 11,
+   "radius": 0,
+   "shadow": 4,
    "motion": 0
   },
   "machines/src/client/components/console/MachinesLogsView.js": {
@@ -511,16 +409,10 @@
    "shadow": 0,
    "motion": 0
   },
-  "mail/src/client/components/MailDetailPane.js": {
+  "mail/src/client/components/OsMailApp.js": {
    "color": 2,
    "radius": 0,
-   "shadow": 0,
-   "motion": 0
-  },
-  "mail/src/client/components/OsMailApp.js": {
-   "color": 5,
-   "radius": 0,
-   "shadow": 19,
+   "shadow": 17,
    "motion": 2
   },
   "media/src/client/VideoMediaBackend.js": {
@@ -532,8 +424,8 @@
   "media/src/client/components/OsMediaApp.js": {
    "color": 4,
    "radius": 0,
-   "shadow": 5,
-   "motion": 3
+   "shadow": 3,
+   "motion": 0
   },
   "media/src/client/components/home/MediaHomeView.js": {
    "color": 3,
@@ -556,19 +448,13 @@
   "office/src/client/components/OsOfficeApp.js": {
    "color": 0,
    "radius": 0,
-   "shadow": 2,
+   "shadow": 1,
    "motion": 0
   },
   "office/src/client/components/pdf/PdfEngineAdapter.js": {
-   "color": 12,
-   "radius": 4,
-   "shadow": 5,
-   "motion": 1
-  },
-  "office/src/client/components/pdf/PdfToolbar.js": {
-   "color": 0,
-   "radius": 1,
-   "shadow": 0,
+   "color": 5,
+   "radius": 0,
+   "shadow": 2,
    "motion": 0
   },
   "office/src/client/components/sheets/SheetsRibbonBar.js": {
@@ -577,88 +463,16 @@
    "shadow": 0,
    "motion": 0
   },
-  "office/src/client/components/sheets/SheetsToolbar.js": {
-   "color": 0,
-   "radius": 1,
-   "shadow": 0,
-   "motion": 0
-  },
-  "office/src/client/components/shell/OfficeDocTypePicker.js": {
-   "color": 5,
-   "radius": 0,
-   "shadow": 1,
-   "motion": 0
-  },
-  "office/src/client/components/shell/OfficeHeader.js": {
-   "color": 4,
-   "radius": 0,
-   "shadow": 0,
-   "motion": 0
-  },
-  "office/src/client/components/shell/OfficeHomeView.js": {
-   "color": 18,
-   "radius": 0,
-   "shadow": 1,
-   "motion": 0
-  },
-  "office/src/client/components/shell/OfficeTabContextMenu.js": {
-   "color": 2,
-   "radius": 0,
-   "shadow": 1,
-   "motion": 0
-  },
-  "office/src/client/components/shell/OfficeTabItem.js": {
-   "color": 7,
-   "radius": 1,
-   "shadow": 0,
-   "motion": 0
-  },
-  "office/src/client/components/shell/OfficeTabStrip.js": {
-   "color": 1,
-   "radius": 0,
-   "shadow": 1,
-   "motion": 0
-  },
-  "office/src/client/components/shell/OfficeWorkspaceView.js": {
-   "color": 3,
-   "radius": 0,
-   "shadow": 0,
-   "motion": 0
-  },
-  "office/src/client/components/slides/SlidesEngineAdapter.js": {
-   "color": 1,
-   "radius": 0,
-   "shadow": 0,
-   "motion": 0
-  },
-  "office/src/client/components/slides/SlidesToolbar.js": {
-   "color": 0,
-   "radius": 1,
-   "shadow": 0,
-   "motion": 0
-  },
-  "office/src/client/components/writer/WriterEngineAdapter.js": {
-   "color": 1,
-   "radius": 0,
-   "shadow": 1,
-   "motion": 0
-  },
   "office/src/client/components/writer/WriterRibbonBar.js": {
    "color": 1,
    "radius": 0,
    "shadow": 0,
    "motion": 0
   },
-  "office/src/client/components/writer/WriterToolbar.js": {
-   "color": 1,
-   "radius": 1,
-   "shadow": 0,
-   "motion": 0
-  },
   "phone/src/client/components/OsPhoneApp.js": {
-   "color": 11,
+   "color": 0,
    "radius": 0,
-   "shadow": 7,
+   "shadow": 4,
    "motion": 0
   },
   "photos/src/client/PhotosModel.js": {
@@ -668,28 +482,22 @@
    "motion": 0
   },
   "photos/src/client/components/OsPhotosApp.js": {
-   "color": 11,
+   "color": 8,
    "radius": 0,
-   "shadow": 3,
+   "shadow": 1,
    "motion": 0
   },
-  "screenshot/src/client/components/RecordingIndicatorApplet.js": {
+  "screenshot/src/client/components/ScreenshotTool.js": {
    "color": 0,
    "radius": 0,
-   "shadow": 0,
-   "motion": 1
-  },
-  "screenshot/src/client/components/ScreenshotTool.js": {
-   "color": 2,
-   "radius": 0,
-   "shadow": 7,
+   "shadow": 5,
    "motion": 0
   },
   "settings/src/client/components/OsSettingsShell.js": {
-   "color": 3,
+   "color": 2,
    "radius": 0,
-   "shadow": 3,
-   "motion": 2
+   "shadow": 1,
+   "motion": 0
   },
   "settings/src/client/components/panels/AppearancePanel.js": {
    "color": 20,
@@ -700,19 +508,13 @@
   "settings/src/client/components/panels/AudioPanel.js": {
    "color": 3,
    "radius": 0,
-   "shadow": 2,
+   "shadow": 1,
    "motion": 0
   },
   "settings/src/client/components/panels/AvatarSettingsPanel.js": {
    "color": 17,
    "radius": 0,
    "shadow": 0,
-   "motion": 0
-  },
-  "settings/src/client/components/panels/DateTimePanel.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 2,
    "motion": 0
   },
   "settings/src/client/components/panels/DisksPanel.js": {
@@ -722,9 +524,9 @@
    "motion": 0
   },
   "settings/src/client/components/panels/DisplayPanel.js": {
-   "color": 1,
+   "color": 0,
    "radius": 0,
-   "shadow": 2,
+   "shadow": 1,
    "motion": 0
   },
   "settings/src/client/components/panels/DockPanel.js": {
@@ -732,12 +534,6 @@
    "radius": 0,
    "shadow": 0,
    "motion": 0
-  },
-  "settings/src/client/components/panels/FileSearchPanel.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 0,
-   "motion": 1
   },
   "settings/src/client/components/panels/FirewallPanel.js": {
    "color": 0,
@@ -771,7 +567,7 @@
   },
   "settings/src/client/components/panels/StorageAnalyzerPanel.js": {
    "color": 8,
-   "radius": 1,
+   "radius": 0,
    "shadow": 1,
    "motion": 0
   },
@@ -779,18 +575,6 @@
    "color": 0,
    "radius": 0,
    "shadow": 1,
-   "motion": 0
-  },
-  "settings/src/client/components/panels/SubsystemsPanel.js": {
-   "color": 0,
-   "radius": 1,
-   "shadow": 0,
-   "motion": 0
-  },
-  "settings/src/client/components/panels/UpdatesPanel.js": {
-   "color": 0,
-   "radius": 2,
-   "shadow": 0,
    "motion": 0
   },
   "settings/src/client/components/panels/UsersPanel.js": {
@@ -805,34 +589,16 @@
    "shadow": 2,
    "motion": 0
   },
-  "settings/src/client/components/panels/helpers/PermissionProfilesEditor.js": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 1,
-   "motion": 0
-  },
-  "system-ui-server/src/client/assets/framework-base.css": {
-   "color": 0,
-   "radius": 0,
-   "shadow": 2,
-   "motion": 0
-  },
   "system-ui-server/src/client/assets/framework-layout.css": {
    "color": 0,
    "radius": 0,
-   "shadow": 2,
+   "shadow": 0,
    "motion": 1
   },
   "system-ui-server/src/client/assets/styles.css": {
-   "color": 14,
-   "radius": 1,
-   "shadow": 14,
-   "motion": 3
-  },
-  "system-ui-server/src/client/assets/theme-ux.css": {
-   "color": 0,
+   "color": 11,
    "radius": 0,
-   "shadow": 4,
+   "shadow": 10,
    "motion": 1
   },
   "system-ui-server/src/client/components/OsResourcePicker.js": {
@@ -844,7 +610,7 @@
   "system-ui-server/src/client/components/app-shell/OsAppShellBase.js": {
    "color": 6,
    "radius": 1,
-   "shadow": 4,
+   "shadow": 2,
    "motion": 3
   },
   "system-ui-server/src/client/components/app-shell/TitlebarControls.js": {
@@ -871,17 +637,11 @@
    "shadow": 0,
    "motion": 0
   },
-  "system-ui-server/src/client/core/Security.js": {
-   "color": 1,
-   "radius": 0,
-   "shadow": 0,
-   "motion": 0
-  },
   "system-ui-server/src/client/core/UIProgressManager.js": {
    "color": 25,
    "radius": 0,
    "shadow": 0,
-   "motion": 11
+   "motion": 0
   },
   "system-ui-server/src/client/core/UiController.js": {
    "color": 4,
@@ -896,9 +656,9 @@
    "motion": 0
   },
   "task-manager/src/client/components/OsTaskManagerApp.js": {
-   "color": 9,
+   "color": 3,
    "radius": 0,
-   "shadow": 4,
+   "shadow": 1,
    "motion": 0
   },
   "terminal/src/client/components/OsTerminalApp.js": {
@@ -909,7 +669,7 @@
   },
   "text-editor/src/client/components/OsTextEditorApp.js": {
    "color": 0,
-   "radius": 1,
+   "radius": 0,
    "shadow": 1,
    "motion": 0
   },

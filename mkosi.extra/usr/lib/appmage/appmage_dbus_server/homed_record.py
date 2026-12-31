@@ -23,6 +23,9 @@ import tempfile
 # Sections systemd excludes from a user record's signature.
 UNSIGNED = ("signature", "binding", "status", "secret")
 
+# A record is written but homed does not show it yet: the change may well count already.
+UNCONFIRMED = "org.appmage.Root1.Error.ChangeNotConfirmed"
+
 
 def normal_form(value):
     if isinstance(value, dict):

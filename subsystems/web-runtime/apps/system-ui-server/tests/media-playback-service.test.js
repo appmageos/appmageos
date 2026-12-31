@@ -26,6 +26,7 @@ function fakeBus(players) {
     if (msg.member === "Get") return { body: [V("x", 61_000_000n)] };
     if (msg.member === "Pause") { p.status = "Paused"; signal(msg.destination); return { body: [] }; }
     if (msg.member === "Play") { p.status = "Playing"; signal(msg.destination); return { body: [] }; }
+    if (msg.member === "PlayPause") { p.status = p.status === "Playing" ? "Paused" : "Playing"; signal(msg.destination); return { body: [] }; }
     if (msg.member === "Next") { p.track = (p.track + 1) % p.tracks.length; signal(msg.destination); return { body: [] }; }
     if (msg.member === "Set") { p.volume = msg.body[2].value; return { body: [] }; }
     if (msg.member === "Seek") { p.seeked = msg.body[0]; return { body: [] }; }
@@ -124,6 +125,46 @@ test("an app that does not act is not reported as done; one that closes is gone"
   service.report({ appId: "org.appmage.Media", status: "paused", title: "Old" });
   service.appPlayers.get("org.appmage.Media").report.at -= 61000;
   assert.equal((await service.nowPlaying()).active, null, "silent for 60 s: the window went away");
+});
+
+test("sound that goes on after the Media app was closed can still be paused", async () => {
+  const { service } = await serviceWith({});
+  const engine = { state: { status: "playing", track: { title: "Radio" }, position: 5 }, getPlaybackState() { return this.state; },
+    pauseTrack() { this.state.status = "paused"; }, resumeTrack() { this.state.status = "playing"; }, stopTrack() { this.state = { status: "idle", track: null }; } };
+  service.appServer.getService = async (name) => (name === "AudioEngineService" ? engine : null);
+  assert.equal((await service.control({ action: "toggle" })).ok, true);
+  assert.equal(engine.state.status, "paused");
+  assert.equal((await service.control({ action: "toggle", player: "org.appmage.Media" })).ok, true);
+  assert.equal(engine.state.status, "playing");
+  assert.equal((await service.control({ action: "next" })).code, "NOT_SUPPORTED", "one track, no queue");
+  assert.equal((await service.control({ action: "pause", player: "Spotify" })).code, "NOTHING_PLAYING");
+  await service.control({ action: "stop" });
+  assert.equal((await service.control({ action: "toggle" })).code, "NOTHING_PLAYING");
+});
+
+const soundEngine = (status) => ({ state: { status, track: { title: "Radio" }, position: 5 }, getPlaybackState() { return { ...this.state }; },
+  pauseTrack() { this.state.status = "paused"; }, resumeTrack() { this.state.status = "playing"; } });
+
+test("sound that is playing comes before a paused browser tab", async () => {
+  const tab = { identity: "Chromium", status: "Paused", tracks: ["Video"], track: 0, artist: "X", volume: 1 };
+  const { service } = await serviceWith({ "org.mpris.MediaPlayer2.chromium.instance1": tab });
+  const engine = soundEngine("playing");
+  service.appServer.getService = async (name) => (name === "AudioEngineService" ? engine : null);
+  assert.equal((await service.control({ action: "toggle" })).player, "Media");
+  assert.deepEqual([engine.state.status, tab.status], ["paused", "Paused"]);
+  assert.equal((await service.control({ action: "toggle" })).player, "Chromium", "both paused: the player that is open");
+  assert.deepEqual([engine.state.status, tab.status], ["paused", "Playing"]);
+});
+
+test("the Media window went away without saying so: the key still reaches its sound", { timeout: 15_000 }, async () => {
+  const { service } = await serviceWith({});
+  const engine = soundEngine("playing");
+  service.appServer.getService = async (name) => (name === "AudioEngineService" ? engine : null);
+  service.report({ appId: "org.appmage.Media", name: "Media", status: "playing", title: "Radio", position: 1, length: 74 });
+  assert.equal((await service.control({ action: "toggle" })).ok, true);
+  assert.equal(engine.state.status, "paused");
+  const next = await service.control({ action: "next" });
+  assert.equal(next.code, "NOT_CONFIRMED", "Media may be open on its last track: it is not called closed");
 });
 
 test("WebKit's copy of our page is not listed twice", async () => {

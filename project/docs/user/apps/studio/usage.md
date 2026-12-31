@@ -573,8 +573,8 @@ quiets the bed for a scene, and `--kind captions … --set plate=soft` puts a
 haze behind captions over a bright take. `region list` shows what each kind
 can set and where every region lands in each format. `region migrate`
 rewrites older per-scene music settings. `captions-set --from none` (or
-`--burn-in no`) is the document-wide caption switch. Every render also writes
-`.srt` and `.vtt` caption files.
+`--burn-in no`) is the document-wide caption switch. A render with captions also
+writes `.srt` and `.vtt` files: the spoken lines, and captions typed by hand.
 
 ## Rendering fast: scenes, drafts and the cache
 
@@ -774,6 +774,22 @@ CLI asks again by itself), and later reviews reuse the measurement.
 `studio sound check <id>` listens by measurement (see
 [sound design](#sound-design)) and `studio qa <id>` runs the whole QA gate
 over the render. Then change only what is wrong.
+
+**Which rules.** A project is judged by a set of rules, `presentation.qa.rules`:
+
+| Set | Stops a final render | Else |
+| --- | --- | --- |
+| `everyday` (default) | a missing or unreadable file, an empty timeline, text outside the picture, badly clipped sound | likely mistakes are warnings (music that stops part-way, speech heard twice, a voice cut off or silent, private text on screen); matters of taste are notes |
+| `film` | every failing check | as each check gives it |
+
+Choose `film` for a produced film with narration, takes and a music bed:
+
+```sh
+studio patch <id> --ops '[{"op":"add","path":"/presentation/qa","value":{"rules":"film"}}]'
+```
+
+The job of a render carries what it was told (`qa.warnings`, `qa.notes`; a
+refusal has `error.details.findings`), the same as the person sees.
 
 ## Sound design
 

@@ -23,6 +23,7 @@ function fixture({ failList = [], behave = {} } = {}) {
   const db = {
     environments: [{ id: "env-default", name: "Default", isDefault: true }],
     workloads: [], components: [], blueprints: [], resources: [], operations: [],
+    storage: { sizeBytes: 20 * 1024 ** 3, usedBytes: 5 * 1024 ** 3, freeBytes: 15 * 1024 ** 3, maxSizeBytes: 60 * 1024 ** 3, canGrow: true },
     images: [{ id: "img-oci", name: "docker.io/library/alpine:latest", names: ["docker.io/library/alpine:latest"], type: "container", provider: "podman", isCached: true, status: "cached" },
              { id: "img-vm", name: "ubuntu/24.04", names: ["ubuntu/24.04"], type: "vm", provider: "incus", isCached: true, status: "cached" },
              { id: "catalog-x", name: "Arch", type: "vm", provider: "incus", isCached: false, status: "available" }]
@@ -39,7 +40,7 @@ function fixture({ failList = [], behave = {} } = {}) {
     "MachinesBlueprintRpc.list": () => db.blueprints,
     "MachinesResourceRpc.list": () => db.resources,
     "MachinesOperationRpc.list": () => db.operations,
-    "MachinesImageRpc.list": () => db.images,
+    "MachinesImageRpc.list": () => ({ images: db.images, unread: [] }),
     "MachinesEnvironmentRpc.create": p => { const item = { id: uuid(), name: p.name, description: p.description, isDefault: false, policies: {} }; db.environments.push(item); return item; },
     "MachinesEnvironmentRpc.planDelete": p => ({ workloadsCount: db.workloads.filter(w => w.environmentId === p.id).length, componentsCount: db.components.filter(c => c.environmentId === p.id).length, resourcesCount: db.resources.filter(r => r.environmentId === p.id).length }),
     "MachinesEnvironmentRpc.delete": p => { db.environments = db.environments.filter(item => item.id !== p.id); return true; },
@@ -64,10 +65,16 @@ function fixture({ failList = [], behave = {} } = {}) {
     "MachinesComponentRpc.delete": p => { db.components = db.components.filter(item => item.id !== p.id); return true; },
     "MachinesComponentRpc.getLogs": () => Array.from({ length: 300 }, (_v, i) => `line ${i} ${"x".repeat(500)}`).join("\n"),
     "MachinesComponentRpc.updateHardware": p => { const item = db.components.find(c => c.id === p.id); item.hardware = { cpu: { cores: p.hardware.cpu?.cores }, memory: { sizeBytes: p.hardware.memory?.sizeBytes } }; return item; },
+    "MachinesComponentRpc.listDevices": p => ({ id: p.id, can: ["iso", "folder", "usb"], devices: db.devices || [] }),
+    "MachinesComponentRpc.insertIso": p => { if (!db.devicesLie) db.devices = [...(db.devices || []), { device: "install_media", kind: "iso", path: p.path, startsFrom: Boolean(p.startFrom) }]; return {}; },
+    "MachinesComponentRpc.shareFolder": p => { db.devices = [...(db.devices || []), { device: "mount_0", kind: "folder", path: p.path, guestPath: p.guestPath.replace(/\/$/u, "") }]; return {}; },
+    "MachinesComponentRpc.connectUsb": p => { db.devices = [...(db.devices || []), { device: "usb_0", kind: "usb", usb: p.usb.toLowerCase() }]; return {}; },
+    "MachinesComponentRpc.removeDevice": p => { db.devices = db.devices.filter(item => item.device !== p.device); return {}; },
     "MachinesBlueprintRpc.save": p => { db.blueprints.push(p.blueprint); return p.blueprint; },
     "MachinesBlueprintRpc.apply": p => { const bp = db.blueprints.find(item => item.id === p.blueprintId); const wl = { id: uuid(), environmentId: p.environmentId, name: bp.metadata.name, blueprintId: bp.id }; db.workloads.push(wl); return wl; },
     "MachinesBlueprintRpc.delete": p => { db.blueprints = db.blueprints.filter(item => item.id !== p.id); return true; },
-    "MachinesResourceRpc.create": p => { const item = { id: uuid(), name: p.name, type: p.type, environmentId: p.environmentId, workloadId: p.workloadId, ownership: "workload", config: p.config }; db.resources.push(item); return item; },
+    "MachinesResourceRpc.getStorage": () => db.storage,
+    "MachinesResourceRpc.growStorage": p => { if (!behave.growLies) db.storage = { ...db.storage, sizeBytes: p.sizeGb * 1024 ** 3 }; return db.storage; },
     "MachinesResourceRpc.delete": p => { db.resources = db.resources.filter(item => item.id !== p.id); return true; },
     "MachinesImageRpc.pull": p => { const op = { id: `op-${p.reference}`, type: "image.pull", status: behave.pullFails ? "failed" : "running", progress: 10 }; db.operations.push(op); return op; },
     "MachinesImageRpc.delete": p => { db.images = db.images.filter(item => item.id !== p.id); return true; },
@@ -109,11 +116,11 @@ test("the Machines component validates under the bounded schema subset, with uni
   const described = f.commands.describe();
   const ids = [...described.commands, ...described.states].map(item => item.id);
   assert.equal(new Set(ids).size, ids.length);
-  assert.equal(described.commands.length, 48);
+  assert.equal(described.commands.length, 56);
   assert.equal(described.states.length, 2);
   assert.ok(!ids.includes("machines.search.set"), "there is no search UI, so no search capability is invented");
   const unverified = described.commands.filter(item => !item.verification).map(item => item.id);
-  assert.deepEqual(unverified, ["machines.component.logs.read"], "only the read-only log query has nothing to verify");
+  assert.deepEqual(unverified, ["machines.component.metrics.read", "machines.component.logs.read"], "only reading has nothing to verify");
 });
 
 test("all component helper schemas derive statically and equal runtime validation", async () => {
@@ -123,7 +130,7 @@ test("all component helper schemas derive statically and equal runtime validatio
   const extracted = await extractComponentCapabilities(component, root, { packageRoot: fileURLToPath(new URL("../src/client/", import.meta.url)) });
   const actual = fixture().commands.describe();
   assert.deepEqual(extracted.gaps, []);
-  assert.equal(extracted.commands.length, 48); assert.equal(extracted.states.length, 2);
+  assert.equal(extracted.commands.length, 56); assert.equal(extracted.states.length, 2);
   for (const [kind, entries] of [["commands", extracted.commands], ["states", extracted.states]]) {
     for (const entry of entries) assert.deepEqual(entry.inputSchema, actual[kind].find(item => item.id === entry.id)?.inputSchema, entry.id);
   }
@@ -238,6 +245,17 @@ test("workload start/stop verify every component; delete needs confirm and remov
   assert.equal(read(f, "machines.inventory", { kind: "components" }).total, 0);
 });
 
+test("discs, folders and USB devices are read back from the machine, and a change that didn't happen is no success", async () => {
+  const f = fixture(); await f.load();
+  const { id } = (await run(f, "machines.component.create", { name: "c", environmentId: "env-default", runtimeType: "incus-vm", source: { type: "incus-remote", reference: "u" } })).result;
+  for (const [command, input] of [["iso.insert", { path: "/home/me/a.iso", startFrom: true }], ["folder.add", { path: "/home/me/work", guestPath: "/mnt/work/" }], ["usb.connect", { usb: "046D:C52B" }], ["device.detach", { device: "mount_0" }]]) {
+    assert.equal((await run(f, `machines.component.${command}`, { id, ...input })).verification.passed, true, command);
+  }
+  assert.deepEqual((await run(f, "machines.component.devices.list", { id })).result.devices.map(item => item.kind), ["iso", "usb"]);
+  f.db.devices = []; f.db.devicesLie = true;
+  await assert.rejects(run(f, "machines.component.iso.insert", { id, path: "/home/me/a.iso" }), code("VERIFICATION_FAILED"));
+});
+
 test("component delete, hardware update, blueprint, resource, image and operation commands are verified independently", async () => {
   const f = fixture(); await f.load();
   const created = await run(f, "machines.component.create", { name: "c", environmentId: "env-default", runtimeType: "incus-vm", source: { type: "incus-remote", reference: "u" } });
@@ -248,9 +266,9 @@ test("component delete, hardware update, blueprint, resource, image and operatio
   assert.equal(read(f, "machines.state").activeTab.scope.type, "blueprints");
   const deployed = await run(f, "machines.blueprint.deploy", { blueprintId: bp.result.id, environmentId: "env-default" });
   assert.equal(deployed.verification.passed, true);
-  const res = await run(f, "machines.resource.create", { environmentId: "env-default", name: "data", type: "volume", config: { sizeGb: 5 } });
-  assert.equal(res.verification.passed, true);
-  assert.equal((await run(f, "machines.resource.delete", { id: res.result.id, confirm: true })).verification.passed, true);
+  f.db.resources.push({ id: "res-1", name: "data", type: "volume", environmentId: "env-default" });
+  await f.load();
+  assert.equal((await run(f, "machines.resource.delete", { id: "res-1", confirm: true })).verification.passed, true);
   assert.equal((await run(f, "machines.blueprint.delete", { id: bp.result.id, confirm: true })).verification.passed, true);
   assert.equal((await run(f, "machines.component.delete", { id: created.result.id, confirm: true })).verification.passed, true);
   f.db.operations.push({ id: "op1", status: "running", type: "image.pull", progress: 10 });
@@ -264,7 +282,7 @@ test("M-104: image delete maps the listed type to the provider type and refuses 
   assert.equal(imageProviderType("system-container"), "incus-container");
   assert.equal(imageProviderType("bogus"), null);
   await run(f, "machines.image.delete", { type: "container", id: "img-oci", confirm: true });
-  assert.deepEqual(f.calls.find(([method]) => method === "MachinesImageRpc.delete")[1], { type: "oci", id: "img-oci" });
+  assert.deepEqual(f.calls.find(([method]) => method === "MachinesImageRpc.delete")[1], { type: "oci", id: "img-oci", answerWithinMs: 12_000 });
   await assert.rejects(run(f, "machines.image.delete", { type: "vm", id: "catalog-x", confirm: true }), /not cached/u);
   const pulled = await run(f, "machines.image.pull", { type: "container", reference: "redis:7" });
   assert.equal(pulled.verification.passed, true);
@@ -468,7 +486,7 @@ test("a command that cannot settle blocks the next one with COMMAND_BUSY, and a 
   let release;
   let hung = false;
   f.app.rpc = () => (hung ? Promise.resolve([]) : (hung = true, new Promise(resolve => { release = () => resolve(true); })));
-  const slow = run(f, "machines.workload.stop", { id: "w1" });
+  const slow = run(f, "machines.workload.create", { name: "slow", environmentId: "env-default" });
   await new Promise(resolve => setTimeout(resolve, 10));
   await assert.rejects(run(f, "machines.tab.new"), code("COMMAND_BUSY"));
   release();
@@ -494,7 +512,7 @@ test("M-001/M-005: the window's own start/stop/restart methods run the shared co
   assert.equal(await app.restartComponent(created.result.id), true);
   const missing = await app.stopComponent("00000000-0000-4000-8000-ffffffffffff");
   assert.equal(missing, false);
-  assert.match(f.counters.alerts.at(-1), /No component has that id/u);
+  assert.match(f.counters.alerts.at(-1), /This isn't there any more/u);
 });
 
 test("the window's create dialogs path: record env vars, auto workload and undefined fields reach the command as typed input", async () => {
@@ -578,7 +596,7 @@ test("static: the window defines each method once and every host method the view
   assert.ok(!/this\.currentViewType/u.test(app), "currentViewType was never assigned");
   const defined = new Set(names);
   const called = new Set();
-  for (const file of ["machines/MachinesHeader.js", "machines/views/MachinesEnvironmentView.js", "machines/views/MachinesWorkloadView.js", "machines/views/MachinesImagesView.js", "machines/views/MachinesBlueprintsView.js", "machines/console/MachinesMetricsView.js", "machines/console/MachinesTerminalView.js"]) {
+  for (const file of ["machines/MachinesHeader.js", "machines/views/MachinesEnvironmentView.js", "machines/views/MachinesImagesView.js", "machines/views/MachinesBlueprintsView.js", "machines/console/MachinesMetricsView.js", "machines/console/MachinesTerminalView.js"]) {
     for (const match of source(file).matchAll(/this\.host\.([A-Za-z_]\w*)\(/gu)) called.add(match[1]);
   }
   const inherited = new Set(["t", "rpc", "confirmDialog", "alertDialog", "destructiveDialog", "promptDialog"]);
@@ -587,7 +605,7 @@ test("static: the window defines each method once and every host method the view
 });
 
 test("static: views and dialogs mutate through host methods, not by stamping health locally or calling Machines RPCs for mutations", () => {
-  for (const file of ["machines/views/MachinesEnvironmentView.js", "machines/views/MachinesWorkloadView.js", "machines/dialogs/MachinesEnvironmentPolicyDialog.js"]) {
+  for (const file of ["machines/views/MachinesEnvironmentView.js", "machines/dialogs/MachinesEnvironmentPolicyDialog.js"]) {
     const text = source(file);
     assert.ok(!/\.live\.health\s*=/u.test(text), `${file} stamps health locally`);
     assert.ok(!/updatePolicies|updateHardware/u.test(text.replace(/updateEnvironmentPolicies|updateComponentHardware/gu, "")), `${file} calls a mutating RPC directly`);
@@ -595,27 +613,30 @@ test("static: views and dialogs mutate through host methods, not by stamping hea
   assert.ok(!/AppMageDialog\?\.confirm/u.test(source("machines/views/MachinesEnvironmentView.js")));
 });
 
-test("the window overrides only the OsAppShellBase methods it intends to (no accidental shadowing such as selectTab/closeTab)", async () => {
+test("the window overrides only the OsAppShellBase methods it intends to (no accidental shadowing such as selectTab; closeTab asks about a running program first)", async () => {
   const { OsAppShellBase } = await import("@appmage/app-sdk");
   const own = Object.getOwnPropertyNames(OsMachinesApp.prototype).filter(name => name !== "constructor" && typeof Object.getOwnPropertyDescriptor(OsMachinesApp.prototype, name).value === "function");
   const inherited = new Set();
   for (let proto = OsAppShellBase.prototype; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) for (const name of Object.getOwnPropertyNames(proto)) inherited.add(name);
   const shadowed = own.filter(name => inherited.has(name)).sort();
-  assert.deepEqual(shadowed, ["destroy", "initialize", "onTabRenameRequested"]);   // selectTab/closeTab belong to the base tab strip
+  assert.deepEqual(shadowed, ["closeTab", "closeTabUnattended", "destroy", "initialize", "onTabRenameRequested", "runningPrograms", "terminalPanels"]);   // selectTab belongs to the base tab strip
 });
 
 // ---- the authored inventory, the live script and the feature agree --------------------------------------------------------------------
 
-test("the operation inventory maps every feature command and state, and the installed script covers exactly the same jobs", async () => {
+test("the operation inventory maps every feature command and state, and a live script tries each job", async () => {
   const live = await import("../../../../../scripts/test/machines-live-contract.mjs");
   const authored = JSON.parse(fs.readFileSync(new URL("./qualification.json", import.meta.url), "utf8"));
   const jobs = authored.operationInventory.jobs;
   const f = fixture();
   const described = f.commands.describe();
-  const executionRefs = new Set(jobs.map(job => job.execution.reference));
+  const executionRefs = new Set(jobs.map(job => job.execution.reference === "app.state.read" ? job.execution.input.id : job.execution.reference));
   for (const command of described.commands) assert.ok(executionRefs.has(command.id), `command ${command.id} has no inventory job`);
   for (const state of described.states) assert.ok(executionRefs.has(state.id), `state ${state.id} has no inventory job`);
-  assert.deepEqual([...live.JOBS].sort(), jobs.map(job => job.id).sort(), "installed script JOBS and inventory jobs differ");
+  const elsewhere = new Set(authored.qualification.checks.filter(check => check.kind === "live" && check.id !== "installed").flatMap(check => check.jobs));   // tried by a script of their own
+  const ids = jobs.map(job => job.id);
+  assert.deepEqual(live.JOBS.filter(id => !ids.includes(id)), [], "the installed script names a job that is not in the inventory");
+  assert.deepEqual(ids.filter(id => !live.JOBS.includes(id) && !elsewhere.has(id)), [], "no live script tries these jobs");
   for (const id of [...live.ENGINE_JOBS, ...live.DOWNLOAD_JOBS]) assert.ok(live.JOBS.includes(id), `${id} is not a job`);
   const unsupported = authored.operationInventory.unsupportedJobs.filter(item => item.nonJobCapability !== true).map(item => item.id);
   assert.deepEqual(unsupported, [], "no unsupported user job remains; the only exception is generic menu dispatch");
@@ -801,6 +822,15 @@ test("the live fixture input is taken from the shipped catalog preset, not a han
 });
 
 
+test("the shared storage is read and made larger, and a growth that didn't happen is no success", async () => {
+  const f = fixture(); await f.load();
+  assert.equal((await run(f, "machines.storage.read", {})).result.freeBytes, 15 * 1024 ** 3);
+  assert.equal((await run(f, "machines.storage.grow", { sizeGb: 40 })).result.sizeBytes, 40 * 1024 ** 3);
+  await assert.rejects(run(f, "machines.storage.grow", { sizeGb: "40GiB" }), code("INVALID_COMMAND_INPUT"));
+  const lying = fixture({ behave: { growLies: true } }); await lying.load();
+  await assert.rejects(run(lying, "machines.storage.grow", { sizeGb: 40 }), code("VERIFICATION_FAILED"));
+});
+
 test("Box inventory resolves its async query through the command contract", async () => {
   const f = fixture();
   const { result } = await run(f, "machines.box.inventory", {});
@@ -881,4 +911,41 @@ test("Box overview follows the active tab through out-of-order replies and retur
   assert.equal(app.currentTab.componentId, null);
   assert.equal(app.currentViewInstance.selectedWorkloadId, workload.id);
   assert.equal(app.currentViewInstance.selectedComponentId, null);
+});
+
+test("closing a tab never ends a program in its terminal unasked: refused for an agent, asked for a person, silent when it runs on", async () => {
+  const f = fixture(); await f.load();
+  const { app, commands } = f, ended = [], asked = [];
+  let ends = true, answer = "cancel";
+  const rpc = app.rpc;
+  app.rpc = async (method, params) => method === "TerminalRpc.runningPrograms"
+    ? params.sessionIds.map(sessionId => ({ sessionId, title: "box", program: "incus", endsWithWindow: ends })) : rpc(method, params);
+  app.askRunning = async question => { asked.push(question); return answer; };
+  const open = id => {
+    app._tabs = [{ id: "tab-1", scope: { type: "launchpad", id: null }, subView: "launchpad" }, { id, scope: { type: "launchpad", id: null }, componentId: "machine-1", subView: "terminal" }];
+    app._cachedViews = new Map([["term:machine-1", { session: { id: "session-1" }, destroy: () => ended.push(id) }]]);
+  };
+  open("t2");
+  await assert.rejects(run(f, "machines.tab.close", { tabId: "t2" }), code("PROGRAM_RUNNING"));
+  await assert.rejects(app.closeTabUnattended("t2"), code("PROGRAM_RUNNING"));
+  assert.equal(asked.length, 0, "an agent's call waits for nobody");
+  assert.equal(await app.closeTab("t2"), false);
+  assert.deepEqual([asked.length, ended, app._tabs.length], [1, [], 2]);
+  assert.match(asked[0].message, /may still be running/u);
+  // the window's own close asks the same
+  assert.equal(await app.unsavedGuard.confirmClose(), false);
+  assert.equal(asked.length, 2);
+  answer = "close";
+  assert.equal(await app.closeTab("t2"), true);
+  assert.deepEqual([ended, app._tabs.length], [["t2"], 1]);
+  open("t3");
+  assert.equal((await run(f, "machines.tab.close", { tabId: "t3", endProgram: true })).verification.passed, true);
+  // Terminal's default setting: the program runs on after the tab is gone
+  ends = false; open("t4"); asked.length = 0;
+  assert.equal(await app.closeTab("t4"), true);
+  open("t5");
+  assert.equal((await run(f, "machines.tab.close", { tabId: "t5" })).verification.passed, true);
+  assert.equal(await app.unsavedGuard.confirmClose(), true);
+  assert.deepEqual(asked, []);
+  assert.equal(commands.describe().commands.find(item => item.id === "machines.tab.close").inputSchema.properties.endProgram.type, "boolean");
 });

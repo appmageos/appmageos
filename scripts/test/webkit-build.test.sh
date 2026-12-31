@@ -47,6 +47,6 @@ if [[ -n ${1:-} ]]; then
   grep -Fq "0001-webkit-rice-sockets.patch" "$tmp/PKGBUILD"
   if bash scripts/just/build-webkit.sh --prepare /dev/null "$tmp/bad"; then exit 1; fi
 fi
-[[ $plan == *'16 vCPU'* && $plan == *'USD 1.84'* ]]
+[[ $plan == *'16 vCPU'* && $plan == *'USD 2.60'* ]]
 ! grep -Fq 'options=(!lto)' mkosi.custom-packages/webkitgtk-6.0/recipe.sh || exit 1
-python3 scripts/test/webkit-campaign.test.py
+node scripts/with-test-home.mjs python3 scripts/test/webkit-campaign.test.py

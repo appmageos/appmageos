@@ -1,0 +1,12 @@
+{
+  "steps": [
+    {
+      "action": "wait",
+      "selector": ".installer-options"
+    },
+    {
+      "action": "eval",
+      "code": "const root=Object.values(app.layoutEngine.componentManager.componentInstances).find(c=>c.constructor.name==='OsInstallerApp');if(!root)throw new Error('The installer is not open');\nif(root.view!=='how')throw new Error('Open How to install first');\nconst option=root.installOptions().options.find(o=>o.kind==='coexist');\nif(!option?.available)throw new Error('Installing alongside is not offered on this computer');\nif(root.choiceId!==option.id)root.chooseOption(option.id);\nconst range=document.querySelector('#coexist-space-range');\nconst read=name=>Number(range.getAttribute(name)),min=read('min'),max=read('max'),step=read('step'),seen=new Set();\nif(max-min<4*step)throw new Error('The drive leaves the slider too little way to test');\nfor(let i=0;i<=20;i++){\n  range.value=String(min+Math.round((max-min)*i/20/step)*step);\n  range.dispatchEvent(new Event('input',{bubbles:true}));\n  if(!range.isConnected||document.querySelector('#coexist-space-range')!==range)throw new Error('The slider was replaced at step '+i);\n  seen.add(document.querySelector('[data-coexist-space-value]').textContent);\n}\nif(seen.size<4)throw new Error('The size did not follow the slider');\nconst shrinks=Boolean(root.coexistStrategy.shrink),chosen=root.coexistStrategy.useFreeSpaceBytes;\nrange.dispatchEvent(new Event('change',{bubbles:true}));\nconst after=document.querySelector('#coexist-space-range');\nif(Number(after.value)!==chosen&&Math.abs(Number(after.value)-chosen)>step)throw new Error('The size was lost when the slider was let go');\nreturn {sizes:seen.size,min,max,chosen,shrinks,continueEnabled:!document.querySelector('#installer-how-continue').disabled};\n"
+    }
+  ]
+}

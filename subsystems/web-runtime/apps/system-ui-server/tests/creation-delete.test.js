@@ -3,12 +3,14 @@
 // store submissions on the portal are never touched; restoring from the Trash brings it back.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import CreationService from "../src/server/services/CreationService.js";
 import { ProjectWorkspaceStore } from "../src/server/projects/ProjectWorkspaceStore.js";
 
+process.env.APPMAGE_TEST_ENV = "1";
+process.env.APPMAGE_TEST_FILE_ENTRY_HELPER = new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage-file-entry.py", import.meta.url).pathname;
 const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 
 async function setup({ installs = {} } = {}) {
@@ -140,6 +142,15 @@ test("an app whose package is gone is not INSTALLED, and uninstallApp clears its
   await writeFile(path.join(pkg, "state.json"), JSON.stringify({ current: 1, versions: [1] }));
   await writeFile(path.join(pkg, "versions", "1", "app.json"), JSON.stringify({ id: "local.me.Subs", name: "Subs", kind: "web", url: "https://example.org", version: "1.0.0" }));
   assert.equal((await svc.deleteProject({ project: app.project })).code, "INSTALLED");
+  // The list says so too, also of a copy from the store, which has no deploy record: the window asks by it.
+  const { mergeCreations } = await import("../src/server/creations/StoreCreationState.js");
+  const listed = async () => mergeCreations((await svc.list()).creations).find((item) => item.project === app.project).installed;
+  assert.equal(await listed(), true);
+  const record = await readFile(path.join(dir, "state.json"), "utf8");
+  await rm(path.join(dir, "state.json"));
+  assert.equal(await listed(), true, "from the store");
+  assert.equal((await svc.deleteProject({ project: app.project })).code, "INSTALLED");
+  await writeFile(path.join(dir, "state.json"), record);
   // Uninstalled: the record says not installed, and delete goes ahead without keepInstalled.
   const removed = await svc.uninstallApp({ appId: "local.me.Subs", keepData: false });
   assert.equal(removed.ok, true, JSON.stringify(removed));

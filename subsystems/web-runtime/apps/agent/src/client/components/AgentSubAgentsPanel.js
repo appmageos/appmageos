@@ -228,6 +228,8 @@ export class AgentSubAgentsPanel {
     const threadId = this.host.threadId;
     if (this._threadId !== threadId) {
       this._threadId = threadId;
+      this.agents = [];
+      this.approvals = [];
       this.openAgentId = null;
       this._closeLoop();
     }
@@ -241,9 +243,8 @@ export class AgentSubAgentsPanel {
       this.approvals = (Array.isArray(approvals) ? approvals : approvals?.requests || []).filter((r) => r.rootThreadId === threadId);
     } catch (error) {
       if (seq !== this._loadSeq) return;
+      // What is shown stays: an emptied panel would take a waiting request away from the person.
       this.log?.warn?.("Could not load sub-agents", { error: error?.message });
-      this.agents = [];
-      this.approvals = [];
     }
     this.render();
   }
@@ -379,6 +380,7 @@ export class AgentSubAgentsPanel {
     const name = document.createElement("span");
     name.className = "aga-subagent-name";
     name.textContent = agent.depth > 1 ? `↳ ${agent.name}` : agent.name;
+    name.setAttribute("data-i18n-skip", "");
     top.append(name, this._status(agent));
     const doing = document.createElement("span");
     doing.className = "aga-subagent-progress";
@@ -403,6 +405,7 @@ export class AgentSubAgentsPanel {
     text.className = "aga-subagent-approval-text";
     const words = document.createElement("span");
     const who = this._requester(request);
+    words.setAttribute("data-i18n-skip", ""); // what is approved is never reworded
     words.textContent = `${who ? `${who}: ` : ""}${request.description || request.toolName}`;
     text.append(icon("bi-shield-lock-fill"), words);
     // Not everything is in the sentence: Approve first shows the rest, then answers.
@@ -462,13 +465,14 @@ export class AgentSubAgentsPanel {
     const head = this._detailHead;
     head.dataset.status = agent.status;
     const title = this.container.querySelector(".aga-subagents-title");
-    if (title) title.textContent = agent.name;
+    if (title) { title.textContent = agent.name; title.dataset.i18nSkip = ""; }
     const row = document.createElement("div");
     row.className = "aga-subagent-top";
     row.append(this._status(agent), this._meta(agent));
     const task = document.createElement("p");
     task.className = "aga-subagent-task";
     task.textContent = agent.task || "";
+    task.setAttribute("data-i18n-skip", "");
     const children = [row, task];
     const doing = currentActivity(agent);
     if (doing && doing !== agent.task) {
@@ -610,7 +614,7 @@ export class AgentSubAgentsPanel {
       }
     } catch (error) {
       this.log?.warn?.("Sub-agent action failed", { error: error?.message });
-      this.host.notify?.(error?.message || this.t("That didn't work."));
+      this.host.notify?.(this.t("That didn't work."));
       button.disabled = false;
     }
   }
@@ -648,7 +652,7 @@ export class AgentSubAgentsPanel {
         this.host.notify?.(t(result?.delivered === "next-step" ? "Sent; it applies at its next step." : "Sent."));
       } catch (error) {
         this.log?.warn?.("Sub-agent message failed", { error: error?.message });
-        this.host.notify?.(error?.message || t("That didn't work."));
+        this.host.notify?.(t("That didn't work."));
         send.disabled = input.disabled = false;
       }
     });

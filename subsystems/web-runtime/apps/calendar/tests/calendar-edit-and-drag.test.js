@@ -1,7 +1,9 @@
 // Spec: docs/usage.md, "Expected behaviour" / "Repeating events". A zone east of UTC, where a
 // morning event's UTC date is the previous day.
+import test, { after } from "node:test";
+const zoneBefore = process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone;
 process.env.TZ = "Asia/Kolkata";
-import test from "node:test";
+after(() => { process.env.TZ = zoneBefore; }); // the next file runs in the same process
 import assert from "node:assert/strict";
 import { EventEditorModal } from "../src/client/components/EventEditorModal.js";
 import { CalendarMonthView } from "../src/client/components/CalendarMonthView.js";

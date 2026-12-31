@@ -54,7 +54,7 @@ test("contact search says how each result matched, and a name with a role matche
 
 // s07 on default (2026-12-11, e3c4dfb8): "Email ... to my accountant, Mira" went to "contacts message" with to "Mira";
 // its resolver took the name inside "Amirah" (no email) and refused, though Meera Vantoor sounds the same and has one
-test("contacts message reaches a heard name, and offers a reachable contact when the closest name can't take it", async () => {
+test("contacts message finds a heard name and asks with the full name and address before sending, and offers a reachable contact when the closest name can't take it", async () => {
   const { peopleNamed } = await import("../src/server/ai/commands/packs/reach.js");
   const { AgentCatalogue } = await import("../src/server/ai/catalogue/AgentCatalogue.js");
   const { createCommandRegistry } = await import("../src/server/ai/commands/index.js");
@@ -73,7 +73,17 @@ test("contacts message reaches a heard name, and offers a reachable contact when
     }
   };
   const sent = await registry.resolve({ cmd: "contacts message", args: { to: "Mira", text: "November's invoices.", via: "email" } }, { readRpc: readRpc([amirah, meera]) });
-  assert.equal(sent.ops?.[0]?.args.method, "MailRpc.sendMail", JSON.stringify(sent));
+  assert.equal(sent.ops, undefined, "a name that only sounds the same is never sent to unasked");
+  assert.equal(sent.result?.code, "CONFIRM_PERSON", JSON.stringify(sent));
+  assert.deepEqual(sent.result.closest, { contactId: "c-meera", name: "Meera Vantoor", address: "meera@example.org", by: "email" });
+  assert.match(sent.result.next, /Meera Vantoor, meera@example\.org/u);
+  const inside = await registry.resolve({ cmd: "contacts message", args: { to: "Ira", text: "hi", via: "chat" } }, { readRpc: async (m, p) => (m === "ContactsRpc.searchContacts" ? [amirah] : m === "ContactsRpc.getRoutes" ? [{ channel: "phone", address: "+1 202 555 0147" }] : m === "ChatRpc.getSources" ? [{ id: "wa_1", providerType: "whatsapp", connectionState: "connected" }] : readRpc([amirah])(m, p)) });
+  assert.deepEqual([inside.result?.code, inside.result?.closest?.address], ["CONFIRM_PERSON", "+1 202 555 0147"], "nor a name inside another word");
+  // After the yes, by id; and a name that is said in full is not asked about.
+  for (const to of ["c-meera", "Meera", "meera", "meera vantoor", "meera@example.org"]) {
+    const yes = await registry.resolve({ cmd: "contacts message", args: { to, text: "November's invoices.", via: "email" } }, { readRpc: async (m, p) => (m === "ContactsRpc.getContact" ? (p.contactId === "c-meera" ? meera : null) : readRpc([amirah, meera])(m, p)) });
+    assert.equal(yes.ops?.[0]?.args.method, "MailRpc.sendMail", `${to}: ${JSON.stringify(yes)}`);
+  }
   // the closest name (a first name, exactly) has no email: the one that sounds the same and has one is offered
   const mira = { id: "c-mira", displayName: "Mira Sol", phones: [{ value: "+10000000001" }] };
   const out = await registry.resolve({ cmd: "contacts message", args: { to: "Mira", text: "hi", via: "email" } }, { readRpc: readRpc([mira, meera]) });

@@ -1,4 +1,5 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { attempt } from "./helpers/panelProblems.js";
 export default class AboutPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("AboutPanel") : (window.Logger ? new window.Logger("AboutPanel") : console));
@@ -20,12 +21,7 @@ export default class AboutPanel {
 
   async render(shell, container) {
     this.shell = shell;
-    let sysInfo = {};
-    try {
-      sysInfo = await shell.rpc("SystemRpc.getSystemInfo") || {};
-    } catch (err) {
-      this.log.warn("Failed to fetch system info:", err);
-    }
+    const sysInfo = await shell.rpc("SystemRpc.getSystemInfo") || {};
 
     container.innerHTML = `
       <div class="settings-group glass">
@@ -35,16 +31,16 @@ export default class AboutPanel {
             <i class="bi bi-cpu" style="font-size: calc(var(--os-text-base) * 2.286); color: var(--os-accent, var(--bs-primary));"></i>
             <div>
               <div style="font-size: var(--os-text-md); font-weight: 700; color: var(--os-text-primary, var(--bs-heading-color));">${shell.escapeHtml(sysInfo.prettyName || sysInfo.osName || "AppMageOS")}</div>
-              <div style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));"><span data-i18n="Version">${shell.t("Version")}</span> ${shell.escapeHtml(sysInfo.osVersion || "Rolling")} (${shell.escapeHtml(sysInfo.arch || "x86_64")})</div>
+              <div style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));"><span data-i18n="Version">${shell.t("Version")}</span> ${shell.escapeHtml(sysInfo.osVersion || shell.t("Unknown"))} (${shell.escapeHtml(sysInfo.arch || shell.t("Unknown"))})</div>
             </div>
           </div>
-          <div class="settings-row"><span data-i18n="Device Hostname">${shell.t("Device Hostname")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.hostname || "localhost")}</span></div>
-          <div class="settings-row"><span data-i18n="Host Model">${shell.t("Host Model")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.hostModel || "Generic Computer")}</span></div>
-          <div class="settings-row"><span data-i18n="Processor">${shell.t("Processor")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.cpuModel || "Processor")}${escapeHtml(sysInfo.cpuCores ? ` (${sysInfo.cpuCores} cores)` : '')}</span></div>
-          <div class="settings-row"><span data-i18n="System Memory">${shell.t("System Memory")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.totalRam || "RAM")}</span></div>
-          <div class="settings-row"><span data-i18n="Graphics Renderer">${shell.t("Graphics Renderer")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.renderer || "Hardware Renderer")}</span></div>
-          <div class="settings-row"><span data-i18n="Kernel Version">${shell.t("Kernel Version")}</span><span style="font-weight: 600;">Linux ${shell.escapeHtml(sysInfo.kernelVersion || "6.x")}</span></div>
-          <div class="settings-row"><span data-i18n="OS Architecture">${shell.t("OS Architecture")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.arch || "x86_64")}</span></div>
+          <div class="settings-row"><span data-i18n="Device Hostname">${shell.t("Device Hostname")}</span><span style="font-weight: 600;" ${sysInfo.hostname ? "data-i18n-skip" : ""}>${shell.escapeHtml(sysInfo.hostname || shell.t("Unknown"))}</span></div>
+          <div class="settings-row"><span data-i18n="Host Model">${shell.t("Host Model")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.hostModel || shell.t("Unknown"))}</span></div>
+          <div class="settings-row"><span data-i18n="Processor">${shell.t("Processor")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.cpuModel || shell.t("Unknown"))}${escapeHtml(sysInfo.cpuCores ? ` (${shell.t("{count} cores", { count: sysInfo.cpuCores })})` : '')}</span></div>
+          <div class="settings-row"><span data-i18n="System Memory">${shell.t("System Memory")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.totalRam || shell.t("Unknown"))}</span></div>
+          <div class="settings-row"><span data-i18n="Graphics Renderer">${shell.t("Graphics Renderer")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.renderer || shell.t("Unknown"))}</span></div>
+          <div class="settings-row"><span data-i18n="Kernel Version">${shell.t("Kernel Version")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.kernelVersion ? `Linux ${sysInfo.kernelVersion}` : shell.t("Unknown"))}</span></div>
+          <div class="settings-row"><span data-i18n="OS Architecture">${shell.t("OS Architecture")}</span><span style="font-weight: 600;">${shell.escapeHtml(sysInfo.arch || shell.t("Unknown"))}</span></div>
         </div>
       </div>
       <div class="settings-group glass" style="margin-top: 16px;">
@@ -69,16 +65,8 @@ export default class AboutPanel {
   async bindEvents(shell, container) {
     const start = container.querySelector("#about-start-tour");
     const resume = container.querySelector("#about-resume-tour");
-    const run = async (button, params) => {
-      button.disabled = true;
-      try {
-        await shell.rpc("DesktopWindowRpc.startWelcomeTour", params);
-      } catch (err) {
-        this.log.warn("Welcome tour did not start", { error: err?.message });
-      } finally {
-        button.disabled = false;
-      }
-    };
+    const run = (button, params) => attempt(shell, shell.t("The tour could not be started. Try again in a moment."),
+      () => shell.rpc("DesktopWindowRpc.startWelcomeTour", params), { button });
     start?.addEventListener("click", () => run(start, {}));
     resume?.addEventListener("click", () => run(resume, { resume: true }));
     try {

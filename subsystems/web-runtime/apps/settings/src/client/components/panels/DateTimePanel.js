@@ -1,7 +1,10 @@
+import { PersonError } from "../OperationError.js";
 import { escapeHtml } from "@appmage/app-sdk";
 // The time zone and world clocks use the one shared picker (also the installer's): search by city
 // or country, local time and UTC offset, the full zone list from the system tz database.
 import { renderTimezonePicker, attachTimezonePicker, timezonePlace } from "@appmage/app-sdk/timezone-picker";
+import { ClockByHandSection } from "./ClockByHandSection.js";
+import { AutomaticTimeSwitch } from "./AutomaticTimeSwitch.js";
 
 export default class DateTimePanel {
   get log() {
@@ -73,11 +76,13 @@ export default class DateTimePanel {
             <span class="row-label" data-i18n="Automatic Network Time (NTP)">${shell.t("Automatic Network Time (NTP)")}</span>
             <span class="row-desc" data-i18n="Synchronize time automatically via network time servers" style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));">${shell.t("Synchronize time automatically via network time servers")}</span>
           </div>
-          <label class="settings-switch">
+          <label class="settings-switch" data-settings-manual-save>
             <input type="checkbox" id="clock-ntp-checkbox" ${ntpEnabled ? "checked" : ""}>
             <span></span>
           </label>
         </div>
+
+        <div id="clock-by-hand" data-settings-manual-save hidden></div>
       </div>
 
       <div class="settings-group glass">
@@ -97,7 +102,8 @@ export default class DateTimePanel {
       </div>
     `;
 
-    this.bindEvents(shell, container);
+    this.clockByHand = new ClockByHandSection({ shell, panel: this });
+    this.clockByHand.attach(container.querySelector("#clock-by-hand"));
   }
 
   async bindEvents(shell, container) {
@@ -123,12 +129,7 @@ export default class DateTimePanel {
       });
     }
 
-    const clockNtp = container.querySelector("#clock-ntp-checkbox");
-    if (clockNtp) {
-      clockNtp.addEventListener("change", (e) => {
-        shell.settings.ntp = e.target.checked;
-      });
-    }
+    new AutomaticTimeSwitch({ shell, panel: this }).attach(container.querySelector("#clock-ntp-checkbox"));
 
     const renderWorldClockTags = () => {
       const tagsContainer = container.querySelector("#world-clocks-tags");
@@ -142,7 +143,7 @@ export default class DateTimePanel {
         return `
           <div class="tag-chip" style="display: inline-flex; align-items: center; gap: 6px; background: var(--os-surface-3, var(--bs-tertiary-bg)); border: 1px solid var(--os-border-color, var(--bs-border-color)); color: var(--os-text-primary, var(--bs-body-color)); padding: 4px 10px; border-radius: var(--os-radius-md); font-size: var(--os-text-xs); font-weight: 500;">
             <span title="${shell.escapeHtml(tz)}">${shell.escapeHtml(label)}</span>
-            <span class="delete-tag" data-tz="${shell.escapeHtml(tz)}" style="cursor: pointer; font-weight: bold; opacity: 0.7;">&times;</span>
+            <button type="button" class="delete-tag" data-tz="${shell.escapeHtml(tz)}" aria-label="${shell.escapeHtml(shell.t("Remove {name}", { name: label }))}" style="cursor: pointer; font-weight: bold; opacity: 0.7; border: 0; background: none; color: inherit; padding: 0 2px;">&times;</button>
           </div>
         `;
       }).join("");
@@ -173,26 +174,25 @@ export default class DateTimePanel {
     if (container) {
       shell.settings.timezone = container.querySelector('#timezone-picker-host input[name="timezone"]')?.value || shell.settings.timezone || "UTC";
       shell.settings.use24h = Boolean(container.querySelector("#clock-24h-checkbox")?.checked);
-      shell.settings.ntp = Boolean(container.querySelector("#clock-ntp-checkbox")?.checked);
     }
 
     // No administrator prompt: the same locale save as the installer's region
     // page. timedated decides: whoever is at the computer may set the time zone
     // (21-appmage-local-timezone.rules); anything it refuses is read back and named below.
-    const wanted = { timezone: shell.settings.timezone, ntp: shell.settings.ntp !== false };
+    // Network time is not saved here: it is the computer's, and has its own switch (AutomaticTimeSwitch).
+    const { ntp: _computers, ntpSynchronized: _state, ...settings } = shell.settings;
+    const wanted = { timezone: settings.timezone };
     await shell.rpc("OSConfigurationRpc.saveSettings", {
       name: "locale",
-      settings: shell.settings
+      settings
     });
     // docs/panels/date-and-time.md "What Apply does": the server only logs a refused timedated call,
     // so read the system's own values back and never report a change the system did not make.
     const applied = await shell.rpc("OSConfigurationRpc.getSettings", { name: "locale" }).catch(() => null);
-    const notApplied = [];
-    if (applied && typeof applied.timezone === "string" && applied.timezone !== wanted.timezone) notApplied.push(shell.t("time zone"));
-    if (applied && typeof applied.ntp === "boolean" && applied.ntp !== wanted.ntp) notApplied.push(shell.t("network time"));
-    if (notApplied.length) {
-      Object.assign(shell.settings, { timezone: applied.timezone, ntp: applied.ntp });
-      throw new Error(shell.t("The system did not apply the {what}. Your account may not be allowed to change system time, or network time is not available here.", { what: notApplied.join(", ") }));
+    if (!applied) throw new PersonError(shell.t("The time settings could not be checked after saving. Open this page again."));
+    if (typeof applied.timezone === "string" && applied.timezone !== wanted.timezone) {
+      shell.settings.timezone = applied.timezone;
+      throw new PersonError(shell.t("The system did not apply the {what}. Your account may not be allowed to change system time, or network time is not available here.", { what: shell.t("time zone") }));
     }
 
     try {

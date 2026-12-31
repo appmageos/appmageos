@@ -141,7 +141,7 @@ export class DeviceChannel {
    */
   constructor({ transport, devices = async () => null, machineId = () => null, localUser = null, trusted = false, preview = true, log = null, retryDelaysMs = [2000, 10_000, 30_000], setTimer = setTimeout } = {}) {
     this.id = "device";
-    this.label = "a notification on your phone or browser (MageLink); it shows what is waiting and you answer there";
+    this.label = "a notification on your phone or browser (AppMage Link); it shows what is waiting and you answer there";
     this.trusted = Boolean(trusted);
     this.local = false;
     this.transport = transport;
@@ -156,6 +156,7 @@ export class DeviceChannel {
     this.attempt = 0;
     this.timer = null;
     this.flushing = null;
+    this.forOne = new WeakSet(); // hints for one device only: what they find says nothing about the others
     this.reach = null; // null = unknown, else whether the last delivery found a device to wake
     this.sent = []; // the last deliveries, newest last: { id, kind, at, outcome, devices } (no content)
   }
@@ -192,6 +193,9 @@ export class DeviceChannel {
     const hint = { kind: item.kind, id: String(item.id), state, localUser: this.localUser(), urgency: item.urgency === "urgent" ? "urgent" : "normal" };
     let devices = null;
     try { devices = await this.devices(); } catch (error) { this.log?.warn?.("DeviceChannel: device list unavailable", { error: error?.message }); }
+    // Something a device asked for goes to that one, not to all; one this computer no longer trusts is not among them.
+    const own = item.deviceId && (Array.isArray(devices) ? devices.filter((d) => String(d.deviceId) === item.deviceId) : [{ deviceId: item.deviceId }]);
+    if (own?.length) { devices = own; this.forOne.add(hint); }
     if (Array.isArray(devices)) hint.devices = devices.map((d) => String(d.deviceId)).filter(Boolean).slice(0, 32);
     const machineId = this.machineId();
     if (state === "open" && this.preview && machineId && Array.isArray(devices)) {
@@ -208,12 +212,14 @@ export class DeviceChannel {
     return hint;
   }
 
+  /** False when no device was woken, so the router need not wait for an answer from one. */
   async deliver(item) {
     const hint = await this._hint(item, "open");
     // A trust list with nobody on it: no device could fetch the content, so none is woken.
-    if (Array.isArray(hint.devices) && !hint.devices.length) { this.reach = false; this._note([hint], "no-device", 0); return; }
+    if (Array.isArray(hint.devices) && !hint.devices.length) { this.reach = false; this._note([hint], "no-device", 0); return false; }
     this._enqueue(hint);
     await this._flush();
+    return !["no-device", "not-joined", "refused", "gave-up"].includes(this.record(hint.id)?.outcome);
   }
 
   async withdraw(item) {
@@ -236,7 +242,7 @@ export class DeviceChannel {
           this.queue.splice(0, batch.length);
           this.attempt = 0;
           const results = Array.isArray(result?.results) ? result.results : [];
-          const opened = results.filter((r, i) => batch[i]?.state === "open" && r?.ok !== false);
+          const opened = results.filter((r, i) => batch[i]?.state === "open" && r?.ok !== false && !(this.forOne.has(batch[i]) && !(Number(r.devices) > 0)));
           if (opened.length) this.reach = opened.some((r) => Number(r.devices) > 0);
           batch.forEach((hint, i) => {
             const r = results[i];

@@ -3,6 +3,9 @@
 // (type a new name to create one), remove, and client-side search --
 // previously the only bookmark UI was the bar itself plus a flat,
 // unmanageable list of every bookmark dumped into the main menu.
+/** Rows drawn at once; each has three fields. */
+const PAGE = 200;
+
 export class BookmarksManagerPanel {
   constructor(host) {
     this.host = host;
@@ -24,6 +27,21 @@ export class BookmarksManagerPanel {
     searchInput.style.marginBlockEnd = "12px";
     searchInput.style.paddingInline = "14px";
     host.container.append(searchInput);
+
+    const problem = { TOO_MANY: "Your bookmarks are not syncing: sync takes up to 5,000. Remove some to sync again.",
+      NO_ROOM: "Bookmarks from your other computers can't be stored here: the Browser's storage is full. Nothing was deleted." }[props.syncProblem];
+    if (problem) {
+      const note = host.el("p", "", host.t(problem));
+      note.setAttribute("role", "status");
+      note.style.color = "var(--os-warning, #f59e0b)";
+      host.container.append(note);
+    }
+
+    const file = host.el("div", "obtp-actions");
+    // A private window keeps nothing, so nothing is brought in there.
+    if (!props.incognito) file.append(host.button("obtp-btn", host.t("Import…"), () => host.interact("import")));
+    if (bookmarks.length) file.append(host.button("obtp-btn", host.t("Export…"), () => host.interact("export")));
+    host.container.append(file);
 
     const list = host.el("div");
     list.style.display = "flex";
@@ -83,6 +101,7 @@ export class BookmarksManagerPanel {
       return row;
     };
 
+    let limit = PAGE;
     const renderList = filterText => {
       list.replaceChildren();
       const q = filterText.trim().toLowerCase();
@@ -96,6 +115,7 @@ export class BookmarksManagerPanel {
         list.append(emptyHint);
         return;
       }
+      let drawn = 0;
       const grouped = new Map();
       for (const bm of filtered) {
         const key = bm.folder || "";
@@ -123,12 +143,17 @@ export class BookmarksManagerPanel {
         folderHeader.append(originLabel, countBadge);
         section.append(folderHeader);
 
-        for (const bm of grouped.get(key)) section.append(renderRow(bm));
+        for (const bm of grouped.get(key).slice(0, limit - drawn)) section.append(renderRow(bm));
+        drawn += grouped.get(key).length;
         list.append(section);
+        if (drawn > limit) {
+          list.append(host.button("obtp-btn", host.t("Show more"), () => { limit += PAGE; renderList(searchInput.value || ""); }));
+          break;
+        }
       }
     };
 
-    searchInput.addEventListener("input", () => renderList(searchInput.value));
+    searchInput.addEventListener("input", () => { limit = PAGE; renderList(searchInput.value); });
     renderList("");
   }
 }

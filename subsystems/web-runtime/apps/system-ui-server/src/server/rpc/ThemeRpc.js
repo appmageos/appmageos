@@ -20,7 +20,7 @@ export default class ThemeRpc extends BaseRpc {
     return { surfaces: [...(desktopInit?.getReadySurfaces?.() ?? [])] };
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "Get a list of all installed themes.",
     schema: z.object({})
   })
@@ -29,7 +29,7 @@ export default class ThemeRpc extends BaseRpc {
     return service.listThemes();
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], risk: "read", permission: "system-only", loginScreen: true,
     description: "Get detail values and tokens for a specific theme.",
     schema: z.object({
       id: z.string()
@@ -40,7 +40,7 @@ export default class ThemeRpc extends BaseRpc {
     return service.getTheme(id);
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read",
     description: "The wallpaper sets the styles carry (themes spec §4): the active style's set first, then the others. Each item has an id, a display name (a translation key), the URL of its picture and `thumb`, a small cacheable picture for pickers (never show the full picture in a grid). Settings › Background lists these; save WallpaperRpc.saveBackgroundSettings {target:\"desktop\", config:{type:\"theme\", value:<item id>}} to use a picture of the active style and keep following the style.",
     schema: z.object({}).optional()
   })
@@ -62,7 +62,7 @@ export default class ThemeRpc extends BaseRpc {
     return service.validateTheme(themeData);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     description: "Delete an installed custom theme from the user's home configuration directory.",
     schema: z.object({
       id: z.string()

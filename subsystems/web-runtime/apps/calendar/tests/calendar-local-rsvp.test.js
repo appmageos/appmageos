@@ -9,7 +9,7 @@ import { CalendarStorage } from "../../system-ui-server/src/server/calendar/Cale
 test("local participation persists, changes free/busy, emits exact event identity and never queues delivery", async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "appmage-local-rsvp-"));
   const notifications = [];
-  const service = new UnifiedCalendarService({ broadcast: (event, payload) => notifications.push({ event, payload }) }, { baseDir: directory });
+  const service = new UnifiedCalendarService({ io: { emit: (event, payload) => notifications.push({ event, payload }), on() {} } }, { baseDir: directory });
   let reopened;
   t.after(async () => {
     await reopened?.db.close();

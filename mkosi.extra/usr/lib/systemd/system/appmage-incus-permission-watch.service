@@ -1,5 +1,7 @@
 [Unit]
 Description=AppMageOS Incus VM Runtime Permissions Watcher
+# Not in a container (appmageos-in-containers-and-oci-images.md).
+ConditionVirtualization=!container
 Documentation=man:incus(1)
 # Deliberately NOT After=incus.service/incus.socket: this script only
 # mkdir's /run/incus itself and inotify-watches it for whatever shows up
@@ -16,6 +18,8 @@ Wants=incus.socket
 
 [Service]
 Type=simple
+UMask=0077
+# runs-as-root: Incus makes its display sockets for root; this takes no requests
 ExecStart=/usr/lib/appmage/appmage-incus-permission-watch
 Restart=always
 RestartSec=3s

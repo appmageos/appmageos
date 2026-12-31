@@ -30,6 +30,15 @@ the GLib loop. While the state is not ``available`` it re-runs with backoff
 from 30 s to 5 min; while ``available`` it re-validates every 15 min. Network
 changes (iwd, networkd, resolved) and resume re-run it at once and reset the
 backoff.
+
+The internet can also go away while the link stays (the router lost its line):
+nothing here changes then. So while the state is ``available`` the monitor looks
+every 10 s at the kernel's own packet counters, which sends nothing: programs
+that send again and again and get no answer are the sign, and it asks the
+neutral endpoint of step 2 at once. Our portal is asked only when that one does
+not answer as it should: a computer that is online asks the portal once in 15 to
+19 minutes, however often its programs send in vain. Every wait has a random
+part, so that many computers do not ask at the same moment.
 """
 
 from __future__ import annotations
@@ -38,6 +47,7 @@ import email.utils
 import http.client
 import ipaddress
 import json
+import random
 import socket
 import ssl
 import subprocess
@@ -57,6 +67,14 @@ BACKOFF_MIN_MS = 30_000
 BACKOFF_MAX_MS = 300_000
 AVAILABLE_RECHECK_MS = 15 * 60_000
 DEBOUNCE_MS = 1_500
+# While available: how often the packet counters are read, what counts as "sent without an answer" in one interval
+# (repeated TCP segments, or datagrams that nothing came back for), and how much incoming traffic says all is well.
+WATCH_MS = 10_000
+UNANSWERED = 3
+ANSWERED_BYTES = 64 * 1024
+# After a probe that found the internet there, the next one the counters ask for waits: a poor Wi-Fi also repeats packets.
+FALSE_ALARM_MIN_MS = 60_000
+FALSE_ALARM_MAX_MS = 5 * 60_000
 STATES = ("available", "degraded", "blocked", "unavailable", "unknown")
 
 
@@ -218,6 +236,42 @@ def decide(route, dns, http_kind, https_kind, portal_url=None, dhcp_portal=None)
     return "unavailable", "internet-unreachable", None
 
 
+def _udp6_unanswered(snmp6):
+    """The same for IPv6, whose datagrams have a table of their own (TCP has one for both). 0 without IPv6."""
+    try:
+        with open(snmp6, encoding="ascii") as file:
+            table = dict(line.split() for line in file)
+        return int(table["Udp6OutDatagrams"]) - int(table["Udp6InDatagrams"]) - int(table["Udp6NoPorts"])
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
+def packet_counters(snmp="/proc/net/snmp", dev="/proc/net/dev", snmp6="/proc/net/snmp6"):
+    """``(repeated, unanswered, received)`` since the start: TCP segments sent again, datagrams sent minus datagrams that
+    arrived, and bytes received on every interface but loopback. None when the kernel's tables can't be read."""
+    try:
+        with open(snmp, encoding="ascii") as file:
+            lines = [line.split() for line in file]
+        with open(dev, encoding="ascii") as file:
+            interfaces = [line.split(":", 1) for line in file if ":" in line]
+        table = {}
+        for names, values in zip(lines[::2], lines[1::2]):
+            table[names[0]] = dict(zip(names[1:], map(int, values[1:])))
+        udp = table["Udp:"]
+        received = sum(int(values.split()[0]) for name, values in interfaces if name.strip() != "lo")
+        return table["Tcp:"]["RetransSegs"], udp["OutDatagrams"] - udp["InDatagrams"] - udp["NoPorts"] + _udp6_unanswered(snmp6), received
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+
+
+def looks_cut_off(before, now):
+    """Whether programs sent without an answer between two readings of ``packet_counters``."""
+    if not before or not now:
+        return False
+    repeated, unanswered, received = (b - a for a, b in zip(before, now))
+    return received < ANSWERED_BYTES and max(repeated, unanswered) >= UNANSWERED
+
+
 def networkd_captive_portal(run=subprocess.run):
     """The portal URL networkd learnt from DHCPv4 option 114, DHCPv6 or an RA,
     when it has one (systemd >= 254 reports it as ``CaptivePortal``)."""
@@ -240,6 +294,11 @@ def networkd_captive_portal(run=subprocess.run):
     return None
 
 
+def spread(delay_ms):
+    """The wait plus up to a quarter, at random."""
+    return int(delay_ms * random.uniform(1, 1.25))
+
+
 def portal_health_url(portal_base):
     base = _safe_url(portal_base)
     if not base:
@@ -248,13 +307,16 @@ def portal_health_url(portal_base):
 
 
 def run_probe(route, dns, portal_base, request=_request, dhcp_portal_reader=networkd_captive_portal,
-              probe_url=PROBE_HTTP_URL, now=None):
-    """One full probe; pure apart from the injected ``request``."""
+              probe_url=PROBE_HTTP_URL, now=None, alarm=False):
+    """One full probe; pure apart from the injected ``request``. None for an ``alarm`` that was false: the neutral
+    endpoint answers, and the portal was not asked."""
     if not route or not dns:
         state, reason, portal = decide(route, dns, None, None)
         return {"state": state, "reason": reason, "captivePortalUrl": portal, "clockSuspect": False}
     http_result = request(probe_url, HTTP_TIMEOUT)
     http_kind, location = classify_http(http_result, probe_url)
+    if alarm and http_kind == "ok":
+        return None
     dhcp_portal = dhcp_portal_reader() if http_kind in {"portal", "dns", "unreachable"} else None
     https_kind = None
     if http_kind != "portal":
@@ -273,11 +335,12 @@ class ConnectivityMonitor:
     after the published state changed. ``glib`` is injectable for tests.
     """
 
-    def __init__(self, facts, portal_base, on_change, glib=None, probe=run_probe, clock=now_ms):
+    def __init__(self, facts, portal_base, on_change, glib=None, probe=run_probe, clock=now_ms, counters=packet_counters,
+                 spread=spread):
         if glib is None:
             from gi.repository import GLib as glib  # noqa: N813 - the module itself
         self._glib, self._facts, self._portal_base = glib, facts, portal_base
-        self._on_change, self._probe, self._clock = on_change, probe, clock
+        self._on_change, self._probe, self._clock, self._spread = on_change, probe, clock, spread
         self._lock = threading.Lock()
         self._running = False
         self._pending = False
@@ -285,6 +348,8 @@ class ConnectivityMonitor:
         self._debounce = None
         self._backoff = BACKOFF_MIN_MS
         self._last_run = 0
+        self._counters, self._seen, self._watch = counters, None, None
+        self._alarm_wait, self._alarm_after, self._alarmed = FALSE_ALARM_MIN_MS, 0, False
         self.generation = 0
         self.state = {"state": "unknown", "reason": "not-probed", "captivePortalUrl": None,
                       "clockSuspect": False, "since": clock(), "generation": 0}
@@ -323,15 +388,37 @@ class ConnectivityMonitor:
         if self._clock() - self._last_run >= min_age_ms:
             self.start("requested")
 
+    # ---- packets without an answer (GLib loop) ---------------------------------
+
+    def _watch_packets(self):
+        """Reads the counters only while available; every other state probes by itself soon."""
+        if self.state["state"] != "available":
+            self._watch, self._seen = None, None
+            return False
+        before, self._seen = self._seen, self._counters()
+        if not self._running and self._clock() >= self._alarm_after and looks_cut_off(before, self._seen):
+            self._alarmed = True
+            self.start("no-answers", alarm=True)
+        return True
+
+    def _after_alarm(self, state):
+        alarmed, self._alarmed = self._alarmed, False
+        if state != "available":
+            self._alarm_wait, self._alarm_after = FALSE_ALARM_MIN_MS, 0
+        elif alarmed:
+            self._alarm_after = self._clock() + self._alarm_wait
+            self._alarm_wait = min(FALSE_ALARM_MAX_MS, self._alarm_wait * 2)
+
     # ---- probe ---------------------------------------------------------------
 
-    def start(self, _cause="scheduled"):
+    def start(self, _cause="scheduled", alarm=False):
         with self._lock:
             if self._running:
                 self._pending = True
                 return False
             self._running = True
-        if self._timer is not None:
+        # A false alarm leaves the full check where it is, or frequent ones would put it off for ever.
+        if self._timer is not None and not alarm:
             self._glib.source_remove(self._timer)
             self._timer = None
         try:
@@ -343,7 +430,7 @@ class ConnectivityMonitor:
         except Exception:
             base = None
         try:
-            threading.Thread(target=self._worker, args=(route, dns, base), name="connectivity-probe", daemon=True).start()
+            threading.Thread(target=self._worker, args=(route, dns, base, alarm), name="connectivity-probe", daemon=True).start()
         except RuntimeError:
             # No thread to spare now: try again on the timer, never stay "running".
             with self._lock:
@@ -351,16 +438,19 @@ class ConnectivityMonitor:
             self._schedule()
         return False
 
-    def _worker(self, route, dns, base):
+    def _worker(self, route, dns, base, alarm=False):
         try:
-            result = self._probe(route, dns, base)
+            result = self._probe(route, dns, base, alarm=True) if alarm else self._probe(route, dns, base)
         except Exception:
             result = {"state": "unknown", "reason": "probe-failed", "captivePortalUrl": None, "clockSuspect": False}
         self._glib.idle_add(self._finish, result)
 
     def _finish(self, result):
         try:
-            self.apply(result)
+            if result is None:
+                self._after_alarm("available")
+            else:
+                self.apply(result)
         finally:
             # Also when publishing the change failed: a monitor left "running" never probes
             # again, and the last state ("no internet") would stand until Root1 restarts.
@@ -389,17 +479,25 @@ class ConnectivityMonitor:
                 self.state = {**published, "since": since, "generation": self.generation}
         if state == "available":
             self._backoff = BACKOFF_MIN_MS
+        self._after_alarm(state)
         if changed:
             self._on_change()
         return changed
 
     def _schedule(self):
+        if self._timer is not None:
+            if self.state["state"] == "available":
+                return  # after a false alarm
+            self._glib.source_remove(self._timer)
         if self.state["state"] == "available":
             delay = AVAILABLE_RECHECK_MS
         else:
             delay = self._backoff
             self._backoff = min(BACKOFF_MAX_MS, self._backoff * 2)
-        self._timer = self._glib.timeout_add(delay, self._timed)
+        self._timer = self._glib.timeout_add(self._spread(delay), self._timed)
+        if self.state["state"] == "available" and self._watch is None:
+            self._seen = self._counters()
+            self._watch = self._glib.timeout_add(WATCH_MS, self._watch_packets)
 
     def _timed(self):
         self._timer = None

@@ -15,7 +15,7 @@ themselves, and the computers an admin gives them with an **access profile**.
 
 ## Access profiles
 
-Open **Account › Access profiles** in MageLink (admins only). A profile has:
+Open **Account › Access profiles** in AppMage Link (admins only). A profile has:
 
 - **Name**, for example *Family laptops* or *Helpdesk*.
 - **Computers** it covers.

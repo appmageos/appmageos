@@ -18,7 +18,7 @@ export default class AvailabilityRpc extends BaseRpc {
     example: { id: "sync" } })
   async check({ id: which }) { return (await this.service()).check(which); }
 
-  @rpcMethod({ permission: "system-only", risk: "read", agent: false,
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read", agent: false,
     description: "Several availability answers at once, for one Settings page: { answers: { [id]: { available, reason, words, action } } }.",
     schema: z.object({ ids: z.array(id).max(200) }).strict() })
   async checkMany({ ids }) { return (await this.service()).checkMany(ids); }

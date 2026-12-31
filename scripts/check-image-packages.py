@@ -2,9 +2,11 @@
 """Every package of an image comes from the snapshot mkosi.conf names (Mirror=), or is one of our own approved builds.
 
     check-image-packages.py config <dev|release>   before the build: mkosi itself uses the snapshot and checks signatures
-    check-image-packages.py prepare <image-folder> before the build: get the snapshot's own package list, forget old notes
+    check-image-packages.py not-older <dev|release> before the build: no package would be older than in the last release
+    check-image-packages.py prepare <image-folder> before the build: get the snapshot's own package list, mark the image as unfinished
     check-image-packages.py list <image-folder>    after it: compare the image with the snapshot, write <image>.packages.tsv
     check-image-packages.py releasable <image>     before an image becomes a release: it has that list
+    check-image-packages.py released <list.tsv>    after a release: remember its versions, for "not-older"
 
 A pin that mkosi doesn't read once passed every check of our files, while the images took the newest packages of the day.
 So ``config`` reads what mkosi makes of the configuration, and ``list`` reads what is really in the image. The list is the
@@ -20,8 +22,12 @@ import sys
 import tarfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from arch_version import compare  # noqa: E402
+
 CACHE = ROOT / ".runtime/cache/arch-package-lists"
 REPOSITORIES = ("core", "extra")
+LAST_RELEASE = ROOT / "scripts/last-release-packages.tsv"
 HEADER = """# {title}: every package in the image ({count} packages)
 # They come from the Arch Linux Archive snapshot of {day}: {snapshot}/
 # Source of an Arch Linux package: https://gitlab.archlinux.org/archlinux/packaging/packages/<source package>
@@ -73,6 +79,10 @@ def own_builds(root=ROOT):
     return ours
 
 
+def may_be_ours(root=ROOT):
+    return {entry["name"] for entry in json.loads((root / "mkosi.custom-packages/image-allowlist.json").read_text())["packages"]}
+
+
 def rows(system, boot, known, ours):
     """(lines of the list, packages that come from neither place)."""
     lines, wrong = [], []
@@ -106,16 +116,61 @@ def fetch(mirror):
         target = folder / f"{repository}.db"
         if not target.is_file():
             part = target.with_suffix(".part")
+            # unsigned-download: only names and versions are read, to compare; pacman checks the signature of every package
             subprocess.run(["curl", "-fsSL", "--retry", "5", "--retry-delay", "10", "-o", str(part),
                             f"{mirror}/{repository}/os/x86_64/{repository}.db"], check=True)
             part.rename(target)
     return folder
 
 
-def forget_notes(images):
-    """What an earlier build noted about its image says nothing about the next one."""
-    for note in (images / "initrd.packages", *images.glob("*.manifest"), *images.glob("*.packages.tsv"), *images.glob("*.not-releasable.txt")):
-        note.unlink(missing_ok=True)
+def gone_back(released, known, ours, may_be_ours=()):
+    """Packages the image would have in an older version than the last release. An update must not bring back repaired
+    faults, and a program may not open the data its newer version wrote. A package the snapshot no longer has is not compared.
+    ``may_be_ours``: a development image may take Arch's package where our own build is missing. Then only the upstream
+    version counts, if the last release had our build (its package release has our suffix, as in 2.54.5-1.4)."""
+    found = []
+    for name, before in released.items():
+        now = (ours.get(name) or known.get(name) or (None,))[0]
+        arch_instead = name in may_be_ours and name not in ours and "." in before.rpartition("-")[2]
+        if now and compare(now, before.rpartition("-")[0] if arch_instead else before) < 0:
+            found.append(f"{name} {now}: the last release has {before}")
+    return found
+
+
+def last_release(path=LAST_RELEASE, root=ROOT):
+    """{package: version}. The file must be of the newest release the changelog names before the version being built."""
+    text = path.read_text()
+    lines = [line.split("\t") for line in text.splitlines() if line and not line.startswith("#")]
+    named = re.match(r"# Package versions of the last release \(\S+ (\S+)\)", text)
+    if not named or not lines or any(len(line) != 2 for line in lines):
+        raise SystemExit(f"{path} does not hold the package versions of the last release")
+    building = (root / "mkosi.version").read_text().strip()
+    released = re.findall(r"(?m)^## \[(\d+\.\d+\.\d+)\]", (root / "CHANGELOG.md").read_text())
+    before = next((version for version in released if version != building), None)
+    if named[1] not in (building, before):
+        raise SystemExit(f"{path.name} is of {named[1]}, but the last release is {before}: run "
+                         f"scripts/check-image-packages.py released <image>.packages.tsv with the list of {before}")
+    return dict(lines)
+
+
+def remember_release(listed, path=LAST_RELEASE):
+    head, _, rest = listed.read_text().partition("\n")
+    lines = [line.split("\t") for line in rest.splitlines() if line and not line.startswith("#")]
+    count = re.fullmatch(r"# (.+): every package in the image \((\d+) packages\)", head)
+    if not count or int(count[2]) != len(lines) or any(len(line) != 6 for line in lines):
+        raise SystemExit(f"{listed} is no complete package list of an image")
+    path.write_text(f"# Package versions of the last release ({count[1]}). Written by scripts/check-image-packages.py released\n"
+                    + "".join(f"{line[0]}\t{line[1]}\n" for line in lines))
+
+
+def begin(images, version):
+    """The image about to be built is not releasable until ``list`` says so. Lists of other versions stay: they are needed later."""
+    images.mkdir(parents=True, exist_ok=True)
+    (images / "initrd.packages").unlink(missing_ok=True)
+    name = f"appmageos-{images.resolve().name}_{version}"
+    for note in (f"{name}.manifest", f"{name}.packages.tsv"):
+        (images / note).unlink(missing_ok=True)
+    (images / f"{name}.not-releasable.txt").write_text("The build of this image, or the comparison of its packages with the snapshot, did not finish.\n")
 
 
 def releasable(image):
@@ -152,11 +207,25 @@ def main(argv):
         wrong = [done.stderr.strip() or "mkosi summary failed"] if done.returncode else config_problems(json.loads(done.stdout), mirror)
         if wrong:
             raise SystemExit("\n".join(wrong))
+    elif argv[:1] == ["not-older"] and argv[1:] in (["dev"], ["release"]):
+        released, known, ours = last_release(), read_snapshot(fetch(mirror)), own_builds()
+        # Our build of a package carries a number of its own (2.54.5-1.4); one that Arch doesn't have at all is ours too.
+        missing = sorted(name for name in may_be_ours() if name in released and name not in ours
+                         and (name not in known or "." in released[name].rpartition("-")[2]))
+        if missing and argv[1] == "release":
+            raise SystemExit("A release needs our own builds of these packages, as the last one had: " + ", ".join(missing)
+                             + "\nGet them with just build-webkit --admit, or just build-custom-package <name>.")
+        older = gone_back(released, known, ours, may_be_ours() if argv[1] == "dev" else ())
+        if older:
+            raise SystemExit("These packages would be older than in the last release:\n  " + "\n  ".join(older)
+                             + "\nMove the snapshot forward (just bump-archlinux-pin), never back.")
     elif argv[:1] == ["prepare"] and len(argv) == 2:
         fetch(mirror)
-        forget_notes(pathlib.Path(argv[1]))
+        begin(pathlib.Path(argv[1]), (ROOT / "mkosi.version").read_text().strip())
     elif argv[:1] == ["releasable"] and len(argv) == 2:
         releasable(pathlib.Path(argv[1]))
+    elif argv[:1] == ["released"] and len(argv) == 2:
+        remember_release(pathlib.Path(argv[1]))
     elif argv[:1] == ["list"] and len(argv) == 2:
         sys.stdout.write(f"==> Package list: {write_list(pathlib.Path(argv[1]), mirror)}\n")
     else:

@@ -37,10 +37,10 @@ export function renderEncryptionChoice(plan, { busy = false } = {}) {
     const on = Boolean(enc.enabled);
     const help = on
       ? t("Everything you keep on this computer is locked to its security chip. It opens by itself when the computer starts. If the chip ever can't open it, you'll need the recovery key.")
-      : t("Your files won't be encrypted, so anyone who takes the drive out of this computer can read them. Turn this on to lock them to this computer; you'll then need to keep a recovery key safe.");
+      : `${t("Recommended for laptops.")} ${t("Your files won't be encrypted, so anyone who takes the drive out of this computer can read them. Turn this on to lock them to this computer; you'll then need to keep a recovery key safe.")}`;
     return `<div class="installer-notice${on ? "" : " warning"}" data-testid="installer-encryption-row"><i class="bi ${on ? "bi-shield-lock-fill" : "bi-shield-exclamation"}" aria-hidden="true"></i>
       <div><label class="installer-encryption-switch" for="installer-encrypt"><strong>${escapeHtml(t("Encrypt this computer"))}</strong></label><p id="installer-encrypt-help">${escapeHtml(help)}</p></div>
-      <input type="checkbox" role="switch" class="installer-carry-toggle" id="installer-encrypt" data-testid="installer-encrypt-switch" aria-describedby="installer-encrypt-help" ${on ? "checked" : ""} ${busy ? "disabled" : ""}></div>`;
+      <input type="checkbox" role="switch" data-human-only class="installer-carry-toggle" id="installer-encrypt" data-testid="installer-encrypt-switch" aria-describedby="installer-encrypt-help" ${on ? "checked" : ""} ${busy ? "disabled" : ""}></div>`;
   }
   const text = enc.reason === "portable"
     ? t("A USB drive is not encrypted. Anyone who has the drive can read the files on it.")

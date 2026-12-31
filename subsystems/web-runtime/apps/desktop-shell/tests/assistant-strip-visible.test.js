@@ -10,6 +10,7 @@ import { themeManifest } from "../../system-ui-server/tests/helpers/theme-manife
 globalThis.window = globalThis.window || globalThis;
 window.Logger = class { warn() {} info() {} };
 const { ASSISTANT_ACTION_STYLES } = await import("../src/client/components/overlays/AssistantActionOverlay.js");
+const { MAX_STEPS } = await import("../src/client/components/overlays/assistantActionState.js");
 
 // --- a small colour resolver: hex, rgb(a), var(), color-mix(in srgb, A p%, B) -------------------------------------
 const BASE = { "--os-shadow-color": "#000000", "--os-on-color": "#ffffff", "--bs-success": "#10b981", "--bs-danger": "#ef4444", "--os-success": "var(--bs-success)", "--os-danger": "var(--bs-danger)" };
@@ -137,4 +138,12 @@ test("the strip stays at the bottom centre unless it covers what the step change
   assert.ok(!meet(r, under), JSON.stringify(r));
   assert.equal(moved.y, 816 - 96 - 84, "along the bottom edge");
   assert.ok(r.x >= 0 && r.x + r.width <= 1536, "on screen");
+});
+
+test("a step shown whole has a height limit, and three of them stay on the screen", () => {
+  const rule = ASSISTANT_ACTION_STYLES.match(/\.os-assist-label\.is-whole \{([^}]*)\}/u)?.[1] || "";
+  const share = Number(rule.match(/max-block-size: min\((\d+)vh/u)?.[1]);
+  assert.ok(share > 0, "a long step can't grow the strip past the screen");
+  assert.ok(MAX_STEPS * share <= 60, `${MAX_STEPS} steps of ${share}vh leave no room for the panel below the strip`);
+  assert.match(rule, /overflow: hidden auto/u, "what doesn't fit can be scrolled to");
 });

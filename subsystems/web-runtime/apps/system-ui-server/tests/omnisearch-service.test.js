@@ -166,7 +166,7 @@ describe("OmniSearch Core Engine & Providers", () => {
 
       const wallpaperRes = await settingsProv.search("wallpaper");
       expect(wallpaperRes.length).toBe(1);
-      expect(wallpaperRes[0].title).toBe("Background");
+      expect(wallpaperRes[0].title).toBe("Desktop Background");   // the name the panel itself has
       expect(wallpaperRes[0].payload.tab).toBe("background");
     });
 

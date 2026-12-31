@@ -14,10 +14,9 @@ const DEFAULT = normalizeProfile(BUILT_IN_PROFILES.find((p) => p.id === "default
 const call = (id) => ({ message: { role: "assistant", content: null, tool_calls: [{ id, function: { name: "os_rpc_call", arguments: JSON.stringify({ method: "ChatRpc.send", params: { to: "ann", text: "hi" } }) } }] } });
 const done = { message: { role: "assistant", content: "ok" } };
 
-function loopFor() {
+function loopFor(responses = [call("a"), done]) {
   const seen = [];
   let n = 0;
-  const responses = [call("a"), done];
   const inference = { chat: async (_p, _m, messages) => { seen.push([...messages]); return responses[Math.min(n++, responses.length - 1)]; } };
   const loop = new AgentToolLoop({ getService: async () => null, io: { emit() {} } }, inference, log);
   loop.toolRegistry.sandbox = false;
@@ -55,4 +54,44 @@ test("a resumed turn refuses to repeat an outward step that was running at the r
   later.loop._resumeGuards = resumed.loop._resumeGuards;
   await turn(later.loop, []);
   assert.equal(later.sent.length, 1);
+});
+
+test("asked again: a changing step of the earlier attempt waits for a yes, whatever the profile allows; a read does not", async () => {
+  const { stepFingerprint } = await import("../src/server/ai/runs/TurnProgress.js");
+  const first = loopFor(), activity = [];
+  await turn(first.loop, activity);
+  const started = activity.find((e) => e.phase === "started");
+  const steps = [stepFingerprint(started.toolName, started.args)];
+
+  const again = loopFor();
+  again.loop.guardRepeats("t1", steps);
+  const paused = await turn(again.loop, []);
+  assert.equal(paused.type, "pendingApproval");
+  assert.equal(paused.approval.permission.source, "earlier-attempt");
+  assert.equal(again.sent.length, 0);
+
+  // Only a yes lets it run: no answer in time, or a message instead of one, and the same call is asked about again.
+  for (const unanswered of [{ expired: true }, { steerText: "Is it for Ann?" }]) {
+    const open = loopFor([call("a"), call("b"), done]);
+    open.loop.guardRepeats("t1", steps);
+    const asked = await turn(open.loop, []);
+    const next = await open.loop.resumeApproval(asked.approval.id, false, null, unanswered);
+    assert.equal(next.type, "pendingApproval", JSON.stringify(unanswered));
+    assert.equal(next.approval.permission.source, "earlier-attempt");
+    assert.equal(open.sent.length, 0);
+    await open.loop.resumeApproval(next.approval.id, true, null);
+    assert.equal(open.sent.length, 1, "a yes runs it, once");
+  }
+
+  const read = loopFor();
+  read.loop._operationRisk = async () => ({ risk: "read" });
+  read.loop.guardRepeats("t1", steps);
+  await turn(read.loop, []);
+  assert.equal(read.sent.length, 1);
+
+  const later = loopFor();
+  later.loop.guardRepeats("t1", steps);
+  later.loop.clearRepeatGuard("t1");
+  await turn(later.loop, []);
+  assert.equal(later.sent.length, 1, "a new question is not held to it");
 });

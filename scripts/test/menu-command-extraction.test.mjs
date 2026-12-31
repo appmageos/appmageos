@@ -19,9 +19,9 @@ test("menu IDs require their own callback, never a neighbouring action", () => {
   assert.deepEqual(extractMenuCommandIds(source, root), ["example.method", "example.real"]);
 });
 
-test("Terminal's stable Close Tab menu ID is not a second callable command", async () => {
+test("Terminal's Close Tab entry, which asks the person, is not a second callable command", async () => {
   const source = await readFile(new URL("../../subsystems/web-runtime/apps/terminal/src/client/components/OsTerminalApp.js", import.meta.url), "utf8");
-  assert.ok(source.includes('id: "terminal.close-tab"'));
-  assert.ok(source.includes('commandId: "terminal.tab.close"'));
+  assert.match(source, /\{ labelKey: "Close Tab"[^\n]*action: \(\) => this\.closeTab\(/u);
+  assert.ok(source.includes('id: "terminal.tab.close"'), "an agent closes a tab with this command");
   assert.equal(extractMenuCommandIds(source, root).includes("terminal.close-tab"), false);
 });

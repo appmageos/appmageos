@@ -1,3 +1,4 @@
+import { losesSomething } from "../../system-ui-server/src/server/permissions/Loses.js";
 import test, { mock, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -26,7 +27,6 @@ afterEach(() => { for (const [key, descriptor] of savedGlobals) {
   if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
 } });
 const SECRET = "SECRET-DOCUMENT-BODY";
-const SUPPORTED = [".txt", ".md", ".html", ".js", ".json"];
 const RICH = [".md", ".html"];
 
 // ---- a faithful-enough CodeMirror: text, selection, transactional changes, undo/redo history -----------------------------------
@@ -93,7 +93,7 @@ function build({ tabs, files = {}, sizes = {} } = {}) {
   Object.assign(app, {
     // the Markdown here IS html (identity marked), so a fixture states its own tags
     _markdownCodec: createMarkdownCodec({ Turndown: class { addRule() { return this; } keep() { return this; } turndown(html) { return html; } }, marked: { parse: markdown => markdown } }),
-    destroyed: false, t: text => text, log: { warn() {}, error() {} }, config: {}, matchCase: false, wholeWord: false, useRegex: false, searchMatches: [], searchIndex: 0,
+    destroyed: false, t: (text, values = {}) => text.replace(/\{(\w+)\}/gu, (all, key) => values[key] ?? all), log: { warn() {}, error() {} }, config: {}, matchCase: false, wholeWord: false, useRegex: false, searchMatches: [], searchIndex: 0,
     findInput: { value: "", focus() {}, select() {} }, replaceInput: { value: "", focus() {}, select() {} }, searchPanel: { dataset: { open: "false" } }, searchCount: { textContent: "" },
     btnSearch: { setAttribute() {} }, btnMatchCase: { setAttribute() {} }, btnWholeWord: { setAttribute() {} }, btnUseRegex: { setAttribute() {} },
     statusPos: { textContent: "Ln 1, Col 1" }, bottomDrawer: { dataset: {}, style: {} }, btnTerminal: { setAttribute() {} }, terminalHost: {}, terminalHeight: 260, terminalPanel: null, ttEditor: null, cmEditor: null,
@@ -136,12 +136,19 @@ function build({ tabs, files = {}, sizes = {} } = {}) {
   Object.defineProperty(app, "currentTab", { configurable: true, get: () => app.documentTabs.find(tab => tab.id === app.activeTabId) || null });
   mount(app.documentTabs[0]);
   app.model.dispose();
-  app.model = new TextEditorModel({ app, isLive: () => app.liveFlag !== false, supportedExtensions: SUPPORTED, richExtensions: RICH });
+  app.model = new TextEditorModel({ app, isLive: () => app.liveFlag !== false, richExtensions: RICH });
   app.initializeCapabilities();
   app.markCapabilitiesReady();
   return { app, commands: app.applicationContract, domain: app.model, files, written, dialogs, mk, mount, engines, hooks };
 }
-const run = (fixture, id, input = {}) => fixture.commands.execute(id, input);
+// These change what a document's file will hold, so a call names that file ("a change names its file" has the refusals).
+const NAMES_ITS_FILE = new Set(["text-editor.append-plain-text", "text-editor.search.replace", "text-editor.document.set-encoding",
+  "text-editor.edit.undo", "text-editor.edit.redo", "text-editor.format.toggle"]);
+const documentOf = (fixture, id = String(fixture.app.activeTabId)) => state(fixture).tabs.find(tab => tab.id === id).document;
+const run = (fixture, id, input = {}) => {
+  const path = NAMES_ITS_FILE.has(id) && fixture.app.currentTab?.path;
+  return fixture.commands.execute(id, path ? { path, ...input } : input);
+};
 const state = fixture => fixture.commands.read("text-editor.state", {}).value;
 const code = expected => error => error.code === expected;
 const anyCode = (...expected) => error => expected.includes(error.code);
@@ -174,18 +181,18 @@ test("inherited tab commands update canonical Text Editor state and reject dispa
   assert.equal(descriptors.size, 0);
 });
 
-test("all twenty-six Text Editor helper schemas match runtime and passive startup/disposal", async () => {
+test("every Text Editor helper schema match runtime and passive startup/disposal", async () => {
   const app = editorComponent();
   assert.equal(app.cmEditor, null);
   assert.equal(app.ttEditor, null);
   assert.equal(app.terminalPanel, null);
   app.initializeCapabilities();
-  assert.equal(app.applicationContract.describe().commands.length, 24);
+  assert.equal(app.applicationContract.describe().commands.length, 29);
   const root = fileURLToPath(new URL("../../../../../", import.meta.url));
   const file = fileURLToPath(new URL("../src/client/components/OsTextEditorApp.js", import.meta.url));
   const extracted = await extractComponentCapabilities(file, root, { packageRoot: fileURLToPath(new URL("../src/client", import.meta.url)) });
   const runtime = app.applicationContract.describe();
-  assert.equal(extracted.commands.length, 24);
+  assert.equal(extracted.commands.length, 29);
   assert.equal(extracted.states.length, 2);
   assert.deepEqual(extracted.gaps, []);
   for (const descriptor of [...extracted.commands, ...extracted.states]) {
@@ -195,6 +202,70 @@ test("all twenty-six Text Editor helper schemas match runtime and passive startu
   app.destroy();
   assert.equal(app.model.listeners.size, 0);
   assert.throws(() => app.textEditorState(), code("CONTRACT_CLOSED"));
+});
+
+test("a document keeps its encoding; what does not fit is refused, and converting is one command", async () => {
+  const fixture = build(); const tab = fixture.app.currentTab; const file = tab.path;
+  tab.textFormat = tab.diskFormat = { encoding: "windows-1252", bom: false };
+  await run(fixture, "text-editor.append-plain-text", { text: " caf\u00e9" });
+  await run(fixture, "document.save", { filePath: file });
+  assert.equal(fixture.written.at(-1).encoding, "base64");
+  assert.equal(Buffer.from(fixture.files[file], "base64").at(-1), 0xe9, "one byte, as the file had it");
+  assert.equal(fixture.domain.snapshot().tabs[0].encoding, "Windows-1252");
+  await run(fixture, "text-editor.append-plain-text", { text: " \u2713" });
+  const before = fixture.files[file];
+  await assert.rejects(run(fixture, "document.save", { filePath: file }), code("ENCODING_CANNOT_HOLD"));
+  await assert.rejects(run(fixture, "text-editor.document.save-as", { filePath: "/home/u/copy.txt" }), code("ENCODING_CANNOT_HOLD"));
+  assert.equal(fixture.files[file], before); assert.equal(tab.dirty, true);
+  assert.equal("/home/u/copy.txt" in fixture.files, false);
+  const result = await run(fixture, "text-editor.document.set-encoding", { encoding: "utf-8" });
+  assert.equal(result.verification.passed, true);
+  assert.match(fixture.files[file], /caf\u00e9 \u2713$/u); assert.equal(tab.dirty, false);
+  await assert.rejects(run(fixture, "text-editor.document.set-encoding", { encoding: "windows-1252" }), code("ENCODING_CANNOT_HOLD"));
+  assert.equal(fixture.domain.snapshot().tabs[0].encoding, "UTF-8");
+});
+
+test("converting stops when the document gets another file while the old one is being looked at", async () => {
+  const fixture = build(), tab = fixture.app.currentTab, file = tab.path, before = fixture.files[file];
+  fixture.app.liveDocs = { checkNow: async () => { tab.path = "/home/u/moved.txt"; }, dispose() {}, sync() {} };
+  await assert.rejects(run(fixture, "text-editor.document.set-encoding", { encoding: "utf-16le" }), code("STALE_TARGET"));
+  assert.equal(fixture.files[file], before);
+  assert.equal(fixture.written.length, 0);
+});
+
+test("a change names its file: without the name, or with another one, nothing is changed", async () => {
+  const fixture = build(); const { path } = fixture.app.currentTab; const before = fixture.domain.bufferText();
+  const direct = (id, input) => fixture.commands.execute(id, input);
+  await run(fixture, "text-editor.find", { query: before.slice(0, 1) });
+  const calls = { "text-editor.append-plain-text": { text: "x" }, "text-editor.search.replace": { replacement: "x", scope: "all" },
+    "text-editor.document.set-encoding": { encoding: "utf-16le" }, "text-editor.document.replace-text": { find: before, replace: "x" },
+    "text-editor.edit.undo": {}, "text-editor.edit.redo": {} };
+  for (const [id, input] of Object.entries(calls)) {
+    await assert.rejects(direct(id, input), code("PATH_REQUIRED"), id);
+    await assert.rejects(direct(id, { ...input, path: "/home/u/other.txt" }), anyCode("STALE_TARGET", "TARGET_NOT_FOUND"), id);
+    assert.deepEqual(fixture.commands.commands.get(id).paths, { path: "write" }, `${id}: the Assistant's file check reads it`);
+  }
+  assert.equal(fixture.domain.bufferText(), before);
+  assert.equal(fixture.written.length, 0);
+  assert.equal((await direct("text-editor.append-plain-text", { text: "x", path })).verification.passed, true);
+  fixture.app.newUntitledTab("");
+  assert.equal((await direct("text-editor.append-plain-text", { text: "x" })).verification.passed, true, "a document without a file needs no name");
+});
+
+test("formatting names its file too", async () => {
+  const fixture = build({ tabs: [{ id: "md", path: "/h/n.md", title: "n.md", content: "one", originalContent: "one", mode: "wysiwyg", dirty: false }] });
+  await assert.rejects(fixture.commands.execute("text-editor.format.toggle", { format: "h1" }), code("PATH_REQUIRED"));
+  await assert.rejects(fixture.commands.execute("text-editor.format.toggle", { format: "h1", path: "/h/other.md" }), code("STALE_TARGET"));
+  assert.equal(fixture.engines.get("md").marks, 0);
+  assert.deepEqual(fixture.commands.commands.get("text-editor.format.toggle").paths, { path: "write" });
+});
+
+test("the state gives the cursor in every language", () => {
+  const fixture = build();
+  fixture.app.t = (text, { line, col } = {}) => (text === "Ln {line}, Col {col}" ? `வரி ${line}, நெடு ${col}` : text);
+  OsTextEditorApp.prototype.updateCursorPos.call(fixture.app, 7, 3);
+  assert.equal(fixture.app.statusPos.textContent, "வரி 7, நெடு 3");
+  assert.deepEqual(state(fixture).cursor, { line: 7, column: 3 });
 });
 
 test("Duplicate creates an independent dirty snapshot without writing or rebinding the source", async () => {
@@ -260,7 +331,7 @@ test("contract describes strict bounded commands and states, with no regex, term
   const { commands } = build();
   const description = commands.describe();
   const ids = description.commands.map(item => item.id).sort();
-  assert.deepEqual(ids, ["document.save", "text-editor.append-plain-text", "text-editor.document.new", "text-editor.document.open", "text-editor.document.replace-text", "text-editor.document.save-as", "text-editor.edit.redo",
+  assert.deepEqual(ids, ["document.save", "text-editor.append-plain-text", "text-editor.disk-change.compare", "text-editor.disk-change.keep", "text-editor.disk-change.reload", "text-editor.document.new", "text-editor.document.open", "text-editor.document.print", "text-editor.document.replace-text", "text-editor.document.save-as", "text-editor.document.set-encoding", "text-editor.edit.redo",
     "text-editor.edit.undo", "text-editor.find", "text-editor.format.toggle", "text-editor.mode.set", "text-editor.search.navigate", "text-editor.search.options",
     "text-editor.search.replace", "text-editor.search.set-open", "text-editor.tab.close", "text-editor.tab.duplicate", "text-editor.tab.rename", "text-editor.tab.select", "text-editor.terminal.read-output", "text-editor.terminal.send-input", "text-editor.terminal.set-open", "text-editor.view.auto-save", "text-editor.view.word-wrap"]);
   assert.deepEqual(description.states.map(item => item.id).sort(), ["text-editor.buffer", "text-editor.state"]);
@@ -318,7 +389,7 @@ test("tab select, rename and close: exact ids, wrap-around, unsaved changes refu
   fixture.app.documentTabs.find(tab => tab.id === b).dirty = true;
   await assert.rejects(run(fixture, "text-editor.tab.close", { tabId: b }), code("CONTROL_NOT_ACTIONABLE"));
   assert.ok(state(fixture).tabs.some(tab => tab.id === b), "refused close left the tab");
-  const discarded = await run(fixture, "text-editor.tab.close", { tabId: b, discardChanges: true });
+  const discarded = await run(fixture, "text-editor.tab.close", { tabId: b, discardChanges: true, document: documentOf(fixture, b) });
   assert.equal(discarded.verification.passed, true);
   assert.deepEqual(fixture.dialogs, [], "explicit discard replaces the dialog; nothing waits on a human");
   await run(fixture, "text-editor.tab.close", { tabId: c });
@@ -488,7 +559,7 @@ test("contract state subscriptions fire on tab and search changes and are dispos
   const base = fixture.commands.sequence;
   await run(fixture, "text-editor.document.new");
   assert.ok(fixture.commands.sequence > base);
-  for (let i = 0; i < 50; i++) editorContract(new TextEditorModel({ app: fixture.app, supportedExtensions: [], richExtensions: [] })).component.destroy();
+  for (let i = 0; i < 50; i++) editorContract(new TextEditorModel({ app: fixture.app, richExtensions: [] })).component.destroy();
   fixture.app.destroy();
   assert.equal(fixture.domain.listeners.size, 0);
   assert.throws(() => fixture.commands.read("text-editor.state", {}), code("CONTRACT_CLOSED"));
@@ -580,7 +651,7 @@ test("production registration on the real controller: one connection, duplicate 
 test("the window attaches the contract once through the shared base and keeps no private registration", () => {
   const source = fs.readFileSync(fileURLToPath(new URL("../src/client/components/OsTextEditorApp.js", import.meta.url)), "utf8");
   assert.equal([...source.matchAll(/attachApplicationContract\(/gu)].length, 0);
-  assert.equal([...source.matchAll(/= command\(/gu)].length, 24);
+  assert.equal([...source.matchAll(/= command\(/gu)].length, 29);
   assert.equal([...source.matchAll(/= state\(/gu)].length, 2);
   assert.ok(!source.includes("CommandRegistry"));
   assert.ok(!source.includes("registerCommand("), "no direct controller registration");
@@ -599,10 +670,10 @@ test("real toolbar events: undo, redo, format, search options and replace button
 
   await run(fixture, "text-editor.append-plain-text", { text: "!" });
   assert.equal(app.cmEditor.text, "alpha beta alpha!");
-  const undo = make(); app.bindCommand(undo, { commandId: "text-editor.edit.undo" });
+  const undo = make(); app.bindCommand(undo, { commandId: "text-editor.edit.undo", input: () => app._ownFile() });
   await click(undo);
   assert.equal(app.cmEditor.text, "alpha beta alpha", "the undo button changed the buffer through the shared executor");
-  const redo = make(); app.bindCommand(redo, { commandId: "text-editor.edit.redo" });
+  const redo = make(); app.bindCommand(redo, { commandId: "text-editor.edit.redo", input: () => app._ownFile() });
   await click(redo);
   assert.equal(app.cmEditor.text, "alpha beta alpha!");
 
@@ -612,12 +683,12 @@ test("real toolbar events: undo, redo, format, search options and replace button
   await click(matchCase);
   assert.equal(app.matchCase, true);
   app.replaceInput.value = "omega";
-  const replaceAll = make(); app.bindCommand(replaceAll, { commandId: "text-editor.search.replace", input: () => ({ replacement: app.replaceInput.value, scope: "all" }) });
+  const replaceAll = make(); app.bindCommand(replaceAll, { commandId: "text-editor.search.replace", input: () => ({ replacement: app.replaceInput.value, scope: "all", ...app._ownFile() }) });
   await click(replaceAll);
   assert.equal(app.cmEditor.text, "omega beta omega!", "the Replace All button used the typed replacement");
-  assert.deepEqual(calls.slice(-1)[0], ["text-editor.search.replace", { replacement: "omega", scope: "all" }]);
+  assert.deepEqual(calls.slice(-1)[0], ["text-editor.search.replace", { replacement: "omega", scope: "all", path: "/home/u/a.txt" }]);
 
-  const disabled = make(); disabled.disabled = true; app.bindCommand(disabled, { commandId: "text-editor.edit.undo" });
+  const disabled = make(); disabled.disabled = true; app.bindCommand(disabled, { commandId: "text-editor.edit.undo", input: () => app._ownFile() });
   disabled.disabled = true;
   await click(disabled);
   assert.equal(app.cmEditor.text, "omega beta omega!", "a disabled control does nothing");
@@ -732,9 +803,10 @@ test("Save As is create-only, validates its destination, reads the bytes back an
   const tabId = fixture.app.activeTabId;
   const saveAs = input => run(fixture, "text-editor.document.save-as", input);
   // bad destinations never reach the backend
-  for (const bad of ["relative.txt", "/home/u/dir/", "/home/u/no-extension", "/home/u/binary.exe", "/home/u/new\nline.txt", `/${"x".repeat(4100)}.txt`]) {
+  for (const bad of ["relative.txt", "/home/u/dir/", "/home/u/new\nline.txt", `/${"x".repeat(4100)}.txt`]) {
     await assert.rejects(saveAs({ filePath: bad }), code("INVALID_COMMAND_INPUT"), bad.slice(0, 40));
   }
+  for (const bad of ["/home/u/program.exe", "/home/u/photo.png", "/home/u/backup.tar.gz", "/home/u/letter.docx", ...["docm", "xlsm", "pptm", "dotx", "jar", "cab", "lzma"].map(end => `/home/u/a.${end}`)]) await assert.rejects(saveAs({ filePath: bad }), code("NOT_A_TEXT_NAME"), bad);
   assert.deepEqual(fixture.written, []);
   // an existing file is refused and left exactly as it was; the tab stays untitled and dirty
   await assert.rejects(saveAs({ filePath: "/home/u/existing.txt" }), code("TARGET_EXISTS"));
@@ -752,6 +824,34 @@ test("Save As is create-only, validates its destination, reads the bytes back an
   assert.equal(fixture.app.currentTab.title, "draft.txt");
   assert.equal(fixture.app.currentTab.dirty, false);
   assert.equal(fixture.commands.commands.get("document.save").enabled(), true, "the bound tab is now agent-saveable");
+});
+
+test("Save As takes any name for a text file, and an empty document; a file saved so can be opened again (TXT-3)", async () => {
+  for (const name of ["server.log", "table.csv", "main.c", "notes", ".hidden", "data.unknown", "Makefile"]) {
+    const fixture = build();
+    await run(fixture, "text-editor.document.new");
+    const filePath = `/home/u/${name}`;
+    assert.equal((await run(fixture, "text-editor.document.save-as", { filePath })).verification.passed, true, name);
+    assert.equal(fixture.files[filePath], "", name);
+    assert.equal(fixture.app.currentTab.path, filePath);
+    await run(fixture, "text-editor.document.new");
+    assert.equal((await run(fixture, "text-editor.document.open", { path: filePath })).result.reused, true);
+  }
+});
+
+test("a person who chooses the name of a picture reads why in their language; a failed save shows no raw words", async () => {
+  const fixture = build(), app = fixture.app;
+  app.config.supportedExtensions = [];
+  app.t = (text, vars = {}) => text.replace(/\{(\w+)\}/gu, (_all, key) => vars[key]);
+  let chosen = "/home/u/photo.png";
+  app.showFileSelectorDialog = async () => chosen;
+  assert.equal(await app.saveActiveFileAs(), null);
+  assert.match(fixture.dialogs.at(-1), /“photo\.png” is a name for another kind of file/u);
+  chosen = "/home/u/full.log";
+  const rpc = app.rpc;
+  app.rpc = async (method, params) => { if (method.endsWith("writeFileVerified")) throw Object.assign(new Error("raw ENOSPC"), { code: "NO_SPACE" }); return rpc(method, params); };
+  assert.equal(await app.saveActiveFileAs(), null);
+  assert.match(fixture.dialogs.at(-1), /there is no space left\. Your changes are still here/u);
 });
 
 test("Save As whose bytes read back differently is not verified and does not bind the tab", async () => {
@@ -818,7 +918,7 @@ test("A tab switch or replacement during Save As never rebinds the destination t
   assert.equal(fixture.app.documentTabs.find(item => item.id === tab.id).path, null, "the replacement tab was not bound");
 });
 
-test("The human Save As confirms before replacing and uses the same executor, the agent path never replaces", async () => {
+test("The human Save As confirms before replacing and uses the same executor; the command replaces only when it says so", async () => {
   const fixture = build({ files: { "/home/u/exists.txt": "old content" } });
   const tab = await untitledWithText(fixture, "from the human flow");
   const calls = [];
@@ -843,12 +943,20 @@ test("The human Save As confirms before replacing and uses the same executor, th
   assert.equal(fixture.written.at(-1).createOnly, false);
   assert.equal(tab.path, "/home/u/exists.txt");
   assert.equal(tab.dirty, false);
-  // the agent command can never replace, whatever the human did before
+  // the command refuses a file that is there, whatever the person did before, and replaces it only with replace: true
   const second = build({ files: { "/home/u/exists.txt": "old content" } });
   await untitledWithText(second, "agent text");
   await assert.rejects(run(second, "text-editor.document.save-as", { filePath: "/home/u/exists.txt" }), code("TARGET_EXISTS"));
   assert.equal(second.files["/home/u/exists.txt"], "old content");
-  assert.equal(second.commands.commands.get("text-editor.document.save-as").inputSchema.properties.replace, undefined, "no replace option in the agent schema");
+  await assert.rejects(run(second, "text-editor.document.save-as", { filePath: "/home/u/exists.txt", replace: false }), code("TARGET_EXISTS"));
+  const saveAs = second.commands.commands.get("text-editor.document.save-as");
+  assert.deepEqual(saveAs.loses, { replace: true }, "the shared question before something is lost (permissions/Loses.js)");
+  assert.equal(await losesSomething(saveAs.loses, { filePath: "/home/u/exists.txt", replace: true }, "/home/u"), true);
+  assert.equal(await losesSomething(saveAs.loses, { filePath: "/home/u/exists.txt" }, "/home/u"), false);
+  const replaced = await run(second, "text-editor.document.save-as", { filePath: "/home/u/exists.txt", replace: true, document: documentOf(second) });
+  assert.equal(replaced.verification.passed, true);
+  assert.equal(second.files["/home/u/exists.txt"], "agent text");
+  assert.equal(second.app.currentTab.path, "/home/u/exists.txt");
   // a second Save As while one is still running is refused
   const busy = build();
   await untitledWithText(busy, "x");
@@ -937,6 +1045,7 @@ test("invalid, catastrophic, oversize and unavailable-sandbox patterns are typed
   assert.equal(JSON.stringify(state(fixture).search), before, "a refused pattern restored the search state exactly");
   assert.equal(JSON.stringify(fixture.app.searchMatches), matchesBefore, "and the previous matches");
   // after a timeout the worker is replaced: the next pattern works on a fresh one
+  fixture.app._regexClient.limits = { ...fixture.app._regexClient.limits, timeoutMs: 20_000 };   // starting a worker counts too, and a busy computer is slow at it
   const ok = await run(fixture, "text-editor.find", { query: "b", regex: true });
   assert.equal(ok.result.count, 1);
   assert.ok(fixture.sandboxLog.filter(entry => entry === "created").length >= 2, "the timed-out worker was replaced");
@@ -1454,7 +1563,7 @@ test("A format action queued behind a tab selection keeps the tab it was enqueue
   const runCommand = (id, input) => OsTextEditorApp.prototype.runCommand.call(app, id, input);
   // the toolbar and the slash palette capture the tab when the action is enqueued
   const input = format => OsTextEditorApp.prototype._formatInput.call(app, format);
-  assert.deepEqual(input("bold"), { format: "bold", tabId: "first" });
+  assert.deepEqual(input("bold"), { format: "bold", tabId: "first", path: "/h/first.md" });
   const queuedFormat = input("h2");
   const selectOther = runCommand("text-editor.tab.select", { tabId: "second" });
   const formatFirst = runCommand("text-editor.format.toggle", queuedFormat);
@@ -1465,4 +1574,66 @@ test("A format action queued behind a tab selection keeps the tab it was enqueue
   assert.equal(fixture.engines.get("first").marks, 0, "and the refused action was not retargeted anywhere else");
   assert.equal(formatFirst instanceof Promise, true);
   assert.equal(await formatFirst, null, "the refused queued action reports failure to the caller");
+});
+
+test("every job has a host check and a live check, and the live scripts know it", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { JOBS } = await import("../../../../../scripts/test/text-editor-live-contract.mjs");
+  const plan = JSON.parse(await readFile(new URL("./qualification.json", import.meta.url), "utf8"));
+  const jobs = plan.operationInventory.jobs.map(job => job.id).sort(), of = kind => [...new Set(plan.qualification.checks.filter(check => check.kind === kind).flatMap(check => check.jobs))].sort();
+  assert.deepEqual(of("host"), jobs);
+  assert.deepEqual(of("live"), jobs);
+  const shared = plan.qualification.checks.find(check => check.id === "shared-tabs").jobs;
+  assert.deepEqual([...JOBS, ...shared.filter(job => !JOBS.includes(job))].sort(), jobs);
+  const script = await readFile(new URL("./live/everyday.live.mjs", import.meta.url), "utf8");
+  for (const job of plan.qualification.checks.find(check => check.id === "everyday").jobs) {
+    for (const way of ["person", "assistant", "failure"]) assert.ok(script.includes(`{ job: "${job}", way: "${way}" }`), `${job}: ${way}`);
+    assert.ok(script.includes(`"${job}"`) && script.includes('job: [...EVERYDAY_JOBS], way: "reopen"'), `${job}: reopen`);
+  }
+});
+
+test("a yes belongs to the document it was given for: closing, replacing and reloading after a change do nothing", async () => {
+  const fixture = build({ files: { "/home/u/exists.txt": "old content" } });
+  await untitledWithText(fixture, "first text");
+  const id = String(fixture.app.activeTabId), looked = documentOf(fixture);
+  assert.deepEqual([looked.tabId, documentOf(fixture).version], [id, looked.version], "looking at the state changes nothing");
+  // without saying which document, nothing is lost
+  await assert.rejects(run(fixture, "text-editor.document.save-as", { filePath: "/home/u/exists.txt", replace: true }), code("INVALID_COMMAND_INPUT"));
+  await assert.rejects(run(fixture, "text-editor.tab.close", { tabId: id, discardChanges: true }), code("INVALID_COMMAND_INPUT"));
+  // another tab came to the front while the question was open
+  await run(fixture, "text-editor.document.new");
+  const other = String(fixture.app.activeTabId);
+  await assert.rejects(run(fixture, "text-editor.document.save-as", { filePath: "/home/u/exists.txt", replace: true, document: looked }), code("STALE_TARGET"));
+  await assert.rejects(run(fixture, "text-editor.tab.close", { tabId: id, discardChanges: true, document: documentOf(fixture, other) }), code("STALE_TARGET"));
+  // the same document is in front, with newer text
+  await run(fixture, "text-editor.tab.select", { tabId: id });
+  await run(fixture, "text-editor.append-plain-text", { text: " and more" });
+  await assert.rejects(run(fixture, "text-editor.document.save-as", { filePath: "/home/u/exists.txt", replace: true, document: looked }), code("STALE_TARGET"));
+  await assert.rejects(run(fixture, "text-editor.tab.close", { tabId: id, discardChanges: true, document: looked }), code("STALE_TARGET"));
+  assert.equal(fixture.files["/home/u/exists.txt"], "old content");
+  assert.deepEqual(fixture.written, []);
+  assert.ok(state(fixture).tabs.some(tab => tab.id === id && tab.dirty));
+  assert.equal((await run(fixture, "text-editor.document.save-as", { filePath: "/home/u/exists.txt", replace: true, document: documentOf(fixture) })).verification.passed, true);
+  // the document has another file now: the old path is refused, the new one works
+  await assert.rejects(run(fixture, "text-editor.append-plain-text", { text: "x", path: "/home/u/before.txt" }), code("STALE_TARGET"));
+  assert.equal((await run(fixture, "text-editor.append-plain-text", { text: "x", path: "/home/u/exists.txt" })).verification.passed, true);
+});
+
+test("two windows: what one window's state says about a document is worth nothing in the other", async () => {
+  const one = build({ files: { "/home/u/exists.txt": "old content" } }), two = build({ files: { "/home/u/exists.txt": "old content" } });
+  await untitledWithText(one, "text of window one"); await untitledWithText(two, "text of window two");
+  one.app.currentTab.id = "doc-one"; one.app.activeTabId = "doc-one"; one.app._renderingTabId = "doc-one";
+  await assert.rejects(run(two, "text-editor.document.save-as", { filePath: "/home/u/exists.txt", replace: true, document: documentOf(one) }), code("STALE_TARGET"));
+  assert.equal(two.files["/home/u/exists.txt"], "old content");
+});
+
+test("turning Auto Save on says which files it saves now", async () => {
+  const fixture = build({ files: { "/home/u/a.txt": "a", "/home/u/b.txt": "b" } });
+  fixture.app._updateMenu = () => {};
+  await run(fixture, "text-editor.document.open", { path: "/home/u/a.txt" });
+  await run(fixture, "text-editor.document.open", { path: "/home/u/b.txt" });
+  await run(fixture, "text-editor.view.auto-save", { enabled: false });
+  await run(fixture, "text-editor.append-plain-text", { text: "x", path: "/home/u/b.txt" });
+  assert.deepEqual((await run(fixture, "text-editor.view.auto-save", { enabled: true })).result, { autoSave: true, savesNow: ["/home/u/b.txt"] });
+  await run(fixture, "text-editor.view.auto-save", { enabled: false });
 });

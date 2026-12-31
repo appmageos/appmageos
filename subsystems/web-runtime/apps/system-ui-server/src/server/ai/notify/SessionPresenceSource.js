@@ -7,8 +7,8 @@
 // one read on every new connection. Only a lock without a lock screen is looked at every
 // two seconds, because its end sends no signal. No bus (tests) leaves Presence active.
 //
-// IdleHint is set by whatever watches input idleness; the desktop shell's ext-idle-notify hookup
-// is a follow-up, so until then "idle" only follows logind.
+// IdleHint is set by swayidle when the screen turns off, or before suspending when it never does
+// (desktop/PowerPolicy.js). With both switched off nobody sets it, and only locking counts as away.
 
 import { screenLockMark } from "../../desktop/ScreenLockMark.js";
 import { holdBus } from "../../helpers/system-bus.js";
@@ -33,9 +33,10 @@ export class SessionPresenceSource {
    *           onLockUnit?: (unit: { state: string, mark: string }) => void,
    *           readMark?: () => Promise<string>, retryMs?: number, heldMs?: number }} options
    *   onLockUnit: each state of the lock screen's unit, with the lock's mark when none runs.
+   *   onLockLost: its state can't be read any more (lockKnown is false until the next onLockUnit).
    */
-  constructor({ presence, log = null, loadDbus = () => import("../../helpers/dbus.js").then((m) => m.default), userBusAddress = null, uid = process.getuid?.() ?? 0, onLockUnit = null, readMark = screenLockMark, retryMs = undefined, heldMs = HELD_MS } = {}) {
-    Object.assign(this, { onLockUnit, readMark, heldMs });
+  constructor({ presence, log = null, loadDbus = () => import("../../helpers/dbus.js").then((m) => m.default), userBusAddress = null, uid = process.getuid?.() ?? 0, onLockUnit = null, onLockLost = null, readMark = screenLockMark, retryMs = undefined, heldMs = HELD_MS } = {}) {
+    Object.assign(this, { onLockUnit, onLockLost, readMark, heldMs });
     this.timers = new Set();
     this.presence = presence;
     this.uid = uid;
@@ -64,7 +65,7 @@ export class SessionPresenceSource {
     let dbus;
     try { dbus = await this.loadDbus(); } catch (error) { this.log?.warn?.("SessionPresenceSource: no D-Bus", { error: error?.message }); return; }
     const [lockScreen, logind] = await Promise.all([
-      this.userBusAddress ? this._hold("lock screen", () => dbus.sessionBus({ busAddress: this.userBusAddress }), (bus) => this._watchLockUnit(dbus, bus)) : false,
+      this.userBusAddress ? this._hold("lock screen", () => dbus.sessionBus({ busAddress: this.userBusAddress }), (bus) => this._watchLockUnit(dbus, bus), () => this._lockLost()) : false,
       this._hold("logind", () => dbus.systemBus(), (bus) => this._watchLogind(dbus, bus)),
     ]);
     this.log?.info?.("SessionPresenceSource: watching", { lockScreen, logind, state: this.presence.state() });
@@ -85,9 +86,16 @@ export class SessionPresenceSource {
     this.started = false;
   }
 
+  /** The lock screen can't be seen any more: what was read last stays, but nobody may rely on "not locked". */
+  _lockLost() {
+    this.turn += 1; // nothing read before the loss is applied after it
+    this.lockKnown = false;
+    this.onLockLost?.();
+  }
+
   /** While a bus is lost the last known state stays; the next connection reads it again. */
-  _hold(what, open, watch) {
-    const held = holdBus(open, watch, { name: `presence: ${what}`, retryMs: this.retryMs });
+  _hold(what, open, watch, onLost = null) {
+    const held = holdBus(open, watch, { name: `presence: ${what}`, retryMs: this.retryMs, onLost });
     this.held.push(held);
     return held.ready;
   }

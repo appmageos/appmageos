@@ -1,4 +1,10 @@
+import { appName, appNameMark } from "@appmage/app-sdk/app-name";
 import { DesktopComponentBase, fileTypes, loadUntrustedRenderer, renderUntrusted } from "@appmage/app-sdk";
+import { fileReason } from "@appmage/app-sdk/tasks";
+import { PdfPreview } from "./PdfPreview.js";
+
+/** The answer of the file route as an error with a code that has a sentence. */
+const readError = status => Object.assign(new Error(`HTTP ${status}`), { code: { 403: "EACCES", 404: "ENOENT" }[status] || null });
 
 export class FilePreviewPanel extends DesktopComponentBase {
   /** A text preview shows at most this much of the file. */
@@ -626,7 +632,15 @@ export class FilePreviewPanel extends DesktopComponentBase {
     await super.initialize();
   }
 
+  pdfPreview() { return new PdfPreview({ appClient: this.appClient }); }
+
+  _leavePdf() {
+    this.pdf?.destroy();
+    this.pdf = null;
+  }
+
   clearPreview() {
+    this._leavePdf();
     if (this.activeBlobUrl) {
       URL.revokeObjectURL(this.activeBlobUrl);
       this.activeBlobUrl = null;
@@ -655,6 +669,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
     ]);
     if (this._currentPreviewItem !== item) return;
 
+    this._leavePdf();
     this.container.replaceChildren();
     if (this.activeBlobUrl) {
       URL.revokeObjectURL(this.activeBlobUrl);
@@ -675,7 +690,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
     if (item.isDir) iconClass = "bi-folder-fill";
     else iconClass = fileTypes.fileType(item.name).icon;
     const fileIcon = this.el("i", `bi ${iconClass} ofm-preview-toolbar-icon`);
-    const title = this.el("span", "ofm-preview-toolbar-title", item.name);
+    const title = this.el("span", "ofm-preview-toolbar-title", { name: item.name });
     title.title = item.name;
     toolbarLeft.append(fileIcon, title);
 
@@ -765,7 +780,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
       });
     } else if (isArchive) {
       primaryBtn = this.button("ofm-preview-action-btn", '<i class="bi bi-file-zip-fill"></i> ' + this.t("Extract Here"), () => {
-        this.rpc("FileManagerRpc.extractArchive", { archivePath: item.path, targetPath: this.app.currentPath }).catch(() => {});
+        void this.app.browser.archiveTask("extract", { archivePath: item.path, targetDirectory: this.app.currentPath });
       });
     } else {
       primaryBtn = this.button("ofm-preview-action-btn", '<i class="bi bi-box-arrow-up-right"></i> ' + this.t("Open File"), () => {
@@ -786,7 +801,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
 
         if (associations && Array.isArray(associations.apps)) {
           associations.apps.forEach(app => {
-            const appItem = this.button("ofm-preview-dropdown-item", `<i class="bi bi-app-indicator"></i> ${this.escapeHtml(app.name)}`, () => {
+            const appItem = this.button("ofm-preview-dropdown-item", `<i class="bi bi-app-indicator"></i> <span ${appNameMark(app)}>${this.escapeHtml(appName(app, (text) => this.t(text)))}</span>`, () => {
               this.rpc("DesktopAppRegistryRpc.launchApp", { id: app.id, filePath: item.path }).catch(() => {});
               menu.hidden = true;
             });
@@ -872,7 +887,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
           } catch (err) {
             LOG(`  [HTML source] ERROR: ${err.message}`);
             content.replaceChildren();
-            content.appendChild(this.el("span", "ofm-preview-text", this.t("Error: ") + err.message));
+            this.renderProblem(content, err);
           }
         };
 
@@ -927,13 +942,8 @@ export class FilePreviewPanel extends DesktopComponentBase {
         } else if (isVideo) {
           this.renderVideoPlayer(content, streamUrl, item.name);
         } else {
-          // PDFs rendered directly via iframe (served as a sandboxed download type, never as script-capable markup)
-          LOG(`  rendering PDF in iframe`);
-          const iframe = this.el("iframe", "ofm-preview-iframe");
-          iframe.src = streamUrl;
-          iframe.addEventListener("load", () => LOG(`  [${isPdf?"PDF":"SVG"}] iframe loaded OK`));
-          iframe.addEventListener("error", (e) => LOG(`  [${isPdf?"PDF":"SVG"}] iframe error: ${e}`));
-          content.appendChild(iframe);
+          this.pdf = this.pdfPreview(); // its pages as pictures: nothing in the file runs (usage: S2)
+          await this.pdf.show(content, streamUrl);
         }
       } else if (isArchive || item.isDir) {
         LOG(`  rendering ${item.isDir ? "directory" : "archive"} tree`);
@@ -944,17 +954,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
       }
     } catch (err) {
       LOG(`  ❌ UNCAUGHT ERROR in previewFile: ${err.message}\n${err.stack}`);
-      content.replaceChildren();
-      const errWrap = this.el("div", "ofm-fallback-preview");
-      const icon = this.el("i", "bi bi-exclamation-triangle-fill ofm-fallback-icon");
-      icon.style.color = "var(--os-warning, #f59e0b)";
-      const errMsg = this.el("span", "", `${this.t("Error loading preview")}: ${err.message}`);
-      const retryBtn = this.button("ofm-preview-action-btn", '<i class="bi bi-arrow-clockwise"></i> ' + this.t("Retry"), () => {
-        this.previewFile(item);
-      });
-      retryBtn.style.marginBlockStart = "12px";
-      errWrap.append(icon, errMsg, retryBtn);
-      content.appendChild(errWrap);
+      this.renderProblem(content, err, () => this.previewFile(item));
     }
 
     if (metadata) {
@@ -979,8 +979,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
       this.log.info("readTextFileSecurely: fetching a file");
       const resp = await fetch(url);
       if (!resp.ok) {
-        const body = await resp.text().catch(() => resp.statusText);
-        throw new Error(`HTTP ${resp.status}: ${body}`);
+        throw readError(resp.status);
       }
       const text = await resp.text();
       this.log.info(`readTextFileSecurely: got ${text.length} chars in ${(performance.now()-t0).toFixed(1)}ms`);
@@ -1001,7 +1000,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
   async readTextHead(filePath, maxBytes) {
     const url = `/api/files/stream?path=${encodeURIComponent(filePath)}`;
     const resp = await fetch(url, { headers: { Range: `bytes=0-${maxBytes - 1}` } });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    if (!resp.ok) throw readError(resp.status);
     const total = Number(resp.headers.get("content-range")?.split("/")[1]) || Number(resp.headers.get("content-length")) || 0;
     const chunks = [];
     let size = 0;
@@ -1174,7 +1173,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
     img.src = streamUrl;
     img.setAttribute("alt", name || "Preview");
     img.addEventListener("load", () => this.log.info(`renderImageViewer: image loaded OK`));
-    img.addEventListener("error", (e) => this.log.error(`renderImageViewer: image failed to load`, e));
+    img.addEventListener("error", (e) => { this.log.warn("A picture could not be shown", { type: e?.type }); this.renderProblem(host); });
     
     const toolbar = this.el("div", "ofm-image-toolbar");
     
@@ -1208,7 +1207,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
 
     const wrap = this.el("div", "ofm-audio-wrap");
     const bigIcon = this.el("i", "bi bi-music-note-beamed ofm-audio-icon-large");
-    const nameLbl = this.el("span", "ofm-audio-name", item?.name || "");
+    const nameLbl = this.el("span", "ofm-audio-name", { name: item?.name || "" });
     wrap.append(bigIcon, nameLbl);
     host.appendChild(wrap);
 
@@ -1250,7 +1249,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
     });
     seekBar.addEventListener("input", () => { audio.currentTime = Number(seekBar.value); });
     volBar.addEventListener("input",  () => { audio.volume = Number(volBar.value); });
-    audio.addEventListener("error", () => this.log.error("audio error", audio.error));
+    audio.addEventListener("error", () => { this.log.warn("A sound could not be played", { code: audio.error?.code }); this.renderProblem(host); });
   }
 
   // HTML5 video player — custom styled
@@ -1304,7 +1303,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
       if (document.fullscreenElement) document.exitFullscreen();
       else video.requestFullscreen?.();
     });
-    video.addEventListener("error", () => this.log.error("video error", video.error));
+    video.addEventListener("error", () => { this.log.warn("A video could not be played", { code: video.error?.code }); this.renderProblem(host); });
   }
 
   // Renders ZIP contents or Directory contents inside preview
@@ -1329,6 +1328,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
         files = result?.files || [];
       } catch (archiveErr) {
         this.log.warn(`listDirectory for archive/directory failed: ${archiveErr.message}`);
+        if (item.isDir) { this.renderProblem(listWrap, archiveErr); return; }
         listWrap.replaceChildren();
         const fallback = this.el("div", "ofm-fallback-preview");
         fallback.append(
@@ -1356,7 +1356,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
         const row = this.el("div", "ofm-archive-item");
         const type = fileTypes.fileType(f.name || "");
         const iconClass = f.isDir ? "bi-folder-fill ofm-icon-dir" : `${type.icon} ${type.colorClass}`;
-        row.append(this.el("i", `bi ${iconClass}`), this.el("span", "", f.name));
+        row.append(this.el("i", `bi ${iconClass}`), this.el("span", "", { name: f.name }));
         if (f.size !== undefined) {
           const sz = this.el("span", "");
           sz.style.cssText = "margin-inline-start:auto;color:var(--fm-text-muted);font-size:calc(var(--os-text-base) * 0.714)";
@@ -1366,13 +1366,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
         listWrap.appendChild(row);
       }
     } catch (err) {
-      listWrap.replaceChildren();
-      const errEl = this.el("div", "ofm-fallback-preview");
-      errEl.append(
-        this.el("i", "bi bi-exclamation-triangle-fill ofm-fallback-icon"),
-        this.el("span", "", this.t("Failed to read contents: ") + err.message)
-      );
-      listWrap.appendChild(errEl);
+      this.renderProblem(listWrap, err);
     }
   }
 
@@ -1412,7 +1406,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
     const rendered = this.el("div", "ofm-md-body");
     const draw = () => { rendered.innerHTML = renderUntrusted(mdBody, { t: (key, values) => this.t(key, values) }); };
     draw(); // plain text until the renderer is loaded
-    if (!window.marked) loadUntrustedRenderer().then(draw, (error) => this.log.warn("Markdown renderer not loaded", { error: error?.message }));
+    if (!window.marked?.Marked) loadUntrustedRenderer().then(draw, (error) => this.log.warn("Markdown renderer not loaded", { error: error?.message }));
     host.appendChild(rendered);
   }
 
@@ -1426,7 +1420,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
     let html;
     try { html = await this.readTextFileSecurely(item.path); }
     catch (err) {
-      content.replaceChildren(this.el("span", "ofm-preview-text", this.t("Error: ") + err.message));
+      this.renderProblem(content, err);
       return null;
     }
     const iframe = this.el("iframe", "ofm-preview-iframe");
@@ -1450,6 +1444,18 @@ export class FilePreviewPanel extends DesktopComponentBase {
     
     fallback.append(icon, msg, size);
     host.appendChild(fallback);
+  }
+
+  /** The preview did not work: a sentence, with the reason when it is known, never the raw error. */
+  renderProblem(host, error = null, retry = null) {
+    const wrap = this.el("div", "ofm-fallback-preview"), icon = this.el("i", "bi bi-exclamation-triangle-fill ofm-fallback-icon");
+    icon.style.color = "var(--os-warning, #f59e0b)";
+    const text = this.el("span", "", this.t("Error loading preview"));
+    text.setAttribute("role", "alert");
+    wrap.append(icon, text);
+    if (typeof error?.code === "string") wrap.append(this.el("span", "", this.t("The reason: {reason}.", { reason: fileReason((key, params) => this.t(key, params), error.code) })));
+    if (retry) wrap.append(this.button("ofm-preview-action-btn", '<i class="bi bi-arrow-clockwise"></i> ' + this.t("Retry"), retry));
+    host.replaceChildren(wrap);
   }
 
   renderSizeGateWarning(host, item) {
@@ -1482,6 +1488,7 @@ export class FilePreviewPanel extends DesktopComponentBase {
     if (this._escapeListener) {
       window.removeEventListener("keydown", this._escapeListener);
     }
+    this._leavePdf();
     if (this.activeBlobUrl) {
       URL.revokeObjectURL(this.activeBlobUrl);
     }

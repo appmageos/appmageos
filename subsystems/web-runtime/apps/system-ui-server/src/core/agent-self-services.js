@@ -16,10 +16,18 @@ const AGENT_CALLABLE = new Set(["AiAgentRpc.getBackgroundModel", "AiAgentRpc.set
   "AiAgentRpc.getNotifySettings", "AiAgentRpc.setNotifySettings",
   // How the Assistant addresses the person ("call me Kay", "don't use my name"); grants nothing.
   "AiAgentRpc.getAddressAs", "AiAgentRpc.setAddressAs",
+  // How the desktop avatar looks: fixed keys (ai/AvatarLook.js), none of which grants, answers or instructs anything.
+  "AiAgentRpc.getAvatarLook", "AiAgentRpc.setAvatarLook",
   // The model choices and the model this conversation runs on, and switching it when
   // the person asks ("use the faster model for this chat", "think harder"). Only the conversation
   // making the call: CURRENT_THREAD_ONLY below puts its id in, whatever id the agent passed.
-  "AiAgentRpc.listModelChoices", "AiAgentRpc.getThreadModelOptions", "AiAgentRpc.setThreadModel"]);
+  "AiAgentRpc.listModelChoices", "AiAgentRpc.getThreadModelOptions", "AiAgentRpc.setThreadModel",
+  // The person's permission profiles. Each asks them on a card in the Assistant's window, which says what will no longer be
+  // asked (asksPerson with `own`, core/asks-person.js); listing them asks nothing.
+  "AiAgentRpc.listPermissionProfiles", "AiAgentRpc.savePermissionProfile", "AiAgentRpc.duplicatePermissionProfile",
+  "AiAgentRpc.deletePermissionProfile", "AiAgentRpc.setDefaultPermissionProfile", "AiAgentRpc.setOwnReview",
+  // The profile and the mode of a conversation: the same card.
+  "AiAgentRpc.getThreadPermissionState", "AiAgentRpc.setThreadPermissionProfile", "AiAgentRpc.setThreadRunMode"]);
 
 /**
  * Methods an agent may call only on the conversation making the call. The tool layer

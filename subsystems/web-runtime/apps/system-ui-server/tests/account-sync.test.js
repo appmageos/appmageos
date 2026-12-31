@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { SyncEngine, emptyMirror } from "../src/server/sync/SyncEngine.js";
 import { newSyncKey, encryptRecord, decryptRecord, syncCodeOf, keyFromSyncCode, keyIdOf } from "../src/server/sync/SyncCrypto.js";
-import AccountSyncService from "../src/server/services/AccountSyncService.js";
+import AccountSyncService, { expiredVisits } from "../src/server/services/AccountSyncService.js";
 import { memoryStore } from "../src/server/creations/PublisherKeys.js";
 
 function fakePortal() {
@@ -58,6 +58,9 @@ test("the sync code carries the key and catches typos", () => {
   assert.throws(() => keyFromSyncCode("not a code"), (e) => e.code === "SYNC_CODE_INVALID");
 });
 
+/** The rule of a list that may miss records: only these were deleted. */
+const held = (...ids) => ({ deletions: ids.map((id) => ({ id, at: Date.now() })) });
+
 test("a bookmark added on one computer reaches the other; a delete follows; nothing waits after", async () => {
   const portal = fakePortal();
   const key = newSyncKey();
@@ -66,25 +69,25 @@ test("a bookmark added on one computer reaches the other; a delete follows; noth
   let vmMirror = emptyMirror();
   let aspenMirror = emptyMirror();
 
-  ({ mirror: vmMirror } = await vm.sync("bookmarks", vmMirror, [bm("b1", "https://a.example/")]));
-  let r = await aspen.sync("bookmarks", aspenMirror, []);
+  ({ mirror: vmMirror } = await vm.sync("bookmarks", vmMirror, [bm("b1", "https://a.example/")], held()));
+  let r = await aspen.sync("bookmarks", aspenMirror, [], held());
   aspenMirror = r.mirror;
   assert.deepEqual(r.items.map((i) => i.data.url), ["https://a.example/"]);
   assert.equal(r.pushed, 0, "an empty computer joining must not delete what's synced");
 
-  r = await aspen.sync("bookmarks", aspenMirror, [bm("b1", "https://a.example/"), bm("b2", "https://b.example/")]);
+  r = await aspen.sync("bookmarks", aspenMirror, [bm("b1", "https://a.example/"), bm("b2", "https://b.example/")], held());
   aspenMirror = r.mirror;
-  r = await vm.sync("bookmarks", vmMirror, [bm("b1", "https://a.example/")]);
+  r = await vm.sync("bookmarks", vmMirror, [bm("b1", "https://a.example/")], held());
   vmMirror = r.mirror;
   assert.deepEqual(r.items.map((i) => i.id).sort(), ["b1", "b2"]);
 
   // Delete on the VM: a test laptop drops it too.
-  ({ mirror: vmMirror } = await vm.sync("bookmarks", vmMirror, [bm("b2", "https://b.example/")]));
-  r = await aspen.sync("bookmarks", aspenMirror, [bm("b1", "https://a.example/"), bm("b2", "https://b.example/")]);
+  ({ mirror: vmMirror } = await vm.sync("bookmarks", vmMirror, [bm("b2", "https://b.example/")], held("b1")));
+  r = await aspen.sync("bookmarks", aspenMirror, [bm("b1", "https://a.example/"), bm("b2", "https://b.example/")], held());
   aspenMirror = r.mirror;
   assert.deepEqual(r.items.map((i) => i.id), ["b2"]);
   // Both settled: nothing left to send.
-  assert.equal((await aspen.sync("bookmarks", aspenMirror, [bm("b2", "https://b.example/")])).pushed, 0);
+  assert.equal((await aspen.sync("bookmarks", aspenMirror, [bm("b2", "https://b.example/")], held())).pushed, 0);
   for (const row of portal.rows.values()) assert.ok(row.deleted || !String(row.payload).includes("example"));
 });
 
@@ -94,11 +97,11 @@ test("when one record changed on both computers, the newest edit wins on both", 
   let t = 1000;
   const vm = new SyncEngine({ portal, key, device: "vm", now: () => t });
   const aspen = new SyncEngine({ portal, key, device: "aspen", now: () => t });
-  let vmM = (await vm.sync("bookmarks", emptyMirror(), [bm("b1", "https://a.example/", "Old")])).mirror;
-  let aspenM = (await aspen.sync("bookmarks", emptyMirror(), [])).mirror;
+  let vmM = (await vm.sync("bookmarks", emptyMirror(), [bm("b1", "https://a.example/", "Old")], held())).mirror;
+  let aspenM = (await aspen.sync("bookmarks", emptyMirror(), [], held())).mirror;
   // Offline edits: VM at t=2000, test laptop later at t=3000; the VM syncs first.
-  t = 2000; vm.noteLocal(vmM, [bm("b1", "https://a.example/", "VM title")]);
-  t = 3000; aspen.noteLocal(aspenM, [bm("b1", "https://a.example/", "Aspen title")]);
+  t = 2000; vm.noteHeld(vmM, [bm("b1", "https://a.example/", "VM title")], []);
+  t = 3000; aspen.noteHeld(aspenM, [bm("b1", "https://a.example/", "Aspen title")], []);
   vmM = (await vm.sync("bookmarks", vmM, null)).mirror;
   const a = await aspen.sync("bookmarks", aspenM, null);
   aspenM = a.mirror;
@@ -112,22 +115,79 @@ test("what a pull brought in before the app saw it is not read as the app deleti
   const key = newSyncKey();
   const vm = new SyncEngine({ portal, key, device: "vm" });
   const aspen = new SyncEngine({ portal, key, device: "aspen" });
-  let vmM = (await vm.sync("bookmarks", emptyMirror(), [bm("b1", "https://a.example/"), bm("b3", "https://c.example/", "Old")])).mirror;
-  let aspenM = (await aspen.sync("bookmarks", emptyMirror(), [])).mirror;
+  let vmM = (await vm.sync("bookmarks", emptyMirror(), [bm("b1", "https://a.example/"), bm("b3", "https://c.example/", "Old")], held())).mirror;
+  let aspenM = (await aspen.sync("bookmarks", emptyMirror(), [], held())).mirror;
   // A test laptop adds b2, deletes b1 and renames b3.
-  aspenM = (await aspen.sync("bookmarks", aspenM, [bm("b2", "https://b.example/"), bm("b3", "https://c.example/", "New")])).mirror;
+  aspenM = (await aspen.sync("bookmarks", aspenM, [bm("b2", "https://b.example/"), bm("b3", "https://c.example/", "New")], held("b1"))).mirror;
   // The VM's background "sync now" pulls all that without the Browser (local = null)...
   vmM = (await vm.sync("bookmarks", vmM, null)).mirror;
   // ...then the Browser, still holding its old list, reconciles.
-  const r = await vm.sync("bookmarks", vmM, [bm("b1", "https://a.example/"), bm("b3", "https://c.example/", "Old")]);
+  const r = await vm.sync("bookmarks", vmM, [bm("b1", "https://a.example/"), bm("b3", "https://c.example/", "Old")], held());
   assert.deepEqual(r.items.map((i) => [i.id, i.data.title]).sort(), [["b2", "https://b.example/"], ["b3", "New"]]);
   assert.equal(r.pushed, 0, "nothing the Browser hadn't seen is sent back as its own change");
-  const onAspen = await aspen.sync("bookmarks", aspenM, [bm("b2", "https://b.example/"), bm("b3", "https://c.example/", "New")]);
+  const onAspen = await aspen.sync("bookmarks", aspenM, [bm("b2", "https://b.example/"), bm("b3", "https://c.example/", "New")], held());
   assert.deepEqual(onAspen.items.map((i) => i.id).sort(), ["b2", "b3"]);
   // Once delivered, a real delete here does go out.
-  const after = await vm.sync("bookmarks", r.mirror, [bm("b3", "https://c.example/", "New")]);
+  const after = await vm.sync("bookmarks", r.mirror, [bm("b3", "https://c.example/", "New")], held("b2"));
   assert.equal(after.pushed, 1);
 });
+
+test("a list that misses records deletes nothing: storage full, a restart, a second window with an older list", async () => {
+  const portal = fakePortal(), key = newSyncKey();
+  const here = new SyncEngine({ portal, key, device: "here" }), other = new SyncEngine({ portal, key, device: "other" });
+  const all = Array.from({ length: 30 }, (_, i) => bm(`b${i}`, `https://s${i}.example/`));
+  let mine = (await here.sync("bookmarks", emptyMirror(), all.slice(0, 2), held())).mirror;
+  let theirs = (await other.sync("bookmarks", emptyMirror(), all, held())).mirror;
+  // Everything arrives here, and nothing of it can be stored: the old list is handed over again, also after a restart.
+  for (let i = 0; i < 3; i += 1) {
+    const r = await here.sync("bookmarks", mine, all.slice(0, 2), held());
+    mine = JSON.parse(JSON.stringify(r.mirror));
+    assert.deepEqual([r.items.length, r.pushed, r.deleted], [30, 0, []]);
+  }
+  const r = await other.sync("bookmarks", theirs, all, held());
+  theirs = r.mirror;
+  assert.equal(r.items.length, 30, "all are there on the other computer");
+  // An edit that could not be stored here is not sent back as if it were changed here.
+  theirs = (await other.sync("bookmarks", theirs, [bm("b0", "https://s0.example/", "New name"), ...all.slice(1)], held())).mirror;
+  for (let i = 0; i < 2; i += 1) {
+    const again = await here.sync("bookmarks", mine, all.slice(0, 2), held());
+    mine = again.mirror;
+    assert.equal(again.items.find((item) => item.id === "b0").data.title, "New name");
+  }
+  // What the person deletes goes, on both, and an old copy does not bring it back.
+  const gone = await here.sync("bookmarks", mine, all.slice(1, 2), held("b0"));
+  assert.equal(gone.pushed, 1);
+  for (let i = 0; i < 2; i += 1) {
+    const after = await other.sync("bookmarks", theirs, [bm("b0", "https://s0.example/", "New name"), ...all.slice(1)], held());
+    theirs = after.mirror;
+    assert.deepEqual([after.items.length, after.deleted], [29, ["b0"]]);
+  }
+});
+
+test("an app must name what was deleted", async () => {
+  const engine = new SyncEngine({ portal: fakePortal(), key: newSyncKey(), device: "here" });
+  await assert.rejects(engine.sync("bookmarks", emptyMirror(), []), /a missing record says nothing/u);
+});
+
+test("history: a shorter list deletes nothing; a page or a time that is deleted goes; what is too old leaves the account", () => withHomes(async (home) => {
+  const svc = await service({ home: path.join(home, "a") });
+  await svc.setSync({ on: true, kinds: { history: true } });
+  const now = Date.now(), visit = (id, at) => ({ id, data: { url: `https://${id}.example/`, title: id, visitCount: 1, lastVisitTime: at } });
+  const all = [visit("h1", now - 1000), visit("h2", now - 5000), visit("h3", now - 9_000_000), visit("h4", now - 9_500_000)];
+  const names = async (...args) => (await svc.reconcile("history", ...args)).items.map((item) => item.id).sort();
+  assert.deepEqual(await names(all), ["h1", "h2", "h3", "h4"]);
+  assert.deepEqual(await names(all.slice(0, 1)), ["h1", "h2", "h3", "h4"], "the storage was full, the oldest visits went here");
+  assert.deepEqual(await names(all.slice(0, 3), { deleted: [{ id: "h4", at: now }] }), ["h1", "h2", "h3"]);
+  assert.deepEqual(await names([], { cleared: [{ from: now - 3_600_000, at: now }] }), ["h3"]);
+  assert.deepEqual(await names([visit("h1", now - 1000)]), ["h3"], "an old copy brings nothing back");
+  assert.deepEqual(await names([visit("h1", now + 1)]), ["h1", "h3"], "a new visit does");
+  // Deleted, or the history cleared, and visited again before the account heard of it.
+  assert.deepEqual(await names([visit("h1", now + 3)], { deleted: [{ id: "h1", at: now + 2 }] }), ["h1", "h3"]);
+  assert.deepEqual(await names([visit("h1", now + 5)], { cleared: [{ from: 0, at: now + 4 }] }), ["h1"]);
+  assert.deepEqual(await names([visit("h1", now + 5)]), ["h1"], "and it stays");
+  const records = Object.fromEntries(Array.from({ length: 1002 }, (_, i) => [`v${i}`, { data: { lastVisitTime: now - i } }]));
+  assert.deepEqual(expiredVisits({ ...records, old: { data: { lastVisitTime: now - 91 * 86_400_000 } } }, now), ["v1000", "v1001", "old"]);
+}));
 
 test("tabs: each computer writes only its own record and sees the others'", async () => {
   const portal = fakePortal();
@@ -438,6 +498,42 @@ test("turning open tabs (or sync) off removes this computer's tabs from the othe
   assert.equal(portal.rows.get(`tabs/${id}`).deleted, false);
   await first.setSync({ kinds: { tabs: false } });
   assert.equal(portal.rows.get(`tabs/${id}`).deleted, true);
+}));
+
+test("a synced value that does not work here stays as it was, isn't sent back, and the other groups still arrive", () => withHomes(async (home) => {
+  const portal = fakePortal();
+  const a = fakeSettings(DEFAULTS());
+  const first = await service({ portal, home: path.join(home, "a"), settings: a });
+  await first.setSync({ on: true });
+  const b = fakeSettings(DEFAULTS());
+  const second = await service({ portal, home: path.join(home, "b"), settings: b });
+  // The steps the real settings access takes, over a store that refuses two groups: one with the earlier value back, one kept.
+  const notApplied = (saved) => Object.assign(new Error("x"), { code: "SETTINGS_NOT_APPLIED", details: { saved } });
+  const apply = (group, changes) => second.applySettingChanges({
+    getSettings: async (name) => b.groups[name],
+    setAppearanceTheme: async (mode) => { b.groups.appearance = { ...b.groups.appearance, theme: mode }; throw notApplied(true); },
+    saveSettings: async (name, next) => { if (name === "keyboard") throw notApplied(false); b.groups[name] = next; },
+  }, group, changes);
+  b.apply = apply;
+  await second.useSyncCode((await first.syncCode()).code);
+  await second.setSync({ on: true });
+  Object.assign(a.groups, { appearance: { ...a.groups.appearance, theme: "light" }, keyboard: { launcher: "<super> KEY_X" }, accessibility: { cursorSize: "large" } });
+  await first.syncSettings();
+  await second.syncSettings();
+  assert.deepEqual([b.groups.keyboard.launcher, b.groups.accessibility.cursorSize, b.groups.appearance.theme], ["<super> KEY_R", "large", "light"]);
+  await second.syncSettings();
+  await first.syncSettings();
+  assert.equal(a.groups.keyboard.launcher, "<super> KEY_X", "the other computer keeps its keys");
+
+  // The same for one that failed after its save had answered.
+  a.groups.accessibility = { cursorSize: "huge" };
+  await first.syncSettings();
+  await second.syncSettings();
+  b.groups.accessibility = { cursorSize: "large" };
+  second.settingsSaved("accessibility", "sync", { undone: { keys: ["cursorSize"], value: { cursorSize: "large" } } });
+  await second.syncSettings();
+  await first.syncSettings();
+  assert.equal(a.groups.accessibility.cursorSize, "huge");
 }));
 
 test("a desktop style not installed here stays as it is, and isn't sent back over the other computer's", () => withHomes(async (home) => {

@@ -1,36 +1,43 @@
 // The clipboard and its history, for the Assistant and apps (ClipboardService).
+import { forAnApp } from "../permissions/ApprovedPlaces.js";
 import { handedOn } from "../helpers/open-places.js";
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const id = z.string().regex(/^\d+$/u, "a history id from ClipboardRpc.history").max(20);
 
 export default class ClipboardRpc extends BaseRpc {
+  // Every app copies and pastes; who may call a method is its `permission`.
+  static agentScope = "global";
+
   async service() {
     return this.appServer.getService("ClipboardService");
   }
 
   @rpcMethod({ permission: "clipboard.read", risk: "read", everyday: true,
-    description: "What is on the clipboard now: its text (up to 20,000 characters), a copied picture saved as a file (path), or copied files (paths). A password manager's secret is never read (CLIPBOARD_SECRET).",
+    description: "What is on the clipboard now: its text (up to 20,000 characters), a copied picture saved as a file (path), or copied files (paths; cut: true when they are to be moved). filesOnly: true gives only copied files, up to 5000, and never saves a picture. A password manager's secret is never read (CLIPBOARD_SECRET).",
     intents: ["what's on my clipboard", "what is on the clipboard right now", "the last thing I copied", "read the clipboard", "paste what I copied", "use what I copied", "what did I just copy"],
-    schema: z.object({}).optional()
+    schema: z.object({ filesOnly: z.boolean().optional() }).optional()
   })
-  async read() {
-    return (await this.service()).read();
+  async read({ filesOnly = false } = {}) {
+    return (await this.service()).read({ filesOnly });
   }
 
-  @rpcMethod({ returns: "own", destinations: { text: "none", html: "none" }, paths: { imagePath: "read", "filePaths[]": "read-tree" }, permission: "clipboard.write", risk: "local-write", everyday: true, verifies: true,
-    description: "Copy something to the clipboard, ready to paste anywhere: text, html (rich text), imagePath (a picture file, pasted as the picture) or filePaths (files, pasted in Files or into an upload box); secret: true marks text as a password so clipboard history never keeps it. Any text the person gives is copied exactly as given, real or made up (an address, a quote, a code). Only when they ask to copy: \"give me / what's her number\" is answered by saying it. Reads it back to confirm.",
+  @rpcMethod({ returns: "own", destinations: { text: "none", html: "none" }, paths: { imagePath: "read", "filePaths[]": "read-tree, write-tree if cut" }, permission: "clipboard.write", risk: "local-write", everyday: true, verifies: true,
+    description: "Copy something to the clipboard, ready to paste anywhere: text, html (rich text), imagePath (a picture file, pasted as the picture) or filePaths (files, pasted in Files, a mail, another program or an upload box; cut: true moves them there instead); secret: true marks text as a password so clipboard history never keeps it. Any text the person gives is copied exactly as given, real or made up (an address, a quote, a code). Only when they ask to copy: \"give me / what's her number\" is answered by saying it. Reads it back to confirm.",
     intents: ["copy this to the clipboard", "copy that", "put it on my clipboard", "copy the picture", "copy the file so I can paste it", "copy the link", "copy the number", "copy this text", "copy the address", "can you copy this for me", "copy these words", "copy the email address from the file", "copy her phone number from the note"],
     example: { text: "Meeting moved to 3 pm" },
     schema: z.object({
       text: z.string().max(1000000).optional(),
       html: z.string().max(1000000).optional(),
       imagePath: z.string().max(4096).optional(),
-      filePaths: z.array(z.string().max(4096)).max(100).optional(),
+      filePaths: z.array(z.string().max(4096)).max(5000).optional(),
+      cut: z.boolean().optional(),
       secret: z.boolean().optional()
     }).refine((a) => [a.text, a.html, a.imagePath, a.filePaths].some((v) => v !== undefined), "Give text, html, imagePath or filePaths.")
   })
   async write(params) {
+    // The app was allowed to read these files; pasting cut files would remove them from their place.
+    if (params.cut && forAnApp()) return { ok: false, code: "CUT_NOT_ALLOWED", error: "An installed app can copy files, not cut them." };
     const filePaths = params.filePaths && await Promise.all(params.filePaths.map(handedOn));
     return (await this.service()).write({ ...params, ...(filePaths ? { filePaths } : {}) });
   }

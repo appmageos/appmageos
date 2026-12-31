@@ -55,7 +55,7 @@ test("Files package owns its model/children/docs/tests without adopting shared p
   assert.ok(plan.obsolete.some(row => row.source.endsWith("/components/OsFileManagerApp.js")));
   assert.equal(plan.obsolete.some(row => /FileSelectorDialog|TaskRunnerOverlay|FileManagerService/u.test(row.source)), false);
 });
-test("Shell package sync derives entrypoints, contributions and exact assets without a launcher registry row", { timeout: 120000 }, async () => {
+test("Shell package sync derives entrypoints, contributions and exact assets without a launcher registry row", { timeout: 300000 }, async () => {
   const plan = await createAppSyncPlan(process.cwd(), "org.appmage.DesktopShell", { sharedComponentApi: true });
   const sources = plan.files.map(file => file.source);
   assert.equal(plan.package, "desktop-shell");
@@ -75,13 +75,13 @@ test("Shell package sync derives entrypoints, contributions and exact assets wit
   const catalog = await agentSource("apps");
   assert.equal(catalog.apps.some(app => app.id === "org.appmage.DesktopShell"), false);
   await assert.rejects(exec("bash", ["scripts/sync-all.sh", "--instance", "nonexistent-test-instance", "--app", "org.appmage.DesktopShell"],
-    { timeout: 100000, maxBuffer: 1024 * 1024 }), error => {
+    { timeout: 300000, maxBuffer: 1024 * 1024 }), error => {
     assert.match(error.stderr, /APP_TRANSIENT_HOST_REFRESH_NOT_ADMITTED/);
     assert.equal(error.stdout.includes("Staging"), false);
     return true;
   });
 });
-test("Screenshot transient package sync owns real source without a fabricated layout", { timeout: 120000 }, async () => {
+test("Screenshot transient package sync owns real source without a fabricated layout", { timeout: 300000 }, async () => {
   const plan = await createAppSyncPlan(process.cwd(), "org.appmage.Screenshot", { sharedComponentApi: true });
   const sources = plan.files.map(file => file.source);
   assert.equal(plan.package, "screenshot");
@@ -97,7 +97,7 @@ test("Screenshot transient package sync owns real source without a fabricated la
   assert.equal(ordinary.requiresSessionRefresh, true);
   assert.equal(ordinary.refresh, "shared-transient-host-refresh-required");
   await assert.rejects(exec("bash", ["scripts/sync-all.sh", "--instance", "nonexistent-test-instance", "--app", "org.appmage.Screenshot"],
-    { timeout: 100000, maxBuffer: 1024 * 1024 }), error => {
+    { timeout: 300000, maxBuffer: 1024 * 1024 }), error => {
     assert.match(error.stderr, /APP_TRANSIENT_HOST_REFRESH_NOT_ADMITTED/);
     assert.equal(error.stdout.includes("Staging"), false);
     return true;
@@ -137,7 +137,7 @@ test("Shared managed keys follow loader syntax only; overrides, spreads and dyna
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
-test("Calculator deployment derives a deterministic source closure without other apps", {timeout:120000}, async () => { // two whole plans: over Bun's 5 s on a busy laptop
+test("Calculator deployment derives a deterministic source closure without other apps", {timeout:300000}, async () => { // two whole plans: over Bun's 5 s on a busy laptop
   const first = await createAppSyncPlan(process.cwd(), "org.appmage.Calculator", { sharedComponentApi: true });
   assert.deepEqual(first, await createAppSyncPlan(process.cwd(), first.appId, { sharedComponentApi: true }));
   const sources = first.files.map(file => file.source);

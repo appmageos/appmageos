@@ -18,11 +18,19 @@ sources = [
   'src/input/touchpad-gestures.cpp',
   'src/outputs/mirror-shape.cpp',
   'src/outputs/window-return.cpp',
+  'src/outputs/window-size.cpp',
+  'src/keyboard/keyboard-layouts.cpp',
+  'src/outputs/move-window.cpp',
+  'src/outputs/arrangement-test.cpp',
+  'src/outputs/picture-support.cpp',
+  'src/outputs/workspace-mode.cpp',
+  'src/outputs/workspace-protocol.cpp',
+  'src/outputs/zone-drag.cpp',
 ]
 
 shared_module('appmage-remote', sources,
   cpp_args: '-DAPPMAGE_SHELL_PATH="' + get_option('shell_path') + '"',
-  dependencies: wayfire,
+  dependencies: [wayfire, dependency('libdrm')],
   install: true,
   install_dir: wayfire.get_variable(pkgconfig: 'plugindir'))
 

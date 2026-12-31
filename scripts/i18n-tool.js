@@ -24,6 +24,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, "..");
 const CLIENT_DIR = path.join(ROOT_DIR, "subsystems/web-runtime/apps/system-ui-server/src/client");
+const SEARCH_PROVIDERS_DIR = path.join(CLIENT_DIR, "../server/search/providers");
 const I18N_DIR = path.join(CLIENT_DIR, "i18n");
 const BACKUPS_ROOT = path.join(ROOT_DIR, ".runtime/i18n-backups");
 
@@ -286,6 +287,12 @@ const decodeHtmlEntities = text => text
 // Without this, three Files messages were reported missing although the dictionaries had them.
 const unescapeJs = (raw) => raw.replace(/\\(["'`\\])/gu, "$1");
 
+/** "/usr/bin/zsh" and "image/png" are no text for people; "/bin/zsh (Z Shell)" and "Chat / Agent" are. */
+const isPath = (value) => value.includes("/") && !/\s/u.test(value);
+
+/** data-i18n="${count} Drives": a value beside fixed words. A whole key from a variable (data-i18n="${label}") is fine. */
+export const composedKeys = (content) => [...content.matchAll(/\bdata-i18n(?:-[a-z-]+)?="(?:[^"$]*\p{L}[^"$]*\$\{|\$\{[^}"]*\}[^"$]*\p{L})[^"]*"/gu)].map(match => match[0]);
+
 export function extractKeysFromContent(content) {
   const keys = new Set();
   // Any receiver (this.t, shell.t, localeService.t, this.host.t, a?.t ...) or
@@ -313,11 +320,18 @@ export function extractKeysFromContent(content) {
   const attrRegex = /\bdata-i18n(?:-[a-z0-9-]+)?=(["'])((?:(?!\1)[^${}])+)\1/g;
   while ((match = attrRegex.exec(content)) !== null) {
     const rawVal = match[2];
-    if (rawVal && rawVal.trim().length > 0 && !rawVal.startsWith("bi bi-") && !rawVal.startsWith("/")) {
+    if (rawVal && rawVal.trim().length > 0 && !rawVal.startsWith("bi bi-") && !isPath(rawVal)) {
       // The browser decodes entities: the runtime key for data-i18n="A &amp; B" is "A & B".
       keys.add(decodeHtmlEntities(rawVal.trim()));
     }
   }
+
+  // Office's ribbons: addButton(group, "icon", "Label", "Tooltip", …), createBtn("icon", "Label", "Tooltip", …) and
+  // setTabs([...]) translate what they get; about fifty of these were never in the dictionaries.
+  for (const [, label, tooltip] of content.matchAll(/\b(?:addButton\(\s*\w+,\s*|createBtn\(\s*)"[^"]*",\s*"((?:\\.|[^"\\])*)"(?:,\s*"((?:\\.|[^"\\])*)")?/g)) {
+    for (const text of [label, tooltip]) if (/\p{L}/u.test(text || "")) keys.add(unescapeJs(text.trim()));
+  }
+  for (const [, list] of content.matchAll(/\bsetTabs\(\[([^\]]*)\]\)/g)) for (const [, text] of list.matchAll(/"([^"]+)"/g)) keys.add(text);
 
   // Matches static label = "..." in settings panels and components
   const staticLabelRegex = /static\s+label\s*=\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g;
@@ -329,23 +343,23 @@ export function extractKeysFromContent(content) {
   }
 
   // Matches label: "..." in navigation sections and definitions
-  const labelPropRegex = /\blabel\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g;
+  // and desc: or help: "..." beside it, which the rows of Settings translate the same way
+  const labelPropRegex = /\b(?:label|desc|help)\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g;
   while ((match = labelPropRegex.exec(content)) !== null) {
     const rawVal = match[2];
     // Lowercase single tokens ("crop", "reset-adjustments") are ids, not text.
-    if (rawVal && rawVal.trim().length > 0 && !rawVal.includes("${") && !rawVal.includes("/") && !rawVal.startsWith("http") && !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(rawVal.trim())) {
-      keys.add(rawVal.trim());
+    if (rawVal && rawVal.trim().length > 0 && !rawVal.includes("${") && !isPath(rawVal.trim()) && !rawVal.startsWith("http") && !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(rawVal.trim())) {
+      keys.add(unescapeJs(rawVal.trim()));
     }
   }
 
   // Matches shortcut labels / maps: key: "Label Title"
-  const labelMapRegex = /(?:SHORTCUT_LABELS|NATIVE_SHORTCUT_LABELS|DEFAULT_CATEGORIES|SUBSYSTEM_META)\s*=\s*\{([^}]+)\}/g;
+  const labelMapRegex = /(?:\w*LABELS|DEFAULT_CATEGORIES|SUBSYSTEM_META)\s*=\s*\{([^}]+)\}/g;
   while ((match = labelMapRegex.exec(content)) !== null) {
     const block = match[1];
-    const stringMatches = block.match(/: \s*["']([^"']+)["']/g) || [];
-    for (const sm of stringMatches) {
-      const val = sm.replace(/^:\s*["']|["']$/g, "").trim();
-      if (val && !val.startsWith("bi bi-") && !val.startsWith("<") && !val.startsWith("KEY_") && !val.includes("/") && !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(val)) {
+    for (const [, , raw] of block.matchAll(/:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g)) {
+      const val = unescapeJs(raw.trim());
+      if (val && !val.startsWith("bi bi-") && !val.startsWith("<") && !val.startsWith("KEY_") && !isPath(val) && !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(val)) {
         keys.add(val);
       }
     }
@@ -364,6 +378,13 @@ export function extractAllKeys(files) {
     const fileKeys = extractKeysFromContent(content);
     for (const k of fileKeys) {
       allKeys.add(k);
+    }
+  }
+
+  // The names of the search sources, written on the server and translated by Settings > Launcher & Search and the launcher.
+  for (const file of fs.readdirSync(SEARCH_PROVIDERS_DIR).filter(name => name.endsWith(".js"))) {
+    for (const [, , label] of fs.readFileSync(path.join(SEARCH_PROVIDERS_DIR, file), "utf8").matchAll(/static\s+label\s*=\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g)) {
+      allKeys.add(unescapeJs(label.trim()));
     }
   }
 
@@ -505,11 +526,98 @@ export function fixPhysicalCssInFile(filePath, { dryRun = false } = {}) {
 //   - a translation drops or renames a {placeholder},
 //   - a non-English value is just the English text (unless allowlisted as
 //     language-neutral in i18n/same-as-english.json),
+//   - a translation is half English: English words are left inside it (names,
+//     commands and units are listed in i18n/words-kept-in-english.json),
+//   - one thing has two words: a term translated against i18n/glossary.json, or
+//     the same label ("Attach Files", "Attach files…") translated in two ways,
+//   - a translation holds letters of another script,
 //   - a file has more hardcoded-text/physical-CSS lint findings than its
 //     committed baseline (scripts/i18n-lint-baseline.json). The baseline only
 //     goes down: fix a file, then run --update-baseline.
 export const LINT_BASELINE_PATH = path.join(ROOT_DIR, "scripts/i18n-lint-baseline.json");
 const SAME_AS_ENGLISH_PATH = path.join(I18N_DIR, "same-as-english.json");
+const KEPT_WORDS_PATH = path.join(I18N_DIR, "words-kept-in-english.json");
+const GLOSSARY_PATH = path.join(I18N_DIR, "glossary.json");
+// The letters each language may use next to Latin ones; a letter of another script is a typing or machine error.
+const SCRIPTS = { es: "", ar: "\\p{Script=Arabic}", ta: "\\p{Script=Tamil}", hi: "\\p{Script=Devanagari}" };
+// English words that never stand in a Spanish text, whatever its own English text says.
+const ENGLISH_ONLY = new Set("the and or of for your you with from this that these are is was be been will can cannot not when where which their its into by at it if then than has have".split(" "));
+// Not words to translate: markup, placeholders, addresses, paths, file names, options and identifiers.
+const NOT_WORDS = /<[^>]*>|&\w+;|\{+\s*\w+\s*\}+|https?:\/\/\S+|[\w.-]+@[\w.-]+|(?:^|(?<=[\s(]))[~/.*][\w./*-]+|--?[a-z][\w-]*|\w+(?:[./_][\w.*-]+)+|\w*\d\w*/gu;
+
+/**
+ * The English words left inside a translation, such as "Crear the account". `kept` lists what stays
+ * English on purpose: single words, and phrases whose words would otherwise be translated ("Client ID").
+ * Arabic, Tamil and Hindi have their own letters, so every other Latin word counts there. Spanish shares
+ * them, so there a word counts when its own English text has it too, or when it is only ever English.
+ */
+/** "{count, plural, one {# word} other {# words}}" -> " # word  # words ": the form names are no words of the text. */
+const withoutPluralSyntax = text => text.replace(/\{\w+,\s*plural,((?:[^{}]|\{[^{}]*\})*)\}/gu, (_all, forms) => forms.replace(/(?:=\d+|\w+)\s*\{([^{}]*)\}/gu, " $1 "));
+
+export function englishWordsLeft(text, english, code, kept = { words: new Set(), phrases: [] }) {
+  let rest = withoutPluralSyntax(String(text));
+  for (const phrase of kept.phrases) rest = rest.split(phrase).join(" ");
+  const words = t => t.replace(NOT_WORDS, " ").match(/(?<![\p{L}\p{M}])[A-Za-z]{2,}(?:'[a-z]+)?(?![\p{Script=Latin}])/gu) || [];
+  const source = new Set(words(String(english)).map(w => w.toLowerCase()));
+  return [...new Set(words(rest))].filter(w => !kept.words.has(w) && !kept.words.has(w.toLowerCase()) && !/^[A-Z]{2,}s?$/u.test(w)
+    && (code !== "es" || source.has(w.toLowerCase()) || ENGLISH_ONLY.has(w.toLowerCase())));
+}
+
+function loadKeptWords(code) {
+  const lists = JSON.parse(fs.readFileSync(KEPT_WORDS_PATH, "utf8"));
+  const of = kind => [...(lists[kind]["*"] || []), ...(lists[kind][code] || [])];
+  const words = of("words");
+  const phrases = of("phrases").sort((a, b) => b.length - a.length);
+  return key => ({ words: new Set([...words, ...(lists.texts[key] || [])]), phrases });
+}
+
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const LABEL_TAIL = /(?:\.\.\.|[…:\s])+$/u;
+const labelBase = text => String(text).trim().replace(LABEL_TAIL, "");
+
+/** Letters in `text` that belong to neither Latin nor the language's own script, such as a Bengali letter in Hindi. */
+export function foreignLetters(text, code) {
+  return String(text).match(new RegExp(`(?![\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Common}\\p{Script=Inherited}${SCRIPTS[code]}])[\\p{L}\\p{M}]`, "gu")) || [];
+}
+
+/**
+ * Where the translations use two words for one thing (i18n/glossary.json, one word per term), and English
+ * labels that differ only in capitals or closing dots ("Attach Files", "Attach files…") but are translated
+ * differently. `dicts` maps a language code to its dictionary, "en" included.
+ */
+export function glossaryProblems(dicts, glossary) {
+  const problems = [];
+  const keys = Object.keys(dicts.en);
+  const codes = Object.keys(dicts).filter(code => code !== "en");
+  for (const term of glossary.terms) {
+    const english = new RegExp(`(?<![\\w])(?:${term.en.map(escapeRegExp).join("|")})s?(?![\\w])`, "iu");
+    const texts = keys.filter(key => english.test(key) && !term.except?.[key]);
+    for (const code of codes.filter(c => term[c])) {
+      const { use, not } = term[code];
+      const wrong = new RegExp(not.map(w => `(?<![\\p{L}\\p{M}{])${escapeRegExp(w)}${/^[\p{Script=Latin}\s-]+$/u.test(w) ? "(?![\\p{L}}])" : ""}`).join("|"), "u");
+      for (const key of texts) {
+        const found = String(dicts[code][key] ?? "").match(wrong);
+        if (found) problems.push(`${code}.json says ${JSON.stringify(found[0])} for "${term.en[0]}" in ${JSON.stringify(key)}: the word is ${JSON.stringify(use)} (i18n/glossary.json)`);
+      }
+    }
+  }
+  const labels = new Map();
+  for (const key of keys) {
+    const base = labelBase(key);
+    if (!base) continue;
+    const id = base[0] + base.slice(1).toLowerCase();
+    labels.set(id, [...(labels.get(id) || []), key]);
+  }
+  for (const same of labels.values()) {
+    if (same.length < 2 || same.some(key => glossary.sameLabel[labelBase(key)])) continue;
+    for (const code of codes) {
+      const values = new Set(same.map(key => labelBase(dicts[code][key] ?? "").toLowerCase()));
+      if (values.size > 1) problems.push(`${code}.json translates one label in ${values.size} ways: ${same.map(key => `${JSON.stringify(key)} = ${JSON.stringify(dicts[code][key])}`).join(", ")} (use one, or give the reason in i18n/glossary.json, sameLabel)`);
+    }
+  }
+  return problems;
+}
+
 const placeholders = text => (String(text).match(/\{\{?\s*\w+\s*\}?\}/g) || []).map(p => p.replace(/[{}\s]/g, "")).sort().join(",");
 
 export function lintCounts(files) {
@@ -538,17 +646,28 @@ export function checkCoverage(files = getClientFiles(), { lint = true } = {}) {
       if (!dicts[code][k] || !String(dicts[code][k]).trim()) problems.push(`${code}.json has no translation for ${JSON.stringify(k)} (used in client code)`);
     }
   }
+  for (const file of files) {
+    for (const key of composedKeys(fs.readFileSync(file, "utf8"))) problems.push(`${path.relative(ROOT_DIR, file)}: ${key} puts a key together from a value and words, so no dictionary can have it (use t("... {name}", { name }) and data-i18n-skip)`);
+  }
   const neutral = fs.existsSync(SAME_AS_ENGLISH_PATH) ? JSON.parse(fs.readFileSync(SAME_AS_ENGLISH_PATH, "utf8")) : {};
   for (const { code } of SUPPORTED_LANGUAGES) {
     if (code === "en") continue;
     const allowed = new Set([...(neutral["*"] || []), ...(neutral[code] || [])]);
+    const keptIn = loadKeptWords(code);
     for (const k of enKeys) {
       const v = dicts[code][k];
       if (typeof v !== "string" || !v) continue;
       if (placeholders(v) !== placeholders(en[k])) problems.push(`${code}.json placeholders differ for ${JSON.stringify(k)}`);
       if (v === en[k] && /[A-Za-z]{3,}/.test(v) && !allowed.has(k)) problems.push(`${code}.json value is the English text for ${JSON.stringify(k)} (translate it, or add it to i18n/same-as-english.json if it is language-neutral)`);
+      const foreign = foreignLetters(v, code);
+      if (foreign.length) problems.push(`${code}.json has letters of another script (${[...new Set(foreign)].join(" ")}) in ${JSON.stringify(v)}`);
+      if (v !== en[k]) {
+        const left = englishWordsLeft(v, en[k], code, keptIn(k));
+        if (left.length) problems.push(`${code}.json leaves English words (${left.join(", ")}) in ${JSON.stringify(v)} for ${JSON.stringify(k)} (translate them; a name, command or unit goes into i18n/words-kept-in-english.json)`);
+      }
     }
   }
+  problems.push(...glossaryProblems(dicts, JSON.parse(fs.readFileSync(GLOSSARY_PATH, "utf8"))));
   if (lint) {
     const baseline = fs.existsSync(LINT_BASELINE_PATH) ? JSON.parse(fs.readFileSync(LINT_BASELINE_PATH, "utf8")) : {};
     for (const [file, n] of Object.entries(lintCounts(files))) {

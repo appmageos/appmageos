@@ -1,7 +1,7 @@
 // Pause/resume pieces, OCR parsing, capture file names and the home-folder guard.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, mkdir, symlink, readFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir, symlink, readFile, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { SegmentedRecording, concatListLine, joinMp4Pieces } from "../src/server/helpers/recording-segments.js";
@@ -303,4 +303,50 @@ test("regression: the capture mode defaults to Screen and keeps only a chosen Ar
   assert.equal(picked.success, true, JSON.stringify(picked));
   assert.equal(stored.modeChosen, true);
   assert.equal((await rpc.getSettings()).mode, "selection", "a picked Area is kept");
+});
+
+test("a WebM holds the whole recording; a GIF its first 30 seconds", async () => {
+  const { default: CaptureRpc } = await import("../src/server/rpc/CaptureRpc.js");
+  const { runTool } = await import("../src/server/helpers/capture-files.js");
+  const home = await mkdtemp(path.join(os.tmpdir(), "appmage-convert-"));
+  try {
+    const file = path.join(home, "long.mp4");
+    await runTool("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64:r=2:d=40", "-c:v", "mpeg4", file], { timeoutMs: 60000 });
+    const rpc = Object.assign(Object.create(CaptureRpc.prototype), { file: async (p) => p });
+    const seconds = async (made) => {
+      assert.equal(made.success, true, JSON.stringify(made));
+      const stdout = await runTool("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", made.filepath], { timeoutMs: 60000 });
+      return Number(stdout);
+    };
+    assert.ok(await seconds(await rpc.convertRecording({ path: file, format: "webm" })) > 39);
+    assert.ok(Math.abs(await seconds(await rpc.convertRecording({ path: file, format: "gif" })) - 30) < 1);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test("a trim says how long the new video really is, not how long it was asked to be", async () => {
+  const { default: CaptureRpc } = await import("../src/server/rpc/CaptureRpc.js");
+  const { runTool } = await import("../src/server/helpers/capture-files.js");
+  const home = await mkdtemp(path.join(os.tmpdir(), "appmage-trim-"));
+  try {
+    const file = path.join(home, "short.mp4");
+    await runTool("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64:r=10:d=4", "-c:v", "mpeg4", file], { timeoutMs: 60000 });
+    const rpc = Object.assign(Object.create(CaptureRpc.prototype), { file: async (p) => p });
+    const made = await rpc.trimRecording({ path: file, startSeconds: 1, endSeconds: 60 });
+    assert.equal(made.success, true, JSON.stringify(made));
+    assert.ok(Math.abs(made.durationSeconds - 3) < 0.3, String(made.durationSeconds));
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test("an edited screenshot that can't be stored leaves the old picture and no leftover file", async () => {
+  const { default: CaptureRpc } = await import("../src/server/rpc/CaptureRpc.js");
+  const home = await mkdtemp(path.join(os.tmpdir(), "appmage-save-image-"));
+  try {
+    const shot = path.join(home, "a.png");
+    await writeFile(shot, "old picture");
+    const rpc = Object.assign(Object.create(CaptureRpc.prototype), { file: async (p) => p, log: { warn() {}, error() {}, info() {} } });
+    const result = await rpc.saveImage({ path: shot, pngBase64: Buffer.from("this is no picture").toString("base64") });
+    assert.equal(result.code, "NOT_A_PNG");
+    assert.equal(await readFile(shot, "utf8"), "old picture");
+    assert.deepEqual(await readdir(home), ["a.png"]);
+  } finally { await rm(home, { recursive: true, force: true }); }
 });

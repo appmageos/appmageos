@@ -60,6 +60,7 @@ export class DeviceChannelRouter extends BaseClass {
     if (!USER_RE.test(localUser)) return this._closeToManager(channelId, "refused", "No valid local user.");
     if (this.channels.has(channelId)) return this._closeToManager(channelId, "refused", "Channel id in use.");
     const uid = await this._uidOf(localUser);
+    // uid range: a device reaches a person's session only, never the live one
     if (uid === null || uid < 1000) return this._closeToManager(channelId, "refused", "That user does not exist on this machine.");
     const socketPath = path.join(this.sessionRoot, String(uid), SOCKET_NAME);
     const running = await stat(socketPath).then((s) => s.isSocket(), () => false);

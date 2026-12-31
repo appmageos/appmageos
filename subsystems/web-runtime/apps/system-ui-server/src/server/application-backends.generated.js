@@ -144,6 +144,13 @@ export const APPLICATION_BACKENDS = [
           "export": "default",
           "methods": [
             {
+              "name": "answerSyncQuestion",
+              "permission": "calendar.write",
+              "risk": "destructive",
+              "description": "Answer such a question: keep-here or delete-here for events gone in the account; restore or delete-there for events deleted here; keep-calendar (into a calendar on this computer) or remove-calendar when its account was removed. Nothing is sent to the account for these two",
+              "schemaExpression": "z.object({ calendarId: z.string(), choice: z.enum([\"keep-here\", \"delete-here\", \"restore\", \"delete-there\", \"keep-calendar\", \"remove-calendar\"]) })"
+            },
+            {
               "name": "createCalendar",
               "permission": "calendar.write",
               "description": "Create a new local calendar",
@@ -152,8 +159,8 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "createEvent",
               "permission": "calendar.write",
-              "description": "Create a new calendar event with optimistic local persistence. An online account mails the attendees unless notifyAttendees is \"none\"",
-              "schemaExpression": "z.object({ calendarId: z.string().nullable().optional(), title: z.string(), description: z.string().nullable().optional(), location: z.string().nullable().optional(), allDay: z.boolean().nullable().optional(), startDate: z.string().nullable().optional(), endDate: z.string().nullable().optional(), startAtUtc: z.string().nullable().optional(), endAtUtc: z.string().nullable().optional(), startTimezone: z.string().nullable().optional(), endTimezone: z.string().nullable().optional(), visibility: z.enum([\"default\", \"public\", \"private\", \"confidential\"]).nullable().optional(), availability: z.enum([\"busy\", \"free\"]).nullable().optional(), recurrence: z.any().nullable().optional(), conference: z.any().nullable().optional(), attendees: z.array(z.any()).nullable().optional(), reminders: z.array(z.any()).nullable().optional(), links: z.array(z.any()).nullable().optional(), notifyAttendees: z.enum([\"default\", \"all\", \"external_only\", \"none\"]).nullable().optional() })"
+              "description": "Create a new calendar event with optimistic local persistence. It needs a time: startAtUtc and endAtUtc, or allDay with startDate and endDate. An online account mails the attendees unless notifyAttendees is \"none\"",
+              "schemaExpression": "z.object({ calendarId: z.string().nullable().optional(), title: z.string(), description: z.string().nullable().optional(), location: z.string().nullable().optional(), allDay: z.boolean().nullable().optional(), startDate: z.string().nullable().optional(), endDate: z.string().nullable().optional(), startAtUtc: z.string().nullable().optional(), endAtUtc: z.string().nullable().optional(), startTimezone: z.string().nullable().optional(), endTimezone: z.string().nullable().optional(), visibility: z.enum([\"default\", \"public\", \"private\", \"confidential\"]).nullable().optional(), availability: z.enum([\"busy\", \"free\"]).nullable().optional(), recurrence: z.any().nullable().optional(), repeat: z.object({ frequency: z.enum([\"none\", \"daily\", \"weekdays\", \"weekly\", \"monthly\", \"yearly\"]).optional(), every: z.number().int().min(1).max(999).optional(), until: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/u).optional().describe(\"Last day, itself included\"), count: z.number().int().min(1).max(999).optional(), forever: z.boolean().optional() }).optional(), conference: z.any().nullable().optional(), attendees: z.array(z.any()).nullable().optional(), reminders: z.array(z.any()).nullable().optional(), links: z.array(z.any()).nullable().optional(), notifyAttendees: z.enum([\"default\", \"all\", \"external_only\", \"none\"]).nullable().optional() })"
             },
             {
               "name": "deleteCalendar",
@@ -170,6 +177,7 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "exportIcs",
               "permission": "calendar.read",
+              "risk": "read",
               "description": "Export events or calendars to RFC 5545 iCalendar (.ics) string",
               "schemaExpression": "z.object({ eventId: z.string().optional(), calendarId: z.string().optional() }).optional()"
             },
@@ -198,8 +206,8 @@ export const APPLICATION_BACKENDS = [
               "name": "getMonthMarkers",
               "permission": "calendar.read",
               "risk": "read",
-              "description": "Get month day marker dots and activity counts for panel clock/calendar",
-              "schemaExpression": "z.object({ year: z.number(), month: z.number(), calendarIds: z.array(z.string()).optional(), includeHidden: z.boolean().optional() })"
+              "description": "Get month day marker dots and activity counts for panel clock/calendar, by the local day (timeZone: IANA name; this computer's time zone when left out)",
+              "schemaExpression": "z.object({ year: z.number(), month: z.number(), calendarIds: z.array(z.string()).optional(), includeHidden: z.boolean().optional(), timeZone: z.string().max(100).optional() })"
             },
             {
               "name": "getOccurrences",
@@ -219,20 +227,20 @@ export const APPLICATION_BACKENDS = [
               "name": "getUpcomingForContact",
               "permission": "calendar.read",
               "risk": "read",
-              "description": "Get upcoming meetings with a specific Contact",
+              "description": "The next events of a year with a contact (contactId, from ContactsRpc) as a guest or as the one who invites, the nearest first",
               "schemaExpression": "z.object({ contactId: z.string(), limit: z.number().optional(), includeHidden: z.boolean().optional() })"
             },
             {
               "name": "getUpcomingForContacts",
               "permission": "calendar.read",
               "risk": "read",
-              "description": "Get upcoming meetings for a list of Contacts (People widget)",
+              "description": "The next events of a year with each of these contacts, by contactId",
               "schemaExpression": "z.object({ contactIds: z.array(z.string()), limit: z.number().optional(), includeHidden: z.boolean().optional() })"
             },
             {
               "name": "importIcs",
               "permission": "calendar.write",
-              "description": "Import RFC 5545 iCalendar (.ics) string",
+              "description": "Import the events of an iCalendar (.ics) text; answers with count, and withoutTime for those left out because the file gives them no day",
               "schemaExpression": "z.object({ icsContent: z.string(), targetCalendarId: z.string().optional() })"
             },
             {
@@ -243,18 +251,46 @@ export const APPLICATION_BACKENDS = [
               "schemaExpression": "z.object({ accountId: z.string().optional(), providerType: z.string().optional(), isVisible: z.boolean().optional(), isHidden: z.boolean().optional() }).optional()"
             },
             {
+              "name": "listConflicts",
+              "permission": "calendar.read",
+              "risk": "read",
+              "description": "Events changed both here and in their online calendar, about the same thing: nothing more is sent until one version is chosen (resolveConflict). guests says what keeping the local version of an event deleted there does: invited-again, or left-out",
+              "schemaExpression": null
+            },
+            {
+              "name": "listFailedUploads",
+              "permission": "calendar.read",
+              "risk": "read",
+              "description": "Changes an online calendar refused, which are only on this computer",
+              "schemaExpression": null
+            },
+            {
+              "name": "listSyncQuestions",
+              "permission": "calendar.read",
+              "risk": "read",
+              "description": "Questions about an online calendar as a whole: many events are gone there, many were deleted here, or its account was removed and it is still here. Nothing is deleted before the answer (answerSyncQuestion)",
+              "schemaExpression": null
+            },
+            {
               "name": "resolveConflict",
               "permission": "calendar.write",
               "risk": "outward",
-              "description": "Resolve a 3-way synchronization conflict",
-              "schemaExpression": "z.object({ conflictId: z.string(), resolution: z.enum([\"local\", \"remote\", \"manual\"]), manualPayload: z.any().optional() })"
+              "description": "Resolve a 3-way synchronization conflict: the version kept may be sent to the account, which may email the guests",
+              "schemaExpression": "z.object({ conflictId: z.string(), resolution: z.enum([\"local\", \"remote\", \"manual\"]), manualPayload: z.object({ calendarId: z.string().optional(), title: z.string().nullable().optional(), description: z.string().nullable().optional(), location: z.string().nullable().optional(), allDay: z.boolean().nullable().optional(), startDate: z.string().nullable().optional(), endDate: z.string().nullable().optional(), startAtUtc: z.string().nullable().optional(), endAtUtc: z.string().nullable().optional(), startTimezone: z.string().nullable().optional(), endTimezone: z.string().nullable().optional(), visibility: z.enum([\"default\", \"public\", \"private\", \"confidential\"]).nullable().optional(), availability: z.enum([\"busy\", \"free\"]).nullable().optional(), recurrence: z.any().nullable().optional(), repeat: z.object({ frequency: z.enum([\"none\", \"daily\", \"weekdays\", \"weekly\", \"monthly\", \"yearly\"]).optional(), every: z.number().int().min(1).max(999).optional(), until: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/u).optional().describe(\"Last day, itself included\"), count: z.number().int().min(1).max(999).optional(), forever: z.boolean().optional() }).optional(), conference: z.any().nullable().optional(), attendees: z.array(z.any()).nullable().optional(), reminders: z.array(z.any()).nullable().optional(), links: z.array(z.any()).nullable().optional() }).optional() })"
             },
             {
               "name": "respondToEvent",
               "permission": "mail.send",
               "risk": "outward",
-              "description": "Respond to an event invitation (Going? Yes / Maybe / No)",
-              "schemaExpression": "z.object({ eventId: z.string(), response: z.enum([\"accepted\", \"declined\", \"tentative\"]) })"
+              "description": "Respond to an event invitation (Going? Yes / Maybe / No). For a day of a repeating event scope \"event\" answers for that day only, \"series\" (default) for all",
+              "schemaExpression": "z.object({ eventId: z.string(), response: z.enum([\"accepted\", \"declined\", \"tentative\"]), scope: z.enum([\"event\", \"series\"]).optional() })"
+            },
+            {
+              "name": "retryUploads",
+              "permission": "calendar.write",
+              "risk": "outward",
+              "description": "Send refused changes to the online calendar again: of one event, or all. Answers how many were tried and how many are still refused",
+              "schemaExpression": "z.object({ eventId: z.string().optional() }).optional()"
             },
             {
               "name": "searchEvents",
@@ -266,8 +302,9 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "syncNow",
               "permission": "calendar.write",
-              "description": "Trigger immediate two-way synchronization for connected accounts",
-              "schemaExpression": "z.object({ calendarId: z.string().optional(), accountId: z.string().optional() }).optional()"
+              "risk": "outward",
+              "description": "Synchronize every connected account's calendars now, both ways; answers for each account whether it worked",
+              "schemaExpression": "z.object({}).optional()"
             },
             {
               "name": "updateCalendar",
@@ -279,7 +316,7 @@ export const APPLICATION_BACKENDS = [
               "name": "updateEvent",
               "permission": "calendar.write",
               "description": "Update an event or recurring series/occurrence. An online account mails the attendees unless notifyAttendees is \"none\"",
-              "schemaExpression": "z.object({ eventId: z.string(), patch: z.object({ title: z.string().nullable().optional(), description: z.string().nullable().optional(), location: z.string().nullable().optional(), allDay: z.boolean().nullable().optional(), startDate: z.string().nullable().optional(), endDate: z.string().nullable().optional(), startAtUtc: z.string().nullable().optional(), endAtUtc: z.string().nullable().optional(), startTimezone: z.string().nullable().optional(), endTimezone: z.string().nullable().optional(), visibility: z.enum([\"default\", \"public\", \"private\", \"confidential\"]).nullable().optional(), availability: z.enum([\"busy\", \"free\"]).nullable().optional(), recurrence: z.any().nullable().optional(), conference: z.any().nullable().optional(), attendees: z.array(z.any()).nullable().optional(), reminders: z.array(z.any()).nullable().optional(), links: z.array(z.any()).nullable().optional() }), scope: z.enum([\"event\", \"following\", \"series\"]).nullable().optional(), notifyAttendees: z.enum([\"default\", \"all\", \"external_only\", \"none\"]).nullable().optional() })"
+              "schemaExpression": "z.object({ eventId: z.string(), patch: z.object({ calendarId: z.string().optional(), title: z.string().nullable().optional(), description: z.string().nullable().optional(), location: z.string().nullable().optional(), allDay: z.boolean().nullable().optional(), startDate: z.string().nullable().optional(), endDate: z.string().nullable().optional(), startAtUtc: z.string().nullable().optional(), endAtUtc: z.string().nullable().optional(), startTimezone: z.string().nullable().optional(), endTimezone: z.string().nullable().optional(), visibility: z.enum([\"default\", \"public\", \"private\", \"confidential\"]).nullable().optional(), availability: z.enum([\"busy\", \"free\"]).nullable().optional(), recurrence: z.any().nullable().optional(), repeat: z.object({ frequency: z.enum([\"none\", \"daily\", \"weekdays\", \"weekly\", \"monthly\", \"yearly\"]).optional(), every: z.number().int().min(1).max(999).optional(), until: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/u).optional().describe(\"Last day, itself included\"), count: z.number().int().min(1).max(999).optional(), forever: z.boolean().optional() }).optional(), conference: z.any().nullable().optional(), attendees: z.array(z.any()).nullable().optional(), reminders: z.array(z.any()).nullable().optional(), links: z.array(z.any()).nullable().optional() }), scope: z.enum([\"event\", \"following\", \"series\"]).nullable().optional(), notifyAttendees: z.enum([\"default\", \"all\", \"external_only\", \"none\"]).nullable().optional() })"
             }
           ]
         }
@@ -318,17 +355,37 @@ export const APPLICATION_BACKENDS = [
           "export": "default",
           "methods": [
             {
+              "name": "checkAlongside",
+              "permission": "system-only",
+              "risk": "read",
+              "description": "Whether AppMageOS can be installed next to the other system on a drive now: refused is null or a code, reason the sentence that the Installer window shows. Only reads; up to two minutes on a slow drive.",
+              "schemaExpression": "z.object({ stableId: z.string().min(1).max(256) })"
+            },
+            {
+              "name": "checkPartitionChoices",
+              "permission": "system-only",
+              "risk": "read",
+              "description": "The partitions of a drive and what the person's choices (row id to keep, use, format-ext4 or format-exfat) would erase, keep and make, with what is missing. Writes nothing.",
+              "schemaExpression": "z.object({ stableId: z.string().min(1), choices: z.record(z.string().regex(/^(p|free-)\\d{1,20}$/u), z.enum([\"keep\", \"use\", \"format-ext4\", \"format-exfat\"])) })"
+            },
+            {
               "name": "createCoexistPlan",
               "permission": "system-only",
               "description": "Create a non-mutating coexist-install plan (new partitions inside an existing GPT, alongside another OS; optionally shrinking one existing partition first).",
-              "schemaExpression": "z.object({ stableId: z.string().min(1), strategy: z.object({ useFreeSpaceBytes: z.number().int().positive(), shrink: z.object({ partition: z.string().min(1), toBytes: z.number().int().positive() }).nullable() }), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), carry }) })"
+              "schemaExpression": "z.object({ stableId: z.string().min(1), strategy: z.object({ useFreeSpaceBytes: z.number().int().positive(), shrink: z.object({ partition: z.string().min(1), toBytes: z.number().int().positive() }).nullable() }), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), otherSystemShutDown: z.boolean().optional(), hibernatedSystemGone: z.boolean().optional(), carry: z.object({ files: z.boolean(), settings: z.boolean() }).strict().optional() }) })"
             },
             {
               "name": "createErasePlan",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Create a non-mutating erase-install plan.",
-              "schemaExpression": "z.object({ stableId: z.string().min(1), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), carry }) })"
+              "schemaExpression": "z.object({ stableId: z.string().min(1), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), carry: z.object({ files: z.boolean(), settings: z.boolean() }).strict().optional() }) })"
+            },
+            {
+              "name": "createManualPlan",
+              "permission": "system-only",
+              "description": "Create a non-mutating plan to install into the partitions the person chose.",
+              "schemaExpression": "z.object({ stableId: z.string().min(1), choices: z.record(z.string().regex(/^(p|free-)\\d{1,20}$/u), z.enum([\"keep\", \"use\", \"format-ext4\", \"format-exfat\"])), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(10).max(1024), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), otherSystemShutDown: z.boolean().optional(), hibernatedSystemGone: z.boolean().optional(), carry: z.object({ files: z.boolean(), settings: z.boolean() }).strict().optional() }) })"
             },
             {
               "name": "createPortablePlan",
@@ -340,7 +397,7 @@ export const APPLICATION_BACKENDS = [
               "name": "createReinstallPlan",
               "permission": "system-only",
               "description": "Create a plan to overwrite an AppMageOS install this same installer already put on this disk. mode='reset' also wipes the existing var partition (all its data); mode='retain' reuses it untouched.",
-              "schemaExpression": "z.object({ stableId: z.string().min(1), mode: z.enum([\"reset\", \"retain\"]), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(1).max(1024).optional(), recoveryKey: z.string().min(1).max(200).optional(), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), carry }).refine(profile => Boolean(profile.password || profile.recoveryKey), { message: \"Enter the password, or the recovery key of an encrypted drive.\", path: [\"password\"] }) })"
+              "schemaExpression": "z.object({ stableId: z.string().min(1), mode: z.enum([\"reset\", \"retain\"]), profile: z.object({ fullName: z.string().min(1).max(100), username: z.string().regex(/^[a-z_][a-z0-9_-]{0,30}$/), computerName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), language: z.string().min(1).max(40), keyboard: z.string().min(1).max(40), keyboardVariant: z.string().regex(/^[A-Za-z0-9_-]{0,40}$/u).optional(), timezone: z.string().min(1).max(100), formats: z.string().regex(/^[a-z]{2,3}_[A-Z]{2}\\.UTF-8$/u).optional(), password: z.string().min(1).max(1024).optional(), recoveryKey: z.string().min(1).max(200).optional(), encrypt: z.boolean().optional(), keepSignedIn: z.boolean().optional(), previousPlan: z.string().max(64).optional(), hibernatedSystemGone: z.boolean().optional(), carry: z.object({ files: z.boolean(), settings: z.boolean() }).strict().optional() }).refine(profile => Boolean(profile.password || profile.recoveryKey), { message: \"Enter the password, or the recovery key of an encrypted drive.\", path: [\"password\"] }) })"
             },
             {
               "name": "executePlan",
@@ -381,7 +438,7 @@ export const APPLICATION_BACKENDS = [
               "name": "listDisks",
               "permission": "system-only",
               "risk": "read",
-              "description": "Inventory installable storage devices.",
+              "description": "The drives AppMageOS can be installed on. A drive with another system on it has alongside: { checking: true }: InstallerRpc.checkAlongside says whether AppMageOS can go next to that system now.",
               "schemaExpression": "z.object({}).optional()"
             },
             {
@@ -433,7 +490,8 @@ export const APPLICATION_BACKENDS = [
         "PtySessionService",
         "Root1ClientService",
         "RootJobService",
-        "TaskRunnerService"
+        "TaskRunnerService",
+        "UiControllerService"
       ]
     },
     "backendModules": {
@@ -457,33 +515,33 @@ export const APPLICATION_BACKENDS = [
               "name": "apply",
               "permission": "system-only",
               "description": "Apply a blueprint into an environment",
-              "schemaExpression": "z.object({ blueprintId: machineId, environmentId: machineId, parameters: z.record(z.any()).optional(), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ blueprintId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), environmentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), parameters: z.record(z.any()).optional(), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "delete",
               "permission": "system-only",
               "description": "Delete a blueprint",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "get",
               "permission": "system-only",
               "risk": "read",
               "description": "Get blueprint by ID",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "list",
               "permission": "system-only",
               "risk": "read",
               "description": "List all blueprints",
-              "schemaExpression": "z.object({ scope: MachineScope.optional() }).optional()"
+              "schemaExpression": "z.object({ scope: z.enum([ \"user\", \"device\" ]).optional() }).optional()"
             },
             {
               "name": "save",
               "permission": "system-only",
               "description": "Save or import a blueprint",
-              "schemaExpression": "z.object({ blueprint: z.record(z.any()), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ blueprint: z.record(z.any()), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             }
           ]
         },
@@ -494,56 +552,70 @@ export const APPLICATION_BACKENDS = [
           "export": "default",
           "methods": [
             {
+              "name": "closePorts",
+              "permission": "system-only",
+              "risk": "local-write",
+              "description": "Keep the ports of a container to this computer, when live.openPorts lists some that the network can reach. An app container is stopped and made again with everything in it, also its volumes, and runs again if it ran; a system container goes on running. If that fails it is as it was before.",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
+            },
+            {
               "name": "configureBox",
               "permission": "system-only",
               "description": "Set the Windows version for a Wine installation ID, Android idle suspension, move an older Android Box's saved files into the home folders at its next start (androidFiles: home), turn sound, the microphone or the camera on or off for a Wine or graphical Linux Box (applies at once), or change Linux or Wine networking, shared folders, Linux display access or read-only project access on a stopped Box. A null project revokes access.",
-              "schemaExpression": "z.object({ name: machineId, installationId: z.string().uuid().optional(), windowsVersion: z.enum([\"win7\", \"win10\", \"win11\"]).optional(), folders: boxFolders, network: z.enum([\"on\", \"off\"]).optional(), display: z.enum([\"on\", \"off\"]).optional(), lifecycle: z.enum([\"balanced\", \"always\"]).optional(), androidFiles: z.literal(\"home\").optional(), sound: z.enum([\"on\", \"off\"]).optional(), microphone: z.enum([\"on\", \"off\"]).optional(), camera: z.enum([\"on\", \"off\"]).optional(), project: z.string().min(1).max(64).nullable().optional() }).strict()"
+              "schemaExpression": "z.object({ name: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), installationId: z.string().uuid().optional(), windowsVersion: z.enum([\"win7\", \"win10\", \"win11\"]).optional(), folders: z.array(z.object({ id: z.string().min(1).max(240), mode: z.enum([\"ro\", \"rw\"]) }).strict()).max(32).optional(), network: z.enum([\"on\", \"off\"]).optional(), display: z.enum([\"on\", \"off\"]).optional(), lifecycle: z.enum([\"balanced\", \"always\"]).optional(), androidFiles: z.literal(\"home\").optional(), sound: z.enum([\"on\", \"off\"]).optional(), microphone: z.enum([\"on\", \"off\"]).optional(), camera: z.enum([\"on\", \"off\"]).optional(), project: z.string().min(1).max(64).nullable().optional() }).strict()"
+            },
+            {
+              "name": "connectUsb",
+              "permission": "system-only",
+              "risk": "outward",
+              "description": "Connect a USB device of this computer to a VM or system container, by its vendor:product id from SystemRpc.getHardwareInventory (usb). While it is connected there, this computer can't use it. USB_IN_USE: this computer has files of that disk open or runs from it; eject it first.",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), usb: z.string().regex(/^[0-9a-f]{4}:[0-9a-f]{4}$/iu), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") }).strict()"
             },
             {
               "name": "create",
               "permission": "system-only",
-              "description": "Create a new component",
-              "schemaExpression": "z.object({ environmentId: machineId, workloadId: machineId, name: z.string().min(1), runtimeType: z.enum([\"podman-container\", \"incus-container\", \"incus-vm\"]), source: z.record(z.any()), hardware: z.record(z.any()).optional(), scope: MachineScope.optional() }).passthrough()"
+              "description": "Create a new component. startWhenReady starts it as soon as it is made; otherwise it stays stopped.",
+              "schemaExpression": "z.object({ environmentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), workloadId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), name: z.string().min(1), runtimeType: z.enum([\"podman-container\", \"incus-container\", \"incus-vm\"]), source: z.record(z.any()), hardware: z.record(z.any()).optional(), mounts: z.array(z.object({ host: z.string(), container: z.string(), readOnly: z.boolean().optional().describe(\"Default true: programs in the machine can read the folder. false: they may also change it\") })).optional(), startWhenReady: z.boolean().optional(), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") }).passthrough()"
             },
             {
               "name": "createBox",
               "permission": "system-only",
               "description": "Create a Box in a Machines workload. Network defaults to on for Linux and Wine. Default Linux and Wine Boxes share standard folders read/write. Pass folders as an empty list for private storage.",
-              "schemaExpression": "z.object({ folders: boxFolders, network: z.enum([\"on\", \"off\"]).optional(), profile: z.enum([\"ubuntu\", \"arch\", \"android\", \"wine\"]), restore: z.string().regex(/^[a-f0-9-]{36}\\/[a-f0-9-]{36}$/).optional(), variant: z.enum([\"vanilla\", \"gapps\"]).optional(), project: z.string().min(1).max(64).optional(), name: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/).optional(), workloadId: z.string().uuid().optional() }).strict()"
+              "schemaExpression": "z.object({ folders: z.array(z.object({ id: z.string().min(1).max(240), mode: z.enum([\"ro\", \"rw\"]) }).strict()).max(32).optional(), network: z.enum([\"on\", \"off\"]).optional(), profile: z.enum([\"ubuntu\", \"arch\", \"android\", \"wine\"]), restore: z.string().regex(/^[a-f0-9-]{36}\\/[a-f0-9-]{36}$/).optional(), variant: z.enum([\"vanilla\", \"gapps\"]).optional(), project: z.string().min(1).max(64).optional(), name: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/).optional(), workloadId: z.string().uuid().optional() }).strict()"
             },
             {
               "name": "delete",
               "permission": "system-only",
               "description": "Delete a component",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "deleteBox",
               "permission": "system-only",
               "risk": "destructive",
               "description": "Delete a Box and its private files permanently",
-              "schemaExpression": "boxTarget"
+              "schemaExpression": "z.object({ name: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\") }).strict()"
             },
             {
               "name": "enterBox",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Open a terminal in a Box, starting it if needed",
-              "schemaExpression": "boxTarget"
+              "schemaExpression": "z.object({ name: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\") }).strict()"
             },
             {
               "name": "exec",
               "permission": "system-only",
               "risk": "outward",
               "description": "Execute a command inside a running component",
-              "schemaExpression": "z.object({ id: machineId, command: z.union([z.string(), z.array(z.string())]), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), command: z.union([z.string(), z.array(z.string())]), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "get",
               "permission": "system-only",
               "risk": "read",
-              "description": "Get component by ID",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "description": "Get component by ID. withOwnData adds how many volumes of its own an app container has and the bytes in them (null if the engine can't say)",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), withOwnData: z.boolean().optional() })"
             },
             {
               "name": "getCatalog",
@@ -557,14 +629,21 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "read",
               "description": "Get logs from a component",
-              "schemaExpression": "z.object({ id: machineId, tail: z.number().optional(), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), tail: z.number().optional(), scope: z.enum([ \"user\", \"device\" ]).optional() })"
+            },
+            {
+              "name": "insertIso",
+              "permission": "system-only",
+              "risk": "local-write",
+              "description": "Put an installer disc (a file ending in .iso) into a VM's drive, in place of the one in it. startFrom: the VM starts from the disc at its next start, not from its disk.",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), path: z.string().min(1).max(4096), startFrom: z.boolean().optional(), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") }).strict()"
             },
             {
               "name": "list",
               "permission": "system-only",
               "risk": "read",
               "description": "List components in a workload",
-              "schemaExpression": "z.object({ workloadId: machineId.optional(), scope: MachineScope.optional() }).optional()"
+              "schemaExpression": "z.object({ workloadId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\").optional(), scope: z.enum([ \"user\", \"device\" ]).optional() }).optional()"
             },
             {
               "name": "listBoxes",
@@ -581,73 +660,94 @@ export const APPLICATION_BACKENDS = [
               "schemaExpression": "z.object({}).strict().optional()"
             },
             {
+              "name": "listDevices",
+              "permission": "system-only",
+              "risk": "read",
+              "description": "What is put into a VM or system container: installer discs (iso), shared folders and USB devices, each with its device name, and its disk's size (disk.atNextStart: a new size counts from the next start). `can` names the kinds it can take.",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
+            },
+            {
               "name": "openBoxDesktop",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Open or focus a Box desktop. Only available when listBoxes reports desktop true.",
-              "schemaExpression": "boxTarget"
+              "schemaExpression": "z.object({ name: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\") }).strict()"
             },
             {
               "name": "pause",
               "permission": "system-only",
               "description": "Pause a component (cgroup freeze)",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
+            },
+            {
+              "name": "removeDevice",
+              "permission": "system-only",
+              "risk": "local-write",
+              "description": "Eject an installer disc, stop sharing a folder or give a USB device back: `device` is its name from listDevices. The file, folder or device itself is not touched.",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), device: z.string().min(1).max(64), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") }).strict()"
             },
             {
               "name": "reset",
               "permission": "system-only",
-              "description": "Reset a component to clean pristine base",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "description": "Make a component again from its image and start it. Everything in the old one is deleted, also its snapshots and, of an app container, the data it kept in its own volumes (a database); shared folders are not touched. The old one is kept until the new one exists. background:true answers at once; the component's health is 'creating' until it runs, or its error says why it was not reset.",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), background: z.boolean().optional() })"
             },
             {
               "name": "restart",
               "permission": "system-only",
               "description": "Restart a component",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
+            },
+            {
+              "name": "shareFolder",
+              "permission": "system-only",
+              "risk": "outward",
+              "description": "Share one of the person's folders with a VM, at guestPath inside it. Programs in the VM can read it and, if it has a network, send it on. readOnly is true unless readOnly:false lets them also change everything in the folder.",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), path: z.string().min(1).max(4096), guestPath: z.string().min(2).max(1024), readOnly: z.boolean().optional(), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") }).strict()"
             },
             {
               "name": "start",
               "permission": "system-only",
-              "description": "Start a component",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "description": "Start a component. DISK_MISSING: the engine has no such machine any more; nothing was started or made in its place, and reset makes a new, empty one.",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "startBox",
               "permission": "system-only",
               "description": "Start a stopped Box",
-              "schemaExpression": "boxTarget"
+              "schemaExpression": "z.object({ name: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\") }).strict()"
             },
             {
               "name": "stop",
               "permission": "system-only",
               "description": "Stop a component",
-              "schemaExpression": "z.object({ id: machineId, force: z.boolean().optional(), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), force: z.boolean().optional(), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "stopBox",
               "permission": "system-only",
               "risk": "destructive",
               "description": "Stop a Box and its running processes",
-              "schemaExpression": "boxTarget"
+              "schemaExpression": "z.object({ name: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\") }).strict()"
             },
             {
               "name": "unpause",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Unpause a component (cgroup unfreeze)",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "updateHardware",
               "permission": "system-only",
-              "description": "Update a VM or container's hardware: id, hardware {cpuCores?, memoryMb? | memoryGb?} (or the stored form {cpu: {cores}, memory: {sizeBytes, sizeString}, disk, gpu}).",
-              "schemaExpression": "z.object({ id: machineId, hardware: HardwareInput, scope: MachineScope.optional() })"
+              "description": "Update a VM or container's hardware: id, hardware {cpuCores?, memoryMb? | memoryGb?, diskGb?} (a disk can only grow; diskAtNextStart in the answer: the new size counts from the next start) (or the stored form {cpu: {cores}, memory: {sizeBytes, sizeString}, disk, gpu}).",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), hardware: z.object({ cpuCores: z.number().int().positive().max(512).optional(), memoryMb: z.number().int().positive().optional(), memoryGb: z.number().positive().optional(), diskGb: z.number().int().positive().max(65536).optional(), cpu: z.object({ cores: z.number().int().positive().max(512).optional() }).passthrough().optional(), memory: z.object({ sizeBytes: z.number().int().positive().optional(), sizeString: z.string().min(1).max(32).optional() }).strict().optional(), disk: z.object({ sizeBytes: z.number().int().positive().optional(), sizeString: z.string().min(1).max(32).optional() }).strict().optional(), gpu: z.record(z.any()).optional(), }).strict().refine((h) => Object.keys(h).length > 0, \"Give cpuCores, memoryMb, memoryGb or diskGb (or cpu/memory/disk/gpu)\"), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "updateLifecycle",
               "permission": "system-only",
               "description": "Update component lifecycle policy (autoStart, restartPolicy, shutdownTimeoutSeconds)",
-              "schemaExpression": "z.object({ id: machineId, lifecyclePolicy: z.record(z.any()), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), lifecyclePolicy: z.record(z.any()), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             }
           ]
         },
@@ -695,7 +795,7 @@ export const APPLICATION_BACKENDS = [
               "name": "requestSession",
               "permission": "system-only",
               "description": "Request a WebRTC console session for an owned virtual machine component",
-              "schemaExpression": "z.object({ componentId: machineId }).strict()"
+              "schemaExpression": "z.object({ componentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\") }).strict()"
             },
             {
               "name": "resizeViewer",
@@ -740,13 +840,13 @@ export const APPLICATION_BACKENDS = [
               "name": "startNativeSession",
               "permission": "system-only",
               "description": "Start a native SurfaceHost console session for an Incus VM or component",
-              "schemaExpression": "z.object({ componentId: machineId, slotId: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/u).optional(), hostViewId: z.number().int().optional().default(0), x: z.number().optional().default(0), y: z.number().optional().default(0), width: z.number().positive().optional().default(960), height: z.number().positive().optional().default(600) }).strict()"
+              "schemaExpression": "z.object({ componentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), slotId: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/u).optional(), hostViewId: z.number().int().optional().default(0), x: z.number().optional().default(0), y: z.number().optional().default(0), width: z.number().positive().optional().default(960), height: z.number().positive().optional().default(600) }).strict()"
             },
             {
               "name": "startSession",
               "permission": "system-only",
               "description": "Start a WebRTC console session for an owned virtual machine component",
-              "schemaExpression": "z.object({ componentId: machineId, offerSdp: z.string().max(65536).optional() }).strict()"
+              "schemaExpression": "z.object({ componentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), offerSdp: z.string().max(65536).optional() }).strict()"
             },
             {
               "name": "takeScreenshot",
@@ -773,47 +873,47 @@ export const APPLICATION_BACKENDS = [
               "name": "create",
               "permission": "system-only",
               "description": "Create a new environment",
-              "schemaExpression": "z.object({ name: z.string().min(1), description: z.string().optional(), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ name: z.string().min(1), description: z.string().optional(), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "delete",
               "permission": "system-only",
               "description": "Delete an environment and its owned resources",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "get",
               "permission": "system-only",
               "risk": "read",
               "description": "Get single environment by ID",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "getResourceUsage",
               "permission": "system-only",
               "risk": "read",
               "description": "Get aggregate resource usage for an environment",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "list",
               "permission": "system-only",
               "risk": "read",
               "description": "List all environments for the current user",
-              "schemaExpression": "z.object({ scope: MachineScope.optional() }).optional()"
+              "schemaExpression": "z.object({ scope: z.enum([ \"user\", \"device\" ]).optional() }).optional()"
             },
             {
               "name": "planDelete",
               "permission": "system-only",
               "risk": "read",
               "description": "Plan deletion of an environment",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "updatePolicies",
               "permission": "system-only",
-              "description": "Update environment policies (lifecycle defaults, resource quotas)",
-              "schemaExpression": "z.object({ id: machineId, policies: z.record(z.any()), scope: MachineScope.optional() })"
+              "description": "Update environment policies. lifecycle: autoStart (start at login), bootPriority, bootDelaySeconds, for machines without a setting of their own. quotas: maxCpuCores, maxMemoryBytes, maxDiskBytes (all its machines together, 0 = no limit), allowGpuPassthrough (3D graphics); a new machine or change above them is refused.",
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), policies: z.record(z.any()), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             }
           ]
         },
@@ -827,13 +927,13 @@ export const APPLICATION_BACKENDS = [
               "name": "delete",
               "permission": "system-only",
               "description": "Delete an image",
-              "schemaExpression": "z.object({ type: z.enum([\"oci\", \"incus-container\", \"incus-vm\"]), id: machineId })"
+              "schemaExpression": "z.object({ type: z.enum([\"oci\", \"incus-container\", \"incus-vm\"]), id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "list",
               "permission": "system-only",
               "risk": "read",
-              "description": "List available images",
+              "description": "List available images: { images, unread }. unread names the kinds (container, vm, system-container) whose engine did not answer, so their images are missing from the list",
               "schemaExpression": "z.object({ category: z.string().optional() }).optional()"
             },
             {
@@ -856,7 +956,7 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "read",
               "description": "Sample one of your components' metrics from its engine: CPU (% of one core since the previous sample), memory used and limit, network bytes per second. A value the engine does not give is null, never an estimate; the first sample has no rates yet (measuring). Without componentId: an environment's totals of known values, or the sampler status.",
-              "schemaExpression": "z.object({ environmentId: machineId.optional(), workloadId: machineId.optional(), componentId: machineId.optional() }).optional()"
+              "schemaExpression": "z.object({ environmentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\").optional(), workloadId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\").optional(), componentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\").optional() }).optional()"
             }
           ]
         },
@@ -871,14 +971,14 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "privileged",
               "description": "Create or reconcile an isolated-egress network (internet web, DNS, STUN/TURN only). Administrator only",
-              "schemaExpression": "z.object({ network: networkName, acl: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u).optional(), site, extraDeny: z.array(cidr).max(64).optional(), turnPorts: z.array(z.string().max(11)).max(16).optional(), dnsUpstreams: z.array(z.string().max(15)).min(1).max(4).optional() })"
+              "schemaExpression": "z.object({ network: z.string().regex(/^[a-z][a-z0-9-]{0,14}$/u, \"lowercase letters, digits and dashes, up to 15 characters\"), acl: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/u).optional(), site: z.union([z.object({ publicAddresses: z.array(z.string().max(64)).min(1).max(16) }).strict(), z.object({ notApplicable: z.literal(true) }).strict()]), extraDeny: z.array(z.string().max(64)).max(64).optional(), turnPorts: z.array(z.string().max(11)).max(16).optional(), dnsUpstreams: z.array(z.string().max(15)).min(1).max(4).optional() })"
             },
             {
               "name": "status",
               "permission": "system-only",
               "risk": "read",
               "description": "Whether a network isolates its guests exactly as its recorded policy says, and why not",
-              "schemaExpression": "z.object({ network: networkName })"
+              "schemaExpression": "z.object({ network: z.string().regex(/^[a-z][a-z0-9-]{0,14}$/u, \"lowercase letters, digits and dashes, up to 15 characters\") })"
             }
           ]
         },
@@ -892,14 +992,14 @@ export const APPLICATION_BACKENDS = [
               "name": "cancel",
               "permission": "system-only",
               "description": "Cancel an ongoing operation",
-              "schemaExpression": "z.object({ id: machineId })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\") })"
             },
             {
               "name": "get",
               "permission": "system-only",
               "risk": "read",
               "description": "Get single operation status",
-              "schemaExpression": "z.object({ id: machineId })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\") })"
             },
             {
               "name": "list",
@@ -917,30 +1017,38 @@ export const APPLICATION_BACKENDS = [
           "export": "default",
           "methods": [
             {
-              "name": "create",
-              "permission": "system-only",
-              "description": "Create a new resource (volume, mount, network, proxy)",
-              "schemaExpression": "z.object({ environmentId: machineId, workloadId: machineId.optional(), componentId: machineId.optional(), name: z.string().min(1), type: z.enum([\"volume\", \"mount\", \"network\", \"port\", \"device\", \"gpu\", \"secret-reference\"]), ownership: z.enum([\"environment\", \"workload\", \"component\", \"external\"]).optional(), config: z.record(z.any()).optional(), scope: MachineScope.optional() })"
-            },
-            {
               "name": "delete",
               "permission": "system-only",
               "description": "Delete a resource",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "get",
               "permission": "system-only",
               "risk": "read",
               "description": "Get resource by ID",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
+            },
+            {
+              "name": "getStorage",
+              "permission": "system-only",
+              "risk": "read",
+              "description": "Read the storage that virtual machines and system containers share: size, used and free space, and how large it can be made",
+              "schemaExpression": "z.object({}).optional()"
+            },
+            {
+              "name": "growStorage",
+              "permission": "system-only",
+              "risk": "local-write",
+              "description": "Make the storage for virtual machines and system containers larger (never smaller); refused beyond what the disk can spare",
+              "schemaExpression": "z.object({ sizeGb: z.number().int().min(1).max(1048576), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "list",
               "permission": "system-only",
               "risk": "read",
               "description": "List supporting resources for an environment or workload",
-              "schemaExpression": "z.object({ environmentId: machineId.optional(), workloadId: machineId.optional(), scope: MachineScope.optional() }).optional()"
+              "schemaExpression": "z.object({ environmentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\").optional(), workloadId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\").optional(), scope: z.enum([ \"user\", \"device\" ]).optional() }).optional()"
             }
           ]
         },
@@ -954,51 +1062,51 @@ export const APPLICATION_BACKENDS = [
               "name": "create",
               "permission": "system-only",
               "description": "Create a new workload",
-              "schemaExpression": "z.object({ environmentId: machineId, name: z.string().min(1), description: z.string().optional(), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ environmentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), name: z.string().min(1), description: z.string().optional(), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "delete",
               "permission": "system-only",
               "description": "Delete a workload and its components",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "get",
               "permission": "system-only",
               "risk": "read",
               "description": "Get workload by ID",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "list",
               "permission": "system-only",
               "risk": "read",
               "description": "List workloads for an environment",
-              "schemaExpression": "z.object({ environmentId: machineId.optional(), scope: MachineScope.optional() }).optional()"
+              "schemaExpression": "z.object({ environmentId: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\").optional(), scope: z.enum([ \"user\", \"device\" ]).optional() }).optional()"
             },
             {
               "name": "restart",
               "permission": "system-only",
               "description": "Restart a workload",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "saveAsBlueprint",
               "permission": "system-only",
               "description": "Export workload to Blueprint",
-              "schemaExpression": "z.object({ id: machineId, blueprintName: z.string().optional(), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), blueprintName: z.string().optional(), scope: z.enum([ \"user\", \"device\" ]).optional() })"
             },
             {
               "name": "start",
               "permission": "system-only",
               "description": "Start a workload and its dependency waves",
-              "schemaExpression": "z.object({ id: machineId, scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             },
             {
               "name": "stop",
               "permission": "system-only",
               "description": "Stop a workload in reverse dependency order",
-              "schemaExpression": "z.object({ id: machineId, force: z.boolean().optional(), scope: MachineScope.optional() })"
+              "schemaExpression": "z.object({ id: z.string().regex(OPAQUE_ID_PATTERN, \"Invalid identifier\").refine(value => !value.includes(\"..\"), \"Invalid identifier\"), force: z.boolean().optional(), scope: z.enum([ \"user\", \"device\" ]).optional(), answerWithinMs: z.number().int().min(100).max(600_000).optional() .describe(\"Answer after this time also when the work is not done: {stillRunning:true, operationId, message}. The work goes on. Don't start it again\") })"
             }
           ]
         }
@@ -1089,21 +1197,21 @@ export const APPLICATION_BACKENDS = [
               "permission": "media.read",
               "risk": "read",
               "description": "Query indexed music albums",
-              "schemaExpression": "z.object({ search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional() }).optional()"
+              "schemaExpression": "z.object({ search: z.string().optional(), limit: z.number().int().min(1).max(1000).optional(), offset: z.number().int().min(0).optional() }).optional()"
             },
             {
               "name": "getArtists",
               "permission": "media.read",
               "risk": "read",
               "description": "Query indexed music artists",
-              "schemaExpression": "z.object({ search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional() }).optional()"
+              "schemaExpression": "z.object({ search: z.string().optional(), limit: z.number().int().min(1).max(1000).optional(), offset: z.number().int().min(0).optional() }).optional()"
             },
             {
               "name": "getContinueWatching",
               "permission": "media.read",
               "risk": "read",
               "description": "Get continue watching video items",
-              "schemaExpression": "z.object({ limit: z.number().optional() }).optional()"
+              "schemaExpression": "z.object({ limit: z.number().int().min(1).max(1000).optional() }).optional()"
             },
             {
               "name": "getGenres",
@@ -1159,14 +1267,14 @@ export const APPLICATION_BACKENDS = [
               "permission": "media.read",
               "risk": "read",
               "description": "Get radio stations by category filter",
-              "schemaExpression": "z.object({ type: z.enum([\"country\", \"language\", \"tag\"]), value: z.string(), limit: z.number().optional() })"
+              "schemaExpression": "z.object({ type: z.enum([\"country\", \"language\", \"tag\"]), value: z.string(), limit: z.number().int().min(1).max(1000).optional() })"
             },
             {
               "name": "getRecentHistory",
               "permission": "media.read",
               "risk": "read",
               "description": "Get recent playback history",
-              "schemaExpression": "z.object({ limit: z.number().optional() }).optional()"
+              "schemaExpression": "z.object({ limit: z.number().int().min(1).max(1000).optional() }).optional()"
             },
             {
               "name": "getResumePoint",
@@ -1180,14 +1288,14 @@ export const APPLICATION_BACKENDS = [
               "permission": "media.read",
               "risk": "read",
               "description": "Query indexed songs in music library",
-              "schemaExpression": "z.object({ artist: z.string().optional(), album: z.string().optional(), genre: z.string().optional(), search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional(), sort: z.string().optional() }).optional()"
+              "schemaExpression": "z.object({ artist: z.string().optional(), album: z.string().optional(), genre: z.string().optional(), search: z.string().optional(), limit: z.number().int().min(1).max(1000).optional(), offset: z.number().int().min(0).optional(), sort: z.string().optional() }).optional()"
             },
             {
               "name": "getVideos",
               "permission": "media.read",
               "risk": "read",
               "description": "Query indexed video items",
-              "schemaExpression": "z.object({ search: z.string().optional(), limit: z.number().optional(), offset: z.number().optional() }).optional()"
+              "schemaExpression": "z.object({ search: z.string().optional(), limit: z.number().int().min(1).max(1000).optional(), offset: z.number().int().min(0).optional() }).optional()"
             },
             {
               "name": "listPlaylists",
@@ -1197,6 +1305,19 @@ export const APPLICATION_BACKENDS = [
               "schemaExpression": "z.object({}).optional()"
             },
             {
+              "name": "listSubtitles",
+              "permission": "media.read",
+              "risk": "read",
+              "description": "List the subtitle files that lie beside a video file (path, language, label)",
+              "schemaExpression": "z.object({ uri: z.string().max(4096) })"
+            },
+            {
+              "name": "movePlaylistItem",
+              "permission": "media.write",
+              "description": "Move an item to another place in a playlist (0 is the first)",
+              "schemaExpression": "z.object({ playlistId: z.string(), itemId: z.string(), to: z.number().int().min(0) })"
+            },
+            {
               "name": "parsePlaylist",
               "permission": "system-only",
               "risk": "read",
@@ -1204,16 +1325,32 @@ export const APPLICATION_BACKENDS = [
               "schemaExpression": "z.object({ uri: z.string() })"
             },
             {
+              "name": "readSubtitle",
+              "permission": "media.read",
+              "risk": "read",
+              "description": "Read a subtitle file (.srt or .vtt) as WebVTT text",
+              "schemaExpression": "z.object({ uri: z.string().max(4096) })"
+            },
+            {
               "name": "recordPlay",
               "permission": "media.write",
+              "risk": "local-write",
               "description": "Record playback history entry",
               "schemaExpression": "z.object({ mediaId: z.string().optional(), sourceUri: z.string(), sourceKind: z.string(), title: z.string(), subtitle: z.string().optional(), position: z.number().optional(), duration: z.number().optional(), completed: z.boolean().optional() })"
             },
             {
               "name": "recordRadioClick",
               "permission": "media.write",
+              "risk": "local-write",
               "description": "Record radio station click for Radio Browser popularity",
               "schemaExpression": "z.object({ stationuuid: z.string() })"
+            },
+            {
+              "name": "removeLibraryFolder",
+              "permission": "system-only",
+              "risk": "local-write",
+              "description": "Take a folder out of the media library; its files stay on the disk",
+              "schemaExpression": "z.object({ path: z.string() })"
             },
             {
               "name": "removePlaylistItem",
@@ -1232,7 +1369,7 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "read",
               "description": "Resolve local file path or network URL to streaming endpoint",
-              "schemaExpression": "z.object({ uri: z.string() })"
+              "schemaExpression": "z.object({ uri: z.string(), details: z.boolean().optional().describe(\"Wait for title, artist, cover and length of a file the library doesn't know\") })"
             },
             {
               "name": "saveResumePoint",
@@ -1244,15 +1381,15 @@ export const APPLICATION_BACKENDS = [
               "name": "scanLibrary",
               "permission": "media.read",
               "risk": "local-write",
-              "description": "Trigger asynchronous background scan of media folders",
-              "schemaExpression": "z.object({}).optional()"
+              "description": "Look for new, changed and deleted files in the library's folders and wait for the answer (added, updated, removed)",
+              "schemaExpression": "z.object({ ifOlderThanSeconds: z.number().int().min(0).max(86400).optional().describe(\"Do nothing when the last scan is newer\") }).optional()"
             },
             {
               "name": "searchRadio",
               "permission": "media.read",
               "risk": "read",
               "description": "Search radio stations by name, tag, country, or language",
-              "schemaExpression": "z.object({ name: z.string().optional(), tag: z.string().optional(), country: z.string().optional(), countrycode: z.string().optional(), language: z.string().optional(), limit: z.number().optional() })"
+              "schemaExpression": "z.object({ name: z.string().optional(), tag: z.string().optional(), country: z.string().optional(), countrycode: z.string().optional(), language: z.string().optional(), limit: z.number().int().min(1).max(1000).optional() })"
             },
             {
               "name": "unfavoriteRadio",
@@ -1379,21 +1516,21 @@ export const APPLICATION_BACKENDS = [
             {
               "name": "assetsImport",
               "permission": "system-only",
-              "description": "Import a media file (video, audio, image) into a document: copied by content hash, probed, registered with its license.",
-              "schemaExpression": "z.object({ project: Project, file: z.string().min(1).max(2000), id: z.string().min(1).max(128).optional(), license: License, actor: Actor }).strict()"
+              "description": "Import a media file (video, audio, image; from the home folder, a connected drive or /usr/share) into a document: copied by content hash, probed, registered with its license. It is a job (type import) with progress, listed by renderJobs and stopped by renderCancel, which leaves the document unchanged. A quick copy answers with the asset; a longer one, or background: true, answers {job}: follow it with renderStatus.",
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), file: z.string().min(1).max(2000), id: z.string().min(1).max(128).optional(), license: z.union([z.string().min(1).max(100).describe(\"A license id, e.g. 'own' for your own media\"), z.preprocess(licenseAlias, z.object({ id: z.string().min(1).max(100), attribution: z.string().max(500).nullable().optional(), source: z.string().max(500).optional() }).strict())]), background: z.boolean().optional().describe(\"Answer {job} at once instead of waiting for the copy\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "assetsWhy",
               "permission": "system-only",
               "risk": "read",
               "description": "Explain where an asset came from: its generator, model, inputs and source assets, recursively.",
-              "schemaExpression": "z.object({ project: Project, asset: z.string().min(1).max(128) }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), asset: z.string().min(1).max(128) }).strict()"
             },
             {
               "name": "autoZoom",
               "permission": "system-only",
               "description": "Click and typing auto-zoom for a clip of a capture take: camera keys that ease in on each click or typing burst, hold while the action goes on, pan to the next one when it is close, and ease out (zoom at most maxZoom). Returns keys and segments; apply writes the keys to the clip (editable like any camera keys), keeps the settings in the clip's params, adds the motion-blur effect (motionBlur false removes it) and redraws the clip's synthetic cursor. off: clip-time ranges that stay wide (turn a segment off).",
-              "schemaExpression": "z.object({ project: Project, clip: z.string().min(1).max(128), zoom: z.number().min(1.1).max(3).optional().describe(\"Zoom for a single click (default 1.6)\"), maxZoom: z.number().min(1.1).max(3).optional().describe(\"Zoom limit (default 1.8)\"), off: z.array(z.object({ from: z.number().min(0), to: z.number().min(0) }).strict()).max(100).optional().describe(\"Clip-time ranges with no zoom; replaces the saved list ([] clears it)\"), linger: z.number().min(0).max(5).optional().describe(\"Seconds a shot holds after its last action (default 1.2)\"), transition: z.number().min(0.4).max(3).optional().describe(\"Shortest move time (default 0.9)\"), motionBlur: z.union([z.boolean(), z.object({ samples: z.number().int().min(2).max(16).optional(), shutter: z.number().min(0.1).max(1).optional() }).strict()]).optional(), apply: z.boolean().optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), clip: z.string().min(1).max(128), zoom: z.number().min(1.1).max(3).optional().describe(\"Zoom for a single click (default 1.6)\"), maxZoom: z.number().min(1.1).max(3).optional().describe(\"Zoom limit (default 1.8)\"), off: z.array(z.object({ from: z.number().min(0), to: z.number().min(0) }).strict()).max(100).optional().describe(\"Clip-time ranges with no zoom; replaces the saved list ([] clears it)\"), linger: z.number().min(0).max(5).optional().describe(\"Seconds a shot holds after its last action (default 1.2)\"), transition: z.number().min(0.4).max(3).optional().describe(\"Shortest move time (default 0.9)\"), motionBlur: z.union([z.boolean(), z.object({ samples: z.number().int().min(2).max(16).optional(), shutter: z.number().min(0.1).max(1).optional() }).strict()]).optional(), apply: z.boolean().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "brandKits",
@@ -1407,21 +1544,21 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "local-write",
               "description": "Delete cached render work so it is made again on the next render: a document's scenes, audio, proxies and/or overlays (default all), and/or the shared scene cache. Finished renders are kept. Refused while a render of that document is queued or running.",
-              "schemaExpression": "z.object({ project: Project.optional(), kinds: z.array(z.enum([\"scenes\", \"audio\", \"proxies\", \"overlays\"])).min(1).max(4).optional(), shared: z.boolean().optional().describe(\"Also empty the shared scene cache (intros, outros… reused across documents)\"), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\").optional(), kinds: z.array(z.enum([\"scenes\", \"audio\", \"proxies\", \"overlays\"])).min(1).max(4).optional(), shared: z.boolean().optional().describe(\"Also empty the shared scene cache (intros, outros… reused across documents)\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "cacheStats",
               "permission": "system-only",
               "risk": "read",
               "description": "Sizes of a document's render caches (encoded scene parts, audio mixes, draft proxies, overlays) and of the shared scene cache; without project only the shared cache.",
-              "schemaExpression": "z.object({ project: Project.optional() }).strict().optional()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\").optional() }).strict().optional()"
             },
             {
               "name": "cameraPlan",
               "permission": "system-only",
-              "risk": "read",
+              "risk": "local-write",
               "description": "Propose camera keys for a clip of a capture take from what it recorded: follow a window (match its title or app id; default the focused one), optionally only part of it (within, fractions of the window), re-framing when it moves or maximizes; zoom-hint marks with data.rect take over while they hold. Returns keys plus each shot's reason; apply writes them (to a format override with format).",
-              "schemaExpression": "z.object({ project: Project, clip: z.string().min(1).max(128), match: z.string().min(1).max(200).optional(), within: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), width: z.number().min(0.01).max(1), height: z.number().min(0.01).max(1) }).strict().optional(), fit: z.enum([\"contain\", \"cover\"]).optional().describe(\"contain: show all of the target; cover: fill the frame with it, cropping its longer side within maxCrop\"), maxCrop: z.number().min(0).max(0.5).optional().describe(\"Most of the target that may be cut off per side (default 0.04); raise only for a deliberate close-up\"), padding: z.number().min(0).max(0.3).optional(), maxZoom: z.number().min(1).max(8).optional(), establish: z.number().min(0).max(5).optional().describe(\"Start wide and push in over this many seconds\"), transition: z.number().min(0.1).max(3).optional(), format: z.string().min(1).max(64).optional(), apply: z.boolean().optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), clip: z.string().min(1).max(128), match: z.string().min(1).max(200).optional(), within: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), width: z.number().min(0.01).max(1), height: z.number().min(0.01).max(1) }).strict().optional(), fit: z.enum([\"contain\", \"cover\"]).optional().describe(\"contain: show all of the target; cover: fill the frame with it, cropping its longer side within maxCrop\"), maxCrop: z.number().min(0).max(0.5).optional().describe(\"Most of the target that may be cut off per side (default 0.04); raise only for a deliberate close-up\"), padding: z.number().min(0).max(0.3).optional(), maxZoom: z.number().min(1).max(8).optional(), establish: z.number().min(0).max(5).optional().describe(\"Start wide and push in over this many seconds\"), transition: z.number().min(0.1).max(3).optional(), format: z.string().min(1).max(64).optional(), apply: z.boolean().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "capabilities",
@@ -1435,34 +1572,34 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "read",
               "description": "Preview burned-in caption cues for a caption style (clean, karaoke, bold, minimal) in one format without changing the document: each cue's start, end and text, plus a report (shortest cue, flicker gaps, cues too fast to read).",
-              "schemaExpression": "z.object({ project: Project, style: z.enum([\"clean\", \"karaoke\", \"bold\", \"minimal\"]).optional(), from: z.enum([\"narration\", \"takes\", \"all\"]).optional(), format: z.string().min(1).max(64).optional() }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), style: z.enum([\"clean\", \"karaoke\", \"bold\", \"minimal\"]).optional(), from: z.enum([\"narration\", \"takes\", \"all\"]).optional(), format: z.string().min(1).max(64).optional() }).strict()"
             },
             {
               "name": "captionsSet",
               "permission": "system-only",
               "risk": "local-write",
               "description": "The captions switch of a document: where cues come from (narration, takes, all, or none for no captions) and whether they are burned into the picture. Every render also writes them as SRT and WebVTT files beside the video. For ranges without captions or with another plate, use a captions region.",
-              "schemaExpression": "z.object({ project: Project, from: z.enum([\"narration\", \"takes\", \"all\", \"none\"]).optional(), burnIn: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), from: z.enum([\"narration\", \"takes\", \"all\", \"none\"]).optional(), burnIn: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "captionsStyle",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Choose the caption style for a document (clean lower third, karaoke highlight, bold social, minimal): word-timed cues from the narration (or the takes' spoken lines), re-cut for phone reading in each format, inside the safe area. Optional position (bottom or upper-third) for every format. Returns the new cues and their report.",
-              "schemaExpression": "z.object({ project: Project, style: z.enum([\"clean\", \"karaoke\", \"bold\", \"minimal\"]), from: z.enum([\"narration\", \"takes\", \"all\"]).optional(), position: z.enum([\"bottom\", \"upper-third\"]).optional(), ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), style: z.enum([\"clean\", \"karaoke\", \"bold\", \"minimal\"]), from: z.enum([\"narration\", \"takes\", \"all\"]).optional(), position: z.enum([\"bottom\", \"upper-third\"]).optional(), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "captureEvents",
               "permission": "system-only",
               "risk": "read",
               "description": "Read a take's event log with each event's time on the video in seconds (v), optionally filtered by type (pointer, button, scroll, key, window, windows, director, sync).",
-              "schemaExpression": "z.object({ project: Project, asset: z.string().min(1).max(128), types: z.array(z.enum([\"pointer\", \"button\", \"scroll\", \"key\", \"window\", \"windows\", \"director\", \"sync\"])).max(8).optional(), limit: z.number().int().min(1).max(50000).optional() }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), asset: z.string().min(1).max(128), types: z.array(z.enum([\"pointer\", \"button\", \"scroll\", \"key\", \"window\", \"windows\", \"director\", \"sync\"])).max(8).optional(), limit: z.number().int().min(1).max(50000).optional() }).strict()"
             },
             {
               "name": "captureIndex",
               "permission": "system-only",
               "description": "Index the takes in a document that lack an index: director marks on the video clock (so clips can cut at a mark with in/out {mark, offset}), heard times of spoken lines and the recorded output geometry. Takes already indexed are kept; asset indexes one take, all re-indexes every take.",
-              "schemaExpression": "z.object({ project: Project, actor: Actor, asset: z.string().min(1).max(128).optional(), all: z.boolean().optional() }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\"), asset: z.string().min(1).max(128).optional(), all: z.boolean().optional() }).strict()"
             },
             {
               "name": "captureMark",
@@ -1475,7 +1612,7 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "outward",
               "description": "Start recording a take into a Studio Document: the screen (default), one output, a window or the webcam (camera), with microphone (voice) or desktop sound, or sound only (video none), with an event log (pointer, clicks, scroll, keys as names only, windows, director marks) on the video clock. One take at a time.",
-              "schemaExpression": "z.object({ project: Project, id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional(), label: z.string().max(200).optional(), video: z.string().min(1).max(300).optional().describe(\"Source spec from DesktopWindowRpc.listCaptureSources: screen, screen:<output>, window:<id>, camera:<dev> (webcam), or none for sound only\"), audio: z.array(z.string().min(1).max(300)).max(4).optional().describe(\"Audio specs: mic, mic:<source>, desktop\"), cursor: z.enum([\"embedded\", \"hidden\", \"metadata\"]).optional(), fps: z.number().int().min(1).max(120).optional(), maxSeconds: z.number().int().min(1).max(7200).optional(), actor: Actor, replace: z.boolean().optional().describe(\"Reshoot: replace the existing take asset of this id (clips using it get the new recording)\"), pipeline: z.enum([\"auto\", \"gpu\", \"memory\"]).optional().describe(\"Frame path: gpu (dma-buf to the encoder), memory (copied through system memory), auto\") }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional(), label: z.string().max(200).optional(), video: z.string().min(1).max(300).optional().describe(\"Source spec from DesktopWindowRpc.listCaptureSources: screen, screen:<output>, window:<id>, camera:<dev> (webcam), or none for sound only\"), audio: z.array(z.string().min(1).max(300)).max(4).optional().describe(\"Audio specs: mic, mic:<source>, desktop\"), cursor: z.enum([\"embedded\", \"hidden\", \"metadata\"]).optional(), fps: z.number().int().min(1).max(120).optional(), maxSeconds: z.number().int().min(1).max(7200).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\"), replace: z.boolean().optional().describe(\"Reshoot: replace the existing take asset of this id (clips using it get the new recording)\"), pipeline: z.enum([\"auto\", \"gpu\", \"memory\"]).optional().describe(\"Frame path: gpu (dma-buf to the encoder), memory (copied through system memory), auto\") }).strict()"
             },
             {
               "name": "captureStatus",
@@ -1494,32 +1631,32 @@ export const APPLICATION_BACKENDS = [
               "name": "clipEdit",
               "permission": "system-only",
               "risk": "local-write",
-              "description": "The one timeline editing primitive: op move {clip, to | by, track?}, trim {clip, edge: in|out, by}, split {clip, at}, delete {clip}, ripple-delete {clip}, duplicate {clip}, insert {asset, track, at | after, in?, out?, duration?} or anchor {clip, after | with | at}. Anchors are kept: moving or trimming a clip placed after/with another changes its gap/offset, and clips placed from it follow. snap rounds to frames and nearby clip edges. Returns the JSON Patch ops and the clip it leaves selected; only apply writes them (through projectPatch: validated, recorded, undoable; ifRevision refuses a document that moved on).",
-              "schemaExpression": "z.object({ project: Project, op: z.enum(CLIP_EDIT_OPS), clip: z.string().min(1).max(200).optional(), to: z.number().min(0).max(36000).optional(), by: z.number().min(-36000).max(36000).optional(), track: z.string().min(1).max(200).optional(), edge: z.enum([\"in\", \"out\"]).optional(), at: z.number().min(0).max(36000).optional(), asset: z.string().min(1).max(200).optional(), after: z.string().min(1).max(200).optional(), with: z.string().min(1).max(200).optional(), id: z.string().min(1).max(200).optional(), in: z.number().min(0).optional(), out: z.number().min(0).optional(), duration: z.number().positive().optional(), snap: z.boolean().optional(), apply: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: Actor, }).strict()"
+              "description": "The one timeline editing primitive: op move {clip, to | by, track?}, trim {clip, edge: in|out, by}, split {clip, at}, delete {clip}, ripple-delete {clip}, duplicate {clip}, insert {asset, track?, role?, at? | after?, in?, out?, duration?} (without a track: the first that suits the asset, made when there is none; role picks the kind of audio track, default music; without at or after: at the end of the track), insert {template, params, track?, at? | after?, duration?} (a title over the pictures: pluginsList kind template names them, pluginsDescribe their params), set {clip, params?, volume?, fadeIn?, fadeOut?} (params change a title: merged, an empty value takes one out; volume 0 silences a clip's own sound, 1 is as it is; fades in seconds, 0 for none: the picture of a video or picture, the sound of a sound) or anchor {clip, after | with | at}. Anchors are kept: moving or trimming a clip placed after/with another changes its gap/offset, and clips placed from it follow. snap rounds to frames and nearby clip edges. Returns the JSON Patch ops and the clip it leaves selected; only apply writes them (through projectPatch: validated, recorded, undoable; ifRevision refuses a document that moved on).",
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), op: z.enum(CLIP_EDIT_OPS), clip: z.string().min(1).max(200).optional(), to: z.number().min(0).max(36000).optional(), by: z.number().min(-36000).max(36000).optional(), track: z.string().min(1).max(200).optional(), edge: z.enum([\"in\", \"out\"]).optional(), at: z.number().min(0).max(36000).optional(), asset: z.string().min(1).max(200).optional(), template: z.string().min(1).max(100).optional(), params: z.record(z.unknown()).optional(), volume: z.number().min(0).max(4).optional(), fadeIn: z.number().min(0).max(10).optional(), fadeOut: z.number().min(0).max(10).optional(), after: z.string().min(1).max(200).optional(), with: z.string().min(1).max(200).optional(), id: z.string().min(1).max(200).optional(), role: z.enum([\"narration\", \"dialogue\", \"music\", \"sfx\", \"ambient\"]).optional(), in: z.number().min(0).optional(), out: z.number().min(0).optional(), duration: z.number().positive().optional(), snap: z.boolean().optional(), apply: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\"), }).strict()"
             },
             {
               "name": "cursorTrack",
               "permission": "system-only",
               "description": "Synthetic cursor for a clip of a capture take: a smooth, spring-eased cursor drawn from the take's pointer and click log (or, for shot-list takes, from the cursor marks of each UI click/type), at a chosen size, with click ripples and motion blur, through the clip's camera. Proposes (mode, clicks, problems); apply adds composition asset and clip '<clip>-cursor' on the 'cursor' track; remove takes it out. Record takes with the cursor hidden (shot lists do) so only the smooth cursor shows.",
-              "schemaExpression": "z.object({ project: Project, clip: z.string().min(1).max(128), style: z.object({ size: z.number().min(0.5).max(4).optional().describe(\"Multiple of the native cursor size (default 1.6)\"), theme: z.enum([\"dark\", \"light\"]).optional(), ripple: z.boolean().optional().describe(\"Ripple on clicks (default true)\"), hideWhileTyping: z.boolean().optional(), scaleWithZoom: z.boolean().optional().describe(\"Grow with the camera zoom like part of the screen (default true)\"), samples: z.number().int().min(1).max(16).optional().describe(\"Motion-blur samples per frame (1 = none; default from the clip's motion-blur effect, else 8)\"), shutter: z.number().min(0.1).max(1).optional() }).strict().optional(), smoothing: z.number().min(2).max(60).optional().describe(\"Spring stiffness for real pointer paths (default 14; lower is smoother)\"), travel: z.number().min(0.15).max(2).optional().describe(\"Seconds a scripted glide takes to reach its click (default 0.65)\"), marks: z.array(z.object({ v: z.number().min(0).describe(\"Take video seconds of the click\"), label: z.string().max(200).optional(), data: z.record(z.unknown()).describe(\"As a take's cursor mark: {action, surface, rect, viewport} or {action, screen: {x, y}} in logical pixels\"), source: z.record(z.unknown()).optional().describe(\"Where the mark comes from (what measured it)\") }).strict()).max(200).optional() .describe(\"Cursor marks the take did not log (a press made without a mark), joined to its own; kept in the clip's params\"), only: z.string().max(300).optional().describe(\"Pattern over mark labels: only matching marks click, the others are waypoints; kept\"), show: z.enum([\"always\", \"clicks\"]).optional().describe(\"clicks: the cursor is drawn only around its clicks (fades in before the glide, out after); kept\"), apply: z.boolean().optional(), remove: z.boolean().optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), clip: z.string().min(1).max(128), style: z.object({ size: z.number().min(0.5).max(4).optional().describe(\"Multiple of the native cursor size (default 1.6)\"), theme: z.enum([\"dark\", \"light\"]).optional(), ripple: z.boolean().optional().describe(\"Ripple on clicks (default true)\"), hideWhileTyping: z.boolean().optional(), scaleWithZoom: z.boolean().optional().describe(\"Grow with the camera zoom like part of the screen (default true)\"), samples: z.number().int().min(1).max(16).optional().describe(\"Motion-blur samples per frame (1 = none; default from the clip's motion-blur effect, else 8)\"), shutter: z.number().min(0.1).max(1).optional() }).strict().optional(), smoothing: z.number().min(2).max(60).optional().describe(\"Spring stiffness for real pointer paths (default 14; lower is smoother)\"), travel: z.number().min(0.15).max(2).optional().describe(\"Seconds a scripted glide takes to reach its click (default 0.65)\"), marks: z.array(z.object({ v: z.number().min(0).describe(\"Take video seconds of the click\"), label: z.string().max(200).optional(), data: z.record(z.unknown()).describe(\"As a take's cursor mark: {action, surface, rect, viewport} or {action, screen: {x, y}} in logical pixels\"), source: z.record(z.unknown()).optional().describe(\"Where the mark comes from (what measured it)\") }).strict()).max(200).optional() .describe(\"Cursor marks the take did not log (a press made without a mark), joined to its own; kept in the clip's params\"), only: z.string().max(300).optional().describe(\"Pattern over mark labels: only matching marks click, the others are waypoints; kept\"), show: z.enum([\"always\", \"clicks\"]).optional().describe(\"clicks: the cursor is drawn only around its clicks (fades in before the glide, out after); kept\"), apply: z.boolean().optional(), remove: z.boolean().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "generateMusic",
               "permission": "system-only",
               "description": "Generate music (bed, loop or song) through the central AI service (Lyria) and add it as a derived asset. Returns a job (poll renderStatus); the finished job's result is the asset. Paid per request (~$0.08 per song).",
-              "schemaExpression": "z.object({ project: Project, id: z.string().min(1).max(128).optional(), prompt: z.string().min(1).max(4000), durationSeconds: z.number().min(1).max(600).optional(), instrumental: z.boolean().optional(), lyrics: z.string().max(8000).optional(), structure: z.string().max(2000).optional(), format: z.enum([\"mp3\", \"wav\"]).optional(), provider: z.string().min(1).max(64).optional(), model: z.string().min(1).max(128).optional(), trim: z.boolean().optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), id: z.string().min(1).max(128).optional(), prompt: z.string().min(1).max(4000), durationSeconds: z.number().min(1).max(600).optional(), instrumental: z.boolean().optional(), lyrics: z.string().max(8000).optional(), structure: z.string().max(2000).optional(), format: z.enum([\"mp3\", \"wav\"]).optional(), provider: z.string().min(1).max(64).optional(), model: z.string().min(1).max(128).optional(), trim: z.boolean().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "generateNarration",
               "permission": "system-only",
               "description": "Generate narration audio through the central AI service (tts) from text or a beat's narration, and add it as a derived asset.",
-              "schemaExpression": "z.object({ project: Project, id: z.string().min(1).max(128).optional(), text: z.string().min(1).max(5000).optional(), beat: z.string().max(128).optional(), voice: z.string().max(100).optional(), style: z.string().min(1).max(300).optional(), provider: z.string().min(1).max(64).optional().describe(\"AI provider for this narration, e.g. 'gemini'; default: Studio settings, then the TTS route\"), model: z.string().min(1).max(128).optional(), tighten: z.boolean().optional().describe(\"Trim silence and shorten pauses between phrases (default true); also times captions from the measured phrases\"), maxPause: z.number().min(0.1).max(2).optional().describe(\"Longest pause kept between phrases, seconds (default 0.32)\"), verify: z.boolean().optional().describe(\"Transcribe the result and compare it with the script (default true); a mismatch comes back in warnings\"), caption: z.string().min(1).max(5000).optional().describe(\"Caption wording when it differs from the spoken words, e.g. a URL spoken as 'os dot appmage dot online'\"), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), id: z.string().min(1).max(128).optional(), text: z.string().min(1).max(5000).optional(), beat: z.string().max(128).optional(), voice: z.string().max(100).optional(), style: z.string().min(1).max(300).optional(), provider: z.string().min(1).max(64).optional().describe(\"AI provider for this narration, e.g. 'gemini'; default: Studio settings, then the TTS route\"), model: z.string().min(1).max(128).optional(), tighten: z.boolean().optional().describe(\"Trim silence and shorten pauses between phrases (default true); also times captions from the measured phrases\"), maxPause: z.number().min(0.1).max(2).optional().describe(\"Longest pause kept between phrases, seconds (default 0.32)\"), verify: z.boolean().optional().describe(\"Transcribe the result and compare it with the script (default true); a mismatch comes back in warnings\"), caption: z.string().min(1).max(5000).optional().describe(\"Caption wording when it differs from the spoken words, e.g. a URL spoken as 'os dot appmage dot online'\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "generateSoundEffect",
               "permission": "system-only",
               "description": "Generate a sound effect through the central AI service (Lyria clip model), trimmed to the sound, and add it as a derived asset. Returns a job (poll renderStatus). Paid per request (~$0.04).",
-              "schemaExpression": "z.object({ project: Project, id: z.string().min(1).max(128).optional(), prompt: z.string().min(1).max(2000), durationSeconds: z.number().min(0.1).max(30).optional(), format: z.enum([\"mp3\", \"wav\"]).optional(), provider: z.string().min(1).max(64).optional(), model: z.string().min(1).max(128).optional(), trim: z.boolean().optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), id: z.string().min(1).max(128).optional(), prompt: z.string().min(1).max(2000), durationSeconds: z.number().min(0.1).max(30).optional(), format: z.enum([\"mp3\", \"wav\"]).optional(), provider: z.string().min(1).max(64).optional(), model: z.string().min(1).max(128).optional(), trim: z.boolean().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "libraryList",
@@ -1533,14 +1670,14 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "read",
               "description": "Check a document: validation errors, unsourced claims, and whether each format compiles (duration, layers, captions).",
-              "schemaExpression": "z.object({ project: Project }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\") }).strict()"
             },
             {
               "name": "parityCheck",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Check that a finished render (latest final by default) looks and sounds like the preview: frames of the render against the preview player seeked to the same times (WebKit on a private display, every scene's middle and evenly over the film), SSIM per frame at the preview's picture size, and the render's sound against the preview's mix (offset, loudness). Returns a job (type parity; poll renderStatus); its result is {status pass|fail|inconclusive, failures, frames: [{t, scene, ssim, psnr, sideBySide?}], audio, notes}, kept as renders/parity/<render>.json. Inconclusive on a machine whose WebKit paints no video (a VM).",
-              "schemaExpression": "z.object({ project: Project, render: z.string().max(300).optional().describe(\"Render key or file (default the latest final render)\"), samples: z.number().int().min(4).max(96).optional().describe(\"Frames compared (default 24)\"), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), render: z.string().max(300).optional().describe(\"Render key or file (default the latest final render)\"), samples: z.number().int().min(4).max(96).optional().describe(\"Frames compared (default 24)\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "pluginsDescribe",
@@ -1561,177 +1698,205 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "outward",
               "description": "The preview LAN setting (off by default): on serves every live shared link on this machine's LAN address, not only links made with lan; port is the listener's port (default 47900). Off keeps only links made with lan.",
-              "schemaExpression": "z.object({ on: z.boolean().optional(), port: z.number().int().min(1024).max(65535).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ on: z.boolean().optional(), port: z.number().int().min(1024).max(65535).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "previewLinks",
               "permission": "system-only",
               "risk": "read",
               "description": "The shared preview links (without their tokens): document, format, LAN or not, made, expires, revoked, active; and where the LAN listener is (null when off).",
-              "schemaExpression": "z.object({ project: Project.optional() }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\").optional() }).strict()"
             },
             {
               "name": "previewLive",
               "permission": "system-only",
               "risk": "read",
               "description": "Open the live preview of a document: Studio compiles its plan on demand from the live document and serves it, with the takes' proxies and the overlay pages, at a link in this session (/api/studio/preview/<link>/index.html). No bundle and no render: an edit is in the next plan the page fetches (it checks every few seconds). Answers the link's URL, the plan's revision and key, how long the compile took, what is still being made (proxies, take sound; shown as Loading… meanwhile), and the error of a newer revision that did not compile (the link keeps the last good plan).",
-              "schemaExpression": "z.object({ project: Project, format: z.string().max(64).optional(), tier: z.enum([\"final\", \"draft\"]).optional() }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), format: z.string().max(64).optional(), tier: z.enum([\"final\", \"draft\"]).optional() }).strict()"
             },
             {
               "name": "previewPlan",
               "permission": "system-only",
               "risk": "read",
               "description": "The compiled plan a live preview plays, from the same compile and OfflineRenderer.prepare() the render runs (identical plan, overlay pages and keys), without rendering anything: planKey, audioKey, the plan, its overlays, the media with whether each take's proxy is ready, whether the render's master mix is cached, and what the preview only approximates (fidelity). A document that does not compile answers ok false with problems naming the clips. scenes or from/to narrow it to a range.",
-              "schemaExpression": "z.object({ project: Project, format: z.string().max(64).optional(), tier: z.enum([\"final\", \"draft\"]).optional().describe(\"final: the document's format; draft: the 540p draft plan, to compare with a draft render\"), scenes: z.array(z.string().min(1).max(128)).max(200).optional().describe(\"Timeline scene ids (presentation.scenes) the preview covers\"), from: z.number().min(0).max(36000).optional(), to: z.number().min(0).max(36000).optional() }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), format: z.string().max(64).optional(), tier: z.enum([\"final\", \"draft\"]).optional().describe(\"final: the document's format; draft: the 540p draft plan, to compare with a draft render\"), scenes: z.array(z.string().min(1).max(128)).max(200).optional().describe(\"Timeline scene ids (presentation.scenes) the preview covers\"), from: z.number().min(0).max(36000).optional(), to: z.number().min(0).max(36000).optional() }).strict()"
             },
             {
               "name": "previewPrepare",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Prepare a live preview: a job (poll renderStatus, or studio:render events with type preview) that writes the preview bundle under the document's renders/preview/: the plan, overlay pages, the takes' draft proxies (made when missing), the images the pages use, the render's master mix (made with the audio pass alone when missing, unless exactMix is false) and the player. No video is rendered. The finished job gives the bundle folder and, in this session, its scoped URL (/api/studio/preview/<grant>/index.html) for the Studio window; `just studio-preview` serves the same bundle on the workstation.",
-              "schemaExpression": "z.object({ project: Project, format: z.string().max(64).optional(), tier: z.enum([\"final\", \"draft\"]).optional(), scenes: z.array(z.string().min(1).max(128)).max(200).optional().describe(\"Timeline scene ids the preview covers (default the whole timeline)\"), from: z.number().min(0).max(36000).optional(), to: z.number().min(0).max(36000).optional(), exactMix: z.boolean().optional().describe(\"Make the render's master mix when it is not cached (default true); false plays an approximate mix\"), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), format: z.string().max(64).optional(), tier: z.enum([\"final\", \"draft\"]).optional(), scenes: z.array(z.string().min(1).max(128)).max(200).optional().describe(\"Timeline scene ids the preview covers (default the whole timeline)\"), from: z.number().min(0).max(36000).optional(), to: z.number().min(0).max(36000).optional(), exactMix: z.boolean().optional().describe(\"Make the render's master mix when it is not cached (default true); false plays an approximate mix\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "previewRevoke",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Revoke a shared preview link by its id (previewLinks): its token stops working at once, in this session and on the LAN.",
-              "schemaExpression": "z.object({ id: z.string().regex(/^[0-9a-f]{12}$/), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ id: z.string().regex(/^[0-9a-f]{12}$/), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "previewShare",
               "permission": "system-only",
               "risk": "outward",
               "description": "Share a document's live preview as a link: a new random token scoped to this one document, read-only (it plays the preview, nothing else), expiring after `days` (default 7, at most 30) and revocable (previewRevoke). url plays it in this session's own windows (a Browser tab does not open it); to watch it in a browser, share it with lan: it is then also served on this machine's LAN address (lanUrl) for another computer on the same network, by a listener that serves preview files of live links only and stops when no LAN link is left. The token is shown once.",
-              "schemaExpression": "z.object({ project: Project, format: z.string().max(64).optional(), tier: z.enum([\"final\", \"draft\"]).optional(), days: z.number().min(0.05).max(30).optional(), lan: z.boolean().optional().describe(\"Also serve it on the LAN (off by default)\"), label: z.string().max(120).optional().describe(\"Who or what the link is for\"), quality: z.enum([\"540p\", \"1080p\"]).optional().describe(\"The picture the link starts with: 540p proxies (default, fast) or 1080p proxies (for judging sharpness; made on first request). The page can switch.\"), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), format: z.string().max(64).optional(), tier: z.enum([\"final\", \"draft\"]).optional(), days: z.number().min(0.05).max(30).optional(), lan: z.boolean().optional().describe(\"Also serve it on the LAN (off by default)\"), label: z.string().max(120).optional().describe(\"Who or what the link is for\"), quality: z.enum([\"540p\", \"1080p\"]).optional().describe(\"The picture the link starts with: 540p proxies (default, fast) or 1080p proxies (for judging sharpness; made on first request). The page can switch.\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "projectCreate",
               "permission": "system-only",
               "description": "Create a Studio Document (video, deck, guide, live or mixed) in the library.",
-              "schemaExpression": "z.object({ id: z.string().min(1).max(64), title: z.string().min(1).max(300), kind: z.enum([\"video\", \"deck\", \"guide\", \"live\", \"mixed\"]).optional(), fps: z.number().int().min(1).max(120).optional(), formats: z.array(Format).max(8).optional(), locale: z.string().max(20).optional(), links: z.object({ projectRef: z.string().optional(), taskRef: z.string().optional() }).strict().optional(), actor: Actor, }).strict()"
+              "schemaExpression": "z.object({ id: z.string().min(1).max(64), title: z.string().min(1).max(300), kind: z.enum([\"video\", \"deck\", \"guide\", \"live\", \"mixed\"]).optional(), fps: z.number().int().min(1).max(120).optional(), formats: z.array(z.preprocess(formatAlias, z.object({ id: z.string().min(1).max(64), width: z.number().int().min(16).max(7680), height: z.number().int().min(16).max(4320) }).strict())).max(8).optional(), locale: z.string().max(20).optional(), links: z.object({ projectRef: z.string().optional(), taskRef: z.string().optional() }).strict().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\"), }).strict()"
+            },
+            {
+              "name": "projectDelete",
+              "permission": "system-only",
+              "risk": "destructive",
+              "description": "Move a whole video (its media, history and renders) to the person's Trash, from where Files can restore it. Refused while a job of it runs, and with ifRevision when it changed since that revision was read.",
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), ifRevision: z.string().min(1).max(128).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
+            },
+            {
+              "name": "projectDuplicate",
+              "permission": "system-only",
+              "risk": "local-write",
+              "description": "Duplicate a video under a new id (and title), with its media, without its renders and history. A job (type duplicate): a quick copy answers {project}, a longer one or background: true answers {job}, stopped by renderCancel, which leaves nothing behind.",
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), id: z.string().min(1).max(64), title: z.string().min(1).max(300).optional(), background: z.boolean().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "projectHistory",
               "permission": "system-only",
               "risk": "read",
               "description": "List a Studio Document's change history (who, what, when).",
-              "schemaExpression": "z.object({ project: Project, limit: z.number().int().min(1).max(500).optional() }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), limit: z.number().int().min(1).max(500).optional() }).strict()"
             },
             {
               "name": "projectPatch",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Apply an RFC 6902 JSON Patch to {document, assets, structure, presentation}; all-or-nothing, validated, recorded in history. Tracks are video, audio or composition; a title or end card is a template clip on a composition track. A clip names its media as \"asset:<id>\" and follows another with after: {clip: \"<id>\"} (a bare asset id or clip id is read that way). A clip's asset may name a sound from Studio's sound library as \"library:<id>\" (ids from soundLibrary); it is imported into the document with its licence (librarySounds in the result).",
-              "schemaExpression": "z.object({ project: Project, ops: z.array(PatchOp).min(1).max(500), ifRevision: z.string().max(80).optional(), note: z.string().max(500).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), ops: z.array(z.object({ op: z.enum([\"add\", \"remove\", \"replace\", \"move\", \"copy\", \"test\"]), path: z.string(), from: z.string().optional(), value: z.unknown().optional() }).strict()).min(1).max(500), ifRevision: z.string().max(80).optional(), note: z.string().max(500).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "projectRevert",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Selective undo: put back what one history entry (projectHistory seq) changed, if nothing changed those places since; otherwise STUDIO_REVERT_CONFLICT lists the later entries (seq, actor) that did, and nothing is written. The revert is a new entry (action revert, reverts: seq): reverting it redoes the change.",
-              "schemaExpression": "z.object({ project: Project, entry: z.number().int().min(1).describe(\"The history entry's seq (projectHistory)\"), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), entry: z.number().int().min(1).describe(\"The history entry's seq (projectHistory)\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "projectState",
               "permission": "system-only",
               "risk": "read",
               "description": "Read a Studio Document: all layers, revision, validation errors and warnings.",
-              "schemaExpression": "z.object({ project: Project }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\") }).strict()"
             },
             {
               "name": "projectUndo",
               "permission": "system-only",
               "description": "Undo the latest change to a Studio Document (recorded as a new history entry).",
-              "schemaExpression": "z.object({ project: Project, actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "qaReport",
               "permission": "system-only",
               "risk": "read",
               "description": "The latest QA gate report of a document format, and whether it is of the current revision (current: false means run the gate again).",
-              "schemaExpression": "z.object({ project: Project, format: z.string().max(64).optional() }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), format: z.string().max(64).optional() }).strict()"
             },
             {
               "name": "qaRun",
               "permission": "system-only",
               "risk": "local-write",
-              "description": "Run the QA gate on a document format (engine spec §10.3): captions against heard speech, narration voiced, replies shown whole, highlights from the take's recorded targets, camera cap/continuity/framing, takes in the scene's look, engine version, black/frozen frames, sound (own music, clipping, loudness) and privacy OCR over the latest render. Returns a job (type qa; poll renderStatus); its result is the report {pass, summary, checks: [{id, status pass|warn|fail|skip|error, reason?, findings: [{severity, message, at, clip, scene}]}], ai}. A final render is refused while the gate fails. ai runs the optional vision review (off by default; capped per run and per chapter, cached by input hash).",
-              "schemaExpression": "z.object({ project: Project, format: z.string().max(64).optional(), render: z.string().max(300).optional().describe(\"Render key or file to measure (default the latest of the format)\"), only: z.array(z.string().max(30)).max(12).optional(), skip: z.array(z.string().max(30)).max(12).optional(), expect: z.object({ engine: z.string().max(64).optional(), looks: z.record(z.unknown()).optional(), catalogue: z.record(z.unknown()).optional(), narration: z.array(z.object({ id: z.string().max(200), text: z.string().max(2000).optional(), scene: z.string().max(200).optional() }).passthrough()).max(500).optional(), capture: z.object({ width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional() }).strict().optional(), trims: z.array(z.object({ clip: z.string().max(200), kind: z.enum([\"repeat\"]), reason: z.string().max(500) }).strict()).max(100).optional(), options: z.record(z.unknown()).optional() }).strict().optional().describe(\"What the document should be: the committed engine fingerprint, the expected look per take ({byTake, default}), the look catalogue, the script's narration lines, rule overrides\"), names: z.array(z.string().max(100)).max(10).optional().describe(\"Private names the privacy OCR looks for (never stored in the report)\"), ai: z.boolean().optional().describe(\"Also run the AI review after the deterministic checks (costs a few cents at most; default the Studio setting, off)\"), aiCaps: z.object({ perRunUsd: z.number().min(0).max(1).optional(), perChapterUsd: z.number().min(0).max(1).optional(), framesPerBeat: z.number().int().min(1).max(2).optional(), frameWidth: z.number().int().min(256).max(1024).optional() }).strict().optional(), actor: Actor }).strict()"
+              "description": "Run the QA gate on a document format (engine spec §10.3): captions against heard speech, narration voiced, replies shown whole, highlights from the take's recorded targets, camera cap/continuity/framing, takes in the scene's look, engine version, black/frozen frames, sound (own music, clipping, loudness) and privacy OCR over the latest render. Returns a job (type qa; poll renderStatus); its result is the report {pass, summary, checks: [{id, status pass|note|warn|fail|skip|error, reason?, findings: [{severity, code?, message, at, clip, scene}]}], ai}. Judged by the project's rule set (presentation.qa.rules): everyday (default) stops a final render only for a broken file (missing or unreadable media, text outside the picture, badly clipped sound), warns of likely mistakes and notes the rest; film is strict in every check. ai runs the optional vision review (off by default; capped per run and per chapter, cached by input hash).",
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), format: z.string().max(64).optional(), render: z.string().max(300).optional().describe(\"Render key or file to measure (default the latest of the format)\"), only: z.array(z.string().max(30)).max(12).optional(), skip: z.array(z.string().max(30)).max(12).optional(), expect: z.object({ engine: z.string().max(64).optional(), looks: z.record(z.unknown()).optional(), catalogue: z.record(z.unknown()).optional(), narration: z.array(z.object({ id: z.string().max(200), text: z.string().max(2000).optional(), scene: z.string().max(200).optional() }).passthrough()).max(500).optional(), capture: z.object({ width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional() }).strict().optional(), trims: z.array(z.object({ clip: z.string().max(200), kind: z.enum([\"repeat\"]), reason: z.string().max(500) }).strict()).max(100).optional(), options: z.record(z.unknown()).optional() }).strict().optional().describe(\"What the document should be: the committed engine fingerprint, the expected look per take ({byTake, default}), the look catalogue, the script's narration lines, rule overrides\"), names: z.array(z.string().max(100)).max(10).optional().describe(\"Private names the privacy OCR looks for (never stored in the report)\"), ai: z.boolean().optional().describe(\"Also run the AI review after the deterministic checks (costs a few cents at most; default the Studio setting, off)\"), aiCaps: z.object({ perRunUsd: z.number().min(0).max(1).optional(), perChapterUsd: z.number().min(0).max(1).optional(), framesPerBeat: z.number().int().min(1).max(2).optional(), frameWidth: z.number().int().min(256).max(1024).optional() }).strict().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "regionAdd",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Add a track region: {id, kind or track, from, to, off or set}. from/to are {at: seconds}, {scene: id} (its start; as to, its end) or {clip: id, edge?, offset?}. Off hides a visual track or silences a sound track there; set overrides the kind's parameters (regionList lists them). Returns the regions resolved per format.",
-              "schemaExpression": "z.object({ project: Project, region: z.record(z.unknown()), ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), region: z.record(z.unknown()), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "regionChange",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Change a track region: the fields given (kind, track, from, to, off, set, note) replace its own; set is replaced whole; off: false turns it back on.",
-              "schemaExpression": "z.object({ project: Project, id: z.string().min(1).max(128), change: z.record(z.unknown()), ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), id: z.string().min(1).max(128), change: z.record(z.unknown()), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "regionList",
               "permission": "system-only",
               "risk": "read",
               "description": "Track regions of a document: from here to there, one track kind (music, narration, sfx, captions, highlights, spark, cursor, overlays, video) or one track is off or set differently (music level/duck/fade/asset, narration and sfx level, caption plate/position, highlight style, Spark position). Returns the regions, what each kind can set, and their seconds on each format's compiled timeline.",
-              "schemaExpression": "z.object({ project: Project }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\") }).strict()"
             },
             {
               "name": "regionMigrate",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Rewrite a document's older per-scene music settings (scenes[].music: mute, duck, {db, fade}) as music regions. The sound is unchanged; documents that are not migrated still compile the same.",
-              "schemaExpression": "z.object({ project: Project, ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "regionRemove",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Remove a track region; the track's own settings apply there again.",
-              "schemaExpression": "z.object({ project: Project, id: z.string().min(1).max(128), ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), id: z.string().min(1).max(128), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "renderBenchmark",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Benchmark this machine's renderer: a fixed, generated 1080p slice of a film (camera moves with motion blur, captions, lower thirds, highlights, a light sweep, a ducked bed) rendered from scratch in a temporary folder, no document touched. Returns a job (type benchmark; poll renderStatus); its result is the render record with timings per phase (overlays, encode, audio, join), per part and per overlay, the encoder used, the machine and speed (film seconds per second). Two machines, or two runs, compare.",
-              "schemaExpression": "z.object({ seconds: z.number().int().min(9).max(120).optional().describe(\"Slice length (default 30)\"), overlays: z.boolean().optional().describe(\"Include the overlay pass (default true; WebKit on a private headless display)\"), encoder: z.enum([\"auto\", \"cpu\", \"vaapi\", \"nvenc\", \"qsv\", \"amf\"]).optional().describe(\"Video encoder (default auto: the hardware encoder a test encode proves, else libx264)\"), actor: Actor }).strict().optional()"
+              "schemaExpression": "z.object({ seconds: z.number().int().min(9).max(120).optional().describe(\"Slice length (default 30)\"), overlays: z.boolean().optional().describe(\"Include the overlay pass (default true; WebKit on a private headless display)\"), encoder: z.enum([\"auto\", \"cpu\", \"vaapi\", \"nvenc\", \"qsv\", \"amf\"]).optional().describe(\"Video encoder (default auto: the hardware encoder a test encode proves, else libx264)\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict().optional()"
             },
             {
               "name": "renderCancel",
               "permission": "system-only",
-              "description": "Cancel a queued or running render job.",
+              "description": "Cancel a queued or running Studio job (render, import, music bed, ramp, checks). A cancelled import adds nothing to the document; a cancelled render keeps earlier renders.",
               "schemaExpression": "z.object({ job: z.string().uuid() }).strict()"
+            },
+            {
+              "name": "renderDelete",
+              "permission": "system-only",
+              "risk": "destructive",
+              "description": "Move one finished render's video file (key, from renderList) to the person's Trash; the video project stays.",
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), key: z.string().min(1).max(64), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "renderFrames",
               "permission": "system-only",
               "description": "Extract PNG frames at given times from a finished render (latest by default) for visual review.",
-              "schemaExpression": "z.object({ project: Project, render: z.string().max(200).optional(), at: z.array(z.number().min(0)).min(1).max(48) }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), render: z.string().max(200).optional(), at: z.array(z.number().min(0)).min(1).max(48) }).strict()"
             },
             {
               "name": "renderJobs",
               "permission": "system-only",
               "risk": "read",
               "description": "Render jobs in this session, optionally for one project.",
-              "schemaExpression": "z.object({ project: Project.optional() }).strict().optional()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\").optional() }).strict().optional()"
             },
             {
               "name": "renderList",
               "permission": "system-only",
               "risk": "read",
               "description": "Finished renders of a document, newest first, with file paths and timings.",
-              "schemaExpression": "z.object({ project: Project }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\") }).strict()"
+            },
+            {
+              "name": "renderSave",
+              "permission": "system-only",
+              "risk": "local-write",
+              "description": "Save a copy of a finished render (key, default the newest) into a folder of the person's (default Videos), named after the video; never over another file (it gets a number). A job (type save): a quick copy answers {path}, a longer one or background: true answers {job}, stopped by renderCancel.",
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), key: z.string().min(1).max(64).optional(), folder: z.string().min(1).max(2000).optional(), background: z.boolean().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "renderStart",
               "permission": "system-only",
               "description": "Queue an offline render of one format to MP4 (+ SRT captions). Returns a job; poll render.status or listen for studio:render. Scenes whose content is unchanged are reused from the scene cache (the result reports scenesRendered/scenesReused). draft renders 540p from cached proxies with a DRAFT label, to check timing fast; scene renders one timeline scene alone (with its transitions).",
-              "schemaExpression": "z.object({ project: Project, format: z.string().max(64).optional(), exporter: z.record(z.unknown()).optional(), force: z.boolean().optional().describe(\"Re-encode everything, ignoring cached overlays, scenes and renders\"), draft: z.boolean().optional().describe(\"Fast 540p draft from low-resolution proxies of the takes, watermarked DRAFT; same timeline and audio as the final\"), scene: z.string().min(1).max(128).optional().describe(\"Render only this timeline scene (presentation.scenes id), with the transitions into and out of it\"), play: z.boolean().optional().describe(\"Open and play the video in Media as soon as it is finished and its file is written (\\\"make a video and play it\\\"); nothing needs to watch the job. The finished job reports played\"), qaOverride: z.object({ reason: z.string().min(8).max(500) }).strict().optional().describe(\"Render a final video although the QA gate fails: the reason is logged with the failing checks (renders/qa/overrides.jsonl). Only when a person decided so\"), expectEngine: z.string().max(64).optional().describe(\"The committed Studio engine fingerprint; a final render refuses when this machine's differs\"), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), format: z.string().max(64).optional(), exporter: z.record(z.unknown()).optional(), force: z.boolean().optional().describe(\"Re-encode everything, ignoring cached overlays, scenes and renders\"), draft: z.boolean().optional().describe(\"Fast 540p draft from low-resolution proxies of the takes, watermarked DRAFT; same timeline and audio as the final\"), scene: z.string().min(1).max(128).optional().describe(\"Render only this timeline scene (presentation.scenes id), with the transitions into and out of it\"), play: z.boolean().optional().describe(\"Open and play the video in Media as soon as it is finished and its file is written (\\\"make a video and play it\\\"); nothing needs to watch the job. The finished job reports played\"), qaOverride: z.object({ reason: z.string().min(8).max(500) }).strict().optional().describe(\"Render a final video although the QA gate fails: the reason is logged with the failing checks (renders/qa/overrides.jsonl). Only when a person decided so\"), expectEngine: z.string().max(64).optional().describe(\"The committed Studio engine fingerprint; a final render refuses when this machine's differs\"), quality: z.enum([\"best\", \"standard\", \"small\"]).optional().describe(\"best: larger and slower; standard (default); small: a smaller file, a little less sharp. exporter wins over it\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "renderStatus",
@@ -1745,14 +1910,14 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "read",
               "description": "Review a finished render (latest by default): a timestamped contact-sheet PNG plus measured findings — black or frozen picture, silence, overlays on screen together, long stretches without narration — each naming the clip on screen.",
-              "schemaExpression": "z.object({ project: Project, render: z.string().max(200).optional(), sheet: z.boolean().optional().describe(\"Write the contact sheet (default true)\") }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), render: z.string().max(200).optional(), sheet: z.boolean().optional().describe(\"Write the contact sheet (default true)\") }).strict()"
             },
             {
               "name": "soundCheck",
               "permission": "system-only",
               "risk": "read",
               "description": "Listen-check a finished render (latest by default) by measurement: integrated loudness and true peak against the exporter's targets (-14 LUFS / -1 dBTP), clipped samples and clicking frames in the mix, how many dB the music bed goes down under speech (the music stem rendered alone), and a waveform plot (mix above, bed below) beside the render. ok is false with warnings to fix.",
-              "schemaExpression": "z.object({ project: Project, render: z.string().max(200).optional(), plot: z.boolean().optional() }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), render: z.string().max(200).optional(), plot: z.boolean().optional() }).strict()"
             },
             {
               "name": "soundLibrary",
@@ -1766,41 +1931,41 @@ export const APPLICATION_BACKENDS = [
               "permission": "system-only",
               "risk": "local-write",
               "description": "Put a music bed on the music track: a library sound (synthesised or the local library, imported with its licence; outside tracks are de-clicked and limited) or a clean-licensed audio asset already in the document, looped, levelled to `level` LUFS (default -24) and given the bed processor: ducked under narration by a smooth envelope from where the lines are, swelling (or breathing) at chapter cards, faded in and out; `in` starts it part-way into the music. Without apply only measures and proposes.",
-              "schemaExpression": "z.object({ project: Project, sound: z.string().min(1).max(64).optional().describe(\"Library id, e.g. calm-pad\"), asset: z.string().min(1).max(128).optional().describe(\"Audio asset already in the document (licence must be clean)\"), clip: z.string().min(1).max(128).optional().describe(\"Clip id (default music-bed); an existing clip of this id is replaced\"), track: z.string().min(1).max(64).optional(), at: z.number().min(0).optional(), with: z.string().min(1).max(128).optional().describe(\"Start with this clip\"), until: z.string().min(1).max(128).optional().describe(\"End when this clip ends (a chapter's bed)\"), in: z.number().min(0).max(36000).optional().describe(\"Start this many seconds into the music (a looped bed wraps to the file's start): lay a chosen section of a score under part of the film\"), level: z.number().min(-40).max(-10).optional().describe(\"Bed loudness before ducking, LUFS (default -24)\"), bed: z.object({ duckDb: z.number().min(0).max(40).optional(), attack: z.number().min(0.05).max(3).optional(), release: z.number().min(0.1).max(6).optional(), hold: z.number().min(0).max(6).optional(), sections: z.enum([\"swell\", \"breath\", \"none\"]).optional(), swellDb: z.number().min(0).max(12).optional(), swellIn: z.number().min(0.2).max(4).optional(), swellOut: z.number().min(0.2).max(6).optional(), breathDb: z.number().min(0).max(40).optional(), breathLength: z.number().min(0.3).max(4).optional(), fadeIn: z.number().min(0).max(10).optional(), fadeOut: z.number().min(0).max(15).optional() }).strict().optional(), apply: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), sound: z.string().min(1).max(64).optional().describe(\"Library id, e.g. calm-pad\"), asset: z.string().min(1).max(128).optional().describe(\"Audio asset already in the document (licence must be clean)\"), clip: z.string().min(1).max(128).optional().describe(\"Clip id (default music-bed); an existing clip of this id is replaced\"), track: z.string().min(1).max(64).optional(), at: z.number().min(0).optional(), with: z.string().min(1).max(128).optional().describe(\"Start with this clip\"), until: z.string().min(1).max(128).optional().describe(\"End when this clip ends (a chapter's bed)\"), in: z.number().min(0).max(36000).optional().describe(\"Start this many seconds into the music (a looped bed wraps to the file's start): lay a chosen section of a score under part of the film\"), level: z.number().min(-40).max(-10).optional().describe(\"Bed loudness before ducking, LUFS (default -24)\"), bed: z.object({ duckDb: z.number().min(0).max(40).optional(), attack: z.number().min(0.05).max(3).optional(), release: z.number().min(0.1).max(6).optional(), hold: z.number().min(0).max(6).optional(), sections: z.enum([\"swell\", \"breath\", \"none\"]).optional(), swellDb: z.number().min(0).max(12).optional(), swellIn: z.number().min(0.2).max(4).optional(), swellOut: z.number().min(0.2).max(6).optional(), breathDb: z.number().min(0).max(40).optional(), breathLength: z.number().min(0.3).max(4).optional(), fadeIn: z.number().min(0).max(10).optional(), fadeOut: z.number().min(0).max(15).optional() }).strict().optional(), apply: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "soundSfx",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Sound effects placed from what happens on screen: a click for every button press in the take event logs (or the shot list's click/type cursor marks), a whoosh peaking on every transition's cut and a pop on every chapter card and graphic, at tasteful levels, anchored to their clips so they follow edits. Replaces the whole sfx-auto track (safe to re-run after an edit). Without apply only proposes.",
-              "schemaExpression": "z.object({ project: Project, clicks: z.boolean().optional(), transitions: z.boolean().optional(), cards: z.boolean().optional(), clips: z.array(z.string().min(1).max(128)).max(200).optional().describe(\"Only these take clips get clicks (default all)\"), sounds: z.object(Object.fromEntries([\"click\", \"transition\", \"card\"].map(k => [k, z.object({ sound: z.string().min(1).max(64).optional(), volume: z.number().min(0).max(2).optional(), minGap: z.number().min(0).max(5).optional(), peak: z.number().min(0).max(3).optional() }).strict().optional()]))).strict().optional(), apply: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), clicks: z.boolean().optional(), transitions: z.boolean().optional(), cards: z.boolean().optional(), clips: z.array(z.string().min(1).max(128)).max(200).optional().describe(\"Only these take clips get clicks (default all)\"), sounds: z.object(Object.fromEntries([\"click\", \"transition\", \"card\"].map(k => [k, z.object({ sound: z.string().min(1).max(64).optional(), volume: z.number().min(0).max(2).optional(), minGap: z.number().min(0).max(5).optional(), peak: z.number().min(0).max(3).optional() }).strict().optional()]))).strict().optional(), apply: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "soundVoice",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Clean narration: measure every narration/dialogue clip's source (EBU R128 loudness, true peak, clipped runs) and give it the voice processor: a gain matching it to `target` LUFS (default -18, held so no line peaks over -1 dBTP), 80 Hz high-pass, presence, de-esser and gentle compression. Reports lines whose recording clipped. Without apply only measures.",
-              "schemaExpression": "z.object({ project: Project, target: z.number().min(-30).max(-12).optional(), voice: z.object({ highpass: z.number().min(0).max(300).optional(), deess: z.number().min(0).max(1).optional(), presenceDb: z.number().min(-6).max(6).optional(), compress: z.boolean().optional() }).strict().optional(), apply: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), target: z.number().min(-30).max(-12).optional(), voice: z.object({ highpass: z.number().min(0).max(300).optional(), deess: z.number().min(0).max(1).optional(), presenceDb: z.number().min(-6).max(6).optional(), compress: z.boolean().optional() }).strict().optional(), apply: z.boolean().optional(), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "speedRamp",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Speed up dull stretches of a video asset (typing, waiting) with eased speed ramps: each ramp {from, to, rate, ease} in source seconds or take marks ({mark, offset}). Writes a ramped copy as a derived asset (marks moved, ramp marks added); audio over the ramps muted, ducked or kept (time-stretched). With clip, switches that clip to it (in/out moved) and with badge places a speed badge over each ramp.",
-              "schemaExpression": "z.object({ project: Project, asset: z.string().min(1).max(128), id: z.string().min(1).max(128).optional(), ramps: z.array(z.object({ from: z.union([z.number().min(0), z.object({ mark: z.string().min(1).max(200), offset: z.number().optional() }).strict()]), to: z.union([z.number().min(0), z.object({ mark: z.string().min(1).max(200), offset: z.number().optional() }).strict()]), rate: z.number().min(1.1).max(20).optional().describe(\"Top speed (default 4)\"), ease: z.number().min(0).max(5).optional().describe(\"Seconds to reach and leave the top speed (default 0.6)\"), }).strict()).min(1).max(50), audio: z.enum([\"mute\", \"duck\", \"keep\"]).optional(), clip: z.string().min(1).max(128).optional(), badge: z.boolean().optional(), background: z.boolean().optional().describe(\"Return the job at once; follow it with renderStatus (a ramp encode can outlast the request deadline)\"), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), asset: z.string().min(1).max(128), id: z.string().min(1).max(128).optional(), ramps: z.array(z.object({ from: z.union([z.number().min(0), z.object({ mark: z.string().min(1).max(200), offset: z.number().optional() }).strict()]), to: z.union([z.number().min(0), z.object({ mark: z.string().min(1).max(200), offset: z.number().optional() }).strict()]), rate: z.number().min(1.1).max(20).optional().describe(\"Top speed (default 4)\"), ease: z.number().min(0).max(5).optional().describe(\"Seconds to reach and leave the top speed (default 0.6)\"), }).strict()).min(1).max(50), audio: z.enum([\"mute\", \"duck\", \"keep\"]).optional(), clip: z.string().min(1).max(128).optional(), badge: z.boolean().optional(), background: z.boolean().optional().describe(\"Return the job at once; follow it with renderStatus (a ramp encode can outlast the request deadline)\"), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "stage",
               "permission": "system-only",
               "description": "Stage a video or image clip: the recording as a window with rounded corners and a soft shadow on a backdrop (mesh glows, gradient, its own blur, an image asset or a solid colour), optionally in a laptop, phone or TV frame, with a resting 3D tilt and a motion preset (drift, tilt-in, hero, float, push-in) or explicit keys (tiltX, tiltY, rotate, scale, x, y over time). The clip's camera still zooms inside the screen. stage is merged over the clip's current stage; proposes the validated stage and its geometry per format; apply writes clip.stage; remove takes it off.",
-              "schemaExpression": "z.object({ project: Project, clip: z.string().min(1).max(128), stage: z.record(z.any()).optional().describe(\"Partial stage (see engine/StageSchema.js): backdrop {kind, palette, colors, image, blur, angle, drift, vignette}, padding, device, deviceColor, notch, radius, shadow, tilt {x,y,z}, motion, perspective, keys\"), apply: z.boolean().optional(), remove: z.boolean().optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), clip: z.string().min(1).max(128), stage: z.record(z.any()).optional().describe(\"Partial stage (see engine/StageSchema.js): backdrop {kind, palette, colors, image, blur, angle, drift, vignette}, padding, device, deviceColor, notch, radius, shadow, tilt {x,y,z}, motion, perspective, keys\"), apply: z.boolean().optional(), remove: z.boolean().optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             },
             {
               "name": "transitionSet",
               "permission": "system-only",
               "risk": "local-write",
               "description": "Put a transition on the join into a video clip from the clip before it on its track: crossfade, push, slide, zoom-through or match-cut (plugin 'none' removes it), with its parameters (duration, direction, ease, zoom, from/to points). Clips that meet at a cut transition around the cut using the media beyond their in/out points; neither clip is re-encoded, only the span. Returns where it runs in each format.",
-              "schemaExpression": "z.object({ project: Project, clip: z.string().min(1).max(128), plugin: z.string().min(1).max(64), params: z.record(z.unknown()).optional(), ifRevision: z.string().max(80).optional(), actor: Actor }).strict()"
+              "schemaExpression": "z.object({ project: z.string().min(1).max(1000).describe(\"Library id (e.g. 'release-teaser') or an absolute .amstudio path in your home\"), clip: z.string().min(1).max(128), plugin: z.string().min(1).max(64), params: z.record(z.unknown()).optional(), ifRevision: z.string().max(80).optional(), actor: z.preprocess(actorAlias, z.string().min(1).max(200).optional()).describe(\"Who made the change (audit history), e.g. 'claude-code' or 'assistant'\") }).strict()"
             }
           ]
         }
@@ -1824,6 +1989,10 @@ export const APPLICATION_BACKENDS = [
         },
         {
           "source": "subsystems/web-runtime/apps/studio/src/server/services/StudioLibraryCard.js",
+          "state": "not-detected"
+        },
+        {
+          "source": "subsystems/web-runtime/apps/studio/src/server/services/StudioLibraryOps.js",
           "state": "not-detected"
         },
         {

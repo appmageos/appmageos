@@ -12,4 +12,6 @@ ConditionPathExists=/run/plymouth/pid
 
 [Service]
 Type=simple
+UMask=0077
+# runs-as-root: tells the boot splash to quit; takes no requests
 ExecStart=/usr/lib/appmage/appmage-plymouth-handoff watch

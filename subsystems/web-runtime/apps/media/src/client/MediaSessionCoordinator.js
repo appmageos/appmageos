@@ -39,7 +39,7 @@ export class MediaSessionCoordinator {
     if (typeof this.appClient?.rpc !== "function") return;
     const track = this.state.currentTrack;
     const status = !track ? "none" : this.state.status === "playing" ? "playing" : this.state.status === "paused" ? "paused" : "stopped";
-    const key = `${status}|${track?.sourceUri || track?.title || ""}`;
+    const key = [status, track?.sourceUri, track?.title, track?.artist].join("|"); // a title can come after the start
     if (!force && key === this._lastReport) return;
     this._lastReport = key;
     const report = !track ? { appId: APP_ID, status: "none" } : {

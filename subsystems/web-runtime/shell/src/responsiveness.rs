@@ -18,6 +18,9 @@
 //!    recreate its buffers (what a lock/unlock sometimes did by accident);
 //! 3. still stuck: app windows show "<App> isn't responding. Wait / Reload" over the page;
 //!    shell surfaces (panel, overlays, desktop, lock, login) reload by themselves, rate-limited.
+//! A page that waits for an answer in a dialog of ours (print, `confirm()`) can't answer a probe either. It isn't
+//! stuck: while the dialog is open (`asking`) nothing of the above happens. And an answer that comes late, after the
+//! probe was given up, still counts: the notice goes by itself as soon as the page answers.
 //! Reload ends the web process and loads the page again; with the developer setting
 //! "crash report" on, it ends the process with SIGABRT instead so systemd-coredump keeps a
 //! stack (only when exactly one web process looks stuck).
@@ -136,6 +139,8 @@ pub struct Ctx {
     pub reload_allowed: bool,
     /// The window is on screen (a prompt would be seen).
     pub visible: bool,
+    /// The page waits for the person's answer in a dialog of ours.
+    pub asking: bool,
 }
 
 fn decide_stuck(ctx: Ctx) -> (Phase, Vec<Act>) {
@@ -161,6 +166,13 @@ fn reload() -> (Phase, Vec<Act>) {
 /// The whole decision logic, free of GTK so it can be tested.
 pub fn step(phase: Phase, ev: Ev, ctx: Ctx) -> (Phase, Vec<Act>) {
     use Phase::*;
+    if ctx.asking && matches!(ev, Ev::Unresponsive | Ev::ProbeTimeout | Ev::Timer) {
+        let mut acts = vec![Act::Arm(ctx.policy.wait_secs)];
+        if !matches!(phase, Responsive | Suspect) {
+            acts.extend([Act::HidePrompt, Act::Report("recovered")]);
+        }
+        return (Suspect, acts);
+    }
     match (phase, ev) {
         // Anything asked to reload (Assistant / RPC) does so, whatever the phase.
         (_, Ev::Reload) => reload(),
@@ -184,6 +196,28 @@ pub fn step(phase: Phase, ev: Ev, ctx: Ctx) -> (Phase, Vec<Act>) {
         }
         (Releasing | Waiting | Reloading, Ev::Timer) => decide_stuck(ctx),
         (p, _) => (p, vec![]),
+    }
+}
+
+/// What a page's answer to a probe means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// In time: the probe's own result.
+    InTime(bool),
+    /// After the probe was given up: the page is back.
+    Late,
+    /// In time, but a newer probe has taken over: this one doesn't report "no answer" any more.
+    Older,
+    /// The page is gone.
+    Nothing,
+}
+
+fn answer(given_up: bool, current: bool, ok: bool) -> Answer {
+    match (given_up, current) {
+        (true, _) if ok => Answer::Late,
+        (false, true) => Answer::InTime(ok),
+        (false, false) if ok => Answer::Older,
+        _ => Answer::Nothing,
     }
 }
 
@@ -375,10 +409,36 @@ struct Watch {
 }
 
 thread_local! {
+    /// The dialogs of ours that a page is blocked on, each as long as its `Asking` lives.
+    static ASKING: RefCell<Vec<(glib::WeakRef<WebView>, std::rc::Weak<()>)>> = const { RefCell::new(Vec::new()) };
     static POLICY: RefCell<Policy> = RefCell::new(Policy::default());
     static WATCHES: RefCell<HashMap<String, Rc<Watch>>> = RefCell::new(HashMap::new());
     static REPORTER: RefCell<Option<glib::WeakRef<WebView>>> = RefCell::new(None);
     static STYLE: RefCell<Option<gtk4::CssProvider>> = RefCell::new(None);
+}
+
+/// Keep this as long as a dialog of ours is open that blocks `view`'s page.
+pub struct Asking(#[allow(dead_code)] Rc<()>);
+
+/// The page of `view` waits for the person now, in a dialog of ours.
+pub fn asking(view: &WebView) -> Asking {
+    let open = Rc::new(());
+    ASKING.with(|list| {
+        let mut list = list.borrow_mut();
+        list.retain(|(_, open)| open.strong_count() > 0);
+        list.push((view.downgrade(), Rc::downgrade(&open)));
+    });
+    Asking(open)
+}
+
+/// Two ways to end one wait; the first that happens does.
+fn ends(asking: Asking) -> [impl Fn() + 'static; 2] {
+    let held = Rc::new(RefCell::new(Some(asking)));
+    [held.clone(), held].map(|held| move || drop(held.take()))
+}
+
+fn is_asking(view: &WebView) -> bool {
+    ASKING.with(|list| list.borrow().iter().any(|(v, open)| open.strong_count() > 0 && v.upgrade().as_ref() == Some(view)))
 }
 
 pub fn set_policy(policy: Policy) {
@@ -402,16 +462,21 @@ fn report(watch: &Watch, state: &str, extra: Option<serde_json::Value>) {
     }
     let text = detail.to_string();
     println!("[Gtk Shell] responsiveness {text}");
-    let text = crate::page_text::js(&detail);
-    let script = format!(
-        "window.dispatchEvent(new CustomEvent('appmage-window-responsiveness', {{ detail: {text} }}));"
-    );
-    let reporter = REPORTER.with(|r| r.borrow().as_ref().and_then(|w| w.upgrade()));
-    if let Some(desktop) = reporter {
-        // The desktop itself may be the frozen one; its report then waits for its reload.
-        if watch.view.upgrade().as_ref() != Some(&desktop) {
-            desktop.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
-        }
+    // The desktop itself may be the frozen one; its report then waits for its reload.
+    if watch.view.upgrade().is_none() || watch.view.upgrade() != reporter() {
+        tell_reporter("appmage-window-responsiveness", &detail);
+    }
+}
+
+fn reporter() -> Option<WebView> {
+    REPORTER.with(|r| r.borrow().as_ref().and_then(|w| w.upgrade()))
+}
+
+/// An event for the page that carries the shell's reports to the server.
+pub fn tell_reporter(event: &str, detail: &serde_json::Value) {
+    if let Some(page) = reporter() {
+        let script = format!("window.dispatchEvent(new CustomEvent({}, {{ detail: {} }}));", crate::page_text::js(event), crate::page_text::js(detail));
+        page.evaluate_javascript(&script, None, None, None::<&gtk4::gio::Cancellable>, |_| {});
     }
 }
 
@@ -440,6 +505,14 @@ pub fn watch(view: &WebView, id: &str, app_id: &str, kind: Kind) {
         if let Some(w) = w.upgrade() {
             feed(&w, if v.is_web_process_responsive() { Ev::Responsive } else { Ev::Unresponsive });
         }
+    });
+    // `window.print()`: WebKit opens the dialog after this. Cancel frees the operation, without "finished"; a print
+    // that fails at once sends "finished" and never frees it. So the first of the two ends the wait.
+    view.connect_print(|view, operation| {
+        let [finished, freed] = ends(asking(view));
+        operation.connect_finished(move |_| finished());
+        operation.add_weak_ref_notify_local(freed);
+        false
     });
     let w = Rc::downgrade(&watch);
     view.connect_web_process_terminated(move |_, _| {
@@ -521,9 +594,16 @@ fn probe(w: &Rc<Watch>, within: Duration, done: impl Fn(bool) + 'static) {
     let (d1, s1) = (done.clone(), settled.clone());
     let weak = Rc::downgrade(w);
     view.evaluate_javascript("0", None, None, None::<&gtk4::gio::Cancellable>, move |res| {
-        let current = weak.upgrade().map(|w| w.state.borrow().probe_gen == generation).unwrap_or(false);
-        if current && !s1.replace(true) {
-            d1(res.is_ok());
+        let Some(w) = weak.upgrade() else { return };
+        let current = w.state.borrow().probe_gen == generation;
+        match answer(s1.get(), current, res.is_ok()) {
+            Answer::InTime(ok) => {
+                s1.set(true);
+                d1(ok);
+            }
+            Answer::Late => feed(&w, Ev::Responsive),
+            Answer::Older => s1.set(true),
+            Answer::Nothing => {}
         }
     });
     glib::timeout_add_local_once(within, move || {
@@ -549,10 +629,12 @@ fn check_then_feed(w: &Rc<Watch>) {
 }
 
 fn feed(w: &Rc<Watch>, ev: Ev) {
-    let visible = w.view.upgrade().map(|v| v.is_mapped()).unwrap_or(false);
+    let view = w.view.upgrade();
+    let visible = view.as_ref().map(|v| v.is_mapped()).unwrap_or(false);
+    let asking = view.as_ref().is_some_and(is_asking);
     let ctx = {
         let mut st = w.state.borrow_mut();
-        Ctx { kind: w.kind, policy: policy(), reload_allowed: reload_allowed(&mut st.reloads, Instant::now()), visible }
+        Ctx { kind: w.kind, policy: policy(), reload_allowed: reload_allowed(&mut st.reloads, Instant::now()), visible, asking }
     };
     let phase = w.state.borrow().phase;
     let (next, acts) = step(phase, ev, ctx);
@@ -655,7 +737,16 @@ fn diagnose(w: &Rc<Watch>) {
 fn do_reload(w: &Rc<Watch>) {
     let Some(view) = w.view.upgrade() else { return };
     w.state.borrow_mut().reloads.push(Instant::now());
-    let uri = view.uri().map(|u| u.to_string()).filter(|u| !u.is_empty() && u != "about:blank");
+    // Every window that lives in this process loses its page and loads it again.
+    let views: Vec<WebView> = WATCHES
+        .with(|m| m.borrow().values().filter_map(|other| other.view.upgrade()).collect::<Vec<_>>())
+        .into_iter()
+        .filter(|other| crate::supervisor::same_process(&view, other))
+        .collect();
+    let pages: Vec<_> = views
+        .iter()
+        .map(|view| (view.downgrade(), view.uri().map(|u| u.to_string()).filter(|u| !u.is_empty() && u != "about:blank")))
+        .collect();
     let stuck = w.state.borrow().stuck_pids.clone();
     let mut captured = false;
     if policy().crash_report && stuck.len() == 1 {
@@ -667,10 +758,10 @@ fn do_reload(w: &Rc<Watch>) {
     if !captured {
         view.terminate_web_process();
     }
-    let weak = view.downgrade();
     glib::timeout_add_local_once(Duration::from_millis(if captured { 800 } else { 120 }), move || {
-        if let Some(view) = weak.upgrade() {
-            match &uri {
+        for (weak, uri) in &pages {
+            let Some(view) = weak.upgrade() else { continue };
+            match uri {
                 Some(uri) => view.load_uri(uri),
                 None => view.reload(),
             }
@@ -919,7 +1010,58 @@ mod tests {
     use super::*;
 
     fn ctx(kind: Kind) -> Ctx {
-        Ctx { kind, policy: Policy::default(), reload_allowed: true, visible: true }
+        Ctx { kind, policy: Policy::default(), reload_allowed: true, visible: true, asking: false }
+    }
+
+    #[test]
+    fn a_page_that_waits_for_our_own_dialog_is_not_stuck() {
+        for kind in [Kind::App, Kind::Shell] {
+            let c = Ctx { asking: true, ..ctx(kind) };
+            for ev in [Ev::Unresponsive, Ev::ProbeTimeout, Ev::Timer] {
+                assert_eq!(step(Phase::Responsive, ev, c), (Phase::Suspect, vec![Act::Arm(5)]), "{ev:?}");
+                assert_eq!(step(Phase::Suspect, ev, c), (Phase::Suspect, vec![Act::Arm(5)]), "{ev:?}");
+            }
+            let gone = vec![Act::Arm(5), Act::HidePrompt, Act::Report("recovered")];
+            assert_eq!(step(Phase::Releasing, Ev::Timer, c), (Phase::Suspect, gone));
+        }
+        // The dialog is closed: the next look decides, as for any page.
+        assert_eq!(step(Phase::Suspect, Ev::Responsive, ctx(Kind::App)).0, Phase::Responsive);
+        assert_eq!(step(Phase::Suspect, Ev::Timer, ctx(Kind::App)).0, Phase::Releasing);
+        // The person's own Reload still works.
+        assert_eq!(step(Phase::Suspect, Ev::Reload, Ctx { asking: true, ..ctx(Kind::App) }).0, Phase::Reloading);
+    }
+
+    #[test]
+    fn an_answer_after_the_probe_was_given_up_takes_the_notice_away() {
+        assert_eq!(answer(false, true, true), Answer::InTime(true));
+        assert_eq!(answer(true, true, true), Answer::Late);
+        assert_eq!(answer(true, false, true), Answer::Late, "also of an older probe");
+        assert_eq!(answer(true, true, false), Answer::Nothing, "the page's process has ended");
+        assert_eq!(answer(false, false, true), Answer::Older);
+        assert_eq!(answer(false, false, false), Answer::Nothing);
+    }
+
+    #[test]
+    fn a_print_dialog_ends_the_wait_when_it_finishes_or_is_freed() {
+        for first in [0, 1] {
+            let open = Rc::new(());
+            let weak = Rc::downgrade(&open);
+            let ways = ends(Asking(open));
+            assert_eq!(weak.strong_count(), 1);
+            ways[first]();
+            assert_eq!(weak.strong_count(), 0, "also when the other never comes");
+            ways[1 - first]();
+        }
+    }
+
+    /// Every dialog of ours that blocks a page says so, or its window gets "isn't responding".
+    #[test]
+    fn dialogs_that_block_a_page_say_so() {
+        let own = include_str!("responsiveness.rs");
+        assert!(own[..own.find("mod tests").unwrap()].contains("view.connect_print("));
+        assert!(own.contains("operation.connect_finished(move") && own.contains("operation.add_weak_ref_notify_local(freed)"));
+        let bridge = include_str!("bridge.rs");
+        assert!(bridge.contains("DialogReply::Script(wv.clone(), dialog.clone(), crate::responsiveness::asking(wv))"));
     }
 
     #[test]

@@ -112,7 +112,6 @@ export const ALLOWED = {
   "mkosi.extra/usr/lib/appmage/box_audio.py": { "open-to-everybody": "Android's audio service runs as another account; the Box's private folder guards the socket" },
   [`${S}apps/system-ui-server/src/server/services/TaskRunnerService.js`]: { "fixed-temp-name": "used under the test runner only" },
   "mkosi.extra/usr/bin/appmage-clipboard-sync": { "fixed-temp-name": "where X puts its sockets; only one owned by this account is used" },
-  "mkosi.extra/usr/lib/appmage/appmage-download-worker": { "fixed-temp-name": "its unit has a /tmp of its own (PrivateTmp)" },
   "mkosi.extra/usr/lib/appmage/appmage_storage_server/worker_handlers.py": { "fixed-temp-name": "the tool's unit has a /tmp of its own (PrivateTmp)" },
   ...Object.fromEntries(["BoxTools", "LinuxBox", "WineBox"].map(name => [`${S}apps/machines/src/server/services/machines/boxes/${name}.js`, { "fixed-temp-name": "a path inside the Box, which has a /tmp of its own" }])),
   ...Object.fromEntries(["AgentSandbox.js", "bridge.mjs"].map(name => [`${S}apps/system-ui-server/src/server/ai/sandbox/${name}`, { "fixed-temp-name": "a path inside the sandbox, which has an empty /tmp of its own" }])),

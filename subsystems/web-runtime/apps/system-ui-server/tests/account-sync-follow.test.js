@@ -77,9 +77,10 @@ test("apps follow you: a new computer offers the person's Store apps; ids only; 
   second.appServer.getService = async (name) => (name === "AppStoreService" ? storeB.api : null);
   const out = await second.installSyncedApps({});
   assert.deepEqual(out.installed, ["org.example.Notes"]);
-  assert.equal(storeB.installs[0].acceptPermissions, false, "permissions still wait for the person");
+  assert.deepEqual(storeB.installs[0].acceptPermissions, [], "permissions still wait for the person");
   // Uninstalling on one computer takes it off the list; it never uninstalls elsewhere.
   delete storeB.installed["org.example.Notes"];
+  await second.noteDeleted("apps", ["org.example.Notes"]);
   await second.syncPersonal("apps");
   await first.syncPersonal("apps");
   assert.equal(portal.live("apps").length, 0);

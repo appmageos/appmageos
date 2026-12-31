@@ -12,8 +12,8 @@
 //
 // Such a call is outward (AgentToolLoop._riskClass), on every route: a tool, an RPC, an app command, an os-cfg
 // line. What can't be looked up counts as sent.
-import { realOperations } from "./RealOperation.js";
-import { osCfgCommand } from "../commands/cli/osCfgCommand.js";
+import { ANY_APP, commandsNamed, realOperations } from "./RealOperation.js";
+import { osCfgCommand, osCfgLine } from "../commands/cli/osCfgCommand.js";
 
 /** The names of an input that lists people who are told. A draft's "to" and a group's members are not. */
 export const INVITED_INPUT = /^(?:attendees?|invitees?|invited|guests?|recipients?)$/iu;
@@ -25,14 +25,14 @@ const INVITED_IN_FILE = /^[ \t]*ATTENDEE[;:]/imu;
  */
 const add = (calendarId, notifyAttendees) => ({ calendarId, notifyAttendees });
 const change = (params) => ({ eventId: params?.eventId, notifyAttendees: params?.notifyAttendees, moves: Boolean(params?.patch?.calendarId ?? params?.calendarId) });
-const CALENDAR = Object.freeze({
+const CALENDAR = new Map(Object.entries({
   "rpc:CalendarRpc.createEvent": (params) => add(params?.calendarId || null, params?.notifyAttendees),
   "rpc:CalendarRpc.importIcs": (params) => add(params?.targetCalendarId || null, "none"),
   "rpc:CalendarRpc.updateEvent": change,
   "app:org.appmage.Calendar:calendar.event.create": (params) => add(params?.calendarId || undefined, params?.notifyAttendees ?? "none"),
   "app:org.appmage.Calendar:calendar.ics.import": (params) => add(params?.calendarId || undefined, "none"),
   "app:org.appmage.Calendar:calendar.event.update": (params) => change({ ...params, notifyAttendees: params?.notifyAttendees ?? "none" }),
-});
+}));
 
 /** The os-cfg commands that make such a change, with the method each one calls. */
 const CHANGING_COMMANDS = Object.freeze({ "calendar update": "CalendarRpc.updateEvent" });
@@ -57,8 +57,10 @@ const hasGuests = (event) => (event?.attendees || []).some((guest) => guest?.isS
 export async function sendsToPeople(toolName, args, { eventOf = async () => null, reachesGuests = async () => true } = {}) {
   for (const { id, params } of realOperations(toolName, args)) {
     const named = namesInvited(params);
-    const write = Object.hasOwn(CALENDAR, id ?? "") ? CALENDAR[id](params) : null;
-    if (!write) {
+    // A target may name no app, or another one: a command with the name of a calendar command is judged as that one.
+    const write = commandsNamed(id, CALENDAR)[0]?.(params);
+    const calendars = CALENDAR.has(id) || String(id).startsWith(`app:${ANY_APP}:`);
+    if (!write || (named && !calendars)) {
       if (named) return true;
       continue;
     }
@@ -75,10 +77,15 @@ export async function sendsToPeople(toolName, args, { eventOf = async () => null
 }
 
 /** The call an os-cfg line makes on an event that exists, for the same judgement; null for any other line. */
-export function eventChangeOf(argv) {
-  const command = osCfgCommand(argv);
+export function eventChangeOf(given) {
+  const command = osCfgCommand(given);
   const name = command?.help ? "" : command?.path.join(" ") ?? "";
   const method = Object.hasOwn(CHANGING_COMMANDS, name) ? CHANGING_COMMANDS[name] : null;
-  // The event is the first word after the command; a line written another way names none that is found.
-  return method ? { method, params: { eventId: argv[1 + command.path.length] ?? "" } } : null;
+  if (!method) return null;
+  // Moving it (--cal) and not mailing the guests (--notify) count as they do in the os tool. A line the shell still
+  // changes, or os-cfg would refuse, may say anything: a move, with the guests told.
+  // There the event is only the first word after the command.
+  const line = osCfgLine(given), argv = Array.isArray(given) ? given : given.argv;
+  const read = !line.refused && !line.later ? line.input : { eventId: argv[1 + command.path.length], calendarId: "unknown" };
+  return { method, params: { eventId: read.eventId ?? "", ...(read.notifyAttendees ? { notifyAttendees: read.notifyAttendees } : {}), ...(read.calendarId ? { patch: { calendarId: read.calendarId } } : {}) } };
 }

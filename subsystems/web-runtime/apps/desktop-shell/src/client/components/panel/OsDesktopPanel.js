@@ -1,17 +1,17 @@
 import { formatsTag } from "@appmage/app-sdk/region-formats";
 import { hasStatusArea, isStatusApplet } from "../../statusArea.js";
 import { TourHighlighter, findTourTarget } from "./tourHighlight.js";
-import { appletForSurface, surfacePlacement } from "@appmage/app-sdk/presets";
+import { appletForSurface, currentWorkspaceFor, findOutput, hasOwnPanels, knownOutputs, panelsOn, surfacePlacement } from "@appmage/app-sdk/presets";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { OsWindowManager, overlayBus, savePageCopy } from "@appmage/app-sdk/hosting";
-import { getEffectivePanel, getEffectivePanelSettings, OS_PRESETS } from "@appmage/app-sdk/presets";
+import { OS_PRESETS } from "@appmage/app-sdk/presets";
 import { removeAppletFromPanelSettings } from "./panel-content-state.js";
 import { PanelMenuBar } from "./PanelMenuBar.js";
 import { logicalRectToCss } from "../../CoordinateSpace.js";
 import { panelAnchor, panelCssPerLogical, panelLayout } from "../../PanelGeometry.js";
 import { contractError } from "@appmage/app-sdk/component";
 import { command, state } from "@appmage/app-sdk/component";
-import { shellSurfaceId } from "../../ShellSurface.js";
+import { shellSurfaceId, shellSurfaceOutput } from "../../ShellSurface.js";
 
 const APPLET_TYPE_MAP = {
   launcher: "LauncherApplet",
@@ -24,6 +24,8 @@ const APPLET_TYPE_MAP = {
   callindicator: "CallIndicatorApplet",
   leaseindicator: "LeaseIndicatorApplet",
   remotesession: "RemoteSessionApplet",
+  presentation: "PresentationApplet",
+  keyboardindicator: "KeyboardIndicatorApplet",
   tray: "TrayApplet",
   clock: "ClockApplet",
   quicksettings: "QuickSettingsApplet",
@@ -55,7 +57,9 @@ const appletForMenu = component => Object.keys(PANEL_APPLET_MENUS).find(id => PA
 // The lease indicator too (cloud-try-compute-pool.md §14.4): a machine that ends at a set time always
 // shows the time left; it hides itself on any other machine.
 // The remote session sign: whoever sits at the computer sees that its desktop is shown elsewhere, and can end it.
-const SYSTEM_APPLETS = ["leaseindicator", "remotesession", "callindicator", "recordingindicator"];
+// Presentation mode holds back notifications, the lock and sleep: nobody leaves it on without seeing it.
+// The keyboard indicator too: with two or more keyboard layouts the active one is always in sight.
+const SYSTEM_APPLETS = ["leaseindicator", "remotesession", "presentation", "callindicator", "recordingindicator", "keyboardindicator"];
 export function withSystemApplets(layout) {
   let result = layout;
   for (const applet of SYSTEM_APPLETS) {
@@ -106,7 +110,7 @@ export class OsDesktopPanel extends DesktopComponentBase {
       });
 
   panelState = state({
-    id: "desktop.panel.state",
+    id: "desktop.panel.state", private: { none: "the panel's parts and window ids, no titles" }, returns: "others",
     description: "Exact panel identity, instantiated applets and bounded dock/window IDs; excludes private titles and tray payloads.",
     inputSchema: { type: "object", additionalProperties: false }
   }, function () { return {
@@ -132,6 +136,8 @@ export class OsDesktopPanel extends DesktopComponentBase {
   constructor(config = {}) {
     super(config);
 
+    /** The monitor this panel belongs to; "" on the main one, whose panels alone act for all (settings, the tour). */
+    this.outputName = shellSurfaceOutput();
     this.panelId = config.panelId || new URLSearchParams(window.location.search).get("panelId") || "default-panel";
 
     this.activeWindowTitle = "AppMageOS";
@@ -182,8 +188,12 @@ export class OsDesktopPanel extends DesktopComponentBase {
 
   resolveSpecificPanelSettings(raw) {
     const presetMode = raw.presetMode === "custom" ? "custom" : (raw.presetMode || document.documentElement.dataset.preset || "classic");
-    const base = getEffectivePanel(raw, presetMode, this.panelId);
-    const localize = this.workspaceLocalization !== false;
+    const output = this.monitor();
+    this.monitorPanels = panelsOn(raw, presetMode, output);
+    const panel = this.monitorPanels.find(item => item.id === this.panelId) || this.monitorPanels[0] || {};
+    const base = { ...panel, presetMode, panelId: panel.id || this.panelId };
+    // A profile is for the main monitor's panels and their copies.
+    const localize = this.workspaceLocalization !== false && !hasOwnPanels(raw, output);
     const profile = localize ? raw.workspaceProfiles?.[this.currentWorkspaceKey]?.panels?.[this.panelId] : null;
     this.panelSettings = profile ? {
       ...base,
@@ -199,13 +209,16 @@ export class OsDesktopPanel extends DesktopComponentBase {
     };
   }
 
+  monitor() {
+    return this.outputName ? findOutput(knownOutputs(), this.outputName) || { name: this.outputName } : null;
+  }
+
   /** This panel's rectangle on its monitor (logical pixels), beside the panels that reserve space before it. */
   outputRect() {
     const screen = globalThis.window?.screen || {};
-    const preset = this.rawSettings?.presetMode || document.documentElement.dataset.preset || "classic";
     const own = { id: this.panelId, position: this.panelContext?.position, height: this.panelContext?.thickness, autoHide: this.panelSettings?.autoHide };
     const id = String(this.panelId);
-    return panelLayout(getEffectivePanelSettings(this.rawSettings, preset)?.panels, screen).panels.get(id) || panelLayout([own], screen).panels.get(id);
+    return panelLayout(this.monitorPanels, screen).panels.get(id) || panelLayout([own], screen).panels.get(id);
   }
 
   /** The anchor a popup request sends for a box or a point of this page: see PanelGeometry. */
@@ -335,7 +348,11 @@ export class OsDesktopPanel extends DesktopComponentBase {
       panel.style.setProperty("height", "100vh", "important");
     } else {
       panel.style.setProperty("height", `${height}px`, "important");
-      panel.style.setProperty("width", "100%", "important");
+      // On a very wide monitor the panel can keep to the middle; its strip stays reserved over the whole edge.
+      const maxWidth = Number(this.panelSettings.maxWidth) || 0;
+      panel.style.setProperty("width", maxWidth ? `min(100%, ${maxWidth}px)` : "100%", "important");
+      panel.style.setProperty("inset-inline", "0", "important");
+      panel.style.setProperty("margin-inline", "auto", "important");
     }
 
     // Start/center/end are three symmetric tracks. This keeps the center region
@@ -761,7 +778,7 @@ export class OsDesktopPanel extends DesktopComponentBase {
       socket.on("screencast-stopped", this._onScreencastStopped);
 
       this._onForwardPanelClick = (data) => {
-        if (String(data?.panelId) !== String(this.panelId)) return;
+        if (data?.surface !== shellSurfaceId()) return;
         const panel = this.outputRect();
         const { x: localX, y: localY } = logicalRectToCss(data, { origin: panel, cssPerLogical: panelCssPerLogical(panel) });
         const el = document.elementFromPoint(localX, localY);
@@ -795,8 +812,8 @@ export class OsDesktopPanel extends DesktopComponentBase {
       };
       socket.on("SETTINGS_CHANGED", this._onSettingsChanged);
       // "show me how" and the welcome tour outline the real control on this panel.
-      this.tourHighlighter = new TourHighlighter({ getApplets: () => this.applets, getEdge: () => this.panelContext?.position, getPanelWindow: () => `panel_${this.panelId}`, getPanelRect: () => this.outputRect() });
-      this._onShowHow = (payload) => this.tourHighlighter.show(payload);
+      this.tourHighlighter = new TourHighlighter({ getApplets: () => this.applets, getEdge: () => this.panelContext?.position, getPanelWindow: shellSurfaceId, getPanelRect: () => this.outputRect() });
+      this._onShowHow = (payload) => { if (!this.outputName) this.tourHighlighter.show(payload); };
       this._onShowHowEnd = () => this.tourHighlighter.clear();
       socket.on("assistant:show-how", this._onShowHow);
       socket.on("assistant:show-how-end", this._onShowHowEnd);
@@ -805,10 +822,10 @@ export class OsDesktopPanel extends DesktopComponentBase {
         this.reconcileApplets();
       };
       this._onContentApply = ({ contentType, runtimeId } = {}) => {
-        if (contentType === "applet") this.applyMarketplaceApplet(runtimeId);
+        if (contentType === "applet" && !this.outputName) this.applyMarketplaceApplet(runtimeId);
       };
       this._onContentRemoved = async ({ contentType, runtimeId } = {}) => {
-        if (contentType !== "applet" || !MARKETPLACE_APPLETS.has(runtimeId)) return;
+        if (contentType !== "applet" || this.outputName || !MARKETPLACE_APPLETS.has(runtimeId)) return;
         this.rawSettings = removeAppletFromPanelSettings(this.rawSettings, runtimeId);
         this.resolveSpecificPanelSettings(this.rawSettings);
         await this.rpc("OSConfigurationRpc.saveSettings", { name: "panel", settings: this.rawSettings });
@@ -888,7 +905,7 @@ export class OsDesktopPanel extends DesktopComponentBase {
   }
 
   applyWorkspaceState(state) {
-    const current = state?.targets?.find?.(target => target.current);
+    const current = currentWorkspaceFor(state, this.outputName || state?.mainOutput);
     if (!current) return;
     const next = `${current.workspaceX},${current.workspaceY}`;
     if (next === this.currentWorkspaceKey) return;

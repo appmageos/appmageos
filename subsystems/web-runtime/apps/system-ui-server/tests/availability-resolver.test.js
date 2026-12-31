@@ -4,13 +4,14 @@
 // declare requires and setSetting refuses with the same words; every word is translated.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   available, assertAvailable, availabilitySummary, environmentMedia, resetAvailabilityCache,
-  LIVE_RULES, FEATURES, availabilityWords, setAvailabilitySource,
+  LIVE_RULES, FEATURES, availabilityWords, setAvailabilitySource, machineEnvironment, systemDrive,
 } from "../src/server/helpers/availability.js";
+import { MACHINE_ENGINE, MACHINE_PARTS } from "../src/server/helpers/machine-parts.js";
 import { assertMachineFeature } from "../src/server/helpers/machine-policy.js";
 import { settingParent, settingConditions, settingWaitsFor, loadSettingsSchema } from "../src/server/helpers/os-config/SettingsSchema.js";
 
@@ -140,13 +141,13 @@ test("settings declare requires: the sibling form keeps working, the condition f
 });
 
 test("the summary lists what is off, for Settings, the Assistant and os-cfg", async () => {
-  const summary = await availabilitySummary({ media: "live", policyPath: NO_POLICY, connectivity: null });
+  const summary = await availabilitySummary({ media: "live", policyPath: NO_POLICY, connectivity: null, root: "/no-such-image" });
   assert.equal(summary.media, "live");
   const ids = summary.unavailable.map((a) => a.id);
   for (const rule of LIVE_RULES) assert.ok(ids.includes(`feature:${rule.feature}`), rule.feature);
   assert.ok(ids.includes("setting:desktop-behavior.reopenAppsOnLogin"));
   assert.ok(!ids.includes("feature:installer"), "the installer applies on the install drive");
-  const installed = await availabilitySummary({ media: "installed", policyPath: NO_POLICY, connectivity: null });
+  const installed = await availabilitySummary({ media: "installed", policyPath: NO_POLICY, connectivity: null, root: "/no-such-image" });
   assert.deepEqual(installed.unavailable.map((a) => a.id), ["feature:installer"]);
 });
 
@@ -179,4 +180,52 @@ test("services enforce through the resolver: the declared enforcement points cal
   assert.match(await read("../src/server/services/AppStoreService.js"), /async publish\([^)]*\) \{\n\s*await assertMachineFeature\("storePublish"\)/);
   assert.match(await read("../src/server/services/OSConfigurationService.js"), /available\(`setting:\$\{group\}\.\$\{key\}`/);
   assert.doesNotMatch(await read("../src/server/rpc/DesktopWindowRpc.js"), /installer\.isOffered\(\)/, "the welcome tour asks the resolver, not the installer");
+});
+
+test("what the computer is and which drive it runs from come from the boot snapshot; a missing fact is unknown", async () => {
+  await tempDir(async (dir) => {
+    const snapshotPath = path.join(dir, "platform-capabilities.json");
+    assert.deepEqual(await machineEnvironment({ snapshotPath }), { kind: "unknown", technology: "none" });
+    assert.equal(await systemDrive({ snapshotPath }), "unknown");
+    const write = (state, reason) => writeFile(snapshotPath, JSON.stringify({ schemaVersion: 1, environment: { kind: "vm", technology: "qemu", media: "portable" },
+      capabilities: { "storage.systemDrive": { state, reason } } }));
+    await write("available", "virtual");
+    assert.deepEqual(await machineEnvironment({ snapshotPath }), { kind: "vm", technology: "qemu" });
+    assert.equal(await systemDrive({ snapshotPath }), "virtual");
+    await write("unknown", "no-block-device");
+    assert.equal(await systemDrive({ snapshotPath }), "unknown");
+  });
+});
+
+test("without a Wi-Fi adapter the Wi-Fi page is off and offline leads to the wired page", async () => {
+  const state = (adapter) => ({ operational: { "network.wifiAdapter": { state: adapter } } });
+  const missing = await available("network.wifiAdapter", { state: state("unavailable") });
+  assert.equal(missing.available, false);
+  assert.equal(missing.words, "No wireless adapter detected");
+  assert.equal(missing.action.panel, "network");
+  for (const present of [state("available"), {}, null]) {
+    assert.equal((await available("network.wifiAdapter", { state: present })).available, true, "a missing fact hides nothing");
+    assert.equal((await available("network.internet", { state: present, connectivity: { state: "unavailable" } })).action.panel, "wifi");
+  }
+  const offline = await available("network.internet", { state: state("unavailable"), connectivity: { state: "unavailable" } });
+  assert.equal(offline.reason, "offline");
+  assert.equal(offline.action.panel, "network");
+  const blocked = { state: "blocked", captivePortalUrl: "http://portal.test/" };
+  assert.equal((await available("network.internet", { state: state("unavailable"), connectivity: blocked })).action.kind, "network-sign-in");
+});
+
+test("a device of a virtual machine is off when its part is not in this image, and never when that can't be told", async () => {
+  await tempDir(async (root) => {
+    const put = async (file) => { await mkdir(path.dirname(path.join(root, file)), { recursive: true }); await writeFile(path.join(root, file), ""); };
+    assert.equal((await available("feature:machineTpm", { root })).available, true, "no engine here: nothing can be said about its parts");
+    await put(MACHINE_ENGINE);
+    for (const [name, part] of Object.entries(MACHINE_PARTS)) {
+      const answer = await available(`feature:${name}`, { root });
+      assert.deepEqual([answer.available, answer.reason, answer.words], [false, "part-missing", part.words]);
+      await assert.rejects(assertAvailable(`feature:${name}`, { root }), { code: "NOT_AVAILABLE_HERE", message: part.words });
+      assert.ok((await availabilitySummary({ root, media: "installed" })).unavailable.some((item) => item.id === `feature:${name}`), "the Assistant is told");
+      await put(part.file);
+      assert.equal((await available(`feature:${name}`, { root })).available, true);
+    }
+  });
 });

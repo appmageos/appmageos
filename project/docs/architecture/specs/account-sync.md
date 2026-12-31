@@ -3,7 +3,7 @@ title: Account Sync Across the Person's Computers
 description: How bookmarks, open tabs, history, portable settings, Store apps, online accounts, Wi-Fi and copied text follow the person across the computers signed in to one AppMage Account, encrypted on the computer with a key the portal never sees.
 guide: architecture
 version: 0.4.1
-last_updated: 2026-12-24
+last_updated: 2026-12-26
 maturity: preview
 ---
 
@@ -169,11 +169,58 @@ the other option ("Use your recovery code").
 - **Order**: every write gets the account's next change number. A computer reads "everything
   after the number I last saw" (its cursor), so it never misses a change and clocks don't have to
   agree.
+- **Whose position**: every account counts its changes by itself. `state.json` therefore keeps which
+  login (a hash of account and email) at which portal the cursors, the mirrors, the marks of what was
+  deleted and the key generation belong to. Signed out, or when the keyring can't be read, everything
+  stays. Stored without an account (before this was kept) counts as the present account's, so an update
+  reads nothing again.
+- **Another account gets nothing unasked**: when the login in use belongs to another account or portal,
+  sync turns itself off before anything is sent or read, one notification without a pop-up and the sync
+  page say why, and what is stored is dropped, also a half done change of the sync key. Turning sync on
+  is then a first link, with the question what to sync. It also stays off after going back to the
+  earlier account. `portal()`, which every way to the account goes through, refuses with
+  `SYNC_ACCOUNT_CHANGED`, so a sync during which another account is chosen stops too.
 - **Conflicts**: each record carries, inside the encrypted payload, when it was edited. When the
   same record changed on two computers before they synced, the newest edit wins on both.
 - **Deletes** are tombstones (no data) so the other computers learn of them. A tombstone carries
   no time, so an edit made here that is still waiting to be sent wins over a delete from elsewhere
   (the record comes back rather than an edit being lost).
+- **Missing is not deleted**, for every kind. A bookmark or page is deleted on the
+  account only when it was deleted by the person, or by the Assistant with a yes. The Browser records
+  that with its time (`BrowserSyncMarks`) and hands it over as `deleted`, or `cleared` for a time of
+  the history, until the account has it. What is only missing in a list comes back: after a full
+  storage, a list that can't be read, a restart or a second window with an older list. The engine
+  refuses a list when nobody said what a missing record means (`deletions`),
+  and what it gave to an app counts as held there only when the app hands it over again. The copy of
+  a deleted record that another window or computer still holds does not bring it back; an edit does.
+  A page visited again after it was deleted, or after the history was cleared, stays: the mark
+  counts only for visits up to its time. A changed bookmark also deletes the other records of the
+  same page that hide behind it. Known limit: when a bookmark that was just changed elsewhere is
+  changed back here to exactly its earlier text before the next hand-over, that change can be lost.
+- **Settings, installed apps, Wi-Fi and online accounts** name a deletion where it happens:
+  `CreationService.uninstallApp`, `NetworkService.forgetKnownNetwork`, `UserAccountService.removeAccount`
+  and a settings save that takes a key out call `AccountSyncService.noteDeleted` (`sync/nameDeleted.js`),
+  which keeps the id and the time until the account has it. An app removed or a network forgotten
+  outside AppMageOS's own controls is not named: it stays on the account and is offered here again.
+  These lists have one holder, so a deleted record that is gone here and then there again was added
+  again and goes back to the account; adding it again also cancels a deletion that waits.
+- **A failed try is not a change.** While a setting can still go back (it is being brought into force,
+  settings-app.md), its category is not synced; that happens as soon as it is settled, after a minute at
+  most. A change that nobody settles, because going back failed too, counts as kept after two minutes. So a value that fails and goes back never reaches the account: it can't replace or delete what
+  another computer has set, and a removal that fails is not named as one. Only when this computer is
+  switched off in that time is the tried value taken as chosen. It is then sent like any other change,
+  and an earlier value of another computer is replaced by it.
+- **A value from the account that is refused here** stays on the account and is not asked for again until
+  it changes there or is set here. This also holds when nothing was set here before, and after a failed try.
+- **Offline for weeks.** A deletion keeps its own time. When the computer is back, it reaches the
+  others, unless the record was added again or changed elsewhere after that time.
+- **Lost files.** A settings group whose file can't be read, or is gone although it was there, is not
+  sent: what it reads as are defaults nobody chose. The account's values come back. Before a file that
+  can't be read is replaced, by sync or by any other save, a copy is kept
+  (`helpers/keep-unreadable.js`); if that fails, nothing is saved. The copies are in the settings
+  folder's `settings_unread`, which only the person can open and which is registered as secret; the
+  last three of each file stay. Wi-Fi passwords that can't be read keep one copy in the keyring: a
+  second unreadable entry replaces the first copy.
 - **Per-computer collections** (open tabs, copied text): each computer writes only its own record
   (one per computer) and reads the others'. Turning the kind off, or sync off, removes this
   computer's record from the account.
@@ -181,6 +228,49 @@ the other option ("Use your recovery code").
   when full. Settings shows the synced data's use (`status().usage` from the portal's
   `/v1/info`, which counts ciphertext bytes) and **Clear synced data** (start over: forgets the
   account's records and makes a new key).
+
+### Older computers
+
+A computer that still runs AppMageOS 0.3 sends everything that is missing in its lists as deleted.
+A 0.4 computer writes a record `names-<computer>` into the `meta` collection before its first
+deletion: it names them. Older versions ignore that record. A deletion from any other computer is
+judged by its size, for each computer by itself: when more than 10 records of a kind arrive from it as
+deleted at once, or all of several, it is taken for a lost list. The 0.4 computer keeps them and gives them back to the account,
+at most once a day, so that the two never work against each other all the time. A long list is sent in parts
+of 200: after a full part, what the same computer deletes within a day belongs to the loss. Other smaller
+deletions count, because the person can have made them. The person is told once a day which computer had
+lost what, and that they can delete it again here if they meant it (`desktop/SyncGaveBackNotice.js`).
+
+A record that is given back is no edit. Its encrypted content says so (`back: true`, which older versions
+ignore), and it keeps the time of its last edit. Only for such a record the times are compared: a 0.4
+computer that has a newer edit sends that again, so the newest edit wins, whichever computer gives back
+first. Any other record that arrives was edited after the one it replaces and is taken, whatever the clocks
+say. An edit always gets a later time than the edit it changes, so the comparison is also right when the
+clocks of two computers are hours apart. The change number of the `names-` record decides which
+deletions of a computer that was updated are named ones. At the update, deletions that the earlier
+version had found but not sent are dropped. No change of the server is needed.
+
+This does not help in these cases:
+
+- An old computer that loses 10 records or fewer (and not all of them) still deletes those.
+- After an old computer lost a list of 200 records or more, a few that somebody deletes on it within a day
+  come back.
+- An edit made on an old computer whose clock is behind the time of the edit it changes looks older than
+  that one: when the record is given back by a computer that has not seen it yet, the older edit can win.
+- A computer that goes back from 0.4 to 0.3 still counts as one that names its deletions.
+- The history is left out: when it is cleared on an old computer, it stays cleared.
+- Old computers among themselves lose the records until a 0.4 computer syncs.
+- An old computer whose settings file can't be read sends the defaults as if they were chosen. That
+  looks like any other change, for the server too.
+- More than 10 bookmarks deleted at once by hand on an old computer come back.
+- An app that is uninstalled on a 0.4 computer, and is still installed on an old one, is put back on
+  the list by the old one and offered again.
+
+`just test-sync-trial <file>` makes one script that tries these cases on real test computers, two with 0.4 and one with 0.3.1, with a
+portal of its own (`scripts/test/sync-trial/`). `tests/account-sync-trial.test.js` rehearses every step.
+
+What people are told ([How sync keeps your data safe](../../user/apps/settings/panels/sync-safety.md)):
+update all computers.
 
 ## Storage per person
 
@@ -201,12 +291,12 @@ payload.
 
 A typical person comes to well under 1 MB without history and about 2 to 3 MB with it. **History
 retention:** history syncs at most the Browser's newest 1,000 pages, and none older than **90
-days** (`HISTORY_KEEP_MS`). An older visit is left out of the hand-over, so it leaves the account as
-a delete. Everything counts against the plan's cloud storage quota.
+days** (`HISTORY_KEEP_MS`). The sync itself takes older visits, and those beyond the newest 1,000 of
+all computers (`HISTORY_KEEP`), off the account; the computers keep theirs. Everything counts against the plan's cloud storage quota.
 
 ## On the computer
 
-- `AccountSyncService` (system-ui-server): status, on/off and kinds, `reconcile(kind, items)`, sync
+- `AccountSyncService` (system-ui-server): status, on/off and kinds, `reconcile(kind, items, { deleted, cleared })`, sync
   now, other computers' tabs, the sync code. Mirrors of what this computer last agreed with the
   account live in `~/.local/share/appmage/sync/` (0600).
 - `SyncEngine` is generic: an app hands what it holds now; the engine works out local changes,
@@ -277,13 +367,13 @@ a delete. Everything counts against the plan's cloud storage quota.
 ## What follows the person
 
 Three personal kinds (`PersonalSync.js` adapters, one collection each, `byDefault: true`). On the
-first link the account's version wins. A record that was never held on this computer is not read as
-a delete when it's missing here (`state.held`).
+first link the account's version wins. Only what is
+uninstalled, forgotten or removed here is deleted on the account; what is only missing is not.
 
 - **Apps** (`apps`): Store app ids and names only (`{appId, name, kind}`), never app data; themes
   and other extensions don't sync. A new computer **offers** them (Install in Settings), or installs
   them automatically when the person turns on *Install my apps here automatically*. Both go
-  through `AppStoreService.install({acceptPermissions: false})`, so an app that asks for
+  through `AppStoreService.install({acceptPermissions: []})`, so an app that asks for
   permissions is offered instead, with the reason. Uninstalling an app on one computer takes it off
   the person's list and never uninstalls it elsewhere.
 - **Online accounts** (`accounts`), by the provider's sign-in kind (`accountRule`):
@@ -294,6 +384,8 @@ a delete when it's missing here (`state.held`).
     and `syncIntervalMinutes`. Token-like names are refused even if declared. An account whose
     provider isn't known here, or that has no secret, isn't sent. A locked keyring skips the round
     (`SYNC_KEYRING_LOCKED`) instead of deleting or replacing records.
+  - An account leaves the synced list only when the person removed it (`accountState(id)` is `removed`). One that can't be
+    read here just now keeps its record, and a record never writes over an account that is here.
   - **OAuth accounts (Google, Microsoft) never carry a token** (no refresh or access token is ever
     in a record). They arrive as **Tap to finish signing in**, which opens that provider's own
     sign-in, once per computer. Each computer then holds its own grant, which the person can revoke

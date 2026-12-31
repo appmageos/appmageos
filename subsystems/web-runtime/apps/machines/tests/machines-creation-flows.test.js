@@ -2,6 +2,7 @@ import { test, expect, describe, beforeEach } from "bun:test";
 import { OsMachinesApp } from "../src/client/components/OsMachinesApp.js";
 import { ComponentSourceSchema, HardwareSpecsSchema } from "../src/server/services/machines/types/MachinesTypes.js";
 import { constructMachines } from "./helpers/construct-machines.js";
+import { NO_ENGINE } from "./helpers/no-engine.js";
 
 describe("Machines App Creation Flows & Scope Switching Regression Suite", () => {
   let app;
@@ -22,7 +23,7 @@ describe("Machines App Creation Flows & Scope Switching Regression Suite", () =>
       if (method === "MachinesComponentRpc.list") return db.components;
       if (method === "MachinesBlueprintRpc.list" || method === "MachinesResourceRpc.list") return [];
       if (method === "MachinesOperationRpc.list") return db.operations;
-      if (method === "MachinesImageRpc.list") return db.images;
+      if (method === "MachinesImageRpc.list") return { images: db.images, unread: [] };
       if (method === "MachinesEnvironmentRpc.create") {
         const created = { id: "env-test-uuid-1", name: params.name, description: params.description, scope: params.scope || "user" };
         db.environments.push(created);
@@ -220,7 +221,7 @@ describe("Machines App Creation Flows & Scope Switching Regression Suite", () =>
       broadcastTasks: () => {}
     };
 
-    const compManager = new ComponentManager({
+    const compManager = new ComponentManager({ availability: NO_ENGINE,
       metadataStore,
       stateStore,
       eventBus,

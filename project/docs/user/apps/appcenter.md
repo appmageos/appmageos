@@ -25,9 +25,12 @@ Everything below uses the same operations as the buttons, tabs, search box, filt
 | Open an installed application | `appcenter.app.launch` | A window for the application appearing. |
 | Hide / unhide an application | `appcenter.app.hidden.set` | The reloaded record. |
 | Install, uninstall or update | `appcenter.app.change` | **Admission only**: the task is listed by the task service. Completion is read from `appcenter.tasks` and the installed list. |
+| Cancel a change that waits or downloads | `appcenter.task.cancel` | The task list says it is cancelled. |
+| Update everything | `appcenter.updates.install` | Admission of each started task. The answer also names what needs a review, administrator mode or another try. |
 | Add / remove a repository | `appcenter.repository.add`, `appcenter.repository.remove` | The service's repository list. |
 | Apply a content extension | `appcenter.content.apply` | Not independently confirmable; the result says so. |
 | Start / stop a container, read its log | `appcenter.container.control`, `appcenter.container.logs` | The container record is re-read; logs are bounded to 30000 characters. |
+| Open a running container's own command line | `appcenter.container.cli` | Terminal opening a tab; the result says so. |
 | Read | `appcenter.state`, `appcenter.catalog`, `appcenter.tasks`, `appcenter.repositories` | Bounded; the default state contains no catalog text. |
 
 Android and Windows apps use Boxes. Manage their runtime and sharing settings in Machines. App Center can create the default Box during the first installation.

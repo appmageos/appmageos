@@ -8,6 +8,7 @@ ConditionPathExists=!/usr/lib/appmage/development-mode
 
 [Service]
 Type=oneshot
+UMask=0077
 ExecStart=/usr/lib/appmage/appmage-os-update-check
 # Discovery is a few small signed JSON downloads -- seconds, then exits.
 TimeoutStartSec=180

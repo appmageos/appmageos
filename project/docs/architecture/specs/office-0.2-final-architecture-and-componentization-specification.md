@@ -11,6 +11,9 @@ maturity: planned
 
 ## Final Architecture, UX, Componentization, Formats, Recovery, PDF and OS Integration Specification
 
+> The separate workspace layer (controller, coordinators, `shell/` views, toolbars) and the slides editor described here were
+> built but never started, and were removed on 2026-12-23. The current structure is in the app's own development guide.
+
 **Application ID:** `org.appmage.Office`
 **Target:** AppMageOS 0.2
 **Product class:** Built-in local-first productivity suite

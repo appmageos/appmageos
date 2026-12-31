@@ -11,6 +11,8 @@ import { buildFfmpegArgs } from "../src/server/render/FfmpegGraph.js";
 import { runProcess, probeMedia } from "../src/server/render/MediaProbe.js";
 import { OfflineRenderer } from "../src/server/render/OfflineRenderer.js";
 import { StudioDocument } from "../src/server/engine/StudioDocument.js";
+import { compile } from "../src/server/engine/Compiler.js";
+import { fadeAt } from "../src/client/preview/curves.js";
 import { createDefaultRegistry } from "../src/server/engine/plugins/builtins.js";
 
 const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
@@ -167,6 +169,28 @@ describe.skipIf(!hasFfmpeg)("encode pass (real ffmpeg)", () => {
     const end = Number(String(sd.stderr ?? sd.message).match(/silence_end: ([\d.]+)/)?.[1]);
     expect(end).toBeGreaterThan(1.9);
     expect(end).toBeLessThan(2.1);
+  });
+
+  test("a video's own sound fades with its picture, in the file and in the preview", async () => {
+    const take = path.join(dir, "tone.mp4"), out = path.join(dir, "faded.m4a");
+    spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=64x36:r=30:d=4", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-shortest", "-c:v", "libx264", "-c:a", "aac", take]);
+    const clip = (effects) => compile({
+      document: { id: "d", title: "D", fps: 30, formats: [{ id: "wide", width: 64, height: 36 }], style: {}, outputs: [] }, structure: { scenes: [] },
+      assets: { assets: [{ id: "take", kind: "video", media: "tone.mp4", facts: { duration: 4, hasAudio: true }, license: { id: "own" } }] },
+      presentation: { captions: { from: "none" }, overrides: {}, tracks: [{ id: "v", kind: "video", effects: [], clips: [{ id: "c", asset: "asset:take", at: 0, in: 0, out: 4, effects }] }] },
+    }, createDefaultRegistry());
+    const faded = clip([{ plugin: "fade", params: { in: 1, out: 2 } }]);
+    const args = buildFfmpegArgs(faded, { mediaPath: () => take, overlayPath: () => "", out, streams: "a" });
+    const done = spawnSync("ffmpeg", args);
+    expect(done.stderr.toString()).toBe("");
+    const loud = (at) => Number(/mean_volume: (-?[\d.]+)/.exec(spawnSync("ffmpeg", ["-hide_banner", "-ss", String(at), "-t", "0.1", "-i", out, "-af", "volumedetect", "-f", "null", "-"]).stderr.toString())[1]);
+    const middle = loud(1.5);
+    expect(loud(0.05)).toBeLessThan(middle - 15);
+    expect(loud(3.85)).toBeLessThan(middle - 15);
+    expect(Math.abs(loud(3) - (middle - 6))).toBeLessThan(1.5); // half way down
+    const own = faded.layers[0].soundFilters; // what the preview's gain follows
+    expect([0, 0.5, 1.5, 3, 4].map(t => fadeAt(own, t))).toEqual([0, 0.5, 1, 0.5, 0]);
+    expect(clip([]).layers[0].soundFilters).toBeUndefined();
   });
 
   test("probe facts", async () => {

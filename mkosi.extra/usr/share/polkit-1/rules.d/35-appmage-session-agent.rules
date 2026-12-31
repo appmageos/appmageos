@@ -15,7 +15,10 @@ polkit.addRule(function(action, subject) {
          action.id === "org.appmage.apps.mount" ||
          // Root1 also requires an active desktop on this computer's own screen.
          action.id === "org.appmage.display.sign-in-scale" ||
+         action.id === "org.appmage.power.mode" ||
+         action.id === "org.appmage.media.removable" ||
          action.id === "org.appmage.login-screen.manage" ||
+         action.id === "org.appmage.display.brightness" ||
          action.id === "org.appmage.storage.manage" ||
          action.id === "org.appmage.firewall.manage" ||
          action.id === "org.appmage.remote-login.manage" ||

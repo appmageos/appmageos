@@ -1,0 +1,12 @@
+// Accounts are changed through Root1 only (UserManage): it keeps one change at a time, sets a removed
+// person's files aside and keeps an administrator who can sign in. homed and AccountsService know none
+// of that, so they take these from root alone, which polkit always lets through.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.freedesktop.home1.create-home" ||
+        action.id === "org.freedesktop.home1.remove-home" ||
+        action.id === "org.freedesktop.home1.update-home" ||
+        action.id === "org.freedesktop.home1.update-home-by-owner" ||
+        action.id === "org.freedesktop.accounts.user-administration") {
+        return polkit.Result.NO;
+    }
+});

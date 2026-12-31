@@ -111,8 +111,9 @@ export function parseTesseractTsv(tsv) {
 }
 
 export const CAPTURE_DEFAULTS = Object.freeze({
-  mode: "screen", media: "screenshot", region: null, delay: 0, showCursor: false,
+  mode: "screen", media: "screenshot", region: null, delay: 0, showCursor: false, recordCursor: true,
   mic: false, desktopAudio: false, countdown: true, frame: true,
+  camera: false, cameraName: "", cameraCorner: "bottom-right",
   saveDir: "Pictures/Screenshots", recordingDir: "Videos/Screencasts",
   namePattern: "Screenshot_{date}_{time}", recordingNamePattern: "Screencast_{date}_{time}",
   copyToClipboard: true, thumbnail: true

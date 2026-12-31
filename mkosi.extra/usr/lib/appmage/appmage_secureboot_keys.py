@@ -31,10 +31,14 @@ import pathlib
 import re
 import shutil
 import ssl
+import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import uuid
+
+import appmage_disk_protection as disk_protection
 
 LOG = logging.getLogger("appmage-secureboot-keys")
 
@@ -46,6 +50,12 @@ LEGACY_ENROLL_NAMES = ("AppMageOS-and-Microsoft",)
 # Where the image keeps a copy of the ESP's enrollment folder (scripts/build-os.sh): the
 # running system cannot see its own image's /efi once the ESP is mounted there.
 SHIPPED_KEYS = pathlib.Path("/usr/share/appmage/secureboot") / ENROLL_NAME
+# The certificate whose key signed this image's start program and kernels (scripts/build-os.sh), a release key or a local one.
+IMAGE_CERTIFICATE = pathlib.Path("/usr/share/appmage/secureboot/image-signing.crt")
+# Every certificate that signed the start program of a published AppMageOS, named after the first version with it. One is
+# added when the key changes, none is ever taken away: computers still start with the older program.
+RELEASE_CERTIFICATES = pathlib.Path("/usr/share/appmage/secureboot/start-program-signers")
+START_PROGRAM_STATE = pathlib.Path("/var/lib/appmage/system-update/start-program")
 APPMAGE_OWNER = uuid.UUID("577320ca-dd60-4cf1-9aec-e17b3b7b5cc7")
 MICROSOFT_OWNER = uuid.UUID("77fa9abd-0359-4d32-bd60-28f4e78f784b")
 EFI_CERT_X509 = uuid.UUID("a5c059a1-94e4-4aa7-87b5-ab155c2bf072")
@@ -173,10 +183,10 @@ def install_keys(esp, source) -> str:
             shutil.rmtree(keys / legacy)
     if source.resolve() == dest.resolve() or _same_tree(source, dest):
         return "unchanged"
-    keys.mkdir(parents=True, exist_ok=True)
+    keys.mkdir(mode=0o700, parents=True, exist_ok=True)
     staging = keys / f".{ENROLL_NAME}.new"
     shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir()
+    staging.mkdir(mode=0o700)
     for item in sorted(source.iterdir()):
         if item.is_file():
             shutil.copyfile(item, staging / item.name)
@@ -202,7 +212,7 @@ def ensure_enroll_manual(loader_conf) -> str:
     else:
         lines.append(ENROLL_LINE)
         outcome = "added"
-    loader_conf.parent.mkdir(parents=True, exist_ok=True)
+    loader_conf.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = loader_conf.with_name(loader_conf.name + ".tmp")
     tmp.write_text("\n".join(lines) + "\n")
     os.replace(tmp, loader_conf)
@@ -242,24 +252,142 @@ def refresh(esp, source=None, extra_roots=(), openssl="openssl") -> dict:
     return report
 
 
-def mounted_boot_roots():
-    """(esp, [xbootldr]) of the running system, from bootctl; (None, []) when unknown."""
-    def path_of(flag):
+class StartProgramUnreadable(OSError):
+    """Nobody can say whose a start program is: it, the place it lies in or one of our own certificates can't be read.
+    Whoever asks then leaves the program alone."""
+
+
+def start_program_is_ours(program) -> bool:
+    """Whether PROGRAM, a systemd-boot on an EFI partition, is AppMageOS's: a certificate of ours is in its
+    signature, one of a published version or the one this image was signed with. An
+    unsigned program is nobody's; an empty or damaged file raises. This recognises files, it doesn't prove them: the firmware checks signatures."""
+    data = pathlib.Path(program).read_bytes()
+    try:
+        header = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[:2] != b"MZ" or data[header:header + 4] != b"PE\0\0":
+            raise StartProgramUnreadable(f"{program} is empty or damaged")
+        optional = header + 24
+        directories = optional + (112 if data[optional:optional + 2] == b"\x0b\x02" else 96)
+        place, size = struct.unpack_from("<II", data, directories + 4 * 8)
+    except struct.error as error:
+        raise StartProgramUnreadable(f"{program} is empty or damaged") from error
+    if place + size > len(data):
+        raise StartProgramUnreadable(f"{program} is damaged: its signature is cut off")
+    signature = data[place:place + size] if size else b""
+    return any(certificate in signature for certificate in _our_signers())
+
+
+def is_release_certificate(path, folder=RELEASE_CERTIFICATES) -> bool:
+    """For the release build: whether the certificate it signs with is in the list later versions look into."""
+    der = ssl.PEM_cert_to_DER_cert(pathlib.Path(path).read_text())
+    return any(ssl.PEM_cert_to_DER_cert(known.read_text()) == der for known in pathlib.Path(folder).glob("*.crt"))
+
+
+def _our_signers() -> list[bytes]:
+    """The certificates that make a program ours. One that isn't there is fine; one that can't be read raises, because
+    our own program would look like another system's without it."""
+    try:
+        listed = sorted(path for path in RELEASE_CERTIFICATES.iterdir() if path.suffix == ".crt")
+    except FileNotFoundError:
+        listed = []
+    found = []
+    for path in (IMAGE_CERTIFICATE, *listed):
         try:
-            out = subprocess.run(["bootctl", flag], capture_output=True, text=True, timeout=30, check=False)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        value = out.stdout.strip()
-        return pathlib.Path(value) if out.returncode == 0 and value else None
-    esp = path_of("--print-esp-path")
-    boot = path_of("--print-boot-path")
+            found.append(ssl.PEM_cert_to_DER_cert(path.read_text()))
+        except FileNotFoundError:
+            continue
+        except ValueError as error:
+            raise StartProgramUnreadable(f"our certificate {path} is damaged") from error
+    if not found:
+        raise StartProgramUnreadable("none of our own certificates is here")
+    return found
+
+
+def foreign_start_programs(esp) -> list[pathlib.Path]:
+    """Every systemd-boot on the EFI partition mounted at ESP that belongs to another system. Raises OSError when
+    a folder or a program can't be read: an empty list always means that everything was looked at."""
+    efi = {child.name.lower(): child for child in pathlib.Path(esp).iterdir()}.get("efi")
+    folders = {child.name.lower(): child for child in efi.iterdir()} if efi else {}
+    found = []
+    for name in ("systemd", "boot"):
+        # Not glob() and is_file(): both answer "nothing there" when the drive can't be read.
+        for program in sorted(folders[name].iterdir()) if name in folders else []:
+            if program.suffix.lower() != ".efi" or not stat.S_ISREG(program.stat().st_mode):
+                continue
+            if name == "boot" and b"LoaderInfo: systemd-boot" not in program.read_bytes():
+                continue            # another boot loader's: bootctl leaves it alone
+            if not start_program_is_ours(program):
+                found.append(program)
+    return found
+
+
+def may_update_start_program(find=None, state=START_PROGRAM_STATE) -> bool:
+    """For systemd-boot-update.service, which replaces every older systemd-boot on the EFI partition: only when
+    every one of them was read and is ours. FIND returns the EFI partition's folder, or None when there is none: then
+    there is nothing to update, and nothing new is known about an earlier note. Settings reads STATE."""
+    try:
+        esp = (find or esp_of_this_system)()
+        if esp is None:
+            LOG.info("there is no EFI partition: no start program to update")
+            return False
+        foreign, why = foreign_start_programs(esp), "other-system"
+    except OSError as error:
+        foreign, why = [error], "unreadable"
+    if not foreign:
+        state.unlink(missing_ok=True)
+        return True
+    LOG.warning("the start program is not updated (%s): %s", why, ", ".join(str(path) for path in foreign))
+    state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state.write_text(f"{why}\n")
+    return False
+
+
+def _bootctl_path(flag):
+    """The folder bootctl prints for FLAG, or None when it says that this computer has no EFI partition. Anything else
+    (no bootctl, no answer in time, another failure) raises: "none" is only what bootctl really said."""
+    try:
+        out = subprocess.run(["bootctl", flag], capture_output=True, text=True, timeout=30, check=False,
+                             env={**os.environ, "LC_ALL": "C", "SYSTEMD_LOG_TARGET": "console", "SYSTEMD_LOG_LEVEL": "info"})
+    except subprocess.SubprocessError as error:
+        raise StartProgramUnreadable(f"bootctl {flag} gave no answer: {error}") from error
+    value = out.stdout.strip()
+    if out.returncode == 0 and value:
+        return pathlib.Path(value)
+    if out.returncode != 0 and "Couldn't find EFI system partition" in out.stderr:
+        return None
+    raise StartProgramUnreadable(f"bootctl {flag} failed ({out.returncode}): {out.stderr.strip()[-300:]}")
+
+
+def esp_of_this_system():
+    """The mounted EFI partition of the running system, or None when it has none. Raises when that isn't known, also when
+    the firmware's variables say that this start came from one: bootctl says "none" for a partition that isn't mounted."""
+    esp = _bootctl_path("--print-esp-path")
+    if esp is None and disk_protection.started_from_a_partition():
+        raise StartProgramUnreadable("this computer started from an EFI partition that is not mounted")
+    return esp
+
+
+def mounted_boot_roots():
+    """(esp, [xbootldr]) of the running system; (None, []) when it has no EFI partition. Raises when that isn't known."""
+    esp, boot = esp_of_this_system(), _bootctl_path("--print-boot-path")
     return esp, [boot] if boot and boot != esp else []
 
 
 def refresh_running_system(source=SHIPPED_KEYS) -> dict:
     """refresh() on this system's own ESP (and XBOOTLDR), with the image's shipped keys."""
-    esp, extra = mounted_boot_roots()
-    if not esp:
-        return {"removedAuto": [], "keptAuto": [], "keys": "skipped", "loaderConf": "skipped",
-                "errors": ["no ESP found"]}
+    skipped = {"removedAuto": [], "keptAuto": [], "keys": "skipped", "loaderConf": "skipped"}
+    try:
+        esp, extra = mounted_boot_roots()
+        if not esp:
+            return {**skipped, "errors": ["no ESP found"]}
+        if foreign_start_programs(esp):   # the menu settings beside it are that system's too
+            return {**skipped, "errors": ["another system's start program is on the EFI partition"]}
+    except OSError as error:
+        return {**skipped, "errors": [f"the start programs can't be read: {error}"[:300]]}
     return refresh(esp, source if pathlib.Path(source).is_dir() else None, extra)
+
+
+if __name__ == "__main__":
+    # ExecCondition= of systemd-boot-update.service: 0 lets it run, 1 skips it without a failure.
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    sys.exit(0 if may_update_start_program() else 1)

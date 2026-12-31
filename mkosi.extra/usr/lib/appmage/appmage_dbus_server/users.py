@@ -17,10 +17,11 @@ import ctypes
 import uuid
 from contextlib import ExitStack, contextmanager
 
+import appmage_modes
 import dbus
 
-from . import (account_erase, account_fs, account_groups, account_journal, account_runtime, account_storage, agent_jobs, authorization,
-               homed_record, owner_identity, password_check, system_config)
+from . import (account_erase, account_fs, account_groups, account_journal, account_runtime, account_storage, administrators, agent_jobs,
+                authorization, homed_record, owner_identity, password_check, removable_media_end, system_config)
 from .android_box import android_data_guard
 from appmage_storage_server import app_content
 
@@ -77,6 +78,7 @@ USERNAME = re.compile(r"^[a-z_][a-z0-9_-]{0,30}$")
 GROUPNAME = USERNAME
 ALLOWED_SHELLS = {"/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/zsh"}
 PROTECTED_USERS = {"appmage", "root"}
+UNCONFIRMED = homed_record.UNCONFIRMED
 PROTECTED_GROUPS = {"wheel", "users", "root"}
 
 # Home storage a new account may ask for (disk-encryption-and-home-storage.md §4, §5.5). Every
@@ -174,7 +176,7 @@ def carry_tree(source, target):
     for directory, dirnames, filenames in os.walk(source, followlinks=False):
         relative = os.path.relpath(directory, source)
         destination = target if relative == "." else target / relative
-        destination.mkdir(parents=True, exist_ok=True)
+        destination.mkdir(mode=0o700, parents=True, exist_ok=True)
         for name in list(dirnames):
             entry = pathlib.Path(directory) / name
             if entry.is_symlink():
@@ -213,7 +215,7 @@ def carry_over_skeleton(account=None, *, carry=None, source=None, parent=None):
 
         def private_file(relative, text):
             pending = root / pathlib.Path(relative).parent
-            pending.mkdir(parents=True, exist_ok=True)
+            pending.mkdir(mode=0o700, parents=True, exist_ok=True)
             for directory in (pending.parent, pending):
                 os.chmod(directory, 0o700)
             fd = os.open(root / relative, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -367,13 +369,21 @@ class UserOperations:
         payload.pop("carry", None)  # installer target mode only (create)
         return lambda: json.dumps({"success": True, "username": username, **operation(username, payload)})
 
+    @staticmethod
+    def is_system_group(group):
+        """Groups of the system (render, video, ...) have a number below 1000; a person's own start there."""
+        try:
+            return grp.getgrnam(group).gr_gid < 1000
+        except KeyError:
+            return False
+
     def manage_group(self, action, group, sender):
         action = str(action)
         group = self.validate_group(group)
         if action == "create":
             self.run(["groupadd", "-f", group], timeout=30)
         elif action == "remove":
-            if group in PROTECTED_GROUPS:
+            if group in PROTECTED_GROUPS or self.is_system_group(group):
                 raise dbus.exceptions.DBusException(
                     "Protected system groups cannot be deleted.",
                     name="org.appmage.Root1.Error.NotAuthorized",
@@ -581,7 +591,7 @@ class UserOperations:
         uid, username = change["uid"], change["username"]
         account_storage.idle(uid)
         with account_storage.account_use(uid, retiring=True):
-            account_runtime.stop(uid, username, self.storage_root(), self.run)
+            self._stop(uid, username)
             account_storage.isolate(change, uid=uid, username=None, save=self.save)
             owner_identity.end_assignments(uid, None, account_storage.VAR / "lib/appmage")
             account_runtime.forget(uid)
@@ -612,6 +622,13 @@ class UserOperations:
             os.close(fd)
         yield
 
+    @contextmanager
+    def record_change(self, username):
+        """Read an account's record, change it and write it back as one step. Without the lock, a change that
+        read its record earlier would write back what another one has just changed."""
+        with self.account_change():
+            yield self.inspect_record(username)
+
     @staticmethod
     def storage_root():
         return account_storage.VAR / "lib/appmage/storage"
@@ -627,7 +644,8 @@ class UserOperations:
             try:
                 stack.enter_context(account_storage.exclusive(wait=wait))
             except account_storage.Busy:
-                raise failed("Another account is being changed. Try again in a moment.") from None
+                raise failed("Another account is being changed. Try again in a moment.",
+                             "org.appmage.Root1.Error.Busy") from None
             yield
 
     def account_now(self, change):
@@ -880,6 +898,7 @@ class UserOperations:
         change, uid, lingering = None, None, False
         try:
             uid, identity = self.removal_identity(username, None)
+            administrators.keep_one(username, owner_identity.homed_record(username), self.machine_id())
             lingering = self._stop_lingering(uid, username)
             if self.removal_identity(username) != (uid, identity):
                 raise ValueError("Account changed before removal")
@@ -924,10 +943,16 @@ class UserOperations:
         raise failed("Sign out the user and verify the account identity and private storage before "
                      f"removal{detail}.") from None
 
+    def _stop(self, uid, username):
+        """Nothing of the account runs or stays open. Its programs end first, so that none holds a disk open."""
+        account_runtime.stop(uid, username, self.storage_root(), self.run)
+        if left := removable_media_end.close_for_removal(uid):
+            raise account_runtime.StillRunning(left)
+
     def _take_away(self, change, uid, identity):
         """Stop what runs, set the data aside, then ask homed to forget the account."""
         username = change["username"]
-        account_runtime.stop(uid, username, self.storage_root(), self.run)
+        self._stop(uid, username)
         account_storage.isolate(change, uid=uid, username=username, strict=True, save=self.save)
         app_content.begin_retirement(identity)
         # The writes may have waited for storage. Never ask for the removal of a different or
@@ -1062,7 +1087,16 @@ class UserOperations:
                 name="org.appmage.Root1.Error.OperationFailed",
             )
 
-    def update_record(self, username, record):
+    @staticmethod
+    def forget_wrong_passwords(username):
+        """After a new password: the wrong ones that PAM counted lock nobody out any more. Never a failure."""
+        try:
+            subprocess.run(["faillock", "--user", username, "--reset"], timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            LOG.warning("The wrong passwords counted for %s were not cleared", username)
+
+    def update_record(self, username, record, *, new_password=False):
+        """NEW_PASSWORD: the record holds a new one. Only then is it dated, and the wrong ones counted so far are forgotten."""
         clean = dict(record)
         clean.pop("signature", None)
         clean.pop("binding", None)
@@ -1070,7 +1104,7 @@ class UserOperations:
         clean.pop("secret", None)
         now_usec = int(time.time() * 1_000_000)
         clean["lastChangeUSec"] = now_usec
-        if "privileged" in clean:
+        if new_password:
             clean["lastPasswordChangeUSec"] = now_usec
 
         priv_key_path = f"{HOME_STATE}/local.private"
@@ -1096,10 +1130,13 @@ class UserOperations:
             except OSError as error:  # homed copies the newer record from /var/lib/systemd/home at the next sign-in
                 LOG.warning("The record inside %s's home folder was not written: %s", username, error)
 
-            subprocess.run(
-                ["systemctl", "restart", "systemd-homed.service"], timeout=5
-            )
-            subprocess.run(["faillock", "--user", username, "--reset"], timeout=5)
+            try:
+                subprocess.run(["systemctl", "restart", "systemd-homed.service"], timeout=30)
+            except (OSError, subprocess.TimeoutExpired):  # the record is written: from here on nothing is a failure
+                LOG.warning("systemd-homed takes long to start again after a change of %s", username)
+            if new_password:
+                self.forget_wrong_passwords(username)
+            self.wait_for_homed(username, now_usec)
             return
 
         self.run(
@@ -1108,7 +1145,28 @@ class UserOperations:
             timeout=120,
         )
 
+    @staticmethod
+    def wait_for_homed(username, changed, wait=30):
+        """Return once homed gives the record written at CHANGED. Until then the caller keeps the account
+        lock: the next change would still count on the older record."""
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                record = owner_identity.homed_record(username) or {}
+                if (record.get("lastChangeUSec") or 0) >= changed:  # newer: the person's own change came right after
+                    return
+            except owner_identity.IdentityUnavailable:
+                pass  # it is starting
+            if time.monotonic() >= deadline:
+                raise dbus.exceptions.DBusException(
+                    "The change of this account is not confirmed yet. Look at the account again in a moment.", name=UNCONFIRMED)
+            time.sleep(0.2)
+
     def update_profile(self, username, payload):
+        with self.account_change():
+            return self._update_profile(username, payload)
+
+    def _update_profile(self, username, payload):
         try:
             record = self.inspect_record(username)
             if "realName" in payload:
@@ -1123,7 +1181,9 @@ class UserOperations:
                 record["shell"] = shell
             self.update_record(username, record)
             return {}
-        except Exception:
+        except Exception as problem:
+            if isinstance(problem, dbus.exceptions.DBusException) and problem.get_dbus_name() == UNCONFIRMED:
+                raise
             args = ["usermod"]
             if "realName" in payload:
                 real_name = display_name(payload.get("realName"))
@@ -1147,14 +1207,15 @@ class UserOperations:
                 "Protected account privileges cannot be changed.",
                 name="org.appmage.Root1.Error.NotAuthorized",
             )
-        record = self.inspect_record(username)
-        memberships = set(record.get("memberOf") or [])
-        if bool(payload.get("isAdmin")):
-            memberships.update(account_groups.ADMINISTRATOR_GROUPS)
-        else:
-            memberships.difference_update(account_groups.ADMINISTRATOR_GROUPS)
-        record["memberOf"] = sorted(memberships)
-        self.update_record(username, record)
+        with self.record_change(username) as record:
+            memberships = set(record.get("memberOf") or [])
+            if bool(payload.get("isAdmin")):
+                memberships.update(account_groups.ADMINISTRATOR_GROUPS)
+            else:
+                administrators.keep_one(username, record, self.machine_id())
+                memberships.difference_update(account_groups.ADMINISTRATOR_GROUPS)
+            record["memberOf"] = sorted(memberships)
+            self.update_record(username, record)
         return {}
 
     def update_membership(self, username, payload):
@@ -1170,11 +1231,13 @@ class UserOperations:
                 "This group gives access to the whole computer and is not for people.",
                 name="org.appmage.Root1.Error.NotAuthorized",
             )
-        record = self.inspect_record(username)
-        memberships = set(record.get("memberOf") or [])
-        (memberships.add if enabled else memberships.discard)(group)
-        record["memberOf"] = sorted(memberships)
-        self.update_record(username, record)
+        with self.record_change(username) as record:
+            if group == administrators.ROLE and not enabled:
+                administrators.keep_one(username, record, self.machine_id())
+            memberships = set(record.get("memberOf") or [])
+            (memberships.add if enabled else memberships.discard)(group)
+            record["memberOf"] = sorted(memberships)
+            self.update_record(username, record)
         return {}
 
     def change_own_password(self, username, payload):
@@ -1196,6 +1259,10 @@ class UserOperations:
         return self.update_password(username, {"password": password, "currentPassword": current})
 
     def update_password(self, username, payload):
+        with self.account_change():
+            return self._update_password(username, payload)
+
+    def _update_password(self, username, payload):
         # A password is set from the plaintext typed on this machine only; a hash from elsewhere is
         # never accepted (passwords never sync, machine-groups-and-sync.md section 10).
         password = str(payload.get("password") or "")
@@ -1238,9 +1305,11 @@ class UserOperations:
                 record = self.inspect_record(username)
                 privileged = record.setdefault("privileged", {})
                 privileged["hashedPassword"] = [password_hash]
-                self.update_record(username, record)
+                self.update_record(username, record, new_password=True)
                 return {}
             except Exception as err:
+                if isinstance(err, dbus.exceptions.DBusException) and err.get_dbus_name() == UNCONFIRMED:
+                    raise  # the new password may be set by now
                 raise dbus.exceptions.DBusException(
                     f"Failed to update homed password: {err}",
                     name="org.appmage.Root1.Error.OperationFailed",
@@ -1248,6 +1317,7 @@ class UserOperations:
 
         # 2. Standard unix user in /etc/passwd
         self.run(["usermod", "-p", password_hash, username], timeout=30)
+        self.forget_wrong_passwords(username)
         return {}
 
     @staticmethod
@@ -1287,9 +1357,10 @@ class UserOperations:
 
     def set_home_limit(self, username, raw_payload, sender, *, quota=None):
         """An administrator limits (or stops limiting) one person's home folder. Off by default.
-        homed applies diskSize on a subvolume home as a btrfs qgroup limit; the file system must be
-        on simple quotas first (quota.ensure_simple), never full qgroups. Only subvolume homes can
-        be limited (a 0.2 directory home has no subvolume)."""
+        The btrfs limit is set here and noted as diskSize in the record: homed changes a size only with
+        the person's own password, which an administrator doesn't have. The file system must be on simple
+        quotas first (quota.ensure_simple), never full qgroups. Only subvolume homes can be limited (a 0.2
+        directory home has no subvolume)."""
         username = self.validate_username(username)
         payload = self.parse_payload(raw_payload)
         size = payload.get("bytes")
@@ -1298,19 +1369,47 @@ class UserOperations:
             raise dbus.exceptions.DBusException(
                 "A home folder limit is a whole number of bytes, at least 1 GB.",
                 name="org.appmage.Root1.Error.InvalidArgument")
-        record = self.existing_record(username)
-        if record is None:
-            raise dbus.exceptions.DBusException("No such account.", name="org.appmage.Root1.Error.NotFound")
-        if record.get("storage") != "subvolume":
-            raise dbus.exceptions.DBusException(
-                "This home folder can't be limited (it was made before limits existed).",
-                name="org.appmage.Root1.Error.HomeLimitsUnavailable")
-        if size is not None:
-            from . import home_quota
-            (quota or home_quota).ensure_simple("/var")
         size = None if size is None else (size // GIB) * GIB
-        self.run(["homectl", "update", username, "--no-ask-password",
-                  f"--disk-size={'' if size is None else size}"], timeout=120)
+        with self.account_change():
+            record = self.existing_record(username)
+            if record is None:
+                raise dbus.exceptions.DBusException("No such account.", name="org.appmage.Root1.Error.NotFound")
+            if record.get("storage") != "subvolume":
+                raise dbus.exceptions.DBusException(
+                    "This home folder can't be limited (it was made before limits existed).",
+                    name="org.appmage.Root1.Error.HomeLimitsUnavailable")
+            used = ((record.get("status") or {}).get(self.machine_id()) or {}).get("diskUsage")
+            if size is not None and isinstance(used, int) and size < used:
+                # The person could save nothing at once, the files of their next sign-in included.
+                raise dbus.exceptions.DBusException(
+                    "This person already uses more than that. Nothing was changed.",
+                    name="org.appmage.Root1.Error.HomeLimitBelowUse")
+            if quota is None:
+                from . import home_quota as quota
+            home = pathlib.Path(HOMES) / f"{username}.homedir"
+            before = record.get("diskSize")
+            if size is not None:
+                quota.ensure_simple("/var")
+            # Without quotas nothing is limited: then only the record says so. When it can't be told, btrfs is asked.
+            counts = size is not None or (before is not None and quota.mode("/var") != quota.OFF)
+            try:
+                if counts:
+                    quota.limit(home, size)
+                if size == before:
+                    return {"diskSize": size}
+                record = self.inspect_record(username)
+                record.pop("diskSize", None)
+                if size is not None:
+                    record["diskSize"] = size
+                self.update_record(username, record)
+            except Exception as problem:
+                if counts and not (isinstance(problem, dbus.exceptions.DBusException) and problem.get_dbus_name() == UNCONFIRMED):
+                    # What Settings shows and what counts stay the same; a limit that timed out may count by now.
+                    try:
+                        quota.limit(home, before)
+                    except dbus.exceptions.DBusException:
+                        LOG.error("the earlier home folder limit of %s could not be set again", username)
+                raise
         LOG.info("audit: home folder limit of %s set to %s by uid %s", username,
                  "off" if size is None else f"{size // GIB} GiB",
                  self.service.sender_uid(sender) if sender is not None else None)
@@ -1329,8 +1428,7 @@ class UserOperations:
         storage = parent / username
         if username in account_storage.RESERVED_GRAPHS:
             raise PermissionError("Reserved container storage name")
-        parent.mkdir(parents=True, exist_ok=True)
-        parent.chmod(0o711)
+        appmage_modes.folder(parent, 0o711)
         try:
             storage.mkdir(mode=0o700)
         except FileExistsError:
@@ -1342,24 +1440,35 @@ class UserOperations:
         storage.chmod(0o700)
 
     @staticmethod
-    def allocate_subids(username, *, etc=pathlib.Path("/etc")):
-        """Append only missing mappings. Existing rootless layers depend on their order."""
+    def _existing_ids(path):
+        """The IDs that exist where this runs, as (start, end): all of them on a computer, fewer in a container.
+        Pieces that adjoin stay apart: the kernel maps a range only from inside one of them."""
+        ranges = []
+        for line in path.read_text(encoding="ascii").splitlines():
+            start, _, count = map(int, line.split())
+            ranges.append((start, start + count))
+        return ranges
+
+    @staticmethod
+    def allocate_subids(username, *, etc=pathlib.Path("/etc"), proc=pathlib.Path("/proc/self")):
+        """Append only missing mappings, of IDs that exist here. Existing rootless layers depend on their order."""
         username = UserOperations.validate_username(username)
         owner = pwd.getpwnam(username)
         aliases = {username, str(owner.pw_uid)}
         # Shared by live boot, Root1 and first-boot provisioning. The lock is a
         # file only root can open: anyone can take a lock on /etc itself.
         with account_storage.exclusive("subids"):
-            UserOperations._allocate_subids(username, aliases, etc)
+            UserOperations._allocate_subids(username, aliases, etc, proc)
 
     @staticmethod
-    def _allocate_subids(username, aliases, etc):
+    def _allocate_subids(username, aliases, etc, proc):
         directory = os.open(etc, os.O_DIRECTORY | os.O_RDONLY)
         try:
             highest = 100000
-            missing = {}
-            for name in ("subuid", "subgid"):
+            missing, existing = {}, {}
+            for name, ids in (("subuid", "uid_map"), ("subgid", "gid_map")):
                 path = etc / name
+                existing[path] = UserOperations._existing_ids(proc / ids)
                 try:
                     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 except FileNotFoundError:
@@ -1384,7 +1493,9 @@ class UserOperations:
                     if not start or not count or end > 0xffffffff:
                         raise ValueError(f"Invalid {name} range")
                     entries.append((start, end, fields[0] in aliases))
-                    highest = max(highest, end)
+                    # The image's own entry for root lies outside what a container has: nothing there is in the way.
+                    if any(start < b and end > a for a, b in existing[path]):
+                        highest = max(highest, end)
                 own = [(a, b) for a, b, ours in entries if ours]
                 if not own:
                     missing[path] = source
@@ -1396,7 +1507,7 @@ class UserOperations:
                     raise ValueError(f"Insufficient {name} mapping for {username}")
 
             start = ((highest + 65535) // 65536) * 65536
-            if missing and start + 65536 > 0xffffffff:
+            if any(not any(a <= start and start + 65536 <= b for a, b in existing[path]) for path in missing):
                 raise OverflowError("No subordinate ID range available")
             for path, source in missing.items():
                 # Never expose a partial file. If interrupted between the two
@@ -1465,6 +1576,25 @@ def cli_create(username, raw_payload):
     LOG.error("appmage-userctl create failed: %s", label)
     sys.stderr.write(f"appmage-userctl create failed: {label}\n")
     return code
+
+
+def cli_change(action, username, raw_payload):
+    """Entry point for `appmage-userctl profile|privilege|membership|password USER` (root only, the payload on
+    stdin): the same change, with the same rules, as Root1's UserManage. A failure prints one line: Root1's own
+    words, never the payload; exit 1."""
+    try:
+        ops = UserOperations(service=None)
+        username = ops.validate_username(username)
+        payload = ops.parse_payload(raw_payload)
+        {"profile": ops.update_profile, "privilege": ops.update_privileges,
+         "membership": ops.update_membership, "password": ops.update_password}[action](username, payload)
+        return 0
+    except dbus.exceptions.DBusException as error:
+        message = (error.get_dbus_message() if hasattr(error, "get_dbus_message") else None) or str(error)
+    except Exception as error:  # noqa: BLE001 - CLI boundary; the text could quote the payload
+        message = f"The account was not changed ({type(error).__name__})."
+    sys.stderr.write(f"{message}\n")
+    return 1
 
 
 def cli_provision_storage(username, raw_payload):

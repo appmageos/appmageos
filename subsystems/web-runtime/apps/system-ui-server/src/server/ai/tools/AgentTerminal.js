@@ -25,6 +25,7 @@
 
 import { visibleText } from "../permissions/VisibleText.js";
 import crypto from "node:crypto";
+import { currentActor } from "../../helpers/agent-actor.js";
 
 const MAX_SESSIONS_PER_THREAD = 4;
 const JOB_OUTPUT_LIMIT = 64 * 1024;
@@ -37,6 +38,8 @@ const USER_TYPING_PAUSE_MS = 5000;
 export const CLEAN_VARIANT = "clean";
 export const CLEAN_SHELL = Object.freeze(["/usr/bin/env", ...["BASH_ENV", "ENV", "BUN_OPTIONS", "NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH"].flatMap((name) => ["-u", name]),
   "PATH=/usr/bin:/usr/local/bin:/bin", "INPUTRC=/dev/null", "SHELL=/bin/bash", "/bin/bash", "--noprofile", "--norc", "-p"]);
+/** What every shell of a conversation tells the programs in it: the Assistant started them, and for which conversation. */
+export const shellMark = (threadId) => ({ APPMAGE_ACTOR: currentActor() || "assistant", APPMAGE_THREAD: String(threadId || "") });
 /** For the conversation's other shells: the person's inputrc can turn typed letters into other text (macros). */
 export const SHELL_ENVIRONMENT = Object.freeze({ INPUTRC: "/dev/null" });
 // What is typed at the prompt goes through readline and history expansion: only plain visible text without

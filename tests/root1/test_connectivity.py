@@ -177,7 +177,7 @@ class MonitorTests(unittest.TestCase):
         queue = list(results)
         clock = [1_000]
         monitor = c.ConnectivityMonitor(lambda: (True, True), lambda: PORTAL, lambda: changes.append(1),
-                                        glib=glib, probe=lambda *a: queue.pop(0), clock=lambda: clock[0])
+                                        glib=glib, probe=lambda *a, **k: queue.pop(0), clock=lambda: clock[0], spread=lambda ms: ms)
         return monitor, glib, changes, clock
 
     def run_once(self, monitor, glib):
@@ -221,7 +221,105 @@ class MonitorTests(unittest.TestCase):
     def test_available_rechecks_slowly(self):
         monitor, glib, _, _ = self.monitor([{"state": "available", "reason": "internet-reachable"}])
         self.run_once(monitor, glib)
-        self.assertEqual(c.AVAILABLE_RECHECK_MS, list(glib.timeouts.values())[-1][0])
+        self.assertEqual({c.AVAILABLE_RECHECK_MS, c.WATCH_MS}, {delay for delay, *_ in glib.timeouts.values()})
+
+    def watched(self, states):
+        """An available monitor whose packet counters the test moves; returns a function for one look at them."""
+        monitor, glib, changes, clock = self.monitor([{"state": state, "reason": "r"} for state in states])
+        totals = [0, 0, 0]
+        monitor._counters = lambda: tuple(totals)
+        self.run_once(monitor, glib)
+
+        def look(repeated=0, unanswered=0, received=0, later=c.WATCH_MS):
+            for index, more in enumerate((repeated, unanswered, received)):
+                totals[index] += more
+            clock[0] += later
+            _delay, callback, _args = next(entry for entry in glib.timeouts.values() if entry[0] == c.WATCH_MS)
+            with mock.patch.object(monitor, "start", wraps=monitor.start) as start, mock.patch.object(c.threading, "Thread") as thread:
+                thread.side_effect = lambda target, args, **_: types.SimpleNamespace(start=lambda: target(*args))
+                callback()
+                probed = start.called
+            if probed:
+                done, args = glib.idle.pop(0)
+                done(*args)
+            return probed
+        return monitor, glib, look
+
+    def test_the_internet_goes_away_while_the_cable_stays(self):
+        monitor, glib, look = self.watched(["available", "unavailable"])
+        self.assertFalse(look(), "nothing was sent")
+        self.assertTrue(look(repeated=4))
+        self.assertEqual("unavailable", monitor.snapshot()["state"])
+        self.assertIn(30_000, [delay for delay, *_ in glib.timeouts.values()], "back online is found as before")
+
+    def test_names_that_get_no_answer_are_a_sign_too(self):
+        monitor, _, look = self.watched(["available", "unavailable"])
+        self.assertTrue(look(unanswered=3))
+        self.assertEqual("unavailable", monitor.snapshot()["state"])
+
+    def test_a_working_connection_that_repeats_packets_is_no_sign(self):
+        _, _, look = self.watched(["available"])
+        self.assertFalse(look(repeated=50, received=c.ANSWERED_BYTES))
+        self.assertFalse(look(repeated=c.UNANSWERED - 1))
+
+    def test_false_alarms_probe_less_and_less_often(self):
+        _, _, look = self.watched(["available"] * 40)
+        asked = [step * 10 for step in range(1, 181) if look(repeated=9)]
+        gaps = [b - a for a, b in zip(asked, asked[1:])]
+        self.assertEqual([60, 120, 240, 300, 300, 300], gaps[:6])
+
+    def test_a_false_alarm_does_not_ask_our_portal_and_leaves_the_full_check_alone(self):
+        asked = []
+
+        def request(url, _timeout):
+            asked.append("portal" if url.startswith(PORTAL) else "neutral")
+            return {"kind": "response", "status": 200, "headers": {}, "body": b'{"ok": true}', "elapsed": 0.1} if asked[-1] == "portal" \
+                else {"kind": "response", "status": 204, "headers": {}, "body": b"", "elapsed": 0.1}
+        monitor, glib, look = self.watched(["available"])
+        monitor._probe = lambda *a, **k: c.run_probe(*a, request=request, dhcp_portal_reader=lambda: None, **k)
+        full = monitor._timer
+        self.assertEqual(c.AVAILABLE_RECHECK_MS, glib.timeouts[full][0])
+        probes = sum(look(repeated=9) for _ in range(360))  # an hour
+        self.assertGreater(probes, 10)
+        self.assertEqual({"neutral"}, set(asked))
+        self.assertEqual(full, monitor._timer, "the full check stays where it was")
+        self.assertIn(full, glib.timeouts)
+        self.assertEqual("available", monitor.snapshot()["state"])
+
+    def test_an_alarm_that_is_true_asks_the_portal_too_and_probes_sooner(self):
+        monitor, glib, look = self.watched(["available"])
+        monitor._probe = lambda *a, **k: c.run_probe(*a, request=lambda *_: {"kind": "timeout"}, dhcp_portal_reader=lambda: None, **k)
+        full = monitor._timer
+        self.assertTrue(look(repeated=9))
+        self.assertEqual("unavailable", monitor.snapshot()["state"])
+        self.assertNotIn(full, glib.timeouts)
+        self.assertEqual(30_000, glib.timeouts[monitor._timer][0])
+
+    def test_waits_are_spread_and_never_shorter(self):
+        waits = {c.spread(c.AVAILABLE_RECHECK_MS) for _ in range(200)}
+        self.assertGreater(len(waits), 100)
+        self.assertTrue(all(c.AVAILABLE_RECHECK_MS <= wait <= c.AVAILABLE_RECHECK_MS * 1.25 for wait in waits))
+
+    def test_only_an_available_state_looks_at_the_counters(self):
+        monitor, glib, look = self.watched(["available", "unavailable"])
+        look(repeated=9)
+        _delay, callback, _args = next(entry for entry in glib.timeouts.values() if entry[0] == c.WATCH_MS)
+        self.assertFalse(callback(), "the timer ends")
+        self.assertIsNone(monitor._watch)
+
+    def test_the_kernels_tables_are_read_and_a_missing_one_is_no_sign(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            snmp, dev = pathlib.Path(directory, "snmp"), pathlib.Path(directory, "dev")
+            snmp.write_text("Tcp: RtoAlgorithm MaxConn RetransSegs\nTcp: 1 -1 7\nUdp: InDatagrams NoPorts OutDatagrams\nUdp: 10 2 20\n")
+            dev.write_text("Inter-|   Receive\n face |bytes    packets\n    lo: 999 1 0\n  eth0: 100 1 0\nwlan0:5 1 0\n")
+            none, snmp6 = pathlib.Path(directory, "none"), pathlib.Path(directory, "snmp6")
+            self.assertEqual((7, 8, 105), c.packet_counters(snmp, dev, none), "a computer without IPv6")
+            snmp6.write_text("Ip6InReceives 5\nUdp6InDatagrams 1\nUdp6NoPorts 1\nUdp6OutDatagrams 9\n")
+            self.assertEqual((7, 15, 105), c.packet_counters(snmp, dev, snmp6), "IPv6 datagrams count too")
+            self.assertIsNone(c.packet_counters(snmp, pathlib.Path(directory, "none")))
+        self.assertFalse(c.looks_cut_off(None, (9, 9, 0)))
+        self.assertFalse(c.looks_cut_off((0, 0, 0), None))
 
     def test_resume_probes_and_sleep_does_not(self):
         monitor, glib, _, _ = self.monitor([])

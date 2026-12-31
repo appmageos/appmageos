@@ -1,7 +1,7 @@
 """DownloadManager -- a reusable system-level transfer subsystem
 (delta-upgrade-pipeline-latest §5-§7, §57-§58).
 
-Layering (do not collapse, per big bro 2026-09-11):
+Layering (do not collapse):
   TaskRunner   -- broad long-running-work abstraction (jobs.py + UI)
   DownloadManager (this) -- transfer job lifecycle, provider abstraction,
                             policy, progress, retry, cache. Knows nothing
@@ -267,7 +267,7 @@ class DownloadManagerOperations:
         if expected_bytes is not None and expected_bytes < 0:
             raise ValueError("invalid size")
         max_bytes = None
-        base.mkdir(parents=True, exist_ok=True)
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not allow_internal:
             ceiling = MAX_BYTES.get(dest_class, MAX_BYTES_DEFAULT)
             if expected_bytes and expected_bytes > ceiling:
@@ -363,11 +363,10 @@ class DownloadManagerOperations:
 
     def resume(self, job_id, sender):
         record = self._control(job_id, sender)
-        if record["state"] in TERMINAL_STATES:
-            return json.dumps({"ok": True, "job": self._public(record)})
-        self.store.update(record["jobId"], state="queued", phase="resuming", message="Resuming.")
-        self.service.run_command(
-            ["systemctl", "start", self.WORKER_TEMPLATE.format(job_id=record["jobId"])], timeout=15)
+        if self.store.resume(record["jobId"], "Resuming."):
+            # restart: a worker that is still pausing ends first. A mere start would do nothing while it is there.
+            self.service.run_command(
+                ["systemctl", "restart", "--no-block", self.WORKER_TEMPLATE.format(job_id=record["jobId"])], timeout=15)
         return json.dumps({"ok": True, "job": self._public(self.store.get(record["jobId"]))})
 
     # ---- helpers ----------------------------------------------------

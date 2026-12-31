@@ -4,49 +4,173 @@
   "operationInventory": {
     "status": "reviewed",
     "scope": "all-user-visible-jobs",
-    "sourceDigest": "sha256:99be40f1ab024dd797e47aa6798fac7a4f661abba7ca06e5ffe61e3ea889fc25",
+    "sourceDigest": "sha256:22c095b4919e35d4bd6260718dd9f5887ddfe5bf0e019000c0562141c0fc233c",
     "reviewedSources": [
       {
         "path": "subsystems/web-runtime/apps/draw/src/client/DrawModel.js",
-        "digest": "sha256:719a5d353ae07d824f9fbd37afa2b592d5fe64dbe2e8cf19a7377488da8d1116"
+        "digest": "sha256:05f2de67c50e1d2b92939d234385b21e41c0012877ae7e11a2a704a4328662c3"
       },
       {
         "path": "subsystems/web-runtime/apps/draw/src/client/DrawingGeometry.js",
-        "digest": "sha256:1b9cee4db4a52e8e2327de25b8dab3e24c130e707a3332d3449301d46b30428b"
+        "digest": "sha256:1d516825c4f9ce8caa46cc264ccfa4be2c1c8835f7758a6710e020a61b8f808f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/draw/src/client/components/OsDrawApp.js",
+        "digest": "sha256:22c095b4919e35d4bd6260718dd9f5887ddfe5bf0e019000c0562141c0fc233c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/draw/src/client/DrawPictures.js",
+        "digest": "sha256:7067822164a24d5502bb93f740e8c9848eb040d6b5eb72735ccdb36bdcdadbd8"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/draw/src/client/DrawingFormat.js",
+        "digest": "sha256:a76ec17ac310518e73855d18d25a9698d8e39d7714f24fe6578744b8329fbb2f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/draw/src/client/DrawingRenderer.js",
+        "digest": "sha256:cb336febf58f64e2fe579b76d508e45cf0247c82f12985e3d8d5e99d925d5251"
       }
     ],
     "jobs": [
       {
         "id": "shared-new-tab",
         "summary": "Create one blank document through the inherited app-shell new-tab command; verify document membership and active ID.",
-        "execution": { "kind": "semantic-command", "reference": "app.tab.new" },
-        "verification": { "kind": "semantic-state", "reference": "draw.tabs" },
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.tabs"
+        },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
       },
       {
         "id": "shared-select-tab",
         "summary": "Select an exact current document through the inherited app-shell command; verify active document ID.",
-        "execution": { "kind": "semantic-command", "reference": "app.tab.select" },
-        "verification": { "kind": "semantic-state", "reference": "draw.tabs" },
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.tabs"
+        },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
       },
       {
         "id": "select-element",
         "summary": "Select a stable document element ID or clear selection; verify the exact selected ID.",
-        "execution": { "kind": "semantic-command", "reference": "draw.selection.set" },
-        "verification": { "kind": "semantic-state", "reference": "draw.selection.set" },
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.selection.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.selection.set"
+        },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
       },
       {
         "id": "move-element",
         "summary": "Move one exact element in document coordinates; verify coordinates, stable identity and undo/redo preservation.",
-        "execution": { "kind": "semantic-command", "reference": "draw.element.move" },
-        "verification": { "kind": "semantic-state", "reference": "draw.element.move" },
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.element.move"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.element.move"
+        },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "resize-element",
+        "summary": "Fit one exact element into a box; verify its new bounds, stable identity and one undo step.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.element.resize"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.element.resize"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/selected-shape.test.js"
+      },
+      {
+        "id": "duplicate-element",
+        "summary": "Copy one exact element beside itself; verify the copy exists and is selected.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.element.duplicate"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.element.duplicate"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/selected-shape.test.js"
+      },
+      {
+        "id": "delete-element",
+        "summary": "Delete one exact element; verify it is gone and Undo brings it back.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.element.delete"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.element.delete"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/selected-shape.test.js"
+      },
+      {
+        "id": "insert-picture",
+        "summary": "Put a picture file into the drawing; verify the element exists and the drawing holds the picture itself.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.picture.insert"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.picture.insert"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/pictures.test.js"
+      },
+      {
+        "id": "copy-element",
+        "summary": "Copy one exact element to the clipboard; verify the clipboard took it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.element.copy"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.element.copy"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/pictures.test.js"
+      },
+      {
+        "id": "paste",
+        "summary": "Paste a copied shape, a picture, picture files or text; verify each new element.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.paste"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.paste"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/pictures.test.js"
       },
       {
         "id": "set-tool",
@@ -64,7 +188,7 @@
       },
       {
         "id": "set-style",
-        "summary": "Configure stroke color, stroke width, stroke opacity, stroke style, and fill color.",
+        "summary": "Configure stroke color, stroke width, stroke opacity, stroke style, and fill color, of one exact element or for shapes drawn next.",
         "execution": {
           "kind": "semantic-command",
           "reference": "draw.style.set"
@@ -75,6 +199,20 @@
         },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "set-background",
+        "summary": "Choose the background a drawing is shown, exported and printed on, or none.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.background.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.background.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/export.test.js"
       },
       {
         "id": "set-zoom",
@@ -257,6 +395,64 @@
         },
         "permission": "local-write",
         "test": "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js"
+      },
+      {
+        "id": "document-save-as",
+        "summary": "Save the drawing in front under a new name; its tab belongs to that file from then on. An existing file is refused.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.document.save-as"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.document.save-as"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/assistant-can-finish.test.js"
+      },
+      {
+        "id": "print",
+        "summary": "Open the print window for the whole drawing; the person chooses the printer there.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "draw.print"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "draw.print"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/draw/tests/assistant-can-finish.test.js"
+      },
+      {
+        "id": "pin-tab",
+        "summary": "Pin or unpin a tab; a pinned tab stays when several tabs are closed.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tab.pin.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tab.pin.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Draw/pin-tab.json"
+      },
+      {
+        "id": "close-several-tabs",
+        "summary": "Close the other tabs, or those to the right; pinned tabs stay, and a tab whose work would be lost is asked about, never closed by the Assistant.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.tabs.close-scope"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "app.tabs.close-scope"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Draw/close-several-tabs.json"
       }
     ],
     "unsupportedJobs": [
@@ -281,9 +477,24 @@
           "org.appmage.Draw"
         ],
         "files": [
+          "subsystems/web-runtime/apps/draw/tests/assistant-can-finish.test.js",
+          "subsystems/web-runtime/apps/draw/tests/crash-draft.test.js",
           "subsystems/web-runtime/apps/draw/tests/draw-agent-control.test.js",
+          "subsystems/web-runtime/apps/draw/tests/export.test.js",
+          "subsystems/web-runtime/apps/draw/tests/live-checks.test.js",
+          "subsystems/web-runtime/apps/draw/tests/move-and-zoom.test.js",
+          "subsystems/web-runtime/apps/draw/tests/new-tab.test.js",
+          "subsystems/web-runtime/apps/draw/tests/nothing-unseen.test.js",
+          "subsystems/web-runtime/apps/draw/tests/open-files.test.js",
+          "subsystems/web-runtime/apps/draw/tests/owned-tab-storage.test.js",
+          "subsystems/web-runtime/apps/draw/tests/pictures.test.js",
+          "subsystems/web-runtime/apps/draw/tests/selected-shape.test.js",
+          "subsystems/web-runtime/apps/draw/tests/toolbar-one-action.test.js",
+          "subsystems/web-runtime/apps/draw/tests/translated-labels.test.js",
+          "subsystems/web-runtime/apps/draw/tests/two-windows.test.js",
           "subsystems/web-runtime/apps/draw/tests/helpers/draw-component-fixture.js",
-          "subsystems/web-runtime/apps/draw/tests/owned-tab-storage.test.js"
+          "subsystems/web-runtime/apps/draw/tests/helpers/draw-screen.js",
+          "subsystems/web-runtime/apps/draw/tests/one-document.test.js"
         ],
         "gates": [
           "host",
@@ -295,8 +506,15 @@
           "shared-select-tab",
           "select-element",
           "move-element",
+          "resize-element",
+          "duplicate-element",
+          "delete-element",
+          "insert-picture",
+          "copy-element",
+          "paste",
           "set-tool",
           "set-style",
+          "set-background",
           "set-zoom",
           "pan-canvas",
           "add-element",
@@ -309,8 +527,47 @@
           "document-open",
           "tab-select",
           "tab-close",
-          "document-save"
+          "document-save",
+          "document-save-as",
+          "print"
         ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "draw/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/draw/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "jobs": [
+          "move-element",
+          "delete-element",
+          "set-style",
+          "add-element",
+          "undo",
+          "export-png",
+          "document-new",
+          "document-open",
+          "document-save",
+          "document-save-as"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "timeoutMs": 600000
       },
       {
         "id": "installed",
@@ -323,6 +580,7 @@
         ],
         "files": [
           "scripts/just/test-draw-live.sh",
+          "scripts/lib/live-contract.sh",
           "scripts/test/draw-live-contract.mjs",
           "scripts/test/appmage-live-lib.mjs",
           "scripts/test/owned-tab-storage.mjs"
@@ -340,8 +598,15 @@
           "shared-select-tab",
           "select-element",
           "move-element",
+          "resize-element",
+          "duplicate-element",
+          "delete-element",
+          "insert-picture",
+          "copy-element",
+          "paste",
           "set-tool",
           "set-style",
+          "set-background",
           "set-zoom",
           "pan-canvas",
           "add-element",
@@ -354,7 +619,179 @@
           "document-open",
           "tab-select",
           "tab-close",
-          "document-save"
+          "document-save",
+          "document-save-as",
+          "print"
+        ],
+        "timeoutMs": 600000
+      },
+      {
+        "id": "shared-tabs-host",
+        "kind": "host",
+        "argv": [
+          "node",
+          "--import",
+          "./subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "--test",
+          "--test-name-pattern=org.appmage.Draw",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/test-env.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/shared-tab-jobs.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "shared-tabs",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/shared-tabs.live.mjs",
+          "org.appmage.Draw"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/shared-tabs.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "pin-tab",
+          "close-several-tabs"
+        ]
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.Draw"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "set-background",
+          "set-zoom",
+          "redo"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Draw"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "cleanup"
+        ],
+        "jobs": [
+          "select-element",
+          "resize-element",
+          "duplicate-element",
+          "insert-picture",
+          "copy-element",
+          "paste",
+          "set-tool",
+          "set-background",
+          "set-zoom",
+          "pan-canvas",
+          "redo",
+          "clear-canvas",
+          "export-json",
+          "tab-select",
+          "tab-close",
+          "print"
+        ]
+      },
+      {
+        "id": "more",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "draw/tests/live/more.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/draw/tests/live/more.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative"
+        ],
+        "jobs": [
+          "shared-new-tab",
+          "shared-select-tab",
+          "select-element",
+          "resize-element",
+          "duplicate-element",
+          "insert-picture",
+          "copy-element",
+          "paste",
+          "set-tool",
+          "set-background",
+          "set-zoom",
+          "pan-canvas",
+          "add-element",
+          "undo",
+          "redo",
+          "clear-canvas",
+          "export-json",
+          "tab-select",
+          "tab-close",
+          "print"
         ]
       }
     ]

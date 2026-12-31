@@ -1,39 +1,23 @@
 # Run by headless.sh inside its container. A connected session must close within a second, however it is closed and
 # however long the screen has stood still, and its video can be paused. The viewer is viewer.py.
 import glob, json, os, signal, subprocess, sys, threading, time
-from session import check, choose_main, compositor, finish, ipc, media_servers, signaling, start, stop, until, worker
+from session import Viewer, check, choose_main, compositor, finish, ipc, media_servers, signaling, start, stop, until, worker
 
 
-class Viewer:
-    """viewer.py: what it says goes to the worker, and the other way round."""
-
-    def __init__(self):
-        self.packets, self.state = 0, None
-        self.process = subprocess.Popen([sys.executable, os.path.dirname(os.path.abspath(__file__)) + "/viewer.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        signaling.heard = self.hear
-        threading.Thread(target=self.read, daemon=True).start()
-
-    def read(self):
-        for line in self.process.stdout:
-            message = json.loads(line)
-            if message["type"] in ("state", "packets"):
-                setattr(self, message["type"], message[message["type"]])
-            else:
-                signaling.say(message)
-
-    def hear(self, message):
-        if message["type"] in ("answer", "ice-candidate"):
-            self.process.stdin.write(json.dumps(message) + "\n")
-            self.process.stdin.flush()
-
-    def vanish(self):
-        """Off the network without a goodbye."""
-        self.process.send_signal(signal.SIGSTOP)
-
-    def close(self):
-        signaling.heard = lambda message: None
-        self.process.kill()
-        self.process.wait()
+def handed_on(process):
+    """The worker's connections to other programs that one it starts would hold too, or that one holds now."""
+    lines = [line.split() for line in subprocess.run(["ss", "-xpH"], capture_output=True, text=True).stdout.splitlines()]
+    peers = {line[5]: line[7] for line in lines}
+    own = {line[5] for line in lines if f"pid={process.pid}," in line[-1]}
+    outside = {f"socket:[{inode}]" for inode in own if peers[inode] not in own}
+    helpers = subprocess.run(["pgrep", "-P", str(process.pid)], capture_output=True, text=True).stdout.split()
+    held = {os.readlink(path) for helper in helpers for path in glob.glob(f"/proc/{helper}/fd/*")}
+    stay_open = set()
+    for path in glob.glob(f"/proc/{process.pid}/fd/*"):
+        flags = int(open(path.replace("/fd/", "/fdinfo/")).read().split("flags:")[1].split()[0], 8)
+        if not flags & os.O_CLOEXEC:
+            stay_open.add(os.readlink(path))
+    return sorted(outside & (held | stay_open)), len(outside), len(helpers)
 
 
 def threads(process):

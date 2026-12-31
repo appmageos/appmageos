@@ -101,6 +101,15 @@ pub fn tab_may_load(target: &str, new_tab: &str, start: LoadStart) -> bool {
     !is_gateway_address(target) || (matches!(start, LoadStart::Browser | LoadStart::History) && is_new_tab(target, new_tab))
 }
 
+/// Whether `target` belongs to another app (mailto:, tel:, an app's own scheme) and not to a tab,
+/// which could only show an error for it.
+pub fn is_app_link(target: &str) -> bool {
+    const TAB: [&str; 14] = [
+        "http", "https", "ws", "wss", "about", "blob", "data", "file", "ftp", "javascript", "vbscript", "view-source", "filesystem", "webkit",
+    ];
+    url::Url::parse(target.trim()).is_ok_and(|url| !TAB.contains(&url.scheme()) && url.scheme() != "appmage-fs")
+}
+
 /// Exactly the window's New Tab address, compared after parsing.
 pub fn is_new_tab(target: &str, new_tab: &str) -> bool {
     matches!((url::Url::parse(target), url::Url::parse(new_tab)), (Ok(a), Ok(b)) if a == b)
@@ -137,6 +146,19 @@ mod tests {
         assert!(is_this_computer(&url::Host::Domain("mybox"), "MyBox"));
         assert!(is_this_computer(&url::Host::Domain("mybox.local"), "mybox"));
         assert!(!is_this_computer(&url::Host::Domain("mybox.example.org"), "mybox"));
+    }
+
+    #[test]
+    fn links_of_other_apps_are_not_for_a_tab() {
+        for address in ["mailto:ada@example.org?subject=x", "MAILTO:ada@example.org", " tel:+15550100", "sip:ada@example.org", "steam://run/1", "zoommtg://x"] {
+            assert!(is_app_link(address), "{address}");
+        }
+        for address in [
+            "https://example.org/mailto:x", "http://localhost:7070/", "about:blank", "about:srcdoc", "blob:https://example.org/1", "data:text/html,x",
+            "file:///home/u/a.html", "javascript:void(0)", "appmage-fs://resource/1", "webkit://gpu", "", "/relative",
+        ] {
+            assert!(!is_app_link(address), "{address}");
+        }
     }
 
     #[test]

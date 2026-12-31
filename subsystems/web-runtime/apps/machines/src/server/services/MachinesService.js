@@ -1,8 +1,9 @@
+import { writeFile } from "node:fs/promises";
 import { BaseService } from "@appmage/app-sdk/server";
 import { MachinesMetadataStore } from "./machines/storage/MachinesMetadataStore.js";
 import { MachinesEventBus } from "./machines/events/MachinesEventBus.js";
 import { MachinesStateStore } from "./machines/state/MachinesStateStore.js";
-import { IncusProvider } from "@appmage/app-sdk/compute";
+import { IncusProvider, incusAddress } from "@appmage/app-sdk/compute";
 import { BoxManager } from "./machines/boxes/BoxManager.js";
 import { PodmanProvider } from "./machines/providers/PodmanProvider.js";
 import { EnvironmentManager } from "./machines/managers/EnvironmentManager.js";
@@ -10,12 +11,14 @@ import { WorkloadManager } from "./machines/managers/WorkloadManager.js";
 import { ComponentManager } from "./machines/managers/ComponentManager.js";
 import { ResourceManager } from "./machines/managers/ResourceManager.js";
 import { BlueprintManager } from "./machines/managers/BlueprintManager.js";
+import { MachineStorage } from "./machines/managers/MachineStorage.js";
 import { ImageManager } from "./machines/managers/ImageManager.js";
 import { OperationManager } from "./machines/managers/OperationManager.js";
 import { ConsoleManager } from "./machines/managers/ConsoleManager.js";
 import { MetricsManager } from "./machines/managers/MetricsManager.js";
 import { MachinesAuthorization } from "./machines/managers/MachinesAuthorization.js";
 import { ComponentCatalog } from "./machines/managers/ComponentCatalog.js";
+import { loginStart } from "./machines/types/MachinesTypes.js";
 
 /**
  * MachinesService — Primary Domain Service for Local Compute & Development Environments
@@ -28,6 +31,8 @@ export default class MachinesService extends BaseService {
     super(appServer, config);
     this.name = "MachinesService";
     this.componentCatalog = ComponentCatalog;
+    // The runtime directory is emptied at log out, so this file means "since this login".
+    this.loginMarker = config.loginMarker || `${process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`}/appmage-machines-login`;
 
     // Core Infrastructure
     this.metadataStore = new MachinesMetadataStore(config);
@@ -41,6 +46,7 @@ export default class MachinesService extends BaseService {
 
     // Managers
     this.operationManager = new OperationManager({ eventBus: this.eventBus });
+    this.storage = new MachineStorage({ incusProvider: this.incusProvider, eventBus: this.eventBus, ...config.storage });
     this.environmentManager = new EnvironmentManager({
       metadataStore: this.metadataStore,
       stateStore: this.stateStore,
@@ -57,7 +63,10 @@ export default class MachinesService extends BaseService {
       eventBus: this.eventBus,
       incusProvider: this.incusProvider,
       podmanProvider: this.podmanProvider,
-      onIncusActivity: () => this.ensureIncusEvents()
+      availability: config.availability,
+      storage: this.storage,
+      onIncusActivity: () => this.ensureIncusEvents(),
+      onPodmanActivity: () => this.ensurePodmanEvents()
     });
     this.workloadManager = new WorkloadManager({
       metadataStore: this.metadataStore,
@@ -75,6 +84,7 @@ export default class MachinesService extends BaseService {
     this.imageManager = new ImageManager({
       incusProvider: this.incusProvider,
       podmanProvider: this.podmanProvider,
+      storage: this.storage,
       operationManager: this.operationManager,
       eventBus: this.eventBus
     });
@@ -93,8 +103,27 @@ export default class MachinesService extends BaseService {
     await this.start();
   }
 
+  /** Names of the machines and Boxes that run now. An engine that isn't there runs nothing; one that doesn't answer is an error. */
+  async runningNow() {
+    const containers = await this.podmanProvider.listInstancesStrict().catch((error) => { if (error?.code === "ENOENT") return []; throw error; });
+    const machines = await this.incusProvider.isDaemonRunning() ? await this.incusProvider.listInstancesStrict() : [];
+    return [...containers.filter(({ state }) => !["exited", "created", "stopped", "configured"].includes(String(state).toLowerCase())),
+      ...machines.filter(({ status }) => String(status).toLowerCase() !== "stopped")].map(({ name }) => name);
+  }
+
   async destroy() {
     await this.stop();
+  }
+
+  /** The catalogue for the dialogs. The AppMageOS image is on no public image server, so it is offered only where it already is. */
+  async listCatalog(filter = {}) {
+    const items = this.componentCatalog.list(filter);
+    if (!items.some(item => item.source?.type === "appmage-artifact")) return items;
+    let alias = null;
+    try {
+      for (const name of ["appmageos", "appmageos-dev"]) if (!alias && await this.incusProvider.hasLocalAlias(name)) alias = name;
+    } catch (error) { this.log.debug("The images on this computer could not be read", { error: error.message }); }
+    return items.flatMap(item => item.source?.type !== "appmage-artifact" ? [item] : alias ? [{ ...item, source: { ...item.source, reference: alias, alias } }] : []);
   }
 
   async start() {
@@ -172,7 +201,9 @@ export default class MachinesService extends BaseService {
       try { unsub(); } catch {}
     }
     this._eventSubscriptions = [];
+    this._podmanEventsAttached = false;
     this.metricsManager.destroy();
+    this.componentManager.destroy();
     this.stateStore.clear();
   }
 
@@ -213,13 +244,13 @@ export default class MachinesService extends BaseService {
           // A component whose creation is still in flight is not restamped from the engine listing.
           if (matchingComp && !matchingComp.intent.box && !this.componentManager.isLeased(matchingComp.intent.id)) {
             const status = String(inst.status || "");
-            const ip = inst.state?.network?.eth0?.addresses?.find(a => a.family === "inet")?.address || null;
             this.stateStore.updateComponentLive(matchingComp.intent.id, {
               health: status === "Running" ? "running" : (status === "Frozen" ? "paused" : "stopped"),
               providerStatus: inst.status,
               pid: inst.state?.pid || null,
-              ipv4: ip
+              ipv4: incusAddress(inst.state)
             }, "incus");
+            this.componentManager.followAddress(matchingComp.intent.id);
           }
         }
       } catch (err) {
@@ -227,8 +258,8 @@ export default class MachinesService extends BaseService {
       }
     }
 
-    // Reconcile Podman
-    try {
+    // Reconcile Podman. Its engine starts when it is asked: without a container of Machines nothing asks it.
+    if (this._hasPodmanComponents()) try {
       const podmanContainers = await this.podmanProvider.listInstances();
       for (const c of podmanContainers || []) {
         const matchingComp = Array.from(this.stateStore.components.values())
@@ -257,13 +288,22 @@ export default class MachinesService extends BaseService {
       this.ensureIncusEvents().catch(() => {});
     }
 
-    // Listen to Podman lifecycle events
-    this.podmanProvider.subscribeEvents((event) => {
-      this.log.debug(`Podman provider event received: ${event.Status}`);
-      this.reconcile().catch(() => {});
-    }).then(unsub => {
-      this._eventSubscriptions.push(unsub);
-    }).catch(() => {});
+    if (this._hasPodmanComponents()) this.ensurePodmanEvents().catch(() => {});
+  }
+
+  /** Follow Podman's events. The open stream keeps its engine running, so only once Machines has a container there. */
+  async ensurePodmanEvents() {
+    if (this._podmanEventsAttached) return;
+    this._podmanEventsAttached = true;
+    try {
+      this._eventSubscriptions.push(await this.podmanProvider.subscribeEvents((event) => {
+        this.log.debug(`Podman provider event received: ${event.Status}`);
+        this.reconcile().catch(() => {});
+      }));
+    } catch (err) {
+      this._podmanEventsAttached = false;
+      this.log.debug(`Podman event stream subscription deferred: ${err.message}`);
+    }
   }
 
   async ensureIncusEvents() {
@@ -282,55 +322,48 @@ export default class MachinesService extends BaseService {
     }
   }
 
+  /** Boxes are not counted: they have their own watch and use Podman directly. */
+  _hasPodmanComponents() {
+    return Array.from(this.stateStore.components.values()).some(c => c.intent?.runtimeType === "podman-container" && !c.intent.box);
+  }
+
   _hasIncusComponents() {
     return Array.from(this.stateStore.components.values()).some(
       c => c.intent?.runtimeType === "incus-vm" || c.intent?.runtimeType === "incus-container"
     );
   }
 
+  /** Start what is set to start at login. Once per login: a restart of this service must not start what the person stopped since. */
   async _triggerAutoStart() {
-    const components = Array.from(this.stateStore.components.values());
-    const candidates = [];
+    const environmentOf = comp => this.stateStore.environments.get(comp.intent.environmentId)?.intent;
+    const candidates = [...this.stateStore.components.values()]
+      .filter(comp => !comp.intent.box)
+      .map(comp => ({ comp, plan: loginStart(comp.intent, environmentOf(comp)) }))
+      .filter(({ plan }) => plan.start)
+      .sort((a, b) => b.plan.priority - a.plan.priority);
+    if (candidates.length === 0 || !await this._firstStartOfLogin()) return;
 
-    for (const comp of components) {
-      let shouldAutoStart = comp.intent?.lifecyclePolicy?.autoStart;
-      if (shouldAutoStart === undefined) {
-        const env = this.stateStore.environments.get(comp.intent.environmentId);
-        shouldAutoStart = env?.intent?.policies?.lifecycle?.autoStart ?? false;
-      }
-      if (shouldAutoStart) {
-        candidates.push(comp);
+    this.log.info(`Starting ${candidates.length} machine(s) at login`);
+    for (const { comp, plan } of candidates) {
+      if (plan.delaySeconds) await new Promise(resolve => setTimeout(resolve, plan.delaySeconds * 1000));
+      const live = this.stateStore.getComponent(comp.intent.id)?.live;
+      if (!live || live.health === "running") continue;
+      try {
+        await this.componentManager.startComponent(comp.intent.id);
+      } catch (error) {
+        this.log.warn(`${comp.intent.id} did not start at login`, { code: error.code, error: error.message });
       }
     }
+  }
 
-    if (candidates.length === 0) return;
-
-    // Sort candidates by bootPriority descending (higher priority boots first)
-    candidates.sort((a, b) => {
-      const prioA = a.intent?.lifecyclePolicy?.bootPriority ?? 0;
-      const prioB = b.intent?.lifecyclePolicy?.bootPriority ?? 0;
-      return prioB - prioA;
-    });
-
-    this.log.info(`Found ${candidates.length} component(s) scheduled for boot auto-start`);
-
-    for (const comp of candidates) {
-      if (comp.live?.health === "running") {
-        this.log.debug(`Component ${comp.intent.name} is already running, skipping auto-start`);
-        continue;
-      }
-
-      const delay = comp.intent?.lifecyclePolicy?.bootDelaySeconds || 0;
-      if (delay > 0) {
-        await new Promise(r => setTimeout(r, delay * 1000));
-      }
-
-      try {
-        this.log.info(`Auto-starting component: ${comp.intent.name} (${comp.intent.id})`);
-        await this.componentManager.startComponent(comp.intent.id, "system", 0);
-      } catch (err) {
-        this.log.warn(`Failed to auto-start component ${comp.intent.name}: ${err.message}`);
-      }
+  async _firstStartOfLogin() {
+    try {
+      await writeFile(this.loginMarker, "", { flag: "wx" });
+      return true;
+    } catch (error) {
+      if (error.code === "EEXIST") return false;
+      this.log.warn("The login can't be marked", { code: error.code });
+      return true;
     }
   }
 }

@@ -58,7 +58,7 @@ function setup({ listDelayMs = 0, stateWindows = WINDOWS } = {}) {
   const button = fakeElement();
   const banner = fakeElement({ textContent: "" });
   overlay.root = {
-    style: {}, isConnected: true,
+    ...fakeElement(),
     querySelector: (sel) => sel === "#btn-capture" ? button : sel === ".screenshot-error" ? banner : null,
     querySelectorAll: () => []
   };
@@ -113,4 +113,28 @@ test("a window opened after the cached workspace state was taken is still found 
   await button.fire("pointerdown");
   assert.equal(banner.textContent, "");
   assert.equal(captured(calls).length, 1);
+}));
+
+test("a click on the highlighted window reaches the tool through the hole in the dimmer", withWindow(async () => {
+  const { overlay, calls } = setup();
+  overlay.updateUI();
+  assert.equal(overlay.root.dataset.mode, "window", "the root takes clicks in this mode");
+  await overlay.refreshAuthoritativeWindows();
+  overlay.setupEventListeners(); // drawn again: still one capture for one click
+  await overlay.root.fire("pointerdown", { clientX: 150, clientY: 150, target: overlay.root });
+  assert.equal(captured(calls).length, 1);
+  assert.equal(captured(calls)[0].params.region.windowId, 11);
+  await overlay.root.fire("pointerdown", { clientX: 150, clientY: 150, target: {} });
+  assert.equal(captured(calls).length, 1, "a click on something inside the root, like the toolbar, is not a window");
+}));
+
+test("opening the tool again starts from the window in use, not from the one chosen before", withWindow(async () => {
+  const { overlay } = setup();
+  await overlay.refreshAuthoritativeWindows();
+  overlay.selectWindowById(11);
+  overlay.deactivate();
+  overlay.renderContent = () => {};
+  overlay.activate();
+  await overlay.refreshAuthoritativeWindows();
+  assert.equal(overlay.selectedWindow.id, 22);
 }));

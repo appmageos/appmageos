@@ -225,6 +225,26 @@ check(until(lambda: view(last)["fullscreen"] and all(place(view(id)) == before[i
 check(desk.process.poll() is None, "the compositor is still running")
 desk.stop()
 
+# A request with a fraction, null or a text for a number is answered with an error; it used to end the compositor, and the session.
+if PLUGIN:
+    odd = Wayfire("odd", f"[core]\nplugins = ipc ipc-rules{PLUGIN}\n", WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1", WLR_LIBINPUT_NO_DEVICES="1")
+    for method, good in (("set-view-geometry", {"id": 1, "x": 1, "y": 1, "width": 400, "height": 300, "margin": 8}), ("set-workspace", {"x": 0, "y": 0}),
+                         ("configure-workspaces", {"width": 2, "height": 2}), ("focus-view", {"id": 1}), ("move-to-output", {"id": 1, "direction": "next"}),
+                         ("place-next", {"appId": "a", "x": 1, "y": 1, "width": 400, "height": 300, "margin": 8, "ttlMs": 500})):
+        for key in [k for k, v in good.items() if isinstance(v, int)]:
+            for value in (0.5, None, "7"):
+                try:
+                    said = odd.call(f"appmage/{method}", **{**good, key: value}).get("error", "")
+                except (OSError, struct.error):
+                    said = "no answer"
+                if odd.process.poll() is not None or key not in said:
+                    check(False, f"{method} with {key} = {value!r} is refused ({said or 'taken'})")
+                    odd = Wayfire("odd", open(odd.ini).read(), WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1", WLR_LIBINPUT_NO_DEVICES="1") if odd.process.poll() is not None else odd
+    check(odd.call("appmage/place-next", appId="a", relative=True, x=0.25, y=0, width=0.5, height=1.0).get("pending"), "shares of the screen are taken")
+    check("ttlMs" in odd.call("appmage/place-next", appId="a", relative=True, x=0.25, y=0, width=0.5, height=1, ttlMs=0.5).get("error", ""), "but not for the time")
+    check(odd.call("appmage/set-workspace", x=0, y=0).get("result") != "error" and odd.process.poll() is None, "whole numbers work as before")
+    odd.stop()
+
 # A remote viewer connects to a computer nobody has touched for a while: its screens sleep and have no picture.
 nap = Wayfire("nap", f"[core]\nplugins = ipc ipc-rules idle{PLUGIN}\n[idle]\ndpms_timeout = 2\nscreensaver_timeout = -1\n",
               WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="2", WLR_LIBINPUT_NO_DEVICES="1")

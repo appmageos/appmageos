@@ -8,7 +8,7 @@ import { ownGlobals } from "./helpers/own-globals.js";
 import DisplayPanel from "../src/client/components/panels/DisplayPanel.js";
 
 const { currentMonitors } = await import("../src/client/components/panels/DisplayPanel.js");
-const { dropped, logicalSize, mainMonitorName, movedTo, rectOf, snapPosition, tidy } = await import("../src/client/components/displayArrangement.js");
+const { dropped, logicalSize, mainMonitorName, movedTo, rectOf, snapPosition, tidy } = await import("../../system-ui-server/src/client/core/DisplayArrangement.js");
 
 ownGlobals({ document: { createElement: () => ({}), querySelector: () => null }, window: { addEventListener() {}, removeEventListener() {} } });
 
@@ -126,4 +126,42 @@ test("the only display that is on cannot be switched off", () => {
   new DisplayPanel().renderDisplayContent(shell, container);
   assert.match(container.innerHTML, /id="mon-enabled" checked disabled/u);
   assert.doesNotMatch(container.innerHTML, /id="mon-main"|btn-mon-pos/u, "nothing about several monitors with one");
+});
+
+test("the picture of a display: only what it can, brightness and night light at once, the rest with Keep", async () => {
+  const container = fakeContainer(), calls = [];
+  const can = (on = false) => ({ supported: true, on }), no = { supported: false, on: false };
+  const pictures = [
+    { monitor: "eDP-1", ownScreen: true, vrr: no, tenBit: no, nightLight: true, brightness: { supported: false } },
+    { monitor: "HDMI-A-1", ownScreen: false, vrr: can(), tenBit: can(), nightLight: true, brightness: { supported: true, percent: 40 } }];
+  let answer = { ok: true, nightLight: false, brightness: { supported: true, percent: 75 } };
+  const shell = countingShell({ settings: { monitors: [laptop(), monitor()], mainMonitor: "" },
+    rpc: async (method, params) => { calls.push([method.split(".")[1], params]); return method.endsWith("getMonitorPicture") ? { monitors: pictures } : answer; } });
+  const panel = new DisplayPanel();
+  await panel.loadPictures(shell, container);
+  const rows = container.querySelector("#mon-picture");
+  assert.match(rows.innerHTML, /mon-night-light/u);
+  assert.doesNotMatch(rows.innerHTML, /mon-brightness|mon-vrr|mon-ten-bit/u, "the laptop's own screen can none of these");
+  panel.selectedMonitorIndex = 1;
+  await panel.loadPictures(shell, container);
+  assert.match(rows.innerHTML, /id="mon-brightness"[^>]*value="40"[\s\S]*mon-vrr[\s\S]*mon-ten-bit/u);
+
+  const press = (id, target) => container.querySelector(`#${id}`).listeners.change.at(-1)({ target });
+  press("mon-vrr", { checked: true });
+  assert.equal(shell.settings.monitors[1].vrr, true, "saved with the arrangement, so Revert undoes it");
+  press("mon-vrr", { checked: false });
+  assert.equal("vrr" in shell.settings.monitors[1], false);
+  container.querySelector("#mon-brightness").value = "75";
+  press("mon-brightness", {});
+  press("mon-night-light", { checked: false });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls.filter(([name]) => name === "setMonitorPicture").map(([, p]) => p), [{ monitor: "HDMI-A-1", brightness: 75 }, { monitor: "HDMI-A-1", nightLight: false }]);
+  assert.equal(shell.changes, 0);
+  answer = { ok: false, error: "no answer" };
+  await panel.choosePicture(shell, container, "HDMI-A-1", { brightness: 5 });
+  assert.deepEqual(shell.statuses, [{ text: "The display did not take this change", type: "error" }]);
+  assert.equal(calls.at(-1)[0], "getMonitorPicture", "shows again what the display really has");
+
+  shell.settings.monitors[1].enabled = false;
+  assert.equal(panel.pictureRows(shell), "");
 });

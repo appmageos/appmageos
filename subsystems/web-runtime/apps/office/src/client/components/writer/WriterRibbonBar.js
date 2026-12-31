@@ -6,6 +6,11 @@ export class WriterRibbonBar extends OfficeRibbonBarBase {
     this.setTabs(["Home", "Insert", "Layout", "Review", "View"]);
   }
 
+  showTracking(on) {
+    this.trackButton?.setAttribute("aria-pressed", String(on));
+    this.trackButton?.classList.toggle("active", on);
+  }
+
   buildTabContent(tabName, container) {
     const doc = this.documentComponent;
 
@@ -60,39 +65,30 @@ export class WriterRibbonBar extends OfficeRibbonBarBase {
 
     } else if (tabName === "Insert") {
       const grp = this.createGroup(container);
-      this.addButton(grp, "bi-table", "Table", "Insert Table", () => {
-        doc.execFormatting("insertHTML", "<table border='1' style='width:100%;border-collapse:collapse;margin:12px 0;'><tr><td>Cell 1</td><td>Cell 2</td></tr><tr><td>Cell 3</td><td>Cell 4</td></tr></table><p></p>");  // i18n-ignore: inserted into the user's document, not UI
-      });
-      this.addButton(grp, "bi-image", "Picture", "Insert Picture", async () => {
-        const url = await doc.shellApp?.showPromptDialog?.("Insert Image", "Enter Image URL or Data URI:");
-        if (url) doc.execFormatting("insertImage", url);
-      });
+      this.addButton(grp, "bi-table", "Table", "Insert Table", () => doc.insertTable());
+      this.addButton(grp, "bi-image", "Picture", "Insert Picture", () => doc.shellApp?.choosePicture?.(doc));
       this.addButton(grp, "bi-link-45deg", "Link", "Insert Link (Ctrl+K)", async () => {
         const url = await doc.shellApp?.showPromptDialog?.("Insert Link", "Enter Web URL (https://...):");
-        if (url) doc.execFormatting("createLink", url);
+        if (url) doc.insertLink(url);
       });
-      this.addButton(grp, "bi-file-break", "Page Break", "Insert Page Break", () => {
-        doc.execFormatting("insertHorizontalRule");
-      });
+      this.addButton(grp, "bi-file-break", "Page Break", "Insert Page Break", () => doc.insertPageBreak());
 
     } else if (tabName === "Layout") {
       const grp = this.createGroup(container);
-      this.addButton(grp, "bi-aspect-ratio", "Margins", "Standard Margins (1 inch)", () => {});
-      this.addButton(grp, "bi-arrow-repeat", "Orientation", "Portrait", () => {});
-      this.addButton(grp, "bi-file-text", "Size", "Letter / A4", () => {});
+      this.addButton(grp, "bi-file-text", "Page Setup", "Paper size, orientation and margins", () => doc.pageSetup());
 
     } else if (tabName === "Review") {
       const grp = this.createGroup(container);
-      this.addButton(grp, "bi-spellcheck", "Spelling", "Spelling & Grammar (F7)", () => {});
-      this.addButton(grp, "bi-chat-left-text", "New Comment", "Insert Comment", () => {});
-      this.addButton(grp, "bi-clock-history", "Track Changes", "Toggle Track Changes", () => {});
+      this.addButton(grp, "bi-chat-left-text", "New Comment", "Comment on the selected text (Ctrl+Alt+M)", () => doc.newComment());
+      this.trackButton = this.addButton(grp, "bi-clock-history", "Track Changes", "Mark every change so it can be accepted or rejected", () => doc.setTrackChanges(!doc.tracksChanges));
+      this.showTracking(doc.tracksChanges);
 
     } else if (tabName === "View") {
       const grp = this.createGroup(container);
       this.addButton(grp, "bi-zoom-in", "Zoom In", "Zoom In (Ctrl++)", () => doc.adjustZoom(0.1));
       this.addButton(grp, "bi-zoom-out", "Zoom Out", "Zoom Out (Ctrl+-)", () => doc.adjustZoom(-0.1));
       this.addButton(grp, "bi-aspect-ratio", "100%", "Reset Zoom (Ctrl+0)", () => doc.setZoom(1.0));
-      this.addButton(grp, "bi-list-columns", "Outline", "Document Outline", () => {});
+      this.addButton(grp, "bi-list-columns", "Outline", "Document Outline (Ctrl+Shift+H)", () => doc.toggleOutline());
     }
   }
 }

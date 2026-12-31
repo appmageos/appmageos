@@ -63,6 +63,8 @@ refresh.
 ## Callers
 
 - **Server:** `WeatherRpc.forecast` (the Assistant) uses `weatherForecast({ source })`.
+- **Places:** `WeatherRpc.findPlaces({name})` lists the places with a name, and `findPlaces({timeZone})` gives the city a
+  time zone is named after, or none. It is the default place of the widget and of the Assistant's forecast.
 - **Desktop:** the Clock & Weather widget and `ExtensionDataFeeds` call
   `WeatherRpc.current({latitude, longitude})`. The desktop never fetches a
   weather service directly.

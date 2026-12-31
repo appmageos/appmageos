@@ -55,6 +55,52 @@ test("a deletion that could not be stored is reported, not claimed", async (t) =
   service.storage.sqliteDb.batch = batch;
 });
 
+test("a corrected number replaces the old one, and the contact stays one contact", async (t) => {
+  const { service, names, sync, find } = await open(t);
+  await sync({ ...ADA, phones: [ADA.phones[0]], emails: [] });
+  const { id } = await find("Ada");
+  const changed = await service.updateContact(id, { displayName: "Ada", phones: [{ value: "+44 20 7946 0555", label: "mobile" }], emails: [] });
+  assert.equal(changed.id, id);
+  assert.deepEqual(values(changed.phones), ["+44 20 7946 0555"]);
+  await sync({ ...ADA, phones: [ADA.phones[0]], emails: [] });
+  assert.deepEqual(await names(), ["Ada"], "no second contact with the old number");
+  assert.deepEqual(values((await find("Ada")).phones), ["+44 20 7946 0555"]);
+  // The old number now belongs to someone else: the two are not joined by it.
+  await sync({ ...ADA, phones: [ADA.phones[0]], emails: [] }, { ...BOB, phones: [ADA.phones[0]] });
+  assert.deepEqual(await names(), ["Ada", "Bob"]);
+});
+
+test("saving the form without a change copies nothing, and later changes in the account arrive", async (t) => {
+  const { service, sync, find } = await open(t);
+  await sync(ADA);
+  const ada = await find("Ada");
+  const saved = await service.updateContact(ada.id, { displayName: ada.displayName, phones: ada.phones.map(({ value, label }) => ({ value, label })),
+    emails: ada.emails.map(({ value, label }) => ({ value, label })), organizations: ada.organizations.map(({ name, title }) => ({ name, title })), notes: values(ada.notes) });
+  assert.deepEqual([values(saved.phones), values(saved.organizations), values(saved.notes)], [values(ada.phones), ["Engines"], ["Met in May"]], "nothing is doubled");
+  await sync({ ...ADA, name: "Ada L", phones: [{ value: "+44 20 7946 0777", label: "mobile" }] });
+  const later = await find("Ada L");
+  assert.equal(later.id, ada.id);
+  assert.deepEqual(values(later.phones), ["+44 20 7946 0777"]);
+});
+
+test("company and notes are replaced, not doubled; a value taken out can be put back", async (t) => {
+  const { service, sync, find } = await open(t);
+  await sync(ADA);
+  const { id } = await find("Ada");
+  await service.updateContact(id, { organizations: [{ name: "Engines", title: "Head" }], notes: ["Met in June"], phones: [ADA.phones[1]] });
+  await sync(ADA);
+  let ada = await find("Ada");
+  assert.deepEqual(ada.organizations.map(({ name, title }) => [name, title]), [["Engines", "Head"]]);
+  assert.deepEqual(values(ada.notes), ["Met in June"]);
+  assert.deepEqual(values(ada.phones), ["+44 20 7946 0002"]);
+  assert.deepEqual(values(ada.emails), ["ada@example.org"], "what was not sent is untouched");
+  await service.updateContact(id, { phones: [...ADA.phones], notes: [] });
+  ada = await find("Ada");
+  assert.deepEqual(values(ada.phones), ["+44 20 7946 0001", "+44 20 7946 0002"]);
+  assert.deepEqual(values(ada.notes), []);
+  assert.equal(ada.customFields.length, 0);
+});
+
 test("an account removed during its sync leaves nothing behind, and contacts are still stored", async (t) => {
   const first = await open(t);
   const people = Array.from({ length: 120 }, (_, index) => ({ providerContactId: `p${index}`, name: `Person ${index}` }));

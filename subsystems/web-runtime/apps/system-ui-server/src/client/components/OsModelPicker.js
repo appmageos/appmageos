@@ -196,7 +196,7 @@ export class OsModelPicker extends DesktopComponentBase {
     .amp-trigger:active { transform: translateY(1px) scale(.99); }
     .amp-trigger:focus-visible { outline: 2px solid var(--bs-primary, var(--os-accent)); outline-offset: 1px; }
     .amp-trigger:disabled { opacity: .6; cursor: progress; }
-    .amp-trigger-icon { display: inline-grid; place-items: center; flex: none; inline-size: 20px; block-size: 20px; border-radius: 6px; color: var(--bs-primary, var(--os-accent)); background: color-mix(in srgb, var(--bs-primary, var(--os-accent)) 12%, transparent); font-size: .8rem; transition: transform var(--os-motion-duration-fast, 120ms); }
+    .amp-trigger-icon { display: inline-grid; place-items: center; flex: none; inline-size: 20px; block-size: 20px; border-radius: var(--os-radius-sm, 6px); color: var(--bs-primary, var(--os-accent)); background: color-mix(in srgb, var(--bs-primary, var(--os-accent)) 12%, transparent); font-size: .8rem; transition: transform var(--os-motion-duration-fast, 120ms); }
     .amp-trigger:hover .amp-trigger-icon { transform: scale(1.08); }
     .amp-trigger.unavailable .amp-trigger-icon { color: var(--bs-warning, #f59e0b); background: color-mix(in srgb, var(--bs-warning, #f59e0b) 14%, transparent); }
     .amp-trigger-text { display: flex; flex-direction: column; min-inline-size: 0; line-height: 1.2; }
@@ -212,7 +212,7 @@ export class OsModelPicker extends DesktopComponentBase {
     .amp[data-display="field"] .amp-trigger:disabled { cursor: not-allowed; }
     .amp.collapsed .amp-trigger { inline-size: 30px; block-size: 30px; padding: 0; justify-content: center; }
     .amp.collapsed .amp-trigger-text, .amp.collapsed .amp-trigger-chev { display: none; }
-    .amp-pop { position: fixed; z-index: 2147483000; display: flex; flex-direction: column; inline-size: min(420px, calc(100vw - 16px)); max-block-size: min(460px, calc(100vh - 16px)); padding: 6px; background: color-mix(in srgb, var(--bs-body-bg, var(--os-surface-1, #fff)) 96%, var(--bs-secondary-bg, transparent)); color: var(--bs-body-color, inherit); border: 1px solid var(--bs-border-color-translucent, var(--os-border-color)); border-radius: var(--os-radius-md, 12px); box-shadow: 0 18px 44px color-mix(in srgb, var(--os-shadow-color, #000) 30%, transparent); backdrop-filter: blur(20px); font-size: var(--os-text-sm, .86rem); animation: amp-in var(--os-motion-duration-fast, 140ms) var(--os-motion-easing-standard, ease-out); transform-origin: var(--amp-origin, top center); }
+    .amp-pop { position: fixed; z-index: 2147483000; display: flex; flex-direction: column; inline-size: min(420px, calc(100vw - 16px)); max-block-size: min(460px, calc(100vh - 16px)); padding: 6px; background: color-mix(in srgb, var(--bs-body-bg, var(--os-surface-1, #fff)) 96%, var(--bs-secondary-bg, transparent)); color: var(--bs-body-color, inherit); border: 1px solid var(--bs-border-color-translucent, var(--os-border-color)); border-radius: var(--os-radius-md, 12px); box-shadow: var(--os-shadow-xl); backdrop-filter: blur(20px); font-size: var(--os-text-sm, .86rem); animation: amp-in var(--os-motion-duration-fast, 140ms) var(--os-motion-easing-standard, ease-out); transform-origin: var(--amp-origin, top center); }
     .amp-pop[hidden] { display: none; }
     @keyframes amp-in { from { opacity: 0; transform: translateY(var(--amp-shift, -4px)) scale(.98); } to { opacity: 1; transform: none; } }
     @media (prefers-reduced-motion: reduce) { .amp-pop, .amp-trigger, .amp-row, .amp-chip, .amp-trigger-icon { animation: none; transition: none; } }
@@ -225,7 +225,7 @@ export class OsModelPicker extends DesktopComponentBase {
     .amp-group:first-child { padding-block-start: 4px; }
     .amp-group i { font-size: .85rem; color: var(--bs-body-color, inherit); opacity: .85; }
     .amp-group-label { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; letter-spacing: .02em; }
-    .amp-group-relation { flex: none; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--bs-body-color, currentColor) 8%, transparent); font-size: .66rem; }
+    .amp-group-relation { flex: none; padding: 1px 6px; border-radius: var(--os-radius-pill, 999px); background: color-mix(in srgb, var(--bs-body-color, currentColor) 8%, transparent); font-size: .66rem; }
     .amp-group-note { display: flex; align-items: center; gap: 6px; padding: 0 8px 4px; color: var(--bs-warning-text-emphasis, #b45309); font-size: var(--os-text-2xs, .72rem); }
     .amp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; padding: 6px 8px; border-radius: var(--os-radius-sm, 8px); transition: background var(--os-motion-duration-fast, 120ms); }
     .amp-row:hover, .amp-row:focus-within { background: color-mix(in srgb, var(--bs-body-color, currentColor) 7%, transparent); }
@@ -240,9 +240,9 @@ export class OsModelPicker extends DesktopComponentBase {
     .amp-row.active .amp-name { font-weight: 650; }
     .amp-check { flex: none; color: var(--bs-primary, var(--os-accent)); }
     .amp-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--bs-secondary-color, var(--os-text-secondary)); font-size: var(--os-text-2xs, .72rem); }
-    .amp-chips { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: color-mix(in srgb, var(--bs-body-color, currentColor) 6%, transparent); opacity: .55; transition: opacity var(--os-motion-duration-fast, 120ms); }
+    .amp-chips { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--os-radius-pill, 999px); background: color-mix(in srgb, var(--bs-body-color, currentColor) 6%, transparent); opacity: .55; transition: opacity var(--os-motion-duration-fast, 120ms); }
     .amp-row:hover .amp-chips, .amp-row:focus-within .amp-chips, .amp-row.active .amp-chips { opacity: 1; }
-    .amp-chip { border: 0; padding: 2px 8px; border-radius: 999px; background: transparent; color: var(--bs-secondary-color, var(--os-text-secondary)); font: inherit; font-size: .68rem; cursor: pointer; transition: background var(--os-motion-duration-fast, 120ms), color var(--os-motion-duration-fast, 120ms), transform var(--os-motion-duration-fast, 120ms); }
+    .amp-chip { border: 0; padding: 2px 8px; border-radius: var(--os-radius-pill, 999px); background: transparent; color: var(--bs-secondary-color, var(--os-text-secondary)); font: inherit; font-size: .68rem; cursor: pointer; transition: background var(--os-motion-duration-fast, 120ms), color var(--os-motion-duration-fast, 120ms), transform var(--os-motion-duration-fast, 120ms); }
     .amp-chip:hover { color: var(--bs-body-color, inherit); background: color-mix(in srgb, var(--bs-body-color, currentColor) 8%, transparent); }
     .amp-chip:active { transform: scale(.94); }
     .amp-chip:focus-visible { outline: 2px solid var(--bs-primary, var(--os-accent)); outline-offset: 1px; }
@@ -445,8 +445,8 @@ export class OsModelPicker extends DesktopComponentBase {
     pick.setAttribute("aria-pressed", String(model.active));
     pick.dataset.model = model.id || "";
     pick.innerHTML = `<span class="amp-name"><span></span>${model.active ? '<i class="bi bi-check2 amp-check" aria-hidden="true"></i>' : ""}</span>${model.note ? '<span class="amp-note"></span>' : ""}`;
-    pick.querySelector(".amp-name span").textContent = model.name;
-    if (model.note) pick.querySelector(".amp-note").textContent = model.note;
+    pick.querySelector(".amp-name span").textContent = model.name; pick.querySelector(".amp-name span").dataset.i18nSkip = "";
+    if (model.note) { pick.querySelector(".amp-note").textContent = model.note; pick.querySelector(".amp-note").dataset.i18nSkip = ""; }
     pick.setAttribute("aria-label", [model.name, group?.label, model.note, model.active ? this.t("Selected") : null].filter(Boolean).join(", "));
     pick.addEventListener("click", () => this._pick(group?.id || null, model.id, null, model.extra || null));
     row.append(pick);

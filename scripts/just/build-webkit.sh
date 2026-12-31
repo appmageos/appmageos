@@ -10,7 +10,7 @@ case ${1:---estimate} in
     ;;
   --configure) exec bash scripts/test/webkit-bootstrap.sh ;;
   --estimate)
-    printf '%s\n' "webkitgtk-6.0 $version.4 $flags" '16 vCPU, 250 GB data, 12000 seconds maximum, below USD 1.84 compute cap. No build started.'
+    printf '%s\n' "webkitgtk-6.0 $version.4 $flags" '16 vCPU, 250 GB data, 4 hours maximum and 2700 seconds for saving the cache, together below USD 2.60 compute at the current price. No build started.'
     ;;
   --prepare)
     prepare_webkit "$2" "$3"
@@ -30,6 +30,6 @@ case ${1:---estimate} in
     tar -xf "$out/result.tar" -C "$out"
     (cd "$out" && sha256sum -c SHA256SUMS)
     ;;
-  --observe|--clean-root|--inspect-root|--spot|--status|--wind-up|--resume) exec bash scripts/just/webkit-spot.sh "$@" ;;
+  --observe|--clean-root|--inspect-root|--spot|--status|--wind-up|--clean-up|--resume) exec bash scripts/just/webkit-spot.sh "$@" ;;
   *) echo 'Use --estimate, --build NEW_DIRECTORY or --spot' >&2; exit 2 ;;
 esac

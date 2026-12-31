@@ -23,6 +23,7 @@ readonly TOOLS_MANIFEST="${APPMAGE_TOOLS_TREE:-mkosi.tools}.manifest"
 # --- readers: each value is read from the file that actually pins it --------
 
 arch_pin()        { grep -m1 -oE '^Mirror=.*repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' mkosi.conf | grep -oE '[0-9]{4}/[0-9]{2}/[0-9]{2}$'; }
+arch_keyring_version() { sed -nE 's/^readonly ARCH_KEYRING_VERSION="(.*)"$/\1/p' scripts/lib/arch-keyring.sh; }
 builder_base()    { grep -m1 -oE '^FROM [^ ]+' "$DOCKERFILE" | cut -d' ' -f2; }
 tools_pin()       { grep -m1 -oE '^ToolsTreeMirror=.*repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' mkosi.conf | grep -oE '[0-9]{4}/[0-9]{2}/[0-9]{2}$'; }
 builder_pin()     { grep -m1 -oE 'repos/[0-9]{4}/[0-9]{2}/[0-9]{2}' "$DOCKERFILE" | cut -d/ -f2-; }
@@ -72,8 +73,9 @@ cmd_report() {
   [[ "${1:-}" == "--upstream" ]] && upstream=1
   local -a rows=(
     "Arch package snapshot|$(arch_pin)|mkosi.conf Mirror=|just bump-archlinux-pin|$([[ $upstream == 1 ]] && arch_latest)"
+    "Arch packager keys|$(arch_keyring_version)|scripts/lib/arch-keyring.sh|edit VERSION + SHA-256 there and in the container recipes|"
     "Shell builder snapshot|$(builder_pin)|$DOCKERFILE|(moves with bump-archlinux-pin)|"
-    "Shell builder base image|$(builder_base | cut -c1-30)...|$DOCKERFILE|edit FROM digest|"
+    "Shell builder base image|$(builder_base | sed "s#.*/##" | cut -c1-30)...|$DOCKERFILE|edit FROM digest|"
     "Bun|$(bun_version)|scripts/fetch-bun.sh|edit VERSION + both SHA-256|$([[ $upstream == 1 ]] && gh_latest oven-sh/bun)"
     "desync|$(desync_version)|scripts/fetch-desync.sh|edit VERSION + SHA-256|$([[ $upstream == 1 ]] && gh_latest folbricht/desync)"
     "llama-server|$(llama_build)|scripts/fetch-llama-server.sh|edit BUILD + SHA-256|$([[ $upstream == 1 ]] && llama_latest)"

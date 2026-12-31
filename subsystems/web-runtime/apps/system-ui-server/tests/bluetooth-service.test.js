@@ -234,3 +234,60 @@ test("a missing adapter holds back the service that looked, and only until its b
   await first.svc.initBluetoothAdapter();
   assert.equal(first.asked(), 2, "after a lost bus the adapter is looked for at once");
 });
+
+test("a Bluetooth service that restarts gets the pairing agent again", async () => {
+  const svc = new BluetoothService({}, {});
+  svc.log = { warn() {}, debug() {}, info() {} };
+  const asked = []; const rules = []; let handler;
+  svc.bus = {
+    export() {}, on: (_name, fn) => { handler = fn; },
+    call: async (message) => { rules.push(message.body[0]); },
+    getProxyObject: async () => ({ getInterface: () => ({ RegisterAgent: async (agent) => { asked.push(agent); }, RequestDefaultAgent: async () => {} }) }),
+  };
+  await svc.registerPairingAgent();
+  await svc.subscribeStateSignals();
+  assert.ok(rules.some((rule) => rule.includes("NameOwnerChanged") && rule.includes("arg0='org.bluez'")));
+  const moved = (owner) => handler({ type: 4, interface: "org.freedesktop.DBus", member: "NameOwnerChanged", body: ["org.bluez", ":1.4", owner] });
+  moved("");
+  assert.equal(svc.agentRegistered, false);
+  assert.equal(asked.length, 1, "nobody is asked while Bluetooth is away");
+  moved(":1.9");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(asked.length, 2);
+  assert.equal(svc.agentRegistered, true);
+});
+
+function searching(t, { start = async () => {}, stop = async () => {}, objects = async () => ({}) } = {}) {
+  const calls = [];
+  const svc = new BluetoothService({}, {});
+  svc.log = { info() {}, warn() {}, error() {}, debug() {} };
+  svc.adapterPath = "/org/bluez/hci0";
+  svc.bus = { getProxyObject: async () => ({ getInterface: () => ({
+    StartDiscovery: async () => { calls.push("start"); return start(); }, StopDiscovery: async () => { calls.push("stop"); return stop(); }, GetManagedObjects: objects }) }) };
+  t.after(() => clearTimeout(svc._discoveryTimer));
+  return { svc, calls };
+}
+
+test("a search nobody ends is ended by itself", async (t) => {
+  const { svc, calls } = searching(t);
+  svc.discoveryLimitMs = 10;
+  await svc.startBluetoothDiscovery();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(calls, ["start", "stop"]);
+});
+
+test("searching again while a search runs, and ending one that isn't running, are not failures", async (t) => {
+  const { svc } = searching(t, {
+    start: async () => { throw Object.assign(new Error("Operation already in progress"), { type: "org.bluez.Error.InProgress" }); },
+    stop: async () => { throw Object.assign(new Error("No discovery started"), { type: "org.bluez.Error.Failed" }); } });
+  assert.deepEqual(await svc.startBluetoothDiscovery(), { success: true });
+  assert.deepEqual(await svc.stopBluetoothDiscovery(), { success: true });
+});
+
+test("devices that can't be read are an error, never an empty list; no adapter is an empty list", async (t) => {
+  const { svc } = searching(t, { objects: async () => { throw new Error("timeout"); } });
+  await assert.rejects(svc.getBluetoothDevices(), { code: "BLUETOOTH_UNREAD" });
+  svc.adapterPath = null;
+  svc.initBluetoothAdapter = async () => {};
+  assert.deepEqual(await svc.getBluetoothDevices(), []);
+});

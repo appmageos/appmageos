@@ -363,3 +363,10 @@ export function notedLine(text = "", { memory = true } = {}) {
   if (!KEEP_IN_MIND.test(said) || ASKS.test(said) || ACTION_START.test(said)) return "";
   return `[Noted] The person tells you something to keep in mind and asks for nothing. Acknowledge it in one short sentence and run nothing: no search, event, reminder, booking or file unless they ask. ${memory ? "This conversation is kept, so memory search finds it later." : "Memory is off here, so it is kept only in this conversation."}`;
 }
+
+/** The sources of the person's own things that did not answer in time for this turn; "" when all did. */
+export const notSearchedLine = (ids) => ids?.length
+  ? `[Not searched yet] ${ids.join(", ")}: no answer in time. If the user named something that isn't listed here, run find before you say that it doesn't exist.` : "";
+
+/** Whether the line of _namedThings holds a name of something of the person's, not only our own words. */
+export const namesSomething = (line) => String(line || "").startsWith("[Named here]");

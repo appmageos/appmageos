@@ -21,13 +21,16 @@ export const APPLIED_FILE = "settings-defaults-applied.json";
 
 /**
  * Every default we change after users have files: the group, the key, and the value it had
- * before (`from`). Add an entry whenever a shipped default in src/server/defaults changes; never
+ * before (`from`). For a list that people add to, `listed` is the one item the default no longer
+ * has: it is taken out of the stored list and the rest stays. Add an entry whenever a shipped default in src/server/defaults changes; never
  * edit or remove one that has shipped (its id is how a user's pass is remembered).
  */
 export const CHANGED_DEFAULTS = Object.freeze([
   // 0.3: apps open where the desktop places them, not on their last workspace and position.
   { id: "0.3-desktop-behavior-rememberWorkspace", group: "desktop-behavior", key: "rememberWorkspace", from: true, to: false },
   { id: "0.3-desktop-behavior-rememberPosition", group: "desktop-behavior", key: "rememberPosition", from: true, to: false },
+  // 0.3.1: Print Queue is in the launcher. Hiding or showing any other app had copied the whole default list.
+  { id: "0.3.1-launcher-apps-print-queue", group: "launcher-apps", key: "hidden", listed: "org.appmage.PrintQueue" },
 ]);
 
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -79,6 +82,12 @@ export function dropFrozenDefaults(stored, changes, historyEntries) {
   const dropped = [];
   const kept = [];
   for (const change of changes) {
+    if (change.listed !== undefined) {
+      if (!Array.isArray(next[change.key]) || !next[change.key].includes(change.listed)) continue;
+      next[change.key] = next[change.key].filter((item) => item !== change.listed);
+      dropped.push(change.key);
+      continue;
+    }
     if (!Object.hasOwn(next, change.key) || !isDeepStrictEqual(next[change.key], change.from)) continue;
     if (explicitlySet(historyEntries, change.group, change.key, change.from)) { kept.push(change.key); continue; }
     delete next[change.key];

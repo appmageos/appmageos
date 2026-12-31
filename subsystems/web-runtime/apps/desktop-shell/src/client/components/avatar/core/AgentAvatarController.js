@@ -79,6 +79,7 @@ export class AgentAvatarController {
   show() {
     if (!this.lifecycle.isEnabled) return;
     this.state.patch({ visible: true });
+    this.lifecycle.wake("active"); // a hidden canvas loses its picture, and an idle avatar draws no new one by itself
   }
 
   hide() {

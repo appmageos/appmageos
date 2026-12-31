@@ -1,5 +1,10 @@
+import { readSubtitle, subtitlesBeside } from "../services/media/MediaSubtitles.js";
 import { BaseRpc, rpcMethod, z } from "@appmage/app-sdk/server";
 import { handedOn } from "../../../../system-ui-server/src/server/helpers/open-places.js";
+
+// Lists come in pages: ask again with a higher offset until a page is not full.
+const PAGE_LIMIT = z.number().int().min(1).max(1000).optional();
+const PAGE_OFFSET = z.number().int().min(0).optional();
 
 export default class MediaRpc extends BaseRpc {
   static ownerApps = ["org.appmage.Media"];
@@ -42,8 +47,8 @@ export default class MediaRpc extends BaseRpc {
       album: z.string().optional(),
       genre: z.string().optional(),
       search: z.string().optional(),
-      limit: z.number().optional(),
-      offset: z.number().optional(),
+      limit: PAGE_LIMIT,
+      offset: PAGE_OFFSET,
       sort: z.string().optional()
     }).optional()
   })
@@ -56,8 +61,8 @@ export default class MediaRpc extends BaseRpc {
     description: "Query indexed music albums",
     schema: z.object({
       search: z.string().optional(),
-      limit: z.number().optional(),
-      offset: z.number().optional()
+      limit: PAGE_LIMIT,
+      offset: PAGE_OFFSET
     }).optional()
   })
   async getAlbums(params = {}) {
@@ -69,8 +74,8 @@ export default class MediaRpc extends BaseRpc {
     description: "Query indexed music artists",
     schema: z.object({
       search: z.string().optional(),
-      limit: z.number().optional(),
-      offset: z.number().optional()
+      limit: PAGE_LIMIT,
+      offset: PAGE_OFFSET
     }).optional()
   })
   async getArtists(params = {}) {
@@ -91,8 +96,8 @@ export default class MediaRpc extends BaseRpc {
     description: "Query indexed video items",
     schema: z.object({
       search: z.string().optional(),
-      limit: z.number().optional(),
-      offset: z.number().optional()
+      limit: PAGE_LIMIT,
+      offset: PAGE_OFFSET
     }).optional()
   })
   async getVideos(params = {}) {
@@ -101,12 +106,14 @@ export default class MediaRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "media.read", risk: "local-write", everyday: true,
-    description: "Trigger asynchronous background scan of media folders",
-    schema: z.object({}).optional()
+    description: "Look for new, changed and deleted files in the library's folders and wait for the answer (added, updated, removed)",
+    schema: z.object({
+      ifOlderThanSeconds: z.number().int().min(0).max(86400).optional().describe("Do nothing when the last scan is newer")
+    }).optional()
   })
-  async scanLibrary() {
+  async scanLibrary(params = {}) {
     const s = await this.service();
-    return s.library.scanLibrary();
+    return s.library.scanLibrary(params);
   }
 
   @rpcMethod({ paths: { path: "read" }, permission: "system-only",
@@ -121,6 +128,17 @@ export default class MediaRpc extends BaseRpc {
     return s.library.addLibraryFolder(folderPath, kind);
   }
 
+  @rpcMethod({ paths: { path: "none" }, permission: "system-only", risk: "local-write",
+    description: "Take a folder out of the media library; its files stay on the disk",
+    intents: ["remove a folder from my music library"],
+    check: "MediaRpc.getLibraryFolders",
+    schema: z.object({ path: z.string() })
+  })
+  async removeLibraryFolder({ path: folderPath }) {
+    const s = await this.service();
+    return s.library.removeLibraryFolder(folderPath);
+  }
+
   @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get list of indexed library folders",
     schema: z.object({}).optional()
@@ -133,12 +151,13 @@ export default class MediaRpc extends BaseRpc {
   @rpcMethod({ risk: "read", paths: { uri: "read" }, destinations: { uri: "fetch" }, permission: "system-only",
     description: "Resolve local file path or network URL to streaming endpoint",
     schema: z.object({
-      uri: z.string()
+      uri: z.string(),
+      details: z.boolean().optional().describe("Wait for title, artist, cover and length of a file the library doesn't know")
     })
   })
-  async resolveResource({ uri }) {
+  async resolveResource({ uri, details = false }) {
     const s = await this.service();
-    return s.resource.resolveResource(uri);
+    return s.resource.resolveResource(uri, { details });
   }
 
   @rpcMethod({ paths: { uri: "read" }, destinations: { uri: "fetch" }, permission: "system-only",
@@ -172,7 +191,7 @@ export default class MediaRpc extends BaseRpc {
       country: z.string().optional(),
       countrycode: z.string().optional(),
       language: z.string().optional(),
-      limit: z.number().optional()
+      limit: PAGE_LIMIT
     })
   })
   async searchRadio(params) {
@@ -185,7 +204,7 @@ export default class MediaRpc extends BaseRpc {
     schema: z.object({
       type: z.enum(["country", "language", "tag"]),
       value: z.string(),
-      limit: z.number().optional()
+      limit: PAGE_LIMIT
     })
   })
   async getRadioStations({ type, value, limit = 40 }) {
@@ -263,7 +282,7 @@ export default class MediaRpc extends BaseRpc {
     return s.radio.addManualStation(params);
   }
 
-  @rpcMethod({ permission: "media.write",
+  @rpcMethod({ risk: "local-write", everyday: true, permission: "media.write",
     description: "Record radio station click for Radio Browser popularity",
     schema: z.object({
       stationuuid: z.string()
@@ -272,6 +291,22 @@ export default class MediaRpc extends BaseRpc {
   async recordRadioClick({ stationuuid }) {
     const s = await this.service();
     return s.radio.recordStationClick(stationuuid);
+  }
+
+  @rpcMethod({ paths: { uri: "read" }, risk: "read", permission: "media.read",
+    description: "List the subtitle files that lie beside a video file (path, language, label)",
+    schema: z.object({ uri: z.string().max(4096) })
+  })
+  async listSubtitles({ uri }) {
+    return subtitlesBeside((await this.service()).resource.resolveLocalPath(uri));
+  }
+
+  @rpcMethod({ paths: { uri: "read" }, risk: "read", permission: "media.read",
+    description: "Read a subtitle file (.srt or .vtt) as WebVTT text",
+    schema: z.object({ uri: z.string().max(4096) })
+  })
+  async readSubtitle({ uri }) {
+    return { vtt: await readSubtitle((await this.service()).resource.resolveLocalPath(uri)) };
   }
 
   @rpcMethod({ risk: "read", permission: "media.read",
@@ -367,6 +402,20 @@ export default class MediaRpc extends BaseRpc {
     return s.playlists.removeItem(params);
   }
 
+  @rpcMethod({ permission: "media.write",
+    description: "Move an item to another place in a playlist (0 is the first)",
+    check: "MediaRpc.getPlaylist",
+    schema: z.object({
+      playlistId: z.string(),
+      itemId: z.string(),
+      to: z.number().int().min(0)
+    })
+  })
+  async movePlaylistItem(params) {
+    const s = await this.service();
+    return s.playlists.moveItem(params);
+  }
+
   @rpcMethod({ permission: "system-only",
     description: "Export playlist content as standard M3U",
     schema: z.object({
@@ -378,7 +427,7 @@ export default class MediaRpc extends BaseRpc {
     return s.playlists.exportM3u(id);
   }
 
-  @rpcMethod({ destinations: { sourceUri: "none" }, permission: "media.write",
+  @rpcMethod({ risk: "local-write", everyday: true, destinations: { sourceUri: "fetch" }, permission: "media.write",
     description: "Record playback history entry",
     schema: z.object({
       mediaId: z.string().optional(),
@@ -399,7 +448,7 @@ export default class MediaRpc extends BaseRpc {
   @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get recent playback history",
     schema: z.object({
-      limit: z.number().optional()
+      limit: PAGE_LIMIT
     }).optional()
   })
   async getRecentHistory({ limit = 30 } = {}) {
@@ -407,7 +456,7 @@ export default class MediaRpc extends BaseRpc {
     return s.history.getRecentHistory({ limit });
   }
 
-  @rpcMethod({ destinations: { sourceUri: "none" }, permission: "media.write",
+  @rpcMethod({ destinations: { sourceUri: "fetch" }, permission: "media.write",
     description: "Save resume point for video or long audio",
     schema: z.object({
       sourceUri: z.string(),
@@ -436,7 +485,7 @@ export default class MediaRpc extends BaseRpc {
   @rpcMethod({ risk: "read", permission: "media.read",
     description: "Get continue watching video items",
     schema: z.object({
-      limit: z.number().optional()
+      limit: PAGE_LIMIT
     }).optional()
   })
   async getContinueWatching({ limit = 20 } = {}) {

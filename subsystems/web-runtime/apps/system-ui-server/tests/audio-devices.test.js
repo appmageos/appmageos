@@ -65,4 +65,11 @@ describe("audio devices", () => {
     await audio.onSettingsChanged({ defaultSinkId: 96, volume: 45, muted: false, defaultSourceId: 87, inputVolume: 80, inputMuted: false }, {});
     expect(commands).toEqual([]);
   });
+
+  test("a sound system that does not answer gives an error, never an invented volume", async () => {
+    const { audio } = helper();
+    audio.service.log = { error() {} };
+    audio._run = async () => null;
+    await expect(audio.getAudioState()).rejects.toMatchObject({ code: "AUDIO_STATE_UNREADABLE" });
+  });
 });

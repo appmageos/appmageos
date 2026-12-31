@@ -108,6 +108,7 @@ export class SegmentedRecording {
     this.check(recordingId);
     const s = this.session;
     this.busy = true;
+    s.stopping = true;   // nothing more is recorded; joining the pieces can take minutes
     try {
       let last = null;
       if (!s.paused) {
@@ -139,6 +140,7 @@ export class SegmentedRecording {
       return result;
     } finally {
       this.busy = false;
+      s.stopping = false;
     }
   }
 
@@ -146,7 +148,7 @@ export class SegmentedRecording {
   state() {
     const s = this.session;
     if (!s) return null;
-    return { recordingId: s.id, state: s.paused ? "paused" : "recording", paused: s.paused, filepath: s.finalPath, startedAt: s.startedAt,
+    return { recordingId: s.id, state: s.paused ? "paused" : "recording", paused: s.paused, ...(s.stopping ? { stopping: true } : {}), filepath: s.finalPath, startedAt: s.startedAt,
       elapsedMs: s.activeMs + (s.paused ? 0 : Math.max(0, this.now() - s.resumedAt)) };
   }
 

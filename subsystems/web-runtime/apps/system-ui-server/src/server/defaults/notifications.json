@@ -1,5 +1,6 @@
 {
   "groupByApp": "theme",
+  "wideScreens": "edge",
   "aiSummaries": true,
   "summaryExcludedApps": []
 }

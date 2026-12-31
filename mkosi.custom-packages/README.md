@@ -62,7 +62,7 @@ Runs `scripts/build-custom-package.sh linux`, which:
    overridden) into `.runtime/custom-package-build/<name>/`.
 2. Applies `patches/*.patch` in order, then merges `config-fragment` into
    the resulting `.config` (kernel-like packages only).
-3. Builds via `makepkg` inside a disposable `archlinux:base-devel`
+3. Builds via `makepkg` inside a disposable `docker.io/library/archlinux:base-devel`
    container (matches how this repo already runs other host-side builds
    in a disposable container -- see `scripts/build-remote-capture-poc.sh`).
 4. Publishes the resulting package(s) into the local

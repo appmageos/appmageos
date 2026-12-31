@@ -303,6 +303,25 @@ describe("no repeated frames: a missing file is a clean wait at the exact frame"
     } finally { globalThis.requestAnimationFrame = realRaf; }
   });
 
+  test("a loop goes on playing after it jumped back: the next frame is asked for, and a sound that ended starts again", () => {
+    const realRaf = globalThis.requestAnimationFrame, realCancel = globalThis.cancelAnimationFrame;
+    let frames = 0, started = 0;
+    globalThis.requestAnimationFrame = () => ++frames;
+    globalThis.cancelAnimationFrame = () => {};
+    try {
+      let now = 9;
+      const e = Object.assign(Object.create(PreviewEngine.prototype), {
+        clock: { playing: true, rate: 1, time: () => now, set: t => { now = t; }, play() {} }, range: { from: 0, to: 60 }, loop: { from: 4, to: 9 }, plan: { fps: 30 },
+        stats: {}, log: { warn() {} }, clips: new Map(), render() { return true; }, emit() {}, collectQuality() {}, emitThrottled() {},
+        mix: { paused: true, currentTime: 9, play: async () => { started++; } },
+      });
+      e.tick();
+      expect(now).toBe(4);
+      expect(frames).toBe(1);
+      expect(started).toBe(1);
+    } finally { globalThis.requestAnimationFrame = realRaf; globalThis.cancelAnimationFrame = realCancel; }
+  });
+
   test("a seek while the preview waits is kept: the clock holds on the frame asked for, never back on the one before", () => {
     const realRaf = globalThis.requestAnimationFrame;
     globalThis.requestAnimationFrame = () => 0;

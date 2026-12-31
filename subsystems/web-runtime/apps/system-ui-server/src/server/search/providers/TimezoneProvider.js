@@ -34,10 +34,12 @@ const COMMON_CITIES = {
  */
 export class TimezoneProvider extends OmniSearchProvider {
   static id = "timezone";
+  static holds = { none: "results are worked out from the query and the clock" };
   static label = "Timezone";
   static icon = "bi bi-clock-fill";
   static priority = 14;
   static defaultEnabled = true;
+  static inMemory = true;
 
   async search(query) {
     const trimmed = query.trim().toLowerCase();

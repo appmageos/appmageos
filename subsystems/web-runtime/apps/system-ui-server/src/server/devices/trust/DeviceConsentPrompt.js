@@ -8,7 +8,7 @@ import { askPersonWithSwitches } from "../../desktop/PersonQuestion.js";
 const PLATFORM_NAMES = { android: "Android", ios: "iPhone or iPad", windows: "Windows", macos: "Mac", linux: "Linux", web: "web browser", appmageos: "AppMageOS" };
 const USE_NAMES = { desktop: "Screen and control", assistant: "Assistant" };
 const USE_QUESTIONS = {
-  desktop: ["Let {device} open a remote desktop of this computer?", "It can then see this screen and use the keyboard and mouse. You can change what it may do in Settings, Paired devices."],
+  desktop: ["Let {device} open a remote desktop of this computer?", "It can then see every screen of this computer and use the keyboard and mouse. You can change what it may do in Settings, Paired devices."],
   assistant: ["Let {device} use the Assistant of this computer?", "It can then chat with the Assistant here as you. You can change what it may do in Settings, Paired devices."],
 };
 const MACHINE_QUESTION = ["Let {device} use the virtual machine {machine}?", "It can then see its screen, start and stop it. You can change what it may do in Settings, Paired devices."];
@@ -19,7 +19,7 @@ const questions = {
     title: t("Pair this device?"),
     message: [
       t("{device} of {person} wants to use this computer.", { device: deviceName, person: ownerEmail || t("someone in your account") }),
-      t("This {platform} device signed in to MageLink with that AppMage Account. Choose what it may do here. Screen and control includes your virtual machines and the device's camera as a webcam. If this computer remembers it, you aren't asked again.", { platform: t(PLATFORM_NAMES[platform] || "MageLink") }),
+      t("This {platform} device signed in to AppMage Link with that AppMage Account. Choose what it may do here. Screen and control includes your virtual machines and the device's camera as a webcam. If this computer remembers it, you aren't asked again.", { platform: t(PLATFORM_NAMES[platform] || "AppMage Link") }),
       ["software", "web"].includes(String(keyStrength)) ? t("Its key is kept in software, not in secure hardware.") : "",
       t("You can change this or forget the device in Settings, Paired devices."),
     ].filter(Boolean).join(" "),
@@ -36,7 +36,7 @@ const questions = {
   } : {
     title: t("Allow this remote desktop?"),
     message: [
-      t("Someone signed in to your AppMage Account wants to see this screen and use the keyboard and mouse. This computer can't recognise the device, so it can't be paired."),
+      t("Someone signed in to your AppMage Account wants to see every screen of this computer and use the keyboard and mouse. This computer can't recognise the device, so it can't be paired."),
       t("Allowed, it stays open until that device disconnects."),
     ].join(" "),
   }),

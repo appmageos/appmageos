@@ -12,7 +12,7 @@
 //   * Passing evidence is written only after every cleanup step succeeded.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, writeFile, rm, readFile, readdir } from "node:fs/promises";
+import { chown, mkdtemp, writeFile, rm, readFile, readdir } from "node:fs/promises";
 import zlib from "node:zlib";
 import assert from "node:assert/strict";
 import os from "node:os";
@@ -25,21 +25,24 @@ const exec = promisify(execFile);
 const APP_ID = "org.appmage.Machines";
 export const JOBS = Object.freeze([
   "read-machines-state", "list-environments", "list-workloads", "list-components", "list-resources", "list-blueprints", "list-images", "list-operations",
-  "select-scope", "open-tab", "select-tab", "close-tab", "rename-tab", "open-workload", "open-component-view", "refresh",
+  "select-scope", "open-tab", "select-tab", "close-tab", "rename-tab", "open-tab-as-in-every-app", "select-tab-as-in-every-app", "open-workload", "open-component-view", "refresh",
   "list-boxes", "list-box-recoveries", "configure-box", "create-box", "open-box", "close-box",
   "create-environment", "delete-environment", "update-environment-policies",
   "create-workload", "start-workload", "stop-workload", "delete-workload", "save-workload-blueprint",
   "create-component", "start-component", "stop-component", "restart-component", "pause-component", "unpause-component", "reset-component",
-  "delete-component", "update-component-hardware", "read-component-logs",
-  "send-terminal-input", "create-resource", "delete-resource", "create-blueprint", "deploy-blueprint", "delete-blueprint",
-  "pull-image", "cancel-operation", "delete-image",
+  "delete-component", "update-component-hardware", "read-component-logs", "read-component-metrics",
+  "list-component-devices", "insert-iso", "share-folder", "connect-usb", "remove-component-device",
+  "send-terminal-input", "delete-resource", "create-blueprint", "deploy-blueprint", "delete-blueprint",
+  "read-storage", "grow-storage", "pull-image", "cancel-operation", "delete-image",
   "set-console-autoscale", "set-console-fullscreen", "set-console-cursor-capture", "set-console-hud-pin", "send-console-key", "take-console-screenshot", "reconnect-console"
 ]);
 /** Jobs that need an approved owned VM fixture (--vm-image) with its display open. */
 export const CONSOLE_JOBS = Object.freeze(["set-console-autoscale", "set-console-fullscreen", "set-console-cursor-capture", "set-console-hud-pin", "send-console-key", "take-console-screenshot", "reconnect-console"]);
+/** Jobs on the same VM fixture that put things into it and take them out. */
+export const DEVICE_JOBS = Object.freeze(["list-component-devices", "insert-iso", "share-folder", "connect-usb", "remove-component-device"]);
 export const GATES = Object.freeze(["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"]);
 /** Jobs that need a working OCI engine and an already-cached image. */
-export const ENGINE_JOBS = Object.freeze(["create-component", "start-component", "stop-component", "restart-component", "pause-component", "unpause-component", "reset-component", "delete-component", "update-component-hardware", "read-component-logs", "open-component-view", "send-terminal-input", "start-workload", "stop-workload"]);
+export const ENGINE_JOBS = Object.freeze(["create-component", "start-component", "stop-component", "restart-component", "pause-component", "unpause-component", "reset-component", "delete-component", "update-component-hardware", "read-component-logs", "read-component-metrics", "open-component-view", "send-terminal-input", "start-workload", "stop-workload"]);
 /** Jobs that download data and therefore run only with an explicit --pull budget. */
 export const DOWNLOAD_JOBS = Object.freeze(["pull-image", "cancel-operation", "delete-image"]);
 export const CONTROLS = Object.freeze({
@@ -214,7 +217,7 @@ async function main() {
   async function cli(args, { allowFailure = false } = {}) {
     try {
       const { stdout } = await exec("os-cfg", [...args, "--uid", uid, ...(args[0] === "rpc" ? ["--timeout", "90000"] : [])], { timeout: 120000, maxBuffer: 4 * 1024 * 1024 });
-      return JSON.parse(stdout);
+      return stdout.trim() ? JSON.parse(stdout) : null;   // a call without a result prints nothing
     } catch (cause) {
       let parsed;
       try { parsed = JSON.parse(cause.stdout); } catch { /* not JSON */ }
@@ -248,7 +251,7 @@ async function main() {
     components: (await rpc("MachinesComponentRpc.list", { scope: "user" })).map(item => item.id).sort(),
     resources: (await rpc("MachinesResourceRpc.list", { scope: "user" })).map(item => item.id).sort(),
     blueprints: (await rpc("MachinesBlueprintRpc.list", { scope: "user" })).map(item => item.id).sort(),
-    images: (await rpc("MachinesImageRpc.list", { category: "all" })).filter(item => item.isCached).map(item => item.id).sort()
+    images: (await rpc("MachinesImageRpc.list", { category: "all" })).images.filter(item => item.isCached).map(item => item.id).sort()
   });
   const name = label => `am-live-${run}-${label}`;
 
@@ -261,9 +264,10 @@ async function main() {
       vmSource = presetVmSource(await rpc("MachinesComponentRpc.getCatalog", { runtimeType: "incus-vm" }), vmPreset);
       vmImage = vmSource.reference;
     }
-    const baselineImages = await rpc("MachinesImageRpc.list", { category: "all" });
+    const baselineImages = (await rpc("MachinesImageRpc.list", { category: "all" })).images;
     let engine = chooseEngineImage(baselineImages);
-    if (!vmImage && !vmPreset) for (const job of CONSOLE_JOBS) blockedJobs[job] = "the graphical console needs the approved owned VM fixture: rerun with --vm-preset <id> or --vm-image <alias>";
+    if (!vmImage && !vmPreset) for (const job of [...CONSOLE_JOBS, ...DEVICE_JOBS]) blockedJobs[job] = "this needs the approved owned VM fixture: rerun with --vm-preset <id> or --vm-image <alias>";
+    blockedJobs["grow-storage"] = "the storage can't be made smaller again, so this is proven by hand";
     if (!pullRef) for (const job of DOWNLOAD_JOBS) blockedJobs[job] = "downloads need an approved budget: rerun with --pull <image-ref>";
     if (!engine.image && !pullRef) for (const job of ENGINE_JOBS) blockedJobs[job] = `engine unavailable: ${engine.reason}`;
 
@@ -343,7 +347,7 @@ async function main() {
     const kindToJob = { environments: "list-environments", workloads: "list-workloads", components: "list-components", resources: "list-resources", blueprints: "list-blueprints", images: "list-images", operations: "list-operations" };
     for (const [kind, job] of Object.entries(kindToJob)) {
       const rows = await inventory(kind);
-      if (baseline[kind]) assert.equal(rows.total, kind === "images" ? (await rpc("MachinesImageRpc.list", { category: "all" })).length : baseline[kind].length, `${kind} count matches the owning service`);
+      if (baseline[kind]) assert.equal(rows.total, kind === "images" ? (await rpc("MachinesImageRpc.list", { category: "all" })).images.length : baseline[kind].length, `${kind} count matches the owning service`);
       covered.add(job);
     }
 
@@ -379,6 +383,15 @@ async function main() {
     covered.add("open-tab");
     covered.add("select-tab");
     covered.add("close-tab");
+    const firstTab = (await state()).activeTab.id;
+    await command("app.tab.new", {});
+    const sharedTab = (await state()).activeTab.id;
+    assert.notEqual(sharedTab, firstTab, "the new tab is the active one");
+    covered.add("open-tab-as-in-every-app");
+    await command("app.tab.select", firstTab);
+    assert.equal((await state()).activeTab.id, firstTab);
+    covered.add("select-tab-as-in-every-app");
+    await command("machines.tab.close", { tabId: sharedTab });
     await command("machines.refresh");
     covered.add("refresh");
 
@@ -398,10 +411,10 @@ async function main() {
     owned.environments.push(envB.id);
     outcomes.push({ id: "human-new-environment-creates-service-environment" });
 
-    await command("machines.environment.policies.update", { id: envA.id, policies: { lifecycle: { autoStart: true, bootPriority: 2 }, quotas: { maxCpuCores: 2 } } });
+    await command("machines.environment.policies.update", { id: envA.id, policies: { lifecycle: { autoStart: true, bootPriority: 2 }, quotas: { maxCpuCores: 16 } } });   // more than the machines made here have together
     const policies = (await rpc("MachinesEnvironmentRpc.list", { scope: "user" })).find(item => item.id === envA.id).policies;
     assert.equal(policies.lifecycle.autoStart, true);
-    assert.equal(policies.quotas.maxCpuCores, 2);
+    assert.equal(policies.quotas.maxCpuCores, 16);
     covered.add("update-environment-policies");
 
     // A dedicated opt-in, since the default Ubuntu image can be a substantial download.
@@ -410,6 +423,11 @@ async function main() {
       (await rpc("MachinesComponentRpc.listBoxes")).map(item => item.id).sort());
     assert.ok(boxInventory.every(item => item.access && Array.isArray(item.apps)));
     covered.add("list-boxes");
+    const storage = await command("machines.storage.read").catch(error => { blockedJobs["read-storage"] = `the storage could not be read: ${error.message}`; return null; });
+    if (storage) {
+      assert.equal(storage.freeBytes, Math.max(0, storage.sizeBytes - storage.usedBytes));
+      covered.add("read-storage");
+    }
     const recoveries = await command("machines.box.recoveries");
     assert.deepEqual(recoveries, await rpc("MachinesComponentRpc.listBoxRecoveries"));
     covered.add("list-box-recoveries");
@@ -433,6 +451,12 @@ async function main() {
         assert.equal(created?.profile, "ubuntu");
         id = created.id;
         covered.add("create-box");
+        // The first Box makes the shared workload for Boxes and downloads its image, and both stay for the next one. When this run made them, they go.
+        const kept = (await rpc("MachinesComponentRpc.list", { scope: "user" })).find(item => item.id === id);
+        assert.ok(kept?.workloadId, "the Box is one of the machines");
+        if (!baseline.workloads.includes(kept.workloadId)) owned.workloads.push(kept.workloadId);
+        const image = (await rpc("MachinesImageRpc.list", { category: "all" })).images.find(item => item.isCached && [item.name, ...(item.names || [])].includes(kept.source?.reference));
+        if (image && !baseline.images.includes(image.id)) owned.images.push(image.id);
         await runBox("open", { name: id });
         assert.equal((await getBox()).status, "running");
         covered.add("open-box");
@@ -453,12 +477,7 @@ async function main() {
     covered.add("open-workload");
     await rejects(command("machines.environment.delete", { id: envA.id, confirm: true }), /not empty|still has|CONTROL_NOT_ACTIONABLE/u, "deleting a non-empty environment");
     assert.ok((await rpc("MachinesEnvironmentRpc.list", { scope: "user" })).some(item => item.id === envA.id), "the non-empty environment survived");
-    const res = await command("machines.resource.create", { environmentId: envA.id, workloadId: wl.id, name: name("vol"), type: "volume", config: { sizeGb: 1, fsType: "ext4" } });
-    owned.resources.push(res.id);
-    covered.add("create-resource");
-    await command("machines.resource.delete", { id: res.id, confirm: true });
-    owned.resources = owned.resources.filter(id => id !== res.id);
-    covered.add("delete-resource");
+    blockedJobs["delete-resource"] = "Such an entry only exists on a computer that had an earlier version; new ones are not made";
     const saved = await command("machines.workload.blueprint.save", { id: wl.id, name: name("saved") });
     owned.blueprints.push(saved.id);
     covered.add("save-workload-blueprint");
@@ -477,11 +496,11 @@ async function main() {
     // ---- downloads (explicit budget only) ---------------------------------------------------------------------------------------
     let pulledImage = null;
     if (pullRef) {
-      const cachedBefore = (await rpc("MachinesImageRpc.list", { category: "all" })).some(item => item.isCached && [item.name, ...(item.names || [])].includes(pullRef));
+      const cachedBefore = (await rpc("MachinesImageRpc.list", { category: "all" })).images.some(item => item.isCached && [item.name, ...(item.names || [])].includes(pullRef));
       // Cancellation is exercised against a pull that is still running. A very small image can finish before the cancel arrives; that
       // is reported as not exercised (cancellation is then proven only by the host tests), never as a pass.
       const cancelRef = cancelPullRef || pullRef;
-      const cancelCachedBefore = (await rpc("MachinesImageRpc.list", { category: "all" })).some(item => item.isCached && [item.name, ...(item.names || [])].includes(cancelRef));
+      const cancelCachedBefore = (await rpc("MachinesImageRpc.list", { category: "all" })).images.some(item => item.isCached && [item.name, ...(item.names || [])].includes(cancelRef));
       if (cancelCachedBefore) blockedJobs["cancel-operation"] = "the image to cancel is already cached, so its pull completes immediately and cannot be cancelled";
       else {
         const cancelled = await command("machines.image.pull", { type: "container", reference: cancelRef });
@@ -491,7 +510,7 @@ async function main() {
         if (outcome === "cancelled" && status === "cancelled") covered.add("cancel-operation");
         else blockedJobs["cancel-operation"] = `the pull ended (${status}) before it could be cancelled; use --cancel-pull <larger-image-ref> for a deterministic live proof`;
         // an image that completed in the race is cached and owned by this run only if it was not cached before
-        const raced = (await rpc("MachinesImageRpc.list", { category: "all" })).find(item => item.isCached && [item.name, ...(item.names || [])].some(n => n === cancelRef || n.endsWith(`/${cancelRef}`) || n.endsWith(`/library/${cancelRef}`)));
+        const raced = (await rpc("MachinesImageRpc.list", { category: "all" })).images.find(item => item.isCached && [item.name, ...(item.names || [])].some(n => n === cancelRef || n.endsWith(`/${cancelRef}`) || n.endsWith(`/library/${cancelRef}`)));
         if (raced && !owned.images.includes(raced.id) && cancelRef !== pullRef) owned.images.push(raced.id);
         assert.notEqual(status, "running", "no pull is left running");
       }
@@ -499,12 +518,12 @@ async function main() {
       owned.operations.push(pulled.operationId);
       await until(async () => ["completed", "failed", "cancelled"].includes((await rpc("MachinesOperationRpc.list")).find(item => item.id === pulled.operationId)?.status), { timeout: 240000, interval: 1000, message: "the image pull to finish" });
       assert.equal((await rpc("MachinesOperationRpc.list")).find(item => item.id === pulled.operationId).status, "completed");
-      const image = (await rpc("MachinesImageRpc.list", { category: "all" })).find(item => item.isCached && [item.name, ...(item.names || [])].some(n => n === pullRef || n.endsWith(`/${pullRef}`) || n.endsWith(`/library/${pullRef}`)));
+      const image = (await rpc("MachinesImageRpc.list", { category: "all" })).images.find(item => item.isCached && [item.name, ...(item.names || [])].some(n => n === pullRef || n.endsWith(`/${pullRef}`) || n.endsWith(`/library/${pullRef}`)));
       assert.ok(image, "the pulled image is cached");
       covered.add("pull-image");
       if (!cachedBefore) { pulledImage = image; owned.images.push(image.id); }
       else blockedJobs["delete-image"] = "the pulled image was already cached before the run, so it is not owned and was not deleted";
-      if (!engine.image) engine = chooseEngineImage(await rpc("MachinesImageRpc.list", { category: "all" }));
+      if (!engine.image) engine = chooseEngineImage((await rpc("MachinesImageRpc.list", { category: "all" })).images);
     }
 
 
@@ -529,6 +548,10 @@ async function main() {
       const direct = String((await rpc("MachinesComponentRpc.getLogs", { id: created.id, tail: 20, scope: "user" })) ?? "").split(/\r?\n/u).filter(Boolean);
       assert.equal(logs.lines.at(-1) ?? null, direct.at(-1) ?? null, "the bounded read ends with the same line as the owning service");
       covered.add("read-component-logs");
+      const usage = await command("machines.component.metrics.read", { id: created.id });
+      assert.equal(usage.available, true, "the engine measures a running container");
+      assert.ok(usage.metrics.memoryUsedBytes > 0, "its memory is measured");
+      covered.add("read-component-metrics");
       // terminal: open it, wait until it is connected, run a predetermined computed marker, confirm through the Terminal service
       await command("machines.component.open", { id: created.id, view: "terminal" });
       await until(async () => (await state()).terminal?.connected === true, { timeout: 30000, message: "the component terminal to connect" });
@@ -553,7 +576,8 @@ async function main() {
       assert.equal(await health(), "stopped");
       covered.add("stop-component");
       await rejects(command("machines.component.reset", { id: created.id, confirm: false }), /./u, "reset without confirmation");
-      await command("machines.component.reset", { id: created.id, confirm: true });
+      await command("machines.component.reset", { id: created.id, confirm: true });   // goes on in the background
+      await until(async () => (await health()) === "running", { timeout: 90000, message: "the reset container to run again" });
       covered.add("reset-component");
       await command("machines.component.stop", { id: created.id });
 
@@ -604,7 +628,7 @@ async function main() {
       const { stdout: dfOut } = await exec("df", ["-Pk", "/var"]);
       const freeGiB = Number(dfOut.trim().split("\n").at(-1).split(/\s+/u)[3]) / 1024 / 1024;
       if (availableMiB < 1536 || freeGiB < 10) {
-        for (const job of CONSOLE_JOBS) blockedJobs[job] = `unsafe headroom for the VM fixture: ${Math.round(availableMiB)} MiB RAM available, ${freeGiB.toFixed(1)} GiB disk free`;
+        for (const job of [...CONSOLE_JOBS, ...DEVICE_JOBS]) blockedJobs[job] = `unsafe headroom for the VM fixture: ${Math.round(availableMiB)} MiB RAM available, ${freeGiB.toFixed(1)} GiB disk free`;
       } else {
         const vm = await command("machines.component.create", {
           name: name("vm"), environmentId: envA.id, workloadId: wl.id, runtimeType: "incus-vm",
@@ -631,10 +655,10 @@ async function main() {
             imageMetadata = JSON.parse(stdout);
           } catch { imageMetadata = null; }
         }
-        const decision = ownedFixtureImage({ instanceConfig, imageMetadata, images: await rpc("MachinesImageRpc.list", { category: "all" }), baselineImageIds: baseline.images, expectedAlias: vmImage });
+        const decision = ownedFixtureImage({ instanceConfig, imageMetadata, images: (await rpc("MachinesImageRpc.list", { category: "all" })).images, baselineImageIds: baseline.images, expectedAlias: vmImage });
         outcomes.push({ id: "vm-image-ownership", owned: Boolean(decision.owned), reason: decision.reason });
         ownedVmImage = decision.owned;
-        const newUnrelated = (await rpc("MachinesImageRpc.list", { category: "all" })).filter(item => item.isCached && item.provider === "incus" && !baseline.images.includes(item.id) && item.id !== decision.owned?.id);
+        const newUnrelated = (await rpc("MachinesImageRpc.list", { category: "all" })).images.filter(item => item.isCached && item.provider === "incus" && !baseline.images.includes(item.id) && item.id !== decision.owned?.id);
         if (newUnrelated.length) outcomes.push({ id: "unrelated-new-images-left-untouched", count: newUnrelated.length });
         await command("machines.component.start", { id: vm.id });
         await until(async () => (await vmHealth()) === "running", { timeout: 120000, message: "the VM to run" });
@@ -682,6 +706,28 @@ async function main() {
         await command("machines.console.reconnect", { id: vm.id });
         covered.add("reconnect-console");
         await command("machines.component.stop", { id: vm.id, force: true });
+        // discs, folders, USB devices and the disk's size, on the owned VM; the engine is asked, not Machines alone
+        const things = await mkdtemp(`/run/user/${uid}/appmage/machines-live-`);
+        try {
+          const iso = path.join(things, "disc.iso");
+          await writeFile(iso, Buffer.alloc(1024 * 1024));
+          for (const item of [things, iso]) await chown(item, Number(uid), Number(uid));
+          const atEngine = async () => JSON.parse((await exec("incus", ["query", `/1.0/instances/${runtimeName}`], { timeout: 20000, maxBuffer: 1024 * 1024 })).stdout).devices;
+          await command("machines.component.iso.insert", { id: vm.id, path: iso, startFrom: true });
+          await command("machines.component.folder.add", { id: vm.id, path: things, guestPath: "/mnt/live", readOnly: true });
+          await command("machines.component.usb.connect", { id: vm.id, usb: "1d6b:0002" });
+          const { devices } = await command("machines.component.devices.list", { id: vm.id });
+          assert.deepEqual(devices.map(item => item.kind).sort(), ["folder", "iso", "usb"]);
+          const names = devices.map(item => item.device);
+          assert.ok((await atEngine())[names[0]], "the engine has the device");
+          for (const device of names) await command("machines.component.device.detach", { id: vm.id, device });
+          const left = await atEngine();
+          assert.ok(names.every(device => !left[device]), "the engine has none of them any more");
+          await command("machines.component.hardware.update", { id: vm.id, diskGb: 6 });
+          assert.equal((await atEngine()).root.size, "6GiB");
+          await rejects(command("machines.component.hardware.update", { id: vm.id, diskGb: 5 }), /./u, "a smaller disk");
+          for (const job of DEVICE_JOBS) covered.add(job);
+        } finally { await rm(things, { recursive: true, force: true }); }
         await command("machines.component.delete", { id: vm.id, confirm: true });
         owned.components = owned.components.filter(id => id !== vm.id);
         await command("machines.refresh");   // the window must have re-read the images before it can delete one
@@ -695,7 +741,7 @@ async function main() {
     if (pulledImage) {
       await command("machines.image.delete", { type: "container", id: pulledImage.id, confirm: true });
       owned.images = owned.images.filter(id => id !== pulledImage.id);
-      assert.ok(!(await rpc("MachinesImageRpc.list", { category: "all" })).some(item => item.id === pulledImage.id && item.isCached), "the owned pulled image was removed");
+      assert.ok(!(await rpc("MachinesImageRpc.list", { category: "all" })).images.some(item => item.id === pulledImage.id && item.isCached), "the owned pulled image was removed");
       covered.add("delete-image");
     }
 
@@ -740,7 +786,7 @@ async function main() {
     // the one image proven to be this run's fixture image (by its own instance), never anything merely new
     if (ownedVmImage) {
       await attempt("remove the fixture image fetched by the VM", async () => {
-        const stillThere = (await rpc("MachinesImageRpc.list", { category: "all" })).some(item => item.id === ownedVmImage.id && item.isCached);
+        const stillThere = (await rpc("MachinesImageRpc.list", { category: "all" })).images.some(item => item.id === ownedVmImage.id && item.isCached);
         if (stillThere) await rpc("MachinesImageRpc.delete", { type: ownedVmImage.type, id: ownedVmImage.id });
       });
     }

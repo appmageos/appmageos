@@ -11,7 +11,7 @@ const range = { start: "2031-03-01T00:00:00.000Z", end: "2031-04-01T00:00:00.000
 
 async function fixture(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "appmage-recurrence-flags-"));
-  const service = new UnifiedCalendarService({ broadcast() {} }, { baseDir: directory });
+  const service = new UnifiedCalendarService({ io: { emit() {}, on() {} } }, { baseDir: directory });
   let reopened;
   t.after(async () => { await reopened?.db.close(); await service.storage.db.close(); await rm(directory, { recursive: true, force: true }); });
   await service.storage.init();

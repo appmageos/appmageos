@@ -99,7 +99,8 @@ export class MachinesCreateBoxDialog extends DesktopComponentBase {
         } else restore.focus();
         restore.onchange();
       } catch (error) {
-        feedback.textContent = error.message;
+        this.host.log?.warn("The backups of Box homes could not be read", { error: error.message });
+        feedback.textContent = this.host.refusal(error, "The backups could not be read. Try again.");
         feedback.hidden = false;
       } finally { recover.disabled = false; }
     };

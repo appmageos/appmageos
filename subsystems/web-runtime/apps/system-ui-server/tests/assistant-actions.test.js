@@ -96,7 +96,7 @@ test("a settings change by the Assistant is announced with its history id (for U
     dir, settingsCache: new Map(), log: { info() {}, warn() {}, error() {}, debug() {} },
     appServer: { io: { emit: (event, payload) => sent.push([event, payload]) } },
     identity: { requireCurrentUser: () => ({ username: "u", uid: 1000 }) },
-    getCurrentUserConfigDir: () => dir, chownToUser() {}, watchSettingsFile() {}, handleSettingsChanged: async () => {},
+    getCurrentUserConfigDir: () => dir, chownToUser() {}, watchSettingsFile() {}, announceSettings() {}, ownRevisions: new Map(), applySettings: async () => ({ outcome: {} }),
   });
   const user = { username: "u", uid: 1000 };
   try {

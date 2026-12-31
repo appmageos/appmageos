@@ -12,6 +12,13 @@ async function fileExistsSafe(targetPath) {
 import path from "path";
 import os from "os";
 import { AsyncSqliteDatabase } from "../database/AsyncSqliteDatabase.js";
+import { Logger } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { changeOnce } from "../database/changeOnce.js";
+import { whyNotOpen } from "../database/opensByItself.js";
+import { WAITS_TO_OPEN } from "../../client/components/OsWaitingToOpen.js";
+import { systemTimeZone } from "../helpers/system-time-zone.js";
+
+const log = Logger.getLogger("CalendarSqliteDatabase");
 
 /**
  * CalendarSqliteDatabase
@@ -29,6 +36,9 @@ export class CalendarSqliteDatabase {
     this.dbPath = path.join(this.baseDir, "calendar.db");
     this.icsDir = path.join(this.baseDir, "ics");
     this.sqlite = null;
+    this.changeOptions = options.changeOnce || {}; // free space and time, for tests
+    this.freeBytes = options.freeBytes; // for tests
+    this.waits = null; // why it can't be opened yet; the service tries again (opensByItself.js)
   }
 
   _resolveUserBaseDir() {
@@ -41,23 +51,34 @@ export class CalendarSqliteDatabase {
     this.initPromise = (async () => {
       if (this.sqlite) return;
 
-      if (!fs.existsSync(this.baseDir)) {
-        fs.mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
+      try {
+        for (const dir of [this.baseDir, this.icsDir]) await mkdir(dir, { recursive: true, mode: 0o700 });
+        await this._open();
+        this.waits = null;
+      } catch (error) {
+        // A full disk, say: init() can be called again, and no half-opened database is used meanwhile.
+        await this.close().catch(() => {});
+        this.sqlite = null;
+        const why = await whyNotOpen({ app: "calendar", dbPath: this.dbPath, error, freeBytes: this.freeBytes });
+        this.waits = why.code === WAITS_TO_OPEN ? why : null;
+        this.initPromise = null;
+        throw why;
       }
-      if (!fs.existsSync(this.icsDir)) {
-        fs.mkdirSync(this.icsDir, { recursive: true, mode: 0o700 });
-      }
-
-      this.sqlite = new AsyncSqliteDatabase(this.dbPath);
-      await this.sqlite.init();
-      await this.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
-      await this._migrateSchema();
     })();
     return this.initPromise;
   }
 
+  async _open() {
+    this.sqlite = new AsyncSqliteDatabase(this.dbPath);
+    await this.sqlite.init();
+    await this.sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
+    await this._migrateSchema();
+    await this._correctRows();
+  }
+
   async _ensure() {
-    if (!this.sqlite) await this.init();
+    if (this.waits && !this.initPromise) throw this.waits; // opened by the service, which then also starts the rest
+    await this.init();
   }
 
   async exec(sql) {
@@ -105,8 +126,36 @@ export class CalendarSqliteDatabase {
     }
   }
 
+  /**
+   * Corrections of rows version 0.3.0 wrote. The first time, a whole copy of the database is kept beside it for a while and
+   * everything happens in one transaction. The same corrections run at every start, since the previous version may have been
+   * in use again in between; rows already in order are not touched. Every row stays readable for that version. Without room
+   * for the copy nothing is changed and the calendar opens as it was: the next start tries again.
+   */
+  async _correctRows() {
+    const steps = this._corrections();
+    try {
+      await changeOnce({ ...this.changeOptions, db: this.sqlite, dbPath: this.dbPath, version: 1, build: () => steps, log });
+      await this.sqlite.batch(steps);
+    } catch (error) {
+      log.warn("Older calendar entries were not corrected; the next start tries again", { code: error?.code, error: error?.message });
+    }
+  }
+
+  _corrections() {
+    // Events made here were stored as "UTC" whatever the computer's zone was, so their repeats moved by an hour when the
+    // clocks changed. A UTC somebody chose is kept as "Etc/UTC" (CalendarStorage).
+    const zone = systemTimeZone() === "UTC" ? "Etc/UTC" : systemTimeZone();
+    return [
+      { type: "run", sql: "UPDATE events SET start_timezone = ?, end_timezone = ? WHERE all_day = 0 AND start_timezone = 'UTC' AND calendar_id IN (SELECT id FROM calendars WHERE provider_type = 'local')", params: [zone, zone] },
+      // Changes given up on were kept nowhere a person could see: the event says so now, and a delete the account never got
+      // shows its event again.
+      { type: "run", sql: "UPDATE events SET sync_state = 'upload_failed', deleted_at = NULL WHERE (sync_state <> 'upload_failed' OR deleted_at IS NOT NULL) AND id IN (SELECT event_id FROM calendar_mutations WHERE state = 'failed')", params: [] },
+    ];
+  }
+
   async _migrateSchema() {
-    await this.exec(`
+    await this.sqlite.exec(`
       CREATE TABLE IF NOT EXISTS calendars (
         id TEXT PRIMARY KEY,
         account_id TEXT,
@@ -213,6 +262,9 @@ export class CalendarSqliteDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_reminders_event_id ON event_reminders(event_id);
 
+      CREATE TABLE IF NOT EXISTS shown_reminders (key TEXT PRIMARY KEY, shown_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS calendar_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
       CREATE TABLE IF NOT EXISTS event_links (
         id TEXT PRIMARY KEY,
         event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -271,7 +323,10 @@ export class CalendarSqliteDatabase {
       );
     `);
     // Whether the person wrote the entry: 1 yes, 0 no, NULL not known (every entry from before this column).
-    const eventColumns = await this.all("PRAGMA table_info(events)");
-    if (!eventColumns.some((column) => column.name === "own")) await this.exec("ALTER TABLE events ADD COLUMN own INTEGER");
+    // The same for the name and description of a calendar.
+    for (const table of ["events", "calendars"]) {
+      const columns = await this.sqlite.all(`PRAGMA table_info(${table})`);
+      if (!columns.some((column) => column.name === "own")) await this.sqlite.exec(`ALTER TABLE ${table} ADD COLUMN own INTEGER`);
+    }
   }
 }

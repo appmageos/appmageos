@@ -2,13 +2,14 @@
 // (not the old global store); scripts are remembered by their exact text; history pages.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { endsIn } from "../../user-session-server/src/runtime-kit/TimeSinceStart.js";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import { AgentToolLoop } from "../src/server/ai/tools/AgentToolLoop.js";
 import { BUILT_IN_PROFILES, matchRules, normalizeProfile, privilegedRuleFor, rememberRuleFor, timedGroupCovers, timedRuleFor, unsandboxedRulesFor } from "../src/server/ai/permissions/PermissionProfiles.js";
 import { CLI_GROUPS } from "../src/server/ai/commands/cli/groups.js";
-import { asksAgain, cliGroupRisk, commandPath, covered as opensFor, defineCliGroup } from "../src/server/ai/commands/cli/CliGroup.js";
+import { asksAgain, cliGroupRisk, commandPath, covered as opensFor, checkCliGroup } from "../src/server/ai/commands/cli/CliGroup.js";
 import { SqliteThreadStore } from "../src/server/ai/memory/SqliteThreadStore.js";
 
 const log = { info() {}, warn() {}, error() {}, debug() {} };
@@ -59,8 +60,9 @@ test("regression: Remember writes into the thread's profile copy, with the user'
   assert.equal(legacy.length, 0);
 });
 
-test("history pages run backwards from the newest and carry each message's seq", async () => {
+test("history pages run backwards from the newest and carry each message's seq", async (t) => {
   const store = new SqliteThreadStore(tmp("pages-"));
+  t.after(() => store.close()); // an open store keeps the test process from ending
   await store.append("t", Array.from({ length: 7 }, (_, i) => ({ role: "user", content: `m${i}` })));
   const newest = await store.loadPage("t", { limit: 3 });
   assert.deepEqual(newest.messages.map((m) => m.content), ["m4", "m5", "m6"]);
@@ -132,7 +134,7 @@ test("every command that changes something chooses, in its own spec and with a r
   }
   assert.deepEqual(silent, [], "add allowance: covered(\"why\") or asksAgain(\"why\") to the spec (CliGroup.js)");
   // What leaves the computer, deletes or needs the administrator cannot opt in.
-  const group = (spec) => defineCliGroup({ namespace: "x", rpcClass: "XRpc", commands: { go: { description: "Does the thing once", rpc: "go", params: () => ({}), ...spec } } });
+  const group = (spec) => checkCliGroup({ namespace: "x", rpcClass: "XRpc", commands: { go: { description: "Does the thing once", rpc: "go", params: () => ({}), ...spec } } });
   for (const risk of ["outward", "destructive", "privileged"]) assert.throws(() => group({ risk, allowance: opensFor("made many times") }), /may be covered/u, risk);
   assert.throws(() => group({ risk: "local-write", allowance: true }), /allowance is/u);
   assert.ok(group({ risk: "local-write", allowance: asksAgain("the person decides") }));
@@ -222,7 +224,7 @@ test("an allowance: Studio work goes on, through os-cfg and the os tool; deletes
 
 test("an allowance never answers for the person's own ask rule, a question asked every time, or a riskier operation", () => {
   const loop = new AgentToolLoop({ getService: async () => null, io: { emit() {} } }, {}, log);
-  loop._timedAllows.set("t", [{ rule: { ...timedRuleFor(...shellCall("os-cfg studio undo p")), action: "allow" }, until: Date.now() + 60_000 }]);
+  loop._timedAllows.set("t", [{ rule: { ...timedRuleFor(...shellCall("os-cfg studio undo p")), action: "allow" }, ...endsIn(60_000) }]);
   const asks = (permission, risk = "local-write", extra = {}) => loop._earlierYes("t", ...shellCall("os-cfg studio patch p x", extra), { homeDir: "/h" }, { decision: "ask", ...permission }, { risk })?.source === "timed";
   assert.equal(asks({ decision: "ask", source: "risk" }), true);
   assert.equal(asks({ decision: "ask", source: "rule" }), false);

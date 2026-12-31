@@ -1,5 +1,6 @@
 import { OsAppShellBase, command, state, escapeHtml, textFieldOf } from "@appmage/app-sdk";
 import { appDialogs } from "@appmage/app-sdk/component";
+import { waitingToOpenText } from "@appmage/app-sdk/waiting-to-open";
 import { CalendarStateStore } from "../CalendarStateStore.js";
 import { CalendarSidebar } from "./CalendarSidebar.js";
 import { CalendarHeader } from "./CalendarHeader.js";
@@ -11,10 +12,10 @@ import { EventQuickCreatePopover } from "./EventQuickCreatePopover.js";
 import { EventDetailModal } from "./EventDetailModal.js";
 import { EventEditorModal } from "./EventEditorModal.js";
 import { RecurringEditScopeDialog } from "./RecurringEditScopeDialog.js";
-import { CalendarConflictModal } from "./CalendarConflictModal.js";
 import { CalendarSettingsModal } from "./CalendarSettingsModal.js";
-import { IcsImportExportModal } from "./IcsImportExportModal.js";
+import { IcsImportExportModal, importedText } from "./IcsImportExportModal.js";
 import { AddCalendarModal } from "./AddCalendarModal.js";
+import { inSeries } from "../dates.js";
 import { guestMailOf } from "../guest-mail.js";
 import { CalendarModel, NOTIFY, RECURRENCES, SCOPES } from "../CalendarModel.js";
 import { CALENDAR_VIEWS, calendarWritable } from "../CalendarStateStore.js";
@@ -26,11 +27,13 @@ import { CALENDAR_VIEWS, calendarWritable } from "../CalendarStateStore.js";
 const empty = { type: "object", additionalProperties: false };
 const id = { type: "string", maxLength: 128 };
 const view = { type: "string", enum: CALENDAR_VIEWS };
+// Tens of thousands of events; a message to the service holds 16 MB.
+const ICS_MAX = 8_000_000;
 const attendee = { type: "object", properties: { email: { type: "string", maxLength: 254 }, displayName: { type: "string", maxLength: 128 } }, required: ["email"], additionalProperties: false };
 const eventFields = {
   title: { type: "string", maxLength: 256 }, description: { type: "string", maxLength: 2048 }, location: { type: "string", maxLength: 256 },
   allDay: { type: "boolean" }, start: { type: "string", maxLength: 40 }, end: { type: "string", maxLength: 40 },
-  recurrence: { type: "string", enum: RECURRENCES }, conferenceUrl: { type: "string", maxLength: 512 }, reminderMinutes: { type: "integer", minimum: 0, maximum: 10080 },
+  recurrence: { type: "string", enum: RECURRENCES }, repeatEvery: { type: "integer", minimum: 1, maximum: 999 }, repeatUntil: { type: "string", maxLength: 10 }, repeatCount: { type: "integer", minimum: 1, maximum: 999 }, repeatForever: { type: "boolean" }, conferenceUrl: { type: "string", maxLength: 512 }, reminderMinutes: { type: "integer", minimum: 0, maximum: 40320 }, noReminder: { type: "boolean" },
   attendees: { type: "array", maxItems: 20, items: attendee },
   notifyAttendees: { type: "string", enum: NOTIFY }, acknowledgeRemoteWrite: { type: "boolean" }
 };
@@ -52,7 +55,7 @@ export class OsCalendarApp extends OsAppShellBase {
   }, input => this.model.occurrences(input));
 
   calendar_view_set = command({
-    id: "calendar.view.set", risk: "local-write",
+    id: "calendar.view.set", intents: ["show my calendar by week", "show the month", "switch to the day view", "agenda view"], risk: "local-write", everyday: true,
     description: "Switch between month, week, day and agenda views.",
     inputSchema: { type: "object", properties: { view }, required: ["view"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -70,7 +73,7 @@ export class OsCalendarApp extends OsAppShellBase {
   }, input => this.model.setDate(input));
 
   calendar_navigate = command({
-    id: "calendar.navigate", risk: "local-write",
+    id: "calendar.navigate", risk: "local-write", everyday: true,
     description: "Move the visible range to today, or one step back or forward for the current view.",
     inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["today", "previous", "next"] } }, required: ["direction"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -88,12 +91,13 @@ export class OsCalendarApp extends OsAppShellBase {
   }, input => this.model.setVisibility(input));
 
   calendar_search_set = command({
-    id: "calendar.search.set", risk: "local-write",
+    id: "calendar.search.set", risk: "local-write", everyday: true,
     description: "Search events (up to 128 printable characters; empty clears). Verified against an independent CalendarRpc.searchEvents count.",
     inputSchema: { type: "object", properties: { query: { type: "string", maxLength: 128 } }, required: ["query"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
-    verify: async (input) => {
+    verify: async (input, result) => {
+          if (result?.replaced) return { passed: true }; // somebody typed on: the window shows the newer search
           if (!input.query.trim()) return { passed: this.model.state.searchResults.length === 0 };
           const results = await this.model.rpc("CalendarRpc.searchEvents", { query: input.query, limit: 30 });
           return { passed: (Array.isArray(results) ? results.length : -1) === this.model.state.searchResults.length, count: this.model.state.searchResults.length };
@@ -101,7 +105,7 @@ export class OsCalendarApp extends OsAppShellBase {
   }, input => this.model.setSearch(input));
 
   calendar_event_select = command({
-    id: "calendar.event.select", risk: "local-write",
+    id: "calendar.event.select", intents: ["show me this event in the calendar", "show the event in the calendar window", "go to the event"], risk: "local-write", everyday: true,
     description: "Move to an event's date and select it, by exact event id.",
     inputSchema: { type: "object", properties: { eventId: id }, required: ["eventId"], additionalProperties: false },
     enabled: () => this.model.ready,
@@ -129,8 +133,8 @@ export class OsCalendarApp extends OsAppShellBase {
 
   calendar_event_update = command({
     id: "calendar.event.update", risk: "local-write", destinations: { title: "none", description: "none", location: "none", conferenceUrl: "none" },
-    description: "Change fields of one event by exact id (scope: event is one day, named by that day's id; following is that day and all later ones; series is every day). Start and end change together. Only given fields change. On a remote calendar the attendees are mailed the change only with notifyAttendees all (default none). Confirmed by readback.",
-    inputSchema: { type: "object", properties: { eventId: id, scope: { type: "string", enum: SCOPES }, ...eventFields }, required: ["eventId"], additionalProperties: false },
+    description: "Change fields of one event by exact id (scope: event is one day, named by that day's id; following is that day and all later ones; series is every day). Start and end change together. Only given fields change. calendarId moves an event (or a whole series) of a calendar on this computer to another calendar; one of an online calendar can't be moved. On a remote calendar the attendees are mailed the change only with notifyAttendees all (default none). Confirmed by readback.",
+    inputSchema: { type: "object", properties: { eventId: id, scope: { type: "string", enum: SCOPES }, calendarId: id, ...eventFields }, required: ["eventId"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: async (_input, result) => ({ passed: this.model.matches(await this.model.fetchEvent(result.eventId), result.expected), eventId: result.eventId, ...writeVerify(result.remote) })
@@ -158,6 +162,20 @@ export class OsCalendarApp extends OsAppShellBase {
         }
   }, input => this.model.createCalendar(input));
 
+  calendar_calendar_update = command({
+    id: "calendar.calendar.update", risk: "local-write", destinations: { name: "none" },
+    intents: ["rename a calendar", "give a calendar another color"],
+    description: "Change the name or the #rrggbb color of one local calendar by exact id. Calendars of an account are changed there.",
+    inputSchema: { type: "object", properties: { calendarId: id, name: { type: "string", maxLength: 64 }, color: { type: "string", maxLength: 7 } }, required: ["calendarId"], additionalProperties: false },
+    enabled: () => this.model.ready && this.model.state.calendars.some(item => item.providerType === "local"),
+    timeoutMs: 20_000,
+    verify: async (_input, result) => {
+          const calendars = await this.model.rpc("CalendarRpc.listCalendars", {});
+          const found = (Array.isArray(calendars) ? calendars : []).find(item => item.id === result.calendarId);
+          return { passed: Boolean(found) && ["name", "color"].every(key => result[key] === undefined || found[key] === result[key]) };
+        }
+  }, input => this.model.updateCalendar(input));
+
   calendar_calendar_delete = command({
     id: "calendar.calendar.delete", risk: "destructive",
     description: "DESTRUCTIVE. Delete one local calendar and its events by exact id. Remote calendars cannot be deleted here.",
@@ -172,7 +190,7 @@ export class OsCalendarApp extends OsAppShellBase {
 
   calendar_ics_import = command({
     id: "calendar.ics.import", risk: "local-write",
-    description: "Import an iCalendar document (at most 48000 characters) into a calendar (default calendar if omitted). Remote calendars need acknowledgeRemoteWrite. Confirmed by reading each created event back.",
+    description: "Import an iCalendar document (at most 48000 characters; a longer one opens in Calendar as a file) into a calendar (default calendar if omitted). Remote calendars need acknowledgeRemoteWrite. withoutTime counts events the file gives no day; they are left out. Confirmed by reading each created event back.",
     inputSchema: { type: "object", properties: { icsContent: { type: "string", maxLength: 48000 }, calendarId: id, acknowledgeRemoteWrite: { type: "boolean" } }, required: ["icsContent"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 30_000,
@@ -183,9 +201,9 @@ export class OsCalendarApp extends OsAppShellBase {
   }, input => this.model.importIcs(input));
 
   calendar_ics_export = command({
-    id: "calendar.ics.export", risk: "local-write",
-    description: "Export one calendar or one event as iCalendar text (first 24000 characters). Read-only; the text contains event details.",
-    inputSchema: { type: "object", properties: { calendarId: id, eventId: id }, additionalProperties: false },
+    id: "calendar.ics.export", risk: "read", intents: ["give me my calendar as a file", "export my calendar"],
+    description: "Export one calendar, one event or all shown calendars as iCalendar text. A long one comes in parts, each a complete file of whole events: call again with fromEvent set to the returned nextEvent until that is null. Read-only; the text contains event details.",
+    inputSchema: { type: "object", properties: { calendarId: id, eventId: id, fromEvent: { type: "integer", minimum: 0 } }, additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 30_000,
     verify: (_input, result) => ({ passed: result.content.includes("BEGIN:VCALENDAR"), eventCount: result.eventCount })
@@ -193,13 +211,14 @@ export class OsCalendarApp extends OsAppShellBase {
 
   calendar_settings_set = command({
     id: "calendar.settings.set", risk: "local-write",
-    description: "Change display preferences: default view, first day of week (0 Sunday, 1 Monday), 24-hour clock, default calendar for new events.",
-    inputSchema: { type: "object", properties: { view, firstDayOfWeek: { type: "integer", minimum: 0, maximum: 1 }, use24h: { type: "boolean" }, defaultCalendarId: id }, additionalProperties: false },
+    description: "Change display preferences: default view, first day of week (0 Sunday, 1 Monday), 24-hour clock, and for new events the default calendar, length (defaultDurationMinutes) and reminder (defaultReminderMinutes before the start, or noDefaultReminder).",
+    inputSchema: { type: "object", properties: { view, firstDayOfWeek: { type: "integer", minimum: 0, maximum: 1 }, use24h: { type: "boolean" }, defaultCalendarId: id, defaultDurationMinutes: { type: "integer", minimum: 5, maximum: 720 }, defaultReminderMinutes: { type: "integer", minimum: 0, maximum: 40320 }, noDefaultReminder: { type: "boolean" } }, additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 20_000,
     verify: (input) => {
           const state = this.model.state;
-          return { passed: (input.view === undefined || state.activeView === input.view) && (input.firstDayOfWeek === undefined || state.firstDayOfWeek === input.firstDayOfWeek) && (input.use24h === undefined || state.use24h === input.use24h) && (input.defaultCalendarId === undefined || this.model.store.getDefaultCalendarId() === input.defaultCalendarId) };
+          return { passed: (input.view === undefined || state.activeView === input.view) && (input.firstDayOfWeek === undefined || state.firstDayOfWeek === input.firstDayOfWeek) && (input.use24h === undefined || state.use24h === input.use24h) && (input.defaultCalendarId === undefined || this.model.store.getDefaultCalendarId() === input.defaultCalendarId)
+            && (input.defaultDurationMinutes === undefined || state.defaultDurationMinutes === input.defaultDurationMinutes) && (input.noDefaultReminder ? state.defaultReminderMinutes === null : input.defaultReminderMinutes === undefined || state.defaultReminderMinutes === input.defaultReminderMinutes) };
         }
   }, input => this.model.setSettings(input));
 
@@ -211,6 +230,15 @@ export class OsCalendarApp extends OsAppShellBase {
     timeoutMs: 30_000,
     verify: (_input, result) => ({ passed: result.refreshOk === true && this.model.state.isSyncing === false, remoteFreshnessProven: false })
   }, () => this.model.syncNow());
+
+  calendar_uploads_retry = command({
+    id: "calendar.uploads.retry", risk: "outward",
+    description: "Send changes an online calendar refused again: of one event by exact id, or all. Passes only when none of them is refused again.",
+    inputSchema: { type: "object", properties: { eventId: id }, additionalProperties: false },
+    enabled: () => this.model.ready,
+    timeoutMs: 30_000,
+    verify: (_input, result) => ({ passed: result.failed === 0, ...result })
+  }, input => this.model.retryUploads(input));
 
 
   static styles = `${OsAppShellBase.styles}
@@ -228,6 +256,11 @@ export class OsCalendarApp extends OsAppShellBase {
       overflow: hidden;
       position: relative;
     }
+    .calendar-waiting { position: absolute; inset: 0; z-index: 60; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px;
+      text-align: center; background: var(--os-surface-0); color: var(--os-text-primary); }
+    .calendar-waiting[hidden] { display: none; }
+    .calendar-waiting h2 { margin: 0; font-size: var(--os-text-lg); }
+    .calendar-waiting p { margin: 0; max-inline-size: 46ch; color: var(--os-text-secondary); }
     /* Left Sidebar */
     .calendar-sidebar-pane {
       inline-size: 240px;
@@ -278,6 +311,13 @@ export class OsCalendarApp extends OsAppShellBase {
     .calendar-search-dropdown .search-res-title { font-size: var(--os-text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .calendar-search-dropdown .search-res-date, .calendar-search-dropdown .search-res-empty { font-size: var(--os-text-xs); color: var(--os-text-muted, #94a3b8); }
     .calendar-search-dropdown .search-res-empty { padding: 12px; text-align: center; }
+    .calendar-search-list { display: flex; flex-direction: column; gap: 2px; }
+    .calendar-search-dropdown .search-result-item[aria-selected="true"] { background: var(--os-hover-bg); outline: 2px solid var(--os-accent); outline-offset: -2px; }
+    .calendar-search-dropdown .search-res-retry { align-self: center; margin-block-end: 8px; padding: 6px 14px; border: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.12)); border-radius: var(--os-radius-sm); background: transparent; color: inherit; font: inherit; font-size: var(--os-text-sm); cursor: pointer; }
+    @media (hover: hover) { .calendar-search-dropdown .search-res-retry:hover { background: var(--os-hover-bg); } }
+    .calendar-search-dropdown .search-res-retry:active { transform: scale(.98); }
+    .calendar-search-dropdown .search-res-retry:focus-visible { outline: 2px solid var(--os-accent); outline-offset: 2px; }
+    .calendar-search-said { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     @media (prefers-reduced-motion: reduce) { .calendar-search-dropdown { animation: none; } .calendar-search-dropdown .search-result-item { transition: none; } }
     .calendar-view-container {
       flex: 1 1 0%;
@@ -326,6 +366,7 @@ export class OsCalendarApp extends OsAppShellBase {
     });
     this.store = config.store || new CalendarStateStore(this.appClient);
     this.model = new CalendarModel({ store: this.store, isLive: () => !this.destroyed });
+    this.store.importFile = (input) => this.model.importIcs(input); // a whole file, more than a command's input holds
     this.sidebar = null;
     this.header = null;
     this.activeViewComponent = null;
@@ -345,6 +386,7 @@ export class OsCalendarApp extends OsAppShellBase {
         <div class="calendar-header-pane" id="calendar-header-pane"></div>
         <div class="calendar-view-container" id="calendar-view-container"></div>
       </div>
+      <div class="calendar-waiting" id="calendar-waiting" role="status" hidden></div>
       <div class="calendar-toast-container" id="calendar-toast-container"></div>
     `;
     const sidebarPane = workspace.querySelector("#calendar-sidebar-pane");
@@ -358,7 +400,8 @@ export class OsCalendarApp extends OsAppShellBase {
     this.sidebar = new CalendarSidebar(
       this.store,
       () => this._openEventEditor(),
-      () => this._openAddCalendarModal()
+      () => this._openAddCalendarModal(),
+      (calendarId) => this._openCalendarSettingsOf(calendarId)
     );
     this.sidebar.mount(sidebarPane);
     this.header = new CalendarHeader(this.store);
@@ -369,6 +412,7 @@ export class OsCalendarApp extends OsAppShellBase {
       this.header.render(state);
       this.titlebar?.sync();
       this._renderActiveView(state, viewContainer);
+      this._renderWaiting(workspace.querySelector("#calendar-waiting"), state.waiting);
       // A failed action is shown, never only logged (docs/usage.md, Saving and errors).
       if (state.error && state.errorAt !== this._shownErrorAt) {
         this._shownErrorAt = state.errorAt;
@@ -377,49 +421,20 @@ export class OsCalendarApp extends OsAppShellBase {
     });
     await this.store.init();
     this._setupKeyboardShortcuts();
-    // Check if launched with an .ics file path or new event startup intent
-    const startupData = this.startupData || this.options || {};
-    const filePath = startupData.filePath || startupData.path;
-    if (filePath && (filePath.endsWith(".ics") || filePath.endsWith(".ical"))) {
-      setTimeout(async () => {
-        try {
-          const res = await this.rpc("FileManagerRpc.readFile", { filePath });
-          if (res?.content) {
-            // TASK-301: Opening a local ICS file must never silently upload to a remote account.
-            // Target local writable calendar with acknowledgeRemoteWrite: false, or prompt via IcsImportExportModal if none exists.
-            const localCal = this.store.state.calendars.find(c => c.providerType === "local" && calendarWritable(c));
-            if (localCal) {
-              const imported = await this.store.execute("calendar.ics.import", {
-                icsContent: res.content.slice(0, 48_000),
-                calendarId: localCal.id,
-                acknowledgeRemoteWrite: false
-              });
-              this._showToast(imported?.result?.count > 0 ? "Calendar file (.ics) imported successfully" : "No events imported from calendar file");
-            } else {
-              IcsImportExportModal.show(this.store, () => this._showToast("Calendar file (.ics) imported successfully"), res.content.slice(0, 48_000));
-            }
-          }
-        } catch (e) {
-          this.log.error("Failed to import .ics on launch:", e);
-        }
-      }, 300);
-    } else if (startupData.createEvent || startupData.newEvent || startupData.tab === "quickCreate") {
-      setTimeout(() => {
-        this._openEventEditor({
-          summary: startupData.summary || "",
-          attendees: startupData.attendees || []
-        });
-      }, 300);
-    }
+    const file = this.launchIntent.file;
+    if (file) void this.openCalendarFile(file);
+    else if (this.launchParameter("tab") === "quickCreate") void this.store.opened().then(() => this._openEventEditor({ title: "", attendees: [] }));
     // Support deep-linking via app:open-tab socket events
     const socket = this.appClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null);
     if (socket) {
       this._openTabSocket = socket;
-      this._openTabHandler = (data) => {
+      this._openTabHandler = async (data) => {
+        await this.store.opened();
         if (data?.appId === "org.appmage.Calendar") {
+          if (data.filePath) await this.openCalendarFile(data.filePath);
           if (data.tab === "quickCreate" || data.createEvent || data.newEvent) {
             this._openEventEditor({
-              summary: data.summary || "",
+              title: data.title || data.summary || "",
               attendees: data.attendees || []
             });
           }
@@ -432,6 +447,40 @@ export class OsCalendarApp extends OsAppShellBase {
       window.webkit?.messageHandlers?.loader?.postMessage(JSON.stringify({ action: "hide" }));
     } catch {}
   }
+  /** An .ics file opened with Calendar (docs/usage.md, "iCalendar (.ics) trust rules"). */
+  async openCalendarFile(filePath) {
+    if (!/\.(?:ics|ical)$/iu.test(filePath) || (filePath === this._openedFile?.path && Date.now() - this._openedFile.at < 5000)) return;   // a fresh window can be told twice
+    this._openedFile = { path: filePath, at: Date.now() };
+    try {
+      await this.store.opened();
+      const res = await this.rpc("FileManagerRpc.readFile", { filePath });
+      if (res?.content?.length > ICS_MAX) this._showToast("This calendar file is too large to import. Nothing was imported.");
+      else if (res?.content) {
+        // TASK-301: Opening a local ICS file must never silently upload to a remote account.
+        // Target local writable calendar with acknowledgeRemoteWrite: false, or prompt via IcsImportExportModal if none exists.
+        const localCal = this.store.state.calendars.find(c => c.providerType === "local" && calendarWritable(c));
+        if (localCal) {
+          const imported = await this.store.importFile({
+            icsContent: res.content,
+            calendarId: localCal.id,
+            acknowledgeRemoteWrite: false
+          });
+          this._showToast(importedText(imported, (key, params) => this.t(key, params)), null, { translated: true });
+        } else {
+          IcsImportExportModal.show(this.store, () => this._showToast("Calendar file (.ics) imported successfully"), res.content);
+        }
+      }
+    } catch (e) {
+      this.log.error("Failed to import .ics on launch:", e);
+      this._showToast("The calendar file couldn't be imported.");
+    }
+  }
+  /** Covers the window while the events can't be read, with the reason; empty otherwise. */
+  _renderWaiting(host, waiting) {
+    const { title, lines } = waiting ? waitingToOpenText(waiting, (key, values) => this.t(key, values)) : { lines: [] };
+    host.hidden = !waiting;
+    host.innerHTML = waiting ? `<h2>${escapeHtml(title)}</h2>${lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("")}` : "";
+  }
   _renderActiveView(state, viewContainer) {
     const { activeView } = state;
     if (this._currentRenderedView !== activeView || !this.activeViewComponent) {
@@ -439,6 +488,7 @@ export class OsCalendarApp extends OsAppShellBase {
       this._currentRenderedView = activeView;
       const callbacks = {
         onSelectEvent: (occ) => this._openEventDetail(occ),
+        onNotice: (text) => this._showToast(text),
         onQuickCreate: (initialData) => {
           EventQuickCreatePopover.show(initialData, this.store, (data) => this._openEventEditor(data));
         }
@@ -460,9 +510,12 @@ export class OsCalendarApp extends OsAppShellBase {
   _openEventDetail(occurrence) {
     EventDetailModal.show(occurrence, this.store, {
       onEditEvent: (occ) => {
-        if (occ.isRecurringMaster || occ.isOccurrence) {
-          RecurringEditScopeDialog.show("Edit", (scope) => {
-            this._openEventEditor({ ...occ, recurringScope: scope });
+        if (inSeries(occ)) {
+          RecurringEditScopeDialog.show("Edit", async (scope) => {
+            // For more than this day the editor shows the series, not what only this day has.
+            const series = occ.isException && scope !== "event" ? await this.model.fetchEvent(occ.masterEventId).catch(() => null) : null;
+            const { title, description, location, conference, attendees, reminders, recurrence } = series || {};
+            this._openEventEditor({ ...occ, ...(series ? { title, description, location, conference, attendees, reminders, recurrence } : {}), recurringScope: scope });
           });
         } else {
           this._openEventEditor(occ);
@@ -474,7 +527,8 @@ export class OsCalendarApp extends OsAppShellBase {
           if (notify) await this._deleteEvent(occ, scope, notify);
         });
       },
-      onDelete: (occ) => this._confirmDelete(occ)
+      onDelete: (occ) => this._confirmDelete(occ),
+      onNotice: (text) => this._showToast(text)
     });
   }
   /** Delete asks first and names the event (docs/usage.md, Delete). There is no Undo, so none is offered. */
@@ -494,14 +548,15 @@ export class OsCalendarApp extends OsAppShellBase {
   }
   /** How the guests of a deleted event hear of it: "all" or "none"; null when the person cancels. Asks only when there are guests to mail. */
   async _askGuestMail(occ) {
-    if (!guestMailOf(this.store.state.calendars, occ)) return "none";
+    const notices = guestMailOf(this.store.state.calendars, occ);
+    if (!notices) return "none";
     const answer = await appDialogs.show("choice", "Delete \"{title}\"? It has guests.", {
       title: "Delete event",
       vars: { title: occ.title || appDialogs.t("event") },
       isDestructive: true,
       actions: [
         { id: "cancel", value: "cancel", label: appDialogs.t("Cancel"), primary: true },
-        { id: "none", value: "none", label: appDialogs.t("Delete without email"), tone: "danger" },
+        ...(notices.choices.includes("none") ? [{ id: "none", value: "none", label: appDialogs.t("Delete without email"), tone: "danger" }] : []),
         { id: "all", value: "all", label: appDialogs.t("Delete and email guests"), tone: "danger" },
       ],
     });
@@ -516,7 +571,7 @@ export class OsCalendarApp extends OsAppShellBase {
       return true;
     } catch (error) {
       this.log.warn("Event not deleted", { code: error.code, message: error.message });
-      this._showToast(this.t("Could not delete the event: {reason}", { reason: error.message }), null, { translated: true });
+      this._showToast(this.t("Could not delete the event: {reason}", { reason: error.code === "RECURRENCE_SCOPE_NEEDED" ? this.t("choose in the calendar which of its days are meant") : error.code === "ACCOUNT_BEING_REMOVED" ? this.t("This account is being removed.") : error.message }), null, { translated: true });
       return false;
     }
   }
@@ -529,6 +584,19 @@ export class OsCalendarApp extends OsAppShellBase {
     AddCalendarModal.show(this.store, () => {
       this._showToast("Calendar created");
     });
+  }
+  /** Name, colour and Delete of one calendar of this computer. */
+  _openCalendarSettingsOf(calendarId) {
+    const calendar = this.store.state.calendars.find(item => item.id === calendarId);
+    if (!calendar) return;
+    AddCalendarModal.show(this.store, () => this._showToast("Calendar changed"), { calendar, onDelete: () => this._confirmDeleteCalendar(calendar) });
+  }
+  /** Asks first and names the calendar; its events go with it and there is no Undo. */
+  async _confirmDeleteCalendar(calendar) {
+    const ok = await appDialogs.confirm("Delete the calendar \"{name}\" and all its events? This cannot be undone.", {
+      title: "Delete calendar", vars: { name: calendar.name }, labels: { primary: "Delete", secondary: "Cancel" }, isDestructive: true
+    });
+    if (ok && await this.store.run("calendar.calendar.delete", { calendarId: calendar.id })) this._showToast("Calendar deleted");
   }
   /** Run one contract command; waits out a still-settling command and rethrows real failures to the caller. */
   async executeCommand(id, input = {}) {
@@ -565,33 +633,20 @@ export class OsCalendarApp extends OsAppShellBase {
     }, 4000);
   }
   _escape(value) { return escapeHtml(value); }
+  /** The notice covers everything the keys act on, and an event that is being written stays. */
+  menuKeysPaused() {
+    return Boolean(this.store?.state?.waiting || document.querySelector(".event-editor-modal-backdrop, .event-quick-create-popover"));
+  }
   _setupKeyboardShortcuts() {
     const handler = (e) => {
-      if (textFieldOf(e) || e.target.matches("input, textarea, select") || document.querySelector(".event-editor-modal-backdrop") || document.querySelector(".event-quick-create-popover")) {
-        return;
-      }
-      if (e.altKey) return;
-      if (e.ctrlKey || e.metaKey) {
-        // Only the advertised Ctrl+N shortcut; other chords belong to the shell and the browser.
-        if ((e.key === "n" || e.key === "N") && !e.shiftKey) { e.preventDefault?.(); this._openEventEditor(); }
-        return;
-      }
-      if (e.key === "t" || e.key === "T") {
-        this.store.run("calendar.navigate", { direction: "today" });
-      } else if (e.key === "n" || e.key === "N") {
+      if (this.menuKeysPaused() || textFieldOf(e) || e.target.matches("input, textarea, select")) return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return; // the keys the menu shows are the shell's (MenuKeys)
+      if (e.key === "n" || e.key === "N") {
         this._openEventEditor();
-      } else if (e.key === "m" || e.key === "M") {
-        this.store.run("calendar.view.set", { view: "month" });
-      } else if (e.key === "w" || e.key === "W") {
-        this.store.run("calendar.view.set", { view: "week" });
-      } else if (e.key === "d" || e.key === "D") {
-        this.store.run("calendar.view.set", { view: "day" });
-      } else if (e.key === "a" || e.key === "A") {
-        this.store.run("calendar.view.set", { view: "agenda" });
-      } else if (e.key === "ArrowLeft") {
-        this.store.run("calendar.navigate", { direction: "previous" });
-      } else if (e.key === "ArrowRight") {
-        this.store.run("calendar.navigate", { direction: "next" });
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        // Time runs from right to left where the text does.
+        const back = document.documentElement.dir === "rtl" ? "ArrowRight" : "ArrowLeft";
+        this.store.run("calendar.navigate", { direction: e.key === back ? "previous" : "next" });
       } else if (e.key === "Escape") {
         document.querySelectorAll(".event-detail-modal-backdrop, .event-quick-create-popover, .calendar-overflow-popover").forEach(el => el.remove());
       }
@@ -610,7 +665,7 @@ export class OsCalendarApp extends OsAppShellBase {
           { separator: true },
           { label: this.t("Calendar Settings"), shortcut: "Ctrl+,", action: () => CalendarSettingsModal.show(this.store) },
           { separator: true },
-          { label: this.t("Close Window"), action: () => window.AppMageWindow?.control("close") || window.close?.() }
+          { label: this.t("Close Window"), action: () => this.closeWindow() }
         ]
       },
       {

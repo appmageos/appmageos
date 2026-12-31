@@ -8,6 +8,7 @@
 //   - the live operational state: Root1 platform.py leaves (network.internet and
 //     the rest), relayed by PlatformCapabilityService, which AvailabilityService registers here;
 //   - the machine policy: the profile switches in helpers/machine-policy.js.
+// A device of a virtual machine also needs its part in the image (helpers/machine-parts.js).
 //
 //   available(id, ctx?) -> { id, available, reason, words, action }
 //
@@ -26,8 +27,10 @@
 // scripts/check-availability-single-source.mjs fails on a new direct read of the installed marker
 // or of environment.media outside this file.
 import { readFile } from "node:fs/promises";
+import { LIVE_USERNAME } from "./session-owner.js";
 import { freeSpaceAt, LOW_SPACE_FLOOR_BYTES } from "./storage-space.js";
 import { machinePolicy, machineBootAllowed, MACHINE_FEATURE_WORDS, MACHINE_POLICY_PATH } from "./machine-policy.js";
+import { MACHINE_PARTS, machinePartMissing } from "./machine-parts.js";
 import { loadSettingsSchema, settingConditions } from "./os-config/SettingsSchema.js";
 import { WIFI_SETTINGS_LAUNCH } from "../../client/core/WifiJoin.js";
 
@@ -41,6 +44,7 @@ const INSTALL_ACTION = Object.freeze({ kind: "install", label: "Install AppMageO
 // Settings' own `tab` launch option: a fresh window opens on Wi-Fi, an open one switches to it
 // (app:open-tab). A `url` here was ignored by Settings, so it only ever opened.
 const WIFI_ACTION = Object.freeze({ kind: "settings", label: "Open Wi-Fi settings", panel: WIFI_SETTINGS_LAUNCH.tab, rpc: "DesktopAppRegistryRpc.launchApp", params: WIFI_SETTINGS_LAUNCH });
+const WIRED_ACTION = Object.freeze({ kind: "settings", label: "Wired connections, VPN and proxy", panel: "network", rpc: "DesktopAppRegistryRpc.launchApp", params: Object.freeze({ id: "org.appmage.Settings", tab: "network" }) });
 const SIGN_IN_ACTION = Object.freeze({ kind: "network-sign-in", label: "Sign in to this network", rpc: "PlatformRpc.openNetworkSignIn", params: Object.freeze({}) });
 
 /**
@@ -85,18 +89,26 @@ export const FEATURES = Object.freeze({
   installer: { boot: "installer", requires: ["media:live"], words: "AppMageOS is already installed here." },
   // The welcome tour starts by itself on an installed system's first login, never on the install drive.
   welcomeTour: { requires: ["media:kept"] },
+  // What a virtual machine can be given, when its part is in the image.
+  ...Object.fromEntries(Object.keys(MACHINE_PARTS).map((part) => [part, { part }])),
 });
 
 const LIVE_WORDS = "This applies once AppMageOS is installed. While you try it, nothing here is kept after a restart.";
 const OFFLINE_WORDS = "You're offline. This needs the internet.";
 const SIGN_IN_WORDS = "This network needs you to sign in first.";
 const LEAF_WORDS = "This isn't available on this computer right now.";
+/** A platform leaf with its own words and next step; every other leaf answers with LEAF_WORDS. */
+const LEAF_ANSWERS = Object.freeze({
+  "network.wifiAdapter": Object.freeze({ words: "No wireless adapter detected", action: WIRED_ACTION }),
+});
 const POLICY_WORDS = "This is turned off on this computer.";
 
 /** Every sentence the resolver can answer with (the translation keys; tests check the dictionaries). */
 export function availabilityWords() {
   return [...new Set([LIVE_WORDS, OFFLINE_WORDS, SIGN_IN_WORDS, LEAF_WORDS, POLICY_WORDS, FEATURES.installer.words,
-    ...LIVE_RULES.map((rule) => rule.words), INSTALL_ACTION.label, WIFI_ACTION.label, SIGN_IN_ACTION.label])];
+    ...LIVE_RULES.map((rule) => rule.words), ...Object.values(LEAF_ANSWERS).map((leaf) => leaf.words),
+    ...Object.values(MACHINE_PARTS).map((part) => part.words),
+    INSTALL_ACTION.label, WIFI_ACTION.label, WIRED_ACTION.label, SIGN_IN_ACTION.label])];
 }
 
 // ── sources ──────────────────────────────────────────────────────────────────────────────────
@@ -106,15 +118,30 @@ let source = null;
 export function setAvailabilitySource(next) { source = next && typeof next === "object" ? next : null; }
 
 let mediaCache = null;
+
+async function bootSnapshot(ctx = {}) {
+  try { return JSON.parse(await readFile(ctx.snapshotPath || PLATFORM_SNAPSHOT_PATH, "utf8")) || null; } catch { return null; }
+}
+
+/** What this computer is: { kind: "host" | "vm" | "container" | "unknown", technology }. The one answer to "is this a virtual machine". */
+export async function machineEnvironment(ctx = {}) {
+  const environment = (await bootSnapshot(ctx))?.environment;
+  return { kind: environment?.kind || "unknown", technology: environment?.technology || "none" };
+}
+
+/** The drive AppMageOS runs from: "usb", "card", "virtual", "internal" or "unknown" (storage.systemDrive). */
+export async function systemDrive(ctx = {}) {
+  const leaf = (await bootSnapshot(ctx))?.capabilities?.["storage.systemDrive"];
+  return leaf?.state === "available" ? leaf.reason : "unknown";
+}
+
 /** environment.media of this boot, or "unknown". A boot-time fact: cached once known. */
 export async function environmentMedia(ctx = {}) {
   if (MEDIA.includes(ctx.media) || ctx.media === "unknown") return ctx.media;
   const path = ctx.snapshotPath || PLATFORM_SNAPSHOT_PATH;
   if (mediaCache?.path === path) return mediaCache.media;
-  try {
-    const media = JSON.parse(await readFile(path, "utf8"))?.environment?.media;
-    if (MEDIA.includes(media)) { mediaCache = { path, media }; return media; }
-  } catch {}
+  const media = (await bootSnapshot(ctx))?.environment?.media;
+  if (MEDIA.includes(media)) { mediaCache = { path, media }; return media; }
   return "unknown";
 }
 /**
@@ -123,7 +150,7 @@ export async function environmentMedia(ctx = {}) {
  * secret: it is the same on every install drive, set by ensure-default-homed-user (its
  * APPMAGE_DEFAULT_PASSWORD default) and in the user guide.
  */
-export const LIVE_ACCOUNT = Object.freeze({ username: "appmage", password: "appmage" });
+export const LIVE_ACCOUNT = Object.freeze({ username: LIVE_USERNAME, password: "appmage" });
 
 /** The password to show in an administrator prompt for USERNAME: the live account's, only on the install drive. */
 export async function liveAdminPasswordHint(username, ctx = {}) {
@@ -224,15 +251,15 @@ async function resolveMedia(id, wanted, ctx, seen) {
 async function resolveLeaf(id, leaf, ctx) {
   if (leaf === "network.internet") {
     const connectivity = await connectivityOf(ctx);
-    if (connectivity?.state === "unavailable") return no(id, "offline", OFFLINE_WORDS, WIFI_ACTION);
-    if (connectivity?.state === "blocked") {
-      return no(id, "network-sign-in", SIGN_IN_WORDS, connectivity.captivePortalUrl ? SIGN_IN_ACTION : WIFI_ACTION);
-    }
-    return yes(id); // available, degraded and unknown: never treated as offline (§2)
+    if (!["unavailable", "blocked"].includes(connectivity?.state)) return yes(id); // available, degraded and unknown: never treated as offline (§2)
+    const settings = (await resolveLeaf("network.wifiAdapter", "network.wifiAdapter", ctx)).available ? WIFI_ACTION : WIRED_ACTION;
+    if (connectivity.state === "unavailable") return no(id, "offline", OFFLINE_WORDS, settings);
+    return no(id, "network-sign-in", SIGN_IN_WORDS, connectivity.captivePortalUrl ? SIGN_IN_ACTION : settings);
   }
   const state = await stateOf(ctx);
   const value = state?.operational?.[leaf]?.state || state?.static?.capabilities?.[leaf]?.state || "unknown";
-  return ["available", "degraded", "unknown", "checking"].includes(value) ? yes(id) : no(id, `${leaf}-${value}`, LEAF_WORDS);
+  return ["available", "degraded", "unknown", "checking"].includes(value) ? yes(id)
+    : no(id, `${leaf}-${value}`, LEAF_ANSWERS[leaf]?.words || LEAF_WORDS, LEAF_ANSWERS[leaf]?.action || null);
 }
 
 async function resolveFeature(id, name, ctx, seen) {
@@ -245,6 +272,7 @@ async function resolveFeature(id, name, ctx, seen) {
   if (declared.boot && !await machineBootAllowed(declared.boot, policyPath)) {
     return no(id, "machine-policy", MACHINE_FEATURE_WORDS[declared.boot] || POLICY_WORDS);
   }
+  if (declared.part && await machinePartMissing(declared.part, ctx.root)) return no(id, "part-missing", MACHINE_PARTS[declared.part].words);
   const rule = LIVE_RULES.find((entry) => entry.feature === name);
   if (rule && await environmentMedia(ctx) === "live") return no(id, "live-session", rule.words, await installAction(ctx, seen));
   for (const condition of declared.requires || []) {
@@ -315,13 +343,18 @@ export async function assertAvailable(ids, ctx = {}) {
 
 /**
  * Everything that is off here, for Settings, the Assistant and os-cfg: the media, and every declared
- * feature and setting that does not apply, each with its words and action.
+ * feature, setting and fact with its own words that does not apply, each with its words and action.
  */
 export async function availabilitySummary(ctx = {}) {
   const media = await environmentMedia(ctx);
   const unavailable = [];
   for (const name of Object.keys(FEATURES)) {
     const answer = await available(`feature:${name}`, ctx);
+    if (!answer.available) unavailable.push(answer);
+  }
+  // Facts with their own words decide pages (the Wi-Fi page), so a change of one is a change of the answer.
+  for (const leaf of Object.keys(LEAF_ANSWERS)) {
+    const answer = await available(leaf, ctx);
     if (!answer.available) unavailable.push(answer);
   }
   try {

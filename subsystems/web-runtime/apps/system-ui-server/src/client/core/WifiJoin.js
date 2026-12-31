@@ -78,6 +78,29 @@ export function wifiLinkState(status, { now = Date.now() } = {}) {
   return { phase: "disconnected", ssid: null, problem: null };
 }
 
+/**
+ * The Wi-Fi state and (with scan) the visible networks. `unread` says that they could not be read,
+ * which is not the same as "no adapter" or "no networks": the surface says WIFI_UNREAD_WORDS and
+ * keeps what it had.
+ */
+export async function readWifi({ rpc, scan = true, previous = {} }) {
+  const failed = Symbol("failed");
+  const [status, networks] = await Promise.all([
+    rpc("SystemRpc.getWifiStatus").catch(() => failed),
+    scan ? rpc("SystemRpc.scanWifiNetworks").catch(() => failed) : Promise.resolve(previous.networks),
+  ]);
+  const statusRead = status !== failed && Boolean(status) && !status.unread && !status.error;
+  // Without an adapter, or with Wi-Fi off, there is nothing to list: a scan that fails then is no fault.
+  const scanMatters = !statusRead || Boolean(status.available && status.enabled);
+  return {
+    status: statusRead ? status : (previous.status ?? null),
+    networks: Array.isArray(networks) ? networks : (previous.networks || []),
+    unread: !statusRead || (scanMatters && networks === failed),
+  };
+}
+
+export const WIFI_UNREAD_WORDS = "The Wi-Fi networks could not be read. Try again.";
+
 /** One short line for a link state: "Connecting to Home…", "Wrong password for Home.", or null. */
 export function wifiLinkWords(link, t = plain) {
   if (link?.phase === "connecting") return link.ssid ? t("Connecting to {ssid}…", { ssid: link.ssid }) : t("Connecting…");

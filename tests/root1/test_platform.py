@@ -10,6 +10,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mkosi.extra/usr/lib/appmage"))
+from appmage_dbus_server import platform as platform_module
 from appmage_dbus_server.platform import PlatformOperations
 
 
@@ -19,6 +20,21 @@ class PlatformStateTests(unittest.TestCase):
         platform.refresh=mock.Mock(return_value={"truthy":"payload"})
         self.assertFalse(platform._refresh_idle())
         platform.refresh.assert_called_once_with()
+
+    def test_the_battery_of_a_mouse_is_not_the_computers(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(platform_module, "POWER_SUPPLIES", pathlib.Path(directory)):
+            def supply(name, **values):
+                (pathlib.Path(directory) / name).mkdir()
+                for key, value in values.items(): (pathlib.Path(directory) / name / key).write_text(f"{value}\n")
+            supply("hidpp_battery_0", type="Battery", scope="Device", capacity=9, status="Discharging")
+            self.assertEqual("no-battery", PlatformOperations._power()[1])
+            supply("BAT0", type="Battery", scope="System", capacity=80, status="Discharging")
+            state, reason, facts = PlatformOperations._power()
+            self.assertEqual(("available", "power-sufficient", 80), (state, reason, facts["capacityPercent"]))
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(platform_module, "POWER_SUPPLIES", pathlib.Path(directory)):
+            (pathlib.Path(directory) / "BAT0").mkdir()  # many computers name no scope
+            for key, value in {"type": "Battery", "capacity": 9, "status": "Discharging"}.items(): (pathlib.Path(directory) / "BAT0" / key).write_text(f"{value}\n")
+            self.assertEqual(("degraded", "battery-low"), PlatformOperations._power()[:2])
 
     def test_provider_probe_targets_only_validated_https_origins(self):
         platform=PlatformOperations.__new__(PlatformOperations)
@@ -52,6 +68,37 @@ class PlatformStateTests(unittest.TestCase):
             self.assertIn("firewall.policy",second["operational"])
             self.assertIn("supernet.gateway",second["operational"])
             self.assertEqual([], events)
+
+    def test_a_metered_connection_is_read_as_metered(self):
+        # NetworkManager's NMMetered: 0 unknown, 1 yes, 2 no, 3 guessed yes, 4 guessed no.
+        platform = PlatformOperations.__new__(PlatformOperations)
+        platform.service = types.SimpleNamespace(bus=mock.Mock())
+        expected = {0: "unknown", 1: "degraded", 2: "available", 3: "degraded", 4: "available"}
+        for value, state in expected.items():
+            with mock.patch("appmage_dbus_server.platform.dbus") as bus:
+                bus.Interface.return_value.Get.return_value = value
+                self.assertEqual(state, platform._metered()[0], value)
+
+    def test_a_wifi_adapter_is_seen_by_its_kernel_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "eth0").mkdir()
+            self.assertFalse(PlatformOperations._wifi_adapter(root))
+            (root / "wlan0/phy80211").mkdir(parents=True)
+            self.assertTrue(PlatformOperations._wifi_adapter(root))
+
+    def test_plugging_in_a_wifi_adapter_is_a_new_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            service = types.SimpleNamespace(bus=types.SimpleNamespace(add_signal_receiver=lambda *a, **k: None),
+                                            log=types.SimpleNamespace(event=lambda *a, **k: None), PlatformStateChanged=lambda payload: None)
+            with mock.patch.object(PlatformOperations, "_network", return_value=(["eth0"], True, True)), \
+                 mock.patch.object(PlatformOperations, "_wifi_adapter", side_effect=[False, False, True]):
+                platform = PlatformOperations(service, root / "none.json", root / "state.json")
+                without, plugged = platform.refresh(), platform.refresh()
+            self.assertEqual("unavailable", without["operational"]["network.wifiAdapter"]["state"])
+            self.assertEqual("available", plugged["operational"]["network.wifiAdapter"]["state"])
+            self.assertGreater(plugged["generation"], without["generation"])
 
     def test_a_changed_snapshot_is_a_new_generation(self):
         # 0.3.0 test laptop, 2026-12-18: the GPU came after the boot snapshot; the refreshed snapshot said

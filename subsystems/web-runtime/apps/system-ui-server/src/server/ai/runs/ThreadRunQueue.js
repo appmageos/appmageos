@@ -106,8 +106,11 @@ export class ThreadRunQueue {
       await entry.persisted;
       if (entry.id !== null) await this.inbox.markRunning(entry.id).catch(() => {});
       const ctx = { item: entry.item, count: entry.count };
-      entry.resolve(await entry.inContext(() => (this.wrap ? this.wrap(threadId, () => entry.run(ctx), entry.item) : entry.run(ctx))));
+      const result = await entry.inContext(() => (this.wrap ? this.wrap(threadId, () => entry.run(ctx), entry.item) : entry.run(ctx)));
+      entry.ended = true;
+      entry.resolve(result);
     } catch (error) {
+      entry.ended = true;
       entry.reject(error);
     } finally {
       if (entry.id !== null) await this.inbox.remove(entry.id).catch(() => {});
@@ -124,9 +127,11 @@ export class ThreadRunQueue {
   /** { running: kind|null, runningLabel, queued: number, queuedKinds: string[] } */
   status(threadId) {
     const state = this._threads.get(threadId);
+    // A turn whose answer is out only has its inbox row left to remove: it no longer runs.
+    const running = state?.running?.ended ? null : state?.running;
     return {
-      running: state?.running?.item.kind || null,
-      runningLabel: state?.running?.item.label || null,
+      running: running?.item.kind || null,
+      runningLabel: running?.item.label || null,
       queued: state?.queue.length || 0,
       queuedKinds: state?.queue.map((entry) => entry.item.kind) || [],
     };

@@ -35,6 +35,39 @@ class KernelBaseline(unittest.TestCase):
                         self.assertFalse(set(settings(path)) & set(BASELINE), path)
 
 
+def system_units():
+    """The image's own system units: the overlay's, and those the install script puts beside them."""
+    for folder in ("usr/lib/systemd/system", "etc/systemd/system"):
+        yield from (ROOT / "mkosi.extra" / folder).glob("*.service")
+    script = (ROOT / "scripts/install-user-session-server.sh").read_text()
+    names = set(re.findall(r'/([\w@.-]+\.service)" "\$root/usr/lib/systemd/system/', script))
+    found = [path for path in (ROOT / "subsystems").glob("web-runtime/apps/*/**/*.service")
+             if path.name in names and "node_modules" not in path.parts]
+    assert {path.name for path in found} == names, names
+    yield from found
+
+
+class RootServices(unittest.TestCase):
+    def test_a_service_that_stays_running_as_root_says_why(self):
+        silent = []
+        for path in system_units():
+            text = path.read_text()
+            user = re.search(r"^User=(.+)$", text, re.M)
+            own_account = re.search(r"^DynamicUser=yes", text, re.M) or (user and user.group(1).strip() not in ("root", "0"))
+            stays = re.search(r"^ExecStart=.", text, re.M) and not re.search(r"^Type=oneshot", text, re.M)
+            if stays and not own_account and not re.search(r"^# runs-as-root: \S", text, re.M):
+                silent.append(path.name)
+        self.assertEqual([], silent, "give it a User=, or a '# runs-as-root: <reason>' line")
+
+
+class Passwords(unittest.TestCase):
+    def test_no_sign_in_accepts_an_empty_password(self):
+        trees = (ROOT / "mkosi.extra", *(ROOT / "mkosi.profiles").glob("*/mkosi.extra"))
+        for path in (p for tree in trees for p in tree.glob("**/pam.d/*") if p.is_file()):
+            rules = [line for line in path.read_text().splitlines() if not line.lstrip().startswith("#")]
+            self.assertNotIn("nullok", "\n".join(rules), path)
+
+
 class DisplaySockets(unittest.TestCase):
     def test_only_the_accounts_that_manage_machines_reach_a_display(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as name:
@@ -53,15 +86,21 @@ class DisplaySockets(unittest.TestCase):
             tools.mkdir()
             # The real tool reports later changes; here it reports one and ends.
             (tools / "inotifywait").write_text(f"#!/bin/sh\nchmod 0666 '{machine}/qemu.spice'\necho '{machine}/qemu.spice'\n")
-            (tools / "inotifywait").chmod(0o755)
+            (tools / "setfacl").write_text(f"#!/bin/sh\necho \"$@\" >> '{name}/granted'\n")
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
             subprocess.run([shutil.which("bash"), ROOT / "mkosi.extra/usr/lib/appmage/appmage-incus-permission-watch", root],
                            env={"PATH": f"{tools}:/usr/bin:/bin"}, check=True, timeout=30)
             modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in (machine, machine / "qemu.spice", other)}
+            granted = set(re.findall(r"g:([\w-]+):", (pathlib.Path(name) / "granted").read_text()))
+        self.assertEqual({"incus-admin"}, granted)  # members of 'incus' have machines of their own, not these
         self.assertEqual(modes, {"vm": 0o750, "qemu.spice": 0o660, "qemu.monitor": 0o600})
 
     def test_what_incus_makes_inherits_nothing_for_everybody_else(self):
         acl = (ROOT / "mkosi.extra/usr/lib/tmpfiles.d/appmage-incus.conf").read_text()
         self.assertIn("d:other::---", acl)
+        self.assertEqual({"incus-admin"}, set(re.findall(r"group:([\w-]+):", acl)))
+        self.assertNotRegex(acl, r"(?m)^a\+")  # replaces the wider list of a system that is running
 
 
 class NamesOnTheNetwork(unittest.TestCase):

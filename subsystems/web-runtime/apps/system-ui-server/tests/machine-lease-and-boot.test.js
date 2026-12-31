@@ -73,7 +73,7 @@ test("the installer is not offered when the boot switch is off, even on a live s
     svc.isInstalled = async () => false;
     svc.availabilityContext = { media: "live" }; // The environment fact, not the marker
     assert.equal(await svc.isOffered(), false);
-    await assert.rejects(svc.requireNotInstalled(), { code: "MACHINE_POLICY", message: "Installing AppMageOS is turned off on this computer." });
+    await assert.rejects(svc.requireNotInstalled(), { code: "MACHINE_POLICY", message: "The installer is turned off on this computer. Ask the person who manages it." });
     assert.deepEqual(await svc.status(), { available: false, mode: "turned-off", portableSetupAvailable: false, reason: "machine-policy" });
   });
   await withPolicy(undefined, async (file) => {

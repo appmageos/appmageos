@@ -3,7 +3,7 @@ title: Writable Etc Ownership and Materialization
 description: Defines AppMageOS's writable /etc, immutable factory defaults, path ownership, upgrade convergence, and identical development and release behavior.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-15
+last_updated: 2026-12-24
 maturity: concept
 ---
 
@@ -197,6 +197,25 @@ On each materialization:
 5. Run deterministic renderers for derived vendor configuration.
 6. Atomically record the new applied manifest only after all required work
    succeeds.
+
+## What systemd does once per image
+
+`ldconfig.service`, `systemd-sysusers.service` and `systemd-hwdb-update.service` run when `/etc/.updated` is missing or
+older than `/usr` (`ConditionNeedsUpdate=/etc`). A live drive has a new `/etc` at every start, so they ran at every start,
+and everything waited for `ldconfig`: 6 seconds on a fast disk, 12 on a slow one.
+
+- **The image holds the results.** `mkosi.postinst` runs `systemd-sysusers` and `ldconfig` before the factory copy is
+  made. `generate-etc-factory.py` stops the build when the linker's cache is empty or an account or group declared in
+  `sysusers.d` is missing.
+- **`appmage-etc-sync --seed` writes the mark** with the time of this image's `/usr`, only when it has just made the
+  whole `/etc` (there was no `passwd`) and only as its last step.
+- **After an update** `/etc` was there before, so its mark is older than the new `/usr` and systemd runs all of them once.
+  This matters for accounts: `passwd` belongs to the machine and doesn't come from the new image. A computer updated from
+  a release without this mark is the same case, because `systemd-update-done` wrote it there.
+- **System extensions**: merging one gives `/usr` a new time, so what runs after the merge runs as before. A library in
+  `/usr/lib` is found without the cache. An extension with libraries in a folder of its own would need `ldconfig` after
+  each merge; none has one.
+- `/var` gets no mark, so the journal catalog is still made at every live start.
 
 This ledger handles files removed by an upgrade without a three-way content
 merge. Unknown paths never claimed by a vendor manifest are left alone.

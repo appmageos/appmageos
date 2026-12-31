@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import DesktopShortcutService from "../src/server/services/DesktopShortcutService.js";
+import { screenLock } from "./helpers/screen-lock.js";
 
 function createService() {
   const calls = [];
@@ -77,11 +78,24 @@ test("UI-only shortcuts retain an explicit compatibility handoff", async () => {
   assert.deepEqual(calls, [["emit", "trigger-desktop-shortcut", { action: "dock_1" }]]);
 });
 
-test("media playback shortcuts dispatch to desktop runtime", async () => {
-  const { service, calls } = createService();
-  const result = await service.execute("media_play_pause");
-  assert.equal(result.success, true);
-  assert.deepEqual(calls, [["emit", "trigger-desktop-shortcut", { action: "media_play_pause" }]]);
+test("media keys act on whatever plays, not only on the Media app's own sound", async () => {
+  const { service } = createService();
+  const asked = [];
+  service.appServer.getService = async (name) => (assert.equal(name, "MediaPlaybackService"), { control: async (request) => (asked.push(request), { ok: true }) });
+  for (const key of ["media_play_pause", "media_next", "media_prev", "media_stop", "media_seek_backward"]) assert.equal((await service.execute(key)).success, true);
+  assert.deepEqual(asked, [{ action: "toggle" }, { action: "next" }, { action: "previous" }, { action: "stop" }, { action: "seek", seconds: -10 }]);
+  service.appServer.getService = async () => ({ control: async () => ({ ok: false, code: "NOTHING_PLAYING", error: "x" }) });
+  const nothing = await service.execute("media_play_pause");
+  assert.deepEqual([nothing.success, nothing.code], [false, "NOTHING_PLAYING"], "no false success");
+});
+
+test("every media key of the compositor's settings is one the session knows", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
+  const config = fs.readFileSync(path.join(root, "mkosi.extra/etc/skel/.config/wayfire.ini"), "utf8");
+  const service = fs.readFileSync(path.join(root, "subsystems/web-runtime/apps/system-ui-server/src/server/services/DesktopShortcutService.js"), "utf8");
+  const actions = new Set([...config.matchAll(/action=(media_\w+)/gu)].map((m) => m[1]));
+  assert.ok(actions.size >= 3);
+  for (const action of actions) assert.match(service, new RegExp(`  ${action}: \\{`, "u"));
 });
 
 test("bare Super launcher handling cannot occupy Wayfire command release state", () => {
@@ -123,6 +137,7 @@ test("the voice shortcut toggles the Assistant's voice overlay, not a window", a
   const { service, calls } = createService();
   const overlay = [];
   const windows = await service.appServer.getService("DesktopWindowService");
+  Object.assign(windows, screenLock());
   windows.transientTarget = role => (role === "system_overlay" ? { emit: (event, data) => overlay.push([event, data.action, data.view, data.source]) } : null);
   await service.execute("voice");
   await service.execute("voice", { open: true });

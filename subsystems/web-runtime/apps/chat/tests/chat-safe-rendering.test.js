@@ -64,8 +64,8 @@ test("a reaction from another person is shown literally", () => {
 test("attachment chip shows a file name literally", () => {
   const composer = Object.create(ChatComposer.prototype);
   const chips = fakeContainer();
-  Object.assign(composer, { attachedFiles: [{ name: EVIL }], container: { querySelector: () => chips } });
-  composer._updateAttachmentChips();
+  Object.assign(composer, { container: { querySelector: () => chips } });
+  composer._updateAttachmentChips([{ name: EVIL }]);
   assertInert(chips.innerHTML, "attachment chip");
 });
 
@@ -74,4 +74,17 @@ test("the reply banner shows the sender and the text literally", () => {
   const composer = Object.assign(Object.create(ChatComposer.prototype), { container: { querySelector: () => banner }, store: { clearReplyingTo() {} } });
   composer._updateReplyBanner({ senderName: EVIL, parts: [{ kind: "text", textContent: EVIL }] });
   assertInert(banner.innerHTML, "reply banner");
+});
+
+test("only a phone number gets a plus sign under the name of a chat", () => {
+  const under = (conversation) => {
+    const header = Object.create(ChatConversationHeader.prototype);
+    const conv = { id: "c1", title: "Anna", ...conversation };
+    Object.assign(header, { store: { getActiveConversation: () => conv, state: {} }, container: fakeContainer(), callbacks: {} });
+    header.render({ presences: {} });
+    return /chat-header-subtext[\s\S]*?<span>([^<]*)<\/span>/u.exec(header.container.innerHTML)?.[1];
+  };
+  assert.equal(under({ providerConversationId: "15550100@s.whatsapp.net" }), "+15550100");
+  assert.equal(under({ phone: "+1 555 0100" }), "+1 555 0100");
+  assert.ok(!/anna|\+/u.test(under({ providerConversationId: "anna@example.test" }) || ""));
 });

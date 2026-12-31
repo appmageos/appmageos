@@ -1,6 +1,6 @@
 import json, os, pathlib, tempfile, threading, time, uuid
 from .schemas import ACCOUNT_ID
-from appmage_dbus_server import owner_identity
+from appmage_dbus_server import owner_identity, record_files
 
 ROOT = pathlib.Path("/var/lib/appmage/storage")
 
@@ -77,15 +77,7 @@ class AccountStore:
     def get(self, account_id):
         if not isinstance(account_id, str) or not ACCOUNT_ID.fullmatch(account_id): raise ValueError("invalid account identifier")
         path = self._dir(create=False) / f"{account_id}.json"
-        try:
-            record = json.loads(path.read_text())
-        except Exception:
-            try:
-                corrupt_path = path.with_name(f"{path.name}.corrupt.{int(time.time()*1000)}")
-                path.rename(corrupt_path)
-            except OSError: pass
-            raise ValueError("invalid account record")
-        if record.get("accountId") != account_id: raise ValueError("invalid account record")
+        record = record_files.read(path, "accountId", "invalid account record")
         return record
     def list(self):
         result=[]
@@ -93,7 +85,7 @@ class AccountStore:
             if ".corrupt." in path.name: continue
             try: result.append(self.get(path.stem))
             except (OSError, ValueError, json.JSONDecodeError): pass
-        return sorted(result, key=lambda x: x["createdAt"])
+        return record_files.oldest_first(result)
     def update(self, account_id, **changes):
         allowed={"health","reason","capabilities","validatedAt"}
         if set(changes)-allowed: raise ValueError("unsupported account field")

@@ -15,14 +15,16 @@ export class PdfRibbonBar extends DesktopComponentBase {
     .oof-pdf-toolbar-row {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       justify-content: space-between;
-      gap: 12px;
+      gap: 6px 12px;
       width: 100%;
     }
     .oof-pdf-toolbar-subgroup {
       display: flex;
       align-items: center;
-      gap: 8px;
+      flex-wrap: wrap;
+      gap: 6px 8px;
     }
     .oof-pdf-tool-group {
       display: flex;
@@ -113,7 +115,7 @@ export class PdfRibbonBar extends DesktopComponentBase {
     // 1. Navigation Group
     const grpNav = this.el("div", "oof-pdf-tool-group");
     const prevBtn = this.createBtn("bi-chevron-left", "Prev", "Previous Page (PageUp)", () => this.doc.prevPage());
-    this.pageIndicator = this.el("span", "oof-pdf-page-indicator", "Page 1 of 1");
+    this.pageIndicator = this.el("span", "oof-pdf-page-indicator", this.t("Page {page} of {count}", { page: 1, count: 1 }));
     const nextBtn = this.createBtn("bi-chevron-right", "Next", "Next Page (PageDown)", () => this.doc.nextPage());
     grpNav.append(prevBtn, this.pageIndicator, nextBtn);
     row1Left.append(grpNav);
@@ -169,16 +171,17 @@ export class PdfRibbonBar extends DesktopComponentBase {
     const rotRightBtn = this.createBtn("bi-arrow-clockwise", "", "Rotate 90° Right", () => this.doc.rotate(90));
     this.singleBtn = this.createBtn("bi-file-earmark", "Single", "Single Page View", () => this.doc.setPageLayout("single"));
     this.dualBtn = this.createBtn("bi-book", "Dual", "Two-Page Book View", () => this.doc.setPageLayout("dual"));
-    grpView.append(this.thumbBtn, rotLeftBtn, rotRightBtn, this.singleBtn, this.dualBtn);
+    const presentBtn = this.createBtn("bi-play-fill", "Present", this.t("Show the pages on the whole screen (F5)"), () => this.doc.presentation.start());
+    grpView.append(presentBtn, this.thumbBtn, rotLeftBtn, rotRightBtn, this.singleBtn, this.dualBtn);
     row2.append(grpView);
 
     // 2. Annotations & Markup Tools (Right)
     const grpAnnot = this.el("div", "oof-pdf-tool-group");
     this.selectModeBtn = this.createBtn("bi-cursor", "Select / Pan", "Selection & Scroll Mode", () => this.doc.setAnnotationMode("none"));
-    this.highlightBtn = this.createBtn("bi-highlighter", "Highlight", "Text Highlighter", () => this.doc.setAnnotationMode("highlight"));
-    this.noteBtn = this.createBtn("bi-chat-left-text", "Sticky Note", "Add Note (Click anywhere on page)", () => this.doc.setAnnotationMode("note"));
-    this.drawBtn = this.createBtn("bi-pencil", "Draw", "Freehand Pen", () => this.doc.setAnnotationMode("draw"));
-    const clearAnnotBtn = this.createBtn("bi-trash3", "Clear Markup", "Clear all markup on document", () => this.doc.clearAnnotations());
+    this.highlightBtn = this.createBtn("bi-highlighter", "Highlight", "Highlight text: drag over it", () => this.doc.setAnnotationMode("highlight"));
+    this.noteBtn = this.createBtn("bi-chat-left-text", "Sticky Note", "Add a note: click a place on the page", () => this.doc.setAnnotationMode("note"));
+    this.drawBtn = this.createBtn("bi-pencil", "Draw", "Draw with the mouse or a pen", () => this.doc.setAnnotationMode("draw"));
+    const clearAnnotBtn = this.createBtn("bi-trash3", "Clear Markup", "Delete all highlights, drawings and notes", () => this.doc.clearAnnotations());
 
     grpAnnot.append(this.selectModeBtn, this.highlightBtn, this.noteBtn, this.drawBtn, clearAnnotBtn);
     row2.append(grpAnnot);
@@ -190,7 +193,9 @@ export class PdfRibbonBar extends DesktopComponentBase {
 
   createBtn(iconClass, label, title, onClick) {
     const btn = this.el("button", "oof-pdf-tool-btn");
-    btn.title = title;
+    btn.title = this.t(title);
+    btn.type = "button";
+    if (!label) btn.setAttribute("aria-label", btn.title);
     if (iconClass) {
       const icon = this.el("i", `bi ${iconClass}`);
       btn.append(icon);
@@ -206,7 +211,7 @@ export class PdfRibbonBar extends DesktopComponentBase {
   updateUIState() {
     if (!this.doc) return;
     if (this.pageIndicator && this.doc.pdfDoc) {
-      this.pageIndicator.textContent = `Page ${this.doc.currentPage} of ${this.doc.pdfDoc.numPages}`;
+      this.pageIndicator.textContent = this.t("Page {page} of {count}", { page: this.doc.currentPage, count: this.doc.pdfDoc.numPages });
     }
     if (this.zoomLabel) {
       this.zoomLabel.textContent = `${Math.round(this.doc.scale * 100)}%`;
@@ -228,7 +233,7 @@ export class PdfRibbonBar extends DesktopComponentBase {
 
   updateSearchCount(current, total) {
     if (this.searchCount) {
-      this.searchCount.textContent = total > 0 ? `${current} of ${total}` : (this.searchInput?.value ? "0 matches" : "");
+      this.searchCount.textContent = total > 0 ? this.t("{current} of {total}", { current, total }) : (this.searchInput?.value ? this.t("0 matches") : "");
     }
   }
 }

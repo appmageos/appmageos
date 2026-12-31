@@ -96,7 +96,7 @@ test("S1/S3: the add-to-playlist and media-info dialogs render names as text", a
   const { MediaContextMenu } = await import("../src/client/components/shell/MediaContextMenu.js");
   const made = [];
   const saved = globalThis.document;
-  const node = () => ({ addEventListener() {}, remove() {}, style: {} });
+  const node = () => ({ addEventListener() {}, remove() {}, focus() {}, style: {} });
   globalThis.document = { body: { appendChild() {} }, createElement() { const el = stubElement(); el.querySelector = node; made.push(el); return el; } };
   try {
     await MediaContextMenu.showAddToPlaylistModal({ title: EVIL }, { rpc: async () => [{ id: EVIL, name: EVIL, itemCount: 1 }] });

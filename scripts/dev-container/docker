@@ -1,0 +1,13 @@
+#!/bin/sh
+# appmage-docker-on-podman (bootstrap.sh replaces only a file with this line)
+# `docker` for the build scripts where the engine is rootless Podman (installed by bootstrap.sh and in the development
+# container). Docker runs a container as root and its files keep their numbers; rootless Podman would make root the
+# person and every other number somebody else, so `--user "$(id -u)"` could not write to the checkout. With keep-id the
+# person has the same number inside, and root is root of the container only. Options of the caller come later and win.
+# An image that names a user of its own (USER) starts as root here; give --user for one.
+podman="${APPMAGE_PODMAN:-podman}"
+[ "${1-}" = container ] && case "${2-}" in run|create) shift ;; esac
+case "${1-}" in
+    run|create) verb=$1; shift; exec "$podman" "$verb" --userns=keep-id --user root --security-opt label=disable "$@" ;;
+    *) exec "$podman" "$@" ;;
+esac

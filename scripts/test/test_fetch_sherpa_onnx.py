@@ -46,6 +46,22 @@ class FetchSherpaOnnx(unittest.TestCase):
         self.served.unlink()
         self.assertEqual(self.run_script().returncode, 0, "a second build needs no download")
 
+    def test_a_worktree_takes_the_package_of_the_main_checkout_when_it_is_the_checked_one(self):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-C", self.root]
+        for command in (["init", "-q"], ["add", "scripts", "mkosi.extra"], ["commit", "-qm", "x"], ["worktree", "add", "-q", self.root / "tree"]):
+            subprocess.run(git + command, check=True, capture_output=True)
+        kept = self.root / ".runtime/cache/sherpa-onnx" / self.served.name
+        kept.parent.mkdir(parents=True)
+        run = lambda: subprocess.run(["bash", self.root / "tree/scripts/fetch-sherpa-onnx.sh"], capture_output=True, text=True)
+        good = self.served.read_bytes()
+        self.served.unlink()
+        kept.write_bytes(package(b"changed"))
+        self.assertNotEqual(run().returncode, 0, "another package is not used")
+        kept.write_bytes(good)
+        shutil.rmtree(self.root / "tree/.runtime")
+        self.assertEqual(run().returncode, 0)
+        self.assertTrue((self.root / "tree/.runtime/sherpa-onnx/1.0.0/lib/libspeech.a").is_file())
+
     def test_another_package_is_refused(self):
         self.served.write_bytes(package(b"changed"))
         done = self.run_script()

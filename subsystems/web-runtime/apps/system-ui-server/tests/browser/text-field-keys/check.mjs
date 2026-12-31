@@ -15,7 +15,7 @@ const lockLine = /root\.addEventListener\("selectstart".*\n/u.exec(lock)?.[0] ??
 
 const PAGE = `<!DOCTYPE html><html data-bs-theme="dark"><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/styles.css">
 <script type="importmap">{"imports":{"@appmage/app-sdk":"/app-sdk/index.js","@appmage/app-sdk/":"/app-sdk/","zod":"/node_modules/zod/index.js","mustache":"/node_modules/mustache/mustache.mjs"}}</script>
-</head><body style="font:16px monospace"><div id="address"></div><p><input id="office" class="t"></p><p><input id="hotkeys" class="t"></p><p><textarea id="area" class="t"></textarea></p>
+</head><body style="font:16px monospace"><div id="address"></div><p><input id="hotkeys" class="t"></p><p><textarea id="area" class="t"></textarea></p>
 <p><input id="readonly" class="t" readonly></p><div id="lock"><input id="password" class="t" type="password"></div><div id="menu"></div><button id="other">x</button>
 <style>.t{inline-size:400px;font:16px monospace} .os-context-menu-wrapper{position:static!important}</style>
 <script type="module">
@@ -28,12 +28,6 @@ const PAGE = `<!DOCTYPE html><html data-bs-theme="dark"><head><meta charset="utf
     omnibox.t = (s) => s; omnibox.emit = quiet;
     document.getElementById("address").append(await omnibox.render());
     omnibox.urlInput.id = "omnibox";
-  });
-  await part("office", async () => {
-    const { OfficeShortcutManager } = await import("/source/office/src/client/core/OfficeShortcutManager.js");
-    window.office = new OfficeShortcutManager({ commands: { execute: async () => {} }, selectTabByIndex: quiet });
-    document.getElementById("office").addEventListener("focus", () => window.office.startListening());
-    document.getElementById("office").addEventListener("blur", () => window.office.stopListening());
   });
   await part("hotkeys", async () => {
     const { HotkeyManager } = await import("/core/HotkeyManager.js");
@@ -126,7 +120,7 @@ const has = (id) => page.evaluate((i) => Boolean(document.getElementById(i)), id
 const state = (id) => stateOf(page, id), start = (id, from, to) => startAt(page, id, from, to);
 
 // What this WebKit does with a plain text box: the steps that a person sees must be there, or the run proves nothing.
-const FIELDS = [["omnibox", "text"], ["office", "text"], ["hotkeys", "text"], ["area", "area"], ["search", "search"], ["password", "password"], ["readonly", "readonly"]];
+const FIELDS = [["omnibox", "text"], ["hotkeys", "text"], ["area", "area"], ["search", "search"], ["password", "password"], ["readonly", "readonly"]];
 const wanted = {};
 expect("a plain text box", "its height", await plain.evaluate(() => document.getElementById("text").getBoundingClientRect().height > 12), true);
 for (const kind of new Set(FIELDS.map(([, kind]) => kind))) wanted[kind] = await run(plain, kind);
@@ -140,19 +134,39 @@ for (const [id, kind] of FIELDS) {
 }
 
 if (await has("omnibox")) {
-  // The page changes its address while a person edits it: their text and selection stay, and it shows when they leave.
-  await start("omnibox", 4, 7);
-  await page.evaluate(() => window.omnibox.setValue("https://example.org/moved"));
-  expect("omnibox", "a redirect while editing", await state("omnibox"), [4, 7, TEXT]);
-  await page.evaluate(() => document.getElementById("other").focus());
-  expect("omnibox", "the address after leaving", (await state("omnibox"))[2], "https://example.org/moved");
-  await start("omnibox", 4, 7);
-  await page.evaluate(() => { window.omnibox.setActiveTab("b"); window.omnibox.setValue("https://example.org/b"); });
-  expect("omnibox", "another tab's address", (await state("omnibox"))[2], "https://example.org/b");
+  // B-ADDR-6 in the Browser's usage guide: what a person typed is theirs until they open it or press Escape; an address they only looked at is not.
+  const ADDRESS = "https://example.org/page", MOVED = "https://example.org/moved", TYPED = "one two three";
+  const show = (tab, url) => page.evaluate(([t, u]) => { document.getElementById("other").focus(); window.omnibox.setActiveTab(t); window.omnibox.setValue(u); }, [tab, url]);
+  const move = (url) => page.evaluate((u) => window.omnibox.setValue(u), url);
+  const leave = () => page.evaluate(() => document.getElementById("other").focus());
   // The window loses and regains the keyboard: the field gets the events while it stays the active element.
-  await start("omnibox", 4, 7);
-  await page.evaluate(() => { const e = window.omnibox.urlInput; e.dispatchEvent(new FocusEvent("blur")); e.dispatchEvent(new FocusEvent("focus")); });
-  expect("omnibox", "the window coming back", await state("omnibox"), [4, 7, TEXT]);
+  const keyboardOfWindow = (type) => page.evaluate((t) => { window.omnibox.urlInput.dispatchEvent(new FocusEvent(t)); }, type);
+  const select = (from, to) => page.evaluate(([f, t]) => { const e = window.omnibox.urlInput; e.focus(); e.setSelectionRange(f, t); }, [from, to]);
+  const typeIn = async () => { await page.evaluate(() => window.omnibox.focusAndSelect()); await page.keyboard.type(TYPED); await select(4, 7); };
+  let tabs = 0;
+  const fresh = () => show(`tab ${tabs += 1}`, ADDRESS);
+
+  await fresh(); await typeIn(); await move(MOVED);
+  expect("omnibox", "typed, and the page moves on", await state("omnibox"), [4, 7, TYPED]);
+  await leave();
+  expect("omnibox", "typed, then left", (await state("omnibox"))[2], TYPED);
+  await page.evaluate(() => window.omnibox.urlInput.focus()); await page.keyboard.press("Escape"); await page.keyboard.press("Escape");
+  expect("omnibox", "typed, then given up with Escape", (await state("omnibox"))[2], MOVED);
+
+  await fresh(); await select(8, 15); await move(MOVED);
+  expect("omnibox", "only selected, and the page moves on", await state("omnibox"), [8, 15, ADDRESS]);
+  await leave();
+  expect("omnibox", "only selected, then left", (await state("omnibox"))[2], MOVED);
+
+  await fresh(); await typeIn(); await keyboardOfWindow("blur"); await keyboardOfWindow("focus");
+  expect("omnibox", "typed, and the window comes back", await state("omnibox"), [4, 7, TYPED]);
+  await fresh(); await typeIn(); await move(MOVED); await keyboardOfWindow("blur"); await keyboardOfWindow("focus");
+  expect("omnibox", "typed, the page moved on, and the window comes back", await state("omnibox"), [4, 7, TYPED]);
+  await fresh(); await select(8, 15); await keyboardOfWindow("blur"); await keyboardOfWindow("focus");
+  expect("omnibox", "only selected, and the window comes back", await state("omnibox"), [8, 15, ADDRESS]);
+
+  await fresh(); await typeIn(); await page.evaluate((u) => { window.omnibox.setActiveTab("b"); window.omnibox.setValue(u); }, "https://example.org/b");
+  expect("omnibox", "another tab's address", (await state("omnibox"))[2], "https://example.org/b");
 }
 
 for (const id of ["a plain text box", ...FIELDS.map(([id]) => id)]) process.stdout.write(`${failures.has(id) ? "FAIL" : "ok  "} ${id}${(failures.get(id) || []).map((f) => `\n       ${f}`).join("")}\n`);

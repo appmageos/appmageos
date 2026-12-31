@@ -3,21 +3,35 @@
 // given widths, and reports what a person would see: the collapse steps, the drag reserve, the
 // title, and every pair of controls that overlap or leave the bar. The declaration's live fields
 // (labels, hidden, values, menu rows) are read once in Node and frozen, so the layout is the one the
-// app shows in that state. Optional PNG stills of the window top per width. Skipped by callers when
-// no Chrome exists.
+// app shows in that state. Optional PNG stills of the window top per width. Without Chrome the
+// page is laid out by WebKitGTK; callers skip when neither exists.
 import { readFile, writeFile, mkdtemp, rm, access, mkdir } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { browserFonts } from "../../../../../../scripts/lib/test-browser-fonts.mjs";
 
 const exec = promisify(execFile);
 const ROOT = new URL("../../src/client/", import.meta.url).pathname;
 const BROWSERS = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
 
+const WEBKIT = new URL("./webkit-headless.py", import.meta.url).pathname;
+
+/** Chrome, or else WebKitGTK behind the same options (webkit-headless.py), or null. */
 export async function findChrome() {
   for (const path of BROWSERS) { try { await access(path); return path; } catch { /* next */ } }
-  return null;
+  return findWebKit();
+}
+
+/** The engine our windows use. It needs wayfire and an ordinary user's runtime folder; wayfire refuses root. */
+export async function findWebKit() {
+  if (!process.env.XDG_RUNTIME_DIR || process.getuid?.() === 0) return null;
+  try {
+    await access("/usr/bin/wayfire");
+    await exec("python3", ["-c", 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("WebKit", "6.0")'], { timeout: 20_000 });
+    return WEBKIT;
+  } catch { return null; }
 }
 
 const DYNAMIC = ["label", "icon", "hidden", "pressed", "value", "badge", "enabled", "avatar", "text", "crumbs", "checked", "items", "input"];
@@ -70,7 +84,7 @@ async function page({ spec, appName, width, height, dir }) {
   <section class="oas-root" dir="${dir}" data-tabs-enabled="false"><header class="oas-chrome">
     <div class="oas-menu-wrap"><button class="oas-menu-button" aria-label="Application menu"><i class="bi bi-list"></i></button></div>
     <div class="oas-tabs-host"></div>
-    <div class="oas-drag-surface" aria-hidden="true"><div class="oas-title"></div></div>
+    <div class="oas-drag-surface" aria-hidden="true"><div class="oas-title" dir="auto"></div></div>
     <div class="oas-actions-host"></div>
     <div class="oas-window-controls"><div class="otc-root">
       <button class="otc-button" data-action="minimize" aria-label="Minimize" tabindex="-1"><i class="bi bi-dash-lg"></i></button>
@@ -134,7 +148,7 @@ export async function measureTitlebar(browser, spec, { appName = "App", widths =
       await writeFile(file, await page({ spec, appName, width, height: 360, dir }));
       const args = ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--user-data-dir=${join(work, "profile")}`,
         `--window-size=${Math.max(width, 800) + 40},900`, "--virtual-time-budget=5000"];
-      const { stdout } = await exec(browser, [...args, "--dump-dom", `file://${file}`], { timeout: 60_000, maxBuffer: 8 << 20 });
+      const { stdout } = await exec(browser, [...args, "--dump-dom", `file://${file}`], { env: await browserFonts(work), timeout: 60_000, maxBuffer: 8 << 20 });
       const json = stdout.match(/<pre id="out">([\s\S]*?)<\/pre>/u)?.[1] ?? "";
       if (!json) throw new Error(`headless Chrome gave no result at ${width} px`);
       const result = JSON.parse(json.replace(/&quot;/gu, '"').replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&amp;/gu, "&"));
@@ -144,7 +158,7 @@ export async function measureTitlebar(browser, spec, { appName = "App", widths =
         await mkdir(stills, { recursive: true });
         const png = join(stills, `${name}-${width}${dir === "rtl" ? "-rtl" : ""}.png`);
         await mkdir(dirname(png), { recursive: true });
-        await exec(browser, [...args.filter((a) => !a.startsWith("--window-size")), `--window-size=${width},120`, `--screenshot=${png}`, `file://${file}`], { timeout: 60_000 });
+        await exec(browser, [...args.filter((a) => !a.startsWith("--window-size")), `--window-size=${width},120`, `--screenshot=${png}`, `file://${file}`], { env: await browserFonts(work), timeout: 60_000 });
       }
     }
   } finally {

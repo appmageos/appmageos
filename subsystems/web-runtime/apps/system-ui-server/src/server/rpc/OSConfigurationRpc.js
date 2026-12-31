@@ -7,7 +7,15 @@ import { parseShortcuts, findShortcuts, groupShortcuts } from "../desktop/Shortc
 import { withTokenAliases } from "../creations/UiKitLint.js";
 import { readFirstBootStatus } from "../helpers/first-boot-status.js";
 import { available } from "../helpers/availability.js";
+import { humanOnlyError } from "../helpers/agent-actor.js";
+import { byHand } from "../desktop/DisplayTrial.js";
 
+
+/** A language code as the pages send it ("ta", "pt_BR"). */
+const LANGUAGE = z.string().regex(/^[a-z]{2,3}([_-][A-Za-z]{2})?$/u);
+
+/** The connections whose end stops the microphone test they started. */
+const micWatchers = new Set();
 
 export default class OSConfigurationRpc extends BaseRpc {
   static agentScope = "global";
@@ -49,7 +57,7 @@ export default class OSConfigurationRpc extends BaseRpc {
   async listShortcuts({ about = "", grouped = false } = {}) {
     const service = await this.appServer.getService("OSConfigurationService");
     const ini = await readFile(service.getCurrentUserPath(".config", "wayfire.ini"), "utf8").catch(() => "");
-    const all = parseShortcuts(ini);
+    const all = parseShortcuts(ini, await service.keyboardLetters());
     if (!all.length) return { ok: false, code: "NO_SHORTCUTS", error: "Could not read the keyboard shortcuts.", hint: "docs show guide:user/desktop/keyboard-and-shortcuts" };
     // The Super+/ cheat sheet: every shortcut, grouped by area, with a stable id per binding.
     // "How do I see all the shortcuts?": the answer is the sheet's own keys, not a list read out
@@ -61,10 +69,42 @@ export default class OSConfigurationRpc extends BaseRpc {
     return { ok: true, about: about || null, matched, shortcuts: shortcuts.map(({ does, keys }) => ({ does, keys })), ...(matched ? {} : sheetHint) };
   }
 
+  @rpcMethod({ risk: "read", returns: "own", permission: "system-only",
+    description: "The global shortcuts a person can change, with their keys now, and every key binding of the desktop. For setting one: setShortcut.",
+    schema: z.object({}).optional()
+  })
+  async getGlobalShortcuts() {
+    const service = await this.appServer.getService("OSConfigurationService");
+    return service.helpers.KeyboardShortcuts.getShortcuts();
+  }
+
+  @rpcMethod({ returns: "own", permission: "system-only", everyday: true, risk: "local-write",
+    description: "Give a global keyboard shortcut other keys; it works at once. id: terminal, files, launcher, lock, screenshot, close_window, snap_left ... (getGlobalShortcuts lists them). keys: \"Super + Shift + E\"; null puts the shipped keys back. Refuses keys that something else uses and names it.",
+    schema: z.object({ id: z.string().min(1).max(64), keys: z.string().max(100).nullable() }),
+    intents: ["change the shortcut for", "set a keyboard shortcut", "open files with other keys", "make super j open the terminal", "change a hotkey"],
+    example: { id: "files", keys: "Super + J" },
+    verifies: true
+  })
+  async setShortcut({ id, keys }) {
+    const service = await this.appServer.getService("OSConfigurationService");
+    return service.helpers.KeyboardShortcuts.setShortcut({ id, keys });
+  }
+
+  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write",
+    description: "Put every global keyboard shortcut back on the keys the system ships.",
+    schema: z.object({}).optional(),
+    intents: ["reset all keyboard shortcuts"],
+    verifies: true
+  })
+  async resetShortcuts() {
+    const service = await this.appServer.getService("OSConfigurationService");
+    return service.helpers.KeyboardShortcuts.resetShortcuts();
+  }
+
   @rpcMethod({ returns: "own", permission: "system-only", everyday: true,
     description: "Switch the desktop and apps between light and dark mode; confirms the saved theme.",
     schema: z.object({ mode: z.enum(["light", "dark"]) }),
-    intents: ["dark mode", "light mode", "switch to dark mode", "make the screen darker", "change the theme"],
+    intents: ["dark mode", "light mode", "turn on dark mode", "switch to dark mode", "make the screen darker", "change the theme"],
     example: { mode: "dark" },
     verifies: true
   })
@@ -74,8 +114,9 @@ export default class OSConfigurationRpc extends BaseRpc {
   }
 
   @rpcMethod({ returns: "own", permission: "system-only", everyday: true,
-    description: "Change the desktop panel (the bar with the launcher, clock and dock): move it to top, bottom, left or right; auto-hide it; set its height; remove or add an applet (clock, workspaces, systemmonitor, tray ...). removeApplet dock removes the whole dock; to take one app off the dock use DesktopWindowRpc.setAppPinned. Read back as the panel shows it. panelId only when there are several (getPanels).",
+    description: "Change the desktop panel (the bar with the launcher, clock and dock): move it to top, bottom, left or right; auto-hide it; set its height; remove or add an applet (clock, workspaces, systemmonitor, tray ...). removeApplet dock removes the whole dock; to take one app off the dock use DesktopWindowRpc.setAppPinned. Read back as the panel shows it. panelId only when there are several (getPanels). monitor: change only that display's panels, which then are its own.",
     schema: z.object({
+      monitor: z.string().min(1).max(64).optional(),
       panelId: z.string().max(64).optional(), position: z.enum(["top", "bottom", "left", "right"]).optional(), autoHide: z.boolean().optional(),
       height: z.number().int().min(24).max(80).optional(), removeApplet: z.string().max(64).optional(),
       addApplet: z.object({ id: z.string().max(64), area: z.enum(["left", "center", "right"]).optional() }).optional()
@@ -89,8 +130,111 @@ export default class OSConfigurationRpc extends BaseRpc {
     return service.setPanel(change);
   }
 
-  @rpcMethod({ risk: "read", returns: "own", permission: "system-only",
-    description: "The desktop panels as shown now: id, position, auto-hide, height and applets (area:id).",
+  @rpcMethod({ permission: "system-only", everyday: true,
+    description: "Choose the panels of another display than the main one: the same as the main display's, none, or its own (a copy to change with setPanel and its monitor). dockWindows: the dock on that display lists the windows of all displays, or only of that one. Display names: getPanels.",
+    schema: z.object({
+      monitor: z.string().min(1).max(64), panels: z.enum(["same", "none", "own"]).optional(), dockWindows: z.enum(["all", "monitor"]).optional()
+    }).refine((v) => v.panels !== undefined || v.dockWindows !== undefined, "panels or dockWindows is needed"),
+    intents: ["remove the panel from the second monitor", "show the panel on both monitors", "no dock on the external display", "only show this monitor's windows in the dock"],
+    example: { monitor: "HDMI-A-1", panels: "none" },
+    verifies: true
+  })
+  async setMonitorPanels(change) {
+    const service = await this.appServer.getService("OSConfigurationService");
+    return service.setMonitorPanels(change);
+  }
+
+  @rpcMethod({ risk: "read", permission: "system-only",
+    description: "The connected displays: name, description, on or off, which is the main one, resolution, refresh rate, scale, rotation, position, what each mirrors, and the resolutions it offers.",
+    schema: z.object({}).optional(),
+    intents: ["which monitors are connected", "what resolution is my screen", "which is the main monitor", "how are my screens arranged"]
+  })
+  async getMonitors() {
+    return (await this.appServer.getService("OSConfigurationService")).getMonitors();
+  }
+
+  @rpcMethod({ permission: "system-only", everyday: true, check: "OSConfigurationRpc.getMonitors",
+    description: "Change one display (monitor: main, second, laptop, external, left, right, or its name): on or off, side of another one (side left, right, above or below; of: that other display), resolution (as 1920x1080, 1440p, 4k or highest; window: in a virtual machine, always the size of its window), refresh in Hz, scale (1.25 is 125%), rotation in degrees, main (panel, dock and icons there), or mirror (show the picture of that display). Refused with the reason when the graphics card cannot show it. The person is asked on the screen to keep it, and without a yes it goes back after 15 seconds. All displays at once: setDisplayMode. Windows: DesktopWindowRpc.placeWindow. Panels: setMonitorPanels.",
+    schema: z.object({
+      monitor: z.string().min(1).max(256), on: z.boolean().optional(), side: z.enum(["left", "right", "above", "below"]).optional(), of: z.string().min(1).max(256).optional(),
+      resolution: z.string().min(2).max(32).optional(), refresh: z.number().min(20).max(1000).optional(), scale: z.number().min(0.5).max(4).optional(),
+      rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional(), main: z.literal(true).optional(), mirror: z.string().min(1).max(256).optional()
+    }).strict().refine((v) => Object.keys(v).some((key) => !["monitor", "of"].includes(key)), "say what to change")
+      .refine((v) => !v.of || v.side, "of needs side").refine((v) => !v.mirror || (!v.side && !v.main && v.on !== false), "a display that mirrors has no place of its own"),
+    intents: ["put the second monitor on the left", "the monitor is above the laptop", "turn off the external monitor", "make the big screen the main one", "set the monitor to 1440p", "set the screen to 144 hz", "rotate the second screen", "make everything bigger on the second screen", "mirror the laptop on the projector"],
+    example: { monitor: "second", side: "left", of: "main" },
+    verifies: true
+  })
+  async setMonitor(change) {
+    return (await this.appServer.getService("OSConfigurationService")).setMonitor(change);
+  }
+
+  @rpcMethod({ risk: "read", permission: "system-only",
+    description: "The picture of each connected display: brightness of an external one, night light, variable refresh rate, 10-bit colour; what it can do and what is on. The laptop's own brightness: getSystemControls.",
+    schema: z.object({ monitor: z.string().min(1).max(64).optional() }).optional(),
+    intents: ["how bright is the external monitor", "does my monitor have variable refresh rate", "can my monitor show 10-bit colour"]
+  })
+  async getMonitorPicture(params) {
+    const service = await this.appServer.getService("OSConfigurationService");
+    return service.getMonitorPicture(params || {});
+  }
+
+  @rpcMethod({ permission: "system-only", everyday: true,
+    description: "Change the picture of one display: brightness of an external one (0-100), nightLight on that display (night light itself is switched on with controls), vrr (variable refresh rate), tenBit (10-bit colour, experimental). Display names: getMonitorPicture.",
+    schema: z.object({
+      monitor: z.string().min(1).max(64), brightness: z.number().int().min(0).max(100).optional(), nightLight: z.boolean().optional(),
+      vrr: z.boolean().optional(), tenBit: z.boolean().optional()
+    }).refine((v) => ["brightness", "nightLight", "vrr", "tenBit"].some((key) => v[key] !== undefined), "brightness, nightLight, vrr or tenBit is needed"),
+    intents: ["dim the external monitor", "make the second monitor brighter", "no night light on the second monitor", "turn on variable refresh rate"],
+    example: { monitor: "HDMI-A-1", brightness: 60 },
+    verifies: true
+  })
+  async setMonitorPicture(change) {
+    const service = await this.appServer.getService("OSConfigurationService");
+    return service.setMonitorPicture(change);
+  }
+
+  @rpcMethod({ risk: "read", permission: "system-only",
+    description: "How the connected displays are used together: first (laptop or main display only), mirror (same picture), extend (one desktop across all) or second (the other displays only); null for a mixture. Also whether presentation mode is on.",
+    schema: z.object({}).optional(),
+    intents: ["is my screen mirrored", "is presentation mode on"]
+  })
+  async getDisplayMode() {
+    const service = await this.appServer.getService("OSConfigurationService");
+    return service.getDisplayMode();
+  }
+
+  @rpcMethod({ permission: "system-only", everyday: true,
+    description: "Use the connected displays as: first (laptop or main display only), mirror (same picture on all), extend (one desktop across all) or second (the other displays only). Remembered for these displays, once the person says on the screen to keep it; without a yes it goes back after 15 seconds.",
+    schema: z.object({ mode: z.enum(["first", "mirror", "extend", "second"]) }).strict(),
+    intents: ["mirror my screen to the projector", "duplicate the display", "extend the desktop", "show only on the external monitor", "turn off the laptop screen and use the monitor"],
+    example: { mode: "mirror" },
+    verifies: true
+  })
+  async setDisplayMode({ mode }) {
+    const service = await this.appServer.getService("OSConfigurationService");
+    return service.setDisplayMode(mode);
+  }
+
+  @rpcMethod({ permission: "system-only", agent: false, risk: "local-write",
+    description: "The desktop takes the question whether a display change of the Assistant stays (event display-trial:ask); one surface shows it. seconds: until it goes back by itself.",
+    schema: z.object({ requestId: z.string().min(1).max(64) }).strict(),
+  })
+  async claimDisplayQuestion({ requestId }) {
+    return (await this.appServer.getService("OSConfigurationService")).displayTrial.claim(requestId);
+  }
+
+  @rpcMethod({ permission: "system-only", agent: false, risk: "local-write",
+    description: "The person's answer to that question: keep the display change, or put back what was there before.",
+    schema: z.object({ requestId: z.string().min(1).max(64), keep: z.boolean() }).strict(),
+  })
+  async answerDisplayQuestion({ requestId, keep }) {
+    if (!byHand()) throw humanOnlyError("Keep these display settings?");
+    return (await this.appServer.getService("OSConfigurationService")).answerDisplayQuestion({ requestId, keep });
+  }
+
+  @rpcMethod({ risk: "read", permission: "system-only",
+    description: "The desktop panels as shown now: id, position, auto-hide, height and applets (area:id). With several displays also what each one shows.",
     schema: z.object({}).optional(),
     intents: ["where is the panel", "what is on the panel"]
   })
@@ -111,8 +255,8 @@ export default class OSConfigurationRpc extends BaseRpc {
   }
 
   @rpcMethod({ risk: "read", permission: "system-only", everyday: true,
-    description: "Recent settings changes, newest first: which setting, the value before and after, when, and who changed it (you or the Assistant). For 'what did you change' or before undoing one.",
-    schema: z.object({ limit: z.number().int().min(1).max(50).optional(), by: z.enum(["you", "assistant"]).optional() }),
+    description: "Recent settings changes, newest first: which setting, the value before and after, when, and who changed it (you, the Assistant, an automation or an app). For 'what did you change' or before undoing one.",
+    schema: z.object({ limit: z.number().int().min(1).max(50).optional(), by: z.enum(["you", "assistant", "automation", "app"]).optional() }),
     intents: ["what did you change", "what did I change", "what changed recently", "recent settings changes", "show my recent changes", "what settings changed"],
     example: { limit: 5 }
   })
@@ -219,7 +363,8 @@ export default class OSConfigurationRpc extends BaseRpc {
     return service.getLoginUsers();
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,description:"Every user account on this computer (people, not system accounts): username, display name, uid, administrator or not, its home folder (homeStorage), and canResetWithRecoveryKey: whether the login screen offers Forgot password with this computer's recovery key (administrators on an encrypted computer).",schema:z.object({}).optional()})
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,description:"Every user account on this computer (people, not system accounts): username, display name, uid, administrator or not, its home folder (homeStorage), and canResetWithRecoveryKey: whether the login screen offers Forgot password with this computer's recovery key (administrators on an encrypted computer).",
+    intents: ["who can sign in to this computer", "which user accounts are on this computer"],schema:z.object({}).optional()})
   async getLoginUserRecords(){const service=await this.appServer.getService("OSConfigurationService");return service.getLoginUserRecords();}
 
   @rpcMethod({ permission: "system-only", loginScreen: true,
@@ -253,7 +398,7 @@ export default class OSConfigurationRpc extends BaseRpc {
     return service.saveGreeterSettings(settings, context);
   }
 
-  @rpcMethod({ permission: "system-only", agent: false, risk: "local-write",
+  @rpcMethod({ permission: "system-only", agent: false, closed: "inner", risk: "local-write",
     description: "After Keep in Settings > Display: remember the scale each screen has now for this computer's sign-in screen.",
     schema: z.object({}).optional()
   })
@@ -263,12 +408,13 @@ export default class OSConfigurationRpc extends BaseRpc {
   }
 
   @rpcMethod({ risk: "read", permission: "system-only",
+    intents: ["which monitors are connected", "is my second monitor connected"],
     description: "Get current connected displays information.",
     schema: z.object({}).optional()
   })
   async getDisplays(params, context) {
     const service = await this.appServer.getService("OSConfigurationService");
-    return service.getDisplays();
+    return service.getDisplays({ strict: true });
   }
 
   @rpcMethod({ permission: "system-only", agent: false, risk: "local-write",
@@ -292,16 +438,26 @@ export default class OSConfigurationRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "system-only",
-    description: "Start server-side microphone monitoring and broadcast levels.",
+    description: "Start the microphone test of Settings > Sound: records and publishes how loud it is until stopMicMonitoring, or until the window that asked closes.",
     schema: z.object({}).optional()
   })
   async startMicMonitoring(params, context) {
     const service = await this.appServer.getService("OSConfigurationService");
-    return service.startMicMonitoring();
+    const owner = this.socket?.id || null;
+    const started = await service.startMicMonitoring(owner);
+    // A closed window can't stop it any more, and the microphone would stay open. Watched once per connection.
+    if (owner && !micWatchers.has(owner)) {
+      micWatchers.add(owner);
+      this.socket.on("disconnect", () => {
+        micWatchers.delete(owner);
+        service.stopMicMonitoring(owner).catch((error) => this.log.warn("Microphone test not stopped", { error: error?.message }));
+      });
+    }
+    return started;
   }
 
   @rpcMethod({ permission: "system-only",
-    description: "Stop server-side microphone monitoring.",
+    description: "Stop the microphone test of Settings > Sound.",
     schema: z.object({}).optional()
   })
   async stopMicMonitoring(params, context) {
@@ -319,9 +475,43 @@ export default class OSConfigurationRpc extends BaseRpc {
     return service.getAudioState();
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
-    description: "Get the person's keyboard layout and variant (else the system's) and every layout of the system's XKB registry with its variants, named in the given language (default: the person's).",
-    schema: z.object({ language: z.string().regex(/^[a-z]{2,3}([_-][A-Za-z]{2})?$/u).optional() }).optional()
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
+    description: "The keyboard layouts that can be typed with now and which one is active: { layouts: [{ name, short, layout, variant, latin }], index }. No layouts when the compositor cannot say.",
+    schema: z.object({ language: LANGUAGE.optional() }).optional(),
+    intents: ["which keyboard layout is on", "what language am I typing in"]
+  })
+  async getActiveKeyboard(params) {
+    return (await this.appServer.getService("OSConfigurationService")).getActiveKeyboard({ language: params?.language });
+  }
+
+  @rpcMethod({ permission: "system-only", loginScreen: true, risk: "local-write",
+    description: "Change which of the person's keyboard layouts is active, like the switch key: index in getActiveKeyboard's list, layout (its code or name), next, or latin (the one that types a-z).",
+    schema: z.object({ index: z.number().int().min(0).max(3).optional(), layout: z.string().min(1).max(80).optional(), next: z.literal(true).optional(), latin: z.literal(true).optional(), language: LANGUAGE.optional() })
+      .refine((value) => [value.index, value.layout, value.next, value.latin].filter((entry) => entry !== undefined).length === 1, "one of index, layout, next or latin")
+  })
+  async switchKeyboardLayout(params) {
+    return (await this.appServer.getService("OSConfigurationService")).switchKeyboardLayout(params);
+  }
+
+  @rpcMethod({ permission: "system-only", risk: "local-write",
+    description: "Set the person's keyboard layouts (1 to 4, the first is active after sign-in) and the key that switches between them. English (US) is added when none of them types a-z. Returns the layouts as saved.",
+    schema: z.object({ layouts: z.array(z.object({ layout: z.string().max(40), variant: z.string().max(40).optional() })).min(1).max(4), switchKey: z.enum(["super-space", "alt-shift", "ctrl-shift", "caps-lock"]).optional() })
+  })
+  async setKeyboardLayouts(params) {
+    return (await this.appServer.getService("OSConfigurationService")).setKeyboardLayouts(params);
+  }
+
+  @rpcMethod({ permission: "system-only", loginScreen: true, agent: false, risk: "local-write",
+    description: "Login screen: type with this keyboard layout until somebody signs in, also when it is not one of the computer's.",
+    schema: z.object({ layout: z.string().max(40), variant: z.string().max(40).optional(), language: LANGUAGE.optional() })
+  })
+  async useLoginKeyboard(params) {
+    return (await this.appServer.getService("OSConfigurationService")).useLoginKeyboard(params);
+  }
+
+  @rpcMethod({ risk: "read", permission: "system-only", loginScreen: true,
+    description: "Get the person's keyboard layouts, first one as layout and variant (else the system's), the switch key, and every layout of the system's XKB registry with its variants, named in the given language (default: the person's).",
+    schema: z.object({ language: LANGUAGE.optional() }).optional()
   })
   async getKeyboardState(params, context) {
     const service = await this.appServer.getService("OSConfigurationService");

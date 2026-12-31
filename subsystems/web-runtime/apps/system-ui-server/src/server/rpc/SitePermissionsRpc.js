@@ -5,6 +5,7 @@
 // person's decision, made in the OS dialog.
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { SITE_PERMISSION_KINDS, createSitePermissionPrompter, decideSitePermission, sitePermissionStore, siteOrigin, timezoneLocation } from "../permissions/SitePermissions.js";
+import * as ask from "../helpers/settings-questions.js";
 
 const appId = z.string().min(1).max(160);
 const origin = z.string().min(1).max(2048);
@@ -26,14 +27,15 @@ export default class SitePermissionsRpc extends BaseRpc {
     return { ok: true, ...result };
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read", agent: false,
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read",
     description: "The site permissions remembered for web pages in app windows: app, site, what, allowed.",
+    intents: ["which web sites may use my camera or location"],
     schema: z.object({}).optional() })
   async list() {
     return { ok: true, entries: await sitePermissionStore.list() };
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", agent: false, check: "SitePermissionsRpc.list",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "local-write", asksPerson: { says: ask.forgetSite }, check: "SitePermissionsRpc.list",
     description: "Take back a remembered site permission (or all of one app's site); the site asks again next time.",
     schema: z.object({ appId, origin, kind: kind.optional() }) })
   async forget({ appId: id, origin: site, kind: what }) {
@@ -42,7 +44,7 @@ export default class SitePermissionsRpc extends BaseRpc {
     return { ok: true, removed: await sitePermissionStore.forget({ appId: id, origin: normalized, kind: what || null }) };
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read", agent: false,
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read",
     description: "The location given to web pages a person allowed to know it, when the system has no location service: the time zone's city (approximate).",
     schema: z.object({}).optional() })
   async location() {

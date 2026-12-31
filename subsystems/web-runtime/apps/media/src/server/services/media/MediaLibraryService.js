@@ -5,12 +5,15 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { mediaKindOf } from "../../../client/MediaFileTypes.js";
 
 // docs/usage.md S4: file names are arguments, never shell text.
 const execFileAsync = promisify(execFile);
 
-const AUDIO_EXTENSIONS = new Set([".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".webm"]);
-const VIDEO_EXTENSIONS = new Set([".mp4", ".mkv", ".webm", ".mov", ".avi", ".ogv"]);
+// Goes up when tags are read in another way, so that files already in the library are read again.
+const TAGS_VERSION = 1;
+/** One picture for all files with the same one. */
+const COVERS_DIR = "covers";
 // statfs types of FUSE (rclone, sshfs, cloud drives) and network file systems, as the file index
 // treats them (file-index/src/index.rs is_remote_fs): their files can vanish while a mount is away.
 const REMOTE_FS_TYPES = new Set([0x65735546, 0x6969, 0x517b, 0xff534d42, 0xfe534d42, 0x01021997, 0x0187]);
@@ -31,7 +34,8 @@ export class MediaLibraryService {
   constructor(appServer, db) {
     this.appServer = appServer;
     this.db = db;
-    this.isScanning = false;
+    this._scan = null;
+    this._scannedAt = 0;
     this.log = appServer?.log || Logger.getLogger("MediaLibraryService");
     this.pruneIntervalMs = PRUNE_INTERVAL_MS;
     this._pruning = null;
@@ -52,7 +56,7 @@ export class MediaLibraryService {
    */
   async pruneMissing() {
     const folders = [];
-    for (const row of (await this.db.all("SELECT path FROM media_folders")) || []) {
+    for (const row of (await this.db.all("SELECT path FROM media_folders WHERE removed = 0")) || []) {
       const real = await fs.realpath(row.path).catch(() => null);
       const stat = real ? await fs.stat(real).catch(() => null) : null;
       if (!stat?.isDirectory() || MOUNT_ROOTS.some((r) => `${real}/`.startsWith(r)) || await this.isRemoteFs(real)) continue;
@@ -119,13 +123,26 @@ export class MediaLibraryService {
     }
   }
 
-  async scanLibrary() {
-    if (this.isScanning) return { scanning: true, message: "Scan already in progress" };
-    this.isScanning = true;
+  async isEmpty() { return !(await this.db.get("SELECT 1 FROM media_items LIMIT 1")); }
 
+  /**
+   * Finds new, changed and deleted files. A second request during a scan gets that scan's answer.
+   * ifOlderThanSeconds: Media asks by itself when it opens and when its window is used again. It does nothing when the
+   * last scan is newer, and leaves out folders on a cloud or network drive that were read before.
+   */
+  scanLibrary({ ifOlderThanSeconds = 0 } = {}) {
+    if (this._scan) return this._scan;
+    if (ifOlderThanSeconds && performance.now() - this._scannedAt < ifOlderThanSeconds * 1000 && this._scannedAt) return Promise.resolve({ success: true, recent: true, added: 0, updated: 0, removed: 0 });
+    this._scan = this._scanFolders({ automatic: ifOlderThanSeconds > 0 }).finally(() => { this._scan = null; this._scannedAt = performance.now(); });
+    return this._scan;
+  }
+
+  async _scanFolders({ automatic }) {
+    const found = this._found = { added: 0, updated: 0 };
+    this._coversThere = new Map();
     try {
       await this.ensureDefaultFolders();
-      const folderRows = await this.db.all("SELECT * FROM media_folders") || [];
+      const folderRows = await this.db.all("SELECT * FROM media_folders WHERE removed = 0") || [];
 
       let totalIndexed = 0;
       const now = new Date().toISOString();
@@ -133,6 +150,7 @@ export class MediaLibraryService {
       for (const folder of folderRows) {
         const stat = await fs.stat(folder.path).catch(() => null);
         if (!stat || !stat.isDirectory()) continue;
+        if (automatic && folder.last_scanned_at && await this.isRemoteFs(folder.path)) continue;
 
         const count = await this._scanDirectoryRecursive(folder.path, folder.kind, now);
         totalIndexed += count;
@@ -145,12 +163,10 @@ export class MediaLibraryService {
 
       const removed = await this.pruneMissing();
       this._prunedAt = Date.now();
-      return { success: true, totalIndexed, removed };
+      return { success: true, totalIndexed, ...found, removed };
     } catch (err) {
       this.log.error?.(`[MediaLibraryService] Scan failed: ${err.message}`);
       throw err;
-    } finally {
-      this.isScanning = false;
     }
   }
 
@@ -166,15 +182,8 @@ export class MediaLibraryService {
           if (PACKAGE_DIR.test(entry.name)) continue;
           count += await this._scanDirectoryRecursive(fullPath, expectedKind, timestamp);
         } else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          const isAudio = AUDIO_EXTENSIONS.has(ext);
-          const isVideo = VIDEO_EXTENSIONS.has(ext);
-
-          if (isAudio || isVideo) {
-            const kind = isAudio ? "audio" : "video";
-            await this._indexFile(fullPath, kind, timestamp);
-            count++;
-          }
+          const kind = mediaKindOf(entry.name);
+          if ((kind === "audio" || kind === "video") && await this._indexFile(fullPath, kind, timestamp) !== false) count++;
         }
       }
     } catch (err) {
@@ -189,23 +198,32 @@ export class MediaLibraryService {
       const mtime = Math.floor(stat.mtimeMs);
 
       // Check if file is already indexed with same mtime and has artwork
-      const existing = await this.db.get("SELECT id, mtime, artwork_uri FROM media_items WHERE resource_path = ?", [filePath]);
-      if (existing && existing.mtime === mtime && (kind !== "video" || existing.artwork_uri)) {
+      const existing = await this.db.get("SELECT id, mtime, artwork_uri, kind, tags_version FROM media_items WHERE resource_path = ?", [filePath]);
+      if (existing && existing.mtime === mtime && existing.tags_version === TAGS_VERSION && (existing.kind !== "video" || existing.artwork_uri !== null) && await this._coverIsThere(existing.artwork_uri)) {
         await this.db.run("UPDATE media_items SET last_seen_at = ? WHERE id = ?", [timestamp, existing.id]);
         return;
       }
 
+      if (!existing && (await this.db.get("SELECT mtime FROM media_refused WHERE path = ?", [filePath]))?.mtime === mtime) return false;
+
       // Parse metadata
       const meta = await this._extractMetadata(filePath, kind);
+      if (meta.notMedia) {
+        // Remembered only when ffprobe said so: one that ran out of time on a slow disk is asked again.
+        if (meta.refused) await this.db.run("INSERT INTO media_refused (path, mtime) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime", [filePath, mtime]);
+        return false;
+      }
+      if (this._found) this._found[existing ? "updated" : "added"] += 1;
       const id = existing ? existing.id : `media_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
       await this.db.run(`
         INSERT INTO media_items (
           id, resource_path, kind, title, artist, album, album_artist, genre,
           duration, track_number, disc_number, year, file_size, mtime, artwork_uri,
-          added_at, updated_at, last_seen_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          added_at, updated_at, last_seen_at, tags_version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(resource_path) DO UPDATE SET
+          kind = excluded.kind,
           title = excluded.title,
           artist = excluded.artist,
           album = excluded.album,
@@ -219,11 +237,12 @@ export class MediaLibraryService {
           mtime = excluded.mtime,
           artwork_uri = excluded.artwork_uri,
           updated_at = excluded.updated_at,
-          last_seen_at = excluded.last_seen_at
+          last_seen_at = excluded.last_seen_at,
+          tags_version = excluded.tags_version
       `, [
         id,
         filePath,
-        kind,
+        meta.kind,
         meta.title || path.basename(filePath, path.extname(filePath)),
         meta.artist || "Unknown Artist",
         meta.album || "Unknown Album",
@@ -235,19 +254,66 @@ export class MediaLibraryService {
         meta.year || null,
         stat.size,
         mtime,
-        meta.artworkUri || null,
+        meta.artworkUri || (meta.noPicture ? "" : null), // "": none can be made, not tried again until the file changes
         timestamp,
         timestamp,
-        timestamp
+        timestamp,
+        TAGS_VERSION
       ]);
     } catch (err) {
       this.log.warn?.(`[MediaLibraryService] Failed to index ${filePath}: ${err.message}`);
     }
   }
 
-  async _extractMetadata(filePath, kind) {
+  /** What the library knows about one file, or null. */
+  async known(filePath, stat) {
+    const row = await this.db.get("SELECT * FROM media_items WHERE resource_path = ? AND mtime = ? AND tags_version = ?", [filePath, Math.floor(stat.mtimeMs), TAGS_VERSION]);
+    return row ? { kind: row.kind, title: row.title, artist: row.artist, album: row.album, duration: row.duration, artworkUri: row.artwork_uri } : null;
+  }
+
+  /** The same, read from the file itself; `cover` also looks for a song's picture, which takes longer. */
+  async describe(filePath, { cover = false } = {}) {
+    const kind = mediaKindOf(filePath);
+    if (kind !== "audio" && kind !== "video") return null;
+    return this._extractMetadata(filePath, kind, { pictures: cover && kind === "audio" });
+  }
+
+  /** The folder of pictures made from media files: in the cache tier (XDG_CACHE_HOME from the user-dirs resolver), not the home. */
+  _picturesDir(name) {
+    return path.join(process.env.XDG_CACHE_HOME || path.join(process.env.HOME || os.homedir(), ".cache"), "appmage", "thumbnails", name);
+  }
+
+  /** Whether a picture made from a file is still in the cache, which may be emptied. Asked once per scan and picture. */
+  async _coverIsThere(uri) {
+    const file = uri?.startsWith("/api/files/stream?path=") ? decodeURIComponent(uri.slice("/api/files/stream?path=".length)) : "";
+    if (!file.startsWith(this._picturesDir(""))) return true;
+    this._coversThere ||= new Map();
+    if (!this._coversThere.has(file)) this._coversThere.set(file, Boolean(await fs.stat(file).catch(() => null)));
+    return this._coversThere.get(file);
+  }
+
+  /** The picture inside an audio file, as a small JPEG, or null. */
+  async _embeddedCover(filePath, streamIndex) {
+    const dir = this._picturesDir(COVERS_DIR);
+    await fs.mkdir(dir, { recursive: true });
+    const made = path.join(dir, `.new_${crypto.randomUUID()}.jpg`);
+    try {
+      await execFileAsync("ffmpeg", ["-y", "-v", "error", "-i", `file:${filePath}`, "-map", `0:${Number(streamIndex)}`, "-frames:v", "1", "-update", "1", "-vf", "scale='min(512,iw)':-2", "-q:v", "3", made],
+        { env: childEnvironment(), timeout: 6000 });
+      const name = path.join(dir, `cover_${crypto.createHash("sha256").update(await fs.readFile(made)).digest("hex").slice(0, 32)}.jpg`);
+      await fs.rename(made, name);
+      return name;
+    } catch (err) {
+      this.log.warn?.(`[MediaLibraryService] embedded cover not read: ${err.message}`);
+      return null;
+    } finally { await fs.rm(made, { force: true }); }
+  }
+
+  async _extractMetadata(filePath, kind, { pictures = true } = {}) {
+    let embedded = null;
     const filename = path.basename(filePath, path.extname(filePath));
     const meta = {
+      kind,
       title: filename,
       artist: "Unknown Artist",
       album: "Unknown Album",
@@ -271,14 +337,24 @@ export class MediaLibraryService {
       const streamTags = (data.streams || []).find(stream => stream?.codec_type === "audio" && stream.tags)?.tags || {};
       const tags = { ...streamTags, ...(data.format?.tags || {}) };
 
-      meta.duration = parseFloat(data.format?.duration || 0);
+      const streams = data.streams || [];
+      const isPicture = (stream) => stream?.disposition?.attached_pic === 1;
+      const moving = streams.some((stream) => stream?.codec_type === "video" && !isPicture(stream));
+      const sound = streams.some((stream) => stream?.codec_type === "audio");
+      if (/\.ts$/iu.test(filePath) && !moving && !sound) meta.notMedia = meta.refused = true;
+      // A .webm or .mp4 with sound only is a song.
+      if (kind === "video" && sound && !moving) meta.kind = kind = "audio";
+      embedded = streams.find(isPicture)?.index ?? null;
+
+      meta.duration = parseFloat(data.format?.duration || 0) || 0;
 
       const titleTag = tags.title || tags.TITLE || tags.Title;
       const artistTag = tags.artist || tags.ARTIST || tags.Artist || tags.composer;
       const albumTag = tags.album || tags.ALBUM || tags.Album;
       const albumArtistTag = tags.album_artist || tags.ALBUM_ARTIST || tags["album artist"] || tags.ALBUMARTIST;
       const genreTag = tags.genre || tags.GENRE || tags.Genre;
-      const trackTag = tags.track || tags.TRACK || tags.tracknumber;
+      const trackTag = tags.track || tags.TRACK || tags.tracknumber || tags.TRACKNUMBER;
+      const discTag = tags.disc || tags.DISC || tags.discnumber || tags.DISCNUMBER;
       const dateTag = tags.date || tags.DATE || tags.year || tags.creation_time;
 
       if (titleTag) meta.title = String(titleTag).trim();
@@ -287,8 +363,10 @@ export class MediaLibraryService {
       if (albumArtistTag) meta.albumArtist = String(albumArtistTag).trim();
       if (genreTag) meta.genre = String(genreTag).trim();
       if (trackTag) meta.trackNumber = parseInt(String(trackTag).split("/")[0], 10) || null;
+      if (discTag) meta.discNumber = parseInt(String(discTag).split("/")[0], 10) || null;
       if (dateTag) meta.year = parseInt(String(dateTag).slice(0, 4), 10) || null;
-    } catch {
+    } catch (error) {
+      if (/\.ts$/iu.test(filePath)) { meta.notMedia = true; meta.refused = typeof error?.code === "number"; }
       // Fallback: heuristic parsing from "Artist - Title" or "01 - Artist - Title" filename
       if (filename.includes(" - ")) {
         const parts = filename.split(" - ").map(p => p.trim());
@@ -310,21 +388,22 @@ export class MediaLibraryService {
       }
     }
 
+    if (meta.notMedia || !pictures) return meta;
     if (kind === "video") {
       try {
-        const homeDir = process.env.HOME || os.homedir();
-        // The cache tier (XDG_CACHE_HOME from the user-dirs resolver), not the home.
-        const thumbDir = path.join(process.env.XDG_CACHE_HOME || path.join(homeDir, ".cache"), "appmage", "thumbnails", "media");
+        const thumbDir = this._picturesDir("media");
         await fs.mkdir(thumbDir, { recursive: true });
         const hash = crypto.createHash("sha256").update(filePath).digest("hex").slice(0, 16);
         const thumbPath = path.join(thumbDir, `thumb_${hash}.jpg`);
         const exists = await fs.stat(thumbPath).catch(() => null);
         if (!exists) {
           const seekPos = Math.min(2, Math.max(0.5, (meta.duration || 10) * 0.1));
+          meta.noPicture = true; // ffmpeg also ends well without a picture (a film shorter than the place it looks at)
           await execFileAsync(
             "ffmpeg", ["-y", "-ss", String(seekPos), "-i", `file:${filePath}`, "-frames:v", "1", "-update", "1", "-q:v", "3", "-s", "480x270", thumbPath],
             { env: childEnvironment(), timeout: 6000 }
           ).catch((err) => {
+            if (err.code === "ENOENT") meta.noPicture = false; // no ffmpeg says nothing about the file
             this.log.warn?.(`[MediaLibraryService] ffmpeg thumbnail failed: ${err.message}`);
           });
         }
@@ -344,6 +423,8 @@ export class MediaLibraryService {
             break;
           }
         }
+        const cover = !meta.artworkUri && embedded !== null ? await this._embeddedCover(filePath, embedded) : null;
+        if (cover) meta.artworkUri = `/api/files/stream?path=${encodeURIComponent(cover)}`;
       } catch {}
     }
 
@@ -374,12 +455,15 @@ export class MediaLibraryService {
     }
 
     let sortCol = "title COLLATE NOCASE ASC";
-    if (sort === "artist") sortCol = "artist COLLATE NOCASE ASC, album COLLATE NOCASE ASC, track_number ASC";
-    else if (sort === "album") sortCol = "album COLLATE NOCASE ASC, track_number ASC";
+    // As on the record: disc, track, then what has no number by its title.
+    const inAlbum = "album COLLATE NOCASE ASC, album, album_artist, COALESCE(disc_number, 1) ASC, track_number IS NULL, track_number ASC, title COLLATE NOCASE ASC";
+    if (sort === "artist") sortCol = `artist COLLATE NOCASE ASC, ${inAlbum}`;
+    else if (sort === "album") sortCol = inAlbum;
     else if (sort === "recent") sortCol = "added_at DESC";
     else if (sort === "duration") sortCol = "duration DESC";
 
-    sql += ` ORDER BY ${sortCol} LIMIT ? OFFSET ?`;
+    // A last, unique key: without it two pages may repeat one song and leave out another.
+    sql += ` ORDER BY ${sortCol}, id LIMIT ? OFFSET ?`;
     params.push(limit, offset);
 
     return (await this.db.all(sql, params)) || [];
@@ -397,7 +481,7 @@ export class MediaLibraryService {
       sql += " AND (album LIKE ? OR artist LIKE ?)";
       params.push(`%${search}%`, `%${search}%`);
     }
-    sql += " GROUP BY album, album_artist ORDER BY album COLLATE NOCASE ASC LIMIT ? OFFSET ?";
+    sql += " GROUP BY album, album_artist ORDER BY album COLLATE NOCASE ASC, album, album_artist LIMIT ? OFFSET ?";
     params.push(limit, offset);
     return (await this.db.all(sql, params)) || [];
   }
@@ -414,7 +498,7 @@ export class MediaLibraryService {
       sql += " AND (artist LIKE ? OR album_artist LIKE ?)";
       params.push(`%${search}%`, `%${search}%`);
     }
-    sql += " GROUP BY name ORDER BY name COLLATE NOCASE ASC LIMIT ? OFFSET ?";
+    sql += " GROUP BY name ORDER BY name COLLATE NOCASE ASC, name LIMIT ? OFFSET ?";
     params.push(limit, offset);
     return (await this.db.all(sql, params)) || [];
   }
@@ -438,7 +522,7 @@ export class MediaLibraryService {
       sql += " AND title LIKE ?";
       params.push(`%${search}%`);
     }
-    sql += " ORDER BY added_at DESC LIMIT ? OFFSET ?";
+    sql += " ORDER BY added_at DESC, id LIMIT ? OFFSET ?";
     params.push(limit, offset);
     return (await this.db.all(sql, params)) || [];
   }
@@ -450,12 +534,30 @@ export class MediaLibraryService {
     await this.db.run(`
       INSERT INTO media_folders (path, kind, last_scanned_at, item_count)
       VALUES (?, ?, NULL, 0)
-      ON CONFLICT(path) DO UPDATE SET kind = excluded.kind
-    `, [folderPath, kind]);
+      ON CONFLICT(path) DO UPDATE SET kind = excluded.kind, removed = 0
+    `, [path.resolve(folderPath), kind]);
     return true;
   }
 
+  /** Takes a folder out of the library, never from the disk. What another library folder holds too stays. */
+  async removeLibraryFolder(folderPath) {
+    const folder = path.resolve(String(folderPath || ""));
+    const row = await this.db.get("SELECT path FROM media_folders WHERE path = ? AND removed = 0", [folder]);
+    if (!row) throw Object.assign(new Error("This folder is not in the library."), { code: "NOT_FOUND" });
+    await this._scan?.catch(() => {}); // it would put entries back
+    await this.db.run("UPDATE media_folders SET removed = 1, last_scanned_at = NULL, item_count = 0 WHERE path = ?", [folder]);
+    const inside = (file, root) => file.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`);
+    const others = (await this.getLibraryFolders()).map((other) => other.path);
+    let removed = 0;
+    for (const item of (await this.db.all("SELECT id, resource_path FROM media_items")) || []) {
+      if (!inside(item.resource_path, folder) || others.some((other) => inside(item.resource_path, other))) continue;
+      await this.db.run("DELETE FROM media_items WHERE id = ?", [item.id]);
+      removed += 1;
+    }
+    return { success: true, removed };
+  }
+
   async getLibraryFolders() {
-    return (await this.db.all("SELECT * FROM media_folders ORDER BY path ASC")) || [];
+    return (await this.db.all("SELECT path, kind, last_scanned_at, item_count FROM media_folders WHERE removed = 0 ORDER BY path ASC")) || [];
   }
 }

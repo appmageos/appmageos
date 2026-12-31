@@ -1,0 +1,2746 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Settings",
+  "part": "A",
+  "reviewedSources": [
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AppMageAccountPanel.js",
+      "digest": "sha256:b81a03a02914fb3d8fecacf73a51b8b9e05c9e48e6064ce43ee4e674664f33c7"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AppMageAccountCard.js",
+      "digest": "sha256:024d105f2745470beabc0dd48229a86ff36b6f7044fbe01da861045fdaf514a8"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/machineAccountAdmin.js",
+      "digest": "sha256:1846c3b4ce16551f950b87580032f887f19f16f65a76b7f2499e494239ef338b"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/StorePublisherNameCard.js",
+      "digest": "sha256:2000604a06bea84ff1d6682653d2f63d1c7774f15a0006179b2cd93b46b7d10b"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AccountSyncCard.js",
+      "digest": "sha256:9acb5741d3609b3636f5cc496eaf2a867764055c1d885a65b9b3e60ab21fd499"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AccountSyncChoices.js",
+      "digest": "sha256:faf0bd1ff0437a37a5d26ec01a3f8ef9621a771aaacc31bc413106001b6e0f02"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/NetworkCard.js",
+      "digest": "sha256:4ea36197ca8b1f9485aa2ade8664050d247e3f3ccefd4910e1b4ce31278a7dac"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/MeshPanel.js",
+      "digest": "sha256:783b38f6f78d7ab531f22b39716c484444a320185afe5bdc48fe1f4f2ffb10a2"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/ServerAddressCard.js",
+      "digest": "sha256:0a7487ed3700f304a5f31c085d0b7a7e35ca900b1a3fa5841880c9ef34d8971f"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/UpdatesPanel.js",
+      "digest": "sha256:105b10be67cdf92f63d0e0a21f46710c053e53f13cb5216b7d8981e21b22314b"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/PrintersPanel.js",
+      "digest": "sha256:fcf9523a1aebb881c13ae4f3a504c177645075cbdacbc004bcf2fd4e907959e2"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/OnlineAccountsPanel.js",
+      "digest": "sha256:53760195b6cc5a5135a0d31695a25c904664d8c98b8e81dba334d6da3867da2f"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/ConnectedDevicesPanel.js",
+      "digest": "sha256:3c22318a4489b9d89804be912bf29e20b9151b62c2069235d166ebcde5dcf73a"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/PhoneSettingsPanel.js",
+      "digest": "sha256:ccdf49575e316c6844c3f26d2bf3a4b59b29c1afcc3ca50c3a8268c72a6dbc9b"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/WifiPanel.js",
+      "digest": "sha256:d1374c6cd5ce1a88b191780a51e2a8584b3e41807c7c2764c69421e837528050"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/NetworkPanel.js",
+      "digest": "sha256:0a8b87e54f93ebfde7324ce66f2732b3c54501f0388ba04bff374e2e1f7fea51"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/BluetoothPanel.js",
+      "digest": "sha256:a58669bfa9560b4621ee748c2a55c55824a5bf8e32aed3a816b53e80ce0e1414"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/CloudDrivesPanel.js",
+      "digest": "sha256:95d776aea36bec8003861e3c67b0c8d77b873f570fe397ccb7ba585b641ca637"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/SyncPanel.js",
+      "digest": "sha256:c29fbef243de44fea01b164eaf4a2a3363830f5476231e8e9f0531ac3b9c4013"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/BackupPanel.js",
+      "digest": "sha256:b002e5d5f5739a7449ee1f5516aa1b5b625e9ef6ad3fe7add0e44e4b66570c4d"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/StorageDataUi.js",
+      "digest": "sha256:cbacaab61f4f7a5e57f38c7cac193a387201c13e1b41c5695630f17e4eb8fa83"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/problemWords.js",
+      "digest": "sha256:62177b786df51d5ff8679e8b6d7643856a99d9988b970b6f5b7a72bcb185f70b"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/storageWords.js",
+      "digest": "sha256:0e3605206a9dccffac1da178cd0387cff7795692bcfa4b586cd02babcc706473"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "appmage-account-status",
+      "page": "appmage-account",
+      "summary": "See whether this computer is signed in, to which account, and whose computer it is.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-status.json"
+    },
+    {
+      "id": "appmage-account-sign-in",
+      "page": "appmage-account",
+      "summary": "Start signing in to an AppMage account; the person signs in in the browser.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.signIn",
+        "input": {
+          "join": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sign-in.json"
+    },
+    {
+      "id": "appmage-account-sign-in-other-device",
+      "page": "appmage-account",
+      "summary": "Show a code to sign in on another device.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.signInOnAnotherDevice",
+        "input": {
+          "join": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sign-in-other-device.json"
+    },
+    {
+      "id": "appmage-account-sign-in-other-device-cancel",
+      "page": "appmage-account",
+      "summary": "Give up signing in on another device.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.cancelDeviceSignIn"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sign-in-other-device-cancel.json"
+    },
+    {
+      "id": "appmage-account-sign-back-in",
+      "page": "appmage-account",
+      "summary": "Sign back in to the account of the live session after installing.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.signBackIn"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sign-back-in.json"
+    },
+    {
+      "id": "appmage-account-dismiss-sign-back-in",
+      "page": "appmage-account",
+      "summary": "Put away the offer to sign back in.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.dismissSignBackIn"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-dismiss-sign-back-in.json"
+    },
+    {
+      "id": "appmage-account-use-login",
+      "page": "appmage-account",
+      "summary": "Choose which signed-in login this computer uses.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.useLogin",
+        "input": {
+          "loginId": "aaaaaaaaaaaaaaaa"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-use-login.json"
+    },
+    {
+      "id": "appmage-account-sign-in-methods",
+      "page": "appmage-account",
+      "summary": "Open the page where sign-in methods are managed.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.openSignInMethods"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sign-in-methods.json"
+    },
+    {
+      "id": "appmage-account-sign-out",
+      "page": "appmage-account",
+      "summary": "Sign a login out of this computer.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.signOut",
+        "input": {
+          "loginId": "aaaaaaaaaaaaaaaa"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sign-out.json"
+    },
+    {
+      "id": "appmage-account-leave",
+      "page": "appmage-account",
+      "summary": "Take this computer out of its account.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.releaseMachine"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.accountState"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-leave.json"
+    },
+    {
+      "id": "appmage-account-remote-access",
+      "page": "appmage-account",
+      "summary": "Turn a member's remote access to this computer on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.setRemoteLogin",
+        "input": {
+          "id": "member:someone",
+          "enabled": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-remote-access.json"
+    },
+    {
+      "id": "appmage-account-remote-access-user",
+      "page": "appmage-account",
+      "summary": "Choose which user of this computer a member signs in as.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.setRemoteLoginUser",
+        "input": {
+          "id": "member:someone",
+          "osUser": "someone"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppMageAccountRpc.status"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-remote-access-user.json"
+    },
+    {
+      "id": "appmage-account-store-name",
+      "page": "appmage-account",
+      "summary": "Set the name shown as publisher in the Store.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppStoreRpc.setPublisherName",
+        "input": {
+          "displayName": "My name"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppStoreRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/store-publisher-name-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-store-name.json"
+    },
+    {
+      "id": "appmage-account-sync-turn-on-off",
+      "page": "appmage-account",
+      "summary": "Turn syncing between the person's computers on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.set",
+        "input": {
+          "on": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-turn-on-off.json"
+    },
+    {
+      "id": "appmage-account-sync-choose-kinds",
+      "page": "appmage-account",
+      "summary": "Choose what syncs, for example bookmarks.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.set",
+        "input": {
+          "kinds": {
+            "bookmarks": false
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-choose-kinds.json"
+    },
+    {
+      "id": "appmage-account-sync-choose-settings",
+      "page": "appmage-account",
+      "summary": "Choose which groups of settings sync.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.set",
+        "input": {
+          "categories": {
+            "look": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-choose-settings.json"
+    },
+    {
+      "id": "appmage-account-sync-choose-automatic",
+      "page": "appmage-account",
+      "summary": "Choose what is taken over from other computers by itself.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.set",
+        "input": {
+          "auto": {
+            "apps": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-choose-automatic.json"
+    },
+    {
+      "id": "appmage-account-sync-now",
+      "page": "appmage-account",
+      "summary": "Sync now.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.syncNow"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-pages-honest.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-now.json"
+    },
+    {
+      "id": "appmage-account-sync-install-apps",
+      "page": "appmage-account",
+      "summary": "Install the apps that the person's other computers have.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.installSyncedApps"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-install-apps.json"
+    },
+    {
+      "id": "appmage-account-sync-list-computers",
+      "page": "appmage-account",
+      "summary": "See which computers sync.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.computers"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-sync-choices.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-list-computers.json"
+    },
+    {
+      "id": "mesh-status",
+      "page": "mesh",
+      "summary": "See whether the mesh is on and which computers are in it.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "MeshRpc.peers"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "MeshRpc.status"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/mesh-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/mesh-status.json"
+    },
+    {
+      "id": "mesh-turn-on-off",
+      "page": "mesh",
+      "summary": "Turn the mesh on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "MeshRpc.setEnabled",
+        "input": {
+          "enabled": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "MeshRpc.status"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/mesh-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/mesh-turn-on-off.json"
+    },
+    {
+      "id": "mesh-leave",
+      "page": "mesh",
+      "summary": "Leave the mesh; the keys of this computer are wiped.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "MeshRpc.leave"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "MeshRpc.status"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/mesh-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/mesh-leave.json"
+    },
+    {
+      "id": "mesh-retry-connection",
+      "page": "mesh",
+      "summary": "Connect to the portal again.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SupernetRpc.retryConnection"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SupernetRpc.getStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/mesh-retry-connection.json"
+    },
+    {
+      "id": "appmage-account-server-address",
+      "page": "appmage-account",
+      "summary": "See which AppMage server this computer uses and whether it is connected.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SupernetRpc.getStatus"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SupernetRpc.getStatus"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/server-address-card.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-server-address.json"
+    },
+    {
+      "id": "updates-check",
+      "page": "updates",
+      "summary": "Look for a newer version.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.checkNow"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getStatus"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/updates-panel-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/updates-check.json"
+    },
+    {
+      "id": "updates-history",
+      "page": "updates",
+      "summary": "See earlier updates and how they ended.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getHistory"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getHistory"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/updates-failure-words.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/updates-history.json"
+    },
+    {
+      "id": "updates-download",
+      "page": "updates",
+      "summary": "Download an update and prepare it.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.startUpdate"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getStatus"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/updates-panel-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/updates-download.json"
+    },
+    {
+      "id": "updates-cancel",
+      "page": "updates",
+      "summary": "Cancel an update that is being prepared.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.cancelUpdate"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getStatus"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/updates-panel-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/updates-cancel.json"
+    },
+    {
+      "id": "updates-restart",
+      "page": "updates",
+      "summary": "Restart to finish an update.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.applyNow"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getStatus"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/updates-panel-changes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/updates-restart.json"
+    },
+    {
+      "id": "updates-prefer-check",
+      "page": "updates",
+      "summary": "Look for updates automatically.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.setPreferences",
+        "input": {
+          "checkAutomatically": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getPreferences"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/updates-panel-lock.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/updates-prefer-check.json"
+    },
+    {
+      "id": "updates-prefer-notify",
+      "page": "updates",
+      "summary": "Tell about new updates.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.setPreferences",
+        "input": {
+          "notifyAvailable": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getPreferences"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/updates-panel-lock.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/updates-prefer-notify.json"
+    },
+    {
+      "id": "updates-prefer-download",
+      "page": "updates",
+      "summary": "Download updates automatically.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.setPreferences",
+        "input": {
+          "downloadAutomatically": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getPreferences"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/updates-panel-lock.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/updates-prefer-download.json"
+    },
+    {
+      "id": "updates-prefer-metered",
+      "page": "updates",
+      "summary": "Allow downloads on a metered connection.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.setPreferences",
+        "input": {
+          "downloadOverMetered": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "UpdateRpc.getPreferences"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/updates-panel-lock.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/updates-prefer-metered.json"
+    },
+    {
+      "id": "printers-list",
+      "page": "printers",
+      "summary": "See the printers of this computer.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getPrinters"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getPrinters"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/printers-panel-silent-print-system.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/printers-list.json"
+    },
+    {
+      "id": "printers-find",
+      "page": "printers",
+      "summary": "Search the network and USB for printers.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.discoverPrinters"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getPrinters"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/printers-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/printers-find.json"
+    },
+    {
+      "id": "printers-add",
+      "page": "printers",
+      "summary": "Add a printer.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.addPrinter",
+        "input": {
+          "name": "Test-Printer",
+          "uri": "ipp://192.0.2.10/ipp/print"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getPrinters"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/printers-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/printers-add.json"
+    },
+    {
+      "id": "printers-default",
+      "page": "printers",
+      "summary": "Choose the printer that is used by default.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setDefaultPrinter",
+        "input": {
+          "name": "Test-Printer"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getPrinters"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/printers-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/printers-default.json"
+    },
+    {
+      "id": "printers-test-page",
+      "page": "printers",
+      "summary": "Print a test page.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.printTestPage",
+        "input": {
+          "name": "Test-Printer"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getPrinters"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/printers-panel-silent-print-system.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/printers-test-page.json"
+    },
+    {
+      "id": "printers-remove",
+      "page": "printers",
+      "summary": "Remove a printer.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.removePrinter",
+        "input": {
+          "name": "Test-Printer"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getPrinters"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/printers-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/printers-remove.json"
+    },
+    {
+      "id": "online-accounts-list",
+      "page": "online-accounts",
+      "summary": "See the connected accounts and their state.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-list.json"
+    },
+    {
+      "id": "online-accounts-add",
+      "page": "online-accounts",
+      "summary": "Add an account with its server and sign-in details.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.addAccount",
+        "input": {
+          "providerId": "imap-smtp",
+          "label": "Test"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-add.json"
+    },
+    {
+      "id": "online-accounts-sign-in-browser",
+      "page": "online-accounts",
+      "summary": "Start signing in to a provider in the browser; the person signs in there.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.startOAuthFlow",
+        "input": {
+          "providerId": "google"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-sign-in-browser.json"
+    },
+    {
+      "id": "online-accounts-sign-in-cancel",
+      "page": "online-accounts",
+      "summary": "Cancel a sign-in in the browser.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.cancelOAuthFlow",
+        "input": {
+          "state": "s"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-sign-in-cancel.json"
+    },
+    {
+      "id": "online-accounts-sign-in-tool",
+      "page": "online-accounts",
+      "summary": "Start signing in with a provider's command-line tool.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.startCliOnboarding",
+        "input": {
+          "providerId": "claude-code"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.checkCliOnboarding"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-sign-in-tool.json"
+    },
+    {
+      "id": "online-accounts-sign-in-tool-cancel",
+      "page": "online-accounts",
+      "summary": "Cancel a sign-in with a command-line tool.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.cancelCliOnboarding",
+        "input": {
+          "onboardingId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-sign-in-tool-cancel.json"
+    },
+    {
+      "id": "online-accounts-install-tool",
+      "page": "online-accounts",
+      "summary": "Install the command-line tool that an account needs.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppCenterRpc.install",
+        "input": {
+          "provider": "cli",
+          "appId": "claude-code"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.checkCliAppStatus"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-install-tool.json"
+    },
+    {
+      "id": "online-accounts-pair-whatsapp",
+      "page": "online-accounts",
+      "summary": "Show the code that pairs WhatsApp; the person scans it.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.startWhatsAppPairing"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-pair-whatsapp.json"
+    },
+    {
+      "id": "online-accounts-pause",
+      "page": "online-accounts",
+      "summary": "Pause an account.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.pauseAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-pause.json"
+    },
+    {
+      "id": "online-accounts-resume",
+      "page": "online-accounts",
+      "summary": "Resume a paused account.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.resumeAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-resume.json"
+    },
+    {
+      "id": "online-accounts-sync-now",
+      "page": "online-accounts",
+      "summary": "Sync an account now.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.syncNow",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-sync-now.json"
+    },
+    {
+      "id": "online-accounts-change",
+      "page": "online-accounts",
+      "summary": "Change an account's name, its services, or whether it is paused.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.updateAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001",
+          "label": "Work"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-change.json"
+    },
+    {
+      "id": "online-accounts-test",
+      "page": "online-accounts",
+      "summary": "Test the connection of an account.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.testConnection",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-test.json"
+    },
+    {
+      "id": "online-accounts-test-phone-line",
+      "page": "online-accounts",
+      "summary": "Test the connection of a phone line.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "VoipRpc.testAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "VoipRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-test-phone-line.json"
+    },
+    {
+      "id": "online-accounts-remove",
+      "page": "online-accounts",
+      "summary": "Remove an account from this computer.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.removeAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-remove.json"
+    },
+    {
+      "id": "online-accounts-network-sign-in",
+      "page": "online-accounts",
+      "summary": "Open the sign-in page of a network such as a hotel's.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "PlatformRpc.openNetworkSignIn"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.listWindows"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-network-sign-in.json"
+    },
+    {
+      "id": "connected-devices-list",
+      "page": "connected-devices",
+      "summary": "See the paired devices and what each may do.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.list"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.list"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/connected-devices-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/connected-devices-list.json"
+    },
+    {
+      "id": "connected-devices-rename",
+      "page": "connected-devices",
+      "summary": "Rename a paired device.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.rename",
+        "input": {
+          "deviceId": "dev_aaaaaaaaaaaaaaaaaaaaaa",
+          "name": "Phone"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.list"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/account-pages-honest.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/connected-devices-rename.json"
+    },
+    {
+      "id": "connected-devices-forget",
+      "page": "connected-devices",
+      "summary": "Forget a paired device; it is refused at once.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.revoke",
+        "input": {
+          "deviceId": "dev_aaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.list"
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/connected-devices-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/connected-devices-forget.json"
+    },
+    {
+      "id": "phone-default-line",
+      "page": "phone",
+      "summary": "Choose the line that calls go out on.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.setDefault",
+        "input": {
+          "service": "voip",
+          "accountId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.getDefaults"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/phone-default-line.json"
+    },
+    {
+      "id": "phone-caller-id",
+      "page": "phone",
+      "summary": "Set the number and name that others see.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.updateAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001",
+          "config": {
+            "callerIdNumber": "+12125551234",
+            "callerIdDisplayName": "Me"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/phone-caller-id.json"
+    },
+    {
+      "id": "phone-voicemail",
+      "page": "phone",
+      "summary": "Turn voicemail on and set its number.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.updateAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001",
+          "config": {
+            "voicemailEnabled": true,
+            "voicemailTarget": "*97"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/phone-voicemail.json"
+    },
+    {
+      "id": "phone-ring-time",
+      "page": "phone",
+      "summary": "Set how long the phone rings.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.updateAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001",
+          "config": {
+            "ringTimeoutSeconds": 45
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/phone-ring-time.json"
+    },
+    {
+      "id": "phone-ringtone",
+      "page": "phone",
+      "summary": "Choose the ringtone.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.updateAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001",
+          "config": {
+            "ringtone": "classic"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/phone-ringtone.json"
+    },
+    {
+      "id": "phone-call-waiting",
+      "page": "phone",
+      "summary": "Turn call waiting on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.updateAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001",
+          "config": {
+            "callWaiting": false
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/phone-call-waiting.json"
+    },
+    {
+      "id": "phone-assistant-instructions",
+      "page": "phone",
+      "summary": "Say what the Assistant does when it answers a call.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.updateAccount",
+        "input": {
+          "accountId": "00000000-0000-4000-8000-000000000001",
+          "config": {
+            "agentIncomingInstructions": "Take a message."
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.listAccounts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/phone-assistant-instructions.json"
+    },
+    {
+      "id": "wifi-list",
+      "page": "wifi",
+      "summary": "See the networks nearby and the one in use.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.scanWifiNetworks"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getWifiStatus"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/wifi-panel-live.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/wifi-list.json"
+    },
+    {
+      "id": "wifi-turn-on-off",
+      "page": "wifi",
+      "summary": "Turn Wi-Fi on or off.",
+      "execution": {
+        "kind": "semantic-control",
+        "reference": "wifi.enabled",
+        "input": true
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getWifiStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/wifi-turn-on-off.json"
+    },
+    {
+      "id": "wifi-join",
+      "page": "wifi",
+      "summary": "Join a network.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.connectWifi",
+        "input": {
+          "ssid": "Test"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getWifiStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/wifi-join.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/wifi-join.json"
+    },
+    {
+      "id": "wifi-join-hidden",
+      "page": "wifi",
+      "summary": "Join a hidden network.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.connectHiddenWifi",
+        "input": {
+          "ssid": "Test",
+          "password": ""
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getWifiStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/wifi-join.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/wifi-join-hidden.json"
+    },
+    {
+      "id": "wifi-disconnect",
+      "page": "wifi",
+      "summary": "Disconnect from the network.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.disconnectWifi"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getWifiStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/wifi-disconnect.json"
+    },
+    {
+      "id": "wifi-automatic",
+      "page": "wifi",
+      "summary": "Join a saved network by itself, or not.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setWifiAutoConnect",
+        "input": {
+          "ssid": "Test",
+          "enabled": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getKnownWifiNetworks"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-pages-honest.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/wifi-automatic.json"
+    },
+    {
+      "id": "wifi-forget",
+      "page": "wifi",
+      "summary": "Forget a saved network.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.forgetWifiNetwork",
+        "input": {
+          "ssid": "Test"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getKnownWifiNetworks"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/wifi-forget.json"
+    },
+    {
+      "id": "network-list",
+      "page": "network",
+      "summary": "See the wired adapters, their state and address.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getNetworkInterfaces"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getNetworkInterfaces"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-pages-honest.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/network-list.json"
+    },
+    {
+      "id": "bluetooth-turn-on-off",
+      "page": "bluetooth",
+      "summary": "Turn Bluetooth on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setBluetoothPower",
+        "input": {
+          "enabled": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getBluetoothStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/bluetooth-turn-on-off.json"
+    },
+    {
+      "id": "bluetooth-search",
+      "page": "bluetooth",
+      "summary": "Search for devices.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.startBluetoothDiscovery"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getBluetoothDevices"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-pages-honest.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/bluetooth-search.json"
+    },
+    {
+      "id": "bluetooth-search-stop",
+      "page": "bluetooth",
+      "summary": "End the search for devices.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.stopBluetoothDiscovery"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getBluetoothStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/bluetooth-search-stop.json"
+    },
+    {
+      "id": "bluetooth-pair",
+      "page": "bluetooth",
+      "summary": "Pair a device.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.pairBluetoothDevice",
+        "input": {
+          "address": "00:00:5E:00:53:01"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getBluetoothDevices"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/bluetooth-pair.json"
+    },
+    {
+      "id": "bluetooth-connect",
+      "page": "bluetooth",
+      "summary": "Connect a paired device.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.connectBluetoothDevice",
+        "input": {
+          "address": "00:00:5E:00:53:01"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getBluetoothDevices"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/bluetooth-connect.json"
+    },
+    {
+      "id": "bluetooth-disconnect",
+      "page": "bluetooth",
+      "summary": "Disconnect a device.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.disconnectBluetoothDevice",
+        "input": {
+          "address": "00:00:5E:00:53:01"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getBluetoothDevices"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/bluetooth-disconnect.json"
+    },
+    {
+      "id": "bluetooth-forget",
+      "page": "bluetooth",
+      "summary": "Forget a paired device.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.removeBluetoothDevice",
+        "input": {
+          "address": "00:00:5E:00:53:01"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getBluetoothDevices"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/bluetooth-forget.json"
+    },
+    {
+      "id": "cloud-drives-list",
+      "page": "cloud-drives",
+      "summary": "See the cloud drives and whether files wait to be uploaded.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listDrives"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listDrives"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/storage-pages-words.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/cloud-drives-list.json"
+    },
+    {
+      "id": "cloud-drives-create",
+      "page": "cloud-drives",
+      "summary": "Make a cloud drive from a storage account.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.createDrive",
+        "input": {
+          "label": "Test",
+          "accountId": "00000000-0000-4000-8000-000000000001",
+          "assignmentMode": "selected",
+          "assignedUids": [
+            1000
+          ],
+          "cacheMode": "writes",
+          "enabled": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listDrives"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/cloud-drives-create.json"
+    },
+    {
+      "id": "cloud-drives-turn-on-off",
+      "page": "cloud-drives",
+      "summary": "Turn a cloud drive on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.setDriveEnabled",
+        "input": {
+          "driveId": "00000000-0000-4000-8000-000000000001",
+          "enabled": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listDrives"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/cloud-drives-turn-on-off.json"
+    },
+    {
+      "id": "cloud-drives-refresh",
+      "page": "cloud-drives",
+      "summary": "Refresh a cloud drive.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.refreshDrive",
+        "input": {
+          "driveId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listDrives"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/cloud-drives-refresh.json"
+    },
+    {
+      "id": "cloud-drives-access",
+      "page": "cloud-drives",
+      "summary": "Choose who may use a cloud drive.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.setDriveAssignments",
+        "input": {
+          "driveId": "00000000-0000-4000-8000-000000000001",
+          "assignmentMode": "selected",
+          "assignedUids": [
+            1000
+          ]
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listDrives"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/cloud-drives-access.json"
+    },
+    {
+      "id": "cloud-drives-open",
+      "page": "cloud-drives",
+      "summary": "Open a cloud drive in Files.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopAppRegistryRpc.launchApp",
+        "input": {
+          "id": "org.appmage.Files",
+          "filePath": "/home/me/Cloud/Test"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.listWindows"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/cloud-drives-open.json"
+    },
+    {
+      "id": "cloud-drives-remove",
+      "page": "cloud-drives",
+      "summary": "Remove a cloud drive whose files are all uploaded.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.removeDrive",
+        "input": {
+          "driveId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listDrives"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/cloud-drives-remove.json"
+    },
+    {
+      "id": "sync-list",
+      "page": "sync",
+      "summary": "See the synced folders and their state.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listSyncPolicies"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listSyncPolicies"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sync-list.json"
+    },
+    {
+      "id": "sync-create",
+      "page": "sync",
+      "summary": "Sync folders with a storage account.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.createSyncPolicies",
+        "input": {
+          "policies": [
+            {
+              "label": "Test",
+              "accountId": "00000000-0000-4000-8000-000000000001",
+              "mode": "two-way",
+              "sourceKind": "user-home",
+              "assignedUid": 1000,
+              "relativePath": "Sync",
+              "remotePrefix": "sync/users/1000/Sync",
+              "deleteLimit": 100,
+              "ignoreRules": [],
+              "enabled": true
+            }
+          ]
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listSyncPolicies"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sync-create.json"
+    },
+    {
+      "id": "sync-now",
+      "page": "sync",
+      "summary": "Sync a folder now.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.runSyncPolicy",
+        "input": {
+          "policyId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listSyncPolicies"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sync-now.json"
+    },
+    {
+      "id": "sync-turn-on-off",
+      "page": "sync",
+      "summary": "Turn syncing of a folder on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.setSyncPolicyEnabled",
+        "input": {
+          "policyId": "00000000-0000-4000-8000-000000000001",
+          "enabled": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listSyncPolicies"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sync-turn-on-off.json"
+    },
+    {
+      "id": "sync-repair",
+      "page": "sync",
+      "summary": "Compare both sides afresh when syncing stopped.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.initializeSyncPolicy",
+        "input": {
+          "policyId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listSyncPolicies"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sync-repair.json"
+    },
+    {
+      "id": "sync-remove",
+      "page": "sync",
+      "summary": "Stop syncing a folder; the files stay on both sides.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.removeSyncPolicy",
+        "input": {
+          "policyId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listSyncPolicies"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sync-remove.json"
+    },
+    {
+      "id": "backup-list",
+      "page": "backup",
+      "summary": "See the backup plans, their last run and their backups.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-list.json"
+    },
+    {
+      "id": "backup-create",
+      "page": "backup",
+      "summary": "Make a backup plan.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.createBackup",
+        "input": {
+          "label": "Test",
+          "accountId": "00000000-0000-4000-8000-000000000001",
+          "sources": [
+            {
+              "classId": "user-home",
+              "assignedUid": 1000
+            }
+          ],
+          "schedule": "manual",
+          "retention": "standard",
+          "ignoreRules": [],
+          "enabled": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-create.json"
+    },
+    {
+      "id": "backup-prepare",
+      "page": "backup",
+      "summary": "Prepare a new plan's storage.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.initializeBackup",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-prepare.json"
+    },
+    {
+      "id": "backup-run",
+      "page": "backup",
+      "summary": "Back up now.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.runBackup",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-run.json"
+    },
+    {
+      "id": "backup-turn-on-off",
+      "page": "backup",
+      "summary": "Turn a plan's schedule on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.setBackupEnabled",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001",
+          "enabled": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-turn-on-off.json"
+    },
+    {
+      "id": "backup-read-snapshots",
+      "page": "backup",
+      "summary": "Read the list of a plan's backups again.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.refreshBackupSnapshots",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-read-snapshots.json"
+    },
+    {
+      "id": "backup-check",
+      "page": "backup",
+      "summary": "Check that a backup can be read.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.checkBackup",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-check.json"
+    },
+    {
+      "id": "backup-clean-up",
+      "page": "backup",
+      "summary": "Delete old backups that the plan no longer keeps.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.maintainBackup",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-clean-up.json"
+    },
+    {
+      "id": "backup-browse",
+      "page": "backup",
+      "summary": "Look into a backup in Files.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.openBackupBrowser",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-browse.json"
+    },
+    {
+      "id": "backup-browse-close",
+      "page": "backup",
+      "summary": "Close a backup that is open in Files.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.closeBackupBrowser",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-browse-close.json"
+    },
+    {
+      "id": "backup-fetch-restore",
+      "page": "backup",
+      "summary": "Fetch files from a backup to a protected place.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.stageBackupRestore",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001",
+          "snapshotId": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-fetch-restore.json"
+    },
+    {
+      "id": "backup-remove",
+      "page": "backup",
+      "summary": "Remove a plan; the backups in the cloud stay.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.removeBackup",
+        "input": {
+          "backupId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-remove.json"
+    },
+    {
+      "id": "backup-scan-restore",
+      "page": "backup",
+      "summary": "Check fetched files for harmful programs.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.scanRestore",
+        "input": {
+          "restoreId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "TaskRunnerRpc.listTasks"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/backup-panel-restore-release.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-scan-restore.json"
+    },
+    {
+      "id": "appmage-account-sync-ask-for-key",
+      "page": "appmage-account",
+      "summary": "Ask another computer for the sync key.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.requestKey"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "external-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-ask-for-key.json"
+    },
+    {
+      "id": "appmage-account-sync-check-key-answer",
+      "page": "appmage-account",
+      "summary": "Take the sync key once another computer approved it.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.checkKeyGrant"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-check-key-answer.json"
+    },
+    {
+      "id": "appmage-account-sync-answer-key-request",
+      "page": "appmage-account",
+      "summary": "Allow another computer that asks for the sync key.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.approveKeyRequest",
+        "input": {
+          "computerId": "c1",
+          "requestId": "r1"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.keyRequests"
+      },
+      "permission": "external-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-answer-key-request.json"
+    },
+    {
+      "id": "appmage-account-sync-answer-key-request-refuse",
+      "page": "appmage-account",
+      "summary": "Refuse another computer that asks for the sync key.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.declineKeyRequest",
+        "input": {
+          "computerId": "c1"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.keyRequests"
+      },
+      "permission": "external-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-answer-key-request-refuse.json"
+    },
+    {
+      "id": "appmage-account-sync-remove-computer",
+      "page": "appmage-account",
+      "summary": "Remove a computer from sync.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.removeComputer",
+        "input": {
+          "computerId": "c1"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.computers"
+      },
+      "permission": "external-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-remove-computer.json"
+    },
+    {
+      "id": "appmage-account-sync-start-over",
+      "page": "appmage-account",
+      "summary": "Start syncing over; what is stored for sync is deleted.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.startOver"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "external-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-start-over.json"
+    },
+    {
+      "id": "appmage-account-sync-join-wifi",
+      "page": "appmage-account",
+      "summary": "Join a Wi-Fi network known from another computer.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.joinSyncedWifi",
+        "input": {
+          "ssid": "Cafe"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "external-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-join-wifi.json"
+    },
+    {
+      "id": "appmage-account-sync-join-wifi-by-itself",
+      "page": "appmage-account",
+      "summary": "Join the Wi-Fi networks of the other computers by itself, or no longer.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.setWifiAutoJoin",
+        "input": {
+          "on": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountSyncRpc.status"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-sync-join-wifi-by-itself.json"
+    },
+    {
+      "id": "appmage-account-change-server-address",
+      "page": "appmage-account",
+      "summary": "Change the address of the AppMage server, or go back to the default one.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SupernetRpc.setPortalUrl",
+        "input": {
+          "url": "https://portal.example"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SupernetRpc.getStatus"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appmage-account-change-server-address.json"
+    },
+    {
+      "id": "online-accounts-nothing-missing",
+      "page": "online-accounts",
+      "summary": "Confirm that no account is missing after the list was damaged.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.confirmAccountList"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.accountListWhole"
+      },
+      "permission": "destructive",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/online-accounts-nothing-missing.json"
+    },
+    {
+      "id": "connected-devices-permissions",
+      "page": "connected-devices",
+      "summary": "Choose what a paired device may do: allow, ask or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.setPermission",
+        "input": {
+          "deviceId": "dev_AAAAAAAAAAAAAAAAAAAAAA",
+          "use": "desktop",
+          "setting": "allow"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.list"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/connected-devices-permissions.json"
+    },
+    {
+      "id": "connected-devices-new-device-policy",
+      "page": "connected-devices",
+      "summary": "Choose whether new devices are asked about.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.setPolicy",
+        "input": {
+          "policy": "ask"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.list"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/connected-devices-new-device-policy.json"
+    },
+    {
+      "id": "connected-devices-unrecognised",
+      "page": "connected-devices",
+      "summary": "Choose what happens with devices this computer can't recognise.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.setUnrecognised",
+        "input": {
+          "setting": "ask"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DeviceTrustRpc.list"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/connected-devices-unrecognised.json"
+    },
+    {
+      "id": "phone-assistant-calls",
+      "page": "phone",
+      "summary": "Let the Assistant call with a line, or not.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.setAssistantCalls",
+        "input": {
+          "accountId": "a",
+          "mayCall": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.getAccount"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/phone-assistant-calls.json"
+    },
+    {
+      "id": "phone-assistant-answers",
+      "page": "phone",
+      "summary": "Choose who answers incoming calls: the person or the Assistant.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AccountRpc.setAssistantCalls",
+        "input": {
+          "accountId": "a",
+          "answers": "human"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AccountRpc.getAccount"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/phone-assistant-answers.json"
+    },
+    {
+      "id": "cloud-drives-remove-and-lose",
+      "page": "cloud-drives",
+      "summary": "Remove a cloud drive although files wait to be uploaded.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.removeDriveAnyway",
+        "input": {
+          "driveId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listDrives"
+      },
+      "permission": "destructive",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/cloud-drives-remove-and-lose.json"
+    },
+    {
+      "id": "backup-put-back",
+      "page": "backup",
+      "summary": "Put restored files back into the home.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "StorageRpc.releaseBackupRestore",
+        "input": {
+          "restoreId": "00000000-0000-4000-8000-000000000001",
+          "mode": "folder"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "StorageRpc.listBackups"
+      },
+      "permission": "destructive",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/backup-put-back.json"
+    }
+  ],
+  "unsupportedJobs": [
+    {
+      "id": "appmage-account-sync-recovery-code",
+      "page": "appmage-account",
+      "summary": "Show, copy, print or use the sync recovery code.",
+      "closed": "secret",
+      "methods": [
+        "AccountSyncRpc.syncCode",
+        "AccountSyncRpc.useSyncCode"
+      ],
+      "reason": "The person types or reads it in the system's own window; the Assistant opens the page and hears only done or not (settings.person-step.start)."
+    },
+    {
+      "id": "appmage-account-sync-recovery-code-saved",
+      "page": "appmage-account",
+      "summary": "Say that the recovery code was saved.",
+      "closed": "question",
+      "methods": [
+        "AccountSyncRpc.acknowledgeRecoveryCode"
+      ],
+      "reason": "Only the person knows whether they wrote the code down."
+    },
+    {
+      "id": "online-accounts-finish-sign-in",
+      "page": "online-accounts",
+      "summary": "Finish a sign-in with the code from the provider.",
+      "closed": "inner",
+      "methods": [
+        "AccountRpc.completeOAuthFlow",
+        "AccountRpc.completeCliOnboarding"
+      ],
+      "reason": "The last step of a sign-in that the person started; the page takes it by itself."
+    },
+    {
+      "id": "backup-recovery-key",
+      "page": "backup",
+      "summary": "Make a recovery key for a backup.",
+      "closed": "secret",
+      "methods": [
+        "RecoveryKeyRpc.prepare",
+        "StorageRpc.addBackupRecoveryKey"
+      ],
+      "reason": "The person types or reads it in the system's own window; the Assistant opens the page and hears only done or not (settings.person-step.start)."
+    },
+    {
+      "id": "backup-attach",
+      "page": "backup",
+      "summary": "Open a backup from another computer with its recovery key.",
+      "closed": "secret",
+      "methods": [
+        "StorageRpc.attachBackup"
+      ],
+      "reason": "The person types or reads it in the system's own window; the Assistant opens the page and hears only done or not (settings.person-step.start)."
+    }
+  ],
+  "personOnly": [],
+  "checks": [
+    {
+      "id": "part-a-host",
+      "kind": "host",
+      "argv": [
+        "bun",
+        "test",
+        "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/account-pages-honest.test.js",
+        "subsystems/web-runtime/apps/settings/tests/account-sync-choices.test.js",
+        "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+        "subsystems/web-runtime/apps/settings/tests/backup-panel-restore-release.test.js",
+        "subsystems/web-runtime/apps/settings/tests/connected-devices-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/mesh-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/network-card.test.js",
+        "subsystems/web-runtime/apps/settings/tests/network-pages-honest.test.js",
+        "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+        "subsystems/web-runtime/apps/settings/tests/server-address-card.test.js",
+        "subsystems/web-runtime/apps/settings/tests/printers-panel-silent-print-system.test.js",
+        "subsystems/web-runtime/apps/settings/tests/printers-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-part-a-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-pages-words.test.js",
+        "subsystems/web-runtime/apps/settings/tests/store-publisher-name-card.test.js",
+        "subsystems/web-runtime/apps/settings/tests/updates-failure-words.test.js",
+        "subsystems/web-runtime/apps/settings/tests/updates-panel-changes.test.js",
+        "subsystems/web-runtime/apps/settings/tests/updates-panel-lock.test.js",
+        "subsystems/web-runtime/apps/settings/tests/wifi-panel-live.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/wifi-join.test.js"
+      ],
+      "files": [
+        "subsystems/web-runtime/apps/settings/tests/account-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/account-pages-honest.test.js",
+        "subsystems/web-runtime/apps/settings/tests/account-sync-choices.test.js",
+        "subsystems/web-runtime/apps/settings/tests/appmage-account-card.test.js",
+        "subsystems/web-runtime/apps/settings/tests/backup-panel-restore-release.test.js",
+        "subsystems/web-runtime/apps/settings/tests/connected-devices-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/mesh-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/network-card.test.js",
+        "subsystems/web-runtime/apps/settings/tests/network-pages-honest.test.js",
+        "subsystems/web-runtime/apps/settings/tests/network-storage-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/online-accounts-failures.test.js",
+        "subsystems/web-runtime/apps/settings/tests/server-address-card.test.js",
+        "subsystems/web-runtime/apps/settings/tests/printers-panel-silent-print-system.test.js",
+        "subsystems/web-runtime/apps/settings/tests/printers-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-part-a-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+        "subsystems/web-runtime/apps/settings/tests/storage-pages-words.test.js",
+        "subsystems/web-runtime/apps/settings/tests/store-publisher-name-card.test.js",
+        "subsystems/web-runtime/apps/settings/tests/updates-failure-words.test.js",
+        "subsystems/web-runtime/apps/settings/tests/updates-panel-changes.test.js",
+        "subsystems/web-runtime/apps/settings/tests/updates-panel-lock.test.js",
+        "subsystems/web-runtime/apps/settings/tests/wifi-panel-live.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/wifi-join.test.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/AppMageAccountPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/AppMageAccountCard.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/machineAccountAdmin.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/StorePublisherNameCard.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/AccountSyncCard.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/AccountSyncChoices.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/NetworkCard.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/MeshPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/ServerAddressCard.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/UpdatesPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/PrintersPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/OnlineAccountsPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/ConnectedDevicesPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/PhoneSettingsPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/WifiPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/NetworkPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/BluetoothPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/CloudDrivesPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/SyncPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/BackupPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/StorageDataUi.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/problemWords.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/storageWords.js"
+      ],
+      "gates": [
+        "host",
+        "negative",
+        "lifecycle"
+      ],
+      "jobs": [
+        "appmage-account-status",
+        "appmage-account-sign-in",
+        "appmage-account-sign-in-other-device",
+        "appmage-account-sign-in-other-device-cancel",
+        "appmage-account-sign-back-in",
+        "appmage-account-dismiss-sign-back-in",
+        "appmage-account-use-login",
+        "appmage-account-sign-in-methods",
+        "appmage-account-sign-out",
+        "appmage-account-leave",
+        "appmage-account-remote-access",
+        "appmage-account-remote-access-user",
+        "appmage-account-store-name",
+        "appmage-account-sync-turn-on-off",
+        "appmage-account-sync-choose-kinds",
+        "appmage-account-sync-choose-settings",
+        "appmage-account-sync-choose-automatic",
+        "appmage-account-sync-now",
+        "appmage-account-sync-install-apps",
+        "appmage-account-sync-list-computers",
+        "mesh-status",
+        "mesh-turn-on-off",
+        "mesh-leave",
+        "mesh-retry-connection",
+        "appmage-account-server-address",
+        "updates-check",
+        "updates-history",
+        "updates-download",
+        "updates-cancel",
+        "updates-restart",
+        "updates-prefer-check",
+        "updates-prefer-notify",
+        "updates-prefer-download",
+        "updates-prefer-metered",
+        "printers-list",
+        "printers-find",
+        "printers-add",
+        "printers-default",
+        "printers-test-page",
+        "printers-remove",
+        "online-accounts-list",
+        "online-accounts-add",
+        "online-accounts-sign-in-browser",
+        "online-accounts-sign-in-cancel",
+        "online-accounts-sign-in-tool",
+        "online-accounts-sign-in-tool-cancel",
+        "online-accounts-install-tool",
+        "online-accounts-pair-whatsapp",
+        "online-accounts-pause",
+        "online-accounts-resume",
+        "online-accounts-sync-now",
+        "online-accounts-change",
+        "online-accounts-test",
+        "online-accounts-test-phone-line",
+        "online-accounts-remove",
+        "online-accounts-network-sign-in",
+        "connected-devices-list",
+        "connected-devices-rename",
+        "connected-devices-forget",
+        "phone-default-line",
+        "phone-caller-id",
+        "phone-voicemail",
+        "phone-ring-time",
+        "phone-ringtone",
+        "phone-call-waiting",
+        "phone-assistant-instructions",
+        "wifi-list",
+        "wifi-turn-on-off",
+        "wifi-join",
+        "wifi-join-hidden",
+        "wifi-disconnect",
+        "wifi-automatic",
+        "wifi-forget",
+        "network-list",
+        "bluetooth-turn-on-off",
+        "bluetooth-search",
+        "bluetooth-search-stop",
+        "bluetooth-pair",
+        "bluetooth-connect",
+        "bluetooth-disconnect",
+        "bluetooth-forget",
+        "cloud-drives-list",
+        "cloud-drives-create",
+        "cloud-drives-turn-on-off",
+        "cloud-drives-refresh",
+        "cloud-drives-access",
+        "cloud-drives-open",
+        "cloud-drives-remove",
+        "sync-list",
+        "sync-create",
+        "sync-now",
+        "sync-turn-on-off",
+        "sync-repair",
+        "sync-remove",
+        "backup-list",
+        "backup-create",
+        "backup-prepare",
+        "backup-run",
+        "backup-turn-on-off",
+        "backup-read-snapshots",
+        "backup-check",
+        "backup-clean-up",
+        "backup-browse",
+        "backup-browse-close",
+        "backup-fetch-restore",
+        "backup-remove",
+        "backup-scan-restore"
+      ]
+    },
+    {
+      "id": "part-a-everyday",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/accounts-network-storage.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/accounts-network-storage.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "semantic",
+        "human-binding",
+        "verification",
+        "negative",
+        "lifecycle",
+        "cleanup"
+      ],
+      "jobs": [
+        "appmage-account-status",
+        "mesh-status",
+        "appmage-account-server-address",
+        "updates-history",
+        "printers-list",
+        "online-accounts-list",
+        "online-accounts-add",
+        "online-accounts-pause",
+        "online-accounts-resume",
+        "online-accounts-change",
+        "online-accounts-remove",
+        "connected-devices-list",
+        "phone-caller-id",
+        "phone-voicemail",
+        "phone-ring-time",
+        "phone-ringtone",
+        "phone-call-waiting",
+        "phone-assistant-instructions",
+        "network-list",
+        "cloud-drives-list",
+        "sync-list",
+        "backup-list"
+      ]
+    }
+  ]
+}

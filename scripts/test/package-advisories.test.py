@@ -50,11 +50,18 @@ class Advisories(unittest.TestCase):
     def test_without_network_the_step_fails(self):
         with tempfile.TemporaryDirectory() as folder:
             listed = pathlib.Path(folder) / "x.packages.tsv"
-            listed.write_text("# head\npam\t1.7.3-1\tpam\tboth\tGPL\tArch Linux\n")
+            listed.write_text("# X (1 packages)\npam\t1.7.3-1\tpam\tboth\tGPL\tArch Linux\n")
             with mock.patch.object(check, "URL", "https://127.0.0.1:1/none"), mock.patch.object(sys, "argv", ["x", str(listed)]):
                 with self.assertRaises(SystemExit) as stopped:
                     check.main()
             self.assertIn("nothing is known", str(stopped.exception))
+
+    def test_a_list_that_was_cut_off_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            listed = pathlib.Path(folder) / "x.packages.tsv"
+            listed.write_text("# X (2 packages)\npam\t1.7.3-1\tpam\tboth\tGPL\tArch Linux\n")
+            with self.assertRaises(SystemExit):
+                check.packages(listed)
 
     def test_an_empty_list_is_refused(self):
         with tempfile.NamedTemporaryFile() as empty, self.assertRaises(SystemExit):

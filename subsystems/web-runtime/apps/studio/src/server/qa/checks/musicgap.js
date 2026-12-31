@@ -23,7 +23,7 @@ export function bedSounding(plan, state) {
 /** Stretches with no bed heard and no declared reason: [{from, to, why}] */
 export function musicGaps(plan, state, rules = MUSIC_GAP_RULES) {
   const beds = bedSounding(plan, state);
-  if (!beds.length) return [{ from: 0, to: plan.duration, why: "the document has no music bed" }];
+  if (!beds.length) return [{ from: 0, to: plan.duration, why: "the document has no music bed", none: true }];
   const gaps = coverage({ from: 0, to: plan.duration }, beds).gaps.map(g => ({ ...g, why: beds.some(b => !b.clip.loop && b.to < b.clip.at + b.clip.duration - 1e-3) ? "the bed's file ends and it does not loop" : "no bed clip" }));
   // a bed envelope down to silence, outside a declared hush or a scene's/region's own music
   for (const b of beds) {
@@ -46,7 +46,7 @@ export const musicgap = {
     const rules = { ...MUSIC_GAP_RULES, ...(options?.musicgap ?? {}) };
     const gaps = musicGaps(plan, state, rules);
     return {
-      findings: gaps.map(g => finding("fail", `no music for ${r2(g.to - g.from)} s from ${r2(g.from)} s (${g.why}): let the bed run (loop it), ducked under speech; mark a deliberate quiet as a hush`, { at: g.from, until: g.to, scene: sceneAt(plan, g.from) })),
+      findings: gaps.map(g => finding("fail", `no music for ${r2(g.to - g.from)} s from ${r2(g.from)} s (${g.why}): let the bed run (loop it), ducked under speech; mark a deliberate quiet as a hush`, { at: g.from, until: g.to, scene: sceneAt(plan, g.from), code: g.none ? "no-music" : g.from > 0.01 ? "music-lost" : "music-starts-late" })),
       meta: { gaps: gaps.length },
     };
   },

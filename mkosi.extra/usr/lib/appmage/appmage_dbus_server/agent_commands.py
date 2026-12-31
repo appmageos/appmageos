@@ -40,6 +40,7 @@ import subprocess
 import threading
 import time
 
+import appmage_modes
 import dbus
 
 from . import agent_jobs
@@ -332,9 +333,8 @@ class AgentCommandOperations:
 
     def _write_status(self, uid, job_id, status):
         directory = self.state_dir / "status" / str(int(uid))
-        directory.mkdir(parents=True, exist_ok=True, mode=0o755)
         for d in (self.state_dir, self.state_dir / "status", directory):
-            os.chmod(d, 0o755)
+            appmage_modes.folder(d, 0o755)
         # Statuses are read once by the waiting terminal job; drop any older than a day.
         for old in directory.glob("*.json"):
             try:

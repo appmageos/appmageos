@@ -13,6 +13,7 @@ export const KNOWN = {
   "appmage/browser": { label: "Browser", appId: "org.appmage.Browser", service: "appmage-browser.service" },
   "appmage/studio": { label: "Studio", appId: "org.appmage.Studio" },
   "appmage/thumbnails": { label: "Media thumbnails", appId: "org.appmage.Media" },
+  "appmage/file-previews": { label: "Picture previews" },
   "appmage/wallpaper-traits.json": { label: "Wallpaper descriptions" },
   "appmage/app-center": { label: "App Center", appId: "org.appmage.AppCenter" },
   "appmage/icons": { label: "App icons" },
@@ -32,7 +33,7 @@ export function cacheRoot(env = process.env, uid = process.getuid?.()) {
   return allowed.includes(root) ? root : null;
 }
 
-async function sizeOf(target) {
+export async function sizeOf(target) {
   let st;
   try { st = await lstat(target); } catch { return 0; }
   if (!st.isDirectory()) return st.isFile() ? st.blocks * 512 : 0;

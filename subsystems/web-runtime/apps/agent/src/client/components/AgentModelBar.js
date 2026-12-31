@@ -120,7 +120,7 @@ export class AgentModelBar {
         : this.host.t("Nothing to summarize yet"));
     } catch (error) {
       this.host.log.warn("Could not compact the thread", error);
-      this.host.notify?.(error?.message || this.host.t("Could not compact the conversation"));
+      this.host.notify?.(this.host.t("Could not compact the conversation"));
     } finally {
       this.compactButton.disabled = false;
       this.compactButton.classList.remove("busy");

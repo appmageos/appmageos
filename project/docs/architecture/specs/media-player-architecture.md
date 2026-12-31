@@ -2035,7 +2035,12 @@ Next
 Stop
 ```
 
-must control active Media playback.
+must control whatever plays: a video in a Browser tab, the Media app, or another player.
+
+A key goes to `MediaPlaybackService`, the one place that also answers the Assistant. It acts on the
+player that plays, or on the last one that did. Sound that goes on after the Media app was closed can be
+paused, stopped and moved, but not skipped: it has no list. The buttons of the panel and of Quick
+Settings show the Media app's player and always act on that one.
 
 Preferred path:
 

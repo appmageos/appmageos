@@ -323,6 +323,9 @@ impl WaylandState {
                 "close" => record.proxy.close(),
                 _ => {}
             }
+            if matches!(command.action.as_str(), "activate" | "focus" | "restore" | "unminimize") {
+                crate::desktop_keys::window_raised();
+            }
             let _ = command.reply.send(Ok(()));
         }
     }
@@ -348,7 +351,11 @@ impl WaylandState {
                     ..ToplevelInfo::default()
                 },
             });
+        let was_active = record.info.active;
         update(&mut record.info);
+        if record.info.active && !was_active {
+            crate::desktop_keys::window_active();
+        }
     }
 }
 
@@ -619,6 +626,11 @@ async fn handle_http_request(
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 }
             }
+        }
+        // The compositor brought a window forward for the session server.
+        ("POST", "/raised") => {
+            crate::desktop_keys::window_raised();
+            write_json(&mut stream, 200, &serde_json::json!({ "ok": true })).await
         }
         ("POST", "/action") => {
             let action: Result<ToplevelAction, _> = serde_json::from_str(body);

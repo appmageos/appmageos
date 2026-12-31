@@ -4,6 +4,7 @@
 // administrator token they check.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { endsIn } from "../../user-session-server/src/runtime-kit/TimeSinceStart.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -147,11 +148,11 @@ test("'Allow for 15 minutes' answers the same kind of action in this conversatio
   assert.equal(resumed.type, "message", "the second write was not asked again");
   const trace = resumed.message.toolActivity.filter((e) => !e.kind);
   assert.equal(trace.at(-1).permission.source, "timed");
-  loop._timedAllows.set("t1", [{ rule: { kind: "command", pattern: "flatpak *", action: "allow" }, until: Date.now() + 60_000 }]);
+  loop._timedAllows.set("t1", [{ rule: { kind: "command", pattern: "flatpak *", action: "allow" }, ...endsIn(60_000) }]);
   const timed = (args) => loop._earlierYes("t1", "run_shell_command", args, { homeDir: "/h" }, { decision: "ask", source: "category" })?.source === "timed";
   assert.equal(timed({ command: "flatpak list" }), true);
   assert.equal(timed({ command: "flatpak list", unsandboxed: true }), false, "never opens a run outside the sandbox");
-  loop._timedAllows.set("t1", [{ rule: { kind: "command", pattern: "flatpak *", action: "allow" }, until: Date.now() - 1 }]);
+  loop._timedAllows.set("t1", [{ rule: { kind: "command", pattern: "flatpak *", action: "allow" }, ...endsIn(-1) }]);
   assert.equal(timed({ command: "flatpak list" }), false, "expired");
 });
 
@@ -170,6 +171,7 @@ test("'Allow for 15 minutes' on a Studio change lets the next Studio change run;
   assert.equal(next.approval.timed, false, "and not for a removal");
 });
 
+const t1 = { threadId: "t1" };
 function service({ askEveryTime = false } = {}) {
   const s = Object.create(AIAgentService.prototype);
   s.log = log;
@@ -178,38 +180,55 @@ function service({ askEveryTime = false } = {}) {
   const elevation = {
     verifyElevationToken: (token, { appId, scopes }) => {
       if (!valid.has(token)) return null;
-      if (token === "tok-settings" && appId === "org.appmage.Settings" && scopes.join() === "settings.system") return { elevationId: "e1", expiresAt: Date.now() + 900_000 };
-      if (token === "tok-root" && appId === "org.appmage.Agent" && scopes.join() === "agent.run-privileged") return { elevationId: "e2", expiresAt: Date.now() + 300_000 };
+      if (token === "tok-settings" && appId === "org.appmage.Settings" && scopes.join() === "settings.system") return { elevationId: "e1", ...endsIn(900_000) };
+      if (token === "tok-root" && appId === "org.appmage.Agent" && scopes.join() === "agent.run-privileged") return { elevationId: "e2", ...endsIn(300_000) };
       return null;
     },
+    giveToAssistant() {},
     revokeElevationToken: async (token) => { revoked.push(token); valid.delete(token); return true; },
   };
   s.appServer = { getService: async (name) => (name === "OSElevationService" ? elevation : null) };
   s.getAgentConfig = async () => ({ privileged: { askEveryTime } });
-  s.toolLoop = { pendingApprovals: new Map([["rpc", { elevation: { appId: "org.appmage.Settings", scopes: ["settings.system"] } }]]) };
+  s._approvalRouter = () => ({ answer: async () => ({ ok: true }) });
+  s.toolLoop = { pendingApprovals: new Map([["rpc", { threadId: "t1", elevation: { appId: "org.appmage.Settings", scopes: ["settings.system"] } }]]) };
   return { s, revoked };
 }
 
 test("a privileged RPC's password becomes a grant for that app and scope only, for at most 5 minutes", async () => {
   const { s } = service();
-  await assert.rejects(s._acceptElevation("rpc", true, "tok-root"), { code: "ELEVATION_REQUIRED" }, "a token for another scope is not accepted");
+  await assert.rejects(s._answerWith("rpc", true, "thread", "tok-root"), { code: "ELEVATION_REQUIRED" }, "a token for another scope is not accepted");
   const before = Date.now();
-  await s._acceptElevation("rpc", true, "tok-settings");
+  await s._answerWith("rpc", true, "thread", "tok-settings");
   s._needMap().set("SystemRpc.createUser", { appId: "org.appmage.Settings", scopes: ["settings.system"] });
-  assert.equal(await s._rpcGrantToken("SystemRpc.createUser"), "tok-settings");
-  assert.equal(await s._rpcGrantToken("DiskRpc.format"), null, "an RPC with another requirement gets nothing");
-  assert.equal(await s.privilegedGrantActive(), false, "it does not open root");
-  assert.equal(await s.administratorWindowOpen(), true);
-  assert.ok(s._grantMap().get("org.appmage.Settings|settings.system").expiresAt <= before + 5 * 60_000 + 50);
+  assert.equal(await s._rpcGrantToken("SystemRpc.createUser", {}, t1), "tok-settings");
+  assert.equal(await s._rpcGrantToken("DiskRpc.format", {}, t1), null, "an RPC with another requirement gets nothing");
+  assert.equal(await s.privilegedGrantActive(null, t1), false, "it does not open root");
+  assert.equal(await s.administratorWindowOpen(t1), true);
+  assert.ok(s._grantMap().get("assistant:t1|org.appmage.Settings|settings.system").expiresAt <= before + 5 * 60_000 + 50);
+});
+
+test("a grant is for the conversation that asked: another one and an automation have none", async () => {
+  const { s, revoked } = service();
+  s._needMap().set("SystemRpc.createUser", { appId: "org.appmage.Settings", scopes: ["settings.system"] });
+  await s._answerWith("rpc", true, "thread", "tok-settings");
+  for (const other of [{ threadId: "t2" }, { threadId: "t1", actor: "automation" }, { actor: "automation" }, {}, undefined]) {
+    assert.equal(await s._rpcGrantToken("SystemRpc.createUser", {}, other), null);
+    assert.deepEqual([await s.administratorWindowOpen(other), (await s._administratorWindowState(other)).open], [false, false]);
+    await s._dropPrivilegedGrant(other);
+  }
+  assert.deepEqual(revoked, [], "and they can't end it");
+  assert.equal(await s._rpcGrantToken("SystemRpc.createUser", {}, t1), "tok-settings");
+  s.toolLoop.pendingApprovals.set("nobody", { elevation: { appId: "org.appmage.Settings", scopes: ["settings.system"] } });
+  await assert.rejects(s._answerWith("nobody", true, "thread", "tok-settings"), { code: "ELEVATION_REQUIRED" });
 });
 
 test("ask every time: an RPC grant covers one use", async () => {
   const { s, revoked } = service({ askEveryTime: true });
-  await s._acceptElevation("rpc", true, "tok-settings");
+  await s._answerWith("rpc", true, "thread", "tok-settings");
   s._needMap().set("SystemRpc.createUser", { appId: "org.appmage.Settings", scopes: ["settings.system"] });
-  await s._afterAdministratorUse();
+  await s._afterAdministratorUse(t1);
   assert.deepEqual(revoked, ["tok-settings"]);
-  assert.equal(await s._rpcGrantToken("SystemRpc.createUser"), null);
+  assert.equal(await s._rpcGrantToken("SystemRpc.createUser", {}, t1), null);
 });
 
 test("Assistant Box commands retain approval while provider scope controls administrator access", async () => {

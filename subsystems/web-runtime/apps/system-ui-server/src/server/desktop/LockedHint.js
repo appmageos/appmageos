@@ -21,6 +21,12 @@ export function lockedByUnit({ state, mark = "none" } = {}) {
   return null;
 }
 
+/** Whether these properties of a logind session are a person's desktop: no remote shell and not the login screen. */
+export function isDesktop(session) {
+  const value = (name) => String(session[name]?.value ?? session[name] ?? "");
+  return GRAPHICAL.has(value("Type")) && /^user(?:-|$)/u.test(value("Class"));
+}
+
 export class LockedHint {
   /** @param {{ log?: object, uid?: number, open?: typeof systemInterface, deadlineMs?: number, retryMs?: number[] }} options */
   constructor({ log = null, uid = process.getuid?.() ?? 0, open = systemInterface, deadlineMs = DEADLINE_MS, retryMs = RETRY_MS } = {}) {
@@ -83,9 +89,7 @@ export class LockedHint {
     let marked = 0, failed = null;
     for (const [, , , , path] of listed) {
       try {
-        const session = await properties(path);
-        const value = (name) => String(session[name]?.value ?? session[name] ?? "");
-        if (!GRAPHICAL.has(value("Type")) || !/^user(?:-|$)/u.test(value("Class"))) continue;
+        if (!isDesktop(await properties(path))) continue;
         await (await at(path, `${LOGIN1}.Session`)).SetLockedHint(locked);
         marked++;
       } catch (error) { failed = error; } // one that just ended must not keep the others waiting

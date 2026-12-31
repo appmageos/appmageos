@@ -4,8 +4,8 @@ description: The lock screen of a person's session, held by the compositor's ses
 status: active
 date: 2026-06-17
 guide: architecture
-version: 0.1.7
-last_updated: 2026-12-23
+version: 0.1.9
+last_updated: 2026-12-24
 maturity: implemented
 ---
 
@@ -59,7 +59,12 @@ lock screen itself stops. The right password always unlocks it.
   stopped. The session server tells it (`desktop/LockedHint.js`) for every graphical session of the account. Locking and
   unlocking never wait for the answer: when logind does not give one, the server tries again until it does.
   The desktop follows the lock screen's service and the mark, and the hint only while it can't read those.
-- **There is one way to lock from outside the session:** start `os-shell-lock.service` in the person's service manager.
+- **`loginctl lock-session` locks the screen.** logind only passes the request on, as its `Lock` signal. The session
+  server hears it (`desktop/LockSignal.js`) and locks like Super+L. It counts for this account's desktop only, not
+  for a remote shell or the login screen. A request that comes while the session server restarts is lost, so our own
+  programs don't lock this way. **logind's `Unlock` is never followed**: whoever can send it did not have to give the
+  password (`scripts/check-screen-lock.mjs`).
+- **There is one way for our programs to lock from outside the session:** start `os-shell-lock.service` in the person's service manager.
   The start returns when the lock is shown, so its result says whether the screen is locked. Root1 does it with
   `lock_screens()` (`people_sessions.py`), for every desktop at once, and says "locked" only when every screen shows
   the lock within 20 s. It never starts the lock for somebody without a desktop, for example at a remote shell. `scripts/check-screen-lock.mjs` keeps it the only way.
@@ -79,6 +84,26 @@ lock screen itself stops. The right password always unlocks it.
 Only a "no" from the password check says that the password is wrong. After too many wrong ones the server asks for a
 wait: the screen counts it down and then gives the field back. When the password could not be checked at all it says
 so, keeps what was typed and lets the person try again. No text of the system is shown (`UnlockOutcome.js`).
+
+## The keyboard stays on the page
+
+Tab and Shift+Tab go round among the page's controls and never leave it. Escape closes the power menu or its question and
+puts the focus back in the password field, so the next letter typed is part of the password.
+
+## Leaving a locked screen
+
+Requirement: a second person can use the computer, and anybody can shut it down, without the password and without
+losing anybody's work. The page names the person whose session it is, with their sign-in photo or the initial, and has a power button
+(`SessionPowerMenu.js`):
+
+- **Suspend** at once, where the computer can do it. The session stays locked.
+- **Sign Out, Restart, Shut Down** after one question, and only when nothing is unsaved or running. What counts is in
+  [Session end](../../../../specs/session-end.md), "On a locked screen". The session server decides, not the page.
+- **Every refusal is the same sentence**: "There is unsaved or unfinished work here. Unlock first." It never says what.
+- **One switch for the computer** in Settings > Login Screen, an administrator's, on by default. When it is off, the
+  menu offers Suspend only and the server refuses the rest.
+
+Signing out ends the session. Two people signed in at once need a second sign-in screen: TASK-1093.
 
 Rule: only `lock.rs` takes or gives back the lock, and it gives it back only after the right password.
 `scripts/check-screen-lock.mjs` (build and `just sync`) checks this, the service file, the plugin list and
@@ -104,7 +129,7 @@ the lock layer.
 
 - Media controls.
 - Per-app lock notification policy.
-- Fast user switching.
+- Two people signed in at once (TASK-1093).
 - Idle timeout integration.
 - Biometric unlock if available.
 

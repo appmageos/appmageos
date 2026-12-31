@@ -185,6 +185,8 @@ export class ContactsSqliteDatabase {
         created_at TEXT NOT NULL,
         PRIMARY KEY(contact_id, raw_contact_id)
       );
+      -- Without these, removing one row reads the whole other table: a save of n contacts takes n * n steps.
+      CREATE INDEX IF NOT EXISTS idx_contact_members_raw ON contact_members(raw_contact_id);
 
       CREATE TABLE IF NOT EXISTS aggregation_rules (
         raw_contact_a TEXT NOT NULL,
@@ -198,6 +200,18 @@ export class ContactsSqliteDatabase {
         old_contact_id TEXT PRIMARY KEY,
         new_contact_id TEXT NOT NULL,
         created_at TEXT NOT NULL
+      );
+
+      -- Changes that still have to reach the account (ContactOutbox)
+      CREATE TABLE IF NOT EXISTS contact_changes (
+        raw_contact_id TEXT PRIMARY KEY,
+        change_json TEXT NOT NULL
+      );
+
+      -- Whose account a source is, and what a person has still to answer about it (ContactLossGuard)
+      CREATE TABLE IF NOT EXISTS contact_source_state (
+        source_id TEXT PRIMARY KEY,
+        state_json TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS contact_lists (
@@ -215,6 +229,7 @@ export class ContactsSqliteDatabase {
         created_at TEXT NOT NULL,
         PRIMARY KEY(list_id, contact_id)
       );
+      CREATE INDEX IF NOT EXISTS idx_contact_list_members_contact ON contact_list_members(contact_id);
     `);
 
     // Create FTS5 table if supported

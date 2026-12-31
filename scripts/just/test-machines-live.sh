@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 usage() {
-  echo 'Usage: just test-machines-live <instance> <uid> [--pull <image-ref>] [--cancel-pull <larger-image-ref>] [--vm-image <alias> | --vm-preset <catalog-id>]'
+  echo 'Usage: just test-machines-live <instance> <uid> [--pull <image-ref>] [--cancel-pull <larger-image-ref>] [--vm-image <alias> | --vm-preset <catalog-id>] [--box]'
   echo 'Requires an exclusive test reservation. Refuses to run if the user already has Machines open.'
   echo 'Use the third argument migration for owned UI/package proof only, with no engine creation/download or prerequisite service changes.'
   echo 'Creates only uniquely named environments/workloads/resources/blueprints and containers from an ALREADY CACHED image, and removes them on exit.'
   echo 'Never downloads unless --pull <image-ref> is given (one small image; the owner of the download budget must approve it first).'
   echo '--vm-preset <catalog-id> is --vm-image with the source taken from that catalog preset (virtual-machine variant), so the proof covers the shipped preset input.'
   echo '--vm-image <alias> creates ONE owned VM (1 vCPU, 512 MiB, 5 GiB thin disk, no GPU/USB, nesting off) to prove the graphical console controls; refused when RAM or disk headroom is unsafe, image removed again if the run fetched it.'
+  echo '--box makes one Box of its own, opens and closes it and deletes it again (its image is downloaded when it is not there).'
   echo '--cancel-pull <ref> pulls a larger image only to cancel it mid-download (a deterministic cancellation proof); it is removed again if it completed.'
 }
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then usage; exit 0; fi
@@ -17,6 +18,7 @@ if [[ $# -eq 3 && "$3" == migration ]]; then exec bash scripts/just/test-machine
 instance="$1"; uid="$2"; shift 2
 extra=()
 while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--box" ]]; then extra+=("--box"); shift; continue; fi
   if [[ ( "$1" != "--pull" && "$1" != "--cancel-pull" && "$1" != "--vm-image" && "$1" != "--vm-preset" ) || $# -lt 2 || ! "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]{1,200}$ ]]; then echo "Unsupported arguments: expected --pull, --cancel-pull, --vm-image <image-ref> and/or --vm-preset <catalog-id>" >&2; exit 2; fi
   extra+=("$1" "$2"); shift 2
 done

@@ -8,9 +8,12 @@ certificates, install loader/keys/AppMageOS and make loader.conf say
 Spec: project/docs/architecture/specs/release-engineering.md (Enrollment keeps Microsoft's
 certificates).
 """
+import errno
 import importlib.machinery
 import importlib.util
+import io
 import json
+import os
 import pathlib
 import shutil
 import struct
@@ -23,8 +26,12 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LIB = ROOT / "mkosi.extra/usr/lib/appmage"
+SIGNERS = ROOT / "mkosi.extra/usr/share/appmage/secureboot/start-program-signers"
 sys.path.insert(0, str(LIB))
 import appmage_secureboot_keys as sbkeys  # noqa: E402
+from tests.installer_test_support import start_program  # noqa: E402
+
+IMAGE_CERTIFICATE = sbkeys.IMAGE_CERTIFICATE
 
 ZERO = uuid.UUID(int=0)
 PKCS7 = uuid.UUID("4aafd29d-68df-49ee-8aa9-347d375665a7")
@@ -86,7 +93,14 @@ class _EspFixture(unittest.TestCase):
         self.conf = self.esp / "loader/loader.conf"
         self.conf.write_text("#timeout 3\ntimeout 5\ndefault @saved\neditor no\n")
         # Nothing from the build host's own /usr.
-        patcher = mock.patch.object(sbkeys, "SHIPPED_KEYS", self.tmp / "no-shipped-keys")
+        for name, place in (("SHIPPED_KEYS", self.tmp / "no-shipped-keys"), ("IMAGE_CERTIFICATE", self.tmp / "no.crt"),
+                            ("RELEASE_CERTIFICATES", SIGNERS)):
+            patcher = mock.patch.object(sbkeys, name, place)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.efivars = self.tmp / "efivars"
+        self.efivars.mkdir()
+        patcher = mock.patch.object(sbkeys.disk_protection, "EFIVARS", self.efivars)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -112,6 +126,190 @@ class _EspFixture(unittest.TestCase):
             (auto / name).write_bytes(data)
         return auto
 
+
+
+class StartProgramOfAnotherSystemTest(_EspFixture):
+    """bootctl would replace every older systemd-boot on the EFI partition, also another system's."""
+
+    def program(self, path, signer=None):
+        file = self.esp / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(start_program(signer or b""))
+        return file
+
+    def may(self):
+        self.state = self.tmp / "state" / "start-program"
+        return sbkeys.may_update_start_program(lambda: self.esp, self.state), self.state.exists()
+
+    def test_only_ours_or_none_is_updated(self):
+        self.assertEqual(self.may(), (True, False))
+        self.program("EFI/systemd/systemd-bootx64.efi", der(SIGNERS / "0.3.0.crt"))
+        self.assertEqual(self.may(), (True, False))
+        self.program("EFI/BOOT/BOOTX64.EFI", self.ms)          # its systemd-boot as the fallback
+        self.assertEqual(self.may(), (False, True))
+        (self.esp / "EFI/BOOT/BOOTX64.EFI").write_bytes(b"MZ another boot loader")   # bootctl leaves that alone
+        self.assertEqual(self.may(), (True, False))
+        for signer in (self.other, None):
+            self.program("EFI/systemd/systemd-bootx64.efi", signer)
+            self.assertEqual(self.may(), (False, True))
+
+    def test_the_start_program_of_every_published_version_is_ours(self):
+        # The certificates read out of the start programs of the published 0.2.0 and 0.3.0 images (0.3.1 has the one of 0.3.0).
+        self.assertEqual(der(SIGNERS / "0.2.0.crt"), der(ROOT / "signing/appmage-secureboot.crt"))
+        openssl("verify", "-CAfile", str(ROOT / "signing/secureboot/enroll/root.crt"), str(SIGNERS / "0.3.0.crt"), cwd=self.tmp)
+        for version in ("0.2.0", "0.3.0"):
+            self.program("EFI/systemd/systemd-bootx64.efi", der(SIGNERS / f"{version}.crt"))
+            self.assertEqual(self.may(), (True, False), version)
+
+    def test_after_a_change_of_the_key_the_old_and_the_new_certificate_are_ours(self):
+        for name in ("old", "new", "never-released"):
+            openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "k.key", "-out", f"{name}.crt", "-days", "2",
+                    "-subj", "/O=AppMage/CN=AppMageOS Secure Boot Signing", cwd=self.tmp)
+        listed = self.tmp / "listed"
+        listed.mkdir()
+        for name in ("old", "new"):
+            shutil.copy(self.tmp / f"{name}.crt", listed)
+        said = {}
+        with mock.patch.object(sbkeys, "RELEASE_CERTIFICATES", listed):
+            for name in ("old", "new", "never-released"):
+                self.program("EFI/systemd/systemd-bootx64.efi", der(self.tmp / f"{name}.crt"))
+                said[name] = self.may()[0]
+        self.assertEqual(said, {"old": True, "new": True, "never-released": False})      # the name alone is not enough
+        self.assertTrue(sbkeys.is_release_certificate(self.tmp / "new.crt", listed))
+        self.assertFalse(sbkeys.is_release_certificate(self.tmp / "never-released.crt", listed))
+
+    def test_the_certificate_this_image_was_signed_with_makes_a_program_ours_whatever_its_name(self):
+        for name in ("AppMageOS local dev image key", "mkosi of somebody"):
+            openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "image.key", "-out", "image.crt", "-days", "2",
+                    "-subj", f"/CN={name}", cwd=self.tmp)
+            self.program("EFI/systemd/systemd-bootx64.efi", der(self.tmp / "image.crt"))
+            with mock.patch.object(sbkeys, "IMAGE_CERTIFICATE", self.tmp / "no.crt"):
+                self.assertEqual(self.may(), (False, True))
+            with mock.patch.object(sbkeys, "IMAGE_CERTIFICATE", self.tmp / "image.crt"):
+                self.assertEqual(self.may(), (True, False))
+                for signer in (self.other, None):       # another system's, and an unsigned one
+                    self.program("EFI/systemd/systemd-bootx64.efi", signer)
+                    self.assertEqual(self.may(), (False, True))
+
+    def test_the_build_puts_the_certificate_it_signs_with_into_the_image(self):
+        build = (ROOT / "scripts/build-os.sh").read_text()
+        self.assertIn('"${sb_crt:-$WORKTREE_ROOT/mkosi.crt}" "$BUILD_TREE' + str(IMAGE_CERTIFICATE) + '"', build)
+
+    def test_the_menu_beside_another_system_s_program_is_left_too(self):
+        self.program("EFI/systemd/systemd-bootx64.efi", self.other)
+        before = self.conf.read_bytes()
+        with mock.patch.object(sbkeys, "mounted_boot_roots", return_value=(self.esp, [])):
+            sbkeys.refresh_running_system(self.new_keys())
+        self.assertEqual(self.conf.read_bytes(), before)
+        self.assertFalse((self.esp / "loader/keys").exists())
+
+    def left_alone(self, why, **at):
+        self.assertEqual(self.may(), (False, True), at)
+        self.assertEqual(self.state.read_text(), f"{why}\n", at)
+
+    def unreadable(self, path):
+        """PATH answers with a read error, as on a failing drive: for a folder when it is listed, for a file when it is opened.
+        Real modes don't do: the tests may run as root."""
+        real_list, real_open, real_scan = os.listdir, io.open, os.scandir
+
+        def refuse(real):
+            def call(at=".", *args, **more):
+                if not isinstance(at, int) and pathlib.Path(at) == path:
+                    raise OSError(errno.EIO, "Input/output error", str(path))
+                return real(at, *args, **more)
+            return call
+        patches = [mock.patch.object(os, "listdir", refuse(real_list)), mock.patch.object(os, "scandir", refuse(real_scan)),
+                   mock.patch.object(io, "open", refuse(real_open))]
+        for patcher in patches:
+            patcher.start()
+        return lambda: [patcher.stop() for patcher in patches]
+
+    def test_a_folder_or_program_that_cannot_be_read_is_left_alone(self):
+        self.program("EFI/systemd/systemd-bootx64.efi", self.other)
+        self.program("EFI/BOOT/BOOTX64.EFI", self.other)
+        for path in (".", "EFI", "EFI/systemd", "EFI/BOOT", "EFI/systemd/systemd-bootx64.efi", "EFI/BOOT/BOOTX64.EFI"):
+            readable = self.unreadable(self.esp / path)
+            try:
+                if path == "EFI/BOOT/BOOTX64.EFI":      # the other one is ours, so only this one can stop the update
+                    self.program("EFI/systemd/systemd-bootx64.efi", der(SIGNERS / "0.3.0.crt"))
+                self.left_alone("unreadable", path=path)
+            finally:
+                readable()
+        self.left_alone("other-system")
+
+    def test_an_empty_or_damaged_program_is_unreadable_not_another_system_s(self):
+        whole = start_program(der(SIGNERS / "0.3.0.crt"))
+        for name, data in (("empty", b""), ("zeros", b"\0" * 4096), ("no program", b"MZ something"), ("headers only", whole[:100]), ("cut off", whole[:-1])):
+            self.program("EFI/systemd/systemd-bootx64.efi").write_bytes(data)
+            self.left_alone("unreadable", damage=name)
+        self.program("EFI/systemd/systemd-bootx64.efi").write_bytes(whole)
+        self.assertEqual(self.may(), (True, False))
+
+    def test_one_of_our_own_certificates_that_cannot_be_read_makes_nothing_foreign(self):
+        self.program("EFI/systemd/systemd-bootx64.efi", der(SIGNERS / "0.3.0.crt"))
+        readable = self.unreadable(SIGNERS / "0.3.0.crt")
+        try:
+            self.left_alone("unreadable")
+        finally:
+            readable()
+        readable = self.unreadable(SIGNERS)
+        try:
+            self.left_alone("unreadable")
+        finally:
+            readable()
+        broken = self.tmp / "image.crt"
+        broken.write_text("not a certificate")
+        with mock.patch.object(sbkeys, "IMAGE_CERTIFICATE", broken):
+            self.left_alone("unreadable")
+        with mock.patch.object(sbkeys, "RELEASE_CERTIFICATES", self.tmp / "nowhere"):
+            self.left_alone("unreadable")                   # without any of them nothing can be said either
+        self.assertEqual(self.may(), (True, False))         # the image's own certificate isn't there at all: fine
+
+    def test_no_answer_about_the_efi_partition_is_not_the_same_as_none(self):
+        """The program as the service runs it, with a bootctl that answers like the real one."""
+        self.program("EFI/systemd/systemd-bootx64.efi", self.other)
+        self.assertEqual(self.may(), (False, True))         # an earlier note
+        ours = der(SIGNERS / "0.3.0.crt")
+        none = "Couldn't find EFI system partition. It is recommended to mount it to /boot/ or /efi/.\nAlternatively, use --esp-path= to specify path to mount point."
+        done = lambda code, out="", err="": mock.Mock(return_value=subprocess.CompletedProcess(["bootctl"], code, out, err))  # noqa: E731
+        for name, run in (("time", mock.Mock(side_effect=subprocess.TimeoutExpired("bootctl", 30))), ("missing", mock.Mock(side_effect=FileNotFoundError(2, "No such file", "bootctl"))),
+                          ("failure", done(1, "", "Failed to determine ESP location: Input/output error")), ("killed", done(-9)), ("nothing said", done(0))):
+            with mock.patch.object(sbkeys.subprocess, "run", run):
+                self.assertFalse(sbkeys.may_update_start_program(state=self.state), name)
+                self.assertEqual(self.state.read_text(), "unreadable\n", name)
+                self.assertIn("can't be read", sbkeys.refresh_running_system(self.new_keys())["errors"][0], name)
+        with mock.patch.object(sbkeys.subprocess, "run", done(1, "", none)):
+            self.assertFalse(sbkeys.may_update_start_program(state=self.state))      # nothing there to update
+            self.assertEqual(self.state.read_text(), "unreadable\n")       # and nothing new about what was noted before
+            self.state.unlink()
+            self.assertFalse(sbkeys.may_update_start_program(state=self.state))
+            self.assertFalse(self.state.exists())
+            self.assertEqual(sbkeys.refresh_running_system(self.new_keys())["errors"], ["no ESP found"])
+        with mock.patch.object(sbkeys.subprocess, "run", done(0, f"{self.esp}\n")):
+            self.assertFalse(sbkeys.may_update_start_program(state=self.state))
+            self.assertEqual(self.state.read_text(), "other-system\n")
+            self.program("EFI/systemd/systemd-bootx64.efi", ours)
+            self.assertTrue(sbkeys.may_update_start_program(state=self.state))
+            self.assertFalse(self.state.exists())
+
+    def test_none_is_not_believed_when_this_start_came_from_an_efi_partition(self):
+        """bootctl gives the same answer for a partition that is there and not mounted."""
+        self.state = self.tmp / "state" / "start-program"
+        none = subprocess.CompletedProcess(["bootctl"], 1, "", "Couldn't find EFI system partition. It is recommended to mount it to /boot/ or /efi/.")
+        with mock.patch.object(sbkeys.subprocess, "run", return_value=none):
+            for name in ("LoaderDevicePartUUID", "StubDevicePartUUID"):
+                variable = self.efivars / f"{name}-{sbkeys.disk_protection.LOADER_GUID}"
+                variable.write_bytes(b"\6\0\0\0" + "11111111-2222-3333-4444-555555555555\0".encode("utf-16-le"))
+                self.assertFalse(sbkeys.may_update_start_program(state=self.state))
+                self.assertEqual(self.state.read_text(), "unreadable\n", name)
+                self.assertIn("not mounted", sbkeys.refresh_running_system(self.new_keys())["errors"][0])
+                variable.unlink()
+                self.state.unlink()
+            self.assertEqual(sbkeys.refresh_running_system(self.new_keys())["errors"], ["no ESP found"])
+
+    def test_the_update_service_asks_first(self):
+        drop_in = ROOT / "mkosi.extra/usr/lib/systemd/system/systemd-boot-update.service.d/10-own-start-program.conf"
+        self.assertIn("ExecCondition=/usr/bin/python3 /usr/lib/appmage/appmage_secureboot_keys.py", drop_in.read_text())
 
 
 class SecureBootKeysRefreshTest(_EspFixture):

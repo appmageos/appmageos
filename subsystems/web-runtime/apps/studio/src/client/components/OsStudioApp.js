@@ -1,9 +1,11 @@
 import { OsAppShellBase, command, state } from "@appmage/app-sdk";
-import { empty, tabScope, modeSchema, projectSchema, renderSchema, playSchema, renderPickSchema, projectCreateSchema, previewFormatSchema, cacheClearSchema, previewOpenSchema, previewSeekSchema, previewStepSchema,
-  previewRateSchema, previewRangeSchema, previewOnSchema, previewGuidesSchema, previewFrameSchema, previewControlsSchema, previewAudioSchema, previewLayersSchema, previewQualitySchema, previewShareSchema, previewRevokeSchema, timelineSelectSchema, timelineZoomSchema, timelineEditSchema, undoSchema } from "../studio-schemas.js";
+import { empty, tabScope, modeSchema, projectSchema, deleteSchema, renderSchema, playSchema, renderPickSchema, projectCreateSchema, previewFormatSchema, cacheClearSchema, previewOpenSchema, previewSeekSchema, previewStepSchema,
+  previewRateSchema, previewRangeSchema, previewOnSchema, previewGuidesSchema, previewFrameSchema, previewControlsSchema, previewAudioSchema, previewLayersSchema, previewQualitySchema, previewShareSchema, previewRevokeSchema, timelineSelectSchema, timelineZoomSchema, timelineEditSchema, undoSchema, mediaAddSchema, jobSchema, renderSaveSchema, renameSchema, duplicateSchema, renderAnywaySchema } from "../studio-schemas.js";
 import { StudioTabs, MODES } from "../tabs/StudioTabs.js";
 import { ProjectTab, ACTIVE, unwrap } from "../tabs/ProjectTab.js";
+import { refusedByChecks } from "../tabs/jobs.js";
 import { NewVideoDialog, projectIdFor } from "./NewVideoDialog.js";
+import { TitleDialog } from "./TitleDialog.js";
 import { formatLength } from "../format-length.js";
 
 // Studio root (UI spec §1, decided 2026-12-12): one tab per open project, the five modes inside each
@@ -14,8 +16,17 @@ import { formatLength } from "../format-length.js";
 
 const STATE_KEY = "studio-tabs-state";
 const SHAPES = { wide: { width: 1920, height: 1080 }, vertical: { width: 1080, height: 1920 }, square: { width: 1080, height: 1080 } };
-const MODE_LABELS = { story: "Story", edit: "Edit", media: "Media", review: "Review", export: "Export" };
-const MODE_ICONS = { story: "journal-text", edit: "film", media: "collection-play", review: "chat-square-text", export: "box-arrow-up" };
+const MODE_LABELS = { edit: "Edit", media: "Media", export: "Export" };
+const MODE_ICONS = { edit: "film", media: "collection-play", export: "box-arrow-up" };
+
+// what Add files offers, from the shared file type table (jobs.js mediaKind decides the same for a drop)
+const MEDIA_EXTENSIONS = { video: ["mp4", "m4v", "mkv", "webm", "mov", "avi", "ogv", "wmv", "flv", "mpg", "mpeg", "3gp", "mts", "m2ts"],
+  image: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif", "jxl"], audio: ["mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "aiff"] };
+const patterns = kinds => kinds.flatMap(kind => MEDIA_EXTENSIONS[kind].map(ext => `*.${ext}`));
+const MEDIA_FILTERS = [
+  { label: "Videos, pictures and music", patterns: patterns(["video", "image", "audio"]) }, { label: "Videos", patterns: patterns(["video"]) },
+  { label: "Pictures", patterns: patterns(["image"]) }, { label: "Music", patterns: patterns(["audio"]) },
+];
 
 /** Drop the tab scope from a command's input before it reaches an engine call. */
 function bare(input = {}) { const { tab: _tab, ...rest } = input; return rest; }
@@ -25,6 +36,8 @@ export class OsStudioApp extends OsAppShellBase {
   listeners = new Set();
   tabsModel = new StudioTabs();
   sessions = new Map();     // tab id → ProjectTab
+  deleting = new Set();     // projects this window is moving to the Trash itself
+  copies = new Map();       // duplicates being made, by job id
   shownId = null;
   activation = Promise.resolve();
 
@@ -53,7 +66,7 @@ export class OsStudioApp extends OsAppShellBase {
   sessionOf(result) { return this.sessions.get(result?.tab) ?? null; }
 
   readStudioState = state({
-    id: "studio.state",
+    id: "studio.state", private: { none: "the open video projects with their titles, checks and renders" }, returns: "others",
     description: "Read Studio's open tabs (one per project, plus Home; id, project, title, mode, pinned, active, preview live/suspended/closed) and the target tab's document (tab: a tab id or project id, default the active tab): title, revision, validation, its finished renders and active render jobs. With Home in front it lists the tabs only.",
     inputSchema: tabScope,
     subscribe: (notify) => { this.listeners.add(notify); return () => this.listeners.delete(notify); },
@@ -66,7 +79,7 @@ export class OsStudioApp extends OsAppShellBase {
   });
 
   refreshLibrary = command({
-    id: "studio.library.refresh", risk: "local-write",
+    id: "studio.library.refresh", risk: "local-write", everyday: true,
     description: "Reload the list of Studio Documents from ~/Videos/Studio (the Home tab). Verified against StudioRpc.libraryList.",
     inputSchema: empty,
     verify: async (_input, result) => {
@@ -109,7 +122,7 @@ export class OsStudioApp extends OsAppShellBase {
 
   setMode = command({
     id: "studio.mode.set", risk: "local-write", everyday: true,
-    description: "Switch a project tab's mode: story, edit (the live preview and timeline), media, review or export (checks, render queue and renders). Alt+1 to Alt+5 do the same. tab: a tab id or project id, default the active tab; a background tab changes in place.",
+    description: "Switch a project tab's mode: edit (the live preview and timeline), media (the person's own videos, pictures and sounds) or export (checks, render queue and renders). Alt+1 to Alt+3 do the same. tab: a tab id or project id, default the active tab; a background tab changes in place.",
     inputSchema: modeSchema,
     enabled: () => this.anyProject(),
     verify: (input, result) => ({ passed: this.tabsModel.byId(result?.tab)?.mode === input.mode, mode: this.tabsModel.byId(result?.tab)?.mode ?? null }),
@@ -126,7 +139,7 @@ export class OsStudioApp extends OsAppShellBase {
 
   startRender = command({
     id: "studio.render.start", risk: "local-write",
-    description: "Render a tab's document (tab: tab id or project id, default the active tab; one format, default the first) to MP4 with captions; unchanged scenes are reused from the scene cache. draft: a fast 540p preview from proxies labelled DRAFT; scene: one timeline scene alone. Verified by the queued job being known to StudioRpc.",
+    description: "Render a tab's document (tab: tab id or project id, default the active tab; one format, default the first) to MP4 with captions; unchanged scenes are reused from the scene cache. draft: a fast 540p preview from proxies labelled DRAFT; scene: one timeline scene alone; quality: best, standard (default) or small (a smaller file). Verified by the queued job being known to StudioRpc.",
     inputSchema: renderSchema,
     enabled: () => [...this.sessions.values()].some(s => s.lint?.ok),
     timeoutMs: 15_000,
@@ -134,12 +147,66 @@ export class OsStudioApp extends OsAppShellBase {
       const job = await unwrap(this.rpc("StudioRpc.renderStatus", { job: result?.job }));
       return { passed: job?.project === result?.project, status: job?.status };
     },
-  }, async function ({ format, draft, scene, tab } = {}) {
+  }, async function ({ format, draft, scene, quality, tab } = {}) {
     const session = this.sessionFor({ tab });
     if (!session.lint?.ok) throw Object.assign(new Error(this.t("Fix the document's errors first (Export › Check)")), { code: "TARGET_NOT_READY" });
-    const job = await unwrap(this.rpc("StudioRpc.renderStart", { project: session.project, ...(format ? { format } : {}), ...(draft ? { draft: true } : {}), ...(scene ? { scene } : {}), actor: "studio-app" }));
+    const job = await unwrap(this.rpc("StudioRpc.renderStart", { project: session.project, ...(format ? { format } : {}), ...(draft ? { draft: true } : {}), ...(scene ? { scene } : {}), ...(quality ? { quality } : {}), actor: "studio-app" }));
     session.trackJob(job);
     return { ...session.scope(), project: session.project, job: job.id, status: job.status, draft: Boolean(draft), scene: scene ?? null };
+  });
+
+  renderAnyway = command({
+    id: "studio.render.anyway", risk: "local-write",
+    description: "Make a final render that the checks refused (job: its id, failed with STUDIO_QA_FAILED), as it is, in the same shape and quality. Only when the person has seen what the checks found and wants the video all the same (reason: their words); it is logged with what was found. The Render anyway button does the same.",
+    inputSchema: renderAnywaySchema,
+    enabled: () => this.anyProject(),
+    timeoutMs: 15_000,
+    verify: (input, result) => ({ passed: typeof result?.job === "string" && result.job !== input.job && Boolean(this.sessionOf(result)?.jobs.some(j => j.id === result.job)) }),
+  }, async function ({ job, reason, tab } = {}) {
+    const session = this.sessionFor({ tab });
+    const refused = session.jobs.find(j => j.id === job);
+    if (!refused || !refusedByChecks(refused)) throw Object.assign(new Error(this.t("The checks did not stop this render.")), { code: "TARGET_NOT_FOUND" });
+    const why = String(reason ?? "").trim();
+    const next = await unwrap(this.rpc("StudioRpc.renderStart", { project: session.project, ...(refused.format ? { format: refused.format } : {}), ...(refused.quality ? { quality: refused.quality } : {}),
+      qaOverride: { reason: why.length >= 8 ? why : `chosen in the Studio window${why ? `: ${why}` : ""}` }, actor: session.actor }));
+    session.hiddenJobs.add(job);
+    session.trackJob(next);
+    return { ...session.scope(), project: session.project, job: next.id, status: next.status };
+  });
+
+  addMedia = command({
+    id: "studio.media.add", risk: "local-write", everyday: true,
+    sameAction: { "StudioRpc.clipEdit": "Changes the video open in the window, on screen and undone the same way; the method changes any video, also one nobody looks at.", "StudioRpc.assetsImport": "Copies files into the video open in the window, shown there and stopped there; the method writes into any video." }, paths: { "files[]": "read" },
+    intents: ["add my videos to the video", "add photos to the video", "add music to the video", "import files into studio"],
+    description: "Add the person's own videos, pictures or sounds (files: absolute paths in the home folder or on a connected drive) to a tab's video (tab: a tab id or project id, default the active tab). Each file is an import job: copied into the video, with progress in the window and in studio.state imports, stopped with studio.job.cancel. place also puts each one at the end of the timeline once it is copied (role: the kind of track for a sound, default music). A file Studio cannot use is listed in refused; the others are still added. The Media mode's Add files and a drop on the window do the same.",
+    inputSchema: mediaAddSchema,
+    enabled: () => this.anyProject(),
+    timeoutMs: 30_000,
+    verify: (_input, result) => ({ passed: result?.jobs?.length > 0 && result.jobs.every(j => this.sessionOf(result)?.jobs.some(k => k.id === j.job)), refused: result?.refused?.length ?? 0 }),
+  }, async function ({ tab, files, place, role } = {}) {
+    const session = this.sessionFor({ tab });
+    if (!files?.length) throw Object.assign(new Error(this.t("Name the files to add")), { code: "INVALID_INPUT" });
+    return { ...session.scope(), project: session.project, ...(await session.addFiles(files, { place, role })) };
+  });
+
+  cancelJob = command({
+    id: "studio.job.cancel", risk: "local-write", everyday: true, intents: ["cancel the render", "stop the render"],
+    sameAction: { "StudioRpc.clipEdit": "Only when an import it follows had already finished: its file is put where the person asked for it.", "StudioRpc.renderCancel": "Stops a job shown in the window, which can be started again; the method stops any render." },
+    description: "Stop one of Studio's jobs of a tab's video: a render, a file being added, a check (job: its id, from studio.state activeJobs or imports). A stopped import adds nothing; a stopped render leaves earlier renders as they are. The Cancel button beside the job does the same.",
+    inputSchema: jobSchema,
+    enabled: () => this.anyProject(),
+    timeoutMs: 15_000,
+    verify: (_input, result) => ({ passed: !ACTIVE.has(result?.status), status: result?.status ?? null }),
+  }, async function ({ tab, job } = {}) {
+    const session = this.sessionFor({ tab });
+    if (!session.jobs.some(j => j.id === job)) throw Object.assign(new Error(this.t("That job is not of this video")), { code: "TARGET_NOT_FOUND" });
+    let now = await unwrap(this.rpc("StudioRpc.renderCancel", { job }));
+    for (let i = 0; i < 50 && ACTIVE.has(now.status); i++) { // an encoder takes a moment to stop
+      await new Promise(resolve => setTimeout(resolve, 200));
+      now = await unwrap(this.rpc("StudioRpc.renderStatus", { job }));
+    }
+    session.trackJob(now);
+    return { ...session.scope(), job, status: now.status };
   });
 
   readCacheStats = command({
@@ -158,6 +225,7 @@ export class OsStudioApp extends OsAppShellBase {
 
   clearCache = command({
     id: "studio.cache.clear", risk: "local-write",
+    sameAction: { "StudioRpc.cacheClear": "The word clear makes the command ask; what it deletes is made again by the next render." },
     description: "Delete a tab's document cached render work (default: scenes, audio, proxies and overlays; optionally the shared scene cache too) so the next render makes it again. Finished renders are kept. Refused while that document renders. Verified by the cache stats afterwards.",
     inputSchema: cacheClearSchema,
     enabled: () => this.anyProject(),
@@ -201,8 +269,23 @@ export class OsStudioApp extends OsAppShellBase {
     return { ...session.scope(), key: rec.key, shown: true, folder };
   });
 
+  saveRender = command({
+    id: "studio.render.save", risk: "local-write", intents: ["save a copy of the video"], paths: { folder: "write, own names" },
+    description: "Save a copy of a finished render (key: the render; default the newest) into a folder (absolute path; default Videos), named after the video, never over another file. A job with progress in the window, stopped with studio.job.cancel. The Save a copy button does the same after the person picks the folder.",
+    inputSchema: renderSaveSchema,
+    enabled: () => this.anyRender(),
+    timeoutMs: 15_000,
+    verify: (_input, result) => ({ passed: typeof result?.job === "string" && Boolean(this.sessionOf(result)?.jobs.some(j => j.id === result.job)) }),
+  }, async function ({ key, folder, tab } = {}) {
+    const session = this.sessionFor({ tab });
+    const rec = session.pickRender(key);
+    const { job } = await unwrap(this.rpc("StudioRpc.renderSave", { project: session.project, key: rec.key, ...(folder ? { folder } : {}), background: true, actor: session.actor }));
+    session.trackJob(job);
+    return { ...session.scope(), key: rec.key, job: job.id };
+  });
+
   copyRender = command({
-    id: "studio.render.copy", risk: "local-write",
+    id: "studio.render.copy", risk: "local-write", everyday: true,
     description: "Share a finished render: copy the video file (key: the render; default the newest) so it can be pasted into a chat, an email or Files.",
     inputSchema: renderPickSchema,
     enabled: () => this.anyRender(),
@@ -217,6 +300,7 @@ export class OsStudioApp extends OsAppShellBase {
 
   createProject = command({
     id: "studio.project.create", risk: "local-write", everyday: true,
+    sameAction: { "StudioRpc.projectCreate": "Opens the new, empty video in a tab; the method makes one nobody sees." },
     description: "Make a new video: a Studio Document with this title (id: lowercase letters, digits and dashes, default from the title) in one frame shape (wide 16:9, vertical 9:16 or square 1:1; default wide), then open it in a tab. Home's New video does the same.",
     inputSchema: projectCreateSchema,
     verify: (input, result) => ({ passed: Boolean(result?.project) && this.tabsModel.findProject(result.project)?.id === this.tabsModel.activeId, project: result?.project ?? null }),
@@ -232,17 +316,165 @@ export class OsStudioApp extends OsAppShellBase {
     return { ...session.scope(), project, title: name, format };
   });
 
+  renameProject = command({
+    id: "studio.project.rename", risk: "local-write",
+    intents: ["rename my video"],
+    description: "Give a video a new title (its id and folder stay). Undoable in its tab. The menu of a video on Home does the same.",
+    inputSchema: renameSchema,
+    verify: (input, result) => ({ passed: this.library.find(v => v.id === input.project)?.title === result?.title }),
+  }, async function ({ project, title }) {
+    const name = String(title ?? "").trim();
+    if (!name) throw Object.assign(new Error(this.t("Give the video a title")), { code: "INVALID_INPUT" });
+    await unwrap(this.rpc("StudioRpc.projectPatch", { project, ops: [{ op: "replace", path: "/document/title", value: name }], actor: "studio-app", note: "rename" }));
+    await this.loadLibrary();
+    await this.sessionOfProject(project)?.load();
+    return { project, title: name };
+  });
+
+  duplicateProject = command({
+    id: "studio.project.duplicate", risk: "local-write",
+    intents: ["duplicate my video", "make a copy of my video"],
+    description: "Make a copy of a video with its media, under a new title (default: the title with a number), without its renders and history. A job: Home shows it while it is copied, and the copy when it is done.",
+    inputSchema: duplicateSchema,
+    timeoutMs: 15_000,
+    verify: (_input, result) => ({ passed: typeof result?.job === "string", project: result?.project ?? null }),
+  }, async function ({ project, title }) {
+    const from = this.library.find(v => v.id === project);
+    const titles = new Set(this.library.map(v => v.title));
+    const base = String(title ?? from?.title ?? project).trim();
+    let name = base;
+    for (let n = 2; titles.has(name); n++) name = `${base} (${n})`;
+    const id = projectIdFor(name, new Set(this.library.map(v => v.id)));
+    const { job } = await unwrap(this.rpc("StudioRpc.projectDuplicate", { project, id, title: name, background: true, actor: "studio-app" }));
+    this.trackCopy(job);
+    return { project: id, title: name, job: job.id };
+  });
+
+  deleteProject = command({
+    id: "studio.project.delete", risk: "destructive",
+    intents: ["delete my video project"],
+    description: "Move a whole video, with its media and renders, to the Trash (Files can restore it) and close its tab. Refused while it is being rendered, imported into or recorded, and (STALE_TARGET) when it is no longer at the revision that was looked at: studio.state gives an open video's revision, studio state any other's. The menu of a video on Home asks first, then does the same.",
+    inputSchema: deleteSchema,
+    verify: (input) => ({ passed: !this.library.some(v => v.id === input.project) && !this.tabsModel.findProject(input.project) }),
+  }, async function ({ project, revision }) {
+    this.deleting.add(project);
+    let result;
+    try { result = await unwrap(this.rpc("StudioRpc.projectDelete", { project, ifRevision: revision })); } catch (error) {
+      throw error.code === "STUDIO_CONFLICT" ? Object.assign(error, { code: "STALE_TARGET" }) : error;
+    } finally { this.deleting.delete(project); }
+    const tab = this.tabsModel.findProject(project);
+    if (tab) await this.closeTab(tab.id);
+    await this.loadLibrary();
+    return { project, trashed: result.trashed };
+  });
+
+  deleteRender = command({
+    id: "studio.render.delete", risk: "destructive",
+    description: "Move one finished render's video file (key) to the Trash; the video itself stays and can be rendered again.",
+    inputSchema: playSchema,
+    enabled: () => this.anyRender(),
+    verify: (input, result) => ({ passed: !this.sessionOf(result)?.renders.some(r => r.key === input.key && r.path) }),
+  }, async function ({ key, tab } = {}) {
+    const session = this.sessionFor({ tab });
+    await unwrap(this.rpc("StudioRpc.renderDelete", { project: session.project, key }));
+    if (session.playing === key) session.playing = null;
+    await session.load();
+    return { ...session.scope(), key, trashed: true };
+  });
+
+  /** The library changed, in this window, another one or by the Assistant: Home and the open tab follow at once. */
+  async onLibraryEvent({ action, project, title } = {}) {
+    if (this.deleting.has(project)) return; // our own command does the rest
+    const session = this.sessionOfProject(project);
+    if (session && action === "deleted") {
+      await this.closeTab(session.id);
+      this.notifyProblem(this.t("“{title}” was moved to the Trash, so its tab was closed. You can put it back from the Trash in Files.", { title: title ?? project }));
+    } else if (session && action !== "created") await session.load();
+    await this.loadLibrary();
+  }
+
+  sessionOfProject(project) { return this.sessions.get(this.tabsModel.findProject(project)?.id) ?? null; }
+
+  /** A duplicate being made, shown on Home until its video is in the library. */
+  trackCopy(job) {
+    if (job?.type !== "duplicate") return;
+    if (job.status === "queued" || job.status === "running") { this.copies.set(job.id, job); this.pollCopies(); }
+    else {
+      if (!this.copies.delete(job.id)) return;
+      if (job.status === "done") this.loadLibrary().catch(error => this.log.warn("Studio library refresh after a copy failed", { message: error.message }));
+      else if (job.status === "failed") this.notifyProblem(this.manageProblem(job.error));
+    }
+    this.renderHome();
+  }
+
+  /** Events are best effort: a copy is also asked about until it is over. */
+  pollCopies() {
+    if (this.copyTimer || !this.copies.size) return;
+    this.copyTimer = setTimeout(async () => {
+      this.copyTimer = null;
+      for (const id of [...this.copies.keys()]) {
+        try { this.trackCopy(await unwrap(this.rpc("StudioRpc.renderStatus", { job: id }))); } catch (error) {
+          this.log.debug("Studio copy poll failed", { message: error.message });
+          if (error.code === "STUDIO_NOT_FOUND") { this.copies.delete(id); this.renderHome(); }
+        }
+      }
+      this.pollCopies();
+    }, 1000);
+  }
+
+  notifyProblem(text) { this.alertDialog(text, { title: this.t("Studio") }).catch(error => this.log.debug("Studio dialog failed", { message: error.message })); }
+
+  /** Why a video could not be renamed, duplicated or deleted. */
+  manageProblem(error, name = "") {
+    const said = {
+      STALE_TARGET: this.t("“{name}” was changed or closed while the question was open. Nothing was done.", { name }),
+      STUDIO_BUSY: this.t("This video is still being worked on. Cancel that or wait for it, then try again."),
+      STUDIO_DISK_FULL: this.t("There is not enough free space for a copy."),
+      STUDIO_NOT_TRASHED: this.t("It could not be moved to the Trash. Nothing was deleted."),
+      STUDIO_NOT_FOUND: this.t("This video is no longer there."),
+    };
+    return said[error?.code] ?? this.t("That did not work. Nothing was changed.");
+  }
+
+  /** Run one step of a video's menu; what went wrong is said in words. */
+  async manage(step, name) {
+    try { await step(); } catch (error) {
+      this.log.warn("Studio could not change the library", { code: error.code, message: error.message });
+      this.notifyProblem(this.manageProblem(error, name));
+      if (error.code === "STUDIO_NOT_FOUND") await this.loadLibrary().catch(() => {});
+    }
+  }
+
+  /** The menu of a video on Home. */
+  projectMenu(item) {
+    return [
+      { label: this.t("Rename…"), icon: "pencil", action: () => this.manage(async () => {
+        const title = await this.promptDialog(this.t("New title"), { title: this.t("Rename video"), defaultValue: item.title, labels: { primary: this.t("Rename"), secondary: this.t("Cancel") } });
+        if (typeof title === "string" && title.trim() && title.trim() !== item.title) await this.renameProject({ project: item.id, title: title.trim() });
+      }) },
+      { label: this.t("Duplicate"), icon: "copy", action: () => this.manage(() => this.duplicateProject({ project: item.id })) },
+      { label: this.t("Show in Files"), icon: "folder2-open", action: () => this.manage(() => this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: item.path })) },
+      { type: "separator" },
+      { label: this.t("Move to Trash…"), icon: "trash", action: () => this.manage(async () => {
+        const { revision } = await unwrap(this.rpc("StudioRpc.projectState", { project: item.id })); // the answer is about this one
+        const yes = await this.destructiveDialog(this.t("“{title}” goes to the Trash with everything in it, its finished renders too. You can put it back from the Trash in Files.", { title: item.title }),
+          { title: this.t("Move this video to the Trash?"), labels: { primary: this.t("Move to Trash"), secondary: this.t("Cancel") } });
+        if (yes) await this.deleteProject({ project: item.id, revision });
+      }, item.title) },
+    ];
+  }
+
   // ── live preview (Studio UI spec §4.2, phase 1): the compiled plan played in the tab in front, nothing rendered ──
 
   readPreviewState = state({
-    id: "studio.preview.state",
+    id: "studio.preview.state", private: { none: "how the preview plays and what the checks found, of the person's own video project" }, returns: "others",
     description: "A tab's live preview (tab: a tab id or project id, default the active tab): time, playing, rate, range and loop, format, plan key and revision, scene, sound (live = mixed in the browser, exact = the render's own mix, none) and whether exact is available, quality (the takes' picture: 540p or 1080p, studio.preview.quality), buffering, dropped frames, the largest picture/clock offset measured while playing, the last seek time and what is approximated; updates (how the open preview follows its document: mode push or poll, applied: revisions applied in place since it opened, waiting: one being applied now), pauseWhenHidden (studio.preview.autopause), planError (a newer edit that failed its compile or checks; the last good plan keeps playing), and qa: the QA panel's latest gate result (pass, revision, ofShown: whether it is of the revision shown, summary, checking). A background tab's preview is suspended (suspended: true, with the kept time, wasPlaying and whether a poster frame is kept); a preview command naming it brings it to the front and reopens it there.",
     inputSchema: tabScope,
     subscribe: (notify) => { this.listeners.add(notify); return () => this.listeners.delete(notify); },
   }, function (query = {}) { return this.sessionFor(query).previewState(); });
 
   readPreviewFrame = state({
-    id: "studio.preview.frame",
+    id: "studio.preview.frame", private: { none: "which clips a moment of the video shows and where, never the picture" }, returns: "others",
     description: "What a tab's preview frame shows at t (default the playhead), without pixels: each visible layer bottom to top with its clip id, kind, source time, box in frame fractions, camera, active redactions, effects and which effects are approximated",
     inputSchema: previewFrameSchema,
   }, function (query = {}) {
@@ -309,7 +541,7 @@ export class OsStudioApp extends OsAppShellBase {
   }, async function (input = {}) { const s = await this.liveSession(input); s.requirePreview().pause(); return { ...s.scope(), ...s.preview.state() }; });
 
   seekPreview = command({
-    id: "studio.preview.seek", risk: "local-write", everyday: true,
+    id: "studio.preview.seek", risk: "local-write", everyday: true, overlaps: true, // a key pressed again before the picture is there counts too; the engine goes to the last time asked for
     description: "Move a tab's preview playhead: to t seconds, to the start of a timeline scene, or to a clip's start (+ offset). Snapped to the frame grid; resolves when the frame is shown. Verified by the presented time.",
     inputSchema: previewSeekSchema,
     enabled: () => this.anyPreview(),
@@ -326,7 +558,7 @@ export class OsStudioApp extends OsAppShellBase {
   });
 
   stepPreview = command({
-    id: "studio.preview.step", risk: "local-write", everyday: true,
+    id: "studio.preview.step", risk: "local-write", everyday: true, overlaps: true,
     description: "Step a tab's paused preview by whole frames (negative steps back).",
     inputSchema: previewStepSchema,
     enabled: () => this.anyPreview(),
@@ -441,7 +673,7 @@ export class OsStudioApp extends OsAppShellBase {
   });
 
   sharePreview = command({
-    id: "studio.preview.share", risk: "outward",
+    id: "studio.preview.share", risk: "outward", localWhen: { lan: "not on" },
     description: "Share a tab's document live preview as a link: scoped to this document, read-only, expiring (days, default 7, at most 30) and revocable (studio.preview.revoke). lan also serves it on this machine's LAN address so another computer on the same network can open it (off by default). The link shows under the preview until it is revoked.",
     inputSchema: previewShareSchema,
     enabled: () => this.anyProject(),
@@ -481,6 +713,7 @@ export class OsStudioApp extends OsAppShellBase {
 
   checkPreview = command({
     id: "studio.preview.check", risk: "local-write", everyday: true,
+    sameAction: { "StudioRpc.qaRun": "Runs only the checks that need no render and no AI; the method can start both." },
     description: "Run the QA gate's plan checks (captions, narration, replies, highlights, camera, look, engine; no render needed, no AI) for a tab's previewed document format. The result shows in the QA panel beside the preview for the plan revision it checked; studio.preview.state qa says it. The render-measuring checks run with studio.qa.run / os-cfg studio qa.",
     inputSchema: tabScope,
     enabled: () => this.anyPreview(),
@@ -495,7 +728,7 @@ export class OsStudioApp extends OsAppShellBase {
   // ── the read-only timeline v0 (UI spec §4.3, Phase 3): under a tab's preview, from the same compiled plan ──
 
   readTimelineState = state({
-    id: "studio.timeline.state",
+    id: "studio.timeline.state", private: { none: "the clips of the open video project, their times and anchors" }, returns: "others",
     description: "A tab's read-only timeline under the preview: selection (clip ids), zoom (px per second), visibleRange, follow (it pages to keep the playhead in view), playhead, lanes derived from the tracks (video, overlays, spark, captions, narration, music, sfx; each with its stacked row count and clips at their compiled times, with anchors and take-mark counts), scenes and the marker count. Editing on the timeline comes after 0.3.",
     inputSchema: tabScope,
     subscribe: (notify) => { this.listeners.add(notify); return () => this.listeners.delete(notify); },
@@ -539,19 +772,23 @@ export class OsStudioApp extends OsAppShellBase {
   // ── editing (UI spec §4.10, Phase 3): every gesture is studio.timeline.edit, one StudioRpc.clipEdit ──
 
   editTimeline = command({
-    id: "studio.timeline.edit", risk: "local-write", everyday: true,
-    description: "Edit a tab's video on its timeline, the same edit as os-cfg studio clip-edit: op move {clip, to | by, track?}, trim {clip, edge: in|out, by}, split {clip, at}, delete {clip}, ripple-delete {clip}, duplicate {clip}, insert {asset, track, at | after, in?, out?, duration?} or anchor {clip, after | with | at}. Anchors are kept (an anchored clip changes its gap or offset; clips placed from it follow); snap rounds to frames and nearby clip edges. Applied at once against the revision on screen, recorded as this window's change (studio.edit.undo reverts it) and shown in the preview within a moment. Dragging a clip, its edges, Ctrl+B, Delete, Shift+Delete, Alt+←/→ and Ctrl+←/→ on the timeline do the same.",
+    id: "studio.timeline.edit", risk: "local-write", everyday: true, intents: ["add a title to the video", "split the clip", "cut the clip", "fade out the music in the video", "make the clip quieter"],
+    sameAction: { "StudioRpc.clipEdit": "Changes the video open in the window, on screen and undone the same way; the method changes any video, also one nobody looks at." }, destinations: { "params.url": "none" }, // words an end card shows, never opened
+    description: "Edit a tab's video on its timeline, the same edit as os-cfg studio clip-edit: op move {clip, to | by, track?}, trim {clip, edge: in|out, by}, split {clip, at}, delete {clip}, ripple-delete {clip}, duplicate {clip}, insert {asset, track?, role?, at? | after?, in?, out?, duration?} (without a track: the one that suits the asset, made when there is none; without at or after: at its end), insert {template, params, at, duration} (a title over the picture: title-card {title, subtitle, background: transparent|brand}, lower-third {text, detail}, captions {text}, end-card {headline, cta}), set {clip, params?, volume?, fadeIn?, fadeOut?} (a title's words; a clip's own sound: volume 0 mutes it, 1 is as it is; fades in seconds) or anchor {clip, after | with | at}. Anchors are kept (an anchored clip changes its gap or offset; clips placed from it follow); snap rounds to frames and nearby clip edges. Applied at once against the revision on screen, recorded as this window's change (studio.edit.undo reverts it) and shown in the preview within a moment. Dragging a clip, its edges, Ctrl+B, Delete, Shift+Delete, Alt+←/→ and Ctrl+←/→ on the timeline do the same.",
     inputSchema: timelineEditSchema,
     enabled: () => this.anyProject(),
     timeoutMs: 30_000,
     verify: (_input, result) => ({ passed: result?.applied === true && typeof result?.revision === "string", revision: result?.revision ?? null }),
   }, async function ({ tab, ...edit } = {}) {
     const s = this.sessionFor({ tab });
-    return { ...s.scope(), ...(await s.edit(edit)) };
+    const done = await s.edit(edit);
+    if (edit.template) this.titleDialog?.close();
+    return { ...s.scope(), ...done };
   });
 
   undoEdit = command({
     id: "studio.edit.undo", risk: "local-write", everyday: true,
+    sameAction: { "StudioRpc.projectRevert": "Changes the video open in the window, on screen and undone the same way; the method changes any video, also one nobody looks at." },
     description: "Undo in a tab's video: this window's own latest change (scope mine, the default; Ctrl+Z) by reverting just that history entry, so another person's or the Assistant's later changes stay; or the latest change by anyone (scope latest). A change something later touched again is refused with the entries that did (STUDIO_REVERT_CONFLICT).",
     inputSchema: undoSchema,
     enabled: () => this.anyProject(),
@@ -563,6 +800,7 @@ export class OsStudioApp extends OsAppShellBase {
 
   redoEdit = command({
     id: "studio.edit.redo", risk: "local-write", everyday: true,
+    sameAction: { "StudioRpc.projectRevert": "Changes the video open in the window, on screen and undone the same way; the method changes any video, also one nobody looks at." },
     description: "Redo in a tab's video: revert this window's latest undo (Ctrl+Shift+Z), putting that change back.",
     inputSchema: tabScope,
     enabled: () => this.anyProject(),
@@ -589,13 +827,24 @@ export class OsStudioApp extends OsAppShellBase {
   /** Open (or focus) a project's tab and load its document. */
   async openProjectTab(project) {
     const known = this.library.find(item => item.id === project);
-    const { tab } = this.tabsModel.openProject(project, known?.title ?? null);
+    const before = this.tabsModel.activeId;
+    const { tab, created, reused } = this.tabsModel.openProject(project, known?.title ?? null);
     let session = this.sessions.get(tab.id);
     if (session && session.project !== project) { session.destroy(); this.sessions.delete(tab.id); session = null; }
     const fresh = !session;
     if (fresh) session = this.mountSession(tab);
     await this.showTab(tab.id);
-    if (fresh || !session.document) await session.load();
+    if (fresh || !session.document) {
+      try { await session.load(); } catch (error) {
+        // A video that can't be opened (deleted meanwhile) leaves no empty tab behind.
+        if (created || reused) {
+          await this.closeTab(tab.id);
+          if (reused && this.tabsModel.active?.kind !== "home") await this.newHomeTab();
+          else if (created && this.tabsModel.byId(before)) await this.showTab(before);
+        }
+        throw error;
+      }
+    }
     return session;
   }
 
@@ -672,6 +921,12 @@ export class OsStudioApp extends OsAppShellBase {
   tabsChanged() {
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => this.saveTabs(), 400);
+  }
+
+  async keepLastChanges(options) {
+    clearTimeout(this.saveTimer);
+    if (this.tabsModel?.tabs.length) this.saveTabs();
+    await super.keepLastChanges(options);
   }
 
   saveTabs() {
@@ -768,18 +1023,24 @@ export class OsStudioApp extends OsAppShellBase {
     head.innerHTML = `<h2 class="os-page-title">${this.t("Studio")}</h2>`;
     const refresh = this.el("button", "studio-btn");
     refresh.innerHTML = `<i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span>${this.t("Refresh")}</span>`;
-    this.bindCommand(refresh, { commandId: "studio.library.refresh" });
+    this.bindCommand(refresh, { commandId: "studio.library.refresh", onError: error => this.manage(() => { throw error; }) });
     head.append(refresh);
     const grid = this.el("div", "studio-home-grid");
     const create = this.el("button", "studio-card-btn studio-card-new");
     create.innerHTML = `<span class="studio-card-poster"><i class="bi bi-plus-lg" aria-hidden="true"></i></span>
-      <strong>${this.t("New video")}</strong><small>${this.t("A title and a shape; add takes, media and narration next")}</small>`;
+      <strong>${this.t("New video")}</strong><small>${this.t("Choose a title and a shape, then add your videos, pictures and music")}</small>`;
     create.addEventListener("click", () => this.openNewVideo());
     grid.append(create);
+    for (const job of this.copies.values()) {
+      const copying = this.el("div", "studio-card-btn studio-card-copying");
+      copying.innerHTML = '<span class="studio-card-poster"><i class="bi bi-copy" aria-hidden="true"></i></span>';
+      copying.append(Object.assign(this.el("strong"), { textContent: job.file ?? "" }), Object.assign(this.el("small"), { textContent: this.t("Copying…") }));
+      grid.append(copying);
+    }
     if (!this.library.length) {
       const empty = this.el("div", "studio-empty os-empty");
       empty.innerHTML = `<i class="bi bi-camera-reels" aria-hidden="true"></i><h2>${this.t("Make your first video")}</h2>
-        <p>${this.t("Ask the Assistant to make a short video, or record a take. Videos live in ~/Videos/Studio.")}</p>`;
+        <p>${this.t("Choose New video, or ask the Assistant to make one. Your videos are kept in Videos/Studio.")}</p>`;
       view.replaceChildren(head, grid, empty);
       return;
     }
@@ -813,8 +1074,18 @@ export class OsStudioApp extends OsAppShellBase {
     const edited = Object.assign(this.el("small"), { textContent: item.updatedAt ? this.t("Edited {when}", { when: this.relativeTime(item.updatedAt) }) : "" });
     card.append(poster, name, line, edited);
     card.title = item.title;
-    this.bindCommand(card, { commandId: "studio.project.select", input: () => ({ project: item.id }) });
-    return card;
+    this.bindCommand(card, { commandId: "studio.project.select", input: () => ({ project: item.id }), onError: error => this.manage(() => { throw error; }, item.title) });
+    const holder = this.el("div", "studio-card-holder");
+    const more = this.el("button", "studio-card-more");
+    more.type = "button";
+    more.innerHTML = '<i class="bi bi-three-dots-vertical" aria-hidden="true"></i>';
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-label", this.t("Actions for {title}", { title: item.title }));
+    const openMenu = event => { event.preventDefault(); this.openAnchoredMenu(more, this.projectMenu(item)); };
+    more.addEventListener("click", openMenu);
+    holder.addEventListener("contextmenu", openMenu);
+    holder.append(card, more);
+    return holder;
   }
 
   /** "5 minutes ago", "yesterday", or a date, in the person's language. */
@@ -829,6 +1100,12 @@ export class OsStudioApp extends OsAppShellBase {
       if (span < size) return rtf.format(Math.round(seconds / { second: 1, minute: 60, hour: 3600, day: 86400 }[unit]), unit);
     }
     return new Date(then).toLocaleDateString(locale);
+  }
+
+  /** Add title: its Add button runs studio.timeline.edit at this tab's playhead. */
+  openTitle(session) {
+    this.titleDialog ??= new TitleDialog(this);
+    this.titleDialog.open(session);
   }
 
   openNewVideo() {
@@ -849,12 +1126,19 @@ export class OsStudioApp extends OsAppShellBase {
     this.unregisterPreviewKeys();
     const run = (promise) => Promise.resolve(promise).catch(error => this.log.warn("Preview key failed", { message: error.message }));
     const front = () => this.sessions.get(this.shownId);
+    // Counted from the time last asked for: its picture may still be on the way when the key is pressed again.
+    let wanted = null; // set at once: the seek itself starts a moment later
+    const second = (by) => {
+      const { clock, range } = front()?.preview ?? {};
+      const own = wanted = { t: Math.min(range?.to ?? Infinity, Math.max(range?.from ?? 0, (wanted?.t ?? clock?.time() ?? 0) + by)) };
+      return run(this.seekPreview({ t: own.t })).then(() => { if (wanted === own) wanted = null; });
+    };
     const keys = [
-      ["preview-play", { key: " " }, this.t("Play or pause the preview"), () => run(front()?.preview?.clock.playing ? this.pausePreview() : this.playPreview())],
+      ["preview-play", { key: " " }, this.t("Play or pause the preview"), () => run(front()?.preview?.clock.playing || front()?.preview?.starting ? this.pausePreview() : this.playPreview())],
       ["preview-back", { key: "ArrowLeft" }, this.t("Preview: one frame back"), () => run(this.stepPreview({ frames: -1 }))],
       ["preview-fwd", { key: "ArrowRight" }, this.t("Preview: one frame forward"), () => run(this.stepPreview({ frames: 1 }))],
-      ["preview-back-1s", { key: "ArrowLeft", shiftKey: true }, this.t("Preview: one second back"), () => run(this.seekPreview({ t: Math.max(0, (front()?.preview?.t ?? 0) - 1) }))],
-      ["preview-fwd-1s", { key: "ArrowRight", shiftKey: true }, this.t("Preview: one second forward"), () => run(this.seekPreview({ t: (front()?.preview?.t ?? 0) + 1 }))],
+      ["preview-back-1s", { key: "ArrowLeft", shiftKey: true }, this.t("Preview: one second back"), () => second(-1)],
+      ["preview-fwd-1s", { key: "ArrowRight", shiftKey: true }, this.t("Preview: one second forward"), () => second(1)],
       ["preview-full", { key: "f" }, this.t("Preview fullscreen"), () => run(this.fullscreenPreview({ on: !front()?.previewFullscreen }))],
       ["preview-update", { key: "r" }, this.t("Preview: show the newest revision now"), () => run(this.applyPreview())],
       ["preview-exit-full", { key: "Escape" }, this.t("Leave preview fullscreen"), () => { if (front()?.previewFullscreen) run(this.fullscreenPreview({ on: false })); }],
@@ -914,11 +1198,14 @@ export class OsStudioApp extends OsAppShellBase {
     .studio-card-btn { padding:0 0 12px; overflow:hidden; }
     .studio-card-btn > strong, .studio-card-btn > small { padding-inline:12px; max-inline-size:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .studio-card-btn > strong { margin-block-start:6px; }
+    .studio-card-holder { position:relative; display:grid; min-inline-size:0; } .studio-card-copying { opacity:.7; }
+    .studio-card-more { position:absolute; inset-inline-end:6px; inset-block-start:6px; display:grid; place-items:center; inline-size:var(--os-ctrl-md, 36px); block-size:var(--os-ctrl-md, 36px); border:0; border-radius:var(--os-radius-pill, 999px); color:inherit; background:color-mix(in srgb, var(--os-surface-1, var(--bs-body-bg)) 82%, transparent); }
+    .studio-card-more:hover { background:var(--os-surface-2, var(--bs-tertiary-bg)); } .studio-card-more:active { transform:scale(.94); } .studio-card-more:focus-visible { outline:2px solid var(--os-accent, var(--bs-primary)); outline-offset:2px; }
     .studio-card-poster { position:relative; display:grid; place-items:center; inline-size:100%; aspect-ratio:16/9; background:var(--os-surface-2,var(--bs-tertiary-bg)); overflow:hidden; }
     .studio-card-poster img { inline-size:100%; block-size:100%; object-fit:cover; transition:transform var(--os-motion-duration-normal, .2s) var(--os-motion-easing-standard); }
     .studio-card-btn:hover .studio-card-poster img { transform:scale(1.03); }
     .studio-card-poster > i { font-size:calc(var(--os-text-base) * 2); color:var(--os-accent, var(--bs-primary)); }
-    .studio-card-length { position:absolute; inset-inline-end:6px; inset-block-end:6px; padding:1px 6px; border-radius:var(--os-radius-sm); background:color-mix(in srgb, #000 70%, transparent); color:#fff; font-size:var(--os-text-xs); font-variant-numeric:tabular-nums; }
+    .studio-card-length { position:absolute; inset-inline-end:6px; inset-block-end:6px; padding:1px 6px; border-radius:var(--os-radius-sm); background:color-mix(in srgb, var(--os-scrim-color, #000) 70%, transparent); color:var(--os-on-color, #fff); font-size:var(--os-text-xs); font-variant-numeric:tabular-nums; }
     .studio-card-open { position:absolute; inset-inline-start:6px; inset-block-start:6px; }
     .studio-card-new .studio-card-poster { border-block-end:1px dashed var(--os-border-color,var(--bs-border-color)); }
     .studio-card-btn:hover { border-color:var(--os-accent, var(--bs-primary)); background:var(--os-surface-2,var(--bs-tertiary-bg)); transform:translateY(-1px); }
@@ -936,19 +1223,40 @@ export class OsStudioApp extends OsAppShellBase {
     .studio-btn:active { transform:scale(.97); }
     .studio-btn.primary { background:var(--bs-primary); border-color:var(--bs-primary); color:var(--os-on-color); }
     .studio-btn[disabled] { opacity:.45; cursor:not-allowed; }
+    .studio-messages { display:flex; flex-direction:column; gap:10px; padding-inline:clamp(14px, 3vw, 32px); } .studio-messages > :not([hidden]):first-child { margin-block-start:14px; }
+    .studio-notice { margin:0; padding:10px 14px; border-radius:var(--os-radius-md); border:1px solid var(--os-warning, var(--bs-warning)); background:var(--os-surface-1,var(--bs-secondary-bg)); overflow-wrap:anywhere; }
+    .studio-hint { margin:0; opacity:.75; max-width:70ch; line-height:1.5; }
+    .studio-start-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; }
+    .studio-tab.studio-drop { outline:2px dashed var(--os-accent, var(--bs-primary)); outline-offset:-6px; background:color-mix(in srgb, var(--os-accent, var(--bs-primary)) 7%, transparent); }
+    .studio-media { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap:12px; } .studio-media > .studio-empty { grid-column:1 / -1; }
+    .studio-asset { min-inline-size:0; }
+    .studio-asset-picture { display:grid; place-items:center; aspect-ratio:16/9; border-radius:var(--os-radius-sm); overflow:hidden; background:var(--os-surface-1,var(--bs-secondary-bg)); }
+    .studio-asset-picture img { inline-size:100%; block-size:100%; object-fit:cover; } .studio-asset-picture i { font-size:calc(var(--os-text-base) * 2); color:var(--os-accent, var(--bs-primary)); }
+    .studio-asset .studio-render-info { min-inline-size:0; } .studio-asset .studio-render-info strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .studio-asset .studio-render-actions { margin-block-start:auto; } .studio-asset-sound { inline-size:100%; block-size:36px; }
+    .studio-add { display:flex; flex-wrap:wrap; gap:8px; } .studio-add[hidden] { display:none; }
+    .studio-clip { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:end; padding:10px 12px; border:1px solid var(--os-border, var(--bs-border-color)); border-radius:var(--os-radius-md); margin-block-start:8px; }
+    .studio-clip[hidden] { display:none; } .studio-clip-field { flex:1 1 160px; min-inline-size:min(160px, 100%); max-inline-size:100%; } .studio-clip-text { flex:2 1 220px; }
+    .studio-clip-number { flex:0 1 130px; min-inline-size:min(110px, 100%); } .studio-clip-checkbox { flex:0 0 auto; min-inline-size:0; flex-direction:row; align-items:center; gap:8px; }
+    .studio-clip-range input { inline-size:100%; accent-color:var(--os-accent, var(--bs-primary)); } .studio-clip-note { opacity:.75; font-variant-numeric:tabular-nums; }
+    .studio-export-options { display:flex; flex-wrap:wrap; gap:12px 20px; } .studio-export-options .studio-field { flex:1 1 220px; min-inline-size:0; max-inline-size:420px; } .studio-export-options select { max-inline-size:100%; }
     .studio-chips { display:flex; flex-wrap:wrap; gap:6px; }
     .studio-chip { padding:3px 10px; border-radius:var(--os-radius-pill); font-size:var(--os-text-xs); background:var(--os-surface-2,var(--bs-tertiary-bg)); }
     .studio-card { border:1px solid var(--os-border-color,var(--bs-border-color)); border-radius:var(--os-card-radius); padding:14px 16px; background:var(--os-surface-1,var(--bs-secondary-bg)); }
     .studio-card h3 { margin:0 0 8px; font-size:var(--os-text-base); text-transform:uppercase; letter-spacing:.06em; opacity:.75; }
     .studio-card ul { margin:0; padding-inline-start:18px; }
     .studio-card li.error { color:var(--bs-danger); } .studio-card li.warning { color:var(--bs-warning); }
-    .studio-job { display:grid; grid-template-columns:1fr auto; gap:6px 12px; align-items:center; padding:6px 0; }
+    .studio-job { display:grid; grid-template-columns:minmax(0, 1fr) auto auto; gap:6px 12px; align-items:center; padding:6px 0; }
+    .studio-job-title { overflow-wrap:anywhere; } .studio-job-percent { font-variant-numeric:tabular-nums; } .studio-job [hidden] { display:none; }
+    .studio-job-button { padding:4px 10px; font-size:var(--os-button-size); } .studio-job-note { grid-column:1 / -1; color:var(--os-warning, var(--bs-warning)); overflow-wrap:anywhere; }
+    .studio-job-error { grid-column:1 / -1; color:var(--os-danger, var(--bs-danger)); overflow-wrap:anywhere; }
     .studio-progress { grid-column:1 / -1; height:6px; border-radius:var(--os-radius-sm); background:var(--os-surface-2,var(--bs-tertiary-bg)); overflow:hidden; }
     .studio-progress > span { display:block; height:100%; background:var(--bs-primary); transition:inline-size var(--os-motion-duration-slow) var(--os-motion-easing-standard); }
     .studio-renders { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap:10px; }
     .studio-render { display:flex; flex-direction:column; gap:8px; border:1px solid var(--os-border-color,var(--bs-border-color)); border-radius:var(--os-radius-md); padding:10px 12px; background:var(--os-surface-2,var(--bs-tertiary-bg)); transition:border-color var(--os-motion-duration-fast) var(--os-motion-easing-standard); }
     .studio-render:hover, .studio-render.playing { border-color:var(--os-accent, var(--bs-primary)); }
     .studio-render-info { display:flex; flex-direction:column; gap:2px; } .studio-render-info small, .studio-render-missing { opacity:.7; }
+    .studio-job-more { grid-column:1 / -1; justify-self:start; padding:4px 10px; font-size:var(--os-text-sm); }
     .studio-render-actions { display:flex; flex-wrap:wrap; gap:6px; }
     .studio-render-actions .studio-btn { padding:4px 10px; font-size:var(--os-text-sm); }
     .studio-verdict { margin:0 0 8px; font-weight:600; } .studio-verdict.ok { color:var(--os-success, var(--bs-success)); } .studio-verdict.warn { color:var(--os-warning, var(--bs-warning)); }
@@ -980,18 +1288,18 @@ export class OsStudioApp extends OsAppShellBase {
     /* a suspended tab's kept picture (UI spec §1): over the frame until the engine has sought back to it */
     .studio-poster { position:absolute; inset:0; inline-size:100%; block-size:100%; z-index:5; pointer-events:none; }
     .studio-timeline { margin-block-start:4px; }
-    .studio-qa { margin-block-start:8px; padding:8px 10px; border-radius:10px; background:var(--os-surface-2,rgba(255,255,255,.04)); font-size:13px; }
+    .studio-qa { margin-block-start:8px; padding:8px 10px; border-radius:var(--os-radius-lg, 10px); background:var(--os-surface-2,rgba(255,255,255,.04)); font-size:var(--os-text-sm, 13px); }
     .studio-qa-head { display:flex; gap:8px; align-items:center; }
     .studio-qa-head .studio-btn { margin-inline-start:auto; }
     .studio-chip.ok { color:var(--os-success,#7ad99a); } .studio-chip.bad { color:var(--os-danger,#ff8a7a); }
     .studio-qa-list { list-style:none; margin:6px 0 0; padding:0; display:grid; gap:3px; }
-    .studio-qa-fail, .studio-qa-error { color:var(--os-danger,#ff8a7a); } .studio-qa-warn { color:var(--os-warning,#ffc861); } .studio-qa-skip { opacity:.6; }
+    .studio-qa-fail, .studio-qa-error { color:var(--os-danger,#ff8a7a); } .studio-qa-warn { color:var(--os-warning,#ffc861); } .studio-qa-skip, .studio-qa-note { opacity:.6; }
     .studio-qa-finding { display:block; margin-inline-start:14px; background:none; border:0; padding:1px 0; color:inherit; font:inherit; text-align:start; cursor:pointer; }
     .studio-qa-finding:hover { text-decoration:underline; }
-    .studio-share { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-block-start:8px; font-size:13px; }
+    .studio-share { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-block-start:8px; font-size:var(--os-text-sm, 13px); }
     .studio-share[hidden] { display:none; }
     .studio-share .studio-muted { opacity:.7; }
-    .studio-share-url { flex:1 1 320px; min-inline-size:0; font:inherit; padding:4px 8px; border-radius:6px; border:1px solid var(--os-border,rgba(255,255,255,.2)); background:transparent; color:inherit; }
+    .studio-share-url { flex:1 1 320px; min-inline-size:0; font:inherit; padding:4px 8px; border-radius:var(--os-radius-sm, 6px); border:1px solid var(--os-border,rgba(255,255,255,.2)); background:transparent; color:inherit; }
     @media (max-width: 899px) { .studio-mode span { display:none; } .studio-mode.active span { display:inline; } }
     @media (max-width: 599px) {
       .studio-modes { display:none; } .studio-mode-select { display:block; }
@@ -1006,9 +1314,11 @@ export class OsStudioApp extends OsAppShellBase {
   `;
 
   constructor(config) {
-    super({ appId: "org.appmage.Studio", title: "Studio", tabsEnabled: true, tabsClosable: true, tabsShortcutsEnabled: true, documentMode: false, defaultTabIcon: "film", ...config });
+    super({ appId: "org.appmage.Studio", title: "Studio", tabsEnabled: true, tabsClosable: true, tabsShortcutsEnabled: true, documentMode: false, defaultTabIcon: "film",
+      multiSelectOpen: true, defaultFolder: "videos", allowAllFiles: false, fileFilters: MEDIA_FILTERS, ...config });
     this.applyStyles("OsStudioApp-style", this.constructor.styles);
-    this.onRenderEvent = (job) => { for (const s of this.sessions.values()) if (s.project === job?.project) s.trackJob(job); };
+    this.onRenderEvent = (job) => { this.trackCopy(job); for (const s of this.sessions.values()) if (s.project === job?.project) s.trackJob(job); };
+    this.onLibrary = (event) => this.onLibraryEvent(event).catch(error => this.log.warn("Studio could not follow a library change", { action: event?.action, message: error.message }));
     this.onOpenTab = ({ appId, windowInstanceId, project } = {}) => {
       if (appId !== "org.appmage.Studio" || typeof project !== "string" || !project) return;
       const mine = new URLSearchParams(location.search).get("windowInstanceId");
@@ -1022,6 +1332,8 @@ export class OsStudioApp extends OsAppShellBase {
     this.setWindowTitle(this.t("Studio"));
     this.setMenuModel([
       { label: "New tab", icon: "plus-lg", hint: "Ctrl+T", action: () => this.newHomeTab() },
+      { label: "Undo", icon: "arrow-counterclockwise", hint: "Ctrl+Z", commandId: "studio.edit.undo" },
+      { label: "Redo", icon: "arrow-clockwise", hint: "Ctrl+Shift+Z", commandId: "studio.edit.redo" },
       { label: "Refresh library", icon: "arrow-clockwise", id: "studio.library.refresh", action: () => this.refreshLibrary().catch(error => this.log.warn("Studio library refresh failed", { message: error.message })) },
       { label: "Close tab", icon: "x", hint: "Ctrl+W", action: () => this.closeTab(this.tabsModel.activeId) },
       { label: "Close", icon: "x-lg", action: () => window.AppMageWindow?.control("close") },
@@ -1039,12 +1351,12 @@ export class OsStudioApp extends OsAppShellBase {
     this.on("tab-pinned-toggle", ({ id, pinned } = {}) => { this.tabsModel.pin(id, pinned); this.tabsChanged(); });
     this.registerModeKeys();
     this.eventSocket = this.socket || null;
-    if (this.eventSocket) { this.eventSocket.on("studio:render", this.onRenderEvent); this.eventSocket.on("app:open-tab", this.onOpenTab); }
+    if (this.eventSocket) { this.eventSocket.on("studio:render", this.onRenderEvent); this.eventSocket.on("app:open-tab", this.onOpenTab); this.eventSocket.on("studio:library", this.onLibrary); }
     else this.log.debug("Socket not available; Studio polls render jobs instead");
     await this.refreshLibrary();
     await this.restoreTabs();
     const asked = this.launchIntent.project;
-    if (asked) await this.openProjectTab(asked);
+    if (asked) await this.manage(() => this.openProjectTab(asked));
   }
 
   changed() {
@@ -1059,8 +1371,11 @@ export class OsStudioApp extends OsAppShellBase {
     for (const s of this.sessions.values()) s.destroy();
     this.sessions.clear();
     this.unregisterPreviewKeys();
+    clearTimeout(this.copyTimer);
+    this.copies.clear();
     this.eventSocket?.off?.("studio:render", this.onRenderEvent);
     this.eventSocket?.off?.("app:open-tab", this.onOpenTab);
+    this.eventSocket?.off?.("studio:library", this.onLibrary);
     this.releaseCommandBindings(this.root);
     super.destroy();
   }

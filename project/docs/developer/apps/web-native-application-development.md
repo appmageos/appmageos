@@ -41,7 +41,14 @@ All user-facing strings across AppMageOS layouts, components, dialogs, buttons, 
 ### Programmatic Translation in JavaScript
 - In components inheriting from `DesktopComponentBase` / `OsAppShellBase`: use `this.t("Token")`. Placeholders are `{name}` or `{{name}}`: `this.t("Processes for {name}", { name })`. Build whole sentences with placeholders rather than joining fragments, since word order differs between languages.
 - Every key must exist, translated, in all five dictionaries (`system-ui-server/src/client/i18n/`). `just check-i18n` enforces this, and new hardcoded text fails it.
-- User content (documents, chat text, file names) is never translated: mark its container `data-i18n-skip`.
+- User content (documents, chat text, file names, names of folders, people and devices) is never translated. A language change
+  replaces labels by comparing texts, so a conversation called "Files" would change too. Mark its element `data-i18n-skip`, use
+  `this.el("span", "row-name", { name: file.name })`, or set `node.dataset.i18nSkip = ""`. Labels beside it stay outside the mark.
+  `scripts/check-written-words.mjs` (build and `just sync`) finds a name shown without a mark; for our own label add
+  `// label-ok: <reason>` above the line, or `${/* label-ok: <reason> */ title}` inside markup.
+  The check doesn't look at `title`, `aria-label` and `placeholder`: mark the element there yourself.
+- An app's name comes from `appName(app, t)` with `appNameMark(app)` on its element (`@appmage/app-sdk/app-name`): the system's
+  own apps have a name in every language, an installed app keeps its maker's.
 - When dynamically generating HTML or updating reactive properties:
 ```javascript
 const label = this.t("Dark Style");

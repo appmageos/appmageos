@@ -71,11 +71,29 @@
     },
     {
       "kind": "component",
+      "id": "keyboard-indicator-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/KeyboardIndicatorApplet.js",
+        "export": "KeyboardIndicatorApplet"
+      }
+    },
+    {
+      "kind": "component",
       "id": "lease-indicator-applet",
       "host": "shell:panel",
       "entry": {
         "module": "src/client/components/applets/LeaseIndicatorApplet.js",
         "export": "LeaseIndicatorApplet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "presentation-applet",
+      "host": "shell:panel",
+      "entry": {
+        "module": "src/client/components/applets/PresentationApplet.js",
+        "export": "PresentationApplet"
       }
     },
     {
@@ -292,6 +310,15 @@
       "entry": {
         "module": "src/client/components/overlays/OsShortcutSheet.js",
         "export": "OsShortcutSheet"
+      }
+    },
+    {
+      "kind": "component",
+      "id": "os-display-modes",
+      "host": "shell:system_overlay",
+      "entry": {
+        "module": "src/client/components/overlays/OsDisplayModes.js",
+        "export": "OsDisplayModes"
       }
     },
     {

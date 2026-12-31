@@ -5,6 +5,7 @@ Requires=cups.service
 
 [Service]
 Type=oneshot
+UMask=0077
 ExecStart=/usr/lib/appmage/setup-print-to-pdf
 RemainAfterExit=yes
 

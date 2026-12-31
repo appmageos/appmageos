@@ -1,4 +1,4 @@
-import { contractError, path } from "@appmage/app-sdk";
+import { contractError, decodeDocument, path } from "@appmage/app-sdk";
 
 /**
  * What Office does with each kind of file. `writes` is true only for formats Office can write back without losing what
@@ -20,7 +20,7 @@ const FORMATS = Object.freeze({
   ".pptx": { type: "slides", opens: false },
   ".ppt": { type: "slides", opens: false },
   ".odp": { type: "slides", opens: false },
-  ".pdf": { type: "pdf", writes: false, saveAs: [] }
+  ".pdf": { type: "pdf", writes: true, saveAs: [".pdf"] }   // highlights, drawings and notes; the pages stay as they are
 });
 
 /** Any other file is read as plain text; one that is not text is refused when it is decoded. */
@@ -32,7 +32,7 @@ export const extensionOf = (filePath) => (path.extname(String(filePath || "")) |
 export function formatOf(filePath) {
   const extension = extensionOf(filePath);
   const known = FORMATS[extension] || PLAIN_TEXT;
-  return { extension, opens: true, text: false, ...known, saveAs: known === PLAIN_TEXT && extension ? [extension, ".docx"] : known.saveAs || [] };
+  return { extension, opens: true, text: false, named: known !== PLAIN_TEXT, ...known, saveAs: known === PLAIN_TEXT && extension ? [extension, ".docx"] : known.saveAs || [] };
 }
 
 export const newDocumentExtension = (docType) => NEW_DOCUMENT[docType] || null;
@@ -61,34 +61,17 @@ export async function digestBytes(bytes) {
   return `sha256:${Array.from(checksum, value => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/**
- * The text of a file and what is needed to write it back the same way. `exact` is false for bytes that are not Unicode:
- * the letters are then only a guess, so the file can be read but never overwritten.
- */
+/** The text of a file with its encoding (`encoding`, `bom`), or a refusal when it is not text at all. */
 export function decodeText(bytes) {
-  const starts = (...head) => head.every((byte, index) => bytes[index] === byte);
-  let encoding = "utf-8", bom = false, exact = true, text;
-  if (starts(0xff, 0xfe)) { encoding = "utf-16le"; bom = true; }
-  else if (starts(0xfe, 0xff)) { encoding = "utf-16be"; bom = true; }
-  else if (starts(0xef, 0xbb, 0xbf)) bom = true;
-  try {
-    text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
-  } catch {
-    if (bytes.includes(0)) throw contractError("DOCUMENT_UNSUPPORTED", "The file is not text");
-    text = new TextDecoder("windows-1252").decode(bytes);
-    exact = false;
-  }
+  const { text, format } = decodeDocument(bytes);
   if (text.includes("\0")) throw contractError("DOCUMENT_UNSUPPORTED", "The file is not text");
-  return { text, encoding, bom, exact };
-}
-
-export function encodeText(text, { encoding = "utf-8", bom = false } = {}) {
-  if (encoding === "utf-8") return new TextEncoder().encode((bom ? "\ufeff" : "") + text);
-  const value = (bom ? "\ufeff" : "") + text;
-  const bytes = new Uint8Array(value.length * 2);
-  const view = new DataView(bytes.buffer);
-  for (let index = 0; index < value.length; index += 1) view.setUint16(index * 2, value.charCodeAt(index), encoding === "utf-16le");
-  return bytes;
+  return { text, ...format };
 }
 
 export const sameBytes = (a, b) => a.length === b.length && a.every((byte, index) => byte === b[index]);
+
+/** #RRGGBB as the Assistant gives it; `none` where a colour can be taken away. */
+export function checkedColor(color, { none = false } = {}) {
+  if (!/^#[0-9a-f]{6}$/iu.test(color) && !(none && color === "none")) throw contractError("COLOR_INVALID", `A colour is #RRGGBB${none ? " or none" : ""}`);
+  return color;
+}

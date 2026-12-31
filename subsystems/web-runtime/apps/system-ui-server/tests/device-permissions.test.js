@@ -788,7 +788,7 @@ test("whose virtual machine it is comes from this computer; without its owner he
   assert.equal(w.state.asked.length, 0);
   await assert.rejects(gate.job({ name: "box" }), code("DESKTOP_NOT_ALLOWED"), "its owner is here: the owner is asked");
   await assert.rejects(gate.job({ name: "box", ownerUser: "away" }, { creates: "away" }), code("DESKTOP_NOT_ALLOWED"), "that name is somebody else's");
-  assert.equal(await gate.job({ name: "fresh" }, { creates: "away" }), "away");
+  assert.deepEqual(await gate.job({ name: "fresh" }, { creates: "away" }), { owner: "away", trialGuest: false });
 });
 
 test("the administrator's Allow never stands in for an owner who is here: not with a wrong name, an unreadable list or a server that starts again", async (t) => {

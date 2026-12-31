@@ -2,10 +2,11 @@
 
 FakeLuks stands in for subprocess.run: it keeps keyslots (slot -> key text) and tokens, and
 answers cryptsetup luksDump/luksAddKey/luksKillSlot/token import|remove/open --test-passphrase,
-systemd-cryptenroll --wipe-slot=tpm2 and shutdown the way the real tools would for these calls.
+systemd-cryptenroll, tpm2_load and shutdown the way the real tools would for these calls.
 Key files are read from disk, as cryptsetup does; a key in argv is a test failure, not a lookup."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import pathlib
@@ -20,6 +21,11 @@ def _done(code=0, out=""):
     return types.SimpleNamespace(returncode=code, stdout=out, stderr="")
 
 
+def sealed_blob(name):
+    """A tpm2-blob as cryptenroll stores it: TPM2B_PRIVATE, then TPM2B_PUBLIC."""
+    return base64.b64encode(b"".join(len(p).to_bytes(2, "big") + p for p in (name.encode(), b"public"))).decode()
+
+
 class FakeLuks:
     TPM2_BINDING = ("--tpm2-pcrs=12", "--tpm2-public-key-pcrs=11")
 
@@ -31,7 +37,10 @@ class FakeLuks:
         # The TPM2 slot the installer made: sealed to the TPM as it was then ("install"), with the
         # binding the re-seal uses too (PCR 12 + the signed PCR 11 policy).
         self.tokens = {"0": {"type": "systemd-recovery", "keyslots": ["0"]},
-                       "1": {"type": "systemd-tpm2", "keyslots": ["1"], "binding": self.TPM2_BINDING, "sealed": "install"}}
+                       "1": {"type": "systemd-tpm2", "keyslots": ["1"], "binding": self.TPM2_BINDING, "sealed": "install",
+                             "tpm2-blob": sealed_blob("install")}}
+        # What the TPM holds the storage key for. A cleared TPM: set(). chip: "works", "silent" (every command fails).
+        self.tpm_knows, self.chip = {"install"}, "works"
         self.seals = 0
         self.calls = []
 
@@ -84,6 +93,8 @@ class FakeLuks:
             if any(a.startswith("--tpm2-device") for a in args):
                 if self._key_from(args, "--unlock-key-file=") is not None and not self.opens(self._key_from(args, "--unlock-key-file=")):
                     return _done(1)
+                if self.chip != "works":
+                    return _done(1)
                 binding = tuple(sorted(a for a in args if a.startswith(("--tpm2-pcrs=", "--tpm2-public-key-pcrs="))))
                 if any(t["type"] == "systemd-tpm2" and tuple(sorted(t.get("binding") or ())) == binding
                        for t in self.tokens.values()):
@@ -93,14 +104,30 @@ class FakeLuks:
                 self.slots[slot] = "<tpm2>"
                 new_token = str(max([int(t) for t in self.tokens] + [-1]) + 1)
                 self.tokens[new_token] = {"type": "systemd-tpm2", "keyslots": [slot], "binding": binding,
-                                          "sealed": f"reseal-{self.seals}"}
-            if "--wipe-slot=tpm2" in args:
+                                          "sealed": f"reseal-{self.seals}", "tpm2-blob": sealed_blob(f"reseal-{self.seals}")}
+                self.tpm_knows.add(f"reseal-{self.seals}")
+            wipe = next((a.partition("=")[2] for a in args if a.startswith("--wipe-slot=")), "")
+            for slot in wipe.split(",") if wipe[:1].isdigit() else []:
+                self.slots.pop(slot)
+                self.tokens = {i: t for i, t in self.tokens.items() if slot not in t["keyslots"]}
+            if wipe == "tpm2":
                 for token_id, token in list(self.tokens.items()):
                     if token["type"] == "systemd-tpm2" and token_id != new_token:
                         for slot in token["keyslots"]:
                             self.slots.pop(slot, None)
                         del self.tokens[token_id]
             return _done()
+        if args[0] == "tpm2_load":
+            if self.chip != "works":
+                return types.SimpleNamespace(returncode=1, stdout="", stderr="ERROR: Failed to open specified TCTI device file")
+            name = pathlib.Path(args[args.index("-r") + 1]).read_bytes()[2:].decode()
+            if name in self.tpm_knows:
+                return _done()
+            return types.SimpleNamespace(returncode=1, stdout="", stderr=(
+                "WARNING:esys:src/tss2-esys/api/Esys_Load.c:324:Esys_Load_Finish() Received TPM Error\n"
+                "ERROR: Eys_Load(0x1DF) - tpm:parameter(1):integrity check failed\n"))
+        if args[0] == "systemd-creds":
+            return types.SimpleNamespace(returncode=0 if self.chip == "works" else 1, stdout=b"appmage-tpm-check", stderr=b"")
         return _done()
 
 
@@ -137,6 +164,11 @@ def make_disk(test, service, luks, *, encrypted=True, key=TEST_KEY, users=None, 
         if store:
             shared.store_recovery_key(dp.var_root, key)
         shared.write_state(dp.var_root, shared.installed_state(True))
+    (root / "dev/tpmrm0").write_text("")
+    for name, value in (("TPM_DEVICE", root / "dev/tpmrm0"), ("ACPI_TPM2", root / "TPM2"), ("SCRATCH_ROOT", root / "run/appmage")):
+        redirect = mock.patch.object(shared, name, value)
+        redirect.start()
+        test.addCleanup(redirect.stop)
     # chown to root is attempted and allowed to fail on a host; keep it quiet.
     patch = mock.patch.object(shared.os, "chown", lambda *a, **k: None)
     patch.start()

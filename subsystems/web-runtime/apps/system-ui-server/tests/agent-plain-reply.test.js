@@ -28,7 +28,7 @@ test("the typed prompt asks for plain outcomes, keeps detail for technical work 
   assert.match(text, /Already as asked: say so warmly/u);
   assert.match(text, /only when the person asks for it or works in a technical place: code in Projects, the terminal/u);
   assert.match(text, /everyday things the person.s profile allows .* just happen; for anything else, Assisted asks them first, and Auto has a second AI check/u);
-  assert.match(TEXT_GUIDE, /"Open" an app or its place/u);
+  assert.match(TEXT_GUIDE, /"Open" or "show me" an app, a file, a person or a place/u);
   // The voice and background prompts keep their own size and style.
   assert.doesNotMatch(buildAgentPrompt({ profile: PROFILES.voice, commands }), /## How you reply/u);
   assert.doesNotMatch(buildAgentPrompt({ profile: PROFILES.background, commands }), /## How you reply/u);

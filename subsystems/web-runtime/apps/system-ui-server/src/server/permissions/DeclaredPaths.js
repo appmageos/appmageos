@@ -8,8 +8,30 @@
 // declared, so both permission gates (installed apps: PermissionGate.js; the Assistant:
 // ai/permissions/PathGate.js) read the declaration instead of guessing from names.
 
-// "read-tree" and "write-tree" act on everything inside a folder too (copy, zip, delete).
-export const PATH_MODES = Object.freeze(["read", "read-tree", "write", "write-tree", "none"]);
+import path from "node:path";
+
+// "read-tree" and "write-tree" act on everything inside a folder too (copy, zip, delete). "write-into" makes
+// entries in a folder whose names are only known while it runs (an archive's).
+export const PATH_MODES = Object.freeze(["read", "read-tree", "write", "write-tree", "write-into", "none"]);
+// What a call does to a file can depend on its other inputs. One addition after the mode says so:
+//   "read-tree, write-tree if isMove"                      the other mode when that input is given and not false
+//   "write, named sourcePaths[]"                           in this folder, entries with the names of that input are made
+//   "write-tree, renamed newName"                          the entry gets this name in the folder it is in
+//   "read, write-into its folder unless targetDirectory"   the folder it is in is used when that input is not given
+//   "write, from trash"                                    an entry of the Trash goes back to where its note says
+//   "write, own names"                                     the system names the new entries itself, never the call
+const KEY = "[\\w.*[\\]-]+", MODE = "(?:read|write)(?:-tree|-into)?";
+const DECLARED = new RegExp(`^(${MODE}|none)(?:, (?:(${MODE}) if (${KEY})|named (${KEY})|renamed (${KEY})|(${MODE}) its folder unless (${KEY})|(from trash)|(own names)))?$`, "u");
+
+/** A declared path mode taken apart, or null when it is none. `inputs` are the other inputs it names. */
+export function pathMode(text) {
+  const found = typeof text === "string" ? DECLARED.exec(text) : null;
+  if (!found) return null;
+  const [, mode, otherMode, when, named, renamed, folderMode, unless, trash, own] = found;
+  if ([mode, otherMode, folderMode].some((each) => each && !PATH_MODES.includes(each))) return null;
+  return { mode, ...(when ? { otherMode, when } : {}), ...(named ? { named } : {}), ...(renamed ? { renamed } : {}), ...(unless ? { folderMode, unless } : {}), ...(trash ? { fromTrash: true } : {}), ...(own ? { ownNames: true } : {}),
+    inputs: [when, named, renamed, unless].filter(Boolean) };
+}
 export const DESTINATION_MODES = Object.freeze(["fetch", "none"]);
 
 /** The text of a file:// address as a path; null for any other address; the text itself for a path. */
@@ -64,10 +86,31 @@ export function declaredMode(declared, key) {
   return best?.mode;
 }
 
-/** The files a call names by its declaration: [{ key, mode: "read"|"write", tree, path }], as written. */
+const given = (params, key) => reach(params, steps(key)).flat().filter((value) => value !== undefined && value !== null && value !== false);
+const parentOf = (file) => path.posix.dirname(path.posix.normalize(file));
+const nameOf = (file) => path.posix.basename(path.posix.normalize(file));
+const inFolder = (folder, name) => `${folder.replace(/\/+$/u, "")}/${name}`;
+
+/**
+ * The files a call names by its declaration: [{ key, mode: "read"|"write", tree, path }], as written. With what follows
+ * from its other inputs: a source that is moved away, the names that entries get in a folder. `into`: names not known
+ * yet are made in this folder; `fromTrash`: this entry goes back to where its note says.
+ */
 export function declaredPaths(params, declared) {
-  return declaredValues(params, declared).filter((item) => item.mode !== "none")
-    .map(({ key, mode, value }) => ({ key, mode: mode.replace("-tree", ""), tree: mode.endsWith("-tree"), path: pathOf(value) })).filter((item) => item.path !== null);
+  const out = [];
+  const add = (key, mode, file, more = {}) => {
+    if (file !== null && mode !== "none") out.push({ key, mode: mode.split("-")[0], tree: mode.endsWith("-tree"), path: file, ...(mode === "write-into" ? { into: true } : {}), ...more });
+  };
+  for (const { key, mode: text, value } of declaredValues(params, declared)) {
+    const said = pathMode(text), file = pathOf(value);
+    if (!said) { add(key, "write-tree", file); continue; } // not understood: held to the strictest
+    add(key, said.when && given(params, said.when).length ? said.otherMode : said.mode, file, said.fromTrash ? { fromTrash: true } : {});
+    if (file === null) continue;
+    if (said.named) for (const name of given(params, said.named)) if (typeof name === "string") add(key, "write-tree", inFolder(file, nameOf(pathOf(name) ?? name)));
+    if (said.renamed) for (const name of given(params, said.renamed)) if (typeof name === "string") add(key, "write-tree", inFolder(parentOf(file), name));
+    if (said.unless && !given(params, said.unless).length) add(key, said.folderMode, parentOf(file));
+  }
+  return out;
 }
 
 /** A copy of `params` with every declared file replaced by `change(path)`; everything else is as it was. */
@@ -106,5 +149,5 @@ export function pathShaped(value, key = "", out = []) {
 export function declarationProblems(name, declared, modes) {
   if (declared === undefined) return [];
   if (!declared || typeof declared !== "object" || Array.isArray(declared)) return [`${name} must be an object of input: mode`];
-  return Object.entries(declared).filter(([, mode]) => !modes.includes(mode)).map(([key, mode]) => `${name}.${key} is "${mode}"; use ${modes.join(", ")}`);
+  return Object.entries(declared).filter(([, mode]) => !(modes === PATH_MODES ? pathMode(mode) : modes.includes(mode))).map(([key, mode]) => `${name}.${key} is "${mode}"; use ${modes.join(", ")}`);
 }

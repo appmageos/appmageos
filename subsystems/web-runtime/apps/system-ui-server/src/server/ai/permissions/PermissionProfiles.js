@@ -29,7 +29,7 @@ import { bareLine, parseCommandLine } from "./ShellLine.js";
 import { climbs, commandFiles, commandFolder, movesFolder, namesClimbingPath, relativeOsCfgFile, relativeProgram, staysIn } from "./CommandFolder.js";
 import { onlyLooks, onlyStatus, optionsDecide } from "./ReadingCommands.js";
 import { isBuiltFromSpec } from "../commands/cli/declaredPaths.js";
-import { isOsCfg, namedOsCfg, osCfgCommand, osCfgFiles } from "../commands/cli/osCfgCommand.js";
+import { isOsCfg, namedOsCfg, osCfgCommand, osCfgFiles, osCfgFilesLater } from "../commands/cli/osCfgCommand.js";
 
 export { parseCommandLine };
 
@@ -191,7 +191,7 @@ export const BUILT_IN_PROFILES = Object.freeze([
   {
     id: "developer",
     name: "Developer",
-    description: "Default, plus builds, tests and edits in ~/Projects run freely.",
+    description: "Default, plus builds, tests and new files in ~/Projects run freely. Changing files that are already there asks once per task and folder.",
     builtIn: true,
     useSavedPasswords: false,
     version: 1,
@@ -217,6 +217,9 @@ export const BUILT_IN_PROFILES = Object.freeze([
   },
 ]);
 
+/** Whether a rule came with the system, in this profile or in the one it was copied from. */
+export const isShippedRule = (rule) => BUILT_IN_PROFILES.some((profile) => profile.rules.some((own) => ["kind", "pattern", "action", "scope"].every((key) => own[key] === rule[key])));
+
 /** A conversation's copy of a built-in profile, plus the rules that built-in ships now and the
  * copy lacks (taken before an update added them, e.g. the everyday controls). The copy's own
  * rules win for the same kind/pattern/scope, so a remembered or changed rule is kept. */
@@ -227,6 +230,21 @@ export function withCurrentBuiltInRules(profile) {
   const have = new Set((profile.rules || []).map(key));
   const missing = builtIn.rules.filter((r) => !have.has(key(r)));
   return missing.length ? { ...profile, rules: [...(profile.rules || []), ...missing] } : profile;
+}
+
+/** A conversation's profile copy for another conversation that takes its place: a yes the person gave in it (an allow
+ * rule its source profile doesn't have) ends with it. Refusals and everything else go along. `source`: that profile
+ * as it is now, or null when it is gone, and then no allow rule is known to be more than such a yes. */
+export function withoutOwnYeses(profile, source) {
+  if (!profile) return profile;
+  const key = (r) => JSON.stringify([r.kind, r.pattern, r.scope || null, r.folder || null]);
+  const theirs = new Map((withCurrentBuiltInRules(source)?.rules || []).map((r) => [key(r), r]));
+  return { ...profile, rules: (profile.rules || []).flatMap((rule) => {
+    if (rule.action === "deny") return [rule];
+    const original = theirs.get(key(rule));
+    if (original) return [rule.action === "allow" ? original : rule]; // a yes that changed the profile's own rule
+    return rule.action === "allow" ? [] : [rule];
+  }) };
 }
 
 export const DEFAULT_PROFILE_ID = "default";
@@ -402,7 +420,7 @@ function exactCovers(rule, line, toolName, args, homeDir) {
 
 // Another program of that name (./os-cfg), variables set for it (BUN_OPTIONS=... loads code into it)
 // and a command os-cfg does not have.
-const unrecognised = (commands) => commands.some((part) => namedOsCfg(part.argv[0]) && (part.setsVariables || !isOsCfg(part.argv[0]) || !osCfgCommand(part.argv)));
+const unrecognised = (commands) => commands.some((part) => namedOsCfg(part.argv[0]) && (part.setsVariables || !isOsCfg(part.argv[0]) || !osCfgCommand(part)));
 
 // bash builtins that can change what a later word of the line runs, and plain assignments.
 const CHANGES_SHELL = /^(?:\.|alias|bind|builtin|declare|enable|eval|exec|export|getopts|hash|let|local|mapfile|printf|read|readarray|readonly|set|shopt|source|trap|typeset|unalias|unset|[A-Za-z_]\w*\+?=.*)$/su;
@@ -456,7 +474,7 @@ export function targetsOf(toolName, args = {}) {
     case "secret_type":
       return { kind: "secret", value: String(args.name ?? "").trim().toLowerCase() };
     case "os_semantic_ui":
-      return { kind: "app", value: `${args.target?.appId || args.target?.surface || "*"}:${args.id ?? ""}` };
+      return { kind: "app", value: `${args.target?.appId || args.target?.surface || "*"}:${(args.id === "app.state.read" && args.value?.id) || (args.id ?? "")}` };
     default:
       if (typeof args.url === "string") return { kind: "url", value: args.url };
       return null;
@@ -563,9 +581,9 @@ function allowanceTargets(toolName, args) {
   return commands.map((part) => {
     if (!part.allowable || !isOsCfg(part.argv[0])) return null;
     const removes = part.argv.some((word) => word.startsWith("--") && word.slice(2).split("-").some((piece) => REMOVING.test(piece)));
-    const command = osCfgCommand(part.argv);
-    const files = Object.values(osCfgFiles(part.argv)).flat();
-    if (files.some((file) => checkFilePath(file).excluded || touchesSecretStore("read_file", { path: file }))) return null;
+    const command = osCfgCommand(part);
+    const files = Object.values(osCfgFiles(part)).flat();
+    if (osCfgFilesLater(part) || files.some((file) => checkFilePath(file).excluded || touchesSecretStore("read_file", { path: file }))) return null;
     return removes || !command ? null : allowanceCommands().paths.get(command.path.join(" ")) || null;
   });
 }
@@ -595,14 +613,14 @@ export function timedRuleFor(toolName, args = {}, risk = null) {
 export function timedGroupCovers(rule, toolName, args = {}, { homeDir = "/", files = null } = {}) {
   if (namesClimbingPath(toolName, args) || filesNamed(toolName, args, { homeDir }).some((file) => !files?.open(file))) return false;
   // A file named relative to a folder nobody gave: which file it is is not known.
-  if (toolName === "run_shell_command" && !args.cwd && targetsOf(toolName, args).commands.some((part) => isOsCfg(part.argv[0]) && relativeOsCfgFile(part.argv))) return false;
+  if (toolName === "run_shell_command" && !args.cwd && targetsOf(toolName, args).commands.some((part) => isOsCfg(part.argv[0]) && relativeOsCfgFile(part))) return false;
   const targets = rule.group && !removesAccount(toolName, args) ? allowanceTargets(toolName, args) : null;
   return Boolean(targets?.length) && targets.every((target) => target?.group === rule.group
     && ALLOWANCE_RISKS.indexOf(target.risk) <= ALLOWANCE_RISKS.indexOf(rule.upTo));
 }
 
 const cwdsOf = (args, homeDir) => [homeDir, ...(typeof args?.cwd === "string" && args.cwd ? [absolute(args.cwd, homeDir)] : [])];
-const osCfgFilesOf = (commands, args, homeDir) => commands.filter((part) => namedOsCfg(part.argv[0])).map((part) => osCfgFiles(part.argv, { home: homeDir, cwds: cwdsOf(args, homeDir) }));
+const osCfgFilesOf = (commands, args, homeDir) => commands.filter((part) => namedOsCfg(part.argv[0])).map((part) => osCfgFiles(part, { home: homeDir, cwds: cwdsOf(args, homeDir) }));
 const RPC_TOOLS = ["os_rpc_call", "actions"];
 const declaredFiles = (toolName, args) => (RPC_TOOLS.includes(toolName) && args?.paths && typeof args.paths === "object" && !Array.isArray(args.paths)
   ? { read: [args.paths.read].flat().filter(Boolean).map(String), write: [args.paths.write].flat().filter(Boolean).map(String) } : { read: [], write: [] });
@@ -758,7 +776,7 @@ export function patternCovers(pattern, line) {
 /** A line whose command is not known before it runs: an open quote, or a name the shell fills in. */
 export const namesNoCommand = (line) => {
   const { commands, parsed } = parseCommandLine(line);
-  return !parsed || commands.some((part) => /[$`*?]/u.test(part.argv[0] || ""));
+  return !parsed || commands.some((part) => part.later?.[0] === 0 || /[$`*?]/u.test(part.argv[0] || ""));
 };
 
 /** The built-in status rules that let a whole line run outside the sandbox, or null. */

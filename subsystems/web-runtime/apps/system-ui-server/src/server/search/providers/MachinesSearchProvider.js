@@ -6,9 +6,11 @@ import { OmniSearchProvider } from "../OmniSearchProvider.js";
  */
 export class MachinesSearchProvider extends OmniSearchProvider {
   static id = "machines";
+  static holds = { none: "names of machines and Boxes" };
   static label = "Machines & Containers";
   static icon = "bi bi-cpu";
   static priority = 35;
+  static opensOnly = true;
   static defaultEnabled = true;
   static ownThings = true;
   static actions = {
@@ -41,6 +43,7 @@ export class MachinesSearchProvider extends OmniSearchProvider {
         badge: "Create",
         score: 600,
         actions: [{ id: "new-vm", label: "Create Virtual Machine", icon: "bi bi-plus-lg" }],
+        opens: false,
         payload: { action: "new-vm" }
       }));
     }
@@ -55,6 +58,7 @@ export class MachinesSearchProvider extends OmniSearchProvider {
         badge: "Create",
         score: 590,
         actions: [{ id: "new-container", label: "Create Container", icon: "bi bi-plus-lg" }],
+        opens: false,
         payload: { action: "new-container" }
       }));
     }
@@ -64,8 +68,8 @@ export class MachinesSearchProvider extends OmniSearchProvider {
     // would be slow and can wake the Incus daemon. State is read with the Machines commands.
     const store = machinesService.componentManager?.metadataStore;
     const saved = store ? await this.cached(store.changes || 0, async () => ({
-      components: await store.listComponents("user", uid).catch(() => []),
-      environments: await store.listEnvironments("user", uid).catch(() => []),
+      components: await store.listComponents("user", uid),
+      environments: await store.listEnvironments("user", uid),
     })) : { components: [], environments: [] };
     const named = (name) => context.mention ? OmniSearchProvider.nameScore(OmniSearchProvider.nameWords(q, [], { mention: true }), name, { mention: true }) : name.includes(q);
     for (const comp of saved.components) {

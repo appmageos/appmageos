@@ -1,16 +1,16 @@
 ---
 title: "Step 1: System Requirements"
-description: What your computer or virtual machine needs to run AppMageOS 0.3.
+description: What your computer or virtual machine needs to run AppMageOS 0.4.
 guide: user
 category: installation
-version: 0.3.0
-last_updated: 2026-12-19
+version: 0.4.0
+last_updated: 2026-12-29
 maturity: implemented
 ---
 
 # System Requirements
 
-What your computer or virtual machine needs to run AppMageOS 0.3.
+What your computer or virtual machine needs to run AppMageOS 0.4.
 
 
 ## Overview
@@ -44,13 +44,13 @@ An installed AppMageOS divides its drive like this:
 | Part | Size | What it holds |
 | :--- | :--- | :--- |
 | Boot partition (EFI) | 1 GB | The boot loader and the system's boot files |
-| System slot A | 10 GB reserved | The running system: about 3.5 GB in 0.3 |
+| System slot A | 10 GB reserved | The running system, which fills only a part of the slot |
 | System slot B | 10 GB reserved | Where the next update is written, so a failed update can fall back |
 | Two integrity checks (verity) | 128 MB each | Fingerprints that let the system detect tampering or disk damage |
 | Data (`/var`) | the rest of the drive | Your accounts, apps, Android and Windows apps, downloads and settings |
 
 The two system slots are reserved, not filled. Installing writes only the
-system itself (about 3.7 GB), so it takes minutes, not the time needed to
+system itself, so it takes minutes, not the time needed to
 write 20 GB. The spare room in each slot is there for future releases, which
 grow over the years.
 
@@ -78,4 +78,4 @@ one, the computer is installed without encryption and the installer says so.
 - **VirtualBox / VMware**: Secondary / Community target. May require software rendering fallback if 3D acceleration is disabled.
 
 > [!NOTE]
-> **Architecture Target Note**: AppMageOS 0.3 targets **x86_64** systems exclusively. ARM64 support (Raspberry Pi 4/5, Apple Silicon VMs) is currently on the product roadmap.
+> **Architecture Target Note**: AppMageOS 0.4 runs only on **x86_64** computers. ARM devices, such as a Raspberry Pi or an Apple computer with an M chip, aren't supported yet.

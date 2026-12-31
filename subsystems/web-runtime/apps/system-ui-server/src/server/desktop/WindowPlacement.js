@@ -8,15 +8,25 @@
 import { findAppWindow } from "./WindowActions.js";
 import { SLOTS, slotName, slotRect, absoluteRect } from "./WindowSlots.js";
 import { anchorPoint, isAnchor } from "./anchors.js";
+import { moveToMonitor } from "./WindowMonitor.js";
 
 export const SIDES = Object.freeze(["left", "right"]);
 
 /** The compositor view for a window from the window list. */
 export function viewFor(views, win) {
   const toplevels = views.filter((v) => v && v.toplevel !== false);
+  // The window list already paired it (WindowWorkspaces.js): two windows with one title stay apart.
+  const paired = Number.isInteger(win.viewId) ? toplevels.find((v) => Number(v.id) === win.viewId) : null;
+  if (paired) return paired;
   return toplevels.find((v) => win.title && v.title === win.title)
     || toplevels.find((v) => win.appId && (v.appId === win.appId || (typeof v.title === "string" && v.title.endsWith(`AppMageOS - ${win.appId}`))))
     || null;
+}
+
+/** The window a request means: exactly WINDOWID (while it is still that window), else an app's window. */
+export function requestedWindow(windows, { app, windowId, expectedIncarnation }) {
+  if (!windowId) return findAppWindow(windows, app);
+  return windows.find((w) => (w.id === windowId || w.compositorId === windowId) && (!expectedIncarnation || w.nativeIncarnation === expectedIncarnation)) || null;
 }
 
 /** Workspace n (1-based, row by row) as grid coordinates, or null when outside the grid. */
@@ -38,7 +48,7 @@ const fits = (got, want) => near(got?.x, want.x, 8) && near(got?.y, want.y, 8) &
 /**
  * @param {{ listWindows(): Promise<object[]>, performWindowAction(p: object): Promise<object> }} windows
  * @param {{ call(method: string, data?: object): Promise<object>, listViews(): Promise<object[]> }} compositor
- * @param {{ app: string, side?: "left"|"right", onTop?: boolean, workspace?: number }} request
+ * @param {{ app: string, windowId?: string, side?: "left"|"right", onTop?: boolean, workspace?: number, monitor?: {output?: string, direction?: string} }} request
  */
 /**
  * The rectangle a request asks for in a work area: a slot (side is the older name for a half),
@@ -68,9 +78,9 @@ export function alignedRect(workarea, { width, height, relative = false, align, 
   return { ...anchorPoint(workarea, { width: w, height: h }, align, room), width: w, height: h };
 }
 
-export async function placeWindow(windows, compositor, { app, side, slot, rect, onTop, workspace }, { settleMs = 1500, pollMs = 150, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
-  if (side === undefined && slot === undefined && rect === undefined && onTop === undefined && workspace === undefined) {
-    return { ok: false, code: "INVALID_INPUT", error: `Say where: slot (${SLOTS.join(", ")}), rect ({x, y, width, height}), onTop (true or false) or workspace (a number).` };
+export async function placeWindow(windows, compositor, { app, windowId, expectedIncarnation, side, slot, rect, onTop, workspace, monitor }, { settleMs = 1500, pollMs = 150, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  if (side === undefined && slot === undefined && rect === undefined && onTop === undefined && workspace === undefined && monitor === undefined) {
+    return { ok: false, code: "INVALID_INPUT", error: `Say where: slot (${SLOTS.join(", ")}), rect ({x, y, width, height}), onTop (true or false), workspace (a number) or monitor.` };
   }
   if (side !== undefined && !SIDES.includes(side)) return { ok: false, code: "INVALID_INPUT", error: `side must be one of: ${SIDES.join(", ")}.` };
   if (slot !== undefined && !slotName(slot)) return { ok: false, code: "INVALID_INPUT", error: `slot must be one of: ${SLOTS.join(", ")}.` };
@@ -78,10 +88,10 @@ export async function placeWindow(windows, compositor, { app, side, slot, rect, 
     return { ok: false, code: "INVALID_INPUT", error: "rect needs width and height and either x and y or align (center, middle-right, top-left, ...); pixels, or shares of the screen 0-1 with relative: true." };
   }
   const moving = side !== undefined || slot !== undefined || rect !== undefined;
-  const win = findAppWindow(await windows.listWindows(), app);
-  if (!win) return { ok: false, verified: false, code: "NO_WINDOW", error: `${app} has no open window.` };
+  const win = requestedWindow(await windows.listWindows(), { app, windowId, expectedIncarnation });
+  if (!win) return { ok: false, verified: false, code: "NO_WINDOW", error: windowId ? "That window is no longer open." : `${app} has no open window.` };
   let view = viewFor(await compositor.listViews(), win);
-  if (!view) return { ok: false, verified: false, code: "NO_VIEW", error: `The compositor has no view for ${app}'s window.` };
+  if (!view) return { ok: false, verified: false, code: "NO_VIEW", error: `The compositor has no view for ${app || win.appId}'s window.` };
   const id = Number(view.id);
   const done = {};
 
@@ -89,6 +99,14 @@ export async function placeWindow(windows, compositor, { app, side, slot, rect, 
     const reply = await compositor.call("wm-actions/set-always-on-top", { view_id: id, state: Boolean(onTop) });
     if (reply?.error) return { ok: false, verified: false, code: "COMPOSITOR_REFUSED", error: String(reply.error) };
     done.onTop = Boolean(onTop);
+  }
+
+  // First the monitor: a workspace, a slot and pixels are those of the monitor the window is on.
+  if (monitor !== undefined) {
+    const moved = await moveToMonitor(compositor, { id, ...monitor, ...(windowId ? { focus: true } : {}) });
+    if (!moved.ok) return moved;
+    done.monitor = moved.monitor;
+    view = (await compositor.listViews()).find((v) => Number(v.id) === id) || view;
   }
 
   if (workspace !== undefined) {

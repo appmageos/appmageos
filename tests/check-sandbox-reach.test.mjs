@@ -20,8 +20,10 @@ test("this repository passes, and the build, sync and test runs call the gate", 
   const { stdout } = await promisify(execFile)(process.execPath, [path.join(root, "scripts/check-sandbox-reach.mjs")]);
   assert.match(stdout, /all as reviewed/u);
   for (const script of ["scripts/build-os.sh", "scripts/sync-all.sh", "scripts/test-all.sh"]) {
-    assert.match(await readFile(path.join(root, script), "utf8"), /^\s*node scripts\/check-sandbox-reach\.mjs/mu, script);
+    assert.match(await readFile(path.join(root, script), "utf8"), /^\s*scripts\/check-source-rules\.sh/mu, script);
   }
+  const { stdout: rules } = await promisify(execFile)("bash", [path.join(root, "scripts/check-source-rules.sh"), "--list"]);
+  assert.match(rules, /^check-sandbox-reach\.mjs/mu);
 });
 
 test("a setting added, dropped or loosened in the unit fails", () => {

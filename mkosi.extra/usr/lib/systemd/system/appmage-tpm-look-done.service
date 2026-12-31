@@ -1,0 +1,14 @@
+[Unit]
+Description=Remember that a start with a second look for the security chip was completed
+# After the last measurement whose failure restarts the computer, and not when it failed: with the variable gone too
+# early, the next start would look, fail and restart again.
+ConditionPathExists=/sys/firmware/efi/efivars/AppMageTpmLook-aed0f2fa-0339-41c9-9c0c-b3889f75f438
+Requires=systemd-pcrphase.service
+After=systemd-pcrphase.service systemd-pcrphase-sysinit.service systemd-pcrmachine.service systemd-pcrfs-root.service systemd-user-sessions.service remote-fs.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/lib/appmage/appmage-tpm-look-done
+TimeoutStartSec=30
+# No [Install]: the link in multi-user.target.wants/ is part of the system, so a computer that updates to it has it too.

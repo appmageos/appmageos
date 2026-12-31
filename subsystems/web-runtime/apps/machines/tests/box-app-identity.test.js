@@ -41,3 +41,17 @@ test("starting a Box gives it a hidden desktop file in the user manager's data h
     await expect(stat(file(data))).rejects.toThrow();
   } finally { process.umask(umask); await rm(data, { recursive: true, force: true }); }
 });
+
+test("the user manager asked for the data home is the one of this process's own session", async () => {
+  // The old code always asked the one in /run/user/<uid>: a test with a home of its own still wrote its launchers
+  // into the applications folder of the person who ran it.
+  const before = process.env.XDG_RUNTIME_DIR, asked = [];
+  const identity = new BoxAppIdentity({ uid: 1000, runProgram: async (_program, _args, { env }) => { asked.push(env); return { stdout: "HOME=/somewhere\n" }; } });
+  try {
+    process.env.XDG_RUNTIME_DIR = "/tmp/own-session";
+    expect(await identity.directory()).toBe("/somewhere/.local/share/applications");
+    delete process.env.XDG_RUNTIME_DIR;
+    await identity.directory();
+  } finally { if (before === undefined) delete process.env.XDG_RUNTIME_DIR; else process.env.XDG_RUNTIME_DIR = before; }
+  expect(asked).toEqual(["/tmp/own-session", "/run/user/1000"].map(XDG_RUNTIME_DIR => ({ XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: `unix:path=${XDG_RUNTIME_DIR}/bus` })));
+});

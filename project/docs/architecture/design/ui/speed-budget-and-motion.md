@@ -3,7 +3,7 @@ title: Speed Budget, Motion System and Touchpad Gestures
 description: How open times for shell surfaces and apps are measured and held to a budget, the one motion system with its reduce-motion switch, layout-jump checks, and touchpad gestures.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-23
+last_updated: 2026-12-26
 maturity: preview
 ---
 
@@ -235,6 +235,12 @@ three things:
 An overlay that is open, or opening, is skipped. Showing an overlay always clears the `visibility` that a
 prepare set. Any overlay component can opt in by having `prepare()` and adding its key to
 `PREPARED_OVERLAYS`.
+
+The launcher keeps its prepared app buttons on ordinary opens. App and language changes rebuild the grid.
+Resetting a search or category restores All. A missing grid or a previous keyboard selection requires
+fresh buttons with their original tab stops. Command inputs read the current revision when invoked.
+Each reset scrolls the shared list back to its first row and closes the app menu, including any pending
+request for its pin state. Recommended files still refresh on each open.
 
 ## 8. Round 3: cold app opens
 

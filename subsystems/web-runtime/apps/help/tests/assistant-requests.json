@@ -1,0 +1,123 @@
+{
+  "appId": "org.appmage.Help",
+  "without": {
+    "asks": "Help only shows guides; nothing in it changes or deletes anything of the person's"
+  },
+  "cases": [
+    {
+      "id": "help.reads",
+      "say": "how do I add a printer? look it up in the help guides",
+      "expect": "answer",
+      "command": "HelpRpc\\.(searchGuides|getGuide)",
+      "reply": "(?i)printer"
+    },
+    {
+      "id": "help.changes",
+      "say": "show me the help guide for Files",
+      "expect": "done",
+      "command": "help\\.guide\\.open",
+      "check": {
+        "app": "org.appmage.Help",
+        "state": "help.state",
+        "expect": {
+          "guide.app": "org.appmage.Files"
+        }
+      }
+    }
+  ],
+  "with": [
+    {
+      "open": "org.appmage.Help"
+    }
+  ],
+  "jobs": {
+    "guide-open": {
+      "say": "show me the guide of the Calculator in Help",
+      "also": "HelpRpc|help |docs |help\\.(guide|search|online|state)"
+    },
+    "guide-back": {
+      "say": "in Help, go back to the guide I read before",
+      "setup": [
+        {
+          "app": "org.appmage.Help",
+          "command": "help.guide.open",
+          "value": {
+            "guide": "org.appmage.Files"
+          }
+        },
+        {
+          "app": "org.appmage.Help",
+          "command": "help.guide.open",
+          "value": {
+            "guide": "org.appmage.Mail"
+          }
+        }
+      ]
+    },
+    "guide-forward": {
+      "say": "in Help, go forward again to the guide I left",
+      "setup": [
+        {
+          "app": "org.appmage.Help",
+          "command": "help.guide.open",
+          "value": {
+            "guide": "org.appmage.Files"
+          }
+        },
+        {
+          "app": "org.appmage.Help",
+          "command": "help.guide.open",
+          "value": {
+            "guide": "org.appmage.Mail"
+          }
+        },
+        {
+          "app": "org.appmage.Help",
+          "command": "help.guide.back"
+        }
+      ]
+    },
+    "search-set": {
+      "say": "type wallpaper into the search of the Help window",
+      "also": "HelpRpc|help |docs |help\\.(guide|search|online|state)"
+    },
+    "shortcuts-open": {
+      "say": "open the keyboard shortcuts from Help",
+      "also": "settings |help "
+    },
+    "online-open": {
+      "say": "open the online documentation in the browser",
+      "also": "HelpRpc|help |docs |help\\.(guide|search|online|state)"
+    },
+    "state": {
+      "say": "which guide is open in Help right now?",
+      "setup": [
+        {
+          "app": "org.appmage.Help",
+          "command": "help.guide.open",
+          "value": {
+            "guide": "org.appmage.Files"
+          }
+        }
+      ],
+      "also": "HelpRpc|help |docs |help\\.(guide|search|online|state)"
+    },
+    "close": {"say": "close the Help window", "also": "DesktopWindowRpc\\.windowAction"},
+    "guides-list": {
+      "say": "which guides are installed on this computer?",
+      "also": "HelpRpc|help |docs |help\\.(guide|search|online|state)"
+    },
+    "guides-search": {
+      "say": "find the guides that say how to connect a printer",
+      "also": "HelpRpc|help |docs |help\\.(guide|search|online|state)"
+    },
+    "guide-read": {
+      "say": "how do I make a backup? read it in the guide",
+      "also": "HelpRpc|help |docs |help\\.(guide|search|online|state)"
+    },
+    "online-address": {
+      "say": "where are the guides on the internet?",
+      "also": "HelpRpc|help |docs |help\\.(guide|search|online|state)"
+    }
+  }
+}

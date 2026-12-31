@@ -62,7 +62,7 @@ run() {
 }
 
 echo "==> [mesh-fuzz] stage 1: stable mutation smoke, $iterations iterations per target"
-run env MESH_FUZZ_ITERATIONS="$iterations" cargo test --release --target-dir /w/target/fuzz-smoke --test fuzz_smoke
+run env MESH_FUZZ_ITERATIONS="$iterations" cargo test --locked --release --target-dir /w/target/fuzz-smoke --test fuzz_smoke
 
 [[ "$smoke_only" -eq 1 ]] && { echo "==> [mesh-fuzz] smoke only: ok"; exit 0; }
 

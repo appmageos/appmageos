@@ -30,7 +30,7 @@ function fakeDom(t) {
   panel.querySelectorAll = sel => (sel === "[data-drive]"
     ? [...panelHtml.matchAll(/data-drive="(\d+)"/g)].map(([, i]) => button(i, { dataset: { drive: i } }))
     : [...panelButtons.values()]);
-  const root = {
+  const root = { addEventListener() {},
     set innerHTML(value) { html = value; }, get innerHTML() { return html; },
     querySelector(sel) {
       if (sel === ".drives") return html.includes('class="drives"') ? panel : null;
@@ -72,7 +72,7 @@ test("choosing a drive saves there and says which drive and file", async t => {
   dom.el('[data-act="drives"]').listeners.click();
   await tick();
   assert.equal(dom.panel.hidden, false);
-  assert.match(dom.panel.innerHTML, /data-drive="0">KEYS</);
+  assert.match(dom.panel.innerHTML, /data-drive="0" data-i18n-skip>KEYS</);
   dom.panel.querySelectorAll("[data-drive]")[0].listeners.click();
   await tick();
   assert.deepEqual(saved, ["/dev/sdb1"], "only the device goes to the caller; the key stays with whoever holds it");

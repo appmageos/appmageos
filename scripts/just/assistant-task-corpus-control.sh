@@ -11,7 +11,8 @@
 set -euo pipefail
 [[ $# -ge 2 ]] || { sed -n '3,6p' "$0" | sed 's/^# *//' >&2; exit 2; }
 instance="$1"; action="$2"; shift 2
-pause=/tmp/assistant-corpus-pause; retry=/tmp/assistant-corpus-retry; live=/tmp/assistant-task-corpus-live.jsonl
+place=/var/lib/assistant-task-corpus # only root can open it (assistant-task-corpus.sh makes it)
+pause=$place/pause; retry=$place/retry; live=$place/live.jsonl
 queue_retries() {
   [[ $# -gt 0 ]] || return 0
   local tmp; tmp="$(mktemp)"; printf '%s\n' "$@" > "$tmp"
@@ -23,7 +24,7 @@ case "$action" in
   pause)
     just run --instance "$instance" -- touch "$pause"
     # The guest copy of the runner is the one running; one copied before pause support never stops.
-    if just run --instance "$instance" -- grep -q PAUSE /tmp/assistant-task-corpus.py; then
+    if just run --instance "$instance" -- grep -q PAUSE $place/corpus.py; then
       echo "pausing: the run stops after its current task. Deploy the fix, then resume."
     else
       just run --instance "$instance" -- rm -f "$pause"
@@ -40,10 +41,10 @@ case "$action" in
     # A script file: inline commands through just run lose their quoting.
     tmp="$(mktemp)"
     printf '%s\n' "if [ -f $pause ]; then echo \"paused: \$(cat $pause)\"; else echo running; fi" \
-      "grep -q PAUSE /tmp/assistant-task-corpus.py || echo 'note: this run started before pause support; it will not pause'" \
+      "grep -q PAUSE $place/corpus.py || echo 'note: this run started before pause support; it will not pause'" \
       "tail -n 3 $live 2>/dev/null | cut -c1-200" > "$tmp"
-    just write --instance "$instance" /tmp/assistant-corpus-status.sh "$tmp" >/dev/null
+    just write --instance "$instance" "$place/status.sh" "$tmp" >/dev/null
     rm -f "$tmp"
-    just run --instance "$instance" -- sh /tmp/assistant-corpus-status.sh ;;
+    just run --instance "$instance" -- sh "$place/status.sh" ;;
   *) echo "Unknown action: $action (pause, resume, retry, status)" >&2; exit 2 ;;
 esac

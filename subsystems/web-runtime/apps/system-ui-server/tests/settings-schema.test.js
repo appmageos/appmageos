@@ -10,7 +10,7 @@ import { createCommandRegistry } from "../src/server/ai/commands/index.js";
 
 function fake(appearance) {
   const store = { appearance: { ...appearance } };
-  return { store, identity: { requireCurrentUser: () => ({ username: "u" }) },
+  return { store, identity: { requireCurrentUser: () => ({ username: "u" }) }, _liveSetting: OSConfigurationService.prototype._liveSetting,
     getSettings: async (name) => store[name], saveSettings: async (name, settings) => { store[name] = settings; }, updateSettingsStrict: async function (n, fn) { const next = await fn(structuredClone((await this.getSettings(n)) || {})); if (next) await this.saveSettings(n, next); return next || (await this.getSettings(n)); } };
 }
 const set = (self, ...args) => OSConfigurationService.prototype.setSetting.call(self, ...args);
@@ -79,7 +79,7 @@ test("the interface language is a setting: the shipped languages, named in any o
   assert.deepEqual(checkSettingValue(spec, "العربية"), { value: "ar" });
   assert.match(checkSettingValue(spec, "Klingon").error, /expects one of/u);
   const store = { locale: { language: "en_US.UTF-8", use24h: false } };
-  const self = { identity: { requireCurrentUser: () => ({ username: "u" }) },
+  const self = { identity: { requireCurrentUser: () => ({ username: "u" }) }, _liveSetting: OSConfigurationService.prototype._liveSetting,
     getSettings: async (name) => store[name], saveSettings: async (name, settings) => { store[name] = settings; }, updateSettingsStrict: async function (n, fn) { const next = await fn(structuredClone((await this.getSettings(n)) || {})); if (next) await this.saveSettings(n, next); return next || (await this.getSettings(n)); } };
   const out = await set(self, "locale", "language", "Tamil");
   assert.deepEqual([out.ok, out.changed, out.observed.value], [true, true, "ta"]);

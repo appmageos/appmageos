@@ -1,10 +1,10 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { attempt } from "./helpers/panelProblems.js";
 /**
  * Settings → AI → Agent panel (admin-only).
  *
  * Provides comprehensive configuration for the system-wide AI assistant,
- * desktop mascot companion, realtime voice engine, standard STT/TTS,
- * semantic vector embeddings, image synthesis, and video generation.
+ * desktop mascot companion, realtime voice engine and standard STT/TTS.
  *
  * Features:
  * - Accordion-based subsystem sections with individual enable/disable toggles.
@@ -14,11 +14,12 @@ import { escapeHtml } from "@appmage/app-sdk";
  * - Permission profiles and the auto-mode reviewer model.
  * - Every model is chosen with the shared OsModelPicker: models grouped by the account
  *   they run on, each with the thinking levels it supports. Picks are written where the OS reads
- *   them: routing.<activity> (with the route's thinking level), backgroundModel, autoReviewer and
- *   the image/video fields. A choice of the person's own always beats Auto / the shipped default.
+ *   them: routing.<activity> (with the route's thinking level), backgroundModel and
+ *   autoReviewer. A choice of the person's own always beats Auto / the shipped default.
  */
 import { PermissionProfilesEditor, PERMISSION_EDITOR_CSS } from "./helpers/PermissionProfilesEditor.js";
 import { AssistantNotifySection } from "./helpers/AssistantNotifySection.js";
+import { LocalVoiceSection } from "./helpers/LocalVoiceSection.js";
 import { OsModelPicker } from "@appmage/app-sdk/model-picker";
 
 /** The readiness action buttons (same words as the Assistant's own card). */
@@ -30,7 +31,7 @@ const READINESS_ACTION_LABELS = Object.freeze({
 });
 
 /** The activities Settings picks a model for, each read from AiAgentRpc.listModelChoices. */
-export const MODEL_CHOICE_ACTIVITIES = ["chat", "avatar", "stt", "stt-realtime", "tts", "tts-streaming", "embeddings", "image_generation", "video_generation"];
+export const MODEL_CHOICE_ACTIVITIES = ["chat", "avatar", "stt", "stt-realtime", "tts", "tts-streaming"];
 const BACKGROUND_LEVELS = ["low", "medium", "high"];
 const SHIPPED_BACKGROUND = { provider: "gemini", model: "gemini-4-hydrogen" };
 
@@ -59,7 +60,7 @@ export default class AiAgentSettingsPanel {
   _renderAccountHealth() {
     const out = (this._backends || []).filter(b => b.health === 'unavailable' && b.unavailableReason);
     if (!out.length) return '';
-    const rows = out.map(b => `<div class="aia-account-health-row"><strong>${this._escape(this._providerName(b.provider || b.providerId) || b.name)}</strong>: ${this._escape(this.t(b.unavailableReason))}</div>`).join('');
+    const rows = out.map(b => `<div class="aia-account-health-row"><strong data-i18n-skip>${this._escape(this._providerName(b.provider || b.providerId) || b.name)}</strong>: ${this._escape(this.t(b.unavailableReason))}</div>`).join('');
     return `
       <div class="aia-account-health" role="status" style="padding:10px 14px; background:color-mix(in srgb, var(--os-warning) 10%, transparent); border:1px solid color-mix(in srgb, var(--os-warning) 25%, transparent); border-radius:var(--os-radius-sm); display:flex; align-items:flex-start; gap:8px; margin-bottom:14px;">
         <i class="bi bi-credit-card-2-front text-warning" style="font-size:var(--os-text-base); flex-shrink:0;"></i>
@@ -103,7 +104,7 @@ export default class AiAgentSettingsPanel {
       return;
     }
     if (action === 'network-sign-in' && this._readiness?.captivePortalUrl) {
-      await shell.rpc('DesktopAppRegistryRpc.openUrl', { url: this._readiness.captivePortalUrl }).catch((error) => this.log.warn('captive portal not opened', { error: error?.message }));
+      await attempt(shell, shell.t('The link could not be opened.'), () => shell.rpc('DesktopAppRegistryRpc.openUrl', { url: this._readiness.captivePortalUrl }));
       return;
     }
     const tab = action === 'account-sign-in' ? 'appmage-account' : 'network';
@@ -228,7 +229,7 @@ export default class AiAgentSettingsPanel {
     if (!people) return me;
     const rows = people.map((p) => {
       const extra = voice(p);
-      return `<li style="display:flex; justify-content:space-between; gap:8px;"><span>${this._escape(p.name)}${p.me ? ` (${this._escape(this.t('You'))})` : ''}</span>`
+      return `<li style="display:flex; justify-content:space-between; gap:8px;"><span><span data-i18n-skip>${this._escape(p.name)}</span>${p.me ? ` (${this._escape(this.t('You'))})` : ''}</span>`
         + `<span>${this._escape(this.t('{units} units · {percent}%', { units: p.units, percent: percent(p) }))}${extra ? ` · ${this._escape(extra)}` : ''}</span></li>`;
     }).join('');
     return `${me}
@@ -241,11 +242,12 @@ export default class AiAgentSettingsPanel {
   async render(shell, container) {
     this.shell = shell;
     const [agent, backends, capabilities, toolStatus, modelsConfig, voiceCaps, localModels] = await Promise.all([
-      shell.rpc('AiAgentRpc.getAgentSettings').catch(() => ({})),
-      shell.rpc('AiAgentRpc.listBackends').catch(() => []),
-      shell.rpc('AiAgentRpc.getSystemCapabilities').catch(() => ({})),
+      shell.rpc('AiAgentRpc.getAgentSettings'),
+      // Not caught: with an empty answer here the page would say that no AI account is connected.
+      shell.rpc('AiAgentRpc.listBackends'),
+      shell.rpc('AiAgentRpc.getSystemCapabilities'),
       shell.rpc('AiAgentRpc.getToolStatus').catch(() => null),
-      shell.rpc('AiAgentRpc.listModels').catch(() => ({ providers: {}, models: [] })),
+      shell.rpc('AiAgentRpc.listModels'),
       shell.rpc('AiAgentRpc.getVoiceCapabilities').catch(() => ({})),
       // Real per-model `kind` (llm/stt/tts/embed) for on-device models -- the static
       // _modelsConfig catalog below only ever listed cloud-provider models, so a local
@@ -257,8 +259,7 @@ export default class AiAgentSettingsPanel {
     // Whether the Assistant can answer now, and what to do if not (AssistantReadiness).
     this._readiness = await shell.rpc('AiAgentRpc.getReadiness').catch(() => null);
     // The pickers' choices, grouped by account (server ModelChoices), one list per activity.
-    const choices = await Promise.all(MODEL_CHOICE_ACTIVITIES.map((activity) => shell.rpc('AiAgentRpc.listModelChoices', { activity })
-      .catch((error) => { this.log.warn('model choices failed to load', { activity, error: error?.message }); return null; })));
+    const choices = await Promise.all(MODEL_CHOICE_ACTIVITIES.map((activity) => shell.rpc('AiAgentRpc.listModelChoices', { activity })));
     this._choices = Object.fromEntries(MODEL_CHOICE_ACTIVITIES.map((activity, i) => [activity, choices[i] || { activity, groups: [], auto: null }]));
     this._backends = backends || [];
     this._capabilities = capabilities || {};
@@ -349,7 +350,7 @@ export default class AiAgentSettingsPanel {
     if (voices.length > 0) {
       const fallback = voices[0].id;
       const selected = voices.some(v => v.id === selectedVoice) ? selectedVoice : fallback;
-      return voices.map(v => `<option value="${escapeHtml(v.id)}" ${selected === v.id ? 'selected' : ''}>${this._escape(v.name || v.id)}</option>`).join('');
+      return voices.map(v => `<option value="${escapeHtml(v.id)}" ${selected === v.id ? 'selected' : ''} data-i18n-skip>${this._escape(v.name || v.id)}</option>`).join('');
     }
 
     if (providerId === 'gemini') {
@@ -362,7 +363,7 @@ export default class AiAgentSettingsPanel {
       ];
       const fallback = defaultVoices[0].id;
       const selected = defaultVoices.some(v => v.id === selectedVoice) ? selectedVoice : fallback;
-      return defaultVoices.map(v => `<option value="${v.id}" ${selected === v.id ? 'selected' : ''}>${this._escape(v.name)}</option>`).join('');
+      return defaultVoices.map(v => `<option value="${v.id}" ${selected === v.id ? 'selected' : ''} data-i18n-skip>${this._escape(v.name)}</option>`).join('');
     }
 
     if (providerId === 'deepgram') {
@@ -487,9 +488,6 @@ export default class AiAgentSettingsPanel {
       'tts-streaming': { activity: 'tts-streaming', value: route('tts-streaming'), defaultOption: auto, label: 'Realtime speech voice model' },
       stt: { activity: 'stt', value: route('stt'), defaultOption: auto, label: 'Speech recognition model' },
       tts: { activity: 'tts', value: route('tts'), defaultOption: auto, label: 'Speech model' },
-      embeddings: { activity: 'embeddings', value: route('embeddings'), defaultOption: auto, label: 'Embeddings model' },
-      image: { activity: 'image_generation', value: flat(agent.imageGenModel), defaultOption: auto, label: 'Image generation model', noAuto: true },
-      video: { activity: 'video_generation', value: flat(agent.videoGenModel), defaultOption: auto, label: 'Video generation model', noAuto: true },
     };
   }
 
@@ -550,7 +548,7 @@ export default class AiAgentSettingsPanel {
   _mountModelPickers(root, disabled = {}, onChange = () => {}) {
     for (const picker of Object.values(this._pickers || {})) picker.destroy();
     this._pickers = {};
-    const hosts = { chat: '#aia-model', avatar: '#aia-avatar-model', background: '#aia-background-model', reviewer: '#aia-auto-reviewer', 'stt-realtime': '#aia-realtime-stt-model', 'tts-streaming': '#aia-realtime-tts-model', stt: '#aia-stt-model', tts: '#aia-tts-model', embeddings: '#aia-embeddings-model', image: '#aia-image-gen-model', video: '#aia-video-gen-model' };
+    const hosts = { chat: '#aia-model', avatar: '#aia-avatar-model', background: '#aia-background-model', reviewer: '#aia-auto-reviewer', 'stt-realtime': '#aia-realtime-stt-model', 'tts-streaming': '#aia-realtime-tts-model', stt: '#aia-stt-model', tts: '#aia-tts-model' };
     for (const [key, selector] of Object.entries(hosts)) {
       const host = root.querySelector(selector);
       const spec = this._pickerInputs?.[key];
@@ -594,11 +592,12 @@ export default class AiAgentSettingsPanel {
   }
 
   async _render(shell, container, agent) {
+    this.localVoiceSection?.destroy();
+    this.localVoiceSection = new LocalVoiceSection({ t: (key, params) => this.t(key, params), escape: (value) => this._escape(value) });
     this.notifySection = new AssistantNotifySection({ t: (key, params) => this.t(key, params), escape: (value) => this._escape(value) });
     container.innerHTML = '';
     this._wakeWordConfig = structuredClone(agent.wakeWord || {});
     this._agentBackground = agent.backgroundModel === undefined ? undefined : structuredClone(agent.backgroundModel);
-    this._avatarSettings = structuredClone(agent.avatar || {});
     this._computeVoiceProviders(agent);
 
     const canEnable = Boolean(
@@ -623,11 +622,6 @@ export default class AiAgentSettingsPanel {
     const configuredRealtimeTtsModels = this._matchingModelsFor('tts', { streamingOnly: true });
     const configuredSttModels = this._matchingModelsFor('stt');
     const configuredTtsModels = this._matchingModelsFor('tts');
-    const configuredEmbeddingModels = this._matchingModelsFor('embeddings');
-    const configuredImageModels = (this._modelsConfig.models || [])
-      .filter(m => m.type === 'image_generation' && this._keyStatuses[m.provider]?.configured);
-    const configuredVideoModels = (this._modelsConfig.models || [])
-      .filter(m => m.type === 'video_generation' && this._keyStatuses[m.provider]?.configured);
 
     const canEnableChat = Boolean(
       this._capabilities?.assistantAvailable ||
@@ -637,17 +631,10 @@ export default class AiAgentSettingsPanel {
     const canEnableAvatar = canEnableChat;
     const canEnableRealtimeVoice = configuredRealtimeSttModels.length > 0 || configuredRealtimeTtsModels.length > 0;
     const canEnableStandardVoice = configuredSttModels.length > 0 || configuredTtsModels.length > 0;
-    const canEnableEmbeddings = configuredEmbeddingModels.length > 0;
-    const canEnableImageGen = configuredImageModels.length > 0;
-    const canEnableVideoGen = configuredVideoModels.length > 0;
 
     const isPrimaryEnabled = agent.enabled !== false && canEnableChat;
     const isAvatarEnabled = agent.avatar?.enabled !== false && canEnableAvatar;
-    const isVoiceModeEnabled = Boolean(agent.voiceModeEnabled) && canEnableRealtimeVoice;
     const isStandardVoiceEnabled = agent.standardVoiceEnabled !== false && canEnableStandardVoice;
-    const isEmbeddingsEnabled = agent.embeddingsEnabled !== false && canEnableEmbeddings;
-    const isImageGenEnabled = agent.imageGenEnabled !== false && canEnableImageGen;
-    const isVideoGenEnabled = Boolean(agent.videoGenEnabled) && canEnableVideoGen;
 
     const wakeConfig = agent.wakeWord || {
       enabled: false,
@@ -915,6 +902,8 @@ export default class AiAgentSettingsPanel {
         </div>
       </div>
 
+      ${this.localVoiceSection.html(agent)}
+
       <!-- Section 3: Realtime Voice & Calls -->
       <div class="settings-accordion-group" data-section="realtime-voice">
         <div class="settings-accordion-header">
@@ -926,10 +915,6 @@ export default class AiAgentSettingsPanel {
             </div>
           </div>
           <div class="settings-accordion-actions">
-            <label class="settings-switch" title="${this.t('Enable/Disable Realtime Voice Mode')}">
-              <input type="checkbox" id="aia-voice-mode-enabled" ${isVoiceModeEnabled ? 'checked' : ''} ${!canEnableRealtimeVoice ? 'disabled' : ''}>
-              <span></span>
-            </label>
             <i class="bi bi-chevron-down settings-accordion-chevron"></i>
           </div>
         </div>
@@ -1036,7 +1021,7 @@ export default class AiAgentSettingsPanel {
             <div class="settings-accordion-icon"><i class="bi bi-mic-fill"></i></div>
             <div class="settings-accordion-info">
               <h4 class="settings-accordion-title" data-i18n="Wake-Word Detection">${this.t('Wake-Word Detection')}</h4>
-              <span class="settings-accordion-subtitle" data-i18n="Local, hands-free keyword activation ('Hey Assistant') for Assistant and Mascot">${this.t('Local, hands-free keyword activation (\'Hey Assistant\') for Assistant and Mascot')}</span>
+              <span class="settings-accordion-subtitle" data-i18n="Local, hands-free keyword activation ('Hey AppMage') for Assistant and Mascot">${this.t('Local, hands-free keyword activation (\'Hey AppMage\') for Assistant and Mascot')}</span>
             </div>
           </div>
           <div class="settings-accordion-actions">
@@ -1082,114 +1067,6 @@ export default class AiAgentSettingsPanel {
         </div>
       </div>
 
-      <!-- Section 5: Vector & Semantic Embeddings (RAG) -->
-      <div class="settings-accordion-group" data-section="embeddings">
-        <div class="settings-accordion-header">
-          <div class="settings-accordion-title-wrap">
-            <div class="settings-accordion-icon"><i class="bi bi-diagram-3"></i></div>
-            <div class="settings-accordion-info">
-              <h4 class="settings-accordion-title" data-i18n="Knowledge & Vector Embeddings (Semantic Search)">${this.t('Knowledge & Vector Embeddings (Semantic Search)')}</h4>
-              <span class="settings-accordion-subtitle" data-i18n="Embedding models for desktop search, RAG retrieval, and file indexers">${this.t('Embedding models for desktop search, RAG retrieval, and file indexers')}</span>
-            </div>
-          </div>
-          <div class="settings-accordion-actions">
-            <label class="settings-switch" title="${this.t('Enable/Disable Vector Embeddings')}">
-              <input type="checkbox" id="aia-embeddings-enabled" ${isEmbeddingsEnabled ? 'checked' : ''} ${!canEnableEmbeddings ? 'disabled' : ''}>
-              <span></span>
-            </label>
-            <i class="bi bi-chevron-down settings-accordion-chevron"></i>
-          </div>
-        </div>
-        <div class="settings-accordion-body">
-          ${!canEnableEmbeddings ? `
-            <div style="padding:10px 14px; background:color-mix(in srgb, var(--os-warning) 10%, transparent); border:1px solid color-mix(in srgb, var(--os-warning) 25%, transparent); border-radius:var(--os-radius-sm); display:flex; align-items:center; gap:8px; margin-bottom:14px;">
-              <i class="bi bi-exclamation-triangle-fill text-warning" style="font-size:var(--os-text-base); flex-shrink:0;"></i>
-              <span style="font-size:var(--os-text-xs); color:var(--os-text-secondary);">${this.t("To enable Vector Embeddings, please connect a compatible AI provider (e.g. OpenAI, Google, Anthropic) in")} <a href="#" class="aia-link-online-accounts" style="color:var(--os-accent, var(--bs-primary)); font-weight:600; text-decoration:underline;">${this.t("Online Accounts")}</a>.</span>
-            </div>
-          ` : ''}
-
-          <div class="settings-row">
-            <div class="row-info" style="display:flex;flex-direction:column;">
-              <span class="row-label" data-i18n="Embedding Model">${this.t('Embedding Model')}</span>
-              <span class="row-desc" data-i18n="Vector embeddings engine used for knowledge retrieval and semantic search.">${this.t('Vector embeddings engine used for knowledge retrieval and semantic search.')}</span>
-            </div>
-            <div id="aia-embeddings-model" class="aia-model-picker"></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Section 6: Image & Vision Generation -->
-      <div class="settings-accordion-group" data-section="image-generation">
-        <div class="settings-accordion-header">
-          <div class="settings-accordion-title-wrap">
-            <div class="settings-accordion-icon"><i class="bi bi-image"></i></div>
-            <div class="settings-accordion-info">
-              <h4 class="settings-accordion-title" data-i18n="Image & Vision Generation">${this.t('Image & Vision Generation')}</h4>
-              <span class="settings-accordion-subtitle" data-i18n="Photorealistic image creation and graphic synthesis (Imagen 3, DALL-E 3, Flux)">${this.t('Photorealistic image creation and graphic synthesis (Imagen 3, DALL-E 3, Flux)')}</span>
-            </div>
-          </div>
-          <div class="settings-accordion-actions">
-            <label class="settings-switch" title="${this.t('Enable/Disable Image Generation')}">
-              <input type="checkbox" id="aia-image-gen-enabled" ${isImageGenEnabled ? 'checked' : ''} ${!canEnableImageGen ? 'disabled' : ''}>
-              <span></span>
-            </label>
-            <i class="bi bi-chevron-down settings-accordion-chevron"></i>
-          </div>
-        </div>
-        <div class="settings-accordion-body">
-          ${!canEnableImageGen ? `
-            <div style="padding:10px 14px; background:color-mix(in srgb, var(--os-warning) 10%, transparent); border:1px solid color-mix(in srgb, var(--os-warning) 25%, transparent); border-radius:var(--os-radius-sm); display:flex; align-items:center; gap:8px; margin-bottom:14px;">
-              <i class="bi bi-exclamation-triangle-fill text-warning" style="font-size:var(--os-text-base); flex-shrink:0;"></i>
-              <span style="font-size:var(--os-text-xs); color:var(--os-text-secondary);">${this.t("To enable Image Generation, please connect an image synthesis provider (e.g. Google Imagen, OpenAI DALL-E, DeepSeek Flux) in")} <a href="#" class="aia-link-online-accounts" style="color:var(--os-accent, var(--bs-primary)); font-weight:600; text-decoration:underline;">${this.t("Online Accounts")}</a>.</span>
-            </div>
-          ` : ''}
-
-          <div class="settings-row">
-            <div class="row-info" style="display:flex;flex-direction:column;">
-              <span class="row-label" data-i18n="Image Synthesis Model">${this.t('Image Synthesis Model')}</span>
-              <span class="row-desc" data-i18n="Model used by the Assistant when generating images, diagrams, and artwork.">${this.t('Model used by the Assistant when generating images, diagrams, and artwork.')}</span>
-            </div>
-            <div id="aia-image-gen-model" class="aia-model-picker"></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Section 7: Video & Motion Generation -->
-      <div class="settings-accordion-group" data-section="video-generation">
-        <div class="settings-accordion-header">
-          <div class="settings-accordion-title-wrap">
-            <div class="settings-accordion-icon"><i class="bi bi-camera-video"></i></div>
-            <div class="settings-accordion-info">
-              <h4 class="settings-accordion-title" data-i18n="Video & Motion Generation">${this.t('Video & Motion Generation')}</h4>
-              <span class="settings-accordion-subtitle" data-i18n="Cinematic video synthesis (Veo 2, Sora, Runway Gen-3)">${this.t('Cinematic video synthesis (Veo 2, Sora, Runway Gen-3)')}</span>
-            </div>
-          </div>
-          <div class="settings-accordion-actions">
-            <label class="settings-switch" title="${this.t('Enable/Disable Video Generation')}">
-              <input type="checkbox" id="aia-video-gen-enabled" ${isVideoGenEnabled ? 'checked' : ''} ${!canEnableVideoGen ? 'disabled' : ''}>
-              <span></span>
-            </label>
-            <i class="bi bi-chevron-down settings-accordion-chevron"></i>
-          </div>
-        </div>
-        <div class="settings-accordion-body">
-          ${!canEnableVideoGen ? `
-            <div style="padding:10px 14px; background:color-mix(in srgb, var(--os-warning) 10%, transparent); border:1px solid color-mix(in srgb, var(--os-warning) 25%, transparent); border-radius:var(--os-radius-sm); display:flex; align-items:center; gap:8px; margin-bottom:14px;">
-              <i class="bi bi-exclamation-triangle-fill text-warning" style="font-size:var(--os-text-base); flex-shrink:0;"></i>
-              <span style="font-size:var(--os-text-xs); color:var(--os-text-secondary);">${this.t("To enable Video Generation, please connect a video synthesis provider (e.g. Google Veo, OpenAI Sora, Anthropic Runway) in")} <a href="#" class="aia-link-online-accounts" style="color:var(--os-accent, var(--bs-primary)); font-weight:600; text-decoration:underline;">${this.t("Online Accounts")}</a>.</span>
-            </div>
-          ` : ''}
-
-          <div class="settings-row">
-            <div class="row-info" style="display:flex;flex-direction:column;">
-              <span class="row-label" data-i18n="Video Generation Model">${this.t('Video Generation Model')}</span>
-              <span class="row-desc" data-i18n="Model used for cinematic video synthesis and animation clips.">${this.t('Model used for cinematic video synthesis and animation clips.')}</span>
-            </div>
-            <div id="aia-video-gen-model" class="aia-model-picker"></div>
-          </div>
-        </div>
-      </div>
-
       <!-- Section 8: Tools & Permissions -->
       <div class="settings-accordion-group" data-section="tools-permissions">
         <div class="settings-accordion-header">
@@ -1202,7 +1079,7 @@ export default class AiAgentSettingsPanel {
           </div>
           <div class="settings-accordion-actions">
             <span class="pa-badge ${this._toolStatus?.active ? 'pa-badge-connected' : 'pa-badge-disabled'}">
-              <span></span>${this._toolStatus?.active ? this.t('Active in chat') : this.t('Not wired')}
+              <span></span>${this._toolStatusText()}
             </span>
             <i class="bi bi-chevron-down settings-accordion-chevron"></i>
           </div>
@@ -1214,7 +1091,7 @@ export default class AiAgentSettingsPanel {
               <span class="row-desc" data-i18n="Whether the agent can propose shell/file actions during chat, subject to in-chat human approval.">${this.t('Whether the agent can propose shell/file actions during chat, subject to in-chat human approval.')}</span>
             </div>
             <span class="pa-badge ${this._toolStatus?.active ? 'pa-badge-connected' : 'pa-badge-disabled'}">
-              <span></span>${this._toolStatus?.active ? this.t('Active in chat') : this.t('Not wired')}
+              <span></span>${this._toolStatusText()}
             </span>
           </div>
         </div>
@@ -1265,9 +1142,6 @@ export default class AiAgentSettingsPanel {
       'tts-streaming': !canEnableRealtimeVoice || configuredRealtimeTtsModels.length === 0,
       stt: !canEnableStandardVoice || configuredSttModels.length === 0,
       tts: !canEnableStandardVoice || configuredTtsModels.length === 0,
-      embeddings: !canEnableEmbeddings,
-      image: !canEnableImageGen,
-      video: !canEnableVideoGen,
     }, (key, value) => {
       // On-device voice is "not recommended: still being improved"; picking it
       // shows that note once (never auto-chosen: ai/voicePolicy.js on the server).
@@ -1359,21 +1233,30 @@ export default class AiAgentSettingsPanel {
       openOnlineAccounts();
     }));
     this.notifySection.bind(root, (method, params) => shell.rpc(method, params));
+    void this.localVoiceSection.bind(root, (method, params) => shell.rpc(method, params), socket);
 
     container.appendChild(root);
+  }
+
+  /** Whether the Assistant can act in a conversation; "Unknown" when that could not be read. */
+  _toolStatusText() {
+    if (!this._toolStatus) return this.t('Unknown');
+    return this._toolStatus.active ? this.t('Active in chat') : this.t('Not wired');
   }
 
   async save(shell) {
     const root = this._root;
     if (!root) return { success: true };
 
-    const isEnabled = Boolean(root.querySelector('#aia-enabled')?.checked);
-    const isAvatarEnabled = Boolean(root.querySelector('#aia-avatar-enabled')?.checked);
-    const isVoiceModeEnabled = Boolean(root.querySelector('#aia-voice-mode-enabled')?.checked);
-    const isStandardVoiceEnabled = Boolean(root.querySelector('#aia-standard-voice-enabled')?.checked);
-    const isEmbeddingsEnabled = Boolean(root.querySelector('#aia-embeddings-enabled')?.checked);
-    const isImageGenEnabled = Boolean(root.querySelector('#aia-image-gen-enabled')?.checked);
-    const isVideoGenEnabled = Boolean(root.querySelector('#aia-video-gen-enabled')?.checked);
+    // A switch that can't be used now (no account for it) shows off, but that is not the person's choice:
+    // it is not saved, so the feature is on again once an account is there.
+    const chosen = (selector) => {
+      const box = root.querySelector(selector);
+      return box?.disabled ? undefined : Boolean(box?.checked);
+    };
+    const isEnabled = chosen('#aia-enabled');
+    const isAvatarEnabled = chosen('#aia-avatar-enabled');
+    const isStandardVoiceEnabled = chosen('#aia-standard-voice-enabled');
 
     // Every model comes from its picker ({ backendId, providerId, model, thinkingLevel },
     // null = Auto / the default row). Flat provider/model fields are kept for display/back-compat.
@@ -1384,15 +1267,14 @@ export default class AiAgentSettingsPanel {
       }
       return value || null;
     };
+    // With no speech model at all there is no voice to choose: the stored one stays.
+    const voice = (selector, key) => root.querySelector(selector)?.value || (this._shownModelOf(key) ? null : undefined);
     const chat = pick('chat');
     const avatarPick = pick('avatar');
     const stt = pick('stt');
     const tts = pick('tts');
     const sttRealtime = pick('stt-realtime');
     const ttsStreaming = pick('tts-streaming');
-    const embeddings = pick('embeddings');
-    const image = pick('image');
-    const video = pick('video');
     const flat = (value) => ({ provider: value?.model ? (value.providerId || null) : null, model: value?.model || null });
 
     const isWakeWordEnabled = Boolean(root.querySelector('#aia-wakeword-enabled')?.checked);
@@ -1426,10 +1308,8 @@ export default class AiAgentSettingsPanel {
       keywordPhrases,
     };
 
-    const avatar = {
-      ...(this._avatarSettings || {}),
-      enabled: isAvatarEnabled,
-    };
+    // Only this page's own switch: the look and voice belong to the page Avatar and may have changed there meanwhile.
+    const avatar = isAvatarEnabled === undefined ? undefined : { enabled: isAvatarEnabled };
 
     // What AIAgentService.converse()/AIBackendManager.resolveBackend() actually read for model
     // selection: routing.<activity>. Auto (the picker's default row) writes `mode: 'auto'` so the
@@ -1443,7 +1323,6 @@ export default class AiAgentSettingsPanel {
       tts: routingEntry(tts),
       'stt-realtime': routingEntry(sttRealtime),
       'tts-streaming': routingEntry(ttsStreaming),
-      embeddings: routingEntry(embeddings),
     };
 
     const settings = {
@@ -1480,35 +1359,29 @@ export default class AiAgentSettingsPanel {
         const value = pick('reviewer');
         return value?.model && value.providerId ? { provider: value.providerId, model: value.model, ...(value.backendId ? { backendId: value.backendId } : {}) } : null;
       })(),
-      voiceModeEnabled: isVoiceModeEnabled,
       sttRealtimeProvider: flat(sttRealtime).provider,
       sttRealtimeModel: flat(sttRealtime).model,
       ttsStreamingProvider: flat(ttsStreaming).provider,
       ttsStreamingModel: flat(ttsStreaming).model,
-      ttsStreamingVoice: root.querySelector('#aia-realtime-tts-voice')?.value || null,
+      ttsStreamingVoice: voice('#aia-realtime-tts-voice', 'tts-streaming'),
+      ...(this.localVoiceSection?.read(root) || {}),
       standardVoiceEnabled: isStandardVoiceEnabled,
       sttProvider: flat(stt).provider,
       sttModel: flat(stt).model,
       ttsProvider: flat(tts).provider,
       ttsModel: flat(tts).model,
-      ttsVoice: root.querySelector('#aia-tts-voice')?.value || null,
-      embeddingsEnabled: isEmbeddingsEnabled,
-      embeddingsProvider: flat(embeddings).provider,
-      embeddingsModel: flat(embeddings).model,
-      imageGenEnabled: isImageGenEnabled,
-      imageGenProvider: flat(image).provider,
-      imageGenModel: flat(image).model,
-      videoGenEnabled: isVideoGenEnabled,
-      videoGenProvider: flat(video).provider,
-      videoGenModel: flat(video).model,
+      ttsVoice: voice('#aia-tts-voice', 'tts'),
       wakeWord,
     };
 
+    for (const key of Object.keys(settings)) if (settings[key] === undefined) delete settings[key]; // left as stored
     await shell.rpc('AiAgentRpc.saveAgentSettings', { settings });
     return { success: true };
   }
 
   destroy() {
+    this.localVoiceSection?.destroy();
+    this.localVoiceSection = null;
     for (const picker of Object.values(this._pickers || {})) picker.destroy();
     this._pickers = {};
     const socket = this.shell?.appClient?.socket || (typeof window !== "undefined" ? window.appClient?.socket : null);

@@ -57,9 +57,9 @@ Podman is treated as a native extension of the init system via **Quadlets**.
 *   `systemd` automatically parses these files at boot and generates native service units. 
 *   **Benefits:** Containers natively respect `systemctl start/stop` commands, integrate perfectly with `journald` for logging, and follow proper boot sequencing (`After=network-online.target`).
 
-Build any supported profile normally. Start the Docker-compatible
-API on demand with `systemctl --user enable --now podman.socket`; Docker API
-clients should set `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock`.
+The Docker-compatible API is on for each person and starts at its first use;
+login shells have `DOCKER_HOST` set. Root's stays off. What it allows and who
+reaches it: [the container interface](../../../specs/ssh-keys-and-container-interface.md).
 
 The compatibility layer does not implement Docker Engine-only facilities such
 as Swarm or daemon plugins.

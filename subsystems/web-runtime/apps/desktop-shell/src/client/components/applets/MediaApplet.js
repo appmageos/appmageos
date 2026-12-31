@@ -118,19 +118,22 @@ export class MediaApplet extends DesktopComponentBase {
 
     this.element.querySelector(".os-media-btn-toggle")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      const rpc = this.panel?.appClient?.rpc || this.appClient?.rpc;
-      if (this.mediaState.status === "playing") {
-        rpc?.("AudioEngineRpc.pauseTrack").catch(() => {});
-      } else {
-        rpc?.("AudioEngineRpc.resumeTrack").catch(() => {});
-      }
-      this.channel?.postMessage({ type: "cmd:toggle" });
+      this._control("toggle");
     });
 
     this.element.querySelector(".os-media-btn-next")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.channel?.postMessage({ type: "cmd:next" });
+      this._control("next");
     });
+  }
+
+  /** The pill shows the Media app's player, so its buttons act on that one. */
+  async _control(action) {
+    const rpc = this.panel?.appClient?.rpc || this.appClient?.rpc;
+    try {
+      const result = await rpc?.("MediaPlaybackRpc.control", { action, player: "org.appmage.Media" });
+      if (result && !result.ok) this.log.info("Media control had no effect", { action, code: result.code });
+    } catch (error) { this.log.warn("Media control failed", { action, error: error?.message }); }
   }
 
   async _openOrFocusMediaApp() {

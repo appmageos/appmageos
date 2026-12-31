@@ -82,14 +82,14 @@ test("usage S2: an HTML preview is a script-free, origin-less sandbox fed from t
   assert.ok(frame.srcdoc.endsWith("<h1>hi</h1><script>parent.__x=1</script>"), "the file markup is shown as written, scripts disabled by the sandbox");
 });
 
-test("usage S2: the HTML and SVG preview paths never point an iframe at the stream URL", async () => {
+test("usage S2: no preview points an iframe at the stream URL", async () => {
   const source = await readFile(new URL("../src/client/components/FilePreviewPanel.js", import.meta.url), "utf8");
   const frames = [...source.matchAll(/iframe\.src = (\w+);/gu)];
-  assert.equal(frames.length, 1, "only the PDF frame is fed from the stream");
+  assert.equal(frames.length, 0, "a PDF is drawn by the preview itself (files-pdf-preview.test.js)");
   assert.match(source, /if \(isImage \|\| isSvg\) \{/u, "an SVG is rendered as an image");
 });
 
-function browserWith({ listing, current = "/home/u/dest", items = [] }) {
+function browserWith({ listing, held, wrote = { ok: true }, current = "/home/u/dest", items = [] }) {
   const b = Object.create(FileBrowser.prototype);
   const executed = [];
   const dialogs = [];
@@ -98,9 +98,13 @@ function browserWith({ listing, current = "/home/u/dest", items = [] }) {
     app: {
       currentPath: current, currentTab: { readOnly: false },
       execute: async (id, input) => { executed.push({ id, input }); },
+      startFileTask: async (kind, input) => { executed.push({ kind, input }); return { taskId: "t" }; },
       refreshWorkspace() {}, refreshMenu() {}, handleSelectionChanged() {}
     },
-    rpc: async (method, params) => { assert.equal(method, "FileManagerRpc.listDirectory"); assert.equal(params.showHidden, true, "hidden entries are read"); return listing; },
+    rpc: async (method, params) => {
+      if (method === "ClipboardRpc.read") { assert.deepEqual(params, { filesOnly: true }); return held; }
+      if (method === "ClipboardRpc.write") { executed.push({ wrote: params }); return wrote; }
+      assert.equal(method, "FileManagerRpc.listDirectory"); assert.equal(params.showHidden, true, "hidden entries are read"); return listing; },
     t: (key, values) => String(key).replace(/\{(\w+)\}/gu, (m, k) => (values && k in values ? String(values[k]) : m)),
     confirmDialog: async (message) => { dialogs.push({ type: "confirm", message }); return true; },
     alertDialog: async (message, options) => { dialogs.push({ type: "alert", message, title: options?.title }); },
@@ -113,19 +117,48 @@ function browserWith({ listing, current = "/home/u/dest", items = [] }) {
 
 test("usage B1: paste asks about hidden name collisions too and replaces only the entries it named", async () => {
   const saved = globalThis.localStorage;
-  const store = new Map([["appmage.files.clipboard", JSON.stringify({ mode: "copy", paths: ["/home/u/src/a.txt", "/home/u/src/.env", "/home/u/src/new.txt"] })]]);
+  const store = new Map();
   globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) };
   try {
     // the view shows only a.txt (hidden files off); the folder really also holds .env
-    const { b, executed, dialogs } = browserWith({ items: [{ name: "a.txt", path: "/home/u/dest/a.txt" }], listing: { files: [{ name: "a.txt" }, { name: ".env" }] } });
+    const { b, executed, dialogs } = browserWith({ items: [{ name: "a.txt", path: "/home/u/dest/a.txt" }], listing: { files: [{ name: "a.txt" }, { name: ".env" }] },
+      held: { ok: true, kind: "files", cut: false, paths: ["/home/u/src/a.txt", "/home/u/src/.env", "/home/u/src/new.txt"] } });
     await b.pasteClipboard();
     assert.equal(dialogs.length, 1);
     assert.match(dialogs[0].message, /"a\.txt"/u);
     assert.match(dialogs[0].message, /"\.env"/u, "the hidden collision is named in the question");
-    const replace = executed.filter(call => call.input.onConflict === "replace").flatMap(call => call.input.paths);
-    const refuse = executed.filter(call => call.input.onConflict === "refuse").flatMap(call => call.input.paths);
-    assert.deepEqual(replace.sort(), ["/home/u/src/.env", "/home/u/src/a.txt"]);
-    assert.deepEqual(refuse, ["/home/u/src/new.txt"], "an entry the question did not name keeps refuse");
+    assert.equal(executed.length, 1, "one paste is one background task");
+    const [{ input }] = executed;
+    assert.deepEqual([...input.replacePaths].sort(), ["/home/u/src/.env", "/home/u/src/a.txt"]);
+    assert.notEqual(input.onConflict, "replace");
+    assert.ok(input.paths.includes("/home/u/src/new.txt") && !input.replacePaths.includes("/home/u/src/new.txt"), "an entry the question did not name keeps refuse");
+  } finally { globalThis.localStorage = saved; }
+});
+
+test("FILES-19: files are copied to the system clipboard, and what another program copied or cut is pasted", async () => {
+  const saved = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) };
+  try {
+    const { b, executed, dialogs } = browserWith({ listing: { files: [] }, held: { ok: true, kind: "files", cut: true, paths: ["/mnt/other/x.txt", "/home/u/dest/here.txt"] } });
+    b.selectedIds = new Set(["/home/u/dest/a.txt"]);
+    await b.setClipboard("cut");
+    assert.deepEqual(executed.shift().wrote, { filePaths: ["/home/u/dest/a.txt"], cut: true });
+    await b.pasteClipboard();
+    assert.deepEqual(executed[0].input, { paths: ["/mnt/other/x.txt"], targetDirectory: "/home/u/dest", move: true, replacePaths: [] }, "from the system clipboard, not what this window remembers");
+    assert.equal(dialogs.length, 0);
+
+    const text = browserWith({ listing: { files: [] }, held: { ok: true, kind: "text", cut: false, paths: [] } });
+    await text.b.pasteClipboard();
+    assert.deepEqual([text.executed.length, store.size], [0, 0], "text was copied since: no files to paste, and nothing looks cut any more");
+    const busy = browserWith({ listing: { files: [] }, held: { ok: true, kind: "files", cut: true, moving: true, paths: ["/mnt/other/x.txt"] } });
+    await busy.b.pasteClipboard();
+    assert.equal(busy.executed.length, 0, "a move that runs is not started twice");
+
+    const refused = browserWith({ listing: { files: [] }, wrote: { ok: false, code: "CLIPBOARD_WRITE_FAILED" } });
+    refused.b.selectedIds = new Set(["/home/u/dest/a.txt"]);
+    await refused.b.setClipboard("copy");
+    assert.deepEqual([refused.dialogs[0].title, store.size], ["Nothing was copied", 0]);
   } finally { globalThis.localStorage = saved; }
 });
 
@@ -136,7 +169,7 @@ test("usage B2/B3: a partly failed Move to Trash is shown with its count, after 
   Object.assign(model, {
     live: () => app, absolute: async value => value, requireEntry: async () => ({}), guardDestructive: async () => {},
     protectedPaths: async () => ({ trash: "/home/u/.local/share/Trash/files", home: "/home/u", keep: new Set() }),
-    list: async () => ({ files: [] }), notify() {},
+    list: async () => ({ files: [] }), notify() {}, undo: { record() {} },
     rpc: async () => ({ success: false, results: [
       { path: "/home/u/p/ok1.txt", trashed: true }, { path: "/home/u/p/ok2.txt", trashed: true }, { path: "/home/u/p/locked", trashed: false, code: "EACCES" }] })
   });
@@ -149,10 +182,11 @@ test("usage B2/B3: a partly failed Move to Trash is shown with its count, after 
   const { b, dialogs } = browserWith({ listing: { files: [] } });
   b.selectedIds = new Set(["/home/u/p/ok1.txt"]);
   b.app.execute = async () => { throw error; };
+  b.app.model = { undo: { together: run => run() } };
   await b.trashSelected();
   assert.equal(dialogs.length, 1, "the person is told");
   assert.equal(dialogs[0].title, "Move to Trash failed");
-  assert.equal(dialogs[0].message, 'Moved 2 of 3 items to the Trash. "locked" could not be moved (EACCES).');
+  assert.equal(dialogs[0].message, 'Moved 2 of 3 items to the Trash. "locked" could not be moved (you do not have permission).');
 });
 
 test("usage B2: failed restore, rename-less paste and drop failures are shown, not only logged", async () => {

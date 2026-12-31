@@ -28,7 +28,7 @@ echo "    Confirmed: $snapshot_url exists."
 
 dockerfile="$ROOT_DIR/subsystems/web-runtime/shell/Dockerfile.build"
 
-sed -i -E "s#archive\.archlinux\.org/repos/[0-9]{4}/[0-9]{2}/[0-9]{2}#archive.archlinux.org/repos/$DATE#" "$dockerfile"
+sed -i -E "s#archive\.archlinux\.org/repos/[0-9]{4}/[0-9]{2}/[0-9]{2}#archive.archlinux.org/repos/$DATE#" "$dockerfile" "$ROOT_DIR/scripts/dev-container/Containerfile"
 # The mkosi tools tree (ToolsTreeMirror=) carries the keyring that verifies the
 # image's packages, so it moves with the image pin.
 sed -i -E "s#^((Mirror|ToolsTreeMirror)=https://archive\.archlinux\.org/repos/)[0-9]{4}/[0-9]{2}/[0-9]{2}#\1$DATE#" "$ROOT_DIR/mkosi.conf"

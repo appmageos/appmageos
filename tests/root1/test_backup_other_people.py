@@ -131,8 +131,56 @@ class OtherPeopleTests(unittest.TestCase):
                 restore = next(reversed(self.records.values()))
                 restore["metadata"]["securityState"] = "pending-scan"
                 self.started.clear()
-                self.refused(lambda: SecurityOperations(self.operations.service).scan_restore(restore["jobId"], ":1.2"))
+                self.refused(lambda: self.scan(restore))
                 self.assertEqual([], self.started)
+                self.administrator = True
+                self.scan(restore)
+                self.assertEqual(["security.scan-restore"], self.started)
+                self.administrator = False
+
+    def scan(self, restore):
+        with patch.object(backup, "BackupStore", return_value=self.operations.store), \
+                patch("appmage_dbus_server.account_storage.RUN", self.root / "run"):
+            return SecurityOperations(self.operations.service).scan_restore(restore["jobId"], ":1.2")
+
+    def test_the_owner_scans_a_restore_of_only_own_data_alone_and_a_reused_number_does_not(self):
+        for name, sources in OWN.items():
+            with self.subTest(plan=name):
+                self.requests(self.plan(sources))
+                restore = next(reversed(self.records.values()))
+                restore["metadata"]["securityState"] = "pending-scan"
+                self.started.clear()
+                before, self.identities[OWNER] = self.identities[OWNER], uuid.UUID(int=9).hex
+                with self.assertRaises(dbus.exceptions.DBusException):
+                    self.scan(restore)
+                self.assertEqual([], self.started)
+                self.identities[OWNER] = before
+                self.scan(restore)
+                self.assertEqual((["security.scan-restore"], []), (self.started, self.asked))
+
+    def test_a_plan_with_data_of_the_computer_is_shown_to_its_owner_and_administrators_only(self):
+        plans = {name: self.plan(sources)["backupId"] for name, sources in MIXED.items()}
+        computers = {plans["computer settings"], plans["system state"]}
+
+        def seen(uid, administrator=False):
+            self.uid = uid
+            with patch.object(backup.authorization, "is_administrator", return_value=administrator):
+                listed = {item["backupId"] for item in json.loads(self.operations.list(":1.2"))}
+                for key in plans.values():
+                    if key not in listed:
+                        for use in (self.operations.get, self.operations.browse_open, self.operations.browse_close):
+                            with self.assertRaises(dbus.exceptions.DBusException):
+                                use(key, ":1.2")
+                    elif not administrator:
+                        self.operations.browse_open(key, ":1.2")
+                        self.operations.browse_close(key, ":1.2")
+            return listed
+        self.assertEqual(set(plans.values()), seen(OWNER))
+        self.assertEqual({plans["another home"], plans["only another home"]}, seen(OTHER))
+        self.assertEqual(computers, seen(1002, administrator=True))
+        self.assertEqual(set(), seen(1002))
+        self.identities[OWNER] = uuid.UUID(int=9).hex
+        self.assertEqual(set(), seen(OWNER) & computers)
 
     def test_a_reused_user_number_gets_nothing_not_even_as_an_administrator(self):
         self.administrator = True

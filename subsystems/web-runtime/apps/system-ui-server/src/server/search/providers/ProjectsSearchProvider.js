@@ -12,9 +12,11 @@ const BADGES = { project: "Project", task: "Task", document: "Doc", milestone: "
  */
 export class ProjectsSearchProvider extends OmniSearchProvider {
   static id = "projects";
+  static holds = { none: "names of projects, tasks and documents, as ProjectRpc lists them" };
   static label = "Projects";
   static icon = "bi bi-kanban";
   static priority = 36;
+  static opensOnly = true;
   static defaultEnabled = true;
   static ownThings = true;
   static actions = {
@@ -37,7 +39,9 @@ export class ProjectsSearchProvider extends OmniSearchProvider {
     if (!projects) return [];
     const score = (text) => OmniSearchProvider.nameScore(words, text, { mention: context.mention });
     const results = [];
-    for (const thing of await this.names(projects)) {
+    const { things, incomplete } = await this.names(projects);
+    if (incomplete) context.incomplete?.();
+    for (const thing of things) {
       const s = thing.kind === "project" ? Math.max(score(thing.title), score(thing.id.replace(/-/gu, " "))) : score(thing.title);
       if (!s) continue;
       results.push(this.createResult({
@@ -51,12 +55,15 @@ export class ProjectsSearchProvider extends OmniSearchProvider {
 
   /**
    * Every project, task, document and milestone as { kind, id, title, ref, payload }, kept in memory
-   * and rebuilt only after Projects reports a change (its folder watchers see direct edits too).
+   * and rebuilt only after Projects reports a change (its folder watchers see direct edits too). One damaged project doesn't
+   * hide the others: the list is then `incomplete`, and not kept.
    */
   async names(projects) {
     return this.cached(projects.changeCount || 0, async () => {
-      const { activeProject, projects: list = [] } = await projects.listWorkspaces().catch(() => ({}));
+      const { activeProject, projects: list = [] } = await projects.listWorkspaces();
       const things = [];
+      let incomplete = false;
+      const missing = () => { incomplete = true; return []; };
       await Promise.all(list.slice(0, MAX_PROJECTS).map(async (project) => {
         const name = project.title || project.id;
         const here = { project: project.id, ...(project.title && project.title !== project.id ? { projectTitle: project.title } : {}) };
@@ -64,9 +71,9 @@ export class ProjectsSearchProvider extends OmniSearchProvider {
         things.push({ kind: "project", id: project.id, title: name, bonus, subtitle: project.id === activeProject ? "Project • active" : "Project",
           ref: { kind: "project", app: "Projects", id: project.id }, payload: { projectId: project.id } });
         const [tasks, documents, milestones] = await Promise.all([
-          projects.store.listTasks(project.id).catch(() => []),
-          projects.listDocuments(project.id, { source: "user" }).catch(() => []),
-          projects.listMilestones(project.id).catch(() => []),
+          projects.store.listTasks(project.id).catch(missing),
+          projects.listDocuments(project.id, { source: "user" }).catch(missing),
+          projects.listMilestones(project.id).catch(missing),
         ]);
         for (const task of tasks) {
           if (!task.metadata?.title) continue;
@@ -86,8 +93,8 @@ export class ProjectsSearchProvider extends OmniSearchProvider {
             ref: { kind: "milestone", app: "Projects", id: milestone.metadata.id, ...here }, payload: { projectId: project.id, filePath: milestone.path } });
         }
       }));
-      return things;
-    });
+      return { things, incomplete };
+    }, (value) => !value.incomplete);
   }
 
   /** There is no Projects window yet: a task, document or milestone opens as its Markdown file. */

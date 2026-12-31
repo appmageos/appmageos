@@ -9,10 +9,13 @@ const threadId = z.string().min(1).max(200);
 // Approvals: the approval envelope signed by the device's presence key; the bridge checks it.
 const approval = z.object({ v: z.literal(1), kind: z.literal("appmage-device-approval"), payload: z.string().min(2).max(8192), signature: z.string().min(1).max(200) });
 
+// What is written and not sent stays on this computer: a device learns only that there is a draft.
+const withoutDraftWords = (threads) => (threads || []).map((thread) => (thread?.draft ? { ...thread, draft: true } : thread));
+
 export const REMOTE_METHODS = Object.freeze({
   "AiAgentRpc.listThreads": {
     schema: z.object({}).optional(),
-    run: (svc) => svc.listThreads(),
+    run: async (svc) => withoutDraftWords(await svc.listThreads()),
   },
   "AiAgentRpc.listThreadPage": {
     schema: z.object({
@@ -21,7 +24,10 @@ export const REMOTE_METHODS = Object.freeze({
       filter: z.enum(["any", "all", "pinned", "unread", "starred", "archived"]).optional(),
       query: z.string().max(200).optional(),
     }).optional(),
-    run: (svc, p) => svc.listThreadPage(p || {}),
+    run: async (svc, p) => {
+      const page = await svc.listThreadPage(p || {});
+      return { ...page, threads: withoutDraftWords(page?.threads) };
+    },
   },
   "AiAgentRpc.getHistoryPage": {
     schema: z.object({ threadId, beforeSeq: z.number().int().nonnegative().nullable().optional(), limit: z.number().int().min(1).max(200).optional() }),
@@ -38,7 +44,10 @@ export const REMOTE_METHODS = Object.freeze({
   // converse; steer joins a running turn at its next step, as in the Assistant window.
   "AiAgentRpc.chat": {
     schema: z.object({ threadId, message: z.string().min(1).max(20000), steer: z.boolean().optional() }),
-    run: (svc, { threadId: t, message, steer }, { origin } = {}) => svc.converse(t, message, { ...(steer ? { steer: true } : {}), origin }),
+    run: async (svc, { threadId: t, message, steer }, { origin } = {}) => {
+      await svc.startAgain(t);
+      return svc.converse(t, message, { ...(steer ? { steer: true } : {}), origin });
+    },
     long: true,
   },
   "AiAgentRpc.stopTurn": {
@@ -66,6 +75,13 @@ export const REMOTE_METHODS = Object.freeze({
   "AiAgentRpc.markThreadRead": {
     schema: z.object({ threadId }),
     run: (svc, { threadId: t }) => svc.markThreadRead(t),
+  },
+  // What the device shows, so that nothing is sent to it, or to the computer's screen, about a conversation the person
+  // looks at there. It counts for the channel it came over and that channel's device, whatever the request says.
+  "AiAgentRpc.reportViewing": {
+    schema: z.object({ threadId: threadId.nullable().optional(), visible: z.boolean(), focused: z.boolean() }).strict(),
+    run: (svc, { threadId: t = null, visible, focused }, { origin, deviceId }) => svc.reportViewing(`device:${origin}`, { threadId: t, visible, focused, deviceId }),
+    viewing: true,
   },
   "AiAgentRpc.searchThreadMessages": {
     schema: z.object({ query: z.string().min(1).max(200) }),
@@ -188,6 +204,7 @@ export const REMOTE_EVENTS = Object.freeze([
   "agent:approval-withdrawn",
   "agent:context-changed",
   "agent:thread-model-changed",
+  "agent:thread-deleted",
   "agent:quality-warning",
   "agent:permission-changed",
   "agent:subagent-update",

@@ -1,5 +1,9 @@
 import { OsAppShellBase, command, state, escapeHtml } from "@appmage/app-sdk";
+import { PASSWORD_LENGTHS, loginOrigin, randomPassword } from "@appmage/app-sdk/component";
 import { WalletModel } from "../WalletModel.js";
+import { credentialAddress, credentialPage } from "../CredentialAddress.js";
+import { problemWords } from "../WalletWords.js";
+import { WalletImportDialog } from "./WalletImportDialog.js";
 
 const empty = { type: "object", additionalProperties: false };
 const pathProp = { type: "string", maxLength: 512 };
@@ -12,7 +16,7 @@ const HUMAN_COMMAND_WAIT_MS = 25_000;
 export class OsWalletApp extends OsAppShellBase {
   readWalletState = state({
     id: "wallet.state",
-    description: "Read registered keyring databases (name, path, lock state), the selected one, credential counts when it is unlocked, the search length and whether a dialog is open. Never contains credential content.",
+    description: "Read registered keyring databases (name, path, lock state, unavailableHere when its key belongs to another computer), the selected one, credential counts when it is unlocked, whether reading it failed, the search length and whether a dialog is open. Never contains credential content.",
     inputSchema: empty,
     subscribe: notify => this.model.subscribe(notify)
   }, () => this.model.snapshot());
@@ -26,14 +30,14 @@ export class OsWalletApp extends OsAppShellBase {
 
   readApprovalRequest = state({
     id: "wallet.request",
-    description: "Read the single pending or last human-approval request (unlock, create, compose): status awaiting-human, completed, cancelled, failed or timed-out, whether its prompt is rendered, and the attempt count. confirming means the window reported success and the keyring service is being asked; completed is reported only after the service confirms. Never contains a passphrase or secret.",
+    description: "Read the single pending or last human-approval request (unlock, create, compose, import, reveal, copy, open-url): status awaiting-human, completed, cancelled, failed or timed-out, whether its prompt is rendered, and the attempt count. confirming means the window reported success and the keyring service is being asked; completed is reported only after the service confirms. Never contains a passphrase or secret.",
     inputSchema: empty,
     subscribe: notify => this.model.subscribe(notify)
   }, () => this.model.requestSnapshot());
 
   requestUnlock = command({
     id: "wallet.database.unlock.request", risk: "local-write", paths: { path: "none" },
-    description: "Open the unlock prompt for one registered, locked keyring. The USER types the passphrase in the window; this command never accepts it. Verified only that the prompt is rendered and waiting; read wallet.request for the outcome.",
+    description: "Open the unlock prompt for one registered, locked keyring. The USER types the passphrase in the window (the default keyring has none: they press Unlock); this command never accepts it. Verified only that the prompt is rendered and waiting; the user sees the outcome in the window, so ask them.",
     inputSchema: { type: "object", properties: { path: pathProp }, required: ["path"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 30_000,
@@ -42,7 +46,7 @@ export class OsWalletApp extends OsAppShellBase {
 
   requestCreate = command({
     id: "wallet.database.create.request", risk: "local-write", paths: { path: "none" },
-    description: "Open the create-keyring dialog with the name and path prefilled. The USER types and confirms the passphrase in the window; this command never accepts it. Verified only that the dialog is rendered and waiting; read wallet.request for the outcome.",
+    description: "Open the create-keyring dialog with the name and path prefilled. The USER types and confirms the passphrase in the window; this command never accepts it. Verified only that the dialog is rendered and waiting; the user sees the outcome in the window, so ask them.",
     inputSchema: { type: "object", properties: { name: { type: "string", maxLength: 128 }, path: pathProp }, required: ["name", "path"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 30_000,
@@ -51,16 +55,25 @@ export class OsWalletApp extends OsAppShellBase {
 
   requestCompose = command({
     id: "wallet.credential.compose.request", risk: "local-write", destinations: { url: "none" },
-    description: "Open the add-credential dialog (no id) or the edit dialog (existing id) in the selected, unlocked keyring with label, username and URL prefilled. The USER types the secret in the window; this command never accepts it. Verified only that the dialog is rendered and waiting; read wallet.request for the outcome.",
-    inputSchema: { type: "object", properties: { id: idProp, label: { type: "string", maxLength: 128 }, username: { type: "string", maxLength: 256 }, url: { type: "string", maxLength: 512 } }, additionalProperties: false },
+    description: "Open the add-credential dialog (no id) or the edit dialog (existing id) in the selected, unlocked keyring with label, username and URL prefilled. The USER types the secret in the window, or with generate:true the window makes a strong one and the USER only saves; this command never accepts or returns it. With a web address, the Browser offers the login on that site. Verified only that the dialog is rendered and waiting; the user sees the outcome in the window, so ask them.",
+    inputSchema: { type: "object", properties: { id: idProp, label: { type: "string", maxLength: 128 }, username: { type: "string", maxLength: 256 }, url: { type: "string", maxLength: 512 }, generate: { type: "boolean" } }, additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 30_000,
     verify: async () => ({ passed: this.model.renderedPrompt().compose && this.model.request?.status === "awaiting-human", completion: "pending-human" })
   }, input => this.model.requestCompose(input));
 
+  requestImport = command({
+    id: "wallet.import.request", risk: "local-write", intents: ["import my passwords", "import passwords from another browser"],
+    description: "Open the dialog that imports logins from another password manager or browser (its exported CSV file) into the selected, unlocked keyring. The USER chooses the file and confirms; you get only counts. Tell them to delete the file afterwards. Verified only that the dialog is waiting; the user sees the outcome in the window, so ask them.",
+    inputSchema: empty,
+    enabled: () => this.model.ready,
+    timeoutMs: 30_000,
+    verify: async () => ({ passed: this.model.renderedPrompt().import && this.model.request?.status === "awaiting-human", completion: "pending-human" })
+  }, () => this.model.requestImport());
+
   requestReveal = command({
     id: "wallet.credential.reveal.request", risk: "local-write",
-    description: "Ask the user to approve showing one credential's password on screen. The user allows or denies in the window; the password is never returned to you. Verified only that the approval prompt is waiting; read wallet.request for the outcome.",
+    description: "Ask the user to approve showing one credential's password on screen. The user allows or denies in the window; the password is never returned to you. Verified only that the approval prompt is waiting; the user sees the outcome in the window, so ask them.",
     inputSchema: { type: "object", properties: { id: idProp }, required: ["id"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 30_000,
@@ -69,7 +82,7 @@ export class OsWalletApp extends OsAppShellBase {
 
   requestCopy = command({
     id: "wallet.credential.copy.request", risk: "local-write",
-    description: "Ask the user to approve copying one credential field (password by default, or username) to the clipboard. The user allows or denies in the window; the value is never returned to you. Verified only that the approval prompt is waiting; read wallet.request for the outcome.",
+    description: "Ask the user to approve copying one credential field (password by default, or username) to the clipboard. The user allows or denies in the window; the value is never returned to you. Verified only that the approval prompt is waiting; the user sees the outcome in the window, so ask them.",
     inputSchema: { type: "object", properties: { id: idProp, field: { type: "string", enum: ["secret", "username"] } }, required: ["id"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 30_000,
@@ -78,7 +91,7 @@ export class OsWalletApp extends OsAppShellBase {
 
   requestOpenUrl = command({
     id: "wallet.credential.open-url.request", risk: "local-write",
-    description: "Ask the user to approve opening one credential's web page (http or https only). The user allows or denies in the window; the address is never returned to you. Verified only that the approval prompt is waiting; read wallet.request for the outcome.",
+    description: "Ask the user to approve opening one credential's web page (http or https only). The user allows or denies in the window; the address is never returned to you. Verified only that the approval prompt is waiting; the user sees the outcome in the window, so ask them.",
     inputSchema: { type: "object", properties: { id: idProp }, required: ["id"], additionalProperties: false },
     enabled: () => this.model.ready,
     timeoutMs: 30_000,
@@ -159,7 +172,7 @@ export class OsWalletApp extends OsAppShellBase {
     const unlocked = () => this.keyringUnlocked();
     const locked = () => this.activeKeyring?.locked === true;
     return {
-      title: { text: () => this.activeKeyring?.name || "Wallet" },
+      title: { text: () => (this.activeKeyring?.name ? { name: this.activeKeyring.name } : "Wallet") },
       center: { id: "wallet.search.set", kind: "search", command: "wallet.search.set", param: "query", placeholder: "Search passwords...", shortcut: "Ctrl+F",
         value: () => this.searchQuery, hidden: () => !unlocked() },
       trailing: [
@@ -173,8 +186,8 @@ export class OsWalletApp extends OsAppShellBase {
     };
   }
 
-  /** The Locked item: unlocking needs the master passphrase, so it goes to the field the person types it in. */
-  focusPassphrase() { this.mainEl?.querySelector?.(".unlock-passphrase")?.focus?.(); }
+  /** The Locked item: it goes to the field the person types the passphrase in, or to Unlock. */
+  focusPassphrase() { (this.mainEl?.querySelector?.(".unlock-passphrase") || this.mainEl?.querySelector?.(".btn-unlock-default"))?.focus?.(); }
 
 
   static styles = `${OsAppShellBase.styles}
@@ -191,7 +204,8 @@ export class OsWalletApp extends OsAppShellBase {
 
     /* Sidebar Styles */
     .osa-wallet-sidebar {
-      width: 260px;
+      flex: 0 0 var(--os-sidebar-width, 260px);
+      min-width: 0;
       background: color-mix(in srgb, var(--bs-secondary-bg) 40%, transparent);
       border-inline-end: 1px solid var(--bs-border-color-translucent);
       display: flex;
@@ -223,9 +237,8 @@ export class OsWalletApp extends OsAppShellBase {
     }
 
     .osa-wallet-db-item {
-      padding: 10px 12px;
+      padding: 0 4px 0 0;
       border-radius: var(--os-radius-sm);
-      cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -243,6 +256,16 @@ export class OsWalletApp extends OsAppShellBase {
     }
 
     .osa-wallet-db-info {
+      flex: 1;
+      min-width: 0;
+      padding: 10px 12px;
+      border: none;
+      border-radius: inherit;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
       display: flex;
       align-items: center;
       gap: 10px;
@@ -304,10 +327,19 @@ export class OsWalletApp extends OsAppShellBase {
       gap: 12px;
     }
 
+    .osa-wallet-host :is(button, summary, input):focus-visible { outline: 2px solid var(--bs-primary); outline-offset: 2px; }
+    .osa-wallet-db-item.active button:focus-visible { outline-color: var(--os-on-color); outline-offset: -4px; }
+    .osa-wallet-db-item.active .btn-remove-db { color: inherit; }
+    .osa-wallet-link { border: none; background: transparent; padding: 0; color: var(--bs-primary); cursor: pointer; text-align: start; max-width: 100%; }
+    .osa-wallet-link:hover { text-decoration: underline; }
+    .osa-wallet-check { display: flex; align-items: center; gap: 8px; }
+    .osa-wallet-maker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 0.85rem; }
+    .osa-wallet-hint { margin: 0; font-size: 0.8rem; color: var(--bs-secondary-color); }
+
     /* Credential Grid & Cards */
     .osa-wallet-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
       gap: 16px;
     }
 
@@ -436,12 +468,14 @@ export class OsWalletApp extends OsAppShellBase {
 
     .osa-wallet-dialog {
       width: min(440px, calc(100vw - 16px));
-      background: color-mix(in srgb, var(--bs-body-bg) 90%, transparent);
+      /* Opaque in every theme, like the shared dialog: the list behind never shows through the text. */
+      background: linear-gradient(var(--bs-body-bg), var(--bs-body-bg)), Canvas;
       border: 1px solid var(--bs-border-color);
       border-radius: var(--os-radius-md);
       box-shadow: 0 16px 48px color-mix(in srgb, var(--os-shadow-color) 40%, transparent);
       display: flex;
       flex-direction: column;
+      max-height: calc(100% - 16px);
       overflow: hidden;
     }
 
@@ -452,6 +486,7 @@ export class OsWalletApp extends OsAppShellBase {
     }
 
     .osa-wallet-dialog-body {
+      overflow-y: auto;
       padding: 20px;
       display: flex;
       flex-direction: column;
@@ -462,6 +497,7 @@ export class OsWalletApp extends OsAppShellBase {
       padding: 12px 20px;
       border-top: 1px solid var(--bs-border-color-translucent);
       display: flex;
+      flex-wrap: wrap;
       justify-content: flex-end;
       gap: 10px;
     }
@@ -566,6 +602,8 @@ export class OsWalletApp extends OsAppShellBase {
     this.showCreateDialog = false;
     this.showAddDialog = false;
     this.showExportDialog = false;
+    this.importDialog = null; // the open import: WalletImportDialog
+    this.loadFailure = ""; // "keyrings" or "entries" while they could not be read
     this.showSecretDialog = false;
     this.editingSecret = null; // Item object being edited/added
     this.revealedSecrets = new Set(); // Set of secret item IDs currently visible
@@ -640,7 +678,7 @@ export class OsWalletApp extends OsAppShellBase {
       catch (error) {
         if (error.code === "COMMAND_BUSY" && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 25)); continue; }
         this.log.warn("Wallet command failed", { commandId: id, code: error.code, message: error.message });
-        await this.alertDialog(error.message, { title: this.t("Wallet"), severity: "error", icon: "error" }).catch(() => {});
+        await this.alertDialog(this.t(error.message), { title: this.t("Wallet"), severity: "error", icon: "error" }).catch(() => {});
         return null;
       }
     }
@@ -648,8 +686,11 @@ export class OsWalletApp extends OsAppShellBase {
 
   async loadDatabases() {
     try {
-      this.keyrings = await this.rpc("KeyringRpc.getDatabases");
-      
+      const keyrings = await this.rpc("KeyringRpc.getDatabases");
+      if (!Array.isArray(keyrings)) throw new Error("No keyring list");
+      this.keyrings = keyrings;
+      this.loadFailure = "";
+
       // Keep active selection or select default
       if (this.activeKeyring) {
         const found = this.keyrings.find(k => k.path === this.activeKeyring.path);
@@ -662,6 +703,12 @@ export class OsWalletApp extends OsAppShellBase {
       await this.loadActiveSecrets();
     } catch (e) {
       this.log.error("Failed to load databases:", e);
+      // Not "no keyring": what is saved is still there, it only could not be read.
+      this.loadFailure = "keyrings";
+      this.secrets = [];
+      this.filteredSecrets = [];
+      this.renderSidebar();
+      this.renderMain();
     }
   }
 
@@ -669,6 +716,7 @@ export class OsWalletApp extends OsAppShellBase {
     this.secretsGeneration = (this.secretsGeneration || 0) + 1;   // anything in flight for the old view is stale
     if (this.reauthPrompt && (this.activeKeyring?.locked || this.activeKeyring?.path !== this._secretsPath)) this.cancelReauth();
     this._secretsPath = this.activeKeyring?.path || null;
+    this.loadFailure = "";
     this.revealedSecrets.clear();
     this.revealedValues.clear();
     this.syncRevealState();
@@ -695,14 +743,31 @@ export class OsWalletApp extends OsAppShellBase {
       } else {
         this.secrets = [];
         this.filteredSecrets = [];
+        if (res.code === "LOCKED") this.activeKeyring.locked = true;   // locked since the list was read
+        else this.loadFailure = "entries";
       }
       this.renderMain();
     } catch (e) {
       this.log.error("Failed to load secrets:", e);
       this.secrets = [];
       this.filteredSecrets = [];
+      this.loadFailure = "entries";
       this.renderMain();
     }
+  }
+
+  /** Reading failed: said as such, with a way to try again. Never "no credentials found". */
+  renderLoadFailure() {
+    const view = this.el("div", "empty-state");
+    view.setAttribute("role", "alert");
+    view.innerHTML = `
+      <div class="empty-state-icon" aria-hidden="true">⚠️</div>
+      <h3>${this.t(this.loadFailure === "keyrings" ? "Your keyrings could not be read" : "The saved passwords could not be read")}</h3>
+      <p>${this.t("Nothing was deleted. Try again.")}</p>
+      <button class="os-btn os-btn-primary btn-load-again">${this.t("Try again")}</button>
+    `;
+    view.querySelector(".btn-load-again").addEventListener("click", () => this.loadDatabases());
+    this.mainEl.appendChild(view);
   }
 
   filterSecrets() {
@@ -726,6 +791,7 @@ export class OsWalletApp extends OsAppShellBase {
       <div class="osa-wallet-sidebar-footer">
         <button class="os-btn os-btn-primary btn-create-db-trigger"><span aria-hidden="true">+</span> ${this.t("Create Keyring")}</button>
         <button class="os-btn os-btn-secondary btn-add-db-trigger"><span aria-hidden="true">📂</span> ${this.t("Open Keyring")}</button>
+        <button class="os-btn os-btn-secondary btn-import-trigger" ${this.activeKeyring && !this.activeKeyring.locked ? "" : "disabled"}><span aria-hidden="true">📥</span> ${this.t("Import passwords")}</button>
         <button class="os-btn os-btn-secondary btn-export-db-trigger" data-human-only ${this.activeKeyring && !this.activeKeyring.locked && !this.activeKeyring.unavailableHere ? "" : "disabled"}><span aria-hidden="true">📤</span> ${this.t("Export Keyring")}</button>
       </div>
     `;
@@ -738,15 +804,15 @@ export class OsWalletApp extends OsAppShellBase {
       const lockIcon = kr.locked ? "🔒" : "🔓";
       
       itemEl.innerHTML = `
-        <div class="osa-wallet-db-info">
-          <span class="osa-wallet-db-lock">${lockIcon}</span>
-          <span class="osa-wallet-db-name" title="${escapeHtml(kr.path)}">${escapeHtml(kr.name)}</span>
-        </div>
+        <button type="button" class="osa-wallet-db-info" data-os-adaptive-open aria-current="${isActive ? "true" : "false"}">
+          <span class="osa-wallet-db-lock" role="img" aria-label="${this.t(kr.locked ? "Locked" : "Unlocked")}">${lockIcon}</span>
+          <span class="osa-wallet-db-name" title="${escapeHtml(kr.path)}" data-i18n-skip>${escapeHtml(kr.name)}</span>
+        </button>
         ${!kr.isDefault ? `<button class="osa-wallet-card-btn btn-remove-db" title="${this.t("Remove database reference")}" aria-label="${this.t("Remove database reference")}"><span aria-hidden="true">✕</span></button>` : ""}
       `;
 
       itemEl.addEventListener("click", async (e) => {
-        if (e.target.classList.contains("btn-remove-db")) {
+        if (e.target.closest?.(".btn-remove-db")) {
           e.stopPropagation();
           if (await this.confirmDialog(this.t("Remove database {name} from the configured list? The file on disk will not be deleted.",{name:kr.name}),{title:this.t("Remove keyring")})) {
             await this.runCommand("wallet.database.remove", { path: kr.path, confirm: true });   // the dialog above is the human confirmation
@@ -754,7 +820,10 @@ export class OsWalletApp extends OsAppShellBase {
           return;
         }
 
+        const byKey = e.detail === 0;
         await this.runCommand("wallet.database.select", { path: kr.path });
+        // The list was drawn again: the keyboard stays on the keyring that was chosen.
+        if (byKey) this.sidebarEl.querySelector('.osa-wallet-db-info[aria-current="true"]')?.focus?.();
       });
 
       listEl.appendChild(itemEl);
@@ -770,11 +839,19 @@ export class OsWalletApp extends OsAppShellBase {
       this.renderModals();
     });
 
+    this.sidebarEl.querySelector(".btn-import-trigger").addEventListener("click", () => this.openImport());
+
     this.sidebarEl.querySelector(".btn-export-db-trigger").addEventListener("click", () => {
       if (!this.activeKeyring || this.activeKeyring.locked) return;
       this.showExportDialog = true;
       this.renderModals();
     });
+  }
+
+  openImport() {
+    if (!this.activeKeyring || this.activeKeyring.locked) return;
+    this.importDialog = new WalletImportDialog(this);
+    this.renderModals();
   }
 
   // The default keyring's key is sealed for this installation, so a backup restored on
@@ -843,7 +920,8 @@ export class OsWalletApp extends OsAppShellBase {
         REAUTH_REQUIRED: this.t("Your login password is needed again. Try once more."),
       };
       if (result?.ok) {
-        await this.alertDialog(this.t("Exported {count} saved items to {path}. Keep the passphrase: without it the file cannot be opened.", { count: result.count, path: result.path }), { title: this.t("Export Keyring") }).catch(() => {});
+        const said = this.t("Exported {count} saved items to {path}. Keep the passphrase: without it the file cannot be opened.", { count: result.count, path: result.path });
+        await this.alertDialog(result.notConfirmed ? `${said} ${this.t("The file is there, but the disk did not confirm it. Check it before you remove the disk.")}` : said, { title: this.t("Export Keyring") }).catch(() => {});
       } else {
         await this.alertDialog(messages[result?.code] || this.t("The keyring could not be exported."), { title: this.t("Export Keyring"), severity: "error", icon: "error" }).catch(() => {});
       }
@@ -889,6 +967,12 @@ export class OsWalletApp extends OsAppShellBase {
   renderMain() {
     this.mainEl.innerHTML = "";
 
+    if (this.loadFailure) {
+      this.titlebar?.sync();
+      this.renderLoadFailure();
+      return;
+    }
+
     if (!this.activeKeyring) {
       this.mainEl.innerHTML = `
         <div class="empty-state">
@@ -909,7 +993,9 @@ export class OsWalletApp extends OsAppShellBase {
       return;
     }
 
-    if (this.activeKeyring.locked) {
+    if (this.activeKeyring.locked && this.activeKeyring.opensWithoutPassphrase) {
+      this.renderLockedDefault();
+    } else if (this.activeKeyring.locked) {
       // Locked view (password prompt)
       const contentEl = this.el("div", "osa-wallet-content");
       contentEl.innerHTML = `
@@ -927,8 +1013,7 @@ export class OsWalletApp extends OsAppShellBase {
 
       const input = contentEl.querySelector(".unlock-passphrase");
       const btnUnlock = contentEl.querySelector(".btn-unlock-db");
-      
-      input.focus();
+
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") btnUnlock.click();
       });
@@ -938,22 +1023,26 @@ export class OsWalletApp extends OsAppShellBase {
         const errDiv = contentEl.querySelector(".unlock-error");
         errDiv.style.display = "none";
         
+        const request = this.model?.request || null;
         const res = await this.rpc("KeyringRpc.unlockDatabase", {
           path: this.activeKeyring.path,
           passphrase
-        });
+        }).catch(() => null);
 
-        if (res.success) {
-          this.model?.finishRequest("unlock", "completed");
+        if (res?.success) {
+          this.model?.finishRequest("unlock", "completed", "", request);
           await this.loadDatabases();
         } else {
-          this.model?.noteAttempt("unlock", res.error || "Incorrect passphrase");
-          errDiv.textContent = res.error || "Incorrect passphrase";
+          const words = problemWords(res?.code, "The keyring could not be unlocked. Try again.");
+          this.model?.noteAttempt("unlock", words, request);
+          errDiv.textContent = this.t(words);
           errDiv.style.display = "block";
         }
       });
 
       this.mainEl.appendChild(contentEl);
+      // Only something on the page takes the focus; an open dialog keeps it.
+      if (!this.modalContainer?.querySelector?.(".osa-wallet-dialog-overlay")) input.focus();
     } else {
       // Unlocked dashboard view
       const contentEl = this.el("div", "osa-wallet-content");
@@ -963,6 +1052,40 @@ export class OsWalletApp extends OsAppShellBase {
 
       this.renderSecretsGrid();
     }
+  }
+
+  /** The default keyring opens with its own key, kept sealed on this computer: no passphrase exists to ask for. */
+  renderLockedDefault() {
+    const contentEl = this.el("div", "osa-wallet-content");
+    contentEl.innerHTML = `
+      <div class="osa-wallet-locked-view">
+        <div class="osa-wallet-lock-icon" aria-hidden="true">🔒</div>
+        <h3>${this.t("Database is Locked")}</h3>
+        <p class="text-muted small">${this.t("Your saved passwords are safe. This keyring has no passphrase: it opens with a key kept on this computer.")}</p>
+        <div class="osa-wallet-unlock-form">
+          <div class="unlock-error error-message" role="alert" style="display:none;"></div>
+          <button class="os-btn os-btn-primary btn-unlock-default" data-human-only>${this.t("Unlock")}</button>
+        </div>
+      </div>
+    `;
+    const button = contentEl.querySelector(".btn-unlock-default"), error = contentEl.querySelector(".unlock-error");
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      error.style.display = "none";
+      const request = this.model?.request || null;
+      const result = await this.rpc("KeyringRpc.unlockDatabase", { path: this.activeKeyring.path }).catch(() => null);
+      button.disabled = false;
+      if (result?.success) {
+        this.model?.finishRequest("unlock", "completed", "", request);
+        await this.loadDatabases();
+        return;
+      }
+      const words = problemWords(result?.code, "The keyring could not be unlocked. Try again.");
+      this.model?.noteAttempt("unlock", words, request);
+      error.textContent = this.t(words);
+      error.style.display = "block";
+    });
+    this.mainEl.appendChild(contentEl);
   }
 
   /** Keyring events: a lock/unlock anywhere re-renders this window; the server ending grants hides shown values. */
@@ -1017,7 +1140,7 @@ export class OsWalletApp extends OsAppShellBase {
       const isRevealed = this.revealedSecrets.has(item.id);
       
       const username = item.attributes.username || item.attributes.user || "";
-      const url = item.attributes.url || item.attributes.website || "";
+      const url = credentialAddress(item.attributes);
 
       card.innerHTML = `
         <div class="osa-wallet-card-header">
@@ -1032,7 +1155,7 @@ export class OsWalletApp extends OsAppShellBase {
             <div class="osa-wallet-field">
               <span class="osa-wallet-label">${this.t("Username")}</span>
               <div class="osa-wallet-value-wrapper">
-                <span class="osa-wallet-value">${escapeHtml(username)}</span>
+                <span class="osa-wallet-value" data-i18n-skip>${escapeHtml(username)}</span>
                 <button class="osa-wallet-copy-btn btn-copy-username" title="${this.t("Copy username")}" aria-label="${this.t("Copy username")}"><span aria-hidden="true">📋</span></button>
               </div>
             </div>
@@ -1051,7 +1174,7 @@ export class OsWalletApp extends OsAppShellBase {
             <div class="osa-wallet-field">
               <span class="osa-wallet-label">${this.t("URL / Context")}</span>
               <div class="osa-wallet-value-wrapper">
-                <span class="osa-wallet-value" style="color:var(--bs-primary); cursor:pointer;" title="${this.t("Open Link")}">${escapeHtml(url)}</span>
+                <button type="button" class="osa-wallet-value osa-wallet-link" title="${this.t("Open Link")}">${escapeHtml(url)}</button>
               </div>
             </div>
           ` : ""}
@@ -1068,9 +1191,13 @@ export class OsWalletApp extends OsAppShellBase {
       const btnCopyUser = card.querySelector(".btn-copy-username");
       if (btnCopyUser) {
         btnCopyUser.addEventListener("click", () => {
-          this.copyCredentialField(item, "username").catch(error => this.log.warn("Copy failed", { message: error.message }));
-          btnCopyUser.textContent = "✓";
-          setTimeout(() => btnCopyUser.textContent = "📋", 1500);
+          this.copyCredentialField(item, "username").then(() => {
+            btnCopyUser.textContent = "✓";
+            setTimeout(() => btnCopyUser.textContent = "📋", 1500);
+          }).catch(error => {
+            this.log.warn("Copy failed", { message: error.message });
+            return this.alertDialog(this.t("The username could not be copied."), { title: this.t("Wallet"), severity: "error", icon: "error" });
+          }).catch(() => {});
         });
       }
 
@@ -1090,7 +1217,7 @@ export class OsWalletApp extends OsAppShellBase {
       });
 
       // Open Link
-      const urlValue = card.querySelector(".osa-wallet-field:last-child .osa-wallet-value");
+      const urlValue = card.querySelector(".osa-wallet-link");
       if (urlValue && url) {
         urlValue.addEventListener("click", () => this.openCredentialUrl(item));
       }
@@ -1133,7 +1260,7 @@ export class OsWalletApp extends OsAppShellBase {
       const marked = await this.rpc("ClipboardRpc.write", { text: value, secret: true }).then((r) => r?.ok === true).catch(() => false);
       if (!marked) {
         this.log.warn("Secret clipboard write failed; the password was not copied");
-        await this.alertDialog?.(this.t("The password could not be copied safely, so it was not copied."), { title: this.t("Wallet"), severity: "error", icon: "error" }).catch(() => {});
+        this.tellSecretProblem("The password could not be copied safely, so it was not copied.");
         return false;
       }
     }
@@ -1186,25 +1313,38 @@ export class OsWalletApp extends OsAppShellBase {
 
   /** The value of one saved password, from the keyring service; null when the person cancels. */
   async fetchSecretValue(item, purpose) {
+    this.secretProblem = "";
     const active = this.activeKeyring;
     if (!active || active.locked || this.destroyed) return null;
     const generation = this.secretsGeneration;
     const path = active.path;
     // Revalidated after every await: a lock, a close or another keyring makes the result stale.
-    const stale = () => this.destroyed || this.secretsGeneration !== generation || this.activeKeyring?.path !== path || this.activeKeyring?.locked === true;
+    const stale = () => {
+      const is = this.destroyed || this.secretsGeneration !== generation || this.activeKeyring?.path !== path || this.activeKeyring?.locked === true;
+      if (is) this.secretProblem = "The keyring was locked or changed before the password was read";   // for a waiting request; the window shows the lock itself
+      return is;
+    };
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const grant = this.liveRevealGrant() || await this.requireOwnPassword(purpose, item);
-      if (!grant || stale()) return null;
+      if (stale() || !grant) return null;
       const response = await this.rpc("KeyringRpc.revealSecret", { path, itemId: item.id, grant, windowId: this.revealWindowId }).catch(() => null);
       if (stale()) return null;
       if (response?.ok) return String(response.secret ?? "");
       if (response?.code !== "REAUTH_REQUIRED") {
         this.log.warn("Saved password could not be read", { code: response?.code || "RPC_FAILED" });
+        this.tellSecretProblem(problemWords(response?.code, "The password could not be read. Try again."));
         return null;
       }
       this.clearRevealGrant("expired", { hide: false, tellServer: false });   // the server's grace ran out first: ask again
     }
+    this.tellSecretProblem("The password could not be read. Try again.");
     return null;
+  }
+
+  /** Why a password was neither shown nor copied: kept for a waiting request, which ends now, and told to the person, who closes the message when they like. */
+  tellSecretProblem(words) {
+    this.secretProblem = words;
+    void this.alertDialog(this.t(words), { title: this.t("Wallet"), severity: "error", icon: "error" }).catch(() => {});
   }
 
   /** Opens the own-password prompt; resolves with a grant, or null when the person cancels. */
@@ -1228,7 +1368,8 @@ export class OsWalletApp extends OsAppShellBase {
     const response = await this.rpc("KeyringRpc.confirmOwnPassword", { password, windowId: this.revealWindowId }).catch(() => null);
     if (this.reauthPrompt !== prompt) return false;
     if (!response?.ok || !response.grant) {
-      prompt.error = response?.code === "TOO_MANY_ATTEMPTS" ? this.t("Too many attempts. Wait a few minutes, then try again.") : this.t("That password isn't right.");
+      prompt.error = response?.code === "TOO_MANY_ATTEMPTS" ? this.t("Too many attempts. Wait a few minutes, then try again.")
+        : response?.code === "PASSWORD_WRONG" ? this.t("That password isn't right.") : this.t("The password couldn't be checked. Try again.");
       this.renderModals();
       return false;
     }
@@ -1326,12 +1467,9 @@ export class OsWalletApp extends OsAppShellBase {
 
   /** Only http(s) pages open; a bare host gets https://. Returns false when the credential has no safe web address. */
   openCredentialUrl(item) {
-    const raw = String(item.attributes?.url || item.attributes?.website || "").trim();
-    if (!raw) return false;
-    let parsed;
-    try { parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//iu.test(raw) ? raw : `https://${raw}`); } catch { return false; }
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-    window.open(parsed.href, "_blank");
+    const page = credentialPage(item.attributes);
+    if (!page) return false;
+    window.open(page.href, "_blank");
     return true;
   }
 
@@ -1341,7 +1479,7 @@ export class OsWalletApp extends OsAppShellBase {
     if (!prompt) return;
     this.approvalPrompt = null;
     this.renderModals();
-    const domain = this.model;
+    const domain = this.model, request = domain?.request || null;   // a late end below belongs to this request only
     if (!approved) { domain?.finishRequest(prompt.kind, "cancelled", "The user declined"); return; }
     (async () => {
       // The approval covers exactly the credential the user was shown, in the keyring it was shown for: no silent retarget.
@@ -1351,26 +1489,98 @@ export class OsWalletApp extends OsAppShellBase {
       if (!item) throw new Error("The credential is no longer available");
       // Showing or copying a password still asks for the person's own login password here.
       if (prompt.kind === "reveal") {
-        if (await this.toggleReveal(item.id, true) === false) { domain?.finishRequest(prompt.kind, "cancelled", "The user did not confirm with their login password"); return; }
+        if (await this.toggleReveal(item.id, true) === false) return this.endUnshown(prompt.kind, request);
       } else if (prompt.kind === "copy") {
-        if (await this.copyCredentialField(item, prompt.field) === false) { domain?.finishRequest(prompt.kind, "cancelled", "The user did not confirm with their login password"); return; }
+        if (await this.copyCredentialField(item, prompt.field) === false) return this.endUnshown(prompt.kind, request);
       } else if (!this.openCredentialUrl(item)) throw new Error("The credential has no safe web address");
-      domain?.markPerformed(prompt.kind);
-      domain?.finishRequest(prompt.kind, "completed");
-    })().catch(error => domain?.finishRequest(prompt.kind, "failed", error.message));
+      domain?.markPerformed(prompt.kind, request);
+      domain?.finishRequest(prompt.kind, "completed", "", request);
+    })().catch(error => domain?.finishRequest(prompt.kind, "failed", error.message, request));
+  }
+
+  /** A password that was allowed but not shown or copied: a failure when something went wrong, else the person's No. */
+  endUnshown(kind, request) {
+    if (this.secretProblem) this.model?.finishRequest(kind, "failed", this.secretProblem, request);
+    else this.model?.finishRequest(kind, "cancelled", "The user did not confirm with their login password", request);
   }
 
   /** Close any request-opened prompt (used when a human-approval request times out). */
   dismissHumanPrompt() {
     this.approvalPrompt = null;
+    if (["reveal", "copy"].includes(this.model?.request?.kind)) this.cancelReauth(); // allowed, then left at the login password
     this.showCreateDialog = false;
     this.createPrefill = null;
     this.showSecretDialog = false;
     this.editingSecret = null;
+    if (this.importDialog?.step === "choose" && !this.importDialog.busy) this.importDialog = null; // past that, the person is at it
     this.renderModals();
   }
 
   renderModals() {
+    const before = globalThis.document?.activeElement;
+    const wasOpen = Boolean(this._dialogOpener);
+    this.drawModals();
+    this.armDialog(this.modalContainer.querySelector(".osa-wallet-dialog-overlay"), { before, wasOpen });
+  }
+
+  /**
+   * Every dialog of this window with the keyboard: the focus starts in it and stays in it, Enter in a
+   * field presses its main button, Escape its Cancel, and closing returns to where the person was.
+   */
+  armDialog(overlay, { before, wasOpen } = {}) {
+    if (!overlay) {
+      const opener = this._dialogOpener;
+      this._dialogOpener = null;
+      if (opener?.isConnected) opener.focus?.();
+      return;
+    }
+    if (!wasOpen) this._dialogOpener = before || null;
+    // Each of these dialogs asks the person: the Assistant opens them, and never types, presses or sends them.
+    overlay.setAttribute("data-human-only", "");
+    const card = overlay.querySelector(".osa-wallet-dialog");
+    card?.setAttribute("role", "dialog");
+    card?.setAttribute("aria-modal", "true");
+    if (!card?.getAttribute("aria-label")) card?.setAttribute("aria-label", card.querySelector(".osa-wallet-dialog-header")?.textContent || "");
+    overlay.addEventListener("keydown", event => this.onDialogKey(event, overlay));
+    // Never on Allow: Enter, meant for the window behind, must not give a password away.
+    (overlay.querySelector("input:not([type=checkbox])") || overlay.querySelector(".btn-deny, .btn-close-dialog"))?.focus?.();
+  }
+
+  onDialogKey(event, overlay) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      overlay.querySelector(".btn-deny, .btn-close-dialog")?.click();
+    } else if (event.key === "Enter" && event.target?.matches?.("input:not([type=checkbox], .reauth-password)")) {
+      event.preventDefault();
+      overlay.querySelector(".btn-save-dialog")?.click();
+    } else if (event.key === "Tab") {
+      const stops = [...overlay.querySelectorAll("button, input, select")].filter(item => !item.disabled);
+      const at = stops.indexOf(event.target), last = stops.length - 1;
+      if (event.shiftKey ? at > 0 : at >= 0 && at < last) return;
+      event.preventDefault();
+      stops[event.shiftKey ? last : 0]?.focus();
+    }
+  }
+
+  /**
+   * What an edit that keeps the password does with it, said before Save: the address may have been
+   * filled in for the person, and it decides which site gets the password.
+   */
+  siteChange(dialog) {
+    const id = this.editingSecret?.id, entry = (this.secrets || []).find(item => item.id === id), stored = entry?.attributes;
+    if (!id || !stored || !this.activeKeyring?.isDefault || dialog.querySelector(".sec-secret").value) return "";
+    const typed = dialog.querySelector(".sec-url").value.trim();
+    // Another program's item keeps its attributes while the address is untouched; any other entry is linked to its address by every save.
+    if (entry.contentType && typed === credentialAddress(stored)) return "";
+    const before = stored.origin || "", after = loginOrigin(typed);
+    if (before === after) return "";
+    if (!after) return this.t("This password will no longer be offered on {old}.", { old: before });
+    return before ? this.t("This password will be offered on {new} instead of {old}.", { new: after, old: before })
+      : this.t("This password will be offered on {new}.", { new: after });
+  }
+
+  drawModals() {
     this.modalContainer.innerHTML = "";
 
     if (this.reauthPrompt) {
@@ -1408,12 +1618,11 @@ export class OsWalletApp extends OsAppShellBase {
       };
       dialog.querySelector(".btn-close-dialog")?.addEventListener("click", () => this.cancelReauth());
       dialog.querySelector(".btn-reauth-continue")?.addEventListener("click", submit);
-      input?.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") submit();
-        else if (event.key === "Escape") this.cancelReauth();
-      });
+      input?.addEventListener("keydown", (event) => { if (event.key === "Enter") submit(); });
       this.modalContainer.appendChild(dialog);
       queueMicrotask(() => input?.focus?.());
+    } else if (this.importDialog) {
+      this.modalContainer.appendChild(this.importDialog.render());
     } else if (this.showExportDialog && this.activeKeyring && !this.activeKeyring.locked) {
       this.renderExportDialog();
     } else if (this.showCreateDialog) {
@@ -1490,28 +1699,32 @@ export class OsWalletApp extends OsAppShellBase {
 
         if (!name || !dbPath || !passphrase) {
           this.model?.noteAttempt("create", "All fields are required");
-          errDiv.textContent = (globalThis.translationManager?.t("All fields are required") ?? "All fields are required");
+          errDiv.textContent = this.t("All fields are required");
           errDiv.style.display = "block";
           return;
         }
 
         if (passphrase !== confirm) {
           this.model?.noteAttempt("create", "Passphrases do not match");
-          errDiv.textContent = (globalThis.translationManager?.t("Passphrases do not match") ?? "Passphrases do not match");
+          errDiv.textContent = this.t("Passphrases do not match");
           errDiv.style.display = "block";
           return;
         }
 
-        const res = await this.rpc("KeyringRpc.createDatabase", { name, path: dbPath, passphrase });
-        if (res.success) {
-          this.showCreateDialog = false;
-          this.createPrefill = null;
-          this.model?.finishRequest("create", "completed");
+        const request = this.model?.request || null;
+        const res = await this.rpc("KeyringRpc.createDatabase", { name, path: dbPath, passphrase }).catch(() => null);
+        if (res?.success) {
+          if ((this.model?.request || null) === request) { // else the open dialog belongs to a newer request
+            this.showCreateDialog = false;
+            this.createPrefill = null;
+          }
+          this.model?.finishRequest("create", "completed", "", request);
           await this.loadDatabases();
           this.renderModals();
         } else {
-          this.model?.noteAttempt("create", res.error || "Failed to create database");
-          errDiv.textContent = res.error || "Failed to create database";
+          const words = problemWords(res?.code, "The keyring could not be created.");
+          this.model?.noteAttempt("create", words, request);
+          errDiv.textContent = this.t(words);
           errDiv.style.display = "block";
         }
       });
@@ -1563,7 +1776,7 @@ export class OsWalletApp extends OsAppShellBase {
         errDiv.style.display = "none";
 
         if (!name || !dbPath) {
-          errDiv.textContent = (globalThis.translationManager?.t("All fields are required") ?? "All fields are required");
+          errDiv.textContent = this.t("All fields are required");
           errDiv.style.display = "block";
           return;
         }
@@ -1573,7 +1786,7 @@ export class OsWalletApp extends OsAppShellBase {
           this.showAddDialog = false;
           this.renderModals();
         } catch (error) {
-          errDiv.textContent = error.message || "Failed to add database";
+          errDiv.textContent = this.t(error.message || "The keyring could not be added.");
           errDiv.style.display = "block";
         }
       });
@@ -1584,7 +1797,7 @@ export class OsWalletApp extends OsAppShellBase {
       const dialog = this.el("div", "osa-wallet-dialog-overlay");
       
       const username = this.editingSecret.attributes.username || this.editingSecret.attributes.user || "";
-      const url = this.editingSecret.attributes.url || this.editingSecret.attributes.website || "";
+      const url = credentialAddress(this.editingSecret.attributes);
 
       dialog.innerHTML = `
         <div class="osa-wallet-dialog">
@@ -1601,10 +1814,18 @@ export class OsWalletApp extends OsAppShellBase {
             <div class="form-group">
               <label class="osa-wallet-label">${this.t("Password")}</label>
               <input type="password" class="form-control sec-secret" aria-label="${this.t("Password")}" placeholder="${isEdit ? this.t("Leave empty to keep the current password") : this.t("Password")}" autocomplete="new-password">
+              <div class="osa-wallet-maker">
+                <button type="button" class="os-btn os-btn-secondary btn-make-password">${this.t("Make a password")}</button>
+                <label>${this.t("Length")} <select class="make-length" aria-label="${this.t("Length")}">${PASSWORD_LENGTHS.map(length => `<option value="${escapeHtml(length)}" ${length === 20 ? "selected" : ""}>${escapeHtml(length)}</option>`).join("")}</select></label>
+                <label class="osa-wallet-check"><input type="checkbox" class="make-symbols" checked> ${this.t("With symbols")}</label>
+              </div>
+              <p class="osa-wallet-hint made-password" role="status"></p>
             </div>
             <div class="form-group">
               <label class="osa-wallet-label">${this.t("URL / Website")}</label>
               <input type="text" class="form-control sec-url" aria-label="${this.t("URL / Website")}" placeholder="google.com" data-i18n-placeholder="google.com" value="${escapeHtml(url)}">
+              <p class="osa-wallet-hint">${this.t(this.activeKeyring?.isDefault ? "Use the address of the page where you sign in: the Browser offers the login there." : "The Browser only offers logins from the default keyring.")}</p>
+              <p class="osa-wallet-hint site-change" role="status"></p>
             </div>
             <div class="error-message dialog-error" style="display:none;"></div>
           </div>
@@ -1634,7 +1855,7 @@ export class OsWalletApp extends OsAppShellBase {
         // Editing never loads the stored password into the form: an empty field keeps it.
         if (!label || (!secret && !isEdit)) {
           this.model?.noteAttempt("compose", "Title and Password are required");
-          errDiv.textContent = (globalThis.translationManager?.t("Title and Password are required") ?? "Title and Password are required");
+          errDiv.textContent = this.t("Title and Password are required");
           errDiv.style.display = "block";
           return;
         }
@@ -1646,10 +1867,10 @@ export class OsWalletApp extends OsAppShellBase {
         } else {
           delete attributes.username;
         }
-        if (urlVal) {
-          attributes.url = urlVal;
-        } else {
-          delete attributes.url;
+        // The service links the entry to the site of its address, or unlinks it when it is empty.
+        if (urlVal.trim() !== url) {
+          delete attributes.website;
+          attributes.url = urlVal.trim();
         }
 
         const itemToSave = {
@@ -1660,25 +1881,33 @@ export class OsWalletApp extends OsAppShellBase {
           created: this.editingSecret.created
         };
 
+        const request = this.model?.request || null;
         const res = await this.rpc("KeyringRpc.saveSecret", {
           path: this.activeKeyring.path,
           item: itemToSave,
           ...(isEdit && !secret ? { keepSecret: true } : {})
-        });
+        }).catch(() => null);
 
-        if (res.success) {
-          this.showSecretDialog = false;
-          this.editingSecret = null;
-          this.model?.finishRequest("compose", "completed");
+        if (res?.success) {
+          if ((this.model?.request || null) === request) { // else the open dialog belongs to a newer request
+            this.showSecretDialog = false;
+            this.editingSecret = null;
+          }
+          this.model?.finishRequest("compose", "completed", "", request);
           await this.loadActiveSecrets();
           this.renderModals();
         } else {
-          this.model?.noteAttempt("compose", res.error || "Failed to save secret");
-          errDiv.textContent = res.error || "Failed to save secret";
+          const words = problemWords(res?.code, "The entry could not be saved. Nothing was changed.");
+          this.model?.noteAttempt("compose", words, request);
+          errDiv.textContent = this.t(words);
           errDiv.style.display = "block";
         }
       });
 
+      dialog.querySelector(".btn-make-password").addEventListener("click", () => this.makePassword());
+      const sayMove = () => { dialog.querySelector(".site-change").textContent = this.siteChange(dialog); };
+      for (const field of [".sec-url", ".sec-secret"]) dialog.querySelector(field).addEventListener("input", sayMove);
+      sayMove();
       this.modalContainer.appendChild(dialog);
     } else if (this.approvalPrompt) {
       const prompt = this.approvalPrompt;
@@ -1701,6 +1930,16 @@ export class OsWalletApp extends OsAppShellBase {
       dialog.querySelector(".btn-approve").addEventListener("click", () => this.approveRequestedAction(true));
       this.modalContainer.appendChild(dialog);
     }
+  }
+
+  /** Fills the open entry's password field with a new one. It stays covered; saved, it is copied like any other. */
+  makePassword() {
+    const find = selector => this.modalContainer.querySelector(selector), field = find(".sec-secret");
+    if (!field) return;
+    const length = Number(find(".make-length")?.value) || 20;
+    field.value = randomPassword(length, find(".make-symbols")?.checked !== false);
+    const said = find(".made-password");
+    if (said) said.textContent = this.t("A new password of {length} characters is filled in. Save the entry, then copy it from there.", { length });
   }
 
   showFileSelector(mode, filters = []) {
@@ -1733,6 +1972,7 @@ export class OsWalletApp extends OsAppShellBase {
 
   destroy() {
     this.destroyed = true;
+    if (this.importDialog?.step === "review") this.importDialog.forget(this.importDialog.found.importId);
     this.cancelReauth();
     this.clearRevealGrant("window-closed");
     this.revealedSecrets.clear();

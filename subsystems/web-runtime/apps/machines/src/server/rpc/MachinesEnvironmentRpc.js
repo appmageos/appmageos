@@ -1,5 +1,5 @@
 import { BaseRpc, rpcMethod, z } from "@appmage/app-sdk/server";
-import { machineId, MachineScope } from "../services/machines/types/MachinesTypes.js";
+import { answerWithinMs, machineId, MachineScope } from "../services/machines/types/MachinesTypes.js";
 
 export default class MachinesEnvironmentRpc extends BaseRpc {
   constructor(req, appServer) {
@@ -42,14 +42,14 @@ export default class MachinesEnvironmentRpc extends BaseRpc {
     return await s.environmentManager.planDeleteEnvironment(params.id, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ permission: "system-only", check: "MachinesEnvironmentRpc.list", description: "Delete an environment and its owned resources", schema: z.object({ id: machineId, scope: MachineScope.optional() }) })
+  @rpcMethod({ permission: "system-only", check: "MachinesEnvironmentRpc.list", description: "Delete an environment and its owned resources", schema: z.object({ id: machineId, scope: MachineScope.optional(), answerWithinMs }) })
   async delete(params) {
     const s = await this.service();
-    return await s.environmentManager.deleteEnvironment(params.id, params.scope || "user", this.context?.uid);
+    return await s.operationManager.answerWithin(params.answerWithinMs, { type: "environment.delete", description: "deleting the environment" }, () => s.environmentManager.deleteEnvironment(params.id, params.scope || "user", this.context?.uid));
   }
 
   @rpcMethod({ destinations: { policies: "none" }, permission: "system-only",
-    description: "Update environment policies (lifecycle defaults, resource quotas)",
+    description: "Update environment policies. lifecycle: autoStart (start at login), bootPriority, bootDelaySeconds, for machines without a setting of their own. quotas: maxCpuCores, maxMemoryBytes, maxDiskBytes (all its machines together, 0 = no limit), allowGpuPassthrough (3D graphics); a new machine or change above them is refused.",
     schema: z.object({
       id: machineId,
       policies: z.record(z.any()),

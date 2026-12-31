@@ -41,17 +41,39 @@ function searchAction(params) {
 }
 const rawId = (params) => String(params?.itemId ?? "").replace(/^[^:]*:/u, "");
 
-const semantic = (appId, operation) => (operation?.kind === "command"
-  ? { id: appId ? `app:${appId}:${operation.id}` : null, params: operation.value }
+/**
+ * The app of a command: the target's, or the one its surface names. A target may name neither, and a part of an app
+ * shown on the desktop's own surfaces answers under those: then it is ANY_APP, and the command is judged as the strictest
+ * one of that name (commandsNamed).
+ */
+export const ANY_APP = "*";
+const appOf = (target) => target?.appId || /^app:([^:]+)$/u.exec(String(target?.surface ?? ""))?.[1] || ANY_APP;
+// Reading a state is that state's own operation: what it holds is declared there, not at the reader all states share.
+const STATE_READ = "app.state.read";
+const semantic = (target, operation) => (operation?.kind === "command" && operation.id === STATE_READ && typeof operation.value?.id === "string"
+  ? { id: `app:${appOf(target)}:${operation.value.id}`, params: operation.value.input, target } : operation?.kind === "command"
+  ? { id: `app:${appOf(target)}:${operation.id}`, params: operation.value, target }
   : { id: null, control: true, params: { value: operation?.value } });
+
+/** The name of the app command an id is, whatever the app; null for any other operation. */
+export const commandNameOf = (id) => /^app:[^:]+:(.+)$/u.exec(id || "")?.[1] ?? null;
+
+/**
+ * What a catalogue (id -> anything) holds for an app command: its own entry, or every app's command of that name when
+ * the app isn't told or doesn't have it.
+ */
+export function commandsNamed(id, entries) {
+  if (entries.has(id)) return [entries.get(id)];
+  const name = commandNameOf(id);
+  return name === null ? [] : [...entries].filter(([other]) => commandNameOf(other) === name).map(([, entry]) => entry);
+}
 
 /** The methods that run another operation, and which one: [operation], or null when this call runs none. */
 export const WRAPPERS = Object.freeze({
   "AppBackendRpc.runCommand": (params) => [{ id: `app:${params?.appId}:${params?.command}`, params: params?.input, own: true }],
-  "UiControllerRpc.executeSemantic": (params) => [semantic(params?.target?.appId, params?.operation)],
+  "UiControllerRpc.executeSemantic": (params) => [semantic(params?.target, params?.operation)],
   "UiControllerRpc.runBatch": (params) => {
-    const appId = /^app:([^:]+)$/u.exec(String(params?.surface ?? ""))?.[1];
-    return Array.isArray(params?.steps) ? params.steps.map((step) => (step?.action === "semantic" ? semantic(appId, step)
+    return Array.isArray(params?.steps) ? params.steps.map((step) => (step?.action === "semantic" ? semantic({ surface: params.surface }, step)
       : { id: null, control: true, params: step, ...(typeof step?.code === "string" ? { code: step.code } : {}) })) : null;
   },
   "OmniSearchRpc.executeAction": (params) => {
@@ -72,7 +94,7 @@ export const WRAPPERS = Object.freeze({
  *   command line it runs; `risk`: the class of an operation the catalogue has no entry for
  */
 export function realOperations(toolName, args = {}) {
-  if (toolName === "os_semantic_ui") return [withCode(semantic(args?.target?.appId, args))];
+  if (toolName === "os_semantic_ui") return [withCode(semantic(args?.target, args))];
   if (!RPC_TOOLS.has(toolName)) return [];
   const method = String(args?.method ?? "");
   const params = args?.params;

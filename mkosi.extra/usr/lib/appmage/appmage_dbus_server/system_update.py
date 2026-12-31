@@ -24,6 +24,7 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -34,6 +35,7 @@ import dbus
 from appmage_dbus_server import signed_artifacts, system_config
 
 STATE_DIR = pathlib.Path("/var/lib/appmage/system-update")
+START_PROGRAM_FILE = STATE_DIR / "start-program"   # appmage_secureboot_keys.START_PROGRAM_STATE
 TXN_FILE = STATE_DIR / "transaction.json"
 PREFS_FILE = STATE_DIR / "preferences.json"
 HISTORY_FILE = STATE_DIR / "history.jsonl"
@@ -86,6 +88,16 @@ DEFAULT_PREFS = {
     "devImagePreview": False,
 }
 
+
+
+def _preference(key, value):
+    """Whether VALUE is of the kind this preference has."""
+    if key == "maintenanceWindow":
+        return isinstance(value, dict) and set(value) == {"start", "end"} and all(
+            isinstance(time, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", time, re.ASCII) for time in value.values())
+    return key in DEFAULT_PREFS and isinstance(value, bool)
+
+
 # The states in which a finalize worker may still commit; appmage-os-update-finalize reads the same set.
 FINALIZING = frozenset({"TRANSFERRING_VERITY", "VERIFYING"})
 
@@ -115,16 +127,39 @@ def _atomic_write(path: pathlib.Path, text: str):
 
 
 def _lsblk_parts(disk=None):
-    args = ["lsblk", "-J", "-o", "PATH,PARTTYPE,PARTUUID,PARTLABEL,SIZE,TYPE"]
+    """Every partition, each with the drive it is on ("disk"). lsblk lists them flat or below their drive, depending
+    on its version and columns, so the drive comes from the partition's own row."""
+    args = ["lsblk", "-J", "-o", "PATH,PARTTYPE,PARTUUID,PARTLABEL,SIZE,TYPE,PKNAME"]
     if disk:
         args.append(disk)
     data = json.loads(subprocess.run(args, capture_output=True, text=True, check=True, timeout=15).stdout)
     out = []
     for top in data.get("blockdevices", []):
         out.append(top)
-        for child in top.get("children") or []:
-            out.append({**child, "disk": top.get("path")})
-    return [d for d in out if (d.get("type") or "") == "part"]
+        out.extend(top.get("children") or [])
+    return [{**d, "disk": f"/dev/{d['pkname']}" if d.get("pkname") else None}
+            for d in out if (d.get("type") or "") == "part"]
+
+
+def _root_partitions():
+    """The partitions the running root file system lies on (below its verity device)."""
+    device = os.stat("/").st_dev
+    try:
+        return {f"/dev/{name}" for name in os.listdir(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}/slaves")}
+    except OSError:
+        return set()
+
+
+def _running_partition(parts, uuid):
+    """The partition with UUID that the running system uses. A second drive with the same release, such as the stick
+    it was installed from, has the same UUIDs: then the one below the running root file system counts."""
+    found = [p["path"] for p in parts if (p.get("partuuid") or "").lower() == uuid]
+    if len(found) > 1:
+        running = _root_partitions()
+        found = [path for path in found if path in running]
+        if len(found) != 1:
+            raise RuntimeError("another drive has the same AppMageOS release, and the running one could not be told apart")
+    return found[0] if found else None
 
 
 def _partnum(path):
@@ -182,6 +217,48 @@ def _halves(roothash):
     return fmt(a), fmt(b)
 
 
+# Every name an AppMageOS boot image has in EFI/Linux, with or without a boot counter: the medium's own
+# (appmageos-<...>.efi) and an update's (appmageos_<version>.efi). Same rule as appmage-installerd.py.
+_OUR_UKI_NAME = re.compile(r"^appmageos[-_].*\.efi$", re.IGNORECASE)
+
+
+def _uki_sections(path, names):
+    """{name: bytes} of the NAMES a UKI (a PE file) has. Raises ValueError when PATH is no whole PE file."""
+    found = {}
+    with open(path, "rb") as fh:
+        try:
+            if fh.read(2) != b"MZ":
+                raise ValueError("not a PE file")
+            fh.seek(0x3c)
+            fh.seek(struct.unpack("<I", fh.read(4))[0])
+            magic, _machine, count, _t, _s, _n, optional, _c = struct.unpack("<4sHHIIIHH", fh.read(24))
+            if magic != b"PE\0\0":
+                raise ValueError("not a PE file")
+            fh.seek(optional, os.SEEK_CUR)
+            for row in [fh.read(40) for _ in range(count)]:
+                size, _address, raw_size, offset = struct.unpack("<IIII", row[8:24])
+                name = row[:8].rstrip(b"\0")
+                if name in names and name not in found:
+                    fh.seek(offset)
+                    # Both are short texts; a damaged header must not make this read gigabytes.
+                    found[name] = fh.read(min(size, raw_size, 65536))
+        except struct.error as error:
+            raise ValueError("not a whole PE file") from error
+    return found
+
+
+def _our_uki_roothash(path):
+    """The root hash an AppMageOS boot image starts, "" when it names none; None when the file is not ours.
+    Ours are both named and described (os-release in the image) as AppMageOS."""
+    if not _OUR_UKI_NAME.match(path.name) or not path.is_file():
+        return None
+    sections = _uki_sections(path, (b".osrel", b".cmdline"))
+    if not re.search(rb"^ID=[\"']?appmageos[\"']?\s*$", sections.get(b".osrel", b""), re.MULTILINE):
+        return None
+    named = re.search(rb"(?:^|\s)roothash=([0-9a-fA-F]{64,128})(?![0-9a-fA-F])", sections.get(b".cmdline", b""))
+    return named.group(1).decode().lower() if named else ""
+
+
 def _portal_base():
     # resolve_portal_url() is the ONE place a running AppMageOS resolves
     # which portal it talks to (admin-set override via
@@ -204,6 +281,12 @@ def _download(url, dest, timeout=120):
 # A check that started this long ago and never ended (the engine was restarted or killed mid-check)
 # is reported as ended: "Checking for updates" must never be shown forever.
 CHECK_DEADLINE_MS = 10 * 60 * 1000
+# Between PREPARING and the download there is only a request to our own download manager.
+PREPARE_DEADLINE_MS = 5 * 60 * 1000
+
+# A new release that could not be saved as the normal start is saved again after this many seconds, then after
+# twice as long each time up to the longest wait, and at each start of the engine.
+START_ENTRY_WAIT, START_ENTRY_WAIT_MAX = 60, 3600
 
 # curl exit codes that mean the update server was not reached (resolve, connect, timeout, TLS, HTTP error).
 _UNREACHABLE_CURL = {5, 6, 7, 18, 22, 28, 35, 47, 52, 55, 56, 60}
@@ -231,6 +314,9 @@ FAILURE_CODES = frozenset({"no-space", "slot-too-small", "download", "verify", "
 
 
 class SystemUpdateOperations:
+    # When the normal start is next tried again (time.monotonic), and the wait after that.
+    _start_entry_at, _start_entry_wait = 0, START_ENTRY_WAIT
+
     def __init__(self, service):
         self.service = service
         # The state is read on the main loop while the lane works on it.
@@ -248,6 +334,10 @@ class SystemUpdateOperations:
         except (OSError, ValueError):
             return {"state": "IDLE"}
 
+    def state(self):
+        """Where the update stands, as one of STATES."""
+        return self._txn().get("state") or "IDLE"
+
     def _set_txn(self, **changes):
         with self._state_lock:
             txn = self._txn()
@@ -261,9 +351,11 @@ class SystemUpdateOperations:
 
     def _prefs(self):
         try:
-            return {**DEFAULT_PREFS, **json.loads(PREFS_FILE.read_text())}
+            stored = json.loads(PREFS_FILE.read_text())
         except (OSError, ValueError):
-            return dict(DEFAULT_PREFS)
+            stored = None
+        # A value of a wrong kind counts as never set: it must not end the check for updates.
+        return {**DEFAULT_PREFS, **{key: value for key, value in (stored if isinstance(stored, dict) else {}).items() if _preference(key, value)}}
 
     def _antireplay(self):
         """The release floor: the higher of the image's own sequence and the highest one this
@@ -310,8 +402,8 @@ class SystemUpdateOperations:
             raise RuntimeError("no roothash on the kernel command line -- not a verity release")
         data_uuid, verity_uuid = _halves(rh)
         parts = _lsblk_parts()
-        active_root = next((p["path"] for p in parts if (p.get("partuuid") or "").lower() == data_uuid), None)
-        active_verity = next((p["path"] for p in parts if (p.get("partuuid") or "").lower() == verity_uuid), None)
+        active_root = _running_partition(parts, data_uuid)
+        active_verity = _running_partition(parts, verity_uuid)
         if not active_root or not active_verity:
             raise RuntimeError("could not locate the active root/verity partitions")
         return {"roothash": rh, "root": active_root, "verity": active_verity,
@@ -321,8 +413,9 @@ class SystemUpdateOperations:
         active = self._active_pair()
         parts = _lsblk_parts()
         disk = next((p.get("disk") for p in parts if p.get("path") == active["root"]), None)
-        if disk:
-            parts = [p for p in parts if p.get("disk") == disk]
+        if not disk:
+            raise RuntimeError("could not tell which drive the running system is on")
+        parts = [p for p in parts if p.get("disk") == disk]
         pairs = _slot_pairs(parts)
         if pairs:
             sizes = {}
@@ -570,6 +663,9 @@ class SystemUpdateOperations:
             return self._fail(txn, "no-space", space[0], needBytes=space[1], freeBytes=space[2])
         try:
             self._prune_stale_ukis_for(inactive["root"], active)
+        except OSError as error:
+            # The slot must not be overwritten while an entry still starts it; the new image could not be put there either.
+            return self._fail(txn, "failed", f"The boot partition could not be prepared: {error}")
         except Exception as error:  # noqa: BLE001 -- retention is best-effort
             self.service.log.warning("update: UKI prune skipped: %s", error)
 
@@ -679,51 +775,91 @@ class SystemUpdateOperations:
         return json.dumps({"ok": False, "code": code})
 
     def _prune_stale_ukis_for(self, target_dev, active):
-        """§21.10 -- no historical UKI may boot the slot we're about to
-        overwrite. Keep only current + previous."""
+        """§21.10 -- before TARGET_DEV is overwritten, remove the boot image that starts it, and ours that start
+        no root partition any more (their space is what the new one needs). Every other file stays: the running
+        system's image, those of other intact slots, and everything that is not ours. Raises OSError when the
+        target's image can't be removed."""
         boot_dir, _src = self._boot_dir()
         try:
-            entries = sorted(boot_dir.glob("*.efi"))
-        except OSError:
+            entries = sorted(boot_dir.iterdir())
+        except FileNotFoundError:
             return
-        keep = set()
-        # Keep the currently-running UKI. The mkosi-baked one carries the
-        # active roothash in its name; an update-installed one is named
-        # "appmageos_<running-version>.efi" (boot counter stripped once
-        # systemd-bless-boot has confirmed it).
+        parts = _lsblk_parts()
+        target = next((p.get("partuuid") or "" for p in parts if p["path"] == target_dev), "").lower()
+        roots = {(p.get("partuuid") or "").lower() for p in parts
+                 if (p.get("parttype") or "").lower() == ROOT_PARTTYPE}
+        # The running image: by the root hash inside it, or by its name (the medium's own carries the hash, an
+        # update's the version; systemd-bless-boot strips the boot counter).
         running_uki = f"appmageos_{self._running_version()}.efi"
-        for e in entries:
-            name = e.name.lower()
-            base = re.sub(r"\+\d+-\d+(?=\.efi$)", "", name)  # strip boot counter
-            if active["roothash"][:32] in name or base == running_uki:
-                keep.add(e)
-        # Keep the newest non-active one as the fallback.
-        others = [e for e in entries if e not in keep]
-        if others:
-            keep.add(sorted(others)[-1])
-        for e in entries:
-            if e not in keep:
+        removed = False
+        for entry in entries:
+            name = entry.name.lower()
+            if active["roothash"][:32] in name or re.sub(r"\+\d+(-\d+)?(?=\.efi$)", "", name) == running_uki:
+                continue
+            if re.match(r"appmageos[-_].*\.efi\.tmp$", name):
+                # Half a boot image of an update that failed: nothing starts it, and the next one needs its space.
                 try:
-                    e.unlink()
-                except OSError:
-                    pass
+                    entry.unlink()
+                    removed = True
+                except OSError as error:
+                    self.service.log.warning("update: the unfinished boot image %s could not be removed: %s", entry.name, error)
+                continue
+            try:
+                roothash = _our_uki_roothash(entry)
+            except (OSError, ValueError) as error:
+                self.service.log.warning("update: the boot image %s could not be read and stays: %s", entry.name, error)
+                continue
+            if not roothash or roothash == active["roothash"].lower():
+                continue
+            root = _halves(roothash)[0]
+            if root != target and root in roots:
+                continue
+            try:
+                entry.unlink()
+                removed = True
+            except OSError as error:
+                if root == target:
+                    raise
+                self.service.log.warning("update: the old boot image %s could not be removed: %s", entry.name, error)
+        if removed:
+            # On the disk before the first byte of the slot changes: a power cut must not bring the entry back.
+            folder = os.open(boot_dir, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
 
     def pump(self):
         """Cheap GLib-timeout tick -- advances an in-flight transaction.
-        Only does work when a transaction is active."""
+        Only does work when a transaction is active, or a finished one left the normal start unsaved."""
         txn = self._txn()
+        if txn.get("startEntryPending"):
+            self._retry_new_release(txn["startEntryPending"])
         state = txn.get("state")
-        if state not in {"TRANSFERRING_ROOT", "TRANSFERRING_VERITY"}:
+        if state in FINALIZING:
+            self._settle_finalize(txn)
+            return True
+        if state == "PREPARING" and _now() - int(txn.get("startedAt") or 0) > PREPARE_DEADLINE_MS:
+            # The engine stopped before the download began: nothing else would end this, and it refuses restarts.
+            self._fail(txn, "download", "The update download was never started.")
+            return True
+        if state != "TRANSFERRING_ROOT":
             return True
         from appmage_dbus_server.jobs import JobStore
         js = JobStore()
         if state == "TRANSFERRING_ROOT":
             try:
                 rec = js.get(txn["rootJobId"])
-            except Exception:  # noqa: BLE001
+            except OSError:
+                return True  # the disk could not give it just now
+            except Exception:  # noqa: BLE001 - it is gone or damaged: nothing would ever end this transaction
+                self._fail(txn, "download", "The record of the update download is gone.")
                 return True
             if rec["state"] == "failed":
                 self._fail(txn, "download", f"The update download failed: {rec.get('reason') or 'unknown'}")
+            elif rec["state"] == "cancelled":
+                # As a task, or by a shutdown: not through cancel_update, which has ended the transaction itself.
+                self._cancelled(txn)
             elif rec["state"] == "succeeded":
                 self._set_txn(state="TRANSFERRING_VERITY", progress=100)
                 if txn.get("preview"):
@@ -799,6 +935,8 @@ class SystemUpdateOperations:
             # A check that never ended (the engine stopped mid-check): ended, as unreachable.
             txn = self._set_txn(state="IDLE", lastCheckError="unreachable", lastCheckFailedAt=_now())
         return json.dumps({"ok": True, **self._public(txn),
+                           # Why the start program isn't updated: "other-system" or "unreadable".
+                           "startProgram": START_PROGRAM_FILE.read_text().strip() if START_PROGRAM_FILE.exists() else "own",
                            "runningVersion": self._running_version(),
                            "mode": self._mode(),
                            "previewAvailable": self._is_dev_image(),
@@ -831,18 +969,38 @@ class SystemUpdateOperations:
                     pass
         if txn.get("state") in FINALIZING and txn.get("transactionId"):
             self._stop_finalize(txn)
+        self._cancelled(txn)
+        return json.dumps({"ok": True})
+
+    def _cancelled(self, txn):
         self._history_append({"event": "cancelled", "targetVersion": txn.get("targetVersion")})
         if txn.get("preview"):
             self._clear_preview_files()
         self._set_txn(state="CANCELLED")
-        return json.dumps({"ok": True})
+
+    @staticmethod
+    def _finalize_unit(txn):
+        return (f"appmage-os-update-preview-{txn['transactionId']}.service" if txn.get("preview")
+                else f"appmage-os-update-finalize@{txn['transactionId']}.service")
+
+    def _settle_finalize(self, txn):
+        """A worker that reports does so before it ends. One that was killed, or lost to a power cut, never will."""
+        from appmage_dbus_server.jobs import unit_gone
+        if not txn.get("transactionId") or not unit_gone(self.service, self._finalize_unit(txn), start_counts=True):
+            return
+        # Its result may have arrived since, in another thread. It reports before it ends, so this read is the last word.
+        now = self._txn()
+        if now.get("transactionId") != txn["transactionId"] or now.get("state") not in FINALIZING:
+            return
+        if not txn.get("preview") and txn.get("targetVersion") == self._running_version():
+            return  # it was committed, and this is its first boot: mark_boot_result says how that went
+        self._stop_finalize(txn)
+        self._fail(txn, "failed", "The verification of the update ended without a result.")
 
     def _stop_finalize(self, txn):
         """End the verification of a cancelled update and take back what it may just have put on the
         boot partition. `systemctl stop` returns when the worker is gone, so nothing is written later."""
-        unit = (f"appmage-os-update-preview-{txn['transactionId']}.service" if txn.get("preview")
-                else f"appmage-os-update-finalize@{txn['transactionId']}.service")
-        self.service.run_command(["systemctl", "stop", unit], timeout=100)
+        self.service.run_command(["systemctl", "stop", self._finalize_unit(txn)], timeout=100)
         target = txn.get("targetVersion")
         if txn.get("preview") or not target or target == self._running_version():
             return
@@ -872,7 +1030,13 @@ class SystemUpdateOperations:
         return json.dumps({"ok": True, "preferences": self._prefs()})
 
     def set_preferences(self, payload_json, sender):
-        incoming = json.loads(payload_json)
+        try:
+            incoming = json.loads(payload_json)
+        except ValueError:
+            incoming = None
+        if not isinstance(incoming, dict) or not all(_preference(key, incoming[key]) for key in DEFAULT_PREFS if key in incoming):
+            raise dbus.exceptions.DBusException("Invalid update preferences. Nothing was changed.",
+                                                name="org.appmage.Root1.Error.InvalidArgument")
         prefs = self._prefs()
         for key in DEFAULT_PREFS:
             if key in incoming:
@@ -900,11 +1064,15 @@ class SystemUpdateOperations:
         txn = self._txn()
         running = self._running_version()
         # A preview (development images) is never started, so no start is its result.
-        if txn.get("state") in {"TRIAL_BOOT", "READY_TO_RESTART"} and not txn.get("preview"):
+        committed = txn.get("state") in FINALIZING and running == txn.get("targetVersion")
+        if not txn.get("preview") and (committed or txn.get("state") in {"TRIAL_BOOT", "READY_TO_RESTART"}):
             if running == txn.get("targetVersion"):
-                self._keep_new_release(running)
+                saved = self._keep_new_release(running)
+                self._start_entry_at = time.monotonic() + self._start_entry_wait
                 self._history_append({"event": "installed", "version": running})
-                self._set_txn(state="SUCCESS", lastSuccessfulRelease=int(txn.get("releaseSequence", 0)))
+                # The update is done either way; what is left to save is kept beside it (pump).
+                self._set_txn(state="SUCCESS", lastSuccessfulRelease=int(txn.get("releaseSequence", 0)),
+                              startEntryPending=None if saved else running)
                 self._refresh_secure_boot_keys()
             else:
                 # Booted something other than the staged target after it was
@@ -917,17 +1085,35 @@ class SystemUpdateOperations:
                     "targetVersion": txn.get("targetVersion"), "bootedVersion": running}))
         return json.dumps({"ok": True, "state": self._txn().get("state")})
 
-    def _keep_new_release(self, version):
+    def _keep_new_release(self, version, again=False):
         """First good boot of a new release: from now on the computer starts it.
         Runs in the new release, so it also completes an update that an earlier
-        release staged (0.3.0 left out this step)."""
+        release staged (0.3.0 left out this step). Whether it is saved; a failure
+        is logged once, not at each new try (AGAIN)."""
         try:
             import appmage_disk_protection
             appmage_disk_protection.remember_started_entry(f"appmageos_{version}.efi")
+            return True
         except Exception as error:  # noqa: BLE001 - this start is good either way
+            if again:
+                return False
             self.service.log.event("error", "system_update.keep_new_release",
                                    "The new release is not the normal start yet; the next start may be the previous one.",
                                    version=version, error=str(error)[:300])
+            return False
+
+    def _retry_new_release(self, version):
+        """Save the normal start that could not be saved after the update to VERSION. Only while VERSION runs: when
+        another one was started, that one's entry is not touched, and the note waits for the next start of VERSION."""
+        if time.monotonic() < self._start_entry_at or self._running_version() != version:
+            return
+        if self._keep_new_release(version, again=True):
+            self._set_txn(startEntryPending=None)
+            self.service.log.event("info", "system_update.kept_new_release",
+                                   "The new release is the normal start now.", version=version)
+            return
+        self._start_entry_at = time.monotonic() + self._start_entry_wait
+        self._start_entry_wait = min(self._start_entry_wait * 2, START_ENTRY_WAIT_MAX)
 
     def _refresh_secure_boot_keys(self):
         """First good boot of a new release: the ESP's Secure Boot enrollment files to the

@@ -46,15 +46,46 @@ test("the windows offered are those of the monitor the tool is on", () => {
 test("the frame around a recorded area is on the area's monitor, and on no other", () => {
   let on = "DP-1";
   const card = Object.assign(Object.create(CaptureCard.prototype), {
-    element: { innerHTML: "" }, setRegion() {}, readOverlayOutput: () => on, readViewportScale: () => ({ cssPerLogical: 1 }),
+    content: { innerHTML: "" }, setRegion() {}, readOverlayOutput: () => on, readViewportScale: () => ({ cssPerLogical: 1 }),
     readViewportGeometry: () => ({ insets: { left: 0, top: 48 } })
   });
   const frame = { region: { x: 1466, y: 98, width: 300, height: 200 }, origin: { x: 1366, y: 48 }, output: "DP-1" };
   card.showFrame(frame);
-  assert.match(card.element.innerHTML, /left:97px;inset-block-start:47px;inline-size:306px;block-size:206px/u);
+  assert.match(card.content.innerHTML, /left:97px;inset-block-start:47px;inline-size:306px;block-size:206px/u);
   on = "eDP-1";
   card.showFrame(frame);
-  assert.equal(card.element.innerHTML, "");
+  assert.equal(card.content.innerHTML, "");
+});
+
+test("a window on a monitor left of or above the main one is captured, without the part on no screen", async () => {
+  const taken = [];
+  const previous = { window: globalThis.window, screen: globalThis.screen };
+  globalThis.window = { innerWidth: 1366, innerHeight: 768, addEventListener() {}, removeEventListener() {}, dispatchEvent() {} };
+  try {
+    const tool = createScreenshotTool({ rpcClient: { call: async () => DESKS[1].displays } }, { readOverlayOutput: () => "DP-1" });
+    tool.triggerCapture = async (options) => { taken.push(options.region); return { success: true, filepath: "/x.png", bytes: 1, pixel: { width: 1, height: 1 } }; };
+    await tool.resolveGeometry();
+    tool.model.mode = "window";
+    tool.selectedWindow = tool.model.selectedWindow = { id: 7, x: -1930.4, y: -150, width: 810.4, height: 600 };
+    await tool.applicationContract.execute("screenshot.capture", tool.captureButtonInput(tool.model.getTarget()));
+    assert.deepEqual(taken, [{ x: -1920, y: -150, width: 800, height: 600, windowId: 7 }]);
+  } finally { Object.assign(globalThis, previous); }
+});
+
+test("the size label tells the saved picture's size in whole real pixels", async () => {
+  const previous = { window: globalThis.window, screen: globalThis.screen };
+  globalThis.window = { innerWidth: 1814, innerHeight: 1020, addEventListener() {}, removeEventListener() {} };
+  try {
+    const tool = createScreenshotTool({ rpcClient: { call: async () => [{ enabled: true, name: "eDP-1", position: "0,0", scale: 1.25, modes: mode(1920, 1080) }] } }, {
+      readViewportGeometry: () => ({ insets: { left: 0, right: 0, top: 0, bottom: 0 } }), readViewportScale: () => ({ cssPerLogical: 1814 / 1536 })
+    });
+    const label = { textContent: "" };
+    tool.box = { style: {}, querySelector: () => label };
+    await tool.resolveGeometry();
+    Object.assign(tool.selection, { x: 100, y: 100, width: 377.9453845284879, height: 283.45719292387366 });
+    tool.updateBoxPosition();
+    assert.equal(label.textContent, "400 × 300");
+  } finally { Object.assign(globalThis, previous); }
 });
 
 test("Screen is the monitor the tool is on, for a picture and for a recording", async () => {

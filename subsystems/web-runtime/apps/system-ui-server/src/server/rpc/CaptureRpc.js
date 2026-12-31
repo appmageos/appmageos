@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { resolveHomeFile, isCaptureFile, runTool, codeError, withCaptureDefaults, readCaptureSettings, nextCaptureFile, captureFolder } from "../helpers/capture-files.js";
 import { verifyPngFile } from "../helpers/screenshot-capture.js";
 import { readUserDirectories } from "../helpers/user-dirs.js";
+import { byThePersonsSwitch } from "../helpers/person-only-settings.js";
 import { moveToTrash } from "../helpers/trash.js";
 import { verifyMp4File } from "../helpers/screencast-session.js";
 
@@ -17,11 +18,13 @@ const settingsPatch = z.object({
   media: z.enum(["screenshot", "screencast"]).optional(),
   region: z.object({ x: z.number().int(), y: z.number().int(), width: z.number().int().min(1), height: z.number().int().min(1) }).nullable().optional(),
   delay: z.number().int().min(0).max(10).optional(),
-  showCursor: z.boolean().optional(),
+  showCursor: z.boolean().optional().describe("pointer in screenshots"),
+  recordCursor: z.boolean().optional().describe("pointer in recordings"),
   mic: z.boolean().optional(),
   desktopAudio: z.boolean().optional(),
   countdown: z.boolean().optional(),
   frame: z.boolean().optional(),
+  camera: z.literal(false).optional().describe("false: no camera picture in recordings"),
   saveDir: relDir.optional(),
   recordingDir: relDir.optional(),
   namePattern: z.string().min(1).max(120).optional(),
@@ -57,7 +60,7 @@ export default class CaptureRpc extends BaseRpc {
 
   @rpcMethod({ permission: "system-only",
     risk: "read", everyday: true,
-    description: "The screenshot and recording settings: last mode/media/region, timer (delay), pointer, microphone and desktop sound, countdown, recording frame, save folders and file name patterns ({date} {time} {app} {n}).",
+    description: "The screenshot and recording settings: last mode/media/region, timer (delay), pointer in screenshots (showCursor) and in recordings (recordCursor), microphone and desktop sound, countdown, recording frame, save folders and file name patterns ({date} {time} {app} {n}).",
     intents: ["screenshot settings", "where are screenshots saved", "screenshot timer", "screenshot file name"],
     schema: z.object({}).strict().optional()
   })
@@ -65,16 +68,26 @@ export default class CaptureRpc extends BaseRpc {
     return readCaptureSettings(this.appServer);
   }
 
-  @rpcMethod({ paths: { saveDir: "write", recordingDir: "write" }, permission: "system-only",
+  @rpcMethod({ paths: { saveDir: "write, own names", recordingDir: "write, own names" }, permission: "system-only",
     risk: "local-write", everyday: true, check: "CaptureRpc.getSettings",
     description: "Change screenshot and recording settings. Folders are inside your home folder (e.g. \"Pictures/Screenshots\"); name patterns use {date} {time} {app} {n}. Reads them back.",
-    intents: ["save screenshots to", "change the screenshot folder", "screenshot timer 5 seconds", "always show the pointer in screenshots", "record with microphone",
+    intents: ["save screenshots to", "change the screenshot folder", "screenshot timer 5 seconds", "always show the pointer in screenshots", "leave the pointer out of recordings", "record with microphone",
       // 2026-12-07 run 170113, g.today.shot.timer: set the frozen-app wait instead.
       "give me five seconds before each screenshot", "wait a few seconds before taking a screenshot", "screenshot delay", "countdown before screenshots"],
     example: { delay: 5, saveDir: "Pictures/Screenshots" },
     schema: settingsPatch
   })
-  async setSettings(patch) {
+  async setSettings(patch) { return this.save(patch); }
+
+  @rpcMethod({ permission: "system-only", agent: false,
+    risk: "local-write",
+    description: "Screenshot's own switch: the person's camera in their recordings, which one and in which corner.",
+    ownerApps: ["org.appmage.Screenshot"],
+    schema: z.object({ camera: z.boolean().optional(), cameraName: z.string().max(128).optional(), cameraCorner: z.enum(["bottom-right", "bottom-left", "top-right", "top-left"]).optional() }).strict()
+  })
+  async setCamera(patch) { return byThePersonsSwitch(() => this.save(patch)); }
+
+  async save(patch) {
     const config = await this.appServer.getService("OSConfigurationService");
     // a mode saved here is the person's (or their agent's) choice, kept over the default (withCaptureDefaults)
     const saved = await config.updateSettingsStrict(GROUP, (current) => ({ ...current, ...patch, ...(patch.mode ? { modeChosen: true } : {}) }));
@@ -97,7 +110,7 @@ export default class CaptureRpc extends BaseRpc {
   }
 
   @rpcMethod({ paths: { path: "read" }, permission: "system-only",
-    risk: "local-write",
+    risk: "local-write", loses: { asCopy: false },
     description: "Save an edited screenshot (PNG as base64): over the original, or as a new copy next to it. The PNG is checked before it replaces anything.",
     schema: z.object({
       path: z.string().min(2).max(4096),
@@ -110,15 +123,15 @@ export default class CaptureRpc extends BaseRpc {
       const file = await this.file(p);
       const target = asCopy ? await freeSibling(file, "edited", ".png") : file;
       const temp = `${target}.${randomUUID()}.tmp.png`;
-      await writeFile(temp, Buffer.from(pngBase64, "base64"), { mode: 0o600 });
       let verified;
       try {
-        verified = await verifyPngFile(temp);
+        await writeFile(temp, Buffer.from(pngBase64, "base64"), { mode: 0o600, flush: true });
+        verified = await verifyPngFile(temp).catch((error) => { throw codeError("NOT_A_PNG", `The edited image is not a valid PNG: ${error.message}`); });
+        await rename(temp, target);
       } catch (error) {
         await unlink(temp).catch(() => {});
-        throw codeError("NOT_A_PNG", `The edited image is not a valid PNG: ${error.message}`);
+        throw error;
       }
-      await rename(temp, target);
       return { success: true, filepath: target, bytes: verified.bytes, pixel: { width: verified.width, height: verified.height } };
     } catch (error) {
       return this.fail(error, "SAVE_FAILED");
@@ -152,17 +165,17 @@ export default class CaptureRpc extends BaseRpc {
 
   @rpcMethod({ paths: { path: "read" }, permission: "system-only", evidence: "result",
     risk: "local-write", everyday: true,
-    description: "Make a GIF or WebM from a screen recording (MP4), saved next to it. GIFs are for short clips: the first `maxSeconds` (default 30), 15 fps, at most 960 px wide.",
+    description: "Make a GIF or WebM from a screen recording (MP4), saved next to it. A WebM holds the whole recording unless `maxSeconds` is given. GIFs are for short clips: the first `maxSeconds` (default 30), 15 fps, at most 960 px wide.",
     intents: ["make a gif of the recording", "save the recording as gif", "convert recording to webm"],
     example: { path: "/home/me/Videos/Screencasts/Screencast.mp4", format: "gif" },
     schema: z.object({
       path: z.string().min(2).max(4096),
       format: z.enum(["gif", "webm"]),
-      maxSeconds: z.number().min(1).max(600).default(30),
+      maxSeconds: z.number().min(1).max(86400).optional(),
       width: z.number().int().min(160).max(3840).optional()
     }).strict()
   })
-  async convertRecording({ path: p, format, maxSeconds = 30, width }) {
+  async convertRecording({ path: p, format, maxSeconds = format === "gif" ? 30 : null, width }) {
     try {
       const file = await this.file(p);
       const out = await freeSibling(file, format === "gif" ? "clip" : "web", `.${format}`);
@@ -173,7 +186,8 @@ export default class CaptureRpc extends BaseRpc {
         args.push("-t", String(maxSeconds), "-an", "-vf", `fps=15,scale='min(${w},iw)':-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4`, "-loop", "0", temp);
       } else {
         if (width) args.push("-vf", `scale='min(${width},iw)':-2`);
-        args.push("-t", String(maxSeconds), "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "34", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1", "-c:a", "libopus", temp);
+        if (maxSeconds) args.push("-t", String(maxSeconds));
+        args.push("-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "34", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1", "-c:a", "libopus", temp);
       }
       try {
         await runTool("ffmpeg", args, { timeoutMs: 600000 });
@@ -191,7 +205,7 @@ export default class CaptureRpc extends BaseRpc {
   }
 
   @rpcMethod({ paths: { path: "read" }, permission: "system-only", evidence: "result",
-    risk: "destructive",
+    risk: "local-write", loses: { replace: true },
     description: "Trim a recording to the part between startSeconds and endSeconds (exact frames, re-encoded), saved as a new file next to it unless replace is true.",
     intents: ["trim the recording", "cut the first seconds of the video", "shorten the screencast"],
     example: { path: "/home/me/Videos/Screencasts/Screencast.mp4", startSeconds: 2, endSeconds: 20 },
@@ -215,7 +229,7 @@ export default class CaptureRpc extends BaseRpc {
         await runTool("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-ss", String(startSeconds), "-to", String(endSeconds), "-i", file, ...video, ...audio, temp], { timeoutMs: 600000 });
         const verified = ext === ".mp4" ? await verifyMp4File(temp) : { bytes: (await stat(temp)).size };
         await rename(temp, out);
-        return { success: true, filepath: out, bytes: verified.bytes, durationSeconds: Math.round((endSeconds - startSeconds) * 1000) / 1000 };
+        return { success: true, filepath: out, bytes: verified.bytes, durationSeconds: Math.round((verified.durationSeconds || endSeconds - startSeconds) * 1000) / 1000 };
       } catch (error) {
         await unlink(temp).catch(() => {});
         throw error;

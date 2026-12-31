@@ -168,6 +168,15 @@ _release_key_is_trusted() {  # <role> <pub.pem>
   return 1
 }
 
+# Is <file>.sig a signature of <file> by one of <role>'s trusted keys?
+release_signature_trusted() {  # <role> <file>
+  local k; [[ -s "$2.sig" ]] || return 1
+  for k in "$(release_trusted_keys_dir "$1")"/*.pem; do
+    [[ -f "$k" ]] && openssl dgst -sha384 -verify "$k" -signature "$2.sig" "$2" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
 # Sign <file> -> <file>.sig with <role>'s key. Fails, leaving no .sig,
 # unless the signature verifies with a trusted key of that role.
 release_sign() (  # <role> <file>   (subshell: its temp dir always goes)

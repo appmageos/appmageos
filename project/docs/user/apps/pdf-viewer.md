@@ -2,8 +2,8 @@
 title: PDF Viewer
 description: Document reader for PDF files with search and page navigation.
 guide: user
-version: 0.3.0
-last_updated: 2026-12-19
+version: 0.4.0
+last_updated: 2026-12-29
 maturity: planned
 ---
 
@@ -11,7 +11,7 @@ maturity: planned
 
 Document reader for PDF files with search and page navigation.
 
-> **Planned:** AppMageOS 0.3 can display PDF content through file previews/browser facilities, but the dedicated PDF Viewer described below is not currently shipped. This page records the intended experience.
+> **Planned:** AppMageOS opens PDFs in [Office](office/usage.md), where you can also highlight and write notes. The dedicated PDF Viewer described below is not part of 0.4. This page records the intended experience.
 
 
 

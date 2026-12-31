@@ -1,16 +1,19 @@
 import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk";
+import { EnteredFields } from "./EnteredFields.js";
+import { workInDialog } from "./DialogWork.js";
 
 
-const DEFAULT_CONTAINER_CATALOG = [
+export const DEFAULT_CONTAINER_CATALOG = [
   { id: "ubuntu", name: "Ubuntu", release: "24.04 LTS (Noble)", icon: "bi-ubuntu", desc: "Canonical enterprise LTS OS userspace", alias: "ubuntu/24.04", cpus: 2, ram: "2GiB", disk: "15GiB" },
   { id: "debian", name: "Debian", release: "12 (Bookworm)", icon: "bi-terminal", desc: "Stable upstream package baseline", alias: "debian/12", cpus: 2, ram: "1GiB", disk: "10GiB" },
   { id: "archlinux", name: "Arch Linux", release: "Rolling", icon: "bi-triangle", desc: "Bleeding edge Pacman distribution", alias: "archlinux", cpus: 2, ram: "1GiB", disk: "10GiB" },
   { id: "alpine", name: "Alpine Linux", release: "3.24 (musl)", icon: "bi-box", desc: "Lightweight OpenRC security rootfs", alias: "alpine/3.24", cpus: 1, ram: "512MiB", disk: "5GiB" },
-  { id: "fedora", name: "Fedora", release: "40 Cloud", icon: "bi-record-circle", desc: "Modern RPM systemd userspace", alias: "fedora/40", cpus: 2, ram: "1GiB", disk: "10GiB" },
+  { id: "fedora", name: "Fedora", release: "44", icon: "bi-record-circle", desc: "Modern RPM systemd userspace", alias: "fedora/44", cpus: 2, ram: "1GiB", disk: "10GiB" },
   { id: "rockylinux", name: "Rocky Linux", release: "9 (Enterprise)", icon: "bi-shield-check", desc: "100% RHEL-compatible production container", alias: "rockylinux/9", cpus: 2, ram: "2GiB", disk: "15GiB" },
+  { id: "almalinux", name: "AlmaLinux", release: "9 (Enterprise)", icon: "bi-shield-check", desc: "100% RHEL-compatible production container", alias: "almalinux/9", cpus: 2, ram: "2GiB", disk: "15GiB" },
   { id: "opensuse", name: "openSUSE", release: "Tumbleweed", icon: "bi-gem", desc: "Rolling openSUSE userspace with Zypper", alias: "opensuse/tumbleweed", cpus: 2, ram: "1GiB", disk: "10GiB" },
   { id: "kali", name: "Kali Linux", release: "Rolling", icon: "bi-bug", desc: "Security and penetration testing tools", alias: "kali", cpus: 2, ram: "2GiB", disk: "20GiB" },
-  { id: "gentoo", name: "Gentoo Linux", release: "Stage3", icon: "bi-cpu", desc: "Source-based compilation environment", alias: "gentoo", cpus: 2, ram: "2GiB", disk: "15GiB" }
+  { id: "gentoo", name: "Gentoo Linux", release: "Stage3", icon: "bi-cpu", desc: "Source-based compilation environment", alias: "gentoo/openrc", cpus: 2, ram: "2GiB", disk: "15GiB" }
 ];
 
 /**
@@ -23,6 +26,7 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
     super(config.appClient || config.app?.appClient, config);
     this.app = config.app;
     this.container = config.container || null;
+    this.entered = new EnteredFields();
     this.environments = config.environments || [];
     this.workloads = config.workloads || [];
 
@@ -31,7 +35,8 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
     this.activeTab = "distribution"; // "distribution" | "hardware" | "storage" | "features"
 
     this.catalogDistros = [...DEFAULT_CONTAINER_CATALOG];
-    const initialDistro = this.catalogDistros[0];
+    this.chosenImage = config.image?.names?.[0] || null;
+    const initialDistro = this.withChosenImage();
     this.selectedDistro = initialDistro.id;
     this.selectedRelease = initialDistro.release;
     this.selectedAlias = initialDistro.alias;
@@ -46,6 +51,14 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
     }
 
     this._fetchCatalog();
+  }
+
+  /** The distribution to start with: the image the dialog was opened for, also when no catalog entry stands for it. */
+  withChosenImage() {
+    if (!this.chosenImage) return this.catalogDistros[0];
+    let found = this.catalogDistros.find(item => item.alias === this.chosenImage);
+    if (!found) this.catalogDistros.unshift(found = { id: "chosen-image", name: this.chosenImage, release: "", icon: "bi-hdd-stack", desc: "On this computer", alias: this.chosenImage, cpus: 2, ram: "2GiB", disk: "20GiB" });
+    return found;
   }
 
   async _fetchCatalog() {
@@ -66,7 +79,8 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
             ram: item.hardware?.memory?.sizeString || "2GiB",
             disk: item.hardware?.disk?.sizeString || "15GiB"
           }));
-          this.render();
+          if (this.chosenImage && this.selectedAlias === this.chosenImage) this.selectedDistro = this.withChosenImage().id;
+          this.entered.redraw(this);
         }
       }
     } catch (err) {
@@ -75,7 +89,7 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
   }
 
   getDefaultName() {
-    return `sys-${this.selectedDistro}-${Math.random().toString(36).slice(2, 6)}`;
+    return `sys-${this.selectedDistro === "chosen-image" ? this.chosenImage.toLowerCase().replace(/[^a-z0-9]+/gu, "-") : this.selectedDistro}-${Math.random().toString(36).slice(2, 6)}`;
   }
 
   render() {
@@ -91,7 +105,7 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
             <i class="bi bi-hdd-stack" style="color:var(--machines-primary, var(--os-accent, #6366f1)); font-size:1.25rem;"></i>
             <span style="font-size:1.0625rem; font-weight:700;">${escapeHtml(this.t("New System Container"))}</span>
           </div>
-          <button type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="machines-mini-btn" data-action="close" style="width:26px; height:26px;">
             <i class="bi bi-x-lg" style="font-size:0.8125rem;"></i>
           </button>
         </div>
@@ -100,18 +114,18 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
         <div style="padding:14px 24px 0 24px; display:grid; grid-template-columns:1.2fr 1fr 1fr; gap:12px; flex-shrink:0;">
           <div class="machines-form-group">
             <label class="machines-form-label">${escapeHtml(this.t("Container Instance Name"))}</label>
-            <input type="text" class="machines-form-input" id="sys-container-name" value="${escapeHtml(this.getDefaultName())}" />
+            <input type="text" class="machines-form-input" id="sys-container-name" value="${escapeHtml(this.suggestedName ||= this.getDefaultName())}" />
           </div>
           <div class="machines-form-group">
             <label class="machines-form-label">${escapeHtml(this.t("Target Environment"))}</label>
             <select class="machines-form-select" id="sys-env-select">
-              ${this.environments.map(e => `<option value="${escapeHtml(e.id)}" ${e.id === this.targetEnvId ? "selected" : ""}>${escapeHtml(e.name)}</option>`).join("")}
+              ${this.environments.map(e => `<option value="${escapeHtml(e.id)}" ${e.id === this.targetEnvId ? "selected" : ""} data-i18n-skip>${escapeHtml(e.name)}</option>`).join("")}
             </select>
           </div>
           <div class="machines-form-group">
             <label class="machines-form-label">${escapeHtml(this.t("Workload Group"))}</label>
             <select class="machines-form-select" id="sys-workload-select">
-              ${filteredWorkloads.map(w => `<option value="${escapeHtml(w.id)}" ${w.id === this.targetWorkloadId ? "selected" : ""}>${escapeHtml(w.name)}</option>`).join("")}
+              ${filteredWorkloads.map(w => `<option value="${escapeHtml(w.id)}" ${w.id === this.targetWorkloadId ? "selected" : ""} data-i18n-skip>${escapeHtml(w.name)}</option>`).join("")}
               <option value="__new__" ${filteredWorkloads.length === 0 ? "selected" : ""} data-i18n="+ Create New Workload...">+ Create New Workload...</option>
             </select>
           </div>
@@ -120,40 +134,40 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
         <!-- Sub Tabs -->
         <div style="display:flex; border-bottom:1px solid var(--machines-border); padding:0 24px; margin-top:10px; gap:8px; flex-shrink:0;">
           <button type="button" class="tab-btn sys-tab-distro ${this.activeTab === "distribution" ? "active" : ""}" data-tab="distribution" style="padding:8px 14px; font-size:0.8125rem; font-weight:600; border:none; background:none; color:${this.activeTab === "distribution" ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"}; border-bottom:${this.activeTab === "distribution" ? "2px solid var(--machines-primary, var(--os-accent, #6366f1))" : "2px solid transparent"}; cursor:pointer;">
-            <i class="bi bi-layers me-1"></i> Distribution
+            <i class="bi bi-layers me-1"></i> ${escapeHtml(this.t("Distribution"))}
           </button>
           <button type="button" class="tab-btn sys-tab-hw ${this.activeTab === "hardware" ? "active" : ""}" data-tab="hardware" style="padding:8px 14px; font-size:0.8125rem; font-weight:600; border:none; background:none; color:${this.activeTab === "hardware" ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"}; border-bottom:${this.activeTab === "hardware" ? "2px solid var(--machines-primary, var(--os-accent, #6366f1))" : "2px solid transparent"}; cursor:pointer;">
-            <i class="bi bi-cpu me-1"></i> Compute & RAM
+            <i class="bi bi-cpu me-1"></i> ${escapeHtml(this.t("Compute & RAM"))}
           </button>
           <button type="button" class="tab-btn sys-tab-storage ${this.activeTab === "storage" ? "active" : ""}" data-tab="storage" style="padding:8px 14px; font-size:0.8125rem; font-weight:600; border:none; background:none; color:${this.activeTab === "storage" ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"}; border-bottom:${this.activeTab === "storage" ? "2px solid var(--machines-primary, var(--os-accent, #6366f1))" : "2px solid transparent"}; cursor:pointer;">
-            <i class="bi bi-hdd me-1"></i> Rootfs Disk
+            <i class="bi bi-hdd me-1"></i> ${escapeHtml(this.t("Rootfs Disk"))}
           </button>
           <button type="button" class="tab-btn sys-tab-feat ${this.activeTab === "features" ? "active" : ""}" data-tab="features" style="padding:8px 14px; font-size:0.8125rem; font-weight:600; border:none; background:none; color:${this.activeTab === "features" ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"}; border-bottom:${this.activeTab === "features" ? "2px solid var(--machines-primary, var(--os-accent, #6366f1))" : "2px solid transparent"}; cursor:pointer;">
-            <i class="bi bi-shield-check me-1"></i> Security & Nesting
+            <i class="bi bi-shield-check me-1"></i> ${escapeHtml(this.t("Security & Nesting"))}
           </button>
         </div>
 
         <!-- Body -->
-        <div class="machines-modal-body" style="padding:18px 24px; flex: 1 1 0; min-height: 0; overflow-y:auto;">
+        <div class="machines-modal-body" data-scroll="body" style="padding:18px 24px; flex: 1 1 0; min-height: 0; overflow-y:auto;">
           ${this.activeTab === "distribution" ? `
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
               <label class="machines-form-label" style="margin:0; font-size:0.8125rem;" data-i18n="Select Base Linux OS Distribution">Select Base Linux OS Distribution</label>
               <span style="font-size:0.75rem; color:var(--machines-muted);">
-                <i class="bi bi-lightning-charge text-warning me-1"></i>Instant CoW Clones (Zero Disk Duplication)
+                <i class="bi bi-lightning-charge text-warning me-1"></i>${escapeHtml(this.t("Instant CoW Clones (Zero Disk Duplication)"))}
               </span>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; max-height:340px; overflow-y:auto; padding-inline-end:4px;">
+            <div data-scroll="catalog" style="display:grid; grid-template-columns:1fr 1fr; gap:10px; max-height:340px; overflow-y:auto; padding-inline-end:4px;">
               ${this.catalogDistros.map(d => `
                 <div class="distro-card ${this.selectedDistro === d.id ? "selected" : ""}" data-distro="${escapeHtml(d.id)}" data-release="${escapeHtml(d.release)}" data-alias="${escapeHtml(d.alias)}" style="display:flex; align-items:center; justify-content:space-between; padding:10px 14px; border-radius:var(--os-radius-sm); border:1px solid ${this.selectedDistro === d.id ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-border)"}; background:${this.selectedDistro === d.id ? "var(--machines-accent-surface, rgba(99,102,241,0.08))" : "var(--os-surface-1)"}; cursor:pointer; transition:border-color var(--os-motion-duration-fast) var(--os-motion-easing-standard);">
                   <div style="display:flex; align-items:center; gap:10px;">
                     <i class="bi ${escapeHtml(d.icon)}" style="font-size:1.375rem; color:${this.selectedDistro === d.id ? "var(--machines-primary, var(--os-accent, #6366f1))" : "var(--machines-muted)"};"></i>
                     <div>
-                      <div style="font-size:0.875rem; font-weight:600; color:var(--os-text-primary);">${escapeHtml(d.name)}</div>
-                      <div style="font-size:0.75rem; color:var(--machines-muted);">${escapeHtml(d.desc)}</div>
+                      <div style="font-size:0.875rem; font-weight:600; color:var(--os-text-primary);" data-i18n-skip>${escapeHtml(d.name)}</div>
+                      <div style="font-size:0.75rem; color:var(--machines-muted);">${escapeHtml(this.t(d.desc))}</div>
                     </div>
                   </div>
                   <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
-                    <span style="font-size:0.625rem; color:var(--machines-muted);"><i class="bi bi-people me-1"></i>Shared Base</span>
+                    <span style="font-size:0.625rem; color:var(--machines-muted);"><i class="bi bi-people me-1"></i>${escapeHtml(this.t("Shared Base"))}</span>
                     <span style="font-size:0.6875rem; background:var(--os-surface-2); padding:2px 8px; border-radius:var(--os-radius-pill); color:var(--machines-muted);">${escapeHtml(d.release)}</span>
                   </div>
                 </div>
@@ -192,7 +206,7 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
                 <option value="100GiB" ${this.selectedDisk === "100GiB" ? "selected" : ""} data-i18n="100 GiB">100 GiB</option>
               </select>
               <div style="font-size:0.6875rem; color:var(--machines-primary, var(--os-accent, #6366f1)); background:var(--machines-accent-surface, rgba(99,102,241,0.08)); padding:8px 10px; border-radius:var(--os-radius-sm); border:1px solid var(--machines-accent-border, rgba(99,102,241,0.2)); margin-top:8px;">
-                <i class="bi bi-info-circle me-1"></i> <strong data-i18n="Thin Provisioning (Btrfs CoW):">Thin Provisioning (Btrfs CoW):</strong> Rootfs disk limit is a maximum quota. System containers boot instantly from the shared base image with 0 MB initial host disk overhead; only delta writes consume physical storage.
+                <i class="bi bi-info-circle me-1"></i> <span data-i18n="This is the most the container may use. It takes only the space it really fills.">This is the most the container may use. It takes only the space it really fills.</span>
               </div>
             </div>
           ` : `
@@ -230,14 +244,14 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
       this.targetEnvId = e.target.value;
       const envWls = this.workloads.filter(w => w.environmentId === this.targetEnvId);
       this.targetWorkloadId = envWls[0]?.id || "";
-      this.render();
+      this.entered.redraw(this, { forget: ["sys-workload-select"] });
     });
 
     // Tab buttons
     this.container.querySelectorAll(".tab-btn").forEach(btn => {
       btn.addEventListener("click", () => {
         this.activeTab = btn.dataset.tab;
-        this.render();
+        this.entered.redraw(this, { sameTab: false });
       });
     });
 
@@ -256,8 +270,11 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
         }
 
         const nameInput = this.container.querySelector("#sys-container-name");
-        if (nameInput) nameInput.value = this.getDefaultName();
-        this.render();
+        const suggested = this.suggestedName;
+        this.suggestedName = this.getDefaultName();
+        if (nameInput?.value === suggested) nameInput.value = this.suggestedName;
+        // The sizes come from the distribution just chosen; everything typed stays.
+        this.entered.redraw(this, { forget: ["sys-cpus", "sys-ram", "sys-disk"] });
       });
     });
 
@@ -283,14 +300,12 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
       let wlId = this.container.querySelector("#sys-workload-select")?.value;
 
       if (!envId) {
-        await (window.AppMageDialog?.alert?.("Please ensure an Environment is selected", { title: "Missing Required Field" }) ?? this.host?.alertDialog?.("Please ensure an Environment is selected", { title: "Missing Required Field" }));
+        await (window.AppMageDialog?.alert?.(this.t("Please ensure an Environment is selected"), { title: this.t("Missing Required Field") }));
         return;
       }
 
-      submitBtn.disabled = true;
-      submitBtn.innerHTML = `<span class="spinner-border spinner-border-sm" style="width:12px; height:12px; border-width:2px; margin-inline-end:6px;"></span> Dispatching Creation...`;
 
-      try {
+      await workInDialog(this, submitBtn, this.t("Creating..."), async () => {
         // No workload chosen: the create command makes "<name>-stack" and removes it again if creation fails.
         if (wlId === "__new__") wlId = undefined;
 
@@ -316,11 +331,7 @@ export class MachinesCreateSystemContainerDialog extends DesktopComponentBase {
           },
           asyncProvisioning: true
         });
-        this.close();
-      } catch (err) {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = `<i class="bi bi-exclamation-circle me-1"></i> ${escapeHtml(err.message || "Create Failed")}`;
-      }
+      });
     });
   }
 

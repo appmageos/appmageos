@@ -3,7 +3,7 @@ title: Persistent Storage, Backup, Sync & Endpoint Security Foundation
 description: Why filesystem topology is fixed at build/install time and how storage accounts, Cloud Drives, General Sync, User Home Sync, backup and security build on it.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -108,7 +108,7 @@ errors at boot.)
 | Path | Btrfs treatment | Why |
 |---|---|---|
 | `/var/cache` (all of it) | own subvolume, **NOCOW**, persistent on every persistent install; capped tmpfs only in the live session | caches must survive a reboot: see "Cache tier" below. It was a tmpfs on every install mode in 0.2 |
-| `/var/tmp` | tmpfs, every install mode | same, disposable scratch |
+| `/var/tmp` | internal disk: own subvolume, new and empty at every start; USB, SD card and live session: 256 MB tmpfs | see "Temporary files" below |
 | `/var/lib/appmage/app-content` | own subvolume, mode `0700`, root-owned, CoW | [Device content](shared-application-storage.md) has an independent backup boundary. Verified public payloads may be fetched again. Preserve durable retention pins or reconcile them before cleanup. Exclude this directory from personal sync. |
 | `/var/lib/appmage/cache/mesa/$UID` | own subvolume, mode `1777`, NOCOW | shader cache: persistent (avoid recompiling every boot) but high-frequency small writes; `1777` because Mesa itself creates the `$UID` subdirectory as an unprivileged user |
 | `/var/lib/appmage/containers/volumes-nocow` | own subvolume, NOCOW | explicit opt-in pool for database-style container volumes; nothing routes here automatically |
@@ -124,6 +124,12 @@ errors at boot.)
 | `/var/log/journal` | NOCOW, set by systemd's own `/usr/lib/tmpfiles.d/journal-nocow.conf` | verified on `manual` 2026-12-17 (`lsattr`: `C` on the directory and machine folder) |
 | `/home`, `/var/lib/appmage` (root), `/log`, `/cache` (top-level), `/lib/extensions` | own subvolume, COW | the baseline five — created by `ensure_var_subvolumes()` same as everything else, see above |
 | `/var/lib/pacman`, `/var/lib/incus` | unchanged, COW | see gaps below — not touched by this pass |
+| `/var/lib/incus` itself | mode `0711`, as Incus sets it | The first connection to `unix.socket` in it starts Incus, so everybody must be able to pass through before Incus ever ran. `tmpfiles.d/appmage-incus.conf` sets it at every boot. |
+| `/var/lib/appmage/provisioning` | mode `0755`; private files in it are `0600` | Sessions and the login screen read `installed.json`, `firstboot-status.json` and `plan-failed.json`. |
+
+The installer runs with `UMask=0077`, so it sets the mode of every folder it makes here itself (`VAR_FOLDER_MODES`), and
+a folder that becomes a subvolume keeps its owner and mode. `tests/test_installer_storage_layout.py` compares the modes
+with `tmpfiles.d`; `scripts/check-shared-modes.py` refuses a folder without a stated mode in the installer.
 
 **Deliberately not touched by this pass** (a follow-up is planned): `/var/lib/pacman` and `/var/lib/incus` are created by their
 owning packages, not this repo's tmpfiles.d — promoting them to dedicated
@@ -239,6 +245,20 @@ account's caches per app and every other account's total, largest first.
   apps, and reports the bytes really freed. Until 2026-12-17 it removed
   `~/.cache/appmage` (no longer the cache tier) and every file in the shared
   `/var/tmp`, and reported at least 240 MB whatever happened.
+
+**Temporary files.** Nothing in `/var/tmp` survives a restart, on any mode. It was made a 256 MB tmpfs for sticks, where
+one long write holds up every other program, and later for every mode, because nothing of ours used it. Programs do:
+Podman unpacks each image layer there, so a pull, build or commit with a larger layer failed with hundreds of GB free.
+`appmage-portable-write-policy.sh` decides at every start:
+
+- **Internal disk (also a hard disk):** a folder on the disk with `nosuid,nodev`. It is removed and made again before
+  anything uses it, so what a program left behind is gone, as it was with memory, subvolumes that somebody made in it too. It takes no memory.
+  It is outside a person's home: its files don't count toward the home's limit, and they are encrypted only when the
+  disk is.
+- **USB, SD card, portable drive, live session:** the 256 MB of memory stay, to spare the drive. For one large image set
+  `TMPDIR` to a folder on the drive; Boxes do that themselves.
+- `image_copy_tmp_dir = "storage"` in `containers.conf` is not used: Podman doesn't make that folder, and every pull into
+  a new container store fails until somebody does.
 
 **No_COW repair.** +C applies to files created after it is set, and a file
 inherits the flag of the directory it is created in. On the promotion paths
@@ -501,9 +521,15 @@ Riding on the same "decide once, seal it" principle:
   chain/set replacement, never `nft flush ruleset` (Podman/Incus/Waydroid
   own their own Netfilter state). `iptables` (nft-backend) and
   `ipset` ship for compatibility only — no new policy built on them.
-- **Malware**: ClamAV at ingress points (downloads, removable media, App
-  Center, Sync inbound) — not continuous/on-access scanning of the
-  immutable OS or the whole home directory by default.
+- **Malware**: ClamAV, on demand and for a backup's restored files — not
+  continuous/on-access scanning of the immutable OS or the whole home
+  directory.
+  Every scan answers through `system-ui-server/src/server/helpers/scan-result.js`:
+  what was checked, what was not (reason and count) and the sentences for it.
+  "No threats detected!" stands only when files were checked and none was left
+  out. Settings, the task's notice, the Assistant and os-cfg show those
+  sentences; any further scanner uses them too and writes none
+  of its own.
 
 ## Backup and sync (runtime state, not topology)
 
@@ -538,7 +564,7 @@ Zero topology-mutating calls during normal
 boot; the exact two-laptop cache-burst workload reproduced and confirmed
 fixed; SELinux enforcement boundary confirmed from unauthorized and
 authorized paths; firewall verified simultaneously against every subsystem's
-networking; EICAR-based malware ingress test.
+networking; EICAR-based malware test of a scan on request and of restored files.
 
 ## Related
 

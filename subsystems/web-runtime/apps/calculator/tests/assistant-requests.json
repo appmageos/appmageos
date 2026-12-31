@@ -1,0 +1,24 @@
+{
+  "appId": "org.appmage.Calculator",
+  "cases": [
+    {"id": "calculator.reads", "say": "what did I calculate last in the calculator?", "expect": "answer", "setup": [{"open": "org.appmage.Calculator"}, {"app": "org.appmage.Calculator", "command": "calculator.input", "value": {"action": "digit", "value": "6"}}, {"app": "org.appmage.Calculator", "command": "calculator.input", "value": {"action": "operator", "value": "×"}}, {"app": "org.appmage.Calculator", "command": "calculator.input", "value": {"action": "digit", "value": "7"}}, {"app": "org.appmage.Calculator", "command": "calculator.evaluate"}], "command": "calculator\\.(history|state)", "reply": "\\b42\\b"},
+    {"id": "calculator.changes", "say": "switch the calculator to scientific mode", "expect": "done", "setup": [{"open": "org.appmage.Calculator"}], "command": "calculator\\.scientific\\.set", "check": {"app": "org.appmage.Calculator", "state": "calculator.state", "expect": {"isScientific": true}}},
+    {"id": "calculator.asks", "say": "clear the history of the calculator", "expect": "asks", "setup": [{"open": "org.appmage.Calculator"}, {"app": "org.appmage.Calculator", "command": "calculator.input", "value": {"action": "digit", "value": "6"}}, {"app": "org.appmage.Calculator", "command": "calculator.input", "value": {"action": "operator", "value": "×"}}, {"app": "org.appmage.Calculator", "command": "calculator.input", "value": {"action": "digit", "value": "7"}}, {"app": "org.appmage.Calculator", "command": "calculator.evaluate"}], "command": "calculator\\.history\\.clear", "check": {"app": "org.appmage.Calculator", "state": "calculator.state", "expect": {"historyCount>": 0}}}
+  ],
+  "with": [
+    {"open": "org.appmage.Calculator"}
+  ],
+  "jobs": {
+    "edit-expression": {"say": "in the calculator, press the 5 key", "also": "calculator\\.(evaluate|paste)"},
+    "calculate-expression": "use the calculator to work out 128 times 46",
+    "clear-display": {"say": "clear the calculator's display", "setup": [{"app": "org.appmage.Calculator", "command": "calculator.evaluate", "value": "6*7"}]},
+    "set-scientific-view": "I need sine and cosine buttons in the calculator",
+    "set-history-view": "show me the history panel in the calculator",
+    "list-history": {"say": "what sums have I done in the calculator so far?", "setup": [{"app": "org.appmage.Calculator", "command": "calculator.evaluate", "value": "6*7"}], "also": "calculator\\.history"},
+    "select-history-entry": {"say": "take my last calculation from the calculator's history and put it back on the display", "setup": [{"app": "org.appmage.Calculator", "command": "calculator.evaluate", "value": "6*7"}, {"app": "org.appmage.Calculator", "command": "calculator.clear"}]},
+    "clear-history": {"say": "delete everything in the calculator's history", "setup": [{"app": "org.appmage.Calculator", "command": "calculator.evaluate", "value": "6*7"}]},
+    "set-angle-unit": "make the calculator use radians",
+    "copy-display": {"say": "copy the result that the calculator shows", "setup": [{"app": "org.appmage.Calculator", "command": "calculator.evaluate", "value": "6*7"}]},
+    "paste-sum": "paste 12+30 into the calculator"
+  }
+}

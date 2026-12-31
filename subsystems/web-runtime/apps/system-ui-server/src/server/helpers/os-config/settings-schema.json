@@ -231,6 +231,7 @@
           },
           "intents": [
             "switch the system language to tamil",
+            "change the language",
             "change the system language",
             "change the language of the desktop",
             "interface language",
@@ -271,15 +272,6 @@
         "category": "desktop"
       },
       "settings": {
-        "openInTabs": {
-          "label": "Open apps as tabs in one window",
-          "type": "boolean",
-          "intents": [
-            "open apps in tabs",
-            "stop opening apps in tabs",
-            "separate windows for apps"
-          ]
-        },
         "miniPosition": {
           "label": "Where mini windows sit",
           "type": "enum",
@@ -463,8 +455,43 @@
         }
       },
       "internal": {
+        "openInTabs": "older field, not used",
         "assistantPosition": "the Assistant's own placement: changed by the person in Settings",
         "browserProcess": "\"own\" (default since 0.3) runs Browser windows in their own process (appmage-browser.service), \"shell\" in the desktop shell; a developer switch (OSConfigurationRpc.setSettings), read at each Browser launch"
+      }
+    },
+    "workspaces": {
+      "sync": false,
+      "settings": {
+        "monitors": {
+          "label": "Workspaces with several displays: all switch together, only the main display switches (what is on the others stays), or each display on its own",
+          "type": "enum",
+          "values": [
+            "together",
+            "main",
+            "each"
+          ],
+          "valueLabels": {
+            "together": "all displays,all monitors,together",
+            "main": "only the main display,only the main monitor,main",
+            "each": "each display,each monitor,separately,independent"
+          },
+          "intents": [
+            "switch workspaces on all monitors together",
+            "switch workspaces only on the main monitor",
+            "keep my second screen the same when I switch workspaces",
+            "separate workspaces for each monitor"
+          ]
+        }
+      },
+      "internal": {
+        "mode": "static or dynamic: Settings > Workspaces",
+        "columns": "how many workspaces: DesktopWindowRpc.configureWorkspaceGrid sets and saves it",
+        "rows": "see columns",
+        "wrap": "Settings > Workspaces",
+        "localizeDesktop": "Settings > Workspaces",
+        "localizePanels": "Settings > Workspaces",
+        "names": "the workspaces' names: Settings > Workspaces"
       }
     },
     "file-index": {
@@ -527,6 +554,19 @@
             "stop grouping notifications",
             "show notifications in one list",
             "ungroup notifications"
+          ]
+        },
+        "wideScreens": {
+          "label": "Where notifications pop up on an ultrawide monitor: at its edge, or near the middle",
+          "type": "enum",
+          "values": [
+            "edge",
+            "middle"
+          ],
+          "intents": [
+            "show notifications in the middle of my wide monitor",
+            "move notifications closer to the middle",
+            "show notifications at the edge of the screen"
           ]
         },
         "aiSummaries": {
@@ -609,6 +649,7 @@
             "stop zooming the screen",
             "i can't see the screen well",
             "zoom in",
+            "it is too small, zoom in so i can read it",
             "it is too small for me to read"
           ]
         },
@@ -837,6 +878,7 @@
         "lockAfterScreenOff": {
           "label": "Lock the screen when it turns off (and before suspend)",
           "type": "boolean",
+          "live": "power",
           "intents": [
             "lock when the screen turns off",
             "automatic screen lock",
@@ -873,6 +915,7 @@
         "lidOnBattery": {
           "label": "When the lid is closed on battery",
           "type": "enum",
+          "live": "power",
           "values": [
             "suspend",
             "lock",
@@ -892,6 +935,7 @@
         "lidOnAc": {
           "label": "When the lid is closed when plugged in",
           "type": "enum",
+          "live": "power",
           "values": [
             "suspend",
             "lock",
@@ -961,6 +1005,14 @@
         }
       },
       "internal": {}
+    },
+    "app-updates": {
+      "sync": false,
+      "settings": {},
+      "internal": {
+        "automatic": "the switch for all apps: AppCenterRpc.setAutomaticUpdates, or App Center's Library",
+        "manual": "apps that are not updated by themselves: AppCenterRpc.setAutomaticUpdates with provider and appId, or an app's details in App Center"
+      }
     }
   }
 }

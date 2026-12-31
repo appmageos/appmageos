@@ -139,7 +139,7 @@ export default class CameraPrivacy {
         users = mergeCameraUsers(holders, pipewireHolds ? cameraUsersFromPwDump(await this.pipewireGraph()) : []);
       }
       // A phone camera feeding this machine shows as in use even with no /dev/video* here.
-      users = [...this.remote.map(() => ({ app: "Phone camera (MageLink)", pid: null, via: "magelink" })), ...users];
+      users = [...this.remote.map(() => ({ app: "Phone camera (AppMage Link)", pid: null, via: "magelink" })), ...users];
     } finally {
       this._busy = false;
       this.schedule(next);

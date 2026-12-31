@@ -68,7 +68,7 @@ class PortableDrive(FakeTarget):
             return subprocess.CompletedProcess(args, 0, "", "")
         if args[:2] == ["sync", "-f"]:
             return subprocess.CompletedProcess(args, 0, "", "")
-        if args[0] == INSTALLER.MARK_INSTALLED or args[:2] == ["systemctl", "disable"]:
+        if args[0] == INSTALLER.MARK_INSTALLED or (args[0] == "systemctl" and "disable" in args[1:3]):
             self.calls.append((args, kwargs.get("input"), kwargs.get("env")))
             return subprocess.CompletedProcess(args, 0, "", "")
         if args[0] == USERCTL and self.userctl_rc is not None:

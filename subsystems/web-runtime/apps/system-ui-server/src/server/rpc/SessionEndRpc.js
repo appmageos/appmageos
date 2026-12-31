@@ -9,6 +9,7 @@ const activity = {
   label: z.string().min(1).max(160),
   kind: z.enum(["resumes", "interrupts", "unsaved"]),
   policy: z.enum(["resume", "save", "lost"]).optional(),
+  review: z.boolean().optional(),
   etaMs: z.number().int().min(0).max(7 * 24 * 3600 * 1000).optional(),
   ttlMs: z.number().int().min(1000).max(24 * 3600 * 1000).optional(),
 };
@@ -38,7 +39,7 @@ export default class SessionEndRpc extends BaseRpc {
   _inJob() { return Boolean(this.appServer.jobGrants?.current?.()); }
 
   @rpcMethod({ permission: "system-only", agent: false, risk: "local-write",
-    description: "An app registers busy work the person should hear about before a logout, restart or shutdown: kind resumes (pauses and resumes), interrupts (cut off) or unsaved; policy resume, save or lost. Bound to this connection (released when it closes); ttlMs makes it a lease renewed by update. Re-registering the same id replaces it.",
+    description: "An app registers busy work the person should hear about before a logout, restart or shutdown: kind resumes (pauses and resumes), interrupts (cut off) or unsaved; policy resume, save or lost. Bound to this connection (released when it closes); ttlMs makes it a lease renewed by update; review: true (unsaved only) means this window saves its work when `session-end:review` names the activity. Re-registering the same id replaces it.",
     schema: z.object(activity).strict(),
   })
   async register(params, context) {
@@ -64,14 +65,23 @@ export default class SessionEndRpc extends BaseRpc {
     return { released: (await this._service()).release(id, { outcome, owner: this._owner() }) };
   }
 
+  @rpcMethod({ permission: "own-data", agent: false, risk: "local-write",
+    description: "An installed app's window says what is unsaved in it, so a logout, restart, shutdown or update names it to the person first; without a label nothing is unsaved any more. The app shell of the SDK calls it. Held for ten minutes, renewed by calling again.",
+    example: { appId: "local.me.Notes", windowId: "b1f0", label: "Shopping list" },
+    schema: z.object({ appId: activity.app.unwrap(), windowId: z.string().min(1).max(30).regex(/^[A-Za-z0-9-]+$/u), label: activity.label.nullable().optional() }).strict(),
+  })
+  async appUnsaved({ appId, windowId, label }) {
+    return (await this._service()).appUnsaved({ appId, windowId, label });
+  }
+
   @rpcMethod({ permission: "system-only", risk: "read",
-    description: "What is still busy and would be paused, cut off or lost by a logout, restart or shutdown, grouped by app, and any scheduled one (\"restart when these finish\") with what it still waits for.",
+    description: "What is still busy, unsaved or running in a terminal and would be paused, cut off or lost by a logout, restart or shutdown, grouped by app, and any scheduled one (\"restart when these finish\") with what it still waits for.",
     intents: ["what is still running", "is anything still busy", "can I restart now", "what would I lose if I shut down", "is a restart scheduled"],
     schema: z.object({}).strict().optional(),
   })
   async list() {
     const service = await this._service();
-    return { groups: service.registry.groups(), schedule: service.getSchedule() };
+    return { groups: await service.busyGroups(), schedule: service.getSchedule() };
   }
 
   @rpcMethod({ permission: "system-only", risk: "local-write", check: "SessionEndRpc.list",
@@ -102,12 +112,22 @@ export default class SessionEndRpc extends BaseRpc {
     schema: z.object({ requestId: z.string().min(1).max(80) }).strict(),
   })
   async claim({ requestId }) {
-    return (await this._service()).claim(requestId, this._owner() || "local");
+    const service = await this._service();
+    return service.claim(requestId, this._bindOwner(service) || "local");
   }
 
   @rpcMethod({ permission: "system-only", agent: false, risk: "local-write",
-    description: "The person's answer in the session-end dialog: cancel, now (do it anyway) or when-done (with an optional deadline).",
-    schema: z.object({ requestId: z.string().min(1).max(80), decision: z.enum(["cancel", "now", "when-done"]), ...deadline }).strict(),
+    description: "A window's answer to session-end:review, the person's choice to save before the end: asking (it is saving), leaving (the person's answer in the window closes it now), settled (all of it is saved), declined (the person cancelled there; nothing may end) or cancelled (it is not saved for another reason; nothing may end, and the person is told why).",
+    schema: z.object({ requestId: z.string().min(1).max(80), activityId: activity.id.unwrap(), phase: z.enum(["asking", "leaving", "settled", "declined", "cancelled"]) }).strict(),
+  })
+  async reviewed({ requestId, activityId, phase }) {
+    if (this._inJob()) throw Object.assign(new Error("Only the person answers this, in the window with the unsaved work."), { code: "FORBIDDEN" });
+    return (await this._service()).reviewed(requestId, activityId, phase, { owner: this._owner() });
+  }
+
+  @rpcMethod({ permission: "system-only", agent: false, risk: "local-write",
+    description: "The person's answer in the session-end dialog: cancel, save (every window saves, then it is done), now (do it anyway) or when-done (with an optional deadline).",
+    schema: z.object({ requestId: z.string().min(1).max(80), decision: z.enum(["cancel", "save", "now", "when-done"]), ...deadline }).strict(),
   })
   async decide({ requestId, decision, deadlineMinutes, deadlineAt }) {
     // The dialog is the person's: a job (an Assistant turn, sub-agent or workflow) never answers it.

@@ -6,8 +6,14 @@
  *  - Rendering suspension & resumption governance via IntersectionObserver (0% CPU on inactive tab)
  *  - Multi-space coordinate normalization (CSS devicePixelRatio -> physical Wayland coordinates)
  *  - Wayland keyboard focus routing on interactive slot click
+ *  - Something of the page over the slot (a menu, a dialog): the picture is hidden meanwhile
  *  - Deterministic lifecycle teardown
  */
+
+/** Distance of the points at which the page is asked what lies over the slot, and the shortest time between two looks. */
+const COVER_STEP_PX = 48, COVER_LOOK_MS = 60;
+/** The window's own resize handles lie over the rim of every page; they cover nothing. */
+const COVER_RIM_PX = 12;
 
 export class SurfaceHostController {
   constructor(appClient, options = {}) {
@@ -18,6 +24,7 @@ export class SurfaceHostController {
     this.intersectionObserver = null;
     this.isAttached = false;
     this.isVisible = true;
+    this.isCovered = false;
     this.currentRect = null;
     this.rafPending = false;
     this.onStateChange = options.onStateChange || null;
@@ -52,7 +59,7 @@ export class SurfaceHostController {
         const visible = entry.isIntersecting && entry.intersectionRatio > 0;
         if (visible !== this.isVisible) {
           this.isVisible = visible;
-          this.syncVisibility(visible);
+          this.syncVisibility(this.shown);
         }
       }
     }, { threshold: [0, 0.01] });
@@ -64,8 +71,42 @@ export class SurfaceHostController {
     this.resizeObserver.observe(this.slotElement);
     this.hostGeometryUnsubscribe = window.AppMageWindow?.onGeometryChange?.(handleResize) || null;
 
+    // 3. The picture lies over the page: a menu or a dialog that opens over the slot would be neither seen nor clicked.
+    this.coverObserver = new MutationObserver(() => this.scheduleCoverLook());
+    this.coverObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden", "open"] });
+
     this.isAttached = true;
     this.scheduleGeometrySync();
+  }
+
+  /** Whether the picture shows: its tab is in front and nothing of the page lies over it. */
+  get shown() {
+    return this.isVisible && !this.isCovered;
+  }
+
+  scheduleCoverLook() {
+    this.coverTimer ||= setTimeout(() => {
+      this.coverTimer = null;
+      if (!this.slotElement) return;
+      const covered = this.somethingOver();
+      if (covered === this.isCovered) return;
+      const was = this.shown;
+      this.isCovered = covered;
+      if (this.shown !== was) this.syncVisibility(this.shown);
+    }, COVER_LOOK_MS);
+  }
+
+  /** Asks the page at points over the whole slot; what takes no mouse (a tooltip, a hidden bar) doesn't count. */
+  somethingOver() {
+    const { left, top, right, bottom } = this.slotElement.getBoundingClientRect();
+    if (right - left < 1 || bottom - top < 1) return false;
+    for (let y = top + COVER_RIM_PX; y < bottom - COVER_RIM_PX; y += COVER_STEP_PX) {
+      for (let x = left + COVER_RIM_PX; x < right - COVER_RIM_PX; x += COVER_STEP_PX) {
+        const there = document.elementFromPoint(x, y);
+        if (there && there !== this.slotElement && !this.slotElement.contains(there) && !there.contains(this.slotElement)) return true;
+      }
+    }
+    return false;
   }
 
   setSlotId(slotId) {
@@ -120,7 +161,7 @@ export class SurfaceHostController {
         y: geom.y,
         width: geom.width,
         height: geom.height,
-        visible: this.isVisible,
+        visible: this.shown,
         resizeWithHostX: this.resizeWithHostX,
         resizeWithHostY: this.resizeWithHostY
       });
@@ -165,6 +206,10 @@ export class SurfaceHostController {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
     }
+    this.coverObserver?.disconnect();
+    this.coverObserver = null;
+    clearTimeout(this.coverTimer);
+    this.coverTimer = null;
     this.hostGeometryUnsubscribe?.();
     this.hostGeometryUnsubscribe = null;
     if (this.intersectionObserver) {

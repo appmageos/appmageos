@@ -51,6 +51,7 @@ async function targetUser(wanted) {
 
 const files = {
   exists,
+  readText: (p) => readFile(p, "utf8"),
   async mkdir(p, { mode, uid, gid = uid }) {
     await mkdir(p, { recursive: true, mode });
     await chown(p, uid, gid);
@@ -74,6 +75,8 @@ const provisioning = new MachineProvisioning({
   fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30_000) }),
   users: { target: targetUser },
   files,
+  // systemd writes it at its start, in a container only: there the account is locked (appmage-container-init).
+  passwordless: () => exists("/run/systemd/container"),
   log,
 });
 

@@ -1,4 +1,32 @@
+import { PersonError } from "../OperationError.js";
 import { escapeHtml } from "@appmage/app-sdk";
+import { mediaReason, mediaStateText } from "@appmage/app-sdk/tasks";
+
+// Work on a drive runs on after the page has answered: "done" is said only when the job has ended (onTaskProgress).
+const JOBS = Object.freeze({
+  format: { running: "Formatting the drive…", done: "The drive is formatted.", failed: "The drive was not formatted" },
+  add: { running: "Adding the drive to the storage pool…", done: "The drive was added to the storage pool.", failed: "The drive was not added to the storage pool" },
+  remove: { running: "Moving the files off the drive. Leave it connected…", done: "The drive is no longer part of the storage pool. You can remove it.", failed: "The drive is still part of the storage pool. Leave it connected" },
+  balance: { running: "Spreading the files over the drives…", done: "The files are spread over the drives.", failed: "The files were not spread over the drives" },
+  scrub: { running: "Checking the stored files…", done: "The check of the stored files has ended.", failed: "The stored files were not checked to the end, or the check found damage" },
+  grow: { running: "Expanding the storage pool…", done: "The storage pool uses all the space of its drives.", failed: "The storage pool was not expanded" },
+});
+const REFUSED = Object.freeze({
+  DISK_CHANGED: "The drives changed in the meantime. Look at the list again, then try again.",
+  DISK_JOB_RUNNING: "Other work on a drive is still running. Wait until it has ended.",
+  DISK_IN_USE: "The drive is in use. Close its files and programs, then try again.",
+  DISK_IN_GROUP: "This drive belongs to a group of drives (LVM, RAID, ZFS or Btrfs). Take it out of the group with the system that made it, then try again.",
+  DISK_HAS_SYSTEM: "Another operating system is on this built-in drive, so it is not formatted here. To replace that system, use the AppMageOS installer.",
+  DISK_NOT_EMPTY: "The drive is not blank. Only a blank drive can join the storage pool, so that no files are lost.",
+  DISK_NOT_ENCRYPTED: "This computer is encrypted, so a drive that is not encrypted can't join its storage pool. Use the drive on its own: format it here and open it in Files.",
+  NO_STORAGE_POOL: "This computer's data is not on a storage pool.",
+});
+const SYSTEMS = Object.freeze({ windows: "Windows is on this drive.", bitlocker: "This drive is locked with BitLocker, which Windows uses.",
+  linux: "A Linux system is on this drive.", other: "An operating system seems to be on this drive." });
+const LABEL = /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/u;
+const LABEL_LENGTH = Object.freeze({ vfat: 11, exfat: 11, ext4: 16, btrfs: 32, ntfs: 32 });
+const SYSTEM_MOUNTS = new Set(["/", "/var", "/home", "/usr", "/boot", "/boot/efi", "/efi"]);
+
 export default class DisksPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("DisksPanel") : (window.Logger ? new window.Logger("DisksPanel") : console));
@@ -31,24 +59,28 @@ export default class DisksPanel {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
   }
 
-  isSystemDevice(device, allDevices = []) {
-    const mounts = device.mountpoints || [];
-    const hasSystemMount = mounts.some(m => m === "/" || m === "/var" || m === "/boot" || m === "/boot/efi" || m === "/efi");
-    if (hasSystemMount) return true;
-
-    // Check children
-    const children = allDevices.filter(d => d.parentKernelName === device.kernelName);
-    return children.some(c => (c.mountpoints || []).some(m => m === "/" || m === "/var" || m === "/boot" || m === "/boot/efi" || m === "/efi"));
+  /** The drive and everything on it, however deep: a partition, an encrypted volume in it. */
+  family(device, allDevices = []) {
+    const found = [device];
+    for (const item of found) found.push(...allDevices.filter(d => d.parentKernelName === item.kernelName && !found.includes(d)));
+    return found;
   }
+
+  isSystemDevice(device, allDevices = []) {
+    return this.family(device, allDevices).some(d => (d.mountpoints || []).some(m => SYSTEM_MOUNTS.has(m)));
+  }
+
+  /** The pool this computer's data is on, never a plugged-in drive that has Btrfs too. */
+  systemPool(pools = []) { return pools.find(pool => pool.system) || null; }
 
   async render(shell, container) {
     this.shell = shell;
-    try {
-      this.inventory = await shell.rpc("DiskRpc.inventory", { refresh: true });
-    } catch (err) {
-      this.log.warn("Failed to fetch disk inventory:", err);
-      this.inventory = { devices: [], btrfs: [], filesystems: [] };
-    }
+    this.container = container;
+    this.inventory = await shell.rpc("DiskRpc.inventory", { refresh: true });
+
+    // The plugged-in disks the person may open and eject, by kernel name (RemovableMediaRpc; no administrator needed).
+    const media = await shell.rpc("RemovableMediaRpc.list", {}).catch(() => []);
+    this.media = new Map((Array.isArray(media) ? media : []).flatMap(disk => [disk, ...disk.volumes].map(item => [item.id.split(":")[0], { ...item, disk }])));
 
     const inv = this.inventory || {};
     const allDevices = inv.devices || [];
@@ -66,15 +98,14 @@ export default class DisksPanel {
     const removableDrives = realDisks.filter(d => d.removable || d.hotplug);
 
     // Identify pool member devices
-    const mainPool = btrfsPools[0] || null;
+    const mainPool = this.systemPool(btrfsPools);
     const poolKernelNames = (mainPool?.kernelDevices || []).map(kd => kd.kernelName);
     const poolDrives = realDisks.filter(d => {
-      const children = allDevices.filter(c => c.parentKernelName === d.kernelName);
-      return poolKernelNames.includes(d.kernelName) || children.some(c => poolKernelNames.includes(c.kernelName));
+      return this.family(d, allDevices).some(item => poolKernelNames.includes(item.kernelName));
     });
 
     // Eligible drives that can be attached to pool
-    const attachableDrives = realDisks.filter(d => !this.isSystemDevice(d, allDevices) && !poolDrives.includes(d));
+    const attachableDrives = this.attachable = mainPool ? realDisks.filter(d => !d.readOnly && !d.filesystem?.type && this.family(d, allDevices).length === 1 && !poolDrives.includes(d)) : []; // only blank ones
 
     container.innerHTML = `
       <style>
@@ -128,6 +159,8 @@ export default class DisksPanel {
           </button>
         </header>
 
+        <p class="settings-help" role="status" data-disk-job hidden></p>
+
         <!-- 1. Storage Pool Expansion & Drives -->
         <div class="settings-group glass" style="padding:22px; border-radius:var(--os-radius-md); display:flex; flex-direction:column; gap:16px; margin-bottom:24px;">
           <div style="display:flex; justify-content:space-between; align-items:flex-start;">
@@ -146,7 +179,7 @@ export default class DisksPanel {
                   <i class="bi bi-plus-circle-fill"></i> <span data-i18n="Attach Drive to Pool">${shell.t("Attach Drive to Pool")}</span>
                 </button>
               ` : `
-                <button type="button" class="settings-btn" disabled style="opacity:0.6; font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;" title="${shell.t("Connect a secondary hard drive or USB disk to expand the pool")}">
+                <button type="button" class="settings-btn" disabled style="opacity:0.6; font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;" title="${shell.t("Connect a blank drive. A drive with files or partitions on it can't join the storage pool.")}">
                   <i class="bi bi-plus-circle"></i> <span data-i18n="Attach Drive to Pool">${shell.t("Attach Drive to Pool")}</span>
                 </button>
               `}
@@ -167,7 +200,7 @@ export default class DisksPanel {
                     <i class="bi bi-device-hdd-fill text-primary" style="font-size:calc(var(--os-text-base) * 1.429);"></i>
                     <div>
                       <div style="display:flex; align-items:center; gap:8px;">
-                        <strong style="font-size:var(--os-text-sm, 13px); color:var(--os-text-primary, var(--bs-heading-color));">${shell.escapeHtml(drive.model || drive.name)}</strong>
+                        <strong style="font-size:var(--os-text-sm, 13px); color:var(--os-text-primary, var(--bs-heading-color));" data-i18n-skip>${shell.escapeHtml(drive.model || drive.name)}</strong>
                         <span class="badge ${isPrimary ? "bg-primary" : "bg-success"}" style="font-size:calc(var(--os-text-base) * 0.714);">
                           ${isPrimary ? shell.t("Primary OS Storage") : shell.t("Expansion Drive")}
                         </span>
@@ -180,7 +213,7 @@ export default class DisksPanel {
 
                   <div>
                     ${!isPrimary ? `
-                      <button type="button" class="settings-btn text-danger btn-detach-pool-drive" data-id="${escapeHtml(drive.deviceId)}" data-name="${escapeHtml(drive.name)}" style="font-size:var(--os-text-xs, 11px); height:28px; padding:0 10px;">
+                      <button type="button" class="settings-btn text-danger btn-detach-pool-drive" data-id="${escapeHtml(drive.deviceId)}" data-name="${escapeHtml(drive.model || drive.name)}" style="font-size:var(--os-text-xs, 11px); height:28px; padding:0 10px;">
                         <i class="bi bi-dash-circle"></i> <span data-i18n="Safely Detach Drive">${shell.t("Safely Detach Drive")}</span>
                       </button>
                     ` : `
@@ -196,12 +229,7 @@ export default class DisksPanel {
 
           <!-- Pool Health & Optimization Controls in Plain Language -->
           <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; padding:12px 16px; background:var(--os-surface-2, rgba(255,255,255,0.05)); border-radius:var(--os-radius-sm); gap:10px; margin-top:4px;">
-            <div style="display:flex; align-items:center; gap:12px; font-size:var(--os-text-xs, 12px); color:var(--os-text-secondary, var(--bs-secondary-color));">
-              <span><i class="bi bi-shield-check text-success"></i> <span data-i18n="Data Self-Healing: Active">${shell.t("Data Self-Healing: Active")}</span></span>
-              <span><i class="bi bi-arrow-left-right text-info"></i> <span data-i18n="Auto-Rebalancing: Ready">${shell.t("Auto-Rebalancing: Ready")}</span></span>
-            </div>
-
-            <div style="display:flex; gap:8px;">
+            <div style="display:flex; gap:8px;" ${mainPool ? "" : "hidden"}>
               <button type="button" class="settings-btn btn-pool-plain-action" data-action="balance" title="${shell.t("Evenly distributes files and space across all drives in your storage pool")}" style="font-size:var(--os-text-xs, 12px); height:30px; padding:0 10px;">
                 <i class="bi bi-sliders"></i> <span data-i18n="Optimize Distribution">${shell.t("Optimize Distribution")}</span>
               </button>
@@ -256,7 +284,7 @@ export default class DisksPanel {
     const isSystem = this.isSystemDevice(disk, allDevices);
 
     // Check if member of btrfs pool
-    const isPoolMember = btrfsPools.some(p => (p.kernelDevices || []).some(kd => kd.kernelName === disk.kernelName || children.some(c => c.kernelName === kd.kernelName)));
+    const isPoolMember = btrfsPools.some(p => (p.kernelDevices || []).some(kd => this.family(disk, allDevices).some(item => item.kernelName === kd.kernelName)));
     const diskTotal = disk.sizeBytes || 1;
 
     return `
@@ -269,7 +297,7 @@ export default class DisksPanel {
             <div>
               <div style="display:flex; align-items:center; gap:8px;">
                 <h4 style="margin:0; font-size:var(--os-text-base, 15px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color));">
-                  ${shell.escapeHtml(disk.model || disk.name)} (${this.formatBytes(disk.sizeBytes)})
+                  <span data-i18n-skip>${shell.escapeHtml(disk.model || disk.name)}</span> (${this.formatBytes(disk.sizeBytes)})
                 </h4>
                 ${isSystem ? `
                   <span class="badge bg-primary" style="font-size:calc(var(--os-text-base) * 0.714); text-transform:uppercase;" data-i18n="Active OS Drive">
@@ -290,12 +318,12 @@ export default class DisksPanel {
 
           <div style="display:flex; align-items:center; gap:10px;">
             ${smart.available ? `
-              <span class="badge ${smart.passed ? "bg-success" : "bg-danger"}" style="font-size:var(--os-text-xs, 12px); padding:6px 10px;" title="${smart.passed ? "SMART Health Passed" : "SMART Health Failing"}">
-                <i class="bi bi-activity"></i> SMART ${smart.passed ? shell.t("Healthy") : shell.t("Failing")} (${escapeHtml(smart.temperatureCelsius || 35)}°C)
+              <span class="badge ${smart.passed ? "bg-success" : "bg-danger"}" style="font-size:var(--os-text-xs, 12px); padding:6px 10px;" title="${smart.passed ? shell.t("Healthy") : shell.t("Failing")}">
+                <i class="bi bi-activity"></i> SMART ${smart.passed ? shell.t("Healthy") : shell.t("Failing")} ${Number.isFinite(smart.temperatureCelsius) && smart.temperatureCelsius > 0 ? `(${escapeHtml(smart.temperatureCelsius)}°C)` : ""}
               </span>
             ` : ""}
-            ${isRemovable ? `
-              <button class="settings-btn btn-removable-action" data-id="${escapeHtml(disk.deviceId)}" data-action="eject" title="${shell.t("Safe Eject")}" style="font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;">
+            ${this.media?.has(disk.kernelName) && this.media.get(disk.kernelName).state !== "ejected" ? `
+              <button class="settings-btn btn-removable-action" data-id="${escapeHtml(this.media.get(disk.kernelName).disk.id)}" data-action="eject" title="${shell.t("Safe Eject")}" style="font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;">
                 <i class="bi bi-eject-fill"></i> <span data-i18n="Eject">${shell.t("Eject")}</span>
               </button>
             ` : ""}
@@ -304,7 +332,7 @@ export default class DisksPanel {
                 <i class="bi bi-lock-fill"></i> ${shell.t("Pool / System Protected")}
               </span>
             ` : `
-              <button class="settings-btn text-danger btn-format-disk" data-id="${escapeHtml(disk.deviceId)}" data-name="${escapeHtml(disk.name)}" title="${shell.t("Erase & Format...")}" style="font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;">
+              <button class="settings-btn text-danger btn-format-disk" data-id="${escapeHtml(disk.deviceId)}" data-name="${escapeHtml(disk.model || disk.name)}" title="${shell.t("Erase & Format...")}" style="font-size:var(--os-text-xs, 12px); height:32px; padding:0 12px;">
                 <i class="bi bi-trash3"></i> <span data-i18n="Format...">${shell.t("Format...")}</span>
               </button>
             `}
@@ -326,17 +354,20 @@ export default class DisksPanel {
 
                 if (mounts.includes("/")) {
                   partClass = "system-root";
+                  // label-ok: shown below in a marked element
                   partLabel = `${part.name} (Root EROFS)`;
                 } else if (mounts.includes("/var")) {
                   partClass = "system-data";
+                  // label-ok: shown below in a marked element
                   partLabel = `${part.name} (/var Data)`;
                 } else if (mounts.some(m => m.startsWith("/boot"))) {
                   partClass = "system-efi";
+                  // label-ok: shown below in a marked element
                   partLabel = `${part.name} (EFI)`;
                 }
 
                 return `
-                  <div class="partition-strip-part ${partClass}" style="width:${partPct}%;" title="${shell.escapeHtml(part.name)}: ${this.formatBytes(part.sizeBytes)} (${escapeHtml(part.filesystem?.type || "unformatted")})">
+                  <div class="partition-strip-part ${partClass}" style="width:${partPct}%;" title="${shell.escapeHtml(part.name)}: ${this.formatBytes(part.sizeBytes)} (${escapeHtml(part.filesystem?.type || "unformatted")})" data-i18n-skip>
                     ${shell.escapeHtml(partLabel)}
                   </div>
                 `;
@@ -356,7 +387,7 @@ export default class DisksPanel {
                 <div style="display:flex; justify-content:space-between; align-items:center; font-size:var(--os-text-xs, 12px); padding:10px 14px; background:var(--os-surface-1, rgba(0,0,0,0.15)); border-radius:var(--os-radius-sm);">
                   <div>
                     <div style="display:flex; align-items:center; gap:8px;">
-                      <strong>${shell.escapeHtml(part.name)}</strong>
+                      <strong data-i18n-skip>${shell.escapeHtml(part.name)}</strong>
                       <span style="color:var(--os-text-secondary, var(--bs-secondary-color));">· ${this.formatBytes(part.sizeBytes)} · <code>${shell.escapeHtml(part.filesystem?.type || "unformatted")}</code></span>
                       ${part.filesystem?.label ? `<span class="badge bg-secondary">${shell.escapeHtml(part.filesystem.label)}</span>` : ""}
                     </div>
@@ -374,9 +405,9 @@ export default class DisksPanel {
                       </span>
                     ` : ""}
 
-                    ${!isPartSystem && isRemovable ? `
-                      <button type="button" class="settings-btn btn-part-mount-toggle" data-id="${escapeHtml(part.deviceId)}" data-action="${isMounted ? "unmount" : "mount"}" style="padding:3px 8px; font-size:var(--os-text-2xs); height:26px;">
-                        ${isMounted ? shell.t("Unmount") : shell.t("Mount")}
+                    ${!isPartSystem && !isMounted && this.media?.has(part.kernelName) ? `
+                      <button type="button" class="settings-btn btn-part-mount-toggle" data-id="${escapeHtml(this.media.get(part.kernelName).id)}" style="padding:3px 8px; font-size:var(--os-text-2xs); height:26px;">
+                        ${shell.t("Mount")}
                       </button>
                     ` : ""}
                   </div>
@@ -404,88 +435,85 @@ export default class DisksPanel {
     // Detach Pool Drive
     container.querySelectorAll(".btn-detach-pool-drive").forEach(btn => {
       btn.addEventListener("click", async () => {
-        const deviceId = btn.dataset.id;
-        const driveName = btn.dataset.name;
-        const generation = this.inventory?.generation || 1;
-
-        const confirmed = await window.AppMageDialog?.confirm?.(
-          shell.t(`Are you sure you want to safely detach ${driveName} from the Storage Pool? Data will be evacuated before removal.`),
-          { title: shell.t("Detach Expansion Drive"), okText: shell.t("Detach Drive") }
+        const name = btn.dataset.name;
+        const confirmed = await shell.confirmDialog(
+          shell.t("The files on {name} are moved to the other drives first. That can take hours. Leave the drive connected until this page says you can remove it.", { name }),
+          { title: shell.t("Take {name} out of the storage pool?", { name }), labels: { primary: shell.t("Detach Drive"), secondary: shell.t("Cancel") } }
         );
-        if (!confirmed) return;
-
-        await shell.runPanelOperation({ button: btn, loadingText: shell.t("Evacuating & Detaching..."), successText: shell.t("Drive safely detached from storage pool") }, async () => {
-          await shell.rpc("DiskRpc.btrfs", { action: "remove", deviceId, inventoryGeneration: generation, confirm: true }, { elevationToken: shell.elevationToken });
-          setTimeout(() => this.render(shell, container).then(() => this.bindEvents(shell, container)), 1500);
-        });
+        if (confirmed) await this.startJob("remove", "btrfs", { action: "remove", deviceId: btn.dataset.id, confirm: true }, btn);
       });
     });
 
-    // Plain Language Pool Operations (Balance, Scrub, Grow)
     container.querySelectorAll(".btn-pool-plain-action").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const action = btn.dataset.action;
-        const generation = this.inventory?.generation || 1;
-
-        const actionLabels = {
-          balance: shell.t("Optimize Storage Distribution"),
-          scrub: shell.t("Verify Data Integrity"),
-          grow: shell.t("Expand Storage Boundary")
-        };
-
-        await shell.runPanelOperation({ button: btn, loadingText: shell.t("Running job..."), successText: shell.t(`${actionLabels[action] || action} started`) }, async () => {
-          await shell.rpc("DiskRpc.btrfs", { action, inventoryGeneration: generation, confirm: true }, { elevationToken: shell.elevationToken });
-        });
-      });
+      btn.addEventListener("click", () => this.startJob(btn.dataset.action, "btrfs", { action: btn.dataset.action, confirm: true }, btn));
     });
 
-    // Removable Eject
-    container.querySelectorAll(".btn-removable-action").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const deviceId = btn.dataset.id;
-        const action = btn.dataset.action;
-        const generation = this.inventory?.generation || 1;
-        await shell.runPanelOperation({ button: btn, loadingText: shell.t("Ejecting..."), successText: shell.t("Device safely ejected") }, async () => {
-          await shell.rpc("DiskRpc.removable", { deviceId, inventoryGeneration: generation, action }, { elevationToken: shell.elevationToken });
-          setTimeout(() => this.render(shell, container).then(() => this.bindEvents(shell, container)), 1200);
-        });
-      });
-    });
+    // Work that was started before the page was opened.
+    const tasks = await shell.rpc("TaskRunnerRpc.listTasks", {}).catch(() => []);
+    for (const task of Array.isArray(tasks) ? tasks : []) if (["pending", "running"].includes(task.status)) this.onTaskProgress(task);
 
-    // Partition Mount/Unmount
-    container.querySelectorAll(".btn-part-mount-toggle").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const deviceId = btn.dataset.id;
-        const action = btn.dataset.action;
-        const generation = this.inventory?.generation || 1;
-        await shell.runPanelOperation({ button: btn, loadingText: shell.t("Processing..."), successText: shell.t("Partition updated") }, async () => {
-          await shell.rpc("DiskRpc.removable", { deviceId, inventoryGeneration: generation, action }, { elevationToken: shell.elevationToken });
-          await this.render(shell, container);
-          await this.bindEvents(shell, container);
-        });
-      });
-    });
+    // Eject and open a plugged-in disk: "you can remove it" is said only when the disk service confirmed it.
+    const use = async (btn, method, words) => {
+      const t = (key, params) => shell.t(key, params);
+      await shell.runPanelOperation({ button: btn, loadingText: words.loading, errorPrefix: words.failed }, async () => {
+        const answer = await shell.rpc(`RemovableMediaRpc.${method}`, { disk: btn.dataset.id });
+        if (!answer?.ok) throw new PersonError(mediaReason(t, answer || {}));
+        shell.showStatus(method === "open" ? shell.t("The disk is open in Files") : mediaStateText(t, { state: answer.safeToRemove ? "ejected" : "writing" }), answer.state === "writing" ? undefined : "success");
+      }).catch(() => {}); // already shown
+      await this.render(shell, container);
+      await this.bindEvents(shell, container);
+    };
+    container.querySelectorAll(".btn-removable-action").forEach(btn => btn.addEventListener("click", () => use(btn, "eject", { loading: "Ejecting...", failed: "Not ejected" })));
+    container.querySelectorAll(".btn-part-mount-toggle").forEach(btn => btn.addEventListener("click", () => use(btn, "open", { loading: "Processing...", failed: "Not opened" })));
 
     // Format Modal
     container.querySelectorAll(".btn-format-disk").forEach(btn => {
       btn.addEventListener("click", () => {
-        const deviceId = btn.dataset.id;
-        const diskName = btn.dataset.name;
-        this.showFormatModal(shell, deviceId, diskName, container);
+        const disk = this.inventory?.devices?.find((device) => device.deviceId === btn.dataset.id);
+        if (!disk) return;
+        if (disk.system && !disk.pluggedIn) shell.showStatus(this.t(REFUSED.DISK_HAS_SYSTEM), "error");
+        else this.showFormatModal(shell, disk);
       });
     });
   }
 
+  /** Asks root for work on a drive. True when it has started; its end comes through onTaskProgress. */
+  async startJob(kind, method, params, button) {
+    const { shell } = this;
+    return shell.runPanelOperation({ button, loadingText: JOBS[kind].running, errorPrefix: JOBS[kind].failed }, async () => {
+      const elevationToken = await shell.ensureElevated();
+      await shell.rpc(`DiskRpc.${method}`, { ...params, inventoryGeneration: this.inventory?.generation || 1 }, { elevationToken }).catch(async (error) => {
+        if (error?.code === "DISK_CHANGED") await this.redraw();
+        const why = REFUSED[error?.code] ? shell.t(REFUSED[error.code]) : error?.code === "DISK_NOT_CLOSED" ? error.message : "";
+        throw why ? new PersonError(why, { cause: error }) : error;
+      });
+      return true;
+    }).catch(() => false); // already shown
+  }
+
+  async redraw() {
+    await this.render(this.shell, this.container);
+    await this.bindEvents(this.shell, this.container);
+  }
+
+  /** The shell passes every task on: a drive's shows here how far it is, and says how it ended. */
+  onTaskProgress(task = {}) {
+    if (!task.systemJob || !String(task.type || "").startsWith("disk.")) return undefined;
+    const words = JOBS[String(task.type).split(".").pop()], line = this.container?.querySelector?.("[data-disk-job]");
+    if (!words || !line) return undefined;
+    const ended = ["completed", "failed", "cancelled"].includes(task.status);
+    line.hidden = ended;
+    line.textContent = ended ? "" : `${this.t(words.running)}${Number.isFinite(task.progress) ? ` ${task.progress}%` : ""}`;
+    if (!ended || this.told === task.id) return undefined;
+    this.told = task.id;
+    if (task.status === "completed") this.shell.showStatus(this.t(words.done), "success");
+    else this.shell.showStatus(`${this.t(words.failed)}.`, "error");
+    return this.redraw().catch((error) => this.log.warn("Disks not drawn again", { error: error?.message }));
+  }
+
   showAttachDriveModal(shell, container) {
     document.querySelector(".disk-attach-modal")?.remove();
-    const inv = this.inventory || {};
-    const allDevices = inv.devices || [];
-    const btrfsPools = inv.btrfs || [];
-    const poolKernelNames = (btrfsPools[0]?.kernelDevices || []).map(kd => kd.kernelName);
-    const poolDrives = allDevices.filter(d => poolKernelNames.includes(d.kernelName));
-    const eligibleDrives = allDevices.filter(d => d.type === "disk" && !this.isSystemDevice(d, allDevices) && !poolDrives.includes(d));
-
-    const generation = inv?.generation || 1;
+    const eligibleDrives = this.attachable || [];
     const modal = document.createElement("div");
     modal.className = "disk-attach-modal";
     modal.style.cssText = `
@@ -499,7 +527,7 @@ export default class DisksPanel {
           <h3 style="margin:0; font-size:var(--os-text-lg, 17px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color));">
             <i class="bi bi-plus-circle-fill text-primary"></i> <span data-i18n="Attach Drive to Storage Pool">${this.t("Attach Drive to Storage Pool")}</span>
           </h3>
-          <button type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
         </header>
 
         <p style="margin:0; font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color));" data-i18n="Select an available hard drive to merge into your main AppMageOS storage pool. All available space on the selected drive will seamlessly expand your storage capacity.">
@@ -507,7 +535,8 @@ export default class DisksPanel {
         </p>
 
         <div style="background:var(--os-surface-1, rgba(0,0,0,0.15)); padding:12px 14px; border-radius:var(--os-radius-sm); font-size:var(--os-text-xs, 12px); color:var(--bs-warning);">
-          <i class="bi bi-exclamation-triangle-fill"></i> <span data-i18n="Warning: Attaching a drive will format it and erase existing files on that drive.">${this.t("Warning: Attaching a drive will format it and erase existing files on that drive.")}</span>
+          <i class="bi bi-exclamation-triangle-fill"></i> <span data-i18n="Only blank drives are shown. A drive with files or partitions on it can't join.">${this.t("Only blank drives are shown. A drive with files or partitions on it can't join.")}</span>
+          <p style="margin:6px 0 0;" data-i18n="The drive must then stay connected. Without it this computer can't start.">${this.t("The drive must then stay connected. Without it this computer can't start.")}</p>
         </div>
 
         <form id="form-attach-drive" style="display:flex; flex-direction:column; gap:16px;">
@@ -515,7 +544,7 @@ export default class DisksPanel {
             <label style="font-size:var(--os-text-sm, 13px); font-weight:600; display:block; margin-bottom:6px; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Select Hard Drive">${this.t("Select Hard Drive")}</label>
             <select name="deviceId" class="settings-select" style="width:100%;" required>
               ${eligibleDrives.map(d => `
-                <option value="${escapeHtml(d.deviceId)}">
+                <option value="${escapeHtml(d.deviceId)}" data-i18n-skip>
                   ${shell.escapeHtml(d.model || d.name)} (${this.formatBytes(d.sizeBytes)}) - ${shell.escapeHtml(d.path)}
                 </option>
               `).join("")}
@@ -524,7 +553,7 @@ export default class DisksPanel {
 
           <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:8px; border-top:1px solid var(--os-border-color, var(--bs-border-color)); padding-top:14px;">
             <button type="button" class="settings-btn btn-close-modal" data-i18n="Cancel">${this.t("Cancel")}</button>
-            <button type="submit" class="settings-btn settings-btn-primary" style="font-size:var(--os-text-sm, 13px);" data-i18n="Format & Attach">${this.t("Format & Attach")}</button>
+            <button type="submit" class="settings-btn settings-btn-primary" style="font-size:var(--os-text-sm, 13px);" data-i18n="Attach Drive">${this.t("Attach Drive")}</button>
           </div>
         </form>
       </div>
@@ -535,24 +564,24 @@ export default class DisksPanel {
     modal.querySelector("#form-attach-drive").addEventListener("submit", async (e) => {
       e.preventDefault();
       const formData = new FormData(e.target);
-      const selectedId = formData.get("deviceId");
-
-      try {
-        await shell.rpc("DiskRpc.btrfs", { action: "add", deviceId: selectedId, inventoryGeneration: generation, confirm: true }, { elevationToken: shell.elevationToken });
-        modal.remove();
-        shell.showStatus(this.t("Expansion drive attached successfully!"), "success");
-        setTimeout(() => this.render(shell, container).then(() => this.bindEvents(shell, container)), 1500);
-      } catch (err) {
-        shell.showStatus(`${this.t("Failed to attach drive")}: ${err.message}`, "error");
-      }
+      const button = e.target.querySelector("button[type=submit]");
+      if (await this.startJob("add", "btrfs", { action: "add", deviceId: formData.get("deviceId"), confirm: true }, button)) modal.remove();
     });
 
     document.body.appendChild(modal);
   }
 
-  showFormatModal(shell, deviceId, diskName, container) {
+  /** Maker, model and size of a drive, and one line for each thing on it. */
+  whatIsOn(disk) {
+    const { devices = [] } = this.inventory || {};
+    const lines = this.family(disk, devices).filter((item) => (item !== disk ? item.type === "part" : item.filesystem?.type))
+      .map((item) => [item.filesystem?.label, item.filesystem?.type || this.t("unknown content"), this.formatBytes(item.sizeBytes)].filter(Boolean).join(" · "));
+    return { name: [disk.vendor, disk.model || disk.name].filter(Boolean).join(" "), size: this.formatBytes(disk.sizeBytes), lines };
+  }
+
+  showFormatModal(shell, disk) {
+    const { deviceId, content } = disk, shown = this.whatIsOn(disk);
     document.querySelector(".disk-format-modal")?.remove();
-    const generation = this.inventory?.generation || 1;
     const modal = document.createElement("div");
     modal.className = "disk-format-modal";
     modal.style.cssText = `
@@ -566,17 +595,23 @@ export default class DisksPanel {
           <h3 style="margin:0; font-size:var(--os-text-lg, 17px); font-weight:700; color:var(--bs-danger);">
             <i class="bi bi-exclamation-triangle-fill"></i> <span data-i18n="Erase & Format Disk">${this.t("Erase & Format Disk")}</span>
           </h3>
-          <button type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
         </header>
 
         <p style="margin:0; font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color));">
-          <span data-i18n="Formatting will completely ERASE all data and partitions on">${this.t("Formatting will completely ERASE all data and partitions on")}</span> <strong>${shell.escapeHtml(diskName)}</strong>. <span data-i18n="This operation is irreversible.">${this.t("This operation is irreversible.")}</span>
+          <span data-i18n="Formatting will completely ERASE all data and partitions on">${this.t("Formatting will completely ERASE all data and partitions on")}</span> <strong data-i18n-skip>${escapeHtml(shown.name)} (${escapeHtml(shown.size)})</strong>. <span data-i18n="This operation is irreversible.">${this.t("This operation is irreversible.")}</span>
         </p>
+
+        <div data-format-content>
+          ${SYSTEMS[disk.system] ? `<strong style="display:block; margin-bottom:8px; color:var(--bs-danger);">${escapeHtml(this.t(SYSTEMS[disk.system]))}</strong>` : disk.mayHoldSystem ? `<strong style="display:block; margin-bottom:8px; color:var(--bs-danger);">${this.t("This drive may hold another operating system.")}</strong>` : ""}
+          ${shown.lines.length ? `<strong>${this.t("On this drive now:")}</strong><ul style="margin:4px 0 0; padding-inline-start:20px;" data-i18n-skip>${shown.lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>`
+            : this.t("No files or partitions were found on this drive.")}
+        </div>
 
         <form id="form-format-disk" style="display:flex; flex-direction:column; gap:16px;">
           <div>
             <label style="font-size:var(--os-text-sm, 13px); font-weight:600; display:block; margin-bottom:6px; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Volume Label">${this.t("Volume Label")}</label>
-            <input type="text" name="label" required placeholder="${this.t("StorageVolume")}" value="StorageVolume" class="settings-input" style="width:100%;">
+            <input type="text" name="label" required value="Storage" spellcheck="false" class="settings-input" style="width:100%;">
           </div>
 
           <div>
@@ -590,9 +625,14 @@ export default class DisksPanel {
             </select>
           </div>
 
+          <label style="display:flex; gap:8px; align-items:flex-start;">
+            <input type="checkbox" name="understood" required>
+            <span>${this.t("I understand that everything on this drive will be lost.")}</span>
+          </label>
+
           <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:8px; border-top:1px solid var(--os-border-color, var(--bs-border-color)); padding-top:14px;">
             <button type="button" class="settings-btn btn-close-modal" data-i18n="Cancel">${this.t("Cancel")}</button>
-            <button type="submit" class="settings-btn text-danger settings-btn-primary" style="background:var(--bs-danger); border-color:var(--bs-danger); font-size:var(--os-text-sm, 13px);" data-i18n="Erase & Format">${this.t("Erase & Format")}</button>
+            <button type="submit" disabled class="settings-btn text-danger settings-btn-primary" style="background:var(--bs-danger); border-color:var(--bs-danger); font-size:var(--os-text-sm, 13px);" data-i18n="Erase & Format">${this.t("Erase & Format")}</button>
           </div>
         </form>
       </div>
@@ -600,29 +640,25 @@ export default class DisksPanel {
 
     modal.querySelectorAll(".btn-close-modal").forEach(b => b.addEventListener("click", () => modal.remove()));
 
+    modal.querySelector("[name=understood]").addEventListener("change", (event) => { modal.querySelector("button[type=submit]").disabled = !event.target.checked; });
+
     modal.querySelector("#form-format-disk").addEventListener("submit", async (e) => {
       e.preventDefault();
       const formData = new FormData(e.target);
-      const payload = {
-        deviceId,
-        inventoryGeneration: generation,
-        filesystem: formData.get("filesystem"),
-        label: formData.get("label"),
-        erase: true
-      };
-
-      try {
-        await shell.rpc("DiskRpc.format", payload, { elevationToken: shell.elevationToken });
-        modal.remove();
-        shell.showStatus(this.t("Format job started!"), "success");
-        setTimeout(() => this.render(shell, container).then(() => this.bindEvents(shell, container)), 1500);
-      } catch (err) {
-        shell.showStatus(`${this.t("Failed to format disk")}: ${err.message}`, "error");
+      if (!formData.get("understood")) return;
+      const filesystem = formData.get("filesystem"), label = String(formData.get("label") || "").trim(), most = LABEL_LENGTH[filesystem];
+      if (!LABEL.test(label) || label.length > most) {
+        shell.showStatus(this.t("The volume label has letters, digits, spaces and . _ - only, {count} characters at most, and starts with a letter or digit.", { count: most }), "error");
+        return;
       }
+      if (await this.startJob("format", "format", { deviceId, filesystem, label, content, erase: true }, e.target.querySelector("button[type=submit]"))) modal.remove();
     });
 
     document.body.appendChild(modal);
   }
+
+  /** A question goes with its page: it speaks of the drives that this page listed. */
+  destroy() { for (const name of ["disk-attach-modal", "disk-format-modal"]) document.querySelector(`.${name}`)?.remove(); }
 
   async save() { return { success: true }; }
 }

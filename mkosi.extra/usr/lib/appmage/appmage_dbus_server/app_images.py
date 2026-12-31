@@ -457,7 +457,7 @@ def mounts_of(uid):
 
 
 def _ensure_dir(path, mode):
-    os.makedirs(path, mode=mode, exist_ok=True)
+    os.makedirs(path, mode=mode, exist_ok=True)  # shared-mode: set below, once it is proven to be root's
     info = os.lstat(path)
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT_UID:
         raise Refused("NOT_ALLOWED", f"{path} is not a root-owned directory.")

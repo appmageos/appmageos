@@ -170,7 +170,7 @@ export function mergeCreations(list = []) {
     if (!entry?.id) continue;
     const key = `${entry.kind}:${entry.id}`;
     const seen = byKey.get(key);
-    const installed = Number.isInteger(entry.current) && entry.current >= 0;
+    const installed = entry.installed ?? (Number.isInteger(entry.current) && entry.current >= 0);
     if (!seen) { byKey.set(key, { ...entry, installed }); continue; }
     const preferNew = (!seen.project || seen.projectHere === false) && entry.project && entry.projectHere !== false;
     const base = preferNew ? { ...seen, ...entry } : { ...entry, ...seen };

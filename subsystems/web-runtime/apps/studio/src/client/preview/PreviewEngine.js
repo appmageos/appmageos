@@ -12,18 +12,17 @@ const tr = (key, params = {}) => {
   return String(text).replace(/\{(\w+)\}/gu, (m, k) => (k in params ? String(params[k]) : m));
 };
 import { stateAt, visibleAt, frameTime, sceneAt, frameSummary, decoderGroups, viewerLayer, VIEWER_LAYERS } from "./FrameState.js";
-import { clipGainDb, mediaTimeAt } from "./curves.js";
+import { clipGainDb, mediaTimeAt, fadeAt } from "./curves.js";
 import { PreviewLoader } from "./PreviewLoader.js";
 import { openStore } from "./MediaStore.js";
-
-/** After the next frame is painted (two animation frames; a timer where there are none). */
-const nextPaint = () => new Promise(r => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => requestAnimationFrame(() => r())) : setTimeout(r, 0)));
+import { painted } from "@appmage/app-sdk/component";
 
 const PRELOAD = 2;      // s before a clip starts: mounted, seeked to its first frame
 const LINGER = 1;       // s after it ends: kept, then unmounted
 const MAX_VIDEOS = 4;   // decoders (spec §6.3: 4 on a test laptop)
 const MAX_PAGES = 8;    // live overlay pages
 const DRIFT_OK = 0.02, DRIFT_NUDGE = 0.25;
+const SOUND_START_MS = 1500;  // Play waits this long for the sound, then the picture starts without it
 const AHEAD_HOLD = 1;         // s: a video this far ahead of the clock waits for it (paused) instead of seeking back
 const LOADING_AFTER_MS = 300; // a visible layer still loading this long shows the "Loading…" badge
 const GIVE_UP_MS = 8000;      // an overlay page that never draws, or a media element that errs, is shown as it is (logged)
@@ -506,11 +505,11 @@ export class PreviewEngine {
     if (this.mix && manifest.audio?.mix !== before.audio?.mix) {
       const old = this.mix;
       this.mix = nextMix; this.clock.master = null;
-      if (nextMix) this.clock.master = { time: () => (this.mix && !this.mix.paused && !this.mix.seeking && this.mix.readyState >= 2 ? this.mix.currentTime : null) };
+      if (nextMix) this.clock.master = { time: () => this.mixTime() };
       old.pause(); old.removeAttribute("src"); old.load();
     } else nextMix?.removeAttribute("src");
     this.buildAudio();
-    if (this.mix) { if (Math.abs(this.mix.currentTime - t) > 0.05) this.mix.currentTime = t; if (this.clock.playing && this.mix.paused) this.mix.play().catch(() => {}); }
+    if (this.mix) { if (Math.abs(this.mix.currentTime - t) > 0.05) this.mix.currentTime = t; if (this.clock.playing && this.mix.paused) this.startMix().catch(() => {}); }
     if (this.loop) this.loop = { from: Math.max(this.range.from, this.loop.from), to: Math.min(this.range.to, this.loop.to) };
     const ft = frameTime(Math.min(Math.max(this.range.from, t), this.range.to), this.plan.fps);
     this.clock.set(ft);
@@ -561,7 +560,7 @@ export class PreviewEngine {
     });
     el.playbackRate = this.clock.rate;
     el.currentTime = this.clock.time() ?? t;
-    if (this.clock.playing) await el.play().catch(() => {});
+    if (this.clock.playing) await this.soundStarts(el.play());
     return el;
   }
 
@@ -675,7 +674,7 @@ export class PreviewEngine {
     if (this.audioMode === "exact" && !this.mix) {
       this.mix = new Audio(this.soundSrc(a.mix));
       this.mix.preload = "auto";
-      this.clock.master = { time: () => (this.mix && !this.mix.paused && !this.mix.seeking && this.mix.readyState >= 2 ? this.mix.currentTime : null) };
+      this.clock.master = { time: () => this.mixTime() };
     }
   }
 
@@ -683,7 +682,7 @@ export class PreviewEngine {
   async setAudioMode(mode) {
     if (!["live", "exact"].includes(mode)) throw new Error(`unknown audio mode ${mode}`);
     if (mode === "exact" && !this.exactAvailable) throw Object.assign(new Error("there is no cached master mix for this plan (render once, or use the live mix)"), { code: "NOT_AVAILABLE" });
-    const playing = this.clock.playing;
+    const playing = this.clock.playing || Boolean(this.starting);
     if (playing) this.pause();
     this.audioPref = mode;
     if (mode === "live" && this.mix) { this.mix.pause(); this.mix.removeAttribute("src"); this.mix.load(); this.mix = null; this.clock.master = null; }
@@ -760,9 +759,9 @@ export class PreviewEngine {
     const a = this.manifest.audio;
     const clips = [
       // `level`: the dialogue level the render applies to a voice (render/DialogueLevel.js), the same gain terms
-      ...this.plan.audio.map(c => ({ id: c.clipId, at: c.at, duration: c.duration, in: c.in ?? 0, media: c.media, volume: c.volume ?? 1, loop: c.loop, env: a.envelopes?.[c.clipId], level: c.level, layer: viewerLayer(c) })),
+      ...this.plan.audio.map(c => ({ id: c.clipId, at: c.at, duration: c.duration, in: c.in ?? 0, media: c.media, volume: c.volume ?? 1, loop: c.loop, filters: c.filters, env: a.envelopes?.[c.clipId], level: c.level, layer: viewerLayer(c) })),
       // a take's own sound: the voice toggle (music, when the clip carries a song)
-      ...this.plan.layers.filter(l => l.type === "media" && l.hasAudio && l.volume > 0).map(l => ({ id: `${l.clipId}#audio`, at: l.at, duration: l.duration, in: l.in ?? 0, media: l.media, volume: l.volume, level: l.level, layer: l.music ? "music" : "voice" })),
+      ...this.plan.layers.filter(l => l.type === "media" && l.hasAudio && l.volume > 0).map(l => ({ id: `${l.clipId}#audio`, at: l.at, duration: l.duration, in: l.in ?? 0, media: l.media, volume: l.volume, filters: l.soundFilters, level: l.level, layer: l.music ? "music" : "voice" })),
     ];
     for (const c of clips) {
       const near = t >= c.at - PRELOAD && t < c.at + c.duration + LINGER;
@@ -786,7 +785,7 @@ export class PreviewEngine {
       const local = t - c.at;
       const on = local >= 0 && local < c.duration;
       const db = clipGainDb(c, local);
-      const gain = on && !this.layersOff.has(c.layer) ? c.volume * 10 ** (db / 20) : 0;
+      const gain = on && !this.layersOff.has(c.layer) ? c.volume * fadeAt(c.filters, local) * 10 ** (db / 20) : 0;
       if (s.gain) s.gain.gain.value = gain; else s.el.volume = Math.min(1, gain);
       // a looping bed wraps at its file's end (the element loops too, so it plays on between two syncs)
       s.el.loop = Boolean(c.loop);
@@ -1344,7 +1343,13 @@ export class PreviewEngine {
     let t = this.clock.time();
     const end = this.loop?.to ?? this.range.to;
     if (t >= end) {
-      if (this.loop) { this.seek(this.loop.from); this.play(); return; }
+      if (this.loop && this.clock.playing) {
+        // still playing, so play() would do nothing: the next frame is asked for here
+        this.seek(this.loop.from);
+        if (this.mix?.paused) this.startMix().catch(err => this.log.warn("the mix did not start again", { error: err.message }));
+        this.raf = requestAnimationFrame(() => this.tick());
+        return;
+      }
       t = end;
       this.pause();
       this.clock.set(end);
@@ -1380,7 +1385,7 @@ export class PreviewEngine {
       this.stallAt = null;
       this.stallHold = false;
       this.catchUp();
-      if (this.mix) { this.mix.currentTime = this.clock.time(); this.mix.play().catch(() => {}); }
+      if (this.mix) { this.mix.currentTime = this.clock.time(); this.startMix().catch(() => {}); }
     }
     this.collectQuality();
     this.emitThrottled();
@@ -1465,7 +1470,7 @@ export class PreviewEngine {
   // ── control ──
 
   async play() {
-    if (this.clock.playing) return;
+    if (this.clock.playing || this.starting) return;
     if (this.preparing && !this.preparing.ready) {
       // Play is offered once the files are in; asked early (a key), it starts when they are
       if (this.playQueued) return;
@@ -1476,19 +1481,56 @@ export class PreviewEngine {
     }
     if (this.clock.time() >= (this.loop?.to ?? this.range.to) - 1e-3) await this.seek(this.loop?.from ?? this.range.from);
     this.stats.maxOffsetMs = 0;
-    if (this.mix) {
-      this.mix.playbackRate = this.clock.rate;
-      this.mix.currentTime = this.clock.time();
-      try { await this.mix.play(); } catch (err) { this.log.warn("the mix did not start (the browser may need a click first)", { error: err.message }); }
+    const mix = this.mix;
+    if (mix) {
+      mix.playbackRate = this.clock.rate;
+      mix.currentTime = this.clock.time();
     }
-    await this.audioContext?.resume?.().catch(() => {});
+    const starting = this.starting = {};
+    this.emit();
+    // both at once, still inside the person's click: the browser may refuse a sound started later
+    await this.soundStarts(Promise.all([mix && this.startMix(), this.audioContext?.resume?.()]));
+    if (this.starting !== starting || this.destroyed) return; // stopped while the sound was starting
+    this.starting = null;
     this.clock.play();
+    if (this.mix && this.mix !== mix) { this.mix.currentTime = this.clock.t0; this.startMix().catch(() => {}); } // a newer plan came in meanwhile
     this.emit();
     cancelAnimationFrame(this.raf);
     this.raf = requestAnimationFrame(() => this.tick());
   }
 
+  /** Starts the mix. Until it really plays, the clock runs by itself; a mix that comes late joins at the picture's time. */
+  startMix() {
+    const mix = this.mix, waits = this.mixWaits = {};
+    const settled = (plays) => {
+      if (this.mixWaits !== waits) return;
+      const t = this.clock.time(); // read before the mix leads again
+      this.mixWaits = null;
+      if (plays && this.clock.playing && this.mix === mix && Math.abs(mix.currentTime - t) > 0.15) mix.currentTime = t;
+    };
+    const started = Promise.resolve(mix.play());
+    started.then(() => settled(true), () => settled(false));
+    return started;
+  }
+
+  /** Where the mix is, for the clock to follow; null while it can't say (paused, seeking, or asked to play and not playing yet). */
+  mixTime() {
+    const { mix } = this;
+    return mix && !this.mixWaits && !mix.paused && !mix.seeking && mix.readyState >= 2 ? mix.currentTime : null;
+  }
+
+  /** Waits for sound to start, but not longer than SOUND_START_MS: the sound system can take its time or never answer, and the picture plays without it. */
+  async soundStarts(started) {
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(() => resolve("late"), SOUND_START_MS); });
+    try {
+      if (await Promise.race([started, late]) === "late") this.log.warn("the sound is not ready yet, the picture starts without it");
+    } catch (err) { this.log.warn("the sound did not start (the browser may need a click first)", { error: err.message }); }
+    finally { clearTimeout(timer); }
+  }
+
   pause() {
+    if (this.starting) { this.starting = null; this.mix?.pause(); this.emit(); return; }
     if (!this.clock.playing) return;
     this.clock.pause();
     this.stallHold = false;
@@ -1499,7 +1541,7 @@ export class PreviewEngine {
     this.emit();
   }
 
-  toggle() { return this.clock.playing ? this.pause() : this.play(); }
+  toggle() { return this.clock.playing || this.starting ? this.pause() : this.play(); }
 
   /** Seek to t (clamped to the range, snapped to the frame grid); resolves once media and overlays show that frame. */
   async seek(t, { settle = true } = {}) {
@@ -1547,7 +1589,7 @@ export class PreviewEngine {
         // the overlays' answers came in after that render: draw once more so every layer's visibility follows them,
         // let the page paint it, and look again (a caption must show the seek's state, not the one before)
         if (!this.render(this.clock.time(), this.clock.playing)) continue;
-        await nextPaint();
+        await painted();
         if (!this.unsettled().length) return true;
         continue;
       }
@@ -1599,7 +1641,7 @@ export class PreviewEngine {
     const fid = this.manifest.fidelity ?? [];
     const approximated = [...new Set(fid.filter(f => f.class !== "E").map(f => `${f.effect} (${f.class})`))];
     return {
-      loaded: true, t: Math.round(t * 1000) / 1000, playing: this.clock.playing, rate: this.clock.rate, quality: this.quality ?? "540p", qualityNote: this.qualityNote(), qualityProgress: this.qualityProgress(),
+      loaded: true, t: Math.round(t * 1000) / 1000, playing: this.clock.playing, starting: Boolean(this.starting), rate: this.clock.rate, quality: this.quality ?? "540p", qualityNote: this.qualityNote(), qualityProgress: this.qualityProgress(),
       duration: this.plan.duration, range: this.range, loop: this.loop, format: this.plan.format.id, fps: this.plan.fps,
       planKey: this.manifest.planKey, revision: this.manifest.revision, tier: this.manifest.tier, audio: this.audioMode, exactAudio: Boolean(this.exactAvailable), layers: this.layers(), liveSources: [...(this.sounds?.values() ?? [])].filter(x => !x.el.paused).length,
       scene: sceneAt(this.plan, t)?.id ?? null,

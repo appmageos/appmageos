@@ -2,6 +2,9 @@
   "name": "experience-host-bundle-tools",
   "private": true,
   "version": "0.0.0",
+  "scripts": {
+    "build": "esbuild entry.js --bundle --minify --format=iife --outfile=../assets/babylon.bundle.js"
+  },
   "devDependencies": {
     "esbuild": "^0.28.2"
   },

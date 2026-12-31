@@ -331,11 +331,11 @@ test("regression: a call hung up on before its report gets its outcome from the 
     const { normalizeBrief } = await import("../src/server/voip/CallBrief.js");
     const { brief } = normalizeBrief({ target: "sip:reception@clinic.example.test", objective: "Book Tuesday morning" });
     const placed = await service.assistantDial({ brief, accountId: "account-0", threadId: "thread-1" });
-    const call = service.getCall(placed.callId);
+    const call = service.calls.get(placed.callId);
     const id = call.baresipCallId || "native-1";
     await service._handleBaresipEvent({ type: "CALL_ESTABLISHED", payload: { id, peeruri: call.peerUri, direction: "outgoing" } });
-    service.getCall(placed.callId).assistantInvolved = true;
-    service.getCall(placed.callId).transcript = [{ speaker: "assistant", text: "Tuesday at 10:30, please." }, { speaker: "user", text: "Tuesday at 10:30 it is. Your reference is 55821. Bye." }];
+    service.calls.get(placed.callId).assistantInvolved = true;
+    service.calls.get(placed.callId).transcript = [{ speaker: "assistant", text: "Tuesday at 10:30, please." }, { speaker: "user", text: "Tuesday at 10:30 it is. Your reference is 55821. Bye." }];
     await service._handleBaresipEvent({ type: "CALL_CLOSED", payload: { id, peeruri: call.peerUri, param: "Connection reset by peer" } });
     for (let i = 0; i < 100 && !saved.length; i++) await new Promise((r) => setTimeout(r, 10));
     return { saved, asked };

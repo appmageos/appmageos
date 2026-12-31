@@ -10,8 +10,15 @@ import { loadSettingsSchema } from "../helpers/os-config/SettingsSchema.js";
 import { TOUR_APP_ID, TOUR_VERSION, TOUR_STEPS, TOUR_CHIPS, tourStepPayload, shouldAutoStart, startIndex, tourStatus, shownIndex } from "../desktop/WelcomeTour.js";
 import { serverText } from "../desktop/serverText.js";
 import { readAppState, writeAppState } from "../helpers/app-state-store.js";
+import { workspaceOutput, workspacesFor } from "../../client/core/MonitorWorkspaces.js";
 import { FrozenWindows } from "../desktop/FrozenWindows.js";
 import { available } from "../helpers/availability.js";
+
+/** One window exactly, for a control that shows it (the window menu). Everybody else names the app. */
+const EXACT_WINDOW = {
+  windowId: z.string().min(1).max(256).optional().describe("exactly this window (an id of listWindows) instead of the app's"),
+  expectedIncarnation: z.string().min(1).max(128).optional().describe("with windowId: its nativeIncarnation; another window under that id is refused")
+};
 
 const MIRROR_RECT = z.object({ x: z.number(), y: z.number(), width: z.number().min(8).max(4096), height: z.number().min(8).max(4096) });
 
@@ -25,9 +32,7 @@ const MIRROR_RECT = z.object({ x: z.number(), y: z.number(), width: z.number().m
  * workspaces read as more workspaces. Without activeOutput (an older plugin): the first output's.
  */
 export function activeOutputTargets(state) {
-  const targets = Array.isArray(state?.targets) ? state.targets : [];
-  const output = targets.some(t => t.output === state?.activeOutput) ? state.activeOutput : targets[0]?.output;
-  return targets.filter(t => t.output === output);
+  return workspacesFor(state);
 }
 
 /**
@@ -136,7 +141,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return payload;
   }
 
-  @rpcMethod({ permission: "system-only", everyday: true, risk: "read",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", everyday: true, risk: "read",
     description: "Start the short welcome tour of the desktop, hosted by Spark (the desktop avatar): launcher and search, dock and tray, Quick Settings, the Assistant, turning on the wake word (only when it is off and voice works), Settings and the AppMage Account, App Center. A card on screen with Next, Back and Skip and an arrow to each real control; clicking the control moves on. Changes nothing. resume: true continues an unfinished tour where it stopped. auto: true only starts it when this user has not seen it and nobody is connected remotely (used after the first login).",
     schema: z.object({ auto: z.boolean().optional(), resume: z.boolean().optional() }).optional(),
     intents: ["show me the welcome tour", "start the welcome tour", "show me around", "give me a tour", "take the tour again", "continue the tour", "show me the basics", "I'm new here, how does this work", "how do I use this computer"],
@@ -167,7 +172,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return { ok: true, step: payload.tour };
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read",
     description: "Whether this user has seen the welcome tour, finished it, and the step an unfinished tour stopped at (canResume).",
     schema: z.object({}).optional()
   })
@@ -206,7 +211,7 @@ export default class DesktopWindowRpc extends BaseRpc {
   @rpcMethod({ risk: "read", permission: "system-only", intents: ["which windows are open", "is the app open"], 
     description: "List tracked desktop windows.",
     // Open With cancellation is verified externally after its own view closes.
-    ownerApps: ["org.appmage.TaskManager", "org.appmage.OpenWith"],
+    ownerApps: ["org.appmage.TaskManager", "org.appmage.OpenWith", "org.appmage.Settings"],
     schema: z.object({}).optional()
   })
   async listWindows() {
@@ -258,6 +263,7 @@ export default class DesktopWindowRpc extends BaseRpc {
   @rpcMethod({ permission: "system-only", agent: false,
     risk: "local-write",
     description: "Request a compositor window action.",
+    ownerApps: ["org.appmage.TaskManager"],
     schema: z.object({
       id: z.string(),
       expectedIncarnation: z.string().min(1).max(128).optional(),
@@ -273,16 +279,22 @@ export default class DesktopWindowRpc extends BaseRpc {
     description: "Minimize, restore, maximize, close, focus or fullscreen an app's window, named by the app (\"files\", \"Text Editor\" or org.appmage.Files) or by words in its title (a file it shows, \"report.md\"); confirms the window's new state. Words: put away, hide, tuck away = minimize; full size, bigger, as big as possible = maximize; close only for close, quit, shut or exit the app (an app's window, never the things inside it, like a VM).",
     schema: z.object({
       app: z.string().min(1).max(256),
-      action: z.enum(["minimize", "restore", "maximize", "unmaximize", "close", "focus", "fullscreen", "unfullscreen"]).describe("put away / hide / tuck away = minimize; close only when the user says close, quit, shut or exit; to snap it to a side or a corner use DesktopWindowRpc.placeWindow")
+      action: z.enum(["minimize", "restore", "maximize", "unmaximize", "close", "focus", "fullscreen", "unfullscreen"]).describe("put away / hide / tuck away = minimize; close only when the user says close, quit, shut or exit; to close all windows, call it once for each app that listWindows names; to snap it to a side or a corner use DesktopWindowRpc.placeWindow")
     }),
-    intents: ["minimize the window", "put it away", "hide the window", "maximize it", "make it full size", "fill the screen", "make it bigger to fill the screen", "make it full screen", "close the app", "quit the app", "shut the app", "exit the app", "switch to the app", "switch to the window", "go to that window", "bring up the window", "focus the window", "bring the window back", "normal size", "bring up the window where my file is open", "the window with my document"],
+    intents: ["minimize the window", "put it away", "hide the window", "maximize it", "make it full size", "fill the screen", "make it bigger to fill the screen", "make it full screen", "close the app", "close the window", "close all windows", "quit the app", "shut the app", "exit the app", "switch to the app", "switch to the window", "go to that window", "bring up the window", "focus the window", "bring the window back", "normal size", "bring up the window where my file is open", "the window with my document"],
     example: { app: "files", action: "minimize" },
     verifies: true
   })
   async windowAction(payload) {
-    // The Assistant never closes an app that has unsaved work; the person does.
+    // The Assistant never closes an app that has unsaved work; the person decides. A window that
+    // can ask (review, openWindow) is asked to close and shows its own Save / Don't Save / Cancel question.
     if (payload?.action === "close" && this.appServer.jobGrants?.current?.()) {
       const unsaved = await this._unsavedWork(payload.app);
+      if (unsaved.length && unsaved.every((a) => a.review || a.openWindow)) {
+        const result = await (await this.appServer.getService("DesktopWindowService")).windowAction(payload);
+        if (result?.ok) return result;
+        return { ok: false, code: "UNSAVED_WORK", asked: true, unsaved, error: `${payload.app} has unsaved work (${unsaved.map((a) => a.label).join(", ")}). The person is being asked on screen whether to save it; the window closes when they answer. Don't answer for them and don't try again.` };
+      }
       if (unsaved.length) return { ok: false, code: "UNSAVED_WORK", unsaved, error: `${payload.app} has unsaved work (${unsaved.map((a) => a.label).join(", ")}). Don't close it; tell the person and let them save or close it.` };
     }
     const service = await this.appServer.getService("DesktopWindowService");
@@ -303,9 +315,10 @@ export default class DesktopWindowRpc extends BaseRpc {
   }
 
   @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, check: "DesktopWindowRpc.listCompositorViews",
-    description: "Place an app's window, named by the app (\"files\", org.appmage.Files; without app, the window in front): snap it to a part of the screen (slot: left, right, top, bottom, top-left, top-right, bottom-left, bottom-right, left-third, center-third, right-third, left-two-thirds, right-two-thirds, center or full), give it any size anywhere (rect: x, y, width, height in pixels, or shares of the screen 0-1 with relative: true; or a size with align, e.g. {width: 1100, height: 820, align: center}), keep it on top of other windows or stop (onTop), or move it to another workspace (workspace, numbered from 1) without switching there. Give one or more; an app with no window yet is started there. Confirms each from the compositor.",
+    description: "Place an app's window, named by the app (\"files\", org.appmage.Files; without app, the window in front): snap it to a part of the screen (slot: left, right, top, bottom, top-left, top-right, bottom-left, bottom-right, left-third, center-third, right-third, left-two-thirds, right-two-thirds, center or full), give it any size anywhere (rect: x, y, width, height in pixels, or shares of the screen 0-1 with relative: true; or a size with align, e.g. {width: 1100, height: 820, align: center}), keep it on top of other windows or stop (onTop), move it to another workspace (workspace, numbered from 1) without switching there, or to another monitor (monitor: main, left, right, up, down, next, or its name; together with slot, that part of that monitor). Give one or more; an app with no window yet is started there. Confirms each from the compositor.",
     schema: z.preprocess(normalizePlacement, z.object({
       app: z.string().min(1).max(256).optional(),
+      ...EXACT_WINDOW,
       slot: z.enum([...SLOTS]).optional(),
       side: z.enum(["left", "right"]).optional(),
       rect: z.object({ x: z.number().optional(), y: z.number().optional(), width: z.number().positive(), height: z.number().positive(), relative: z.boolean().optional(),
@@ -313,9 +326,10 @@ export default class DesktopWindowRpc extends BaseRpc {
         margin: z.number().min(0).max(400).optional().describe("with align: pixels in from the edges it touches") })
         .refine((r) => r.align || (Number.isFinite(r.x) && Number.isFinite(r.y)), { message: "rect needs x and y, or align" }).optional(),
       onTop: z.boolean().optional(),
-      workspace: z.number().int().min(1).max(64).optional()
+      workspace: z.number().int().min(1).max(64).optional(),
+      monitor: z.string().min(1).max(256).optional().describe("main, left, right, up, down (the monitor on that side), next, or a monitor's name")
     })),
-    intents: ["snap the window to the left", "put it on the right half", "put it on the right side of the screen", "move it to the left", "snap it right", "put it in the top right corner", "make it a quarter of the screen", "put it in the bottom half", "make it take the left third", "center the window", "take up the whole screen without maximizing", "make it 800 by 600", "resize the window", "make the window bigger", "make the window smaller", "change the window size", "move the window up", "keep it on top", "always on top", "move the window to workspace 2", "send it to the other desktop"],
+    intents: ["snap the window to the left", "put it on the right half", "put it on the right side of the screen", "move it to the left", "snap it right", "put it in the top right corner", "make it a quarter of the screen", "put it in the bottom half", "make it take the left third", "center the window", "take up the whole screen without maximizing", "make it 800 by 600", "resize the window", "make the window bigger", "make the window smaller", "change the window size", "move the window up", "keep it on top", "always on top", "move the window to workspace 2", "send it to the other desktop", "move the window to the other monitor", "put it on the second screen", "move it to the main monitor", "send it to the left screen"],
     example: { app: "files", slot: "left" },
     verifies: true
   })
@@ -323,12 +337,20 @@ export default class DesktopWindowRpc extends BaseRpc {
     const service = await this.appServer.getService("DesktopWindowService");
     // No app named ("snap it right"): the window in front, never the Assistant's own
     // (2026-12-06: {side: "right"} with no app was refused and the snap reported done anyway).
-    if (!payload.app) {
+    if (!payload.app && !payload.windowId) {
       const front = frontWindow(await service.listWindows());
       if (!front) return { ok: false, code: "NO_WINDOW", error: "No window is open to place; name the app." };
       payload = { ...payload, app: front.appId };
     }
     return service.placeWindow(payload);
+  }
+
+  /** For apps, through the app SDK (openOnOtherMonitor); the Assistant has placeWindow. */
+  @rpcMethod({ permission: "system-only", risk: "local-write", agent: false, paths: { filePath: "read" },
+    schema: z.object({ appId: z.string().min(1).max(256), filePath: z.string().max(4096).optional(), tab: z.string().max(256).optional(), fullscreen: z.boolean().optional() }).strict()
+  })
+  async openOnOtherMonitor(payload) {
+    return (await this.appServer.getService("DesktopWindowService")).openOnOtherMonitor(payload);
   }
 
   @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, check: "DesktopWindowRpc.listCompositorViews", verifies: true,
@@ -338,7 +360,10 @@ export default class DesktopWindowRpc extends BaseRpc {
       // g.chain3.side-by-side.*: the Assistant's own ui arrange was chosen, and the apps never tiled).
       "files on the left and the browser on the right", "the browser on one side and the mail on the other", "open two apps next to each other"],
     example: { apps: ["files", "browser"] },
-    schema: z.object({ apps: z.array(z.string().min(1).max(256)).min(2).max(9) })
+    schema: z.object({
+      apps: z.array(z.string().min(1).max(256)).min(2).max(9).optional(),
+      windowIds: z.array(z.string().min(1).max(256)).min(2).max(9).optional().describe("exactly these open windows (ids of listWindows) instead of apps")
+    }).refine((a) => a.apps || a.windowIds, "Give apps or windowIds.")
   })
   async tileWindows(payload) {
     return (await this.appServer.getService("DesktopWindowService")).tileWindows(payload);
@@ -350,6 +375,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     example: { app: "files", slot: "left" },
     schema: z.preprocess(normalizePlacement, z.object({
       app: z.string().min(1).max(256),
+      ...EXACT_WINDOW,
       slot: z.enum([...SLOTS]).optional(),
       rect: z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive(), relative: z.boolean().optional() }).optional()
     }))
@@ -369,7 +395,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return (await this.appServer.getService("DesktopWindowService")).forgetWindowPlace(payload);
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read",
     description: "Where each app's windows open (the place remembered for it: a slot or rect) and the saved window layouts (by name, with their apps). Answers \"where do you open X\".",
     intents: ["what layouts have I saved", "where does files open", "where do you open the calculator", "where will the terminal open", "which apps have a remembered place"],
     schema: z.object({}).optional()
@@ -378,7 +404,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return (await this.appServer.getService("DesktopWindowService")).listWindowPlaces();
   }
 
-  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, verifies: true,
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], returns: "own", permission: "system-only", risk: "local-write", everyday: true, verifies: true,
     description: "Save the open windows and where they are as a named layout (all of them, or only apps). Saving under an existing name replaces it.",
     intents: ["save this layout", "remember this window arrangement as work", "save my windows as coding"],
     example: { name: "work" },
@@ -388,7 +414,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return (await this.appServer.getService("DesktopWindowService")).saveWindowLayout(payload);
   }
 
-  @rpcMethod({ returns: "own", permission: "system-only", risk: "local-write", everyday: true, verifies: true,
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], returns: "own", permission: "system-only", risk: "local-write", everyday: true, verifies: true,
     description: "Bring back a saved window layout by name: open windows move into place; apps that are not open are opened straight into their places. Confirms each window.",
     intents: ["restore my work layout", "set up my windows like before", "bring back the coding layout", "load my layout",
       // 2026-12-07 run 170113, g.today.layout.restore: ran ui arrange (the Assistant's own window).
@@ -409,7 +435,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return (await this.appServer.getService("DesktopWindowService")).describeWindowMemory();
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", check: "DesktopWindowRpc.getWindowMemory", verifies: true,
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "local-write", check: "DesktopWindowRpc.getWindowMemory", verifies: true,
     description: "Forget where an app's window was last and any place chosen for it, so it opens where the desktop puts it; without app, every app's last position (chosen places and saved layouts stay). Only window positions: what the app itself remembers (its mode, history, where you were in it) is AppStateRpc.clearAppState.",
     intents: ["forget where the calculator was", "stop opening files where I left it", "forget all window positions"],
     schema: z.object({ app: z.string().min(1).max(256).optional() }).optional()
@@ -418,7 +444,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return (await this.appServer.getService("DesktopWindowService")).forgetWindowMemory(payload || {});
   }
 
-  @rpcMethod({ permission: "system-only", risk: "destructive", check: "DesktopWindowRpc.listWindowPlaces",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "destructive", check: "DesktopWindowRpc.listWindowPlaces",
     description: "Delete a saved window layout by name.",
     intents: ["delete the work layout", "remove that saved layout"],
     schema: z.object({ name: z.string().min(1).max(80) })
@@ -454,7 +480,7 @@ export default class DesktopWindowRpc extends BaseRpc {
       requireIdle: z.boolean().optional(),
       notAfter: z.number().finite().positive().optional(),
       expectedController: z.object({ surface: z.enum(["shell:system_overlay", "shell:dialog_overlay"]), controllerInstanceId: z.string().min(1).max(128), generation: z.number().int().min(1) }).optional(),
-      component: z.enum(["launcher", "quick", "calendar", "context_menu", "tasks", "cloudsync", "systemmonitor", "screenshot", "keyring_prompt", "workspaces", "app_shell_menu", "browser_panel", "resource_picker", "dialog", "agent", "window_preview", "capture_card", "shortcuts", "quick_look"]),
+      component: z.enum(["launcher", "quick", "calendar", "context_menu", "tasks", "cloudsync", "systemmonitor", "screenshot", "keyring_prompt", "workspaces", "app_shell_menu", "browser_panel", "resource_picker", "dialog", "agent", "window_preview", "capture_card", "shortcuts", "displays", "quick_look"]),
       // "stacked": opens above the surface showing now (Quick Look over the launcher or a
       // file picker) instead of replacing it; closing it brings that surface back.
       lane: z.enum(["passive", "ambient", "interactive", "modal", "stacked"]).default("interactive"),
@@ -487,7 +513,7 @@ export default class DesktopWindowRpc extends BaseRpc {
   async openTransientSurface(payload) {
     const service = await this.appServer.getService("DesktopWindowService");
     // The opener's identity (from its connection, not the payload) gets the result, nobody else.
-    return service.openTransientSurface(payload, { requester: this.socket?.data || null });
+    return service.openTransientSurface(payload, { requester: this.socket?.data || null, socketId: this.socket?.id || null });
   }
 
   @rpcMethod({ permission: "system-only", agent: false,
@@ -641,7 +667,7 @@ export default class DesktopWindowRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "system-only",
-    description: "Do what a desktop keyboard shortcut does. action \"shortcuts\" shows or hides the sheet of every keyboard shortcut (Super+/); \"screenshot\" opens the screenshot toolbar, where the person picks an area, a window or the whole screen themselves (Print); launcher, quick_settings, notifications, tasks and workspace_overview are those panels. open: true shows a panel, false closes it; without open it toggles.",
+    description: "Do what a desktop keyboard shortcut does. action \"shortcuts\" shows or hides the sheet of every keyboard shortcut (Super+/); \"screenshot\" opens the screenshot toolbar, where the person picks an area, a window or the whole screen themselves (Print); \"displays\" the display choices of Super+P; launcher, quick_settings, notifications, tasks and workspace_overview are those panels. open: true shows a panel, false closes it; without open it toggles.",
     example: { action: "shortcuts", open: false },
     schema: z.object({
       action: z.string(),
@@ -658,7 +684,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return service.execute(action, { open });
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only", description: "Get authoritative compositor workspace state.", schema: z.object({}).optional() })
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], risk: "read", permission: "system-only", description: "Get authoritative compositor workspace state.", schema: z.object({}).optional() })
   async getWorkspaceState() {
     const compositor = await this.appServer.getService("AppMageCompositorService");
     // Always a fresh read: a cached state outlived closed windows when an event was missed.
@@ -704,8 +730,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     const result = await compositor.call("vswitch/send-view", { x, y, "view-id": viewId });
     if (result?.error) return { success: false, code: "INVALID_COMMAND_INPUT", error: result.error };
     const state = await compositor.refresh();
-    const target = (state?.targets || []).find(t => t.workspaceX === x && t.workspaceY === y);
-    const moved = Boolean(target?.windows?.some(w => Number(w.id) === viewId));
+    const moved = (state?.targets || []).some(t => t.workspaceX === x && t.workspaceY === y && t.windows?.some(w => Number(w.id) === viewId));
     return { success: moved, viewId, workspace: { x, y }, ...(moved ? {} : { code: "VERIFICATION_FAILED", error: "The window is not on that workspace" }) };
   }
 
@@ -769,7 +794,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     return listCaptureSources({ compositor });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     check: "DesktopWindowRpc.getWorkspaceState",
     description: "Set how many workspaces there are (a grid of width x height; 3 x 1 is three side by side), and save it. To add or remove some, give add (+1 adds one column, -1 removes one) instead of width and height.",
     intents: ["add another workspace", "more workspaces", "remove a workspace", "how many workspaces"],
@@ -781,7 +806,7 @@ export default class DesktopWindowRpc extends BaseRpc {
     // "add another workspace" without knowing how many there are now.
     if (add !== undefined) {
       if (!compositor.state) await compositor.refresh();
-      const current = compositor.currentTarget();
+      const current = compositor.currentTarget(workspaceOutput(compositor.state) || null);
       if (!current) throw Object.assign(new Error("No active workspace to count from"), { code: "STATE_UNAVAILABLE" });
       width = Math.max(1, Math.min(9, current.gridWidth + add));
       height = current.gridHeight;

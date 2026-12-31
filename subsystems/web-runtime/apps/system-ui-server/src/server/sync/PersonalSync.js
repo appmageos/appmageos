@@ -6,7 +6,8 @@
 //
 // - Apps: Store app ids only, never app data. A new computer offers them (or installs them when
 //   the person chose "install automatically") through the Store's verified install path.
-//   Uninstalling here takes the app off the person's list; it never uninstalls elsewhere.
+//   Uninstalling here takes the app off the person's list; it never uninstalls elsewhere. An app that
+//   is switched off here stays on the list and isn't offered.
 // - Online accounts: password, app-password and API-key accounts carry their credentials, so they
 //   work at once. OAuth accounts (Google, Microsoft) never carry a token: several providers revoke
 //   a whole token family when a refresh token is reused, and each device must stay separately
@@ -35,7 +36,7 @@ export function appsAdapter({ store }) {
     },
     /** The account's apps not installed here: installed now when `auto`, otherwise offered. */
     async apply(items, { auto = false, here = [] } = {}) {
-      const have = new Set(here.map((i) => i.id));
+      const have = new Set([...here.map((i) => i.id), ...Object.keys((await store.installed()) || {})]);
       const missing = items.filter((i) => !have.has(i.id) && /^[A-Za-z0-9._-]{1,128}$/u.test(i.id));
       const offered = [];
       const installed = [];
@@ -43,8 +44,8 @@ export function appsAdapter({ store }) {
         if (!auto) { offered.push({ appId: item.id, name: item.data?.name || item.id }); continue; }
         try {
           // The Store's own path: verified package, store key; an app asking for permissions
-          // waits for the person (acceptPermissions false), so it is offered instead.
-          await store.install({ appId: item.id, acceptPermissions: false });
+          // waits for the person (acceptPermissions names none), so it is offered instead.
+          await store.install({ appId: item.id, acceptPermissions: [] });
           installed.push(item.id);
         } catch (error) {
           offered.push({ appId: item.id, name: item.data?.name || item.id, reason: error.code || "INSTALL_FAILED" });
@@ -122,6 +123,8 @@ const accountData = (account, rule, credentials, provider) => {
 export function accountsAdapter({ accounts, providerOf = () => null }) {
   return {
     kind: "accounts",
+    /** False while a stored list can't be read: an account that shows up later wasn't added again. */
+    whole: () => accounts.accountListWhole?.() !== false,
     async local() {
       const list = await accounts.listAccounts();
       const out = [];
@@ -154,7 +157,8 @@ export function accountsAdapter({ accounts, providerOf = () => null }) {
       const signIn = [];
       const failed = [];
       for (const { id, data } of items) {
-        if (have.has(id) || !data?.providerId) continue;
+        // "here" and not in `here`: local() had to leave it out, and what is on this computer stays as it is.
+        if (have.has(id) || !data?.providerId || accounts.accountState?.(id) === "here") continue;
         const rule = accountRule({ authMode: data.rule === "sign-in" ? "oauth2" : undefined, ...data }, providerOf(data.providerId));
         if (rule === "sign-in" || data.rule === "sign-in") { signIn.push({ id, providerId: data.providerId, label: data.label, username: data.username }); continue; }
         if (rule !== "secret" || !data.credentials) continue;
@@ -179,10 +183,13 @@ export const wifiId = (ssid) => idOf("wifi", ssid);
  * network: NetworkService (getKnownNetworks, getOrderedNetworks, connectWifi, connectHiddenWifi, getWifiStatus).
  */
 export function wifiAdapter({ network, secrets }) {
+  let read = false;
   return {
     kind: "wifi",
+    /** False when the Wi-Fi service didn't answer: a network that shows up later wasn't added again. */
+    whole: () => read,
     async local() {
-      const known = await network.getKnownNetworks().catch(() => []);
+      const known = await network.getKnownNetworks().then((list) => { read = true; return list; }, () => { read = false; return []; });
       const saved = (await secrets.load()) || {};
       const out = [];
       for (const n of known) {

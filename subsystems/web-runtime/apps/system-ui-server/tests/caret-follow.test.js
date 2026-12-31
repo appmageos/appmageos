@@ -179,9 +179,10 @@ test("the Accessibility helper switches caret following with the settings", asyn
   const emitted = [];
   const appServer = { io: { emit: (name, payload) => emitted.push({ name, payload }) }, getService: async () => ({ call: async () => ({ result: "ok" }) }) };
   const helper = new Accessibility({ appServer });
-  await helper.onSettingsChanged({ magnifier: true, magnifierZoom: 3, magnifierFollow: "focus" });
+  const focus = { magnifier: true, magnifierZoom: 3, magnifierFollow: "focus" };
+  await helper.onSettingsChanged(focus, { previous: {} });
   assert.equal(helper.caretFollow.active, true);
-  await helper.onSettingsChanged({ magnifier: true, magnifierZoom: 3, magnifierFollow: "pointer" });
+  await helper.onSettingsChanged({ ...focus, magnifierFollow: "pointer" }, { previous: focus });
   assert.equal(helper.caretFollow.active, false);
   assert.deepEqual(emitted.map((e) => e.payload.active), [true, false]);
 });

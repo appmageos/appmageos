@@ -153,6 +153,20 @@ There is no cross-user discovery: an earlier design scanned `/home/*` and `/var/
 and that code is gone. The file survives daemon restarts, reboots and upgrades because it is in the
 person's persistent home.
 
+**An account that is missing is not an account that was removed.** Only what a person removed counts as removed.
+Everything that deletes, stops or hides something because an account is gone asks `UserAccountService.accountState(id)`:
+
+| Answer | When | What may be deleted |
+| :--- | :--- | :--- |
+| `here` | The account exists, also when its owner or its sign-in can't be read just now, so that `listAccounts()` leaves it out | Nothing |
+| `removed` | A person removed it: its id is in `removed` in the stored file. In a list of an earlier version, read whole, what is missing in it (`missingRemoved` keeps this) | What belongs to it |
+| `unknown` | Anything else, for example a file that is gone, damaged or can't be read | Nothing |
+
+A list that can't be read (`AccountListFile`) is moved to `online_accounts_unread/` before a new one is written; when that
+fails, nothing is written. It is read again at each start. Until then the new list says `incomplete`, and Settings › Online
+Accounts asks whether an account is missing. The doubt ends when all of it was read, or when the person says that nothing is
+missing (`confirmAccountList`); that old list stays there, as `.settled`.
+
 ---
 
 ## 5. Why Cloud Queues & Serverless Backends Are Not Needed
@@ -283,6 +297,7 @@ Communication between `WhatsAppBridgeManager` and the daemon occurs strictly ove
 #### 4. Media & Attachment Security Pipeline
 When media files are transferred through the bridge:
 1. Binary blobs stream from the bridge into a staging buffer.
-2. The blob is scanned via `SecurityService` (ClamAV daemon) before being committed to persistent storage.
-3. Once verified clean, the attachment is placed in the content-addressed blob store (`~/.local/share/appmage/chat/blobs/<hash>`).
+2. The attachment is placed in the content-addressed blob store (`~/.local/share/appmage/chat/blobs/<hash>`), recorded as not scanned.
+
+Planned, not in 0.4: a malware scan between the two steps.
 

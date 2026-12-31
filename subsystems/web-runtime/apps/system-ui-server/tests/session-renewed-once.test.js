@@ -24,7 +24,7 @@ test("a refused call renews the session and is made once more", async (t) => {
   const { base, calls } = component([refused(), "done"]);
   assert.equal(await base.rpc("A.b", { c: 1 }), "done");
   assert.deepEqual(requests, [["/api/session/refresh", { method: "POST", credentials: "same-origin" }]]);
-  assert.deepEqual(calls, [["A.b", { c: 1 }, {}], ["A.b", { c: 1 }, {}]]);
+  assert.deepEqual(calls, [["A.b", { c: 1 }, {}, {}], ["A.b", { c: 1 }, {}, {}]]);
 
   const again = component([refused(), refused()]);
   await assert.rejects(again.base.rpc("A.b"), { name: "RoleCheck" });

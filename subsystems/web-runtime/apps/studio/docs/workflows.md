@@ -83,7 +83,7 @@ again.
   back one entry and refuses when a later change touched the same places,
   so it never undoes someone else's work.
 - Timeline edits (move, trim, split, delete, ripple-delete, duplicate,
-  insert, anchor) go through `studio clip-edit`: it keeps each clip's
+  insert, set, anchor) go through `studio clip-edit`: it keeps each clip's
   placement relative to others, shows the JSON Patch first, and writes it
   with `--apply --if-revision <rev>`. Prefer it to a hand-written patch for
   these edits.

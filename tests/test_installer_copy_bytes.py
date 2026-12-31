@@ -193,7 +193,7 @@ class EraseCopyTest(unittest.TestCase):
                 mock.patch.object(MODULE, "register_installed_disk_boot_entry"),
                 mock.patch.object(MODULE, "prune_removable_media_boot_entries"),
                 mock.patch.object(MODULE, "source_disks", return_value=set()),
-                mock.patch.object(MODULE.pathlib.Path, "mkdir"), mock.patch.object(MODULE.pathlib.Path, "write_text"),
+                mock.patch.object(MODULE.pathlib.Path, "mkdir"), mock.patch.object(MODULE.appmage_modes, "folder"), mock.patch.object(MODULE.pathlib.Path, "write_text"),
                 mock.patch.object(MODULE.pathlib.Path, "rmdir"), mock.patch.object(MODULE.os, "chmod"),
                 mock.patch.object(MODULE.os, "replace"), mock.patch.object(MODULE, "write_execution_progress"),
                 mock.patch.object(MODULE.subprocess, "run", side_effect=run)):
@@ -246,7 +246,7 @@ class ReinstallDiscardTest(unittest.TestCase):
                 mock.patch.object(MODULE, "current_appmageos_root_label", return_value="AppMageOS_0.3.0"),
                 mock.patch.object(MODULE, "write_execution_progress"), mock.patch.object(MODULE, "reread_partition_table"),
                 mock.patch.object(MODULE.subprocess, "run", side_effect=run),
-                mock.patch("pathlib.Path.mkdir"), mock.patch("pathlib.Path.write_text"),
+                mock.patch("pathlib.Path.mkdir"), mock.patch.object(MODULE.appmage_modes, "folder"), mock.patch("pathlib.Path.write_text"),
                 mock.patch("pathlib.Path.rmdir"), mock.patch.object(MODULE.os, "chmod"), mock.patch.object(MODULE.os, "replace")):
             MODULE.execute_reinstall_install(plan, "pw")
         self.assertNotIn("/dev/vdb3", discarded)

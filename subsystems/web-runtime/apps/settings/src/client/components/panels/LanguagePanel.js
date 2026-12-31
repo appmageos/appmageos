@@ -1,9 +1,11 @@
+import { PersonError } from "../OperationError.js";
 import { escapeHtml } from "@appmage/app-sdk";
 // Language & Region: the interface language, the regional formats (dates,
 // numbers, currency and units, `locale.formats`, the same choice as the installer's "Formats") and
-// the keyboard layout.
+// the keyboard layouts with the key that switches between them (KeyboardLayoutsSection.js).
 import { renderFormatsPicker, attachFormatsPicker, formatsLocaleFor, countryForZone } from "@appmage/app-sdk/region-formats";
 import { loadTimezoneTable } from "@appmage/app-sdk/timezone-picker";
+import { KeyboardLayoutsSection } from "./KeyboardLayoutsSection.js";
 
 export default class LanguagePanel {
   get log() {
@@ -25,15 +27,10 @@ export default class LanguagePanel {
   static immediate = false;
 
   async render(shell, container) {
-    let currentLocale = {};
-    try {
-      currentLocale = await shell.rpc("OSConfigurationRpc.getSettings", { name: "locale" }) || {};
-    } catch {}
+    const currentLocale = await shell.rpc("OSConfigurationRpc.getSettings", { name: "locale" }) || {};
 
-    let keyboardState = { layout: "us", layoutsList: [] };
-    try {
-      keyboardState = await shell.rpc("OSConfigurationRpc.getKeyboardState") || keyboardState;
-    } catch {}
+    this.keyboards = new KeyboardLayoutsSection({ shell, panel: this });
+    await this.keyboards.load();
 
     const availableLanguages = shell.appClient?.tx?.getAvailableLanguages?.() || [
       { code: "en", name: "English", dir: "ltr" },
@@ -44,14 +41,13 @@ export default class LanguagePanel {
     ];
 
     const currentLang = shell.appClient?.tx?.getCurrentLanguage?.() || localStorage.getItem("userLanguage") || currentLocale.language || "en";
+    this.savedLanguage = currentLang;
     // Formats: what is set (here, by the installer, or the system's), else the language in the
     // country of the system's time zone, from the locales this system has.
     const formatLocales = await shell.rpc("SystemRpc.listFormatLocales", {}).then((r) => (Array.isArray(r?.locales) ? r.locales : null)).catch(() => null);
     const zoneRows = await loadTimezoneTable((method, params) => shell.rpc(method, params)).catch(() => []);
     const derived = formatsLocaleFor({ language: currentLocale.language || currentLang, country: countryForZone(currentLocale.timezone, zoneRows), available: formatLocales });
     this.formatsState = { stored: currentLocale.formats || "", value: currentLocale.formats || derived.locale, available: formatLocales || [], suggestion: derived.locale, language: currentLang, chosen: false };
-    const currentLayout = keyboardState.layout || "us";
-    const layouts = keyboardState.layoutsList || [];
 
     container.innerHTML = `
       <div class="settings-group glass">
@@ -62,7 +58,7 @@ export default class LanguagePanel {
             <span class="row-desc" style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));" data-i18n="Select the language and layout direction for the desktop shell and applications">${shell.t("Select the language and layout direction for the desktop shell and applications")}</span>
           </div>
           <select class="settings-select form-select" id="desktop-language-select" style="max-width: 220px;">
-            ${availableLanguages.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === currentLang ? "selected" : ""}>${escapeHtml(l.name)} (${escapeHtml(l.code)}) ${l.dir === "rtl" ? "— RTL" : ""}</option>`).join("")}
+            ${availableLanguages.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === currentLang ? "selected" : ""} data-i18n-skip>${escapeHtml(l.name)} (${escapeHtml(l.code)}) ${l.dir === "rtl" ? "— RTL" : ""}</option>`).join("")}
           </select>
         </div>
       </div>
@@ -81,22 +77,14 @@ export default class LanguagePanel {
       </div>
 
       <div class="settings-group glass" style="margin-top: 16px;">
-        <h3 class="group-title" data-i18n="Keyboard Layout (systemd-localed)">${shell.t("Keyboard Layout (systemd-localed)")}</h3>
-        <div class="settings-row" style="display: flex; justify-content: space-between; align-items: center;">
-          <div class="row-info" style="display: flex; flex-direction: column;">
-            <span class="row-label" style="font-weight: 600;" data-i18n="Input Source Layout">${shell.t("Input Source Layout")}</span>
-            <span class="row-desc" style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color));" data-i18n="Set standard physical keyboard keymap">${shell.t("Set standard physical keyboard keymap")}</span>
-          </div>
-          <select class="settings-select form-select" id="keyboard-layout-select" style="max-width: 220px;">
-            ${layouts.map(l => `<option value="${l.code}" ${l.code === currentLayout ? "selected" : ""}>${l.name || l.code}</option>`).join("")}
-            ${layouts.length === 0 ? `<option value="us">${this.t("English (US)")}</option>` : ''}
-          </select>
-        </div>
+        <h3 class="group-title" data-i18n="Keyboard layouts">${shell.t("Keyboard layouts")}</h3>
+        <div id="keyboard-layouts-host" data-settings-view></div>
       </div>
     `;
   }
 
   async bindEvents(shell, container) {
+    this.keyboards?.attach(container.querySelector("#keyboard-layouts-host"));
     const host = container.querySelector("#formats-picker-host");
     if (!host || !this.formatsState) return;
     const state = this.formatsState;
@@ -106,10 +94,19 @@ export default class LanguagePanel {
 
   async save(shell) {
     const langSelect = document.querySelector("#desktop-language-select");
-    const kbSelect = document.querySelector("#keyboard-layout-select");
+    // A new language draws the page again, with new sections: what was edited is in these.
+    const { keyboards, formatsState } = this;
 
-    if (langSelect) {
+    if (langSelect && langSelect.value !== this.savedLanguage) {
       const newLang = langSelect.value;
+      // Stored first: a language that was not saved is not shown either, and would be gone after the next start.
+      // One key: a whole-group save of { language } dropped the clock, world clocks and formats.
+      const result = await shell.rpc("OSConfigurationRpc.setSetting", { group: "locale", key: "language", value: newLang }).catch((error) => ({ ok: false, error: error?.message }));
+      if (result?.ok === false) {
+        this.log.warn("The language was not saved", { error: result.error });
+        throw new PersonError(shell.t("The language could not be saved. Try again."));
+      }
+      this.savedLanguage = newLang;
       const available = shell.appClient?.tx?.getAvailableLanguages?.() || [
         { code: "en", name: "English", dir: "ltr" },
         { code: "es", name: "Español", dir: "ltr" },
@@ -128,33 +125,18 @@ export default class LanguagePanel {
         await shell.appClient.tx.setLanguage(newLang);
       }
 
-      try {
-        // One key: a whole-group save of { language } dropped the clock, world clocks and formats.
-        await shell.rpc("OSConfigurationRpc.setSetting", { group: "locale", key: "language", value: newLang });
-      } catch (err) {
-        this.log.warn("Failed to save locale settings:", err);
-      }
 
       window.dispatchEvent(new CustomEvent("desktop-language-changed", { detail: { language: newLang, dir: match.dir || "ltr" } }));
     }
 
     // Formats the person picked here; the suggestion is never saved as if they had chosen it.
-    if (this.formatsState?.chosen && this.formatsState.value !== this.formatsState.stored) {
-      const result = await shell.rpc("OSConfigurationRpc.setSetting", { group: "locale", key: "formats", value: this.formatsState.value });
-      if (result && result.ok === false) throw new Error(shell.t("The formats could not be saved. Try again."));
-      this.formatsState.stored = this.formatsState.value;
+    if (formatsState?.chosen && formatsState.value !== formatsState.stored) {
+      const result = await shell.rpc("OSConfigurationRpc.setSetting", { group: "locale", key: "formats", value: formatsState.value }).catch((error) => ({ ok: false, error: error?.message }));
+      if (result && result.ok === false) throw new PersonError(shell.t("The formats could not be saved. Try again."));
+      formatsState.stored = formatsState.value;
     }
 
-    if (kbSelect) {
-      const newLayout = kbSelect.value;
-      try {
-        // The KeyboardLayout helper applies "keyboard-layout" settings to this person (wayfire.ini);
-        // OSConfigurationRpc.setKeyboardLayout never existed, so the picker did nothing.
-        await shell.rpc("OSConfigurationRpc.saveSettings", { name: "keyboard-layout", settings: { layout: newLayout } });
-      } catch (err) {
-        this.log.warn("Failed to update keyboard layout:", err);
-      }
-    }
+    await keyboards?.save();
 
     return { success: true };
   }

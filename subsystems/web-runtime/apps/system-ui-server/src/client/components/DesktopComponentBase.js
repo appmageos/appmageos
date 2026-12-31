@@ -4,6 +4,7 @@ import { choiceAnswer } from "../core/AppDialogs.js";
 import { runWithProgress } from "../core/ProgressAction.js";
 import { ConnectivityStore, isOffline } from "../core/Connectivity.js";
 import { displayParameter } from "../core/LaunchParameters.js";
+import { KeptApprovals, pageActor } from "../core/PageActor.js";
 
 // One authorization attempt per application surface. All Settings panels and
 // App Center actions already converge here, so repeated clicks join the same
@@ -23,6 +24,11 @@ export class DesktopComponentBase extends ComponentBase {
     this.setupLanguageListener();
   }
 
+  /** The administrator approval this surface keeps for a while: the person's, or while an agent works here only its own. */
+  get approvals() { return (this._approvals ||= new KeptApprovals()); }
+  get elevationToken() { return this.approvals.get(); }
+  set elevationToken(token) { this.approvals.set("", token); }
+
   get socket() {
     return this.appClient?.socket || this.appClient?.rpcClient?.socket || (typeof window !== "undefined" ? (window.appClient?.socket || window.appClient?.rpcClient?.socket) : null) || null;
   }
@@ -40,7 +46,10 @@ export class DesktopComponentBase extends ComponentBase {
   el(tag, className = "", text = "") {
     const node = document.createElement(tag);
     if (className) node.className = className;
-    if (text) node.textContent = text;
+    // { name } is what a person wrote: shown as it is, and marked so that a language change leaves it alone.
+    const written = Boolean(text) && typeof text === "object" && "name" in text;
+    if (written) node.setAttribute("data-i18n-skip", "");
+    if (text) node.textContent = written ? text.name ?? "" : text;
     return node;
   }
 
@@ -110,14 +119,14 @@ export class DesktopComponentBase extends ComponentBase {
     this.log.info("Session refreshed");
   }
 
-  async rpc(method, params = {}, { retry = true, elevationToken = null } = {}) {
+  async rpc(method, params = {}, { retry = true, elevationToken = null, timeoutMs } = {}) {
     const scopedElevationToken = elevationToken || this.elevationToken || null;
     const context = {
       ...(scopedElevationToken ? { elevationToken: scopedElevationToken } : {}),
     };
 
     try {
-      return await this.appClient.rpcClient.call(method, params, context);
+      return await this.appClient.rpcClient.call(method, params, context, timeoutMs ? { timeoutMs } : {});
     } catch (err) {
       // Detect session invalidation: RoleCheck middleware error with public role
       const isAuthError = err?.name === "RoleCheck" || err?.type === "middleware" && err?.name === "RoleCheck";
@@ -126,7 +135,7 @@ export class DesktopComponentBase extends ComponentBase {
         try {
           await this._refreshSessionToken();
           // Retry once with the renewed session — retry=false prevents infinite loops
-          return await this.rpc(method, params, { retry: false, elevationToken: scopedElevationToken });
+          return await this.rpc(method, params, { retry: false, elevationToken: scopedElevationToken, timeoutMs });
         } catch (refreshErr) {
           this.log.error("Session refresh failed:", refreshErr);
         }
@@ -140,7 +149,7 @@ export class DesktopComponentBase extends ComponentBase {
   async requestElevationForApp(app, scopes = ["app.launch.elevated"], options = {}) {
     const appId = app?.id || "unknown";
     // The password answers one request of the Assistant: another one never shares its prompt.
-    const requestKey = JSON.stringify([[...new Set(scopes.map(String))].sort(), options.approvalId || null]);
+    const requestKey = JSON.stringify([[...new Set(scopes.map(String))].sort(), options.approvalId || null, pageActor.task]);
     const active = elevationFlights.get(appId);
     if (active?.requestKey === requestKey) return active.promise;
     // A different privilege request must not inherit the first request's
@@ -159,7 +168,8 @@ export class DesktopComponentBase extends ComponentBase {
     const appId = app?.id || "unknown";
     const reason = typeof options.reason === "string" && options.reason.trim()
       ? options.reason.trim().slice(0, 600)
-      : `Run ${app?.name || appId} with administrator privileges`;
+      : pageActor.task ? this.t("The Assistant asks for this. The approval covers only what it does in this conversation, for at most 5 minutes.")
+        : `Run ${app?.name || appId} with administrator privileges`;
     const request = { appId, scopes, reason, ...(options.approvalId ? { approvalId: options.approvalId } : {}) };
     window.__appmageAcquireModalBlocker?.("Preparing administrator authorization…");
     try {
@@ -173,7 +183,7 @@ export class DesktopComponentBase extends ComponentBase {
           : this.t("Enter the administrator password for {user}.", { user: who });
         const elevationToken = await this.promptDialog(
             response.series
-              ? `${ask} ${this.t("For the next 5 minutes this also covers every other administrator command the Assistant runs, without asking for the password again.")}`
+              ? `${ask} ${this.t("For the next 5 minutes this also covers every other administrator command the Assistant runs in this conversation, without asking for the password again.")}`
               : ask,
             {
               title: this.t("Administrator Privileges"),
@@ -196,11 +206,13 @@ export class DesktopComponentBase extends ComponentBase {
         // The server's reason is for the log; the person reads a translated sentence with the next step.
         const message = response?.reason || "Administrator authorization was not granted.";
         this.log.warn("elevation.refused", { appId, reason: message });
-        const words = /not an administrator/i.test(message)
+        const words = response?.code === "NO_PASSWORD"
+          ? this.t("This needs an administrator's password. That isn't possible in this trial.")
+          : /not an administrator/i.test(message)
           ? this.t("Your account can't make this change. Ask an administrator of this computer to sign in and do it.")
           : this.t("Administrator approval couldn't be asked for. Try again.");
         await this.alertDialog(words, { title: this.t("Administrator approval needed"), severity:"error", icon:"error", labels: { primary: this.t("Close") } });
-        throw new Error(message);
+        throw Object.assign(new Error(message), { told: true });
       }
       return response.elevationToken;
     } finally {

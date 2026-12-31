@@ -1,4 +1,4 @@
-
+import { machineStatus } from "../MachineStatus.js";
 import { escapeHtml } from "@appmage/app-sdk";
 /**
  * MachinesLaunchpadView — Office-style startup & new-tab launcher hub.
@@ -105,11 +105,11 @@ export class MachinesLaunchpadView {
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
             <div style="display:flex; align-items:center; gap:8px;">
               <span class="env-dot ${isRunning ? "running" : ""}"></span>
-              <strong style="font-size:1rem; color:var(--os-text-primary, #fff);">${escapeHtml(env.name)}</strong>
+              <strong style="font-size:1rem; color:var(--os-text-primary, #fff);" data-i18n-skip>${escapeHtml(env.name)}</strong>
             </div>
             ${env.isDefault ? `<span class="machines-env-badge" style="font-size:0.6875rem;">${escapeHtml(this.host.t("Default"))}</span>` : ""}
           </div>
-          <p style="margin:0 0 12px 0; font-size:0.8125rem; color:var(--os-text-muted, #94a3b8); line-height:1.4;">
+          <p style="margin:0 0 12px 0; font-size:0.8125rem; color:var(--os-text-muted, #94a3b8); line-height:1.4;" ${env.description ? "data-i18n-skip" : ""}>
             ${escapeHtml(env.description || this.host.t("Compute workspace"))}
           </p>
         </div>
@@ -188,6 +188,12 @@ export class MachinesLaunchpadView {
     const catGrid = catSection.querySelector(".machines-catalog-grid");
     const catalogs = [
       {
+        type: "boxes",
+        icon: "bi-box2",
+        title: this.host.t("Boxes"),
+        desc: this.host.t("Run Linux, Android and Windows apps next to your own, kept apart in a Box.")
+      },
+      {
         type: "blueprints",
         icon: "bi-boxes",
         title: this.host.t("Blueprints"),
@@ -217,6 +223,7 @@ export class MachinesLaunchpadView {
         min-height: 120px;
       `;
 
+      // label-ok: our own headings, translated above
       card.innerHTML = `
         <div>
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
@@ -244,7 +251,8 @@ export class MachinesLaunchpadView {
       });
 
       card.addEventListener("click", () => {
-        this.callbacks.onOpenScope?.({ type: cat.type, id: null });
+        if (cat.type === "boxes") this.callbacks.onOpenBoxes?.();   // your Boxes, or the form for the first one
+        else this.callbacks.onOpenScope?.({ type: cat.type, id: null });
       });
 
       catGrid.appendChild(card);
@@ -286,7 +294,6 @@ export class MachinesLaunchpadView {
           min-height: 120px;
         `;
 
-        const isRunning = comp.live?.health === "running";
         const isVm = comp.runtimeType?.includes("vm");
         const compIcon = isVm ? "bi-display" : "bi-box-seam";
 
@@ -295,9 +302,9 @@ export class MachinesLaunchpadView {
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
               <div style="display:flex; align-items:center; gap:8px;">
                 <i class="bi ${compIcon}" style="color:var(--os-accent, #6366f1);"></i>
-                <strong style="font-size:0.9375rem; color:var(--os-text-primary, #fff);">${escapeHtml(comp.name)}</strong>
+                <strong style="font-size:0.9375rem; color:var(--os-text-primary, #fff);" data-i18n-skip>${escapeHtml(comp.name)}</strong>
               </div>
-              <span class="env-dot ${isRunning ? "running" : ""}"></span>
+              <span class="env-dot ${machineStatus(comp).dot}" title="${escapeHtml(this.host.t(machineStatus(comp).word))}"></span>
             </div>
             <div style="font-size:0.75rem; color:var(--os-text-muted, #94a3b8); margin-bottom:12px; display:flex; gap:10px;">
               <span>${escapeHtml(comp.runtimeType || "container")}</span>

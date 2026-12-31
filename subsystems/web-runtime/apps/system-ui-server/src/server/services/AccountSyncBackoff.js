@@ -1,3 +1,5 @@
+import { receiveFailure } from "../mail/receiveReasons.js";
+
 /**
  * Per-account retry pacing for background sync (Mail, Calendar).
  *
@@ -9,7 +11,6 @@
  */
 const MINUTE = 60_000;
 const MAX_DELAY = 60 * MINUTE;
-const AUTH_ERROR = /expired|revoked|invalid_grant|unauthori[sz]ed|\b401\b|sign in to it again|reauth/i;
 
 export class AccountSyncBackoff {
   constructor({ now = () => Date.now() } = {}) {
@@ -17,8 +18,9 @@ export class AccountSyncBackoff {
     this.state = new Map();
   }
 
+  /** By what kind of error it is, never by single words: "the certificate has expired" passes without a new sign-in. */
   static isAuthError(error) {
-    return AUTH_ERROR.test(String(error?.message || error || ""));
+    return receiveFailure(error instanceof Error ? error : new Error(String(error ?? ""))) === "SIGN_IN";
   }
 
   /** True when this account may be synced now. `credentialsKey` changes when the person signs in again. */
@@ -50,7 +52,7 @@ export class AccountSyncBackoff {
     this.state.set(id, {
       attempts,
       message,
-      auth: AccountSyncBackoff.isAuthError(message),
+      auth: AccountSyncBackoff.isAuthError(error),
       credentialsKey: String(credentialsKey),
       nextAt: this.now() + delay,
     });

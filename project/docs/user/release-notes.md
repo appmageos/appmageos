@@ -2,8 +2,8 @@
 title: Release Notes
 description: What changed in each published AppMageOS release, newest first.
 guide: user
-version: 0.3.1
-last_updated: 2026-12-24
+version: 0.4.0
+last_updated: 2026-12-31
 maturity: implemented
 ---
 
@@ -11,6 +11,109 @@ maturity: implemented
 
 This page lists every published AppMageOS release, newest first. See
 [Downloads](/downloads) for the current release image.
+
+## v0.4.0 — 2026-12-31 {#v0-4-0}
+
+AppMageOS 0.4 is about daily work. Unsaved work comes back after a crash, Mail, Files, Chat, Calendar and Office do much more, and laptops work with a second monitor or a projector. It also contains security improvements, so please install it on every computer that runs an earlier 0.3 version.
+
+[Download AppMageOS-0.4.0-x86_64.img.xz](/artifacts/public/AppMageOS-0.4.0-x86_64.img.xz)
+([SHA-256](/artifacts/public/AppMageOS-0.4.0-x86_64.img.xz.sha256),
+[signature](/artifacts/public/AppMageOS-0.4.0-x86_64.img.xz.sig),
+[download signing key](/artifacts/public/AppMageOS-download-signing-key.pem)).
+This is the current release; [Downloads](/downloads) always points here too. How to
+check the signature is in [Download and Verify](./getting-started/download-and-verify.md).
+If you already have 0.3.0 or 0.3.1, open Settings > Updates instead. A 0.2 computer can't
+update: back up your files and install from the download.
+
+**Before you update from 0.3, unplug every other USB stick or drive that has AppMageOS on it**, also the stick you installed from. With one connected, 0.3 can choose the wrong drive for the update. From 0.4 on this doesn't matter any more.
+
+### The biggest changes
+
+- **Unsaved work comes back after a crash** in Office, Text Editor, Photos, Draw and the screenshot editor.
+- **Files does what you expect.** USB sticks, cards and disks appear by themselves, and Eject says when you can pull them out. Undo takes back a rename, a move or a move to the Trash. Copies show their progress and can be cancelled, and pictures and videos have small previews.
+- **Mail for every day.** All new mail arrives, not just the newest 50. Mail works offline, waits a few seconds after Send so that you can undo, and can send later, snooze, sort by rules and block a sender. Unsent mails wait in an Outbox with the reason.
+- **Second monitors and projectors.** `Super+P` chooses laptop screen, same picture, extended desktop or second display. Presentation mode keeps the screen on and holds notifications back. Panels, workspaces and brightness can be set for each monitor.
+- **Office works on real files.** Sort, Filter, Print, Export as PDF, comments and templates work. Track Changes marks what you change. Highlights, notes and drawings are saved in the PDF. Before Office saves a Word document, it says what it can't keep.
+- **Chat** has voice messages, forwarding, pasted pictures, mute, mark as unread and group members, and sends several files at once.
+- **Calendar and Contacts stay the same as your account on both sides**, also with Nextcloud and other CalDAV and CardDAV servers. Reminders appear, and events can repeat every weekday or every few weeks.
+- **The Assistant can do more, and asks before what matters.** It works with documents, spreadsheets and PDFs, Browser tabs and downloads, mail and most of Settings. Installing from the store, publishing, erasing a drive or pairing a device gets a card that names exactly what will happen, each time.
+- **App Center keeps apps up to date by itself**, with one button to update everything and a switch to turn it off.
+- **More memory stays free:** about 260 MB more right after you sign in on a laptop with 8 GB.
+
+### Two faults of 0.3.1 you should know about
+
+- **Power mode and automatic network time had no effect in 0.3.1.** The system refused the change, although the power tile showed the new mode. Both work now. Changing the power mode needs you at the computer's own screen; an administrator approves turning network time off or on.
+- **Closing a Machines window could end the desktop in 0.3.1.** When the window showed the display of a virtual machine, the whole session could end with every open app. This is repaired.
+
+### Desktop
+
+- Choose a place for a window with a right-click on its title bar or Alt+Space: a half, a third, a quarter, or all windows tiled.
+- Several keyboard layouts, switched with Super+Space, in the panel or on the sign-in screen.
+- The brightness and microphone keys of a laptop work, and media keys control whatever plays. A small display shows the new level.
+- Files on the desktop can be selected together, renamed, copied and dragged.
+- The panel calendar shows events and other months. The weather is for your own city.
+- Night light has a warmth and times. The clock can be set by hand.
+- The launcher finds apps every time and opens faster. Search in Files works again; in 0.3.1 every search failed.
+- Global shortcuts you choose in Settings work at once and stay. A background you choose stays too.
+- Log out, restart and shut down ask one question about unsaved work in all apps.
+- The lock screen has a power button, and your photo can be on the sign-in screen.
+- Your phone companion MageLink is now called **AppMage Link**. Paired phones and browsers stay paired.
+
+### Apps
+
+- **Help** is an app of its own. It searches the guides of every app and works without the internet.
+- **Browser:** spell check in English and Spanish, bookmarks from and to other browsers, a whole page saved in one file, and every window brings back its own tabs. It searches with the engine you chose.
+- **Text Editor** prints, compares your text with a version that changed on the disk, and keeps a file's line endings and encoding.
+- **Photos** shows folders and slideshows and keeps your edits when you switch tabs.
+- **Media** has subtitles, your own library folders and playlists you can reorder, and goes on when a file can't be played.
+- **Camera** records sound, and a recording is saved when you close the window. Screen recordings can include your camera.
+- **Studio** takes your own videos, pictures and music, with titles, fades, undo, split and captions you type.
+- **Wallet** imports passwords from other browsers and password managers, and the Browser offers them.
+- **Scanner** puts several pages into one PDF. **Draw** takes pictures and Excalidraw files. **Calculator** has percent, degrees and radians, and its wrong answers are repaired.
+- **Phone** shows numbers instead of technical addresses, and finds people on the dial pad by name.
+- **Terminal** asks before it closes a tab with a running program. A program that runs out of memory ends alone.
+
+### Machines and Boxes
+
+- Virtual machines start on installed computers. You can change one later: installer discs, shared folders, USB devices, a larger disk. A security chip (TPM), which Windows 11 needs, is available.
+- Programs that expect Docker work without setting anything up.
+- Boxes, Android and virtual machines use the internet and your network. If one needs a service on this computer, an administrator allows it in Settings > Firewall.
+- Folders you share with a machine are for reading unless you choose otherwise. Machines you already have keep their setting.
+
+### Voice
+
+- "Hey AppMage" wakes by mistake far less often, and sound that the computer plays no longer wakes the Assistant.
+- If you like, the Assistant can speak with a voice that runs on this computer. It is in English and off until you turn it on in Settings > AI Agent > Voice on this computer.
+
+### Installing
+
+- You can choose partitions yourself.
+- Next to Windows or another Linux, the installer offers only sizes that really fit, and makes the other system smaller only when that is needed. It refuses when that would be unsafe, for example when Windows is hibernated. It says why and what to do.
+- The recovery key question at startup says why it appears. A slow security chip gets a second chance before the question comes.
+
+### After you update
+
+- **Update all your computers.** 0.4 no longer deletes settings, apps or accounts on your other computers by mistake. If a computer with 0.3 loses its list, your 0.4 computers bring larger losses back and tell you.
+- **Containers you made in Machines:** open the page of each one once and check who can reach its ports.
+- Phone opens with `Super+Shift+D` now, because `Super+P` opens the projector menu.
+- Chat works with WhatsApp in this version. More services, such as Telegram, Teams and Signal, are planned for later versions.
+- Some choices in Settings that did nothing are gone, for example the dock icon size, a firewall block for a single app and dynamic workspaces.
+
+### Known limits
+
+- **Processor:** AppMageOS runs on 64-bit Intel and AMD PCs.
+- **Secure Boot:** turn it off, or enroll AppMageOS's key from the USB stick's boot menu. See [Secure Boot and AppMageOS](./getting-started/secure-boot.md).
+- **Encryption** is offered during installation and isn't on by default. If you use it, keep the recovery key somewhere safe.
+- **The Assistant can make mistakes,** and its control of the apps isn't fully checked yet. Look at important changes it makes.
+- **Office** can't show or edit presentations. `.doc` and `.odt` files open in another app, such as LibreOffice, which App Center offers. PDFs with a password can't be opened.
+- **Microsoft accounts** can be connected in Settings, but this wasn't tried with a real mailbox yet. A work or school account usually needs its administrator's permission first.
+- **Metered networks:** a phone's hotspot isn't recognised as one. Turn off automatic app updates and backups while your data is limited.
+- **Scanner and Print Queue** weren't tried with a real scanner or printer yet.
+- There is no VPN, no Wi-Fi hotspot and no company or university Wi-Fi with a user name yet, and no typing of Chinese, Japanese or Korean.
+- Encrypted USB sticks don't open in Files.
+- Apps installed from the store each have a page process of their own, so one that hangs leaves the others alone. An open one needs more memory for it.
+- If the screen turns off during a recording, the rest of the video can flicker. Keep the screen on while you record.
+- Windows apps run through Wine, and one person at a time can use Android on a computer.
 
 ## v0.3.1 — 2026-12-24 {#v0-3-1}
 
@@ -20,7 +123,7 @@ This is a security release. Please install it on every computer that runs 0.3.0.
 ([SHA-256](/artifacts/public/AppMageOS-0.3.1-x86_64.img.xz.sha256),
 [signature](/artifacts/public/AppMageOS-0.3.1-x86_64.img.xz.sig),
 [download signing key](/artifacts/public/AppMageOS-download-signing-key.pem)).
-This is the current release; [Downloads](/downloads) always points here too. How to
+How to
 check the signature is in [Download and Verify](./getting-started/download-and-verify.md).
 If you already have 0.3.0, open Settings > Updates instead. A 0.2 computer can't
 update: back up your files and install from the download.

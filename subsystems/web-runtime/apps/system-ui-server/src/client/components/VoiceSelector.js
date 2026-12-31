@@ -175,7 +175,7 @@ export class VoiceSelector extends DesktopComponentBase {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
         </button>
         <div class="vs-voice-info">
-          <div class="vs-voice-name">${this._escape(v.name || v.id)}</div>
+          <div class="vs-voice-name" data-i18n-skip>${this._escape(v.name || v.id)}</div>
           <div class="vs-voice-meta">
             ${providerBadge}
             ${genderBadge}

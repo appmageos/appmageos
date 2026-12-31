@@ -28,15 +28,10 @@ export function viewportToDocument(point, transform) {
 }
 
 export function normalizedRect(start, end, bounds = null) {
-  let x = Math.min(start.x, end.x), y = Math.min(start.y, end.y);
-  let width = Math.abs(end.x - start.x), height = Math.abs(end.y - start.y);
-  if (bounds) {
-    x = clamp(x, 0, bounds.width);
-    y = clamp(y, 0, bounds.height);
-    width = clamp(width, 0, bounds.width - x);
-    height = clamp(height, 0, bounds.height - y);
-  }
-  return { x, y, width, height };
+  // Both corners are brought inside first: a drag that begins outside keeps only what it covers.
+  const inside = (point) => (bounds ? { x: clamp(point.x, 0, bounds.width), y: clamp(point.y, 0, bounds.height) } : point);
+  const from = inside(start), to = inside(end);
+  return { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), width: Math.abs(to.x - from.x), height: Math.abs(to.y - from.y) };
 }
 
 export function adjustmentFilter(adjustments = {}) {
@@ -48,6 +43,79 @@ export function adjustmentFilter(adjustments = {}) {
   const blur = clamp(adjustments.blur ?? 0, 0, 20);
   const hue = clamp(adjustments.hue ?? 0, -180, 180);
   return `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%) grayscale(${grayscale}%) sepia(${sepia}%) blur(${blur}px) hue-rotate(${hue}deg)`;
+}
+
+/** One 3x3 colour step of the CSS filter functions, written as rows. */
+const saturate = (s, [r, g, b] = [0.213, 0.715, 0.072]) => [r + (1 - r) * s, g - g * s, b - b * s, r - r * s, g + (1 - g) * s, b - b * s, r - r * s, g - g * s, b + (1 - b) * s];
+const sepiaRows = (s) => [0.393 + 0.607 * s, 0.769 - 0.769 * s, 0.189 - 0.189 * s, 0.349 - 0.349 * s, 0.686 + 0.314 * s, 0.168 - 0.168 * s, 0.272 - 0.272 * s, 0.534 - 0.534 * s, 0.131 + 0.869 * s];
+const hueRows = (degrees) => {
+  const c = Math.cos((degrees * Math.PI) / 180), s = Math.sin((degrees * Math.PI) / 180);
+  return [0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928,
+    0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.14, 0.072 - c * 0.072 - s * 0.283,
+    0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072];
+};
+
+function colourSteps(data, steps) {
+  if (!steps.length) return;
+  const limit = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
+  for (let i = 0; i < data.length; i += 4) {
+    let r = data[i], g = data[i + 1], b = data[i + 2];
+    for (const { rows, scale, offset } of steps) {
+      if (rows) [r, g, b] = [limit(rows[0] * r + rows[1] * g + rows[2] * b), limit(rows[3] * r + rows[4] * g + rows[5] * b), limit(rows[6] * r + rows[7] * g + rows[8] * b)];
+      else { r = limit(r * scale + offset); g = limit(g * scale + offset); b = limit(b * scale + offset); }
+    }
+    data[i] = r; data[i + 1] = g; data[i + 2] = b;
+  }
+}
+
+/** One box blur along lines `step` apart in memory; past the edge the edge pixel goes on, so no border fades. */
+function boxBlur(data, lines, lineStep, length, step, radius) {
+  const line = new Uint8ClampedArray(length * 4), span = radius * 2 + 1, last = length - 1;
+  for (let n = 0; n < lines; n += 1) {
+    const start = n * lineStep;
+    for (let i = 0; i < length; i += 1) for (let k = 0; k < 4; k += 1) line[i * 4 + k] = data[start + i * step + k];
+    for (let k = 0; k < 4; k += 1) {
+      let sum = 0;
+      for (let i = -radius; i <= radius; i += 1) sum += line[Math.min(last, Math.max(0, i)) * 4 + k];
+      for (let i = 0; i < length; i += 1) {
+        data[start + i * step + k] = sum / span;
+        sum += line[Math.min(last, i + radius + 1) * 4 + k] - line[Math.max(0, i - radius) * 4 + k];
+      }
+    }
+  }
+}
+
+function blurPixels({ width, height, data }, deviation) {
+  const radius = Math.max(1, Math.round((deviation * 3 * Math.sqrt(2 * Math.PI)) / 8));
+  for (let i = 0; i < data.length; i += 4) for (let k = 0; k < 3; k += 1) data[i + k] = (data[i + k] * data[i + 3]) / 255;
+  for (let pass = 0; pass < 3; pass += 1) {
+    boxBlur(data, height, width * 4, width, 4, radius);
+    boxBlur(data, width, 4, height, width * 4, radius);
+  }
+  for (let i = 0; i < data.length; i += 4) if (data[i + 3]) for (let k = 0; k < 3; k += 1) data[i + k] = (data[i + k] * 255) / data[i + 3];
+}
+
+/**
+ * The adjustments on the pixels themselves, in the order of adjustmentFilter(). A saved picture is
+ * made this way because a canvas ignores `filter` where the engine has none, and that loses the
+ * adjustments without a word. False when there is nothing to change.
+ */
+export function adjustPixels(image, adjustments = {}) {
+  const value = (key, neutral, low, high) => clamp(adjustments[key] ?? neutral, low, high);
+  const brightness = value("brightness", 100, 0, 200) / 100, contrast = value("contrast", 100, 0, 200) / 100, saturation = value("saturation", 100, 0, 200) / 100;
+  const grayscale = value("grayscale", 0, 0, 100) / 100, sepia = value("sepia", 0, 0, 100) / 100, blur = value("blur", 0, 0, 20), hue = value("hue", 0, -180, 180);
+  const before = [
+    brightness !== 1 && { scale: brightness, offset: 0 },
+    contrast !== 1 && { scale: contrast, offset: 127.5 * (1 - contrast) },
+    saturation !== 1 && { rows: saturate(saturation) },
+    grayscale && { rows: saturate(1 - grayscale, [0.2126, 0.7152, 0.0722]) },
+    sepia && { rows: sepiaRows(1 - sepia) },
+  ].filter(Boolean);
+  if (!before.length && !blur && !hue) return false;
+  colourSteps(image.data, before);
+  if (blur) blurPixels(image, blur);
+  if (hue) colourSteps(image.data, [{ rows: hueRows(hue) }]);
+  return true;
 }
 
 export class BoundedPhotoHistory {

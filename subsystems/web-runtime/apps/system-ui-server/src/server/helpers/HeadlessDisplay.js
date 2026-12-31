@@ -15,6 +15,10 @@ import path from "node:path";
 import { Logger, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const SOCKET_RE = /wayland-[0-9]+/gu;
+// OpenGL computed by the processor: no graphics card, or a virtual one without 3D. There the card refuses the
+// compositor's buffers ("gbm_bo_create failed"), so the output never shows a frame and a page waits for ever.
+const SOFTWARE_GL_RE = /GL renderer: (?:llvmpipe|softpipe|swrast)/u;
+let softwareGl = false; // found once, true for this computer until the server ends
 
 export class HeadlessDisplay {
   /**
@@ -42,16 +46,31 @@ export class HeadlessDisplay {
     this.log = Logger.getLogger("os-core", "HeadlessDisplay");
   }
 
-  /** Start the compositor; resolves with the socket name once it exists. */
+  /** Start the compositor; resolves with the socket name once it exists. Without a 3D card it draws with pixman. */
   async start() {
+    const name = await this.#start(softwareGl);
+    if (softwareGl || !this.softwareGl) return name;
+    softwareGl = true;
+    this.log.info("no 3D card: the private display draws without OpenGL");
+    await this.stop();
+    return this.#start(true);
+  }
+
+  async #start(pixman) {
     if (!this.runtimeDir) throw new Error("XDG_RUNTIME_DIR is not set; cannot create a private Wayland display");
     this.tmp = await mkdtemp(path.join(this.runtimeDir, this.prefix));   // mkdtemp creates it 0700
     const config = path.join(this.tmp, "wayfire.ini");
+    // other-wayfire-ini: this private display's own, in its temporary folder.
     await writeFile(config, `[core]\nplugins =\nxwayland = false\n\n[output:HEADLESS-1]\nmode = ${this.width}x${this.height}@${Math.round(this.refreshHz * 1000)}\nscale = 1\n`);
-    const env = childEnvironment({ XDG_RUNTIME_DIR: this.tmp, WLR_BACKENDS: "headless", WLR_LIBINPUT_NO_DEVICES: "1", WAYLAND_DISPLAY: null, DISPLAY: null });
+    const env = childEnvironment({ XDG_RUNTIME_DIR: this.tmp, WLR_BACKENDS: "headless", WLR_LIBINPUT_NO_DEVICES: "1", WAYLAND_DISPLAY: null, DISPLAY: null, ...(pixman ? { WLR_RENDERER: "pixman" } : {}) });
     this.child = spawn(this.wayfire, ["-c", config], { env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
-    const collect = chunk => { output = (output + chunk.toString()).slice(-8000); };
+    this.softwareGl = false;
+    const collect = chunk => {
+      output += chunk.toString();
+      this.softwareGl ||= SOFTWARE_GL_RE.test(output);
+      output = output.slice(-8000);
+    };
     this.child.stdout.on("data", collect);
     this.child.stderr.on("data", collect);
     const exited = new Promise(resolve => {

@@ -33,6 +33,15 @@ export function findSettingRow(root, { group, key, label } = {}) {
   return [...root.querySelectorAll(ROW)].find((row) => row.textContent.replace(/\s+/gu, " ").trim().toLowerCase().startsWith(words)) || null;
 }
 
+/** The outline's look, once per page. */
+export function flashStyles() {
+  if (typeof document === "undefined" || document.getElementById("os-assistant-row-flash-styles")) return;
+  const style = document.createElement("style");
+  style.id = "os-assistant-row-flash-styles";
+  style.textContent = ROW_FLASH_STYLES;
+  document.head.appendChild(style);
+}
+
 /** Outline a row for `ms` and bring it into view. Returns the row, or null. */
 export function flashSettingRow(root, setting, { ms = 2200, scroll = true } = {}) {
   const row = findSettingRow(root, setting);

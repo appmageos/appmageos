@@ -1,5 +1,7 @@
 import { escapeHtml } from "@appmage/app-sdk";
 import { openRecoveryKeyEntry } from "@appmage/app-sdk/recovery-key";
+import { attempt } from "./helpers/panelProblems.js";
+import { ACCOUNT_CHANGE, ACCOUNT_CREATE_OR_DELETE, accountFailureText, accountRefusalText } from "./helpers/accountRefusal.js";
 
 // Shown as "GB" (as Grow home did); Root1 keeps whole GiB.
 const GB = 1024 ** 3;
@@ -83,13 +85,38 @@ export default class UsersPanel {
     }
     try {
       await shell.ensureElevated();
-      await shell.rpc("SystemRpc.setHomeLimit", { username, bytes });
+      await shell.rpc("SystemRpc.setHomeLimit", { username, bytes }, ACCOUNT_CHANGE);
       shell.showStatus?.(shell.t("Home folder limit saved."), "success");
       await this.render(shell, container);
       await this.bindEvents(shell, container);
     } catch (err) {
-      shell.showStatus?.(err?.message || shell.t("The home folder limit could not be saved."), "error");
+      shell.showStatus?.(accountFailureText(shell, err, "The home folder limit could not be saved.", name), "error");
     }
+  }
+
+  /** Make administrator / standard. The last administrator stays one: nobody could change the system after that. */
+  privilegeButton(shell, u) {
+    if (["appmage", "root"].includes(u.username)) return "";
+    const last = u.isAdmin && this.users.filter((other) => other.isAdmin).length <= 1;
+    const label = shell.t(u.isAdmin ? "Make standard user" : "Make administrator");
+    return `<button class="settings-btn btn-user-privilege" data-human-only data-user="${shell.escapeHtml(u.username)}" ${last ? `disabled title="${shell.escapeHtml(shell.t("This computer needs at least one administrator."))}"` : ""} style="height: 34px; font-size: var(--os-text-xs); margin-inline: auto 8px;">${shell.escapeHtml(label)}</button>`;
+  }
+
+  async changePrivilege(shell, container, username, button) {
+    const user = this.users.find((u) => u.username === username);
+    if (!user) return;
+    const name = user.realName || username, isAdmin = !user.isAdmin;
+    const sure = await shell.confirmDialog(shell.t(isAdmin ? "{name} will be able to change the whole system and every account on this computer." : "{name} will no longer be able to change the system or other accounts.", { name }),
+      { title: shell.t(isAdmin ? "Make {name} an administrator?" : "Make {name} a standard user?", { name }), labels: { primary: shell.t(isAdmin ? "Make administrator" : "Make standard user"), secondary: shell.t("Cancel") } });
+    if (!sure) return;
+    const changed = await attempt(shell, (error) => accountRefusalText(shell, error) || shell.t("The account was not changed. Try again."), async () => {
+      await shell.ensureElevated();
+      return shell.rpc("SystemRpc.updateUserPrivileges", { username, isAdmin }, ACCOUNT_CHANGE);
+    }, { button });
+    if (!changed) return;
+    await this.render(shell, container);
+    await this.bindEvents(shell, container);
+    shell.showStatus?.(shell.t("{name} has the new rights from the next sign-in.", { name }), "success");
   }
 
   renderUserCard(shell, u) {
@@ -101,13 +128,13 @@ export default class UsersPanel {
       <div class="user-account-card" data-username="${shell.escapeHtml(uname)}" style="border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-radius-sm); background: var(--os-surface-2, var(--bs-tertiary-bg)); overflow: hidden; transition: border-color var(--os-motion-duration-base);">
         <div class="user-row-header" style="padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;">
           <div style="display: flex; align-items: center; gap: 14px;">
-            <div style="width: 40px; height: 40px; border-radius: 50%; background: var(--os-accent, var(--bs-primary)); color: var(--bs-primary-contrast, #fff); display: grid; place-items: center; font-weight: 700; font-size: var(--os-text-md); flex-shrink: 0; box-shadow: 0 2px 8px color-mix(in srgb, var(--os-shadow-color) 15%, transparent);">
+            <div style="width: 40px; height: 40px; border-radius: 50%; background: var(--os-accent, var(--bs-primary)); color: var(--bs-primary-contrast, #fff); display: grid; place-items: center; font-weight: 700; font-size: var(--os-text-md); flex-shrink: 0; box-shadow: 0 2px 8px color-mix(in srgb, var(--os-shadow-color) 15%, transparent);" data-i18n-skip>
               ${escapeHtml(initial)}
             </div>
             <div>
-              <div style="font-weight: 700; font-size: calc(var(--os-text-base) * 1.036); color: var(--os-text-primary, var(--bs-heading-color));">${shell.escapeHtml(displayName)}</div>
+              <div style="font-weight: 700; font-size: calc(var(--os-text-base) * 1.036); color: var(--os-text-primary, var(--bs-heading-color));" data-i18n-skip>${shell.escapeHtml(displayName)}</div>
               <div style="font-size: var(--os-text-xs); color: var(--os-text-secondary, var(--bs-secondary-color)); display: flex; align-items: center; gap: 6px; margin-top: 2px;">
-                <span>${shell.escapeHtml(uname)}</span>
+                <span data-i18n-skip>${shell.escapeHtml(uname)}</span>
                 ${u.isAdmin ? `<span class="badge" style="background: var(--os-accent, var(--bs-primary)); color: var(--os-on-color); font-size: calc(var(--os-text-base) * 0.714); padding: 2px 6px; border-radius: var(--os-radius-xs); font-weight: 600;" data-i18n="Admin">${shell.t("Admin")}</span>` : `<span class="badge" style="background: var(--os-surface-3, var(--bs-secondary-bg)); color: var(--os-text-secondary, var(--bs-secondary-color)); font-size: calc(var(--os-text-base) * 0.714); padding: 2px 6px; border-radius: var(--os-radius-xs);" data-i18n="Standard">${shell.t("Standard")}</span>`}
               </div>
             </div>
@@ -170,6 +197,8 @@ export default class UsersPanel {
             <button class="settings-btn settings-btn-danger btn-delete-user" data-user="${shell.escapeHtml(uname)}" data-i18n="Delete User" style="height: 34px; font-size: var(--os-text-xs);">
               <i class="bi bi-trash"></i> ${shell.t("Delete User")}
             </button>
+            ${u.photo && uname !== this.ownUsername ? `<button class="settings-btn btn-remove-photo" data-human-only data-uid="${Number(u.uid)}" style="height: 34px; font-size: var(--os-text-xs);">${shell.escapeHtml(shell.t("Remove photo from sign-in screen"))}</button>` : ""}
+            ${this.privilegeButton(shell, u)}
             <button class="settings-btn settings-btn-primary btn-save-profile" data-user="${shell.escapeHtml(uname)}" data-i18n="Save Profile" style="height: 34px; font-size: var(--os-text-xs);">
               <i class="bi bi-check2"></i> ${shell.t("Save Profile")}
             </button>
@@ -185,39 +214,32 @@ export default class UsersPanel {
     const [disk, details, account] = await Promise.all([
       shell.rpc("DiskProtectionRpc.getStatus").catch(() => null),
       shell.rpc("SystemRpc.listUsersWithDetails").catch(() => []),
-      shell.rpc("SystemRpc.getMyAccount").catch(() => null),
+      shell.rpc("SystemRpc.getMyAccount"), // without it one's own password would be set as somebody else's
     ]);
     // One's own password is changed with the current one, also here.
     this.ownUsername = account?.username || null;
     this.homeLimitsMode = disk?.homeLimitsMode || null;
     const detailByName = new Map((Array.isArray(details) ? details : []).map((d) => [d?.username, d]));
-    try {
-      let rawUsers = await shell.rpc("OSConfigurationRpc.getLoginUserRecords").catch(() => []);
-      if (!Array.isArray(rawUsers) || rawUsers.length === 0) {
-        rawUsers = await shell.rpc("SystemRpc.listUsersWithDetails").catch(() => []);
+    // A list that can't be read is the page's error, never "no accounts".
+    let rawUsers = await shell.rpc("OSConfigurationRpc.getLoginUserRecords");
+    if (!Array.isArray(rawUsers) || rawUsers.length === 0) rawUsers = await shell.rpc("SystemRpc.listUsersWithDetails");
+    this.users = (Array.isArray(rawUsers) ? rawUsers : []).map(u => {
+      if (typeof u === "string") {
+        return { username: u, realName: u, shell: "/bin/bash", isAdmin: false };
       }
-      if (!Array.isArray(rawUsers) || rawUsers.length === 0) {
-        rawUsers = await shell.rpc("OSConfigurationRpc.getLoginUsers").catch(() => []);
-      }
-      this.users = (Array.isArray(rawUsers) ? rawUsers : []).map(u => {
-        if (typeof u === "string") {
-          return { username: u, realName: u === "appmage" ? "AppMage User" : u, shell: "/bin/bash", isAdmin: u === "appmage" };
-        }
-        const username = u?.username || u?.user || u?.name || "user";
-        return {
-          username,
-          realName: u?.realName || u?.displayName || u?.name || username,
-          shell: u?.shell || "/bin/bash",
-          isAdmin: Boolean(u?.isAdmin || username === "appmage"),
-          storage: detailByName.get(username)?.storage || u?.homeStorage || u?.storage || null,
-          homeLimit: detailByName.get(username)?.homeLimit,
-          diskUsage: detailByName.get(username)?.diskUsage
-        };
-      }).filter(u => u.username !== "root");
-    } catch (err) {
-      this.log.warn("Failed to query login users:", err);
-      this.users = [];
-    }
+      const username = u?.username || u?.user || u?.name || "user";
+      return {
+        username,
+        realName: u?.realName || u?.displayName || u?.name || username,
+        shell: u?.shell || "/bin/bash",
+        isAdmin: Boolean(u?.isAdmin),
+        storage: detailByName.get(username)?.storage || u?.homeStorage || u?.storage || null,
+        uid: u?.uid,
+        photo: u?.photo || null,
+        homeLimit: detailByName.get(username)?.homeLimit,
+        diskUsage: detailByName.get(username)?.diskUsage
+      };
+    }).filter(u => u.username !== "root");
 
     container.innerHTML = `
       <div class="settings-group glass" style="max-width: 820px; margin: 0 auto; width: 100%;">
@@ -291,6 +313,8 @@ export default class UsersPanel {
       };
     }
 
+    container.querySelectorAll(".btn-user-privilege").forEach((button) => button.addEventListener("click", () => this.changePrivilege(shell, container, button.dataset.user, button)));
+
     if (cancelAddUserBtn) {
       cancelAddUserBtn.onclick = () => {
         this.activeUserForm = false;
@@ -319,12 +343,12 @@ export default class UsersPanel {
         submitAddUserBtn.disabled = true;
         try {
           await shell.ensureElevated();
-          await shell.rpc("SystemRpc.createUser", { username, password, realName, shell: shellPath, isAdmin });
+          await shell.rpc("SystemRpc.createUser", { username, password, realName, shell: shellPath, isAdmin }, ACCOUNT_CREATE_OR_DELETE);
           this.activeUserForm = false;
           await this.render(shell, container);
           await this.bindEvents(shell, container);
         } catch (err) {
-          if (addUserError) addUserError.textContent = `${shell.t("Error creating user")}: ${err.message}`;
+          if (addUserError) addUserError.textContent = accountFailureText(shell, err, "The account was not created");
         } finally {
           submitAddUserBtn.disabled = false;
         }
@@ -377,12 +401,12 @@ export default class UsersPanel {
 
         try {
           await shell.ensureElevated();
-          await shell.rpc("SystemRpc.updateUserProfile", { username, realName, shell: shellPath });
+          await shell.rpc("SystemRpc.updateUserProfile", { username, realName, shell: shellPath }, ACCOUNT_CHANGE);
           shell.showStatus?.(shell.t("Profile saved successfully!"), "success");
           await this.render(shell, container);
           await this.bindEvents(shell, container);
         } catch (err) {
-          shell.showStatus?.(`${shell.t("Failed to save profile")}: ${err.message}`, "error");
+          shell.showStatus?.(accountFailureText(shell, err, "The profile was not saved"), "error");
         }
       };
     });
@@ -454,17 +478,17 @@ export default class UsersPanel {
           }
           showFeedback("loading", shell.t("Updating user password..."));
           if (own) {
-            await shell.rpc("SystemRpc.changeMyPassword", { currentPassword: currentPasswordInput.value, newPassword: newPass });
+            await shell.rpc("SystemRpc.changeMyPassword", { currentPassword: currentPasswordInput.value, newPassword: newPass }, ACCOUNT_CHANGE);
             currentPasswordInput.value = "";
           } else {
-            await shell.rpc("SystemRpc.setUserPassword", { username, password: newPass });
+            await shell.rpc("SystemRpc.setUserPassword", { username, password: newPass }, ACCOUNT_CHANGE);
           }
 
           btn.innerHTML = `<i class="bi bi-check-circle-fill"></i> <span>${shell.t("Updated!")}</span>`;
           btn.classList.remove("settings-btn-primary");
           btn.classList.add("settings-btn-success");
           showFeedback("success", shell.t("Password updated successfully!"));
-          shell.showStatus?.(shell.t("Password successfully updated for ") + username, "success");
+          shell.showStatus?.(shell.t("The password of {username} was changed.", { username }), "success");
 
           if (newPasswordInput) newPasswordInput.value = "";
           if (confirmPasswordInput) confirmPasswordInput.value = "";
@@ -479,8 +503,9 @@ export default class UsersPanel {
         } catch (err) {
           btn.disabled = false;
           btn.innerHTML = origBtnHtml;
-          showFeedback("error", err.message || shell.t("Failed to update password"));
-          shell.showStatus?.(err.message || shell.t("Failed to update password"), "error");
+          const failure = accountFailureText(shell, err, "The password was not changed");
+          showFeedback("error", failure);
+          shell.showStatus?.(failure, "error");
         }
       };
     });
@@ -490,6 +515,22 @@ export default class UsersPanel {
       btn.onclick = (e) => {
         e?.stopPropagation?.();
         this.setHomeLimit(shell, container, btn.dataset.user, btn.classList.contains("btn-home-limit-off"));
+      };
+    });
+
+    // Somebody else's photo on the sign-in screen: an administrator can only take it away.
+    container.querySelectorAll(".btn-remove-photo").forEach(btn => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        try {
+          await shell.ensureElevated();
+          await shell.rpc("SystemRpc.removeSignInPhoto", { uid: Number(btn.dataset.uid) });
+          await this.render(shell, container);
+          await this.bindEvents(shell, container);
+        } catch (err) {
+          this.log.warn("users.photo.failed", { error: err?.message });
+          shell.showStatus?.(shell.t("The photo on the sign-in screen couldn't be changed. Try again."), "error");
+        }
       };
     });
 
@@ -505,7 +546,7 @@ export default class UsersPanel {
         try {
           await shell.ensureElevated();
           shell.showStatus?.(shell.t("Deleting {username}…", { username }), "info");
-          const result = await shell.rpc("SystemRpc.deleteUser", { username, erase: choice.option });
+          const result = await shell.rpc("SystemRpc.deleteUser", { username, erase: choice.option }, ACCOUNT_CREATE_OR_DELETE);
           shell.showStatus?.(this.deletedText(shell, username, result?.data), "success");
           await this.render(shell, container);
           await this.bindEvents(shell, container);
@@ -529,6 +570,7 @@ export default class UsersPanel {
     // Unknown (Incus did not answer) says it too: it is true either way.
     if (notes?.virtualMachines !== 0) items.push(shell.t("Virtual machines belong to this computer, so they stay."));
     if (notes?.joined) items.push(shell.t("This computer stays joined to its AppMage Account. To leave it, go to Settings › Online Accounts."));
+    if (notes?.waitingUploads) items.push(shell.t("Files not uploaded to a cloud drive yet: {count}. They are lost with this account. To keep them, cancel and wait until they are uploaded.", { count: notes.waitingUploads }));
     if (notes?.canErase !== true) {
       const sure = await shell.destructiveDialog(
         shell.t("{username} can no longer sign in. Their files, Boxes and app data are kept on this computer and still use space.", { username }),
@@ -553,7 +595,8 @@ export default class UsersPanel {
   }
 
   deleteErrorText(shell, username, err) {
-    const said = String(err?.message || "");
+    const said = String(err?.message || ""), refused = accountRefusalText(shell, err);
+    if (refused) return refused;
     if (/not confirmed yet|not finished yet/i.test(said)) return shell.t("Deleting {username} isn't finished yet. This computer completes it by itself. Check again in a few minutes.", { username });
     if (/can't be identified/i.test(said)) return shell.t("This computer couldn't confirm who asked to erase the data, so nothing was deleted or erased.");
     if (/another account is being changed/i.test(said)) return shell.t("Another account is being changed. Try again in a moment.");

@@ -5,7 +5,27 @@ export function advanceWidgetTimer(widget, now = Date.now()) {
   if (elapsed <= 0) return false;
   widget._lastTick += elapsed * 1000;
   widget.timerRemaining = Math.max(0, Number(widget.timerRemaining ?? widget.timerDuration ?? 300) - elapsed);
-  if (widget.timerRemaining === 0) widget.timerRunning = false;
+  if (widget.timerRemaining === 0) { widget.timerRunning = false; delete widget.timerAlarm; }
+  return true;
+}
+
+/**
+ * Follow the timer service (its `agent:countdowns` state), which alerts the person at the end: a running widget takes its end
+ * time from there, and stops when the timer went off or was cancelled somewhere else. Returns whether WIDGET changed.
+ */
+export function followTimerAlarm(widget, { now, countdowns, finished } = {}, clock = Date.now()) {
+  if (!widget.timerRunning || !widget.timerAlarm || !Array.isArray(countdowns)) return false;
+  const alarm = countdowns.find(item => item.id === widget.timerAlarm);
+  widget._lastTick = clock;
+  if (alarm) {
+    const remaining = Math.max(0, Math.round((alarm.dueAt - now) / 1000));
+    const changed = remaining !== widget.timerRemaining;
+    widget.timerRemaining = remaining;
+    return changed;
+  }
+  if (finished?.id === widget.timerAlarm) widget.timerRemaining = 0;
+  widget.timerRunning = false;
+  delete widget.timerAlarm;
   return true;
 }
 
@@ -27,12 +47,26 @@ export function validatedClockZones(zones) {
   });
 }
 
-export function clockWeatherContext(widget) {
-  const coordinate = (value, bound, fallback) => {
+/** Every clock widget used to start with this place, chosen by nobody. It holds only where the time zone makes it plausible. */
+const FORMER_STARTER = Object.freeze({ latitude: 12.9716, longitude: 77.5946, zones: ["Asia/Kolkata", "Asia/Calcutta"] });
+
+/** The weather place the person chose for a clock widget, or null: then the city of the time zone is used. */
+export function clockWeatherPlace(widget, timeZone = "") {
+  const coordinate = (value, bound) => {
     const number = value === null || value === undefined || value === "" ? NaN : Number(value);
-    return Number.isFinite(number) && Math.abs(number) <= bound ? number : fallback;
+    return Math.abs(number) <= bound ? number : null;
   };
-  return { latitude: coordinate(widget.latitude, 90, 12.9716), longitude: coordinate(widget.longitude, 180, 77.5946), location: widget.location || "Bengaluru" };
+  const latitude = coordinate(widget?.latitude, 90), longitude = coordinate(widget?.longitude, 180);
+  if (latitude === null || longitude === null) return null;
+  if (latitude === FORMER_STARTER.latitude && longitude === FORMER_STARTER.longitude && !FORMER_STARTER.zones.includes(timeZone)) return null;
+  return { latitude, longitude, location: String(widget.location || "") };
+}
+
+export const QUICK_LINKS_MAX = 24;
+export function validatedQuickLinks(value) {
+  if (!Array.isArray(value) || value.length > QUICK_LINKS_MAX || new Set(value).size !== value.length || value.some(id => typeof id !== "string" || !id || id.length > 256))
+    throw Object.assign(new Error("Quick Links apps are invalid"), { code: "INVALID_COMMAND_INPUT" });
+  return value;
 }
 
 export function validatedClockConfiguration(type, value) {
@@ -54,6 +88,8 @@ export function validatedClockConfiguration(type, value) {
     if (!Number.isFinite(value[key]) || Math.abs(value[key]) > bound) throw invalid();
     patch[key] = value[key];
   }
+  // New numbers under the old name would show one town's weather as another's.
+  if (("latitude" in patch || "longitude" in patch) && !("location" in patch)) patch.location = "";
   return patch;
 }
 

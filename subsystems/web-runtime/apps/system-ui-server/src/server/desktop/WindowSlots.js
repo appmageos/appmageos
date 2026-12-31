@@ -20,6 +20,11 @@ const FRACTIONS = Object.freeze({
   "right-third": [2 / 3, 0, 1 / 3, 1],
   "left-two-thirds": [0, 0, 2 / 3, 1],
   "right-two-thirds": [1 / 3, 0, 2 / 3, 1],
+  "left-quarter": [0, 0, 1 / 4, 1],
+  "center-left-quarter": [1 / 4, 0, 1 / 4, 1],
+  "center-right-quarter": [1 / 2, 0, 1 / 4, 1],
+  "right-quarter": [3 / 4, 0, 1 / 4, 1],
+  "center-half": [1 / 4, 0, 1 / 2, 1],
   center: [0.15, 0.1, 0.7, 0.8],
   full: [0, 0, 1, 1],
 });
@@ -30,7 +35,7 @@ export const SLOTS = Object.freeze(Object.keys(FRACTIONS));
 const ALIASES = Object.freeze({
   "left-half": "left", "right-half": "right", "top-half": "top", "bottom-half": "bottom",
   "upper-left": "top-left", "upper-right": "top-right", "lower-left": "bottom-left", "lower-right": "bottom-right",
-  middle: "center", centre: "center", "middle-third": "center-third", "centre-third": "center-third",
+  middle: "center", centre: "center", "middle-half": "center-half", "centre-half": "center-half", "middle-third": "center-third", "centre-third": "center-third",
   fill: "full", "full-screen": "full", whole: "full",
 });
 
@@ -39,6 +44,21 @@ export function slotName(asked) {
   const key = String(asked || "").trim().toLowerCase().replace(/[\s_]+/gu, "-");
   if (FRACTIONS[key]) return key;
   return ALIASES[key] || null;
+}
+
+/** How many columns a screen of this shape is worth: two; three from 2:1 (ultrawide); four from 3:1. */
+export function columnsOf({ width, height }) {
+  const shape = width / Math.max(1, height);
+  return shape >= 3 ? 4 : shape >= 2 ? 3 : 2;
+}
+
+// What Super+Left goes through, pressed again and again, by the number of columns. "left" is replaced for the right.
+const STEPS = Object.freeze({ 2: ["left", "left-two-thirds", "left-third"], 3: ["left-third", "left", "left-two-thirds"], 4: ["left-quarter", "left", "left-third"] });
+
+/** The next place at a side ("left" or "right") for a window that is at `rect` now. */
+export function nextSnap(workarea, rect, side) {
+  const steps = STEPS[columnsOf(workarea)].map((slot) => slot.replace("left", side));
+  return steps[(steps.indexOf(slotOf(workarea, rect)) + 1) % steps.length];
 }
 
 /** The rectangle of a slot in a work area. Neighbouring slots share their edge exactly. */

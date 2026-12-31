@@ -1,0 +1,505 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.DesktopShell",
+  "operationInventory": {
+    "status": "draft",
+    "scope": "main-desktop-jobs",
+    "jobs": [
+      {
+        "id": "launcher-open",
+        "summary": "Open the launcher and type at once, also right after the desktop started again.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/launcher-after-reload.live.mjs"
+      },
+      {
+        "id": "launcher-start-app",
+        "summary": "Find an app by its name in the launcher and start it.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopAppRegistryRpc.launchApp",
+          "input": {
+            "appId": "org.appmage.Calculator"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "launcher-keyboard",
+        "summary": "Open the launcher, find an app and start it with the keyboard alone.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "window-minimize",
+        "summary": "Put a window down.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.performAction",
+          "input": {
+            "id": "window-1",
+            "action": "minimize"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "window-restore",
+        "summary": "Bring a window back that was put down.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.performAction",
+          "input": {
+            "id": "window-1",
+            "action": "restore"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "window-maximize",
+        "summary": "Let a window fill the screen.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.performAction",
+          "input": {
+            "id": "window-1",
+            "action": "maximize"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "window-unmaximize",
+        "summary": "Make a window small again.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.performAction",
+          "input": {
+            "id": "window-1",
+            "action": "unmaximize"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "window-tile-left",
+        "summary": "Put a window on the left half.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.placeWindow",
+          "input": {
+            "app": "org.appmage.Calculator",
+            "side": "left"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listCompositorViews"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "window-tile-right",
+        "summary": "Put a window on the right half.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.placeWindow",
+          "input": {
+            "app": "org.appmage.Calculator",
+            "side": "right"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listCompositorViews"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "window-move",
+        "summary": "Drag a window to another place.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listCompositorViews"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "window-close",
+        "summary": "Close a window.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.performAction",
+          "input": {
+            "id": "window-1",
+            "action": "close"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "window-switch",
+        "summary": "Change to another open window.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.performAction",
+          "input": {
+            "id": "window-1",
+            "action": "focus"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "show-desktop",
+        "summary": "Show the desktop, and the windows again.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.toggleShowDesktop",
+          "input": {
+            "show": true
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "dock-pin",
+        "summary": "Keep an app in the dock, or take it out.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.setAppPinned",
+          "input": {
+            "appId": "org.appmage.Calculator",
+            "pinned": true
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.getPinnedAppIds"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "workspace-switch",
+        "summary": "Go to another workspace.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.switchWorkspace",
+          "input": {
+            "index": 2
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.getWorkspaceState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "workspace-overview",
+        "summary": "See all workspaces at once.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "quick-settings",
+        "summary": "Open and close the system menu.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "calendar-panel",
+        "summary": "Open and close the calendar and the notifications.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "notification-dismiss",
+        "summary": "Take a notification out of the list.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "NotificationRpc.dismiss",
+          "input": {
+            "id": "notification-1"
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "NotificationRpc.list"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "do-not-disturb",
+        "summary": "Turn Do Not Disturb on or off.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "NotificationRpc.setDndEnabled",
+          "input": {
+            "enabled": true
+          }
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "NotificationRpc.getDndState"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+      },
+      {
+        "id": "right-click-menu",
+        "summary": "Open the menu of the desktop with a right click.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/desktop-looks.live.mjs"
+      },
+      {
+        "id": "lock-screen",
+        "summary": "Lock the screen.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/desktop-looks.live.mjs"
+      },
+      {
+        "id": "sign-in",
+        "summary": "Sign in on the first page after a start.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/desktop-looks.live.mjs"
+      },
+      {
+        "id": "question-goes-with-window",
+        "summary": "Answer a question of an app, also when its window was closed or another question waits.",
+        "execution": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "verification": {
+          "kind": "person",
+          "reference": "real pointer and keys"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/desktop-shell/tests/live/questions.live.mjs"
+      }
+    ],
+    "unsupportedJobs": []
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "<instance>",
+          "<uid>",
+          "desktop-shell/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/desktop-shell/tests/live/everyday.live.mjs"
+        ],
+        "gates": [
+          "installed",
+          "negative"
+        ],
+        "jobs": [
+          "launcher-start-app",
+          "launcher-keyboard",
+          "window-minimize",
+          "window-restore",
+          "window-maximize",
+          "window-unmaximize",
+          "window-tile-left",
+          "window-tile-right",
+          "window-move",
+          "window-close",
+          "window-switch",
+          "show-desktop",
+          "dock-pin",
+          "workspace-switch",
+          "workspace-overview",
+          "quick-settings",
+          "calendar-panel",
+          "notification-dismiss",
+          "do-not-disturb"
+        ]
+      },
+      {
+        "id": "launcher-after-reload",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "<instance>",
+          "<uid>",
+          "desktop-shell/tests/live/launcher-after-reload.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/desktop-shell/tests/live/launcher-after-reload.live.mjs"
+        ],
+        "gates": [
+          "installed"
+        ],
+        "jobs": [
+          "launcher-open"
+        ]
+      },
+      {
+        "id": "looks",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "<instance>",
+          "<uid>",
+          "desktop-shell/tests/live/desktop-looks.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/desktop-shell/tests/live/desktop-looks.live.mjs"
+        ],
+        "gates": [
+          "installed"
+        ],
+        "jobs": [
+          "right-click-menu",
+          "lock-screen",
+          "sign-in"
+        ]
+      },
+      {
+        "id": "questions",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "<instance>",
+          "<uid>",
+          "desktop-shell/tests/live/questions.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/desktop-shell/tests/live/questions.live.mjs"
+        ],
+        "gates": [
+          "installed",
+          "negative"
+        ],
+        "jobs": [
+          "question-goes-with-window"
+        ]
+      }
+    ]
+  }
+}

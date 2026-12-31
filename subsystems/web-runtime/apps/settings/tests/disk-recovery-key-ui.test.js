@@ -79,6 +79,45 @@ test("the key never sits in the panel or its markup", async () => {
   assert.equal(h.panel.renderDiskProtection(h.shell).includes(KEY), false);
 });
 
+test("a failed change to the drive's protection is said in the person's language, whatever the server's text is", async () => {
+  const rpc = fs.readFileSync(new URL("../../system-ui-server/src/server/rpc/DiskProtectionRpc.js", import.meta.url), "utf8");
+  const codes = [...rpc.slice(rpc.indexOf("const ERRORS = ["), rpc.indexOf("];", rpc.indexOf("const ERRORS = ["))).matchAll(/^ {2}\["(\w+)"/gmu)].map((m) => m[1]);
+  assert.ok(codes.length >= 6);
+  const other = new SecurityPanel().diskFailure({ t }, "anything else");
+  for (const language of ["es", "ar", "ta", "hi"]) {
+    const words = JSON.parse(fs.readFileSync(new URL(`../../system-ui-server/src/client/i18n/${language}.json`, import.meta.url), "utf8"));
+    for (const code of [...codes, "ELEVATION_REQUIRED", "OperationFailed"]) {
+      const h = harness(), said = [], rpcOf = h.shell.rpc;
+      Object.assign(h.shell, { t: (key) => words[key] || `untranslated: ${key}`, showStatus: (text, type) => said.push([text, type]),
+        rpc: async (method, ...rest) => { if (method.endsWith("showRecoveryKey")) throw Object.assign(new Error("server's English"), { code }); return rpcOf(method, ...rest); } });
+      await h.panel.runDiskAction(h.shell, h.container, null, "show");
+      assert.equal(said.length, 1);
+      assert.doesNotMatch(said[0][0], /untranslated|server's English/u, `${language} ${code}`);
+      if (code !== "OperationFailed") assert.notEqual(said[0][0], words[other], `${code} has its own sentence`);
+    }
+  }
+});
+
+test("a new recovery key: when it isn't certain that nothing changed, the person is told to look at the key", async () => {
+  const run = async (action, failing, error) => {
+    const h = harness(), said = [], rpcOf = h.shell.rpc;
+    Object.assign(h.shell, { showStatus: (text) => said.push(text),
+      rpc: async (method, ...rest) => { if (method === failing) throw error; return rpcOf(method, ...rest); } });
+    if (failing === "approval") h.shell.requestElevationForApp = async () => { throw error; };
+    await h.panel.runDiskAction(h.shell, h.container, null, action);
+    assert.equal(said.length, 1);
+    return said[0];
+  };
+  const make = "DiskProtectionRpc.makeNewRecoveryKey", show = "DiskProtectionRpc.showRecoveryKey", changed = /may have changed/u;
+  const coded = (code) => Object.assign(new Error("English"), { code });
+  for (const error of [coded("RecoveryKeyMayHaveChanged"), new Error("connection lost"), coded("RPC_TIMEOUT")]) assert.match(await run("new", make, error), changed);
+  assert.match(await run("new", "RecoveryKeyRpc.take", coded("OperationFailed")), changed, "made, but not shown");
+  for (const code of ["NotEncrypted", "Busy", "RateLimited", "NotAuthorized", "RecoveryKeyMissing", "ELEVATION_REQUIRED", "OperationFailed"])
+    assert.equal(await run("new", make, coded(code)), new SecurityPanel().diskFailure({ t }, code));
+  assert.doesNotMatch(await run("new", "approval", new Error("no window")), changed, "nothing was asked for yet");
+  for (const error of [new Error("connection lost"), coded("OperationFailed"), coded("RecoveryKeyMissing")]) assert.doesNotMatch(await run("show", show, error), changed);
+});
+
 const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), "utf8");
 
 test("Settings › Users and My Account have no per-home encryption, recovery key or Grow home", () => {

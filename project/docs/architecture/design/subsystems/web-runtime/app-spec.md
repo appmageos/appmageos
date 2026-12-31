@@ -3,7 +3,7 @@ title: Application Structure and Control Specification
 description: The required package, component, documentation and loading contract for maintainable human-and-agent-operable AppMageOS applications.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-24
+last_updated: 2026-12-25
 maturity: preview
 status: approved
 ---
@@ -181,7 +181,11 @@ app pilot and must not turn this task into a general repository reshuffle.
 ```
 
 App manifests also carry declared aliases, MIME types, context keys, dimensions,
-package dependencies and contribution entries where applicable. Only genuine
+package dependencies and contribution entries where applicable. `aliases` are
+the English words that find the app in the launcher; `searchWords` holds what
+people type in each other language (`{"es": ["impresoras"], …}`), chosen for that
+language rather than translated word by word. A first-party app with aliases has
+search words in every language of the system. Only genuine
 launchable apps have an app launch entry; shell packages and contribution-only
 packages use kind `shell` or `extension` and explicit entrypoints.
 
@@ -259,11 +263,158 @@ Declare resident only for apps that must appear instantly (the Assistant, an inc
 each one costs a WebKit process. The design is in
 [mini-mode-and-one-assistant-surface.md §1b](mini-mode-and-one-assistant-surface.md).
 
-### A dismissed dialog is never a yes
+### A failure never covers a working window
 
-In any dialog, `showDialog("choice", …)` and `appDialogs.show()` answer only with the value of a
-pressed button; Escape, a closed, lost or timed-out dialog is the button with id `cancel` (or `null`
-without one). Enter presses the button it is on, and a destructive dialog opens on Cancel.
+One operation that was refused or failed is not a broken app. Errors and rejections that nobody handled
+reach one listener, `watchUnhandledFailures()` (`core/UnhandledFailures.js`): it logs them, and only a
+window that never got ready may be covered by the app's own notice, without the technical text. A menu
+entry a person chose, in the app menu or a right-click menu, runs through `runMenuAction()` of
+`OsAppShellBase`: when it is refused, the person is told. An app shows the exact reason itself where it
+knows it. "Ready" is a flag set once at the end of the first start, not the existence of the app's parts. An
+app that runs commands through a helper of its own tells the person with `tellFailure()`, which stays quiet
+for what they cancelled. `scripts/check-unhandled-failures.mjs` (build and `just sync`) fails on a client that listens
+for the page's errors itself.
+
+### Closing never loses work
+
+Every way to close a window asks through one guard when there is unsaved work: the title button,
+Alt+F4, the dock's Close, close all, the app's own Close and the Assistant's close command. Log out,
+restart, shut down and an update's restart ask once for all windows. A Save that fails or is cancelled keeps the window and
+its content.
+
+The guard is `core/UnsavedWorkGuard.js` on the page and `close_guard.rs` in the shell. Every app
+that extends `OsAppShellBase` has it without doing anything. An app only answers these:
+
+| The app provides | Contract |
+| --- | --- |
+| `unsavedWork()` | Synchronous. `[{ id, title, neverSaved? }]`, one entry per thing that would be lost, `[]` when nothing would. `title` is what the person calls it. If it throws, the window counts as unsaved. |
+| `saveUnsavedWork(item)` | `Promise<boolean>`. `true` only when that entry is really stored. `false`, a throw, or an entry that is still in `unsavedWork()` afterwards keeps the window. When it returns `false` it has already told the person why (or they cancelled); when it throws, the guard tells them. |
+| `settleUnsavedWork()` | Optional. Saves what needs no question (a change on its way, a draft), before the person is asked. A throw keeps the window, and the guard tells the person. |
+| `keepLastChanges({ closing })` | Optional; call `super`. Sends at once what a timer of the app would save a moment later (its open tabs, a size). `destroy()` is too late: nothing waits for it. It never asks, and the window waits at most half a second. `closing` is false before the session ends: once after "Save", when a log out may still be cancelled, and in every window, also one with nothing unsaved, right before a log out, restart or shutdown from the desktop or for an update (all together, half a second). Nothing promises it for one from outside (`systemctl reboot`). The tabs of a document app, `rememberedState` and a terminal's text size are already in it. |
+| `unsavedWorkChanged()` | Call it (do not override it) whenever `unsavedWork()` may answer differently. It tells the native window and the session. |
+| `onDocumentTabClosed(tab)` | Optional, document apps. Runs when a tab is really going. Release editors and adapters here, never before the question. |
+
+What the person gave up with "Don't Save" stays in `unsavedWork()` until the window is gone. The guard remembers it, so a log
+out that saves everything meanwhile doesn't store it. It counts again when the app calls `keepUnsavedWorkAgain()` (an override
+calls `super`) and when the page still runs three seconds after the answer: the window stayed. A log out that meets this is
+cancelled, never told that everything is saved.
+
+What the guard tells is a dialog, never only a line in the window: that may be minimised or on another workspace. An error's
+`forPerson`, a translated sentence, is shown instead of the guard's own words.
+
+The Browser alone also has `confirmContentClose(reason)`: its web pages are asked, because only a page
+knows what was typed into it. Its `unsavedWork()` names the tabs somebody typed in, so that a log out,
+restart or shut down reaches it.
+
+Document apps (`documentMode: true`) get the first three: unsaved entries are the tabs with
+`tab.dirty`, and saving one is `saveTab(tab)`. It shows that tab, waits for `editorReady` (what
+`_mountEditor()` returns), and runs the app's own `saveActiveFile()`, the same as Ctrl+S. It counts
+as saved only when that did not throw, did not return `false`, `null`, `{ saved: false }` or
+`{ cancelled: true }`, **and** `tab.dirty` is `false`. So a document app must:
+
+- keep `tab.dirty` true until the write has succeeded, and set it through `markActiveTabDirty()` or
+  call `_renderTabStrip()` after changing it (that reports the change);
+- return an honest result from `saveActiveFile()`, and return a promise from `_mountEditor()` when
+  mounting is not finished at once;
+- not destroy the editor in `closeTab()` before calling `super.closeTab()`: the person may cancel.
+  `closeTab()` answers `false` when the tab was kept.
+
+`serializeEditorState()` may be async. Content that is not text is never written, and an editor that
+cannot give its content fails the save. `saveFile()` returns `true` or `false`, sets
+`lastSaveProblem` to translated words, and keeps edits made during the write unsaved.
+`FileManagerRpc.writeFile` replaces a file whole, so a full disk leaves the old file.
+
+A file window shows the app's own `fileFilters` only when it asks for the app's documents; asked for other endings
+(a picture to insert) it offers exactly those.
+Save As goes through `showFileSelectorDialog("save-file", patterns, { suggestedName, defaultExtension })`.
+The picker keeps the name while the person changes folder, adds `defaultExtension` (or the chosen
+type's ending) to a name typed without one, and asks before an existing file is replaced, so an app
+asks no second question (`askReplace: false` when it asks its own). Finished bytes (a picture, a
+drawing, an export) are written with `writeWholeFile()` from `@appmage/app-sdk`: verified on disk,
+whole or not at all, in pieces above 8 MB. `askIfChangedOnDisk()` asks before a save replaces a file that
+another window or app changed since it was opened. It compares checksums of the whole file, whatever its
+size, and asks also when the file can't be checked. While the pieces of a replacing save arrive, the file
+service watches the old file by size, time and inode number, and refuses with `FILE_CHANGED` instead of
+replacing a newer one.
+
+Pieces (`FileManagerRpc.beginUpload`, above 8 MB) are written only
+
+- in the home folder;
+- on a disk that the person plugged in and the system mounted for them (`/run/media/appmage/<uid>/`). The
+  open folder decides, not its name: a bind mount, a FUSE or network file system, the system's own disk and
+  a link that leads elsewhere are refused;
+- to exactly the file that the person chose in the save window, for the app that opened it and for the
+  session (`helpers/chosen-files.js`). The desktop service notes it when the window ends with a choice; no
+  RPC can add one.
+
+Outside the home folder no folder is created and `keepPartial` is refused. While a save runs, the disk can't
+be ejected; when the app vanished, for up to two minutes. A disk pulled out during a save keeps a hidden
+`.appmage-upload-….part` file; the old file is still whole.
+
+A crash, a power cut or a killed window asks nothing, so every document app also keeps drafts,
+of any size and with or without a file. It reports each change with `markActiveTabDirty(true)`, or with
+`keepDraft(tab)` for another tab. In the next pause, at the latest after ten seconds, the tab's
+unsaved work is stored on this computer (`core/DocumentDrafts.js`, the page's IndexedDB). The next
+window of that app takes over the drafts of windows that are gone, never those of a living one, and
+opens them as unsaved tabs; the files are not touched. A draft goes when its tab is saved, closed or
+given up with Don't Save. When a draft can't be stored (a full disk), the person is told once per
+window, in plain words, to save. An app whose document is more than `tab.content` overrides
+`draftParts(tab)` (named texts or byte arrays; a part is written again only when it is another value)
+and `applyDraft(tab, parts)`, as Draw and Photos do. An app with a store of its own for unsaved work
+sets `crashDrafts: false`; Office is the only one. The list of open tabs (`localStorageKey`) is not a
+place for work: it holds unsaved text only while that is small. Unsaved text in a list that no draft
+holds (written by 0.3.0, or while the disk was full) is still brought back, also when the window opens
+with a file.
+
+Programs running in the window's terminals are asked about by the same guard when the window closes and
+would end them, in one question together with the window's unsaved work. The shell finds the terminal
+in `this.terminalPanel`; an app that keeps it elsewhere overrides `terminalPanels()`. Without unsaved
+work the buttons are Cancel and Close Anyway.
+
+What the guard does:
+
+- One question at a time per window, however many callers wait; all get its answer. The buttons are
+  Cancel, Don't Save, and Save (Save As… for a document with no file, Save All for several).
+- Only Don't Save gives work up. Cancel, Escape, a dialog that closed or could not open, and any
+  other answer keep the window. The Assistant cannot press the buttons (`humanOnly`).
+- After saving it looks again: anything still or newly unsaved keeps the window.
+- `closeWindow()` is the way for an app to close itself. `AppMageWindow.control("close")` also asks.
+  Never `window.close()`.
+
+A dismissal is never a yes, in any dialog: `showDialog("choice", …)` and `appDialogs.show()` answer
+only with the value of a pressed button; Escape, a closed, lost or timed-out dialog is the button
+with id `cancel` (or `null` without one). Enter presses the button it is on, and a destructive dialog
+opens on Cancel.
+
+In the shell, `close_guard.rs` asks the page (`window.__appmageConfirmClose`) before anything of the
+window is torn down. A page that does not answer in 3 s and had unsaved work is not closed: the
+person is asked in a native dialog, with Keep open as the default. With nothing unsaved it closes
+after 1 s. Hidden resident windows and the tray's Quit (`destroy_window`) ask as well.
+
+At a log out, restart or shut down the desktop asks one question about all windows and terminals. When
+the person chooses to save, the guard saves each window through `saveUnsavedWork()`; see
+[Session end](../../../specs/session-end.md).
+
+Apps built on the SDK's `AppShell` have the same three methods and the same question in the OS's
+languages; `beforeClose()` runs last and may return `false` to keep the window. A window that
+refuses twice without a question can still be closed from a native dialog. At a log out, restart,
+shut down or update the system's own dialog names an installed app's unsaved work (the titles from
+`unsavedWork()`), with Cancel, so an installed app can never hold up a restart itself. Call
+`unsavedWorkChanged()` whenever the answer changes; an app that does not is not named.
+
+`scripts/check-close-guard.mjs` (build, `just sync`, `test-all`) fails on an app that sets the close
+hooks, answers in the guard's place, closes itself another way, or provides one of `unsavedWork()`
+and `saveUnsavedWork()` without the other.
+
+### A text file keeps its encoding
+
+Opening and saving a text file changes only what the person changed, whatever its encoding.
+`loadFile()` reads through `readTextDocument()`: UTF-8 when the bytes are UTF-8, else UTF-16 (from its
+mark or its zero bytes), else Windows-1252, where every byte is a character, so any file comes back
+byte for byte (`core/DocumentEncoding.js`). The tab carries `textFormat`, and `saveFile()` writes it
+back. A character the encoding cannot hold throws `ENCODING_CANNOT_HOLD` before anything is written: a
+person is asked whether to save as UTF-8, an auto-save pauses, and the Assistant gets the code. An app
+that writes a document itself uses `documentPayload(tab, content)`.
 
 ### Title bar
 
@@ -279,7 +430,7 @@ super({ appId: "org.appmage.AppCenter", title: "App Center", titlebar: (app) => 
 
 titlebarSpec() {
   return {
-    title: false,                       // or { text: () => ..., crumbs: () => [...], menu: [items] }
+    title: false,                       // or { text: () => ..., crumbs: () => [...], menu: [items] }; texts are translated, { name } is shown as written
     leading: [{ kind: "segmented", command: "appcenter.view.set", param: "view", priority: 95,
       value: () => this.view, options: [{ value: "discover", label: "Discover", icon: "compass" }, ...] }],
     center: { kind: "search", command: "appcenter.search.set", param: "query", placeholder: "Search apps",
@@ -322,6 +473,10 @@ titlebarSpec() {
   page and maximizes or restores. Every bar menu opens as a dropdown under its button and stays
   inside the window: it shifts at the edges, flips up when there is more room above and scrolls
   when taller than the room (no bottom sheet).
+- **Right-click menus open at the pointer.** An app opens them with `openPointerMenu(event, model)`
+  (`OsAppShellBase`), which sends the point inside its own window. The shell knows where the window
+  is, the scale, the monitor and the panel, and places the menu; an app never computes a screen
+  position (a Wayland window cannot know it).
 - **Size and drag.** The bar is 32 px (`--os-ctrl-sm`) on desktop and tablet, or the theme's
   `--os-ux-tb-height` when larger, and 44 px (`--os-ctrl-lg`) on a phone, with 40 px targets.
   Desktop keeps a contiguous drag reserve of at least max(96 px, 10% of the bar). On a phone the
@@ -451,6 +606,8 @@ between, also after a command's deadline until its work really ends.
 `overlaps: true` takes a command out of that turn-taking: use it for one whose
 component settles overlap itself (a setting, the newest camera choice), so that
 a command stuck on hardware cannot block the rest of the app.
+`sameAction: { "X.y": "why" }` explains why a command is asked about differently
+from the RPC method it ends in (see the agent capability catalogue, §3.2b).
 `state` requires `id`, `description`; optional `inputSchema` and `subscribe`.
 Omitted query schema means a strict empty object. Parameterized readers must
 declare their schema. Use normal function callbacks for component-bound `this`.
@@ -543,6 +700,9 @@ maximum 30s; cancellation is not rollback and uncertain writes are not retried
 automatically. Expensive RPC/storage work remains async.
 
 `verify(input, result, {signal})` returns boolean or `{passed,evidence}`.
+A change that goes on after the command has answered (an administrator is still
+asked) adds `pending: true`: the Assistant is then told that it isn't finished,
+and a claim that it is done is sent back.
 A false verifier yields `VERIFICATION_FAILED`; absent verifier is explicitly
 unsupported, not semantic success. Prefer authoritative RPC/readback where
 appropriate. Do not infer success from click delivery, echoed inputs or a copied
@@ -571,7 +731,9 @@ this.bindCommand(element, {
 Button/menu/hotkey/form bindings reference the same semantic command ID.
 UI input conversion is ordinary code, not generator-inferred semantics.
 The shared binding validates mapped input, handles async errors, reflects
-availability and removes listeners on destruction. i18n changes labels/ARIA
+availability and removes listeners on destruction. A control that stands for one of
+several things (a tab's own Render) adds `enabled: () => …`; the command's own
+condition counts too. i18n changes labels/ARIA
 names, never semantic IDs. Existing rendering need not be rewritten into markup.
 
 Expose explicit control ID/role/operation/value metadata only where command
@@ -589,6 +751,7 @@ actually owns. The requested state ID can select that scope when unique; an
 explicit component incarnation still takes precedence. Multiple owners of the
 same requested state remain `AMBIGUOUS_TARGET`, and a removed scope remains
 stale. Bounded event journals remain explicitly scoped, not merged implicitly.
+Which states an agent may read is in §11.3.3.
 
 Repeated components may declare the same semantic command within different
 explicit tab/component instance scopes. Reject duplicate IDs within a scope.
@@ -602,6 +765,15 @@ Retain `TARGET_NOT_FOUND`, `TARGET_NOT_READY`, `AMBIGUOUS_TARGET` and
 through execution and verification. Reload/reconnect changes generation; never
 silently retarget. App readiness means operational initialization, not DOM ready.
 The agent-facing CLI/discovery/execution hierarchy does not change.
+
+### A setting is read by something
+
+A switch or field on a settings page changes what the system does. A value that is only stored, or only shown
+again, is not offered: the page gets it together with the code that acts on it.
+`scripts/check-setting-readers.mjs` (build and `just sync`) fails on a value that Settings writes and that no
+code outside Settings, the stores, the schemas and the defaults uses. It works on names, so it can't see a value
+that is passed on without effect, or a name that another part uses for something else; the review of a page
+looks for the reader itself.
 
 ### Human-only controls (2026-12-07)
 
@@ -663,6 +835,16 @@ Missing plans are explicit pending qualification, not a broken app or an automat
 pass. Runtime discovery stays derivation-first and never embeds this private test
 inventory. Source/test/SDK drift, failed/skipped checks and incomplete exact-target
 cleanup still invalidate qualification; image evidence also binds the test plan.
+
+A large app can be reviewed in parts: each reviewer writes `tests/qualification/<part>.json`, and
+`just join-app-review <appId>` puts them together into `tests/qualification.json`, which is then never
+edited by hand (`--check` compares). A part names the files it read with their digests, its jobs and what
+stays open; one part also names every expected part, and the review counts only when all are there.
+
+`just draft-app-review <app-id>` adds a job for each ability that has none, with what the code knows:
+its words, how it runs, its risk and the tests that name it. Which test proves it and how the result
+is read back stay `null` and fail the check until somebody has read the code. It never changes a job,
+fingerprint or status that is there already. `--list` shows what is open in every app.
 
 Before live execution, development qualification invokes that same release
 prebuild auditor for source review, exact contract references and complete
@@ -834,6 +1016,22 @@ Shared services are never stopped merely because one app closes. Cached imported
 modules do not automatically unload; teardown claims distinguish code cache,
 service lifetime, subscriptions and native processes.
 
+### Names are imported
+
+Every name that server code uses is imported, declared in the file, or part of the runtime (the
+language, Node, Bun). A forgotten import is an error only when its line runs, and a `catch` around the
+line hides it: App Center's look-up of the person's home folder failed that way every time, and its
+fallback was used instead. `scripts/check-undeclared-names.mjs` fails the build, `just sync` and the
+full tests on such a name. A file whose function runs inside a page lists what it takes from there:
+`// page-names: document window`.
+
+In client code a wrong name is worse: the module doesn't load, and with it the whole component. The app
+SDK has two entries for each path, one for the browser and one for Node (`packages/app-sdk/package.json`),
+so a name that only the Node entry had passed every test while the screenshot tool was missing on the
+desktop. `scripts/check-client-imports.mjs` therefore compares every import with the modules the browser
+gets (the SDK's through the server's own resolver, and modules loaded later with `import("…")` too), and
+requires both entries to offer the same names. It runs with the other source rules.
+
 ## 8. Applets, widgets and Experience
 
 Applets/widgets are package contributions, not necessarily launchable apps.
@@ -925,11 +1123,90 @@ Migration acceptance requires:
 - measured cold/warm load and idle footprint without meaningful regression;
 - explicit remaining app/hardware/account gaps, with no invented qualification.
 
+### Live scripts: each job, the whole way
+
+A change to what an app can do comes with its live script in `tests/live/<name>.live.mjs`, named as a
+`live` check in the app's `tests/qualification.json`. `just test-apps-live` runs them
+([Dev Instance Tooling](../../../specs/dev-instance-tooling.md)). A script uses `LiveApp`
+(`scripts/test/live-app.mjs`), which only drives `os-cfg ui` and prints the result that
+`just qualify-app` reads. Files (`apps/files/tests/live/everyday.live.mjs`) is the example.
+A helper of its own that a script imports from `scripts/test/` ("./<name>.mjs") is brought along.
+Online accounts are tried against a server made for one run: `scripts/test/dav-server.mjs` starts a
+CalDAV and CardDAV server in a container on the machine under test, reachable from there only, with
+no way to send mail. A script never synchronizes an account that was there before; with one
+connected, its account cases are "not run".
+
+Each job has four cases:
+1. **person**: open the app from the launcher, do the job with clicks, typing and keys.
+2. **assistant**: the app command that the Assistant runs for the same job, with the same result.
+3. **failure**: a request that must be refused or asked about, and nothing is lost.
+4. **reopen**: close the app, open it again, and the work is still there.
+
+- Check the result outside the window: the file on the disk, the record in the store, the setting in
+  force, the message that arrived. What the window says is not proof.
+- Work only on things the script made, and register a `cleanup` as soon as each exists. Cleaning up
+  runs after a failure too.
+- **A failure case must do no harm when the protection it tries is missing.** Ask for something harmless that must
+  be refused, such as a file that doesn't exist. Never ask a real system to remove a protected folder: that is for
+  a host test in a folder made for it.
+- The files of a run, and pictures of failures, are in a new private folder that is removed at the end.
+- What a machine can't try (a real account, a call, a device) is `notRun` with the reason.
+- The older scripts give one answer for a whole job. While one runs, `test-apps-live` writes down its `os-cfg` calls
+  (`scripts/test/os-cfg-ran.sh`), and `scripts/lib/live-ran.mjs` reads from them in which of the four ways each job was
+  done. What the calls don't show stays unproven.
+- The scripts run the Assistant's command directly. Whether it picks that command from a person's
+  words is tested by the task corpus and `scripts/test/ordinary-requests.json`.
+
+### When an app is complete
+
+An app is complete when all of this is true. `just app-status` reads it from the files named here and writes
+one page per app; there is no second list to keep.
+
+1. **Jobs:** `tests/qualification.json` lists every job, no command or control is without one, and the
+   review has no open point (`just qualify-app` finds nothing).
+2. **Proven, on three levels** that are never added up. Each counts all jobs, on the code the app has now; not
+   run, unknown and older results are not passed, so they lower the share.
+   - **Level 1, the app:** a person can do the job, after a failure and after reopening too.
+     "A person" means real pointer and key input: live scripts click and type with a mouse and a keyboard the
+     kernel knows (`LiveApp.person`, `overlay`, `openFromLauncher`). A step a script does inside the page is
+     counted, and such a case is "by script", which is not passed.
+   - **Level 2, the commands:** the job works through `os-cfg`, and the Assistant is offered the same command.
+     Both come from one definition (the parity test), so it is tried once. A job that only the open app's own
+     command can do is marked so.
+   - **Level 3, the Assistant:** a plain request gets the job done, with the number tried.
+3. **Assistant:** each job has a command or a method the Assistant can use. What stays with a person is in
+   `unsupportedJobs` with `closed` and its reason.
+4. **Specification:** `docs/development.md` names it in a line of its own:
+   ``Specification: `project/docs/architecture/…` ``. The file exists.
+5. **Guides:** `docs/` has a guide for people that covers each job, and a topic of the common agent guide
+   links it (`docs show <app id>/usage`). The page looks for a job's command or the words of its id. "Not
+   found" means that somebody has to read, not that the text is missing.
+6. **Website:** `project/docs/user/apps/<app>.md` exists. Whether the published copy is current is checked
+   when the docs are published.
+7. **Translations:** no text of the app is missing in a language.
+8. **Changelog:** the unreleased part has a line that names the app.
+9. **Missing features:** none is left in `unsupportedJobs`. One that has to wait has its own task, named there as
+   `task`, and still keeps the app from being complete.
+10. **Fleet:** which jobs fleet automation can do, with which role, approval and record, is looked at after 0.4,
+    and the page says so. It is a column of its own, not a level.
+11. **One task:** as long as anything is open, one task of the app has the line `Open points of: <app id>` and
+    names every gap by level with the proof that closes it (``- [ ] Level 2: `mute-chat`. Proof: …``). Larger work
+    is a task of its own, linked there. The page lists the gaps that task doesn't name.
+
+Open tasks that name the app are listed for reading. They don't decide, because a task can name an app without
+being about it.
+
 Calculator proves the small-app path; Contacts proves child composition and
 shared service independence; ClockApplet and Notes widget prove shell placements.
 Then move apps in bounded batches. A migration pass is not automatically whole-app
 release qualification. OS image builds, public deployment and commits still
 require explicit authorization. The implementation phases are tracked separately.
+
+### Waiting for a drawn frame
+
+A page that is covered or hidden gets no animation frames. Code that waits until something was drawn uses
+`painted()` from `@appmage/app-sdk/component`, which also ends after 200 ms; it never waits for
+`requestAnimationFrame` alone. `tests/painted-never-waits-forever.test.js` fails on a page that does.
 
 ## 10. Individual-app sync and coordinated migration
 
@@ -1107,6 +1384,13 @@ Decided 2026-12-06. Not implemented yet; the build is tracked in phases.
   - *Experiences* get their own isolated origin, no token, only declared SDK calls (render, input,
     audio, avatar; anything more through permissions), and `experience_eval` is limited to the system
     desktop.
+    An Experience works without a network and reaches no other server: the gateway gives every
+    answer of that origin a content policy (`experienceContentSecurityPolicy`) that allows this
+    origin, `data:` and `blob:` addresses, and nothing else. WebRTC, which a content policy doesn't
+    cover, is off in its view, and the system origin doesn't serve the runtime page. Scripts from a `blob:` address, inline
+    scripts, `eval` and WebAssembly stay allowed: the runtime loads projects that way, and the
+    decoders for models and textures need them. Models from the internet are downloaded by the asset
+    engine first and then read from this origin.
   - *The shell* knows which window it loaded from where; only system surfaces get the `desktop` and
     `overlay` bridges, and every bridge action is checked against the sending window. The session token
     is injected into the top frame only.
@@ -1355,7 +1639,7 @@ Background agents that do this work run on a strong model.
 
 ### 11.1.3 As built: per-app origins, app tokens, bridges, pools, Experience origin (2026-12-06)
 
-Closes security 1, 3 (front end) and 6 in 11.2 and audit F1, F2, F3 and F8; security 2 is only partly met (see Pools).
+Closes security 1, 3 (front end) and 6 in 11.2 and audit F1, F2, F3 and F8; security 2 as changed on 2026-12-26 (see Pools).
 
 - **Origin per installed app**: `http://<label>.app.localhost:7070`, where the label is 26 base32
   characters of SHA-256 of the lowercased app id (`gateway/AppOrigins.js`). Chosen over a custom URI
@@ -1383,7 +1667,7 @@ Closes security 1, 3 (front end) and 6 in 11.2 and audit F1, F2, F3 and F8; secu
   CSP (`default-src 'none'; script-src 'self'; connect-src 'self' ws://<host>` plus the
   `network:<domain>` grants as https/wss; `frame-ancestors 'none'`), `X-Frame-Options: DENY`,
   `nosniff` and `no-referrer`. There is deliberately no COOP: it isolates browsing context groups,
-  and the external pool depends on them being shared.
+  and the windows of one app depend on them being shared.
 - **Shell** (`shell/src/external_app.rs`):
   - **What an app window gets**: an installed app's window gets no token and no `desktop`,
     `overlay` or `loader` bridge. It has `appmageWindow`, `appmageDialog`, and `appmageFS` with no
@@ -1418,21 +1702,18 @@ Closes security 1, 3 (front end) and 6 in 11.2 and audit F1, F2, F3 and F8; secu
     like, as a website does (`site_permissions.rs`). It may hold the pointer without asking; Escape lets it go.
 - **A listener answers only for its own names** (`shared/own-host.js`): a request that names another host gets
   nothing, in the gateway and in every other local HTTP listener. No file of the gateway may be read by another origin.
-- **Pools (security 2, partly met)**: external pages (local, store and web apps) use their own
+- **Pools (security 2)**: external pages (local, store and web apps) use their own
   `WebContext` and one `NetworkSession` with third-party cookies blocked. Side-loaded apps get a
-  second session. Web apps share that session instead of one each. New views are related to an open
-  pool view, and process swapping is off in pool settings. WebKitGTK 2.54 still puts each app
-  origin in a web process of its own:
-  - libsoup finds no registrable domain for any `*.localhost` host (`soup_tld_get_base_domain`
-    fails, checked on the VM), so every app host is its own site.
-  - A related page is moved on its first cross-site navigation, and the GTK API has no
-    `alwaysUseRelatedPageProcess`.
+  second session. Web apps share that session instead of one each. Each app has a
+  web process of its own: one app that stops, is reloaded or closed leaves the others alone, and no
+  app's page shares memory with another's. Only the windows of one app are related views and share
+  its process (`pool_webview`). A view made with a related view is registered with
+  `supervisor::share_process`, so that the process ends with the last of them, and reloading a frozen
+  window loads the pages of every window in that process again. Process swapping is off in pool
+  settings, because every `*.localhost` host is a site of its own and a second window would move out.
 
-  Measured on a development VM (PSS, other windows unchanged): the first external app adds about
-  105 MB (two web processes of 65-70 MB, about 45 MB of shared pages saved elsewhere); each further
-  app adds about 45 MB (one process of about 68 MB). A built-in app window's process is 100-135 MB.
-  Sharing one process across app origins needs either one site for all apps (which loses secure
-  context or per-app storage) or a WebKit change. That decision is still open.
+  The price, measured on a development VM (PSS of all page processes, small apps): about 150 MB per
+  open app. In one shared process each further app took about 50 MB.
 - **Files (decided 2026-12-06: picker + folder grants)**: an installed app reaches files
   only through `appmage.files` in the SDK (`pick`, `read`, `write`, `list`, `dataFolder`). Each
   call is a `FileManagerRpc` call, and the permission gate checks every one. The gate allows three
@@ -1478,14 +1759,13 @@ with the build above.
 1. *Per-app origin and token, stated here.* Each installed app's pages load from their own origin
    (one per app id), with an app-scoped, audience-bound, short-lived token in an HttpOnly cookie that
    names the app id and trust; the gateway turns it into the identity the gate checks (audit F1/F2).
-2. *Process pools by trust group, not per app* (a process per app costs hundreds
-   of MB and does not scale). System surfaces and built-in apps keep their pool; all external apps
-   (local, store, web) share one separate pool; side-loaded apps may get one more pool, only while one is
-   open. Inside a pool, apps are kept apart by their per-app origins (storage, cookies and scripts are
-   per origin), the permissions and the gate. Web apps share one website-data session (per-site storage
-   is already separate; third-party cookies blocked), not one session each, which would force a
-   process per web app. Measure the pool cost and the per-window cost on the VM before fixing the
-   design.
+2. *A process per app, website data by trust group.* System surfaces and built-in apps keep their pool; all
+   external apps (local, store, web) share one separate session, and side-loaded apps get one more, only while
+   one is open. Each app's windows have a web process of their own (changed on 2026-12-26: with one process for
+   all, an app that stopped or closed stopped the others). Apps are also kept apart by their per-app origins
+   (storage, cookies and scripts are per origin), the permissions and the gate. Web apps share one website-data
+   session (per-site storage is already separate; third-party cookies blocked), not one session each. The
+   cost per open app is in 11.1.3, Pools.
 3. *The front end obeys the network permission too.* A strict CSP per app page (`script-src` self and
    the SDK only, no remote scripts; `connect-src` only the domains its network permission grants),
    otherwise a page can send data it read through RPC to any site. The backend's network rule alone is
@@ -1567,7 +1847,7 @@ with the build above.
 5. *Content is not reviewed.* The site can change at any time; the store reviews only the manifest and
    domain, and the app's page says it shows content from that domain.
 6. *Never a TLS bypass* in a web app window; certificate errors stop the page.
-7. *Memory:* web apps live in the shared external pool (security 2), not a process each; hidden ones are suspended like other apps.
+7. *Memory:* web apps share the external website-data session, and each has a process of its own (security 2); hidden ones are suspended like other apps.
 8. *The Assistant* operates a web app only through the Browser page-control engine with the same
    approvals (co-browsing), never through OS commands the site declares.
 
@@ -1589,6 +1869,11 @@ permission. The field is `risk`, the same classes as the catalogue:
   and anything but `local-write`. The declared class raises the class the command's name suggests
   and never lowers it ("transfer" reads as outward even when declared local-write), so a wrong
   label can only make the Assistant ask more. `ComponentCapabilities` accepts the same values.
+- **What only changes the view is `everyday`:** switch a tab, view, sort order, filter, zoom or panel, move
+  the selection, search in the window, refresh, go back, pause what plays. A person who asked for it sees it
+  at once and undoes it the same way, so a question first is only in the way. Not `everyday`: what is kept in
+  a document or file, touches an account, a device, a secret or sound recording, opens another site or
+  program, or closes something with work in it.
 - **Third-party manifests:** `commands[].risk` is required by the package check (`AppCommands.checkCommands`);
   a `command({...})` field in a creation's own source without `risk` fails the creation check. At
   run time the effective class is at least the highest risk among the app's permissions (§11.2
@@ -1616,7 +1901,14 @@ to its schema:
 
 - **Keys** name the input, at any depth: `filePath`, `paths[]`, `attachments[].path`, `source.isoPath`.
 - **`paths` values:** `read`, `write`, `read-tree` and `write-tree` (the call covers everything below the
-  folder: copy, compress, delete), or `none` when the name only reads like a path.
+  folder: copy, compress, delete), `write-into` (it makes entries in the folder whose names are only known while it
+  runs, such as an archive's), or `none` when the name only reads like a path.
+- **What depends on another input** is one addition after the value: `"read-tree, write-tree if isMove"` (a move takes
+  its sources away), `"write, named sourcePaths[]"` (the folder gets entries with those names),
+  `"write, own names"` (the system names them), `"write-tree, renamed newName"`, `"read, write-into its folder unless targetDirectory"`, and `"write, from trash"`
+  (an entry goes back to where its note says). The full name of what is made is checked, not only its folder.
+  `just agent-catalogue` fails on a folder that is written into without one, and on a list of files next to a
+  `move`, `isMove` or `cut` input that doesn't say what a move does to them.
 - **`destinations` values:** `fetch` when the OS or an app opens the address, `none` when it is only stored or
   shown (a note, an event's description, the clipboard).
 - `just agent-catalogue` copies them into the catalogue, and fails (`--check` too) on an input that
@@ -1630,6 +1922,8 @@ to its schema:
   An operation that passes another one on (`UiControllerRpc.executeSemantic`, `OmniSearchRpc.executeAction`, a
   shortcut or session action) is listed in `WRAPPERS` of `ai/permissions/RealOperation.js` and judged as the one
   inside; one that starts a program named in its input (`command`, `exec`, `argv`, `script`) runs code.
+  An app command whose target names no app (only a live page, or a desktop surface that shows a part of an app) is
+  judged as the strictest command of that name.
   `tests/real-operation-class.test.js` fails on a wrapper it does not know.
 - **A change that is also sent to other people is outward**, whatever its declared class: a call whose input names
   people to invite (`attendees`, `invitees`, `guests`, `recipients`, at any depth, or in a calendar file), and a
@@ -1637,10 +1931,16 @@ to its schema:
   states in `guestNotices` which `notifyAttendees` choices it follows and whether guests still get the event without
   a mail; "none" is not sending only when they don't. `ai/permissions/Sends.js` decides it; `tests/sends-to-people.test.js` holds
   every such operation of the catalogue to it.
-- **`private: "mail"`** (`chats`, `clipboard`, `terminal`) on a read says that its answer shows the person's own
+- **`private: "mail"`** (`chats`, `calls`, `clipboard`, `terminal`, `notifications`, `history`: the pages visited in the Browser) on a read says that its answer shows the person's own
   content of that kind. An RPC read with the app permission `mail.read`, `messages.read` or `clipboard.read` is
   private without saying so; `private: "none"` there means it holds none of it, such as a list of accounts. An
-  os-cfg command that reads one says the same in its spec (`tests/private-reads.test.js`).
+  os-cfg command that reads one says the same in its spec (`tests/private-reads.test.js`). A workflow with a step that
+  reads one names the kind (`private`), and the person approves it with the workflow (`ai/permissions/WorkflowReads.js`).
+  A search provider (`OmniSearchProvider`) says which kinds its results show (`static holds = ["clipboard"]`), or why none
+  (`{ none: "<reason>" }`); the catalogue refuses one that says neither (`ai/permissions/PrivateSearch.js`).
+  A search box searches as the person and shows them everything. What its state or command tells a program passes
+  through `reportedResults` and `leftOutOf` (`desktop-shell/src/client/ReportedResults.js`): results of a private kind are
+  neither listed nor counted, and `leftOut` names the kinds the search may show, whether something matched or not.
 - **`returns: "own"`** on an RPC method or app command says that a finished run answers only with our own fixed
   words, numbers and ids, the names of apps and settings, and what the call was given. Every other result counts as
   something the conversation has read, however short it is, and so does a run that did not finish. Never declare it
@@ -1699,6 +1999,34 @@ A **widget or applet** a person installed has inline scripts, so its frame is a 
 `srcdoc`, `insertAdjacentHTML`, `document.write` and `button()`, and fails on one that is not escaped,
 on an event handler attribute, on an app that parses markdown itself and on a second escape function.
 Markup that is ours by construction carries `// html-ok: <reason>`.
+
+### 11.3.3 A state says what it holds before the Assistant reads it (2026-12-27)
+
+What a window shows (open files and tabs, settings, a queue) is a `state(metadata, read)` of the app.
+The Assistant, its helpers and stored workflows can find and read one only when it declares both:
+
+```js
+readTabs = state({ id: "browser.tabs", private: "history", returns: "others",
+  intents: ["which tabs are open in the browser"], description: "…" }, function () { … });
+```
+
+- **`private`:** the private kind it holds (`PRIVATE_KINDS`), or `{ none: "why it holds nothing private" }`.
+  When two would fit, take the stricter one.
+- **`returns`:** `"others"` when titles, names, addresses or other text by somebody else can be in it: names of
+  files, pages, downloads, pictures and machines too. `"own"` only for our own words, numbers and what the person
+  or the Assistant set.
+- **Without both** the state isn't in the catalogue, `do` doesn't open it, and its page refuses an agent
+  (`STATE_NOT_FOR_AGENTS`, `ApplicationContract.read`, where every way arrives). The app's own components, the
+  desktop and a person's own `os-cfg` on a development image go on reading it. `coverage.statesNotListed` of the
+  catalogue names them.
+- **With them** it is the entry `app:<app>:<state>`, a read. It asks as a command of the same kind does, and what it
+  answers marks the conversation as that kind or as somebody else's text. `do` reads the window that is open; it
+  opens none.
+- **Not declared, on purpose:** states of Mail, Chat, Phone, Contacts, Calendar and Wallet, a clipboard request in
+  Terminal, and the text of a document. The commands that read these ask by themselves.
+
+A description or a guide names only a state that is declared. `tests/readable-states.test.js` keeps the list of all
+readable states and fails on a name that leads to a closed one.
 
 ### 11.4 The app template, the SDK app shell and the compliance score (2026-12-07)
 

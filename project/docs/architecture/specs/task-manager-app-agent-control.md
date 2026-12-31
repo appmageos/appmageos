@@ -64,7 +64,7 @@ readiness and teardown; the model releases its observers when the window closes.
 | `task-manager.scope.release` | Back to current-user scope; token must be revoked. Widening needs a human elevation dialog and is not a command. |
 | `task-manager.process.stop {key, pid, force?, confirmForce?}` | **Destructive.** Key and pid must match a listed process, pid >= 2, force needs confirmForce. Verified by re-querying `SystemRpc.getSystemMetricsSnapshot` until the process is gone or a zombie. |
 
-States: `task-manager.state` (view, scope, selection, filters, sort, counts, health, headline metrics) and `task-manager.list {kind, query?, limit<=100, sortBy?, direction?}`.
+States: `task-manager.state` (view, scope, selection, filters, sort, counts, health, headline metrics), `task-manager.list {kind, query?, limit<=100, sortBy?, direction?}` (with the status of the table: ready, not-loaded, error or outdated) and `task-manager.performance` (the figures of Overview and Performance).
 
 State additionally reports bounded `queries.services` and `queries.startup`:
 `status` (`not-loaded`, `ready`, `error`), `readAt` and `errorCode`. Retained rows
@@ -142,16 +142,34 @@ View processes, nonempty process readback, subset persistence after refresh,
 normal navigation reset, owned SIGTERM/SIGKILL and exact cleanup. This is a
 verified correction, not a claim of exhaustive app qualification.
 
+## Whose approval it is
+
+An administrator approval that a person gives in a window is for that person's
+own actions. The rule is the same in every app and is kept in the shared layer
+(`PageActor.js` in the page, `OSElevationService` and `root-approvals.js` in the
+session server):
+
+- An agent (the Assistant, an automation, or one that works in a window) asks
+  for an approval of its own. The person sees and answers the question. It
+  covers that conversation only and ends after 5 minutes at most.
+- In Task Manager an agent lists, counts and ends the person's own processes,
+  also while the window shows all users. The window's own display and the
+  person's clicks use the person's approval.
+- An agent ends a process by number and start time (`expectedKey`). Processes
+  the desktop needs are refused by the same rule as its services.
+- The shared sample stream carries the person's own processes only. Command
+  lines are not returned to an agent, and its search count covers only the
+  values its list shows.
+
 ## Complete qualification modes
 
 `just test-task-manager-live <instance> <uid>` remains unattended and current-user
 only. `scope` requests human administrator approval. `native` requires actual
 Cancel followed by Force stop on native dialogs; both process outcomes are
 checked independently. `complete` combines these and additionally starts one
-owned `sleep` fixture under the existing unprivileged UID 65534, stops only its
-exact PID/start-time incarnation through the elevated application path, and
-releases the grant. This destructive cross-user fixture requires explicit user
-authorization; it is never added to the default test implicitly.
+owned `sleep` fixture under the existing unprivileged UID 65534. While the window shows
+all users, the Assistant must neither list nor stop it; the person's approval
+stops its exact PID/start-time incarnation, and the grant is released. The fixture is never added to the default test implicitly.
 
 The reviewed inventory and qualification plan map fourteen jobs to shared host
 regressions and the installed complete run. Evidence is emitted only after

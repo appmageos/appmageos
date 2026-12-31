@@ -83,7 +83,7 @@ describe("bed presence", () => {
     const run = async () => ({ code: 0, stdout: Array.from({ length: 100 }, (_, i) => `lavfi.astats.Overall.RMS_level=${-24 - (i % 3)}`).join("\n"), stderr: "" });
     expect((await bed.run({ plan, state, media: { mix: "/x/mix.m4a" }, run })).findings).toHaveLength(0);
   });
-  test("a document with no music bed fails", async () => {
+  test("a film with no music bed fails (for an everyday video it is a note: qa-rules.test.js)", async () => {
     expect(fails(await bed.run(doc({ audio: [marked] })))[0].message).toMatch(/no music bed/);
   });
   test("without a mix, the speech map decides: no take music under the silence fails", async () => {

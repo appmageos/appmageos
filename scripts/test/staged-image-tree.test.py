@@ -74,6 +74,13 @@ class CheckStagedImageTree(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("/etc/subuid: group/world-writable mode 0664", r.stderr)
 
+    def test_a_file_that_runs_with_more_rights_is_refused(self):
+        for mode in (0o4755, 0o2755):
+            os.chmod(self.app / "main.js", mode)
+            result = self.check()
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("runs with the rights of its owner", result.stderr + result.stdout)
+
     def test_a_secret_every_account_can_read_is_refused(self):
         folder = self.tree / "etc/appmage"
         folder.parent.mkdir(mode=0o755)
@@ -149,7 +156,7 @@ class BuildWiring(unittest.TestCase):
         self.assertLess(build.index('chmod -R a+rX,go-w "$BUILD_TREE"'),
                         build.index('chmod 0600 "$BUILD_TREE/etc/appmage/online-accounts.env"'))
         self.assertIn('python3 scripts/check-staged-image-tree.py "$BUILD_TREE"', build)
-        self.assertLess(build.index("check-staged-image-tree.py"), build.index('sudo "$MKOSI_BIN"'))
+        self.assertLess(build.index("check-staged-image-tree.py"), build.index('sudo "$MKOSI_BIN" "${ARGS[@]}"'))
 
     def test_postinst_seals_subuid_and_subgid_0644(self):
         postinst = (ROOT / "mkosi.postinst").read_text()

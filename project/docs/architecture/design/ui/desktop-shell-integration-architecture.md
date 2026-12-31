@@ -5,7 +5,7 @@ date: 2026-08-11
 description: Technical preview documentation for Desktop Shell Integration Architecture.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-24
+last_updated: 2026-12-26
 maturity: concept
 ---
 
@@ -18,6 +18,11 @@ and a five-second suppression blocks legitimate immediate relaunch. Repeated
 requests use the native stable window key; a closed/recreated window has a new
 native incarnation and controller lifecycle, even when the singleton key is
 unchanged. Exact native cleanup remains in the existing shell close path.
+
+A reloaded desktop page declares its panels and overlays again. For the always-mapped overlays
+(`system_overlay`, `experience_overlay`) that second declaration never hides anything, whatever its
+`visible` says (`declared_again` in `shell/src/desktop.rs`): the overlay's own page may have mapped it
+already, and the first menu opened on a surface that was unmapped gets no keyboard.
 
 This document describes the design, communication protocol, and coordinate systems that power the hybrid desktop shell of AppMageOS, linking the native compositor layer, the Node.js/Bun backend server, and the WebKitGTK-based frontend WebViews.
 
@@ -218,7 +223,8 @@ Each major desktop surface is represented as an independent GTK window containin
 ### B. Keyboard Focus Grab Contract
 To prevent shell overlays (like the launcher or context menu) from permanently starving input to active user applications (like terminal windows), keyboard grab is managed dynamically:
 1. When an overlay window is shown, it requests `KeyboardMode::Exclusive` to capture keyboard inputs.
-2. The Rust shell monitors focus changes via `connect_is_active_notify`. If the user clicks away or switches active windows, the Rust shell immediately downgrades the keyboard mode to `KeyboardMode::None` and hides the overlay window automatically.
+2. The Rust shell monitors focus changes via `connect_is_active_notify`. If the user clicks away or switches active windows, the Rust shell immediately downgrades the keyboard mode to `KeyboardMode::None` and hides the overlay window automatically. All surfaces of the system overlay share one window, so when one opens another, the loss of the first is heard while the second is opening or just after: `OsSystemOverlay.focusWasLost` ignores a loss then.
+3. The keys then go to what the person used last, the desktop or a window. The compositor alone would always pass over the desktop, so every surface of the desktop shell lets go of the keyboard through `desktop_keys::set_mode` (`shell/src/desktop_keys.rs`): if the desktop was used last, it asks for the keyboard alone until it has it, at most half a second. A window that comes up from the menu gets the keys. The compositor doesn't tell when the person returns to the window used before, so our own surfaces do (one lost the keyboard, none got it), and whoever brings a window forward tells the shell (`window_raised`; the session server after `appmage/focus-view`). A test in that file refuses another way.
 
 ### C. Panel menu bar: hover to switch between applet menus (2026-12-16)
 
@@ -421,6 +427,25 @@ The rest of this section is the design chosen for it (TASK-916).
   `WindowRescue.js` brings back windows that are too large or past its edge, on the workspace it shows.
 - **Mirroring** is `mode = mirror <name>` in `wayfire.ini`. `wlr-randr` cannot express it and undoes it, so
   the file is written after every `wlr-randr` call.
+- **In a virtual machine** the screen is a window: its size is always the window's, until the person chooses one in
+  Settings. This holds for every screen that the kernel names `Virtual-…`, whoever makes the virtual graphics card.
+  - The compositor follows (`wayfire-remote`, `outputs/window-size`): it hears from the kernel that the screen
+    changed, reads the first mode the kernel offers now, and applies it if the settings file has no `mode` for the
+    screen. wlroots itself reads modes only when a screen is connected. It works on the sign-in screen too.
+  - Settings, arrangements and `wayfire.ini` never fix this size: a followed screen is saved without `mode`, and a
+    remembered arrangement takes the size of today's window (`followsWindow()`). A chosen size is saved with
+    `ownSize`. **Size of the window** in Settings gives it back. 0.3.1 wrote a `mode` at every save, chosen or not: one
+    without `ownSize` in the saved settings is removed at sign-in (`withoutPastWindowSizes`).
+  - While another account or console is in front, the card isn't ours: nothing is asked, and the size is looked at again
+    when the session is back in front.
+  - Only the graphics card is listened to, never the other devices of the session. Keyboards and mice are closed at every
+    change of console, and wlroots ends the compositor, and with it everything the person has open, when somebody still
+    listens to a device that is being closed. After a change here, switch to another console and back in a virtual
+    machine (`chvt 9; sleep 5; chvt 7`): `pgrep -x wayfire` must give the same number before and after.
+  - A size set from outside with `wlr-randr` lasts about a second, since nobody chose it in Settings.
+- **Refresh rates** are written there in thousandths of a hertz (`mode = 2560x1440@143973`). The compositor's settings
+  read whole numbers only: with `143.973` they drop the whole line and the monitor starts in its default resolution. Lines
+  with decimals, as 0.3.1 wrote them, are repaired at sign-in (`readableMode`, `withReadableModes` in `Display.js`).
 - **Lock screen**: it has a window of its own on every monitor, and the page with the password field moves to the one
   in use ([Lock Screen App](../subsystems/web-runtime/apps/lock-screen-app.md)).
 - **Memory**: about 10 MB more in the shell and page for a 1366x768 monitor (`just test-multi-monitor`, software
@@ -517,9 +542,11 @@ A `user-session-server` restart replaces the server end of every connection
 while the browser WebSocket to the gateway stays open (`WebSocketRelay`
 reconnects upstream with backoff capped at 2 s). The relay tells the page with
 two frames, and `NativeTransport` treats them as a new connection epoch:
-* `gateway:upstream-lost` — requests already handed to the old runtime are
-  failed at once as retryable `TRANSPORT_DISCONNECTED`; requests sent after it
-  are queued in the relay and answered by the new runtime.
+* `gateway:upstream-lost` — `received` says how many frames the relay had from
+  this page. The requests among them are failed at once as retryable
+  `TRANSPORT_DISCONNECTED`, and the relay drops those it still held: a request
+  that is reported as failed is never sent afterwards, or it could run twice.
+  Later requests are queued in the relay and answered by the new runtime.
 * `gateway:upstream-reconnected` — per-topic sequences are cleared (the new
   runtime counts from 1 again, which the deduplication rule above would
   otherwise drop forever), every topic is subscribed again, and `connect` is
@@ -961,6 +988,34 @@ call that waits for xdg-desktop-portal and its GTK backend to start
 (3.7 s of the 2026-12-16 live boot). Markers `shell-desktop-process-start`
 → `shell-desktop-run-start` measure that gap; `just boot-timing-report`
 prints the whole chain.
+
+### What the desktop waits for at a live start (2026-12-25)
+
+A live start should show the desktop as early as the computer allows. Measured in a virtual machine with four
+processors and no graphics card, on a shared computer, so times vary by several seconds from start to start; the
+processor time is steadier.
+
+- **The drawing programs of a page.** Without a graphics card the driver translates each of them to processor code.
+  That was four fifths of the work of the page's drawing thread before its first picture, and every page did it again,
+  because the live session had no folder for the results. `appmage_machines_owner.py` now makes
+  `/var/lib/appmage/cache/mesa/<uid>` for the live account too. It is in memory, holds
+  3 MB after a start and is limited to 64 MB. It contains translated drawing programs, also those of web pages that
+  bring their own, and is gone when the computer is switched off.
+- **Names of accounts.** `systemd-nsresourced` was listed as a source of account names, so the first lookup started it
+  and waited 3 seconds. It is no longer in that list (`systemd-nsresourced.socket.d`); its own socket is unchanged.
+- **What competes with the first picture.** The installer's window starts after the desktop page's first painted frame, the
+  services nobody waits for yet after that of the desktop and the panel (`OSDesktopInitService`), with a deadline of 20
+  seconds. This order is for the live session only. On an installed system those services start at the panel's first
+  paint and wait 12 seconds at most: ten sign-ins with each order showed no difference, and the phone, for one, takes
+  calls only once its service runs. The handler of a new
+  connection must not wait for that itself: the page's requests on the same connection wait for the handler.
+  What the first minutes need doesn't wait: the connectivity signal, notifications, power, lock and password
+  questions are started before the first page (`EAGER_SERVICES`), questions of root's services at the panel's first
+  paint. Any other service starts at once when something asks for it, among them the Assistant's readiness and the
+  account (`AIInferenceService`, `AppMageAccountService`), when the Assistant's window, its voice or Settings opens.
+
+With these, starts measured next to each other took 24 to 28 seconds instead of 31, and the processor time fell from
+about 70 to about 55 seconds.
 
 ## 8. Known Issues
 

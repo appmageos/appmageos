@@ -8,6 +8,7 @@ import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { withTestHome } from "./lib/test-home.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LIMIT_MS = 5 * 60_000;
@@ -32,10 +33,13 @@ export const NEEDS = Object.freeze({
   "scripts/test/vm-tpm.test.sh": "qemu-img",
 });
 
+/** Folders with a step of their own in test-all.sh, or without tests of this kind. */
+export const OWN_FOLDERS = Object.freeze(["tests/root1", "tests/storage", "tests/fixtures", "tests/ui"]);
+
 /** Of all tracked files, the tests nobody else runs. `named`: the text of the steps that name theirs. */
 export function looseTests(files, named) {
   return files.filter((file) => /^(?:tests|scripts)\//u.test(file) && IS_TEST.test(file)
-    && !/^tests\/(?:root1|storage|fixtures|ui)\//u.test(file) // whole folders with a runner of their own
+    && !OWN_FOLDERS.some((folder) => file.startsWith(`${folder}/`))
     && !named.includes(file) && !named.includes(file.replace(/\.py$/u, "").replaceAll("/", ".")));
 }
 
@@ -48,13 +52,13 @@ export function commandFor(file, source) {
 const has = (program) => spawnSync("sh", ["-c", `command -v ${program}`]).status === 0;
 
 function run([program, ...args]) {
-  return new Promise((resolve) => {
+  return withTestHome((env) => new Promise((resolve) => {
     let out = "";
-    const child = spawn(program, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], timeout: LIMIT_MS });
+    const child = spawn(program, args, { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"], timeout: LIMIT_MS });
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => { out = (out + part).slice(-20_000); });
     child.on("error", (error) => resolve({ code: 1, out: String(error) }));
     child.on("close", (code) => resolve({ code: code ?? 1, out }));
-  });
+  }));
 }
 
 async function main(args) {

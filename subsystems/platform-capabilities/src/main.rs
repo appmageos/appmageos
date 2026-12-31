@@ -50,15 +50,64 @@ fn positive_integer(path: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn classify_environment(container: &str, vendor: &str, product: &str) -> (&'static str, &'static str) {
+/// A virtual machine by the names its maker, product and board report, as systemd-detect-virt reads them,
+/// and by the processor's hypervisor flag (x86 only: ARM has none). Two makers sell both real and virtual
+/// machines under one name: a Microsoft Surface and a Hyper-V guest both say "Microsoft Corporation", and
+/// Amazon's bare-metal servers also say "Amazon EC2". For these the name alone decides nothing.
+fn classify_environment(container: &str, vendor: &str, product: &str, hypervisor: bool) -> (&'static str, &'static str) {
     if !container.is_empty() { return ("container", "container-runtime"); }
-    let identity = format!("{} {}", vendor, product).to_ascii_lowercase();
-    for (needle, technology) in [("qemu", "qemu"), ("kvm", "kvm"), ("vmware", "vmware"),
-                                 ("virtualbox", "virtualbox"), ("microsoft", "hyperv"),
-                                 ("amazon ec2", "ec2"), ("xen", "xen")] {
-        if identity.contains(needle) { return ("vm", technology); }
+    let (vendor, product) = (vendor.trim().to_ascii_lowercase(), product.trim().to_ascii_lowercase());
+    if vendor.contains("microsoft") {
+        return if hypervisor || product == "virtual machine" { ("vm", "hyperv") } else { ("host", "none") };
     }
-    ("host", "none")
+    if vendor.contains("amazon ec2") {
+        return if hypervisor || !product.contains("metal") { ("vm", "ec2") } else { ("host", "none") };
+    }
+    for (needle, technology) in [("qemu", "qemu"), ("kvm", "kvm"), ("vmware", "vmware"),
+                                 ("virtualbox", "virtualbox"), ("innotek", "virtualbox"), ("parallels", "parallels"),
+                                 ("bhyve", "bhyve"), ("bochs", "bochs"), ("apple virtualization", "apple"),
+                                 ("google compute engine", "google"), ("xen", "xen")] {
+        let named = |name: &str| name.strip_prefix(needle).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphabetic()));
+        if named(&vendor) || named(&product) { return ("vm", technology); }
+    }
+    if hypervisor { ("vm", "unknown") } else { ("host", "none") }
+}
+
+fn cpu_flag(cpuinfo: &str, flag: &str) -> bool {
+    cpuinfo.lines().any(|line| line.starts_with("flags") && line.split_whitespace().any(|word| word == flag))
+}
+
+/// The drive AppMageOS runs from, for the words a person reads ("this USB drive") and for what depends on
+/// the kind of drive: "usb", "card" (SD), "virtual" or "internal". `device` is the root's device number.
+/// The root can lie on dm-verity, so its slaves are followed down to the partition.
+fn system_drive(sys: &Path, major: u32, minor: u32) -> (&'static str, &'static str) {
+    let unknown = ("unknown", "no-block-device");
+    let Ok(mut node) = fs::canonicalize(sys.join(format!("dev/block/{}:{}", major, minor))) else { return unknown; };
+    for _ in 0..8 {
+        let Some(below) = fs::read_dir(node.join("slaves")).ok().and_then(|mut entries| entries.next()).and_then(Result::ok) else { break; };
+        let Ok(next) = fs::canonicalize(below.path()) else { return unknown; };
+        node = next;
+    }
+    if node.join("partition").exists() {
+        let Some(disk) = node.parent() else { return unknown; };
+        node = disk.to_path_buf();
+    }
+    let path = node.to_string_lossy().to_ascii_lowercase(); // Hyper-V writes VMBUS and MSFT1000 in capitals
+    if path.contains("/devices/virtual/") { return unknown; } // a loop, memory or unresolved mapped device
+    if path.contains("/usb") { return ("available", "usb"); }
+    if path.contains("/virtio") || path.contains("/vmbus") || path.contains("/msft1000") || path.contains("/vbd-") { return ("available", "virtual"); }
+    // Soldered eMMC is on the same bus as a card slot; only the type tells them apart.
+    if path.contains("/mmc_host/") && fs::read_to_string(node.join("device/type")).unwrap_or_default().trim() == "SD" {
+        return ("available", "card");
+    }
+    ("available", "internal")
+}
+
+/// The device number of the file system at `path`, split the way Linux does.
+fn device_of(path: &str) -> Option<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    let dev = fs::metadata(path).ok()?.dev();
+    Some(((((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff)) as u32, ((dev & 0xff) | ((dev >> 12) & !0xff)) as u32))
 }
 
 /// Reads one `Key:    <n> kB` line from /proc/meminfo and returns whole MB.
@@ -206,15 +255,16 @@ fn binder_capability() -> (&'static str, &'static str) {
 fn snapshot() -> String {
     let generation = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     let cpu = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-    let avx2 = cpu.lines().any(|line| line.starts_with("flags") && line.split_whitespace().any(|flag| flag == "avx2"));
+    let avx2 = cpu_flag(&cpu, "avx2");
     let raw_container = fs::read_to_string("/run/systemd/container").unwrap_or_default();
     let container: String = raw_container.trim().chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .take(32).collect();
     let vendor = fs::read_to_string("/sys/class/dmi/id/sys_vendor").unwrap_or_default();
     let product = fs::read_to_string("/sys/class/dmi/id/product_name").unwrap_or_default();
-    let (environment_kind, environment_technology) = classify_environment(&container, &vendor, &product);
+    let (environment_kind, environment_technology) = classify_environment(&container, &vendor, &product, cpu_flag(&cpu, "hypervisor"));
     let media = environment_media(INSTALLED_MARKER);
+    let drive = device_of("/").map_or(("unknown", "no-block-device"), |(major, minor)| system_drive(Path::new("/sys"), major, minor));
 
     let mut facts: Vec<(String, (String, String))> = [
         ("cpu.avx2", if avx2 { ("available", "kernel-flag") } else { ("unavailable", "kernel-flag-absent") }),
@@ -228,6 +278,7 @@ fn snapshot() -> String {
         ("security.kernelKeyring", available("/proc/keys")),
         ("security.tpm", if Path::new("/dev/tpmrm0").exists() || Path::new("/dev/tpm0").exists() { ("available", "present") } else { ("unavailable", "not-present") }),
         ("desktop.drm", drm_render_capability("/dev/dri")),
+        ("storage.systemDrive", drive),
         ("storage.blockDevices", available("/sys/class/block")),
         ("storage.rclone", available("/usr/bin/rclone")),
         ("security.nftables", available("/usr/bin/nft")),
@@ -294,9 +345,71 @@ mod tests {
         assert_eq!("installed", environment_media(path));
         fs::remove_dir_all(&base).ok();
     }
-    #[test] fn qemu_and_containers_are_not_misclassified_as_hosts() {
-        assert_eq!(("vm", "qemu"), classify_environment("", "QEMU", "Standard PC"));
-        assert_eq!(("container", "container-runtime"), classify_environment("lxc", "QEMU", "Standard PC"));
+    #[test] fn real_and_virtual_machines_are_told_apart() {
+        let host = ("host", "none");
+        for (vendor, product, hypervisor, expected) in [
+            ("QEMU", "Standard PC (Q35 + ICH9, 2009)", true, ("vm", "qemu")),
+            ("QEMU", "QEMU Virtual Machine", false, ("vm", "qemu")), // ARM: no processor flag
+            ("Microsoft Corporation", "Virtual Machine", true, ("vm", "hyperv")),
+            ("Microsoft Corporation", "Virtual Machine", false, ("vm", "hyperv")),
+            ("Microsoft Corporation", "Surface Laptop 5\n", false, host),
+            ("Microsoft Corporation", "Surface Pro 9", false, host),
+            ("innotek GmbH", "VirtualBox", true, ("vm", "virtualbox")),
+            ("VMware, Inc.", "VMware7,1", true, ("vm", "vmware")),
+            ("Amazon EC2", "m7i.large", true, ("vm", "ec2")),
+            ("Amazon EC2", "m7i.metal-24xl", false, host),
+            ("LENOVO", "20XW0055GE", false, host),
+            ("Acer", "Aspire A515-45", false, host),
+            ("Raspberry Pi Foundation", "Raspberry Pi 4 Model B", false, host),
+            ("Kvmtech", "Xenon Workstation", false, host), // only a whole known maker or product counts
+            ("", "", false, host),
+            ("Some cloud", "Compute", true, ("vm", "unknown")),
+        ] {
+            assert_eq!(expected, classify_environment("", vendor, product, hypervisor), "{} / {}", vendor, product);
+        }
+        assert_eq!(("container", "container-runtime"), classify_environment("lxc", "QEMU", "Standard PC", true));
+    }
+    #[test] fn a_processor_flag_is_a_whole_word_of_the_flags_line() {
+        let info = "model name\t: hypervisor avx2\nflags\t\t: fpu avx2x hypervisor\n";
+        assert!(cpu_flag(info, "hypervisor"));
+        assert!(!cpu_flag(info, "avx2"));
+    }
+    #[test] fn the_system_drive_is_found_below_verity_and_named_by_its_kind() {
+        use std::os::unix::fs::symlink;
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("appmage-drive-test-{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        fs::create_dir_all(base.join("dev/block")).unwrap();
+        let mut minor = 0;
+        let mut drive = |disk: &str, kind: Option<&str>, verity: bool| {
+            minor += 1;
+            let node = base.join("devices").join(disk);
+            let part = node.join("part2");
+            fs::create_dir_all(&part).unwrap();
+            fs::write(part.join("partition"), "2").unwrap();
+            if let Some(kind) = kind {
+                fs::create_dir_all(node.join("device")).unwrap();
+                fs::write(node.join("device/type"), kind).unwrap();
+            }
+            let mut target = part.clone();
+            if verity {
+                target = base.join(format!("devices/virtual/block/dm-{}", minor));
+                fs::create_dir_all(target.join("slaves")).unwrap();
+                symlink(&part, target.join("slaves/part2")).unwrap();
+            }
+            symlink(&target, base.join(format!("dev/block/254:{}", minor))).unwrap();
+            system_drive(&base, 254, minor)
+        };
+        assert_eq!(("available", "usb"), drive("pci0000:00/0000:00:14.0/usb2/2-1/block/sda", None, true));
+        assert_eq!(("available", "virtual"), drive("pci0000:00/0000:00:03.0/virtio1/block/vda", None, true));
+        assert_eq!(("available", "virtual"), drive("pci0000:00/0000:00:03.0/virtio2/block/vdb", None, false));
+        assert_eq!(("available", "virtual"), drive("LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/VMBUS:00/fd1d2cbd/host0/target0:0:0/0:0:0:0/block/sda", None, true));
+        assert_eq!(("available", "virtual"), drive("LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/fd1d2cbd/host0/target0:0:0/0:0:0:0/block/sdb", None, true));
+        assert_eq!(("available", "card"), drive("platform/emmc2/mmc_host/mmc0/mmc0:aaaa/block/mmcblk0", Some("SD\n"), true));
+        assert_eq!(("available", "internal"), drive("platform/emmc2/mmc_host/mmc1/mmc1:0001/block/mmcblk1", Some("MMC\n"), false));
+        assert_eq!(("available", "internal"), drive("pci0000:00/0000:01:00.0/nvme/nvme0/nvme0n1", None, true));
+        assert_eq!(("unknown", "no-block-device"), drive("virtual/block/loop0", None, false));
+        assert_eq!(("unknown", "no-block-device"), system_drive(&base, 0, 99));
+        fs::remove_dir_all(&base).ok();
     }
     #[test] fn drm_render_capability_distinguishes_render_node_card_only_and_absent() {
         let base = std::env::temp_dir().join(format!("appmage-drm-test-{}", std::process::id()));

@@ -1,0 +1,23 @@
+[Unit]
+Description=Update the malware signatures when this is a good moment
+# It reads what this computer runs from (disk or USB drive) in the capability snapshot.
+After=appmage-platform-capabilities.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/lib/appmage/appmage-security-signatures-scheduled
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+LockPersonality=yes

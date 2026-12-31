@@ -13,6 +13,12 @@
     "thunderbird",
     "gmail"
   ],
+  "searchWords": {
+    "es": ["correo electrónico", "email", "bandeja de entrada", "mensajes de correo"],
+    "ar": ["بريد إلكتروني", "البريد الإلكتروني", "إيميل", "صندوق الوارد"],
+    "ta": ["மின்னஞ்சல்", "இமெயில்", "உள்பெட்டி"],
+    "hi": ["ईमेल", "इनबॉक्स", "डाक"]
+  },
   "mimeTypes": [
     "message/rfc822",
     "x-scheme-handler/mailto"

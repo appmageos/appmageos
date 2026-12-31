@@ -1,11 +1,14 @@
 import { remoteSignLine } from "../applets/remoteSignLine.js";
 import { savePageCopy } from "@appmage/app-sdk/hosting";
-import { DesktopComponentBase, textFieldOf } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, EDIT_MENU_EVENT, KeyboardLayoutButton, textFieldOf } from "@appmage/app-sdk/component";
 import { screenSizedUrl } from "../../WallpaperCrossfade.js";
 import { wallpaperBackground } from "../../DesktopWallpaperBackground.js";
 import { OutputBackdrops } from "../../OutputBackdrops.js";
 import { followLockKeys, refusePaste } from "../../LockKeys.js";
 import { keepTabInside } from "../../TabRing.js";
+import { HIDE_WEBKIT_CAPS_LOCK_SIGN } from "../../OneCapsLockSign.js";
+import { showPhoto } from "../../PersonPhoto.js";
+import { SessionPowerMenu } from "./SessionPowerMenu.js";
 import { clockText, countDown, unlockOutcome } from "../../UnlockOutcome.js";
 
 export class OsLockScreen extends DesktopComponentBase {
@@ -16,6 +19,8 @@ export class OsLockScreen extends DesktopComponentBase {
 
     // Disable right-click and text selection
     root.addEventListener("contextmenu", (e) => e.preventDefault());
+    // own-edit-menu: none. The clipboard here is the owner's, and somebody else may be standing at the computer.
+    root.addEventListener(EDIT_MENU_EVENT, (e) => e.preventDefault());
     root.addEventListener("selectstart", (e) => { if (!textFieldOf(e)) e.preventDefault(); });
 
     root.innerHTML = `
@@ -24,7 +29,9 @@ export class OsLockScreen extends DesktopComponentBase {
         <div class="os-lock-date"></div>
       </div>
       <form class="os-lock-card">
+        <div class="os-lock-person" hidden><span class="os-lock-initial" aria-hidden="true"></span><span class="os-lock-name"></span></div>
         <div class="os-input-wrapper">
+          <!-- No "show password" here: what is in the field must never be readable. -->
           <input class="os-input" type="password" placeholder="${this.t("Password")}" aria-label="${this.t("Password")}" autofocus>
           <div class="caps-lock-indicator hidden" title="${this.t("Caps Lock is ON")}">
             <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 2L4 10h5v8h6v-8h5L12 2zm-3 18h6v2H9v-2z"/></svg>
@@ -33,6 +40,7 @@ export class OsLockScreen extends DesktopComponentBase {
         <button class="os-primary-btn" type="submit">${this.t("Unlock")}</button>
         <div class="os-lock-message" role="status"></div>
       </form>
+      <div class="os-lock-exit"></div>
     `;
 
     // Live clock update
@@ -57,6 +65,8 @@ export class OsLockScreen extends DesktopComponentBase {
     // Caps Lock indicator logic
     const passwordInput = root.querySelector(".os-input");
     const capsLockIndicator = root.querySelector(".caps-lock-indicator");
+    this._keyboardButton = new KeyboardLayoutButton({ appClient: this.appClient, inField: true, returnFocus: () => passwordInput.focus() });
+    passwordInput.before(this._keyboardButton.render());
     const checkCapsLock = (e) => {
       if (capsLockIndicator) {
         if (e.getModifierState && e.getModifierState("CapsLock")) {
@@ -114,6 +124,14 @@ export class OsLockScreen extends DesktopComponentBase {
         this._notUnlocked(root, err);
       }
     });
+
+    void this._showPerson(root);
+    const message = root.querySelector(".os-lock-message");
+    new SessionPowerMenu({
+      t: (text, values) => this.t(text, values), rpc: (method, params) => this.rpc(method, params), log: this.log,
+      say: (text) => { message.style.color = ""; message.textContent = text; },
+      back: () => passwordInput.focus(),
+    }).mount(root.querySelector(".os-lock-exit"));
 
     let lockToken = 0;
     // Every other monitor is covered by the shell and shows the picture too, darkened like this page.
@@ -187,6 +205,20 @@ export class OsLockScreen extends DesktopComponentBase {
     return root;
   }
 
+  /** Whose session this is, as the sign-in screen names it. Without an answer the line stays away. */
+  async _showPerson(root) {
+    try {
+      const account = await this.rpc("SystemRpc.getMyAccount");
+      const name = String(account?.displayName || account?.username || "").split(",", 1)[0].trim();
+      if (!name) return;
+      root.querySelector(".os-lock-name").textContent = name;
+      const initial = root.querySelector(".os-lock-initial");
+      initial.textContent = [...name][0].toUpperCase();
+      showPhoto(initial, account.signInPhoto);
+      root.querySelector(".os-lock-person").hidden = false;
+    } catch (error) { this.log.warn("The person's name was not read", { error: error?.message }); }
+  }
+
   /** Says why, and gives the field back: at once, or after the wait the server asked for. */
   _notUnlocked(root, error) {
     const t = (text, values) => this.t(text, values);
@@ -218,6 +250,7 @@ export class OsLockScreen extends DesktopComponentBase {
     this._stopKeys?.();
     this._stopTab?.();
     this._stopPaste?.();
+    this._keyboardButton?.destroy();
     if (this._clockTimeout) {
       clearTimeout(this._clockTimeout);
       this._clockTimeout = null;
@@ -333,10 +366,10 @@ OsLockScreen.styles = `
   .caps-lock-indicator.hidden {
     display: none !important;
   }
-
+${HIDE_WEBKIT_CAPS_LOCK_SIGN}
   .os-input {
     width: 100%;
-    padding: 0.85rem 1.2rem;
+    padding: 0.85rem 4rem;
     border-radius: var(--os-radius-sm);
     background: var(--os-surface-3);
     border: var(--os-border-width) var(--os-border-style) var(--os-border-color);
@@ -397,4 +430,6 @@ OsLockScreen.styles = `
     margin-top: 0.25rem;
     font-weight: 500;
   }
+${SessionPowerMenu.styles}
+  .os-lock-person[hidden] { display: none; }
 `;

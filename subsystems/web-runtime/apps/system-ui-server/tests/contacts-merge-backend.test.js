@@ -78,7 +78,7 @@ test("sync aggregates actual per-source failures instead of returning unconditio
 });
 
 test("real Contacts storage flush propagates worker transaction failure", async () => {
-  const maps = Object.fromEntries(["sources", "rawContacts", "contactData", "contacts", "members", "aggregationRules", "redirects", "lists", "listMembers"].map(key => [key, new Map()]));
+  const maps = Object.fromEntries(["sources", "rawContacts", "contactData", "contacts", "members", "aggregationRules", "redirects", "changes", "sourceState", "lists", "listMembers"].map(key => [key, new Map()]));
   const storage = { ...maps, log: { error() {} }, sqliteDb: { sqlite: true, get: async () => null, batch: async () => { throw new Error("SQLite transaction failed"); } } };
   await expect(ContactsStorage.prototype.flushToSqlite.call(storage)).rejects.toThrow("SQLite transaction failed");
 });

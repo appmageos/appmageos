@@ -33,6 +33,7 @@ test("dock context model retains exact native targets and a finite Close All sna
   root.windows = [{ id: "component-1", appId: "app-a", title: "C" }];
   root.rpc = async method => method.endsWith("listWindows") ? [{ id: "7", appId: "app-a", nativeIncarnation: "observed", title: "N" }] : false;
   root.spawnNativeContextMenu = async (_x, _y, _type, items) => items;
+  root.t = (key) => key;
   const items = await root.showDockContextMenu(0, 0, { id: "app-a" }, false);
   assert.equal(items.find(item => item.winType === "native").nativeIncarnation, "observed");
   assert.deepEqual(items.find(item => item.action === "close_all").targets, [

@@ -71,6 +71,7 @@ test("a late, failed or redirected load cannot be promoted", async () => {
 test("an invisible start page defers most visited and its external requests until shown", async () => {
   const page = Object.create(OsBrowserNewTab.prototype);
   let loads = 0, renders = 0;
+  page.content = {};
   page._loadDials = () => { loads++; return []; };
   page._renderGrid = () => renders++;
   page._showDials?.(true);

@@ -276907,5 +276907,10 @@ export {
   InterceptorEffectEnum,
   CustomCommandExecutionError,
   SheetsSelectionsService,
-  IEditorBridgeService
+  IEditorBridgeService,
+  IAutoFillService, // AppMageOS change: Office moves the references of copied formulas
+  ISheetClipboardService, // AppMageOS change
+  IFunctionService, // AppMageOS change: Office drops formulas read with the old meaning of a name
+  ISheetRowFilteredService, // AppMageOS change: SUBTOTAL leaves out the rows Office's filter hides
+  FormulaDataModel // AppMageOS change: Office gives the engine table references and newer functions in words it knows
 };

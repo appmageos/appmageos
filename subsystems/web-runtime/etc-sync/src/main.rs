@@ -497,8 +497,28 @@ fn parse_args() -> Res<Args> {
     Ok(args)
 }
 
+/// Tells systemd that this /etc belongs to the /usr of this image, as systemd-update-done would at the end of the start.
+/// Only for an /etc that was just made from the factory copy: the linker's cache and the accounts in it are the image's
+/// own, so ldconfig and systemd-sysusers have nothing to do. An /etc that was there before keeps its older mark, and
+/// systemd runs them once after an update, as intended.
+/// writable-etc-ownership-and-materialization.md, "What systemd does once per image".
+fn mark_up_to_date(root: &Path, etc: &Path) -> Res<()> {
+    if !fs::metadata(etc.join("ld.so.cache")).map(|m| m.len() > 0).unwrap_or(false) {
+        return Ok(());
+    }
+    let usr = fs::metadata(root.join("usr")).map_err(|e| format!("usr: {e}"))?;
+    let mark = etc.join(".updated");
+    let text = format!("# Written by appmage-etc-sync: this /etc was made from the /usr with this modification time.\nTIMESTAMP_NSEC={}\n",
+        i128::from(usr.mtime()) * 1_000_000_000 + i128::from(usr.mtime_nsec()));
+    fs::write(&mark, text).map_err(|e| format!("{}: {e}", mark.display()))?;
+    filetime::set_file_mtime(&mark, filetime::FileTime::from_last_modification_time(&usr)).map_err(|e| format!("{}: {e}", mark.display()))
+}
+
 fn run() -> Res<()> {
-    let args = parse_args()?;
+    apply(parse_args()?)
+}
+
+fn apply(args: Args) -> Res<()> {
     let root = fs::canonicalize(&args.root).unwrap_or_else(|_| PathBuf::from(&args.root));
     let factory = root.join("usr/share/factory/etc");
     let etc = root.join("etc");
@@ -541,6 +561,7 @@ fn run() -> Res<()> {
     let etc_metadata = fs::metadata(&etc).map_err(|e| format!("{}: {e}", etc.display()))?;
     ensure_directory(&state, Some((0o700, etc_metadata.uid(), etc_metadata.gid())))?;
 
+    let made_now = args.seed && !etc.join("passwd").exists();
     if args.seed {
         for source in walk_sorted(&factory)? {
             let relative = source.strip_prefix(&factory).unwrap();
@@ -617,6 +638,13 @@ fn run() -> Res<()> {
         fs::rename(&temporary, &applied_path).map_err(|e| format!("{}: {e}", applied_path.display()))?;
     }
 
+    // Last, so that a start that was cut off leaves no mark. Without it the start is only slower.
+    if made_now {
+        if let Err(message) = mark_up_to_date(&root, &etc) {
+            eprintln!("not marked as up to date: {message}");
+        }
+    }
+
     Ok(())
 }
 
@@ -639,5 +667,67 @@ fn main() -> ExitCode {
             eprintln!("{message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An image with a factory /etc, and an empty /etc.
+    fn image(name: &str, cache: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("appmage-etc-sync-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["etc", "usr/share/factory/etc", "usr/lib/appmage"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("usr/share/factory/etc/passwd"), "root:x:0:0::/root:/bin/bash\n").unwrap();
+        fs::write(root.join("usr/share/factory/etc/ld.so.cache"), cache).unwrap();
+        fs::write(root.join("usr/lib/appmage/etc-preserve-patterns.json"), r#"{"schemaVersion":1,"patterns":["passwd"]}"#).unwrap();
+        fs::write(root.join("usr/lib/appmage/etc-vendor-manifest.json"), r#"{"schemaVersion":1,"factory":"/usr/share/factory/etc","objects":[]}"#).unwrap();
+        filetime::set_file_mtime(root.join("usr"), filetime::FileTime::from_unix_time(1_790_000_000, 123_456_789)).unwrap();
+        root
+    }
+
+    fn start(root: &Path) {
+        apply(Args { root: root.to_string_lossy().into(), seed: true, path: Vec::new(), generate_manifest: false }).unwrap();
+    }
+
+    /// systemd's ConditionNeedsUpdate=/etc (src/shared/condition.c): no mark, or one older than /usr.
+    fn needs_update(root: &Path) -> bool {
+        let time = |path: &str| fs::metadata(root.join(path)).map(|m| (m.mtime(), m.mtime_nsec())).ok();
+        time("etc/.updated").is_none_or(|mark| time("usr").unwrap() > mark)
+    }
+
+    #[test]
+    fn an_etc_made_now_is_up_to_date() {
+        let root = image("new", "cache");
+        start(&root);
+        assert!(!needs_update(&root), "ldconfig would run at every start of a live drive");
+        assert!(fs::read_to_string(root.join("etc/.updated")).unwrap().contains("TIMESTAMP_NSEC=1790000000123456789\n"));
+        assert_eq!(fs::read_to_string(root.join("etc/ld.so.cache")).unwrap(), "cache");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_older_etc_is_updated_after_a_new_image() {
+        let root = image("update", "cache");
+        start(&root);
+        filetime::set_file_mtime(root.join("usr"), filetime::FileTime::from_unix_time(1_800_000_000, 0)).unwrap();
+        start(&root);
+        assert!(needs_update(&root), "new accounts of the new image would be missing");
+        // A computer from before this mark existed.
+        fs::remove_file(root.join("etc/.updated")).unwrap();
+        start(&root);
+        assert!(needs_update(&root));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn without_a_cache_from_the_image_ldconfig_runs() {
+        let root = image("empty", "");
+        start(&root);
+        assert!(needs_update(&root));
+        fs::remove_dir_all(root).unwrap();
     }
 }

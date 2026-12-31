@@ -1,6 +1,7 @@
 // The person's start-at-login entries (~/.config/autostart/*.desktop) written by the desktop.
 // An entry holds one plain Exec line: a program and its arguments, never an environment. The program gets
 // its environment from the person's systemd user manager, like every other program started at login.
+import { createHash } from "node:crypto";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { writeAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
@@ -23,6 +24,19 @@ export const appExecLine = (appId, url) =>
 
 /** A key's value on one line: a name or comment can never add a key of its own. */
 const oneLine = (value) => String(value ?? "").replace(/\p{Cc}+/gu, " ").trim();
+
+/** The file for an entry called NAME in DIR: the one it already has, else one no other entry uses. */
+export async function startupFileName(dir, name) {
+  const plain = `${oneLine(name).toLowerCase().replace(/[^a-z0-9]+/gu, "-")}.desktop`;
+  const own = `app-${createHash("sha256").update(oneLine(name)).digest("hex").slice(0, 32)}.desktop`;
+  const nameIn = async (file) => {
+    const text = await readFile(path.join(dir, file), "utf8").catch((error) => { if (error.code === "ENOENT") return null; throw error; });
+    return text === null ? null : /^Name=(.*)$/mu.exec(text)?.[1].trim() ?? "";
+  };
+  if (!/^[a-z0-9]/u.test(plain) || plain.length > 200 || await nameIn(own) !== null) return own;
+  const taken = await nameIn(plain);
+  return taken === null || taken === oneLine(name) ? plain : own;
+}
 
 /** The text of one entry. EXEC is a whole Exec line. */
 export function startupEntry({ name, exec, comment, icon }) {

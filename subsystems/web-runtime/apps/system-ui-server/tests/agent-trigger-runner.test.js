@@ -73,7 +73,7 @@ test("targetThreadId:null fires into a fresh, deterministically-named thread ins
   const store = tmpStore();
   await store.create({ createdByThreadId: "t1", targetThreadId: null, type: "schedule", config: { atISO: new Date(Date.now() - 1000).toISOString() }, instruction: "x" });
   const converseCalls = [];
-  const agentService = { converse: async (threadId) => { converseCalls.push(threadId); return { type: "message" }; } };
+  const agentService = { converse: async (threadId) => { converseCalls.push(threadId); return { type: "message" }; }, inheritPermissions: async () => {} };
   const runner = new AgentTriggerRunner({ appServer: fakeAppServer(fakeIo()), agentService, store, log: fakeLog() });
 
   await runner._sweep();

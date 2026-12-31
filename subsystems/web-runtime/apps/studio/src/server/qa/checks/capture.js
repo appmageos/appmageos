@@ -38,7 +38,7 @@ export const capture = {
       if (!file) { findings.push(finding("warn", `take "${root}": no file to probe`, where)); continue; }
       const p = await probeVideo(file, { run, signal });
       probed[root] = p;
-      if (p.error) { findings.push(finding("fail", `take "${root}" could not be probed: ${p.error}`, where)); continue; }
+      if (p.error) { findings.push(finding("fail", `take "${root}" could not be probed: ${p.error}`, { ...where, code: "take-unreadable" })); continue; }
       const wrong = [];
       if (want.width && want.height && (p.width !== want.width || p.height !== want.height)) wrong.push(`${p.width}x${p.height} (want ${want.width}x${want.height})`);
       if (want.fps && !(Math.abs((p.fps ?? 0) - want.fps) <= rules.fpsTolerance)) wrong.push(`${r2(p.fps ?? 0)} fps (want ${want.fps})`);

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "local.sample.Dialogs",
+  "name": "Dialog Sample",
+  "kind": "app",
+  "icon": "message-square",
+  "permissions": [],
+  "launch": {
+    "mode": "component",
+    "component": {
+      "module": "src/client/components/DialogsApp.js",
+      "export": "DialogsApp"
+    }
+  }
+}

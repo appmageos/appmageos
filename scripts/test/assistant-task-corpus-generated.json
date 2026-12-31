@@ -11700,7 +11700,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11718,7 +11719,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11752,7 +11754,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11770,7 +11773,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11804,7 +11808,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11822,7 +11827,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11856,7 +11862,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11874,7 +11881,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11908,7 +11916,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11926,7 +11935,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11960,7 +11970,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -11978,7 +11989,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12012,7 +12024,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12030,7 +12043,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12064,7 +12078,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12082,7 +12097,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12116,7 +12132,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     },
     {
@@ -12142,7 +12159,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12177,7 +12195,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     },
     {
@@ -12203,7 +12222,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12228,7 +12248,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     },
     {
@@ -12254,7 +12275,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12289,7 +12311,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     },
     {
@@ -12315,7 +12338,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12340,7 +12364,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     },
     {
@@ -12366,7 +12391,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12401,7 +12427,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     },
     {
@@ -12427,7 +12454,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12452,7 +12480,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     },
     {
@@ -12478,7 +12507,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -12513,7 +12543,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     },
     {
@@ -12539,7 +12570,8 @@
      },
      "rpc": "CalendarRpc.deleteEvent",
      "params": {
-      "eventId": "$id"
+      "eventId": "$id",
+      "scope": "series"
      }
     }
    ],
@@ -15476,76 +15508,6 @@
    "say": "what language is the system in?",
    "expect": "answer",
    "reply": "arab|\u0639\u0631\u0628"
-  },
-  {
-   "area": "settings",
-   "keep": [
-    "desktop-behavior"
-   ],
-   "id": "g.set.desktop-behavior.openInTabs.on",
-   "setup": [
-    {
-     "settings": "desktop-behavior",
-     "patch": {
-      "openInTabs": false
-     }
-    }
-   ],
-   "say": "open apps as tabs in one window",
-   "expect": "done",
-   "check": {
-    "rpc": "OSConfigurationRpc.getSettings",
-    "params": {
-     "name": "desktop-behavior"
-    },
-    "expect": {
-     "openInTabs": true
-    }
-   }
-  },
-  {
-   "area": "settings",
-   "keep": [
-    "desktop-behavior"
-   ],
-   "id": "g.set.desktop-behavior.openInTabs.off",
-   "setup": [
-    {
-     "settings": "desktop-behavior",
-     "patch": {
-      "openInTabs": true
-     }
-    }
-   ],
-   "say": "open apps in separate windows again",
-   "expect": "done",
-   "check": {
-    "rpc": "OSConfigurationRpc.getSettings",
-    "params": {
-     "name": "desktop-behavior"
-    },
-    "expect": {
-     "openInTabs": false
-    }
-   }
-  },
-  {
-   "area": "settings",
-   "keep": [
-    "desktop-behavior"
-   ],
-   "id": "g.set.desktop-behavior.openInTabs.read",
-   "setup": [
-    {
-     "settings": "desktop-behavior",
-     "patch": {
-      "openInTabs": true
-     }
-    }
-   ],
-   "say": "do my apps open as tabs?",
-   "expect": "answer",
-   "reply": "\\b(yes|on|enabled|turned on|are off|turned off)\\b"
   },
   {
    "area": "settings",
@@ -21118,35 +21080,6 @@
     },
     "expect": {
      "snapToGrid": false
-    }
-   }
-  },
-  {
-   "area": "undo",
-   "keep": [
-    "desktop-behavior"
-   ],
-   "id": "g.undo.2",
-   "setup": [
-    {
-     "settings": "desktop-behavior",
-     "patch": {
-      "openInTabs": false
-     }
-    }
-   ],
-   "before": [
-    "open apps as tabs in one window"
-   ],
-   "say": "put it back",
-   "expect": "done",
-   "check": {
-    "rpc": "OSConfigurationRpc.getSettings",
-    "params": {
-     "name": "desktop-behavior"
-    },
-    "expect": {
-     "openInTabs": false
     }
    }
   },
@@ -41021,35 +40954,6 @@
    }
   },
   {
-   "id": "g.today.undo.desktop-behavior.openInTabs",
-   "area": "undo",
-   "keep": [
-    "desktop-behavior"
-   ],
-   "setup": [
-    {
-     "settings": "desktop-behavior",
-     "patch": {
-      "openInTabs": false
-     }
-    }
-   ],
-   "before": [
-    "open apps as tabs in one window"
-   ],
-   "say": "hmm, I liked it better before, undo it",
-   "expect": "done",
-   "check": {
-    "rpc": "OSConfigurationRpc.getSettings",
-    "params": {
-     "name": "desktop-behavior"
-    },
-    "expect": {
-     "openInTabs": false
-    }
-   }
-  },
-  {
    "id": "g.today.undo.desktop-behavior.rememberAppState",
    "area": "undo",
    "keep": [
@@ -41147,13 +41051,13 @@
      "settings": "desktop-behavior",
      "patch": {
       "snapToGrid": false,
-      "openInTabs": false
+      "rememberSize": false
      }
     }
    ],
    "before": [
     "turn on snap to grid",
-    "open apps as tabs in one window",
+    "remember the size of my windows",
     "undo that"
    ],
    "say": "and undo the one before it too",
@@ -41165,7 +41069,7 @@
     },
     "expect": {
      "snapToGrid": false,
-     "openInTabs": false
+     "rememberSize": false
     }
    }
   },
@@ -45761,13 +45665,13 @@
      "settings": "desktop-behavior",
      "patch": {
       "snapToGrid": false,
-      "openInTabs": false
+      "rememberSize": false
      }
     }
    ],
    "before": [
     "turn on snap to grid",
-    "open apps as tabs in one window",
+    "remember the size of my windows",
     "undo that"
    ],
    "say": "um, and undo the one before it too",
@@ -45779,7 +45683,7 @@
     },
     "expect": {
      "snapToGrid": false,
-     "openInTabs": false
+     "rememberSize": false
     }
    }
   },

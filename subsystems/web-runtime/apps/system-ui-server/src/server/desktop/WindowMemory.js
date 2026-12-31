@@ -321,7 +321,9 @@ export default class WindowMemory {
     if (options.rememberWorkspace && last.workspace) {
       this.pendingWorkspace.set(appId, { x: last.workspace.x, y: last.workspace.y, switchTo, until: this.now() + 15000 });
     }
-    return launchRequest(appId, last, options, app?.width && app?.height ? { width: app.width, height: app.height } : null);
+    const request = launchRequest(appId, last, options, app?.width && app?.height ? { width: app.width, height: app.height } : null);
+    // On the monitor it was on; the compositor takes the one in use when that is not connected.
+    return request && options.rememberPosition && last.output ? { ...request, output: last.output } : request;
   }
 
   /**

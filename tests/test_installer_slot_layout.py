@@ -11,7 +11,7 @@ import types
 import unittest
 from unittest import mock
 
-from tests.installer_test_support import load_installer
+from tests.installer_test_support import load_installer, other_systems_allow
 
 MODULE = load_installer("appmage_installerd_slot_layout")
 GIB = 1024**3
@@ -21,6 +21,10 @@ HASH_UUID = "c9f48161-fce5-04fa-921e-a4987c152acf"
 B_UUID = "11111111-2222-4333-8444-555555555555"
 BV_UUID = "66666666-7777-4888-8999-aaaaaaaaaaaa"
 VAR_UUID = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+
+
+def setUpModule():
+    other_systems_allow(MODULE)
 
 
 class DBusException(Exception):

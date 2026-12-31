@@ -1,12 +1,15 @@
 import { Logger, escapeHtml } from "@appmage/app-sdk";
+import { folderLabel, isOwnFolder } from "../MailFolders.js";
 
 const tr = (key, values) => globalThis.translationManager?.t(key, values) ?? key;
 
+export const SPAM_ICON = (size) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`;
+
 export class MailSidebar {
   get log() { return this._log || (this._log = new Logger(this.constructor.name)); }
-  constructor(store, callbacks = {}) {
+  constructor(store, folders = null) {
     this.store = store;
-    this.callbacks = callbacks;
+    this.folders = folders; // MailFolders
     this.container = document.createElement("aside");
     this.container.className = "os-sidebar mail-sidebar";
     this.isCollapsed = localStorage.getItem("appmage.mail.sidebarCollapsed") === "true";
@@ -31,7 +34,7 @@ export class MailSidebar {
 
   render(state) {
     const { inboxes, accounts, activeFolder, activeAccountId, isSyncing } = state;
-    const sidebarKey = `${activeFolder}_${activeAccountId}_${isSyncing}_${this.isCollapsed}_${JSON.stringify(inboxes?.unified || {})}_${(accounts || []).map(a => `${a.accountId}:${a.unreadCount}:${a.syncStatus}`).join(",")}`;
+    const sidebarKey = `${activeFolder}_${activeAccountId}_${isSyncing}_${this.isCollapsed}_${JSON.stringify(inboxes || {})}_${(accounts || []).map(a => `${a.accountId}:${a.accountLabel}:${a.unreadCount}:${a.syncStatus}:${this.expandedAccounts.has(a.accountId)}:${(a.folders || []).map(f => `${f.id}=${f.name}=${f.unreadCount}`).join("|")}`).join(",")}_${state.outboxCount || 0}`;
     if (this._lastSidebarKey === sidebarKey) {
       return;
     }
@@ -101,6 +104,11 @@ export class MailSidebar {
           ${!this.isCollapsed ? `<span class="nav-item-label" data-i18n="Sent">Sent</span>` : ""}
         </button>
 
+        ${inboxes.allSnoozed > 0 || activeFolder === "snoozed" ? `<button class="os-sidebar-item nav-item ${activeFolder === "snoozed" ? "active" : ""}" data-folder="snoozed" data-account="all" title="Snoozed" data-i18n-title="Snoozed">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>
+          ${!this.isCollapsed ? `<span class="nav-item-label" data-i18n="Snoozed">Snoozed</span><span class="os-sidebar-badge badge count-badge">${escapeHtml(inboxes.allSnoozed || 0)}</span>` : ""}
+        </button>` : ""}
+
         <button class="os-sidebar-item nav-item ${activeFolder === "drafts" ? "active" : ""}" data-folder="drafts" data-account="all" title="Drafts" data-i18n-title="Drafts">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -128,6 +136,11 @@ export class MailSidebar {
             <line x1="10" y1="12" x2="14" y2="12"></line>
           </svg>
           ${!this.isCollapsed ? `<span class="nav-item-label" data-i18n="Archive">Archive</span>` : ""}
+        </button>
+
+        <button class="os-sidebar-item nav-item ${activeFolder === "spam" && activeAccountId === "all" ? "active" : ""}" data-folder="spam" data-account="all" title="Spam" data-i18n-title="Spam">
+          ${SPAM_ICON(16)}
+          ${!this.isCollapsed ? `<span class="nav-item-label" data-i18n="Spam">Spam</span>` : ""}
         </button>
 
         <button class="os-sidebar-item nav-item ${activeFolder === "trash" ? "active" : ""}" data-folder="trash" data-account="all" title="Trash" data-i18n-title="Trash">
@@ -182,7 +195,7 @@ export class MailSidebar {
           return `
             <div class="account-group" data-account-id="${escapeHtml(acc.accountId)}">
               <div class="account-header-row ${activeAccountId === acc.accountId && activeFolder === "all-inboxes" ? "active" : ""}">
-                <button class="account-chevron-btn ${isExpanded ? "expanded" : ""}" data-toggle-account="${escapeHtml(acc.accountId)}" title="${isExpanded ? "Collapse" : "Expand"}">
+                <button class="account-chevron-btn ${isExpanded ? "expanded" : ""}" data-toggle-account="${escapeHtml(acc.accountId)}" title="${escapeHtml(tr(isExpanded ? "Collapse" : "Expand"))}">
                   <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5">
                     <polyline points="9 18 15 12 9 6"></polyline>
                   </svg>
@@ -241,6 +254,8 @@ export class MailSidebar {
                           <line x1="10" y1="12" x2="14" y2="12"></line>
                         </svg>
                       `;
+                    } else if (f.role === "spam") {
+                      iconSvg = SPAM_ICON(14);
                     } else if (f.role === "trash") {
                       iconSvg = `
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
@@ -251,11 +266,14 @@ export class MailSidebar {
                     }
 
                     return `
+                      <div class="subfolder-row">
                       <button class="os-sidebar-item nav-item subfolder-item ${isFolderActive ? "active" : ""}" data-folder="${escapeHtml(f.id)}" data-account="${escapeHtml(acc.accountId)}">
                         ${iconSvg}
-                        <span class="nav-item-label">${escapeHtml(f.name)}</span>
+                        <span class="nav-item-label" title="${escapeHtml(folderLabel(f))}">${escapeHtml(folderLabel(f))}</span>
                         ${f.unreadCount > 0 ? `<span class="os-sidebar-badge badge ${f.role === "inbox" ? "unread-badge" : "count-badge"}">${escapeHtml(f.unreadCount)}</span>` : ""}
                       </button>
+                      ${isOwnFolder(f) ? `<button class="icon-btn remove-folder-btn" data-remove-folder="${escapeHtml(f.id)}" title="${escapeHtml(tr("Remove folder {name}", { name: f.name }))}" aria-label="${escapeHtml(tr("Remove folder {name}", { name: f.name }))}">✕</button>` : ""}
+                      </div>
                     `;
                   }).join("")}
                   <button class="create-folder-inline-btn" data-new-folder-account="${escapeHtml(acc.accountId)}">
@@ -276,11 +294,15 @@ export class MailSidebar {
     this._bindEvents();
   }
 
+  setCollapsed(collapsed) {
+    this.isCollapsed = collapsed;
+    localStorage.setItem("appmage.mail.sidebarCollapsed", collapsed ? "true" : "false");
+    this.render(this.store.getState());
+  }
+
   _bindEvents() {
     this.container.querySelector("#sidebar-toggle-btn")?.addEventListener("click", () => {
-      this.isCollapsed = !this.isCollapsed;
-      localStorage.setItem("appmage.mail.sidebarCollapsed", this.isCollapsed ? "true" : "false");
-      this.render(this.store.getState());
+      this.setCollapsed(!this.isCollapsed);
     });
 
     const openAccounts = () => {
@@ -314,21 +336,16 @@ export class MailSidebar {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const accId = btn.getAttribute("data-new-folder-account");
-        let name = null;
-        if (this.callbacks && typeof this.callbacks.promptDialog === "function") {
-          name = await this.callbacks.promptDialog("Enter new folder name:", { title: "Create New Folder" });
-        }
-        if (name && name.trim()) {
-          try {
-            await this.store.createFolder(accId, name.trim());
-            this.expandedAccounts.add(accId);
-            this.render(this.store.getState());
-          } catch (err) {
-            this.log.error("Failed to create folder:", err);
-          }
+        if (await this.folders?.create(accId)) {
+          this.expandedAccounts.add(accId);
+          this.render(this.store.getState());
         }
       });
     });
+    this.container.querySelectorAll("[data-remove-folder]").forEach(btn => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void this.folders?.remove(btn.getAttribute("data-remove-folder"));
+    }));
 
     this.container.querySelectorAll(".nav-item, .account-header-btn").forEach(btn => {
       btn.addEventListener("click", (e) => {

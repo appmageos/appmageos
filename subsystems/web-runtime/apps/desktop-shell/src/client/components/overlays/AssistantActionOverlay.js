@@ -48,7 +48,7 @@ export const ASSISTANT_ACTION_STYLES = `
     50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--os-accent) 12%, transparent), 0 0 36px 8px color-mix(in srgb, var(--os-accent) 22%, transparent); } }
   .os-assist-strip, .os-assist-card { position: absolute; pointer-events: auto; box-sizing: border-box; color: var(--os-text-primary, var(--bs-body-color));
     background: color-mix(in srgb, var(--bs-body-bg) 92%, transparent); border: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.12));
-    border-radius: var(--os-radius-lg, 12px); box-shadow: 0 16px 40px color-mix(in srgb, var(--os-shadow-color) 40%, transparent);
+    border-radius: var(--os-radius-lg, 12px); box-shadow: var(--os-shadow-xl);
     backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%); font-size: var(--os-text-sm, 13px);
     transition: opacity var(--os-motion-duration-base) var(--os-motion-easing-standard), transform var(--os-motion-duration-base) var(--os-motion-easing-standard); }
   /* The strip is filmed over windows: its own solid surface, a step from the windows' (toward the text colour: lighter
@@ -60,8 +60,7 @@ export const ASSISTANT_ACTION_STYLES = `
     --os-assist-bg: color-mix(in srgb, var(--os-text-primary) 10%, var(--os-assist-window));
     --os-assist-edge: color-mix(in srgb, var(--os-accent) 45%, color-mix(in srgb, var(--os-text-primary) 48%, var(--os-assist-window)));
     background: var(--os-assist-bg); border: 1px solid var(--os-assist-edge);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--os-shadow-color) 35%, transparent), 0 10px 24px color-mix(in srgb, var(--os-shadow-color) 35%, transparent),
-      0 24px 64px color-mix(in srgb, var(--os-shadow-color) 45%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--os-shadow-color) 35%, transparent), var(--os-shadow-xl);
     backdrop-filter: none; -webkit-backdrop-filter: none; font-size: var(--os-text-md, 14px);
     inset-inline-start: 50%; inset-block-end: 96px; transform: translateX(-50%); inline-size: max-content; min-inline-size: min(380px, calc(100vw - 24px)); max-inline-size: min(600px, calc(100vw - 24px));
     padding: var(--os-space-xs, 4px) var(--os-space-sm, 8px); display: flex; flex-direction: column; gap: 2px; }
@@ -73,11 +72,12 @@ export const ASSISTANT_ACTION_STYLES = `
   .os-assist-row + .os-assist-row { border-block-start: 1px solid color-mix(in srgb, var(--os-text-primary) 14%, transparent); }
   .os-assist-who { color: var(--os-accent); font-weight: 700; flex: none; }
   .os-assist-label { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .os-assist-label.is-whole { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+  /* Shown whole, and a long one scrolls: three of them, the most the strip holds, still fit above the panel. */
+  .os-assist-label.is-whole { max-block-size: min(20vh, 12em); overflow: hidden auto; overscroll-behavior: contain; white-space: normal; overflow-wrap: anywhere; }
   .os-assist-row.is-undone .os-assist-label { text-decoration: line-through; color: var(--os-text-secondary); }
   /* The result as a coloured badge: a solid disc (success / danger, a shade deeper so the white mark reads on it). */
   .os-assist-state { flex: none; display: inline-flex; align-items: center; justify-content: center; inline-size: 22px; block-size: 22px;
-    border-radius: 50%; font-size: 13px; line-height: 1; font-weight: 800; }
+    border-radius: 50%; font-size: var(--os-text-sm, 13px); line-height: 1; font-weight: 800; }
   .os-assist-row[data-status="done"] .os-assist-state { background: color-mix(in srgb, var(--os-success) 78%, var(--os-shadow-color)); color: var(--os-on-color);
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--os-success) 30%, transparent); }
   .os-assist-row[data-status="failed"] .os-assist-state, .os-assist-row[data-status="stopped"] .os-assist-state { background: color-mix(in srgb, var(--os-danger) 82%, var(--os-shadow-color));
@@ -95,7 +95,7 @@ export const ASSISTANT_ACTION_STYLES = `
   .os-assist-card { inline-size: min(360px, calc(100vw - 24px)); padding: var(--os-space-sm, 8px) var(--os-space-md, 12px) var(--os-space-md, 12px); }
   .os-assist-card-head { display: flex; align-items: center; gap: var(--os-space-sm, 8px); margin-block-end: 4px; }
   .os-assist-card-head .os-assist-who { flex: 1; }
-  .os-assist-close { border: 0; background: transparent; color: var(--os-text-secondary); font-size: 18px; line-height: 1; cursor: pointer; border-radius: var(--os-radius-sm, 6px); padding: 2px 6px; }
+  .os-assist-close { border: 0; background: transparent; color: var(--os-text-secondary); font-size: var(--os-text-lg, 18px); line-height: 1; cursor: pointer; border-radius: var(--os-radius-sm, 6px); padding: 2px 6px; }
   .os-assist-close:hover { background: color-mix(in srgb, var(--os-text-primary) 10%, transparent); color: var(--os-text-primary); }
   .os-assist-caption { margin: 0; line-height: 1.4; }
   .os-assist-steps { margin: 6px 0 0; padding-inline-start: 20px; line-height: 1.5; color: var(--os-text-secondary); }
@@ -110,7 +110,7 @@ export const ASSISTANT_ACTION_STYLES = `
   .os-assist-tour-try { margin: var(--os-space-sm, 8px) 0 4px; color: var(--os-text-secondary); font-size: var(--os-text-xs, 12px); }
   .os-assist-tour-chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .os-assist-chip { border: 1px solid color-mix(in srgb, var(--os-accent) 45%, transparent); background: color-mix(in srgb, var(--os-accent) 10%, transparent);
-    color: inherit; border-radius: 999px; padding: 4px 12px; font: inherit; font-size: var(--os-text-xs, 12px); cursor: pointer; text-align: start;
+    color: inherit; border-radius: var(--os-radius-pill, 999px); padding: 4px 12px; font: inherit; font-size: var(--os-text-xs, 12px); cursor: pointer; text-align: start;
     transition: background var(--os-motion-duration-fast) var(--os-motion-easing-standard), transform var(--os-motion-duration-fast) var(--os-motion-easing-standard); }
   .os-assist-chip:hover { background: color-mix(in srgb, var(--os-accent) 24%, transparent); transform: translateY(-1px); }
   .os-assist-chip:active { transform: scale(0.96); }
@@ -128,19 +128,18 @@ export const ASSISTANT_ACTION_STYLES = `
      with the screen (still inside 1280x720 at 125%), larger type and buttons, a progress bar, Spark's line and the
      step's own "try it" and wake-word panels. Narrow screens (under 600 px) get the full width. */
   .os-assist-card.is-tour { inline-size: clamp(380px, 32vw, 560px); max-inline-size: calc(100vw - 24px); box-sizing: border-box;
-    padding: 18px 22px 16px; border-radius: 18px; font-size: clamp(14px, 0.35vw + 10px, 16px);
+    padding: 18px 22px 16px; border-radius: var(--os-radius-xl, 18px); font-size: clamp(14px, 0.35vw + 10px, 16px);
     background: color-mix(in srgb, var(--os-text-primary) 6%, var(--os-surface-1, var(--bs-body-bg)));
     border: 1px solid color-mix(in srgb, var(--os-accent) 55%, transparent);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--os-shadow-color) 30%, transparent), 0 0 40px color-mix(in srgb, var(--os-accent) 22%, transparent),
-      0 24px 64px color-mix(in srgb, var(--os-shadow-color) 55%, transparent); }
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--os-shadow-color) 30%, transparent), 0 0 40px color-mix(in srgb, var(--os-accent) 22%, transparent), var(--os-shadow-xl); }
   .os-assist-card.is-tour.is-hello { inline-size: clamp(400px, 36vw, 620px); text-align: start; }
   .os-assist-card.is-tour .os-assist-card-head { margin-block-end: 10px; }
-  .os-assist-tour-host { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; }
-  .os-assist-tour-badge { display: inline-grid; place-items: center; inline-size: 26px; block-size: 26px; border-radius: 50%; font-size: 14px; text-transform: none;
+  .os-assist-tour-host { display: inline-flex; align-items: center; gap: 8px; font-size: var(--os-text-sm, 13px); letter-spacing: .06em; text-transform: uppercase; }
+  .os-assist-tour-badge { display: inline-grid; place-items: center; inline-size: 26px; block-size: 26px; border-radius: 50%; font-size: var(--os-text-base, 14px); text-transform: none;
     color: var(--os-on-accent, white); background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--os-accent) 55%, white), var(--os-accent));
     box-shadow: 0 0 14px color-mix(in srgb, var(--os-accent) 60%, transparent); }
-  .os-assist-card.is-tour .os-assist-close { inline-size: 34px; block-size: 34px; font-size: 22px; padding: 0; display: inline-grid; place-items: center; }
-  .os-assist-tour-progress { block-size: 4px; border-radius: 4px; margin-block-end: 14px; overflow: hidden;
+  .os-assist-card.is-tour .os-assist-close { inline-size: 34px; block-size: 34px; font-size: calc(var(--os-text-base, 14px) * 1.57); padding: 0; display: inline-grid; place-items: center; }
+  .os-assist-tour-progress { block-size: 4px; border-radius: var(--os-radius-xs, 4px); margin-block-end: 14px; overflow: hidden;
     background: color-mix(in srgb, var(--os-text-primary) 12%, transparent); }
   .os-assist-tour-progress span { display: block; block-size: 100%; border-radius: inherit; background: var(--os-accent);
     transition: inline-size var(--os-motion-duration-base, 200ms) var(--os-motion-easing-standard, ease-out); }
@@ -150,13 +149,13 @@ export const ASSISTANT_ACTION_STYLES = `
   @keyframes os-assist-tour-step-rtl { from { opacity: 0; transform: translateX(-10px); } }
   .os-assist-card.is-tour .os-assist-tour-title { margin: 0 0 8px; font-size: clamp(19px, 0.8vw + 12px, 26px); line-height: 1.25; font-weight: 750; }
   .os-assist-card.is-tour .os-assist-caption { line-height: 1.55; color: color-mix(in srgb, var(--os-text-primary) 88%, transparent); }
-  .os-assist-card.is-tour .os-assist-tour-count { font-size: 13px; }
-  .os-assist-tour-do { margin: 12px 0 0; padding: 8px 12px; border-radius: 10px; font-weight: 600;
+  .os-assist-card.is-tour .os-assist-tour-count { font-size: var(--os-text-sm, 13px); }
+  .os-assist-tour-do { margin: 12px 0 0; padding: 8px 12px; border-radius: var(--os-radius-lg, 10px); font-weight: 600;
     background: color-mix(in srgb, var(--os-accent) 14%, transparent); border: 1px dashed color-mix(in srgb, var(--os-accent) 55%, transparent); }
   .os-assist-tour-do.is-done { border-style: solid; background: color-mix(in srgb, var(--os-success) 18%, transparent); border-color: color-mix(in srgb, var(--os-success) 60%, transparent);
     animation: os-assist-tour-pop var(--os-motion-duration-slow) var(--os-motion-easing-decelerate); }
   @keyframes os-assist-tour-pop { 0% { transform: scale(.96); } 60% { transform: scale(1.02); } }
-  .os-assist-tour-wake { margin-block-start: 12px; padding: 12px 14px; border-radius: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  .os-assist-tour-wake { margin-block-start: 12px; padding: 12px 14px; border-radius: var(--os-radius-lg, 12px); display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
     background: color-mix(in srgb, var(--os-accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--os-accent) 40%, transparent); }
   .os-assist-tour-phrase { margin: 0; flex: 1 1 auto; font-size: clamp(18px, 0.6vw + 13px, 22px); font-weight: 750; color: color-mix(in srgb, var(--os-accent) 70%, var(--os-text-primary)); }
   .os-assist-tour-wake-status { margin: 0; flex: 1 1 100%; color: var(--os-text-secondary); }
@@ -165,17 +164,17 @@ export const ASSISTANT_ACTION_STYLES = `
   .os-assist-tour-listening i { inline-size: 4px; block-size: 8px; border-radius: 2px; background: var(--os-accent); animation: os-assist-tour-ear 1s ease-in-out infinite; }
   .os-assist-tour-listening i:nth-child(2) { animation-delay: .15s; } .os-assist-tour-listening i:nth-child(3) { animation-delay: .3s; } .os-assist-tour-listening i:nth-child(4) { animation-delay: .45s; }
   @keyframes os-assist-tour-ear { 50% { block-size: 20px; } }
-  .os-assist-tour-voice { display: flex; align-items: center; gap: 8px; margin-block-start: 12px; font-size: 13px; color: var(--os-text-secondary); }
+  .os-assist-tour-voice { display: flex; align-items: center; gap: 8px; margin-block-start: 12px; font-size: var(--os-text-sm, 13px); color: var(--os-text-secondary); }
   .os-assist-tour-voice-note { flex: 1; min-inline-size: 0; }
   .os-assist-card.is-tour .os-assist-tour-nav { margin-block-start: 16px; flex-wrap: wrap; }
-  .os-assist-card.is-tour .os-assist-btn { padding: 7px 18px; min-block-size: 36px; font-size: 14px; border-radius: var(--os-button-radius, 10px); }
+  .os-assist-card.is-tour .os-assist-btn { padding: 7px 18px; min-block-size: 36px; font-size: var(--os-text-base, 14px); border-radius: var(--os-button-radius, 10px); }
   .os-assist-card.is-tour .os-assist-tour-wake .os-assist-btn { padding: 6px 14px; }
   .os-assist-card.is-tour .os-assist-tour-dots span { inline-size: 8px; block-size: 8px; transition: inline-size var(--os-motion-duration-fast, 150ms) var(--os-motion-easing-standard, ease-out), background var(--os-motion-duration-fast, 150ms); }
-  .os-assist-card.is-tour .os-assist-tour-dots span.is-on { inline-size: 22px; border-radius: 4px; }
+  .os-assist-card.is-tour .os-assist-tour-dots span.is-on { inline-size: 22px; border-radius: var(--os-radius-xs, 4px); }
   .os-assist-card.is-tour .os-assist-tour-dots span.is-past { background: color-mix(in srgb, var(--os-accent) 55%, transparent); }
   .os-assist-btn.is-primary.is-ready { animation: os-assist-tour-ready 1.2s ease-in-out infinite; }
   @keyframes os-assist-tour-ready { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--os-accent) 25%, transparent); } }
-  .os-assist-card.is-tour .os-assist-chip { font-size: 14px; padding: 6px 14px; }
+  .os-assist-card.is-tour .os-assist-chip { font-size: var(--os-text-base, 14px); padding: 6px 14px; }
   @media (max-width: 600px) {
     .os-assist-card.is-tour, .os-assist-card.is-tour.is-hello { inline-size: calc(100vw - 24px); padding: 14px 16px; }
     .os-assist-card.is-tour .os-assist-tour-dots { flex-basis: 100%; }
@@ -271,6 +270,9 @@ export class AssistantActionOverlay {
     this._loadEnabled();
     this._tourAutoTimer = setTimeout(() => this._autoTour(), TOUR_AUTO_DELAY_MS);
   }
+
+  /** The welcome tour is running: Spark may stand in front of what it shows. */
+  get touring() { return Boolean(this._tour); }
 
   /** The first-run tour, once per user (the server decides: seen, remote session). */
   async _autoTour() {
@@ -871,7 +873,8 @@ export class AssistantActionOverlay {
     clearTimeout(this._regionSettleTimer);
     const wasShown = !this.card.hidden;
     const closedId = this._tour?.id || this._showHowId || null;
-    if (this._tour) this.spark?.stop();
+    if (!replacing) this.spark?.leave?.();
+    else if (this._tour) this.spark?.stop();
     if (this._tour) this.pinOutput?.(null);
     this._tour = null;
     this._tourPayload = null;

@@ -250,22 +250,26 @@ export function desktopEntry(text, id, commands) {
   return { executable: "/usr/bin/" + match[1], nativeIds: [...nativeIds] };
 }
 
-async function inspectDesktop(run, files, commands) {
+const MOST_ENTRIES = 32;
+
+// A package can carry more than one entry: the program, and its settings or helper programs. The
+// launcher gets one, the program the package is named after; else the shortest name, which its
+// helpers extend ("org.x.pad" before "org.x.pad-settings").
+export async function inspectDesktop(run, files, commands, name) {
   const entries = files.filter(file => /^\/usr\/share\/applications\/[^/]+\.desktop$/.test(file));
   if (!entries.length) return {};
-  const result = { graphical: true };
-  if (entries.length !== 1) return result;
-  const [file] = entries;
-  const id = path.basename(file, ".desktop");
-  if (!/^[A-Za-z0-9][\w.+-]{0,127}$/.test(id)) return result;
-  const text = await run("head", "-c", "65537", "--", file);
-  if (Buffer.byteLength(text) > 65536) return result;
-  const desktop = desktopEntry(text, id, commands);
-  if (desktop) {
-    await run("test", "-x", desktop.executable);
-    result.desktop = desktop;
+  const usable = [];
+  for (const file of entries.sort().slice(0, MOST_ENTRIES)) {
+    const id = path.basename(file, ".desktop");
+    if (!/^[A-Za-z0-9][\w.+-]{0,127}$/.test(id)) continue;
+    const text = await run("head", "-c", "65537", "--", file);
+    const desktop = Buffer.byteLength(text) <= 65536 && desktopEntry(text, id, commands);
+    if (desktop) usable.push({ id, desktop, named: desktop.executable === "/usr/bin/" + name || id === name || id.endsWith("." + name) });
   }
-  return result;
+  const [main] = usable.sort((a, b) => b.named - a.named || a.id.length - b.id.length);
+  if (!main) return { graphical: true };
+  await run("test", "-x", main.desktop.executable);
+  return { graphical: true, desktop: main.desktop };
 }
 
 async function fetchPackages(adapter, run, plan, report) {
@@ -334,7 +338,7 @@ export async function packageTransaction(runtime, box, { name, operation, approv
       if (item.name !== name && !Object.hasOwn(installed, item.name)) continue;
       const files = lines(await adapter.files(run, item.name));
       const commands = files.filter(file => /^\/usr\/bin\/[A-Za-z0-9._+-]+$/.test(file));
-      installed[item.name] = { version: item.version, repository: item.repository, commands, ...await inspectDesktop(run, files, commands) };
+      installed[item.name] = { version: item.version, repository: item.repository, commands, ...await inspectDesktop(run, files, commands, item.name) };
     }
     const { stdout } = await runtime.run(["commit", "--quiet", "--format", "oci",
       "--change", "LABEL io.appmage.packages=" + box.id,
@@ -449,7 +453,7 @@ export class PackageCatalog {
         const key = [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(":");
         const prior = this.snapshots.get(profile);
         cached = prior?.key === key ? prior.text : await handle.readFile("utf8");
-        if (Date.now() - info.mtimeMs < 6 * 3600000) {
+        if (Math.abs(Date.now() - info.mtimeMs) < 6 * 3600000) {
           clearTimeout(prior?.expiry);
           const expiry = setTimeout(() => this.snapshots.delete(profile), 60000);
           expiry.unref();

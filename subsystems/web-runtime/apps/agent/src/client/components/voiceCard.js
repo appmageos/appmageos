@@ -83,7 +83,7 @@ export function plainApprovalDetail(formattedInput) {
 }
 
 /** The card for this moment. */
-export function voiceCardView({ voiceModeEnabled = false, voiceStatus = "idle", voiceMuted = false, voiceModelStatus = null, voiceStep = null, backgroundAgents = 0, typing = false, messages = [], pendingApproval = null, subAgentApprovals = [], shown = null, spoken = null } = {}) {
+export function voiceCardView({ voiceModeEnabled = false, voiceStatus = "idle", voiceMuted = false, soundOff = false, voiceModelStatus = null, voiceStep = null, backgroundAgents = 0, typing = false, messages = [], pendingApproval = null, subAgentApprovals = [], shown = null, spoken = null } = {}) {
   // A sub-agent of this conversation asks through the same card (it has no window of its own
   // on a call); the conversation's own approval comes first.
   const subAgentAsks = !pendingApproval && subAgentApprovals.length > 0;
@@ -112,7 +112,8 @@ export function voiceCardView({ voiceModeEnabled = false, voiceStatus = "idle", 
       // Nobody could check the words: say so here, the script is in the full window.
       unchecked: Boolean(pendingApproval.descriptionUnchecked),
       onceOnly: Boolean(pendingApproval.onceOnly),
-      inline: !pendingApproval.elevation && !pendingApproval.descriptionUnchecked && !pendingApproval.filesChanged && !pendingApproval.cut && !INLINE_BLOCKED_TOOLS.has(pendingApproval.toolName),
+      folderYes: Boolean(pendingApproval.folderYes),
+      inline: !pendingApproval.elevation && !pendingApproval.descriptionUnchecked && !pendingApproval.filesChanged && !pendingApproval.cut && !pendingApproval.windowOnly && !INLINE_BLOCKED_TOOLS.has(pendingApproval.toolName),
       subAgent: subAgentAsks,
       // Still waiting from a request before this call (it is never silently dropped; a new request withdraws it).
       earlier: Boolean(pendingApproval.earlier),
@@ -129,7 +130,9 @@ export function voiceCardView({ voiceModeEnabled = false, voiceStatus = "idle", 
     typing: Boolean(typing),
     step: state === "working" ? voiceStep : null, // The label under the orb
     // The mic stays open while it works: what the user says joins the running turn.
-    hint: state === "thinking" || state === "working" ? "You can still talk to add or change something" : null,
+    // With the computer's sound off its answers are only read, which comes first.
+    hint: voiceModeEnabled && soundOff ? "Sound is off" : state === "thinking" || state === "working" ? "You can still talk to add or change something" : null,
+    soundOff: Boolean(voiceModeEnabled && soundOff),
     background: Math.max(0, Number(backgroundAgents) || 0),
     primary: state === "speaking" ? "interrupt" : (voiceModeEnabled ? "mute" : "talk"),
     approval,

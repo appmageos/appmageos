@@ -21,7 +21,7 @@ if grep -Eq '(^|[[:space:]])APPMAGE_PORTAL_URL=' "$repo_root/scripts/build-os.sh
 fi
 grep -Fq -- '--frozen-lockfile --production' "$repo_root/scripts/build-os.sh" || fail "production dependencies are not lockfile-frozen"
 grep -Fq 'PINNED_SHA256=' "$repo_root/scripts/fetch-bun.sh" || fail "Bun is not repository-pinned"
-grep -Eq '^FROM archlinux@sha256:[0-9a-f]{64}$' "$repo_root/subsystems/web-runtime/shell/Dockerfile.build" || fail "builder base image is not digest-pinned"
+grep -Eq '^FROM docker\.io/library/archlinux@sha256:[0-9a-f]{64}$' "$repo_root/subsystems/web-runtime/shell/Dockerfile.build" || fail "builder base image is not digest-pinned"
 grep -Fq 'pacman -Syu --noconfirm' "$repo_root/subsystems/web-runtime/shell/Dockerfile.build" || fail "builder snapshot is only partially upgraded"
 # Both the shell builder and the OS image's own package set must be
 # pinned to an Arch Linux Archive snapshot (see TASK-157). The builder and

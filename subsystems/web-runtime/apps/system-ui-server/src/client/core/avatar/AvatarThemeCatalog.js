@@ -8,6 +8,9 @@ export const AVATAR_MODELS = [
   { id: "appmage-halo", displayName: "💫 AppMage Halo (Glowing Energy Ring)" }
 ];
 
+/** The voices Settings offers for what the avatar says. */
+export const AVATAR_VOICES = ["alloy", "echo", "fable", "onyx", "nova", "shimmer", "ash", "ballad", "coral", "sage", "verse"];
+
 export const AVATAR_SIZES = [
   { id: "compact", name: "Compact (50% - Recommended)", scale: 0.5, width: 210, height: 260, isDefault: true },
   { id: "mini", name: "Mini (70%)", scale: 0.7, width: 270, height: 350 },

@@ -18,7 +18,7 @@ const SKIP_FILES = new Set([
   "system-ui-server/src/client/assets/static-site-theme.css", // OSPortal docs pages, not the desktop
 ]);
 
-import { scanText } from "../../src/server/creations/UiKitLint.js";
+import { RULES, RULE_FIXES, scanText, valuesOf } from "../../src/server/creations/UiKitLint.js";
 export { scanText };
 
 async function* files(dir, rel = "") {
@@ -32,23 +32,44 @@ async function* files(dir, rel = "") {
   }
 }
 
-/** Every first-party client style source: <app>/src/client/** and <app>/assets/*.css. */
-export async function scanApps(root = APPS_ROOT) {
-  const result = {};
+const read = async name => JSON.parse(await readFile(new URL(`../fixtures/${name}`, import.meta.url), "utf8")).files;
+/** What may stay per file and rule: old places to clean up, a number that only goes down. */
+export const LIMITS = await read("ui-token-baseline.json");
+/** Values that are right as they are (documents, pictures, pages without a theme), each file with its reason. */
+export const FIXED = await read("ui-fixed-styles.json");
+
+/** Every first-party client style source: <app>/src/client/** and <app>/assets/*.css, as [file, text]. */
+export async function* sources(root = APPS_ROOT) {
   for (const app of await readdir(root, { withFileTypes: true })) {
     if (!app.isDirectory() || app.name === "node_modules") continue;
     for (const sub of ["src/client", "assets"]) {
       const dir = path.join(root, app.name, sub);
-      let found;
-      try { found = files(dir); for await (const rel of found) {
-        const file = `${app.name}/${sub}/${rel}`.split(path.sep).join("/");
-        if (SKIP_FILES.has(file)) continue;
-        const counts = scanText(await readFile(path.join(dir, rel), "utf8"));
-        if (Object.values(counts).some(Boolean)) result[file] = counts;
-      } } catch (error) { if (error.code !== "ENOENT") throw error; }
+      try {
+        for await (const rel of files(dir)) {
+          const file = `${app.name}/${sub}/${rel}`.split(path.sep).join("/");
+          if (!SKIP_FILES.has(file)) yield [file, await readFile(path.join(dir, rel), "utf8")];
+        }
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
     }
   }
+}
+
+/** Counts per file and rule, without the values that are fixed for a reason. */
+export async function scanApps(root = APPS_ROOT) {
+  const result = {};
+  for await (const [file, text] of sources(root)) {
+    const values = valuesOf(text), fixed = new Set(FIXED[file]?.values);
+    const counts = Object.fromEntries(Object.entries(values).map(([rule, found]) => [rule, found.filter(value => !fixed.has(value)).length]));
+    if (Object.values(counts).some(Boolean)) result[file] = counts;
+  }
   return result;
+}
+
+/** One line per file and rule with more written-out values than it may have. */
+export function overLimits(scan) {
+  return Object.entries(scan).flatMap(([file, counts]) => Object.keys(RULES)
+    .filter(rule => counts[rule] > (LIMITS[file]?.[rule] || 0))
+    .map(rule => `${file}: ${counts[rule]} (may have ${LIMITS[file]?.[rule] || 0}) of ${RULE_FIXES[rule]}`));
 }
 
 /** Totals per app and rule. */

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 import dbus
+import appmage_modes
 import appmage_user_dirs
 
 from .people_sessions import lock_screens, people_sessions
@@ -198,7 +199,7 @@ class MachineAgentOperations:
                 name="org.appmage.Root1.Error.OtherAccount",
             )
         agent = pwd.getpwnam("appmage-agent")
-        STATE.mkdir(parents=True, exist_ok=True)
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chown(STATE, agent.pw_uid, agent.pw_gid)
         os.chmod(STATE, 0o700)
         for name, content in (
@@ -218,10 +219,10 @@ class MachineAgentOperations:
             finally:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
-        PUBLIC.parent.mkdir(parents=True, exist_ok=True)
+        appmage_modes.folder(PUBLIC.parent, 0o755)
         REMOVED.unlink(missing_ok=True)
         _write_atomic(PUBLIC, json.dumps(_public_summary(config), indent=2) + "\n", 0o644)
-        MARKER.parent.mkdir(parents=True, exist_ok=True)
+        appmage_modes.folder(MARKER.parent, 0o755)
         MARKER.write_text("enrolled\n")
         os.chmod(MARKER, 0o644)
         self.service.run_command(

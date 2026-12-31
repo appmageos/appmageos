@@ -37,18 +37,12 @@ test("source-reviewed Contacts RPC ownership derives across its five built-in co
     "subsystems/web-runtime/apps/contacts/docs/index.md");
 });
 
-test("Contacts favorite and batch-list UI calls use decorated methods and exact payloads", async () => {
+test("the store has no second way to change a contact or a list: that goes through the commands", async () => {
   const calls = [];
-  const store = new ContactsStateStore({ rpc: async (method, payload) => { calls.push({ method, payload }); return { success: true }; } });
-  store.state.contacts = [{ id: "contact-1", starred: false }];
-  store.refreshContacts = async () => {};
-  store.clearSelection = () => {};
-  store.closeModal = () => {};
-  await store.toggleStar("contact-1");
-  await store.addContactsToList(["contact-1", "contact-2"], "list-1");
-  assert.deepEqual(calls, [
-    { method: "ContactsRpc.setFavorite", payload: { id: "contact-1", starred: true } },
-    { method: "ContactsRpc.batchSetListMembership", payload: { contactIds: ["contact-1", "contact-2"], listId: "list-1", isMember: true } }
-  ]);
-  assert.equal(store.state.contacts[0].starred, true);
+  const store = new ContactsStateStore({ rpc: async method => { calls.push(method); return method === "ContactsRpc.listContacts" ? { contacts: [], total: 0 } : []; } });
+  await store.loadInitialData();
+  assert.deepEqual([...new Set(calls)].sort(), ["ContactsRpc.listContacts", "ContactsRpc.listLists", "ContactsRpc.listSources"]);
+  const source = await readFile(new URL("../src/client/ContactsStateStore.js", import.meta.url), "utf8");
+  assert.deepEqual([...new Set([...source.matchAll(/"(ContactsRpc\.\w+)"/gu)].map(match => match[1]))].sort(),
+    ["ContactsRpc.getContact", "ContactsRpc.listContacts", "ContactsRpc.listLists", "ContactsRpc.listSources", "ContactsRpc.syncNow"]);
 });

@@ -1,2 +1,3 @@
+# A test never touches the person's own folders (scripts/lib/test-home.mjs).
 [test]
-preload = ["./tests/support/no-paid-ai.js"]
+preload = ["../../../../scripts/lib/test-home-preload.mjs", "./tests/test-env.js", "./tests/support/no-paid-ai.js"]

@@ -47,7 +47,7 @@ describe("AudioEngineService", () => {
     settings.getCurrentUserConfigDir = () => directory;
     settings.chownToUser = () => {};
     settings.watchSettingsFile = () => {};
-    settings.handleSettingsChanged = async () => {};
+    settings.announceSettings = () => {};
     appServer._settings = settings;
     service = new AudioEngineService(appServer);
     service._setCategorySinkVolume = async () => {};
@@ -271,6 +271,31 @@ describe("AudioEngineService", () => {
     expect(killedSignal).toBeNull();
     expect(service.playbackStatus).toBe("paused");
     expect(service.mediaProcess).not.toBeNull();
+  });
+
+  test("each conversation releases only its own marker and decoder reason", () => {
+    const children = [];
+    service.spawn = (bin, args) => {
+      expect(bin).toBe("setpriv");
+      expect(args).toContain("--pdeathsig");
+      expect(args).toContain("--target=0");
+      const child = Object.assign(new EventEmitter(), { kill: mock(() => {}) });
+      children.push(child);
+      return child;
+    };
+    const levels = [];
+    service.mediaDecoder = { request: async (_, level) => levels.push(level) };
+    const first = service.beginVoiceDucking();
+    const second = service.beginVoiceDucking();
+    first();
+    first();
+    expect(children[0].kill).toHaveBeenCalledTimes(1);
+    expect(children[1].kill).not.toHaveBeenCalled();
+    service.duckMedia("phone-call", 0.15);
+    second();
+    service.unduckMedia("phone-call");
+    expect(levels).toEqual([0.25, 0.25, 0.25, 0.15, 0.15, 1]);
+    expect(service.duckReasons.size).toBe(0);
   });
 
   test("duckMedia and unduckMedia calculate minimum duck ratio across active reasons", () => {

@@ -1,3 +1,4 @@
+import { boxRefusal } from "./BoxRefusals.js";
 import { BoxRecovery, serveBoxBackups } from "./BoxBackup.js";
 import { PackageCatalog, isPackageUpgrade, packageIndex, packageTransaction } from "./BoxPackages.js";
 import { WineBox } from "./WineBox.js";
@@ -5,9 +6,9 @@ import { AndroidBox } from "./AndroidBox.js";
 import { BoxAppIdentity } from "./BoxAppIdentity.js";
 import { boxCapacity, checkBoxCapacity, desktopPlan } from "./BoxAdmission.js";
 import { androidDefaultFolders, androidStandardFolders, defaultFolders, folderGrants, projectGrant, guestFolder } from "./BoxProject.js";
-import { toolArchive, profilePath, installTool, toolGenerations, toolCommand, toolArgs, shellArgs } from "./BoxTools.js";
+import { toolArchive, profilePath, installTool, assertToolIdle, assertToolStarts, toolGenerations, toolCommand, toolArgs, shellArgs } from "./BoxTools.js";
 import { randomUUID } from "node:crypto";
-import { withFileLock } from "@appmage/app-sdk/server";
+import { serverText, withFileLock } from "@appmage/app-sdk/server";
 import { LinuxBox, linuxProfiles, linuxProfile, runtimeName, sessionSocket, soundEnv } from "./LinuxBox.js";
 
 // A change is running right now (published by the operation itself).
@@ -920,9 +921,17 @@ export class BoxManager {
         // Permission may have changed since the provider prepared the plan.
         options?.checkAccess?.(box);
         const change = { id: record.id, previous: options?.previous?.generation, next: randomUUID() };
-        return this.changeApp(box, change, () => installTool(runtime, box, record, url, {
-          ...options, generation: change.next
-        }), save);
+        return this.changeApp(box, change, async () => {
+          // Before the download, so that a tool that stays open doesn't fetch its update again and again.
+          if (change.previous && options.onlyIdle) await assertToolIdle(runtime, box, change.previous);
+          const target = await installTool(runtime, box, record, url, { ...options, generation: change.next });
+          if (change.previous) {
+            await assertToolStarts(runtime, box, record.command, change);
+            // Again, because the download takes a while and the version before is deleted right after.
+            if (options.onlyIdle) await assertToolIdle(runtime, box, change.previous);
+          }
+          return target;
+        }, save);
       }, { createDefault: !key });
     });
   }
@@ -964,7 +973,11 @@ export class BoxManager {
     this.admissions.set(key, task.id);
     this.action(action, { ...params, operationId: String(task.id), onWait: message => runner.updateTask(task, { phase: "waiting-for-box", message }), onTransfer: value => runner.reportRuntimeTransfer(task, value) }).then(
       result => runner.updateTask(task, { status: "completed", progress: 100, result, endTime: Date.now() }),
-      error => task.status === "cancelled" ? undefined : runner.updateTask(task, { status: "failed", error: error.message, message: error.message, endTime: Date.now() })
+      async error => {
+        this.machines.log?.warn("Work on a Box failed", { action, code: error.code, error: error.message, cause: String(error.cause?.message || error.cause || "") });
+        const message = (await serverText(this.machines.appServer))(boxRefusal(error));
+        if (task.status !== "cancelled") runner.updateTask(task, { status: "failed", error: message, message, endTime: Date.now() });
+      }
     ).finally(() => {
       this.admissions.delete(key);
       runner.broadcastTasks();

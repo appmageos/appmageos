@@ -15,7 +15,9 @@ import { CallPlanRunner } from "../ai/calls/CallPlanRunner.js";
 import { SpeechGuard } from "../voip/SpeechGuard.js";
 import { normalizePhoneIdentity, regionFromLocale } from "../contacts/PhoneIdentity.js";
 import { assertMachineFeature } from "../helpers/machine-policy.js";
+import { peerLabel } from "../../client/core/LinkTargets.js";
 import { ringtoneEvent } from "../helpers/sound-events.js";
+import { SoundSwitches, switchMicrophone } from "../helpers/sound-switches.js";
 import { CONNECTIVITY_EVENT, isOffline } from "./PlatformCapabilityService.js";
 
 const execFileAsync = promisify(execFile);
@@ -24,7 +26,7 @@ const REGISTRATION_STATES = new Set(["DISABLED", "STARTING", "REGISTERING", "REG
 // How far a call has got. Events are handled concurrently (contact lookup is awaited), so a slow
 // early event (ringing) can finish after a later one (answered): it never moves a call back.
 const TRANSCRIPT_REPORT_MS = 15000; // the outcome read from a transcript is waited for this long
-const CALL_STATE_RANK = { NEW: 0, INCOMING: 1, OUTGOING: 1, DIALING: 1, RINGING: 2, EARLY_MEDIA: 2, ESTABLISHED: 3, TRANSFERRING: 3, ENDED: 4, FAILED: 4 };
+const CALL_STATE_RANK = { NEW: 0, INCOMING: 1, OUTGOING: 1, DIALING: 1, RINGING: 2, EARLY_MEDIA: 2, ESTABLISHED: 3, TRANSFERRING: 3, HELD: 3.5, ENDED: 4, FAILED: 4 };
 const CALL_EVENT_STATES = {
   CALL_INCOMING: "INCOMING", CALL_OUTGOING: "OUTGOING", CALL_RINGING: "RINGING",
   CALL_PROGRESS: "DIALING", CALL_EARLY: "EARLY_MEDIA", CALL_ESTABLISHED: "ESTABLISHED",
@@ -102,13 +104,19 @@ export default class VoipService extends BaseService {
     super(appServer, config);
     this.accounts = new Map();
     this.calls = new Map();
-    // baresip's "mute" command toggles the engine's single live microphone
-    // globally -- it is not scoped to a call ID. This tracks that one real
-    // toggle; per-call "muted" in listCalls() is *computed* from it (true
-    // only for whichever call currently owns live media), never stored
-    // independently, so it can never drift from what baresip actually did.
-    this.micMuted = false;
+    // Each call has its own microphone switch in the engine. It is off when the person muted that call (`call.muted`)
+    // or when the computer's microphone is off. What is shown is the engine's answer for that very call, never the wish.
+    this.engineMicrophones = new Map(); // callId -> "on" | "off" | "unknown" (asked, and no answer)
+    this._microphoneTurn = Promise.resolve();
+    this.switches = new SoundSwitches(appServer, (now, before) => {
+      // The computer's microphone switched on again brings the voice back; a held call stays as it was left.
+      if (before.microphoneOff && !now.microphoneOff) for (const call of this.calls.values()) if (call.state === "ESTABLISHED") call.muted = false;
+      if (!this._activeCalls().length) return;
+      this._publishState("switches-changed");
+      void this._followMicrophone().catch(error => this.log.warn(`Unable to mute or unmute the call: ${error.message}`));
+    });
     this.history = [];
+    this.forgottenCalls = new Set(); // deleted from the history while their outcome was still being written
     this.database = config.database || new VoipDatabase();
     this.baresipCallIds = new Map();
     this.agentSessions = new Map();
@@ -154,8 +162,12 @@ export default class VoipService extends BaseService {
     };
   }
 
+  /** Follows the computer's microphone and sound switches; they are read when a call begins. */
+  followSwitches() { this.switches.follow(); }
+
   async initialize() {
     await this.database.init();
+    this.followSwitches();
     // Transcripts and outcomes of the Assistant's calls are kept 30 days (design §8.4): swept now
     // and once a day.
     const sweep = () => Promise.resolve(this.database.sweep?.(TRANSCRIPT_RETENTION_DAYS, this.clock())).catch(error => this.log.warn(`Call transcript retention sweep failed: ${error.message}`));
@@ -217,6 +229,7 @@ export default class VoipService extends BaseService {
     const localEvents = this.appServer?.getEventManager?.()?.local;
     localEvents?.off?.("online-accounts-changed", this._onAccountsChanged);
     localEvents?.off?.(CONNECTIVITY_EVENT, this._onNetworkChanged);
+    this.switches.stop();
     this.control.disconnect();
     this._stopRingtone();
     await Promise.all(Array.from(this.agentSessions.values()).map(session => session.close({ restoreHuman: false }).catch(() => {})));
@@ -348,7 +361,6 @@ export default class VoipService extends BaseService {
       ringTimeoutSeconds: Math.max(10, Math.min(120, Number(configured.ringTimeoutSeconds) || 30)),
       voicemailEnabled: Boolean(configured.voicemailEnabled),
       voicemailTarget: safeText(configured.voicemailTarget),
-      unansweredPolicy: configured.unansweredPolicy === "voicemail" ? "voicemail" : "missed",
       agentAccess: account.agentAccess?.enabled === true && (account.agentAccess.services || []).includes("voip"),
       agentIncomingPolicy: safeText(configured.agentIncomingPolicy || (configured.agentReceiveCalls ? "agent-auto" : "human"))
     };
@@ -443,7 +455,7 @@ export default class VoipService extends BaseService {
     const allSipAccounts = this.userAccounts.listAccounts().filter(item => item.providerId === "sip-voip");
     const allSipAccountIds = new Set(allSipAccounts.map(item => item.id));
     for (const id of Array.from(this.accounts.keys())) {
-      if (!allSipAccountIds.has(id)) {
+      if (!allSipAccountIds.has(id) && this.userAccounts.accountState?.(id) === "removed") {
         this.accounts.delete(id);
         this.voicemail.delete(id);
         this.accountIdentities.delete(id);
@@ -459,8 +471,7 @@ export default class VoipService extends BaseService {
         aor: this._accountAor(account), state,
         voicemail: {
           enabled: Boolean(account.config?.voicemailEnabled),
-          target: safeText(account.config?.voicemailTarget),
-          unansweredPolicy: account.config?.unansweredPolicy === "voicemail" ? "voicemail" : "missed"
+          target: safeText(account.config?.voicemailTarget)
         }
       });
     }
@@ -633,7 +644,8 @@ export default class VoipService extends BaseService {
       this._emit("voip-registration-changed", { accountId, state });
       return;
     }
-    if (!type.startsWith("CALL_")) return;
+    const transferFailed = type === "TRANSFER_FAILED"; // the engine names this one without "CALL_"
+    if (!type.startsWith("CALL_") && !transferFailed) return;
     const baresipId = safeText(data.id);
     const terminalEvent = type === "CALL_CLOSED";
     // Baresip can emit a preliminary incoming offer without its stable call ID.
@@ -657,7 +669,9 @@ export default class VoipService extends BaseService {
     }
     if (baresipId) this.baresipCallIds.set(baresipId, callId);
     const existing = this.calls.get(callId) || { callId, baresipCallId: baresipId, createdAt: new Date().toISOString(), muted: false, held: false, mediaOwner: "human" };
-    let state = CALL_EVENT_STATES[type] || existing.state || "NEW";
+    let told = CALL_EVENT_STATES[type];
+    // The other number was not reached: the call is still ours, as it was before.
+    if (transferFailed && existing.state === "TRANSFERRING") told = existing.held ? "HELD" : "ESTABLISHED";
     // Terminal signaling is latency-sensitive and the call already carries
     // the identity resolved when it was created. Never hold UI teardown behind
     // Contacts/database work after the far end has closed the native leg.
@@ -667,10 +681,10 @@ export default class VoipService extends BaseService {
     // a ringing event finishing after the answer erased establishedAt, so a 90 s conversation was
     // reported as "no answer").
     const latest = this.calls.get(callId);
-    if (latest && latest !== existing) {
-      Object.assign(existing, latest);
-      if ((CALL_STATE_RANK[latest.state] ?? 0) > (CALL_STATE_RANK[state] ?? 0)) state = latest.state;
-    }
+    if (latest && latest !== existing) Object.assign(existing, latest);
+    // An event that says nothing about the state leaves the one the call has now, e.g. "on hold" since the lookup began.
+    let state = told || existing.state || "NEW";
+    if (latest && !transferFailed && (CALL_STATE_RANK[latest.state] ?? 0) > (CALL_STATE_RANK[state] ?? 0)) state = latest.state;
     const call = {
       // A close event may not say the direction: it never turns an incoming call into an outgoing one.
       ...existing, state, direction: data.direction ? (data.direction === "incoming" ? "incoming" : "outgoing") : existing.direction || "outgoing",
@@ -710,7 +724,7 @@ export default class VoipService extends BaseService {
         this.calls.set(callId, call);
         await this.notifications?.addNotification({
           id: `voip:${call.callId}`, category: "incoming-call", urgency: "normal", persistent: false,
-          title: `Agent answering call from ${call.displayName || call.peerUri}`, text: call.peerUri,
+          title: `Agent answering call from ${peerLabel(call.displayName || call.peerUri)}`, text: peerLabel(call.peerUri),
           appName: "Dialer", appId: "org.appmage.Phone",
         }).catch(() => {});
         this.answer(callId).catch(error => this.log.warn(`Agent auto-answer failed for ${callId}: ${error.message}`));
@@ -744,6 +758,9 @@ export default class VoipService extends BaseService {
         .catch(() => {});
     }
     if (["ESTABLISHED", "ENDED", "FAILED"].includes(state)) this._stopRingtone();
+    if (type === "CALL_ESTABLISHED") {
+      this.switches.read().then(() => this._followMicrophone()).catch(error => this.log.warn(`Unable to mute the call: ${error.message}`));
+    }
     // Only the answer itself attaches the agent: a late event kept at ESTABLISHED (above) must not
     // start a second session (2026-12-12: three engines spoke the disclosure on one call).
     if (type === "CALL_ESTABLISHED" && call.mediaOwner === "agent" && !this.agentSessions.has(callId)) {
@@ -760,7 +777,7 @@ export default class VoipService extends BaseService {
     actions.push({ id: "reject", label: "Decline", rpc: "VoipRpc.reject", params: { callId: call.callId } });
     await this.notifications?.addNotification({
       id: `voip:${call.callId}`, category: "incoming-call", urgency: silent ? "normal" : "critical", persistent: true,
-      title: `Incoming call from ${call.displayName || call.peerUri}`, text: call.peerUri,
+      title: `Incoming call from ${peerLabel(call.displayName || call.peerUri)}`, text: peerLabel(call.peerUri),
       appName: "Dialer", appId: "org.appmage.Phone",
       actions
     });
@@ -775,15 +792,13 @@ export default class VoipService extends BaseService {
     if (agentAnswerTimer) clearTimeout(agentAnswerTimer);
     this.terminationTimers.delete(`agent-answer:${call.callId}`);
     call.endedAt = call.updatedAt;
+    this.engineMicrophones.delete(call.callId);
     call.duration = call.establishedAt ? Math.max(0, Math.round((Date.parse(call.endedAt) - Date.parse(call.establishedAt)) / 1000)) : 0;
     if (call.direction === "incoming" && !call.establishedAt && !call.disposition) call.disposition = "missed";
     this.history.unshift({ ...call });
     this.history = this.history.slice(0, 1000);
     Promise.resolve(this.database.saveCall(call)).catch(error => this.log.error(`Failed to persist call ${call.callId}: ${error.message}`));
-    // Mute is a property of the current audio session, not of any one call
-    // -- once nothing is left connected, don't let it carry into the next
     if (!this._activeCalls().length) {
-      this.micMuted = false;
       Promise.resolve(this.appServer?.getService?.("AudioEngineService"))
         .then(ae => ae?.unduckMedia?.("phone-call"))
         .catch(() => {});
@@ -803,7 +818,7 @@ export default class VoipService extends BaseService {
     if (call.disposition === "missed") {
       this.notifications?.addNotification?.({
         id: `voip-missed:${call.callId}`, category: "missed-call", urgency: "normal", persistent: true,
-        title: `Missed call from ${call.displayName || call.peerUri}`, text: call.peerUri,
+        title: `Missed call from ${peerLabel(call.displayName || call.peerUri)}`, text: peerLabel(call.peerUri),
         appName: "Dialer", appId: "org.appmage.Phone", icon: "bi-telephone-x-fill",
         actions: [{ id: "call-back", label: "Call back", rpc: "VoipRpc.dial", params: { target: call.peerUri, accountId: call.accountId } }]
       }).catch?.(() => {});
@@ -822,6 +837,7 @@ export default class VoipService extends BaseService {
     return {
       sequence: this.stateSequence,
       epoch: this.stateEpoch,
+      voicemail: this.getVoicemailStatus(),
       foregroundCallId: this.foregroundCallId,
       calls,
       accounts: this.listAccounts(),
@@ -855,10 +871,30 @@ export default class VoipService extends BaseService {
   listAgentEligibleAccounts() { return this._enabledAccounts().filter(account => account.agentAccess?.enabled === true && (account.agentAccess.services || []).includes("voip")); }
   _accountConfig(accountId) { return this.userAccounts.listAccounts().find(account => account.id === accountId)?.config || null; }
   getAccountStatus(accountId) { return this.accounts.get(accountId) || null; }
-  listCalls() { return Array.from(this.calls.values()).map(call => ({ ...call, state: CALL_STATES.has(call.state) ? call.state : "FAILED", muted: call.state === "ESTABLISHED" && this.micMuted })); }
-  getCall(callId) { return this.calls.get(callId) || null; }
-  async getHistory({ limit = 100, offset = 0 } = {}) { return this.database.history({ limit, offset }); }
-  async clearHistory() { this.history = []; await this.database.clear(); return { success: true }; }
+  listCalls() { return Array.from(this.calls.values(), call => this._told(call)); }
+  getCall(callId) { const call = this.calls.get(callId); return call ? this._told(call) : null; }
+  /** A call as others see it, alone or in the list. `muted` is what the engine last answered for this call. */
+  _told(call) {
+    const live = call.state === "ESTABLISHED", microphone = this.engineMicrophones.get(call.callId);
+    return { ...call, state: CALL_STATES.has(call.state) ? call.state : "FAILED", muted: live && microphone === "off", microphoneUnknown: live && microphone === "unknown", soundOff: this.switches.soundOff };
+  }
+  async getHistory({ limit = 100, offset = 0, search = "", missed = false } = {}) { return this.database.history({ limit, offset, search, missed }); }
+  async clearHistory() {
+    for (const call of this.calls.values()) if (call.endedAt) this.forgottenCalls.add(call.callId);
+    await this.database.clear();
+    this.history = [];
+    this._publishState("history-changed");
+    return { success: true };
+  }
+  async deleteCall(callId) {
+    const call = this.calls.get(callId);
+    if (call && !call.endedAt) throw Object.assign(new Error("The call is still going on"), { code: "CALL_ACTIVE" });
+    if (!await this.database.deleteCall(callId)) throw Object.assign(new Error(`Call not found: ${callId}`), { code: "TARGET_NOT_FOUND" });
+    this.forgottenCalls.add(callId);
+    this.history = this.history.filter(item => item.callId !== callId);
+    this._publishState("history-changed");
+    return { success: true, callId };
+  }
   getVoicemailStatus() { return Array.from(this.voicemail.values()); }
 
   _requireCall(callId) { const call = this.calls.get(callId); if (!call) throw new Error(`Call not found: ${callId}`); return call; }
@@ -920,7 +956,7 @@ export default class VoipService extends BaseService {
     catch (error) { const call = this.calls.get(callId); call.state = "FAILED"; call.reason = error.message; call.updatedAt = new Date().toISOString(); this._finishCall(call); throw error; }
     return { success: true, callId, target: uri, accountId: account.id, mediaOwner };
   }
-  async setForegroundCall(callId) { this._requireCall(callId); this.foregroundCallId = callId; this._publishState("foreground-changed", callId); return this.getUiState(); }
+  async setForegroundCall(callId) { this._requireCall(callId); this.foregroundCallId = callId; this._publishState("foreground-changed", callId); return { success: true, callId }; }
   _commandFailed(response) { return /command not found|not found|invalid argument|error processing|command failed|no active call/i.test(safeText(response)); }
   async _invokeCallCommand(call, targetedCommand, fallbackCommand) {
     let response;
@@ -954,7 +990,8 @@ export default class VoipService extends BaseService {
     call.transcript = [];
     return this.answer(callId);
   }
-  _completeLocalTermination(call, reason) {
+  _completeLocalTermination(before, reason) {
+    const call = this.calls.get(before.callId) || before; // an event may have written it anew
     // A successful targeted hangup response means the native engine accepted
     // the command. Reflect that accepted transition immediately; some Baresip
     // paths do not subsequently emit CALL_CLOSED. A late close event remains
@@ -966,25 +1003,63 @@ export default class VoipService extends BaseService {
   }
   async reject(callId) { const call = this._requireCall(callId); this._stopRingtone(); call.disposition ||= "rejected"; await this._invokeCallCommand(call, "appmage_hangup", "b"); this.notifications?.dismissNotification?.(`voip:${callId}`); this._completeLocalTermination(call, call.disposition === "busy" ? "busy locally" : "declined locally"); return { success: true, callId }; }
   async hangup(callId) { const call = this._requireCall(callId); this._stopRingtone(); await this._invokeCallCommand(call, "appmage_hangup", "b"); this._completeLocalTermination(call, "ended locally"); return { success: true, callId }; }
-  async hold(callId) { const call = this._requireCall(callId); await this.control.invoke(`appmage_hold ${call.baresipCallId}`).catch(() => this.control.invoke("hold")); call.held = true; call.state = "HELD"; this._publishState("held", callId); return { success: true, callId }; }
-  async resume(callId) { const call = this._requireCall(callId); await this.control.invoke(`appmage_resume ${call.baresipCallId}`).catch(() => this.control.invoke("resume")); call.held = false; call.state = "ESTABLISHED"; this.foregroundCallId = callId; this._publishState("resumed", callId); return { success: true, callId }; }
+  /** After the engine did it: an event may have written the call's record anew meanwhile, so the one there now is changed. */
+  _changeCall(callId, change) {
+    const call = this._requireCall(callId);
+    if (call.endedAt) throw new Error("The call is over");
+    Object.assign(call, change);
+  }
+  async hold(callId) { const call = this._requireCall(callId); await this.control.invoke(`appmage_hold ${call.baresipCallId}`).catch(() => this.control.invoke("hold")); this._changeCall(callId, { held: true, state: "HELD" }); this._publishState("held", callId); return { success: true, callId }; }
+  async resume(callId) { const call = this._requireCall(callId); await this.control.invoke(`appmage_resume ${call.baresipCallId}`).catch(() => this.control.invoke("resume")); this._changeCall(callId, { held: false, state: "ESTABLISHED" }); this.foregroundCallId = callId; this._publishState("resumed", callId); void this._followMicrophone().catch(error => this.log.warn(`Unable to mute the call: ${error.message}`)); return { success: true, callId }; }
   async setMuted(callId, muted) {
     const call = this._requireCall(callId);
-    // The mic toggle is global to the engine, not per call -- a held call
-    // has no live audio path to mute, so honoring this request for one
-    // would silently mute whichever *other* call actually has live media
-    // instead, desyncing the UI from reality. Reject it explicitly instead.
+    // A held call sends no microphone sound; what was set for it stays and counts again once it is resumed.
     if (call.state !== "ESTABLISHED") throw new Error("Only the connected call's microphone can be muted");
-    const desired = Boolean(muted);
-    if (this.micMuted !== desired) { await this.control.invoke("mute"); this.micMuted = desired; }
+    const before = call.muted === true;
+    // Unmute with the computer's microphone off switches that on too, else the call would stay silent.
+    if (!muted && this.switches.microphoneOff) await switchMicrophone(this.appServer, true);
+    // The record may be written anew while something is awaited: always the one there now.
+    this._requireCall(callId).muted = Boolean(muted);
+    try { await this._followMicrophone(callId); }
+    catch (error) {
+      const now = this.calls.get(callId);
+      if (now) now.muted = before;
+      this._publishState("muted-changed", callId);
+      throw error;
+    }
     this._publishState("muted-changed", callId);
-    return { success: true, callId, muted: this.micMuted };
+    return { success: true, callId, muted: this._told(this._requireCall(callId)).muted };
+  }
+
+  /** Makes the engine's switch of each connected or held call (or of this one) what it should be, one change after
+   *  the other. By call and by value, never the engine's own "mute": that one acts on whichever call it has selected. */
+  _followMicrophone(callId = null) {
+    const turn = this._microphoneTurn.then(async () => {
+      let failed = null, asked = false;
+      for (const id of callId ? [callId] : [...this.calls.keys()]) {
+        const call = this.calls.get(id);
+        if (!["ESTABLISHED", "HELD"].includes(call?.state)) continue;
+        const wanted = call.muted === true || this.switches.microphoneOff ? "off" : "on";
+        const known = this.engineMicrophones.get(id) || "on";
+        if (known === wanted) continue;
+        asked = true;
+        const answer = await this.control.invoke(`appmage_mute ${call.baresipCallId} ${wanted === "off" ? "on" : "off"}`).catch(error => error.message);
+        const now = /^\s*microphone (on|off)\s*$/u.exec(String(answer))?.[1] || "unknown";
+        if (!this.calls.get(id)?.endedAt) this.engineMicrophones.set(id, now);
+        if (now !== wanted) failed = new Error("The microphone could not be changed");
+      }
+      if (asked) this._publishState("microphone-changed", callId);
+      if (failed) throw failed;
+    });
+    this._microphoneTurn = turn.catch(() => {});
+    return turn;
   }
   async holdAndAnswer(activeCallId, incomingCallId) { await this.hold(activeCallId); try { return await this.answer(incomingCallId); } catch (error) { await this.resume(activeCallId).catch(() => {}); throw error; } }
   async endAndAnswer(activeCallId, incomingCallId) { await this.hangup(activeCallId); return this.answer(incomingCallId); }
   async swapCalls(foregroundCallId, heldCallId) { await this.hold(foregroundCallId); try { return await this.resume(heldCallId); } catch (error) { await this.resume(foregroundCallId).catch(() => {}); throw error; } }
   async sendDtmf(callId, digits) { const call = this._requireCall(callId); for (const digit of safeText(digits)) await this.control.invoke(`appmage_dtmf ${call.baresipCallId} ${digit}`).catch(() => this.control.invoke(digit)); return { success: true, callId }; }
-  async transfer(callId, target) { const call = this._requireCall(callId); const uri = normalizeUri(target); await this.control.invoke(`appmage_transfer ${call.baresipCallId} ${uri}`).catch(() => this.control.invoke(`transfer ${uri}`)); call.state = "TRANSFERRING"; return { success: true, callId, target: uri }; }
+  /** An extension or a number alone is one at the call's own server, as when dialling: without it nobody could be reached. */
+  async transfer(callId, target) { const call = this._requireCall(callId); const account = this._requireAccount(call.accountId); const { server } = await this.userAccounts.getCredentials(account.id); const uri = normalizeUri(target, safeAtom(server || account.config?.server, "server")); await this.control.invoke(`appmage_transfer ${call.baresipCallId} ${uri}`).catch(() => this.control.invoke(`transfer ${uri}`)); this._changeCall(callId, { state: "TRANSFERRING" }); return { success: true, callId, target: uri }; }
   async retryRegistration(accountId) { this._requireAccount(accountId); await this.control.invoke("reginfo"); await this._reconcileRegistrations(); return this.getAccountStatus(accountId); }
   async testAccount(accountId) {
     this._requireAccount(accountId);
@@ -1164,10 +1239,12 @@ export default class VoipService extends BaseService {
     const said = transcript.filter((t) => t.speaker === "assistant").map((t) => t.text).join(" ");
     call.sharedLabels = (call.brief?.share || []).filter((item) => said.includes(item.value)).map((item) => item.label);
     const outcome = callOutcome(call, { report: call.report || null, brief: call.brief || null });
-    Promise.resolve(this.database.saveOutcome?.({
-      ...outcome, accountId: call.accountId, direction: call.direction, peerUri: call.peerUri, normalizedPeer: call.normalizedTarget || call.normalizedPeer || null,
+    const usage = { callId: call.callId, accountId: call.accountId, startedAt: call.createdAt, assistantSeconds: call.assistantSeconds || 0,
+      direction: call.direction, normalizedPeer: call.normalizedTarget || call.normalizedPeer || null };
+    Promise.resolve(this.forgottenCalls.has(call.callId) ? this.database.saveUsage?.(usage) : this.database.saveOutcome?.({
+      ...outcome, ...usage, peerUri: call.peerUri,
       initiatorThreadId: call.initiatorThreadId || null, intent: call.intent || null, brief: call.brief || null, planId: call.planId || null,
-      assistantSeconds: call.assistantSeconds || 0, duration: call.duration || 0, startedAt: call.createdAt, endedAt: call.endedAt,
+      duration: call.duration || 0, endedAt: call.endedAt,
     }, transcript)).catch(error => this.log.error(`Failed to store the outcome of ${call.callId}: ${error.message}`));
     Promise.resolve(this._callAgents()?.finishCall(call.callId, describeOutcome(outcome), { failed: outcome.status === "failed" }))
       .catch((error) => this.log.warn(`Call mailbox result failed for ${call.callId}: ${error.message}`));
@@ -1284,7 +1361,7 @@ export default class VoipService extends BaseService {
       .then(({ reason: why }) => { if (why === "timeout") { call.pendingHandoff = null; this.notifications?.dismissNotification?.(`voip-handoff:${callId}`); } });
     await this.notifications?.addNotification?.({
       id: `voip-handoff:${callId}`, category: "incoming-call", urgency: "critical", persistent: true,
-      title: "The Assistant asks you to take this call", text: `${call.displayName || call.peerUri}: ${safeText(reason)}`,
+      title: "The Assistant asks you to take this call", text: `${peerLabel(call.displayName || call.peerUri)}: ${safeText(reason)}`,
       appName: "Phone", appId: "org.appmage.Phone",
       actions: [{ id: "take", label: "Take call", rpc: "VoipRpc.detachAgent", params: { callId } }, { id: "end", label: "End call", rpc: "VoipRpc.hangup", params: { callId } }],
     });
@@ -1303,7 +1380,7 @@ export default class VoipService extends BaseService {
       .then(({ reason }) => { if (reason === "timeout") { call.pendingConsult = null; this.notifications?.dismissNotification?.(`voip-consult:${callId}`); } });
     await this.notifications?.addNotification?.({
       id: `voip-consult:${callId}`, category: "incoming-call", urgency: "critical", persistent: true,
-      title: "The Assistant asks you, during a call", text: `${call.displayName || call.peerUri}: ${safeText(question)}`,
+      title: "The Assistant asks you, during a call", text: `${peerLabel(call.displayName || call.peerUri)}: ${safeText(question)}`,
       appName: "Phone", appId: "org.appmage.Phone",
       actions: [...choices.map((answer, index) => ({ id: `answer-${index}`, label: answer, rpc: "VoipRpc.answerConsult", params: { callId, answer } })),
         { id: "take", label: "Take over", rpc: "VoipRpc.detachAgent", params: { callId } }],
@@ -1311,6 +1388,13 @@ export default class VoipService extends BaseService {
     this._emit("voip-agent-state-changed", { callId, state: "CONSULTING" });
     this._callMailbox(callId, "question", `The call asks the person: "${safeText(question)}"${choices.length ? ` (suggested answers: ${choices.join(" / ")})` : ""}. Ask the person now and pass on only their own answer with send_message; never answer it yourself. They may also answer from the notification or take the call over.`);
     return { ok: true, callId, asked: true, waitsUpToSec: max };
+  }
+
+  /** The question a call's Assistant asked the person, with the answer that would be passed on as theirs. */
+  consultQuestion(callId, answer, t) {
+    const call = this._requireCall(callId);
+    if (!call.pendingConsult) return { refused: "The Assistant is not waiting for an answer on this call." };
+    return t("On the call with {person} the Assistant asks you: \"{question}\" Pass on this answer as yours: \"{answer}\"?", { person: peerLabel(call.displayName || call.peerUri), question: call.pendingConsult.question, answer: safeText(answer) });
   }
 
   /** The person's answer to a consult question, back to the call agent at once. */

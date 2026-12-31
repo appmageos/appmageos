@@ -1,4 +1,5 @@
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { HIDE_WEBKIT_CAPS_LOCK_SIGN } from "../../OneCapsLockSign.js";
 
 /** Cached renderer for non-secret dialogs. Secret entry never reaches this DOM. */
 export class OsUnifiedDialog extends DesktopComponentBase {
@@ -254,8 +255,7 @@ export class OsUnifiedDialog extends DesktopComponentBase {
       color: var(--os-text-primary, #ffffff);
     }
     .oud-password-toggle .hidden { display: none !important; }
-    .oud-input[type="password"]::-webkit-caps-lock-indicator { display: none !important; }
-    .oud-input[type="password"]::-ms-reveal, .oud-input[type="password"]::-ms-clear { display: none !important; }
+${HIDE_WEBKIT_CAPS_LOCK_SIGN}    .oud-input[type="password"]::-ms-reveal, .oud-input[type="password"]::-ms-clear { display: none !important; }
     .oud-actions {
       display: flex;
       flex-wrap: wrap;
@@ -396,6 +396,8 @@ export class OsUnifiedDialog extends DesktopComponentBase {
     iconNode.innerHTML = `<i class="bi bi-${icon === "warning" ? "exclamation-triangle-fill" : icon === "error" ? "x-octagon-fill" : "info-circle-fill"}"></i>`;
 
     const copy = this.el("div", "oud-copy");
+    copy.setAttribute("data-i18n-skip", ""); // an open question stays as it was asked; its buttons follow the language
+    // label-ok: the heading the asking app wrote in the shown language
     const title = this.el("h2", "", p.title || this.t("AppMageOS"));
     title.id = "oud-title";
     copy.append(title);
@@ -422,6 +424,23 @@ export class OsUnifiedDialog extends DesktopComponentBase {
       described.push(detail.id);
       copy.append(detail);
     }
+    // A question that answers itself (`countdown: {seconds, text}`, "{seconds}" in the text): at zero it is dismissed.
+    clearInterval(this.countdown);
+    if (Number(p.countdown?.seconds) > 0) {
+      const line = this.el("p", "oud-detail oud-countdown");
+      line.setAttribute("role", "timer");
+      const end = performance.now() + Number(p.countdown.seconds) * 1000;
+      const count = () => {
+        const left = Math.max(0, Math.ceil((end - performance.now()) / 1000));
+        line.textContent = String(p.countdown.text || "{seconds}").replace("{seconds}", left);
+        if (left > 0) return;
+        clearInterval(this.countdown);
+        this.finish("cancel", { cancelled: true });
+      };
+      count();
+      this.countdown = setInterval(count, 250);
+      copy.append(line);
+    }
     if (described.length) card.setAttribute("aria-describedby", described.join(" "));
 
     let input = null;
@@ -437,41 +456,7 @@ export class OsUnifiedDialog extends DesktopComponentBase {
       wrap.append(input);
 
       if (isPassword) {
-        const capsLock = this.el("div", "caps-lock-indicator oud-caps-lock hidden");
-        capsLock.title = this.t("Caps Lock is ON");
-        capsLock.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12 2L4 10h5v8h6v-8h5L12 2zm-3 18h6v2H9v-2z"/></svg>`;
-
-        const toggleBtn = this.el("button", "password-toggle-btn oud-password-toggle");
-        toggleBtn.type = "button";
-        toggleBtn.tabIndex = -1;
-        toggleBtn.title = this.t("Show password");
-        toggleBtn.setAttribute("aria-label", this.t("Show password"));
-        toggleBtn.innerHTML = `
-          <svg class="eye-show-icon" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
-          <svg class="eye-hide-icon hidden" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.44-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z"/></svg>
-        `;
-
-        const checkCaps = e => {
-          if (e.getModifierState) capsLock.classList.toggle("hidden", !e.getModifierState("CapsLock"));
-        };
-        input.addEventListener("keydown", checkCaps);
-        input.addEventListener("keyup", checkCaps);
-        input.addEventListener("focus", checkCaps);
-        input.addEventListener("blur", () => capsLock.classList.add("hidden"));
-
-        toggleBtn.addEventListener("click", () => {
-          const isPass = input.type === "password";
-          input.type = isPass ? "text" : "password";
-          toggleBtn.querySelector(".eye-show-icon")?.classList.toggle("hidden", isPass);
-          toggleBtn.querySelector(".eye-hide-icon")?.classList.toggle("hidden", !isPass);
-          toggleBtn.title = this.t(isPass ? "Hide password" : "Show password");
-          toggleBtn.setAttribute("aria-label", toggleBtn.title);
-          input.focus();
-        });
-
-        const trailing = this.el("div", "oud-trailing-icons");
-        trailing.append(capsLock, toggleBtn);
-        wrap.append(trailing);
+        wrap.append(this.passwordTools(input));
       }
 
       copy.append(wrap);
@@ -613,6 +598,45 @@ export class OsUnifiedDialog extends DesktopComponentBase {
     });
   }
 
+  /** The Caps Lock sign and the show/hide button that stand inside a password field. */
+  passwordTools(input) {
+    const capsLock = this.el("div", "caps-lock-indicator oud-caps-lock hidden");
+    capsLock.title = this.t("Caps Lock is ON");
+    capsLock.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12 2L4 10h5v8h6v-8h5L12 2zm-3 18h6v2H9v-2z"/></svg>`;
+
+    const toggleBtn = this.el("button", "password-toggle-btn oud-password-toggle");
+    toggleBtn.type = "button";
+    toggleBtn.tabIndex = -1;
+    toggleBtn.title = this.t("Show password");
+    toggleBtn.setAttribute("aria-label", this.t("Show password"));
+    toggleBtn.innerHTML = `
+      <svg class="eye-show-icon" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
+      <svg class="eye-hide-icon hidden" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.44-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z"/></svg>
+    `;
+
+    const checkCaps = e => {
+      if (e.getModifierState) capsLock.classList.toggle("hidden", !e.getModifierState("CapsLock"));
+    };
+    input.addEventListener("keydown", checkCaps);
+    input.addEventListener("keyup", checkCaps);
+    input.addEventListener("focus", checkCaps);
+    input.addEventListener("blur", () => capsLock.classList.add("hidden"));
+
+    toggleBtn.addEventListener("click", () => {
+      const isPass = input.type === "password";
+      input.type = isPass ? "text" : "password";
+      toggleBtn.querySelector(".eye-show-icon")?.classList.toggle("hidden", isPass);
+      toggleBtn.querySelector(".eye-hide-icon")?.classList.toggle("hidden", !isPass);
+      toggleBtn.title = this.t(isPass ? "Hide password" : "Show password");
+      toggleBtn.setAttribute("aria-label", toggleBtn.title);
+      input.focus();
+    });
+
+    const trailing = this.el("div", "oud-trailing-icons");
+    trailing.append(capsLock, toggleBtn);
+    return trailing;
+  }
+
   trapFocus(event, card) {
     if (event.key !== "Tab") return;
     const nodes = [...card.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')];
@@ -655,6 +679,7 @@ export class OsUnifiedDialog extends DesktopComponentBase {
     const card = this.element?.querySelector(".oud-card");
     if (card && this.keyHandler) card.removeEventListener("keydown", this.keyHandler);
     this.keyHandler = null;
+    clearInterval(this.countdown);
     this.request = null;
     this.element?.replaceChildren();
   }

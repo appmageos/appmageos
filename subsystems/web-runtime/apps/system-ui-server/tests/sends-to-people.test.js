@@ -30,7 +30,11 @@ const line = (method, params) => ["run_shell_command", { command: `os-cfg rpc ca
 const CALENDAR = "org.appmage.Calendar";
 const command = (id, value) => [["os_semantic_ui", { kind: "command", id, target: { appId: CALENDAR }, value }],
   ["os_rpc_call", { method: "UiControllerRpc.executeSemantic", params: { target: { appId: CALENDAR }, operation: { kind: "command", id, value } } }],
-  ["os_rpc_call", { method: "UiControllerRpc.runBatch", params: { surface: `app:${CALENDAR}`, steps: [{ action: "semantic", kind: "command", id, value }] } }]];
+  ["os_rpc_call", { method: "UiControllerRpc.runBatch", params: { surface: `app:${CALENDAR}`, steps: [{ action: "semantic", kind: "command", id, value }] } }],
+  // A target may name no app at all, only the page or the window it is in.
+  ...[{ controllerInstanceId: "c1" }, { windowInstanceId: "w1" }, { surface: `app:${CALENDAR}` }].flatMap((target) => [["os_semantic_ui", { kind: "command", id, target, value }],
+    ["os_rpc_call", { method: "UiControllerRpc.executeSemantic", params: { target, operation: { kind: "command", id, value } } }],
+    ["run_shell_command", { command: `os-cfg ui act ${quote(JSON.stringify(target))} command ${id} --value ${quote(JSON.stringify(value))}` }]])];
 const rpc = (method, params) => [["os_rpc_call", { method, params }], line(method, params)];
 const guests = [{ email: "ana@example.org" }];
 const file = (more = "") => `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Lunch\r\n${more}END:VEVENT\r\nEND:VCALENDAR`;
@@ -76,6 +80,29 @@ test("what is sent to invited people is outward on every route, and never runs u
 
 test("a change nobody else is told of stays a change on this computer", async () => {
   for (const [what, calls] of Object.entries(STAYS)) for (const call of calls) assert.equal((await loop._operationRisk(...call, scope))?.risk, "local-write", `${what}: ${JSON.stringify(call).slice(0, 160)}`);
+});
+
+test("calendar --notify and --cal are judged and asked about the same in the os tool and in os-cfg", async () => {
+  const { createCommandRegistry } = await import("../src/server/ai/commands/index.js");
+  const registry = createCommandRegistry();
+  const inOsTool = async (cmd) => { const out = await registry.resolve({ cmd }, {}); assert.ok(out.ops, `${cmd}: ${JSON.stringify(out.result)}`); return [out.ops[0].tool, out.ops[0].args]; };
+  const judged = async (call) => {
+    const asked = [];
+    for (const profile of BUILT_IN_PROFILES) for (const mode of ["assisted", "auto", "locked"]) asked.push(await decide(call, profile, mode) !== "allow");
+    return { risk: (await loop._operationRisk(...call, scope))?.risk, asked };
+  };
+  const expected = { "update alone --title x --notify all": "local-write", "update kept --title x --notify all": "local-write", "update quiet --title x --notify none": "local-write",
+    "update quiet --title x --notify all": "outward", "update quiet --title x --notify external_only": "outward", "update quiet --title x": "outward", "update shared --title x --notify none": "outward",
+    "update kept --title x --cal online": "outward", "update kept --title x -c online --notify none": "outward", "update quiet --notify none --title --notify": "local-write",
+    "delete shared --notify all": "destructive", "delete shared --notify none": "destructive", "delete alone": "destructive" };
+  for (const [line, risk] of Object.entries(expected)) {
+    const typed = await judged(["run_shell_command", { command: `os-cfg calendar ${line}` }]), said = await judged(await inOsTool(`calendar ${line}`));
+    assert.equal(said.risk, risk, `os calendar ${line}`);
+    assert.equal(typed.risk, risk, `os-cfg calendar ${line}`);
+    if (risk !== "local-write") assert.ok([...typed.asked, ...said.asked].every(Boolean), `${line} ran unasked`);
+  }
+  // What the shell still fills in, or os-cfg refuses, may move the event or tell the guests.
+  for (const line of ["update kept --title $X", "update quiet --notify none --title $X", "update quiet --notify none --colour red", "update quiet --title x --notify none --notify all"]) assert.equal((await judged(["run_shell_command", { command: `os-cfg calendar ${line}` }])).risk, "outward", line);
 });
 
 test("every operation of the catalogue that takes people to invite is outward once it names one", async () => {

@@ -1,11 +1,11 @@
-import { escapeHtml, ownPicture } from "@appmage/app-sdk";
+import { notAppliedText, escapeHtml, ownPicture } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { OsWindowManager, savePageCopy } from "@appmage/app-sdk/hosting";
 import { AgentTriggerController } from "./AgentTriggerController.js";
 import { bindQuickAudioControls, projectQuickAudio, quickAudioTargetSchema } from "../../DesktopQuickAudioControls.js";
 import { contractError } from "@appmage/app-sdk/component";
 import { command, state } from "@appmage/app-sdk/component";
-import { joinWifi, wifiLinkState, wifiLinkWords } from "@appmage/app-sdk/component";
+import { joinWifi, readWifi, WIFI_UNREAD_WORDS, wifiLinkState, wifiLinkWords } from "@appmage/app-sdk/component";
 import { controlChannelText, controlChannelCanRetry } from "@appmage/app-sdk/component";
 import { OverlayKeyboardNav } from "./overlayKeyboardNav.js";
 import { applyMeshTile, meshTileHtml, meshTileState, quickMeshWord, sameMeshTile } from "./QuickMeshTile.js";
@@ -44,7 +44,7 @@ export class OsQuickSettings extends DesktopComponentBase {
   });
 
   openDeviceRemote = command({
-    id: "desktop.quick.account.device.remote.open", risk: "outward", description: "Open remote desktop to another online computer on the AppMage Account: its MageLink remote page opens in the browser. Only for a device whose actions include remote-desktop.",
+    id: "desktop.quick.account.device.remote.open", risk: "outward", description: "Open remote desktop to another online computer on the AppMage Account: its AppMage Link remote page opens in the browser. Only for a device whose actions include remote-desktop.",
     inputSchema: { type: "object", additionalProperties: false, required: ["deviceId"], properties: { deviceId: { type: "string", maxLength: 128 } } },
     enabled() { return Boolean(this._accountDevices?.devices?.some((d) => d.actions?.includes("remote-desktop"))); },
     verify({ deviceId }, result) { return { passed: result?.opened === true && result.deviceId === deviceId, scope: "browser-open" }; }
@@ -163,33 +163,8 @@ export class OsQuickSettings extends DesktopComponentBase {
     if (socket) {
       this.settingsChangedHandler = (data) => {
         if (data.name === "quicksettings" && data.settings && this.container) {
-          const s = data.settings;
-          const wifiBtn = this.container.querySelector("#toggle-wifi");
-          if (wifiBtn) {
-            wifiBtn.classList.toggle("active", !!s.wifi);
-            const label = wifiBtn.querySelector(".toggle-label small");
-            if (label) label.textContent = s.wifi ? this.t("Active") : this.t("Off");
-          }
-          const btBtn = this.container.querySelector("#toggle-bluetooth");
-          if (btBtn) {
-            btBtn.classList.toggle("active", !!s.bluetooth);
-            const label = btBtn.querySelector(".toggle-label small");
-            if (label) label.textContent = s.bluetooth ? "Active" : "Off";
-          }
-          const pmBtn = this.container.querySelector("#toggle-power-mode");
-          if (pmBtn) {
-            pmBtn.classList.toggle("active", s.powerMode === "power-saver");
-            const label = pmBtn.querySelector(".toggle-label small");
-            if (label) label.textContent = s.powerMode === "power-saver" ? "Power Saver" : "Balanced";
-          }
-          const nlBtn = this.container.querySelector("#toggle-night-light");
-          if (nlBtn) {
-            nlBtn.classList.toggle("active", !!s.nightLight);
-          }
-          const apBtn = this.container.querySelector("#toggle-airplane");
-          if (apBtn) {
-            apBtn.classList.toggle("active", !!s.airplane);
-          }
+          // The saved settings know neither the network's name nor the mode the power service runs: read what is true now.
+          this.systemControlsChangedHandler({ type: "settings" });
         }
       };
       socket.on("SETTINGS_CHANGED", this.settingsChangedHandler);
@@ -328,11 +303,11 @@ export class OsQuickSettings extends DesktopComponentBase {
       artEl.innerHTML = ownPicture(state.artworkUri) ? `<img src="${escapeHtml(ownPicture(state.artworkUri))}" alt="Art">` : `<i class="bi ${state.isLive ? 'bi-broadcast' : 'bi-music-note-beamed'}"></i>`;
     }
     if (titleEl) {
-      titleEl.textContent = state.title || "AppMageOS Media";
+      titleEl.textContent = state.title || this.t("AppMageOS Media");
       titleEl.title = state.title || "";
     }
     if (artistEl) {
-      artistEl.textContent = state.artist || "Media Player";
+      artistEl.textContent = state.artist || this.t("Media Player"); artistEl.toggleAttribute("data-i18n-skip", Boolean(state.artist));
       artistEl.title = state.artist || "";
     }
     if (playBtnIcon) {
@@ -363,38 +338,22 @@ export class OsQuickSettings extends DesktopComponentBase {
       prevBtn.disabled = disableNav;
       prevBtn.style.opacity = disableNav ? "0.35" : "1";
       prevBtn.style.pointerEvents = disableNav ? "none" : "auto";
-      prevBtn.title = disableNav ? "Not Available for Live Radio" : "Previous";
+      prevBtn.title = this.t(disableNav ? "Not Available for Live Radio" : "Previous");
     }
     if (nextBtn) {
       nextBtn.disabled = disableNav;
       nextBtn.style.opacity = disableNav ? "0.35" : "1";
       nextBtn.style.pointerEvents = disableNav ? "none" : "auto";
-      nextBtn.title = disableNav ? "Not Available for Live Radio" : "Next";
+      nextBtn.title = this.t(disableNav ? "Not Available for Live Radio" : "Next");
     }
   }
 
-  _sendMediaCommand(cmd, payload = {}) {
-    if (cmd === "cmd:toggle") {
-      if (this.mediaPlaybackState?.status === "playing") {
-        this.rpc("AudioEngineRpc.pauseTrack").catch(() => {});
-      } else {
-        this.rpc("AudioEngineRpc.resumeTrack").catch(() => {});
-      }
-    } else if (cmd === "cmd:play") {
-      this.rpc("AudioEngineRpc.resumeTrack").catch(() => {});
-    } else if (cmd === "cmd:pause") {
-      this.rpc("AudioEngineRpc.pauseTrack").catch(() => {});
-    } else if (cmd === "cmd:stop") {
-      this.rpc("AudioEngineRpc.stopTrack").catch(() => {});
-    }
-
-    if (this.mediaChannel) {
-      try {
-        this.mediaChannel.postMessage({ type: cmd, ...payload });
-      } catch (err) {
-        this.log.warn("Media command dispatch error:", err);
-      }
-    }
+  /** The card shows the Media app's player, so its buttons act on that one. */
+  async _mediaControl(action, extra = {}) {
+    try {
+      const result = await this.rpc("MediaPlaybackRpc.control", { action, player: "org.appmage.Media", ...extra });
+      if (result && !result.ok) this.log.info("Media control had no effect", { action, code: result.code });
+    } catch (error) { this.log.warn("Media control failed", { action, error: error?.message }); }
   }
 
   _openMediaApp() {
@@ -469,11 +428,10 @@ export class OsQuickSettings extends DesktopComponentBase {
     }
     const pmLabel = root.querySelector("#toggle-power-mode .toggle-label");
     if (pmLabel) {
-      const isSaver = root.querySelector("#toggle-power-mode")?.classList.contains("active");
-      pmLabel.innerHTML = `${this.t("Power Mode")}<br><small>${isSaver ? this.t("Power Saver") : this.t("Balanced")}</small>`;
+      pmLabel.innerHTML = `${this.t("Power Mode")}<br><small>${this.powerModeName(this._powerMode)}</small>`;
     }
     const nlLabel = root.querySelector("#toggle-night-light .toggle-label");
-    if (nlLabel) nlLabel.textContent = this.t("Night Light");
+    if (nlLabel) nlLabel.innerHTML = `${this.t("Night Light")}<br>${nlLabel.querySelector("small")?.outerHTML || ""}`;
     const themeLabel = root.querySelector("#toggle-theme .toggle-label");
     if (themeLabel) {
       themeLabel.textContent = this.t("Dark Style");
@@ -650,6 +608,12 @@ export class OsQuickSettings extends DesktopComponentBase {
   /** Shows or hides "Sign in to this network" on every controls refresh (connectivity changes included). */
   applyNetworkSignIn(controls) {
     this.container?.querySelector?.("#quick-network-sign-in")?.classList.toggle("hidden", !this.needsNetworkSignIn(controls));
+    this.container?.querySelector?.("#quick-no-internet")?.classList.toggle("hidden", !this.hasNoInternet(controls));
+  }
+
+  /** Connected to a network that does not reach the internet, by the one connectivity signal. */
+  hasNoInternet(controls) {
+    return controls?.connectivity?.state === "unavailable" && Boolean(controls.wiredConnected || controls.wifiStatus?.connected);
   }
 
   /** Opens the portal's sign-in page in the Browser; the server takes the address from the signal. */
@@ -660,6 +624,76 @@ export class OsQuickSettings extends DesktopComponentBase {
       this.log.warn("Network sign-in page not opened", { code: error?.code, message: error?.message });
       return null;
     }
+  }
+
+  /** A page of Quick Settings that could not be read: the reason in words, and Try again. */
+  showDetailProblem(detail, kind, message, error, retry) {
+    this.log.warn("A page of Quick Settings could not be read", { kind, error: error?.message });
+    if (detail.dataset.kind !== kind || detail.classList.contains("hidden")) return;
+    const line = detail.querySelector(".quick-detail-loading");
+    if (!line) return;
+    line.setAttribute("role", "alert");
+    line.textContent = this.t(message);
+    line.after(this.button("quick-detail-footer quick-detail-retry", escapeHtml(this.t("Try again")), () => { retry(); }));
+  }
+
+  /** Connect or disconnect one device: its row says what is going on, and how it ended. */
+  async toggleBluetoothDevice(button) {
+    if (button.disabled) return;
+    const status = button.querySelector(".quick-bt-status"), connected = button.dataset.connected === "true";
+    button.disabled = true;
+    status.textContent = this.t(connected ? "Disconnecting…" : "Connecting…");
+    try {
+      const result = await this.rpc(connected ? "SystemRpc.disconnectBluetoothDevice" : "SystemRpc.connectBluetoothDevice", { address: button.dataset.btAddress });
+      if (result === false || result?.success === false) throw new Error(result?.error || "Refused");
+      button.dataset.connected = String(!connected);
+      button.classList.toggle("active", !connected);
+      status.textContent = this.t(connected ? "Connect" : "Connected");
+    } catch (error) {
+      this.log.warn("Bluetooth device action failed", { connected, error: error?.message });
+      status.textContent = this.t(connected ? "Couldn't disconnect" : "Couldn't connect");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async switchPowerMode(button) {
+    const show = (mode) => {
+      button.classList.toggle("active", mode === "power-saver");
+      button.querySelector("small").textContent = this.powerModeName(mode);
+    };
+    const mode = button.classList.contains("active") ? "balanced" : "power-saver", before = this._powerMode;
+    show(mode);
+    const answer = await this.rpc("SystemRpc.setSystemControl", { type: "powerMode", value: mode }).catch(() => null);
+    if (answer?.ok) return;
+    show(answer?.observed?.powerMode || before); // what the computer has
+    this.refreshLiveControls();
+  }
+
+  /** The words for a power mode; the last one is remembered for a change of language. */
+  powerModeName(mode) {
+    this._powerMode = mode;
+    return this.t({ "power-saver": "Power Saver", performance: "Performance" }[mode] || "Balanced");
+  }
+
+  /** Refused: the reason stands under the slider, which goes back to the real level. */
+  async changeBrightness(value, slider) {
+    const problem = this.container?.querySelector("#brightness-problem");
+    try {
+      await this.rpc("SystemRpc.setSystemControl", { type: "brightness", value });
+      if (problem) problem.hidden = true;
+    } catch (error) {
+      if (problem) { problem.textContent = this.t(error?.message || "That didn't work. Try again."); problem.hidden = false; }
+      const controls = await this.rpc("SystemRpc.getSystemControls").catch(() => null);
+      if (Number.isFinite(controls?.brightness)) slider.value = controls.brightness;
+    }
+  }
+
+  /** On by times or the sunset does nothing visible at noon, so the tile says when it starts. */
+  nightLightState({ nightLight, nightLightStarts } = {}) {
+    if (!nightLight) return this.t("Off");
+    if (nightLightStarts === "sunset") return this.t("From sunset");
+    return nightLightStarts ? this.t("From {time}", { time: nightLightStarts }) : this.t("On");
   }
 
   async refreshLiveControls({ audioOnly = false } = {}) {
@@ -722,13 +756,15 @@ export class OsQuickSettings extends DesktopComponentBase {
         const nlBtn = this.container.querySelector("#toggle-night-light");
         if (nlBtn) {
           nlBtn.classList.toggle("active", !!controls.nightLight);
+          const sub = nlBtn.querySelector(".toggle-label small");
+          if (sub) sub.textContent = this.nightLightState(controls);
         }
 
         const pmBtn = this.container.querySelector("#toggle-power-mode");
         if (pmBtn) {
           pmBtn.classList.toggle("active", controls.powerMode === "power-saver");
           const sub = pmBtn.querySelector(".toggle-label small");
-          if (sub) sub.textContent = controls.powerMode === "power-saver" ? this.t("Power Saver") : this.t("Balanced");
+          if (sub) sub.textContent = this.powerModeName(controls.powerMode);
         }
 
         const apBtn = this.container.querySelector("#toggle-airplane");
@@ -841,6 +877,12 @@ export class OsQuickSettings extends DesktopComponentBase {
         <i class="bi bi-chevron-right"></i>
       </button>
 
+      <!-- Connected, but the internet can't be reached -->
+      <div class="os-quick-network-sign-in os-quick-no-internet ${this.hasNoInternet(controls) ? '' : 'hidden'}" id="quick-no-internet" role="status">
+        <i class="bi bi-exclamation-triangle"></i>
+        <span><strong>${this.t('No internet')}</strong><small>${this.t('You are connected to the network, but the internet cannot be reached. This is checked again by itself.')}</small></span>
+      </div>
+
       <!-- Now Playing Media Widget (macOS Control Center / Windows 11 Action Center style) -->
       <div class="os-quick-media-card ${this.mediaPlaybackState?.title && this.mediaPlaybackState?.status !== 'idle' ? '' : 'hidden'}" id="quick-media-widget">
         <div class="quick-media-top-row">
@@ -849,7 +891,7 @@ export class OsQuickSettings extends DesktopComponentBase {
           </div>
           <div class="quick-media-info" role="button" tabindex="0" title="${this.t('Open Media Player')}" aria-label="${this.t('Open Media Player')}">
             <div class="quick-media-title" title="${this.escapeHtml(this.mediaPlaybackState?.title || '')}">${this.escapeHtml(this.mediaPlaybackState?.title || 'No Media Playing')}</div>
-            <div class="quick-media-artist" title="${this.escapeHtml(this.mediaPlaybackState?.artist || '')}">${this.escapeHtml(this.mediaPlaybackState?.artist || 'AppMageOS Media')}</div>
+            <div class="quick-media-artist" title="${this.escapeHtml(this.mediaPlaybackState?.artist || '')}" ${this.mediaPlaybackState?.artist ? "data-i18n-skip" : ""}>${this.escapeHtml(this.mediaPlaybackState?.artist || 'AppMageOS Media')}</div>
           </div>
           <div class="quick-media-controls">
             <button type="button" class="icon-control-btn quick-media-btn-prev" title="${this.t('Previous')}">
@@ -911,6 +953,7 @@ export class OsQuickSettings extends DesktopComponentBase {
           <i class="bi bi-brightness-high-fill"></i>
           <input type="range" class="quick-slider" id="brightness-slider" value="${controls.brightness}" aria-label="${this.t('Brightness')}">
         </div>
+        <p class="quick-slider-problem" id="brightness-problem" role="status" hidden></p>
       </div>
 
       <div class="os-quick-grid">
@@ -921,7 +964,7 @@ export class OsQuickSettings extends DesktopComponentBase {
             <div class="toggle-label">${this.t('Wi-Fi')}<br><small>${this.escapeHtml(this.wifiSubtitle(controls))}</small></div>
           </button>
           <div class="split-divider"></div>
-          <button class="split-arrow"><i class="bi bi-chevron-right"></i></button>
+          <button aria-label="Wi-Fi networks" data-i18n-aria-label="Wi-Fi networks" class="split-arrow"><i class="bi bi-chevron-right"></i></button>
         </div>
 
         <!-- Bluetooth split toggle -->
@@ -931,19 +974,19 @@ export class OsQuickSettings extends DesktopComponentBase {
             <div class="toggle-label">${this.t('Bluetooth')}<br><small>${controls.bluetooth ? this.t('Active') : this.t('Off')}</small></div>
           </button>
           <div class="split-divider"></div>
-          <button class="split-arrow"><i class="bi bi-chevron-right"></i></button>
+          <button aria-label="Bluetooth Settings" data-i18n-aria-label="Bluetooth Settings" class="split-arrow"><i class="bi bi-chevron-right"></i></button>
         </div>
 
         <!-- Power Mode -->
         <button class="grid-toggle-btn ${controls.powerMode === 'power-saver' ? 'active' : ''}" id="toggle-power-mode">
           <div class="toggle-icon"><i class="bi bi-speedometer2"></i></div>
-          <div class="toggle-label">${this.t('Power Mode')}<br><small>${controls.powerMode === 'power-saver' ? this.t('Power Saver') : this.t('Balanced')}</small></div>
+          <div class="toggle-label">${this.t('Power Mode')}<br><small>${this.powerModeName(controls.powerMode)}</small></div>
         </button>
 
         <!-- Night Light -->
         <button class="grid-toggle-btn ${controls.nightLight ? 'active' : ''}" id="toggle-night-light">
           <div class="toggle-icon"><i class="bi bi-brightness-low-fill"></i></div>
-          <div class="toggle-label">${this.t('Night Light')}</div>
+          <div class="toggle-label">${this.t('Night Light')}<br><small>${this.escapeHtml(this.nightLightState(controls))}</small></div>
         </button>
 
         <!-- Dark Style theme switcher -->
@@ -996,15 +1039,15 @@ export class OsQuickSettings extends DesktopComponentBase {
       mediaWidget.querySelector(".quick-media-info")?.addEventListener("click", () => this._openMediaApp());
       mediaWidget.querySelector(".quick-media-btn-play")?.addEventListener("click", (e) => {
         e.stopPropagation();
-        this._sendMediaCommand("cmd:toggle");
+        this._mediaControl("toggle");
       });
       mediaWidget.querySelector(".quick-media-btn-prev")?.addEventListener("click", (e) => {
         e.stopPropagation();
-        this._sendMediaCommand("cmd:prev");
+        this._mediaControl("previous");
       });
       mediaWidget.querySelector(".quick-media-btn-next")?.addEventListener("click", (e) => {
         e.stopPropagation();
-        this._sendMediaCommand("cmd:next");
+        this._mediaControl("next");
       });
 
       const seekSlider = mediaWidget.querySelector(".quick-media-seek-slider");
@@ -1019,7 +1062,7 @@ export class OsQuickSettings extends DesktopComponentBase {
         seekSlider.addEventListener("change", () => {
           this._isUserScrubbingMedia = false;
           const pos = parseFloat(seekSlider.value);
-          this._sendMediaCommand("cmd:seek", { position: pos });
+          this._mediaControl("seek", { seconds: pos - (Number(this.mediaPlaybackState?.position) || 0) });
         });
         seekSlider.addEventListener("mouseup", () => { this._isUserScrubbingMedia = false; });
         seekSlider.addEventListener("touchend", () => { this._isUserScrubbingMedia = false; });
@@ -1177,11 +1220,11 @@ export class OsQuickSettings extends DesktopComponentBase {
 
     const briSlider = root.querySelector("#brightness-slider");
     const setBriThrottled = createThrottle((val) => {
-      this.rpc("SystemRpc.setSystemControl", { type: "brightness", value: val }).catch(() => {});
+      void this.changeBrightness(val, briSlider);
     }, 50);
     briSlider.addEventListener("input", (e) => setBriThrottled(parseInt(e.target.value, 10)));
     briSlider.addEventListener("change", (e) => {
-      this.rpc("SystemRpc.setSystemControl", { type: "brightness", value: parseInt(e.target.value, 10) }).catch(() => {});
+      void this.changeBrightness(parseInt(e.target.value, 10), briSlider);
     });
 
 
@@ -1217,6 +1260,7 @@ export class OsQuickSettings extends DesktopComponentBase {
       const success = await this.rpc("SystemRpc.setSystemControl", { type: "wifi", value: nextState }).catch(() => false);
       if (!success) {
         wifiBtn.classList.toggle("active", !nextState);
+        this.refreshLiveControls();
       }
     });
     this.showWifiView = async (assertCurrent = () => {}) => {
@@ -1233,11 +1277,11 @@ export class OsQuickSettings extends DesktopComponentBase {
         </div>
         <p class="quick-detail-loading">${this.t('Scanning networks…')}</p>
       `;
-      const [networks, wifiStatus] = await Promise.all([
-        this.rpc("SystemRpc.scanWifiNetworks"),
-        this.rpc("SystemRpc.getWifiStatus").catch(() => null)
-      ]);
+      this.bindQuickNavigation(detail.querySelector(".quick-detail-back"), "main");
+      const { status: wifiStatus, networks, unread } = await readWifi({ rpc: (method, params) => this.rpc(method, params) });
       assertCurrent();
+      if (detail.dataset.kind !== "wifi" || detail.classList.contains("hidden")) return;
+      if (unread && !networks.length) return this.showDetailProblem(detail, "wifi", WIFI_UNREAD_WORDS, null, () => this.showWifiView());
       const signalClass = sig => sig >= 65 ? "bi-wifi" : sig >= 35 ? "bi-wifi-2" : sig > 0 ? "bi-wifi-1" : "bi-wifi-off";
       detail.innerHTML = `
         <div class="quick-detail-header">
@@ -1259,7 +1303,7 @@ export class OsQuickSettings extends DesktopComponentBase {
                 ${network.secured ? '<i class="bi bi-lock-fill quick-lock-icon" title="' + this.t('Secured') + '"></i>' : ''}
               </div>
             </button>
-          `).join("") || `<p class="quick-detail-loading">${this.t('No networks found')}</p>`}
+          `).join("") || `<p class="quick-detail-loading" role="status">${this.t('No networks found')}</p>`}
         </div>
         <button class="quick-detail-footer" data-open-settings="wifi">${this.t('All Networks')} <i class="bi bi-chevron-right"></i></button>
       `;
@@ -1303,6 +1347,7 @@ export class OsQuickSettings extends DesktopComponentBase {
       const success = await this.rpc("SystemRpc.setSystemControl", { type: "bluetooth", value: nextState }).catch(() => false);
       if (!success) {
         bluetoothBtn.classList.toggle("active", !nextState);
+        this.refreshLiveControls();
       }
     });
     this.showBluetoothView = async (assertCurrent = () => {}) => {
@@ -1310,8 +1355,25 @@ export class OsQuickSettings extends DesktopComponentBase {
       const showMain = () => this.resetToMainView();
       root.querySelector(".os-sliders-container").classList.add("hidden"); root.querySelector(".os-quick-grid").classList.add("hidden");
       detail.dataset.kind = "bluetooth"; detail.classList.remove("hidden");
-      const devices = await this.rpc("SystemRpc.getBluetoothDevices");
+      detail.innerHTML = `
+        <div class="quick-detail-header">
+          <button class="quick-detail-back" title="${this.t('Back')}"><i class="bi bi-chevron-left"></i></button>
+          <span class="quick-detail-title-text">${this.t('Bluetooth')}</span>
+          <i class="quick-detail-title-icon bi bi-bluetooth"></i>
+        </div>
+        <p class="quick-detail-loading">${this.t('Loading…')}</p>
+      `;
+      this.bindQuickNavigation(detail.querySelector(".quick-detail-back"), "main");
+      let devices;
+      try {
+        devices = await this.rpc("SystemRpc.getBluetoothDevices");
+        if (!Array.isArray(devices)) throw new Error("No list of devices");
+      } catch (error) {
+        assertCurrent();
+        return this.showDetailProblem(detail, "bluetooth", "Couldn't read the Bluetooth devices.", error, () => this.showBluetoothView());
+      }
       assertCurrent();
+      if (detail.dataset.kind !== "bluetooth" || detail.classList.contains("hidden")) return;
       const visible = devices.filter(device => device.paired || device.connected);
       const getBtIcon = name => {
         const n = (name || "").toLowerCase();
@@ -1329,35 +1391,26 @@ export class OsQuickSettings extends DesktopComponentBase {
         </div>
         <div class="quick-detail-list">
           ${visible.map(device => `
-            <button class="quick-detail-row ${device.connected ? 'active' : ''}" data-bt-address="${device.address}" data-connected="${device.connected}">
+            <button class="quick-detail-row ${device.connected ? 'active' : ''}" data-bt-address="${escapeHtml(device.address)}" data-connected="${escapeHtml(device.connected)}">
               <div class="quick-row-left">
                 <i class="bi ${device.connected ? 'bi-check-lg text-primary' : getBtIcon(device.name)}"></i>
-                <span>${this.escapeHtml(device.name)}</span>
+                <span data-i18n-skip>${this.escapeHtml(device.name)}</span>
               </div>
-              <small class="quick-bt-status">${this.t(device.connected ? 'Connected' : 'Connect')}</small>
+              <small class="quick-bt-status" role="status">${this.t(device.connected ? 'Connected' : 'Connect')}</small>
             </button>
           `).join("") || `<p class="quick-detail-loading">${this.t('No paired devices')}</p>`}
         </div>
         <button class="quick-detail-footer" data-open-settings="bluetooth">${this.t('Bluetooth Settings')} <i class="bi bi-chevron-right"></i></button>
       `;
       this.bindQuickNavigation(detail.querySelector(".quick-detail-back"), "main");
-      detail.querySelectorAll("[data-bt-address]").forEach(button => button.addEventListener("click", () => this.rpc(button.dataset.connected === "true" ? "SystemRpc.disconnectBluetoothDevice" : "SystemRpc.connectBluetoothDevice", { address: button.dataset.btAddress })));
+      detail.querySelectorAll("[data-bt-address]").forEach(button => button.addEventListener("click", () => this.toggleBluetoothDevice(button)));
       detail.querySelector("[data-open-settings]")?.addEventListener("click", () => this.openSettingsPanel("bluetooth", closeOverlay));
     };
     this.bindQuickNavigation(bluetoothBtn.querySelector(".split-arrow"), "bluetooth");
     this.bindQuickNavigation(root.querySelector("#quick-audio-outputs"), "audio");
 
     const powerModeBtn = root.querySelector("#toggle-power-mode");
-    powerModeBtn.addEventListener("click", async () => {
-      const isCurrentPowerSaver = powerModeBtn.classList.contains("active");
-      const nextMode = isCurrentPowerSaver ? "balanced" : "power-saver";
-      powerModeBtn.classList.toggle("active", nextMode === "power-saver");
-      powerModeBtn.querySelector("small").textContent = nextMode === "power-saver" ? this.t("Power Saver") : this.t("Balanced");
-      const success = await this.rpc("SystemRpc.setSystemControl", { type: "powerMode", value: nextMode }).catch(() => false);
-      if (!success) {
-        powerModeBtn.classList.toggle("active", isCurrentPowerSaver);
-      }
-    });
+    powerModeBtn.addEventListener("click", () => this.switchPowerMode(powerModeBtn));
 
     const nightLightBtn = root.querySelector("#toggle-night-light");
     nightLightBtn.addEventListener("click", async () => {
@@ -1367,6 +1420,7 @@ export class OsQuickSettings extends DesktopComponentBase {
       if (!success) {
         nightLightBtn.classList.toggle("active", !nextState);
       }
+      this.refreshLiveControls();
     });
 
     const focusTile = root.querySelector("#toggle-focus");
@@ -1553,7 +1607,7 @@ export class OsQuickSettings extends DesktopComponentBase {
           <button class="quick-detail-row ${sink.id === state.defaultSinkId ? 'active' : ''}" data-sink-id="${Number(sink.id)}">
             <div class="quick-row-left">
               <i class="bi ${sink.id === state.defaultSinkId ? 'bi-check-lg text-primary' : icon(sink.name)}"></i>
-              <span>${this.escapeHtml(sink.name || '')}</span>
+              <span data-i18n-skip>${this.escapeHtml(sink.name || '')}</span>
             </div>
           </button>`).join("") || `<p class="quick-detail-loading">${this.t('No Output Devices Found')}</p>`}
       </div>
@@ -1570,9 +1624,22 @@ export class OsQuickSettings extends DesktopComponentBase {
       } catch (error) {
         button.disabled = false;
         this.log.warn("Sound output switch failed", { error: error?.message });
+        this.sayNotInForce(detail, error);
       }
     }));
     detail.querySelector("[data-open-settings]")?.addEventListener("click", () => this.openSettingsPanel("audio", this._quickCloseOverlay));
+  }
+
+  /** A choice in this view that is not, or not everywhere, in force: said in the view itself, in the words Settings uses. */
+  sayNotInForce(view, error) {
+    const list = view?.querySelector?.(".quick-detail-list");
+    if (!list) return;
+    list.parentElement.querySelector(".quick-detail-problem")?.remove();
+    const line = document.createElement("p");
+    line.className = "quick-detail-loading quick-detail-problem";
+    line.setAttribute("role", "alert");
+    line.textContent = error?.code === "SETTINGS_NOT_APPLIED" ? notAppliedText(error.details, (key, params) => this.t(key, params)) : this.t("Could not save that change.");
+    list.after(line);
   }
 
   // ---- Focus modes -------------------------------------------------------------
@@ -1621,9 +1688,9 @@ export class OsQuickSettings extends DesktopComponentBase {
     this.releaseCommandBindings(detail);
     const modes = Array.isArray(this.focusState?.modes) ? this.focusState.modes : [];
     const activeId = this.focusState?.active?.id || "off";
-    const row = (id, icon, name) => `
+    const row = (id, icon, name, own = false) => `
       <button class="quick-detail-row ${id === activeId ? "active" : ""}" data-focus-mode="${this.escapeHtml(id)}" type="button">
-        <i class="bi ${id === activeId ? "bi-check-lg" : this.escapeHtml(icon)}"></i><span>${this.escapeHtml(name)}</span>
+        <i class="bi ${id === activeId ? "bi-check-lg" : this.escapeHtml(icon)}"></i><span ${own ? "data-i18n-skip" : ""}>${this.escapeHtml(name)}</span>
       </button>`;
     detail.innerHTML = `
       <div class="quick-detail-header">
@@ -1633,7 +1700,7 @@ export class OsQuickSettings extends DesktopComponentBase {
       </div>
       <div class="quick-detail-list">
         ${row("off", "bi-bell", this.t("Off"))}
-        ${modes.map((m) => row(m.id, m.icon || "bi-bullseye", m.builtin ? this.t(m.name) : m.name)).join("")}
+        ${modes.map((m) => row(m.id, m.icon || "bi-bullseye", m.builtin ? this.t(m.name) : m.name, !m.builtin)).join("")}
       </div>
       <button class="quick-detail-footer" data-open-settings="notifications" type="button">${this.t("Focus settings")} <i class="bi bi-chevron-right"></i></button>`;
     this.bindQuickNavigation(detail.querySelector(".quick-detail-back"), "main");
@@ -1813,7 +1880,7 @@ export class OsQuickSettings extends DesktopComponentBase {
           ${devicesSectionHtml(this._accountDevices || null, { t: this.t.bind(this), esc: (v) => this.escapeHtml(v), loading: Boolean(this._accountDevicesLoad), error: this._accountDevicesError, lang: document.documentElement.lang || "en" })}
         </div>
       </div>
-      <button class="quick-detail-footer" data-open-settings="portal-connection" type="button">${this.t("Portal Connection")} <i class="bi bi-chevron-right"></i></button>
+      <button class="quick-detail-footer" data-open-settings="appmage-account" type="button">${this.t("AppMage Account")} <i class="bi bi-chevron-right"></i></button>
       <button class="quick-detail-footer" data-manage-devices type="button">${this.t("Manage devices")} <i class="bi bi-chevron-right"></i></button>
     `;
     if (this.applicationContract) this.bindQuickNavigation(detail.querySelector(".quick-detail-back"), "main");
@@ -1917,7 +1984,7 @@ export class OsQuickSettings extends DesktopComponentBase {
         ${availableLanguages.map(lang => `
           <button class="quick-detail-row ${lang.code === currentLang ? 'active' : ''}" data-lang-code="${lang.code}">
             <i class="bi ${lang.code === currentLang ? 'bi-check-lg' : 'bi-translate'}"></i>
-            <span>${lang.name} <small style="opacity:0.7">(${lang.code}) ${lang.dir === 'rtl' ? '— RTL' : ''}</small></span>
+            <span><span data-i18n-skip>${lang.name}</span> <small style="opacity:0.7">(${lang.code}) ${lang.dir === 'rtl' ? '— RTL' : ''}</small></span>
           </button>
         `).join("")}
       </div>
@@ -1936,13 +2003,18 @@ export class OsQuickSettings extends DesktopComponentBase {
         if (this.appClient?.tx?.setLanguage) {
           await this.appClient.tx.setLanguage(langCode);
         }
+        let failed = null;
         try {
           await this.rpc("OSConfigurationRpc.saveSettings", { name: "locale", settings: { language: langCode } });
-        } catch {}
+        } catch (error) {
+          failed = error;
+          this.log.warn("Language not saved", { code: error?.code || "SAVE_FAILED" });
+        }
         window.dispatchEvent(new CustomEvent("desktop-language-changed", { detail: { language: langCode, dir: match.dir || "ltr" } }));
         const langTile = root.querySelector("#quick-language small");
         if (langTile) langTile.textContent = langCode.toUpperCase();
-        this.renderLanguageDetail(root, closeOverlay, backToMain);
+        await this.renderLanguageDetail(root, closeOverlay, backToMain);
+        if (failed) this.sayNotInForce(root.querySelector("#quick-detail"), failed);
       });
     });
     detail.querySelector("[data-open-settings]")?.addEventListener("click", () => this.openSettingsPanel("language", closeOverlay || (() => {})));
@@ -2034,8 +2106,9 @@ export class OsQuickSettings extends DesktopComponentBase {
     color: inherit; text-align: start; cursor: pointer;
     transition: background-color var(--os-motion-duration-fast) var(--os-motion-easing-standard), transform var(--os-motion-duration-fast) var(--os-motion-easing-standard);
   }
-  .os-quick-network-sign-in:hover { background: color-mix(in srgb, var(--bs-warning, #f59e0b) 20%, transparent); }
-  .os-quick-network-sign-in:active { transform: scale(0.99); }
+  .os-quick-no-internet { cursor: default; }
+  .os-quick-network-sign-in:not(.os-quick-no-internet):hover { background: color-mix(in srgb, var(--bs-warning, #f59e0b) 20%, transparent); }
+  .os-quick-network-sign-in:not(.os-quick-no-internet):active { transform: scale(0.99); }
   .os-quick-network-sign-in > i:first-child { color: var(--bs-warning, #f59e0b); font-size: var(--os-text-md, 16px); }
   .os-quick-network-sign-in span { display: flex; flex-direction: column; flex: 1; min-width: 0; }
   .os-quick-network-sign-in small { color: var(--os-text-muted, var(--bs-secondary-color)); font-size: var(--os-text-2xs); }
@@ -2610,6 +2683,7 @@ export class OsQuickSettings extends DesktopComponentBase {
   .quick-network-status.error { color: var(--bs-danger); white-space: normal; }
   .quick-wifi-link { margin: 0 0 6px; padding-inline: 10px; color: var(--os-text-muted, var(--bs-secondary-color)); font-size: var(--os-text-xs); }
   .quick-wifi-link.error { color: var(--bs-danger); }
+  .quick-slider-problem { margin: 0; padding-inline: 10px; color: var(--bs-danger); font-size: var(--os-text-xs); }
   .quick-detail-row.connecting { background: color-mix(in srgb, var(--os-accent, var(--bs-primary)) 8%, transparent); }
 
   .hidden { display: none !important; }

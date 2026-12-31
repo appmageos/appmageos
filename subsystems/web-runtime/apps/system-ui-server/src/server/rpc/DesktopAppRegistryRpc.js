@@ -10,7 +10,7 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     // which leaves out built-in apps, so the answer was a false "no".
     intents: ["is the app installed", "which apps are installed", "do I have the app"],
     description: "Every app on this machine, built-in ones included (Files, Media, Settings, ...) and those installed from the App Center: id, name and whether it is running.",
-    ownerApps: ["org.appmage.OpenWith"],
+    ownerApps: ["org.appmage.OpenWith", "org.appmage.Settings"],
     schema: z.object({}).optional()
   })
   async listApps() {
@@ -81,9 +81,9 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     return service.refresh();
   }
 
-  @rpcMethod({ returns: "own", paths: { filePath: "read", path: "read" }, destinations: { url: "fetch" }, permission: "apps.launch", check: "DesktopWindowRpc.listWindows", intents: ["open the app", "launch", "start the app", "open files", "show me my folder", "open the file"],
+  @rpcMethod({ returns: "own", paths: { filePath: "read", path: "read" }, destinations: { url: "fetch" }, permission: "apps.launch", check: "DesktopWindowRpc.listWindows", intents: ["open the app", "launch", "start the app", "open files", "open my email", "show me my folder", "open the file"],
     description: "Open an app by its id or name (app: \"settings\", \"text editor\"), optionally at something: tab opens one page of it (Settings: {app: \"settings\", tab: \"display\"}; the pages are settings.panels); filePath opens a folder or file (Files, Photos, Office, Draw), url a web page (Browser: a site the user names needs its url, e.g. {app: \"browser\", url: \"https://en.wikipedia.org\"}; without it only the browser opens; not sure of the address: web search first), tab a page (Settings, Calendar), contactId a contact, threadId a conversation (the Assistant). An already open app goes there. Several apps at once: apps: [\"files\", \"text editor\"].",
-    ownerApps: ["org.appmage.OpenWith"],
+    ownerApps: ["org.appmage.OpenWith", "org.appmage.Settings"],
     schema: z.object({
       app: z.string().max(256).optional(),
       apps: z.array(z.string().min(1).max(256)).min(1).max(6).optional(),
@@ -190,10 +190,11 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
   }
 
   @rpcMethod({ returns: "own", paths: { filePath: "read" }, permission: "apps.launch",
+    ownerApps: ["org.appmage.Files"],
     // What "open the file" means after it was read out or previewed (2026-12-07 test laptop run
     // 160108, g.ql2.fu.open: "open it properly" after Quick Look read the file out again).
-    description: "Open a file in its default app, as a double-click does (a text file in the Text Editor, a picture in Photos). Reading it out is files read; a preview over the desktop is Quick Look.",
-    intents: ["open the file in its app", "open the actual file", "open it in the editor", "open this document", "open the file with its default app", "open it fully, not a preview"],
+    description: "Open a file in its default app, as a double-click does (a text file in the Text Editor, a picture in Photos). Reading it out is files read; a preview over the desktop is Quick Look. With NO_APP_FOR_FILE_TYPE nothing opened: the result names the app in App Center that can.",
+    intents: ["open this file", "open the text file", "open the file in its app", "open the actual file", "open it in the editor", "open this document", "open the file with its default app", "open it fully, not a preview"],
     schema: z.object({
       filePath: z.string()
     })
@@ -203,7 +204,7 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     return service.openFile(await handedOn(filePath), { context });
   }
 
-  @rpcMethod({ returns: "own", destinations: { url: "fetch" }, permission: "apps.launch",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], returns: "own", destinations: { url: "fetch" }, permission: "apps.launch",
     description: "Open a URL in the default browser using system standards (D-Bus OpenURI / xdg-mime / DesktopAppRegistry).",
     schema: z.object({
       url: z.string()
@@ -218,17 +219,18 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     description: "Get all registered applications supporting a file's MIME type.",
     ownerApps: ["org.appmage.OpenWith"],
     schema: z.object({
-      filePath: z.string()
+      filePath: z.string(),
+      exceptAppId: z.string().min(1).max(255).optional().describe("Suggest an app as if this one was not there")
     })
   })
-  async getAssociationsForFile({ filePath }) {
+  async getAssociationsForFile({ filePath, exceptAppId }) {
     const service = await this.appServer.getService("DesktopAppRegistryService");
-    return service.getAssociationsForFile(await handedOn(filePath));
+    return service.getAssociationsForFile(await handedOn(filePath), { exceptAppId });
   }
 
   @rpcMethod({ permission: "system-only",
     description: "Set default application for a specific MIME type.",
-    ownerApps: ["org.appmage.OpenWith"],
+    ownerApps: ["org.appmage.OpenWith", "org.appmage.Settings"],
     schema: z.object({
       mimeType: z.string().min(3).max(255).regex(/^[A-Za-z0-9][A-Za-z0-9.+_-]*\/[A-Za-z0-9][A-Za-z0-9.+_-]*$/),
       appId: z.string().min(1).max(255)
@@ -251,8 +253,9 @@ export default class DesktopAppRegistryRpc extends BaseRpc {
     return service.autocompletePath(query);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     description: "Toggle the visibility of a registered application in the launcher.",
+    intents: ["hide an app from the launcher"],
     schema: z.object({
       appId: z.string(),
       visible: z.boolean()

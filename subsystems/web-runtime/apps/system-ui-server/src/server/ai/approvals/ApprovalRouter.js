@@ -28,14 +28,15 @@ import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/in
 
 const KEEP_RESOLVED_MS = 7 * 24 * 3600 * 1000;
 const MAX_RECORDS = 200;
+const TOO_LATE = "Nobody answered in time, so it was refused.";
 const FINAL = new Set(["approved", "denied", "expired", "interrupted"]);
 
 /** Where a request is answered with everything it does in view: its card in the conversation, and the sub-agents' panel once opened up. */
 const SHOWS_EVERYTHING = new Set(["thread", "panel"]);
 
-/** Why a request can't be approved from a channel that shows only its sentence, or null: "files", "unchecked" or "cut". */
+/** Why a request can't be approved from a channel that shows only its sentence, or null: "files", "unchecked", "cut", or "own" for one about the Assistant's own rights. */
 export function notShownWhole(request) {
-  return request?.filesChanged ? "files" : request?.descriptionUnchecked ? "unchecked" : request?.cut ? "cut" : null;
+  return request?.windowOnly ? "own" : request?.filesChanged ? "files" : request?.descriptionUnchecked ? "unchecked" : request?.cut ? "cut" : null;
 }
 
 /** An approval covers what the person saw: a channel nobody listed above counts as one that shows only the sentence. */
@@ -45,7 +46,7 @@ export class ApprovalRouter extends BaseClass {
   /**
    * @param {{ userConfigDir?: string, file?: string, channels?: object[], onExpire?: Function, now?: Function }} options
    */
-  constructor({ userConfigDir, file, channels = [], onExpire = null, now = Date.now } = {}, appServer = null) {
+  constructor({ userConfigDir, file, channels = [], onExpire = null, now = Date.now } = {}, appServer = null) { // time of day: saved, and a request that ends is only refused
     super(appServer);
     // protected-place: the registered "assistant-store" of the settings folder it is given
     this.file = file || path.join(userConfigDir, "ai-agent", "approval-requests.json");
@@ -144,9 +145,10 @@ export class ApprovalRouter extends BaseClass {
       // Approving needs the system password dialog (only the Assistant shows it).
       ...(input.elevation === "agent.run-privileged" ? { elevation: input.elevation } : {}),
       // Root work whose description nobody could check: approved only where its script is shown, the Assistant's window.
-      ...(input.descriptionUnchecked ? { descriptionUnchecked: true } : {}),
+      ...(input.descriptionUnchecked ? { descriptionUnchecked: true } : {}), ...(input.windowOnly ? { windowOnly: true } : {}),
       // Outside the sandbox or as administrator: for this one time; a file changed since the card before this one.
-      ...(input.onceOnly ? { onceOnly: true } : {}), ...(input.filesChanged ? { filesChanged: true } : {}),
+      // `folderYes`: the yes covers the folder that the sentence names, until the task is done.
+      ...(input.onceOnly ? { onceOnly: true } : {}), ...(input.folderYes ? { folderYes: true } : {}), ...(input.filesChanged ? { filesChanged: true } : {}),
       rule: input.rule ? { kind: input.rule.kind, pattern: input.rule.pattern, ...(input.rule.scope ? { scope: input.rule.scope } : {}) } : null,
       source: input.source || null,
       required: input.required !== false,
@@ -187,6 +189,8 @@ export class ApprovalRouter extends BaseClass {
   async _finish(id, status, channel, reason = null) {
     const result = await this._update(id, (request) => {
       if (request.status !== "pending") return { ok: false, code: "ALREADY_ANSWERED", request };
+      // The timer stands still while the computer sleeps, so a yes can come after the time but before the timer.
+      if (status === "approved" && request.expiresAt && request.expiresAt <= this.now()) return { ok: false, code: "TOO_LATE", request };
       if (status === "approved" && needsWindow(request, channel)) return { ok: false, code: "NEEDS_ASSISTANT_WINDOW", request };
       return { ok: true, request: { ...request, status, answeredAt: this.now(), channel, reason } };
     });
@@ -204,12 +208,16 @@ export class ApprovalRouter extends BaseClass {
    * @returns {Promise<{ok:true, request}|{ok:false, code:"ALREADY_ANSWERED"|"NOT_FOUND"|"NEEDS_ASSISTANT_WINDOW", request?}>}
    */
   async answer(id, approved, { channel = "unknown" } = {}) {
-    return this._finish(String(id), approved ? "approved" : "denied", String(channel));
+    const result = await this._finish(String(id), approved ? "approved" : "denied", String(channel));
+    if (result.code !== "TOO_LATE") return result;
+    // Not waited for: it goes on with the turn. Already closed (the timer came first): that one tells it.
+    this.expire(id).catch((error) => this.log.warn("ApprovalRouter: expiry failed", { approvalId: String(id), error: error?.message }));
+    return { ok: false, code: "ALREADY_ANSWERED", request: { ...result.request, status: "expired", channel: "timer", reason: TOO_LATE } };
   }
 
   /** A timed request ran out: it is refused, and the caller resumes the turn with that. */
   async expire(id) {
-    const result = await this._finish(String(id), "expired", "timer", "Nobody answered in time, so it was refused.");
+    const result = await this._finish(String(id), "expired", "timer", TOO_LATE);
     if (result.ok) await this.onExpire?.(result.request);
     return result;
   }
@@ -229,6 +237,19 @@ export class ApprovalRouter extends BaseClass {
       if (this.closedEarly.size > 100) this.closedEarly.delete(this.closedEarly.values().next().value);
     }
     return result;
+  }
+
+  /** The conversation was deleted (or cleared): what its answered requests said goes too. That one was answered, and
+   * how, stays. One that still waits keeps its words: the person needs them to answer. */
+  async forget(threadIds) {
+    const gone = new Set([].concat(threadIds).map(String));
+    await this.withFileLock(this.file, async () => {
+      const requests = await this._read();
+      const theirs = requests.filter((r) => FINAL.has(r.status) && (gone.has(r.threadId) || gone.has(r.rootThreadId)));
+      if (!theirs.length) return;
+      for (const request of theirs) Object.assign(request, { description: "", rule: null, reason: null });
+      await this._write(requests);
+    });
   }
 
   async get(id) {

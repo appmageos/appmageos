@@ -47,6 +47,7 @@ TPM_WAIT_S=20
 # firmware TPM, still a deadline, so a TPM that never answers still ends in the prompt.
 TPM_ATTACH_S=${APPMAGE_TPM_ATTACH_S:-120}
 TPM_DEVICE=${APPMAGE_TPM_DEVICE:-/dev/tpmrm0}
+ACPI_TPM2=${APPMAGE_ACPI_TPM2:-/sys/firmware/acpi/tables/TPM2}
 DEVICE_WAIT_S=10
 POLL_S=0.2
 PCRPHASE_UNIT=systemd-pcrphase-initrd.service
@@ -137,18 +138,20 @@ resolve_var() {
   return 1
 }
 
-# Strings in the language the installer recorded (falls back to English).
+# Strings in the language the installer recorded (falls back to English), one line for each message;
+# a line break inside a message is written as \n.
 LANGUAGE=en
 say() {
-  local id="$1" lang key text english=""
+  local id="$1" lang key text english="" own=""
   if [[ -r "$STRINGS" ]]; then
     while IFS=$'\t' read -r lang key text; do
       [[ "$key" == "$id" ]] || continue
-      [[ "$lang" == "en" ]] && english="$text"
-      if [[ "$lang" == "$LANGUAGE" ]]; then echo "$text"; return; fi
+      [[ "$lang" == "en" ]] && english+="$text"$'\n'
+      [[ "$lang" == "$LANGUAGE" ]] && own+="$text"$'\n'
     done < "$STRINGS"
   fi
-  echo "${english:-$id}"
+  own=${own:-${english:-$id}}
+  echo "${own%$'\n'}"
 }
 
 header_json() {
@@ -167,6 +170,31 @@ has_tpm2_token() { header_json "$1" | grep -q '"type":"systemd-tpm2"'; }
 splash_message() {
   command -v plymouth >/dev/null 2>&1 && plymouth --ping 2>/dev/null && plymouth display-message --text="$1" 2>/dev/null
   true
+}
+
+# Show the messages of these texts in turn until the next call. Plymouth has room for one message only.
+MESSAGE_S=8
+MESSAGES_PID=""
+splash_messages() {
+  local all
+  splash_stop
+  trap splash_stop EXIT   # the loop never outlives this script, however it ends
+  mapfile -t all < <(printf '%s\n' "$@")
+  while :; do
+    for text in "${all[@]}"; do
+      splash_message "${text//\\n/$'\n'}"
+      (( ${#all[@]} > 1 )) || exit 0
+      sleep "$MESSAGE_S"
+    done
+  done >/dev/null 2>&1 </dev/null &
+  MESSAGES_PID=$!
+}
+
+splash_stop() {
+  [[ -n "$MESSAGES_PID" ]] || return 0
+  kill "$MESSAGES_PID" 2>/dev/null
+  wait "$MESSAGES_PID" 2>/dev/null
+  MESSAGES_PID=""
 }
 
 # The slot's signed PCR 11 policy holds for the enter-initrd phase only: PCR 11
@@ -233,18 +261,26 @@ refuse_replaced_var() {
   text=$(say replaced)
   log "this computer was installed with encryption, but its var partition is not encrypted; startup stopped"
   mark var-unlock-refused
+  splash_messages "$text"
   while :; do
-    splash_message "$text"
-    [[ -w /dev/console ]] && printf '\n%s\n' "$text" > /dev/console 2>/dev/null
+    [[ -w /dev/console ]] && printf '\n%b\n' "$text" > /dev/console 2>/dev/null
     sleep 30
   done
 }
 
+# What the prompt says about why it is there: "help", or "slow" when this computer's TPM didn't answer in time.
+HELP=help
 try_tpm2() {
   local device="$1" deadline=$((SECONDS + TPM_WAIT_S)) rc
   has_tpm2_token "$device" || return 1
   until [[ -e "$TPM_DEVICE" ]]; do
-    (( SECONDS >= deadline )) && { log "no TPM device after ${TPM_WAIT_S}s"; return 1; }
+    if (( SECONDS >= deadline )); then
+      log "no TPM device after ${TPM_WAIT_S}s"
+      # The firmware names a TPM, so it is there but the kernel got no answer. Without the table the drive
+      # is in a computer without one.
+      [[ -e "$ACPI_TPM2" ]] && HELP=slow
+      return 1
+    fi
     sleep "$POLL_S"
   done
   ensure_enter_initrd_measured
@@ -256,6 +292,7 @@ try_tpm2() {
   (( rc == 0 )) && return 0
   if (( rc == 124 || rc == 137 )); then
     log "the TPM did not answer within ${TPM_ATTACH_S}s; asking for the recovery key"
+    HELP=slow
     # A killed attach may have left the mapping half set up.
     [[ -b "/dev/mapper/$MAPPER_NAME" ]] && { systemd-cryptsetup detach "$MAPPER_NAME" >/dev/null 2>&1 || true; }
   else
@@ -287,9 +324,9 @@ ask_recovery_key() {
   local device="$1" title help wrong typed key rc
   LANGUAGE=$(prompt_language "$device" || echo en)
   title=$(say title)
-  help=$(say help)
+  help=$(say "$HELP")
   wrong=$(say wrong)
-  splash_message "$help"
+  splash_messages "$help"
   while :; do
     # No --timeout: wait as long as it takes (§5.4 step 4). The splash
     # (systemd-ask-password-plymouth) or the console agent answers.
@@ -300,7 +337,7 @@ ask_recovery_key() {
     fi
     if ! key=$(normalize_key "$typed"); then
       typed=""
-      splash_message "$wrong"
+      splash_messages "$wrong" "$help"
       continue
     fi
     typed=""
@@ -308,12 +345,13 @@ ask_recovery_key() {
     rc=$?
     key=""
     if (( rc == 0 )); then
+      splash_stop
       splash_message ""
       return 0
     fi
     # Exit 2: no keyslot opened with it. Anything else is logged by exit code only.
     (( rc == 2 )) || log "cryptsetup open failed (exit $rc)"
-    splash_message "$wrong"
+    splash_messages "$wrong" "$help"
     sleep 1
   done
 }

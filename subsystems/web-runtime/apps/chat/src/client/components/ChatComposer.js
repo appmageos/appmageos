@@ -1,5 +1,11 @@
 import { escapeHtml } from "@appmage/app-sdk";
 import { Logger } from "@appmage/app-sdk";
+import { droppedFilePaths } from "@appmage/app-sdk/component";
+import { VoiceRecorder } from "../VoiceRecorder.js";
+import { kindLabel, said, tr } from "../words.js";
+
+/** 65000 -> "1:05" */
+const voiceLength = (ms) => { const s = Math.round((ms || 0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
 /**
  * ChatComposer
@@ -7,9 +13,7 @@ import { Logger } from "@appmage/app-sdk";
  * - Persistent DOM textarea (never destroyed across store subscriptions)
  * - Capability-aware auto-growing text area
  * - Focus, selection, and IME composition state preservation
- * - Draft autosaving (~500ms debounce)
- * - Reactive quoted reply banner & attachment chips
- * - Instant optimistic send
+ * - Text, files and quoted reply belong to the conversation on screen (ComposeStates, docs/usage.md S8-S10)
  */
 export class ChatComposer {
   static EMOJIS = [
@@ -23,13 +27,8 @@ export class ChatComposer {
     this.store = store;
     this.callbacks = callbacks;
     this.container = null;
-    this.attachedFiles = [];          // the files of the conversation on screen
-    this._filesByConversation = new Map();
-    this._draftDebounce = null;
-    this._pendingDraft = null;        // { conversationId, text } that the draft timer will store
-    this._typedSinceShown = false;
-    this._currentConversationId = null;
-    this._replyingToMessage = null;
+    this._currentConversationId = null; // the conversation whose text is in the box
+    this.voice = new VoiceRecorder(store, () => { this._renderVoice(); this.callbacks.onVoice?.(); });
   }
 
   mount(parentEl) {
@@ -40,8 +39,9 @@ export class ChatComposer {
   }
 
   destroy() {
-    this._storePendingDraft(); clearTimeout(this._typingTimer);
-    this._draftDebounce = null; this._typingTimer = null;
+    clearTimeout(this._typingTimer); this._typingTimer = null;
+    clearInterval(this._voiceClock); this._voiceClock = null;
+    this.voice.destroy();
     if (this._boundDocumentClick) document.removeEventListener("click", this._boundDocumentClick);
     this._boundDocumentClick = null;
   }
@@ -49,6 +49,9 @@ export class ChatComposer {
   _buildPersistentDom() {
     this.container.innerHTML = `
       <div class="chat-composer-box" id="chat-composer-box">
+        <!-- Why something was not sent or saved -->
+        <div id="chat-composer-notice" class="chat-composer-notice" role="alert" hidden></div>
+
         <!-- Quoted Reply Banner Container -->
         <div id="chat-reply-banner-container"></div>
 
@@ -57,6 +60,9 @@ export class ChatComposer {
 
         <!-- Emoji Picker Panel -->
         <div id="chat-emoji-panel" class="chat-emoji-panel" hidden></div>
+
+        <!-- The voice message being recorded -->
+        <div id="chat-voice-bar" class="chat-voice-bar" hidden></div>
 
         <!-- Main Composer Row -->
         <div class="chat-composer-row">
@@ -68,7 +74,6 @@ export class ChatComposer {
                 <line x1="5" y1="12" x2="19" y2="12"></line>
               </svg>
             </button>
-            <input type="file" id="composer-file-input" style="display:none;" multiple />
           </div>
 
           <!-- Auto-growing Persistent Textarea -->
@@ -86,7 +91,11 @@ export class ChatComposer {
             </svg>
           </button>
 
-          <!-- Voice Note / Send Button -->
+          <button class="composer-icon-btn" id="btn-voice" title="Record a voice message" data-i18n-title="Record a voice message" aria-label="Record a voice message" data-i18n-aria-label="Record a voice message">
+            <i class="bi bi-mic"></i>
+          </button>
+
+          <!-- Send Button -->
           <button class="composer-send-btn" id="btn-send-message" title="Send message" data-i18n-title="Send message">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="22" y1="2" x2="11" y2="13"></line>
@@ -100,10 +109,11 @@ export class ChatComposer {
 
   render(state) {
     if (!this.container) return;
-    const { activeConversationId, replyingToMessage } = state || {};
+    const { activeConversationId } = state || {};
 
     const composerBox = this.container.querySelector("#chat-composer-box");
     if (!activeConversationId) {
+      this._currentConversationId = null;
       if (composerBox) composerBox.style.display = "none";
       return;
     }
@@ -112,59 +122,48 @@ export class ChatComposer {
     // the input.)
     if (composerBox) composerBox.style.display = "block";
 
+    this._currentConversationId = activeConversationId;
+    // Another chat was opened: the recording stops and waits in the chat it was begun in.
+    if (this.voice.status === "recording" && !this._isHere(this.voice.conversationId)) void said(this.voice.finish());
+    const { text, files, replyTo, notice } = this.store.compose.of(activeConversationId);
+    // Typing keeps the two the same, so the box is touched only when another conversation or another window's text comes.
     const input = this.container.querySelector("#chat-composer-input");
-
-    // Only switch text content if active conversation actually changed
-    const draft = this.store.state.drafts?.get(activeConversationId);
-    if (activeConversationId !== this._currentConversationId) {
-      this._storePendingDraft();
-      this._currentConversationId = activeConversationId;
-      this._typedSinceShown = false;
-      this.attachedFiles = this._filesOf(activeConversationId);
-      if (input) {
-        input.value = draft?.text || "";
-        this._autoResizeTextarea(input);
-      }
-    } else if (input && draft?.text && !input.value && !this._typedSinceShown) {
-      // The stored draft arrives after the conversation is shown.
-      input.value = draft.text;
+    if (input && input.value !== text) {
+      input.value = text;
       this._autoResizeTextarea(input);
     }
-
-    // Update Reply Banner reactively without touching textarea
-    if (replyingToMessage !== this._replyingToMessage) {
-      this._replyingToMessage = replyingToMessage;
-      this._updateReplyBanner(replyingToMessage);
-    }
-
-    // Update Attachment Chips reactively
-    this._updateAttachmentChips();
+    const noticeBox = this.container.querySelector("#chat-composer-notice");
+    if (noticeBox) { noticeBox.hidden = !notice; noticeBox.textContent = notice?.text || ""; }
+    const quoteAlone = Boolean(replyTo && files.length);
+    if (replyTo !== this._shownReply || quoteAlone !== this._quoteAlone) { this._quoteAlone = quoteAlone; this._updateReplyBanner(this._shownReply = replyTo); }
+    if (files !== this._shownFiles) this._updateAttachmentChips(this._shownFiles = files);
   }
 
-  /** The files waiting in one conversation. They stay there when another one is opened. */
-  _filesOf(conversationId) {
-    if (!this._filesByConversation.has(conversationId)) this._filesByConversation.set(conversationId, []);
-    return this._filesByConversation.get(conversationId);
+  _isHere(conversationId) { return this.store.compose.resolve(conversationId) === this.store.compose.resolve(this._currentConversationId); }
+
+  async recordVoice() {
+    if (!this._currentConversationId) return { success: false, error: "Open a chat first." };
+    return this.voice.start(this._currentConversationId);
   }
 
-  /** Keeps what was typed for the conversation it was typed in, whichever is open when it is stored. */
-  _keepDraft(conversationId, text) {
-    if (!conversationId) return;
-    const drafts = this.store.state.drafts;
-    drafts?.set(conversationId, { ...drafts.get(conversationId), conversationId, text });
-    this._typedSinceShown = true;
-    clearTimeout(this._draftDebounce);
-    this._pendingDraft = { conversationId, text };
-    this._draftDebounce = setTimeout(() => this._storePendingDraft(), 500);
-  }
-
-  _storePendingDraft() {
-    clearTimeout(this._draftDebounce);
-    const pending = this._pendingDraft;
-    this._draftDebounce = null; this._pendingDraft = null;
-    if (!pending) return;
-    this.store.rpc("ChatRpc.saveDraft", pending)
-      .catch((error) => this.log.warn("A draft was not stored", { error: error?.message }));
+  _renderVoice() {
+    const bar = this.container?.querySelector("#chat-voice-bar"), button = this.container?.querySelector("#btn-voice");
+    if (!bar) return;
+    const { status } = this.voice, idle = status === "idle";
+    clearInterval(this._voiceClock); this._voiceClock = null;
+    bar.hidden = idle;
+    if (button) button.disabled = !idle;
+    if (idle) { bar.innerHTML = ""; return; }
+    const words = { asking: tr("Waiting for the microphone…"), recording: tr("Recording"), saving: tr("Saving…"), unsaved: this.voice.current.problem }[status];
+    bar.innerHTML = `
+      <span class="voice-dot ${escapeHtml(status)}"></span>
+      <span class="voice-words" role="${status === "unsaved" ? "alert" : "status"}">${escapeHtml(words)}</span>
+      <span class="voice-time" id="voice-time">${escapeHtml(voiceLength(this.voice.elapsedMs))}</span>
+      <button class="btn btn-secondary btn-sm" id="btn-voice-discard" ${status === "saving" ? "disabled" : ""}>${escapeHtml(tr("Throw away"))}</button>
+      ${status === "asking" ? "" : `<button class="btn btn-primary btn-sm" id="btn-voice-done" ${status === "saving" ? "disabled" : ""}>${escapeHtml(tr(status === "unsaved" ? "Try again" : "Stop"))}</button>`}`;
+    bar.querySelector("#btn-voice-discard")?.addEventListener("click", () => this.voice.discard());
+    bar.querySelector("#btn-voice-done")?.addEventListener("click", () => void this.voice.finish().then((res) => { if (this.voice.status === "idle") return said(res); return res; }));
+    if (status === "recording") this._voiceClock = setInterval(() => { const time = bar.querySelector("#voice-time"); if (time) time.textContent = voiceLength(this.voice.elapsedMs); }, 500);
   }
 
   _updateReplyBanner(replyingToMessage) {
@@ -181,11 +180,12 @@ export class ChatComposer {
         <div class="reply-banner-left">
           <i class="bi bi-reply-fill"></i>
           <div class="reply-banner-text">
-            <span class="reply-banner-sender">${escapeHtml(replyingToMessage.senderName || 'Contact')}</span>
-            <span class="reply-banner-preview">${escapeHtml(replyingToMessage.parts?.[0]?.textContent || '[Attachment]')}</span>
+            <span class="reply-banner-sender" data-i18n-skip>${escapeHtml(replyingToMessage.isFromSelf ? tr("You") : replyingToMessage.senderName || tr("Contact"))}</span>
+            <span class="reply-banner-preview" data-i18n-skip>${escapeHtml(replyingToMessage.parts?.find((p) => p.textContent)?.textContent || kindLabel(replyingToMessage.parts?.[0]?.kind))}</span>
+            ${this._quoteAlone ? `<span class="reply-banner-hint">${escapeHtml(tr("Only your text answers this message. Files are sent after it, without the quote."))}</span>` : ""}
           </div>
         </div>
-        <button class="reply-banner-close" id="btn-cancel-reply">✕</button>
+        <button class="reply-banner-close" id="btn-cancel-reply" aria-label="${escapeHtml(tr("Cancel"))}">✕</button>
       </div>
     `;
 
@@ -194,22 +194,24 @@ export class ChatComposer {
     });
   }
 
-  _updateAttachmentChips() {
+  _updateAttachmentChips(files) {
     const chipsContainer = this.container.querySelector("#chat-attachment-chips-container");
     if (!chipsContainer) return;
-
-    if (this.attachedFiles.length === 0) {
+    if (!files.length) {
       chipsContainer.innerHTML = "";
       return;
     }
 
+    const conversationId = this._currentConversationId;
     chipsContainer.innerHTML = `
       <div class="chat-attachment-chips">
-        ${this.attachedFiles.map((f, idx) => `
+        ${files.map((f, idx) => `
           <div class="attachment-chip">
-            <i class="bi bi-file-earmark-fill"></i>
-            <span class="chip-name">${escapeHtml(f.name)}</span>
-            <button class="chip-remove" data-idx="${idx}">✕</button>
+            ${f.kind === "voice" ? `<i class="bi bi-mic-fill"></i>
+            <audio class="voice-draft" controls preload="metadata" src="/api/blobs/${encodeURIComponent(f.blobId)}" aria-label="${escapeHtml(tr("Voice message"))}"></audio>
+            <span class="chip-name" data-i18n-skip>${escapeHtml(voiceLength(f.durationMs))}</span>${f.cutOff ? `<span class="chip-note" role="status">${escapeHtml(tr("The recording was cut off here."))}</span>` : ""}` : `<i class="bi bi-file-earmark-fill"></i>
+            <span class="chip-name" data-i18n-skip>${escapeHtml(f.name)}</span>`}
+            <button class="chip-remove" data-idx="${idx}" aria-label="${escapeHtml(tr("Remove"))}">✕</button>
           </div>
         `).join("")}
       </div>
@@ -217,87 +219,84 @@ export class ChatComposer {
 
     chipsContainer.querySelectorAll(".chip-remove").forEach(btn => {
       btn.addEventListener("click", () => {
-        const idx = parseInt(btn.getAttribute("data-idx"), 10);
-        if (!isNaN(idx)) {
-          this.attachedFiles.splice(idx, 1);
-          this._updateAttachmentChips();
-        }
+        const file = files[parseInt(btn.getAttribute("data-idx"), 10)];
+        if (file?.kind === "voice") void this.store.compose.discardVoice(conversationId, file).catch((err) => this.log.warn("A thrown away recording was not deleted", { error: err?.message }));
+        else if (file) this.store.compose.removeFile(conversationId, file);
       });
+    });
+  }
+
+  /** The picker stays open while the person looks elsewhere: the files go to the conversation the button was pressed in. */
+  async _attach() {
+    const conversationId = this._currentConversationId;
+    if (!conversationId || typeof this.callbacks.onPickFiles !== "function") return;
+    const picked = await Promise.resolve(this.callbacks.onPickFiles()).catch(err => { this.log.warn("The file picker failed", { error: err?.message }); return null; });
+    this._addPaths(conversationId, Array.isArray(picked) ? picked : [picked]);
+  }
+
+  _addPaths(conversationId, paths) {
+    const files = paths.filter(Boolean).map(filePath => {
+      const name = filePath.split("/").pop() || "file";
+      return { name, filePath, mimeType: this._guessMimeType(name) };
+    });
+    if (files.length) this.store.compose.addFiles(conversationId, files);
+    return files.length;
+  }
+
+  /** A pasted picture or copied files, for the conversation it was pasted in. Text is pasted by the box itself. */
+  async _paste(event) {
+    const conversationId = this._currentConversationId, data = event.clipboardData;
+    const files = [...(data?.types || [])].some((type) => type === "Files" || type.startsWith("image/"));
+    if (!conversationId || !files || data.getData("text/plain")) return null;
+    event.preventDefault();
+    return said(this.store.rpc("ClipboardRpc.read", {}).then((got) => (
+      { success: got?.ok !== false && this._addPaths(conversationId, got?.paths || [got?.path]) > 0, error: "The picture could not be pasted. Try attaching the file." })));
+  }
+
+  /** Files dropped on this part of the window go to the conversation that was on screen. */
+  acceptDrops(element) {
+    element.addEventListener("dragover", (event) => {
+      if (this._currentConversationId && [...(event.dataTransfer?.types || [])].some((type) => type === "Files" || type === "text/uri-list" || type.startsWith("application/x-appmage-"))) event.preventDefault();
+    });
+    element.addEventListener("drop", (event) => {
+      const conversationId = this._currentConversationId, paths = droppedFilePaths(event.dataTransfer);
+      if (!conversationId || (!paths.length && !event.dataTransfer?.files?.length)) return;
+      event.preventDefault();
+      if (!this._addPaths(conversationId, paths)) void said({ success: false, error: "Drop files from Files or the desktop to attach them." });
     });
   }
 
   _bindEvents() {
     const input = this.container.querySelector("#chat-composer-input");
-    const fileInput = this.container.querySelector("#composer-file-input");
 
     // Auto-grow textarea & debounced draft saving
     input?.addEventListener("input", (e) => {
       this._autoResizeTextarea(input);
-      const text = e.target.value;
+      const conversationId = this._currentConversationId;
+      if (!conversationId) return;
+      this.store.compose.setText(conversationId, e.target.value);
 
       // Dispatch live typing presence to WhatsApp/remote partner
-      if (this.store.sendTypingPresence) {
-        this.store.sendTypingPresence(true);
-        if (this._typingTimer) clearTimeout(this._typingTimer);
-        this._typingTimer = setTimeout(() => {
-          this.store.sendTypingPresence(false);
-        }, 1500);
-      }
-
-      this._keepDraft(this._currentConversationId, text);
+      this.store.sendTypingPresence(conversationId, true);
+      clearTimeout(this._typingTimer);
+      this._typingTimer = setTimeout(() => this.store.sendTypingPresence(conversationId, false), 1500);
     });
+
+    input?.addEventListener("paste", (e) => this._paste(e));
+    this.acceptDrops(this.container);
 
     // Enter to send (Shift+Enter for newline)
     input?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         this._handleSend();
       }
     });
 
     // Attach button click (Native OS File Chooser)
-    this.container.querySelector("#btn-attach")?.addEventListener("click", async () => {
-      if (typeof this.callbacks.onPickFiles === "function") {
-        // Another conversation may be open when the person has chosen.
-        const conversationId = this._currentConversationId;
-        try {
-          const result = await this.callbacks.onPickFiles();
-          if (result) {
-            const paths = Array.isArray(result) ? result : [result];
-            for (const filePath of paths) {
-              if (!filePath) continue;
-              const name = filePath.split("/").pop() || "file";
-              this._filesOf(conversationId).push({
-                name,
-                filePath,
-                mimeType: this._guessMimeType(name)
-              });
-            }
-            this._updateAttachmentChips();
-          }
-        } catch (err) {
-          this.log.warn("onPickFiles failed:", err);
-        }
-      } else {
-        fileInput?.click();
-      }
-    });
+    this.container.querySelector("#btn-attach")?.addEventListener("click", () => this._attach());
 
-    // Web File input fallback
-    fileInput?.addEventListener("change", async (e) => {
-      const files = Array.from(e.target.files || []);
-      const conversationId = this._currentConversationId;
-      for (const file of files) {
-        const dataUrl = await this._readFileAsDataUrl(file);
-        this._filesOf(conversationId).push({
-          name: file.name,
-          size: file.size,
-          mimeType: file.type || this._guessMimeType(file.name),
-          dataUrl
-        });
-      }
-      this._updateAttachmentChips();
-    });
+    this.container.querySelector("#btn-voice")?.addEventListener("click", () => void said(this.recordVoice()));
 
     // Emoji picker
     const panel = this.container.querySelector("#chat-emoji-panel");
@@ -350,15 +349,6 @@ export class ChatComposer {
     el.style.height = `${next}px`;
   }
 
-  _readFileAsDataUrl(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(reader.error || new Error("Unable to read attachment"));
-      reader.readAsDataURL(file);
-    });
-  }
-
   _guessMimeType(filename = "") {
     const ext = filename.split(".").pop()?.toLowerCase();
     switch (ext) {
@@ -381,37 +371,17 @@ export class ChatComposer {
     }
   }
 
-  async _handleSend() {
-    const input = this.container.querySelector("#chat-composer-input");
-    const text = input?.value?.trim() || "";
-
-    if (!text && this.attachedFiles.length === 0) return;
-
-    const mediaList = [];
-    for (const f of this.attachedFiles) {
-      mediaList.push({
-        filename: f.name,
-        filePath: f.filePath || null,
-        dataUrl: f.dataUrl || null,
-        size: f.size || 0,
-        mimeType: f.mimeType || this._guessMimeType(f.name),
-        kind: (f.mimeType || "").startsWith("image/") ? "image" : ((f.mimeType || "").startsWith("video/") ? "video" : ((f.mimeType || "").startsWith("audio/") ? "audio" : "document"))
-      });
-    }
-
-    if (input) {
-      input.value = "";
-      this._autoResizeTextarea(input);
-    }
-    // Sending ends the draft; the service removes the stored one with the message.
+  /** Sends what is in the box to the conversation it was written in: the one on screen, even when another is just being opened. */
+  _handleSend() {
     const conversationId = this._currentConversationId;
-    clearTimeout(this._draftDebounce);
-    this._draftDebounce = null; this._pendingDraft = null; this._typedSinceShown = true;
-    this.store.state.drafts?.delete(conversationId);
-    this._filesByConversation.delete(conversationId);
-    this.attachedFiles = this._filesOf(conversationId);
-    this._updateAttachmentChips();
-
-    await this.store.sendMessage(text, mediaList);
+    if (!conversationId) return null;
+    // Send while recording: it stops, and goes with what is written here. Pressed while it is still being saved, it goes after that.
+    if (this.voice.status !== "idle" && this._isHere(this.voice.conversationId)) {
+      if (!["recording", "saving"].includes(this.voice.status)) return null; // it says itself what it waits for
+      return this.voice.finish().then((res) => (res.success ? this.store.sendComposed(conversationId) : this.voice.status === "idle" ? said(res) : res));
+    }
+    const sending = this.store.sendComposed(conversationId);
+    this.render(this.store.state); // the box is empty before a second press can be made
+    return sending;
   }
 }

@@ -29,7 +29,10 @@ export class AgentRunningStep {
     this.button.textContent = this.host.t("Interrupt now");
     this.button.addEventListener("click", () => {
       this.button.disabled = true;
-      Promise.resolve(this.onInterrupt?.()).catch((error) => this.host.log?.warn?.("Interrupt failed", error))
+      Promise.resolve(this.onInterrupt?.()).catch((error) => {
+          this.host.log?.warn?.("Interrupt failed", { error: error?.message });
+          this.host.notify?.(this.host.t("That didn't work."));
+        })
         .finally(() => { this.button.disabled = false; });
     });
     if (before) parent.insertBefore(this.el, before);

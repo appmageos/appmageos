@@ -2,6 +2,10 @@ import { escapeHtml } from "@appmage/app-sdk";
 import { MachinesCapabilityBar } from "./MachinesCapabilityBar.js";
 import { SurfaceHostController } from "@appmage/app-sdk/surfaces";
 
+/** Its screen is gone in these states. "unknown" isn't one: then only the engine doesn't answer. */
+/** What the page keeps of the whole screen's top edge, to hear the mouse there. */
+const EDGE_PX = 3;
+const DOWN = new Set(["stopped", "stopping", "starting", "creating", "error"]);
 
 /**
  * MachinesConsoleView — Native Embedded SurfaceHost & WebRTC Fallback VM Graphical Console
@@ -54,7 +58,20 @@ export class MachinesConsoleView {
   }
 
   setComponent(component) {
+    const same = Boolean(component) && this.component?.id === component.id;
+    const shown = `${component?.name} ${component?.live?.health}`;
     this.component = component;
+    if (DOWN.has(component?.live?.health)) this._wasDown = true;
+    if (same) {
+      // News about this machine, or another one: the screen stays. It is connected again only once the machine is back.
+      if (shown !== this._shown) this.updateCapabilityBar();
+      this._shown = shown;
+      if (component.live?.health !== "running" || !this._wasDown) return;
+      this._wasDown = false;
+      this.connect();
+      return;
+    }
+    this._shown = shown;
     this.render();
     this.connect();
   }
@@ -96,6 +113,7 @@ export class MachinesConsoleView {
         onReconnect: () => this.connect(),
         onToggleCursorMode: (mode) => this.toggleCursorMode(mode),
         onUngrab: () => this.ungrab(),
+        onShown: () => this.placePicture(),
         onTogglePin: (pinned) => {
           this.host.runCommand("machines.console.hud-pin.set", { id: this.component.id, pinned });
         }
@@ -130,14 +148,17 @@ export class MachinesConsoleView {
     hint.textContent = this.host.t("Captured cursor active (Press Esc to release)");
     viewport.appendChild(hint);
 
-    document.addEventListener("pointerlockchange", () => {
+    // The view draws itself again: only the newest picture listens.
+    if (this._lockHandler) document.removeEventListener("pointerlockchange", this._lockHandler);
+    this._lockHandler = () => {
       this.isPointerLocked = document.pointerLockElement === viewport;
       hint.style.display = this.isPointerLocked ? "block" : "none";
       if (!this.isPointerLocked && this.cursorMode === "captured") {
         this.cursorMode = "local";
         this.updateCapabilityBar();
       }
-    });
+    };
+    document.addEventListener("pointerlockchange", this._lockHandler);
 
     // WebRTC input handlers fallback
     viewport.addEventListener("mousemove", (e) => this.handleMouseMove(e));
@@ -147,6 +168,22 @@ export class MachinesConsoleView {
     viewport.addEventListener("keyup", (e) => this.handleKeyUp(e));
 
     this.container.appendChild(viewport);
+    this.viewportEl = viewport;
+    this.placePicture();
+  }
+
+  /**
+   * On the whole screen the native picture lies over the page, so whatever the page draws under it can't be seen or
+   * clicked. A thin line at the top stays the page's own: the mouse there brings the bar, and the picture moves down
+   * below it (moves, so the guest's screen keeps its size). A pinned bar has its own room.
+   */
+  placePicture() {
+    if (!this.viewportEl) return;
+    const full = Boolean(document.fullscreenElement), bar = this.capabilityBar?.shownHeight() || 0;
+    const room = !full ? 0 : this.isPinned && bar ? bar : EDGE_PX;
+    this.viewportEl.style.marginTop = room ? `${room}px` : "";
+    this.viewportEl.style.top = full && bar > room ? `${bar - room}px` : "";
+    this.surfaceHostController?.scheduleGeometrySync();
   }
 
   async connect() {
@@ -260,11 +297,11 @@ export class MachinesConsoleView {
         this.pollServerCandidates();
         this.updateCapabilityBar(this.host.t("Connected (WebRTC Stream · Local Cursor)"));
       } else {
-        this.updateCapabilityBar(this.host.t("Console bridge offline"));
+        this.updateCapabilityBar(this.host.t("The screen could not be connected. Close this tab and open Display again."));
       }
     } catch (err) {
       this.log.error(`WebRTC console connection failed: ${err.message}`);
-      this.updateCapabilityBar(this.host.t("Console Bridge Initializing..."));
+      this.updateCapabilityBar(this.host.t("The screen could not be connected. Close this tab and open Display again."));
     }
   }
 
@@ -333,16 +370,14 @@ export class MachinesConsoleView {
       await this.host.runCommand("machines.console.key.send", { id: this.component.id, combo });
       return;
     }
-    if (combo === "ctrl-alt-del") {
-      this.sendInputEvent({ type: "key", keyval: 0xffe3, down: true });
-      this.sendInputEvent({ type: "key", keyval: 0xffe9, down: true });
-      this.sendInputEvent({ type: "key", keyval: 0xffff, down: true });
-      setTimeout(() => {
-        this.sendInputEvent({ type: "key", keyval: 0xffff, down: false });
-        this.sendInputEvent({ type: "key", keyval: 0xffe9, down: false });
-        this.sendInputEvent({ type: "key", keyval: 0xffe3, down: false });
-      }, 100);
+    const last = { "ctrl-alt-del": 0xffff, "ctrl-alt-backspace": 0xff08 }[combo];
+    if (!last || this.dataChannel?.readyState !== "open") {
+      await this.host.alertDialog(this.host.t("The display isn't connected, so the keys were not sent."), { title: this.host.t("Machines") });
+      return;
     }
+    const keys = [0xffe3, 0xffe9, last];
+    for (const keyval of keys) this.sendInputEvent({ type: "key", keyval, down: true });
+    setTimeout(() => { for (const keyval of [...keys].reverse()) this.sendInputEvent({ type: "key", keyval, down: false }); }, 100);
   }
 
   toggleFullscreen() {
@@ -363,7 +398,9 @@ export class MachinesConsoleView {
       if (shot) {
         await this.host.alertDialog(`${this.host.t("Screenshot saved")}: ${shot.name} (${shot.width}x${shot.height})`, { title: this.host.t("Machines") }).catch(() => {});
       }
+      return;
     }
+    await this.host.alertDialog(this.host.t("A screenshot isn't possible with this kind of display. Take one of the whole screen instead."), { title: this.host.t("Machines") });
   }
 
   sendInputEvent(payload) {
@@ -457,6 +494,7 @@ export class MachinesConsoleView {
 
   destroy() {
     document.removeEventListener("fullscreenchange", this._fsHandler);
+    if (this._lockHandler) document.removeEventListener("pointerlockchange", this._lockHandler);
     this.disconnect();
     this.capabilityBar?.destroy();
     this.container?.remove();

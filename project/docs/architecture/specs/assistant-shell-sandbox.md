@@ -6,10 +6,10 @@ description: How the Assistant's shell is confined -- user-manager service, bwra
 guide: architecture
 version: 0.1.0
 created: 2026-12-03T05:56:44.524Z
-updated: 2026-12-03T05:56:44.524Z
+updated: 2026-12-24T00:00:00.000Z
 tags: [assistant, sandbox, security, permissions]
 links: []
-last_updated: 2026-12-23
+last_updated: 2026-12-24
 maturity: preview
 ---
 # Assistant shell sandbox
@@ -101,8 +101,11 @@ and the proxy variables. No tokens, no bus addresses, no `XDG_RUNTIME_DIR`.
 - **Landlock:** read, execute and list everywhere; write, create and remove only in
   `/tmp`, `/var/tmp`, `/dev` and the writable roots. It is a second layer, so a
   mistake in the mount set-up doesn't silently widen write access.
-- **Seccomp** (`seccomp.js`, raw BPF): x86_64 only, and x32 calls are refused. It
-  returns EPERM for:
+- **Seccomp** (`seccomp.js`, raw BPF): a deny list for the machine's own system calls,
+  with one table for x86_64 and one for aarch64. Only a call from another processor's
+  table ends the program, and the Assistant is told why (`SandboxBlock.js`). On a
+  processor architecture without a table the sandbox doesn't start. The listed calls are
+  refused with EPERM, as are x32 calls:
   - keyctl, add_key and request_key (the kernel keyring isn't mount-namespaced);
   - ioctl TIOCSTI and TIOCLINUX;
   - unshare and setns;

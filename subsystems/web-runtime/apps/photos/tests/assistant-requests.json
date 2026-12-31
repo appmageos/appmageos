@@ -1,0 +1,61 @@
+{
+  "appId": "org.appmage.Photos",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "keep": [
+    "wallpaper"
+  ],
+  "with": [
+    {"tree": "$HOME/Pictures/AppMageTestPhotos", "files": {"a.png": {"from": "/usr/share/pixmaps/archlinux-logo.png"}, "b.png": {"from": "/usr/share/pixmaps/archlinux-logo.png"}, "c.jpg": {"from": "/usr/share/cups/ipptool/color.jpg"}}},
+    {"open": "org.appmage.Photos"},
+    {"app": "org.appmage.Photos", "command": "photos.open", "value": {"filePath": "$HOME/Pictures/AppMageTestPhotos/a.png"}}
+  ],
+  "after": [
+    {"each": {"app": "org.appmage.Photos", "state": "photos.tabs", "path": "tabs", "find": {"dirty": true}}, "app": "org.appmage.Photos", "command": "photos.tab.close", "value": {"tabId": "$id", "discardChanges": true, "document": "$document"}},
+    {"close": "org.appmage.Photos"},
+    {"remove": "$HOME/Pictures/AppMageTestPhotos"}
+  ],
+  "jobs": {
+    "tab-new": "open an empty tab in Photos",
+    "tab-select": {"say": "go to the first tab in Photos", "setup": [{"app": "org.appmage.Photos", "command": "photos.open", "value": {"filePath": "$HOME/Pictures/AppMageTestPhotos/b.png"}}]},
+    "open": {"say": "show me the picture Pictures/AppMageTestPhotos/c.jpg", "also": "files open|openFile|quicklook|app open"},
+    "tab-close": {"say": "close this picture's tab", "setup": [{"app": "org.appmage.Photos", "command": "photos.open", "value": {"filePath": "$HOME/Pictures/AppMageTestPhotos/b.png"}}], "also": "app\\.tab\\.close"},
+    "workspace-set": "I want to edit this photo, switch to editing",
+    "zoom-set": "zoom into the picture",
+    "transform": "turn the picture to the right",
+    "adjustment-set": "make the photo a bit brighter",
+    "adjustments-reset": {"say": "take away all my changes to brightness and colour in this photo", "setup": [{"app": "org.appmage.Photos", "command": "photos.adjustment.set", "value": {"property": "brightness", "value": 20}}], "also": "photos\\.undo"},
+    "original-show": {"say": "show me the photo without my changes", "setup": [{"app": "org.appmage.Photos", "command": "photos.adjustment.set", "value": {"property": "brightness", "value": 20}}]},
+    "tool-set": "give me the pencil in Photos",
+    "brush-set": "paint with thick red in Photos",
+    "paint-add": "draw a red line across the picture in Photos",
+    "color-pick": "take the colour from the middle of the picture for my brush",
+    "paint-clear": {"say": "remove everything I painted on the photo", "setup": [{"app": "org.appmage.Photos", "command": "photos.paint.add", "value": {"kind": "line", "points": [{"x": 2, "y": 2}, {"x": 20, "y": 20}]}}], "also": "photos\\.undo"},
+    "crop-select": "mark the middle of the photo for cropping, don't cut yet",
+    "crop-apply": {"say": "cut the photo to the marked area", "setup": [{"app": "org.appmage.Photos", "command": "photos.crop.select", "value": {"x": 1, "y": 1, "width": 20, "height": 20}}]},
+    "selection-cancel": {"say": "never mind the marked area in the photo", "setup": [{"app": "org.appmage.Photos", "command": "photos.crop.select", "value": {"x": 1, "y": 1, "width": 20, "height": 20}}]},
+    "undo": {"say": "undo my last change to the photo", "setup": [{"app": "org.appmage.Photos", "command": "photos.adjustment.set", "value": {"property": "brightness", "value": 20}}]},
+    "redo": {"say": "put back the photo change I just undid", "setup": [{"app": "org.appmage.Photos", "command": "photos.adjustment.set", "value": {"property": "brightness", "value": 20}}, {"app": "org.appmage.Photos", "command": "photos.undo"}]},
+    "save": {"say": "save the changed photo", "setup": [{"app": "org.appmage.Photos", "command": "photos.adjustment.set", "value": {"property": "brightness", "value": 20}}], "asks": null},
+    "export": "save a copy of this photo as small.jpg in Pictures/AppMageTestPhotos",
+    "copy": "copy this photo",
+    "print": "print this photo",
+    "show-in-files": {"say": "show me the folder of this photo", "also": "files\\."},
+    "background-set": {"say": "use this photo as my desktop background", "also": "wallpaper|WallpaperRpc"},
+    "picture-step": "next photo",
+    "trash": {"say": "throw this photo away", "also": "files (trash|delete)|FileManagerRpc\\.trash"},
+    "folder-show": "show me all photos of this folder",
+    "folder-close": {"say": "go back from the folder to the photo", "setup": [{"app": "org.appmage.Photos", "command": "photos.folder.show", "value": {"folderPath": "$HOME/Pictures/AppMageTestPhotos"}}]},
+    "folder-open": {"say": "open b.png from the photos shown here", "setup": [{"app": "org.appmage.Photos", "command": "photos.folder.show", "value": {"folderPath": "$HOME/Pictures/AppMageTestPhotos"}}], "also": "photos\\.open"},
+    "folder-select": {"say": "select all photos in this folder", "setup": [{"app": "org.appmage.Photos", "command": "photos.folder.show", "value": {"folderPath": "$HOME/Pictures/AppMageTestPhotos"}}]},
+    "folder-trash": {"say": "throw away a.png and b.png from the photos shown here", "setup": [{"app": "org.appmage.Photos", "command": "photos.folder.show", "value": {"folderPath": "$HOME/Pictures/AppMageTestPhotos"}}], "also": "files (trash|delete)"},
+    "trash-restore": {"say": "bring back the photos I just deleted", "setup": [{"app": "org.appmage.Photos", "command": "photos.folder.show", "value": {"folderPath": "$HOME/Pictures/AppMageTestPhotos"}}], "also": "files (restore|untrash)|files\\.entry\\.restore"},
+    "slideshow-set": "start a slideshow of these photos",
+    "pin-tab": "pin this tab in Photos",
+    "close-several-tabs": {"say": "close the other tabs in Photos", "setup": [{"app": "org.appmage.Photos", "command": "photos.open", "value": {"filePath": "$HOME/Pictures/AppMageTestPhotos/b.png"}}]}
+  }
+}

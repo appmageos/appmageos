@@ -5,6 +5,7 @@ export class OfficeRibbonBarBase extends DesktopComponentBase {
     .orb-root {
       display: flex;
       flex-direction: column;
+      container-type: inline-size;
       background: var(--os-surface-2, var(--bs-secondary-bg, #181824));
       user-select: none;
       border-bottom: 1px solid var(--os-border-color, var(--bs-border-color, rgba(128,128,128,0.2)));
@@ -46,18 +47,18 @@ export class OfficeRibbonBarBase extends DesktopComponentBase {
     .orb-content-row {
       display: flex;
       align-items: center;
-      gap: 8px;
+      flex-wrap: wrap;   /* a narrow window gets a second line of buttons; nothing hides behind a sideways scrollbar */
+      gap: 6px 8px;
       padding: 6px 12px;
       min-height: 48px;
-      overflow-x: auto;
-      scrollbar-width: thin;
     }
     .orb-group {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 3px;
       padding-inline-end: 8px;
-      border-right: 1px solid var(--os-border-color, rgba(128, 128, 128, 0.2));
+      border-inline-end: 1px solid var(--os-border-color, rgba(128, 128, 128, 0.2));
       position: relative;
     }
     .orb-btn {
@@ -108,6 +109,15 @@ export class OfficeRibbonBarBase extends DesktopComponentBase {
       background: var(--os-border-color, rgba(128, 128, 128, 0.2));
       margin: 0 2px;
       flex-shrink: 0;
+    }
+    @container (max-width: 760px) {
+      .orb-tabs-row, .orb-content-row { padding-inline: 6px; }
+      .orb-tab-btn { padding-inline: 9px; }
+      .orb-group { padding-inline-end: 4px; }
+      .orb-group:last-child { border-inline-end: 0; }
+      .orb-select { max-inline-size: 116px; }
+      .orb-btn { padding-inline: 6px; }
+      .orb-btn.has-icon span { display: none; }   /* its title still says what it does */
     }
   `;
 
@@ -164,13 +174,14 @@ export class OfficeRibbonBarBase extends DesktopComponentBase {
 
   addButton(group, icon, label, title, action, active = false, disabled = false) {
     const btn = this.el("button", `orb-btn ${active ? "active" : ""}`);
-    if (title) btn.title = this.t(title);
+    if (title) { btn.title = this.t(title); btn.setAttribute("aria-label", btn.title); }
     if (disabled) btn.disabled = true;
 
     if (icon) {
       const iconClass = icon.startsWith("bi-") ? icon : `bi-${icon}`;
       const i = this.el("i", `bi ${iconClass}`);
       btn.appendChild(i);
+      if (title) btn.classList.add("has-icon");
     }
     if (label) {
       const span = this.el("span", "", this.t(label));

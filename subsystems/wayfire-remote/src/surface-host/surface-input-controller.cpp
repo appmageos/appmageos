@@ -29,23 +29,11 @@ void surface_input_controller_t::init()
             return;
         }
 
-        auto cursor = wf::get_core().get_cursor_position();
-        auto target_slot = surface_host_manager_t::instance().find_slot_at_point(cursor);
-        if (target_slot)
+        // What lies under the pointer decides, not the slot's rectangle: a menu, the launcher or another window can lie
+        // over it, and taking the keyboard away from them closes them before the click counts.
+        if (auto slot = surface_host_manager_t::instance().find_slot_by_bound_view(wf::get_core().get_cursor_focus_view()))
         {
-            focus_slot(target_slot);
-        }
-        else
-        {
-            auto view = wf::get_core().get_cursor_focus_view();
-            if (view)
-            {
-                auto slot_by_view = surface_host_manager_t::instance().find_slot_by_bound_view(view);
-                if (slot_by_view)
-                {
-                    focus_slot(slot_by_view);
-                }
-            }
+            focus_slot(slot);
         }
     };
     wf::get_core().connect(&on_button_event);
@@ -58,23 +46,23 @@ void surface_input_controller_t::fini()
 
 bool surface_input_controller_t::focus_slot(std::shared_ptr<surface_slot_t> slot)
 {
-    if (!slot || !slot->bound_view)
+    if (!slot || !slot->bound_view())
     {
         return false;
     }
 
-    if (auto toplevel = wf::toplevel_cast(slot->bound_view))
+    if (auto toplevel = wf::toplevel_cast(slot->bound_view()))
     {
         toplevel->set_activated(true);
     }
 
-    wf::get_core().seat->focus_view(slot->bound_view);
-    if (slot->bound_view->get_root_node())
+    wf::get_core().seat->focus_view(slot->bound_view());
+    if (slot->bound_view()->get_root_node())
     {
-        wf::get_core().seat->set_active_node(slot->bound_view->get_root_node(), wf::keyboard_focus_reason::USER);
+        wf::get_core().seat->set_active_node(slot->bound_view()->get_root_node(), wf::keyboard_focus_reason::USER);
     }
 
-    if (auto surface = slot->bound_view->get_keyboard_focus_surface())
+    if (auto surface = slot->bound_view()->get_keyboard_focus_surface())
     {
         auto seat = wf::get_core().seat.get();
         auto pressed_keys = seat->get_pressed_keys();
@@ -94,20 +82,20 @@ bool surface_input_controller_t::unfocus_slot(std::shared_ptr<surface_slot_t> sl
         return false;
     }
 
-    if (slot->bound_view)
+    if (slot->bound_view())
     {
-        if (auto toplevel = wf::toplevel_cast(slot->bound_view))
+        if (auto toplevel = wf::toplevel_cast(slot->bound_view()))
         {
             toplevel->set_activated(false);
         }
     }
 
-    if (slot->focused && slot->host_view)
+    if (slot->focused && slot->host_view())
     {
-        wf::get_core().seat->focus_view(slot->host_view);
-        if (slot->host_view->get_root_node())
+        wf::get_core().seat->focus_view(slot->host_view());
+        if (slot->host_view()->get_root_node())
         {
-            wf::get_core().seat->set_active_node(slot->host_view->get_root_node(), wf::keyboard_focus_reason::USER);
+            wf::get_core().seat->set_active_node(slot->host_view()->get_root_node(), wf::keyboard_focus_reason::USER);
         }
     }
 

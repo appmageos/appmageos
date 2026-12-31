@@ -1,0 +1,24 @@
+[Unit]
+Description=Look again for a security chip that answered too slowly
+# disk-encryption-and-home-storage.md §5.4. tpm2.target, which waits up to 5 s for the device anyway, comes
+# after this unit, so nothing measures with a chip that hasn't proven yet that it answers. Without the
+# firmware's TPM table, or with a working chip, it doesn't run at all. It is Before= the two other targets
+# because the initrd would else count as finished while it runs.
+DefaultDependencies=no
+Before=tpm2.target sysinit.target initrd-root-fs.target
+ConditionPathExists=/sys/firmware/acpi/tables/TPM2
+ConditionPathExists=!/dev/tpmrm0
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/lib/appmage/appmage-initrd-tpm-probe
+# Also after the time limit: a chip that hasn't proven itself doesn't stay, or a measurement with it restarts the computer.
+ExecStopPost=/usr/lib/appmage/appmage-initrd-tpm-probe --release
+TimeoutStartSec=20
+TimeoutStopSec=3
+# Else a later start of sysinit.target runs it again, when the drive is already decided.
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

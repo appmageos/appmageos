@@ -251,7 +251,7 @@ export class AppUiController {
     const ran = await this.appmage.commands.run(step.id, step.value ?? {});
     const verified = ran && typeof ran === "object" && "verified" in ran;
     return { result: verified ? ran.result ?? null : ran ?? null, before, after: this.state(),
-      verification: verified && ran.verified ? { supported: true, passed: true, evidence: ran.result ?? null } : { supported: false } };
+      verification: verified && ran.verified ? { supported: true, passed: true, ...(ran.pending === true ? { pending: true } : {}), evidence: ran.result ?? null } : { supported: false } };
   }
 
   async execute(payload) {

@@ -1299,13 +1299,13 @@
      "settings": "desktop-behavior",
      "patch": {
       "snapToGrid": false,
-      "openInTabs": true
+      "rememberSize": true
      }
     }
    ],
    "before": [
     "turn on snap to grid",
-    "stop opening apps as tabs"
+    "stop remembering the size of my windows"
    ],
    "say": "undo both of those changes",
    "expect": "done",
@@ -1316,7 +1316,7 @@
     },
     "expect": {
      "snapToGrid": false,
-     "openInTabs": true
+     "rememberSize": true
     }
    }
   },

@@ -12,9 +12,9 @@
 // channel. Until then the Assistant says exactly that and offers what works.
 
 export const DEVICE_CAPABILITIES = Object.freeze([
-  { id: "device.status", what: "online or not and when it was last seen; battery once the MageLink app reports it", now: true },
+  { id: "device.status", what: "online or not and when it was last seen; battery once the AppMage Link app reports it", now: true },
   { id: "device.notifications.post", what: "show a message on the phone or browser", now: true, command: "send" },
-  { id: "device.ask", what: "ask the person a question on the phone; they answer in MageLink and the answer comes back to this conversation", now: true, command: "ask" },
+  { id: "device.ask", what: "ask the person a question on the phone; they answer in AppMage Link and the answer comes back to this conversation", now: true, command: "ask" },
   { id: "device.clipboard.read", what: "read the phone's clipboard", now: false },
   { id: "device.clipboard.write", what: "put text on the phone's clipboard", now: false },
   { id: "device.share.send", what: "send a file or link to the phone as a share", now: false },
@@ -66,8 +66,8 @@ export function deviceStatus(account, sent = [], { now = Date.now() } = {}) {
   const reachable = devices.length > 0 && joined;
   let summary;
   if (account?.ok === false) summary = `Could not read the devices on the AppMage Account: ${account.error || "unknown error"}.`;
-  else if (!signedIn) summary = "This computer is not signed in to an AppMage Account, so no phone is connected. Sign in (account sign-in), then sign in to the MageLink app on the phone.";
-  else if (!devices.length) summary = "No phone or browser is connected to this AppMage Account yet. Sign in to the MageLink app on the phone with the same account to connect it.";
+  else if (!signedIn) summary = "This computer is not signed in to an AppMage Account, so no phone is connected. Sign in (account sign-in), then sign in to the AppMage Link app on the phone.";
+  else if (!devices.length) summary = "No phone or browser is connected to this AppMage Account yet. Sign in to the AppMage Link app on the phone with the same account to connect it.";
   else {
     summary = devices.map((d) => {
       const seen = d.online ? "online now" : d.lastSeen ? `offline, last seen ${ago(d.lastSeen, now)}` : "offline, never seen online here";
@@ -104,7 +104,7 @@ export async function sendToDevices({ router, channel, account }, { text, title 
   const sent = outcome === "sent";
   const offline = status.devices.filter((d) => !d.online).map((d) => d.name);
   const note = sent
-    ? `${ask ? "Asked" : "Sent"} on ${status.devices.map((d) => d.name).join(", ")}${record.devices != null ? ` (${record.devices} woken)` : ""}.${offline.length === status.devices.length ? " The device is offline now, so it shows when it next connects." : ""}${ask ? " Their answer comes back to this conversation when they reply in MageLink." : ""}`
+    ? `${ask ? "Asked" : "Sent"} on ${status.devices.map((d) => d.name).join(", ")}${record.devices != null ? ` (${record.devices} woken)` : ""}.${offline.length === status.devices.length ? " The device is offline now, so it shows when it next connects." : ""}${ask ? " Their answer comes back to this conversation when they reply in AppMage Link." : ""}`
     : `Not delivered: ${OUTCOME_WORDS[outcome] || outcome}.`;
   return { ok: sent, verified: sent, ...(sent ? {} : { code: "NOT_DELIVERED", error: note }), id: itemId, kind, outcome, devices: record?.devices ?? null, note, status: status.summary };
 }

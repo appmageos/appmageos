@@ -6,19 +6,21 @@
   update-metadata.py refresh   <channel.json>         the same pointer with a new issue time and expiry
   update-metadata.py remaining <channel.json>         how long it is valid; fails from 30 days before the end
   update-metadata.py extension <payload.json>         adds the binding fields to a built extension's description
+  update-metadata.py container <out> <version> <release-sequence> <metadata file> <rootfs file>   the description of a container image
   update-metadata.py image     <out> <profile>        /usr/lib/appmage/release.json of an image being built
   update-metadata.py sequence                         the release sequence in mkosi.release-sequence
 
 The one place that writes these fields; scripts/test/update-metadata.test.sh compares them with what
 the client requires. The caller signs the file (scripts/sign-update-manifest.sh).
 
-A pointer is valid for APPMAGE_CHANNEL_VALID_DAYS (90), an extension for APPMAGE_EXTENSION_VALID_DAYS (400).
+A pointer is valid for APPMAGE_CHANNEL_VALID_DAYS (90), an extension and a container image for APPMAGE_EXTENSION_VALID_DAYS (400).
 """
 import datetime
 import hashlib
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import time
 
@@ -51,6 +53,26 @@ def sequence():
         sys.exit(f"mkosi.release-sequence must read \"{version} <number>\", with a number higher than the "
                  "last published release's (release-engineering.md, \"What the client checks\")")
     return int(number)
+
+
+def new_sequence():
+    """A release image needs a number above that of every other version, candidates too: a computer that runs one of them
+    would otherwise call itself up to date. The numbers given so far are the history of mkosi.release-sequence."""
+    number, name = sequence(), "mkosi.release-sequence"
+    version = (ROOT / "mkosi.version").read_text().strip()
+    git = lambda *args: subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True).stdout
+    try:
+        if git("rev-parse", "--is-shallow-repository").strip() != "false":
+            sys.exit(f"The history of {name} is cut off here, so its number can't be checked: git fetch --unshallow")
+        lines = [git("show", f"{commit}:{name}") for commit in git("log", "--format=%H", "--diff-filter=AM", "--", name).split()]
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"The earlier numbers of {name} can't be read from git: {getattr(error, 'stderr', '') or error}")
+    given = [(int(n), v) for v, _, n in (line.strip().partition(" ") for line in lines) if n.isdigit() and v != version]
+    highest = max(given, default=(0, ""))
+    if number <= highest[0]:
+        sys.exit(f"{name}: {version} has number {number}, but {highest[1]} already had {highest[0]}. "
+                 f"Computers with {highest[1]} would never get this release: give it {highest[0] + 1} or more")
+    return number
 
 
 def write(path, record):
@@ -95,10 +117,23 @@ def main(command, *args):
         # Every build of an extension is newer than the last: the sequence is its publishing time.
         write(args[0], {**read(args[0]), **binding("extension"), "releaseSequence": int(time.time()),
                         "expiresAt": moment(days("APPMAGE_EXTENSION_VALID_DAYS", 400))})
+    elif command == "container":
+        out, version, number, *files = args
+        whole, artifacts = hashlib.sha256(), {}
+        for name, file in zip(("metadata", "rootfs"), map(pathlib.Path, files), strict=True):
+            own = hashlib.sha256()
+            with file.open("rb") as source:
+                while chunk := source.read(1024 * 1024):
+                    own.update(chunk)
+                    whole.update(chunk)  # Incus names an image by the SHA-256 over both files, one after the other
+            artifacts[name] = {"file": file.name, "sha256": own.hexdigest(), "size": file.stat().st_size}
+        write(out, {"schemaVersion": 1, **binding("container-image"), "releaseSequence": int(number), "version": version,
+                    "expiresAt": moment(days("APPMAGE_EXTENSION_VALID_DAYS", 400)), "fingerprint": whole.hexdigest(),
+                    "artifacts": artifacts})
     elif command == "image":
         write(args[0], {"schemaVersion": 1, "product": "AppMageOS", "profile": args[1], "channel": "stable",
                         "version": (ROOT / "mkosi.version").read_text().strip(),
-                        "releaseSequence": sequence(), "builtAt": moment()})
+                        "releaseSequence": new_sequence() if args[1] == "release" else sequence(), "builtAt": moment()})
     elif command == "sequence":
         sys.stdout.write(f"{sequence()}\n")
     else:

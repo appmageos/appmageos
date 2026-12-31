@@ -91,7 +91,7 @@ test("Regression: the locked view also escapes the database name", () => {
   const all = dom.html.join("\n");
   assert.ok(!all.includes("<img"), "no raw image tag from the database name");
   // The name is the title bar's title, which the shell sets as text (textContent), never markup.
-  assert.equal(app.titlebarSpec().title.text(), app.activeKeyring.name);
+  assert.deepEqual(app.titlebarSpec().title.text(), { name: app.activeKeyring.name });
 });
 
 test("the Wallet uses the shared Security.js helper and defines no private escape function", () => {
@@ -179,7 +179,7 @@ test("actual Wallet component teardown disposes reader subscriptions and retaine
 test("contract is strict and bounded, and no schema, state or description can carry a passphrase or credential secret", async () => {
   const fixture = contractFixture(); await fixture.load();
   const description = fixture.commands.describe();
-  assert.deepEqual(description.commands.map(item => item.id).sort(), ["wallet.credential.compose.request", "wallet.credential.copy.request", "wallet.credential.delete", "wallet.credential.open-url.request", "wallet.credential.reveal.request", "wallet.database.add", "wallet.database.create.request", "wallet.database.lock", "wallet.database.remove", "wallet.database.select", "wallet.database.unlock.request", "wallet.search.set"]);
+  assert.deepEqual(description.commands.map(item => item.id).sort(), ["wallet.credential.compose.request", "wallet.credential.copy.request", "wallet.credential.delete", "wallet.credential.open-url.request", "wallet.credential.reveal.request", "wallet.database.add", "wallet.database.create.request", "wallet.database.lock", "wallet.database.remove", "wallet.database.select", "wallet.database.unlock.request", "wallet.import.request", "wallet.search.set"]);
   assert.deepEqual(description.states.map(item => item.id).sort(), ["wallet.credentials", "wallet.request", "wallet.state"]);
   for (const item of [...description.commands, ...description.states]) { assert.equal(item.inputSchema.additionalProperties, false, item.id); assert.ok(item.description.length > 20, item.id); assert.ok(!/passphrase|password|secret(?!s)/iu.test(JSON.stringify(Object.keys(item.inputSchema.properties || {}))), `${item.id} has no secret-bearing input`); }
 });
@@ -242,7 +242,7 @@ test("database references: add and remove need confirm, the default cannot be re
   await assert.rejects(run(fixture, "wallet.database.remove", { path: "/k/personal.db", confirm: true }), code("CONTROL_NOT_ACTIONABLE"), "default keyring");
   await assert.rejects(run(fixture, "wallet.database.remove", { path: "/k/work.db", confirm: false }), code("CONTROL_NOT_ACTIONABLE"));
   await assert.rejects(run(fixture, "wallet.database.add", { name: "X", path: "/k/work.db", confirm: true }), code("CONTROL_NOT_ACTIONABLE"), "already registered");
-  await assert.rejects(run(fixture, "wallet.database.add", { name: "X", path: "/k/bad.db", confirm: true }), /Not a keyring/u);
+  await assert.rejects(run(fixture, "wallet.database.add", { name: "X", path: "/k/bad.db", confirm: true }), /The keyring could not be added/u);
   await assert.rejects(run(fixture, "wallet.database.add", { name: " ", path: "/k/new.db", confirm: true }), code("INVALID_COMMAND_INPUT"));
   assert.equal((await run(fixture, "wallet.database.add", { name: "New", path: "/k/new.db", confirm: true })).verification.passed, true);
   assert.equal((await run(fixture, "wallet.database.remove", { path: "/k/new.db", confirm: true })).verification.passed, true);
@@ -395,7 +395,7 @@ test("human-approval create: name and path are prefilled, a registered path is r
 test("human-approval compose: add and edit prefill only non-secret fields, no secret reaches any result or state, completion needs the stored secret", async () => {
   const fixture = withPrompts(contractFixture()); await fixture.load();
   const description = fixture.commands.describe().commands.find(item => item.id === "wallet.credential.compose.request");
-  assert.deepEqual(Object.keys(description.inputSchema.properties).sort(), ["id", "label", "url", "username"]);
+  assert.deepEqual(Object.keys(description.inputSchema.properties).sort(), ["generate", "id", "label", "url", "username"]);
   const edit = await run(fixture, "wallet.credential.compose.request", { id: "c1", label: "Mail 2" });
   noLeak(edit, "edit result"); noLeak(read(fixture, "wallet.state"), "state");
   assert.equal(fixture.app.editingSecret.label, "Mail 2");

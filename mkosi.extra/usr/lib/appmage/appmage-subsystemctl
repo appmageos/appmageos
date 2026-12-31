@@ -115,6 +115,11 @@ PYEOF
   mv -f "$tmp" "$manifest"
 }
 
+# Taking files away under a running program breaks it. Says who still uses the extension and changes nothing.
+refuse_while_used() {
+  python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/appmage"); from appmage_dbus_server.extension_use import main; sys.exit(main(sys.argv[1]))' "$1"
+}
+
 start_runtime() {
   local name="$1"
   "/usr/lib/appmage/appmage-${name}-runtime" start >&2
@@ -165,6 +170,7 @@ case "$command_name" in
     ;;
   disable)
     validate_subsystem "$subsystem"
+    refuse_while_used "$subsystem"
     /usr/lib/appmage/appmage-${subsystem}-runtime stop >/dev/null 2>&1 || true
     mkdir -p "/var/lib/appmage/extension-state/$subsystem/disabled"
     [[ ! -f "/var/lib/extensions/appmage-$subsystem.raw" ]] || mv -f "/var/lib/extensions/appmage-$subsystem.raw" "/var/lib/appmage/extension-state/$subsystem/disabled/"
@@ -186,6 +192,7 @@ case "$command_name" in
     ;;
   uninstall)
     validate_subsystem "$subsystem"
+    refuse_while_used "$subsystem"
     # Best-effort stop/disable first — a subsystem left running or activated
     # must never block its own removal. Any single step failing (already
     # stopped, never activated, no bootstrap unit, etc.) is expected, not

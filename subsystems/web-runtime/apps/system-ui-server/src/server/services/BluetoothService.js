@@ -5,6 +5,8 @@ import { open, readdir, readFile } from "node:fs/promises";
 
 const RFKILL_TYPE_BLUETOOTH = 2;
 const RFKILL_OP_CHANGE_ALL = 3;
+// A search costs power and radio time: whoever starts one and never ends it (a closed window, a command) is ended after this.
+const DISCOVERY_LIMIT_MS = 150_000;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const { Interface } = dbus.interface;
 const unwrap = value => value?.value !== undefined ? value.value : value;
@@ -167,6 +169,7 @@ export default class BluetoothService extends BaseService {
 
   async destroy() {
     clearTimeout(this._stateSignalTimer);
+    clearTimeout(this._discoveryTimer);
     if (this._stateSignalHandler) this.bus?.off?.("message", this._stateSignalHandler);
     this._stateSignalHandler = null;
     if (this.agentRegistered) {
@@ -203,7 +206,8 @@ export default class BluetoothService extends BaseService {
     const rules = [
       "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.Adapter1'",
       "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.Device1'",
-      "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'"
+      "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'",
+      "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'"
     ];
     try {
       for (const rule of rules) {
@@ -217,6 +221,12 @@ export default class BluetoothService extends BaseService {
       return;
     }
     this._stateSignalHandler = message => {
+      if (message?.interface === "org.freedesktop.DBus" && message.member === "NameOwnerChanged" && message.body?.[0] === "org.bluez") {
+        // Bluetooth restarted: it no longer knows the pairing agent.
+        this.agentRegistered = false;
+        if (message.body[2]) this.registerPairingAgent().catch(err => this.log.debug?.(`Bluetooth agent not registered: ${err.message}`));
+        return;
+      }
       if (!BluetoothService.isStateSignal(message)) return;
       const connected = BluetoothService.deviceConnectedChange(message);
       if (connected !== null) {
@@ -372,7 +382,10 @@ export default class BluetoothService extends BaseService {
     try {
       const obj = await this.bus.getProxyObject("org.bluez", this.adapterPath);
       const adapter = obj.getInterface("org.bluez.Adapter1");
-      await adapter.StartDiscovery();
+      await adapter.StartDiscovery().catch(err => { if (!/InProgress/.test(err.type || err.message || "")) throw err; }); // already searching
+      clearTimeout(this._discoveryTimer);
+      this._discoveryTimer = setTimeout(() => this.stopBluetoothDiscovery().catch(() => {}), this.discoveryLimitMs ?? DISCOVERY_LIMIT_MS);
+      this._discoveryTimer.unref?.();
       return { success: true };
     } catch (err) {
       this.log.error("BluetoothService.startBluetoothDiscovery error:", err.message);
@@ -381,6 +394,7 @@ export default class BluetoothService extends BaseService {
   }
 
   async stopBluetoothDiscovery() {
+    clearTimeout(this._discoveryTimer);
     if (!this.adapterPath) {
       await this.initBluetoothAdapter();
     }
@@ -391,7 +405,7 @@ export default class BluetoothService extends BaseService {
     try {
       const obj = await this.bus.getProxyObject("org.bluez", this.adapterPath);
       const adapter = obj.getInterface("org.bluez.Adapter1");
-      await adapter.StopDiscovery();
+      await adapter.StopDiscovery().catch(err => { if (!/No discovery started/i.test(err.message || "")) throw err; }); // nothing to stop
       return { success: true };
     } catch (err) {
       this.log.error("BluetoothService.stopBluetoothDiscovery error:", err.message);
@@ -400,13 +414,16 @@ export default class BluetoothService extends BaseService {
   }
 
   async getBluetoothDevices() {
+    if (!this.adapterPath) await this.initBluetoothAdapter();
+    if (!this.adapterPath) return [];
     try {
       const obj = await this.bus.getProxyObject("org.bluez", "/");
       const objManager = obj.getInterface("org.freedesktop.DBus.ObjectManager");
       return BluetoothService.listDevices(await objManager.GetManagedObjects());
     } catch (err) {
+      // An empty list would say that there are no devices.
       this.log.error("BluetoothService.getBluetoothDevices error:", err.message);
-      return [];
+      throw Object.assign(new Error("The Bluetooth devices could not be read"), { code: "BLUETOOTH_UNREAD", cause: err });
     }
   }
 

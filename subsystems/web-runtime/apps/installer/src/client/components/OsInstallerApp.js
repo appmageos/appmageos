@@ -1,30 +1,41 @@
 import { OsAppShellBase, command, state, escapeHtml } from "@appmage/app-sdk";
 import { displayParameter } from "@appmage/app-sdk/hosting";
+import { AccountKeyboard } from "./AccountKeyboard.js";
 import { gb } from "./format.js";
-import { installerErrorMessage, installerErrorSentence, portableErrorMessage } from "./installerErrors.js";
+import { driveText, setSystemDrive } from "./driveText.js";
+import { installerErrorMessage, installerErrorSentence, OTHER_SYSTEM_CODES, portableErrorMessage } from "./installerErrors.js";
 import { defaultStrategy, renderStrategyForm, attachStrategyEvents, renderReview, canConfirmStrategy, renderReinstallReview } from "./CoexistencePanel.js";
+import { renderManualPanel, attachManualEvents, canConfirmManual, renderManualReview, manualLists, eraseButtonText } from "./ManualPartitionsPanel.js";
+import { attachGoneConfirm, attachShutDownConfirm, encryptedSystem, renderEfiMarkNote, renderGoneConfirm, renderShutDownConfirm } from "./OtherSystemConfirm.js";
 import { InstallerNetwork, renderNetworkStep, attachNetworkStepEvents } from "./NetworkSelector.js";
 import { renderTimezonePicker, attachTimezonePickerEvents, suggestInstallerTimezone, loadInstallerGeo, timezonePlace, placeRegionList } from "./TimezonePicker.js";
 import { renderInstallerFormatsPicker, attachInstallerFormatsEvents, suggestInstallerFormats, formatsPlace, formatsSuggested } from "./FormatsPicker.js";
 import { FEATURE_SHOWCASE } from "./featureShowcase.js";
-import { installOptions, renderInstallOptions, attachInstallOptionEvents, optionText, driveName, eraseWarningText } from "./InstallOptions.js";
+import { installOptions, renderInstallOptions, attachInstallOptionEvents, awaitsCheck, optionText, driveName, eraseWarningText } from "./InstallOptions.js";
 import { renderComesWithYou, attachComesWithYouEvents, filesCarryable, signInCarryReason } from "./ComesWithYou.js";
 import { languageList, keyboardList, localeFor, languageLabel, keyboardLabel, renderNetworkLine, renderBatteryWarning, regionConfirmed, rememberRegionConfirmed, regionOf, sameRegion } from "./BeforeYouStart.js";
 import { openRecoveryKeyReveal, looksLikeRecoveryKey } from "@appmage/app-sdk/recovery-key";
 import { renderEncryptionChoice, attachEncryptionEvents, encryptionSummaryText } from "./EncryptionChoice.js";
 import { captureFocus, afterInstallerRender } from "./installerKeyboard.js";
+import { assistantMayChange, setRegion, setCarry, mayContinue, goOn, goBack } from "./AssistantSetup.js";
 
 // This computer's recovery key (the drive's, spec disk-encryption-and-home-storage.md §5.2),
 // taken once from the server's vault by revealId and
 // held only here (module scope, out of the component's state, UI Controller snapshots and traces)
 // until the person has stored it. Keyed by revealId.
 const heldRecoveryKeys = new Map();
+// The key the person last looked at (and may have saved), kept in the same place and no other. Install now
+// compares it with the plan's own key: a flag can miss that a plan came with another key.
+let seenRecoveryKey = null;
+const heldKey = plan => heldRecoveryKeys.get(plan?.recoveryKey?.revealId) || null;
 
 // A browser sign-in lasts at most 10 minutes (AppMageAccountService FLOW_TTL_MS); then one last look.
 const ACCOUNT_PENDING_DEADLINE_MS = 10 * 60_000 + 15_000;
 
 // The daemon enforces the same minimum (appmage-installerd.py MIN_PASSWORD_LENGTH, InstallerRpc schemas).
 const MIN_PASSWORD_LENGTH = 10;
+// The service gives the checks of the other systems on a slow drive 125 s; the page waits a little longer for its answer.
+const PLAN_WAIT_MS = 135_000;
 
 // The three install steps (install flow, 2026-12-16; "What comes with you" is Review's row since) and
 // the views that belong to them.
@@ -68,12 +79,21 @@ export function suggestUsername(fullName) {
 
 export class OsInstallerApp extends OsAppShellBase {
   installerState = state({
-    id: "installer.state", description: "Read Installer presentation/availability without profiles, passwords, account details or disk contents.",
+    id: "installer.state", description: "Read what the Installer shows: its page, why it can't install, whether the drives or a running installation could be read, the ways to install offered here, and progress. No profile, password, account detail, drive name or disk content.",
     subscribe(notify) { this._installerObservers.add(notify); return () => this._installerObservers.delete(notify); }
   }, function () {
     return { phase: this._installerLoaded ? "ready" : "loading", view: this.view, step: this.stepNumber() || null, busy: Boolean(this.busy),
       available: this.status ? Boolean(this.status.available) : null, diskCount: this.disks.length,
+      // The words the window has for it, as codes: installed-system | machine-policy.
+      unavailableReason: this.status && !this.status.available ? this.status.reason || "installed-system" : null,
+      notAnswering: this._installerLoaded && !this.status && !this.busy && !this.checkingInstall,
+      drivesUnread: this.disksUnread === true, checkingRunningInstall: this.checkingInstall || null,
+      ways: this.status?.available ? this.installOptions().options.map(option => ({ kind: option.kind, available: option.available, recommended: option.recommended === true,
+        ...(option.kind === "coexist" && option.disk.alongside?.refused ? { refused: option.disk.alongside.refused, reason: optionText(option, this.status).line } : {}),
+        ...(option.kind === "coexist" && awaitsCheck(option.disk) ? { checking: true } : {}) })) : [],
       choice: this.selectedOption()?.kind || null,
+      partitions: this.manual?.answer ? { count: this.manual.answer.rows.length, marked: Object.values(this.manual.choices).filter(choice => choice !== "keep").length,
+        problems: this.manual.answer.problems.map(problem => problem.code), notices: this.manual.answer.notices.map(notice => notice.code) } : null,
       planPresent: Boolean(this.plan), complete: Boolean(this.installComplete),
       progress: this.installProgress ? { stepIndex: this.installProgress.stepIndex ?? null,
         stepTotal: this.installProgress.stepTotal ?? null, percent: this.installProgress.percent ?? null,
@@ -105,6 +125,55 @@ export class OsInstallerApp extends OsAppShellBase {
     return { view: this.view };
   });
 
+  // What the Assistant may set (AssistantSetup.js); everything that decides about a drive or the account is the person's.
+  assistantRegion = command({
+    id: "installer.region.set", risk: "local-write", description: "Set the language, keyboard, time zone or regional formats in the Installer; language is a code such as es, keyboard a layout code such as de (keyboardVariant such as nodeadkeys), timezone an IANA name such as Asia/Kolkata, formats a locale such as en_IN.UTF-8. This live session uses them at once and the installed system gets them. A plan the person already reviewed is dropped, and they continue from Your account.",
+    intents: ["install in Spanish", "set the keyboard in the installer", "set the time zone for the installation"], returns: "own",
+    inputSchema: { type: "object", additionalProperties: false, properties: {
+      language: { type: "string", maxLength: 32 },
+      keyboard: { type: "string", maxLength: 32 },
+      keyboardVariant: { type: "string", maxLength: 64 },
+      timezone: { type: "string", maxLength: 64 },
+      formats: { type: "string", maxLength: 32 } } },
+    enabled() { return assistantMayChange(this); },
+    verify(input) {
+      const { profile } = this;
+      return { passed: (!input.language || profile.language.startsWith(input.language.split(/[_.]/)[0])) && ["keyboard", "timezone", "formats"].every(key => input[key] === undefined || profile[key] === input[key]) };
+    }
+  }, function (input) { return setRegion(this, input); });
+
+  assistantCarry = command({
+    id: "installer.carry.set", risk: "local-write", description: "Choose what comes along into the installed system: the files saved while trying, the settings, and the AppMage Account sign-in. A plan the person already reviewed is dropped, and they continue from Your account.",
+    intents: ["choose what comes along into the installed system"],
+    returns: "own",
+    inputSchema: { type: "object", additionalProperties: false, properties: { files: { type: "boolean" }, settings: { type: "boolean" }, keepSignedIn: { type: "boolean" } } },
+    enabled() { return assistantMayChange(this); },
+    verify(input, result) { return { passed: Object.keys(input).every(key => result[key] === input[key]) }; }
+  }, function (input) { return setCarry(this, input); });
+
+  assistantRefresh = command({
+    id: "installer.refresh", risk: "local-write", description: "Read this computer's drives again, on How to install or when the Installer got no answer.",
+    returns: "own", evidence: "result", inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return Boolean(this._installerLoaded && !this.busy && !this._confirming && !this.checkingInstall && !this.installComplete && (!this.status || this.view === "how")); }
+  }, async function () {
+    await this.refresh();
+    this.resumeRunningExecution();
+    return { answered: Boolean(this.status), drivesUnread: this.disksUnread === true, diskCount: this.disks.length };
+  });
+
+  assistantBack = command({
+    id: "installer.page.back", risk: "local-write", description: "Go back one page in the Installer.",
+    returns: "own", evidence: "result", inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return assistantMayChange(this) && Boolean(this.backTarget()); }
+  }, function () { return goBack(this); });
+
+  assistantContinue = command({
+    id: "installer.page.continue", risk: "local-write", description: "Go on from the Language, region and time page, the network page or, signed in, the AppMage Account page. How to install, Your account and Review end with the person's own press; this never makes a plan, installs or writes to a drive.",
+    intents: ["go on from the first page of the installer"],
+    returns: "own", evidence: "result", inputSchema: { type: "object", additionalProperties: false },
+    enabled() { return assistantMayChange(this) && mayContinue(this); }
+  }, function () { return goOn(this); });
+
   constructor(config) {
     // Its own process (it must outlive the desktop shell), but the same app title bar, window
     // buttons and drag as every other app: launched --client-decorated.
@@ -120,20 +189,23 @@ export class OsInstallerApp extends OsAppShellBase {
     this.checkingInstall = null;
     this.portableExecution = false;
     this.notice = "";
+    // On Your account, after the Assistant changed something the person had reviewed.
+    this.assistantNotice = "";
     this.planNotice = ""; // Review only: why its plan was made again
     this.portableComplete = false;
     this.online = true;
     // Step 1: the chosen way to install (an option id from installOptions) and, installing
     // alongside another system, how much space AppMageOS gets.
     this.choiceId = null;
+    this.otherSystemShutDown = this.hibernatedSystemGone = false;
     this.coexistStrategy = null;
-    // Review's recovery key: whether the person has looked at it (or saved it) in this session, and
-    // whether to say a newer plan's key replaced one they saw.
-    this.keyChangedNotice = false; this._keySeen = false;
-    // "Encrypt this computer" on Review. Off unless the person turns it on
-    // ("we'll default to encryption off or we cannot release this now"; on by default
-    // again once the key is saved to the account). The daemon only encrypts when this machine
-    // has a working security chip (plan.encryption).
+    // "Choose partitions yourself": { stableId, choices, answer, checking, error } of the chosen drive.
+    this.manual = null;
+    // Review's recovery key: whether to say that the plan's key replaced one the person saw or may have
+    // saved, whether a plan of this window had a key, and the plan an installation was started with.
+    this.keyChangedNotice = false; this._keyMade = false; this._usedPlanId = null;
+    // "Encrypt this computer" on Review. Off unless the person turns it on, until the recovery key can be saved to
+    // the account. The daemon only encrypts when this machine has a working security chip (plan.encryption).
     this.encrypt = false;
     // Review's "Comes with you" (InstallerRpc.getCarryOver), the person's choices, and whether its
     // Change is open.
@@ -186,6 +258,8 @@ export class OsInstallerApp extends OsAppShellBase {
     this.geo = null;
     this.applyStyles("OsInstallerApp-style", this.constructor.styles);
   }
+
+  t(key, vars) { return super.t(driveText(key), vars); }
 
   async initialize() {
     const savedTheme = localStorage.getItem("theme") || "dark";
@@ -259,7 +333,7 @@ export class OsInstallerApp extends OsAppShellBase {
     await this.loadKeyboards();
     if (this._installerDisposed) return;
     // The system zone when set, else a guess from language and keyboard, until the person picks one.
-    await suggestInstallerTimezone(this, timezone?.timezone ? String(timezone.timezone) : undefined);
+    await suggestInstallerTimezone(this, String(timezone?.timezone || this.systemTimezone || ""));
     if (this._installerDisposed) return;
     this.battery = power?.battery || null;
     if (this.isInstallStep()) this.render();
@@ -270,6 +344,8 @@ export class OsInstallerApp extends OsAppShellBase {
 
   /** The location guess, not awaited: offline it answers null at once, online within 5 s. */
   askWhereThisIs() {
+    // Not before the live zone was read (loadLiveState asks then): a guess that came first would replace it.
+    if (this.systemTimezone === undefined) return;
     const asking = loadInstallerGeo(this);
     // "Finding your time zone…" in the page's network row while the guess is out, for at most
     // GEO_FINDING_MS (the lookup's own deadline), then the ordinary Connected line.
@@ -384,7 +460,9 @@ export class OsInstallerApp extends OsAppShellBase {
 
   async refresh() {
     this.busy = true;
+    this.otherSystemShutDown = this.hibernatedSystemGone = false;
     this.render();
+    let listing = false;
     try {
       const status = await this.rpc("InstallerRpc.getStatus");
       // Ask before the first screen is drawn: a window opened during an installation must never
@@ -392,17 +470,43 @@ export class OsInstallerApp extends OsAppShellBase {
       const running = status?.available ? await this.runningExecution() : null;
       if (this._installerDisposed) return;
       this.status = status;
+      setSystemDrive(status?.systemDrive);
       if (running) {
         this.installProgress = running;
         this.resumedExecution = true;
       }
-      this.disks = this.status.available ? await this.rpc("InstallerRpc.listDisks") : [];
+      listing = Boolean(status?.available);
+      this.disks = listing && !running ? await this.rpc("InstallerRpc.listDisks") : [];
+      this.disksUnread = false;
     } catch (error) {
+      // An old list is no answer: the person may have changed the drives since.
+      if (listing) { this.disks = []; this.disksUnread = true; }
       await this.showError(installerErrorMessage(error), this.t("The installer couldn't start"));
     } finally {
       this.busy = false;
       this.ensureChoice();
       this.render();
+    }
+    void this.checkAlongside();
+  }
+
+  /** Asks for one drive after the other whether AppMageOS can go next to its system. Every other way to install can be chosen meanwhile. */
+  async checkAlongside() {
+    const disks = this.disks;
+    const waiting = this.installOptions().options.filter(option => option.kind === "coexist" && awaitsCheck(option.disk));
+    for (const { disk } of waiting) {
+      let answer;
+      // A plan or a new list ends a running check (CHECK_STOPPED): ask again.
+      for (let asked = 0; asked < 5; asked += 1) {
+        try { answer = await this.rpc("InstallerRpc.checkAlongside", { stableId: disk.stableId }, { timeoutMs: PLAN_WAIT_MS }); }
+        catch (error) { answer = { refused: !error?.code || error.code === "RPC_TIMEOUT" ? "DRIVE_CHECK_TOO_SLOW" : error.code }; }
+        if (this._installerDisposed || this.disks !== disks) return;
+        if (answer?.refused !== "CHECK_STOPPED") break;
+      }
+      if (answer?.refused === "INSTALL_RUNNING") return;
+      disk.alongside = { refused: answer?.refused ?? null, space: answer?.space ?? null };
+      this.ensureChoice();
+      if (this.view === "how" && !this.busy) this.render();
     }
   }
 
@@ -417,18 +521,59 @@ export class OsInstallerApp extends OsAppShellBase {
   /** Keep the person's choice while it is still offered; otherwise the recommended one. */
   ensureChoice() {
     const { options } = this.installOptions();
-    if (!options.some(option => option.id === this.choiceId && option.available)) {
-      this.choiceId = options.find(option => option.recommended)?.id || null;
+    const chosen = options.find(option => option.id === this.choiceId);
+    // The person's own choice, being checked again after Refresh: it comes back with the answer unless they choose another.
+    if (chosen?.kind === "coexist" && awaitsCheck(chosen.disk)) this.choiceBeforeCheck = chosen.id;
+    if (!chosen?.available) {
+      const before = options.find(option => option.id === this.choiceBeforeCheck);
+      this.choiceId = before && awaitsCheck(before.disk) ? null : (before?.available ? before : options.find(option => option.recommended))?.id || null;
       this.coexistStrategy = null;
     }
+    if (this.choiceId) this.choiceBeforeCheck = null;
     const option = this.selectedOption();
     if (option?.kind === "coexist" && !this.coexistStrategy) this.coexistStrategy = defaultStrategy(option.disk);
+    if (option?.kind !== "manual") this.manual = null;
+    else if (this.manual?.stableId !== option.stableId) {
+      this.manual = { stableId: option.stableId, choices: {}, answer: null, checking: true, error: null };
+      void this.checkPartitions();
+    }
+  }
+
+  /** The installer service reads the partitions and says what the choices would do. Nothing is written. */
+  async checkPartitions() {
+    const manual = this.manual;
+    if (!manual) return;
+    const choices = { ...manual.choices };
+    const asked = manual.asked = (manual.asked || 0) + 1;
+    manual.checking = true;
+    let answer = null, error = null;
+    try {
+      answer = await this.rpc("InstallerRpc.checkPartitionChoices", { stableId: manual.stableId, choices }, { timeoutMs: PLAN_WAIT_MS });
+    } catch (failure) {
+      this.log.warn("installer.partitions.check", { code: failure?.code || "PARTITIONS_CHECK_FAILED" });
+      error = failure?.code || "INSTALLER_FAILED";
+    }
+    // A later choice, another card or a closed window: this answer is about the past.
+    if (this._installerDisposed || this.manual !== manual || manual.asked !== asked) return;
+    Object.assign(manual, { answer, error, checking: false });
+    this.render();
+  }
+
+  choosePartition(id, choice) {
+    if (!this.manual) return;
+    this.manual.choices = { ...this.manual.choices, [id]: choice };
+    this.otherSystemShutDown = this.hibernatedSystemGone = false;
+    this.plan = null;
+    const checked = this.checkPartitions();
+    this.render();
+    return checked;
   }
 
   chooseOption(id) {
     if (id === this.choiceId) return;
     this.choiceId = id;
     this.coexistStrategy = null;
+    this.otherSystemShutDown = this.hibernatedSystemGone = false;
     this.plan = null;
     this.ensureChoice();
     this.render();
@@ -440,10 +585,27 @@ export class OsInstallerApp extends OsAppShellBase {
   // key alone. The disk list says which drives hold an encrypted AppMageOS (appmageVarEncrypted).
   isEncryptedKeepChoice() { return this.isKeepChoice() && this.selectedOption()?.disk?.appmageVarEncrypted === true; }
 
+  /** The encrypted system that stays on the chosen drive ("windows", "linux"), or null. */
+  encryptedNeighbour() {
+    const option = this.selectedOption();
+    if (option?.kind === "coexist") return encryptedSystem(option.disk?.children);
+    if (option?.kind === "manual") return encryptedSystem((this.manual?.answer?.rows || []).filter(row => (this.manual.choices[row.id] || "keep") === "keep"));
+    return null;
+  }
+
+  /** The note of a hibernated system on no connected drive, when the choice keeps other systems. */
+  goneSystem() {
+    const note = this.status?.hibernationNote;
+    return note?.state === "gone" && /^(coexist|manual|reinstall)/.test(this.selectedOption()?.kind || "") ? note : null;
+  }
+
   canLeaveHow() {
     const option = this.selectedOption();
     if (!option) return false;
+    if (this.encryptedNeighbour() && this.otherSystemShutDown !== true) return false;
+    if (this.goneSystem() && this.hibernatedSystemGone !== true) return false;
     if (option.kind === "coexist") return canConfirmStrategy({ strategy: this.coexistStrategy });
+    if (option.kind === "manual") return canConfirmManual(this.manual);
     return true;
   }
 
@@ -490,6 +652,8 @@ export class OsInstallerApp extends OsAppShellBase {
     // The plan this one replaces, by id only: the daemon keeps that plan's recovery key when the
     // drive and the user are the same, so a key the person already saw stays right.
     if (this._lastPlanId) profile.previousPlan = this._lastPlanId;
+    if (this.encryptedNeighbour()) profile.otherSystemShutDown = this.otherSystemShutDown === true;
+    if (this.goneSystem()) profile.hibernatedSystemGone = this.hibernatedSystemGone === true;
     return profile;
   }
 
@@ -497,6 +661,7 @@ export class OsInstallerApp extends OsAppShellBase {
   async createPlan() {
     const option = this.selectedOption();
     this.planNotice = "";
+    this.assistantNotice = "";
     if (!option) return;
     // No time zone yet: Review shows "Not set" with Change and why Install is off; the daemon
     // would refuse the plan anyway (TIMEZONE_INVALID). The plan is made once one is chosen.
@@ -508,33 +673,43 @@ export class OsInstallerApp extends OsAppShellBase {
     this.busy = true;
     this.plan = null;
     this.render();
+    let refused = null;
     try {
       // Every plan carries profile.password: the daemon holds it with the plan and creates the
       // first person's account on the target with it (CreateErasePlan's validated_profile(require_password=True)).
       // Keeping the files of an encrypted drive carries profile.recoveryKey instead (design question Q4).
       const profile = this.planProfile();
-      if (option.kind === "erase") this.plan = await this.rpc("InstallerRpc.createErasePlan", { stableId: option.stableId, profile });
-      else if (option.kind === "coexist") this.plan = await this.rpc("InstallerRpc.createCoexistPlan", { stableId: option.stableId, strategy: this.coexistStrategy, profile });
+      const wait = { timeoutMs: PLAN_WAIT_MS };
+      if (option.kind === "erase") this.plan = await this.rpc("InstallerRpc.createErasePlan", { stableId: option.stableId, profile }, wait);
+      else if (option.kind === "coexist") this.plan = await this.rpc("InstallerRpc.createCoexistPlan", { stableId: option.stableId, strategy: this.coexistStrategy, profile }, wait);
+      else if (option.kind === "manual") this.plan = await this.rpc("InstallerRpc.createManualPlan", { stableId: option.stableId, choices: this.manual?.choices || {}, profile }, wait);
       else if (option.kind === "reinstall-keep" || option.kind === "reinstall-reset") {
-        this.plan = await this.rpc("InstallerRpc.createReinstallPlan", { stableId: option.stableId, mode: option.kind === "reinstall-keep" ? "retain" : "reset", profile });
-      } else if (option.kind === "portable") this.plan = await this.rpc("InstallerRpc.createPortablePlan", { profile });
+        this.plan = await this.rpc("InstallerRpc.createReinstallPlan", { stableId: option.stableId, mode: option.kind === "reinstall-keep" ? "retain" : "reset", profile }, wait);
+      } else if (option.kind === "portable") this.plan = await this.rpc("InstallerRpc.createPortablePlan", { profile }, wait);
       if (this.plan?.id) this._lastPlanId = this.plan.id;
-      // "Your recovery key changed" only matters to someone who saw (or saved) the earlier key in
-      // this installer session; it stays until they look at the new one.
-      if (this.plan?.recoveryKeyChanged === true) { this.keyChangedNotice = Boolean(this._keySeen); this._keySeen = false; }
       this._planRegion = regionOf(profile);
       // Held now, so the vault's ten minutes don't run out while the person reads Review.
-      void this.holdRecoveryKey(this.plan);
+      if (await this.holdRecoveryKey(this.plan)) this.noteRecoveryKey(this.plan);
       if (this._installerDisposed) return;
       this.view = "review";
-    } catch (error) {
+    } catch (caught) {
+      const error = caught?.code === "RPC_TIMEOUT" ? { code: "DRIVE_CHECK_TOO_SLOW" } : caught;
       // No plan to review: back to step 2, where the answers (and Back, the way to install) are.
       if (!this.plan && this.view === "review") this.view = "who";
-      await this.showError(installerErrorMessage(error), this.t("The installation can't go ahead yet"));
+      if (OTHER_SYSTEM_CODES.includes(error?.code)) refused = error;
+      else await this.showError(installerErrorMessage(error), this.t("The installation can't go ahead yet"));
     } finally {
       this.busy = false;
       this.render();
     }
+    if (refused && !this._installerDisposed) await this.otherSystemRefused(refused, option);
+  }
+
+  /** Another system has to be put right first; Check again asks the installer service anew. */
+  async otherSystemRefused(error, option) {
+    const again = await this.confirmDialog(installerErrorMessage(error, { disk: option.disk, note: this.status?.hibernationNote }), { title: this.t("The installation can't go ahead yet"),
+      severity: "error", labels: { primary: this.t("Check again"), secondary: this.t("Close") }, originLabel: this.t("AppMageOS Installer"), humanOnly: true });
+    if (again && !this._installerDisposed) await this.createPlan();
   }
 
   /** The network step's model, subscribed to the connectivity signal and Wi-Fi link events. */
@@ -620,8 +795,8 @@ export class OsInstallerApp extends OsAppShellBase {
   /**
    * An encrypted drive opens by itself at startup; this computer's recovery key opens it
    * when the security chip can't (spec §8). "Show recovery key" on Review shows it (Hide closes it)
-   * with the QR code, Print and "Save to a USB drive", never Copy; installing never waits for it
-   *. Administrators can see it again in Settings › Security.
+   * with the QR code, Print and "Save to a USB drive", never Copy; Install now shows it first when this
+   * plan's key was not shown yet. Administrators can see it again in Settings › Security.
    * While trying AppMageOS the home is in memory, so the key is not offered as a file
    * there; it is shown as a QR code to scan with a phone, copied or printed instead.
    */
@@ -637,21 +812,28 @@ export class OsInstallerApp extends OsAppShellBase {
     return true;
   }
 
+  /**
+   * "Your recovery key changed" is for someone who saw (or saved) an earlier key; it stays until they look at the new
+   * one. The keys themselves are compared. A window opened again knows no earlier key, but the daemon does
+   * (recoveryKeyChanged): the person may have saved that one before they closed the installer.
+   */
+  noteRecoveryKey(plan) {
+    this.keyChangedNotice = seenRecoveryKey ? heldKey(plan) !== seenRecoveryKey
+      : this.keyChangedNotice || (plan.recoveryKeyChanged === true && !this._keyMade);
+    this._keyMade = true;
+  }
+
+  /** Whether the person has looked at exactly the key this plan would lock the drive with. */
+  async recoveryKeySeen(plan) { return await this.holdRecoveryKey(plan) && heldKey(plan) === seenRecoveryKey; }
+
   async showRecoveryKey(plan) {
-    const revealId = plan?.recoveryKey?.revealId;
-    if (!revealId) return;
-    if (!await this.holdRecoveryKey(plan)) {
-      await this.showError(this.t("The recovery key for this plan is no longer available. Go back and review the installation again to get a new one."), this.t("This computer's recovery key"));
-      return;
-    }
+    if (!await this.holdRecoveryKey(plan)) return this.recoveryKeyUnreadable();
     const computer = this.profile?.computerName || "";
+    const key = heldKey(plan);
     try {
       // One rule for this computer's recovery key everywhere: never to the clipboard (no Copy).
-      // Shown (and so possibly saved to a USB drive or printed): a later new key is worth saying.
-      this._keySeen = true;
-      if (this.keyChangedNotice) { this.keyChangedNotice = false; this.render(); }
       await openRecoveryKeyReveal({ humanOnly: true, confirm: false, copy: false,
-        key: heldRecoveryKeys.get(revealId), t: (k, r) => this.t(k, r), rpc: (m, p) => this.rpc(m, p),
+        key, t: (k, r) => this.t(k, r), rpc: (m, p) => this.rpc(m, p),
         title: this.t("This computer's recovery key"),
         intro: this.t("If this computer can't unlock its drive at startup (for example after a repair), type this key. Keep a copy away from this computer: save it to a USB drive, scan the QR code with your phone, or print it. Administrators can see it again in Settings › Security."),
         kitHeading: this.t("AppMageOS recovery key"),
@@ -665,11 +847,22 @@ export class OsInstallerApp extends OsAppShellBase {
         drives: this.recoveryKeyDrives(plan),
         doneLabel: this.t("Hide"),
       });
+      // Seen (and so possibly saved to a USB drive or printed) only once the screen was really there.
+      seenRecoveryKey = key;
+      if (this.keyChangedNotice) { this.keyChangedNotice = false; this.render(); }
     } catch (error) {
       // Fixed text only: an error here never carries the key, but nothing of it is logged either way.
       this.log.warn("installer.recovery-key.show", { code: error?.code || "RECOVERY_KEY_SCREEN_FAILED" });
       await this.showError(this.t("The recovery key could not be shown. Try again."), this.t("This computer's recovery key"));
     }
+  }
+
+  /** A plan whose key can't be read is not installed with. A new plan of the same drive brings the key again. */
+  async recoveryKeyUnreadable() {
+    const again = this.t("Check again");
+    const message = this.t("This computer's recovery key could not be read, so nothing has been installed. Select {action} to check the drive again, then look at the key before you install. If this happens again, restart this computer.", { action: again });
+    if (await this.confirmDialog(message, { title: this.t("This computer's recovery key"), labels: { primary: again, secondary: this.t("Cancel") },
+      originLabel: this.t("AppMageOS Installer"), humanOnly: true })) await this.createPlan();
   }
 
   /** The reveal screen's "Save to a USB drive": the drives installerd offers and the save itself. */
@@ -772,6 +965,14 @@ export class OsInstallerApp extends OsAppShellBase {
           ...(size("var") ? [this.t("Make a {size} space for your files and apps", { size: gb(size("var")) })] : []),
           this.t("Add AppMageOS to the start-up menu. {system} stays there too.", { system: systems }),
         ] };
+      case "manual": {
+        const { erased, notices } = manualLists(this.plan);
+        return { destructive: erased.length > 0, primary: eraseButtonText(this.plan),
+          title: erased.length ? this.t("Erase these partitions and install AppMageOS?") : this.t("Install AppMageOS on {drive}?", { drive }),
+          message: erased.length ? this.t("On {drive}, only the partitions listed here are erased. This can't be undone. Every other partition stays as it is.", { drive })
+            : this.t("Nothing on {drive} is erased. AppMageOS uses its free space.", { drive }),
+          items: [...erased, ...notices] };
+      }
       case "reinstall-keep": return { destructive: false, primary: this.t("Reinstall"),
         title: this.t("Reinstall AppMageOS and keep your files?"),
         message: this.t("The AppMageOS system on {drive} will be replaced with a fresh copy. Your files, apps and settings stay.", { drive }),
@@ -820,19 +1021,30 @@ export class OsInstallerApp extends OsAppShellBase {
   /** Review's Install now (or Set up this USB drive): the one confirmation, then the install. */
   async installNow() {
     const option = this.selectedOption();
+    // Trying again after an installation that didn't finish: a plan runs once, so the drive is checked and planned anew.
+    if (this.plan?.id && this.plan.id === this._usedPlanId) {
+      await this.createPlan();
+      if (this._installerDisposed || !this.plan) return;
+    }
     if (this.planExpired()) return this.renewPlan();
     // Encrypting: the recovery key is seen before anything is installed (replacing
     // 2026-12-16's "never a gate on Install now"): on the 0.3.0 test laptop the drive asked for a key nobody had kept.
-    if (this.plan?.recoveryKey?.revealId && this.plan?.encryption?.enabled && !this._keySeen) {
+    // It must be the very key of this plan, and one that can't be read is not installed with. A kept drive keeps the key
+    // the person typed.
+    if (this.plan?.encryption?.enabled && option?.kind !== "reinstall-keep" && !await this.recoveryKeySeen(this.plan)) {
       await this.showRecoveryKey(this.plan);
-      if (!this._keySeen) return;
+      if (!await this.recoveryKeySeen(this.plan)) return;
     }
     const confirmation = this.installConfirmation(option);
     if (!confirmation) return;
-    if (!await this.confirmInstall(confirmation)) return;
+    // Only the plan the person read and confirmed runs: one that changed behind the question is shown first.
+    const confirmed = this.plan.id;
+    this._confirming = true;
+    try { if (!await this.confirmInstall(confirmation)) return; } finally { this._confirming = false; }
+    if (this._installerDisposed || this.plan?.id !== confirmed) return this.render();
     if (this.planExpired()) return this.renewPlan();
     if (option.kind === "portable") return this.startPortableSetup();
-    return this.executePlanNow(this.plan.id);
+    return this.executePlanNow(confirmed);
   }
 
   /** The confirmation dialog: Cancel focused, the danger style only when something is erased. */
@@ -844,6 +1056,7 @@ export class OsInstallerApp extends OsAppShellBase {
 
   async executePlanNow(planId) {
     this.busy = true;
+    this._usedPlanId = planId;
     this.showcaseIndex = 0;
     this.installProgress = null;
     // Rotates alongside the real progress bar below (not instead of
@@ -974,6 +1187,8 @@ export class OsInstallerApp extends OsAppShellBase {
       this.render();
     }
     if (lost) await this.recheckLostExecution(lost, this.t("The installation didn't finish"));
+    // The drives weren't read while the installation ran.
+    else if (!this.installComplete && !this._installerDisposed && !this.disks.length) await this.refresh();
   }
 
   // Portable setup's live progress screen: the same progress view and
@@ -1116,7 +1331,7 @@ export class OsInstallerApp extends OsAppShellBase {
     const unavailable = status && !status.available;
     const progress = this.isShowingInstallProgress() || this.resumedExecution || this.portableExecution;
     const step = Boolean(status?.available && this.isInstallStep() && !progress);
-    const notice = this.notice || (this.view === "review" && !progress ? this.planNotice : "");
+    const notice = this.notice || (this.view === "who" && !progress ? this.assistantNotice : "") || (this.view === "review" && !progress ? this.planNotice : "");
     // The entrance animation plays when the screen changes, not on every redraw (progress polls,
     // network and account updates redraw the same screen many times).
     const screen = progress ? "progress" : `${this.view}:${Boolean(status)}`;
@@ -1142,7 +1357,8 @@ export class OsInstallerApp extends OsAppShellBase {
           <div class="installer-column ${entering && !progress ? "installer-enter" : ""}">
           ${notice && !this.installComplete ? `<div class="installer-notice" role="status" data-testid="installer-notice"><i class="bi bi-check-circle-fill"></i><span>${this.escape(notice)}</span></div>` : ""}
           ${this.checkingInstall ? this.renderCheckingInstall() : this.busy && !status ? `<div class="installer-loading"><span class="spinner-border"></span> ${this.t("Inspecting this system…")}</div>` : ""}
-          ${unavailable ? `<div class="installer-notice"><i class="bi bi-shield-lock-fill"></i><div><strong>${this.t("Installer disabled")}</strong><p>${this.t("AppMageOS is already installed on this computer. To reinstall, start the computer from the AppMageOS USB stick.")}</p></div></div>` : ""}
+          ${unavailable ? `<div class="installer-notice"><i class="bi bi-shield-lock-fill"></i><div><strong>${this.t("Installer disabled")}</strong><p>${this.escape(installerErrorSentence(status.reason === "machine-policy" ? "MACHINE_POLICY" : "INSTALLED_SYSTEM"))}</p></div></div>` : ""}
+          ${!status && !this.busy && !this.checkingInstall ? this.renderNotStarted() : ""}
           ${status?.available ? this.renderAvailable() : ""}
           </div>
         </main>
@@ -1172,9 +1388,12 @@ export class OsInstallerApp extends OsAppShellBase {
     on("#installer-check-again", "click", () => this._checkAgain?.());
     on("#installer-refresh", "click", () => this.refresh().then(() => this.resumeRunningExecution()));
     if (this.view === "how") {
-      attachInstallOptionEvents(host, id => this.chooseOption(id));
+      attachInstallOptionEvents(host, id => this.chooseOption(id), () => this.refresh());
       const option = this.selectedOption();
       if (option?.kind === "coexist" && this.coexistStrategy) attachStrategyEvents(host, option.disk, this.coexistStrategy, () => this.render());
+      attachShutDownConfirm(host, checked => { this.otherSystemShutDown = checked; this.plan = null; this.render(); });
+      attachGoneConfirm(host, checked => { this.hibernatedSystemGone = checked; this.plan = null; this.render(); });
+      if (option?.kind === "manual") attachManualEvents(host, (id, choice) => this.choosePartition(id, choice));
     }
     if (this.view === "review") attachComesWithYouEvents(host, { onToggle: () => { this.carryOpen = !this.carryOpen; this.render(); if (this.carryOpen) this.revealCarryPanel(); }, onChange: (name, checked) => this.changeCarry(name, checked) });
     on("#installer-recovery-key", "click", () => this.showRecoveryKey(this.plan));
@@ -1320,7 +1539,10 @@ export class OsInstallerApp extends OsAppShellBase {
 
   attachProfileEvents() {
     const form = this.workspaceHost.querySelector("#installer-profile-form");
-    if (!form) return;
+    this.attachKeyboardRetry();
+    if (!form) { this.accountKeyboard?.leave(); return; }
+    this.accountKeyboard ||= new AccountKeyboard(this);
+    this.accountKeyboard.attach(form.querySelector(".installer-account-keyboard"));
     const fullNameInput = form.querySelector("input[name='fullName']");
     const usernameInput = form.querySelector("input[name='username']");
     const computerNameInput = form.querySelector("input[name='computerName']");
@@ -1420,10 +1642,13 @@ export class OsInstallerApp extends OsAppShellBase {
   async requestPower(action) {
     try {
       const result = await this.rpc("DesktopSessionRpc.requestAction", { action });
+      // SESSION_END_BUSY: the desktop is asking the person about open work. Every other refusal is said here.
+      if (result?.accepted === false && !["INSTALL_RUNNING", "SESSION_END_BUSY"].includes(result.code)) throw Object.assign(new Error("The session action was refused"), { code: result.code || "POWER_REFUSED" });
       if (result?.accepted === false && result.code === "INSTALL_RUNNING") await this.showError(this.t("AppMageOS is being installed. Restart once it finishes."), this.t("Wait for the installation"));
       return result;
     } catch (error) {
       this.log.warn("installer.power", { code: error?.code || "POWER_FAILED" });
+      await this.showError(this.t("The computer could not be restarted. Try again, or restart it from the power menu."));
       return null;
     }
   }
@@ -1468,10 +1693,55 @@ export class OsInstallerApp extends OsAppShellBase {
    *  next key press, the password fields included, uses the layout (KeyboardLayout -> wayfire.ini). */
   applyLanguageAndKeyboard() {
     const keyboard = { layout: this.profile.keyboard, ...(this.profile.keyboardVariant ? { variant: this.profile.keyboardVariant } : {}) };
-    this.rpc("OSConfigurationRpc.saveSettings", { name: "keyboard-layout", settings: keyboard })
-      .catch(error => this.log.warn("installer.keyboard", { code: error?.code || "SAVE_FAILED" }));
+    this.keyboardApplied = this.applyKeyboard(keyboard);
     const code = String(this.profile.language).split(/[_.]/)[0];
     this.queueLocaleWrite("language", () => this.rpc("OSConfigurationRpc.setSetting", { group: "locale", key: "language", value: code }));
+  }
+
+  /** Turns the picked keyboard on and makes sure it is: the save answers before a key is typed, not
+   *  whether the compositor has the layout. A failure is shown on this page and the account step,
+   *  because a password typed with another keyboard would not open the installed system. */
+  async applyKeyboard({ layout, variant = "" }) {
+    const pick = this._keyboardPick = Symbol(layout);
+    let problem = null;
+    try {
+      await this.rpc("OSConfigurationRpc.saveSettings", { name: "keyboard-layout", settings: { layout, ...(variant ? { variant } : {}) } });
+      await this.rpc("OSConfigurationRpc.switchKeyboardLayout", { layout: variant ? `${layout}(${variant})` : layout });
+    } catch (error) {
+      this.log.warn("installer.keyboard", { code: error?.code || "SAVE_FAILED" });
+      const now = await this.rpc("OSConfigurationRpc.getActiveKeyboard", {}).catch(() => null);
+      problem = { active: now?.layouts?.[now.index]?.name || "" };
+    }
+    // Another keyboard was picked meanwhile: its answer counts.
+    if (this._keyboardPick !== pick || this._installerDisposed) return;
+    const shown = Boolean(this.keyboardProblem);
+    this.keyboardProblem = problem;
+    if (problem || shown) this.drawKeyboardProblem();
+  }
+
+  /** The keyboard that could not be turned on, with Try again; empty when it is on. */
+  keyboardProblemHtml() {
+    if (!this.keyboardProblem) return "";
+    const chosen = keyboardLabel(this.profile.keyboard, this.profile.keyboardVariant, this.keyboardChoices()), name = this.keyboardProblem.active;
+    const words = name ? this.t("This keyboard could not be turned on. You are still typing with {name}, but the installed system will use {chosen}. A password typed now may not work there.", { name, chosen })
+      : this.t("This keyboard could not be turned on, but the installed system will use {chosen}. A password typed now may not work there.", { chosen });
+    return `<div class="installer-notice warning" role="alert"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><div><span>${this.escape(words)}</span> <button type="button" class="installer-link-button" data-keyboard-retry>${this.t("Try again")}</button></div></div>`;
+  }
+
+  drawKeyboardProblem() {
+    const place = this.workspaceHost?.querySelector?.("[data-installer-keyboard-problem]");
+    if (!place) return;
+    place.innerHTML = this.keyboardProblemHtml();
+    this.attachKeyboardRetry();
+  }
+
+  attachKeyboardRetry() {
+    this.workspaceHost?.querySelector?.("[data-keyboard-retry]")?.addEventListener("click", async (event) => {
+      event.currentTarget.disabled = true;
+      this.keyboardApplied = this.applyKeyboard({ layout: this.profile.keyboard, variant: this.profile.keyboardVariant || "" });
+      await this.keyboardApplied;
+      this.accountKeyboard?.applied();
+    });
   }
 
   renderAvailable() {
@@ -1487,30 +1757,38 @@ export class OsInstallerApp extends OsAppShellBase {
     return `${this.renderStepCount()}${this.renderHowStep()}`;
   }
 
+  /** The page before this one, or null. */
+  backTarget() {
+    if (this.view === "language") return this.returnView || null;
+    return { network: "language", account: "language", "try-or-install": "language", how: this.firstRun ? "try-or-install" : "language", who: "how", review: "who" }[this.view] || null;
+  }
+
   renderNavigation() {
     if (this.resumedExecution || this.portableExecution || this.isShowingInstallProgress()) return "";
     const change = Boolean(this.returnView);
+    const backTo = this.backTarget();
     const option = this.selectedOption();
     const config = {
       // The live boot's first screen has nothing before it (coordinator, 2026-12-16).
-      language: { back: change ? this.returnView : null, label: change ? "Done" : "Continue", form: "installer-language-form" },
+      language: { label: change ? "Done" : "Continue", form: "installer-language-form", humanOnly: this.returnView === "review" },
       // Opened from the Language, region and time page (its Connect) it returns there.
-      network: { back: "language", label: this.networkNextView === "language" ? "Done" : this.online ? "Continue" : "Continue without a network", id: "installer-network-continue", disabled: Boolean(this.network?.connecting) },
+      network: { label: this.networkNextView === "language" ? "Done" : this.online ? "Continue" : "Continue without a network", id: "installer-network-continue", disabled: Boolean(this.network?.connecting) },
       // Signed out, Not now is a quiet text button: signing in is the step's primary action.
-      account: { back: "language", label: this.account?.signedIn ? "Continue" : "Not now", id: "installer-account-continue", disabled: this.busy, quiet: !this.account?.signedIn },
-      "try-or-install": { back: "language" },
-      how: { back: this.firstRun ? "try-or-install" : "language", label: "Continue", id: "installer-how-continue", disabled: this.busy || !this.canLeaveHow() },
+      account: { label: this.account?.signedIn ? "Continue" : "Not now", id: "installer-account-continue", disabled: this.busy, quiet: !this.account?.signedIn },
+      "try-or-install": {},
+      // Continue takes the chosen way to install, the person's decision; back to Review can make a new plan.
+      how: { humanOnly: true, label: "Continue", id: "installer-how-continue", disabled: this.busy || !this.canLeaveHow() },
       // Continue here makes the install plan and Install now runs it: the person's own presses
       // (data-human-only; InstallerRpc create*/execute* are human gates).
-      who: { back: "how", label: "Continue", form: "installer-profile-form", humanOnly: true },
-      review: { back: "who", humanOnly: true, label: option?.kind === "portable" ? "Set up this USB drive" : "Install now", id: "installer-install-now",
+      who: { label: "Continue", form: "installer-profile-form", humanOnly: true },
+      review: { humanOnly: true, label: option?.kind === "portable" ? "Set up this USB drive" : "Install now", id: "installer-install-now",
         disabled: this.busy || !this.profile.timezone || !this.plan || this.installComplete },
     }[this.view];
     if (!config) return "";
     const forward = config.label && config.quiet
       ? `<button id="${escapeHtml(config.id)}" type="button" class="installer-link-button installer-quiet-forward" ${config.disabled ? "disabled" : ""}>${escapeHtml(this.t(config.label))}</button>`
       : config.label ? `<button ${config.id ? `id="${escapeHtml(config.id)}"` : ""} class="installer-button primary" ${config.form ? `type="submit" form="${escapeHtml(config.form)}"` : 'type="button"'} ${config.humanOnly ? "data-human-only" : ""} ${config.disabled ? "disabled" : ""}>${escapeHtml(this.t(config.label))} <i class="bi bi-arrow-right"></i></button>` : `<span></span>`;
-    const back = config.back ? `<button class="installer-back" data-installer-view="${escapeHtml(config.back)}" ${this.busy ? "disabled" : ""}><i class="bi bi-arrow-left"></i> ${this.t("Back")}</button>` : `<span></span>`;
+    const back = backTo ? `<button class="installer-back" data-installer-view="${escapeHtml(backTo)}" ${backTo === "review" ? "data-human-only" : ""} ${this.busy ? "disabled" : ""}><i class="bi bi-arrow-left"></i> ${this.t("Back")}</button>` : `<span></span>`;
     return `<nav class="installer-navigation" aria-label="${this.t("Installer navigation")}">${back}${forward}</nav>`;
   }
 
@@ -1538,8 +1816,11 @@ export class OsInstallerApp extends OsAppShellBase {
         <div><h2>${this.t("How do you want to install AppMageOS?")}</h2><p>${this.t("Nothing is written to a drive until you select Install now on the last step.")}</p></div>
         <button id="installer-refresh" class="installer-icon-button" aria-label="${this.t("Refresh drive list")}" title="${this.t("Refresh")}"><i class="bi bi-arrow-clockwise"></i></button>
       </div>
-      ${renderInstallOptions(choices, this.choiceId, this.status || {}, { busy: this.busy })}
+      ${renderInstallOptions(choices, this.choiceId, this.status || {}, { busy: this.busy, unread: this.disksUnread === true })}
       ${option?.kind === "coexist" && this.coexistStrategy ? renderStrategyForm(option.disk, this.coexistStrategy) : ""}
+      ${option?.kind === "manual" && this.manual ? renderManualPanel(this.manual) : ""}
+      ${renderShutDownConfirm(this.encryptedNeighbour(), this.otherSystemShutDown)}
+      ${renderGoneConfirm(this.goneSystem(), this.hibernatedSystemGone)}
     </section>`;
   }
 
@@ -1568,7 +1849,9 @@ export class OsInstallerApp extends OsAppShellBase {
         <label class="installer-field"><span>${this.t("Confirm password")}</span><div class="installer-password-field"><input type="password" id="installer-password-confirm-input" name="passwordConfirmation" autocomplete="new-password" minlength="10" required><button type="button" class="installer-password-toggle" data-password-toggle="installer-password-confirm-input" aria-label="${this.t("Show password")}"><i class="bi bi-eye"></i></button></div></label>`;
     return `<section class="installer-section installer-flow" data-testid="installer-who-step">
       <div class="installer-heading"><h2>${this.t("Your account")}</h2><p>${this.escape(intro)}</p></div>
-      <form id="installer-profile-form" class="installer-profile-form">
+      <form id="installer-profile-form" class="installer-profile-form" data-human-only>
+        <div class="installer-account-keyboard wide" hidden></div>
+        <div class="wide" data-installer-keyboard-problem>${this.keyboardProblemHtml()}</div>
         <label class="installer-field wide"><span>${this.t("Your name")}</span><input name="fullName" autocomplete="name" value="${this.escape(this.profile.fullName)}" placeholder="${this.t("e.g. Jordan Lee")}" required></label>
         <label class="installer-field"><span>${this.t("Username")}</span><input name="username" autocomplete="username" value="${this.escape(this.profile.username)}" placeholder="${this.t("Suggested from your name")}" pattern="[a-z_][a-z0-9_-]{0,30}" required><small>${this.t("Lowercase letters, numbers, dashes, and underscores.")}</small></label>
         <label class="installer-field"><span>${this.t("Computer name")}</span><input name="computerName" value="${this.escape(this.profile.computerName)}" placeholder="${this.t("Suggested from your name")}" pattern="[a-z0-9][a-z0-9-]{0,62}" required><small>${this.t("How this computer appears on your network.")}</small></label>
@@ -1593,6 +1876,7 @@ export class OsInstallerApp extends OsAppShellBase {
         ${this.renderNetworkLine()}
         <label class="installer-field"><span><i class="bi bi-translate" aria-hidden="true"></i> ${this.t("Language")}</span><select name="language" id="installer-language-select">${languages.map(entry => `<option value="${escapeHtml(entry.locale)}" ${entry.locale === current ? "selected" : ""}>${this.escape(entry.label())}</option>`).join("")}</select></label>
         <div class="installer-keyboard-fields" data-installer-region="keyboard">${this.keyboardFieldHtml()}</div>
+        <div class="wide" data-installer-keyboard-problem>${this.keyboardProblemHtml()}</div>
         <div class="installer-field" data-installer-region="timezone">${this.regionFieldHtml("timezone")}</div>
         <div class="installer-field" data-installer-region="formats">${this.regionFieldHtml("formats")}</div>
         ${renderBatteryWarning(this.battery)}
@@ -1634,7 +1918,7 @@ export class OsInstallerApp extends OsAppShellBase {
     const variant = this.profile.keyboardVariant || "";
     const variants = [...(known?.variants || [])];
     if (variant && !variants.some(entry => entry.code === variant)) variants.push({ code: variant, name: variant });
-    const option = (entry, selected) => `<option value="${this.escape(entry.code)}" ${selected ? "selected" : ""}>${this.escape(entry.name)}</option>`;
+    const option = (entry, selected) => `<option value="${this.escape(entry.code)}" ${selected ? "selected" : ""} data-i18n-skip>${this.escape(entry.name)}</option>`;
     const icon = '<i class="bi bi-keyboard" aria-hidden="true"></i>';
     const layoutHtml = `<label class="installer-field"><span>${icon} ${this.t("Keyboard")}</span><select name="keyboard" id="installer-keyboard-select">${layouts.map(entry => option(entry, entry.code === this.profile.keyboard)).join("")}</select></label>`;
     const variantHtml = variants.length
@@ -1710,9 +1994,9 @@ export class OsInstallerApp extends OsAppShellBase {
       open: this.carryOpen || noZone, busy: this.busy });
     const encryption = encryptionSummaryText(this.plan);
     const summary = `<dl class="installer-summary">
-      <div><dt>${this.t("How")}</dt><dd>${this.escape(text.title)}</dd></div>
+      <div><dt>${this.t("How")}</dt><dd>${/* label-ok: our own names of the choices */ this.escape(text.title)}</dd></div>
       ${option.disk ? `<div><dt>${this.t("Drive")}</dt><dd>${this.escape(driveName(option.disk))}</dd></div>` : ""}
-      <div><dt>${this.t("Account")}</dt><dd>${this.escape(`${this.profile.fullName} (${this.profile.username})`)}</dd></div>
+      <div><dt>${this.t("Account")}</dt><dd data-i18n-skip>${this.escape(`${this.profile.fullName} (${this.profile.username})`)}</dd></div>
       <div><dt>${this.t("Computer")}</dt><dd>${this.escape(this.profile.computerName)}</dd></div>
       ${encryption ? `<div data-testid="installer-review-encryption"><dt>${this.t("Encryption")}</dt><dd>${this.escape(encryption)}</dd></div>` : ""}
       ${comes}
@@ -1729,6 +2013,7 @@ export class OsInstallerApp extends OsAppShellBase {
       // The red notice stays: it says what happens. The one confirmation is Install now's dialog.
       details = `<div class="installer-notice danger"><i class="bi bi-exclamation-octagon-fill"></i><div><strong>${this.t("The selected drive will be erased")}</strong><p>${warnings ? this.t("Everything on it is deleted, including encrypted and LVM volumes. This cannot be undone.") : this.t("All files currently stored on that drive will be permanently deleted. This cannot be undone.")}</p></div></div>`;
     } else if (option.kind === "coexist") details = renderReview(option.disk, this.plan);
+    else if (option.kind === "manual") details = renderManualReview(this.plan);
     else if (option.kind === "reinstall-keep" || option.kind === "reinstall-reset") details = renderReinstallReview(option.disk, this.plan);
     // What apply_portable_profile does: a new account on the stick, the trial account off.
     else details = `<p class="installer-muted">${this.t("This USB drive gets a new account for you, with your files in its free space; the trial account is turned off. Nothing else on this drive or on this computer's own drives is changed.")}</p>`;
@@ -1745,7 +2030,7 @@ export class OsInstallerApp extends OsAppShellBase {
           <button type="button" class="installer-button" id="installer-recovery-key" data-human-only>${this.t("Show recovery key")}</button></div>`;
     return `<section class="installer-section installer-plan" data-testid="installer-review-step">
       <div class="installer-heading"><h2>${this.t("Review and install")}</h2></div>
-      ${summary}${renderBatteryWarning(this.battery)}${details.replace(/<h2>[^<]*<\/h2>/, "")}${renderEncryptionChoice(this.plan, { busy: this.busy })}${key}
+      ${summary}${renderBatteryWarning(this.battery)}${details.replace(/<h2>[^<]*<\/h2>/, "")}${renderEfiMarkNote(this.plan)}${renderEncryptionChoice(this.plan, { busy: this.busy })}${key}
       <p class="installer-muted">${this.t("You can keep using AppMageOS while it installs.")}</p>
     </section>`;
   }
@@ -1904,6 +2189,12 @@ export class OsInstallerApp extends OsAppShellBase {
     </section>`;
   }
 
+  /** The installer service gave no answer at all: never an empty window, always a way to ask again. */
+  renderNotStarted() {
+    return `<div class="installer-notice warning" role="alert" data-testid="installer-not-started"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><div><strong>${this.t("The installer couldn't start")}</strong>
+      <button id="installer-refresh" type="button" class="installer-link-button">${this.t("Try again")}</button></div></div>`;
+  }
+
   /** The installer service hasn't said yet whether an installation is running. */
   renderCheckingInstall() {
     const late = this.checkingInstall === "late";
@@ -1926,8 +2217,8 @@ export class OsInstallerApp extends OsAppShellBase {
       <div class="installer-progress-carousel" style="background-image:url('${feature.bg}')">
         <div class="installer-progress-carousel-content">
           <i class="bi ${feature.icon}"></i>
-          <h3>${this.escape(feature.title)}</h3>
-          <p>${this.escape(feature.description)}</p>
+          <h3>${/* label-ok: our own feature texts */ this.escape(feature.title)}</h3>
+          <p>${/* label-ok: our own feature texts */ this.escape(feature.description)}</p>
         </div>
         <div class="installer-showcase-dots">${FEATURE_SHOWCASE.map((_, index) => `<span class="${index === this.showcaseIndex ? "active" : ""}"></span>`).join("")}</div>
       </div>
@@ -1954,6 +2245,7 @@ export class OsInstallerApp extends OsAppShellBase {
   standstillText(progress) {
     const idle = Number(progress?.idleSeconds);
     if (!progress || progress.complete || !(idle >= STANDSTILL_SECONDS)) return "";
+    if (progress.label === "Shrinking existing partition") return this.t("Files of the other system are being moved. On a large or slow drive this can take hours. Leave the computer on and plugged in.");
     const why = progress.activity === "writing" ? this.t("Waiting for the drive to take more data. Slow drives pause like this.")
       : progress.activity === "flushing" ? this.t("Waiting for the drive to finish writing. This can take a few minutes on a slow drive.")
         : this.t("Still working on this step. Its progress can't be measured.");
@@ -1967,6 +2259,7 @@ export class OsInstallerApp extends OsAppShellBase {
     const labels = {
       "Preparing": this.t("Preparing"),
       "Preparing storage": this.t("Preparing storage"),
+      "Checking the other system": this.t("Checking the other system"),
       "Shrinking existing partition": this.t("Making room on the drive"),
       "Creating partitions": this.t("Creating partitions"),
       "Removing previous AppMageOS partitions": this.t("Removing the previous AppMageOS installation"),
@@ -1986,6 +2279,7 @@ export class OsInstallerApp extends OsAppShellBase {
   destroy() {
     this._installerDisposed = true; this._installerLoaded = false; this._checkAgain?.();
     this.network?.dispose(); this.network = null;
+    this.accountKeyboard?.leave();
     clearTimeout(this._accountTimer);
     if (this._onAccountChanged) this.socket?.off?.("appmage-account-changed", this._onAccountChanged);
     if (this._onVisible) document.removeEventListener?.("visibilitychange", this._onVisible);
@@ -2071,7 +2365,7 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   /* Open: the search field leaves room for its icon; each choice is its name (wrapping between
      words) over its muted detail, the check at the end; the list floats (placeRegionList). */
   .installer-region-picker .os-tz-input { padding-inline: 40px 14px; }
-  .installer-region-picker .os-tz-list { box-shadow: 0 12px 32px color-mix(in srgb, var(--os-shadow-color, #000) 40%, transparent); }
+  .installer-region-picker .os-tz-list { box-shadow: var(--os-shadow-lg); }
   .installer-region-picker .os-tz-option { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 2px; }
   .installer-region-picker .os-tz-option-main { grid-column: 1; grid-row: 1; min-inline-size: 0; }
   .installer-region-picker .os-tz-option-city, .installer-region-picker .os-tz-option-country { overflow-wrap: break-word; word-break: normal; }
@@ -2127,7 +2421,7 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   .installer-column > .installer-flow, .installer-column > .installer-plan { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
   .installer-flow { display: grid; gap: var(--installer-gap); }
   .installer-plan { display: grid; gap: 14px; } .installer-plan ol { margin: 0; padding-inline-start: 24px; display: grid; gap: 8px; }
-  .installer-card { padding: clamp(16px, 2vw, 24px); border: 1px solid var(--installer-card-border); border-radius: var(--os-card-radius); background: var(--installer-card-bg); box-shadow: 0 12px 40px color-mix(in srgb, var(--os-shadow-color, #000) 30%, transparent); backdrop-filter: blur(14px); }
+  .installer-card { padding: clamp(16px, 2vw, 24px); border: 1px solid var(--installer-card-border); border-radius: var(--os-card-radius); background: var(--installer-card-bg); box-shadow: var(--os-shadow-xl); backdrop-filter: blur(14px); }
   .installer-section-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-block-end: 16px; }
   .installer-disk-step-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
   .installer-disk-step-header > div { display: grid; gap: 6px; }
@@ -2143,7 +2437,7 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   .installer-option { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr) 22px; align-items: center; gap: 14px; padding: 14px 16px; border: 1px solid var(--installer-card-border); border-radius: var(--os-radius-md); background: var(--installer-card-bg); cursor: pointer; transition: border-color var(--os-motion-duration-fast) var(--installer-ease), background var(--os-motion-duration-fast) var(--installer-ease), box-shadow var(--os-motion-duration-base) var(--installer-ease), transform var(--os-motion-duration-fast) var(--installer-ease); }
   .installer-option input { position: absolute; inset-block-start: 50%; inset-inline-end: 16px; inline-size: 22px; block-size: 22px; margin: 0; margin-block-start: -11px; opacity: 0; cursor: inherit; }
   .installer-option::after { content: ""; grid-column: 3; grid-row: 1; inline-size: 22px; block-size: 22px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--bs-border-color); transition: border-color var(--os-motion-duration-fast), background var(--os-motion-duration-fast), box-shadow var(--os-motion-duration-fast); }
-  .installer-option > i { grid-column: 1; grid-row: 1; display: grid; place-items: center; inline-size: 44px; block-size: 44px; border-radius: 12px; font-size: calc(var(--os-text-base) * 1.4); color: var(--bs-link-color, var(--bs-primary)); background: color-mix(in srgb, var(--bs-primary) 14%, transparent); border: 1px solid color-mix(in srgb, var(--bs-primary) 22%, transparent); transition: background var(--os-motion-duration-fast), color var(--os-motion-duration-fast); }
+  .installer-option > i { grid-column: 1; grid-row: 1; display: grid; place-items: center; inline-size: 44px; block-size: 44px; border-radius: var(--os-radius-lg, 12px); font-size: calc(var(--os-text-base) * 1.4); color: var(--bs-link-color, var(--bs-primary)); background: color-mix(in srgb, var(--bs-primary) 14%, transparent); border: 1px solid color-mix(in srgb, var(--bs-primary) 22%, transparent); transition: background var(--os-motion-duration-fast), color var(--os-motion-duration-fast); }
   .installer-option-text { grid-column: 2; grid-row: 1; display: grid; gap: 3px; min-inline-size: 0; }
   .installer-option-text strong { color: var(--bs-heading-color, var(--bs-body-color)); font-weight: 650; line-height: 1.35; }
   .installer-option-text small { color: var(--bs-secondary-color); line-height: 1.45; }
@@ -2154,7 +2448,9 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   .installer-option.selected { border-color: var(--bs-primary); background: linear-gradient(135deg, color-mix(in srgb, var(--bs-primary) 14%, var(--bs-body-bg)), color-mix(in srgb, var(--bs-primary) 5%, var(--bs-body-bg))); box-shadow: 0 0 0 1px var(--bs-primary), 0 10px 32px color-mix(in srgb, var(--bs-primary) 22%, transparent); }
   .installer-option.selected::after { border-color: var(--bs-primary); background: radial-gradient(circle, var(--os-on-color, #fff) 0 4px, var(--bs-primary) 5px); box-shadow: 0 0 12px color-mix(in srgb, var(--bs-primary) 60%, transparent); }
   .installer-option.selected > i { background: var(--bs-primary); color: var(--os-on-color, #fff); border-color: transparent; }
-  .installer-option.disabled { opacity: .55; cursor: not-allowed; }
+  .installer-option.disabled { cursor: not-allowed; }
+  /* The reason and "Check again" stay readable. */
+  .installer-option.disabled > input, .installer-option.disabled > i, .installer-option.disabled strong { opacity: .55; }
   .installer-recommended { display: inline-flex; align-items: center; margin-inline-start: 8px; padding: 2px 9px; border-radius: var(--os-radius-pill); background: color-mix(in srgb, var(--bs-success) 15%, transparent); border: 1px solid color-mix(in srgb, var(--bs-success) 35%, transparent); color: var(--bs-success); font-size: var(--os-text-2xs); font-weight: 750; letter-spacing: .02em; vertical-align: 2px; }
   .installer-unavailable { border: 1px dashed var(--installer-card-border); border-radius: var(--os-radius-md); padding: 10px 16px; }
   .installer-unavailable summary { cursor: pointer; color: var(--bs-secondary-color); font-weight: 600; font-size: var(--os-text-sm); }
@@ -2184,6 +2480,19 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   .installer-coexist-slider-labels { display: flex; justify-content: space-between; font-size: var(--os-text-xs); color: var(--bs-secondary-color); }
   .installer-coexist-shrink-toggle { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--installer-card-border); border-radius: var(--os-radius-md); cursor: pointer; }
   .installer-coexist-shrink-toggle input { accent-color: var(--bs-primary); inline-size: 18px; block-size: 18px; }
+  .installer-manual, .installer-manual-review { display: grid; gap: 16px; }
+  .installer-manual-review h3 { margin: 0 0 8px; font-size: var(--os-text-base); }
+  .installer-manual-review ul { margin: 0; padding: 0; list-style: none; }
+  .installer-manual-status { display: grid; gap: 10px; }
+  .installer-partitions { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+  .installer-partition { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 12px 14px; border: 1px solid var(--installer-card-border); border-radius: var(--os-radius-md); transition: border-color var(--os-motion-duration-fast), background var(--os-motion-duration-fast); }
+  .installer-partition:hover { border-color: color-mix(in srgb, var(--bs-primary) 60%, var(--bs-border-color)); }
+  .installer-partition[data-choice="use"] { border-color: var(--bs-primary); background: color-mix(in srgb, var(--bs-primary) 8%, transparent); }
+  .installer-partition[data-choice^="format"] { border-color: var(--bs-warning); background: color-mix(in srgb, var(--bs-warning) 8%, transparent); }
+  .installer-partition label { flex: 1 1 220px; min-inline-size: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+  .installer-partition small, .installer-partition-fixed { color: var(--bs-secondary-color); }
+  .installer-partition select { flex: 0 1 auto; max-inline-size: 100%; }
+  .installer-disk-usage-bar .segment.format, .installer-usage-dot.format { background: var(--bs-warning); }
   .installer-reinstall-mode { display: grid; gap: 14px; }
   .installer-reinstall-option { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border: 1px solid var(--installer-card-border); border-radius: var(--os-radius-md); cursor: pointer; transition: border-color var(--os-motion-duration-fast), background var(--os-motion-duration-fast); }
   .installer-reinstall-option:hover { border-color: color-mix(in srgb, var(--bs-primary) 60%, var(--bs-border-color)); }
@@ -2208,6 +2517,8 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   .installer-password-toggle { position: absolute; inset-inline-end: 4px; inset-block: 4px; inline-size: 36px; border: 0; border-radius: var(--os-radius-sm); background: transparent; color: var(--bs-secondary-color); cursor: pointer; display: grid; place-items: center; transition: background var(--os-motion-duration-fast), color var(--os-motion-duration-fast); }
   .installer-password-toggle:hover { background: var(--os-hover-bg); color: var(--bs-body-color); }
   .installer-password-toggle:focus-visible { outline: 2px solid var(--bs-primary); outline-offset: 1px; }
+  .installer-account-keyboard { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--os-text-sm); color: var(--os-text-secondary); }
+  .installer-account-keyboard[hidden], [data-installer-keyboard-problem]:empty { display: none; }
   .installer-profile-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
   .installer-column > .installer-flow > .installer-profile-form:not(.installer-card) { padding: clamp(16px, 2vw, 24px); border: 1px solid var(--installer-card-border); border-radius: var(--os-radius-lg); background: var(--installer-card-bg); }
   .installer-field { display: grid; align-content: start; gap: 6px; } .installer-field.wide, .installer-form-actions.wide { grid-column: 1 / -1; }
@@ -2222,11 +2533,11 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
 
 
   /* Installing: the showcase fills the space, the real progress is pinned below it. */
-  .installer-progress { display: flex; flex-direction: column; block-size: 100%; border-radius: var(--os-radius-lg); overflow: hidden; border: 1px solid var(--installer-card-border); box-shadow: 0 20px 60px color-mix(in srgb, var(--os-shadow-color, #000) 40%, transparent); }
+  .installer-progress { display: flex; flex-direction: column; block-size: 100%; border-radius: var(--os-radius-lg); overflow: hidden; border: 1px solid var(--installer-card-border); box-shadow: var(--os-shadow-xl); }
   .installer-progress-carousel { flex: 1 1 auto; min-block-size: 0; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background-size: cover; background-position: center; transition: background-image var(--os-motion-duration-slow) var(--os-motion-easing-standard); padding: 24px; text-align: center; }
   .installer-progress-carousel::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, color-mix(in srgb, var(--os-scrim-color, #000) 5%, transparent) 0%, color-mix(in srgb, var(--os-scrim-color, #000) 55%, transparent) 100%); }
   .installer-progress-carousel-content { position: relative; z-index: 1; display: grid; justify-items: center; gap: 10px; max-inline-size: 560px; color: var(--os-on-color, #fff); text-shadow: 0 1px 3px color-mix(in srgb, var(--os-shadow-color, #000) 45%, transparent); }
-  .installer-progress-carousel-content i { display: grid; place-items: center; inline-size: 64px; block-size: 64px; border-radius: 18px; font-size: calc(var(--os-text-base) * 2); background: color-mix(in srgb, var(--os-on-color, #fff) 12%, transparent); border: 1px solid color-mix(in srgb, var(--os-on-color, #fff) 22%, transparent); backdrop-filter: blur(12px); }
+  .installer-progress-carousel-content i { display: grid; place-items: center; inline-size: 64px; block-size: 64px; border-radius: var(--os-radius-xl, 18px); font-size: calc(var(--os-text-base) * 2); background: color-mix(in srgb, var(--os-on-color, #fff) 12%, transparent); border: 1px solid color-mix(in srgb, var(--os-on-color, #fff) 22%, transparent); backdrop-filter: blur(12px); }
   .installer-progress-carousel-content h3 { margin: 0; font-family: var(--os-font-display, inherit); font-size: clamp(22px, 2.2vw, 32px); letter-spacing: -.02em; }
   .installer-progress-carousel-content p { margin: 0; font-size: calc(var(--os-text-base) * 1.071); opacity: .92; line-height: 1.5; }
   .installer-progress-carousel > .installer-showcase-dots { position: relative; z-index: 1; }
@@ -2246,7 +2557,7 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   /* Done: a real modal layer above the whole page. */
   .installer-overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: color-mix(in srgb, var(--os-scrim-color, #000) 60%, transparent); backdrop-filter: blur(10px); animation: installer-overlay-in var(--os-motion-duration-base) var(--os-motion-easing-standard); }
   @keyframes installer-overlay-in { from { opacity: 0; } to { opacity: 1; } }
-  .installer-overlay-card { inline-size: min(92vw, 480px); box-sizing: border-box; display: grid; justify-items: center; gap: 14px; padding: 36px 32px 30px; text-align: center; border-radius: var(--os-card-radius); border: 1px solid var(--installer-card-border, var(--bs-border-color)); background: linear-gradient(180deg, color-mix(in srgb, var(--bs-success) 7%, var(--bs-secondary-bg)), var(--bs-secondary-bg) 40%); box-shadow: 0 24px 70px color-mix(in srgb, var(--os-shadow-color, #000) 45%, transparent); animation: installer-card-in var(--os-motion-duration-slow, 380ms) var(--os-motion-easing-decelerate, ease-out) both; }
+  .installer-overlay-card { inline-size: min(92vw, 480px); box-sizing: border-box; display: grid; justify-items: center; gap: 14px; padding: 36px 32px 30px; text-align: center; border-radius: var(--os-card-radius); border: 1px solid var(--installer-card-border, var(--bs-border-color)); background: linear-gradient(180deg, color-mix(in srgb, var(--bs-success) 7%, var(--bs-secondary-bg)), var(--bs-secondary-bg) 40%); box-shadow: var(--os-shadow-xl); animation: installer-card-in var(--os-motion-duration-slow, 380ms) var(--os-motion-easing-decelerate, ease-out) both; }
   @keyframes installer-card-in { from { opacity: 0; transform: translateY(12px) scale(.97); } to { opacity: 1; transform: none; } }
   .installer-overlay-icon { display: grid; place-items: center; inline-size: 72px; block-size: 72px; border-radius: 50%; font-size: calc(var(--os-text-base) * 2.6); color: var(--bs-success); background: color-mix(in srgb, var(--bs-success) 14%, transparent); box-shadow: 0 0 0 8px color-mix(in srgb, var(--bs-success) 7%, transparent), 0 0 40px color-mix(in srgb, var(--bs-success) 30%, transparent); }
   .installer-overlay-card h2 { margin: 0; font-family: var(--os-font-display, inherit); font-size: calc(var(--os-text-base) * 1.714); letter-spacing: -.02em; color: var(--bs-heading-color, var(--bs-body-color)); }
@@ -2266,8 +2577,8 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   .installer-button:active:not(:disabled), .installer-icon-button:active { transform: scale(.97); }
   .installer-button:focus-visible, .installer-icon-button:focus-visible, .installer-back:focus-visible, .installer-link-button:focus-visible, .installer-try:focus-visible, .installer-network-row:focus-visible { outline: 2px solid var(--bs-primary); outline-offset: 2px; }
   .installer-button:disabled { opacity: .45; cursor: not-allowed; }
-  .installer-button.primary { background: linear-gradient(180deg, color-mix(in srgb, var(--bs-primary) 88%, #fff), var(--bs-primary)); color: var(--os-on-color, #fff); border-color: var(--bs-primary); box-shadow: 0 6px 20px color-mix(in srgb, var(--bs-primary) 32%, transparent); }
-  .installer-button.primary:hover:not(:disabled) { background: linear-gradient(180deg, color-mix(in srgb, var(--bs-primary) 78%, #fff), color-mix(in srgb, var(--bs-primary) 92%, #fff)); border-color: var(--bs-primary); box-shadow: 0 8px 26px color-mix(in srgb, var(--bs-primary) 45%, transparent); }
+  .installer-button.primary { background: linear-gradient(180deg, color-mix(in srgb, var(--bs-primary) 88%, var(--os-on-color, #fff)), var(--bs-primary)); color: var(--os-on-color, #fff); border-color: var(--bs-primary); box-shadow: 0 6px 20px color-mix(in srgb, var(--bs-primary) 32%, transparent); }
+  .installer-button.primary:hover:not(:disabled) { background: linear-gradient(180deg, color-mix(in srgb, var(--bs-primary) 78%, var(--os-on-color, #fff)), color-mix(in srgb, var(--bs-primary) 92%, var(--os-on-color, #fff))); border-color: var(--bs-primary); box-shadow: 0 8px 26px color-mix(in srgb, var(--bs-primary) 45%, transparent); }
   .installer-button.primary:disabled { box-shadow: none; }
   .installer-button.primary .bi-arrow-right { transition: transform var(--os-motion-duration-fast) var(--installer-ease); }
   .installer-button.primary:hover:not(:disabled) .bi-arrow-right { transform: translateX(3px); }
@@ -2400,12 +2711,12 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   .installer-secondary-actions { inline-size: 100%; justify-self: center; display: grid; gap: 14px; }
   .installer-try { position: relative; inline-size: 100%; min-block-size: 96px; box-sizing: border-box; border: 1px solid var(--installer-card-border); border-radius: var(--os-radius-lg); background: var(--installer-card-bg); color: var(--bs-body-color); font: inherit; cursor: pointer; padding: 20px 22px; display: grid; grid-template-columns: 48px minmax(0,1fr) auto; gap: 18px; align-items: center; text-align: start; transition: border-color var(--os-motion-duration-fast) var(--installer-ease), background var(--os-motion-duration-fast), box-shadow var(--os-motion-duration-base) var(--installer-ease), transform var(--os-motion-duration-base) var(--installer-ease); }
   .installer-try:disabled { opacity: .55; cursor: not-allowed; transform: none; }
-  .installer-try > i:first-child { display: grid; place-items: center; inline-size: 48px; block-size: 48px; border-radius: 14px; font-size: calc(var(--os-text-base) * 1.6); color: var(--bs-link-color, var(--bs-primary)); background: color-mix(in srgb, var(--bs-primary) 14%, transparent); border: 1px solid color-mix(in srgb, var(--bs-primary) 24%, transparent); transition: background var(--os-motion-duration-fast), color var(--os-motion-duration-fast); }
+  .installer-try > i:first-child { display: grid; place-items: center; inline-size: 48px; block-size: 48px; border-radius: var(--os-radius-xl, 14px); font-size: calc(var(--os-text-base) * 1.6); color: var(--bs-link-color, var(--bs-primary)); background: color-mix(in srgb, var(--bs-primary) 14%, transparent); border: 1px solid color-mix(in srgb, var(--bs-primary) 24%, transparent); transition: background var(--os-motion-duration-fast), color var(--os-motion-duration-fast); }
   .installer-try > i:last-child { color: var(--bs-secondary-color); transition: transform var(--os-motion-duration-fast) var(--installer-ease), color var(--os-motion-duration-fast); }
   .installer-try > span { display: grid; gap: 5px; min-inline-size: 0; }
   .installer-try strong { font-size: var(--os-text-lg); color: var(--bs-heading-color, var(--bs-body-color)); }
   .installer-try small { color: var(--bs-secondary-color); font-size: var(--os-text-sm); line-height: 1.5; }
-  .installer-try:hover:not(:disabled) { border-color: color-mix(in srgb, var(--bs-primary) 70%, var(--bs-border-color)); background: color-mix(in srgb, var(--bs-primary) 7%, var(--installer-card-bg)); box-shadow: 0 12px 36px color-mix(in srgb, var(--bs-primary) 18%, transparent); transform: translateY(-2px); }
+  .installer-try:hover:not(:disabled) { border-color: color-mix(in srgb, var(--bs-primary) 70%, var(--bs-border-color)); background: color-mix(in srgb, var(--bs-primary) 7%, var(--installer-card-bg)); box-shadow: var(--os-shadow-lg); transform: translateY(-2px); }
   .installer-try:hover:not(:disabled) > i:last-child { color: var(--bs-link-color, var(--bs-primary)); transform: translateX(3px); }
   [dir="rtl"] .installer-try:hover:not(:disabled) > i:last-child { transform: scaleX(-1) translateX(3px); }
   .installer-try:hover:not(:disabled) > i:first-child { background: var(--bs-primary); color: var(--os-on-color, #fff); }
@@ -2413,7 +2724,7 @@ OsInstallerApp.styles = `${OsAppShellBase.styles}
   /* Try or Install: two equal hero cards. */
   .installer-hero-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(14px, 1.6vw, 22px); }
   .installer-hero-choice { min-block-size: clamp(200px, 30vh, 280px); grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr; align-items: start; align-content: stretch; gap: 18px; padding: clamp(22px, 2.4vw, 32px); }
-  .installer-hero-choice > i:first-child { grid-column: 1; grid-row: 1; inline-size: 60px; block-size: 60px; border-radius: 18px; font-size: calc(var(--os-text-base) * 2); }
+  .installer-hero-choice > i:first-child { grid-column: 1; grid-row: 1; inline-size: 60px; block-size: 60px; border-radius: var(--os-radius-xl, 18px); font-size: calc(var(--os-text-base) * 2); }
   .installer-hero-choice > span { grid-column: 1 / -1; grid-row: 2; align-self: start; gap: 8px; padding-block-start: clamp(8px, 2vh, 24px); }
   .installer-hero-choice > i:last-child { grid-column: 2; grid-row: 1; align-self: start; font-size: var(--os-text-lg); }
   .installer-hero-choice strong { font-family: var(--os-font-display, inherit); font-size: clamp(20px, 1.7vw, 26px); letter-spacing: -.015em; }

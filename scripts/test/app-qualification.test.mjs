@@ -46,7 +46,7 @@ test("isolated unqualified app is rejected with concrete missing inventory/plan 
 test("missing command, job mapping, verification, human gate and unsupported jobs fail closed", () => {
   for (const mutate of [
     value => value.operationInventory.jobs.splice(0, 1),
-    value => { value.qualification.checks[1].jobs = []; },
+    value => { for (const check of value.qualification.checks) check.jobs = check.jobs?.slice(1); }, // no check has the first job any more
     value => { delete value.operationInventory.jobs[0].verification; },
     value => { for (const check of value.qualification.checks) check.gates = check.gates.filter(gate => gate !== "human-binding"); },
     value => value.operationInventory.unsupportedJobs.push({ id: "unimplemented-operation", reason: "not done" })
@@ -158,8 +158,9 @@ test("handoff boundary rejects completion without a passing gate and limits work
     await mkdir(path.join(directory, "scripts"));
     for (const name of ["agent-handoff.mjs", "qualify-app.mjs", "check-agent-app-coverage.mjs"]) await writeFile(path.join(directory, "scripts", name), await readFile(path.join(ROOT, "scripts", name)));
     await mkdir(path.join(directory,"scripts/lib"));
-    for (const name of ["app-qualification-plan.mjs", "agent-catalogue-sources.mjs"]) await writeFile(path.join(directory,"scripts/lib",name),await readFile(path.join(ROOT,"scripts/lib",name)));
+    for (const name of ["app-qualification-plan.mjs", "agent-catalogue-sources.mjs", "asked-and-closed-jobs.mjs", "closed-for.mjs"]) await writeFile(path.join(directory,"scripts/lib",name),await readFile(path.join(ROOT,"scripts/lib",name)));
     await mkdir(path.join(directory, "project/agent-contracts/generated"), { recursive: true });
+    await writeFile(path.join(directory, "mkosi.version"), "0.0.1\n");
     await writeFile(path.join(directory, "component.js"), "export class Fixture {}\n");
     await writeFile(path.join(directory, "guidance.json"), JSON.stringify({ appId: missingAppId }));
     await writeAgentSourcesFixture(directory,{apps:{ apps: [{ id: missingAppId, component: { source: "component.js" }, guidanceSource: "guidance.json" }] }});

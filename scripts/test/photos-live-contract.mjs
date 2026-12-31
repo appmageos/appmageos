@@ -1,14 +1,27 @@
 // Installed live qualification for Photos. Invoked by `just test-photos-live <instance> <uid>`, never inline JS.
+// The desktop background comes back at the end. The clipboard doesn't: it holds the script's own picture afterwards.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, copyFile, rm, stat, readFile } from "node:fs/promises";
+import { mkdtemp, writeFile, copyFile, rm, stat, readFile, readdir, chown } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { semanticResult } from "./appmage-live-lib.mjs";
+
+/** The jobs of tests/qualification.json this script checks on a running system, and the command of each. */
+export const JOBS = Object.freeze({
+  "tab-new": "app.tab.new", "tab-select": "app.tab.select", "open": "photos.open", "tab-close": "photos.tab.close",
+  "workspace-set": "photos.workspace.set", "zoom-set": "photos.zoom.set", "transform": "photos.transform",
+  "adjustment-set": "photos.adjustment.set", "adjustments-reset": "photos.adjustments.reset", "original-show": "photos.original.show",
+  "tool-set": "photos.tool.set", "brush-set": "photos.brush.set", "paint-add": "photos.paint.add", "color-pick": "photos.color.pick", "paint-clear": "photos.paint.clear",
+  "crop-select": "photos.crop.select", "crop-apply": "photos.crop.apply", "selection-cancel": "photos.selection.cancel", "undo": "photos.undo", "redo": "photos.redo",
+  "save": "photos.save", "export": "photos.export", "copy": "photos.copy", "print": "photos.print", "show-in-files": "photos.show-in-files", "background-set": "photos.background.set",
+  "picture-step": "photos.picture.step", "trash": "photos.trash", "folder-show": "photos.folder.show", "folder-close": "photos.folder.close", "folder-open": "photos.folder.open",
+  "folder-select": "photos.folder.select", "folder-trash": "photos.folder.trash", "trash-restore": "photos.trash.restore", "slideshow-set": "photos.slideshow.set"
+});
 
 export const APP_ID = "org.appmage.Photos";
 export const INITIAL_WIDTH = 32;
@@ -158,6 +171,18 @@ export async function cleanupSession({ owned, listWindows, surfaces, rpc, tempDi
   }
 }
 
+/** Takes what came out of the script's own folder out of the Trash again, and nothing else. */
+export async function emptyOwnTrash(folder) {
+  const trash = path.join(path.dirname(folder), ".local/share/Trash");
+  for (const name of await readdir(path.join(trash, "info")).catch(() => [])) {
+    const info = path.join(trash, "info", name);
+    const from = decodeURIComponent((await readFile(info, "utf8")).match(/^Path=(.*)$/mu)?.[1] || "");
+    if (!from.startsWith(`${folder}/`)) continue;
+    await rm(path.join(trash, "files", name.replace(/\.trashinfo$/u, "")), { recursive: true, force: true });
+    await rm(info, { force: true });
+  }
+}
+
 async function main() {
   const exec = promisify(execFile);
   const uid = process.argv[2];
@@ -204,7 +229,7 @@ async function main() {
   await exec("chmod", ["666", fixturePath]);
 
   const owned = [];
-  let target = null;
+  let target = null, ownFolder = null, openedFiles = null, background = null;
   const outcomes = [];
 
   async function diagnostic(code) {
@@ -303,8 +328,6 @@ async function main() {
     for (const requiredCmd of [
       "photos.workspace.set",
       "photos.zoom.set",
-      "photos.save",
-      "photos.export",
       "photos.undo",
       "photos.redo",
       "photos.transform",
@@ -313,6 +336,7 @@ async function main() {
       assert.ok(boundCommands.includes(requiredCmd), `Human UI binding missing for: ${requiredCmd}`);
     }
 
+    const looked = async () => (await read("photos.state")).document;
     // 6. Initial state read & loaded fixture dimension verification
     const initialState = await read("photos.state");
     assert.ok(initialState, "Photos state must be readable");
@@ -434,7 +458,7 @@ async function main() {
     assert.equal(exportDims.height, INITIAL_WIDTH, `Exported height after 90deg turn must be ${INITIAL_WIDTH} (was ${INITIAL_HEIGHT})`);
 
     // 15. Verified durable save: assert sha256 AND geometry inversion (16x32) in saved fixture file
-    const saveResult = await command("photos.save", { filePath: fixturePath });
+    const saveResult = await command("photos.save", { filePath: fixturePath, replace: true, document: await looked() });
     assert.equal(saveResult.saved, true);
     assert.ok(typeof saveResult.sha256 === "string" && saveResult.sha256.startsWith("sha256:"));
 
@@ -450,13 +474,112 @@ async function main() {
     assert.equal(saveDims.width, INITIAL_HEIGHT, `Saved fixture width after 90deg turn must be ${INITIAL_HEIGHT} (was ${INITIAL_WIDTH})`);
     assert.equal(saveDims.height, INITIAL_WIDTH, `Saved fixture height after 90deg turn must be ${INITIAL_WIDTH} (was ${INITIAL_HEIGHT})`);
 
+    // 16. Painting, colours, crop and the comparison: what the state says and what the exported file holds.
+    await command("photos.workspace.set", { workspace: "paint" });
+    const steps = async () => (await read("photos.history")).undoCount;
+    const before = await steps();
+    assert.equal((await command("photos.paint.add", { kind: "rectangle", points: [{ x: 2, y: 2 }, { x: 13, y: 12 }], color: "#ff0000", strokeWidth: 3 })).changed, true);
+    assert.equal(await steps(), before + 1);
+    assert.equal((await command("photos.color.pick", { x: 2, y: 7 })).color, "#ff0000");
+    await command("photos.undo");
+    assert.notEqual((await command("photos.color.pick", { x: 2, y: 7 })).color, "#ff0000");
+    await command("photos.redo");
+    assert.equal((await command("photos.color.pick", { x: 2, y: 7 })).color, "#ff0000");
+    await assert.rejects(command("photos.paint.add", { kind: "brush", points: [{ x: 5000, y: 1 }] }));
+    await command("photos.original.show", { show: true });
+    assert.equal((await read("photos.state")).showingOriginal, true);
+    await command("photos.original.show", { show: false });
+    const old = await looked();
+    assert.equal((await command("photos.paint.clear", { document: old })).cleared, true);
+    await assert.rejects(command("photos.paint.clear", { document: old }), "the picture is another one now");
+    assert.equal((await command("photos.paint.clear", { document: await looked() })).cleared, false);
+    await command("photos.zoom.set", { mode: "custom", factor: 4, center: { x: 2, y: 2 } });
+    assert.equal((await read("photos.state")).zoom, 4);
+    await command("photos.crop.select");
+    assert.equal((await read("photos.state")).choosingArea, true);
+    await command("photos.selection.cancel");
+    assert.equal((await read("photos.state")).choosingArea, false);
+    await command("photos.crop.select", { x: 1, y: 2, width: 10, height: 20 });
+    assert.deepEqual((await read("photos.state")).areaShown, { x: 1, y: 2, width: 10, height: 20 });
+    await command("photos.crop.apply");
+    const croppedPath = path.join(tempDir, "cropped.png");
+    await command("photos.export", { filePath: croppedPath });
+    assert.deepEqual(readPngDimensions(await readFile(croppedPath)), { width: 10, height: 20 });
+
+    // 17. Tabs, the folder, the Trash and the slideshow, in a folder of the script's own in the test account's home.
+    const { home } = await rpc("FileManagerRpc.getUserDirectories"), owner = await stat(home);
+    ownFolder = await mkdtemp(path.join(home, "appmage-live-photos-"));
+    await chown(ownFolder, owner.uid, owner.gid);
+    const mine = async (name, bytes) => { const file = path.join(ownFolder, name); await writeFile(file, bytes); await chown(file, owner.uid, owner.gid); return file; };
+    const [a, b, broken] = [await mine("a.png", createSyntheticPng(40, 20)), await mine("b.png", createSyntheticPng(20, 40)), await mine("c.png", "no picture")];
+    const exists = (file) => stat(file).then(() => true, () => false);
+    const tabs = async () => (await read("photos.tabs"));
+    const shared = async (id, value) => (await cli(["ui", "semantic", JSON.stringify(target), "command", id, "--value", JSON.stringify(value ?? {})])).results[0].value;
+    const start = await tabs();
+    assert.equal((await shared("app.tab.new")).verification.passed, true);
+    const added = (await tabs()).tabs.find((tab) => !start.tabs.some((old) => old.id === tab.id));
+    assert.ok(added, "a new tab is there");
+    assert.equal((await shared("app.tab.select", start.activeTabId)).verification.passed, true);
+    assert.equal((await tabs()).activeTabId, start.activeTabId);
+    await command("photos.tab.close", { tabId: added.id });
+    await assert.rejects(command("photos.tab.close", { tabId: start.activeTabId }), "the cropped picture is unsaved");
+    await command("photos.tab.close", { tabId: start.activeTabId, discardChanges: true, document: await looked() });
+    assert.equal((await command("photos.open", { filePath: a })).shown, true);
+    assert.deepEqual([(await read("photos.state")).filePath, (await read("photos.state")).format], [a, "PNG"]);
+    assert.deepEqual(await command("photos.picture.step", { direction: "next" }), { filePath: b, position: 2, total: 3, shown: true });
+    assert.equal((await command("photos.picture.step", { direction: "next" })).shown, false);
+    assert.equal((await read("photos.state")).unreadable, true);
+    await command("photos.folder.show", { folderPath: ownFolder });
+    assert.deepEqual((await read("photos.folder")).names, ["a.png", "b.png", "c.png"]);
+    await command("photos.folder.select", { mode: "only", filePaths: [a, b] });
+    await command("photos.slideshow.set", { action: "start", seconds: 60 });
+    assert.deepEqual([(await read("photos.slideshow")).total, (await read("photos.slideshow")).filePath], [2, a]);
+    await command("photos.slideshow.set", { action: "next" });
+    assert.equal((await read("photos.slideshow")).filePath, b);
+    await command("photos.slideshow.set", { action: "stop" });
+    await command("photos.folder.trash", { filePaths: [a, b] });
+    assert.deepEqual([await exists(a), await exists(b), await exists(broken)], [false, false, true]);
+    await command("photos.trash.restore");
+    assert.deepEqual([await exists(a), await exists(b)], [true, true]);
+    await command("photos.folder.open", { filePath: a });
+    assert.equal((await read("photos.state")).filePath, a);
+    await command("photos.folder.show", { folderPath: ownFolder });
+    await command("photos.folder.close");
+    assert.equal((await read("photos.folder")).open, false);
+
+    // 18. What leaves the window: clipboard, Files, desktop background, print. The person's background comes back.
+    await command("photos.copy");
+    const filesBefore = (await listWindows()).filter((w) => w.appId === "org.appmage.Files").map((w) => w.id);
+    await command("photos.show-in-files");
+    for (let tried = 0; tried < 100 && !openedFiles; tried += 1) { openedFiles = (await listWindows()).find((w) => w.appId === "org.appmage.Files" && !filesBefore.includes(w.id)); if (!openedFiles) await sleep(100); }
+    assert.ok(openedFiles, "Files opened a window");
+    background = (await rpc("WallpaperRpc.getWallpapers")).desktopConfig ;
+    background ||= { type: "image", value: (await rpc("WallpaperRpc.getWallpapers")).desktop };
+    await command("photos.background.set");
+    assert.equal((await rpc("WallpaperRpc.getWallpapers")).desktopConfig?.value, a);
+    // The system's print window belongs to a person; this checks the page that is handed to it.
+    await diagnostic(`const view = Object.values(app.layoutEngine.componentManager.componentInstances).find((item) => item.constructor.name === "OsPhotosApp"); view._printPreview = (page) => { window.__printed = page.querySelector("img")?.src.slice(0, 22); }; return true;`);
+    await command("photos.print");
+    assert.equal(await diagnostic("return window.__printed;"), "data:image/png;base64,");
+    await command("photos.trash", { filePath: a });
+    assert.equal(await exists(a), false);
+    assert.equal((await read("photos.state")).filePath, b, "the next picture of the folder is shown");
+
     // Restore baseline
-    await command("photos.adjustments.reset", {});
+    await command("photos.adjustments.reset", { document: await looked() });
     await command("photos.workspace.set", { workspace: initialWorkspace });
     await command("photos.zoom.set", { mode: initialZoomMode });
   } finally {
-    // 16. Guaranteed cleanup: closes windows via DesktopWindowRpc.performAction, asserts both native windows and controllers gone, and does not swallow failures
-    await cleanupSession({ owned, listWindows, surfaces, rpc, tempDir });
+    // Guaranteed cleanup: closes windows via DesktopWindowRpc.performAction, asserts both native windows and controllers gone, and does not swallow failures
+    // Each step runs whatever became of the one before; what failed is reported together.
+    const problems = [];
+    const step = (work) => Promise.resolve().then(work).catch((error) => problems.push(error));
+    if (background) await step(() => rpc("WallpaperRpc.saveBackgroundSettings", { target: "desktop", config: background }));
+    if (openedFiles) await step(() => rpc("DesktopWindowRpc.performAction", { id: openedFiles.id, action: "close" }));
+    if (ownFolder) await step(() => emptyOwnTrash(ownFolder));
+    if (ownFolder) await step(() => rm(ownFolder, { recursive: true, force: true }));
+    await step(() => cleanupSession({ owned, listWindows, surfaces, rpc, tempDir }));
+    if (problems.length) throw new AggregateError(problems, `Clean-up: ${problems.map((error) => error.message).join("; ")}`);
   }
 
   // Emitted strictly after cleanup confirmation
@@ -466,6 +589,7 @@ async function main() {
       target,
       ownedWindowInstanceId: owned[0] || null,
       commandsTested: outcomes.length,
+      qualification: { cleanup: true, exactTarget: true, jobs: Object.keys(JOBS), gates: ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"] },
       verifiedCommands: outcomes.filter((o) => o.verified?.passed).length,
       scope: "owned fresh Photos window qualification, explicit UUID and startupIntent new, native window and UI preflight, exact controller targeting with ambiguity rejection and readinessPhase ready, human DOM click parity, nonsquare synthetic PNG with quarter-rotation geometry proof (32x16 -> 16x32), independent digest readback, and verified dual-surface cleanup"
     })}\n`

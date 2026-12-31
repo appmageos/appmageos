@@ -17,6 +17,8 @@ export async function digestBytes(bytes) {
 }
 
 export const PIECE_BYTES = 1024 * 1024;
+/** What is queued goes to the disk at least this often, so that a crash costs seconds of a recording. */
+export const FLUSH_MS = 2000;
 export const MAX_BACKLOG_BYTES = 32 * 1024 * 1024;
 
 /**
@@ -25,15 +27,19 @@ export const MAX_BACKLOG_BYTES = 32 * 1024 * 1024;
  * published, the temporary file removed). Only the not-yet-sent tail is held in memory: blobs are queued, joined into
  * pieces of about PIECE_BYTES and sent one at a time. A write that falls further behind than maxBacklogBytes fails
  * rather than growing without bound. The first failure is kept in `error`, reported once through onError, and makes
- * every later push a no-op; finish then rethrows it.
+ * every later push a no-op. finish then publishes what was written before it, with `partial` in the reply; when nothing
+ * was, or the file service can't, it throws, and release() leaves the rest to the file service.
  */
 export class ChunkedFileWriter {
-  constructor({ rpc, filePath, pieceBytes = PIECE_BYTES, maxBacklogBytes = MAX_BACKLOG_BYTES, maxBytes, onError, onProgress }) {
+  constructor({ rpc, filePath, pieceBytes = PIECE_BYTES, maxBacklogBytes = MAX_BACKLOG_BYTES, maxBytes, onError, onProgress, flushMs = FLUSH_MS, transform = null }) {
     this.rpc = rpc;
     this.filePath = filePath;
     this.pieceBytes = pieceBytes;
     this.maxBacklogBytes = maxBacklogBytes;
     this.maxBytes = maxBytes;
+    this.flushMs = flushMs;
+    this.transform = transform;   // { push(bytes), end() }: changes the content on its way to the disk
+    this.flushedAt = Date.now();
     this.onError = onError;
     this.onProgress = onProgress;
     this.uploadId = null;
@@ -53,7 +59,7 @@ export class ChunkedFileWriter {
   get totalBytes() { return this.sentBytes + this.pendingBytes; }
 
   async open({ expectedBytes } = {}) {
-    const reply = await this.rpc("FileManagerRpc.beginUpload", { filePath: this.filePath, createOnly: true, ...(this.maxBytes ? { maxBytes: this.maxBytes } : {}), ...(expectedBytes ? { expectedBytes } : {}) });
+    const reply = await this.rpc("FileManagerRpc.beginUpload", { filePath: this.filePath, createOnly: true, keepPartial: true, ...(this.maxBytes ? { maxBytes: this.maxBytes } : {}), ...(expectedBytes ? { expectedBytes } : {}) });
     if (!reply?.uploadId) throw contractError("UPLOAD_UNAVAILABLE", "The file service did not open an upload");
     this.uploadId = reply.uploadId;
     this.pieceMaxBytes = Math.min(this.pieceBytes, Number(reply.chunkMaxBytes) || this.pieceBytes);
@@ -75,7 +81,10 @@ export class ChunkedFileWriter {
     this.pending.push(blob);
     this.pendingBytes += blob.size;
     if (this.pendingBytes > this.maxBacklogBytes) { this.fail(contractError("WRITE_TOO_SLOW", "The disk could not keep up with the recording")); return; }
-    if (this.pendingBytes >= this.pieceMaxBytes) this.schedule(false);
+    const due = Date.now() - this.flushedAt >= this.flushMs;
+    if (!due && this.pendingBytes < this.pieceMaxBytes) return;
+    this.flushedAt = Date.now();
+    this.schedule(due);
   }
 
   schedule(all) {
@@ -91,27 +100,43 @@ export class ChunkedFileWriter {
       while (this.pending.length && size < this.pieceMaxBytes) { const blob = this.pending.shift(); blobs.push(blob); size += blob.size; }
       this.pendingBytes -= size;
       const bytes = new Uint8Array(await new Blob(blobs).arrayBuffer());
-      for (let offset = 0; offset < bytes.length && !this.error; offset += this.pieceMaxBytes) {
-        const piece = bytes.subarray(offset, offset + this.pieceMaxBytes);
-        await this.rpc("FileManagerRpc.appendUpload", { uploadId: this.uploadId, index: this.index, contentBase64: base64Bytes(piece), chunkSha256: await digestBytes(piece) });
-        this.index += 1;
-        this.sentBytes += piece.length;
-        this.onProgress?.({ sentBytes: this.sentBytes, totalBytes: this.totalBytes });
-      }
+      await this.write(this.transform ? this.transform.push(bytes) : bytes);
+    }
+  }
+
+  async write(bytes) {
+    for (let offset = 0; offset < bytes.length && !this.error; offset += this.pieceMaxBytes) {
+      const piece = bytes.subarray(offset, offset + this.pieceMaxBytes);
+      await this.rpc("FileManagerRpc.appendUpload", { uploadId: this.uploadId, index: this.index, contentBase64: base64Bytes(piece), chunkSha256: await digestBytes(piece) });
+      this.index += 1;
+      this.sentBytes += piece.length;
+      this.onProgress?.({ sentBytes: this.sentBytes, totalBytes: this.totalBytes });
     }
   }
 
   /** Send everything still queued, then publish and return the service's reply. FILE_EXISTS leaves the upload open for another name. */
-  async finish({ filePath, expectedBytes } = {}) {
+  async finish({ filePath } = {}) {
     this.closed = true;
     await this.schedule(true);
-    if (this.error) throw this.error;
+    if (this.transform) await (this.chain = this.chain.then(() => this.write(this.transform.end())).catch(error => this.fail(error)));
+    if (this.error && !this.sentBytes) throw this.error;
+    const expectedBytes = this.sentBytes;
     const reply = await this.rpc("FileManagerRpc.finishUpload", { uploadId: this.uploadId, ...(filePath && filePath !== this.filePath ? { filePath } : {}), ...(expectedBytes ? { expectedBytes } : {}) });
     if (reply?.success === true) this.uploadId = null;   // published; anything else is the caller's to judge, then abort
-    return reply;
+    return this.error ? { ...reply, partial: true } : reply;
   }
 
-  async abort() {
+  /** The window can't finish this file: the file service publishes what it has, now or when it notices the silence. */
+  async release() {
+    this.closed = true;
+    if (!this.error) await this.schedule(true);
+    await this.end({ keep: true });
+  }
+
+  /** Throw everything away. */
+  async abort() { await this.end({}); }
+
+  async end(how) {
     this.closed = true;
     this.error ||= contractError("UPLOAD_ABORTED", "The write was abandoned");
     this.pending = [];
@@ -120,7 +145,7 @@ export class ChunkedFileWriter {
     this.uploadId = null;
     if (!uploadId) return;
     await this.chain.catch(() => {});
-    try { await this.rpc("FileManagerRpc.abortUpload", { uploadId }); }
+    try { await this.rpc("FileManagerRpc.abortUpload", { uploadId, ...how }); }
     catch (error) { this.log?.debug?.("Abort not confirmed", { message: error?.message }); }
   }
 }

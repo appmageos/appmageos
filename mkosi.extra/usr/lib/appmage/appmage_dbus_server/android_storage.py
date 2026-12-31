@@ -233,7 +233,7 @@ def guest_target(stack, media, grant, media_uid, source, readonly):
     parts = guest_parts(grant)
     for index, part in enumerate(parts):
         try:
-            os.mkdir(part, mode=0o770, dir_fd=parent)
+            os.mkdir(part, mode=0o770, dir_fd=parent)  # shared-mode: this process set its umask to 0007
         except FileExistsError:
             pass
         parent = directory(stack, parent, part)
@@ -349,7 +349,7 @@ def move_tree(source, target, uid, gid):
                         if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
                             raise
                     fresh = unique_name(target, name)
-                    os.mkdir(fresh, mode=0o755, dir_fd=target)
+                    os.mkdir(fresh, mode=0o755, dir_fd=target)  # shared-mode: this process set its umask to 0022
                     return os.open(fresh, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=target)
                 destination = as_owner(uid, gid, open_target)
                 try:
@@ -366,6 +366,7 @@ def move_tree(source, target, uid, gid):
             try:
                 def copy():
                     fresh = unique_name(target, name)
+                    # shared-mode: this process set its umask to 0022
                     writer = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                      0o644, dir_fd=target)
                     try:

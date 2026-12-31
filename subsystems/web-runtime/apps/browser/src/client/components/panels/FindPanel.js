@@ -4,19 +4,24 @@ export class FindPanel {
     this.host = host;
   }
 
-  // OsBrowserTransientPanel.activate() fully replaceChildren()+render()s on
-  // every props update, including a match-count-only update from
-  // OsBrowserApp's find-result listener -- this panel instance is reused
-  // across those (never recreated), so it needs its own way to tell "the
-  // find bar was genuinely just opened" from "still open, a count came
-  // in" to avoid stealing focus/re-selecting the query on every keystroke.
   // `generation` changes only on a real new open (a new transient request),
-  // never on a same-session props patch.
+  // never on a props patch of the panel that is already open.
   resetTransientState(_props, generation) {
     if (generation !== this._lastGeneration) {
       this._lastGeneration = generation;
       this._openedOnce = false;
+      this.open = null;
     }
+  }
+
+  /**
+   * A result for the panel that is already open changes the count and nothing else. The field is never replaced or
+   * rewritten: a replaced field loses the keyboard after the first letter, and an older answer would undo newer typing.
+   */
+  update(props) {
+    if (!this.open || !this.host.container.contains(this.open.bar)) return false;
+    this.open.count.textContent = props.count || "0 / 0";
+    return true;
   }
 
   render(props) {
@@ -73,14 +78,7 @@ export class FindPanel {
 
     bar.append(input, count, matchCase, prevBtn, nextBtn, close);
     host.container.append(bar);
-    // Only steal focus/select-all on the panel's real first open, not on
-    // every match-count update -- OsBrowserTransientPanel's activate()
-    // fully replaceChildren()+render()s on EVERY props update (there's no
-    // partial-update path), and this panel instance is reused across those,
-    // so re-running this unconditionally reset the user's cursor/selection
-    // to "select all" on every keystroke once match-count updates started
-    // actually arriving (confirmed live 2026-08-27: needed for the "shows
-    // 0/0" fix below, so this guard has to ship alongside it).
+    this.open = { bar, count };
     if (!this._openedOnce) {
       this._openedOnce = true;
       requestAnimationFrame(() => { input.focus(); input.select(); });

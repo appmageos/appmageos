@@ -230,7 +230,7 @@ def main():
 
     # UKI installed LAST, with the boot-count suffix (spec §27, §3).
     boot_linux = _boot_linux_dir()
-    boot_linux.mkdir(parents=True, exist_ok=True)
+    boot_linux.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The filename MUST be all-lowercase. systemd-boot v261 (boot.c
     # boot_entry_add_type2) sets a boot-counted entry's id from the raw
     # filename WITHOUT case-folding, while LoaderEntryOneShot / @saved /

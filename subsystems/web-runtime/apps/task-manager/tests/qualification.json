@@ -1,0 +1,501 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.TaskManager",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:43d187a5847b6caf6f77f46d13667ab1b8ffc6e507975b0fce335b35189094f4",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/task-manager/src/client/TaskManagerModel.js",
+        "digest": "sha256:48acb3270d6a6835062d776f96692b431541aafa0cdcb215396d5ecc88e4a654"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/task-manager/src/client/ApplicationEnder.js",
+        "digest": "sha256:344c2288029a67f5ac3b23dc74aacaba38c5d3692ef817c3625bd569d8fcfb21"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/SystemMetricsService.js",
+        "digest": "sha256:cc40ea45c8415164fe0d682018f08ee25c3b9552adba5614e64e0b7be7d0f3fc"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/desktop/StartupEntries.js",
+        "digest": "sha256:587b4456038ec1bceefd99195018ffad76a9f2fd4b941491acc03a40d5b1e055"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "open-view",
+        "summary": "Open one of the six views: overview, performance, applications, processes, services or startup.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.view.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.view.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/open-view.json"
+      },
+      {
+        "id": "read-state",
+        "summary": "Read the view, scope, selection, filters, sorting, counts, health and headline figures.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "task-manager.state"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/read-state.json"
+      },
+      {
+        "id": "read-tables",
+        "summary": "Read the applications, processes, services or startup applications, and whether the list is known.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "task-manager.list"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.list"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-same-answers.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/read-tables.json"
+      },
+      {
+        "id": "read-performance",
+        "summary": "Read the figures of Overview and Performance: processors, memory, pressure, disk, network, graphics, temperatures, fans, power and batteries.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "task-manager.performance"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.performance"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-same-answers.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/read-performance.json"
+      },
+      {
+        "id": "filter-tables",
+        "summary": "Search a table.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.filter.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.filter.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/filter-tables.json"
+      },
+      {
+        "id": "sort-tables",
+        "summary": "Sort a table by a column.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.sort.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.sort.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/sort-tables.json"
+      },
+      {
+        "id": "inspect-item",
+        "summary": "Open the details of one application or process.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.inspect"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.inspect"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/inspect-item.json"
+      },
+      {
+        "id": "close-inspector",
+        "summary": "Close the details.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.inspector.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.inspector.close"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/close-inspector.json"
+      },
+      {
+        "id": "show-application-processes",
+        "summary": "Show the processes of one application.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.application.processes.show"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.application.processes.show"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/show-application-processes.json"
+      },
+      {
+        "id": "refresh-data",
+        "summary": "Read the current view's data again.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.refresh"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.refresh"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/refresh-data.json"
+      },
+      {
+        "id": "end-application",
+        "summary": "End one application, asking its windows to close first.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.application.end"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.application.end"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-end-application.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/end-application.json"
+      },
+      {
+        "id": "stop-process",
+        "summary": "End or force one process to end.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.process.stop"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.process.stop"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/stop-process.json"
+      },
+      {
+        "id": "control-service",
+        "summary": "Start, stop or restart one of the person's own services.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.service.control"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.service.control"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-services-startup-keyboard.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/control-service.json"
+      },
+      {
+        "id": "remove-startup-application",
+        "summary": "Take an application out of startup.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.startup.remove"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.startup.remove"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-services-startup-keyboard.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/remove-startup-application.json"
+      },
+      {
+        "id": "release-all-users",
+        "summary": "Go back from all users' processes to the person's own and give the approval back.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "task-manager.scope.release"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "task-manager.scope.release"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.TaskManager/release-all-users.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke any menu item of Resources through the generic live menu.",
+        "reason": "The generic app.menu.invoke callback reports only that the item was called; it checks no result.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      },
+      {
+        "id": "show-all-users",
+        "summary": "Show the processes and services of all users.",
+        "reason": "Only a person can do it: an administrator types the password in the system's dialog. The release check has no place for such an action yet, so it blocks."
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.TaskManager"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/task-manager/package.json",
+          "subsystems/web-runtime/apps/task-manager/tests/task-manager-agent-control.test.js",
+          "subsystems/web-runtime/apps/task-manager/tests/task-manager-end-application.test.js",
+          "subsystems/web-runtime/apps/task-manager/tests/task-manager-services-startup-keyboard.test.js",
+          "subsystems/web-runtime/apps/task-manager/tests/task-manager-same-answers.test.js",
+          "subsystems/web-runtime/apps/task-manager/tests/task-manager-titlebar.test.js",
+          "subsystems/web-runtime/apps/task-manager/tests/helpers/task-manager-component-fixture.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "open-view",
+          "read-state",
+          "read-tables",
+          "read-performance",
+          "filter-tables",
+          "sort-tables",
+          "inspect-item",
+          "close-inspector",
+          "show-application-processes",
+          "refresh-data",
+          "end-application",
+          "stop-process",
+          "control-service",
+          "remove-startup-application",
+          "release-all-users"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-task-manager-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-task-manager-live.sh",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/task-manager-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "open-view",
+          "read-state",
+          "read-tables",
+          "read-performance",
+          "filter-tables",
+          "sort-tables",
+          "inspect-item",
+          "close-inspector",
+          "show-application-processes",
+          "refresh-data",
+          "end-application",
+          "stop-process",
+          "control-service",
+          "remove-startup-application"
+        ]
+      },
+      {
+        "id": "installed-all-users",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-task-manager-live",
+          "{instance}",
+          "{uid}",
+          "scope"
+        ],
+        "files": [
+          "scripts/just/test-task-manager-live.sh",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/task-manager-live-contract.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "release-all-users"
+        ],
+        "requiresHuman": true,
+        "administrator": "system.monitor.all"
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.TaskManager"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "verification",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "refresh-data"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.TaskManager"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-state",
+          "read-tables",
+          "read-performance",
+          "filter-tables",
+          "sort-tables",
+          "inspect-item",
+          "close-inspector",
+          "show-application-processes",
+          "refresh-data",
+          "control-service",
+          "remove-startup-application",
+          "release-all-users"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "task-manager/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/task-manager/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "semantic"
+        ],
+        "jobs": [
+          "open-view",
+          "read-state",
+          "read-tables",
+          "read-performance",
+          "filter-tables",
+          "sort-tables",
+          "inspect-item",
+          "close-inspector",
+          "show-application-processes",
+          "refresh-data",
+          "end-application",
+          "stop-process",
+          "control-service",
+          "remove-startup-application",
+          "release-all-users"
+        ]
+      }
+    ]
+  }
+}

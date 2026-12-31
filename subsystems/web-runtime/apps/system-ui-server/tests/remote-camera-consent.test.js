@@ -109,7 +109,7 @@ describe("phone camera consent", () => {
     const privacy = new CameraPrivacy(service, { autoStart: false, devRoot: "/nonexistent-dev", procRoot: "/nonexistent-proc" });
     await privacy.setRemoteCameras([{ sessionId: "s1" }]);
     expect(privacy.getCameraInUse()).toBe(true);
-    expect(privacy.getCameraUsers()[0]).toMatchObject({ app: "Phone camera (MageLink)", via: "magelink" });
+    expect(privacy.getCameraUsers()[0]).toMatchObject({ app: "Phone camera (AppMage Link)", via: "magelink" });
     await privacy.setRemoteCameras([]);
     expect(privacy.getCameraInUse()).toBe(false);
     expect(events.map(([, e]) => e.active)).toEqual([true, false]);

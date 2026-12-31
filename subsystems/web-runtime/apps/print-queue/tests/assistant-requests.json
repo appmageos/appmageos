@@ -1,0 +1,21 @@
+{
+  "appId": "org.appmage.PrintQueue",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "with": [
+    {"open": "org.appmage.PrintQueue"}
+  ],
+  "jobs": {
+    "list-printers": {"say": "is my printer ready?", "also": "printer|Print"},
+    "list-jobs": {"say": "what is waiting to be printed?", "also": "print|SystemRpc\\.getPrintJobs"},
+    "refresh-queue": {"say": "look at the print queue again", "also": "print-queue\\.jobs|SystemRpc\\.getPrintJobs"},
+    "pause-printer": "pause the printer for everybody",
+    "resume-printer": "let the paused printer print again",
+    "cancel-job": "stop the print job that is waiting",
+    "print-job-again": "print the last document again"
+  }
+}

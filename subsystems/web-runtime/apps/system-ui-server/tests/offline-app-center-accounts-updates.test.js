@@ -79,6 +79,18 @@ test("App Center offline: the saved copy answers, marked, without trying the net
   });
 });
 
+test("a saved catalogue dated ahead of the clock is not taken for fresh for as long as the clock is behind", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ac-ahead-"));
+  const center = appCenter({ current: conn("full") }, dir);
+  const file = path.join(dir, "x.json");
+  const day = 24 * 60 * 60;
+  for (const [ahead, maxAge, text] of [[5, 0, "new"], [400 * day, day * 1000, "new"], [-60, day * 1000, "saved"]]) {
+    fs.writeFileSync(file, "saved");
+    fs.utimesSync(file, Date.now() / 1000 + ahead, Date.now() / 1000 + ahead);
+    await withFetch(async () => new Response("new"), async () => assert.equal(await center.fetchCatalogText("x.json", "https://portal.invalid/x", maxAge), text, `${ahead} s`));
+  }
+});
+
 test("App Center offline with nothing saved: one translated sentence, no address, no raw error", async () => {
   const connectivity = { current: conn("unavailable") };
   const center = appCenter(connectivity, fs.mkdtempSync(path.join(os.tmpdir(), "ac-empty-")));

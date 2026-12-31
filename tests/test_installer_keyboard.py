@@ -29,7 +29,14 @@ class Keymap(unittest.TestCase):
         for module in (INSTALLER, load_firstboot()):
             with self.subTest(module=module.__name__):
                 self.assertEqual(module.keymap_command({"keyboard": "gb"}), ["localectl", "set-x11-keymap", "gb", "", ""])
-                self.assertEqual(module.keymap_command({"keyboard": "in", "keyboardVariant": "tam"}), ["localectl", "set-x11-keymap", "in", "", "tam"])
+                self.assertEqual(module.keymap_command({"keyboard": "de", "keyboardVariant": "neo"}), ["localectl", "set-x11-keymap", "de", "", "neo"])
+
+    def test_a_keyboard_without_a_to_z_gets_a_latin_one_and_a_key_to_switch(self):
+        # The user name takes a-z only, and the login screen asks for the password: with Arabic alone neither can be typed.
+        for module in (INSTALLER, load_firstboot()):
+            with self.subTest(module=module.__name__):
+                self.assertEqual(module.keymap_command({"keyboard": "ara"}), ["localectl", "set-x11-keymap", "ara,us", "", "", "grp:win_space_toggle"])
+                self.assertEqual(module.keymap_command({"keyboard": "in", "keyboardVariant": "tam"}), ["localectl", "set-x11-keymap", "in,us", "", "tam,", "grp:win_space_toggle"])
 
     def test_first_boot_writes_the_keyboard(self):
         firstboot = load_firstboot()

@@ -16,6 +16,12 @@
     "folders",
     "file manager"
   ],
+  "searchWords": {
+    "es": ["carpetas", "explorador de archivos", "gestor de archivos", "documentos", "directorio"],
+    "ar": ["ملفات", "مجلدات", "المجلدات", "مدير الملفات", "مستكشف الملفات"],
+    "ta": ["கோப்புறைகள்", "கோப்பு மேலாளர்", "ஆவணங்கள்"],
+    "hi": ["फ़ोल्डर", "फ़ाइल प्रबंधक", "फ़ाइल मैनेजर", "दस्तावेज़"]
+  },
   "mimeTypes": [
     "inode/directory",
     "application/zip",

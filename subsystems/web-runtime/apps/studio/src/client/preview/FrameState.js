@@ -3,7 +3,7 @@
 // the ffmpeg graph (server/render/FfmpegGraph.js) computes for that frame: the source time, the box, the camera crop,
 // opacity, redactions and the grade, in numbers the player turns into CSS. No DOM, no I/O: unit-tested against the
 // graph's own arithmetic, and read by agents as `studio.preview.frame` ("seeing" the frame without pixels).
-import { sampleAt, animates } from "./curves.js";
+import { sampleAt, animates, fadeAt } from "./curves.js";
 
 const EPS = 1e-6;
 const even = v => Math.max(0, Math.round(v / 2) * 2);
@@ -43,6 +43,7 @@ export function parseGrade(filters = []) {
       steps.push({ kind: "linear", slope, intercept: y0 - slope * x0 });
       continue;
     }
+    if (/^fade=.*:alpha=1$/.test(f)) continue; // drawn as opacity (curves.js fadeAt)
     unsupported.push(f.split("=")[0]);
   }
   return { steps, unsupported };
@@ -113,6 +114,7 @@ export function mediaState(layer, plan, t) {
     shadow = m.shadow;
     if (m.camera.length && (animates(m.camera, k => k.zoom) || m.camera.some(k => k.zoom !== 1))) camera = cameraCrop(m.camera, local, { cw, ch });
   }
+  opacity *= fadeAt(layer.filters, local);
   return {
     clipId: layer.clipId, type: "media", mediaKind: layer.mediaKind, media: layer.media,
     sourceTime: Math.max(0, (layer.in ?? 0) + local), local,

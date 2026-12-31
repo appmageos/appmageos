@@ -4,6 +4,8 @@ export default class TelegramBridgeProvider extends BaseAccountProvider {
   static id = "telegram";
   static name = "Telegram";
   static icon = "bi bi-telegram";
+  /** Nothing receives or sends its messages yet, so it is not offered, and an account of it is not "connected". */
+  static offered = false;
   static category = "messaging_chat";
   static supportedServices = ["chat", "contacts"];
   static authMode = "credentials";
@@ -28,16 +30,9 @@ export default class TelegramBridgeProvider extends BaseAccountProvider {
     return true;
   }
 
-  async verifyConnection(account, credentials) {
-    const healthy = Boolean(credentials?.sessionString || credentials?.phoneNumber);
-    return {
-      healthy,
-      services: {
-        chat: { healthy, status: healthy ? "connected" : "action_required" },
-        contacts: { healthy, status: healthy ? "connected" : "action_required" }
-      },
-      latencyMs: 35
-    };
+  async verifyConnection() {
+    const off = { healthy: false, status: "action_required" };
+    return { healthy: false, services: { chat: off, contacts: off }, error: "Telegram can't be connected yet." };
   }
 
   toCanonicalChat(tgMsg) {

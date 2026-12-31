@@ -21,6 +21,12 @@ export const CHECK_PROBLEM_WORDS = Object.freeze({
   failed: "Couldn't check for updates. Try again later.",
 });
 
+// Why an update leaves the start-up program alone (appmage_secureboot_keys.py). Each sentence is a translation key.
+const START_PROGRAM_LEFT = Object.freeze({
+  "other-system": "Another system on this computer uses the same start-up program, so AppMageOS leaves that program as it is. System updates still work.",
+  unreadable: "AppMageOS could not check the start-up program, so that program was not updated. System updates still work."
+});
+
 /** The words for a check problem code (unknown codes read as "failed"), or null. */
 export function checkProblemWords(code) {
   return code ? (CHECK_PROBLEM_WORDS[code] || CHECK_PROBLEM_WORDS.failed) : null;
@@ -68,10 +74,11 @@ export default class UpdatesPanel {
 
   async _refresh() {
     if (this._retired) return;
-    let status = {}, prefs = {}, history = [];
-    try { status = await this.shell.rpc("UpdateRpc.getStatus") || {}; } catch (e) { this.log.warn?.("getStatus", e); }
-    try { prefs = (await this.shell.rpc("UpdateRpc.getPreferences"))?.preferences || {}; } catch {}
-    try { history = (await this.shell.rpc("UpdateRpc.getHistory"))?.history || []; } catch {}
+    let status, prefs = null, history = null;
+    // An unread status is never shown as "up to date": the first time it is the page's error with Try again, later the page stays as it was.
+    try { status = await this.shell.rpc("UpdateRpc.getStatus") || {}; } catch (e) { this.log.warn?.("getStatus", e); if (this._status) return; throw e; }
+    try { prefs = (await this.shell.rpc("UpdateRpc.getPreferences"))?.preferences || {}; } catch (e) { this.log.warn?.("getPreferences", e); }
+    try { history = (await this.shell.rpc("UpdateRpc.getHistory"))?.history || []; } catch (e) { this.log.warn?.("getHistory", e); }
     // A machine whose profile turned installing off (cloud-try §14.4) never suggests installing.
     if (status.mode === "live") {
       try { status.installOff = ((await this.shell.rpc("MachinePolicyRpc.getRestrictions"))?.off || []).some((o) => o.feature === "installer"); } catch {}
@@ -83,7 +90,9 @@ export default class UpdatesPanel {
     this._wire();
   }
 
-  _html(s, p, history) {
+  _html(s, prefs, history) {
+    const p = prefs || {};
+    const unread = (text) => `<div class="settings-row" role="alert"><span style="color:var(--os-text-secondary)">${text}</span></div>`;
     const esc = (x) => this.shell.escapeHtml(String(x ?? ""));
     const running = esc(s.runningVersion || "");
     const live = s.mode === "live";
@@ -98,7 +107,7 @@ export default class UpdatesPanel {
     } else if (dev && !s.previewEnabled) {
       statusCard = this._devCard(p, off);
     } else {
-      statusCard = (dev ? this._devCard(p, off) : "") + this._statusCard(s, esc, running);
+      statusCard = (dev && prefs ? this._devCard(p, off) : "") + this._statusCard(s, esc, running);
     }
 
     const autoDownload = !!p.downloadAutomatically;
@@ -107,12 +116,14 @@ export default class UpdatesPanel {
       <h3 class="group-title">${this.t("AppMageOS Updates")}</h3>
       <div class="settings-row"><span>${this.t("Version")}</span><span style="font-weight:600">${running || "—"}</span></div>
       ${statusCard}
+      ${START_PROGRAM_LEFT[s.startProgram] ? `<div class="settings-row" data-testid="updates-start-program"><i class="bi bi-info-circle"></i>
+        <span>${esc(this.t(START_PROGRAM_LEFT[s.startProgram]))}</span></div>` : ""}
     </div>
 
     <div class="settings-group glass" ${live ? "style='opacity:.5;pointer-events:none'" : ""}>
       <h3 class="group-title">${this.t("Automatic updates")}</h3>
       ${off ? `<div class="settings-row" data-testid="updates-locked">${machineLockHtml(this.shell, lock, esc)}</div>` : ""}
-      ${this._toggle("check", this.t("Check for updates automatically"),
+      ${!prefs ? unread(this.t("These settings couldn't be read. Trying again…")) : `${this._toggle("check", this.t("Check for updates automatically"),
         this.t("Periodically checks whether a newer AppMageOS release is available. This does not download or install updates."),
         p.checkAutomatically !== false, off)}
       ${this._toggle("notify", this.t("Notify me when updates are available"),
@@ -122,15 +133,12 @@ export default class UpdatesPanel {
         this.t("Downloads and prepares AppMageOS updates in the background. A restart is still required before the new version becomes active."),
         autoDownload, off)}
       ${autoDownload ? this._toggle("metered", this.t("Download over metered connections"),
-        "", !!p.downloadOverMetered, off) : ""}
-      ${autoDownload ? this._toggle("restart", this.t("Restart automatically to finish updates"),
-        this.t("Allows AppMageOS to restart automatically after an update has been prepared."),
-        !!p.restartAutomatically, off) : ""}
+        "", !!p.downloadOverMetered, off) : ""}`}
     </div>
 
     <div class="settings-group glass">
       <h3 class="group-title">${this.t("Update history")}</h3>
-      ${history.length ? history.slice(0, 12).map(h => `
+      ${!history ? unread(this.t("The update history couldn't be read. Trying again…")) : history.length ? history.slice(0, 12).map(h => `
         <div class="settings-row">
           <span>${esc(h.version || h.targetVersion || "")} · ${esc(this._historyLabel(h))}</span>
           <span style="color:var(--os-text-secondary)">${esc(this._date(h.at))}</span>
@@ -153,6 +161,9 @@ export default class UpdatesPanel {
     const v = esc(s.targetVersion || "");
     const dl = s.downloadBytesEstimate ? this._mb(s.downloadBytesEstimate) : null;
     const problem = checkProblemWords(s.checkProblem);
+    // "Up to date" only after a check that ended with it: a computer that never checked, or that was told of an update
+    // it can't take yet, is not up to date.
+    const upToDate = Boolean(s.lastCheckedAt) && (!s.message || /^AppMageOS is up to date\.?$/u.test(s.message));
     // Checking needs the internet: data-requires lets the shell's one availability renderer grey
     // the button with the resolver's words and next step while offline or behind a sign-in page.
     const checkButton = this._checking ? `<button class="installer-button" data-act="check" disabled>${this.t("Checking for updates…")}</button>`
@@ -160,8 +171,10 @@ export default class UpdatesPanel {
     const map = {
       IDLE: () => (problem ? `<div class="settings-row" data-testid="updates-check-problem" data-problem="${esc(s.checkProblem)}"><i class="bi bi-exclamation-circle"></i>
         <span>${esc(this.t(problem))}</span>
+        ${checkButton}</div>` : !upToDate ? `<div class="settings-row" data-testid="updates-not-checked"><i class="bi bi-info-circle"></i>
+        <span>${s.lastCheckedAt && s.message ? esc(this.t(s.message)) : this.t("AppMageOS has not checked for updates yet.")}</span>
         ${checkButton}</div>` : `<div class="settings-row is-safe"><i class="bi bi-check-circle-fill"></i>
-        <span>${s.message ? esc(s.message) : this.t("AppMageOS is up to date")}</span>
+        <span>${this.t("AppMageOS is up to date")}</span>
         ${checkButton}</div>`),
       CHECKING: () => `<div class="settings-row"><span>${this.t("Checking for updates…")}</span></div>`,
       AVAILABLE: () => `<div class="settings-row">
@@ -193,8 +206,8 @@ export default class UpdatesPanel {
         <div style="flex:1"><div style="font-weight:600">${this.t("Update reverted")}</div>
         <div style="font-size:var(--os-text-xs);color:var(--os-text-secondary)">${this.t("The system returned to {r} because {v} did not finish starting successfully.", { r: running, v })}</div></div>
         ${this._change("download", this.t("Try again"))}</div>`,
-      CANCELLED: () => this.map?.IDLE?.() || `<div class="settings-row"><span>${this.t("Update cancelled")}</span>
-        <button class="installer-button" data-act="check">${this.t("Check for updates")}</button></div>`,
+      CANCELLED: () => `<div class="settings-row"><span>${this.t("Update cancelled")}</span>
+        ${checkButton}</div>`,
     };
     const busy = ["PREPARING", "TRANSFERRING_ROOT", "TRANSFERRING_VERITY", "VERIFYING", "COMMITTING"].includes(st);
     const card = map[st] || map.IDLE; // html-ok: the cards above, each value escaped there
@@ -251,17 +264,21 @@ export default class UpdatesPanel {
           else if (Object.hasOwn(CHANGES, act)) await this.shell.rpc(CHANGES[act], {}, { elevationToken: await this.shell.ensureElevated() });
           else if (act === "apply") await this._restart();
           else if (act === "unlock-settings") { await unlockSettings(this.shell); return; }
-        } catch (e) { this.log.warn?.(`update action ${act}`, e); }
+        } catch (e) {
+          this.log.warn?.(`update action ${act}`, e);
+          const failed = { download: "The download didn't start. Try again.", apply: "The restart didn't start. Try again.", cancel: "The update was not cancelled. Try again.", "unlock-settings": "Settings stayed locked." }[act];
+          if (failed) this.shell.showStatus?.(this.t(failed), "error");
+        }
         await this._refresh();
       });
     });
     this.container.querySelectorAll("[data-pref]").forEach(cb => {
       cb.addEventListener("change", async () => {
         const map = { preview: "devImagePreview", check: "checkAutomatically", notify: "notifyAvailable",
-          download: "downloadAutomatically", restart: "restartAutomatically", metered: "downloadOverMetered" };
+          download: "downloadAutomatically", metered: "downloadOverMetered" };
         if (!this.shell.elevationToken) { await this._refresh(); return; }
         try { await this.shell.rpc("UpdateRpc.setPreferences", { [map[cb.dataset.pref]]: cb.checked }, { elevationToken: this.shell.elevationToken }); }
-        catch (e) { this.log.warn?.("setPreferences", e); }
+        catch (e) { this.log.warn?.("setPreferences", e); this.shell.showStatus?.(this.t("Could not save that change."), "error"); }
         await this._refresh();
       });
     });
@@ -275,7 +292,7 @@ export default class UpdatesPanel {
     if (h.event === "failed") return this.t("Failed");
     if (h.event === "staged") return this.t("Downloaded");
     if (h.event === "cancelled") return this.t("Cancelled");
-    return h.event || "";
+    return this.t("Unknown");
   }
 
   async save(shell) {

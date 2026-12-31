@@ -1,6 +1,6 @@
 ---
 title: Use Your Phone with Your Computer
-description: Use your phone as a touchpad, keyboard or webcam, chat with the Assistant and get its notifications, through MageLink.
+description: Use your phone as a touchpad, keyboard or webcam, chat with the Assistant and get its notifications, through AppMage Link.
 guide: user
 version: 0.3.1
 last_updated: 2026-12-23
@@ -9,7 +9,7 @@ maturity: preview
 
 # Use Your Phone with Your Computer
 
-With **MageLink** on your phone, signed in to the same AppMage Account, your
+With **AppMage Link** on your phone, signed in to the same AppMage Account, your
 phone can work with your AppMageOS computer. It can:
 
 - act as a **touchpad** or **keyboard** for the computer;
@@ -19,7 +19,7 @@ phone can work with your AppMageOS computer. It can:
 
 ## Connect your phone
 
-1. Sign in to MageLink on your phone with your AppMage Account.
+1. Sign in to AppMage Link on your phone with your AppMage Account.
 2. The first time the phone wants to use your computer, the computer asks
    **Pair this device?** on its own screen. Switch off what the phone should not
    do, and choose **Allow**.
@@ -38,7 +38,7 @@ has the details.
 
 ## Limits
 
-- MageLink in a web browser is paired once too, like a phone. A private window
+- AppMage Link in a web browser is paired once too, like a phone. A private window
   is a new device each time.
 - The Assistant can show you the list of devices, but only you can pair or
   forget a device.

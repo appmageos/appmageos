@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -97,10 +98,79 @@ class PackageList(unittest.TestCase):
                 known["bash"] = ("5.3-2", "bash", "GPL")
                 self.assertIn("bash\t5.3-2\tbash\tboth", check.write_list(folder, PIN).read_text())
                 check.releasable(image)
-            check.forget_notes(folder)
-            self.assertEqual([path.name for path in folder.iterdir()], [image.name])
+
+    def test_an_image_is_not_releasable_from_the_start_of_its_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder) / "release"
+            folder.mkdir()
+            for name in ("appmageos-release_0.3.1.packages.tsv", "appmageos-release_0.4.0.packages.tsv", "appmageos-release_0.4.0.manifest", "initrd.packages"):
+                (folder / name).touch()
+            check.begin(folder, "0.4.0")
+            self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                             ["appmageos-release_0.3.1.packages.tsv", "appmageos-release_0.4.0.not-releasable.txt"])
             with self.assertRaises(SystemExit):
-                check.releasable(image)
+                check.releasable(folder / "appmageos-release_0.4.0.raw")
+
+    def test_no_package_is_older_than_in_the_last_release(self):
+        released = {"openssl": "4.1.1-1", "linux": "7.3.9.arch1-1", "cups": "2:2.4.21-1", "libsoup3": "3.8.1-1.1", "gone": "1-1"}
+        known = {"openssl": ("4.1.0-1", "", ""), "linux": ("7.3.10.arch1-1", "", ""), "cups": ("2:2.4.21-1", "", ""), "libsoup3": ("3.8.0-1", "", "")}
+        ours = {"libsoup3": ("3.8.1-1.1", "", "")}
+        self.assertEqual(check.gone_back(released, known, ours), ["openssl 4.1.0-1: the last release has 4.1.1-1"])
+        engine = {"webkitgtk-6.0": "2.54.5-1.4"}
+        stock = lambda version: check.gone_back(engine, {"webkitgtk-6.0": (version, "", "")}, {}, {"webkitgtk-6.0"})
+        self.assertEqual(stock("2.54.5-1"), [], "a clone without our build takes Arch's of the same version")
+        self.assertEqual(len(stock("2.54.4-3")), 1)
+        self.assertEqual(len(check.gone_back(engine, {"webkitgtk-6.0": ("2.54.5-1", "", "")}, {})), 1, "a release needs our build")
+        self.assertEqual(len(check.gone_back({"libsoup3": "3.8.1-3"}, {"libsoup3": ("3.8.1-2", "", "")}, {}, {"libsoup3"})), 1, "it was Arch's own")
+        self.assertEqual(len(check.gone_back(engine, {}, {"webkitgtk-6.0": ("2.54.5-1.3", "", "")}, set(engine))), 1, "our own older build")
+        with mock.patch.object(check, "last_release", return_value=released), \
+                mock.patch.object(check, "fetch"), mock.patch.object(check, "read_snapshot", return_value=known), \
+                mock.patch.object(check, "own_builds", return_value=ours):
+            with self.assertRaises(SystemExit) as stopped:
+                check.main(["not-older", "dev"])
+            self.assertIn("openssl 4.1.0-1", str(stopped.exception))
+
+    def test_a_release_needs_our_own_builds_even_when_archs_is_newer(self):
+        known = {"webkitgtk-6.0": ("2.54.6-1", "", "")}
+        with mock.patch.object(check, "last_release", return_value={"webkitgtk-6.0": "2.54.5-1.4"}), mock.patch.object(check, "fetch"), \
+                mock.patch.object(check, "read_snapshot", return_value=known), mock.patch.object(check, "own_builds", return_value={}):
+            check.main(["not-older", "dev"])
+            with self.assertRaises(SystemExit) as stopped:
+                check.main(["not-older", "release"])
+        self.assertIn("just build-webkit --admit", str(stopped.exception))
+
+    def test_a_release_needs_a_package_of_ours_that_arch_does_not_have(self):
+        with mock.patch.object(check, "last_release", return_value={"appmage-librice": "0.4.3-3"}), mock.patch.object(check, "fetch"), \
+                mock.patch.object(check, "read_snapshot", return_value={}), mock.patch.object(check, "own_builds", return_value={}):
+            with self.assertRaises(SystemExit) as stopped:
+                check.main(["not-older", "release"])
+        self.assertIn("appmage-librice", str(stopped.exception))
+
+    def test_versions_are_ordered_as_pacman_orders_them(self):
+        """Expected values from pacman 7.1's vercmp, which Debian and Ubuntu don't install with pacman."""
+        for one, other, order in (("7.3.6.arch1-1", "7.3.10.arch1-1", -1), ("2:2.4.20-2", "9.9-1", 1), ("1.0rc1-1", "1.0-1", -1),
+                                  ("1.0.a-1", "1.0-1", 1), ("2.44+r95+ga19-1", "2.44+r78+gfcf-1", 1), ("1.5-1", "1.5", 0),
+                                  ("1.4rc5-19", "1.4rc5-2", 1), ("001-1", "1-1", 0), ("1.0a-1", "1.0.1-1", -1)):
+            self.assertEqual((check.compare(one, other), check.compare(other, one)), (order, -order), (one, other))
+
+    def test_the_versions_of_a_release_are_remembered(self):
+        with tempfile.TemporaryDirectory() as folder:
+            listed, kept = pathlib.Path(folder) / "x.packages.tsv", pathlib.Path(folder) / "kept"
+            row = "pam\t1.7.3-1\tpam\tboth\tGPL\tArch Linux\n"
+            listed.write_text("# X 0.3.1: every package in the image (1 packages)\n# head\n" + row)
+            check.remember_release(listed, kept)
+            root = pathlib.Path(folder)
+            (root / "mkosi.version").write_text("0.4.0\n")
+            (root / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [0.3.1] - 2026-12-24\n\n## [0.3.0] - 2026-12-19\n")
+            self.assertEqual(check.last_release(kept, root), {"pam": "1.7.3-1"})
+            (root / "CHANGELOG.md").write_text("## [0.4.0] - 2027-01-01\n\n## [0.3.1] - 2026-12-24\n")
+            self.assertEqual(check.last_release(kept, root), {"pam": "1.7.3-1"}, "0.4.0 itself is being built")
+            (root / "mkosi.version").write_text("0.4.1\n")
+            with self.assertRaises(SystemExit, msg="the list of 0.4.0 was forgotten"):
+                check.last_release(kept, root)
+            listed.write_text("# X 0.3.1: every package in the image (2 packages)\n" + row)
+            with self.assertRaises(SystemExit):
+                check.remember_release(listed, kept)
 
     def test_no_note_no_list(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -108,6 +178,12 @@ class PackageList(unittest.TestCase):
             (folder / "image_1.manifest").write_text(json.dumps({"packages": [{"name": "bash", "version": "5.3-1"}]}))
             with self.assertRaises(SystemExit):
                 check.write_list(folder, PIN)
+
+    def test_the_build_runs_mkosi_as_root(self):
+        """Ubuntu's AppArmor setting refuses mkosi's sandbox to a normal user, and only a second build got that far."""
+        source = (pathlib.Path(__file__).resolve().parents[2] / "scripts/build-os.sh").read_text()
+        runs = re.findall(r'(\S+) "\$MKOSI_BIN" ', source)
+        self.assertEqual([word for word in runs if word != "-x"], ["sudo"] * 2)
 
     def test_the_build_makes_the_image_folder_as_the_person(self):
         """On a fresh checkout mkosi, as root, made it, and the list could not be written at the end of the build."""

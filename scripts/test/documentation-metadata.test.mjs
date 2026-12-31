@@ -56,3 +56,9 @@ test("similarly named sibling directories are outside the publication root", asy
   assert.equal(result.ok, false);
   assert.match(result.output, /link escapes docs root/u);
 });
+
+test("a link to a file of one computer is refused, also when the file is there", async (t) => {
+  const result = await run(t, metadata, { body: `[Checker](file://${checker})` });
+  assert.equal(result.ok, false);
+  assert.match(result.output, /a link to a file of one computer/u);
+});

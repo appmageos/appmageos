@@ -86,6 +86,7 @@ def build_problems(record, configs, scripts):
     for name, text in sorted(scripts.items()):
         lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
         fetch = next((i for i, line in enumerate(lines) if FETCHER in line), len(lines))
+        # verified-by: nothing is built here, the line only looks for the command in our scripts
         # The image build is long: it fetches before it compiles anything. The others fetch before they need it.
         first = next((i for i, line in enumerate(lines) if "cargo build" in line and (name == IMAGE_BUILD or any(f"{folder} " in line for folder in configs))), len(lines))
         if fetch > first:

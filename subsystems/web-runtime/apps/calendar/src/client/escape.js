@@ -53,3 +53,8 @@ export function openLink(rpc, value) {
   if (!url) return Promise.resolve(false);
   return Promise.resolve(rpc("DesktopAppRegistryRpc.openUrl", { url })).then(() => true);
 }
+/** A click on a link: one that doesn't open says so with `notice`, or the click would seem to do nothing. */
+export function followLink(rpc, value, { log, notice }) {
+  return openLink(rpc, value).then((opened) => { if (!opened) throw new Error("not a link that can be opened"); })
+    .catch((error) => { log?.warn?.("Link not opened", { message: error.message }); notice?.("The link could not be opened. Try again."); });
+}

@@ -15,13 +15,14 @@ export default class MeshRpc extends BaseRpc {
     return new MeshInspector({ portalRpc: (method, params) => account.portalRpc(method, params) });
   }
 
-  @rpcMethod({ permission: "system-only", risk: "read",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read",
     description: "The mesh on this computer: state (enrolling, connected, degraded, error, disabled when the administrator turned it off, or MESH_OFF), applied map seq and policy version, own name and addresses, peer count.",
     schema: z.object({}).optional() })
   async status() { return (await this.inspector()).state(); }
 
-  @rpcMethod({ permission: "system-only", risk: "read", check: "MeshRpc.status",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read", check: "MeshRpc.status",
     description: "This computer's mesh peers from the applied map: name, dns name, addresses, path (direct or relayed), last handshake.",
+    intents: ["which of my computers are reachable in my private network"],
     schema: z.object({}).optional() })
   async peers() { return (await this.inspector()).peers(); }
 
@@ -51,12 +52,13 @@ export default class MeshRpc extends BaseRpc {
     });
   }
 
-  @rpcMethod({ permission: "system-only", risk: "privileged", check: "MeshRpc.status",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "privileged", check: "MeshRpc.status",
     description: "Turn the mesh on or off on this computer (Settings, administrator). Off removes the mesh interface and its firewall rules; on brings them back from the last map.",
+    intents: ["turn my private network off", "switch the mesh on"],
     schema: z.object({ enabled: z.boolean() }) })
   async setEnabled({ enabled }, context) { return (await this.control()).setEnabled(enabled, context?.elevationToken); }
 
-  @rpcMethod({ permission: "system-only", risk: "destructive", check: "MeshRpc.status",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "destructive", check: "MeshRpc.status",
     description: "Make this computer leave the mesh (Settings, administrator): its mesh keys are wiped and the portal retires them; it joins again with new keys.",
     schema: z.object({}).optional() })
   async leave(_payload, context) { return (await this.control()).leave(context?.elevationToken); }

@@ -24,7 +24,8 @@ for (const args = process.argv.slice(2); args.length;) {
 }
 if (!appId || !instance || !/^[a-zA-Z0-9_-]+$/u.test(instance)) throw new Error("Require --app <app-id> and valid --instance <name>; no implicit target");
 const digest = data => createHash("sha256").update(data).digest("hex");
-async function run(program, args) { return exec(program, args, { cwd: root, timeout: 60000, maxBuffer: 1024 * 1024 }); }
+// 5 minutes: the catalogue check takes 10 seconds, and more than one minute on a computer that also builds.
+async function run(program, args) { return exec(program, args, { cwd: root, timeout: 300000, maxBuffer: 1024 * 1024 }); }
 const just = args => run("just", args);
 async function deploy() {
   await run("node", ["scripts/generate-agent-catalogue.mjs", "--check"]);

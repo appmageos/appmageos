@@ -3,12 +3,14 @@ title: Assistant development
 description: Component-owned contracts, shared AI/voice boundaries and focused regression validation.
 guide: developer
 version: 0.2.0
-last_updated: 2026-10-20
+last_updated: 2026-12-25
 maturity: preview
 ---
 
 <!-- Generated from subsystems/web-runtime/apps/agent/docs/development.md by just agent-catalogue. Edit that source, not this publication input. -->
 
+
+Specification: `project/docs/architecture/specs/ai-agent-architecture.md`
 
 # Ownership and tests
 
@@ -35,3 +37,11 @@ empty-thread window and exact target, local filter binding, remount and cleanup.
 It never submits a model prompt, grants tool approval or activates the microphone.
 Provider/account/voice/tool execution and exhaustive release qualification remain
 separate authorized tests.
+
+## Reading a reply aloud
+
+`ReadAloud.js` belongs to the window and reads one reply at a time: another reply takes over,
+and closing the window stops it. The button under a reply and the command
+`agent.read-aloud.stop` use the same object. A voice call is separate
+(`agent.voice.interrupt`). The end of the sound comes from `audio-playback-ended`, never
+from a timer.

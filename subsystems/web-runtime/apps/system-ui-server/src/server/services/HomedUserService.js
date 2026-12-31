@@ -1,3 +1,4 @@
+import { rootReason, withoutAnswer } from "../helpers/root-refusal.js";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -20,6 +21,35 @@ const RESET_ERRORS = {
   NotEncrypted: "This computer isn't encrypted, so it has no recovery key.",
   InvalidArgument: "That isn't a recovery key.",
 };
+// No answer, or one before homed shows the change: the new password may be set. The person is locked out and can't
+// look at the account, as in Settings; trying it is the only way to know.
+const RESET_UNCONFIRMED = "Your new password may already be set. Close this and try to sign in with it first. If that doesn't work, reset it again.";
+
+// What Root1 refuses for a reason the person can do something about.
+const REFUSALS = {
+  LastAdministrator: { code: "LAST_ADMINISTRATOR", message: "This computer needs at least one administrator who can sign in. Make another person an administrator first." },
+  ChangeNotConfirmed: { code: "CHANGE_NOT_CONFIRMED", message: "The change of this account is not confirmed yet. Look at the account again in a moment." },
+  Busy: { code: "ACCOUNT_BUSY", message: "An account is being changed. Try again in a moment." },
+  RateLimited: { code: "TOO_MANY_ATTEMPTS", message: "Too many attempts. Wait a minute, then try again." },
+  BadSecret: { code: "WRONG_PASSWORD", message: "The current password is not right." },
+  AlreadyExists: { code: "ACCOUNT_EXISTS", message: "This username is already in use." },
+  HomeLimitBelowUse: { code: "HOME_LIMIT_BELOW_USE", message: "This person already uses more than that." },
+};
+
+function refusal(error) {
+  const known = REFUSALS[withoutAnswer(error) ? "ChangeNotConfirmed" : rootReason(error)];
+  return known ? Object.assign(new Error(known.message), { code: known.code }) : error;
+}
+
+/** What the login screen is told when a reset with the recovery key did not end well. */
+export function resetFailure(error) {
+  const reason = rootReason(error);
+  if (reason === "ChangeNotConfirmed" || withoutAnswer(error)) {
+    return Object.assign(new Error(RESET_UNCONFIRMED), { code: REFUSALS.ChangeNotConfirmed.code });
+  }
+  const known = RESET_ERRORS[reason];
+  return Object.assign(new Error(known || "The password could not be reset."), { code: known ? reason : "OperationFailed" });
+}
 
 export default class HomedUserService extends BaseService {
   async list() {
@@ -30,6 +60,7 @@ export default class HomedUserService extends BaseService {
     }).filter(user => user.uid > 0
       && user.uid < 65534
       && !["nologin", "false"].includes(user.shell.split("/").pop())
+      // uid range: accounts of the installed system
       && (user.uid >= 1000 || user.home.endsWith(".homedir")));
     for (const user of users) {
       try {
@@ -41,9 +72,11 @@ export default class HomedUserService extends BaseService {
         // A home folder limit (§5.7): homed applies diskSize as the subvolume's quota. Off (no
         // diskSize) by default; usage comes from homed's own status.
         if (Number.isFinite(parsed.diskSize)) user.homeLimit = parsed.diskSize;
-        const usage = parsed.status?.diskUsage ?? parsed.diskUsage;
+        // homed files its status under the ID of the computer it is about: this one.
+        const status = Object.values(parsed.status || {}).find((entry) => entry?.state) || {};
+        const usage = status.diskUsage;
         if (Number.isFinite(usage)) user.diskUsage = usage;
-        user.state = parsed.status?.state || parsed.state || "unknown";
+        user.state = status.state || "unknown";
         user.home = parsed.homeDirectory || parsed.home || user.home;
         if (parsed.realName) {
           user.realName = parsed.realName;
@@ -65,17 +98,18 @@ export default class HomedUserService extends BaseService {
   remove(username, { erase = false } = {}) { return this.mutate("remove", username, { erase: erase === true }); }
 
   /** What stays after USERNAME is deleted, for the confirmation: whether this computer is joined to
-   * an AppMage Account while this person has a login in one, and its virtual machines (null: unknown). canErase: erasing the data may be offered. */
+   * an AppMage Account while this person has a login in one, and its virtual machines (null: unknown). waitingUploads: files of theirs that no cloud drive has yet (null: unknown). canErase: erasing the data may be offered. */
   async removalNotes(username) {
     const { stdout } = await execFileAsync("getent", ["passwd", "--", username], { timeout: 10000 });
     const uid = Number(stdout.split(":")[2]);
-    const [linked, supernet, virtualMachines, kept] = await Promise.all([
+    const [linked, supernet, virtualMachines, kept, waitingUploads] = await Promise.all([
       readLinkedLogins(),
       this.appServer.getService("OSSupernet").catch(() => null),
       this.virtualMachines(),
       this.appServer.getService("DiskService").then(disk => disk.listKeptAccounts()).catch(() => null),
+      this.appServer.getService("StorageAccountService").then(storage => storage.uploadsWaiting({ uid })).catch(() => null),
     ]);
-    return { joined: supernet?.enrolled === true && linked.some(login => login.uid === uid), virtualMachines, canErase: kept?.canErase === true };
+    return { joined: supernet?.enrolled === true && linked.some(login => login.uid === uid), virtualMachines, canErase: kept?.canErase === true, waitingUploads };
   }
 
   async virtualMachines(incus = new IncusProvider()) {
@@ -108,10 +142,7 @@ export default class HomedUserService extends BaseService {
       const reply = await root.DiskRecoveryPasswordReset(username, JSON.stringify({ recoveryKey, password }));
       return JSON.parse(reply || "{}");
     } catch (error) {
-      const reason = String(error?.type || error?.name || "").split(".").pop();
-      const failure = new Error(RESET_ERRORS[reason] || "The password could not be reset.");
-      failure.code = RESET_ERRORS[reason] ? reason : "OperationFailed";
-      throw failure;
+      throw resetFailure(error);
     } finally {
       OSIdentityService.forgetLookups();
     }
@@ -130,6 +161,8 @@ export default class HomedUserService extends BaseService {
     const root = await this.appServer.getService("Root1ClientService");
     try {
       return await root.run(["user-home-limit", username, JSON.stringify({ bytes })], { domain: "User" });
+    } catch (error) {
+      throw refusal(error);
     } finally {
       OSIdentityService.forgetLookups();
     }
@@ -144,6 +177,8 @@ export default class HomedUserService extends BaseService {
       // Making or deleting an account waits for its programs, drives and home to be let go.
       const timeout = ["create", "remove"].includes(action) ? 900_000 : 180_000;
       return await root.run(["user-manage", action, username, JSON.stringify(payload)], { domain: "User", timeout });
+    } catch (error) {
+      throw refusal(error);
     } finally {
       OSIdentityService.forgetLookups(); // users and admin rights read fresh after a change
     }

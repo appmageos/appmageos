@@ -27,18 +27,19 @@ WRITE = "CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER"
 class Place:
     """What one run needs besides its arguments. credentials: {name: file only root reads}; folders and
     writable: the folders shown to a confined tool, each one below folders only root can change; hidden:
-    a root-only folder whose child in `folders` a person's own tool still has to read."""
+    a root-only folder whose child in `folders` a person's own tool still has to read; shared: what the tool
+    writes is for every account of this computer to read, as in the shared folder."""
 
-    def __init__(self, credentials=None, folders=(), writable=(), hidden=None, job=None):
+    def __init__(self, credentials=None, folders=(), writable=(), hidden=None, job=None, shared=False):
         self.credentials, self.folders, self.writable = dict(credentials or {}), tuple(folders), tuple(writable)
-        self.hidden, self.job = hidden, job
+        self.hidden, self.job, self.shared = hidden, job, shared
 
 
 def command(args, place, *, unit, as_uid, reason=None, environment=None):
     """The systemd-run command that runs args. Its exit status is the tool's."""
     as_uid = int(as_uid)
     result = ["systemd-run", "--wait", "--pipe", "--quiet", "--collect", "--expand-environment=no", f"--unit={unit}",
-              "-p", "KillSignal=SIGINT", "-p", "TimeoutStopSec=30", "-p", "UMask=0077", "-p", "NoNewPrivileges=yes",
+              "-p", "KillSignal=SIGINT", "-p", "TimeoutStopSec=30", "-p", f"UMask={'0022' if place.shared else '0077'}", "-p", "NoNewPrivileges=yes",
               "-p", "PrivateTmp=yes", "-p", "PrivateDevices=yes", "-p", "RestrictSUIDSGID=yes", "-p", "LockPersonality=yes"]
     if place.job and os.environ.get("INVOCATION_ID"):
         # The tool never outlives its job.

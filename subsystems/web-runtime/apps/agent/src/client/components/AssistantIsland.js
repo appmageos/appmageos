@@ -141,7 +141,11 @@ export const ISLAND_STYLES = `
   .aga-vc-approve { border: 0; background: var(--os-island-text); color: var(--os-island-bg); font-weight: 700; }
   .aga-vc-deny { border: 1px solid var(--os-island-fill-strong); background: transparent; color: var(--os-island-text); }
   .aga-vc-approve:hover, .aga-vc-deny:hover { filter: brightness(1.12); } .aga-vc-approve:active, .aga-vc-deny:active { transform: scale(.97); }
-  .aga-vc-notice-action { display: block; margin-block-start: 4px; color: color-mix(in srgb, var(--vc-accent) 45%, var(--os-island-text)); font-size: var(--os-text-xs, 12px); text-decoration: underline; }
+  /* A notice that offers a step (sign in, network settings) is no fault: whole text, calm colours, the step as a button. */
+  .aga-vc-caption[data-action="true"] { display: block; -webkit-line-clamp: unset; }
+  .aga-vc-notice-action { display: block; inline-size: fit-content; margin-block-start: 10px; padding: 7px 14px; border-radius: var(--os-radius-pill, 999px); background: color-mix(in srgb, var(--vc-accent) 75%, var(--os-scrim-color)); color: var(--os-on-color); font-size: var(--os-text-sm, 13px); font-weight: 600; transition: background var(--os-motion-duration-fast, 120ms); }
+  .aiv-caption:hover .aga-vc-notice-action { background: var(--vc-accent); }
+  .aiv-caption:active .aga-vc-notice-action { background: color-mix(in srgb, var(--vc-accent) 60%, var(--os-scrim-color)); }
   .aga-vc-details { align-self: center; border: 0; background: none; color: color-mix(in srgb, var(--vc-accent) 45%, var(--os-island-text)); font: inherit; font-size: var(--os-text-xs, 12px); cursor: pointer; text-decoration: underline; padding: 2px; }
   .aga-vc-shown { display: none; margin-block-start: 4px; padding: 10px 10px 8px; border-radius: var(--os-radius-md, 12px); background: var(--os-island-fill); border: 1px solid var(--os-island-line); min-block-size: 0; flex: none; flex-direction: column; gap: 8px; }
   .aga-vc[data-shown="true"] .aga-vc-shown { display: flex; }
@@ -215,13 +219,13 @@ export class AssistantIsland {
         <div class="aga-vc-work" aria-live="polite"><span class="aga-vc-hint"></span><span class="aga-vc-bg"><i></i><b></b></span></div>
         <button type="button" class="aiv-caption"><div class="aga-vc-caption" dir="auto" aria-live="polite"></div></button>
         <div class="aga-vc-approval" role="group">
-          <div class="aga-vc-approval-title" data-voice-part="approval-title" dir="auto"></div>
-          <div class="aga-vc-approval-detail" data-voice-part="approval-detail" dir="auto"></div>
+          <div class="aga-vc-approval-title" data-voice-part="approval-title" dir="auto" data-i18n-skip></div>
+          <div class="aga-vc-approval-detail" data-voice-part="approval-detail" dir="auto" data-i18n-skip></div>
           <div class="aga-vc-approval-actions" data-human-only><button type="button" class="aga-vc-approve" data-voice-action="approve"></button><button type="button" class="aga-vc-deny" data-voice-action="deny"></button></div>
           <button type="button" class="aga-vc-details"></button>
         </div>
         <div class="aga-vc-shown" role="region">
-          <div class="aga-vc-shown-head"><div class="aga-vc-shown-title" dir="auto"></div><button type="button" class="aga-vc-shown-close" data-voice-action="close-shown"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button></div>
+          <div class="aga-vc-shown-head"><div class="aga-vc-shown-title" dir="auto"></div><button aria-label="Close" data-i18n-aria-label="Close" type="button" class="aga-vc-shown-close" data-voice-action="close-shown"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button></div>
           <div class="aga-vc-shown-body" dir="auto"></div>
         </div>
         <form class="aga-vc-type"><input class="aga-vc-input" type="text" autocomplete="off" dir="auto"></form>
@@ -300,7 +304,7 @@ export class AssistantIsland {
   setTyping(on) {
     this.typing = Boolean(on);
     // Typing pauses the microphone; going back to voice turns it on again.
-    if (this.host.voiceModeEnabled && this.host.voiceMuted !== this.typing) this.host.setVoiceMuted(this.typing);
+    if (this.host.voiceModeEnabled) this.host.pauseVoiceForTyping(this.typing);
     // The overlay takes the keyboard only while the type box is open.
     this.host.onTypingChange?.(this.typing);
     this.update();
@@ -355,7 +359,7 @@ export class AssistantIsland {
     if (!this.container) return null;
     const h = this.host;
     const v = this.view = voiceCardView({
-      voiceModeEnabled: h.voiceModeEnabled, voiceStatus: h.voiceStatus, voiceMuted: h.voiceMuted && !this.typing,
+      voiceModeEnabled: h.voiceModeEnabled, voiceStatus: h.voiceStatus, voiceMuted: h.voiceMuted && !this.typing, soundOff: Boolean(h.voiceSoundOff),
       voiceModelStatus: h.voiceModelStatus, voiceStep: h.voiceStep || null, backgroundAgents: (h.subAgentsPanel?.agents || []).filter((a) => SUBAGENT_ACTIVE.has(a.status)).length, typing: this.typing, messages: h.messages, pendingApproval: h.pendingApproval, subAgentApprovals: h.subAgentsPanel?.approvals || [], shown: h.voiceShown || null, spoken: h.voiceSpoken || null,
     });
     const c = this.container;
@@ -366,7 +370,7 @@ export class AssistantIsland {
     c.dataset.open = String(h.view !== "hidden");
     c.dataset.turnId = String(h._turn || 0);
     c.dataset.turn = v.approval ? "pendingApproval" : (["thinking", "preparing", "working", "speaking"].includes(v.state) ? "generating" : "idle");
-    c.dataset.notice = String(Boolean(h.voiceNotice));
+    c.dataset.notice = String(Boolean(h.voiceNotice && !h.voiceNoticeActionLabel)); // one with a next step is no fault: not red
     // The controls stay out while something waits for the person (an approval, typing, a notice).
     c.dataset.pinned = String(Boolean(v.approval || v.typing || h.voiceNotice || !h.voiceModeEnabled));
     if (v.shown && v.shown.id !== this._shownId) this._renderShown(v.shown);
@@ -386,7 +390,7 @@ export class AssistantIsland {
       this.captionEl.dataset.spoken = "false";
       this.captionEl.setAttribute("aria-live", "polite");
       // A notice (voice cannot start, the call failed) wins over the last line.
-      this.captionEl.textContent = h.voiceNotice ? h.t(h.voiceNotice) : (v.caption || (h.voiceModeEnabled ? "" : h.t("Say “Hey AppMage” or tap the mic")));
+      this.captionEl.textContent = h.voiceNotice ? h.t(h.voiceNotice) : (v.caption || (h.voiceModeEnabled ? "" : h.t("Say “Hey AppMage” or tap the mic"))); this.captionEl.toggleAttribute("data-i18n-skip", Boolean(!h.voiceNotice && v.caption));
     }
     // A notice with an action (sign in, network settings) is tapped to do it.
     const noticeAction = h.voiceNotice ? h.voiceNoticeActionLabel || null : null;
@@ -400,7 +404,7 @@ export class AssistantIsland {
     this._label(this.captionBtn, noticeAction || "Open this conversation in the Assistant");
     if (h.voiceNotice && this.faded) this.setFaded(false);
     if (v.approval) {
-      this.approvalTitle.textContent = v.approval.earlier ? `${h.t("From your earlier request")}: ${v.approval.title}` : v.approval.title;
+      this.approvalTitle.textContent = v.approval.earlier ? `${h.t("From your earlier request")}: ${v.approval.title}` : v.approval.title; this.approvalTitle.dataset.i18nSkip = "";
       const detail = [v.approval.unchecked ? h.t("This description could not be checked. Open the full window to see exactly what runs.") : "", v.approval.detail].filter(Boolean).join("\n");
       this.approvalDetail.textContent = detail;
       this.approvalDetail.hidden = !detail;
@@ -424,7 +428,7 @@ export class AssistantIsland {
     this._shownId = item.id;
     const t = (s) => this.host.t(s);
     const el = (tag, text) => { const n = document.createElement(tag); if (text != null) n.textContent = text; return n; };
-    this.shownTitle.textContent = item.title;
+    this.shownTitle.textContent = item.title; this.shownTitle.dataset.i18nSkip = "";
     this.shownEl.setAttribute("aria-label", item.title);
     const body = this.shownBody;
     body.replaceChildren();
@@ -458,7 +462,7 @@ export class AssistantIsland {
       open.className = "aga-vc-open";
       open.addEventListener("click", () => {
         const call = item.kind === "link" ? ["DesktopAppRegistryRpc.openUrl", { url: item.url }] : ["DesktopAppRegistryRpc.openFile", { filePath: item.path }];
-        this.host.rpc(...call).catch((err) => this.host.log?.warn?.("Opening it failed", { error: err?.message }));
+        this.host.rpc(...call).catch((err) => this.host.notWorking("Opening it failed", err));
       });
       body.append(p, open);
     }

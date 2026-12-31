@@ -1,4 +1,8 @@
-import { contractError } from "@appmage/app-sdk";
+import { cameraLabel, contractError, isCameraInput, isInfrared } from "@appmage/app-sdk";
+
+export { cameraLabel, isCameraInput, isInfrared };
+import { CameraSound } from "./CameraSound.js";
+import { WebmClock } from "./WebmClock.js";
 import { ChunkedFileWriter, base64Bytes, digestBytes } from "./ChunkedFileWriter.js";
 
 /**
@@ -34,19 +38,6 @@ export const MODES = Object.freeze(["photo", "video"]);
 export const DEFAULT_SETTINGS = Object.freeze({ mode: "photo", timerSeconds: 0, mirror: true, grid: false, resolution: "auto", shutterSound: true });
 
 /**
- * WebKit lists every PipeWire Video/Source node as a camera, including a running screen cast (xdg-desktop-portal-wlr,
- * which the remote-desktop service keeps open). Those are not cameras: never open one by default or offer it.
- * The MageLink phone camera is a real Video/Source camera node and stays listed.
- */
-// On a test laptop the screen-cast node has no description and WebKit labels it "unknown" (a real camera node always has one).
-const SCREEN_SOURCE = /xdg-desktop-portal|screen ?cast|screen ?shar|monitor of|appmage-streamd|^unknown$/iu;
-export function isCameraInput(device) {
-  return device?.kind === "videoinput" && !SCREEN_SOURCE.test(String(device.label || ""));
-}
-/** WebKit prefixes the system default device's label with "default: ". */
-export function cameraLabel(device) { return text(String(device?.label || "").replace(/^default:\s*/u, ""), 128); }
-
-/**
  * What a camera failure means for the person, and what they can do about it. `code` is stable for agents.
  * Messages are translation keys.
  */
@@ -56,7 +47,7 @@ export function describeCameraError(error) {
     return { code: "CAMERA_PERMISSION_DENIED", message: "Camera access was blocked. Turn off any camera privacy switch or shutter, then press Try again." };
   }
   if (name === "NotFoundError" || name === "OverconstrainedError" || name === "CAMERA_DEVICE_NOT_FOUND" || name === "NO_CAMERA") {
-    return { code: "CAMERA_NOT_FOUND", message: "No camera found. Connect a webcam, or start your phone camera in MageLink, then press Try again." };
+    return { code: "CAMERA_NOT_FOUND", message: "No camera found. Connect a webcam, or start your phone camera in AppMage Link, then press Try again." };
   }
   if (name === "CAMERA_OPEN_TIMEOUT" || name === "NotReadableError" || name === "AbortError" || name === "TrackStartError") {
     return { code: "CAMERA_BUSY", message: "The camera is in use or not responding. Close other apps using it (the camera light in the panel shows which), then press Try again." };
@@ -70,8 +61,36 @@ export function describeCameraError(error) {
   return { code: "CAMERA_UNAVAILABLE", message: "The camera could not be started. Press Try again, or pick another camera." };
 }
 
+/** Why a photo or a video could not be stored, as a translation key; never the system's own words. */
+export function describeSaveError(error, kind) {
+  const code = `${error?.code || ""} ${error?.message || ""}`;
+  if (/\b(NO_SPACE|ENOSPC|EDQUOT)\b/u.test(code)) return kind === "photo" ? "The disk is full, so the photo was not saved. Free some space, then take it again." : "Not enough free disk space to save the video. Free some space, then record again.";
+  if (error?.code === "WRITE_TOO_SLOW") return "The disk could not keep up with the recording.";
+  if (error?.code === "FILE_EXISTS") return "A file with that name already exists. Choose another name.";
+  if (error?.code === "TARGET_NOT_READY") return "Camera could not find your Pictures or Videos folder, so nothing was saved.";
+  return kind === "photo" ? "The photo could not be saved. Take it again." : "The video could not be saved. Record it again.";
+}
+
+/** A video that ends before the person stopped it: why, and where it is. */
+const CUT_OFF = Object.freeze({
+  NO_SPACE: "The disk is full. The video was saved up to that point: {name}.",
+  WRITE_TOO_SLOW: "The disk could not keep up with the recording. The video was saved up to that point: {name}.",
+  default: "The recording was cut off. The video was saved up to that point: {name}."
+});
+
+const CAMERA_STOPPED = "The camera stopped, so the recording was stopped and saved: {name}.";
+
 export function pathBasename(filePath) {
   return String(filePath || "").split(/[/\\]/).filter(Boolean).pop() || "";
+}
+
+/** Only a confirmed absence: a file service that doesn't answer says nothing about the file. */
+export const isAbsent = error => /not found|ENOENT/iu.test(`${error?.code || ""} ${error?.message || ""}`);
+
+/** "2026-12-25-18-04-09-123" on the person's own clock, so a file's name says when it was taken. */
+export function localStamp(now) {
+  const two = value => String(value).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-${two(now.getHours())}-${two(now.getMinutes())}-${two(now.getSeconds())}-${String(now.getMilliseconds()).padStart(3, "0")}`;
 }
 
 /**
@@ -100,8 +119,13 @@ export class CameraModel {
     this.maxRecordingBytes = host.maxRecordingBytes ?? MAX_RECORDING_BYTES;
     this.writer = null;           // the chunked write of the running recording
     this.recordingTarget = null;  // { filePath, generated } chosen when the recording started
+    this.saves = new WeakMap();   // the writer of a recording -> its save, also one that nobody here asked for
     this.pendingSave = null;      // the save in progress, joined by any other stop request
     this.saving = null;           // { sentBytes, totalBytes } while a stopped recording is being written out
+    this.recorderStopped = null;  // settles when the last recorder has given its last data
+    this.starting = false;        // a recording is being started (its file and microphone are being opened)
+    this.notice = null;           // { code, message }: something the person must not miss; stays until dismissed or the next capture
+    this.sound = new CameraSound({ host, log: () => this.log, onChange: () => this.notify(), onLost: () => this.microphoneLost() });
     this.selectedDeviceId = null;
     this.selectedLabel = null;
     this.startToken = 0;
@@ -128,6 +152,18 @@ export class CameraModel {
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   notify() { for (const listener of [...this.listeners]) { try { listener(); } catch { /* observer failure cannot corrupt the model */ } } }
   say(message) { this.host.status?.(message); }
+  /** Says it, and keeps it on the window: the status line is overwritten by the next event and hidden in a narrow window. */
+  announce(code, message) {
+    this.notice = { code, message };
+    this.say(message);
+    this.notify();
+  }
+  dismissNotice() {
+    const dismissed = this.notice !== null;
+    this.notice = null;
+    if (dismissed) this.notify();
+    return { dismissed };
+  }
   t(message) { return this.host.t ? this.host.t(message) : message; }
 
   cameraReady() {
@@ -189,9 +225,11 @@ export class CameraModel {
       maxWidth: Number.isFinite(caps?.width?.max) ? caps.width.max : null,
       maxHeight: Number.isFinite(caps?.height?.max) ? caps.height.max : null,
       devices: this.devices.slice(0, DEVICE_LIMIT).map(device => ({ id: text(device.deviceId, 256), label: cameraLabel(device) })),
+      microphone: this.sound.snapshot(),
       settings: { ...this.settings },
+      notice: this.notice ? { code: text(this.notice.code, 64), message: text(this.notice.message, 512) } : null,
       countdown: this.countdown,
-      recording: { active: recording, bytes: this.recordedBytes, maxBytes: this.maxRecordingBytes, limitReached: this.limitReached, elapsedMs: recording && this.recordingStartedAt ? Math.max(0, Date.now() - this.recordingStartedAt) : 0,
+      recording: { active: recording, sound: this.sound.state, bytes: this.recordedBytes, maxBytes: this.maxRecordingBytes, limitReached: this.limitReached, elapsedMs: recording && this.recordingStartedAt ? Math.max(0, Date.now() - this.recordingStartedAt) : 0,
         saving: this.saving ? { ...this.saving } : null },
       lastCapture: this.lastCapture ? { ...this.lastCapture } : null,
       recent: this.recent.slice(0, RECENT_LIMIT).map(item => ({ kind: item.kind, filePath: text(item.filePath, 4096), bytes: item.bytes, at: item.at }))
@@ -199,10 +237,11 @@ export class CameraModel {
   }
 
   // ---- remembered state (restored by the app shell before initialize) ----------------------------------------------
-  restoreRemembered({ settings, preferredDevice, recent } = {}) {
+  restoreRemembered({ settings, preferredDevice, microphone, recent } = {}) {
+    if (microphone && typeof microphone === "object") this.sound.restore(microphone);
     if (settings && typeof settings === "object") this.settings = this.normalizeSettings({ ...DEFAULT_SETTINGS, ...settings }, { lenient: true });
     if (preferredDevice && typeof preferredDevice === "object" && (preferredDevice.id || preferredDevice.label)) {
-      this.preferredDevice = { id: text(preferredDevice.id, 256) || null, label: text(preferredDevice.label, 128) || null };
+      this.preferredDevice = { id: text(preferredDevice.id, 256) || null, label: text(preferredDevice.label, 128) || null, ...(preferredDevice.chosen === true ? { chosen: true } : {}) };
     }
     if (Array.isArray(recent)) {
       this.recent = recent.filter(item => item && (item.kind === "photo" || item.kind === "video") && typeof item.filePath === "string" && item.filePath && !CONTROL.test(item.filePath))
@@ -211,7 +250,7 @@ export class CameraModel {
   }
 
   remembered() {
-    return { settings: { ...this.settings }, preferredDevice: this.preferredDevice ? { ...this.preferredDevice } : null, recent: this.recent.map(item => ({ ...item })) };
+    return { settings: { ...this.settings }, preferredDevice: this.preferredDevice ? { ...this.preferredDevice } : null, microphone: this.sound.remembered(), recent: this.recent.map(item => ({ ...item })) };
   }
 
   // ---- settings ---------------------------------------------------------------------------------------------------
@@ -232,9 +271,11 @@ export class CameraModel {
     this.live();
     const next = this.normalizeSettings(patch);
     const resolutionChanged = next.resolution !== this.settings.resolution;
+    const videoChosen = next.mode === "video" && this.settings.mode !== "video";
     if (resolutionChanged && this.isRecording()) throw contractError("CAMERA_BUSY", "Stop the recording before changing the resolution");
     this.settings = next;
     this.notify();
+    if (videoChosen) this.nameMicrophones();
     if (resolutionChanged && (this.stream || this.selectedDeviceId)) {
       const result = await this.startCamera(this.selectedDeviceId || undefined);
       if (result.superseded) throw contractError("CAMERA_SUPERSEDED", "A newer camera request replaced this one");
@@ -250,7 +291,7 @@ export class CameraModel {
       return targetPath;
     }
     if (!defaultDirectory) throw contractError("TARGET_NOT_READY", `The ${kind} folder is unknown`);
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const timestamp = localStamp(this.host.now?.() ?? new Date());
     return `${defaultDirectory}/${defaultPrefix}-${timestamp}${defaultExtension}`;
   }
 
@@ -317,6 +358,32 @@ export class CameraModel {
     return { deviceIds: devices.map(device => device.deviceId) };
   }
 
+  /** In Video mode the microphone menu needs names; the browser gives them only after a microphone was open once. */
+  nameMicrophones() {
+    this.sound.names().catch(error => this.log?.warn?.("Microphone names not available", { name: error?.name, code: error?.code }));
+  }
+
+  /** "auto" (the microphone chosen in Settings), "off" (no sound) or a listed microphone's ID. */
+  async selectMicrophone(microphone) {
+    this.live();
+    if (typeof microphone !== "string" || !microphone) throw contractError("MICROPHONE_NOT_FOUND", "A microphone ID, auto or off is required");
+    if (this.isRecording() || this.starting) throw contractError("CAMERA_BUSY", "Stop the recording before changing the microphone");
+    const chosen = await this.sound.choose(microphone);
+    if (this.notice?.code?.startsWith("MICROPHONE_")) this.dismissNotice();
+    return { choice: chosen.use, selectedId: chosen.id, selectedLabel: chosen.label };
+  }
+
+  async loadMicrophones() {
+    this.live();
+    await this.sound.names();
+    return this.sound.snapshot();
+  }
+
+  microphoneLost() {
+    if (!this.isRecording()) return;
+    this.announce("MICROPHONE_LOST", this.t("The microphone was disconnected. The video is still recording, without sound."));
+  }
+
   /** The remembered camera, by ID, then by name, when it is connected. */
   preferredListed(devices) {
     const cameras = devices.filter(device => isCameraInput(device) && device.deviceId);
@@ -325,14 +392,21 @@ export class CameraModel {
       || (preferred?.label && cameras.find(device => cameraLabel(device) === preferred.label)) || null;
   }
 
-  /** The camera to open: the remembered one, else the first real camera. */
+  /**
+   * The camera to open: the remembered one, else the first real camera. An infrared camera comes last, also when it is
+   * only remembered because it once opened by itself; the person can still choose it.
+   */
   pickDevice(devices) {
-    return this.preferredListed(devices) || devices.find(device => isCameraInput(device) && device.deviceId) || null;
+    const cameras = devices.filter(device => isCameraInput(device) && device.deviceId);
+    const preferred = this.preferredListed(devices);
+    if (preferred && (!isInfrared(preferred) || this.preferredDevice.chosen)) return preferred;
+    return cameras.find(device => !isInfrared(device)) || preferred || cameras[0] || null;
   }
 
-  videoConstraints(deviceId) {
+  /** `anySize` leaves the size to the camera: some give no picture in a size they claim to have. */
+  videoConstraints(deviceId, { anySize = false } = {}) {
     const size = RESOLUTIONS[this.settings.resolution] || RESOLUTIONS.auto;
-    const video = { width: { ideal: size.width }, height: { ideal: size.height } };
+    const video = anySize ? {} : { width: { ideal: size.width }, height: { ideal: size.height } };
     if (deviceId) video.deviceId = { exact: deviceId };
     return video;
   }
@@ -382,7 +456,7 @@ export class CameraModel {
   async pictureStopped(stream) {
     const deviceId = this.selectedDeviceId;
     this.log?.warn?.("The camera stopped sending a picture", { deviceId });
-    if (this.isRecording() || this.writer) await this.stopAndSave().catch(error => this.log?.warn?.("Recording not saved after the picture stopped", { code: error?.code }));
+    await this.keepRecording(CAMERA_STOPPED);
     if (this.stream !== stream || this.destroyed) return;
     const connected = await this.listCameras().then(devices => devices.some(device => device.deviceId === deviceId), () => false);
     if (this.stream !== stream || this.destroyed) return;
@@ -411,6 +485,7 @@ export class CameraModel {
   async open() {
     this.live();
     this.watchDevices();
+    if (this.settings.mode === "video") this.nameMicrophones();
     let devices = [];
     try { devices = await this.listCameras(); } catch (error) { this.log?.warn?.("Camera listing before open failed", { message: error?.message }); }
     const target = this.pickDevice(devices);
@@ -454,10 +529,17 @@ export class CameraModel {
     this.deviceWatch = () => media.removeEventListener?.("devicechange", handler);
   }
 
-  async startCamera(deviceId, { retry = true } = {}) {
+  async startCamera(deviceId, { retry = true, chosen = false } = {}) {
     this.live();
     const token = ++this.startToken;   // the newest request wins; an older one that resolves later must release its stream
-    if (!this.pendingSave && (this.isRecording() || this.writer)) this.discardRecording();
+    if (this.unfinishedRecording()) {
+      const kept = this.keepRecording(this.isRecording() ? "The camera was changed, so the recording was stopped and saved: {name}." : null);
+      // Only the recorder has to let go of the old camera; the disk, or a camera that sends nothing more, must not hold up the new one.
+      let timer;
+      await Promise.race([kept, this.recorderStopped, new Promise(resolve => { timer = setTimeout(resolve, this.host.switchTimeoutMs ?? 1000); })]);
+      clearTimeout(timer);
+      if (token !== this.startToken || this.destroyed) return { ready: false, deviceId: null, superseded: !this.destroyed };
+    }
     this.releaseStream();
     this.selectedDeviceId = null;
     this.selectedLabel = null;
@@ -466,10 +548,11 @@ export class CameraModel {
     this.error = null;
     this.notify();
     const superseded = () => ({ ready: false, deviceId: null, superseded: !this.destroyed });
+    let anySize = false;
     for (let attempt = 1; ; attempt += 1) {
       let stream = null;
       try {
-        stream = await this.acquire({ video: this.videoConstraints(deviceId), audio: false });
+        stream = await this.acquire({ video: this.videoConstraints(deviceId, { anySize }), audio: false });
         if (token !== this.startToken || this.destroyed) {     // a newer request won the race, or the window closed while the prompt was open
           this.turnOff(stream);
           return superseded();
@@ -481,7 +564,7 @@ export class CameraModel {
             if (this.stream !== stream) return;
             this.setError({ code: "CAMERA_DISCONNECTED" });
             // what was recorded is already on disk: keep it
-            if (this.isRecording() || this.writer) this.stopAndSave().catch(() => {});
+            this.keepRecording(CAMERA_STOPPED);
           }, { once: true });
         }
         if (this.host.video) this.host.video.srcObject = stream;
@@ -490,7 +573,7 @@ export class CameraModel {
         this.host.closer?.markStarted(stream);
         this.selectedDeviceId = deviceId || track?.getSettings?.().deviceId || null;
         this.selectedLabel = cameraLabel(track) || cameraLabel(this.devices.find(device => device.deviceId === this.selectedDeviceId)) || null;
-        if (this.selectedDeviceId || this.selectedLabel) this.preferredDevice = { id: this.selectedDeviceId, label: this.selectedLabel };
+        if (this.selectedDeviceId || this.selectedLabel) this.preferredDevice = { id: this.selectedDeviceId, label: this.selectedLabel, ...(chosen && isInfrared({ label: this.selectedLabel }) ? { chosen: true } : {}) };
         this.opening = false;
         this.host.deviceOptions?.(this.devices, this.selectedDeviceId);
         this.say(this.selectedLabel || this.t("Camera ready"));
@@ -508,10 +591,12 @@ export class CameraModel {
         //  - right after a stream on the same device stops (a resolution change, a camera switch, the window reopened),
         //    WebKit's PipeWire capture refuses the device for a moment with OverconstrainedError("deviceId"), or the
         //    device reports busy: wait a little and try twice more.
+        // The last try leaves the picture size to the camera.
         const noFrame = error?.code === "CAMERA_NOT_READY";
         const busy = ["OverconstrainedError", "NotReadableError", "AbortError", "TrackStartError"].includes(error?.name);
         if (retry && ((noFrame && attempt < 2) || (busy && attempt < 3))) {
           this.log?.warn?.(`Camera open attempt ${attempt} failed (${error?.code || error?.name}); retrying`, { deviceId: deviceId || null });
+          anySize = noFrame || attempt === 2;
           if (busy) await new Promise(resolve => setTimeout(resolve, this.host.retryDelayMs ?? 500 * attempt));
           if (token !== this.startToken || this.destroyed) return superseded();
           continue;
@@ -531,7 +616,7 @@ export class CameraModel {
     if (typeof deviceId !== "string" || !deviceId) throw contractError("CAMERA_DEVICE_NOT_FOUND", "A current video-input device ID is required");
     const devices = await this.listCameras();
     if (!devices.some(device => device.deviceId === deviceId)) throw contractError("CAMERA_DEVICE_NOT_FOUND", "Requested camera is no longer discovered");
-    const result = await this.startCamera(deviceId);
+    const result = await this.startCamera(deviceId, { chosen: true });
     if (result.superseded) throw contractError("CAMERA_SUPERSEDED", "A newer camera request replaced this one");
     if (!result.ready) throw contractError("CAMERA_UNAVAILABLE", "Requested camera did not become ready");
     return result;
@@ -557,7 +642,7 @@ export class CameraModel {
   }
 
   // ---- photo ------------------------------------------------------------------------------------------------------------------
-  async capturePhotoBytes() {
+  async capturePhotoBytes(type = "image/jpeg") {
     const video = this.host.video;
     if (!this.cameraReady() || !video?.videoWidth || !video?.videoHeight) throw contractError("CAMERA_NOT_READY", "Camera preview is not ready");
     const canvas = this.host.createCanvas();
@@ -568,10 +653,10 @@ export class CameraModel {
     context.drawImage(video, 0, 0);
     this.host.flash?.("photo");
     const blob = await new Promise((resolve, reject) => {
-      canvas.toBlob(result => (!result || !result.size ? reject(contractError("CAMERA_CAPTURE_FAILED", "Camera did not produce a photo")) : resolve(result)), "image/jpeg", 0.94);
+      canvas.toBlob(result => (!result || !result.size ? reject(contractError("CAMERA_CAPTURE_FAILED", "Camera did not produce a photo")) : resolve(result)), type, 0.94);
     });
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    if (bytes.length > MAX_PHOTO_BYTES) throw contractError("PHOTO_TOO_LARGE", "Photo exceeds maximum byte limit");
+    if (bytes.length > MAX_PHOTO_BYTES) throw contractError("PHOTO_TOO_LARGE", type === "image/png" ? "This picture is too large as PNG; a name that ends in .jpg works" : "Photo exceeds maximum byte limit");
     return { bytes, blob, width: video.videoWidth, height: video.videoHeight };
   }
 
@@ -644,13 +729,14 @@ export class CameraModel {
     const interactive = this.consumeHumanGesture();
     try {
       this.requireReady();
+      this.dismissNotice();
       if (this.countdownCancel) throw contractError("CAPTURE_IN_PROGRESS", "A timed photo is already counting down");
       const explicit = typeof options === "string" ? options : options?.filePath;
       const filePath = this.validatePhotoPath(explicit, explicit == null ? await this.defaultFolder("photo") : null);
       if (explicit != null) await this.adviseFree(filePath);
       const delay = Math.min(Math.max(Math.trunc(Number(options?.delaySeconds) || 0), 0), MAX_DELAY_SECONDS);
       if (delay > 0) { await this.runCountdown(delay); this.requireReady(); }
-      const { bytes, blob, width, height } = await this.capturePhotoBytes();
+      const { bytes, blob, width, height } = await this.capturePhotoBytes(/\.png$/iu.test(filePath) ? "image/png" : "image/jpeg");
       const saved = await this.writeVerified(filePath, bytes, "PHOTO_SAVE_FAILED", "Durable photo verification failed", { generated: explicit == null });
       this.remember("photo", saved, blob);
       if (interactive) this.host.captured?.({ kind: "photo", blob, name: pathBasename(saved.filePath) });
@@ -659,21 +745,34 @@ export class CameraModel {
       return { ...saved, width, height, deviceId: this.selectedDeviceId };
     } catch (error) {
       if (error?.code === "CAPTURE_CANCELLED") this.say(this.t("Timer cancelled."));
-      else this.say(error?.code === "CAMERA_NOT_READY" ? this.t("Camera preview is not ready.") : `${this.t("Photo capture failed")}: ${error.message}`);
+      else if (error?.code === "CAMERA_NOT_READY") this.say(this.t("Camera preview is not ready."));
+      else {
+        this.log?.warn?.("Photo not saved", { code: error?.code, message: error?.message });
+        this.announce(error?.code || "PHOTO_SAVE_FAILED", this.t(describeSaveError(error, "photo")));
+      }
       throw error;
     }
   }
 
   // ---- recording --------------------------------------------------------------------------------------------------------------
-  /** What a failed recording write means for the person; running out of disk says what to do. */
-  saveFailureMessage(error) {
-    if (error?.code === "NO_SPACE") return this.t("Not enough free disk space to save the video. Free some space, then record again.");
-    if (error?.code === "WRITE_TOO_SLOW") return this.t("The disk could not keep up with the recording.");
-    return `${this.t("Recording stopped with error")}: ${error?.message}`;
+  /** The name of a recording that has no finished file yet, for the close question; null when there is none. */
+  unfinishedRecording() {
+    return this.isRecording() || this.writer || this.pendingSave ? pathBasename(this.recordingTarget?.filePath) || "Video.webm" : null;
   }
 
-  /** Throw away the running recording and its partial upload (a camera switch, or the window closing). */
-  discardRecording() {
+  /** Before the camera goes away or changes: stop a running recording, save it and say `because`. The result, or null. */
+  async keepRecording(because = null) {
+    if (!this.unfinishedRecording()) return null;
+    try {
+      const saved = await this.stopAndSave();
+      if (because && !saved.partial) this.announce("RECORDING_STOPPED", this.t(because).replace("{name}", pathBasename(saved.filePath)));
+      return saved;
+    }
+    catch (error) { this.log?.warn?.("Recording not saved", { code: error?.code, message: error?.message }); return null; }   // the person was told
+  }
+
+  /** The recording can't be finished here any more: what is on the disk stays, and the file service gives it its name. */
+  letGoOfRecording() {
     if (this.recorder) {
       try { this.recorder.onstop = null; this.recorder.onerror = null; this.recorder.ondataavailable = null; if (this.recorder.state === "recording") this.recorder.stop(); } catch { /* the recorder is being discarded */ }
       this.recorder = null;
@@ -682,7 +781,30 @@ export class CameraModel {
     const writer = this.writer;
     this.writer = null;
     this.recordingTarget = null;
-    writer?.abort().catch(() => {});
+    this.sound.close();
+    writer?.release().catch(() => {});
+  }
+
+  /** Recordings that a crash or a closed window cut off: the file service has given them their names; show them here. */
+  async collectCutOff() {
+    const { files = [] } = await this.host.rpc("FileManagerRpc.recoverUploads", {}) || {};
+    const found = files.map(file => ({ filePath: text(file.filePath, 4096), bytes: Number(file.bytes) || 0, at: Number(file.at) || Date.now() }));
+    if (!found.length) return found;
+    const names = new Set(found.map(file => file.filePath));
+    this.recent = [...found.map(file => ({ kind: "video", ...file })), ...this.recent.filter(item => !names.has(item.filePath))].sort((a, b) => b.at - a.at).slice(0, RECENT_LIMIT);
+    this.notify();
+    return found;
+  }
+
+  /** When the window opens. */
+  async showCutOff() {
+    const found = await this.collectCutOff();
+    if (!found.length) return found;
+    const [last] = found;
+    this.announce("RECORDING_RECOVERED", found.length === 1
+      ? this.t("A recording was cut off. It was saved up to that point: {name}.").replace("{name}", pathBasename(last.filePath))
+      : this.t("{n} recordings were cut off. They were saved up to that point; see Recent photos and videos.").replace("{n}", String(found.length)));
+    return found;
   }
 
   /**
@@ -691,20 +813,33 @@ export class CameraModel {
    */
   async startRecording(options = {}) {
     this.requireReady();
-    if (this.isRecording() || this.writer || this.pendingSave) throw contractError("ALREADY_RECORDING", "Recording is already in progress");
+    if (this.isRecording() || this.writer || this.pendingSave || this.starting) throw contractError("ALREADY_RECORDING", "Recording is already in progress");
+    this.starting = true;
+    this.dismissNotice();
+    try { return await this.beginRecording(options); }
+    catch (error) {
+      if (!this.isRecording()) this.sound.close();
+      const microphone = String(error?.code || "").startsWith("MICROPHONE_");
+      this.log?.warn?.("Recording not started", { code: error?.code, message: error?.message });
+      if (!this.destroyed) this.announce(error?.code || "RECORDING_UNAVAILABLE", this.t(microphone ? error.message
+        : error?.code === "NO_SPACE" ? "Not enough free disk space to record. Free some space, then try again."
+          : error?.code === "TARGET_NOT_READY" ? describeSaveError(error, "video") : "The recording could not be started. Try again."));
+      throw error;
+    } finally { this.starting = false; }
+  }
+
+  async beginRecording(options) {
     const explicit = options?.filePath;
     const filePath = this.validateVideoPath(explicit, explicit == null ? await this.defaultFolder("video") : null);
     const writer = new ChunkedFileWriter({
-      rpc: (method, params) => this.host.rpc(method, params), filePath, maxBytes: this.maxRecordingBytes,
+      rpc: (method, params) => this.host.rpc(method, params), filePath, maxBytes: this.maxRecordingBytes, transform: new WebmClock(),
       ...(this.host.pieceBytes ? { pieceBytes: this.host.pieceBytes } : {}),
       onError: error => this.recordingWriteFailed(writer, error)
     });
-    try { await writer.open(); }
-    catch (error) {
-      this.say(error?.code === "NO_SPACE" ? this.t("Not enough free disk space to record. Free some space, then try again.") : `${this.t("Recording unavailable")}: ${error.message}`);
-      throw error;
-    }
-    if (this.destroyed || !this.cameraReady() || this.isRecording() || this.writer) { await writer.abort(); this.requireReady(); throw contractError("ALREADY_RECORDING", "Recording is already in progress"); }
+    await writer.open();
+    // The microphone last: it is on only once everything else is ready.
+    try { await this.sound.open(); this.requireReady(); }
+    catch (error) { await writer.abort(); throw error; }
     this.writer = writer;
     this.recordingTarget = { filePath, generated: explicit == null };
     this.recorded = [];
@@ -712,7 +847,7 @@ export class CameraModel {
     this.limitReached = false;
     return new Promise((resolve, reject) => {
       try {
-        this.recorder = new this.host.MediaRecorder(this.stream, { mimeType: "video/webm", videoBitsPerSecond: 1_500_000 });
+        this.recorder = new this.host.MediaRecorder(this.sound.mix(this.stream), { mimeType: this.recordingType(), videoBitsPerSecond: 1_500_000 });
         this.recorder.ondataavailable = event => {
           if (!event.data?.size || this.writer !== writer) return;
           if (this.recordedBytes + event.data.size > this.maxRecordingBytes) {
@@ -726,9 +861,8 @@ export class CameraModel {
           writer.push(event.data);
         };
         this.recorder.onerror = error => {
-          this.host.recordingUi?.(false);
-          this.say(this.t("Recording failed."));
-          this._recordingStopReject?.(error);
+          this.log?.warn?.("The recorder failed", { name: error?.error?.name || error?.name, message: error?.error?.message || error?.message });
+          this.keepRecording();   // what came before is on the disk
         };
         this.recorder.onstart = () => {
           this.recordingStartedAt = Date.now();
@@ -744,27 +878,32 @@ export class CameraModel {
           resolve({ recording: true });
         }
       } catch (error) {
-        this.discardRecording();
-        this.say(`${this.t("Recording unavailable")}: ${error.message}`);
+        this.letGoOfRecording();
         reject(error);
       }
     });
   }
 
-  /** The disk write failed while recording (no space, too slow): stop now; the save reports the failure. */
+  /** Sound is written as Opus where the browser can: more programs play it than Vorbis. */
+  recordingType() {
+    const opus = "video/webm;codecs=vp8,opus";
+    return this.sound.stream && this.host.MediaRecorder.isTypeSupported?.(opus) ? opus : "video/webm";
+  }
+
+  /** The disk write failed while recording (no space, too slow): stop now; the save says what happened. */
   recordingWriteFailed(writer, error) {
     if (this.writer !== writer) return;
     this.log?.warn?.("Recording write failed", { code: error?.code, message: error?.message });
-    this.say(this.saveFailureMessage(error));
-    this.stopAndSave().catch(() => {});
+    this.keepRecording();
   }
 
   /** Stop the recorder; resolves once its last chunk has been handed to the writer. */
   stopRecording() {
     return new Promise((resolve, reject) => {
-      const done = () => resolve({ bytes: this.recordedBytes, blob: this.recorded?.length ? new Blob(this.recorded, { type: "video/webm" }) : null });
+      const done = () => { clearTimeout(timer); resolve({ bytes: this.recordedBytes, blob: this.recorded?.length ? new Blob(this.recorded, { type: "video/webm" }) : null }); };
+      let timer = null;
       if (!this.recorder || this.recorder.state !== "recording") { done(); return; }
-      this._recordingStopReject = reject;
+      timer = setTimeout(() => this.recorder?.onstop?.(), this.host.stopTimeoutMs ?? 5000);   // a recorder that never answers: save what it gave
       this.recorder.onstop = () => {
         this.host.recordingUi?.(false);
         this.recordingStartedAt = null;
@@ -784,11 +923,11 @@ export class CameraModel {
   }
 
   /** Finish the upload under the first free name; the file service publishes it atomically and never replaces anything. */
-  async publishRecording(writer, filePath, generated, expectedBytes) {
+  async publishRecording(writer, filePath, generated) {
     const candidates = this.nameCandidates(filePath, generated);
     for (const candidate of candidates) {
       let reply;
-      try { reply = await writer.finish({ filePath: candidate, expectedBytes }); }
+      try { reply = await writer.finish({ filePath: candidate }); }
       catch (error) {
         if (error?.code === "FILE_EXISTS" || /already exists/iu.test(String(error?.message))) {
           if (candidate === candidates.at(-1)) throw contractError("FILE_EXISTS", "The destination already exists; choose a new file name");
@@ -796,16 +935,16 @@ export class CameraModel {
         }
         throw error;
       }
-      if (reply?.success !== true || !/^sha256:[a-f0-9]{64}$/u.test(String(reply.sha256)) || reply.bytes !== expectedBytes) throw contractError("VIDEO_SAVE_FAILED", "Durable video verification failed");
-      return { filePath: candidate, sha256: reply.sha256, bytes: reply.bytes };
+      if (reply?.success !== true || !/^sha256:[a-f0-9]{64}$/u.test(String(reply.sha256)) || reply.bytes !== writer.sentBytes) throw contractError("VIDEO_SAVE_FAILED", "Durable video verification failed");
+      return { filePath: candidate, sha256: reply.sha256, bytes: reply.bytes, ...(reply.partial ? { partial: true } : {}) };
     }
     throw contractError("VIDEO_SAVE_FAILED", "Durable video verification failed");
   }
 
   /**
    * Stop the active recording and persist it: the rest of its upload is sent (with progress) and published. A second stop
-   * request while that runs joins it. If persisting fails the upload is removed and a short clip is still offered to the
-   * human as a download.
+   * request while that runs joins it. When the disk fills up or the upload breaks, what was written before is kept and
+   * the result is `partial`. Only when nothing could be kept is a short clip offered to the human as a download.
    */
   async stopAndSave(options = {}) {
     if (this.pendingSave) return this.pendingSave;
@@ -816,6 +955,7 @@ export class CameraModel {
     const filePath = explicit != null ? this.validateVideoPath(explicit) : this.recordingTarget?.filePath;
     const generated = explicit == null && this.recordingTarget?.generated !== false;
     this.pendingSave = this.saveRecording({ interactive, filePath, generated });
+    if (this.writer) this.saves.set(this.writer, this.pendingSave);
     try { return await this.pendingSave; } finally { this.pendingSave = null; }
   }
 
@@ -823,8 +963,11 @@ export class CameraModel {
     const writer = this.writer;
     let blob = null;
     try {
-      const stopped = await this.stopRecording();
+      const stopping = this.stopRecording();
+      this.recorderStopped = stopping.then(() => {}, () => {});
+      const stopped = await stopping;
       blob = stopped.blob;
+      this.sound.close();
       if (!stopped.bytes) throw contractError("RECORDING_EMPTY", "Recording produced no video data");
       if (!writer) throw contractError("VIDEO_SAVE_FAILED", "The recording has no open file");
       const report = ({ sentBytes, totalBytes }) => {
@@ -835,26 +978,53 @@ export class CameraModel {
       };
       writer.onProgress = report;
       report({ sentBytes: writer.sentBytes, totalBytes: writer.totalBytes });
-      const saved = await this.publishRecording(writer, filePath, generated, stopped.bytes);
+      const saved = await this.publishRecording(writer, filePath, generated);
       this.writer = null;
       this.recordingTarget = null;
       this.remember("video", saved, blob?.size ? blob : null);
       if (interactive && blob?.size) this.host.captured?.({ kind: "video", blob, name: pathBasename(saved.filePath) });
-      this.say((this.limitReached ? this.t("Maximum length reached. Video saved to {name}.") : this.t("Video saved to {name}.")).replace("{name}", pathBasename(saved.filePath)));
+      if (saved.partial) this.sayCutOff(writer.error, saved);
+      else this.say((this.limitReached ? this.t("Maximum length reached. Video saved to {name}.") : this.t("Video saved to {name}.")).replace("{name}", pathBasename(saved.filePath)));
       return { ...saved, limitReached: this.limitReached, deviceId: this.selectedDeviceId };
     } catch (error) {
       if (this.writer === writer) { this.writer = null; this.recordingTarget = null; }
-      await writer?.abort();
+      this.log?.warn?.("Recording not finished", { code: error?.code, message: error?.message });
+      const kept = writer?.sentBytes ? await this.keepWritten(writer) : (await writer?.abort(), null);
+      if (kept) {
+        this.sayCutOff(error, kept);
+        if (error?.code === "FILE_EXISTS") throw error;   // the asked name was not used
+        return { ...kept, limitReached: this.limitReached, deviceId: this.selectedDeviceId };
+      }
       this.lastBlob = blob?.size ? blob : null;
+      const failed = this.t(describeSaveError(error, "video"));
       if (blob?.size && error?.code !== "RECORDING_EMPTY") {
         if (interactive) this.host.captured?.({ kind: "video-unsaved", blob, name: pathBasename(filePath) });
-        this.say(`${this.saveFailureMessage(error)} ${this.t("Video download requested.")}`);
-      } else this.say(error?.code === "RECORDING_EMPTY" ? this.t("Recording produced no video data.") : this.saveFailureMessage(error));
+        this.announce(error?.code || "VIDEO_SAVE_FAILED", interactive ? `${failed} ${this.t("Video download requested.")}` : failed);
+      } else this.announce(error?.code || "VIDEO_SAVE_FAILED", error?.code === "RECORDING_EMPTY" ? this.t("Recording produced no video data.") : failed);
       throw error;
     } finally {
       this.saving = null;
+      this.sound.close();
       this.notify();
     }
+  }
+
+  /** The upload can't be finished here: the file service publishes what it has. The saved part, or null. */
+  async keepWritten(writer) {
+    await writer.release();
+    try {
+      const [kept] = await this.collectCutOff();
+      if (!kept) return null;
+      const digest = await this.host.rpc("FileManagerRpc.getFileDigest", { filePath: kept.filePath }).catch(() => null);   // too long for the digest read: checked by size
+      const saved = { filePath: kept.filePath, bytes: kept.bytes, sha256: digest?.sha256 || null, partial: true };
+      this.remember("video", saved, null);
+      return saved;
+    } catch (error) { this.log?.warn?.("Cut-off recording not found again", { code: error?.code, message: error?.message }); return null; }
+  }
+
+  sayCutOff(error, saved) {
+    const code = Object.hasOwn(CUT_OFF, error?.code) ? error.code : "default";
+    this.announce(code === "default" ? "RECORDING_CUT_OFF" : code, this.t(CUT_OFF[code]).replace("{name}", pathBasename(saved.filePath)));
   }
 
   async toggleRecording() {
@@ -862,11 +1032,7 @@ export class CameraModel {
     if (this.isRecording() || this.writer || this.pendingSave) return { recording: false, ...(await this.stopAndSave()) };
     this.consumeHumanGesture();
     try { return await this.startRecording(); }
-    catch (error) {
-      this.host.recordingUi?.(false);
-      if (error?.code !== "NO_SPACE") this.say(`${this.t("Recording unavailable")}: ${error.message}`);   // the full-disk message stays
-      throw error;
-    }
+    catch (error) { this.host.recordingUi?.(false); throw error; }
   }
 
   async recordVideo(options = {}) {
@@ -876,10 +1042,13 @@ export class CameraModel {
     const explicit = typeof options === "object" ? options?.filePath : null;
     if (explicit != null) await this.adviseFree(this.validateVideoPath(explicit));   // before recording, so a taken name costs nothing
     await this.startRecording({ filePath: explicit ?? undefined });
+    const { writer } = this;
     await new Promise(resolve => setTimeout(resolve, durationMs));
     if (this.destroyed) throw contractError("STALE_TARGET", "The Camera window was closed during recording");
-    const result = await this.stopAndSave({ filePath: explicit ?? undefined });
-    return { ...result, durationMs };
+    // The camera went away or the disk is full: this recording has been saved already, and one begun since isn't ours to stop.
+    const early = this.saves.get(writer);
+    const result = await (early || this.stopAndSave({ filePath: explicit ?? undefined }));
+    return { ...result, durationMs, ...(early ? { endedEarly: true } : {}) };
   }
 
   // ---- gallery ----------------------------------------------------------------------------------------------------------------
@@ -895,7 +1064,7 @@ export class CameraModel {
   async pruneRecent() {
     const checks = await Promise.all(this.recent.map(async item => {
       try { await this.host.rpc("FileManagerRpc.getFileMetadata", { filePath: item.filePath }); return true; }
-      catch (error) { return !/not found|ENOENT/iu.test(String(error?.message || error?.code || "")); }   // only a confirmed absence removes it
+      catch (error) { return !isAbsent(error); }
     }));
     const before = this.recent.length;
     this.recent = this.recent.filter((_item, index) => checks[index]);
@@ -908,7 +1077,8 @@ export class CameraModel {
 
   async openCapture(filePath) {
     const item = this.galleryItem(filePath);
-    await this.host.rpc("DesktopAppRegistryRpc.openFile", { filePath: item.filePath });
+    const reply = await this.host.rpc("DesktopAppRegistryRpc.openFile", { filePath: item.filePath });
+    if (reply?.success === false) throw contractError("OPEN_FAILED", "The file could not be opened");
     return { opened: true, filePath: item.filePath, kind: item.kind };
   }
 
@@ -924,7 +1094,8 @@ export class CameraModel {
   async showInFiles(filePath) {
     const item = this.galleryItem(filePath);
     const folder = item.filePath.slice(0, item.filePath.lastIndexOf("/")) || "~";
-    await this.host.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: folder });
+    const reply = await this.host.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: folder });
+    if (reply?.success === false) throw contractError("OPEN_FAILED", "Files could not be opened");
     return { shown: true, folder };
   }
 
@@ -947,7 +1118,9 @@ export class CameraModel {
     this.deviceWatch?.();
     this.deviceWatch = null;
     this.stopPictureWatch();
-    if (!this.pendingSave) this.discardRecording();   // a save already under way finishes on its own
+    // Closing asks for the save first (OsCameraApp.settleUnsavedWork); this is for a window that is taken away. A save
+    // already under way finishes on its own.
+    if (!this.pendingSave) this.letGoOfRecording();
     this.turnOff(this.stream);
     this.stream = null;
     this.lastBlob = null;

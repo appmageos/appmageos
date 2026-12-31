@@ -115,3 +115,47 @@ test("the languages are the OS's translated languages, each with a locale the sy
   assert.equal(localeFor("pt", list), "pt_BR.UTF-8");
   assert.deepEqual(languageList(null, null).map(l => l.code), ["en", "es", "ar", "ta", "hi"], "unknown: the five UI languages");
 });
+
+test("a keyboard that could not be turned on is said, on the account step too, until Try again works (INST-3)", async t => {
+  let works = false;
+  const { app, host } = await setup(t, { rpc: (method) => {
+    if (method === "OSConfigurationRpc.getActiveKeyboard") return { layouts: [{ name: "English (US)", layout: "us" }], index: 0 };
+    // The save itself answers well also when the compositor never got the layout.
+    if (method === "OSConfigurationRpc.switchKeyboardLayout" && !works) throw Object.assign(new Error("ENOSPC: /home/x"), { code: "KEYBOARD_LAYOUT_UNKNOWN" });
+    return true;
+  } });
+  app.keyboards = LAYOUTS; app.keyboardsLanguage = "en";
+  app.render();
+  const problem = () => host.querySelector("[data-installer-keyboard-problem]").textContent;
+  assert.equal(problem(), "");
+  change(host.querySelector("#installer-keyboard-select"), "fr");
+  await app.keyboardApplied;
+  assert.match(problem(), /This keyboard could not be turned on\./);
+  assert.doesNotMatch(problem(), /ENOSPC|KEYBOARD_/);
+  app.view = "who"; app.render();
+  assert.match(problem(), /could not be turned on/, "where the password is typed");
+  works = true;
+  host.querySelector("[data-keyboard-retry]").click();
+  await app.keyboardApplied;
+  assert.equal(problem(), "");
+  assert.deepEqual(app.calls.filter(c => c.method === "OSConfigurationRpc.switchKeyboardLayout").at(-1).params, { layout: "fr" });
+});
+
+test("only the last picked keyboard's answer counts", async t => {
+  const { app, host } = await setup(t, { rpc: async (method, params) => {
+    if (method !== "OSConfigurationRpc.switchKeyboardLayout") return true;
+    if (params.layout === "ru") { await new Promise(done => setTimeout(done, 30)); throw Object.assign(new Error("late"), { code: "KEYBOARD_NOT_CHANGED" }); }
+    return true;
+  } });
+  app.keyboards = LAYOUTS; app.keyboardsLanguage = "en";
+  app.render();
+  change(host.querySelector("#installer-keyboard-select"), "ru");
+  const first = app.keyboardApplied;
+  change(host.querySelector("#installer-keyboard-select"), "gb");
+  await Promise.all([first, app.keyboardApplied]);
+  assert.equal(app.keyboardProblem, null);
+});
+
+test("the short list names what each layout types: 'in' is Devanagari, not English (INST-4)", () => {
+  assert.equal(keyboardLabel("in", "", keyboardList(null)), "Indian (Devanagari)");
+});

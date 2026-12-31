@@ -11,8 +11,13 @@
 // A subgroup is its description, or { description, aliases } (os-cfg's short names: `machines env`).
 // A command on another RPC class than its group's names it: `rpcClass` on the command.
 // A pack-shape command's os-cfg flag is made from its arg's name; `flags: { name: "-p, --provider <provider>" }` keeps a short one.
+// Both sides read a typed line by these flags (readFlags, assistantFlagsOf): the input's name comes from here, never from the
+// flag's spelling, and a flag that is not given stands for its default in both.
 // `rest: "match"`: a command's last positional takes the rest of os-cfg's words (`os-cfg wallpaper
 // change calm dark`), and is one text input for the Assistant (a CLI-shape `text...` arg too).
+// `insteadOf: { threadId: "title" }`: a pack-shape command's first word may be named by a flag instead. With the flag and
+// fewer words than positionals, the words are the others (`thread send --title "Garden jobs" "Water them"`); both sides
+// place them with positionalsFor.
 // `cliOptions` (CLI-shape options) are os-cfg's own flags on a pack-shape command (a session --uid,
 // a timeout): never the Assistant's input, so only an os-cfg action (os-cfg.js) reads them.
 // `viaTool(params, input)`: the Assistant runs this command through one of its own guarded tools
@@ -46,7 +51,8 @@
 // An input that names a file or folder says what the command does with it -- path: "read" | "write"
 // (or "none": a name inside the service's own tree, not a user path). A positional is then written
 // { name: "file", path: "read" }; a pack-shape command declares paths: { <key>: mode }. defineCliGroup
-// refuses an input named like a path (file, bodyFile, root, output, ...) without one. In the os tool a
+// refuses an input named like a path (file, bodyFile, root, output, ...) without one. os-cfg makes a declared
+// path absolute from the folder it runs in before params() sees it (withAbsolutePaths). In the os tool a
 // declared path is held to the Assistant's file rules (no block device, never the keyring, not its
 // own settings when written) and travels with the RPC call, so the profile's file rules decide it as
 // they decide read_file / write_file (PermissionProfiles.matchRules). A path a command reads that is
@@ -57,6 +63,7 @@
 // group into their own form; a pack-shape command's zod schema is only read structurally.
 import os from "node:os";
 import path from "node:path";
+import { leaveOut, leftOutCommands } from "./leftOut.js";
 
 export const SURFACES = Object.freeze(["cli-only", "assistant-only"]);
 // "read-or-key": a stored key ("final-1080p") or inline JSON, or a file to read; a value with "/" or "~" is a path.
@@ -94,39 +101,54 @@ function checkAllowance(allowance, risk, what, mustChoose = false) {
   if (allowance.covered && !["read", "local-write"].includes(risk)) throw new Error(`${what}: only a read or a change on this computer may be covered by a 15-minute allowance.`);
 }
 
-export function defineCliGroup(group) {
-  if (!group?.namespace || !group.commands) throw new Error("A CLI group needs a namespace and commands.");
-  const where = (name) => `${group.namespace}${name ? ` ${name}` : ""}`;
-  checkAllowance(group.readAllowance, "read", `CLI group ${group.namespace}`);
-  for (const [name, spec] of Object.entries(group.commands)) {
-    if (!spec?.description) throw new Error(`CLI command ${where(name)} needs a description.`);
-    checkAllowance(spec.allowance, spec.surface === "cli-only" ? null : spec.risk, `CLI command ${where(name)}`, changesSomething(spec));
-    // One short line: it is also the os tool's listing in an agent's prompt.
-    if (spec.surface !== "cli-only" && (spec.description.length > 100 || spec.description.includes("\n"))) throw new Error(`CLI command ${where(name)}: the description is one line of at most 100 characters.`);
-    // ...and long enough to say what it does (the catalogue's check: at least 12 characters).
-    if (spec.surface !== "cli-only" && spec.description.trim().length < 12) throw new Error(`CLI command ${where(name)}: say what it does in at least 12 characters.`);
-    if (spec.surface !== undefined) {
-      if (!SURFACES.includes(spec.surface)) throw new Error(`CLI command ${where(name)}: surface is ${SURFACES.join(" or ")}.`);
-      if (typeof spec.reason !== "string" || spec.reason.trim().length < 12) throw new Error(`CLI command ${where(name)} is ${spec.surface}: say why in its reason.`);
-    }
-    // os-cfg's inputs: an assistant-only command takes none (its paths are its tools' own to check).
-    for (const input of spec.surface === "assistant-only" ? [] : cliInputsOf(spec)) {
-      if (input.path !== undefined && !PATH_MODES.includes(input.path)) throw new Error(`CLI command ${where(name)}: ${input.name}'s path is ${PATH_MODES.join(", ")}.`);
-      if (input.path === undefined && PATH_LIKE.test(input.name)) throw new Error(`CLI command ${where(name)}: ${input.name} names a file or folder; say what the command does with it (path: "read" | "write" | "none").`);
-    }
-    if (isPackShape(spec)) {
-      if (spec.surface === "cli-only") throw new Error(`CLI command ${where(name)}: a cli-only command has no to()/run(); os-cfg supplies its action.`);
-      if (spec.args !== undefined && typeof spec.args?.safeParse !== "function") throw new Error(`CLI command ${where(name)}: a pack-shape command's args is a zod schema.`);
-      if (name === "") throw new Error(`CLI command ${where(name)}: a namespace's own command is cli-only.`);
-      continue;
-    }
-    if (!spec.risk) throw new Error(`CLI command ${where(name)} needs a risk.`);
-    if (spec.args !== undefined && !Array.isArray(spec.args)) throw new Error(`CLI command ${where(name)}: args lists positional arguments.`);
-    if (spec.surface === "cli-only") continue;
-    if (!classOf(group, spec) || !spec.rpc || typeof spec.params !== "function") throw new Error(`CLI command ${where(name)} needs the group's rpcClass, rpc and params (or surface: "cli-only").`);
-    if (name === "") throw new Error(`CLI command ${where(name)}: a namespace's own command is cli-only.`);
+/** Throws when a command's definition is wrong. */
+function checkCommand(group, name, spec) {
+  const where = () => commandPath(group, name);
+  if (!spec?.description) throw new Error(`CLI command ${where(name)} needs a description.`);
+  checkAllowance(spec.allowance, spec.surface === "cli-only" ? null : spec.risk, `CLI command ${where(name)}`, changesSomething(spec));
+  // One short line: it is also the os tool's listing in an agent's prompt.
+  if (spec.surface !== "cli-only" && (spec.description.length > 100 || spec.description.includes("\n"))) throw new Error(`CLI command ${where(name)}: the description is one line of at most 100 characters.`);
+  // ...and long enough to say what it does (the catalogue's check: at least 12 characters).
+  if (spec.surface !== "cli-only" && spec.description.trim().length < 12) throw new Error(`CLI command ${where(name)}: say what it does in at least 12 characters.`);
+  if (spec.surface !== undefined) {
+    if (!SURFACES.includes(spec.surface)) throw new Error(`CLI command ${where(name)}: surface is ${SURFACES.join(" or ")}.`);
+    if (typeof spec.reason !== "string" || spec.reason.trim().length < 12) throw new Error(`CLI command ${where(name)} is ${spec.surface}: say why in its reason.`);
   }
-  return Object.freeze({ ...group, __cliGroup: true });
+  // os-cfg's inputs: an assistant-only command takes none (its paths are its tools' own to check).
+  for (const input of spec.surface === "assistant-only" ? [] : cliInputsOf(spec)) {
+    if (input.path !== undefined && !PATH_MODES.includes(input.path)) throw new Error(`CLI command ${where(name)}: ${input.name}'s path is ${PATH_MODES.join(", ")}.`);
+    if (input.path === undefined && PATH_LIKE.test(input.name)) throw new Error(`CLI command ${where(name)}: ${input.name} names a file or folder; say what the command does with it (path: "read" | "write" | "none").`);
+  }
+  if (isPackShape(spec)) {
+    if (spec.surface === "cli-only") throw new Error(`CLI command ${where(name)}: a cli-only command has no to()/run(); os-cfg supplies its action.`);
+    if (spec.args !== undefined && typeof spec.args?.safeParse !== "function") throw new Error(`CLI command ${where(name)}: a pack-shape command's args is a zod schema.`);
+    if (name === "") throw new Error(`CLI command ${where(name)}: a namespace's own command is cli-only.`);
+    return;
+  }
+  if (!spec.risk) throw new Error(`CLI command ${where(name)} needs a risk.`);
+  if (spec.args !== undefined && !Array.isArray(spec.args)) throw new Error(`CLI command ${where(name)}: args lists positional arguments.`);
+  if (spec.surface === "cli-only") return;
+  if (!classOf(group, spec) || !spec.rpc || typeof spec.params !== "function") throw new Error(`CLI command ${where(name)} needs the group's rpcClass, rpc and params (or surface: "cli-only").`);
+  if (name === "") throw new Error(`CLI command ${where(name)}: a namespace's own command is cli-only.`);
+}
+
+/** Throws at the first thing wrong with a group. */
+export function checkCliGroup(group) {
+  if (!group?.namespace || !group.commands) throw new Error("A CLI group needs a namespace and commands.");
+  checkAllowance(group.readAllowance, "read", `CLI group ${group.namespace}`);
+  for (const [name, spec] of Object.entries(group.commands)) checkCommand(group, name, spec);
+  return group;
+}
+
+/** A group from its spec. A command whose definition is wrong is left out (leftOut.js); the others stay. */
+export function defineCliGroup(group) {
+  const commands = {}, namespace = group?.namespace || "(a group without a name)", own = { ...group, namespace };
+  if (!group?.namespace || !group.commands) leaveOut(namespace, new Error("A CLI group needs a namespace and commands."));
+  try { checkAllowance(own.readAllowance, "read", `CLI group ${namespace}`); } catch (error) { leaveOut(namespace, error); delete own.readAllowance; }
+  for (const [name, spec] of Object.entries((group?.namespace && group.commands) || {})) {
+    try { checkCommand(own, name, spec); commands[name] = spec; } catch (error) { leaveOut(commandPath(own, name), error); }
+  }
+  return Object.freeze({ ...own, commands, __cliGroup: true });
 }
 
 /** "--if-revision <rev>" -> { long: "if-revision", name: "ifRevision", value: true, negate: false }. */
@@ -187,6 +209,23 @@ export function absolutePath(value, { cwd = os.homedir(), home = os.homedir() } 
   return path.isAbsolute(value) ? path.normalize(value) : path.join(cwd, value);
 }
 
+/** For a "read-or-key" input: a key, or an inline JSON value, is not a path; a value with "/" or "~" is. */
+export const looksLikePath = (value) => !/^\s*[[{]/u.test(value) && (/[/~]/u.test(value) || /^\.\.?$/u.test(value));
+
+/**
+ * os-cfg's input with every path its command declares made absolute from the folder os-cfg runs in, as the shell would read
+ * it: the session's server, which gets the value, runs in another folder. "-" (standard input) stays as it is.
+ */
+export function withAbsolutePaths(inputs, input, cwd) {
+  const out = { ...input };
+  for (const { name, path: mode } of inputs) {
+    if (!mode || mode === "none") continue;
+    const one = (value) => (typeof value !== "string" || value === "-" || (mode === "read-or-key" && !looksLikePath(value)) ? value : absolutePath(value, { cwd }));
+    if (out[name] !== undefined) out[name] = Array.isArray(out[name]) ? out[name].map(one) : one(out[name]);
+  }
+  return out;
+}
+
 /** The RPC class a command calls: its own, else its group's. */
 export const classOf = (group, spec) => spec.rpcClass || group.rpcClass;
 
@@ -200,6 +239,9 @@ export function rpcMethodsOf(spec) {
   if (typeof spec.rpc === "string") return [spec.rpc];
   return spec.rpcs || [];
 }
+
+/** The same methods by their whole name ("StudioRpc.captionsStyle"). */
+export const methodIdsOf = (group, spec) => rpcMethodsOf(spec).map((method) => (method.includes(".") ? method : `${classOf(group, spec)}.${method}`));
 
 /**
  * The methods that change a group's resource (group.resource: {kind, noun, param}), for
@@ -313,8 +355,14 @@ export function cliInputsOf(spec) {
     const optional = typeof field.isOptional === "function" && field.isOptional();
     inputs.push({ name, positional: true, required: !optional && zodDefault(field) === undefined, variadic: (kind === "list" || spec.rest === name) && index === positional.length - 1, kind, description: field.description || "", ...(spec.paths?.[name] ? { path: spec.paths[name] } : {}) });
   });
-  for (const [name, field] of Object.entries(shape)) {
-    if (positional.includes(name)) continue;
+  return [...inputs, ...packOptionInputs(spec), ...cliOptionInputs(spec.cliOptions)];
+}
+
+/** A pack-shape command's inputs that are not positional, each with its flag. */
+function packOptionInputs(spec) {
+  const inputs = [];
+  for (const [name, field] of Object.entries(zodShape(spec.args))) {
+    if (spec.positional?.includes(name)) continue;
     const kind = zodKind(field);
     const optional = typeof field.isOptional === "function" && field.isOptional();
     const fallback = zodDefault(field);
@@ -322,7 +370,90 @@ export function cliInputsOf(spec) {
     inputs.push({ name, positional: false, required: !optional && fallback === undefined && kind !== "flag", variadic: false, kind, flag, description: field.description || "",
       ...(fallback !== undefined && kind !== "flag" ? { default: fallback } : {}), ...(spec.paths?.[name] ? { path: spec.paths[name] } : {}) });
   }
-  return [...inputs, ...cliOptionInputs(spec.cliOptions)];
+  return inputs;
+}
+
+/**
+ * Every spelling of the flags in a list of inputs ("-c", "--cal") -> { name, long, takes, many, given }: the input it sets, whether
+ * a value follows ("one", "maybe", "none"), whether more may ("many"), and what it means without one.
+ */
+export function flagsOf(inputs) {
+  const flags = new Map();
+  for (const { name, flag } of inputs) {
+    if (!flag) continue;
+    const takes = /</u.test(flag) ? "one" : /\[/u.test(flag) ? "maybe" : "none";
+    const entry = Object.freeze({ name, long: `--${optionName(flag).long}`, takes, many: /\.\.\.[>\]]/u.test(flag), given: !optionName(flag).negate });
+    for (const spelling of flag.replace(/[<[].*$/u, "").match(/--?[A-Za-z0-9][\w-]*/gu) || []) flags.set(spelling, entry);
+  }
+  return flags;
+}
+
+/**
+ * The flags a command takes in the os tool, read from the same definition as os-cfg's: { flags (flagsOf), aliases: { <flag's
+ * name>: <input> } for a flag that is not called as its input is, json: the inputs typed as JSON }. os-cfg's own flags
+ * (cliOptions, assistant: false) and `actor` are not among them.
+ */
+export function assistantFlagsOf(spec) {
+  const pack = isPackShape(spec);
+  const inputs = pack ? packOptionInputs(spec)
+    : (spec.options || []).filter((o) => o.assistant !== false).map((o) => ({ name: optionName(o.flag).name, flag: o.flag })).filter((i) => i.name !== "actor");
+  const own = pack ? zodShape(spec.args) : {};
+  const aliases = Object.fromEntries(inputs.map((i) => [optionName(i.flag).name, i.name]).filter(([said, name]) => said !== name && !(said in own)));
+  return { flags: flagsOf(inputs), aliases, json: pack ? Object.keys(own).filter((name) => zodKind(own[name]) === "json") : [] };
+}
+
+/** os-cfg's own switch, on every command that prints a result. */
+const JSON_SWITCH = Object.freeze({ name: "json", flag: "--json", kind: "flag", positional: false });
+
+/** Every flag that os-cfg takes for a command, its own switch included (flagsOf). */
+export const osCfgFlagsOf = (spec, inputs = cliInputsOf(spec)) => flagsOf(spec.noJson ? inputs : [...inputs, JSON_SWITCH]);
+
+const isFlag = (word) => word.length > 1 && word.startsWith("-") && !/^-(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?$/u.test(word);
+
+/**
+ * The words after a command's name: { words, input, missing, repeated, given }. os-cfg runs its commands by this reading
+ * (registerCliGroup), the os tool too, and the permission checks judge an os-cfg line by it (osCfgLine). `missing` holds
+ * the flags without their value, `repeated` those given twice though they take one value: both are refused. `given` is every
+ * [flag, value] in order. A word that looks like a flag and is not one of `flags` goes to
+ * `other(word, words, index, out)`, which answers the index of the last word it used. With `yesNo`, "--all-day true" is
+ * the flag alone, as a model writes it (os-cfg takes no value there).
+ */
+export function readFlags(given, flags, other, { yesNo = false } = {}) {
+  const out = { words: [], input: {}, missing: [], repeated: [], given: [] };
+  const set = (flag, value) => {
+    out.given.push([flag, value]);
+    if (!flag.many && Object.hasOwn(out.input, flag.name) && (flag.takes !== "none" || out.input[flag.name] !== value)) out.repeated.push(flag);
+    out.input[flag.name] = flag.many && value !== true ? [...(Array.isArray(out.input[flag.name]) ? out.input[flag.name] : []), value] : value;
+  };
+  let words = [...given], many = null;
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    if (word === "--") { out.words.push(...words.slice(i + 1)); break; }
+    if (!isFlag(word)) { if (many) set(many, word); else out.words.push(word); continue; }
+    many = null;
+    const flag = flags.get(word);
+    if (flag) {
+      const next = words[i + 1];
+      if (flag.takes === "none" && yesNo && /^(?:true|false)$/u.test(next || "")) { set(flag, (next === "true") === flag.given); i += 1; }
+      else if (flag.takes === "none") set(flag, flag.given);
+      else if (next !== undefined && (flag.takes === "one" || !isFlag(next))) { set(flag, next); i += 1; }
+      else { set(flag, true); if (flag.takes === "one") out.missing.push(flag); }
+      if (flag.many) many = flag;
+      continue;
+    }
+    const short = !word.startsWith("--") && flags.get(word.slice(0, 2));
+    if (short && short.takes === "one") { set(short, word.slice(2)); continue; }
+    if (short) { set(short, short.takes === "none" ? short.given : true); words = [...words.slice(0, i + 1), `-${word.slice(2)}`, ...words.slice(i + 1)]; continue; }
+    const at = word.indexOf("="), long = at > 2 ? flags.get(word.slice(0, at)) : null;
+    if (long && long.takes !== "none") { set(long, word.slice(at + 1)); continue; }
+    i = other(word, words, i, out);
+  }
+  return out;
+}
+
+/** The positional inputs that `count` typed words stand for; `given(name)`: whether a flag gave that input. */
+export function positionalsFor(spec, names, count, given) {
+  return spec.insteadOf && count < names.length ? names.filter((name) => !(spec.insteadOf[name] && given(spec.insteadOf[name]))) : names;
 }
 
 /** A pack-shape command's input as the CLI gave it, ready for the registry: JSON inputs parsed, nothing undefined. */
@@ -331,6 +462,7 @@ export function packInputFromCli(spec, input) {
   const kinds = new Map(cliInputsOf(spec).map((i) => [i.name, i.kind]));
   for (const [key, value] of Object.entries(input)) {
     if (value === undefined || !kinds.has(key)) continue;
+    if (kinds.get(key) === "text" && Array.isArray(value) && !value.length) continue; // no words given for a `rest` input
     out[key] = kinds.get(key) === "json" ? json(value) : kinds.get(key) === "text" && Array.isArray(value) ? value.join(" ") : value;
   }
   return out;
@@ -362,7 +494,7 @@ export function registerCliGroups(program, groups, options) {
   for (const path of Object.keys(options.actions || {})) {
     const [namespace, ...rest] = path.split(" ");
     const group = groups.find((g) => g.namespace === namespace && Object.hasOwn(g.commands, rest.join(" ")));
-    if (!group) throw new Error(`os-cfg has an action for "${path}", which no CLI group defines.`);
+    if (!group && !leftOutCommands().some((item) => item.path === path)) leaveOut(path, new Error(`os-cfg has an action for "${path}", which no CLI group defines.`));
   }
 }
 
@@ -381,36 +513,53 @@ export function registerCliGroup(parent, group, { run, resolve, cwd = () => proc
   };
   for (const [name, spec] of Object.entries(group.commands)) {
     if (!onCli(spec)) continue;
-    const path = commandPath(group, name);
+    const path = commandPath(group, name), words = name ? name.split(" ") : [];
+    const above = words.length ? parentOf(words.slice(0, -1)) : null, before = above?.commands.length;
+    try { add(name, spec, path, above, words); }
+    catch (error) { leaveOut(path, error); above?.commands.splice(before); }
+  }
+  function add(name, spec, path, above, words) {
     const action = actions[path];
     if (spec.surface === "cli-only" && !action) throw new Error(`os-cfg ${path} is cli-only: os-cfg must supply its action.`);
-    const words = name ? name.split(" ") : [];
-    const command = words.length ? parentOf(words.slice(0, -1)).command(words[words.length - 1]) : parent;
+    const command = above ? above.command(words[words.length - 1]) : parent;
     command.description(spec.description);
     for (const alias of spec.cliAliases || []) command.alias(alias);
     const inputs = cliInputsOf(spec);
     const positional = inputs.filter((i) => i.positional);
-    for (const i of positional) command.argument(i.required ? `<${i.name}${i.variadic ? "..." : ""}>` : `[${i.name}${i.variadic ? "..." : ""}]`, i.description);
+    for (const i of positional) command.argument(i.required && !spec.insteadOf ? `<${i.name}${i.variadic ? "..." : ""}>` : `[${i.name}${i.variadic ? "..." : ""}]`, i.description);
     for (const i of inputs.filter((x) => !x.positional)) {
       if (i.name === "json") throw new Error(`os-cfg ${path}: --json is every command's own output switch.`);
       if (i.required) command.requiredOption(i.flag, i.description, i.default);
       else command.option(i.flag, i.description, i.default);
     }
     if (!spec.noJson) command.option("--json", "Output JSON");
+    // commander finds the command and checks it; its flags are read by the one reader.
+    const flags = osCfgFlagsOf(spec, inputs);
+    command.parseOptions = (given) => {
+      let unknown = []; // from the first flag this command does not have: a command below it may have it
+      const read = readFlags(given, flags, (_word, words, at) => { unknown = words.slice(at); return words.length; });
+      const optionOf = (flag) => command.options.find((o) => o.long === flag.long);
+      if (!unknown.length && read.repeated.length) command.error(`error: option '${optionOf(read.repeated[0]).flags}' was given twice; give it once`);
+      if (!unknown.length && read.missing.length) command.optionMissingArgument(optionOf(read.missing[0]));
+      for (const [flag, value] of read.given) { const option = optionOf(flag); command.emit(`option:${option.name()}`, option.required || option.optional ? (value === true ? null : value) : undefined); }
+      return { operands: read.words, unknown };
+    };
     command.action(async (...values) => {
       const options = values[positional.length] || {};
       const args = positional.map((_, i) => values[i]);
-      const input = { ...options };
+      let input = { ...options };
       // A flag of its own (`flags: { calendarId: "-c, --cal <calendarId>" }`) is still its input's name.
       for (const i of inputs) if (!i.positional && optionName(i.flag).name !== i.name) { input[i.name] = options[optionName(i.flag).name]; delete input[optionName(i.flag).name]; }
-      positional.forEach((p, i) => { input[p.name] = values[i]; });
+      const typed = args.filter((value) => value !== undefined && !(Array.isArray(value) && !value.length)).length;
+      positionalsFor(spec, positional.map((p) => p.name), typed, (name) => input[name] !== undefined).forEach((name, i) => { input[name] = values[i]; });
       if (spec.surface === "cli-only") return action({ spec, options, input, args });
       if (isPackShape(spec)) {
         // os-cfg's own action reads its words as given (a workflow file, not yet JSON).
         if (action) return action({ spec, options, input, args });
-        return resolve(path, packInputFromCli(spec, input), options);
+        return resolve(path, withAbsolutePaths(inputs, packInputFromCli(spec, input), cwd()), options);
       }
       const ctx = { path: (p) => absolutePath(p, { cwd: cwd() }) };
+      input = withAbsolutePaths(inputs, input, cwd());
       const params = await spec.params(input, ctx);
       const method = typeof spec.rpc === "function" ? spec.rpc(input) : spec.rpc;
       if (action) return action({ spec, method, params, options, input, args });
@@ -436,7 +585,7 @@ export function packCommandsOf(group) {
     for (const option of spec.options || []) {
       if (option.assistant === false) continue;
       const { name: n, value } = optionName(option.flag);
-      inputs.push({ name: n, type: option.type || (value ? "text" : "flag"), required: Boolean(option.required), description: option.description || "", ...(option.path ? { path: option.path } : {}) });
+      inputs.push({ name: n, type: option.type || (value ? "text" : "flag"), required: Boolean(option.required), description: option.description || "", ...(option.default !== undefined ? { default: option.default } : {}), ...(option.path ? { path: option.path } : {}) });
     }
     commands[name] = { spec, inputs, positional: inputs.filter((i) => i.positional).map((i) => i.name) };
   }

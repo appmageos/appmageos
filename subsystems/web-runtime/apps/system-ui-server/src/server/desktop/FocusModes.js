@@ -84,11 +84,13 @@ export function inSchedule(schedule, now = new Date()) {
 }
 
 /**
- * The mode that is on now: { mode, source: "manual"|"schedule"|"auto"|null, until }.
- * context: { fullscreen: boolean, screenShare: boolean }.
+ * The mode that is on now: { mode, source: "presentation"|"manual"|"schedule"|"auto"|null, until }.
+ * context: { fullscreen: boolean, screenShare: boolean, presenting: boolean }.
  */
 export function activeFocus(settings = {}, now = new Date(), context = {}) {
   const modes = listModes(settings);
+  // Presentation mode (PowerService): nothing pops up in front of the audience, whatever else is chosen.
+  if (context.presenting) return { mode: { ...BUILTIN_MODES[0] }, source: "presentation", until: null };
   const byId = (id) => modes.find((m) => m.id === id) || null;
   const manual = settings.focusMode ?? (settings.dndEnabled ? "dnd" : null);
   const until = settings.focusUntil ? new Date(settings.focusUntil) : null;

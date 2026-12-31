@@ -3,6 +3,9 @@
  * Single source of truth for all communication between Web UI chrome,
  * native WebKitGTK engine, content tabs, and AI Agent automation.
  */
+/** Deleting a large store takes a while on a slow disk; answering "failed" too early would be wrong as well. */
+const CLEAR_TIMEOUT_MS = 120_000;
+
 export class OsBrowserBus {
   get log() { return this._log || (this._log = (typeof window !== "undefined" && window.Logger) ? new window.Logger(this.constructor.name) : console); }
   constructor() {
@@ -116,10 +119,12 @@ export class OsBrowserBus {
     forwardEvent("download:progress", "download:progress");
     forwardEvent("tab:permission-request", "tab:permission-request");
     forwardEvent("tab:resubmit", "tab:resubmit");
+    forwardEvent("tab:app-link", "tab:app-link");
     forwardEvent("tab:script-dialog", "tab:script-dialog");
     forwardEvent("tab:notification", "tab:notification");
     forwardEvent("tab:file-chooser", "tab:file-chooser");
     forwardEvent("tab:close-requested", "tab:close-requested");
+    forwardEvent("tab:close-unsaved", "tab:close-unsaved");
     forwardEvent("tab:auth-request", "tab:auth-request");
     forwardEvent("tab:permission-query", "tab:permission-query");
     forwardEvent("tab:autofill-requested", "tab:autofill-requested");
@@ -164,6 +169,11 @@ export class OsBrowserBus {
 
   switchTab(tabId) {
     this.send("switch_tab", { tabId });
+  }
+
+  /** Asks the page whether it may be closed; the answer is an event (BrowserTabClosing.js). */
+  tryCloseTab(tabId) {
+    this.send("try_close_tab", { tabId });
   }
 
   closeTab(tabId, nextTabId = null) {
@@ -236,14 +246,20 @@ export class OsBrowserBus {
     this.send("editing_command", { tabId, command });
   }
 
-  downloadUri(tabId, uri) {
-    this.send("download_uri", { tabId, uri });
+  /** `ask`: the person chooses the place; the download is held until `saveDownloadAs` or `cancelDownload`. */
+  downloadUri(tabId, uri, { ask = false } = {}) {
+    this.send("download_uri", { tabId, uri, ...(ask ? { ask } : {}) });
   }
 
   /** The destination has room: let WebKit save the held download. */
   /** `dir`: the folder chosen in Settings; "" is the system Downloads folder. */
   startDownload(downloadId, dir) {
     this.send("start_download", { downloadId, dir });
+  }
+
+  /** To the very file the person chose, which it replaces once it is whole. */
+  saveDownloadAs(downloadId, path) {
+    this.send("start_download", { downloadId, path });
   }
 
   cancelDownload(downloadId) {
@@ -261,11 +277,11 @@ export class OsBrowserBus {
 
   clearBrowsingData(options = {}) {
     const { timeRange = "all", types = ["cookies", "cache", "storage", "history"] } = options;
-    return this.request("clear_browsing_data", { timeRange, types });
+    return this.request("clear_browsing_data", { timeRange, types }, CLEAR_TIMEOUT_MS);
   }
 
   clearSiteData(origin) {
-    return this.request("clear_site_data", { origin });
+    return this.request("clear_site_data", { origin }, CLEAR_TIMEOUT_MS);
   }
 
   setLinkStatus(text) {
@@ -274,6 +290,10 @@ export class OsBrowserBus {
 
   setDownloadsDir(dir) {
     this.send("set_downloads_dir", { dir: dir || null });
+  }
+
+  setSpelling(enabled) {
+    this.send("set_spelling", { enabled });
   }
 
   setTrackingPrevention(enabled) {

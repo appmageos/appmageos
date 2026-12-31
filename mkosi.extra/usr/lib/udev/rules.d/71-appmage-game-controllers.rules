@@ -1,0 +1,195 @@
+# Game controllers, for the person at the screen. Plain buttons and sticks already work through the kernel's input
+# devices; gyro, touchpad, lights, battery and vibration of these controllers go through hidraw, which only root may open.
+#
+# hidraw shows everything a device sends, so a keyboard on this list could be read by any program. Therefore: one line
+# per product, by the exact vendor and product number of the HID device (0003 = USB, 0005 = Bluetooth). Never a whole
+# vendor: several of these makers also sell keyboards. Never /dev/uinput, never a raw USB device. Security keys leave at
+# the top. tests/test_game_controller_rules.py holds the list and fails on any other kind of line.
+#
+# After 60-fido-id.rules, which names security keys; before 73-seat-late.rules, which acts on the tag.
+# Numbers: the controller lists of Steam's own rules (MIT) and of SDL (zlib), checked 2026-12-24.
+ACTION=="remove", GOTO="appmage_game_controllers_end"
+SUBSYSTEM!="hidraw", GOTO="appmage_game_controllers_end"
+ENV{ID_SECURITY_TOKEN}=="1", GOTO="appmage_game_controllers_end"
+
+## Valve
+# Steam Controller, cable
+KERNELS=="000[35]:28DE:1102.*", TAG+="uaccess"
+# Steam Controller, Bluetooth
+KERNELS=="000[35]:28DE:1105.*", TAG+="uaccess"
+# Steam Controller, Bluetooth
+KERNELS=="000[35]:28DE:1106.*", TAG+="uaccess"
+# Steam Controller, receiver
+KERNELS=="000[35]:28DE:1142.*", TAG+="uaccess"
+# Steam Deck, built-in controls
+KERNELS=="000[35]:28DE:1205.*", TAG+="uaccess"
+# Steam Controller (2026), cable
+KERNELS=="000[35]:28DE:1302.*", TAG+="uaccess"
+# Steam Controller (2026), Bluetooth
+KERNELS=="000[35]:28DE:1303.*", TAG+="uaccess"
+# Steam Controller (2026), receiver
+KERNELS=="000[35]:28DE:1304.*", TAG+="uaccess"
+# Steam Controller (2026), receiver
+KERNELS=="000[35]:28DE:1305.*", TAG+="uaccess"
+
+## Sony
+# DualShock 3
+KERNELS=="000[35]:054C:0268.*", TAG+="uaccess"
+# DualShock 4
+KERNELS=="000[35]:054C:05C4.*", TAG+="uaccess"
+# DualShock 4 Slim
+KERNELS=="000[35]:054C:09CC.*", TAG+="uaccess"
+# DualShock 4 wireless adapter
+KERNELS=="000[35]:054C:0BA0.*", TAG+="uaccess"
+# StrikePad grip for DualShock 4
+KERNELS=="000[35]:054C:05C5.*", TAG+="uaccess"
+# DualSense
+KERNELS=="000[35]:054C:0CE6.*", TAG+="uaccess"
+# DualSense Edge
+KERNELS=="000[35]:054C:0DF2.*", TAG+="uaccess"
+
+## Nintendo
+# Joy-Con (L)
+KERNELS=="000[35]:057E:2006.*", TAG+="uaccess"
+# Joy-Con (R)
+KERNELS=="000[35]:057E:2007.*", TAG+="uaccess"
+# Switch Pro Controller
+KERNELS=="000[35]:057E:2009.*", TAG+="uaccess"
+# Joy-Con charging grip
+KERNELS=="000[35]:057E:200E.*", TAG+="uaccess"
+# SNES controller for Switch
+KERNELS=="000[35]:057E:2017.*", TAG+="uaccess"
+# N64 controller for Switch
+KERNELS=="000[35]:057E:2019.*", TAG+="uaccess"
+# Mega Drive controller for Switch
+KERNELS=="000[35]:057E:201E.*", TAG+="uaccess"
+
+## Microsoft
+# Xbox Elite Series 2, Bluetooth
+KERNELS=="000[35]:045E:0B22.*", TAG+="uaccess"
+
+## 8BitDo, in the modes that speak to the maker's own interface
+# SF30 Pro
+KERNELS=="000[35]:2DC8:6000.*", TAG+="uaccess"
+# SF30 Pro, Bluetooth
+KERNELS=="000[35]:2DC8:6100.*", TAG+="uaccess"
+# SN30 Pro
+KERNELS=="000[35]:2DC8:6001.*", TAG+="uaccess"
+# SN30 Pro, Bluetooth
+KERNELS=="000[35]:2DC8:6101.*", TAG+="uaccess"
+# Pro 2
+KERNELS=="000[35]:2DC8:6003.*", TAG+="uaccess"
+# Pro 2, Bluetooth
+KERNELS=="000[35]:2DC8:6006.*", TAG+="uaccess"
+# Pro 3
+KERNELS=="000[35]:2DC8:6009.*", TAG+="uaccess"
+# Ultimate 2, Bluetooth
+KERNELS=="000[35]:2DC8:6011.*", TAG+="uaccess"
+# Ultimate 2 Wireless
+KERNELS=="000[35]:2DC8:6012.*", TAG+="uaccess"
+
+## Flydigi
+# Vader
+KERNELS=="000[35]:37D7:2401.*", TAG+="uaccess"
+# Apex
+KERNELS=="000[35]:37D7:2501.*", TAG+="uaccess"
+# Apex 6
+KERNELS=="000[35]:37D7:2502.*", TAG+="uaccess"
+
+## HORI
+# HORIPAD 4 FPS
+KERNELS=="000[35]:0F0D:0055.*", TAG+="uaccess"
+# HORIPAD 4 FPS Plus
+KERNELS=="000[35]:0F0D:0066.*", TAG+="uaccess"
+# Real Arcade Pro 4
+KERNELS=="000[35]:0F0D:008A.*", TAG+="uaccess"
+# HORIPAD for Switch
+KERNELS=="000[35]:0F0D:00C1.*", TAG+="uaccess"
+# HORIPAD mini 4
+KERNELS=="000[35]:0F0D:00EE.*", TAG+="uaccess"
+# Fighting Stick Alpha, PS4 mode
+KERNELS=="000[35]:0F0D:011C.*", TAG+="uaccess"
+# Fighting Stick Alpha, PC mode
+KERNELS=="000[35]:0F0D:011E.*", TAG+="uaccess"
+# Fighting Stick Alpha, PS5 mode
+KERNELS=="000[35]:0F0D:0184.*", TAG+="uaccess"
+# Wireless Pad ONYX PLUS
+KERNELS=="000[35]:0F0D:012B.*", TAG+="uaccess"
+# Wireless Pad ONYX PLUS, cable
+KERNELS=="000[35]:0F0D:012D.*", TAG+="uaccess"
+# HORIPAD for Steam, Bluetooth
+KERNELS=="000[35]:0F0D:0196.*", TAG+="uaccess"
+# HORIPAD for Steam
+KERNELS=="000[35]:0F0D:01AB.*", TAG+="uaccess"
+
+## Razer
+# Panthera arcade stick
+KERNELS=="000[35]:1532:0401.*", TAG+="uaccess"
+# Raiju
+KERNELS=="000[35]:1532:1000.*", TAG+="uaccess"
+# Raiju Ultimate
+KERNELS=="000[35]:1532:1004.*", TAG+="uaccess"
+# Raiju Tournament Edition
+KERNELS=="000[35]:1532:1007.*", TAG+="uaccess"
+# Panthera Evo arcade stick
+KERNELS=="000[35]:1532:1008.*", TAG+="uaccess"
+# Raiju Ultimate, Bluetooth
+KERNELS=="000[35]:1532:1009.*", TAG+="uaccess"
+# Raiju Tournament Edition, Bluetooth
+KERNELS=="000[35]:1532:100A.*", TAG+="uaccess"
+# Wolverine V2 Pro, PS5 mode
+KERNELS=="000[35]:1532:100B.*", TAG+="uaccess"
+
+## PDP
+# Faceoff Wired Pro for Switch
+KERNELS=="000[35]:0E6F:0180.*", TAG+="uaccess"
+# Faceoff Deluxe+ for Switch
+KERNELS=="000[35]:0E6F:0184.*", TAG+="uaccess"
+# Wired Fight Pad Pro for Switch
+KERNELS=="000[35]:0E6F:0185.*", TAG+="uaccess"
+# Rock Candy for Switch
+KERNELS=="000[35]:0E6F:0187.*", TAG+="uaccess"
+# Afterglow Deluxe+ for Switch
+KERNELS=="000[35]:0E6F:0188.*", TAG+="uaccess"
+# Victrix Pro FS-12
+KERNELS=="000[35]:0E6F:020C.*", TAG+="uaccess"
+
+## PowerA
+# Wired Controller for Switch
+KERNELS=="000[35]:20D6:A711.*", TAG+="uaccess"
+# Wired Controller for Switch
+KERNELS=="000[35]:20D6:A712.*", TAG+="uaccess"
+# Wired Controller for Switch
+KERNELS=="000[35]:20D6:A713.*", TAG+="uaccess"
+
+## Other makers
+# Mad Catz FightPad Pro
+KERNELS=="000[35]:0738:8250.*", TAG+="uaccess"
+# Mad Catz FightStick TE S+
+KERNELS=="000[35]:0738:8384.*", TAG+="uaccess"
+# NVIDIA Shield controller (2015)
+KERNELS=="000[35]:0955:7210.*", TAG+="uaccess"
+# NVIDIA Shield controller (2017)
+KERNELS=="000[35]:0955:7214.*", TAG+="uaccess"
+# Brook Universal Fighting Board
+KERNELS=="000[35]:0C12:0C30.*", TAG+="uaccess"
+# Armor 3 pad
+KERNELS=="000[35]:0C12:0E10.*", TAG+="uaccess"
+# ZeroPlus P4
+KERNELS=="000[35]:0C12:0EF6.*", TAG+="uaccess"
+# EMiO Elite
+KERNELS=="000[35]:0C12:1CF6.*", TAG+="uaccess"
+# Nacon Revolution Pro
+KERNELS=="000[35]:146B:0D01.*", TAG+="uaccess"
+# Astro C40
+KERNELS=="000[35]:9886:0025.*", TAG+="uaccess"
+# Thrustmaster T.16000M joystick
+KERNELS=="000[35]:044F:B10A.*", TAG+="uaccess"
+# Thrustmaster TFRP rudder pedals
+KERNELS=="000[35]:044F:B679.*", TAG+="uaccess"
+# Thrustmaster TWCS throttle
+KERNELS=="000[35]:044F:B687.*", TAG+="uaccess"
+# Thrustmaster eSwap Pro
+KERNELS=="000[35]:044F:D00E.*", TAG+="uaccess"
+
+LABEL="appmage_game_controllers_end"

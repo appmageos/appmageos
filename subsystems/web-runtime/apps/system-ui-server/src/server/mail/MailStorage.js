@@ -3,19 +3,56 @@ import path from "path";
 import crypto from "crypto";
 import { BaseClass } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { MailSqliteDatabase } from "./MailSqliteDatabase.js";
+import { MailAttachmentStore } from "./MailAttachmentStore.js";
+import { factClauses, indexedWords, parseMailSearch, textClauses } from "./mailSearch.js";
+import { unsubscribeWay } from "./listUnsubscribe.js";
+
+/** Our id for a folder or label of the mail server; it says nothing of its name, which can be anything. */
+export const serverFolderId = (accountId, path) => `folder_${crypto.createHash("sha256").update(`${accountId}\n${path}`).digest("hex").slice(0, 24)}`;
+const OWN = "SELECT id FROM mail_folders WHERE role = 'server'";
+/** Mails in a folder of the person's own or in spam: they show there and in no other list. */
+const APART = `(COALESCE(m.folder_id, '') = 'spam' OR m.folder_id IN (${OWN}))`;
+const OF_INBOX = "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_draft = 0 AND (m.folder_id IS NULL OR m.folder_id = 'inbox' OR (m.folder_id NOT IN ('spam', 'archive') AND m.folder_id NOT LIKE '%sent%' AND m.folder_id NOT IN (SELECT id FROM mail_folders WHERE role <> 'inbox')))";
+const IN_INBOX = `${OF_INBOX} AND m.snoozed_until IS NULL`;
+
+/** What each list of the sidebar holds. */
+const LISTS = {
+  inbox: IN_INBOX, "all-inboxes": IN_INBOX,
+  snoozed: `${OF_INBOX} AND m.snoozed_until IS NOT NULL`,
+  starred: "m.is_starred = 1 AND m.is_trashed = 0 AND COALESCE(m.folder_id, '') <> 'spam'",
+  unread: "m.is_unread = 1 AND m.is_trashed = 0 AND COALESCE(m.folder_id, '') <> 'spam'",
+  drafts: "m.is_draft = 1 AND m.is_trashed = 0",
+  sent: "(m.folder_id = 'sent' OR m.folder_id LIKE '%sent%') AND m.is_trashed = 0",
+  archive: `m.is_archived = 1 AND m.is_trashed = 0 AND COALESCE(m.folder_id, '') <> 'sent' AND NOT ${APART}`,
+  spam: "m.folder_id = 'spam' AND m.is_trashed = 0",
+  trash: "m.is_trashed = 1",
+  all: "m.is_trashed = 0 AND m.folder_id IS NOT 'spam'"
+};
+
+/** The mails used last. The database has them all; a whole mailbox would not fit in memory. */
+class RecentMessages extends Map {
+  set(id, message) {
+    this.delete(id);
+    if (this.size >= 500) this.delete(this.keys().next().value);
+    return super.set(id, message);
+  }
+}
+
+const IN_PLACE = Object.freeze({ trash: "is_trashed = 1", spam: "folder_id = 'spam' AND is_trashed = 0" });
 
 export class MailStorage extends BaseClass {
   constructor(options = {}, appServer = null) {
     super(appServer);
     this.sqliteDb = new MailSqliteDatabase(options);
+    this.attachments = new MailAttachmentStore({ directory: this.sqliteDb.attachmentsDir }, appServer);
     this.accounts = new Map();
     this.folders = new Map();
-    this.messages = new Map();
+    this.messages = new RecentMessages();
   }
 
   async init() {
     await this.sqliteDb.init();
-    await this._healBrokenThreads();
+    await this._removeEmptyDrafts();
     await this.loadAll();
   }
 
@@ -23,37 +60,19 @@ export class MailStorage extends BaseClass {
     await this.sqliteDb?.close();
   }
 
-  async _healBrokenThreads() {
+  async _removeEmptyDrafts() {
     try {
-      // 1. Delete phantom empty drafts with no body and no sender
+      // Nothing in them at all, not even a person, a subject or a file
       await this.sqliteDb.prepare(`
         DELETE FROM mail_messages
         WHERE (body_text IS NULL OR body_text = '')
           AND (body_html IS NULL OR body_html = '')
           AND (snippet IS NULL OR snippet = '')
           AND (from_email IS NULL OR from_email = '')
+          AND subject = '' AND to_json = '[]' AND COALESCE(cc_json, '[]') = '[]' AND COALESCE(bcc_json, '[]') = '[]' AND has_attachments = 0
       `).run();
-
-      // 2. Unify split threads by normalized subject
-      const messages = await this.sqliteDb.prepare("SELECT id, account_id, thread_id, subject, date FROM mail_messages ORDER BY date ASC").all() || [];
-      const subMap = new Map();
-      const retargets = [];
-      for (const m of messages) {
-        const norm = this.normalizeSubject(m.subject);
-        if (!norm || norm.length < 3) continue;
-        const key = `${m.account_id}_${norm}`;
-        if (subMap.has(key)) {
-          const targetThreadId = subMap.get(key);
-          if (m.thread_id !== targetThreadId) {
-            retargets.push({ type: "run", sql: "UPDATE mail_messages SET thread_id = ? WHERE thread_id = ?", params: [targetThreadId, m.thread_id] });
-          }
-        } else {
-          subMap.set(key, m.thread_id);
-        }
-      }
-      if (retargets.length > 0) await this.sqliteDb.batch(retargets);
     } catch (err) {
-      this.log.warn("healBrokenThreads error:", err.message);
+      this.log.warn("Empty drafts were not removed:", err.message);
     }
   }
 
@@ -95,12 +114,6 @@ export class MailStorage extends BaseClass {
         updatedAt: r.updated_at
       });
     }
-
-    const msgRows = await this.sqliteDb.prepare("SELECT * FROM mail_messages ORDER BY date DESC LIMIT 2000").all() || [];
-    for (const r of msgRows) {
-      const msg = this._rowToMessage(r);
-      this.messages.set(msg.id, msg);
-    }
   }
 
   _rowToMessage(r) {
@@ -113,6 +126,9 @@ export class MailStorage extends BaseClass {
       hasUnread: r.thread_has_unread !== undefined ? Boolean(r.thread_has_unread) : Boolean(r.is_unread),
       providerMessageId: r.provider_message_id,
       messageIdHeader: r.message_id_header,
+      inReplyTo: r.in_reply_to || null,
+      references: r.references_header || null,
+      ...(r.is_draft ? { revision: r.draft_revision || 0 } : {}),
       from: {
         name: r.from_name || "",
         address: r.from_email || ""
@@ -134,6 +150,8 @@ export class MailStorage extends BaseClass {
       hasAttachments: Boolean(r.has_attachments),
       attachments: r.attachments_json ? JSON.parse(r.attachments_json) : [],
       rawBlobId: r.raw_blob_id || null,
+      ...(r.unsubscribe_json && r.folder_id !== "spam" ? { unsubscribe: { ...unsubscribeWay(JSON.parse(r.unsubscribe_json)), done: Boolean(r.unsubscribed_at) } } : {}),
+      ...(r.snoozed_until ? { snoozedUntil: r.snoozed_until } : {}),
       createdAt: r.created_at,
       updatedAt: r.updated_at
     };
@@ -193,7 +211,34 @@ export class MailStorage extends BaseClass {
     return merged;
   }
 
+  /** { undoSeconds, signatures: { accountId: text } } */
+  async getSettings() {
+    const settings = { undoSeconds: 10, signatures: {}, moreSignatures: {}, blocked: [] };
+    for (const { account_id: account, name, value } of await this.sqliteDb.all("SELECT * FROM mail_settings")) {
+      if (name === "signature") settings.signatures[account] = value;
+      else if (name === "moreSignatures") try { settings.moreSignatures[account] = JSON.parse(value); } catch { settings.moreSignatures[account] = []; }
+      else if (name.startsWith("blocked:")) settings.blocked.push(name.slice(8));
+      else if (name === "undoSeconds") settings.undoSeconds = Number(value) || 0;
+    }
+    return settings;
+  }
+
+  /** W18: texts kept for later mails, as { id, name, subject, bodyHtml }, by name. One setting each, of no account. */
+  async getTemplates() {
+    const rows = await this.sqliteDb.all("SELECT name, value FROM mail_settings WHERE account_id = '' AND name LIKE 'template:%'");
+    return rows.map((r) => { try { return { ...JSON.parse(r.value), id: r.name.slice(9) }; } catch { return null; } }).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async deleteTemplate(id) { return this.removeSetting("", `template:${id}`); }
+
+  async removeSetting(accountId, name) { return Boolean((await this.sqliteDb.run("DELETE FROM mail_settings WHERE account_id = ? AND name = ?", [accountId, name]))?.changes); }
+
+  async setSetting(accountId, name, value) {
+    await this.sqliteDb.run("INSERT INTO mail_settings (account_id, name, value) VALUES (?, ?, ?) ON CONFLICT (account_id, name) DO UPDATE SET value = excluded.value", [accountId, name, String(value)]);
+  }
+
   async removeAccount(accountId) {
+    await this.sqliteDb.run("DELETE FROM mail_settings WHERE account_id = ?", [accountId]);
     await this.sqliteDb.prepare("DELETE FROM mail_accounts WHERE id = ?").run([accountId]);
     this.accounts.delete(accountId);
     for (const [fId, f] of this.folders.entries()) {
@@ -202,6 +247,20 @@ export class MailStorage extends BaseClass {
     for (const [mId, m] of this.messages.entries()) {
       if (m.accountId === accountId) this.messages.delete(mId);
     }
+  }
+
+  /** What Trash or Spam holds, by account: [{ accountId, total, onlyHere }]. `onlyHere`: no mail server has these. */
+  async heldIn(place) {
+    return this.sqliteDb.all(`SELECT account_id AS accountId, COUNT(*) AS total, SUM(provider_message_id IS NULL) AS onlyHere FROM mail_messages WHERE ${IN_PLACE[place]} GROUP BY account_id`);
+  }
+
+  /** Deletes for good what Trash or Spam holds of accounts for which `isRemoved` is true. */
+  async emptyGone(place, isRemoved) {
+    const there = IN_PLACE[place];
+    const gone = (await this.sqliteDb.all(`SELECT id, account_id FROM mail_messages WHERE ${there}`)).filter((m) => isRemoved(m.account_id));
+    for (const { id } of gone) this.messages.delete(id);
+    if (gone.length) await this.sqliteDb.batch(gone.map(({ id }) => ({ type: "run", sql: `DELETE FROM mail_messages WHERE id = ? AND ${there}`, params: [id] })));
+    return gone.length;
   }
 
   async upsertFolder(folder) {
@@ -245,23 +304,6 @@ export class MailStorage extends BaseClass {
     return merged;
   }
 
-  normalizeSubject(subject) {
-    if (!subject) return "";
-    let clean = subject;
-    let prev = "";
-    while (clean !== prev) {
-      prev = clean;
-      clean = clean
-        .replace(/^(\s*(re|fwd|fw|aw|sv|vs|ref|antw|wg)\s*(\[\d+\])?\s*:\s*)/i, "")
-        .replace(/^(\s*\[(ext|external|internal|ticket|\d+)\]\s*)/i, "")
-        .trim();
-    }
-    return clean
-      .replace(/\s+/g, " ")
-      .trim()
-      .toLowerCase();
-  }
-
   async resolveThreadId(msg) {
     // 1. Match by In-Reply-To or References Message-ID header
     const inReplyTo = msg.inReplyTo || msg.in_reply_to;
@@ -301,28 +343,11 @@ export class MailStorage extends BaseClass {
       }
     }
 
-    // 2. Match by normalized subject within the same account
-    const normSub = this.normalizeSubject(msg.subject);
-    if (normSub && normSub.length >= 3 && msg.accountId) {
-      const match = await this.sqliteDb.prepare(`
-        SELECT thread_id FROM mail_messages
-        WHERE account_id = ? AND LOWER(subject) LIKE ?
-        ORDER BY date DESC LIMIT 1
-      `).get([msg.accountId, `%${normSub}%`]);
-      if (match?.thread_id) {
-        if (msg.threadId && msg.threadId !== match.thread_id) {
-          await this.sqliteDb.prepare("UPDATE mail_messages SET thread_id = ? WHERE thread_id = ?").run([msg.threadId, match.thread_id]);
-          return msg.threadId;
-        }
-        return match.thread_id;
-      }
-    }
-
     if (msg.threadId) return msg.threadId;
 
-    // 3. Fallback deterministic thread ID
+    // 2. A conversation of its own. The same subject says nothing: every shop's "Invoice" would be one conversation.
     const baseId = msg.id || msg.providerMessageId || msg.messageIdHeader || crypto.randomUUID();
-    return `th_${crypto.createHash("sha256").update(`${msg.accountId || ""}_${normSub || baseId}`).digest("hex").slice(0, 16)}`;
+    return `th_${crypto.createHash("sha256").update(`${msg.accountId || ""}_${baseId}`).digest("hex").slice(0, 16)}`;
   }
 
   async upsertMessage(msg) {
@@ -357,16 +382,25 @@ export class MailStorage extends BaseClass {
         subject, snippet, body_text, body_html, date, flags_json,
         is_unread, is_starred, is_draft, is_trashed, is_archived,
         size_bytes, has_attachments, attachments_json, raw_blob_id,
-        created_at, updated_at
+        created_at, updated_at, in_reply_to, references_header, draft_revision, sent_draft_id, fetched, conversation_id, unsubscribe_json
       ) VALUES (
         ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?,
-        ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
       ON CONFLICT(id) DO UPDATE SET
+        account_id=excluded.account_id,
+        fetched=MAX(excluded.fetched, fetched),
+        conversation_id=COALESCE(excluded.conversation_id, conversation_id),
+        message_id_header=COALESCE(excluded.message_id_header, message_id_header),
+        in_reply_to=COALESCE(excluded.in_reply_to, in_reply_to),
+        references_header=COALESCE(excluded.references_header, references_header),
+        draft_revision=excluded.draft_revision,
+        unsubscribe_json=COALESCE(excluded.unsubscribe_json, unsubscribe_json),
+        sent_draft_id=COALESCE(excluded.sent_draft_id, sent_draft_id),
         folder_id=excluded.folder_id,
         thread_id=excluded.thread_id,
         provider_message_id=excluded.provider_message_id,
@@ -419,7 +453,14 @@ export class MailStorage extends BaseClass {
       JSON.stringify(msg.attachments || []),
       msg.rawBlobId || null,
       msg.createdAt || now,
-      now
+      now,
+      msg.inReplyTo || null,
+      (Array.isArray(msg.references) ? msg.references.join(" ") : msg.references) || null,
+      msg.revision || 0,
+      msg.sentDraftId || null,
+      msg.fetched ? 1 : 0,
+      msg.conversationId || null,
+      msg.fetched && msg.unsubscribe ? JSON.stringify(msg.unsubscribe) : null
     ]);
 
     const enriched = {
@@ -434,6 +475,80 @@ export class MailStorage extends BaseClass {
 
     this.messages.set(id, enriched);
     return enriched;
+  }
+
+  /**
+   * Saves a draft and returns it with its new revision. A save names the revision it was made from; when the stored
+   * draft has moved on since (another window, the Assistant), both texts are kept: this one becomes a draft of its own.
+   */
+  async saveDraft(draft) {
+    const run = (this._draftSaves || Promise.resolve()).then(() => this._saveDraft(draft));
+    this._draftSaves = run.catch(() => {});
+    return run;
+  }
+
+  async _saveDraft({ id = null, revision = null, threadId = null, ...draft }) {
+    const stored = id ? await this.sqliteDb.get("SELECT is_draft, draft_revision, thread_id, provider_message_id, created_at FROM mail_messages WHERE id = ?", [id]) : null;
+    if (stored && !stored.is_draft) throw Object.assign(new Error("That message is not a draft"), { code: "NOT_A_DRAFT" });
+    const conflict = Boolean(stored && revision != null && revision !== (stored.draft_revision || 0));
+    const own = !stored || conflict ? null : stored;
+    // That draft was sent from another window meanwhile: what is written here now is a new mail.
+    const gone = Boolean(id && !stored && (await this.sqliteDb.get("SELECT id FROM mail_outbox WHERE draft_id = ? UNION SELECT id FROM mail_messages WHERE sent_draft_id = ?", [id, id])));
+    const draftId = id && !conflict && !gone ? id : `draft_${crypto.randomUUID()}`;
+    const attachments = await this.attachments.keep(draft.attachments);
+    const saved = await this.sqliteDb.durably(() => this.upsertMessage({
+      ...draft, id: draftId, attachments, folderId: "drafts",
+      // A new mail has its own conversation until it is sent: two drafts with one subject stay two drafts.
+      threadId: threadId || own?.thread_id || `th_${draftId}`,
+      providerMessageId: own?.provider_message_id || null,
+      revision: (own?.draft_revision || 0) + 1,
+      createdAt: own?.created_at,
+      date: new Date().toISOString(),
+      flags: { unread: false, starred: false, draft: true, trashed: false, archived: false }
+    }));
+    return { draft: saved, created: !own, conflict: conflict || gone };
+  }
+
+  /** A mail is somewhere else on the server now; null when only the next check can tell where. */
+  async movedTo(messageId, ref, { durably = false } = {}) {
+    const write = async () => {
+      // A search can have read the mail under its new name before this was known: one mail on the server is one mail here.
+      const same = ref && ref !== "moved" ? await this.sqliteDb.all("SELECT id FROM mail_messages WHERE provider_message_id = ? AND id <> ? AND account_id = (SELECT account_id FROM mail_messages WHERE id = ?)", [ref, messageId, messageId]) : [];
+      await this.sqliteDb.batch([...same.flatMap(({ id }) => [
+        { type: "run", sql: "UPDATE OR IGNORE mail_changes SET message_id = ? WHERE message_id = ?", params: [messageId, id] },
+        { type: "run", sql: "DELETE FROM mail_changes WHERE message_id = ?", params: [id] },
+        { type: "run", sql: "DELETE FROM mail_messages WHERE id = ?", params: [id] }]),
+      { type: "run", sql: "UPDATE mail_messages SET provider_message_id = ? WHERE id = ?", params: [ref ?? null, messageId] }]);
+      for (const { id } of same) this.messages.delete(id);
+    };
+    await (durably ? this.sqliteDb.durably(write) : write());
+    const msg = this.messages.get(messageId);
+    if (msg) msg.providerMessageId = ref ?? null;
+  }
+
+  /** Notes that a file of a mail is kept here now. Everything else about the mail stays as it is in the database. */
+  async attachmentStored(messageId, index, { id, sizeBytes }) {
+    const list = JSON.parse((await this.sqliteDb.get("SELECT attachments_json AS json FROM mail_messages WHERE id = ?", [messageId]))?.json || "[]");
+    if (!list[index]) return;
+    list[index] = { ...list[index], id, sizeBytes };
+    await this.sqliteDb.run("UPDATE mail_messages SET attachments_json = ? WHERE id = ?", [JSON.stringify(list), messageId]);
+    this.messages.delete(messageId);
+  }
+
+  async syncState(accountId) {
+    try { return JSON.parse((await this.sqliteDb.get("SELECT state_json AS json FROM mail_sync WHERE account_id = ?", [accountId]))?.json || "null"); } catch { return null; }
+  }
+
+  async keepSyncState(accountId, state) {
+    await this.sqliteDb.run("INSERT INTO mail_sync (account_id, state_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at", [accountId, JSON.stringify(state), new Date().toISOString()]);
+  }
+
+  /** The stored files some message still names. */
+  async usedAttachmentIds() {
+    const ids = (json, pick) => { try { return (pick(JSON.parse(json)) || []).map((a) => a.id).filter(Boolean); } catch { return []; } };
+    const kept = await this.sqliteDb.all("SELECT attachments_json AS json FROM mail_messages WHERE has_attachments = 1");
+    const waiting = await this.sqliteDb.all("SELECT draft_json AS json FROM mail_outbox");
+    return new Set([...kept.flatMap((r) => ids(r.json, (list) => list)), ...waiting.flatMap((r) => ids(r.json, (draft) => draft.attachments))]);
   }
 
   // Builds the UPDATE op + resolved next-state for one message without
@@ -523,6 +638,8 @@ export class MailStorage extends BaseClass {
       beforeDate,
       isUnread,
       isStarred,
+      alsoIds,
+      onlyIds = null,
       groupByThread = false,
       limit = 100,
       offset = 0,
@@ -532,102 +649,36 @@ export class MailStorage extends BaseClass {
     const whereClauses = [];
     const params = [];
 
-    // Parse search operators if present
-    let rawSearch = (search || "").trim();
-    let parsedFrom = from;
-    let parsedTo = to;
-    let parsedSubject = subject;
-    let parsedHasAtt = hasAttachment;
-    let parsedAfter = afterDate;
-    let parsedBefore = beforeDate;
-    let parsedUnread = isUnread;
-    let parsedStarred = isStarred;
+    const query = parseMailSearch(search);
+    const parsedFrom = query.from || from, parsedTo = query.to || to, parsedSubject = query.subject || subject;
+    const elsewhere = Boolean(query.place || query.label); // in: and label: say where to look, whatever list is open
 
-    if (rawSearch) {
-      // Extract from:
-      rawSearch = rawSearch.replace(/\bfrom:([^\s]+)/gi, (_, val) => {
-        parsedFrom = val;
-        return "";
-      });
-      // Extract to:
-      rawSearch = rawSearch.replace(/\bto:([^\s]+)/gi, (_, val) => {
-        parsedTo = val;
-        return "";
-      });
-      // Extract subject:
-      rawSearch = rawSearch.replace(/\bsubject:([^\s]+)/gi, (_, val) => {
-        parsedSubject = val;
-        return "";
-      });
-      // Extract has:attachment / has:attach
-      rawSearch = rawSearch.replace(/\bhas:(attachment|attach|file)\b/gi, () => {
-        parsedHasAtt = true;
-        return "";
-      });
-      // Extract is:unread / is:starred
-      rawSearch = rawSearch.replace(/\bis:unread\b/gi, () => {
-        parsedUnread = true;
-        return "";
-      });
-      rawSearch = rawSearch.replace(/\bis:starred\b/gi, () => {
-        parsedStarred = true;
-        return "";
-      });
-      // Extract after:YYYY-MM-DD
-      rawSearch = rawSearch.replace(/\bafter:([0-9\-\/]+)/gi, (_, val) => {
-        parsedAfter = val;
-        return "";
-      });
-      // Extract before:YYYY-MM-DD
-      rawSearch = rawSearch.replace(/\bbefore:([0-9\-\/]+)/gi, (_, val) => {
-        parsedBefore = val;
-        return "";
-      });
-      rawSearch = rawSearch.trim();
+    if (query.words.length) {
+      whereClauses.push("m.id IN (SELECT id FROM mail_messages_fts WHERE mail_messages_fts MATCH ?)");
+      params.push(indexedWords(query.words));
+    }
+    for (const word of query.without) {
+      whereClauses.push("m.id NOT IN (SELECT id FROM mail_messages_fts WHERE mail_messages_fts MATCH ?)");
+      params.push(indexedWords([word]));
     }
 
-    if (rawSearch) {
-      whereClauses.push("mail_messages_fts MATCH ?");
-      params.push(`"${rawSearch.replace(/"/g, '""')}"*`);
+    const add = ([sql, values]) => { whereClauses.push(sql); params.push(...values); };
+    textClauses({ ...query, from: parsedFrom, to: parsedTo, subject: parsedSubject, after: query.after || afterDate, before: query.before || beforeDate }).forEach(add);
+
+    // What the mail server found for this search counts as found, also where its reading of the words differs from ours.
+    if (alsoIds?.length && whereClauses.length) {
+      const matches = whereClauses.splice(0).join(" AND ");
+      whereClauses.push(`((${matches}) OR m.id IN (${alsoIds.map(() => "?").join(",")}))`);
+      params.push(...alsoIds);
     }
 
-    if (parsedFrom) {
-      whereClauses.push("(m.from_name LIKE ? OR m.from_email LIKE ?)");
-      params.push(`%${parsedFrom}%`, `%${parsedFrom}%`);
-    }
-
-    if (parsedTo) {
-      whereClauses.push("m.to_json LIKE ?");
-      params.push(`%${parsedTo}%`);
-    }
-
-    if (parsedSubject) {
-      whereClauses.push("m.subject LIKE ?");
-      params.push(`%${parsedSubject}%`);
-    }
-
-    if (parsedHasAtt) {
-      whereClauses.push("m.has_attachments = 1");
-    }
-
-    if (parsedUnread !== undefined) {
-      whereClauses.push("m.is_unread = ?");
-      params.push(parsedUnread ? 1 : 0);
-    }
-
-    if (parsedStarred !== undefined) {
-      whereClauses.push("m.is_starred = ?");
-      params.push(parsedStarred ? 1 : 0);
-    }
-
-    if (parsedAfter) {
-      whereClauses.push("m.date >= ?");
-      params.push(new Date(parsedAfter).toISOString());
-    }
-
-    if (parsedBefore) {
-      whereClauses.push("m.date <= ?");
-      params.push(new Date(parsedBefore).toISOString());
+    factClauses({ ...query, files: query.files || hasAttachment, unread: query.unread ?? isUnread, starred: query.starred ?? isStarred }).forEach(add);
+    if (elsewhere) this._whereClauses(query).forEach(add);
+    if (onlyIds) add(["m.id IN (SELECT value FROM json_each(?))", [JSON.stringify(onlyIds)]]);
+    for (const more of query.also) for (const clause of [...textClauses(more), ...factClauses(more), ...this._whereClauses(more)]) add(clause);
+    for (const no of query.not) {
+      const parts = [...textClauses(no), ...factClauses(no), ...this._whereClauses(no)];
+      add([`NOT COALESCE((${parts.map(([sql]) => sql).join(" AND ")}), 0)`, parts.flatMap(([, values]) => values)]);
     }
 
     if (accountId && accountId !== "all") {
@@ -635,59 +686,92 @@ export class MailStorage extends BaseClass {
       params.push(accountId);
     }
 
-    if (folderId && folderId !== "all") {
-      whereClauses.push("m.folder_id = ?");
-      params.push(folderId);
+    if (folderId && folderId !== "all" && !elsewhere) {
+      if (this.folders.has(folderId)) {
+        whereClauses.push("(m.folder_id = ? OR m.id IN (SELECT message_id FROM mail_message_folders WHERE folder_id = ?)) AND m.is_trashed = 0 AND m.folder_id IS NOT 'spam'");
+        params.push(folderId, folderId);
+      } else {
+        whereClauses.push("m.folder_id = ?");
+        params.push(folderId);
+      }
     }
 
-    if (virtualFolder) {
-      if (virtualFolder === "starred") {
-        whereClauses.push("m.is_starred = 1 AND m.is_trashed = 0");
-      } else if (virtualFolder === "unread") {
-        whereClauses.push("m.is_unread = 1 AND m.is_trashed = 0");
-      } else if (virtualFolder === "drafts") {
-        whereClauses.push("m.is_draft = 1 AND m.is_trashed = 0");
-      } else if (virtualFolder === "sent") {
-        whereClauses.push("(m.folder_id = 'sent' OR m.folder_id LIKE '%sent%') AND m.is_trashed = 0");
-      } else if (virtualFolder === "archive") {
-        whereClauses.push("m.is_archived = 1 AND m.is_trashed = 0");
-      } else if (virtualFolder === "trash") {
-        whereClauses.push("m.is_trashed = 1");
-      } else if (virtualFolder === "all-inboxes" || virtualFolder === "inbox") {
-        whereClauses.push("m.is_trashed = 0 AND m.is_archived = 0 AND m.is_draft = 0 AND (m.folder_id IS NULL OR m.folder_id = 'inbox' OR m.folder_id NOT LIKE '%sent%')");
-      }
-    } else if (!folderId && !rawSearch && !parsedFrom && !parsedSubject) {
-      whereClauses.push("m.is_trashed = 0 AND m.is_archived = 0 AND m.is_draft = 0 AND (m.folder_id IS NULL OR m.folder_id = 'inbox' OR m.folder_id NOT LIKE '%sent%')");
+    if (virtualFolder && !elsewhere) {
+      if (LISTS[virtualFolder]) whereClauses.push(LISTS[virtualFolder]);
+    } else if (!folderId && !query.text && !parsedFrom && !parsedSubject) {
+      whereClauses.push(IN_INBOX);
+    } else if (!folderId && !query.place) {
+      whereClauses.push("m.folder_id IS NOT 'spam'"); // a search finds spam only in Spam
     }
 
     const whereSql = whereClauses.length > 0 ? " WHERE " + whereClauses.join(" AND ") : "";
+    // A snoozed mail that came back stands in the inbox where a mail of that moment would.
+    const cameBack = ["inbox", "all-inboxes"].includes(virtualFolder) && Boolean(await this.sqliteDb.get("SELECT 1 AS yes FROM mail_messages WHERE back_at IS NOT NULL LIMIT 1"));
+    const when = cameBack ? "MAX(m.date, COALESCE(m.back_at, ''))" : "m.date";
     if (groupByThread) {
-      const fromClause = rawSearch ? "mail_messages m JOIN mail_messages_fts fts ON m.id = fts.id" : "mail_messages m";
       const cteSql = `
         WITH Filtered AS (
           SELECT m.*,
                  COUNT(*) OVER (PARTITION BY m.thread_id) as thread_count,
                  MAX(m.is_unread) OVER (PARTITION BY m.thread_id) as thread_has_unread,
-                 ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.date DESC, m.id DESC) as rn
-          FROM ${fromClause}
+                 ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.date DESC, m.id DESC) as rn,
+                 MAX(${when}) OVER (PARTITION BY m.thread_id) as stands_at
+          FROM mail_messages m
           ${whereSql}
         )
         SELECT * FROM Filtered WHERE rn = 1
-        ORDER BY date DESC LIMIT ? OFFSET ?
+        ORDER BY stands_at DESC LIMIT ? OFFSET ?
       `;
       params.push(limit, offset);
       const rows = await this.sqliteDb.prepare(cteSql).all(params) || [];
       return rows.map(r => this._rowToMessage(r));
     } else {
-      let sql = rawSearch ? "SELECT m.* FROM mail_messages m JOIN mail_messages_fts fts ON m.id = fts.id" : "SELECT m.* FROM mail_messages m";
+      let sql = "SELECT m.* FROM mail_messages m";
       if (whereClauses.length > 0) {
         sql += " WHERE " + whereClauses.join(" AND ");
       }
-      sql += " ORDER BY m.date DESC LIMIT ? OFFSET ?";
+      sql += ` ORDER BY ${when} DESC LIMIT ? OFFSET ?`;
       params.push(limit, offset);
       const rows = await this.sqliteDb.prepare(sql).all(params) || [];
       return rows.map(r => this._rowToMessage(r));
     }
+  }
+
+  /** The inbox's mails of these are out of it until `until`, or in it again with null. Returns their ids. */
+  async snooze(ids, until) {
+    const done = [];
+    for (const id of ids) {
+      const res = await this.sqliteDb.run(`UPDATE mail_messages SET snoozed_until = ?, back_at = ? WHERE id IN (SELECT m.id FROM mail_messages m WHERE m.id = ? AND ${until ? OF_INBOX : "m.snoozed_until IS NOT NULL"})`, [until, until ? null : new Date().toISOString(), id]);
+      if (res?.changes) { done.push(id); this.messages.delete(id); }
+    }
+    return done;
+  }
+
+  /** Takes back the mails whose time has come. Returns { back: the ids that are in the inbox again, next: the next time, or null }. */
+  async wake(now) {
+    const due = await this.sqliteDb.all(`SELECT m.id, (${OF_INBOX}) AS inbox FROM mail_messages m WHERE m.snoozed_until <= ? ORDER BY m.snoozed_until`, [now]);
+    const back = []; // by this call: another one may be looking at the same time
+    for (const row of due) {
+      const res = await this.sqliteDb.run("UPDATE mail_messages SET snoozed_until = NULL, back_at = ? WHERE id = ? AND snoozed_until <= ?", [now, row.id, now]);
+      if (res?.changes) { back.push(row); this.messages.delete(row.id); }
+    }
+    return { back: back.filter((r) => r.inbox).map((r) => r.id), next: (await this.sqliteDb.get("SELECT MIN(snoozed_until) AS at FROM mail_messages WHERE snoozed_until IS NOT NULL"))?.at || null };
+  }
+
+  /** The folders and labels with this name, in all accounts; a hyphen or underscore stands for a space, as Gmail writes them. */
+  foldersNamed(name) {
+    const plain = (text) => String(text).toLowerCase().replace(/[-_\s]+/gu, " ").trim(), wanted = plain(name);
+    return [...this.folders.values()].filter((f) => ["server", "label", "custom"].includes(f.role) && (plain(f.name) === wanted || plain(f.path) === wanted));
+  }
+
+  /** in: and label: of a search, as [sql, params]. A name that no folder has finds nothing. */
+  _whereClauses({ place, label }) {
+    const out = place && LISTS[place] ? [[`(${LISTS[place]})`, []]] : [];
+    if (label) {
+      const ids = this.foldersNamed(label).map((f) => f.id), marks = ids.map(() => "?").join(",");
+      out.push(ids.length ? [`((m.folder_id IN (${marks}) OR m.id IN (SELECT message_id FROM mail_message_folders WHERE folder_id IN (${marks}))) AND m.is_trashed = 0 AND m.folder_id IS NOT 'spam')`, [...ids, ...ids]] : ["0", []]);
+    }
+    return out;
   }
 
   async getThread(threadIdOrMsgId) {
@@ -711,7 +795,14 @@ export class MailStorage extends BaseClass {
         `).all([single.thread_id]) || [];
       }
     }
-    return rows.map(r => this._rowToMessage(r));
+    return this._once(rows).map(r => this._rowToMessage(r));
+  }
+
+  /** A conversation without its spam, and with a mail once that a rule on the server copied into a folder as well. */
+  _once(rows) {
+    if (rows.some((r) => r.folder_id !== "spam")) rows = rows.filter((r) => r.folder_id !== "spam");
+    const apart = (r) => this.folders.get(r.folder_id)?.role === "server";
+    return rows.filter((r) => !(r.message_id_header && apart(r) && rows.some((o) => o !== r && o.message_id_header === r.message_id_header && (!apart(o) || o.id < r.id))));
   }
 
   async deleteThread(threadId, permanent = false) {
@@ -741,19 +832,22 @@ export class MailStorage extends BaseClass {
 
   /**
    * The ids of every message in the conversations of these messages (Mail usage.md M1: a list row is a
-   * conversation). Trashed messages are included only when asked (restoring from Trash).
+   * conversation). Trashed messages are included only when asked (restoring from Trash). Mails in spam or in a folder of the
+   * person's own are not touched by what was done elsewhere, nor the others by what was done there.
    */
   async expandToThreads(messageIds = [], { includeTrashed = false } = {}) {
     const ids = [...new Set((messageIds || []).filter(Boolean))];
     if (ids.length === 0) return [];
     const marks = ids.map(() => "?").join(",");
     const rows = await this.sqliteDb.prepare(`
-      SELECT id FROM mail_messages
+      SELECT id, thread_id, folder_id FROM mail_messages
       WHERE (id IN (${marks}) OR thread_id IN (SELECT thread_id FROM mail_messages WHERE id IN (${marks}) AND thread_id IS NOT NULL))
         ${includeTrashed ? "" : "AND (is_trashed = 0 OR id IN (" + marks + "))"}
       ORDER BY date ASC
     `).all(includeTrashed ? [...ids, ...ids] : [...ids, ...ids, ...ids]) || [];
-    const out = rows.map((r) => r.id);
+    const place = (r) => (r.folder_id === "spam" || this.folders.get(r.folder_id)?.role === "server" ? r.folder_id : "");
+    const named = new Set(rows.filter((r) => ids.includes(r.id)).map((r) => `${r.thread_id}\n${place(r)}`));
+    const out = rows.filter((r) => ids.includes(r.id) || named.has(`${r.thread_id}\n${place(r)}`)).map((r) => r.id);
     for (const id of ids) if (!out.includes(id)) out.push(id);
     return out;
   }
@@ -762,7 +856,10 @@ export class MailStorage extends BaseClass {
     if (messageIds.length === 0) return [];
     const now = new Date().toISOString();
     const isTrash = targetFolderId === "trash" ? 1 : 0;
-    const isArchive = targetFolderId === "archive" ? 1 : 0;
+    const label = this.folders.get(targetFolderId)?.role === "label" ? targetFolderId : null;
+    if (label) targetFolderId = "archive"; // a label is no place: the mail leaves the inbox and has the label
+    // Out of the inbox also for version 0.3.0, which knows neither spam nor folders of the server.
+    const isArchive = ["archive", "spam"].includes(targetFolderId) || this.folders.get(targetFolderId)?.role === "server" ? 1 : 0;
     // Trash is a state, not a folder: a trashed sent mail stays in Sent's folder, so restoring it does not
     // move it into the inbox. Every other move sets the folder.
     await this.sqliteDb.batch(messageIds.map(id => isTrash ? {
@@ -774,6 +871,7 @@ export class MailStorage extends BaseClass {
       sql: `UPDATE mail_messages SET folder_id = ?, is_trashed = 0, is_archived = ?, updated_at = ? WHERE id = ?`,
       params: [targetFolderId, isArchive, now, id]
     }));
+    if (label) await this.sqliteDb.batch(messageIds.map((id) => ({ type: "run", sql: "INSERT OR IGNORE INTO mail_message_folders (message_id, folder_id) VALUES (?, ?)", params: [id, label] })));
 
     const updated = [];
     for (const id of messageIds) {
@@ -782,7 +880,7 @@ export class MailStorage extends BaseClass {
         if (!isTrash) msg.folderId = targetFolderId;
         msg.flags = msg.flags || {};
         msg.flags.trashed = targetFolderId === "trash";
-        msg.flags.archived = targetFolderId === "archive";
+        msg.flags.archived = Boolean(isArchive);
         msg.updatedAt = now;
         updated.push(msg);
       }
@@ -792,16 +890,46 @@ export class MailStorage extends BaseClass {
 
   async deleteFolder(folderId) {
     await this.sqliteDb.batch([
-      { type: "run", sql: "DELETE FROM mail_folders WHERE id = ?", params: [folderId] },
-      { type: "run", sql: "UPDATE mail_messages SET folder_id = 'inbox' WHERE folder_id = ?", params: [folderId] }
+      // Mails of a folder that was on the server are out of the inbox already and stay so; a folder of this computer gives them back.
+      { type: "run", sql: "UPDATE mail_messages SET folder_id = CASE WHEN is_archived = 1 THEN 'archive' ELSE 'inbox' END WHERE folder_id = ?", params: [folderId] },
+      { type: "run", sql: "DELETE FROM mail_folders WHERE id = ?", params: [folderId] }
     ]);
+    this.messages.clear();
     this.folders.delete(folderId);
     return { success: true, folderId };
   }
 
+  /** The folders of an account on the mail server: a new name is taken over, one that is no longer there goes. Returns true when something changed. */
+  async keepServerFolders(accountId, folders) {
+    let changed = false;
+    const ids = new Set(folders.map((f) => serverFolderId(accountId, f.path)));
+    for (const f of folders) {
+      const id = serverFolderId(accountId, f.path), here = this.folders.get(id);
+      if (here?.name === f.name) continue;
+      await this.upsertFolder({ id, accountId, name: f.name, path: f.path, role: f.role });
+      changed = true;
+    }
+    for (const f of [...this.folders.values()]) {
+      if (f.accountId !== accountId || !["server", "label"].includes(f.role) || ids.has(f.id)) continue;
+      await this.deleteFolder(f.id);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** Unread mails in an account's inbox. */
+  async unreadInInbox(accountId) {
+    return Number((await this.sqliteDb.get(`SELECT COUNT(*) AS n FROM mail_messages m WHERE m.account_id = ? AND m.is_unread = 1 AND ${IN_INBOX}`, [accountId]))?.n) || 0;
+  }
+
+  /** Unread mails of a folder of the person's own. */
+  async unreadInFolder(folderId) {
+    return Number((await this.sqliteDb.get("SELECT COUNT(*) AS n FROM mail_messages m WHERE (m.folder_id = ? OR m.id IN (SELECT message_id FROM mail_message_folders WHERE folder_id = ?)) AND m.is_unread = 1 AND m.is_trashed = 0 AND m.folder_id IS NOT 'spam'", [folderId, folderId]))?.n) || 0;
+  }
+
   async getMetrics() {
-    const unreadRow = await this.sqliteDb.prepare("SELECT COUNT(*) as c FROM mail_messages WHERE is_unread = 1 AND is_trashed = 0").get() || { c: 0 };
-    const starredRow = await this.sqliteDb.prepare("SELECT COUNT(*) as c FROM mail_messages WHERE is_starred = 1 AND is_trashed = 0").get() || { c: 0 };
+    const unreadRow = await this.sqliteDb.prepare(`SELECT COUNT(*) as c FROM mail_messages m WHERE m.is_unread = 1 AND ${IN_INBOX}`).get() || { c: 0 };
+    const starredRow = await this.sqliteDb.prepare("SELECT COUNT(*) as c FROM mail_messages WHERE is_starred = 1 AND is_trashed = 0 AND folder_id IS NOT 'spam'").get() || { c: 0 };
     const draftRow = await this.sqliteDb.prepare("SELECT COUNT(*) as c FROM mail_messages WHERE is_draft = 1 AND is_trashed = 0").get() || { c: 0 };
     const totalRow = await this.sqliteDb.prepare("SELECT COUNT(*) as c FROM mail_messages WHERE is_trashed = 0").get() || { c: 0 };
 
@@ -809,35 +937,8 @@ export class MailStorage extends BaseClass {
       allInboxesUnread: unreadRow.c,
       allStarred: starredRow.c,
       allDrafts: draftRow.c,
+      allSnoozed: (await this.sqliteDb.get(`SELECT COUNT(*) AS c FROM mail_messages m WHERE ${LISTS.snoozed}`))?.c || 0,
       totalMessages: totalRow.c
     };
-  }
-
-  async queueOutboxMessage(draft, errorMsg = "") {
-    const id = `outbox_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const now = new Date().toISOString();
-    await this.sqliteDb.prepare(`
-      INSERT OR REPLACE INTO mail_outbox (id, account_id, draft_json, status, last_error, retry_count, created_at, updated_at)
-      VALUES (?, ?, ?, 'queued', ?, 0, ?, ?)
-    `).run([id, draft.accountId || "default", JSON.stringify(draft), errorMsg, now, now]);
-    return id;
-  }
-
-  async getOutboxMessages() {
-    const rows = await this.sqliteDb.prepare("SELECT * FROM mail_outbox ORDER BY created_at DESC").all() || [];
-    return rows.map(r => ({
-      id: r.id,
-      accountId: r.account_id,
-      draft: r.draft_json ? JSON.parse(r.draft_json) : {},
-      status: r.status,
-      last_error: r.last_error,
-      retry_count: r.retry_count,
-      created_at: r.created_at,
-      updated_at: r.updated_at
-    }));
-  }
-
-  async deleteOutboxMessage(id) {
-    await this.sqliteDb.prepare("DELETE FROM mail_outbox WHERE id = ?").run([id]);
   }
 }

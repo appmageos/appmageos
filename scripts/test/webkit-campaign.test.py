@@ -67,27 +67,34 @@ class Campaign(unittest.TestCase):
             self.assertIs(check("original"), vm)
             with self.assertRaises(RuntimeError):
                 check("different")
-            vm["scheduling"]["maxRunDuration"]["seconds"] = "600"
-            with self.assertRaises(RuntimeError):
-                check("original")
 
     def test_observer_waits_without_restarting_or_resetting_deadline(self):
         observe = self.api["observe_until_stop"]
         from unittest.mock import Mock
-        old = dict(status="RUNNING", lastStartTimestamp="2026-12-13T15:23:15Z")
+        old = dict(status="RUNNING", scheduling=dict(maxRunDuration=dict(seconds="9600")), lastStartTimestamp="2026-12-13T15:23:15Z")
         stopped = dict(old, status="TERMINATED")
         stop = Mock()
         with patch.dict(observe.__globals__, observed_instance=Mock(side_effect=[
                 OSError("offline"), old, old, stopped]), state=lambda _: "compile",
                 heartbeat=lambda _: 1797175400, stop=stop, listing=lambda: "TERMINATED",
                 operation=Mock(side_effect=AssertionError)), patch("time.sleep"), patch("time.time",return_value=1797200000):
-            self.assertEqual(observe("original"), stopped)
+            self.assertEqual(observe("original"), (stopped, "compile"))
             stop.assert_called_once()
+
+    def test_observer_gives_a_new_machine_time_to_report(self):
+        observe = self.api["observe_until_stop"]
+        from unittest.mock import Mock
+        vm = dict(status="RUNNING", scheduling=dict(maxRunDuration=dict(seconds="9600")), lastStartTimestamp="2026-12-13T15:23:15Z")
+        begin = self.api["datetime"].fromisoformat(vm["lastStartTimestamp"]).timestamp()
+        with patch.dict(observe.__globals__, observed_instance=lambda job: vm, state=Mock(side_effect=["starting", "starting", "done-x"]),
+                        heartbeat=lambda _: None, stop=lambda job: vm.update(status="TERMINATED"), listing=lambda: "TERMINATED"), \
+                patch("time.sleep"), patch("time.time", side_effect=[begin+20, begin+50, begin+80]):
+            self.assertEqual(observe("original")[1], "done-x")
 
     def test_observer_preserves_live_compile_and_checks_teardown(self):
         observe = self.api["observe_until_stop"]
         from unittest.mock import Mock
-        vm = dict(status="RUNNING", lastStartTimestamp="2026-12-13T15:23:15Z")
+        vm = dict(status="RUNNING", scheduling=dict(maxRunDuration=dict(seconds="9600")), lastStartTimestamp="2026-12-13T15:23:15Z")
         stopped = dict(vm, status="TERMINATED")
         for listed in ["RUNNING", "TERMINATED"]:
             stop = Mock()
@@ -99,14 +106,13 @@ class Campaign(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "stop not verified"):
                         observe("original")
                 else:
-                    self.assertEqual(observe("original"), stopped)
+                    self.assertEqual(observe("original"), (stopped, "done-fixture"))
                 sleep.assert_called_once_with(30)
                 stop.assert_called_once_with("original")
 
     def test_root_inspection(self):
         api = self.api
         self.assertEqual(api["deadline"]("inspect-root"), 600)
-        self.assertEqual(api["deadline"]("spot"), 12000)
         guest = api["Path"]("scripts/just/webkit-guest.sh").read_text()
         check = guest.split("if [[ $mode == inspect-root ]]; then",1)[1].split("exit 0",1)[0]
         self.assertIn("du -x", check)
@@ -173,9 +179,10 @@ docker() {
         self.assertEqual(vm['serviceAccounts'], [])
         policy = vm['scheduling']
         self.assertEqual(policy['instanceTerminationAction'], 'STOP')
-        self.assertEqual(policy['provisioningModel'], 'SPOT')
-        self.assertEqual(policy['maxRunDuration']['seconds'], '12000')
-        self.assertTrue(vm['machineType'].endswith('/n2d-highmem-16'))
+        self.assertEqual(policy['provisioningModel'], 'STANDARD')
+        self.assertFalse(policy['preemptible'])
+        self.assertEqual(policy['maxRunDuration']['seconds'], str(self.api['REMAINING']))
+        self.assertTrue(vm['machineType'].endswith('/n2d-standard-16'))
         self.assertNotIn('natIP', vm['networkInterfaces'][0]['accessConfigs'][0])
         for disk in vm['disks']:
             self.assertEqual(disk['initializeParams']['labels'], vm['labels'])
@@ -221,52 +228,54 @@ docker() {
     def test_failure_evidence(self):
         guest = self.api["Path"]("scripts/just/webkit-guest.sh").read_text()
         self.assertIn("log-upload", guest)
-        self.assertIn("21300", self.api["Path"]("scripts/just/webkit-campaign.py").read_text())
 
     def test_build_preflight(self):
         import subprocess
         check = self.api["preflight"]
         with patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "configure")) as run:
-            for mode in ("spot", "resume"):
-                with self.assertRaises(subprocess.CalledProcessError):
-                    check(mode)
-                run.assert_called_with(["bash", "scripts/test/webkit-bootstrap.sh"], check=True)
-        self.assertEqual(self.api["REMAINING"], 12000)
+            with self.assertRaises(subprocess.CalledProcessError):
+                check("spot")
+            run.assert_called_with(["bash", "scripts/test/webkit-bootstrap.sh"], check=True)
 
-    def test_archive_limits(self):
+    def test_machine_always_has_a_deadline(self):
         api = self.api
-        self.assertEqual(api["deadline"]("wind-up"), 1800)
         vm = api["plan"]("fixture", "script", "session", 250)
-        vm["status"] = "TERMINATED"
-        with patch.dict(api["instance"].__globals__, REMAINING=1800, request=lambda *a, **kw: vm):
-            self.assertIs(api["instance"](), vm)
-            self.assertAlmostEqual(api["cost"](0.481408), 0.240704)
-            with self.assertRaises(ValueError):
-                api["cost"](0.501)
-            vm["status"] = "RUNNING"
-            with self.assertRaises(RuntimeError):
-                api["instance"]()
-            vm["scheduling"]["maxRunDuration"]["seconds"] = "1800"
-            self.assertIs(api["instance"](), vm)
+        limit = vm["scheduling"]["maxRunDuration"]
         with patch.dict(api["instance"].__globals__, request=lambda *a, **kw: vm):
-            self.assertIs(api["instance"](), vm)
+            for status, seconds, fine in (("RUNNING", 2700, True), ("RUNNING", 14400, True), ("RUNNING", 0, False),
+                                          ("RUNNING", 14401, False), ("TERMINATED", 21000, True)):
+                vm["status"], limit["seconds"] = status, str(seconds)
+                if fine:
+                    self.assertIs(api["instance"](), vm)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        api["instance"]()
+
+    def test_signed_address_needs_a_private_key_file_and_our_bucket(self):
+        import os
+        import tempfile
+        sign = self.api["signed_url"]
+        with tempfile.NamedTemporaryFile() as key, patch.dict(os.environ, WEBKIT_SIGNING_KEY=key.name):
+            for host, fine in (("storage.googleapis.com", True), ("example.org", False)):
+                address = "https://"+host+"/"+self.api["BUCKET"]+"/cache/webkit.tar.zst?sig=1"
+                with patch.dict(sign.__globals__, cloud=lambda *a, **kw: address):
+                    if fine:
+                        self.assertEqual(sign("cache/webkit.tar.zst"), address)
+                    else:
+                        with self.assertRaises(ValueError):
+                            sign("cache/webkit.tar.zst")
+            os.chmod(key.name, 0o644)
+            with self.assertRaisesRegex(RuntimeError, "private file"):
+                sign("cache/webkit.tar.zst")
 
     def test_archive_space(self):
         from pathlib import Path
         guest = Path("scripts/just/webkit-guest.sh").read_text().split("if [[ $mode == wind-up ]]; then")[1]
         self.assertLess(guest.index("available >= required"), guest.index("tar -I"))
         self.assertLess(guest.index("zstd -t"), guest.index("upload cache.tar.zst"))
-
-    def test_prior_stopped_deadline(self):
-        fn = self.api["instance"]
-        vm = self.api["plan"]("fixture", "script", "session", 250)
-        vm["status"] = "TERMINATED"
-        vm["scheduling"]["maxRunDuration"]["seconds"] = "13200"
-        with patch.dict(fn.__globals__, request=lambda *a, **kw: vm):
-            self.assertIs(fn(), vm)
-            vm["status"] = "RUNNING"
-            with self.assertRaises(RuntimeError):
-                fn()
+        # The archive counts as saved only once the uploaded copy was read back and matched.
+        steps = [guest.index(step) for step in ("upload cache.tar.zst", "saved=$(fetch verify", '[[ $saved == "$digest" ]]', 'outcome="archived')]
+        self.assertEqual(steps, sorted(steps))
 
     def test_warm_headers(self):
         import subprocess
@@ -344,12 +353,15 @@ docker() {
         with self.assertRaises(ValueError):
             validate(disks)
 
-    def test_budget(self):
-        check = self.api['cost']
-        self.assertAlmostEqual(check(0.506784), 1.68928)
-        for rate in (0.553, 0.565, 2, -1, 0, float('nan')):
+    def test_build_time_leaves_the_money_for_saving(self):
+        seconds = self.api["build_seconds"]
+        for rate in (0.60, 0.676, 0.80):
+            whole = seconds(rate) + self.api["ARCHIVE_SECONDS"] + self.api["START_STOP_SECONDS"]
+            self.assertLessEqual(whole*rate/3600, 2.60)
+        self.assertEqual(seconds(0.1), self.api["LONGEST_BUILD"])
+        for rate in (0.95, 2, -1, 0, float('nan')):
             with self.assertRaises(ValueError):
-                check(rate)
+                seconds(rate)
 
     def test_watch_stops_idle_job_after_grace(self):
         watch = self.api['watch']
@@ -381,6 +393,389 @@ docker() {
         self.assertEqual(events, ['build', 'stop', 'list'])
         with self.assertRaises(RuntimeError):
             self.api['supervise'](lambda: None, lambda: None, lambda: 'RUNNING')
+
+class Provider:
+    """The cloud as the controller sees it: one bucket, one machine, two disks. No network."""
+    def __init__(self, api):
+        self.api, self.objects, self.version = api, {}, 100
+        self.log, self.broken = [], set()
+        self.labels = {"campaign":"webkit", "appmage-owner":"cli-webkit"}
+        self.vm, self.disks = None, []
+
+    def put(self, key, content=None, **more):
+        self.version += 1
+        self.objects[key] = dict(name=key, generation=str(self.version), size="9", content=content,
+                                 md5Hash="AAAAAAAAAAAAAAAAAAAAAA==", **more)
+        return self.objects[key]
+
+    def machine(self, build, key="", status="TERMINATED"):
+        name = self.api["VM"]
+        self.vm = self.api["plan"]("job", "script", "session", 250, build, key)
+        self.vm.update(status=status, selfLink="vm", id="vm1", disks=[dict(source="d/"+name+end) for end in ("-boot","-data")])
+        self.disks = [dict(name=name+end, id=build+end, labels=self.labels, zone="z/"+self.api["ZONE"], users=["vm"])
+                      for end in ("-boot","-data")]
+
+    def request(self, url, data=None, method=None, session=False, missing=False):
+        from urllib.parse import unquote, urlparse, parse_qs
+        parts = urlparse(url)
+        query = parse_qs(parts.query)
+        if "/upload/" in url and not session:
+            if "index" in self.broken:
+                raise OSError("network")
+            key = query["name"][0]
+            assert query["ifGenerationMatch"][0] == self.objects.get(key, {}).get("generation", "0")
+            return self.put(key, data)
+        if "/disks/" in url:
+            found = next((d for d in self.disks if d["name"] == url.rsplit("/", 1)[1]), None)
+            return found and dict(found, users=[] if not self.vm else ["vm"])
+        if "prefix" in query:
+            return dict(items=[o for key, o in self.objects.items() if key.startswith(query["prefix"][0])])
+        found = self.objects.get(unquote(parts.path.rsplit("/o/", 1)[1]))
+        if found and query.get("generation", [found["generation"]])[0] != found["generation"]:
+            found = None
+        if method == "DELETE":
+            self.log.append("drop "+found["name"])
+            del self.objects[found["name"]]
+            return {}
+        if not found and not missing:
+            raise AssertionError(url)
+        return found["content"] if "alt" in query else found
+
+    def operation(self, path, body=None, method=None):
+        assert method == "DELETE", path
+        self.log.append("delete "+path)
+        if path.startswith("/instances/"):
+            self.vm = None
+            self.disks = [d for d in self.disks if not d["name"].endswith("-boot")]
+        else:
+            if "disk" in self.broken:
+                raise OSError("network")
+            self.disks = [d for d in self.disks if not path.endswith(d["name"])]
+
+    def cloud(self, *args, **kw):
+        if args[:3] in (("compute","instances","list"), ("compute","disks","list")):
+            import json
+            return json.dumps(([self.vm] if self.vm else []) if args[1] == "instances" else self.disks)
+        if args[0] == "compute" and args[2] == "list":
+            return "[]"
+        if args[0] == "compute" and args[2] == "delete":
+            self.operation("/"+args[1]+"/"+args[3], method="DELETE")
+            return ""
+        raise AssertionError(args)
+
+    def patches(self, root):
+        return dict(ROOT=root, request=self.request, operation=self.operation, cloud=self.cloud, instance=lambda: self.vm,
+                    listing=lambda: self.vm["status"] if self.vm else "", disk_list=lambda: list(self.disks),
+                    signed_url=lambda key, generation=None: "signed "+key)
+
+class Saving(unittest.TestCase):
+    phase = "archived-"+"a"*64+"-"+"0"*32
+    build = "b"*12
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.api = runpy.run_path("scripts/just/webkit-campaign.py")
+        self.cloud = Provider(self.api)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        change = patch.dict(self.api["save_cache"].__globals__, self.cloud.patches(self.root))
+        change.start()
+        self.addCleanup(change.stop)
+        quiet = patch("time.sleep")
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def set(self, **names):
+        change = patch.dict(self.api["save_cache"].__globals__, names)
+        change.start()
+        self.addCleanup(change.stop)
+
+    def checked(self, build):
+        (self.root/build).mkdir()
+        (self.root/build/"usage.json").write_text('{"peak": 100000000000}')
+
+    def saved(self, number, build="0"*12, disk="old"):
+        """A confirmed cache with its object."""
+        obj = self.cloud.put(f"cache/webkit-{number:012x}.tar.zst")
+        return dict(key=obj["name"], sha256="c"*64, generation=obj["generation"], size=9, diskGB=98, build=build, disk=disk)
+
+    def index(self):
+        return self.cloud.objects["cache/current.json"]["content"]["caches"]
+
+    def begin(self):
+        """Two confirmed caches, a finished build on the machine, its upload under a new name."""
+        self.checked(self.build)
+        self.old = [self.saved(2), self.saved(1)]
+        self.cloud.put("cache/current.json", dict(caches=self.old))
+        self.new = self.cloud.put("cache/webkit-"+"d"*12+".tar.zst")["name"]
+        self.cloud.machine(self.build, self.new)
+
+    def test_new_cache_becomes_current_and_the_one_before_stays(self):
+        self.begin()
+        self.cloud.put("cache/webkit-"+"e"*12+".tar.zst")
+        self.cloud.put("cache/webkit-by-hand.tar.zst")
+        self.api["finish_saving"](self.phase)
+        self.assertEqual([c["key"] for c in self.index()], [self.new, self.old[0]["key"]])
+        self.assertEqual(self.index()[0]["diskGB"], 120)
+        self.assertEqual((self.cloud.vm, self.cloud.disks), (None, []))
+        self.assertEqual(self.cloud.log[:2], ["drop "+self.old[1]["key"], "drop cache/webkit-"+"e"*12+".tar.zst"])
+        self.assertIn("cache/webkit-by-hand.tar.zst", self.cloud.objects)
+
+    def test_unread_cache_changes_nothing(self):
+        self.begin()
+        for phase in ("failed-readback", "archived-"+"a"*64+"-"+"1"*32):
+            with self.assertRaises(ValueError):
+                self.api["finish_saving"](phase)
+        self.assertEqual((self.index(), self.cloud.log), (self.old, []))
+
+    def test_unrecorded_cache_keeps_the_machine_and_a_repeat_finishes(self):
+        self.begin()
+        self.cloud.broken.add("index")
+        self.set(state=lambda job: self.phase, start=lambda mode: self.fail("saved twice"))
+        with self.assertRaises(OSError):
+            self.api["save_cache"]()
+        self.assertEqual((self.index(), self.cloud.log), (self.old, []))
+        self.cloud.broken.clear()
+        self.api["save_cache"]()
+        self.assertEqual((self.index()[0]["key"], self.cloud.vm, self.cloud.disks), (self.new, None, []))
+
+    def test_interrupted_release_is_finished_by_a_repeat(self):
+        self.begin()
+        self.cloud.broken.add("disk")
+        with self.assertRaises(OSError):
+            self.api["finish_saving"](self.phase)
+        self.assertEqual((self.cloud.vm, len(self.cloud.disks)), (None, 1))
+        self.cloud.broken.clear()
+        self.api["save_cache"]()
+        self.assertEqual(self.cloud.disks, [])
+        self.api["save_cache"]()
+
+    def test_interrupted_saving_starts_again(self):
+        self.begin()
+        def start(mode):
+            self.assertEqual(mode, "wind-up")
+            self.new = self.cloud.put("cache/webkit-"+"f"*12+".tar.zst")["name"]
+            self.cloud.machine(self.build, self.new)
+            return self.phase
+        self.set(state=lambda job: "archive", start=start)
+        self.api["save_cache"]()
+        self.assertEqual((self.index()[0]["key"], self.cloud.vm), (self.new, None))
+
+    def test_only_a_finished_and_checked_build_is_saved(self):
+        self.cloud.machine(self.build)
+        self.set(start=lambda mode: self.fail("started"))
+        with self.assertRaisesRegex(RuntimeError, "not finished and checked"):
+            self.api["save_cache"]()
+        self.cloud.vm["status"] = "RUNNING"
+        with self.assertRaisesRegex(RuntimeError, "still running"):
+            self.api["save_cache"]()
+
+    def test_release_refuses_a_disk_that_was_not_saved(self):
+        self.begin()
+        for change in (dict(build="other"), dict(disk="other")):
+            cache = dict(self.old[0], build=self.build, disk=self.build+"-data", **{})
+            self.cloud.put("cache/current.json", dict(caches=[dict(cache, **change)]))
+            with self.assertRaisesRegex(RuntimeError, "not saved"):
+                self.api["release"]()
+        self.assertEqual(self.cloud.log, [])
+
+    def test_restore_falls_back_to_the_cache_before(self):
+        self.begin()
+        restore = self.api["restore_options"]
+        self.assertEqual([c["key"] for c, _ in restore()], [c["key"] for c in self.old])
+        del self.cloud.objects[self.old[0]["key"]]
+        self.assertEqual([c["key"] for c, _ in restore()], [self.old[1]["key"]])
+        del self.cloud.objects[self.old[1]["key"]]
+        with self.assertRaisesRegex(RuntimeError, "No saved"):
+            restore()
+
+    def test_cache_from_before_the_index_is_used_with_its_checksum(self):
+        obj = self.cloud.put("cache/webkit.tar.zst")
+        self.assertEqual(self.api["saved_caches"](), ([], "0"))
+        obj["metadata"] = dict(sha256="a"*64, diskGB="98")
+        self.assertEqual(self.api["restore_options"]()[0][1], "signed cache/webkit.tar.zst")
+
+    def test_earlier_versions_of_the_old_name_are_leftovers_and_its_live_one_is_not(self):
+        old = dict(name="cache/webkit.tar.zst", generation="3", timeDeleted="2026-12-20T00:00:00Z")
+        self.cloud.put("cache/webkit.tar.zst")
+        plain = self.cloud.request
+        def request(url, *a, **kw):
+            answer = plain(url, *a, **kw)
+            return dict(items=answer["items"]+[old]) if "prefix=" in url else answer
+        self.set(request=request)
+        self.assertEqual(self.api["unconfirmed"](), [("cache/webkit.tar.zst", "3")])
+
+    def test_clean_up_says_that_a_finished_build_is_not_saved(self):
+        self.begin()
+        for saved in (False, True):
+            if saved:
+                self.cloud.put("cache/current.json", dict(caches=[dict(self.old[0], build=self.build)]))
+            with self.assertLogs("webkit", "INFO") as seen:
+                self.api["clean_up"]()
+            self.assertEqual("finished build "+self.build in "\n".join(seen.output), not saved)
+
+    def test_clean_up_removes_only_what_was_shown(self):
+        import re
+        self.begin()
+        self.cloud.put("cache/webkit-"+"e"*12+".tar.zst")
+        def shown():
+            with self.assertLogs("webkit", "INFO") as seen:
+                self.api["clean_up"]()
+            return re.search(r"--clean-up ([0-9a-f]{8})", seen.output[-1])[1]
+        code = shown()
+        self.assertEqual(self.cloud.log, [])
+        self.cloud.put("cache/webkit-"+"9"*12+".tar.zst")
+        self.api["clean_up"](code)
+        self.assertEqual(self.cloud.log, [])
+        foreign = dict(name="appmage-webkit-other", id="7", labels={}, zone="z/a", users=[])
+        self.cloud.disks.append(foreign)
+        self.api["clean_up"](shown())
+        self.assertEqual((self.cloud.vm, self.cloud.disks), (None, [foreign]))
+        self.assertEqual(self.index(), self.old)
+        self.assertEqual([k for k in self.cloud.objects if k.startswith("cache/webkit-")], [c["key"] for c in self.old])
+
+    def test_clean_up_keeps_the_only_copy_and_a_working_builder(self):
+        import re
+        self.cloud.machine(self.build)
+        def attempt():
+            with self.assertLogs("webkit", "INFO") as seen:
+                self.api["clean_up"]()
+            self.api["clean_up"](re.search(r"--clean-up ([0-9a-f]{8})", seen.output[-1])[1])
+        with self.assertRaisesRegex(RuntimeError, "only copy"):
+            attempt()
+        self.cloud.vm["status"] = "RUNNING"
+        self.set(state=lambda job: "compile", heartbeat=lambda job: self.api["time"].time())
+        with self.assertRaisesRegex(RuntimeError, "at work"):
+            attempt()
+        self.assertEqual(self.cloud.log, [])
+
+class Steps(unittest.TestCase):
+    def setUp(self):
+        self.api = runpy.run_path("scripts/just/webkit-campaign.py")
+
+    def test_price_page_stops_a_build_but_never_saving(self):
+        rate = self.api["rate_for"]
+        def price():
+            raise ValueError("page changed")
+        with patch.dict(rate.__globals__, price=price):
+            self.assertEqual(rate("wind-up"), 0.0)
+            with self.assertRaises(ValueError):
+                rate("spot")
+
+    def test_missing_key_or_cache_stops_before_the_machine(self):
+        start = self.api["start"]
+        def refuse(*a, **kw):
+            raise RuntimeError("no key")
+        never = lambda *a, **kw: self.fail("too late")
+        for name in ("restore_options", "ensure_bucket"):
+            fakes = dict(instance=lambda: None, disk_list=lambda: [], ensure_bucket=lambda: None, restore_options=lambda: [],
+                         preflight=never, price=never, operation=never, request=never)
+            fakes[name] = refuse
+            with patch.dict(start.__globals__, fakes), self.assertRaisesRegex(RuntimeError, "no key"):
+                start("spot")
+        with patch.dict(start.__globals__, instance=lambda: None, disk_list=lambda: [dict(name="left")], operation=never):
+            with self.assertRaisesRegex(RuntimeError, "earlier run"):
+                start("spot")
+
+    def test_google_tool_writes_no_log_files(self):
+        with patch("subprocess.check_output", return_value="ok") as run:
+            self.api["cloud"]("version")
+        self.assertEqual(run.call_args.kwargs["env"]["CLOUDSDK_CORE_DISABLE_FILE_LOGGING"], "1")
+        self.assertIn('CLOUDSDK_CORE_DISABLE_FILE_LOGGING="1"', self.api["Path"]("scripts/just/webkit-admission.py").read_text())
+
+    def test_reads_survive_a_short_failure_and_changes_are_not_repeated(self):
+        request, error = self.api["request"], self.api["CloudError"]
+        for data, failure, calls in ((None, OSError("net"), 3), (None, error(503, "busy"), 3), (None, error(403, "no"), 1),
+                                     ({"a": 1}, OSError("net"), 1)):
+            seen = []
+            def send(*a):
+                seen.append(a)
+                if len(seen) < 3:
+                    raise failure
+                return {}
+            with patch.dict(request.__globals__, send=send), patch("time.sleep"):
+                if calls == 3:
+                    self.assertEqual(request("url", data), {})
+                else:
+                    with self.assertRaises((OSError, RuntimeError)):
+                        request("url", data)
+            self.assertEqual(len(seen), calls)
+
+    def test_watch_survives_a_short_failure(self):
+        watch = self.api["watch"]
+        answers = iter([OSError("net"), {"status": "RUNNING"}])
+        def instance():
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with patch.dict(watch.__globals__, instance=instance, state=lambda job: "done-x", heartbeat=lambda job: None), patch("time.sleep"):
+            self.assertEqual(watch("job"), "done-x")
+
+    def test_failed_creation_reports_its_own_error(self):
+        def run():
+            raise RuntimeError("quota")
+        with self.assertRaisesRegex(RuntimeError, "quota"):
+            self.api["supervise"](run, lambda: None, lambda: "")
+
+    def guest(self, body, folder, **values):
+        import subprocess
+        head = "set -euo pipefail; report() { :; }\n"+"".join(f'{k}="{v}"\n' for k, v in values.items())
+        return subprocess.run(["bash", "-c", head+body], cwd=folder, capture_output=True, text=True)
+
+    def test_restore_is_marked_only_when_complete_and_falls_back(self):
+        import hashlib
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        text = Path("scripts/just/webkit-guest.sh").read_text()
+        body = "rm -f tree-built\n"+text.split("\nrm -f tree-built\n", 1)[1].split("\nstage=space", 1)[0]
+        for name, good, calls in (("first", "restore", 1), ("second", "restore-previous", 2), ("none", "", 2)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root/"src/build").mkdir(parents=True)
+                (root/"src/build/file").write_text("result")
+                (root/"disk/build").mkdir(parents=True)
+                (root/"disk/build/half").write_text("cut off")
+                (root/"disk/cache.tar.zst").write_text("cut off")
+                (root/"disk/tree-built").write_text("old")
+                subprocess.run(["tar", "--zstd", "-cf", root/"good", "-C", root/"src", "build"], check=True)
+                sha = hashlib.sha256((root/"good").read_bytes()).hexdigest()
+                fetch = f'fetch() {{ echo x >> ../calls; if [[ $1 == "{good}" ]]; then cat ../good; else echo damaged; fi; }}\n'
+                run = self.guest(fetch+body, root/"disk", restore_shas=sha+" "+sha)
+                self.assertEqual(run.returncode == 0, bool(good), run.stderr)
+                self.assertEqual((root/"disk/tree-ready").exists(), bool(good))
+                self.assertFalse((root/"disk/tree-built").exists() or (root/"disk/build/half").exists())
+                self.assertEqual(len((root/"calls").read_text().splitlines()), calls)
+                if good:
+                    self.assertEqual((root/"disk/build/file").read_text(), "result")
+
+    def test_archive_takes_only_the_checked_build_and_replaces_a_cut_off_archive(self):
+        import tempfile
+        from pathlib import Path
+        text = Path("scripts/just/webkit-guest.sh").read_text()
+        body = text.split("if [[ $mode == wind-up ]]; then", 1)[1].split("  tree=$(du", 1)[0]
+        for built, ready, fine in (("job1", True, True), ("job2", True, False), (None, True, False), ("job1", False, False)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root/"build").mkdir()
+                (root/"cache.tar.zst").write_text("cut off")
+                if built:
+                    (root/"tree-built").write_text(built+"\n")
+                if ready:
+                    (root/"tree-ready").touch()
+                run = self.guest(body, root, build="job1")
+                self.assertEqual(run.returncode == 0, fine, run.stderr)
+                self.assertEqual((root/"cache.tar.zst").exists(), not fine)
+        steps = [text.index(step) for step in ("upload result.tar\n", 'echo "$job" > tree-built')]
+        self.assertEqual(steps, sorted(steps))
+
+    def test_containers_cannot_read_the_upload_addresses(self):
+        text = self.api["Path"]("scripts/just/webkit-guest.sh").read_text()
+        steps = [text.index(step) for step in ("systemctl start docker", "iptables -I DOCKER-USER -d 169.254.169.254", "docker run", "docker build")]
+        self.assertEqual(steps, sorted(steps))
 
 if __name__ == '__main__':
     unittest.main()

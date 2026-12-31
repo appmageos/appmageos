@@ -20,7 +20,7 @@
 # as "install once," treat it as "reconcile every boot" instead. This
 # script is that reconciliation step -- run at every boot via
 # appmage-efi-boot-reconcile.service, safe to run unconditionally: it is
-# a no-op whenever the entry is already present and correct.
+# a no-op whenever the entry is already present, active and correct.
 set -euo pipefail
 
 LABEL="AppMageOS"
@@ -59,6 +59,21 @@ entry_exists() {
   [[ -n "$(matching_entries "$@")" ]]
 }
 
+# Whether the firmware may start entry $2: efibootmgr prints a "*" right
+# after the number of an active one.
+is_active() {  # <listing> <number>
+  grep -qi "^Boot$2\*" <<< "$1"
+}
+
+# Marks one of our own entries active and reads it back.
+activate_entry() {  # <number>
+  local listing
+  log "Boot$1 is ours but the firmware marked it inactive; activating it."
+  efibootmgr --quiet --bootnum "$1" --active || log "The firmware refused to activate Boot$1."
+  listing="$(efibootmgr -v)" || return 1
+  is_active "$listing" "$1" || { log "Boot$1 is still inactive."; return 1; }
+}
+
 # The entry to keep among duplicates: the one the firmware booted
 # (BootCurrent), else the first in BootOrder, else the first listed.
 pick_keeper() {
@@ -77,13 +92,24 @@ pick_keeper() {
 }
 
 # Returns 0 when this ESP already has an entry, removing exact duplicates
-# of the kept one; 1 when it has none.
+# of the kept one; 1 when it has none; 2 when it has only inactive ones and
+# the firmware does not let one be activated (nothing is removed then).
 keep_one_entry() {
-  local listing="$1" partuuid="$2" part="$3" keep num
-  local -a ours=()
+  local listing="$1" partuuid="$2" part="$3" keep num order
+  local -a ours=() startable=()
   mapfile -t ours < <(matching_entries "$listing" "$partuuid" "$part")
   (( ${#ours[@]} > 0 )) || return 1
-  keep="$(pick_keeper "$listing" "${ours[@]}")"
+  # Prefer the ones the firmware starts by itself: active and in BootOrder.
+  order="$(sed -n 's/^BootOrder:[[:space:]]*//p' <<< "$listing")"
+  for num in "${ours[@]}"; do
+    if is_active "$listing" "$num" && [[ ",${order^^}," == *",$num,"* ]]; then startable+=("$num"); fi
+  done
+  if (( ${#startable[@]} > 0 )); then
+    keep="$(pick_keeper "$listing" "${startable[@]}")"
+  else
+    keep="$(pick_keeper "$listing" "${ours[@]}")"
+  fi
+  is_active "$listing" "$keep" || activate_entry "$keep" || return 2
   for num in "${ours[@]}"; do
     [[ "$num" == "$keep" ]] && continue
     # An exact duplicate of the kept entry (same ESP partition, same
@@ -127,9 +153,13 @@ if [[ -z "$disk_name" || -z "$esp_partition_number" ]]; then
 fi
 
 listing="$(efibootmgr -v)" || return
-if keep_one_entry "$listing" "$esp_partuuid" "$esp_partition_number"; then
-  return 0
-fi
+local kept=0
+keep_one_entry "$listing" "$esp_partuuid" "$esp_partition_number" || kept=$?
+case "$kept" in
+  0) return 0 ;;
+  # Not a second entry: it would be one more at every start.
+  2) return 1 ;;
+esac
 
 # Startup maintenance restores reachability, not priority: the replacement
 # goes after every operating-system entry the user may have chosen as the
@@ -147,6 +177,8 @@ entry_exists "$listing" "$esp_partuuid" "$esp_partition_number" || {
   log "Firmware did not retain the replacement entry."
   return 1
 }
+created="$(matching_entries "$listing" "$esp_partuuid" "$esp_partition_number" | head -n1)"
+is_active "$listing" "$created" || activate_entry "$created" || return 1
 log "done."
 }
 

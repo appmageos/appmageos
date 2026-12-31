@@ -2,7 +2,10 @@ import { contractError } from "@appmage/app-sdk";
 import { ZipPackage } from "../../core/ZipPackage.js";
 import { attributes, attributeText, decodeXml, element, elements, encodeXml, stringItemText } from "./SpreadsheetXml.js";
 import { SpreadsheetStyles } from "./SpreadsheetStyles.js";
-import { cellName, columnIndex, parseRange, rangeName, shiftFormula } from "./FormulaText.js";
+import { cellName, columnIndex, parseRange, placesIn, rangeName, shiftFormula } from "./FormulaText.js";
+import { shownFormula, storedFormula } from "./EngineFormula.js";
+import { readCriteria, writeCriteria } from "./SheetFilter.js";
+import { readPointingParts } from "./WorkbookMoves.js";
 
 /**
  * An .xlsx or .xlsm file for the grid. The file stays the source: saving changes only the cells, sizes and sheets the
@@ -22,11 +25,15 @@ const ERROR_VALUE = /^#(?:NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|GETTING_DAT
 const POSITION_FREE = new Set(["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "mergeCells", "phoneticPr", "printOptions", "pageMargins", "pageSetup", "headerFooter", "ignoredErrors"]);
 /** Sheet elements that must come before <mergeCells>. */
 const BEFORE_MERGES = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews"];
+const BEFORE_FILTER = BEFORE_MERGES.slice(0, BEFORE_MERGES.indexOf("autoFilter"));
+/** Elements whose cell addresses move with a sort, are read on their own, or are only a view. */
+const NOT_ATTACHED = ["sheetData", "dimension", "sheetViews", "cols", "mergeCells", "autoFilter", "sortState", "ignoredErrors"];
 const BLANK_SHEET = `${HEAD}<worksheet xmlns="${MAIN}" xmlns:r="${REL}"><sheetData/></worksheet>`;
 
 const unsupported = (message) => contractError("DOCUMENT_UNSUPPORTED", message);
 const pixelsOfWidth = (width) => Math.round(width * 7 + 5);
 const widthOfPixels = (pixels) => Math.max(0, Math.round(((pixels - 5) / 7) * 100) / 100);
+const isOn = (value) => value === "1" || value === "true";   // both are used
 const styleKey = (index) => `format-${index}`;
 
 function resolveTarget(from, target) {
@@ -92,7 +99,9 @@ export class XlsxWorkbook {
     const stylesXml = this.stylesPath && await this.zip.text(this.stylesPath);
     if (!stylesXml) throw unsupported("The spreadsheet has no formats part");
     this.styles = new SpreadsheetStyles(stylesXml, themePath ? await this.zip.text(themePath) : "");
-    this.strings = stringsPath ? elements(await this.zip.text(stringsPath), "si").map(item => stringItemText(item.inner)) : [];
+    const items = stringsPath ? elements(await this.zip.text(stringsPath), "si") : [];
+    this.strings = items.map(item => stringItemText(item.inner));
+    this.mixedStrings = new Set(items.flatMap((item, number) => (/<(?:\w+:)?(?:r|rPh)[\s>]/u.test(item.inner) ? [number] : [])));
     this.date1904 = ["1", "true"].includes(element(this.workbookXml, "workbookPr")?.attrs.date1904);
     const names = elements(element(this.workbookXml, "definedNames")?.inner, "definedName");
     this.hasNames = names.length > 0;
@@ -113,12 +122,42 @@ export class XlsxWorkbook {
       }
       this.sheets.push(sheet);
     }
+    await readPointingParts(this, { relsPath, resolveTarget });
+  }
+
+  /** The workbook as it is, for `restore`. Styles only ever gain formats and are not part of it. */
+  state() { return { parts: new Map(this.zip.parts), texts: new Map(this.texts), workbookXml: this.workbookXml, sheets: this.sheets.map(sheet => ({ ...sheet })), known: new Map(this.known) }; }
+
+  restore({ parts, texts, workbookXml, sheets, known }) {
+    const styles = this.zip.parts.get(this.stylesPath);
+    this.zip.parts = new Map(parts).set(this.stylesPath, styles);
+    Object.assign(this, { texts: new Map(texts), workbookXml, sheets: sheets.map(sheet => ({ ...sheet })), known: new Map(known) });
+  }
+
+  /** The names of the workbook as [{ name, formula, sheet }]; `sheet` is the id of the only sheet that knows it, or null. */
+  get names() {
+    return elements(element(this.workbookXml, "definedNames")?.inner, "definedName").filter(({ attrs }) => attrs.name && !attrs.name.startsWith("_xlnm."))
+      .map(({ attrs, inner }) => ({ name: attrs.name, formula: decodeXml(inner), sheet: attrs.localSheetId === undefined ? null : this.sheets[Number(attrs.localSheetId)]?.id ?? null }));
+  }
+
+  /** The file asks to be calculated when it is opened. */
+  get mustCalculate() { return /^(?:1|true)$/u.test(element(this.workbookXml, "calcPr")?.attrs.fullCalcOnLoad || ""); }
+
+  /** The formatted tables of the workbook as [{ name, sheet, sheetName, range, headings, totals, columns }]. */
+  get tables() {
+    return this.links.filter(({ kind, path }) => kind === "table" && this.zip.has(path)).flatMap(({ path, sheet }) => {
+      const table = element(this.texts.get(path), "table"), range = parseRange(table?.attrs.ref), name = table?.attrs.displayName || table?.attrs.name;
+      if (!range || !name) return [];
+      return [{ name, sheet, sheetName: this.sheets.find(({ id }) => id === sheet)?.name, range, headings: Number(table.attrs.headerRowCount ?? 1), totals: Number(table.attrs.totalsRowCount ?? 0),
+        columns: elements(element(table.inner, "tableColumns")?.inner, "tableColumn").map(({ attrs }) => String(attrs.name ?? "").replace(/_x([0-9A-F]{4})_/giu, (_, code) => String.fromCharCode(parseInt(code, 16)))) }];
+    });
   }
 
   _readSheet(sheet) {
     const { xml } = sheet;
     if (/<\w+:worksheet[\s>]/u.test(xml) || /<!--|<!\[CDATA\[/u.test(xml)) this.lossReason ||= "unusual";
     sheet.rows = new Map();
+    sheet.moved = false;
     sheet.count = 0;
     sheet.arrays = [];
     sheet.data = element(xml, "sheetData") || { xml: "", inner: "", index: xml.search(/<\/worksheet>/u) };
@@ -139,6 +178,8 @@ export class XlsxWorkbook {
     sheet.merges = elements(element(xml, "mergeCells")?.inner, "mergeCell").map(item => parseRange(item.attrs.ref)).filter(Boolean);
     sheet.others = topLevelNames(xml).filter(name => !POSITION_FREE.has(name));
     sheet.protected = sheet.others.includes("sheetProtection");
+    const filter = element(xml, "autoFilter"), range = parseRange(filter?.attrs.ref);
+    sheet.filter = range ? { range, columns: elements(filter.inner, "filterColumn").map(item => ({ offset: Number(item.attrs.colId) || 0, xml: item.xml, criteria: readCriteria(item) })) } : null;
   }
 
   _readCell(found, row, column, shared, arrays) {
@@ -156,8 +197,8 @@ export class XlsxWorkbook {
         if (text) shared.set(formula.attrs.si, { text, row, column });
         const master = shared.get(formula.attrs.si);
         if (!master) throw contractError("DOCUMENT_DAMAGED", "A shared formula has no source");
-        cell.formula = `=${shiftFormula(master.text, row - master.row, column - master.column)}`;
-      } else if (text) cell.formula = `=${text}`;
+        cell.formula = shownFormula(`=${shiftFormula(master.text, row - master.row, column - master.column)}`);
+      } else if (text) cell.formula = shownFormula(`=${text}`);
     }
     if (t === "s") cell.value = this.strings[Number(value)] ?? "";
     else if (t === "inlineStr") cell.value = stringItemText(element(found.inner, "is")?.inner);
@@ -165,6 +206,8 @@ export class XlsxWorkbook {
     else if (t === "b") cell.value = value === "1" || value === "true" ? 1 : 0;
     else if (t === "e" || t === "d") cell.value = value;
     else if (value !== "") cell.value = Number(value);
+    // written anew in another place it would lose something: mixed formatting, an error or date kept as such, spilled results
+    cell.fixed = (t === "s" && this.mixedStrings.has(Number(value))) || (t === "inlineStr" && /<(?:\w+:)?(?:r|rPh)[\s>]/u.test(found.inner)) || (!formula && (t === "e" || t === "d")) || found.attrs.cm !== undefined || found.attrs.vm !== undefined;
     return cell;
   }
 
@@ -187,10 +230,11 @@ export class XlsxWorkbook {
           if (Object.keys(item).length) { line[column] = item; lastColumn = Math.max(lastColumn, column); }
         }
         if (Object.keys(line).length) { cellData[index] = line; lastRow = Math.max(lastRow, index); }
-        if (row.attrs.ht || row.attrs.hidden === "1") rowData[index] = { ...(row.attrs.ht ? { h: Math.round(Number(row.attrs.ht) * 4 / 3), ia: 0 } : {}), ...(row.attrs.hidden === "1" ? { hd: 1 } : {}) };
+        const isHidden = isOn(row.attrs.hidden) && !(sheet.filter && index > sheet.filter.range.startRow && index <= sheet.filter.range.endRow);   // rows a filter hides: filterOf
+        if (row.attrs.ht || isHidden) rowData[index] = { ...(row.attrs.ht ? { h: Math.round(Number(row.attrs.ht) * 4 / 3), ia: 0 } : {}), ...(isHidden ? { hd: 1 } : {}) };
       }
       for (const item of sheet.columns) for (let column = item.min; column <= Math.min(item.max, lastColumn + 200); column += 1) {
-        columnData[column] = { ...(item.width ? { w: pixelsOfWidth(Number(item.width)) } : {}), ...(item.hidden === "1" ? { hd: 1 } : {}) };
+        columnData[column] = { ...(item.width ? { w: pixelsOfWidth(Number(item.width)) } : {}), ...(isOn(item.hidden) ? { hd: 1 } : {}) };
       }
       for (const merge of sheet.merges) { lastRow = Math.max(lastRow, merge.endRow); lastColumn = Math.max(lastColumn, merge.endColumn); }
       sheets[sheet.id] = { id: sheet.id, name: sheet.name, hidden: sheet.state && sheet.state !== "visible" ? 1 : 0, rowCount: Math.max(lastRow + 101, 200), columnCount: Math.max(lastColumn + 11, 30), cellData, rowData, columnData, mergeData: sheet.merges.map(merge => ({ ...merge })) };
@@ -198,6 +242,69 @@ export class XlsxWorkbook {
     }
     if (!order.length) throw unsupported("The workbook has no sheet with cells");
     return { id: `book-${crypto.randomUUID()}`, name, styles, sheets, sheetOrder: order };
+  }
+
+  /** The filter of a sheet and the rows it hides, as the file has them; null without one. */
+  filterOf(sheetId) {
+    const sheet = this.sheets.find(item => item.id === sheetId);
+    if (!sheet?.filter) return null;
+    const { range, columns } = sheet.filter, hidden = new Set();
+    for (const [row, { attrs }] of sheet.rows) if (isOn(attrs.hidden) && row > range.startRow && row <= range.endRow) hidden.add(row);
+    return { range: { ...range }, columns: new Map(columns.map(({ offset, xml, criteria }) => [offset, { xml, criteria }])), hidden };
+  }
+
+  /** The formatted tables of a sheet: their range with headings and totals, and whether they filter. */
+  async tablesOn(sheetId) {
+    const tables = [];
+    for (const xml of await this._related(sheetId, "/table")) {
+      const table = element(xml, "table"), range = parseRange(table?.attrs.ref);
+      if (range) tables.push({ range, headings: Number(table.attrs.headerRowCount ?? 1), totals: Number(table.attrs.totalsRowCount ?? 0), filters: Boolean(element(table.inner, "autoFilter")) });
+    }
+    return tables;
+  }
+
+  async _related(sheetId, type) {
+    const sheet = this.sheets.find(item => item.id === sheetId);
+    if (!sheet) return [];
+    const links = elements(await this.zip.text(relsPath(sheet.path)), "Relationship").filter(item => item.attrs.Type?.endsWith(type) && item.attrs.TargetMode !== "External");
+    return Promise.all(links.map(async item => (await this.zip.text(resolveTarget(sheet.path, item.attrs.Target))) || ""));
+  }
+
+  /** The array formula of the file that has cells in this area, as the name of its first cell. */
+  arrayIn(sheetId, { startRow, endRow, startColumn, endColumn }) {
+    const array = this.sheets.find(item => item.id === sheetId)?.arrays.find(range => range && range.startRow <= endRow && range.endRow >= startRow && range.startColumn <= endColumn && range.endColumn >= startColumn);
+    return array ? cellName(array.startRow, array.startColumn) : null;
+  }
+
+  /** A cell of the file in this area that cannot be written in another place without losing something, as its name. */
+  fixedCell(sheetId, { startRow, endRow, startColumn, endColumn }) {
+    const sheet = this.sheets.find(item => item.id === sheetId);
+    if (!sheet) return null;
+    const array = this.arrayIn(sheetId, { startRow, endRow, startColumn, endColumn });
+    if (array) return array;
+    for (const [row, { cells }] of sheet.rows) if (row >= startRow && row <= endRow) for (const [column, cell] of cells) if (cell.fixed && column >= startColumn && column <= endColumn) return cellName(row, column);
+    return null;
+  }
+
+  /** What besides cells points at cells of this sheet (comments, links, rules, names, charts, pivots), as ranges. */
+  async placesOn(sheetId) {
+    const sheet = this.sheets.find(item => item.id === sheetId), found = [];
+    if (!sheet) return found;
+    const isThis = name => name !== null && name.toLowerCase() === String(sheet.name).toLowerCase();
+    const add = (ref) => { for (const part of String(ref || "").trim().split(/\s+/u)) { const range = parseRange(part); if (range) found.push(range); } };
+    const addFormula = (text, own = false) => { for (const place of placesIn(decodeXml(text))) if (place.sheet === null ? own : isThis(place.sheet) || place.sheet.includes(":")) found.push(place.range); };
+    let xml = sheet.xml.slice(0, sheet.data.index) + sheet.xml.slice(sheet.data.index + sheet.data.xml.length);
+    for (const name of NOT_ATTACHED) { const old = element(xml, name); if (old) xml = xml.replace(old.xml, () => ""); }
+    for (const [, ref] of xml.matchAll(/\s(?:ref|sqref)="([^"]*)"/gu)) add(ref);
+    for (const item of elements(xml, "sqref")) add(item.inner);
+    for (const item of elements(xml, "f")) addFormula(item.inner, true);
+    for (const text of await this._related(sheetId, "/comments")) for (const item of elements(text, "comment")) add(item.attrs.ref);
+    for (const item of elements(element(this.workbookXml, "definedNames")?.inner, "definedName")) if (!item.attrs.name?.startsWith("_xlnm.")) addFormula(item.inner);
+    for (const name of this.zip.names()) {
+      if (/(?:^|\/)charts\/[^/]*\.xml$/u.test(name)) for (const item of elements(await this.zip.text(name), "f")) addFormula(item.inner);
+      if (/pivotCacheDefinition[^/]*\.xml$/u.test(name)) for (const { attrs } of elements(await this.zip.text(name), "worksheetSource")) if (isThis(attrs.sheet ?? null)) add(attrs.ref);
+    }
+    return found;
   }
 
   /** The changes of rows, columns and sheets this file can take without breaking something that points at cells. */
@@ -226,17 +333,20 @@ export class XlsxWorkbook {
       const cells = new Map();
       for (const [row, line] of Object.entries(sheet.cellData || {})) for (const [column, cell] of Object.entries(line || {})) {
         const signature = XlsxWorkbook.signature(cell);
-        if (signature) cells.set(`${row}:${column}`, { signature, value: cell.f ? cell.v : undefined });
+        if (!signature) continue;
+        if (!cells.has(Number(row))) cells.set(Number(row), new Map());
+        cells.get(Number(row)).set(Number(column), { signature, value: cell.f ? cell.v : undefined });
       }
       this.known.set(id, { cells, rows: sizes(sheet.rowData, "h"), columns: sizes(sheet.columnData, "w"), merges: mergeKey(sheet.mergeData) });
     }
   }
 
   /**
-   * The file with the grid's changes. `resized` holds the ids of sheets whose rows or columns were added, removed or
-   * moved, where a position no longer says which cell of the file it was. The workbook afterwards stands for the new file.
+   * The file with the grid's changes. `resized` holds the ids of sheets where cells were moved without the workbook
+   * (WorkbookMoves), so a position no longer says which cell of the file it was; `filters` the filter of each sheet where the person
+   * changed it (null: taken away). The workbook afterwards stands for the new file.
    */
-  async save(snapshot, { resized = new Set() } = {}) {
+  async save(snapshot, { resized = new Set(), filters = new Map() } = {}) {
     if (this.lossReason) throw contractError("DOCUMENT_CANNOT_WRITE", "This workbook cannot be written back");
     let recalculate = false, formulasChanged = false;
     const next = [];
@@ -247,10 +357,10 @@ export class XlsxWorkbook {
       const existing = this.sheets.find(sheet => sheet.id === id);
       const sheet = existing || this._newSheet(id);
       const known = existing && !resized.has(id) ? this.known.get(id) : null;
-      const written = this._writeSheet(sheet, grid, known, snapshot.styles || {});
-      recalculate ||= written.contentChanged;
+      const written = this._writeSheet(sheet, grid, known, snapshot.styles || {}, filters.get(id));
+      recalculate ||= written.contentChanged || filters.has(id);   // totals of the shown rows
       formulasChanged ||= written.formulasChanged;
-      if (written.xml !== sheet.xml || !existing) texts.set(sheet, written.xml);
+      if (written.xml !== sheet.xml || !existing || sheet.moved) texts.set(sheet, written.xml);
       next.push({ sheet, name: grid.name, isNew: !existing });
     }
     const kept = new Set(next.map(item => item.sheet));
@@ -259,6 +369,7 @@ export class XlsxWorkbook {
     for (const [sheet, xml] of texts) { sheet.xml = xml; this.zip.set(sheet.path, xml); }
     if (this.styles.changed) this.zip.set(this.stylesPath, this.styles.toXml());
     await this._writeWorkbook(next, removed);
+    for (const [id, filter] of filters) this._writeFilterName(this.sheets.findIndex(sheet => sheet.id === id), filter);
     if (formulasChanged) await this._dropCalculationChain();
     if (recalculate && this._formulasIn(snapshot)) this._calculateOnOpen();
     this.zip.set(this.workbookPath, this.workbookXml);
@@ -269,13 +380,13 @@ export class XlsxWorkbook {
   }
 
   /** A new file from a grid that did not come from an .xlsx file (or whose file cannot be written back). */
-  static async fromGrid(grid, options = {}) {
+  static async fromGrid(grid, { filters, ...options } = {}) {
     const book = await XlsxWorkbook.blank(options);
     // format ids of the grid belong to another file: here they are only names of styles
     const rename = (id) => (typeof id === "string" ? `other-${id}` : id);
     const styles = Object.fromEntries(Object.entries(grid.styles || {}).map(([id, style]) => [rename(id), style]));
     const sheets = Object.fromEntries(Object.entries(grid.sheets).map(([id, sheet]) => [id, { ...sheet, cellData: Object.fromEntries(Object.entries(sheet.cellData || {}).map(([row, line]) => [row, Object.fromEntries(Object.entries(line || {}).map(([column, cell]) => [column, cell && { ...cell, ...(cell.s ? { s: rename(cell.s) } : {}) }]))])) }]));
-    const bytes = await book.save({ ...grid, styles, sheets });
+    const bytes = await book.save({ ...grid, styles, sheets }, { filters });
     return { book, bytes };
   }
 
@@ -303,20 +414,22 @@ export class XlsxWorkbook {
     return this.styles.fromGrid(cell.s, original, this.builtinFormats);
   }
 
-  _writeSheet(sheet, grid, known, styles) {
+  _writeSheet(sheet, grid, known, styles, filter) {
     const columnFormat = (column) => Number(sheet.columns.find(item => column >= item.min && column <= item.max)?.style) || 0;
     const lines = new Map(Object.entries(grid.cellData || {}).map(([row, line]) => [Number(row), line || {}]));
     const rowIndexes = new Set([...lines.keys(), ...(known ? sheet.rows.keys() : [])]);
     const heights = sizes(grid.rowData, "h");
     for (const row of heights.keys()) if (!known || known.rows.get(row) !== heights.get(row)) rowIndexes.add(row);
-    let contentChanged = false, formulasChanged = false, changed = !known;
+    const wasFiltered = filter === undefined ? new Set() : new Set(known && sheet.filter ? this.filterOf(sheet.id).hidden : []);
+    for (const row of filter?.hidden || []) rowIndexes.add(row);
+    let contentChanged = Boolean(sheet.moved), formulasChanged = Boolean(sheet.moved), changed = !known || filter !== undefined || Boolean(sheet.moved);
     const loose = new Set();   // shared formulas whose cells must each get their own text
     const edits = new Map();
     for (const row of rowIndexes) {
       const original = known && sheet.rows.get(row), line = lines.get(row) || {};
       const columns = new Set([...Object.keys(line).map(Number), ...(original ? original.cells.keys() : [])]);
       for (const column of columns) {
-        const cell = line[column], before = original?.cells.get(column), was = known?.cells.get(`${row}:${column}`);
+        const cell = line[column], before = original?.cells.get(column), was = known?.cells.get(row)?.get(column);
         const signature = XlsxWorkbook.signature(cell);
         const recalculated = Boolean(before?.formulaXml && cell?.f && signature === was?.signature && cell.v !== was?.value);
         if (known && signature === (was?.signature || "") && !recalculated) continue;
@@ -334,6 +447,8 @@ export class XlsxWorkbook {
     for (const row of [...rowIndexes].sort((a, b) => a - b)) {
       const original = known && sheet.rows.get(row), line = lines.get(row) || {};
       const attrs = { ...original?.attrs, r: row + 1 };
+      if (wasFiltered.has(row)) delete attrs.hidden;
+      if (filter?.hidden.has(row)) attrs.hidden = 1;
       const height = heights.get(row);
       if (known ? known.rows.get(row) !== height : height !== undefined) {
         changed = true;
@@ -347,14 +462,14 @@ export class XlsxWorkbook {
         const name = cellName(row, column);
         let xml;
         if (edit) xml = this._cellXml(name, edit, before, Number(original?.attrs.s && original.attrs.customFormat ? original.attrs.s : columnFormat(column)), styles);
-        else if (before && loose.has(before.group)) xml = this._replaceFormula(before);
-        else xml = before?.xml || "";
+        else if (before && loose.has(before.group)) xml = placed(this._replaceFormula(before), name);
+        else xml = before ? placed(before.xml, name) : "";
         if (!xml) continue;
         cells.push(xml);
         minRow = Math.min(minRow, row); maxRow = Math.max(maxRow, row); minColumn = Math.min(minColumn, column); maxColumn = Math.max(maxColumn, column);
       }
       if (attrs.spans && cells.length) { const [from, to] = attrs.spans.split(" ")[0].split(":").map(Number); if (minColumn + 1 < from || maxColumn + 1 > to) delete attrs.spans; }
-      if (cells.length || original || attrs.ht) rows.push(cells.length ? `<row${attributeText(attrs)}>${cells.join("")}</row>` : `<row${attributeText(attrs)}/>`);
+      if (cells.length || original || attrs.ht || attrs.hidden) rows.push(cells.length ? `<row${attributeText(attrs)}>${cells.join("")}</row>` : `<row${attributeText(attrs)}/>`);
     }
     let { xml } = sheet;
     if (changed) {
@@ -364,6 +479,7 @@ export class XlsxWorkbook {
     }
     xml = this._writeColumns(xml, sheet, sizes(grid.columnData, "w"), known);
     xml = this._writeMerges(xml, grid.mergeData || [], known);
+    if (filter !== undefined) xml = this._writeFilter(xml, filter, grid, styles);
     return { xml, contentChanged, formulasChanged };
   }
 
@@ -375,7 +491,7 @@ export class XlsxWorkbook {
   }
 
   _replaceFormula(cell) {
-    return cell.xml.replace(cell.formulaXml, () => `<f>${encodeXml(cell.formula.slice(1))}</f>`);
+    return cell.xml.replace(cell.formulaXml, () => `<f>${encodeXml(storedFormula(cell.formula).slice(1))}</f>`);
   }
 
   _cellXml(name, { cell, contentIsNew, recalculated }, before, inherited, styles) {
@@ -389,7 +505,7 @@ export class XlsxWorkbook {
     const head = { r: name, s: format || undefined };
     if (!cell) return "";
     if (cell.f) {
-      const formula = recalculated ? before.formulaXml : `<f>${encodeXml(cell.f.replace(/^=/u, ""))}</f>`;
+      const formula = recalculated ? before.formulaXml : `<f>${encodeXml(storedFormula(cell.f).replace(/^=/u, ""))}</f>`;
       const { v } = cell;
       const usable = v !== undefined && v !== null && v !== "" && !(typeof v === "string" && ERROR_VALUE.test(v));
       if (!usable) return `<c${attributeText(head)}>${formula}</c>`;   // worked out again by the next program that opens it
@@ -428,9 +544,27 @@ export class XlsxWorkbook {
     const old = element(xml, "mergeCells");
     if (old) xml = xml.slice(0, old.index) + xml.slice(old.index + old.xml.length);
     if (!merges.length) return xml;
-    let at = 0;
-    for (const name of BEFORE_MERGES) { const found = element(xml, name); if (found) at = Math.max(at, found.index + found.xml.length); }
+    const at = placeAfter(xml, BEFORE_MERGES);
     return `${xml.slice(0, at)}<mergeCells count="${merges.length}">${merges.map(merge => `<mergeCell ref="${rangeName(merge)}"/>`).join("")}</mergeCells>${xml.slice(at)}`;
+  }
+
+  _writeFilter(xml, filter, grid, styles) {
+    for (const name of ["autoFilter", ...(filter ? [] : ["sortState"])]) { const old = element(xml, name); if (old) xml = xml.slice(0, old.index) + xml.slice(old.index + old.xml.length); }
+    if (!filter) return xml.replace(/(<sheetPr\b[^>]*?)\sfilterMode="[^"]*"/u, "$1");
+    const columns = [...filter.columns].sort(([a], [b]) => a - b).map(([offset, { xml: kept, criteria }]) => kept || writeCriteria({ offset, criteria, range: filter.range, grid, styles, date1904: this.date1904 }));
+    const at = placeAfter(xml, BEFORE_FILTER);
+    return `${xml.slice(0, at)}<autoFilter ref="${rangeName(filter.range)}">${columns.join("")}</autoFilter>${xml.slice(at)}`;
+  }
+
+  /** The hidden name other programs keep for the filtered range of a sheet. */
+  _writeFilterName(index, filter) {
+    const names = element(this.workbookXml, "definedNames");
+    const old = elements(names?.inner, "definedName").find(item => item.attrs.name === "_xlnm._FilterDatabase" && Number(item.attrs.localSheetId) === index);
+    if (!old) return;
+    const { startRow, endRow, startColumn, endColumn } = filter?.range || {}, fixed = (row, column) => cellName(row, column).replace(/^([A-Z]+)/u, "$$$1$$");
+    const next = filter ? old.xml.replace(old.inner, () => `${old.inner.slice(0, old.inner.lastIndexOf("!") + 1)}${fixed(startRow, startColumn)}:${fixed(endRow, endColumn)}`) : "";
+    const list = names.inner.replace(old.xml, () => next);
+    this.workbookXml = this.workbookXml.replace(names.xml, () => (list.trim() ? `<definedNames>${list}</definedNames>` : ""));
   }
 
   async _writeWorkbook(next, removed) {
@@ -498,6 +632,16 @@ export class XlsxWorkbook {
       this.workbookXml = this.workbookXml.slice(0, after.index + after.xml.length) + next + this.workbookXml.slice(after.index + after.xml.length);
     }
   }
+}
+
+/** The cell as written, with the name of the place it has now. */
+const placed = (xml, name) => xml.replace(/^<c\b([^>]*?)\sr="[^"]*"|^<c\b/u, (_, before = "") => `<c${before} r="${name}"`);
+
+/** Where an element goes that comes after all of these. */
+function placeAfter(xml, names) {
+  let at = 0;
+  for (const name of names) { const found = element(xml, name); if (found) at = Math.max(at, found.index + found.xml.length); }
+  return at;
 }
 
 function sizes(data, key) {

@@ -87,6 +87,9 @@ export class WorkloadManager {
       return true;
     }
 
+    await this.componentManager.assertDisksPresent(childComponents);   // before anything is started
+    await this.componentManager.assertReady(childComponents);
+
     this.log.info(`Starting Workload '${workload.name}' (${childComponents.length} components)`);
     const waves = WorkloadDagResolver.resolveWaves(childComponents);
 
@@ -137,6 +140,10 @@ export class WorkloadManager {
 
   async restartWorkload(id, scope = "user", uid) {
     assertUserScope(scope);
+    if (!await this.getWorkload(id, scope, uid)) throw new Error(`Workload ${id} not found`);
+    const children = await this._lifecycleChildren(id, scope, uid);
+    await this.componentManager.assertDisksPresent(children);   // before anything is stopped
+    await this.componentManager.assertReady(children);
     await this.stopWorkload(id, false, scope, uid);
     return await this.startWorkload(id, scope, uid);
   }
@@ -150,8 +157,12 @@ export class WorkloadManager {
     if (records.some(c => c.workloadId === id && c.box)) throw new Error("Delete Boxes before deleting their workload");
     // Stop and delete all child components
     const childComponents = this.stateStore.listComponents(id).map(c => c.intent);
+    let dataLeft = null;
     for (const comp of childComponents) {
-      await this.componentManager.deleteComponent(comp.id, scope, uid);
+      try { await this.componentManager.deleteComponent(comp.id, scope, uid); } catch (error) {
+        if (!error.gone) throw error;
+        dataLeft = error;   // the machine is gone, only something it kept is not
+      }
     }
 
     await this.metadataStore.deleteWorkload(id, scope, uid);
@@ -164,6 +175,7 @@ export class WorkloadManager {
       payload: { id, name: workload.name }
     });
 
+    if (dataLeft) throw dataLeft;
     return true;
   }
 
@@ -173,6 +185,7 @@ export class WorkloadManager {
     if (!workload) throw new Error(`Workload ${workloadId} not found`);
 
     const childComponents = this.stateStore.listComponents(workloadId).map(c => c.intent);
+    if (childComponents.some(c => c.box)) throw new Error("A workload with Boxes can't be saved as a blueprint");
     const nameById = new Map(childComponents.map(c => [c.id, c.name]));
     const childResources = this.stateStore.listResources(workload.environmentId)
       .filter(r => r.intent.workloadId === workloadId)

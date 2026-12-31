@@ -45,7 +45,7 @@ function ansiQuoted(src, from) {
       const point = code[4] ? Number.parseInt(code[4], 8) & 0xff : Number.parseInt(code[1] || code[2] || code[3], 16);
       text += point <= 0x10ffff ? String.fromCodePoint(point) : "";
       i += code[0].length;
-    } else { i += 1; text += ANSI_ESCAPES[src[i]] ?? src[i]; }
+    } else { i += 1; text += ANSI_ESCAPES[src[i]] ?? (/[\\'"?]/u.test(src[i]) ? src[i] : `\\${src[i]}`); } // bash keeps the \ of one it does not know
   }
   return { text, end: i };
 }
@@ -69,6 +69,9 @@ function closing(src, from, open, close) {
  * what an allow rule may never cover by pattern -- every command of a line that is not plain, wrappers
  * (sudo, env, xargs ...), interpreters running inline code (bash -c, python -c, node -e) and variables set
  * for the command. Those still match deny and ask rules; so do the commands inside $(…), `…` and (…).
+ * `later` holds the indexes in argv of the words that the shell still changes before the command gets them ($x, $(…),
+ * *, {a,b}, ~name); it is absent when argv is what the command gets. What such a word says is not known yet: a check
+ * that needs it asks the person. This is the only place that decides it (tests/words-known-later.test.js).
  * `parsed` is false when a quote is left open.
  */
 export function parseCommandLine(line, depth = 0) {
@@ -80,6 +83,9 @@ export function parseCommandLine(line, depth = 0) {
   let token = "";
   let hasToken = false;
   let quoted = false;
+  let later = false; // the shell still changes this word
+  let bracket = false, brace = -1; // an unquoted [ in it; where its last unquoted { stands
+  let laters = [];
   let substitution = false;
   let redirect = null;
   let files = []; // what the redirections name
@@ -87,26 +93,28 @@ export function parseCommandLine(line, depth = 0) {
   let open = false;
   const flushToken = () => {
     if (!hasToken) return;
-    if (target) { redirect += token; files.push(token); target = false; } else tokens.push(token);
-    token = ""; hasToken = false; quoted = false;
+    if (target) { redirect += token; files.push(token); target = false; } else { if (later) laters.push(tokens.length); tokens.push(token); }
+    token = ""; hasToken = false; quoted = false; later = false; bracket = false; brace = -1;
   };
   const flushCommand = () => {
     flushToken();
     // A redirection on its own is a command too: `>file` empties the file.
-    if (tokens.length || redirect) commands.push(describe(tokens, files, plain ? null : substitution ? "command substitution" : redirect ? `redirection (${redirect})` : "not a plain command line"));
-    tokens = []; files = []; substitution = false; redirect = null; target = false;
+    if (tokens.length || redirect) commands.push(describe(tokens, laters, files, plain ? null : substitution ? "command substitution" : redirect ? `redirection (${redirect})` : "not a plain command line"));
+    tokens = []; laters = []; files = []; substitution = false; redirect = null; target = false;
   };
   const add = (text) => { token += text; hasToken = true; };
   // $(…), ${…}, $'…' and `…`, inside double quotes or outside. Returns the index of its last character, or -1.
   const expansion = (i, inQuotes) => {
     const next = src[i + 1];
     if (src[i] === "`") {
+      later = true;
       let end = i + 1;
       while (end < src.length && src[end] !== "`") end += src[end] === "\\" ? 2 : 1;
       substitution = true; inner.push(src.slice(i + 1, end).replace(/\\([`\\$])/gu, "$1")); add(src.slice(i, end + 1));
       return end;
     }
     if (next === "(" || next === "{") {
+      later = true;
       const end = closing(src, i + 2, next, next === "(" ? ")" : "}");
       const body = src.slice(i + 2, end);
       if (next === "(") substitution = true;
@@ -120,6 +128,7 @@ export function parseCommandLine(line, depth = 0) {
       add(text); quoted = true;
       return end;
     }
+    if (/[\w@*#?$!\-[]/u.test(next || "") || (next === "\"" && !inQuotes)) later = true; // $name, $1, $?, $[…], $"…"
     return -1;
   };
   for (let i = 0; i < src.length; i += 1) {
@@ -150,11 +159,12 @@ export function parseCommandLine(line, depth = 0) {
     if (c === "$" || c === "`") { const end = expansion(i, false); if (end < 0) add(c); else i = end; continue; }
     if ((c === "<" || c === ">") && src[i + 1] === "(") {
       const end = closing(src, i + 2, "(", ")");
-      substitution = true; inner.push(src.slice(i + 2, end)); add(src.slice(i, end + 1)); i = end; continue;
+      substitution = true; later = true; inner.push(src.slice(i + 2, end)); add(src.slice(i, end + 1)); i = end; continue;
     }
     // A subshell, or the definition of a function: `git () (other program)`.
     if (c === "(" || c === ")") {
       const end = c === "(" ? closing(src, i + 1, "(", ")") : i;
+      if (tokens.length) later = true;
       substitution = true; if (c === "(") inner.push(src.slice(i + 1, end)); add(src.slice(i, end + 1)); i = end; continue;
     }
     if (c === "<" || c === ">" || (c === "&" && src[i + 1] === ">")) {
@@ -167,6 +177,11 @@ export function parseCommandLine(line, depth = 0) {
     if (c === "\n" || c === ";" || c === "|" || c === "&") { flushCommand(); continue; }
     // Only these separate words in bash; a no-break space is part of a word.
     if (c === " " || c === "\t") { flushToken(); continue; }
+    if (c === "*" || c === "?" || (c === "]" && bracket) || (c === "}" && brace >= 0 && brace !== i - 1)) later = true;
+    if (c === "[") bracket = true;
+    if (c === "{") brace = i;
+    // ~/ is the home folder, which is known; ~name, ~+ and ~- are other places.
+    if (c === "~" && (!hasToken || /^[A-Za-z_]\w*\+?=(?:.*:)?$/su.test(token)) && !/^(?:$|[\/\s;&|<>():])/u.test(src.slice(i + 1, i + 2))) later = true;
     add(c);
   }
   if (open) return { commands: [{ argv: [], text: src.trim(), allowable: false, why: "unbalanced quotes" }], parsed: false };
@@ -193,12 +208,13 @@ function sedWrites(argv) {
 /** Words of the shell's own that stand before a command: the rules are for the command after them. */
 const BEFORE_A_COMMAND = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
 
-function describe(tokens, files, notPlain) {
+function describe(tokens, laters, files, notPlain) {
   let start = 0;
   while (start < tokens.length - 1 && BEFORE_A_COMMAND.has(tokens[start])) start += 1; // then cmd
   const words = start;
   while (start < tokens.length - 1 && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[start])) start += 1; // FOO=1 cmd
   const argv = tokens.slice(start);
+  const later = laters.filter((at) => at >= start).map((at) => at - start);
   const name = path.basename(argv[0] || "");
   let why = null;
   // `command -v X` / `-V` only says whether X exists; `command X` runs it.
@@ -208,5 +224,5 @@ function describe(tokens, files, notPlain) {
   // PAGER=... git log runs another program than the rule names.
   else if (start > words) why = "sets variables for the command";
   else why = notPlain;
-  return { argv, text: argv.join(" "), allowable: !why, why, ...(files.length ? { files } : {}), ...(start > words ? { setsVariables: true } : {}) };
+  return { argv, text: argv.join(" "), allowable: !why, why, ...(later.length ? { later } : {}), ...(files.length ? { files } : {}), ...(start > words ? { setsVariables: true } : {}) };
 }

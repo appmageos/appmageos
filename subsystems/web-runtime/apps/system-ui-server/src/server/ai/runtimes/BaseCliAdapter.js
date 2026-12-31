@@ -81,9 +81,9 @@ export class BaseCliAdapter extends BaseClass {
 
   /**
    * Decides a call the runtime wants to make, for every runtime alike: by the conversation's own permissions, or the person's answer.
-   * REPLY(approved, reason) is called once. Without a permission service, or when deciding fails, the answer is no.
+   * REPLY(approved, reason) is called once. A question whose turn was stopped (SIGNAL) or whose program (PROC) ended is taken back. Without a permission service, or when deciding fails, the answer is no.
    */
-  async answerCall({ threadId, toolName, args, callId, cwd, description }, reply) {
+  async answerCall({ threadId, toolName, args, callId, cwd, description, proc, signal }, reply) {
     let result;
     try {
       result = await this.permissionService.evaluatePermissionRequest({ threadId, toolName, args, cwd });
@@ -92,8 +92,11 @@ export class BaseCliAdapter extends BaseClass {
     }
     if (result?.decision !== "approval") return reply(result?.decision === "auto", result?.reason || "Denied by AppMageOS policy");
     return new Promise((resolve) => {
-      this.permissionService.createPendingApproval({ threadId, toolName, args, description, formattedInput: JSON.stringify(args, null, 2), callId,
+      const pending = this.permissionService.createPendingApproval({ threadId, toolName, args, description: result.reason ? `${result.reason} ${description}` : description, formattedInput: JSON.stringify(args, null, 2), callId, covers: result.covers,
         resumeCallback: (approved) => { reply(Boolean(approved)); resolve(); } });
+      const over = () => this.permissionService.withdrawApprovals(threadId, pending.id);
+      proc.ended.then(over);
+      if (signal?.aborted) over(); else signal?.addEventListener("abort", over, { once: true });
     });
   }
 
@@ -120,8 +123,18 @@ export class BaseCliAdapter extends BaseClass {
     const proc = this.spawn("/usr/bin/podman", [...command, ...args], { env: childEnvironment(), stdio });
 
     this.activeProcesses.add(proc);
-    proc.on("close", () => {
-      this.activeProcesses.delete(proc);
+    // Heard from the start: a program that is missing or ends at once does so before a turn has read its first line.
+    proc.ended = new Promise((resolve) => {
+      proc.on("error", (error) => {
+        if (proc.pid) return; // it runs; this was about a signal
+        this.activeProcesses.delete(proc);
+        this.log?.warn?.("A runtime did not start", { providerId: this.providerId, error: error?.code });
+        resolve({ code: null, error });
+      });
+      proc.on("close", (code) => {
+        this.activeProcesses.delete(proc);
+        resolve({ code, error: null });
+      });
     });
 
     return proc;

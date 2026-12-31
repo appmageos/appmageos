@@ -3,7 +3,7 @@ title: Build AppMageOS from Source
 description: Every step to build a dev image from a fresh clone, with the times, sizes and memory measured on a clean GitHub-hosted runner.
 guide: developer
 version: 0.3.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -15,7 +15,8 @@ This page takes a fresh clone to a bootable dev image. The numbers come from a c
 
 ## What you need
 
-- An x86_64 Linux machine: Ubuntu 24.04+ / Debian 13+, Fedora 41+ or Arch Linux.
+- An x86_64 Linux machine: Ubuntu 24.04+ / Debian 13+, Fedora 41+ or Arch Linux. On AppMageOS itself,
+  use the [development container](develop-on-appmageos.md).
 - `sudo` (the last step runs mkosi as root).
 - Disk: about 60 GB free. One build peaked at 32 GB above the system on the runner; the rest is
   room for a dev VM's disk, a second image and the caches a rebuild reuses. Builds refuse to start
@@ -58,6 +59,7 @@ keyring, which mkosi uses to build its Arch tools tree on any distribution), the
   disk.
 - The JavaScript dependencies from the committed lockfiles.
 - The pinned builder container (`appmage-shell-builder`).
+- With Podman and no Docker: a small `docker` in `~/.local/bin` that runs Podman with Docker's file owners.
 
 Measured: 3 to 4.5 minutes on a clean runner, most of it the builder container (about 4 GB).
 It prints warnings for things that only matter later (KVM group, RAM below 8 GB, free space).

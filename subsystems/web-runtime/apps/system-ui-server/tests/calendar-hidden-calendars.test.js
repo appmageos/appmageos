@@ -17,7 +17,7 @@ const at = (h) => `2030-03-02T${String(h).padStart(2, "0")}:00:00.000Z`;
 
 async function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-cal-hidden-"));
-  const service = new UnifiedCalendarService({ broadcast() {}, getService: () => null });
+  const service = new UnifiedCalendarService({ io: { emit() {}, on() {} }, getService: () => null });
   service.storage = new CalendarStorage({ baseDir: dir });
   await service.initialize();
   const local = await service.storage.ensureDefaultLocalCalendar();

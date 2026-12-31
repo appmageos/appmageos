@@ -4,6 +4,7 @@ After=appmage-dbus-server.service local-fs.target
 
 [Service]
 Type=exec
+# runs-as-root: the job is a record Root1 wrote after its checks; it takes no other requests
 ExecStart=/usr/lib/appmage/appmage-job-worker %i
 ExecStopPost=/usr/lib/appmage/appmage-job-ended %i
 Restart=no
@@ -17,6 +18,9 @@ CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOW
 AmbientCapabilities=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SYS_RAWIO
 PrivateTmp=yes
 PrivateDevices=no
+# ProtectClock= below adds a device rule, and with one rule every device without its own is closed.
+DeviceAllow=block-* rw
+DeviceAllow=/dev/btrfs-control rw
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var /run/media/appmage /var/lib/appmage/storage/jobs /var/lib/appmage/security/events /var/lib/appmage/security/quarantine

@@ -5,14 +5,13 @@ import os
 import pathlib
 import pwd
 import re
-import shutil
 import subprocess
 import time
 
 import dbus
 
 from . import machine_agent, remote_state
-from .people_sessions import lock_screens, people_sessions
+from .people_sessions import lock_screens, people_sessions, shutdown_locks
 
 REMOTE_ROOT = remote_state.ROOT
 # A phone that reconnects in a loop can't fill the computer with workers.
@@ -24,6 +23,11 @@ WORKER_STOP_SECONDS = 8
 DESKTOP_STOP_SECONDS = 30
 KILLED_SECONDS = 3
 LOGIN_END_SECONDS = 10
+# Long enough for "done" to reach whoever asked from far away before the network goes down.
+POWER_DELAY_SECONDS = 3
+# What the update is in while nothing is being written. Any other state, also a new one, refuses a restart.
+QUIET_UPDATE = frozenset({"IDLE", "CHECKING", "AVAILABLE", "WAITING_FOR_POLICY", "READY_TO_RESTART", "TRIAL_BOOT",
+                          "SUCCESS", "REVERTED", "FAILED", "CANCELLED"})
 WORKER_STATUS = re.compile(r"link=(connected|retrying|refused) viewer=(yes|no)")
 
 
@@ -172,7 +176,7 @@ class RemoteSessionOperations:
         for _, sid, path in stale:
             # One that does not end keeps its folder: it stays listed, and its sign stays.
             if self.stop_units(sid) and self.terminate_login_session(sid):
-                shutil.rmtree(path.parent, ignore_errors=True)
+                remote_state.remove(path.parent)
 
     @staticmethod
     def units(sid):
@@ -323,7 +327,8 @@ class RemoteSessionOperations:
         uid = d.get("uid") or d.get("loginUid")
         gid = d.get("gid") or d.get("loginGid")
         remote_state.prepare(directory, gid)
-        remote_state.write(directory, d)
+        with remote_state.locked(directory):
+            remote_state.write(directory, d)
         if d.get("mode") == "shadow" and uid:
             self.restart_user_portals(d.get("username"), uid)
         session = f"appmage-remote-session@{sid}.service"
@@ -356,7 +361,7 @@ class RemoteSessionOperations:
                 "Remote login session did not terminate.",
                 name="org.appmage.Root1.Error.OperationFailed",
             )
-        shutil.rmtree(self.session_dir(sid), ignore_errors=True)
+        remote_state.remove(self.session_dir(sid))
         s.run_command(["/usr/lib/appmage/appmage-remote-wifi-powersave", "release", sid, "--final"], timeout=10)
         s.log.info("remote session %s closed", sid)
         return json.dumps({"ok": True, "sessionId": sid})
@@ -383,19 +388,18 @@ class RemoteSessionOperations:
         sid = self.validate_id(sid)
         directory = self.session_dir(sid)
         try:
-            d = remote_state.read(directory)
+            # Written also without news: from here the session waits its full time for a viewer again (viewer.rs).
+            with remote_state.changing(directory) as d:
+                if signaling_token:
+                    d["signalingToken"] = signaling_token
+                if turn_server is not None:
+                    d["turnServer"] = turn_server
+                # Every viewer needs a yes of its own: the agent brings it with this, or later when the login screen is shown.
+                d["awaitsYes"] = d.get("allowLoginScreen") is True and not desktop_allowed
         except Exception as error:
             raise dbus.exceptions.DBusException(
                 str(error), name="org.appmage.Root1.Error.NotFound"
             )
-        if signaling_token:
-            d["signalingToken"] = signaling_token
-        if turn_server is not None:
-            d["turnServer"] = turn_server
-        # Every viewer needs a yes of its own: the agent brings it with this, or later when the login screen is shown.
-        d["awaitsYes"] = d.get("allowLoginScreen") is True and not desktop_allowed
-        # Written also without news: from here the session waits its full time for a viewer again (viewer.rs).
-        remote_state.write(directory, d)
         # A running worker is rejoined (2026-12-04): appmage-streamd builds a fresh webrtcbin
         # for a new browser peer itself. The manager asks for it only while the worker's
         # signaling link is up. A pre-login private worker is still replaced: that swap is part
@@ -435,10 +439,9 @@ class RemoteSessionOperations:
         sid = self.validate_id(sid)
         directory = self.session_dir(sid)
         try:
-            d = remote_state.read(directory)
             target = json.loads(str(target_json))
-            d["displayTarget"] = target
-            remote_state.write(directory, d)
+            with remote_state.changing(directory) as d:
+                d["displayTarget"] = target
         except Exception as error:
             raise dbus.exceptions.DBusException(
                 str(error), name="org.appmage.Root1.Error.OperationFailed"
@@ -467,8 +470,9 @@ class RemoteSessionOperations:
                     name="org.appmage.Root1.Error.NotFound",
                 )
             wayland = max(sockets, key=lambda p: p.stat().st_mtime).name
-            d["waylandDisplay"] = wayland
-            remote_state.write(directory, d)
+            with remote_state.changing(directory) as d:
+                if d.get("loginState") == "authenticated":
+                    d["waylandDisplay"] = wayland
         # Resize to the client's requested pixel target, not merely its CSS
         # box. RemoteDisplayTarget already bounds nativeWidth/nativeHeight.
         width = (
@@ -616,10 +620,12 @@ class RemoteSessionOperations:
         return said.groups() if said else (None, None)
 
     def switch_console_user(self, sender):
+        self._refuse_over_work()
         self._end_people_sessions()
         return json.dumps({"ok": True, "message": "Console returned to login screen"})
 
     def logout_console_user(self, sender):
+        self._refuse_over_work()
         self._end_people_sessions()
         return json.dumps({"ok": True, "message": "Console user logged out"})
 
@@ -630,12 +636,33 @@ class RemoteSessionOperations:
         return json.dumps({"ok": True, "message": "Console locked" if people else "Console already at login screen"})
 
     def reboot(self, sender):
-        self.service.run_command(["systemctl", "reboot"], timeout=15, check=False)
+        self._power("reboot")
         return json.dumps({"ok": True, "message": "Reboot initiated"})
 
     def poweroff(self, sender):
-        self.service.run_command(["systemctl", "poweroff"], timeout=15, check=False)
+        self._power("poweroff")
         return json.dumps({"ok": True, "message": "Poweroff initiated"})
+
+    def _power(self, verb):
+        """Restarts or shuts down a moment later, so that the answer still gets out."""
+        self._refuse_over_work(power=True)
+        self.service.run_command(["systemd-run", "--collect", "--quiet", f"--on-active={POWER_DELAY_SECONDS}s",
+                                  "--timer-property=AccuracySec=100ms", "systemctl", verb], timeout=15)
+
+    def _refuse_over_work(self, power=False):
+        """Whoever asks from far away sees no question, so nothing ends over somebody's unfinished work. The
+        refusal says neither who nor what. The error's name is the reason; CommandExecutionService knows it."""
+        unsaved, held = shutdown_locks()
+        if unsaved:
+            raise self._refused("UnsavedWork", "Somebody at this computer has unsaved work.")
+        if power and self.service.system_update.state() not in QUIET_UPDATE:
+            raise self._refused("UpdateRunning", "An update is being installed on this computer.")
+        if power and held:
+            raise self._refused("ShutdownHeld", "A program on this computer has to finish first.")
+
+    @staticmethod
+    def _refused(reason, message):
+        return dbus.exceptions.DBusException(message, name=f"org.appmage.Root1.Error.{reason}")
 
     @staticmethod
     def _failed(message):

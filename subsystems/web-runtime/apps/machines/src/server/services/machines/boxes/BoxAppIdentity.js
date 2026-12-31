@@ -21,10 +21,11 @@ export function boxAppId(id) {
  * this service's.
  */
 export class BoxAppIdentity {
-  constructor({ environment, uid = process.getuid() } = {}) {
+  constructor({ environment, uid = process.getuid(), runProgram = run } = {}) {
     this.environment = environment || (async () => {
-      const runtime = `/run/user/${uid}`;
-      const { stdout } = await run("/usr/bin/systemctl", ["--user", "show-environment"], {
+      // The session this process belongs to: a test has another one than the person at the computer.
+      const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
+      const { stdout } = await runProgram("/usr/bin/systemctl", ["--user", "show-environment"], {
         timeout: 15_000, env: { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtime}/bus` }
       });
       return Object.fromEntries(stdout.split("\n").filter(line => line.includes("=")).map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));

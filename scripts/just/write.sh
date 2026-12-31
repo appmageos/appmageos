@@ -22,6 +22,16 @@ read -ra ARGS <<<"$INSTANCE_REMAINDER"
 GUEST_PATH="${ARGS[0]}"; HOST_PATH="${ARGS[1]}"
 [[ -f "$HOST_PATH" ]] || { echo "Error: host file not found: $HOST_PATH" >&2; exit 2; }
 
+# A dropped connection (scp ends with 255) is tried once more: copying a file twice is harmless, a command isn't.
+copy_over_ssh() {
+  local code=0
+  scp "$@" "$HOST_PATH" "$(ssh_control_target):$GUEST_PATH" || code=$?
+  [[ $code -eq 255 ]] || exit "$code"
+  echo "The connection dropped while copying; trying once more." >&2
+  sleep 2; ssh_control_connect || true
+  scp "$@" "$HOST_PATH" "$(ssh_control_target):$GUEST_PATH"; exit $?
+}
+
 entry="$("$STORE" show --name "$NAME" 2>/dev/null)" || { echo "Error: instance '$NAME' not found. Run 'just instance list'." >&2; exit 2; }
 type="$(jq -r '.type' <<<"$entry")"
 
@@ -36,7 +46,8 @@ if [[ "$type" == "hardware" || ( "$type" == "vm" && "$via" == "ssh" ) ]]; then
   if [[ "$type" == "hardware" ]]; then
     HOST="$(jq -r '.host' <<<"$entry")" PORT="$(jq -r '.port' <<<"$entry")" SSH_USER="$(jq -r '.user' <<<"$entry")"
   else
-    PORT="$(jq -r '.sshPort // empty' <<<"$entry")"; [[ -n "$PORT" ]] || PORT=2222
+    PORT="$(jq -r '.sshPort // empty' <<<"$entry")"; [[ -n "$PORT" || "$NAME" != "default" ]] || PORT=2222
+    [[ -n "$PORT" ]] || { echo "Error: the VM '$NAME' has no SSH port in the instance list." >&2; exit 2; }
     HOST="127.0.0.1" SSH_USER="root"
   fi
   export HOST PORT SSH_USER
@@ -56,7 +67,7 @@ if [[ "$type" == "hardware" || ( "$type" == "vm" && "$via" == "ssh" ) ]]; then
     fi
   done
   # scp reuses the persistent ControlPath connection instead of a fresh handshake.
-  exec scp "${scp_opts[@]}" "$HOST_PATH" "$(ssh_control_target):$GUEST_PATH"
+  copy_over_ssh "${scp_opts[@]}"
 fi
 
 pid="$(jq -r '.pid // empty' <<<"$entry")"
@@ -98,7 +109,7 @@ if [[ -n "$sshPort" ]]; then
       scp_opts+=("${opts[i]}")
     fi
   done
-  exec scp "${scp_opts[@]}" "$HOST_PATH" "$(ssh_control_target):$GUEST_PATH"
+  copy_over_ssh "${scp_opts[@]}"
 fi
 
 echo "Error: Could not copy file to instance '$NAME': neither QGA socket nor SSH port reachable." >&2

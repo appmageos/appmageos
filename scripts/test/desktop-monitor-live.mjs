@@ -256,7 +256,6 @@ try {
         if (original === null) localStorage.removeItem('appmage.system-monitor.v2'); else localStorage.setItem('appmage.system-monitor.v2', original);
         owner.settings = owner.loadSettings(); owner.renderContent();
         window.dispatchEvent(new CustomEvent('system-monitor-settings-changed', { detail: owner.settings }));
-        owner.appClient?.socket?.emit('system-monitor-settings-changed', ${JSON.stringify(baselinePanel ? JSON.parse(baselinePanel.settings) : {})});
         return { restored: localStorage.getItem('appmage.system-monitor.v2') === original };
       `);
       assert.deepEqual(await cli(["ui", "eval", restoreFile, "--surface", host.controllerInstanceId]), { restored: true });

@@ -116,6 +116,7 @@ test("a file with the right name that root hasn't proven is not a downloaded mod
     await mkdir(folder, { recursive: true });
     await writeFile(path.join(folder, "solo.gguf"), "model");
     await chmod(path.join(folder, "solo.gguf"), 0o644);
+    for (const each of [folder, path.dirname(folder), path.join(root, "ai-models"), root]) await chmod(each, 0o755); // whatever the umask
     const state = async (owner) => (await new LocalModelRegistry(null, { stores: new SharedStores({ root, owner }), catalog: TINY_CATALOG }).reconcile())["solo-model"].state;
     expect(await state(process.getuid())).toBe(ModelState.DOWNLOADED);
     expect(await state(process.getuid() + 1)).toBe(ModelState.NOT_DOWNLOADED);

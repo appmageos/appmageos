@@ -22,7 +22,7 @@ test("the shared studio commands send only keys the Studio RPC schemas accept", 
   const { optionName, argName } = await import("../../system-ui-server/src/server/ai/commands/cli/CliGroup.js");
   const rpc = (await agentSource("rpc"));
   const schemas = new Map(rpc.methods.filter(m => m.class === "StudioRpc").map(m => [m.method, m.schemaExpression ?? ""]));
-  const sample = { formats: "wide:1920x1080", at: "0.5,0.5", ops: "[]", exporter: "{}", burnIn: "yes", state: "on", within: "0,0,1,0.5", tilt: "1,2,3",
+  const sample = { formats: "wide:1920x1080", at: "0.5,0.5", ops: "[]", exporter: "{}", params: "{}", burnIn: "yes", state: "on", within: "0,0,1,0.5", tilt: "1,2,3",
     off: "1-2", ranges: "1-2:3,mark-b:2", set: ["level=-18"], marks: "[]", keys: "[]", data: "{}", from: "0.1,0.2", to: "0.3,0.4" };
   const regionSample = { from: "scene:intro", to: "clip:c1@end+0.5" };
   const problems = [];

@@ -41,7 +41,10 @@ export class OsBrowserDownloadsDrawer extends DesktopComponentBase {
 
   _persist() {
     if (this.config?.incognito) return;
-    try { this.profileStorage.setItem("appmage.browser.downloads", JSON.stringify(this.downloads.slice(0, 200))); } catch {}
+    try { this.profileStorage.setItem("appmage.browser.downloads", JSON.stringify(this.downloads.slice(0, 200))); } catch (error) {
+      // The list on the screen is right; only after a restart it is the older one.
+      this.log.warn("The Downloads list was not saved", { message: error?.message });
+    }
   }
 
   async render() {
@@ -73,7 +76,7 @@ export class OsBrowserDownloadsDrawer extends DesktopComponentBase {
     for (const dl of this.downloads) {
       const item = this.el("div", "oba-download-item");
       const top = this.el("div", "oba-download-top");
-      top.appendChild(this.el("span", "oba-download-name", dl.filename || "file"));
+      top.appendChild(this.el("span", "oba-download-name", { name: dl.filename || "file" }));
 
       const actions = this.el("div", "oba-download-actions");
       if (downloadState(dl) === "completed") {

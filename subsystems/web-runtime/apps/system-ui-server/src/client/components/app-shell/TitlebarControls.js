@@ -68,6 +68,9 @@ export class TitlebarControls extends DesktopComponentBase {
       if (action === "close") {
         const hookResult = await window.__appRequestClose?.();
         if (hookResult === false) return;
+        // Asked and answered: the native window must not ask again.
+        window.AppMageWindow?.control(action, { confirmed: true });
+        return;
       }
       window.AppMageWindow?.control(action);
     });

@@ -10,6 +10,10 @@ Methods:
 - `appmage-remote/get-target`
 - `appmage-remote/select-target` with `{ "targetId": "..." }`
 
+- `appmage/keyboard-state`, `appmage/set-keyboard-layout` (`index`, `next` or
+  `latin`), `appmage/keyboard-configure`; event `appmage/keyboard-layout#`. See
+  [Keyboard Layouts](../../project/docs/architecture/specs/keyboard-layouts.md).
+
 Each target identifies an output, workspace set, and workspace coordinate. The
 selection is intentionally metadata-only in the POC; the session broker uses
 it to choose the standard xdg-desktop-portal-wlr/PipeWire capture source.

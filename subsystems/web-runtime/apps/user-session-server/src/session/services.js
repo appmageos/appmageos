@@ -46,6 +46,7 @@ import StorageRpc from "../../../system-ui-server/src/server/rpc/StorageRpc.js.t
 import SecurityRpc from "../../../system-ui-server/src/server/rpc/SecurityRpc.js.transpiled.mjs";
 import FirewallRpc from "../../../system-ui-server/src/server/rpc/FirewallRpc.js.transpiled.mjs";
 import DiskRpc from "../../../system-ui-server/src/server/rpc/DiskRpc.js.transpiled.mjs";
+import RemovableMediaRpc from "../../../system-ui-server/src/server/rpc/RemovableMediaRpc.js.transpiled.mjs";
 import KeyringRpc from "../../../system-ui-server/src/server/rpc/KeyringRpc.js.transpiled.mjs";
 import RecoveryKeyRpc from "../../../system-ui-server/src/server/rpc/RecoveryKeyRpc.js.transpiled.mjs";
 import DiskProtectionRpc from "../../../system-ui-server/src/server/rpc/DiskProtectionRpc.js.transpiled.mjs";
@@ -69,6 +70,7 @@ import SurfaceHostRpc from "../../../system-ui-server/src/server/rpc/SurfaceHost
 import UpdateRpc from "../../../system-ui-server/src/server/rpc/UpdateRpc.js.transpiled.mjs";
 import ProjectsRpc from "../../../system-ui-server/src/server/rpc/ProjectsRpc.js.transpiled.mjs";
 import FileIndexRpc from "../../../system-ui-server/src/server/rpc/FileIndexRpc.js.transpiled.mjs";
+import ThumbnailRpc from "../../../system-ui-server/src/server/rpc/ThumbnailRpc.js.transpiled.mjs";
 import AutomationRpc from "../../../system-ui-server/src/server/rpc/AutomationRpc.js.transpiled.mjs";
 import CreatorRpc from "../../../system-ui-server/src/server/rpc/CreatorRpc.js.transpiled.mjs";
 import ExperienceRuntimeRpc from "../../../system-ui-server/src/server/rpc/ExperienceRuntimeRpc.js.transpiled.mjs";
@@ -121,6 +123,8 @@ const EAGER_SERVICES = new Set([
   "ThemeService",
   "OSDesktopInitService",
   "SystemMetricsService",
+  // Opens a USB stick when it is plugged in, also with no window open.
+  "RemovableMediaService",
   "NetworkService",
   "PlatformCapabilityService",
   // Feeds the availability resolver the live operational state and raises
@@ -219,6 +223,7 @@ export async function registerAllServices(registry) {
   registry.registerRpc(SecurityRpc);
   registry.registerRpc(FirewallRpc);
   registry.registerRpc(DiskRpc);
+  registry.registerRpc(RemovableMediaRpc);
   registry.registerRpc(KeyringRpc);
   registry.registerRpc(RecoveryKeyRpc);
   registry.registerRpc(DiskProtectionRpc);
@@ -240,6 +245,7 @@ export async function registerAllServices(registry) {
   registry.registerRpc(AudioEngineRpc);
   registry.registerRpc(ProjectsRpc);
   registry.registerRpc(FileIndexRpc);
+  registry.registerRpc(ThumbnailRpc);
   registry.registerRpc(AutomationRpc);
   registry.registerRpc(ExperienceRuntimeRpc);
   registry.registerRpc(AssetEngineRpc);

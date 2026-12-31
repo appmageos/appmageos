@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach } from "bun:test";
 import DesktopAppRegistryService from "../src/server/services/DesktopAppRegistryService.js";
 import { AppsSearchProvider } from "../src/server/search/providers/AppsSearchProvider.js";
+import { screenLock } from "./helpers/screen-lock.js";
 
 function createMockAppServer() {
   const events = new Map();
@@ -169,6 +170,7 @@ describe("Launcher & App Registry Baseline Regressions", () => {
   test("a voice launch of the Assistant opens its voice overlay, not a window", async () => {
     const launched = [], overlay = [], asked = [];
     mock.services.set("DesktopWindowService", {
+      ...screenLock(),
       transientTarget: (role) => (role === "system_overlay" ? { emit: (evt, data) => overlay.push([evt, data]) } : null),
       windowModes: () => ({ forLaunch: async (id, opts) => { asked.push([id, opts]); return { mode: "normal" }; } }),
       prepareLaunchPlacement: async () => null,
@@ -192,6 +194,7 @@ describe("Launcher & App Registry Baseline Regressions", () => {
   test("the launcher's Assistant result has a voice action that opens the voice overlay", async () => {
     const launched = [], overlay = [];
     mock.services.set("DesktopWindowService", {
+      ...screenLock(),
       transientTarget: (role) => (role === "system_overlay" ? { emit: (evt, data) => overlay.push([evt, data]) } : null),
       prepareLaunchPlacement: async () => null,
     });
@@ -209,7 +212,7 @@ describe("Launcher & App Registry Baseline Regressions", () => {
 
   test("with no desktop overlay running, a voice launch says so instead of opening a window", async () => {
     const launched = [];
-    mock.services.set("DesktopWindowService", { transientTarget: () => null, awaitTransientTarget: async () => null, prepareLaunchPlacement: async () => null });
+    mock.services.set("DesktopWindowService", { ...screenLock(), transientTarget: () => null, awaitTransientTarget: async () => null, prepareLaunchPlacement: async () => null });
     mock.mockServer.io = { emit: (evt, data) => { if (evt === "desktop-launch-app") launched.push(data); } };
     await expect(appRegistry.launchApp("org.appmage.Agent", { intent: { type: "voice", source: "avatar" } })).rejects.toMatchObject({ code: "VOICE_SURFACE_UNAVAILABLE" });
     expect(launched).toEqual([]);

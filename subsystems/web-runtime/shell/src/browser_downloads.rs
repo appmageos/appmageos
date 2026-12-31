@@ -54,6 +54,8 @@ thread_local! {
     static WINDOWS: RefCell<Vec<(Option<String>, glib::WeakRef<webkit6::WebView>)>> = const { RefCell::new(Vec::new()) };
     /// The OS's one connectivity signal, sent by the page (`set_offline`).
     static OFFLINE: Cell<bool> = const { Cell::new(false) };
+    /// Downloads whose place the person chooses first (Save Link As…), until `follow` takes them over.
+    static ASK_WHERE: RefCell<Vec<glib::WeakRef<webkit6::Download>>> = const { RefCell::new(Vec::new()) };
     /// Folders already cleared of unfinished files from an earlier run.
     static SWEPT: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
 }
@@ -120,6 +122,27 @@ fn chosen_dir(dir: Option<&str>) -> Option<PathBuf> {
 pub fn start(id: &str, dir: Option<&str>) {
     if let Some(job) = job(id).filter(|_| release_hold(id)) {
         job.save_to(chosen_dir(dir));
+    }
+}
+
+/// The person chooses where this download goes. Called before WebKit announces the download.
+pub fn ask_where(download: &webkit6::Download) {
+    ASK_WHERE.with(|all| all.borrow_mut().push(download.downgrade()));
+}
+
+fn asks_where(download: &webkit6::Download) -> bool {
+    ASK_WHERE.with(|all| {
+        let mut all = all.borrow_mut();
+        let known = all.iter().any(|one| one.upgrade().as_ref() == Some(download));
+        all.retain(|one| one.upgrade().is_some_and(|one| one != *download));
+        known
+    })
+}
+
+/// Saves a held download as the file the person chose; the file dialog asked before replacing one.
+pub fn start_as(id: &str, path: PathBuf) {
+    if let Some(job) = job(id).filter(|_| release_hold(id)) {
+        job.save_as(path);
     }
 }
 
@@ -201,6 +224,13 @@ fn file_name(download: &webkit6::Download, suggested: &str) -> String {
     address_name(suggested, &response.uri().unwrap_or_default(), &response.mime_type().unwrap_or_default(), named).unwrap_or_else(|| suggested.to_string())
 }
 
+const LONGEST_NAME: usize = 230;
+
+/// At most `bytes` of `text`, ending at a whole character.
+fn cut(text: &str, bytes: usize) -> &str {
+    text[..text.floor_char_boundary(bytes)].trim_end()
+}
+
 /// The file a download is saved to (B-DL-1..3): the suggested name with any folder part removed,
 /// inside `dir`, never an existing or reserved file (` (1)`, ` (2)`, … before the extension).
 /// Defence in depth: WebKit already strips folders from Content-Disposition names, but `Path::join`
@@ -214,7 +244,15 @@ pub fn destination(dir: &Path, suggested: &str, is_taken: impl Fn(&Path) -> bool
         Some(dot) if dot > 0 => (&name[..dot], Some(&name[dot + 1..])),
         _ => (name, None),
     };
-    let mut candidate = dir.join(name);
+    // The disk takes 255 bytes, and " (1)" and ".wkdownload" come on top.
+    let (ext, stem) = match ext.filter(|ext| ext.len() <= 20) {
+        Some(ext) => (Some(ext), cut(stem, LONGEST_NAME - ext.len() - 1)),
+        None => (None, cut(name, LONGEST_NAME)),
+    };
+    let mut candidate = dir.join(match ext {
+        Some(ext) => format!("{stem}.{ext}"),
+        None => stem.to_string(),
+    });
     let mut n = 1;
     while is_taken(&candidate) {
         candidate = dir.join(match ext {
@@ -314,6 +352,11 @@ struct Job {
     report: Report,
     suggested: RefCell<String>,
     reservation: Reservation,
+    /// The person chooses the place: the download waits for the answer as long as it takes.
+    ask: bool,
+    /// The chosen file, when it exists: the download gets a free name beside it and replaces it only
+    /// when it is whole.
+    replaces: RefCell<Option<PathBuf>>,
     /// The unfinished file's second name, when the rest can be fetched after a break.
     part: RefCell<Option<Part>>,
     transfer: RefCell<Transfer>,
@@ -391,9 +434,12 @@ impl Job {
         let asked = self.report(json!({
             "filename": name, "path": path.to_string_lossy(), "state": "checking",
             "totalBytes": total,
-            "receivedBytes": 0
+            "receivedBytes": 0,
+            "ask": self.ask
         }));
-        if asked {
+        if asked && self.ask {
+            // The file dialog is open.
+        } else if asked {
             let id = self.id.clone();
             glib::timeout_add_local_once(DECISION_DEADLINE, move || start(&id, None));
         } else {
@@ -413,6 +459,48 @@ impl Job {
                 job.report(json!({ "path": path.to_string_lossy() }));
                 job.place(&path);
             }
+        });
+    }
+
+    fn save_as(self: &Rc<Self>, chosen: PathBuf) {
+        let (Some(dir), Some(name)) = (chosen.parent().map(Path::to_path_buf), chosen.file_name().map(|name| name.to_string_lossy().into_owned())) else {
+            return self.save_to(None);
+        };
+        // Another download is writing this very file: the new one gets a free name beside it.
+        let taken = self.reservation.path().as_ref() != Some(&chosen) && RESERVED.with(|all| all.borrow().contains(&chosen));
+        self.suggested.replace(name.clone());
+        let busy = self.busy();
+        glib::spawn_future_local(async move {
+            let job = &busy.0;
+            prepare(&dir, job.owner);
+            if let Some(path) = job.reservation.claim(&dir, &name).await {
+                let shown = if path == chosen || taken { &path } else { &chosen };
+                job.report(json!({ "path": shown.to_string_lossy(), "filename": shown.file_name().map(|name| name.to_string_lossy()) }));
+                job.replaces.replace((*shown != path).then_some(chosen));
+                job.place(&path);
+            }
+        });
+    }
+
+    /// The whole file is there under `path`. It takes the place of the file it was meant to replace.
+    fn complete(self: &Rc<Self>, received: u64, path: Option<PathBuf>) {
+        let whole = move |path: Option<&Path>| {
+            let mut patch = json!({ "state": "completed", "progress": 1.0, "receivedBytes": received });
+            if let Some(path) = path {
+                patch["path"] = json!(path.to_string_lossy());
+                patch["filename"] = json!(path.file_name().map(|name| name.to_string_lossy()));
+            }
+            patch
+        };
+        let Some((from, to)) = path.clone().zip(self.replaces.take()) else { return self.end(whole(path.as_deref())) };
+        let busy = self.busy();
+        glib::spawn_future_local(async move {
+            let (old, new) = (from.clone(), to.clone());
+            let moved = DISK.with(|disk| disk.queue(true, move || std::fs::rename(old, new))).await;
+            if let Err(error) = &moved {
+                eprintln!("[{}] The download stays beside the file it was to replace: {error}", busy.0.owner);
+            }
+            busy.0.end(whole(Some(if moved.is_ok() { &to } else { &from })));
         });
     }
 
@@ -475,7 +563,7 @@ impl Job {
     fn webkit_finished(self: &Rc<Self>, received: u64) {
         let transfer = self.transfer.replace(Transfer::None);
         match transfer {
-            Transfer::WebKit => self.end(json!({ "state": "completed", "progress": 1.0, "receivedBytes": received })),
+            Transfer::WebKit => self.complete(received, self.reservation.path()),
             Transfer::Stopping => self.fetch_rest(),
             other => drop(self.transfer.replace(other)),
         }
@@ -599,7 +687,7 @@ impl Job {
             eprintln!("[{}] The finished download could not be named: {error}", self.owner);
             return self.fail("destination");
         }
-        self.end(json!({ "state": "completed", "progress": 1.0, "receivedBytes": total, "path": path.to_string_lossy() }));
+        self.complete(total, Some(path));
     }
 }
 
@@ -677,6 +765,7 @@ fn follow(download: &webkit6::Download, session: &webkit6::NetworkSession, dir: 
     let uri = download.request().and_then(|request| request.uri()).map(|uri| uri.to_string());
     let job = Rc::new(Job {
         id: id.clone(), owner, dir, download: download.downgrade(), session: session.downgrade(), _app_session: app.is_some().then(|| session.clone()), report, suggested: RefCell::default(),
+        ask: asks_where(download), replaces: RefCell::default(),
         reservation: Reservation::default(), part: RefCell::default(), transfer: RefCell::new(Transfer::WebKit),
         silence: RefCell::default(), last_progress: Cell::default(), busy: Cell::default(), cause: Cell::new("interrupted"),
     });
@@ -803,6 +892,22 @@ mod tests {
         assert_eq!(name("other.img", "big.iso", "application/x-raw-disk-image"), None, "another name is a chosen name");
         assert_eq!(name("data.csv", "data.txt", "text/plain"), None, "WebKit changes nothing here, so the link chose it");
         assert_eq!(address_name("big.img", "https://example.org/big.iso", "application/x-raw-disk-image", true), None, "the server's own name wins");
+    }
+
+    #[test]
+    fn a_long_name_fits_the_disk_and_keeps_its_extension() {
+        for letter in ["த", "हि", "日", "👩‍👩‍👧", "a"] {
+            let name = format!("{}.tar.gz", letter.repeat(90));
+            for taken in [0, 3] {
+                let seen = Cell::new(0);
+                let path = destination(Path::new("/d"), &name, |_| seen.replace(seen.get() + 1) < taken);
+                assert!(partial(&path).file_name().unwrap().len() <= 255, "{letter}");
+                assert!(path.to_str().unwrap().ends_with(".gz"));
+            }
+        }
+        let long = destination(Path::new("/d"), &"x".repeat(400), |_| false);
+        assert_eq!(long.file_name().unwrap().len(), LONGEST_NAME);
+        assert_eq!(destination(Path::new("/d"), "a.b c d e f g h i j k l m n", |_| false), Path::new("/d/a.b c d e f g h i j k l m n"));
     }
 
     #[test]

@@ -23,7 +23,7 @@ bool surface_view_controller_t::attach_view_to_slot(std::shared_ptr<surface_slot
         return false;
     }
 
-    slot->bound_view = view;
+    slot->set_bound_view(view);
 
     // Detach from current parent in workspace scene
     if (view->get_root_node()->parent())
@@ -44,7 +44,8 @@ bool surface_view_controller_t::attach_view_to_slot(std::shared_ptr<surface_slot
     }
 
     // Set enabled state based on slot visibility
-    view->get_root_node()->set_enabled(slot->visible);
+    view->get_root_node()->set_enabled(true);
+    set_visibility(slot, slot->visible);
     slot->state = slot->visible ? slot_state_t::ATTACHED : slot_state_t::HIDDEN;
 
     wf::scene::update(slot->container_node,
@@ -62,21 +63,21 @@ bool surface_view_controller_t::attach_view_to_slot(std::shared_ptr<surface_slot
     // configures from normal toplevel transactions.
     slot->on_mapped = [slot] (wf::view_mapped_signal *ev)
     {
-        if (ev && ev->view == slot->bound_view)
+        if (ev && ev->view == slot->bound_view())
         {
-            if (auto toplevel = wf::toplevel_cast(slot->bound_view))
+            if (auto toplevel = wf::toplevel_cast(slot->bound_view()))
             {
                 toplevel->set_geometry({0, 0, slot->local_geometry.width, slot->local_geometry.height});
             }
-            if (slot->bound_view->get_root_node()->parent() != slot->clip_node.get())
+            if (slot->bound_view()->get_root_node()->parent() != slot->clip_node.get())
             {
-                if (slot->bound_view->get_root_node()->parent())
+                if (slot->bound_view()->get_root_node()->parent())
                 {
-                    wf::scene::remove_child(slot->bound_view->get_root_node());
+                    wf::scene::remove_child(slot->bound_view()->get_root_node());
                 }
-                wf::scene::add_front(slot->clip_node, slot->bound_view->get_root_node());
+                wf::scene::add_front(slot->clip_node, slot->bound_view()->get_root_node());
             }
-            slot->bound_view->get_root_node()->set_enabled(slot->visible);
+            slot->bound_view()->get_root_node()->set_enabled(true);
             wf::scene::update(slot->container_node,
                 wf::scene::update_flag::CHILDREN_LIST | wf::scene::update_flag::ENABLED | wf::scene::update_flag::GEOMETRY);
             if (slot->visible)
@@ -90,7 +91,7 @@ bool surface_view_controller_t::attach_view_to_slot(std::shared_ptr<surface_slot
     // Watch for view unmapping (process exit or destruction)
     slot->on_unmapped = [slot] (wf::view_unmapped_signal *ev)
     {
-        if (ev && ev->view == slot->bound_view)
+        if (ev && ev->view == slot->bound_view())
         {
             surface_view_controller_t::instance().detach_view(slot);
             slot->state = slot_state_t::DESTROYED;
@@ -130,9 +131,9 @@ bool surface_view_controller_t::update_geometry(std::shared_ptr<surface_slot_t> 
     }
     damage_parent(new_local_geom);
 
-    if (slot->bound_view)
+    if (slot->bound_view())
     {
-        if (auto toplevel = wf::toplevel_cast(slot->bound_view))
+        if (auto toplevel = wf::toplevel_cast(slot->bound_view()))
         {
             toplevel->resize(new_local_geom.width, new_local_geom.height);
         }
@@ -152,10 +153,12 @@ bool surface_view_controller_t::set_visibility(std::shared_ptr<surface_slot_t> s
     }
 
     slot->visible = visible;
-    if (slot->bound_view)
+    // set_enabled() counts: it is said once per change, and to the place's own node. The view's count is raised by
+    // several others, so taking one from it left the picture on the screen.
+    if (slot->container_enabled != visible)
     {
-        slot->bound_view->get_root_node()->set_enabled(visible);
-        wf::scene::update(slot->container_node, wf::scene::update_flag::ENABLED);
+        slot->container_enabled = visible;
+        wf::scene::set_node_enabled(slot->container_node, visible);
     }
 
     slot->state = visible ? slot_state_t::ATTACHED : slot_state_t::HIDDEN;
@@ -171,16 +174,16 @@ void surface_view_controller_t::detach_view(std::shared_ptr<surface_slot_t> slot
 
     slot->on_host_geometry_changed.disconnect();
 
-    if (slot->bound_view)
+    if (slot->bound_view())
     {
         slot->on_mapped.disconnect();
         slot->on_unmapped.disconnect();
         slot->on_disappeared.disconnect();
-        if (slot->bound_view->get_root_node()->parent() == slot->clip_node.get())
+        if (slot->bound_view()->get_root_node()->parent() == slot->clip_node.get())
         {
-            wf::scene::remove_child(slot->bound_view->get_root_node());
+            wf::scene::remove_child(slot->bound_view()->get_root_node());
         }
-        slot->bound_view = nullptr;
+        slot->set_bound_view(nullptr);
     }
 }
 

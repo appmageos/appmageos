@@ -68,10 +68,10 @@ export function beatsOf(plan, state, { minBeatSeconds = AI_REVIEW_DEFAULTS.minBe
       const at = l.at, end = l.at + l.duration;
       const scene = sceneAt(plan, at + 0.01);
       const over = (plan.layers ?? []).filter(x => x !== l && x.at < end && x.at + x.duration > at).map(x => ({ c: x.clipId, a: r2(x.at), d: r2(x.duration), t: x.template ?? null, p: x.params ?? null, m: x.motion ?? null }));
-      const said = (plan.cues ?? []).filter(c => c.start < end && c.end > at).map(c => c.text).join(" ").slice(0, 160);
+      const said = (plan.cues ?? []).filter(c => !c.typed && c.start < end && c.end > at).map(c => c.text).join(" ").slice(0, 160);
       const note = clips.get(l.clipId)?.note ?? clips.get(l.clipId)?.params?.note ?? "";
       const intent = [titles.get(scene), note, said ? `captions: ${said}` : ""].filter(Boolean).join(" | ").slice(0, 240);
-      const hash = sha({ v: PROMPT_VERSION, l: { ...l, filters: undefined }, over, take: shaOf.get(l.media) ?? null, intent }).slice(0, 24);
+      const hash = sha({ v: PROMPT_VERSION, l: { ...l, filters: undefined, soundFilters: undefined }, over, take: shaOf.get(l.media) ?? null, intent }).slice(0, 24);
       return { id: l.clipId, scene, at, end, intent, hash, times: [at + l.duration * 0.45, at + l.duration * 0.85] };
     });
 }

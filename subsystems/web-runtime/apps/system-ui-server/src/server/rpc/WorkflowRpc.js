@@ -35,8 +35,8 @@ export default class WorkflowRpc extends BaseRpc {
   }
 
   @rpcMethod({ destinations: { workflow: "fetch" }, permission: "system-only",
-    risk: "local-write", check: "WorkflowRpc.show", checkInput: ["id"],
-    description: "Save a workflow once it validates (nothing is saved when it does not). A schedule in it ({every, on, at}) makes it a standing job. A new or changed workflow's changes and schedule run only after the person approves it.",
+    risk: "local-write", loses: { replace: true }, check: "WorkflowRpc.show", checkInput: ["id"],
+    description: "Save a workflow once it validates (nothing is saved when it does not). A schedule in it ({every, on, at}) makes it a standing job. A new or changed workflow's changes and schedule wait for WorkflowRpc.approve.",
     intents: ["create a workflow", "save the workflow", "automate this"],
     schema: z.object({ workflow: Workflow, replace: z.boolean().optional().describe("Replace the workflow with the same id") }).strict(),
   })
@@ -45,13 +45,15 @@ export default class WorkflowRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "system-only",
-    risk: "local-write", sensitive: true, check: "WorkflowRpc.show", checkInput: ["id"],
-    description: "Approve a workflow's commands and scripts exactly as they are now, so it may run them unattended. The person approves; any later change to its steps needs a new approval.",
+    asksPerson: { command: "workflow approve <id>", says: async ({ id, digest }, server, t) => (await server.getService("OsWorkflowService")).approvalQuestion(id, digest, t) }, risk: "local-write", sensitive: true, check: "WorkflowRpc.show", checkInput: ["id"],
+    description: "Approve a workflow's commands and scripts exactly as they are now, and what it reads of the person's mail, chats, calls, clipboard, Terminal, notifications and browsing history, so it may do it unattended. The person approves; any later change to its steps needs a new approval. digest (workflow show) says which version is meant.",
     intents: ["approve the workflow"],
-    schema: z.object({ id: Id }).strict(),
+    schema: z.object({ id: Id, digest: z.string().max(80).optional() }).strict(),
   })
-  async approve({ id }) {
-    return (await this.service()).approve(id, { by: this.context?.identity?.userId || null });
+  async approve({ id, digest }, context = {}) {
+    // Only the os tool gets here for the Assistant, after its card (`asksPerson`): it must name the version the person saw.
+    const byAssistant = Boolean(currentThread() || currentActor());
+    return (await this.service()).approve(id, { by: this.context?.identity?.userId || null, digest: digest || null, byAssistant });
   }
 
   @rpcMethod({ permission: "system-only", risk: "read", everyday: true, description: "List saved workflows: id, name, number of steps, whether approved, and each schedule with its next run.", intents: ["my workflows", "list workflows", "my scheduled jobs"], schema: z.object({}).strict().optional() })

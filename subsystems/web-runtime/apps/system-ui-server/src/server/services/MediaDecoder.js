@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { childEnvironment, childInput } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 /** Private AudioEngine worker transport. No shell, bounded frames and deadlines. */
 export class MediaDecoder {
@@ -15,7 +15,7 @@ export class MediaDecoder {
     };
     this.child.on("error", fail);
     this.child.on("exit", () => fail(new Error("Media decoder exited")));
-    this.child.stdin.on("error", fail);
+    childInput(this.child, fail);
     this.child.stderr.on("data", chunk => log.debug("Media decoder diagnostic", { message: chunk.toString().slice(0, 2048) }));
     this.child.stdout.on("data", chunk => {
       this.buffer += chunk.toString();
@@ -56,7 +56,7 @@ export class MediaDecoder {
     const request = this.pending.values().next().value;
     if (!request || request.sent || this.closed) return;
     request.sent = true;
-    this.child.stdin.write(request.frame);
+    childInput(this.child).write(request.frame);
   }
 
   close(error = new Error("Media decoder replaced")) {

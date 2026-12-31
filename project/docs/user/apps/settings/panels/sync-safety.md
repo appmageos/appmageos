@@ -4,7 +4,7 @@ description: How Sync across your computers locks your data with your own key, w
 guide: user
 category: settings
 version: 0.3.0
-last_updated: 2026-12-13
+last_updated: 2026-12-26
 maturity: preview
 ---
 
@@ -28,7 +28,7 @@ them. For setting it up, see [AppMage Account](appmage-account.md).
   "settings-keyboard") and the names of your devices. It can't see what's
   inside: not your bookmarks, your settings, your Wi-Fi passwords or your
   account passwords.
-- MageLink on the web shows you the outline (which devices sync, how much
+- AppMage Link on the web shows you the outline (which devices sync, how much
   space it uses, when it last synced), never the contents. Only a device you
   approved can read your data.
 
@@ -37,7 +37,7 @@ them. For setting it up, see [AppMage Account](appmage-account.md).
 When you turn sync on on a new computer, Settings offers two ways:
 
 1. **Approve on another device.** On a computer that already syncs, or the
-   MageLink app on your phone once it's approved, allow the new computer when
+   AppMage Link app on your phone once it's approved, allow the new computer when
    both show the **same six-digit code**. Compare the code before you allow:
    it is what proves the request really came from your new computer.
 2. **Use your recovery code.** Type the recovery code on the new computer. No
@@ -78,6 +78,8 @@ their own page, and the sign-in they give a computer (its token) never leaves
 that computer. On a new computer they show **Tap to finish signing in**, and
 you approve once there. This way each computer has its own sign-in, which you
 can revoke on its own, and a copy of your synced data can't sign anyone in.
+A Microsoft account of work or school may need the approval of the organization's
+administrator first.
 
 ## What syncs and what doesn't
 
@@ -100,6 +102,33 @@ later.
 **Files don't go through sync.** Your files follow you through the cloud
 storage you link in Online Accounts (storage accounts and Cloud Drives), not
 through this sync.
+
+## When you sign in with another account
+
+Sync turns itself off, so that your things don't go into that account without
+your asking. A notification and the sync page say so. Turn sync on if you want
+them there: you choose what syncs, as at the first time. It also stays off when
+you go back to your earlier account, until you turn it on.
+
+## What gets deleted
+
+Sync deletes something on your other computers only when you delete it: when
+you delete a bookmark, uninstall an app, forget a network or remove an account.
+If a computer loses its list, for example because its disk is full or a file is
+damaged, nothing is deleted. Your data comes back to it from your account.
+
+- An app you uninstall leaves your list. It stays on your other computers.
+- What you delete while a computer is offline is deleted on the others when it
+  is back, unless you added it again or changed it there later.
+- If your settings file is damaged, a copy of it is kept.
+
+**Update all your computers to 0.4.** A computer that still runs 0.3 can send
+a lost list as if you had deleted everything. Your 0.4 computers notice when
+more than 10 things, or all of them, disappear at once. They bring them back
+and tell you which computer had lost them.
+They can't notice when only a few are lost, or when that computer sends default
+settings. If you delete more than 10 bookmarks at once, do it on a computer
+with 0.4, or they come back.
 
 ## How much space it uses
 

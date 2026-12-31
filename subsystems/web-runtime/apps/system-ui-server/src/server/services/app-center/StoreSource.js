@@ -1,4 +1,6 @@
 import { AppProvider } from "./AppProvider.js";
+import { READY, waits } from "./AutomaticUpdates.js";
+import { unitName } from "../../app-runtime/AppSandbox.js";
 import { describePermissions } from "../../permissions/AppPermissions.js";
 // The AppMageOS store as an App Center source (provider "store"). Records follow App
 // Center's catalog contract; installs, updates and removals run as App Center tasks and delegate
@@ -63,14 +65,13 @@ export class StoreSource extends AppProvider {
     }));
   }
 
+  /** The journal knows no text, rating, permissions or newer version: in the details those stay the store's. */
+  installedFacts({ version, installed, launchable }) { return { version, installed, launchable }; }
+
   async updates() {
-    try {
-      const { apps } = await (await this.store()).search({ limit: Infinity, refresh: true });
-      return apps.filter((app) => app.updateAvailable).map(storeRecord);
-    } catch (error) {
-      this.center.log.warn(`Unable to list AppMageOS Store updates: ${error.message}`);
-      return [];
-    }
+    const { apps, savedCopy } = await (await this.store()).search({ limit: Infinity, refresh: true });
+    if (savedCopy) this.center.noteCatalogFallback?.({ savedCopy });
+    return apps.filter((app) => app.updateAvailable).map(storeRecord);
   }
 
   async details(appId) {
@@ -79,8 +80,16 @@ export class StoreSource extends AppProvider {
       asksFor: describePermissions(app.latest?.permissions), rating, reviews, versions: app.versions || [] };
   }
 
+  /** The store refuses another key and added permissions itself (KEY_CHANGED, PERMISSIONS_ADDED). */
+  async automatic(app) {
+    if (await this.windowOpen(app)) return waits("in-use");
+    if (app.kind !== "app") return READY;
+    const { stdout } = await this.center.run("systemctl", ["--user", "show", `${unitName(app.id)}.service`, "--property=ActiveState", "--value"], { timeout: 10_000 });
+    return ["active", "activating", "reloading"].includes(stdout.trim()) ? waits("in-use") : READY;
+  }
+
   /** Run a store operation as an App Center task; PERMISSIONS_ADDED fails the task naming what was added. */
-  async run(operation, appId, { acceptPermissions = false, waitForResult = false } = {}) {
+  async run(operation, appId, { acceptPermissions = [], waitForResult = false, automatic = false } = {}) {
     return this.task(operation, appId, async (task, runner) => {
       const report = this.transferReporter(task, runner, appId, operation);
       report(operation === "uninstall" ? "remove" : "setup");
@@ -92,6 +101,6 @@ export class StoreSource extends AppProvider {
       else throw new Error("Unsupported Store operation.");
       task.result = { version: result?.version || result?.to || null };
       return result;
-    }, { waitForResult });
+    }, { waitForResult, automatic });
   }
 }

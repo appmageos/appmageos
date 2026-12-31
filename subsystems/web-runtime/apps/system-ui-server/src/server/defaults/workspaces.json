@@ -3,6 +3,7 @@
   "columns": 2,
   "rows": 1,
   "wrap": true,
+  "monitors": "together",
   "localizeDesktop": true,
   "localizePanels": true,
   "names": ["Workspace 1", "Workspace 2"]

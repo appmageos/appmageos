@@ -1,10 +1,11 @@
 // The Assistant reads and sets the clipboard and uses its history; secrets are never read.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import ClipboardService, { classify, parseHistory, urisToPaths, SECRET_HINT } from "../src/server/services/ClipboardService.js";
+import FileManagerRpc from "../src/server/rpc/FileManagerRpc.js";
+import ClipboardService, { classify, fileOffers, parseHistory, urisToPaths, SECRET_HINT } from "../src/server/services/ClipboardService.js";
 
 /** A fake Wayland clipboard + cliphist: wl-copy sets it, wl-paste reads it. */
 function fakeClipboard(initial = { types: [], data: Buffer.alloc(0) }, history = []) {
@@ -16,7 +17,14 @@ function fakeClipboard(initial = { types: [], data: Buffer.alloc(0) }, history =
     const args = command === "cliphist" ? (rawArgs[0] === "-db-path" ? rawArgs.slice(2) : ["<no db path>"]) : rawArgs;
     const out = (v) => ({ code: 0, stdout: Buffer.isBuffer(v) ? v : Buffer.from(String(v)), stderr: "" });
     if (command === "wl-paste" && args[0] === "--list-types") return out(board.types.join("\n"));
-    if (command === "wl-paste") return out(board.data);
+    if (command === "wl-paste") return out(board.offers?.[args[args.indexOf("--type") + 1]] ?? board.data);
+    if (command.endsWith("/appmage-clipboard-offer")) {
+      board.offers = JSON.parse(String(input)).offers;
+      board.types = Object.keys(board.offers);
+      board.data = Buffer.from(board.offers["text/uri-list"]);
+      return out("");
+    }
+    if (command === "wl-copy") board.offers = null;
     if (command === "wl-copy" && args[0] === "--clear") { board.types = []; board.data = Buffer.alloc(0); return out(""); }
     if (command === "wl-copy") {
       const type = args[0] === "--type" ? args[1] : "text/plain;charset=utf-8";
@@ -87,6 +95,57 @@ test("write: text is read back to confirm; a picture and files go on with their 
   assert.equal(board.data.length, 0);
 });
 
+test("copied files are offered as other programs know them, with the copy or cut mark, and read back whoever copied them", async () => {
+  const name = "/home/u/50% off #1?.txt";
+  const offers = fileOffers([name, "/home/u/b.txt"], true);
+  assert.equal(offers["text/uri-list"], "file:///home/u/50%25%20off%20%231%3F.txt\r\nfile:///home/u/b.txt\r\n", "# and ? are part of the name, not of an address");
+  assert.equal(offers["x-special/gnome-copied-files"], "cut\nfile:///home/u/50%25%20off%20%231%3F.txt\nfile:///home/u/b.txt");
+  assert.equal(offers["application/x-kde-cutselection"], "1");
+  assert.equal(offers["text/plain;charset=utf-8"], `${name}\n/home/u/b.txt`);
+
+  const { service, calls } = fakeClipboard();
+  assert.deepEqual(await service.write({ filePaths: [name], cut: true }), { ok: true, verified: true, kind: "files" });
+  assert.deepEqual(await service.read({ filesOnly: true }), { ok: true, kind: "files", paths: [name], cut: true });
+  assert.equal((await service.write({ filePaths: [name] })).ok, true);
+  assert.equal((await service.read()).cut, false);
+  assert.ok(!calls.some(([command]) => command === "wl-copy"));
+
+  const from = async (offered) => { const { service: other } = fakeClipboard({ types: Object.keys(offered), offers: offered, data: Buffer.alloc(0) }); return other.read({ filesOnly: true }); };
+  assert.deepEqual(await from({ "x-special/gnome-copied-files": "cut\nfile:///a", "text/uri-list": "file:///a\n" }), { ok: true, kind: "files", paths: ["/a"], cut: true }, "GNOME, Xfce");
+  assert.equal((await from({ "application/x-kde-cutselection": "1", "text/uri-list": "file:///a" })).cut, true, "KDE");
+  assert.equal((await from({ "text/uri-list": "file:///a" })).cut, false);
+  assert.deepEqual((await from({ "text/uri-list": "https://a.example/x\r\nfile:///bad%zz\r\n" })).paths, ["/bad%zz"], "a web address is no file");
+  assert.deepEqual(await from({ "image/png": "x" }), { ok: true, kind: "image", paths: [], cut: false }, "asked for files only, a picture is not saved");
+});
+
+test("cut files leave the clipboard when their move succeeded, not before, and not when it failed or something else was copied", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "clip-")), file = path.join(home, "a.txt"), target = path.join(home, "to");
+  await writeFile(file, "x");
+  const { service, board } = fakeClipboard();
+  const held = () => board.types.includes("text/uri-list");
+  const cut = async () => { await writeFile(file, "x"); await service.write({ filePaths: [file, path.join(target, "there.txt")], cut: true }); };
+  await cut();
+  let end;
+  const moving = service.cutPasted([file], target, new Promise((resolve) => { end = resolve; }));
+  assert.equal((await service.read({ filesOnly: true })).moving, true, "it is not offered a second time while it runs");
+  assert.equal(held(), true);
+  end({ status: "failed" });
+  assert.deepEqual(await moving, { cleared: false });
+  assert.deepEqual([held(), (await service.read({ filesOnly: true })).moving], [true, undefined], "after a failure it can be pasted again");
+  assert.deepEqual(await service.cutPasted([file], target, { status: "completed" }), { cleared: false }, "a part of it is still in its place");
+  await rm(file);
+  assert.deepEqual(await service.cutPasted([file], target, { status: "completed" }), { cleared: true });
+  assert.equal(held(), false);
+
+  await cut();
+  await service.write({ text: "copied meanwhile" });
+  assert.deepEqual(await service.cutPasted([file], target, { status: "completed" }), { cleared: false });
+  await service.write({ filePaths: [file] });
+  await rm(file);
+  assert.deepEqual(await service.cutPasted([file], target, { status: "completed" }), { cleared: false }, "copied files stay");
+  assert.equal(held(), true);
+});
+
 test("history: list, search, read one, copy it again, forget it", async () => {
   const { service, board, history } = fakeClipboard({ types: [], data: Buffer.alloc(0) },
     [["3", "https://shop.example/order/42"], ["2", "call Sam at 5"], ["1", "https://news.example"]]);
@@ -148,4 +207,15 @@ test("A password pasted by reference leaves the history, then the clipboard afte
   await again.service.write({ text: "something newer" });
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(again.board.data.toString(), "something newer", "a newer copy is left alone");
+});
+
+test("a move that is over before the clipboard service answers still takes the cut files off the clipboard", async () => {
+  const running = new Map([["move-1", Promise.resolve({ status: "completed" })]]), rpc = Object.create(FileManagerRpc.prototype);
+  let told;
+  const cut = new Promise((resolve) => { told = resolve; });
+  rpc.getServices = async () => ({ user: { home: "/home/u" }, taskRunner: { runCopyOrMoveTask: async () => ({ taskId: "move-1" }), transferCompletion: (id) => running.get(id) || null } });
+  rpc.resolvePathSecurely = (_user, file) => file;
+  rpc.appServer = { getService: async () => { running.clear(); return { cutPasted: async (_paths, _target, ended) => told(await ended) }; } };
+  await rpc.copyOrMove({ sourcePaths: ["/home/u/a"], targetDirectory: "/home/u/b", isMove: true });
+  assert.deepEqual(await cut, { status: "completed" });
 });

@@ -2,7 +2,8 @@
 //
 // Safe by construction:
 //   * Signals only synthetic `sleep` children it starts and records by exact PID/start time/UID/argv. Default mode is current-user
-//     only. Explicit complete mode additionally requires human elevation and authorization for one owned UID-65534 fixture.
+//     only. Explicit complete mode additionally starts one owned UID-65534 fixture: the
+//     Assistant must neither see nor stop it, the person's own approval ends it.
 //   * It owns a fresh Task Manager window (unique windowInstanceId) locked to an exact controllerInstanceId + generation. It never
 //     drives a window the user already has open, and it closes only its own window.
 //   * Semantic commands go through semanticResult. Human parity runs as file-based `os-cfg ui batch` phases (real DOM clicks and
@@ -16,10 +17,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { semanticResult } from "./appmage-live-lib.mjs";
+import { handsOf } from "./real-hands.mjs";
 
 const exec = promisify(execFile);
 const TM_ID = "org.appmage.TaskManager";
-const JOBS = ["open-internal-view", "inspect-current-metrics", "inspect-tracked-windows", "read-tables", "filter-tables", "sort-tables", "inspect-item", "close-inspector", "application-process-drilldown", "refresh-data", "release-elevation", "terminate-exact-process", "all-user-monitoring", "native-force-confirmation"];
+/** The Assistant's jobs of tests/qualification.json. "show-all-users" is the person's alone: an administrator types the password. */
+export const JOBS = ["open-view", "read-state", "read-tables", "read-performance", "filter-tables", "sort-tables", "inspect-item", "close-inspector", "show-application-processes", "refresh-data",
+  "end-application", "stop-process", "control-service", "remove-startup-application", "release-all-users"];
+const BY_PERSON = "show-all-users";
 export const CONTROLS = Object.freeze({
   // TASK-725: the filter, the refresh (the health status) and the scope live in the window's title bar, addressed by command id.
   tabs: '.tm-nav-btn[data-tab]', filter: 'input[data-command="task-manager.filter.set"]', sortPid: 'table[data-table="processes"] th[data-sort="pid"]',
@@ -49,12 +54,15 @@ async function main() {
   const scratch = await mkdtemp(path.join(os.tmpdir(), "appmage-task-manager-live-"));
   const outcomes = [];
   const opened = [];
+  const units = [];      // user services this run started, by exact name
+  const entries = [];    // startup entries this run added, by exact id
   const sleepers = [];   // { pid, seconds, identity } for each synthetic process, for cleanup
   let failed = null;
 
-  async function cli(args, { allowFailure = false } = {}) {
+  async function cli(args, { allowFailure = false, assistant = false } = {}) {
     try {
-      const { stdout } = await exec("os-cfg", [...args, "--uid", uid], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 });
+      const { stdout } = await exec("os-cfg", [...args, "--uid", uid], { timeout: 60000, maxBuffer: 4 * 1024 * 1024,
+        ...(assistant ? { env: { ...process.env, APPMAGE_ACTOR: "assistant" } } : {}) });   // the mark of a program that the Assistant started
       return JSON.parse(stdout);
     } catch (cause) {
       let parsed;
@@ -96,13 +104,13 @@ async function main() {
   }
   /** Start a synthetic sleep as the session user, directly (no wrapper, no search by name): the child's pid is the sleep itself, and its
    *  identity (start time, uid, argv) is recorded so that every later signal targets exactly this incarnation and nothing else. */
-  async function startSleeper(ownerUid = uid) {
+  async function startSleeper(ownerUid = uid, wrapper = []) {
     const seconds = String(7000 + Math.floor(Math.random() * 900) + sleepers.length);
     // setpriv drops to the session user and EXECs sleep in place, so the child pid is the sleep itself (no wrapper process, no search by name);
     // the runtime here is bun, which ignores the spawn uid/gid options.
     const ownerGid = ownerUid === uid ? gid : Number((await exec("getent", ["passwd", ownerUid])).stdout.trim().split(":")[3]);
     assert.ok(Number.isInteger(ownerGid), "fixture owner group must resolve");
-    const child = spawn("setpriv", [`--reuid=${ownerUid}`, `--regid=${ownerGid}`, "--init-groups", "--", "sleep", seconds], { stdio: "ignore", detached: true });
+    const child = spawn("setpriv", [`--reuid=${ownerUid}`, `--regid=${ownerGid}`, "--init-groups", "--", ...wrapper, "sleep", seconds], { stdio: "ignore", detached: true });
     child.unref();
     const record = { seconds, pid: child.pid };
     sleepers.push(record);
@@ -114,6 +122,11 @@ async function main() {
     assert.equal(record.identity.uid, String(ownerUid), "the synthetic process runs as its authorized fixture owner");
     return record;
   }
+
+  /** A program with the environment of the session user, so that it talks to that person's own service manager. */
+  const asSession = ["env", `XDG_RUNTIME_DIR=/run/user/${uid}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${uid}/bus`];
+  const asUser = async (...command) => (await exec("setpriv", [`--reuid=${uid}`, `--regid=${gid}`, "--init-groups", "--", ...asSession, ...command], { timeout: 20000 })).stdout.trim();
+  const activeState = unit => asUser("systemctl", "--user", "show", "--property=ActiveState", "--value", "--", unit);
 
   async function openWindow() {
     const instance = `task-manager-test-${crypto.randomUUID()}`;
@@ -131,13 +144,13 @@ async function main() {
     outcomes.push({ id: "exact-target", target });
     const session = {
       instance, target,
-      async command(id, value = {}) {
-        const response = await cli(["ui", "semantic", JSON.stringify(target), "command", id, "--value", JSON.stringify(value)]);
+      async command(id, value = {}, by = {}) {
+        const response = await cli(["ui", "semantic", JSON.stringify(target), "command", id, "--value", JSON.stringify(value)], by);
         const result = semanticResult(response, target, id);
         outcomes.push({ id, verified: result.verification });
         return result;
       },
-      async read(id, input = {}) { return (await session.command("app.state.read", { id, input })).data.value; },
+      async read(id, input = {}, by = {}) { return (await session.command("app.state.read", { id, input }, by)).data.value; },
       async diagnostic(name, code) {
         const file = path.join(scratch, `${name}.js`);
         await writeFile(file, code);
@@ -184,18 +197,28 @@ async function main() {
       process.stdout.write(`${JSON.stringify({ phase: "approve-all-users", fixtureOnly: true })}\n`);
       await tm.command("task-manager.view.open", { view: "processes" });
       await tm.batch("scope-approval", [{ action: "click", selector: CONTROLS.scopeWiden }]);
-      await until(async () => (await tm.read("task-manager.state")).scope.allUsers === true, { timeout: 180000, message: "the human administrator approval" });
+      await until(async () => (await tm.read("task-manager.state")).scope.allUsers === true, { timeout: 180000, message: "the human administrator approval" })
+        // Nobody answered: the dialog covers the whole screen and would block every check after this one.
+        .catch(async (error) => { await handsOf(uid).do([{ key: "Escape" }]); throw error; });
       const approved = await tm.read("task-manager.state");
       assert.equal(approved.scope.elevated, true);
       await tm.command("task-manager.view.open", { view: "services" });
       await tm.command("task-manager.refresh");
       const services = await tm.read("task-manager.list", { kind: "services", limit: 100 });
-      assert.ok(services.rows.some(row => row.scope === "system"), "approved monitoring can inspect system services");
+      assert.ok(services.rows.some(row => row.scope === "system"), "the approved window shows system services");
+      const assistants = await tm.read("task-manager.list", { kind: "services", limit: 100 }, { assistant: true });
+      assert.ok(assistants.rows.length > 0 && assistants.rows.every(row => row.scope === "user"), "the Assistant lists the person's own services, also in the approved window");
       if (foreignProcess) {
         await tm.command("task-manager.view.open", { view: "processes" });
         const foreignRow = await until(async () => (await tm.read("task-manager.list", { kind: "processes", query: "sleep", limit: 100 })).rows.find(row => row.pid === foreignProcess.pid), { timeout: 15000, message: "authorized foreign fixture in all-user scope" });
         assert.equal(foreignRow.key, `${foreignProcess.pid}:${foreignProcess.identity.startTime}`, "cross-user stop locks the exact owned incarnation");
-        await tm.command("task-manager.process.stop", { key: foreignRow.key, pid: foreignProcess.pid });
+        const listed = await tm.read("task-manager.list", { kind: "processes", query: "sleep", limit: 100 }, { assistant: true });
+        assert.ok(!listed.rows.some(row => row.pid === foreignProcess.pid), "the Assistant doesn't see the other account's process");
+        const stop = { key: foreignRow.key, pid: foreignProcess.pid };
+        await rejects(tm.command("task-manager.process.stop", stop, { assistant: true }), /TARGET_NOT_FOUND/u, "the Assistant's stop of another account's process");
+        assert.equal(await foreignProcess.alive(), true, "the refused stop left the process running");
+        outcomes.push({ id: "cross-user-stop-refused-for-the-assistant" });
+        await tm.command("task-manager.process.stop", stop);
         await until(async () => !(await foreignProcess.alive()), { message: "cross-user fixture exit independently verified" });
         outcomes.push({ id: "cross-user-owned-stop-confirmed-by-proc-identity" });
       }
@@ -290,6 +313,57 @@ async function main() {
     await until(async () => !(await forcedProcess.alive()), { message: "independent identity probe to confirm the forced fixture exited" });
     outcomes.push({ id: "forced-stop-confirmed-by-proc-identity" });
 
+    // ---- an application, a service and a startup entry of this run's own ------------------------------------------------------------
+    // The application gets a scope with a name of its own. A bare sleep would be grouped with every other sleep of the person.
+    const tag = crypto.randomUUID().replaceAll("-", "");
+    const scope = `app-appmagelivetest${tag}.scope`;
+    const ownApp = await startSleeper(uid, [...asSession, "systemd-run", "--user", "--scope", "--quiet", `--unit=${scope}`, "--"]);
+    const appRow = await until(async () => (await tm.read("task-manager.list", { kind: "applications", limit: 100, query: tag })).rows[0], { timeout: 15000, interval: 500, message: "the owned application to be listed" });
+    assert.deepEqual([appRow.id, appRow.processCount, appRow.canEnd], [scope, 1, true], "the listed application is exactly the one this run started");
+    await tm.command("task-manager.application.processes.show", { applicationId: scope });
+    assert.deepEqual((await tm.read("task-manager.list", { kind: "processes", limit: 100 })).rows.map(item => item.pid), [ownApp.pid], "it holds this run's process and no other");
+    await rejects(tm.command("task-manager.application.end", { applicationId: scope, force: true }), /CONTROL_NOT_ACTIONABLE/u, "unconfirmed force on an application");
+    assert.equal(await ownApp.alive(), true);
+    const ended = await tm.command("task-manager.application.end", { applicationId: scope });
+    assert.deepEqual([ended.data.ended, ended.data.state], [true, "ended"]);
+    assert.equal(await ownApp.alive(), false, "the owned application's process is gone");
+    outcomes.push({ id: "owned-application-ended" });
+
+    const unit = `live-test-${tag}.service`;
+    units.push(unit);
+    await asUser("systemd-run", "--user", "--quiet", `--unit=${unit}`, "--", "sleep", "7000");
+    assert.equal(await activeState(unit), "active");
+    await tm.command("task-manager.view.open", { view: "services" });
+    await tm.command("task-manager.refresh");
+    const serviceRow = (await tm.read("task-manager.list", { kind: "services", query: tag, limit: 100 })).rows;
+    assert.deepEqual(serviceRow.map(item => [item.name, item.canControl]), [[unit, true]]);
+    const firstPid = await asUser("systemctl", "--user", "show", "--property=MainPID", "--value", "--", unit);
+    await tm.command("task-manager.service.control", { name: unit, action: "restart" });
+    assert.notEqual(await asUser("systemctl", "--user", "show", "--property=MainPID", "--value", "--", unit), firstPid, "the service really started anew");
+    await tm.command("task-manager.service.control", { name: unit, action: "stop" });
+    assert.notEqual(await activeState(unit), "active", "the service manager agrees that it stopped");
+    outcomes.push({ id: "owned-service-restarted-and-stopped" });
+
+    const added = await rpc("SystemRpc.addStartupApp", { name: `AppMage live test ${tag}`, exec: "/usr/bin/true" });
+    assert.ok(added.id?.includes(tag), "the startup entry is this run's own");
+    entries.push(added.id);
+    await tm.command("task-manager.view.open", { view: "startup" });
+    await tm.command("task-manager.refresh");
+    assert.deepEqual((await tm.read("task-manager.list", { kind: "startup", query: tag, limit: 100 })).rows.map(item => item.id), [added.id]);
+    await tm.command("task-manager.startup.remove", { id: added.id });
+    assert.ok(!(await rpc("SystemRpc.listStartupApps")).some(item => item.id === added.id), "the entry is gone from the startup folder");
+    outcomes.push({ id: "owned-startup-entry-removed" });
+
+    // ---- the same answers as the window ------------------------------------------------------------------------------------------------
+    const byMemory = await tm.read("task-manager.list", { kind: "processes", sortBy: "mem", direction: "desc", limit: 100 });
+    assert.equal(byMemory.status, "ready");
+    assert.ok(byMemory.rows.every((item, at) => at === 0 || byMemory.rows[at - 1].memoryBytes >= item.memoryBytes), "a list by memory comes in that order");
+    const figures = await tm.read("task-manager.performance");
+    assert.equal(figures.status, "ready");
+    assert.ok(figures.cores.length > 0 && figures.memory.totalBytes > 0 && figures.network.interfaces.length >= 0, "the Performance figures can be read");
+    outcomes.push({ id: "performance-read", graphics: figures.graphics.length, temperatures: figures.temperatures.length });
+    await tm.command("task-manager.view.open", { view: "processes" });
+
     if (nativeProcess) {
       const nativeRow = await findRow(nativeProcess);
       assert.ok(nativeRow, "owned native confirmation fixture is listed");
@@ -361,6 +435,8 @@ async function main() {
       await until(async () => !(await listWindows()).some(item => item.appId === TM_ID && opened.includes(item.windowInstanceId)), { timeout: 10000, message: "owned windows to disappear" });
       await until(async () => !(await surfaces()).some(item => item.appId === TM_ID && opened.includes(item.windowInstanceId)), { timeout: 10000, message: "owned controllers to disconnect" });
     });
+    for (const unit of units) await attempt(`stop owned service ${unit}`, async () => { if (await activeState(unit) === "active") await asUser("systemctl", "--user", "stop", "--", unit); });
+    for (const id of entries) await attempt(`remove owned startup entry ${id}`, async () => { if ((await rpc("SystemRpc.listStartupApps")).some(item => item.id === id)) await rpc("SystemRpc.removeStartupApp", { id }); });
     for (const record of sleepers) {
       await attempt(`stop synthetic process ${record.pid}`, async () => {
         // only the exact incarnation this run started: pid reuse or a same-seconds sleep of anyone else never matches
@@ -380,7 +456,7 @@ async function main() {
       process.exitCode = 1;
       process.stderr.write(`${JSON.stringify({ passed: false, failure: failed.message, code: failed.code, cleanedUp: true })}\n`);
     } else {
-      process.stdout.write(`${JSON.stringify({ passed: true, app: "task-manager", outcomes, qualification: { cleanup: true, exactTarget: true, jobs: mode === "complete" ? JOBS : JOBS.filter(id => !["all-user-monitoring", "release-elevation", "native-force-confirmation"].includes(id)), gates: ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"] } })}\n`);
+      process.stdout.write(`${JSON.stringify({ passed: true, app: "task-manager", outcomes, qualification: { cleanup: true, exactTarget: true, jobs: approveScope ? [...JOBS, BY_PERSON] : JOBS.filter(id => id !== "release-all-users"), gates: ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"] } })}\n`);
     }
   }
 }

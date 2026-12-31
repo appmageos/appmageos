@@ -91,7 +91,7 @@ export class OsWindowPreview extends DesktopComponentBase {
       <div class="wp-tile${win.active ? " active" : ""}${win.minimized ? " minimized" : ""}" role="option" tabindex="-1" data-index="${index}" aria-selected="${Boolean(win.active)}">
         <div class="wp-head">
           <img class="wp-icon" alt="" src="/assets/icons?name=${encodeURIComponent(props.icon || props.appId || "application-x-executable")}" data-img-fallback="icon">
-          <span class="wp-title" data-i18n-skip>${this.escape(this.cleanTitle(win.title) || props.appName || this.t("Window"))}</span>
+          <span class="wp-title" ${this.cleanTitle(win.title) ? "data-i18n-skip" : ""}>${this.escape(this.cleanTitle(win.title) || this.t(props.appName || "Window"))}</span>
           <button type="button" class="wp-close" data-close="${index}" aria-label="${this.t("Close window")}"><i class="bi bi-x-lg"></i></button>
         </div>
         <div class="wp-slot" style="inline-size:${slot.width}px;block-size:${slot.height}px">

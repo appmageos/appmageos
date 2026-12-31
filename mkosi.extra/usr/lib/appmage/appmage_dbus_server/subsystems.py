@@ -18,7 +18,7 @@ import urllib.request
 
 import dbus
 
-from appmage_dbus_server import signed_artifacts, system_config
+from appmage_dbus_server import extension_use, signed_artifacts, system_config
 
 ARCHIVE = pathlib.Path("/var/lib/appmage/subsystems/archive")
 ACCEPTED = pathlib.Path("/var/lib/appmage/subsystems/accepted.json")
@@ -42,7 +42,7 @@ def download_resumable(url, path, attempts=DOWNLOAD_ATTEMPTS):
     answer to a ranged request (Range ignored, or the object changed so
     If-Range failed) or a 416 rewrites the file from zero. The caller still
     verifies the SHA-256 from the signed payload metadata."""
-    # verified-by: download_and_stage, before anything it fetched is read or moved
+    # verified-by: the caller (download_and_stage, own_images), before anything it fetched is read or moved
     path = pathlib.Path(path)
     validator = ""
     last_error = None
@@ -102,13 +102,13 @@ def valid_subsystem_id(value):
     return text not in ("android", "windows") and re.fullmatch(r"[a-z0-9][a-z0-9-]*", text) is not None
 
 
-def artifacts_base():
-    """Where extensions are fetched from: the computer's own portal, never an address from a caller.
+def artifacts_base(folder="subsystems", what="Extensions are"):
+    """Where signed artifacts are fetched from: the computer's own portal, never an address from a caller.
     The signature decides what is accepted; https keeps the request private and intact."""
     portal = system_config.resolve_portal_url().rstrip("/")
     if not portal.startswith("https://") and not signed_artifacts.DEV_MODE_MARKER.exists():
-        raise ValueError("Extensions are only fetched over https.")
-    return f"{portal}/artifacts/subsystems"
+        raise ValueError(f"{what} only fetched over https.")
+    return f"{portal}/artifacts/{folder}"
 
 
 def sha256_file(path):
@@ -154,7 +154,7 @@ class SubsystemOperations:
         decompressed or replaced before both match. A failure leaves the archive as it was."""
         subsystem = self.validate(subsystem)
         base = artifacts_base()
-        ARCHIVE.mkdir(parents=True, exist_ok=True)
+        ARCHIVE.mkdir(mode=0o700, parents=True, exist_ok=True)
         description, image = f"appmage-{subsystem}.payload.json", f"appmage-{subsystem}.raw.zst"
         with tempfile.TemporaryDirectory(prefix=".staging.", dir=ARCHIVE) as staging:
             staging = pathlib.Path(staging)
@@ -201,6 +201,8 @@ class SubsystemOperations:
         try:
             return self.service.run_helper("uninstall", subsystem, timeout=120)
         except Exception as error:
+            if isinstance(error, dbus.exceptions.DBusException) and error.get_dbus_name() in {f"org.appmage.Root1.Error.{reason}" for reason in extension_use.REASONS.values()}:
+                raise
             raise dbus.exceptions.DBusException(
                 str(error), name="org.appmage.Root1.Error.UninstallFailed"
             )

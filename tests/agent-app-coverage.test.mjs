@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -5,6 +6,8 @@ import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { auditApp, auditApps } from "../scripts/check-agent-app-coverage.mjs";
+
+const VERSION = readFileSync(new URL("../mkosi.version", import.meta.url), "utf8").trim();
 
 const digest = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
@@ -33,7 +36,7 @@ async function fixture() {
   } };
   await writeFile(path.join(root, guidancePath), JSON.stringify(guidance));
   const result = {
-    schemaVersion: 1, release: "0.2.0", appId: guidance.appId, jobId: operation.id,
+    schemaVersion: 1, release: VERSION, appId: guidance.appId, jobId: operation.id,
     status: "passed", imageDigest: digest("release image"), permission: "read",
     execution: operation.execution,
     verification: { ...operation.verification, passed: true, evidenceDigest: digest("observed post-state") },

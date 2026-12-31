@@ -87,8 +87,8 @@ test("desktop task toasts share the notification region and terminal jobs cannot
   const surface = read("subsystems/web-runtime/apps/desktop-shell/src/client/components/overlays/OsSystemOverlay.js");
   assert.match(surface, /os-toast-region/);
   assert.match(surface, /terminalTaskIds/);
-  // Completed cards dismiss themselves via the overlay's tracked timer (cancelled on dispose).
-  assert.match(surface, /if \(task\.status === "completed"\) this\._deferOverlay\(\(\) => card\.remove\(\), \d+\)/);
+  // Completed and cancelled cards dismiss themselves via the overlay's tracked timer (cancelled on dispose).
+  assert.match(surface, /if \(task\.status !== "failed"\) this\._deferOverlay\(\(\) => card\.remove\(\), \d+\)/);
   assert.match(surface, /\.os-transient-status, \.os-notification-toast/);
   assert.match(surface, /task\.channel && task\.channel !== "tasks"/);
 });

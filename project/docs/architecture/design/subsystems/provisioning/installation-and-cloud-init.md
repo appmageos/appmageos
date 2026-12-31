@@ -6,7 +6,7 @@ author: architecture-team
 date: 2026-06-28
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-24
+last_updated: 2026-12-29
 maturity: concept
 ---
 
@@ -109,6 +109,8 @@ Offline automation may import the same signed provisioning document from another
 The root installer service inventories devices using udev, `lsblk`, `blkid`, and Discoverable Partitions Specification metadata. Existing EFI loaders, Linux filesystems, Windows installations, BitLocker/LUKS state, recovery partitions, and unallocated space are reported read-only before a plan is generated. Looking changes nothing: a partition is mounted so that its journal isn't replayed, also when that system is hibernated or stopped without closing it (`LOOK_ONLY_OPTIONS` in `appmage-installerd.py`).
 
 AppMageOS does not execute arbitrary scripts discovered on other installations. Alongside installation preserves existing partitions and EFI loader files, installs an AppMage systemd-boot entry, and presents detected systems as explicit chain-load options when safe. Unsupported encryption or unsafe resize conditions disable automatic alongside mode and require manual preparation.
+
+A firmware entry counts as AppMageOS's own only with its label, this EFI partition and its loader path. The installer (`register_efi_boot_entry()`) and `appmage-efi-boot-reconcile`, which runs at every start, reuse such an entry only when it is active: an inactive one is activated (`efibootmgr --active`) and read back. If it stays inactive, the installer makes a new entry and reports an error when that one is inactive too; the start-up program reports a failure and adds none, so entries never pile up. An entry of another system is never activated or changed. Tests: `tests/test_efi_boot_reconcile.py`, `NvramDuplicateTest` in `tests/test_installer_coexist.py`.
 
 ## 6. Installing onto the boot USB
 
@@ -378,6 +380,41 @@ artifacts. Development may use a writable root and optional default account for
 fast iteration. Production live media retains its immutable root and dedicated
 live account; installed production media contains no default account.
 
+### Setup in place, with values from the host
+
+A program that runs AppMageOS in a virtual machine can have it set up before anyone sees a desktop. The published image is
+a complete drive; it does the same as **Keep using this USB drive**, only earlier.
+
+1. The host starts the image with the systemd system credential `appmage.first-setup`, for example through QEMU's
+   `-fw_cfg name=opt/io.systemd.credentials/appmage.first-setup,file=...`. It holds the profile that `CreatePortablePlan`
+   takes, as JSON: `fullName`, `username`, `computerName`, `language`, `keyboard`, `timezone`, `password`, and optionally
+   `keyboardVariant` and `formats`. The disk must have room for the update slots and the data partition (64 GB is good; a
+   sparse file takes only what is used).
+2. `appmage-first-setup.service` runs before the sign-in page and before the installer service:
+   `appmage-installerd.py --first-setup` checks the values like a plan and calls `apply_portable_profile`.
+3. How far it is and how it ended stand in `/run/appmage/install-progress.json`, the installer's own progress file. A
+   refusal has a stable code there (`PASSWORD_TOO_SHORT`, `USERNAME_INVALID`, ...).
+4. After success AppMageOS restarts and is an installed system: it opens its sign-in page and gets the normal updates. The
+   host ends the machine at this restart (`-action reboot=shutdown`) and starts it again without the credential.
+
+Limits:
+
+- It runs only in a virtual machine, only with the credential, and only until `installed.json` exists. Whoever starts a
+  virtual machine decides over all of it anyway, so this gives nobody a new right. Every other start is the usual one.
+- The password is in memory only: in the credential, and on standard input of the programs that need it. It is never in an
+  argument, a log or a file on the drive.
+- When it is broken off, for example by a power cut, the drive isn't marked as installed. The host then starts over with a
+  fresh copy of the image. The same drive can be tried again only until the data partition has grown; later the setup
+  refuses it (`PORTABLE_DRIVE_TOO_SMALL`, `ACCOUNT_EXISTS`, `ACCOUNT_LEFTOVERS`), because half an account may be on it.
+  Nothing of the person is lost: nobody has signed in yet.
+- After refused values nothing is changed, and the live session starts. After a failure late in the work the live account
+  is already locked, so the sign-in page has no account to use until the next start.
+- The time limit of the service (20 minutes) ends the work without an entry in the progress file. The host needs a
+  deadline of its own.
+
+Tried in a virtual machine: 25 seconds from switching on to the restart; the power cut at
+nine moments: up to 20 seconds the next start finished on the same drive, from then on a fresh copy is needed.
+
 ### Final fresh-boot verification
 
 The rebuilt image was booted from a clean QCOW2 overlay with a separate 32 GiB
@@ -468,7 +505,7 @@ history, with an `account.machine` approval (`OSElevationRpc.requestElevation`, 
 | Token type | Issued by | Stored at | TTL | Refresh |
 |---|---|---|---|---|
 | Joining key | OSPortal admin | OSPortal DB | Admin-configured (default 7 days) | Not refreshable; one-use |
-| Agent JWT | OSPortal (at enrolment) | `/var/lib/appmage/agent-token` | 30 days | Auto-refreshed by AgentManager 7 days before expiry via `token-refresh` command |
+| Agent JWT | OSPortal (at enrolment) | `/var/lib/appmage/agent-token` | As long as the computer belongs to the account | Not needed; removing the computer or leaving the account ends it |
 
 ### 15.6 Security Properties
 

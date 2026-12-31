@@ -317,21 +317,9 @@ export class Notifier {
       };
     };
 
-    const isGiven = await this.appClient.permissions.isPermissionGiven('notifications');
-    if (isGiven) {
-      show();
-      return;
-    }
-
-    const isDenied = await this.appClient.permissions.isPermissionDenied('notifications');
-    if (isDenied) {
-      return;
-    }
-
-    const result = await this.appClient.permissions.getPermission('notifications');
-    if (result.status === 'granted') {
-      show();
-    }
+    // Only with a permission given before: a page in the background asks no question.
+    const permission = await this.appClient.platform?.checkPermission("notifications");
+    if (permission?.status === "granted") show();
   }
 
 

@@ -66,7 +66,7 @@ try {
     assert.ok(Array.isArray(launcher)); assert.equal(launcher.some(row => row.id === APP), false, "Installed launcher must hide Installer");
     // Read-only inventory is enough to prove requireNotInstalled runs before
     // installerctl. Never send even an intentionally invalid destructive RPC.
-    await assert.rejects(rpc("InstallerRpc.listDisks"), /unavailable on an installed system/);
+    await assert.rejects(rpc("InstallerRpc.listDisks"), /already installed on this computer/);
     await assert.rejects(rpc("DesktopAppRegistryRpc.launchApp", { id: APP, startupIntent: "new", windowInstanceId }), /Application not found/);
     assert.ok(!(await listWindows()).some(row => (row.appId || row.nativeAppId) === APP));
     assert.ok(!(await surfaces()).some(row => row.appId === APP));

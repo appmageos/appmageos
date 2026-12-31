@@ -1,8 +1,20 @@
 import { guestsAfter } from "../guestList.js";
-import { randomBytes } from "node:crypto";
+import { incompleteAnswer, requireList } from "../../helpers/sync-loss-guard.js";
 import { BaseAccountProvider } from "../BaseAccountProvider.js";
+import { CLIENT_KEY, PERSON_FIELDS, contactOfPerson, personWithChange } from "../../contacts/googlePerson.js";
 import { isExplicitRejection, providerAnswerError } from "../accountFailure.js";
 import { serverSecret } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { buildMimeMessage } from "../../mail/mimeMessage.js";
+import { GmailMailbox } from "../../mail/boxes/GmailMailbox.js";
+import { RecurrenceEngine } from "../../calendar/RecurrenceEngine.js";
+import { systemTimeZone } from "../../helpers/system-time-zone.js";
+
+/** A mail with files takes a while to upload; giving up early leaves open whether it was sent. */
+const SEND_TIMEOUT_MS = 120_000;
+const PEOPLE = "https://people.googleapis.com/v1";
+
+/** A date some days later or earlier. An all-day event's end is its last day here, and the day after it at Google. */
+const otherDay = (date, days) => new Date(Date.parse(`${date.slice(0, 10)}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
 export default class GoogleProvider extends BaseAccountProvider {
   static id = "google";
@@ -189,6 +201,9 @@ export default class GoogleProvider extends BaseAccountProvider {
         timeout: 8000
       }, (res) => {
         let data = "";
+        res.setEncoding("utf8"); // a character can lie across two pieces
+        res.on("error", reject);
+        res.on("close", () => reject(Object.assign(new Error("The answer was cut off"), { code: "ECONNRESET" })));   // no effect after a whole one
         res.on("data", chunk => data += chunk);
         res.on("end", () => {
           try {
@@ -206,7 +221,7 @@ export default class GoogleProvider extends BaseAccountProvider {
     });
   }
 
-  async _httpPost(urlStr, body, contentType = "application/json", accessToken = null) {
+  async _httpPost(urlStr, body, contentType = "application/json", accessToken = null, timeoutMs = 10000) {
     const https = await import("https");
     return new Promise((resolve, reject) => {
       const parsed = new URL(urlStr);
@@ -222,9 +237,12 @@ export default class GoogleProvider extends BaseAccountProvider {
       const req = https.default.request(parsed, {
         method: "POST",
         headers,
-        timeout: 10000
+        timeout: timeoutMs
       }, (res) => {
         let data = "";
+        res.setEncoding("utf8"); // a character can lie across two pieces
+        res.on("error", reject);
+        res.on("close", () => reject(Object.assign(new Error("The answer was cut off"), { code: "ECONNRESET" })));   // no effect after a whole one
         res.on("data", chunk => data += chunk);
         res.on("end", () => {
           try {
@@ -263,6 +281,9 @@ export default class GoogleProvider extends BaseAccountProvider {
         timeout: 10000
       }, (res) => {
         let data = "";
+        res.setEncoding("utf8"); // a character can lie across two pieces
+        res.on("error", reject);
+        res.on("close", () => reject(Object.assign(new Error("The answer was cut off"), { code: "ECONNRESET" })));   // no effect after a whole one
         res.on("data", chunk => data += chunk);
         res.on("end", () => {
           try {
@@ -298,6 +319,9 @@ export default class GoogleProvider extends BaseAccountProvider {
         timeout: 10000
       }, (res) => {
         let data = "";
+        res.setEncoding("utf8"); // a character can lie across two pieces
+        res.on("error", reject);
+        res.on("close", () => reject(Object.assign(new Error("The answer was cut off"), { code: "ECONNRESET" })));   // no effect after a whole one
         res.on("data", chunk => data += chunk);
         res.on("end", () => {
           if (res.statusCode >= 200 && res.statusCode < 300 || res.statusCode === 404) {
@@ -353,130 +377,8 @@ export default class GoogleProvider extends BaseAccountProvider {
     };
   }
 
-  async fetchMessages(credentials, options = {}, onTokenRefreshed = null) {
-    if (!credentials?.accessToken && !credentials?.refreshToken) {
-      throw new Error("No Google access token or refresh token available for Mail sync");
-    }
-
-    let token = credentials.accessToken;
-    const maxResults = options.limit || 50;
-    const query = options.query || "";
-
-    const executeList = async (accessToken) => {
-      const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxResults}${query ? `&q=${encodeURIComponent(query)}` : ''}`;
-      return this._httpGet(url, accessToken);
-    };
-
-    let listRes;
-    try {
-      listRes = await executeList(token);
-    } catch (err) {
-      if (err.message.includes("401") || err.message.includes("invalid authentication")) {
-        const renewed = await this.refreshToken({ id: "temp" }, credentials);
-        token = renewed.accessToken;
-        if (onTokenRefreshed) await onTokenRefreshed(renewed);
-        listRes = await executeList(token);
-      } else {
-        throw err;
-      }
-    }
-
-    const messagesSummary = listRes.messages || [];
-    const knownIds = options.knownIds ? new Set(options.knownIds) : null;
-    // Fast incremental sync: Only fetch full message payloads for unseen messages
-    const itemsToFetch = knownIds ? messagesSummary.filter(item => !knownIds.has(`gmsg_${item.id}`) && !knownIds.has(item.id)) : messagesSummary;
-    const detailedMessages = [];
-    const batchSize = 10;
-
-    for (let i = 0; i < itemsToFetch.length; i += batchSize) {
-      const chunk = itemsToFetch.slice(i, i + batchSize);
-      const chunkResults = await Promise.all(chunk.map(async (item) => {
-        try {
-          const msgDetail = await this._httpGet(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${item.id}?format=full`, token);
-          const headers = msgDetail.payload?.headers || [];
-          const getHeader = (name) => headers.find(h => h.name.toLowerCase() === name.toLowerCase())?.value || "";
-
-          let bodyText = "";
-          let bodyHtml = "";
-
-          const parseParts = (part) => {
-            if (part.mimeType === "text/plain" && part.body?.data) {
-              bodyText += Buffer.from(part.body.data, "base64url").toString("utf-8");
-            } else if (part.mimeType === "text/html" && part.body?.data) {
-              bodyHtml += Buffer.from(part.body.data, "base64url").toString("utf-8");
-            }
-            if (part.parts) {
-              for (const sub of part.parts) parseParts(sub);
-            }
-          };
-
-          if (msgDetail.payload) parseParts(msgDetail.payload);
-          if (!bodyText && !bodyHtml && msgDetail.snippet) {
-            bodyText = msgDetail.snippet;
-          }
-
-          const fromHeader = getHeader("From");
-          const fromMatch = fromHeader.match(/^(.*?)\s*<(.+?)>$/) || [null, fromHeader, fromHeader];
-          const fromName = (fromMatch[1] || "").replace(/"/g, "").trim() || fromMatch[2];
-          const fromEmail = fromMatch[2] || fromHeader;
-
-          const toHeaders = (getHeader("To") || "").split(",").map(t => t.trim()).filter(Boolean).map(t => {
-            const m = t.match(/^(.*?)\s*<(.+?)>$/) || [null, t, t];
-            return { name: (m[1] || "").replace(/"/g, "").trim(), address: m[2] };
-          });
-
-          const labels = msgDetail.labelIds || [];
-          const isUnread = labels.includes("UNREAD");
-          const isStarred = labels.includes("STARRED");
-          const isDraft = labels.includes("DRAFT");
-          const isTrash = labels.includes("TRASH");
-
-          let folderRole = "inbox";
-          if (labels.includes("INBOX")) folderRole = "inbox";
-          else if (labels.includes("SENT")) folderRole = "sent";
-          else if (isDraft) folderRole = "drafts";
-          else if (isTrash) folderRole = "trash";
-          else if (labels.includes("SPAM")) folderRole = "spam";
-
-          return {
-            id: `gmsg_${msgDetail.id}`,
-            providerMessageId: msgDetail.id,
-            threadId: `gth_${msgDetail.threadId}`,
-            messageIdHeader: getHeader("Message-ID"),
-            inReplyTo: getHeader("In-Reply-To"),
-            references: getHeader("References"),
-            from: { name: fromName, address: fromEmail },
-            to: toHeaders,
-            subject: getHeader("Subject") || "(No Subject)",
-            snippet: msgDetail.snippet || "",
-            bodyText,
-            bodyHtml: bodyHtml || bodyText,
-            date: new Date(Number(msgDetail.internalDate || Date.now())).toISOString(),
-            folderId: folderRole,
-            flags: {
-              unread: isUnread,
-              starred: isStarred,
-              draft: isDraft,
-              trashed: isTrash,
-              archived: !labels.includes("INBOX") && !isTrash && !isDraft
-            },
-            sizeBytes: msgDetail.sizeEstimate || 0
-          };
-        } catch (err) {
-          return null;
-        }
-      }));
-
-      for (const m of chunkResults) {
-        if (m) detailedMessages.push(m);
-      }
-    }
-
-    return {
-      messages: detailedMessages,
-      nextCursor: listRes.nextPageToken || null
-    };
-  }
+  /** The mailbox MailSync reads and changes. */
+  async openMailbox(credentials, renewed = null) { return new GmailMailbox(this, credentials, renewed); }
 
   async sendMessage(credentials, draft, onTokenRefreshed = null) {
     if (!credentials?.accessToken && !credentials?.refreshToken) {
@@ -485,89 +387,27 @@ export default class GoogleProvider extends BaseAccountProvider {
 
     let token = credentials.accessToken;
 
-    const fromAddress = draft.from || credentials.email || credentials.user || "me";
-    const toAddresses = (draft.to || []).map(t => typeof t === "string" ? t : (t.address || t.email)).join(", ");
-    const ccAddresses = (draft.cc || []).map(t => typeof t === "string" ? t : (t.address || t.email)).join(", ");
-    const bccAddresses = (draft.bcc || []).map(t => typeof t === "string" ? t : (t.address || t.email)).join(", ");
-    
-    const messageId = `<${crypto.randomUUID()}@appmage.online>`;
-    const dateStr = new Date().toUTCString();
-
-    const formatMsgId = (id) => {
-      if (!id) return "";
-      const trimmed = id.trim();
-      if (trimmed.startsWith("<") && trimmed.endsWith(">")) return trimmed;
-      return `<${trimmed}>`;
-    };
-
-    let rawMime = `From: ${fromAddress}\r\n`;
-    rawMime += `To: ${toAddresses}\r\n`;
-    if (ccAddresses) rawMime += `Cc: ${ccAddresses}\r\n`;
-    if (bccAddresses) rawMime += `Bcc: ${bccAddresses}\r\n`;
-    rawMime += `Subject: =?UTF-8?B?${Buffer.from(draft.subject || "").toString("base64")}?=\r\n`;
-    rawMime += `Date: ${dateStr}\r\n`;
-    rawMime += `Message-ID: ${messageId}\r\n`;
-    if (draft.inReplyTo) {
-      rawMime += `In-Reply-To: ${formatMsgId(draft.inReplyTo)}\r\n`;
-    }
-    if (draft.references) {
-      const refs = Array.isArray(draft.references) ? draft.references.map(formatMsgId).join(" ") : draft.references.split(/\s+/).map(formatMsgId).join(" ");
-      rawMime += `References: ${refs}\r\n`;
-    }
-    rawMime += `MIME-Version: 1.0\r\n`;
-    
-    const attachments = draft.attachments || [];
-    if (attachments.length > 0) {
-      // The global `crypto` is Web Crypto, without randomBytes: s07 on the default VM 2026-12-11, the first mail with a file
-      // failed "crypto.randomBytes is not a function" and was queued in the outbox.
-      const boundary = `====AppMage_Boundary_${randomBytes(8).toString("hex")}====`;
-      rawMime += `Content-Type: multipart/mixed; boundary="${boundary}"\r\n\r\n`;
-      
-      // Text / HTML body part
-      rawMime += `--${boundary}\r\n`;
-      if (draft.bodyHtml) {
-        rawMime += `Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${Buffer.from(draft.bodyHtml).toString("base64")}\r\n\r\n`;
-      } else {
-        rawMime += `Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${Buffer.from(draft.bodyText || "").toString("base64")}\r\n\r\n`;
-      }
-
-      // Attachment parts
-      for (const att of attachments) {
-        const contentType = att.contentType || "application/octet-stream";
-        const filename = att.filename || "attachment";
-        const base64Data = att.dataBase64 || (att.data ? Buffer.from(att.data).toString("base64") : "");
-        rawMime += `--${boundary}\r\n`;
-        rawMime += `Content-Type: ${contentType}; name="${filename}"\r\n`;
-        rawMime += `Content-Disposition: attachment; filename="${filename}"\r\n`;
-        rawMime += `Content-Transfer-Encoding: base64\r\n\r\n`;
-        rawMime += `${String(base64Data).replace(/.{1,76}/gu, "$&\r\n")}\r\n`; // MIME lines stay under 78 characters
-      }
-      rawMime += `--${boundary}--\r\n`;
-    } else {
-      if (draft.bodyHtml) {
-        rawMime += `Content-Type: text/html; charset=utf-8\r\n\r\n${draft.bodyHtml}`;
-      } else {
-        rawMime += `Content-Type: text/plain; charset=utf-8\r\n\r\n${draft.bodyText || ""}`;
-      }
-    }
+    // Gmail reads the hidden recipients from the message and takes the Bcc line out of what it delivers.
+    const { raw } = buildMimeMessage({ ...draft, from: draft.from || credentials.email || credentials.user || "me" }, { includeBcc: true });
 
     let cleanThreadId = draft.providerThreadId || draft.threadId || "";
     if (cleanThreadId.startsWith("gth_")) cleanThreadId = cleanThreadId.slice(4);
     if (cleanThreadId.startsWith("th_")) cleanThreadId = ""; // local synthetic thread id
 
     const payload = JSON.stringify({
-      raw: Buffer.from(rawMime).toString("base64url"),
+      raw: Buffer.from(raw).toString("base64url"),
       ...(cleanThreadId ? { threadId: cleanThreadId } : {})
     });
 
     const executeSend = async (accessToken) => {
-      return this._httpPost("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", payload, "application/json", accessToken);
+      return this._httpPost("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", payload, "application/json", accessToken, SEND_TIMEOUT_MS);
     };
 
     try {
       return await executeSend(token);
     } catch (err) {
-      if (err.message.includes("401") || err.message.includes("invalid authentication") || err.message.includes("missing required authentication")) {
+      // Only a refused sign-in: another error whose words contain "401" may come after the mail went out.
+      if (Number(err?.status) === 401) {
         const renewed = await this.refreshToken({ id: "temp" }, credentials);
         token = renewed.accessToken;
         if (onTokenRefreshed) await onTokenRefreshed(renewed);
@@ -577,22 +417,28 @@ export default class GoogleProvider extends BaseAccountProvider {
     }
   }
 
-  /** The local ids for a message Gmail accepted from messages/send ({ id, threadId }), matching fetchMessages. */
+  /** The local ids for a message Gmail accepted from messages/send ({ id, threadId }), as GmailMailbox names them. */
   localIdsForSent(sendResult) {
     if (!sendResult?.id) return null;
     return { id: `gmsg_${sendResult.id}`, providerMessageId: sendResult.id, threadId: sendResult.threadId ? `gth_${sendResult.threadId}` : null };
   }
 
-  /** Runs one Gmail call with the stored token, renewing it once on an authentication failure. Errors are thrown, never swallowed. */
-  async _withGmailToken(credentials, onTokenRefreshed, call) {
-    if (!credentials?.accessToken && !credentials?.refreshToken) throw new Error("No Google credentials available for Mail");
-    try {
-      return await call(credentials.accessToken);
-    } catch (err) {
-      if (!/401|invalid authentication|missing required authentication/iu.test(String(err?.message || ""))) throw err;
+  /**
+   * Runs one call to Google with the stored sign-in. Only the status 401 is a refused sign-in: the digits can be in any other
+   * error's words, and a call that did arrive must not be made again. It is renewed once, and first when there is no token yet;
+   * without the means to renew it the caller gets the refusal itself.
+   */
+  async _withGoogleToken(credentials, onTokenRefreshed, call) {
+    if (!credentials?.accessToken && !credentials?.refreshToken) throw new Error("No Google credentials available");
+    const renew = async () => {
       const renewed = await this.refreshToken({ id: "temp" }, credentials);
-      if (onTokenRefreshed) await onTokenRefreshed(renewed);
-      return await call(renewed.accessToken);
+      await onTokenRefreshed?.(renewed);
+      return renewed.accessToken;
+    };
+    if (!credentials.accessToken) return call(await renew());
+    try { return await call(credentials.accessToken); } catch (error) {
+      if (Number(error?.status) !== 401 || !credentials.refreshToken) throw error;
+      return call(await renew());
     }
   }
 
@@ -617,11 +463,11 @@ export default class GoogleProvider extends BaseAccountProvider {
     let result = null;
     if (flags.trashed === true || flags.trashed === false) {
       const action = flags.trashed ? "trash" : "untrash";
-      result = await this._withGmailToken(credentials, onTokenRefreshed, (token) => this._httpPost(this._gmailMessageUrl(providerMessageId, action), "", "application/json", token));
+      result = await this._withGoogleToken(credentials, onTokenRefreshed, (token) => this._httpPost(this._gmailMessageUrl(providerMessageId, action), "", "application/json", token));
     }
     if (addLabelIds.length || removeLabelIds.length) {
       const payload = JSON.stringify({ addLabelIds, removeLabelIds });
-      result = await this._withGmailToken(credentials, onTokenRefreshed, (token) => this._httpPost(this._gmailMessageUrl(providerMessageId, "modify"), payload, "application/json", token));
+      result = await this._withGoogleToken(credentials, onTokenRefreshed, (token) => this._httpPost(this._gmailMessageUrl(providerMessageId, "modify"), payload, "application/json", token));
     }
     return result;
   }
@@ -637,108 +483,146 @@ export default class GoogleProvider extends BaseAccountProvider {
     throw Object.assign(new Error(`Gmail has no folder "${targetFolderId}" to move to`), { code: "MAIL_MOVE_UNSUPPORTED" });
   }
 
-  /** Ids of the messages in Gmail's inbox (newest first); complete is false when the inbox has more than were listed. */
-  async listInboxIds(credentials, { limit = 500 } = {}, onTokenRefreshed = null) {
-    const ids = new Set();
-    let pageToken = null;
-    do {
-      const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages?labelIds=INBOX&maxResults=${Math.min(500, limit)}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
-      const res = await this._withGmailToken(credentials, onTokenRefreshed, (token) => this._httpGet(url, token));
-      for (const m of res?.messages || []) ids.add(m.id);
-      pageToken = res?.nextPageToken || null;
-    } while (pageToken && ids.size < limit);
-    return { ids, complete: !pageToken };
+  /** Every page of a People API list. Its sync token comes with the last page; every page must ask the same question. */
+  async _peopleList(path, query, field, call) {
+    const people = [];
+    let total = null;
+    for (let pageToken = null, page = 0; ; page += 1) {
+      const answer = await call((token) => this._httpGet(`${PEOPLE}/${path}?${query}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`, token));
+      people.push(...(answer[field] || []));
+      total ??= answer.totalSize ?? null;
+      pageToken = answer.nextPageToken || null;
+      if (!pageToken) return { people, syncToken: answer.nextSyncToken || null, total };
+      if (page >= 200) throw new Error("Google's contact list does not end");
+    }
   }
 
-  async fetchContacts(credentials, cursor = null, onTokenRefreshed = null) {
+  /** One token for a whole job; a refused one is renewed once. */
+  _peopleCaller(credentials, onTokenRefreshed) {
     if (!credentials?.accessToken && !credentials?.refreshToken) {
       throw new Error("No Google access token or refresh token available for Contacts sync");
     }
-
-    const fields = "names,emailAddresses,phoneNumbers,organizations,photos,biographies";
-    let token = credentials.accessToken;
-
-    const executeRequest = async (accessToken) => {
-      let url = `https://people.googleapis.com/v1/people/me/connections?personFields=${fields}&pageSize=1000`;
-      if (cursor) {
-        url += `&syncToken=${encodeURIComponent(cursor)}`;
-      }
-      try {
-        return await this._httpGet(url, accessToken);
-      } catch (err) {
-        if (cursor && (err.message?.includes("410") || err.message?.includes("expired") || err.message?.includes("syncToken"))) {
-          url = `https://people.googleapis.com/v1/people/me/connections?personFields=${fields}&pageSize=1000`;
-          return await this._httpGet(url, accessToken);
-        }
-        throw err;
-      }
+    let current = credentials;
+    const renew = async (renewed) => { current = renewed; await onTokenRefreshed?.(renewed); };
+    return async (request) => {
+      if (!current.accessToken) await renew(await this.refreshToken({}, current));
+      return this._withGoogleToken(current, renew, request);
     };
+  }
 
-    let response;
-    try {
-      if (!token && credentials.refreshToken) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (typeof onTokenRefreshed === "function") await onTokenRefreshed(renewed);
-      }
-      response = await executeRequest(token);
-    } catch (err) {
-      if (credentials?.refreshToken && (err.message?.includes("invalid authentication") || err.message?.includes("401") || err.message?.includes("UNAUTHENTICATED") || err.message?.includes("Expected OAuth 2"))) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (typeof onTokenRefreshed === "function") await onTokenRefreshed(renewed);
-        response = await executeRequest(token);
-      } else {
-        throw err;
-      }
+  /**
+   * The contacts changed since `cursor`, or all of them. `deletedIds` were deleted in the account; `completeFor`
+   * names the kinds of id (their prefix) of which every contact should be in the answer; whether one that is missing is
+   * gone, contactsGone says.
+   */
+  async fetchContacts(credentials, cursor = null, onTokenRefreshed = null) {
+    const call = this._peopleCaller(credentials, onTokenRefreshed);
+    const all = `personFields=${PERSON_FIELDS}&pageSize=1000&requestSyncToken=true`;
+    const completeFor = [];
+    let list = null;
+    if (cursor) {
+      try { list = await this._peopleList("people/me/connections", `${all}&syncToken=${encodeURIComponent(cursor)}`, "connections", call); }
+      // The token expired (after 7 days) or belongs to another question: ask for everything.
+      catch (error) { if (error?.status !== 400 && error?.status !== 410) throw error; }
+    }
+    if (!list) {
+      list = await this._peopleList("people/me/connections", all, "connections", call);
+      // The end mark comes with the last page: without it the list is not whole.
+      if (list.syncToken) completeFor.push("people/");
     }
 
-    const connections = response.connections || [];
-    let otherConnections = [];
+    let others = [];
     try {
-      const otherRes = await this._httpGet("https://people.googleapis.com/v1/otherContacts?readMask=names,emailAddresses,phoneNumbers,photos&pageSize=1000", token);
-      otherConnections = otherRes.otherContacts || [];
-      this.log.info(`Fetched ${otherConnections.length} otherContacts from Google People API`);
+      const answer = await this._peopleList("otherContacts", "readMask=names,emailAddresses,phoneNumbers,photos,metadata&pageSize=1000", "otherContacts", call);
+      others = answer.people;
+      // Google can't be asked for a single one of these, so the number it gives has to be right.
+      if (answer.total !== null && others.length >= answer.total) completeFor.push("otherContacts/");
+      this.log.info(`Fetched ${others.length} otherContacts from Google People API`);
     } catch (err) {
       this.log.warn(`otherContacts fetch note: ${err.message}`);
     }
 
-    const allPeople = [...connections, ...otherConnections];
-    const normalized = allPeople.map(person => {
-      const name = person.names?.[0]?.displayName || "";
-      const phones = (person.phoneNumbers || []).map(p => ({
-        value: p.value,
-        label: p.type || "mobile"
-      }));
-      const emails = (person.emailAddresses || []).map(e => ({
-        value: e.value,
-        label: e.type || "work"
-      }));
-      const organizations = (person.organizations || []).map(o => ({
-        name: o.name || "",
-        title: o.title || ""
-      }));
-      const notes = (person.biographies || []).map(b => ({
-        text: b.value || ""
-      }));
-      const photoUrl = person.photos?.[0]?.url || null;
-
-      return {
-        providerContactId: person.resourceName,
-        etag: person.etag || null,
-        name: name || emails[0]?.value || phones[0]?.value || "Google Contact",
-        photoUrl,
-        phones,
-        emails,
-        organizations,
-        notes
-      };
-    });
-
     return {
-      contacts: normalized,
-      nextSyncCursor: response.nextSyncToken || response.nextPageToken || null
+      contacts: [...list.people.filter((person) => !person.metadata?.deleted), ...others].map(contactOfPerson),
+      deletedIds: list.people.filter((person) => person.metadata?.deleted).map((person) => person.resourceName),
+      completeFor,
+      nextSyncCursor: list.syncToken
     };
+  }
+
+  /** Whose contacts these are. */
+  async contactsOwner(credentials, onTokenRefreshed = null) {
+    const call = this._peopleCaller(credentials, onTokenRefreshed);
+    try { return (await call((token) => this._httpGet("https://www.googleapis.com/oauth2/v3/userinfo", token)))?.sub || null; }
+    catch (error) { if (error?.status === 403) return null; throw error; }   // signed in without the right to know
+  }
+
+  /** Which of these contacts the account doesn't have. Throws when Google doesn't answer. */
+  async contactsGone(credentials, providerContactIds, onTokenRefreshed = null) {
+    const call = this._peopleCaller(credentials, onTokenRefreshed);
+    const gone = providerContactIds.filter((id) => id.startsWith("otherContacts/"));   // see completeFor
+    const ids = providerContactIds.filter((id) => id.startsWith("people/"));
+    for (let at = 0; at < ids.length; at += 200) {
+      const names = ids.slice(at, at + 200).map((id) => `resourceNames=${encodeURIComponent(id)}`).join("&");
+      const { responses } = await call((token) => this._httpGet(`${PEOPLE}/people:batchGet?personFields=metadata&${names}`, token));
+      for (const { requestedResourceName, status, httpStatusCode, person } of requireList(responses, "Google's answer")) {
+        // 5 is NOT_FOUND. A contact joined with another one at Google comes back under the other's name.
+        if (status?.code === 5 || httpStatusCode === 404 || person?.metadata?.deleted || (person?.resourceName && person.resourceName !== requestedResourceName)) gone.push(requestedResourceName);
+      }
+    }
+    return gone;
+  }
+
+  /** Google's "other contacts" (people written to once) can only be read. */
+  canWriteContact(providerContactId) { return String(providerContactId || "").startsWith("people/"); }
+
+  /**
+   * Makes a contact. `clientId` marks it. With `maybeMade` an earlier try may have arrived, so the marked one is looked for first;
+   * with `onlyFind` nothing is made (null when there is none).
+   */
+  async createContact(credentials, change, { clientId, maybeMade = false, onlyFind = false } = {}, onTokenRefreshed = null) {
+    const call = this._peopleCaller(credentials, onTokenRefreshed);
+    if (maybeMade || onlyFind) {
+      const { people } = await this._peopleList("people/me/connections", `personFields=${PERSON_FIELDS}&pageSize=1000`, "connections", call);
+      const made = people.map(contactOfPerson).find((contact) => contact.clientId === clientId);
+      if (made || onlyFind) return made || null;
+    }
+    const { body } = personWithChange({}, change);
+    const person = await call((token) => this._httpPost(`${PEOPLE}/people:createContact?personFields=${PERSON_FIELDS}`,
+      JSON.stringify({ ...body, clientData: [{ key: CLIENT_KEY, value: clientId }] }), "application/json", token));
+    return contactOfPerson(person);
+  }
+
+  /** Changes a contact: read, put the change in, write; done again when the contact changed in between. CONTACT_GONE: it was deleted there. */
+  async updateContact(credentials, providerContactId, change, onTokenRefreshed = null) {
+    const call = this._peopleCaller(credentials, onTokenRefreshed);
+    const gone = (error) => (error?.status === 404 ? Object.assign(new Error("The contact is no longer in the account"), { code: "CONTACT_GONE" }) : error);
+    for (let attempt = 1; ; attempt += 1) {
+      const person = await call((token) => this._httpGet(`${PEOPLE}/${providerContactId}?personFields=${PERSON_FIELDS}`, token)).catch((error) => { throw gone(error); });
+      if (!person?.resourceName || !person.etag) throw new Error("Google's answer names no contact version");
+      const { body, fields } = personWithChange(person, change);
+      if (!fields.length) return contactOfPerson(person);
+      const source = person.metadata?.sources?.filter((item) => item.type === "CONTACT") || [];
+      const query = `updatePersonFields=${fields.join(",")}&personFields=${PERSON_FIELDS}`;
+      try {
+        return contactOfPerson(await call((token) => this._httpPatch(`${PEOPLE}/${providerContactId}:updateContact?${query}`,
+          JSON.stringify({ resourceName: person.resourceName, etag: person.etag, metadata: { sources: source }, ...body }), "application/json", token)));
+      } catch (error) {
+        if (error?.reason !== "FAILED_PRECONDITION" || attempt === 3) throw gone(error);
+      }
+    }
+  }
+
+  /** The contact as the account has it now; null when it is not there. */
+  async readContact(credentials, providerContactId, onTokenRefreshed = null) {
+    const call = this._peopleCaller(credentials, onTokenRefreshed);
+    try { return contactOfPerson(await call((token) => this._httpGet(`${PEOPLE}/${providerContactId}?personFields=${PERSON_FIELDS}`, token))); }
+    catch (error) { if (error?.status === 404) return null; throw error; }
+  }
+
+  async deleteContact(credentials, providerContactId, onTokenRefreshed = null) {
+    const call = this._peopleCaller(credentials, onTokenRefreshed);
+    return call((token) => this._httpDelete(`${PEOPLE}/${providerContactId}:deleteContact`, token));   // one that is gone already counts as deleted
   }
 
   // ==========================================
@@ -750,29 +634,11 @@ export default class GoogleProvider extends BaseAccountProvider {
       throw new Error("No Google access token or refresh token available for Calendar sync");
     }
 
-    let token = credentials.accessToken;
     const execute = async (accessToken) => {
       return this._httpGet("https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=100", accessToken);
     };
 
-    let res;
-    try {
-      if (!token && credentials.refreshToken) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (onTokenRefreshed) await onTokenRefreshed(renewed);
-      }
-      res = await execute(token);
-    } catch (err) {
-      if (err.message.includes("401") || err.message.includes("invalid authentication")) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (onTokenRefreshed) await onTokenRefreshed(renewed);
-        res = await execute(token);
-      } else {
-        throw err;
-      }
-    }
+    const res = await this._withGoogleToken(credentials, onTokenRefreshed, execute);
 
     const items = res.items || [];
     return items.map(item => {
@@ -815,12 +681,16 @@ export default class GoogleProvider extends BaseAccountProvider {
     });
   }
 
-  async fetchCalendarEvents(credentials, providerCalendarId, cursor = null, onTokenRefreshed = null) {
+  /**
+   * One page of a calendar's events: everything, or with `cursor` (the nextSyncToken of an earlier run) what
+   * changed since. `pageToken` asks for the next page of the same question. isFullResync: the account no longer
+   * knows the cursor, so this is everything; ask for the next pages without it.
+   */
+  async fetchCalendarEvents(credentials, providerCalendarId, cursor = null, onTokenRefreshed = null, { pageToken = null } = {}) {
     if (!credentials?.accessToken && !credentials?.refreshToken) {
       throw new Error("No Google credentials available for Calendar sync");
     }
 
-    let token = credentials.accessToken;
     const execute = async (accessToken) => {
       let url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events?maxResults=250`;
       if (cursor) {
@@ -828,10 +698,11 @@ export default class GoogleProvider extends BaseAccountProvider {
       } else {
         url += `&singleEvents=false&showDeleted=true`;
       }
+      if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
       try {
         return await this._httpGet(url, accessToken);
       } catch (err) {
-        if (cursor && (err.message?.includes("410") || err.message?.includes("expired") || err.message?.includes("syncToken"))) {
+        if (cursor && err.status === 410) {
           // HTTP 410 Sync Token Expired: Fallback to full sync
           this.log.warn("Calendar sync token expired (410), requesting full resync...");
           url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events?maxResults=250&singleEvents=false&showDeleted=true`;
@@ -843,26 +714,11 @@ export default class GoogleProvider extends BaseAccountProvider {
       }
     };
 
-    let res;
-    try {
-      if (!token && credentials.refreshToken) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (onTokenRefreshed) await onTokenRefreshed(renewed);
-      }
-      res = await execute(token);
-    } catch (err) {
-      if (err.message.includes("401") || err.message.includes("invalid authentication")) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (onTokenRefreshed) await onTokenRefreshed(renewed);
-        res = await execute(token);
-      } else {
-        throw err;
-      }
-    }
+    const res = await this._withGoogleToken(credentials, onTokenRefreshed, execute);
 
-    const items = res.items || [];
+    // Only a whole answer counts: with its list, and with where the next one goes on.
+    const items = requireList(res?.items, "Google's answer");
+    if (!res.nextPageToken && !res.nextSyncToken) throw incompleteAnswer("Google's answer doesn't say how the list goes on");
     const events = items.map(item => this._googleEventToCanonical(item));
 
     return {
@@ -873,30 +729,46 @@ export default class GoogleProvider extends BaseAccountProvider {
     };
   }
 
+  /** One event, or one day of a series ({ seriesId, key, allDay }), as it is in the account now; null when it isn't there any more. */
+  async fetchCalendarEvent(credentials, providerCalendarId, where, onTokenRefreshed = null) {
+    const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${encodeURIComponent(where)}`;
+    const read = async () => {
+      if (where.seriesId) return this._withDay(credentials, providerCalendarId, where, onTokenRefreshed, async (_current, _id, day) => day);
+      try { return await this._httpGet(url, credentials.accessToken); }
+      catch (err) {
+        if (err.status !== 401 && !err.message.includes("401") && !err.message.includes("invalid authentication")) throw err;
+        const renewed = await this.refreshToken({}, credentials);
+        if (onTokenRefreshed) await onTokenRefreshed(renewed);
+        return this._httpGet(url, renewed.accessToken);
+      }
+    };
+    try {
+      const event = await read();
+      if (!event?.id) throw incompleteAnswer("Google's answer has no event");
+      return event.status === "cancelled" ? null : this._googleEventToCanonical(event);
+    } catch (err) { if ([404, 410].includes(err.status)) return null; throw err; }
+  }
+
   async createCalendarEvent(credentials, providerCalendarId, canonicalEvent, onTokenRefreshed = null, { notifyAttendees } = {}) {
-    let token = credentials.accessToken;
-    const body = JSON.stringify(this._canonicalToGoogleEvent(canonicalEvent));
+    // The event's id is chosen here (letters a-v and digits), so a create whose answer was lost and that is
+    // sent again finds its event instead of making a second one.
+    const id = String(canonicalEvent.id || "").replaceAll("-", "").toLowerCase();
+    const ownId = /^[a-v0-9]{5,1024}$/u.test(id) ? id : null;
+    const body = JSON.stringify({ ...this._canonicalToGoogleEvent(canonicalEvent), ...(ownId ? { id: ownId } : {}) });
     const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events?${this._sendUpdates(notifyAttendees)}`;
 
-    const execute = async (accessToken) => this._httpPost(url, body, "application/json", accessToken);
-
-    try {
-      const gEvent = await execute(token);
-      return this._googleEventToCanonical(gEvent);
-    } catch (err) {
-      if (err.message.includes("401") || err.message.includes("invalid authentication")) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (onTokenRefreshed) await onTokenRefreshed(renewed);
-        const gEvent = await execute(token);
-        return this._googleEventToCanonical(gEvent);
+    const execute = async (accessToken) => {
+      try { return await this._httpPost(url, body, "application/json", accessToken); }
+      catch (err) {
+        if (err.status !== 409 || !ownId) throw err;
+        return this._httpGet(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${ownId}`, accessToken);
       }
-      throw err;
-    }
+    };
+
+    return this._googleEventToCanonical(await this._withGoogleToken(credentials, onTokenRefreshed, execute));
   }
 
   async updateCalendarEvent(credentials, providerCalendarId, providerEventId, patch, scope = "event", onTokenRefreshed = null, { notifyAttendees, guestsBefore = null } = {}) {
-    let token = credentials.accessToken;
     const change = this._canonicalToGoogleEvent(patch);
     const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${encodeURIComponent(providerEventId)}?${this._sendUpdates(notifyAttendees)}`;
 
@@ -904,38 +776,15 @@ export default class GoogleProvider extends BaseAccountProvider {
       ? this._patchGuests(url, accessToken, (event) => ({ ...change, attendees: this._keepAnswers(change.attendees, event, guestsBefore) }))
       : this._httpPatch(url, JSON.stringify(change), "application/json", accessToken));
 
-    try {
-      const gEvent = await execute(token);
-      return this._googleEventToCanonical(gEvent);
-    } catch (err) {
-      if (err.message.includes("401") || err.message.includes("invalid authentication")) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (onTokenRefreshed) await onTokenRefreshed(renewed);
-        const gEvent = await execute(token);
-        return this._googleEventToCanonical(gEvent);
-      }
-      throw err;
-    }
+    return this._googleEventToCanonical(await this._withGoogleToken(credentials, onTokenRefreshed, execute));
   }
 
   async deleteCalendarEvent(credentials, providerCalendarId, providerEventId, onTokenRefreshed = null, { notifyAttendees } = {}) {
-    let token = credentials.accessToken;
     const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${encodeURIComponent(providerEventId)}?${this._sendUpdates(notifyAttendees)}`;
 
     const execute = async (accessToken) => this._httpDelete(url, accessToken);
 
-    try {
-      return await execute(token);
-    } catch (err) {
-      if (err.message.includes("401") || err.message.includes("invalid authentication")) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (onTokenRefreshed) await onTokenRefreshed(renewed);
-        return await execute(token);
-      }
-      throw err;
-    }
+    return this._withGoogleToken(credentials, onTokenRefreshed, execute);
   }
 
   /**
@@ -957,7 +806,6 @@ export default class GoogleProvider extends BaseAccountProvider {
   }
 
   async respondCalendarEvent(credentials, providerCalendarId, providerEventId, response, onTokenRefreshed = null) {
-    let token = credentials.accessToken;
     const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events/${encodeURIComponent(providerEventId)}`;
 
     const execute = async (accessToken) => this._patchGuests(url, accessToken, ({ attendees = [], attendeesOmitted, guestsCanSeeOtherGuests }) => {
@@ -968,34 +816,54 @@ export default class GoogleProvider extends BaseAccountProvider {
       return attendeesOmitted || guestsCanSeeOtherGuests === false ? { attendeesOmitted: true, attendees: [answered] } : { attendees: attendees.map((guest) => (guest === own ? answered : guest)) };
     });
 
-    try {
-      const gEvent = await execute(token);
-      return this._googleEventToCanonical(gEvent);
-    } catch (err) {
-      if (err.message.includes("401") || err.message.includes("invalid authentication")) {
-        const renewed = await this.refreshToken({}, credentials);
-        token = renewed.accessToken;
-        if (onTokenRefreshed) await onTokenRefreshed(renewed);
-        const gEvent = await execute(token);
-        return this._googleEventToCanonical(gEvent);
-      }
-      throw err;
+    return this._googleEventToCanonical(await this._withGoogleToken(credentials, onTokenRefreshed, execute));
+  }
+
+  /** One day of a series, named by its original start: the account's own event for it. A day that isn't there answers 404. */
+  async _withDay(credentials, providerCalendarId, { seriesId, key, allDay }, onTokenRefreshed, run) {
+    const events = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(providerCalendarId)}/events`;
+    let current = credentials;
+    const find = () => this._httpGet(`${events}/${encodeURIComponent(seriesId)}/instances?originalStart=${encodeURIComponent(allDay ? key : new Date(key).toISOString())}`, current.accessToken);
+    let found;
+    try { found = await find(); } catch (err) {
+      if (err.status !== 401 && !err.message.includes("401") && !err.message.includes("invalid authentication")) throw err;
+      current = await this.refreshToken({}, credentials);
+      if (onTokenRefreshed) await onTokenRefreshed(current);
+      found = await find();
     }
+    const day = requireList(found?.items, "Google's answer").find((item) => item.status !== "cancelled");
+    if (!day) throw Object.assign(new Error("The account no longer has this day of the event"), { status: 404 });
+    return run(current, day.id, day);
+  }
+
+  updateCalendarOccurrence(credentials, providerCalendarId, day, patch, onTokenRefreshed = null, told = {}) {
+    return this._withDay(credentials, providerCalendarId, day, onTokenRefreshed, (current, id) => this.updateCalendarEvent(current, providerCalendarId, id, patch, "event", onTokenRefreshed, told));
+  }
+
+  deleteCalendarOccurrence(credentials, providerCalendarId, day, onTokenRefreshed = null, told = {}) {
+    return this._withDay(credentials, providerCalendarId, day, onTokenRefreshed, (current, id) => this.deleteCalendarEvent(current, providerCalendarId, id, onTokenRefreshed, told));
+  }
+
+  respondCalendarOccurrence(credentials, providerCalendarId, day, response, onTokenRefreshed = null) {
+    return this._withDay(credentials, providerCalendarId, day, onTokenRefreshed, (current, id) => this.respondCalendarEvent(current, providerCalendarId, id, response, onTokenRefreshed));
   }
 
   _googleEventToCanonical(g) {
     const isAllDay = Boolean(g.start?.date);
     const startDate = isAllDay ? g.start.date : null;
-    const endDate = isAllDay ? g.end.date : null;
+    const endDate = isAllDay ? [startDate, otherDay(g.end?.date || otherDay(startDate, 1), -1)].sort()[1] : null;
     const startAtUtc = !isAllDay && g.start?.dateTime ? new Date(g.start.dateTime).toISOString() : null;
     const endAtUtc = !isAllDay && g.end?.dateTime ? new Date(g.end.dateTime).toISOString() : null;
 
     let recurrence = null;
     if (Array.isArray(g.recurrence) && g.recurrence.length > 0) {
-      recurrence = { rrule: g.recurrence };
+      // RRULE, EXDATE and RDATE lines, sorted into rules and original starts.
+      const { rrule, exdate, rdate } = RecurrenceEngine.recurrenceOf({ allDay: isAllDay, startDate, startAtUtc, startTimezone: g.start?.timeZone, recurrence: { rrule: g.recurrence } });
+      recurrence = { rrule: rrule.map(rule => `RRULE:${rule}`), ...(exdate.length ? { exdate } : {}), ...(rdate.length ? { rdate } : {}) };
     }
 
-    let conference = null;
+    const pasted = g.extendedProperties?.private?.appmageMeetingUrl;
+    let conference = pasted ? { type: "link", joinUrl: pasted } : null;
     if (g.conferenceData || g.hangoutLink) {
       const joinUrl = g.hangoutLink || g.conferenceData?.entryPoints?.find(e => e.entryPointType === "video")?.uri || null;
       if (joinUrl) {
@@ -1027,7 +895,7 @@ export default class GoogleProvider extends BaseAccountProvider {
       for (const ov of g.reminders.overrides) {
         reminders.push({
           method: ov.method === "email" ? "email" : "os_notification",
-          minutesBefore: parseInt(ov.minutes || 10, 10),
+          minutesBefore: Number.isFinite(Number(ov.minutes)) ? Number(ov.minutes) : 10,
           providerManaged: true
         });
       }
@@ -1046,6 +914,7 @@ export default class GoogleProvider extends BaseAccountProvider {
 
     return {
       providerEventId: g.id,
+      appmageEventId: g.extendedProperties?.private?.appmageEventId || null,
       providerEtag: g.etag || null,
       providerSequence: g.sequence || 0,
       providerUpdatedAt: g.updated || null,
@@ -1060,8 +929,8 @@ export default class GoogleProvider extends BaseAccountProvider {
       endDate,
       startAtUtc,
       endAtUtc,
-      startTimezone: g.start?.timeZone || "UTC",
-      endTimezone: g.end?.timeZone || "UTC",
+      startTimezone: g.start?.timeZone || null,
+      endTimezone: g.end?.timeZone || null,
       organizerName: g.organizer?.displayName || g.organizer?.email || null,
       organizerEmail: g.organizer?.email || null,
       creatorName: g.creator?.displayName || g.creator?.email || null,
@@ -1098,14 +967,16 @@ export default class GoogleProvider extends BaseAccountProvider {
 
     if (canonical.allDay) {
       g.start = { date: canonical.startDate };
-      g.end = { date: canonical.endDate || canonical.startDate };
+      g.end = { date: otherDay(canonical.endDate || canonical.startDate, 1) };
     } else if (canonical.startAtUtc) {
-      g.start = { dateTime: canonical.startAtUtc, timeZone: canonical.startTimezone || "UTC" };
-      g.end = { dateTime: canonical.endAtUtc || canonical.startAtUtc, timeZone: canonical.endTimezone || "UTC" };
+      g.start = { dateTime: canonical.startAtUtc, timeZone: canonical.startTimezone || systemTimeZone() };
+      g.end = { dateTime: canonical.endAtUtc || canonical.startAtUtc, timeZone: canonical.endTimezone || canonical.startTimezone || systemTimeZone() };
     }
 
-    if (canonical.recurrence?.rrule) {
-      g.recurrence = Array.isArray(canonical.recurrence.rrule) ? canonical.recurrence.rrule : [canonical.recurrence.rrule];
+    if (canonical.recurrence !== undefined) {
+      const lines = RecurrenceEngine.recurrenceLines(canonical);
+      // A change (no id of its own) that ends the repeating says so with an empty list.
+      if (lines.length || !canonical.id) g.recurrence = lines;
     }
 
     if (Array.isArray(canonical.attendees)) {
@@ -1122,7 +993,7 @@ export default class GoogleProvider extends BaseAccountProvider {
         useDefault: false,
         overrides: canonical.reminders.map(r => ({
           method: r.method === "email" ? "email" : "popup",
-          minutes: r.minutesBefore || 10
+          minutes: r.minutesBefore ?? 10
         }))
       };
     }
@@ -1134,6 +1005,10 @@ export default class GoogleProvider extends BaseAccountProvider {
           appmageEventId: canonical.id
         }
       };
+    }
+    // Google takes no link of another meeting: it is kept with the event for this person's own devices.
+    if (canonical.conference !== undefined) {
+      g.extendedProperties = { private: { ...g.extendedProperties?.private, appmageMeetingUrl: canonical.conference?.joinUrl || "" } };
     }
 
     return g;

@@ -24,6 +24,16 @@ def load():
     return module
 
 
+def codes_for(entry, app):
+    """What an entry hands on: one link of the app's own kind, files, addresses as well, or nothing."""
+    types = "".join(re.findall(r"^MimeType=(.*)$", entry, re.M))
+    if app in (BROWSER, FILES):
+        return "%U"
+    if "x-scheme-handler/" in types:
+        return "%u"
+    return "%[FU]" if types else ""
+
+
 class OsAppLaunchTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="os-app-launch-")
@@ -47,8 +57,10 @@ class OsAppLaunchTests(unittest.TestCase):
         asked = []
         for line in self.log.read_text().splitlines() if self.log.exists() else []:
             command, _, encoded = line.rpartition(" ")
-            self.assertEqual(command, "rpc call DesktopAppRegistryRpc.launchApp --params-base64")
-            asked.append(json.loads(base64.urlsafe_b64decode(encoded)))
+            method = re.fullmatch(r"rpc call DesktopAppRegistryRpc\.(launchApp|openUrl) --params-base64", command)
+            self.assertTrue(method, command)
+            params = json.loads(base64.urlsafe_b64decode(encoded))
+            asked.append(params if method[1] == "launchApp" else (method[1], params))
         return code, asked, said.getvalue()
 
     def test_an_app_opens_by_its_id(self):
@@ -73,9 +85,9 @@ class OsAppLaunchTests(unittest.TestCase):
             self.assertEqual(self.run_with(BROWSER, str(page), page.as_uri()), (0, [asked, asked], ""))
             self.assertRegex(asked["url"], r"/a%20page%20%231%2050%25%20%C3%A4%3F\.html$")
 
-    def test_mail_phone_and_chat_open_for_their_links_without_the_address(self):
-        for app, link in (("Mail", "mailto:pat@example.org?subject=x"), ("Phone", "TEL:+15550100"), ("Chat", "tg://resolve?domain=x")):
-            self.assertEqual(self.run_with(f"org.appmage.{app}", link), (0, [{"id": f"org.appmage.{app}"}], ""))
+    def test_a_link_of_an_apps_own_kind_goes_to_the_session_as_it_is(self):
+        for app, link in (("Mail", "mailto:pat@example.org?subject=a%20\"b\" $(id)"), ("Phone", "TEL:+15550100"), ("Chat", "whatsapp://send?phone=15550100")):
+            self.assertEqual(self.run_with(f"org.appmage.{app}", link), (0, [("openUrl", {"url": link})], ""))
         for entry in (ROOT / "mkosi.extra/usr/share/applications").glob("*.desktop"):
             kinds = set(re.findall(r"x-scheme-handler/([\w.+-]+)", entry.read_text())) - {"http", "https"}
             if "Exec=/usr/bin/os-app-launch " in entry.read_text():
@@ -104,7 +116,7 @@ class OsAppLaunchTests(unittest.TestCase):
             for line in re.findall(r"^Exec=/usr/bin/os-app-launch (.+)$", entry.read_text(), re.M):
                 app, *codes = line.split()
                 self.assertEqual(app, entry.stem)
-                self.assertEqual(codes, ["%U"] if app in (BROWSER, FILES) else [], entry.name)
+                self.assertRegex(" ".join(codes), f"^(?:{codes_for(entry.read_text(), app)})$", entry.name)
 
 
 if __name__ == "__main__":

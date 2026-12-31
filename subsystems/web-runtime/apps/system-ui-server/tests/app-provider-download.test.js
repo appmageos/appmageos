@@ -313,6 +313,43 @@ test("queued provider cancellation releases the app immediately and never starts
   assert.equal(center.operationQueue.length, 0);
 });
 
+test("a running download can be cancelled until its next step begins", async () => {
+  for (const at of ["download", "install"]) {
+    const runner = Object.assign(Object.create(TaskRunnerService.prototype), {
+      tasks: new Map(), broadcastTasks() {}, broadcastTaskProgress() {}, schedulePersist() {}, updateTask() {}
+    });
+    const center = Object.assign(Object.create(AppCenterService.prototype), {
+      operationQueue: [], runningOperations: 0, maxConcurrentOperations: 1, appServer: { getService: async () => runner }, inventoryChanged: async () => {}
+    });
+    Object.defineProperty(center, "log", { value: { warn() {}, info() {}, debug() {}, error() {} } });
+    const source = center.providers.get("store");
+    let reached, installed = false;
+    const waiting = new Promise(resolve => { reached = resolve; });
+    let go;
+    const proceed = new Promise(resolve => { go = resolve; });
+    const { taskId } = await source.task("install", "org.example.App", async (task, tasks) => {
+      const report = source.transferReporter(task, tasks, "App", "install");
+      report("download", 1, 100);
+      if (at === "install") report("install");
+      reached();
+      await proceed;
+      if (at === "download") report("download", 100, 100);
+      installed = true;
+    });
+    await waiting;
+    const task = runner.getTask(taskId);
+    assert.equal(task.toJSON().cancellable, at === "download");
+    const answer = runner.cancelTask(taskId);
+    go();
+    assert.equal((await answer).success, at === "download");
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(task.status, at === "download" ? "cancelled" : "completed");
+    assert.equal(installed, at === "install");
+    assert.equal(center.activeInstalls.size, 0, "it can be started again");
+    assert.equal(task.toJSON().cancellable, false);
+  }
+});
+
 test("one default Box queues in order across failure and cancellation while another can proceed", async () => {
   const runner = Object.assign(Object.create(TaskRunnerService.prototype), {
     appServer: { getService: async () => ({ addNotification() {} }) },
@@ -434,7 +471,7 @@ test("distribution formats share plans and verified command launch without wakin
     assert.equal(record.capabilities.launch, true);
     await center.launch(profile, record.id);
     assert.deepEqual(launched, [box.id, "hello", "hello · demo", center.providers.get(profile)]);
-    assert.equal((await center.listUpdates(profile))[0].version, "2");
+    assert.equal((await center.listUpdates(profile)).apps[0].version, "2");
     await assert.rejects(center.install(profile, "hello", undefined, box.name), /Review/);
     const plan = await center.planInstall(profile, "hello", undefined, box.name);
     assert.equal(plan.transaction.digest, digest);

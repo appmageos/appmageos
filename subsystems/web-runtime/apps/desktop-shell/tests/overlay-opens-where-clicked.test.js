@@ -18,6 +18,9 @@ function nativeShell(t, { on = "HDMI-A-1", enterMs = 30 } = {}) {
   const listeners = new Map();
   const log = [];
   const shell = { on, log };
+  // A test may end while the overlay is still on its way: what is pending then must not find the next test's window, or none.
+  const timers = new Set();
+  const later = (callback, ms) => { const timer = setTimeout(callback, ms); timers.add(timer); return timer; };
   const size = output => ({ innerWidth: OUTPUTS[output].workarea.width, innerHeight: OUTPUTS[output].workarea.height });
   const fire = (type, detail) => [...(listeners.get(type) || [])].forEach(cb => cb({ type, detail }));
   const report = () => fire("appmage-overlay-output", { output: shell.on });
@@ -25,14 +28,14 @@ function nativeShell(t, { on = "HDMI-A-1", enterMs = 30 } = {}) {
     const wanted = p.output || WINDOWS[p.outputOf];
     const moves = wanted && wanted !== shell.on;
     if (moves) {
-      setTimeout(() => {
+      later(() => {
         shell.on = wanted;
         Object.assign(globalThis.window, size(wanted));
         log.push({ entered: wanted });
         report();
         fire("resize");
       }, enterMs);
-    } else if (p.reportOutput) setTimeout(report, 0);
+    } else if (p.reportOutput) later(report, 0);
     if (p.visible) log.push({ visible: shell.on });
   };
   const prior = { window: globalThis.window, raf: globalThis.requestAnimationFrame };
@@ -43,8 +46,8 @@ function nativeShell(t, { on = "HDMI-A-1", enterMs = 30 } = {}) {
     removeEventListener: (type, cb) => listeners.get(type)?.delete(cb),
     dispatchEvent: event => fire(event.type, event.detail)
   };
-  globalThis.requestAnimationFrame = cb => setTimeout(cb, 0);
-  t.after(() => { globalThis.window = prior.window; globalThis.requestAnimationFrame = prior.raf; });
+  globalThis.requestAnimationFrame = cb => later(cb, 0);
+  t.after(() => { timers.forEach(clearTimeout); globalThis.window = prior.window; globalThis.requestAnimationFrame = prior.raf; });
   return shell;
 }
 
@@ -113,6 +116,35 @@ test("a context menu waits too, and a window's popup is placed for the monitor i
   });
   // The window is at 100,148 and the overlay starts under the panel's 48 pixels.
   assert.deepEqual(shell.log.find(entry => entry.drew), { drew: "context_menu", on: "eDP-1", width: 1536, x: 130, y: 160 });
+});
+
+// Two monitors that differ in width, scale and panel edge. The overlay followed the person to the small one before the
+// menu was asked for, and the page got its new size before the shell said on which monitor it is.
+test("a window's menu is at its button when the overlay had already moved, page size first", async t => {
+  const shell = nativeShell(t, { on: "eDP-1" });
+  const view = overlayPage(shell);
+  const registered = [];
+  view.rpc = async (method, input) => { if (method === "DesktopWindowRpc.registerTransientSurfaceHost") registered.push(input); return {}; };
+  view._registerTransientHost = () => view.rpc("DesktopWindowRpc.registerTransientSurfaceHost", { viewportInsets: view.readViewportGeometry().insets, viewportScale: view.computeViewportScale() });
+  const targets = state("HDMI-A-1").targets;
+  // The small monitor has its panel on the left and gives this page 1.25 CSS pixels to a logical one.
+  Object.assign(targets[0], { workarea: { x: 60, y: 0, width: 1306, height: 768 } });
+  await settle(5);
+  view.noteCompositorState({ activeOutput: "eDP-1", targets });
+  Object.assign(globalThis.window, { innerWidth: 1306 * 1.25, innerHeight: 768 * 1.25, devicePixelRatio: 1.25 });
+  await view._registerTransientHost(); // as the page's resize does
+  assert.notDeepEqual(registered.at(-1).viewportInsets, { top: 0, bottom: 0, left: 60, right: 0 }, "still measured for the monitor before");
+  shell.on = "HDMI-A-1";
+  view.noteOverlayOutput("HDMI-A-1");
+  assert.deepEqual(registered.at(-1).viewportInsets, { top: 0, bottom: 0, left: 60, right: 0 }, "registered again for this monitor");
+  assert.equal(registered.at(-1).viewportScale.cssPerLogical, 1.25);
+  const menu = { placement: "bottom-start", resolvedAnchor: { x: 1, y: 1, width: 1, height: 1 }, anchorSpace: { origin: { x: 160, y: 100 }, rect: { x: 8, y: 6, width: 24, height: 30 }, sourceDpr: 1.25 } };
+  shell.log.length = 0;
+  await show(view, "context_menu", { output: "HDMI-A-1" }, menu);
+  await show(view, "context_menu", null, { ...menu, resolvedAnchor: { x: 1, y: 1, width: 1, height: 1 } });
+  // 100 logical right of the panel is 125 here, and the button is 8 into the window; under it at 125 + 6 + 30.
+  assert.deepEqual(shell.log.filter(entry => entry.drew).map(({ x, y }) => [x, y]), [[133, 161], [133, 161]]);
+  assert.ok(!shell.log.some(entry => entry.entered), "it did not move for this");
 });
 
 test("the dock's preview, on hover alone, opens beside the dock", async t => {

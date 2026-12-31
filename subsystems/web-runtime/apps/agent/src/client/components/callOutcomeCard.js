@@ -47,12 +47,12 @@ export function callOutcomeHtml(raw, t = (s) => s) {
   const minutes = o.durationSec ? `${Math.floor(o.durationSec / 60)}:${String(o.durationSec % 60).padStart(2, "0")}` : "";
   const meta = [minutes, o.attempts > 1 ? t("{count} attempts").replace("{count}", String(o.attempts)) : ""].filter(Boolean).join(" · ");
   return `<figure class="aga-call-outcome" data-status="${esc(o.status)}">
-    <figcaption><i class="bi bi-telephone-outbound"></i><span class="aga-call-target">${esc(o.target)}</span>
+    <figcaption><i class="bi bi-telephone-outbound"></i><span class="aga-call-target" data-i18n-skip>${esc(o.target)}</span>
       <span class="aga-call-status text-bg-${esc(s.tone)}"><i class="bi ${esc(s.icon)}"></i>${esc(labels(t)[o.status])}</span>${meta ? `<span class="aga-call-meta">${esc(meta)}</span>` : ""}</figcaption>
-    ${o.summary ? `<p>${esc(o.summary)}</p>` : ""}
-    ${o.facts.length ? `<dl>${o.facts.map((f) => `<dt>${esc(f.label || t("Note"))}</dt><dd>${esc(f.value)}</dd>`).join("")}</dl>` : ""}
-    ${o.commitments.length ? `<p class="aga-call-agreed"><strong>${esc(t("Agreed for you"))}:</strong> ${o.commitments.map(esc).join("; ")}</p>` : ""}
+    ${o.summary ? `<p data-i18n-skip>${esc(o.summary)}</p>` : ""}
+    ${o.facts.length ? `<dl>${o.facts.map((f) => `<dt>${esc(f.label || t("Note"))}</dt><dd data-i18n-skip>${esc(f.value)}</dd>`).join("")}</dl>` : ""}
+    ${o.commitments.length ? `<p class="aga-call-agreed"><strong>${esc(t("Agreed for you"))}:</strong> <span data-i18n-skip>${o.commitments.map(esc).join("; ")}</span></p>` : ""}
     ${o.blocked.length ? `<p class="aga-call-kept"><i class="bi bi-shield-lock"></i> ${esc(t("Kept off the call"))}: ${o.blocked.map(esc).join(", ")}</p>` : ""}
-    ${o.followUps.length ? `<div class="aga-call-followups">${o.followUps.map((f) => `<button type="button" class="aga-call-followup" data-followup="${esc(f)}">${esc(f)}</button>`).join("")}</div>` : ""}
+    ${o.followUps.length ? `<div class="aga-call-followups" data-i18n-skip>${o.followUps.map((f) => `<button type="button" class="aga-call-followup" data-followup="${esc(f)}">${esc(f)}</button>`).join("")}</div>` : ""}
   </figure>`;
 }

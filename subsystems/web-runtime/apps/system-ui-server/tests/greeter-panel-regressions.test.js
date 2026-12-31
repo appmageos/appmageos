@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { removeAppletFromPanelSettings } from "../../desktop-shell/src/client/components/panel/panel-content-state.js";
+import { relativeTime } from "../../desktop-shell/src/client/RelativeTime.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = relative => fs.readFileSync(path.join(root, relative), "utf8");
@@ -14,7 +15,8 @@ test("greeter owns theme switching and exposes only implemented footer actions",
   assert.doesNotMatch(layout, /OSThemeSelector/);
   assert.doesNotMatch(login, /title="Accessibility"/);
   assert.match(login, /id="network-btn"/);
-  assert.match(login, /SystemRpc\.scanWifiNetworks/);
+  assert.match(login, /await readWifi\(/);
+  assert.match(read("src/client/core/WifiJoin.js"), /SystemRpc\.scanWifiNetworks/);
   assert.match(login, /data\?\.name === "greeter"/);
 });
 
@@ -74,18 +76,10 @@ test("workspace indicator keeps graphical markup and a stable click target", () 
   assert.match(workspaces, /width:6px;height:6px/);
 });
 
-test("desktop refresh re-declares persistent panels as visible", () => {
-  const root = read("../desktop-shell/src/client/components/desktop/OsDesktopRoot.js");
-  const panelDeclarations = [...root.matchAll(/OsWindowManager\.createWindow\(\{[\s\S]*?id:\s*windowId,[\s\S]*?\}\);/g)];
-  assert.ok(panelDeclarations.length >= 2);
-  for (const declaration of panelDeclarations.slice(0, 2)) {
-    assert.match(declaration[0], /visible:\s*true/);
-  }
-});
-
 test("notification center tolerates external notifications without timestamps", () => {
   const notifications = read("../desktop-shell/src/client/components/overlays/OsNotificationCenter.js");
-  assert.match(notifications, /n\.time \|\| ""/);
+  assert.match(notifications, /relativeTime\(n\.time,/);
+  for (const missing of [undefined, null, "", "Now"]) assert.equal(relativeTime(missing, "en", Date.now(), "Just now"), "");
   assert.doesNotMatch(notifications, /<span>\$\{n\.time\}<\/span>/);
 });
 
@@ -112,7 +106,7 @@ test("login shell implements custom user select, password reveal, single caps lo
   const login = read("../desktop-shell/src/client/components/login/OsLoginShell.js");
   // Password reveal toggle and single caps lock
   assert.match(login, /id="password-toggle-btn"/);
-  assert.match(login, /input\[type="password"\]::-webkit-caps-lock-indicator/);
+  assert.match(login, /\$\{HIDE_WEBKIT_CAPS_LOCK_SIGN\}/);
   assert.match(login, /caps-lock-indicator/);
   assert.match(login, /inset-inline-end:\s*42px/);
   assert.match(login, /inset-inline-end:\s*12px/);

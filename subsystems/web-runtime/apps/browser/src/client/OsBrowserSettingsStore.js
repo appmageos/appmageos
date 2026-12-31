@@ -10,8 +10,10 @@
  * unrelated responsibility piled onto that same class.
  */
 export class OsBrowserSettingsStore {
-  constructor(storage) {
+  /** `inherited`: the profile's own storage, for a private window. Its choices apply there; changes stay in memory. */
+  constructor(storage, inherited = null) {
     this.storage = storage;
+    this.inherited = inherited;
   }
 
   static STORAGE_KEY = "appmage.browser.settings";
@@ -24,6 +26,7 @@ export class OsBrowserSettingsStore {
     restoreTabsOnStartup: true,
     defaultZoom: 1,
     trackingPreventionEnabled: true,
+    spellCheck: true,
     memorySaver: false,
     discardIdleMinutes: 10
   };
@@ -35,12 +38,16 @@ export class OsBrowserSettingsStore {
     custom: { label: "Custom…", url: "" }
   };
 
-  get() {
+  static #read(storage) {
     try {
-      return { ...OsBrowserSettingsStore.DEFAULTS, ...JSON.parse(this.storage.getItem(OsBrowserSettingsStore.STORAGE_KEY) || "{}") };
+      return JSON.parse(storage?.getItem(OsBrowserSettingsStore.STORAGE_KEY) || "{}") || {};
     } catch {
-      return { ...OsBrowserSettingsStore.DEFAULTS };
+      return {};
     }
+  }
+
+  get() {
+    return { ...OsBrowserSettingsStore.DEFAULTS, ...OsBrowserSettingsStore.#read(this.inherited), ...OsBrowserSettingsStore.#read(this.storage) };
   }
 
   set(patch) {
@@ -49,20 +56,33 @@ export class OsBrowserSettingsStore {
     return settings;
   }
 
-  searchEngineUrl(settings = this.get()) {
-    if (settings.searchEngine === "custom") {
-      return settings.searchEngineCustomUrl || OsBrowserSettingsStore.SEARCH_ENGINES.duckduckgo.url;
+  /**
+   * The engine that searches, `{ name, url }` (B-ADDR-4): every place that searches or names an
+   * engine takes both from here. A custom address is named by its site; without one, DuckDuckGo is used.
+   */
+  static engineOf(settings) {
+    const engines = OsBrowserSettingsStore.SEARCH_ENGINES;
+    const custom = settings.searchEngine === "custom" ? String(settings.searchEngineCustomUrl || "").trim() : "";
+    if (custom) {
+      try { return { name: new URL(custom).host || custom, url: custom }; } catch { /* not an address: the engine below */ }
     }
-    return OsBrowserSettingsStore.SEARCH_ENGINES[settings.searchEngine]?.url || OsBrowserSettingsStore.SEARCH_ENGINES.duckduckgo.url;
+    const engine = settings.searchEngine !== "custom" && Object.hasOwn(engines, settings.searchEngine) ? engines[settings.searchEngine] : engines.duckduckgo;
+    return { name: engine.label, url: engine.url };
+  }
+
+  searchEngine(settings = this.get()) {
+    return OsBrowserSettingsStore.engineOf(settings);
   }
 }
 
 /**
  * Turns what a person typed into an address to load: the one resolver the
- * address bar and the new-tab page share. Rules B-ADDR-1..4 in
+ * address bar and the new-tab page share. Rules B-ADDR-1..5 in
  * docs/usage.md.
  */
 const SCHEME = /^(https?:\/\/|about:|file:\/\/)/i;
+// B-ADDR-5: a mail or phone address, as a link on a page would carry it.
+const MAIL_OR_PHONE = /^(mailto|tel|sips?):\S/i;
 const PORT_PATH = "(:[0-9]{1,5})?([/?#].*)?$";
 // B-ADDR-2: names and addresses that only make sense on this machine or the
 // local network, where servers rarely have certificates.
@@ -77,10 +97,16 @@ const DOMAIN = new RegExp(`^[a-z0-9-]+(\\.[a-z0-9-]+)+${PORT_PATH}`, "i");
 export function resolveAddressInput(input, searchPrefix) {
   const trimmed = String(input || "").trim();
   if (!trimmed) return "";
-  if (SCHEME.test(trimmed)) return trimmed;
+  if (SCHEME.test(trimmed) || MAIL_OR_PHONE.test(trimmed)) return trimmed;
   if (!/\s/.test(trimmed)) {
     if (LOCAL.some((pattern) => pattern.test(trimmed))) return `http://${trimmed}`;
     if (DOMAIN.test(trimmed)) return `https://${trimmed}`;
   }
   return `${searchPrefix}${encodeURIComponent(trimmed)}`;
+}
+
+/** `input` as an address, or "" when it is words to search for: for places that keep an address, like a bookmark. */
+export function addressOf(input) {
+  const address = resolveAddressInput(input, "\0");
+  return address.startsWith("\0") ? "" : address;
 }

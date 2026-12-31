@@ -1,6 +1,6 @@
 import { escapeHtml } from "@appmage/app-sdk";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
-import { oneOutputTargets } from "../overlays/WorkspaceOverviewLayout.js";
+import { workspacesFor } from "@appmage/app-sdk/presets";
 import { shellSurfaceId } from "../../ShellSurface.js";
 
 /**
@@ -105,9 +105,9 @@ export class WorkspacesApplet extends DesktopComponentBase {
     return true;
   }
 
-  /** The workspaces shown: one output's (oneOutputTargets), never every output's in a row. */
+  /** The workspaces shown: those this panel's monitor switches (workspacesFor). */
   get targets() {
-    return oneOutputTargets(this.state?.targets, this.state?.activeOutput);
+    return workspacesFor(this.state, this.panel?.outputName || this.state?.mainOutput);
   }
 
   destroy() {

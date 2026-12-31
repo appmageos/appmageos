@@ -36,6 +36,19 @@ impl VideoPause {
         Ok(())
     }
 
+    /// Puts another video source in the place of the one there, while the video is off. The rest of the
+    /// stream, its numbering included, goes on.
+    pub fn replace_source(&self, pipeline: &Pipeline, next: Element) -> Result<(), String> {
+        let mut off = self.0.lock().unwrap();
+        let off = off.as_mut().ok_or("the video is on")?;
+        off.source.set_state(State::Null).map_err(|_| "the capture did not stop")?;
+        pipeline.remove(&off.source).map_err(|e| e.to_string())?;
+        next.set_locked_state(true);
+        pipeline.add(&next).map_err(|e| e.to_string())?;
+        off.source = next;
+        Ok(())
+    }
+
     /// Before the whole pipeline stops: it would leave out the elements held here.
     pub fn release(&self) {
         if let Some(off) = self.0.lock().unwrap().take() {
@@ -67,7 +80,9 @@ fn stop(pipeline: &Pipeline) -> Result<Off, String> {
     }
     let (_, now, pending) = source.state(STARTING);
     if now.max(pending) > State::Paused {
-        source.set_state(State::Paused).map_err(|_| "the capture did not pause")?;
+        // A picture made of several monitors would catch up on every frame of the pause: it starts anew.
+        let rest = if source.is::<gstreamer::Bin>() { State::Null } else { State::Paused };
+        source.set_state(rest).map_err(|_| "the capture did not pause")?;
     }
     source.unlink(&first);
     for element in chain.iter().rev() {
@@ -169,5 +184,35 @@ mod tests {
         for element in pipeline.iterate_elements().into_iter().flatten() {
             assert_eq!(element.current_state(), State::Null, "{}", element.name());
         }
+    }
+
+    #[test]
+    fn another_source_takes_over_and_the_stream_goes_on() {
+        let (pipeline, packets, senders) = stream();
+        let pause = VideoPause::default();
+        pipeline.set_state(State::Playing).unwrap();
+        assert!(flows(&packets));
+        let next = |description: &str| {
+            let bin = gstreamer::parse::bin_from_description(description, true).unwrap();
+            bin.set_property("name", "videosrc");
+            bin.upcast::<Element>()
+        };
+        assert!(pause.replace_source(&pipeline, next("videotestsrc is-live=true")).is_err(), "only while the video is off");
+        for description in ["videotestsrc is-live=true pattern=ball ! capsfilter caps=video/x-raw,width=800,height=200",
+                            "compositor name=c start-time-selection=first ! capsfilter caps=video/x-raw,width=640,height=100,framerate=30/1 videotestsrc is-live=true ! c."] {
+            pause.set(&pipeline, true).unwrap();
+            pause.replace_source(&pipeline, next(description)).unwrap();
+            assert_eq!(during(&packets, 200), 0, "still off");
+            pause.set(&pipeline, false).unwrap();
+            assert!(flows(&packets), "{description}");
+        }
+        // The composed picture does not catch up on the pause.
+        pause.set(&pipeline, true).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        pause.set(&pipeline, false).unwrap();
+        assert!(flows(&packets));
+        assert!(during(&packets, 500) < 60, "a burst of old pictures");
+        assert_eq!(senders.lock().unwrap().len(), 1);
+        pipeline.set_state(State::Null).unwrap();
     }
 }

@@ -13,7 +13,7 @@ const mode = z.enum(["inherit", "assisted", "locked"]);
 const SELF = { surface: "assistant-only", reason: "Acts for the calling conversation (its background agents, wake-ups and permissions); a terminal has none." };
 // Its memory is its own conversations with this person, read through its tool loop.
 const MEMORY = { surface: "assistant-only", reason: "The Assistant's memory of its own conversations, searched in its tool loop for the session's person; a person reads them in the Assistant app." };
-const OWN = { surface: "cli-only", reason: "The Assistant may not change its own permissions; a person does it in Settings or a terminal." };
+const OWN = { surface: "cli-only", reason: "A terminal can't show the card that asks the person. The Assistant calls the same AiAgentRpc method, which asks them each time in its own window; a person's own terminal runs these." };
 
 export const AGENT_CLI = defineCliGroup({
   namespace: "agent",
@@ -23,14 +23,14 @@ export const AGENT_CLI = defineCliGroup({
     // Permission profiles and each thread's profile and run mode, the person's to set.
     "profiles list": { ...OWN, description: "List profiles; * marks the one new threads use", risk: "read" },
     "profiles show": { ...OWN, description: "Print one profile as JSON", risk: "read", args: ["id"], noJson: true },
-    "profiles save": { ...OWN, description: "Create or replace one of your profiles from a JSON file", risk: "local-write", args: [{ name: "file", path: "read" }] },
+    "profiles save": { ...OWN, description: "Create or replace one of your profiles from a JSON file (development images; elsewhere in Settings)", risk: "local-write", args: [{ name: "file", path: "read" }] },
     "profiles duplicate": { ...OWN, description: "Copy a profile to edit it", risk: "local-write", args: ["id"],
       options: [{ flag: "--new-id <newId>", description: "Id of the copy" }, { flag: "--name <name>", description: "Name of the copy" }] },
-    "profiles remove": { ...OWN, description: "Delete one of your profiles (threads keep their copies)", risk: "destructive", args: ["id"] },
-    "profiles set-default": { ...OWN, description: "Use this profile for new threads", risk: "local-write", args: ["id"] },
+    "profiles remove": { ...OWN, description: "Delete one of your profiles; threads keep their copies (development images; elsewhere in Settings)", risk: "destructive", args: ["id"] },
+    "profiles set-default": { ...OWN, description: "Use this profile for new threads (development images; elsewhere in Settings)", risk: "local-write", args: ["id"] },
     "thread show": { ...OWN, description: "Show the thread's profile, mode, and whether its profile has changed", risk: "read", args: ["threadId"] },
-    "thread set-profile": { ...OWN, description: "Give the thread a fresh copy of a profile", risk: "local-write", args: ["threadId", "profileId"] },
-    "thread set-mode": { ...OWN, description: "assisted, auto or locked", risk: "local-write", args: ["threadId", "mode"] },
+    "thread set-profile": { ...OWN, description: "Give the thread a fresh copy of a profile (development images; elsewhere in the conversation)", risk: "local-write", args: ["threadId", "profileId"] },
+    "thread set-mode": { ...OWN, description: "assisted, auto or locked (outside development images only locked; the others are chosen in the conversation)", risk: "local-write", args: ["threadId", "mode"] },
     spawn: { allowance: asksAgain("starts or steers another agent that acts by itself"), ...SELF, risk: "local-write", effect: { effect: "change" },
       description: "Hand work to a background agent; it reports back when done",
       intents: ["in the background", "take care of", "work on this", "research", "organise", "tidy up", "clean up", "go through"],
@@ -74,7 +74,7 @@ export const AGENT_CLI = defineCliGroup({
       // clock was already there") over this, whose words said nothing of a timer.
       // 2026-12-10 s05: a reminder at a day and time is calendar remind (a desktop notification).
       description: "Start a timer or alarm (counts down in the panel clock), or wake yourself later",
-      intents: ["remind me in 10 minutes", "in minutes", "every day", "every morning", "alarm", "timer", "start a timer", "timer on the clock", "countdown", "when the file changes", "later today"],
+      intents: ["remind me in 10 minutes", "remind me in an hour", "in minutes", "every day", "every morning", "alarm", "set an alarm", "wake me up at", "timer", "start a timer", "timer on the clock", "countdown", "when the file changes", "later today"],
       args: z.object({
         type: z.enum(["schedule", "file", "process", "event", "monitor"]),
         instruction: z.string().min(1).describe("What to do when it fires"),
@@ -85,7 +85,7 @@ export const AGENT_CLI = defineCliGroup({
         eventName: z.string().optional(), matchField: z.string().optional(), matchValue: z.string().optional(),
         source: z.enum(["command", "file", "journal"]).optional(), command: z.string().optional(), unit: z.string().optional(), userUnit: z.boolean().optional(),
         pattern: z.string().optional(), caseSensitive: z.boolean().optional(), rateLimitMsec: z.number().optional(), timeoutMsec: z.number().optional(),
-        targetThreadId: z.string().optional(),
+        targetThreadId: z.string().optional().describe("Left out: this conversation. \"new\": a new one each time. No other can be named"),
       }),
       examples: [{ args: { type: "schedule", inSeconds: 600, label: "10 minute timer", instruction: "Tell the user their 10 minute timer is done" } }],
       docs: "agent.automation",
@@ -93,7 +93,7 @@ export const AGENT_CLI = defineCliGroup({
       to: (a) => ({ tool: "manage_triggers", args: { action: "create", ...a } }),
     },
     "triggers list": { risk: "read", effect: { effect: "read" }, description: "Your wake-up triggers", to: () => ({ tool: "manage_triggers", args: { action: "list" } }) },
-    "triggers cancel": { allowance: asksAgain("starts or steers another agent that acts by itself"), risk: "local-write", effect: { effect: "change" }, description: "Cancel a trigger", examples: [{ cmd: "agent triggers cancel t7" }], args: z.object({ triggerId: z.string().min(1) }), positional: ["triggerId"], to: (a) => ({ tool: "manage_triggers", args: { action: "cancel", ...a } }) },
+    "triggers cancel": { allowance: asksAgain("starts or steers another agent that acts by itself"), risk: "local-write", effect: { effect: "change" }, intents: ["stop the timer", "cancel the alarm", "cancel my reminder"], description: "Cancel a trigger", examples: [{ cmd: "agent triggers cancel t7" }], args: z.object({ triggerId: z.string().min(1) }), positional: ["triggerId"], to: (a) => ({ tool: "manage_triggers", args: { action: "cancel", triggerId: a.triggerId } }) },
     "permissions status": { ...SELF, risk: "read", effect: { effect: "read" }, description: "Your permissions here: profile, run mode, writable folders, network", to: () => ({ tool: "permissions_status", args: {} }) },
     "permissions check": { ...SELF, risk: "read", effect: { effect: "read" },
       description: "Dry-run a planned call through the permission checks (with no call: what you may do here)",

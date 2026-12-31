@@ -1,4 +1,5 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { attempt } from "./helpers/panelProblems.js";
 /**
  * Settings → AI → Models panel (local-ai-engine-architecture.md §7.1).
  *
@@ -15,6 +16,7 @@ import { escapeHtml } from "@appmage/app-sdk";
 // research lands. Deliberately NOT fabricated here: guessing a model's HF repo/quant instead of
 // verifying it against the real listing is exactly the mistake that shipped a dead TTS download
 // URL earlier this same effort (LocalModelDownloadService.js's resolveDownloadSource() header).
+const QUALITY_LABELS = { minimal: "Minimal", standard: "Standard", premium: "Premium" };
 const KIND_LABELS = { llm: "Chat / Tool Agent (LLM)", stt: "Speech-to-Text", tts: "Text-to-Speech", vision: "Vision", image: "Image Generation", embed: "Embeddings" };
 const KIND_ORDER = ["llm", "stt", "tts", "vision", "image", "embed"];
 
@@ -36,14 +38,11 @@ export default class LocalAiModelsPanel {
   async render(shell, container) {
     this.shell = shell;
     this._confirmingDeleteId = this._confirmingDeleteId || null;
-    let data;
-    try {
-      data = await shell.rpc("LocalModelsRpc.list");
-    } catch (err) {
-      container.innerHTML = `<div class="settings-section"><p class="text-danger">${this.t("Couldn't load the local model catalog")}: ${escapeHtml(err?.message || err)}</p></div>`;
-      return;
-    }
-    const { hardware, models } = data;
+    const data = await shell.rpc("LocalModelsRpc.list");
+    this._draw(data, container);
+  }
+
+  _draw({ hardware, models, builtIn = [] }, container) {
 
     const hwStrip = `
       <div class="settings-section lam-hw-strip">
@@ -79,12 +78,17 @@ export default class LocalAiModelsPanel {
         .lam-badge-error { color: var(--bs-danger, #dc3545); }
         .lam-badge-blocked { opacity: .6; }
         .lam-badge-waiting { color: var(--bs-warning, #f59e0b); }
+        .lam-row-limit { font-size: var(--os-text-xs); color: var(--bs-warning-text-emphasis, var(--bs-warning)); }
+        .lam-credits summary { cursor: pointer; font-weight: 500; }
+        .lam-credits-row { padding-block: 8px; font-size: var(--os-text-xs); overflow-wrap: anywhere; }
+        .lam-link { background: none; border: 0; padding: 0; color: var(--os-accent, var(--bs-primary)); text-decoration: underline; font-size: inherit; }
         .lam-row-reason { font-size: var(--os-text-xs); white-space: normal; max-inline-size: 22rem; }
       </style>
       <div class="lam-root">
         <p class="text-muted">${this.t("Download models are stored locally and run entirely on this device. Pick which model each activity uses in Settings → AI Agent.")}</p>
         ${hwStrip}
         ${groups}
+        ${this._renderCredits([...models, ...builtIn])}
       </div>`;
   }
 
@@ -114,7 +118,9 @@ export default class LocalAiModelsPanel {
         ? `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${escapeHtml(m.id)}">${this.t("Retry")}</button>`
         : "";
     } else if (m.state === "error") {
-      statusHtml = `<span class="lam-badge lam-badge-error" title="${escapeHtml(m.errorReason)}">⚠ ${this.t("Failed")}</span>`;
+      // Without a code the reason is a program's own text: it is in the log, not here.
+      statusHtml = `<span class="lam-badge lam-badge-error">⚠ ${this.t("Failed")}</span>
+        <div class="lam-row-reason text-muted">${this._escape(this.t("The download could not be completed. Try again."))}</div>`;
       actionHtml = m.runnable
         ? `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${escapeHtml(m.id)}">${this.t("Retry")}</button>`
         : "";
@@ -126,15 +132,52 @@ export default class LocalAiModelsPanel {
       actionHtml = `<button class="btn btn-sm btn-outline-primary lam-download-btn" data-id="${escapeHtml(m.id)}">${this.t("Download")}</button>`;
     }
 
+    // A model that is no longer offered goes on working where it is; say what follows it.
+    const follows = { name: m.retired?.replacedBy };
+    const retiredText = m.kind === "tts"
+      ? this.t("This voice still works but is no longer offered. A new default voice is available: {name}", follows)
+      : this.t("This model still works but is no longer offered. A new default model is available: {name}", follows);
+    const retired = m.retired ? `<div class="lam-row-sub">${escapeHtml(retiredText)}</div>` : "";
+
     return `
       <div class="lam-row" data-model-row="${escapeHtml(m.id)}">
         <div class="lam-row-main">
-          <div class="lam-row-title">${escapeHtml(m.id)} <span class="lam-tier-badge">${escapeHtml(this.t(m.qualityTier || ""))}</span></div>
+          <div class="lam-row-title">${escapeHtml(m.id)} ${m.qualityTier ? `<span class="lam-tier-badge">${escapeHtml(this.t(QUALITY_LABELS[m.qualityTier] || m.qualityTier))}</span>` : ""}</div>
           <div class="lam-row-sub text-muted">${escapeHtml(ramLabel)}</div>
+          ${this._renderLimits(m.rights)}
+          ${retired}
         </div>
         <div class="lam-row-status">${statusHtml}</div>
         <div class="lam-row-action">${actionHtml}</div>
       </div>`;
+  }
+
+  _link(address, text) {
+    return `<button type="button" class="lam-link" data-address="${escapeHtml(address)}">${escapeHtml(text)}</button>`;
+  }
+
+  /** The licence, and in plain words what limits the use of a model: in its row, so before a download. */
+  _renderLimits(rights) {
+    if (!rights) return "";
+    const license = `<div class="lam-row-sub text-muted">${escapeHtml(this.t("Licence: {name}", { name: rights.license }))}</div>`;
+    return license + rights.limits.map((limit) => {
+      const text = limit.kind === "revenue"
+        ? this.t("Companies above a yearly revenue named in the licence may not use this model commercially.")
+        : this.t("Trained on data that may only be used for research ({name}). Check this before you use it commercially.", { name: limit.name });
+      return `<div class="lam-row-limit"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> ${escapeHtml(text)} ${this._link(limit.source, this.t("Read the terms"))}</div>`;
+    }).join("");
+  }
+
+  _renderCredits(models) {
+    const rows = models.filter((m) => m.rights).map(({ id, rights }) => `
+      <div class="lam-credits-row">
+        <strong>${escapeHtml(id)}</strong>
+        <div>${this._link(rights.source, this.t("Licence: {name}", { name: rights.license }))}</div>
+        <div>${escapeHtml(this.t("Trained on: {data}", { data: this.t(rights.data.about) }))} ${this._link(rights.data.source, this.t("Source"))}</div>
+        ${rights.data.published ? "" : `<div class="text-muted">${escapeHtml(this.t("The publisher doesn't say in detail what this model was trained on."))}</div>`}
+        ${rights.credits.length ? `<div>${escapeHtml(this.t("Thanks to: {names}", { names: rights.credits.join("; ") }))}</div>` : ""}
+      </div>`).join("");
+    return rows ? `<details class="settings-section lam-credits"${this._creditsOpen ? " open" : ""}><summary>${escapeHtml(this.t("Licences and credits of the AI models"))}</summary>${rows}</details>` : "";
   }
 
   _escape(text) { return escapeHtml(text); }
@@ -149,7 +192,8 @@ export default class LocalAiModelsPanel {
           await shell.withLiveSpaceConfirm((spaceConfirmed) => shell.rpc("LocalModelsRpc.download", { id, ...(spaceConfirmed ? { spaceConfirmed } : {}) }));
         } catch (err) {
           this.log?.warn?.("LocalAiModelsPanel: download failed to start", { id, code: err?.code, error: err?.message });
-          if (err?.code === "LIVE_SPACE_TOO_LARGE") await shell.alertDialog(err.message, { title: shell.t("Little memory left") });
+          if (err?.code === "LIVE_SPACE_TOO_LARGE") await shell.alertDialog(this.t(err.message), { title: shell.t("Little memory left") });
+          else await shell.alertDialog(this.t("The download could not be started. Try again in a moment."), { title: this.t("That didn't work") });
         }
         await this.render(shell, container);
         await this.bindEvents(shell, container);
@@ -157,15 +201,16 @@ export default class LocalAiModelsPanel {
       });
     });
 
+    container.querySelectorAll(".lam-link").forEach((link) => {
+      link.addEventListener("click", () => attempt(shell, this.t("The link could not be opened."), () => shell.rpc("DesktopAppRegistryRpc.openUrl", { url: link.dataset.address }), { button: link }));
+    });
+    // The page is drawn again while a download runs: the credits stay open.
+    container.querySelector(".lam-credits")?.addEventListener("toggle", (event) => { this._creditsOpen = event.target.open; });
+
     // Cancel stops the transfer and any wait for the internet connection.
     container.querySelectorAll(".lam-cancel-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        try {
-          await shell.rpc("LocalModelsRpc.cancelDownload", { id: btn.dataset.id });
-        } catch (err) {
-          this.log?.warn?.("LocalAiModelsPanel: cancel failed", { id: btn.dataset.id, error: err?.message });
-        }
+        await attempt(shell, this.t("The download could not be cancelled. Try again."), () => shell.rpc("LocalModelsRpc.cancelDownload", { id: btn.dataset.id }), { button: btn });
         await this.render(shell, container);
         await this.bindEvents(shell, container);
       });
@@ -220,8 +265,15 @@ export default class LocalAiModelsPanel {
     const tick = async () => {
       if (!container.isConnected) { this._polling = false; return; }
       if (!container.querySelector(".lam-badge-downloading")) { this._polling = false; return; }
-      await this.render(shell, container);
-      await this.bindEvents(shell, container);
+      // A read that failed once leaves the page as it is; the next one shows the progress again.
+      try {
+        const data = await shell.rpc("LocalModelsRpc.list");
+        if (!container.isConnected) { this._polling = false; return; }
+        this._draw(data, container);
+        await this.bindEvents(shell, container);
+      } catch (err) {
+        this.log?.warn?.("LocalAiModelsPanel: progress not read", { error: err?.message });
+      }
       setTimeout(tick, 1200);
     };
     setTimeout(tick, 1200);

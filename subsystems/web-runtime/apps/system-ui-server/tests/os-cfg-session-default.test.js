@@ -4,8 +4,9 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 
 const source = await readFile(new URL("../src/bin/os-cfg.js", import.meta.url), "utf8");
-const start = source.indexOf("async function callRpc(");
-const end = source.indexOf("\n}\n", start) + 2;
+// callRpc and the two functions above it that it is made of
+const start = source.indexOf("async function callRpcOrThrow(");
+const end = source.indexOf("\n}\n", source.indexOf("async function callRpc(", start)) + 2;
 assert.ok(start >= 0 && end > start, "production RPC dispatcher exists");
 
 test("RPC discovery uses the actual non-root UID, including live-session UID below 1000", async () => {

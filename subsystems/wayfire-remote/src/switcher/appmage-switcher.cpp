@@ -21,6 +21,7 @@
 
 #include <wayfire/view.hpp>
 #include <wayfire/output.hpp>
+#include <wayfire/output-layout.hpp>
 #include <wayfire/signal-definitions.hpp>
 
 #include <wayfire/render-manager.hpp>
@@ -283,6 +284,8 @@ class appmage_switcher_instance_t : public wf::per_output_plugin_instance_t, pub
     };
 
     std::shared_ptr<switcher_render_node_t> render_node;
+    /* The one that shows now. Windows of every monitor are in it, so two of them would share the windows' transformers. */
+    static inline appmage_switcher_instance_t *shown = nullptr;
     wf::plugin_activation_data_t grab_interface = {
         .name = "appmage-switcher",
         .capabilities = wf::CAPABILITY_MANAGE_COMPOSITOR,
@@ -460,9 +463,25 @@ class appmage_switcher_instance_t : public wf::per_output_plugin_instance_t, pub
      * Also lower any fullscreen views that are active */
     bool init_switcher()
     {
+        if (shown)
+        {
+            // It still animates its end on another monitor.
+            shown->input_grab->ungrab_input();
+            shown->deinit_switcher();
+        }
+
         if (!output->activate_plugin(&grab_interface))
         {
             return false;
+        }
+
+        shown = this;
+        for (auto other : wf::get_core().output_layout->get_outputs())
+        {
+            if (other != output)
+            {
+                other->connect(&view_disappeared);
+            }
         }
 
         output->render->add_effect(&pre_hook, wf::OUTPUT_EFFECT_PRE);
@@ -476,7 +495,10 @@ class appmage_switcher_instance_t : public wf::per_output_plugin_instance_t, pub
     void deinit_switcher()
     {
         active = false;
+        shown  = nullptr;
         output->deactivate_plugin(&grab_interface);
+        view_disappeared.disconnect();
+        output->connect(&view_disappeared);
 
         output->render->rem_effect(&pre_hook);
         if (render_node)
@@ -485,7 +507,7 @@ class appmage_switcher_instance_t : public wf::per_output_plugin_instance_t, pub
             render_node = nullptr;
         }
 
-        for (auto& view : output->wset()->get_views())
+        for (auto& view : all_views(0))
         {
             if (!view)
             {
@@ -649,12 +671,32 @@ class appmage_switcher_instance_t : public wf::per_output_plugin_instance_t, pub
         }
     }
 
-    // returns a list of mapped views
+    /* The windows of every monitor, those of this one first. */
+    std::vector<wayfire_toplevel_view> all_views(uint32_t flags) const
+    {
+        auto views = output->wset()->get_views(flags);
+        for (auto other : wf::get_core().output_layout->get_outputs())
+        {
+            if (other != output)
+            {
+                auto more = other->wset()->get_views(flags);
+                views.insert(views.end(), more.begin(), more.end());
+            }
+        }
+
+        return views;
+    }
+
+    bool on_other_output(wayfire_toplevel_view view) const
+    {
+        return view->get_output() != output;
+    }
+
+    // returns a list of mapped views on the current workspace of each monitor
     std::vector<wayfire_toplevel_view> get_workspace_views() const
     {
-        auto all_views = output->wset()->get_views(wf::WSET_MAPPED_ONLY | wf::WSET_CURRENT_WORKSPACE);
         std::vector<wayfire_toplevel_view> filtered;
-        for (auto& v : all_views)
+        for (auto& v : all_views(wf::WSET_MAPPED_ONLY | wf::WSET_CURRENT_WORKSPACE))
         {
             if (!v || !v->is_mapped())
             {
@@ -784,7 +826,8 @@ class appmage_switcher_instance_t : public wf::per_output_plugin_instance_t, pub
                 continue;
             }
 
-            if (sv.view == fading_view)
+            // A window of another monitor is there already: it does not fly to a place on this one.
+            if ((sv.view == fading_view) || on_other_output(sv.view))
             {
                 // Freeze in place
                 sv.attribs.off_x.set(sv.attribs.off_x, sv.attribs.off_x);
@@ -797,7 +840,11 @@ class appmage_switcher_instance_t : public wf::per_output_plugin_instance_t, pub
                 sv.attribs.alpha.restart_with_end(0.0);
                 sv.attribs.timer.start();
                 // make sure we don't fade out the other unfocused view instance as well
-                fading_view = nullptr;
+                if (sv.view == fading_view)
+                {
+                    fading_view = nullptr;
+                }
+
                 continue;
             }
 
@@ -927,11 +974,17 @@ class appmage_switcher_instance_t : public wf::per_output_plugin_instance_t, pub
 
         transform->color[3] = sv.attribs.alpha;
         render_view_scene(sv.view, buffer);
+        if (on_other_output(sv.view))
+        {
+            // Its own monitor draws the same window: there it stays as it is.
+            transform->translation = transform->scaling = transform->rotation = glm::mat4(1.0);
+            transform->color[3]    = sv.view->minimized ? 0.0 : 1.0;
+        }
     }
 
     std::vector<SwitcherView*> calculate_render_order()
     {
-        auto sorted_views = output->wset()->get_views(wf::WSET_SORT_STACKING);
+        auto sorted_views = all_views(wf::WSET_SORT_STACKING);
         std::map<wayfire_toplevel_view, int> view_order;
         for (size_t i = 0; i < sorted_views.size(); i++)
         {

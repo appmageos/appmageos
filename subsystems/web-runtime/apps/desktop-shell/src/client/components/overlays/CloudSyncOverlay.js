@@ -863,7 +863,7 @@ export class CloudSyncOverlay extends DesktopComponentBase {
       card.innerHTML = `
         <i class="bi ${escapeHtml(item.icon)}" style="font-size:var(--os-text-lg);"></i>
         <div class="os-cs-card-info">
-          <div class="os-cs-card-name" style="font-size:var(--os-text-xs);">${this.escapeHtml(item.name)}</div>
+          <div class="os-cs-card-name" style="font-size:var(--os-text-xs);" data-i18n-skip>${this.escapeHtml(item.name)}</div>
           <div class="os-cs-card-sub" style="font-size:var(--os-text-2xs);">${this.escapeHtml(item.size)} · ${this.escapeHtml(item.time)}</div>
         </div>
         <span class="os-cs-badge up-to-date"><i class="bi bi-check2"></i> ${this.t("Synced")}</span>
@@ -889,7 +889,7 @@ export class CloudSyncOverlay extends DesktopComponentBase {
       card.innerHTML = `
         <div class="os-cs-card-icon"><i class="bi bi-cloud-check-fill text-primary"></i></div>
         <div class="os-cs-card-info">
-          <div class="os-cs-card-name">${this.escapeHtml(acc.label || acc.name || acc.provider || "Cloud Account")}</div>
+          <div class="os-cs-card-name" ${acc.label || acc.name || acc.provider ? "data-i18n-skip" : ""}>${this.escapeHtml(acc.label || acc.name || acc.provider || "Cloud Account")}</div>
           <div class="os-cs-card-sub">${this.escapeHtml(acc.provider || "s3-compatible")} · ${this.escapeHtml(acc.bucket || "Connected")}</div>
         </div>
         <span class="os-cs-badge up-to-date"><i class="bi bi-check2"></i> ${this.t("Connected")}</span>

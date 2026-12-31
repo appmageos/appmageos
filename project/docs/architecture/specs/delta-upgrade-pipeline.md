@@ -3,7 +3,7 @@ title: Delta Upgrade Pipeline
 description: How AppMageOS ships OS upgrades as small, resumable, verifiable deltas instead of full-image redownloads, using systemd-sysupdate against our erofs/UKI/GPT/dm-verity architecture.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-24
+last_updated: 2026-12-29
 maturity: preview
 document_stage: draft
 ---
@@ -266,6 +266,12 @@ the spec-defined, upstream-maintained answer instead of inventing one.
   (`mark_boot_result` -> `appmage_disk_protection.remember_started_entry`).
   It runs in the new release, so updates staged by 0.3.0 are covered. An
   entry picked in the boot menu later is remembered as before.
+  When the firmware refuses the write, the update still counts as installed
+  and the note `startEntryPending` stays in the transaction: the update
+  engine tries again while that release runs, after 1 minute, then at
+  growing waits of up to an hour, and at each later start of it, until the
+  write succeeds. Later updates are not held up, and the person sees no
+  message.
 
 ### casync -- the efficient transport underneath it
 

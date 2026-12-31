@@ -11,6 +11,7 @@ async function fileExistsSafe(targetPath) {
 }
 import path from "path";
 import { FORMAT_CATEGORIES } from "./PosixLocale.js";
+import { notInForce } from "../settings-apply.js";
 
 /** environment.d/10-locale.conf: the language, and the regional formats when the person chose them. */
 export function localeEnvironmentFile(env) {
@@ -75,6 +76,7 @@ export default class NativePreferences {
     const language = env.LANGUAGE || "en";
     const envFileDir = path.join(user.home, ".config", "environment.d");
     const envFilePath = path.join(envFileDir, "10-locale.conf");
+    const failed = [];
     
     try {
       if (!(await access(envFileDir).then(() => true, () => false))) {
@@ -84,7 +86,7 @@ export default class NativePreferences {
       await writeFile(envFilePath, localeEnvironmentFile(env), "utf8");
       this.service.chownToUser(envFilePath, user);
     } catch (err) {
-      this.service.log.error("Failed to write user locale environment.d:", err);
+      failed.push(`environment.d: ${err.message}`);
     }
 
     const setting = (key, value) => ["gsettings", "set", "org.gnome.desktop.interface", key, String(value)];
@@ -102,6 +104,10 @@ export default class NativePreferences {
       setting("enable-animations", animations),
     ];
     // One that fails (a theme this system does not have) does not keep the others from being set.
-    for (const command of commands) await processService.runUserCommand(command, { user });
+    for (const command of commands) {
+      const result = await processService.runUserCommand(command, { user });
+      if (result?.success === false) failed.push(`${command.slice(0, 5).join(" ")}: ${(result.stderr || result.error || "").trim()}`);
+    }
+    if (failed.length) throw notInForce("APPS_NOT_TOLD", failed.join("; "));
   }
 }

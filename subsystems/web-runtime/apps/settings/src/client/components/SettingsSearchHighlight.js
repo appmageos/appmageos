@@ -5,7 +5,7 @@
 // search and leaves the page that is open. A new query moves the highlight back to the top. With no
 // match the sidebar says so and Enter does nothing. Clicking a result opens it as before.
 
-import { ROW_FLASH_CLASS, ROW_FLASH_STYLES } from "./panels/helpers/settingRowHighlight.js";
+import { ROW_FLASH_CLASS, flashStyles } from "./panels/helpers/settingRowHighlight.js";
 
 export const HIGHLIGHT_CLASS = "search-highlight";
 const ROWS = ".settings-row, .os-list-row, .form-group, label, .settings-card";
@@ -87,12 +87,7 @@ export class SettingsSearchHighlight {
     if (q.length < 3 || !content) return null;
     const row = [...content.querySelectorAll(ROWS)].find((node) => node.textContent.replace(/\s+/gu, " ").toLowerCase().includes(q));
     if (!row) return null;
-    if (typeof document !== "undefined" && !document.getElementById("os-assistant-row-flash-styles")) {
-      const style = document.createElement("style");
-      style.id = "os-assistant-row-flash-styles";
-      style.textContent = ROW_FLASH_STYLES;
-      document.head.appendChild(style);
-    }
+    flashStyles();
     row.scrollIntoView?.({ block: "center", behavior: "auto" });
     row.classList.add(ROW_FLASH_CLASS);
     clearTimeout(row._searchFlashTimer);

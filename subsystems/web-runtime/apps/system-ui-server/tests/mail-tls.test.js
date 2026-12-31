@@ -59,7 +59,7 @@ test("a server with a certificate nobody vouches for never gets the password", a
   const provider = new ImapSmtpProvider();
   for (const [protocol, implicit] of [["imap", true], ["imap", false], ["smtp", false]]) {
     const { port, seen } = await mailServer(protocol, { implicit });
-    const go = protocol === "imap" ? provider.fetchMessages(creds(port, { imapSsl: implicit })) : provider.sendMessage(creds(port), draft);
+    const go = protocol === "imap" ? provider.openMailbox(creds(port, { imapSsl: implicit })) : provider.sendMessage(creds(port), draft);
     await assert.rejects(go, { code: "certificate-not-trusted" }, `${protocol} ${implicit}`);
     assert.doesNotMatch(seen.heard, SECRET);
     if (protocol === "imap") await assert.rejects(provider.verifyConnection({}, creds(port, { imapSsl: implicit })), { code: "certificate-not-trusted" });
@@ -68,7 +68,7 @@ test("a server with a certificate nobody vouches for never gets the password", a
 
 test("a certificate for another name is refused", async () => {
   const { port, seen } = await mailServer("imap", { implicit: true });
-  await assert.rejects(new ImapSmtpProvider({ ca: cert }).fetchMessages(creds(port, { imapHost: "127.0.0.1" })), { code: "certificate-not-trusted" });
+  await assert.rejects(new ImapSmtpProvider({ ca: cert }).openMailbox(creds(port, { imapHost: "127.0.0.1" })), { code: "certificate-not-trusted" });
   assert.doesNotMatch(seen.heard, SECRET);
 });
 
@@ -76,7 +76,7 @@ test("a server without TLS never gets the password", async () => {
   const provider = new ImapSmtpProvider({ ca: cert });
   for (const protocol of ["imap", "smtp"]) {
     const { port, seen } = await mailServer(protocol, { starttls: false });
-    const go = protocol === "imap" ? provider.fetchMessages(creds(port, { imapSsl: false })) : provider.sendMessage(creds(port, { smtpSsl: false }), draft);
+    const go = protocol === "imap" ? provider.openMailbox(creds(port, { imapSsl: false })) : provider.sendMessage(creds(port, { smtpSsl: false }), draft);
     await assert.rejects(go, { code: "not-encrypted" });
     assert.doesNotMatch(seen.heard, SECRET);
   }
@@ -92,7 +92,7 @@ test("a trusted server works, with TLS from the start or after STARTTLS", async 
   const provider = new ImapSmtpProvider({ ca: cert });
   for (const implicit of [true, false]) {
     const { port, seen } = await mailServer("imap", { implicit });
-    assert.deepEqual((await provider.fetchMessages(creds(port, { imapSsl: implicit }))).messages, []);
+    (await provider.openMailbox(creds(port, { imapSsl: implicit }))).close();
     assert.match(seen.heard, /LOGIN "a@example.test" "pass"/u);
     assert.doesNotMatch(seen.clear, SECRET);
   }

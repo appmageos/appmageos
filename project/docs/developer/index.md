@@ -3,7 +3,7 @@ title: AppMageOS Developer Guide
 description: Build, test, document, and extend the AppMageOS Technical Preview using its supported repository and VM workflows.
 guide: developer
 version: 0.3.0
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -25,6 +25,7 @@ Build AppMageOS without blurring its boundaries: immutable release images, a wri
 ## Build and runtime
 
 - [Build AppMageOS from Source](building/build-from-source.md)
+- [Develop AppMageOS on AppMageOS](building/develop-on-appmageos.md): the development container, without root and without a package manager
 - [Build Images and Subsystems](building/build-images-and-subsystems.md)
 - [Web-Native Application Development](apps/web-native-application-development.md)
 - [RPC Events and UI Automation](runtime/rpc-events-and-ui-automation.md)

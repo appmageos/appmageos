@@ -79,12 +79,16 @@ fi
   echo "or set WINDOWS_BOOTMGFW_STUB=/path/to/some.efi" >&2
   exit 1
 }
+# The installer refuses a disk whose EFI/Boot program says that it is systemd-boot; Windows' own never does.
+STUB="$(mktemp --suffix=.efi)"
+LC_ALL=C sed 's/LoaderInfo: systemd-boot/LoaderInfo: windows-stub/' "$STUB_SRC" > "$STUB"
 sudo mount "$ESP_PART" "$MNT"
 sudo mkdir -p "$MNT/EFI/Microsoft/Boot" "$MNT/EFI/Boot"
-sudo cp "$STUB_SRC" "$MNT/EFI/Microsoft/Boot/bootmgfw.efi"
-sudo cp "$STUB_SRC" "$MNT/EFI/Boot/bootx64.efi"
+sudo cp "$STUB" "$MNT/EFI/Microsoft/Boot/bootmgfw.efi"
+sudo cp "$STUB" "$MNT/EFI/Boot/bootx64.efi"
 sync
 sudo umount "$MNT"
+rm -f "$STUB"
 
 echo "==> Creating a real /Windows/System32 tree (the actual signature detect_windows_os() checks for)"
 sudo ntfs-3g "$WIN_PART" "$MNT"

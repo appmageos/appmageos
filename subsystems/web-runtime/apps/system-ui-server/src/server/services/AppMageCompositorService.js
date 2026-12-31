@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { CompositorSession } from "../helpers/compositor-session.js";
+import { workspaceOutput } from "../../client/core/MonitorWorkspaces.js";
+import { askWindowBridge } from "../desktop/WindowBridge.js";
 
 const MAX_FRAME = 4 * 1024 * 1024;
 
@@ -11,6 +13,24 @@ function encodeFrame(value) {
   const header = Buffer.allocUnsafe(4);
   header.writeUInt32LE(payload.length, 0);
   return Buffer.concat([header, payload]);
+}
+
+// The compositor reads these as whole numbers and refuses anything else; a scaled screen gives fractions.
+const WHOLE = ["id", "x", "y", "width", "height", "margin", "ttlMs"];
+const SHARES = ["x", "y", "width", "height"]; // of the screen, when `relative`
+
+/** The request of one of our compositor methods with whole pixels. Throws on what is no number: a fault of the caller. */
+export function wholeNumbers(data = {}) {
+  const result = { ...data };
+  for (const key of WHOLE) {
+    const value = result[key];
+    if (value === undefined || (result.relative === true && SHARES.includes(key))) continue;
+    if (!Number.isFinite(value) || Math.abs(value) >= 2 ** 31 || (key === "id" && !Number.isInteger(value))) {
+      throw new TypeError(`${key} must be a whole number for the compositor`);
+    }
+    result[key] = Math.round(value);
+  }
+  return result;
 }
 
 /** Sole trusted Wayfire IPC client for the AppMage desktop runtime. */
@@ -57,6 +77,17 @@ export default class AppMageCompositorService extends BaseService {
   }
 
   async call(method, data = {}) {
+    const answer = await this._ask(method, method.startsWith("appmage/") ? wholeNumbers(data) : data);
+    // Under an open menu the window has no keyboard yet: the shell must know, or it gives the keys back to the desktop (desktop_keys.rs).
+    if (method === "appmage/focus-view" && answer?.focused) await this._tellRaised();
+    return answer;
+  }
+
+  async _tellRaised() {
+    await askWindowBridge("/raised", { body: {} }).catch((error) => this.log.debug("The shell was not told about the raised window", { error: error?.message }));
+  }
+
+  async _ask(method, data) {
     const socketPath = await this.ensureSocketPath();
     if (!socketPath) throw new Error("Wayfire IPC socket is unavailable");
     return new Promise((resolve, reject) => {
@@ -125,6 +156,22 @@ export default class AppMageCompositorService extends BaseService {
     return this.state;
   }
 
+  /**
+   * The keyboard layouts of the session as the compositor has them, or null when it cannot say (a
+   * compositor from before an update, or none). REQUEST changes the active one first:
+   * { index } | { next: true } | { latin: true }.
+   */
+  async keyboard(request = null) {
+    const state = await (request ? this.call("appmage/set-keyboard-layout", request) : this.call("appmage/keyboard-state"));
+    return Array.isArray(state?.layouts) ? state : null;
+  }
+
+  /** Other layouts until this compositor ends: the login screen, which has no configuration of its own. */
+  async configureKeyboard({ layout, variant, options }) {
+    const result = await this.call("appmage/keyboard-configure", { layout, variant, options });
+    if (result?.error) throw Object.assign(new Error("The keyboard layout could not be used."), { code: "KEYBOARD_LAYOUT_UNKNOWN" });
+  }
+
   currentTarget(output = null) {
     const targets = this.state?.targets || [];
     // Without a named output: the active one's (state.activeOutput), not whichever output is listed first.
@@ -144,7 +191,7 @@ export default class AppMageCompositorService extends BaseService {
 
   async switchRelative(dx, dy) {
     if (!this.state) await this.refresh();
-    const current = this.currentTarget();
+    const current = this.currentTarget(workspaceOutput(this.state) || null);
     if (!current) throw new Error("No active workspace");
     const x = Math.max(0, Math.min(current.gridWidth - 1, current.workspaceX + dx));
     const y = Math.max(0, Math.min(current.gridHeight - 1, current.workspaceY + dy));
@@ -158,6 +205,13 @@ export default class AppMageCompositorService extends BaseService {
     if (result?.error) throw new Error(result.error);
     await this.refresh();
     return result;
+  }
+
+  /** How the workspaces of several monitors belong together, and which monitor is the main one. */
+  async setWorkspaceMode(mode, main = "") {
+    const result = await this.call("appmage/workspace-mode", { mode, main });
+    if (result?.error) throw new Error(result.error);
+    await this.refresh();
   }
 
   /** The long-lived connection that owns this session's mirrors. */
@@ -250,6 +304,9 @@ export default class AppMageCompositorService extends BaseService {
     socket.once("connect", () => {
       socket.write(encodeFrame({ method: "appmage/subscribe", data: {} }));
       this.refresh().catch(error => this.log.warn(`Compositor state refresh failed: ${error.message}`));
+      // A compositor that just started knows neither the choice nor the main monitor.
+      Promise.resolve(this.appServer?.getService?.("OSConfigurationService")).then(config => config?.applyWorkspaceMode?.())
+        .catch(error => this.log.warn("The workspaces of several monitors were not set", { error: error?.message }));
     });
     socket.on("data", chunk => {
       buffer = Buffer.concat([buffer, chunk]);
@@ -284,6 +341,11 @@ export default class AppMageCompositorService extends BaseService {
   handleEvent(event) {
     if (!event?.event) {
       if (Array.isArray(event?.targets)) this.state = event;
+      return;
+    }
+    if (event.event === "appmage/keyboard-layout#") {
+      // The switch key, a click on an indicator, or other layouts in the settings. Pages read it in their language.
+      this.appServer.io?.emit("keyboard-layout-changed", { index: event.index, count: event.layouts?.length || 0 });
       return;
     }
     this.refresh().catch(error => this.log.warn(`Compositor refresh failed: ${error.message}`));

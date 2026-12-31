@@ -1,16 +1,16 @@
 #!/usr/bin/env bun
 import { Command } from 'commander';
 import { execFileSync } from 'child_process';
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, readdirSync } from 'fs';
 import { readFile, stat, mkdir as mkdirAsync, writeFile as writeFileAsync, rename as renameAsync, rm as rmAsync, chown as chownAsync } from 'fs/promises';
-import { provisionCredentialAccount, provisionCloudDrive } from './provision-accounts.js';
+import { provisionAssistantSettings, provisionCredentialAccount, provisionCloudDrive } from './provision-accounts.js';
 import { createInterface } from 'readline';
-import { join, dirname } from 'path';
+import { join } from 'path';
 import { waitForUiReady, exactUiTarget } from './ui-readiness.js';
 import { removedDataText, userctlErrorText } from './userctl-error.js';
 import { uiContractEntries } from '../core/agent-contract-entries.js';
 import { rankContracts } from '../core/contract-search.js';
-import { rpcErrorFromFrame } from './rpc-error.js';
+import { rpcErrorFromFrame, rpcErrorText } from './rpc-error.js';
 import { runShotList, validateShotList, shotListCaller } from './shot-runner.js';
 import { prepareRecording, restoreRecording } from './recording-prep.js';
 import { uiLogin, parseShowSession } from './ui-login.js';
@@ -18,12 +18,12 @@ import { authPrompt, AuthPromptError, listDialogs, systemDeps as authPromptDeps,
 import { appDocFile, catalogueGuide, markdownSection, normalizeDocRef, parseAppDocRef, sectionAnchors } from '../server/ai/catalogue/AgentDocRefs.js';
 import { registerCliGroups, cliGroupRisk, absolutePath } from '../server/ai/commands/cli/CliGroup.js';
 import { CLI_GROUPS } from '../server/ai/commands/cli/index.js';
+import { leftOutCommands } from '../server/ai/commands/cli/leftOut.js';
 import { createCommandRegistry } from '../server/ai/commands/index.js';
 
 const print = (...args) => process.stdout.write(args.map(a => typeof a === "string" ? a : JSON.stringify(a, null, 2)).join(" ") + "\n");
 const printError = (...args) => process.stderr.write(args.map(a => typeof a === "string" ? a : (a instanceof Error ? (a.stack || a.message) : JSON.stringify(a, null, 2))).join(" ") + "\n");
 const GREETD_CONFIG_PATH = "/etc/greetd/config.toml";
-const AUTOLOGIN_STATE_PATH = "/var/lib/appmage/config/autologin.json";
 const SESSION_ROOT = process.env.APPMAGE_SESSION_ROOT || "/run/appmage/sessions";
 const AGENT_DOCS_ROOT = process.env.APPMAGE_AGENT_DOCS_ROOT || "/usr/share/doc/appmage/ai-agent";
 const AGENT_CONTRACTS_ROOT = process.env.APPMAGE_AGENT_CONTRACTS_ROOT || "/usr/share/appmage/agent-contracts";
@@ -141,15 +141,21 @@ function getAutologinStatusLocal() {
 
 function enableAutologinLocal(username) {
   if (!/^[A-Za-z0-9_-]+$/.test(username)) throw new Error("Invalid username");
-  mkdirSync(dirname(AUTOLOGIN_STATE_PATH), { recursive: true });
-  writeFileSync(AUTOLOGIN_STATE_PATH, JSON.stringify({ schemaVersion: 1, enabled: true, username }) + "\n", { mode: 0o600 });
-  execFileSync("/usr/lib/appmage/appmage-etc-sync", [], { stdio: "inherit" });
+  configureAutologin({ enabled: true, username });
+}
+
+/** Root1's own code: one set of rules for who can log in automatically. */
+function configureAutologin(config) {
+  try {
+    execFileSync("python3", ["-I", "-c", 'import sys; sys.path.insert(0, "/usr/lib/appmage"); from appmage_dbus_server.system_config import cli_autologin; sys.exit(cli_autologin(sys.stdin.read()))'], // stdin-ok: Python's own input; execFileSync writes it and throws when it can't
+      { input: JSON.stringify(config), stdio: ["pipe", "inherit", "pipe"] });
+  } catch (error) {
+    throw new Error(String(error.stderr || "").trim() || "Automatic login was not changed.");
+  }
 }
 
 function disableAutologinLocal() {
-  mkdirSync(dirname(AUTOLOGIN_STATE_PATH), { recursive: true });
-  writeFileSync(AUTOLOGIN_STATE_PATH, JSON.stringify({ schemaVersion: 1, enabled: false }) + "\n", { mode: 0o600 });
-  execFileSync("/usr/lib/appmage/appmage-etc-sync", [], { stdio: "inherit" });
+  configureAutologin({ enabled: false });
 }
 
 const program = new Command();
@@ -333,15 +339,21 @@ function overrideHelp(command) {
     command.commands.forEach(sub => overrideHelp(sub));
 }
 
+/** For a caller that goes on after some errors; every other command uses callRpc. */
+async function callRpcOrThrow(method, params = {}, timeout = undefined) {
+  const currentUid = process.getuid?.() || 0;
+  const requested = process.env.APPMAGE_UID || (currentUid > 0 ? String(currentUid) : "1000");
+  return await callDirectSessionRpc(resolveUid(requested), method, params, timeout);
+}
+
+function endOnRpcError(err) {
+  printError(`\x1b[31mError communicating with the AppMageOS user runtime: ${err.message}\x1b[0m`);
+  process.exit(1);
+}
+
+/** Ends the program with a message on any error, so a `catch` around it never runs. */
 async function callRpc(method, params = {}, timeout = undefined) {
-  try {
-    const currentUid = process.getuid?.() || 0;
-    const requested = process.env.APPMAGE_UID || (currentUid > 0 ? String(currentUid) : "1000");
-    return await callDirectSessionRpc(resolveUid(requested), method, params, timeout);
-  } catch (err) {
-    printError(`\x1b[31mError communicating with the AppMageOS user runtime: ${err.message}\x1b[0m`);
-    process.exit(1);
-  }
+  try { return await callRpcOrThrow(method, params, timeout); } catch (err) { return endOnRpcError(err); }
 }
 
 // Register Autologin commands
@@ -509,6 +521,9 @@ async function openTransportSession(uid, onMessage, onClose, identity = {}) {
 const ACTOR_CONTEXT = ["assistant", "automation"].includes(process.env.APPMAGE_ACTOR) ? { actor: process.env.APPMAGE_ACTOR, ...(process.env.APPMAGE_THREAD ? { thread: process.env.APPMAGE_THREAD } : {}) } : null;
 const withActor = (context = {}) => (ACTOR_CONTEXT ? { ...context, ...ACTOR_CONTEXT } : context);
 
+/** No answer in time. The code says so to a caller; the words are for a person: what was asked for may go on. */
+const timedOut = (timeout, method) => Object.assign(new Error(`Timed out after ${timeout}ms waiting for ${method}. It may still be running: look at the present state before you start it again.`), { code: "ETIMEDOUT" });
+
 async function callDirectSessionRpc(uid, method, params = {}, timeout = 15000) {
   let session;
   let timer;
@@ -518,7 +533,7 @@ async function callDirectSessionRpc(uid, method, params = {}, timeout = 15000) {
     // A call abandoned before its answer (the socket was missing) must not leave a timer that
     // rejects later: unhandled, it killed the process with exit 1 after the caller had moved on.
     responsePromise.catch(() => {});
-    timer = setTimeout(() => settle.reject(new Error(`Timed out after ${timeout}ms waiting for ${method}`)), timeout);
+    timer = setTimeout(() => settle.reject(timedOut(timeout, method)), timeout);
     session = await openTransportSession(uid, message => {
         if (String(message.id) !== "1" || !["result", "error"].includes(message.type)) return;
         clearTimeout(timer);
@@ -887,6 +902,11 @@ const ACCOUNTS_PRINT = {
   'accounts test': (probe) => print(probe.healthy ? `\x1b[32mConnection successful (latency: ${probe.latencyMs || 0}ms).\x1b[0m` : `\x1b[31mConnection test failed: ${probe.message || probe.status || 'unknown'}\x1b[0m`),
   'accounts pause': (_r, input) => print(`\x1b[33mAccount ${input.id} is now paused.\x1b[0m`),
   'accounts resume': (_r, input) => print(`\x1b[32mAccount ${input.id} resumed successfully.\x1b[0m`),
+  'accounts sync': (r, input) => {
+    if (r.success) print(r.status === 'running' ? `Account ${input.id} is still syncing.` : `\x1b[32mAccount ${input.id} synced.\x1b[0m`);
+    else { print(`\x1b[31mAccount ${input.id} was not synced (${r.reason || 'failed'}).\x1b[0m`); process.exitCode = 1; }
+    for (const [name, outcome] of Object.entries(r.services || {})) print(`  - ${name.padEnd(14)} ${outcome}`);
+  },
   'accounts remove': (_r, input) => print(`\x1b[32mAccount ${input.id} removed successfully.\x1b[0m`),
   'accounts services list': (services) => {
     print(`${'Service'.padEnd(20)} ${'Status'.padEnd(14)} ${'Sync Interval'}`);
@@ -1007,7 +1027,7 @@ const ACCOUNTS_ACTIONS = {
         const r = await provisionCredentialAccount(entry, callRpc);
         accountByProvider[entry.provider] = r.accountId;
         if (entry.cloudDrive) {
-          try { r.cloudDrive = await provisionCloudDrive(entry, r.accountId, callRpc, process.getuid?.()); }
+          try { r.cloudDrive = await provisionCloudDrive(entry, r.accountId, callRpcOrThrow, process.getuid?.()); }
           catch (err) { r.cloudDrive = { action: 'failed', reason: err.message }; }
         }
         report.accounts.push(r);
@@ -1037,8 +1057,8 @@ const ACCOUNTS_ACTIONS = {
     }
     const assistant = plan.assistant && typeof plan.assistant === 'object' ? plan.assistant : {};
     if (Object.keys(routing).length || Object.keys(assistant).length) {
-      await callRpc('AiAgentRpc.saveAgentSettings', { settings: { ...assistant, ...(plan.assistantEnabled === false ? {} : { enabled: true }), routing }, scope: 'user' });
-      if (Object.keys(assistant).length) report.settings.push({ name: 'assistant', keys: Object.keys(assistant) });
+      const wanted = { ...assistant, ...(plan.assistantEnabled === false ? {} : { enabled: true }), routing };
+      report.settings.push(...await provisionAssistantSettings(wanted, callRpcOrThrow).catch(endOnRpcError));
     }
     for (const [name, values] of Object.entries(plan.settings || {})) {
       let current = {};
@@ -1056,7 +1076,7 @@ const ACCOUNTS_ACTIONS = {
     for (const a of report.accounts) if (a.cloudDrive) print(`drive    ${String(a.cloudDrive.drive ?? '').padEnd(10)} ${a.cloudDrive.action}${a.cloudDrive.state ? `  ${a.cloudDrive.state}` : ''}${a.cloudDrive.reason ? `  (${a.cloudDrive.reason})` : ''}`);
     for (const d of report.defaults) print(`default  ${d.service.padEnd(10)} ${d.provider} ${d.action}`);
     for (const r of report.routing) print(`route    ${r.activity.padEnd(14)} ${r.mode === 'fixed' ? `${r.backendId} ${r.model ?? ''}${r.voice ? ` voice=${r.voice}` : ''}` : 'auto'}`);
-    for (const st of report.settings) print(`settings ${st.name}: ${st.keys.join(', ')}`);
+    for (const st of report.settings) print(`settings ${st.name}: ${st.keys.join(', ')}${st.action ? `  ${st.action}` : ''}${st.reason ? `  (${st.reason})` : ''}`);
   })(options),
   'accounts agent-use enable': setAgentUse(true),
   'accounts agent-use disable': setAgentUse(false),
@@ -1682,6 +1702,11 @@ const STUDIO_ACTIONS = {
     const r = await (options.background ? studioCall : studioFollowPending)(method, params, options);
     if (r.ok && !options.json) STUDIO_PRINT.ramp(r.data, input);
   },
+  'studio import': async ({ spec, method, params, options, input }) => {
+    if (!options.background) return studioRun(spec, method, params, options, 'studio import', { input });
+    const r = await studioCall(method, params, options);
+    if (r.ok && !options.json) print(`job ${r.data.job.id} ${r.data.job.status}`);
+  },
   'studio shoot': async ({ input, options }) => {
     const list = JSON.parse(await readFile(input.file, 'utf8'));
     const problems = validateShotList(list);
@@ -1837,7 +1862,7 @@ const LOCAL_ADMIN_ACTIONS = {
     const users = passwd.split("\n").filter(Boolean).map(line => {
       const [username, , uid, gid, gecos, home, shell] = line.split(":");
       return { username, uid: Number(uid), home, shell };
-    }).filter(u => u.uid >= 1000 && u.uid < 65534);
+    }).filter(u => u.uid >= 1000 && u.uid < 65534); // uid range: accounts of the installed system
 
     const isAdmin = (username) => {
       if (username === "root") return true;
@@ -1920,10 +1945,11 @@ const LOCAL_ADMIN_ACTIONS = {
       process.exit(1);
     }
     try {
-      runHomedUserctl('privilege', username, { isAdmin: Boolean(options.admin) });
+      runHomedUserctl('privilege', username, { isAdmin: Boolean(options.admin) }, { quiet: true });
       print(`\x1b[32mSuccessfully updated administrator privileges for '${username}'.\x1b[0m`);
     } catch (err) {
-      printError(`\x1b[31mError updating user privileges: ${err.message}\x1b[0m`);
+      printError(`\x1b[31mError updating user privileges: ${userctlErrorText(err)}\x1b[0m`);
+      process.exitCode = 1;
     }
   }),
   'user migrate-to-homed': positional((username, options) => {
@@ -2235,11 +2261,11 @@ const UI_RPC_ACTIONS = {
         const id = idCounter++;
         const timer = setTimeout(() => {
           pending.delete(id);
-          reject(new Error(`Timed out after ${timeout}ms waiting for ${requestMethod}`));
+          reject(timedOut(timeout, requestMethod));
         }, timeout);
         pending.set(id, (msg) => {
           clearTimeout(timer);
-          if (msg.type === "error") reject(new Error(msg.error?.message || "RPC error"));
+          if (msg.type === "error") reject(rpcErrorFromFrame(msg.error));
           else resolve(msg.result);
         });
         session.send({ v: 1, type: "request", id, method: requestMethod, params: requestParams, context: withActor(requestContext) });
@@ -2257,7 +2283,7 @@ const UI_RPC_ACTIONS = {
 
       print(JSON.stringify(result, null, 2));
     } catch (err) {
-      printError(`\x1b[31mError: ${err.message}\x1b[0m`);
+      printError(`\x1b[31mError: ${rpcErrorText(err)}\x1b[0m`);
       process.exit(1);
     } finally {
       session?.close();
@@ -2589,7 +2615,8 @@ const DISCOVERY_ACTIONS = {
         schemaVersion: 1,
         command: 'os-cfg',
         category: options.category || null,
-        commands: selected
+        commands: selected,
+        ...(leftOutCommands().length ? { leftOut: leftOutCommands() } : {})
       }, null, 2));
       return;
     }
@@ -2606,7 +2633,10 @@ const WORKFLOW_ACTIONS = {
   'workflow dry-run': positional(async (ref, options) => workflowResult(await callRpc('WorkflowRpc.dryRun', { ...(await workflowOrRef(ref, options)),
     ...(options.event ? { event: jsonOption(options.event, '--event') } : {}), ...(options.context ? { context: jsonOption(options.context, '--context') } : {}),
     ...(options.mocks ? { mocks: jsonOption(options.mocks, '--mocks') } : {}), ...(options.answers ? { answers: jsonOption(options.answers, '--answers') } : {}) }), options)),
-  'workflow approve': positional(async (id, options) => workflowResult(await callRpc('WorkflowRpc.approve', { id }), options)),
+  'workflow approve': positional(async (id, options) => {
+    const { digest } = await callRpc('WorkflowRpc.show', { id });
+    return workflowResult(await callRpc('WorkflowRpc.approve', { id, ...(digest ? { digest } : {}) }), options);
+  }),
   'workflow run': positional(async (id, options) => workflowResult(await callRpc('WorkflowRpc.run', { id, ...(options.event ? { event: jsonOption(options.event, '--event') } : {}),
     ...(options.context ? { context: jsonOption(options.context, '--context') } : {}), ...(options.waitMs !== undefined ? { waitMs: Number(options.waitMs) } : {}) }, 70000), options)),
   'workflow run show': positional(async (runId, options) => workflowResult(await callRpc('WorkflowRpc.runShow', { runId, ...(options.full ? { full: true } : {}) }), options)),
@@ -2669,7 +2699,8 @@ const AGENT_ACTIONS = {
   'agent triggers cancel': positional(async (triggerId, options) => printData(await callRpc('AiAgentRpc.cancelTrigger', { triggerId }), options)),
   // The Assistant's sub-agents (background agents a conversation started).
   'agent subagents list': positional(async options => {
-    const { agents } = await callRpc('AiAgentRpc.listSubAgents', { ...(options.thread ? { threadId: options.thread } : {}), includeClosed: !options.open });
+    const { agents, note } = await callRpc('AiAgentRpc.listSubAgents', { ...(options.thread ? { threadId: options.thread } : {}), includeClosed: !options.open });
+    if (note) printError(note);
     if (options.json) return print(JSON.stringify(agents, null, 2));
     if (!agents.length) return print('No sub-agents.');
     for (const a of agents) {
@@ -2740,6 +2771,7 @@ async function cliResolve(path, input, options) {
 }
 
 registerCliGroups(program, CLI_GROUPS, { run: cliRun, resolve: cliResolve, actions: CLI_ACTIONS });
+for (const { path, reason } of leftOutCommands()) printError(`os-cfg ${path} is left out, its definition is wrong: ${reason}`);
 
 overrideHelp(program);
 

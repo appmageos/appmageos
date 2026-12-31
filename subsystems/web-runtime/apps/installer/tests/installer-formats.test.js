@@ -114,5 +114,5 @@ test("the install sends the formats; the daemon checks them", async () => {
   assert.match(app, /formats: this\.profile\.formats\n\s*\}\);[\s\S]*this\.profile = \{ \.\.\.base\(\), password \};/u, "the account step's profile carries the formats");
   assert.match(app, /const value = this\.profile\.formats;\n\s*return this\.queueLocaleWrite\("formats", \(\) => this\.rpc\("OSConfigurationRpc\.setSetting", \{ group: "locale", key: "formats", value \}\)\)/u, "a picked choice applies to the live session at once");
   const rpc = await readFile(new URL("../src/server/rpc/InstallerRpc.js", import.meta.url), "utf8");
-  assert.equal((rpc.match(/formats: z\.string\(\)\.regex\(/gu) || []).length, 4, "every plan's profile schema keeps it (zod strips unknown keys)");
+  assert.equal((rpc.match(/formats: z\.string\(\)\.regex\(/gu) || []).length, 5, "every plan's profile schema keeps it (zod strips unknown keys)");
 });

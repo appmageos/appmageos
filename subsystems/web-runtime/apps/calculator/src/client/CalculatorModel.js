@@ -1,3 +1,5 @@
+import { ANGLE_UNITS, evaluateExpression, evaluateTyped, formatNumber, negateLast, usesAngles } from "@appmage/app-sdk/calculation";
+
 /**
  * Calculator arithmetic, display state and history model.
  * Decoupled from DOM rendering and shared between human UI and agent contract.
@@ -12,6 +14,8 @@ export class CalculatorModel {
     this.shouldResetOnNextInput = Boolean(initial.shouldResetOnNextInput);
     this.listeners = new Set();
     this.storageKey = "appmage.calculator.history";
+    this.angleKey = "appmage.calculator.angle";
+    this.angleUnit = ANGLE_UNITS.includes(initial.angleUnit) ? initial.angleUnit : this.loadAngleUnit();
 
     if (Array.isArray(initial.history)) {
       this.history = initial.history
@@ -46,69 +50,19 @@ export class CalculatorModel {
     }
   }
 
-  safeEvaluate(expr) {
-    if (typeof expr !== "string" || !expr.trim()) {
-      throw Object.assign(new Error("Invalid expression"), { code: "INVALID_EXPRESSION" });
-    }
+  safeEvaluate(expr) { return evaluateExpression(expr, { angle: this.angleUnit }); }
 
-    let sanitized = expr
-      .replace(/×/g, "*")
-      .replace(/÷/g, "/")
-      .replace(/π/g, "Math.PI")
-      .replace(/e/g, "Math.E")
-      .replace(/sin\(/g, "Math.sin(")
-      .replace(/cos\(/g, "Math.cos(")
-      .replace(/tan\(/g, "Math.tan(")
-      .replace(/log\(/g, "Math.log10(")
-      .replace(/ln\(/g, "Math.log(")
-      .replace(/√\(/g, "Math.sqrt(")
-      .replace(/\^/g, "**");
+  /** Do degrees or radians matter for what the display holds, or for the keys on show? */
+  get anglesMatter() { return this.isScientific || usesAngles(this.currentInput) || usesAngles(this.currentFormula); }
 
-    // Balance unclosed open parentheses if needed
-    const openParens = (sanitized.match(/\(/g) || []).length;
-    const closeParens = (sanitized.match(/\)/g) || []).length;
-    if (openParens > closeParens) {
-      sanitized += ")".repeat(openParens - closeParens);
-    }
-
-    // Safety validation against dangerous identifiers
-    const validation = sanitized
-      .replace(/Math\.[a-z0-9A-Z_]+/g, "")
-      .replace(/[0-9+\-*/().\s]/g, "")
-      .trim();
-
-    if (validation.length > 0) {
-      throw Object.assign(new Error("Invalid expression"), { code: "INVALID_EXPRESSION" });
-    }
-
-    let result;
-    try {
-      result = new Function(`return (${sanitized})`)();
-    } catch {
-      throw Object.assign(new Error("Evaluation failed"), { code: "EVALUATION_FAILED" });
-    }
-
-    if (typeof result !== "number" || Number.isNaN(result) || !Number.isFinite(result)) {
-      throw Object.assign(new Error("Invalid result"), { code: "EVALUATION_FAILED" });
-    }
-
-    return result;
-  }
-
-  formatResult(resultValue) {
-    let resultString = String(resultValue);
-    if (resultString.includes(".") && resultString.length > 12) {
-      resultString = parseFloat(resultValue.toFixed(8)).toString();
-    }
-    return resultString;
-  }
+  formatResult(resultValue) { return formatNumber(resultValue); }
 
   evaluate(expr) {
     if (
       typeof expr !== "string" ||
       expr.length < 1 ||
       expr.length > 128 ||
-      !/^[0-9+\-×÷/*^().\sπe√sincotalg]+$/u.test(expr)
+      !/^[0-9+\-×÷/*^().\sπe√sincotablgE%]+$/u.test(expr)
     ) {
       this.currentInput = "Error";
       this.shouldResetOnNextInput = true;
@@ -192,6 +146,9 @@ export class CalculatorModel {
       case "decimal":
         return this.appendDecimal();
 
+      case "percent":
+        return this.appendPercent();
+
       case "negate":
         return this.negate();
 
@@ -230,11 +187,7 @@ export class CalculatorModel {
     if (this.currentInput === "0" || this.currentInput === "Error") {
       return { formula: this.currentFormula, value: this.currentInput };
     }
-    if (this.currentInput.startsWith("-")) {
-      this.currentInput = this.currentInput.slice(1);
-    } else {
-      this.currentInput = "-" + this.currentInput;
-    }
+    this.currentInput = negateLast(this.currentInput);
     this.notify("input");
     return { formula: this.currentFormula, value: this.currentInput };
   }
@@ -256,7 +209,8 @@ export class CalculatorModel {
       this.currentInput = str;
       this.shouldResetOnNextInput = false;
     } else {
-      this.currentInput += str;
+      // A number typed right after π or e multiplies it; written together it could be read as a power of ten.
+      this.currentInput += /[πe%]$/u.test(this.currentInput) && /\d/u.test(str) ? `×${str}` : str;
     }
     this.notify("input");
     return { formula: this.currentFormula, value: this.currentInput };
@@ -269,11 +223,46 @@ export class CalculatorModel {
       this.notify("input");
       return { formula: this.currentFormula, value: this.currentInput };
     }
+    if (this.currentInput.endsWith("%")) {
+      this.currentInput += "×0.";
+      this.notify("input");
+      return { formula: this.currentFormula, value: this.currentInput };
+    }
     const lastToken = this.currentInput.split(/[\+\-×÷/*\^]/).pop();
     if (lastToken && !lastToken.includes(".")) {
       this.currentInput += ".";
       this.notify("input");
     }
+    return { formula: this.currentFormula, value: this.currentInput };
+  }
+
+  /** % belongs to a value: after an operator or an open bracket there is nothing to take a hundredth of. */
+  appendPercent() {
+    if (this.currentInput !== "Error" && /[\dπe).]$/u.test(this.currentInput)) {
+      this.currentInput += "%";
+      this.shouldResetOnNextInput = false;
+      this.notify("input");
+    }
+    return { formula: this.currentFormula, value: this.currentInput };
+  }
+
+  /**
+   * Puts a number or sum from elsewhere on the display: after an operator or open bracket it carries on with what is
+   * there, otherwise it takes its place. Thousands with commas, sqrt and pi are read as in the launcher.
+   */
+  paste(text) {
+    const refuse = () => { throw Object.assign(new Error("The text is not a number or a sum"), { code: "NOT_A_SUM" }); };
+    const typed = String(text ?? "").replace(/[\s\u00a0\u202f]+/gu, " ").replace(/\u2212/gu, "-").trim().replace(/\s*=$/u, "");
+    if (!typed || typed.length > 128) refuse();
+    let expression;
+    try { ({ expression } = evaluateTyped(typed, { angle: this.angleUnit })); } catch { refuse(); }
+    const carriesOn = !this.shouldResetOnNextInput && /[-+×÷*/^(]$/u.test(this.currentInput);
+    const next = carriesOn ? this.currentInput + (/^\d+(\.\d+)?$/u.test(expression) ? expression : `(${expression})`) : expression;
+    if (next.length > 128) refuse();
+    this.currentInput = next;
+    if (!carriesOn) this.currentFormula = "";
+    this.shouldResetOnNextInput = false;
+    this.notify("input");
     return { formula: this.currentFormula, value: this.currentInput };
   }
 
@@ -292,14 +281,10 @@ export class CalculatorModel {
     }
     if (this.shouldResetOnNextInput) {
       this.shouldResetOnNextInput = false;
+      // The power of a negative result is the power of all of it: -2, then ^2, is 4.
+      if (normalized === "^" && this.currentInput.startsWith("-")) this.currentInput = `(${this.currentInput})`;
     }
-    const lastChar = this.currentInput.slice(-1);
-    const isOperator = ["+", "-", "×", "÷", "*", "/", "^"].includes(lastChar);
-    if (isOperator) {
-      this.currentInput = this.currentInput.slice(0, -1) + normalized;
-    } else {
-      this.currentInput += normalized;
-    }
+    this.currentInput = this.currentInput.replace(/[-+×÷*/^]+$/u, "") + normalized;
     this.notify("input");
     return { formula: this.currentFormula, value: this.currentInput };
   }
@@ -322,7 +307,7 @@ export class CalculatorModel {
       this.shouldResetOnNextInput = false;
     } else {
       const lastChar = this.currentInput.slice(-1);
-      if (/[0-9eπ)]/.test(lastChar)) {
+      if (/[0-9eπ)%]/.test(lastChar)) {
         this.currentInput += "×" + str;
       } else {
         this.currentInput += str;
@@ -341,6 +326,25 @@ export class CalculatorModel {
     this.isScientific = enabled;
     this.notify("mode");
     return { enabled: this.isScientific };
+  }
+
+  /** "deg" or "rad", kept for the next time. */
+  setAngleUnit(unit) {
+    if (!ANGLE_UNITS.includes(unit)) {
+      throw Object.assign(new Error("Angles are deg or rad"), { code: "INVALID_VALUE" });
+    }
+    this.angleUnit = unit;
+    try { globalThis.localStorage?.setItem(this.angleKey, unit); } catch { /* storage is off: kept for this window only */ }
+    this.notify("angle");
+    return { unit };
+  }
+
+  loadAngleUnit() {
+    try {
+      const kept = globalThis.localStorage?.getItem(this.angleKey);
+      if (ANGLE_UNITS.includes(kept)) return kept;
+    } catch { /* storage is off */ }
+    return "deg";
   }
 
   toggleScientific() {
@@ -367,7 +371,8 @@ export class CalculatorModel {
     const formula = typeof item.formula === "string" ? item.formula.slice(0, 128) : "";
     const result = typeof item.result === "string" ? item.result.slice(0, 128) : "";
     if (!formula && !result) return null;
-    return { formula, result };
+    // Results saved before 2026-12 wrote a power of ten with a small e, which is Euler's number here.
+    return { formula, result: result.replace(/^(-?\d(?:\.\d+)?)e\+?(-?\d+)$/u, "$1E$2") };
   }
 
   listHistory() {

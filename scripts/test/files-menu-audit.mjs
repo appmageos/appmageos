@@ -235,7 +235,7 @@ try {
       const result = await cli(["ui", "eval", file, "--surface", target.controllerInstanceId]);
       return result?.results ? result.results[0]?.value : result;
     };
-    // the browser lists with the user's own hidden-files setting (the Trash folder holds a hidden .gitkeep), so compare against that same view
+    // the browser lists with the user's own hidden-files setting, so compare against that same view
     const names = async directory => (await rpc("FileManagerRpc.listDirectory", { directoryPath: directory, showHidden: originalFiles.showHidden === true })).files.map(item => item.name).sort();
     const settled = async (expectedPath, label) => {
       const state = await wait(async () => { const current = await filesState(); return current.path === expectedPath && current.load?.phase === "ready" ? current : null; }, `${label}: path ${expectedPath}`);

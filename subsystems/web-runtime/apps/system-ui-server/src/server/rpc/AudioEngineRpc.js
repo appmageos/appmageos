@@ -30,7 +30,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.playSound({ sound, role, volume, loop });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Media", "org.appmage.Settings"], permission: "system-only",
     description: "Play a system sound by event name (freedesktop sound naming: message-new-instant, screen-capture, camera-shutter, audio-volume-change, dialog-error ...; ours start with appmage-). It comes from the desktop style's sounds, else the default AppMage set, and follows the category volume, mute, the focus mode and Settings › Sound. preview: play it for Settings › Sound even when those sounds are off. Returns played or the reason it did not.",
     schema: z.object({
       event: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u).max(80),
@@ -44,7 +44,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.playEvent(event, { category, volume, preview });
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Media", "org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "List the system sound events with the file each plays now (theme or default set), its kind (alert, event, feedback) and the Settings › Sound choices.",
     schema: z.object({}).optional()
   })
@@ -162,7 +162,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.getStatus();
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Media", "org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "Get volume levels for all audio categories (media, notification, communication, voice).",
     schema: z.object({}).optional()
   })
@@ -171,7 +171,7 @@ export default class AudioEngineRpc extends BaseRpc {
     return service.getCategoryVolumes();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Media", "org.appmage.Settings"], permission: "system-only",
     description: "Set volume level for a specific audio category (media, notification, communication, voice). Notification and call sounds are separate from the main volume (controls set volume).",
     intents: ["notification sounds volume", "make notifications quieter", "call volume", "alert sound volume", "voice volume"],
     schema: z.object({

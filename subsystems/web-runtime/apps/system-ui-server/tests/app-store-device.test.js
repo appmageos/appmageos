@@ -735,7 +735,13 @@ test("store updates fetch only missing chunks over the store's repository and st
   await publishToPortal(portal, storeKey, await build(dir, asha, { version: "1.0.2", change: 2, permissions: ["notifications"] }), { permissions: ["notifications"] });
   await assert.rejects(store.update({ appId: ID }), (error) => error.code === "PERMISSIONS_ADDED" && error.added.includes("notifications"));
   assert.equal((await listPackages(home))[0].packageVersion, "1.0.1", "nothing changed");
-  assert.equal((await store.update({ appId: ID, acceptPermissions: true })).to, "1.0.2");
+  // A newer version that wants more appears between the question and the yes: the yes was for notifications only.
+  await publishToPortal(portal, storeKey, await build(dir, asha, { version: "1.0.3", change: 3, permissions: ["notifications", "camera"] }), { permissions: ["notifications", "camera"] });
+  store.catalogCache = null;
+  await assert.rejects(store.update({ appId: ID, acceptPermissions: ["notifications"] }), (error) => error.code === "PERMISSIONS_ADDED" && ["camera", "notifications"].every((name) => error.added.includes(name)));
+  await assert.rejects(store.update({ appId: ID, acceptPermissions: true }), { code: "PERMISSIONS_ADDED" });
+  assert.equal((await listPackages(home))[0].packageVersion, "1.0.1", "still nothing changed");
+  assert.equal((await store.update({ appId: ID, acceptPermissions: ["notifications", "camera"] })).to, "1.0.3");
   store.catalogCache = null;
   assert.equal((await store.details({ appId: ID })).app.updateAvailable, false);
   await rm(dir, { recursive: true, force: true });
@@ -1328,14 +1334,14 @@ test("Store RPC uses the same App Center tasks and preserves permission prompts"
   } });
   store.install = async () => ({ ok: true, version: "1" });
   store.update = async ({ acceptPermissions }) => {
-    if (!acceptPermissions) throw Object.assign(new Error("Ask"), { code: "PERMISSIONS_ADDED", added: ["notifications"] });
+    if (!acceptPermissions?.includes("notifications")) throw Object.assign(new Error("Ask"), { code: "PERMISSIONS_ADDED", added: ["notifications"] });
     return { ok: true, to: "2" };
   };
   assert.equal((await rpc.install({ appId: ID })).version, "1");
   const refused = await rpc.update({ appId: ID });
   assert.deepEqual(refused.added, ["notifications"]);
   assert.deepEqual(refused.asksFor, [{ value: "notifications", label: "show notifications", scope: null, asks: false }]);
-  assert.equal((await rpc.update({ appId: ID, acceptPermissions: true })).to, "2");
+  assert.equal((await rpc.update({ appId: ID, acceptPermissions: ["notifications"] })).to, "2");
   assert.deepEqual(tasks.map(item => item.status), ["completed", "failed", "completed"]);
 });
 

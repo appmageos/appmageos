@@ -6,7 +6,7 @@ import { defineCliGroup, defined, num, asksAgain } from "./CliGroup.js";
 const fraction = (v, name) => { const n = Number(v); if (!(n >= 0 && n <= 1)) throw new Error(`${name} is a fraction of the desktop, 0..1`); return n; };
 const wait = [{ flag: "--wait", description: "Return when it has finished", assistant: false }, { flag: "--timeout <ms>", description: "Longest wait (default 60000)", assistant: false }];
 /** One avatar action: the RPC's params, and the same params to the Assistant's avatar_control tool. */
-const act = (spec) => ({ risk: "local-write", allowance: asksAgain("speaks or moves in front of the person"), effect: "change", rpc: "controlAvatar", viaTool: (params) => ({ tool: "avatar_control", args: params }), ...spec });
+const act = (spec) => ({ risk: "local-write", evidence: "result", allowance: asksAgain("speaks or moves in front of the person"), effect: "change", rpc: "controlAvatar", viaTool: (params) => ({ tool: "avatar_control", args: params }), ...spec });
 
 export const AVATAR_CLI = defineCliGroup({
   namespace: "avatar",

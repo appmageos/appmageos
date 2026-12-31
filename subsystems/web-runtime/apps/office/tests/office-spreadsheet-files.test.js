@@ -4,8 +4,11 @@ import { XlsxWorkbook } from "../src/client/components/sheets/XlsxWorkbook.js";
 import { readForeignWorkbook } from "../src/client/components/sheets/ForeignWorkbook.js";
 import { DelimitedText } from "../src/client/components/sheets/DelimitedText.js";
 import { shiftFormula } from "../src/client/components/sheets/FormulaText.js";
+import { SortRefusal, hasHeadings, sortRows, tableAround, withoutTotals } from "../src/client/components/sheets/SheetSort.js";
+import { passes } from "../src/client/components/sheets/SheetFilter.js";
 import { ZipPackage } from "../src/client/core/ZipPackage.js";
-import { decodeText, encodeText, sameBytes } from "../src/client/core/OfficeFormats.js";
+import { encodeDocument } from "@appmage/app-sdk";
+import { decodeText, sameBytes } from "../src/client/core/OfficeFormats.js";
 
 const fixture = async (name) => new Uint8Array(await readFile(new URL(`./fixtures/foreign/${name}`, import.meta.url)));
 const vendor = {};
@@ -136,7 +139,7 @@ describe("csv and tsv files", () => {
     for (const name of ["quoted.csv", "utf16.csv", "names.tsv"]) {
       const bytes = await fixture(name), decoded = decodeText(bytes);
       const table = DelimitedText.parse(decoded.text, name.endsWith(".tsv") ? { delimiter: "\t" } : {});
-      expect(sameBytes(encodeText(table.serialize(table.values()), decoded), bytes)).toBe(true);
+      expect(sameBytes(encodeDocument(table.serialize(table.values()), decoded), bytes)).toBe(true);
     }
   });
 
@@ -148,9 +151,11 @@ describe("csv and tsv files", () => {
     expect(table.serialize(grid)).toBe("id;name;note\r\n00123;\"Weiß; Söhne\";  a\r\n\r\n7;\"say \"\"hi\"\"; bye\";\"y\"\r\n");
   });
 
-  test("bytes that are not Unicode are readable but marked as not exact", async () => {
-    const decoded = decodeText(await fixture("semicolon-cp1252.csv"));
-    expect(decoded.exact).toBe(false);
+  test("a table in an old encoding is written back byte for byte, and a letter it has no place for is refused by name", async () => {
+    const bytes = await fixture("semicolon-cp1252.csv"), file = decodeText(bytes), table = DelimitedText.parse(file.text);
+    expect(file.encoding).toBe("windows-1252");
+    expect(encodeDocument(table.serialize(table.values()), file)).toEqual(new Uint8Array(bytes));
+    expect(() => encodeDocument(`${file.text}வ`, file)).toThrow(expect.objectContaining({ code: "ENCODING_CANNOT_HOLD", characters: ["வ"] }));
     expect(() => decodeText(new Uint8Array([1, 0, 2, 0, 0xff]))).toThrow();
   });
 });
@@ -158,4 +163,80 @@ describe("csv and tsv files", () => {
 test("a copied formula moves its references, not its text, names or functions", () => {
   expect(shiftFormula("SUM(A1:$B$2)+LOG10(C3)&\"A1\"&'Q1 A1'!D4+Tax1x", 1, 1)).toBe("SUM(B2:$B$2)+LOG10(D4)&\"A1\"&'Q1 A1'!E5+Tax1x");
   expect(shiftFormula("A1+A:A+1:1", -1, 0)).toBe("#REF!+A:A+#REF!");
+});
+
+/** What is sorted when the person sorts by this cell's column. */
+const sorted = async ({ book, grid, first }, row, column, options = {}) => {
+  const area = withoutTotals(first, tableAround(first, row, column)), headings = hasHeadings(first, area, cell => grid.styles[cell?.s]);
+  const rows = [];
+  for (let index = area.startRow + (headings ? 1 : 0); index <= area.endRow; index += 1) rows.push(index);
+  return sortRows({ workbook: grid, sheetId: first.id, area, rows, column, places: await book.placesOn(first.id), language: "en", ...options });
+};
+const apply = (sheet, cells) => { for (const [row, line] of Object.entries(cells)) sheet.cellData[row] = { ...sheet.cellData[row], ...line }; };
+
+describe("sorting a table of a file", () => {
+  test("rows move whole, their formulas use their new row, and totals and headings stay", async () => {
+    const file = await opened("filtered.xlsx"), { book, grid, first } = file;
+    apply(first, await sorted(file, 2, 1));
+    const cells = cellsOf(await book.save(grid)).Sales;
+    const rows = [1, 2, 3, 4, 5, 6, 7].map(row => [cells[`A${row}`]?.v, cells[`B${row}`]?.v, cells[`C${row}`]?.w, cells[`D${row}`]?.f]);
+    expect(rows).toEqual([["City", "Amount", "Day", undefined], ["Paris", 5, "2026-01-09", "B2*2"], [undefined, 7, undefined, "B3*2"], ["Paris", 10, "2026-01-02", "B4*2"], ["Oslo", 20, "2026-02-07", "B5*2"], ["Rome", 30, "2026-03-05", "B6*2"], ["Total", 15, undefined, undefined]]);
+    expect(cells.B7.f).toBe("SUBTOTAL(9,B2:B6)");
+  });
+
+  test("it is refused where a result would change or something would stay behind, with the place", async () => {
+    const reason = async (change) => { const file = await opened("filtered.xlsx"); change(file); try { await sorted(file, 2, 1); return "sorted"; } catch (error) { expect(error).toBeInstanceOf(SortRefusal); return [error.reason, error.cell]; } };
+    const put = (row, column, f) => ({ first }) => { (first.cellData[row] ||= {})[column] = { f }; };
+    expect(await reason(put(2, 3, "=B2+B3"))).toEqual(["own-formula", "D3"]);
+    expect(await reason(put(2, 3, "=ROW()"))).toEqual(["own-formula", "D3"]);
+    expect(await reason(put(20, 0, "=Sales!$B$3"))).toEqual(["other-formula", "A21"]);
+    expect(await reason(put(20, 0, "=INDIRECT(\"B3\")"))).toEqual(["other-formula", "A21"]);
+    expect(await reason(put(20, 0, "=SUM(B2:B4)"))).toEqual(["other-formula", "A21"]);
+    expect(await reason(put(20, 0, "=SUM(B:B)+VLOOKUP(\"Oslo\",$A$1:$B$6,2,0)+Other!B3"))).toBe("sorted");
+    expect(await reason(({ first }) => { first.mergeData = [{ startRow: 2, endRow: 3, startColumn: 0, endColumn: 0 }]; })).toEqual(["merged", ""]);
+  });
+
+  test("comments, links, rules, names, charts and special cells of the file are found", async () => {
+    const { book, grid, first } = await opened("budget-rich.xlsx");
+    const places = await book.placesOn(first.id), names = (await ZipPackage.open(await fixture("budget-rich.xlsx"))).names();
+    expect(names.some(name => name.includes("comments")) && places.some(range => range.startRow === range.endRow)).toBe(true);
+    expect(places.length).toBeGreaterThan(2);
+    const shared = await opened("shared-formulas.xlsx");
+    expect(shared.book.fixedCell(shared.first.id, { startRow: 0, endRow: 200, startColumn: 0, endColumn: 20 })).toBeTruthy();
+    expect(book.fixedCell(grid.sheetOrder[0], { startRow: 5000, endRow: 5001, startColumn: 0, endColumn: 1 })).toBeNull();
+  });
+
+  test("numbers, text, true and false, errors, empty cells last; equal ones keep their order", () => {
+    const values = [{ v: "b", t: 1 }, { v: 1, t: 3 }, null, { v: 10, t: 2 }, { v: "#N/A", t: 1 }, { v: "A", t: 1 }, { v: 9, t: 2 }, { v: "a", t: 1 }];
+    const sheet = { id: "s", name: "S", cellData: Object.fromEntries(values.map((cell, row) => [row, { 0: cell, 1: { v: row, t: 2 } }])) };
+    const order = descending => Object.values(sortRows({ workbook: { sheets: { s: sheet } }, sheetId: "s", area: { startRow: 0, endRow: 7, startColumn: 0, endColumn: 1 }, rows: [0, 1, 2, 3, 4, 5, 6, 7], column: 0, descending })).map(line => line[1].v);
+    expect(order(false)).toEqual([6, 3, 5, 7, 0, 1, 4, 2]);
+    expect(order(true)).toEqual([4, 1, 0, 5, 7, 3, 6, 2]);
+  });
+});
+
+describe("a filter in a file", () => {
+  test("another program's filter is read, and stays as it was when nothing changes", async () => {
+    const { bytes, book, grid, first } = await opened("filtered.xlsx"), filter = book.filterOf(first.id);
+    expect([filter.range, [...filter.hidden]]).toEqual([{ startRow: 0, endRow: 5, startColumn: 0, endColumn: 3 }, [1, 3, 5]]);
+    expect([passes(filter.columns.get(0).criteria, "Paris"), passes(filter.columns.get(0).criteria, "Rome")]).toEqual([true, false]);
+    expect(Object.values(first.rowData).some(row => row.hd)).toBe(false);
+    expect(await changedParts(bytes, await book.save(grid))).toEqual([]);
+  });
+
+  test("a changed filter and the rows it hides are written, dates as days; taken away, every row is back", async () => {
+    const { book, grid, first } = await opened("filtered.xlsx"), filter = book.filterOf(first.id);
+    const days = { 1: "2026-03-05", 2: "2026-01-02", 3: "2026-02-07", 4: "2026-01-09", 5: "" };
+    filter.columns = new Map([[2, { xml: null, criteria: { texts: new Set(["2026-01-02", ""]), dates: [], choices: new Map([["2026-01-02", "2026-01-02"], ["", ""]]), textOf: row => days[row] } }]]);
+    filter.hidden = new Set([1, 3, 4]);
+    const saved = await book.save(grid, { filters: new Map([[first.id, filter]]) });
+    const sheet = await ZipPackage.open(saved).text("xl/worksheets/sheet1.xml");
+    expect(sheet).toContain('<autoFilter ref="A1:D6"><filterColumn colId="2"><filters blank="1"><dateGroupItem year="2026" month="1" day="2" dateTimeGrouping="day"/></filters></filterColumn></autoFilter><printOptions');
+    const again = await XlsxWorkbook.open(saved, { builtinFormats }), read = again.filterOf(again.sheets[0].id);
+    expect([...read.hidden]).toEqual([1, 3, 4]);
+    expect(passes(read.columns.get(2).criteria, "2026-01-02", new Date(Date.UTC(2026, 0, 2)))).toBe(true);
+    const cleared = await book.save(grid, { filters: new Map([[first.id, null]]) }), parts = ZipPackage.open(cleared);
+    expect(await parts.text("xl/worksheets/sheet1.xml")).not.toMatch(/autoFilter|filterMode|<row[^>]* hidden="(?:1|true)"/u);
+    expect(await parts.text("xl/workbook.xml")).not.toContain("_FilterDatabase");
+  });
 });

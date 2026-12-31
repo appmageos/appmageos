@@ -1,15 +1,19 @@
-import { DesktopComponentBase, escapeHtml, textFieldOf } from "@appmage/app-sdk";
+import { MOVED_PANELS, appOfPanel } from "./movedPanels.js";
+import { DesktopComponentBase, appliedLaterText, escapeHtml, notAppliedText, textFieldOf } from "@appmage/app-sdk";
 import { flashSettingRow, ROW_FLASH_STYLES } from "./panels/helpers/settingRowHighlight.js";
 import { applyAvailability, availabilityIds, unavailablePanelHtml, AVAILABILITY_STYLES } from "./panels/helpers/settingAvailability.js";
+import { SettingsReadGuard, unreadPageHtml } from "./SettingsReadGuard.js";
 import { SettingsChangeSaver } from "./SettingsChangeSaver.js";
+import { PersonSteps } from "./PersonSteps.js";
 import { SettingsSearchHighlight } from "./SettingsSearchHighlight.js";
+import { PersonError, failureText } from "./OperationError.js";
 
 
 const SETTINGS_NAV_SECTIONS = [
   {
     id: "personalization",
     label: "Personalization",
-    panels: ["appearance", "background", "display", "mouse-touchpad", "dock", "workspaces", "notifications"]
+    panels: ["appearance", "background", "display", "mouse-touchpad", "accessibility", "dock", "desktop-behavior", "workspaces", "notifications"]
   },
   {
     id: "input",
@@ -34,7 +38,7 @@ const SETTINGS_NAV_SECTIONS = [
   {
     id: "accounts",
     label: "Accounts & Access",
-    panels: ["my-account", "appmage-account", "online-accounts", "connected-devices", "phone", "users", "greeter", "portal-connection"]
+    panels: ["my-account", "appmage-account", "online-accounts", "connected-devices", "phone", "users", "greeter"]
   },
   {
     id: "apps",
@@ -49,16 +53,16 @@ const SETTINGS_NAV_SECTIONS = [
   {
     id: "system",
     label: "System",
-    panels: ["updates", "power", "recent-changes", "subsystems", "hardware", "system-identity", "environment", "help", "about"]
+    panels: ["updates", "power", "recent-changes", "subsystems", "hardware", "system-identity", "environment", "about"]
   }
 ];
 
-// Pages that moved into a section of another (old links, notifications and the quick menu still
-// open them). The old Supernet page is the private-network section of Settings › Mesh (design decision D5,
-// 2026-12-13; on the Mesh page since 2026-12-18, where private network details belong).
-const MOVED_PANELS = {
-  proaccount: { panel: "mesh" },
-};
+/** A page that is drawn again says so when it takes longer than this. */
+const SLOW_DRAWING_MS = 1000;
+/** Changes of a left opening that come together are shown by one drawing. */
+const DRAW_AGAIN_MS = 30;
+/** Requests that change nothing, by the first word of their name; any other one may have changed what the page shows. */
+const READS = /\.(?:get|list|read|discover|search|find|preview|check|analyze|status|stop|open|play)/u;
 
 export class OsSettingsShell extends DesktopComponentBase {
   constructor(appClient, config = {}) {
@@ -108,36 +112,83 @@ export class OsSettingsShell extends DesktopComponentBase {
   /** The search box's highlighted result (top match while typing; Up/Down/Enter/Escape). */
   get searchHighlight() { return this._searchHighlight || (this._searchHighlight = new SettingsSearchHighlight(this)); }
 
+  /** What the person finishes on a page after the Assistant opened it (PersonSteps). */
+  get personSteps() { return this._personSteps || (this._personSteps = new PersonSteps(this)); }
+
+  /** Refuses a save of settings this page could not read. */
+  get readGuard() { return this._readGuard || (this._readGuard = new SettingsReadGuard({ t: this.t.bind(this) })); }
+
   notifyStateChange() { this.config?.onStateChange?.(); }
 
   // Per settings-app.md, "Saving settings and concurrent writers", point 6: every page reads
   // and saves settings through this shell, so the shell records the revision and a copy of each
   // group it reads and sends them with each save of that group. Another writer's change to other
   // keys is kept; a change to the same key fails with SETTINGS_CONFLICT and the page reloads.
+  // The recorded copy is always what the page shows: it is renewed when the page is drawn or saves, never
+  // by an event alone. A newer copy under old controls would make another writer's value look like ours.
   async rpc(method, params = {}, options = {}) {
     // A person's change saved by a page itself gets the same "Saved"/failure line.
-    const call = this.settingsRpc(method, params, options);
-    return this.changeSaver.watch(method, call);
+    const group = typeof params?.name === "string" ? params.name.replace(/[^a-zA-Z0-9_-]/g, "") : "";
+    const note = { text: "" }; // what this change still waits for
+    const call = this.readGuard.run(method, group, () => this.inForce(this.settingsRpc(method, params, options), note));
+    call.then(() => this.personSteps.called(method, true), () => this.personSteps.called(method, false));
+    return this.changeSaver.watch(method, call, this.left ? null : this.activePanelInstance, note);
+  }
+
+  /**
+   * settings-app.md, "Stored is not yet in force": whichever call changed a setting, one that is not in force is an error
+   * with the person's words for it, and one that takes effect later says so in place of "Saved".
+   */
+  async inForce(call, note) {
+    let result;
+    try { result = await call; } catch (error) {
+      if ((error?.code || error?.error?.code) !== "SETTINGS_NOT_APPLIED") throw error;
+      throw this.notInForce(error.details || error.error?.details, error);
+    }
+    note.text = appliedLaterText(result?.applied, (key, params) => this.t(key, params)) || "";
+    return result;
+  }
+
+  notInForce(details, cause) {
+    return Object.assign(new PersonError(notAppliedText(details, (key, params) => this.t(key, params)), { code: "SETTINGS_NOT_APPLIED", cause }), { details });
+  }
+
+  /** A setting that turned out not to be in force after its save had answered: said here, and the page shows what is stored. */
+  async settingNotApplied(details = {}) {
+    const { message } = this.notInForce(details);
+    this.changeSaver.setState("failed", { panelId: this.activeTab || null, ok: false, error: message, at: this.changeSaver.now() });
+    this.showStatus(message, "error");
+    await this.changeSaver.revert(this.activePanelInstance);
   }
 
   async settingsRpc(method, params = {}, options = {}) {
     const group = typeof params?.name === "string" ? params.name.replace(/[^a-zA-Z0-9_-]/g, "") : "";
+    const revisions = this._settingsRevisions; // of the page that asks: an answer after it was left is not recorded
     if (method === "OSConfigurationRpc.getSettings" && group && params.withRevision === undefined) {
       const read = await super.rpc(method, { ...params, withRevision: true }, options);
       if (OsSettingsShell.isRevisioned(read)) {
-        this.recordSettingsRevision(group, read.settings, read.revision);
+        // A page may read its group again inside save(), to put its controls on top: it still shows the earlier values.
+        if (revisions === this._settingsRevisions && !(revisions?.has(group) && this.changeSaver.inPanelSave && !this._page?.drawings)) this.recordSettingsRevision(group, read.settings, read.revision);
         return read.settings;
       }
       return read; // a server without revisions answers with the settings themselves
     }
     const known = group ? this._settingsRevisions?.get(group) : null;
     if (method === "OSConfigurationRpc.saveSettings" && known?.revision && params.expectedRevision === undefined) {
+      const sent = structuredClone(params.settings || {}); // the page goes on changing its own copy
       try {
         const result = await super.rpc(method, { ...params, expectedRevision: known.revision, base: known.base }, options);
-        if (result?.ok && typeof result.revision === "string") this.recordSettingsRevision(group, result.settings, result.revision);
-        return true; // pages keep the result they always had
+        // Pages keep the result they always had, and hear what is not in force yet.
+        const answer = ["pending", "later"].includes(result?.applied) ? { ok: true, applied: result.applied } : true;
+        if (revisions !== this._settingsRevisions) return answer;
+        // Merged: another writer's change is stored too, but not on the page yet. The next save is compared with what this one sent.
+        if (result?.ok && result.merged) this.recordSettingsRevision(group, sent, known.revision);
+        else if (result?.ok && typeof result.revision === "string") this.recordSettingsRevision(group, result.settings, result.revision);
+        return answer;
       } catch (error) {
         if ((error?.code || error?.error?.code) !== "SETTINGS_CONFLICT") throw error;
+        // A page that was left can't be asked again, and the open one has nothing to do with it.
+        if (this.left || revisions !== this._settingsRevisions) throw error;
         throw await this.settingsConflict(group, error);
       }
     }
@@ -154,23 +205,27 @@ export class OsSettingsShell extends DesktopComponentBase {
     this._settingsRevisions.set(group, { revision, base: structuredClone(settings || {}) });
   }
 
+  /** The settings group the open page is about. */
+  get openGroup() { return this.activeTab === "dock" ? "panel" : this.activeTab === "language" ? "locale" : this.activeTab; }
+
   /** The other writer won: show the current values and say which ones changed. */
   async settingsConflict(group, error) {
     const keys = error?.details?.keys || error?.keys || [];
     this._settingsRevisions.delete(group);
+    this.changeSaver.cancel(); // the page is drawn again: a queued save would read it and say "Saved"
     const message = keys.length
       ? this.t("Changed elsewhere since this page opened: {keys}. The page now shows the current values; apply again if you still want your change.", { keys: keys.join(", ") })
       : this.t("These settings changed elsewhere since this page opened. The page now shows the current values; apply again if you still want your change.");
     try {
       const fresh = await this.rpc("OSConfigurationRpc.getSettings", { name: group });
-      const activeGroup = this.activeTab === "dock" ? "panel" : this.activeTab === "language" ? "locale" : this.activeTab;
       const root = this.element || this.container;
-      if (group === activeGroup && root) { this.settings = fresh || {}; await this.refreshActivePanel(root); }
+      if (group === this.openGroup) this.settings = fresh || {};
+      if (root) await this.refreshActivePanel(root);
     } catch (reloadError) {
       this.log.warn("Settings reload after a conflict failed", { group, error: reloadError?.message });
     }
     this.showStatus(message, "error");
-    return Object.assign(new Error(message), { code: "SETTINGS_CONFLICT", keys });
+    return Object.assign(new PersonError(message, { code: "SETTINGS_CONFLICT" }), { keys });
   }
 
   filterPanels(query, root = this.element || this.container) {
@@ -212,15 +267,17 @@ export class OsSettingsShell extends DesktopComponentBase {
     return section ? [section.label, panel.label || panel.id] : [panel.label || panel.id];
   }
 
-  /** Go back to the page shown before this one (the title bar's back button). */
-  async goBack() {
+  /** Go back to the page shown before this one (the title bar's back button). `open` shows a page; the app's own waits until it is there. */
+  async goBack(open = (id) => this.openPanel(id)) {
     const history = [...(this.panelHistory || [])];
     while (history.length) {
       const previous = history.pop();
       if (!this.isPanelVisible(this.panelsMetadata.find(p => p.id === previous))) continue;
       this.panelHistory = history;
       this._navigatingBack = true;
-      try { this.openPanel(previous); } finally { this._navigatingBack = false; }
+      let shown;
+      try { shown = open(previous); } finally { this._navigatingBack = false; }
+      await shown;
       return previous;
     }
     this.panelHistory = [];
@@ -228,6 +285,11 @@ export class OsSettingsShell extends DesktopComponentBase {
   }
 
   openPanel(tab, options = {}) {
+    const app = appOfPanel(tab);
+    if (app) {
+      this.rpc("DesktopAppRegistryRpc.launchApp", { ...app }).catch((error) => this.log.warn("The app of a page that moved was not opened", { tab, error: error?.message }));
+      return;
+    }
     let resolvedTab = tab;
     let tabOptions = { ...options };
     if (tab === "storage-accounts") {
@@ -251,7 +313,8 @@ export class OsSettingsShell extends DesktopComponentBase {
     const root = this.element || this.container || (typeof document !== "undefined" ? document.querySelector(".os-settings-shell") : null);
     const button = root?.querySelector?.(`[data-tab="${this.escapeSelector(resolvedTab)}"]`);
     if (button) {
-      button.click();
+      this._openingWith = tabOptions;
+      try { button.click(); } finally { this._openingWith = null; }
     }
   }
 
@@ -273,12 +336,10 @@ export class OsSettingsShell extends DesktopComponentBase {
     ]);
     if (elevatedToken) {
       this.elevationToken = elevatedToken;
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("os-settings-unlocked"));
-      }
+      if (!this._togglingAdmin) void this.lockChanged();
       return elevatedToken;
     }
-    throw new Error("Administrator elevation not granted.");
+    throw new PersonError(this.t("Settings is locked. Unlock Settings, then try again."), { code: "NOT_UNLOCKED" });
   }
 
 
@@ -293,17 +354,7 @@ export class OsSettingsShell extends DesktopComponentBase {
       document.documentElement.setAttribute("data-bs-theme", savedTheme);
     }
 
-    try {
-      this.panelsMetadata = await this.rpc("OSConfigurationRpc.getSettingsPanels");
-    } catch (err) {
-      this.log.warn("Failed to fetch settings panels metadata:", err);
-      this.panelsMetadata = [];
-    }
-    if (!Array.isArray(this.panelsMetadata)) this.panelsMetadata = [];
-
-    if (!this.isPanelVisible(this.panelsMetadata.find(p => p.id === this.activeTab))) {
-      this.activeTab = this.panelsMetadata.find(p => this.isPanelVisible(p))?.id || "appearance";
-    }
+    await this.readPanelList();
     window.__appmageUiController?.setCurrentView?.(this.activeTab);
     const sidebarItemsHtml = this.renderSidebarSections();
 
@@ -339,25 +390,8 @@ export class OsSettingsShell extends DesktopComponentBase {
       window.addEventListener("keydown", this._globalKeydownHandler);
     }
 
-    // Connect to elevation unlock events
-    const handleUnlock = () => {
-      this.updateElevationHeader(root);
-      this.loadTabSettings(root);
-    };
-    const handleLock = () => {
-      this.updateElevationHeader(root);
-      this.loadTabSettings(root);
-    };
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("os-settings-unlocked", handleUnlock);
-      window.addEventListener("os-settings-locked", handleLock);
-    }
-
     this.on?.("destroy", () => {
       if (typeof window !== "undefined") {
-        window.removeEventListener("os-settings-unlocked", handleUnlock);
-        window.removeEventListener("os-settings-locked", handleLock);
         if (this._globalKeydownHandler) {
           window.removeEventListener("keydown", this._globalKeydownHandler);
         }
@@ -368,6 +402,27 @@ export class OsSettingsShell extends DesktopComponentBase {
     this.bindSettingsRealtimeEvents(root);
     await this.loadTabSettings(root);
     return root;
+  }
+
+  /** The pages there are. An empty list is a failed read: loadTabSettings then says so and offers to try again. */
+  async readPanelList() {
+    try {
+      const panels = await this.rpc("OSConfigurationRpc.getSettingsPanels");
+      this.panelsMetadata = Array.isArray(panels) ? panels : [];
+    } catch (error) {
+      this.log.warn("Settings pages not listed", { code: error?.code, error: error?.message });
+      this.panelsMetadata = [];
+    }
+    // The page asked for stays the one to open when the list comes later.
+    if (this.panelsMetadata.length && !this.isPanelVisible(this.panelsMetadata.find(p => p.id === this.activeTab))) this.activeTab = this.panelsMetadata[0].id;
+  }
+
+  drawSidebar(root) {
+    const nav = root.querySelector(".sidebar-nav");
+    if (!nav) return;
+    nav.innerHTML = this.renderSidebarSections();
+    this.bindSidebarNavigation(root);
+    this.filterPanels(this.searchQuery || "", root);
   }
 
   renderSidebarSections() {
@@ -423,30 +478,19 @@ export class OsSettingsShell extends DesktopComponentBase {
     this._settingsSocket = socket;
 
     this._settingsChangedHandler = (data = {}) => {
-      // A group this window read follows the saved values (a watcher event has no revision).
-      if (this._settingsRevisions.has(data.name)) {
-        if (typeof data.revision === "string") this.recordSettingsRevision(data.name, data.settings, data.revision);
-        else this.rpc("OSConfigurationRpc.getSettings", { name: data.name }).catch(() => this._settingsRevisions.delete(data.name));
-      }
       if (data.name === "locale") {
         this.onLanguageChanged();
         return;
       }
-      const currentSettingName = this.activeTab === "dock" ? "panel" : this.activeTab;
-      if (data.name !== currentSettingName) return;
-      this.settings = data.settings || {};
-      this.refreshActivePanel(root);
+      if (data.name !== this.openGroup) return;
+      // The new values, their revision and the drawing come together, after every change made here is stored. What the event
+      // says is old by then, so it is read again (also for a watcher event, which has no revision).
+      const page = this.activeTab, opened = this._settingsLoadId, current = !this.changeSaver.unsaved && typeof data.revision === "string" ? data : null;
+      this.changeSaver.redrawWhenSaved(() => this.showStored(root, page, current, opened));
     };
 
     this._taskProgressHandler = (task = {}) => {
-      if (task.type !== "subsystem-install" && task.type !== "subsystem-update") return;
-      const id = task.providerId || String(task.appId || "").replace(/^subsystem:/, "");
-      if (!id) return;
-      const safeId = this.escapeSelector(id);
-      const bar = root.querySelector(`#subsystem-progress-bar-${safeId}`);
-      const text = root.querySelector(`#subsystem-progress-text-${safeId}`);
-      if (bar) bar.style.width = `${Number(task.progress) || 0}%`;
-      if (text) text.textContent = task.message || "";
+      this.activePanelInstance?.onTaskProgress?.(task);
     };
 
     this._taskListUpdatedHandler = async (tasks = []) => {
@@ -459,8 +503,9 @@ export class OsSettingsShell extends DesktopComponentBase {
       if (this.activeTab === "subsystems" && this.panelLoadState.phase === "ready") return this.loadTabSettings(root);
     };
 
-    // The private-network section (Settings › Mesh) shows the computer's link as it changes.
+    // The private-network section (Settings › Mesh) shows the computer's link as it changes, the AppMage Account page the server address.
     this._proStatusChangedHandler = async (status = {}) => {
+      if (this.activeTab === "appmage-account") await this.activePanelInstance?.addressCard?.refresh?.({ status });
       if (this.activeTab !== "mesh") return;
       await this.activePanelInstance?.networkCard?.refresh?.({ status });
     };
@@ -472,7 +517,10 @@ export class OsSettingsShell extends DesktopComponentBase {
       }
     };
 
+    this._settingNotAppliedHandler = (details) => this.settingNotApplied(details);
+
     socket.on("SETTINGS_CHANGED", this._settingsChangedHandler);
+    socket.on("settings-not-applied", this._settingNotAppliedHandler);
     socket.on("task-progress", this._taskProgressHandler);
     socket.on("task-list-updated", this._taskListUpdatedHandler);
     socket.on("subsystem-state-changed", this._subsystemStateChangedHandler);
@@ -505,7 +553,7 @@ export class OsSettingsShell extends DesktopComponentBase {
   async refreshAvailability(container = (this.element || this.container)?.querySelector?.(".settings-content")) {
     if (!container) return;
     this._availabilityAnswers ||= {};
-    const group = this.activeTab === "dock" ? "panel" : this.activeTab === "language" ? "locale" : this.activeTab;
+    const group = this.openGroup;
     const missing = availabilityIds(container, { group }).filter((id) => !(id in this._availabilityAnswers));
     if (missing.length) {
       try {
@@ -515,6 +563,7 @@ export class OsSettingsShell extends DesktopComponentBase {
         this.log.warn("Availability check failed", { error: error?.message });
         return;
       }
+      if (group !== this.openGroup) return; // another page is there now and asks for itself
     }
     applyAvailability(container, this._availabilityAnswers, { t: this.t.bind(this), escape: (v) => this.escapeHtml(v), onAction: (action) => this.runAvailabilityAction(action), group });
     if (!this._availabilityObserver && typeof MutationObserver !== "undefined") {
@@ -544,12 +593,7 @@ export class OsSettingsShell extends DesktopComponentBase {
       const panels = await this.rpc("OSConfigurationRpc.getSettingsPanels");
       if (Array.isArray(panels)) this.panelsMetadata = panels;
     } catch (error) { this.log.warn("Settings panels refresh failed", { error: error?.message }); }
-    const nav = root.querySelector(".sidebar-nav");
-    if (nav) {
-      nav.innerHTML = this.renderSidebarSections();
-      this.bindSidebarNavigation(root);
-      this.filterPanels(this.searchQuery || "", root);
-    }
+    this.drawSidebar(root);
     const state = this.panelLoadState?.phase;
     const panelOff = this.panelsMetadata.find((p) => p.id === this.activeTab)?.availability?.available === false;
     if (state === "unavailable" || panelOff) await this.loadTabSettings(root);
@@ -572,6 +616,7 @@ export class OsSettingsShell extends DesktopComponentBase {
   bindSidebarNavigation(root) {
     root.querySelectorAll("[data-tab]").forEach((button) => {
       button.addEventListener("click", async () => {
+        const openedWith = this._openingWith;
         // Remember the page being left for the title bar's back button (not when going back).
         if (this.activeTab && this.activeTab !== button.dataset.tab && !this._navigatingBack) {
           this.panelHistory = [...(this.panelHistory || []), this.activeTab].slice(-20);
@@ -582,6 +627,8 @@ export class OsSettingsShell extends DesktopComponentBase {
           } catch (err) {}
         }
 
+        // A section that a link opened belongs to that link: a page chosen in the sidebar opens as usual.
+        if (!openedWith && this.activeTab !== button.dataset.tab) this.activeTabOptions = {};
         this.activeTab = button.dataset.tab;
         window.__appmageUiController?.setCurrentView?.(this.activeTab);
         root.querySelectorAll("[data-tab]").forEach(item => item.classList.toggle("active", item === button));
@@ -602,6 +649,7 @@ export class OsSettingsShell extends DesktopComponentBase {
     const socket = this._settingsSocket;
     if (!socket) return;
     if (this._settingsChangedHandler) socket.off("SETTINGS_CHANGED", this._settingsChangedHandler);
+    if (this._settingNotAppliedHandler) socket.off("settings-not-applied", this._settingNotAppliedHandler);
     if (this._taskProgressHandler) socket.off("task-progress", this._taskProgressHandler);
     if (this._taskListUpdatedHandler) socket.off("task-list-updated", this._taskListUpdatedHandler);
     if (this._subsystemStateChangedHandler) socket.off("subsystem-state-changed", this._subsystemStateChangedHandler);
@@ -625,28 +673,47 @@ export class OsSettingsShell extends DesktopComponentBase {
 
   async toggleAdmin(root = this.element || this.container) {
     const currentToken = this.elevationToken;
-    if (!currentToken) await this.ensureElevated();
-    else {
-      await this.rpc("OSElevationRpc.revokeElevationToken", { elevationToken: currentToken }, { elevationToken: null });
-      this.elevationToken = null;
-      this.settings.isElevated = false;
-      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("os-settings-locked"));
+    this._togglingAdmin = true;
+    try {
+      if (!currentToken) await this.ensureElevated();
+      else {
+        await this.rpc("OSElevationRpc.revokeElevationToken", { elevationToken: currentToken }, { elevationToken: null });
+        this.elevationToken = null;
+        this.settings.isElevated = false;
+      }
+    } finally {
+      this._togglingAdmin = false;
     }
-    this.notifyStateChange();
+    await this.lockChanged(root);
+  }
+
+  /**
+   * Settings was unlocked or locked: the title bar says so and the page opens anew. Not when an action of a page asked for the
+   * unlock (`_unlocking`): it goes on in its own opening and shows its result there. A page that shows only its lock always opens.
+   */
+  async lockChanged(root = this.element || this.container) {
     this.updateElevationHeader(root);
-    await this.loadTabSettings(root);
+    if (this.elevationToken && this._unlocking && this.panelLoadState?.phase !== "locked") return;
+    if (root) await this.loadTabSettings(root);
   }
 
   isPanelVisible(panelMeta) {
     return Boolean(panelMeta);
   }
 
-  async loadTabSettings(root) {
-    const container = root.querySelector(".settings-content");
-    if (!container) return;
+  /** `insideSave`: a save reloads its own page; it can't wait for itself. */
+  async loadTabSettings(root, { insideSave = false } = {}) {
+    if (!root.querySelector(".settings-content")) return;
 
     // A change made just before leaving the page is saved before the next page loads.
-    await this.changeSaver.flush();
+    if (insideSave) this.changeSaver.cancel();
+    else if (!(await this.changeSaver.settled())) { this.stayOnPage(root); return; }
+    // The page goes now, so nothing can save or draw it while the next one loads.
+    this.retirePanel();
+    const { page, content: container } = this.openPage(root);
+    if (!insideSave) this.changeSaver.newPage();
+    this._changedWhileLoading = false;
+    this._pageHistory = [...(this.panelHistory || [])];
     const loadId = ++this._settingsLoadId;
     this.panelLoadState = { panelId: this.activeTab, loadId, phase: "loading" };
     this.notifyStateChange();
@@ -701,7 +768,7 @@ export class OsSettingsShell extends DesktopComponentBase {
       }
 
       try {
-        const name = (this.activeTab === "dock") ? "panel" : ((this.activeTab === "language") ? "locale" : this.activeTab);
+        const name = this.openGroup;
         // The panel's module and its settings do not depend on each other:
         // fetch both at once (in a new window both are cold).
         const modulePromise = import(`./panels/${panelMeta.fileName}`);
@@ -713,15 +780,18 @@ export class OsSettingsShell extends DesktopComponentBase {
         if (loadId !== this._settingsLoadId) return;
         const PanelClass = module.default;
         this.retirePanel();
-        this.activePanelInstance = new PanelClass();
-        this.activePanelInstance.shell = this;
-        this.activePanelInstance.t = this.t.bind(this);
+        const panel = this.activePanelInstance = new PanelClass();
+        panel.shell = page.shell;
+        panel.t = this.t.bind(this);
+        const { render, bindEvents } = panel;
+        this.guardRedraw(panel, root, container, panelMeta); // its buttons may work before the first drawing is finished
 
-        await this.activePanelInstance.render(this, container, this.activeTabOptions || {});
-        if (loadId !== this._settingsLoadId) return;
-        if (typeof this.activePanelInstance.bindEvents === "function") {
-          await this.activePanelInstance.bindEvents(this, container);
-        }
+        await this.drawingOf(page, async (shell) => {
+          await render.call(panel, shell, container, this.activeTabOptions || {});
+          if (page.left) return;
+          if (this.readGuard.failed) throw this.readGuard.error();
+          if (typeof bindEvents === "function") await bindEvents.call(panel, shell, container);
+        });
         if (loadId !== this._settingsLoadId) return;
         const tx = this.appClient?.tx || (typeof window !== "undefined" ? window.translationManager : null);
         if (tx?.applyTranslations) {
@@ -732,16 +802,19 @@ export class OsSettingsShell extends DesktopComponentBase {
         this.setPanelLoading(root, false);
         this.panelLoadState = { panelId: this.activeTab, loadId, phase: "ready" };
         this.notifyStateChange();
+        if (this._changedWhileLoading) {
+          const page = this.activeTab;
+          this._changedWhileLoading = false;
+          void this.changeSaver.redrawWhenSaved(() => this.showStored(root, page));
+        }
         return;
       } catch (err) {
         if (loadId !== this._settingsLoadId) return;
         this.log.warn(`Failed to load modular panel for '${this.activeTab}':`, err);
         this.setPanelLoading(root, false);
-        container.innerHTML = `<div class="settings-group glass"><p class="text-danger">Failed to load panel: ${this.escapeHtml(err.message)}</p></div>`;
-        this.panelLoadState = { panelId: this.activeTab, loadId, phase: "failed" };
-        this.notifyStateChange();
+        this.showUnreadPage(root, container, panelMeta, loadId);
       }
-    }
+    } else this.showUnreadPage(root, container, { label: "Settings" }, loadId);
 
     const tx = this.appClient?.tx || (typeof window !== "undefined" ? window.translationManager : null);
     if (tx?.applyTranslations) {
@@ -750,14 +823,208 @@ export class OsSettingsShell extends DesktopComponentBase {
     this.setPanelLoading(root, false);
   }
 
-  async refreshActivePanel(root) {
+  /** A save takes too long: the page being left stays, because the save still reads it. */
+  stayOnPage(root) {
+    const page = this.panelLoadState?.panelId || this.activeTab;
+    this.log.warn("Settings page not left, a save is still under way", { page, wanted: this.activeTab });
+    this.activeTab = page;
+    this.panelHistory = [...(this._pageHistory || [])];
+    window.__appmageUiController?.setCurrentView?.(page);
+    root.querySelectorAll("[data-tab]").forEach((item) => item.classList.toggle("active", item.dataset.tab === page));
+    this.notifyStateChange();
+    this.showStatus(this.t("Your last change is still being saved. Try again in a moment."), "error");
+  }
+
+  /**
+   * Shows the stored values on PAGE if it is still open: values, revision and drawing in one step. CURRENT is an event that is
+   * still true; without it the group is read. The page takes no input meanwhile: what is about to be replaced can't be changed.
+   */
+  async showStored(root, page, current = null, opened = this._settingsLoadId) {
+    if (this.activeTab !== page || opened !== this._settingsLoadId) return;
+    if (this.panelLoadState?.phase === "loading") { this._changedWhileLoading = true; return; }
+    if (!this.activePanelInstance) return;
+    await this.whileDrawing(root, async () => {
+      const name = this.openGroup;
+      if (current) {
+        this.recordSettingsRevision(name, current.settings, current.revision);
+        this.settings = current.settings || {};
+      } else {
+        try {
+          const stored = await this.rpc("OSConfigurationRpc.getSettings", { name }) || {};
+          if (this.activeTab !== page || opened !== this._settingsLoadId) return;
+          this.settings = stored;
+        } catch (error) {
+          this.log.warn("Changed settings not read", { page, error: error?.message });
+        }
+      }
+      if (this.activeTab === page && opened === this._settingsLoadId) await this.refreshActivePanel(root);
+    });
+  }
+
+  /**
+   * Runs WORK, which draws the open page. Until it is done the page takes no input, and a drawing that takes longer than a
+   * second says so.
+   */
+  async whileDrawing(root, work) {
+    const container = root?.querySelector?.(".settings-content");
+    const focused = typeof document !== "undefined" && container?.contains?.(document.activeElement) ? document.activeElement : null;
+    const page = this._page ||= { drawings: 0 };
+    page.drawings += 1;
+    if (container) container.inert = true;
+    const slow = setTimeout(() => { if (page === this._page) this.showStatus(this.t("Loading settings...")); }, SLOW_DRAWING_MS);
+    try {
+      return await work();
+    } finally {
+      clearTimeout(slow);
+      page.drawings -= 1;
+      if (!page.drawings && page === this._page) {
+        if (container) container.inert = false;
+        if (focused?.isConnected) focused.focus?.({ preventScroll: true });
+      }
+    }
+  }
+
+  /** The page's settings were not read, or it did not open: say so and offer to try again. No control of the page is left. */
+  showUnreadPage(root, container, panelMeta, loadId = this._settingsLoadId) {
+    const unread = this.readGuard.failed;
+    this.changeSaver.cancel();
+    this.retirePanel();
+    container.innerHTML = unreadPageHtml(panelMeta, { unread, t: this.t.bind(this) });
+    container.querySelector("[data-settings-retry]")?.addEventListener("click", async () => {
+      if (!this.panelsMetadata.length) { await this.readPanelList(); this.drawSidebar(root); }
+      return this.loadTabSettings(root);
+    });
+    this.panelLoadState = { panelId: this.activeTab, loadId, phase: "failed", ...(unread ? { reason: "unread" } : {}) };
+    this.notifyStateChange();
+  }
+
+  /** A page draws itself again after an action. A read that fails then shows the same page as one that fails on opening. */
+  guardRedraw(panel, root, container, panelMeta) {
+    const page = this._page;
+    const { render, bindEvents } = panel;
+    panel.render = async (_shell, ...args) => {
+      if (page.left) return this.drawAgain(page); // it has nothing to draw on any more
+      try { return await this.drawingOf(page, (shell) => render.call(panel, shell, ...args)); }
+      catch (error) {
+        this.log.warn("A Settings page could not be read again", { panel: panelMeta?.id, code: error?.code, error: error?.message });
+        if (panel === this.activePanelInstance) this.showUnreadPage(root, container, panelMeta);
+      }
+    };
+    // A page that is gone has no controls to bind.
+    if (typeof bindEvents === "function") panel.bindEvents = async (_shell, ...args) => (panel === this.activePanelInstance ? bindEvents.call(panel, page.shell, ...args) : undefined);
+  }
+
+  async refreshActivePanel(root) { return this.whileDrawing(root, () => this.drawActivePanel(root)); }
+
+  /**
+   * One opening of a page. It has its own element, its own settings, recorded copies and failed reads, and everything the page is
+   * given is a view of this shell that belongs to it. So whatever a page still does after it was left (a late answer, a timer, a
+   * dialog that is answered) ends in its own things and never in those of the page that is open.
+   */
+  openPage(root) {
+    const before = this._page;
+    if (before) {
+      before.settings = this.settings;
+      before.view = Object.create(this, { _settingsRevisions: { value: this._settingsRevisions, writable: true }, _readGuard: { value: this.readGuard, writable: true }, left: { value: true } });
+      before.leave();
+    }
+    const page = { tab: this.activeTab, drawings: 0, left: false };
+    page.whenLeft = new Promise((resolve) => { page.leave = () => { page.left = true; resolve(); }; });
+    page.shell = this.shellFor(page);
+    this._page = page;
+    this._settingsRevisions = new Map();
+    this._readGuard = null;
+    this._availabilityObserver?.disconnect();
+    this._availabilityObserver = null;
+    const old = root.querySelector(".settings-content"), content = old.cloneNode(false);
+    const focused = typeof document !== "undefined" && document.activeElement === old;
+    content.inert = false;
+    old.replaceWith(content);
+    if (focused) content.focus({ preventScroll: true });
+    this.changeSaver.bind(content);
+    return { page, content };
+  }
+
+  /**
+   * The view of this shell that PAGE gets. While the page is open it is this shell. Afterwards `settings` are the page's own, its
+   * requests are still made (a job of several steps is finished) but recorded for nobody, and it can't save, draw or reload the open
+   * page. Only when that is the same page, opened again, what it changed there is shown (drawAgain). With `drawing`, answers don't come back at all once the page was left, until `finish()`: a drawing ends where it is.
+   */
+  shellFor(page, drawing = null) {
+    const again = async () => this.drawAgain(page);
+    const afterwards = { changed: () => false, refreshActivePanel: again, loadTabSettings: again, refreshAvailability: async () => {} };
+    const send = async (...args) => {
+      const answer = await (page.left ? OsSettingsShell.prototype.rpc.apply(page.view, args) : this.rpc(...args));
+      if (page.left && !READS.test(args[0])) this.drawAgain(page); // also for a page that would only renew a part of itself
+      return answer;
+    };
+    const ensureElevated = async () => {
+      this._unlocking = (this._unlocking || 0) + 1;
+      try { return await this.ensureElevated(); } finally { this._unlocking -= 1; }
+    };
+    const rpc = !drawing ? send : (...args) => new Promise((resolve, reject) => {
+      const answer = (pass) => (value) => { if (!page.left || drawing.finished) pass(value); };
+      send(...args).then(answer(resolve), answer(reject));
+    });
+    return new Proxy(this, {
+      get: (target, key) => {
+        if (key === "rpc") return rpc;
+        if (key === "ensureElevated") return ensureElevated;
+        if (key === "settings" && page.left) return page.settings;
+        if (page.left && Object.hasOwn(afterwards, key)) return afterwards[key];
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" && key !== "constructor" ? value.bind(target) : value;
+      },
+      set: (target, key, value) => {
+        if (key === "settings" && page.left) page.settings = value;
+        else if (!page.left || key === "elevationToken") target[key] = value;
+        return true;
+      },
+    });
+  }
+
+  /** A left opening changed something: if the same page is open again, it reads and draws once more. */
+  drawAgain(page) {
+    if (this._page?.tab !== page.tab) return;
+    clearTimeout(this._drawAgainTimer);
+    this._drawAgainTimer = setTimeout(() => {
+      const root = this.element || this.container;
+      if (root && this._page?.tab === page.tab) void this.changeSaver.redrawWhenSaved(() => this.showStored(root, page.tab));
+    }, DRAW_AGAIN_MS);
+  }
+
+  /** Runs DRAW with the page's view of this shell for one drawing. Ends with it, or when the page is left. */
+  async drawingOf(page, draw) {
+    const drawing = { finished: false };
+    try { return await Promise.race([draw(this.shellFor(page, drawing)), page.whenLeft]); }
+    finally { if (!page.left) drawing.finished = true; }
+  }
+
+  async drawActivePanel(root) {
     const container = root.querySelector(".settings-content");
     if (!container) return;
     if (this.activePanelInstance) {
-      await this.activePanelInstance.render(this, container);
+      this.readGuard.reset(); // the page reads again
+      const panel = this.activePanelInstance;
+      let failed = false;
+      const sections = () => [...(container.querySelectorAll?.(".settings-accordion-group[data-section]") || [])];
+      const open = new Map(sections().map((section) => [section.dataset.section, section.classList.contains("expanded")]));
+      try {
+        await panel.render(this, container);
+      } catch (error) {
+        failed = true;
+        this.log.warn("Settings not read", { panelId: this.activeTab, error: error?.message });
+      }
+      if (panel !== this.activePanelInstance) return; // guardRedraw said it already
+      if (failed || this.readGuard.failed) {
+        this.showUnreadPage(root, container, this.panelsMetadata?.find((p) => p.id === this.activeTab));
+        return;
+      }
       if (typeof this.activePanelInstance.bindEvents === "function") {
         await this.activePanelInstance.bindEvents(this, container);
       }
+      // A page drawn again keeps the sections open that the person had opened.
+      for (const section of sections()) if (open.has(section.dataset.section)) section.classList.toggle("expanded", open.get(section.dataset.section));
       await this.refreshAvailability(container);
     }
     const tx = this.appClient?.tx || (typeof window !== "undefined" ? window.translationManager : null);
@@ -770,14 +1037,9 @@ export class OsSettingsShell extends DesktopComponentBase {
     const root = this.element || this.container || (typeof document !== "undefined" ? document.querySelector(".os-settings-shell") : null);
     if (!root) return;
 
-    const nav = root.querySelector(".sidebar-nav");
-    if (nav) {
-      nav.innerHTML = this.renderSidebarSections();
-      this.bindSidebarNavigation(root);
-      this.filterPanels(this.searchQuery, root);
-    }
-
-    await this.refreshActivePanel(root);
+    this.drawSidebar(root);
+    const page = this.activeTab, opened = this._settingsLoadId;
+    await this.changeSaver.redrawWhenSaved(() => this.showStored(root, page, null, opened));
 
     const tx = this.appClient?.tx || (typeof window !== "undefined" ? window.translationManager : null);
     if (tx?.applyTranslations) {
@@ -813,8 +1075,8 @@ export class OsSettingsShell extends DesktopComponentBase {
       if (successText) this.showStatus(this.t(successText), "success");
       return result;
     } catch (err) {
-      const message = err?.message || String(err);
-      this.showStatus(`${this.t(errorPrefix)}: ${message}`, "error");
+      this.log.warn("settings.operation-failed", { page: this.activeTab || null, code: err?.code || null, error: err?.message || String(err) });
+      this.showStatus(failureText(err, this.t(errorPrefix), (key, params) => this.t(key, params)), "error");
       throw err;
     } finally {
       if (button && button.isConnected) {
@@ -852,14 +1114,12 @@ export class OsSettingsShell extends DesktopComponentBase {
     if (!statusEl) return;
     statusEl.textContent = text;
     statusEl.className = `settings-status ${type}`;
-    if (text) {
-      setTimeout(() => {
-        if (statusEl.textContent === text) {
-          statusEl.textContent = "";
-          statusEl.className = "settings-status";
-        }
-      }, 3000);
-    }
+    // A failure takes longer to read than "Saved", and an earlier line's time never ends a later one.
+    clearTimeout(this._statusTimer);
+    if (text) this._statusTimer = setTimeout(() => {
+      statusEl.textContent = "";
+      statusEl.className = "settings-status";
+    }, type === "error" ? 8000 : 3000);
   }
 
   /** The panel being left stops its timers and listeners (a panel may define destroy()). */
@@ -870,7 +1130,13 @@ export class OsSettingsShell extends DesktopComponentBase {
   }
 
   destroy() {
-    this.retirePanel();
+    // Closing the window waits for the save (OsSettingsApp.settleUnsavedWork); this is for a window that is taken away.
+    // save() reads its page, so the page goes after it.
+    if (this._changeSaver?.unsaved) void this._changeSaver.closing().catch(() => {}).finally(() => this.retirePanel());
+    else this.retirePanel();
+    clearTimeout(this._statusTimer);
+    clearTimeout(this._drawAgainTimer);
+    this._page = null;
     if (typeof window !== "undefined") {
       if (this._globalKeydownHandler) {
         window.removeEventListener("keydown", this._globalKeydownHandler);
@@ -1089,6 +1355,7 @@ OsSettingsShell.styles = `
     cursor: pointer;
     transition: background var(--os-motion-duration-fast), border-color var(--os-motion-duration-fast), transform var(--os-motion-duration-fast) var(--os-motion-easing-standard);
   }
+  .settings-btn[disabled] { opacity: .5; cursor: default; }
   .settings-btn:hover:not([disabled]) {
     background: var(--os-hover-bg, rgba(255,255,255,0.08));
     border-color: var(--os-accent, var(--bs-primary));
@@ -1413,12 +1680,12 @@ OsSettingsShell.styles = `
     max-width: 100% !important;
     min-width: 0;
   }
-  .oas-root[data-os-size="phone"] .settings-content :is(.settings-row, .oa-card, .my-account-hero, .default-app-controls) { flex-wrap: wrap; row-gap: 10px; }
+  .oas-root:is([data-os-size="phone"], [data-os-size="tablet"]) .settings-content :is(.settings-row, .oa-card, .my-account-hero, .default-app-controls) { flex-wrap: wrap; row-gap: 10px; }
   .oas-root[data-os-size="phone"] .settings-content .settings-row { padding: 12px 14px; }
   .oas-root[data-os-size="phone"] .settings-content .settings-row > :is(.settings-inline-fields, .default-app-controls) { flex: 1 1 100%; }
   .oas-root[data-os-size="phone"] .settings-content .settings-inline-fields > .settings-input:not(.font-size-input) { flex: 1 1 0; }
   .oas-root[data-os-size="phone"] .settings-content .default-app-controls > select { flex: 1 1 0; }
-  .oas-root[data-os-size="phone"] .settings-content :is(.settings-row, .oa-card, .my-account-hero) > :last-child { max-width: 100%; min-width: 0; flex-wrap: wrap; }
+  .oas-root:is([data-os-size="phone"], [data-os-size="tablet"]) .settings-content :is(.settings-row, .oa-card, .my-account-hero) > :last-child { max-width: 100%; min-width: 0; flex-wrap: wrap; }
   .oas-root[data-os-size="phone"] .settings-content .settings-row :is(a, button):is(.theme-btn, .settings-btn) { max-width: 100%; white-space: normal; text-align: start; height: auto; min-height: var(--os-button-height); }
   .oas-root[data-os-size="phone"] .settings-content .my-account-hero { padding: 18px; }
 

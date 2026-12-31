@@ -18,7 +18,7 @@ bash "$root/scripts/ensure-shell-builder.sh" >/dev/null
 rt="$(readlink -f "$mesh/target")"
 bin="$(docker run --rm "${build_args[@]}" --tmpfs /tmp:size=512m -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/w/target/cargo-home \
   -v "$rt:$rt" -v "$mesh:/w" -w /w/meshd appmage-shell-builder \
-  cargo test --target-dir /w/target --test netns --no-run --message-format=json 2>/dev/null \
+  cargo test --locked --target-dir /w/target --test netns --no-run --message-format=json 2>/dev/null \
   | grep '"name":"netns"' | grep -o '"executable":"[^"]*"' | tail -1 | cut -d'"' -f4)"
 [[ -n "$bin" ]] || { echo "mesh-netns-test: build failed (run: cargo test --test netns --no-run)" >&2; exit 1; }
 docker run --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SYS_ADMIN --security-opt apparmor=unconfined --read-only --tmpfs /tmp:size=64m --tmpfs /run:size=8m \

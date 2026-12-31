@@ -4,7 +4,7 @@ description: Notification popups and history, focus modes, app priority, replyin
 guide: user
 category: desktop
 version: 0.1.0
-last_updated: 2026-12-08
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -21,13 +21,25 @@ The Notification Center stores system notifications, application alerts, and bac
 ## Notification Controls
 
 - **Notification History**: Review past alerts sent by applications and background services.
+- **Read a popup**: It stays for 6 seconds, a missed call for 8 seconds, one with buttons for
+  10 seconds and a reminder of an event for a minute. While the pointer is on it, it stays.
+- **Programs that ask for longer**: A popup stays as long as its program asks, up to two
+  minutes, or until you close it when the program asks for no end. A popup that stays longer
+  than 10 seconds has a close button.
+- **Critical popups**: A critical one, such as an almost empty battery, stays until you close it
+  or act on it, and goes by itself when it is over (the charger is plugged in). Closing it keeps
+  it in the centre. Popups stand below each other and never fill the screen: more than fit
+  scroll, and **Close all** closes them together.
 - **Open a notification**: Click a popup or a card in the centre. It does what the app asked
   for a click (its default action), or opens the app at the right place: a mail notification
   opens that mail, a Settings one the page it is about. The notification is then cleared, unless
   the app asked to keep it. Buttons on a notification run their own action. The Assistant can do
   the same: "open my latest notification".
 - **Do Not Disturb**: The bell button in the centre turns Do Not Disturb on or off.
+- **On an ultrawide display**: Popups come up at its edge, or near the middle: **Settings > Notifications > On ultrawide displays**.
 - **Clear All**: Dismiss all active notification items.
+- **When something doesn't work**, such as dismissing a notification, the centre says so and the card stays.
+- **How many are kept**: the newest 50; the centre says so when it is full. A critical one goes last.
 - **Reply**: A chat or mail notification has a reply box. On a popup, **Reply** opens the
   centre with the cursor in that box.
 - **Summaries**: When four or more notifications are waiting, the centre shows one line about
@@ -36,7 +48,8 @@ The Notification Center stores system notifications, application alerts, and bac
   written by the Assistant's background model (**Settings > Assistant > Background model**),
   only when you open the centre or press **Summarize**, never as notifications arrive. It is
   kept until the notifications change, so reopening the centre costs nothing. If the model takes
-  too long you see the number of notifications per app instead.
+  too long you see the number of notifications per app instead. The line waits while the pointer is on
+  the list, so nothing moves under a click.
 - **What goes to the model**: only the titles and previews, and never notifications an app
   marks private (such as sign-in codes) or apps you leave out. Turn summaries off, or leave
   apps out, in **Settings > Notifications > Summaries**. You can also ask the Assistant "what

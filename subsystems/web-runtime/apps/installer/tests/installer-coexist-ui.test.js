@@ -1,4 +1,6 @@
 import test from "node:test";
+import { installOptions, optionText, renderInstallOptions, attachInstallOptionEvents } from "../src/client/components/InstallOptions.js";
+import { INSTALLER_ERROR_CODES, installerErrorSentence } from "../src/client/components/installerErrors.js";
 import assert from "node:assert/strict";
 import { isCoexistCandidate, renderDiskList } from "../src/client/components/DiskTargetSelector.js";
 import {
@@ -12,7 +14,8 @@ import {
   ROUGH_REQUIRED_BYTES,
   SHRINK_MIN_REMAINING_BYTES,
   COEXIST_FREE_SPACE_MARGIN_BYTES,
-  renderStrategyForm
+  renderStrategyForm,
+  attachStrategyEvents
 } from "../src/client/components/CoexistencePanel.js";
 
 const GIB = 1024 ** 3;
@@ -289,4 +292,68 @@ test("drive sizes are shown in decimal GB, not GiB", async () => {
   const disk = windowsDisk();
   const strategy = defaultStrategy(disk);
   assert.doesNotMatch(renderStrategyForm(disk, strategy), /GiB/);
+});
+
+test("a drive the service refuses is grey with the reason and Check again, for every code", () => {
+  const roomy = (alongside) => ({ ...windowsDisk({ freeBytes: 60 * GIB }), size: 100 * GIB, alongside });
+  const open = installOptions([roomy({ refused: null })]).options.find(option => option.kind === "coexist");
+  assert.equal(open.available && open.recommended, true);
+  for (const code of INSTALLER_ERROR_CODES) {
+    const disk = roomy({ refused: code });
+    const offered = installOptions([disk]);
+    const card = offered.options.find(option => option.kind === "coexist");
+    assert.equal(card.available, false, code); assert.notEqual(card.recommended, true, code);
+    assert.equal(optionText(card).line, installerErrorSentence(code, { disk }), code);
+    const html = renderInstallOptions(offered, null);
+    assert.match(html, /data-check-alongside/, code);
+  }
+  assert.doesNotMatch(renderInstallOptions(installOptions([roomy({ refused: null })]), null), /data-check-alongside/);
+  // "Check again" reads the drives anew.
+  let asked = 0;
+  const button = { addEventListener: (_type, run) => run({ preventDefault() {} }) };
+  attachInstallOptionEvents({ querySelectorAll: selector => (selector === "[data-check-alongside]" ? [button] : []) }, () => {}, () => { asked += 1; });
+  assert.equal(asked, 1);
+});
+
+// The installer service has tried every size it offers; the page shows these and nothing between.
+const offeredDisk = (choices, { partition = "/dev/vdb3", roomBytes = 150 * GIB } = {}) => {
+  const disk = { ...windowsDisk({ freeBytes: 75 * GIB }), size: 256 * GIB };
+  disk.children[2].size = 180 * GIB;
+  disk.alongside = { refused: null, space: { partition, roomBytes, stepBytes: 2 * GIB, choices } };
+  return disk;
+};
+const PIECES = [{ bytes: 37 * GIB, toBytes: null }, { bytes: 50 * GIB, toBytes: null }, { bytes: 51 * GIB, toBytes: 179 * GIB }, { bytes: 100 * GIB, toBytes: 120 * GIB }];
+
+test("with free space in pieces the page starts with the largest size that leaves Windows as it is, not with the sum", () => {
+  const disk = offeredDisk(PIECES);
+  assert.deepEqual(defaultStrategy(disk), { useFreeSpaceBytes: 50 * GIB, shrink: null });
+  const html = renderStrategyForm(disk, defaultStrategy(disk));
+  assert.match(html, new RegExp(`min="${37 * GIB}" max="${100 * GIB}" step="${2 * GIB}" value="${50 * GIB}"`));
+  assert.match(html, /Your existing system is not touched/);
+});
+
+test("the slider gives only sizes the service offered, each with its own shrink", () => {
+  const disk = offeredDisk(PIECES), strategy = defaultStrategy(disk), listeners = {};
+  const range = { value: "0", max: String(100 * GIB), addEventListener: (type, run) => { listeners[type] = run; } };
+  attachStrategyEvents({ querySelector: selector => (selector === "#coexist-space-range" ? range : { style: {}, textContent: "" }) }, disk, strategy, () => {});
+  for (let size = 30; size <= 110; size += 1) {
+    range.value = String(size * GIB); listeners.input();
+    const choice = PIECES.find(one => one.bytes === strategy.useFreeSpaceBytes);
+    assert.ok(choice, String(size));
+    assert.deepEqual(strategy.shrink, choice.toBytes ? { partition: "/dev/vdb3", fromBytesApprox: 180 * GIB, toBytes: choice.toBytes } : null);
+    assert.equal(canConfirmStrategy({ strategy }), true);
+  }
+});
+
+test("without a size that leaves Windows as it is, the page starts near three times the minimum", () => {
+  const shrinking = PIECES.slice(2);
+  assert.deepEqual(defaultStrategy(offeredDisk(shrinking)), { useFreeSpaceBytes: 100 * GIB, shrink: { partition: "/dev/vdb3", fromBytesApprox: 180 * GIB, toBytes: 120 * GIB } });
+});
+
+test("a Windows that can't be made smaller isn't promised to be, and no size at all greys the card out", () => {
+  const fixed = offeredDisk(PIECES.slice(0, 2), { partition: null });
+  assert.doesNotMatch(renderStrategyForm(fixed, defaultStrategy(fixed)), /data-shrink-note|after resizing/);
+  const card = installOptions([offeredDisk([], { partition: null, roomBytes: 20 * GIB })], {}).options.find(option => option.kind === "coexist");
+  assert.equal(card.available, false);
+  assert.match(optionText(card).line, /only 21\.5 GB can be made free/);
 });

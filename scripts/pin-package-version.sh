@@ -11,10 +11,8 @@ set -euo pipefail
 # same PackageDirectories= override.
 #
 # Downloads the real prebuilt .pkg.tar.zst directly -- no compile, so
-# this is fast and has zero build-toolchain risk. Not signature-verified
-# beyond archive.archlinux.org's own TLS (mkosi
-# trusts what is in PackageDirectories= -- same trust boundary as
-# build-custom-package.sh's own output; the allowlist pins each file).
+# this is fast and has zero build-toolchain risk. The Arch packager's signature
+# is checked before the file is kept.
 
 readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly REPO_DIR="$ROOT_DIR/.runtime/custom-packages"
@@ -31,28 +29,51 @@ fi
 
 index_url="https://archive.archlinux.org/repos/$DATE/$ARCH_REPO/os/x86_64/"
 echo "==> Looking up $NAME in $index_url"
-listing="$(curl -sf "$index_url")" || { echo "No snapshot at $index_url -- check the date and repo." >&2; exit 1; }
-
-# Match the exact package filename: <name>-<version>-<arch>.pkg.tar.zst,
-# not a substring hit on some other package that happens to contain this
-# name (e.g. "wayfire" must not match "wayfire-plugins-extra").
-package_file="$(grep -oE "href=\"${NAME}-[^\"]+\.pkg\.tar\.zst\"" <<<"$listing" \
-  | sed -E 's/^href="//; s/"$//' \
-  | grep -E "^${NAME}-[0-9]" \
-  | sort -V | tail -1)"
-
-if [[ -z "$package_file" ]]; then
-  echo "No package matching '$NAME-<version>-<arch>.pkg.tar.zst' found at $index_url" >&2
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+# The snapshot's own package list names the file; the server's folder page doesn't show the packages.
+# verified-by: the package's own signature below
+curl -sf --retry 3 -o "$work/repo.db" "$index_url$ARCH_REPO.db" || { echo "No snapshot at $index_url -- check the date and repo." >&2; exit 1; }
+package_file="$(python3 -I - "$work/repo.db" "$NAME" <<'PY'
+import re, sys, tarfile
+with tarfile.open(sys.argv[1]) as repo:
+    for member in repo:
+        if member.name.endswith("/desc"):
+            fields = dict(re.findall(r"%([A-Z0-9]+)%\n(.*)", repo.extractfile(member).read().decode()))
+            if fields["NAME"] == sys.argv[2]:
+                print(fields["FILENAME"])
+PY
+)"
+if [[ ! "$package_file" =~ ^[A-Za-z0-9@._+:-]+\.pkg\.tar\.zst$ ]]; then
+  echo "No package '$NAME' in $index_url" >&2
   exit 1
 fi
 
 echo "==> Found: $package_file"
 mkdir -p "$REPO_DIR"
-curl -sf -o "$REPO_DIR/$package_file" "$index_url$package_file"
+curl -sf --retry 3 -o "$work/$package_file" "$index_url$package_file"
+curl -sf --retry 3 -o "$work/$package_file.sig" "$index_url$package_file.sig"
+keyring="$ROOT_DIR/mkosi.tools/usr/share/pacman/keyrings/archlinux.gpg"
+[[ -f "$keyring" ]] || keyring=/usr/share/pacman/keyrings/archlinux.gpg
+install -d -m 0700 "$work/gnupg"
+export GNUPGHOME="$work/gnupg"
+gpg --batch --quiet --import "$keyring" 2>/dev/null || true
+# A signature by a revoked key counts as good for gpg's exit code. An expired key is normal in an old snapshot.
+signed() {
+  local status signer revoked="${keyring%.gpg}-revoked"
+  [[ -f "$revoked" ]] || { echo "The list of revoked Arch keys is missing: $revoked" >&2; return 1; }
+  status="$(gpg --batch --status-fd 1 --verify "$work/$package_file.sig" "$work/$package_file" 2>/dev/null)" || return 1
+  ! grep -q '^\[GNUPG:\] REVKEYSIG ' <<<"$status" || return 1
+  signer="$(awk '$2 == "VALIDSIG" { print $NF }' <<<"$status")"
+  [[ "$signer" =~ ^[0-9A-F]{40}$ ]] && ! grep -qi "^$signer" "$revoked"
+}
+signed || { echo "$package_file has no valid signature of an Arch packager; nothing was kept." >&2; exit 1; }
+# The signature says that Arch made the package, not that it is the one asked for.
+info="$(tar --zstd -xOf "$work/$package_file" .PKGINFO)"
+pkgver="$(sed -n 's/^pkgver = //p' <<<"$info")"
+[[ "$(sed -n 's/^pkgname = //p' <<<"$info")" == "$NAME" && -n "$pkgver" && "$package_file" == "$NAME-$pkgver-"* ]] \
+  || { echo "$package_file holds another package or version; nothing was kept." >&2; exit 1; }
+mv "$work/$package_file" "$REPO_DIR/$package_file"
 echo "==> Downloaded to $REPO_DIR/$package_file"
-
-# Extract name-version-release from the filename (strip -<arch>.pkg.tar.zst).
-pkgver="$(sed -E "s/^${NAME}-//; s/-x86_64\.pkg\.tar\.zst$//; s/-any\.pkg\.tar\.zst$//" <<<"$package_file")"
 
 cat <<EOF
 

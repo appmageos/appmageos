@@ -1,4 +1,7 @@
-import { esc, safeUrl, safeColor, openLink } from "../escape.js";
+import { answerInvitation } from "../move-event.js";
+import { esc, safeUrl, safeColor, followLink } from "../escape.js";
+import { asksForAnswer } from "../guest-mail.js";
+import { eventDays, eventSpan } from "../dates.js";
 export class CalendarAgendaView {
   get log() { return this._log || (this._log = (typeof window !== "undefined" && window.Logger) ? new window.Logger(this.constructor.name) : console); }
   constructor(store, callbacks = {}) {
@@ -7,6 +10,7 @@ export class CalendarAgendaView {
     this.container = null;
   }
 
+  t(key, params) { return this.store?.t?.(key, params) ?? key; }
   mount(parentEl) {
     this.container = parentEl;
     this.render(this.store.state);
@@ -45,23 +49,22 @@ export class CalendarAgendaView {
 
     // Group by Date
     const grouped = new Map();
+    // From the chosen day on, the 60 days the list was asked for; a longer event stands under each of its days.
+    const from = state.currentDate && new Date(state.currentDate);
+    const [first, last] = from ? [toDateKey(from), toDateKey(new Date(from.getFullYear(), from.getMonth(), from.getDate() + 60))] : [];
     for (const occ of occurrences) {
-      let dateKey = null;
-      if (occ.allDay && occ.startDate) {
-        dateKey = occ.startDate.slice(0, 10);
-      } else if (occ.startAtUtc) {
-        dateKey = toDateKey(new Date(occ.startAtUtc));
+      for (const dateKey of eventDays(occ, first, last)) {
+        if (!grouped.has(dateKey)) grouped.set(dateKey, []);
+        grouped.get(dateKey).push(occ);
       }
-      if (!dateKey) continue;
-      if (!grouped.has(dateKey)) grouped.set(dateKey, []);
-      grouped.get(dateKey).push(occ);
     }
+    const sections = [...grouped].sort(([a], [b]) => (a < b ? -1 : 1));
 
     const todayStr = toDateKey(new Date());
     const tomorrowStr = toDateKey(new Date(Date.now() + 86400000));
 
     const dateSections = [];
-    for (const [dateStr, dayEvents] of grouped.entries()) {
+    for (const [dateStr, dayEvents] of sections) {
       const [y, m, day] = dateStr.split("-").map(Number);
       const d = new Date(y, m - 1, day);
       let dayTitle = d.toLocaleDateString(activeLang, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
@@ -73,25 +76,25 @@ export class CalendarAgendaView {
         const color = safeColor(cal?.color);
         const isSelected = (evt.occurrenceId || evt.id) === selectedOccurrenceId;
 
-        const timeStr = evt.allDay
-          ? t("All Day")
-          : `${new Date(evt.startAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: !use24h })} – ${new Date(evt.endAtUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: !use24h })}`;
+        const time = (value) => new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: !use24h });
+        const span = eventSpan(evt), begins = span.first === dateStr, ends = span.last === dateStr;
+        const timeStr = evt.allDay || (!begins && !ends) ? t("All Day") : `${begins ? time(evt.startAtUtc) : "…"} – ${ends ? time(evt.endAtUtc) : "…"}`;
 
-        const hasRsvp = Boolean(evt.userResponse || (evt.attendees && evt.attendees.length > 0));
+        const hasRsvp = asksForAnswer(evt);
 
         return `
-          <div class="agenda-event-card ${isSelected ? 'selected' : ''}" data-event-id="${esc(evt.occurrenceId || evt.id)}" style="border-left-color: ${esc(color)};">
+          <div class="agenda-event-card ${isSelected ? 'selected' : ''}" data-event-id="${esc(evt.occurrenceId || evt.id)}" style="border-inline-start-color: ${esc(color)};">
             <div class="agenda-card-main">
               <div class="agenda-time-pill">${esc(timeStr)}</div>
               <div class="agenda-event-details">
                 <div class="agenda-event-title-row">
-                  <span class="agenda-event-title">${esc(evt.title || "(Untitled Event)")}</span>
-                  ${cal ? `<span class="agenda-cal-badge" style="color:${esc(color)}; background:${esc(color)}18;">${esc(cal.name)}</span>` : ''}
+                  <span class="agenda-event-title" ${evt.title ? "data-i18n-skip" : ""}>${esc(evt.title || this.t("(Untitled)"))}</span>
+                  ${cal ? `<span class="agenda-cal-badge" style="color:${esc(color)}; background:${esc(color)}18;" data-i18n-skip>${esc(cal.name)}</span>` : ''}
                 </div>
                 <div class="agenda-event-meta">
-                  ${evt.location ? `<span><i class="bi bi-geo-alt"></i> ${esc(evt.location)}</span>` : ''}
+                  ${evt.location ? `<span><i class="bi bi-geo-alt"></i> <span data-i18n-skip>${esc(evt.location)}</span></span>` : ''}
                   ${evt.organizerEmail ? `<span><i class="bi bi-person"></i> ${esc(evt.organizerName || evt.organizerEmail)}</span>` : ''}
-                  ${evt.attendees && evt.attendees.length > 0 ? `<span><i class="bi bi-people"></i> ${evt.attendees.length} guests</span>` : ''}
+                  ${evt.attendees && evt.attendees.length > 0 ? `<span><i class="bi bi-people"></i> ${esc(this.t("Guests: {count}", { count: evt.attendees.length }))}</span>` : ''}
                 </div>
               </div>
             </div>
@@ -158,8 +161,7 @@ export class CalendarAgendaView {
         e.stopPropagation();
         const url = btn.getAttribute("data-join-url");
         if (url) {
-          openLink((method, params) => this.store.rpc(method, params), url)
-            .catch(err => this.log.error("Failed to open meeting URL:", err));
+          followLink((method, params) => this.store.rpc(method, params), url, { log: this.log, notice: this.callbacks.onNotice });
         }
       };
     });
@@ -174,7 +176,7 @@ export class CalendarAgendaView {
         const action = btn.getAttribute("data-action");
         const eventId = btn.getAttribute("data-event-id");
         const status = action.replace("rsvp-", "");
-        await this.store.respondToEvent(eventId, status);
+        await answerInvitation(this.store, this.store.state.occurrences.find((item) => item.id === eventId) || { id: eventId }, status);
       };
     });
   }

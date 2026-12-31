@@ -2,8 +2,14 @@
 // Assistant's os tool uses: the command packs (zod argument schemas), the agent catalogue (ids,
 // risks, JSON inputs) and the live RPC registry (each RPC's own zod schema).
 
+import { mayLose } from "../../permissions/Loses.js";
+import { hasTemplate } from "./WorkflowTemplates.js";
+
 /** Commands a workflow names another way. */
+const APPROVAL = "a workflow is approved by the person, on a card of its own; no step can do it";
 const INSTEAD = Object.freeze({
+  "workflow approve": APPROVAL,
+  "rpc:WorkflowRpc.approve": APPROVAL,
   "rpc call": 'name the RPC itself: "do": "rpc:Class.method"',
   do: 'name the entry itself: "do": "rpc:Class.method" or "setting:group.key"',
   find: "find commands while writing the workflow, not in it",
@@ -28,13 +34,29 @@ export function commandInfoFrom({ commands, rpcSchema = async () => null }) {
       .map((issue) => `${issue.path.join(".") || "(args)"}: ${issue.message}`);
   };
 
+  /** The step's class with these inputs: what may lose something is destructive (`loses`, permissions/Loses.js). */
+  const atLeastDestructive = (risk) => (risk === "privileged" ? risk : "destructive");
+  const riskWith = (risk, loses) => (args) => (mayLose(loses, args, hasTemplate) ? atLeastDestructive(risk) : risk);
+  const losesOf = (method) => (catalogue?.byId ? catalogue.get(`rpc:${method}`)?.loses : null);
+  /** The same for a pack command, by the RPC calls it builds from its inputs. */
+  const packRisk = (command, risk) => async (args) => {
+    try {
+      const built = await command.to?.(args, {});
+      const calls = [built, ...(Array.isArray(built?.ops) ? built.ops : [])].filter((call) => call?.rpc);
+      return calls.some((call) => mayLose(losesOf(call.rpc), call.params, hasTemplate)) ? atLeastDestructive(risk) : risk;
+    } catch {
+      // Inputs that don't fit are reported by checkArgs. One only known when it runs may be the one that loses something.
+      return hasTemplate(args) && (command.rpcs || []).some(losesOf) ? atLeastDestructive(risk) : risk;
+    }
+  };
+
   const fromPack = (path) => {
     const command = commands.commands.get(path);
     const entry = catalogue?.byId ? catalogue.get(`cmd:${path}`) : null;
     if (command.namespace === "shell") return { exists: true, id: path, useScript: true };
+    const risk = entry?.risk || command.risk || "local-write";
     return {
-      exists: true, id: path,
-      risk: entry?.risk || command.risk || "local-write",
+      exists: true, id: path, risk, riskFor: packRisk(command, risk),
       agent: entry?.agent,
       usage: commands.usage(path),
       checkArgs: zodCheck(command.args),
@@ -43,9 +65,11 @@ export function commandInfoFrom({ commands, rpcSchema = async () => null }) {
 
   return async function commandInfo(cmd) {
     const text = String(cmd || "").trim();
-    if (INSTEAD[text]) return { exists: false, error: INSTEAD[text] };
     if (catalogue) await catalogue.load().catch(() => null); // risks and agent marks; packs still work without it
     const parsed = commands.parse(text);
+    const entryId = parsed.path || (catalogue?.byId ? commands.entryRef(text)?.id?.replace(/^cmd:/u, "") : null);
+    const instead = INSTEAD[text] || INSTEAD[entryId]; // however it is written ("workflow  approve")
+    if (instead) return { exists: false, error: instead };
     if (parsed.path && !parsed.rest.length && !Object.keys(parsed.flags).length && !parsed.help) return fromPack(parsed.path);
     if (parsed.path) return { exists: false, error: `write only the command ("${parsed.path}") in "do" and its inputs in "args"` };
     if (!catalogue?.byId) return { exists: false, error: "the agent catalogue is not installed" };
@@ -58,7 +82,7 @@ export function commandInfoFrom({ commands, rpcSchema = async () => null }) {
     if (entry.kind === "guide" || entry.source === "guide") return { exists: false, error: "that is a guide, not a command" };
     if (entry.source === "ui-control") return { exists: false, error: "UI controls are driven live, not from workflows" };
     if (entry.source === "command") return fromPack(entry.id.slice(4));
-    const base = { exists: true, id: entry.id, agent: entry.agent, risk: entry.risk || "local-write" };
+    const base = { exists: true, id: entry.id, agent: entry.agent, risk: entry.risk || "local-write", riskFor: riskWith(entry.risk || "local-write", entry.loses) };
     if (entry.source === "rpc") {
       const schema = await rpcSchema(entry.id.slice(4)).catch(() => null);
       return { ...base, usage: entry.schema || "the RPC's parameters (caps)", checkArgs: zodCheck(schema) };

@@ -6,10 +6,10 @@ description: Work is owned by the session, not a window. Job grants let a turn, 
 guide: architecture
 version: 0.1.0
 created: 2026-12-06T10:06:11.924Z
-updated: 2026-12-06T15:30:00.000Z
+updated: 2026-12-26T09:00:00.000Z
 tags: [assistant, background-agents, durability, notifications, rpc]
 links: []
-last_updated: 2026-12-06
+last_updated: 2026-12-26
 maturity: preview
 ---
 # Assistant durable jobs and notification router
@@ -90,6 +90,21 @@ restore runs at the next login):
 `NotificationRouter` carries everything the Assistant needs the person to see: `approval`,
 `question`, `result` and `message`.
 
+Questions and answers of the Assistant reach the person where they are: on the phone when they asked there or are away
+from the computer, at the computer when they work at it. An answer still counts only when the person gives it.
+
+- **Asked from a device:** an item of a turn that a phone or browser started (`TurnOrigins`, also the turns of its
+  sub-agents and a turn that waited on an approval) goes to that device first, to that one only, and to the desktop
+  when it stays open. The conversation's card is at the computer all the same. An Assistant window that happens to be
+  open there doesn't count as seen; coming to it afterwards does. An item that may not go to a device (Trust, below)
+  follows the rules of the computer.
+- **A device that shows the conversation** counts as looking at it, also while the computer is locked: no push, no
+  desktop banner. It says so with `AiAgentRpc.reportViewing` over its channel; the computer takes channel and device
+  from the connection, never from the request, and forgets it when the channel closes. What only the computer may
+  answer (`windowOnly`, a sensitive approval) is shown there all the same.
+- **Leaving the desk:** when the person locks the computer or goes idle, an open item that only the desktop has goes
+  on to the next channel at once.
+- **Nobody reached:** when a delivery wakes no device, the next channel gets the item at once (an addition).
 - **Not while looking:** if an Assistant window shows that conversation, visible and focused,
   nothing goes out. A result or message is then simply seen; an approval or question stays
   "in-app" and is delivered the moment they leave it unanswered.
@@ -103,8 +118,7 @@ restore runs at the next login):
 - **Held while locked** (`holdWhileLocked`, default on): a desktop banner on a locked screen
   reaches nobody, so local channels wait; on unlock the held items are delivered and, when two
   or more waited, one "While you were away" notification says what (`onReturn`).
-  Nothing sets `IdleHint` yet: the desktop shell's `ext-idle-notify` hookup is a follow-up, so
-  "idle" follows logind only.
+  swayidle sets `IdleHint` when the screen turns off, or before suspending when it never does (`PowerPolicy.js`).
 - **Escalation:** still open after `escalateAfterSec[urgency]` → the next channel in order.
 - **Focus modes and quiet hours:** only local channels (the desktop, whose
   `OSNotificationService` applies the mode itself) and no escalation, unless the item is urgent
@@ -113,13 +127,13 @@ restore runs at the next login):
 - **First answer wins:** `close(id)` returns true once and withdraws the item from every
   channel it reached (an approval's desktop card becomes its outcome note).
 - **Channels** implement `{ id, trusted, local, available?(presence), deliver(item),
-  withdraw(item, outcome) }`. Now: `desktop` (`DesktopChannel`). Later: phone app,
-  WhatsApp, calls.
+  withdraw(item, outcome) }`. Now: `desktop` (`DesktopChannel`) and `device`
+  (`DeviceChannel`, the person's phone or browser). Later: WhatsApp, calls.
 
 Wiring: `ApprovalRouter`'s outside channel is `RoutedApprovalChannel`, which hands each request
 to the router and closes it there when answered; the thread card channel is unchanged. A reply
 routes as `message` for work the person did not just ask for (sub-agent, job, trigger, workflow)
-and as `result` for their own request when it took at least 20 s; never for voice (heard),
+and as `result` for their own request when it took at least 20 s, also after an approval; never for voice (heard),
 sub-agent threads (their parent reports) or probes. Opening the conversation withdraws its
 results and messages and stops its approvals escalating.
 

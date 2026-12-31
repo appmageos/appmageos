@@ -1,11 +1,14 @@
+import { fileKey } from "../helpers/file-key.js";
 import { changeDesktopAsset, readDesktopAsset } from "../creations/DesktopAssets.js";
 import { BaseService, writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { access, copyFile, lstat, readdir, readFile, mkdir, rename, rm, stat, unlink } from "node:fs/promises";
+import { access, copyFile, lstat, readdir, readFile, mkdir, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_THEME_ID } from "../../client/core/ThemeUx.js";
 import { parseColor, contrastRatio } from "../../client/appearance/IconContrast.js";
 import { BUNDLED_THEMES_DIR, PROVIDER_SOURCES, STORE_THEMES_DIR, WALLPAPER_KINDS, cycleItems, itemFile, mediaType, rotationBounds, themeFiles, themeFolders, themeInterval, themeProvider, wallpaperItems } from "../helpers/theme-files.js";
 import { userDataHome } from "../helpers/user-data-paths.js";
+import { recoverFolders, replaceFolder } from "../helpers/replace-folder.js";
+import { keptAnyway } from "../helpers/settings-apply.js";
 import { SCREEN_WIDTHS, ThumbnailStore, fileVersion, readShippedThumbs, shippedThumbRel } from "../helpers/theme-thumbnails.js";
 
 // Themes: project/docs/architecture/specs/themes.md (manifest v2 §2, where themes live §3,
@@ -13,7 +16,8 @@ import { SCREEN_WIDTHS, ThumbnailStore, fileVersion, readShippedThumbs, shippedT
 
 // A theme someone (or the Assistant) writes must be readable before it is installed.
 export const REQUIRED_THEME_TOKENS = ["--os-surface-0", "--os-surface-1", "--os-text-primary", "--os-text-secondary", "--os-accent-default"];
-export const THEME_ID = /^[a-z0-9][a-z0-9.-]{1,63}$/u;
+/** Not one that ends like the folders replaceFolder() uses beside a theme's own (isPassing). */
+export const THEME_ID = /^(?!.*\.(?:replaced|installing|part)$)[a-z0-9][a-z0-9.-]{1,63}$/u;
 const MAX_THEME_BYTES = 256 * 1024;
 /** How long a checked scan is trusted without looking at the folders again (spec §3.1). */
 const SCAN_FRESH_MS = 1000;
@@ -153,7 +157,7 @@ export function checkTheme(theme, { bundledIds = new Set() } = {}) {
   const warnings = [];
   const contrast = {};
   if (!theme || typeof theme !== "object" || Array.isArray(theme)) return { errors: ["The theme must be a JSON object."], warnings, contrast };
-  if (!THEME_ID.test(String(theme.id || ""))) errors.push("id: 2-64 characters, lowercase letters, digits, dots and dashes.");
+  if (!THEME_ID.test(String(theme.id || ""))) errors.push("id: 2-64 characters, lowercase letters, digits, dots and dashes; not ending in .replaced, .installing or .part.");
   else if (bundledIds.has(theme.id)) errors.push(`id: "${theme.id}" is a theme that comes with the system; give the new theme its own id (copy the tokens, not the id).`);
   if (typeof theme.name !== "string" || !theme.name.trim() || theme.name.length > 64) errors.push("name: a display name (1-64 characters).");
   if (Buffer.byteLength(JSON.stringify(theme)) > MAX_THEME_BYTES) errors.push("The theme is larger than 256 KB.");
@@ -235,7 +239,6 @@ async function readJsonSafe(targetPath) {
   }
 }
 
-const safeName = (id) => String(id || "").replace(/[^a-zA-Z0-9.-]/g, "_");
 /** The URL a theme file is served at (OSDesktopInitService: /assets/themes/:id/:rel(*)). */
 export const themeAssetUrl = (id, rel) => `/assets/themes/${encodeURIComponent(id)}/${rel.split("/").map(encodeURIComponent).join("/")}`;
 
@@ -245,7 +248,9 @@ export default class ThemeService extends BaseService {
     this.identity = await this.appServer.getService("OSIdentityService");
     this.configService = await this.appServer.getService("OSConfigurationService");
     // A person using a style that moved to the App Store keeps it (spec §6). Never fails startup.
-    await this.keepMovedTheme().catch((error) => this.log.warn("Could not keep the person's moved style", { error: error?.message }));
+    // At the start no request has set the person yet, so this runs as the one whose session it is.
+    const asOwner = (run) => (this.configService?.runAsSessionOwner ? this.configService.runAsSessionOwner(run) : run());
+    await asOwner(() => this.keepMovedTheme()).catch((error) => this.log.warn("Could not keep the person's moved style", { error: error?.message }));
   }
 
   async getDirectories() {
@@ -302,11 +307,19 @@ export default class ThemeService extends BaseService {
       return cached;
     }
     const userEntries = [];
+    if (assetsRoot) {
+      // An installation that was cut off: the manifest on disk decides which of the two folders is its own.
+      await recoverFolders(assetsRoot, async (dir) => {
+        const theme = userDir && await readJsonSafe(path.join(userDir, `${path.basename(dir)}.json`));
+        const files = theme ? await Promise.all(themeFiles(theme).map(({ rel }) => stat(path.join(dir, rel)).catch(() => null))) : [];
+        return files.every(Boolean);
+      }).catch((error) => this.log.warn("A cut-off theme installation could not be undone yet", { code: error.code, error: error.message }));
+    }
     for (const file of (userDir ? await readdir(userDir).catch(() => []) : []).filter((f) => f.endsWith(".json")).sort()) {
       const filePath = path.join(userDir, file);
       const data = await readJsonSafe(filePath);
       if (!data) { this.log.warn(`ThemeService: Failed to parse theme file ${filePath}`); continue; }
-      userEntries.push({ data, filePath, dir: assetsRoot ? path.join(assetsRoot, safeName(data.id)) : null });
+      userEntries.push({ data, filePath, dir: assetsRoot ? path.join(assetsRoot, fileKey(data.id)) : null });
     }
     const scan = { key, checkedAt: Date.now(), userEntries, bundled: await themeFolders(systemDir), verified: new Map(), versions: new Map(), shipped: new Map() };
     // A theme installed or removed while this read ran: hand this read out once, never keep it.
@@ -395,7 +408,7 @@ export default class ThemeService extends BaseService {
 
   async getBundledTheme(id) {
     const { systemDir } = await this.getDirectories();
-    const data = await readJsonSafe(path.join(systemDir, safeName(id), "theme.json"));
+    const data = await readJsonSafe(path.join(systemDir, fileKey(id), "theme.json"));
     if (!data) throw new Error(`Bundled theme not found: ${id}`);
     if (data?.id !== id) throw new Error(`Theme ${id} is not a trusted bundled theme.`);
     return data;
@@ -429,7 +442,7 @@ export default class ThemeService extends BaseService {
     if (!current || !(await this.storeThemeIds()).has(current)) return null;
     if ((await this.listThemes()).some((theme) => theme.id === current)) return null;
     const { storeDir = STORE_THEMES_DIR } = await this.getDirectories();
-    const folder = path.join(storeDir, safeName(current));
+    const folder = path.join(storeDir, fileKey(current));
     const seed = await readJsonSafe(path.join(folder, "theme.json"));
     if (seed?.id !== current) return null;
     // The image ships only the manifest (its pictures belong to the Store package): keep the look,
@@ -472,40 +485,41 @@ export default class ThemeService extends BaseService {
     await mkdir(userDir, { recursive: true });
     this.configService?.chownToUser?.(userDir, user);
 
-    const destPath = path.join(userDir, `${safeName(themeData.id)}.json`);
+    const destPath = path.join(userDir, `${fileKey(themeData.id)}.json`);
 
     if (Object.hasOwn(themeData, "appmageAsset")) throw new Error("Reserved theme metadata.");
-    // The files first (a new folder swapped in whole), then the manifest that names them.
     const assetsRoot = await this.userAssetsRoot();
-    const themeDir = assetsRoot ? path.join(assetsRoot, safeName(themeData.id)) : null;
+    const themeDir = assetsRoot ? path.join(assetsRoot, fileKey(themeData.id)) : null;
     if (named.length && !themeDir) throw Object.assign(new Error("No folder for the theme's files."), { code: "NO_USER" });
-    if (named.length) {
-      const staging = `${themeDir}.${process.pid}.${Date.now()}.part`;
+    const staging = named.length ? `${themeDir}.${process.pid}.${Date.now()}.part` : null;
+    if (staging) {
       try {
         for (const { rel } of named) {
           await mkdir(path.dirname(path.join(staging, rel)), { recursive: true });
           await copyFile(path.join(assetsDir, rel), path.join(staging, rel));
         }
-        await rm(themeDir, { recursive: true, force: true });
-        await rename(staging, themeDir);
       } catch (error) {
         await rm(staging, { recursive: true, force: true }).catch(() => {});
         throw error;
       }
-    } else if (themeDir) {
-      await rm(themeDir, { recursive: true, force: true });
     }
 
     if (!packages && (await readJsonSafe(destPath))?.appmageAsset) packages = (await this.appServer.getService("CreationService")).packages();
     // The picker reads only the private summary. Load tokens on activation.
     const { tokens, ...summary } = themeData;
-    await changeDesktopAsset({ packages, kind: "theme", id: themeData.id, marker: destPath, source: source && { ...source, summary } }, async ref => {
+    const write = () => changeDesktopAsset({ packages, kind: "theme", id: themeData.id, marker: destPath, source: source && { ...source, summary } }, async ref => {
       await writeJsonAtomic(destPath, ref ? { ...summary, appmageAsset: ref } : themeData);
     });
+    // The files and the manifest that names them change together, or the theme stays as it was.
+    try { await (themeDir ? replaceFolder(themeDir, staging, write) : write()); }
+    finally {
+      if (staging) await rm(staging, { recursive: true, force: true }).catch(() => {});
+      this.forgetScans();
+    }
     this.configService?.chownToUser?.(destPath, user);
     this.forgetScans();
-    await this.thumbnails().forget(safeName(themeData.id));
-    for (const store of this._screens?.values() || []) await store.forget(safeName(themeData.id));
+    await this.thumbnails().forget(fileKey(themeData.id));
+    for (const store of this._screens?.values() || []) await store.forget(fileKey(themeData.id));
     this.log.info(`ThemeService: Installed theme ${themeData.id} to ${destPath}`);
     const listed = (await this.listThemes()).find((theme) => theme.id === themeData.id);
     return { ok: Boolean(listed), verified: Boolean(listed), id: themeData.id, name: listed?.name || themeData.name, path: destPath, warnings: checked.warnings,
@@ -516,24 +530,24 @@ export default class ThemeService extends BaseService {
   async removeTheme(id) {
     const { userDir } = await this.getDirectories();
     if (!userDir) return false;
-    const targetPath = path.join(userDir, `${safeName(id)}.json`);
+    const targetPath = path.join(userDir, `${fileKey(id)}.json`);
 
     if (await fileExistsSafe(targetPath)) {
       const packages = (await readJsonSafe(targetPath))?.appmageAsset
         ? (await this.appServer.getService("CreationService")).packages() : null;
       await changeDesktopAsset({ packages, kind: "theme", id, marker: targetPath }, () => unlink(targetPath));
       const assetsRoot = await this.userAssetsRoot();
-      if (assetsRoot) await rm(path.join(assetsRoot, safeName(id)), { recursive: true, force: true });
+      if (assetsRoot) await rm(path.join(assetsRoot, fileKey(id)), { recursive: true, force: true });
       this.forgetScans();
-      await this.thumbnails().forget(safeName(id));
-      for (const store of this._screens?.values() || []) await store.forget(safeName(id));
+      await this.thumbnails().forget(fileKey(id));
+      for (const store of this._screens?.values() || []) await store.forget(fileKey(id));
       this.log.info(`ThemeService: Removed theme ${id} from user configurations.`);
 
       // Revert active theme if deleted
       const appearance = await this.configService.getSettings("appearance");
       if (appearance && appearance.themeId === id) {
         appearance.themeId = (await this.listThemes()).find((t) => t.default)?.id || DEFAULT_THEME_ID;
-        await this.configService.saveSettings("appearance", appearance);
+        await this.configService.saveSettings("appearance", appearance).catch((error) => { if (!keptAnyway(error)) throw error; });
       }
       return true;
     }
@@ -588,7 +602,7 @@ export default class ThemeService extends BaseService {
       const shipped = entry?.thumb === shippedThumbRel(rel) ? path.join(found.dir, entry.thumb) : null;
       if (shipped && (await stat(shipped).catch(() => null))?.isFile()) return shipped;
     }
-    return this.thumbnails().thumbnail(safeName(id), rel, file).catch((error) => {
+    return this.thumbnails().thumbnail(fileKey(id), rel, file).catch((error) => {
       this.log.warn("ThemeService: no thumbnail for a theme picture", { id, rel, error: error?.message });
       return null;
     });
@@ -691,7 +705,7 @@ export default class ThemeService extends BaseService {
     if (!file || !SCREEN_WIDTHS.includes(width)) return null;
     this._screens ||= new Map();
     if (!this._screens.has(width)) this._screens.set(width, new ThumbnailStore({ width, quality: 86, subdir: `theme-screens/${width}` }));
-    return this._screens.get(width).thumbnail(safeName(id), rel, file).catch((error) => {
+    return this._screens.get(width).thumbnail(fileKey(id), rel, file).catch((error) => {
       this.log.warn("ThemeService: no screen-sized copy of a theme picture", { id, rel, width, error: error?.message });
       return null;
     });

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { execCommand, execWords } from "../src/server/helpers/desktop-exec.js";
+import { appCommand, execCommand, execWords } from "../src/server/helpers/desktop-exec.js";
 
 const applications = path.resolve(import.meta.dirname, "../../../../../mkosi.extra/usr/share/applications");
 const shipped = [];
@@ -58,4 +58,16 @@ test("nothing in a line is run or replaced: no variables, no other programs, no 
 
 test("a line that can't be read is refused", () => {
   for (const line of ['app "open', "app 'open", "", "   ", "%f", null, undefined]) assert.throws(() => execCommand(line), { code: "INVALID_EXEC" }, String(line));
+});
+
+test("codes the specification has withdrawn are left out, with and without a file", () => {
+  assert.deepEqual(execCommand("app -d %d -n %n %D %N %v %m %f", "/x"), ["app", "-d", "-n", "/x"]);
+  assert.deepEqual(execCommand("app %m"), ["app"]);
+  assert.deepEqual(execCommand("app 50%%d"), ["app", "50%d"]);
+});
+
+test("an app whose line can't be read is named in the person's language", async () => {
+  const appServer = { getService: async () => ({ getSettings: async () => ({ language: "es" }) }) };
+  await assert.rejects(appCommand(appServer, { id: "x", name: "Notas" }, 'app "open'), { code: "INVALID_EXEC", message: "No se puede iniciar Notas: el comando con el que se instaló no es válido." });
+  assert.deepEqual(await appCommand(appServer, { id: "x" }, "app %f", "/x"), ["app", "/x"]);
 });

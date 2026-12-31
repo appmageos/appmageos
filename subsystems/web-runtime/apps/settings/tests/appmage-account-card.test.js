@@ -400,6 +400,16 @@ test("Settings locked again before Leave: the card shows why instead of doing no
   assert.match(card.host.innerHTML, /role="alert"[^>]*>Settings is locked\. Unlock Settings, then try again\./);
 });
 
+test("a Leave the server refuses is told in our words, not the service's", async () => {
+  const panel = { log: { warn() {}, info() {} }, t: (s) => s, shell: { elevationToken: "ELEV-UNLOCK", destructiveDialog: async () => true,
+    rpc: async (m) => (m.endsWith("status") ? SIGNED_OUT_JOINED : { ok: false, code: "ADMIN_REQUIRED", error: "Needs an administrator of this computer." }) } };
+  const card = new AppMageAccountCard(panel);
+  card.host = { innerHTML: "", isConnected: false, querySelector: () => null, querySelectorAll: () => [] };
+  card.status = SIGNED_OUT_JOINED;
+  await card.act("release", null);
+  assert.match(card.host.innerHTML, /role="alert"[^>]*>Settings is locked\. Unlock Settings, then try again\./);
+});
+
 // On the installed system, the account used while trying AppMageOS is offered back.
 test("signed out after installing: one click signs back in to the live session's account", async () => {
   const { html, card, calls } = render({ ok: true, signedIn: false, joined: false, logins: [], signBackIn: { email: "person@example.invalid", name: "P" } });

@@ -12,9 +12,19 @@ export const TURN_ENDED = Object.freeze({ type: "cancelled", reason: "access-end
 export class TurnOrigins {
   constructor() {
     this.ended = new Set();
+    this.devices = new Map(); // origin -> device id
     this.running = new Map(); // threadId -> { origin, controller }
     this.children = new Map(); // parent threadId -> origin its sub-agents last worked for
   }
+
+  /** The device a channel belongs to: a later answer goes to the device, on whatever channel it has then. */
+  belongsTo(origin, deviceId) {
+    this.devices.delete(origin);
+    this.devices.set(origin, String(deviceId));
+    while (this.devices.size > MAX_ENDED) this.devices.delete(this.devices.keys().next().value);
+  }
+
+  deviceOf(origin) { return (origin && this.devices.get(origin)) || null; }
 
   isEnded(origin) { return Boolean(origin) && this.ended.has(origin); }
 

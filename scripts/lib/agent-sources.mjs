@@ -4,13 +4,14 @@ import { chmod, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { jsonSchemaInputs, schemaConstants, zodInputs } from "./input-shapes.mjs";
-import { appCommandRiskProblems, catalogueFields, inputDeclarationProblems, permissionProblems, runsCodeProblems } from "./agent-catalogue.mjs";
+import { expandedSchema, jsonSchemaInputs, schemaConstants, zodInputs } from "./input-shapes.mjs";
+import { appCommandRiskProblems, catalogueFields, inputDeclarationProblems, lossProblems, localWhenProblems, permissionProblems, runsCodeProblems } from "./agent-catalogue.mjs";
 import { extractComponentCapabilities } from "./extract-component-capabilities.mjs";
 import { readApplicationPackages } from "./app-package-manifests.mjs";
 import { generateApplicationDocs } from "./app-package-docs.mjs";
 import { extractMenuCommandIds } from "./extract-menu-commands.mjs";
 import { classifyRisk, writesIn } from "../../subsystems/web-runtime/apps/system-ui-server/src/core/agent-risk.js";
+import { CLOSE_TABS, PIN_TAB } from "../../subsystems/web-runtime/apps/system-ui-server/src/client/components/app-shell/SharedTabCommands.js";
 import { currentGenerated, noteGenerated } from "./generated-files.mjs";
 
 const execAsync = promisify(exec);
@@ -188,6 +189,24 @@ export function namedSchema(expression, source) {
   return at ? compactSource(expressionAt(source, at.index + at[0].length).replace(COMMENT, "$1")) : expression;
 }
 
+/** Every search provider says which private kinds its results show, or why none (system-ui-server ai/permissions/PrivateSearch.js). */
+async function checkSearchProviders() {
+  const { stdout } = await execAsync("git grep -lE 'extends OmniSearchProvider' -- 'subsystems/web-runtime/apps/*/src/*.js'", { cwd: root });
+  const { holdsProblem } = await import(path.join(root, "subsystems/web-runtime/apps/system-ui-server/src/server/ai/permissions/PrivateSearch.js"));
+  const wrong = [];
+  for (const name of stdout.trim().split("\n").filter(Boolean)) {
+    const source = await readFile(path.join(root, name), "utf8");
+    for (const [, provider, body] of source.matchAll(/class\s+(\w+)\s+extends\s+OmniSearchProvider\s*\{([\s\S]*?)(?=\nexport\s|\nclass\s|$)/gu)) {
+      const kinds = body.match(/^\s*static\s+holds\s*=\s*(\[[^\]]*\]|\{[^}]*\});/mu)?.[1];
+      let holds = null;
+      try { holds = kinds ? JSON.parse(kinds.replace(/\{\s*none:/u, '{"none":')) : null; } catch { /* not plain data */ }
+      const problem = holdsProblem(holds);
+      if (problem) wrong.push(`${name} ${provider}: ${problem}`);
+    }
+  }
+  if (wrong.length) throw new Error(`Search providers without what they show of the person's:\n  ${wrong.join("\n  ")}`);
+}
+
 async function extractRpcContracts() {
   // Image inputs are Git-declared. Ignore another worktree task's untracked
   // RPC draft rather than publishing a contract the image cannot contain.
@@ -196,6 +215,7 @@ async function extractRpcContracts() {
   const methods = [];
   for (const name of names) {
     const source = await readFile(path.join(rpcRoot, name), "utf8");
+    const constants = schemaConstants(path.join(rpcRoot, name));
     const className = source.match(/export\s+default\s+class\s+(\w+)/u)?.[1];
     const appId = source.match(/this\.appId\s*=\s*["']([^"']+)["']/u)?.[1] || null;
     const ownerApps = source.match(/static\s+ownerApps\s*=\s*\[([^\]]*)\]/u)?.[1]
@@ -235,7 +255,7 @@ async function extractRpcContracts() {
         method: method[1],
         description,
         ...(permission ? { permission } : {}),
-        schemaExpression: schemaAt >= 0 ? namedSchema(compactSource(expressionAt(metadata, schemaAt + 7).replace(COMMENT, "$1")), source) : null,
+        schemaExpression: schemaAt >= 0 ? expandedSchema(namedSchema(compactSource(expressionAt(metadata, schemaAt + 7).replace(COMMENT, "$1")), source), constants, (text) => compactSource(text.replace(COMMENT, "$1"))) : null,
         declaredRisk,
         ...(sensitive ? { sensitive: true } : {}),
         ...(runsCode ? { runsCode: true } : {}),
@@ -259,10 +279,15 @@ async function extractRpcContracts() {
   }
   assignRisk("rpc", methods, (method) => method.id, (method) => ({ name: method.method, explicit: method.declaredRisk, code: method.code, schemaExpression: method.schemaExpression || "" }));
   for (const method of methods) { delete method.declaredRisk; delete method.code; }
-  const undeclared = inputDeclarationProblems(methods.map((method) => ({ ...method, inputs: zodInputs(method.schemaExpression, schemaConstants(path.join(root, method.source))) })));
+  const undeclared = inputDeclarationProblems(methods.map((method) => ({ ...method, schemaText: String(method.schemaExpression || ""), inputs: zodInputs(method.schemaExpression, schemaConstants(path.join(root, method.source))) })));
   if (undeclared.length) throw new Error(`Undeclared inputs (app-spec §11.3.1):\n  ${undeclared.join("\n  ")}`);
   const untagged = [...permissionProblems(methods), ...runsCodeProblems(methods)];
   if (untagged.length) throw new Error(`RPC permission tags:\n  ${untagged.join("\n  ")}`);
+  const losing = lossProblems(methods.map((method) => ({ ...method, inputs: [...String(method.schemaExpression || "").matchAll(/(\w+)\s*:\s*z\s*\./gu)].map((found) => found[1]),
+    texts: [...String(method.schemaExpression || "").matchAll(/(\w+)\s*:\s*z\s*\.string\(/gu)].map((found) => found[1]) })));
+  if (losing.length) throw new Error(`What a call loses (agent capability catalogue §3.2c):\n  ${losing.join("\n  ")}`);
+  const local = localWhenProblems(methods.map((method) => ({ ...method, switches: [...String(method.schemaExpression || "").matchAll(/(\w+)\s*:\s*z\s*\.boolean\(/gu)].map((found) => found[1]) })));
+  if (local.length) throw new Error(`When an operation stays on this computer (agent capability catalogue §3.2c):\n  ${local.join("\n  ")}`);
   const ids=new Set();
   for(const method of methods) {
     if(ids.has(method.id)) throw new Error(`Duplicate RPC identity: ${method.id}`);
@@ -363,7 +388,11 @@ async function extractApps(rpcMethods, cliCommands) {
     );
     const declaredTabs = /\btabsEnabled:\s*true\b/u.test(componentText);
     const sharedAppShell = /\bextends\s+OsAppShellBase\b/u.test(componentText);
+    // As OsAppShellBase registers them: a window whose tabs can't be closed has no close of several tabs.
+    const closableTabs = declaredTabs && !/\btabsClosable:\s*false\b/u.test(componentText);
     if (declaredTabs) commands.push(
+      { ...PIN_TAB, shared: true, verification: true, source: appShellBaseSource, condition: "tabsEnabled:true" },
+      ...(closableTabs ? [{ ...CLOSE_TABS, shared: true, verification: true, source: appShellBaseSource, condition: "tabsEnabled:true; tabsClosable not false" }] : []),
       { id: "app.tab.select", source: appShellBaseSource, condition: "tabsEnabled:true" },
       { id: "app.tab.new", source: appShellBaseSource, condition: "tabsEnabled:true; add-tab callback live" }
     );
@@ -482,15 +511,25 @@ export async function extractAgentSources({ check: checkOnly = false, staged: fr
     throw error;
   }
   const cli = JSON.parse(await readFile(cliOutput, "utf8"));
+  if (cli.leftOut?.length) throw new Error(`Commands with a wrong definition:\n${cli.leftOut.map((item) => `  ${item.path}: ${item.reason}`).join("\n")}`);
   // A group without its own action only prints help.
-  assignRisk("cli", cli.commands, (command) => command.path, (command) => ({ name: command.path, explicit: command.risk || (command.action ? null : "read") }));
+  assignRisk("cli", cli.commands, (command) => command.path, (command) => ({ name: command.path, grouped: true, explicit: command.risk || (command.action ? null : "read") }));
   await rm(temporaryRoot, { recursive: true, force: true });
+  await checkSearchProviders();
   const rpcMethods = await extractRpcContracts();
   const ui = await extractUiContracts();
   const apps = await extractApps(rpcMethods, cli.commands);
   const undeclared = inputDeclarationProblems([...apps.flatMap((app) => app.commands.map((command) => ({ ...command, id: `${app.id} ${command.id}` }))), ...(ui.shellFeatures?.commands || [])]
-    .map((command) => ({ ...command, inputs: jsonSchemaInputs(command.inputSchema) })));
+    .map((command) => ({ ...command, schemaText: JSON.stringify(command.inputSchema || {}), inputs: jsonSchemaInputs(command.inputSchema) })));
   if (undeclared.length) throw new Error(`Undeclared inputs (app-spec §11.3.1):\n  ${undeclared.join("\n  ")}`);
+  const names = (schema) => (!schema || typeof schema !== "object" ? [] : [...Object.keys(schema.properties || {}), ...[...(schema.oneOf || []), ...(schema.anyOf || []), ...(schema.allOf || [])].flatMap(names)]);
+  const texts = (schema) => Object.entries(schema?.properties || {}).filter(([, value]) => value?.type === "string" && !value.enum).map(([name]) => name);
+  const losing = lossProblems([...apps.flatMap((app) => app.commands.map((command) => ({ ...command, id: `${app.id} ${command.id}` }))), ...(ui.shellFeatures?.commands || [])]
+    .map((command) => ({ ...command, inputs: names(command.inputSchema), texts: texts(command.inputSchema) })));
+  if (losing.length) throw new Error(`What a command loses (agent capability catalogue §3.2c):\n  ${losing.join("\n  ")}`);
+  const switches = (schema) => Object.entries(schema?.properties || {}).filter(([, value]) => value?.type === "boolean").map(([name]) => name);
+  const local = localWhenProblems([...apps.flatMap((app) => app.commands.map((command) => ({ ...command, id: `${app.id} ${command.id}` }))), ...(ui.shellFeatures?.commands || [])].map((command) => ({ ...command, switches: switches(command.inputSchema) })));
+  if (local.length) throw new Error(`When an operation stays on this computer (agent capability catalogue §3.2c):\n  ${local.join("\n  ")}`);
   const unrated = appCommandRiskProblems([...apps.flatMap((app) => app.commands), ...(ui.shellFeatures?.commands || [])]);
   if (unrated.length) throw new Error(`App command risk (app-spec §11.3):\n  ${unrated.join("\n  ")}`);
   ui.static = apps.filter(app => app.commands.length || app.controls.length).map(app => ({

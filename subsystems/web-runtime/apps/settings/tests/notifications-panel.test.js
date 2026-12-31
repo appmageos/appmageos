@@ -84,3 +84,22 @@ test("background helpers hidden from the launcher get no priority row", async ()
   assert.match(container.innerHTML, /data-app-priority="org\.appmage\.Chat"/u);
   assert.doesNotMatch(container.innerHTML, /org\.appmage\.Baresip/u, "a background helper is not listed");
 });
+
+test("the times of a focus mode's schedule are read as typed; what is no time is said and not saved", async () => {
+  const { default: NotificationsPanel } = await import("../src/client/components/panels/NotificationsPanel.js");
+  const listeners = new Map(), calls = [], said = [];
+  const field = (value, extra = {}) => ({ value, style: {}, focused: 0, focus() { this.focused += 1; }, setAttribute() {}, addEventListener() {}, ...extra });
+  const fields = { "#focus-edit-name": field("Night"), "#focus-edit-schedule": field("", { checked: true }), "#focus-edit-start": field("22:00"), "#focus-edit-end": field("07:00"),
+    "#focus-edit-save": { addEventListener: (_, run) => listeners.set("save", run) } };
+  const container = { querySelector: (id) => fields[id] || null, querySelectorAll: () => [] };
+  const shell = { t: (s) => s, showStatus: (...what) => said.push(what), rpc: async (method, input) => { calls.push([method, input]); return { success: true }; } };
+  const panel = new NotificationsPanel();
+  panel.shell = shell; panel.focus = { modes: [{ id: "night", name: "Night", builtin: false }] }; panel.editingId = "night"; panel.rerender = async () => {};
+  panel.bindEditor(shell, container);
+  fields["#focus-edit-start"].value = "1130p"; fields["#focus-edit-end"].value = "late";
+  await listeners.get("save")();
+  assert.deepEqual([calls.filter(([method]) => method === "NotificationRpc.saveFocusMode").length, said.at(-1)?.[1], fields["#focus-edit-end"].focused], [0, "error", 1]);
+  fields["#focus-edit-end"].value = "7";
+  await listeners.get("save")();
+  assert.deepEqual(calls.at(-1)[1].schedule, { days: [], start: "23:30", end: "07:00" });
+});

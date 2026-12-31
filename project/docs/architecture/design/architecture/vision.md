@@ -58,4 +58,4 @@ AppMageOS is an opinionated, ultra-lean, AI-first, web-native Linux distribution
 
 ## 8. Security
 *   **Aggressive Sandboxing:** Web apps are sandboxed via systemd constraints. Linux, Android and Windows apps run in per-user Boxes with per-Box folder and device permissions.
-*   **Strong Defaults:** The OS ships with a restrictive firewall, active malware scanning, and immutable core protections out-of-the-box.
+*   **Strong Defaults:** The OS ships with a restrictive firewall, malware scans on request, and immutable core protections out-of-the-box.

@@ -14,7 +14,7 @@ test("the timeline and the scrubber keep one left-to-right time axis; names keep
 
 test("a popup opens at its button in every language", () => {
   const popup = { style: {} };
-  const box = (right, top, bottom) => ({ getBoundingClientRect: () => ({ right, top, bottom }) });
+  const box = (right, top, bottom) => ({ getBoundingClientRect: () => ({ right, top, bottom, height: bottom - top }) });
   PreviewChrome.prototype.place.call({ root: box(1000, 0, 600) }, popup, box(900, 560, 590));
-  expect(popup.style).toEqual({ right: "100px", insetBlockEnd: "48px" });
+  expect(popup.style).toEqual({ right: "100px", insetBlockEnd: "48px", maxBlockSize: "544px" });
 });

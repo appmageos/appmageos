@@ -1,6 +1,10 @@
 import { DesktopComponentBase, escapeHtml } from "@appmage/app-sdk/component";
+import { RecordingCamera } from "./RecordingCamera.js";
 
 const STAY_MS = 6000;
+
+/** Converting or trimming a long recording takes minutes; the server gives up after ten. */
+const LONG_WORK_MS = 11 * 60 * 1000;
 
 /**
  * The small passive card of the capture experience, hosted by the shared system overlay in its own
@@ -10,8 +14,9 @@ const STAY_MS = 6000;
  *
  * - "countdown"  { seconds }          3-2-1 in the middle of the screen before a timed screenshot or a recording.
  *                                     No pointer region: the whole screen stays usable during a timer.
- * - "frame"      { region }           a thin frame just outside the recorded area (global logical coordinates), so
- *                                     the frame itself is never in the video.
+ * - "frame"      { region, camera }   a thin frame just outside the recorded area (global logical coordinates), so
+ *                                     the frame itself is never in the video; `camera` { name, corner } adds the
+ *                                     camera's picture inside it, which stays until the recording ends.
  * - "screenshot" { path, pixel }      the floating thumbnail: Copy, Markup, Copy text, Show in Files, Delete.
  * - "recording"  { path, durationMs } the same for a finished recording: Open, Trim, GIF, WebM, Show in Files, Delete.
  *
@@ -42,17 +47,45 @@ export class CaptureCard extends DesktopComponentBase {
   async render() {
     this.applyStyles();
     this.element = this.el("div", "os-capture-card-host");
+    this.content = this.el("div", "os-capture-card-content");
+    this.element.appendChild(this.content);
     return this.element;
+  }
+
+  /** While true the overlay keeps this card's place on the screen, whatever card comes and goes. */
+  showsCamera() { return Boolean(this.camera?.shown); }
+
+  /** It ended: the card that is shown again (another monitor) must not open it a second time. */
+  cameraEnded() {
+    if (!this.request) return this.requestClose(null);
+    if (this.request.props?.camera) this.request.props.camera = null;
+  }
+
+  /**
+   * The overlay is on another monitor, whatever card it shows. The camera's picture belongs to the recorded one: anywhere
+   * else nobody sees it and the video doesn't have it, so the camera goes off. A frame card decides for itself (showFrame).
+   */
+  overlayMoved() {
+    if (this.showsCamera() && (!this.cameraOutput || this.readOverlayOutput?.() !== this.cameraOutput)) this.camera.end();
+  }
+
+  showCamera({ camera, cameraWasAway, region, origin, output }) {
+    this.cameraOutput = output || null;
+    this.camera ||= new RecordingCamera({ host: this.element, rpc: (...args) => this.rpc(...args), t: words => this.t(words), onEnd: () => this.cameraEnded() });
+    const k = this.cssPerLogical(), from = origin || this.origin();
+    const area = region ? { x: (region.x - from.x) * k, y: (region.y - from.y) * k, width: region.width * k, height: region.height * k }
+      : { x: 0, y: 0, width: globalThis.innerWidth || 0, height: globalThis.innerHeight || 0 };
+    void this.camera.show(camera, area, { during: cameraWasAway });
   }
 
   /** Where the thumbnail and message cards go: the toast column when the overlay has one. */
   thumbHost() {
-    return this.toastSlot || this.element;
+    return this.toastSlot || this.content;
   }
 
   /** Clears whatever card is showing, in the toast column and in the full-screen host. */
   clearContent() {
-    if (this.element) this.element.innerHTML = "";
+    if (this.content) this.content.innerHTML = "";
     if (this.toastSlot) this.toastSlot.innerHTML = "";
   }
 
@@ -90,6 +123,7 @@ export class CaptureCard extends DesktopComponentBase {
     this.clearContent();
     if (props.kind === "countdown") return this.showCountdown(props);
     if (props.kind === "frame") return this.showFrame(props);
+    if (props.kind === "recording") this.camera?.end();   // what is shown when a recording has ended
     if (props.kind === "screenshot" || props.kind === "recording") return this.showThumbnail(props);
     if (props.kind === "message") return this.showMessage(props);
   }
@@ -151,7 +185,7 @@ export class CaptureCard extends DesktopComponentBase {
 
   showCountdown({ seconds = 3 }) {
     this.setRegion(null);
-    this.element.innerHTML = `<div class="os-capture-card cc-countdown" role="timer" aria-live="assertive"><span class="cc-count"></span></div>`;
+    this.content.innerHTML = `<div class="os-capture-card cc-countdown" role="timer" aria-live="assertive"><span class="cc-count"></span></div>`;
     let left = Math.max(1, Math.round(Number(seconds) || 3));
     const tick = () => {
       if (this.kind !== "countdown") return;
@@ -192,12 +226,16 @@ export class CaptureCard extends DesktopComponentBase {
   }
 
   /** `origin` is where the overlay's page starts in the layout, on monitor `output`: on another one there is no frame. */
-  showFrame({ region, origin, output }) {
+  showFrame({ region, origin, output, frame = true, camera = null, cameraWasAway = false }) {
     this.setRegion(null);
-    const here = this.readOverlayOutput?.() || null;
-    if (!region || (output && here && output !== here)) { this.element.innerHTML = ""; return; }
+    const here = this.readOverlayOutput?.() || null, elsewhere = Boolean(output && here && output !== here);
+    // On another monitor nobody sees the picture and the video doesn't have it: the camera is off until the overlay is back.
+    if (camera && elsewhere) { this.camera?.end(); Object.assign(this.request.props, { camera, cameraWasAway: true }); }
+    else if (camera) this.showCamera({ camera, cameraWasAway, region, origin, output });
+    if (camera === false) { this.camera?.end(); this.close(); return; }   // the recording did not begin
+    if (!region || !frame || elsewhere) { this.content.innerHTML = ""; return; }
     const r = CaptureCard.frameRect(region, origin || this.origin(), this.cssPerLogical());
-    this.element.innerHTML = `<div class="cc-frame" aria-hidden="true" style="left:${r.x}px;inset-block-start:${r.y}px;inline-size:${r.width}px;block-size:${r.height}px"></div>`;
+    this.content.innerHTML = `<div class="cc-frame" aria-hidden="true" style="left:${r.x}px;inset-block-start:${r.y}px;inline-size:${r.width}px;block-size:${r.height}px"></div>`;
   }
 
   // ---- thumbnails ------------------------------------------------------------------------------------------------
@@ -287,6 +325,9 @@ export class CaptureCard extends DesktopComponentBase {
     const props = this.request?.props || {};
     const path = props.path;
     if (!path || this.busy && action !== "close") return;
+    // Work that ends after another capture's card took this place must not write on that card, nor close it.
+    const mine = this.request, here = () => this.request === mine;
+    const say = (text, tone) => { if (here()) this.status(text, tone); }, leave = () => { if (here()) this.close(); };
     const run = async (label, fn) => {
       this.busy = true;
       this.clearStay();
@@ -294,12 +335,12 @@ export class CaptureCard extends DesktopComponentBase {
       try {
         await fn();
       } catch (error) {
-        this.status(error?.message || this.t("That did not work"), "error");
+        say(error?.message || this.t("That did not work"), "error");
       } finally {
-        this.busy = false;
-        this.scheduleStay();
+        if (here()) { this.busy = false; this.scheduleStay(); }
       }
     };
+    const refused = (result) => { if (result?.success === false || result?.ok === false) throw new Error(this.t("That did not work")); };
     const ok = (result, fallback) => {
       if (result && (result.success === true || result.ok === true)) return result;
       throw new Error(result?.error || fallback);
@@ -307,13 +348,13 @@ export class CaptureCard extends DesktopComponentBase {
     switch (action) {
       case "close": return this.close();
       case "copy":
-        return run(this.t("Copying…"), async () => { ok(await this.rpc("ClipboardRpc.write", { imagePath: path }), this.t("Could not copy")); this.status(this.t("Copied"), "ok"); });
+        return run(this.t("Copying…"), async () => { ok(await this.rpc("ClipboardRpc.write", { imagePath: path }), this.t("Could not copy")); say(this.t("Copied"), "ok"); });
       case "text":
         return run(this.t("Reading text…"), async () => {
           const read = ok(await this.rpc("OcrRpc.recognize", { path }), this.t("Could not read text"));
-          if (read.empty) return this.status(this.t("No text found"), "error");
+          if (read.empty) return say(this.t("No text found"), "error");
           ok(await this.rpc("ClipboardRpc.write", { text: read.text }), this.t("Could not copy"));
-          this.status(this.t("Text copied ({n} lines)").replace("{n}", String(read.lineCount)), "ok");
+          say(this.t("Text copied ({n} lines)").replace("{n}", String(read.lineCount)), "ok");
         });
       case "markup":
         return run("", async () => {
@@ -322,30 +363,30 @@ export class CaptureCard extends DesktopComponentBase {
             behavior: { keyboard: "exclusive", dismissOnEscape: false, dismissOnOutsideClick: false, dismissOnFocusLoss: false },
             props: { edit: path }
           }), this.t("Could not open the editor"));
-          this.close();
+          leave();
         });
       case "folder":
         return run("", async () => {
-          await this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: path.slice(0, path.lastIndexOf("/")) });
-          this.close();
+          refused(await this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Files", filePath: path.slice(0, path.lastIndexOf("/")) }));
+          leave();
         });
       case "open":
-        return run("", async () => { await this.rpc("DesktopAppRegistryRpc.openFile", { filePath: path }); this.close(); });
+        return run("", async () => { refused(await this.rpc("DesktopAppRegistryRpc.openFile", { filePath: path })); leave(); });
       case "delete":
-        return run(this.t("Deleting…"), async () => { ok(await this.rpc("CaptureRpc.deleteCapture", { path }), this.t("Could not delete")); this.close(); });
+        return run(this.t("Deleting…"), async () => { ok(await this.rpc("CaptureRpc.deleteCapture", { path }), this.t("Could not delete")); leave(); });
       case "gif":
       case "webm":
         return run(action === "gif" ? this.t("Making a GIF…") : this.t("Making a WebM…"), async () => {
-          const made = ok(await this.rpc("CaptureRpc.convertRecording", { path, format: action }), this.t("Could not convert"));
-          this.status(this.t("Saved {name}").replace("{name}", made.filepath.split("/").pop()), "ok");
+          const made = ok(await this.rpc("CaptureRpc.convertRecording", { path, format: action }, { timeoutMs: LONG_WORK_MS }), this.t("Could not convert"));
+          say(this.t(action === "gif" ? "Saved {name} (at most the first 30 seconds)" : "Saved {name}").replace("{name}", made.filepath.split("/").pop()), "ok");
         });
       case "trim": return this.openTrim();
       case "trim-save": {
         const start = Number(this.thumbHost().querySelector(".cc-start")?.value || 0);
         const end = Number(this.thumbHost().querySelector(".cc-end")?.value || 0);
         return run(this.t("Trimming…"), async () => {
-          const made = ok(await this.rpc("CaptureRpc.trimRecording", { path, startSeconds: start, endSeconds: end }), this.t("Could not trim"));
-          this.status(this.t("Saved {name}").replace("{name}", made.filepath.split("/").pop()), "ok");
+          const made = ok(await this.rpc("CaptureRpc.trimRecording", { path, startSeconds: start, endSeconds: end }, { timeoutMs: LONG_WORK_MS }), this.t("Could not trim"));
+          say(this.t("Saved {name}").replace("{name}", made.filepath.split("/").pop()), "ok");
         });
       }
       default: return undefined;
@@ -390,23 +431,24 @@ export class CaptureCard extends DesktopComponentBase {
     this.clearTimers();
     this.setRegion(null);
     this.setKeyboard("none");
+    this.camera?.end();
     this.clearContent();
     super.destroy();
   }
 
-  static styles = `
+  static styles = `${RecordingCamera.styles}
   .container-capture-card{inset:0!important;inline-size:auto!important;block-size:auto!important;transform:none!important;opacity:1!important;visibility:visible!important;pointer-events:none;z-index:20600}
   .os-capture-card-host{position:fixed;inset:0;pointer-events:none}
   .os-capture-card{pointer-events:auto;color:var(--os-text-primary);font-family:inherit}
   .cc-countdown{position:fixed;left:50%;inset-block-start:50%;transform:translate(-50%,-50%);inline-size:132px;block-size:132px;border-radius:50%;display:grid;place-items:center;
-    background:color-mix(in srgb,var(--os-surface-1) 72%,transparent);backdrop-filter:blur(18px);border:1px solid var(--os-border-color);box-shadow:0 18px 48px color-mix(in srgb,var(--os-shadow-color) 40%,transparent);pointer-events:none}
+    background:color-mix(in srgb,var(--os-surface-1) 72%,transparent);backdrop-filter:blur(18px);border:1px solid var(--os-border-color);box-shadow:var(--os-shadow-xl);pointer-events:none}
   .cc-count{font-size:calc(var(--os-text-base) * 4.2);font-weight:700;font-variant-numeric:tabular-nums;color:var(--os-text-primary)}
   .cc-count.pop{animation:cc-pop .9s var(--os-motion-easing-standard)}
   @keyframes cc-pop{0%{transform:scale(1.35);opacity:0}25%{transform:scale(1);opacity:1}85%{opacity:1}100%{opacity:.35}}
   .cc-frame{position:fixed;box-sizing:border-box;border:2px dashed var(--os-danger);border-radius:2px;pointer-events:none;box-shadow:0 0 0 1px color-mix(in srgb,var(--os-surface-1) 60%,transparent)}
   .cc-thumb{position:fixed;inset-inline-end:16px;inset-block-end:16px;inline-size:min(300px,calc(100vw - 32px));padding:10px;box-sizing:border-box;pointer-events:auto;border-radius:var(--os-card-radius);
     background:color-mix(in srgb,var(--os-surface-1) 92%,transparent);backdrop-filter:blur(22px);border:1px solid var(--os-border-color);
-    box-shadow:0 18px 50px color-mix(in srgb,var(--os-shadow-color) 45%,transparent);display:grid;gap:8px;
+    box-shadow:var(--os-shadow-xl);display:grid;gap:8px;
     opacity:0;transform:translateY(12px) scale(.97);transition:opacity var(--os-motion-duration-base) var(--os-motion-easing-standard),transform var(--os-motion-duration-base) var(--os-motion-easing-standard)}
   .cc-thumb.shown{opacity:1;transform:none}
   .cc-thumb:focus{outline:none}

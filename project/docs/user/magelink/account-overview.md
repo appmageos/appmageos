@@ -1,6 +1,6 @@
 ---
 title: Account overview
-description: The account at a glance in MageLink, scoped to what each person may see.
+description: The account at a glance in AppMage Link, scoped to what each person may see.
 guide: user
 version: 0.3.0
 last_updated: 2026-12-13
@@ -9,7 +9,7 @@ maturity: preview
 
 # Account overview
 
-Open **Overview** from the account menu in MageLink (or **Account ›
+Open **Overview** from the account menu in AppMage Link (or **Account ›
 Overview**). What it shows depends on who you are in the account.
 
 ## For admins

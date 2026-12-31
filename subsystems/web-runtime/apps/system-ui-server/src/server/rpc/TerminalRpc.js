@@ -15,7 +15,7 @@ const SessionOptions = z.object({
 }).optional();
 
 export default class TerminalRpc extends BaseRpc {
-  static ownerApps = ["org.appmage.Machines", "org.appmage.Terminal"];
+  static ownerApps = ["org.appmage.Files", "org.appmage.Machines", "org.appmage.Terminal"]; // Files: its terminal drawer
   async serviceAndUser() {
     const service = await this.appServer.getService("PtySessionService");
     const identity = await this.appServer.getService("OSIdentityService");
@@ -76,9 +76,23 @@ export default class TerminalRpc extends BaseRpc {
     return service.detachSession(user, this.socket?.id, sessionId);
   }
 
-  @rpcMethod({ permission: "system-only", description: "Close and terminate a PTY.", schema: z.object({ sessionId: z.string().uuid() }) })
-  async closeSession({ sessionId }) {
+  @rpcMethod({ permission: "system-only", risk: "read", description: "List the owned PTYs that run a program now (not a shell at its prompt), with the program's name and whether closing this window ends it.", schema: z.object({
+    sessionIds: z.array(z.string().uuid()).max(256).optional()
+  }).optional() })
+  async runningPrograms({ sessionIds } = {}) {
     const { service, user } = await this.serviceAndUser();
+    return service.runningPrograms(user, { sessionIds, socketId: this.socket?.id });
+  }
+
+  @rpcMethod({ permission: "system-only", description: "Close and terminate a PTY. While a program runs in it this is refused with code PROGRAM_RUNNING and its name; endProgram: true ends the program too, only when the person asked for that.", schema: z.object({
+    sessionId: z.string().uuid(), endProgram: z.boolean().optional()
+  }) })
+  async closeSession({ sessionId, endProgram = false }) {
+    const { service, user } = await this.serviceAndUser();
+    if (!endProgram) {
+      const [running] = await service.runningPrograms(user, { sessionIds: [sessionId] });
+      if (running) return { success: false, code: "PROGRAM_RUNNING", program: running.program };
+    }
     return service.closeSession(user, sessionId);
   }
 
@@ -120,7 +134,8 @@ export default class TerminalRpc extends BaseRpc {
     fontSize: z.number().int().optional(),
     cursorBlink: z.boolean().optional(),
     defaultProfile: z.string().optional(),
-    tabsOrientation: z.enum(["horizontal", "vertical"]).optional()
+    tabsOrientation: z.enum(["horizontal", "vertical"]).optional(),
+    textZoom: z.object({ profile: z.string().min(1).max(64), steps: z.number().int().min(-40).max(40) }).optional()
   }) })
   async saveSettings(params) {
     const { service, user } = await this.serviceAndUser();

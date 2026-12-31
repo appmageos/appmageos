@@ -7,6 +7,7 @@ set -euo pipefail
 #   desync make   -> releases/<version>/root.caibx  + shared store/v1/
 #   raw copy      -> releases/<version>/root.verity
 #   raw copy      -> releases/<version>/AppMageOS_<version>.efi   (the UKI)
+#   root + /var   -> releases/<version>/container.json (+ .sig) and the two files it names (package-container-image.sh)
 #   emitted       -> releases/<version>/manifest.json  (+ .sig)
 #   emitted       -> channels/<channel>.json           (+ .sig)  [written LAST]
 #
@@ -63,7 +64,9 @@ mkdir -p "$REL_DIR" "$STORE_DIR" "$CH_DIR"
 
 LOOP_DEV=""
 UKI_MNT=""
+BOX_MNT=""
 cleanup() {
+  if [[ -n "$BOX_MNT" ]]; then for m in root var; do ! mountpoint -q "$BOX_MNT/$m" || sudo umount "$BOX_MNT/$m"; done; rmdir "$BOX_MNT"/{root,var} "$BOX_MNT" || true; fi
   [[ -n "$UKI_MNT" ]] && mountpoint -q "$UKI_MNT" 2>/dev/null && sudo umount "$UKI_MNT"
   [[ -n "$UKI_MNT" ]] && rmdir "$UKI_MNT" 2>/dev/null || true
   [[ -n "$LOOP_DEV" ]] && sudo losetup -d "$LOOP_DEV" 2>/dev/null || true
@@ -175,6 +178,18 @@ if [[ -n "$uki_roothash" && "$uki_roothash" != "$roothash" ]]; then
   exit 1
 fi
 [[ -n "$uki_roothash" ]] && echo "==> UKI roothash matches derived roothash" || echo "==> (objcopy unavailable -- skipped UKI roothash cross-check)" >&2
+
+# The same release as a container image. APPMAGE_UPDATE_NO_CONTAINER=1 leaves it out, for tests of the update alone:
+# publish-os-update.sh publishes no release without it.
+rm -f "$REL_DIR"/container{.json,.json.sig,-metadata.tar.gz,-rootfs.squashfs}
+if [[ "${APPMAGE_UPDATE_NO_CONTAINER:-0}" != 1 ]]; then
+  echo "==> container image"
+  var_dev="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1])["blockdevices"]; print(next((p["path"] for t in d for p in [t,*(t.get("children") or [])] if p.get("partlabel")=="var"), ""))' "$pj")"
+  [[ -n "$var_dev" ]] || { echo "no var partition for the container image" >&2; exit 1; }
+  BOX_MNT="$(mktemp -d)"; mkdir "$BOX_MNT"/{root,var}
+  sudo mount -o ro "$root_dev" "$BOX_MNT/root"; sudo mount -o ro "$var_dev" "$BOX_MNT/var"
+  scripts/package-container-image.sh "$BOX_MNT/root" "$BOX_MNT/var" "$VERSION" "$RELEASE_SEQ" "$REL_DIR"
+fi
 
 VAR_SCHEMA_VERSION="${APPMAGE_VAR_SCHEMA_VERSION:-1}"
 MIN_COMPAT_VAR_SCHEMA="${APPMAGE_MIN_COMPAT_VAR_SCHEMA:-1}"

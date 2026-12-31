@@ -131,13 +131,13 @@ test("U2: getUserDirectories over RPC re-reads a changed file (FileManagerRpc us
   }
 });
 
-test("U6: an app's file picker opens in its standard folder from the resolver when no file is open", async () => {
+test("U6: an app's file picker opens in its standard folder from the resolver when no file is open, else beside that file", async () => {
   const { OsAppShellBase } = await import("../src/client/components/app-shell/OsAppShellBase.js");
   const savedLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { value: { search: "" }, configurable: true, writable: true });
   const opened = [];
-  const shell = (defaultFolder, dirs, activeTab = null) => Object.assign(Object.create(OsAppShellBase.prototype), {
-    config: { appId: "org.appmage.TextEditor", defaultFolder }, activeTab, t: value => value,
+  const shell = (defaultFolder, dirs, tab = null) => Object.assign(Object.create(OsAppShellBase.prototype), {
+    config: { appId: "org.appmage.TextEditor", defaultFolder }, documentTabs: tab ? [{ id: "t", ...tab }] : [], activeTabId: "t", t: value => value,
     rpc: async method => { assert.equal(method, "FileManagerRpc.getUserDirectories"); return dirs; },
     transients: { open: async request => { opened.push(request.props.path); return { closed: Promise.resolve(null) }; } }
   });
@@ -145,8 +145,9 @@ test("U6: an app's file picker opens in its standard folder from the resolver wh
   await shell("pictures", null).showFileSelectorDialog("open-file");
   await shell(undefined, { documents: "/home/alex/Documents" }).showFileSelectorDialog("open-file");
   await shell("documents", { documents: "/home/alex/Documents" }, { path: "/srv/notes/a.txt" }).showFileSelectorDialog("save-file");
+  await shell("documents", { documents: "/home/alex/Documents" }, { path: "/srv/notes.old/a.txt" }).showFileSelectorDialog("open-file");
   if (savedLocation) Object.defineProperty(globalThis, "location", savedLocation); else delete globalThis.location;
-  assert.deepEqual(opened, ["/home/alex/Dokumente", "~", "~", "/srv/notes/a.txt"]);
+  assert.deepEqual(opened, ["/home/alex/Dokumente/", "~/", "~/", "/srv/notes/", "/srv/notes.old/"], "beside the document in front");
   for (const [file, key] of [["text-editor/src/client/components/OsTextEditorApp.js", "documents"], ["office/src/client/components/OsOfficeApp.js", "documents"], ["draw/src/client/components/OsDrawApp.js", "documents"], ["photos/src/client/components/OsPhotosApp.js", "pictures"]]) {
     assert.match(await fs.readFile(path.join(repo, "subsystems/web-runtime/apps", file), "utf8"), new RegExp(`defaultFolder: "${key}"`), file);
   }

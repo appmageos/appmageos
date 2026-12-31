@@ -4,11 +4,13 @@
 //   themselves, crash reports for developers) to the shell, again whenever they change;
 // - forwards the shell's reports (unresponsive, prompted, reloaded, recovered, diagnosed) to the
 //   server, so the UI controller and the Assistant can see a frozen window;
+// - forwards a print that failed (print_notice.rs), so the person is told;
 // - carries the Assistant's checks and Wait / Reload (DesktopWindowRpc.checkFrozenWindows,
 //   recoverFrozenWindow) to the shell.
 
 const GROUP = "desktop-behavior";
 export const REPORT_EVENT = "appmage-window-responsiveness";
+export const PRINT_FAILED_EVENT = "appmage-print-failed";
 export const RECOVER_EVENT = "desktop-window-recover";
 export const PROBE_EVENT = "desktop-window-probe";
 
@@ -33,6 +35,7 @@ export class WindowResponsivenessBridge {
     this.target = target;
     this.post = post || ((message) => window.webkit?.messageHandlers?.desktop?.postMessage(JSON.stringify(message)));
     this.onReport = (event) => this.forward(event?.detail);
+    this.onPrintFailed = (event) => this.printFailed(event?.detail);
   }
 
   get log() {
@@ -41,6 +44,7 @@ export class WindowResponsivenessBridge {
 
   async start() {
     this.target?.addEventListener?.(REPORT_EVENT, this.onReport);
+    this.target?.addEventListener?.(PRINT_FAILED_EVENT, this.onPrintFailed);
     this.socket?.on?.("SETTINGS_CHANGED", (data) => {
       if (data?.name === GROUP) this.applyPolicy(data.settings);
     });
@@ -56,6 +60,7 @@ export class WindowResponsivenessBridge {
 
   stop() {
     this.target?.removeEventListener?.(REPORT_EVENT, this.onReport);
+    this.target?.removeEventListener?.(PRINT_FAILED_EVENT, this.onPrintFailed);
   }
 
   applyPolicy(behavior) {
@@ -77,6 +82,14 @@ export class WindowResponsivenessBridge {
     if (data?.window) message.id = String(data.window);
     this.post(message);
     return message;
+  }
+
+  async printFailed(detail) {
+    try {
+      await this.rpc("SystemRpc.reportFailedPrint", { reason: detail?.reason || "other" });
+    } catch (error) {
+      this.log.warn("The failed print was not reported", { error: error?.message });
+    }
   }
 
   async forward(detail) {

@@ -1,5 +1,5 @@
 import { escapeHtml } from "@appmage/app-sdk";
-import { getEffectivePanelSettings, getEffectiveDockSettings, presetChoices } from "@appmage/app-sdk/presets";
+import { getEffectivePanelSettings, panelsOn, presetChoices, withMonitorChoice } from "@appmage/app-sdk/presets";
 
 const BUILT_IN_APPLETS = [
   { id: "launcher", name: "Launcher" },
@@ -46,18 +46,20 @@ export default class DockPanel {
     return presetChoices().map((p) => `<option value="${esc(p.id)}" title="${esc(this.t(p.description))}" ${presetMode === p.id ? "selected" : ""}>${esc(this.t(p.name))}</option>`).join("\n            ");
   }
 
+  /** The displays, and those that have panels of their own with them, as saved. */
+  async ownPanels(shell, panelSettings) {
+    const shown = (await shell.rpc("OSConfigurationRpc.getPanels").catch(() => null))?.monitors || [];
+    const displays = shown.some((m) => m.panels === "own") ? await shell.rpc("OSConfigurationRpc.getDisplays").catch(() => []) : [];
+    const outputs = shown.map(({ monitor, main, panels }) => ({ name: monitor, main, own: panels === "own", description: displays.find((d) => d.name === monitor)?.description }));
+    return { outputs, own: outputs.filter((o) => o.own).map((o) => ({ ...o, panels: panelsOn(panelSettings, panelSettings.presetMode, o) })) };
+  }
+
   async render(shell, container) {
     container.innerHTML = "";
 
     // 1. Fetch settings
-    let panelSettings = {};
-    let dockSettings = {};
-    try {
-      panelSettings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "panel" }) || {};
-      dockSettings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "dock" }) || {};
-    } catch (err) {
-      this.log.warn("Failed to load settings in DockPanel:", err);
-    }
+    const panelSettings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "panel" }) || {};
+    const dockSettings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "dock" }) || {};
 
     try {
       const content = await shell.rpc("AppCenterRpc.getContentExtensions", {}) || {};
@@ -73,13 +75,30 @@ export default class DockPanel {
     // Normalize panels list
     const effectivePanel = getEffectivePanelSettings(panelSettings, presetMode);
     this.panels = JSON.parse(JSON.stringify(effectivePanel.panels || []));
+    // The panels of another display than the main one, when it has its own.
+    const { outputs, own } = await this.ownPanels(shell, panelSettings);
+    this.monitor = own.find((o) => o.name === (this.monitorName ?? sessionStorage.getItem("settings.dock.monitor"))) || null;
+    sessionStorage.removeItem("settings.dock.monitor");
+    if (this.monitor) this.panels = structuredClone(this.monitor.panels);
+    if (!this.panels.some((p) => p.id === this.selectedPanelId)) this.selectedPanelId = null;
     if (this.panels.length > 0 && !this.selectedPanelId) {
       this.selectedPanelId = this.panels[0].id;
     }
 
     // 2. Render UI structure
+    const main = outputs.find((o) => o.main);
     container.innerHTML = `
-      <div class="settings-group glass" style="margin-bottom: 20px;" id="preset-settings-group">
+      ${own.length ? `
+      <div class="settings-group glass" style="margin-bottom: 20px;">
+        <div class="settings-row" data-settings-view>
+          <span data-i18n="Panels of">${this.t("Panels of")}</span>
+          <select class="settings-select" id="select-panel-monitor" aria-label="${this.t("Panels of")}" style="width: 100%; max-width: 240px;">
+            <option value="">${shell.escapeHtml(this.t("Main display"))} (${/* label-ok: the connector's name, such as eDP-1 */ shell.escapeHtml(main?.name || "")})</option>
+            ${own.map((o) => `<option value="${shell.escapeHtml(o.name)}" ${o === this.monitor ? "selected" : ""} data-i18n-skip>${shell.escapeHtml(o.name)}</option>`).join("")}
+          </select>
+        </div>
+      </div>` : ""}
+      <div class="settings-group glass" style="margin-bottom: 20px; ${this.monitor ? "display: none;" : ""}" id="preset-settings-group">
         <h3 class="group-title">${this.t("Layout Preset")}</h3>
         <div class="settings-row">
           <span>${this.t("Preset Mode")}</span>
@@ -99,7 +118,7 @@ export default class DockPanel {
           <div style="flex: 1; min-width: 200px; border-right: 1px solid color-mix(in srgb, var(--os-text-primary) 8%, transparent); padding-inline-end: 20px;">
             <h4 style="font-size: var(--os-text-sm); margin-bottom: 12px; font-weight: 600; opacity: 0.8;">${this.t("Active Panels")}</h4>
             <div id="panels-list-container" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px;"></div>
-            <button class="btn-ubuntu" id="btn-add-panel" style="width: 100%; font-size: var(--os-text-sm); padding: 8px;" data-i18n="Add Panel"><i class="bi bi-plus-lg"></i> Add Panel</button>
+            <button class="btn-ubuntu" id="btn-add-panel" style="width: 100%; font-size: var(--os-text-sm); padding: 8px;" ><i class="bi bi-plus-lg"></i> ${this.t("Add Panel")}</button>
           </div>
 
           <!-- Selected Panel Config -->
@@ -121,6 +140,15 @@ export default class DockPanel {
                   <input type="range" min="24" max="80" step="2" class="settings-slider" id="panel-height" style="flex: 1;">
                   <span id="label-panel-height" style="font-size: var(--os-text-sm); font-weight: 600; min-width: 42px; text-align: end;">48px</span>
                 </div>
+              </div>
+
+              <div class="settings-row" id="panel-width-row">
+                <span>${this.t("Panel Width")}</span>
+                <select class="settings-select" id="panel-max-width" style="max-width: 220px;">
+                  <option value="0">${this.t("Whole screen")}</option>
+                  <option value="1920">${this.t("In the middle, up to {width} px", { width: 1920 })}</option>
+                  <option value="2560">${this.t("In the middle, up to {width} px", { width: 2560 })}</option>
+                </select>
               </div>
 
               <div class="settings-row">
@@ -163,23 +191,11 @@ export default class DockPanel {
                 </div>
               </div>
 
-              <button class="btn-ubuntu" id="btn-delete-panel" style="background: color-mix(in srgb, var(--os-danger) 15%, transparent); color: var(--os-danger); border: 1px solid color-mix(in srgb, var(--os-danger) 30%, transparent); margin-top: 16px; padding: 8px;" data-i18n="Delete Panel"><i class="bi bi-trash3"></i> Delete Panel</button>
+              <button class="btn-ubuntu" id="btn-delete-panel" style="background: color-mix(in srgb, var(--os-danger) 15%, transparent); color: var(--os-danger); border: 1px solid color-mix(in srgb, var(--os-danger) 30%, transparent); margin-top: 16px; padding: 8px;" ><i class="bi bi-trash3"></i> ${this.t("Delete Panel")}</button>
             </div>
             <div id="panel-no-selection" style="display: flex; align-items: center; justify-content: center; height: 100%; min-height: 200px; color: var(--os-text-muted); font-size: var(--os-text-sm);">
-              Select a panel from the list or add a new one.
+              ${this.t("Select a panel from the list or add a new one.")}
             </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Panel-owned Dock Applet Configuration -->
-      <div class="settings-group glass" style="margin-top: 20px;" id="dock-settings-group">
-        <h3 class="group-title">${this.t("Dock Applet")}</h3>
-        <div class="settings-row" id="row-dock-icon-size">
-          <span>${this.t("Dock Icon Size")}</span>
-          <div style="display: flex; align-items: center; gap: 12px; flex: 1; max-width: 240px;">
-            <input type="range" min="24" max="64" step="2" class="settings-slider" id="slider-dock-icon-size" value="${escapeHtml(dockSettings.iconSize !== undefined ? dockSettings.iconSize : 36)}" style="flex: 1;">
-            <span id="label-dock-icon-size" style="font-size: var(--os-text-sm); font-weight: 600; min-width: 36px; text-align: end;">${escapeHtml(dockSettings.iconSize !== undefined ? dockSettings.iconSize : 36)}px</span>
           </div>
         </div>
       </div>
@@ -187,33 +203,25 @@ export default class DockPanel {
 
     // 3. Bind UI Logic
     const selectPreset = container.querySelector("#select-preset-mode");
-    const sliderSize = container.querySelector("#slider-dock-icon-size");
-    const labelSize = container.querySelector("#label-dock-icon-size");
     const panelsEditorGroup = container.querySelector("#panels-editor-group");
-    const dockSettingsGroup = container.querySelector("#dock-settings-group");
 
-    // Dock slider update
-    if (sliderSize && labelSize) {
-      sliderSize.addEventListener("input", () => {
-        labelSize.textContent = `${sliderSize.value}px`;
-      });
-    }
+    container.querySelector("#select-panel-monitor")?.addEventListener("change", async (e) => {
+      await shell.changeSaver?.flush?.();
+      this.monitorName = e.target.value;
+      await this.render(shell, container);
+    });
 
     // Preset mode change
     if (selectPreset) {
       selectPreset.addEventListener("change", () => {
-        const isCustom = selectPreset.value === "custom";
+        const isCustom = Boolean(this.monitor) || selectPreset.value === "custom";
         if (isCustom) {
           panelsEditorGroup.style.display = "block";
-          dockSettingsGroup.style.opacity = "1";
-          dockSettingsGroup.style.pointerEvents = "auto";
           this.renderPanelsList(container);
           this.renderSelectedPanel(container);
         } else {
           panelsEditorGroup.style.display = "none";
           // Gray out the dock settings as they are managed by the preset
-          dockSettingsGroup.style.opacity = "0.5";
-          dockSettingsGroup.style.pointerEvents = "none";
         }
       });
       selectPreset.dispatchEvent(new Event("change"));
@@ -245,7 +253,13 @@ export default class DockPanel {
     // Delete panel button
     const btnDeletePanel = container.querySelector("#btn-delete-panel");
     if (btnDeletePanel) {
-      btnDeletePanel.addEventListener("click", () => {
+      btnDeletePanel.addEventListener("click", async () => {
+        // The last panel holds the launcher, the dock and the clock: without it there is no way back but Settings.
+        if (this.panels.length <= 1) {
+          this.shell?.showStatus?.(this.shell.t("The desktop needs at least one panel."), "error");
+          return;
+        }
+        if (!await this.shell.destructiveDialog(this.t("Delete this panel and the applets on it?"), { title: this.t("Delete Panel"), labels: { primary: this.t("Delete"), secondary: this.t("Cancel") } })) return;
         this.panels = this.panels.filter(p => p.id !== this.selectedPanelId);
         this.selectedPanelId = this.panels.length > 0 ? this.panels[0].id : null;
         this.renderPanelsList(container);
@@ -266,6 +280,7 @@ export default class DockPanel {
         const p = this.panels.find(x => x.id === this.selectedPanelId);
         if (p) {
           p.position = panelPosition.value;
+          this.showWidthRow(container, p);
           this.renderPanelsList(container);
         }
       });
@@ -280,6 +295,11 @@ export default class DockPanel {
         }
       });
     }
+
+    container.querySelector("#panel-max-width")?.addEventListener("change", (event) => {
+      const p = this.panels.find(x => x.id === this.selectedPanelId);
+      if (p) p.maxWidth = Number(event.target.value);
+    });
 
     if (panelAutohide) {
       panelAutohide.addEventListener("change", () => {
@@ -296,6 +316,12 @@ export default class DockPanel {
         if (p) p.visualStyle = panelVisualStyle.value;
       });
     }
+  }
+
+  /** Only a panel along the top or bottom has a width to choose. */
+  showWidthRow(container, panel) {
+    const row = container.querySelector("#panel-width-row");
+    if (row) row.style.display = panel.position === "left" || panel.position === "right" ? "none" : "";
   }
 
   renderPanelsList(container) {
@@ -319,9 +345,9 @@ export default class DockPanel {
       btn.style.color = "inherit";
       btn.style.cursor = "pointer";
 
-      const posName = p.position.charAt(0).toUpperCase() + p.position.slice(1);
+      const place = this.t({ top: "Top", bottom: "Bottom", left: "Left", right: "Right" }[p.position] || p.position);
       btn.innerHTML = `
-        <span>Panel (${escapeHtml(posName)})</span>
+        <span>${escapeHtml(this.t("Panel ({position})", { position: place }))}</span>
         <span style="font-size: var(--os-text-2xs); opacity: 0.6;">${escapeHtml(p.height)}px</span>
       `;
 
@@ -355,6 +381,9 @@ export default class DockPanel {
     container.querySelector("#panel-height").value = p.height;
     container.querySelector("#label-panel-height").textContent = `${p.height}px`;
     container.querySelector("#panel-autohide").checked = Boolean(p.autoHide);
+    const width = container.querySelector("#panel-max-width");
+    if (width) width.value = String([1920, 2560].includes(p.maxWidth) ? p.maxWidth : 0);
+    this.showWidthRow(container, p);
     container.querySelector("#panel-visual-style").value = p.visualStyle || "bar";
 
     // Render columns
@@ -376,7 +405,7 @@ export default class DockPanel {
     appletIds.forEach((id, index) => {
       let name = id;
       const found = BUILT_IN_APPLETS.find(x => x.id === id);
-      if (found) name = found.name;
+      if (found) name = this.t(found.name);
 
       const item = document.createElement("div");
       item.className = "applet-item";
@@ -438,23 +467,23 @@ export default class DockPanel {
 
     // Built-in group
     const builtInGroup = document.createElement("optgroup");
-    builtInGroup.label = "Built-in Applets";
+    builtInGroup.label = this.t("Built-in Applets");
     BUILT_IN_APPLETS.filter(a => !MARKETPLACE_APPLETS.has(a.id) || this.installedMarketplaceApplets.has(a.id)).forEach(a => {
       if (!appletIds.includes(a.id)) {
-        builtInGroup.innerHTML += `<option value="${a.id}">${a.name}</option>`;
+        builtInGroup.innerHTML += `<option value="${a.id}">${escapeHtml(this.t(a.name))}</option>`;
       }
     });
     select.appendChild(builtInGroup);
 
-    // Dropdown change listener
-    select.addEventListener("change", () => {
+    // One listener, for the panel shown now: this runs again for each panel and each change.
+    select.onchange = () => {
       const val = select.value;
       if (val) {
         appletIds.push(val);
         this.renderAppletColumn(container, columnName, appletIds);
         select.value = "";
       }
-    });
+    };
   }
 
   async bindEvents(shell, container) {
@@ -464,24 +493,20 @@ export default class DockPanel {
   async save(shell) {
     const container = document.querySelector(".settings-content");
     const selectPreset = container.querySelector("#select-preset-mode");
-    const sliderSize = container.querySelector("#slider-dock-icon-size");
 
     const presetMode = selectPreset ? selectPreset.value : "";
+    if (this.monitor) {
+      const saved = await shell.rpc("OSConfigurationRpc.getSettings", { name: "panel" });
+      // Without its last panel a display has none.
+      const settings = withMonitorChoice(saved, saved.presetMode, this.monitor, { panels: this.panels.length ? this.panels : "none" });
+      await shell.rpc("OSConfigurationRpc.saveSettings", { name: "panel", settings });
+      return;
+    }
 
     // 1. Save Dock settings
-    const currentDockSettings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "dock" }).catch(() => ({}));
-    const dockSettings = {
-      style: "nested",
-      iconSize: sliderSize ? Number(sliderSize.value) : 36,
-      pinnedAppIds: currentDockSettings?.pinnedAppIds || [
-        "org.appmage.Browser",
-        "org.appmage.Terminal",
-        "org.appmage.Files",
-        "org.appmage.TextEditor",
-        "org.appmage.Office"
-      ],
-      presetMode
-    };
+    const currentDockSettings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "dock" }) || {};
+    // Everything else of the dock (the pinned apps) stays as it is stored.
+    const dockSettings = { ...currentDockSettings, style: "nested", presetMode };
 
     await shell.rpc("OSConfigurationRpc.saveSettings", {
       name: "dock",
@@ -489,7 +514,7 @@ export default class DockPanel {
     });
 
     // 2. Save Panel settings
-    const currentPanelSettings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "panel" }).catch(() => ({}));
+    const currentPanelSettings = await shell.rpc("OSConfigurationRpc.getSettings", { name: "panel" }) || {};
     const panelSettings = {
       ...currentPanelSettings,
       presetMode,

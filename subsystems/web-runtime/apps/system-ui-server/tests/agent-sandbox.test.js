@@ -7,6 +7,7 @@
 // The integration tests run the real chain (systemd-run --user --scope, bwrap, setpriv where
 // it supports Landlock/seccomp) against a throwaway home folder; they are skipped, with the
 // reason, on a machine where the sandbox cannot start.
+import "./support/real-session.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "fs";
@@ -17,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import { AgentSandbox, buildSandboxPlan, bwrapArgs, identityFiles, startScript, fixedPrefix, sandboxEnvironment, gitReadsOnly, ALWAYS_HIDDEN } from "../src/server/ai/sandbox/AgentSandbox.js";
 import { AgentNetworkProxy, hostMatches } from "../src/server/ai/sandbox/AgentNetworkProxy.js";
 import { isInternalAddress } from "../src/server/helpers/vetted-fetch.js";
-import { buildSeccompFilter, DENIED_SYSCALLS } from "../src/server/ai/sandbox/seccomp.js";
+import { buildSeccompFilter, FILTERS } from "../src/server/ai/sandbox/seccomp.js";
 import { BUILT_IN_PROFILES, normalizeProfile, unsandboxedRulesFor } from "../src/server/ai/permissions/PermissionProfiles.js";
 import { decidePermission } from "../src/server/ai/permissions/PermissionEngine.js";
 import { AgentToolRegistry } from "../src/server/ai/tools/AgentToolRegistry.js";
@@ -223,9 +224,52 @@ test("seccomp filter: a well-formed program refusing the keyring, TIOCSTI and na
   assert.ok(count < 4096);
   const ks = [];
   for (let i = 0; i < count; i += 1) ks.push(filter.readUInt32LE(i * 8 + 4));
-  for (const nr of [DENIED_SYSCALLS.keyctl, DENIED_SYSCALLS.unshare, DENIED_SYSCALLS.setns]) assert.ok(ks.includes(nr));
+  for (const nr of [FILTERS[process.arch].denied.keyctl, FILTERS[process.arch].denied.unshare, FILTERS[process.arch].denied.setns]) assert.ok(ks.includes(nr));
   assert.ok(ks.includes(0x5412), "TIOCSTI");
   assert.equal(filter.readUInt32LE((count - 1) * 8 + 4), 0x7fff0000, "ends in allow");
+});
+
+/** Runs the classic BPF program as the kernel does, for one call. */
+function verdict(filter, { arch, nr, arg1 = 0 }) {
+  const data = { 0: nr, 4: arch, 24: arg1 };
+  let a = 0;
+  for (let i = 0; i < filter.length / 8; i += 1) {
+    const code = filter.readUInt16LE(i * 8), jt = filter.readUInt8(i * 8 + 2), jf = filter.readUInt8(i * 8 + 3), k = filter.readUInt32LE(i * 8 + 4);
+    if (code === 0x20) a = data[k] >>> 0;
+    else if (code === 0x15) i += a === k ? jt : jf;
+    else if (code === 0x35) i += a >= k ? jt : jf;
+    else if (code === 0x06) return k === 0x7fff0000 ? "allow" : k === 0x00050001 ? "refuse" : k === 0x80000000 ? "stop" : `0x${k.toString(16)}`;
+    else assert.fail(`unexpected instruction ${code}`);
+  }
+  return assert.fail("the program ends without an answer");
+}
+
+test("seccomp filter: every architecture has its own table, and calls it doesn't know are refused", () => {
+  const names = Object.keys(FILTERS.x64.denied);
+  const ordinary = { x64: 0 /* read */, arm64: 63 /* read */ };
+  assert.deepEqual(Object.keys(FILTERS).sort(), Object.keys(ordinary).sort());
+  for (const [arch, table] of Object.entries(FILTERS)) {
+    const filter = buildSeccompFilter(arch);
+    assert.deepEqual(Object.keys(table.denied), names, `${arch} names the same calls`);
+    for (const [name, nr] of Object.entries(table.denied)) assert.equal(verdict(filter, { arch: table.auditArch, nr }), "refuse", `${arch} ${name}`);
+    assert.equal(verdict(filter, { arch: table.auditArch, nr: ordinary[arch] }), "allow");
+    assert.equal(verdict(filter, { arch: table.auditArch, nr: table.ioctl, arg1: 0x5412 }), "refuse", "TIOCSTI");
+    assert.equal(verdict(filter, { arch: table.auditArch, nr: table.ioctl, arg1: 0x5413 }), "allow", "TIOCGWINSZ");
+    for (const other of [0x40000003 /* i386 */, 0x40000028 /* arm */, ...Object.values(FILTERS).map((f) => f.auditArch).filter((a) => a !== table.auditArch)]) {
+      assert.equal(verdict(filter, { arch: other, nr: ordinary[arch] }), "stop", `${arch}: a call of architecture 0x${other.toString(16)}`);
+    }
+  }
+  assert.equal(verdict(buildSeccompFilter("x64"), { arch: FILTERS.x64.auditArch, nr: 0x40000000 }), "refuse", "x32");
+});
+
+test("an architecture without a filter: the sandbox does not start", async () => {
+  assert.throws(() => buildSeccompFilter("riscv64"), /no system call filter/u);
+  assert.throws(() => buildSeccompFilter("toString"), /no system call filter/u);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-arch-"));
+  const sandbox = new AgentSandbox({ arch: "riscv64", runtimeDir: dir, useScope: false, bwrap: "/usr/bin/true", setpriv: "/usr/bin/true" });
+  assert.equal((await sandbox.capabilities()).ok, false);
+  await assert.rejects(sandbox.prepare({ threadId: "t", plan: {}, authorizeOsCfg: async () => ({ ok: true }) }), { code: "SANDBOX_UNAVAILABLE" });
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("network proxy: host patterns, internal addresses, allow-list and refusals", async () => {

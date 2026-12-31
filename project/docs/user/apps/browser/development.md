@@ -3,12 +3,14 @@ title: Browser development
 description: App ownership, native bridge, helper composition and validation.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-22
+last_updated: 2026-12-25
 maturity: preview
 ---
 
 <!-- Generated from subsystems/web-runtime/apps/browser/docs/development.md by just agent-catalogue. Edit that source, not this publication input. -->
 
+
+Specification: `project/docs/architecture/design/subsystems/web-runtime/apps/browser-app.md`
 
 # Browser development
 
@@ -172,6 +174,9 @@ New Tab and shared-host Browser panels are manifest component contributions,
 resolved by the common loader. New Tab deliberately retains its lightweight
 bootstrap and native NetworkSession; it does not start another ApplicationClient.
 Its component SDK subpath does not import the full application-shell barrel.
+The tabs' web session has a storage of its own, so the page can't read the window's history,
+icons or settings. The window hands them over (`BrowserNewTabContent.js`), only into its own New
+Tab page and only while that tab is on show.
 Cached shared-host components require admitted refresh. Real state updates use
 existing native events and bounded component journals, not per-frame polling.
 
@@ -220,6 +225,13 @@ pages of the system belong to the shell's views, and a tab asked for one shows a
   and `is_gateway_address` in the shell). Never compare a prefix or search in the text.
 - Open an address in a tab with `open_in_tab`, never `load_uri`.
 - A tab's content manager holds page helpers only, never the session token.
+
+## Links for other apps
+
+The shell never loads an address of another app in a tab. It reports a person's click, and
+`BrowserAppLinks.js` decides: `mailto:`, `tel:` and `sip:` open Mail or Phone filled in, where
+nothing is sent or dialled without the person. Every other scheme starts a program the page
+chose, so it is asked about each time and the answer is not kept. One question is open at a time.
 
 ## Load errors and offline
 

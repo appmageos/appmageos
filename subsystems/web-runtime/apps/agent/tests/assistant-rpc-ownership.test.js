@@ -24,9 +24,11 @@ test("Assistant RPC ownership and focused guidance derive into the built-in app 
   assert.equal(app.package.name, "agent");
   assert.equal(app.coverage.guidance, "present");
   const methods = JSON.parse(rpcContractSource).methods.filter(item => item.id.startsWith("AiAgentRpc."));
-  assert.ok(methods.length > 0);
+  assert.ok(methods.some(method => method.ownerApps.includes(appId)));
   for (const method of methods) {
-    assert.deepEqual(method.ownerApps, [appId]);
-    assert.equal(app.rpc.includes(method.id), true, `${method.id}: Assistant contract should reference the owning method`);
+    // Settings › Assistant uses some of them too, a few of them alone; no other app does.
+    assert.ok(method.ownerApps.length > 0, method.id);
+    assert.deepEqual(method.ownerApps.filter(id => ![appId, "org.appmage.Settings"].includes(id)), [], method.id);
+    if (method.ownerApps.includes(appId)) assert.equal(app.rpc.includes(method.id), true, `${method.id}: Assistant contract should reference the owning method`);
   }
 });

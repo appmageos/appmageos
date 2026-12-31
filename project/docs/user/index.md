@@ -2,8 +2,8 @@
 title: AppMageOS User Guide
 description: Everything you need to install, configure and use AppMageOS.
 guide: user
-version: 0.3.0
-last_updated: 2026-12-19
+version: 0.4.0
+last_updated: 2026-12-29
 maturity: implemented
 ---
 
@@ -11,7 +11,7 @@ maturity: implemented
 
 Everything you need to install, configure and use AppMageOS.
 
-> This guide covers AppMageOS 0.3. See [what's new and what still has edges](release-notes.md#v0.3.0). On a computer with Secure Boot, read [Secure Boot and AppMageOS](getting-started/secure-boot.md) first: you can turn it off, or enroll AppMageOS's key and keep it on.
+> This guide covers AppMageOS 0.4. See [what's new and what still has edges](release-notes.md#v0-4-0). On a computer with Secure Boot, read [Secure Boot and AppMageOS](getting-started/secure-boot.md) first: you can turn it off, or enroll AppMageOS's key and keep it on.
 
 <div class="d-flex gap-3 my-4 flex-wrap">
     <a href="/docs/user/getting-started" class="btn btn-primary btn-lg px-4 py-2 rounded-pill font-display fw-bold shadow-sm">

@@ -1,4 +1,6 @@
 import { contractError } from "@appmage/app-sdk";
+import { credentialAddress, credentialPage } from "./CredentialAddress.js";
+import { problemWords } from "./WalletWords.js";
 
 const text = (value, max) => (value == null ? "" : String(value).slice(0, max));
 const ROW_LIMIT = 100;
@@ -49,26 +51,34 @@ export class WalletModel {
   }
 
   snapshot() {
-    if (!this.alive || !this.ready) return { ready: false, databases: [], active: null, credentials: null, search: { length: 0 }, dialogOpen: false };
+    if (!this.alive || !this.ready) return { ready: false, loadFailed: false, databases: [], active: null, credentials: null, search: { length: 0 }, dialogOpen: false };
     const app = this.app;
     const active = app.activeKeyring;
     return {
       ready: true,
-      databases: (app.keyrings || []).slice(0, 50).map(item => ({ name: text(item.name, 128), path: text(item.path, 512), locked: item.locked === true, isDefault: item.isDefault === true, active: Boolean(active) && item.path === active.path })),
+      databases: (app.keyrings || []).slice(0, 50).map(item => ({ name: text(item.name, 128), path: text(item.path, 512), locked: item.locked === true, isDefault: item.isDefault === true, active: Boolean(active) && item.path === active.path, ...(item.unavailableHere ? { unavailableHere: true } : {}) })),
       active: active ? { path: text(active.path, 512), locked: active.locked === true } : null,
-      credentials: active && !active.locked ? { total: (app.secrets || []).length, matching: (app.filteredSecrets || []).length } : null,
+      loadFailed: Boolean(app.loadFailure),
+      credentials: active && !active.locked && !app.loadFailure ? { total: (app.secrets || []).length, matching: (app.filteredSecrets || []).length } : null,
       search: { length: String(app.searchQuery || "").length },
-      dialogOpen: Boolean(app.showCreateDialog || app.showAddDialog || app.showSecretDialog || app.approvalPrompt || app.reauthPrompt)
+      dialogOpen: Boolean(app.showCreateDialog || app.showAddDialog || app.showSecretDialog || app.showExportDialog || app.importDialog || app.approvalPrompt || app.reauthPrompt)
     };
+  }
+
+  /** A change the service refused is a failure, in words a person can use; never a success. */
+  accepted(result, words) {
+    if (result?.success === false || result?.ok === false) throw contractError("CONTROL_NOT_ACTIONABLE", problemWords(result.code, words));
+    return result;
   }
 
   /** Labels are the user's own titles; usernames, URLs and secrets are never listed. */
   list({ query = "", limit = 25, offset = 0 } = {}) {
     this.activeUnlocked();
+    if (this.app.loadFailure) throw contractError("CONTROL_NOT_ACTIONABLE", "The keyring's entries could not be read; this is not an empty keyring");
     const needle = String(query).toLowerCase();
     const rows = (this.app.secrets || []).filter(item => !needle || String(item.label || "").toLowerCase().includes(needle));
     const page = rows.slice(offset, offset + Math.min(limit, ROW_LIMIT));
-    return { total: rows.length, offset, rows: page.map(item => ({ id: text(item.id, 128), label: text(item.label, 128), hasUsername: Boolean(item.attributes?.username || item.attributes?.user), hasUrl: Boolean(item.attributes?.url || item.attributes?.website) })), truncated: rows.length > offset + page.length };
+    return { total: rows.length, offset, rows: page.map(item => ({ id: text(item.id, 128), label: text(item.label, 128), hasUsername: Boolean(item.attributes?.username || item.attributes?.user), hasUrl: Boolean(credentialAddress(item.attributes)) })), truncated: rows.length > offset + page.length };
   }
 
   async selectDatabase({ path }) {
@@ -86,7 +96,7 @@ export class WalletModel {
     const target = path ? this.database(path) : app.activeKeyring;
     if (!target) throw contractError("CONTROL_NOT_ACTIONABLE", "No keyring database is selected");
     if (target.locked) throw contractError("CONTROL_NOT_ACTIONABLE", "That keyring is already locked");
-    await app.rpc("KeyringRpc.lockDatabase", { path: target.path });
+    this.accepted(await app.rpc("KeyringRpc.lockDatabase", { path: target.path }), "The keyring could not be locked.");
     app.clearRevealGrant?.("keyring-lock", { tellServer: false });   // the service ended every grant with the lock
     await app.loadDatabases();
     this.notify();
@@ -109,7 +119,7 @@ export class WalletModel {
     const app = this.live();
     this.requestSnapshot();
     if (this.request?.status === "awaiting-human" || this.request?.status === "confirming") throw contractError("CONTROL_NOT_ACTIONABLE", "Another request is already waiting for the user");
-    if (app.showCreateDialog || app.showAddDialog || app.showSecretDialog || app.approvalPrompt || app.reauthPrompt) throw contractError("CONTROL_NOT_ACTIONABLE", "A Wallet dialog is already open");
+    if (app.showCreateDialog || app.showAddDialog || app.showSecretDialog || app.showExportDialog || app.importDialog || app.approvalPrompt || app.reauthPrompt) throw contractError("CONTROL_NOT_ACTIONABLE", "A Wallet dialog is already open");
     return app;
   }
 
@@ -124,6 +134,7 @@ export class WalletModel {
     const app = await this.admitRequest();
     const target = this.database(path);
     if (!target.locked) throw contractError("CONTROL_NOT_ACTIONABLE", "That keyring is already unlocked");
+    if (target.unavailableHere) throw contractError("CONTROL_NOT_ACTIONABLE", "That keyring can't be opened on this computer: its key was sealed on another one, or before a reinstall. In Wallet, the person can start a new keyring or open another file");
     await this.selectDatabase({ path });
     return this.begin("unlock", { path: target.path });
   }
@@ -139,8 +150,24 @@ export class WalletModel {
     return this.begin("create", { path });
   }
 
-  /** Ask the window to show the add (no id) or edit (existing id) credential dialog with non-secret fields prefilled. The user types the secret. */
-  async requestCompose({ id = "", label, username, url }) {
+  /** Ask the window to show the import dialog. The user chooses the file and confirms; only counts come back. */
+  async requestImport() {
+    const app = await this.admitRequest();
+    this.activeUnlocked();
+    app.openImport();
+    return this.begin("import", { path: app.activeKeyring.path });
+  }
+
+  importDone({ added, replaced, kept, same }) {
+    this.markPerformed("import");
+    this.finishRequest("import", "completed", `Imported ${added}, replaced ${replaced}, kept ${kept}, already saved ${same}`);
+  }
+
+  /**
+   * Ask the window to show the add (no id) or edit (existing id) credential dialog with non-secret fields prefilled. The user types the
+   * secret, or the window makes one (generate) that the user saves without anybody else seeing it.
+   */
+  async requestCompose({ id = "", label, username, url, generate = false }) {
     const app = await this.admitRequest();
     this.activeUnlocked();
     let base = { id: "", label: "", secret: "", attributes: {} };
@@ -153,10 +180,14 @@ export class WalletModel {
     if (label !== undefined) base.label = label;
     base.attributes = { ...(base.attributes || {}) };
     if (username !== undefined) { if (username) base.attributes.username = username; else delete base.attributes.username; }
-    if (url !== undefined) { if (url) base.attributes.url = url; else delete base.attributes.url; }
+    if (url !== undefined) {
+      if (!url) { delete base.attributes.website; delete base.attributes.origin; }   // no address at all, as when the person empties the field
+      base.attributes.url = url;
+    }
     app.editingSecret = base;
     app.showSecretDialog = true;
     app.renderModals();
+    if (generate) app.makePassword?.();
     return this.begin("compose", { path: app.activeKeyring.path, itemId: id || null, label: text(base.label, 128) });
   }
 
@@ -172,24 +203,25 @@ export class WalletModel {
     if (kind === "copy" && field === "username" && !(item.attributes?.username || item.attributes?.user)) throw contractError("CONTROL_NOT_ACTIONABLE", "That credential has no username");
     if (kind === "copy" && field === "secret" && !(item.hasSecret || item.secret)) throw contractError("CONTROL_NOT_ACTIONABLE", "That credential has no stored password");
     if (kind === "open-url") {
-      const raw = String(item.attributes?.url || item.attributes?.website || "").trim();
-      let parsed = null;
-      try { parsed = raw ? new URL(/^[a-z][a-z0-9+.-]*:\/\//iu.test(raw) ? raw : `https://${raw}`) : null; } catch { parsed = null; }
-      if (!parsed || !["http:", "https:"].includes(parsed.protocol)) throw contractError("CONTROL_NOT_ACTIONABLE", "That credential has no http(s) web address");
+      if (!credentialPage(item.attributes)) throw contractError("CONTROL_NOT_ACTIONABLE", "That credential has no http(s) web address");
     }
     app.approvalPrompt = { kind, id: item.id, field, label: text(item.label, 128), path: app.activeKeyring.path };
     app.renderModals();
     return this.begin(kind, { path: app.activeKeyring.path, itemId: item.id, field: kind === "copy" ? field : null });
   }
 
-  markPerformed(kind) { if (this.request?.kind === kind) this.request.performed = true; }
+  markPerformed(kind, of = this.request) { if (of && this.request === of && of.kind === kind) of.performed = true; }
+
+  /** The person has to start again at a step that waits for them: they get the full time once more. */
+  waitAgain(kind) { if (this.request?.kind === kind && this.request.status === "awaiting-human") this.request.openedAt = Date.now(); }
 
   /** What the open prompt is, read from the rendered window (separate from whether the operation completed). */
   renderedPrompt() {
     const app = this.app;
     const modal = app.modalContainer?.querySelector?.bind(app.modalContainer);
     return {
-      unlock: Boolean(app.mainEl?.querySelector?.(".unlock-passphrase")),
+      unlock: Boolean(app.mainEl?.querySelector?.(".unlock-passphrase") || app.mainEl?.querySelector?.(".btn-unlock-default")),
+      import: Boolean(modal?.(".osa-wallet-import")),
       create: Boolean(modal?.(".db-passphrase")),
       reveal: Boolean(modal?.(".osa-wallet-approval")),
       copy: Boolean(modal?.(".osa-wallet-approval")),
@@ -198,10 +230,10 @@ export class WalletModel {
     };
   }
 
-  /** Called by the window's own handlers. A failed attempt keeps waiting; completion is confirmed independently in requestState(). */
-  noteAttempt(kind, message) {
+  /** Called by the window's own handlers. A failed attempt keeps waiting; completion is confirmed independently in requestState(). `of`: as in finishRequest(). */
+  noteAttempt(kind, message, of = this.request) {
     const request = this.request;
-    if (!request || request.kind !== kind || request.status !== "awaiting-human") return;
+    if (!request || request !== of || request.kind !== kind || request.status !== "awaiting-human") return;
     request.attempts += 1;
     request.message = text(message, 160);
     this.notify();
@@ -210,10 +242,11 @@ export class WalletModel {
   /**
    * Called by the window's own handlers. Success is only a claim: it moves the request to "confirming" and the owning keyring service is
    * asked independently (settled()); cancel/failure are final immediately.
+   * A handler that waited for something passes `of`, the request it began with: its late end never ends a newer one.
    */
-  finishRequest(kind, status, message = "") {
+  finishRequest(kind, status, message = "", of = this.request) {
     const request = this.request;
-    if (!request || request.kind !== kind || request.status !== "awaiting-human") return;
+    if (!request || request !== of || request.kind !== kind || request.status !== "awaiting-human") return;
     request.message = text(message, 160);
     request.finishedAt = Date.now();
     if (status === "completed") {
@@ -228,7 +261,7 @@ export class WalletModel {
     try {
       if (request.kind === "unlock" || request.kind === "create") confirmed = ((await this.app.rpc("KeyringRpc.getDatabases")) || []).some(item => item.path === request.path && item.locked === false);
       else if (request.kind === "reveal") confirmed = request.performed === true && this.app.revealedSecrets?.has(request.itemId) === true;
-      else if (request.kind === "copy" || request.kind === "open-url") confirmed = request.performed === true;
+      else if (["copy", "open-url", "import"].includes(request.kind)) confirmed = request.performed === true;
       else {
         const response = await this.app.rpc("KeyringRpc.getSecrets", { path: request.path });
         const item = (response?.items || []).find(entry => request.itemId ? entry.id === request.itemId : entry.label === request.label);
@@ -249,7 +282,9 @@ export class WalletModel {
   requestSnapshot() {
     const request = this.request;
     if (!request) return { request: null };
-    if (request.status === "awaiting-human" && Date.now() - request.openedAt > REQUEST_TIMEOUT_MS) {
+    // Past choosing the file the person is at the import, which has its own end: that is no missing answer.
+    const importing = request.kind === "import" && this.app.importDialog && (this.app.importDialog.step !== "choose" || this.app.importDialog.busy);
+    if (request.status === "awaiting-human" && !importing && Date.now() - request.openedAt > REQUEST_TIMEOUT_MS) {
       request.status = "timed-out";
       request.message = "The user did not respond in time; the prompt was closed";
       if (this.alive) this.app.dismissHumanPrompt?.();
@@ -259,7 +294,7 @@ export class WalletModel {
   }
 
   requireConfirm(confirm) {
-    if (confirm !== true) throw contractError("CONTROL_NOT_ACTIONABLE", "This deletes user data: pass confirm:true after the user approves");
+    if (confirm !== true) throw contractError("CONTROL_NOT_ACTIONABLE", "This changes the person's saved passwords or list of keyrings: pass confirm:true after they approve");
   }
 
   async deleteCredential({ id, confirm }) {
@@ -267,7 +302,7 @@ export class WalletModel {
     this.requireConfirm(confirm);
     const active = this.activeUnlocked();
     if (!(app.secrets || []).some(item => item.id === id)) throw contractError("TARGET_NOT_FOUND", "No credential with that id in the selected database");
-    await app.rpc("KeyringRpc.deleteSecret", { path: active.path, itemId: id });
+    this.accepted(await app.rpc("KeyringRpc.deleteSecret", { path: active.path, itemId: id }), "The entry could not be deleted. Nothing was changed.");
     await app.loadActiveSecrets();
     this.notify();
     return { path: active.path, id };
@@ -280,7 +315,7 @@ export class WalletModel {
     if (!name.trim() || /[\x00-\x1f\x7f]/u.test(name) || /[\x00-\x1f\x7f]/u.test(path)) throw contractError("INVALID_COMMAND_INPUT", "A printable name and path are required");
     if ((app.keyrings || []).some(item => item.path === path)) throw contractError("CONTROL_NOT_ACTIONABLE", "That keyring is already registered");
     const result = await app.rpc("KeyringRpc.addDatabase", { name, path });
-    if (result?.success !== true) throw contractError("CONTROL_NOT_ACTIONABLE", text(result?.error || "The keyring could not be added", 200));
+    if (result?.success !== true) throw contractError("CONTROL_NOT_ACTIONABLE", problemWords(result?.code, "The keyring could not be added."));
     await app.loadDatabases();
     this.notify();
     return { path };
@@ -290,8 +325,8 @@ export class WalletModel {
     const app = this.live();
     this.requireConfirm(confirm);
     const target = this.database(path);
-    if (target.isDefault) throw contractError("CONTROL_NOT_ACTIONABLE", "The default keyring cannot be removed");
-    await app.rpc("KeyringRpc.removeDatabase", { path: target.path });
+    if (target.isDefault) throw contractError("CONTROL_NOT_ACTIONABLE", problemWords("DEFAULT_KEYRING"));
+    this.accepted(await app.rpc("KeyringRpc.removeDatabase", { path: target.path }), "The keyring could not be removed from the list.");
     await app.loadDatabases();
     this.notify();
     return { path: target.path };

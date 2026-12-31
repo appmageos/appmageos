@@ -24,6 +24,8 @@ export const DEFAULT_AI_SETTINGS = {
   // rationale no longer holds now that local is a first-class, no-setup-needed backend.
   enabled: true,
   name: "Assistant",
+  localSpeechEnabled: false,
+  localSpeechVoice: "zoey",
   systemPrompt: "You are the AppMageOS assistant: a helpful, concise AI agent running locally on the user's machine.",
   avatar: {
     // On by default -- the mascot is a cosmetic/idle-presence feature, not
@@ -123,6 +125,28 @@ export const DEFAULT_AI_SETTINGS = {
     },
   },
 };
+
+/**
+ * The settings that decide what the Assistant may do without asking, and when a new value of one makes that more.
+ * Such a change is the person's own: it comes from a window, never from a program (pageOnly). Every setting is here or
+ * in SETTINGS_BESIDE_THE_RULES; one that is in neither counts as loosening, and a test fails for it.
+ */
+export const SETTINGS_THAT_LOOSEN = Object.freeze({
+  autoReviewer: () => true, // who answers for the person in auto mode
+  creationReview: (value) => value !== true,
+  privileged: (value) => value?.askEveryTime !== true, // the password for every command
+});
+/** What the Assistant is, knows and shows; none of it answers a question for the person. `provider` and `model` are the
+ * model of every conversation, and auto mode's reviewer when none is chosen: `os-cfg accounts provision` sets them. */
+export const SETTINGS_BESIDE_THE_RULES = Object.freeze(["enabled", "localSpeechEnabled", "localSpeechVoice", "name", "provider", "model", "systemPrompt", "avatar", "routing", "contextRetrieval",
+  "crossConversationMemory", "arrangeWindows", "backgroundModel", "notify", "webTools", "compaction", "addressAs", "qualityWarningsDismissed", "wakeWord", "turnTrace",
+  // Kept without a default: which model speaks, listens, draws and looks things up, as Settings saves them beside `routing`.
+  "avatarProvider", "avatarModel", "voiceModeEnabled", "sttRealtimeProvider", "sttRealtimeModel", "ttsStreamingProvider", "ttsStreamingModel", "ttsStreamingVoice",
+  "standardVoiceEnabled", "sttProvider", "sttModel", "ttsProvider", "ttsModel", "ttsVoice", "embeddingsEnabled", "embeddingsProvider", "embeddingsModel",
+  "imageGenEnabled", "imageGenProvider", "imageGenModel", "videoGenEnabled", "videoGenProvider", "videoGenModel"]);
+
+export const loosensTheRules = (settings) => Object.entries(settings || {}).some(([name, value]) => (Object.hasOwn(SETTINGS_THAT_LOOSEN, name)
+  ? SETTINGS_THAT_LOOSEN[name](value) : !SETTINGS_BESIDE_THE_RULES.includes(name) && !DERIVED_READ_ONLY_KEYS.includes(name))); // a derived one is never stored
 
 // Real bug this fixes, caught live on a test laptop (2026-09-13): AIAgentService.
 // getAgentConfig() returns `{...raw, systemCapabilities, capabilitiesMap, assistantAvailable,

@@ -1,0 +1,21 @@
+[Unit]
+Description=AppMageOS trial in a container: signs its account in for session %i
+Documentation=file:/usr/share/doc/appmage/architecture/specs/cloud-try-compute-pool.md
+# Started by appmage-trial-desktop open, for a trial's guest only; nothing enables it.
+ConditionVirtualization=container
+ConditionPathExists=/dev/incus/sock
+
+[Service]
+Type=exec
+UMask=0077
+# runs-as-root: sets the account's password for one sign-in, and starts the private desktop's units
+ExecStartPre=/usr/lib/appmage/appmage-trial-desktop lock
+ExecStart=/usr/lib/appmage/appmage-trial-desktop run %i
+# Also when it was killed between setting the password and taking it away.
+ExecStopPost=/usr/lib/appmage/appmage-trial-desktop lock
+Restart=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc /run/appmage

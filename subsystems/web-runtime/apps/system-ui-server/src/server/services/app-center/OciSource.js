@@ -1,4 +1,5 @@
-import { AppProvider } from "./AppProvider.js";
+import { AppProvider, inUse, taskOptions } from "./AppProvider.js";
+import { READY, asks, assertReady, waits } from "./AutomaticUpdates.js";
 import { shellQuote } from "../../ai/sandbox/AgentSandbox.js";
 import path from "node:path";
 import fs from "node:fs";
@@ -14,6 +15,13 @@ import { catalogSize, formatCatalogSize } from "./AppProvider.js";
 // container still runs with --cap-drop=all as the baseline and only gets
 // exactly what its own catalog entry declares needing.
 const ALLOWED_OCI_CAPABILITIES = new Set(["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "NET_BIND_SERVICE"]);
+
+/** "docker.io/library/redis:7.4-alpine" → "7.4-alpine"; an image named by its content → the start of its digest. */
+const imageTag = image => { const [, tag, digest] = /(?::([^:/@]+)|@sha256:([a-f0-9]{12})[a-f0-9]*)$/u.exec(String(image || "")) || []; return tag || digest || ""; };
+
+/** What a person can tell apart: the line the image belongs to, and the start of the digest when it is named by one. */
+const imageVersion = ({ image, line }) => line && line !== imageTag(image) ? `${line} · ${imageTag(image).slice(0, 8)}` : imageTag(image);
+const imageName = image => String(image || "").replace(/(?:@sha256:[a-f0-9]+|:[^:/@]+)$/u, "");
 
 export class OciSource extends AppProvider {
   static definition = { formatName: "Container", launcher: false, id: "oci", name: "Containers", icon: "boxes", runtimeType: "oci", executable: "podman", fast: true };
@@ -36,11 +44,65 @@ export class OciSource extends AppProvider {
       const needle = query.trim().toLowerCase();
       return catalog.containers.map(record => this.validateOciCatalogRecord(record, repository)).filter(record =>
         !needle || `${record.id} ${record.name} ${record.description}`.toLowerCase().includes(needle)
-      ).map(record => ({ ...record, ...(installed.get(record.id) || {}), installed: installed.has(record.id) }));
+      ).map(record => {
+        const mine = installed.get(record.id);
+        return { ...record, ...(mine || {}), installed: Boolean(mine), updateAvailable: Boolean(mine) && mine.image !== record.image };
+        // A line without updates is for those who have it. A new installation starts on its successor.
+      }).filter(record => record.installed || !record.supportEnded);
     } catch (error) {
       this.center.log.warn(`browseOci failed, returning empty list: ${error.message}`);
       return Object.assign([], { _providerError: error.message });
     }
+  }
+
+  /** Installed containers for which the catalog names another image now. The catalog, not a registry, decides what is approved. */
+  async updates() {
+    const installed = await this.installed();
+    if (!installed.length) return [];
+    const { repository, containers } = await this.approvedContainers();
+    return installed.flatMap(mine => {
+      const raw = containers.find(item => item.id === mine.id);
+      const record = raw && this.validateOciCatalogRecord(raw, repository);
+      return !record || record.image === mine.image ? [] : [{ ...mine, updateAvailable: true, installedVersion: imageVersion(mine), version: imageVersion(record) }];
+    });
+  }
+
+  async automatic({ id }) {
+    const { repository, containers } = await this.approvedContainers();
+    const raw = containers.find(item => item.id === id);
+    return raw ? this.withoutPerson(this.validateOciCatalogRecord(raw, repository)) : asks("unknown");
+  }
+
+  /** What the installed container has is read from its definition, which is what runs. */
+  async withoutPerson(next) {
+    const definition = await fs.promises.readFile(this.ociQuadletPath(next.id), "utf8").catch(() => "");
+    const all = pattern => new Set([...definition.matchAll(pattern)].map(match => match[1]));
+    const [image] = all(/^Image=(.+)$/gmu);
+    if (!image) return asks("unknown");
+    if (imageName(image.trim()) !== imageName(next.image)) return asks("name");
+    // A new version can change its data so that the one before can't read it.
+    if (next.volumes.length || /^Volume=/mu.test(definition)) return asks("keeps-data");
+    const had = new Set([...all(/^PodmanArgs=--cap-add=(\w+)\s*$/gmu), ...all(/^PublishPort=\S*?:(\d+\/\w+)\s*$/gmu)]);
+    const added = [...next.capabilities, ...next.ports.map(port => `${port.containerPort}/${port.protocol}`)].filter(name => !had.has(name));
+    if (added.length) return asks("permissions", added);
+    return (await this.inspectOciContainer(next.id))?.running ? waits("in-use") : READY;
+  }
+
+  /** The catalog's word on what is installed: a line, or a whole app, that gets no more updates, with the entry that follows it, if any. From the saved copy, so that Library doesn't wait. */
+  async ended() {
+    try {
+      const repository = await this.center.enabledRepository("oci", "appmage-containers");
+      const { containers = [], retired = [] } = await this.center.loadManagedCatalog(repository, "oci.json", Infinity, { offline: true });
+      const offered = new Set(containers.filter(record => record.supportEnded !== true).map(record => record.id));
+      return new Map([...retired.map(id => [id, null]),
+        ...containers.filter(record => record.supportEnded === true).map(record => [record.id, offered.has(record.successor) ? record.successor : null])]);
+    } catch { return new Map(); }
+  }
+
+  async approvedContainers() {
+    const repository = await this.center.enabledRepository("oci", "appmage-containers");
+    const catalog = repository ? await this.center.loadManagedCatalog(repository, "oci.json", 5 * 60 * 1000) : null;
+    return { repository, containers: catalog?.containers || [] };
   }
 
   validateOciCatalogRecord(record, repository = {}) {
@@ -140,7 +202,7 @@ export class OciSource extends AppProvider {
       }
       return {
         running: Boolean(value.State?.Running), status: value.State?.Status || "created",
-        health: value.State?.Health?.Status || null, containerId: value.Id,
+        health: value.State?.Health?.Status || null, containerId: value.Id, imageId: value.Image || null,
         imageDigest: value.ImageDigest || value.Image, endpoints
       };
     } catch { return null; }
@@ -149,9 +211,11 @@ export class OciSource extends AppProvider {
   async installed() {
     const state = await this.center.readState();
     const records = Object.values(state.ociContainers || {});
+    if (!records.length) return [];
+    const ended = await this.ended();
     return Promise.all(records.map(async record => {
       const runtime = await this.inspectOciContainer(record.id);
-      return this.ociRuntimeRecord(record, runtime);
+      return { ...await this.ociRuntimeRecord(record, runtime), supportEnded: ended.has(record.id), successor: ended.get(record.id) || null };
     })).then(items => items.filter(item => item.installed));
   }
 
@@ -164,7 +228,7 @@ export class OciSource extends AppProvider {
     return match && Number(match[1]) <= 65535 ? "http://" + address + "/" : null;
   }
 
-  async ociRuntimeRecord(record, runtime = null) {
+  async ociRuntimeRecord({ updating: _undo, ...record }, runtime = null) {
     const installed = await fs.promises.access(this.ociQuadletPath(record.id)).then(() => true, () => false);
     const running = Boolean(runtime?.running);
     const status = runtime?.status || "stopped";
@@ -193,7 +257,7 @@ export class OciSource extends AppProvider {
   renderOciQuadlet(record) {
     const lines = [
       "[Unit]", `Description=${record.name} (AppMageOS curated container)`, "After=network-online.target", "Wants=network-online.target", "",
-      "[Container]", `Image=${record.image}`, `ContainerName=${this.ociContainerName(record.id)}`,
+      "[Container]", `Image=${record.pinnedImage || record.image}`, `ContainerName=${this.ociContainerName(record.id)}`,
       "Label=io.appmage.managed=true", `Label=io.appmage.catalog.id=${record.id}`,
       // Every container starts from zero capabilities; each catalog entry
       // opts into exactly the ones its own image's entrypoint actually needs
@@ -218,15 +282,17 @@ export class OciSource extends AppProvider {
     await this.center.run("systemctl", ["--user", "daemon-reload"], { timeout: 30_000 });
   }
 
-  async writeOciQuadlet(record) {
-    const target = this.ociQuadletPath(record.id);
+  async writeOciQuadlet(record) { return this.writeQuadletText(record.id, this.renderOciQuadlet(record)); }
+
+  async writeQuadletText(appId, text) {
+    const target = this.ociQuadletPath(appId);
     await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
     const temporary = `${target}.tmp`;
-    await fs.promises.writeFile(temporary, this.renderOciQuadlet(record), { mode: 0o600 });
+    await fs.promises.writeFile(temporary, text, { mode: 0o600 });
     await fs.promises.rename(temporary, target);
     await this.reloadOciUnits();
-    const { stdout } = await this.center.run("systemctl", ["--user", "show", this.ociUnitName(record.id), "--property=LoadState", "--value"], { timeout: 30_000 });
-    if (stdout.trim() !== "loaded") throw new Error(`Quadlet generator did not load ${this.ociUnitName(record.id)}.`);
+    const { stdout } = await this.center.run("systemctl", ["--user", "show", this.ociUnitName(appId), "--property=LoadState", "--value"], { timeout: 30_000 });
+    if (stdout.trim() !== "loaded") throw new Error(`Quadlet generator did not load ${this.ociUnitName(appId)}.`);
     return target;
   }
 
@@ -247,15 +313,15 @@ export class OciSource extends AppProvider {
         // "disk space check skipped" rather than actually reporting real
         // free space.
         await this.center.checkDiskSpace(record.name, record.sizeBytes || 2 * 1024 ** 3, `/var/lib/appmage/containers/${this.userEnv.USER}`);
-        await this.center.run("podman", ["image", "pull", "--policy", "missing", record.image], { timeout: 15 * 60 * 1000, env: this.ociEnvironment() });
+        await this.pullImage(task, taskRunner, record.image, "missing");
         task.phase = "setup"; task.message = `Registering ${record.name} with systemd…`; taskRunner.updateTask(task, {});
         for (const volume of record.volumes || []) {
           await this.center.run("podman", ["volume", "create", "--ignore", this.ociVolumeName(record.id, volume.name)], { timeout: 30_000, env: this.ociEnvironment() });
         }
-        await this.writeOciQuadlet(record);
-        const state = await this.center.readState(); state.ociContainers ||= {};
-        state.ociContainers[appId] = { ...record, installed: true, installedAt: Date.now() };
-        await this.center.writeState(state, "ociContainers", appId);
+        // By digest: what runs changes only when the person updates it, also if something else pulls the same tag.
+        const pinned = { ...record, ...await this.keepImage(record.image) };
+        await this.writeOciQuadlet(pinned);
+        await this.saveOciRecord(appId, { ...pinned, installed: true, installedAt: Date.now() });
       } catch (error) {
         await fs.promises.unlink(this.ociQuadletPath(appId)).catch(() => {});
         await this.reloadOciUnits().catch(() => {});
@@ -264,20 +330,28 @@ export class OciSource extends AppProvider {
     });
   }
 
+  /** The long part of an install or update, and the one that can be cancelled: until it is done nothing else has changed. */
+  async pullImage(task, taskRunner, image, policy) {
+    await this.center.run("podman", ["image", "pull", "--policy", policy, image], { timeout: 15 * 60 * 1000, env: this.ociEnvironment(),
+      onChild: child => taskRunner.bindTaskProcess(task, child).catch(error => this.center.log.warn("The download can't be cancelled", { error: error.message })) });
+  }
+
   async uninstallOci(appId) {
     return this.task("uninstall", appId, async () => {
-      if (!(await this.center.readState()).ociContainers?.[appId]) throw new Error("Container is not installed");
+      const installed = (await this.center.readState()).ociContainers?.[appId];
+      if (!installed) throw new Error("Container is not installed");
       await this.center.run("systemctl", ["--user", "stop", this.ociUnitName(appId)], { timeout: 120_000 }).catch(() => {});
       await fs.promises.unlink(this.ociQuadletPath(appId));
       await this.reloadOciUnits();
       await this.center.run("podman", ["container", "rm", "--force", this.ociContainerName(appId)], { timeout: 120_000, env: this.ociEnvironment() }).catch(() => {});
+      for (const keeper of new Set([installed.keeper, installed.updating?.keeper])) await this.dropImage(keeper);
       const state = await this.center.readState();
       if (state.ociContainers) delete state.ociContainers[appId];
       await this.center.writeState(state, "ociContainers", appId);
     });
   }
 
-  async updateOci(appId) {
+  async updateOci(appId, options = {}) {
     if (!appId) throw new Error("Container updates must be applied per workload.");
     const state = await this.center.readState();
     const installed = state.ociContainers?.[appId];
@@ -290,36 +364,155 @@ export class OciSource extends AppProvider {
     // strings validateOciCatalogRecord expects -- re-validating that shape
     // crashed every update with "(record.capabilities || []).map is not a
     // function".
-    const repository = await this.center.enabledRepository("oci", "appmage-containers");
-    const catalogData = repository ? await this.center.loadManagedCatalog(repository, "oci.json", 5 * 60 * 1000) : null;
-    const raw = catalogData?.containers?.find(item => item.id === appId);
+    const { repository, containers } = await this.approvedContainers();
+    const raw = containers.find(item => item.id === appId);
     const record = raw ? this.validateOciCatalogRecord(raw, repository) : null;
     if (!record) throw new Error(`Container ${appId} is no longer approved by the curated catalog.`);
     return this.task("update", appId, async (task, taskRunner) => {
-      const quadletPath = this.ociQuadletPath(appId);
-      const previousQuadlet = await fs.promises.readFile(quadletPath, "utf8");
-      let wasRunning = false;
+      await this.undoCutOffUpdate(appId);
+      if (options.automatic) assertReady(await this.withoutPerson(record));
+      const undo = await this.currentVersion(appId, record);
+      let kept = null, pulled = false, restarted = false, tried = false;
       try {
-        wasRunning = Boolean((await this.inspectOciContainer(appId))?.running);
-        await this.center.run("podman", ["image", "pull", "--policy", "newer", record.image], { timeout: 15 * 60 * 1000, env: this.ociEnvironment() });
+        await this.pullImage(task, taskRunner, record.image, "newer");
+        pulled = true;
+        kept = await this.keepImage(record.image);
         task.phase = "setup"; task.message = `Updating ${record.name} systemd definition…`; taskRunner.updateTask(task, {});
-        await this.writeOciQuadlet(record);
-        if (wasRunning) await this.center.run("systemctl", ["--user", "restart", this.ociUnitName(appId)], { timeout: 120_000 });
-        state.ociContainers[appId] = { ...record, installed: true, installedAt: installed.installedAt || Date.now(), updatedAt: Date.now() };
-        await this.center.writeState(state, "ociContainers", appId);
+        // The download takes a while, and the person may have started the container meanwhile.
+        if (options.automatic && (await this.inspectOciContainer(appId))?.running) throw inUse(record.name);
+        // On disk before anything is changed: if the session ends from here on, the next one puts the version before back.
+        await this.saveOciRecord(appId, { ...installed, updating: { ...undo, trial: options.automatic === true } });
+        const next = { ...record, ...kept };
+        await this.writeOciQuadlet(next);
+        if (undo.wasRunning) { restarted = true; await this.restartAndCheck(appId); }
+        // Nobody is there to notice a version that doesn't run, so it is started once and stopped again.
+        else if (options.automatic) { tried = true; await this.restartAndCheck(appId); await this.stopUnit(appId); }
+        await this.saveOciRecord(appId, { ...next, installed: true, installedAt: installed.installedAt || Date.now(), updatedAt: Date.now() });
+        if (undo.keeper !== kept.keeper) await this.dropImage(undo.keeper);
       } catch (error) {
-        await fs.promises.writeFile(quadletPath, previousQuadlet, { mode: 0o600 }).catch(() => {});
-        await this.reloadOciUnits().catch(() => {});
-        if (wasRunning) await this.center.run("systemctl", ["--user", "restart", this.ociUnitName(appId)], { timeout: 120_000 }).catch(() => {});
-        throw error;
+        this.center.log.warn(`Container ${appId} was not updated`, { code: error.code, error: error.message });
+        try {
+          if (tried) await this.stopUnit(appId).catch(() => {});
+          if (pulled) await this.putBack(appId, undo, restarted);
+        } catch (second) {
+          this.center.log.error(`The version of ${appId} before the update could not be put back`, { code: second.code, error: second.message });
+          throw Object.assign(new Error(`${record.name} was not updated (${error.message}), and the version before does not run: ${second.message}`), { code: "UPDATE_NOT_UNDONE" });
+        }
+        if (kept && kept.keeper !== undo.keeper) await this.dropImage(kept.keeper);
+        if (error.code === "APP_IN_USE") throw error;
+        throw Object.assign(new Error(`${record.name} was not updated and the version before is in place: ${error.stderr?.trim() || error.message}`), { code: "UPDATE_UNDONE" });
       }
-    });
+    }, taskOptions(options));
+  }
+
+  async stopUnit(appId) {
+    await this.center.run("systemctl", ["--user", "stop", this.ociUnitName(appId)], { timeout: 120_000 });
+    // Many programs end with an error code when they are told to stop. A stopped app is not a failed one.
+    await this.center.run("systemctl", ["--user", "reset-failed", this.ociUnitName(appId)], { timeout: 30_000 }).catch(() => {});
+  }
+
+  /** What an update has to put back: the definition with its image named by content, because a tag can move to the new one. */
+  async currentVersion(appId, record) {
+    const quadlet = await fs.promises.readFile(this.ociQuadletPath(appId), "utf8");
+    const image = /^Image=(.+)$/mu.exec(quadlet)?.[1].trim() || record.image;
+    const runtime = await this.inspectOciContainer(appId);
+    const { pinnedImage, keeper } = await this.keepImage(image, runtime?.imageId || image);
+    return { quadlet: quadlet.replace(/^Image=.*$/mu, () => `Image=${pinnedImage}`), keeper, wasRunning: Boolean(runtime?.running) };
+  }
+
+  /**
+   * Name IMAGE by the digest it has on this computer now, and give it a tag of its own in the same repository: a newer
+   * image taking over its tag would otherwise leave it without a name, and cleaning up images would delete it. LOOKUP is
+   * the image itself when the tag may already have moved. One that can't be read stays named as it is.
+   */
+  async keepImage(image, lookup = image) {
+    try {
+      const { stdout } = await this.center.run("podman", ["image", "inspect", lookup], { timeout: 30_000, env: this.ociEnvironment() });
+      const found = JSON.parse(stdout)[0];
+      const repository = image.replace(/(?:@sha256:[a-f0-9]+|:[^:/]+)$/u, "");
+      const keeper = `${repository}:appmage-${found.Id.replace(/^sha256:/u, "").slice(0, 12)}`;
+      await this.center.run("podman", ["image", "tag", found.Id, keeper], { timeout: 30_000, env: this.ociEnvironment() });
+      return { pinnedImage: (found.RepoDigests || []).find(ref => ref.startsWith(`${repository}@sha256:`)) || keeper, keeper };
+    } catch (error) {
+      this.center.log.warn(`The image ${image} could not be named by its content`, { code: error.code, error: error.message });
+      return { pinnedImage: image, keeper: null };
+    }
+  }
+
+  /** Give up the tag of a version that is no longer needed. Podman deletes the image itself only if nothing else names or uses it. */
+  async dropImage(keeper) {
+    if (!keeper) return;
+    await this.center.run("podman", ["image", "rm", keeper], { timeout: 120_000, env: this.ociEnvironment() })
+      .catch(error => this.center.log.debug(`The image ${keeper} stays`, { error: error.message }));
+  }
+
+  async saveOciRecord(appId, record) {
+    await this.center.writeState({ ociContainers: { [appId]: record } }, "ociContainers", appId);
+  }
+
+  async restartAndCheck(appId) {
+    await this.center.run("systemctl", ["--user", "restart", this.ociUnitName(appId)], { timeout: 15 * 60 * 1000 });
+    await this.assertRuns(appId);
+  }
+
+  /** Started is not the same as working: it has to stay up, and its own health check, if it has one, must not fail. */
+  async assertRuns(appId) {
+    const { interval, stable, limit } = this.settling || { interval: 500, stable: 5000, limit: 90_000 };
+    const begin = Date.now();
+    let since = null, container = null, runtime = null;
+    while (Date.now() - begin < limit) {
+      runtime = await this.inspectOciContainer(appId);
+      if (runtime?.health === "unhealthy") throw new Error(`${appId} started, but its health check fails.`);
+      if (!runtime?.running) since = null;
+      else if (since === null || container !== runtime.containerId) { since = Date.now(); container = runtime.containerId; }
+      else if (runtime.health !== "starting" && Date.now() - since >= stable) return;
+      await new Promise(resolve => setTimeout(resolve, interval));
+    }
+    // A slow health check that hasn't failed is not a reason to go back; a container that keeps stopping is.
+    if (runtime?.running && since !== null && Date.now() - since >= stable) return;
+    throw new Error(`${appId} does not stay running.`);
+  }
+
+  async putBack(appId, { quadlet }, restart) {
+    await this.writeQuadletText(appId, quadlet);
+    if (restart) await this.restartAndCheck(appId);
+    const record = (await this.center.readState()).ociContainers?.[appId];
+    if (!record?.updating) return;
+    const { updating, ...installed } = record;
+    await this.saveOciRecord(appId, { ...installed, keeper: updating.keeper });
+  }
+
+  /** An update that was cut off (log out, a crash, no power) left its undo record: the version before is put back. */
+  async undoCutOffUpdate(appId) {
+    const undo = (await this.center.readState()).ociContainers?.[appId]?.updating;
+    if (!undo?.quadlet) return false;
+    const running = Boolean((await this.inspectOciContainer(appId))?.running);
+    // A trial start is ours, not the person's: their container was stopped.
+    if (running && undo.trial) await this.stopUnit(appId);
+    // Containers don't start at login, so it is only restarted when the half-updated one is running.
+    await this.putBack(appId, undo, running && !undo.trial);
+    this.center.log.warn(`The update of ${appId} was cut off; the version before was put back`);
+    return true;
+  }
+
+  /** Called once when App Center starts. */
+  async initialize() {
+    const active = this.center.activeInstalls ||= new Map();
+    for (const [appId, record] of Object.entries((await this.center.readState()).ociContainers || {})) {
+      const key = `oci:${appId}`;
+      if (!record.updating || active.has(key)) continue;
+      active.set(key, "undo");
+      try { await this.undoCutOffUpdate(appId); }
+      catch (error) { this.center.log.error(`The cut-off update of ${appId} could not be undone yet`, { code: error.code, error: error.message }); }
+      finally { active.delete(key); }
+    }
   }
 
   async controlOci(appId, action) {
     if (!['start', 'stop'].includes(action)) throw new Error("Unsupported container action.");
     const state = await this.center.readState();
     if (!state.ociContainers?.[appId]) throw new Error(`Container ${appId} is not installed.`);
+    if (state.ociContainers[appId].updating && !this.center.activeInstalls?.has(`oci:${appId}`)) await this.undoCutOffUpdate(appId);
     await this.center.run("systemctl", ["--user", action, this.ociUnitName(appId)], { timeout: 120_000 });
     // systemctl may return before Quadlet/Podman has created or removed the
     // container. Do not report a successful control operation with unknown or
@@ -365,9 +558,9 @@ export class OciSource extends AppProvider {
   }
 
 
-  run(operation, id) {
+  run(operation, id, options) {
     if (operation === "install") return this.installOci(id);
-    if (operation === "update") return this.updateOci(id);
+    if (operation === "update") return this.updateOci(id, options);
     return this.uninstallOci(id);
   }
 

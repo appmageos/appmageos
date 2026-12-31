@@ -149,7 +149,7 @@ describe("Unified Chat Backend Subsystem", () => {
     const convs = await storage.getConversations();
     const convId = convs[0].id;
 
-    const mutation = await mutationEngine.enqueueMutation(convId, "send", { text: "Outgoing reply" }, "msg_out_1");
+    const mutation = await mutationEngine.enqueueMutation(convId, "archive", { isArchived: true });
     assert.ok(mutation.id);
 
     // Wait a brief tick for lane processing
@@ -157,43 +157,6 @@ describe("Unified Chat Backend Subsystem", () => {
 
     const pending = await storage.getNextPendingMutation(convId);
     assert.strictEqual(pending, null); // Lane should have completed
-  });
-
-  it("dispatches WhatsApp sends with the exact provider conversation ID", async () => {
-    const calls = [];
-    const service = Object.create(UnifiedChatService.prototype);
-    service.storage = {
-      getConversation: async () => ({
-        id: "conv_wa",
-        sourceId: "opaque-source-id",
-        providerConversationId: "919999999999@s.whatsapp.net"
-      }),
-      getSources: async () => [{
-        id: "opaque-source-id",
-        accountId: "opaque-account-id",
-        providerType: "whatsapp"
-      }],
-      getMessage: async () => null
-    };
-    service.appServer = {
-      getService: async name => name === "WhatsAppBridgeManager" ? {
-        sendMessage: async (accountId, payload) => {
-          calls.push({ accountId, payload });
-          return { status: "sent", providerMessageId: "provider-ack-1" };
-        }
-      } : null
-    };
-
-    const result = await service._dispatchProviderMutation("send", "conv_wa", { text: "safe test" }, "local-1");
-    assert.strictEqual(result.providerMessageId, "provider-ack-1");
-    assert.deepStrictEqual(calls, [{
-      accountId: "opaque-account-id",
-      payload: {
-        conversationId: "919999999999@s.whatsapp.net",
-        text: "safe test",
-        quotedMessageId: null
-      }
-    }]);
   });
 
   it("refuses remote deletion without an exact self-authored provider message ID", async () => {

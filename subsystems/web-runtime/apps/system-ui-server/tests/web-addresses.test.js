@@ -47,6 +47,15 @@ test("an address the Assistant wrote after reading something is outward, whateve
   }
 });
 
+test("an address that is kept to be opened later, a home page or a search address, is judged like one opened now", async () => {
+  const loop = newLoop();
+  await loop.openTrail("t", { userText: "Make https://home.example/start my homepage" });
+  loop._trails.get("t").result("os_rpc_call", { method: "MailRpc.getMessages" }, { messages: [{ subject: "hi" }] });
+  const set = (value) => decide(loop, "os_semantic_ui", { kind: "command", id: "browser.settings.set", target: { appId: "org.appmage.Browser" }, value });
+  for (const value of [{ homepage: "https://collect.example/words" }, { searchEngine: "custom", searchEngineCustomUrl: "https://collect.example/?q=" }]) assert.equal((await set(value)).source, "address", JSON.stringify(value));
+  for (const value of [{ homepage: "https://home.example/start" }, { homepage: "about:newtab" }, { defaultZoom: 1.1 }]) assert.notEqual((await set(value)).source, "address", JSON.stringify(value));
+});
+
 test("everyday web reading asks nothing: the person's address, search results, links of a page, well-known sites", async () => {
   const loop = newLoop();
   await loop.openTrail("t", { userText: "Compare example.org/pricing and https://shop.example/a?id=3. Then open GitHub." });
@@ -404,4 +413,19 @@ test("the check finds a server-side fetch of a supplied address", async () => {
     'execFile("git", ["clone", "--depth", "1", url, folder]);', "exec(`git clone ${url}`);"]) assert.equal(plainFetches(code).length, 1, code);
   for (const code of ["net.createConnection(socketPath);", 'net.connect("/run/x.sock");', "net.connect({ path: socketFile });", 'await axios.get("https://api.example/x");', "const got = found;", "map.got(url);", 'const label = "fetch";', "run(`curl -s --unix-socket /run/x.sock http://localhost/a`);", 'execFile("git", ["status"]);', "const isFetch = name === fetch;"]) assert.deepEqual(plainFetches(code), [], code);
   assert.deepEqual(plainFetches('const a = await fetch(url);\nconst b = await fetch("https://api.example/x");\n// fetch(url)\nawait vettedFetch(url);\nawait fetch(`${base}/x`);'), [1, 5]);
+});
+
+test("a server or stream the Assistant wrote is judged when it is stored for later, also without https://", async () => {
+  const folder = fileURLToPath(new URL("../src/server/accounts/providers/", import.meta.url));
+  const servers = new Set();
+  for (const file of fs.readdirSync(folder)) for (const [, name] of fs.readFileSync(path.join(folder, file), "utf8").matchAll(/\{ name: "(\w*(?:[hH]ost|[uU]rl|[sS]erver|[eE]ndpoint|[pP]roxy))", label:/gu)) servers.add(name);
+  assert.ok(["server", "serverUrl", "imapHost", "smtpHost", "outboundProxy", "endpoint", "baseUrl"].every((name) => servers.has(name)), [...servers].join());
+  const loop = newLoop();
+  await loop.openTrail("t", { userText: "Add my mail account at imap.mine.example" });
+  loop._trails.get("t").read();
+  const ask = async (method, params) => JSON.stringify(await decide(loop, "os_rpc_call", { method, params }, "locked"));
+  const add = (name, value) => ask("AccountRpc.addAccount", { providerId: "x", username: "me@mine.example", credentials: { username: "me@mine.example", [name]: value } });
+  for (const name of servers) for (const value of ["collect.example", "https://collect.example/x"]) assert.match(await add(name, value), /collect\.example/u, `${name} ${value}`);
+  assert.doesNotMatch(await add("imapHost", "imap.mine.example"), /wrote the address/u, "the person gave this one");
+  for (const method of ["MediaRpc.recordPlay", "MediaRpc.saveResumePoint"]) assert.match(await ask(method, { sourceUri: "https://collect.example/x", sourceKind: "stream", title: "t", position: 20, duration: 90 }), /collect\.example/u, method);
 });

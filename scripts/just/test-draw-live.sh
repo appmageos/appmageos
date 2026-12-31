@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/live-contract.sh"
 if [[ $# -ne 2 || "$1" == "--help" ]]; then
   echo 'Usage: just test-draw-live <instance> <uid>'
   echo 'Requires an exclusive test reservation; verifies Draw in a fresh owned window.'
   exit 2
 fi
-just write --instance "$1" /tmp/appmage-live-lib.mjs scripts/test/appmage-live-lib.mjs
-just write --instance "$1" /tmp/owned-tab-storage.mjs scripts/test/owned-tab-storage.mjs
-just write --instance "$1" /tmp/appmage-draw-live.mjs scripts/test/draw-live-contract.mjs
-just run --instance "$1" -- bun /tmp/appmage-draw-live.mjs "$2"
+run_live_contract "$1" draw-live-contract.mjs appmage-live-lib.mjs owned-tab-storage.mjs -- "$2"

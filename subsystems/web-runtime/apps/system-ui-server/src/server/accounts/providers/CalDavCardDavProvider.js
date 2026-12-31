@@ -1,6 +1,9 @@
 import { accountServerUrl } from "../accountPrivacy.js";
 import { BaseAccountProvider } from "../BaseAccountProvider.js";
 import { isExplicitRejection } from "../accountFailure.js";
+import { CalDavCalendars } from "../calendars/CalDavCalendars.js";
+import { provideCalendars } from "../calendars/provideCalendars.js";
+import { CardDavContacts, provideContacts } from "../contacts/CardDavContacts.js";
 
 export default class CalDavCardDavProvider extends BaseAccountProvider {
   static id = "caldav-carddav";
@@ -11,6 +14,9 @@ export default class CalDavCardDavProvider extends BaseAccountProvider {
   static authMode = "credentials";
   static authType = "credentials";
   static capabilities = ["calendar", "contacts"];
+
+  calendars = provideCalendars(this, new CalDavCalendars({ log: this.log }));
+  contacts = provideContacts(this, new CardDavContacts({ log: this.log }));
 
   getAuthSpec() {
     return {
@@ -73,14 +79,17 @@ export default class CalDavCardDavProvider extends BaseAccountProvider {
         req.end();
       });
 
+      // Any web server answers: whether there are calendars and contacts at this address is asked too.
+      const missing = (service, ask) => (account.services?.[service]?.enabled === false ? false : ask({ serverUrl, username, password }).then(() => false, (error) => { if (error.status === 404) return true; throw error; }));
+      const [noCalendars, noContacts] = await Promise.all([missing("calendar", (creds) => this.calendars.fetchCalendars(creds)), missing("contacts", (creds) => this.contacts.check(creds))]);
       const latencyMs = Date.now() - startTime;
       return {
         healthy: true,
         status: "connected",
         user: username,
         services: {
-          calendar: { healthy: true, status: "connected", lastChecked: new Date().toISOString() },
-          contacts: { healthy: true, status: "connected", lastChecked: new Date().toISOString() }
+          calendar: noCalendars ? { healthy: false, status: "action_required", error: "No calendars were found at this address" } : { healthy: true, status: "connected", lastChecked: new Date().toISOString() },
+          contacts: noContacts ? { healthy: false, status: "action_required", error: "No contacts were found at this address" } : { healthy: true, status: "connected", lastChecked: new Date().toISOString() }
         },
         latencyMs
       };

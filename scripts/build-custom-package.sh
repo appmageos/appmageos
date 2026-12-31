@@ -13,7 +13,7 @@ readonly NAME="${1:-}"
 readonly OVERRIDE_DIR="$ROOT_DIR/mkosi.custom-packages/$NAME"
 readonly BUILD_DIR="$ROOT_DIR/.runtime/custom-package-build/$NAME"
 readonly REPO_DIR="$ROOT_DIR/.runtime/custom-packages"
-readonly BUILDER_IMAGE="archlinux:base-devel"
+readonly BUILDER_IMAGE="appmage-shell-builder"  # pinned, scripts/ensure-shell-builder.sh
 
 if [[ -z "$NAME" || ! -d "$OVERRIDE_DIR" ]]; then
   echo "Usage: $0 <package-name>" >&2
@@ -66,6 +66,9 @@ if [[ ! -f "$OVERRIDE_DIR/config-fragment" && ! -d "$OVERRIDE_DIR/patches" ]]; t
   exit 2
 fi
 
+# The packaging is taken at one exact commit; its PKGBUILD carries the checksums of the sources.
+source_commit="$(cat "$OVERRIDE_DIR/source-commit" 2>/dev/null || true)"
+[[ "$source_commit" =~ ^[0-9a-f]{40}$ ]] || { echo "$OVERRIDE_DIR/source-commit must name the packaging commit (40 hex digits) that was reviewed." >&2; exit 2; }
 source_repo="https://gitlab.archlinux.org/archlinux/packaging/packages/$NAME.git"
 [[ ! -f "$OVERRIDE_DIR/source-repo" ]] || source_repo="$(<"$OVERRIDE_DIR/source-repo")"
 
@@ -74,7 +77,9 @@ echo "    Source: $source_repo"
 
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR" "$REPO_DIR"
-git clone --depth 1 "$source_repo" "$BUILD_DIR/src"
+# verified-by: the checkout of the reviewed commit, whose name is the hash of its content
+git clone --no-checkout "$source_repo" "$BUILD_DIR/src"
+git -C "$BUILD_DIR/src" checkout --detach "$source_commit"
 
 if [[ -d "$OVERRIDE_DIR/patches" ]]; then
   for patch in "$OVERRIDE_DIR"/patches/*.patch; do
@@ -135,11 +140,12 @@ cat > "$BUILD_DIR/build-in-container.sh" <<'INNER'
 set -euo pipefail
 useradd -m builder
 chown -R builder:builder /workspace
-pacman -Sy --noconfirm --needed base-devel git bc
-su builder -c 'cd /workspace/src && makepkg -s --noconfirm --skippgpcheck'
+pacman -S --noconfirm --needed base-devel git bc
+su builder -c 'cd /workspace/src && makepkg -s --noconfirm --skippgpcheck'  # the checksums in the reviewed PKGBUILD stay checked
 INNER
 chmod +x "$BUILD_DIR/build-in-container.sh"
 
+bash "$ROOT_DIR/scripts/ensure-shell-builder.sh"
 echo "==> Running build inside disposable $BUILDER_IMAGE container"
 docker run --rm \
   -v "$BUILD_DIR:/workspace" \

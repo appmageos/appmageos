@@ -11,6 +11,7 @@ function service({ progress, installed = false, installer = true }) {
   const services = {
     InstallerService: installer ? { isInstalled: async () => installed, getExecutionProgress: async () => progress } : null,
     OSNotificationService: { addNotification: async (notice) => { notices.push(notice); } },
+    DesktopWindowService: { isSessionLocked: async () => false },
     SessionEndService: { begin: async () => ({ proceed: true }) },
     PowerService: { suspendGate: async () => ({ proceed: true }), suspendPolicy: async () => ({ allowed: true }) },
     OSConfigurationService: { getSettings: async () => ({ language: "en" }) },

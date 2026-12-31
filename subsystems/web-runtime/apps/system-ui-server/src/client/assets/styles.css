@@ -758,8 +758,8 @@ input, textarea, select, [contenteditable="true"], .app-editor, .editor-surface 
   width: 80px;
   height: 80px;
   border-radius: 50%;
-  background: hsla(350, 75%, 55%, 0.15);
-  border: 2px solid hsla(350, 75%, 55%, 0.4);
+  background: color-mix(in srgb, var(--os-danger) 15%, transparent);
+  border: 2px solid color-mix(in srgb, var(--os-danger) 40%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -768,8 +768,8 @@ input, textarea, select, [contenteditable="true"], .app-editor, .editor-surface 
 }
 
 @keyframes error-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 hsla(350, 75%, 55%, 0.25); }
-  50%       { box-shadow: 0 0 0 18px hsla(350, 75%, 55%, 0); }
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--os-danger) 25%, transparent); }
+  50%       { box-shadow: 0 0 0 18px transparent; }
 }
 
 .system-error-content {
@@ -1134,7 +1134,7 @@ input, textarea, select, [contenteditable="true"], .app-editor, .editor-surface 
   width: 90%;
   max-width: 580px;
   max-height: 80vh;
-  background: var(--os-surface-panel, #131722);
+  background: var(--os-surface-card);
   border: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.12));
   border-radius: var(--os-radius-md);
   box-shadow: 0 24px 48px color-mix(in srgb, var(--os-shadow-color) 50%, transparent), 0 0 0 1px color-mix(in srgb, var(--os-text-primary) 5%, transparent);
@@ -1366,7 +1366,7 @@ input, textarea, select, [contenteditable="true"], .app-editor, .editor-surface 
    ========================================================================== */
 
 .settings-accordion-group {
-  background: var(--os-surface-panel, rgba(20, 24, 35, 0.65));
+  background: var(--os-surface-card);
   border: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
   border-radius: var(--os-radius-md);
   margin-bottom: 12px;
@@ -1462,7 +1462,7 @@ input, textarea, select, [contenteditable="true"], .app-editor, .editor-surface 
   display: none;
   padding: 16px 20px;
   border-top: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.06));
-  background: color-mix(in srgb, var(--os-scrim-color) 15%, transparent);
+  background: color-mix(in srgb, var(--os-text-primary) 3%, transparent);
 }
 
 .settings-accordion-group.expanded .settings-accordion-body {

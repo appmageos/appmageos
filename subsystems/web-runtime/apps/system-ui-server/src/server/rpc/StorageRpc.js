@@ -1,7 +1,8 @@
-import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseRpc, rpcMethod, sinceStart, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 import * as recoveryKeys from "../helpers/recovery-key-vault.js";
 // Folder sync and backup plans do not apply while trying AppMageOS (the availability resolver).
 import { assertAvailable } from "../helpers/availability.js";
+import * as ask from "../helpers/settings-questions.js";
 const id = z.string().regex(/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-zA-Z._-]{1,128})$/);
 const snapshotId = z.string().regex(/^[0-9a-f]{64}$/);
 
@@ -83,13 +84,15 @@ export default class StorageRpc extends BaseRpc {
   async validateAccount({ accountId },context) { return this.mutate(context,async()=>(await this.service()).validate(accountId), true); }
   @rpcMethod({ permission: "system-only", description: "Revoke an unreferenced storage account.", schema: z.object({ accountId:id }) })
   async revokeAccount({ accountId },context) { return this.mutate(context,async()=>(await this.service()).revoke(accountId), true); }
-  @rpcMethod({ risk: "read", permission: "system-only", description: "List persistent Cloud Drives.", schema: z.object({}).optional() })
+  @rpcMethod({ risk: "read", permission: "system-only", description: "List persistent Cloud Drives.",
+    intents: ["which cloud drives do I have"], schema: z.object({}).optional() })
   async listDrives() { return (await this.service()).listDrives(); }
   @rpcMethod({ risk: "read", permission: "system-only", description: "Get one persistent Cloud Drive.", schema: z.object({ driveId:id }) })
   async getDrive({ driveId }) { return (await this.service()).getDrive(driveId); }
-  @rpcMethod({ permission: "system-only", description: "Flush one active Cloud Drive directory cache.", schema: z.object({ driveId:id }) })
+  @rpcMethod({ permission: "system-only", description: "Read a Cloud Drive's folders again from the cloud, so files changed elsewhere show here now. The drive has to be on.",
+    intents: ["read the cloud drive again"], schema: z.object({ driveId:id }) })
   async refreshDrive({ driveId }) { return (await this.service()).refreshDrive(driveId); }
-  @rpcMethod({ permission: "system-only", description: "Create a persistent Cloud Drive from a usable account.", schema: z.object({
+  @rpcMethod({ permission: "system-only", description: "Show a storage account's files as a Cloud Drive in Files, for selected users or everyone. It stays set up after a restart.", schema: z.object({
     label:z.string().min(1).max(80), accountId:id, assignedUid:z.number().int().min(1).max(2147483647).optional(),assignmentMode:z.enum(["selected","all-users"]).optional(),assignedUids:z.array(z.number().int().min(1).max(2147483647)).max(256).optional(),
     enabled:z.boolean().optional(), cacheMode:z.enum(["minimal","writes","full"]).optional()
   }) })
@@ -170,13 +173,21 @@ export default class StorageRpc extends BaseRpc {
     }
     return null;
   }
-  @rpcMethod({ permission: "system-only",description:"Assign a Cloud Drive to selected users or all users.",schema:z.object({driveId:id,assignmentMode:z.enum(["selected","all-users"]),assignedUids:z.array(z.number().int().min(1).max(2147483647)).max(256)})})
+  @rpcMethod({ permission: "system-only",description:"Choose who on this computer sees a Cloud Drive: selected users or everyone.",
+    intents: ["who may see a cloud drive"],schema:z.object({driveId:id,assignmentMode:z.enum(["selected","all-users"]),assignedUids:z.array(z.number().int().min(1).max(2147483647)).max(256)})})
   async setDriveAssignments({driveId,...payload},context){return this.mutate(context,async()=>(await this.service()).setDriveAssignments(driveId,payload), true);}
-  @rpcMethod({ permission: "system-only", description: "Change persistent Cloud Drive desired state.", schema: z.object({ driveId:id, enabled:z.boolean() }) })
+  @rpcMethod({ permission: "system-only", description: "Turn a Cloud Drive on or off. Off, it is not shown in Files; it stays set up.",
+    intents: ["turn a cloud drive off", "turn a cloud drive on"], schema: z.object({ driveId:id, enabled:z.boolean() }) })
   async setDriveEnabled({ driveId, enabled },context) { return this.mutate(context,async()=>(await this.service()).setDriveEnabled(driveId, enabled), true); }
-  @rpcMethod({ permission: "system-only", description: "Remove an inactive Cloud Drive.", schema: z.object({ driveId:id }) })
+  @rpcMethod({ permission: "system-only", description: "Remove a Cloud Drive from this computer. The files in the cloud stay. Refused while files still wait to be uploaded (waitingUploads).",
+    intents: ["disconnect a cloud drive", "take a cloud drive off this computer"], schema: z.object({ driveId:id }) })
   async removeDrive({ driveId },context) { return this.mutate(context,async()=>(await this.service()).removeDrive(driveId), true); }
-  @rpcMethod({ risk: "read", permission: "system-only", description:"List administrator-defined general Sync policies.",schema:z.object({}).optional() })
+  @rpcMethod({ intents: ["how many files still wait for upload"], permission: "system-only", risk: "read", description: "How many files of a Cloud Drive are still waiting to be uploaded from this computer.", schema: z.object({ driveId:id }) })
+  async waitingUploads({ driveId }) { return { files: await (await this.service()).uploadsWaiting({ driveId }) }; }
+  @rpcMethod({ permission: "system-only", asksPerson: { says: ask.removeDriveAnyway }, risk: "destructive", description: "Remove a Cloud Drive and lose the files that are not uploaded yet: the person's answer in Settings.", schema: z.object({ driveId:id }) })
+  async removeDriveAnyway({ driveId },context) { return this.mutate(context,async()=>(await this.service()).removeDriveAnyway(driveId), true); }
+  @rpcMethod({ risk: "read", permission: "system-only", description:"List the folder syncs of this computer: folder, storage account, direction, state and when each last ran.",
+    intents: ["which folders are synced with the cloud"],schema:z.object({}).optional() })
   async listSyncPolicies(){return (await this.service()).listSyncPolicies();}
   @rpcMethod({ risk: "read", permission: "system-only", description:"Get one general Sync policy.",schema:z.object({policyId:id}) })
   async getSyncPolicy({policyId}){return (await this.service()).getSyncPolicy(policyId);}
@@ -186,15 +197,18 @@ export default class StorageRpc extends BaseRpc {
     deleteLimit:z.number().int().min(0).max(10000).optional(),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),enabled:z.boolean().optional()
   }) })
   async createSyncPolicy(payload,context){await assertAvailable("feature:fileSync");return this.mutate(context,async()=>{const storageService=await this.service();await this.materializeStorageAccount(storageService,payload.accountId);return storageService.createSyncPolicy(payload);}, true);}
-  @rpcMethod({ paths: { "policies[].relativePath": "read-tree" }, permission: "system-only",description:"Atomically create a bounded set of general Sync folder mappings.",schema:z.object({policies:z.array(z.object({label:z.string().min(1).max(80),accountId:id,sourceKind:z.enum(["shared-data","user-home"]),assignedUid:z.number().int().min(1).max(2147483647).optional(),relativePath:z.string().max(512),remotePrefix:z.string().max(512).optional(),mode:z.enum(["two-way","upload-replica","download-replica"]),deleteLimit:z.number().int().min(0).max(10000).optional(),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),enabled:z.boolean().optional()})).min(1).max(64)})})
+  @rpcMethod({ paths: { "policies[].relativePath": "read-tree" }, permission: "system-only",description:"Set up one or more folder syncs between this computer and a storage account, all of them or none. Each one is initialized before its first run.",schema:z.object({policies:z.array(z.object({label:z.string().min(1).max(80),accountId:id,sourceKind:z.enum(["shared-data","user-home"]),assignedUid:z.number().int().min(1).max(2147483647).optional(),relativePath:z.string().max(512),remotePrefix:z.string().max(512).optional(),mode:z.enum(["two-way","upload-replica","download-replica"]),deleteLimit:z.number().int().min(0).max(10000).optional(),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),enabled:z.boolean().optional()})).min(1).max(64)})})
   async createSyncPolicies({policies},context){await assertAvailable("feature:fileSync");return this.mutate(context,async()=>{const storageService=await this.service();for(const accountId of new Set(policies.map(p=>p.accountId)))await this.materializeStorageAccount(storageService,accountId);return storageService.createSyncPolicies(policies);}, true);}
-  @rpcMethod({ permission: "system-only",description:"Explicitly initialize a Sync policy and its access sentinel.",schema:z.object({policyId:id})})
+  @rpcMethod({ permission: "system-only",description:"Prepare a new folder sync for its first run (initializeSyncPolicy), or repair one whose two sides have to be compared again.",schema:z.object({policyId:id})})
   async initializeSyncPolicy({policyId},context){await assertAvailable("feature:fileSync");return this.mutate(context,async()=>(await this.service()).initializeSyncPolicy(policyId), true);}
-  @rpcMethod({ permission: "system-only",description:"Run one finite Sync reconciliation.",schema:z.object({policyId:id})})
+  @rpcMethod({ permission: "system-only",description:"Sync one folder now. It runs as a task; the result is in Tasks.",
+    intents: ["sync a folder now"],schema:z.object({policyId:id})})
   async runSyncPolicy({policyId},context){return this.mutate(context,async()=>(await this.service()).runSyncPolicy(policyId), true);}
-  @rpcMethod({ permission: "system-only",description:"Enable or disable a Sync policy.",schema:z.object({policyId:id,enabled:z.boolean()})})
+  @rpcMethod({ permission: "system-only",description:"Turn a folder sync on or off.",
+    intents: ["pause the folder sync", "turn a folder sync on"],schema:z.object({policyId:id,enabled:z.boolean()})})
   async setSyncPolicyEnabled({policyId,enabled},context){return this.mutate(context,async()=>(await this.service()).setSyncPolicyEnabled(policyId,enabled), true);}
-  @rpcMethod({ permission: "system-only",description:"Remove an idle Sync policy.",schema:z.object({policyId:id})})
+  @rpcMethod({ permission: "system-only",description:"Remove a folder sync. The files on this computer and in the cloud stay.",
+    intents: ["remove a folder sync", "stop syncing a folder"],schema:z.object({policyId:id})})
   async removeSyncPolicy({policyId},context){return this.mutate(context,async()=>(await this.service()).removeSyncPolicy(policyId), true);}
   @rpcMethod({ risk: "read", permission: "system-only",description:"List configured User Home Sync profiles.",schema:z.object({}).optional()})
   async listHomeSync(){return (await this.service()).listHomeSync();}
@@ -211,11 +225,12 @@ export default class StorageRpc extends BaseRpc {
   async runHomeSync({homeSyncId},context){return this.mutate(context,async()=>(await this.service()).runHomeSync(homeSyncId), true);}
   @rpcMethod({ permission: "system-only",description:"Enable or disable User Home Sync.",schema:z.object({homeSyncId:id,enabled:z.boolean()})})
   async setHomeSyncEnabled({homeSyncId,enabled},context){return this.mutate(context,async()=>(await this.service()).setHomeSyncEnabled(homeSyncId,enabled), true);}
-  @rpcMethod({ risk: "read", permission: "system-only",description:"List administrator-owned backup policies and cached snapshots.",schema:z.object({}).optional()})
+  @rpcMethod({ risk: "read", permission: "system-only",description:"List the backup plans of this computer: what each backs up, where, when, its state and its backups (snapshots) with their dates.",
+    intents: ["which backups do I have", "when was the last backup"],schema:z.object({}).optional()})
   async listBackups(){return (await this.service()).listBackups();}
   @rpcMethod({ risk: "read", permission: "system-only",description:"Get one backup policy.",schema:z.object({backupId:id})})
   async getBackup({backupId}){return (await this.service()).getBackup(backupId);}
-  @rpcMethod({ paths: { "sources[].relativePath": "read-tree" }, permission: "system-only",description:"Create an encrypted Restic repository over classified state sources.",schema:z.object({
+  @rpcMethod({ paths: { "sources[].relativePath": "read-tree" }, permission: "system-only",description:"Make a backup plan: what is backed up (home folder, a folder, Machines), to which storage account, how often and how long backups are kept. Backups are encrypted.",schema:z.object({
     label:z.string().min(1).max(80),accountId:id,sources:z.array(z.object({classId:z.enum(["machine-config","appmage-state","shared-data","user-home","android-user-data","box-home"]),boxId:z.string().uuid().optional(),assignedUid:z.number().int().min(1).max(2147483647).optional(),relativePath:z.string().max(512).optional()})).min(1).max(32),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),
     schedule:z.union([z.enum(["manual","daily","weekly"]),z.object({mode:z.enum(["manual","daily","weekly","interval"]),time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),weekdays:z.array(z.number().int().min(0).max(6)).max(7).optional(),every:z.number().int().min(1).max(168).optional(),unit:z.enum(["hours","days","weeks"]).optional()})]).optional(),retention:z.enum(["standard","extended"]).optional(),requireExternalPower:z.boolean().optional(),allowMetered:z.boolean().optional(),enabled:z.boolean().optional(),remotePrefix:z.string().max(512).optional()
   })})
@@ -225,7 +240,7 @@ export default class StorageRpc extends BaseRpc {
   // "backup"), added to the repository (restic key add, Root1 BackupAddRecoveryKey) only after the
   // person confirmed they stored it. A plan whose repository is still being created gets it as soon
   // as the repository is ready. agent: false: the Assistant never handles a recovery key.
-  @rpcMethod({ permission: "system-only", agent: false, sensitive: true, risk: "privileged",
+  @rpcMethod({ permission: "system-only", agent: false, closed: "secret", sensitive: true, risk: "privileged",
     description: "Add the recovery passphrase the person just saved (newRecoveryKeyId from RecoveryKeyRpc.prepare) to a backup plan, so it opens on another computer. Human-only.",
     schema: z.object({ backupId: id, newRecoveryKeyId: z.string().uuid() })
   })
@@ -241,7 +256,7 @@ export default class StorageRpc extends BaseRpc {
     }, true);
   }
 
-  @rpcMethod({ paths: { "sources[].relativePath": "read-tree" }, permission: "system-only", agent: false, sensitive: true, risk: "privileged",
+  @rpcMethod({ paths: { "sources[].relativePath": "read-tree" }, permission: "system-only", agent: false, closed: "secret", sensitive: true, risk: "privileged",
     description: "Attach an existing backup on this computer (after a reinstall or a new disk) with its backup ID and recovery passphrase from the saved recovery key. Human-only.",
     schema: z.object({
     label:z.string().min(1).max(80),accountId:id,sources:z.array(z.object({classId:z.enum(["machine-config","appmage-state","shared-data","user-home","android-user-data","box-home"]),boxId:z.string().uuid().optional(),assignedUid:z.number().int().min(1).max(2147483647).optional(),relativePath:z.string().max(512).optional()})).min(1).max(32),ignoreRules:z.array(z.string().min(1).max(512)).max(128).optional(),
@@ -257,26 +272,30 @@ export default class StorageRpc extends BaseRpc {
       return storageService.createBackup({ ...payload, attachRepositoryId, recoveryPassphrase: passphrase });
     }, true);
   }
-  @rpcMethod({ permission: "system-only",description:"Explicitly initialize a backup repository.",schema:z.object({backupId:id})})
+  @rpcMethod({ permission: "system-only",description:"Prepare a new backup plan's storage before its first backup.",schema:z.object({backupId:id})})
   async initializeBackup({backupId},context){return this.mutate(context,async()=>(await this.service()).initializeBackup(backupId), true);}
-  @rpcMethod({ permission: "system-only",description:"Run a finite classified-state backup.",schema:z.object({backupId:id})})
+  @rpcMethod({ permission: "system-only",intents:["make a backup", "back up my files", "back up now"],description:"Back up now with one backup plan. It runs as a task; the result is in Tasks.",schema:z.object({backupId:id})})
   async runBackup({backupId},context){return this.mutate(context,async()=>(await this.service()).runBackup(backupId), true);}
-  @rpcMethod({ permission: "system-only",description:"Enable or disable a backup policy.",schema:z.object({backupId:id,enabled:z.boolean()})})
+  @rpcMethod({ permission: "system-only",description:"Turn a backup plan's schedule on or off. Backups that exist stay.",
+    intents: ["pause the backups", "turn the backup schedule on"],schema:z.object({backupId:id,enabled:z.boolean()})})
   async setBackupEnabled({backupId,enabled},context){return this.mutate(context,async()=>(await this.service()).setBackupEnabled(backupId,enabled), true);}
-  @rpcMethod({ permission: "system-only",description:"Remove an idle backup policy and its repository credential.",schema:z.object({backupId:id})})
+  @rpcMethod({ permission: "system-only",description:"Remove a backup plan and its key from this computer. The backups in the cloud stay; without the saved recovery key they can't be opened.",
+    intents: ["remove a backup plan"],schema:z.object({backupId:id})})
   async removeBackup({backupId},context){return this.mutate(context,async()=>(await this.service()).removeBackup(backupId), true);}
-  @rpcMethod({ permission: "system-only",description:"Refresh the cached Restic snapshot index.",schema:z.object({backupId:id})})
+  @rpcMethod({ permission: "system-only",description:"Read the list of a plan's backups again from the storage.",schema:z.object({backupId:id})})
   async refreshBackupSnapshots({backupId},context){return this.mutate(context,async()=>(await this.service()).refreshBackupSnapshots(backupId), true);}
-  @rpcMethod({ permission: "system-only", risk: "destructive",description:"Apply the backup policy retention preset and prune unreferenced data.",schema:z.object({backupId:id})})
+  @rpcMethod({ permission: "system-only", risk: "destructive",description:"Delete a plan's old backups that its history setting no longer keeps.",schema:z.object({backupId:id})})
   async maintainBackup({backupId},context){return this.mutate(context,async()=>(await this.service()).maintainBackup(backupId), true);}
-  @rpcMethod({ risk: "local-write", permission: "system-only",description:"Verify backup repository integrity independently of backup success.",schema:z.object({backupId:id})})
+  @rpcMethod({ risk: "local-write", permission: "system-only",description:"Check that a plan's backups are complete and readable. Changes nothing in them.",
+    intents: ["are my backups in order", "check the backup"],schema:z.object({backupId:id})})
   async checkBackup({backupId},context){return this.mutate(context,async()=>(await this.service()).checkBackup(backupId), true);}
-  @rpcMethod({ permission: "system-only",description:"Restore a verified snapshot into protected staging pending security review.",schema:z.object({backupId:id,snapshotId})})
+  @rpcMethod({ permission: "system-only",description:"Start restoring a backup: its files are fetched to a protected place. After a security scan (SecurityRpc.scanRestore) the person puts them back in Settings › Backup.",schema:z.object({backupId:id,snapshotId})})
   async stageBackupRestore({backupId,snapshotId},context){return this.mutate(context,async()=>(await this.service()).stageBackupRestore(backupId,snapshotId), true);}
   // Human-only (agent:false): it writes into the person's home, and "replace" overwrites files.
-  @rpcMethod({ permission: "system-only", risk: "destructive", agent: false, description:"Put a scanned restore's files back into the home: a new Restored folder, or replace originals keeping the old versions in that folder.",schema:z.object({restoreId:id,mode:z.enum(["folder","replace"])})})
+  @rpcMethod({ permission: "system-only", risk: "destructive", asksPerson: { says: ask.releaseRestore }, description:"Put a scanned restore's files back into the home: a new Restored folder, or replace originals keeping the old versions in that folder.",schema:z.object({restoreId:id,mode:z.enum(["folder","replace"])})})
   async releaseBackupRestore({restoreId,mode},context){return this.mutate(context,async()=>(await this.service()).releaseBackupRestore(restoreId,mode), true);}
-  @rpcMethod({ permission: "system-only",description:"Open or refresh the idle timeout on a root-brokered read-only backup browser.",schema:z.object({backupId:id})})
+  @rpcMethod({ permission: "system-only",description:"Open a plan's backups as read-only folders, to look into them or copy single files. Closes by itself when not used.",
+    intents: ["look into a backup"],schema:z.object({backupId:id})})
   async openBackupBrowser({backupId},context){return this.mutate(context,async()=>(await this.service()).openBackupBrowser(backupId), true);}
   @rpcMethod({ permission: "system-only",description:"Close a read-only backup browser.",schema:z.object({backupId:id})})
   async closeBackupBrowser({backupId},context){return this.mutate(context,async()=>(await this.service()).closeBackupBrowser(backupId), true);}
@@ -288,7 +307,7 @@ export default class StorageRpc extends BaseRpc {
 const pendingRecovery = new Map();
 function addWhenReady(storageService, backupId, passphrase, log, { intervalMs = 3000, limitMs = 15 * 60 * 1000 } = {}) {
   if (pendingRecovery.has(backupId)) clearTimeout(pendingRecovery.get(backupId));
-  const started = Date.now();
+  const started = sinceStart();
   const tick = async () => {
     try {
       const plan = await storageService.getBackup(backupId);
@@ -300,7 +319,7 @@ function addWhenReady(storageService, backupId, passphrase, log, { intervalMs = 
     } catch (error) {
       log?.warn?.("Backup recovery key not added yet", { backupId, message: error?.message });
     }
-    if (Date.now() - started > limitMs) { pendingRecovery.delete(backupId); log?.warn?.("Backup recovery key dropped: repository never became ready", { backupId }); return; }
+    if (sinceStart() - started > limitMs) { pendingRecovery.delete(backupId); log?.warn?.("Backup recovery key dropped: repository never became ready", { backupId }); return; }
     pendingRecovery.set(backupId, setTimeout(tick, intervalMs));
   };
   pendingRecovery.set(backupId, setTimeout(tick, intervalMs));

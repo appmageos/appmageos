@@ -295,3 +295,10 @@ describe("go to a time", () => {
     for (const rule of ["button.pc-time:hover", "button.pc-time:active", ".pc-goto:focus", ".pc-goto[aria-invalid=\"true\"]", "@keyframes pc-shake"]) expect(css).toContain(rule);
   });
 });
+
+test("the More menu is never higher than the picture, so its first entry can be clicked in a small window", () => {
+  const chrome = Object.create(Chrome.PreviewChrome.prototype), popup = { style: {} };
+  chrome.root = { getBoundingClientRect: () => ({ right: 1070, bottom: 470, height: 470 }) };
+  chrome.place(popup, { getBoundingClientRect: () => ({ right: 1000, top: 430 }) });
+  expect(parseFloat(popup.style.insetBlockEnd) + parseFloat(popup.style.maxBlockSize)).toBeLessThanOrEqual(470);
+});

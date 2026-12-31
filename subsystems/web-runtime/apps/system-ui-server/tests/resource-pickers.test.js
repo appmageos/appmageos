@@ -50,7 +50,8 @@ test("resource pickers use the typed modal transient surface",()=>{
   assert.match(nativeDesktop,/win\.set_default_height\(h\)/);
 });
 
-test("ordinary dialogs share the dialog layer while secret prompts remain native",()=>{
+// Reads and parses every client source: longer than the usual five seconds on a busy machine.
+test("ordinary dialogs share the dialog layer while secret prompts remain native",{timeout:60_000},()=>{
   const dialog=read("subsystems/web-runtime/apps/desktop-shell/src/client/components/overlays/OsUnifiedDialog.js");
   const host=read("subsystems/web-runtime/apps/desktop-shell/src/client/components/overlays/OsSystemOverlay.js");
   const bridge=read("subsystems/web-runtime/shell/src/bridge.rs");
@@ -133,4 +134,11 @@ test("dialog titles and administrator elevation use the shared single-flight con
   assert.match(base,/validate: password => this\.rpc\("OSElevationRpc\.requestElevation"/);
   assert.match(base,/title:options\.title \|\| fallbackTitle/);
   assert.match(settings,/requestElevationForApp/);assert.match(appCenter,/requestElevationForApp/);
+});
+
+test("the picker brings the look of its own buttons: Settings' styles are not in the window it opens in",()=>{
+  const css=readComponent("OsResourcePicker").match(/static styles = `([\s\S]*?)`;/u)[1];
+  for(const part of [".orp .settings-btn{",".orp .settings-btn:hover",".orp .settings-btn:active",".orp .settings-btn.settings-btn-primary{"]) assert.ok(css.includes(part),part);
+  // "border: 1px solid" without a color takes the color of the text: a white line in the dark theme.
+  for(const [line] of css.matchAll(/border[a-z-]*:\s*1px solid(?=[;}])/gu)) assert.fail(`no color: ${line}`);
 });

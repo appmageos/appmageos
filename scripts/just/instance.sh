@@ -8,12 +8,12 @@
 #   instance.sh create --name <name> --type vm [--image-kind dev] [--installer] [--headless] [--tpm] [--outputs 1-4] [--usb VENDOR:PRODUCT ...] [--no-osportal]
 #   instance.sh create --name <name> --type hardware --host <ip> [--user root] [--port 22]
 #   instance.sh update --name <name> [--host <ip>] [--user root] [--port 22]
-#   instance.sh start  --name <name> [--no-osportal] (type=vm: boots QEMU; type=hardware: checks reachability)
+#   instance.sh start  --name <name> [--no-osportal] [--fresh-disk] (type=vm: boots QEMU; type=hardware: checks reachability)
 #   instance.sh stop   --name <name>               (type=vm: kills QEMU; type=hardware: drops the SSH control socket)
 #   instance.sh delete --name <name> [--force]     (type=vm: also removes overlay/NVRAM/target-disk files)
 #   instance.sh list                                (cross-checked against real process state for type=vm)
 #   instance.sh lan attach|detach|status --name <name> [--address a.b.c.d/len] [--segment N] (see instance-lan.sh)
-#   instance.sh set-login-secret|login|clear-login-secret|auth-prompt --instance <name> [--user <user>] (see instance-login.sh)
+#   instance.sh set-login-secret|login|unlock|clear-login-secret|auth-prompt|wallet-prompt --instance <name> [--user <user>] (see instance-login.sh)
 #   instance.sh pointer --instance <name> [--at X,Y|corner] [--uid <uid>] (move the real pointer; see instance-pointer.sh)
 #   instance.sh monitor status|enable|plug|unplug --instance <name> [--connector Virtual-2] (see instance-monitor.sh)
 #   instance.sh usb-attach|usb-detach --name <name> --usb VENDOR:PRODUCT (running VM only, no reboot)
@@ -33,7 +33,7 @@ usage() { sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'; exit "${1:-2}"; 
 ACTION="${1:-}"; shift || true
 # Login automation for dev instances lives in its own script (own --user meaning).
 case "$ACTION" in
-  login|set-login-secret|clear-login-secret|auth-prompt) exec "$ROOT_DIR/scripts/just/instance-login.sh" "$ACTION" "$@" ;;
+  login|unlock|set-login-secret|clear-login-secret|auth-prompt|wallet-prompt) exec "$ROOT_DIR/scripts/just/instance-login.sh" "$ACTION" "$@" ;;
   # Move the real pointer (showcase takes park it in a corner so no hover tooltip shows).
   pointer) exec "$ROOT_DIR/scripts/just/instance-pointer.sh" "$@" ;;
   # A second monitor: switch a VM's head on, take it away and give it back.
@@ -65,9 +65,11 @@ case "$ACTION" in
 esac
 # shellcheck source=../lib/vm-tpm.sh
 source "$ROOT_DIR/scripts/lib/vm-tpm.sh"
+# shellcheck source=../lib/vm-disks.sh
+source "$ROOT_DIR/scripts/lib/vm-disks.sh"
 NAME=""; TYPE=""; IMAGE_KIND="dev"; INSTALLER=false; HEADLESS=false
 HOST=""; SSH_USER="root"; SSH_PORT_ARG="22"; FORCE=false
-USB_IDS=(); NO_OSPORTAL=false; TPM=false; OUTPUTS=""
+USB_IDS=(); NO_OSPORTAL=false; TPM=false; FRESH_DISK=false; OUTPUTS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --name) NAME="$2"; shift 2 ;;
@@ -82,6 +84,7 @@ while [[ $# -gt 0 ]]; do
     --usb) USB_IDS+=("$2"); shift 2 ;;
     --no-osportal) NO_OSPORTAL=true; shift ;;
     --tpm) TPM=true; shift ;;
+    --fresh-disk) FRESH_DISK=true; shift ;;
     --outputs) OUTPUTS="${2:-}"; [[ "$OUTPUTS" =~ ^[1-4]$ ]] || { echo "Error: --outputs takes 1 to 4." >&2; exit 2; }; shift 2 ;;
     -h|--help) usage 0 ;;
     *) echo "Error: unrecognized argument '$1'." >&2; usage 2 ;;
@@ -170,6 +173,7 @@ case "$ACTION" in
     [[ "$no_osportal" == "true" ]] && args+=(--no-osportal)
     # No wired network: a passed-through Wi-Fi dongle (usb) is the only way online.
     [[ "$no_network" == "true" ]] && args+=(--no-network)
+    [[ "$FRESH_DISK" == "true" ]] && args+=(--fresh-disk)
     [[ "$outputs" =~ ^[2-4]$ ]] && args+=(--outputs "$outputs")
     if [[ "$tpm" == "true" ]]; then
       # QEMU is not running (checked above), so any swtpm still holding this
@@ -198,7 +202,7 @@ case "$ACTION" in
       kill -0 "$launcher" 2>/dev/null || break
       sleep 1
     done
-    [[ -n "$pid" ]] || { echo "Error: QEMU never started for '$NAME' -- see $log" >&2; exit 1; }
+    [[ -n "$pid" ]] || { echo "Error: QEMU never started for '$NAME' -- see $log. Its last lines:" >&2; tail -n 12 "$log" >&2; exit 1; }
     ssh_port="$(sed -n 's/^Control endpoints: SSH 127\.0\.0\.1:\([0-9]*\).*/\1/p' "$log" | head -n1)"
     # run-vm.sh's own socket-naming convention special-cases "default" to
     # the plain, suffix-less paths -- must match exactly here or this
@@ -243,14 +247,19 @@ case "$ACTION" in
         $FORCE || { echo "Error: instance '$NAME' is running (PID $pid). Stop it first, or pass --force." >&2; exit 1; }
         "${BASH_SOURCE[0]}" stop --name "$NAME"
       fi
-      rm -f "$ROOT_DIR/.runtime/boot-${NAME}-"*.qcow2 "$ROOT_DIR/.runtime/OVMF_VARS_${NAME}.fd" "$ROOT_DIR/.runtime/instance-${NAME}.log"
-      rm -f "${APPMAGE_VM_DISK_DIR:-.runtime/vm-disks}/installer-target-${NAME}.qcow2"
-      rm -rf "$(vm_tpm_state_dir "$NAME")"
+      # The one command that deletes a VM's state, because that is what it is for. Files kept
+      # by --fresh-disk stay.
+      vm_tpm_stop "$(vm_tpm_state_dir "$NAME")"
+      while IFS= read -r file; do
+        echo "Deleting $file ($(du -sh -- "$file" | cut -f1), last changed $(date -r "$file" '+%Y-%m-%d %H:%M'))"
+        rm -rf -- "$file" "$file.made-by" "$file.base"
+      done < <(vm_instance_files "$ROOT_DIR" "$NAME")
+      rm -f "$ROOT_DIR/.runtime/instance-${NAME}.log"
     fi
     "$STORE" delete --name "$NAME"
     echo "Instance '$NAME' fully deleted."
     ;;
-  list) "$STORE" list ;;
+  list) "$STORE" list; vm_disks_kept "$ROOT_DIR" >&2 ;;
   -h|--help|"") usage 0 ;;
   *) echo "Error: unknown action '$ACTION'." >&2; usage 2 ;;
 esac

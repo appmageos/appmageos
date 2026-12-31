@@ -14,6 +14,8 @@ import stat
 import struct
 import time
 
+import appmage_modes
+
 # linux/openat2.h. The system call has the same number on every architecture.
 SYS_OPENAT2 = 437
 NO_XDEV, NO_MAGICLINKS, NO_SYMLINKS, BENEATH = 1, 2, 4, 8
@@ -219,8 +221,7 @@ def private_folder(path):
     path = Path(path)
     for parent in reversed(path.parents):
         if not parent.is_dir():
-            parent.mkdir()
-            parent.chmod(0o755)  # whatever the umask is
+            appmage_modes.folder(parent, 0o755)
     try:
         path.mkdir(mode=0o700)
     except FileExistsError:

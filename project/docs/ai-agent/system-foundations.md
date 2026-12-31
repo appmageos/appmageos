@@ -3,7 +3,7 @@ title: System Foundations and Session Model
 description: Immutable root, systemd, Wayland, users, privilege, storage, and service boundaries agents must respect.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-17
+last_updated: 2026-12-24
 maturity: preview
 topic_id: agent.system
 token_budget: 1100
@@ -33,6 +33,17 @@ status` says whether it is. This computer's recovery
 key is a machine secret: only an administrator sees or replaces it, in
 Settings › Security. No command shows it; never ask for it.
 
+Malware scans run on request and on a backup's restored files. Nothing watches
+files as they arrive and no scan is scheduled. Asked whether protection is on,
+say that and how old the signatures are, never a plain "yes".
+What a scan's result means: `docs show guide:user/apps/settings/panels/security`.
+
+A USB stick, card or external disk opens by itself (FAT, exFAT) or with
+`disk open`, never while the screen is locked, and may be pulled out only
+after an eject whose answer has `safeToRemove: true`. `state: "writing"` is not
+done: read the disk's state again, or tell the person a notification follows.
+What a person sees: `docs show guide:user/files-and-storage/removable-storage`.
+
 Privileged work goes through `org.appmage.Root1` using `appmage-rootctl` and
 polkit. Do not shell to `sudo`. RPC convenience authorization does not replace
 the root daemon's sender identity, validation, and polkit checks.
@@ -48,6 +59,11 @@ surfaces before using `login`. Require the native greeter authentication bridge,
 keep credentials out of logs/arguments/handoffs, then resolve the active user's
 UID and fresh ready surfaces after authentication. No login surface means this
 control path is unavailable, not permission to bypass PAM or enable autologin.
+
+A person's shell has standard tools: one SSH agent (`ssh-add -l`), rootless
+Podman that also answers for `docker`, and `tmux`. Use full image names. What
+runs in a container has the person's rights over the files it is given. Your
+own sandbox reaches neither the agent nor the container socket.
 
 Core per-user services run under systemd and expose registered service/RPC
 contracts. Inspect `os-cfg commands --json`, category help, and RPC metadata;

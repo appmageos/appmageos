@@ -8,7 +8,7 @@
 // (`cwd`) is known; without one, no approval given up front or saved covers a command other than os-cfg.
 import path from "node:path";
 import { privilegedText } from "../privileged/PrivilegedCommand.js";
-import { isOsCfg, osCfgFiles } from "../commands/cli/osCfgCommand.js";
+import { isOsCfg, osCfgFiles, osCfgFilesLater } from "../commands/cli/osCfgCommand.js";
 import { parseCommandLine } from "./ShellLine.js";
 
 // As a path part anywhere in a word: ../x, a/.., --file=../x, -C.., host:../x. Not a revision range (a..b, main..).
@@ -38,11 +38,12 @@ export const relativeProgram = (argv) => Boolean(argv[0]?.includes("/")) && !ANC
 
 /** Whether what the command does depends on the folder it runs in: always, but for os-cfg, whose spec says which
  * inputs are files. Programs read files there without naming them (make, pytest). */
-export const dependsOnFolder = (commands) => commands.some((part) => !isOsCfg(part.argv[0]) || Boolean(part.files) || relativeOsCfgFile(part.argv));
+export const dependsOnFolder = (commands) => commands.some((part) => !isOsCfg(part.argv[0]) || Boolean(part.files) || relativeOsCfgFile(part));
 
-/** Whether an os-cfg line reads or writes a file named relative to the folder it runs in. */
-export function relativeOsCfgFile(argv) {
-  const at = (cwd) => JSON.stringify(osCfgFiles(argv, { home: "/h", cwds: [cwd] }));
+/** Whether an os-cfg line reads or writes a file named relative to the folder it runs in, or may: the shell still changes it. */
+export function relativeOsCfgFile(part) {
+  if (osCfgFilesLater(part)) return true;
+  const at = (cwd) => JSON.stringify(osCfgFiles(part, { home: "/h", cwds: [cwd] }));
   return at("/a") !== at("/b");
 }
 

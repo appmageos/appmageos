@@ -13,7 +13,7 @@ tags:
   - wallet
 links:
   - architecture/specs/built-in-app-agent-manifest
-last_updated: 2026-10-14
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -66,16 +66,17 @@ No schema, state, list, result or error carries a passphrase or secret value. Li
 
 ## Trusted human-approval requests
 
-`wallet.database.unlock.request`, `wallet.database.create.request` and `wallet.credential.compose.request` (approved for Wallet scope only), plus `wallet.credential.reveal.request`, `wallet.credential.copy.request` and `wallet.credential.open-url.request` (policy: explicit human confirmation, value never exported) open the window's own prompt with non-secret fields prefilled; their schemas have no passphrase or secret field. Execution verification only proves the prompt is rendered and waiting. The outcome is the separate state `wallet.request`: `awaiting-human`, `confirming`, `completed`, `cancelled`, `failed` or `timed-out` (120 s). The window's handlers report outcomes through the domain; "completed" is set only after the keyring service independently confirms (unlock/create: listed and unlocked; compose: the credential exists with a stored secret). Wrong attempts keep the request waiting and are counted. One request at a time; a request is refused while any Wallet dialog is open. The live script uses `os-cfg ui type/click` on an owned synthetic fixture as the stand-in human (wrong then right passphrase, add, edit, create-cancel, create) and asserts no secret in any agent-visible output. The timeout is covered by host tests only. Reveal, copy and open-page requests show an in-window Allow/Deny prompt (`.osa-wallet-approval`); the action runs only after Allow, through the same methods the card buttons use. Copy is verified live by comparing a hash of what reached the clipboard (recorded in the page) with the expected value, never exporting it; open-page requests accept http(s) only and the live test replaces `window.open` with a recorder so no real page opens.
+`wallet.database.unlock.request`, `wallet.database.create.request`, `wallet.credential.compose.request` and `wallet.import.request` (approved for Wallet scope only), plus `wallet.credential.reveal.request`, `wallet.credential.copy.request` and `wallet.credential.open-url.request` (policy: explicit human confirmation, value never exported) open the window's own prompt with non-secret fields prefilled; their schemas have no passphrase or secret field. Execution verification only proves the prompt is rendered and waiting. The outcome is the separate state `wallet.request`: `awaiting-human`, `confirming`, `completed`, `cancelled`, `failed` or `timed-out` (120 s). The window's handlers report outcomes through the domain; "completed" is set only after the keyring service independently confirms (unlock/create: listed and unlocked; compose: the credential exists with a stored secret). Wrong attempts keep the request waiting and are counted. One request at a time; a request is refused while any Wallet dialog is open. The live script uses `os-cfg ui type/click` on an owned synthetic fixture as the stand-in human (wrong then right passphrase, add, edit, create-cancel, create) and asserts no secret in any agent-visible output. The timeout is covered by host tests only. Reveal, copy and open-page requests show an in-window Allow/Deny prompt (`.osa-wallet-approval`); the action runs only after Allow, through the same methods the card buttons use. Copy is verified live by comparing a hash of what reached the clipboard (recorded in the page) with the expected value, never exporting it; open-page requests accept http(s) only and the live test replaces `window.open` with a recorder so no real page opens.
 
 ## Supported jobs
 
-list-databases, select-database, lock-database, search-credentials, list-credentials, delete-credential, add-database-reference, remove-database-reference, request-unlock, request-create-database, request-compose-credential, request-reveal-secret, request-copy-credential, request-open-credential-url, read-request-outcome.
+list-databases, select-database, lock-database, search-credentials, list-credentials, delete-credential, add-database-reference, remove-database-reference, request-unlock, request-create-database, request-compose-credential, request-reveal-secret, request-copy-credential, request-open-credential-url, request-import, read-request-outcome.
 
 ## Explicit gaps
 
 - The native Delete confirmation cannot be driven by `os-cfg ui`; the qualification run included a real human trash-button click and native confirmation, with independent synthetic-record deletion and cleanup checks.
 - The human Lock click is exercised live on every run: the fixture is unlocked through the service, the real Lock button is clicked, and the service and window must both report it locked.
 - The Browse button (native file chooser) is not driven; the exact-path `wallet.database.add` is the accepted agent alternative.
-- An edit dialog holds the stored secret in the window exactly like the Edit button.
+- `wallet.credential.compose.request` with `generate: true` has the window make a password; the value stays in the covered field, and the person saves it.
+- `wallet.import.request` opens the import dialog. The person chooses the file and confirms; the outcome holds counts only.
 - `just test-wallet-live <instance> <uid>` runs the owned fixture. Separate `human-copy` and `human-delete` modes require real interaction. The human wait must complete within the qualification runner's per-check timeout; approval timeout is host-tested, not installed-tested.

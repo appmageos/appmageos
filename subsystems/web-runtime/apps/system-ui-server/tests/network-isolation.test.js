@@ -5,8 +5,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, mkdtemp, writeFile } from "node:fs/promises";
+import { BlockList, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeIncus } from "./helpers/fake-incus.js";
 import AgentConnectionService from "../src/server/services/AgentConnectionService.js";
 import { withNetworkFileLock } from "../src/server/services/machines/network-lock.js";
 import CommandExecutionService, { JOB_OPERATIONS } from "../src/server/services/CommandExecutionService.js";
@@ -21,35 +23,27 @@ const GOLDEN = new URL("./fixtures/network-isolation/acl-golden.json", import.me
 const SITE = { publicAddresses: ["198.51.100.7"] };
 const NA = { notApplicable: true };
 
-/** An Incus that holds networks, ACLs and instances, and records every write. */
-function fakeIncus({ networks = {}, acls = {}, instances = {} } = {}) {
-  const writes = [];
-  const notFound = (what) => Object.assign(new Error(`${what} not found`), { notFound: true, statusCode: 404 });
-  const clone = (x) => structuredClone(x);
-  return {
-    writes, networks, acls, instances,
-    async getNetwork(n) { if (!networks[n]) throw notFound(n); return clone(networks[n]); },
-    async createNetwork({ name, type, config }) { writes.push(["createNetwork", name]); networks[name] = { name, type, managed: true, config: { ...config } }; },
-    async updateNetworkConfig(n, patch) { writes.push(["updateNetwork", n, Object.keys(patch).sort()]); Object.assign(networks[n].config, patch); },
-    async getNetworkAcl(n) { if (!acls[n]) throw notFound(n); return clone(acls[n]); },
-    async createNetworkAcl(acl) { writes.push(["createAcl", acl.name]); acls[acl.name] = clone(acl); },
-    async updateNetworkAcl(n, acl) { writes.push(["updateAcl", n]); acls[n] = { ...clone(acl), name: n }; },
-    async getInstance(n) {
-      const i = instances[n];
-      if (!i) throw notFound(n);
-      return { name: n, config: clone(i.config || {}), status: i.status, expanded_devices: { ...clone(i.profileDevices || {}), ...clone(i.devices || {}) } };
-    },
-    async updateInstanceConfig(n, config, devices) {
-      writes.push(["updateInstance", n, Object.keys(devices)]);
-      Object.assign(instances[n].config ||= {}, clone(config));
-      Object.assign(instances[n].devices ||= {}, clone(devices));
-    },
-    async startInstance(n) { writes.push(["start", n]); instances[n].status = "Running"; },
-    async stopInstance(n) { writes.push(["stop", n]); instances[n].status = "Stopped"; },
-  };
-}
+const HOST = ["192.168.1.42/32", "2606:4700:abcd::42/128", "8.8.4.4/32"];
 
-const HOST = ["192.168.1.42/32", "2001:db8:abcd::42/128", "203.0.113.9/32"];
+test("a trial network reaches no address of a cloud's metadata, from the one list the firewall keeps", async () => {
+  const text = await readFile(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage_dbus_server/firewall.py", import.meta.url), "utf8");
+  const found = [...text.split("CLOUD_METADATA = (")[1].split("\n)")[0].matchAll(/\("([0-9a-f.:]+)",/gu)].map((m) => m[1]);
+  assert.ok(found.length >= 8);
+  // One list per family: in a shared one, the IPv4-mapped range would match every IPv4 address.
+  const denied = { ipv4: new BlockList(), ipv6: new BlockList() };
+  const family = (address) => (isIPv6(address) ? "ipv6" : "ipv4");
+  for (const cidr of [...DENY_V4, ...DENY_V6]) { const [net, bits] = cidr.split("/"); denied[family(net)].addSubnet(net, Number(bits), family(net)); }
+  assert.equal(denied.ipv4.check("1.1.1.1"), false);
+  for (const address of found) assert.ok(denied[family(address)].check(address, family(address)), address);
+});
+
+test("no IPv6 range is written so that Incus reads it as IPv4 (the network could not be created)", () => {
+  for (const cidr of DENY_V6) assert.doesNotMatch(cidr, /^::ffff:/u, cidr);
+  const denied = new BlockList();
+  for (const cidr of DENY_V6) { const [net, bits] = cidr.split("/"); denied.addSubnet(net, Number(bits), "ipv6"); }
+  assert.ok(denied.check("::ffff:169.254.169.254", "ipv6"), "the IPv4-mapped range stays closed");
+  assert.equal(denied.check("2606:4700::1111", "ipv6"), false);
+});
 
 test("the ACL compiler: golden output (drop every never-internet range, the site and the host; allow web, DNS, STUN/TURN)", async () => {
   const inputs = policyInputs({ site: SITE, extraDeny: ["198.51.100.99"], turnPorts: ["3478", "5349", "49152-49160"] });
@@ -60,6 +54,20 @@ test("the ACL compiler: golden output (drop every never-internet range, the site
   assert.equal(acl.ingress.length, 0, "nothing may connect in");
   assert.ok(acl.egress[0].destination.split(",").includes("198.51.100.7/32"), "the site's public address is dropped (hairpin NAT)");
   for (const c of [...DENY_V4, ...DENY_V6]) assert.ok(acl.egress.some((r) => r.action === "drop" && r.destination.split(",").includes(c)), c);
+});
+
+test("the policy stays the same when a bridge of this computer comes up with its first guest", async () => {
+  const before = hostAddressesFrom({ eth0: [{ address: "8.8.4.4", family: "IPv4" }] });
+  const during = hostAddressesFrom({ eth0: [{ address: "8.8.4.4", family: "IPv4" }], trial: [{ address: "10.78.15.1", family: "IPv4" }, { address: "fe80::1", family: "IPv6" }], podman0: [{ address: "10.88.0.1", family: "IPv4" }] });
+  const incus = fakeIncus({ instances: { one: { profileDevices: { eth0: { type: "nic", network: "incusbr0" } } }, two: { profileDevices: { eth0: { type: "nic", network: "incusbr0" } } } } });
+  const { revision } = await ensureIsolatedNetwork(incus, { network: "trial", hostAddresses: before, site: NA });
+  await bindInstance(incus, { instance: "one", network: "trial", revision, hostAddresses: before });
+  await bindInstance(incus, { instance: "two", network: "trial", revision, hostAddresses: during });
+  assert.equal((await networkIsolation(incus, { network: "trial", hostAddresses: during })).isolated, true);
+  const drop = (hosts) => compileIsolationAcl(policyInputs({ site: NA }), hosts).egress[0].destination.split(",");
+  assert.ok(drop(during).includes("8.8.4.4/32"), "a public address of this computer is dropped");
+  assert.equal(drop(during).includes("10.78.15.1/32"), false);
+  assert.notEqual(isolationPolicy("trial", { site: NA }, ["8.8.8.8"]).revision, revision, "another public address changes the policy");
 });
 
 test("the site's public address is required: given, or explicitly not applicable; nothing else", () => {
@@ -97,7 +105,7 @@ test("the policy revision binds everything: inputs, host addresses, resolver; sa
   assert.equal(isolationPolicy("appmage-trial", { site: { publicAddresses: ["198.51.100.7/32"] } }, [...HOST].reverse()).revision, base.revision);
   for (const other of [
     isolationPolicy("appmage-trial", { site: NA }, HOST),
-    isolationPolicy("appmage-trial", { site: SITE }, [...HOST, "192.168.1.50/32"]),
+    isolationPolicy("appmage-trial", { site: SITE }, [...HOST, "8.8.8.8/32"]),
     isolationPolicy("appmage-trial", { site: SITE, dnsUpstreams: ["1.1.1.1"] }, HOST),
     isolationPolicy("appmage-trial", { site: SITE, turnPorts: [] }, HOST),
     isolationPolicy("trial-2", { site: SITE }, HOST),
@@ -129,7 +137,7 @@ test("network admission is exact: every bridge key, the ACL rule for rule, the r
   assert.match(networkPolicyProblem(set("ipv4.address", "none"), acl, policy), /no IPv4/);
   // Partial matches do not count: a missing host address, an extra allow, a dropped site deny, an inbound rule.
   const variants = [
-    (a) => { a.egress[0].destination = a.egress[0].destination.replace("192.168.1.42/32,", ""); },
+    (a) => { a.egress[0].destination = a.egress[0].destination.replace(",8.8.4.4/32", ""); },
     (a) => { a.egress[0].destination = a.egress[0].destination.replace("198.51.100.7/32,", ""); },
     (a) => { a.egress.push({ ...a.egress[2], destination_port: "22" }); },
     (a) => { a.egress.pop(); },
@@ -188,11 +196,11 @@ test("ensureIsolatedNetwork creates exactly the policy once, then writes nothing
   cfg["security.acls.default.egress.action"] = "allow";
   incus.networks["appmage-trial"].config = { ...cfg, "security.acls": `${DEFAULT_ISOLATION_ACL},open-acl` };
   incus.acls[DEFAULT_ISOLATION_ACL].egress.pop();
-  const fixed = await ensureIsolatedNetwork(incus, { network: "appmage-trial", site: SITE, hostAddresses: [...HOST, "192.168.1.50/32"] });
+  const fixed = await ensureIsolatedNetwork(incus, { network: "appmage-trial", site: SITE, hostAddresses: [...HOST, "8.8.8.8/32"] });
   assert.deepEqual(fixed.changed, { acl: "updated", network: "updated" });
   assert.equal(incus.networks["appmage-trial"].config["security.acls"], DEFAULT_ISOLATION_ACL, "exactly one ACL, ours");
-  assert.ok(incus.acls[DEFAULT_ISOLATION_ACL].egress[0].destination.includes("192.168.1.50/32"));
-  assert.deepEqual(await networkIsolation(incus, { network: "appmage-trial", hostAddresses: [...HOST, "192.168.1.50/32"] }),
+  assert.ok(incus.acls[DEFAULT_ISOLATION_ACL].egress[0].destination.includes("8.8.8.8/32"));
+  assert.deepEqual(await networkIsolation(incus, { network: "appmage-trial", hostAddresses: [...HOST, "8.8.8.8/32"] }),
     { network: "appmage-trial", acl: DEFAULT_ISOLATION_ACL, isolated: true, revision: fixed.revision, problem: null });
   // The host changed address since: the recorded policy no longer holds until ensured again.
   assert.equal((await networkIsolation(incus, { network: "appmage-trial", hostAddresses: HOST })).isolated, false);

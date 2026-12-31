@@ -33,6 +33,8 @@ export class WebSocketRelay extends BaseClass {
     state.ws = ws;
     state.queue = [];
     state.queueBytes = 0;
+    // How many frames came from the browser, told to it when the runtime is lost.
+    state.received = 0;
     state.ready = false;
     state.blocked = false;
     state.reconnectAttempts = 0;
@@ -42,11 +44,6 @@ export class WebSocketRelay extends BaseClass {
     // successful (re)connect can be told apart from the very first one --
     // see #connect's own comment for why this matters.
     state.everConnected = false;
-    state.decoder = new RawFrameDecoder(message => {
-      if (state.closed) return;
-      const status = ws.send(message);
-      if (status === -1) state.upstream?.pause?.();
-    });
     await this.#connect(state);
   }
 
@@ -61,6 +58,12 @@ export class WebSocketRelay extends BaseClass {
       const attempt = {};
       state.attempt = attempt;
       const current = () => state.attempt === attempt;
+      // Each connection has its own: half a frame of the lost one would garble the first answers of the new one.
+      state.decoder = new RawFrameDecoder(message => {
+        if (state.closed) return;
+        const status = state.ws.send(message);
+        if (status === -1) state.upstream?.pause?.();
+      });
       state.upstream = await this.connector(state.identity.transportSocket, {
         data: chunk => {
           if (state.closed || !current()) return;
@@ -91,7 +94,7 @@ export class WebSocketRelay extends BaseClass {
         },
       });
       this.log.info(`Connected. Queue length before prepending preface: ${state.queue.length}`);
-      this.#enqueue(state, preface, true);
+      this.#enqueue(state, { bytes: preface, kind: "preface" }, true);
       this.log.info(`Queue length after prepending preface: ${state.queue.length}`);
       state.ready = true; // Set ready AFTER enqueuing preface!
       // Flush any messages that arrived while we were reconnecting
@@ -114,13 +117,19 @@ export class WebSocketRelay extends BaseClass {
     if (state.closed || state.reconnectTimer) return;
     state.attempt = null;
     // Tell the browser once per loss, so it can fail RPCs the old runtime
-    // will never answer. Frames it sends from now on are queued
-    // here and reach the replacement runtime after the reconnect.
-    if (state.upstream && state.everConnected) {
-      try { state.ws.send(JSON.stringify({ v: 1, type: "gateway:upstream-lost" })); } catch { /* browser already gone */ }
+    // will never answer: the requests among the first `received` frames. They
+    // are not sent again from here, or they could run twice. Frames it sends
+    // from now on are queued and reach the replacement runtime.
+    const told = Boolean(state.upstream && state.everConnected);
+    if (told) {
+      try { state.ws.send(JSON.stringify({ v: 1, type: "gateway:upstream-lost", received: state.received })); } catch { /* browser already gone */ }
     }
     state.ready = false;
     state.upstream = null;
+    // The lost connection was full, not the next one. The rest of a frame that it had in part means nothing to the next.
+    state.blocked = false;
+    state.queue = state.queue.filter(entry => !entry.partial && entry.kind !== "preface" && !(told && entry.kind === "request"));
+    state.queueBytes = state.queue.reduce((sum, entry) => sum + entry.bytes.length, 0);
 
     if (state.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
       // Give up — close the browser WS
@@ -148,8 +157,10 @@ export class WebSocketRelay extends BaseClass {
       ws.close(1009, "Message too large");
       return;
     }
+    let kind;
     try {
       const envelope = JSON.parse(message);
+      kind = envelope?.type;
       if (envelope?.type === "gateway:open" || envelope?.identity) {
         ws.close(1008, "Client identity is server controlled");
         return;
@@ -159,7 +170,8 @@ export class WebSocketRelay extends BaseClass {
       return;
     }
     // Buffer messages while reconnecting — they will be flushed once reconnected
-    this.#write(ws.data, encodeFrame(message));
+    ws.data.received += 1;
+    this.#write(ws.data, { bytes: encodeFrame(message), kind });
   }
 
   drain(ws) {
@@ -176,16 +188,11 @@ export class WebSocketRelay extends BaseClass {
     state.upstream?.end?.();
   }
 
-  #write(state, frame) {
+  #write(state, entry) {
     if (!state.ready || state.blocked || state.queue.length) {
-      this.#enqueue(state, frame);
+      this.#enqueue(state, entry);
     } else {
-      const written = state.upstream.write(frame);
-      if (written !== true && written < frame.length) {
-        this.log.info(`Write blocked/partial: ${written}. Enqueuing remainder.`);
-        this.#enqueue(state, frame.subarray(Math.max(0, Number(written) || 0)));
-        state.blocked = true;
-      }
+      this.#send(state, entry);
     }
     if (state.queueBytes > MAX_PENDING_BYTES) {
       state.ws?.close?.(1013, "Session runtime is overloaded");
@@ -196,22 +203,28 @@ export class WebSocketRelay extends BaseClass {
   #flush(state) {
     state.blocked = false;
     while (state.queue.length) {
-      const frame = state.queue.shift();
-      state.queueBytes -= frame.length;
-      const written = state.upstream.write(frame);
-      if (written !== true && written < frame.length) {
-        this.log.info("Flush blocked/partial. Re-enqueuing frame.");
-        this.#enqueue(state, frame.subarray(Math.max(0, Number(written) || 0)), true);
-        state.blocked = true;
-        return;
-      }
+      const entry = state.queue.shift();
+      state.queueBytes -= entry.bytes.length;
+      if (!this.#send(state, entry)) return;
     }
   }
 
-  #enqueue(state, frame, front = false) {
-    if (!frame.length) return;
-    if (front) state.queue.unshift(frame);
-    else state.queue.push(frame);
-    state.queueBytes += frame.length;
+  /** Writes one frame; what the socket doesn't take waits at the front for its drain. */
+  #send(state, entry) {
+    const written = state.upstream.write(entry.bytes);
+    if (written === true || written >= entry.bytes.length) return true;
+    const taken = Math.max(0, Number(written) || 0);
+    this.log.info(`Write blocked/partial: ${written}. The rest waits.`);
+    this.#enqueue(state, { ...entry, bytes: entry.bytes.subarray(taken), partial: entry.partial || taken > 0 }, true);
+    state.blocked = true;
+    return false;
+  }
+
+  /** `entry`: { bytes, kind: the frame's type, partial: the runtime has a part of it already }. */
+  #enqueue(state, entry, front = false) {
+    if (!entry.bytes.length) return;
+    if (front) state.queue.unshift(entry);
+    else state.queue.push(entry);
+    state.queueBytes += entry.bytes.length;
   }
 }

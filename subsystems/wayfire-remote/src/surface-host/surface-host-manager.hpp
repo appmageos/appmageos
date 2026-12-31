@@ -25,7 +25,6 @@ class surface_host_manager_t
     std::shared_ptr<surface_slot_t> find_and_claim_slot(const std::string& token, wayfire_view view);
     std::shared_ptr<surface_slot_t> get_slot_by_id(const std::string& slot_id);
     std::shared_ptr<surface_slot_t> find_slot_by_bound_view(wayfire_view view);
-    std::shared_ptr<surface_slot_t> find_slot_at_point(wf::pointf_t point);
 
     // IPC Endpoint Handlers
     wf::json_t create_slot(const wf::json_t& request);
@@ -44,6 +43,7 @@ class surface_host_manager_t
 
     std::string generate_uuid();
     wayfire_toplevel_view find_host_view(uint32_t host_view_id);
+    void release_slot(std::shared_ptr<surface_slot_t> slot);
     void sweep_expired_reservations();
 };
 

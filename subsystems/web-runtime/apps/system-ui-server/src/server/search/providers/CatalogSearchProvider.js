@@ -6,6 +6,7 @@ const app = "org.appmage.AppCenter";
 /** Available software in this user's enabled, already browsed catalogues. */
 export class CatalogSearchProvider extends OmniSearchProvider {
   static id = "catalog";
+  static holds = { none: "names of apps in App Center" };
   static label = "App Center";
   static icon = "bi bi-bag";
   static priority = 95;

@@ -23,11 +23,11 @@ class Root(authorization.RootAuthorization):
         self.bus = None
         self.authority = StandIn("org.freedesktop.PolicyKit1.Authority", CheckAuthorization=self._polkit_answers)
         self.start_authorization()
-        soon = time.time() * 1000 + 60_000
+        soon, ends = time.time() * 1000 + 60_000, authorization.since_start_ms() + 60_000
         if window:
-            self._session_elevation[uid] = {scope: (soon, ACCOUNT) for scope in authorization.SCOPES}
+            self._session_elevation[uid] = {scope: (soon, ACCOUNT, ends) for scope in authorization.SCOPES}
         if approval:
-            self._one_time_grants[(uid, approval)] = (soon, ACCOUNT)
+            self._one_time_grants[(uid, approval)] = (soon, ACCOUNT, ends)
 
     def sender_uid(self, _sender):
         return self.uid

@@ -7,8 +7,11 @@
 //                site's icon the OS already cached; otherwise none (the store shows the kind's)
 //   screenshots  the files the person named, else the run check's, else a capture of the
 //                app's window; when there are still none the publish stops and asks for them
+//   words        the description and category the person last sent to the store, while the
+//                creation's own are still the ones they replaced; else the creation's own
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { readJsonSafe, writeJsonAtomic } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { envelopeIconBytes } from "./AppIcons.js";
 
 export const MAX_SCREENSHOTS = 5;
@@ -87,4 +90,26 @@ export function screenshotsNeeded(projectId, kind, reason = "") {
     : "Name PNG/JPEG screenshots";
   return problem("SCREENSHOTS_NEEDED", `The store listing needs at least one screenshot and none could be taken${reason ? ` (${reason})` : ""}.`,
     { next: `${how} (at most 5, 1 MiB each) and publish again: create publish {"project":"${projectId}","screenshots":["~/Pictures/Screenshots/….png"]}.` });
+}
+
+const wordsFile = (dir) => path.join(dir, "listing.json");
+const ownWords = (manifest, creation) => ({ description: manifest?.description || creation?.description || creation?.request || "", category: manifest?.category || creation?.category || "" });
+
+/**
+ * The words of a creation's listing: { description, category }, "" when it has none. A text changed in the store
+ * stays for the next version, until the creation itself gets a new one.
+ */
+export async function listingWords(dir, manifest, creation) {
+  const own = ownWords(manifest, creation), sent = await readJsonSafe(wordsFile(dir), {});
+  const words = {};
+  for (const name of ["description", "category"]) words[name] = sent?.[name]?.insteadOf === own[name] && sent[name].text ? sent[name].text : own[name];
+  return words;
+}
+
+/** Keeps the words the store has just taken; `undefined` ones stay as they were. */
+export async function keepListingWords(dir, manifest, creation, changed) {
+  const own = ownWords(manifest, creation), sent = await readJsonSafe(wordsFile(dir), {});
+  const next = { ...sent };
+  for (const name of ["description", "category"]) if (changed[name] !== undefined) next[name] = { text: String(changed[name]), insteadOf: own[name] };
+  await writeJsonAtomic(wordsFile(dir), next);
 }

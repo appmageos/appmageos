@@ -195,9 +195,9 @@ export function sanitizeFormHtml(html) {
 }
 
 const vendorLoading = new Map();
-/** Adds one vendored script to the page once; a failed load can be tried again. */
-function loadVendor(name, src, doc) {
-  if (globalThis.window?.[name]) return Promise.resolve();
+/** Adds one vendored script to the page once, unless what it brings is `there`; a failed load can be tried again. */
+function loadVendor(name, src, doc, there = () => Boolean(globalThis.window?.[name])) {
+  if (there()) return Promise.resolve();
   if (!vendorLoading.has(name)) vendorLoading.set(name, new Promise((resolve, reject) => {
     const script = doc.createElement("script");
     script.src = src;
@@ -211,9 +211,17 @@ function loadVendor(name, src, doc) {
 /** The sanitiser alone, enough for `format: "html"` and forms. Every page loads it at start (ApplicationClient). */
 export async function loadSanitizer(doc = globalThis.document) { await loadVendor("DOMPurify", "/vendor/purify.min.js", doc); }
 
+/** The page's markdown parser. The editor's script (tiptap.js) puts a smaller `marked` in its place, without the Marked we need, so ours is kept. */
+const parserOf = new WeakMap();
+function markdownParser() {
+  const page = globalThis.window;
+  if (page?.marked?.Marked) parserOf.set(page, page.marked);
+  return page ? parserOf.get(page) || null : null;
+}
+
 /** The markdown parser and the sanitiser; renderUntrusted shows plain text until they are there. */
 export async function loadUntrustedRenderer(doc = globalThis.document) {
-  await Promise.all([loadVendor("marked", "/vendor/marked.js", doc), loadSanitizer(doc)]);
+  await Promise.all([loadVendor("marked", "/vendor/marked.js", doc, () => Boolean(markdownParser())).then(markdownParser), loadSanitizer(doc)]);
 }
 
 /**
@@ -225,7 +233,7 @@ export async function loadUntrustedRenderer(doc = globalThis.document) {
 export function renderUntrusted(text, { format = "markdown", breaks = true, pictures = true, resolveLink = safeLink, t = undefined } = {}) {
   const source = String(text ?? "");
   const plain = () => `<p>${escapeHtml(source).replace(/\n/g, "<br>")}</p>`;
-  const lib = globalThis.window?.marked;
+  const lib = format === "markdown" ? markdownParser() : null;
   let out = source;
   if (format === "markdown") {
     if (!lib?.Marked) return plain();

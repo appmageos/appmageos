@@ -2,6 +2,7 @@
 // Assistant's `os` tool (CliGroup.js). stop/pause/resume act on the current recording.
 import { z } from "zod";
 import { defineCliGroup, asksAgain } from "./CliGroup.js";
+import { monitorName } from "./monitors.js";
 
 export const RECORD_CLI = defineCliGroup({
   namespace: "record",
@@ -11,12 +12,15 @@ export const RECORD_CLI = defineCliGroup({
     start: { allowance: asksAgain("records the screen or the microphone"),
       risk: "local-write", effect: { effect: "change", target: () => "record:screen" }, quick: true,
       description: "Start recording the screen (or only the voice)",
-      intents: ["record my screen", "screen recording", "record my voice", "capture video"],
-      args: z.object({ voice: z.boolean().default(false).describe("Voice only, no video"), mic: z.boolean().default(false), desktopSound: z.boolean().default(false) }),
-      examples: [{ cmd: "record start --voice" }],
-      to: (a) => {
+      intents: ["record my screen", "screen recording", "record my voice", "capture video", "record the second screen"],
+      args: z.object({ voice: z.boolean().default(false).describe("Voice only, no video"), mic: z.boolean().default(false), desktopSound: z.boolean().default(false),
+        monitor: z.string().max(256).optional().describe("the display to record: second, laptop or its name; without it the main one") }),
+      examples: [{ cmd: "record start --voice" }, { cmd: "record start --monitor second" }],
+      to: async (a, ctx) => {
+        const { name, error } = a.monitor && !a.voice ? await monitorName(ctx, a.monitor) : {};
+        if (error) return { result: { ok: false, code: "DISPLAY_NOT_FOUND", error } };
         const audio = [...(a.voice || a.mic ? ["mic"] : []), ...(a.desktopSound ? ["desktop"] : [])];
-        return { rpc: "SystemRpc.startScreencast", params: { ...(a.voice ? { video: "none" } : {}), ...(audio.length ? { audio } : {}) } };
+        return { rpc: "SystemRpc.startScreencast", params: { ...(a.voice ? { video: "none" } : {}), ...(name ? { output: name } : {}), ...(audio.length ? { audio } : {}) } };
       },
     },
     stop: { allowance: asksAgain("records the screen or the microphone"),

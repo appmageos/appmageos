@@ -9,7 +9,7 @@ import fs from "node:fs";
 const source = fs.readFileSync(new URL("../src/client/components/OsAgentApp.js", import.meta.url), "utf8");
 
 test("voice not ready: the window's own dialog, the action named on its button", () => {
-  const start = source.indexOf("async startVoiceMode()");
+  const start = source.indexOf("async _sayVoiceNotReady(");
   const body = source.slice(start, source.indexOf("\n  }\n", start));
   assert.doesNotMatch(body, /appClient\??\.confirmDialog/);
   assert.match(body, /this\.confirmDialog\(msg, \{[\s\S]*?labels: \{ primary: this\.t\(READINESS_ACTION_LABELS\[action\]\), secondary: this\.t\("Not now"\) \}/);

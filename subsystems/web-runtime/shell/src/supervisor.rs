@@ -47,18 +47,69 @@ mod display_title_tests {
     }
 }
 
+/// Views whose pages live in one web process (a panel and its copies on other monitors), one group each.
+#[derive(Default)]
+struct SharedProcesses<V>(Vec<Vec<V>>);
+
+impl<V: PartialEq> SharedProcesses<V> {
+    fn share(&mut self, view: V, with: V) {
+        match self.0.iter_mut().find(|group| group.contains(&with)) {
+            Some(group) => group.push(view),
+            None => self.0.push(vec![with, view]),
+        }
+    }
+
+    /// Do both views live in one process?
+    fn together(&self, view: &V, other: &V) -> bool {
+        view == other || self.0.iter().any(|group| group.contains(view) && group.contains(other))
+    }
+
+    /// The view closes: true when another one still needs its process.
+    fn leave(&mut self, view: &V) -> bool {
+        let Some(index) = self.0.iter().position(|group| group.contains(view)) else { return false };
+        self.0[index].retain(|other| other != view);
+        let needed = !self.0[index].is_empty();
+        if !needed {
+            self.0.remove(index);
+        }
+        needed
+    }
+}
+
+thread_local! {
+    static SHARED: std::cell::RefCell<SharedProcesses<usize>> = std::cell::RefCell::default();
+}
+
+/// A view's identity: every view leaves its group when it is destroyed, so no address outlives its view here.
+fn address(view: &WebView) -> usize {
+    view.as_ptr() as usize
+}
+
+/// `view` was made with `with` as its related view: closing one of them leaves the other's page alone.
+pub fn share_process(view: &WebView, with: &WebView) {
+    SHARED.with_borrow_mut(|shared| shared.share(address(view), address(with)));
+}
+
+/// Does ending the process of `view` take the page of `other` with it?
+pub fn same_process(view: &WebView, other: &WebView) -> bool {
+    SHARED.with_borrow(|shared| shared.together(&address(view), &address(other)))
+}
+
 pub(crate) fn terminate_webview(webview: &WebView) {
     webview.set_is_muted(true);
     webview.set_camera_capture_state(webkit6::MediaCaptureState::None);
     webview.set_microphone_capture_state(webkit6::MediaCaptureState::None);
     webview.set_display_capture_state(webkit6::MediaCaptureState::None);
     webview.stop_loading();
-    webview.terminate_web_process();
+    if !SHARED.with_borrow_mut(|shared| shared.leave(&address(webview))) {
+        webview.terminate_web_process();
+    }
 }
 
 /// Bind a disposable WebView's process lifetime to its native window.
 /// Persistent shell surfaces may be hidden without closing; this runs only
-/// for an actual close request or eventual widget destruction.
+/// for an actual close request or eventual widget destruction. A window with the window bridge
+/// first asks about unsaved work (close_guard.rs); nothing below runs until that says yes.
 pub fn install_webview_close_teardown(
     window: &ApplicationWindow,
     webview: &WebView,
@@ -69,7 +120,11 @@ pub fn install_webview_close_teardown(
     let terminated_on_close = terminated.clone();
     let closing_on_close = closing.clone();
     let webview_on_close = webview.clone();
+    crate::close_guard::watch_page(window, webview);
     window.connect_close_request(move |win| {
+        if !closing_on_close.get() && !crate::close_guard::may_close(win) {
+            return gtk4::glib::Propagation::Stop;
+        }
         if closing_on_close.replace(true) {
             return gtk4::glib::Propagation::Stop;
         }
@@ -122,6 +177,7 @@ fn relax_size_requests(widget: &gtk4::Widget, min_w: i32, min_h: i32) {
 
 /// `origins`: whose pages the window shows (the system's own, or the installed app's origin).
 pub fn setup_window_bridge(content_manager: &UserContentManager, window: &ApplicationWindow, origins: &[String]) {
+    crate::close_guard::register(window);
     let script = UserScript::new(
         r#"(() => {
 const closeHandlers = new Set();
@@ -163,10 +219,12 @@ window.AppMageWindow = Object.freeze({
     return () => geometryHandlers.delete(handler);
   },
   prepareClose,
-  async close() {
-    await prepareClose();
+  // The native side asks about unsaved work, then runs prepareClose() itself: closing here
+  // first would stop an app the person then decides to keep.
+  close() {
     const handler = window.webkit?.messageHandlers?.appmageWindow;
     if (handler) handler.postMessage(JSON.stringify({ action: "close" }));
+    return Promise.resolve();
   },
   setTitle(title) {
     const handler = window.webkit?.messageHandlers?.appmageWindow;
@@ -257,7 +315,21 @@ window.__appmageDispatchGeometry = (width, height, maximized) => {
                     window.set_size_request(min_w, min_h);
                     window.set_default_size(w, h);
                 }
-                Some("close") => window.close(),
+                // confirmed: the page's guard has asked (UnsavedWorkGuard.js).
+                Some("close") => crate::close_guard::close_from_page(&window, request["confirmed"].as_bool() == Some(true)),
+                Some("set-unsaved") => crate::close_guard::set_unsaved(&window, request["unsaved"].as_bool() == Some(true)),
+                Some("close-question-open") => crate::close_guard::question_opened(&window),
+                // Settings records a shortcut: keys the compositor acts on reach the page instead
+                // (wayfire.ini [shortcuts-inhibit] allows it for the Settings window alone).
+                Some("record-shortcut") => {
+                    if let Some(toplevel) = window.surface().and_then(|surface| surface.downcast::<gtk4::gdk::Toplevel>().ok()) {
+                        if request["on"].as_bool() == Some(true) {
+                            toplevel.inhibit_system_shortcuts(None::<&gtk4::gdk::Event>);
+                        } else {
+                            toplevel.restore_system_shortcuts();
+                        }
+                    }
+                }
                 Some("set-theme") => {
                     let is_dark = request["isDark"].as_bool().unwrap_or(true);
                     crate::bridge::set_app_window_theme(is_dark);
@@ -392,4 +464,25 @@ pub fn run_app_window(app: &Application, app_id: &str, app_url: &str, client_dec
         window.fullscreen();
     }
     window.present();
+}
+
+#[cfg(test)]
+mod shared_process_tests {
+    use super::SharedProcesses;
+
+    #[test]
+    fn a_process_ends_with_the_last_view_that_uses_it() {
+        let mut shared = SharedProcesses::default();
+        assert!(!shared.leave(&"alone"), "a view that shares nothing takes its process with it");
+        shared.share("copy 1", "panel");
+        shared.share("copy 2", "panel");
+        shared.share("other copy", "other panel");
+        assert!(shared.together(&"copy 1", &"copy 2") && shared.together(&"alone", &"alone"));
+        assert!(!shared.together(&"copy 1", &"other copy"));
+        assert!(shared.leave(&"copy 1"), "the panel is still there");
+        assert!(shared.leave(&"panel"), "a copy is still there");
+        assert!(!shared.leave(&"copy 2"), "nobody is left");
+        assert!(!shared.leave(&"copy 2"), "closed twice");
+        assert!(shared.leave(&"other panel"));
+    }
 }

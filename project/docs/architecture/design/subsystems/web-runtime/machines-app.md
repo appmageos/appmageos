@@ -3,7 +3,7 @@ title: AppMageOS Machines V1 Specification
 description: Backend and UI specification for Machines, with the verified agent-control contract, hardening decisions and honest coverage status.
 guide: architecture
 version: 0.3.0
-last_updated: 2026-12-24
+last_updated: 2026-12-25
 maturity: implemented
 ---
 
@@ -2204,7 +2204,8 @@ Save as Blueprint
 
 # 69. Images View
 
-Unified view grouped by category:
+On top, the storage that virtual machines and system containers share, with **Make larger…**
+(§86.2d). Below it a unified view grouped by category:
 
 ```text
 Virtual Machine Images
@@ -2773,6 +2774,18 @@ automatic exhaustive app or release requalification.
   a presentation state of this window (not a native window pin) and is verified from the view, bar and rendered button. There
   is no Machines search UI, so there is no search command.
 
+## 86.1a Only the busy machine refuses
+
+An app runs one command at a time (`COMMAND_BUSY`). Commands that change one machine or the machines of one workload are taken out
+of that (`overlaps: true`), because stopping one can take ten seconds and everything else would be refused so long.
+`machineAlone` (`OsMachinesApp.js`) keeps the machines a command works on. A second command for one of them is refused with
+`COMPONENT_BUSY` before anything is sent. It does not wait: a click that takes effect long after it was made surprises people.
+Work that goes on in the service after 12 seconds keeps its machines until its operation is no longer running.
+
+This list is per window. For another window or `os-cfg` the service has its own rules: it refuses while a machine is made,
+reset or remade (leases), and does changes of hardware, devices and ports one after another (`ComponentManager.inTurn`). A
+start and a stop from two windows are not held apart. Tabs, scopes and everything that makes or deletes environments, blueprints and images still take turns.
+
 ## 86.2 Backend decisions
 
 | Area | Decision |
@@ -2785,6 +2798,9 @@ automatic exhaustive app or release requalification.
 | Network mode | `bridge|host` is stored on the component intent and reaches the container engine; other values are rejected. |
 | Security options | `security` is strict: an unsupported choice such as `privileged` is rejected, not downgraded. The dialog no longer offers it. |
 | Environment policies | Lifecycle defaults and quotas are persisted and read back. Quotas are stored intent; the service does not enforce them. |
+| Image list | `MachinesImageRpc.list` answers `{ images, unread }`. When one engine doesn't answer, the images of the other stay and `unread` names the missing kinds; the page, `machines.inventory` and `os-cfg machines image list` show it. It fails only when nothing asked for could be read. |
+| Ports | A port of an app container or system container is bound to `127.0.0.1` unless `openToNetwork` was chosen. Incus passes ports on to a VM only in NAT mode, which can't be limited to this computer, so a VM with ports is refused (`VM_NO_PORTS`) and is reached at its own address. |
+| Access to this computer | Folders, USB devices, a device file, `networkMode: "host"` and an open port are asked about on every route (`ai/permissions/MachineAccess.js`), and the window asks the person for the last three. A blueprint can't hold any of them (`BLUEPRINT_NO_ACCESS`). |
 | Image pulls | `MachinesImageRpc.pull` returns the running operation immediately. Cancelling aborts the engine request; a cancelled operation is never relabelled completed or failed. |
 | Blueprints | Export writes dependencies by component name and keeps ports. Apply validates the environment, resolves dependencies in two passes (any order), rejects dangling dependencies and undeclared parameters before creating anything, and substitutes `{{name}}` placeholders. |
 | Image sources | `incus-remote` sources use a local fingerprint or alias when present, otherwise pull from the configured remote named by `source.remote` or an alias prefix (`images:`). Remotes come from explicit Incus client configuration (`INCUS_CONF`, `~/.config/incus/config.yml`) first; names it does not define are looked up once, read-only, from the installed client's built-in defaults (`incus remote list --format csv` run without a shell, with a throwaway private `INCUS_CONF`, a 5 s timeout and a 64 KiB output bound). This is the one place Machines runs the Incus CLI, for client metadata only; every runtime effect uses the daemon API. An unknown remote is refused and no URL is hardcoded. |
@@ -2818,6 +2834,44 @@ that keeps its disk.
 
 Until 0.3.0 the create dialog marked every new machine as one that Incus erases at stop. `ComponentManager.keepDisks`
 corrects those when Machines starts and at every listing. A machine it couldn't correct yet is not stopped.
+
+## 86.2c.1 What replaces something is on the disk first
+
+Closing the ports of an app container, Reset and a change to a Box make something new in place of something old. The old one is
+deleted only through `deleteReplaced` (`managers/Replaced.js`), which first has everything written to the disk (`sync`) and stops
+when that fails. `tests/replaced.test.js` fails on any other place that deletes an instance.
+
+| Step | What is checked before the old one goes |
+| --- | --- |
+| Close the ports, machine running | The new one is on the disk, has the same volumes and program, was started, and the engine says `running`. Whether the program in it answers is not checked. |
+| Close the ports, machine stopped | The same, but it is not started: the program of a person never runs without being asked for. |
+| Reset | The new one is on the disk. It is started only after the old one is gone. This is the exception: the person agreed to lose what is in the old one. |
+| Change to a Box | The image of the new container is on the disk. The container itself is made after the old one is gone, because a Box is found by one fixed name. Nothing of the person is in it (its files are in the home volume). If this is cut off, the Box stays `pending`, and a retry makes the container. |
+
+The result of the write-out is checked for the file system that holds Podman's store. For Incus, whose files only root can see, a
+`sync` of everything runs; it reports no error of a single file system.
+
+Podman notes `removing` for a container before it deletes its first file. After a restart of the computer Podman finishes such a
+deletion itself. When only Podman or the session server ended in the middle, the note stays and Podman can't read the container
+any more. `settleCopies` (`managers/OpenPorts.js`) reads the note: the other one of a pair that carries the label `io.appmage.replaces` is then the machine, and
+the deletion is finished. The image that closing the ports keeps is deleted only when the old container is there with all its
+files.
+
+## 86.2d Shared storage
+
+Virtual machines and system containers share the Incus pool `default`, a btrfs file system in one sparse file.
+`managers/MachineStorage.js` is the only code that reads or changes it.
+
+| Question | Answer |
+| --- | --- |
+| How large may it be? | What it holds now, plus the free space of the disk, less the low-space reserve (`lowSpaceThreshold`), in whole GiB. Counted from the content, not from the file, which can only be larger, so the limit is on the safe side. |
+| How does it grow? | `PATCH /1.0/storage-pools/default` with the new `size`: Incus enlarges the file and the file system while machines run. It is success only when the new size is read back. A pool on its own disk or partition is refused. |
+| Who may? | Whoever may manage machines (the Incus socket decides). `MachinesResourceRpc.growStorage` is `local-write`, and an allowance for the Assistant asks each time. |
+| Does an image fit? | Asked before a record or a download exists. The size comes from the installed client (`incus image list <remote>: <alias> --format json`), for its built-in remotes only, with a throwaway configuration and an 8 s deadline. Together with the list of remotes (86.2) this is all the client is used for. Twice the download size in the pool is a low estimate: it stops what has no chance and lets a doubtful one try. |
+| And when it isn't known? | Never refused. The engine's "no space left on device" becomes `NO_SPACE` with a sentence a person can act on, in `IncusProvider`, for every request and operation. |
+
+Open: an account that may not reach the Incus socket has no machines of its own yet. That is planned after 0.4,
+with a restricted project for each account and its own limit in this storage.
 
 ## 86.3 Verification status
 

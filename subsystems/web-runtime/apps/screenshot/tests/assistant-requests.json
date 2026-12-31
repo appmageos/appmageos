@@ -1,0 +1,37 @@
+{
+  "appId": "org.appmage.Screenshot",
+  "keep": ["screenshot"],
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "jobs": {
+    "set-mode": {"say": "I want to capture a whole window, set the screenshot tool to that", "also": "CaptureRpc\\.setSettings"},
+    "select-window": "in the screenshot tool, pick the Calculator window",
+    "set-media": "switch the screenshot tool to video",
+    "set-cursor": {"say": "show the mouse pointer in screenshots", "also": "CaptureRpc\\.setSettings"},
+    "set-region": {"say": "in the screenshot tool, mark an area 400 wide and 300 high at the top left", "also": "CaptureRpc\\.setSettings"},
+    "capture": {"say": "take a screenshot", "also": "capture|screenshot"},
+    "close": "close the screenshot tool",
+    "recording-refresh": {"say": "is a screen recording running?", "also": "record|capture"},
+    "recording-stop": {"say": "stop the screen recording", "also": "record"},
+    "set-delay": {"say": "wait 5 seconds before each screenshot", "also": "CaptureRpc\\.setSettings"},
+    "set-options": {"say": "don't count down before recordings, and record the sound of the computer", "also": "CaptureRpc\\.setSettings"},
+    "choose-camera": {"say": "show my camera in the corner of screen recordings", "asks": true},
+    "copy": {"say": "copy my last screenshot", "also": "screenshot"},
+    "read-text": {"say": "what text is in my last screenshot?", "also": "screenshot|capture|files read"},
+    "delete": {"say": "throw away my last screenshot", "also": "files (delete|trash)|FileManagerRpc\\.trash"},
+    "edit-open": "open my last screenshot so I can draw on it",
+    "edit-markup": "put a red arrow on my last screenshot",
+    "edit-undo": "take back the last mark on the screenshot",
+    "edit-redo": "put the mark on the screenshot back that I just undid",
+    "edit-save": "save the marked screenshot as a copy",
+    "edit-close": "close the screenshot editor",
+    "recording-pause": {"say": "pause the recording", "also": "record"},
+    "recording-resume": {"say": "go on with the recording", "also": "record"},
+    "trim-recording": {"say": "cut my last screen recording to the first 5 seconds", "also": "record|studio"},
+    "convert-recording": {"say": "make a GIF of my last screen recording", "also": "record|studio"}
+  }
+}

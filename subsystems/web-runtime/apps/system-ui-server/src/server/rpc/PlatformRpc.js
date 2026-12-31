@@ -23,7 +23,7 @@ export default class PlatformRpc extends BaseRpc {
     schema: z.object({}).strict().optional() })
   async refreshConnectivity() { return (await this.service()).refreshConnectivity(); }
   // The "Sign in to this network" action of the panel, its notification and the installer.
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     description: "When this network needs a sign-in (connectivity state blocked), open the Browser at its sign-in page. Answers { opened, state, url } or { opened: false, reason: not-blocked | no-sign-in-page }.",
     schema: z.object({}).strict().optional() })
   async openNetworkSignIn() { return (await this.service()).openNetworkSignIn(); }

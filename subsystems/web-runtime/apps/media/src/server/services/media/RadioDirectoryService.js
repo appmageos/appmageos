@@ -31,7 +31,7 @@ export const DEFAULT_PREPOPULATED_STATIONS = [
   {
     stationuuid: "radio-paradise-main",
     name: "Radio Paradise",
-    url: "http://stream-uk1.radioparadise.com/aac-320",
+    url: "https://stream-uk1.radioparadise.com/aac-320",
     favicon: "https://radioparadise.com/favicon.ico",
     country: "United States",
     countrycode: "US",
@@ -172,17 +172,19 @@ export class RadioDirectoryService {
     return null;
   }
 
+  /** The stations with the person's own hearts, wherever the list comes from. */
+  async _withHearts(stations) {
+    const mine = new Set((await this.getFavorites()).map((station) => station.stationuuid));
+    return stations.map((station) => ({ ...station, isFavorite: mine.has(station.stationuuid) }));
+  }
+
   async getRadioHome(userLocale = "en") {
     // 1. Get Favorites
     const favorites = await this.getFavorites();
 
     // 2. Derive region country code from locale (e.g. "en-US" -> "US", "ta-IN" -> "IN")
     let countryCode = "US";
-    if (userLocale && userLocale.includes("-")) {
-      countryCode = userLocale.split("-")[1].toUpperCase();
-    } else if (userLocale && userLocale.length === 2) {
-      countryCode = userLocale.toUpperCase();
-    }
+    try { countryCode = new Intl.Locale(userLocale || "en").maximize().region || countryCode; } catch { /* not a locale */ }
 
     // 3. Fetch popular, trending, and local
     const [popularData, trendingData, localData] = await Promise.all([
@@ -193,13 +195,13 @@ export class RadioDirectoryService {
 
     const popular = (popularData && popularData.length > 0) ? popularData : DEFAULT_PREPOPULATED_STATIONS.slice(0, 8);
     const trending = (trendingData && trendingData.length > 0) ? trendingData : DEFAULT_PREPOPULATED_STATIONS.slice(2, 10);
-    const local = (localData && localData.length > 0) ? localData : DEFAULT_PREPOPULATED_STATIONS.slice(0, 6);
+    const local = (localData && localData.length > 0) ? localData : DEFAULT_PREPOPULATED_STATIONS.filter((station) => station.countrycode === countryCode);
 
     return {
-      popular,
-      trending,
-      local,
-      favorites: favorites.length > 0 ? favorites : DEFAULT_PREPOPULATED_STATIONS.slice(0, 4),
+      popular: await this._withHearts(popular),
+      trending: await this._withHearts(trending),
+      local: await this._withHearts(local),
+      favorites,
       countryCode
     };
   }
@@ -207,38 +209,32 @@ export class RadioDirectoryService {
   async searchStations(params) {
     const cacheKey = `search:${JSON.stringify(params)}`;
     const results = await this._getCachedOrFetch(cacheKey, 600 * 1000, () => this.provider.search(params));
-    if (results && results.length > 0) return results;
+    if (results && results.length > 0) return this._withHearts(results);
 
-    // Filter prepopulated stations by query if offline
-    const query = (params.name || params.tag || "").toLowerCase();
-    if (query) {
-      return DEFAULT_PREPOPULATED_STATIONS.filter(s => 
-        s.name.toLowerCase().includes(query) || 
-        s.tags.toLowerCase().includes(query) ||
-        s.country.toLowerCase().includes(query)
-      );
-    }
-    return DEFAULT_PREPOPULATED_STATIONS;
+    // Offline: the built-in stations that fit every word that was asked for, never others in their place.
+    const has = (value, asked) => !asked || String(value).toLowerCase().includes(String(asked).toLowerCase());
+    return this._withHearts(DEFAULT_PREPOPULATED_STATIONS.filter((station) => (has(station.name, params.name) || has(station.tags, params.name) || has(station.country, params.name))
+      && has(station.tags, params.tag) && has(station.country, params.country) && has(station.countrycode, params.countrycode) && has(station.language, params.language)));
   }
 
   async getStationsByCountry(countryCode, limit = 40) {
     const cacheKey = `country:${countryCode.toLowerCase()}:${limit}`;
     const results = await this._getCachedOrFetch(cacheKey, 3600 * 1000, () => this.provider.getByCountry({ countryCode, limit }));
-    return (results && results.length > 0) ? results : DEFAULT_PREPOPULATED_STATIONS.filter(s => s.countrycode === countryCode.toUpperCase());
+    return this._withHearts((results && results.length > 0) ? results : DEFAULT_PREPOPULATED_STATIONS.filter(s => s.countrycode === countryCode.toUpperCase()));
   }
 
   async getStationsByLanguage(language, limit = 40) {
     const cacheKey = `language:${language.toLowerCase()}:${limit}`;
     const results = await this._getCachedOrFetch(cacheKey, 3600 * 1000, () => this.provider.getByLanguage({ language, limit }));
-    return (results && results.length > 0) ? results : DEFAULT_PREPOPULATED_STATIONS;
+    return this._withHearts((results && results.length > 0) ? results : DEFAULT_PREPOPULATED_STATIONS.filter(s => s.language.toLowerCase() === language.toLowerCase()));
   }
 
   async getStationsByTag(tag, limit = 40) {
     const cacheKey = `tag:${tag.toLowerCase()}:${limit}`;
     const results = await this._getCachedOrFetch(cacheKey, 3600 * 1000, () => this.provider.getByTag({ tag, limit }));
-    if (results && results.length > 0) return results;
+    if (results && results.length > 0) return this._withHearts(results);
     const t = tag.toLowerCase();
-    return DEFAULT_PREPOPULATED_STATIONS.filter(s => s.tags.toLowerCase().includes(t));
+    return this._withHearts(DEFAULT_PREPOPULATED_STATIONS.filter(s => s.tags.toLowerCase().includes(t)));
   }
 
   async getCategories() {
@@ -303,7 +299,7 @@ export class RadioDirectoryService {
   }
 
   async addFavorite(station) {
-    if (!station || !station.stationuuid) return false;
+    if (!station?.stationuuid || !(station.rawUrl || station.url)) throw Object.assign(new Error("A station needs its id and its address"), { code: "INVALID_STATION" });
     const now = new Date().toISOString();
     await this.db.run(`
       INSERT INTO radio_favorites (
@@ -347,6 +343,10 @@ export class RadioDirectoryService {
   }
 
   async addManualStation({ name, url, genre, country }) {
+    name = String(name || "").trim();
+    url = String(url || "").trim();
+    if (!name) throw Object.assign(new Error("A station needs a name"), { code: "INVALID_STATION" });
+    if (!/^https?:$/u.test(URL.parse(url)?.protocol)) throw Object.assign(new Error("A station's address begins with http:// or https://"), { code: "INVALID_STATION" });
     const stationuuid = `manual_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const now = new Date().toISOString();
 

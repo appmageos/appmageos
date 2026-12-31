@@ -1,8 +1,9 @@
 import { catalogHints, CatalogHints } from "./app-center/CatalogHints.js";
 import { assertMachineFeature } from "../helpers/machine-policy.js";
 import { ProviderRegistry } from "./app-center/ProviderRegistry.js";
-import { BaseService, withFileLock, writeJsonAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
-import { execFile } from "node:child_process";
+import { AutomaticUpdates } from "./app-center/AutomaticUpdates.js";
+import { BaseService, withFileLock, savedOrInPlace, writeJsonAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "util";
 import fs from "node:fs";
 import path from "path";
@@ -53,19 +54,19 @@ const CONTENT_TYPES = Object.freeze([
 export default class AppCenterService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
-    this.userEnv = this.resolveUserEnvironment();
-    const dataHome = this.userEnv.XDG_DATA_HOME;
-    this.statePath = path.join(dataHome, "appmage/app-center/state.json");
-    this.catalogCache = path.join(this.userEnv.XDG_CACHE_HOME, "appmage/app-center");
+    this.useEnvironment(this.userEnvironment());
     this.operationQueue = [];
     this.runningOperations = 0;
     this.maxConcurrentOperations = Math.max(1, Number(config.maxConcurrentOperations) || 2);
   }
 
 
+  get automaticUpdates() { return this._automaticUpdates ||= new AutomaticUpdates(this); }
+
   get providers() { return this._providers ||= new ProviderRegistry(this); }
 
   async initialize() {
+    this.useEnvironment(await this.resolveUserEnvironment());
     this.subsystems = await this.appServer.getService("SubsystemService");
     try {
       const supernet = await this.appServer.getService("OSSupernet");
@@ -80,19 +81,34 @@ export default class AppCenterService extends BaseService {
     // gating on >=1000 silently skipped Flathub bootstrap for every live session.
     if ((process.getuid?.() ?? 0) > 0) {
       setTimeout(() => Promise.all(this.providers.select().map(source => source.initialize?.())).catch(error => this.log.warn(`Deferred repository initialization failed: ${error.message}`)), 1500);
+      this.automaticUpdates.start();
     }
 
   }
 
-  resolveUserEnvironment() {
-    const uid = process.getuid?.() ?? 0;
-    let username = process.env.USER || String(uid);
-    let home = process.env.HOME;
+  /** Programs run with ENV, and the App Center's own files are in its folders. */
+  useEnvironment(env) {
+    this.userEnv = env;
+    this.statePath = path.join(env.XDG_DATA_HOME, "appmage/app-center/state.json");
+    this.catalogCache = path.join(env.XDG_CACHE_HOME, "appmage/app-center");
+  }
+
+  /** The name and home folder the account database has for this user; what the server was started with when it can't say. */
+  async resolveUserEnvironment() {
     try {
-      const parts = execFileSync("getent", ["passwd", String(uid)], { encoding: "utf8" }).trim().split(":"); // sync-once: service construction
-      username = parts[0] || username;
-      home = parts[5] && parts[5] !== "/" ? parts[5] : `/home/${username}`;
-    } catch { home = home && home !== "/" ? home : `/home/${username}`; }
+      const { stdout } = await execFileAsync("getent", ["passwd", String(process.getuid?.() ?? 0)], { timeout: 3000, encoding: "utf8" });
+      const [username, , , , , home] = stdout.trim().split(":");
+      return this.userEnvironment(username, home);
+    } catch (error) {
+      this.log.warn("App Center: the account database did not answer; using the server's own HOME and USER", { code: error?.code, message: error?.message });
+      return this.userEnvironment();
+    }
+  }
+
+  userEnvironment(name, folder) {
+    const username = name || process.env.USER || String(process.getuid?.() ?? 0);
+    const given = folder || process.env.HOME;
+    const home = given && given !== "/" ? given : `/home/${username}`;
     return childEnvironment({
       HOME: home,
       USER: username,
@@ -114,7 +130,9 @@ export default class AppCenterService extends BaseService {
         env = this.userEnv;
       }
     }
-    return execFileAsync(command, args, { timeout: options.timeout || 60000, env });
+    const running = execFileAsync(command, args, { timeout: options.timeout || 60000, env });
+    options.onChild?.(running.child);
+    return running;
   }
 
   enqueueOperation(task, taskRunner, operation, release, group) {
@@ -226,10 +244,10 @@ export default class AppCenterService extends BaseService {
   }
 
   /** A source fell back (or would have to go to the network while offline): noted for this browse only. */
-  noteCatalogFallback({ savedCopy = false } = {}) {
+  noteCatalogFallback({ savedCopy = false, network = true } = {}) {
     const context = browseContext.getStore();
     if (!context) return;
-    context.networkFailed = true;
+    if (network) context.networkFailed = true;
     if (savedCopy) context.savedCopy = true;
   }
 
@@ -306,7 +324,7 @@ export default class AppCenterService extends BaseService {
     apps = this.applyCuration(apps.map(app => this.normalizeCatalogRecord(app)), policy);
     if (contentType !== "all") apps = apps.filter(app => app.contentType === contentType);
     const stale = [...snapshots.values()].some(snapshot => snapshot.stale);
-    return { apps: apps.slice(0, limit), providerErrors, ...(stale ? { stale } : {}), ...(catalogSetup ? { catalogSetup } : {}) };
+    return { apps: apps.slice(0, limit), total: apps.length, providerErrors, ...(stale ? { stale } : {}), ...(catalogSetup ? { catalogSetup } : {}) };
   }
 
   invalidateHints(provider) {
@@ -404,10 +422,10 @@ export default class AppCenterService extends BaseService {
     return machines.boxManager;
   }
 
-  async loadManagedCatalog(repository, fallbackName, maxAge = 60 * 60 * 1000) {
+  async loadManagedCatalog(repository, fallbackName, maxAge = 60 * 60 * 1000, options) {
     if (!repository.url) throw new Error(`Connect to your AppMage Account to browse ${repository.name || repository.id}.`);
     const revision = Number(repository.catalogRevision || 1);
-    return this.fetchCatalogJson(`${repository.provider}-${repository.id}-r${revision}.json`, repository.url, maxAge);
+    return this.fetchCatalogJson(`${repository.provider}-${repository.id}-r${revision}.json`, repository.url, maxAge, options);
   }
 
   /**
@@ -436,7 +454,8 @@ export default class AppCenterService extends BaseService {
     const cachePath = path.join(this.catalogCache, cacheName);
     try {
       const stat = await fs.promises.stat(cachePath);
-      if (Date.now() - stat.mtimeMs < maxAge) return fs.promises.readFile(cachePath, "utf8");
+      // A date ahead of the clock (it was set back) says nothing about the age: far ahead is not fresh either.
+      if (Math.abs(Date.now() - stat.mtimeMs) < maxAge) return fs.promises.readFile(cachePath, "utf8");
     } catch {}
     // Spec §2 rule 1: while the signal says offline or "sign in to this network", don't try and
     // fail: the saved copy answers, marked as such, and App Center refreshes on reconnect.
@@ -513,10 +532,7 @@ export default class AppCenterService extends BaseService {
 
   async collect(provider, operation, options) {
     const sources = this.providers.select(provider);
-    const batches = await Promise.allSettled(sources.map(async source => {
-      if (operation === "updates" && !await source.available()) return [];
-      return source[operation](options);
-    }));
+    const batches = await Promise.allSettled(sources.map(async source => source[operation](options)));
     return batches.flatMap((batch, index) => {
       if (batch.status === "fulfilled") return batch.value;
       if (provider !== "all") throw batch.reason;
@@ -536,7 +552,30 @@ export default class AppCenterService extends BaseService {
     });
   }
 
-  async listUpdates(providerId = "all") { return this.collect(providerId, "updates"); }
+  /**
+   * { apps, unchecked: [{ provider, name }], problem? }. `unchecked` are the sources with installed apps whose newest
+   * versions could not be read now (also when only a saved copy answered): nobody may say then that everything is up to
+   * date. `problem` is the network's part in it, as in browse().
+   */
+  async listUpdates(providerId = "all") {
+    let networkFailed = false;
+    const answers = await Promise.all(this.providers.select(providerId).map(async source => {
+      if (!await source.available()) return { apps: [] };
+      const context = { networkFailed: false, savedCopy: false };
+      let apps = [], failure = null;
+      try { apps = await browseContext.run(context, () => source.updates()); }
+      catch (error) { failure = error; }
+      if (!failure && !context.networkFailed && !context.savedCopy) return { apps };
+      const { id, name } = source.definition;
+      this.log.warn(`The updates of ${id} could not be checked`, { code: failure?.code, error: failure?.message });
+      const installed = apps.length ? apps : await source.installed().catch(() => [null]);
+      networkFailed ||= context.networkFailed || Boolean(failure?.problem);
+      return { apps, unchecked: installed.length ? { provider: id, name } : null };
+    }));
+    const unchecked = answers.map(answer => answer.unchecked).filter(Boolean);
+    const offline = unchecked.length && (networkFailed || isOffline(await sessionConnectivity(this.appServer)));
+    return { apps: answers.flatMap(answer => answer.apps), unchecked, ...(offline ? { problem: networkProblem(await sessionConnectivity(this.appServer)) } : {}) };
+  }
 
   async planInstall(providerId, appId, repository, destination, operation = "install") {
     const source = this.providers.get(providerId);
@@ -554,7 +593,8 @@ export default class AppCenterService extends BaseService {
   async getAppDetails(providerId, appId) {
     const source = this.providers.get(providerId);
     const record = await source.details(appId);
-    const current = (await source.installed()).find(item => item.id === appId);
+    const found = (await source.installed()).find(item => item.id === appId);
+    const current = found && source.installedFacts ? source.installedFacts(found) : found;
     return this.normalizeCatalogRecord({
       id: appId, name: appId, provider: providerId, categories: ["utilities"], screenshots: [],
       ...record, ...(current ? { ...current, installed: true, version: current.version || record?.version,
@@ -610,7 +650,9 @@ export default class AppCenterService extends BaseService {
 
   async addRepository(repository) {
     const url = new URL(repository.url);
-    if (!["https:", "http:", "file:"].includes(url.protocol) || url.username || url.password) throw new Error("Unsupported repository URL.");
+    // What leaves the computer uses TLS: http is only for a server on this computer.
+    const allowed = ["https:", "file:"].includes(url.protocol) || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
+    if (!allowed || url.username || url.password) throw Object.assign(new Error("Unsupported repository URL: use https, or a file address on this computer."), { code: "INVALID_COMMAND_INPUT" });
     const source = this.repositorySource(repository.provider, repository.id, "addRepository");
     await this.changeRepository(source, () => source.addRepository(repository));
     return source.repositories();
@@ -633,7 +675,7 @@ export default class AppCenterService extends BaseService {
       const state = await this.readState();
       state.repositories = (state.repositories || []).filter(item => item.provider !== provider || item.id !== id);
       state.repositories.push({ provider, id, enabled });
-      await writeJsonAtomic(this.statePath, state, { mode: 0o600 });
+      await savedOrInPlace(writeJsonAtomic(this.statePath, state, { mode: 0o600 }));
       return this.defaultRepositories(state);
     }));
   }
@@ -702,7 +744,7 @@ export default class AppCenterService extends BaseService {
         if (Object.hasOwn(snapshot[collection] || {}, id)) state[collection][id] = snapshot[collection][id];
         else delete state[collection][id];
       }
-      await writeJsonAtomic(this.statePath, state, { mode: 0o600 });
+      await savedOrInPlace(writeJsonAtomic(this.statePath, state, { mode: 0o600 }));
     });
     // A disconnected desktop cannot invalidate an already committed installation.
     for (const boxId of changed) {

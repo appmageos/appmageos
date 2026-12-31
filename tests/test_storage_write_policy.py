@@ -38,12 +38,32 @@ STUBS = {
     # Subvolumes: $STUB/subvols lists paths; No_COW: $STUB/nocow lists paths.
     "btrfs": r'''
         echo "btrfs $*" >> "$STUB/calls"
+        if [ "$1" = property ]; then for p in "$@"; do [ "$p" = ro ] && grep -vxF "$last" "$STUB/readonly" > "$STUB/r.tmp"; last="$p"; done; mv "$STUB/r.tmp" "$STUB/readonly"; exit 0; fi
         [ "$1" = subvolume ] || exit 1
+        # As the real one: a subvolume inside stops the deletion, unless --recursive; one in a read-only one always.
+        deep=; [ "$3" = --recursive ] && { deep=1; set -- "$1" "$2" "$4"; }
+        if [ "$2" = delete ]; then
+          for sub in $(grep -F "$3/" "$STUB/subvols"); do
+            [ -n "$deep" ] || exit 1
+            for ro in $(cat "$STUB/readonly"); do case "$sub" in "$ro"/*) exit 1;; esac; done
+          done
+          for sub in $(grep -F "$3/" "$STUB/subvols"); do grep -vxF "$sub" "$STUB/subvols" > "$STUB/s.tmp"; mv "$STUB/s.tmp" "$STUB/subvols"; done
+        fi
         case "$2" in
           show) grep -qxF "$3" "$STUB/subvols" ;;
           create) mkdir "$3" && echo "$3" >> "$STUB/subvols" ;;
           delete) grep -qxF "$3" "$STUB/subvols" || exit 1; rm -rf "$3"; grep -vxF "$3" "$STUB/subvols" > "$STUB/s.tmp"; mv "$STUB/s.tmp" "$STUB/subvols"; grep -vxF "$3" "$STUB/nocow" > "$STUB/n.tmp"; mv "$STUB/n.tmp" "$STUB/nocow" ;;
         esac
+    ''',
+    # rm --one-file-system doesn't enter a subvolume; find knows one by its inode number.
+    "rm": r'''
+        case "$*" in *--one-file-system*) grep -qF "${@: -1}/" "$STUB/subvols" && exit 1;; esac
+        exec /bin/rm "$@"
+    ''',
+    "find": r'''
+        case "$*" in *"-inum 256"*) ;; *) exec /usr/bin/find "$@";; esac
+        top="$1"; while [ "$1" != -exec ]; do shift; done; shift
+        for sub in $(grep -F "$top/" "$STUB/subvols" | sort -r); do args=(); for a in "$@"; do case "$a" in "{}") args+=("$sub");; ";") ;; *) args+=("$a");; esac; done; "${args[@]}"; done
     ''',
     "chattr": r'''echo "chattr $*" >> "$STUB/calls"; if [ "$1" = +C ]; then shift; for p in "$@"; do echo "$p" >> "$STUB/nocow"; done; fi''',
     "lsattr": r'''
@@ -61,7 +81,7 @@ class WritePolicy(unittest.TestCase):
         for d in (self.root / "var/lib/appmage/provisioning", self.root / "etc", self.root / "run",
                   self.sys / "class/block", self.sys / "class/bdi", self.sys / "fs/btrfs", self.stub / "bin"):
             d.mkdir(parents=True)
-        for name in ("subvols", "nocow", "calls", "mounts"):
+        for name in ("subvols", "nocow", "calls", "mounts", "readonly"):
             (self.stub / name).write_text("")
         for name, body in STUBS.items():
             path = self.stub / "bin" / name
@@ -148,7 +168,7 @@ class WritePolicy(unittest.TestCase):
         # Neither mounted over nor recreated (the No_COW repair's chattr leaves content alone).
         not_chattr = "".join(l for l in self.calls().splitlines(True) if not l.startswith("chattr "))
         self.assertNotIn("/var/cache", not_chattr.replace("/var/cache.", ""))
-        self.assertIn("mount -t tmpfs -o mode=1777,nosuid,nodev,size=256M appmage-vartmp /var/tmp", self.calls())
+        self.assertIn("mount -o bind,nosuid,nodev", self.calls())
         self.assertIn("Storage=none", (self.root / "etc/systemd/coredump.conf.d/90-appmage-portable-no-coredump.conf").read_text())
 
     def test_an_installed_var_without_a_tmp_directory_gets_its_mount_point(self):
@@ -162,6 +182,73 @@ class WritePolicy(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.var / "tmp").is_dir())
         self.assertEqual((self.var / "tmp").stat().st_mode & 0o7777, 0o1777)
+
+    IN_MEMORY = "mount -t tmpfs -o mode=1777,nosuid,nodev,size=256M appmage-vartmp /var/tmp"
+
+    def test_temporary_files_have_the_room_of_an_internal_disk_and_end_with_the_restart(self):
+        # `podman commit` failed with 450 GB free: every layer goes through /var/tmp.
+        for name, bus, rotational in (("nvme", "pci0000:00/0000:00:1d.0/nvme0", "0"), ("hard disk", "pci0000:00/0000:00:17.0/ata1", "1")):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.persistent()
+                self.disk(bus, rotational)
+                self.subvolume(self.var / "cache", nocow=True)
+                (self.var / "tmp/buildah1").mkdir(parents=True)
+                (self.var / "tmp/buildah1/layer").write_text("left over")
+                for _start in range(2):
+                    result = self.run_policy()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(list((self.var / "tmp").iterdir()), [])
+                    self.assertEqual((self.var / "tmp").stat().st_mode & 0o7777, 0o1777)
+                    (self.var / "tmp/secret").write_text("of the last session")
+                self.assertNotIn(self.IN_MEMORY, self.calls())
+                self.assertEqual(self.calls().count(f"mount -o bind,nosuid,nodev {self.var}/tmp {self.var}/tmp"), 2)
+
+    def test_a_subvolume_somebody_made_in_the_temporary_files_does_not_keep_them(self):
+        for name, own, readonly in (("in the subvolume", True, False), ("in a read-only one", True, True), ("in a plain folder", False, False)):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.persistent()
+                self.disk("pci0000:00/0000:00:1d.0/nvme0")
+                self.subvolume(self.var / "cache", nocow=True)
+                tmp = self.var / "tmp"
+                if own:
+                    self.subvolume(tmp, nocow=False)
+                for path in (tmp / "image", tmp / "image/inner"):
+                    self.subvolume(path, nocow=False)
+                    (path / "file").write_text("x")
+                if readonly:
+                    (self.stub / "readonly").write_text(f"{tmp}/image\n")
+                result = self.run_policy()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(list(tmp.iterdir()), [])
+                self.assertNotIn(self.IN_MEMORY, self.calls())
+
+    def test_temporary_files_stay_off_a_stick(self):
+        for name, bus in (("usb", "pci0000:00/0000:00:14.0/usb1/1-1"), ("marker", "pci0000:00/0000:00:1d.0/nvme0")):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.persistent()
+                self.disk(bus)
+                self.subvolume(self.var / "cache", nocow=True)
+                if name == "marker":
+                    (self.var / "lib/appmage/provisioning/portable-usb-mode").write_text("")
+                self.assertEqual(self.run_policy().returncode, 0)
+                self.assertIn(self.IN_MEMORY, self.calls())
+                self.assertNotIn("bind", self.calls())
+
+    def test_a_mounted_tmp_is_never_emptied(self):
+        self.persistent()
+        self.disk("pci0000:00/0000:00:1d.0/nvme0")
+        self.subvolume(self.var / "cache", nocow=True)
+        self.mounts((str(self.root), "ext4", "/dev/sdb2"), (str(self.var), "btrfs", "/dev/sdb3"), (f"{self.var}/tmp", "btrfs", "/dev/sdb3"))
+        (self.var / "tmp").mkdir()
+        (self.var / "tmp/in-use").write_text("x")
+        self.assertEqual(self.run_policy().returncode, 0)
+        self.assertTrue((self.var / "tmp/in-use").exists())
 
     def test_fast_internal_disk_is_untouched(self):
         self.persistent()
@@ -241,6 +328,14 @@ class WritePolicy(unittest.TestCase):
         self.run_policy()
         self.assertEqual(self.state()["class"], "fast")
 
+    def test_a_virtual_disk_set_up_as_portable_is_not_slow(self):
+        # AppMageOS kept on a virtual disk the way it is kept on a stick: the marker is there, the stick isn't.
+        self.disk("pci0000:00/0000:00:03.0/virtio1", rotational="1")
+        self.persistent()
+        (self.var / "lib/appmage/provisioning/portable-usb-mode").write_text("")
+        self.assertEqual(self.run_policy().returncode, 0)
+        self.assertEqual(self.state()["class"], "fast")
+
     def test_portable_marker_counts_as_slow_and_override_sizes_the_cap(self):
         self.persistent()
         self.disk("pci0000:00/0000:00:1d.0/nvme0")
@@ -270,7 +365,7 @@ class WritePolicy(unittest.TestCase):
         fresh.write_text("kept")
         self.run_policy()
         self.assertEqual(fresh.read_text(), "kept")
-        self.assertEqual(self.calls().count("subvolume delete"), 1)
+        self.assertEqual(self.calls().count(f"subvolume delete {self.var}/cache"), 1)
 
     def nocow(self):
         return set((self.stub / "nocow").read_text().split())

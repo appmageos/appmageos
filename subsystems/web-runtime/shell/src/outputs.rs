@@ -30,6 +30,8 @@ const MAX_FADE_MS: u64 = 3000;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Output {
     pub name: String,
+    /// Make, model and serial number, as the compositor says them.
+    pub description: String,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -89,11 +91,46 @@ pub fn moves_to<'a>(is_overlay: bool, on: Option<&str>, monitor_alive: bool, giv
     (!monitor_alive || on != Some(home)).then_some(home)
 }
 
+/// Surfaces that belong to one monitor (a panel on a second monitor), by window id: they never move to the main one,
+/// and end when their monitor goes.
+#[derive(Default)]
+struct OwnMonitors(HashMap<String, String>);
+
+impl OwnMonitors {
+    /// The surfaces whose monitor is gone; they are no longer known afterwards.
+    fn take_unplugged(&mut self, connected: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut gone: Vec<String> = self.0.iter().filter(|(_, output)| !connected(output)).map(|(id, _)| id.clone()).collect();
+        gone.sort();
+        self.0.retain(|_, output| connected(output));
+        gone
+    }
+}
+
+thread_local! {
+    static OWN: RefCell<OwnMonitors> = RefCell::default();
+}
+
+pub fn set_own_monitor(id: &str, output: &str) {
+    OWN.with_borrow_mut(|own| own.0.insert(id.to_string(), output.to_string()));
+}
+
+pub fn forget_own_monitor(id: &str) {
+    OWN.with_borrow_mut(|own| own.0.remove(id));
+}
+
+pub fn has_own_monitor(id: &str) -> bool {
+    OWN.with_borrow(|own| own.0.contains_key(id))
+}
+
+pub fn take_unplugged(connected: impl Fn(&str) -> bool) -> Vec<String> {
+    OWN.with_borrow_mut(|own| own.take_unplugged(connected))
+}
+
 /// Told to the page, which draws the wallpaper for every monitor that is not `main`.
 pub fn outputs_script(outputs: &[Output], main: &str) -> String {
     let list: Vec<Value> = outputs
         .iter()
-        .map(|o| json!({ "name": o.name, "width": o.width, "height": o.height, "scale": o.scale, "main": o.name == main }))
+        .map(|o| json!({ "name": o.name, "description": o.description, "width": o.width, "height": o.height, "scale": o.scale, "main": o.name == main }))
         .collect();
     let list = crate::page_text::js(&list);
     format!("window.__appmageOutputs={list};window.dispatchEvent(new CustomEvent('appmage-outputs',{{detail:{list}}}));")
@@ -110,6 +147,7 @@ pub fn describe(monitor: &Monitor) -> Output {
     let area = monitor.geometry();
     Output {
         name: monitor.connector().map(|name| name.to_string()).unwrap_or_default(),
+        description: monitor.description().map(|text| text.to_string()).unwrap_or_default(),
         x: area.x(),
         y: area.y(),
         width: area.width(),
@@ -420,7 +458,7 @@ mod tests {
     use super::*;
 
     fn output(name: &str, x: i32) -> Output {
-        Output { name: name.to_string(), x, y: 0, width: 1920, height: 1080, scale: 1.0 }
+        Output { name: name.to_string(), description: String::new(), x, y: 0, width: 1920, height: 1080, scale: 1.0 }
     }
 
     fn main_name(outputs: &[Output], chosen: Option<&str>) -> Option<String> {
@@ -480,6 +518,18 @@ mod tests {
         assert_eq!(to(Some("HDMI-A-1"), false, &both, "eDP-1").as_deref(), Some("HDMI-A-1"), "plugged in again at once");
         assert_eq!(to(Some("HDMI-A-1"), false, &both[..1], "eDP-1").as_deref(), Some("eDP-1"), "unplugged: on the screen somewhere until the page closes it");
         assert_eq!(to(Some("eDP-1"), true, &both, "eDP-1").as_deref(), Some("HDMI-A-1"), "and back");
+    }
+
+    #[test]
+    fn a_surface_with_its_own_monitor_ends_with_it_and_only_then() {
+        let mut own = OwnMonitors::default();
+        for (id, output) in [("panel_top@DP-1", "DP-1"), ("panel_dock@DP-1", "DP-1"), ("panel_top@DP-2", "DP-2")] {
+            own.0.insert(id.to_string(), output.to_string());
+        }
+        assert!(own.take_unplugged(|_| true).is_empty(), "nothing was unplugged");
+        assert_eq!(own.take_unplugged(|name| name != "DP-1"), ["panel_dock@DP-1", "panel_top@DP-1"]);
+        assert!(own.take_unplugged(|name| name != "DP-1").is_empty(), "each ends once");
+        assert!(own.0.contains_key("panel_top@DP-2"));
     }
 
     #[test]

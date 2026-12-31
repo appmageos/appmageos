@@ -28,6 +28,13 @@ test("B-ADDR-1/3/4: schemes kept, other names https, words search", () => {
   assert.equal(resolveAddressInput("localhost tips", SEARCH), `${SEARCH}localhost%20tips`);
 });
 
+test("B-ADDR-5: a mail or phone address is kept, and words with a colon still search", () => {
+  for (const input of ["mailto:ada@example.org?subject=Hello there", "tel:+15550100", "SIP:ada@example.org"]) assert.equal(resolveAddressInput(` ${input} `, SEARCH), input);
+  for (const input of ["mailto: how to", "define:word", "tel aviv", "mailto"]) assert.equal(resolveAddressInput(input, SEARCH), `${SEARCH}${encodeURIComponent(input)}`, input);
+  assert.equal(resolveAddressInput("localhost:3000", SEARCH), "http://localhost:3000");
+  assert.equal(resolveAddressInput("example.com:8443", SEARCH), "https://example.com:8443");
+});
+
 test("B-ADDR-4: the address bar and the new-tab page share one resolver", () => {
   for (const rel of ["src/client/components/OsBrowserOmnibox.js", "src/client/components/OsBrowserNewTab.js"]) {
     const source = fs.readFileSync(path.join(appRoot, rel), "utf8");

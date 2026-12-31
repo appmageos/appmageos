@@ -33,6 +33,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
+source scripts/lib/vm-firmware.sh
+OVMF_CODE="$(vm_firmware code)"
 
 DEVICE=""
 NETWORK=true
@@ -66,15 +68,17 @@ fi
 
 echo "Booting physical device $DEVICE via a disposable protective overlay (device itself is never written to)."
 mkdir -p .runtime
-OVERLAY=".runtime/boot-pendrive-overlay.qcow2"
-OVMF_VARS=".runtime/OVMF_VARS_default.fd"
-rm -f "$OVERLAY"
+# This run's own files, gone when its VM ends: never another VM's disk or UEFI settings.
+RUN_DIR="$(mktemp -d "$PWD/.runtime/boot-pendrive-XXXXXX")"
+trap 'rm -rf -- "$RUN_DIR"' EXIT
+OVERLAY="$RUN_DIR/overlay.qcow2"
+OVMF_VARS="$RUN_DIR/OVMF_VARS.fd"
 BACKING_BYTES="$(sudo blockdev --getsize64 "$DEVICE")"
 sudo qemu-img create -q -f qcow2 -F raw -b "$DEVICE" -o "size=$BACKING_BYTES" "$OVERLAY"
 sudo chown "$(id -u):$(id -g)" "$OVERLAY"
-[[ -f "$OVMF_VARS" ]] || { cp /usr/share/OVMF/OVMF_VARS_4M.fd "$OVMF_VARS"; chmod 644 "$OVMF_VARS"; }
+cp "$(vm_firmware vars)" "$OVMF_VARS"; chmod 644 "$OVMF_VARS"
 
-pkill -f "qemu-system-x86_64.*$(basename "$OVERLAY")" 2>/dev/null || true
+pkill -f "qemu-system-x86_64.*boot-pendrive-[^/]*/overlay" 2>/dev/null || true
 sleep 1
 rm -f /tmp/qemu-ga.sock /tmp/qemu-monitor.sock /tmp/qemu-serial.sock
 
@@ -92,10 +96,10 @@ SERIAL_ARGS=(-serial file:qemu_boot_log.txt)
 
 echo "Network: $NETWORK | EDID: ${XRES}x${YRES} | Serial: $([[ "$SERIAL_CONSOLE" == true ]] && echo "interactive socket" || echo "log file")"
 
-sudo env XDG_RUNTIME_DIR="/run/user/$(id -u)" qemu-system-x86_64 -m 8G -smp 6 -machine q35 \
+{ sudo env XDG_RUNTIME_DIR="/run/user/$(id -u)" qemu-system-x86_64 -m 8G -smp 6 -machine q35 \
     -accel kvm -cpu host \
     -boot menu=off,strict=on \
-    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,file="$OVMF_VARS" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
     -device virtio-tablet-pci -device qemu-xhci \
@@ -106,7 +110,8 @@ sudo env XDG_RUNTIME_DIR="/run/user/$(id -u)" qemu-system-x86_64 -m 8G -smp 6 -m
     -drive file="$OVERLAY",format=qcow2,if=none,id=hd0${APPMAGE_VM_DRIVE_CACHE:+,cache=$APPMAGE_VM_DRIVE_CACHE}${APPMAGE_VM_DRIVE_AIO:+,aio=$APPMAGE_VM_DRIVE_AIO} \
     -device virtio-blk-pci,drive=hd0,bootindex=1 \
     -device virtio-vga-gl,edid=on,xres="$XRES",yres="$YRES" -display spice-app,gl=on,show-cursor=off -spice agent-mouse=off \
-    "${SERIAL_ARGS[@]}" &
+    "${SERIAL_ARGS[@]}" || true; rm -rf -- "$RUN_DIR"; } &
+trap - EXIT
 disown
 sleep 2
 sudo chown "$(id -u):$(id -g)" /tmp/qemu-ga.sock /tmp/qemu-monitor.sock 2>/dev/null || true

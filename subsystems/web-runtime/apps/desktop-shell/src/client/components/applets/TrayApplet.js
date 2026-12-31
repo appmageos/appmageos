@@ -1,5 +1,6 @@
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { shellSurfaceId } from "../../ShellSurface.js";
+import { openOrTell } from "../../OpenFailure.js";
 
 export class TrayApplet extends DesktopComponentBase {
   constructor(config = {}) {
@@ -46,7 +47,7 @@ export class TrayApplet extends DesktopComponentBase {
     img.addEventListener("error", () => { img.src = "/assets/icons?name=application-x-executable"; }, { once: true });
     btn.appendChild(img);
     btn.addEventListener("click", () => {
-      this.panel.rpc("DesktopAppRegistryRpc.launchApp", { id: item.appId }).catch((error) => this.log.warn("Could not open the app from its tray icon", { appId: item.appId, error: error?.message }));
+      openOrTell(this.panel, item.title || item.appId, () => this.panel.rpc("DesktopAppRegistryRpc.launchApp", { id: item.appId }));
     });
     btn.addEventListener("contextmenu", (e) => {
       e.preventDefault();

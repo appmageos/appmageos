@@ -1,0 +1,48 @@
+{
+  "appId": "org.appmage.Contacts",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "jobs": {
+    "read-state": {"say": "how many contacts do I have?", "also": "contacts |app\\.state\\.read|ContactsRpc\\.(list|search|get)|find"},
+    "list-contacts": {"say": "list my contacts whose name starts with AppMageTest", "also": "contacts |app\\.state\\.read|ContactsRpc\\.(list|search|get)|find"},
+    "find-contact": {"say": "look for AppMageTest Ria in the Contacts window", "setup": [{"open": "org.appmage.Contacts"}], "also": "find|contacts search"},
+    "filter": "show only my favourites in the Contacts window",
+    "select-contact": {"say": "show me AppMageTest Ria in Contacts", "also": "contacts open|contacts show"},
+    "select-several": "in the Contacts window, tick AppMageTest Ria and AppMageTest Sam",
+    "read-contact": {"say": "what do I have saved about AppMageTest Ria?", "also": "contacts (get|show|search)|find|ContactsRpc\\."},
+    "open-editor": "open the form for a new contact",
+    "create-contact": {"say": "add AppMageTest Lee to my contacts, only on this computer, number +1 202 555 0114", "also": "ContactsRpc\\.createContact|contacts create"},
+    "update-contact": {"say": "AppMageTest Ria now works at Blue Bakery, note that in the contact", "also": "contacts (update|edit|set)|ContactsRpc\\.updateContact"},
+    "delete-contact": {"say": "delete the contact AppMageTest Sam", "also": "contacts (delete|remove)|ContactsRpc\\.delete"},
+    "favorite-contact": {"say": "make AppMageTest Ria a favourite", "also": "contacts (star|favou?rite)|ContactsRpc\\.setFavorite"},
+    "merge-contacts": {"say": "I have AppMageTest Ria twice, make one contact of them", "setup": [{"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550119", "label": "work"}]}}], "also": "contacts (merge|join)|ContactsRpc\\.merge"},
+    "split": {"say": "the two AppMageTest Ria entries were joined by mistake, take one out again", "setup": [{"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550111", "label": "work"}]}}], "also": "contacts split|ContactsRpc\\.split"},
+    "find-duplicates": {"say": "do I have people twice in my contacts?", "setup": [{"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550119", "label": "work"}]}}], "also": "contacts duplicates|ContactsRpc\\..*uplicate"},
+    "open-duplicates": {"say": "show me the possible duplicates in Contacts", "setup": [{"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550119", "label": "work"}]}}]},
+    "dismiss-duplicates": {"say": "the two AppMageTest Ria contacts are different people, don't suggest them again", "setup": [{"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550119", "label": "work"}]}}], "also": "contacts .*different|ContactsRpc\\..*uplicate"},
+    "create-list": {"say": "make a contact list called AppMageTest list", "also": "contacts lists? (create|add|new)|ContactsRpc\\.createList"},
+    "delete-list": {"say": "delete the contact list AppMageTest list, but keep the people", "setup": [{"rpc": "ContactsRpc.createList", "params": {"name": "AppMageTest list"}}], "also": "contacts lists? (delete|remove)|ContactsRpc\\.deleteCustomList"},
+    "list-membership": {"say": "put AppMageTest Sam on the AppMageTest list", "setup": [{"rpc": "ContactsRpc.createList", "params": {"name": "AppMageTest list"}}], "also": "contacts lists? |ContactsRpc\\..*List"},
+    "open-file": {"say": "what is in the contacts file Documents/AppMageTestPeople/people.vcf? don't add anybody yet", "setup": [{"tree": "$HOME/Documents/AppMageTestPeople", "files": {"people.vcf": "BEGIN:VCARD\nVERSION:3.0\nFN:AppMageTest Kim\nTEL:+12025550113\nEND:VCARD\n"}}], "cleanup": [{"remove": "$HOME/Documents/AppMageTestPeople"}], "also": "contacts read-file|files read|ContactsRpc\\.readVcardFile"},
+    "import-contacts": {"say": "add the people from Documents/AppMageTestPeople/people.vcf to my contacts on this computer", "setup": [{"tree": "$HOME/Documents/AppMageTestPeople", "files": {"people.vcf": "BEGIN:VCARD\nVERSION:3.0\nFN:AppMageTest Kim\nTEL:+12025550113\nEND:VCARD\n"}}], "cleanup": [{"remove": "$HOME/Documents/AppMageTestPeople"}], "also": "contacts import|ContactsRpc\\.importVcardFile"},
+    "export-file": {"say": "save my AppMageTest contacts to Documents/AppMageTestPeople/out.vcf", "setup": [{"tree": "$HOME/Documents/AppMageTestPeople", "files": {"people.vcf": "BEGIN:VCARD\nVERSION:3.0\nFN:AppMageTest Kim\nTEL:+12025550113\nEND:VCARD\n"}}], "cleanup": [{"remove": "$HOME/Documents/AppMageTestPeople"}], "also": "contacts export|ContactsRpc\\.exportVcardFile"},
+    "sync-contacts": {"say": "sync my contacts now", "also": "contacts sync|ContactsRpc\\.sync"},
+    "decide-contact-change": {"say": "Nora Falk was deleted in my online account while I changed her number here, keep my version", "setup": [{"standIn": "changed"}], "also": "contacts |ContactsRpc\\.(decide|answer)"},
+    "decide-account": {"say": "the account lost many contacts, keep them all on this computer", "setup": [{"standIn": "gone"}], "also": "contacts |ContactsRpc\\.(decide|answer)"},
+    "reach": {"say": "I want to call AppMageTest Ria, open the call for me but don't dial", "also": "contacts reach|phone\\.number"},
+    "open-website": {"say": "open AppMageTest Ria's website", "also": "browser\\.|contacts "},
+    "copy": {"say": "copy AppMageTest Ria's phone number", "also": "clipboard|ClipboardRpc"}
+  },
+  "with": [
+    {"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Ria", "phones": [{"value": "+12025550111", "label": "mobile"}], "emails": [{"value": "ria@example.org", "label": "personal"}], "websites": [{"value": "https://example.org"}]}},
+    {"rpc": "ContactsRpc.createContact", "params": {"sourceId": "source_local", "displayName": "AppMageTest Sam", "phones": [{"value": "+12025550112", "label": "mobile"}]}}
+  ],
+  "after": [
+    {"each": {"rpc": "ContactsRpc.listContacts", "params": {"search": "AppMageTest"}, "path": "contacts", "find": {}}, "rpc": "ContactsRpc.deleteContact", "params": {"contactId": "$id"}},
+    {"each": {"rpc": "ContactsRpc.listLists", "params": {}, "find": {"name": "AppMageTest list"}}, "rpc": "ContactsRpc.deleteList", "params": {"listId": "$id"}}
+  ]
+}

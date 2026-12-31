@@ -14,9 +14,9 @@ fi
 echo "Creating and starting new container..."
 docker run -d \
     --name ${CONTAINER_NAME} \
-    -p 3000:3000 \
+    -p 127.0.0.1:3000:3000 \
     -v "$(pwd):/space" \
-    zefhemel/silverbullet
+    docker.io/zefhemel/silverbullet@sha256:c6604f0daef79a842bbee366abb843f88723c4b0504549078da56778a9d854b4
 
 echo "Opening docs in browser..."
 if command -v xdg-open >/dev/null; then

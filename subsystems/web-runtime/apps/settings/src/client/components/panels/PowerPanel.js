@@ -6,6 +6,7 @@
 // a battery, a backlight) are not shown.
 // Design: project/docs/architecture/design/subsystems/power/power-management.md
 import { escapeHtml as esc } from "@appmage/app-sdk";
+import { notSavedText } from "../OperationError.js";
 const GROUP = "power";
 
 export const SCREEN_OFF_CHOICES = [0, 1, 2, 3, 5, 10, 15, 30, 60];
@@ -59,8 +60,8 @@ export default class PowerPanel {
   }
 
   async load(shell) {
-    const state = await shell.rpc("PowerRpc.getState", {}).catch((error) => { this.log.warn("Power state not read", { error: error?.message }); return null; });
-    this.state = state && typeof state === "object" ? state : { settings: {}, machine: {}, allowSuspend: { allowed: true }, powerMode: { available: false, profiles: [] } };
+    // Not caught: without the state the page can't know which rows this computer has, nor what is set.
+    this.state = await shell.rpc("PowerRpc.getState", {});
     this.settings = this.state.settings || {};
   }
 
@@ -71,13 +72,16 @@ export default class PowerPanel {
     return this.t("{n} minutes", { n });
   }
 
-  toggle(key, icon, label, help, { disabled = false } = {}) {
+  /** A setting that protects and does not work: said in red where its switch is. */
+  notProtected(text) { return `<p class="row-desc power-note text-danger" role="alert" data-i18n="${esc(text)}">${esc(this.t(text))}</p>`; }
+
+  toggle(key, icon, label, help, { disabled = false, on = this.settings[key] === true } = {}) {
     const t = (k, p) => this.t(k, p);
     return `<label class="settings-row power-row" data-setting-key="${esc(key)}">
-      <span class="power-row-text"><i class="bi ${icon}" aria-hidden="true"></i>
+      <span class="power-row-text"><i class="bi ${esc(icon)}" aria-hidden="true"></i>
         <span><span class="row-label" data-i18n="${esc(label)}">${esc(t(label))}</span>
         ${help ? `<span class="row-desc" data-i18n="${esc(help)}">${esc(t(help))}</span>` : ""}</span></span>
-      <input type="checkbox" class="power-toggle" data-key="${esc(key)}" ${this.settings[key] === true ? "checked" : ""} ${disabled ? "disabled" : ""}>
+      <input type="checkbox" class="power-toggle" data-key="${esc(key)}" ${on ? "checked" : ""} ${disabled ? "disabled" : ""}>
     </label>`;
   }
 
@@ -124,6 +128,9 @@ export default class PowerPanel {
       ? t(battery.charging ? "{percent}% — charging" : battery.onBattery ? "{percent}% — on battery" : "{percent}% — plugged in", { percent: Math.round(Number(battery.percentage) || 0) })
       : "";
     const screenOff = Number(s.screenOffMinutes) || 0;
+    const lock = this.state.lock || {};
+    // What the lid does now: logind's own action while it did not hand the lid over.
+    const lidNow = { battery: this.state.lid?.now?.battery ?? s.lidOnBattery, ac: this.state.lid?.now?.ac ?? s.lidOnAc };
     container.innerHTML = `
       <div class="settings-group glass power-panel">
         <h3 class="group-title" data-i18n="Power mode">${esc(t("Power mode"))}</h3>
@@ -138,15 +145,20 @@ export default class PowerPanel {
         <h3 class="group-title" data-i18n="Screen">${esc(t("Screen"))}</h3>
         ${this.select("screenOffMinutes", "Turn the screen off after", minutes(SCREEN_OFF_CHOICES), screenOff, { help: "When nothing is used for this long. A full-screen video keeps it on." })}
         ${rows.dim ? this.toggle("dimWhenIdle", "bi-brightness-low", "Dim the screen before it turns off", "", { disabled: !screenOff }) : ""}
-        ${this.toggle("lockAfterScreenOff", "bi-lock", "Lock when the screen turns off", "Also locks before the computer suspends.")}
+        ${this.toggle("lockAfterScreenOff", "bi-lock", "Lock when the screen turns off", "Also locks before the computer suspends.", { on: lock.inForce ?? s.lockAfterScreenOff === true })}
+        ${lock.inForce === false ? this.notProtected("Not protected: the screen does not lock by itself right now. Lock it yourself before you leave.")
+          : lock.chosen && this.state.presentation ? this.notProtected("Presentation mode is on: until it ends, the screen stays on and does not lock by itself.")
+          : lock.chosen && lock.inForce === null ? this.notProtected("It could not be checked whether the screen locks by itself.") : ""}
 
         ${rows.suspendTimers ? `<h3 class="group-title" data-i18n="Automatic suspend">${esc(t("Automatic suspend"))}</h3>
         ${rows.suspendOnBattery ? this.select("suspendOnBatteryMinutes", "On battery, suspend after", minutes(SUSPEND_CHOICES), Number(s.suspendOnBatteryMinutes) || 0) : ""}
         ${this.select("suspendOnAcMinutes", rows.battery ? "Plugged in, suspend after" : "Suspend after", minutes(SUSPEND_CHOICES), Number(s.suspendOnAcMinutes) || 0)}` : ""}
 
         ${rows.lid ? `<h3 class="group-title" data-i18n="When the lid is closed">${esc(t("When the lid is closed"))}</h3>
-        ${rows.battery ? this.select("lidOnBattery", "On battery", LID.filter(([v]) => rows.lidSuspend || v !== "suspend").map(([v, l]) => [v, t(l)]), s.lidOnBattery === "suspend" && !rows.lidSuspend ? "lock" : s.lidOnBattery) : ""}
-        ${this.select("lidOnAc", rows.battery ? "Plugged in" : "When the lid is closed", LID.filter(([v]) => rows.lidSuspend || v !== "suspend").map(([v, l]) => [v, t(l)]), s.lidOnAc === "suspend" && !rows.lidSuspend ? "lock" : s.lidOnAc)}` : ""}
+        ${rows.battery ? this.select("lidOnBattery", "On battery", LID.filter(([v]) => rows.lidSuspend || v !== "suspend").map(([v, l]) => [v, t(l)]), lidNow.battery === "suspend" && !rows.lidSuspend ? "lock" : lidNow.battery) : ""}
+        ${this.select("lidOnAc", rows.battery ? "Plugged in" : "When the lid is closed", LID.filter(([v]) => rows.lidSuspend || v !== "suspend").map(([v, l]) => [v, t(l)]), lidNow.ac === "suspend" && !rows.lidSuspend ? "lock" : lidNow.ac)}` : ""}
+
+        ${rows.lid && this.state.lid?.locks === false ? this.notProtected("Not protected: closing the lid does not lock this computer.") : ""}
 
         <h3 class="group-title" data-i18n="Power button">${esc(t("Power button"))}</h3>
         ${this.select("powerButton", "When the power button is pressed", BUTTON.filter(([v]) => rows.buttonSuspend || v !== "suspend").map(([v, l]) => [v, t(l)]), s.powerButton === "suspend" && !rows.buttonSuspend ? "ask" : s.powerButton)}
@@ -172,7 +184,7 @@ export default class PowerPanel {
         .power-panel .power-toggle { inline-size:20px; block-size:20px; flex:none; cursor:pointer; }
         .power-panel .group-title { margin-block-start:16px; }
         .power-panel .power-modes { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; padding:4px 16px 8px; }
-        .power-panel .power-mode { display:flex; flex-direction:column; gap:4px; padding:12px; border-radius:var(--os-radius-sm, 8px); border:1px solid var(--os-border-color, var(--bs-border-color)); cursor:pointer; transition:background-color .15s ease, border-color .15s ease, transform .1s ease; }
+        .power-panel .power-mode { display:flex; flex-direction:column; gap:4px; padding:12px; border-radius:var(--os-radius-sm, 8px); border:1px solid var(--os-border-color, var(--bs-border-color)); cursor:pointer; transition:background-color var(--os-motion-duration-fast, .15s) ease, border-color var(--os-motion-duration-fast, .15s) ease, transform var(--os-motion-duration-fast, .1s) ease; }
         .power-panel .power-mode:hover { background:var(--os-surface-2, rgba(255,255,255,0.05)); }
         .power-panel .power-mode:active { transform:scale(0.98); }
         .power-panel .power-mode.active { border-color:var(--os-accent, var(--bs-primary)); background:color-mix(in srgb, var(--os-accent, #3b82f6) 12%, transparent); }
@@ -192,7 +204,7 @@ export default class PowerPanel {
   /** One setting, checked and read back by the server (as os-cfg and the Assistant change it). */
   async saveSetting(key, value) {
     const result = await this.shell.rpc("OSConfigurationRpc.setSetting", { group: GROUP, key, value });
-    if (result?.ok === false) throw new Error(result.error || this.t("Could not save that change."));
+    if (result?.ok === false) throw new Error(result.error || "Refused");
     this.settings = { ...this.settings, [key]: value };
     return result;
   }
@@ -202,30 +214,62 @@ export default class PowerPanel {
     this.container = container;
     const t = (k, p) => this.t(k, p);
     container.querySelectorAll(".power-toggle").forEach((box) => box.addEventListener("change", async () => {
-      try { await this.saveSetting(box.dataset.key, Boolean(box.checked)); this.status(t("Saved")); }
-      catch (error) { this.log.warn("Power setting not saved", { key: box.dataset.key, error: error?.message }); box.checked = !box.checked; this.status(error?.message || t("Could not save that change.")); }
+      const key = box.dataset.key;
+      try { await this.saveSetting(key, Boolean(box.checked)); await this.showNow(key, true); this.status(t("Saved")); }
+      catch (error) { this.log.warn("Power setting not saved", { key, error: error?.message }); box.checked = !box.checked; await this.showNow(key, false); this.status(notSavedText(error, t)); }
     }));
     container.querySelectorAll(".power-select").forEach((select) => select.addEventListener("change", async () => {
       const key = select.dataset.key;
       const value = /Minutes$/u.test(key) ? Number(select.value) : select.value;
-      try { await this.saveSetting(key, value); this.status(t("Saved")); }
-      catch (error) { this.log.warn("Power setting not saved", { key, error: error?.message }); this.status(error?.message || t("Could not save that change.")); }
+      const before = this.settings[key];
+      try {
+        await this.saveSetting(key, value);
+        await this.showNow(key, true);
+        // The screen is dimmed only before it turns off.
+        const dim = key === "screenOffMinutes" ? container.querySelector('.power-toggle[data-key="dimWhenIdle"]') : null;
+        if (dim) dim.disabled = !value;
+        this.status(t("Saved"));
+      } catch (error) {
+        this.log.warn("Power setting not saved", { key, error: error?.message });
+        select.value = String(before ?? 0);
+        await this.showNow(key, false);
+        this.status(notSavedText(error, t));
+      }
     }));
-    container.querySelectorAll("input[name='power-mode']").forEach((radio) => radio.addEventListener("change", async () => {
-      if (!radio.checked) return;
-      const result = await shell.rpc("PowerRpc.setPowerMode", { mode: radio.value }).catch((error) => ({ ok: false, error: error?.message }));
-      container.querySelectorAll(".power-mode").forEach((card) => card.classList.toggle("active", card.querySelector("input")?.checked === true));
-      this.status(result?.ok ? t("Saved") : (result?.error || t("Could not change the power mode.")));
-    }));
+    container.querySelectorAll("input[name='power-mode']").forEach((radio) => radio.addEventListener("change", () => (radio.checked ? this.changeMode(radio.value, container) : null)));
     container.querySelector(".power-reset-suspend")?.addEventListener("click", async (event) => {
       event.preventDefault();
       try {
-        const current = await shell.rpc("OSConfigurationRpc.getSettings", { name: GROUP }).catch(() => ({}));
+        const current = await shell.rpc("OSConfigurationRpc.getSettings", { name: GROUP });
         const { allowSuspend: _chosen, ...rest } = current || {};
         await shell.rpc("OSConfigurationRpc.saveSettings", { name: GROUP, settings: rest });
+        await this.render(shell, container);
+        await this.bindEvents(shell, container);
         this.status(t("Saved"));
       } catch (error) { this.log.warn("Allow suspend not reset", { error: error?.message }); this.status(t("Could not save that change.")); }
     });
+  }
+
+  /** The mode that is chosen on the page is always the one the computer has. */
+  async changeMode(mode, container) {
+    const answer = await this.shell.rpc("PowerRpc.setPowerMode", { mode }).catch((error) => ({ ok: false, error: error?.message }));
+    const active = answer?.ok ? mode : answer?.observed?.powerMode || this.state.powerMode?.active;
+    this.state.powerMode = { ...this.state.powerMode, active };
+    container.querySelectorAll(".power-mode").forEach((card) => {
+      const input = card.querySelector("input");
+      input.checked = input.value === active;
+      card.classList.toggle("active", input.checked);
+    });
+    if (!answer?.ok) this.log.warn("Power mode not changed", { code: answer?.code, error: answer?.error });
+    this.status(answer?.ok ? this.t("Saved") : answer?.code === "NOT_AT_THIS_COMPUTER"
+      ? this.t("Only someone using this computer's own screen can change the power mode.") : this.t("Could not change the power mode."));
+  }
+
+  /** After a change of the lock or the lid, or one that failed: the switches and "Not protected" as they are now. */
+  async showNow(key, saved) {
+    if (!this.container || (saved && !/^(lock|lid|screenOff)/u.test(key))) return;
+    await this.render(this.shell, this.container);
+    await this.bindEvents(this.shell, this.container);
   }
 
   /** Each change is saved as it is made (immediate); nothing waits for Apply. */

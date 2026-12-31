@@ -1,9 +1,17 @@
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { SYSTEM_TRUST, permissionGate, trustOf } from "../permissions/PermissionGate.js";
 import { actorFrom, currentActor } from "../helpers/agent-actor.js";
+import { notificationsFor } from "../ai/permissions/PrivateNotifications.js";
 
 export default class NotificationRpc extends BaseRpc {
   static agentScope = "global";
+
+  /** The notifications this caller may be shown; the Assistant's conversation may get fewer (PrivateNotifications.js). */
+  async _for(service, context) {
+    const agent = await this.appServer.getService("AIAgentService").catch(() => null);
+    return notificationsFor(service.listNotifications(), { context, trailOf: (threadId) => agent?.trailOf?.(threadId) ?? null });
+  }
+
   @rpcMethod({ destinations: { notif: "fetch" }, permission: "notifications", agent: false,
     risk: "local-write",
     description: "Show a notification. An installed app gives a title and a text; the rest is for the system's own pages.",
@@ -21,14 +29,15 @@ export default class NotificationRpc extends BaseRpc {
     return service.addNotification(notif);
   }
 
-  @rpcMethod({ permission: "system-only", everyday: true, risk: "read",
+  @rpcMethod({ private: "notifications", permission: "system-only", everyday: true, risk: "read",
     description: "The notifications in the notification centre, newest first: each one's app, title, text, time and id. Answers what a notification said.",
-    intents: ["what did the notification say", "read my notifications", "any new notifications", "what did the bank notification say", "did I get a notification", "what alerts do I have"],
+    intents: ["what did the notification say", "read my notifications", "show my notifications", "any new notifications", "what did the bank notification say", "did I get a notification", "what alerts do I have"],
     schema: z.object({}).optional()
   })
-  async list() {
+  async list(_params, context) {
     const service = await this.appServer.getService("OSNotificationService");
-    return service.listNotifications();
+    const { shown, left } = await this._for(service, context);
+    return left ? { notifications: shown, ...left } : shown;
   }
 
   @rpcMethod({ permission: "system-only", check: "NotificationRpc.list", everyday: true,
@@ -85,7 +94,7 @@ export default class NotificationRpc extends BaseRpc {
     return service.clearAll(expectedIds);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     everyday: true,
     risk: "read",
     description: "The focus mode on now (Do Not Disturb, Work, Gaming or the person's own), why it is on (manual, schedule or auto) and until when; every mode with the apps and people it lets through, its schedule and automatic rules; and each app's notification priority (urgent, normal, quiet).",
@@ -97,7 +106,7 @@ export default class NotificationRpc extends BaseRpc {
     return service.getFocus();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     check: "NotificationRpc.getFocus",
     risk: "local-write",
     description: "Turn a focus mode on by id (dnd when none is named; work, gaming or a custom id from getFocus) or turn focus off with mode \"off\". minutes, or until (a time of day like \"15:00\" or \"3 pm\"), makes it last that long (off with minutes also pauses a schedule). only: people who still get through this time (contact names, a contact list such as Family, emails or numbers); nothing else does. Held notifications still go to the notification centre.",
@@ -113,7 +122,7 @@ export default class NotificationRpc extends BaseRpc {
     return service.setFocusMode({ mode, minutes, until, only });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     check: "NotificationRpc.getFocus",
     risk: "local-write",
     description: "Create or edit a focus mode: id, name, allowApps (app ids), allowPeople (contact names, emails or numbers), allowUrgent, an optional schedule {days 0-6 Sunday first, start HH:MM, end HH:MM} and auto {fullscreen, screenShare}. Pass the whole mode as getFocus lists it.",
@@ -131,7 +140,7 @@ export default class NotificationRpc extends BaseRpc {
     return service.saveFocusMode(definition);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     check: "NotificationRpc.getFocus",
     risk: "local-write",
     description: "Delete a custom focus mode, or reset a built-in one (dnd, work, gaming) to how it shipped.",
@@ -143,7 +152,7 @@ export default class NotificationRpc extends BaseRpc {
     return service.deleteFocusMode(id);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     check: "NotificationRpc.getFocus",
     risk: "local-write",
     description: "Set one app's notification priority by app id: urgent (gets through focus modes that allow urgent ones), normal, or quiet (never pops up or sounds, waits in the notification centre).",
@@ -155,30 +164,34 @@ export default class NotificationRpc extends BaseRpc {
     return service.setAppPriority(appId, priority);
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ private: "notifications", permission: "system-only",
     risk: "read",
     description: "One line about the notifications from one app (by appId or appName), written by the background-work model. Cached until that app's notifications change. Sensitive notifications and apps left out of summaries are never sent; with summaries off (setting notifications.aiSummaries) or no model, returns counts instead (ai false, reason says why).",
     intents: ["what did I miss in chat", "sum up these messages", "summarize my mail notifications"],
     schema: z.object({ appId: z.string().max(200).optional(), appName: z.string().max(200).optional() })
   })
-  async summarizeApp({ appId, appName } = {}) {
+  async summarizeApp({ appId, appName } = {}, context) {
     const service = await this.appServer.getService("OSNotificationService");
+    const { shown, left } = await this._for(service, context);
+    const ofApp = (items) => items.filter((item) => (appId && item.appId === appId) || (appName && item.appName === appName)).length;
+    if (left && ofApp(shown) < ofApp(service.listNotifications())) return { summary: "", ai: false, reason: "left-out", count: ofApp(service.listNotifications()), ...left };
     return service.summarizeApp({ appId, appName });
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ private: "notifications", permission: "system-only",
     everyday: true,
     risk: "read",
     description: "What did I miss: one line over every notification in the notification centre (the same line the centre shows), plus counts per app. Written by the background-work model and cached until the notifications change; sensitive notifications and left-out apps are never sent. With summaries off or no model it returns the counts (ai false, reason says why) and the newest few notifications themselves (latest: app, title, text): answer from those.",
     intents: ["what did I miss", "summarize my notifications", "anything important in my notifications", "catch me up on notifications"],
     schema: z.object({}).optional()
   })
-  async summarizeAll() {
+  async summarizeAll(_params, context) {
     const service = await this.appServer.getService("OSNotificationService");
-    return service.summarizeAll();
+    const { shown, left } = await this._for(service, context);
+    return left ? { ...await service.summarizeAll({ items: shown, name: "asked" }), ...left } : service.summarizeAll();
   }
 
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     check: "NotificationRpc.summarizeAll",
     risk: "local-write",
     description: "Leave one app's notifications out of notification summaries (they are then never sent to a model), or put the app back (excluded false).",

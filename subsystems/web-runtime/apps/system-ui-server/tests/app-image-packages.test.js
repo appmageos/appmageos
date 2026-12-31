@@ -306,7 +306,7 @@ test("an update that adds permissions asks first", { skip }, async () => {
   const refused = await installPackageFile({ home, file: v2.file, trust: "local" }).catch((error) => error);
   assert.equal(refused.code, "PERMISSIONS_ADDED");
   assert.deepEqual(refused.added, ["notifications"]);
-  assert.equal((await installPackageFile({ home, file: v2.file, trust: "local", policy: { acceptPermissions: true } })).app.packageVersion, "1.0.1");
+  assert.equal((await installPackageFile({ home, file: v2.file, trust: "local", policy: { acceptPermissions: ["notifications"] } })).app.packageVersion, "1.0.1");
 });
 
 test("kill switch: a disabled or known-bad app won't start, is unmounted, keeps its data", { skip }, async () => {
@@ -386,7 +386,7 @@ test("the permission gate follows install, update, rollback and uninstall", { sk
   assert.deepEqual(await state(), { notifications: true, camera: false });
   await gate.grant(ID, "camera");
   const v2 = await pack(path.join(dir, "src"), path.join(dir, "2"), signer, { version: "1.0.1", permissions: ["notifications", "camera", "location", "media.read"] });
-  const updated = await installPackageFile({ home, file: v2.file, trust: "local", gate, policy: { acceptPermissions: true } });
+  const updated = await installPackageFile({ home, file: v2.file, trust: "local", gate, policy: { acceptPermissions: ["location", "media.read"] } });
   assert.deepEqual(updated.permissions.added.sort(), ["location", "media.read"]);
   assert.deepEqual(await state(), { notifications: true, camera: true, location: false, "media.read": false }, "the person's camera grant is kept; the added ones ask");
   await rollbackPackage({ home, id: ID, gate });
@@ -422,7 +422,7 @@ test("an app from an earlier release whose manifest has a permission of that tim
   await edit(path.join(root, "state.json"), (state) => ({ ...state, imageSha256: verified.body.image.sha256 }));
 
   const update = await pack(path.join(dir, "src"), path.join(dir, "2"), signer, { version: "1.0.1", permissions: ["notifications", "network:api.example.org"] });
-  await installPackageFile({ home, file: update.file, trust: "local", gate, policy: { acceptPermissions: true } });
+  await installPackageFile({ home, file: update.file, trust: "local", gate, policy: { acceptPermissions: ["network:api.example.org"] } });
   const back = await rollbackPackage({ home, id: ID, gate });
   assert.equal(back.current, 1);
   assert.deepEqual((await gate.list())[0].permissions.map((p) => p.key), ["notifications"], "it runs without the permission that names no site");

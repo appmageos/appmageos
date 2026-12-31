@@ -58,7 +58,7 @@ test("removing a WhatsApp account removes its own folder and nothing else", asyn
     for (const name of ["account-1", "account-2"]) fs.mkdirSync(path.join(base, name), { recursive: true });
     fs.mkdirSync(path.join(home, "data/appmage/kept"));
     for (const id of ["../kept", "..", ".", "", "account-1/../account-2"]) await assert.rejects(async () => manager.removeAccount(id), { code: "INVALID_ID" }, id);
-    assert.deepEqual([fs.readdirSync(base), fs.existsSync(path.join(home, "data/appmage/kept"))], [["account-1", "account-2"], true]);
+    assert.deepEqual([fs.readdirSync(base).sort(), fs.existsSync(path.join(home, "data/appmage/kept"))], [["account-1", "account-2"], true]);
     await manager.removeAccount("account-1");
     assert.deepEqual(fs.readdirSync(base), ["account-2"]);
   } finally { [process.env.HOME, process.env.XDG_DATA_HOME, os.homedir] = before; }

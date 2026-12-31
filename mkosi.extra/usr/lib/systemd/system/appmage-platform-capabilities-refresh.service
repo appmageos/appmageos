@@ -12,6 +12,8 @@ After=appmage-platform-capabilities.service local-fs.target
 
 [Service]
 Type=oneshot
+# umask: every account reads the list of what this computer can do
+UMask=0022
 ExecStart=/usr/lib/appmage/appmage-platform-capabilities
 # Root1 reads the file only when it refreshes its platform state: ask it now, so sessions get the new
 # state at once. "-": before Root1 runs (early boot) it reads the file when it starts anyway.

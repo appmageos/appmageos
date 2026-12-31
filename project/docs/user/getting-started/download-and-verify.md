@@ -2,8 +2,8 @@
 title: "Step 2: Download & Verify OS Images"
 description: Downloading the AppMageOS disk image, checking that it's genuine, and writing it to a USB drive.
 guide: user
-version: 0.2.0
-last_updated: 2026-12-17
+version: 0.4.0
+last_updated: 2026-12-29
 maturity: implemented
 ---
 
@@ -26,9 +26,9 @@ tool such as Balena Etcher, Rufus, `dd`, or GNOME Disks.
 ### Step 1: Download Image & Checksum Files
 
 Download the compressed image and the files that let you check it:
-- `AppMageOS-0.3.0-x86_64.img.xz` — the image (about 2 GB)
-- `AppMageOS-0.3.0-x86_64.img.xz.sha256` — its checksum
-- `AppMageOS-0.3.0-x86_64.img.xz.sig` — its signature
+- `AppMageOS-0.4.0-x86_64.img.xz` — the compressed image
+- `AppMageOS-0.4.0-x86_64.img.xz.sha256` — its checksum
+- `AppMageOS-0.4.0-x86_64.img.xz.sig` — its signature
 - `AppMageOS-download-signing-key.pem` — the AppMageOS key that made the signature
 
 ### Step 2: Verify Checksum Integrity
@@ -36,12 +36,12 @@ Download the compressed image and the files that let you check it:
 Run the following terminal command to verify that your download is complete and untampered — do this **before** decompressing:
 
 ```bash
-sha256sum -c AppMageOS-0.3.0-x86_64.img.xz.sha256
+sha256sum -c AppMageOS-0.4.0-x86_64.img.xz.sha256
 ```
 
 Expected output:
 ```
-AppMageOS-0.3.0-x86_64.img.xz: OK
+AppMageOS-0.4.0-x86_64.img.xz: OK
 ```
 
 ### Step 2b: Check the Signature (recommended)
@@ -53,7 +53,7 @@ systems already have:
 ```bash
 curl -sO https://os.appmage.online/artifacts/public/AppMageOS-download-signing-key.pem
 openssl dgst -sha384 -verify AppMageOS-download-signing-key.pem \
-  -signature AppMageOS-0.3.0-x86_64.img.xz.sig AppMageOS-0.3.0-x86_64.img.xz
+  -signature AppMageOS-0.4.0-x86_64.img.xz.sig AppMageOS-0.4.0-x86_64.img.xz
 ```
 
 Expected output:
@@ -76,10 +76,10 @@ files) instead.
 ### Step 3: Decompress
 
 ```bash
-xz -dk AppMageOS-0.3.0-x86_64.img.xz
+xz -dk AppMageOS-0.4.0-x86_64.img.xz
 ```
 
-This gives you `AppMageOS-0.3.0-x86_64.img` — the same decompressed file you
+This gives you `AppMageOS-0.4.0-x86_64.img` — the same decompressed file you
 either write to a USB drive below, or attach directly as a virtual disk when
 [running in a VM](./running-in-a-vm.md). `xz -dk` keeps the original
 `.img.xz` too if you need it later.
@@ -100,7 +100,7 @@ bootable drive — use whichever you already have or find easiest.
 1. Download [Balena Etcher](https://etcher.balena.io/) and install it.
 2. Insert a USB drive (16 GB or larger).
 3. Open Etcher, click **Flash from file**, and select
-   `AppMageOS-0.3.0-x86_64.img`.
+   `AppMageOS-0.4.0-x86_64.img`.
 4. Click **Select target** and choose your USB drive.
 5. Click **Flash!** and wait for it to finish and verify.
 
@@ -110,7 +110,7 @@ bootable drive — use whichever you already have or find easiest.
 2. Insert a USB drive (16 GB or larger).
 3. Under **Device**, select your USB drive.
 4. Under **Boot selection**, click **SELECT** and choose
-   `AppMageOS-0.3.0-x86_64.img`.
+   `AppMageOS-0.4.0-x86_64.img`.
 5. Leave the partition scheme on its default (Rufus detects this correctly
    from the image). Click **START**.
 6. If Rufus asks whether to write in ISO or DD Image mode, choose **DD Image
@@ -121,7 +121,7 @@ bootable drive — use whichever you already have or find easiest.
 1. Insert a USB drive.
 2. Open **Disks**, select the USB drive in the left sidebar.
 3. Click the menu button (⋮) → **Restore Disk Image…**.
-4. Select `AppMageOS-0.3.0-x86_64.img` and click **Start Restoring…**.
+4. Select `AppMageOS-0.4.0-x86_64.img` and click **Start Restoring…**.
 
 **`dd` (Linux, macOS — command line)**
 
@@ -129,7 +129,7 @@ Find your USB drive's device path first (`lsblk` on Linux, `diskutil list`
 on macOS) — get this wrong and `dd` will happily overwrite the wrong disk.
 
 ```bash
-sudo dd if=AppMageOS-0.3.0-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync
+sudo dd if=AppMageOS-0.4.0-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
 Replace `/dev/sdX` with your actual USB device (e.g. `/dev/sdb`, **not** a

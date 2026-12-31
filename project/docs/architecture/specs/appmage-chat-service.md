@@ -460,7 +460,8 @@ chats on a new computer, so history is carried by the person's own devices:
 - Lifetime: deleted when every recipient device has fetched it, or after 30
   days, whichever comes first. A delete for everyone also asks the service to
   delete the object. Received media is kept on the device in Chat's
-  content-addressed blob store (Chat spec §28) and antivirus rules (§30) apply.
+  content-addressed blob store (Chat spec §28). Malware scanning of received
+  media (§30) is planned, not in 0.4.
 - Voice notes are media with `kind: voice` and a waveform in the message.
 
 ### 5.8 Push and notifications
@@ -697,7 +698,7 @@ device keys, the social graph.
 | Replay | MLS generation counters; mailbox `seq` unique; operations idempotent (§6). | none known |
 | Stolen or lost computer | Remove it from any other device or the portal; removal commits rotate every group; state encrypted at rest with the keyring; TPM sealing in Phase 5. | Messages already on that disk if the keyring is unlocked. |
 | Compromised `chatd` or session | Sandbox, no access to other apps' data; post-compromise security heals after the next commit once the attacker is gone. | Live plaintext while compromised. |
-| Malicious peer | Safe rendering (Chat spec §150, usage.md "Safe rendering"); media through antivirus (§30); no remote fetches on render; requests folder. | Social engineering. |
+| Malicious peer | Safe rendering (Chat spec §150, usage.md "Safe rendering"); malware scan of media (§30) planned, not in 0.4; no remote fetches on render; requests folder. | Social engineering. |
 | Prompt injection through messages | Message text is untrusted data for the Assistant; sends need the send grant. | As for every transport. |
 | Push provider learns content | Hints only; sealed previews made by the sender for the recipient device. | Push timing. |
 | Account takeover (portal login) | A new device still needs admission by an existing device or the sync code; the identity key isn't on the portal in the clear. | The attacker can send as a **new** identity, which contacts see as a security code change. |

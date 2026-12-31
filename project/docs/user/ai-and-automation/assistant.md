@@ -3,7 +3,7 @@ title: The Assistant
 description: Talk or type to the Assistant, choose how much it may do on its own, and keep it safe.
 guide: user
 version: 0.3.0
-last_updated: 2026-12-21
+last_updated: 2026-12-28
 maturity: preview
 ---
 
@@ -22,7 +22,8 @@ longer jobs. It shows every step it takes.
 - Press **Super+Shift+A** to talk from anywhere. Press it again to stop.
 - Say a **wake word**: "Hey AppMage", "Hey Assistant", or "Hey Spark" when the
   on-screen avatar is on. Wake words are off until you turn them on in
-  **Settings › Assistant**. Listening for them stays on your computer.
+  **Settings › Assistant**. Listening for them stays on your computer. A
+  wake word in a video, a song or a call that your computer plays is ignored.
 
 When you talk, a small pill under the orb shows what it heard and its answer.
 You can talk over a reply to change course. Lists, links and longer answers

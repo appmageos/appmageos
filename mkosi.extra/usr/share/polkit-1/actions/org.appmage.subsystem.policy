@@ -126,6 +126,13 @@
     <message>An administrator of this computer must approve changing an isolated network.</message>
     <defaults><allow_any>no</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults>
   </action>
+  <!-- Record a container image that the release key signed as our own (Root1 OwnImageRecord). Only the machine agent
+       (36-appmage-own-image.rules) without a prompt; an administrator at the computer authenticates. -->
+  <action id="org.appmage.machines.own-image">
+    <description>Accept a signed AppMageOS container image</description>
+    <message>An administrator of this computer must approve a new AppMageOS container image.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+  </action>
   <action id="org.appmage.account.manage-machine">
     <description>Join this computer to an AppMage Account or change how it belongs to one</description>
     <message>An administrator of this computer must approve joining it to an account.</message>
@@ -177,11 +184,32 @@
     <message>An active local session is required to change the sign-in screen's display scale.</message>
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
   </action>
+  <!-- Performance, balanced or power saver. Only through the session agent (35-appmage-session-agent.rules), and
+       Root1 checks with logind that the account is using this computer's own screen. -->
+  <action id="org.appmage.power.mode">
+    <description>Choose the power mode</description>
+    <message>An active local session is required to change the power mode.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
+  </action>
+  <!-- Open and eject a USB stick, card or external disk. Only through the session agent
+       (35-appmage-session-agent.rules); Root1 checks that the account is using this computer's own screen and that
+       the system itself uses nothing on the disk. -->
+  <action id="org.appmage.media.removable">
+    <description>Open or eject a disk that was plugged in</description>
+    <message>An active local session is required to use a disk that was plugged in.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
+  </action>
   <!-- The login screen's settings and picture. Only through the session agent, and Root1 checks the
        administrator's open approval (light or dark alone: a person at this computer). -->
   <action id="org.appmage.login-screen.manage">
     <description>Change the login screen</description>
     <message>Administrator authentication is required to change the login screen.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
+  </action>
+  <!-- The brightness of an external monitor. Same rule as the action above. -->
+  <action id="org.appmage.display.brightness">
+    <description>Change the brightness of an external monitor</description>
+    <message>An active local session is required to change the brightness of a monitor.</message>
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>no</allow_active></defaults>
   </action>
   <action id="org.appmage.apps.mount">

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { OsCameraApp } from "../src/client/components/OsCameraApp.js";
 import { CameraModel, MAX_RECORDING_BYTES, RESOLUTIONS, TIMER_CHOICES, describeCameraError, isCameraInput } from "../src/client/CameraModel.js";
-import { CameraCloser } from "../src/client/CameraCloser.js";
+import { CameraCloser } from "../../system-ui-server/src/client/core/CameraCloser.js";
 import { cameraComponent } from "./helpers/camera-component-fixture.js";
 import { UiController } from "../../system-ui-server/src/client/core/UiController.js";
 import { agentSourceSync } from "../../../../../scripts/lib/agent-catalogue-sources.mjs";
@@ -34,10 +34,11 @@ function fakeTrack(id = "cam-1") {
 }
 
 /** Everything the domain needs from a browser, switchable per test. */
-function build({ devices = ["cam-1", "cam-2"], openFails = false, metadataError = null, gate = null, persist = true, photo = PHOTO, ready = true, digestMismatch = false, freeBytes = Infinity } = {}) {
+function build({ devices = ["cam-1", "cam-2"], openFails = false, metadataError = null, gate = null, persist = true, photo = PHOTO, ready = true, digestMismatch = false, freeBytes = Infinity, mics = [["mic-1", "Built-in microphone"]], mic = null, muted = false } = {}) {
   const files = new Map();
   const uploads = new Map();   // the chunked-upload service (FileManagerRpc.*Upload), in memory, with its ordering and no-replace rules
-  const state = { streams: [], status: [], captured: [], recordingUi: [], rpcCalls: [], writes: [], uploads: [], appends: [], aborted: [], uploadMap: uploads };
+  const state = { streams: [], status: [], captured: [], recordingUi: [], rpcCalls: [], writes: [], uploads: [], appends: [], aborted: [], uploadMap: uploads, sounds: [], kept: [] };
+  const devicesOf = () => [...devices.map(deviceId => ({ kind: "videoinput", deviceId, label: `Label ${deviceId}` })), ...mics.map(([deviceId, label]) => ({ kind: "audioinput", deviceId, label }))];
   const noSpace = () => Object.assign(new Error("There is not enough free disk space to save the file"), { code: "NO_SPACE" });
   const video = { srcObject: null, videoWidth: 1280, videoHeight: 720 };
   const host = {
@@ -49,9 +50,19 @@ function build({ devices = ["cam-1", "cam-2"], openFails = false, metadataError 
     deviceOptions: () => {},
     createCanvas: () => ({ width: 0, height: 0, getContext: () => ({ drawImage() {} }), toBlob: callback => callback(new Blob([photo], { type: "image/jpeg" })) }),
     MediaRecorder: MockMediaRecorder,
+    MediaStream: class { constructor(tracks) { this.tracks = tracks; } },
+    settleMs: 0,
     mediaDevices: () => ({
-      enumerateDevices: async () => [...devices.map(deviceId => ({ kind: "videoinput", deviceId, label: `Label ${deviceId}` })), { kind: "audioinput", deviceId: "mic-1", label: "mic" }],
+      enumerateDevices: async () => devicesOf(),
       getUserMedia: async constraints => {
+        if (constraints.audio) {
+          if (mic) await mic(constraints);
+          const track = { ...fakeTrack(constraints.audio.deviceId?.exact || "default-mic"), kind: "audio" };
+          track.stop = () => { track.stopped = true; };
+          const stream = { getAudioTracks: () => [track], getVideoTracks: () => [], getTracks: () => [track], track, constraints };
+          state.sounds.push(stream);
+          return stream;
+        }
         if (gate) await gate(constraints);
         if (openFails) throw Object.assign(new Error("permission denied"), { name: "NotAllowedError" });
         const id = constraints.video?.deviceId?.exact || devices[0];
@@ -74,7 +85,7 @@ function build({ devices = ["cam-1", "cam-2"], openFails = false, metadataError 
         state.uploads.push(params);
         if (state.freeBytes < 64) throw noSpace();
         const uploadId = `00000000-0000-4000-8000-${String(state.uploads.length).padStart(12, "0")}`;
-        uploads.set(uploadId, { filePath: params.filePath, createOnly: params.createOnly, pieces: [], next: 0 });
+        uploads.set(uploadId, { filePath: params.filePath, createOnly: params.createOnly, keepPartial: params.keepPartial, pieces: [], next: 0 });
         return { uploadId, maxBytes: params.maxBytes, chunkMaxBytes: 4 * 1024 * 1024 };
       }
       if (method === "FileManagerRpc.appendUpload") {
@@ -84,7 +95,8 @@ function build({ devices = ["cam-1", "cam-2"], openFails = false, metadataError 
         const bytes = Buffer.from(params.contentBase64, "base64");
         if (sha(bytes) !== params.chunkSha256) throw Object.assign(new Error("Piece digest does not match"), { code: "DIGEST_MISMATCH" });
         state.freeBytes -= bytes.length;
-        if (state.freeBytes < 64) { uploads.delete(params.uploadId); throw noSpace(); }
+        if (state.freeBytes < 64) { if (!upload.keepPartial) uploads.delete(params.uploadId); throw noSpace(); }
+        if (state.breaks) throw new Error("socket closed");
         state.appends.push({ index: params.index, bytes: bytes.length });
         upload.pieces.push(bytes);
         upload.next += 1;
@@ -103,6 +115,12 @@ function build({ devices = ["cam-1", "cam-2"], openFails = false, metadataError 
       }
       if (method === "FileManagerRpc.abortUpload") {
         state.aborted.push(params.uploadId);
+        const left = uploads.get(params.uploadId);
+        if (params.keep && left?.keepPartial && left.pieces.length && persist) {
+          const bytes = Buffer.concat(left.pieces);
+          files.set(left.filePath, { bytes, sha256: sha(bytes) });
+          state.kept.push({ filePath: left.filePath, bytes: bytes.length, at: Date.now() });
+        }
         return { aborted: uploads.delete(params.uploadId) };
       }
       if (method === "FileManagerRpc.getFileMetadata") {
@@ -110,6 +128,8 @@ function build({ devices = ["cam-1", "cam-2"], openFails = false, metadataError 
         if (!files.has(params.filePath)) throw new Error(`File not found: ${params.filePath}`);
         return { size: files.get(params.filePath).bytes.length, isDirectory: false };
       }
+      if (method === "FileManagerRpc.recoverUploads") return { files: state.kept.splice(0) };
+      if (method === "OSConfigurationRpc.getAudioState") return { inputMuted: muted };
       if (method === "FileManagerRpc.getUserDirectories") return state.userDirs;
       if (method === "FileManagerRpc.getFileDigest") {
         const entry = files.get(params.filePath);
@@ -158,7 +178,7 @@ test("Frame timeout releases the acquired stream and fails device selection", as
 test("contract describes the camera commands and state with strict bounded schemas", () => {
   const { registry } = build();
   const description = registry.describe();
-  assert.deepEqual(description.commands.map(item => item.id).sort(), ["camera.capture.copy", "camera.capture.open", "camera.capture.show-in-files", "camera.capture.trash", "camera.list-devices", "camera.next-device", "camera.panel.set", "camera.record-video", "camera.recording.toggle", "camera.restart", "camera.select-device", "camera.settings.set", "camera.take-photo", "camera.timer.cancel"]);
+  assert.deepEqual(description.commands.map(item => item.id).sort(), ["camera.capture.copy", "camera.capture.open", "camera.capture.show-in-files", "camera.capture.trash", "camera.list-devices", "camera.list-microphones", "camera.next-device", "camera.notice.dismiss", "camera.panel.set", "camera.record-video", "camera.recording.toggle", "camera.restart", "camera.select-device", "camera.select-microphone", "camera.settings.set", "camera.take-photo", "camera.timer.cancel"]);
   assert.deepEqual(description.states.map(item => item.id), ["camera.state"]);
   for (const item of [...description.commands, ...description.states]) { assert.equal(item.inputSchema.additionalProperties, false, item.id); assert.ok(item.description.length > 20, item.id); }
 });
@@ -371,20 +391,25 @@ test("No free disk space fails cleanly: before recording starts, and in the midd
   await tick(20);
   assert.equal(domain.isRecording(), false, "the recording stopped when the disk was full");
   assert.equal(state.uploadMap.size, 0, "no partial upload is left");
-  assert.equal(files.size, 0, "nothing was published");
-  assert.equal(domain.snapshot().lastCapture, null);
-  assert.match(state.status.at(-1), /Not enough free disk space to save the video/u);
+  const saved = domain.snapshot().lastCapture;
+  assert.ok(saved.bytes >= 2 * MiB, "every piece written before that is kept");
+  assert.equal(files.get(saved.filePath).bytes.length, saved.bytes);
+  assert.match(state.status.at(-1), /^The disk is full\. The video was saved up to that point: Video-.*\.webm\.$/u);
+  assert.deepEqual([domain.snapshot().notice.code, domain.snapshot().notice.message], ["NO_SPACE", state.status.at(-1)]);
   await assert.rejects(domain.stopAndSave(), code("NOT_RECORDING"));
 });
 
-test("A camera switch while recording aborts the upload; a stop during the save joins it", async () => {
+test("Choosing another camera while recording saves the recording and says so; a stop during the save joins it", async () => {
   const switched = await started();
   await switched.domain.startRecording();
   await tick();
   await switched.domain.selectDevice("cam-2");
   await tick();
-  assert.equal(switched.state.aborted.length, 1);
-  assert.equal(switched.state.uploadMap.size, 0);
+  assert.deepEqual(switched.state.aborted, []);
+  const kept = switched.domain.snapshot();
+  assert.deepEqual(switched.files.get(kept.lastCapture.filePath).bytes, WEBM);
+  assert.equal(kept.selectedDeviceId, "cam-2");
+  assert.match(kept.notice.message, /^The camera was changed, so the recording was stopped and saved: Video-.*\.webm\.$/u);
 
   const { domain } = await started();
   await domain.startRecording();
@@ -405,12 +430,12 @@ test("device disconnection stops an active recording and reports it", async () =
   assert.equal(domain.snapshot().lastCapture?.kind, "video", "what was recorded before the disconnect is kept");
 });
 
-test("switching cameras while recording discards the recording and releases the old stream", async () => {
+test("switching cameras while recording stops the recorder and releases the old stream", async () => {
   const { domain, state } = await started();
   await domain.startRecording();
   await tick();
   await domain.selectDevice("cam-2");
-  assert.equal(domain.recorder, null);
+  assert.equal(domain.recorder.state, "inactive");
   assert.equal(state.recordingUi.at(-1), false);
   assert.equal(state.streams[0].track.stopped, true);
 });
@@ -470,23 +495,27 @@ test("human controls run the shared executor: shutter, record toggle, refresh an
 test("a human capture failure is shown in the window instead of being swallowed", async () => {
   const { domain, state } = await started({ persist: false });
   await assert.rejects(domain.takePhoto());
-  assert.match(state.status.at(-1), /Photo capture failed/u);
+  assert.match(state.status.at(-1), /The photo could not be saved/u);
+  assert.equal(domain.snapshot().notice.message, state.status.at(-1), "and stays until dismissed");
   domain.stream.track.readyState = "ended";
   await assert.rejects(domain.takePhoto());
   assert.match(state.status.at(-1), /not ready/u);
 });
 
-test("live scenario: owned window and files, opt-in capture, no default-path writes, evidence only after cleanup", () => {
+test("live scenario: it films only its own test cameras, and gives back what it changed", () => {
   const read = relative => fs.readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
-  const live = read("../../../../../scripts/test/camera-live-contract.mjs");
-  const wrapper = read("../../../../../scripts/just/test-camera-live.sh");
-  assert.ok(live.includes("windowInstanceId") && live.includes("semanticResult") && live.includes("generation"), "locked to an owned window, generation and the shared result helper");
-  assert.ok(!/~\/Pictures|~\/Videos/u.test(live.replace(/\/\/.*$/gmu, "").replace(/"~\/Pictures\/not-an-image\.txt"/u, "")), "captures never use the default folders");
-  assert.ok(live.includes("~/.cache/appmage-camera-live-") && live.includes("FileManagerRpc.deletePaths"), "captures go to an owned folder that is deleted");
-  assert.ok(live.indexOf('process.stdout.write(`${JSON.stringify({ passed: true') > live.indexOf("remove scratch directory"), "passing evidence is printed only after cleanup");
-  assert.ok(live.includes('process.argv[3] === "capture"') && /blocked: "no usable camera/u.test(live), "capture is opt-in and an absent camera is reported as blocked, not passed");
-  assert.ok(wrapper.includes('mode" != "capture"') && wrapper.includes("just write --instance"), "the wrapper validates its argument and copies the shared helper");
-  for (const selector of ["[data-photo]", "[data-record]"]) assert.ok(fs.readFileSync(fileURLToPath(new URL("../src/client/components/OsCameraApp.js", import.meta.url)), "utf8").includes(selector.slice(1, -1)), selector);
+  const live = read("../../../../../scripts/test/camera-live-contract.mjs"), wrapper = read("../../../../../scripts/just/test-camera-live.sh"), component = read("../src/client/components/OsCameraApp.js");
+  const jobs = [...live.slice(live.indexOf("export const JOBS"), live.indexOf("});")).matchAll(/"([a-z-]+)": "(camera\.[a-z.-]+)"/gu)];
+  assert.equal(jobs.length, 17);
+  for (const [, job, command] of jobs) {
+    assert.ok(live.includes(`proven("${job}")`), `${job} is proven`);
+    assert.ok(component.includes(`id: "${command}"`) && live.split(`"${command}"`).length > 2, `${command} is used`);
+  }
+  const capture = live.indexOf('"camera.take-photo", { filePath'), chosen = live.indexOf('"camera.select-device", { deviceId: first }');
+  assert.ok(live.includes('"modprobe", ["vivid"') && chosen > 0 && chosen < capture, "a test camera is chosen before the first photo");
+  for (const step of ["put the settings back", "put the microphone back", "put the camera back", "remove what was stored", "take the test cameras away"]) assert.ok(live.includes(step), step);
+  assert.ok(wrapper.includes("run_live_contract") && !wrapper.includes("/tmp/"), "a new folder for every run");
+  for (const [, selector] of live.matchAll(/click\("\[(data-[a-z-]+)\]"\)/gu)) assert.ok(component.includes(selector), selector);
 });
 
 test("C1: the newest camera request wins even when an older permission prompt resolves last, and the loser releases its stream", async () => {
@@ -598,28 +627,26 @@ test("C2: a file that appears after the early lookup (during capture) is not rep
   assert.equal(domain.snapshot().lastCapture, null, "nothing is reported as saved");
 });
 
-test("C2: a recording that cannot be stored because the name was taken meanwhile is reported, and a human still gets the download", async () => {
+test("C2: a recording that cannot be stored because the name was taken meanwhile is reported, and is still kept", async () => {
   const { domain, files, state } = await started();
   await domain.startRecording();
   await tick();
   files.set("~/Videos/taken.webm", { bytes: Buffer.from("x"), sha256: sha(Buffer.from("x")) });
   domain.markHumanGesture();
   await assert.rejects(domain.stopAndSave({ filePath: "~/Videos/taken.webm" }), code("FILE_EXISTS"));
-  assert.equal(state.captured.at(-1).kind, "video-unsaved");
+  assert.deepEqual(files.get(domain.snapshot().lastCapture.filePath).bytes, WEBM, "it is kept under the name it was started with");
   assert.equal(files.get("~/Videos/taken.webm").bytes.toString(), "x");
 });
 
 test("C2: a generated name that collides gets a numeric suffix, while an explicit name never does", async () => {
-  const { domain, files, state } = await started();
-  const fixed = "2026-01-01T00-00-00-000Z";
-  const realIso = Date.prototype.toISOString;
-  Date.prototype.toISOString = function () { return `${fixed.slice(0, 10)}T${fixed.slice(11, 19).replaceAll("-", ":")}.000Z`; };
-  try {
+  const { domain, files, state, host } = await started();
+  host.now = () => new Date(2026, 0, 1, 23, 5, 0, 7);
+  {
     const first = await domain.takePhoto();
     const second = await domain.takePhoto();
     const third = await domain.takePhoto();
-    assert.match(first.filePath, /Photo-2026-01-01T00-00-00-000Z\.jpg$/u);
-    assert.match(second.filePath, /Photo-2026-01-01T00-00-00-000Z-2\.jpg$/u);
+    assert.match(first.filePath, /Photo-2026-01-01-23-05-00-007\.jpg$/u, "the time on the person's own clock");
+    assert.match(second.filePath, /Photo-2026-01-01-23-05-00-007-2\.jpg$/u);
     assert.match(third.filePath, /-3\.jpg$/u);
     assert.equal(files.size, 3, "nothing was replaced");
     assert.equal(domain.snapshot().lastCapture.filePath, third.filePath, "state names the file actually written");
@@ -631,7 +658,7 @@ test("C2: a generated name that collides gets a numeric suffix, while an explici
     await assert.rejects(domain.takePhoto({ filePath: first.filePath }), code("FILE_EXISTS"));
     assert.equal(files.size, racing);
     assert.equal(state.writes.at(-1).filePath, first.filePath);
-  } finally { Date.prototype.toISOString = realIso; }
+  }
 });
 
 // WebKit 2.54 captures every camera through pipewiresrc, which cannot renegotiate caps on a running
@@ -696,18 +723,18 @@ function deviceFixture(list) {
   return { ...fixture, requests, devices, fire, handlers };
 }
 
-test("A screen cast is not a camera: never listed or opened; the MageLink phone camera is", async () => {
-  const fixture = deviceFixture([["cast", "xdg-desktop-portal-wlr"], ["cast2", "unknown"], ["phone", "Phone camera (MageLink)"], ["webcam", "default: HD User Facing"]]);
+test("A screen cast is not a camera: never listed or opened; the AppMage Link phone camera is", async () => {
+  const fixture = deviceFixture([["cast", "xdg-desktop-portal-wlr"], ["cast2", "unknown"], ["phone", "Phone camera (AppMage Link)"], ["webcam", "default: HD User Facing"]]);
   await fixture.domain.open();
   assert.deepEqual(fixture.requests.map(request => request.video.deviceId?.exact), ["phone"], "one open, straight to a real camera");
-  assert.deepEqual(fixture.domain.snapshot().devices.map(device => device.label), ["Phone camera (MageLink)", "HD User Facing"]);
+  assert.deepEqual(fixture.domain.snapshot().devices.map(device => device.label), ["Phone camera (AppMage Link)", "HD User Facing"]);
   await assert.rejects(fixture.registry.execute("camera.select-device", { deviceId: "cast" }), code("CAMERA_DEVICE_NOT_FOUND"));
   assert.equal(isCameraInput({ kind: "videoinput", label: "Integrated Camera" }), true);
 });
 
 test("The camera the person used last is opened first, by ID or (when IDs changed) by name", async () => {
-  const fixture = deviceFixture([["a", "HD User Facing"], ["b", "Phone camera (MageLink)"]]);
-  fixture.domain.restoreRemembered({ preferredDevice: { id: "stale-id", label: "Phone camera (MageLink)" } });
+  const fixture = deviceFixture([["a", "HD User Facing"], ["b", "Phone camera (AppMage Link)"]]);
+  fixture.domain.restoreRemembered({ preferredDevice: { id: "stale-id", label: "Phone camera (AppMage Link)" } });
   const result = await fixture.domain.open();
   assert.equal(result.ready, true);
   assert.deepEqual(fixture.requests.map(request => request.video.deviceId?.exact), ["b"]);
@@ -760,7 +787,7 @@ test("A camera plugged in later (or the phone camera starting) opens by itself w
   const fixture = deviceFixture([]);
   await fixture.domain.open();
   assert.equal(fixture.domain.snapshot().error.code, "CAMERA_NOT_FOUND");
-  fixture.devices.list = [["phone", "Phone camera (MageLink)"]];
+  fixture.devices.list = [["phone", "Phone camera (AppMage Link)"]];
   await fixture.fire();
   assert.equal(fixture.domain.cameraReady(), true);
   assert.equal(fixture.domain.snapshot().error, null);
@@ -904,14 +931,14 @@ test("Camera's title bar: every camera row, Refresh cameras and the settings tog
   const { app } = fixture;
   try {
     const spec = app.titlebarSpec();
-    const clicks = await clickEveryTitlebarItem(app);
+    const clicks = (await clickEveryTitlebarItem(app)).filter(click => !click.item.startsWith("camera.microphone"));   // its own test below
     assert.deepEqual(clicks.map(c => [c.item, c.ran]), [
       ["camera.device/cam-1", ["camera.select-device", { deviceId: "cam-1" }]],
       ["camera.device/cam-2", ["camera.select-device", { deviceId: "cam-2" }]],
       ["camera.device/refresh", ["camera.list-devices", {}]],
       ["camera.panel.settings", ["camera.panel.set", { panel: "settings" }]]
     ]);
-    const [device, settings] = spec.trailing;
+    const [device, , settings] = spec.trailing;
     assert.deepEqual(device.items().filter(row => row.checked).map(row => row.checked()), fixture.domain.devices.map(item => item.deviceId === fixture.domain.selectedDeviceId));
     assert.notEqual(device.label(), "Camera", "the menu names the selected camera");
     const opened = await fixture.registry.execute("camera.panel.set", { panel: "settings" });
@@ -1048,4 +1075,262 @@ test("A camera that never shows a picture is turned off once PipeWire has given 
   let stopped = false;
   await new CameraCloser({ document, neverStartedMs: 40 }).close({ getTracks: () => [{ stop: () => { stopped = true; } }] });
   assert.equal(stopped, true);
+});
+
+// ---- choosing the camera and the microphone, sound, and recordings that are never lost (usage.md) ----------------------
+const recorded = state => state.sounds.at(-1);
+
+test("A video has sound: the microphone is on only while recording, and its track goes into the recorder", async () => {
+  const { domain, state } = await started();
+  assert.equal(state.sounds.length, 0, "the preview uses no microphone");
+  await domain.toggleRecording();
+  await tick();
+  assert.deepEqual(domain.recorder.stream.tracks.map(track => track.kind || "video"), ["video", "audio"]);
+  assert.deepEqual([recorded(state).constraints.audio, domain.snapshot().recording.sound], [true, "on"]);
+  await domain.toggleRecording();
+  assert.equal(recorded(state).track.stopped, true, "the microphone is off again");
+  assert.equal(domain.snapshot().recording.sound, null);
+});
+
+test("The person chooses the microphone or no sound; the choice is used, remembered, and found again by its name", async () => {
+  const mics = [["mic-1", "Built-in microphone"], ["mic-2", "Headset"], ["spk", "Monitor of Speakers"]];
+  const { domain, registry, state } = await started({ mics });
+  const listed = await registry.execute("camera.list-microphones", {});
+  assert.deepEqual(listed.result.devices, [{ id: "mic-1", label: "Built-in microphone" }, { id: "mic-2", label: "Headset" }], "what plays on the speakers is no microphone");
+  assert.equal((await registry.execute("camera.select-microphone", { microphone: "mic-2" })).verification.passed, true);
+  await domain.startRecording();
+  assert.deepEqual(recorded(state).constraints.audio, { deviceId: { exact: "mic-2" } });
+  await assert.rejects(registry.execute("camera.select-microphone", { microphone: "off" }), code("CONTROL_NOT_ACTIONABLE"));
+  await tick();
+  await domain.stopAndSave();
+  const again = await started({ mics: [["other-id", "Headset"]] });
+  again.domain.restoreRemembered(domain.remembered());
+  await again.domain.startRecording();
+  assert.deepEqual(recorded(again.state).constraints.audio, { deviceId: { exact: "other-id" } });
+  await registry.execute("camera.select-microphone", { microphone: "off" });
+  const before = state.sounds.length;
+  await domain.startRecording();
+  assert.deepEqual([state.sounds.length, domain.snapshot().recording.sound], [before, "off"]);
+  await assert.rejects(registry.execute("camera.select-microphone", { microphone: "nope" }), error => ["CONTROL_NOT_ACTIONABLE", "MICROPHONE_NOT_FOUND"].includes(error.code));
+});
+
+test("In Video mode the hidden microphone names are read once, with the microphone on for a moment", async () => {
+  const mics = [["", ""]];
+  const { domain, state } = await started({ mics, mic: async () => { mics.splice(0, 1, ["mic-1", "Built-in microphone"]); } });
+  await domain.setSettings({ mode: "video" });
+  await tick(20);
+  assert.deepEqual(domain.snapshot().microphone.devices, [{ id: "mic-1", label: "Built-in microphone" }]);
+  assert.deepEqual(state.sounds.map(stream => stream.track.stopped), [true]);
+  await domain.setSettings({ mode: "photo" });
+  await domain.setSettings({ mode: "video" });
+  await tick();
+  assert.equal(state.sounds.length, 1, "not again");
+});
+
+test("A recording is never silent without a word", async () => {
+  const none = await started({ mics: [] });
+  await none.domain.startRecording();
+  assert.equal(none.domain.snapshot().recording.sound, "none", "no microphone at all: it records, and the window shows it");
+  const quiet = await started({ muted: true });
+  await quiet.domain.startRecording();
+  assert.equal(quiet.domain.snapshot().recording.sound, "muted");
+  const named = name => async () => { throw Object.assign(new Error("raw words"), { name }); };
+  for (const [name, expected] of [["NotAllowedError", "MICROPHONE_PERMISSION_DENIED"], ["NotReadableError", "MICROPHONE_BUSY"], ["NotFoundError", "MICROPHONE_NOT_FOUND"]]) {
+    const { domain, state } = await started({ mic: named(name) });
+    await assert.rejects(domain.toggleRecording(), code(expected));
+    assert.equal(domain.isRecording(), false);
+    assert.deepEqual([state.uploadMap.size, domain.snapshot().notice.code], [0, expected]);
+    assert.match(state.status.at(-1), /nothing was recorded\..*No sound/u);
+    assert.doesNotMatch(state.status.at(-1), /raw words/u);
+  }
+  const gone = await started();
+  gone.domain.sound.restore({ use: "device", id: "mic-9", label: "Headset" });
+  await assert.rejects(gone.domain.startRecording(), code("MICROPHONE_NOT_FOUND"));
+  const lost = await started();
+  await lost.domain.startRecording();
+  await tick();
+  recorded(lost.state).track.listeners.get("ended")();
+  assert.deepEqual([lost.domain.isRecording(), lost.domain.snapshot().recording.sound, lost.domain.snapshot().notice.code], [true, "lost", "MICROPHONE_LOST"]);
+});
+
+test("A microphone that never answers has a deadline, and is turned off when it answers late", async () => {
+  let answer;
+  const { domain, host, state } = await started({ mic: () => new Promise(resolve => { answer = resolve; }) });
+  host.openTimeoutMs = 20;
+  await assert.rejects(domain.startRecording(), code("MICROPHONE_BUSY"));
+  answer();
+  await tick();
+  assert.equal(recorded(state).track.stopped, true);
+});
+
+test("Closing the window saves the recording first; one that was cut off keeps the window once, to say so", async () => {
+  const { app, domain, files } = await started();
+  assert.deepEqual(app.unsavedWork(), []);
+  await domain.startRecording();
+  await tick();
+  assert.match(app.unsavedWork()[0].title, /^Video-.*\.webm$/u);
+  await app.settleUnsavedWork();
+  assert.deepEqual([app.unsavedWork(), files.size], [[], 1]);
+  await app.settleUnsavedWork();   // it ended by itself in between
+  const full = await started({ freeBytes: 2 * MiB });
+  await full.domain.startRecording();
+  await tick();
+  emit(full.domain, Buffer.alloc(MiB, 1));
+  for (let waited = 0; full.state.appends.length < 2 && waited < 1000; waited += 10) await tick(10);
+  full.state.freeBytes = 0;
+  emit(full.domain, Buffer.alloc(1000, 2));
+  await assert.rejects(full.app.settleUnsavedWork(), code("RECORDING_CUT_OFF"));
+  assert.deepEqual([full.app.unsavedWork(), full.domain.snapshot().notice.code], [[], "NO_SPACE"], "the next close goes through");
+});
+
+test("When the upload breaks, the window is taken away or the app crashed, what was written is kept", async () => {
+  const { domain, state, files } = await started();
+  await domain.startRecording();
+  await tick();
+  emit(domain, Buffer.alloc(MiB, 1));
+  for (let waited = 0; !state.appends.length && waited < 1000; waited += 10) await tick(10);
+  state.breaks = true;
+  emit(domain, Buffer.alloc(MiB, 2));
+  for (let waited = 0; domain.unfinishedRecording() && waited < 1000; waited += 10) await tick(10);
+  const { notice, lastCapture } = domain.snapshot();
+  assert.match(notice.message, /^The recording was cut off\. The video was saved up to that point/u);
+  assert.equal(files.get(lastCapture.filePath).bytes.length, lastCapture.bytes);
+
+  const taken = await started();
+  await taken.domain.startRecording();
+  await tick();
+  taken.app.destroy();
+  await tick(30);
+  assert.equal(taken.files.size, 1, "a window that is taken away leaves its recording");
+  assert.equal(taken.state.sounds.at(-1).track.stopped, true);
+
+  const next = await started();
+  next.state.kept.push({ filePath: "/home/user/Videos/Camera/Video-old.webm", bytes: 5, at: 7 });
+  await next.domain.showCutOff();
+  assert.equal(next.domain.snapshot().notice.message, "A recording was cut off. It was saved up to that point: Video-old.webm.");
+  assert.equal(next.domain.snapshot().recent[0].filePath, "/home/user/Videos/Camera/Video-old.webm");
+  assert.deepEqual(next.domain.dismissNotice(), { dismissed: true });
+});
+
+test("What is recorded goes to the disk every few seconds, not only in whole pieces", async () => {
+  const { domain, state } = await started();
+  await domain.startRecording();
+  await tick();
+  assert.equal(state.appends.length, 0);
+  domain.writer.flushedAt -= 60_000;
+  emit(domain, Buffer.from("small"));
+  await tick(20);
+  assert.equal(state.appends.length, 1);
+});
+
+test("After no picture the size is left to the camera; an infrared camera is never the first choice but can be chosen", async () => {
+  const stalled = stallingFixture();
+  Object.defineProperty(stalled.video, "videoWidth", { get: () => (stalled.constraints.at(-1)?.video === true || !stalled.constraints.at(-1)?.video.width ? 640 : 0), configurable: true });
+  assert.equal((await stalled.domain.startCamera("cam-1")).ready, true);
+  assert.deepEqual(stalled.constraints.map(request => request.video), [{ width: { ideal: 1920 }, height: { ideal: 1080 }, deviceId: { exact: "cam-1" } }, { deviceId: { exact: "cam-1" } }]);
+
+  const list = [["ir", "Integrated IR Camera"], ["rgb", "Integrated Camera"]];
+  const opened = async preferredDevice => {
+    const fixture = deviceFixture(list);
+    fixture.domain.restoreRemembered({ preferredDevice });
+    await fixture.domain.open();
+    return fixture;
+  };
+  assert.equal((await opened(null)).domain.selectedDeviceId, "rgb");
+  const fixture = await opened({ id: "ir", label: "Integrated IR Camera" });
+  assert.equal(fixture.domain.selectedDeviceId, "rgb", "remembered only because it once opened by itself");
+  await fixture.domain.selectDevice("ir");
+  assert.equal((await opened(fixture.domain.remembered().preferredDevice)).domain.selectedDeviceId, "ir");
+});
+
+test("The microphone menu shows in Video mode and runs its commands", async () => {
+  const { clickEveryTitlebarItem } = await import("../../system-ui-server/tests/helpers/titlebar-clicks.js");
+  const { app, domain } = await started();
+  const menu = () => app.titlebarSpec().trailing.find(item => item.id === "camera.microphone");
+  try {
+    assert.equal(menu().hidden(), true);
+    await domain.setSettings({ mode: "video" });
+    assert.equal(menu().hidden(), false);
+    const clicks = (await clickEveryTitlebarItem(app)).filter(click => click.item.startsWith("camera.microphone"));
+    assert.deepEqual(clicks.map(click => click.ran), [["camera.select-microphone", { microphone: "auto" }], ["camera.select-microphone", { microphone: "mic-1" }], ["camera.select-microphone", { microphone: "off" }], ["camera.list-microphones", {}]]);
+  } finally { app.destroy(); }
+});
+
+test("Switching the camera while recording waits neither for the disk nor for a camera that sends nothing more", async () => {
+  for (const dead of [false, true]) {
+    const { domain, host, state } = await started();
+    host.switchTimeoutMs = 30;
+    const rpc = host.rpc;
+    let release;
+    const slow = new Promise(resolve => { release = resolve; });
+    host.rpc = async (method, params) => { if (method === "FileManagerRpc.finishUpload") await slow; return rpc(method, params); };
+    await domain.startRecording();
+    await tick();
+    if (dead) domain.recorder.stop = () => {};   // never reports that it stopped
+    await domain.selectDevice("cam-2");
+    assert.equal(domain.snapshot().selectedDeviceId, "cam-2");
+    assert.equal(state.streams[0].track.stopped, true);
+    assert.equal(domain.snapshot().lastCapture, null, "still saving");
+    const saving = domain.pendingSave;
+    if (dead) domain.recorder.onstop();
+    release();
+    await saving;
+    assert.equal(domain.snapshot().lastCapture.kind, "video");
+  }
+});
+
+test("The remote viewer's microphone has a readable name, and a recording that uses it shows that", async () => {
+  const { domain, state } = await started({ mics: [["mic-1", "Built-in microphone"], ["relay", "AppMage_Remote_Microphone"], ["mon", "Monitor of AppMage_Remote_Microphone"]] });
+  assert.deepEqual((await domain.loadMicrophones()).devices.map(item => item.label), ["Built-in microphone", "Microphone of the remote viewer"]);
+  await domain.startRecording();
+  assert.equal(domain.snapshot().recording.sound, "on");
+  assert.equal(recorded(state).constraints.audio, true, "without a choice the system decides");
+  await tick();
+  await domain.stopAndSave();
+  const media = domain.host.mediaDevices;
+  domain.host.mediaDevices = () => ({ ...media(), getUserMedia: async request => { const stream = await media().getUserMedia(request); stream.track.label = "AppMage_Remote_Microphone"; return stream; } });
+  await domain.selectMicrophone("relay");
+  await domain.startRecording();
+  assert.equal(domain.snapshot().recording.sound, "remote");
+});
+
+test("A photo saved as .png is a PNG picture, any other a JPEG", async () => {
+  const { domain, host } = await started();
+  const types = [];
+  host.createCanvas = () => ({ getContext: () => ({ drawImage() {} }), toBlob: (callback, type) => { types.push(type); callback(new Blob([PHOTO], { type })); } });
+  await domain.takePhoto({ filePath: "~/Pictures/a.PNG" });
+  await domain.takePhoto({ filePath: "~/Pictures/a.jpeg" });
+  await domain.takePhoto();
+  assert.deepEqual(types, ["image/png", "image/jpeg", "image/jpeg"]);
+  host.createCanvas = () => ({ getContext: () => ({ drawImage() {} }), toBlob: callback => callback(new Blob([new Uint8Array(8 * 1024 * 1024 + 1)])) });
+  await assert.rejects(domain.takePhoto({ filePath: "~/Pictures/large.png" }), error => error.code === "PHOTO_TOO_LARGE" && /\.jpg works/u.test(error.message));
+});
+
+test("A timed recording that ended early is answered with what was saved, and a newer recording goes on", async () => {
+  const { registry, domain, files } = await started();
+  const timed = registry.execute("camera.record-video", { filePath: "~/Videos/a.webm", durationMs: 200 });
+  while (!domain.isRecording()) await tick(1);
+  await tick(20);
+  await domain.keepRecording("The camera stopped, so the recording was stopped and saved: {name}.");
+  await domain.startRecording();
+  const { result, verification } = await timed;
+  assert.deepEqual([result.filePath, result.endedEarly, verification.passed], ["~/Videos/a.webm", true, true]);
+  assert.ok(files.has("~/Videos/a.webm"));
+  assert.equal(domain.isRecording(), true, "the person's own recording isn't stopped");
+  await domain.stopAndSave();
+  const whole = await registry.execute("camera.record-video", { durationMs: 100 });
+  assert.equal(whole.result.endedEarly, undefined);
+});
+
+test("What was refused, or isn't known, is no success for a capture", async () => {
+  const fixture = await started(), rpc = fixture.host.rpc;
+  await fixture.domain.takePhoto({ filePath: "~/Pictures/me.jpg" });
+  fixture.host.rpc = async (method, params) => {
+    if (method.startsWith("DesktopAppRegistryRpc.")) return { success: false };
+    if (method === "FileManagerRpc.trashPaths") return { success: true };
+    if (method === "FileManagerRpc.getFileMetadata") throw Object.assign(new Error("The file service does not answer"), { code: "RPC_TIMEOUT" });
+    return rpc(method, params);
+  };
+  for (const id of ["camera.capture.open", "camera.capture.show-in-files"]) await assert.rejects(fixture.registry.execute(id), code("OPEN_FAILED"));
+  await assert.rejects(fixture.registry.execute("camera.capture.trash"), code("VERIFICATION_FAILED"));
 });

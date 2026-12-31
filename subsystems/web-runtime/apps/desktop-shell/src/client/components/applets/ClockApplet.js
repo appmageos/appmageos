@@ -62,6 +62,7 @@ export class ClockApplet extends DesktopComponentBase {
     this.countdownEl.classList.toggle("done", Boolean(shown?.done));
     if (!shown) { if (!this.countdowns.length) this._stopCountdown(); return; }
     this.countdownEl.innerHTML = `<i class="bi bi-${shown.done ? "alarm-fill" : "hourglass-split"}" aria-hidden="true"></i><span class="os-panel-countdown-text"></span>`;
+    // label-ok: the time left, or our own sentence
     this.countdownEl.querySelector(".os-panel-countdown-text").textContent = shown.text;
     this.countdownEl.title = shown.label ? `${shown.label} · ${shown.text}` : shown.text;
     this.countdownEl.setAttribute("aria-label", this.countdownEl.title);
@@ -139,6 +140,7 @@ export class ClockApplet extends DesktopComponentBase {
       }
       // Regional formats (locale.formats, e.g. en-IN "16 Dec"); the language's own when unset.
       const formats = this.panel.systemFormats || [];
+      this.timeEl.dir = "auto"; // "24 Dec 20:53" keeps its order on a desktop that reads from the right
       this.timeEl.textContent = now.toLocaleDateString(formats, dateOptions) + " " + now.toLocaleTimeString(formats, timeOptions);
     }
   }

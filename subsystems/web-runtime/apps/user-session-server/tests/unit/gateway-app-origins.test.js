@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { AppRegistry } from "../../src/gateway/AppRegistry.js";
+import { AssetServer } from "../../src/gateway/AssetServer.js";
 import { CapabilityVerifier } from "../../src/gateway/CapabilityVerifier.js";
 import { GatewayServer } from "../../src/gateway/GatewayServer.js";
 import { SessionRouter, forwardHeaders } from "../../src/gateway/SessionRouter.js";
@@ -250,6 +251,34 @@ describe("the Experience origin", () => {
     expect((await call("http://experience.localhost:7070/desktop")).status).toBe(404);
     expect((await call("http://experience.localhost:7070/api/files/stream?path=/etc/passwd", { headers: { authorization: `Bearer ${systemToken()}` } })).status).toBe(404);
     expect(proxied).toBeNull();
+  });
+
+  test("an Experience reaches no other server, and what its runtime needs stays allowed", async () => {
+    for (const path of ["/experience-host/experience-runtime.html", "/experience-host/missing.js", "/experience-asset-cache/abc", "/experience-project/default/x.js"]) {
+      const policy = (await call(`http://experience.localhost:7070${path}`)).headers.get("content-security-policy") || "";
+      const rules = Object.fromEntries(policy.split(";").map((part) => part.trim().split(/\s+/)).map(([name, ...sources]) => [name, sources]));
+      expect(rules["default-src"]).toEqual(["'none'"]);
+      const own = new Set(["'self'", "'none'", "'unsafe-inline'", "'unsafe-eval'", "data:", "blob:"]);
+      expect(Object.values(rules).flat().filter((source) => !own.has(source))).toEqual([]);
+      for (const source of ["'self'", "'unsafe-inline'", "'unsafe-eval'", "blob:"]) expect(rules["script-src"]).toContain(source);
+      for (const kind of ["connect-src", "img-src", "media-src"]) expect(rules[kind]).toEqual(["'self'", "data:", "blob:"]);
+      expect(rules["worker-src"]).toContain("blob:");
+      expect(rules["form-action"]).toEqual(["'none'"]);
+    }
+  });
+
+  test("the runtime page is on the Experience origin and nowhere else", async () => {
+    const installed = gateway.experienceHostAssets;
+    await mkdir(join(root, "experience-host"), { recursive: true });
+    await writeFile(join(root, "experience-host", "experience-runtime.html"), "runtime");
+    gateway.experienceHostAssets = new AssetServer({ root: join(root, "experience-host") });
+    try {
+      const path = "/experience-host/experience-runtime.html?project=x";
+      expect((await call(`http://experience.localhost:7070${path}`)).status).toBe(200);
+      expect((await call(`http://localhost:7070${path}`, { headers: { cookie: `appmage_session=${systemToken()}` } })).status).toBe(404);
+    } finally {
+      gateway.experienceHostAssets = installed;
+    }
   });
 
   test("gives the person's projects only to the Experience page itself", async () => {

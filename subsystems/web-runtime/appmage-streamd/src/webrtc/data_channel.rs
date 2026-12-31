@@ -93,7 +93,8 @@ impl DataChannelDispatcher {
         let (seq, sent_at) = if let Ok(val) = serde_json::from_str::<serde_json::Value>(text) {
             let s = val.get("inputSequence").and_then(|v| v.as_u64());
             let t = val.get("clientSentAt").and_then(|v| v.as_f64());
-            if val.get("type").and_then(|v| v.as_str()) == Some("pointer-button") {
+            // Motion on this channel is where a viewer places what follows, so older motion is over too.
+            if matches!(val.get("type").and_then(|v| v.as_str()), Some("pointer-button" | "pointer-motion-absolute")) {
                 if let Some(sequence) = s {
                     let mut latest = self.pointer_sequence.lock().await;
                     *latest = (*latest).max(sequence);
@@ -137,6 +138,14 @@ impl DataChannelDispatcher {
             // Register a compensating release before any await that can be
             // cancelled after a source partially applied a press.
             let mut src = self.source.lock().await;
+            // The motion that led here goes over the other channel. When the button overtakes it, that
+            // motion is dropped as old, so the button brings the pointer to its place itself.
+            if let Some(place) = place_of_button(text) {
+                if let Err(e) = src.handle_raw_input(&place.to_string()).await {
+                    warn!(sessionId = %self.session_id, "Source input handler error: {}", e);
+                    return None;
+                }
+            }
             if let Err(e) = src.handle_raw_input(text).await {
                 warn!(sessionId = %self.session_id, "Source input handler error: {}", e);
                 return None;
@@ -211,6 +220,22 @@ impl DataChannelDispatcher {
             }
         }
     }
+}
+
+/// Where a button was pressed or let go, as the motion to make first. None without a position: a
+/// touchpad's button works where the pointer is.
+fn place_of_button(text: &str) -> Option<serde_json::Value> {
+    let message = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    if message.get("type")?.as_str()? != "pointer-button" { return None; }
+    let part = |name: &str| message.get(name)?.as_f64().filter(|n| (0.0..=1.0).contains(n));
+    let mut place = serde_json::json!({
+        "type": "pointer-motion-absolute", "normalizedX": part("normalizedX")?, "normalizedY": part("normalizedY")?
+    });
+    // A virtual machine's screen takes them in pixels.
+    for name in ["x", "y", "targetWidth", "targetHeight"] {
+        if let Some(value) = message.get(name).filter(|value| value.is_number()) { place[name] = value.clone(); }
+    }
+    Some(place)
 }
 
 /// One consumer preserves reliable delivery order after the WebRTC callback.
@@ -312,6 +337,53 @@ mod tests {
         dispatcher.pointer_channel_opened();
         dispatcher.handle_pointer_message(r#"{"type":"pointer-motion-relative","totalX":3,"totalY":0,"inputSequence":1}"#).await;
         assert_eq!(sent.lock().unwrap().last().unwrap()["dx"], 3.0, "a new channel counts from zero");
+    }
+
+    /// What reaches the pointer, in short: motion with its place, button with its state.
+    fn pointer_story(sent: &[serde_json::Value]) -> Vec<String> {
+        sent.iter().map(|m| match m["type"].as_str() {
+            Some("pointer-motion-absolute") => format!("to {}", m["normalizedX"]),
+            _ => format!("{} {}", m["button"], m["state"].as_str().unwrap_or("?")),
+        }).collect()
+    }
+
+    fn button(state: &str, x: f64, sequence: u64) -> String {
+        serde_json::json!({ "type": "pointer-button", "button": 0, "state": state, "normalizedX": x, "normalizedY": 0.5, "inputSequence": sequence }).to_string()
+    }
+
+    fn motion(x: f64, sequence: u64) -> String {
+        serde_json::json!({ "type": "pointer-motion-absolute", "normalizedX": x, "normalizedY": 0.5, "inputSequence": sequence }).to_string()
+    }
+
+    #[tokio::test]
+    async fn a_tap_that_overtakes_its_motion_presses_where_it_was_made() {
+        let (dispatcher, sent) = dispatcher();
+        dispatcher.handle_pointer_message(&motion(0.1, 1)).await;
+        // Motion 2 went to 0.8; the press and the release overtook it.
+        dispatcher.handle_input_message(&button("down", 0.8, 3)).await;
+        dispatcher.handle_input_message(&button("up", 0.8, 4)).await;
+        dispatcher.handle_pointer_message(&motion(0.8, 2)).await;
+        assert_eq!(pointer_story(&sent.lock().unwrap()), ["to 0.1", "to 0.8", "0 down", "to 0.8", "0 up"]);
+    }
+
+    #[tokio::test]
+    async fn a_drag_begins_and_ends_at_its_own_places_when_motion_is_late_or_lost() {
+        let (dispatcher, sent) = dispatcher();
+        dispatcher.handle_input_message(&button("down", 0.2, 2)).await;
+        dispatcher.handle_pointer_message(&motion(0.2, 1)).await;
+        dispatcher.handle_pointer_message(&motion(0.4, 3)).await;
+        // 0.6 was lost.
+        dispatcher.handle_input_message(&button("up", 0.6, 5)).await;
+        assert_eq!(pointer_story(&sent.lock().unwrap()), ["to 0.2", "0 down", "to 0.4", "to 0.6", "0 up"]);
+    }
+
+    #[tokio::test]
+    async fn a_button_without_a_usable_position_works_where_the_pointer_is() {
+        for place in ["", r#","normalizedX":0.5"#, r#","normalizedX":7,"normalizedY":0.5"#, r#","normalizedX":"0.5","normalizedY":0.5"#] {
+            let (dispatcher, sent) = dispatcher();
+            dispatcher.handle_input_message(&format!(r#"{{"type":"pointer-button","button":0,"state":"down"{place}}}"#)).await;
+            assert_eq!(pointer_story(&sent.lock().unwrap()), ["0 down"], "{place}");
+        }
     }
 
     #[tokio::test]

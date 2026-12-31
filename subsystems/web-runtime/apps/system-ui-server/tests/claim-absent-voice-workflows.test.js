@@ -76,7 +76,7 @@ test("the Assistant may read its context and background work and set where it re
   for (const id of ["AiAgentRpc.getContextUsage", "AiAgentRpc.compactThread", "AiAgentRpc.listJobs", "AiAgentRpc.getNotifySettings", "AiAgentRpc.setNotifySettings"]) {
     assert.equal(isAssistantSelfService(id), false, id);
   }
-  for (const id of ["AiAgentRpc.setThreadPermissionProfile", "AiAgentRpc.resumeToolApproval", "AiAgentRpc.deleteThread", "AiAgentRpc.controlSubAgent", "AIAgentService"]) {
+  for (const id of ["AiAgentRpc.saveThreadPermissionOverride", "AiAgentRpc.resumeToolApproval", "AiAgentRpc.deleteThread", "AiAgentRpc.controlSubAgent", "AIAgentService"]) {
     assert.equal(isAssistantSelfService(id), true, id);
   }
 });

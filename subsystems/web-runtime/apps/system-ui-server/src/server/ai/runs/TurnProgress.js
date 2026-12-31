@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 
 const WRITE_DELAY_MS = 250;
 const MAX_STEPS = 60;
+const MAX_MORE = 2000; // beyond MAX_STEPS only the identity of a step is kept
 // A turn is resumed after a restart, never abandoned -- but one that keeps dying with
 // the process stops resuming here and waits, visibly, for the person.
 export const MAX_RESUMES = 3;
@@ -62,6 +63,7 @@ export class TurnProgress {
     if (!existing && entry.args !== undefined) next.fp = stepFingerprint(entry.toolName, entry.args);
     if (existing) Object.assign(existing, next);
     else if (steps.length < MAX_STEPS) steps.push(next);
+    else if (next.fp && !(turn.data.more ||= []).includes(next.fp) && turn.data.more.length < MAX_MORE) turn.data.more.push(next.fp);
     this._schedule(threadId);
   }
 
@@ -73,14 +75,15 @@ export class TurnProgress {
     this._write(threadId);
   }
 
-  /** The turn ended (reply, error or Stop): nothing to restore. */
+  /** The turn ended (reply, error or Stop): nothing to restore. Returns what it had recorded. */
   finish(threadId) {
     const turn = this._turns.get(threadId);
-    if (!turn) return;
+    if (!turn) return null;
     clearTimeout(turn.timer);
     this._turns.delete(threadId);
     Promise.resolve(turn.store?.progressClear?.(threadId))
       .catch((error) => this.log?.warn?.("TurnProgress: could not clear", { threadId, error: error?.message }));
+    return turn.data;
   }
 
   _schedule(threadId) {
@@ -100,14 +103,15 @@ export class TurnProgress {
   }
 }
 
+/** The steps a turn had done, or begun, when it was cut off (an error, a restart): kept on the message that says so. */
+export function stepsBeforeFailure(data) {
+  const steps = (Array.isArray(data?.steps) ? data.steps : []).map((s) => (s.outcome === "running" ? { ...s, outcome: "interrupted" } : s));
+  return { ...(steps.length ? { toolActivity: steps } : {}), ...(data?.more?.length ? { moreSteps: data.more } : {}) };
+}
+
 /** The note stored in a thread whose turn was cut off by a restart. */
 export function interruptedNote(data = {}) {
-  const steps = (Array.isArray(data.steps) ? data.steps : []).map((s) => ({
-    callId: s.callId,
-    toolName: s.toolName,
-    description: s.description,
-    outcome: s.outcome === "running" ? "interrupted" : s.outcome,
-  }));
+  const did = stepsBeforeFailure(data), steps = did.toolActivity || [];
   const lines = steps.map((s) => `- ${s.description}${s.outcome === "interrupted" ? " (interrupted: it may or may not have finished)" : ""}`);
   let content = data.waiting && resumable(data)
     ? `The Assistant restarted while waiting for your approval of: ${data.waiting.description}. It is continuing and will ask again.`
@@ -115,7 +119,7 @@ export function interruptedNote(data = {}) {
       ? "The Assistant restarted while working on this. It is continuing where it stopped."
       : `The Assistant restarted ${MAX_RESUMES} times while working on this, so it has paused. Say "continue" to resume it.`;
   if (lines.length) content += `\n\nSteps that had already run:\n${lines.join("\n")}`;
-  return { role: "assistant", content, timestamp: Date.now(), interrupted: true, ...(steps.length ? { toolActivity: steps } : {}) };
+  return { role: "assistant", content, timestamp: Date.now(), interrupted: true, ...did };
 }
 
 /** Whether a cut-off turn is continued automatically (not after MAX_RESUMES restarts in a row). */

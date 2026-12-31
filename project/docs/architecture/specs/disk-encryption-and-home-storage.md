@@ -6,10 +6,10 @@ description: Whole-var LUKS2 encryption on TPM2 machines with automatic unlock a
 guide: architecture
 version: 0.1.1
 created: 2026-12-17T00:00:00.000Z
-updated: 2026-12-24T00:00:00.000Z
+updated: 2026-12-25T00:00:00.000Z
 tags: [security, encryption, luks, tpm2, homed, installer, storage, recovery-key]
 links: []
-last_updated: 2026-12-24
+last_updated: 2026-12-25
 maturity: preview
 ---
 # Disk Encryption and Home Storage
@@ -92,7 +92,7 @@ rules apply, and §9 answers its review checklist.
 
 ```
 ESP | root A (+verity) | root B (+verity) [| root C] | var
-                                                      └─ protected install: LUKS2 (aes-xts-plain64, argon2id)
+                                                      └─ protected install: LUKS2 (aes-xts-plain64)
                                                          └─ btrfs, subvolumes as VAR_SUBVOLUME_PATHS
                                                             └─ home/  (homed subvolume homes: /home/<user>.homedir)
    unprotected install / portable / live: var = btrfs directly (unchanged)
@@ -181,6 +181,23 @@ own layout code.
      newline, mode 0600, in a 0700 directory under `/run/appmage`. It is
      removed in a `finally` block. LUKS keyslot 0 is then the recovery key
      itself, so no temporary key slot has to be wiped afterwards.
+   - **Key derivation:** a key derivation such as argon2id makes guessing a
+     password expensive. The recovery key is made by this computer from 256
+     random bits, so there is nothing to guess, and argon2id only costs up to
+     1 GiB of memory for some seconds, much for a live session on a 4 GB
+     computer. Its slot gets the derivation systemd gives such keys
+     (`systemd-cryptenroll --recovery-key`, the TPM2 slot): PBKDF2-SHA512 with
+     1000 rounds, `EncryptKDF=minimal` for `systemd-repart` and
+     `MINIMAL_DERIVATION` for `cryptsetup luksFormat` and `luksAddKey`.
+   - **Only the origin of a key decides this**, never its length or look:
+     `recovery_key.make()` returns a `GeneratedKey`, and every other text
+     (typed, stored, normalized, copied) is an ordinary one. When the origin
+     is lost or unclear, the slot gets cryptsetup's default, argon2id. A
+     passphrase a person thought up always gets the default.
+   - `cryptsetup luksFormat` uses the same setting for the check value of the
+     volume key (random as well); `systemd-repart` keeps the default there.
+   - Slots made before stay as they are and keep opening: each slot names its
+     own derivation.
    - **Verify first:** a passphrase typed at the prompt must match the
      key-file bytes exactly (no trailing newline). This needs a test.
    - The pcrpkey comes from `/.extra/tpm2-pcr-public-key.pem` or
@@ -508,14 +525,21 @@ The agent's success rule is updated to match.
 - **Mode check:** before setting any limit, Root1 reads
   `/sys/fs/btrfs/<fsid>/qgroups/mode`. If it is `qgroup` (full), the request
   is refused with `HOME_LIMITS_UNAVAILABLE`. Root1 never turns on full
-  qgroups by itself.
+  qgroups by itself. A mode that can't be read is `unknown`, never `off`: a new
+  limit is refused then, and taking one away succeeds only when btrfs did it.
 - **Accuracy:** squota counts only extents written after it was enabled. That
   is why it is enabled at install. On an upgraded machine, Settings says
   "Limits count files saved from now on" the first time.
 - **Set a limit:** Root1 `UsersSetHomeLimit(username, bytes | null)`, polkit
   `org.appmage.users.home-limit` (`auth_admin`). It runs
-  `homectl update --disk-size=<bytes>` (or `--disk-size=` to clear). homed
-  applies the limit whether the home is active or not.
+  `btrfs qgroup limit <bytes|none> /home/<user>.homedir` and writes the
+  same size as `diskSize` into the account's record. The limit counts at
+  once, whether the person is signed in or not. `homectl update --disk-size`
+  can't be used: homed changes a size only with the person's own password.
+  A limit below what the person uses is refused. When homed doesn't say how
+  much that is, the limit is set without this check. Taking a limit away on a
+  file system without quotas changes only the record. When a step fails, the
+  earlier limit is set again.
 - **Shared extents:** squota counts a shared (reflinked) extent against its
   first owner, so limits are approximate for reflinked files. This is stated
   in the developer docs, not the UI.
@@ -548,24 +572,42 @@ The agent's success rule is updated to match.
 - **`appmage-disk-protection-firstboot.service`** (runs every boot, from
   `multi-user.target`):
   - If `var-unlock.json` says `recovery`, or `firstBootResealDone` is false,
-    and `lost` is not set, it re-enrolls TPM2 with the stored key as the
-    unlock key, same binding as §5.3, in **two runs**: first
-    `systemd-cryptenroll --unlock-key-file=<path> --wipe-slot=tpm2 <dev>`,
-    then `systemd-cryptenroll --unlock-key-file=<path> --tpm2-device=auto …`.
-    Afterwards a TPM2 slot must be in the header, or the re-seal counts as
-    failed.
-  - **Why two runs (found 2026-12-17, e2e on a test VM):** one combined
-    `--wipe-slot=tpm2` + enroll run compares the new binding with the slots
-    already there. When one has the same PCRs, public key and policy hash,
-    cryptenroll prints "This PCR set is already enrolled, executing no
-    operation", keeps that slot and wipes nothing. After a cleared or replaced
-    TPM the PCR values are unchanged, so the old slot stayed. It was sealed
-    under a storage key (SRK) the TPM no longer has ("TPM key integrity check
-    failed"), the re-seal reported `done`, and every later boot asked for the
-    recovery key. The installer's kept-drive re-enroll and Root1
-    `DiskTpmReseal` use the same two runs (`run_reseal_commands`). The e2e
-    test checks that the slot is sealed under the TPM's current SRK
-    (`TOKENTPM=current`), and the silent boot after it is the final proof.
+    and `lost` is not set, it makes sure that the drive has a TPM2 slot this
+    computer's TPM can open, with the stored key as the unlock key and the same
+    binding as §5.3.
+  - **New before old.** A re-seal never leaves fewer ways to open the drive
+    than there were, whatever fails and whenever the power goes:
+    1. `systemd-cryptenroll --unlock-key-file=<path> --tpm2-device=auto …`,
+       which only ever adds a slot.
+    2. The new slot is checked: the TPM must accept its sealed object
+       (`tpm2_load` against the storage key). That opens nothing; the policy
+       stays closed on a running system.
+    3. Only then are the older TPM2 slots wiped, by number.
+  - **A slot with the same policy is there already:** cryptenroll then adds
+    nothing ("This PCR set is already enrolled, executing no operation"). The
+    TPM is asked whether that slot is its own. Yes: it is as good as a new one
+    and stays. No (`TPM_RC_INTEGRITY` or `TPM_RC_SIZE`: the TPM was cleared or
+    replaced, its storage key is gone while the PCR values are the same): the
+    slot can't open anything any more, so it is wiped and the new one is made.
+    Any other answer: nothing is changed.
+  - **The TPM doesn't work in this start** (no device, or it answers with
+    errors): nothing is changed, `resealNotice` is `chip`, and Settings says
+    that the chip didn't answer and that the drive unlocks automatically again
+    as soon as it does. The next start that opens by itself clears the notice.
+  - **Until 0.3.1** the re-seal wiped first and enrolled afterwards. One start
+    with a TPM that didn't answer then cost the drive its automatic unlock, and
+    the next start, with a working TPM, asked for the key again. A drive in that
+    state gets its slot back in the first start of a newer version that was
+    opened with the key.
+  - **Interrupted:** `reseal-started.json` next to the key lists the slots from
+    before. The next start (`finish_reseal`) removes what is left over: older
+    TPM2 slots once a newer one is good, and newer slots without a token
+    (cryptenroll writes the slot first). The recovery key's slot is never
+    touched.
+  - The installer's kept-drive re-enroll and Root1 `DiskTpmReseal` use the same
+    code (`run_reseal_commands`). The e2e test checks that the slot is sealed
+    under the TPM's current storage key (`TOKENTPM=current`), and the silent
+    boot after it is the final proof.
   - It records `lastRecoveryBootAt`.
   - Administrators get one notice: "This computer asked for its recovery key
     at startup on <date>. Automatic unlock has been set up again."
@@ -590,6 +632,12 @@ The agent's success rule is updated to match.
     4. writes the stored copy atomically (temp file in the same directory,
        fsync, rename, fsync dir)
     5. wipes the old recovery slot
+
+    A failure can come after step 4. So Settings says that nothing changed only
+    for the reasons Root1 gives before it changes anything (NotEncrypted, Busy,
+    RateLimited, NotAuthorized, RecoveryKeyMissing). After any other failure,
+    or no answer, it says that the key may have changed and to look at it with
+    Show recovery key (`RecoveryKeyMayHaveChanged`).
 
     This order means there is never a moment without a working key. The UI
     reveals the new key and says the old one stops working.
@@ -644,7 +692,7 @@ The agent's success rule is updated to match.
 
 | Method | polkit action | Returns |
 |---|---|---|
-| `DiskProtectionStatus()` | none (status only) | `{encrypted, reason?, tpmBound, lost?, lastRecoveryBootAt?, keyStored, homeLimitsMode: "off" \| "squota" \| "qgroup"}` |
+| `DiskProtectionStatus()` | none (status only) | `{encrypted, reason?, tpmBound, lost?, lastRecoveryBootAt?, keyStored, homeLimitsMode: "off" \| "squota" \| "qgroup" \| "unknown"}` |
 | `DiskRecoveryKeyShow()` | `org.appmage.disk.recovery-key.show` (auth_admin) | key, to the session server only |
 | `DiskRecoveryKeyRotate()` | `org.appmage.disk.recovery-key.rotate` (auth_admin) | new key |
 | `DiskTpmReseal()` | `org.appmage.disk.tpm.reseal` (auth_admin; the boot service calls the implementation directly as root) | `{ok}` |
@@ -708,6 +756,11 @@ checklist: `appmage-rootctl` verb, D-Bus policy, polkit action XML, an
   example after a repair), type this key. Keep it somewhere other than this
   computer. Administrators can see it again in Settings › Security."
 - Button: **Show recovery key**
+- The person has always seen exactly the key that opens the drive. Trying again after a failed installation on the
+  same drive for the same user name keeps the key. When the key differs from the one last shown, Install now
+  shows the new one before anything is written, and Review says that the earlier one won't work. (A window opened again
+  can't say it when the installer's service was restarted too; the new key is still shown.) When a key can't be read,
+  nothing is installed: the person is told, and "Check again" makes a new plan.
 - Erase/reset over an encrypted disk: "The old recovery key for this drive
   stops working."
 
@@ -722,7 +775,12 @@ its recovery key to keep your files." Errors: "That isn't a recovery key." /
 **Startup prompt (Plymouth):**
 - Title: "Enter this computer's recovery key"
 - Help: "The drive didn't unlock by itself. This can happen after a firmware
-  update or a repair. The key is 64 letters and numbers in 8 groups."
+  update or a repair. The key is 64 letters and numbers in 8 groups. The
+  keyboard here is always English (US)."
+- Help when the security chip didn't answer within 120 seconds, or the kernel
+  found none although the firmware names one: "This
+  computer's security chip didn't answer in time. Restarting the computer may
+  help." and the same two sentences about the key and the keyboard.
 - Wrong: "That key didn't work. Check it and try again."
 - **Language:** the initrd has no locale (`Locale=C.UTF-8`, locales removed),
   and the person's settings are on the encrypted volume. The installer
@@ -737,8 +795,22 @@ animation (`MessageBelowAnimation=true`, animation at `.7`). The password
 dialog is therefore at `DialogVerticalAlignment=.5`, with the prompt and the
 keyboard indicator under it, and `DialogClearsFirmwareBackground=true`
 because the firmware logo sits mid-screen. A dialog at `.7` drew the title
-on top of the help line (2026-12-17). `tests/test_disk_protection.py`
+on top of the help line (2026-12-17). Plymouth refuses a message of more than
+255 bytes and draws nothing of a line wider than the screen. So
+`scripts/generate-initrd-unlock-strings.py` breaks each text into messages of
+at most two lines of 80 characters, and the unlock script shows them in turn,
+8 seconds each, until the key is entered. `tests/test_disk_protection.py`
 (`PlymouthPromptLayout`) checks the geometry for 600 to 2160 px screens.
+`scripts/check-start-texts.py` (build and `just sync`) measures every text in every
+language with the letter widths of the boot image's fonts: at most 255 bytes, and no
+line wider than a screen of 1024 or 1280 px. It also refuses a program that gives
+Plymouth a text of its own.
+
+**Letters:** Adwaita Sans, the theme's font, has no Arabic, Devanagari or Tamil. The
+boot image therefore carries the three Noto Sans files for them (about 550 KB,
+`mkosi.initrd.conf` and `scripts/keep-boot-fonts.sh`). Without them the prompt was
+empty boxes in those languages. A new language needs its font there, and the check
+fails until it is.
 
 **Keyboard indicator:** the prompt shows the initrd's keymap (`us`, from the
 image's `Keymap=us`). Plymouth reads `/etc/vconsole.conf` or
@@ -1182,8 +1254,7 @@ or more precisely than, §5.1–§5.4, §5.8, §8 and §12, and why.
   `mkosi.initrd.include/…/usr/lib/appmage/var-unlock-strings.tsv` by
   `scripts/generate-initrd-unlock-strings.py` (`--check` runs in
   `just check-i18n`). Plymouth needs a font with the script for Tamil, Hindi
-  and Arabic text to render. This is UNVERIFIED in the initrd; the fallback is
-  English.
+  and Arabic text to render: see "Letters" in the prompt's section.
 - **§5.4 prompt: our own loop, not `systemd-cryptsetup` `tries=0`.**
   `appmage-initrd-var-unlock` tries the TPM headless first. The unit is
   ordered `After=tpm2.target systemd-pcrphase-initrd.service cryptsetup-pre.target`
@@ -1191,6 +1262,33 @@ or more precisely than, §5.1–§5.4, §5.8, §8 and §12, and why.
   drop-in on `dev-tpm*.device`, so unprotected boots wait at most that long.
   The script then waits up to 20 s for `/dev/tpmrm0`, and only when the var is
   LUKS with a TPM2 token.
+  - **A second look for a slow TPM.** The kernel looks for the TPM once, before the
+    initrd starts. When the chip answers too slowly at that moment, the driver gives
+    up and there is no device until the next start. `appmage-initrd-tpm-probe.service`
+    asks the kernel to look again (`drivers_probe`), only when the firmware names a
+    TPM2 and there is no device. No attempt starts later than 3 s, so a chip found then is
+    inside the 5 s of `tpm2.target`, and systemd's units measure `enter-initrd` and
+    unlock in their usual order. `tpm2.target` is ordered after it, so nothing is
+    measured before the look is over. A chip it brought back must answer five plain
+    reads of a PCR, spread over more than a second, within 0.3 s each, at the latest about 9 s
+    after the look began;
+    otherwise the driver lets go of it again and
+    the start goes on as without a TPM, with the recovery key. The same holds when the look
+    ends in any other way, also at its time limit: `ExecStopPost=` lets go of a chip that has
+    no proof. There is one look in a start,
+    and none after a start that was not completed: before the kernel is asked, the firmware variable
+    `AppMageTpmLook-aed0f2fa-0339-41c9-9c0c-b3889f75f438` is written (the write returns when the firmware has stored it) and read back.
+    When it can't be written, or is there already, there is no look and the drive asks for the key.
+    So a chip that fails later costs one restart at most, never a second.
+    `appmage-tpm-look-done.service` clears the variable after the last measurement that can restart
+    the computer, and only in a start that got through with the chip or whose look ended without one.
+    A start that was denied the look leaves it, so after such a failure the drive asks for the key
+    until the kernel's own look finds the chip again. Whoever can change the variable gets the
+    question for the key or one more look: it decides neither what is measured nor what is opened. If the driver doesn't let go (the chip hangs inside
+    the kernel), the log says so and the start goes on as with any TPM that fails: systemd may
+    restart the computer. (systemd restarts the
+    computer when a TPM that is there fails at a measurement.) It measures and opens
+    nothing itself.
   - **Late TPM and the enter-initrd measurement.** The slot's policy holds for
     PCR 11 after exactly one `enter-initrd` extension. When the TPM appears
     after `tpm2.target` gave up, `systemd-pcrphase-initrd.service`

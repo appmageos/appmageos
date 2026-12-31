@@ -1,0 +1,48 @@
+{
+  "appId": "org.appmage.Draw",
+  "cases": [],
+  "without": {
+    "answer": "the requests for single jobs below try it",
+    "done": "the requests for single jobs below try it",
+    "asks": "the requests for single jobs below try it"
+  },
+  "with": [
+    {"open": "org.appmage.Draw"}
+  ],
+  "jobs": {
+    "shared-new-tab": {"say": "open another empty tab in Draw", "also": "draw\\.document\\.new"},
+    "shared-select-tab": {"say": "go to the first tab in Draw", "setup": [{"app": "org.appmage.Draw", "command": "app.tab.new"}], "also": "draw\\.tab\\.select"},
+    "select-element": {"say": "select the rectangle in my drawing", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}]},
+    "move-element": {"say": "move the rectangle in my drawing a bit to the right", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}]},
+    "resize-element": {"say": "make the rectangle in Draw twice as wide", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}]},
+    "duplicate-element": {"say": "make a second copy of the rectangle in Draw", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}]},
+    "delete-element": {"say": "remove the rectangle from my drawing", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}]},
+    "insert-picture": {"say": "put the picture /usr/share/pixmaps/archlinux-logo.png into my drawing"},
+    "copy-element": {"say": "copy the rectangle in Draw", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}]},
+    "paste": "paste into my drawing",
+    "set-tool": "give me the eraser in Draw",
+    "set-style": "draw with a thick red line from now on",
+    "set-background": "make the drawing's background light yellow",
+    "set-zoom": "zoom into the drawing",
+    "pan-canvas": "scroll the drawing a little to the left",
+    "add-element": "draw a blue circle in Draw",
+    "undo": {"say": "undo the last thing in Draw", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}]},
+    "redo": {"say": "bring back what I just undid in Draw", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}, {"app": "org.appmage.Draw", "command": "draw.undo"}]},
+    "clear-canvas": {"say": "wipe the whole drawing", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}]},
+    "export-png": {"say": "save my drawing as a picture called out.png in Documents/AppMageTestDraw", "setup": [{"tree": "$HOME/Documents/AppMageTestDraw", "files": {"plan.excalidraw": "{\"type\":\"excalidraw\",\"version\":2,\"elements\":[],\"appState\":{},\"files\":{}}"}}, {"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}], "cleanup": [{"remove": "$HOME/Documents/AppMageTestDraw"}]},
+    "export-json": {"say": "export my drawing as a JSON file called out.json in Documents/AppMageTestDraw", "setup": [{"tree": "$HOME/Documents/AppMageTestDraw", "files": {"plan.excalidraw": "{\"type\":\"excalidraw\",\"version\":2,\"elements\":[],\"appState\":{},\"files\":{}}"}}, {"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}], "cleanup": [{"remove": "$HOME/Documents/AppMageTestDraw"}]},
+    "document-new": {"say": "start a new drawing", "also": "app\\.tab\\.new"},
+    "document-open": {"say": "open the drawing plan.excalidraw from Documents/AppMageTestDraw in Draw", "setup": [{"tree": "$HOME/Documents/AppMageTestDraw", "files": {"plan.excalidraw": "{\"type\":\"excalidraw\",\"version\":2,\"elements\":[],\"appState\":{},\"files\":{}}"}}], "cleanup": [{"remove": "$HOME/Documents/AppMageTestDraw"}], "also": "files open|app open"},
+    "tab-select": {"say": "go to the next drawing tab", "setup": [{"app": "org.appmage.Draw", "command": "app.tab.new"}], "also": "app\\.tab\\.select"},
+    "tab-close": {"say": "close this drawing tab", "setup": [{"app": "org.appmage.Draw", "command": "app.tab.new"}], "also": "app\\.tab\\.close"},
+    "document-save": {"say": "save the drawing", "setup": [{"tree": "$HOME/Documents/AppMageTestDraw", "files": {"plan.excalidraw": "{\"type\":\"excalidraw\",\"version\":2,\"elements\":[],\"appState\":{},\"files\":{}}"}}, {"app": "org.appmage.Draw", "command": "draw.document.open", "value": {"path": "$HOME/Documents/AppMageTestDraw/plan.excalidraw"}}, {"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}], "cleanup": [{"remove": "$HOME/Documents/AppMageTestDraw"}]},
+    "document-save-as": {"say": "save this drawing as house.excalidraw in Documents/AppMageTestDraw", "setup": [{"tree": "$HOME/Documents/AppMageTestDraw", "files": {"plan.excalidraw": "{\"type\":\"excalidraw\",\"version\":2,\"elements\":[],\"appState\":{},\"files\":{}}"}}, {"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}], "cleanup": [{"remove": "$HOME/Documents/AppMageTestDraw"}]},
+    "print": {"say": "print my drawing", "setup": [{"app": "org.appmage.Draw", "command": "draw.element.add", "value": {"element": {"type": "rect", "x": 100, "y": 100, "w": 120, "h": 80}}}]},
+    "pin-tab": "pin this tab in Draw",
+    "close-several-tabs": {"say": "close all the other tabs in Draw", "setup": [{"app": "org.appmage.Draw", "command": "app.tab.new"}]}
+  },
+  "after": [
+    {"each": {"app": "org.appmage.Draw", "state": "draw.tabs", "path": "tabs", "find": {"dirty": true}}, "app": "org.appmage.Draw", "command": "draw.tab.close", "value": {"tabId": "$id", "discardChanges": true, "document": "$document"}},
+    {"close": "org.appmage.Draw"}
+  ]
+}

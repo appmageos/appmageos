@@ -16,7 +16,9 @@ Diagnosing Ethernet, Wi-Fi, and DNS problems.
 ## Network Diagnostics
 
 ```bash
-# Inspect NetworkManager status
-nmcli device status
+# The network adapters, their state and addresses
+networkctl status --all
+# The DNS servers in use
+resolvectl status
 ```
 

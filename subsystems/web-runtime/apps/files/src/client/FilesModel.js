@@ -1,4 +1,8 @@
+import { FilesUndo } from "./FilesUndo.js";
+import { outermost, ownItems } from "./FolderTree.js";
 import { contractError } from "@appmage/app-sdk";
+import { FilePrint } from "./FilePrint.js";
+import { taskOutcome } from "@appmage/app-sdk/tasks";
 
 /**
  * A group operation where some items failed (usage B2/B3). The message counts what succeeded and names the first
@@ -20,9 +24,18 @@ export function partialError(operation, total, failures, pathOf) {
 export const VIEW_MODES = ["icon", "grid", "tree"];
 export const SORT_FIELDS = ["name", "size", "type", "date"];
 export const CONFLICT_POLICIES = ["refuse", "replace"];
+export const EXTRACT_POLICIES = [...CONFLICT_POLICIES, "keep-both", "skip"];
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 const PATH_MAX = 4096;
 const DIGEST_LIMIT = 8 * 1024 * 1024;
+// Reading digests before a copy must not itself outlast the command (a slow stick): beyond this the copy worker alone checks.
+const DIGEST_TOTAL = 32 * 1024 * 1024;
+// One task per paste, so closing the window never loses a second batch that had not started. The service takes this many.
+export const MAX_TRANSFER = 5000;
+/** A refusal before anything starts; `reason` (a fileReason code) lets the window say it in the person's language. */
+const EJECT_WAIT_MS = 1500; // the window stays usable while a slow stick writes; the sidebar and a notification tell the end
+const refused = (code, reason, message) => Object.assign(contractError(code, message), { reason });
+const refuseReadOnly = (folder, listing) => { if (listing.readOnly) throw refused("CONTROL_NOT_ACTIONABLE", "EROFS", `The folder "${folder}" is read-only; nothing was changed`); };
 const text = (value, max) => String(value ?? "").slice(0, max);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const dirname = value => (value.lastIndexOf("/") <= 0 ? "/" : value.slice(0, value.lastIndexOf("/")));
@@ -41,7 +54,7 @@ export function canonicalPath(value, { allowTilde = false } = {}) {
 
 export function safeName(value) {
   const name = String(value ?? "");
-  if (!name || name === "." || name === ".." || name.length > 255 || /[\/\u0000-\u001f\u007f]/u.test(name)) throw contractError("INVALID_COMMAND_INPUT", "A name must be 1-255 printable characters without slashes");
+  if (!name || name === "." || name === ".." || name.length > 255 || /[\/\u0000-\u001f\u007f]/u.test(name)) throw Object.assign(contractError("INVALID_COMMAND_INPUT", "A name must be 1-255 printable characters without slashes"), { reason: "INVALID_NAME" });
   return name;
 }
 
@@ -49,7 +62,8 @@ export function safeName(value) {
  * Files domain: the ONE place Files operations are validated and executed. The toolbar, hotkeys, context actions, inline editors,
  * clipboard and drag-and-drop call these methods through the shared command executor, as does the agent contract. Every mutation
  * is confirmed against the actual filesystem through FileManagerRpc (listing, metadata and content digest), never from the
- * browser's cached items. Background tasks (copy, move, delete) are polled until their effect is visible or the wait expires.
+ * browser's cached items. A background task (copy, move, delete, archive) has no time limit: a command waits a while for it, then
+ * answers that it is still running, with its id. That is neither a success nor a failure.
  */
 export class FilesModel {
   constructor({ app, isLive }) {
@@ -57,8 +71,9 @@ export class FilesModel {
     this.isLive = isLive || (() => true);
     this.listeners = new Set();
     this.home = null;
+    this.undo = new FilesUndo({ model: this, onChange: () => this.app.refreshMenu?.() });
     this.pollMs = 8000;           // how long a verification waits for a background effect to appear
-    this.transferWaitMs = 25_000; // copies and moves of large trees are given longer
+    this.transferWaitMs = 18_000; // how long a command waits for a background task before it answers "still running"
   }
 
   dispose() { void this.search?.retire(); this.listeners.clear(); }
@@ -111,7 +126,10 @@ export class FilesModel {
       sort: { by: SORT_FIELDS.includes(app.browser?.sortBy) ? app.browser.sortBy : "name", order: app.browser?.sortOrder === "desc" ? "desc" : "asc" },
       showHidden: app.showHidden === true,
       panels: { preview: app.previewExpanded !== false, sidebar: app.sidebarExpanded !== false, widePreview: app.previewWide === true, rightTab: app.activeRightTab === "properties" ? "properties" : "preview" },
+      disks: (app.sidebar?.removableMedia || []).slice(0, 16).map(disk => ({ id: text(disk.id, 64), name: disk.name ? text(disk.name, 128) : null, state: text(disk.state, 16), folders: disk.volumes.map(volume => volume.path).filter(Boolean).slice(0, 8).map(folder => text(folder, PATH_MAX)) })),
+      space: { availableBytes: app.space?.availableBytes ?? null, totalBytes: app.space?.totalBytes ?? null },
       selection: { count: app.browser?.selectedIds?.size ?? 0 },
+      tasks: (app.fileTasks?.active || []).slice(0, 20).map(task => ({ taskId: text(task.id, 128), kind: text(task.type, 16), status: text(task.status, 16), progress: Number.isFinite(task.progress) ? task.progress : null })),
       search: this.search?.snapshot() || { phase: "idle", count: 0 },
       terminal: this.terminalState()
     };
@@ -123,7 +141,9 @@ export class FilesModel {
     const app = this.live();
     if (typeof app.toggleTerminal !== "function") throw contractError("CONTROL_NOT_ACTIONABLE", "The terminal drawer is not available");
     try {
-      return await app.toggleTerminal(open === true);
+      const result = await app.toggleTerminal(open === true);
+      // Named only in the answer to who opened it, so that typing and reading (TerminalRpc) reach this shell; state has no id.
+      return { ...result, sessionIds: result.open && Array.isArray(app.terminalPanel?.sessions) ? app.terminalPanel.sessions.map(session => String(session.id)) : [] };
     } catch (error) {
       if (error?.code === "TERMINAL_UNAVAILABLE" || error?.code === "STALE_TARGET") throw contractError(error.code, error.message);
       throw error;
@@ -150,7 +170,7 @@ export class FilesModel {
   }
 
   entries({ limit = 100, offset = 0 } = {}) {
-    const items = this.app.browser?.items || [];
+    const items = ownItems(this.app.browser?.items);
     const selected = this.app.browser?.selectedIds || new Set();
     const rows = items.slice(offset, offset + limit).map(item => ({
       name: text(item.name, 255), path: text(item.path, PATH_MAX), isDir: item.isDir === true, isSymlink: item.isSymlink === true,
@@ -166,24 +186,51 @@ export class FilesModel {
     return { files: result.files, readOnly: result.readOnly === true };
   }
 
-  async find(path) {
-    const parent = dirname(path);
-    try {
-      const listing = await this.list(parent);
-      return listing.files.find(item => item.path === path || item.name === basename(path)) || null;
-    } catch { return null; }
+  /** The entry, or null when it or its folder is not there. A folder that could not be read is an error, never "not there". */
+  async find(path, folder = this.list(dirname(path))) {
+    let listing;
+    try { listing = await folder; } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw Object.assign(refused("TARGET_NOT_READY", error?.code || "UNKNOWN", `The folder of "${basename(path)}" could not be read`), { cause: error });
+    }
+    return listing.files.find(item => item.path === path || item.name === basename(path)) || null;
   }
 
-  async requireEntry(path) {
-    const entry = await this.find(path);
-    if (!entry) throw contractError("TARGET_NOT_FOUND", `No such file or folder: ${basename(path)}`);
+  /** The same for many items: every folder is read once. `find.folder(path)` is the listing of a folder. */
+  finder() {
+    const folders = new Map();
+    const folder = path => {
+      if (!folders.has(path)) folders.set(path, this.list(path));
+      return folders.get(path);
+    };
+    return Object.assign(path => this.find(path, folder(dirname(path))), { folder });
+  }
+
+  /**
+   * Whether something can be changed is a question about the places named, never about the folder a tab shows: a
+   * command names exact paths. Asked for all of them before anything starts, so that nothing is done by halves.
+   */
+  async requireRemovable(sources, find) {
+    for (const folder of new Set(sources.map(dirname))) refuseReadOnly(folder, await find.folder(folder));
+  }
+
+  async requireEntry(path, find = item => this.find(item)) {
+    const entry = await find(path);
+    if (!entry) throw refused("TARGET_NOT_FOUND", "SOURCE_MISSING", `No such file or folder: ${basename(path)}`);
     return entry;
+  }
+
+  /** Open or eject a plugged-in disk. `answer` on the error is what the disk service said, for mediaReason(). */
+  async removableDisk(action, { disk }) {
+    const answer = await this.rpc(`RemovableMediaRpc.${action}`, { disk, ...(action === "eject" ? { waitMs: EJECT_WAIT_MS } : {}) });
+    if (answer?.ok) return { disk, state: text(answer.state || "open", 16), path: answer.path ? text(answer.path, PATH_MAX) : null, readOnly: answer.readOnly === true, safeToRemove: answer.safeToRemove === true };
+    throw Object.assign(refused("CONTROL_NOT_ACTIONABLE", String(answer?.code || "FAILED"), `The disk was not ${action === "eject" ? "ejected" : "opened"} (${answer?.code || "FAILED"})`), { answer: answer || {} });
   }
 
   async requireWritableDirectory(directory) {
     let listing;
-    try { listing = await this.list(directory); } catch { throw contractError("TARGET_NOT_FOUND", "The target folder does not exist"); }
-    if (listing.readOnly) throw contractError("CONTROL_NOT_ACTIONABLE", "The target folder is read-only");
+    try { listing = await this.list(directory); } catch { throw refused("TARGET_NOT_FOUND", "DESTINATION_MISSING", "The target folder does not exist"); }
+    refuseReadOnly(directory, listing);
     return listing;
   }
 
@@ -209,10 +256,45 @@ export class FilesModel {
   async awaitTask(taskId, timeout = this.transferWaitMs) {
     if (typeof taskId !== "string" || !taskId) return null;
     return this.until(async () => {
-      const records = await this.rpc("TaskRunnerRpc.listTasks", {});
-      const task = (Array.isArray(records) ? records : []).find(item => item?.id === taskId);
+      const task = await this.readTask(taskId);
       return task && ["completed", "failed", "cancelled"].includes(task.status) ? task : null;
     }, timeout);
+  }
+
+  async readTask(taskId) {
+    if (typeof taskId !== "string" || !taskId) return null;
+    const records = await this.rpc("TaskRunnerRpc.listTasks", {});
+    return (Array.isArray(records) ? records : []).find(item => item?.id === taskId) || null;
+  }
+
+  /**
+   * Adds how the task stands to a command's result: "completed", or "running" when it is still going on after the wait.
+   * A task that failed or was cancelled throws with its counts; one the session does not know stays "unknown" (verification fails).
+   */
+  async settled(started, accepted, wait = this.transferWaitMs) {
+    const task = await this.awaitTask(started.taskId, wait);
+    if (!task) {
+      const running = await this.readTask(started.taskId);
+      if (!running || !["pending", "running", "paused"].includes(running.status)) return { ...started, state: "unknown" };
+      return { ...started, state: "running", finished: false, progress: Number.isFinite(running.progress) ? running.progress : null };
+    }
+    const problem = this.taskFailure(task, accepted);
+    if (problem) throw this.taskError(task, problem);
+    return { ...started, state: "completed", finished: true };
+  }
+
+  /** A file task that did not work, for the Assistant (message) and for a translated dialog (`task`). */
+  taskError(task, problem = null) {
+    const { total, done, first } = taskOutcome(task);
+    const reason = first ? `"${first.name}" failed (${first.code})` : problem?.reason || task?.status || "unknown";
+    const error = contractError("VERIFICATION_FAILED", `${done} of ${total} items were finished; ${reason}`);
+    error.task = task;
+    return error;
+  }
+
+  /** The evidence of a task that is still running: started, not finished. Null once it has ended. */
+  stillRunning(result) {
+    return result.state === "running" ? { passed: true, finished: false, taskId: result.taskId, scope: "task-started" } : null;
   }
 
   /** Why a terminal task does not count as success; null when it completed and every path ended in an accepted state. */
@@ -295,6 +377,15 @@ export class FilesModel {
     return { tabId, directoryPath, loadId: state.loadId, advanced: state.loadId > before, phase: state.phase, entryCount: state.entryCount };
   }
 
+  /** Opens or closes one shown folder in the tree view. */
+  async setFolderOpen({ path, open }) {
+    const browser = this.live().browser, target = canonicalPath(path);
+    if (browser.viewMode !== "tree") throw contractError("CONTROL_NOT_ACTIONABLE", "Only the tree view opens folders in place; use files.view.set first");
+    if (!browser.items.some(item => item.path === target && item.isDir)) throw contractError("TARGET_NOT_FOUND", `Not a folder that is shown: ${basename(target)}`);
+    await browser.tree.set(target, open);
+    this.notify();
+    return { path: target, open: browser.tree.isOpen(target), entries: browser.items.filter(item => item.treeParent === target).slice(0, 200).map(item => item.path) };
+  }
   setView({ mode }) { const app = this.live(); app.changeViewMode(mode); this.notify(); return { mode: app.viewMode }; }
 
   setSort({ by, order }) {
@@ -331,6 +422,7 @@ export class FilesModel {
     const app = this.live();
     if ((app._tabs || []).length >= 32) throw contractError("CONTROL_NOT_ACTIONABLE", "At most 32 tabs");
     const target = path === undefined ? app.currentPath : canonicalPath(path, { allowTilde: true });
+    if (path !== undefined) await this.list(await this.absolute(path)); // a folder that isn't there gets no tab
     const before = new Set(app._tabs.map(item => item.id));
     app.newTab(target);
     const created = app._tabs.find(item => !before.has(item.id));
@@ -371,12 +463,13 @@ export class FilesModel {
     const items = app.browser.items;
     const byPath = new Map(items.map(item => [item.path, item]));
     let chosen;
-    if (all !== undefined) chosen = all ? [...items] : [];
+    if (all !== undefined) chosen = all ? ownItems(items) : [];
     else {
       const unique = [...new Set(paths.map(value => canonicalPath(value)))];
       const missing = unique.find(value => !byPath.has(value));
       if (missing) throw contractError("TARGET_NOT_FOUND", `Not in the current folder: ${basename(missing)}`);
-      chosen = unique.map(value => byPath.get(value));
+      const outer = outermost(items, new Set(unique));
+      chosen = unique.filter(value => outer.has(value)).map(value => byPath.get(value));
     }
     app.browser.selectedIds.clear();
     for (const item of chosen) app.browser.selectedIds.add(item.path);
@@ -399,20 +492,30 @@ export class FilesModel {
     return { path: target, name: text(entry.name, 255), isDir: entry.isDir === true, isSymlink: entry.isSymlink === true, size: entry.size ?? 0, mtime: entry.mtime ?? null, sha256 };
   }
 
+  async printEntries({ paths }) {
+    const app = this.live(), files = [];
+    for (const path of paths) {
+      const target = await this.absolute(path, { allowTilde: true }), entry = await this.requireEntry(target);
+      if (entry.isDir) throw contractError("CANNOT_PRINT", "A folder can't be printed");
+      files.push(target);
+    }
+    return new FilePrint(app).print(files);
+  }
+
   // ---- mutations --------------------------------------------------------------------------------------------------------------
   async createEntry({ kind, name, parentPath }) {
     const app = this.live();
     safeName(name);
     const parent = await this.absolute(parentPath ?? app.currentPath, { allowTilde: true });
     const listing = await this.requireWritableDirectory(parent);
-    if (listing.files.some(item => item.name === name)) throw contractError("CONTROL_NOT_ACTIONABLE", `"${name}" already exists`);
+    if (listing.files.some(item => item.name === name)) throw Object.assign(contractError("CONTROL_NOT_ACTIONABLE", `"${name}" already exists`), { reason: "TARGET_EXISTS" });
     await this.rpc(kind === "folder" ? "FileManagerRpc.createDirectory" : "FileManagerRpc.createFile", { parentPath: parent, name });
     if (parent === (await this.absolute(app.currentPath, { allowTilde: true }))) await app.refreshWorkspace();
     this.notify();
     return { path: join(parent, name), kind, parent };
   }
 
-  async renameEntry({ path, newName, onConflict = "refuse" }) {
+  async renameEntry({ path, newName, onConflict = "refuse", undoing = false }) {
     const app = this.live();
     safeName(newName);
     const source = await this.absolute(path);
@@ -421,10 +524,13 @@ export class FilesModel {
     const listing = await this.requireWritableDirectory(parent);
     const target = join(parent, newName);
     if (target === source) throw contractError("INVALID_COMMAND_INPUT", "The new name equals the current name");
-    if (listing.files.some(item => item.name === newName) && onConflict !== "replace") throw contractError("CONTROL_NOT_ACTIONABLE", `"${newName}" already exists; pass onConflict: "replace" to replace it`);
+    const taken = listing.files.some(item => item.name === newName);
+    if (taken && onConflict !== "replace") throw contractError("CONTROL_NOT_ACTIONABLE", `"${newName}" already exists; pass onConflict: "replace" to replace it`);
     const sha256 = entry.isDir ? null : await this.digest(source, entry.size);
     // the policy reaches the owning backend, so a competing writer cannot be overwritten by a stale preflight
     await this.rpc("FileManagerRpc.renameOrMove", { sourcePath: source, targetPath: target, onConflict });
+    if (taken) this.undo.forget();
+    else if (!undoing) this.undo.record("rename", [{ now: target, was: source }]);
     await app.refreshWorkspace();
     this.notify();
     return { from: source, to: target, isDir: entry.isDir === true, sha256, size: entry.size ?? 0 };
@@ -437,7 +543,8 @@ export class FilesModel {
     const sources = [...new Set(await Promise.all(paths.map(value => this.absolute(value))))];
     const parent = dirname(sources[0]);
     if (sources.some(source => dirname(source) !== parent)) throw contractError("INVALID_COMMAND_INPUT", "All items must be in the same folder");
-    for (const source of sources) await this.requireEntry(source);
+    const find = this.finder();
+    for (const source of sources) await this.requireEntry(source, find);
     const folder = await this.absolute(targetDirectory ?? parent, { allowTilde: true });
     const listing = await this.requireWritableDirectory(folder);
     if (!archiveName.endsWith(`.${format}`)) throw contractError("INVALID_COMMAND_INPUT", `The archive name must end with .${format}`);
@@ -449,7 +556,31 @@ export class FilesModel {
     return { archivePath, format, names: sources.map(basename), taskId: typeof started?.taskId === "string" ? started.taskId : null };
   }
 
-  /** Extract an archive into a folder (the archive's own folder by default); existing entries are refused per entry. */
+  /** The names at the top of an archive, with whether each is a folder. */
+  async archiveEntries(archive) {
+    let listing;
+    try { listing = await this.rpc("FileManagerRpc.listDirectory", { directoryPath: archive, showHidden: true }); }
+    catch { throw contractError("CONTROL_NOT_ACTIONABLE", "The archive cannot be read"); }
+    const entries = new Map();
+    for (const item of listing?.files || []) { const [name, ...below] = String(item.name).split("/"); if (name) entries.set(name, { name, isDir: item.isDir === true || below.length > 0 }); }
+    if (!entries.size) throw contractError("CONTROL_NOT_ACTIONABLE", "The archive lists no entries");
+    return [...entries.values()];
+  }
+
+  /** What of an archive is already in the folder: [{ name, folder }], where one of the two is a folder. */
+  async extractConflicts({ archivePath, targetDirectory }) {
+    const there = new Map((await this.list(await this.absolute(targetDirectory))).files.map(item => [item.name, item]));
+    return (await this.archiveEntries(await this.absolute(archivePath))).filter(({ name }) => there.has(name)).map(({ name, isDir }) => ({ name, folder: isDir || there.get(name).isDir === true }));
+  }
+
+  /** A name for an archive of several items: their folder's, or `otherwise` for the home folder and the root; with a number when it is taken. */
+  async freeArchiveName(directory, format, otherwise) {
+    const folder = await this.absolute(directory), taken = new Set((await this.list(folder)).files.map(item => item.name));
+    const base = folder === "/" || folder === await this.homeDirectory() ? otherwise : basename(folder);
+    for (let number = 1; ; number += 1) { const name = `${base}${number > 1 ? ` (${number})` : ""}.${format}`; if (!taken.has(name)) return name; }
+  }
+
+  /** Extract an archive into a folder (the archive's own folder by default); by default existing entries are refused per entry. */
   async extract({ archivePath, targetDirectory, onConflict = "refuse" }) {
     this.live();
     const archive = await this.absolute(archivePath);
@@ -458,34 +589,57 @@ export class FilesModel {
     const target = await this.absolute(targetDirectory ?? dirname(archive), { allowTilde: true });
     await this.requireWritableDirectory(target);
     // the archive's own top-level names, read through the owning listing, tell verification what must arrive
-    let listing;
-    try { listing = await this.rpc("FileManagerRpc.listDirectory", { directoryPath: archive, showHidden: true }); }
-    catch { throw contractError("CONTROL_NOT_ACTIONABLE", "The archive cannot be read"); }
-    const names = [...new Set((listing?.files || []).map(item => String(item.name).split("/")[0]).filter(Boolean))].slice(0, 200);
-    if (!names.length) throw contractError("CONTROL_NOT_ACTIONABLE", "The archive lists no entries");
+    const names = (await this.archiveEntries(archive)).map(({ name }) => name).slice(0, 200);
     const started = await this.rpc("FileManagerRpc.extractArchive", { archivePath: archive, targetPath: target, onConflict });
     this.notify();
     return { archivePath: archive, target, names, taskId: typeof started?.taskId === "string" ? started.taskId : null };
   }
 
-  async transfer({ paths, targetDirectory, move = false, onConflict = "refuse" }) {
-    const app = this.live();
+  /** Checks a copy or move and starts it as ONE background task; the window follows it and an agent's command waits a while. */
+  async transfer({ paths, targetDirectory, move = false, onConflict = "refuse", replacePaths = [], undoing = false }) {
+    this.live();
+    if (paths.length > MAX_TRANSFER) throw contractError("INVALID_COMMAND_INPUT", `At most ${MAX_TRANSFER} items at once`);
     const sources = [...new Set(await Promise.all(paths.map(value => this.absolute(value))))];
     const target = await this.absolute(targetDirectory, { allowTilde: true });
     const targetListing = await this.requireWritableDirectory(target);
     const names = new Set(targetListing.files.map(item => item.name));
+    const replacing = new Set(replacePaths);
+    const find = this.finder(), folders = new Map(); // each source folder is read once, however many of its items are copied
     const plan = [];
+    let digestBytes = 0;
     for (const source of sources) {
-      const entry = await this.requireEntry(source);
-      if (entry.isDir && (target === source || target.startsWith(`${source}/`))) throw contractError("INVALID_COMMAND_INPUT", "A folder cannot be moved or copied into itself");
+      const folder = dirname(source);
+      if (!folders.has(folder)) folders.set(folder, new Map((await find.folder(folder).catch(() => ({ files: [] }))).files.map(item => [item.name, item])));
+      const entry = folders.get(folder).get(basename(source));
+      if (!entry) throw refused("TARGET_NOT_FOUND", "SOURCE_MISSING", `No such file or folder: ${basename(source)}`);
+      if (entry.isDir && (target === source || target.startsWith(`${source}/`))) throw refused("INVALID_COMMAND_INPUT", "MOVE_INTO_SELF", "A folder cannot be moved or copied into itself");
       const sameDirectory = dirname(source) === target;
-      if (move && sameDirectory) throw contractError("INVALID_COMMAND_INPUT", "The item is already in that folder");
-      if (!sameDirectory && names.has(entry.name) && onConflict !== "replace") throw contractError("CONTROL_NOT_ACTIONABLE", `"${entry.name}" already exists in the target; pass onConflict: "replace" to replace it`);
-      plan.push({ source, name: entry.name, isDir: entry.isDir === true, size: entry.size ?? 0, sha256: entry.isDir ? null : await this.digest(source, entry.size), sameDirectory });
+      if (move && sameDirectory) throw refused("INVALID_COMMAND_INPUT", "SAME_PATH", "The item is already in that folder");
+      if (!sameDirectory && names.has(entry.name) && onConflict !== "replace" && !replacing.has(source)) throw refused("CONTROL_NOT_ACTIONABLE", "TARGET_EXISTS", `"${entry.name}" already exists in the target; pass onConflict: "replace" to replace it`);
+      digestBytes += entry.isDir ? 0 : entry.size ?? 0;
+      const sha256 = entry.isDir || digestBytes > DIGEST_TOTAL ? null : await this.digest(source, entry.size);
+      plan.push({ source, name: entry.name, isDir: entry.isDir === true, size: entry.size ?? 0, sha256, sameDirectory });
     }
-    if (move) await this.guardDestructive(sources);
-    const started = await this.rpc("FileManagerRpc.copyOrMove", { sourcePaths: sources, targetDirectory: target, isMove: move, onConflict });
-    return { target, move, plan, existingBefore: [...names], taskId: typeof started?.taskId === "string" ? started.taskId : null };
+    if (move) { await this.guardDestructive(sources); await this.requireRemovable(sources, find); }
+    const started = await this.rpc("FileManagerRpc.copyOrMove", { sourcePaths: sources, targetDirectory: target, isMove: move, onConflict, ...(replacing.size ? { onConflict: "replace", replacePaths: sources.filter(source => replacing.has(source)) } : {}) });
+    const taskId = typeof started?.taskId === "string" ? started.taskId : null;
+    if (plan.some(item => !item.sameDirectory && names.has(item.name))) this.undo.forget();
+    else if (move && !undoing) this.followForUndo("move", plan.map(item => ({ now: join(target, item.name), was: item.source })), taskId);
+    return { target, move, plan, taskId };
+  }
+
+  followForUndo(kind, items, taskId) {
+    if (taskId && this.app.fileTasks) void this.undo.follow(kind, items, this.app.fileTasks.waitFor(taskId));
+  }
+
+  async cancelTask({ taskId }) {
+    this.live();
+    const task = await this.readTask(taskId);
+    if (!task || !["copy", "move", "delete", "compress", "extract"].includes(task.type)) throw contractError("TARGET_NOT_FOUND", "No such file task");
+    if (["completed", "failed", "cancelled"].includes(task.status)) throw contractError("CONTROL_NOT_ACTIONABLE", "The task has already ended");
+    const answer = await this.rpc("TaskRunnerRpc.cancelTask", { id: taskId });
+    if (answer?.success !== true) throw contractError("CONTROL_NOT_ACTIONABLE", "This task cannot be stopped");
+    return { taskId };
   }
 
   async trash({ paths }) {
@@ -493,50 +647,69 @@ export class FilesModel {
     const sources = [...new Set(await Promise.all(paths.map(value => this.absolute(value))))];
     const trashDir = (await this.protectedPaths()).trash;
     if (!trashDir) throw contractError("TARGET_NOT_READY", "The Trash location is unknown");
-    for (const source of sources) await this.requireEntry(source);
+    const find = this.finder();
+    for (const source of sources) await this.requireEntry(source, find);
     await this.guardDestructive(sources);
+    await this.requireRemovable(sources, find);
     for (const source of sources) if (source.startsWith(`${trashDir}/`)) throw contractError("INVALID_COMMAND_INPUT", "Items already in the Trash cannot be trashed again");
     const before = new Set((await this.list(trashDir).catch(() => ({ files: [] }))).files.map(item => item.name));
     const trashed = await this.rpc("FileManagerRpc.trashPaths", { paths: sources });
+    const inTrash = (trashed?.results || []).filter(item => item.trashName).map(item => ({ now: join(trashDir, item.trashName), was: item.path, item }));
+    const atOnce = inTrash.filter(({ item }) => item.trashed === true), later = inTrash.filter(({ item }) => item.pending === true);
+    if (atOnce.length) this.undo.record("trash", atOnce);
+    if (later.length) this.followForUndo("trash", later, trashed.taskId);
     // usage B3: refresh first, so the view shows what really moved, then report the count and the first failure
     await app.refreshWorkspace().catch(() => {});
-    const failures = (trashed?.results || []).filter(item => item.trashed !== true);
+    const failures = (trashed?.results || []).filter(item => item.trashed !== true && item.pending !== true);
     if (failures.length) throw partialError("trash", sources.length, failures, item => item.path);
     this.notify();
-    return { sources, trashDir, trashBefore: [...before] };
+    const done = { sources, trashDir, trashBefore: [...before] };
+    return trashed?.taskId ? this.settled({ ...done, taskId: trashed.taskId }, ["moved"]) : done;
   }
 
-  async restore({ paths }) {
+  /** `originals` (Undo): where each of `paths` came from; another item that got the same name in the Trash is refused. */
+  async restore({ paths, originals = null }) {
     const app = this.live();
     const sources = [...new Set(await Promise.all(paths.map(value => this.absolute(value))))];
     const { trash, home } = await this.protectedPaths();
     if (!trash) throw contractError("TARGET_NOT_READY", "The Trash location is unknown");
-    const plan = [];
+    const plan = [], find = this.finder();
     for (const source of sources) {
       if (dirname(source) !== trash) throw contractError("INVALID_COMMAND_INPUT", "Only items directly inside the Trash can be restored");
-      await this.requireEntry(source);
-      let original = join(home, basename(source));
+      await this.requireEntry(source, find);
+      let original = join(home, basename(source)), noted = false;
       try {
         const info = await this.rpc("FileManagerRpc.readFile", { filePath: join(dirname(dirname(trash)), `Trash/info/${basename(source)}.trashinfo`), encoding: "utf8" });
         const line = String(info?.content ?? "").split("\n").find(item => item.startsWith("Path="));
-        if (line) { try { original = decodeURIComponent(line.slice(5).trim()); } catch { original = line.slice(5).trim(); } }
+        if (line) { noted = true; try { original = decodeURIComponent(line.slice(5).trim()); } catch { original = line.slice(5).trim(); } }
       } catch { /* no trash info: the service restores into the home folder */ }
-      if (await this.find(original)) throw contractError("CONTROL_NOT_ACTIONABLE", `Restoring would replace an existing "${basename(original)}"`);
+      if (originals && !noted && !originals.includes(original)) throw Object.assign(refused("CONTROL_NOT_ACTIONABLE", "TRASH_METADATA_INVALID", `The Trash does not say where "${basename(source)}" came from`), { withoutNote: source });
+      if (originals && !originals.includes(original)) throw refused("TARGET_NOT_FOUND", "SOURCE_MISSING", "The item is no longer in the Trash");
+      if (await find(original)) throw contractError("CONTROL_NOT_ACTIONABLE", `Restoring would replace an existing "${basename(original)}"`);
       plan.push({ trashPath: source, original });
     }
     const restored = await this.rpc("FileManagerRpc.restorePaths", { paths: sources, onConflict: "refuse" });
     await app.refreshWorkspace().catch(() => {});
-    const failures = (restored?.results || []).filter(item => item.restored !== true);
+    const failures = (restored?.results || []).filter(item => item.restored !== true && item.pending !== true);
     if (failures.length) throw partialError("restore", sources.length, failures, item => item.path);
     this.notify();
-    return { plan };
+    let state = { plan };
+    const until = Date.now() + this.transferWaitMs;
+    for (const { taskId } of (restored?.results || []).filter(item => item.taskId)) {
+      if (Date.now() >= until) return { plan, taskId, state: "running", finished: false };
+      state = await this.settled({ plan, taskId }, ["moved"], until - Date.now());
+      if (state.state === "running") break;
+    }
+    return state;
   }
 
   async deleteEntries({ paths }) {
     const app = this.live();
     const sources = [...new Set(await Promise.all(paths.map(value => this.absolute(value))))];
-    for (const source of sources) await this.requireEntry(source);
+    const find = this.finder();
+    for (const source of sources) await this.requireEntry(source, find);
     await this.guardDestructive(sources);
+    await this.requireRemovable(sources, find);
     const started = await this.rpc("FileManagerRpc.deletePaths", { paths: sources });
     this.notify();
     return { sources, taskId: typeof started?.taskId === "string" ? started.taskId : null, refreshed: await app.refreshWorkspace().then(() => true, () => false) };

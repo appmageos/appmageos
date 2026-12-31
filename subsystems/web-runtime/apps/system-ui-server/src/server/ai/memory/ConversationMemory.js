@@ -6,14 +6,21 @@
 // rank) and brute force. A conversation marked "don't remember" is never indexed nor found;
 // deleting a conversation deletes its vectors. Recall blocks are stored with the user message
 // (cache-safe, like the operation lookup) and never repeat what the conversation already has.
+//
+// Vectors of two models can't be compared. When another model becomes the one to use, the earlier one goes on
+// answering (and gets new exchanges) until the new index holds as much; that index is made in the background, slowly.
 
 import { textsIn } from "../permissions/Destinations.js";
+import { isCallThread, kindsAskedFor } from "../permissions/PrivateReads.js";
 
 const RRF_K = 60;
 const EXCHANGE_CHARS = 1500;
 const QUERY_EMBED_TIMEOUT_MS = 2500;
-const RECALL_MIN_SIMILARITY = 0.6; // meaning alone
-const RECALL_MIN_SIMILARITY_WITH_KEYWORD = 0.45; // meaning and keyword together
+// How alike a question and an exchange must be, from meaning alone and together with a keyword. Every model has its
+// own scale: LocalModelCatalog.js `recall` says it where these don't fit.
+const RECALL_MIN_SIMILARITY = { alone: 0.6, withKeyword: 0.45 };
+const REBUILD_BATCH = 8;
+const REBUILD_PAUSE_MS = 1000; // at least, and three times as long as the batch took: a quarter of the time at most
 const RECALL_LIMIT = 3;
 const CHARS_PER_TOKEN = 4;
 export const RECALL_MAX_TOKENS = 350;
@@ -65,8 +72,14 @@ const STATES_DECISION = /\b(we('| a)re going with|i'?m going with|going with|we 
 const dateOf = (ms) => (Number.isFinite(ms) ? new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "");
 
 export class ConversationMemory {
-  /** @param {{ store: () => Promise<object>, embedder: () => Promise<{modelId, embed}|null>, log?: object }} options */
-  constructor({ store, embedder, log = null }) {
+  /**
+   * @param {{ store: () => Promise<object>, embedder: () => Promise<{modelId, embed, recall?, others?}|null>, mayRebuild?: () => Promise<boolean>, log?: object }} options
+   *   others: further models on this computer that may still hold an index; mayRebuild: false while battery saver is on.
+   */
+  constructor({ store, embedder, mayRebuild = async () => true, pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); }), log = null }) {
+    this.mayRebuild = mayRebuild;
+    this.pause = pause;
+    this._rebuilding = null;
     this.store = store;
     this.embedder = embedder;
     this.log = log;
@@ -77,23 +90,55 @@ export class ConversationMemory {
     try { return (await this.embedder()) || null; } catch { return null; }
   }
 
+  /** The model whose index answers now: the one to use, or an earlier one while that knows more. */
+  async _serving(store, chosen) {
+    if (!chosen?.others?.length) return chosen;
+    const counts = await store.memoryCounts();
+    const count = (model) => counts.get(model.modelId) || 0;
+    const previous = chosen.others.reduce((best, other) => (count(other) > count(best) ? other : best), chosen);
+    if (previous === chosen || !(await store.memoryUnindexed(chosen.modelId, { limit: 1 })).length) return chosen;
+    return previous;
+  }
+
+  async _embedPending(store, model, { limit, threadId = null }) {
+    const pending = await store.memoryUnindexed(model.modelId, { limit, threadId });
+    for (let i = 0; i < pending.length; i += 16) {
+      const batch = pending.slice(i, i + 16);
+      const texts = batch.map((e) => exchangeText(e.user, e.answer));
+      const vectors = await model.embed(texts);
+      await store.memoryPut(batch.map((e, j) => ({ threadId: e.threadId, userSeq: e.userSeq, answerSeq: e.answerSeq, model: model.modelId, text: texts[j], vector: vectors[j] })));
+    }
+    return pending.length;
+  }
+
+  /** Makes the index of a newly chosen model, in small steps. Stops while battery saver is on; the next turn goes on. */
+  _rebuild(store, model) {
+    this._rebuilding ||= (async () => {
+      let done = 0;
+      while (await this.mayRebuild()) {
+        const started = Date.now();
+        const count = await this._embedPending(store, model, { limit: REBUILD_BATCH });
+        if (!count) break;
+        done += count;
+        await this.pause(Math.max(REBUILD_PAUSE_MS, 3 * (Date.now() - started)));
+      }
+      if (done) this.log?.info?.("ConversationMemory: index for the new model", { count: done, model: model.modelId });
+    })().catch((error) => this.log?.warn?.("ConversationMemory: index for the new model stopped", { error: error?.message }))
+      .finally(() => { this._rebuilding = null; });
+    return this._rebuilding;
+  }
+
   /** Embeds exchanges not yet indexed (at most `limit` per call); one run at a time. */
   async indexPending({ limit = 50, threadId = null } = {}) {
     if (this._indexing) return this._indexing;
     this._indexing = (async () => {
-      const embedder = await this._embedder();
-      if (!embedder) return 0;
+      const chosen = await this._embedder();
+      if (!chosen) return 0;
       const store = await this.store();
-      const pending = await store.memoryUnindexed(embedder.modelId, { limit, threadId });
-      let done = 0;
-      for (let i = 0; i < pending.length; i += 16) {
-        const batch = pending.slice(i, i + 16);
-        const texts = batch.map((e) => exchangeText(e.user, e.answer));
-        const vectors = await embedder.embed(texts);
-        await store.memoryPut(batch.map((e, j) => ({ threadId: e.threadId, userSeq: e.userSeq, answerSeq: e.answerSeq, model: embedder.modelId, text: texts[j], vector: vectors[j] })));
-        done += batch.length;
-      }
-      if (done) this.log?.info?.("ConversationMemory: exchanges indexed", { count: done, model: embedder.modelId });
+      const serving = await this._serving(store, chosen);
+      const done = await this._embedPending(store, serving, { limit, threadId });
+      if (done) this.log?.info?.("ConversationMemory: exchanges indexed", { count: done, model: serving.modelId });
+      if (serving !== chosen) this._rebuild(store, chosen); // not awaited
       return done;
     })().catch((error) => { this.log?.warn?.("ConversationMemory: indexing failed", { error: error?.message }); return 0; })
       .finally(() => { this._indexing = null; });
@@ -108,7 +153,8 @@ export class ConversationMemory {
     const text = String(query || "").trim();
     if (text.length < 3) return [];
     const store = await this.store();
-    const embedder = await this._embedder();
+    const embedder = await this._serving(store, await this._embedder());
+    const enough = { ...RECALL_MIN_SIMILARITY, ...embedder?.recall };
     // Conversations with the person only: a background helper's thread (subagent-*) is work output, and an earlier
     // take's "Find venue" helper outranked the "Launch venue" decision and made the Assistant retract it (b3, test VM,
     // 2026-12-11)
@@ -163,7 +209,7 @@ export class ConversationMemory {
       const when = Number.isFinite(Number(stamped)) ? Number(stamped) : Date.parse(stamped || createdAt || "") || null;
       if (!exchange) exchange = messages.map((m) => `${m.message.role === "user" ? "User" : "Assistant"}: ${String(m.message.content || "").slice(0, 400)}`).join("\n");
       if (!title) title = (await store.getThread(row.threadId))?.title || null;
-      found.push({ score, when, user, hit: { threadId: row.threadId, title, date: dateOf(when), userSeq: row.userSeq, answerSeq: row.answerSeq, text: exchange, similarity: Number(similarity.toFixed(3)), via, untrusted: user?.source || null,
+      found.push({ score, when, user, hit: { threadId: row.threadId, title, date: dateOf(when), userSeq: row.userSeq, answerSeq: row.answerSeq, text: exchange, similarity: Number(similarity.toFixed(3)), via, strong: similarity >= (via.includes("keyword") ? enough.withKeyword : enough.alone), untrusted: user?.source || null,
         own: messages.length > 0 && !textsIn(messages.map((m) => m.message)).length } });
     }
     [...found].sort((a, b) => (b.when || 0) - (a.when || 0)).forEach((f, rank) => { if (f.when) f.score += RECENCY_WEIGHT / (RRF_K + rank); });
@@ -179,7 +225,9 @@ export class ConversationMemory {
     const words = String(query || "").trim().split(/\s+/u).filter(Boolean);
     if (words.length < 3) return null;
     const hits = await this.search(query, { excludeThreadId: threadId, limit: 6 });
-    const strong = hits.filter((h) => h.similarity >= RECALL_MIN_SIMILARITY || (h.via.includes("keyword") && h.similarity >= RECALL_MIN_SIMILARITY_WITH_KEYWORD));
+    // What was said in a phone call comes along only when these words ask for calls; search_memory finds it otherwise.
+    const calls = kindsAskedFor(query).includes("calls");
+    const strong = hits.filter((h) => h.strong && (calls || !isCallThread(h.threadId)));
     // The same question asked in several conversations is recalled once (the most relevant).
     const asked = new Set();
     const fresh = strong.filter((h) => !exclude.has(`${h.threadId}#${h.userSeq}`)).filter((h) => {

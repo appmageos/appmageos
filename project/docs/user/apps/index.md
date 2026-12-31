@@ -2,8 +2,8 @@
 title: Built-in Apps
 description: Guides for the apps that come with AppMageOS.
 guide: user
-version: 0.3.0
-last_updated: 2026-12-19
+version: 0.4.0
+last_updated: 2026-12-29
 maturity: preview
 ---
 
@@ -28,7 +28,7 @@ use it.
 
 ## Work and create
 
-- [**Office**](office.md) — Documents, spreadsheets, presentations and PDFs
+- [**Office**](office.md) — Documents, spreadsheets and PDFs
 - [**Text Editor**](text-editor.md) — Plain text, code and Markdown
 - [**Draw**](draw.md) — Drawings and diagrams
 - [**Studio**](studio.md) — Make videos: timeline, captions, narration and sound
@@ -39,6 +39,7 @@ use it.
 ## Your computer
 
 - [**Settings**](settings.md) — Every setting, from display to your AppMage Account
+- [**Help**](help.md) — The guides of every app, also without the internet
 - [**App Center**](app-center.md) — Install apps, and see what you made under **My creations**
 - [**Machines**](machines.md) — Boxes for Android, Windows and Linux apps, and virtual machines
 - [**Resources**](task-manager.md) — What is using your processor, memory and disk

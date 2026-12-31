@@ -259,7 +259,7 @@ export class LoginDecisionPanel {
         const row = host.el("div", "obtp-login-account");
         const name = account.username || this.text("Saved account");
         const textCol = host.el("div", "obtp-login-account-text");
-        textCol.append(host.el("bdi", "obtp-login-username", name),
+        textCol.append(host.el("bdi", "obtp-login-username", { name }),
           account.lastUsed ? this.timeNode(account.lastUsed, "Last used {time}") : host.el("span", "obtp-login-meta", this.text("Not used yet")));
         if (account.createdByAssistant) textCol.append(host.el("span", "obtp-login-meta", this.text("Created by the Assistant")));
         const remove = button(this.text("Remove"), "remove-" + index, "danger-ghost");

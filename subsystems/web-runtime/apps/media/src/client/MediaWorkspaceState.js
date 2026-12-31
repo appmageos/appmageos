@@ -9,11 +9,12 @@ export class MediaWorkspaceState {
     this.activeRadioSubtab = "explore"; // 'explore', 'favorites', 'search', 'categories'
     this.searchQuery = "";
     this.isSearchActive = false;
-    this.activeModal = null; // null, 'open_url', 'add_radio', 'create_playlist', 'media_info'
+    this.activeModal = null; // null, 'open_url', 'add_radio', 'create_playlist', 'library_folders', 'media_info'
     this.modalData = null;
     this.isVideoFullscreen = false;
     this.isVideoMiniPlayer = false;
     this.sidebarCollapsed = false;
+    this.radioCategory = null; // { type: 'tag'|'country', name, value }: the Radio view opens with these stations
     this.viewDetailContext = null; // { type: 'album'|'artist'|'playlist', id, name }
     this.listeners = new Set();
   }

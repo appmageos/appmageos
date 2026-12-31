@@ -14,6 +14,8 @@ export const MessageType = Object.freeze({
 
 export const DEFAULT_LIMITS = Object.freeze({
   maxMessageBytes: 16 * 1024 * 1024,
+  // Lists, objects and single values together in one call of an installed app.
+  maxAppCallValues: 100_000,
   maxPendingRequests: 128,
   maxSubscriptions: 256,
   maxBufferedBytes: 32 * 1024 * 1024,

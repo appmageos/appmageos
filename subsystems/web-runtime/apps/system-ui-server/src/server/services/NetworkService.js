@@ -1,6 +1,8 @@
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import dbus from "../helpers/dbus.js";
 import { holdBus, systemBus } from "../helpers/system-bus.js";
+import { nameDeleted } from "../sync/nameDeleted.js";
+import { wifiId } from "../sync/PersonalSync.js";
 import WifiReconnect from "../helpers/wifi-reconnect.js";
 import { WIFI_CONNECT_DEADLINE_MS, classifyWifiFailure, validPassphrase, wifiJoinError } from "../helpers/wifi-problems.js";
 
@@ -228,13 +230,14 @@ export default class NetworkService extends BaseService {
     try {
       const root = await this.bus.getProxyObject("net.connman.iwd", "/");
       const objects = await root.getInterface("org.freedesktop.DBus.ObjectManager").GetManagedObjects();
-      this.wifiStationPath = null;
-      this.wifiDevicePath = null;
-      for (const [objectPath, interfaces] of Object.entries(objects)) {
-        if (interfaces["net.connman.iwd.Station"] && !this.wifiStationPath) this.wifiStationPath = objectPath;
-        if (interfaces["net.connman.iwd.Device"] && !this.wifiDevicePath) this.wifiDevicePath = objectPath;
-      }
+      this.iwdUnread = false;
+      const holders = name => Object.keys(objects).filter(objectPath => objects[objectPath][`net.connman.iwd.${name}`]);
+      const devices = holders("Device");
+      this.wifiStationPath = holders("Station")[0] || null;
+      // The adapter of the station; with Wi-Fi off there is no station, and the adapter stays the one it was.
+      this.wifiDevicePath = [this.wifiStationPath, this.wifiDevicePath].find(objectPath => devices.includes(objectPath)) || devices[0] || null;
     } catch (error) {
+      this.iwdUnread = true;
       this.wifiStationPath = null;
       this.wifiDevicePath = null;
       this.log.warn("NetworkService: iwd is unavailable:", error.message);
@@ -248,7 +251,9 @@ export default class NetworkService extends BaseService {
 
   async getWifiStatus(retry = true) {
     if (!this.wifiStationPath) await this.initIwdConnection();
-    if (!this.wifiStationPath) return { available: false, enabled: false, scanning: false, connected: false, ssid: null, signal: 0 };
+    // `unread`: iwd did not answer, so whether there is an adapter is not known.
+    if (!this.wifiStationPath && this.wifiDevicePath) return this._statusWithoutStation();
+    if (!this.wifiStationPath) return { available: false, enabled: false, scanning: false, connected: false, ssid: null, signal: 0, ...(this.iwdUnread ? { unread: true } : {}) };
     try {
       const stationObject = await this.bus.getProxyObject("net.connman.iwd", this.wifiStationPath);
       const properties = stationObject.getInterface("org.freedesktop.DBus.Properties");
@@ -303,10 +308,34 @@ export default class NetworkService extends BaseService {
       // A path from before an iwd restart or adapter change: look the objects up again once.
       if (retry) {
         await this.initIwdConnection();
-        if (this.wifiStationPath) return this.getWifiStatus(false);
+        if (this.wifiStationPath || this.wifiDevicePath) return this.getWifiStatus(false);
       }
       this.log.error("NetworkService.getWifiStatus error:", error.message);
       return { available: true, enabled: false, scanning: false, connected: false, ssid: null, signal: 0, error: error.message };
+    }
+  }
+
+  /** iwd takes the Station away while the adapter is switched off: Wi-Fi is off then, not missing and not unread. */
+  async _statusWithoutStation() {
+    const status = { available: true, enabled: false, scanning: false, connected: false, state: "disconnected", ssid: null, signal: 0, connecting: false, connectingSsid: null, failure: null, device: this.wifiDevicePath };
+    try {
+      return { ...status, enabled: Boolean(unwrap(await (await this._properties(this.wifiDevicePath)).Get("net.connman.iwd.Device", "Powered"))) };
+    } catch (error) {
+      this.log.error("NetworkService.getWifiStatus error:", error.message);
+      return { ...status, error: error.message };
+    }
+  }
+
+  /** The Station of the adapter, looked up again when it went or came since; null while Wi-Fi is off. */
+  async _station() {
+    if (!this.wifiStationPath) await this.initIwdConnection();
+    if (!this.wifiStationPath) return null;
+    const read = async () => (await this.bus.getProxyObject("net.connman.iwd", this.wifiStationPath)).getInterface("net.connman.iwd.Station");
+    try {
+      return await read();
+    } catch {
+      await this.initIwdConnection();
+      return this.wifiStationPath ? read() : null;
     }
   }
 
@@ -320,10 +349,8 @@ export default class NetworkService extends BaseService {
   }
 
   async getOrderedNetworks(triggerScan = true) {
-    if (!this.wifiStationPath) await this.initIwdConnection();
-    if (!this.wifiStationPath) return [];
-    const object = await this.bus.getProxyObject("net.connman.iwd", this.wifiStationPath);
-    const station = object.getInterface("net.connman.iwd.Station");
+    const station = await this._station();
+    if (!station) return [];
     if (triggerScan) {
       station.Scan().catch(error => this.log.debug?.("iwd scan already active:", error.message));
       await new Promise(resolve => setTimeout(resolve, 1200));
@@ -487,6 +514,7 @@ export default class NetworkService extends BaseService {
     if (!known) throw new Error(`${ssid} is not a saved network.`);
     const object = await this.bus.getProxyObject("net.connman.iwd", known.path);
     await object.getInterface("net.connman.iwd.KnownNetwork").Forget();
+    await nameDeleted(this.appServer, "wifi", [wifiId(ssid)], this.log);
     return { success: true };
   }
 

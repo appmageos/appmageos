@@ -7,7 +7,7 @@ import { OsContactsApp } from "../src/client/components/OsContactsApp.js";
 import { ContactsStateStore } from "../src/client/ContactsStateStore.js";
 import { ContactsListPane } from "../src/client/components/ContactsListPane.js";
 import { contactsComponent, destroyContactsComponent } from "./helpers/contacts-component-fixture.js";
-import { esc, safeImageSrc } from "../src/client/escape.js";
+import { esc, reachUrl, safeImageSrc } from "../src/client/escape.js";
 
 const SECRET_NOTE = "SECRET-NOTE-TEXT";
 const dir = new URL("../src/client/components/", import.meta.url);
@@ -71,14 +71,15 @@ const state = fixture => fixture.commands.read("contacts.state", {}).value;
 const code = expected => error => error.code === expected;
 const anyCode = (...expected) => error => expected.includes(error.code);
 
-test("contract describes strict bounded commands and states; external channels and account management are not commands", async () => {
+test("contract describes strict bounded commands and states; account management is no command, and reaching a person calls and sends nothing", async () => {
   const { commands } = await build();
   const description = commands.describe();
-  assert.deepEqual(description.commands.map(item => item.id).sort(), ["contacts.contact.create", "contacts.contact.delete", "contacts.contact.merge", "contacts.contact.read", "contacts.contact.update",
-    "contacts.editor.open", "contacts.favorite.set", "contacts.filter.set", "contacts.list.create", "contacts.list.delete", "contacts.list.membership.set", "contacts.search.set", "contacts.select", "contacts.selection.set", "contacts.sync.now"]);
+  assert.deepEqual(description.commands.map(item => item.id).sort(), ["contacts.change.decide", "contacts.contact.copy", "contacts.contact.create", "contacts.contact.delete", "contacts.contact.merge", "contacts.contact.reach", "contacts.contact.read", "contacts.contact.split", "contacts.contact.update", "contacts.duplicates.dismiss", "contacts.duplicates.open", "contacts.duplicates.read",
+    "contacts.editor.open", "contacts.favorite.set", "contacts.file.export", "contacts.file.import", "contacts.file.open", "contacts.filter.set", "contacts.list.create", "contacts.list.delete", "contacts.list.membership.set", "contacts.search.set", "contacts.select", "contacts.selection.set", "contacts.source.decide", "contacts.sync.now", "contacts.website.open"]);
   assert.deepEqual(description.states.map(item => item.id).sort(), ["contacts.list", "contacts.state"]);
   for (const item of [...description.commands, ...description.states]) { assert.equal(item.inputSchema.additionalProperties, false, item.id); assert.ok(item.description.length > 20, item.id); }
-  assert.ok(!description.commands.some(item => /whatsapp|email|call|copy|account/u.test(item.id)));
+  assert.ok(!description.commands.some(item => /account/u.test(item.id)));
+  assert.match(description.commands.find(item => item.id === "contacts.contact.reach").description, /Nothing is called or sent/u);
   assert.match(description.commands.find(item => item.id === "contacts.contact.delete").description, /DESTRUCTIVE/u);
 });
 
@@ -146,6 +147,19 @@ test("favorite, search and filter are verified against independent RPC counts", 
   await assert.rejects(fixture.commands.execute("contacts.favorite.set", { contactId: "ghost", starred: true }), code("TARGET_NOT_FOUND"));
 });
 
+test("the numbers beside All Contacts and Favorites follow every change, down to none", async () => {
+  const fixture = await build(), counts = () => { const { all, starred } = state(fixture).counts; return [all, starred]; };
+  const ada = await fixture.seed("Ada");
+  await fixture.seed("Bob");
+  assert.deepEqual(counts(), [2, 0]);
+  await fixture.commands.execute("contacts.favorite.set", { contactId: ada, starred: true });
+  assert.deepEqual(counts(), [2, 1]);
+  await fixture.commands.execute("contacts.filter.set", { starred: true });
+  await fixture.commands.execute("contacts.contact.delete", { contactIds: [ada] });
+  await fixture.store.refreshContacts(false);
+  assert.deepEqual(counts(), [1, 0], "while a filter is on too");
+});
+
 test("a failing list RPC is reported, not shown as an empty address book", async () => {
   const fixture = await build({ failList: true });
   assert.equal(state(fixture).refresh.ok, false);
@@ -167,6 +181,26 @@ test("select and multi-select use exact visible ids, allVisible, and reject unkn
   await assert.rejects(fixture.commands.execute("contacts.selection.set", { contactIds: ["ghost"] }), code("TARGET_NOT_FOUND"));
   await assert.rejects(fixture.commands.execute("contacts.selection.set", {}), code("INVALID_COMMAND_INPUT"));
   await assert.rejects(fixture.commands.execute("contacts.selection.set", { contactIds: [ids[0]], allVisible: true }), code("INVALID_COMMAND_INPUT"));
+});
+
+test("people are selected over several searches; the questions name them all, and one can be taken out of a long selection", async () => {
+  const fixture = await build();
+  const ada = await fixture.seed("Ada"), bob = await fixture.seed("Bob"), run = (id, input) => fixture.commands.execute(id, input);
+  await run("contacts.search.set", { query: "Ada" });
+  await run("contacts.selection.set", { contactIds: [ada], change: "add" });
+  await run("contacts.search.set", { query: "Bob" });
+  assert.deepEqual((await run("contacts.selection.set", { contactIds: [bob], change: "add" })).result, { selectedCount: 2, multiSelect: true });
+  assert.deepEqual(fixture.store.contactsOf([ada, bob]).map(contact => contact.displayName), ["Ada", "Bob"]);
+  assert.equal((await run("contacts.selection.set", { contactIds: [ada], change: "remove" })).verification.passed, true);
+  assert.deepEqual([...fixture.store.state.selectedContactIds], [bob]);
+  await run("contacts.search.set", { query: "" });
+  for (let at = 0; at < 230; at += 1) fixture.fake.contacts.set(`x${at}`, { id: `x${at}`, displayName: `X ${at}`, phones: [], emails: [] });
+  await fixture.store.refreshContacts(false);
+  await run("contacts.selection.set", { allVisible: true });
+  assert.equal((await run("contacts.selection.set", { contactIds: ["x7"], change: "remove" })).result.selectedCount, 231);
+  fixture.fake.contacts.delete("x8");
+  await fixture.store.refreshContacts(false);
+  assert.equal(state(fixture).selection.selectedCount, 230, "who was deleted elsewhere isn't selected any more");
 });
 
 test("delete, merge and list membership are confirmed by the service, with exact ids and bounds", async () => {
@@ -193,6 +227,45 @@ test("delete, merge and list membership are confirmed by the service, with exact
   await assert.rejects(fixture.commands.execute("contacts.contact.delete", { contactIds: ["ghost"] }), code("TARGET_NOT_FOUND"));
   await assert.rejects(fixture.commands.execute("contacts.contact.delete", { contactIds: Array.from({ length: 51 }, (_, i) => `c${i}`) }), code("INVALID_COMMAND_INPUT"));
   assert.ok(fixture.fake.contacts.has(a), "unrelated records were not touched");
+});
+
+test("reaching a person opens what the buttons open, with a number the contact has, and calls or sends nothing", async () => {
+  const fixture = await build(), opened = [], run = (id, input) => fixture.commands.execute(id, input);
+  const inner = fixture.store.rpc.bind(fixture.store);
+  fixture.store.rpc = async (method, params) => { if (method !== "DesktopAppRegistryRpc.openUrl") return inner(method, params); opened.push(params.url); return {}; };
+  const ada = await fixture.seed("Ada", { phones: [{ value: "+1 555 0100" }, { value: "+1 555 0101" }], emails: [{ value: "ada+tag@example.invalid" }] }), bob = await fixture.seed("Bob");
+  fixture.fake.contacts.get(ada).websites = [{ value: "ada.example.invalid" }];
+  assert.deepEqual((await run("contacts.contact.reach", { contactId: ada, way: "call" })).result, { contactId: ada, value: "+1 555 0100", opened: true, way: "call", calledOrSent: false });
+  await run("contacts.contact.reach", { contactId: ada, way: "whatsapp", value: "+1 555 0101" });
+  await run("contacts.contact.reach", { contactId: ada, way: "email" });
+  await run("contacts.website.open", { contactId: ada, address: "ada.example.invalid" });
+  const all = ["tel:+15550100", "https://wa.me/15550101", "mailto:ada%2Btag%40example.invalid", "https://ada.example.invalid"];
+  assert.deepEqual(opened, all);
+  await assert.rejects(run("contacts.contact.reach", { contactId: ada, way: "call", value: "+1 555 0199" }), code("TARGET_NOT_FOUND"));
+  await assert.rejects(run("contacts.website.open", { contactId: ada, address: "other.example.invalid" }), code("TARGET_NOT_FOUND"));
+  await assert.rejects(run("contacts.contact.reach", { contactId: bob, way: "email" }), code("TARGET_NOT_FOUND"));
+  assert.deepEqual(opened, all, "nothing else was opened");
+});
+
+test("a contact is copied as Copy Info copies it, or one value of it; the clipboard's refusal is no success", async t => {
+  const fixture = await build(), original = Object.getOwnPropertyDescriptor(globalThis, "navigator"), copied = [];
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); else delete globalThis.navigator; });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async value => { copied.push(value); } } } });
+  const contactId = await fixture.seed("Ada & Co", { phones: [{ value: "+1 555 0100", label: "home" }] });
+  const { result } = await fixture.commands.execute("contacts.contact.copy", { contactId });
+  await fixture.commands.execute("contacts.contact.copy", { contactId, value: "+1 555 0100" });
+  assert.deepEqual([copied, result], [["Ada & Co\nhome: +1 555 0100", "+1 555 0100"], { contactId, copied: true }]);
+  await assert.rejects(fixture.commands.execute("contacts.contact.copy", { contactId, value: "something else" }), code("TARGET_NOT_FOUND"));
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  await assert.rejects(fixture.commands.execute("contacts.contact.copy", { contactId }), code("CLIPBOARD_FAILED"));
+});
+
+test("reading a joined contact names its entries, so that one can be taken out", async () => {
+  const fixture = await build(), contactId = await fixture.seed("Ada");
+  Object.assign(fixture.fake.contacts.get(contactId), { lists: [{ id: "l1", name: "Family" }], sources: [{ rawContactId: "r1", sourceName: "ada@example.org", name: "Ada", takesChanges: true }, { rawContactId: "r2", sourceName: "Local", name: "Bob" }] });
+  const { entries, lists } = (await fixture.commands.execute("contacts.contact.read", { contactId })).result;
+  assert.deepEqual(entries, [{ rawContactId: "r1", account: "ada@example.org", name: "Ada", takesChanges: true }, { rawContactId: "r2", account: "Local", name: "Bob", takesChanges: false }]);
+  assert.deepEqual(lists, [{ id: "l1", name: "Family" }]);
 });
 
 test("a delete the service did not perform fails verification", async () => {
@@ -261,11 +334,11 @@ test("human panes run the same commands: every UI-bound command exists and handl
   pane.store = { getState: () => ({ selectedContactIds: new Set(["a"]) }), run: (id, input) => { calls.push([id, input]); return Promise.resolve(); } };
   pane.toggleSelected("b");
   pane.toggleSelected("a");
-  assert.deepEqual(calls, [["contacts.selection.set", { multiSelect: true, contactIds: ["a", "b"] }], ["contacts.selection.set", { multiSelect: true, contactIds: [] }]]);
+  assert.deepEqual(calls, [["contacts.selection.set", { multiSelect: true, contactIds: ["b"], change: "add" }], ["contacts.selection.set", { multiSelect: true, contactIds: ["a"], change: "remove" }]]);
   // store.run logs and records failures instead of throwing into DOM events
   fixture.store.setExecutor(async () => { throw Object.assign(new Error("denied"), { code: "X" }); });
   assert.equal(await fixture.store.run("contacts.search.set", { query: "q" }), null);
-  assert.equal(fixture.store.getState().error, "denied");
+  assert.equal(fixture.store.getState().error, "That didn't work. Try again in a moment.");
 });
 
 test("contact data is escaped everywhere it reaches innerHTML, and image sources are allow-listed", () => {
@@ -291,7 +364,7 @@ test("a hostile contact name renders as text in the list pane markup", async () 
   await fixture.seed(name);
   await fixture.store.refreshContacts(false);
   const source = read("ContactsListPane.js");
-  assert.match(source, /\$\{esc\(c\.displayName \|\| 'Unnamed'\)\}/u);
+  assert.match(source, /\$\{esc\(c\.displayName \|\| this\.t\('Unnamed'\)\)\}/u);
   assert.equal(esc(fixture.store.getState().contacts[0].displayName).includes("<img"), false);
 });
 
@@ -324,7 +397,7 @@ test("production registration on the real controller: one connection, duplicate 
 
 test("the window uses component helpers and keeps no private feature or registry", () => {
   const source = fs.readFileSync(fileURLToPath(new URL("../src/client/components/OsContactsApp.js", import.meta.url)), "utf8");
-  assert.equal([...source.matchAll(/= (?:command|state)\(\{/gu)].length, 17);
+  assert.equal([...source.matchAll(/= (?:command|state)\(\{/gu)].length, 29);
   assert.ok(!/ContactsCommandRegistry|ContactsFeature|attachApplicationContract\(/u.test(source));
   assert.ok(!source.includes("registerCommand("), "no direct controller registration");
   assert.ok(!/this\.applicationContract\s*=/u.test(source), "pre-assigning would make the attach a silent no-op");
@@ -335,10 +408,12 @@ test("live scenario: refuses a user's open Contacts, owns its window, tracks eve
   assert.deepEqual(startPreflight({ windows: [], controllers: [] }), { safe: true, problems: [] });
   assert.match(startPreflight({ windows: [{ id: "w" }], controllers: [] }).problems[0], /CONTACTS_OPEN/u);
   assert.match(startPreflight({ windows: [], controllers: [{ appId: "x" }] }).problems[0], /CONTROLLER_CONNECTED/u);
+  assert.match(startPreflight({ windows: [], controllers: [], others: [{ appId: "org.appmage.Browser" }] }).problems[0], /OTHER_APP_OPEN/u);
   assert.match(startPreflight({ windows: null, controllers: [] }).problems[0], /UNREADABLE_WINDOWS/u);
   assert.match(cardSelector('a"b'), /data-contact-id="a\\"b"/u);
   const readFile = relative => fs.readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
   const live = readFile("../../../../../scripts/test/contacts-live-contract.mjs");
+  assert.ok(!/command\("contacts\.contact\.create", \{ (?!sourceId: "source_local")/u.test(live), "no fixture goes to an online account");
   const wrapper = readFile("../../../../../scripts/just/test-contacts-live.sh");
   const panes = ["ContactsListPane.js", "ContactsDetailPane.js", "ContactsSidebar.js"].map(file => read(file)).join("\n");
   assert.ok(!live.includes("--app-id") && live.includes("windowInstanceId") && live.includes("semanticResult") && live.includes("generation"), "locked to an owned window, generation and the shared result helper");
@@ -473,4 +548,37 @@ test("a failing readback after delete fails the command instead of proving the c
   };
   await assert.rejects(fixture.commands.execute("contacts.contact.delete", { contactIds: [id] }), error => /storage unavailable/u.test(error.message));
   assert.ok(payloads.length > 0 && payloads.every(item => Object.keys(item).join() === "contactId" && item.contactId === id));
+});
+
+test("no command that takes an exact id depends on what the window shows", async () => {
+  const fixture = await build();
+  const doris = await fixture.seed("Doris");
+  const ready = () => fixture.commands.describe().commands.map(item => [item.id, item.enabled]);
+  await fixture.commands.execute("contacts.search.set", { query: "" });
+  const before = ready();
+  await fixture.commands.execute("contacts.search.set", { query: "nobody has this name" });
+  assert.equal(fixture.store.getState().contacts.length, 0, "the window shows nobody");
+  assert.deepEqual(ready(), before);
+  await fixture.commands.execute("contacts.contact.delete", { contactIds: [doris] });
+  assert.equal(fixture.fake.contacts.has(doris), false);
+});
+
+test("every job has a host check and a live check, and the live scripts know it", async () => {
+  const { JOBS } = await import("../../../../../scripts/test/contacts-live-contract.mjs");
+  const text = relative => fs.readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
+  const plan = JSON.parse(text("./qualification.json"));
+  const jobs = plan.operationInventory.jobs.map(job => job.id).sort(), checks = kind => plan.qualification.checks.filter(check => check.kind === kind);
+  const of = kind => [...new Set(checks(kind).flatMap(check => check.jobs))].sort();
+  assert.deepEqual([of("host"), of("live")], [jobs, jobs]);
+  const jobsOf = id => [...checks("live").find(check => check.id === id).jobs].sort();
+  assert.deepEqual(jobsOf("installed"), [...JOBS].sort());
+  // This script runs when it is read, so its jobs are taken from its text.
+  const everyday = text("./live/everyday.live.mjs");
+  const named = [...everyday.matchAll(/\bjob: "([a-z-]+)"/gu)].map(match => match[1]);
+  assert.deepEqual([...new Set(named)].sort(), jobsOf("installed-everyday"));
+});
+
+test("a website with a port and without https:// is opened as a website", () => {
+  assert.deepEqual(["example.org:8080", "example.org:8080/a", "example.org", "http://example.org:1"].map(address => reachUrl("website", address)),
+    ["https://example.org:8080", "https://example.org:8080/a", "https://example.org", "http://example.org:1"]);
 });

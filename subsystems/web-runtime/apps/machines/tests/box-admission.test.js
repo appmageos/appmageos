@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { admitBox, checkBoxCapacity } from "../src/server/services/machines/boxes/BoxAdmission.js";
 
 const disk = { role: "root", volume: "a", required: 6, available: 10 };
@@ -23,7 +24,7 @@ test("combine peak allocations only on the same filesystem and reject a full scr
   assert.throws(() => admitBox({ ...plan, disks: [disk, scratch] }), { resource: "scratch" });
 });
 
-test("read the actual Linux memory and backing filesystem counters", async () => {
+test("read the actual Linux memory and backing filesystem counters", { skip: !existsSync("/run/appmage-box-capacity.sock") && "needs the capacity service of AppMageOS" }, async () => {
   const result = await checkBoxCapacity({ minimum: 1, additional: 1, paths: [{ path: "/tmp", role: "scratch", required: 1 }] });
   assert.ok(result.volumes[0].available > 0);
 });
@@ -300,6 +301,7 @@ test("stopped Wine uses desktop capacity before any start, running Wine reuses i
   });
   let running = false;
   runtime.inspect = async () => ({ running, id: "existing" });
+  runtime.checkRunning = async () => {}; // box-network-guard.test.js
   const storage = [{ role: "graph" }];
   runtime.resourcePlan = async (profile, creating) => {
     assert.equal(profile, wineProfile);

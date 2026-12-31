@@ -5,16 +5,19 @@
 // Secrets: a password manager marks what it copies with x-kde-passwordManagerHint. Such a
 // clipboard is never returned or stored (the history store skips it: CLIPBOARD_STATE=sensitive).
 import os from "node:os";
-import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, childEnvironment, childInput } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { spawn } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { usingPlaces } from "../helpers/open-places.js";
 import { readUserDirectories } from "../helpers/user-dirs.js";
 
 export const SECRET_HINT = "x-kde-passwordManagerHint";
 /** How long a pasted password stays on the clipboard, as password managers do. */
 export const SECRET_CLEAR_MS = 30_000;
+/** Offers one thing in several types (mkosi.extra); wl-copy knows one type at a time. */
+const OFFER_TOOL = "/usr/lib/appmage/appmage-clipboard-offer";
 const TEXT_LIMIT = 20000;
 const PREVIEW_LIMIT = 120;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"];
@@ -46,8 +49,7 @@ export function run(command, args, { env, input = null, timeoutMs = 5000 } = {})
     child.stderr.on("data", (chunk) => { stderr = `${stderr}${chunk}`.slice(-2048); });
     child.on("error", (error) => { stderr = error.message; finish(-1); });
     child.on("exit", (code) => setTimeout(() => finish(code), 20));
-    child.stdin.on("error", () => {});
-    child.stdin.end(input ?? undefined);
+    childInput(child).end(input ?? undefined);
   });
 }
 
@@ -84,8 +86,25 @@ export function parseHistory(text, { query = "", limit = 20 } = {}) {
 
 /** file:// URIs from a text/uri-list as paths. */
 export function urisToPaths(text) {
+  const decoded = (value) => { try { return decodeURIComponent(value); } catch { return value; } }; // some programs give the name as it is
   return String(text || "").split(/\r?\n/u).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"))
-    .map((l) => (l.startsWith("file://") ? decodeURIComponent(l.slice(7).replace(/^[^/]*/u, "")) : l));
+    .map((l) => (l.startsWith("file://") ? decoded(l.slice(7).replace(/^[^/]*/u, "")) : l));
+}
+
+const URI_LIST = "text/uri-list", GNOME_FILES = "x-special/gnome-copied-files", KDE_CUT = "application/x-kde-cutselection";
+/** As many as one copy or move takes (TaskRunnerService). */
+const FILES_LIMIT = 5000;
+
+/** Copied (or CUT) files in every type other programs look for: the list, the two marks of the file managers, the paths as text. */
+export function fileOffers(paths, cut = false) {
+  const uris = paths.map((item) => pathToFileURL(item).href);
+  return {
+    [URI_LIST]: uris.map((uri) => `${uri}\r\n`).join(""),
+    [GNOME_FILES]: [cut ? "cut" : "copy", ...uris].join("\n"),
+    [KDE_CUT]: cut ? "1" : "0",
+    "text/plain;charset=utf-8": paths.join("\n"),
+    UTF8_STRING: paths.join("\n")
+  };
 }
 
 export default class ClipboardService extends BaseService {
@@ -131,14 +150,52 @@ export default class ClipboardService extends BaseService {
     return r.stdout.toString("utf8").split("\n").map((t) => t.trim()).filter(Boolean);
   }
 
-  /** What is on the clipboard now: text (bounded), an image saved to a file, or copied files. */
-  async read({ saveImageTo = null } = {}) {
+  /** The files on the clipboard; CUT when the program that put them there wants them moved, MOVING while a move of them runs. */
+  async files(types) {
+    const get = async (type) => {
+      const r = await this.runner("wl-paste", ["--no-newline", "--type", type], { env: this.env() });
+      return r.code === 0 ? r.stdout.toString("utf8") : null;
+    };
+    const list = await get(URI_LIST);
+    if (list === null) return { ok: false, code: "CLIPBOARD_READ_FAILED", error: "The copied files could not be read" };
+    const cut = types.includes(GNOME_FILES) ? /^cut\r?\n/u.test(await get(GNOME_FILES) || "") : types.includes(KDE_CUT) && (await get(KDE_CUT))?.trim() === "1";
+    const paths = [...new Set(urisToPaths(list).filter((item) => item.startsWith("/")))].slice(0, FILES_LIMIT);
+    return { ok: true, kind: "files", paths, cut, ...(cut && this.moving?.size && paths.some((item) => this.moving.has(item)) ? { moving: true } : {}) };
+  }
+
+  /**
+   * A move of PATHS to TARGET has started; it resolves with the task. What was cut stays on the clipboard until the move
+   * succeeded, so after a failure it can be pasted again. Then it goes, unless something else was copied meanwhile.
+   */
+  async cutPasted(paths, target, ended) {
+    this.moving ||= new Set();
+    for (const item of paths) this.moving.add(item);
+    try {
+      const task = await ended;
+      if (task?.status !== "completed") return { cleared: false };
+      const types = await this.types();
+      if (classify(types).kind !== "files") return { cleared: false };
+      const held = await this.files(types);
+      if (!held.cut || !held.paths.length) return { cleared: false };
+      // One paste can be more than one move: all that was cut must be gone, or have been in TARGET already.
+      for (const item of held.paths) {
+        if (path.dirname(item) !== target && await lstat(item).then(() => true, (error) => error.code !== "ENOENT")) return { cleared: false };
+      }
+      return { cleared: (await this.clear()).ok };
+    } finally {
+      for (const item of paths) this.moving.delete(item);
+    }
+  }
+
+  /** What is on the clipboard now: text (bounded), an image saved to a file, or copied files. FILESONLY: other things are only named. */
+  async read({ saveImageTo = null, filesOnly = false } = {}) {
     const shape = classify(await this.types());
+    if (filesOnly && shape.kind !== "files") return { ok: true, kind: shape.kind, paths: [], cut: false };
     if (shape.kind === "empty") return { ok: true, kind: "empty", text: "" };
     if (shape.kind === "secret") return { ok: false, code: "CLIPBOARD_SECRET", kind: "secret", error: "A password manager put a secret on the clipboard; it is not read." };
     if (shape.kind === "files") {
-      const r = await this.runner("wl-paste", ["--no-newline", "--type", "text/uri-list"], { env: this.env() });
-      return { ok: r.code === 0, kind: "files", paths: urisToPaths(r.stdout.toString("utf8")).slice(0, 100) };
+      const held = await this.files(shape.types);
+      return filesOnly || !held.ok || held.paths.length <= 100 ? held : { ...held, paths: held.paths.slice(0, 100), total: held.paths.length };
     }
     if (shape.kind === "image") {
       const r = await this.runner("wl-paste", ["--no-newline", "--type", shape.type], { env: this.env(), timeoutMs: 10000 });
@@ -157,9 +214,9 @@ export default class ClipboardService extends BaseService {
 
   /**
    * Put text, HTML (with its plain text), an image file, or files (as a file list for pasting in
-   * Files or an upload box) on the clipboard, then read it back to confirm.
+   * Files, a mail or another program; CUT: that program moves them) on the clipboard, then read it back to confirm.
    */
-  async write({ text, html, imagePath, filePaths, secret = false } = {}) {
+  async write({ text, html, imagePath, filePaths, cut = false, secret = false } = {}) {
     const env = this.env();
     let r;
     let expect;
@@ -172,9 +229,10 @@ export default class ClipboardService extends BaseService {
       r = await this.runner("wl-copy", ["--type", type], { env, input: picture, timeoutMs: 10000 });
       expect = { kind: "image" };
     } else if (filePaths?.length) {
-      const uris = filePaths.map((p) => `file://${encodeURI(path.resolve(p))}`).join("\r\n");
-      r = await this.runner("wl-copy", ["--type", "text/uri-list"], { env, input: `${uris}\r\n` });
-      expect = { kind: "files" };
+      const paths = filePaths.map((p) => path.resolve(p));
+      // wl-copy gives one type only; the mark for cut files needs a second one beside the list.
+      r = await this.runner(OFFER_TOOL, [], { env, input: JSON.stringify({ offers: fileOffers(paths, cut) }) });
+      expect = { kind: "files", paths };
     } else if (typeof html === "string") {
       r = await this.runner("wl-copy", ["--type", "text/html"], { env, input: html });
       expect = { kind: "text" };
@@ -192,6 +250,10 @@ export default class ClipboardService extends BaseService {
     if (verified && expect.text !== undefined) {
       const back = await this.runner("wl-paste", ["--no-newline", "--type", "text"], { env });
       verified = back.stdout.toString("utf8") === expect.text;
+    }
+    if (verified && expect.paths) {
+      const back = await this.files(now.types);
+      verified = back.ok && back.cut === cut && JSON.stringify(back.paths) === JSON.stringify([...new Set(expect.paths)]);
     }
     return { ok: verified, verified, kind: now.kind, ...(verified ? {} : { code: "NOT_CONFIRMED", error: "The clipboard did not read back as written." }) };
   }
@@ -240,6 +302,8 @@ export default class ClipboardService extends BaseService {
   /** Recent clipboard history, newest first; query filters by the text. */
   async history({ query = "", limit = 20 } = {}) {
     const r = await this.runner("cliphist", [...this.historyDb(), "list"], { env: this.env() });
+    // cliphist's word for a history in which nothing was ever stored.
+    if (r.code !== 0 && /please store something first/iu.test(r.stderr || "")) return { ok: true, items: [], shown: 0 };
     if (r.code !== 0) return { ok: false, code: "HISTORY_UNAVAILABLE", error: r.stderr || "Clipboard history is not running." };
     const items = parseHistory(r.stdout.toString("utf8"), { query, limit: Math.min(100, limit) });
     return { ok: true, items, shown: items.length };

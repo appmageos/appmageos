@@ -161,7 +161,7 @@ table with `sfdisk -J` (no loop device) and:
 - **release:** fails unless the root partition is at most
   `rootMarginFraction` × the smallest `rootBytes` floor and the verity
   partition is at most the smallest `verityBytes` floor;
-- **dev:** reads the ext4 superblock with `dumpe2fs -h '<image>?offset=<n>'`
+- **dev:** reads the ext4 superblock with `tune2fs -l '<image>?offset=<n>'`
   and fails if less than `devMinFreeBytes` is free;
 - prints the slot percentage in both cases. `BUDGET_FRACTION` still
   overrides the margin for a one-off check.

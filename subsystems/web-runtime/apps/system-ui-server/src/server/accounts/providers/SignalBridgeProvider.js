@@ -4,6 +4,8 @@ export default class SignalBridgeProvider extends BaseAccountProvider {
   static id = "signal";
   static name = "Signal Messenger";
   static icon = "bi bi-chat-square-dots-fill";
+  /** Nothing receives or sends its messages yet, so it is not offered, and an account of it is not "connected". */
+  static offered = false;
   static category = "messaging_chat";
   static supportedServices = ["chat", "contacts"];
   static authMode = "credentials";
@@ -24,16 +26,9 @@ export default class SignalBridgeProvider extends BaseAccountProvider {
     return true;
   }
 
-  async verifyConnection(account, credentials) {
-    const healthy = Boolean(credentials?.sessionToken || credentials?.paired);
-    return {
-      healthy,
-      services: {
-        chat: { healthy, status: healthy ? "connected" : "action_required" },
-        contacts: { healthy, status: healthy ? "connected" : "action_required" }
-      },
-      latencyMs: 30
-    };
+  async verifyConnection() {
+    const off = { healthy: false, status: "action_required" };
+    return { healthy: false, services: { chat: off, contacts: off }, error: "Signal can't be connected yet." };
   }
 
   toCanonicalChat(signalMsg) {

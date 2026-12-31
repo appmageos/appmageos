@@ -5,6 +5,7 @@ from appmage_storage_server.drives import DriveStore,eligible_user_uids
 from appmage_storage_server.store import AccountStore,account_for
 from appmage_storage_server.secrets import SecretStore
 from appmage_storage_server.providers import rclone_config
+from appmage_storage_server.drive_uploads import socket_path
 
 if len(sys.argv)!=2 or ":" not in sys.argv[1]: raise SystemExit("drive UUID and UID required")
 drive_id,uid_text=sys.argv[1].rsplit(":",1);assigned_uid=int(uid_text)
@@ -15,15 +16,15 @@ account=account_for(AccountStore(),drive)
 if account.get("health") not in {"usable","degraded"}: raise SystemExit("storage account is not usable")
 gid=pwd.getpwuid(assigned_uid).pw_gid
 user_root=pathlib.Path("/run/appmage/cloud-drives")/str(assigned_uid)
-user_root.mkdir(parents=True,exist_ok=True);os.chmod(user_root,0o711)
+user_root.mkdir(mode=0o700,parents=True,exist_ok=True);os.chmod(user_root,0o711)
 mount=user_root/drive["driveId"]
 # A killed FUSE process can leave an unreachable mountpoint (ENOTCONN). The
 # unit owns this path exclusively, so detach any stale mount before reuse.
 subprocess.run(["/usr/bin/fusermount3","-uz",str(mount)],check=False,
                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-mount.mkdir(exist_ok=True);os.chmod(mount,0o700)
+mount.mkdir(mode=0o700,exist_ok=True);os.chmod(mount,0o700)
 secret=SecretStore().get(account["accountId"])
-runtime=pathlib.Path("/run/appmage/storage"); runtime.mkdir(parents=True,exist_ok=True,mode=0o700)
+runtime=pathlib.Path("/run/appmage/storage"); runtime.mkdir(parents=True,exist_ok=True,mode=0o700); os.chmod(runtime,0o700)
 fd,config=tempfile.mkstemp(prefix=f"drive-{drive['driveId']}.",suffix=".conf",dir=runtime)
 try:
     os.fchmod(fd,0o600); os.write(fd,rclone_config(account,secret).encode()); os.close(fd); fd=-1
@@ -38,6 +39,11 @@ try:
              "--cache-dir",f"/var/lib/appmage/storage/vfs/{drive['driveId']}/{assigned_uid}/cache","--dir-cache-time","2m" if supports_changes else "1m",
              "--poll-interval","30s" if supports_changes else "0","--allow-other","--dir-perms","0700","--file-perms","0600",
              "--umask","077","--uid",str(assigned_uid),"--gid",str(gid)]
+    # Root1 asks here what is still to be uploaded (drive_uploads.py). Without a password, because only root can enter
+    # the folder. rclone refuses a name that a killed run left behind.
+    control=socket_path(drive["driveId"],assigned_uid)
+    control.unlink(missing_ok=True)
+    command+=["--rc","--rc-no-auth","--rc-addr",f"unix://{control}"]
     process=subprocess.Popen(command)
     for signum in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP): signal.signal(signum,lambda s,f: process.send_signal(s))
     for _attempt in range(150):

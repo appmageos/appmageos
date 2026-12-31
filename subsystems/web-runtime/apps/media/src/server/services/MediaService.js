@@ -28,7 +28,7 @@ export default class MediaService extends BaseService {
 
     this.radio = new RadioDirectoryService(this.appServer, this.db);
     this.library = new MediaLibraryService(this.appServer, this.db);
-    this.resource = new MediaResourceService(this.appServer);
+    this.resource = new MediaResourceService(this.appServer, this.library);
     this.playlists = new MediaPlaylistService(this.appServer, this.db);
     this.history = new MediaHistoryService(this.appServer, this.db);
 
@@ -45,8 +45,7 @@ export default class MediaService extends BaseService {
   _scheduleInitialLibraryScan() {
     setTimeout(async () => {
       try {
-        const songs = await this.library.getSongs({ limit: 1 });
-        if (songs.length === 0) {
+        if (await this.library.isEmpty()) {
           this.log?.info?.("[MediaService] Library empty, initiating initial background scan...");
           await this.library.scanLibrary();
         }

@@ -1,5 +1,5 @@
 import { BaseRpc, rpcMethod, z } from "@appmage/app-sdk/server";
-import { machineId, MachineScope } from "../services/machines/types/MachinesTypes.js";
+import { answerWithinMs, machineId, MachineScope } from "../services/machines/types/MachinesTypes.js";
 
 export default class MachinesResourceRpc extends BaseRpc {
   constructor(req, appServer) {
@@ -38,22 +38,23 @@ export default class MachinesResourceRpc extends BaseRpc {
     return await s.resourceManager.getResource(params.id, params.scope || "user", this.context?.uid);
   }
 
-  @rpcMethod({ destinations: { config: "fetch" }, permission: "system-only",
-    description: "Create a new resource (volume, mount, network, proxy)",
-    schema: z.object({
-      environmentId: machineId,
-      workloadId: machineId.optional(),
-      componentId: machineId.optional(),
-      name: z.string().min(1),
-      type: z.enum(["volume", "mount", "network", "port", "device", "gpu", "secret-reference"]),
-      ownership: z.enum(["environment", "workload", "component", "external"]).optional(),
-      config: z.record(z.any()).optional(),
-      scope: MachineScope.optional()
-    })
+  @rpcMethod({ risk: "read", permission: "system-only",
+    intents: ["how much space do my virtual machines have", "is there room for another virtual machine"],
+    description: "Read the storage that virtual machines and system containers share: size, used and free space, and how large it can be made",
+    schema: z.object({}).optional()
   })
-  async create(params) {
+  async getStorage() {
+    return await (await this.service()).storage.read();
+  }
+
+  @rpcMethod({ risk: "local-write", permission: "system-only", check: "MachinesResourceRpc.getStorage",
+    intents: ["give my virtual machines more disk space", "make the storage for virtual machines larger"],
+    description: "Make the storage for virtual machines and system containers larger (never smaller); refused beyond what the disk can spare",
+    schema: z.object({ sizeGb: z.number().int().min(1).max(1048576), answerWithinMs })
+  })
+  async growStorage({ sizeGb, answerWithinMs: within }) {
     const s = await this.service();
-    return await s.resourceManager.createResource(params, params.scope || "user", this.context?.uid);
+    return await s.operationManager.answerWithin(within, { type: "storage.grow", description: "making the storage larger" }, () => s.storage.grow(`${sizeGb}GiB`));
   }
 
   @rpcMethod({ permission: "system-only", check: "MachinesResourceRpc.list",

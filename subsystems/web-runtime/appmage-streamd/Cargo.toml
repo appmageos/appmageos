@@ -34,6 +34,15 @@ thiserror = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 async-trait = "0.1"
 bytes = "1"
+# The screen stays on while it is recorded (screen_on.rs).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[dev-dependencies]
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server"] }
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
 
 [profile.release]
 opt-level = "s"

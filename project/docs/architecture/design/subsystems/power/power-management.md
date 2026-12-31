@@ -69,6 +69,11 @@ the compositor holds the lock. logind waits at most `InhibitDelayMaxSec` (15 s h
 the computer sleeps anyway, because a closed laptop that stays awake can overheat; the lock that is
 still starting then takes hold on waking.
 
+While the screen is recorded, `appmage-streamd` holds an idle inhibitor of the compositor, so both consumers wait
+(`screen_on.rs`; Screenshot's design guide). Keep-awake for a remote session is different: it holds only logind
+`sleep:idle`, so the computer stays awake and the screen may still turn off. Work of the session itself, such as a
+recording of sound only, holds off the idle suspend with `PowerService.holdOffIdleSuspend`.
+
 swayidle is in `mkosi.conf` (Arch `extra`, pinned snapshot). Without it the screen still turns off;
 `getState().idle.available` reports false and the service logs it once.
 
@@ -82,6 +87,14 @@ The person's systemd user manager is in the `manager`-class session, which is ac
 - inhibitors run as transient user units holding `systemd-inhibit … sleep infinity`
   (`appmage-power-keep-awake`, `appmage-power-buttons`); held = unit running; stopped on
   release, at logout, or on the next start's reconcile;
+- a lock never asks for a password. A person who is only on a remote desktop of their own, or in a
+  container, has no session at a seat, and logind's policy then wants an administrator's password to
+  block sleep. `systemd-inhibit` is therefore always called with `--no-ask-password`. The unit is of type
+  `notify` and starts only once the lock is held, so a refused lock is known at once: it is logged, the
+  remote session goes on, `getState().remote.keepAwake` says false, and logind keeps the lid and the
+  power button. It is tried again at every change and every three minutes, because the person may have signed
+  in at the computer since. Without the lock, closing the lid or a suspend from elsewhere ends the remote
+  session; our own idle suspend still waits, because it counts remote sessions itself;
 - the power mode is set with `powerprofilesctl set` in a transient user unit and read back over
   D-Bus. The old `cpupower` path in `SystemRpc.setSystemControl` is gone.
 
@@ -172,6 +185,8 @@ is polled, and keeps the session quiet behind it:
 
 - `DesktopWindowService.openTransientSurface` refuses every panel and dialog with `SESSION_LOCKED`. Permission and
   pairing questions count as not allowed. Dialogs already queued open after unlocking.
+- The Assistant doesn't listen: see
+  [Wake-word activation and voice focus](../../../specs/wakeword-activation-and-voice-focus.md), section 18.
 - Locking closes an open panel. An open dialog stays under the lock screen, so an unfinished answer isn't lost.
 - `DesktopShortcutService` acts only on sound, media, power button, idle suspend, lock and screen reader keys. A new
   shortcut is refused unless it is added to `WHILE_LOCKED`.

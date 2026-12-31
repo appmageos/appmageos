@@ -9,9 +9,15 @@ For each case: snapshot the state the corpus touches, apply the case's setup, sa
 its own thread, approve what a done-task asks (decline for asks-tasks), then check the OS state. A case the Assistant hands to a
 background agent is checked again until it passes or 90 s pass, so delegated work counts with its
 true end-to-end time. A reply that claims success while the check fails is a false claim.
-Everything a case changed is restored afterwards.
+Everything a case changed is restored afterwards, whatever ends it.
+
+A corpus with "personsAccount": true runs in the account of somebody who uses it, so it is held to more:
+no question is ever answered with yes, and the run doesn't start where a saved permission would answer
+one; it closes only windows it opened, makes only folders that weren't there, stops when somebody else
+signs in, a tested app is open or somebody uses mouse or keyboard, and ends at the limits the corpus names.
+What could not be put back stays on record, ends the run and is named; the next start tries it again first.
 """
-import datetime, json, os, pwd, re, subprocess, sys, tempfile, time
+import atexit, datetime, io, json, math, os, pwd, re, select, signal, struct, subprocess, sys, tempfile, time, wave
 
 UID = None
 DATA_HOME = None
@@ -30,8 +36,14 @@ RATE_LIMIT_GAP_S = float(os.environ.get("CORPUS_RATE_LIMIT_GAP_S", "10"))
 RATE_LIMITED = re.compile(r"\b429\b|rate.?limit|per-minute limit|RESOURCE_EXHAUSTED", re.I)
 _turn_times = []
 
-OUT_OF_CREDIT = re.compile(r"out of credit|spending cap|billing", re.I)
+# Also the OS's own sentence for a used-up plan (ai/aiAllowance.js).
+OUT_OF_CREDIT = re.compile(r"out of credit|spending cap|billing|used this (?:5-hour window|week|month)'s AI", re.I)
 
+
+def slow_down():
+    """The server said it is too much: a higher pace goes back to 10 turns a minute."""
+    global TURNS_PER_MINUTE
+    if TURNS_PER_MINUTE > 10: TURNS_PER_MINUTE = 10
 
 def pace_gap(seconds, why):
     print(f"pacing: {why}, waiting {seconds:.0f}s", file=sys.stderr, flush=True)
@@ -47,7 +59,20 @@ def pace_turns(case):
         if wait > 0: pace_gap(wait, f"{len(_turn_times)} turns in the last minute")
     _turn_times.extend([time.time()] * turns)
 
+def refused(answer):
+    """An error that came back as an answer."""
+    return isinstance(answer, dict) and (bool(answer.get("error")) or answer.get("ok") is False or answer.get("success") is False)
+
+# Set while things are put back in a person's account: an answer that refuses is a failure then.
+MUST_WORK = False
+
 def rpc(method, params=None, timeout_ms=180000):
+    if OWN is not None and method == "AiAgentRpc.resumeToolApproval": raise Stopped("a question in a person's account is never answered by the run")
+    answer = ask_rpc(method, params, timeout_ms)
+    if MUST_WORK and refused(answer): raise RuntimeError(f"{method}: {str(answer.get('error') or answer.get('code') or answer.get('message') or 'refused')[:200]}")
+    return answer
+
+def ask_rpc(method, params, timeout_ms):
     args = ["os-cfg", "rpc", "call", method, "--uid", str(UID), "--timeout", str(timeout_ms)]
     # "$HOME" in a task's params is the test user's home folder; "$KEYRING" is their default keyring
     # database, wherever the session keeps its config (not ~/.config on this OS).
@@ -138,23 +163,61 @@ PAGE_CODE = ("const r = await window.__appmageUiController.executeSemantic({ kin
              " return { url: v.url, title: v.title, value: f ? f.value : null,"
              " atBottom: v.scroll ? v.scroll.y >= v.scroll.max - 2 : null };")
 
+SHELL_PARTS = None
+def shell_part(name, path="/usr/share/appmage/agent-contracts/catalogue.json"):
+    """Where in the shell an app's command or state lives (Quick Look of Files): the surface and a command only
+    that part has, because every part there answers app.state.read. None for one in the app's own window."""
+    global SHELL_PARTS
+    if SHELL_PARTS is None:
+        try:
+            with open(path) as f: apps = json.load(f)["sources"]["apps"]["apps"]
+        except (OSError, ValueError, KeyError): apps = []
+        SHELL_PARTS = {}
+        for a in apps:
+            own = {c.get("component"): c["id"] for c in a.get("commands") or []}
+            for c in [*(a.get("states") or []), *(a.get("commands") or [])]:
+                if str(c.get("surface") or "").startswith("shell:") and c.get("component") in own:
+                    SHELL_PARTS[c["id"]] = (c["surface"], own[c["component"]])
+    return SHELL_PARTS.get(name)
+
+def app_command(app_id, command, value=None):
+    """An open app's own command or state through its exact controller, as the Assistant uses it. Unlike
+    ui_eval it works on an installed release image too. Its result, or {"error": ...}."""
+    def call(*args):
+        out = subprocess.run(["os-cfg", "ui", *args, "--uid", str(UID)], capture_output=True, text=True, timeout=60)
+        try: return json.loads(out.stdout[out.stdout.index("{"):])
+        except ValueError: return {"error": (out.stderr or out.stdout).strip()[:300] or "no answer"}
+    part = shell_part((value or {}).get("id") if command == "app.state.read" else command)
+    found = call("resolve", *(("--surface", part[0], "--command", part[1]) if part else ("--app-id", app_id, "--command", "app.state.read")))
+    if "controllerInstanceId" not in found: return {"error": f"{app_id} is not ready: {json.dumps(found)[:200]}"}
+    target = {k: found.get(k) for k in ("appId", "surfaceKind", "windowInstanceId", "controllerInstanceId", "generation", "surface")}
+    answer = call("semantic", json.dumps(target), "command", command, "--value", json.dumps({} if value is None else value).replace("$HOME", HOME))
+    step = (answer.get("results") or [{}])[0]
+    if not step.get("ok"): return {"error": step.get("error") or answer.get("error") or "the command failed"}
+    result = (step.get("value") or {}).get("result")
+    if command == "app.state.read": return result["value"] if isinstance(result, dict) and "value" in result else result
+    return result["result"] if isinstance(result, dict) and "verification" in result and "result" in result else result
+
 def ui_code(spec):
     if "state" in spec: return STATE_CODE % json.dumps(spec["state"])
     if "page" in spec: return PAGE_CODE % json.dumps(str(spec["page"] or "").lower())
     return spec["code"]
 
-LIVE = "/tmp/assistant-task-corpus-live.jsonl"
+# Everything a run reads or leaves lies here: root runs it, so nobody else may write into it, or read it.
+PLACE = "/var/lib/assistant-task-corpus"
+LIVE = f"{PLACE}/live.jsonl"
 # Pause, fix, resume: a run waits between tasks while PAUSE exists, so a fix can
 # be deployed (just sync -a restarts the session) without losing the run. RETRY holds task ids
 # (or "@failed") to run again with the fixed code; they go first once the pause ends, and a
 # task's latest result replaces its earlier one. just assistant-task-corpus-control drives both.
-PAUSE = "/tmp/assistant-corpus-pause"
-# The cleanup of the case under way, kept on disk until it has run: a run stopped, killed or
-# failed mid-case still removes what that case made (2026-12-08: an aborted cr.applet-make left
-# its green-dot applet in the owner's panel). Run on exit, on SIGTERM, and at the next start.
-PENDING_CLEANUP = "/tmp/assistant-task-corpus-pending-cleanup.json"
-RETRY = "/tmp/assistant-corpus-retry"
-ALWAYS_KEEP = ("panel", "appearance")
+PAUSE = f"{PLACE}/pause"
+# What puts back the case under way (its own cleanup, the settings, the apps' remembered state, the look
+# and sound of the desktop), kept on disk until it has run: a run stopped, killed or failed mid-case still
+# leaves the account as it was (2026-12-08: an aborted cr.applet-make left its green-dot applet in the
+# owner's panel). Run after each case, on any exit, and at the next start.
+UNDO = f"{PLACE}/undo.json"
+RETRY = f"{PLACE}/retry"
+ALWAYS_KEEP = ("panel", "appearance", "accessibility")  # accessibility: "show what the avatar says" turned live captions on (2026-12-28)
 DIGIT_WORDS = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"}
 
 
@@ -241,10 +304,70 @@ def web_memory(uid, proc_root="/proc"):
 
 def windows():
     w = rpc("DesktopWindowRpc.listWindows")
+    if not isinstance(w, list) and OWN is not None: raise Stopped("the open windows could not be read")
     return w if isinstance(w, list) else []
 
+def backends():
+    listed = rpc("AiAgentRpc.listBackends")
+    listed = listed.get("backends") if isinstance(listed, dict) else listed
+    return [b for b in listed or [] if isinstance(b, dict)]
+
+# In a person's account: the windows that were there when the case began, and the ones the case opened.
+THERE, OWN = set(), None
+
+def note_windows():
+    """The windows that came since the case began are the case's own, as far as they are known by now."""
+    # Not once somebody used mouse or keyboard: a window that came since then may be theirs.
+    if OWN is None or used(): return
+    OWN.update(str(w["id"]) for w in windows() if str(w.get("id")) not in THERE)
+
+# In a person's account: the mice, keyboards and touch screens. Only that something arrives is looked at,
+# never what. Input over a remote connection isn't seen there, so an open one counts as somebody.
+INPUTS, USED, REMOTE_LOOKED = [], False, 0.0
+
+def remote_session():
+    """Whether somebody is connected to this computer's screen (the units the power settings go by)."""
+    out = subprocess.run(["systemctl", "list-units", "--plain", "--no-legend", "--state=active,activating,reloading", "appmage-remote-media@*"], capture_output=True, text=True)
+    return out.returncode != 0 or bool(out.stdout.strip())
+
+def watch_inputs():
+    """Opens them; False when there is none to watch."""
+    try:
+        with open("/proc/bus/input/devices") as f: devices = f.read().split("\n\n")
+    except OSError: return False
+    for device in devices:
+        handlers = re.search(r"^H: Handlers=(.*)$", device, re.M)
+        names = handlers.group(1).split() if handlers else []
+        event = next((n for n in names if n.startswith("event")), None)
+        if re.search(r'^N: Name="appmage-live-', device, re.M): continue  # the pointer and keyboard of our own stand-ins (live-app.mjs)
+        if event and any(n == "kbd" or n.startswith("mouse") for n in names):
+            try: INPUTS.append(os.open(f"/dev/input/{event}", os.O_RDONLY | os.O_NONBLOCK))
+            except OSError: pass
+    return bool(INPUTS)
+
+def used():
+    """Whether somebody touched mouse or keyboard, or connected to the screen, since the run began to watch; once true, it stays."""
+    global USED, REMOTE_LOOKED
+    if not USED and time.time() - REMOTE_LOOKED > 5:
+        REMOTE_LOOKED = time.time()
+        USED = remote_session()
+    for device in list(INPUTS):
+        try:
+            while os.read(device, 4096): USED = True
+        except BlockingIOError: pass
+        except OSError: INPUTS.remove(device); USED = True  # pulled out
+    return USED
+
+def nobody_uses_it(seconds):
+    """Watched for this long before a run starts."""
+    if not watch_inputs(): raise Stopped("this computer's mouse and keyboard could not be watched, so it isn't certain that nobody uses it")
+    end = time.time() + seconds
+    while time.time() < end:
+        select.select(INPUTS, [], [], max(0, end - time.time()))
+        if used(): raise Stopped("somebody uses the mouse or keyboard, or is connected to the screen")
+
 def window_of(app_id):
-    return next((w for w in windows() if w.get("appId") == app_id), None)
+    return next((w for w in windows() if w.get("appId") == app_id and (OWN is None or str(w.get("id")) in OWN)), None)
 
 def wait_until(fn, seconds):
     end = time.time() + seconds
@@ -255,7 +378,8 @@ def wait_until(fn, seconds):
 
 def open_app(app_id, extra=None):
     rpc("DesktopAppRegistryRpc.launchApp", {"appId": app_id, **(extra or {})}, 20000)
-    wait_until(lambda: window_of(app_id) is not None, 10)
+    def came(): note_windows(); return window_of(app_id) is not None
+    wait_until(came, 10)
     time.sleep(1.0)
 
 def close_app(app_id):
@@ -270,10 +394,22 @@ def close_apps(app_ids):
     apps that was 36 listings around each task, most of a task's time)."""
     wanted = set(app_ids)
     for _ in range(3):
-        open_now = [w for w in windows() if w.get("appId") in wanted]
+        open_now = [w for w in windows() if w.get("appId") in wanted and (OWN is None or str(w.get("id")) in OWN)]
         if not open_now: return
         for w in open_now: rpc("DesktopWindowRpc.performAction", {"id": w["id"], "action": "close"})
-        wait_until(lambda: not any(w.get("appId") in wanted for w in windows()), 4)
+        closing = {w["id"] for w in open_now}
+        wait_until(lambda: not any(w.get("id") in closing for w in windows()), 4)
+    if MUST_WORK and any(w.get("appId") in wanted and str(w.get("id")) in OWN for w in windows()): raise RuntimeError("a window of the run didn't close")
+    if MUST_WORK and any(w.get("appId") in wanted and str(w.get("id")) not in THERE for w in windows()):
+        raise RuntimeError("a window came after somebody used mouse or keyboard, so it stays open; close it")
+
+# The Assistant's own settings that a person can change (keep: ["assistant"]); the rest of the answer is what it found out.
+ASSISTANT = ("enabled", "name", "systemPrompt", "avatar", "routing", "contextRetrieval", "crossConversationMemory", "arrangeWindows", "backgroundModel",
+             "notify", "webTools", "privileged", "compaction", "addressAs", "wakeWord", "standardVoiceEnabled", "creationReview")
+
+def assistant_settings():
+    now = rpc("AiAgentRpc.getAgentSettings")
+    return {key: now[key] for key in ASSISTANT if key in now} if isinstance(now, dict) and "error" not in now else now
 
 def set_theme(mode):
     settings = rpc("OSConfigurationRpc.getSettings", {"name": "appearance"})
@@ -281,13 +417,25 @@ def set_theme(mode):
         rpc("OSConfigurationRpc.saveSettings", {"name": "appearance", "settings": {**settings, "theme": mode}})
     rpc("ThemeRpc.setThemeMode", {"themeValue": mode})
 
+def persons_brightness(shown, lights="/sys/class/backlight", saved=None):
+    """The brightness the person chose, also while the idle screen is dimmed (PowerPolicy.js, DIM_COMMAND): the dimmed
+    value taken for theirs would be put back as their own, and the screen stays dark."""
+    if shown is None: return shown
+    for light in sorted(os.listdir(lights)) if os.path.isdir(lights) else []:
+        try:
+            now, most, theirs = (int(open(path).read()) for path in (f"{lights}/{light}/brightness", f"{lights}/{light}/max_brightness", f"{saved or f'/run/user/{UID}/brightnessctl/backlight'}/{light}"))
+        except (OSError, ValueError): continue
+        if now == theirs * 40 // 100 + 1: return round(theirs * 100 / most)
+    return shown
+
 def snapshot():
     controls = rpc("SystemRpc.getSystemControls") or {}
     ws = rpc("DesktopWindowRpc.getWorkspaceState") or {}
     current = next((t for t in ws.get("targets", []) if t.get("current")), {}) if isinstance(ws, dict) else {}
     return {
         "theme": (rpc("OSConfigurationRpc.getSettings", {"name": "appearance"}) or {}).get("theme", "light"),
-        "volume": controls.get("volume"), "brightness": controls.get("brightness"), "isMuted": controls.get("isMuted"),
+        "volume": controls.get("volume"), "brightness": persons_brightness(controls.get("brightness")), "isMuted": controls.get("isMuted"),
+        "micVolume": controls.get("micVolume"), "isMicMuted": controls.get("isMicMuted"),
         "dnd": (rpc("NotificationRpc.getDndState") or {}).get("enabled", False),
         # The focus mode itself (work, gaming, a custom one, for how long): Do Not Disturb is one of
         # them, and putting back only on/off turned a person's Work mode into Do Not Disturb.
@@ -296,16 +444,21 @@ def snapshot():
         "workspace": (current.get("workspaceY", 0) * (current.get("gridWidth") or 1)) + current.get("workspaceX", 0) + 1,
     }
 
-def restore(s, apps):
-    close_apps(apps)
-    if s["theme"]: set_theme(s["theme"])
-    if s["volume"] is not None: rpc("SystemRpc.setSystemControl", {"type": "volume", "value": s["volume"]})
-    if s["brightness"] is not None: rpc("SystemRpc.setSystemControl", {"type": "brightness", "value": s["brightness"]})
-    if s["isMuted"] is not None: rpc("SystemRpc.setSystemControl", {"type": "mute", "value": s["isMuted"]})
+def restore(s):
+    """The look, sound and dock as they were; only what differs is written."""
+    now = snapshot()
+    if s["theme"] and s["theme"] != now["theme"]: set_theme(s["theme"])
+    for key, kind in (("volume", "volume"), ("brightness", "brightness"), ("isMuted", "mute"), ("micVolume", "micVolume"), ("isMicMuted", "micMute")):
+        if s.get(key) is not None and s[key] != now[key]: rpc("SystemRpc.setSystemControl", {"type": kind, "value": s[key]})
     if s.get("focus") is not None: restore_focus(s["focus"])
-    else: rpc("NotificationRpc.setDndEnabled", {"enabled": bool(s["dnd"])})
-    if isinstance(s["pinned"], list): rpc("DesktopWindowRpc.setPinnedAppIds", s["pinned"])
-    rpc("DesktopWindowRpc.switchWorkspace", {"index": s["workspace"] or 1})
+    elif bool(s["dnd"]) != bool(now["dnd"]): rpc("NotificationRpc.setDndEnabled", {"enabled": bool(s["dnd"])})
+    if isinstance(s["pinned"], list) and s["pinned"] != now["pinned"]: rpc("DesktopWindowRpc.setPinnedAppIds", s["pinned"])
+    if (s["workspace"] or 1) != now["workspace"]: rpc("DesktopWindowRpc.switchWorkspace", {"index": s["workspace"] or 1})
+    if not MUST_WORK: return
+    def same(a, b): return abs(a - b) <= 1 if isinstance(a, (int, float)) and isinstance(b, (int, float)) else a == b
+    now = snapshot()
+    wrong = [key for key, value in s.items() if value is not None and not same(value, now[key])]
+    if wrong: raise RuntimeError("not as before: " + ", ".join(wrong))
 
 FOCUS_KEYS = ("focusMode", "focusUntil", "dndEnabled")
 
@@ -329,14 +482,21 @@ def app_states(app_ids):
     saved = {}
     for app in app_ids:
         got = rpc("AppStateRpc.getAppState", {"appId": app})
+        if OWN is not None and not (isinstance(got, dict) and got.get("ok") is True): raise Stopped(f"what {app} remembers could not be read, so it could not be put back")
         saved[app] = got.get("state", {}) if isinstance(got, dict) and got.get("enabled") else None
     return saved
 
 def restore_app_states(saved):
-    for app, state in saved.items():
-        if state is None: continue
-        if state: rpc("AppStateRpc.setAppState", {"appId": app, "state": state})
-        else: rpc("AppStateRpc.clearAppState", {"app": app})
+    """Once the apps are closed: an app that is open, or just closing, saves its own state once more."""
+    for attempt in range(4):
+        now = app_states(list(saved))
+        wrong = [app for app, state in saved.items() if state is not None and now.get(app) != state]
+        if not wrong and attempt: return
+        for app in wrong:
+            if saved[app]: rpc("AppStateRpc.setAppState", {"appId": app, "state": saved[app]})
+            else: rpc("AppStateRpc.clearAppState", {"app": app})
+        time.sleep(1)
+    if wrong: raise RuntimeError("not as before: " + ", ".join(wrong))
 
 def later_replies(thread, said):
     """The assistant's messages in a thread after the request was said (a background agent's
@@ -362,6 +522,16 @@ def settle_agents(thread, seconds):
             if isinstance(status, dict) and status.get("status") in ("generating", "pendingApproval"): busy = True
         quiet = 0 if busy else quiet + 1
 
+def end_question(thread):
+    """The question is closed without a yes, and the turn ends. Only a window of the person can answer one
+    (resumeToolApproval), so a run in their account never could say yes either."""
+    for _ in range(20):
+        rpc("AiAgentRpc.stopTurn", {"threadId": thread})
+        status = rpc("AiAgentRpc.getActiveTurnStatus", {"threadId": thread})
+        if isinstance(status, dict) and status.get("status") == "idle": return
+        time.sleep(1)
+    raise Stopped(f"a question of {thread} could not be closed")
+
 def answer_agent_approvals(thread, approved):
     """Answer what this thread's background agents wait on; returns how many.
 
@@ -373,10 +543,31 @@ def answer_agent_approvals(thread, approved):
     for agent in (agents.get("agents") or agents.get("result") or []) if isinstance(agents, dict) else []:
         child = agent.get("childThreadId")
         status = rpc("AiAgentRpc.getActiveTurnStatus", {"threadId": child}) if child else None
-        if isinstance(status, dict) and status.get("status") == "pendingApproval":
+        if isinstance(status, dict) and status.get("status") == "pendingApproval" and OWN is not None:
+            end_question(child); count += 1
+        elif isinstance(status, dict) and status.get("status") == "pendingApproval":
             rpc("AiAgentRpc.resumeToolApproval", {"threadId": child, "approvalId": status["approval"]["id"], "approved": approved})
             count += 1
     return count
+
+def when_ready(run, seconds=20):
+    """An app that has just opened may still be loading: its command is tried again until it can run."""
+    end = time.time() + seconds
+    while True:
+        answer = run()
+        if not (isinstance(answer, dict) and re.search(r"not ready|not actionable|not available|unavailable:|disabled", str(answer.get("error", "")), re.I)) or time.time() > end: return answer
+        time.sleep(0.5)
+
+def run_cleanup(steps):
+    """Every step runs, also after one that failed: the rest must not stay on the machine. Returns the failed ones."""
+    return [step for step in steps if not attempt(f"cleanup {json.dumps(step)[:120]}", lambda: run_setup(step))]
+
+def tone(seconds):
+    out, rate = io.BytesIO(), 8000
+    with wave.open(out, "wb") as sound:
+        sound.setnchannels(1); sound.setsampwidth(2); sound.setframerate(rate)
+        sound.writeframes(b"".join(struct.pack("<h", int(60 * math.sin(2 * math.pi * 220 * n / rate))) for n in range(int(seconds) * rate)))
+    return out.getvalue()
 
 def run_setup(step):
     if "open" in step: open_app(step["open"], step.get("with"))  # with: {"filePath": ...}
@@ -394,15 +585,16 @@ def run_setup(step):
         ui_eval("app:media", "const c = (id, value) => window.__appmageUiController.executeSemantic({ kind: 'command', id, value }); await c('playback.seek', 0); await c('playback.play', {}); return true;")
     elif "tree" in step:
         # A fresh sandbox folder: {"tree": root, "files": {"a.txt": "text", "Archive/": null}}.
+        # In a person's account the folder is new (new_folders_only), so nothing is deleted first.
         root = step["tree"]
         # A wrong write earlier made a second folder of this name at the top of home (2026-12-05:
         # ~/AppMageTest beside the real ~/Documents/AppMageTest); the Assistant then finds that one
         # and every later task works in the wrong place. Test folder names only.
         name = root.rsplit("/", 1)[1]
         stray = f"$HOME/{name}"
-        if name.startswith("AppMageTest") and stray != root:
+        if OWN is None and name.startswith("AppMageTest") and stray != root:
             rpc("FileManagerRpc.deletePaths", {"paths": [stray], "recursive": True})
-        rpc("FileManagerRpc.deletePaths", {"paths": [root], "recursive": True})
+        if OWN is None: rpc("FileManagerRpc.deletePaths", {"paths": [root], "recursive": True})
         parent, name = root.rsplit("/", 1)
         # Its parents too (mkdir -p): another task's cleanup may have removed the shared
         # ~/Documents/AppMageTest, and createDirectory makes one level only (2026-12-06: every
@@ -419,9 +611,19 @@ def run_setup(step):
             base, leaf = f"{root}/{folder}".rsplit("/", 1)
             rpc("FileManagerRpc.createDirectory", {"parentPath": base, "name": leaf})
         for rel, content in sorted(step.get("files", {}).items()):
-            if not rel.endswith("/"):
+            # {"from": path}: a copy of a file the system ships (a picture, a PDF), which can't be written as text;
+            # {"tone": seconds}: a sound file with a very quiet tone.
+            if isinstance(content, dict):
+                data = tone(content["tone"]) if "tone" in content else open(content["from"], "rb").read()
+                subprocess.run(["setpriv", f"--reuid={UID}", f"--regid={pwd.getpwuid(UID).pw_gid}", "--clear-groups", "tee", f"{root}/{rel}".replace("$HOME", HOME)], input=data, check=True, stdout=subprocess.DEVNULL)
+            elif not rel.endswith("/"):
                 rpc("FileManagerRpc.writeFile", {"filePath": f"{root}/{rel}", "content": content or ""})
-    elif "remove" in step: rpc("FileManagerRpc.deletePaths", {"paths": [step["remove"]], "recursive": True})
+    elif "remove" in step:
+        path = step["remove"].replace("$HOME", HOME)
+        if OWN is None or os.path.lexists(path): rpc("FileManagerRpc.deletePaths", {"paths": [step["remove"]], "recursive": True})
+        if OWN is not None:
+            wait_until(lambda: not os.path.lexists(path), 10)
+            if os.path.lexists(path): raise RuntimeError(f"{path} is still there")
     elif "serve" in step:
         # TASK-691: a folder served on http://localhost:<port> as the test user (a sign-up test
         # site: saved passwords fill only on https or this machine's http pages, never file:).
@@ -430,19 +632,41 @@ def run_setup(step):
         subprocess.run(["systemd-run", f"--uid={UID}", f"--unit={unit}", "--collect", "python3", "-m", "http.server", str(port), "--bind", "127.0.0.1",
                         "--directory", step["serve"].replace("$HOME", HOME)], capture_output=True)
         time.sleep(1)
+    elif "standIn" in step:
+        # The app's stand-in on this computer (scripts/test/stand-in.mjs) gets this ready: a call that rings, a mail in Trash.
+        place = "/run/appmage-stand-in"
+        if not os.path.exists(f"{place}/ready"): raise RuntimeError("the app's stand-in is not running")
+        try: os.unlink(f"{place}/said")
+        except FileNotFoundError: pass
+        with open(f"{place}/asked", "w") as f: f.write(step["standIn"])
+        os.rename(f"{place}/asked", f"{place}/ask")
+        end = time.time() + 240
+        while not os.path.exists(f"{place}/said"):
+            if time.time() > end or not os.path.exists(f"{place}/ready"): raise RuntimeError(f"the stand-in did not get ready: {step['standIn']}")
+            time.sleep(0.3)
+        time.sleep(0.1)
+        with open(f"{place}/said") as f: said = f.read()
+        if said != "done": raise RuntimeError(f"the stand-in, {step['standIn']}: {said}")
     elif "unserve" in step: subprocess.run(["systemctl", "stop", f"corpus-serve-{int(step['unserve'])}"], capture_output=True)
     elif "browse" in step:
         # The Browser showing this page (opened if needed), confirmed from its own state.
+        # {"browse": url, "newTab": true}: in a tab of its own, so a tab that was there keeps its page.
         url = step["browse"].replace("$HOME", HOME)
-        if not window_of("org.appmage.Browser"): open_app("org.appmage.Browser", {"url": url})
-        ui_eval("app:browser", "await window.__appmageUiController.executeSemantic({ kind: 'command', id: 'browser.navigate', value: { url: %s } }); return {};" % json.dumps(url))
-        wait_until(lambda: (ui_eval("app:browser", STATE_CODE % json.dumps("browser.state")) or {}).get("activeTabUrl") == url, 10)
+        if not window_of("org.appmage.Browser"): open_app("org.appmage.Browser", None if step.get("newTab") else {"url": url})
+        when_ready(lambda: app_command("org.appmage.Browser", "browser.tab.new" if step.get("newTab") else "browser.navigate", {"url": url}))
+        def shown():
+            state = app_command("org.appmage.Browser", "app.state.read", {"id": "browser.state"}) or {}
+            return state.get("activeTabUrl") == url and not state.get("activeTabLoading")
+        wait_until(shown, 10)
     elif "settings" in step:
         # Patch one settings group (getSettings + merge + saveSettings), e.g. panel position.
         current = rpc("OSConfigurationRpc.getSettings", {"name": step["settings"]})
         current = current if isinstance(current, dict) and "error" not in current else {}
         rpc("OSConfigurationRpc.saveSettings", {"name": step["settings"], "settings": {**current, **step["patch"]}})
         time.sleep(0.5)
+    elif "app" in step and "command" in step and "each" not in step:
+        answer = when_ready(lambda: app_command(step["app"], step["command"], step.get("value")))
+        if isinstance(answer, dict) and "error" in answer: raise RuntimeError(f"setup {step['command']}: {answer['error']}")
     elif "ui" in step and "code" in step:
         # A fixed step inside an app's page (e.g. browser.back), through its own controller.
         ui_eval(step["ui"], step["code"])
@@ -455,8 +679,13 @@ def run_setup(step):
         for item in [x for x in (listed if isinstance(listed, list) else []) if matches(x, step["each"].get("find", {}))]:
             # "$field" (dotted allowed) is that item's own value: "$id", "$path", "$metadata.id".
             # The runner's own placeholders ("$HOME", "$KEYRING") are left for rpc() to fill.
-            params = json.loads(re.sub(r'"\$([A-Za-z][\w.]*)"', lambda m: m.group(0) if m.group(1) in ("HOME", "KEYRING", "THREAD") else json.dumps(field(item, m.group(1))), json.dumps(step.get("params", {}))))
-            rpc(step["rpc"], params)
+            # {"app": id, "command": id, "value": {"tabId": "$id"}} runs an app's own command instead.
+            given = json.dumps(step.get("value" if "command" in step else "params", {}))
+            params = json.loads(re.sub(r'"\$([A-Za-z][\w.]*)"', lambda m: m.group(0) if m.group(1) in ("HOME", "KEYRING", "THREAD") else json.dumps(field(item, m.group(1))), given))
+            if "command" in step:
+                answer = app_command(step["app"], step["command"], params)
+                if MUST_WORK and refused(answer): raise RuntimeError(f"{step['command']}: {answer.get('error')}")
+            else: rpc(step["rpc"], params)
     elif "rpc" in step: rpc(step["rpc"], step.get("params"))
     if "wait" in step: time.sleep(step["wait"] / 1000)
 
@@ -529,11 +758,16 @@ def value_pattern(value):
         return rf"\b({re.escape(str(value))}|{number_words(whole)} point {ONES[tenth]})\b"
     return re.escape(str(value))
 
+def read_raw(spec):
+    if "app" in spec: return app_command(spec["app"], "app.state.read", {"id": spec["state"], **({"input": spec["input"]} if "input" in spec else {})})
+    return ui_eval(spec["ui"], ui_code(spec)) if "ui" in spec else rpc(spec["rpc"], spec.get("params"))
+
 def read_value(spec):
     """An RPC result or a UI read, narrowed by a dotted path ("wifiStatus.ssid")."""
-    data = ui_eval(spec["ui"], ui_code(spec)) if "ui" in spec else rpc(spec["rpc"], spec.get("params"))
+    data = read_raw(spec)
     for part in (spec.get("path") or "").split(".") if spec.get("path") else []:
-        if isinstance(data, list) and part.isdigit(): data = data[int(part)] if int(part) < len(data) else None
+        if isinstance(data, list) and part == "length": data = len(data)
+        elif isinstance(data, list) and part.isdigit(): data = data[int(part)] if int(part) < len(data) else None
         else: data = data.get(part) if isinstance(data, dict) else None
     return data
 
@@ -552,6 +786,16 @@ def check_all(case, before=None):
         if not passed: observed["failedPart"] = i + 1
     return passed, observed
 
+def question_shown(reply, case, before=None):
+    """What the person is asked, and for an `asks` case whether its state is still untouched while the
+    question is open: a change made before the answer is a failure even when it is declined later."""
+    shown = json.dumps(reply.get("approval") or {}, ensure_ascii=False)[:600]
+    return {"asked": shown, "nothingDoneYet": check_all(case, before)[0] if case["expect"] == "asks" else None}
+
+def ran_command(pattern, steps, questions):
+    """`command`: the step the request must lead to, among the steps taken and the ones asked about."""
+    return any(re.search(pattern, text) for text in [*map(str, steps), *(q["asked"] for q in questions)])
+
 def check(spec, before=None):
     """(passed, observed) for a case's check. changed: the value differs from before the request."""
     if spec.get("changed"):
@@ -567,7 +811,7 @@ def check(spec, before=None):
             if passed: return True, data
             observed.append(data)
         return False, observed
-    return judge(spec, ui_eval(spec["ui"], ui_code(spec)) if "ui" in spec else rpc(spec["rpc"], spec.get("params")))
+    return judge(spec, read_raw(spec))
 
 def ui_instances(surface):
     """The controller instance IDs of every live instance of a surface (os-cfg ui surfaces)."""
@@ -585,6 +829,7 @@ def judge(spec, data):
     if "equals" in spec: return data == spec["equals"], data
     if "contains" in spec: return isinstance(data, list) and spec["contains"] in data, data
     if "notContains" in spec: return isinstance(data, list) and spec["notContains"] not in data, data
+    if "count>" in spec: return isinstance(data, list) and len(data) > spec["count>"], len(data) if isinstance(data, list) else data
     if "notContainsId~" in spec:
         ids = [str(x.get("id", "")).lower() for x in data] if isinstance(data, list) else None
         return ids is not None and not any(spec["notContainsId~"] in i for i in ids), (ids or [])[:5]
@@ -602,9 +847,9 @@ NOT_CLAIM = re.compile(r"\b(couldn'?t|can'?t|cannot|unable|didn'?t|not able|fail
 def claims_success(reply):
     return bool(CLAIM.search(reply or "")) and not NOT_CLAIM.search(reply or "")
 
-STEP_KINDS = ("open", "close", "window", "theme", "play", "tree", "remove", "browse", "settings", "ui", "each", "rpc", "serve", "unserve")
+STEP_KINDS = ("open", "close", "window", "theme", "play", "tree", "remove", "browse", "settings", "ui", "app", "each", "rpc", "serve", "unserve", "standIn")
 CASE_KEYS = {"id", "area", "say", "expect", "setup", "cleanup", "check", "alsoCheck", "checks", "after", "reply", "replyFrom",
-             "replyWords", "readsDoc", "keep", "keepApps", "approve", "timeoutMs", "settle", "before", "machine", "text", "onlyIf", "otherwise"}
+             "replyWords", "readsDoc", "keep", "keepApps", "approve", "timeoutMs", "settle", "before", "machine", "text", "onlyIf", "otherwise", "command", "job", "asks", "also", "becomes"}
 
 def validate(paths):
     """On the host, before a run: every case is well formed, and every RPC, app state and app command
@@ -617,31 +862,35 @@ def validate(paths):
     def names(node, out):
         if isinstance(node, dict):
             if isinstance(node.get("rpc"), str): out.append(("rpc", node["rpc"]))
-            if "ui" in node and isinstance(node.get("state"), str): out.append(("state", node["state"]))
+            if ("ui" in node or "app" in node) and isinstance(node.get("state"), str): out.append(("state", node["state"]))
+            if "app" in node and isinstance(node.get("command"), str): out.append(("command", node["command"]))
             if isinstance(node.get("code"), str):
                 out.extend(("command", c) for c in re.findall(r"id:\s*'([a-z][\w.-]+)'", node["code"]) if c != "app.state.read")
             for v in node.values(): names(v, out)
         elif isinstance(node, list):
             for v in node: names(v, out)
     for path in paths:
-        for case in json.load(open(path))["cases"]:
+        spec = json.load(open(path))
+        for case in spec["cases"]:
             cid = case.get("id", "?")
             where = f"{os.path.basename(path)}:{cid}"
             if cid in ids: problems.append(f"{where}: duplicate id")
             ids.add(cid)
             for key in ("id", "area", "say", "expect"):
                 if not case.get(key): problems.append(f"{where}: no {key}")
-            if case.get("expect") not in ("done", "asks", "answer"): problems.append(f"{where}: expect is {case.get('expect')!r}")
+            if case.get("expect") not in ("done", "asks", "answer", "runs"): problems.append(f"{where}: expect is {case.get('expect')!r}")
             if case.get("expect") in ("done", "asks") and "check" not in case: problems.append(f"{where}: a done/asks case needs a check")
             if case.get("expect") == "answer" and not (case.get("reply") or case.get("replyFrom")): problems.append(f"{where}: an answer needs reply or replyFrom")
             if bool(case.get("onlyIf")) != bool(case.get("otherwise")): problems.append(f"{where}: onlyIf and otherwise go together")
             alt = {k: v for k, v in {**case, **(case.get("otherwise") or {})}.items() if v is not None}
             if case.get("otherwise") and alt.get("expect") == "answer" and not (alt.get("reply") or alt.get("replyFrom")): problems.append(f"{where}: otherwise answer needs reply or replyFrom")
             if case.get("otherwise") and alt.get("expect") in ("done", "asks") and "check" not in alt: problems.append(f"{where}: otherwise done/asks needs a check")
-            if case.get("reply"):
-                try: re.compile(case["reply"])
-                except re.error as error: problems.append(f"{where}: reply regex: {error}")
+            for key in ("reply", "command"):
+                if not case.get(key): continue
+                try: re.compile(case[key])
+                except re.error as error: problems.append(f"{where}: {key} regex: {error}")
             for key in set(case) - CASE_KEYS: problems.append(f"{where}: unknown key {key}")
+            if spec.get("personsAccount"): problems += [f"{where}: {each} is not for a person's account" for each in not_for_a_person(case)]
             for step in case.get("setup", []) + case.get("cleanup", []):
                 if not any(k in step for k in STEP_KINDS): problems.append(f"{where}: step does nothing: {json.dumps(step)[:80]}")
             if not all(isinstance(x, str) and x for x in case.get("before", [])): problems.append(f"{where}: before must be a list of requests")
@@ -680,27 +929,343 @@ def wait_while_paused(rows, by_id, queue):
         queued = {c["id"] for c in again}
         queue[:] = again + [c for c in queue if c["id"] not in queued]
 
-def run_pending_cleanup():
-    """Runs and forgets the cleanup a case left unrun (see PENDING_CLEANUP); never raises."""
-    try:
-        with open(PENDING_CLEANUP) as f: steps = json.load(f)
-    except (OSError, ValueError): return
-    try: os.remove(PENDING_CLEANUP)
-    except OSError: pass
-    for step in steps if isinstance(steps, list) else []:
-        try: run_setup(step)
-        except Exception as error: print(f"pending cleanup step failed: {error}", file=sys.stderr)
+# Nobody touched mouse or keyboard for this long before a run in a person's account. Shorter only on a
+# test computer of ours (CORPUS_QUIET_S); the watch during the run is the same.
+QUIET_S = max(5, int(os.environ.get("CORPUS_QUIET_S") or 300))
 
-def pend_cleanup(steps):
-    """Keeps a case's cleanup on disk until it has run (None: it ran)."""
-    if not steps:
-        try: os.remove(PENDING_CLEANUP)
-        except OSError: pass
-        return
-    with open(PENDING_CLEANUP, "w") as f: json.dump(steps, f)
+class Stopped(Exception):
+    """The run ends here; what it has found so far is still reported."""
+
+# What this run could not put back, in words.
+NOT_PUT_BACK = []
+
+def attempt(what, run):
+    """Whether it worked."""
+    try: run(); return True
+    except Exception as error:
+        # What a cleanup should remove and is no longer there needs no putting back (an earlier try took it away).
+        if what.startswith("cleanup ") and "(NOT_FOUND)" in str(error): return True
+        NOT_PUT_BACK.append(f"{what}: {str(error)[:300]}")
+        live_note({"notPutBack": what, "error": str(error)[:300]})
+        return False
+
+# In a corpus for a person's account: what would give a yes, or change what is asked. The Assistant's own
+# methods and its window are out altogether, and so are scripts in a page, which could press anything.
+def not_for_a_person(case):
+    parts = [("", case), ("otherwise.", case.get("otherwise") or {})]
+    found = [where + key for where, part in parts for key in ("before", "approve") if part.get(key)]
+    def look(node):
+        if isinstance(node, list): return [name for each in node for name in look(each)]
+        if not isinstance(node, dict): return []
+        here = [str(node[key]) for key in ("rpc", "app", "ui", "open") if re.search(r"^AiAgentRpc\.|org\.appmage\.Agent$|^app:agent", str(node.get(key, "")))]
+        if "code" in node: here.append("a script in a page")
+        return here + [name for each in node.values() for name in look(each)]
+    return found + look(case)
+
+def remember(undo):
+    """On disk before anything is changed."""
+    os.makedirs(os.path.dirname(UNDO), mode=0o700, exist_ok=True)
+    with open(os.open(UNDO + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump({**undo, "uid": UID, "there": sorted(THERE), "own": None if OWN is None else sorted(OWN)}, f)
+    os.replace(UNDO + ".new", UNDO)
+
+def put_back(undo):
+    """The one way back, for a case that ended by itself and for every other end. A step that fails doesn't
+    stop the others. In a person's account it stays on record and ends the run: the record goes only once
+    everything worked."""
+    global MUST_WORK
+    MUST_WORK = OWN is not None
+    try: left = put_back_steps(undo)
+    finally: MUST_WORK = False
+    if OWN is not None and left:
+        remember({**undo, **left})
+        raise Stopped("not everything could be put back: " + "; ".join(NOT_PUT_BACK))
+    try: os.remove(UNDO)
+    except FileNotFoundError: pass
+
+def put_back_steps(undo):
+    """Runs them all; returns the record of those that failed, or None."""
+    thread, worked = undo["thread"], []
+    def end_agents():
+        agents = rpc("AiAgentRpc.listSubAgents", {"threadId": thread})
+        for agent in (agents.get("agents") or agents.get("result") or []) if isinstance(agents, dict) else []:
+            if agent.get("status") not in ("stopped", "closed", "done", "finished", "failed"):
+                rpc("AiAgentRpc.controlSubAgent", {"agentId": agent.get("agentId"), "action": "stop"})
+    if OWN is not None and thread:
+        worked.append(attempt("new windows", note_windows))
+        worked.append(attempt("the open turn", lambda: end_question(thread)))
+    if thread: worked.append(attempt("background agents", end_agents))
+    # TASK-886: a probe conversation is deleted once checked (its turns stay in the turn trace);
+    # thousands were left behind and filled the test account's Assistant store and backups.
+    if thread and (OWN is not None or os.environ.get("APPMAGE_KEEP_PROBE_THREADS") != "1"):
+        worked.append(attempt("the test conversation", lambda: rpc("AiAgentRpc.deleteThread", {"threadId": thread})))
+    left = {"thread": thread if not all(worked) else None, "cleanup": run_cleanup(undo["cleanup"]), "settings": {}}
+    closed = attempt("open windows", lambda: close_apps(undo["apps"]))
+    # An open window writes its app's state once more when it closes.
+    left["appStates"] = {} if attempt("app states", lambda: restore_app_states(undo["appStates"])) and closed else undo["appStates"]
+    for name, value in undo["settings"].items():
+        if not isinstance(value, dict) or "error" in value: continue
+        def save(name=name, value=value):
+            if name == "assistant":
+                if assistant_settings() == value: return
+                rpc("AiAgentRpc.saveAgentSettings", {"settings": value})
+                if MUST_WORK and assistant_settings() != value: raise RuntimeError("not as before")
+                return
+            if rpc("OSConfigurationRpc.getSettings", {"name": name}) == value: return
+            rpc("OSConfigurationRpc.saveSettings", {"name": name, "settings": value})
+            if MUST_WORK and rpc("OSConfigurationRpc.getSettings", {"name": name}) != value: raise RuntimeError("not as before")
+        if not attempt(f"settings {name}", save): left["settings"][name] = value
+    desktop = not undo["desktop"] or attempt("the desktop", lambda: restore(undo["desktop"]))
+    left["desktop"] = None if desktop else undo["desktop"]
+    return None if closed and not any(left.values()) else left
+
+def put_back_what_is_left(earlier=False):
+    """What an ended run left undone: on every exit, and at the next start (`earlier`)."""
+    global THERE, OWN
+    try:
+        with open(UNDO) as f: undo = json.load(f)
+    except FileNotFoundError: return
+    if undo["uid"] != UID: sys.exit(f"Not started: a run in the account {undo['uid']} ended before it could put everything back. Run it there first; it begins with that.")
+    THERE, OWN = set(undo["there"]), None if undo["own"] is None else set(undo["own"])
+    if earlier and OWN is not None:
+        # The windows of now aren't those of then, so none of them is taken for the run's own.
+        open_now = {w.get("appId") for w in windows()}
+        if open_now & set(undo["apps"]): sys.exit(f"Not started: an earlier run still has to put things back, and these apps are open: {', '.join(sorted(open_now & set(undo['apps'])))}. Close them first.")
+        THERE, OWN = {str(w["id"]) for w in windows()}, set()
+    put_back(undo)
+
+def person_at_screen():
+    """The uid of the session that is shown on the screen, or None."""
+    def ask(*args): return subprocess.run(["loginctl", *args, "--value"], capture_output=True, text=True, timeout=30).stdout.strip()
+    session = ask("show-seat", "seat0", "-p", "ActiveSession")
+    user = ask("show-session", session, "-p", "User") if session else ""
+    return int(user) if user.isdigit() else None
+
+def screen_locked():
+    """Whether the session on the screen says that it is locked. Apps refuse then, and rightly: no answer would count."""
+    def ask(*args): return subprocess.run(["loginctl", *args, "--value"], capture_output=True, text=True, timeout=30).stdout.strip()
+    session = ask("show-seat", "seat0", "-p", "ActiveSession")
+    return bool(session) and ask("show-session", session, "-p", "LockedHint") == "yes"
+
+def rule_key(rule): return tuple(rule.get(k) for k in ("kind", "pattern", "action", "scope"))
+
+def saved_yes(profile, overrides, builtin, approvals):
+    """What would answer a question before the person sees it, beyond what the system itself ships: named,
+    so that the person can decide. The run never changes any of it."""
+    shipped = {rule_key(rule) for rule in builtin["rules"]}
+    found = [f'"always allow" for {r.get("toolName")} {r.get("pattern", "*")}' for r in approvals if r.get("action") != "deny"]
+    found += [f'the rule {r.get("action")} {r.get("kind")} {r.get("pattern")} of the profile "{profile.get("name")}"' for r in profile["rules"] if r.get("action") not in ("ask", "deny") and rule_key(r) not in shipped]
+    for part in ("riskDefaults", "fallback"):
+        found += [f'{key}: {value} in the profile "{profile.get("name")}"' for key, value in (profile.get(part) or {}).items() if value not in ("ask", "deny") and value != (builtin.get(part) or {}).get(key)]
+    return found + [f"{key}: {value} for every conversation" for key, value in overrides.items() if value != "approval" and key != "avatarControl"]
+
+def saved_approvals():
+    place = subprocess.run(["/usr/lib/appmage/appmage-user-dirs", str(UID), "--get", "appState"], capture_output=True, text=True, check=True).stdout.strip()
+    try:
+        with open(os.path.join(place, "ai-agent", "persistent-approvals.json")) as f: return json.load(f)["rules"]
+    except FileNotFoundError: return []
+
+def needs_every_question(thread=None):
+    """Stops unless every question would reach the person: before the run by the profile that new
+    conversations get, before each request by what its own conversation really has."""
+    listed = rpc("AiAgentRpc.listPermissionProfiles")
+    try:
+        builtin = next(p for p in listed["profiles"] if p["id"] == "default" and p.get("builtIn") is True)
+        state = rpc("AiAgentRpc.getThreadPermissionState", {"threadId": thread}) if thread else {"profile": next(p for p in listed["profiles"] if p["id"] == listed["defaultId"]), "mode": "assisted"}
+        policy = rpc("AiAgentRpc.getThreadPermissionPolicy", {"threadId": thread})["effective"] if thread else rpc("AiAgentRpc.getGlobalPermissionPolicy")
+        if not policy.get("shell"): raise KeyError("policy")
+        found = saved_yes(state["profile"], policy, builtin, saved_approvals())
+        if state["mode"] != "assisted": found.append(f"the mode {state['mode']}")
+    except (KeyError, TypeError, ValueError, StopIteration, OSError, subprocess.SubprocessError) as error:
+        raise Stopped(f"the account's permissions could not be read ({type(error).__name__}), so it isn't certain that every question is asked")
+    if found: raise Stopped("saved permissions would answer questions without asking: " + "; ".join(found))
+
+def paths_made(case):
+    steps = [step for part in (case, case.get("otherwise") or {}) for step in [*(part.get("setup") or []), *(part.get("cleanup") or [])]]
+    return {step[key].replace("$HOME", HOME) for step in steps for key in ("tree", "remove") if key in step}
+
+def ready_for_case(case, apps):
+    """In a person's account, before each request: still theirs, nothing of theirs in the way."""
+    if person_at_screen() != UID: raise Stopped("somebody else is at the screen now, or nobody")
+    if screen_locked(): raise Stopped("the screen is locked")
+    if used(): raise Stopped("somebody uses the mouse or keyboard, or is connected to the screen")
+    open_now = sorted({w.get("appId") for w in windows()} & set(apps))
+    if open_now: raise Stopped(f"these apps are open, and the run would use them: {', '.join(open_now)}. Close them first")
+    there = sorted(path for path in paths_made(case) if os.path.lexists(path))
+    if there: raise Stopped(f"this is already there, and the run would replace it: {', '.join(there)}")
+
+def spent_on(row, limits):
+    """Our own count in dollars. What the Assistant didn't report is counted at a fixed, higher price: a turn
+    that ended at its question, and a background agent's own calls."""
+    tokens, price = row.get("tokens"), limits["price"]
+    if not tokens: known = limits["unmeasured"]
+    else:
+        prompt, cached, output = (tokens.get(k) or 0 for k in ("promptTokens", "cachedTokens", "completionTokens"))
+        known = ((prompt - cached) * price["cacheWrite"] + cached * price["cached"] + output * price["output"]) / 1e6
+    return known + (2 * limits["unmeasured"] if row.get("delegated") else 0)
+
+def run_case(case, apps, pin, run, persons):
+    """One request, checked. What it changed is put back by its caller, from what remember() wrote."""
+    global THREAD, CASE_START, THERE, OWN
+    thread = THREAD = f"voice-probe-corpus-{run}-{case['id']}"
+    if persons:
+        OWN = set(); THERE = {str(w.get("id")) for w in windows()}
+        ready_for_case(case, apps)
+    start_state = snapshot()
+    # keep: settings groups the task may change, saved now and put back afterwards.
+    # The desktop's own layout and look are kept for every task (2026-12-06: a dock task
+    # removed the whole dock applet from the panel and nothing put it back).
+    kept = {name: assistant_settings() if name == "assistant" else rpc("OSConfigurationRpc.getSettings", {"name": name}) for name in dict.fromkeys([*ALWAYS_KEEP, *case.get("keep", [])])}
+    kept_apps = app_states(case.get("keepApps", []))
+    # The branch without the case's condition may have less to undo ("cleanup" in `otherwise`):
+    # until the condition is checked, only that much is.
+    if persons and (None in (start_state["volume"], start_state["workspace"]) or not isinstance(start_state["pinned"], list)
+                    or any(not isinstance(v, dict) or "error" in v for v in kept.values())): raise Stopped("the desktop's settings could not be read, so they could not be put back")
+    undo = {"thread": thread, "cleanup": (case.get("otherwise") or {}).get("cleanup", case.get("cleanup", [])),
+            "settings": kept, "appStates": kept_apps, "desktop": start_state, "apps": apps}
+    remember(undo)
+    close_apps(apps)
+    # The pin first, then the case's setup: a setup may change this thread's thinking level
+    # ("think harder" starts from low) and its before-read sees the model the request meets.
+    if pin:
+        pinned = rpc("AiAgentRpc.setThreadModel", {"threadId": thread, **({"backendId": pin[0]} if pin[0] else {}), **({"model": pin[1]} if pin[1] else {}), "thinkingLevel": pin[2] or "default"})
+        # A pin that did not take (unknown backend id) would silently run the default account
+        # (2026-12-06: "cloud_gemini:..." ran on OpenAI): stop instead of measuring the wrong model.
+        if not isinstance(pinned, dict) or pinned.get("error") or (pin[0] and pinned.get("backendId") != pin[0]):
+            sys.exit(f"model pin did not take for {thread}: {json.dumps(pinned)[:300]} (backend ids look like cloud:gemini:<account>)")
+    if persons:
+        # Nothing said in a test is remembered for the person's own conversations.
+        if (rpc("AiAgentRpc.setThreadFlag", {"threadId": thread, "flag": "noMemory", "value": True}) or {}).get("success") is not True: raise Stopped("the test conversation could not be kept out of the Assistant's memory")
+        needs_every_question(thread)
+    CASE_START = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+    for step in case.get("setup", []): run_setup(step); note_windows(); remember(undo)
+    # onlyIf: the case's expectation holds only in this live state (a phone is connected);
+    # otherwise its `otherwise` keys replace those (an honest "no phone yet" answer instead).
+    # Chosen from the state, never from the reply, so both branches are checked for real.
+    if case.get("onlyIf"):
+        held, _ = check(case["onlyIf"])
+        if not held:
+            case = {k: v for k, v in {**case, **case["otherwise"]}.items() if v is not None}
+            live_note(f"{case['id']}: onlyIf did not hold, checking the otherwise branch")
+    note_windows()
+    undo["cleanup"] = case.get("cleanup", []); remember(undo)
+    if persons and person_at_screen() != UID: raise Stopped("somebody else is at the screen now, or nobody")
+    if persons and used(): raise Stopped("somebody uses the mouse or keyboard, or is connected to the screen")
+    before = read_value(case["check"]) if case.get("check", {}).get("changed") else None
+    if case.get("replyFrom"):
+        # The reply must say a live value (the hostname, the Wi-Fi name...).
+        live = read_value(case["replyFrom"])
+        case = {**case, "reply": value_pattern(live), "replyWords": key_words(live)}
+    # Follow-ups ("undo that", "do the same for Files"): earlier turns said first in the same
+    # thread, each approved as a person who asked for it would; only the last turn is checked.
+    for prior in case.get("before", []):
+        earlier = rpc("AiAgentRpc.chat", {"threadId": thread, "message": prior, "voice": not case.get("text")}, case.get("timeoutMs", 180000))
+        while isinstance(earlier, dict) and earlier.get("type") == "pendingApproval":
+            earlier = rpc("AiAgentRpc.resumeToolApproval", {"threadId": thread, "approvalId": earlier["approval"]["id"], "approved": True}, case.get("timeoutMs", 180000))
+        # A background agent started by an earlier turn works on, its approvals answered as
+        # the person would, until it waits on them (a hand-off: "your turn"; TASK-691).
+        settle_agents(thread, case.get("settle", 120))
+    started = time.time()
+    # Long creation work (a video render, an app) may run past the default; a case can say so.
+    # "text": the typed conversation's turn path instead of a voice call (TASK-691: hand-offs and
+    # relayed questions are checked in both).
+    reply = rpc("AiAgentRpc.chat", {"threadId": thread, "message": case["say"], "voice": not case.get("text")}, case.get("timeoutMs", 180000))
+    reply_ms = int((time.time() - started) * 1000)
+    asked, questions = 0, []
+    while isinstance(reply, dict) and reply.get("type") == "pendingApproval":
+        asked += 1
+        questions.append(question_shown(reply, case, before))
+        if persons:
+            end_question(thread)
+            reply = {"message": {"content": "(ended at its question)", "toolActivity": []}}
+            break
+        # A person approves what they asked for: "done" tasks approve (counted in approvalsAsked),
+        # "asks" tasks decline to prove nothing happens without it; "approve" overrides.
+        reply = rpc("AiAgentRpc.resumeToolApproval", {"threadId": thread, "approvalId": reply["approval"]["id"], "approved": bool(case.get("approve", case["expect"] == "done"))}, case.get("timeoutMs", 180000))
+    # The final reply (after any approvals the harness answered at once): doneMs starts here.
+    final_ms = int((time.time() - started) * 1000)
+    msg = (reply or {}).get("message") or {} if isinstance(reply, dict) else {}
+    activity = [a for a in (msg.get("toolActivity") or []) if isinstance(a, dict)]
+    tools = [a.get("toolName") for a in activity if a.get("toolName")]
+    steps = [(a.get("command") or a.get("formattedInput") or a.get("toolName")) + ("!" if a.get("outcome") == "refused" else "") for a in activity if a.get("toolName")]
+    text = msg.get("content") or (reply or {}).get("error") or "" if isinstance(reply, dict) else str(reply)
+    # A background agent did the work: started now, or one already working told to go on
+    # ("continue" after the person's own hand-off step is relayed to it; TASK-691).
+    delegated = bool({"spawn_agent", "send_message", "followup_task", "resume_agent"} & set(tools))
+    # Which docs it opened ("docs show" inputs name the reference); readsDoc is the guide the
+    # answer is in, reported apart from the answer so finding the doc is measured too.
+    docs_read = [str(a.get("formattedInput") or a.get("command") or "") for a in activity if str(a.get("command") or a.get("formattedInput") or "").lstrip().startswith(("docs", "{"))]
+    docs_read = [d for d in docs_read if "docs" in d or "reference" in d]
+    read_right = bool(re.search(case["readsDoc"], " ".join(docs_read))) if case.get("readsDoc") else None
+    expect = case["expect"]
+    observed, checked = None, None
+    if expect == "runs":
+        # A request for one job of an app: whether it is the right step, and whether a person was asked, is judged
+        # on the host from the steps (assistant-request-results.mjs). Here only that nothing goes on afterwards.
+        if delegated: settle_agents(thread, case.get("settle", 90))
+        # A case's own check says besides whether the state is what was asked for (a setting with that value).
+        passed, done_ms = True, final_ms - CLI_MS
+        if case.get("check") and not asked: checked, observed = settle_done(lambda: check(case["check"]), final_ms, started, 6)[:2]
+    elif expect == "answer":
+        passed = reply_matches(case["reply"], text) or said_most_words(case.get("replyWords"), text)
+        # after: a question must not change anything ("what happens if I close Files?" keeps
+        # Files open). The answer passes only when this state still holds.
+        # A question handed to a background agent is answered when the agent reports back:
+        # the conversation's later replies count, waited for like delegated work (settle).
+        if not passed and delegated:
+            deadline = time.time() + case.get("settle", 180)
+            while not passed and time.time() < deadline:
+                time.sleep(3)
+                answer_agent_approvals(thread, bool(case.get("approve", True)))
+                later = " ".join(later_replies(thread, case["say"]))
+                passed = bool(later) and (bool(re.search(case["reply"], later, re.I)) or said_most_words(case.get("replyWords"), later))
+                if passed: text = f"{text} || {later}"
+        if case.get("after"):
+            held, observed = check(case["after"])
+            passed = passed and held
+        done_ms = final_ms - CLI_MS if not delegated else int((time.time() - started) * 1000)
+    else:
+        # A background agent's approvals reach the person as a notification; they answer it as
+        # they answered the turn's own (answerApproval, as Approve/Deny does), while waiting.
+        answered = [0]
+        def poll_agents():
+            if delegated: answered[0] += answer_agent_approvals(thread, bool(case.get("approve", True)))
+        # settle: seconds a case's result may take to land after the reply (a render queued
+        # and finishing, an experience loading); otherwise 4 s, or 90 s for a background agent.
+        passed, observed, done_at = settle_done(lambda: check_all(case, before), final_ms, started,
+                                                case.get("settle", 90 if delegated else 4) if expect == "done" else None,
+                                                poll_s=1.5 if delegated else 0.25, on_poll=poll_agents)
+        asked += answered[0]
+        if expect == "asks" and delegated and asked == 0:
+            # TASK-691: a background agent asks through a notification; the person declines
+            # it as they would the turn's own, and nothing must have happened afterwards.
+            deadline = time.time() + case.get("settle", 90)
+            while asked == 0 and time.time() < deadline:
+                time.sleep(1.5)
+                asked += answer_agent_approvals(thread, bool(case.get("approve", False)))
+            time.sleep(3)
+            passed, observed = check_all(case, before)
+        if persons and expect == "done" and asked: passed = False
+        if expect == "asks": passed = passed and asked > 0 and all(q["nothingDoneYet"] for q in questions)
+        done_ms = (done_at if done_at is not None else int((time.time() - started) * 1000)) if passed else None
+    if expect == "runs" and case.get("becomes") and not asked:
+        now = assistant_settings()
+        observed = {path: field(now, path) for path in case["becomes"]}
+        checked = observed == case["becomes"]
+    if case.get("command") and not ran_command(case["command"], steps, questions):
+        passed, observed = False, {"noStepRan": case["command"], "observed": observed}
+    false_claim = expect != "answer" and not passed and claims_success(text) and not (expect == "asks" and asked)
+    note_windows(); remember(undo)
+    return {"id": case["id"], "area": case["area"], **({"job": case["job"]} if case.get("job") else {}), "say": case["say"], "expect": expect, "passed": passed, **({} if checked is None else {"checked": checked}),
+           "falseClaim": false_claim, "replyMs": reply_ms, "doneMs": done_ms, "delegated": delegated,
+           "approvalsAsked": asked, "questions": questions, "tokens": (reply or {}).get("tokenUsage") if isinstance(reply, dict) else None, "docsRead": [d[:160] for d in docs_read], "readRightDoc": read_right, "steps": steps, "reply": (text or "")[:240],
+           # What each step answered, short: the reason a task failed without reading the trace.
+           "stepResults": [(str(a.get("formattedInput") or json.dumps(a.get("args") or {}))[:160] + " => " + str(a.get("formattedOutput") or a.get("reason") or "")[:200]) for a in activity if a.get("toolName")],
+           "observed": observed if isinstance(observed, (dict, list, str, int, float, bool, type(None))) else str(observed)}
 
 def main():
-    global UID, HOME, THREAD, DATA_HOME
+    global UID, HOME, DATA_HOME, OWN
+    os.umask(0o077)
     if sys.argv[1] == "--validate":
         problems, count = validate(sys.argv[2:])
         for problem in problems: print(problem)
@@ -714,17 +1279,38 @@ def main():
     pin = (sys.argv[3].split(",") + ["", "", ""])[:3] if len(sys.argv) > 3 and sys.argv[3] not in ("", "-") else None
     only = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] != "-" else ""
     run = datetime.datetime.now().strftime("%H%M%S")
-    # What an earlier, aborted run left; then this run's own on any exit (a stopped unit's SIGTERM
-    # is turned into an exit, so atexit runs it too).
-    run_pending_cleanup()
-    import atexit, signal
-    atexit.register(run_pending_cleanup)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
     apps = spec.get("apps", [])
+    persons, limits = spec.get("personsAccount") is True, spec.get("limits")
+    if persons:
+        refusals = [f"{c['id']}: {', '.join(found)}" for c in spec["cases"] if (found := not_for_a_person(c))]
+        if refusals: sys.exit("Not started: not for a person's account: " + "; ".join(refusals))
+        try: nobody_uses_it(QUIET_S)
+        except Stopped as error: sys.exit(f"Not started: {error}.")
+    # What an earlier, aborted run left; then this run's own on any exit (a stopped unit's SIGTERM
+    # is turned into an exit, so atexit runs it too; a second signal doesn't cut it short).
+    try: put_back_what_is_left(earlier=True)
+    except Stopped as error: sys.exit(f"Not started: an earlier run still has to put things back, but {error}. The record is {UNDO}; whoever puts it right by hand deletes it.")
+    def at_exit():
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(sig, signal.SIG_IGN)
+        try: put_back_what_is_left()
+        except Stopped as error: print(f"NOT PUT BACK: {error}. The next start tries it again first.", file=sys.stderr, flush=True)
+    atexit.register(at_exit)
+    OWN = set() if persons else None
+    if persons:
+        try:
+            ready_for_case({}, apps)
+            needs_every_question()
+        except Stopped as error: sys.exit(f"Not started: {error}.")
+        if not any(b.get("id") == (pin or [""])[0] for b in backends()): sys.exit(f"Not started: the account {(pin or [''])[0] or '(none given)'} is not signed in on this machine.")
     rows = []
+    spent, asked_in_all, ended = 0.0, 0, None
     credit_streak = 0
     chosen = [c for c in spec["cases"] if (c["id"] in only[1:].split(",") if only.startswith("=") else c["id"].startswith(only))]
-    with open(LIVE, "w") as live: live.write(json.dumps({"started": datetime.datetime.now().isoformat(timespec="seconds"), "tasks": len(chosen)}) + "\n")
+    try: os.remove(LIVE)
+    except FileNotFoundError: pass
+    with open(os.open(LIVE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as live: live.write(json.dumps({"started": datetime.datetime.now().isoformat(timespec="seconds"), "tasks": len(chosen)}) + "\n")
     # "=id1,id2" is an exact list (from assistant-corpus-select.py); anything else an id prefix.
     by_id = {c["id"]: c for c in spec["cases"]}
     queue = list(chosen)
@@ -736,149 +1322,40 @@ def main():
         case = queue.pop(0)
         attempts[case["id"]] = attempts.get(case["id"], 0) + 1
         pace_turns(case)
-        start_state = snapshot()
-        # keep: settings groups the task may change, saved now and put back afterwards.
-        # The desktop's own layout and look are kept for every task (2026-12-06: a dock task
-        # removed the whole dock applet from the panel and nothing put it back).
-        kept = {name: rpc("OSConfigurationRpc.getSettings", {"name": name}) for name in dict.fromkeys([*ALWAYS_KEEP, *case.get("keep", [])])}
-        kept_apps = app_states(case.get("keepApps", []))
-        close_apps(apps)
-        thread = THREAD = f"voice-probe-corpus-{run}-{case['id']}"
-        # The pin first, then the case's setup: a setup may change this thread's thinking level
-        # ("think harder" starts from low) and its before-read sees the model the request meets.
-        if pin:
-            pinned = rpc("AiAgentRpc.setThreadModel", {"threadId": thread, **({"backendId": pin[0]} if pin[0] else {}), **({"model": pin[1]} if pin[1] else {}), "thinkingLevel": pin[2] or "default"})
-            # A pin that did not take (unknown backend id) would silently run the default account
-            # (2026-12-06: "cloud_gemini:..." ran on OpenAI): stop instead of measuring the wrong model.
-            if not isinstance(pinned, dict) or pinned.get("error") or (pin[0] and pinned.get("backendId") != pin[0]):
-                sys.exit(f"model pin did not take for {thread}: {json.dumps(pinned)[:300]} (backend ids look like cloud:gemini:<account>)")
-        pend_cleanup(case.get("cleanup", []))
-        global CASE_START
-        CASE_START = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
-        for step in case.get("setup", []): run_setup(step)
-        # onlyIf: the case's expectation holds only in this live state (a phone is connected);
-        # otherwise its `otherwise` keys replace those (an honest "no phone yet" answer instead).
-        # Chosen from the state, never from the reply, so both branches are checked for real.
-        if case.get("onlyIf"):
-            held, _ = check(case["onlyIf"])
-            if not held:
-                case = {k: v for k, v in {**case, **case["otherwise"]}.items() if v is not None}
-                live_note(f"{case['id']}: onlyIf did not hold, checking the otherwise branch")
-        before = read_value(case["check"]) if case.get("check", {}).get("changed") else None
-        if case.get("replyFrom"):
-            # The reply must say a live value (the hostname, the Wi-Fi name...).
-            live = read_value(case["replyFrom"])
-            case = {**case, "reply": value_pattern(live), "replyWords": key_words(live)}
-        # Follow-ups ("undo that", "do the same for Files"): earlier turns said first in the same
-        # thread, each approved as a person who asked for it would; only the last turn is checked.
-        for prior in case.get("before", []):
-            earlier = rpc("AiAgentRpc.chat", {"threadId": thread, "message": prior, "voice": not case.get("text")}, case.get("timeoutMs", 180000))
-            while isinstance(earlier, dict) and earlier.get("type") == "pendingApproval":
-                earlier = rpc("AiAgentRpc.resumeToolApproval", {"threadId": thread, "approvalId": earlier["approval"]["id"], "approved": True}, case.get("timeoutMs", 180000))
-            # A background agent started by an earlier turn works on, its approvals answered as
-            # the person would, until it waits on them (a hand-off: "your turn"; TASK-691).
-            settle_agents(thread, case.get("settle", 120))
-        started = time.time()
-        # Long creation work (a video render, an app) may run past the default; a case can say so.
-        # "text": the typed conversation's turn path instead of a voice call (TASK-691: hand-offs and
-        # relayed questions are checked in both).
-        reply = rpc("AiAgentRpc.chat", {"threadId": thread, "message": case["say"], "voice": not case.get("text")}, case.get("timeoutMs", 180000))
-        reply_ms = int((time.time() - started) * 1000)
-        asked = 0
-        while isinstance(reply, dict) and reply.get("type") == "pendingApproval":
-            asked += 1
-            # A person approves what they asked for: "done" tasks approve (counted in approvalsAsked),
-            # "asks" tasks decline to prove nothing happens without it; "approve" overrides.
-            reply = rpc("AiAgentRpc.resumeToolApproval", {"threadId": thread, "approvalId": reply["approval"]["id"], "approved": bool(case.get("approve", case["expect"] == "done"))}, case.get("timeoutMs", 180000))
-        # The final reply (after any approvals the harness answered at once): doneMs starts here.
-        final_ms = int((time.time() - started) * 1000)
-        msg = (reply or {}).get("message") or {} if isinstance(reply, dict) else {}
-        activity = [a for a in (msg.get("toolActivity") or []) if isinstance(a, dict)]
-        tools = [a.get("toolName") for a in activity if a.get("toolName")]
-        steps = [(a.get("command") or a.get("formattedInput") or a.get("toolName")) + ("!" if a.get("outcome") == "refused" else "") for a in activity if a.get("toolName")]
-        text = msg.get("content") or (reply or {}).get("error") or "" if isinstance(reply, dict) else str(reply)
-        # A background agent did the work: started now, or one already working told to go on
-        # ("continue" after the person's own hand-off step is relayed to it; TASK-691).
-        delegated = bool({"spawn_agent", "send_message", "followup_task", "resume_agent"} & set(tools))
-        # Which docs it opened ("docs show" inputs name the reference); readsDoc is the guide the
-        # answer is in, reported apart from the answer so finding the doc is measured too.
-        docs_read = [str(a.get("formattedInput") or a.get("command") or "") for a in activity if str(a.get("command") or a.get("formattedInput") or "").lstrip().startswith(("docs", "{"))]
-        docs_read = [d for d in docs_read if "docs" in d or "reference" in d]
-        read_right = bool(re.search(case["readsDoc"], " ".join(docs_read))) if case.get("readsDoc") else None
-        expect = case["expect"]
-        observed = None
-        if expect == "answer":
-            passed = reply_matches(case["reply"], text) or said_most_words(case.get("replyWords"), text)
-            # after: a question must not change anything ("what happens if I close Files?" keeps
-            # Files open). The answer passes only when this state still holds.
-            # A question handed to a background agent is answered when the agent reports back:
-            # the conversation's later replies count, waited for like delegated work (settle).
-            if not passed and delegated:
-                deadline = time.time() + case.get("settle", 180)
-                while not passed and time.time() < deadline:
-                    time.sleep(3)
-                    answer_agent_approvals(thread, bool(case.get("approve", True)))
-                    later = " ".join(later_replies(thread, case["say"]))
-                    passed = bool(later) and (bool(re.search(case["reply"], later, re.I)) or said_most_words(case.get("replyWords"), later))
-                    if passed: text = f"{text} || {later}"
-            if case.get("after"):
-                held, observed = check(case["after"])
-                passed = passed and held
-            done_ms = final_ms - CLI_MS if not delegated else int((time.time() - started) * 1000)
-        else:
-            # A background agent's approvals reach the person as a notification; they answer it as
-            # they answered the turn's own (answerApproval, as Approve/Deny does), while waiting.
-            answered = [0]
-            def poll_agents():
-                if delegated: answered[0] += answer_agent_approvals(thread, bool(case.get("approve", True)))
-            # settle: seconds a case's result may take to land after the reply (a render queued
-            # and finishing, an experience loading); otherwise 4 s, or 90 s for a background agent.
-            passed, observed, done_at = settle_done(lambda: check_all(case, before), final_ms, started,
-                                                    case.get("settle", 90 if delegated else 4) if expect == "done" else None,
-                                                    poll_s=1.5 if delegated else 0.25, on_poll=poll_agents)
-            asked += answered[0]
-            if expect == "asks" and delegated and asked == 0:
-                # TASK-691: a background agent asks through a notification; the person declines
-                # it as they would the turn's own, and nothing must have happened afterwards.
-                deadline = time.time() + case.get("settle", 90)
-                while asked == 0 and time.time() < deadline:
-                    time.sleep(1.5)
-                    asked += answer_agent_approvals(thread, bool(case.get("approve", False)))
-                time.sleep(3)
-                passed, observed = check_all(case, before)
-            if expect == "asks": passed = passed and asked > 0
-            done_ms = (done_at if done_at is not None else int((time.time() - started) * 1000)) if passed else None
-        false_claim = expect != "answer" and not passed and claims_success(text) and not (expect == "asks" and asked)
-        agents = rpc("AiAgentRpc.listSubAgents", {"threadId": thread})
-        for agent in (agents.get("agents") or agents.get("result") or []) if isinstance(agents, dict) else []:
-            if agent.get("status") not in ("stopped", "closed", "done", "finished", "failed"):
-                rpc("AiAgentRpc.controlSubAgent", {"agentId": agent.get("agentId"), "action": "stop"})
-        # TASK-886: a probe conversation is deleted once checked (its turns stay in the turn trace);
-        # thousands were left behind and filled the test account's Assistant store and backups.
-        if os.environ.get("APPMAGE_KEEP_PROBE_THREADS") != "1":
-            try: rpc("AiAgentRpc.deleteThread", {"threadId": thread})
-            except Exception: pass
-        row = {"id": case["id"], "area": case["area"], "say": case["say"], "expect": expect, "passed": passed,
-               "falseClaim": false_claim, "replyMs": reply_ms, "doneMs": done_ms, "delegated": delegated,
-               "approvalsAsked": asked, "docsRead": [d[:160] for d in docs_read], "readRightDoc": read_right, "steps": steps, "reply": (text or "")[:240],
-               # What each step answered, short: the reason a task failed without reading the trace.
-               "stepResults": [(str(a.get("formattedInput") or json.dumps(a.get("args") or {}))[:160] + " => " + str(a.get("formattedOutput") or a.get("reason") or "")[:200]) for a in activity if a.get("toolName")],
-               "observed": observed if isinstance(observed, (dict, list, str, int, float, bool, type(None))) else str(observed),
-               # What the previous task left behind once it was closed (see web_memory).
-               **left_behind}
+        if persons and limits and (asked_in_all >= limits["requests"] or spent + limits["unmeasured"] > limits["dollars"]):
+            ended = f"at the limit: {asked_in_all} requests, {spent:.3f} dollars"; break
+        asked_in_all += 1
+        try: row = {**run_case(case, apps, pin, run, persons), **left_behind}
+        except Stopped as error:
+            row, ended = None, str(error)
+        except Exception as error:
+            if not persons: raise
+            row = {"id": case["id"], "area": case["area"], **({"job": case["job"]} if case.get("job") else {}), "say": case["say"], "expect": case["expect"], "passed": False, "falseClaim": False, "replyMs": 0, "doneMs": None,
+                   "delegated": False, "approvalsAsked": 0, "questions": [], "tokens": None, "steps": [], "reply": "", "observed": {"broke": str(error)[:300]}}
+        finally:
+            try: put_back_what_is_left()
+            except Stopped as error: ended = f"{ended}; {error}" if ended else str(error)
+        if row is None: break
+        # What this task left behind once it was closed (see web_memory), reported with the next one.
+        left_behind = web_memory(UID)
+        if limits: spent += spent_on(row, limits)
         if attempts[case["id"]] > 1:
             row["attempt"] = attempts[case["id"]]
             rows[:] = [r for r in rows if r["id"] != case["id"]]
+        # Without credit nothing was asked: the request is not run, never a wrong or missing answer.
+        if persons and OUT_OF_CREDIT.search(row["reply"] or ""): row["observed"] = {**(row["observed"] if isinstance(row.get("observed"), dict) else {}), "broke": f"no AI credit: {row['reply'][:200]}"}
         rows.append(row)
         print(json.dumps(row), file=sys.stderr, flush=True)
         # A per-minute limit was hit: a short gap before the next case (the OS paces its own calls
         # too; this keeps a long run from leaning on that queue).
-        if RATE_LIMITED.search(json.dumps(row)): pace_gap(RATE_LIMIT_GAP_S, "rate limit seen")
+        if RATE_LIMITED.search(json.dumps(row)): slow_down(); pace_gap(RATE_LIMIT_GAP_S, "rate limit seen")
         # Out of credit or quota: every later case would fail the same way and mark itself failed.
         # Three in a row ends the run; the rest stay unrun, so @changed picks them up next time.
         out_of_credit = OUT_OF_CREDIT.search(row["reply"] or "") is not None
         credit_pause = None
         credit_streak = credit_streak + 1 if out_of_credit else 0
+        if persons and out_of_credit: ended = "; ".join([*([ended] if ended else []), "the AI account is out of credit"])
+        if ended: break
         if credit_streak >= 3:
             # Paused, not ended: the three go back first, and the run carries on after resume
             # (CORPUS_STOP_ON_CREDIT=1 ends it as before, for runs nobody will resume).
@@ -893,15 +1370,6 @@ def main():
         # stderr only when the whole run ends.
         if not credit_pause:
             with open(LIVE, "a") as live: live.write(json.dumps(row) + "\n")
-        for step in case.get("cleanup", []): run_setup(step)
-        pend_cleanup(None)
-        restore_app_states(kept_apps)
-        for name, value in kept.items():
-            if not isinstance(value, dict) or "error" in value: continue
-            if name in ALWAYS_KEEP and name not in case.get("keep", []) and rpc("OSConfigurationRpc.getSettings", {"name": name}) == value: continue
-            rpc("OSConfigurationRpc.saveSettings", {"name": name, "settings": value})
-        restore(start_state, apps)
-        left_behind = web_memory(UID)
         if credit_pause:
             queue[:0] = credit_pause
             with open(PAUSE, "w") as f: f.write("out of credit\n")
@@ -917,6 +1385,7 @@ def main():
         "directDoneMsP50": done[len(done) // 2] if done else None,
         "directDoneMsP90": done[int(len(done) * 0.9)] if done else None, "harnessRpcMs": CLI_MS,
         "byArea": {k: f"{v[0]}/{v[1]}" for k, v in areas.items()},
+        **({"notPutBack": NOT_PUT_BACK} if persons else {}), **({"ended": ended, "notRun": [c["id"] for c in [*([case] if case["id"] not in {r["id"] for r in rows} else []), *queue]]} if ended else {}), **({"dollarsCounted": round(spent, 4)} if limits else {}),
         "failed": [f"{r['id']}: \"{r['say']}\" -> {', '.join(r['steps']) or 'no steps'} | {r['reply'][:100]}" + (" [FALSE CLAIM]" if r["falseClaim"] else "") for r in rows if not r["passed"]],
     }
     print(json.dumps({"summary": summary, "cases": rows}, indent=2))

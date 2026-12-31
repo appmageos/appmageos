@@ -1,4 +1,5 @@
-import { fieldOwnsKey } from "./TextFieldKeys.js";
+import { ClickedControls } from "./ClickedControls.js";
+import { controlOwnsKey, fieldOwnsKey } from "./TextFieldKeys.js";
 
 export class HotkeyManager {
     constructor(config) {
@@ -10,6 +11,8 @@ export class HotkeyManager {
         this._boundKeyDown = this._onKeyDown.bind(this);
         // Attach immediately — no auth lifecycle needed for keyboard listeners
         document.addEventListener('keydown', this._boundKeyDown);
+        this._usesSpace = false;
+        this._clicked = new ClickedControls(document, () => this.hasPressKey());
     }
 
     // No-op initialize so ApplicationClient can still call it uniformly
@@ -99,9 +102,19 @@ export class HotkeyManager {
         return Array.from(this._bindings.values());
     }
 
+    /** For an app that handles Space outside this manager (Media's keys, Draw's pan): clicked buttons give the focus back. */
+    useSpace() { this._usesSpace = true; }
+
+    /** Does Space or Enter alone do something in this app? */
+    hasPressKey() {
+        return this._usesSpace || [...this._bindings.values()].some(({ key, ctrlKey, altKey, metaKey }) => (key === " " || key === "Enter") && !ctrlKey && !altKey && !metaKey);
+    }
+
     _onKeyDown(e) {
         // Typing, selecting, copying and undo belong to the field, whatever a binding asks for.
         if (fieldOwnsKey(e)) return;
+        // Enter and Space press the button or link that has the focus, not an app's shortcut.
+        if (controlOwnsKey(e)) return;
         const target = e.target;
         const isEditable = target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
 
@@ -131,6 +144,7 @@ export class HotkeyManager {
 
     destroy() {
         document.removeEventListener('keydown', this._boundKeyDown);
+        this._clicked.destroy();
         this._bindings.clear();
         this._handlers.clear();
     }

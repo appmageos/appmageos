@@ -70,9 +70,9 @@ test("2. thumbnails are larger, framed, rounded, shadowed and evenly spaced", ()
   const gaps = geo.thumbs.slice(1).map((t, i) => t.x - (geo.thumbs[i].x + geo.thumbs[i].width));
   assert.ok(gaps.every(g => g === gaps[0]), "one gap between all of them");
   const thumb = rule(".wo-thumb,.wo-new");
-  assert.match(thumb, /border:1px solid color-mix\(in srgb,#fff 22%,transparent\)/u, "a subtle light border");
-  assert.match(thumb, /border-radius:10px/u);
-  assert.match(thumb, /box-shadow:0 8px 22px/u);
+  assert.match(thumb, /border:1px solid color-mix\(in srgb,var\(--os-on-color, #fff\) 22%,transparent\)/u, "a subtle light border");
+  assert.match(thumb, /border-radius:var\(--os-radius-lg, 10px\)/u);
+  assert.match(thumb, /box-shadow:var\(--os-shadow-lg, 0 8px 22px/u);
   // Many workspaces still fit across the page, with the "New workspace" tile.
   const many = stageLayout({ width: 1366, height: 720, aspect: 16 / 9, count: 8, currentIndex: 0, addTile: true });
   const last = many.add;

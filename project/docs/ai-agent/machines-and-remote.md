@@ -3,7 +3,7 @@ title: Machines, Workloads, and Remote Operation
 description: Environments, workloads, blueprints, images, operations, consoles, and remote-session safety boundaries.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-14
+last_updated: 2026-12-25
 maturity: preview
 topic_id: agent.machines
 token_budget: 1100
@@ -30,13 +30,21 @@ Separate concepts:
   and STUN/TURN ports, never the LAN, mesh, host or each other. It needs an administrator, and the site's
   public address (`--site`, or `--site none`). `network status` says why a network is not isolated.
 
+Boxes, Android and VMs don't reach services on this computer. When one needs that, an administrator opens the port or
+allows that kind in Settings, Firewall; say that a port opened there is open to the network too.
+
+VMs and system containers share one storage area: `machines storage show` before a large download, `storage grow`
+when it is full. It never gets smaller, so the person decides.
+
 This computer's own limits come from its profile: `MachinePolicyRpc.getRestrictions` gives its lease (when it
 ends and whether it is wiped, as in a trial) and every feature turned off with the words to say. A refused action
 answers with those same words; repeat them, don't retry or work around them.
 
 Plan destructive, billable, externally visible, or capacity-changing work and
 confirm the exact target. Follow operation status to a terminal verified state;
-request acceptance does not mean provisioning succeeded.
+request acceptance does not mean provisioning succeeded. `stillRunning` in an answer means the work goes on: don't
+start it again, read its end with `machines operation inspect <operationId>`.
+`unknown` there is no success: look at the machine itself.
 
 Remote desktop/private/shadow/VM streaming is a presentation and input path,
 not an authority bypass. Session ownership, focus, resolution, audio/microphone,
@@ -54,7 +62,7 @@ console controls are not agent-controlled.
 
 ## Lost computers
 
-Only an account admin reports a computer lost, in MageLink; there is no `os`
+Only an account admin reports a computer lost, in AppMage Link; there is no `os`
 command. A lost computer's link state is `lost` and it locks itself; don't
 rejoin it. People: `docs show guide:user/magelink/removing-a-machine`.
 

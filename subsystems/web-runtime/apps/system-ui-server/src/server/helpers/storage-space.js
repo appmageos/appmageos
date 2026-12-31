@@ -67,11 +67,16 @@ export async function freeSpaceAt(target, { statfs = fsStatfs, nearestExisting =
   }
 }
 
+/** The kernel's number for the file system type at a path (statfs f_type), 0 when it is not known. */
+export async function fileSystemType(target, { statfs = fsStatfs } = {}) {
+  return Number((await statfs(target).catch(() => null))?.type ?? 0);
+}
+
 function unescapeMount(value) {
   return String(value).replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
 }
 
-/** /proc/self/mountinfo rows: {device, mountPoint, fsType, source}. */
+/** /proc/self/mountinfo rows: {id, device, root, mountPoint, fsType, source}. `root`: the part of the disk that is shown there. */
 export function parseMountinfo(text = "") {
   const rows = [];
   for (const line of String(text).split("\n")) {
@@ -80,9 +85,30 @@ export function parseMountinfo(text = "") {
     const left = line.slice(0, dash).split(" ");
     const right = line.slice(dash + 3).split(" ");
     if (left.length < 5 || right.length < 2) continue;
-    rows.push({ device: left[2], mountPoint: unescapeMount(left[4]), fsType: right[0], source: unescapeMount(right[1]) });
+    rows.push({ id: left[0], device: left[2], root: unescapeMount(left[3]), mountPoint: unescapeMount(left[4]), fsType: right[0], source: unescapeMount(right[1]) });
   }
   return rows;
+}
+
+/** The mount that an open folder ("/proc/self/fd/N") is on, with all mounts: {mount, mounts}. Read from the open folder, so nothing mounted since changes it. */
+export async function mountOf(view) {
+  const [info, text] = await Promise.all([readFile(view.replace("/fd/", "/fdinfo/"), "utf8"), readFile("/proc/self/mountinfo", "utf8")]);
+  const id = /^mnt_id:\s*(\d+)/mu.exec(info)?.[1], mounts = parseMountinfo(text);
+  return { mount: mounts.find((row) => row.id === id) || null, mounts };
+}
+
+/** Where the system mounts the disks that a person plugs in: a folder per account (appmage_disk_server, removable_mount). */
+export const personalDisks = (uid = process.getuid?.()) => `/run/media/appmage/${uid}`;
+const WRITABLE_DISKS = new Set(["ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3"]);
+
+/**
+ * Is this mount a whole disk of the person's own, plugged in and mounted by the system? A bind mount of something else, the
+ * system's disk under another name, a network folder and a FUSE file system are not.
+ */
+export function isPersonalDisk(mount, mounts, folder = personalDisks()) {
+  if (!mount || !mount.mountPoint.startsWith(`${folder}/`) || mount.root !== "/" || !WRITABLE_DISKS.has(mount.fsType) || !mount.source.startsWith("/dev/")) return false;
+  const system = mounts.filter((row) => ["/", "/usr", "/var", "/home", "/var/home", "/etc", ...BOOT_MOUNTS].includes(row.mountPoint));
+  return !system.some((row) => row.device === mount.device || row.source === mount.source);
 }
 
 /** The volumes to measure, from mountinfo rows: data first, then boot, removable, remote. */

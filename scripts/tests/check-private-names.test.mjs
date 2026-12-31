@@ -12,12 +12,12 @@ test("the list skips blanks and comments; hits are case-insensitive, by line", (
 
 // TASK-793: no phone numbers in the repo. Real numbers below are made up for the shapes only and
 // built at run time, so this file itself stays clean.
-import { phonesIn, isFictionalPhone, valueNeedles } from "../check-private-names.mjs";
+import { ALLOWED, phonesIn, isFictionalPhone, valueNeedles } from "../check-private-names.mjs";
 const real = (...parts) => parts.join("");
 
 test("phone-number shapes are caught as people and code write them", () => {
   for (const line of [
-    `call ${real("+91 9", "8111 ", "22334")} now`,
+    `call ${real("+91", "98111", "22334")} now`,
     `dial ${real("+1 30", "3 46", "1 7722")}`,
     `"Caller" <sip:${real("+9198", "11122334")}@sip.example.test>`,
     `mobile ${real("98", "111 22", "334")}`,
@@ -33,10 +33,20 @@ test("fictional ranges, placeholders and numbers that are not phone numbers pass
     "+1 202 555 0147", "+15550100", "(555) 000-0000", "+12125551234", "+44 20 7946 0991", "+44 7700 900123",
     "+91 98765 43210", "+1234567890", "+10000000000", "+44 20 0000 0000",
     "size 6442450944 bytes", 'mark "1796946000"', '"315582913888-abc.apps.example"', "x)+0.346479)-0.0285998",
-    "a)+16777216*b", "Bay_%2819331577493%29.jpg", "v1.2.3456789012", "#4155552671",
+    "Bay_%2819331577493%29.jpg", "v1.2.3456789012", "#4155552671",
   ]) assert.deepEqual(phonesIn(line), [], line);
   assert.equal(isFictionalPhone("12025550147"), true);
   assert.equal(isFictionalPhone(real("1303", "4617722")), false);
+});
+
+test("an exception holds for its exact text in its exact file only", () => {
+  for (const { file, value, reason } of ALLOWED) {
+    assert.ok(reason.length > 10, file);
+    assert.deepEqual(phonesIn(`a)${value}*b`, file), []);
+    assert.deepEqual(phonesIn(`a)${value}*b`, "subsystems/other.js"), [value]);
+    assert.deepEqual(phonesIn(`a)${value}*b`), [value]);
+    assert.equal(phonesIn(`call ${real("+91", "98111", "22334")}`, file).length, 1);
+  }
 });
 
 test("a private value is searched as written and as its digits", () => {

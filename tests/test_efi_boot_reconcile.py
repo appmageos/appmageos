@@ -113,6 +113,73 @@ class KeepOneEntryTest(unittest.TestCase):
         self.assertEqual(self._run(none), (1, []))
 
 
+class InactiveEntryTest(unittest.TestCase):
+    """An entry without the "*" is skipped by the firmware, so it doesn't count as present until it is
+    active again. The whole program runs against a firmware kept in a folder."""
+
+    WINDOWS = f"HD(1,GPT,{ESP},0x800,0x200000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi"
+    OURS = f"HD(1,GPT,{ESP},0x800,0x200000)/\\EFI\\systemd\\systemd-bootx64.efi"
+
+    def listing(self, *entries, order="0000,0003", current="0000"):
+        return "\n".join([f"BootCurrent: {current}", f"BootOrder: {order}", *entries]) + "\n"
+
+    def run_main(self, listing, *, refuses=False):
+        """(exit code, writing calls, listing afterwards)"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            (folder / "listing").write_text(listing)
+            (folder / "esp/EFI/systemd").mkdir(parents=True)
+            (folder / "esp/EFI/systemd/systemd-bootx64.efi").touch()
+            (folder / "installed.json").touch()
+            tools = {
+                "efibootmgr": f"""[ "$*" = -v ] && exec cat {folder}/listing
+echo "$*" >> {folder}/calls
+{"exit 0" if refuses else ""}
+case "$*" in
+  *--active) sed -i "s/^Boot$3  /Boot$3* /" {folder}/listing ;;
+  *--delete-bootnum) sed -i "/^Boot$3[* ]/d" {folder}/listing ;;
+  --create*) printf '%s\\n' 'Boot0009* AppMageOS	{self.OURS}' >> {folder}/listing ;;
+esac""",
+                "logger": "exit 0",
+                "bootctl": f"echo {folder}/esp",
+                "findmnt": "echo /dev/nothing1",
+                "lsblk": f"""case "$*" in *PKNAME*) echo nothing ;; *PARTN*) echo 1 ;; *PARTUUID*) echo {ESP} ;; esac""",
+            }
+            for name, body in tools.items():
+                (folder / name).write_text(f"#!/bin/bash\n{body}\n")
+                (folder / name).chmod(0o755)
+            script = SCRIPT.read_text().replace("/sys/firmware/efi", str(folder)) \
+                .replace("/var/lib/appmage/provisioning/installed.json", str(folder / "installed.json"))
+            (folder / "program").write_text(script)
+            result = subprocess.run(["bash", str(folder / "program")], capture_output=True, text=True,
+                                    env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"})
+            calls = folder / "calls"
+            return result.returncode, calls.read_text().splitlines() if calls.exists() else [], (folder / "listing").read_text()
+
+    def test_our_inactive_entry_is_activated_and_no_other(self):
+        code, calls, after = self.run_main(self.listing(
+            f"Boot0000* Windows Boot Manager\t{self.WINDOWS}", f"Boot0003  AppMageOS\t{self.OURS}",
+            f"Boot0004  ubuntu\t{self.OURS}", f"Boot0005  AppMageOS\t{self.OURS.replace('bbbbbbbb', 'cccccccc')}"))
+        self.assertEqual((code, calls), (0, ["--quiet --bootnum 0003 --active"]))
+        self.assertIn("Boot0003* AppMageOS", after)
+
+    def test_a_firmware_that_keeps_it_inactive_is_a_failure_without_more_entries(self):
+        code, calls, _after = self.run_main(self.listing(f"Boot0003  AppMageOS\t{self.OURS}"), refuses=True)
+        self.assertEqual((code, calls), (1, ["--quiet --bootnum 0003 --active"]))
+
+    def test_of_two_the_active_one_stays_even_if_the_inactive_one_was_started_by_hand(self):
+        code, calls, after = self.run_main(self.listing(
+            f"Boot0003  AppMageOS\t{self.OURS}", f"Boot0004* AppMageOS\t{self.OURS}", order="0004,0003", current="0003"))
+        self.assertEqual((code, calls), (0, ["--quiet --bootnum 0003 --delete-bootnum"]))
+        self.assertIn("Boot0004* AppMageOS", after)
+
+    def test_an_active_entry_writes_nothing_and_a_missing_one_is_made(self):
+        self.assertEqual(self.run_main(self.listing(f"Boot0003* AppMageOS\t{self.OURS}"))[:2], (0, []))
+        code, calls, _after = self.run_main(self.listing(f"Boot0000* Windows Boot Manager\t{self.WINDOWS}", order="0000"))
+        self.assertEqual((code, len(calls)), (0, 1))
+        self.assertTrue(calls[0].startswith("--create "))
+
+
 class EntryExistsTest(unittest.TestCase):
     def test_matches_real_efibootmgr_output_with_tab_and_device_path(self):
         result = run_function(

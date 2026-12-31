@@ -7,9 +7,9 @@ only the finite reconciliation workers are jobs.
 """
 from __future__ import annotations
 
-import json
 import datetime
 import fnmatch
+import logging
 import os
 import pathlib
 import subprocess
@@ -22,6 +22,7 @@ from appmage_dbus_server.lanes import tell_main
 from .store import OTHER_OWNER, OtherOwner, account_for
 from .sync import SyncPolicyStore, home_is_active, resolve_source
 
+LOG = logging.getLogger("appmage-dbus-server.scheduler")
 SETTLE_MS = 5_000
 DEFAULT_REMOTE_INTERVAL_MS = 3 * 60_000
 MAX_TIMER_MS = 2_147_000_000
@@ -131,6 +132,7 @@ class StorageScheduler:
         self._watch_buffer = b""
         self._paths = {}
         self._backup_retry = {}
+        self._policy_retry = {}
         self.service.jobs.store.ensure()
         self._rebuild_watch()
         self.wake()
@@ -140,9 +142,21 @@ class StorageScheduler:
         if self._watch is not None: GLib.source_remove(self._watch); self._watch=None
         if self._process is not None and self._process.poll() is None: self._process.terminate()
 
+    def _policies(self):
+        try: return self.store.list()
+        except OSError as problem:
+            LOG.error("the sync policies can't be read now: %s", problem)
+            return []
+
+    def _skipped(self, policy, problem):
+        """One policy with a wrong field, or one that can't be written, stops neither the others nor Root1. It is
+        looked at again later, not at once: a deadline that stays overdue would keep the main loop busy."""
+        self._policy_retry[policy.get("policyId")] = self.clock() + DEFAULT_REMOTE_INTERVAL_MS
+        LOG.error("sync policy %s was skipped: %s: %s", policy.get("policyId"), type(problem).__name__, problem)
+
     def _watch_paths(self):
         paths = {pathlib.Path("/var/lib/appmage/storage/jobs"): set()}
-        for policy in self.store.list():
+        for policy in self._policies():
             if not policy.get("enabled") or not policy.get("sentinelEstablished"): continue
             try: source = resolve_source(policy)
             except Exception: continue
@@ -180,7 +194,10 @@ class StorageScheduler:
         lines=self._watch_buffer.split(b"\n")
         self._watch_buffer=lines.pop()
         for line in lines:
-            if line.strip(): self._handle_event_path(pathlib.Path(os.fsdecode(line.strip())))
+            if not line.strip(): continue
+            # An error that left this function would end the watch, and with it every job's news.
+            try: self._handle_event_path(pathlib.Path(os.fsdecode(line.strip())))
+            except Exception as problem: LOG.error("a change was not handled: %s: %s", type(problem).__name__, problem)
         if condition & GLib.IO_HUP:
             self._watch=None;GLib.idle_add(self._rebuild_watch);return False
         return True
@@ -204,8 +221,9 @@ class StorageScheduler:
 
     def _job_changed(self, path):
         if path.suffix != ".json": return
-        try: job=json.loads(path.read_text()); metadata=job.get("metadata",{});policy_id=metadata.get("policyId")
-        except (OSError,ValueError): return
+        try: job=self.service.jobs.store.get(path.stem)
+        except Exception: return  # no record, or none that is whole
+        metadata=job.get("metadata",{});policy_id=metadata.get("policyId")
         # Only the opaque identifier is broadcast on the system bus. Each
         # watcher must fetch the record again through JobGet, which enforces
         # ownership and prevents cross-user metadata disclosure.
@@ -251,16 +269,23 @@ class StorageScheduler:
 
     def _next_due(self):
         deadlines=[]
-        for policy in self.store.list():
-            if not policy.get("enabled") or not policy.get("sentinelEstablished") or policy.get("state") == "suspended": continue
-            if policy.get("dirty") and policy.get("dueAt") is not None: deadlines.append(int(policy["dueAt"]))
-            remote=policy.get("nextRemoteCheckAt")
-            if remote is None:
-                remote=(policy.get("lastRunAt") or self.clock())+get_remote_interval_ms(policy)
-                self.store.update(policy["policyId"],nextRemoteCheckAt=remote)
-            deadlines.append(int(remote))
+        for policy in self._policies():
+            retry = self._policy_retry.get(policy.get("policyId"), 0)
+            if retry > self.clock():
+                deadlines.append(retry)
+                continue
+            try: deadlines += self._policy_deadlines(policy)
+            except Exception as problem: self._skipped(policy, problem)
         deadlines.extend(due for _, due in self._backup_deadlines())
         return min(deadlines) if deadlines else None
+
+    def _policy_deadlines(self, policy):
+        if not policy.get("enabled") or not policy.get("sentinelEstablished") or policy.get("state") == "suspended": return []
+        remote=policy.get("nextRemoteCheckAt")
+        if remote is None:
+            remote=(policy.get("lastRunAt") or self.clock())+get_remote_interval_ms(policy)
+            self.store.update(policy["policyId"],nextRemoteCheckAt=remote)
+        return [int(remote), *([int(policy["dueAt"])] if policy.get("dirty") and policy.get("dueAt") is not None else [])]
 
     def _backup_deadlines(self):
         # Discover timers without opening homes or resolving users on every
@@ -303,7 +328,9 @@ class StorageScheduler:
         except Exception:return "account-missing"
         if account.get("health") not in {"usable","degraded"}:return "account-unusable"
         if state["network.internet"]["state"] not in {"available","degraded"}:return "internet-unavailable"
-        if not backup.get("allowMetered") and state["network.metering"]["state"]!="available":return "metering-not-cleared"
+        # Only a connection known to be metered holds it back. Not knowing is the usual answer (platform.py _metered)
+        # and would keep the backup away for ever.
+        if not backup.get("allowMetered") and state["network.metering"]["state"]=="degraded":return "metered-network"
         if backup.get("requireExternalPower") and not state["power.backgroundWork"].get("evidence",{}).get("onExternalPower"):return "external-power-required"
         if state["disk.varSpace"]["state"] not in {"available","degraded"}:return "disk-state-unavailable"
         return None
@@ -315,32 +342,37 @@ class StorageScheduler:
         delay=max(1,min(MAX_TIMER_MS,deadline-self.clock()))
         self._timer=GLib.timeout_add(delay,self._run_due)
 
+    def _run_policy(self, policy, current):
+        if not policy.get("enabled") or not policy.get("sentinelEstablished") or policy.get("state") == "suspended": return
+        local_due=policy.get("dirty") and policy.get("dueAt") is not None and int(policy["dueAt"])<=current
+        remote_due=policy.get("nextRemoteCheckAt") is not None and int(policy["nextRemoteCheckAt"])<=current
+        if not (local_due or remote_due): return
+        remote_interval = get_remote_interval_ms(policy)
+        reason=dependency_reason(policy,self.service)
+        if reason:
+            self.store.update(policy["policyId"],state="blocked",reason=reason,
+                              dueAt=current+remote_interval,
+                              nextRemoteCheckAt=current+remote_interval)
+            return
+        try:
+            job=self.service.storage_sync._start(policy,False)
+            # An already-active job is coalescing this trigger. Keep dirty
+            # intent until its terminal record arrives, but never leave an
+            # overdue deadline that would spin the main loop.
+            if job.get("jobId") != policy.get("lastJobId"):
+                self.store.update(policy["policyId"],dirty=False,dueAt=None,nextRemoteCheckAt=current+remote_interval)
+            else:
+                self.store.update(policy["policyId"],dueAt=current+remote_interval,
+                                  nextRemoteCheckAt=current+remote_interval)
+        except Exception:
+            self.store.update(policy["policyId"],state="blocked",reason="dispatch-failed")
+
     def _run_due(self):
         self._timer=None; current=self.clock()
-        for policy in self.store.list():
-            if not policy.get("enabled") or not policy.get("sentinelEstablished") or policy.get("state") == "suspended": continue
-            local_due=policy.get("dirty") and policy.get("dueAt") is not None and int(policy["dueAt"])<=current
-            remote_due=policy.get("nextRemoteCheckAt") is not None and int(policy["nextRemoteCheckAt"])<=current
-            if not (local_due or remote_due): continue
-            remote_interval = get_remote_interval_ms(policy)
-            reason=dependency_reason(policy,self.service)
-            if reason:
-                self.store.update(policy["policyId"],state="blocked",reason=reason,
-                                  dueAt=current+remote_interval,
-                                  nextRemoteCheckAt=current+remote_interval)
-                continue
-            try:
-                job=self.service.storage_sync._start(policy,False)
-                # An already-active job is coalescing this trigger. Keep dirty
-                # intent until its terminal record arrives, but never leave an
-                # overdue deadline that would spin the main loop.
-                if job.get("jobId") != policy.get("lastJobId"):
-                    self.store.update(policy["policyId"],dirty=False,dueAt=None,nextRemoteCheckAt=current+remote_interval)
-                else:
-                    self.store.update(policy["policyId"],dueAt=current+remote_interval,
-                                      nextRemoteCheckAt=current+remote_interval)
-            except Exception:
-                self.store.update(policy["policyId"],state="blocked",reason="dispatch-failed")
+        for policy in self._policies():
+            if self._policy_retry.get(policy.get("policyId"), 0) > current: continue
+            try: self._run_policy(policy, current)
+            except Exception as problem: self._skipped(policy, problem)
         for identifier, due in self._backup_deadlines():
             if identifier is None or due > current:
                 continue

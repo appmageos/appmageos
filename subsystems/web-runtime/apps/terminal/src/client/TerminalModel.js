@@ -47,6 +47,13 @@ export class TerminalModel extends TerminalSessionAccess {
 
   profileIds() { return this.snapshot().profiles.map(profile => profile.id); }
 
+  /** The one Box that a name or ID means; two Boxes may have the same name. */
+  box(boxes, wanted) {
+    const byId = boxes.find(item => item.id === wanted), named = boxes.filter(item => item.name === wanted);
+    if (byId || named.length === 1) return byId || named[0];
+    throw contractError("INVALID_COMMAND_INPUT", named.length ? "Several Linux Boxes have this name: give the ID from terminal.state" : "No available Linux Box has this name or ID; terminal.state lists them");
+  }
+
   async newTab({ profile, box } = {}) {
     const panel = this.live();
     if (profile !== undefined && !this.profileIds().includes(profile)) throw contractError("INVALID_COMMAND_INPUT", `Unknown terminal profile: ${profile}`);
@@ -57,12 +64,16 @@ export class TerminalModel extends TerminalSessionAccess {
     return { sessionId: String(created.id), profile: typeof created.profile === "string" ? created.profile.slice(0, 64) : null };
   }
 
-  async closeTab({ sessionId }) {
+  async closeTab({ sessionId, endProgram = false }) {
     const panel = this.live();
     this.session(sessionId);
     const before = panel.getSafeState().sessions.map(item => item.id);
     panel.lastClose = null;
-    await panel.closeTab(sessionId);
+    try { await panel.closeTab(sessionId, { endProgram }); }
+    catch (error) {
+      if (error?.code !== "PROGRAM_RUNNING") throw error;
+      throw contractError("PROGRAM_RUNNING", `${error.program ? `"${error.program}" is` : "A program may be"} still running in this tab, and closing ends it. Ask the person; if they want it ended, close again with endProgram: true.`);
+    }
     const after = panel.getSafeState();
     const closed = panel.lastClose?.sessionId === sessionId ? panel.lastClose : null;
     const state = ["exited", "still-running", "unknown"].includes(closed?.shell?.state) ? closed.shell.state : "unknown";
@@ -111,6 +122,10 @@ export class TerminalModel extends TerminalSessionAccess {
     const panel = this.live();
     panel.clear();
     return { scrollbackLines: panel.scrollbackLines() };
+  }
+
+  zoom({ direction }) {
+    return { fontSize: this.live().zoom(direction) };
   }
 
   setSearchOpen({ open }) {

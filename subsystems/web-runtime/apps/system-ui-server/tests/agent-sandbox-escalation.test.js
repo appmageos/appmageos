@@ -68,6 +68,15 @@ test("a sandbox block names its cause and the narrowest escalation", async () =>
   assert.equal(system.escalation.tool, "run_privileged");
   assert.equal(detectSandboxBlock({ plan: p, output: `rm: cannot remove '${home}/Assistant/x': Permission denied` }), null, "inside a writable folder it is not the sandbox");
   assert.equal(detectSandboxBlock({ plan: p, output: "grep: pattern not found" }), null);
+  for (const stopped of [{ output: "", exitCode: 159 }, { output: "bash: line 1:    12 Bad system call         (core dumped) ./tool", exitCode: 0 }, { output: "before\nBad system call (core dumped)\n", exitCode: 1 }]) {
+    const program = detectSandboxBlock({ plan: p, command: "./tool", ...stopped });
+    assert.equal(program.cause, "program");
+    assert.match(program.reason, /32-bit programs/u);
+    assert.deepEqual(program.escalation.args, { command: "./tool", unsandboxed: true });
+  }
+  for (const output of ["The page explains the message Bad system call (core dumped).", "notes.txt:3:Bad system call", "Bad system call: what it means"]) {
+    assert.equal(detectSandboxBlock({ plan: p, command: "cat notes.txt", output, exitCode: 1 }), null, `a program's own text is no stop: ${output}`);
+  }
 });
 
 test("a failed sandboxed run carries sandboxBlocked; a successful one does not", async () => {
@@ -78,6 +87,9 @@ test("a failed sandboxed run carries sandboxBlocked; a successful one does not",
   assert.equal(failed.sandboxBlocked.kind, "write");
   assert.match(failed.sandboxBlocked.advice, /request_sandbox_access/u);
   assert.equal(registry._withSandboxBlock({ exitCode: 0, output: "Read-only file system" }, { plan: p, threadId: "t", since: 0 }).sandboxBlocked, undefined);
+  const stopped = { exitCode: 0, output: "bash: line 1:    12 Bad system call         (core dumped) ./tool\ndone" };
+  assert.equal(registry._withSandboxBlock(stopped, { plan: p, threadId: "t", since: 0, command: "./tool; echo done" }).sandboxBlocked.cause, "program", "a later part that worked does not hide it");
+  assert.equal(registry._withSandboxBlock(stopped, { plan: null, threadId: "t", since: 0 }).sandboxBlocked, undefined);
   assert.equal(registry._withSandboxBlock({ exitCode: 1, output: "x" }, { plan: null, threadId: "t", since: 0 }).sandboxBlocked, undefined, "unsandboxed runs are not judged");
 });
 

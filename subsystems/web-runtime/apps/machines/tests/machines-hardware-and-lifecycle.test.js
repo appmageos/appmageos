@@ -9,6 +9,7 @@ import MachinesEnvironmentRpc from "../src/server/rpc/MachinesEnvironmentRpc.js"
 import MachinesWorkloadRpc from "../src/server/rpc/MachinesWorkloadRpc.js";
 import MachinesComponentRpc from "../src/server/rpc/MachinesComponentRpc.js";
 import MachinesResourceRpc from "../src/server/rpc/MachinesResourceRpc.js";
+import { NO_ENGINE } from "./helpers/no-engine.js";
 
 describe("Machines Everyday Hardware, Overlays & Full Lifecycle Suite", () => {
   let tempDir;
@@ -29,7 +30,7 @@ describe("Machines Everyday Hardware, Overlays & Full Lifecycle Suite", () => {
       }
     };
 
-    service = new MachinesService(mockAppServer, { baseDir: tempDir });
+    service = new MachinesService(mockAppServer, { availability: NO_ENGINE, baseDir: tempDir });
     await service.start();
 
     mockReq = { context: { uid: 1000 } };
@@ -87,9 +88,6 @@ describe("Machines Everyday Hardware, Overlays & Full Lifecycle Suite", () => {
       ],
       sysexts: [
         { name: "waydroid", path: "/var/lib/appmage/sysexts/waydroid.sysext.raw" }
-      ],
-      ports: [
-        { host: 2222, container: 22 }
       ]
     };
 
@@ -151,8 +149,13 @@ describe("Machines Everyday Hardware, Overlays & Full Lifecycle Suite", () => {
     service.podmanProvider.pauseInstance = async () => { paused = true; return true; };
     service.podmanProvider.unpauseInstance = async () => { unpaused = true; return true; };
     service.podmanProvider.deleteInstance = async () => { deleted = true; return true; };
+    service.podmanProvider.renameInstance = async () => true;
+    service.podmanProvider.writeOut = async () => {};
     // The engine answers the existence lookup: delete must reach it (an unanswered lookup now keeps the record).
-    service.podmanProvider.getInstance = async () => ({ Id: "mock-lifecycle-id" });
+    service.podmanProvider.getInstance = async (name) => {
+      if (name.endsWith("-new")) throw Object.assign(new Error("no such container"), { statusCode: 404 });
+      return { Id: "mock-lifecycle-id" };
+    };
 
     const comp = await compRpc.create({
       name: "lifecycle-service",
@@ -187,11 +190,11 @@ describe("Machines Everyday Hardware, Overlays & Full Lifecycle Suite", () => {
     expect(deleted).toBe(true);
   });
 
-  test("4. Shared Resource CRUD: create, list, and delete", async () => {
+  test("4. Shared resources that exist: list and delete", async () => {
     const env = await envRpc.create({ name: "Resources Env" });
     const wl = await wlRpc.create({ environmentId: env.id, name: "Storage Stack" });
 
-    const vol = await resRpc.create({
+    const vol = await service.resourceManager.createResource({
       environmentId: env.id,
       workloadId: wl.id,
       name: "fast-nvme-vol",
@@ -201,7 +204,7 @@ describe("Machines Everyday Hardware, Overlays & Full Lifecycle Suite", () => {
     expect(vol.id).toBeDefined();
     expect(vol.name).toBe("fast-nvme-vol");
 
-    const mount = await resRpc.create({
+    const mount = await service.resourceManager.createResource({
       environmentId: env.id,
       workloadId: wl.id,
       name: "project-src-mount",

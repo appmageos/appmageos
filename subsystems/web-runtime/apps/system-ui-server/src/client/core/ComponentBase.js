@@ -304,7 +304,9 @@ export class ComponentBase {
   el(tag, className = "", text = "") {
     const node = document.createElement(tag);
     if (className) node.className = className;
-    node.textContent = String(text);
+    // { name } is what a person wrote: shown as it is, and marked so that a language change leaves it alone.
+    if (text && typeof text === "object" && "name" in text) node.setAttribute("data-i18n-skip", "");
+    node.textContent = String(text && typeof text === "object" && "name" in text ? text.name ?? "" : text);
     return node;
   }
 
@@ -429,7 +431,8 @@ export class ComponentBase {
     return () => this._agentControlCleanups.get(id) === cleanup && this.unregisterAgentControl(id);
   }
 
-  bindCommand(element, { commandId, input = {}, event = "click", control, onError } = {}) {
+  /** enabled: for a control that stands for one of several things (a tab's own Render), whether it can be used now; the command's own `enabled` counts too. */
+  bindCommand(element, { commandId, input = {}, event = "click", control, onError, enabled } = {}) {
     if (onError !== undefined && typeof onError !== "function") throw Object.assign(new Error("Command error observer must be a function"), { code: "INVALID_DEFINITION" });
     const contract = this.applicationContract || this.config?.applicationContract;
     const definition = contract?.commands?.get(commandId);
@@ -456,14 +459,16 @@ export class ComponentBase {
       });
     };
     const refresh = () => {
-      const disabled = contract.destroyed || definition.enabled?.() === false;
+      const disabled = contract.destroyed || definition.enabled?.() === false || enabled?.() === false;
       if ("disabled" in element) element.disabled = disabled;
       element.setAttribute?.("aria-disabled", String(disabled));
     };
     element.dataset.agentCommandBound = "true";
     element.dataset.command = commandId;
-    // A human-only command's control is the person's to press, by any route (os-ui-controller).
-    if (definition.humanOnly === true) element.setAttribute?.("data-human-only", "");
+    // A human-only command's control is the person's to press, by any route (os-ui-controller). So is the control of a
+    // command that asks a person: the Assistant runs the command itself, which brings the card.
+    const persons = definition.humanOnly === true || definition.asksPerson === true;
+    if (persons) element.setAttribute?.("data-human-only", "");
     // An icon-only control bound to a command is named from the command, so a screen
     // reader says what it does (Photos' redo button, not "button" or a guess from its icon).
     // Fields are named by their own labels (AccessibleNames): several fields often share one command.
@@ -487,7 +492,7 @@ export class ComponentBase {
     };
     this._commandBindings.set(element, cleanup);
     try {
-      if (control) unregisterControl = this.registerAgentControl(element, { ...control, commandId, ...(definition.humanOnly === true ? { humanOnly: true } : {}),
+      if (control) unregisterControl = this.registerAgentControl(element, { ...control, commandId, ...(persons ? { humanOnly: true } : {}),
         valueSchema: control.valueSchema || definition.inputSchema,
         run: value => run({ value, source: "agent" }),
         verifier: definition.verify ? (_value, outcome) => outcome.verification : undefined });

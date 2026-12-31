@@ -1,5 +1,21 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { PersonError } from "../OperationError.js";
+/** The kinds of guests, their bridges, and whether they reach services on this computer unless someone changes it (firewall.py). */
+const GUEST_ZONES = {
+  container: { name: "Container Workloads", desc: "Isolated app containers and microservices", icon: "bi-box-seam", interfaces: ["podman0", "cni0"], hostAccess: true },
+  "virtual-machine": { name: "Virtual Machines", desc: "Virtual machines and system containers", icon: "bi-display", interfaces: ["incusbr0", "virbr0"], hostAccess: false },
+  android: { name: "Android Box", desc: "Mobile apps and Android environment", icon: "bi-android2", interfaces: ["waydroid0"], hostAccess: false },
+};
+const STANDARD = (zone) => ({ hostAccess: GUEST_ZONES[zone].hostAccess, lanAccess: true, internetAccess: true });
+
 export default class FirewallPanel {
+  /** What is stored for a kind. Virtual machines had two entries, one for each bridge: closed in one is closed. */
+  static access(workloads, zone) {
+    const stored = workloads.filter(w => w.zone === zone || (zone === "virtual-machine" && w.zone === "incus"));
+    if (!stored.length) return STANDARD(zone);
+    return Object.fromEntries(Object.entries(STANDARD(zone)).map(([field, standard]) => [field, stored.every(w => w[field] ?? standard)]));
+  }
+
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("FirewallPanel") : (window.Logger ? new window.Logger("FirewallPanel") : console));
   }
@@ -25,16 +41,43 @@ export default class FirewallPanel {
     return key;
   }
 
+  /** Only a port rule filters anything. Rules for an application could be saved until 2026-12 and never blocked it. */
+  static filters(rule) { return rule?.type !== "process" && Number.isInteger(rule?.port); }
+
+  /** What the switch and the badge show: what this computer does now, whatever is stored. */
+  static protection({ enabled, inForce } = {}) {
+    const chosen = enabled !== false;
+    if (inForce === false && chosen) return { on: false, badge: "Not protected", color: "bg-danger", says: "The firewall is switched on, but it does not work: this computer is not protected. Switch it on again, or restart this computer." };
+    if (typeof inForce !== "boolean" && chosen) return { on: true, badge: "Not checked", color: "bg-warning text-dark", says: "It could not be checked whether the firewall works." };
+    const on = typeof inForce === "boolean" ? inForce : chosen;
+    return { on, badge: on ? "Active" : "Disabled", color: on ? "bg-success" : "bg-secondary", says: "" };
+  }
+
+  showProtection(shell, container) {
+    const { on, badge, color, says } = FirewallPanel.protection(this.policy);
+    const set = (element, className, text) => {
+      if (!element) return;
+      element.className = className;
+      element.textContent = text ? shell.t(text) : "";
+      if (text) element.setAttribute("data-i18n", text); else element.removeAttribute("data-i18n");
+    };
+    set(container.querySelector("#fw-status-badge"), `badge ${color}`, badge);
+    set(container.querySelector("#fw-protection-note"), "settings-notice text-danger", says);
+    container.querySelectorAll("#fw-master-toggle-group .fw-toggle-btn").forEach((btn) => {
+      const active = (btn.dataset.val === "true") === on;
+      btn.className = `fw-toggle-btn ${active ? `active ${on ? "primary" : "block"}` : ""}`;
+    });
+  }
+
   async render(shell, container) {
     this.shell = shell;
     if (!this.policy) {
-      try {
-        this.policy = await shell.rpc("FirewallRpc.getPolicy") || {};
-      } catch (err) {
-        this.log.warn("Failed to fetch firewall policy:", err);
-        this.policy = { enabled: true, workloads: [], supernet: {}, customRules: [] };
-      }
-      this.customRules = Array.isArray(this.policy.customRules) ? [...this.policy.customRules] : [];
+      // Not caught: a policy that was not read is never shown as an empty one, because saving that
+      // would remove every rule. The shell says it couldn't be read and offers to try again.
+      const policy = await shell.rpc("FirewallRpc.getPolicy");
+      if (!policy || typeof policy !== "object") throw new Error("The firewall policy was not read");
+      this.policy = policy;
+      this.customRules = (Array.isArray(this.policy.customRules) ? this.policy.customRules : []).map(rule => (FirewallPanel.filters(rule) ? rule : { ...rule, enabled: false }));
     }
 
     if (!this.remoteLogin) {
@@ -48,21 +91,18 @@ export default class FirewallPanel {
     const remote = this.remoteLogin;
 
     const pol = this.policy;
-    const isEnabled = pol.enabled !== false;
+    const { on: isEnabled, badge, color, says } = FirewallPanel.protection(pol);
+    this.masterTouched = false;
     const workloads = pol.workloads || [];
 
     // Determine if workload isolation has custom non-default rules
-    const hasCustomWorkloadRules = workloads.some(w => w.hostAccess === false || w.lanAccess === false || w.internetAccess === false);
+    const hasCustomWorkloadRules = Object.keys(GUEST_ZONES).some(zone => {
+      const access = FirewallPanel.access(workloads, zone);
+      return Object.entries(STANDARD(zone)).some(([field, standard]) => access[field] !== standard);
+    });
     if (hasCustomWorkloadRules) {
       this.isCustomWorkloads = true;
     }
-
-    const defaultZones = [
-      { zone: "container", name: "Container Workloads", desc: "Isolated app containers and microservices", icon: "bi-box-seam", interfaces: ["podman0", "cni0"] },
-      { zone: "incus", name: "System Containers", desc: "Lightweight isolated operating system environments", icon: "bi-hdd-network", interfaces: ["incusbr0"] },
-      { zone: "virtual-machine", name: "Virtual Machines", desc: "Isolated virtualized guest operating systems", icon: "bi-display", interfaces: ["virbr0"] },
-      { zone: "android", name: "Android Box", desc: "Mobile apps and Android environment", icon: "bi-android2", interfaces: ["waydroid0"] }
-    ];
 
     container.innerHTML = `
       <style>
@@ -120,8 +160,8 @@ export default class FirewallPanel {
             </p>
           </div>
           <div style="display:flex; align-items:center; gap:12px;">
-            <span class="badge ${isEnabled ? "bg-success" : "bg-secondary"}" id="fw-status-badge" style="font-size:var(--os-text-xs, 12px); padding:6px 10px;" data-i18n="${isEnabled ? "Active" : "Disabled"}">
-              ${isEnabled ? shell.t("Active") : shell.t("Disabled")}
+            <span class="badge ${escapeHtml(color)}" id="fw-status-badge" style="font-size:var(--os-text-xs, 12px); padding:6px 10px;" data-i18n="${escapeHtml(badge)}">
+              ${escapeHtml(shell.t(badge))}
             </span>
             <div class="fw-toggle-group" id="fw-master-toggle-group">
               <button type="button" class="fw-toggle-btn ${isEnabled ? "active primary" : ""}" data-val="true" data-i18n="Active">${shell.t("Active")}</button>
@@ -129,6 +169,8 @@ export default class FirewallPanel {
             </div>
           </div>
         </header>
+
+        <p id="fw-protection-note" class="settings-notice text-danger" role="alert" style="margin:0 0 20px;" ${says ? `data-i18n="${escapeHtml(says)}"` : ""}>${says ? escapeHtml(shell.t(says)) : ""}</p>
 
         <!-- Remote login (OpenSSH server): off by default on release images -->
         ${remote.available ? `
@@ -150,15 +192,18 @@ export default class FirewallPanel {
           </div>
         </div>` : ""}
 
-        <!-- 1. Custom Port & Application Rules (First) -->
+        <!-- 1. Custom Port Rules (First) -->
         <div class="settings-group glass" style="padding:22px; border-radius:var(--os-radius-md); display:flex; flex-direction:column; gap:16px; margin-bottom:20px;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div>
               <h3 style="margin:0; font-size:var(--os-text-lg, 16px); font-weight:600; display:flex; align-items:center; gap:8px; color:var(--os-text-primary, var(--bs-heading-color));">
-                <i class="bi bi-filter-circle-fill text-warning"></i> <span data-i18n="Custom Port & Application Rules">${shell.t("Custom Port & Application Rules")}</span>
+                <i class="bi bi-filter-circle-fill text-warning"></i> <span data-i18n="Custom Port Rules">${shell.t("Custom Port Rules")}</span>
               </h3>
-              <span data-i18n="Other devices on the network can't connect to a port unless a rule here allows it. You can also stop an app from using the Internet." style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:4px;">
-                ${shell.t("Other devices on the network can't connect to a port unless a rule here allows it. You can also stop an app from using the Internet.")}
+              <span data-i18n="Other devices on the network can't connect to a port unless a rule here allows it." style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:4px;">
+                ${shell.t("Other devices on the network can't connect to a port unless a rule here allows it.")}
+              </span>
+              <span data-i18n="Rules don't apply to connections inside this computer." style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block;">
+                ${shell.t("Rules don't apply to connections inside this computer.")}
               </span>
             </div>
 
@@ -180,6 +225,9 @@ export default class FirewallPanel {
               <span data-i18n="Control network access permissions between system workloads, local network devices, and the Internet." style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:4px;">
                 ${shell.t("Control network access permissions between system workloads, local network devices, and the Internet.")}
               </span>
+              <span data-i18n="A port that a rule above opens is open to virtual machines, Android and Boxes too." style="font-size:var(--os-text-sm, 13px); color:var(--os-text-secondary, var(--bs-secondary-color)); display:block; margin-top:4px;">
+                ${shell.t("A port that a rule above opens is open to virtual machines, Android and Boxes too.")}
+              </span>
             </div>
 
             <!-- Mode Selector: Enabled (Default) vs Customize -->
@@ -191,7 +239,7 @@ export default class FirewallPanel {
 
           <!-- Dynamic Container: Clean summary if Enabled / Expanded matrix if Customize -->
           <div id="fw-workload-content-area">
-            ${this.renderWorkloadContent(shell, defaultZones, workloads)}
+            ${this.renderWorkloadContent(shell, workloads)}
           </div>
         </div>
       </section>
@@ -200,7 +248,7 @@ export default class FirewallPanel {
     this.renderRulesList(shell, container);
   }
 
-  renderWorkloadContent(shell, defaultZones, workloads) {
+  renderWorkloadContent(shell, workloads) {
     if (!this.isCustomWorkloads) {
       return `
         <div style="padding:16px 18px; background:var(--os-surface-1, rgba(0,0,0,0.15)); border-radius:var(--os-radius-sm); display:flex; justify-content:space-between; align-items:center; border:1px solid var(--os-border-color, transparent);">
@@ -212,8 +260,8 @@ export default class FirewallPanel {
               <strong style="font-size:var(--os-text-base, 14px); display:block; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Standard Workload Isolation Active">
                 ${shell.t("Standard Workload Isolation Active")}
               </strong>
-              <small style="color:var(--os-text-secondary, var(--bs-secondary-color)); font-size:var(--os-text-xs, 12px); display:block; margin-top:2px;" data-i18n="Containers, virtual machines and the Android subsystem operate with standard secure intercommunication.">
-                ${shell.t("Containers, virtual machines and the Android subsystem operate with standard secure intercommunication.")}
+              <small style="color:var(--os-text-secondary, var(--bs-secondary-color)); font-size:var(--os-text-xs, 12px); display:block; margin-top:2px;" data-i18n="Virtual machines and Android reach the internet and your network, but no services on this computer. Containers reach all three.">
+                ${shell.t("Virtual machines and Android reach the internet and your network, but no services on this computer. Containers reach all three.")}
               </small>
             </div>
           </div>
@@ -234,8 +282,9 @@ export default class FirewallPanel {
           <span style="text-align:center;" data-i18n="Internet Access">${shell.t("Internet Access")}</span>
         </div>
 
-        ${defaultZones.map(def => {
-          const rule = workloads.find(w => w.zone === def.zone) || { hostAccess: true, lanAccess: true, internetAccess: true };
+        ${Object.entries(GUEST_ZONES).map(([zone, about]) => {
+          const def = { zone, ...about };
+          const rule = FirewallPanel.access(workloads, zone);
           const hostOk = rule.hostAccess !== false;
           const lanOk = rule.lanAccess !== false;
           const inetOk = rule.internetAccess !== false;
@@ -310,7 +359,7 @@ export default class FirewallPanel {
       listEl.innerHTML = `
         <div style="padding:24px; text-align:center; color:var(--os-text-secondary, var(--bs-secondary-color)); font-size:var(--os-text-sm, 13px);">
           <i class="bi bi-slash-circle" style="font-size:calc(var(--os-text-base) * 2); display:block; margin-bottom:8px; opacity:0.6;"></i>
-          <span data-i18n="No custom port or process block rules configured. Click 'Add Filter Rule' to create one.">${this.t("No custom port or process block rules configured. Click 'Add Filter Rule' to create one.")}</span>
+          <span data-i18n="No custom port rules. Click 'Add Filter Rule' to create one.">${this.t("No custom port rules. Click 'Add Filter Rule' to create one.")}</span>
         </div>
       `;
       return;
@@ -320,31 +369,31 @@ export default class FirewallPanel {
       <div style="display:flex; justify-content:space-between; align-items:center; padding:12px 16px; background:var(--os-surface-1, rgba(0,0,0,0.15)); border-radius:var(--os-radius-sm); border:1px solid var(--os-border-color, transparent);">
         <div style="display:flex; align-items:center; gap:12px;">
           <div style="width:36px; height:36px; border-radius:var(--os-radius-sm); background:var(--os-surface-2, rgba(255,255,255,0.06)); display:grid; place-items:center; font-size:var(--os-text-lg); color:${rule.action === "drop" ? "var(--bs-danger)" : "var(--bs-success)"};">
-            <i class="${rule.type === "process" ? "bi bi-app" : "bi bi-ethernet"}"></i>
+            <i class="${FirewallPanel.filters(rule) ? "bi bi-ethernet" : "bi bi-exclamation-triangle"}"></i>
           </div>
           <div>
-            <strong style="font-size:var(--os-text-base, 14px); color:var(--os-text-primary, var(--bs-heading-color));">${shell.escapeHtml(rule.name)}</strong>
+            <strong style="font-size:var(--os-text-base, 14px); color:var(--os-text-primary, var(--bs-heading-color));" data-i18n-skip>${shell.escapeHtml(rule.name)}</strong>
             <div style="font-size:var(--os-text-xs, 12px); color:var(--os-text-secondary, var(--bs-secondary-color)); margin-top:2px;">
-              ${rule.type === "port" ? `
+              ${FirewallPanel.filters(rule) ? `
                 <span>${rule.direction === "inbound" ? shell.t("Inbound") : shell.t("Outbound")} ${shell.t("Port")}: <strong>${escapeHtml(rule.port)}</strong> (${escapeHtml((rule.protocol || "tcp").toUpperCase())})</span>
               ` : `
-                <span>${shell.t("Application / Process")}: <strong>${shell.escapeHtml(rule.process)}</strong> (${shell.t("Internet Block")})</span>
+                <span>${shell.t("This rule doesn't work and never blocked anything: the firewall can only filter ports. Delete it.")}</span>
               `}
             </div>
           </div>
         </div>
 
         <div style="display:flex; align-items:center; gap:10px;">
-          <span class="badge ${rule.action === "drop" ? "bg-danger" : "bg-success"}" style="font-size:var(--os-text-xs, 11px); text-transform:uppercase;">
+          ${!FirewallPanel.filters(rule) ? `<span class="badge bg-secondary" style="font-size:var(--os-text-xs, 11px); text-transform:uppercase;">${shell.t("Not working")}</span>` : `<span class="badge ${rule.action === "drop" ? "bg-danger" : "bg-success"}" style="font-size:var(--os-text-xs, 11px); text-transform:uppercase;">
             ${rule.action === "drop" ? shell.t("Block") : shell.t("Allow")}
           </span>
 
           <div class="fw-toggle-group fw-custom-rule-toggle-group" data-idx="${idx}">
             <button type="button" class="fw-toggle-btn ${rule.enabled !== false ? "active allow" : ""}" data-val="true" data-i18n="Active">${this.t("Active")}</button>
             <button type="button" class="fw-toggle-btn ${rule.enabled === false ? "active block" : ""}" data-val="false" data-i18n="Disabled">${this.t("Disabled")}</button>
-          </div>
+          </div>`}
 
-          <button type="button" class="settings-btn text-danger btn-delete-custom-rule" data-idx="${idx}" style="padding:4px 8px; font-size:var(--os-text-xs, 12px); height:30px;">
+          <button aria-label="Delete" data-i18n-aria-label="Delete" type="button" class="settings-btn text-danger btn-delete-custom-rule" data-idx="${idx}" style="padding:4px 8px; font-size:var(--os-text-xs, 12px); height:30px;">
             <i class="bi bi-trash3"></i>
           </button>
         </div>
@@ -400,6 +449,8 @@ export default class FirewallPanel {
     };
 
     const masterGroup = container.querySelector("#fw-master-toggle-group");
+    // First, so a save that a click starts knows that this switch was meant.
+    masterGroup?.querySelectorAll(".fw-toggle-btn").forEach(btn => btn.addEventListener("click", () => { this.masterTouched = true; }));
     if (masterGroup) setupToggleGroup(masterGroup);
 
     const remoteGroup = container.querySelector("#fw-remote-login-toggle-group");
@@ -408,17 +459,10 @@ export default class FirewallPanel {
     container.querySelectorAll(".fw-zone-toggle-group").forEach(g => setupToggleGroup(g, true));
 
     // Workload mode toggle handler
-    const defaultZones = [
-      { zone: "container", name: "Container Workloads", desc: "Isolated app containers and microservices", icon: "bi-box-seam", interfaces: ["podman0", "cni0"] },
-      { zone: "incus", name: "System Containers", desc: "Lightweight isolated operating system environments", icon: "bi-hdd-network", interfaces: ["incusbr0"] },
-      { zone: "virtual-machine", name: "Virtual Machines", desc: "Isolated virtualized guest operating systems", icon: "bi-display", interfaces: ["virbr0"] },
-      { zone: "android", name: "Android Box", desc: "Mobile apps and Android environment", icon: "bi-android2", interfaces: ["waydroid0"] }
-    ];
-
     const updateWorkloadView = () => {
       const area = container.querySelector("#fw-workload-content-area");
       if (area) {
-        area.innerHTML = this.renderWorkloadContent(shell, defaultZones, this.policy?.workloads || []);
+        area.innerHTML = this.renderWorkloadContent(shell, this.policy?.workloads || []);
         container.querySelectorAll(".fw-zone-toggle-group").forEach(g => setupToggleGroup(g, true));
         bindWorkloadActions();
       }
@@ -482,18 +526,10 @@ export default class FirewallPanel {
           <h3 style="margin:0; font-size:var(--os-text-lg, 17px); font-weight:700; color:var(--os-text-primary, var(--bs-heading-color));">
             <i class="bi bi-shield-plus text-primary"></i> <span data-i18n="Add Custom Filter Rule">${this.t("Add Custom Filter Rule")}</span>
           </h3>
-          <button type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
+          <button aria-label="Close" data-i18n-aria-label="Close" type="button" class="btn-close-modal" style="background:transparent; border:none; color:inherit; font-size:var(--os-text-lg); cursor:pointer;"><i class="bi bi-x-lg"></i></button>
         </header>
 
         <form id="form-add-fw-rule" style="display:flex; flex-direction:column; gap:16px;">
-          <div>
-            <label style="font-size:var(--os-text-sm, 13px); font-weight:600; display:block; margin-bottom:6px; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Rule Type">${this.t("Rule Type")}</label>
-            <select name="type" id="fw-rule-type" class="settings-select" style="width:100%;">
-              <option value="port" selected>${this.t("Port Filter (Inbound / Outbound Port Block)")}</option>
-              <option value="process">${this.t("Application / Process Internet Block")}</option>
-            </select>
-          </div>
-
           <div>
             <label style="font-size:var(--os-text-sm, 13px); font-weight:600; display:block; margin-bottom:6px; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Rule Name / Description">${this.t("Rule Name / Description")}</label>
             <input type="text" name="name" required placeholder="${this.t("e.g. Block Inbound 8080")}" class="settings-input" style="width:100%;">
@@ -520,14 +556,7 @@ export default class FirewallPanel {
 
             <div>
               <label style="font-size:var(--os-text-sm, 13px); font-weight:600; display:block; margin-bottom:6px; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Port Number (1 - 65535)">${this.t("Port Number (1 - 65535)")}</label>
-              <input type="number" name="port" min="1" max="65535" placeholder="8080" class="settings-input" style="width:100%;">
-            </div>
-          </div>
-
-          <div id="fw-process-fields" style="display:none; flex-direction:column; gap:14px;">
-            <div>
-              <label style="font-size:var(--os-text-sm, 13px); font-weight:600; display:block; margin-bottom:6px; color:var(--os-text-primary, var(--bs-heading-color));" data-i18n="Application / Executable Name">${this.t("Application / Executable Name")}</label>
-              <input type="text" name="process" placeholder="${this.t("e.g. wine, curl, bad_app")}" class="settings-input" style="width:100%;">
+              <input type="number" name="port" required min="1" max="65535" placeholder="8080" class="settings-input" style="width:100%;">
             </div>
           </div>
 
@@ -547,30 +576,18 @@ export default class FirewallPanel {
       </div>
     `;
 
-    const typeSelect = modal.querySelector("#fw-rule-type");
-    const portFields = modal.querySelector("#fw-port-fields");
-    const processFields = modal.querySelector("#fw-process-fields");
-
-    typeSelect.addEventListener("change", (e) => {
-      const isProcess = e.target.value === "process";
-      portFields.style.display = isProcess ? "none" : "flex";
-      processFields.style.display = isProcess ? "flex" : "none";
-    });
-
     modal.querySelectorAll(".btn-close-modal").forEach(b => b.addEventListener("click", () => modal.remove()));
 
     modal.querySelector("#form-add-fw-rule").addEventListener("submit", (e) => {
       e.preventDefault();
       const formData = new FormData(e.target);
-      const type = formData.get("type");
       const rule = {
         id: `rule-${Date.now()}`,
         name: formData.get("name"),
-        type,
+        type: "port",
         direction: formData.get("direction") || "inbound",
         protocol: formData.get("protocol") || "tcp",
-        port: type === "port" ? parseInt(formData.get("port"), 10) : null,
-        process: type === "process" ? formData.get("process") : "",
+        port: parseInt(formData.get("port"), 10),
         action: formData.get("action") || "drop",
         enabled: true
       };
@@ -588,14 +605,8 @@ export default class FirewallPanel {
     const container = document.querySelector('[data-testid="firewall-settings-panel"]');
     if (!container) return { success: true };
 
-    const isEnabled = container.querySelector("#fw-master-toggle-group .fw-toggle-btn.active")?.dataset.val === "true";
-
-    const defaultIfaces = {
-      container: ["podman0", "cni0"],
-      incus: ["incusbr0"],
-      "virtual-machine": ["virbr0"],
-      android: ["waydroid0"]
-    };
+    // The switch shows what works now. One nobody touched changes nothing that was chosen: another rule never switches the firewall off.
+    const isEnabled = this.masterTouched ? container.querySelector("#fw-master-toggle-group .fw-toggle-btn.active")?.dataset.val === "true" : this.policy?.enabled !== false;
 
     let workloadsPayload = [];
 
@@ -607,26 +618,13 @@ export default class FirewallPanel {
         const field = group.dataset.field;
         const val = group.querySelector(".fw-toggle-btn.active")?.dataset.val === "true";
         if (!zoneMap.has(zone)) {
-          zoneMap.set(zone, {
-            zone,
-            interfaces: defaultIfaces[zone] || [zone],
-            hostAccess: true,
-            lanAccess: true,
-            internetAccess: true
-          });
+          zoneMap.set(zone, { zone, interfaces: GUEST_ZONES[zone].interfaces, ...STANDARD(zone) });
         }
         zoneMap.get(zone)[field] = val;
       });
       workloadsPayload = Array.from(zoneMap.values());
     } else {
-      // Default standard permissive rules for all workload zones
-      workloadsPayload = Object.keys(defaultIfaces).map(zone => ({
-        zone,
-        interfaces: defaultIfaces[zone],
-        hostAccess: true,
-        lanAccess: true,
-        internetAccess: true
-      }));
+      workloadsPayload = Object.keys(GUEST_ZONES).map(zone => ({ zone, interfaces: GUEST_ZONES[zone].interfaces, ...STANDARD(zone) }));
     }
 
     const payload = {
@@ -637,20 +635,27 @@ export default class FirewallPanel {
       customRules: this.customRules || []
     };
 
-    await shell.rpc("FirewallRpc.configure", payload, { elevationToken: shell.elevationToken });
-    this.policy = payload;
+    const inForce = async () => {
+      try { return (await shell.rpc("FirewallRpc.getPolicy"))?.inForce; }
+      catch (error) { this.log.warn("The firewall was not read after the change", { error: error?.message }); return null; }
+    };
+    this.masterTouched = false;
+    try {
+      await shell.rpc("FirewallRpc.configure", payload, { elevationToken: shell.elevationToken });
+    } catch (error) {
+      this.policy = { ...this.policy, inForce: await inForce() }; // the switch goes back to what works
+      this.showProtection(shell, container);
+      throw error;
+    }
+    this.policy = { ...payload, inForce: await inForce() };
 
     const remoteChoice = container.querySelector("#fw-remote-login-toggle-group .fw-toggle-btn.active")?.dataset.val;
     if (remoteChoice !== undefined && this.remoteLogin?.available && (remoteChoice === "true") !== Boolean(this.remoteLogin.enabled)) {
       this.remoteLogin = await shell.rpc("FirewallRpc.setRemoteLogin", { enabled: remoteChoice === "true" }, { elevationToken: shell.elevationToken });
     }
 
-    const badge = container.querySelector("#fw-status-badge");
-    if (badge) {
-      badge.className = `badge ${isEnabled ? "bg-success" : "bg-secondary"}`;
-      badge.textContent = isEnabled ? shell.t("Active") : shell.t("Disabled");
-      badge.setAttribute("data-i18n", isEnabled ? "Active" : "Disabled");
-    }
+    this.showProtection(shell, container);
+    if (isEnabled && this.policy.inForce === false) throw new PersonError(shell.t("The firewall does not work: this computer is not protected."), { code: "SETTINGS_NOT_APPLIED" });
 
     return { success: true };
   }

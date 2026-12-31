@@ -109,7 +109,11 @@ test("Capture fixture geometry never adopts a matching app/title or first unrela
     assert.equal(ownedGeometryWindow([foreign], "owned"), null);
     const owned = { id: 43, windowInstanceId: "owned" };
     assert.equal(ownedGeometryWindow([foreign, owned], "owned"), owned);
+    const named = { id: 45, title: "Calculator | owned - AppMageOS - org.appmage.Calculator" };
+    assert.equal(ownedGeometryWindow([{ id: 46, title: "Calculator | owned-2 - AppMageOS - org.appmage.Calculator" }, named], "owned"), named);
     assert.throws(() => ownedGeometryWindow([owned, { ...owned, id: 44 }], "owned"), /AMBIGUOUS_TARGET/);
+    const titled = { id: 45, title: "Calculator | owned - AppMageOS - org.appmage.Calculator" };
+    assert.equal(ownedGeometryWindow([foreign, { id: 46, title: "Calculator | owned2 - AppMageOS" }, titled], "owned"), titled);
   } finally {
     if (prior === undefined) delete process.env.SCREENSHOT_CONTRACT_IMPORT_ONLY;
     else process.env.SCREENSHOT_CONTRACT_IMPORT_ONLY = prior;
@@ -131,7 +135,7 @@ test("All generated Screenshot schemas match actual execution without evaluating
     assert.equal(metadata.schemaCoverage, "source-derived");
     assert.deepEqual(metadata.inputSchema, actual[kind].find(item => item.id === metadata.id).inputSchema, metadata.id);
   }
-  assert.equal(extracted.commands.length, 17);
+  assert.equal(extracted.commands.length, 19);
   assert.equal(extracted.states.length, 2);
   component.destroy();
 });

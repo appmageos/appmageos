@@ -13,6 +13,11 @@ import OnlineAccountsPanel from "../../settings/src/client/components/panels/Onl
 
 const root = path.resolve(import.meta.dirname, "../../../../..");
 
+// A home of its own for the services: what an earlier run left would otherwise be found too, and nothing goes into a person's folders.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-online-accounts-"));
+Object.assign(process.env, { HOME: home, XDG_DATA_HOME: path.join(home, "data"), XDG_CONFIG_HOME: path.join(home, "config") });
+test.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
 // Mock AppServer
 class MockAppServer {
   constructor() {
@@ -59,9 +64,18 @@ test("AccountProviderRegistry registers and validates all 9 default provider cla
 
   // Filter test
   const chatProviders = accountProviderRegistry.listProviders({ service: "chat" });
-  assert.ok(chatProviders.length >= 4);
-  assert.ok(chatProviders.some(p => p.id === "telegram"));
-  assert.ok(chatProviders.some(p => p.id === "signal"));
+  assert.ok(chatProviders.some(p => p.id === "whatsapp"));
+  // Nothing receives or sends their messages yet: known, but not offered and never "connected".
+  for (const id of ["telegram", "signal"]) assert.equal(accountProviderRegistry.listProviders().some(p => p.id === id), false, id);
+});
+
+test("a service that brings no messages can't be added and is never shown as connected", async () => {
+  const { default: AccountRpc } = await import("../src/server/rpc/AccountRpc.js.transpiled.mjs");
+  for (const id of ["telegram", "signal"]) {
+    const state = await accountProviderRegistry.getProvider(id).verifyConnection({}, { phoneNumber: "+1", sessionToken: "x", paired: true });
+    assert.deepEqual([state.healthy, state.services.chat.status], [false, "action_required"]);
+    await assert.rejects(AccountRpc.prototype.addAccount.call({ service: async () => assert.fail("asked the service") }, { providerId: id }), /can't be connected yet/u);
+  }
 });
 
 test("Provider classes bidirectional data normalization", () => {
@@ -184,7 +198,7 @@ test("UserAccountService manages accounts, per-user isolation, Keyring credentia
   let oauthCompleted;
   try {
     oauthCompleted = await service.completeOAuthFlow({ code: "test_oauth_code_456", state: oauthSession.state });
-    await assert.rejects(service.completeOAuthFlow({ code: "again", state: oauthSession.state }), /Invalid or expired/, "each sign-in is used once");
+    await assert.rejects(service.completeOAuthFlow({ code: "again", state: oauthSession.state }), { code: "expired" }, "each sign-in is used once");
   } finally { globalThis.fetch = realFetch; }
   assert.equal(asked.length, 2, "the code was exchanged with the provider");
   assert.equal(oauthCompleted.username, "ada@example.com");

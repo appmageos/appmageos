@@ -11,6 +11,7 @@ subvolumes with no key slot of their own. On a protected install the kept var
 is a LUKS2 container: the recovery key alone opens it (stdin only) and is the
 proof; no account password is asked.
 """
+import base64
 import contextlib
 import ctypes.util
 import json
@@ -167,7 +168,7 @@ class ReinstallPlanTest(unittest.TestCase):
         ]
         return {"stableId": "S", "path": "/dev/vdb", "size": 200 * g, "model": "m", "serial": "s", "estimatedFreeBytes": 0, "children": children}
 
-    def plan(self, mode, password, check, *, encrypted=False, key=None, encrypt=False):
+    def plan(self, mode, password, check, *, encrypted=False, key=None, encrypt=None):
         svc = INSTALLER.InstallerService.__new__(INSTALLER.InstallerService)
         svc.plans = {}
         svc.sender_uid = lambda sender: 999
@@ -180,6 +181,8 @@ class ReinstallPlanTest(unittest.TestCase):
             fields["password"] = password
         if key is not None:
             fields["recoveryKey"] = key
+        if encrypt is not None:
+            fields["encrypt"] = encrypt
         profile = json.dumps(fields)
         disk = self.disk()
         disk["appmageVarEncrypted"] = encrypted
@@ -443,8 +446,18 @@ class ExecuteKeepTest(unittest.TestCase):
         @contextlib.contextmanager
         def key_file(_data):
             yield pathlib.Path("/run/appmage/k/key")
-        tpm2 = done(json.dumps({"keyslots": {}, "tokens": {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}}}))
-        with mock.patch.object(INSTALLER.subprocess, "run", return_value=tpm2) as run, \
+        blob = base64.b64encode(b"\0\1a\0\1b").decode()
+        slots = ["1"]
+
+        def tools(args, **_kwargs):
+            if "--tpm2-device=auto" in args:
+                slots.append("2")
+            return done(json.dumps({"keyslots": {slot: {} for slot in slots}, "tokens": {
+                slot: {"type": "systemd-tpm2", "keyslots": [slot], "tpm2-blob": blob} for slot in slots}}))
+        scratch = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, scratch)
+        with mock.patch.object(INSTALLER.subprocess, "run", side_effect=tools) as run, \
+                mock.patch.object(INSTALLER.disk_protection, "SCRATCH_ROOT", pathlib.Path(scratch)), \
                 mock.patch.object(INSTALLER, "kept_tpm_key_current", return_value=False), \
                 mock.patch.object(INSTALLER.disk_protection, "pcr_public_key", return_value=pathlib.Path("/usr/lib/appmage/p.pem")), \
                 mock.patch.object(INSTALLER.disk_protection, "secret_file", side_effect=key_file):
@@ -453,9 +466,9 @@ class ExecuteKeepTest(unittest.TestCase):
             # Not lost and signed with another key: enrolled again (PCR 12 + signed PCR 11, never PCR 7).
             self.assertTrue(INSTALLER.refresh_kept_tpm_slot("/dev/vdb3", KEY, {"encrypted": True}))
         enrolls = [c.args[0] for c in run.call_args_list if c.args[0][0] == "systemd-cryptenroll"]
-        self.assertEqual(len(enrolls), 2, "the old slot is wiped in its own run, then the new one enrolled")
-        self.assertIn("--wipe-slot=tpm2", enrolls[0])
-        self.assertIn("--tpm2-pcrs=12", enrolls[1])
+        self.assertEqual(len(enrolls), 2, "the new slot first, then the old one is wiped in its own run")
+        self.assertIn("--tpm2-pcrs=12", enrolls[0])
+        self.assertEqual(enrolls[1], ["systemd-cryptenroll", "--wipe-slot=1", "/dev/vdb3"])
 
     def test_a_kept_drive_without_accounts_still_creates_one(self):
         _commands, created, kept_now, _wifi, error = self.run_reinstall(None, plan_keeps=False)

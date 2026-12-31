@@ -25,11 +25,13 @@ NVRAM="$ROOT_DIR/.runtime/OVMF_VARS_${N}.fd"
 
 pkill -f "process=qemu-${N}-coldboot" 2>/dev/null || true
 sleep 2
-( cd "$ROOT_DIR" && just instance delete --name "$N" --force ) >/dev/null 2>&1 || true
+# shellcheck source=lib/vm-disks.sh
+source "$ROOT_DIR/scripts/lib/vm-disks.sh"
+vm_instance_clear "$ROOT_DIR" "$N"
 
-rm -f "$CLONE"
 qemu-img create -q -f qcow2 -F qcow2 -b "$(readlink -f "$GOLD_DISK")" "$CLONE"
 cp "$GOLD_NVRAM" "$NVRAM"
+vm_disk_made "$CLONE" "$NVRAM"
 echo "==> clone: $CLONE  (backing $(readlink -f "$GOLD_DISK"))"
 echo "==> nvram: $NVRAM"
 

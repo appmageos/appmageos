@@ -43,6 +43,16 @@ class KeyFormatTests(unittest.TestCase):
             self.assertIsNone(recovery_key.normalize(bad), bad)
             self.assertFalse(recovery_key.is_key(bad))
 
+    def test_only_a_key_made_here_counts_as_generated(self):
+        """§5.2: the origin decides about the key derivation, never the length or look of a key."""
+        key = recovery_key.make()
+        self.assertTrue(recovery_key.is_generated(key))
+        typed = "cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv"
+        self.assertTrue(recovery_key.is_key(typed), "it looks exactly like one of ours")
+        for other in (typed, recovery_key.normalize(typed), recovery_key.normalize(key), str(key), f"{key}",
+                      key.encode().decode(), key.upper().lower(), None, 71):
+            self.assertFalse(recovery_key.is_generated(other), other)
+
 
 class PerHomeKeysAreGoneTests(unittest.TestCase):
     def test_no_homed_record_key_helpers(self):

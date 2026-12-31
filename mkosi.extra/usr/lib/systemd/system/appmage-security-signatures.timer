@@ -1,7 +1,11 @@
 [Unit]
 Description=Schedule bounded AppMageOS malware signature refresh
+# A live session without a personal area keeps /var in memory and forgets it at the end: an update would take about
+# 600 MB while it runs and stay in memory. A person or a scan can still start one.
+ConditionPathExists=!/run/appmage/live-var-size
 
 [Timer]
+Unit=appmage-security-signatures-scheduled.service
 OnBootSec=30sec
 OnUnitActiveSec=6h
 OnUnitInactiveSec=30min

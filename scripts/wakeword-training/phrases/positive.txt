@@ -1,0 +1,7 @@
+4	hey app mage
+2	hey AppMage
+2	hey, app mage
+1	hey app mage!
+1	hey app-mage
+2	hey appmage
+1	hey, appmage.

@@ -12,6 +12,9 @@ test("a changed network namespace or published port blocks launch before start",
     return { stdout: JSON.stringify([{ Id: "b".repeat(64), Config: { Labels: { "io.appmage.box": box.id } },
       HostConfig: config, State: { Running: true } }]) };
   } });
+  // What it looks at is in box-network-guard.test.js.
+  const checked = [];
+  engine.checkRunning = async (_id, online) => checked.push(online);
   await assert.rejects(engine.start(box), /network changed/);
   config.NetworkMode = "none";
   await engine.start(box);
@@ -25,6 +28,7 @@ test("a changed network namespace or published port blocks launch before start",
   await assert.rejects(engine.start(box), /network changed/);
   config.PublishAllPorts = false;
   await engine.start(box);
+  assert.deepEqual(checked, [false, true]);
 });
 
 const store = process.env.APPMAGE_BOX_TEST_STORE;

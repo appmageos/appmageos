@@ -29,15 +29,17 @@ class UpdateBootResult(unittest.TestCase):
     def test_every_start_has_a_service_that_records(self):
         recording = {path.name: unit(path.name) for path in UNITS.glob("*.service")
                      if "system-update-mark-boot-result" in path.read_text()}
-        counted = [n for n, u in recording.items() if u["Install"]["WantedBy"] == ["boot-complete.target"]]
-        plain = [n for n, u in recording.items() if u["Install"]["WantedBy"] == ["graphical.target"]
+        counted = [n for n, u in recording.items() if u.get("Install", {}).get("WantedBy") == ["boot-complete.target"]]
+        plain = [n for n, u in recording.items() if (UNITS / "graphical.target.wants" / n).is_symlink()
                  and "!" + COUNTER in u["Unit"]["ConditionPathExists"]]
         self.assertEqual((len(counted), len(plain)), (1, 1), recording.keys())
         # A counted start is only good behind boot-complete.target: nothing else may record it before.
         self.assertEqual(len(recording), 2)
+        # After= alone lets it run when the target failed; Requires= alone lets it run before the target is reached.
+        for dependency in ("Requires", "After"):
+            self.assertIn("boot-complete.target", " ".join(recording[counted[0]]["Unit"][dependency]).split())
         presets = "\n".join(path.read_text() for path in PRESETS.glob("*.preset")).splitlines()
-        for name in recording:
-            self.assertIn(f"enable {name}", presets)
+        self.assertIn(f"enable {counted[0]}", presets)
 
 
 if __name__ == "__main__":

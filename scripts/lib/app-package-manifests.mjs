@@ -2,7 +2,7 @@ import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {extractApplicationBackend} from "./app-package-backends.mjs";
 
-const identityKeys = ["name", "icon", "category", "aliases", "mimeTypes", "pinned", "agentCommandCategories"];
+const identityKeys = ["name", "icon", "category", "aliases", "searchWords", "mimeTypes", "pinned", "agentCommandCategories"];
 const launchKeys = ["policy", "contextKey", "width", "height", "mini", "window", "allowElevatedLaunch", "elevatedScopes"];
 // TASK-626: an app with a mini window declares its size, so a launch straight into mini (the
 // Assistant's wake word) opens at that size instead of full size and then shrinking.
@@ -25,6 +25,11 @@ export const validWindowSpec = (spec) => spec === undefined || (spec && typeof s
       && [mode.width, mode.height].every((n) => Number.isInteger(n) && n >= 160 && n <= 4096)
       && (mode.position === undefined || ANCHOR_NAMES.has(mode.position))
       && (mode.component === undefined || /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(mode.component))))));
+
+/** What people type to find the app, per language ("es": ["impresoras"]); `aliases` are the English ones. */
+export const validSearchWords = (words) => words === undefined || (words && typeof words === "object" && !Array.isArray(words)
+  && Object.entries(words).every(([language, list]) => /^[a-z]{2}$/u.test(language) && Array.isArray(list) && list.length <= 32
+    && list.every((word) => typeof word === "string" && word.trim() === word && word.length > 0 && word.length <= 64)));
 
 // Reviewed OS-owned relocation cleanup only. No directories, globs, arbitrary
 // filesystem paths or shared core entrypoints; never an untrusted app request.
@@ -77,6 +82,7 @@ export async function readApplicationPackages(root) {
       || !["app", "shell", "extension"].includes(manifest.kind)
       || typeof manifest.name !== "string" || !manifest.name.trim() || ids.has(manifest.id)) throw new Error(`INVALID_OR_DUPLICATE_APP_MANIFEST: ${directory.name}`);
     ids.add(manifest.id);
+    if (!validSearchWords(manifest.searchWords)) throw new Error(`INVALID_APP_SEARCH_WORDS: ${manifest.id}`);
     const canonicalRoot = await realpath(packageRoot);
     if (canonicalRoot !== path.join(canonicalAppsRoot, directory.name)) throw new Error(`APP_PACKAGE_SYMLINK: ${directory.name}`);
     const source = relative => `subsystems/web-runtime/apps/${directory.name}/${relative}`;

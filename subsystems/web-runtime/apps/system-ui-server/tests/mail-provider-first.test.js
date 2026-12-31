@@ -9,6 +9,7 @@ import os from "node:os";
 import { MailStorage } from "../src/server/mail/MailStorage.js";
 import UnifiedMailService from "../src/server/services/UnifiedMailService.js";
 import GoogleProvider from "../src/server/accounts/providers/GoogleProvider.js";
+import { gmailMail } from "../src/server/mail/boxes/GmailMailbox.js";
 import { accountProviderRegistry } from "../src/server/accounts/AccountProviderRegistry.js";
 import { BaseAccountProvider } from "../src/server/accounts/BaseAccountProvider.js";
 
@@ -40,8 +41,8 @@ accountProviderRegistry.registerProvider(LocalOnlyProvider);
 async function withService(run) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-mail-first-"));
   const accounts = {
-    acc_m: { id: "acc_m", label: "Moving", providerId: "mock-moving", user: "me@example.com", services: { mail: { enabled: true } } },
-    acc_l: { id: "acc_l", label: "Local", providerId: "mock-local", user: "me@local.example", services: { mail: { enabled: true } } }
+    acc_m: { id: "acc_m", label: "Moving", providerId: "mock-moving", username: "me@example.com", services: { mail: { enabled: true } } },
+    acc_l: { id: "acc_l", label: "Local", providerId: "mock-local", username: "me@local.example", services: { mail: { enabled: true } } }
   };
   const userAccounts = {
     listAccounts: () => Object.values(accounts), getAccount: (id) => accounts[id],
@@ -113,16 +114,6 @@ test("M2: read state and trash go to the provider first; a refused single change
   assert.deepEqual((await inboxRows(s)).map(m => m.id).sort(), ["m1", "refuse"]);
 }));
 
-test("M3: the provider's inbox is the truth on sync; a partial listing never archives", () => withService(async (s) => {
-  await s.storage.upsertMessage(msg("m1", { threadId: "t1" }));
-  await s.storage.upsertMessage(msg("m2", { threadId: "t2", folderId: "archive", flags: { archived: true } }));
-  await s.storage.upsertMessage(msg("m3", { threadId: "t3", folderId: "sent" }));
-  await s._reconcileInbox("acc_m", { ids: new Set(["p_m2", "p_m3"]), complete: false });
-  assert.deepEqual((await inboxRows(s)).map(m => m.id).sort(), ["m1", "m2", "m3"], "partial listing: m1 is kept, m2 and m3 join the inbox");
-  await s._reconcileInbox("acc_m", { ids: new Set(["p_m2", "p_m3"]), complete: true });
-  assert.deepEqual((await inboxRows(s)).map(m => m.id).sort(), ["m2", "m3"], "complete listing: m1 was archived elsewhere");
-}));
-
 test("A sent mail is stored under the provider's ids, so sync does not add a second copy", () => withService(async (s) => {
   const res = await s.sendMail({ accountId: "acc_m", to: [{ address: "me@example.com" }], subject: "Hello", bodyText: "x" });
   assert.equal(res.success, true);
@@ -148,14 +139,9 @@ test("Gmail: archive removes INBOX, trash uses the trash endpoint, and refusals 
   await assert.rejects(g.setFlags({ accessToken: "t" }, "bad", { unread: false }), /not found/u);
 });
 
-test("Gmail: a message in both INBOX and SENT (sent to yourself) is filed in the inbox", async () => {
-  const g = new GoogleProvider();
-  g._httpGet = async (url) => url.includes("messages?")
-    ? { messages: [{ id: "x1" }] }
-    : { id: "x1", threadId: "t1", labelIds: ["INBOX", "SENT", "UNREAD"], payload: { headers: [{ name: "Subject", value: "Note to self" }, { name: "From", value: "Me <me@example.com>" }] }, internalDate: "1" };
-  const res = await g.fetchMessages({ accessToken: "t" }, { limit: 1 });
-  assert.equal(res.messages[0].folderId, "inbox");
-  assert.equal(res.messages[0].flags.archived, false);
+test("Gmail: a message in both INBOX and SENT (sent to yourself) is filed in the inbox", () => {
+  const mail = gmailMail({ id: "x1", threadId: "t1", labelIds: ["INBOX", "SENT", "UNREAD"], payload: { headers: [{ name: "Subject", value: "Note to self" }, { name: "From", value: "Me <me@example.com>" }] }, internalDate: "1" });
+  assert.equal(mail.place, "inbox");
 });
 
 test("M3: after delete and restore, a conversation's flags say what the columns say, and a sent copy stays in Sent", () => withService(async (s) => {

@@ -11,13 +11,17 @@ const exec = promisify(execFile), root = fileURLToPath(new URL("../../", import.
 
 test("package profile guard accepts current policy and rejects real regressions", async t => {
   const fixture = await mkdtemp(path.join(os.tmpdir(), "appmage-profile-guard-"));
-  const conditions = ["vmtoolsd", "vmware-vmblock-fuse", "vboxservice", "hv_kvp_daemon", "hv_vss_daemon", "qemu-guest-agent"];
+  const conditions = ["vmtoolsd", "vmware-vmblock-fuse", "vboxservice", "hv_kvp_daemon", "hv_vss_daemon", "qemu-guest-agent",
+    "systemd-firstboot", "greetd", "iwd", "bluetooth", "upower", "power-profiles-daemon",
+    "podman", "podman-restart", "podman-auto-update", "podman-clean-transient"];
+  const ownUnits = ["appmage-installerd", "appmage-default-user", "appmage-incus-permission-watch"];
   const files = ["scripts/check-package-profiles.sh", "scripts/lib/check-assertions.sh", "scripts/build-os.sh", "scripts/fetch-bun.sh", "scripts/sync-all.sh",
     "mkosi.conf", "mkosi.postinst", "mkosi.profiles/vm/mkosi.conf", "mkosi.profiles/release/mkosi.conf", "mkosi.profiles/dev-container/mkosi.conf",
     "mkosi.extra/etc/skel/.config/gtk-3.0", "mkosi.extra/etc/skel/.config/gtk-4.0", "mkosi.extra/etc/greetd", "mkosi.extra/usr/lib/appmage",
     "mkosi.extra/usr/lib/sysusers.d/appmage-greeter-network.conf", "subsystems/web-runtime/apps/system-ui-server/src/server/defaults",
     "subsystems/web-runtime/apps/system-ui-server/src/server/services/IconService.js",
-    ...conditions.map(unit => `mkosi.extra/usr/lib/systemd/system/${unit}.service.d/appmage-virt-condition.conf`)];
+    ...conditions.map(unit => `mkosi.extra/usr/lib/systemd/system/${unit}.service.d/appmage-virt-condition.conf`),
+    ...ownUnits.map(unit => `mkosi.extra/usr/lib/systemd/system/${unit}.service`)];
   try {
     for (const source of files) {
       await mkdir(path.dirname(path.join(fixture, source)), { recursive: true });
@@ -40,6 +44,8 @@ test("package profile guard accepts current policy and rejects real regressions"
     await mutation("retired Cage package is rejected", "mkosi.conf", text => `${text}\n    cage\n`);
     await mutation("VM duplicate compatibility package is rejected", "mkosi.profiles/vm/mkosi.conf", text => `${text}\n    xorg-xwayland\n`);
     await mutation("wrong hypervisor gate is rejected", "mkosi.extra/usr/lib/systemd/system/vboxservice.service.d/appmage-virt-condition.conf", text => text.replace("ConditionVirtualization=oracle", "ConditionVirtualization=vmware"));
+    await mutation("a login screen that starts in a container is rejected", "mkosi.extra/usr/lib/systemd/system/greetd.service.d/appmage-virt-condition.conf", text => text.replace("=!container", "=container"));
+    await mutation("an installer that starts in a container is rejected", "mkosi.extra/usr/lib/systemd/system/appmage-installerd.service", text => text.replace("ConditionVirtualization=!container\n", ""));
     await mutation("try-restart cannot replace the bounded hard shell refresh", "scripts/sync-all.sh", text => text.replace('timeout 15s systemctl --user -M "${user_name}@" restart appmage-desktop-shell.service', 'timeout 15s systemctl --user -M "${user_name}@" try-restart appmage-desktop-shell.service'));
     await t.test("unreadable negative-check input fails rather than passing as no match", async () => {
       const target = path.join(fixture, "mkosi.extra/etc/skel/.config/gtk-3.0"), backup = `${target}.owned-backup`;

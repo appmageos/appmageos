@@ -31,6 +31,7 @@ import { SyncEngine, emptyMirror } from "../sync/SyncEngine.js";
 import { newSyncKey, keyIdOf, syncCodeOf, keyFromSyncCode, encryptRecord, decryptRecord } from "../sync/SyncCrypto.js";
 import { REQUEST_COLLECTION, RESPONSE_COLLECTION, GRANT_COLLECTION, REQUEST_TTL_MS, newKeyRequest, revealRequest, encodeRequest, decodeRequest,
   newKeyResponse, encodeResponse, decodeResponse, handoverSession, isFresh, sealKey, openKey } from "../sync/SyncHandover.js";
+import { loginIdOf } from "./appmage-account-logins.js";
 import { verifyOwnPassword } from "../helpers/own-password.js";
 /** Hand-over collections: X25519 + check code protected, written on the account's current generation. */
 const KEY_REQUEST_RENOTIFY_MS = 24 * 60 * 60_000;
@@ -41,9 +42,13 @@ import { accountProviderRegistry } from "../accounts/AccountProviderRegistry.js"
 import { loadSettingsSchema, portableSettings } from "../helpers/os-config/SettingsSchema.js";
 import { historyNote } from "../helpers/settings-history.js";
 import { portableSnapshot, applyCarriedSettings, carriedSettingsPath } from "../helpers/portable-settings-carry-over.js";
-import { currentActor, humanOnlyError } from "../helpers/agent-actor.js";
+import { serverText } from "../desktop/serverText.js";
+import { SYNC_OFF_FOR_ACCOUNT, syncOffForAccountNotice } from "../desktop/SyncOffForAccountNotice.js";
+import { syncGaveBackNotice } from "../desktop/SyncGaveBackNotice.js";
+import { currentActor, humanOnlyError, refuseAgentWithoutYes } from "../helpers/agent-actor.js";
 import { assertMachineFeature } from "../helpers/machine-policy.js";
 import { OnlineGate, isNetworkError } from "../helpers/online-gate.js";
+import { keptAnyway } from "../helpers/settings-apply.js";
 
 export const KEY_ITEM_TYPE = "appmage-sync-key";
 export const KINDS = Object.freeze({
@@ -60,6 +65,7 @@ export const KINDS = Object.freeze({
 });
 export const PERSONAL_KINDS = Object.freeze(Object.keys(KINDS).filter((kind) => KINDS[kind].personal));
 export const WIFI_ITEM_TYPE = "appmage-wifi-secrets";
+const WIFI_KEPT_TYPE = "appmage-wifi-secrets-unreadable";
 const BROWSER_KINDS = ["bookmarks", "tabs", "history"];
 const META = "meta";
 const DEVICE_ITEM_TYPE = "appmage-sync-device";
@@ -73,8 +79,22 @@ const BACKGROUND_MS = 5 * 60_000;
 const FAST_MS = 20_000;
 const SETTINGS_DELAY_MS = 2_000;
 // History retention (account-sync.md "Storage per person"): 90 days, on top of the Browser's newest
-// 1000 pages. An older visit is left out here, so it leaves the account as a delete.
+// 1000 pages. The sync takes older ones off the account; the computers keep theirs.
 export const HISTORY_KEEP_MS = 90 * 24 * 60 * 60_000;
+/** As many pages of the history stay on the account: the ones visited last. */
+export const HISTORY_KEEP = 1000;
+/** Records are given back at most once a day (SyncEngine); the person hears of it as often. */
+const TELL_AGAIN_MS = 20 * 60 * 60_000;
+/** Deletions waiting for the account, per kind. The oldest go first; what they named would come back. */
+const MOST_DELETIONS = 2000;
+/** This computer's record that it names what was deleted, for the computers that still have to guess (account-sync.md "Older computers"). */
+const namesId = (device) => `names-${device}`;
+const visitedAt = (data) => Number(data?.lastVisitTime) || 0;
+/** Pages of the history that are too old, or too many, to stay on the account. */
+export function expiredVisits(records, now = Date.now()) {
+  const live = Object.entries(records).filter(([, record]) => !record.deleted).map(([id, record]) => [id, visitedAt(record.data)]).sort((x, y) => y[1] - x[1]);
+  return live.filter(([, at], i) => i >= HISTORY_KEEP || (at > 0 && now - at > HISTORY_KEEP_MS)).map(([id]) => id);
+}
 // Another computer's setting change is pulled at most this long after it was sent (a quick tick), not
 // at the 5-minute background sync: s10b (2026-12-11) waited 90 s for a test laptop's light theme on the VM,
 // which only pulled settings every 5 minutes, and it never arrived in the take.
@@ -90,6 +110,9 @@ const offlineProblem = () => problem(OFFLINE_CODE, "Offline, will sync when conn
 const unreachableProblem = () => problem(UNREACHABLE_CODE, "Couldn't reach the sync service. Sync tries again shortly.");
 const textHash = (text) => createHash("sha256").update(String(text)).digest("hex").slice(0, 32);
 export const settingsCollection = (category) => `settings-${category}`;
+
+const accountChangedProblem = () => problem("SYNC_ACCOUNT_CHANGED", SYNC_OFF_FOR_ACCOUNT);
+const sameSync = (a, b) => a?.login === b.login && a.portal === b.portal;
 
 export default class AccountSyncService extends BaseService {
   constructor(appServer, config) {
@@ -124,7 +147,7 @@ export default class AccountSyncService extends BaseService {
     this.timers.background.unref?.();
     this.timers.fast.unref?.();
     const settings = await this.appServer.getService("OSConfigurationService").catch(() => null);
-    this.stopSettingsListener = settings?.onSettingsSaved?.((name, _value, { by } = {}) => this.settingsSaved(name, by));
+    this.stopSettingsListener = settings?.onSettingsSaved?.((name, value, { by, undone, removed, settled } = {}) => this.settingsSaved(name, by, { undone: undone && { keys: undone, value }, removed, settled }));
     this.refreshClipboardWatch().catch(() => {});
   }
 
@@ -174,8 +197,12 @@ export default class AccountSyncService extends BaseService {
   }
 
   /** One sync at a time, so two windows reconciling never interleave their mirrors. */
-  serial(fn) {
-    const run = this.queue.then(fn, fn);
+  serial(fn, { turnsOn = false } = {}) {
+    const job = async () => {
+      if (await this.positionsOfThisAccount() && !turnsOn) throw accountChangedProblem();
+      return fn();
+    };
+    const run = this.queue.then(job, job);
     this.queue = run.catch(() => {});
     return run;
   }
@@ -189,7 +216,8 @@ export default class AccountSyncService extends BaseService {
     this.state.lastSync ||= {};
     this.state.notified ||= {};
     this.state.auto ||= {};
-    this.state.held ||= {};
+    this.state.deleted ||= {};
+    delete this.state.held; // up to 0.3: what this login once held; a deletion is named now
     this.state.offered ||= {};
     if (!this.state.device?.id) this.state.device = { id: `${os.hostname().replace(/[^A-Za-z0-9-]/gu, "").slice(0, 24) || "pc"}-${randomBytes(4).toString("hex")}`, name: os.hostname().slice(0, 64) };
     return this.state;
@@ -198,6 +226,61 @@ export default class AccountSyncService extends BaseService {
   async saveState() {
     await mkdir(this.dir(), { recursive: true, mode: 0o700 });
     await writeJsonAtomic(path.join(this.dir(), "state.json"), this.state, { mode: 0o600 });
+  }
+
+  /** Whose sync is meant: the login in use and the portal it is signed in to. Null when that can't be told now. */
+  async whoseSync() {
+    try {
+      const account = await this.account(), login = await account.activeLogin?.();
+      return login ? { login: loginIdOf(login.attributes), portal: String(await account.portalUrl()).replace(/\/+$/u, "") } : null;
+    } catch (error) {
+      this.log.debug("Whose sync it is can't be told now", { code: error?.code });
+      return null;
+    }
+  }
+
+  /** After the job that runs now: a job turns sync off before it does anything else. */
+  turnOffForAccount() { this.serial(async () => {}).catch((error) => { if (error?.code !== "SYNC_ACCOUNT_CHANGED") this.log.warn("Sync could not turn itself off", { code: error?.code }); }); }
+
+  /** Whether the login in use belongs to another account or portal than what is stored here. */
+  async anotherAccount() {
+    const { account } = await this.loadState();
+    if (!account) return null;
+    const now = await this.whoseSync();
+    return now && !sameSync(account, now) ? now : null;
+  }
+
+  /**
+   * What is stored about the sync (how far this computer has read, what it last agreed on, what waits to be
+   * deleted, a half done change of the key) belongs to one account at one portal; every account counts its
+   * changes by itself. With another one it is dropped, and sync turns itself off: what is on this computer
+   * goes there only when the person turns it on, which is a first link. Asked before each job.
+   * Signed out, or not to be told: everything stays. Stored before this was kept: it is the present account's.
+   * True when it turned sync off now.
+   */
+  async positionsOfThisAccount() {
+    const state = await this.loadState();
+    if (!state.account) {
+      const now = state.on ? await this.whoseSync() : null;
+      if (now) { state.account = now; await this.saveState(); }
+      return false;
+    }
+    const now = await this.anotherAccount();
+    if (!now) return false;
+    await this.resetMirrors(); // the account is noted last: interrupted here, the next job does all of it again
+    await rm(this.handoverFile(), { force: true });
+    await rm(this.rotationFile(), { force: true });
+    await (await this.pendingKeyStore()).remove?.();
+    const wasOn = Boolean(state.on);
+    for (const known of ["generation", "namesSince", "lastError", "keyRequestError", "handoverCleanup", "clipboardFrom", "tellAgain", "toldGaveBack"]) delete state[known];
+    Object.assign(state, { account: now, on: false, chosen: false, deleted: {}, lastSync: {}, offered: {}, keyStale: false }, wasOn ? { offReason: "account" } : {});
+    await this.saveState();
+    if (!wasOn) return false;
+    this.log.info("Another account or portal is in use: sync turned itself off");
+    await this.refreshClipboardWatch().catch((error) => this.log.debug("Clipboard watch not refreshed", { code: error?.code }));
+    this.changed();
+    await this.notify(syncOffForAccountNotice(await serverText(this.appServer)));
+    return true;
   }
 
   async loadMirror(collection) {
@@ -216,6 +299,11 @@ export default class AccountSyncService extends BaseService {
    * old-key records in.
    */
   async portal() {
+    // Everything that asks or tells the account comes through here, also what is no job of its own.
+    if (await this.anotherAccount()) {
+      this.turnOffForAccount();
+      throw accountChangedProblem();
+    }
     const raw = this.portalOverride ? await this.portalOverride() : await this.portalClient();
     const generation = () => Number(this.state?.generation) || 0;
     // The hand-over messages are protected by X25519 and the check code, not the sync key: they go
@@ -298,7 +386,9 @@ export default class AccountSyncService extends BaseService {
       throw problem("SYNC_ROTATING", "This computer is switching your computers to a new sync key. Sync continues when it finishes.");
     }
     const key = await this.localKey();
-    const remote = (await portal.read(META, 0)).records.find((r) => r.id === KEYCHECK && !r.deleted);
+    const { records: meta } = await portal.read(META, 0);
+    this.metaRows = meta;
+    const remote = meta.find((r) => r.id === KEYCHECK && !r.deleted);
     if (!remote) {
       const fresh = key || newSyncKey();
       if (!key) await this.saveKey(fresh);
@@ -412,7 +502,7 @@ export default class AccountSyncService extends BaseService {
    * (branch secure-p1) adds its own steps through `onComputerLost`.
    */
   async removeComputer({ computerId, reason = "removed" } = {}) {
-    if (currentActor()) throw humanOnlyError("AccountSyncRpc.removeComputer");
+    refuseAgentWithoutYes("AccountSyncRpc.removeComputer");
     await this.resumeRotation();
     const oldKey = await this.localKey();
     if (!oldKey) throw problem("SYNC_NO_KEY", "This computer has no sync key.");
@@ -502,6 +592,15 @@ export default class AccountSyncService extends BaseService {
       if (rotation.step === "bumped" || rotation.step === "publishing") {
         await this.checkpoint(rotation, "publishing");
         await write(META, [{ id: KEYCHECK, payload: encryptRecord(key, META, KEYCHECK, { keyId: rotation.keyId, gen: rotation.to }) }]);
+        // Who names what was deleted stays known, and since when (namedDeletions): the row's own change number is new now.
+        const names = [];
+        for (const r of await this.readAll(portal, META)) {
+          if (r.deleted || !r.id.startsWith(namesId(""))) continue;
+          try { decryptRecord(key, META, r.id, r.payload); continue; } catch { /* still on the old key */ }
+          const value = this.reopen([oldKey].filter(Boolean), META, r);
+          names.push(value ? { id: r.id, payload: encryptRecord(key, META, r.id, { since: Number(value.since) || Number(r.modified) || 0 }) } : { id: r.id, deleted: true });
+        }
+        if (names.length) await write(META, names);
         if (rotation.envelopes.length) await write(ROTATE_COLLECTION, rotation.envelopes);
         // Re-read now that no old-key writer can land: what this computer doesn't sync is kept too.
         for (const collection of await this.rotatableCollections(portal)) {
@@ -562,8 +661,6 @@ export default class AccountSyncService extends BaseService {
     const collections = [...Object.values(KINDS).map((k) => k.collection).filter(Boolean),
       ...new Set(portableSettings(schema).map((g) => settingsCollection(g.category)))];
     for (const collection of collections) await this.saveMirror(collection, emptyMirror());
-    const state = await this.loadState();
-    state.held = {};
   }
 
   /**
@@ -790,8 +887,8 @@ export default class AccountSyncService extends BaseService {
 
   /** The person allowed another of their computers (after comparing the check code): seal the key to it. */
   async approveKeyRequest({ computerId, requestId }) {
-    // The person's own decision: never the Assistant or a stored automation, by any route.
-    if (currentActor()) throw humanOnlyError("AccountSyncRpc.approveKeyRequest");
+    // The person's own decision, also when the Assistant asks them for it.
+    refuseAgentWithoutYes("AccountSyncRpc.approveKeyRequest");
     const key = await this.localKey();
     if (!key) throw problem("SYNC_NO_KEY", "This computer has no sync key to share.");
     return this.serial(async () => {
@@ -840,8 +937,11 @@ export default class AccountSyncService extends BaseService {
     const state = await this.loadState();
     const account = await (await this.account()).status().catch(() => ({ signedIn: false }));
     const waiting = await this.loadHandover().catch(() => null);
+    const moved = Boolean(await this.anotherAccount()); // shown at once, also while a sync still runs
+    if (moved) this.turnOffForAccount();
+    const on = Boolean(state.on) && !moved, offReason = moved && state.on ? "account" : state.offReason;
     const out = {
-      ok: true, on: Boolean(state.on), signedIn: Boolean(account.signedIn),
+      ok: true, on, ...(!on && offReason ? { offReason } : {}), signedIn: Boolean(account.signedIn),
       allowed: String(account.scope || "").split(/\s+/u).includes("sync"),
       kinds: Object.fromEntries(Object.entries(KINDS).map(([kind, k]) => [kind, state.kinds[kind] ?? k.byDefault])),
       categories: await this.categoryStatus(state),
@@ -853,7 +953,7 @@ export default class AccountSyncService extends BaseService {
       computer: state.device.name, lastSync: state.lastSync, lastError: state.lastError || null,
       // The one connectivity signal; Settings says "Offline, will sync when connected".
       offline: Boolean(this.online?.offline),
-      chosen: Boolean(state.chosen || state.on), auto: { apps: Boolean(state.auto.apps), wifi: Boolean(state.auto.wifi) },
+      chosen: !moved && Boolean(state.chosen || state.on), auto: { apps: Boolean(state.auto.apps), wifi: Boolean(state.auto.wifi) },
       offered: { apps: state.offered.apps?.offered || [], wifi: state.offered.wifi?.offered || [],
         accounts: { signIn: state.offered.accounts?.signIn || [], failed: state.offered.accounts?.failed || [] } },
       ...(waiting && (!this.key || state.keyStale) ? { waitingForKey: { checkCode: await this.waitingCode(waiting).catch(() => null), expiresAt: waiting.request.at + REQUEST_TTL_MS, ...(waiting.approver ? { approver: waiting.approver } : {}) } } : {}),
@@ -870,6 +970,7 @@ export default class AccountSyncService extends BaseService {
     if (out.on && out.hasKey) out.usage = await this.usage().catch(() => null);
     if (!out.signedIn) out.next = "Add your AppMage Account in Settings › Online Accounts to sync.";
     else if (!out.allowed) out.next = "Sign in to your AppMage Account again and allow sync.";
+    else if (out.offReason === "account") out.next = SYNC_OFF_FOR_ACCOUNT;
     return out;
   }
 
@@ -899,6 +1000,7 @@ export default class AccountSyncService extends BaseService {
       const before = { tabs: this.enabled(state, "tabs"), clipboard: this.enabled(state, "clipboard") };
       const wasOn = Boolean(state.on);
       if (on !== undefined) state.on = Boolean(on);
+      if (on !== undefined || chosen !== undefined) delete state.offReason;
       // Linking (sync turned on) makes this login like the saved setup:
       // every settings category adopts the account's values once; a category turned back on too.
       state.adopt ||= {};
@@ -913,7 +1015,7 @@ export default class AccountSyncService extends BaseService {
       removed = ["tabs", "clipboard"].filter((kind) => before[kind] && !this.enabled(state, kind));
       this.changed();
       return null;
-    }).then(async () => {
+    }, { turnsOn: on === true }).then(async () => {
       if (removed.length) await this.removeOwnRecords(removed).catch((error) => this.log.warn(`Own records not removed: ${error.code || error.message}`));
       await this.refreshClipboardWatch().catch(() => {});
       const status = await this.status();
@@ -938,19 +1040,70 @@ export default class AccountSyncService extends BaseService {
     });
   }
 
-  /** One collection through the engine, with the key; saves the mirror and when it last synced. */
-  async syncCollection(kind, collection, scope, local) {
+  /**
+   * Which deletions on the account were named ones: those of computers that say so (this one says it here,
+   * before it sends any), from the change of the account on where they first said it.
+   */
+  async namedDeletions(portal, key, state) {
+    const since = new Map();
+    for (const row of this.metaRows || []) {
+      if (row.deleted || !row.id.startsWith(namesId(""))) continue;
+      try { since.set(row.id, Number(decryptRecord(key, META, row.id, row.payload).since) || Number(row.modified) || 0); } catch { /* from before the key changed: its computer writes it again */ }
+    }
+    const own = namesId(state.device.id);
+    if (!since.has(own)) {
+      // The same account after its key changed: what this computer deleted since it first said so stays named.
+      const first = (this.metaRows || []).some((row) => row.id === own && !row.deleted) ? Number(state.namesSince) || 0 : 0;
+      const { records = [] } = await portal.write(META, [{ id: own, payload: encryptRecord(key, META, own, first ? { since: first } : {}) }], state.device.id);
+      since.set(own, first || Number(records[0]?.modified) || 0);
+    }
+    state.namesSince = since.get(own);
+    return (remote) => since.has(namesId(remote.device)) && Number(remote.modified) > since.get(namesId(remote.device));
+  }
+
+  /** Deleted here by the person, or by the Assistant with a yes. Only this makes the sync delete it on the account. */
+  async noteDeleted(kind, ids, at = Date.now()) {
     const state = await this.loadState();
+    if (!state.on || !ids.length) return;
+    const again = new Set(ids);
+    state.deleted[kind] = [...(state.deleted[kind] || []).filter(({ id }) => !again.has(id)), ...ids.map((id) => ({ id, at }))].slice(-MOST_DELETIONS);
+    await this.saveState();
+  }
+
+  /** The account has heard of these; what was deleted meanwhile stays. */
+  async settleDeletions(kind, done) {
+    if (!done.length) return;
+    const state = await this.loadState(), known = new Set(done);
+    state.deleted[kind] = (state.deleted[kind] || []).filter((mark) => !known.has(mark));
+    await this.saveState();
+  }
+
+  /** One collection through the engine, with the key; saves the mirror and when it last synced. */
+  async syncCollection(kind, collection, scope, local, rules = {}) {
+    const state = await this.loadState();
+    if (!state.on) throw problem("SYNC_OFF", "Sync is off. Turn it on in Settings › Online Accounts › AppMage Account."); // it turned itself off after this was asked for
     try {
       const portal = await this.portal();
+      if (await this.anotherAccount()) { this.turnOffForAccount(); throw accountChangedProblem(); } // chosen while the way to the account was made
       const key = await this.ensureKey(portal);
       const engine = new SyncEngine({ portal, key, device: state.device.id });
       const mirror = await this.loadMirror(collection);
-      const result = await engine.sync(collection, mirror, typeof local === "function" ? local(mirror) : local, { scope });
+      if (!mirror.named) {
+        // Deletions that an earlier version found by "missing" and has not sent: the account is asked again.
+        const guessed = Object.entries(mirror.records).filter(([, record]) => record.deleted && record.dirty);
+        for (const [id] of guessed) delete mirror.records[id];
+        if (guessed.length) mirror.cursor = 0;
+        mirror.named = true;
+      }
+      const deviceNamed = await this.namedDeletions(portal, key, state);
+      // The history is private: when it is cleared on a computer of an earlier version, it stays cleared.
+      const named = kind === "history" ? null : deviceNamed;
+      const result = await engine.sync(collection, mirror, typeof local === "function" ? local(mirror) : local, { scope, named, ...rules });
       await this.saveMirror(collection, result.mirror);
       state.lastSync[kind] = new Date().toISOString();
       state.lastError = null;
       await this.saveState();
+      await this.tellGaveBack(kind, result.gaveBack, portal, key).catch((error) => this.log.warn("Notice of the records given back failed", { kind, code: error?.code || error?.message }));
       return result;
     } catch (error) {
       state.lastError = { code: error.code || "SYNC_FAILED", message: this.publicMessage(error), at: new Date().toISOString() };
@@ -959,11 +1112,30 @@ export default class AccountSyncService extends BaseService {
     }
   }
 
+  /** Once a day for each kind and computer: settings come in several collections. What could not be shown is tried once more at the next sync. */
+  async tellGaveBack(kind, devices, portal, key) {
+    const state = await this.loadState(), now = Date.now(), again = state.tellAgain || [];
+    if (!devices.length && !again.length) return;
+    delete state.tellAgain;
+    const told = state.toldGaveBack = Object.fromEntries(Object.entries(state.toldGaveBack || {}).filter(([, at]) => at <= now && now - at < TELL_AGAIN_MS));
+    const fresh = [...again, ...devices.map((device) => ({ kind, device }))]
+      .filter((one, i, all) => !Object.hasOwn(told, `${one.kind}/${one.device}`) && all.findIndex((other) => other.kind === one.kind && other.device === one.device) === i);
+    const computers = await this.verifiedDevices(portal, key).catch(() => []), t = await serverText(this.appServer);
+    for (const one of fresh) {
+      const notice = syncGaveBackNotice({ ...one, name: computers.find(({ id }) => id === one.device)?.name }, t);
+      if (!notice || await this.notify(notice)) told[`${one.kind}/${one.device}`] = now;
+      else if (!again.includes(one)) (state.tellAgain ||= []).push(one);
+    }
+    await this.saveState();
+  }
+
   /**
    * The Browser hands what it holds now for one kind; it gets back what it should hold. For tabs it
    * hands this computer's open tabs and gets back every computer's.
+   * A bookmark or page is only deleted when it is named: `deleted` [{id, at}] what the person deleted,
+   * `cleared` [{from, at}] the history of a time. One that is only missing in `items` comes back.
    */
-  async reconcile(kind, items) {
+  async reconcile(kind, items, { deleted = [], cleared = [] } = {}) {
     if (!KINDS[kind] || !BROWSER_KINDS.includes(kind)) throw problem("SYNC_UNKNOWN_KIND", `Unknown sync kind: ${kind}.`);
     return this.serial(async () => {
       const state = await this.loadState();
@@ -972,9 +1144,12 @@ export default class AccountSyncService extends BaseService {
       const local = items == null ? null : scope === "device"
         ? [{ id: state.device.id, data: { name: state.device.name, tabs: items, updatedAt: Date.now() } }]
         : kind === "history" ? items.filter((i) => !(Number(i?.data?.lastVisitTime) > 0) || Date.now() - Number(i.data.lastVisitTime) <= HISTORY_KEEP_MS) : items;
-      const result = await this.syncCollection(kind, collection, scope, local);
+      const named = (mirror) => [...deleted, ...cleared.flatMap(({ from, at }) => Object.entries(mirror.records)
+        .filter(([, record]) => !record.deleted && visitedAt(record.data) >= (from || 0) && visitedAt(record.data) <= at).map(([id]) => ({ id, at })))];
+      const rules = scope === "device" ? {} : { deletions: named, ...(kind === "history" ? { expired: expiredVisits, stamp: visitedAt } : {}) };
+      const result = await this.syncCollection(kind, collection, scope, local, rules);
       if (result.pulled) this.changed(kind);
-      return { ok: true, kind, pulled: result.pulled, pushed: result.pushed, items: result.items, device: state.device.id };
+      return { ok: true, kind, pulled: result.pulled, pushed: result.pushed, items: result.items, deleted: result.deleted, device: state.device.id };
     });
   }
 
@@ -985,6 +1160,8 @@ export default class AccountSyncService extends BaseService {
     const owner = (fn) => config.runAsSessionOwner(fn);
     return {
       get: (group) => owner(() => config.getSettings(group)),
+      stored: (group) => owner(() => config.storedState(group)),
+      unsettled: (group) => config.unsettledSettings?.(group),
       apply: (group, changes) => owner(() => historyNote.run({ by: "sync" }, () => this.applySettingChanges(config, group, changes))),
     };
   }
@@ -1002,13 +1179,15 @@ export default class AccountSyncService extends BaseService {
   /** Save what changed on another computer, the way Settings does (light/dark and the desktop style through their own steps). */
   async applySettingChanges(config, group, changes) {
     const skipped = [];
+    // Kept here although a part missed it: applied. Taken back: skipped, and the other groups still get their turn.
+    const wentBack = (error) => !keptAnyway(error);
     if (group === "appearance" && "themeId" in changes) {
-      const r = await config.setDesktopStyle(changes.themeId).catch((error) => ({ ok: false, error: error.message }));
+      const r = await config.setDesktopStyle(changes.themeId).catch((error) => ({ ok: !wentBack(error) }));
       if (!r?.ok) skipped.push("themeId");
       delete changes.themeId;
     }
     if (group === "appearance" && (changes.theme === "light" || changes.theme === "dark")) {
-      await config.setAppearanceTheme(changes.theme).catch(() => skipped.push("theme"));
+      await config.setAppearanceTheme(changes.theme).catch((error) => { if (wentBack(error)) skipped.push("theme"); });
       delete changes.theme;
     }
     if (Object.keys(changes).length) {
@@ -1018,17 +1197,48 @@ export default class AccountSyncService extends BaseService {
         if (value === undefined) delete next[key];
         else next[key] = value;
       }
-      if (JSON.stringify(next) !== JSON.stringify(current)) await config.saveSettings(group, next);
+      if (JSON.stringify(next) !== JSON.stringify(current)) {
+        await config.saveSettings(group, next).catch((error) => {
+          if (error?.code !== "SETTINGS_NOT_APPLIED") throw error;
+          if (wentBack(error)) skipped.push(...Object.keys(changes));
+        });
+      }
     }
     return { skipped };
   }
 
+  /**
+   * The groups whose file is lost here: it can't be read, or it was there and is gone. What they read as
+   * then are the shipped defaults, which nobody chose: they are not sent, and the account's values come back.
+   */
+  async lostSettings(groups, access) {
+    const state = await this.loadState(), lost = new Set();
+    state.settingsFiles ||= {};
+    for (const { group } of groups) {
+      const stored = await access.stored?.(group) || "none";
+      if (stored === "unreadable" || (stored === "none" && state.settingsFiles[group])) lost.add(group);
+      else if (stored === "kept" && !access.unsettled?.(group)?.keys.size) state.settingsFiles[group] = true; // a value that goes back takes a new file with it
+    }
+    return lost;
+  }
+
+  /** True while a value of these groups can still go back: the account hears nothing of it, so a failed try neither replaces nor deletes what is there. The sync runs once it is settled. */
+  waitsForSettings(groups, access) {
+    const open = groups.map(({ group }) => access.unsettled?.(group)).filter((tries) => tries?.keys.size);
+    if (open.length) Promise.all(open.map(({ settled }) => settled)).then(() => this.settingsSoon());
+    return open.length > 0;
+  }
+
   /** The portable settings in one category as records ({group}.{key} -> value). */
-  async localSettings(groups, access) {
+  async localSettings(groups, access, lost = new Set()) {
     const items = [];
     for (const { group, keys } of groups) {
+      if (lost.has(group)) continue;
       const values = (await access.get(group)) || {};
+      const open = access.unsettled?.(group)?.keys || new Set();
+      for (const key of open) items.push({ id: `${group}.${key}`, unsettled: true });
       for (const key of keys || Object.keys(values)) {
+        if (open.has(key)) continue;
         if (values[key] === undefined || key === "version") continue;
         items.push({ id: `${group}.${key}`, data: { value: values[key] } });
       }
@@ -1063,6 +1273,7 @@ export default class AccountSyncService extends BaseService {
     const done = {};
     for (const [category, groups] of byCategory) {
       done[category] = await this.serial(async () => {
+        if (this.waitsForSettings(groups, access)) return { waits: true };
         const collection = settingsCollection(category);
         // First link (or sync turned back on): the account's saved values win. Not "cursor 0": the
         // portal's change number is shared by every collection, so a first push rarely moved the
@@ -1072,12 +1283,23 @@ export default class AccountSyncService extends BaseService {
         const relink = Boolean(state.adopt?.[category]);
         const fresh = relink || !(before.linked ?? before.cursor > 0);
         if (relink) await this.saveMirror(collection, emptyMirror());
-        const local = await this.heldBack(collection, await this.localSettings(groups, access));
-        let result = await this.syncCollection("settings", collection, "shared", fresh ? null : local);
-        if (fresh && !result.items.length) result = await this.syncCollection("settings", collection, "shared", local);
+        const lost = await this.lostSettings(groups, access);
+        const here = await this.localSettings(groups, access, lost);
+        if (this.waitsForSettings(groups, access)) return { waits: true }; // tried while this was read
+        const local = await this.heldBack(collection, here);
+        const ours = new Set(groups.map(({ group }) => group));
+        const deletions = (state.deleted.settings || []).filter(({ id }) => ours.has(id.slice(0, id.indexOf("."))));
+        const rules = { deletions, whole: !lost.size };
+        let result = await this.syncCollection("settings", collection, "shared", fresh ? null : local, rules);
+        if (fresh && !result.items.length) result = await this.syncCollection("settings", collection, "shared", local, rules);
         const applied = await this.applySettings(groups, result.items, local, access, { adopt: fresh });
         // What the app now holds is what was applied: mark it, so the next local list isn't a change.
-        if (applied || fresh) await this.syncCollection("settings", collection, "shared", await this.heldBack(collection, await this.localSettings(groups, access)));
+        for (const group of lost) delete state.settingsFiles[group]; // the account's values are here again
+        if (applied || fresh) {
+          const still = await this.lostSettings(groups, access);
+          await this.syncCollection("settings", collection, "shared", await this.heldBack(collection, await this.localSettings(groups, access, still)), { deletions: [], whole: !still.size });
+        }
+        await this.settleDeletions("settings", deletions);
         if (fresh) {
           const mirror = await this.loadMirror(collection);
           mirror.linked = true;
@@ -1098,15 +1320,22 @@ export default class AccountSyncService extends BaseService {
   async heldBack(collection, local) {
     const state = await this.loadState();
     const held = state.settingsHeld || {};
-    if (!Object.keys(held).length) return local;
+    if (!Object.keys(held).length && !local.some((item) => item.unsettled)) return local;
     const mirror = await this.loadMirror(collection);
     let changed = false;
-    const out = local.map((item) => {
+    const out = local.flatMap((item) => {
+      if (item.unsettled) { const record = mirror.records[item.id]; return record && !record.deleted ? [{ id: item.id, data: record.data }] : []; }
       if (!(item.id in held)) return item;
       const record = mirror.records[item.id];
       if (JSON.stringify(item.data?.value) !== held[item.id] || !record || record.deleted) { delete held[item.id]; changed = true; return item; }
       return { id: item.id, data: record.data };
     });
+    // Refused here and never set here: without this the account would give it again at every sync, and it would be refused again.
+    const here = new Set(local.map(({ id }) => id));
+    for (const [id, value] of Object.entries(held)) {
+      const record = mirror.records[id];
+      if (value === null && !here.has(id) && record && !record.deleted) out.push({ id, data: record.data });
+    }
     if (changed) await this.saveState();
     return out;
   }
@@ -1129,32 +1358,61 @@ export default class AccountSyncService extends BaseService {
       applied += Object.keys(changes).length;
       const { skipped = [] } = (await access.apply(group, changes)) || {};
       if (skipped.length) {
-        this.log.info("Some synced settings were not applied here", { group, skipped });
-        const state = await this.loadState();
-        state.settingsHeld ||= {};
-        for (const key of skipped) state.settingsHeld[`${group}.${key}`] = JSON.stringify(have.get(`${group}.${key}`));
-        await this.saveState();
+        // For a value held already, HAVE is the account's: what is here was noted the first time.
+        const { settingsHeld: held = {} } = await this.loadState();
+        await this.holdSettings(group, skipped, (key) => { const id = `${group}.${key}`; return id in held ? JSON.parse(held[id]) ?? undefined : have.get(id); });
       }
     }
     return applied;
   }
 
-  settingsSaved(group, by) {
-    if (by === "sync") return;
-    loadSettingsSchema().then((schema) => {
-      if (!portableSettings(schema).some((g) => g.group === group)) return;
-      clearTimeout(this.timers.settings);
-      this.timers.settings = setTimeout(() => this.syncSettings().catch((error) => this.log.debug?.("Settings sync skipped", { code: error.code || error.message })), SETTINGS_DELAY_MS);
-      this.timers.settings.unref?.();
+  /** These synced values did not work here: see heldBack(). VALUEOF gives what each key holds here instead. */
+  async holdSettings(group, keys, valueOf) {
+    this.log.info("Some synced settings were not applied here", { group, skipped: keys });
+    const state = await this.loadState();
+    state.settingsHeld ||= {};
+    for (const key of keys) state.settingsHeld[`${group}.${key}`] = JSON.stringify(valueOf(key)) ?? null; // null: not set here
+    await this.saveState();
+  }
+
+  settingsSaved(group, by, { undone = null, removed = [], settled = true } = {}) {
+    if (by === "sync") {
+      // A synced value turned out not to work here after its save had answered, and went back.
+      if (undone) this.serial(() => this.holdSettings(group, undone.keys, (key) => undone.value?.[key])).catch((error) => this.log.warn("A synced setting that went back was not marked", { group, error: error?.message }));
+      return;
+    }
+    const at = Date.now();
+    loadSettingsSchema().then(async (schema) => {
+      const portable = portableSettings(schema).find((g) => g.group === group);
+      if (!portable) return;
+      // A removal that was refused and went back deleted nothing.
+      if (removed.length && await settled === false) return;
+      await this.noteDeleted("settings", removed.filter((key) => !portable.keys || portable.keys.includes(key)).map((key) => `${group}.${key}`), at);
+      this.settingsSoon();
     }).catch(() => {});
   }
 
+  settingsSoon() {
+    clearTimeout(this.timers.settings);
+    this.timers.settings = setTimeout(() => this.syncSettings().catch((error) => this.log.debug?.("Settings sync skipped", { code: error.code || error.message })), SETTINGS_DELAY_MS);
+    this.timers.settings.unref?.();
+  }
+
   // ── apps, online accounts, Wi-Fi (PersonalSync) ──
+  async keptWifiStore() { return this.personalOverride?.keptWifi || keyringStore(await this.appServer.getService("KeyringService"), WIFI_KEPT_TYPE); }
+
   async wifiSecrets() {
     const store = this.personalOverride?.wifiSecrets || keyringStore(await this.appServer.getService("KeyringService"), WIFI_ITEM_TYPE);
     return {
       load: async () => { const item = await store.load(); try { return item?.secret ? JSON.parse(item.secret) : {}; } catch { return {}; } },
-      save: async (map) => store.save({ label: "Wi-Fi passwords for sync", secret: JSON.stringify(map), attributes: { type: WIFI_ITEM_TYPE } }),
+      save: async (map) => {
+        // An entry that can't be read is kept beside the new one, never overwritten.
+        const { secret } = (await store.load()) || {};
+        let readable = true;
+        try { if (secret) JSON.parse(secret); } catch { readable = false; }
+        if (!readable) await (await this.keptWifiStore()).save({ label: "Wi-Fi passwords that could not be read", secret, attributes: { type: WIFI_KEPT_TYPE } });
+        return store.save({ label: "Wi-Fi passwords for sync", secret: JSON.stringify(map), attributes: { type: WIFI_ITEM_TYPE } });
+      },
     };
   }
 
@@ -1167,9 +1425,9 @@ export default class AccountSyncService extends BaseService {
   }
 
   /**
-   * One personal kind: what this login holds, plus the account's records it never held (offered
-   * here, not deletes), through the engine; then the adapter takes in what came. First link: the
-   * account's version of a record wins over this login's.
+   * One personal kind: what this login holds and what was deleted here (noteDeleted) go through the
+   * engine; then the adapter takes in what came. First link: the account's version of a record wins
+   * over this login's.
    */
   async syncPersonal(kind) {
     const state = await this.loadState();
@@ -1178,22 +1436,19 @@ export default class AccountSyncService extends BaseService {
     const { collection } = KINDS[kind];
     return this.serial(async () => {
       const here = await adapter.local();
-      const held = new Set([...(state.held[kind] || []), ...here.map((i) => i.id)]);
+      const deletions = [...(state.deleted[kind] || [])];
       const before = await this.loadMirror(collection);
       const fresh = !before.linked || Boolean(state.adopt?.personal?.[kind]);
       if (fresh) await this.syncCollection(kind, collection, "shared", null);
       const mirror = await this.loadMirror(collection);
       const live = (id) => mirror.records[id] && !mirror.records[id].deleted ? mirror.records[id] : null;
       const local = here.map((i) => (fresh && live(i.id) ? { id: i.id, data: live(i.id).data } : i));
-      const ids = new Set(local.map((i) => i.id));
-      // An account record this login never held is not a delete: it is offered or applied here.
-      for (const [id, record] of Object.entries(mirror.records)) if (!record.deleted && !ids.has(id) && !held.has(id)) local.push({ id, data: record.data });
-      const result = await this.syncCollection(kind, collection, "shared", local);
+      const result = await this.syncCollection(kind, collection, "shared", local, { deletions, whole: adapter.whole?.() ?? true });
+      await this.settleDeletions(kind, deletions);
       const saved = await this.loadMirror(collection);
       if (!saved.linked) { saved.linked = true; await this.saveMirror(collection, saved); }
-      const applied = await adapter.apply(result.items, { here, auto: Boolean(state.auto[kind]) });
-      for (const id of applied.installed || applied.added || []) held.add(id);
-      state.held[kind] = [...held].filter((id) => result.items.some((i) => i.id === id) || here.some((i) => i.id === id)).slice(0, 2000);
+      const meanwhile = new Set((state.deleted[kind] || []).map(({ id }) => id)); // deleted here while the account answered
+      const applied = await adapter.apply(result.items.filter(({ id }) => !meanwhile.has(id)), { here, auto: Boolean(state.auto[kind]) });
       state.offered[kind] = applied;
       if (state.adopt?.personal?.[kind]) delete state.adopt.personal[kind];
       await this.saveState();
@@ -1211,12 +1466,10 @@ export default class AccountSyncService extends BaseService {
     const installed = [];
     const failed = [];
     for (const app of want) {
-      try { await store.install({ appId: app.appId, acceptPermissions: false }); installed.push(app.appId); }
+      try { await store.install({ appId: app.appId, acceptPermissions: [] }); installed.push(app.appId); }
       catch (error) { failed.push({ appId: app.appId, code: error.code || "INSTALL_FAILED", error: error.message }); }
     }
     if (state.offered.apps) state.offered.apps.offered = offered.filter((o) => !installed.includes(o.appId));
-    // Held here now: uninstalling it later takes it off the person's list.
-    state.held.apps = [...new Set([...(state.held.apps || []), ...installed])];
     await this.saveState();
     this.changed("apps");
     return { ok: failed.length === 0, installed, failed };
@@ -1238,7 +1491,7 @@ export default class AccountSyncService extends BaseService {
 
   /** Join the person's synced Wi-Fi networks automatically here: the person's own consent. */
   async setWifiAutoJoin({ on } = {}) {
-    if (currentActor()) throw humanOnlyError("AccountSyncRpc.setWifiAutoJoin");
+    refuseAgentWithoutYes("AccountSyncRpc.setWifiAutoJoin");
     const state = await this.loadState();
     state.auto.wifi = Boolean(on);
     await this.saveState();
@@ -1247,7 +1500,7 @@ export default class AccountSyncService extends BaseService {
   }
 
   async joinSyncedWifi({ ssid }) {
-    if (currentActor()) throw humanOnlyError("AccountSyncRpc.joinSyncedWifi");
+    refuseAgentWithoutYes("AccountSyncRpc.joinSyncedWifi");
     const adapter = await this.adapter("wifi");
     await adapter.join(String(ssid || ""));
     const state = await this.loadState();
@@ -1358,10 +1611,16 @@ export default class AccountSyncService extends BaseService {
     return { ok: true, windowInstanceId: result.windowInstanceId };
   }
 
+  /** Whether it was shown. */
   async notify(notification) {
-    if (this.notifyOverride) return this.notifyOverride(notification);
-    const notifications = await this.appServer.getService("OSNotificationService").catch(() => null);
-    await notifications?.addNotification?.(notification).catch(() => {});
+    try {
+      if (this.notifyOverride) await this.notifyOverride(notification);
+      else await (await this.appServer.getService("OSNotificationService")).addNotification(notification);
+      return true;
+    } catch (error) {
+      this.log.warn("Notification not shown", { id: notification.id, code: error?.code || error?.message });
+      return false;
+    }
   }
 
   // ── background ──

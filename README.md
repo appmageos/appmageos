@@ -49,6 +49,9 @@ Build output goes to `.runtime/`, a folder in the checkout. To keep it on
 another disk, set `APPMAGE_RUNTIME_DIR=/path/on/that/disk` before the first
 bootstrap and `.runtime` becomes a link to it.
 
+On AppMageOS itself, all of this runs in a container: `./scripts/dev-container.sh create`
+([guide](project/docs/developer/building/develop-on-appmageos.md)).
+
 Then boot and work on the image. `just` with no arguments lists every recipe.
 
 ```bash

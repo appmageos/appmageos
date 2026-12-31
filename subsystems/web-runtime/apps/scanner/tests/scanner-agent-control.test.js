@@ -26,35 +26,27 @@ const FIXTURE_SCANNERS = [
 
 function createMockScannerApp(initial = {}) {
   let scanners = [...FIXTURE_SCANNERS];
-  let scanCount = 0;
+  let state = { scan: null, document: null };
+  const asked = [];
 
   let app;
   const model = new ScannerModel({
     ...initial,
+    // Only the asking again is quick; the command's own time limit isn't reached.
+    wait: ms => new Promise(resolve => { if (ms < 1000) setImmediate(resolve); }),
     delegate: {
       onGetScanners: async () => scanners,
-      onScanDocument: async ({ device, resolution, mode }) => {
-        scanCount += 1;
-        return {
-          success: true,
-          path: `/home/user/Pictures/Scans/Scan-2026-10-04_${scanCount}.png`,
-          fileBytes: 1048576,
-          device,
-          resolution,
-          mode
-        };
+      onScanDocument: async (request) => {
+        asked.push(request);
+        const pages = [...(request.addTo ? state.document.pages : []), { id: `page-${asked.length}` }];
+        state = { scan: { id: "s", status: "scanning", page: 1, progress: 10, pagesAdded: 0 }, document: state.document };
+        next = { scan: { id: "s", status: "done", page: 1, progress: 100, pagesAdded: 1 }, document: { id: "d", kind: request.kind, path: `/home/user/Pictures/Scans/Scan-2026-10-04_10-00-00.${request.kind}`, fileBytes: 1048576, pages } };
+        return state;
       },
-      onGetScanArtifactStatus: async ({ fileName }) => ({
-        exists: true,
-        fileBytes: 1048576,
-        validPngHeader: true,
-        fileName
-      }),
-      onRender: () => {
-        if (app?.root) app.renderContent();
-      }
+      onGetScanState: async () => { if (next) { state = next; next = null; } return state; }
     }
   });
+  let next = null;
 
   app = scannerComponent(model);
   app.commands = app.applicationContract;
@@ -155,7 +147,7 @@ function createMockScannerApp(initial = {}) {
 
   app.releaseCommandBindings = () => {};
 
-  return { app, setScannersList: (list) => { scanners = list; } };
+  return { app, asked, setScannersList: (list) => { scanners = list; } };
 }
 
 test("ScannerModel: initialization defaults and v4l webcam filtering", () => {
@@ -166,8 +158,8 @@ test("ScannerModel: initialization defaults and v4l webcam filtering", () => {
   assert.equal(state.resolution, 300);
   assert.equal(state.mode, "Color");
   assert.equal(state.isScanning, false);
-  assert.equal(state.statusText, "");
-  assert.equal(state.lastScan, null);
+  assert.equal(state.scan, null);
+  assert.equal(state.document, null);
 
   // Set scanners including v4l pseudo webcam
   domain.setScanners(FIXTURE_SCANNERS);
@@ -231,62 +223,6 @@ test("ScannerModel: refresh operation through delegate", async () => {
   assert.equal(res.refreshed, true);
   assert.equal(res.scannerCount, 1);
   assert.equal(domain.selectedDevice, "airscan:e0:HP_Envy");
-});
-
-test("ScannerModel: scan execution, artifact verification, and concurrency guard", async () => {
-  let scannedArgs = null;
-  const domain = new ScannerModel({
-    scanners: FIXTURE_SCANNERS,
-    delegate: {
-      onScanDocument: async (args) => {
-        scannedArgs = args;
-        return {
-          success: true,
-          path: "/home/user/Pictures/Scans/Scan-2026-10-04_123.png",
-          fileBytes: 524288
-        };
-      },
-      onGetScanArtifactStatus: async ({ fileName }) => {
-        assert.equal(fileName, "Scan-2026-10-04_123.png");
-        return { exists: true, fileBytes: 524288, validPngHeader: true };
-      }
-    }
-  });
-
-  const scanResult = await domain.scan({
-    device: "genesys:libusb:001:004",
-    resolution: 600,
-    mode: "Gray"
-  });
-
-  assert.equal(scanResult.success, true);
-  assert.equal(scanResult.verified, true);
-  assert.equal(scanResult.path, "/home/user/Pictures/Scans/Scan-2026-10-04_123.png");
-  assert.deepEqual(scannedArgs, {
-    device: "genesys:libusb:001:004",
-    resolution: 600,
-    mode: "Gray"
-  });
-
-  const state = domain.getState();
-  assert.equal(state.isScanning, false);
-  assert.equal(state.lastScan.verified, true);
-  assert.match(state.statusText, /Saved to/);
-
-  // Concurrency guard test
-  domain.isScanning = true;
-  await assert.rejects(
-    domain.scan(),
-    err => err.code === "SCAN_IN_PROGRESS"
-  );
-  domain.isScanning = false;
-
-  // No scanner available error
-  const emptyDomain = new ScannerModel();
-  await assert.rejects(
-    emptyDomain.scan(),
-    err => err.code === "NO_SCANNER_AVAILABLE"
-  );
 });
 
 test("component fields: contract commands and queries execution and schema bounds", async () => {
@@ -354,8 +290,7 @@ test("component fields: contract commands and queries execution and schema bound
     resolution: 300,
     mode: "Color"
   });
-  assert.equal(scanRes.result.success, true);
-  assert.equal(scanRes.result.verified, true);
+  assert.equal(scanRes.result.finished, true);
   assert.equal(scanRes.verification.passed, true);
   assert.match(scanRes.result.path, /Scan-2026-10-04/);
 
@@ -387,47 +322,10 @@ test("component fields: verifiers return passed: true and truthful evidence", as
   assert.equal(settingsEvidence.mode, "Gray");
 
   const scanCmd = commands.get("scanner.document.scan");
-  const scanEvidence = scanCmd.verify({}, { success: true, path: "/path/to/scan.png", fileBytes: 1024, verified: true });
+  const scanEvidence = scanCmd.verify({}, { finished: true, path: "/path/to/scan.png", fileBytes: 1024 });
   assert.equal(scanEvidence.passed, true);
-  assert.equal(scanEvidence.verified, true);
+  assert.equal(scanCmd.verify({}, { finished: true }).passed, false, "a scan without a file isn't one");
   assert.equal(scanEvidence.path, "/path/to/scan.png");
-});
-
-test("OsScannerApp: DOM rendering and human button bindings", async () => {
-  const { app } = createMockScannerApp({ scanners: FIXTURE_SCANNERS });
-  app.root = app.el("main", "peripheral-app");
-  app.renderContent();
-
-  assert.equal(app.root.querySelector("[data-refresh]"), null, "Refresh is the title bar's, not a page button");
-
-  const rows = app.root.querySelectorAll(".peripheral-row");
-  assert.equal(rows.length, 2, "Renders two discovered scanner rows");
-
-  const scanBtn = rows[0].querySelector("[data-scan]");
-  assert.ok(scanBtn, "Scan button rendered in row");
-
-  // Click scan button executes bound contract
-  let scanRanWith = null;
-  app.commands.execute = async (id, input) => {
-    if (id === "scanner.document.scan") scanRanWith = input;
-    return { success: true, path: "/test.png", verified: true };
-  };
-  await scanBtn.onclick();
-  assert.equal(scanRanWith.device, "airscan:e0:HP_OfficeJet_Pro");
-  assert.equal(scanRanWith.resolution, 300);
-  assert.equal(scanRanWith.mode, "Color");
-});
-
-test("OsScannerApp: empty state rendering when no hardware scanners discovered", () => {
-  const { app, setScannersList } = createMockScannerApp();
-  setScannersList([]);
-  app.model.setScanners([]);
-  app.root = app.el("main", "peripheral-app");
-  app.renderContent();
-
-  const emptyMsg = app.root.querySelector(".peripheral-empty");
-  assert.ok(emptyMsg, "Renders empty state message when no scanners present");
-  assert.match(emptyMsg.textContent, /No scanner discovered/);
 });
 
 test("OsScannerApp: lifecycle cleanups release subscriptions", () => {

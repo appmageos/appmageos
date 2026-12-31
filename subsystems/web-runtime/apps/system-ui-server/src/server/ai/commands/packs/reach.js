@@ -39,6 +39,17 @@ export function peopleNamedTiers(query, contacts) {
   return out;
 }
 
+/**
+ * Whether what was said names this contact: whole words of the name, the address or the number. A name that only sounds
+ * the same, or stands inside another word, is a guess, and a message to a guess goes to the wrong person.
+ */
+export function isNamed(query, contact) {
+  const said = lower(query).split(/\s+/u).filter(Boolean), digits = String(query).replace(/\D/gu, "");
+  const words = lower(contact?.displayName).split(/\s+/u);
+  return (said.length > 0 && said.every((w) => words.includes(w))) || (contact?.emails || []).some((e) => lower(e.value) === lower(query))
+    || (digits.length >= 7 && (contact?.phones || []).some((p) => String(p.value || "").replace(/\D/gu, "") === digits));
+}
+
 /** The contacts a name points at: its best tier (peopleNamedTiers). */
 export function peopleNamed(query, contacts) {
   return peopleNamedTiers(query, contacts)[0] || [];
@@ -46,7 +57,7 @@ export function peopleNamed(query, contacts) {
 
 /** Chat sources that reach other people now (not the machine's own local chat). */
 export function reachingSources(sources) {
-  return list(sources, "sources").filter((s) => s && s.enabled !== false && !s.paused && s.connectionState === "connected"
+  return list(sources, "sources").filter((s) => s && s.enabled !== false && !s.paused && s.connectionState === "connected" && s.connection !== "logged_out"
     && s.capabilities?.sendText !== false && s.providerType !== "local" && s.accountId !== "local");
 }
 
@@ -76,7 +87,7 @@ export function pickChannel({ contact, routes = [], conversations = [], sources 
   const missing = via === "email" ? (email ? "no Mail account is connected" : `${name} has no email address`)
     : via === "chat" ? (phone || open.length ? "no messenger that reaches them is connected" : `${name} has no chat or phone number`)
     : !have.length ? `${name} has no email address or phone number in Contacts`
-    : [email && !account ? "no Mail account is connected" : null, phone && !phoneSource ? "no messenger (WhatsApp, Signal, Telegram) is connected" : null].filter(Boolean).join(" and ") || "nothing connected reaches them";
+    : [email && !account ? "no Mail account is connected" : null, phone && !phoneSource ? "WhatsApp is not connected" : null].filter(Boolean).join(" and ") || "nothing connected reaches them";
   return { channel: null, error: `Can't reach ${name}: ${missing}.`, has: have };
 }
 

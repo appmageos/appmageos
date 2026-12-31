@@ -6,9 +6,16 @@
 
 /** A token reference with a literal fallback (`var(--x, #fff)`) is fine: the token wins. */
 export function withoutTokenFallbacks(text) {
-  let out = text;
-  for (let i = 0; i < 4; i += 1) out = out.replace(/var\(\s*--[\w-]+\s*,[^()]*(\([^()]*\))*[^()]*\)/gu, "var()");
-  return out;
+  const start = /var\(\s*--[\w-]+\s*,/gu;
+  let out = "", from = 0;
+  for (let match; (match = start.exec(text));) {
+    let depth = 1, end = start.lastIndex;
+    while (depth && end < text.length) { if (text[end] === "(") depth += 1; else if (text[end] === ")") depth -= 1; end += 1; }
+    if (depth) break;
+    out += `${text.slice(from, match.index)}var()`;
+    from = start.lastIndex = end;
+  }
+  return out + text.slice(from);
 }
 
 export const RULES = {
@@ -20,23 +27,60 @@ export const RULES = {
   color: /#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3}(?:[0-9a-fA-F]{2})?)?\b(?![\w-])|\brgba?\(\s*\d/gu,
   // `border-radius: 8px` instead of var(--os-radius-*).
   radius: /border-radius\s*:\s*\d+(\.\d+)?px/gu,
-  // A shadow written out instead of var(--os-shadow-*) (or none).
-  shadow: /box-shadow\s*:\s*(?!\s*(var\(--os-shadow-[\w-]+\)|none|inherit|initial|unset)\s*(!important)?\s*[;"'`}\n])[^;"'`}\n]+/gu,
+  // A drop shadow written out instead of var(--os-shadow-*) (or none).
+  shadow: /box-shadow\s*:\s*(?!\s*(none|inherit|initial|unset)\s*(!important)?\s*[;"'`}\n])[^;"'`}\n]+/gu,
   // A transition/animation with a literal non-zero duration instead of var(--os-motion-duration-*).
   motion: /(?:transition|animation)(?:-duration)?\s*:[^;"'`}\n]*?(?<![\w.-])(?:0*[1-9]\d*|\d*\.\d*[1-9]\d*)m?s\b/gu,
 };
 
-/** Counts per rule for one file's text. */
-export function scanText(text) {
-  const lines = withoutTokenFallbacks(text).split("\n")
+/** The parts of a value between its outer commas. */
+function layersOf(value) {
+  const layers = [""];
+  let depth = 0;
+  for (const letter of value) {
+    if (letter === "(") depth += 1;
+    if (letter === ")") depth -= 1;
+    if (letter === "," && depth === 0) layers.push(""); else layers[layers.length - 1] += letter;
+  }
+  return layers.map(layer => layer.replace(/!important/u, "").trim());
+}
+
+const LOOP_SECONDS = 0.6;
+
+/** A colour written out in a shadow: a literal, or a name such as red. One a theme gives, or the code's own value, is not. */
+const hasOwnColor = layer => new RegExp(RULES.color.source, "u").test(layer)
+  || (!/\bvar\(|\b(?:currentcolor|transparent)\b|\$\{/iu.test(layer) && /[a-z]{3,}/iu.test(layer.replace(/\binset\b|\drem\b/gu, "")));
+
+/** Written-out values that a theme and the settings reach all the same, or that no token stands for. */
+const FINE = {
+  // A hairline's rounding is part of its shape.
+  radius: text => Number.parseFloat(text.split(":")[1]) <= 3,
+  // A theme's shadow; or a ring, inset line or glow around an element (no offset) in a theme colour.
+  shadow: text => layersOf(text.slice(text.indexOf(":") + 1)).every(layer => /^var\([\w-]*\)$/u.test(layer) || (/^(?:inset\s+)?0(?:px)?\s+0(?:px)?\s/u.test(layer) && !hasOwnColor(layer))),
+  // A loop (spinner, pulse) longer than any token: with a token, reduced motion would make it flicker at 0 ms instead of
+  // stopping it (the theme's [data-reduced-motion] rule does that). And the 1 ms with which such a rule ends a motion.
+  motion: text => { const [, number, unit] = /([\d.]+)(m?s)$/u.exec(text) || [], seconds = number / (unit === "ms" ? 1000 : 1); return seconds <= 0.001 || (text.startsWith("animation") && seconds > LOOP_SECONDS); },
+};
+
+const findings = (rule, text) => [...text.matchAll(RULES[rule])].filter(match => !FINE[rule]?.(match[0]));
+
+/** The text with its comments of several lines emptied, line by line ("image/*" in code opens none). */
+const withoutComments = text => text.replace(/(?<=^|\s)\/\*[\s*][\s\S]*?\*\//gu, comment => comment.replace(/[^\n]/gu, " "));
+
+/** The written-out values per rule in one file's text, as { rule: [text] }. */
+export function valuesOf(text) {
+  const lines = withoutTokenFallbacks(withoutComments(text)).split("\n")
     // Token definitions and comments are not uses.
     .filter((line) => !/^\s*--[\w-]+\s*:/u.test(line) && !/^\s*(\/\/|\*|\/\*)/u.test(line));
   const body = lines.join("\n");
-  const counts = {};
-  for (const [rule, re] of Object.entries(RULES)) counts[rule] = (body.match(re) || []).length;
-  return counts;
+  const whole = match => (/^rgba?\($/u.test(match[0].replace(/\d$/u, "").trim()) ? body.slice(match.index, body.indexOf(")", match.index) + 1) : match[0].trim());
+  return Object.fromEntries(Object.keys(RULES).map(rule => [rule, findings(rule, body).map(whole)]));
 }
 
+/** Counts per rule for one file's text. */
+export function scanText(text) {
+  return Object.fromEntries(Object.entries(valuesOf(text)).map(([rule, values]) => [rule, values.length]));
+}
 
 /** What each rule means, for a person or agent fixing it. */
 export const RULE_FIXES = Object.freeze({
@@ -51,13 +95,13 @@ export const RULE_FIXES = Object.freeze({
 /** Every finding in one file's text: [{ rule, line, text, fix }] (at most `limit`). */
 export function lintText(text, { file = "", limit = 20 } = {}) {
   const out = [];
-  const lines = String(text).split("\n");
+  const lines = withoutComments(String(text)).split("\n");
   for (let i = 0; i < lines.length && out.length < limit; i += 1) {
     const raw = lines[i];
     if (/^\s*--[\w-]+\s*:/u.test(raw) || /^\s*(\/\/|\*|\/\*)/u.test(raw)) continue;
     const line = withoutTokenFallbacks(raw);
-    for (const [rule, re] of Object.entries(RULES)) {
-      for (const match of line.matchAll(new RegExp(re.source, re.flags))) {
+    for (const rule of Object.keys(RULES)) {
+      for (const match of findings(rule, line)) {
         out.push({ rule, file, line: i + 1, text: match[0].slice(0, 80), fix: RULE_FIXES[rule] });
         if (out.length >= limit) break;
       }

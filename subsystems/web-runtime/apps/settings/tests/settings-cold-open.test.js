@@ -42,7 +42,7 @@ test("Settings does not request extension inventory on open", async () => {
 
 test("a locked extensions panel cannot repaint the previously selected panel", async () => {
   const { shell, root } = shellWith({ activeTab: "subsystems" });
-  const content = { querySelector: () => null };
+  const content = { cloneNode: () => content, replaceWith() {}, addEventListener() {}, querySelector: () => null };
   root.querySelector = selector => selector === ".settings-content" ? content : null;
   Object.assign(shell, { panelsMetadata: [{ id: "subsystems", adminOnly: true }], _settingsLoadId: 0,
     notifyStateChange() {}, setPanelLoading() {},

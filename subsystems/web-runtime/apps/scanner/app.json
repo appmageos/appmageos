@@ -1,7 +1,13 @@
 {
   "schemaVersion": 1, "id": "org.appmage.Scanner", "kind": "app",
   "name": "Scanner", "icon": "appmage-scanner", "category": "Graphics",
-  "aliases": ["scan", "document scanner"], "pinned": false,
+  "aliases": ["scan", "document scanner"],
+  "searchWords": {
+    "es": ["escanear", "digitalizar", "escáner de documentos"],
+    "ar": ["ماسح", "مسح ضوئي", "مسح المستندات"],
+    "ta": ["ஸ்கேன்", "ஆவண ஸ்கேனர்", "வருடி"],
+    "hi": ["स्कैन", "दस्तावेज़ स्कैनर"]
+  }, "pinned": false,
   "launch": {"mode": "component", "route": "/scanner", "layout": "src/client/scanner-layout.js",
     "component": {"module": "src/client/components/OsScannerApp.js", "export": "OsScannerApp"},
     "policy": "shared", "width": 900, "height": 700},

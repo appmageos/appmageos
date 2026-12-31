@@ -13,10 +13,9 @@ test("every transient surface open is timed from the server's request to its fir
 
 test("a context menu and its submenus are placed before their first frame, not one frame later", async () => {
   const menu = await read("../src/client/components/overlays/OsContextMenu.js");
-  const top = menu.slice(menu.indexOf("this.root.appendChild(menu);"), menu.indexOf("this.root.appendChild(menu);") + 1300);
-  assert.match(top, /const placed = menu\.getBoundingClientRect\(\);\s*if \(config\.edge\) \{[\s\S]*menu\.style\[side\] = [\s\S]*menu\.style\.left = [\s\S]*menu\.style\.top = [\s\S]*requestAnimationFrame\(\(\) => \{\s*menu\.classList\.add\("active"\)/u);
+  assert.match(menu, /this\.root\.appendChild\(menu\);[\s\S]{0,500}?this\._place\(\);[\s\S]{0,120}?requestAnimationFrame\(\(\) => \{/u);
   const sub = menu.slice(menu.indexOf("this.root.appendChild(panel);"), menu.indexOf("this.root.appendChild(panel);") + 900);
-  assert.match(sub, /panel\.style\.left = `\$\{left\}px`;\s*panel\.style\.top = `\$\{top\}px`;\s*requestAnimationFrame\(\(\) => panel\.classList\.add\("active"\)\)/u);
+  assert.match(sub, /this\.keepOnScreen\(panel, [^;]*;\s*requestAnimationFrame\(\(\) => panel\.classList\.add\("active"\)\)/u);
 });
 
 test("the shortcut sheet has its full size from the first frame and reuses its list when reopened", async () => {

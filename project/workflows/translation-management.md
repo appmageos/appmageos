@@ -31,7 +31,8 @@ dictionaries against `en.json`, and `en.json` was itself incomplete.
   at startup, on a language change, and on every newly rendered subtree.
 - **Not translated:** user content. Mark it with `data-i18n-skip` (editors,
   terminals, `pre` and `code` are skipped already). Raw `title` or text is
-  adopted as a key only when it already is one, so user text is never altered.
+  adopted as a key only when it already is one. `scripts/check-written-words.mjs`
+  fails on a name, title or file name shown without the mark.
 - **Missing key at runtime:** `t()` shows the English key and logs
   `translation.missing` once per key.
 - **Pseudo-locale (developers only):** `en-XA` shows every translated string
@@ -58,12 +59,30 @@ just check-syntax                                 # syntax/scope check (also run
    units and words spelled the same in a language (Spanish "Color") are
    listed in `i18n/same-as-english.json`. Add to it only what is genuinely
    language-neutral;
-5. any file has a hardcoded-text or physical-CSS finding. The lint baseline
+5. a translation is half English ("Crear the account"): an English word is left
+   inside it. What stays English on purpose (names, commands, units, folder
+   names, and Spanish words spelled as in English) is listed in
+   `i18n/words-kept-in-english.json`: `words` everywhere, `phrases` only
+   together ("Client ID"), `texts` only in that one text. Add a word there only
+   when a person reading that language would write it in English too;
+6. one thing has two words. `i18n/glossary.json` gives the word for each term
+   that had several ("app" is always செயலி in Tamil), and the words not to use.
+   Labels that differ only in capitals or closing dots ("Attach Files",
+   "Attach files…") have one translation. A text that differs on purpose is
+   listed there with its reason;
+7. a translation holds a letter of another script (a Bengali letter in Hindi);
+8. any file has a hardcoded-text or physical-CSS finding. The lint baseline
    (`scripts/i18n-lint-baseline.json`) has been empty since 2026-11-30 and
    `--update-baseline` refuses to raise it.
 
-The static check cannot see text passed through variables (`t(label)` with
-`label` from a data array) or built on the server. The live scan covers that:
+9. a `data-i18n*` attribute puts a value beside fixed words
+   (`data-i18n="${count} Drives"`): no dictionary can have such a key. Use
+   `t("{count} drives", { count })` and `data-i18n-skip`.
+
+Text that reaches `t()` through a variable is found when it is written as
+`label:`, `desc:` or `help:`, in a map called `…LABELS`, or as the
+`static label` of a search source on the server. Write such text that way. The static check
+cannot see any other text passed through variables or built on the server. The live scan covers that:
 it renders the en-XA pseudo-locale, where every translated string is
 bracketed, and lists what is not, plus every key `t()` was asked for that no
 dictionary has.
@@ -76,8 +95,11 @@ dictionary has.
    word order differs between languages.
 2. Add the key to all five dictionaries in the same change, with real
    translations. `en.json` maps the key to itself. Keep the placeholders.
+   Use the words of `i18n/glossary.json`, and look up where a short label is
+   used before translating it: "Hold" in a phone call is not "hold in the hand".
+   A term that gets a second word needs a glossary entry.
 3. Run `just check-i18n`. Fix everything it reports; do not edit the baseline
-   or the allowlist to silence a real string.
+   or an allowlist to silence a real string.
 4. Reach the translator only through `this.t()` (components), or
    `globalThis.translationManager?.t(key) ?? key` in a plain class or module
    (name a local helper `tr`; the scanner reads `t(` and `tr(` calls,

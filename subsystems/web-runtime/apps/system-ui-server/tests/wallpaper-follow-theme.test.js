@@ -9,7 +9,8 @@
 //   - the lock screen shows the person's desktop picture while the login screen keeps its default.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import ThemeService, { checkTheme } from "../src/server/services/ThemeService.js";
@@ -144,6 +145,26 @@ test("§4.1 Next background moves on, keeps following the style, and restarts th
   }
 });
 
+test("§4.1 a background chosen while the next picture is being looked for stays", async () => {
+  const { svc, store, user } = await setup();
+  try {
+    await svc.getWallpapers({});
+    const view = svc.followView.bind(svc);
+    let go, asked;
+    const waiting = new Promise((resolve) => { asked = resolve; });
+    svc.followView = async (...args) => { const found = await view(...args); if (!go) { const held = new Promise((resolve) => { go = resolve; }); asked(); await held; } return found; };
+    const rotation = svc.rotateFollow(user);
+    await waiting;
+    await svc.saveBackgroundSettings("desktop", { type: "color", value: "#123456" }, user);
+    go();
+    assert.equal((await rotation).changed, false);
+    assert.equal(store["wallpaper-state"].config.chosen, true);
+    assert.equal((await svc.getWallpapers({})).desktop, "#123456");
+  } finally {
+    svc.destroy();
+  }
+});
+
 test("§4.1 a stored default nobody chose reads as Follow theme; a person's choice stays", async () => {
   const legacyDynamic = { type: "dynamic", value: "/assets/wallpaper.jpg", dynamicConfig: { source: "wallhaven", folderPath: "/usr/share/backgrounds", intervalMs: 86400000, categories: "111", query: "nature", queryTags: ["nature"], purity: "100", sorting: "random", topRange: "1M", ratios: "16x9" }, layout: "cover" };
   for (const config of [undefined, { type: "theme", value: "" }, { type: "image", value: "/assets/wallpaper.jpg" }, legacyDynamic]) {
@@ -178,6 +199,8 @@ test("§4.1 a stored default nobody chose reads as Follow theme; a person's choi
     assert.equal(base(shown.desktop), "ember-dawn.webp", "the style's first light picture");
     assert.equal(store["wallpaper-state"].config.dynamicConfig.intervalMs, undefined);
     assert.equal(shown.desktopFollow.interval.from, "theme");
+    // The start of the service may set the timer up at the same moment: the last of the two arms it.
+    for (let tries = 0; tries < 100 && !svc.timers["desktop:me"]; tries += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
     assert.ok(svc.timers["desktop:me"]);
   } finally {
     svc.destroy();
@@ -276,4 +299,180 @@ test("§4.1 a screen-sized copy: ?w= picks a width from the fixed set, made once
   await store.thumbnail("orion", "wallpapers/a.webp", src);
   await store.thumbnail("orion", "wallpapers/a.webp", src);
   assert.deepEqual(made, [{ width: 1920, quality: 86 }], "made once, at the screen width");
+});
+
+test("a slow start and a choice made meanwhile: the choice's timer stays, and nothing rotates over a chosen picture", async () => {
+  for (const [config, runs] of [[{ type: "dynamic", value: "", dynamicConfig: { source: "theme" } }, true], [{ type: "color", value: "#123456" }, false]]) {
+    const { svc, user } = await setup();
+    try {
+      const load = svc.loadTargetState.bind(svc);
+      let finish;
+      const slow = new Promise((resolve) => { finish = resolve; });
+      // Startup has read the state and is still busy when the person chooses.
+      svc.loadTargetState = async (...args) => { const state = await load(...args); await slow; return state; };
+      const startup = svc.setupTimerForTarget("desktop", user);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      svc.loadTargetState = load;
+      const saved = svc.saveBackgroundSettings("desktop", config, user);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      finish();
+      await Promise.all([startup, saved]);
+      assert.equal(Boolean(svc.timers["desktop:me"]), runs, config.type);
+    } finally {
+      svc.destroy();
+    }
+  }
+});
+
+test("a background chosen during a download stays: neither its settings nor its picture are overwritten", async () => {
+  const realFetch = globalThis.fetch;
+  const online = { type: "dynamic", value: "", dynamicConfig: { source: "picsum" } };
+  try {
+    for (const start of ["rotation", "next background"]) for (const choice of ["color", "image", "dynamic"]) {
+      // Before the service: its start rotates at once.
+      let release, asked;
+      const held = new Promise((resolve) => { release = resolve; }), begun = new Promise((resolve) => { asked = resolve; });
+      const picture = (text) => new Response(text, { status: 200, headers: { "content-type": "image/jpeg" } });
+      globalThis.fetch = async () => { asked(); await held; return picture("OLD SOURCE"); };
+      const { svc, store, user, home } = await setup({ state: { config: { ...online, chosen: true }, resolved: "/assets/current-desktop-wallpaper.jpg", lastRotated: 1, picture: "https://old.example/a.jpg" } });
+      const cache = path.join(home, ".config", "desktop-config", "current-desktop-wallpaper.jpg");
+      const mine = path.join(home, "mine.jpg");
+      await writeFile(mine, "MINE");
+      try {
+        const running = start === "rotation" ? svc.rotateWallpaperForTarget("desktop", user, true) : svc.changeDesktopNow(user);
+        await begun;
+        globalThis.fetch = async () => picture("NEW SOURCE");
+        const config = { color: { type: "color", value: "#123456" }, image: { type: "image", value: mine }, dynamic: { ...online, dynamicConfig: { source: "picsum", query: "sea" } } }[choice];
+        await svc.saveBackgroundSettings("desktop", config, user);
+        const chosen = structuredClone(store["wallpaper-state"]);
+        release();
+        const answer = await running;
+        assert.deepEqual(store["wallpaper-state"], chosen, `${choice} during ${start}`);
+        assert.equal(chosen.config.type, choice);
+        if (choice !== "color") assert.equal(await readFile(cache, "utf8"), choice === "image" ? "MINE" : "NEW SOURCE", `${choice} during ${start}`);
+        if (start !== "rotation") assert.equal(answer.changed, false, "not told as changed");
+      } finally {
+        svc.destroy();
+      }
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a rotation that begins while a choice is still being saved does not undo it", async () => {
+  const realFetch = globalThis.fetch;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  globalThis.fetch = async () => { await held; return new Response("ROTATED", { status: 200, headers: { "content-type": "image/jpeg" } }); };
+  const config = { type: "dynamic", value: "", dynamicConfig: { source: "picsum" }, chosen: true };
+  const { svc, store, user } = await setup({ state: { config, resolved: "/assets/current-desktop-wallpaper.jpg", lastRotated: Date.now(), picture: "https://old.example/a.jpg" } });
+  try {
+    const save = svc.saveTargetState.bind(svc);
+    let rotation;
+    svc.saveTargetState = async (...args) => {
+      svc.saveTargetState = save;
+      rotation = svc.rotateWallpaperForTarget("desktop", user, true); // the timer fires now
+      await new Promise((resolve) => setTimeout(resolve, 20)); // and has read the old settings
+      return save(...args);
+    };
+    await svc.saveBackgroundSettings("desktop", { type: "color", value: "#123456" }, user);
+    release();
+    await rotation;
+    assert.equal(store["wallpaper-state"].config.type, "color");
+    assert.equal(store["wallpaper-state"].resolved, "#123456");
+  } finally {
+    release();
+    svc.destroy();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("two choices in a row: the last one stays, also when the first is a large picture", async () => {
+  const { svc, store, user, home } = await setup();
+  try {
+    await writeFile(path.join(home, "large.jpg"), "LARGE");
+    const save = svc.saveTargetState.bind(svc);
+    svc.saveTargetState = async (target, state, ...rest) => {
+      if (state.config.type === "image") await new Promise((resolve) => setTimeout(resolve, 60)); // the picture takes its time
+      return save(target, state, ...rest);
+    };
+    await Promise.all([
+      svc.saveBackgroundSettings("desktop", { type: "image", value: path.join(home, "large.jpg") }, user),
+      svc.saveBackgroundSettings("desktop", { type: "color", value: "#123456" }, user),
+    ]);
+    assert.equal(store["wallpaper-state"].config.type, "color");
+    assert.equal(store["wallpaper-state"].resolved, "#123456");
+    // One that fails does not hold up the next.
+    let second;
+    svc.saveTargetState = async () => {
+      svc.saveTargetState = save;
+      second = svc.saveBackgroundSettings("desktop", { type: "color", value: "#ffffff" }, user);
+      throw new Error("no room");
+    };
+    const [failed] = await Promise.allSettled([svc.saveBackgroundSettings("desktop", { type: "color", value: "#000000" }, user)]);
+    const [next] = await Promise.allSettled([second]);
+    assert.deepEqual([failed.status, next.status, store["wallpaper-state"].resolved], ["rejected", "fulfilled", "#ffffff"]);
+  } finally {
+    svc.destroy();
+  }
+});
+
+test("a picture on a disk that doesn't answer holds up nothing chosen after it, and leaves no file", async () => {
+  const { svc, store, user, home } = await setup();
+  const stuck = path.join(home, "stuck.jpg"), folder = path.join(home, ".config", "desktop-config");
+  execFileSync("mkfifo", [stuck]); // reading it waits until somebody writes
+  const first = svc.saveBackgroundSettings("desktop", { type: "image", value: stuck }, user);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const colour = svc.saveBackgroundSettings("desktop", { type: "color", value: "#123456" }, user);
+    assert.equal(await Promise.race([colour.then(() => "saved"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 2000))]), "saved");
+    assert.equal(store["wallpaper-state"].resolved, "#123456");
+  } finally {
+    await (await open(stuck, "w")).close(); // the disk answers at last
+    await first;
+    svc.destroy();
+  }
+  assert.equal(store["wallpaper-state"].resolved, "#123456", "the late picture is given up");
+  assert.deepEqual(await readdir(folder), []);
+});
+
+test("a rotation whose download ends while the chosen picture is copied does not take its place", async () => {
+  const realFetch = globalThis.fetch;
+  const config = { type: "dynamic", value: "", dynamicConfig: { source: "picsum" }, chosen: true };
+  const { svc, store, user, home } = await setup({ state: { config, resolved: "/assets/current-desktop-wallpaper.jpg", lastRotated: Date.now(), picture: "https://old.example/a.jpg" } });
+  const mine = path.join(home, "mine.jpg"), folder = path.join(home, ".config", "desktop-config");
+  await writeFile(mine, "MINE");
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  globalThis.fetch = async () => { await held; return new Response("ROTATED", { status: 200, headers: { "content-type": "image/jpeg" } }); };
+  try {
+    const save = svc.saveTargetState.bind(svc);
+    let rotation;
+    // The timer fires after the choice began; its download ends when the chosen picture is in its place.
+    const load = svc.loadTargetState.bind(svc);
+    svc.loadTargetState = async (...args) => { svc.loadTargetState = load; rotation = svc.rotateWallpaperForTarget("desktop", user, true); await new Promise((resolve) => setTimeout(resolve, 20)); return load(...args); };
+    svc.saveTargetState = async (...args) => { svc.saveTargetState = save; release(); await Promise.race([rotation, new Promise((resolve) => setTimeout(resolve, 300))]); return save(...args); };
+    await svc.saveBackgroundSettings("desktop", { type: "image", value: mine }, user);
+    assert.equal(await readFile(path.join(folder, "current-desktop-wallpaper.jpg"), "utf8"), "MINE");
+    assert.equal(store["wallpaper-state"].config.type, "image");
+    assert.deepEqual(await readdir(folder), ["current-desktop-wallpaper.jpg"]);
+  } finally {
+    release();
+    svc.destroy();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("copies a stopped server left are removed at the start, one still being written stays", async () => {
+  const { svc, user, home } = await setup();
+  const folder = path.join(home, ".config", "desktop-config"), gone = execFileSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).trim();
+  const name = (pid) => `current-desktop-wallpaper.jpg.${pid}.0b0a4750-b3c5.part`;
+  try {
+    await svc.removeAbandonedCopies(user); // no folder yet
+    await mkdir(folder, { recursive: true });
+    for (const file of [name(gone), name(process.pid), "current-desktop-wallpaper.jpg", "notes.part"]) await writeFile(path.join(folder, file), "x");
+    await svc.initializeTimersOnStartup();
+    assert.deepEqual((await readdir(folder)).sort(), ["current-desktop-wallpaper.jpg", name(process.pid), "notes.part"].sort());
+  } finally { svc.destroy(); }
 });

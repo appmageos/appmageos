@@ -131,6 +131,51 @@ export async function installTool(runtime, box, record, url, { generation = rand
   return { boxId: box.id, generation };
 }
 
+// Both halves of the folder name arrive apart and grep reads the whole from its input, so that this check never finds
+// its own command line. It starts two programs, however many processes there are: one per process took a minute on a busy
+// computer. grep says 2 when a process ended meanwhile; anything above means that the check could not run.
+// Needs GNU grep and readlink, as Ubuntu and Arch have them: BusyBox's would miss a running tool without a word.
+const running = `
+[ -r /proc/self/cmdline ] || exit 3
+printf '%s\\n' "$1$2" | grep -qsaF -f - /proc/[0-9]*/cmdline
+code=$?
+[ "$code" = 0 ] && exit 0
+[ "$code" -le 2 ] || exit 3
+case "$(readlink /proc/[0-9]*/exe 2>/dev/null)" in *"$1$2"*) exit 0 ;; esac
+exit 1
+`;
+
+/** Refuse while a program of this generation runs in the Box: switching deletes its files. */
+export async function assertToolIdle(runtime, box, generation) {
+  runtimeName(generation);
+  const half = generation.length >> 1;
+  try { await runtime.run(["exec", box.container, "/bin/sh", "-c", running, "tool-running", generation.slice(0, half), generation.slice(half)]); }
+  catch (error) {
+    if (error.code === 1) return;
+    throw error;
+  }
+  throw Object.assign(new Error("The tool is in use"), { code: "APP_IN_USE" });
+}
+
+const starts = `
+home=$(mktemp -d) || exit 0
+HOME="$home" timeout 60 /bin/sh -c "$1" tool-starts "$2" --version </dev/null >/dev/null 2>&1
+code=$?
+rm -rf -- "$home"
+exit $code
+`;
+
+/** Start the new version once, beside the old one. Not every tool knows --version, so the old one says what success is here. */
+export async function assertToolStarts(runtime, box, command, { previous, next }) {
+  const answers = async generation => {
+    const entry = location(box, generation) + "/node_modules/.bin/" + command;
+    try { await runtime.run(["exec", box.container, "/bin/sh", "-c", starts, "tool-starts", dispatch, entry]); return true; }
+    catch { return false; }
+  };
+  if (await answers(next) || !await answers(previous)) return;
+  throw Object.assign(new Error("The new version does not start. The version before is still in place."), { code: "UPDATE_UNDONE" });
+}
+
 export async function removeTool(runtime, box, generation) {
   const dir = location(box, generation);
   await runtime.run(["exec", box.container, "/bin/rm", "-rf", "--", dir]);

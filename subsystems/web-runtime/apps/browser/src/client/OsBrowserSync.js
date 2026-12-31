@@ -8,12 +8,16 @@
  * minute after the open tabs change, every five minutes, and when another computer's changes
  * arrive (account-sync-changed). Never in an incognito window.
  */
+import { BrowserSyncMarks } from "./BrowserSyncMarks.js";
+
 const FIRST_SYNC_MS = 4000;
 const EVERY_MS = 5 * 60_000;
 const BOOKMARKS_DELAY_MS = 3000;
 const TABS_DELAY_MS = 30_000;
 const HISTORY_SYNCED = 1000;
 const TABS_SYNCED = 50;
+/** AccountSyncRpc.reconcile takes no more. */
+export const BOOKMARKS_SYNCED = 5000;
 
 // A stable record id for a history entry: two 32-bit FNV-1a hashes of the URL plus its length.
 export function historyIdOf(url) {
@@ -27,22 +31,29 @@ export function historyIdOf(url) {
   return `h${a.toString(36)}${b.toString(36)}${url.length.toString(36)}`;
 }
 
-/** Remote bookmarks merged into the local list: local order first, new ones after, one per URL. */
-export function mergeBookmarks(local, synced) {
+/**
+ * Remote bookmarks merged into the local list: local order first, new ones after, one per URL. Only those in
+ * `deleted` go; one the answer does not name was added meanwhile. `twins` learns which records hide behind the
+ * one that is shown (id -> ids): deleting it means them too.
+ */
+export function mergeBookmarks(local, synced, deleted = [], twins = new Map()) {
   const byId = new Map(synced.map((item) => [item.id, { id: item.id, title: item.data?.title || item.data?.url || "", url: item.data?.url || "", folder: item.data?.folder || "", ...(item.data?.icon ? { icon: item.data.icon } : {}) }]));
   const out = [];
-  const urls = new Set();
+  const urls = new Map(), gone = new Set(deleted);
+  const hide = (url, id) => { const shown = urls.get(url); twins.set(shown, [...(twins.get(shown) || []), id]); };
+  twins.clear();
   for (const bm of local) {
-    const next = byId.get(bm.id);
-    if (!next) continue; // deleted on another computer
+    if (gone.has(bm.id)) continue; // deleted on another computer
+    const next = byId.get(bm.id) || bm;
     byId.delete(bm.id);
-    if (urls.has(next.url)) continue;
-    urls.add(next.url);
+    if (urls.has(next.url)) { hide(next.url, bm.id); continue; }
+    urls.set(next.url, bm.id);
     out.push({ ...bm, ...next });
   }
   for (const bm of byId.values()) {
-    if (!bm.url || urls.has(bm.url)) continue;
-    urls.add(bm.url);
+    if (!bm.url) continue;
+    if (urls.has(bm.url)) { hide(bm.url, bm.id); continue; }
+    urls.set(bm.url, bm.id);
     out.push(bm);
   }
   return out;
@@ -72,6 +83,10 @@ export class OsBrowserSync {
     this.otherComputers = [];
     this.applying = false;
     this.stopped = false;
+    this.marks = new BrowserSyncMarks(app.profileStorage);
+    this.twins = new Map();
+    this.bookmarksProblem = null; // "TOO_MANY", "NO_ROOM": they do not sync, and the Bookmark Manager says so
+    this.historyGiven = 0; // when the history last went to the account
     this.quiet = false; // off / not signed in: stop asking until something changes
   }
 
@@ -113,6 +128,14 @@ export class OsBrowserSync {
   }
 
   bookmarksChanged() { if (!this.applying) this.later("bookmarks", BOOKMARKS_DELAY_MS); }
+  /** The person deleted these here; only this makes sync delete them. */
+  bookmarksDeleted(ids) { if (!this.localOnly) this.marks.deleted("bookmarks", ids.flatMap(id => [id, ...(this.twins.get(id) || [])])); }
+  /** Changed here: the same page's records that hide behind it go, or the old one would show up again. */
+  bookmarkEdited(id) { if (!this.localOnly) this.marks.deleted("bookmarks", this.twins.get(id) || []); }
+  historyDeleted(urls) { if (!this.localOnly) { this.marks.deleted("history", urls.map(historyIdOf)); this.historyChanged(); } }
+  /** A load that failed is no visit. Only one that may have reached the account is named: an older visit elsewhere stays. */
+  visitTakenBack(url, at) { if (at <= this.historyGiven) this.historyDeleted([url]); }
+  historyCleared(from = 0) { if (!this.localOnly) { this.marks.cleared(from); this.historyChanged(); } }
   tabsChanged() { this.later("tabs", TABS_DELAY_MS); }
   historyChanged() { this.later("history", TABS_DELAY_MS); }
 
@@ -133,8 +156,16 @@ export class OsBrowserSync {
   async syncKind(kind) {
     if (this.stopped || this.localOnly) return "stopped";
     let result;
+    if (kind === "bookmarks") this.app.refreshBookmarks?.();
+    if (kind === "history") this.historyGiven = Date.now();
+    const items = this.itemsFor(kind), named = kind === "tabs" ? {} : this.marks.of(kind);
+    if (kind === "bookmarks" && items.length > BOOKMARKS_SYNCED) {
+      const sync = await this.app.rpc("AccountSyncRpc.status").catch(() => null);
+      this.bookmarksProblem = sync?.on && sync.signedIn && sync.kinds?.bookmarks ? "TOO_MANY" : null;
+      return "failed";
+    }
     try {
-      result = await this.app.rpc("AccountSyncRpc.reconcile", { kind, items: this.itemsFor(kind) });
+      result = await this.app.rpc("AccountSyncRpc.reconcile", { kind, items, ...named });
     } catch (error) {
       this.log.debug("Browser sync call failed", { kind, message: error?.message });
       return "failed";
@@ -146,14 +177,25 @@ export class OsBrowserSync {
       this.log.debug("Browser sync refused", { kind, code: result?.code });
       return "failed";
     }
-    this.apply(kind, result);
+    if (kind !== "tabs") this.marks.settle(kind, named);
+    try { this.apply(kind, result); } catch (error) {
+      // Not kept here. The account keeps its own: what is missing here is not deleted there.
+      this.log.warn("What came from the account was not saved", { kind, code: error?.code });
+      if (kind === "bookmarks") this.bookmarksProblem = "NO_ROOM";
+      return "failed";
+    }
+    if (kind === "bookmarks") this.bookmarksProblem = null;
     return "ok";
   }
 
   apply(kind, result) {
-    const items = Array.isArray(result.items) ? result.items : [];
+    // Deleted here while the account was answering: the next hand-over says it.
+    const later = kind === "tabs" ? {} : this.marks.of(kind), named = new Set((later.deleted || []).map((mark) => mark.id));
+    const cleared = (entry) => (later.cleared || []).some(({ from, at }) => entry?.lastVisitTime >= from && entry.lastVisitTime <= at);
+    const items = (Array.isArray(result.items) ? result.items : []).filter((item) => !named.has(item.id) && !cleared(item.data));
     if (kind === "bookmarks") {
-      const merged = mergeBookmarks(this.app.bookmarks, items);
+      this.app.refreshBookmarks?.(); // another window can have stored newer ones meanwhile
+      const merged = mergeBookmarks(this.app.bookmarks, items, result.deleted, this.twins);
       if (JSON.stringify(merged) === JSON.stringify(this.app.bookmarks)) return;
       this.applying = true;
       try { this.app.bookmarks = merged; this.app._bookmarksChanged(); } finally { this.applying = false; }

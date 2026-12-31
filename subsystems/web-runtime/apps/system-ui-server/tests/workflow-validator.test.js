@@ -207,3 +207,26 @@ test("the small JSON-schema check used for app commands and settings", () => {
   assert.match(jsonCheck(schema, { filter: "all", extra: 1 })[0], /extra: not an input/u);
   assert.deepEqual(jsonCheck(schema, { filter: "{{steps.a.result}}" }, { dynamicKeys: new Set(["filter"]) }), []);
 });
+
+test("a step that may replace what is there is put before the person as destructive", async () => {
+  const risk = async (command, args) => (await check(wf([{ do: command, args }]))).approvals.map((a) => a.risk);
+  assert.deepEqual(await risk("rpc:FileManagerRpc.renameOrMove", { sourcePath: "/a", targetPath: "/b" }), ["local-write"]);
+  assert.deepEqual(await risk("rpc:FileManagerRpc.renameOrMove", { sourcePath: "/a", targetPath: "/b", onConflict: "replace" }), ["destructive"]);
+  assert.deepEqual(await risk("rpc:FileManagerRpc.renameOrMove", { sourcePath: "/a", targetPath: "/b", onConflict: "{{event.file.name}}" }), ["destructive"], "only known when it runs");
+  assert.deepEqual(await risk("rpc:CaptureRpc.trimRecording", { path: "/v.mp4", startSeconds: 0, endSeconds: 1, replace: true }), ["destructive"]);
+  assert.deepEqual(await risk("rpc:FileManagerRpc.writeFile", { filePath: "/a", content: "x" }), ["destructive"], "the file may be there by then");
+  // A pack command, by the call it builds from its inputs; also when that call can't be built yet.
+  const create = await commandInfoFrom({ commands })("workflow create");
+  const workflow = { name: "Other", steps: [{ notify: "hi" }] };
+  assert.equal(await create.riskFor({ workflow }), "local-write");
+  assert.equal(await create.riskFor({ workflow, replace: true }), "destructive");
+  const thrown = commandInfoFrom({ commands: { ...commands, catalogue, parse: (text) => ({ path: text, rest: [], flags: {} }), usage: () => "",
+    commands: new Map([["x move", { risk: "local-write", rpcs: ["FileManagerRpc.renameOrMove"], to() { throw new Error("not a boolean"); } }],
+      ["x moves", { risk: "local-write", to: () => ({ ops: [{ rpc: "FileManagerRpc.renameOrMove", params: { onConflict: "replace" } }] }) }]]) } });
+  const move = await thrown("x move");
+  assert.equal(await move.riskFor({ replace: "{{event.count}}" }), "destructive");
+  assert.equal(await move.riskFor({ replace: "yes" }), "local-write");
+  assert.equal(await (await thrown("x moves")).riskFor({}), "destructive", "one of several calls");
+  const both = await check(wf([{ do: "rpc:FileManagerRpc.renameOrMove", args: { sourcePath: "/a", targetPath: "/b" } }, { do: "rpc:FileManagerRpc.renameOrMove", args: { sourcePath: "/a", targetPath: "/b", onConflict: "replace" } }]));
+  assert.deepEqual(both.approvals.map((a) => [a.risk, a.steps.length]), [["destructive", 2]]);
+});

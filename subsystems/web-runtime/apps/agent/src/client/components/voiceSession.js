@@ -163,7 +163,10 @@ export class AssistantVoiceSession {
     this._client = client;
     this.enabled = false; // a call is on (connecting or live)
     this.status = "idle";
-    this.muted = false;
+    this.muted = false; // this conversation's own Mute, or typing in the pill
+    this.typing = false;
+    this.microphoneOff = false; // the computer's switches, as the server tells them
+    this.soundOff = false;
     this.modelStatus = null;
     this.step = null;
     this.spoken = null;
@@ -193,6 +196,14 @@ export class AssistantVoiceSession {
       this.rms = 0;
       this.muted = false;
       this._ensureRow();
+      this.onChange();
+    });
+    client.on("switches", ({ microphoneOff, soundOff }) => {
+      const back = this.microphoneOff && !microphoneOff;
+      this.microphoneOff = Boolean(microphoneOff);
+      this.soundOff = Boolean(soundOff);
+      // The computer's microphone switched on again brings the voice back; typing still pauses it.
+      if (back && this.muted && !this.typing) void this._mute(false);
       this.onChange();
     });
     client.on("volume", (rms) => { this.rms = rms; this.onLevel(rms); });
@@ -225,9 +236,9 @@ export class AssistantVoiceSession {
       this.onError(msg || "Voice session error");
       this.onChange();
     });
-    client.on("stop", () => {
+    client.on("stop", (reason) => {
       this._reset({ dropEmpty: false });
-      this.onEnded();
+      this.onEnded(reason);
       this.onChange();
     });
   }
@@ -242,6 +253,7 @@ export class AssistantVoiceSession {
   _reset({ dropEmpty }) {
     const wasOn = this.enabled;
     this.enabled = false;
+    this.typing = this.microphoneOff = this.soundOff = false;
     this.status = "idle";
     this.modelStatus = null;
     this.spoken = null;
@@ -280,14 +292,43 @@ export class AssistantVoiceSession {
     try { await this._client?.stop(); } catch (error) { this.log?.warn?.("Stopping voice failed", { error: error?.message }); }
   }
 
+  /** Nothing said now is heard: muted here, or the computer's microphone is off. */
+  get microphoneSilent() { return this.muted || this.microphoneOff; }
+
+  /** The person's own button. On also switches on the computer's microphone, else the button would do nothing. */
   async setMuted(muted) {
+    if (!muted && this.microphoneOff) {
+      try { await this.rpc("SystemRpc.setSystemControl", { type: "micMute", value: false }); } catch (error) { this.log?.warn?.("Switching the microphone on failed", { error: error?.message }); }
+    }
+    await this._mute(muted);
+  }
+
+  /** Typing pauses this conversation's microphone; the computer's switch stays as the person set it. */
+  async pauseForTyping(on) {
+    this.typing = Boolean(on);
+    if (this.muted !== this.typing) await this._mute(this.typing);
+  }
+
+  async _mute(muted) {
+    const before = this.muted;
     this.muted = Boolean(muted);
     this.onChange();
-    try { await this._client?.setMuted(this.muted); } catch (error) { this.log?.warn?.("Muting voice failed", { error: error?.message }); }
+    try { await this._client?.setMuted(this.muted); } catch (error) {
+      // Never "muted" on screen while the microphone still listens.
+      this.log?.warn?.("Muting voice failed", { error: error?.message });
+      this.muted = before;
+      this.onError(muted ? "The microphone couldn't be muted. It is still on." : "The microphone couldn't be turned on. Try again.");
+      this.onChange();
+    }
   }
 
   async interrupt() {
-    try { await this._client?.interrupt(); } catch (error) { this.log?.warn?.("Interrupting voice failed", { error: error?.message }); }
+    try { await this._client?.interrupt(); } catch (error) {
+      this.log?.warn?.("Interrupting voice failed", { error: error?.message });
+      this.onError("That didn't work.");
+      this.onChange();
+      return;
+    }
     this.status = "listening";
     this.onChange();
   }

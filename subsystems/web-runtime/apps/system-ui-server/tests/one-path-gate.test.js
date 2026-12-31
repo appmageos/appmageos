@@ -196,3 +196,16 @@ test("every file or address input of the Assistant's own tools is in the gate's 
   }
   assert.deepEqual(missing, []);
 });
+
+test("editing an open document that is a link: the person's own file is fine, a link to anything stricter never runs by itself", async (t) => {
+  const { dir, ok, places } = home(t);
+  const near = path.join(dir, "Documents/near.md");
+  fs.symlinkSync(ok, near);
+  const loop = newLoop();
+  const edit = (file) => ["os_semantic_ui", { kind: "command", id: "text-editor.append-plain-text", target: { appId: "org.appmage.TextEditor" }, value: { text: "x", path: file } }];
+  for (const mode of ["assisted", "auto"]) {
+    assert.equal((await decide(loop, ...edit(near), { dir, mode })).decision, (await decide(loop, ...edit(ok), { dir, mode })).decision, `${mode}: like the file itself`);
+    for (const place of ["a link to a protected file", "a folder link that leaves the home"]) assert.notEqual((await decide(loop, ...edit(places[place]), { dir, mode })).decision, "allow", `${mode}: ${place}`);
+  }
+  assert.notEqual((await decide(loop, ...edit(near), { dir, mode: "auto" })).decision, "deny");
+});

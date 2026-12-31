@@ -11,6 +11,7 @@ test("VM launcher detaches its session/stdin and preserves the standard SPICE ar
     for (const directory of ["scripts/just", "scripts/lib", ".runtime", "bin"]) await mkdir(`${root}/${directory}`, { recursive: true });
     await copyFile("scripts/just/instance.sh", `${root}/scripts/just/instance.sh`);
     await copyFile("scripts/lib/vm-tpm.sh", `${root}/scripts/lib/vm-tpm.sh`);
+    await copyFile("scripts/lib/vm-disks.sh", `${root}/scripts/lib/vm-disks.sh`);
     await writeFile(`${root}/scripts/lib/instance-store.sh`, '#!/bin/bash\nif [[ "$1" == show ]]; then printf "%s\\n" \'{"type":"vm","imageKind":"dev","headless":false}\'; fi\n', { mode: 0o755 });
     await writeFile(`${root}/scripts/run-vm.sh`, '#!/bin/bash\nprintf "%s\\n" "$@" > "$FIXTURE_STARTED"\nps -o sid= -p $$ > "$FIXTURE_SESSION"\nreadlink /proc/$$/fd/0 > "$FIXTURE_INPUT"\nprintf "Control endpoints: SSH 127.0.0.1:2222, QGA fixture\\n"\n', { mode: 0o755 });
     await writeFile(`${root}/bin/pgrep`, '#!/bin/bash\n[[ ! -f "$FIXTURE_INPUT" ]] || echo 4242\n', { mode: 0o755 });

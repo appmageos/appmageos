@@ -22,6 +22,7 @@ import { BlueprintManager } from "../src/server/services/machines/managers/Bluep
 import { ImageManager } from "../src/server/services/machines/managers/ImageManager.js";
 import { OperationManager } from "../src/server/services/machines/managers/OperationManager.js";
 import { ComponentSchema, parseSizeString } from "../src/server/services/machines/types/MachinesTypes.js";
+import { NO_ENGINE } from "./helpers/no-engine.js";
 
 const UID = 1000;
 
@@ -53,7 +54,7 @@ function build() {
   };
   const environmentManager = new EnvironmentManager({ metadataStore, stateStore, eventBus });
   const resourceManager = new ResourceManager({ metadataStore, stateStore, eventBus });
-  const componentManager = new ComponentManager({ metadataStore, stateStore, eventBus, incusProvider: provider, podmanProvider: provider });
+  const componentManager = new ComponentManager({ availability: NO_ENGINE, metadataStore, stateStore, eventBus, incusProvider: provider, podmanProvider: provider });
   const workloadManager = new WorkloadManager({ metadataStore, stateStore, eventBus, componentManager });
   const blueprintManager = new BlueprintManager({ metadataStore, workloadManager, componentManager, resourceManager, eventBus });
   return { baseDir, metadataStore, eventBus, stateStore, provider, calls, instances, failures, environmentManager, resourceManager, componentManager, workloadManager, blueprintManager };
@@ -506,6 +507,24 @@ describe("Machines backend fixes", () => {
     expect(ctx.calls.some(([name]) => name === "createInstance")).toBe(false);
   });
 
+  test("what a blueprint is judged by is what applying it asks the engine side for", async () => {
+    const { wl } = await seed(ctx);
+    const saved = await ctx.workloadManager.saveAsBlueprint(wl.id, { name: "bp" }, "user", UID);
+    await ctx.metadataStore.saveBlueprint({ ...saved, parameters: { iso: { defaultValue: "/home/u/a.iso" } },
+      components: [{ name: "vm", runtimeType: "incus-vm", source: { type: "iso", isoPath: "{{iso}}" } }] }, "user", UID);
+    const asked = [], real = ctx.componentManager.createComponent.bind(ctx.componentManager);
+    ctx.componentManager.createComponent = (data, ...rest) => { asked.push(data); return real(data, ...rest); };
+    const target = await ctx.environmentManager.createEnvironment({ name: "Dst" }, "user", UID);
+    for (const params of [{}, { iso: "/home/u/b.iso" }]) {
+      const judged = await ctx.blueprintManager.machinesOf(saved.id, params, "user", UID);
+      expect(judged[0].source.isoPath).toBe(params.iso || "/home/u/a.iso");
+      await ctx.blueprintManager.applyBlueprint(saved.id, target.id, params, "user", UID);
+      const { id, environmentId, workloadId, dependencies, ...given } = asked.pop();   // where it is put, not what it may use
+      expect(given).toEqual(judged[0]);
+    }
+    await expect(ctx.blueprintManager.machinesOf("gone", {}, "user", UID)).rejects.toThrow("not found");
+  });
+
   test("M-107: declared parameters are validated and substituted into component fields", async () => {
     const target = await ctx.environmentManager.createEnvironment({ name: "Dst" }, "user", UID);
     await ctx.metadataStore.saveBlueprint({
@@ -527,7 +546,7 @@ describe("M-019: console sessions derive the VM from an owned component only", (
     const baseDir = path.join(os.tmpdir(), `machines-console-${crypto.randomUUID()}`);
     let service;
     const appServer = { getService: async name => (name === "MachinesService" ? service : null) };
-    service = new MachinesService(appServer, { baseDir, processUid: UID });
+    service = new MachinesService(appServer, { availability: NO_ENGINE, baseDir, processUid: UID });
     const effects = [];
     service.consoleManager.startNativeSession = async args => { effects.push(["native", args]); return { mode: "native", sessionId: "s" }; };
     service.consoleManager.requestConsoleSession = async (vm, socket) => { effects.push(["webrtc", vm, socket]); return { sessionId: "w" }; };
@@ -806,7 +825,7 @@ describe("M-022: in-flight creation is preserved through listing and reconciliat
     const failing = await held();
     const comp = await failing.ctx.componentManager.createComponent(failing.spec, "user", UID);
     failing.fail(new Error("no space left"));
-    await new Promise(resolve => setTimeout(resolve, 30));
+    for (let i = 0; i < 200 && failing.ctx.componentManager.isLeased(comp.id); i += 1) await new Promise(resolve => setTimeout(resolve, 10));
     expect(failing.ctx.componentManager.isLeased(comp.id)).toBe(false);
     expect(failing.ctx.stateStore.getComponent(comp.id).live).toMatchObject({ health: "error" });
     await rm(failing.ctx.baseDir, { recursive: true, force: true }).catch(() => {});
@@ -846,7 +865,7 @@ describe("M-007: the broadcast event carries its own identity", () => {
     const baseDir = path.join(os.tmpdir(), `machines-evt-${crypto.randomUUID()}`);
     const emitted = [];
     const appServer = { io: { emit: (name, body) => emitted.push([name, body]) }, getService: async () => null };
-    const service = new MachinesService(appServer, { baseDir, processUid: UID });
+    const service = new MachinesService(appServer, { availability: NO_ENGINE, baseDir, processUid: UID });
     try {
       await service.start();
       const env = await service.environmentManager.ensureDefaultEnvironment("user", UID);

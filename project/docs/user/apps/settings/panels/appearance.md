@@ -3,8 +3,8 @@ title: Appearance Settings
 description: Customizing desktop themes, color modes, accent colors, and typography scaling.
 guide: user
 category: settings
-version: 0.1.0
-last_updated: 2026-08-12
+version: 0.4.0
+last_updated: 2026-12-25
 maturity: preview
 ---
 
@@ -23,8 +23,9 @@ The Appearance panel allows you to personalize the visual style of your AppMageO
 
 ## Customization Options
 
-- **Visual Theme**: Switch between built-in themes (e.g. *Yaru Ubuntu*, *Orion Material*).
-- **Color Mode**: Toggle between **Light Mode** and **Dark Mode**.
-- **Accent Color**: Select system highlight accent colors.
+- **Theme Selector**: Switch between the installed themes. If a theme can't be opened, the one you had stays. A theme you installed can be deleted here; **Get More Themes in App Center** opens App Center.
+- **Color Mode**: Choose **Light Mode** or **Dark Mode**. An accent colour you chose stays the same in both; the theme's own colour changes with the mode.
+- **Accent Color** and **Icon Accent Color**: Pick one of the colours or your own.
+- **Contrast** and **Reduce Motion**: Stronger borders and text, and fewer animations.
 - **Surface Solidness**: Adjust panel and window opacity.
 - **Typography & Sizing**: Scale interface fonts and editor text.

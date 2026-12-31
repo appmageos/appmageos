@@ -1,4 +1,3 @@
-use std::os::unix::io::RawFd;
 use async_trait::async_trait;
 use gstreamer::prelude::*;
 use tracing::{info, warn};
@@ -8,21 +7,19 @@ use crate::input::protocol::InputMessage;
 use crate::runtime::GlibBridge;
 use crate::session::capabilities::SourceCapabilities;
 use crate::source::monitors;
-use crate::source::portal::{self, PortalScreenCast};
+use crate::source::captures::Captures;
 use crate::source::input_socket::InputSocket;
 use crate::source::traits::{SourceError, StreamSource};
 
 pub struct ShadowSessionSource {
     id: String,
     wayland_display: String,
-    pipewire_node: Option<u32>,
-    pipewire_fd: Option<RawFd>,
-    portal_session: Option<String>,
-    dbus_conn: Option<gio::DBusConnection>,
     input: InputSocket,
-    /// The monitor being captured. The pointer is bound to it.
-    monitor: Option<monitors::Monitor>,
+    /// What is captured. The pointer is bound to it.
+    captures: Captures,
     monitor_watch: Option<tokio::sync::mpsc::Receiver<monitors::Change>>,
+    /// Not on a private desktop: it has one virtual screen, which this session resizes itself.
+    watching: bool,
     audio_sink: Option<String>,
     pulse_server: Option<String>,
     capabilities: SourceCapabilities,
@@ -54,7 +51,7 @@ fn pactl(server: Option<&str>) -> tokio::process::Command {
 }
 
 impl ShadowSessionSource {
-    pub fn new(id: String, wayland_display: String, pipewire_node: Option<u32>) -> Self {
+    pub fn new(id: String, wayland_display: String) -> Self {
         let pulse_server = Self::resolve_desktop_pulse_server();
         let audio_sink = Self::resolve_desktop_audio_source(pulse_server.as_deref());
 
@@ -62,12 +59,9 @@ impl ShadowSessionSource {
             input: InputSocket::new(&id),
             id,
             wayland_display,
-            pipewire_node,
-            pipewire_fd: None,
-            portal_session: None,
-            dbus_conn: None,
-            monitor: None,
+            captures: Captures::default(),
             monitor_watch: None,
+            watching: false,
             audio_sink,
             pulse_server,
             capabilities: SourceCapabilities::shadow_default(),
@@ -78,6 +72,14 @@ impl ShadowSessionSource {
             microphone_source: None,
             microphone_selection: Default::default(),
         }
+    }
+
+    /// Tells the broker which monitor the pointer belongs to, so no position of the picture lands on another one.
+    /// No name: all of them.
+    fn bind_pointer(&mut self) {
+        let name = self.monitor().unwrap_or_default();
+        let first = self.monitor_choice().then(|| serde_json::json!({ "type": "pointer-output", "name": name }).to_string());
+        self.input.begin_with(first);
     }
 
     /// A private desktop, signed in: this source captures it too.
@@ -253,41 +255,12 @@ impl StreamSource for ShadowSessionSource {
             monitors::wake(&display).await;
         }
 
-        // Acquire ScreenCast portal stream on a dedicated blocking task
-        let (monitor, stream) = tokio::task::spawn_blocking(move || {
-            let (types, cursor) = shadow_capture_request();
-            let monitor = monitors::main_monitor(&monitors::connected(), monitors::chosen_main().as_deref()).cloned();
-            if let Some(monitor) = &monitor {
-                if let Err(error) = portal::queue_capture_target(&serde_json::json!({ "type": "output", "name": monitor.name })) {
-                    warn!(monitor = %monitor.name, error = %error, "Could not ask for the main monitor by name");
-                }
-            }
-            (monitor, PortalScreenCast::create_stream_with(types, cursor))
-        })
-            .await
-            .map_err(|e| SourceError::InitFailed(format!("ScreenCast task join error: {}", e)))?;
-        let stream = stream.map_err(|e| SourceError::InitFailed(format!("ScreenCast portal acquisition failed: {}", e)))?;
-
-        info!(
-            sessionId = %self.id,
-            monitor = ?monitor.as_ref().map(|m| m.name.as_str()),
-            portalSession = %stream.session_handle,
-            pipewireFd = stream.pipewire_fd,
-            pipewireNode = stream.pipewire_node,
-            "ScreenCast portal acquired successfully"
-        );
-
-        // A private desktop has one virtual screen, which this session resizes itself.
-        if !self.is_private_desktop().await {
-            self.monitor_watch = monitor.as_ref().map(|monitor| monitors::watch(monitor.name.clone()));
-        }
-        // The broker reads this first, so no position of the picture lands on another monitor.
-        self.input.first = monitor.as_ref().map(|monitor| serde_json::json!({ "type": "pointer-output", "name": monitor.name }).to_string());
-        self.monitor = monitor;
-        self.portal_session = Some(stream.session_handle);
-        self.pipewire_fd = Some(stream.pipewire_fd);
-        self.pipewire_node = Some(stream.pipewire_node);
-        self.dbus_conn = Some(stream.dbus_conn);
+        self.captures = Captures::open(monitors::View::Main).await
+            .map_err(|e| SourceError::InitFailed(format!("ScreenCast portal acquisition failed: {}", e)))?;
+        info!(sessionId = %self.id, monitor = ?self.monitor(), "ScreenCast portal acquired successfully");
+        self.watching = self.monitor().is_some() && !self.is_private_desktop().await;
+        self.monitor_watch = self.watching.then(|| monitors::watch(self.monitor()));
+        self.bind_pointer();
         self.audio_sink = Self::resolve_desktop_audio_source(self.pulse_server.as_deref());
         self.create_remote_microphone().await;
 
@@ -297,17 +270,10 @@ impl StreamSource for ShadowSessionSource {
     async fn stop(&mut self) -> Result<(), SourceError> {
         info!(sessionId = %self.id, "Stopping ShadowSessionSource");
 
-        if let Some(session_handle) = self.portal_session.take() {
-            let _ = PortalScreenCast::close_session(&session_handle);
-        }
-
-        if let Some(fd) = self.pipewire_fd.take() {
-            let _ = nix::unistd::close(fd);
-        }
+        self.captures = Captures::default();
 
         if let Some(task) = self.volume_task.take() { task.abort(); }
         self.remove_remote_microphone().await;
-        self.dbus_conn = None;
         self.input.close();
         Ok(())
     }
@@ -350,15 +316,36 @@ impl StreamSource for ShadowSessionSource {
     }
 
     fn picture_size(&self) -> Option<(i32, i32)> {
-        crate::source::geometry::picture_size(self.monitor.as_ref().map(|monitor| monitor.name.as_str()))
+        match self.captures.view() {
+            monitors::View::All => self.captures.picture_size(),
+            _ => crate::source::geometry::picture_size(self.monitor().as_deref()),
+        }
     }
 
     fn monitor(&self) -> Option<String> {
-        self.monitor.as_ref().map(|monitor| monitor.name.clone())
+        self.captures.monitor().map(|monitor| monitor.name.clone())
     }
 
     fn captured_display(&self) -> Option<String> {
         crate::clipboard::resolve_display(&self.wayland_display)
+    }
+
+    fn monitor_choice(&self) -> bool {
+        self.captures.monitor().is_some() || *self.captures.view() == monitors::View::All
+    }
+
+    fn view(&self) -> monitors::View {
+        self.captures.view().clone()
+    }
+
+    fn show(&mut self, next: Captures) -> Result<(gstreamer::Element, Captures), SourceError> {
+        let element = next.element().map_err(SourceError::Gstreamer)?;
+        let last = std::mem::replace(&mut self.captures, next);
+        self.bind_pointer();
+        if self.watching {
+            self.monitor_watch = Some(monitors::watch(self.monitor()));
+        }
+        Ok((element, last))
     }
 
     fn take_monitor_watch(&mut self) -> Option<tokio::sync::mpsc::Receiver<monitors::Change>> {
@@ -378,6 +365,12 @@ impl StreamSource for ShadowSessionSource {
     }
 
     fn on_pipeline_created(&mut self, pipeline: &gstreamer::Pipeline) -> Result<(), SourceError> {
+        let capture = self.captures.element().map_err(SourceError::Gstreamer)?;
+        let queue = pipeline.by_name("videoqueue").ok_or_else(|| SourceError::Gstreamer("Missing video queue".into()))?;
+        pipeline.add(&capture).map_err(|e| SourceError::Gstreamer(e.to_string()))?;
+        capture.link(&queue).map_err(|e| SourceError::Gstreamer(e.to_string()))?;
+        capture.sync_state_with_parent().map_err(|e| SourceError::Gstreamer(e.to_string()))?;
+
         if let Some(task) = self.volume_task.take() { task.abort(); }
         let volume = pipeline.by_name("remotevolume")
             .ok_or_else(|| SourceError::Gstreamer("Missing remote audio volume element".into()))?;
@@ -420,15 +413,10 @@ impl StreamSource for ShadowSessionSource {
     }
 
     fn build_pipeline_desc(&mut self, _session_id: &str, target: &DisplayTarget) -> Result<String, SourceError> {
-        let fd = self.pipewire_fd.ok_or_else(|| {
-            SourceError::InitFailed("Cannot build pipeline without acquired portal pipewire_fd".to_string())
-        })?;
-        let node = self.pipewire_node.ok_or_else(|| {
-            SourceError::InitFailed("Cannot build pipeline without acquired portal pipewire_node".to_string())
-        })?;
-
+        if self.captures.is_empty() {
+            return Err(SourceError::InitFailed("Cannot build pipeline without an acquired portal capture".to_string()));
+        }
         let source_size = self.picture_size();
-        let upright = monitors::upright_filter(self.monitor.as_ref().map(|monitor| monitor.transform.as_str()).unwrap_or("normal"));
         let (width, height) = crate::source::geometry::fit_display_target(target, source_size);
         let fps = 30u32;
         let bitrate = ((width as f64) * (height as f64) * (fps as f64) * 0.085) as i32;
@@ -472,11 +460,9 @@ impl StreamSource for ShadowSessionSource {
         let pipeline_desc = format!(
             r#"
             webrtcbin name=webrtc bundle-policy=max-bundle
-            appmagepipewiresrc name=videosrc fd={fd} node-id={node} do-timestamp=true
-              ! queue name=videoqueue max-size-buffers=2 leaky=downstream
+            queue name=videoqueue max-size-buffers=2 leaky=downstream
               ! videorate name=videorate0 drop-only=true
               ! video/x-raw,framerate={fps}/1
-              {upright}
               {preprocessing}
               ! queue max-size-buffers=2 leaky=downstream
               {enc_pipeline}
@@ -485,9 +471,6 @@ impl StreamSource for ShadowSessionSource {
               ! webrtc.
             {audio_part}
             "#,
-            fd = fd,
-            upright = upright,
-            node = node,
             fps = fps,
             enc_pipeline = enc_pipeline,
             encoding_name = encoding_name,
@@ -537,28 +520,6 @@ fn stale_module_ids(listing: &str, name: &str) -> Vec<u64> {
     }).collect()
 }
 
-/// What a desktop (shadow) capture asks the ScreenCast portal for: the whole monitor and
-/// the cursor painted into the frames. Hidden mode relied on software cursors drawing the
-/// pointer anyway; on physical GPUs the compositor uses a hardware cursor plane
-/// (`appmage-compositor-prepare`, capture-backend.md "Cursor"), so a hidden-mode remote
-/// desktop had no cursor at all (seen on a test laptop, 2026-12-15). Embedded mode makes wlroots lock
-/// software cursors for the capture (`ext_image_capture_source_v1/output.c`
-/// `wlr_output_lock_software_cursors`), so the remote viewer sees the real pointer and its
-/// shape (resize, text, busy) whatever cursor mode the machine runs.
-fn shadow_capture_request() -> (u32, u32) {
-    (portal::SOURCE_MONITOR, portal::CURSOR_EMBEDDED)
-}
-
-#[cfg(test)]
-mod capture_request_tests {
-    use super::{portal, shadow_capture_request};
-
-    #[test]
-    fn a_remote_desktop_paints_the_cursor_into_its_frames() {
-        assert_eq!(shadow_capture_request(), (portal::SOURCE_MONITOR, portal::CURSOR_EMBEDDED));
-    }
-}
-
 #[cfg(test)]
 mod stale_module_tests {
     use super::{previous_default_source, stale_module_ids};
@@ -605,7 +566,7 @@ mod default_microphone_tests {
         std::env::set_var("PULSE_SERVER", "unix:/nonexistent");
         let calls = || std::fs::read_to_string(&log).unwrap_or_default();
 
-        let mut source = ShadowSessionSource::new("s1".into(), "wayland-1".into(), None);
+        let mut source = ShadowSessionSource::new("s1".into(), "wayland-1".into());
         source.create_remote_microphone().await;
         assert!(source.microphone_sink.is_some(), "the relay exists for the browser's microphone");
         assert!(!calls().contains("set-default-source"), "starting a session leaves the default microphone alone: {}", calls());

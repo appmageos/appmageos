@@ -5,23 +5,27 @@ import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runti
  */
 export default class OmniSearchRpc extends BaseRpc {
   @rpcMethod({ risk: "read", permission: "system-only",
-    description: "Execute a unified search query across all active search providers.",
+    description: "Execute a unified search query across all active search providers. For the Assistant, what the person copied is searched only when they ask for it (leftOut).",
     schema: z.object({
       query: z.string(),
       category: z.string().optional().nullable(),
       limit: z.number().optional().nullable(),
-      clientId: z.string().optional().nullable()
+      searchId: z.string().max(64).optional().nullable().describe("The caller's own name for this search; results that come after the answer carry it")
     })
   })
-  async query({ query, category = "All", limit = 20, clientId = null } = {}, context = {}) {
+  async query({ query, category = "All", limit = null, searchId = null } = {}, context = {}) {
     const service = await this.appServer.getService("OmniSearchService");
     if (!service) throw new Error("OmniSearchService not available");
 
     return service.query({
       query,
       category: category || "All",
-      limit: limit || 20,
-      clientId: clientId || context.socketId
+      searchId,
+      limit: limit || undefined, // none asked for: the number chosen in Settings
+      page: this.socket?.id,
+      // To the page that asked, and to no other.
+      onLate: (late) => this.socket?.emit("omnisearch:stream", late),
+      context
     });
   }
 
@@ -48,7 +52,7 @@ export default class OmniSearchRpc extends BaseRpc {
     });
   }
 
-  @rpcMethod({ risk: "read", permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], risk: "read", permission: "system-only",
     description: "List all registered search providers and their statuses.",
     schema: z.object({}).optional()
   })

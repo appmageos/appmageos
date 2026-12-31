@@ -41,13 +41,50 @@ as `os studio …` in the Assistant and `os-cfg studio …` in a terminal;
   to its tab. + or Ctrl+T opens a Home tab, Ctrl+W closes a tab, and you can
   drag tabs to reorder them or pin them from their menu. Studio remembers
   your tabs and their modes for next time.
-- **Modes**, on the row under the tabs: **Story**, **Edit** (the live
-  preview and timeline), **Media**, **Review** and **Export** (the check with
-  the format, length and last render, the render queue, and each finished
-  render with Play, Show in Files and Share, which copies the video to paste
-  into a chat, an email or Files). Alt+1 to Alt+5 switch between them. Story,
-  Media and Review are coming next; until then agents reach them through
-  `os-cfg studio`.
+- **Modes**, on the row under the tabs: **Edit** (the live preview and
+  timeline), **Media** and **Export** (the check with the format, length and
+  last render, the render queue with Cancel, and each finished render with Play, Show in
+  Files and Share, which copies the video to paste into a chat, an email or
+  Files). Alt+1 to Alt+3 switch between them.
+- **Managing videos:** the menu on a video in Home (or a right-click)
+  renames it, duplicates it, shows it in Files or moves it to the Trash. A
+  duplicate has the same media and timeline, without the finished renders. A
+  finished render has its own **Move to Trash…** in Export. Files can put
+  both back. A video that is being rendered or added to can't be deleted, and
+  neither can one that changed while the question was open: you are told, and nothing happens.
+- **Choices in Export:** the **Shape**, when the video has more than one, and
+  the **Quality**: best, standard or a smaller file. **Save a copy…** on a
+  finished render puts a copy, named after the video, in a folder you pick,
+  such as a USB drive; it never replaces a file.
+- **Rendering from Edit:** a render you start there shows its progress and
+  Cancel under the buttons, and **Show in Files** when it is done. While Render
+  is dimmed, the line under it says why.
+- **Media** holds your own videos, pictures and sounds for this video. **Add
+  files** opens the file picker, and you can drop files from Files or the
+  desktop anywhere on the window. Each file is copied into the video, with its
+  progress and a Cancel button on top; the original stays where it is. **Add to
+  timeline** puts a video or a picture at the end of the timeline, **Add as
+  music** puts a sound under the whole video (levelled, quieter under speech,
+  faded in and out) and **Add as voice** puts it on the voice track. Files
+  added from **Edit** go on the timeline at once. They are marked as your own,
+  so add only what you may use.
+- **Titles:** **Add title** in Edit puts words at the playhead: over the
+  picture, on their own background, as a name or label in the corner, as a
+  caption at the bottom, or as a closing title. Select a title on the timeline
+  to change its words under it; drag its edge to change its length. Captions
+  typed this way are also in the `.srt` and `.vtt` files beside the video.
+- **Sound and fades:** select a clip to set its **Volume**, **Mute** it, or
+  fade it in and out. A video's own sound fades with its picture.
+- **Checks before a render:** only a broken video is stopped: a file that is
+  gone or damaged, text outside the picture, or badly distorted sound. The
+  render's row says which. Change that, or press **Render anyway** to make the
+  video as it is (not for a lost file: there is nothing to show); the choice
+  and what was found are kept in the video's log. What may be a mistake, such as
+  music that stops part-way, is a line under the render, and the video is made.
+  A video without music is a normal video.
+- **Several windows:** a video renamed, copied or deleted in one Studio
+  window, or by the Assistant, changes in the others at once. The tab of a
+  deleted video closes and says so.
 - **For agents:** each of Studio's app commands (`caps studio`) acts on the
   tab in front, or on the one named with `tab` (a tab id or the video's id).
   `studio.state` lists the open tabs. With Home in front and videos open, a

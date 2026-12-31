@@ -1,14 +1,30 @@
 import { loginSignLine } from "../applets/remoteSignLine.js";
-import { DesktopComponentBase, fieldOwnsKey, joinWifi } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, KeyboardLayoutButton, controlOwnsKey, fieldOwnsKey, joinWifi, readWifi, WIFI_UNREAD_WORDS } from "@appmage/app-sdk/component";
 import { installUiController, savePageCopy } from "@appmage/app-sdk/hosting";
 import { openRecoveryKeyEntry, looksLikeRecoveryKey } from "@appmage/app-sdk/recovery-key";
 import { loadLoginUsers } from "./login-users.js";
+import { HIDE_WEBKIT_CAPS_LOCK_SIGN } from "../../OneCapsLockSign.js";
+import { showPhoto } from "../../PersonPhoto.js";
 import { wallpaperBackground } from "../../DesktopWallpaperBackground.js";
 import { OutputBackdrops } from "../../OutputBackdrops.js";
 import { focusIsAbove, keepTabInside } from "../../TabRing.js";
-import { LoginAttempt, loginFailureText, signingInText, slowSignInText, firstBootFailure, firstBootFailureText } from "../../LoginOutcome.js";
+import { LoginAttempt, loginFailureText, passwordResetFailureText, PASSWORD_RESET_WAIT_MS, signingInText, slowSignInText, firstBootFailure, firstBootFailureText } from "../../LoginOutcome.js";
 
 export class OsLoginShell extends DesktopComponentBase {
+  /** The Wi-Fi switch of the network list: one press at a time, and a press that fails says so. */
+  async switchWifi(toggle, list, refresh) {
+    toggle.disabled = true;
+    try {
+      await this.rpc("SystemRpc.setWifiPower", { enabled: !toggle.classList.contains("active") });
+      await refresh();
+    } catch (error) {
+      this.log.warn("Wi-Fi not switched", { error: error?.message });
+      list.textContent = this.t("That didn't work. Try again.");
+    } finally {
+      toggle.disabled = false;
+    }
+  }
+
   async render() {
     installUiController(this.appClient);
     this.applyStyles();
@@ -221,6 +237,8 @@ export class OsLoginShell extends DesktopComponentBase {
       pendingAction = action;
       modalTitle.textContent = title;
       modalBody.textContent = message;
+      modalConfirmBtn.disabled = false;
+      modalConfirmBtn.textContent = this.t("Confirm");
       modalBackdrop.classList.remove("hidden");
       modalCancelBtn.focus();
     };
@@ -246,11 +264,19 @@ export class OsLoginShell extends DesktopComponentBase {
         await this.rpc("DesktopSessionRpc.requestAction", { action });
       } catch (err) {
         this.log.warn(`Action ${action} failed:`, err);
-        hideModalDialog();
+        // The question stays, says what happened, and can be answered again.
+        if (pendingAction !== action) return;
+        modalBody.textContent = this.t("That didn't work. Try again.");
+        modalConfirmBtn.disabled = false;
+        modalConfirmBtn.textContent = this.t("Try again");
+        modalConfirmBtn.focus();
       }
     });
 
     // Caps Lock indicator logic
+    this._keyboardButton = new KeyboardLayoutButton({ appClient: this.appClient, inField: true, addsLayouts: true, tabIndex: 6, returnFocus: () => passwordInput.focus() });
+    passwordInput.before(this._keyboardButton.render());
+
     const checkCapsLock = (e) => {
       if (capsLockIndicator) {
         if (e.getModifierState && e.getModifierState("CapsLock")) {
@@ -338,11 +364,12 @@ export class OsLoginShell extends DesktopComponentBase {
       localStorage.setItem("appmage.lastLoggedInUser", user.username);
       this.rpc("OSConfigurationRpc.recordLastLoginUser", { username: user.username }).catch(() => {});
 
-      avatarInitial.textContent = (user.displayName || user.username).charAt(0).toUpperCase();
-      usernameDisplay.textContent = user.displayName || user.username;
+      avatarInitial.textContent = (user.displayName || user.username).charAt(0).toUpperCase(); avatarInitial.dataset.i18nSkip = "";
+      showPhoto(avatarInitial.parentElement, user.photo);
+      usernameDisplay.textContent = user.displayName || user.username; usernameDisplay.dataset.i18nSkip = "";
       selectedUserName.textContent = user.displayName && user.displayName !== user.username
         ? `${user.displayName} (${user.username})`
-        : user.username;
+        : user.username; selectedUserName.dataset.i18nSkip = "";
 
       userItemsList.querySelectorAll(".os-user-item").forEach(item => {
         const isMatch = item.dataset.username === user.username;
@@ -402,15 +429,16 @@ export class OsLoginShell extends DesktopComponentBase {
         const isActive = user.username === usernameInput.value;
         return `
           <div class="os-user-item ${isActive ? "active highlighted" : ""}" data-username="${this.escapeHtml(user.username)}" role="option" aria-selected="${isActive}" tabindex="0">
-            <div class="user-item-avatar">${this.escapeHtml(initial)}</div>
+            <div class="user-item-avatar" data-i18n-skip>${this.escapeHtml(initial)}</div>
             <div class="user-item-info">
-              <span class="user-item-name">${this.escapeHtml(user.displayName || user.username)}</span>
-              <span class="user-item-uname">${this.escapeHtml(user.username)}</span>
+              <span class="user-item-name" data-i18n-skip>${this.escapeHtml(user.displayName || user.username)}</span>
+              <span class="user-item-uname" data-i18n-skip>${this.escapeHtml(user.username)}</span>
             </div>
             <svg class="user-item-check" viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
           </div>
         `;
       }).join("");
+      [...userItemsList.querySelectorAll(".user-item-avatar")].forEach((avatar, index) => showPhoto(avatar, list[index].photo));
 
       const activeIdx = list.findIndex(u => u.username === usernameInput.value);
       highlightedIndex = activeIdx >= 0 ? activeIdx : 0;
@@ -532,7 +560,7 @@ export class OsLoginShell extends DesktopComponentBase {
         const isActive = l.code.toLowerCase() === activeLangCode || activeLangCode.startsWith(l.code.toLowerCase());
         return `
           <button type="button" class="lang-item ${isActive ? "active" : ""}" data-lang="${this.escapeHtml(l.code)}" role="menuitem" tabindex="0">
-            <span class="lang-item-name">${this.escapeHtml(l.name || l.code)}</span>
+            <span class="lang-item-name" data-i18n-skip>${this.escapeHtml(l.name || l.code)}</span>
             <span class="lang-item-code">${this.escapeHtml(l.code.toUpperCase())}</span>
           </button>
         `;
@@ -637,10 +665,7 @@ export class OsLoginShell extends DesktopComponentBase {
     const refreshNetworks = async () => {
       networkList.textContent = this.t("Scanning…");
       try {
-        const [status, networks] = await Promise.all([
-          this.rpc("SystemRpc.getWifiStatus"),
-          this.rpc("SystemRpc.scanWifiNetworks")
-        ]);
+        const { status, networks, unread } = await readWifi({ rpc: (method, params) => this.rpc(method, params) });
         wifiToggle.classList.toggle("active", Boolean(status?.enabled));
         wifiToggle.textContent = status?.enabled ? this.t("Wi-Fi On") : this.t("Wi-Fi Off");
         networkList.innerHTML = "";
@@ -659,9 +684,10 @@ export class OsLoginShell extends DesktopComponentBase {
           });
           networkList.appendChild(button);
         }
-        if (!networkList.children.length) networkList.textContent = status?.enabled ? this.t("No networks found") : this.t("Wi-Fi is off");
+        if (!networkList.children.length) networkList.textContent = unread ? this.t(WIFI_UNREAD_WORDS) : status?.enabled ? this.t("No networks found") : this.t("Wi-Fi is off");
       } catch (error) {
-        networkList.textContent = error?.message || this.t("Network status unavailable");
+        this.log.warn("Networks not shown", { error: error?.message });
+        networkList.textContent = this.t("Network status unavailable");
       }
     };
 
@@ -676,8 +702,7 @@ export class OsLoginShell extends DesktopComponentBase {
 
     wifiToggle.addEventListener("click", async (event) => {
       event.stopPropagation();
-      await this.rpc("SystemRpc.setWifiPower", { enabled: !wifiToggle.classList.contains("active") });
-      await refreshNetworks();
+      await this.switchWifi(wifiToggle, networkList, refreshNetworks);
     });
 
     // Power Dropdown & Actions
@@ -757,7 +782,8 @@ export class OsLoginShell extends DesktopComponentBase {
                              !networkDropdown.classList.contains("hidden") ||
                              !langDropdown.classList.contains("hidden") ||
                              !userDropdownMenu.classList.contains("hidden");
-      // Space presses the focused button.
+      // Enter and Space press the focused button.
+      if (controlOwnsKey(e)) return;
       if (!isDropdownOpen && e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.altKey && !e.metaKey) {
         if (document.activeElement !== passwordInput) {
           passwordInput.focus();
@@ -768,7 +794,7 @@ export class OsLoginShell extends DesktopComponentBase {
     // Forgot password, administrators only (disk-encryption-and-home-storage.md Q5): this computer's
     // recovery key proves they may set a new password (Root1 checks it against the drive); then they
     // sign in with that password. The key and passwords are typed in the closed recovery-key dialog,
-    // never in this page's DOM; Root1's answer is shown as it is (already a sentence, no secret).
+    // never in this page's DOM; a failure is told by its code, in the person's language.
     root.querySelector("#login-forgot-btn")?.addEventListener("click", async () => {
       const username = usernameInput.value;
       if (!username) return;
@@ -787,7 +813,11 @@ export class OsLoginShell extends DesktopComponentBase {
             validate: (v, all) => v === all.newPassword ? null : this.t("New passwords do not match.") },
         ],
         onSubmit: async values => {
-          await this.rpc("SystemRpc.resetPasswordWithRecoveryKey", { username, recoveryKey: values.recoveryKey, newPassword: values.newPassword });
+          try {
+            await this.rpc("SystemRpc.resetPasswordWithRecoveryKey", { username, recoveryKey: values.recoveryKey, newPassword: values.newPassword }, { timeoutMs: PASSWORD_RESET_WAIT_MS });
+          } catch (error) {
+            return { error: passwordResetFailureText(error?.code, (k, r) => this.t(k, r)) };
+          }
           newPassword = values.newPassword;
         },
       });
@@ -1017,7 +1047,7 @@ export class OsLoginShell extends DesktopComponentBase {
       const rawUsers = await loadLoginUsers((method) => this.rpc(method));
       userList = rawUsers.map(u => {
         if (typeof u === "string") return { username: u, displayName: u };
-        return { username: u.username, displayName: u.displayName || u.realName || u.username, canResetWithRecoveryKey: u.canResetWithRecoveryKey === true };
+        return { username: u.username, displayName: u.displayName || u.realName || u.username, photo: u.photo || null, canResetWithRecoveryKey: u.canResetWithRecoveryKey === true };
       }).filter(u => u.username !== "root");
 
       if (!userList.length) {
@@ -1065,6 +1095,7 @@ export class OsLoginShell extends DesktopComponentBase {
     }
     this._loginAttempt?.cancel();
     this._stopTab?.();
+    this._keyboardButton?.destroy();
     super.destroy();
   }
 }
@@ -1502,7 +1533,7 @@ OsLoginShell.styles = `
     border: var(--os-border-width, 1px) var(--os-border-style, solid) var(--os-border-color, rgba(255, 255, 255, 0.12));
     border-radius: var(--os-radius-sm, 10px);
     color: var(--os-text-primary, #ffffff);
-    padding: 0 68px 0 16px;
+    padding: 0 68px;
     font-size: calc(var(--os-text-base) * 1.071);
     outline: none;
     text-align: center;
@@ -1517,11 +1548,8 @@ OsLoginShell.styles = `
     box-shadow: var(--ab-focus-ring, 0 0 0 2px var(--os-accent, #6366f1));
   }
 
-  /* Suppress duplicate WebKit native caps lock & password reveal icons */
-  input[type="password"]::-webkit-caps-lock-indicator {
-    display: none !important;
-  }
-  input[type="password"]::-ms-reveal,
+  /* One caps lock sign and one reveal button: ours */
+${HIDE_WEBKIT_CAPS_LOCK_SIGN}  input[type="password"]::-ms-reveal,
   input[type="password"]::-ms-clear {
     display: none !important;
   }

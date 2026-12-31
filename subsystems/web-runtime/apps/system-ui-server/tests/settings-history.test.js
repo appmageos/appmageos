@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import OSConfigurationService from "../src/server/services/OSConfigurationService.js";
 import { addEntry, diffSettings, undoPatch } from "../src/server/helpers/settings-history.js";
+import { runAsAgent } from "../src/server/helpers/agent-actor.js";
+import { asCaller } from "../src/server/helpers/whose-words.js";
 import { elevationNeeds } from "../src/server/helpers/elevation-needs.js";
 import { AgentCatalogue } from "../src/server/ai/catalogue/AgentCatalogue.js";
 
@@ -16,7 +18,7 @@ async function service() {
   Object.assign(self, {
     dir, settingsCache: new Map(), log: { info() {}, warn() {}, error() {}, debug() {} },
     identity: { requireCurrentUser: () => ({ username: "u", uid: 1000 }) },
-    getCurrentUserConfigDir: () => dir, chownToUser() {}, watchSettingsFile() {}, handleSettingsChanged: async () => {},
+    getCurrentUserConfigDir: () => dir, chownToUser() {}, watchSettingsFile() {}, announceSettings() {}, ownRevisions: new Map(), applySettings: async () => ({ outcome: {} }),
     getGreeterSettings: async () => ({ theme: "light" }), saveGreeterSettings: async () => {},
   });
   return self;
@@ -56,6 +58,16 @@ test("the Assistant's changes are marked as the Assistant's", async () => {
     const list = await self.listSettingsChanges({ by: "assistant" }, user);
     assert.equal(list.count, 1);
     assert.equal(list.changes[0].changes[0].to, '"right"');
+  } finally { await rm(self.dir, { recursive: true, force: true }); }
+});
+
+test("what an installed app or an automation changed is not said to be the person's", async () => {
+  const self = await service();
+  try {
+    await asCaller("app", () => self.saveSettings("dock", { position: "right" }, user));
+    assert.equal((await self.listSettingsChanges({}, user)).changes[0].by, "app");
+    await runAsAgent(() => elevationNeeds.run({ missing: null, threadId: "workflow-1" }, () => self.saveSettings("dock", { position: "left" }, user)), "automation");
+    assert.equal((await self.listSettingsChanges({}, user)).changes[0].by, "automation");
   } finally { await rm(self.dir, { recursive: true, force: true }); }
 });
 
@@ -107,24 +119,24 @@ test("undo and recent-changes questions find the new methods first", async () =>
 test("regression: undo called twice walks back two changes instead of redoing the first (undo both of those)", async () => {
   const self = await service();
   try {
-    await self.saveSettings("desktop-behavior", { snapToGrid: false, openInTabs: true }, user);
-    await self.saveSettings("desktop-behavior", { snapToGrid: true, openInTabs: true }, user);
-    await elevationNeeds.run({ missing: null }, () => self.saveSettings("desktop-behavior", { snapToGrid: true, openInTabs: false }, user));
+    await self.saveSettings("desktop-behavior", { snapToGrid: false, rememberSize: true }, user);
+    await self.saveSettings("desktop-behavior", { snapToGrid: true, rememberSize: true }, user);
+    await elevationNeeds.run({ missing: null }, () => self.saveSettings("desktop-behavior", { snapToGrid: true, rememberSize: false }, user));
     assert.equal((await self.undoSettingsChange({}, user)).ok, true);
     assert.equal((await self.undoSettingsChange({}, user)).ok, true);
-    assert.deepEqual(await read(self, "desktop-behavior"), { snapToGrid: false, openInTabs: true });
+    assert.deepEqual(await read(self, "desktop-behavior"), { snapToGrid: false, rememberSize: true });
   } finally { await rm(self.dir, { recursive: true, force: true }); }
 });
 
 test("undo count: 2 undoes the latest two changes in one call", async () => {
   const self = await service();
   try {
-    await self.saveSettings("desktop-behavior", { snapToGrid: false, openInTabs: true }, user);
-    await self.saveSettings("desktop-behavior", { snapToGrid: true, openInTabs: true }, user);
-    await elevationNeeds.run({ missing: null }, () => self.saveSettings("desktop-behavior", { snapToGrid: true, openInTabs: false }, user));
+    await self.saveSettings("desktop-behavior", { snapToGrid: false, rememberSize: true }, user);
+    await self.saveSettings("desktop-behavior", { snapToGrid: true, rememberSize: true }, user);
+    await elevationNeeds.run({ missing: null }, () => self.saveSettings("desktop-behavior", { snapToGrid: true, rememberSize: false }, user));
     const out = await self.undoSettingsChange({ count: 2 }, user);
     assert.deepEqual([out.ok, out.undone.length], [true, 2]);
-    assert.deepEqual(await read(self, "desktop-behavior"), { snapToGrid: false, openInTabs: true });
+    assert.deepEqual(await read(self, "desktop-behavior"), { snapToGrid: false, rememberSize: true });
   } finally { await rm(self.dir, { recursive: true, force: true }); }
 });
 

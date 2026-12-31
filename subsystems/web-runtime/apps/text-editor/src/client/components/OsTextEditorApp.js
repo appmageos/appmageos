@@ -1,5 +1,7 @@
-import { OsAppShellBase, path, command, state, LiveDocumentWatch, mergeText, textChanges, changedRanges, flashRects, createChangeBar, Debouncer, LIVE_DOCUMENT_STYLES } from "@appmage/app-sdk";
+import { focusWhenShown } from "../focusWhenShown.js";
+import { OsAppShellBase, path, command, state, LiveDocumentWatch, mergeText, textChanges, changedRanges, flashRects, createChangeBar, Debouncer, LIVE_DOCUMENT_STYLES, encodeDocument, encodingLabel, lineEndingLabel, normalizeLines, sameFormat, UTF8, withCommonLines, withFileLines, withLineEnding, DOCUMENT_SCHEMA, documentReference } from "@appmage/app-sdk";
 import { TextEditorModel, EDITOR_MODES, FORMATS, REPLACE_SCOPES, SEARCH_DIRECTIONS } from "../TextEditorModel.js";
+import { isProse, lineDirections } from "../LineDirection.js";
 import { RegexSearchClient } from "../RegexSearchRunner.js";
 import { createMarkdownCodec, frontMatterOf } from "../MarkdownCodec.js";
 
@@ -22,24 +24,20 @@ async function loadEditorScripts() {
 
 // Extensions that support WYSIWYG rich-text editing
 const RICH_EXTS = new Set([".md", ".mdx", ".html", ".htm"]);
-// All supported text/code extensions
-const SUPPORTED_EXTS = [".txt", ".md", ".mdx", ".html", ".htm", ".js", ".mjs", ".ts", ".css", ".rs", ".json", ".xml", ".py", ".sh", ".conf", ".yaml", ".yml", ".toml", ".ini", ".desktop"];
+// What the file picker lists and a folder opens. Save As and opening by name take any text file (fileTypes.isTextName).
+const SUPPORTED_EXTS = [".txt", ".md", ".mdx", ".html", ".htm", ".js", ".mjs", ".ts", ".css", ".rs", ".json", ".xml", ".py", ".sh", ".conf", ".yaml", ".yml", ".toml", ".ini", ".desktop",
+  ".log", ".csv", ".tsv", ".c", ".h", ".cpp", ".hpp", ".java", ".go", ".rb", ".php", ".sql", ".cfg", ".tex", ".diff", ".patch"];
 
 // Longer than the slowest contract command, so a settling command can never cause a dropped human action.
 const HUMAN_COMMAND_WAIT_MS = 25_000;
 // Auto-save delay after the last keystroke (VS Code's afterDelay default), so the file -- what the Assistant reads -- is the
 // person's latest text within about a second.
 const AUTO_SAVE_MS = 1000;
-/** Whether the bytes (base64) are UTF-8 text. */
-function isUtf8(base64) {
-  try { new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))); return true; }
-  catch { return false; }
-}
-
 const AUTO_SAVE_KEY = "appmage.textEditor.autoSave";
 const EDIT_TEXT_MAX = 20000;
 const empty = { type: "object", additionalProperties: false };
 const tabId = { type: "string", maxLength: 128 };
+const byFile = { type: "object", properties: { path: { type: "string", maxLength: 4096 } }, additionalProperties: false };
 const byTab = { type: "object", properties: { tabId }, required: ["tabId"], additionalProperties: false };
 
 function readAutoSavePreference() {
@@ -66,8 +64,9 @@ export class OsTextEditorApp extends OsAppShellBase {
   };
 
   textEditorState = state({
-    id: "text-editor.state",
-    description: "Read the bounded Text Editor state: tabs (id, title, path, dirty, mode, changedOnDisk: an outside change clashes with unsaved edits and waits for the person), active tab, find-panel state, cursor, document size, autoSave. Never includes document text.",
+    id: "text-editor.state", returns: "others", private: { none: "names and places of the open files, as the file list shows them; never their text" },
+    intents: ["which files are open in the text editor", "is this file saved"],
+    description: "Read the bounded Text Editor state: tabs (id, title, path, dirty, mode, encoding, lineEndings: LF, CRLF or CR as the file has them, changedOnDisk: an outside change clashes with unsaved edits and waits for text-editor.disk-change.reload, .keep or .compare, diskVersion: which version on disk waits, null when none does, document: which document this is as it is now, to pass on where a command asks for it), active tab, find-panel state, cursor, document size, autoSave. Never includes document text.",
     inputSchema: empty,
     subscribe: notify => this.model.subscribe(notify)
   }, () => this.model.snapshot());
@@ -92,7 +91,7 @@ export class OsTextEditorApp extends OsAppShellBase {
 
   textEditorDocumentOpen = command({
     id: "text-editor.document.open", risk: "local-write", paths: { path: "read" },
-    description: "Open an existing supported text or source file (absolute path, at most 5 MB) in a tab, or activate its tab if already open. Never writes.",
+    description: "Open an existing text or source file (absolute path, at most 5 MB) in a tab, or activate its tab if already open. Never writes.",
     inputSchema: { type: "object", properties: { path: { type: "string", maxLength: 4096 } }, required: ["path"], additionalProperties: false },
     enabled: () => this.model.alive,
     timeoutMs: 20_000,
@@ -112,16 +111,34 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, ({ filePath }) => this.editorContractApp().saveAgentActiveDocument(filePath));
 
   textEditorDocumentSaveAs = command({
-    id: "text-editor.document.save-as", risk: "local-write", paths: { filePath: "write" },
-    description: "Save the active document under a NEW absolute path with a supported extension and bind the tab to it. Create-only: an existing destination is refused and nothing is replaced (replacing needs the human Save As picker). The saved bytes are read back and compared.",
-    inputSchema: { type: "object", properties: { filePath: { type: "string", maxLength: 4096 } }, required: ["filePath"], additionalProperties: false },
+    id: "text-editor.document.save-as", risk: "local-write", loses: { replace: true }, paths: { filePath: "write" },
+    description: "Save the active document, also an empty one, under a NEW absolute path and bind the tab to it. Any text file name works, with or without an ending; a name of another kind of file (.png, .zip, .docx) is refused. A file that is already there is refused (TARGET_EXISTS) and stays as it was; replace: true replaces it, and the person is asked first. replace: true needs `document`, as text-editor.state gives it for the active tab: when that document was closed, renamed, edited or left in the meantime, nothing is written (STALE_TARGET). The saved bytes are read back and compared.",
+    inputSchema: { type: "object", properties: { filePath: { type: "string", maxLength: 4096 }, replace: { type: "boolean" }, document: DOCUMENT_SCHEMA }, required: ["filePath"], additionalProperties: false },
     enabled: () => this.editorEditable(),
     timeoutMs: 20_000,
     verify: (input, result) => this.editorContractApp().verifyAgentSave({ ...result, filePath: input.filePath })
-  }, input => this.model.saveDocumentAs(input));
+  }, input => this.model.saveDocumentAs({ filePath: input.filePath }, { replace: input.replace === true, document: input.document }));
+
+  textEditorDocumentPrint = command({
+    id: "text-editor.document.print", risk: "local-write",
+    description: "Open the print window for the active document as it is now, unsaved text included: rich text with its formatting, everything else as plain text. The person chooses the printer there.",
+    intents: ["print this document", "print this text"],
+    inputSchema: empty,
+    enabled: () => this.editorEditable(),
+    verify: (_input, result) => ({ passed: result.printWindowOpened === true })
+  }, () => this.editorContractApp().openPrint());
+
+  textEditorDocumentSetEncoding = command({
+    id: "text-editor.document.set-encoding", risk: "local-write", paths: { path: "write" }, intents: ["convert the file to utf-8", "change the text encoding"],
+    description: "Convert the active document to another text encoding (utf-8, utf-16le, utf-16be, windows-1252; bom writes a byte order mark, always on for UTF-16 unless false). A document with a file is written at once and needs its path (text-editor.state); an untitled one uses it at its first save. Refused, changing nothing, when the encoding cannot hold a character in the text. The state's tabs give each document's encoding.",
+    inputSchema: { type: "object", properties: { encoding: { type: "string", enum: ["utf-8", "utf-16le", "utf-16be", "windows-1252"] }, bom: { type: "boolean" }, path: { type: "string", maxLength: 4096 } }, required: ["encoding"], additionalProperties: false },
+    enabled: () => this.editorEditable(),
+    timeoutMs: 20_000,
+    verify: (_input, result) => { const tab = this.editorTabById(result.tabId); return { passed: tab?.encoding === result.encoding, encoding: tab?.encoding ?? null }; }
+  }, ({ path: filePath, ...input }) => { this.model.requireNamedFile(filePath); return this.editorContractApp().setDocumentEncoding(input); });
 
   textEditorTabSelect = command({
-    id: "text-editor.tab.select", risk: "local-write",
+    id: "text-editor.tab.select", risk: "local-write", everyday: true,
     description: "Activate one document tab, by exact tab id or relatively (next/previous, wrapping).",
     inputSchema: { type: "object", properties: { tabId, relative: { type: "string", enum: SEARCH_DIRECTIONS } }, additionalProperties: false },
     enabled: () => this.model.alive && this.model.tabs.length > 0,
@@ -129,9 +146,9 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.selectTab(input));
 
   textEditorTabClose = command({
-    id: "text-editor.tab.close", risk: "local-write",
-    description: "Close one tab by exact id. A tab with unsaved changes is refused unless discardChanges is true; closing the last tab opens a fresh untitled tab, as in the human UI.",
-    inputSchema: { type: "object", properties: { tabId, discardChanges: { type: "boolean" } }, required: ["tabId"], additionalProperties: false },
+    id: "text-editor.tab.close", risk: "local-write", loses: { discardChanges: true },
+    description: "Close one tab by exact id. A tab with unsaved changes is refused unless discardChanges is true and `document` is given as text-editor.state has it for this tab; edits made after that keep the tab open (STALE_TARGET). Closing the last tab opens a fresh untitled tab, as in the human UI.",
+    inputSchema: { type: "object", properties: { tabId, discardChanges: { type: "boolean" }, document: DOCUMENT_SCHEMA }, required: ["tabId"], additionalProperties: false },
     enabled: () => this.model.alive && this.model.tabs.length > 0,
     verify: (input) => ({ passed: !this.editorTabById(input.tabId), tabs: this.model.snapshot().tabs.length })
   }, input => this.model.closeTab(input));
@@ -165,12 +182,12 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.setMode(input));
 
   textEditorAppendPlainText = command({
-    id: "text-editor.append-plain-text", destinations: { text: "none" }, risk: "outward",
-    description: "Append 1-8192 literal characters to the end of the active buffer (CodeMirror or TipTap). The tab becomes dirty; nothing is saved.",
-    inputSchema: { type: "object", properties: { text: { type: "string", maxLength: 8192 } }, required: ["text"], additionalProperties: false },
+    id: "text-editor.append-plain-text", destinations: { text: "none" }, risk: "local-write", paths: { path: "write" },
+    description: "Append 1-8192 literal characters to the end of the active buffer (CodeMirror or TipTap). A document that has a file needs its path (text-editor.state): what changes here is saved there. With Auto Save on (the default) that is about a second later, otherwise use document.save.",
+    inputSchema: { type: "object", properties: { text: { type: "string", maxLength: 8192 }, path: { type: "string", maxLength: 4096 } }, required: ["text"], additionalProperties: false },
     enabled: () => this.editorEditable(),
     verify: ({ text }, result) => this.editorContractApp().verifyAgentPlainText(text, result)
-  }, ({ text }) => this.editorContractApp().appendAgentPlainText(text));
+  }, ({ text, path: filePath }) => { this.model.requireNamedFile(filePath); return this.editorContractApp().appendAgentPlainText(text); });
 
   textEditorFind = command({
     id: "text-editor.find", risk: "read",
@@ -220,7 +237,8 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.readTerminalOutput(input));
 
   textEditorViewWordWrap = command({
-    id: "text-editor.view.word-wrap", risk: "local-write",
+    id: "text-editor.view.word-wrap", risk: "local-write", everyday: true,
+    intents: ["break long lines in the text editor", "wrap long lines so they fit the window", "stop breaking long lines"],
     description: "Turn word wrap in the source-code editor on or off (idempotent: the value it already has changes nothing). The editor is not remounted: its undo history, text, selection, scroll and unsaved state are left as they were, and the result is checked against the editor's own wrapping class and the measured layout. In rich-text mode it is refused (CONTROL_NOT_ACTIONABLE) because word wrap applies to the source-code editor only.",
     inputSchema: { type: "object", properties: { enabled: { type: "boolean" } }, required: ["enabled"], additionalProperties: false },
     enabled: () => this.model.alive,
@@ -240,7 +258,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.setWordWrap(input));
 
   textEditorSearchSetOpen = command({
-    id: "text-editor.search.set-open", risk: "local-write",
+    id: "text-editor.search.set-open", risk: "local-write", everyday: true,
     description: "Show or hide the find and replace panel.",
     inputSchema: { type: "object", properties: { open: { type: "boolean" } }, required: ["open"], additionalProperties: false },
     enabled: () => this.model.alive && Boolean(this.model.active),
@@ -248,7 +266,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.setSearchOpen(input));
 
   textEditorSearchOptions = command({
-    id: "text-editor.search.options", risk: "local-write",
+    id: "text-editor.search.options", risk: "local-write", everyday: true,
     description: "Set the match-case, whole-word and regular-expression find options and recount matches. useRegex applies the current query as a JavaScript regular expression (source-code tabs only), checked first on the exact document in a time-bounded sandbox; a refused pattern changes nothing.",
     inputSchema: { type: "object", properties: { matchCase: { type: "boolean" }, wholeWord: { type: "boolean" }, useRegex: { type: "boolean" } }, additionalProperties: false },
     enabled: () => this.editorEditable(),
@@ -259,7 +277,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.setSearchOptions(input));
 
   textEditorSearchNavigate = command({
-    id: "text-editor.search.navigate", risk: "local-write",
+    id: "text-editor.search.navigate", risk: "local-write", everyday: true,
     description: "Jump to the next or previous find match (wrapping) and select it.",
     inputSchema: { type: "object", properties: { direction: { type: "string", enum: SEARCH_DIRECTIONS } }, required: ["direction"], additionalProperties: false },
     enabled: () => this.editorEditable() && this.model.snapshot().search?.open === true && this.model.snapshot().search.matchCount > 0,
@@ -272,44 +290,44 @@ export class OsTextEditorApp extends OsAppShellBase {
   }, input => this.model.navigateSearch(input));
 
   textEditorSearchReplace = command({
-    id: "text-editor.search.replace", risk: "local-write",
-    description: "Replace the currently selected find match, or every match, with literal text (source-code mode only; run text-editor.find first). Matching follows the active find, including a regular expression, but the replacement is always literal: there is no capture-group substitution. The tab becomes dirty; nothing is saved.",
-    inputSchema: { type: "object", properties: { replacement: { type: "string", maxLength: 4096 }, scope: { type: "string", enum: REPLACE_SCOPES } }, required: ["replacement", "scope"], additionalProperties: false },
+    id: "text-editor.search.replace", risk: "local-write", paths: { path: "write" },
+    description: "Replace the currently selected find match, or every match, with literal text (source-code mode only; run text-editor.find first). Matching follows the active find, including a regular expression, but the replacement is always literal: there is no capture-group substitution. A document that has a file needs its path (text-editor.state): what changes here is saved there.",
+    inputSchema: { type: "object", properties: { replacement: { type: "string", maxLength: 4096 }, scope: { type: "string", enum: REPLACE_SCOPES }, path: { type: "string", maxLength: 4096 } }, required: ["replacement", "scope"], additionalProperties: false },
     enabled: () => this.editorEditable() && this.model.active?.mode === "code" && this.model.snapshot().search?.matchCount > 0,
     verify: (_input, result) => {
           const expected = this.model.expectedBuffer;
           const current = this.model.bufferText();
           return { passed: Boolean(expected) && expected.tabId === result.tabId && String(this.model.active?.id) === result.tabId && current === expected.text && this.model.active.dirty === true, length: current?.length ?? null };
         }
-  }, input => this.model.replace(input));
+  }, ({ path: filePath, ...input }) => { this.model.requireNamedFile(filePath); return this.model.replace(input); });
 
   textEditorEditUndo = command({
-    id: "text-editor.edit.undo", risk: "local-write",
-    description: "Undo the last edit in the active buffer. Verified by the editor's own document actually changing structurally (a formatting-only edit moves no character); a no-op fails, and an editor that cannot give a comparable document fails REVISION_UNAVAILABLE before anything is done.",
-    inputSchema: empty,
+    id: "text-editor.edit.undo", risk: "local-write", paths: { path: "write" },
+    description: "A document that has a file needs its path (text-editor.state). Undo the last edit in the active buffer. Verified by the editor's own document actually changing structurally (a formatting-only edit moves no character); a no-op fails, and an editor that cannot give a comparable document fails REVISION_UNAVAILABLE before anything is done.",
+    inputSchema: byFile,
     enabled: () => this.editorEditable(),
     verify: (input, result) => this.verifyEditorHistory(input, result)
-  }, () => this.model.history("undo"));
+  }, ({ path: filePath }) => { this.model.requireNamedFile(filePath); return this.model.history("undo"); });
 
   textEditorEditRedo = command({
-    id: "text-editor.edit.redo", risk: "local-write",
-    description: "Redo the last edit in the active buffer. Verified by the editor's own document actually changing structurally (a formatting-only edit moves no character); a no-op fails, and an editor that cannot give a comparable document fails REVISION_UNAVAILABLE before anything is done.",
-    inputSchema: empty,
+    id: "text-editor.edit.redo", risk: "local-write", paths: { path: "write" },
+    description: "A document that has a file needs its path (text-editor.state). Redo the last edit in the active buffer. Verified by the editor's own document actually changing structurally (a formatting-only edit moves no character); a no-op fails, and an editor that cannot give a comparable document fails REVISION_UNAVAILABLE before anything is done.",
+    inputSchema: byFile,
     enabled: () => this.editorEditable(),
     verify: (input, result) => this.verifyEditorHistory(input, result)
-  }, () => this.model.history("redo"));
+  }, ({ path: filePath }) => { this.model.requireNamedFile(filePath); return this.model.history("redo"); });
 
   textEditorFormatToggle = command({
-    id: "text-editor.format.toggle", risk: "local-write",
-    description: "Toggle one inline or block format on the current rich-text selection (rich-text tabs only). With a real selection the document must change; with a collapsed cursor an inline format flips the stored mark, which is verified through the editor's active state. An optional tabId locks the target: if another tab is active when the command runs it fails STALE_TARGET and nothing is formatted.",
-    inputSchema: { type: "object", properties: { format: { type: "string", enum: FORMATS }, tabId }, required: ["format"], additionalProperties: false },
+    id: "text-editor.format.toggle", risk: "local-write", paths: { path: "write" },
+    description: "A document that has a file needs its path (text-editor.state). Toggle one inline or block format on the current rich-text selection (rich-text tabs only). With a real selection the document must change; with a collapsed cursor an inline format flips the stored mark, which is verified through the editor's active state. An optional tabId locks the target: if another tab is active when the command runs it fails STALE_TARGET and nothing is formatted.",
+    inputSchema: { type: "object", properties: { format: { type: "string", enum: FORMATS }, tabId, path: { type: "string", maxLength: 4096 } }, required: ["format"], additionalProperties: false },
     enabled: () => this.editorEditable() && this.model.active?.mode === "wysiwyg",
     verify: (_input, result) => this.model.formatEvidence(result)
-  }, input => this.model.formatToggle(input));
+  }, ({ path: filePath, ...input }) => this.model.formatToggle(input, filePath));
 
   textEditorDocumentReplaceText = command({
     id: "text-editor.document.replace-text", risk: "local-write", paths: { path: "write" },
-    description: "Edit an OPEN document live: replace one exact, unique piece of its text in the editor buffer (source text; Markdown for .md). The person sees the change at once, briefly highlighted, and one Ctrl+Z undoes it; their own unsaved edits stay. Prefer this to editing the file when the file is open here. With Auto Save on (the default) it is saved about a second later. Target the tab by path or tabId (default: the active tab); find must occur exactly once (FIND_NOT_FOUND / FIND_NOT_UNIQUE otherwise). Verified by reading the live buffer back.",
+    description: "Edit an OPEN document live: replace one exact, unique piece of its text in the editor buffer (source text; Markdown for .md). The person sees the change at once, briefly highlighted, and one Ctrl+Z undoes it; their own unsaved edits stay. Prefer this to editing the file when the file is open here. With Auto Save on (the default) it is saved about a second later. Target a document that has a file by its path, another one by tabId (default: the active tab); find must occur exactly once (FIND_NOT_FOUND / FIND_NOT_UNIQUE otherwise). Verified by reading the live buffer back.",
     inputSchema: { type: "object", properties: { tabId, path: { type: "string", maxLength: 4096 }, find: { type: "string", maxLength: EDIT_TEXT_MAX }, replace: { type: "string", maxLength: EDIT_TEXT_MAX } }, required: ["find", "replace"], additionalProperties: false },
     enabled: () => this.editorEditable(),
     verify: (_input, result) => this.verifyAgentReplace(result)
@@ -317,12 +335,40 @@ export class OsTextEditorApp extends OsAppShellBase {
 
   textEditorViewAutoSave = command({
     id: "text-editor.view.auto-save", risk: "local-write",
-    description: "Turn Auto Save on or off (on by default). On: every file-backed tab is saved about a second after the last change, so the file always holds the person's latest text. Untitled tabs are never auto-saved.",
+    description: "Turn Auto Save on or off (on by default). On: every file-backed tab is saved about a second after the last change, so the file always holds the person's latest text. Turning it on also saves what is unsaved now: savesNow in the result lists those files. Untitled tabs are never auto-saved.",
     inputSchema: { type: "object", properties: { enabled: { type: "boolean" } }, required: ["enabled"], additionalProperties: false },
     verify: input => ({ passed: this._autoSave === input.enabled, autoSave: this._autoSave })
   }, input => this.setAutoSave(input.enabled));
+
+  // The three choices of the bar "changed on disk while you were editing the same lines", for a person and the Assistant.
+  textEditorDiskChangeReload = command({
+    id: "text-editor.disk-change.reload", risk: "destructive", intents: ["take the version on disk", "reload the document from disk"],
+    description: "A document changed on disk and has unsaved edits on the same lines (changedOnDisk in text-editor.state): take the version on disk. The person's unsaved edits leave the document. Needs `document` as text-editor.state gives it for that tab: when it was edited, renamed or closed in the meantime, nothing happens (STALE_TARGET).",
+    inputSchema: { type: "object", properties: { document: DOCUMENT_SCHEMA }, required: ["document"], additionalProperties: false },
+    enabled: () => this.model.alive && this._conflicts.size > 0,
+    verify: (_input, result) => { const tab = this.editorTabById(result.tabId); return { passed: Boolean(tab) && tab.changedOnDisk === false && tab.dirty === false, tabId: result.tabId }; }
+  }, input => this.model.resolveDiskChange(input, "reload"));
+
+  textEditorDiskChangeKeep = command({
+    id: "text-editor.disk-change.keep", risk: "destructive", paths: { path: "write" }, intents: ["keep my version", "keep my edits over the version on disk"],
+    description: "A document changed on disk and has unsaved edits on the same lines (changedOnDisk in text-editor.state): keep the text in the editor. Needs the document's path and `diskVersion`, both from text-editor.state; when the file changed once more since, nothing happens (STALE_TARGET). The next save writes it over the version on disk; with Auto Save on (savesByItself in the result) that is about a second later, otherwise run document.save. Without tabId: the active tab, else the only one that waits.",
+    inputSchema: { type: "object", properties: { tabId, path: { type: "string", maxLength: 4096 }, diskVersion: { type: "integer", minimum: 1 } }, required: ["path", "diskVersion"], additionalProperties: false },
+    enabled: () => this.model.alive && this._conflicts.size > 0,
+    verify: (_input, result) => { const tab = this.editorTabById(result.tabId); return { passed: Boolean(tab) && tab.changedOnDisk === false, tabId: result.tabId }; }
+  }, input => this.model.resolveDiskChange(input, "keep"));
+
+  textEditorDiskChangeCompare = command({
+    id: "text-editor.disk-change.compare", risk: "local-write", intents: ["compare with the version on disk"],
+    description: "A document changed on disk and has unsaved edits on the same lines (changedOnDisk in text-editor.state): open the version on disk in a new tab without a file. Nothing is decided or written; the document still waits for reload or keep. Without tabId: the active tab, else the only one that waits.",
+    inputSchema: { type: "object", properties: { tabId }, additionalProperties: false },
+    enabled: () => this.model.alive && this._conflicts.size > 0,
+    verify: (_input, result) => {
+          const copy = this.editorTabById(result.comparisonTabId);
+          return { passed: Boolean(copy) && copy.path === null && this.activeEditorTab() === result.comparisonTabId && this.editorTabById(result.tabId)?.changedOnDisk === true, comparisonTabId: result.comparisonTabId };
+        }
+  }, input => this.model.resolveDiskChange(input, "compare"));
   static styles = `${OsAppShellBase.styles}${LIVE_DOCUMENT_STYLES}
-    .ote-status-live { margin-inline-start: 12px; opacity: 0.85; transition: opacity 300ms ease; }
+    .ote-status-live { margin-inline-start: 12px; opacity: 0.85; transition: opacity var(--os-motion-duration-slow, 300ms) ease; }
     .ote-status-live:empty { opacity: 0; }
     .ote-workspace { display: flex; flex-direction: column; inline-size: 100%; block-size: 100%; overflow: hidden; background: var(--os-surface-0, var(--bs-body-bg)); color: var(--os-text-primary, var(--bs-body-color)); }
     .ote-toolbar { display: flex; align-items: center; gap: 4px; padding: 4px 10px; border-block-end: 1px solid var(--os-border-color, var(--bs-border-color-translucent)); background: var(--os-surface-1, var(--bs-secondary-bg)); flex-wrap: wrap; }
@@ -382,6 +428,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     .ote-search-row { display: flex; align-items: center; gap: 8px; }
     .ote-search-input-label { min-inline-size: 56px; color: var(--os-text-secondary, var(--bs-secondary-color)); font-size: var(--os-text-xs); flex-shrink: 0; }
     .ote-search-input { flex: 1 1 auto; background: var(--os-surface-3, var(--bs-tertiary-bg)); border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-field-radius); padding: 4px 8px; color: var(--os-text-primary, var(--bs-body-color)); font-size: var(--os-field-size); outline: none; transition: border-color var(--os-t-fast); min-inline-size: 0; }
+    ::highlight(ote-match) { background: var(--os-accent, var(--bs-primary)); color: var(--os-on-accent, var(--bs-white)); }
     .ote-search-input:focus { border-color: var(--os-accent, var(--bs-primary)); }
     .ote-search-opts { display: flex; gap: 2px; flex-shrink: 0; }
     .ote-search-opt-btn { inline-size: 22px; block-size: 22px; border: 1px solid var(--os-border-color, var(--bs-border-color)); border-radius: var(--os-radius-sm); font-size: calc(var(--os-text-base) * 0.714); font-weight: 700; display: grid; place-items: center; cursor: pointer; background: transparent; color: var(--os-text-secondary, var(--bs-secondary-color)); transition: background var(--os-t-fast); padding: 0; }
@@ -477,7 +524,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     this.useRegex = false;
     this.destroyed = false;
     this._wordWrap = true;
-    this.model = new TextEditorModel({ app: this, supportedExtensions: SUPPORTED_EXTS, richExtensions: [...RICH_EXTS] });
+    this.model = new TextEditorModel({ app: this, richExtensions: [...RICH_EXTS] });
     this._autoSave = readAutoSavePreference();
 
     this.applyStyles("OsTextEditorApp-style", this.constructor.styles);
@@ -505,8 +552,8 @@ export class OsTextEditorApp extends OsAppShellBase {
     // Open, Save As and the terminal drawer need a native picker / spawn a shell: human-only by design.
 
     const histGroup = this.el("div", "ote-toolbar-group");
-    this.btnUndo = this.toolBtn("arrow-counterclockwise",  "Undo (Ctrl+Z)",             null, { commandId: "text-editor.edit.undo" });
-    this.btnRedo = this.toolBtn("arrow-clockwise",         "Redo (Ctrl+Y)",             null, { commandId: "text-editor.edit.redo" });
+    this.btnUndo = this.toolBtn("arrow-counterclockwise",  "Undo (Ctrl+Z)",             null, { commandId: "text-editor.edit.undo", input: () => this._ownFile() });
+    this.btnRedo = this.toolBtn("arrow-clockwise",         "Redo (Ctrl+Y)",             null, { commandId: "text-editor.edit.redo", input: () => this._ownFile() });
     histGroup.append(this.btnUndo, this.btnRedo);
 
     const styleGroup = this.el("div", "ote-toolbar-group ote-rich-group");
@@ -614,8 +661,8 @@ export class OsTextEditorApp extends OsAppShellBase {
     const replaceActions = this.el("div", "ote-search-actions");
     this.btnReplace    = this.button("ote-search-btn", this.t("Replace"),     null);
     this.btnReplaceAll = this.button("ote-search-btn", this.t("Replace All"), null);
-    this.bindCommand(this.btnReplace,    { commandId: "text-editor.search.replace", input: () => ({ replacement: this.replaceInput.value, scope: "current" }) });
-    this.bindCommand(this.btnReplaceAll, { commandId: "text-editor.search.replace", input: () => ({ replacement: this.replaceInput.value, scope: "all" }) });
+    this.bindCommand(this.btnReplace,    { commandId: "text-editor.search.replace", input: () => ({ replacement: this.replaceInput.value, scope: "current", ...this._ownFile() }) });
+    this.bindCommand(this.btnReplaceAll, { commandId: "text-editor.search.replace", input: () => ({ replacement: this.replaceInput.value, scope: "all", ...this._ownFile() }) });
     replaceActions.append(this.btnReplace, this.btnReplaceAll);
     replaceRow.append(replaceLabel, this.replaceInput, replaceActions);
 
@@ -623,7 +670,7 @@ export class OsTextEditorApp extends OsAppShellBase {
 
     this.findInput.addEventListener("input",   () => this._scheduleSearch());
     this.findInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); this.runCommand("text-editor.search.navigate", { direction: e.shiftKey ? "previous" : "next" }); }
+      if (e.key === "Enter") { e.preventDefault(); this.runCommand("text-editor.search.navigate", { direction: e.shiftKey ? "previous" : "next" }, { quiet: true }); }   // no match: the counter says so
       else if (e.key === "Escape") { e.preventDefault(); this.runCommand("text-editor.search.set-open", { open: false }); }
     });
     this.replaceInput.addEventListener("keydown", (e) => {
@@ -686,7 +733,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     statusLeft.append(this.statusPos, this.statusLive);
     const statusRight = this.el("div", "ote-status-right");
     this.statusMode = this.el("span", "", "");
-    this.statusEncoding = this.el("span", "", "UTF-8");
+    this.statusEncoding = this.el("span", "", this._formatLabel());
     statusRight.append(this.statusMode, this.statusEncoding);
     statusBar.append(statusLeft, statusRight);
     workspace.appendChild(statusBar);
@@ -801,22 +848,58 @@ export class OsTextEditorApp extends OsAppShellBase {
     const tabId = String(tab.id);
     const filePath = tab.path;
     if ((await this.saveFile(tab, { notifyOnError: false })) !== true) {
+      if (this.lastSaveError?.code === "ENCODING_CANNOT_HOLD") throw this._encodingRefusal(this.lastSaveError);
       throw Object.assign(new Error("Text Editor write did not succeed"), { code: "SAVE_FAILED" });
     }
     if (this.currentTab?.id !== tab.id || tab.path !== filePath) {
       throw Object.assign(new Error("Text Editor tab/path changed during Save"), { code: "STALE_TARGET" });
     }
-    const encoding = this.config.readEncoding === "base64" || this._isBinaryFile(filePath) ? "base64" : "utf8";
-    const readback = await this.rpc("FileManagerRpc.readFile", { filePath, encoding });
-    if (readback?.content !== expected) {
+    const payload = this.documentPayload(tab, expected);
+    const readback = await this.rpc("FileManagerRpc.readFile", { filePath, encoding: payload.encoding });
+    if (readback?.content !== payload.content) {
       throw Object.assign(new Error("Saved file read-back does not match editor content"), { code: "SAVE_NOT_VERIFIED" });
     }
     return { tabId, filePath, contentLength: expected.length, readbackMatches: true };
   }
 
+  /** The same refusal, saying what to do about it. */
+  _encodingRefusal(error) {
+    return Object.assign(new Error(`${error.message}. Nothing was written. Convert the document first: text-editor.document.set-encoding with encoding utf-8.`), { code: error.code, encoding: error.encoding, characters: error.characters });
+  }
+
+  /** What the status bar says about the file: its encoding, and its line endings when they are not the usual ones. */
+  _formatLabel(format = this.currentTab?.textFormat) {
+    return [encodingLabel(format), lineEndingLabel(format)].filter(Boolean).join(" · ");
+  }
+
+  /** Converts the active document. With a file: written at once, so the status never says what the file is not. */
+  async setDocumentEncoding({ encoding, bom }) {
+    const tab = this.currentTab;
+    if (!tab || this._renderingTabId !== tab.id) throw Object.assign(new Error("Converting requires one loaded document"), { code: "TARGET_NOT_READY" });
+    const next = { encoding, bom: bom ?? encoding.startsWith("utf-16") };
+    if (encoding === "windows-1252") next.bom = false;
+    Object.assign(next, withLineEnding(next, tab.textFormat));
+    const content = this.serializeEditorState(tab, { strict: true });
+    try { encodeDocument(content, next); } catch (error) { throw Object.assign(new Error(`${error.message}. Nothing was changed.`), { code: error.code }); }
+    const previous = tab.textFormat, file = tab.path;
+    if (file) {
+      await this.liveDocs?.checkNow(file);
+      if (this.currentTab !== tab || tab.path !== file) throw Object.assign(new Error("The active document changed; nothing was converted"), { code: "STALE_TARGET" });
+      if (this._conflicts.has(tab.id)) throw Object.assign(new Error("This document has an unresolved change on disk; reload it, keep this version or compare the two first"), { code: "DOCUMENT_CONFLICT" });
+    }
+    tab.textFormat = next;
+    if (tab.path && (await this.saveFile(tab, { notifyOnError: false })) !== true) {
+      tab.textFormat = previous;
+      this._renderTabStrip();
+      throw Object.assign(new Error("The file could not be written; the document keeps its old encoding"), { code: "SAVE_FAILED" });
+    }
+    this._renderTabStrip();
+    return { tabId: String(tab.id), encoding: encodingLabel(next), written: Boolean(tab.path) };
+  }
+
   /**
    * The one Save As executor (agent command and human picker): write the editor's exact content to a path, read it back, then
-   * bind the tab. Create-only unless a human explicitly confirmed a replacement. The tab object is re-verified after every
+   * bind the tab. Create-only unless the person agreed to a replacement. The tab object is re-verified after every
    * await; a newer edit made meanwhile is preserved as unsaved, and a replaced or switched tab is never rebound.
    */
   /**
@@ -826,7 +909,7 @@ export class OsTextEditorApp extends OsAppShellBase {
    */
   _saveAsFailure(error) {
     const MESSAGES = {
-      FILE_EXISTS: ["TARGET_EXISTS", "That file already exists; Save As never replaces it"],
+      FILE_EXISTS: ["TARGET_EXISTS", "That file already exists; nothing was written"],
       PARENT_NOT_DIRECTORY: ["PARENT_NOT_DIRECTORY", "A part of the destination path is a file, not a folder"],
       PARENT_NOT_WRITABLE: ["PARENT_NOT_WRITABLE", "The destination folder cannot be written"],
       READ_ONLY_FILESYSTEM: ["READ_ONLY_FILESYSTEM", "The destination is on a read-only file system"],
@@ -844,18 +927,19 @@ export class OsTextEditorApp extends OsAppShellBase {
 
   async saveAgentDocumentAs(filePath, { replace = false } = {}) {
     const tab = this.currentTab;
-    if (this._readOnlyReason(tab)) throw Object.assign(new Error(this._readOnlyReason(tab)), { code: "ENCODING_NOT_SUPPORTED" });
     if (!tab || this._renderingTabId !== tab.id) {
       throw Object.assign(new Error("Text Editor Save As requires one loaded tab"), { code: "TARGET_NOT_READY" });
     }
     const sameTab = () => this.currentTab === tab && this.documentTabs.includes(tab) && this._renderingTabId === tab.id;
     const tabId = String(tab.id);
     const content = this.serializeEditorState(tab, { strict: true });
-    const bytes = new TextEncoder().encode(content);
+    let bytes;
+    try { bytes = encodeDocument(content, tab.textFormat); } catch (error) { throw this._encodingRefusal(error); }
     let binary = "";
     for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const expectedSha256 = `sha256:${[...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("")}`;
+    if (!sameTab()) throw Object.assign(new Error("Another document is in front now; nothing was written"), { code: "STALE_TARGET" });
     let written;
     try {
       written = await this.rpc("FileManagerRpc.writeFileVerified", {
@@ -870,8 +954,9 @@ export class OsTextEditorApp extends OsAppShellBase {
     if (!sameTab()) {
       throw Object.assign(new Error("Text Editor tab changed during Save As; the file was written but the tab was not rebound"), { code: "STALE_TARGET" });
     }
-    const readback = await this.rpc("FileManagerRpc.readFile", { filePath, encoding: "utf8" });
-    if (readback?.content !== content) {
+    const payload = this.documentPayload(tab, content);
+    const readback = await this.rpc("FileManagerRpc.readFile", { filePath, encoding: payload.encoding });
+    if (readback?.content !== payload.content) {
       throw Object.assign(new Error("Saved file read-back does not match editor content"), { code: "SAVE_NOT_VERIFIED" });
     }
     // re-check AFTER the read-back: a switch or replacement here must not bind the destination to another document
@@ -883,6 +968,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     tab.path = filePath;
     if (!tab.customTitle) tab.title = filePath.slice(filePath.lastIndexOf("/") + 1);
     tab.originalContent = content;
+    tab.diskFormat = tab.textFormat;
     tab.content = current;
     tab.dirty = current !== content;
     this._renderTabStrip?.();
@@ -994,13 +1080,14 @@ export class OsTextEditorApp extends OsAppShellBase {
    * command at a time, so a click or key that arrives while another command is still settling waits its turn instead of being
    * dropped after a short retry window. Failures are logged and return null, never thrown.
    */
-  runCommand(id, input = {}) {
-    const turn = (this._humanQueue || Promise.resolve()).then(() => this.runCommandNow(id, input));
+  runCommand(id, input = {}, options = {}) {
+    const turn = (this._humanQueue || Promise.resolve()).then(() => this.runCommandNow(id, input, options));
     this._humanQueue = turn.catch(() => null);
     return turn;
   }
 
-  async runCommandNow(id, input) {
+  /** A failure is told to the person, unless `quiet`: the caller says it, or nothing was there to do. */
+  async runCommandNow(id, input, { quiet = false } = {}) {
     const deadline = Date.now() + HUMAN_COMMAND_WAIT_MS;
     for (;;) {
       if (this.destroyed) return null;
@@ -1009,6 +1096,8 @@ export class OsTextEditorApp extends OsAppShellBase {
         if (error.code === "COMMAND_BUSY" && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 25)); continue; }
         this.log.warn("Text Editor command failed", { commandId: id, code: error.code, message: error.message });
         this.lastCommandError = error;
+        // A refusal to show rich text has its own note; a target that is gone was overtaken by the person's next step.
+        if (!quiet && !["STALE_TARGET", "RICH_WOULD_LOSE_CONTENT"].includes(error.code)) this.tellFailure(error);
         return null;
       }
     }
@@ -1022,7 +1111,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     const tab = this.currentTab;
     if (!tab || !this.model) return super.saveActiveFileAs();
     this.flushActiveEditorToTab();
-    const selectedPath = await this.showFileSelectorDialog("save-file", this.config.supportedExtensions || []);
+    const selectedPath = await this.showFileSelectorDialog("save-file", this.config.supportedExtensions || [], { askReplace: false });
     if (!selectedPath) return null;
     if (this.currentTab !== tab) {
       await this._alert(this.t("The active document changed while choosing a destination; nothing was saved."));
@@ -1031,6 +1120,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     const exists = await this.rpc("FileManagerRpc.getFileMetadata", { filePath: selectedPath }).then(() => true, () => false);
     let replace = false;
     if (exists) {
+      // What the yes gives up is the other file; that this document is still the one in front is checked before writing.
       const choice = await this.showDialog("choice", this.t("A file with this name already exists. Replace it?"), {
         title: this.t("Replace file"), isDestructive: true,
         actions: [{ id: "cancel", value: "cancel", label: this.t("Cancel") }, { id: "replace", value: "replace", label: this.t("Replace"), tone: "danger", primary: true }]
@@ -1038,40 +1128,26 @@ export class OsTextEditorApp extends OsAppShellBase {
       if (choice !== "replace") return null;
       replace = true;
     }
-    try {
-      return await this.model.saveDocumentAs({ filePath: selectedPath }, { replace });
-    } catch (error) {
-      this.log.warn("Text Editor Save As failed", { code: error.code, message: error.message });
-      await this._alert(this.t("Could not save file: ") + error.message);
+    return this._saveAsChosen(tab, selectedPath, replace);
+  }
+
+  async _saveAsChosen(tab, selectedPath, replace) {
+    // A question was open until now, and another document may be in front.
+    if (this.currentTab !== tab) {
+      await this._alert(this.t("The active document changed while choosing a destination; nothing was saved."));
       return null;
     }
-  }
-
-  /** Text Editor writes UTF-8 only. A file with other bytes is shown but never written: a save would replace them. */
-  async readDocumentFile(filePath, encoding = "utf8") {
-    const text = await super.readDocumentFile(filePath, encoding);
-    if (encoding !== "utf8") return text;
-    this._notUtf8 ||= new Set();
-    // The replacement character stands for bytes that are not UTF-8, unless the file holds that character itself.
-    // Until that is known, and when it can't be found out, the file counts as not UTF-8: nothing is saved over it.
-    if (text.includes("\uFFFD")) {
-      this._notUtf8.add(filePath);
-      if (!isUtf8(await super.readDocumentFile(filePath, "base64"))) return text;
+    try {
+      return await this.model.saveDocumentAs({ filePath: selectedPath }, { replace, document: documentReference(this, tab) });
+    } catch (error) {
+      this.log.warn("Text Editor Save As failed", { code: error.code, message: error.message });
+      if (error.code === "ENCODING_CANNOT_HOLD" && await this.offerUtf8(tab, error)) return this._saveAsChosen(tab, selectedPath, replace);
+      if (error.code === "ENCODING_CANNOT_HOLD") return null;
+      await this._alert(error.code === "NOT_A_TEXT_NAME"
+        ? this.t("“{name}” is a name for another kind of file. Choose a name for a text file, such as notes.txt.", { name: path.basename(selectedPath) })
+        : this.unsavedGuard.problemText(tab.title, error));
+      return null;
     }
-    this._notUtf8.delete(filePath);
-    return text;
-  }
-
-  _readOnlyReason(tab) {
-    if (!tab?.path || !this._notUtf8?.has(tab.path)) return null;
-    return this.t("“{name}” isn't stored as UTF-8. You can read it here, but not change it. The file stays as it is.", { name: tab.title });
-  }
-
-  async saveFile(tab, options = {}) {
-    const reason = this._readOnlyReason(tab);
-    if (!reason) return super.saveFile(tab, options);
-    if (options.notifyOnError !== false) await this._alert(reason);
-    return false;
   }
 
   // Path-bound Save runs the same verified command an agent uses; an untitled tab still needs the human Save As picker.
@@ -1079,12 +1155,17 @@ export class OsTextEditorApp extends OsAppShellBase {
     const tab = this.currentTab;
     if (!tab || !tab.path) return super.saveActiveFile();
     await this.liveDocs?.checkNow(tab.path);
-    if (this._conflicts.has(tab.id)) { this._refreshChangeBar(); return; }   // the bar asks first; Keep Mine then saves
+    if (this._conflicts.has(tab.id)) { this._refreshChangeBar(); return false; }   // the bar asks first; Keep Mine then saves
     this._autoSaver.cancel(tab.id);
     this.lastCommandError = null;
-    if (await this.runCommand("document.save", { filePath: tab.path }) === null) {
-      await this._alert(this.t("Could not save file: ") + (this.lastCommandError?.message || ""));
+    this.lastSaveProblem = null;
+    this.lastSaveError = null;
+    if (await this.runCommand("document.save", { filePath: tab.path }, { quiet: true }) === null) {
+      if (this.lastSaveError?.code === "ENCODING_CANNOT_HOLD") return (await this.offerUtf8(tab, this.lastSaveError)) ? this.saveActiveFile() : false;
+      await this._alert(this.lastSaveProblem || this.unsavedGuard.problemText(tab.title, this.lastCommandError));
+      return false;
     }
+    return true;
   }
 
   // Clean tabs close through the contract; a tab with unsaved changes keeps the human Save / Don't Save / Cancel dialog.
@@ -1120,8 +1201,9 @@ export class OsTextEditorApp extends OsAppShellBase {
   // The contract reads these, so every change that matters to a subscriber tells the domain.
   _renderTabStrip() {
     super._renderTabStrip();
+    if (this.statusEncoding) this.statusEncoding.textContent = this._formatLabel();
     this.liveDocs?.sync((this.documentTabs || []).map(tab => tab.path));
-    for (const id of [...this._conflicts.keys()]) if (!this.documentTabs?.some(tab => tab.id === id && tab.path)) this._conflicts.delete(id);
+    for (const id of [...this._conflicts.keys()]) if (!this.documentTabs?.some(tab => tab.id === id && tab.path)) { this._conflicts.delete(id); this._conflictFormats.delete(id); }
     this.model?.notify();
   }
 
@@ -1136,7 +1218,30 @@ export class OsTextEditorApp extends OsAppShellBase {
   _registerHotkeys() {
     this.registerHotkey("ote-find",     { key: "f", ctrlKey: true }, this.t("Find"),             () => this.openSearch(false));
     this.registerHotkey("ote-replace",  { key: "h", ctrlKey: true }, this.t("Replace"),          () => this.openSearch(true));
+    this.registerHotkey("ote-print",    { key: "p", ctrlKey: true }, this.t("Print"),            () => this.printDocument());
     this.registerHotkey("ote-terminal", { key: "`", ctrlKey: true }, this.t("Toggle Terminal"),  () => this.runCommand("text-editor.terminal.set-open", { open: this.bottomDrawer.dataset.open !== "true" }));
+  }
+
+  /** Opens the print window for the document on screen. */
+  openPrint() {
+    if (!this.model.bufferText()?.trim()) throw Object.assign(new Error("The document is empty"), { code: "DOCUMENT_EMPTY" });
+    if (this.currentTab.mode === "wysiwyg") this._printPreview({ innerHTML: this.ttEditor.getHTML() }, "pre { white-space: pre-wrap; overflow-wrap: anywhere; }");
+    else {
+      const page = this.el("div"), text = this.el("pre");
+      text.setAttribute("dir", "auto");
+      text.textContent = this.model.bufferText();
+      page.append(text);
+      this._printPreview(page, "pre { margin: 0; font: 10pt monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }");
+    }
+    return { printWindowOpened: true };
+  }
+
+  async printDocument() {
+    try { await this.applicationContract.execute("text-editor.document.print", {}); }
+    catch (error) {
+      this.log.warn("Text Editor could not print", { code: error?.code, message: error?.message });
+      this.appClient?.notifier?.toast?.(this.t(error?.code === "DOCUMENT_EMPTY" ? "There is nothing to print in this document." : "The file could not be printed."), { type: "warning" });
+    }
   }
 
   serializeEditorState(tab, { strict = false } = {}) {
@@ -1158,7 +1263,7 @@ export class OsTextEditorApp extends OsAppShellBase {
           }
         }
         // the front matter is not in the editor (the codec shows the body only): written back exactly as the tab holds it
-        return frontMatterOf(tab.content) + markdown;
+        return this._richLines(tab, frontMatterOf(tab.content) + markdown);
       } else if (tab.mode === "code" && this.cmEditor) {
         return this.cmEditor.state.doc.toString();
       }
@@ -1170,6 +1275,9 @@ export class OsTextEditorApp extends OsAppShellBase {
     if (strict) throw Object.assign(new Error("Active editor is not ready to serialize"), { code: "TARGET_NOT_READY" });
     return tab.content || "";
   }
+
+  /** Rich text knows no line endings: what it writes for a file that mixes them gets the one most lines have. */
+  _richLines(tab, text) { return tab.content?.includes("\r") ? withCommonLines(text, tab.content) : text; }
 
   _destroyEditors() {
     if (this.cmEditor) {
@@ -1189,8 +1297,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     const ext = this._ext(tab.path || "");
     const supportsRich = RICH_EXTS.has(ext);
 
-    const readOnlyReason = this._readOnlyReason(tab);
-    if (tab.mode === "wysiwyg" && (!supportsRich || readOnlyReason)) {
+    if (tab.mode === "wysiwyg" && !supportsRich) {
       tab.mode = "code";
     }
 
@@ -1208,8 +1315,6 @@ export class OsTextEditorApp extends OsAppShellBase {
         delete tab.modeFallbackFrom;
         this._hideRichNotice();
       }
-    } else if (readOnlyReason) {
-      this._showNotice(readOnlyReason);
     } else {
       this._hideRichNotice();
     }
@@ -1226,8 +1331,8 @@ export class OsTextEditorApp extends OsAppShellBase {
     this.btnModeWysiwyg.setAttribute("data-active", String(tab.mode === "wysiwyg"));
     this.btnModeCode.setAttribute("data-active",    String(tab.mode === "code"));
 
-    const langLabel = tab.path ? this._ext(tab.path).replace(".", "").toUpperCase() : "Text";
-    this.statusMode.textContent = `${langLabel}${inWysiwyg ? " · Rich Text" : ""}`;
+    const langLabel = tab.path ? this._ext(tab.path).replace(".", "").toUpperCase() : this.t("Text");
+    this.statusMode.textContent = `${langLabel}${inWysiwyg ? ` · ${this.t("Rich Text")}` : ""}`;
 
     if (tab.mode === "code") {
       this._mountCodeMirror(tab, ext);
@@ -1255,12 +1360,13 @@ export class OsTextEditorApp extends OsAppShellBase {
       oneDark, languages
     } = window.CodeMirror;
 
+    const activeLine = highlightActiveLine();
     const isDark = document.documentElement.getAttribute("data-bs-theme") !== "light";
     this._mountedCodeTheme = isDark ? "dark" : "light";
     const exts = [
       lineNumbers(),
       highlightActiveLineGutter(),
-      highlightActiveLine(),
+      activeLine,
       drawSelection(),
       dropCursor(),
       rectangularSelection(),
@@ -1280,10 +1386,14 @@ export class OsTextEditorApp extends OsAppShellBase {
       })
     ];
 
+    if (isProse(ext)) {
+      this.cmContainer.removeAttribute("dir");
+      exts.push(lineDirections(EditorView, activeLine));
+    } else this.cmContainer.dir = "ltr";
+
     if (isDark) {
       exts.push(oneDark);
     }
-    if (this._readOnlyReason(tab)) exts.push(EditorState.readOnly.of(true));
 
     if      (ext === ".js" || ext === ".mjs" || ext === ".ts") exts.push(languages.javascript());
     else if (ext === ".html" || ext === ".htm")                exts.push(languages.html());
@@ -1298,29 +1408,18 @@ export class OsTextEditorApp extends OsAppShellBase {
     else if (ext === ".toml")                                  exts.push(languages.toml());
     else if (ext === ".ini" || ext === ".conf" || ext === ".desktop") exts.push(languages.ini());
 
+    // Only "\n" parts lines, so the other endings of a file that mixes them stay in the text as they are. Always set: an
+    // editor can't change it later, and any open file may come to mix endings. Pasted text gets the usual ending.
+    exts.push(EditorState.lineSeparator.of("\n"));
+    if (EditorView.clipboardInputFilter) exts.push(EditorView.clipboardInputFilter.of(text => text.replace(/\r\n?/gu, "\n")));
+
     this.cmEditor = new EditorView({
       state: EditorState.create({ doc: tab.content, extensions: exts }),
       parent: this.cmContainer
     });
 
-    const tabIdAtMount = tab.id;
-    const tryFocus = () => {
-      if (this._renderingTabId !== tabIdAtMount || !this.cmEditor) return;
-      if (this.cmContainer.offsetHeight > 0) {
-        this.cmEditor.focus();
-      } else {
-        const ro = new ResizeObserver((_, obs) => {
-          obs.disconnect();
-          requestAnimationFrame(() => {
-            if (this._renderingTabId === tabIdAtMount && this.cmEditor) {
-              this.cmEditor.focus();
-            }
-          });
-        });
-        ro.observe(this.cmContainer);
-      }
-    };
-    requestAnimationFrame(tryFocus);
+    const editor = this.cmEditor;
+    focusWhenShown(this.cmContainer, () => { if (this._renderingTabId === tab.id && this.cmEditor === editor) editor.focus(); });
   }
 
   _mountTipTap(tab, ext) {
@@ -1350,34 +1449,32 @@ export class OsTextEditorApp extends OsAppShellBase {
     for (const button of [this.btnAlignLeft, this.btnAlignCenter, this.btnAlignRight]) {
       if (!button) continue;
       button.disabled = !canAlign;
-      button.title = canAlign ? button.title.replace(/ \(not available\)$/u, "") : `${button.title.replace(/ \(not available\)$/u, "")} (not available)`;
+      button.dataset.label ||= button.title;
+      button.title = canAlign ? button.dataset.label : this.t("{label} (not available)", { label: button.dataset.label });
     }
 
-    requestAnimationFrame(() => {
-      if (this.ttEditor && this._renderingTabId === tab.id) {
-        this.ttEditor.commands.focus("end");
-      }
-    });
+    const editor = this.ttEditor;
+    focusWhenShown(this.ttContainer, () => { if (this._renderingTabId === tab.id && this.ttEditor === editor) editor.commands.focus("end"); });
   }
 
   /** Input of a human format action: the tab it was meant for is captured when the action is enqueued. */
   _formatInput(format) {
     const tab = this.currentTab;
-    return tab ? { format, tabId: String(tab.id) } : { format };
+    return tab ? { format, tabId: String(tab.id), ...this._ownFile() } : { format };
   }
 
   /** Slash palette items: each names the format that text-editor.format.toggle applies, so choosing one is the same
    *  contract command, with the same semantics, as the toolbar button. */
   _slashCommands() {
     return [
-      { icon: "bi-type-h1",    label: "Heading 1",    hint: "H1",  format: "h1" },
-      { icon: "bi-type-h2",    label: "Heading 2",    hint: "H2",  format: "h2" },
-      { icon: "bi-type-h3",    label: "Heading 3",    hint: "H3",  format: "h3" },
-      { icon: "bi-list-ul",    label: "Bullet List",  hint: "",    format: "bulletList" },
-      { icon: "bi-list-ol",    label: "Ordered List", hint: "",    format: "orderedList" },
-      { icon: "bi-code-square", label: "Code Block",  hint: "```", format: "codeBlock" },
-      { icon: "bi-quote",      label: "Blockquote",   hint: ">",   format: "blockquote" },
-      { icon: "bi-hr",         label: "Divider",      hint: "---", format: "hr" }
+      { icon: "bi-type-h1",    label: this.t("Heading 1"),    hint: "H1",  format: "h1" },
+      { icon: "bi-type-h2",    label: this.t("Heading 2"),    hint: "H2",  format: "h2" },
+      { icon: "bi-type-h3",    label: this.t("Heading 3"),    hint: "H3",  format: "h3" },
+      { icon: "bi-list-ul",    label: this.t("Bullet List"),  hint: "",    format: "bulletList" },
+      { icon: "bi-list-ol",    label: this.t("Ordered List"), hint: "",    format: "orderedList" },
+      { icon: "bi-code-square", label: this.t("Code Block"),  hint: "```", format: "codeBlock" },
+      { icon: "bi-quote",      label: this.t("Blockquote"),   hint: ">",   format: "blockquote" },
+      { icon: "bi-hr",         label: this.t("Divider"),      hint: "---", format: "hr" }
     ];
   }
 
@@ -1414,7 +1511,8 @@ export class OsTextEditorApp extends OsAppShellBase {
       const item = document.createElement("button");
       item.className = "ote-slash-item";
       item.dataset.active = String(i === 0);
-      item.innerHTML = `<i class="bi ${cmd.icon} ote-slash-icon"></i><span class="ote-slash-label">${cmd.label}</span><span class="ote-slash-hint">${cmd.hint}</span>`;
+      item.innerHTML = `<i class="bi ${cmd.icon} ote-slash-icon"></i><span class="ote-slash-label"></span><span class="ote-slash-hint">${cmd.hint}</span>`;
+      item.querySelector(".ote-slash-label").textContent = cmd.label;
       item.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         this._slashIdx = i;
@@ -1452,9 +1550,10 @@ export class OsTextEditorApp extends OsAppShellBase {
     // the exact editor, tab and document this slash was typed in: the restore below is only ever valid for that triple
     const editor = this.ttEditor;
     const originTabId = this.currentTab?.id ?? null;
+    const originFile = this._ownFile();
     editor.chain().focus().deleteRange({ from: blockStart, to: from }).run();
     const afterDeletion = editor.state.doc;
-    const outcome = await this.runCommand("text-editor.format.toggle", { format: cmd.format, ...(originTabId !== null ? { tabId: String(originTabId) } : {}) });
+    const outcome = await this.runCommand("text-editor.format.toggle", { format: cmd.format, ...(originTabId !== null ? { tabId: String(originTabId) } : {}), ...originFile });
     // a refused or unverified command must not silently eat what the person typed, and must never write into another tab, a
     // replaced editor or over an edit made meanwhile
     const sameContext = !this.destroyed && this.ttEditor === editor && editor.isDestroyed !== true
@@ -1483,7 +1582,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     const ext = this._ext(tab.path || "");
     let content = html;
     if (ext === ".md" || ext === ".mdx") {
-      try { content = frontMatterOf(tab.content) + this.markdownCodec.toMarkdown(html); } catch (e) {}
+      try { content = this._richLines(tab, frontMatterOf(tab.content) + this.markdownCodec.toMarkdown(html)); } catch (e) {}
     }
     tab.content = content;
     this.markActiveTabDirty(content !== tab.originalContent);
@@ -1516,13 +1615,22 @@ export class OsTextEditorApp extends OsAppShellBase {
     throw Object.assign(new Error(this.richRefusalMessage(check)), { code: "RICH_WOULD_LOSE_CONTENT" });
   }
 
-  /** Fixed wording from a tag-kind list or a reason: never document text. */
+  /** Fixed wording from a tag-kind list or a reason, in the person's language: never document text. */
   richRefusalMessage(check) {
-    const names = { img: "image", picture: "image", svg: "graphic", video: "video", audio: "audio", iframe: "embedded frame", object: "embedded object", embed: "embedded object", input: "task-list checkbox" };
-    const kinds = [...new Set((check.blockers || []).map(tag => (/^(table|thead|tbody|tfoot|tr|th|td|caption|colgroup)$/u.test(tag) ? "table" : names[tag] || tag)))];
-    if (check.reason === "html-source-only") return "Rich text is not available for HTML files because it would drop their structure and attributes; they stay in source-code mode";
-    if (kinds.length) return `Rich text cannot show this Markdown without losing content (${kinds.join(", ")}); it stays in source-code mode`;
-    return "Rich text cannot be used for this Markdown because it could not be checked; it stays in source-code mode";
+    const kindOf = tag => {
+      if (/^(table|thead|tbody|tfoot|tr|th|td|caption|colgroup)$/u.test(tag)) return this.t("table");
+      if (tag === "img" || tag === "picture") return this.t("image");
+      if (tag === "svg") return this.t("graphic");
+      if (tag === "video") return this.t("video");
+      if (tag === "audio") return this.t("audio");
+      if (tag === "iframe") return this.t("embedded frame");
+      if (tag === "object" || tag === "embed") return this.t("embedded object");
+      return tag === "input" ? this.t("task-list checkbox") : tag;
+    };
+    const kinds = [...new Set((check.blockers || []).map(kindOf))].join(", ");
+    if (check.reason === "html-source-only") return this.t("Rich text is not available for HTML files because it would drop their structure and attributes; they stay in source-code mode");
+    if (kinds) return this.t("Rich text cannot show this Markdown without losing content ({kinds}); it stays in source-code mode", { kinds });
+    return this.t("Rich text cannot be used for this Markdown because it could not be checked; it stays in source-code mode");
   }
 
   _showRichNotice(check) { this._showNotice(this.richRefusalMessage(check)); }
@@ -1670,6 +1778,7 @@ export class OsTextEditorApp extends OsAppShellBase {
       this.performSearch(true);
     } else {
       this._cancelRegexSearch();
+      this._markMatch(null);
       this.searchMatches = [];
       this.searchIndex = 0;
       this.searchRevision = null;
@@ -1705,6 +1814,7 @@ export class OsTextEditorApp extends OsAppShellBase {
       this.searchPhase = "idle";
       this.searchErrorCode = null;
       this.searchCount.textContent = "";
+      this._markMatch(null);
       return;
     }
     if (reset) this.searchIndex = 0;
@@ -1733,6 +1843,7 @@ export class OsTextEditorApp extends OsAppShellBase {
     this.searchErrorCode = null;
     if (this.searchMatches.length === 0) {
       this.searchCount.textContent = this.t("No results");
+      this._markMatch(null);
       return;
     }
     if (this.searchIndex >= this.searchMatches.length) this.searchIndex = 0;
@@ -1908,20 +2019,40 @@ export class OsTextEditorApp extends OsAppShellBase {
     const match = this.searchMatches[index];
     this.searchCount.textContent = `${index + 1} / ${this.searchMatches.length}`;
 
-    const tab = this.currentTab;
+    const tab = this.currentTab, typing = this._typingInSearch();
+    this._markMatch(null);
     if (tab.mode === "code" && this.cmEditor) {
       this.cmEditor.dispatch({
         selection: { anchor: match.from, head: match.to },
         scrollIntoView: true
       });
-      this.cmEditor.focus();
+      if (!typing) this.cmEditor.focus();
     } else if (tab.mode === "wysiwyg" && this.ttEditor) {
       try {
         this.ttEditor.commands.setTextSelection({ from: match.from, to: match.to });
         this.ttEditor.view.dispatch(this.ttEditor.state.tr.scrollIntoView());
       } catch (e) {}
-      this.ttEditor.commands.focus();
+      if (typing) this._markMatch(match); else this.ttEditor.commands.focus();
     }
+  }
+
+  /** While somebody types a word to find, the keyboard stays there: in the document the next letter would replace the match. */
+  _typingInSearch() {
+    const field = this.searchPanel?.ownerDocument?.activeElement;
+    return Boolean(field && (field === this.findInput || field === this.replaceInput));
+  }
+
+  /** The rich text shows its selection only when it has the keyboard, so the match gets a mark of its own. */
+  _markMatch(match) {
+    const marks = globalThis.CSS?.highlights;
+    if (!marks || !globalThis.Highlight) return;
+    marks.delete("ote-match");
+    if (!match) return;
+    try {
+      const { view } = this.ttEditor, from = view.domAtPos(match.from), to = view.domAtPos(match.to), range = view.dom.ownerDocument.createRange();
+      range.setStart(from.node, from.offset); range.setEnd(to.node, to.offset);
+      marks.set("ote-match", new globalThis.Highlight(range));
+    } catch (error) { this.log.debug("The match could not be marked", { message: error?.message }); }
   }
 
   findNext() { this._jumpToMatch(this.searchIndex + 1); }
@@ -2062,12 +2193,33 @@ export class OsTextEditorApp extends OsAppShellBase {
     this.liveDocs = new LiveDocumentWatch({
       rpc: (method, params) => this.rpc(method, params),
       socket: this.appClient?.rpcClient?.socket,
-      read: filePath => this.readDocumentFile(filePath, "utf8"),
+      read: filePath => this._readLive(filePath),
       baseline: filePath => this.documentTabs?.find(tab => tab.path === filePath)?.originalContent ?? null,
       onChange: (filePath, content, info) => this.applyExternalChange(filePath, content, info)
     });
     this.liveDocs.sync((this.documentTabs || []).map(tab => tab.path));
     return this.liveDocs;
+  }
+
+  /**
+   * The file's text now, and in _readFormats how it is stored. The same text in another encoding or with other line endings:
+   * the next save follows the file. With other text, applyExternalChange decides.
+   */
+  async _readLive(filePath) {
+    const { text, format } = await this.readTextDocument(filePath);
+    this._readFormats.set(filePath, format);
+    const tab = this.documentTabs?.find(item => item.path === filePath);
+    if (tab && text === tab.originalContent && sameFormat(tab.textFormat, tab.diskFormat)) this._followFile(tab, format);
+    return text;
+  }
+
+  get _readFormats() { return this.__readFormats || (this.__readFormats = new Map()); }
+
+  /** The tab is stored the way its file is now. */
+  _followFile(tab, format) {
+    const changed = !sameFormat(tab.textFormat, format);
+    tab.textFormat = tab.diskFormat = format;
+    if (changed) this._renderTabStrip();
   }
 
   /** Text of a tab as its file would hold it: the live buffer when mounted, otherwise the stored content. */
@@ -2086,26 +2238,53 @@ export class OsTextEditorApp extends OsAppShellBase {
     if (!tab || this.destroyed || typeof disk !== "string") return { applied: false };
     const base = String(tab.originalContent ?? "");
     if (disk === base) return { applied: false };
+    const format = this._readFormats.has(filePath) ? this._readFormats.get(filePath) : tab.diskFormat;
+    const fileText = withFileLines(disk, format), baseText = withFileLines(base, tab.diskFormat);
+    if (fileText === baseText) return { applied: false };   // the same file, only read in another form
+    const from = tab.textFormat;
     if (!tab.dirty) {
       tab.originalContent = disk;
-      this._applyBufferText(tab, disk, { by });
+      this._followFile(tab, format);
+      this._applyBufferText(tab, disk, { by, from });
       this._announceChange(tab, by, "reloaded");
       return { applied: true, outcome: "reloaded" };
     }
     const form = this._mergeForm(tab);
-    const merged = mergeText(form(base), form(this._tabText(tab)), form(disk));
+    const mine = this._tabText(tab);
+    // When one side mixes line endings the texts are compared as the file holds them; else only their lines count.
+    const mixed = [base, mine, disk].some(text => text.includes("\r"));
+    const merged = mixed ? mergeText(form(baseText), form(withFileLines(mine, from)), form(fileText)) : mergeText(form(base), form(mine), form(disk));
     if (merged.ok) {
+      const own = sameFormat(from, tab.diskFormat) ? format : from;   // an encoding the person chose stays
+      let text = merged.text, stored = this._withLinesOf(own, format);
+      if (mixed) {
+        if (tab.mode === "wysiwyg") text = withCommonLines(text, fileText);
+        ({ text, format: stored } = normalizeLines({ text, format: this._withLinesOf(own, null) }));
+      }
       tab.originalContent = disk;
-      this._applyBufferText(tab, merged.text, { by });
+      tab.diskFormat = format;
+      tab.textFormat = stored;
+      this._applyBufferText(tab, text, { by, from });
+      this._renderTabStrip();
       this._announceChange(tab, by, "merged");
       this._scheduleAutoSave(tab);
       return { applied: true, outcome: "merged" };
     }
     this._autoSaver.cancel(tab.id);
     this._conflicts.set(tab.id, disk);
+    this._conflictFormats.set(tab.id, format);   // the tab keeps its own until the person chose Reload
     this._refreshChangeBar();
     this.model?.notify();
     return { applied: false, outcome: "conflict" };
+  }
+
+  get _conflictFormats() { return this.__conflictFormats || (this.__conflictFormats = new Map()); }
+
+  /** `format` with the line endings of `lines`. */
+  _withLinesOf(format, lines) {
+    if (!format) return withLineEnding(UTF8, lines);
+    const { eol: _eol, ...encoding } = format;
+    return withLineEnding(encoding, lines);
   }
 
   /**
@@ -2125,21 +2304,30 @@ export class OsTextEditorApp extends OsAppShellBase {
   /**
    * Put `text` into a tab. Mounted: as ONE editor transaction (minimal changes, so cursor/selection/scroll are mapped and a
    * single undo reverts it), highlighted briefly. Not mounted: stored, shown when the tab is selected.
+   * `from`: how the text shown until now was stored. A text that brings its own line endings first gives the shown one its
+   * endings, outside the undo history, so an undo takes back the change and not the endings of the whole file.
    */
-  _applyBufferText(tab, text, { by = "external" } = {}) {
+  _applyBufferText(tab, text, { by = "external", from = null } = {}) {
     const mounted = this.currentTab === tab && this._renderingTabId === tab.id;
     if (!mounted) {
       tab.content = text;
       tab.dirty = text !== tab.originalContent;
+      if (tab.dirty) this.keepDraft(tab);
       this._renderTabStrip();
       this.scheduleSaveTabsState();
       return { mode: tab.mode, mounted: false };
     }
     if (tab.mode === "code" && this.cmEditor) {
       const view = this.cmEditor;
+      const Transaction = view.state.update?.({})?.constructor;
+      if (from?.eol && text.includes("\r")) {
+        const endings = [...view.state.doc.toString().matchAll(/\r\n?|\n/gu)]
+          .map(({ 0: end, index }) => ({ from: index, to: index + end.length, insert: withFileLines(end, from) }));
+        const unrecorded = Transaction?.addToHistory?.of?.(false);
+        if (endings.length) view.dispatch({ changes: endings, ...(unrecorded ? { annotations: [unrecorded] } : {}) });
+      }
       const changes = textChanges(view.state.doc.toString(), text);
       if (changes.length) {
-        const Transaction = view.state.update?.({})?.constructor;
         const userEvent = Transaction?.userEvent?.of?.(by === "assistant" ? "assistant.edit" : "external.reload");
         view.dispatch({ changes, ...(userEvent ? { annotations: [userEvent] } : {}) });
         this._flashCode(changedRanges(changes));
@@ -2232,9 +2420,9 @@ export class OsTextEditorApp extends OsAppShellBase {
     if (!tab || !this._conflicts.has(tab.id)) { bar.hide(); return; }
     const name = tab.title || path.basename(tab.path || "");
     bar.show(this.t("{name} changed on disk while you were editing the same lines. Which version do you want?", { name }), [
-      { id: "reload", label: this.t("Reload"), primary: true, run: () => this.resolveConflict(tab.id, "reload") },
-      { id: "keep", label: this.t("Keep Mine"), run: () => this.resolveConflict(tab.id, "keep") },
-      { id: "compare", label: this.t("Compare"), run: () => this.resolveConflict(tab.id, "compare") }
+      { id: "reload", label: this.t("Reload"), primary: true, run: () => this.runCommand("text-editor.disk-change.reload", { document: documentReference(this, tab) }) },
+      { id: "keep", label: this.t("Keep Mine"), run: () => this.runCommand("text-editor.disk-change.keep", { tabId: String(tab.id), path: tab.path, diskVersion: this.model.diskVersion(tab) }) },
+      { id: "compare", label: this.t("Compare"), run: () => this.runCommand("text-editor.disk-change.compare", { tabId: String(tab.id) }) }
     ]);
   }
 
@@ -2250,8 +2438,11 @@ export class OsTextEditorApp extends OsAppShellBase {
       return true;
     }
     this._conflicts.delete(tabId);
+    const from = tab.textFormat, format = this._conflictFormats.has(tabId) ? this._conflictFormats.get(tabId) : tab.diskFormat;
+    this._conflictFormats.delete(tabId);
     tab.originalContent = disk;
-    if (choice === "reload") this._applyBufferText(tab, disk, { by: "external" });
+    tab.diskFormat = format;
+    if (choice === "reload") { this._followFile(tab, format); this._applyBufferText(tab, disk, { by: "external", from }); }
     else { tab.dirty = true; this._renderTabStrip(); this._scheduleAutoSave(tab); }
     this._refreshChangeBar();
     this.model?.notify();
@@ -2261,16 +2452,17 @@ export class OsTextEditorApp extends OsAppShellBase {
   setAutoSave(enabled) {
     this._autoSave = enabled === true;
     try { globalThis.localStorage?.setItem(AUTO_SAVE_KEY, this._autoSave ? "on" : "off"); } catch { /* preference only */ }
-    if (this._autoSave) for (const tab of this.documentTabs || []) this._scheduleAutoSave(tab);
-    else this._autoSaver.clear();
+    const savesNow = this._autoSave ? (this.documentTabs || []).filter(tab => this._scheduleAutoSave(tab)).map(tab => tab.path) : [];
+    if (!this._autoSave) this._autoSaver.clear();
     this._updateMenu();
     this.model?.notify();
-    return { autoSave: this._autoSave };
+    return { autoSave: this._autoSave, savesNow };
   }
 
   _scheduleAutoSave(tab) {
-    if (!this._autoSave || !tab?.path || !tab.dirty || this._conflicts.has(tab.id) || this.destroyed) return;
+    if (!this._autoSave || !tab?.path || !tab.dirty || this._conflicts.has(tab.id) || this.destroyed) return false;
     this._autoSaver.schedule(tab.id, () => { this.autoSaveTab(tab.id).catch(error => this.log.warn("Auto-save failed", { code: error?.code, message: error?.message })); });
+    return true;
   }
 
   /**
@@ -2291,21 +2483,28 @@ export class OsTextEditorApp extends OsAppShellBase {
         catch (error) { this._setLiveStatus(this.t("Auto Save paused: {reason}", { reason: error.message }), 8000); return false; }
       }
       const saved = await this.saveFile(tab, { notifyOnError: false });
-      this._setLiveStatus(saved ? this.t("Saved") : this.t("Auto Save could not write the file"), saved ? 1500 : 8000);
+      const words = this.lastSaveError?.code === "ENCODING_CANNOT_HOLD"
+        ? this.t("Auto Save paused: {encoding} has no place for {characters}. Press Save to choose.", { encoding: this.lastSaveError.encoding, characters: this.lastSaveError.characters.join(" ") })
+        : this.t("Auto Save could not write the file");
+      this._setLiveStatus(saved ? this.t("Saved") : words, saved ? 1500 : 8000);
       return saved === true;
     } finally {
       this._autoSaving = false;
     }
   }
 
+  /** The active document's file, for a button that runs a command which has to name it. */
+  _ownFile() { return this.currentTab?.path ? { path: this.currentTab.path } : {}; }
+
   /** The Assistant's live edit of an open document (text-editor.document.replace-text). */
   replaceAgentText({ tabId: id, path: filePath, find, replace }) {
     if (typeof find !== "string" || !find.length) throw Object.assign(new Error("find must be the exact, non-empty text to replace"), { code: "INVALID_TEXT" });
     let tab = id ? this.documentTabs.find(item => String(item.id) === id) : filePath ? this.documentTabs.find(item => item.path === filePath) : this.currentTab;
     if (!tab) throw Object.assign(new Error("No open tab has that document"), { code: "TARGET_NOT_FOUND" });
+    this.model.requireNamedFile(filePath, tab);
     if (this.currentTab !== tab) this.selectTab(tab.id);
     if (this.currentTab !== tab || this._renderingTabId !== tab.id) throw Object.assign(new Error("The document editor is still loading"), { code: "TARGET_NOT_READY" });
-    if (this._conflicts.has(tab.id)) throw Object.assign(new Error("This document has an unresolved change on disk; the person must choose Reload or Keep Mine first"), { code: "DOCUMENT_CONFLICT" });
+    if (this._conflicts.has(tab.id)) throw Object.assign(new Error("This document has an unresolved change on disk; reload it, keep this version or compare the two first"), { code: "DOCUMENT_CONFLICT" });
     const current = this.serializeEditorState(tab);
     const at = current.indexOf(find);
     if (at < 0) throw Object.assign(new Error("The text to replace is not in the document; read it again and copy it exactly"), { code: "FIND_NOT_FOUND" });
@@ -2327,6 +2526,7 @@ export class OsTextEditorApp extends OsAppShellBase {
   }
 
   updateCursorPos(line, col) {
+    this._cursor = { line, column: col };
     this.statusPos.textContent = this.t("Ln {line}, Col {col}", { line, col });
   }
 
@@ -2337,11 +2537,13 @@ export class OsTextEditorApp extends OsAppShellBase {
       { labelKey: "Open File…",  icon: "folder",              hint: "Ctrl+O", action: () => this.openFileSelector() },
       { labelKey: "Save", icon: "save", hint: "Ctrl+S", disabled: () => !tab(), action: () => this.saveActiveFile() },
       { labelKey: "Save As…",    icon: "save2",                               disabled: () => !tab(), action: () => this.saveActiveFileAs() },
+      { labelKey: "Print",       icon: "printer",            hint: "Ctrl+P", disabled: () => !tab(), action: () => this.printDocument() },
+      { labelKey: "Convert to UTF-8", icon: "translate", commandId: "text-editor.document.set-encoding", commandInput: () => ({ encoding: "utf-8", ...this._ownFile() }), disabled: () => !tab() || encodingLabel(tab().textFormat) === "UTF-8" },
       { labelKey: "Close Tab",   icon: "x-lg",               hint: "Ctrl+W", disabled: () => !tab(), action: () => this.closeTab(this.activeTabId) },
       { labelKey: "Auto Save", type: "checkbox", commandId: "text-editor.view.auto-save", checked: () => this._autoSave === true, commandInput: () => ({ enabled: this._autoSave !== true }) },
       { type: "separator" },
-      { labelKey: "Undo",        icon: "arrow-counterclockwise", hint: "Ctrl+Z", commandId: "text-editor.edit.undo" },
-      { labelKey: "Redo",        icon: "arrow-clockwise",        hint: "Ctrl+Y", commandId: "text-editor.edit.redo" },
+      { labelKey: "Undo",        icon: "arrow-counterclockwise", hint: "Ctrl+Z", commandId: "text-editor.edit.undo", commandInput: () => this._ownFile() },
+      { labelKey: "Redo",        icon: "arrow-clockwise",        hint: "Ctrl+Y", commandId: "text-editor.edit.redo", commandInput: () => this._ownFile() },
       { type: "separator" },
       { labelKey: "Find",        icon: "search",              hint: "Ctrl+F", action: () => this.openSearch(false) },
       { labelKey: "Replace",     icon: "search",              hint: "Ctrl+H", action: () => this.openSearch(true) },

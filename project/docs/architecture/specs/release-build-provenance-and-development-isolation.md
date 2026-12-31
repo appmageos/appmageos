@@ -118,6 +118,17 @@ from Arch fails too. Arch's list isn't complete, so a clean result doesn't prove
 that nothing is known. It is a step of the release workflow; `build-os.sh`
 doesn't run it.
 
+## Downloads of the build and its tools
+
+What the build or one of its tools downloads is checked against a committed
+SHA-256 or a signature before anything uses it. Nothing is piped into a shell.
+Repositories are taken at a reviewed commit, container images by digest, and
+cargo keeps to the lock file (`--locked`). `scripts/check-build-downloads.py`
+runs in the build and in `just sync` and names every place without a check. A
+place that can't have one there says why in a comment, `# verified-by:` or
+`# unsigned-download:`. The programs in the image have their own gate,
+`scripts/check-root-downloads.py`.
+
 ## Arch Linux Archive snapshot pinning
 
 The OS image's own Arch package set (`Mirror=` in `mkosi.conf`, for every
@@ -128,6 +139,15 @@ profile and the boot image), the shell builder container
 builder and the tools tree share one date. The image's date may be newer when
 no library that our programs link to changed its soname in between, never older.
 `scripts/check-build-provenance.sh` asserts this.
+
+The image's packages never go back: a release with an older kernel or library than the
+last one would bring repaired faults back, and a program may not open data that its newer
+version wrote. So the image may have a newer date than the builder and the tools tree, and
+that is no reason to move it back to theirs. Before our programs are
+compiled, `scripts/check-image-packages.py not-older <profile>` compares the snapshot and our own packages with
+`scripts/last-release-packages.tsv` and stops when one would be older, naming each. The
+release workflow writes that file after each release; the build also stops when the file is
+of an earlier release than the newest one in `CHANGELOG.md`.
 
 A pin counts only when mkosi reads it. `scripts/check-image-packages.py` asks
 mkosi which mirror it uses and whether it checks signatures, and stops the build

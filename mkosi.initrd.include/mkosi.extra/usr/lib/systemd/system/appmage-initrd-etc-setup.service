@@ -12,6 +12,8 @@ OnFailureJobMode=replace-irreversibly
 
 [Service]
 Type=oneshot
+# umask: it makes folders of /var and /etc that every account passes through
+UMask=0022
 ExecStart=/usr/lib/appmage/appmage-initrd-etc-setup
 RemainAfterExit=yes
 

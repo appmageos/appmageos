@@ -41,7 +41,7 @@ function setup({ windowRegion = null } = {}) {
   const button = fakeElement();
   const banner = fakeElement({ textContent: "" });
   overlay.root = {
-    style: {}, isConnected: true,
+    dataset: {}, style: {}, addEventListener() {}, removeEventListener() {}, isConnected: true,
     querySelector: (sel) => sel === "#btn-capture" ? button : sel === ".screenshot-error" ? banner : null,
     querySelectorAll: () => []
   };

@@ -3,12 +3,14 @@ title: Files development
 description: Component-owned operations, real filesystem models and bounded migration validation.
 guide: developer
 version: 0.2.0
-last_updated: 2026-10-20
+last_updated: 2026-12-25
 maturity: preview
 ---
 
 <!-- Generated from subsystems/web-runtime/apps/files/docs/development.md by just agent-catalogue. Edit that source, not this publication input. -->
 
+
+Specification: `project/docs/architecture/design/subsystems/web-runtime/apps/file-manager-app.md`
 
 # Files development
 
@@ -54,3 +56,10 @@ horizontal scrollbar:
 - The places sidebar never scrolls sideways: long names ellipsize, with the full name as a tooltip.
 
 `tests/files-columns-fit.test.js` checks the fit at widths from 480 to 3840px.
+
+## The open and save window
+
+It is the shared resource picker (`OsResourcePicker.js`, kind `file`) for every app, not a part
+of Files. A choice in it gives an app access to that file, so it is for the person only
+(`data-human-only`); the Assistant names paths in its own commands instead. **New Folder**,
+the name search and the sort order work in the shown folder only.

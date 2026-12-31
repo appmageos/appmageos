@@ -47,6 +47,31 @@ test("the Assistant and automations cannot erase, whatever token they hold", asy
   assert.equal(env.root.length, 0);
 });
 
+test("root's refusal to lose the last administrator arrives with its code and in plain words, on every way", async () => {
+  const env = await setUp(), refused = (reason) => Object.assign(new Error("User operation failed: Root1's text"), { type: `org.appmage.Root1.Error.${reason}` });
+  env.homed.appServer = { getService: async () => ({ run: async () => { throw refused("LastAdministrator"); } }) };
+  for (const change of [() => env.homed.updatePrivileges("dee", false), () => env.homed.updateMembership("dee", "wheel", false), () => env.homed.remove("dee", {})]) {
+    await assert.rejects(change(), { code: "LAST_ADMINISTRATOR", message: /at least one administrator who can sign in\. Make another person/ });
+  }
+  env.homed.appServer = { getService: async () => ({ run: async () => { throw refused("ChangeNotConfirmed"); } }) };
+  await assert.rejects(env.homed.updatePassword("dee", "new one"), { code: "CHANGE_NOT_CONFIRMED", message: /not confirmed yet/ });
+  env.homed.appServer = { getService: async () => ({ run: async () => { throw new Error("User operation failed: something else"); } }) };
+  await assert.rejects(env.homed.updatePrivileges("dee", false), /something else/);
+});
+
+test("the disk use homed reports for this computer reaches the list of people", async (t) => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const bin = await mkdtemp(`${tmpdir()}/homed-`), path = process.env.PATH;
+  t.after(async () => { process.env.PATH = path; await rm(bin, { recursive: true, force: true }); });
+  const record = { userName: "dee", memberOf: ["users"], storage: "subvolume", status: { "0123456789abcdef0123456789abcdef": { state: "active", diskUsage: 5368709120 } } };
+  await writeFile(`${bin}/getent`, "#!/bin/sh\necho 'dee:x:60100:60100:Dee:/home/dee:/bin/bash'\n", { mode: 0o755 });
+  await writeFile(`${bin}/homectl`, `#!/bin/sh\necho '${JSON.stringify(record)}'\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${path}`;
+  const [dee] = await (await setUp()).homed.list();
+  assert.deepEqual([dee.diskUsage, dee.state], [5368709120, "active"]);
+});
+
 test("deleting and erasing need the administrator window", async () => {
   const env = await setUp({ elevated: false });
   await assert.rejects(env.system.deleteUser({ username: "dee", erase: true }, { elevationToken: "token" }), /elevation is required/);

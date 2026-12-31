@@ -449,7 +449,7 @@ THEN_AN_ADMINISTRATOR = {
 }
 
 
-def check_agent_verbs(source, facade, authorization):
+def check_agent_verbs(source, facade, authorization, exceptions=THEN_AN_ADMINISTRATOR):
     """The session agent lets a verb through without the administrator window exactly when Root1's rule for its
     method is not an administrator's. Otherwise a person can't use what is theirs. It reads each answer as one text."""
     answers = {method.name: word.value.value for method in ast.walk(ast.parse(facade)) if isinstance(method, ast.FunctionDef)
@@ -470,13 +470,15 @@ def check_agent_verbs(source, facade, authorization):
         if rule.decide:
             continue  # it depends on what is asked; the agent's own tests cover both ways
         seen.add(method[1])
-        window = rule.access in (authorization.ADMINISTRATOR, authorization.ONE_TIME) or method[1] in THEN_AN_ADMINISTRATOR
+        window = rule.access in (authorization.ADMINISTRATOR, authorization.ONE_TIME) or method[1] in exceptions
         for verb in re.findall(r'"([a-z0-9-]+)"', re.split(r"\bif\b|=>", arm)[0]):
             if (verb in first) == window:
                 problems.append(f"{verb}: the session agent {'needs no' if window else 'wants the'} administrator window, but "
                                 f"{method[1]} is {'an administrator' if window else 'the person'}'s in Root1 (is_user_first_operation)")
     if not seen:
         problems.append("the session agent's verbs were not found")
+    problems += [f"THEN_AN_ADMINISTRATOR has {name}, which the session agent doesn't call or Root1's table gives to an administrator itself"
+                 for name in exceptions if name not in seen or authorization.TABLE[name].access in (authorization.ADMINISTRATOR, authorization.ONE_TIME)]
     return problems
 
 

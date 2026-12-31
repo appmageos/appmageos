@@ -19,6 +19,7 @@ export class MediaPlaybackState {
     this.activeSubtitleTrack = null;
     this.radioMeta = { station: "", streamTitle: "", bitrate: 0 };
     this.errorMessage = null;
+    this.notice = null; // what did not play: { kind, title, item, next, stopped, count }
 
     this.stateListeners = new Set();
     this.timeListeners = new Set();
@@ -47,6 +48,16 @@ export class MediaPlaybackState {
     this.duration = track?.duration || 0;
     this.buffered = 0;
     this.errorMessage = null;
+    this.subtitleTracks = [];
+    this.activeSubtitleTrack = null;
+    this.notifyState();
+  }
+
+  /** What became known about the track after it began: the position and the subtitles stay. */
+  completeTrack(track, details) {
+    Object.assign(track, details);
+    if (this.currentTrack !== track) return;
+    if (!this.duration) this.duration = track.duration || 0;
     this.notifyState();
   }
 
@@ -54,6 +65,12 @@ export class MediaPlaybackState {
     if (this.status === status && this.errorMessage === error) return;
     this.status = status;
     this.errorMessage = error;
+    this.notifyState();
+  }
+
+  setNotice(notice) {
+    if (this.notice === notice) return;
+    this.notice = notice;
     this.notifyState();
   }
 

@@ -25,6 +25,12 @@
     "gemini",
     "bot"
   ],
+  "searchWords": {
+    "es": ["ia", "inteligencia artificial", "ayudante", "bot"],
+    "ar": ["ذكاء اصطناعي", "الذكاء الاصطناعي", "مساعد", "روبوت"],
+    "ta": ["செயற்கை நுண்ணறிவு", "ஏஐ", "உதவி"],
+    "hi": ["एआई", "कृत्रिम बुद्धिमत्ता", "असिस्टेंट", "मदद"]
+  },
   "launch": {
     "mode": "component",
     "route": "/agent",

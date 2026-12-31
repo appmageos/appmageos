@@ -56,3 +56,27 @@ test("downloading and waiting rows offer a translated Cancel", () => {
     assert.match(html, /class="btn btn-sm btn-outline-secondary lam-cancel-btn" data-id="qwen3-1.7b">⟦Cancel⟧</, phase);
   }
 });
+
+test("a voice that is no longer offered says so and names the new default, and can still be deleted", () => {
+  const html = panel()._renderRow({ ...base, id: "piper-en-single", kind: "tts", state: "downloaded", retired: { replacedBy: "piper-en-ljspeech" } });
+  assert.match(html, /⟦This voice still works but is no longer offered\. A new default voice is available: \{name\}⟧/);
+  assert.match(html, /lam-delete-btn/);
+  assert.doesNotMatch(panel()._renderRow({ ...base, state: "downloaded", retired: null }), /no longer offered/);
+});
+
+test("a limit on the use of a model stands in its row before the download, with the terms; the credits name every model", () => {
+  const rights = { license: "Open <1>", source: "https://example.org/l", data: { about: "Texts", source: "https://example.org/d", published: false }, credits: ["Someone (CC BY 4.0)"],
+    limits: [{ kind: "research-data", name: "Study", source: "https://example.org/s" }, { kind: "revenue", name: null, source: "https://example.org/r" }] };
+  const p = panel();
+  p.shell.t = (key, words = {}) => key.replace(/\{(\w+)\}/gu, (all, name) => words[name] ?? all);
+  const row = p._renderRow({ ...base, state: "not-downloaded", rights });
+  assert.match(row, /lam-download-btn/);
+  assert.match(row, /only be used for research \(Study\)/);
+  assert.match(row, /may not use this model commercially/);
+  assert.match(row, /data-address="https:\/\/example\.org\/r"/);
+  assert.match(row, /Open &lt;1&gt;/);
+  const credits = p._renderCredits([{ ...base, rights }, { id: "built-in", rights: { ...rights, limits: [] } }]);
+  assert.match(credits, /Thanks to: Someone \(CC BY 4\.0\)/);
+  assert.match(credits, /built-in/);
+  assert.match(credits, /say in detail/);
+});

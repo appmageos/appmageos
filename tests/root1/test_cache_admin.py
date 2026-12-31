@@ -18,7 +18,7 @@ sys.path.insert(0, str(LIB))
 from appmage_dbus_server.cache_admin import CacheAdminOperations  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from memory_folder import memory_folder  # noqa: E402
-from root1_call import administrator, refused_callers  # noqa: E402
+from root1_call import Root, administrator, refused_callers  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("appmage_cache_policy_admin", LIB / "appmage_cache_policy.py")
 POLICY = importlib.util.module_from_spec(spec)
@@ -53,9 +53,17 @@ class CacheAdmin(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_sizes_of_every_account(self):
+    def rows(self, root):
+        self.service.sender_uid, self.service.is_administrator = root.sender_uid, root.is_administrator
+        return {r["uid"]: r for r in json.loads(root.call("CacheAccounts", self.ops.accounts))["accounts"]}
+
+    def test_a_standard_account_sees_its_own_size_only(self):
+        self.assertEqual([1001], list(self.rows(Root(admin=False, uid=1001))))
+        self.assertEqual([], list(self.rows(Root(admin=False, uid=1002))))
+
+    def test_an_administrator_sees_every_account(self):
         self.active.add(1000)
-        rows = {r["uid"]: r for r in json.loads(self.ops.accounts())["accounts"]}
+        rows = self.rows(Root(admin=True, uid=1000))
         self.assertEqual(rows[1000]["name"], "ana")
         self.assertTrue(rows[1000]["active"])
         self.assertGreaterEqual(rows[1001]["cacheBytes"], 65536)

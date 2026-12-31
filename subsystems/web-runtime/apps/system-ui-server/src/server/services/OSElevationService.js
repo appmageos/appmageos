@@ -1,12 +1,17 @@
-import { BaseService, serverSecret } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, endsIn, hasEnded, serverSecret } from "../../../../user-session-server/src/runtime-kit/index.js";
 import crypto from "crypto";
 import net from "net";
 import { loadOrCreatePersistentSecret } from "../helpers/persistent-secret.js";
 import { noteElevationNeed } from "../helpers/elevation-needs.js";
 import { liveAdminPasswordHint } from "../helpers/availability.js";
+import { currentTask } from "../helpers/agent-actor.js";
+import { agentBehind } from "../helpers/whose-words.js";
+import { machineHasPassword, NO_PASSWORD_WORDS } from "../helpers/machine-policy.js";
 
 const TOKEN_VERSION = "elev1";
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
+/** An approval given to an agent ends sooner, like the one for its own commands (AIAgentService). */
+const AGENT_TTL_MS = 5 * 60 * 1000;
 const ALLOWED_SCOPES = new Set([
   "app.launch.elevated",
   "settings.system",
@@ -97,7 +102,7 @@ export default class OSElevationService extends BaseService {
   async syncSessionAgentGrant(userId) {
     const keep = {};
     for (const item of this.activeElevations.values()) {
-      if (item.subjectUserId !== userId || item.expiresAt <= Date.now()) continue;
+      if (item.subjectUserId !== userId || hasEnded(item)) continue;
       for (const scope of item.scopes || []) keep[scope] = Math.max(keep[scope] || 0, item.expiresAt);
     }
     await this.notifySessionAgent(Object.keys(keep).length ? { kind: "revoke", keep } : { kind: "revoke" });
@@ -127,9 +132,12 @@ export default class OSElevationService extends BaseService {
       };
     }
 
-    if (await this.hasPasswordlessSudo(user)) {
+    // An account that needs no password still has to see and answer what an agent asks for.
+    if (!agentBehind() && await this.hasPasswordlessSudo(user)) {
       return this.grantElevation({ user, appId, windowId, scopes: normalizedScopes, reason, method: "polkit-nopasswd" });
     }
+
+    if (!(await machineHasPassword(this.machinePolicyPath))) return { granted: false, requiresPassword: false, code: "NO_PASSWORD", reason: NO_PASSWORD_WORDS.administrator };
 
     if (!password) {
       // While trying AppMageOS the prompt says what the live account's password is.
@@ -214,16 +222,45 @@ export default class OSElevationService extends BaseService {
 
     const elevation = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     const active = this.activeElevations.get(elevation.elevationId);
-    if (!active || active.expiresAt < Date.now()) {
+    if (!active || hasEnded(active)) {
       this.activeElevations.delete(elevation.elevationId);
       return null;
     }
     return active;
   }
 
-  _verifyElevationToken(token, { appId = null, windowId = null, scopes = [] } = {}) {
+  /**
+   * The person's approval is for what they do themselves. An agent uses only one that was given to it: for a request
+   * of its own (giveToAssistant), in the conversation that made it, or one asked for in the very task it does in a window.
+   * `shownInWindow`: a window reads for its own display, where the person sees it; that never covers a call of the agent's own.
+   */
+  coversCaller(active, shownInWindow = false) {
+    const agent = agentBehind();
+    if (!agent) return true;
+    if (agent.by === "page") return shownInWindow || active.agentTask === agent.task;
+    const given = active.givenTo?.get(currentTask());
+    return Boolean(given) && !hasEnded(given);
+  }
+
+  /** The person answered a request with this approval that the conversation or run TASK made (agent-actor.js); no other one may use it. */
+  giveToAssistant(elevationId, task, until) {
+    const active = this.activeElevations.get(elevationId);
+    if (active && task) (active.givenTo ||= new Map()).set(task, until);
+  }
+
+  /** Whether the agent behind this call has a live approval of its own for one of SCOPES. */
+  agentHolds(scopes) {
+    return [...this.activeElevations.values()].some(active => !hasEnded(active) && this.coversCaller(active) && active.scopes.some(scope => scopes.includes(scope)));
+  }
+
+  /** Whether an approval for one of SCOPES is open that the agent behind this call was not given. */
+  personHolds(scopes) {
+    return [...this.activeElevations.values()].some(active => !hasEnded(active) && !this.coversCaller(active) && active.scopes.some(scope => scopes.includes(scope)));
+  }
+
+  _verifyElevationToken(token, { appId = null, windowId = null, scopes = [], shownInWindow = false } = {}) {
     const active = this._activeElevation(token);
-    if (!active) return null;
+    if (!active || !this.coversCaller(active, shownInWindow)) return null;
     if (appId && active.appId !== appId) return null;
     if (windowId && active.windowId && active.windowId !== windowId) return null;
     const requiredScopes = this.normalizeScopes(scopes);
@@ -267,6 +304,8 @@ export default class OSElevationService extends BaseService {
 
   grantElevation({ user, appId, windowId, scopes, reason, method, until = Infinity }) {
     const now = Date.now();
+    const agentTask = agentBehind()?.task || null;
+    const lasts = Math.min(until - now, agentTask ? AGENT_TTL_MS : DEFAULT_TTL_MS, ...scopes.map((scope) => SCOPE_TTL_MS[scope] || DEFAULT_TTL_MS));
     const elevation = {
       version: TOKEN_VERSION,
       elevationId: crypto.randomUUID(),
@@ -278,8 +317,9 @@ export default class OSElevationService extends BaseService {
       scopes,
       reason,
       method,
+      agentTask,
       issuedAt: now,
-      expiresAt: Math.min(until, now + Math.min(DEFAULT_TTL_MS, ...scopes.map((scope) => SCOPE_TTL_MS[scope] || DEFAULT_TTL_MS)))
+      ...endsIn(lasts)
     };
     const token = this.sign(elevation);
     this.activeElevations.set(elevation.elevationId, elevation);

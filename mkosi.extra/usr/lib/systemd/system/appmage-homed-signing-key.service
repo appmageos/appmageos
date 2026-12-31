@@ -6,6 +6,7 @@ Before=systemd-homed.service
 
 [Service]
 Type=oneshot
+UMask=0077
 ExecStart=/usr/lib/appmage/ensure-homed-signing-key
 RemainAfterExit=yes
 

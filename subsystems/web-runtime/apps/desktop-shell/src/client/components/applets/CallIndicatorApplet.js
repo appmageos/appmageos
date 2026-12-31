@@ -1,4 +1,4 @@
-import { DesktopComponentBase } from "@appmage/app-sdk/component";
+import { DesktopComponentBase, peerLabel } from "@appmage/app-sdk/component";
 
 const ACTIVE_STATES = new Set(["OUTGOING", "DIALING", "RINGING", "EARLY_MEDIA", "INCOMING", "ESTABLISHED", "HELD", "TRANSFERRING", "ENDING"]);
 
@@ -53,7 +53,7 @@ export class CallIndicatorApplet extends DesktopComponentBase {
     const duration = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
     const ownerIcon = this.call.mediaOwner === "agent" ? "robot" : "telephone-fill";
     this.element.innerHTML = `<i class="bi bi-${ownerIcon}"></i><span>${this.call.state === "INCOMING" ? this.t("Incoming") : duration}</span>`;
-    this.element.title = `${this.call.displayName || this.call.peerUri} · ${this.call.state}`;
+    this.element.title = `${peerLabel(this.call.displayName || this.call.peerUri)} · ${this.call.state}`;
   }
 
   _stopTimer() { if (this.timer) clearInterval(this.timer); this.timer = null; }

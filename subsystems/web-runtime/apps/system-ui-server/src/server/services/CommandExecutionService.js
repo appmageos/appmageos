@@ -2,8 +2,17 @@ import { BaseService, childEnvironment } from "../../../../user-session-server/s
 import { IncusProvider } from "./machines/providers/IncusProvider.js";
 import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
 import { readFile, writeFile, rename, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { ensureIsolatedNetwork, networkIsolation, bindInstance, assertAdmission, cutInstance, hostAddressesFrom, IsolationError } from "./machines/network-isolation.js";
+import { TrialGuests, MADE_KEY } from "./machines/trial-guests.js";
+import { ContainerDesktops } from "./machines/container-desktops.js";
+import { isOwnContainerImage, isRecordedImage } from "./machines/own-images.js";
 import { withNetworkFileLock, NETWORK_LOCK_DIR } from "./machines/network-lock.js";
 
 // A host whose isolated guest failed its post-start check is not ready for trials until an operator
@@ -22,6 +31,21 @@ export const JOB_OPERATIONS = Object.freeze([
 ]);
 /** What reaches into a virtual machine from outside: only with this computer's own yes (DeviceDesktopGate.job). */
 export const MACHINE_JOBS = Object.freeze(["create", "start", "stop", "restart", "config", "destroy"].map((step) => `machines.instance.${step}`));
+/** Root1's refusals of a restart, shutdown or log out, by the name of its error: whoever asked is told these words. */
+const ROOT_REFUSALS = Object.freeze({
+  UnsavedWork: ["UNSAVED_WORK", "Somebody at this computer has unsaved work."],
+  UpdateRunning: ["UPDATE_RUNNING", "An update is being installed on this computer."],
+  ShutdownHeld: ["SHUTDOWN_HELD", "A program on this computer has to finish first."],
+});
+/** An image's name goes into file names and commands: letters, digits, dots, dashes and underscores, and no path or option. */
+const IMAGE_NAME = /^[a-z0-9][a-z0-9._-]{0,127}$/iu;
+/** What an image was made from, as properties of the image in Incus: its name can stay while its content changes. */
+const DISK_KEY = "appmage.sha256", METADATA_KEY = "appmage.metadata-sha256";
+// On a container image that this service imported itself, with its release: what it may remove again. It proves nothing else.
+const OWN_IMPORT_KEY = "appmage.own-container";
+const assertImageName = (name) => {
+  if (!IMAGE_NAME.test(name)) throw Object.assign(new Error("That is not a name for an image."), { code: "IMAGE_NAME_INVALID" });
+};
 const AUDITED = /^(machines\.(instance\.(create|start|stop|restart|config|destroy)|network\.(ensure|resolve)|image\.pull)|system\.(power|console|oscfg))/u;
 
 /**
@@ -51,6 +75,9 @@ export default class CommandExecutionService extends BaseService {
     super(appServer, config);
     this.name = "CommandExecutionService";
     this.incus = config.incusProvider || new IncusProvider(config.incusOptions || {});
+    /** What this agent made for trials itself; DeviceDesktopGate asks it when nobody is there to be asked. */
+    this.trialGuests = new TrialGuests({ incus: this.incus, ...(config.trialGuests || {}) });
+    this.containerDesktops = new ContainerDesktops({ incus: this.incus, trialGuests: this.trialGuests, ownImages: () => this.ownImages, ...(config.containerDesktops || {}) });
   }
 
   async initialize() {
@@ -78,7 +105,14 @@ export default class CommandExecutionService extends BaseService {
     try {
       const result = await (await this._getRemoteRootClient())[method]();
       if (result?.ok === false) problem = result.error || result.message || "refused";
-    } catch (err) { problem = err.message || String(err); }
+    } catch (err) {
+      const refusal = ROOT_REFUSALS[String(err?.type || "").replace(/^org\.appmage\.Root1\.Error\./u, "")];
+      if (refusal) {
+        this.log.info(`${operation} refused`, { reason: refusal[0] });
+        throw Object.assign(new Error(refusal[1]), { code: refusal[0] });
+      }
+      problem = err.message || String(err);
+    }
     if (problem) {
       this.log.error(`${operation} failed`, { error: problem });
       throw Object.assign(new Error(`This computer could not ${words}.`), { code: "ROOT_CALL_FAILED" });
@@ -316,21 +350,73 @@ export default class CommandExecutionService extends BaseService {
     return mkdtemp(path.join(os.tmpdir(), "appmage-image-"));
   }
 
+  /** One file of an image to `destPath`. `httpsOnly`: also where the address leads to another one. */
+  async _downloadFile(url, destPath, { httpsOnly = false } = {}) {
+    this.log.info(`Downloading ${url} -> ${destPath}...`);
+    // Try curl first for robust streaming and low memory footprint
+    try {
+      await promisify(execFile)("curl", [
+        "-f", "-L",
+        ...(httpsOnly ? ["--proto", "=https", "--proto-redir", "=https"] : []),
+        "--retry", "3",
+        "--retry-delay", "2",
+        "-s", "-S",
+        "-o", destPath,
+        "--url", url
+      ], { env: childEnvironment(), timeout: 600_000 });
+      this.log.info(`Downloaded ${destPath} via curl.`);
+      return;
+    } catch (curlErr) {
+      if (httpsOnly) throw new Error(`Failed to download ${url}: ${curlErr.message}`);
+      this.log.warn(`curl download failed (${curlErr.message}), falling back to fetch stream...`);
+    }
+
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`Failed to download ${url}: HTTP ${resp.status} ${resp.statusText}`);
+    if (!resp.body) throw new Error(`Empty response body from ${url}`);
+    await pipeline(Readable.fromWeb(resp.body), createWriteStream(destPath));
+    this.log.info(`Downloaded ${destPath} via fetch stream.`);
+  }
+
+  /**
+   * The image `reference` is in Incus. A given fingerprint, or digests, say which one: another one under the same name doesn't count, the right
+   * one is fetched and takes the name. Resolves with its `fingerprint`, which a machine is made from.
+   */
   async _ensureAppMageOsImage(reference = "appmageos-dev", options = {}) {
+    // A second request for the same image waits for the first one's download.
+    const key = JSON.stringify([reference, options.sha256 || null, options.metadataSha256 || null, options.fingerprint || null, options.url || null, options.metadataUrl || null]);
+    this.imageFetches ||= new Map();
+    if (!this.imageFetches.has(key)) this.imageFetches.set(key, this._fetchAppMageOsImage(reference, options).finally(() => this.imageFetches.delete(key)));
+    return await this.imageFetches.get(key);
+  }
+
+  async _fetchAppMageOsImage(reference, options) {
     const rawRef = String(reference || "appmageos-dev");
     const cleanRef = rawRef.replace(/^images:/, "").trim();
+    assertImageName(cleanRef);
     const isDev = cleanRef.includes("dev");
 
-    // 1. Check if image is already present in Incus store
+    const digest = (field) => {
+      const value = options[field] ? String(options[field]).toLowerCase().replace(/^sha256:/, "") : null;
+      if (value && !/^[a-f0-9]{64}$/.test(value)) throw new Error(`${field} must be a hex digest`);
+      return value;
+    };
+    const wantDisk = digest("sha256"), wantMetadata = digest("metadataSha256"), wantFingerprint = digest("fingerprint");
+    const trialHost = (await this.trialGuests.trialUser()) !== null;
+    const notVerifiable = () => Object.assign(new Error("A host for trials takes an image only over https and with its fingerprint and the digests of its disk and its metadata."), { code: "IMAGE_NOT_VERIFIABLE" });
+    if (trialHost && !(wantDisk && wantMetadata && wantFingerprint)) throw notVerifiable();
+
+    // 1. Check if the image is already in the Incus store: the one with this fingerprint, which Incus computed from its
+    // content; or with these digests, which an image can also claim in its own metadata; or without any the one with this name.
+    const verified = Boolean(wantFingerprint || wantDisk || wantMetadata);
     try {
-      const rawList = await this.incus._request("GET", "/1.0/images?recursion=1");
-      const exists = (rawList || []).some(img =>
-        (img.aliases || []).some(a => a.name === cleanRef || a.name === rawRef) ||
-        img.fingerprint === cleanRef
-      );
-      if (exists) {
+      const image = (await this.incus._request("GET", "/1.0/images?recursion=1") || []).find((img) => (wantFingerprint ? img.fingerprint === wantFingerprint : verified
+        ? (!wantDisk || img.properties?.[DISK_KEY] === wantDisk) && (!wantMetadata || img.properties?.[METADATA_KEY] === wantMetadata)
+        : (img.aliases || []).some((a) => a.name === cleanRef || a.name === rawRef) || img.fingerprint === cleanRef));
+      if (image) {
+        if (verified) await this._nameImage(cleanRef, image.fingerprint);
         this.log.info(`Incus image '${cleanRef}' is already available in local image store.`);
-        return { ok: true, reference: cleanRef, status: "already_present" };
+        return { ok: true, reference: cleanRef, status: "already_present", fingerprint: image.fingerprint };
       }
     } catch (checkErr) {
       this.log.debug(`Failed to pre-check existing Incus images: ${checkErr.message}`);
@@ -354,8 +440,8 @@ export default class CommandExecutionService extends BaseService {
       qcow2Url = String(options.url);
       metadataUrl = String(options.metadataUrl);
     }
-    const wantSha256 = options.sha256 ? String(options.sha256).toLowerCase().replace(/^sha256:/, "") : null;
-    if (wantSha256 && !/^[a-f0-9]{64}$/.test(wantSha256)) throw new Error("sha256 must be a hex digest");
+    // On a host for trials nothing is fetched that can't be checked: both files over https, each with its digest.
+    if (trialHost && !(explicitSource && [qcow2Url, metadataUrl].every((url) => URL.canParse(url) && new URL(url).protocol === "https:"))) throw notVerifiable();
 
     this.log.info(`Ensuring Incus image '${cleanRef}' from OSPortal (${portalUrl})...`);
 
@@ -377,94 +463,254 @@ export default class CommandExecutionService extends BaseService {
     }
 
     // 4. Download into writable temp/cache directory
-    const fs = await import("node:fs");
-    const { pipeline } = await import("node:stream/promises");
-    const { Readable } = await import("node:stream");
-    const { execFile } = await import("node:child_process");
-    const { promisify } = await import("node:util");
-    const execFileAsync = promisify(execFile);
-
     const workDir = await this._newImageFolder();
     try {
       const tmpMetadata = path.join(workDir, `metadata-${cleanRef}.tar.xz`);
       const tmpQcow2 = path.join(workDir, `disk-${cleanRef}.qcow2`);
 
-      const downloadFile = async (url, destPath) => {
-        this.log.info(`Downloading ${url} -> ${destPath}...`);
-        // Try curl first for robust streaming and low memory footprint
-        try {
-          await execFileAsync("curl", [
-            "-f", "-L",
-            "--retry", "3",
-            "--retry-delay", "2",
-            "-s", "-S",
-            "-o", destPath,
-            url
-          ], { env: childEnvironment(), timeout: 600_000 });
-          this.log.info(`Downloaded ${destPath} via curl.`);
-          return;
-        } catch (curlErr) {
-          this.log.warn(`curl download failed (${curlErr.message}), falling back to fetch stream...`);
-        }
-
-        const resp = await fetch(url);
-        if (!resp.ok) {
-          throw new Error(`Failed to download ${url}: HTTP ${resp.status} ${resp.statusText}`);
-        }
-        if (!resp.body) {
-          throw new Error(`Empty response body from ${url}`);
-        }
-        const fileStream = fs.createWriteStream(destPath);
-        const nodeStream = Readable.fromWeb ? Readable.fromWeb(resp.body) : Readable.from(resp.body);
-        await pipeline(nodeStream, fileStream);
-        this.log.info(`Downloaded ${destPath} via fetch stream.`);
-      };
-
       // Download metadata & qcow2
-      await downloadFile(metadataUrl, tmpMetadata);
-      await downloadFile(qcow2Url, tmpQcow2);
+      await this._downloadFile(metadataUrl, tmpMetadata, { httpsOnly: trialHost });
+      await this._downloadFile(qcow2Url, tmpQcow2, { httpsOnly: trialHost });
 
-      // A digest from the caller is checked before anything is imported.
-      if (wantSha256) {
-        const { createHash } = await import("node:crypto");
+      // The digests from the caller are checked before anything is imported. Incus names an image by the digest of both files together.
+      const both = createHash("sha256"), digests = [];
+      for (const [file, want] of [[tmpMetadata, wantMetadata], [tmpQcow2, wantDisk]]) {
         const hash = createHash("sha256");
-        for await (const chunk of fs.createReadStream(tmpQcow2)) hash.update(chunk);
+        for await (const chunk of createReadStream(file)) { hash.update(chunk); both.update(chunk); }
         const got = hash.digest("hex");
-        if (got !== wantSha256) {
-          throw new Error(`Image digest mismatch for '${cleanRef}': expected ${wantSha256}, got ${got}`);
-        }
-        this.log.info(`Image digest verified for '${cleanRef}'`);
+        digests.push(got);
+        if (want && got !== want) throw new Error(`Image digest mismatch for '${cleanRef}': expected ${want}, got ${got}`);
+        if (want) this.log.info(`Image digest verified for '${path.basename(file)}'`);
       }
 
       // 5. Import into Incus
-      this.log.info(`Importing downloaded image into Incus with alias '${cleanRef}'...`);
-      try {
-        const { stdout, stderr } = await execFileAsync("incus", [
-          "image", "import",
-          tmpMetadata,
-          tmpQcow2,
-          "--alias", cleanRef
-        ], {
-          timeout: 600_000,
-          env: childEnvironment({ PATH: `/usr/bin:/usr/local/bin:${process.env.PATH || ""}` })
-        });
-        this.log.info(`Incus image import succeeded for '${cleanRef}': ${stdout || stderr}`);
-      } catch (importErr) {
-        this.log.error(`incus image import failed: ${importErr.message}`);
-        throw new Error(`Failed to import Incus image '${cleanRef}': ${importErr.message}`);
-      }
+      const fingerprint = both.digest("hex");
+      if (wantFingerprint && fingerprint !== wantFingerprint) throw new Error(`Image fingerprint mismatch for '${cleanRef}': expected ${wantFingerprint}, got ${fingerprint}`);
+      await this._placeImage({ metadata: tmpMetadata, image: tmpQcow2, fingerprint, alias: cleanRef, properties: { [METADATA_KEY]: digests[0], [DISK_KEY]: digests[1] } });
+      return { ok: true, reference: cleanRef, status: "pulled", fingerprint };
     } finally {
       await rm(workDir, { recursive: true, force: true }).catch(() => {}); // whatever happened, the disk is not left full
     }
 
-    return {
-      ok: true,
-      reference: cleanRef,
-      status: "pulled"
-    };
   }
 
-  async executeJob(job) {
+  /** Two checked files, `metadata` and `image`, become the image `fingerprint` in Incus, with `properties`, and `alias` stands for it. */
+  async _placeImage({ metadata, image, fingerprint, alias, properties = {} }) {
+    const known = await this.incus._request("GET", `/1.0/images/${fingerprint}`).catch((error) => { if (error.notFound) return null; throw error; });
+    if (!known) {
+      this.log.info(`Importing downloaded image into Incus for '${alias}'...`);
+      let said;
+      try {
+        said = await this._runIncus(["image", "import", metadata, image]);
+      } catch (importErr) {
+        this.log.error(`incus image import failed: ${importErr.message}`);
+        throw new Error(`Failed to import Incus image '${alias}': ${importErr.message}`);
+      }
+      const made = /\b[0-9a-f]{64}\b/u.exec(said)?.[0];
+      if (made && made !== fingerprint) {
+        await this.incus._request("DELETE", `/1.0/images/${made}`).catch((error) => this.log.warn(`An image that is not the expected one was not removed: ${error.message}`));
+        throw new Error(`Failed to import Incus image '${alias}': it became ${made}, not ${fingerprint}`);
+      }
+    }
+    await this.incus._request("PATCH", `/1.0/images/${fingerprint}`, { properties });
+    await this._nameImage(alias, fingerprint);
+  }
+
+  /** What the command said. */
+  async _runIncus(args) {
+    const { stdout } = await promisify(execFile)("incus", args, { timeout: 600_000, env: childEnvironment({ PATH: `/usr/bin:/usr/local/bin:${process.env.PATH || ""}`, LC_ALL: "C" }) });
+    return stdout;
+  }
+
+  /**
+   * `name` stands for the image `fingerprint` from now on. The one it stood for is removed when it was fetched here by its
+   * digests (DISK_KEY) and has no other name; any other image stays. Machines that were made from it have their own disk and go on.
+   */
+  async _nameImage(name, fingerprint) {
+    const at = `/1.0/images/aliases/${encodeURIComponent(name)}`;
+    const old = await this.incus._request("GET", at).catch((error) => { if (error.notFound) return null; throw error; });
+    if (old?.target === fingerprint) return;
+    if (!old) { await this.incus._request("POST", "/1.0/images/aliases", { name, target: fingerprint }); return; }
+    await this.incus._request("PUT", at, { target: fingerprint, description: old.description || "" });
+    this.log.info(`Incus image '${name}' is another one now: ${old.target.slice(0, 12)} -> ${fingerprint.slice(0, 12)}`);
+    try {
+      const image = await this.incus._request("GET", `/1.0/images/${old.target}`);
+      if (image?.properties?.[DISK_KEY] && !image.aliases?.length) await this.incus._request("DELETE", `/1.0/images/${old.target}`);
+    } catch (error) { this.log.warn(`The earlier image of '${name}' was not removed: ${error.message}`); }
+  }
+
+  /** Root1's record of our own container images (appmage_dbus_server/own_images.py): the release's signed description. */
+  async _recordOwnImage(version) {
+    const { stdout } = await promisify(execFile)("/usr/lib/appmage/appmage-rootctl", ["own-image-record", version], { env: childEnvironment(), timeout: 310_000, encoding: "utf8" });
+    return JSON.parse(stdout);
+  }
+
+  /**
+   * The fingerprint of our container image of a release, fetched when it isn't here. Only root's record says which image that
+   * is: the request names a version and nothing else, and an image under the right name that isn't on the record is not used.
+   */
+  async _ensureOwnContainerImage(version) {
+    if (typeof version !== "string" || !/^\d{1,4}(\.\d{1,4}){1,3}(-[a-z0-9.]{1,20})?$/u.test(version)) throw Object.assign(new Error("That is not a version of AppMageOS."), { code: "IMAGE_REQUIRED" });
+    this._ownImages ||= new Map();
+    if (!this._ownImages.has(version)) this._ownImages.set(version, this._fetchOwnContainerImage(version).finally(() => this._ownImages.delete(version)));
+    return this._ownImages.get(version);   // several guests at once wait for one download
+  }
+
+  async _fetchOwnContainerImage(version) {
+    const alias = `appmageos-container-${version}`;
+    const find = async (address) => { try { return await this.incus._request("GET", address); } catch (error) { if (error?.statusCode === 404) return null; throw error; } };
+    const named = await find(`/1.0/images/aliases/${alias}`);
+    const image = named && await find(`/1.0/images/${named.target}`);
+    if (await isOwnContainerImage(image, this.ownImages)) return image.fingerprint;   // needs no portal
+
+    let described;
+    try { described = await this._recordOwnImage(version); } catch (error) {
+      const said = String(error.stderr || error.message).trim();
+      this.log.error("The container image of a release was not accepted", { version, error: said });
+      throw Object.assign(new Error(said), { code: "IMAGE_REFUSED" });
+    }
+    const { fingerprint } = described;
+    // The name moves to it; what the name stood for stays: it isn't ours to remove, or the pool may go back to it.
+    if (await find(`/1.0/images/${fingerprint}`)) { await this._nameImage(alias, fingerprint); return fingerprint; }
+    const portal = (await (await this.appServer.getService("OSSupernet")).getPortalUrl()).replace(/\/+$/u, "");
+    const folder = await this._newImageFolder();
+    try {
+      const files = [];
+      for (const { file, sha256, size } of [described.metadata, described.rootfs]) {
+        const target = path.join(folder, path.basename(file));
+        // Root has fetched the description from the same portal and refuses http, except on a development image.
+        await this._downloadFile(`${portal}/artifacts/public/updates/releases/${version}/${file}`, target, { httpsOnly: portal.startsWith("https:") });
+        const hash = createHash("sha256");
+        for await (const chunk of createReadStream(target)) hash.update(chunk);
+        if ((await stat(target)).size !== size || hash.digest("hex") !== sha256) throw Object.assign(new Error(`${file} is not the file the release describes.`), { code: "IMAGE_REFUSED" });
+        files.push(target);
+      }
+      await this._placeImage({ metadata: files[0], image: files[1], fingerprint, alias, properties: { [OWN_IMPORT_KEY]: version } });
+    } finally { await rm(folder, { recursive: true, force: true }).catch(() => {}); }
+    if (!(await isOwnContainerImage(await find(`/1.0/images/${fingerprint}`), this.ownImages))) throw Object.assign(new Error("The imported image is not the one the release describes."), { code: "IMAGE_REFUSED" });
+    await this._removeOldOwnImages();
+    return fingerprint;
+  }
+
+  /** The container images imported here that root's record no longer names, whatever they are called. Containers made from them have their own files. */
+  async _removeOldOwnImages() {
+    try {
+      for (const image of await this.incus._request("GET", "/1.0/images?recursion=1")) {
+        if (image.properties?.[OWN_IMPORT_KEY] && !(await isRecordedImage(image.fingerprint, this.ownImages))) await this.incus._request("DELETE", `/1.0/images/${image.fingerprint}`);
+      }
+    } catch (error) { this.log.warn(`An earlier container image was not removed: ${error.message}`); }
+  }
+
+  /** A trial's container starts only while this host allows containers and its image is on root's record: after either was taken back it isn't started again. */
+  async _refuseUnwantedContainer(name) {
+    const { type, config = {} } = await this.incus.getInstance(name);
+    if (type !== "container") return;
+    await this._requireContainersAllowed();
+    if (!(await isRecordedImage(config["volatile.base_image"], this.ownImages))) {
+      throw Object.assign(new Error("The image of this container is no longer accepted on this computer."), { code: "IMAGE_REFUSED" });
+    }
+  }
+
+  async _requireContainersAllowed() {
+    if (!(await this.trialGuests.allowsContainers())) throw Object.assign(new Error("This host runs trials only in virtual machines."), { code: "CONTAINERS_NOT_ALLOWED" });
+  }
+
+  /** An AppMageOS image a new machine needs is fetched first; without it the creation says what is missing. */
+  async _ensureSourceImage(source) {
+    const alias = source?.alias || source?.reference || "appmageos-dev";
+    if (typeof alias !== "string" || !alias.toLowerCase().includes("appmageos")) return;
+    try { await this._ensureAppMageOsImage(alias, source || {}); } catch (error) {
+      if (source?.sha256 || source?.metadataSha256 || source?.fingerprint) throw error; // never the one that happens to have the name
+      this.log.warn(`Failed to auto-ensure Incus image '${alias}': ${error.message}`);
+    }
+  }
+
+  /** `start` with the guest bound to an isolated network's approved policy, and checked before and after. */
+  async _startIsolated(payload, start) {
+    await this._refuseQuarantined();
+    await this._withNetworkLock(payload.network, async () => {
+      await bindInstance(this.incus, { instance: payload.name, network: payload.network, revision: payload.networkRevision || null, hostAddresses: this._hostAddresses() });
+      await start();
+      // Started: the effective state is checked once more before anyone is shown the guest;
+      // anything that changed under it stops it.
+      try {
+        await assertAdmission(this.incus, { instance: payload.name, revision: payload.networkRevision, hostAddresses: this._hostAddresses() });
+      } catch (err) {
+        // Cut its network, then force-stop it; whatever happened, the host takes no more
+        // isolated guests until an operator resolves it.
+        const outcome = await cutInstance(this.incus, payload.name, this.log);
+        await this._quarantine({ instance: payload.name, network: payload.network, reason: String(err.message).slice(0, 200), ...outcome });
+        this.log.error(`isolation breach: ${payload.name} failed its post-start check (cut=${outcome.cut} stopped=${outcome.stopped}); host quarantined`);
+        throw new IsolationError(`${payload.name} failed its isolation check after starting (network cut: ${outcome.cut}, stopped: ${outcome.stopped}). This host takes no isolated guests until it is resolved.`, "ISOLATION_BREACH");
+      }
+    });
+  }
+
+  /**
+   * A job on a trial's guest, for which nobody was asked: straight in Incus, never through a person's Machines, and only
+   * what a trial needs. A new one is a virtual machine from an image, or a container of our own image of a release
+   * (source type "appmageos-container"); it runs only on the isolated network. Resolves with
+   * null for `config`, which is the same for every machine.
+   */
+  async _trialGuestJob(step, payload, jobId) {
+    const { name } = payload;
+    if (step !== "create" && !(await this.trialGuests.admits({ name, step, named: payload.ownerUser || null }))) {
+      throw Object.assign(new Error("This is not a guest of a trial on this computer."), { code: "NOT_A_TRIAL_GUEST" });
+    }
+    switch (step) {
+      case "create": {
+        const container = payload.source?.type === "appmageos-container";
+        if (container) await this._requireContainersAllowed();
+        const alias = payload.source?.alias;
+        if (!container && (typeof alias !== "string" || !alias)) throw Object.assign(new Error("No image was chosen for this machine."), { code: "IMAGE_REQUIRED" });
+        if (!container) assertImageName(alias);
+        const { cpu, memory, disk } = payload.hardware || {};
+        const size = (value, fallback) => (/^\d{1,5}(\.\d{1,2})?\s?(MiB|GiB|MB|GB)$/u.test(String(value || "")) ? String(value) : fallback);
+        const { fingerprint } = container ? { fingerprint: await this._ensureOwnContainerImage(payload.source.version) } : await this._ensureAppMageOsImage(alias, payload.source);
+        await this.trialGuests.make({ name, user: payload.ownerUser, jobId }, (record) => this.incus.createInstance({
+          name, runtimeType: container ? "incus-container" : "incus-vm", ephemeral: false, source: { type: "image", fingerprint }, ...(container ? { requireOwnImage: true } : {}),
+          hardware: {
+            cpu: { cores: Number.isInteger(cpu?.cores) && cpu.cores > 0 && cpu.cores <= 64 ? cpu.cores : 2 },
+            memory: { sizeString: size(memory?.sizeString, "4GiB") }, disk: { sizeString: size(disk?.sizeString, "20GiB") }, ...(container ? {} : { gpu: { type: "virgl" } }),
+          },
+          config: {
+            "user.appmage.environment": "Trials", "user.appmage.workload": "Trials", "user.appmage.owner": payload.ownerUser,
+            "boot.autostart": "false", // never by itself after a restart of the host: only through the checks of "start"
+            "user.appmage.managed_by": "command-execution-service", ...(container ? { "limits.processes": "4096" } : {}), ...record,
+          },
+        }));
+        return { ok: true, name, status: "created" };
+      }
+      case "start":
+        if (!payload.network) throw new IsolationError("A trial's guest starts only on its isolated network.", "NETWORK_NOT_ISOLATED");
+        await this._refuseUnwantedContainer(name);
+        await this._startIsolated(payload, () => this.incus.startInstance(name));
+        return { ok: true, name, status: "started" };
+      case "stop":
+        await this.incus.stopInstance(name, Boolean(payload.force));
+        return { ok: true, name, status: "stopped" };
+      case "restart":
+        await this._refuseUnwantedContainer(name);
+        await assertAdmission(this.incus, { instance: name, hostAddresses: this._hostAddresses() });
+        await this.incus.restartInstance(name);
+        return { ok: true, name, status: "restarted" };
+      case "destroy":
+        await this.trialGuests.destroy(name);
+        return { ok: true, name, status: "destroyed" };
+      default: return null;
+    }
+  }
+
+  /** The trial account's guests, which no person's Machines lists. */
+  async _trialGuestsOf(user, uid) {
+    if (await this.trialGuests.trialUser() !== user) return [];
+    return (await this.trialGuests.list(user)).map(({ name, type, status, needsAdministrator }) => ({
+      id: name, name, runtimeName: name, type, ownerUser: user, ownerUid: uid, status, config: {}, ...(needsAdministrator ? { needsAdministrator } : {}),
+    }));
+  }
+
+  /** `trialGuest`: DeviceDesktopGate allowed this job as one on a trial's guest. Never read from the job itself. */
+  async executeJob(job, { trialGuest = false } = {}) {
     const { jobId, operation, payload = {} } = job || {};
     if (!operation) {
       throw new Error("Missing required 'operation' in job request");
@@ -477,6 +723,11 @@ export default class CommandExecutionService extends BaseService {
       this.log.info(`job.audit op=${operation} target=${target || "-"} owner=${String(payload.ownerUser || "").replace(/[^\w.-]/gu, "").slice(0, 32) || "-"} job=${String(jobId || "-").slice(0, 64)}`);
     }
 
+    if (trialGuest) {
+      const done = await this._trialGuestJob(operation.slice("machines.instance.".length), payload, jobId);
+      if (done) return done;
+    }
+
     switch (operation) {
       case "machines.instance.create": {
         if (!payload.name) throw new Error("Missing required 'name' in machines.instance.create payload");
@@ -484,15 +735,7 @@ export default class CommandExecutionService extends BaseService {
         let created = false;
         let lastError = null;
 
-        // Auto-ensure AppMageOS Incus image if requested source is an AppMageOS variant
-        const sourceAlias = payload.source?.alias || payload.source?.reference || "appmageos-dev";
-        if (typeof sourceAlias === "string" && sourceAlias.toLowerCase().includes("appmageos")) {
-          try {
-            await this._ensureAppMageOsImage(sourceAlias, payload.source || {});
-          } catch (ensureErr) {
-            this.log.warn(`Failed to auto-ensure Incus image '${sourceAlias}': ${ensureErr.message}`);
-          }
-        }
+        await this._ensureSourceImage(payload.source);
 
         // 1. Register as a Machines component in the requested environment/
         //    workload. This both provisions the VM (via ComponentManager ->
@@ -560,23 +803,7 @@ export default class CommandExecutionService extends BaseService {
           }
         };
         if (payload.network) {
-          await this._refuseQuarantined();
-          await this._withNetworkLock(payload.network, async () => {
-            await bindInstance(this.incus, { instance: payload.name, network: payload.network, revision: payload.networkRevision || null, hostAddresses: this._hostAddresses() });
-            await start();
-            // Started: the effective state is checked once more before anyone is shown the guest;
-            // anything that changed under it stops it.
-            try {
-              await assertAdmission(this.incus, { instance: payload.name, revision: payload.networkRevision, hostAddresses: this._hostAddresses() });
-            } catch (err) {
-              // Cut its network, then force-stop it; whatever happened, the host takes no more
-              // isolated guests until an operator resolves it.
-              const outcome = await cutInstance(this.incus, payload.name, this.log);
-              await this._quarantine({ instance: payload.name, network: payload.network, reason: String(err.message).slice(0, 200), ...outcome });
-              this.log.error(`isolation breach: ${payload.name} failed its post-start check (cut=${outcome.cut} stopped=${outcome.stopped}); host quarantined`);
-              throw new IsolationError(`${payload.name} failed its isolation check after starting (network cut: ${outcome.cut}, stopped: ${outcome.stopped}). This host takes no isolated guests until it is resolved.`, "ISOLATION_BREACH");
-            }
-          });
+          await this._startIsolated(payload, start);
         } else {
           await start();
         }
@@ -651,7 +878,7 @@ export default class CommandExecutionService extends BaseService {
         await this._jobUid(payload);
         const set = payload.set && typeof payload.set === "object" ? payload.set : {};
         const unset = Array.isArray(payload.unset) ? payload.unset : [];
-        const keyOk = (k) => /^user\.[a-z0-9][a-z0-9._-]{0,120}$/i.test(String(k));
+        const keyOk = (k) => k !== MADE_KEY && /^user\.[a-z0-9][a-z0-9._-]{0,120}$/i.test(String(k));
         for (const [k, v] of Object.entries(set)) {
           if (!keyOk(k)) throw new Error(`Only user.* instance config can be set (got '${k}')`);
           if (typeof v !== "string" || v.length > 4096) throw new Error(`Instance config '${k}' must be a string of at most 4096 characters`);
@@ -729,6 +956,8 @@ export default class CommandExecutionService extends BaseService {
           rawList = [];
         }
 
+        const own = new Set();
+        for (const img of rawList || []) if (await isOwnContainerImage(img, this.ownImages)) own.add(img.fingerprint);
         const images = (rawList || []).map(img => {
           const aliases = (img.aliases || []).map(a => a.name);
           return {
@@ -738,6 +967,9 @@ export default class CommandExecutionService extends BaseService {
             architecture: img.architecture,
             sizeBytes: img.size || 0,
             description: img.properties?.description || "",
+            sha256: img.properties?.[DISK_KEY] || null,
+            metadataSha256: img.properties?.[METADATA_KEY] || null,
+            own: own.has(img.fingerprint), // AppMageOS itself as a container, on root's record
             createdAt: img.created_at || null
           };
         });
@@ -752,16 +984,32 @@ export default class CommandExecutionService extends BaseService {
         return {
           ok: true,
           images,
+          trialContainers: await this.trialGuests.allowsContainers(), // this host makes its trials as containers
           targetAlias,
-          isPresent
+          isPresent,
+          // The portal gives trials only to a host that says so: an older agent, or a computer without the mark, doesn't.
+          trialHost: (await this.trialGuests.trialUser()) !== null
         };
       }
 
       case "machines.image.pull": {
+        if (payload.source?.type === "appmageos-container") {
+          await this._requireContainersAllowed();
+          return { ok: true, status: "ready", fingerprint: await this._ensureOwnContainerImage(payload.source.version) };
+        }
         const reference = payload.reference || payload.alias || "appmageos-dev";
         const isVm = payload.vm !== false;
         const cleanRef = reference.replace(/^images:/, "");
         this.log.info(`Pulling Incus image reference=${reference} vm=${isVm}`);
+
+        // On a host for trials every image is one that can be checked, whatever it is called.
+        if (await this.trialGuests.trialUser()) return await this._ensureAppMageOsImage(reference, payload);
+
+        // An AppMageOS release given as its two files and/or with a digest: downloaded, checked
+        // and imported here under exactly this alias.
+        if (reference.toLowerCase().includes("appmageos") && (payload.metadataUrl || payload.sha256 || payload.metadataSha256 || payload.fingerprint)) {
+          return await this._ensureAppMageOsImage(cleanRef, payload);
+        }
 
         // 1. Check if image is already present in Incus image store
         try {
@@ -784,11 +1032,6 @@ export default class CommandExecutionService extends BaseService {
 
         // 2. Prepare pull payload based on source type
         let pullPayload;
-        // An AppMageOS release given as its two files and/or with a digest: downloaded, checked
-        // and imported here under exactly this alias.
-        if (reference.toLowerCase().includes("appmageos") && (payload.metadataUrl || payload.sha256)) {
-          return await this._ensureAppMageOsImage(cleanRef, payload);
-        }
         if (payload.url) {
           pullPayload = {
             source: {
@@ -885,6 +1128,8 @@ export default class CommandExecutionService extends BaseService {
           } catch (err) {
             this.log.warn(`Failed to query os-cfg components for user ${user} (uid ${uid}): ${err.message}`);
           }
+          const listed = new Set(allVms.map((vm) => vm.runtimeName));
+          allVms.push(...(await this._trialGuestsOf(user, uid)).filter((vm) => !listed.has(vm.runtimeName)));
         }
         return { ok: true, data: allVms };
       }
@@ -962,6 +1207,7 @@ export default class CommandExecutionService extends BaseService {
           const seat0Session = sessions.find(s => s.seat === "seat0" || s.tty?.startsWith("tty"));
           if (seat0Session) {
             const uid = Number(seat0Session.uid);
+            // uid range: accounts of the installed system
             if (uid >= 1000 && uid < 65534) {
               activeUser = seat0Session.user || null;
               consoleState = "active_desktop";
@@ -1077,6 +1323,7 @@ export default class CommandExecutionService extends BaseService {
       if (shellName === "nologin" || shellName === "false") continue;
 
       // Regular human desktop users (UID >= 1000 and < 65534, excluding live installer account)
+      // uid range: accounts of the installed system
       if (uid >= 1000 && uid < 65534 && username !== "appmage" && !homed.some((user) => user.uid === uid)) {
         users.push({
           username,

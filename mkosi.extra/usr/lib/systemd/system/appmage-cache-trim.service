@@ -8,6 +8,7 @@ After=appmage-portable-write-policy.service
 
 [Service]
 Type=oneshot
+UMask=0077
 ExecStart=/usr/lib/appmage/appmage-cache-policy low-space
 Nice=19
 IOSchedulingClass=best-effort

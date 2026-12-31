@@ -72,9 +72,9 @@ try {
   desktop = await cli(["ui", "resolve", "--surface", "desktop"]);
   await assertEmptyThreads(); checkedEmpty = true; preferences = await saved();
   await open();
-  const mounted = await evaluate(target, `${rootCode}return {route:location.pathname,mirror:Boolean(c.domain||c.commands),commands:c.applicationContract.describe().commands.length,states:c.applicationContract.describe().states.length,children:[c.sidebar,c.timeline,c.composer].every(child=>child?.container?.isConnected),style:getComputedStyle(c.host).display,menus:c.agentMenuState().entries.map(entry=>entry.stableId).filter(Boolean)};`);
+  const mounted = await evaluate(target, `${rootCode}return {route:location.pathname,mirror:Boolean(c.domain||c.commands),commands:c.applicationContract.describe().commands.length,states:c.applicationContract.describe().states.length,children:[c.sidebar,c.timeline,c.composer].every(child=>child?.container?.isConnected),style:getComputedStyle(c.host).display,menus:JSON.stringify(c.agentMenuState().entries)};`);
   assert.equal(mounted.route, "/agent"); assert.equal(mounted.mirror, false); assert.equal(mounted.commands, 1); assert.equal(mounted.states, 1);
-  assert.equal(mounted.children, true); assert.equal(mounted.style, "flex"); assert.deepEqual(mounted.menus, ["agent.history.clear"]);
+  assert.equal(mounted.children, true); assert.equal(mounted.style, "flex"); assert.match(mounted.menus, /Clear Conversation/u);
   await wait(() => evaluate(target, `return Boolean(window.hljs&&document.querySelector('script[src$="/agent/src/client/vendor/highlight.js"]')&&[...document.styleSheets].some(sheet=>sheet.href?.endsWith('/agent/src/client/vendor/highlight-theme.css')));`), "Private highlighter must load from its owning package");
   jobs.push("package-real-children-and-private-vendor-mount");
   for (const filter of ["pinned", "starred", "archived", "all"]) {

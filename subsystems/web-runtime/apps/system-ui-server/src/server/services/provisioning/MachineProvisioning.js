@@ -20,6 +20,11 @@
 //   6. Leave the account session for that OS user (their own 0600 file); their session applies it
 //      as an ordinary AppMage Account sign-in at start (AppMageAccountService.applyProvisionedSignIn).
 //   7. Record that it ran (no secrets), so later boots skip it.
+//   8. At every boot: once the plan is applied and its policy is there, say so in /run (PLAN_IN_FORCE). What
+//      starts a desktop for a trial waits for that and not for the record, which could be from another start.
+//
+// In a container the account has no password (the container's start program locks it). The policy says so
+// (`account.password: false`), and the screen is never locked there: nobody could unlock it.
 //
 // Fail closed (cloud-try-compute-pool.md §14.4): a machine with a reference whose plan is not
 // applied gets the strictest policy (every feature off, no installer, no first-boot setup) and the
@@ -39,6 +44,10 @@ export const PROVISIONING_STATE_DIR = "/var/lib/appmage/provisioning";
 export const APPLIED_MARKER = `${PROVISIONING_STATE_DIR}/plan-applied.json`;
 // Present while a provisioned machine's plan is not applied: no desktop session starts.
 export const FAILED_MARKER = `${PROVISIONING_STATE_DIR}/plan-failed.json`;
+const RUN_DIR = "/run/appmage/provisioning";
+export const PLAN_IN_FORCE = `${RUN_DIR}/plan-in-force`;
+// While it is there, os-shell-lock.service doesn't start.
+export const NO_SCREEN_LOCK = "/run/appmage/no-screen-lock";
 // The session reads it from its own state folder; provisioning (before any login) writes it into the account's /var
 // store, and it moves into the home at the first login (user-home-persistence.md section 1b).
 export const provisionedSignInPath = (dir = appmageStateDir()) => `${dir}/provisioned-sign-in.json`;
@@ -78,24 +87,37 @@ export class MachineProvisioning {
    * @param {{target: (name?:string|null) => Promise<{name:string, uid:number, gid:number}|null>}} deps.users
    * @param {object} deps.files  {exists, readText, write(path, text, {mode, uid, gid}), mkdir(path, {mode, uid, gid}), remove}
    * @param {(uid:number) => Promise<string>} [deps.storeFor]  the account's /var store (resolver), where a not-yet-logged-in account's files wait
+   * @param {() => Promise<boolean>} [deps.passwordless]  whether the account of this machine has no password (a container)
    * @param {object} [deps.log]
    */
-  constructor({ metadata, portal, rootctl, fetch, users, files, storeFor = async (uid) => (await resolveUserDirs(uid)).store, log = null }) {
-    Object.assign(this, { metadata, portal, rootctl, fetch, users, files, storeFor, log });
+  constructor({ metadata, portal, rootctl, fetch, users, files, storeFor = async (uid) => (await resolveUserDirs(uid)).store, passwordless = async () => false, log = null }) {
+    Object.assign(this, { metadata, portal, rootctl, fetch, users, files, storeFor, passwordless, log });
   }
 
   async run() {
-    if (await this.files.exists(APPLIED_MARKER)) return { status: "already" };
-    const meta = await this.metadata.read();
-    if (!meta?.reference) return { status: "not-provisioned" };
+    const applied = await this.files.exists(APPLIED_MARKER);
+    const meta = applied ? null : await this.metadata.read();
+    if (!applied && !meta?.reference) return { status: "not-provisioned" };
     try {
-      const out = await this.apply(meta);
+      const out = applied ? { status: "already" } : await this.apply(meta);
+      await this.putInForce();
       await this.files.remove(FAILED_MARKER);
       return out;
     } catch (err) {
       await this.failClosed(err?.code || "PROVISIONING_FAILED");
       throw err;
     }
+  }
+
+  /** Says for this boot that the plan's policy is there; throws when it isn't. */
+  async putInForce() {
+    let policy;
+    try { policy = JSON.parse(await this.files.readText(MACHINE_POLICY_PATH)); } catch { policy = null; }
+    if (!policy || policy.schemaVersion !== 1 || policy.provisioning === "failed") throw new ProvisioningFailure("The machine policy of the plan is not there.", "POLICY_MISSING");
+    const root = { uid: 0, gid: 0 };
+    if (policy.account?.password === false) await this.files.write(NO_SCREEN_LOCK, "", { mode: 0o644, ...root });
+    await this.files.mkdir(RUN_DIR, { mode: 0o700, ...root });
+    await this.files.write(PLAN_IN_FORCE, "", { mode: 0o600, ...root });
   }
 
   /**
@@ -181,7 +203,7 @@ export class MachineProvisioning {
     if (!resp.ok || cfg.ok === false || !cfg.machineId || !cfg.agentToken) throw new ProvisioningFailure(`Enrolment failed (${resp.status} ${cfg.error || ""}).`.replace(" )", ")"), "ENROLL_FAILED");
     const config = JSON.stringify(agentConfigFor(cfg, base), null, 2);
     // Root1 takes file paths, so the token never appears in argv; a private root-only directory.
-    const tmp = "/run/appmage/provisioning";
+    const tmp = RUN_DIR;
     const tokenFile = `${tmp}/agent-token`; // protected-place: a folder only root can open, emptied below
     await this.files.mkdir(tmp, { mode: 0o700, uid: 0, gid: 0 });
     try {
@@ -213,7 +235,7 @@ export class MachineProvisioning {
     const off = Object.fromEntries(Object.entries(features).filter(([k, v]) => /^[a-zA-Z]{1,40}$/u.test(k) && v === false).map(([k]) => [k, false]));
     const boot = Object.fromEntries(BOOT_SWITCHES.filter((k) => config[k] === false).map((k) => [k, false]));
     await this.files.mkdir(MACHINE_POLICY_PATH.slice(0, MACHINE_POLICY_PATH.lastIndexOf("/")), { mode: 0o755, uid: 0, gid: 0 });
-    await this.files.write(MACHINE_POLICY_PATH, JSON.stringify({ schemaVersion: 1, profile: profile?.name || null, features: off, boot, lease: checkLease(config.lease) }), { mode: 0o644, uid: 0, gid: 0 });
+    await this.files.write(MACHINE_POLICY_PATH, JSON.stringify({ schemaVersion: 1, profile: profile?.name || null, features: off, boot, lease: checkLease(config.lease), ...(await this.passwordless() ? { account: { password: false } } : {}) }), { mode: 0o644, uid: 0, gid: 0 });
   }
 }
 

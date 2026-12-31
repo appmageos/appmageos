@@ -21,6 +21,12 @@ import ClaudeCodeProvider from "./providers/ClaudeCodeProvider.js";
 import CodexProvider from "./providers/CodexProvider.js";
 import AntigravityProvider from "./providers/AntigravityProvider.js";
 
+/** { available, unavailableReason: { code, text } | null } of a provider. */
+export function availability(provider) {
+  const reason = provider?.unavailableReason?.() || null;
+  return { available: !reason, unavailableReason: reason };
+}
+
 export class AccountProviderRegistry {
   constructor() {
     this._providers = new Map();
@@ -99,8 +105,12 @@ export class AccountProviderRegistry {
     return this._categories;
   }
 
+  /**
+   * The services a person can connect. One that brings nothing yet (`static offered = false`) is known, but not offered; one that is
+   * ready but can't be signed in to yet has available: false and the reason (BaseAccountProvider.unavailableReason).
+   */
   listProviders(filter = {}) {
-    let list = Array.from(this._providers.values()).map(p => ({
+    let list = Array.from(this._providers.values()).filter(p => p.Class.offered !== false).map(p => ({
       id: p.id,
       name: p.name,
       icon: p.icon,
@@ -109,7 +119,9 @@ export class AccountProviderRegistry {
       authMode: p.authMode,
       authType: p.authType,
       capabilities: p.capabilities,
-      authSpec: p.instance.getAuthSpec()
+      authSpec: p.instance.getAuthSpec(),
+      signInNote: p.instance.signInNote?.() || null,
+      ...availability(p.instance)
     }));
 
     if (filter.category) {

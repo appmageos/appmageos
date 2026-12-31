@@ -12,7 +12,8 @@
 // was typed, without a question: its own screen, where the question would be, is seen by nobody else.
 //
 // A virtual machine is its owner's: their session decides about its screen, and about starting, stopping or changing
-// it from outside (job). When its owner isn't signed in here, only the administrator's setting can allow it.
+// it from outside (job). When its owner isn't signed in here, only the administrator's setting can allow it, or, on a
+// host for trials, that it is a guest this agent made for a trial (machines/trial-guests.js).
 import net from "node:net";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -53,6 +54,7 @@ export const people = {
   async command(...args) { return (await run(args[0], args.slice(1), { timeout: 5000, encoding: "utf8", env: childEnvironment() })).stdout; },
   async uidOf(username) {
     const uid = Number(await this.command("id", "-u", "--", String(username)));
+    // uid range: a device reaches a person's session only
     if (!Number.isInteger(uid) || uid < 1000) throw new Error("no such person");
     return uid;
   },
@@ -72,12 +74,13 @@ export class DeviceDesktopGate extends BaseClass {
    * @param {(sessionId: string) => Promise<{mode, username, allowLoginScreen, desktop}|null>} options.about  this computer's own record of a remote session
    * @param {() => Promise<{username: string, uid: number}[]>} options.accounts  everyone with an account here; throws when not known
    * @param {(uid: number) => Promise<string[]>} options.machinesOf  the engine's names of that person's machines; throws when not known
+   * @param {(question: {name, step, creates, named}) => Promise<string|null>} [options.trialGuest]  the trial account when this machine is a trial's guest (TrialGuests.admits); throws when not known
    * @param {(sessionId: string) => Promise<unknown>} [options.showDesktop]  a session that began at the login screen may go on to the desktop
    * @param {(sessionId: string, desktop: object) => Promise<unknown>} [options.remember]  keeps `desktop` with that record, across a restart of the agent
    */
-  constructor({ endSession, about, accounts = async () => [], machinesOf = async () => [], showDesktop = async () => {}, administrator = unrecognisedDefault, remember = async () => {}, who = people, sessionRoot = "/run/appmage/sessions", times = {} }, appServer = null) {
+  constructor({ endSession, about, accounts = async () => [], machinesOf = async () => [], trialGuest = async () => null, showDesktop = async () => {}, administrator = unrecognisedDefault, remember = async () => {}, who = people, sessionRoot = "/run/appmage/sessions", times = {} }, appServer = null) {
     super(appServer);
-    Object.assign(this, { endSession, about, accounts, machinesOf, showDesktop, administrator, remember, who, sessionRoot, times: { ...TIMES, ...times } });
+    Object.assign(this, { endSession, about, accounts, machinesOf, trialGuest, showDesktop, administrator, remember, who, sessionRoot, times: { ...TIMES, ...times } });
     this.open = new Map(); // remote session id -> { conn?, timer?, deviceId, signedIn }, as long as the desktop is open
     this.yes = new Map(); // id -> an admission that waits for its open or resume
     this.asking = new Map(); // id -> takes the question back
@@ -136,15 +139,17 @@ export class DeviceDesktopGate extends BaseClass {
 
   /**
    * Before a job starts, stops or changes a virtual machine: asked, if it is due, while the job waits. `creates`: in
-   * whose account a new one is made. Resolves with the person it was decided for, in whose account the job has to run;
-   * null when it is nobody's, or its owner isn't here, and the administrator allows it.
+   * whose account a new one is made. `step`: what the job does. Resolves with `owner`, the person it was decided for, in
+   * whose account the job has to run (null when it is nobody's, or its owner isn't here, and the administrator allows
+   * it), and `trialGuest`: allowed as a trial's guest, so the job may do only what one needs.
    */
-  async job({ name, ownerUser = null, requestedBy = null }, { creates = null } = {}) {
+  async job({ name, ownerUser = null, requestedBy = null }, { step = "change", creates = null } = {}) {
     const id = `job-${randomUUID()}`;
     return this._logged("job", { sessionId: id, mode: "vm", requestedBy }, async () => {
       const owner = await this._ownerOf(String(name), creates || ownerUser) || creates;
-      this._drop(await this._admitMachine(id, String(name), { requestedBy }, { owner }));
-      return owner;
+      const admission = await this._admitMachine(id, String(name), { requestedBy }, { owner, step, creates, named: ownerUser });
+      this._drop(admission);
+      return admission.trialUser ? { owner: admission.trialUser, trialGuest: true } : { owner, trialGuest: false };
     });
   }
 
@@ -178,7 +183,7 @@ export class DeviceDesktopGate extends BaseClass {
     if (admission.conn?.destroyed) admission.conn = null;
     if (isMachine(admission.mode)) {
       await this.remember(id, { deviceId: admission.deviceId, owner: admission.owner });
-      if (!admission.socketPath) return; // allowed by the administrator, for an owner who isn't here
+      if (!admission.socketPath) return; // allowed for an owner who isn't here
       this.open.set(id, admission);
       if (!admission.conn) this._again(id, admission);
       return;
@@ -259,7 +264,7 @@ export class DeviceDesktopGate extends BaseClass {
     const shared = SHARED.has(mode);
     if (isMachine(mode)) {
       const owner = await this._ownerOf(username, known?.desktop?.owner || payload.ownerUser || null);
-      return Object.assign(admission, await this._admitMachine(id, username, payload, { owner, off, unasked, openFor: known?.desktop?.deviceId || null }));
+      return Object.assign(admission, await this._admitMachine(id, username, payload, { owner, off, unasked, openFor: known?.desktop?.deviceId || null, named: payload.ownerUser || null }));
     }
     if (!username) throw refusal("SCREEN_USER_REQUIRED", "A shared screen needs the name of the user whose desktop it may show.");
     if (shared && !(await this.who.atScreen(username).catch(() => { throw refusal("SCREEN_UNKNOWN", "Who is signed in at the screen could not be read."); }))) {
@@ -310,9 +315,14 @@ export class DeviceDesktopGate extends BaseClass {
     return there;
   }
 
-  async _admitMachine(id, machine, { requestedBy }, { owner, off = null, unasked = false, openFor = null }) {
+  async _admitMachine(id, machine, { requestedBy }, { owner, off = null, unasked = false, openFor = null, step = "show", creates = null, named = null }) {
     const uid = owner ? await this.who.uidOf(owner).catch(() => { throw notAnswering(); }) : null;
     if (uid === null || !(await this._isHere(uid).catch(() => { throw notAnswering(); }))) {
+      const trialUser = await this.trialGuest({ name: machine, step, creates, named }).catch((error) => {
+        this.log.error("DeviceDesktopGate: whether this is a trial's guest could not be read", { error: error?.message });
+        throw notAnswering();
+      });
+      if (trialUser) return { owner: null, deviceId: null, conn: null, trialUser };
       if (await this.administrator() === "allow") return { owner: null, deviceId: null, conn: null };
       throw refusal("SESSION_NOT_ANSWERING", "The person this virtual machine belongs to is not signed in on this computer.");
     }

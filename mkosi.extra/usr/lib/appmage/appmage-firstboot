@@ -38,6 +38,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # /usr/lib/appmage
+import appmage_keyboard  # noqa: E402
+
 PROVISION_DIR = pathlib.Path("/var/lib/appmage/provisioning")
 # The machine policy written by appmage-provisioning (cloud-try-compute-pool.md §14.4).
 MACHINE_POLICY = pathlib.Path("/var/lib/appmage/config/machine-policy.json")
@@ -72,7 +75,7 @@ def write_json(path, data, mode=0o600):
     path = pathlib.Path(path)
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)  # shared-mode: set on the next line
     os.fchmod(fd, mode)
     with os.fdopen(fd, "w") as handle:
         handle.write(json.dumps(data) + "\n")
@@ -150,7 +153,7 @@ def keymap_command(profile):
     """The system keyboard: the XKB layout and variant (an older provisioning file has no variant).
     localed also sets the closest console keymap; the login screen and new users read the layout
     (appmage_keyboard.py). Must match appmage-installerd keymap_command."""
-    return ["localectl", "set-x11-keymap", profile["keyboard"], "", profile.get("keyboardVariant") or ""]
+    return appmage_keyboard.system_keyboard_arguments(profile["keyboard"], profile.get("keyboardVariant") or "")
 
 
 def post_create(profile):

@@ -14,6 +14,7 @@ import { BaseService } from "../../../../user-session-server/src/runtime-kit/ind
 import dbus from "../helpers/dbus.js";
 import { holdBus, sessionBus } from "../helpers/system-bus.js";
 
+const MEDIA = "org.appmage.Media";
 const PREFIX = "org.mpris.MediaPlayer2.";
 const PATH = "/org/mpris/MediaPlayer2";
 const ROOT = "org.mpris.MediaPlayer2";
@@ -257,8 +258,18 @@ export default class MediaPlaybackService extends BaseService {
   async control({ action, player = null, seconds, volume } = {}) {
     if (!this.bus) await this.connect();
     const target = pickActive(this.entries(), player);
+    // What is really playing comes before a player that only holds media, such as a paused browser tab.
+    const background = target?.state.status === "playing" ? null : await this.controlBackground({ action, player, seconds, playingOnly: Boolean(target) });
+    if (background) return background;
     if (!target) return { ok: false, code: "NOTHING_PLAYING", error: player ? `No media player named ${player} is open.` : "No app is playing or holding media right now." };
-    if (target.report) return this.controlApp(target, { action, seconds, volume });
+    if (target.report) {
+      const engine = await this.backgroundSound();
+      const answer = await this.controlApp(target, { action, seconds, volume });
+      // The Media window can go away without saying so; its sound goes on in the engine.
+      const gone = answer.code === "NOT_CONFIRMED" && target.report.appId === MEDIA && engine && engine.status === (await this.backgroundSound())?.status;
+      const reached = gone && await this.controlBackground({ action, player: MEDIA, seconds });
+      return reached?.ok ? reached : answer;
+    }
     const name = [...this.players].find(([, p]) => p === target)?.[0];
     const before = { ...target.state };
     try {
@@ -279,6 +290,37 @@ export default class MediaPlaybackService extends BaseService {
       await new Promise((r) => setTimeout(r, 100));
     }
     return { ok: false, verified: false, code: "NOT_CONFIRMED", error: `${now.name} did not ${action} (checked for 1.5 s).`, player: now.name, now };
+  }
+
+  /**
+   * Sound the audio engine goes on playing after the Media app was closed: no app reports it any more.
+   * It has one track and no queue. Null when there is none (with `playingOnly`: none that is playing).
+   */
+  async controlBackground({ action, player, seconds, playingOnly = false }) {
+    if (player && !"media org.appmage.media".includes(String(player).toLowerCase())) return null;
+    const before = await this.backgroundSound();
+    if (!before || (playingOnly && before.status === "paused")) return null;
+    const engine = await this.audioEngine();
+    const name = "Media";
+    const wanted = action === "toggle" ? (before.status === "paused" ? "play" : "pause") : action;
+    try {
+      if (wanted === "play") await engine.resumeTrack();
+      else if (wanted === "pause") await engine.pauseTrack();
+      else if (wanted === "stop") await engine.stopTrack();
+      else if (wanted === "seek") await engine.seekTrack({ position: Math.max(0, (Number(before.position) || 0) + Number(seconds || 0)) });
+      else return { ok: false, verified: false, code: "NOT_SUPPORTED", error: `${name} is closed, so it can't ${wanted}. Open it first.`, player: name };
+    } catch (error) { return { ok: false, verified: false, code: "PLAYER_REFUSED", error: error.message, player: name }; }
+    return { ok: true, verified: true, action, player: name };
+  }
+
+  audioEngine() {
+    return Promise.resolve(this.appServer?.getService?.("AudioEngineService")).catch(() => null);
+  }
+
+  /** The audio engine's track with its status and position, or null. */
+  async backgroundSound() {
+    const { track, status, position } = (await this.audioEngine())?.getPlaybackState?.() || {};
+    return track && ["playing", "paused", "loading"].includes(status) ? { track, status, position } : null;
   }
 
   /** Ask our app to act (it listens for media-playback-control) and wait for its report to show it. */

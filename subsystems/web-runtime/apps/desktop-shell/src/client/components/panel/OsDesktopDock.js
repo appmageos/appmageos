@@ -1,11 +1,13 @@
+import { appName } from "@appmage/app-sdk/app-name";
 import { DesktopComponentBase } from "@appmage/app-sdk/component";
 import { command } from "@appmage/app-sdk/component";
 import { contractError } from "@appmage/app-sdk/component";
 import { savePageCopy } from "@appmage/app-sdk/hosting";
-import { getEffectivePanelSettings, getEffectiveDockSettings } from "@appmage/app-sdk/presets";
+import { currentWorkspaceFor, findOutput, getEffectivePanelSettings, getEffectiveDockSettings, knownOutputs, monitorChoice, OUTPUTS_KEY } from "@appmage/app-sdk/presets";
 import { cssRectToLogical, edgeSurfaceCssPerLogical, edgeSurfaceOrigin } from "../../CoordinateSpace.js";
 import { isOnCurrentWorkspace } from "../../FullscreenWindows.js";
-import { shellSurfaceId } from "../../ShellSurface.js";
+import { shellSurfaceId, shellSurfaceOutput } from "../../ShellSurface.js";
+import { tellOpenFailed } from "../../OpenFailure.js";
 
 const DEFAULT_PINNED_IDS = [
   "org.appmage.Browser",
@@ -28,9 +30,9 @@ const PIN_STORAGE_KEY = "appmage.dock.pinnedAppIds";
 
 export { isOnCurrentWorkspace };
 
-/** The current workspace's number (1-based, row by row), the key of its own pinned list; null when unknown. */
-export function currentWorkspaceNumber(state) {
-  const target = Array.isArray(state?.targets) ? state.targets.find(item => item?.current) : null;
+/** The number of the workspace shown on a dock's monitor (1-based, row by row), the key of its own pinned list; null when unknown. */
+export function currentWorkspaceNumber(state, output = "") {
+  const target = currentWorkspaceFor(state, output || state?.mainOutput);
   const x = Number(target?.workspaceX), y = Number(target?.workspaceY), width = Number(target?.gridWidth);
   return [x, y, width].every(Number.isInteger) && width > 0 ? y * width + x + 1 : null;
 }
@@ -128,6 +130,8 @@ export class OsDesktopDock extends DesktopComponentBase {
       const presetMode = panelSettings.presetMode === "custom" ? "custom" : (panelSettings.presetMode || document.documentElement.dataset.preset || "classic");
       const effectiveDock = getEffectiveDockSettings(dockSettings || {}, presetMode);
       const effectivePanel = getEffectivePanelSettings(panelSettings || {}, presetMode);
+      this.panelSettings = panelSettings;
+      this.applyMonitorChoice(dock, panelSettings);
 
       const position = effectiveDock.style === "floating"
         ? (effectiveDock.position || "bottom")
@@ -168,12 +172,7 @@ export class OsDesktopDock extends DesktopComponentBase {
       }
 
       // Safety timeout to clear launching indicator after 20 seconds
-      setTimeout(() => {
-        if (this.launchingAppIds.delete(id)) {
-          const b = dock.querySelector(`.os-dock-icon[data-app-id='${id}']`);
-          if (b) b.classList.remove("is-launching");
-        }
-      }, 20000);
+      setTimeout(() => this.stopLaunching(id), 20000);
     };
     window.addEventListener("desktop-app-launching", this._onAppLaunching);
 
@@ -229,6 +228,7 @@ export class OsDesktopDock extends DesktopComponentBase {
       this._onCompositorStateChanged = ({ state } = {}) => this.applyWorkspaceState(dock, state);
       this._onBehaviorChanged = (data) => {
         if (data?.name === "desktop-behavior" && data.settings) this.setIsolateWorkspaces(dock, data.settings.isolateWorkspaces !== false);
+        if (data?.name === "panel" && data.settings) this.applyMonitorChoice(dock, this.panelSettings = data.settings);
       };
       socket.on("compositor-state-changed", this._onCompositorStateChanged);
       socket.on("SETTINGS_CHANGED", this._onBehaviorChanged);
@@ -239,6 +239,7 @@ export class OsDesktopDock extends DesktopComponentBase {
     }
 
     this._onStorage = async (e) => {
+      if (e.key === OUTPUTS_KEY) this.applyMonitorChoice(dock, this.panelSettings);
       if (e.key === PIN_STORAGE_KEY) {
         let parsed = null;
         try {
@@ -343,6 +344,16 @@ export class OsDesktopDock extends DesktopComponentBase {
     this.applyWorkspaceState(dock, state);
   }
 
+  /** Only the windows of this dock's monitor, or all of them (panel settings, `monitors`). */
+  applyMonitorChoice(dock, panelSettings) {
+    const outputs = knownOutputs();
+    const output = findOutput(outputs, shellSurfaceOutput());
+    const only = output && outputs.length > 1 && monitorChoice(panelSettings, output).dockWindows === "monitor" ? output.name : null;
+    if (only === (this.onlyOutput || null)) return;
+    this.onlyOutput = only;
+    this.refreshDockForWorkspace(dock);
+  }
+
   setIsolateWorkspaces(dock, on) {
     if (this.isolateWorkspaces === Boolean(on)) return;
     this.isolateWorkspaces = Boolean(on);
@@ -360,9 +371,9 @@ export class OsDesktopDock extends DesktopComponentBase {
       if (sequence < this.workspaceSequence) return false;
       this.workspaceSequence = sequence;
     }
-    const before = currentWorkspaceNumber(this.workspaceState);
+    const before = currentWorkspaceNumber(this.workspaceState, shellSurfaceOutput());
     this.workspaceState = state;
-    const switched = currentWorkspaceNumber(state) !== before;
+    const switched = currentWorkspaceNumber(state, shellSurfaceOutput()) !== before;
     if (this.isolateWorkspaces) this.refreshDockForWorkspace(dock, { pins: switched, refetch: true });
     return true;
   }
@@ -396,9 +407,9 @@ export class OsDesktopDock extends DesktopComponentBase {
     if (Array.isArray(windows)) this.compositorWindows = windows;
     const allNativeWindows = (windows || []).filter(win => win.launchMode === "native" && win.appId && !win.appId.startsWith("appmage-embed:"));
     // Only this workspace's windows count (dots, count, previews, click); the dock menu still lists all.
-    const nativeWindows = this.isolateWorkspaces
-      ? allNativeWindows.filter(win => isOnCurrentWorkspace(win, this.workspaceState))
-      : allNativeWindows;
+    // The same for a monitor whose dock shows its own windows only.
+    const nativeWindows = allNativeWindows.filter(win => (!this.isolateWorkspaces || isOnCurrentWorkspace(win, this.workspaceState))
+      && (!this.onlyOutput || !win.output || win.output === this.onlyOutput));
     this.appsWithWindowsElsewhere = new Set(allNativeWindows.filter(win => !nativeWindows.includes(win)).map(win => win.appId));
     const nativeAppIds = new Set(nativeWindows.map(win => win.appId));
 
@@ -613,6 +624,10 @@ export class OsDesktopDock extends DesktopComponentBase {
         btn.addEventListener("contextmenu", (e) => {
           e.preventDefault();
           e.stopPropagation();
+          // The window preview would lie over the menu.
+          clearTimeout(hoverTimeout);
+          this.hideHoverPreviews();
+          this.holdPreviewAfterClick(app.id);
           this.showDockContextMenu(e.clientX, e.clientY, app);
         });
       }
@@ -863,6 +878,12 @@ export class OsDesktopDock extends DesktopComponentBase {
     });
   }
 
+  /** The start is over, or failed: the icon stops pulsing. */
+  stopLaunching(appId) {
+    if (!this.launchingAppIds.delete(appId)) return;
+    [...(this.element?.querySelectorAll?.(".os-dock-icon") || [])].find((icon) => icon.dataset.appId === appId)?.classList.remove("is-launching");
+  }
+
   async handleLaunch(app, forceNew = false) {
     this.hideHoverPreviews();
     try {
@@ -900,11 +921,12 @@ export class OsDesktopDock extends DesktopComponentBase {
       }
 
       // GNOME: an app whose windows are all on other workspaces opens a new window here.
-      const newHere = this.isolateWorkspaces && !state?.running && Boolean(this.appsWithWindowsElsewhere?.has(app.id));
+      const newHere = (this.isolateWorkspaces || this.onlyOutput) && !state?.running && Boolean(this.appsWithWindowsElsewhere?.has(app.id));
       if (newHere) forceNew = true;
       window.dispatchEvent(new CustomEvent("desktop-app-launching", { detail: { id: app.id } }));
       const result = await this.rpc("DesktopAppRegistryRpc.launchApp", { id: app.id, ...(newHere ? { startupIntent: "new" } : {}) });
-      if (result.success && result.mode === "component") {
+      if (!result?.success) throw Object.assign(new Error("The start was refused"), { code: result?.code || "LAUNCH_FAILED" });
+      if (result.mode === "component") {
         window.dispatchEvent(new CustomEvent("desktop-launch-app", {
           detail: {
             id: app.id,
@@ -929,7 +951,8 @@ export class OsDesktopDock extends DesktopComponentBase {
         this.reconcileDockItems(this.element);
       }
     } catch (err) {
-      this.log.error("Failed to launch application:", err);
+      this.stopLaunching(app.id);
+      await tellOpenFailed(this, appName(app, (text) => this.t(text)), err);
     }
   }
 

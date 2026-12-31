@@ -8,13 +8,13 @@ import { renderGate, engineActual } from "../src/server/qa/StudioQa.js";
 
 class StudioError extends Error { constructor(code, message, details) { super(message); this.code = code; this.details = details; } }
 const quiet = { info() {}, warn() {}, debug() {}, error() {} };
-const state = { revision: "rev1", errors: [], document: { id: "d", formats: [{ id: "wide", width: 1920, height: 1080 }] } };
+const state = { revision: "rev1", errors: [], presentation: { qa: { rules: "film" } }, document: { id: "d", formats: [{ id: "wide", width: 1920, height: 1080 }] } };
 const check = (id, status) => ({ id, title: id, status, findings: status === "fail" ? [{ severity: "fail", message: "bad", at: 1 }] : [], meta: {} });
 
 async function setup(checks, { revision = "rev1" } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "studio-gate-"));
   await mkdir(path.join(dir, "renders", "qa"), { recursive: true });
-  await writeFile(path.join(dir, "renders", "qa", "latest-wide.json"), JSON.stringify({ revision, pass: !checks.some(c => c.status === "fail"), checks }));
+  await writeFile(path.join(dir, "renders", "qa", "latest-wide.json"), JSON.stringify({ revision, rules: "film", pass: !checks.some(c => c.status === "fail"), checks }));
   const ran = [];
   const service = { log: quiet, qaRan: ran, open: async () => ({ dir }), registry: {}, renderList: async () => [] };
   return { dir, service, doc: { dir } };

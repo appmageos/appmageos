@@ -63,9 +63,11 @@ export class NewVideoDialog {
   showError(error) {
     const line = this.dialog?.querySelector(".studio-dialog-error");
     if (!line) return;
-    line.textContent = error?.message || this.app.t("The video could not be created");
+    // The window's own words (an empty title) are for the person; what the engine or the connection said goes to the log.
+    line.textContent = error?.code === "INVALID_INPUT" ? error.message
+      : ["STUDIO_DISK_FULL", "ENOSPC"].includes(error?.code) ? this.app.t("There is not enough free space for this video.") : this.app.t("The video could not be created");
     line.hidden = false;
-    this.log.warn("Studio new video failed", { message: error?.message });
+    this.log.warn("Studio new video failed", { message: error?.message, code: error?.code });
   }
 
   close() {

@@ -50,9 +50,10 @@ function emit(topic, data) {
   }
 }
 
-async function rpc(method, params = {}) {
+/** keepalive: the call is still delivered when the page is going away. */
+async function rpc(method, params = {}, { keepalive = false } = {}) {
   const response = await fetch("/rpc", {
-    method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
+    method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, ...(keepalive ? { keepalive } : {}),
     body: JSON.stringify({ v: 1, type: "request", id: nextId++, method, params }),
   });
   const body = await response.json().catch(() => null);

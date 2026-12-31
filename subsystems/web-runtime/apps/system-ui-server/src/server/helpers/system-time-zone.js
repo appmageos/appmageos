@@ -39,3 +39,11 @@ export async function readSystemTimeZone(link = "/etc/localtime") {
 
 /** Tests only. */
 export function resetSystemTimeZone() { current = ""; }
+
+/** The moment (epoch ms) of a date and time in the system's zone; null when there is none, as in the hour that summer time skips. */
+export function clockMoment(date, time) {
+  const [year, month, day] = date.split("-").map(Number), [hour, minute] = time.split(":").map(Number);
+  const at = new Date(year, month - 1, day, hour, minute);
+  const same = at.getFullYear() === year && at.getMonth() === month - 1 && at.getDate() === day && at.getHours() === hour && at.getMinutes() === minute;
+  return same && year >= 2020 && year < 2100 ? at.getTime() : null;
+}

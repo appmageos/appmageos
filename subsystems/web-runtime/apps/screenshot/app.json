@@ -7,6 +7,12 @@
   "category": "Utilities",
   "pinned": false,
   "aliases": ["snipping tool", "snip", "capture", "screen capture", "printscreen", "prtscr"],
+  "searchWords": {
+    "es": ["captura", "pantallazo", "recorte", "grabar pantalla"],
+    "ar": ["التقاط الشاشة", "تصوير الشاشة", "تسجيل الشاشة"],
+    "ta": ["ஸ்கிரீன்ஷாட்", "திரைப் பதிவு", "திரையைப் பிடி"],
+    "hi": ["स्क्रीन कैप्चर", "स्क्रीन रिकॉर्डिंग"]
+  },
   "launch": {
     "mode": "transient",
     "surface": "screenshot",

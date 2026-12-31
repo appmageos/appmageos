@@ -26,6 +26,22 @@ export function isNetworkError(error) {
   return /fetch failed|network|socket hang up|Unable to connect/iu.test(String(error.message || ""));
 }
 
+/**
+ * A fault of our own code while a request was made or its answer read (a value that isn't there), not an answer and not a lost connection.
+ * The same request fails the same way each time: a queue gives such an entry back to the person and goes on with the next one.
+ */
+export function isOwnFault(error) {
+  return (error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError) && !Number.isInteger(Number(error.status ?? NaN)) && !isNetworkError(error);
+}
+
+/** An answer that isn't the account's: a Wi-Fi sign-in page or error page instead of data, or a certificate that isn't its own. Every other request would get the same. */
+export function isForeignAnswer(error) {
+  return error instanceof SyntaxError || error?.cause instanceof SyntaxError || /^(CERT_|ERR_TLS|ERR_SSL|DEPTH_ZERO_|SELF_SIGNED|UNABLE_TO_|HOSTNAME_MISMATCH)/u.test(String(error?.code || error?.cause?.code || ""));
+}
+
+/** So often a fault nobody knows is tried again, each time after a longer pause; then the person is told. */
+export const UNKNOWN_FAULT_TRIES = 8;
+
 /** Exponential backoff with a ceiling: base * 2^attempt, at most maxMs. */
 export function backoffMs(attempt, { baseMs = 3000, maxMs = 5 * 60_000 } = {}) {
   const n = Math.max(0, Math.min(30, Number(attempt) || 0));

@@ -5,6 +5,7 @@
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { SocketVoiceSession } from "../core/voice/SocketVoiceSession.js";
 import { resolveRealtimeVoiceAgentConfig } from "../ai/resolveRealtimeVoiceAgentConfig.js";
+import { sessionLocked } from "../desktop/SessionLock.js";
 import { holdAssistantEscape, openAssistantVoice, relayVoicePill } from "../desktop/AssistantVoiceSurface.js";
 
 /** Where the panel orb is (overlay coordinates): AssistantIsland's anchor. */
@@ -52,6 +53,10 @@ export default class RealtimeAiRpc extends BaseRpc {
     const settings = service?.settingsStore ? await service.settingsStore.read() : {};
     const agentConfig = await resolveRealtimeVoiceAgentConfig(service, settings, agentName);
 
+    if (settings.localSpeechEnabled === true && transport === "pipewire") {
+      agentConfig.localSpeechEnabled = true;
+      agentConfig.localSpeechVoice = settings.localSpeechVoice;
+    }
     const requestContext = this.appServer.getContextManager?.()?.getStore?.() || null;
     const sessionContext = {
       ...context,
@@ -81,7 +86,12 @@ export default class RealtimeAiRpc extends BaseRpc {
       return { success: true, message: "Voice session started.", voiceSessionId: result?.voiceSessionId || null };
     }
 
+    // Its microphone is this computer's too (a page's): the same rule as above.
+    const focus = await this.appServer.getService("AudioFocusService");
+    if (await sessionLocked(this.appServer) !== false || focus?.isSessionLocked?.()) return { success: false, reason: "SESSION_LOCKED" };
     voiceSession = new SocketVoiceSession(this.appServer, socket, agentConfig, sessionContext);
+    const windows = await this.appServer.getService("DesktopWindowService");
+    const offLock = windows.onSessionLock((locked) => { if (locked !== false) void voiceSession.stop(); });
     socket.voiceSession = voiceSession;
 
     if (transport === "webaudio" && !socket.hasVoiceListener) {
@@ -102,7 +112,8 @@ export default class RealtimeAiRpc extends BaseRpc {
     }
 
     voiceSession.on("finished", () => {
-      socket.voiceSession = null;
+      offLock();
+      if (socket.voiceSession === voiceSession) socket.voiceSession = null;
     });
 
     await voiceSession.start();

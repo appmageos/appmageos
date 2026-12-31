@@ -1,0 +1,12 @@
+{
+  "steps": [
+    {
+      "action": "wait",
+      "selector": ".installer-options"
+    },
+    {
+      "action": "eval",
+      "code": "const root=Object.values(app.layoutEngine.componentManager.componentInstances).find(c=>c.constructor.name==='OsInstallerApp');if(!root)throw new Error('The installer is not open');\nif(root.view!=='how')throw new Error('Open How to install first');\nconst {options}=root.installOptions(),option=options.find(o=>o.kind==='coexist');\nif(!option)throw new Error('No other system was found next to which AppMageOS could go');\nif(option.available)throw new Error('There is enough room here; this check needs less');\nconst card=document.querySelector('[data-option-card=\"'+CSS.escape(option.id)+'\"]');\nif(!card?.classList.contains('disabled')||!card.querySelector('input').disabled)throw new Error('The card can be chosen');\nconst sizes=card.querySelector('small').textContent.match(/[\\d.,\\u0660-\\u0669]+/g)||[];\nif(sizes.length<2)throw new Error('The card does not name both sizes');\nconst other=options.filter(o=>o.kind==='erase'&&((o.disk.detectedOperatingSystems||[]).length||(o.disk.eraseWarnings||[]).length));\nif(other.some(o=>o.recommended||o.id===root.choiceId))throw new Error('Erasing another system is recommended or chosen');\nif(!other.length)throw new Error('The drive with the other system can not be chosen for erasing');\nreturn {text:card.querySelector('small').textContent,recommended:options.find(o=>o.recommended)?.kind||null,chosen:root.choiceId,continueEnabled:!document.querySelector('#installer-how-continue').disabled};\n"
+    }
+  ]
+}

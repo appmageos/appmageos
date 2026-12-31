@@ -17,13 +17,7 @@
 import { CLI_GROUPS } from "./cli/groups.js";
 import { cliGroupEffects } from "./cli/CliGroup.js";
 
-const OWN_EFFECTS = Object.freeze({
-});
-
-const SPEC_EFFECTS = Object.assign({}, ...CLI_GROUPS.map(cliGroupEffects));
-for (const path of Object.keys(SPEC_EFFECTS)) if (Object.hasOwn(OWN_EFFECTS, path)) throw new Error(`effects.js: ${path} has its effect in its spec; remove it here`);
-
-export const EFFECTS = Object.freeze({ ...OWN_EFFECTS, ...SPEC_EFFECTS });
+export const EFFECTS = Object.freeze(Object.assign({}, ...CLI_GROUPS.map(cliGroupEffects)));
 
 export const EFFECT_KINDS = Object.freeze(["read", "change", "outward", "destructive"]);
 

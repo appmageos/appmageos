@@ -13,8 +13,8 @@
 // the answer, the question goes away.
 // The answer is the person's (humanOnly; Don't share is the default; Escape or no answer in time is a no), for one time:
 // nothing is remembered. One question at a time, and a moment of quiet after a no, so that a program can't press on.
+import { sessionOwner } from "../session-owner.js";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { mkdir, chmod, rm } from "node:fs/promises";
 import { QUESTION_MS, showQuestion } from "../../desktop/PersonQuestion.js";
@@ -157,9 +157,7 @@ export default class ScreenShare {
 
   async onInitialize() {
     if (!this.autoStart || this.questions) return;
-    let username = process.env.USER || "";
-    try { username = os.userInfo().username || username; } catch { /* no passwd entry */ }
-    if (!(process.getuid?.() >= 1000) || username === "greeter") return;
+    if (!sessionOwner()) return;
     const { service } = this;
     const ask = createScreenSharePrompter(service?.appServer);
     // A request on the socket belongs to nobody yet; the monitors and the language are the session owner's.

@@ -1,4 +1,4 @@
-import { contractError, TerminalSessionAccess } from "@appmage/app-sdk";
+import { contractError, documentReference, requireDocument, versionNumbers, encodingLabel, fileTypes, lineEndingLabel, TerminalSessionAccess } from "@appmage/app-sdk";
 
 export const SEARCH_DIRECTIONS = ["next", "previous"];
 export const REPLACE_SCOPES = ["current", "all"];
@@ -9,6 +9,7 @@ const TAB_LIMIT = 64;
 const TITLE_MAX = 256;
 const PATH_MAX = 4096;
 const MAX_OPEN_BYTES = 5_000_000;
+const diskNumbers = versionNumbers();
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 const ESCAPE = /[.*+?^${}()|[\]\\]/g;
 
@@ -18,14 +19,12 @@ const ESCAPE = /[.*+?^${}()|[\]\\]/g;
  * shell's existing editing, search and save code, so no second human/agent implementation of those paths exists. `isLive()` is
  * evaluated on every call: a command aimed at a window that has since been replaced fails as STALE_TARGET.
  *
- * It never edits a real file by itself: Save requires the exact active tab path, and Save As, the file picker and the embedded
- * terminal stay human-only (see the user guide).
+ * Save requires the exact active tab path, an edit names the document's file, and Save As replaces a file only when told to.
  */
 export class TextEditorModel {
-  constructor({ app, isLive, supportedExtensions = [], richExtensions = [] }) {
+  constructor({ app, isLive, richExtensions = [] }) {
     this.app = app;
     this.isLive = isLive || (() => true);
-    this.supported = new Set(supportedExtensions);
     this.rich = new Set(richExtensions);
     this.listeners = new Set();
     this.expectedBuffer = null;
@@ -63,7 +62,15 @@ export class TextEditorModel {
     return tab;
   }
 
-  /** Plain text of the live buffer (never serialized HTML); null when no engine is mounted. */
+  /**
+   * A change to a document that has a file ends up in that file (Auto Save), so the call says which file it is: that is
+   * what the Assistant's file check reads. The name must be the document's own.
+   */
+  requireNamedFile(filePath, tab = this.liveEditor()) {
+    if (tab.path && filePath === undefined) throw contractError("PATH_REQUIRED", "This document is saved to a file; name it with path (text-editor.state gives it)");
+    if (filePath !== undefined && filePath !== tab.path) throw contractError("STALE_TARGET", "The document has another file than the one named");
+  }
+
   /**
    * The editor's own immutable document as an opaque revision: CodeMirror's `Text` or ProseMirror's `Node`, both of which are
    * structurally comparable with `eq`. Plain text is NOT enough in a rich-text tab (bold, a heading or a list changes no
@@ -82,6 +89,7 @@ export class TextEditorModel {
     return Boolean(a && b) && a.tabId === b.tabId && a.mode === b.mode && (a.doc === b.doc || a.doc.eq(b.doc));
   }
 
+  /** Plain text of the live buffer (never serialized HTML); null when no engine is mounted. */
   bufferText() {
     const tab = this.active;
     if (!tab || this.app._renderingTabId !== tab.id) return null;
@@ -102,7 +110,8 @@ export class TextEditorModel {
       tabs: this.tabs.slice(0, TAB_LIMIT).map(tab => ({
         id: String(tab.id), title: String(tab.title ?? "").slice(0, TITLE_MAX), path: tab.path ? String(tab.path).slice(0, PATH_MAX) : null,
         dirty: tab.dirty === true, mode: tab.mode === "wysiwyg" ? "wysiwyg" : "code", richCapable: this.isRichCapable(tab.path),
-        changedOnDisk: app._conflicts?.has?.(tab.id) === true
+        changedOnDisk: app._conflicts?.has?.(tab.id) === true, encoding: encodingLabel(tab.textFormat), lineEndings: lineEndingLabel(tab.textFormat) || "LF",
+        diskVersion: this.diskVersion(tab), document: documentReference(app, tab)
       })),
       activeTabId: active ? String(active.id) : null,
       search: {
@@ -111,10 +120,7 @@ export class TextEditorModel {
         index: Number.isInteger(app.searchIndex) ? app.searchIndex : 0,
         matchCase: app.matchCase === true, wholeWord: app.wholeWord === true, useRegex: app.useRegex === true, phase: ["idle", "searching", "ready", "error"].includes(app.searchPhase) ? app.searchPhase : (app.searchPhase === "stale" ? "searching" : "idle"), errorCode: typeof app.searchErrorCode === "string" ? app.searchErrorCode.slice(0, 40) : null, queryLength: String(app.findInput?.value ?? "").length
       },
-      cursor: (() => {
-        const match = /^Ln (\d+), Col (\d+)$/u.exec(app.statusPos?.textContent ?? "");
-        return match ? { line: Number(match[1]), column: Number(match[2]) } : null;
-      })(),
+      cursor: app._cursor ? { ...app._cursor } : null,
       document: active && text !== null ? { length: asNumber(doc?.length) ?? text.length, lines: asNumber(doc?.lines), mode: active.mode === "wysiwyg" ? "wysiwyg" : "code" } : null,
       terminalOpen: app.bottomDrawer?.dataset?.open === "true",
       wordWrap: app._wordWrap === true,
@@ -177,9 +183,7 @@ export class TextEditorModel {
   async openDocument({ path }) {
     const app = this.live();
     if (typeof path !== "string" || !path.startsWith("/") || path.length > PATH_MAX || CONTROL.test(path)) throw contractError("INVALID_COMMAND_INPUT", "path must be an absolute printable file path");
-    const dot = path.lastIndexOf(".");
-    const extension = dot > path.lastIndexOf("/") ? path.slice(dot).toLowerCase() : "";
-    if (!this.supported.has(extension)) throw contractError("INVALID_COMMAND_INPUT", "Only supported text and source file types can be opened");
+    if (!fileTypes.isTextName(path)) throw contractError("INVALID_COMMAND_INPUT", "The name belongs to another kind of file; only text and source files can be opened");
     const existing = this.tabs.find(tab => tab.path === path);
     if (existing) { app.selectTab(existing.id); return { tabId: String(existing.id), reused: true }; }
     // Look before loading: the shell's own failure path raises a modal alert nobody can dismiss remotely.
@@ -196,19 +200,18 @@ export class TextEditorModel {
   }
 
   /**
-   * Save the active document to a NEW absolute path. It is create-only: an existing destination is refused, never
-   * replaced, so the person's other files cannot be overwritten by an agent (replacing needs the human Save As picker).
+   * Save the active document to another absolute path. An existing destination is refused unless `replace` is true, which
+   * the person agreed to: in the Save As dialog, or in the question before the command (loses).
    */
-  async saveDocumentAs({ filePath }, { replace = false } = {}) {
+  async saveDocumentAs({ filePath }, { replace = false, document } = {}) {
     const app = this.live();
     if (this.savingAs) throw contractError("COMMAND_BUSY", "Another Save As is still running");
     if (typeof filePath !== "string" || !filePath.startsWith("/") || filePath.length > PATH_MAX || CONTROL.test(filePath) || filePath.endsWith("/")) {
       throw contractError("INVALID_COMMAND_INPUT", "filePath must be an absolute printable file path");
     }
-    const dot = filePath.lastIndexOf(".");
-    const extension = dot > filePath.lastIndexOf("/") ? filePath.slice(dot).toLowerCase() : "";
-    if (!this.supported.has(extension)) throw contractError("INVALID_COMMAND_INPUT", "Only supported text and source file types can be written");
+    if (!fileTypes.isTextName(filePath)) throw contractError("NOT_A_TEXT_NAME", "The name belongs to another kind of file; choose a name for a text file");
     if (!this.editorReady) throw contractError("TARGET_NOT_READY", "The active document is not loaded");
+    if ((replace || document) && requireDocument(app, document) !== this.active) throw contractError("STALE_TARGET", "Another document is in front now; nothing was saved");
     this.savingAs = true;
     try {
       return await app.saveAgentDocumentAs(filePath, { replace: replace === true });
@@ -232,10 +235,38 @@ export class TextEditorModel {
     return { activeTabId: String(app.activeTabId) };
   }
 
-  async closeTab({ tabId, discardChanges = false }) {
+  /** Which version on disk waits for a choice; another number when the file changed again. */
+  diskVersion(tab) {
+    const conflicts = this.app._conflicts;
+    return conflicts?.has?.(tab.id) ? diskNumbers(tab, [conflicts.get(tab.id)]) : null;
+  }
+
+  /** Answer the bar of a document that changed on disk under unsaved edits: "reload", "keep" or "compare". */
+  resolveDiskChange({ tabId, path: filePath, diskVersion, document } = {}, choice) {
+    const app = this.live();
+    if (choice === "reload") tabId = String(requireDocument(app, document).id);
+    const waiting = this.tabs.filter(tab => app._conflicts.has(tab.id));
+    const tab = tabId !== undefined ? this.tab(tabId) : waiting.find(item => item.id === app.activeTabId) || (waiting.length === 1 ? waiting[0] : null);
+    if (!tab) throw contractError("INVALID_COMMAND_INPUT", "Several documents changed on disk; name one with tabId");
+    if (!waiting.includes(tab)) throw contractError("CONTROL_NOT_ACTIONABLE", "This document has no change on disk that waits for a choice");
+    if (choice === "keep") {
+      this.requireNamedFile(filePath, tab);
+      if (diskVersion !== this.diskVersion(tab)) throw contractError("STALE_TARGET", "The file changed on disk once more since it was looked at; nothing was done. Read the state again");
+    }
+    if (!app.resolveConflict(tab.id, choice)) throw contractError("STALE_TARGET", "The document changed before the choice was made");
+    return {
+      tabId: String(tab.id), choice,
+      ...(choice === "compare" ? { comparisonTabId: String(app.activeTabId) } : {}),
+      ...(choice === "keep" ? { savesByItself: app._autoSave === true && Boolean(tab.path) } : {})
+    };
+  }
+
+  async closeTab({ tabId, discardChanges = false, document }) {
     const app = this.live();
     const tab = this.tab(tabId);
     if (tab.dirty && discardChanges !== true) throw contractError("CONTROL_NOT_ACTIONABLE", "The tab has unsaved changes; save it or pass discardChanges: true");
+    // Unsaved work goes only when it is the work that was looked at.
+    if (tab.dirty && requireDocument(app, document) !== tab) throw contractError("STALE_TARGET", "`document` is another tab than tabId; nothing was closed");
     const remaining = this.tabs.length;
     // An explicit discard replaces the human "Don't Save" choice, so the unsaved-changes dialog is not raised.
     if (tab.dirty) tab.dirty = false;
@@ -467,12 +498,13 @@ export class TextEditorModel {
     return { tabId: String(tab.id), direction, lengthBefore: before.length };
   }
 
-  formatToggle({ format, tabId }) {
+  formatToggle({ format, tabId }, filePath) {
     const app = this.live();
     const tab = this.liveEditor();
     // an optional target lock: work enqueued for one document is never applied to the one that became active while it
     // waited in the queue; a mismatch is refused before anything is touched and is never retargeted
     if (tabId !== undefined && String(tab.id) !== String(tabId)) throw contractError("STALE_TARGET", "The document this formatting was meant for is no longer the active tab");
+    this.requireNamedFile(filePath, tab);
     if (tab.mode !== "wysiwyg") throw contractError("CONTROL_NOT_ACTIONABLE", "Formatting needs a rich-text tab");
     const mark = INLINE_MARKS[format] ?? null;
     const editor = app.ttEditor;

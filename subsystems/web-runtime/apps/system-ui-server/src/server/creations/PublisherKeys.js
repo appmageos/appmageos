@@ -145,7 +145,8 @@ export function keyringItems(keyring, type = TYPE) {
       return (await itemsOf(keyring, dbPath)).find((i) => i.id === id) || { ...item, id };
     },
     async remove(id) {
-      await keyring.deleteSecret({ path: await defaultDatabase(keyring), itemId: id });
+      const gone = await keyring.deleteSecret({ path: await defaultDatabase(keyring), itemId: id });
+      if (!gone?.success) throw problem("KEYRING_FAILED", `It could not be deleted from your keyring: ${gone?.error || "unknown error"}`);
     },
   };
 }
@@ -188,8 +189,10 @@ export function keyringStore(keyring, type) {
     },
     async remove() {
       const existing = await this.load();
-      if (existing?.id) await keyring.deleteSecret({ path: await defaultDatabase(keyring), itemId: existing.id });
-      return Boolean(existing?.id);
+      if (!existing?.id) return false;
+      const gone = await keyring.deleteSecret({ path: await defaultDatabase(keyring), itemId: existing.id });
+      if (!gone?.success) throw problem("KEYRING_FAILED", `It could not be deleted from your keyring: ${gone?.error || "unknown error"}`);
+      return true;
     },
   };
 }

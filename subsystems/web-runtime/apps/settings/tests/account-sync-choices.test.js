@@ -56,7 +56,7 @@ test("a new computer: two clear ways to unlock (another device, incl. the phone 
   const html = render({ ...NEW, on: true, chosen: true, lastError: { code: "SYNC_NEEDS_CODE", message: "x" } });
   assert.match(html, /data-testid="sync-unlock"/);
   assert.match(html, /Approve on another device/);
-  assert.match(html, /MageLink app on your phone/);
+  assert.match(html, /AppMage Link app on your phone/);
   assert.match(html, /data-act="ask" data-human-only/);
   assert.match(html, /Use your recovery code/);
   assert.doesNotMatch(html, /sync-code-input/, "the code field opens only when chosen");
@@ -96,9 +96,17 @@ test("Computers I sync to: each listed, this one marked, Remove is the person's 
   c.paint();
   const html = c.host.innerHTML;
   assert.equal((html.match(/data-testid="sync-computer"/g) || []).length, 2);
-  assert.match(html, /desk <span[^>]*>\(this computer\)/);
+  assert.match(html, /desk<\/span> <span[^>]*>\(this computer\)/);
   assert.match(html, /bi-phone/);
   assert.match(html, /Pixel &lt;x&gt;/);
   assert.equal((html.match(/data-act="remove-computer" data-human-only data-computer="p-1"/g) || []).length, 1);
   assert.doesNotMatch(html, /data-computer="a-1"/);
+});
+
+test("signed in with another account: the page says why sync is off, and turning it on asks what to sync", () => {
+  const html = render({ ...NEW, offReason: "account" });
+  assert.match(html, /data-testid="sync-off-for-account"/);
+  assert.match(html, /You signed in with another AppMage Account\. Sync is off/);
+  assert.match(html, /data-testid="sync-choices"/);
+  assert.doesNotMatch(render(NEW), /sync-off-for-account/);
 });

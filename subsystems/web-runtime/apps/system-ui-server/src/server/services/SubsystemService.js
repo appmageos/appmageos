@@ -2,6 +2,9 @@ import { BaseService } from "../../../../user-session-server/src/runtime-kit/ind
 import { execFile } from "child_process";
 import { promisify } from "util";
 import net from "net";
+import { agentAnswer, rootReason } from "../helpers/root-refusal.js";
+import { requireOwnApproval } from "../helpers/root-approvals.js";
+import { serverText } from "../desktop/serverText.js";
 import { resolveBuildDefaultPortalUrl } from "./portalUrlDefaults.js";
 import { assertMachineFeature } from "../helpers/machine-policy.js";
 
@@ -11,14 +14,22 @@ const retiredBoxIds = new Set(["android", "windows"]);
 const supportedId = id => typeof id === "string" && VALID_ID.test(id) && !retiredBoxIds.has(id);
 const PRIVILEGED_COMMANDS = new Set(["install", "update", "uninstall", "enable", "disable", "start", "stop", "reset", "kill-process", "kill-process-verified", "agent-terminal", "agent-terminal-signal"]);
 
+/** Why an extension was not removed, in the person's language. The error's own text is English and only for the log. */
+function removalFailure(t, error) {
+  if (error?.code === "SYSTEM_PART_IN_USE") return t("This part of the system is still used by: {programs}. Close them and try again.", { programs: error.details?.programs || "?" });
+  if (error?.code === "SYSTEM_PART_USE_UNKNOWN") return t("This computer could not check whether something still uses this part of the system. Restart the computer and try again.");
+  return t("This part of the system could not be removed.");
+}
+
 export default class SubsystemService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
     this.updateUrl = config.updateUrl || null;
   }
 
-  async list() {
-    const local = await this.run(["list"]).catch(() => []);
+  /** `strict`: an unread list is an error, not "nothing is installed". */
+  async list({ strict = false } = {}) {
+    const local = await this.run(["list"]).catch((error) => { if (strict) throw error; return []; });
     const localById = new Map((Array.isArray(local) ? local : []).filter(item => supportedId(item?.id)).map(item => [item.id, item]));
     const remote = await this.discoverAvailableSubsystems().catch(() => []);
     for (const item of remote) {
@@ -297,9 +308,9 @@ export default class SubsystemService extends BaseService {
           this.appServer.io.emit("subsystem-state-changed", { id, enabled: false, list: await this.list().catch(() => []) });
         }
       } catch (err) {
+        this.log.warn("A system extension was not removed", { id, code: err.code, error: err.message });
         task.status = "failed";
-        task.error = err.message;
-        task.message = `Failed to remove ${id} subsystem: ${err.message}`;
+        task.error = task.message = removalFailure(await serverText(this.appServer), err);
         task.endTime = Date.now();
         taskRunner.updateTask(task, {});
         taskRunner.broadcastTasks();
@@ -383,7 +394,8 @@ export default class SubsystemService extends BaseService {
     }
   }
 
-  runViaSessionAgent(args, timeout) {
+  async runViaSessionAgent(args, timeout) {
+    await requireOwnApproval(this.appServer, args);
     const socketPath = process.env.APPMAGE_SESSION_AGENT_SOCKET
       || `${process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 0}`}/appmage/session-agent.sock`;
     return new Promise((resolve, reject) => {
@@ -396,10 +408,13 @@ export default class SubsystemService extends BaseService {
       socket.on("end", () => {
         clearTimeout(timer);
         try {
-          const envelope = JSON.parse(response.trim());
-          if (!envelope.ok) throw new Error(envelope.error || "session privilege agent rejected operation");
-          resolve(JSON.parse(envelope.result));
-        } catch (error) { reject(new Error(`Subsystem operation failed: ${error.message}`)); }
+          resolve(agentAnswer(response, "Subsystem"));
+        } catch (error) {
+          // The page says it in the person's language; the names of the programs are root's.
+          if (rootReason(error) === "InUse") Object.assign(error, { code: "SYSTEM_PART_IN_USE", details: { programs: /still used by: (.+?)\. Close/u.exec(error.message)?.[1] || "" } });
+          if (rootReason(error) === "UseUnknown") error.code = "SYSTEM_PART_USE_UNKNOWN";
+          reject(error);
+        }
       });
       socket.on("error", error => {
         clearTimeout(timer);

@@ -10,11 +10,15 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "mkosi.extra/usr/lib/appmage")]
 import dbus_isolation  # noqa: E402
 import real_dbus  # noqa: E402
-from appmage_dbus_server import authorization, mesh  # noqa: E402
+from appmage_dbus_server import authorization, mesh, polkit  # noqa: E402
 from root1_call import Root, administrator  # noqa: E402
 
 dbus = dbus_isolation.fake_dbus_module()  # real types; the errors as every other test here sees them
 PATCHES = []
+PER_REQUEST = {
+    "account_identity_upgrade.py:homed_uuid", "owner_identity.py:_ask", "platform.py:_metered", "platform.py:_homes",
+    "sign_in_scale.py:_properties", "sign_in_scale.py:at_this_computer", "users.py:home1_manager", "sync.py:home_manager",
+    "removable_media.py:read", "appmage-installerd.py:take_install_inhibitor"}
 LIB = HERE.parents[1] / "mkosi.extra/usr/lib/appmage"
 AUTHORITY = "org.freedesktop.PolicyKit1.Authority"
 
@@ -57,10 +61,10 @@ class AnswerTests(unittest.TestCase):
             root = administrator()
             root.authority = mock.Mock()
             root.authority.CheckAuthorization = lambda *_request, reply_handler, **_more: reply_handler(*values)
-            with self.assertLogs(authorization.LOG, "ERROR"):
+            with self.assertLogs(polkit.LOG, "ERROR"):
                 self.assertIn("NotAuthorized", self.ask(root), values)
             root.authority.CheckAuthorization = lambda *_request, **_more: values[0] if values else None
-            with self.assertLogs(authorization.LOG, "ERROR"), self.assertRaisesRegex(Exception, "."):
+            with self.assertLogs(polkit.LOG, "ERROR"), self.assertRaisesRegex(Exception, "."):
                 root.require(":1.5", authorization.TABLE["CheckForUpdate"])
 
     def test_the_stand_in_refuses_another_shape(self):
@@ -81,16 +85,18 @@ class AnswerTests(unittest.TestCase):
 
     def test_a_service_that_is_kept_is_asked_by_its_name(self):
         """Without follow_name_owner_changes a proxy keeps the address the service had, and fails for good once
-        the service restarts. Only one that is made for each request may do without."""
-        kept = []
+        the service restarts. PER_REQUEST names the functions that look the service up for each request."""
+        found = set()
         for path in (LIB / "appmage-dbus-server.py", LIB / "appmage-installerd.py", *LIB.glob("appmage_*_server/*.py")):
-            for node in ast.walk(ast.parse(path.read_text())):
-                if isinstance(node, ast.Assign) and any(isinstance(target, ast.Attribute) for target in node.targets):
-                    kept += [f"{path.name}:{call.lineno}" for call in ast.walk(node.value) if isinstance(call, ast.Call)
-                             and getattr(call.func, "attr", "") == "get_object"
-                             and "org.freedesktop.DBus" not in [getattr(a, "value", None) for a in call.args]
-                             and "follow_name_owner_changes" not in [k.arg for k in call.keywords]]
-        self.assertEqual([], kept)
+            tree = ast.parse(path.read_text())
+            functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+            for call in ast.walk(tree):
+                if (isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "get_object"
+                        and "org.freedesktop.DBus" not in [getattr(a, "value", None) for a in call.args]
+                        and "follow_name_owner_changes" not in [k.arg for k in call.keywords]):
+                    inside = [f.name for f in functions if f.lineno <= call.lineno <= f.end_lineno]
+                    found.add(f"{path.name}:{inside[-1] if inside else 'module'}")
+        self.assertEqual(PER_REQUEST, found)
 
     def test_the_description_is_the_installed_one(self):
         def types(root, interface, method):

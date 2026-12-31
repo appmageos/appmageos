@@ -155,3 +155,15 @@ test("a per-app summary not made by a model says why instead of repeating the co
   await nc.summarizeApp("Chat", nc.root);
   assert.match(cards.innerHTML, /No background model is set up for summaries\./u);
 });
+
+test("the overview line does not push the cards away under the pointer: it comes when the pointer has left", async () => {
+  const { nc, cards } = overviewCentre({ summary: "4 messages from Priya about Saturday", ai: true });
+  let hovered = true, leave = null;
+  Object.assign(cards, { matches: (selector) => selector === ":hover" && hovered, addEventListener: (type, run) => { assert.equal(type, "pointerleave"); leave = run; } });
+  nc.updateNotificationCards(nc.root);
+  await nc.loadOverview();
+  assert.doesNotMatch(cards.innerHTML, /notif-overview/u, "nothing moves while the pointer is on the list");
+  hovered = false;
+  leave();
+  assert.match(cards.innerHTML, /^<div class="notif-summary notif-overview"/u);
+});

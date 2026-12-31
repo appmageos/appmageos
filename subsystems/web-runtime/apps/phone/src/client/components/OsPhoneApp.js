@@ -1,4 +1,8 @@
-import { OsAppShellBase, command, state, escapeHtml, fieldOwnsKey } from "@appmage/app-sdk";
+import { OsAppShellBase, command, state, escapeHtml, dialTargetFromLink, peerLabel, controlOwnsKey, fieldOwnsKey } from "@appmage/app-sdk";
+import { appDialogs } from "@appmage/app-sdk/component";
+import { sessionFormatsTag } from "@appmage/app-sdk/region-formats";
+import { contactPlaces, whereSaved } from "@appmage/app-sdk/contact-places";
+import { redrawInPlace } from "../keepPlace.js";
 
 const KEYS = [
   ["1", ""], ["2", "ABC"], ["3", "DEF"],
@@ -15,17 +19,61 @@ const DTMF_FREQUENCIES = {
   "A": [697, 1633], "B": [770, 1633], "C": [852, 1633], "D": [941, 1633]
 };
 
-const T9_MAP = {
-  a: "2", b: "2", c: "2",
-  d: "3", e: "3", f: "3",
-  g: "4", h: "4", i: "4",
-  j: "5", k: "5", l: "5",
-  m: "6", n: "6", o: "6",
-  p: "7", q: "7", r: "7", s: "7",
-  t: "8", u: "8", v: "8",
-  w: "9", x: "9", y: "9", z: "9"
-};
+const NUMBER_LABELS = { mobile: "Mobile", home: "Home", work: "Work" };
+const PAGE = 100; // rows asked for at once; "Show more" brings the next ones
+const SUGGESTIONS = 4;
 
+const numbersOf = contact => (contact.phones || []).map(phone => (typeof phone === "string" ? { value: phone } : { value: phone?.value || phone?.valueNormalized || "", label: phone?.label })).filter(phone => phone.value);
+const digitsOf = text => String(text || "").replace(/\D/gu, "");
+
+/** A received call nobody answered; one the person declined is not missed. */
+const isMissedCall = call => call.direction === "incoming" && !call.establishedAt && call.disposition !== "rejected";
+
+/** What the state of a calling account means to a person. */
+const ACCOUNT_STATES = { REGISTERED: "Ready", STARTING: "Connecting", REGISTERING: "Connecting", RETRYING: "Connecting", OFFLINE: "Offline", DISABLED: "Turned off", PAUSED: "Paused",
+  AUTH_REQUIRED: "Sign-in needed", SERVER_UNREACHABLE: "Server not reachable", DNS_ERROR: "Server not reachable", TLS_ERROR: "No secure connection", DEGRADED: "Limited", ERROR: "Not working" };
+const CALL_STATES = { INCOMING: "Incoming", HELD: "On hold", ESTABLISHED: "Connected" };
+
+/** What a button of the call did not do. The service's own words are in the log. */
+const CALL_FAILURES = { answer: "The call could not be answered. Try again.", "hold-answer": "The call could not be answered. Try again.", reject: "The call could not be declined. Try again.",
+  hangup: "The call could not be ended. Try again.", "detach-agent": "You could not take over the call. Try again.", hold: "The call could not be held or resumed. Try again.",
+  mute: "The microphone could not be changed. Try again.", swap: "The calls could not be switched. Try again." };
+
+const LISTS = ["history", "contacts", "favorites"]; // the views that are a list with a search
+/** Why a number that the person did not type stands on the dial pad. */
+const FILLED_NOTES = { link: "This number comes from a link. Press Call to call it.", assistant: "This number was filled in for you. Press Call to call it." };
+
+const HOLD_MS = 500;
+
+/** A press runs `press`; holding runs `hold` instead. The press leaves the focus where it is, so that Enter still calls
+ *  the number after the keys were clicked. */
+function pressAndHold(button, press, hold = null) {
+  if (!button) return;
+  let timer = null, held = false;
+  const release = () => { clearTimeout(timer); timer = null; };
+  button.onmousedown = event => { event?.preventDefault?.(); };
+  button.onpointerdown = () => {
+    held = false;
+    if (hold) timer = setTimeout(() => { if (button.isConnected === false) return; held = true; hold(); }, HOLD_MS);
+  };
+  button.onpointerup = button.onpointerleave = button.onpointercancel = release;
+  button.onclick = () => { release(); if (held) held = false; else press(); };
+}
+
+/** When a call was: the time for today, else the day and the time, in the region's own format. */
+function callTime(iso) {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  const today = at.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(sessionFormatsTag(), today ? { timeStyle: "short" } : { dateStyle: "medium", timeStyle: "short" }).format(at);
+}
+
+/** 145 -> "2:25", 3725 -> "1:02:05" */
+function callLength(seconds) {
+  const whole = Math.round(seconds), pad = value => String(value).padStart(2, "0");
+  const minutes = Math.floor(whole / 60);
+  return minutes < 60 ? `${minutes}:${pad(whole % 60)}` : `${Math.floor(minutes / 60)}:${pad(minutes % 60)}:${pad(whole % 60)}`;
+}
 
 // Web Audio DTMF Tone Generator
 class DtmfPlayer {
@@ -79,11 +127,15 @@ class DtmfPlayer {
 
 export class OsPhoneApp extends OsAppShellBase {
   selectView = command({
-    id: "phone.view.select", risk: "local-write",
+    id: "phone.view.select", risk: "local-write", everyday: true,
     description: "Select an internal dialpad, recents, contacts, favorites or voicemail panel; does not place a call.",
     inputSchema: { type: "string", enum: ["dialpad", "recents", "contacts", "favorites", "voicemail"] },
     verify: input => ({ passed: this.view === input && [...(this.host?.querySelectorAll?.("[data-view]") || [])].some(node => node.dataset.view === input && node.classList.contains("active")), currentView: this.view })
-  }, view => { this.view = view; this.searchQuery = ""; this.render(); return { view }; });
+  }, view => { const searched = this.searchQuery;
+    this.view = view; this._setSearch(""); this.render();
+    if (searched) Promise.all([this._loadContacts(), this._loadHistory()]); // the whole lists again, not what was searched for
+    return { view };
+  });
 
   // The title bar's calling-account menu. Choosing an account makes it the default for
   // calls (AccountRpc.setDefault), as the old in-page account picker did; it places no call.
@@ -95,10 +147,86 @@ export class OsPhoneApp extends OsAppShellBase {
     verify: input => ({ passed: this.selectedAccountId === input.accountId })
   }, async ({ accountId }) => {
     if (!this.accounts.some(account => account.accountId === accountId)) throw Object.assign(new Error("No calling account with that id"), { code: "TARGET_NOT_FOUND" });
+    await this.rpc("AccountRpc.setDefault", { service: "voip", accountId });
     this.selectedAccountId = accountId;
-    await this.rpc("AccountRpc.setDefault", { service: "voip", accountId }).catch(error => this.log.warn("Default calling account was not saved", { code: error?.code }));
     this.render();
     return { accountId, callPlaced: false };
+  });
+
+  openAccounts = command({
+    id: "phone.accounts.open", risk: "local-write", intents: ["add a calling account", "add a phone account"], evidence: "result",
+    description: "Open Settings > Online Accounts, where a calling (SIP) account is added or changed. Signing in stays the person's to do.",
+    inputSchema: { type: "object", additionalProperties: false },
+    timeoutMs: 15_000
+  }, async () => {
+    await this.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.Settings", tab: "online-accounts" });
+    return { opened: "online-accounts" };
+  });
+
+  // The buttons in Recents ask first (_deleteCall, _clearHistory) and then run these.
+  deleteCall = command({
+    id: "phone.call.delete", risk: "destructive", intents: ["delete one call from the call list"],
+    description: "DESTRUCTIVE. Delete one ended call from the call history by its exact id, with its transcript if the Assistant spoke on it. No undo.",
+    inputSchema: { type: "object", properties: { callId: { type: "string", maxLength: 64 } }, required: ["callId"], additionalProperties: false },
+    verify: async input => { await this._loadHistory(); return { passed: !this.failed.has("history") && !this.history.some(call => call.callId === input.callId) }; }
+  }, async ({ callId }) => {
+    await this.rpc("VoipRpc.deleteCall", { callId });
+    return { callId };
+  });
+
+  clearHistory = command({
+    id: "phone.history.clear", risk: "destructive", intents: ["delete my whole call list", "clear the call history"],
+    description: "DESTRUCTIVE. Delete the whole call history, and the transcripts and outcomes of the Assistant's calls. No undo.",
+    inputSchema: { type: "object", additionalProperties: false },
+    verify: async () => { await this._loadHistory(); return { passed: (await this.rpc("VoipRpc.getHistory", { limit: 1, offset: 0 }))?.total === 0 }; }
+  }, async () => {
+    await this.rpc("VoipRpc.clearHistory");
+    return { cleared: true };
+  });
+
+  searchList = command({
+    id: "phone.search.set", risk: "local-write", everyday: true, intents: ["search my calls", "find a contact in Phone"],
+    description: "Search the open list (recents, contacts or favorites) by name or number, as its search field does; empty text shows the whole list. Open the view first.",
+    inputSchema: { type: "object", properties: { text: { type: "string", maxLength: 128 } }, required: ["text"], additionalProperties: false },
+    enabled: () => LISTS.includes(this._shownList()),
+    verify: ({ text }) => ({ passed: this.searchQuery === text.toLowerCase().trim() && !this.failed.has(this._shownList()), found: this.totals[this._shownList()] })
+  }, async ({ text }) => {
+    await this._search(text);
+    this.render();
+    return { found: this.totals[this._shownList()] };
+  });
+
+  filterHistory = command({
+    id: "phone.history.filter.set", risk: "local-write", everyday: true, intents: ["show missed calls"],
+    description: "Show all calls or only the missed ones in Recents, as the two buttons above the list do.",
+    inputSchema: { type: "object", properties: { filter: { type: "string", enum: ["all", "missed"] } }, required: ["filter"], additionalProperties: false },
+    enabled: () => this.view === "recents",
+    verify: ({ filter }) => ({ passed: this.historyFilter === filter && !this.failed.has("history") })
+  }, async ({ filter }) => {
+    await this._filterHistory(filter);
+    return { filter, found: this.totals.history };
+  });
+
+  showMore = command({
+    id: "phone.list.more", risk: "local-write",
+    description: "Load the next rows of the open list, as Show more does.",
+    inputSchema: { type: "object", additionalProperties: false },
+    enabled: () => this._hasMore(this._shownList()),
+    verify: (_input, { before, shown }) => ({ passed: shown > before })
+  }, async () => {
+    const name = this._shownList(), before = this[name].length;
+    await this._showMore();
+    return { before, shown: this[name].length, total: this.totals[name] };
+  });
+
+  fillNumber = command({
+    id: "phone.number.set", risk: "local-write", intents: ["type a number on the dial pad"],
+    description: "Put a number or address on the dial pad, or empty it. Places no call: the person presses Call.",
+    inputSchema: { type: "object", properties: { number: { type: "string", maxLength: 256 } }, required: ["number"], additionalProperties: false },
+    verify: ({ number }) => ({ passed: this.view === "dialpad" && this.host?.querySelector(".phone-number")?.value === number, callPlaced: false })
+  }, async ({ number }) => {
+    this._fillNumber(number, "assistant");
+    return { callPlaced: false };
   });
 
   static VIEW_TITLES = Object.freeze({ dialpad: "Dialpad", recents: "Recents", contacts: "Contacts", favorites: "Favorites", voicemail: "Voicemail" });
@@ -106,13 +234,15 @@ export class OsPhoneApp extends OsAppShellBase {
   /** The view is the title; the calling account and its SIP state are a menu at the end. */
   titlebarSpec() {
     const selected = () => this.accounts.find(account => account.accountId === this.selectedAccountId) || this.accounts[0] || null;
+    const accountName = account => `${account.label} · ${this.t(ACCOUNT_STATES[account.state] || "Offline")}`;
     return {
       title: { text: () => OsPhoneApp.VIEW_TITLES[this.view] || "Phone" },
       trailing: [
-        { id: "phone.account", kind: "menu", label: () => (selected() ? `${selected().label} · ${selected().state}` : "No SIP account"),
+        { id: "phone.account", kind: "menu", label: () => (selected() ? accountName(selected()) : "No SIP account"),
           icon: () => (selected()?.state === "REGISTERED" ? "telephone" : "telephone-x"), showLabel: true, priority: 80,
           items: () => this.accounts.map(account => ({ id: account.accountId, command: "phone.account.select", input: { accountId: account.accountId },
-            label: `${account.label} · ${account.state}`, checked: () => account.accountId === selected()?.accountId })) }
+            label: accountName(account), checked: () => account.accountId === selected()?.accountId })).concat({ id: "phone.accounts", command: "phone.accounts.open", icon: "gear",
+            label: this.accounts.length ? "Phone accounts" : "Add a phone account" }) }
       ]
     };
   }
@@ -124,7 +254,8 @@ export class OsPhoneApp extends OsAppShellBase {
   }, () => ({ currentView: this.view, selectedAccountId: this.selectedAccountId,
     accountCount: this.accounts.length, registeredCount: this.accounts.filter(item => item.state === "REGISTERED").length,
     activeCallCount: this.calls.filter(item => !["ENDED", "FAILED"].includes(item.state)).length,
-    historyFilter: this.historyFilter, searchQuery: this.searchQuery.slice(0, 128) }));
+    historyFilter: this.historyFilter, searchQuery: this.searchText.trim().slice(0, 128), numberTyped: Boolean(this.number),
+    list: LISTS.includes(this._shownList()) ? { shown: this[this._shownList()].length, total: this.totals[this._shownList()], failed: this.failed.has(this._shownList()) } : null }));
 
   static styles = `${OsAppShellBase.styles}
     .phone-root {
@@ -198,7 +329,7 @@ export class OsPhoneApp extends OsAppShellBase {
       font-weight: 600;
     }
     .phone-nav button.active i {
-      color: var(--os-on-color);
+      color: var(--os-text-primary);
     }
     .phone-account-footer {
       padding: 10px 12px;
@@ -307,6 +438,13 @@ export class OsPhoneApp extends OsAppShellBase {
       padding: 6px 36px;
       box-sizing: border-box;
     }
+    .phone-link-note {
+      font-size: var(--os-text-sm, 12.5px);
+      color: var(--os-text-secondary);
+      text-align: center;
+      margin-block-end: 8px;
+    }
+
     .phone-number::placeholder {
       font-size: clamp(13px, 3vw, 15px);
       font-weight: 400;
@@ -315,7 +453,7 @@ export class OsPhoneApp extends OsAppShellBase {
     }
     .phone-backspace-btn {
       position: absolute;
-      right: 4px;
+      inset-inline-end: 4px;
       background: transparent;
       border: none;
       color: var(--os-text-secondary, rgba(255, 255, 255, 0.5));
@@ -434,7 +572,7 @@ export class OsPhoneApp extends OsAppShellBase {
       color: var(--os-text-primary, #ffffff);
     }
     .phone-search-box i {
-      color: color-mix(in srgb, var(--os-on-color) 40%, transparent);
+      color: var(--os-text-secondary);
       font-size: var(--os-text-sm);
     }
     .phone-search-input {
@@ -456,7 +594,7 @@ export class OsPhoneApp extends OsAppShellBase {
     .phone-filter-pill {
       border: none;
       background: transparent;
-      color: color-mix(in srgb, var(--os-on-color) 60%, transparent);
+      color: var(--os-text-secondary);
       padding: 4px 10px;
       font-size: var(--os-text-xs);
       font-weight: 500;
@@ -492,14 +630,14 @@ export class OsPhoneApp extends OsAppShellBase {
       width: 38px;
       height: 38px;
       border-radius: 50%;
-      background: linear-gradient(135deg, #334155, #1e293b);
+      background: var(--os-surface-3, var(--os-surface-2));
       border: 1px solid color-mix(in srgb, var(--os-text-primary) 10%, transparent);
       display: flex;
       align-items: center;
       justify-content: center;
       font-size: var(--os-text-sm);
       font-weight: 700;
-      color: #f8fafc;
+      color: var(--os-text-primary);
       flex-shrink: 0;
     }
     .phone-row-meta {
@@ -525,13 +663,30 @@ export class OsPhoneApp extends OsAppShellBase {
       color: var(--os-danger);
       font-weight: 600;
     }
+    .phone-row-when, .phone-row-length { white-space: nowrap; }
     .phone-row-sub {
+      flex-wrap: wrap;
       font-size: var(--os-text-xs);
       color: var(--os-text-secondary, rgba(255, 255, 255, 0.5));
       display: flex;
       align-items: center;
       gap: 6px;
       margin-top: 2px;
+    }
+    .phone-notice { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px; text-align: center; color: var(--os-text-primary); font-size: var(--os-text-sm); }
+    .phone-notice .phone-more { margin: 0; }
+    .phone-list[hidden] { display: none; }
+    .phone-row-number { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block-start: 4px; }
+    .phone-more {
+      display: block;
+      margin: 4px auto 16px;
+      padding: 6px 16px;
+      border: 1px solid var(--os-border-color);
+      border-radius: var(--os-button-radius);
+      background: var(--os-surface-2);
+      color: var(--os-text-primary);
+      font-size: var(--os-text-sm);
+      cursor: pointer;
     }
     .phone-action-btn {
       width: 34px;
@@ -553,6 +708,10 @@ export class OsPhoneApp extends OsAppShellBase {
       border-color: var(--os-success);
       transform: scale(1.05);
     }
+    .phone-action-btn.phone-delete-btn:hover {
+      background: var(--os-danger);
+      border-color: var(--os-danger);
+    }
     .phone-action-btn.btn-add-contact:hover {
       background: var(--os-accent, #3b82f6);
       border-color: var(--os-accent);
@@ -560,7 +719,7 @@ export class OsPhoneApp extends OsAppShellBase {
     .phone-star-btn {
       background: transparent;
       border: none;
-      color: color-mix(in srgb, var(--os-on-color) 30%, transparent);
+      color: var(--os-text-secondary);
       font-size: var(--os-button-size);
       cursor: pointer;
       padding: 4px;
@@ -625,7 +784,7 @@ export class OsPhoneApp extends OsAppShellBase {
       border-radius: var(--os-button-radius);
       border: 1px solid color-mix(in srgb, var(--os-text-primary) 12%, transparent);
       background: color-mix(in srgb, var(--os-text-primary) 8%, transparent);
-      color: var(--os-on-color);
+      color: var(--os-text-primary);
       font-size: var(--os-text-2xs);
       font-weight: var(--os-button-weight);
       cursor: pointer;
@@ -651,9 +810,9 @@ export class OsPhoneApp extends OsAppShellBase {
       width: 76px;
       height: 76px;
       border-radius: 50%;
-      background: linear-gradient(135deg, #1e293b, #334155);
+      background: var(--os-surface-3, var(--os-surface-2));
       border: 2px solid color-mix(in srgb, var(--os-text-primary) 15%, transparent);
-      color: #f8fafc;
+      color: var(--os-text-primary);
       font-size: calc(var(--os-text-base) * 2.143);
       display: flex;
       align-items: center;
@@ -678,19 +837,20 @@ export class OsPhoneApp extends OsAppShellBase {
     .phone-active-name {
       font-size: calc(var(--os-text-base) * 1.571);
       font-weight: 700;
-      color: var(--os-on-color);
+      color: var(--os-text-primary);
       margin: 0 0 4px;
     }
     .phone-active-uri {
       font-size: calc(var(--os-text-base) * 0.964);
-      color: color-mix(in srgb, var(--os-on-color) 50%, transparent);
+      color: var(--os-text-secondary);
       margin: 0 0 8px;
     }
+    .phone-active-switch { margin-block-end: 12px; font-size: var(--os-text-sm); color: var(--os-text-secondary); }
     .phone-active-timer {
       font-size: calc(var(--os-text-base) * 1.071);
       font-weight: 600;
       font-variant-numeric: tabular-nums;
-      color: color-mix(in srgb, var(--os-on-color) 85%, transparent);
+      color: var(--os-text-secondary);
       margin-bottom: 20px;
     }
     .phone-active-actions {
@@ -720,7 +880,7 @@ export class OsPhoneApp extends OsAppShellBase {
       border: 1px solid color-mix(in srgb, var(--os-text-primary) 12%, transparent);
       border-radius: 50%;
       background: var(--os-surface-2, rgba(255, 255, 255, 0.08));
-      color: var(--os-on-color);
+      color: var(--os-text-primary);
       font-size: var(--os-text-lg);
       display: flex;
       align-items: center;
@@ -732,6 +892,7 @@ export class OsPhoneApp extends OsAppShellBase {
       background: color-mix(in srgb, var(--os-text-primary) 16%, transparent);
       transform: scale(1.05);
     }
+    .phone-round:is(.active, .danger, .answer), .phone-leg-btn:is(.answer, .reject) { color: var(--os-on-color); }
     .phone-round.active {
       background: var(--os-accent, #3b82f6);
       border-color: var(--os-accent);
@@ -747,6 +908,10 @@ export class OsPhoneApp extends OsAppShellBase {
       border-color: var(--os-success);
       box-shadow: 0 0 16px color-mix(in srgb, var(--os-success) 40%, transparent);
     }
+
+    .phone-root :is(button, input):focus-visible { outline: 2px solid var(--os-focus-border); outline-offset: 2px; }
+    .phone-root button[hidden] { display: none; }
+    .phone-key:active, .phone-key:active .phone-key-letters, .phone-suggestion-chip:hover { color: var(--os-on-color); }
 
     /* In-Call DTMF Drawer Overlay */
     .phone-dtmf-drawer {
@@ -776,7 +941,7 @@ export class OsPhoneApp extends OsAppShellBase {
       border-radius: var(--os-radius-sm);
       border: 1px solid color-mix(in srgb, var(--os-text-primary) 8%, transparent);
       background: color-mix(in srgb, var(--os-text-primary) 5%, transparent);
-      color: #f8fafc;
+      color: var(--os-text-primary);
       font-size: var(--os-text-md);
       font-weight: 600;
       cursor: pointer;
@@ -804,7 +969,7 @@ export class OsPhoneApp extends OsAppShellBase {
       border: 1px solid color-mix(in srgb, var(--os-text-primary) 15%, transparent);
       border-radius: var(--os-field-radius);
       padding: 8px 12px;
-      color: var(--os-on-color);
+      color: var(--os-text-primary);
       font-size: var(--os-field-size);
       outline: none;
     }
@@ -818,7 +983,7 @@ export class OsPhoneApp extends OsAppShellBase {
       border-radius: var(--os-radius-sm);
       border: 1px solid color-mix(in srgb, var(--os-text-primary) 10%, transparent);
       background: transparent;
-      color: color-mix(in srgb, var(--os-on-color) 70%, transparent);
+      color: var(--os-text-secondary);
       font-size: var(--os-text-xs);
       cursor: pointer;
     }
@@ -860,7 +1025,7 @@ export class OsPhoneApp extends OsAppShellBase {
     .phone-modal-title {
       font-size: var(--os-text-md);
       font-weight: 700;
-      color: var(--os-on-color);
+      color: var(--os-text-primary);
       margin: 0;
     }
     .phone-modal-field {
@@ -871,14 +1036,14 @@ export class OsPhoneApp extends OsAppShellBase {
     .phone-modal-label {
       font-size: calc(var(--os-text-base) * 0.821);
       font-weight: 600;
-      color: color-mix(in srgb, var(--os-on-color) 60%, transparent);
+      color: var(--os-text-secondary);
     }
     .phone-modal-input {
       background: color-mix(in srgb, var(--os-text-primary) 6%, transparent);
       border: 1px solid color-mix(in srgb, var(--os-text-primary) 12%, transparent);
       border-radius: var(--os-field-radius);
       padding: 8px 12px;
-      color: var(--os-on-color);
+      color: var(--os-text-primary);
       font-size: var(--os-field-size);
       outline: none;
     }
@@ -974,11 +1139,16 @@ export class OsPhoneApp extends OsAppShellBase {
     this.contacts = [];
     this.favorites = [];
     this.voicemail = [];
+    this.totals = { history: 0, contacts: 0, favorites: 0 }; // how many there are, also those not loaded
+    this.failed = new Set(); // what could not be loaded; its last known rows stay on the page
+    this.suggestions = [];
+    this.searchText = ""; // as typed; searchQuery is what the lists are filtered by
     this.searchQuery = "";
     this.historyFilter = "all";
     this.inCallKeypadOpen = false;
     this.inCallTransferOpen = false;
     this.addContactModalNumber = null;
+    this.contactName = "";
     this.dtmfSentString = "";
     this.transferTarget = "";
     this.voipEpoch = null;
@@ -994,6 +1164,7 @@ export class OsPhoneApp extends OsAppShellBase {
     this.setWindowTitle?.(this.t("Phone"));
     this.host = this.workspaceHost || this.container || this.host;
     this._bindEvents();
+    this._watchComposing();
     await this.refresh();
   }
 
@@ -1005,9 +1176,10 @@ export class OsPhoneApp extends OsAppShellBase {
       this.voipSequence = Number(state.sequence);
       this.calls = state.calls || [];
       this.accounts = state.accounts || this.accounts;
+      this.voicemail = state.voicemail || this.voicemail;
       this.foregroundCallId = state.foregroundCallId || null;
       this.render();
-      if (["voip-call-ended", "missed-call"].includes(state.reason)) {
+      if (["voip-call-ended", "missed-call", "history-changed"].includes(state.reason)) {
         this._loadHistory();
       }
     };
@@ -1016,9 +1188,8 @@ export class OsPhoneApp extends OsAppShellBase {
     socket?.on?.("connect", this._onVoipConnect);
     this._onOpenTarget = payload => {
       if (payload?.appId !== "org.appmage.Phone" || !payload.url) return;
-      this.number = String(payload.url).replace(/^sips?:/i, "sip:").replace(/^tel:/i, "");
-      this.view = "dialpad";
-      this.render();
+      const target = dialTargetFromLink(payload.url);
+      if (target) this._fillNumber(target, "link");
     };
     socket?.on?.("app:open-tab", this._onOpenTarget);
     // A new window opened on a number: shown on the dial pad, dialled only by the person.
@@ -1027,13 +1198,19 @@ export class OsPhoneApp extends OsAppShellBase {
     // Global Keypad Event Listener
     this._onKeyDown = e => {
       if (fieldOwnsKey(e)) return; // typing in any field, not on the dial pad
+      if (controlOwnsKey(e)) return; // Enter presses the button that has the focus, it does not call
+      if (this.inCallKeypadOpen && /^[0-9*#]$/u.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (!e.repeat) this._sendTone(this._drawnCallId, e.key); // a key held down is one tone
+        return;
+      }
       if (this.view === "dialpad" && !this._isModalOpen()) {
         const activeEl = document.activeElement;
         const isInputFocused = activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA");
         if (isInputFocused && activeEl.classList.contains("phone-number")) {
           if (e.key === "Enter") {
             e.preventDefault();
-            this._dial();
+            this._dialByKey();
           }
           return;
         }
@@ -1046,14 +1223,30 @@ export class OsPhoneApp extends OsAppShellBase {
           this.backspace();
         } else if (e.key === "Enter" && !isInputFocused) {
           e.preventDefault();
-          this._dial();
+          this._dialByKey();
         } else if (e.key === "Escape") {
-          this.number = "";
-          this.render();
+          this._setNumber("");
         }
       }
     };
     window.addEventListener("keydown", this._onKeyDown);
+  }
+
+  _setSearch(text) {
+    clearTimeout(this._searchDebounceTimer);
+    this.searchText = text;
+    this.searchQuery = text.toLowerCase().trim();
+  }
+
+  /** While a word is being composed (Tamil, Hindi and others) its field must not be replaced, or the word is lost. */
+  _watchComposing() {
+    this.host?.addEventListener?.("compositionstart", () => { this._composing = true; });
+    this.host?.addEventListener?.("compositionend", () => {
+      this._composing = false;
+      if (!this._drawAfterComposing) return;
+      this._drawAfterComposing = false;
+      setTimeout(() => this.render(), 0); // after the field's own input event
+    });
   }
 
   _isModalOpen() {
@@ -1092,91 +1285,173 @@ export class OsPhoneApp extends OsAppShellBase {
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   }
 
-  appendDigit(digit) {
-    this.number += digit;
-    this._dtmfPlayer.playTone(digit);
-    this.render();
+  /** A new number in the field; the keys below it stay as they are, so a quick second press is never lost. */
+  _setNumber(number) {
+    this.number = number;
+    const field = this.host?.querySelector(".phone-number");
+    if (field) field.value = number;
+    this._followNumber();
   }
 
-  backspace() {
-    this.number = this.number.slice(0, -1);
-    this.render();
+  /** What depends on the number in the field: the suggestions, the button that erases, the note about a link. */
+  _followNumber() {
+    this._suggestSoon();
+    const erase = this.host?.querySelector(".phone-backspace-btn");
+    if (erase) erase.hidden = !this.number;
+    if (this.numberFromLink !== this.number) this.host?.querySelector(".phone-link-note")?.remove();
   }
+
+  /** The person did not type this number, so Enter alone does not call it (_dialByKey). */
+  _fillNumber(number, source) {
+    this.number = number;
+    this.numberFromLink = number || null;
+    this.numberSource = source;
+    this.view = "dialpad";
+    this._setSearch("");
+    this.render();
+    this._suggestSoon();
+  }
+
+  appendDigit(digit) {
+    this._dtmfPlayer.playTone(digit);
+    this._setNumber(this.number + digit);
+  }
+
+  backspace() { this._setNumber(this.number.slice(0, -1)); }
 
   async refresh() {
     if (this._phoneDisposed) return;
-    const [accounts, calls, history, contacts, favorites, voicemail, defaults] = await Promise.all([
-      this.rpc("VoipRpc.listAccounts").catch(() => []),
-      this.rpc("VoipRpc.listCalls").catch(() => []),
-      this.rpc("VoipRpc.getHistory", { limit: 100 }).catch(() => ({ calls: [] })),
-      this.rpc("ContactsRpc.listContacts", { hasPhone: true, limit: 100 }).catch(() => ({ contacts: [] })),
-      this.rpc("ContactsRpc.listContacts", { hasPhone: true, starred: true, limit: 100 }).catch(() => ({ contacts: [] })),
-      this.rpc("VoipRpc.getVoicemailStatus").catch(() => []),
-      this.rpc("AccountRpc.getDefaults").catch(() => ({}))
+    const [defaults] = await Promise.all([
+      this.rpc("AccountRpc.getDefaults").catch(error => { this.log.warn("The default calling account is unknown", { code: error?.code }); return {}; }),
+      ...[["accounts", "VoipRpc.listAccounts"], ["calls", "VoipRpc.listCalls"], ["voicemail", "VoipRpc.getVoicemailStatus"]]
+        .map(([name, method]) => this._load(name, async () => { const rows = await this.rpc(method); if (!this._phoneDisposed) this[name] = rows || []; })),
+      ...["history", "contacts", "favorites"].map(name => this._load(name))
     ]);
-
     if (this._phoneDisposed) return;
-    this.accounts = accounts || [];
-    this.calls = calls || [];
-    this.history = history.calls || [];
-    this.contacts = contacts.contacts || contacts || [];
-    this.favorites = favorites.contacts || favorites || [];
-    this.voicemail = voicemail || [];
 
     if (!this.accounts.some(account => account.accountId === this.selectedAccountId)) {
-      this.selectedAccountId = this.accounts.find(account => account.accountId === defaults.voip && account.state === "REGISTERED")?.accountId
+      this.selectedAccountId = this.accounts.find(account => account.accountId === defaults?.voip && account.state === "REGISTERED")?.accountId
         || this.accounts.find(account => account.state === "REGISTERED")?.accountId || this.accounts[0]?.accountId || null;
     }
     this.render();
   }
 
-  async _loadHistory() {
+  /** Runs one load and remembers whether it failed, for the page to say so. */
+  async _load(name, load = () => this._loadList(name)) {
     try {
-      const history = await this.rpc("VoipRpc.getHistory", { limit: 100 });
+      await load();
+      this.failed.delete(name);
+    } catch (error) {
       if (this._phoneDisposed) return;
-      this.history = history.calls || [];
-      this.render();
-    } catch {}
+      this.failed.add(name);
+      this.log.warn("Phone could not load its data", { what: name, code: error?.code });
+    }
+  }
+
+  /** "Could not be loaded" with a way to try again, when one of these loads failed; else "". */
+  _failedHtml(names, text) {
+    return names.some(name => this.failed.has(name)) ? `
+      <div class="phone-notice" role="alert"><span>${this.t(text)}</span>
+        <button type="button" class="phone-more" data-reload>${this.t("Try again")}</button></div>` : "";
+  }
+
+  /** Without a calling account nothing can be dialled: what is missing, and the way to it. */
+  _noAccountHtml() {
+    return this.accounts.length || this.failed.has("accounts") ? "" : `
+      <div class="phone-notice" role="note"><span>${this.t("To make calls, add a phone account from your phone provider or your office.")}</span>
+        <button type="button" class="phone-more" data-open-accounts>${this.t("Add a phone account")}</button></div>`;
+  }
+
+  /** Loads a list (history, contacts, favorites) as far as it is shown, or with `more` its next rows. */
+  async _loadList(name, { more = false } = {}) {
+    const request = (this._listRequests ||= {});
+    const id = request[name] = (request[name] || 0) + 1;
+    const offset = more ? this[name].length : 0;
+    const limit = more ? PAGE : Math.min(500, Math.max(PAGE, this[name].length));
+    const search = name === this._shownList() && this.searchQuery ? { search: this.searchQuery } : {};
+    const answer = name === "history" ? await this.rpc("VoipRpc.getHistory", { ...search, ...(this.historyFilter === "missed" ? { missed: true } : {}), limit, offset })
+      : await this.rpc("ContactsRpc.listContacts", { hasPhone: true, ...(name === "favorites" ? { starred: true } : {}), ...search, limit, offset });
+    if (this._phoneDisposed || id !== request[name]) return; // the person has typed on, or a newer load is under way
+    const answered = name === "history" ? answer?.calls : answer?.contacts || answer;
+    const rows = Array.isArray(answered) ? answered : [];
+    this[name] = more ? [...this[name], ...rows] : rows;
+    this.totals[name] = answer?.total ?? this[name].length;
+  }
+
+  async _loadHistory() {
+    await this._load("history");
+    this.render();
   }
 
   async _loadContacts() {
-    try {
-      const [contacts, favorites] = await Promise.all([
-        this.rpc("ContactsRpc.listContacts", { hasPhone: true, limit: 100 }),
-        this.rpc("ContactsRpc.listContacts", { hasPhone: true, starred: true, limit: 100 })
-      ]);
-      if (this._phoneDisposed) return;
-      this.contacts = contacts.contacts || contacts || [];
-      this.favorites = favorites.contacts || favorites || [];
-      this.render();
-    } catch {}
+    await Promise.all([this._load("contacts"), this._load("favorites")]);
+    this.render();
   }
 
-  // T9 / Substring Contact Matcher
-  _getMatchingContacts(digits) {
-    if (!digits || digits.trim().length === 0) return [];
-    const cleanDigits = digits.trim().toLowerCase();
-    const matches = [];
+  /** The list that the open page shows; its search is done by the service, which knows all of it. */
+  _shownList() { return this.view === "recents" ? "history" : this.view; }
 
-    for (const c of this.contacts) {
-      const displayName = String(c.displayName || "").toLowerCase();
-      const phone = c.phones?.[0]?.value || c.phones?.[0]?.valueNormalized || c.phones?.[0] || "";
-      const cleanPhone = String(phone).replace(/[^0-9]/g, "");
+  async _search(text) {
+    this._setSearch(text);
+    const name = this._shownList();
+    if (LISTS.includes(name)) {
+      this[name] = this[name].slice(0, PAGE);
+      await this._load(name);
+    }
+    this._drawResults();
+  }
 
-      // 1. Phone number match
-      if (cleanPhone.includes(cleanDigits) || String(phone).toLowerCase().includes(cleanDigits)) {
-        matches.push({ contact: c, phone, matchType: "phone" });
-        continue;
-      }
+  _hasMore(name) { return LISTS.includes(name) && this.totals[name] > this[name].length; }
 
-      // 2. T9 name match
-      const t9Name = Array.from(displayName).map(char => T9_MAP[char] || char).join("");
-      if (t9Name.includes(cleanDigits) || displayName.includes(cleanDigits)) {
-        matches.push({ contact: c, phone, matchType: "name" });
+  async _filterHistory(filter) {
+    this.historyFilter = filter;
+    this.render();
+    await this._loadHistory();
+  }
+
+  async _showMore() {
+    const name = this._shownList();
+    await this._load(name, () => this._loadList(name, { more: true }));
+    this._drawResults();
+  }
+
+  /** The contacts that fit the number or name typed on the dial pad, each with the number that fits. */
+  async _suggest() {
+    const typed = this.number.trim();
+    const id = this._suggestRequest = (this._suggestRequest || 0) + 1;
+    let suggestions = [];
+    if (typed) {
+      try {
+        const { contacts = [] } = await this.rpc("ContactsRpc.listContacts", { hasPhone: true, search: typed, keypad: true, limit: SUGGESTIONS }) || {};
+        const digits = digitsOf(typed);
+        suggestions = contacts.flatMap(contact => {
+          const numbers = numbersOf(contact), fitting = digits ? numbers.filter(({ value }) => digitsOf(value).includes(digits)) : [];
+          return (fitting.length ? fitting : numbers).map(({ value }) => ({ name: contact.displayName, phone: value }));
+        }).slice(0, SUGGESTIONS);
+      } catch (error) {
+        this.log.warn("No suggestions for the dial pad", { code: error?.code }); // the number can be dialled without them
       }
     }
+    if (this._phoneDisposed || id !== this._suggestRequest) return;
+    this.suggestions = suggestions;
+    const row = this.host?.querySelector(".phone-suggestions");
+    if (!row) return;
+    row.innerHTML = this._suggestionsHtml();
+    this._bindResults(row);
+  }
 
-    return matches.slice(0, 4);
+  _suggestSoon() {
+    clearTimeout(this._suggestTimer);
+    this._suggestTimer = setTimeout(() => this._suggest(), 120);
+  }
+
+  _suggestionsHtml() {
+    return this.suggestions.map(({ name, phone }) => `
+              <button type="button" class="phone-suggestion-chip" data-call-target="${escapeHtml(phone)}">
+                <span class="avatar" aria-hidden="true" data-i18n-skip>${escapeHtml(name?.slice(0, 1) || "?")}</span>
+                <span><span data-i18n-skip>${escapeHtml(name)}</span> (<bdi>${escapeHtml(phone)}</bdi>)</span>
+              </button>
+            `).join("");
   }
 
   render() {
@@ -1199,7 +1474,15 @@ export class OsPhoneApp extends OsAppShellBase {
     const active = activeCalls.find(call => call.callId === this.foregroundCallId) || activeCalls[0];
     const registeredCount = this.accounts.filter(a => a.state === "REGISTERED").length;
 
-    this.host.innerHTML = `
+    this._forgetEndedCall(active?.callId || null);
+
+    // A call that rings or ends is shown at once; everything else waits for the composed word.
+    const callsShown = activeCalls.map(call => `${call.callId} ${call.state}`).join("\n");
+    if (this._composing && callsShown === this._callsShown) { this._drawAfterComposing = true; return this.container || this.host; }
+    this._composing = false;
+    this._callsShown = callsShown;
+
+    redrawInPlace(this.host, () => { this.host.innerHTML = `
       <div class="phone-root">
         <aside class="phone-nav">
           <div class="phone-brand">
@@ -1221,18 +1504,18 @@ export class OsPhoneApp extends OsAppShellBase {
           <div style="flex:1"></div>
           <div class="phone-account-footer">
             <div class="phone-account-dot ${registeredCount === 0 ? "error" : ""}"></div>
-            <span>${registeredCount} ${this.t("registered")}</span>
+            <span>${this.t("Lines ready: {count}", { count: registeredCount })}</span>
           </div>
         </aside>
 
         <section class="phone-main">
-          <div class="phone-content">${this._renderView()}</div>
+          <div class="phone-content" data-scroll="${escapeHtml(this.view)}">${this._renderView()}</div>
         </section>
 
         ${active ? this._renderActive(active, activeCalls) : ""}
         ${this.addContactModalNumber ? this._renderAddContactModal() : ""}
       </div>
-    `;
+    `; });
     this._syncDurationTick(activeCalls);
     this.titlebar?.sync(); // the view title and the calling account follow every render
 
@@ -1241,91 +1524,22 @@ export class OsPhoneApp extends OsAppShellBase {
       button.onclick = () => this.selectView(button.dataset.view).catch(error => this.log.warn("Phone view selection failed", { code: error.code }));
     });
 
-    this.host.querySelectorAll("[data-key]").forEach(button => {
-      let holdTimer = null;
-      button.onmousedown = () => {
-        if (button.dataset.key === "0") {
-          holdTimer = setTimeout(() => {
-            this.appendDigit("+");
-            holdTimer = null;
-          }, 500);
-        }
-      };
-      button.onmouseup = () => {
-        if (holdTimer) {
-          clearTimeout(holdTimer);
-          holdTimer = null;
-          this.appendDigit(button.dataset.key);
-        }
-      };
-      button.onclick = () => {
-        if (!holdTimer && button.dataset.key !== "0") {
-          this.appendDigit(button.dataset.key);
-        }
-      };
-    });
+    this.host.querySelectorAll("[data-key]").forEach(button => pressAndHold(button, () => this.appendDigit(button.dataset.key), button.dataset.key === "0" ? () => this.appendDigit("+") : null));
 
     const numberInput = this.host.querySelector(".phone-number");
     if (numberInput) {
       numberInput.oninput = event => {
         this.number = event.target.value;
-        const matchesContainer = this.host.querySelector(".phone-suggestions");
-        if (matchesContainer) {
-          const matches = this._getMatchingContacts(this.number);
-          matchesContainer.innerHTML = matches.map(m => `
-            <div class="phone-suggestion-chip" data-call-target="${escapeHtml(m.phone)}">
-              <div class="avatar">${escapeHtml(m.contact.displayName?.slice(0, 1) || "?")}</div>
-              <span>${escapeHtml(m.contact.displayName)} (${escapeHtml(m.phone)})</span>
-            </div>
-          `).join("");
-          matchesContainer.querySelectorAll("[data-call-target]").forEach(chip => {
-            chip.onclick = () => {
-              this.number = chip.dataset.callTarget;
-              this._dial();
-            };
-          });
-        }
+        this._followNumber();
       };
-      numberInput.onkeydown = event => {
-        if (event.key === "Enter") {
-          this._dial();
-        }
-      };
+      // Enter in the field is the window's key handler (_bindEvents): dialling here too called twice.
     }
 
-    const backspaceBtn = this.host.querySelector(".phone-backspace-btn");
-    if (backspaceBtn) {
-      let clearTimer = null;
-      backspaceBtn.onmousedown = () => {
-        clearTimer = setTimeout(() => {
-          this.number = "";
-          this.render();
-          clearTimer = null;
-        }, 400);
-      };
-      backspaceBtn.onmouseup = () => {
-        if (clearTimer) {
-          clearTimeout(clearTimer);
-          clearTimer = null;
-          this.backspace();
-        }
-      };
-      backspaceBtn.onclick = () => {
-        if (!clearTimer) {
-          this.backspace();
-        }
-      };
-    }
-
+    pressAndHold(this.host.querySelector(".phone-backspace-btn"), () => this.backspace(), () => this._setNumber(""));
 
     this.host.querySelector("[data-dial]")?.addEventListener("click", () => this._dial());
 
-    this.host.querySelectorAll("[data-call-target]").forEach(button => {
-      button.onclick = () => {
-        this.number = button.dataset.callTarget;
-        this._dial();
-      };
-    });
+    this._bindResults(this.host);
 
     this.host.querySelectorAll("[data-call-action]").forEach(button => {
       button.onclick = () => this._callAction(button.dataset.callAction, button.dataset.callId);
@@ -1334,13 +1548,7 @@ export class OsPhoneApp extends OsAppShellBase {
     // In-Call DTMF and Transfer triggers
     this.host.querySelectorAll("[data-dtmf-digit]").forEach(btn => {
       btn.onclick = () => {
-        const digit = btn.dataset.dtmfDigit;
-        this.dtmfSentString += digit;
-        this._dtmfPlayer.playTone(digit);
-        if (active?.callId) {
-          this.rpc("VoipRpc.sendDtmf", { callId: active.callId, digits: digit }).catch(() => {});
-        }
-        this.render();
+        if (active) this._sendTone(active.callId, btn.dataset.dtmfDigit);
       };
     });
 
@@ -1355,16 +1563,8 @@ export class OsPhoneApp extends OsAppShellBase {
     if (transferConfirmBtn) {
       transferConfirmBtn.onclick = () => {
         const target = this.host.querySelector(".phone-transfer-input")?.value?.trim() || this.transferTarget?.trim();
-        if (target && active?.callId) {
-          this.rpc("VoipRpc.transfer", { callId: active.callId, target })
-            .then(() => {
-              this.inCallTransferOpen = false;
-              this.transferTarget = "";
-              this.notify("Transfer initiated", "success");
-              this.refresh();
-            })
-            .catch(err => this.notify(err.message, "error"));
-        }
+        if (target && active?.callId) return this._transfer(active.callId, target);
+        return undefined;
       };
     }
 
@@ -1377,135 +1577,225 @@ export class OsPhoneApp extends OsAppShellBase {
       };
     }
 
-    // Search filters with debounce
+    // Search: only the list below the field is drawn again
     const searchInput = this.host.querySelector(".phone-search-input");
     if (searchInput) {
       searchInput.addEventListener("input", e => {
+        const text = e.target.value;
+        this.searchText = text;
         clearTimeout(this._searchDebounceTimer);
-        const query = e.target.value.toLowerCase().trim();
-        this._searchDebounceTimer = setTimeout(() => {
-          this.searchQuery = query;
-          this.render();
-        }, 150);
+        this._searchDebounceTimer = setTimeout(() => this._search(text), 150);
       });
     }
 
     // History filter buttons
     this.host.querySelectorAll("[data-history-filter]").forEach(button => {
-      button.onclick = () => {
-        this.historyFilter = button.dataset.historyFilter;
-        this.render();
-      };
+      button.onclick = () => this._filterHistory(button.dataset.historyFilter);
     });
 
     // Clear history
     this.host.querySelector("[data-clear-history]")?.addEventListener("click", () => {
-      this.rpc("VoipRpc.clearHistory")
-        .then(() => {
-          this.history = [];
-          this.render();
-        })
-        .catch(err => this.notify(err.message, "error"));
+      this._clearHistory();
+    });
+
+    // Add Contact Modal actions
+    this.host.querySelector("[data-modal-cancel]")?.addEventListener("click", () => this._closeAddContact());
+
+    this.host.querySelector("[data-modal-place]")?.addEventListener("change", (event) => {
+      this.addContactPlace = event.target.value;
+      const place = this._contactPlaces().find(({ id }) => id === this.addContactPlace);
+      const where = this.host.querySelector("[data-modal-where]");
+      if (place && where) where.textContent = whereSaved(place, (key, values) => this.t(key, values));
+    });
+
+    const contactNameInput = this.host.querySelector(".phone-modal-name-input");
+    contactNameInput?.addEventListener("input", e => { this.contactName = e.target.value; });
+    contactNameInput?.addEventListener("keydown", e => {
+      if (e.isComposing) return; // Enter ends the word being composed
+      if (e.key === "Enter") { e.preventDefault(); this._saveContact(); }
+    });
+    this.host.querySelector(".phone-modal-card")?.addEventListener("keydown", e => {
+      if (e.key === "Escape" && !e.isComposing) { e.stopPropagation(); this._closeAddContact(); }
+    });
+
+    this.host.querySelector("[data-modal-save]")?.addEventListener("click", () => this._saveContact());
+
+    return this.container || this.host;
+  }
+
+  /** There is no undo, so both ask first. */
+  async _clearHistory() {
+    const sure = await appDialogs.destructive("All calls are removed from the list, with what was written down of the Assistant's calls. This cannot be undone.",
+      { title: "Clear the call history?", labels: { primary: "Clear History", secondary: "Cancel" } });
+    if (sure) await this._forget(this.clearHistory({}), "The call history could not be cleared. Try again.");
+  }
+
+  async _deleteCall(callId) {
+    const call = this.history.find(item => item.callId === callId);
+    if (!call) return;
+    const sure = await appDialogs.destructive("The call with {name}, {time}, is removed from the list. This cannot be undone.",
+      { title: "Delete this call?", vars: { name: peerLabel(call.displayName || call.peerUri), time: callTime(call.createdAt) }, labels: { primary: "Delete", secondary: "Cancel" } });
+    if (sure) await this._forget(this.deleteCall({ callId }), "The call could not be deleted. Try again.");
+  }
+
+  async _forget(done, failure) {
+    try { await done; } catch (error) {
+      this.log.warn("Call history was not changed", { code: error.code });
+      this.notify(failure, "error");
+    }
+  }
+
+  /** The keypad, its digits (often a PIN) and a half-typed transfer belong to one call: the next one starts without them. */
+  _forgetEndedCall(callId) {
+    if (callId === this._drawnCallId) return;
+    this._drawnCallId = callId;
+    this.inCallKeypadOpen = this.inCallTransferOpen = false;
+    this.dtmfSentString = this.transferTarget = "";
+  }
+
+  async _sendTone(callId, digit) {
+    this.dtmfSentString += digit;
+    this._dtmfPlayer.playTone(digit);
+    this.render();
+    try { await this.rpc("VoipRpc.sendDtmf", { callId, digits: digit }); } catch (error) {
+      this.log.warn("A key tone was not sent", { code: error?.code, error: error?.message });
+      this.notify("The other side did not get that key. Try again.", "error");
+    }
+  }
+
+  async _transfer(callId, target) {
+    if (this._transferring) return; // a second press must not hand the call on twice
+    this._transferring = true;
+    try {
+      await this.rpc("VoipRpc.transfer", { callId, target });
+      this.inCallTransferOpen = false;
+      this.transferTarget = "";
+      this.notify("The call is being transferred.", "success");
+      await this.refresh();
+    } catch (error) {
+      this.log.warn("Call was not transferred", { code: error?.code, error: error?.message });
+      this.notify("The call could not be transferred. Check the number and try again.", "error");
+    } finally { this._transferring = false; }
+  }
+
+  /** The buttons of the list rows. */
+  _bindResults(root) {
+    root.querySelectorAll("[data-reload]").forEach(button => { button.onclick = () => this.refresh(); });
+
+    root.querySelectorAll("[data-open-accounts]").forEach(button => {
+      button.onclick = () => this.openAccounts({}).catch(error => {
+        this.log.warn("Settings did not open", { code: error.code });
+        this.notify("Settings could not be opened. Open Settings and choose Online Accounts.", "error");
+      });
+    });
+
+    root.querySelectorAll("[data-delete-call]").forEach(button => { button.onclick = () => this._deleteCall(button.dataset.deleteCall); });
+
+    root.querySelector("[data-show-more]")?.addEventListener("click", () => this._showMore());
+
+    root.querySelectorAll("[data-call-target]").forEach(button => {
+      button.onclick = () => {
+        this.number = button.dataset.callTarget;
+        this._dial();
+      };
     });
 
     // Star / Favorite toggle buttons
-    this.host.querySelectorAll("[data-toggle-star]").forEach(button => {
+    root.querySelectorAll("[data-toggle-star]").forEach(button => {
       button.onclick = async e => {
         e.stopPropagation();
         const contactId = button.dataset.toggleStar;
         const currentStarred = button.dataset.isStarred === "true";
         try {
-          // Update centralized contacts database
-          await this.rpc("ContactsRpc.setFavorite", { contactId, starred: !currentStarred }).catch(() => {
-            return this.rpc("ContactsRpc.updateContact", { id: contactId, contactId, contact: { starred: !currentStarred } });
-          });
-          await this._loadContacts();
+          await this.rpc("ContactsRpc.setFavorite", { contactId, starred: !currentStarred });
         } catch (err) {
-          this.notify(err.message, "error");
+          this.log.warn("Favorite could not be changed", { code: err.code, error: err.message });
+          this.notify("The favorite couldn't be changed. Try again.", "error");
+          return;
         }
+        await this._loadContacts();
       };
     });
 
     // Add to Contacts triggers
-    this.host.querySelectorAll("[data-add-contact-num]").forEach(btn => {
+    root.querySelectorAll("[data-add-contact-num]").forEach(btn => {
       btn.onclick = e => {
         e.stopPropagation();
-        this.addContactModalNumber = btn.dataset.addContactNum;
-        this.render();
+        return this._openAddContact(btn.dataset.addContactNum);
       };
     });
+  }
 
-    // Add Contact Modal actions
-    this.host.querySelector("[data-modal-cancel]")?.addEventListener("click", () => {
-      this.addContactModalNumber = null;
-      this.render();
-    });
+  /** The list of the open view alone, so that the search field above it keeps the cursor. */
+  _drawResults() {
+    const results = this.host?.querySelector(".phone-results");
+    if (this._phoneDisposed || !results) return;
+    results.innerHTML = this._resultsHtml();
+    this._bindResults(results);
+  }
 
-    this.host.querySelector("[data-modal-save]")?.addEventListener("click", async () => {
-      const nameInput = this.host.querySelector(".phone-modal-name-input");
-      const name = nameInput?.value?.trim();
-      const num = this.addContactModalNumber;
-      if (!name) {
-        this.notify("Please enter a contact name", "warning");
-        return;
-      }
-      try {
-        await this.rpc("ContactsRpc.createContact", {
-          displayName: name,
-          phones: [{ value: num, label: "mobile" }]
-        });
-        this.notify("Contact created", "success");
-        this.addContactModalNumber = null;
-        await this._loadContacts();
-        await this._loadHistory();
-      } catch (err) {
-        this.notify(err.message, "error");
-      }
-    });
+  _searchBox(placeholder) {
+    return `
+          <div class="phone-search-box">
+            <i class="bi bi-search"></i>
+            <input type="text" class="phone-search-input" data-field="search" dir="auto" value="${escapeHtml(this.searchText)}" placeholder="${placeholder}" />
+          </div>`;
+  }
 
-    return this.container || this.host;
+  _resultsHtml() {
+    const query = this.searchQuery;
+    if (this.view === "recents") {
+      const calls = this.historyFilter === "missed" ? this.history.filter(isMissedCall) : this.history;
+      const failed = this._failedHtml(["history"], "Your calls could not be loaded.");
+      if (failed && !calls.length) return failed;
+      return failed + this._rows(calls) + this._moreHtml("history");
+    }
+    const failed = this._failedHtml([this.view], "Your contacts could not be loaded.");
+    if (failed && !this[this.view].length) return failed;
+    return failed + this._contactRows(this[this.view], query ? this.t("No results") : this.view === "favorites" ? this.t("No favorite contacts with phone numbers") : this.t("No contacts with phone numbers found"));
+  }
+
+  _moreHtml(name) {
+    return this._hasMore(name) ? `<button type="button" class="phone-more" data-show-more>${this.t("Show more")}</button>` : "";
   }
 
   _renderView() {
     if (this.view === "dialpad") {
-      const matchingContacts = this._getMatchingContacts(this.number);
       return `
         <div class="phone-dialpad-container">
+          ${this._failedHtml(["accounts", "calls"], "The phone service does not answer. Calls may not work.")}${this._noAccountHtml()}
           <div class="phone-suggestions">
-            ${matchingContacts.map(m => `
-              <div class="phone-suggestion-chip" data-call-target="${escapeHtml(m.phone)}">
-                <div class="avatar">${escapeHtml(m.contact.displayName?.slice(0, 1) || "?")}</div>
-                <span>${escapeHtml(m.contact.displayName)} (${escapeHtml(m.phone)})</span>
-              </div>
-            `).join("")}
+            ${this._suggestionsHtml()}
           </div>
 
           <div class="phone-input-row">
             <input
               type="text"
               class="phone-number"
+              data-field="number"
+              dir="auto"
               value="${escapeHtml(this.number)}"
               placeholder="${this.t("Enter number or search...")}"
               autofocus
             />
-            ${this.number ? `
-              <button class="phone-backspace-btn" title="${this.t("Backspace (Hold to clear)")}">
-                <i class="bi bi-backspace-fill"></i>
-              </button>
-            ` : ""}
+            <button class="phone-backspace-btn" title="${this.t("Backspace (Hold to clear)")}" aria-label="${this.t("Backspace (Hold to clear)")}" ${this.number ? "" : "hidden"}>
+              <i class="bi bi-backspace-fill"></i>
+            </button>
           </div>
 
-          <div class="phone-keypad">
+          ${this.numberFromLink && this.numberFromLink === this.number ? `<div class="phone-link-note" role="status">${this.t(FILLED_NOTES[this.numberSource] || FILLED_NOTES.link)}</div>` : ""}
+
+          <div class="phone-keypad os-number-pad">
             ${KEYS.map(([digit, letters]) => `
-              <div class="phone-key" data-key="${digit}">
+              <button type="button" class="phone-key" data-key="${digit}">
                 <span class="phone-key-digit">${digit}</span>
                 <span class="phone-key-letters">${letters}</span>
-              </div>
+              </button>
             `).join("")}
           </div>
 
           <div class="phone-dial-row">
-            <button class="phone-dial-btn" data-dial title="${this.t("Call")}">
+            <button class="phone-dial-btn" data-dial title="${this.t("Call")}" aria-label="${this.t("Call")}">
               <i class="bi bi-telephone-fill"></i>
             </button>
           </div>
@@ -1514,75 +1804,34 @@ export class OsPhoneApp extends OsAppShellBase {
     }
 
     if (this.view === "recents") {
-      let filtered = this.history;
-      if (this.historyFilter === "missed") {
-        filtered = filtered.filter(c => c.direction === "INCOMING" && ["NO_ANSWER", "BUSY", "MISSED", "FAILED"].includes(c.reason || c.state));
-      }
-      if (this.searchQuery) {
-        filtered = filtered.filter(c => {
-          const name = String(c.displayName || c.peerUri || "").toLowerCase();
-          return name.includes(this.searchQuery);
-        });
-      }
       return `
-        <div class="phone-filter-bar">
-          <div class="phone-search-box">
-            <i class="bi bi-search"></i>
-            <input type="text" class="phone-search-input" value="${escapeHtml(this.searchQuery)}" placeholder="${this.t("Search call history...")}" />
-          </div>
+        <div class="phone-filter-bar">${this._searchBox(this.t("Search call history..."))}
           <div class="phone-filter-pills">
             <button class="phone-filter-pill ${this.historyFilter === "all" ? "active" : ""}" data-history-filter="all">${this.t("All")}</button>
             <button class="phone-filter-pill ${this.historyFilter === "missed" ? "active" : ""}" data-history-filter="missed">${this.t("Missed")}</button>
           </div>
-          ${this.history.length > 0 ? `
-            <button class="phone-action-btn" data-clear-history title="${this.t("Clear History")}" style="border-radius:var(--os-radius-sm);">
+          ${this.history.length > 0 || this.searchQuery || this.historyFilter !== "all" ? `
+            <button class="phone-action-btn" data-clear-history title="${this.t("Clear History")}" aria-label="${this.t("Clear History")}" style="border-radius:var(--os-radius-sm);">
               <i class="bi bi-trash3"></i>
             </button>
           ` : ""}
         </div>
-        ${this._rows(filtered)}
+        <div class="phone-results">${this._resultsHtml()}</div>
       `;
     }
 
-    if (this.view === "favorites") {
-      let list = this.favorites;
-      if (this.searchQuery) {
-        list = list.filter(c => String(c.displayName || "").toLowerCase().includes(this.searchQuery));
-      }
+    if (this.view === "favorites" || this.view === "contacts") {
       return `
-        <div class="phone-filter-bar">
-          <div class="phone-search-box">
-            <i class="bi bi-search"></i>
-            <input type="text" class="phone-search-input" value="${escapeHtml(this.searchQuery)}" placeholder="${this.t("Search favorites...")}" />
-          </div>
+        <div class="phone-filter-bar">${this._searchBox(this.view === "contacts" ? this.t("Search contacts...") : this.t("Search favorites..."))}
         </div>
-        ${this._contactRows(list, this.t("No favorite contacts with phone numbers"))}
-      `;
-    }
-
-    if (this.view === "contacts") {
-      let list = this.contacts;
-      if (this.searchQuery) {
-        list = list.filter(c => {
-          const name = String(c.displayName || "").toLowerCase();
-          const phone = String(c.phones?.[0]?.value || "").toLowerCase();
-          return name.includes(this.searchQuery) || phone.includes(this.searchQuery);
-        });
-      }
-      return `
-        <div class="phone-filter-bar">
-          <div class="phone-search-box">
-            <i class="bi bi-search"></i>
-            <input type="text" class="phone-search-input" value="${escapeHtml(this.searchQuery)}" placeholder="${this.t("Search contacts...")}" />
-          </div>
-        </div>
-        ${this._contactRows(list, this.t("No contacts with phone numbers found"))}
+        <div class="phone-results">${this._resultsHtml()}</div>
       `;
     }
 
     // Voicemail view
     return `
-      <div class="phone-list">
+      ${this._failedHtml(["accounts", "voicemail"], "Your voicemail could not be loaded.")}
+      <div class="phone-list" ${this.failed.has("accounts") && !this.accounts.length ? "hidden" : ""}>
         ${this.accounts.length ? this.accounts.map(account => {
           const state = this.voicemail.find(item => item.accountId === account.accountId);
           return `
@@ -1591,66 +1840,69 @@ export class OsPhoneApp extends OsAppShellBase {
                 <i class="bi bi-record-circle"></i>
               </div>
               <div class="phone-row-meta">
-                <div class="phone-row-name">${escapeHtml(account.label)}</div>
+                <div class="phone-row-name" data-i18n-skip>${escapeHtml(account.label)}</div>
                 <div class="phone-row-sub">
-                  ${escapeHtml(state ? `${state.newMessages} ${this.t("new messages")}, ${state.oldMessages} ${this.t("saved")}` : this.t("No message-waiting update received"))}
+                  ${escapeHtml(state ? this.t("New messages: {fresh}. Saved: {old}.", { fresh: state.newMessages, old: state.oldMessages }) : this.t("Your line has not said yet whether there are messages."))}
                 </div>
               </div>
               ${account.voicemail?.enabled && account.voicemail?.target ? `
-                <button class="phone-action-btn" data-call-target="${escapeHtml(account.voicemail.target)}" title="${this.t("Call voicemail")}">
+                <button class="phone-action-btn" data-call-target="${escapeHtml(account.voicemail.target)}" title="${this.t("Call voicemail")}" aria-label="${this.t("Call voicemail")}">
                   <i class="bi bi-telephone-fill"></i>
                 </button>
               ` : ""}
             </div>
           `;
-        }).join("") : `<p style="color:color-mix(in srgb, var(--os-on-color) 40%, transparent);text-align:center;padding:24px;">${this.t("No SIP account configured")}</p>`}
+        }).join("") : this._noAccountHtml()}
       </div>
     `;
   }
 
   _rows(calls) {
     if (!calls.length) {
-      return `<p style="color:color-mix(in srgb, var(--os-on-color) 40%, transparent);text-align:center;padding:32px;">${this.t("No calls found")}</p>`;
+      return `<p style="color:var(--os-text-secondary);text-align:center;padding:32px;">${this.t("No calls found")}</p>`;
     }
 
     return `
       <div class="phone-list">
         ${calls.map(call => {
-          const isIncoming = call.direction === "INCOMING";
-          const isMissed = isIncoming && ["NO_ANSWER", "BUSY", "MISSED", "FAILED"].includes(call.reason || call.state);
+          const isIncoming = call.direction === "incoming";
+          const isMissed = isMissedCall(call);
           const icon = isMissed
-            ? '<i class="bi bi-telephone-x-fill" style="color:var(--os-danger);" title="Missed" data-i18n-title="Missed"></i>'
+            ? `<i class="bi bi-telephone-x-fill" style="color:var(--os-danger);" title="${this.t("Missed")}"></i>`
             : isIncoming
-              ? '<i class="bi bi-telephone-inbound-fill" style="color:var(--os-success);" title="Incoming" data-i18n-title="Incoming"></i>'
-              : '<i class="bi bi-telephone-outbound-fill" style="color:#3b82f6;" title="Outgoing" data-i18n-title="Outgoing"></i>';
-          const name = call.displayName || call.peerUri;
+              ? `<i class="bi bi-telephone-inbound-fill" style="color:var(--os-success);" title="${this.t("Incoming")}"></i>`
+              : `<i class="bi bi-telephone-outbound-fill" style="color:var(--os-info);" title="${this.t("Outgoing")}"></i>`;
+          const name = peerLabel(call.displayName || call.peerUri), number = peerLabel(call.peerUri);
           const initials = name.slice(0, 2).toUpperCase();
-          const isKnownContact = this.contacts.some(c => {
-            const num = c.phones?.[0]?.value || c.phones?.[0];
-            return num && (num === call.peerUri || String(c.displayName).toLowerCase() === String(call.displayName).toLowerCase());
-          });
+          const isKnownContact = Boolean(call.contactId) || this.contacts.some(c => numbersOf(c).some(({ value }) => digitsOf(value).length > 6 && digitsOf(value) === digitsOf(number))
+            || Boolean(call.displayName && c.displayName?.toLowerCase() === call.displayName.toLowerCase()));
 
           return `
             <div class="phone-row">
-              <div class="phone-avatar">${escapeHtml(initials)}</div>
+              <div class="phone-avatar" data-i18n-skip>${escapeHtml(initials)}</div>
               <div class="phone-row-meta">
                 <div class="phone-row-name" style="${isMissed ? "color:var(--os-danger);" : ""}">
-                  <span>${escapeHtml(name)}</span>
+                  <span data-i18n-skip>${escapeHtml(name)}</span>
                   ${isMissed ? `<span class="phone-tag-missed">${this.t("Missed")}</span>` : ""}
                 </div>
                 <div class="phone-row-sub">
                   ${icon}
-                  <span>${escapeHtml(call.peerUri || "")}</span>
-                  ${call.durationSec ? `<span>· ${Math.floor(call.durationSec / 60)}m ${call.durationSec % 60}s</span>` : ""}
+                  <bdi data-i18n-skip>${escapeHtml(number)}</bdi>
+                  ${call.createdAt ? `<span class="phone-row-when">· ${escapeHtml(callTime(call.createdAt))}</span>` : ""}
+                  ${call.duration ? `<span class="phone-row-length">· ${callLength(call.duration)}</span>` : ""}
+                  ${call.disposition === "rejected" ? `<span>· ${this.t("Declined")}</span>` : ""}
                 </div>
               </div>
               ${!isKnownContact && call.peerUri ? `
-                <button class="phone-action-btn btn-add-contact" data-add-contact-num="${escapeHtml(call.peerUri)}" title="${this.t("Add to contacts")}">
+                <button class="phone-action-btn btn-add-contact" data-add-contact-num="${escapeHtml(number)}" title="${this.t("Add to contacts")}" aria-label="${this.t("Add to contacts")}">
                   <i class="bi bi-person-plus"></i>
                 </button>
               ` : ""}
-              <button class="phone-action-btn" data-call-target="${escapeHtml(call.peerUri || name)}" title="${this.t("Call back")}">
+              <button class="phone-action-btn" data-call-target="${escapeHtml(call.peerUri || name)}" title="${this.t("Call back")}" aria-label="${this.t("Call back")}">
                 <i class="bi bi-telephone-fill"></i>
+              </button>
+              <button class="phone-action-btn phone-delete-btn" data-delete-call="${escapeHtml(call.callId)}" title="${this.t("Delete this call")}" aria-label="${this.t("Delete this call")}">
+                <i class="bi bi-trash3"></i>
               </button>
             </div>
           `;
@@ -1661,41 +1913,76 @@ export class OsPhoneApp extends OsAppShellBase {
 
   _contactRows(contacts, emptyMsg) {
     if (!contacts.length) {
-      return `<p style="color:color-mix(in srgb, var(--os-on-color) 40%, transparent);text-align:center;padding:32px;">${emptyMsg}</p>`;
+      return `<p style="color:var(--os-text-secondary);text-align:center;padding:32px;">${emptyMsg}</p>`;
     }
 
     return `
       <div class="phone-list">
         ${contacts.map(c => {
-          const name = c.displayName || "Unknown";
-          const phone = c.phones?.[0]?.value || c.phones?.[0]?.valueNormalized || c.phones?.[0] || "";
+          const name = c.displayName || this.t("Unknown");
+          const numbers = numbersOf(c);
           const initials = name.slice(0, 2).toUpperCase();
           const isStarred = Boolean(c.starred);
 
           return `
             <div class="phone-row">
-              <div class="phone-avatar">${escapeHtml(initials)}</div>
+              <div class="phone-avatar" data-i18n-skip>${escapeHtml(initials)}</div>
               <div class="phone-row-meta">
-                <div class="phone-row-name">${escapeHtml(name)}</div>
-                <div class="phone-row-sub">${escapeHtml(phone || this.t("No number"))}</div>
+                <div class="phone-row-name" data-i18n-skip>${escapeHtml(name)}</div>
+                ${numbers.map(({ value, label }) => `<div class="phone-row-number">
+                  <span class="phone-row-sub"><bdi>${escapeHtml(value)}</bdi>${numbers.length > 1 && label ? ` <span>· ${escapeHtml(this.t(NUMBER_LABELS[label.toLowerCase()] || label))}</span>` : ""}</span>
+                  <button class="phone-action-btn" data-call-target="${escapeHtml(value)}" title="${this.t("Call")}" aria-label="${this.t("Call")}">
+                    <i class="bi bi-telephone-fill"></i>
+                  </button>
+                </div>`).join("")}
               </div>
-              <button class="phone-star-btn ${isStarred ? "starred" : ""}" data-toggle-star="${escapeHtml(c.id)}" data-is-starred="${isStarred}" title="${isStarred ? this.t("Unstar") : this.t("Star")}">
+              <button class="phone-star-btn ${isStarred ? "starred" : ""}" data-toggle-star="${escapeHtml(c.id)}" data-is-starred="${isStarred}" title="${isStarred ? this.t("Unstar") : this.t("Star")}" aria-label="${isStarred ? this.t("Unstar") : this.t("Star")}">
                 <i class="bi bi-star${isStarred ? "-fill" : ""}"></i>
               </button>
-              ${phone ? `
-                <button class="phone-action-btn" data-call-target="${escapeHtml(phone)}" title="${this.t("Call")}">
-                  <i class="bi bi-telephone-fill"></i>
-                </button>
-              ` : ""}
             </div>
           `;
         }).join("")}
       </div>
-    `;
+    ` + this._moreHtml(this.view);
   }
 
+  /** The places are read first, so that the window says from the start where the contact goes. */
+  async _openAddContact(number) {
+    try { this.contactSources = await this.rpc("ContactsRpc.listSources", {}); }
+    catch (error) { this.contactSources = []; this.log.warn("The places for contacts could not be read", { code: error.code, error: error.message }); }
+    this.addContactPlace = null;
+    this.addContactModalNumber = number;
+    this.contactName = "";
+    this.render();
+  }
+
+  _closeAddContact() {
+    this.addContactModalNumber = null;
+    this.render();
+  }
+
+  async _saveContact() {
+    if (this._savingContact) return; // a second press must not make a second contact
+    const name = this.host.querySelector(".phone-modal-name-input")?.value?.trim();
+    if (!name) return void this.notify("Please enter a contact name", "warning");
+    this._savingContact = true;
+    try {
+      await this.rpc("ContactsRpc.createContact", { displayName: name, phones: [{ value: this.addContactModalNumber, label: "mobile" }], sourceId: this._contactPlace().id });
+      this.notify("Contact created", "success");
+      this.addContactModalNumber = null;
+      await this._loadContacts();
+      await this._loadHistory();
+    } catch (err) {
+      this.log.warn("Contact could not be saved", { code: err.code, error: err.message });
+      this.notify("The contact couldn't be saved. Check what you typed and try again.", "error");
+    } finally { this._savingContact = false; }
+  }
+
+  _contactPlaces() { return contactPlaces(this.contactSources, (key, values) => this.t(key, values)); }
+  _contactPlace() { const places = this._contactPlaces(); return places.find(({ id }) => id === this.addContactPlace) || places.find(({ isDefault }) => isDefault); }
+
   _renderAddContactModal() {
-    const num = this.addContactModalNumber;
+    const num = this.addContactModalNumber, places = this._contactPlaces(), place = this._contactPlace();
     return `
       <div class="phone-modal-backdrop">
         <div class="phone-modal-card">
@@ -1706,7 +1993,12 @@ export class OsPhoneApp extends OsAppShellBase {
           </div>
           <div class="phone-modal-field">
             <label class="phone-modal-label">${this.t("Contact Name")}</label>
-            <input type="text" class="phone-modal-input phone-modal-name-input" placeholder="${this.t("e.g. Jane Smith")}" autofocus />
+            <input type="text" class="phone-modal-input phone-modal-name-input" data-field="contact-name" dir="auto" value="${escapeHtml(this.contactName)}" placeholder="${this.t("e.g. Jane Smith")}" autofocus />
+          </div>
+          <div class="phone-modal-field">
+            ${places.length > 1 ? `<label class="phone-modal-label" for="phone-modal-place">${this.t("Save Contact To")}</label>
+            <select id="phone-modal-place" class="phone-modal-input" data-modal-place>${places.map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === place.id ? "selected" : ""} ${item.own ? "" : "data-i18n-skip"}>${escapeHtml(item.name)}</option>`).join("")}</select>` : ""}
+            <small data-modal-where aria-live="polite">${escapeHtml(whereSaved(place, (key, values) => this.t(key, values)))}</small>
           </div>
           <div class="phone-transfer-btns" style="margin-top:6px;">
             <button type="button" class="phone-transfer-cancel" data-modal-cancel>${this.t("Cancel")}</button>
@@ -1718,7 +2010,7 @@ export class OsPhoneApp extends OsAppShellBase {
   }
 
   _renderActive(active, allActiveCalls = []) {
-    const name = active.displayName || active.peerUri || this.t("Active Call");
+    const name = peerLabel(active.displayName || active.peerUri) || this.t("Active Call");
     const initials = name.slice(0, 2).toUpperCase();
     const isHeld = active.held || active.state === "HELD";
     const isMuted = active.muted;
@@ -1737,8 +2029,8 @@ export class OsPhoneApp extends OsAppShellBase {
             ${otherCalls.map(c => `
               <div class="phone-call-leg-card ${c.state === "INCOMING" ? "incoming" : ""}">
                 <div>
-                  <strong>${escapeHtml(c.displayName || c.peerUri)}</strong>
-                  <span style="opacity:0.6;margin-inline-start:6px;">(${escapeHtml(c.state)})</span>
+                  <strong data-i18n-skip>${escapeHtml(peerLabel(c.displayName || c.peerUri))}</strong>
+                  <span style="opacity:0.6;margin-inline-start:6px;">(${this.t(CALL_STATES[c.state] || (c.held ? "On hold" : "Calling..."))})</span>
                 </div>
                 <div class="phone-leg-btns">
                   ${c.state === "INCOMING" ? `
@@ -1746,7 +2038,7 @@ export class OsPhoneApp extends OsAppShellBase {
                     <button class="phone-leg-btn reject" data-call-action="reject" data-call-id="${escapeHtml(c.callId)}">${this.t("Decline")}</button>
                   ` : `
                     <button class="phone-leg-btn" data-call-action="swap" data-call-id="${escapeHtml(c.callId)}">${this.t("Switch")}</button>
-                    <button class="phone-leg-btn reject" data-call-action="hangup" data-call-id="${escapeHtml(c.callId)}"><i class="bi bi-telephone-x"></i></button>
+                    <button class="phone-leg-btn reject" data-call-action="hangup" data-call-id="${escapeHtml(c.callId)}" title="${this.t("End")}" aria-label="${this.t("End")}"><i class="bi bi-telephone-x"></i></button>
                   `}
                 </div>
               </div>
@@ -1755,12 +2047,13 @@ export class OsPhoneApp extends OsAppShellBase {
         ` : ""}
 
         <div class="phone-active-card">
-          <div class="phone-active-avatar">${active.avatarUrl ? `<img src="${escapeHtml(active.avatarUrl)}" alt="" style="width:100%;height:100%;border-radius:inherit;object-fit:cover">` : escapeHtml(initials)}</div>
+          <div class="phone-active-avatar" data-i18n-skip>${active.avatarUrl ? `<img src="${escapeHtml(active.avatarUrl)}" alt="" style="width:100%;height:100%;border-radius:inherit;object-fit:cover">` : escapeHtml(initials)}</div>
           <div class="phone-active-status ${isHeld ? "held" : ""}">${statusText}</div>
-          <h2 class="phone-active-name">${escapeHtml(name)}</h2>
-          <div class="phone-active-uri">${escapeHtml(active.peerUri || "")}</div>
-          ${agentOwned && active.intent ? `<div class="phone-active-uri">${escapeHtml(active.intent)}</div>` : ""}
+          <h2 class="phone-active-name" data-i18n-skip>${escapeHtml(name)}</h2>
+          <div class="phone-active-uri" data-i18n-skip><bdi>${escapeHtml(peerLabel(active.peerUri))}</bdi></div>
+          ${agentOwned && active.intent ? `<div class="phone-active-uri" data-i18n-skip>${escapeHtml(active.intent)}</div>` : ""}
           <div class="phone-active-timer">${this._formatElapsed(active.establishedAt)}</div>
+          ${[active.muted && this.t("Microphone off"), active.microphoneUnknown && this.t("Not sure whether the other side hears you. Try Mute again."), active.soundOff && this.t("Sound is off")].filter(Boolean).map((text) => `<div class="phone-active-switch">${escapeHtml(text)}</div>`).join("")}
 
           <div class="phone-active-actions">
             ${agentOwned ? `
@@ -1782,10 +2075,10 @@ export class OsPhoneApp extends OsAppShellBase {
                 <span>${this.t("Decline")}</span>
               </button>
             ` : `
-              <button class="phone-active-action-btn" data-call-action="mute" data-call-id="${escapeHtml(active.callId)}">
+              ${active.state === "ESTABLISHED" ? `<button class="phone-active-action-btn" data-call-action="mute" data-call-id="${escapeHtml(active.callId)}">
                 <div class="phone-round ${isMuted ? "active" : ""}"><i class="bi bi-mic-${isMuted ? "mute-" : ""}fill"></i></div>
                 <span>${isMuted ? this.t("Unmute") : this.t("Mute")}</span>
-              </button>
+              </button>` : "" /* only a connected call has a microphone to mute */}
 
               <button class="phone-active-action-btn" data-call-action="toggle-dtmf" data-call-id="${escapeHtml(active.callId)}">
                 <div class="phone-round ${this.inCallKeypadOpen ? "active" : ""}"><i class="bi bi-grid-3x3-gap-fill"></i></div>
@@ -1818,8 +2111,8 @@ export class OsPhoneApp extends OsAppShellBase {
 
           ${this.inCallKeypadOpen ? `
             <div class="phone-dtmf-drawer">
-              <div class="phone-dtmf-display">${escapeHtml(this.dtmfSentString || " ")}</div>
-              <div class="phone-dtmf-grid">
+              <div class="phone-dtmf-display os-number-pad">${escapeHtml(this.dtmfSentString || " ")}</div>
+              <div class="phone-dtmf-grid os-number-pad">
                 ${KEYS.map(([k]) => `
                   <button class="phone-dtmf-key" data-dtmf-digit="${k}">${k}</button>
                 `).join("")}
@@ -1829,8 +2122,8 @@ export class OsPhoneApp extends OsAppShellBase {
 
           ${this.inCallTransferOpen ? `
             <div class="phone-transfer-drawer">
-              <div style="font-size:var(--os-text-sm);font-weight:600;color:#f8fafc;text-align:start;">${this.t("Transfer Call To:")}</div>
-              <input type="text" class="phone-transfer-input" placeholder="${this.t("Enter extension, number or SIP URI")}" value="${escapeHtml(this.transferTarget)}" autofocus />
+              <div style="font-size:var(--os-text-sm);font-weight:600;color:var(--os-text-primary);text-align:start;">${this.t("Transfer Call To:")}</div>
+              <input type="text" class="phone-transfer-input" data-field="transfer" placeholder="${this.t("Enter extension, number or SIP URI")}" value="${escapeHtml(this.transferTarget)}" autofocus />
               <div class="phone-transfer-btns">
                 <button type="button" class="phone-transfer-cancel" data-transfer-cancel>${this.t("Cancel")}</button>
                 <button type="button" class="phone-transfer-confirm" data-transfer-confirm>${this.t("Transfer")}</button>
@@ -1842,15 +2135,29 @@ export class OsPhoneApp extends OsAppShellBase {
     `;
   }
 
+  /** Enter calls the number the person typed. One a link put there needs the Call button: the Enter that
+   *  opened the link, or one more by habit, must not place a call. */
+  _dialByKey() {
+    if (this.numberFromLink && this.numberFromLink === this.number) return undefined;
+    return this._dial();
+  }
+
+  notify(message, type = "info") {
+    return this.appClient?.notifier?.notify(this.t(message), { type });
+  }
+
   async _dial() {
     const target = this.number.trim();
-    if (!target) return;
+    if (!target || this._dialling) return; // a second press must not place a second call
+    this._dialling = true;
+    this.numberFromLink = null;
     try {
       await this.rpc("VoipRpc.dial", { target, accountId: this.selectedAccountId || undefined });
       await this.refresh();
     } catch (error) {
-      this.notify(error.message, "error");
-    }
+      this.log.warn("Call could not be started", { code: error.code, error: error.message });
+      this.notify("The call could not be started. Check your phone account and try again.", "error");
+    } finally { this._dialling = false; }
   }
 
   async _callAction(action, callId) {
@@ -1868,6 +2175,9 @@ export class OsPhoneApp extends OsAppShellBase {
       return;
     }
 
+    const pressed = `${action} ${callId}`, pressing = (this._pressing ||= new Set());
+    if (pressing.has(pressed)) return; // the first press is still on its way
+    pressing.add(pressed);
     try {
       const call = this.calls.find(item => item.callId === callId);
       if (action === "answer") await this.rpc("VoipRpc.answer", { callId });
@@ -1898,8 +2208,9 @@ export class OsPhoneApp extends OsAppShellBase {
       }
       await this.refresh();
     } catch (error) {
-      this.notify(error.message, "error");
-    }
+      this.log.warn("A call button did not work", { action, code: error?.code, error: error?.message });
+      this.notify(CALL_FAILURES[action], "error");
+    } finally { pressing.delete(pressed); }
   }
 
   destroy() {
@@ -1907,6 +2218,7 @@ export class OsPhoneApp extends OsAppShellBase {
     this._phoneDisposed = true;
     if (this._durationTimer) clearTimeout(this._durationTimer);
     if (this._searchDebounceTimer) clearTimeout(this._searchDebounceTimer);
+    clearTimeout(this._suggestTimer);
     this._durationTimer = null;
     this._searchDebounceTimer = null;
     if (this._onVoipEvent) this.socket?.off?.("voip-state-changed", this._onVoipEvent);

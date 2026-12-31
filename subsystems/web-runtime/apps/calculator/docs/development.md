@@ -3,15 +3,19 @@ title: Calculator Development
 description: Source ownership, shared command bindings and repeatable tests.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-06
+last_updated: 2026-12-25
 maturity: preview
 ---
+
+Specification: `project/docs/architecture/specs/calculator-app-agent-control.md`
 
 # Calculator development
 
 `app.json` owns launch identity. `src/client/calculator-layout.js` mounts the
-root component in `components/OsCalculatorApp.js`. Arithmetic/history live in
-`CalculatorModel.js`; Calculator-specific key mapping lives in
+root component in `components/OsCalculatorApp.js`. Display and history live in
+`CalculatorModel.js`; the sums themselves are read by the one parser the launcher
+uses too (`@appmage/app-sdk/calculation`, source
+`system-ui-server/src/client/core/CalculatorExpression.js`); Calculator-specific key mapping lives in
 `CalculatorShortcutManager.js`. Neither is an automation-only layer.
 
 The root declares `command(...)` and `state(...)` fields from

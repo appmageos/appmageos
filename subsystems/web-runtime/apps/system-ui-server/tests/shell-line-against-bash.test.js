@@ -3,6 +3,7 @@
 // command from the check while an allowance or a saved rule covered the line). Bash gets an empty PATH and
 // functions that only write down the words they were called with; nothing else runs.
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -53,7 +54,10 @@ test("ordinary lines stay covered, and bash runs exactly the commands that were 
   const runs = bashRuns(lines);
   lines.forEach((line, i) => {
     assert.equal(covered(line), true, JSON.stringify(line));
-    assert.deepEqual(runs[i].slice(0, 1), [parseCommandLine(line).commands[0].argv], line);
+    // The sides of a pipe start together, so the order is not compared; every command bash ran is one the check listed.
+    const listed = parseCommandLine(line).commands.map(({ argv }) => argv), said = `${line}\nran: ${JSON.stringify(runs[i])}`;
+    assert.ok(runs[i].some((ran) => isDeepStrictEqual(ran, listed[0])), said);
+    for (const ran of runs[i]) assert.ok(listed.some((argv) => isDeepStrictEqual(ran, argv)), said);
   });
 });
 
@@ -63,7 +67,7 @@ function random(seed) { let s = seed; return (n) => { s = (Math.imul(s, 1664525)
 
 test("generated lines: whatever is covered runs only what the check listed, word for word", { timeout: 60_000 }, () => {
   let checked = 0;
-  for (const seed of [1, 20261217, 777]) {
+  for (const seed of process.env.SHELL_LINE_SEEDS?.split(",").map(Number) || [1, 20261217, 777]) { // other seeds: a longer run by hand
     const pick = random(seed);
     const lines = new Set();
     for (let n = 0; n < 20_000 && lines.size < 1000; n += 1) {

@@ -75,7 +75,7 @@ export default class OSSessionService extends BaseService {
     }
 
     const session = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    if (!session.expiresAt || session.expiresAt < Date.now()) return null;
+    if (!session.expiresAt || session.expiresAt < Date.now()) return null; // time of day: the token is valid across a restart of the server and the computer
     if (session.username && session.uid !== null && session.uid !== undefined) {
       const current = this.identity.resolveUserByName(session.username);
       if (current.uid !== session.uid || current.home !== session.home) return null;

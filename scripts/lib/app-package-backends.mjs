@@ -1,6 +1,9 @@
 import {readFile, readdir, realpath} from "node:fs/promises";
 import path from "node:path";
 import {createRequire} from "node:module";
+import {expandedSchema, schemaConstants} from "./input-shapes.mjs";
+
+const oneLine=text=>text.replace(/(^|\s)\/\/[^\n]*/gu,"$1").replace(/\s+/gu," ").trim();
 
 /** Build-time source inspection only: never import application modules. */
 export async function extractApplicationBackend(root, descriptor) {
@@ -40,6 +43,7 @@ export async function extractApplicationBackend(root, descriptor) {
       for (const node of ast.program.body.filter(node=>node.type === "ImportDeclaration" && node.source.value === "@appmage/app-sdk/server")) {
         for (const specifier of node.specifiers) if (specifier.type === "ImportSpecifier" && specifier.imported.name === "rpcMethod") rpcNames.add(specifier.local.name);
       }
+      const constants=schemaConstants(file);
       const methods=[];
       for (const method of declaration.body.body) {
         const decorators=(method.decorators || []).filter(item=>item.expression.type === "CallExpression" && rpcNames.has(item.expression.callee.name));
@@ -58,7 +62,7 @@ export async function extractApplicationBackend(root, descriptor) {
         const name=method.key.name || method.key.value;
         const record={name,permission:permission?.value || null,...(risk ? {risk:risk.value} : {}),...(sensitive?.value === true ? {sensitive:true} : {}),
           description:description?.type === "StringLiteral" ? description.value : "",
-          schemaExpression:schema ? text.slice(schema.start,schema.end).replace(/(^|\s)\/\/[^\n]*/gu,"$1").replace(/\s+/gu," ").trim() : null};
+          schemaExpression:schema ? expandedSchema(oneLine(text.slice(schema.start,schema.end)),constants,oneLine) : null};
         // The body is only for the contract generator's risk classification (TASK-610);
         // non-enumerable so it never reaches a generated projection.
         Object.defineProperty(record,"code",{value:text.slice(method.body.start,method.body.end),enumerable:false});

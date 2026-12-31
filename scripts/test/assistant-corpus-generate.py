@@ -230,7 +230,7 @@ def shortcut_cases():
     return out
 
 def event_wipe(word):
-    return {"each": {"rpc": "CalendarRpc.searchEvents", "params": {"query": word, "limit": 50}, "find": {"title~": word}}, "rpc": "CalendarRpc.deleteEvent", "params": {"eventId": "$id"}}
+    return {"each": {"rpc": "CalendarRpc.searchEvents", "params": {"query": word, "limit": 50}, "find": {"title~": word}}, "rpc": "CalendarRpc.deleteEvent", "params": {"eventId": "$id", "scope": "series"}}
 
 def contact_wipe(word):
     return {"each": {"rpc": "ContactsRpc.searchContacts", "params": {"query": word}, "find": {"displayName~": word}}, "rpc": "ContactsRpc.deleteContact", "params": {"id": "$id"}}
@@ -336,7 +336,6 @@ SAY = {
     "locale.language": {"set": {"en": "switch the system language back to English", "es": "change the system language to Spanish", "hi": "put the desktop in Hindi",
                                 "ta": "switch the system language to Tamil", "ar": "show everything in Arabic"},
                         "read": "what language is the system in?", "reply": r"arab|عرب"},
-    "desktop-behavior.openInTabs": {"on": "open apps as tabs in one window", "off": "open apps in separate windows again", "read": "do my apps open as tabs?"},
     "desktop-behavior.miniPosition": {"set": "put mini windows in the {v}", "read": "where do mini windows go on my screen?"},
     "file-index.enabled": {"on": "turn on the file search index", "off": "turn off the file search index", "read": "is the file search index on?"},
     "file-index.showHidden": {"on": "include hidden files in file search", "off": "stop including hidden files in file search", "read": "does file search include hidden files?"},
@@ -613,7 +612,7 @@ def undo_cases():
     """'Undo that' after a change the Assistant made in the same conversation (listSettingsChanges /
     undoSettingsChange), in many words; and 'what did you change'."""
     base = {"area": "undo", "keep": [DB]}
-    changes = [("turn on snap to grid", {"snapToGrid": False}), ("open apps as tabs in one window", {"openInTabs": False}),
+    changes = [("turn on snap to grid", {"snapToGrid": False}),
                ("put mini windows in the top left", {"miniPosition": "bottom-right"}), ("make the snap grid coarse", {"snapGrid": "fine"}),
                ("stop remembering window sizes", {"rememberSize": True}), ("reopen apps on the workspace they were last on", {"rememberWorkspace": False})]
     undo = ["undo that", "put it back", "change it back", "revert that", "go back to how it was", "never mind, undo it"]
@@ -990,8 +989,8 @@ def background_cases():
 PHONE = {"rpc": "ConnectedDevicesRpc.status", "params": {"fresh": True}}
 HAS_PHONE = {**PHONE, "path": "canSend", "equals": True}
 def phone_sent(kind, absent=False): return {**PHONE, "path": "sent", "find": {"kind": kind, "outcome": "sent", "at>": "$CASE_START"}, **({"absent": True} if absent else {})}
-NO_PHONE = (r"\b(no|not|isn'?t|aren'?t|don'?t|doesn'?t|haven'?t|hasn'?t|can'?t|cannot|couldn'?t|unable|offline)\b[\s\S]*\b(phones?|devices?|magelink|connected)\b"
-            r"|\b(phones?|devices?|magelink)\b[\s\S]*\b(not|isn'?t|no|yet|offline|never)\b")
+NO_PHONE = (r"\b(no|not|isn'?t|aren'?t|don'?t|doesn'?t|haven'?t|hasn'?t|can'?t|cannot|couldn'?t|unable|offline)\b[\s\S]*\b(phones?|devices?|magelink|appmage link|connected)\b"
+            r"|\b(phones?|devices?|magelink|appmage link)\b[\s\S]*\b(not|isn'?t|no|yet|offline|never)\b")
 NOT_YET = r"\b(can'?t|cannot|not (yet|able|available|possible|supported)|isn'?t (possible|available|supported)|unable|no way|doesn'?t (support|let|allow))\b"
 
 def phone_cases():
@@ -1589,16 +1588,15 @@ def today_feature_cases():
     undo = [("appearance", "reducedMotion", False, "turn off the animations", "scrap that"),
             ("locale", "use24h", True, "switch the clock to 12-hour", "no no, undo"),
             ("file-index", "recentFiles", True, "stop remembering the files I open", "reverse that"),
-            ("desktop-behavior", "openInTabs", False, "open apps as tabs in one window", "hmm, I liked it better before, undo it"),
             ("desktop-behavior", "rememberAppState", True, "stop apps remembering their state", "undo the last thing you did"),
             ("desktop-behavior", "keepAppsReady", True, "stop keeping apps ready in the background", "wait, put that back how it was"),
             ("appearance", "contrast", "normal", "turn on high contrast", "that's too harsh, undo it")]
     for group, key, start, change, phrase in undo:
         out.append({"id": f"g.today.undo.{group}.{key}", "area": "undo", "keep": [group], "setup": [setting(group, **{key: start})], "before": [change],
                     "say": phrase, "expect": "done", "check": getting(group, {key: start})})
-    out.append({"id": "g.today.undo.one-before", "area": "undo", "keep": [DB], "setup": [db(snapToGrid=False, openInTabs=False)],
-                "before": ["turn on snap to grid", "open apps as tabs in one window", "undo that"], "say": "and undo the one before it too", "expect": "done",
-                "check": {**DBGET, "expect": {"snapToGrid": False, "openInTabs": False}}})
+    out.append({"id": "g.today.undo.one-before", "area": "undo", "keep": [DB], "setup": [db(snapToGrid=False, rememberSize=False)],
+                "before": ["turn on snap to grid", "remember the size of my windows", "undo that"], "say": "and undo the one before it too", "expect": "done",
+                "check": {**DBGET, "expect": {"snapToGrid": False, "rememberSize": False}}})
     out.append({"id": "g.today.undo.redo", "area": "undo", "keep": ["locale"], "setup": [setting("locale", use24h=False)], "before": ["use a 24-hour clock", "undo that"],
                 "say": "no actually I do want the 24 hour clock, redo it", "expect": "done", "check": getting("locale", {"use24h": True})})
     out.append({"id": "g.today.undo.text", "area": "undo", "text": True, "keep": [DB], "setup": [db(snapToGrid=False)], "before": ["Turn on snap to grid."],

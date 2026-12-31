@@ -74,11 +74,27 @@ test("other input settings leave gestures alone", async () => {
 test("saving keyboard shortcuts keeps the overview swipes (and a new overview key replaces only the key)", async () => {
   const { default: KeyboardShortcuts } = await import("../src/server/helpers/os-config/KeyboardShortcuts.js");
   const { helper, file } = await helperWith(await readFile(shipped, "utf8"));
-  const service = { getCurrentUserPath: (...parts) => path.join(path.dirname(path.dirname(file)), ...parts), log: { info() {}, error() {} } };
+  const home = path.dirname(path.dirname(file));
+  const service = { identity: { requireCurrentUser: () => ({ name: "me" }) }, getCurrentUserPath: (_user, ...parts) => path.join(home, ...parts), getCurrentUserConfigDir: () => path.join(home, ".config") };
   const keys = new KeyboardShortcuts(service);
-  keys.service = service;
-  await keys.onSettingsChanged({ workspace_overview: "<super> KEY_O" });
+  Object.defineProperty(keys, "log", { value: { info() {}, warn() {} } });
+  keys.shippedFile = shipped;
+  keys.metadataDir = path.join(home, "none");
+  await keys.onSettingsChanged({ bindings: { workspace_overview: "<super> KEY_O" } });
   assert.match(await readFile(file, "utf8"), /^binding_workspace_overview = <super> KEY_O \| swipe up 3 \| swipe up 4$/mu);
   await keys.onSettingsChanged({});
   assert.match(await readFile(file, "utf8"), /^binding_workspace_overview = <super> KEY_W \| swipe up 3 \| swipe up 4$/mu);
+});
+
+test("a first choice for mouse and touchpad that is undone gives the shipped values back, not the choice", async () => {
+  const { SHIPPED_INPUT } = await import("../src/server/helpers/os-config/InputDevices.js");
+  const { helper, file } = await helperWith(await readFile(shipped, "utf8"));
+  const before = await helper.getInputDevicesState();
+  assert.deepEqual(SHIPPED_INPUT, before, "the values of the shipped file");
+  const chosen = { left_handed_mode: true, touchpad_natural_scroll: false, touchpad_tap_to_click: false, mouse_cursor_speed: 0.9, touchpad_cursor_speed: 0.1, touchpad_gestures: false };
+  await helper.onSettingsChanged(chosen, { previous: {} });
+  assert.equal((await helper.getInputDevicesState()).left_handed_mode, true);
+  await helper.onSettingsChanged({}, { previous: chosen });
+  assert.deepEqual(await helper.getInputDevicesState(), before);
+  assert.match(section(await readFile(file, "utf8"), "input"), /left_handed_mode = false/u);
 });

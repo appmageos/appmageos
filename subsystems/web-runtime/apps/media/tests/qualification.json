@@ -1,0 +1,1618 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Media",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:b5f8e91e9bebef29df8156034bd2bc31cbb8277d464f0f407efc7873e2cad2e8",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/AudioMediaBackend.js",
+        "digest": "sha256:b06e3f7aa1d5266c43d76c4c75879f5124b578a08fce391410d367f531ed276c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaFileTypes.js",
+        "digest": "sha256:79968f915e33417cb846c9d5f90bd92399d4c9c5759fe9e7a0780bfb88d8178e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaListKeys.js",
+        "digest": "sha256:2f25393eeb6e3f0732daa59d0c0d33035df9279bd78d5982957908665ac53e84"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaOpenRequests.js",
+        "digest": "sha256:e32ef994158bb9b567d5f932c9289e62156b9af47d12dd0763720106d54d165d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaPlaybackController.js",
+        "digest": "sha256:3c71063e2f6f0efb36d898ca5e140589412f22c5a4ba4cf2eef7c07149438a58"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaPlaybackState.js",
+        "digest": "sha256:52229d2c0b044a0f4bb9b49b8069cfe6a65e5fd4ba56f5cd0f75e8b6827361b7"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaQueueController.js",
+        "digest": "sha256:15fa793f30ceb8f3dbbabd4389b0dfe64eb6f6710257a77b58a47d0367725bfa"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaSearch.js",
+        "digest": "sha256:e6e951aed9fdf53b083e902a0264a01f97d264c648f23f9fc7aed98e411443e9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaSessionCoordinator.js",
+        "digest": "sha256:32dd0f347377c9a562db5d99fbeb052606e19c20aeb8ac3c330072b94bfabee4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaShortcutManager.js",
+        "digest": "sha256:31afd6aa88a4c37eadff498fabd74fc287d1d968c56a69e751193e0ade3272b0"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaSourceResolver.js",
+        "digest": "sha256:3c6824080ee814580cc1e2354d28cf3b929f6c79d161952b39dbc8df247f68ae"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaTrackManager.js",
+        "digest": "sha256:c1f8a185d03e3d890497e8152f712b713e57671ade1c5ca3764992a987b3438b"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaVideoControlsAutoHide.js",
+        "digest": "sha256:690c5e083fb020412c43d14c600638cc1892073163dc9f11a79cb85c73dfb1d7"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaVideoFullscreen.js",
+        "digest": "sha256:fd68218b97e795d7e6f13a873c02fe91318b0d8f90531ddbf9856c54ec7a5d90"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaWorkspaceController.js",
+        "digest": "sha256:318e37a4878683a592fd2449378f24f37c58423ab78d2358e4d2c3f30ec9a8d0"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/MediaWorkspaceState.js",
+        "digest": "sha256:4dfd78b8170ca8016322d666c61bf7ffac63a36f787d0cbf8fcff284616f6950"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/PlaybackFailure.js",
+        "digest": "sha256:d536425bae829ea3df84e92967cc6febafc716a8735fe78782224ab6e5c9d4f8"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/VideoMediaBackend.js",
+        "digest": "sha256:405604ea405097a7ad5f3f2d124bb56a46a73cdb969c7cb986fe9708631fd076"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/media-layout.js",
+        "digest": "sha256:d24c1df4a898add8b7bd9b734a1dae8b278e6701751231442fc8987400977ee2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/dialogs/LibraryFoldersDialog.js",
+        "digest": "sha256:7ca69469b4804043ad804d6286179c77c32a1c7b5f7d0997d48053ae5a3eafe3"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/dialogs/OpenNetworkStreamDialog.js",
+        "digest": "sha256:bc2661c2a00a482a835cf45023bee9f0432cf22a85f3ed654e71433ad5e63fba"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/home/MediaHomeView.js",
+        "digest": "sha256:892c763ea8d8cd0d523218756451be2a258ff0c6679951e958b9607b7159dd58"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/music/MusicLibraryView.js",
+        "digest": "sha256:15c4b53d783ec40662894abcd2fa4bd7210e4a83566952cf50289b044ddc7cf6"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/playlists/PlaylistLibraryView.js",
+        "digest": "sha256:4007ac87beb0b5f04fdef9b8ecad001c1e84bdb5670408cd0c57d0515fcf36e8"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/queue/MediaQueuePanel.js",
+        "digest": "sha256:41357e77b645c289e5cbba7843921ba6c8791acea8ea92f9904f504b77bbe346"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/radio/RadioHomeView.js",
+        "digest": "sha256:d6ecafd367cc3ae521e58679bce5d33807b8a0dd4f54b19b0ff9c39c75fa1bb7"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/shell/MediaContentHost.js",
+        "digest": "sha256:8b6dd7bac38570559a13d90670a92f4dfe1f7e23ffdd545e17c423d260f9cee9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/shell/MediaContextMenu.js",
+        "digest": "sha256:7cb8267f663afbcb01933189d553eef46de1f4a13c32ddf38e7a3c39cb344684"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/shell/MediaIncrementalList.js",
+        "digest": "sha256:4436b2a6893f195fc3cb8b2107645b5e0af8aeb81793df4c60d43f843a66657f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/shell/MediaPlaybackBar.js",
+        "digest": "sha256:0f39ff0c28630cee7f4178481df674172ac69d13b8bd7b7810c2a9a898c11d3b"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/shell/MediaPlaybackNotice.js",
+        "digest": "sha256:3466f9d7c4651acc5d3aeddb80ba8a089726b98953bc1a5bf21dc156e26f83ec"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/shell/MediaSidebar.js",
+        "digest": "sha256:da737a4ff0946ffb84bf5a5083410a1ed1de73ca7db31d00d759e4b60a42b371"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/shell/MediaWorkspaceView.js",
+        "digest": "sha256:44f4ef14b2d52f4800c7b928926aa3af34c66c87abfbab4fd769de5292b44b10"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/video/SubtitleMenu.js",
+        "digest": "sha256:fe45633b7f45e3ce7afd161cb0b3f035ff964ed31d076312525ffc1db7c68282"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/client/components/video/VideoLibraryView.js",
+        "digest": "sha256:4cea5f48a3bafc5c5868347b0d4dc26f32a674b7caa421aea8c660335757f6a1"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/rpc/MediaRpc.js",
+        "digest": "sha256:57328e30d00352e9e2058bf67ea2ceadc25e795079c283b2896cf5e6b7b4470e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/services/MediaService.js",
+        "digest": "sha256:bbff881cc0202b181c65c4dd4bd1812a53a41cc60293768b25a3bcc3f57c3b22"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/services/media/MediaDatabase.js",
+        "digest": "sha256:e7f33b624d2c86000e4f1db94a8073f74833610b9b381811c384ff7c45dacc5f"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/services/media/MediaHistoryService.js",
+        "digest": "sha256:b61c9c1992127754fcd1286f25853e8f783df08c6a8158480cd4804cb259ec70"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/services/media/MediaLibraryService.js",
+        "digest": "sha256:418ec7c43906d398e33df082185fa8c3467c8955b32d6259c1654705a5cf3004"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/services/media/MediaPlaylistService.js",
+        "digest": "sha256:457bba579d9afb1695269b750bb93635d1d75303567fb2665dfa509688e92974"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/services/media/MediaResourceService.js",
+        "digest": "sha256:f8bc3867f7b7c9f8521e78136161982c29dc8ba3d71553c3af9320230802562c"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/services/media/MediaSubtitles.js",
+        "digest": "sha256:74e9cbd6f585a83669f358f90c6a087cffcf79eaadfe5f27ef74e9c814ec7e67"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/services/media/RadioDirectoryService.js",
+        "digest": "sha256:af090e04eab92ea6f293e7be6cc10819ead94c3856e9abccb5e8b96e439750ea"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/media/src/server/services/media/providers/RadioBrowserProvider.js",
+        "digest": "sha256:f3ff85587843c2c465906dd9a3c10b09c7c04846649c7f0443f5a565efd59381"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "open-media",
+        "summary": "Play a song, film or stream by its path or address.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/open-media.json"
+      },
+      {
+        "id": "play",
+        "summary": "Go on playing.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.play"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/play.json"
+      },
+      {
+        "id": "pause",
+        "summary": "Pause.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.pause"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/pause.json"
+      },
+      {
+        "id": "stop",
+        "summary": "Stop and go back to the start.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.stop"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/stop.json"
+      },
+      {
+        "id": "next-title",
+        "summary": "Play the next title of the queue.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.next"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/next-title.json"
+      },
+      {
+        "id": "previous-title",
+        "summary": "Play the title before, or this one from the start.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.previous"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/previous-title.json"
+      },
+      {
+        "id": "seek",
+        "summary": "Go to a time in the title.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.seek"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/seek.json"
+      },
+      {
+        "id": "seek-relative",
+        "summary": "Go some seconds back or forward.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.seek.relative"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/seek-relative.json"
+      },
+      {
+        "id": "set-volume",
+        "summary": "Set the computer's volume from the player.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.volume.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/set-volume.json"
+      },
+      {
+        "id": "mute",
+        "summary": "Mute or unmute from the player.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.muted.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/mute.json"
+      },
+      {
+        "id": "set-speed",
+        "summary": "Play faster or slower.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.rate.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/set-speed.json"
+      },
+      {
+        "id": "set-repeat",
+        "summary": "Repeat nothing, the queue or one title.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.repeat.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/set-repeat.json"
+      },
+      {
+        "id": "set-shuffle",
+        "summary": "Play the queue in mixed order.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.shuffle.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/set-shuffle.json"
+      },
+      {
+        "id": "mini-window",
+        "summary": "Play on in a small window that stays on top, and go back.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.pip.toggle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-mini-window.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/mini-window.json"
+      },
+      {
+        "id": "choose-subtitles",
+        "summary": "Show the subtitles inside or beside a film, or none.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.subtitle.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-subtitles.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/choose-subtitles.json"
+      },
+      {
+        "id": "fullscreen-video",
+        "summary": "Fill the screen with the film and leave that again.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.fullscreen.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-video-player.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/fullscreen-video.json"
+      },
+      {
+        "id": "set-visualizer",
+        "summary": "Show the sound as a picture, or not.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.visualizer.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playback-failure.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/set-visualizer.json"
+      },
+      {
+        "id": "show-media-info",
+        "summary": "See the details of a title, the one that plays or any other.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.media-info.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-untrusted-metadata.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/show-media-info.json"
+      },
+      {
+        "id": "switch-view",
+        "summary": "Go to Home, Music, Videos, Radio, Playlists or the queue.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.view.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/switch-view.json"
+      },
+      {
+        "id": "refresh-view",
+        "summary": "Load the view again.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.refresh"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.content"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-view-calls.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/refresh-view.json"
+      },
+      {
+        "id": "browse-music",
+        "summary": "Look through songs, albums, artists or genres.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.music.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-large-library.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/browse-music.json"
+      },
+      {
+        "id": "browse-radio",
+        "summary": "Look through popular, favorite, found stations or their kinds.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.radio.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/browse-radio.json"
+      },
+      {
+        "id": "open-album",
+        "summary": "See the songs of an album.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.album.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/open-album.json"
+      },
+      {
+        "id": "open-artist",
+        "summary": "See the songs of an artist.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.artist.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/open-artist.json"
+      },
+      {
+        "id": "open-playlist",
+        "summary": "See the songs of a playlist.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.playlist.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/open-playlist.json"
+      },
+      {
+        "id": "close-detail",
+        "summary": "Go back to the list.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.detail.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-view-calls.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/close-detail.json"
+      },
+      {
+        "id": "search",
+        "summary": "Search the view for words.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.search.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.content"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-search.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/search.json"
+      },
+      {
+        "id": "scan-library",
+        "summary": "Find new, changed and deleted files.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.library.scan"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.content"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-library-packages.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/scan-library.json"
+      },
+      {
+        "id": "show-library-folders",
+        "summary": "See the folders of the library.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.library.folders.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-library-folders-dialog.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/show-library-folders.json"
+      },
+      {
+        "id": "add-library-folder",
+        "summary": "Add a folder to the library.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.addLibraryFolder"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getLibraryFolders"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-library-folders-dialog.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/add-library-folder.json"
+      },
+      {
+        "id": "remove-library-folder",
+        "summary": "Take a folder out of the library; its files stay.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.removeLibraryFolder"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getLibraryFolders"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-library-folders-dialog.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/remove-library-folder.json"
+      },
+      {
+        "id": "enter-address",
+        "summary": "Open the dialog for a stream's address.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.url.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/enter-address.json"
+      },
+      {
+        "id": "enter-station",
+        "summary": "Open the dialog for a station of one's own.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.radio.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/enter-station.json"
+      },
+      {
+        "id": "enter-playlist",
+        "summary": "Open the dialog for a new playlist.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.playlist.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/enter-playlist.json"
+      },
+      {
+        "id": "close-dialog",
+        "summary": "Close the open dialog.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.modal.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/close-dialog.json"
+      },
+      {
+        "id": "toggle-sidebar",
+        "summary": "Show or hide the sidebar.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.sidebar.toggle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-titlebar.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/toggle-sidebar.json"
+      },
+      {
+        "id": "add-to-queue",
+        "summary": "Add titles to the end of the queue.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "queue.append"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "queue.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/add-to-queue.json"
+      },
+      {
+        "id": "play-next",
+        "summary": "Put titles right after the one that plays.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "queue.play-next"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "queue.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/play-next.json"
+      },
+      {
+        "id": "remove-from-queue",
+        "summary": "Take a title out of the queue.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "queue.remove"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "queue.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/remove-from-queue.json"
+      },
+      {
+        "id": "move-in-queue",
+        "summary": "Move a title in the queue.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "queue.move"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "queue.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/move-in-queue.json"
+      },
+      {
+        "id": "play-from-queue",
+        "summary": "Play a title of the queue.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "queue.play"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "queue.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/play-from-queue.json"
+      },
+      {
+        "id": "clear-queue",
+        "summary": "Empty the queue.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "queue.clear"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "queue.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/clear-queue.json"
+      },
+      {
+        "id": "create-playlist",
+        "summary": "Make a playlist.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.createPlaylist"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.listPlaylists"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/create-playlist.json"
+      },
+      {
+        "id": "rename-playlist",
+        "summary": "Rename a playlist.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.updatePlaylist"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getPlaylist"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/rename-playlist.json"
+      },
+      {
+        "id": "delete-playlist",
+        "summary": "Delete a playlist; its songs stay.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.deletePlaylist"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.listPlaylists"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/delete-playlist.json"
+      },
+      {
+        "id": "add-to-playlist",
+        "summary": "Add a title to a playlist.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.addPlaylistItem"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getPlaylist"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/add-to-playlist.json"
+      },
+      {
+        "id": "remove-from-playlist",
+        "summary": "Take a title out of a playlist.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.removePlaylistItem"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getPlaylist"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/remove-from-playlist.json"
+      },
+      {
+        "id": "move-in-playlist",
+        "summary": "Move a title in a playlist.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.movePlaylistItem"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getPlaylist"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/move-in-playlist.json"
+      },
+      {
+        "id": "export-playlist",
+        "summary": "Export a playlist as M3U.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.exportPlaylistM3u"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getPlaylist"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/export-playlist.json"
+      },
+      {
+        "id": "play-all",
+        "summary": "Play all songs, or those of an album, artist, genre or playlist.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.collection.play"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/play-all.json"
+      },
+      {
+        "id": "shuffle-all",
+        "summary": "Play them in mixed order.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.collection.play"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/shuffle-all.json"
+      },
+      {
+        "id": "show-in-files",
+        "summary": "See the file of a title in Files.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "DesktopAppRegistryRpc.launchApp"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "DesktopWindowRpc.listWindows"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-agent-file-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/show-in-files.json"
+      },
+      {
+        "id": "find-stations",
+        "summary": "Search for stations.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.searchRadio"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.searchRadio"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/find-stations.json"
+      },
+      {
+        "id": "stations-of-a-kind",
+        "summary": "See the stations of a genre, country or language.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getRadioStations"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getRadioStations"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/stations-of-a-kind.json"
+      },
+      {
+        "id": "add-favorite-station",
+        "summary": "Keep a station as a favorite.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.addRadioFavorite"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getRadioHome"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/add-favorite-station.json"
+      },
+      {
+        "id": "remove-favorite-station",
+        "summary": "Take a station out of the favorites.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.removeRadioFavorite"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getRadioHome"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/remove-favorite-station.json"
+      },
+      {
+        "id": "add-own-station",
+        "summary": "Add a station by its address.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "MediaRpc.addManualStation"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "MediaRpc.getRadioHome"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/add-own-station.json"
+      },
+      {
+        "id": "play-pause-button",
+        "summary": "Play or pause with one button.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.toggle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/play-pause-button.json"
+      },
+      {
+        "id": "volume-step",
+        "summary": "Change the volume a step.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.volume.adjust"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/volume-step.json"
+      },
+      {
+        "id": "mute-button",
+        "summary": "Mute or unmute with one button.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.muted.toggle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/mute-button.json"
+      },
+      {
+        "id": "repeat-button",
+        "summary": "Go to the next kind of repeat.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.repeat.cycle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/repeat-button.json"
+      },
+      {
+        "id": "shuffle-button",
+        "summary": "Turn shuffle on or off with one button.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "playback.shuffle.toggle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "playback.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/shuffle-button.json"
+      },
+      {
+        "id": "choose-file",
+        "summary": "Choose a file to play in the file dialog.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "workspace.file.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "workspace.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Media/choose-file.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Generic inherited menu dispatch, no job of its own.",
+        "reason": "Each menu entry runs one of the commands that are listed as jobs.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Media"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/media/package.json",
+          "subsystems/web-runtime/apps/media/tests/media-agent-file-contract.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-application-contract.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-large-library.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-library-content.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-library-filenames.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-library-folders-dialog.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-library-packages.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-library-prune.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-lists.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-mini-window.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-open-requests.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-open-shows-playing.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-playback-bar-responsive.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-playback-failure.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-playing-order.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-qualification-gates.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-search.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-service.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-source-resolver.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-subtitles.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-titlebar.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-ui-translation.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-untrusted-metadata.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-video-player.test.js",
+          "subsystems/web-runtime/apps/media/tests/media-view-calls.test.js",
+          "subsystems/web-runtime/apps/media/tests/helpers/media-component-fixture.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "open-media",
+          "play",
+          "pause",
+          "stop",
+          "next-title",
+          "previous-title",
+          "seek",
+          "seek-relative",
+          "set-volume",
+          "mute",
+          "set-speed",
+          "set-repeat",
+          "set-shuffle",
+          "mini-window",
+          "choose-subtitles",
+          "fullscreen-video",
+          "set-visualizer",
+          "show-media-info",
+          "switch-view",
+          "refresh-view",
+          "browse-music",
+          "browse-radio",
+          "open-album",
+          "open-artist",
+          "open-playlist",
+          "close-detail",
+          "search",
+          "scan-library",
+          "show-library-folders",
+          "add-library-folder",
+          "remove-library-folder",
+          "enter-address",
+          "enter-station",
+          "enter-playlist",
+          "close-dialog",
+          "toggle-sidebar",
+          "add-to-queue",
+          "play-next",
+          "remove-from-queue",
+          "move-in-queue",
+          "play-from-queue",
+          "clear-queue",
+          "create-playlist",
+          "rename-playlist",
+          "delete-playlist",
+          "add-to-playlist",
+          "remove-from-playlist",
+          "move-in-playlist",
+          "export-playlist",
+          "play-all",
+          "shuffle-all",
+          "show-in-files",
+          "find-stations",
+          "stations-of-a-kind",
+          "add-favorite-station",
+          "remove-favorite-station",
+          "add-own-station",
+          "play-pause-button",
+          "volume-step",
+          "mute-button",
+          "repeat-button",
+          "shuffle-button",
+          "choose-file"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-media-live",
+          "{instance}",
+          "{uid}",
+          "jobs"
+        ],
+        "files": [
+          "scripts/just/test-media-live.sh",
+          "scripts/lib/live-contract-run.sh",
+          "scripts/test/media-jobs-live-contract.mjs",
+          "scripts/test/media-live-contract.mjs",
+          "scripts/test/live-contract-window.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/owned-app-fixture.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "open-media",
+          "play",
+          "pause",
+          "stop",
+          "next-title",
+          "previous-title",
+          "seek",
+          "seek-relative",
+          "set-volume",
+          "mute",
+          "set-speed",
+          "set-repeat",
+          "set-shuffle",
+          "mini-window",
+          "choose-subtitles",
+          "set-visualizer",
+          "show-media-info",
+          "switch-view",
+          "refresh-view",
+          "browse-music",
+          "browse-radio",
+          "open-album",
+          "open-artist",
+          "open-playlist",
+          "close-detail",
+          "search",
+          "scan-library",
+          "show-library-folders",
+          "add-library-folder",
+          "remove-library-folder",
+          "enter-address",
+          "enter-station",
+          "enter-playlist",
+          "close-dialog",
+          "toggle-sidebar",
+          "add-to-queue",
+          "play-next",
+          "remove-from-queue",
+          "move-in-queue",
+          "play-from-queue",
+          "clear-queue",
+          "create-playlist",
+          "rename-playlist",
+          "delete-playlist",
+          "add-to-playlist",
+          "remove-from-playlist",
+          "move-in-playlist",
+          "export-playlist",
+          "play-all",
+          "shuffle-all",
+          "show-in-files",
+          "find-stations",
+          "stations-of-a-kind",
+          "add-favorite-station",
+          "remove-favorite-station",
+          "add-own-station",
+          "play-pause-button",
+          "volume-step",
+          "mute-button",
+          "repeat-button",
+          "shuffle-button"
+        ]
+      },
+      {
+        "id": "installed-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-media-live",
+          "{instance}",
+          "{uid}",
+          "synthetic"
+        ],
+        "files": [
+          "scripts/just/test-media-live.sh",
+          "scripts/lib/live-contract-run.sh",
+          "scripts/test/media-jobs-live-contract.mjs",
+          "scripts/test/media-live-contract.mjs",
+          "scripts/test/live-contract-window.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/owned-app-fixture.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "cleanup"
+        ],
+        "jobs": [
+          "play-pause-button",
+          "volume-step",
+          "mute-button",
+          "repeat-button",
+          "shuffle-button"
+        ]
+      },
+      {
+        "id": "installed-person",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-media-live",
+          "{instance}",
+          "{uid}",
+          "person"
+        ],
+        "files": [
+          "scripts/just/test-media-live.sh",
+          "scripts/lib/live-contract-run.sh",
+          "scripts/test/media-jobs-live-contract.mjs",
+          "scripts/test/media-live-contract.mjs",
+          "scripts/test/live-contract-window.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/owned-app-fixture.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "verification",
+          "cleanup"
+        ],
+        "jobs": [
+          "fullscreen-video",
+          "choose-file"
+        ],
+        "requiresHuman": true
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.Media"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "toggle-sidebar",
+          "mute-button",
+          "repeat-button",
+          "shuffle-button"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Media"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "open-media",
+          "play",
+          "pause",
+          "stop",
+          "next-title",
+          "previous-title",
+          "seek",
+          "seek-relative",
+          "set-volume",
+          "mute",
+          "set-speed",
+          "set-repeat",
+          "set-shuffle",
+          "mini-window",
+          "choose-subtitles",
+          "fullscreen-video",
+          "set-visualizer",
+          "show-media-info",
+          "switch-view",
+          "refresh-view",
+          "browse-music",
+          "browse-radio",
+          "open-album",
+          "open-artist",
+          "open-playlist",
+          "close-detail",
+          "search",
+          "scan-library",
+          "show-library-folders",
+          "add-library-folder",
+          "remove-library-folder",
+          "enter-address",
+          "enter-station",
+          "enter-playlist",
+          "close-dialog",
+          "toggle-sidebar",
+          "move-in-queue",
+          "play-from-queue",
+          "create-playlist",
+          "rename-playlist",
+          "delete-playlist",
+          "add-to-playlist",
+          "remove-from-playlist",
+          "move-in-playlist",
+          "export-playlist",
+          "play-all",
+          "shuffle-all",
+          "stations-of-a-kind",
+          "remove-favorite-station",
+          "add-own-station",
+          "play-pause-button",
+          "volume-step",
+          "mute-button",
+          "repeat-button",
+          "shuffle-button",
+          "choose-file"
+        ]
+      },
+      {
+        "id": "live-person",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "media/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/media/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "verification"
+        ],
+        "jobs": [
+          "open-media",
+          "play",
+          "pause",
+          "stop",
+          "next-title",
+          "previous-title",
+          "seek",
+          "seek-relative",
+          "set-volume",
+          "mute",
+          "set-speed",
+          "set-repeat",
+          "set-shuffle",
+          "mini-window",
+          "choose-subtitles",
+          "fullscreen-video",
+          "set-visualizer",
+          "show-media-info",
+          "switch-view",
+          "refresh-view",
+          "browse-music",
+          "browse-radio",
+          "open-album",
+          "open-artist",
+          "open-playlist",
+          "close-detail",
+          "search",
+          "scan-library",
+          "show-library-folders",
+          "add-library-folder",
+          "remove-library-folder",
+          "enter-address",
+          "enter-station",
+          "enter-playlist",
+          "close-dialog",
+          "toggle-sidebar",
+          "add-to-queue",
+          "play-next",
+          "remove-from-queue",
+          "move-in-queue",
+          "play-from-queue",
+          "clear-queue",
+          "create-playlist",
+          "rename-playlist",
+          "delete-playlist",
+          "add-to-playlist",
+          "remove-from-playlist",
+          "move-in-playlist",
+          "export-playlist",
+          "play-all",
+          "shuffle-all",
+          "show-in-files",
+          "find-stations",
+          "stations-of-a-kind",
+          "add-favorite-station",
+          "remove-favorite-station",
+          "add-own-station",
+          "play-pause-button",
+          "volume-step",
+          "mute-button",
+          "repeat-button",
+          "shuffle-button",
+          "choose-file"
+        ]
+      }
+    ]
+  }
+}

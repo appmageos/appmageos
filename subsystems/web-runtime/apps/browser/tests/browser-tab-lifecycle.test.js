@@ -156,11 +156,11 @@ test("zero, absent and tied timestamps reserve exactly three recent slots", () =
 test("isolated frame reports a trusted edit without the content", async () => {
   const source = await readFile(new URL("../../../shell/src/tab_lifecycle.rs", import.meta.url), "utf8");
   const script = source.split('const TAB_LIFECYCLE_SCRIPT: &str = r#"')[1].split('"#;')[0];
-  const events = {}, messages = [];
+  const events = {}, messages = [], typed = [];
   const doc = { addEventListener: (type, fn) => { events[type] = fn; } };
   const win = { top: { get document() { throw new Error("cross-origin"); } },
     addEventListener: doc.addEventListener,
-    webkit: { messageHandlers: { retain_tab: { postMessage: msg => messages.push(msg) } } } };
+    webkit: { messageHandlers: { retain_tab: { postMessage: msg => messages.push(msg) }, tab_edited: { postMessage: msg => typed.push(msg) } } } };
   Function("window", "document", script)(win, doc);
   const target = { value: "private" };
   events.input({ target, isTrusted: false });
@@ -169,6 +169,8 @@ test("isolated frame reports a trusted edit without the content", async () => {
   assert.deepEqual(messages, [true]);
   events.pageshow({ persisted: true });
   assert.deepEqual(messages, [true, true]);
+  events.input({ target: { value: "more" }, isTrusted: true });
+  assert.deepEqual(typed, [true, true], "one word per document, and again when the person comes back to it");
 });
 
 test("native probe protects unsent searches and WebRTC but permits untouched embeds", async () => {

@@ -4,6 +4,7 @@ import { VideoLibraryView } from "../video/VideoLibraryView.js";
 import { RadioHomeView } from "../radio/RadioHomeView.js";
 import { PlaylistLibraryView } from "../playlists/PlaylistLibraryView.js";
 import { MediaQueuePanel } from "../queue/MediaQueuePanel.js";
+import { MediaListKeys } from "../../MediaListKeys.js";
 import { SEARCHABLE_VIEWS } from "../../MediaSearch.js";
 
 export class MediaContentHost {
@@ -18,13 +19,14 @@ export class MediaContentHost {
     this.element.className = "media-content-host";
     this.currentViewInstance = null;
     this.currentViewType = null;
+    this.keys = new MediaListKeys(this.element);
 
     this._mountView();
   }
 
   _mountView() {
     const tab = this.state.activeTab;
-    const detailKey = this.state.viewDetailContext ? `${this.state.viewDetailContext.type}:${this.state.viewDetailContext.name || this.state.viewDetailContext.id}` : "";
+    const detailKey = this.state.viewDetailContext ? `${this.state.viewDetailContext.type}:${JSON.stringify([this.state.viewDetailContext.id, this.state.viewDetailContext.name, this.state.viewDetailContext.artist])}` : ""; // two may have one name
     const searchKey = SEARCHABLE_VIEWS.includes(tab) ? this.state.searchQuery || "" : "";
     const viewKey = `${tab}-${detailKey}-${searchKey}-${this.state.activeMusicSubtab}-${this.state.activeRadioSubtab}`;
 
@@ -69,6 +71,7 @@ export class MediaContentHost {
   }
 
   destroy() {
+    this.keys?.destroy();
     this.currentViewInstance?.destroy?.();
     this.currentViewInstance = null;
   }

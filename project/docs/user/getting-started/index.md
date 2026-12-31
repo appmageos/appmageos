@@ -3,8 +3,8 @@ title: Getting Started
 description: Choose how to run AppMageOS — try it, carry it on a USB drive, or install it — and get to your first sign-in.
 guide: user
 category: installation
-version: 0.3.0
-last_updated: 2026-12-19
+version: 0.4.0
+last_updated: 2026-12-29
 maturity: implemented
 ---
 
@@ -21,9 +21,11 @@ take it.
 > before you start from the USB drive.
 
 > [!NOTE]
-> **Coming from 0.2?** A 0.2 computer cannot update to 0.3. Back up your
-> files and install 0.3 from a new download. See the
-> [release notes](../release-notes.md).
+> **Already on 0.3?** Open **Settings › Updates** instead of installing again.
+> First unplug every other drive that has AppMageOS on it; see
+> [Known Issues](../technical-preview/known-issues.md#updating-with-a-second-appmageos-drive-connected).
+> A 0.2 computer cannot update: back up your files and install 0.4 from a new
+> download.
 
 ## Choose your path
 

@@ -50,3 +50,10 @@ test("every OsStudioApp command declares an input schema (a missing one stops th
   const missing = blocks.filter(b => !/inputSchema:/.test(b)).map(b => b.match(/id: "([^"]+)"/)?.[1]);
   expect(missing).toEqual([]);
 });
+
+test("the catalogue names the inputs of every Studio command, so the Assistant knows what to pass", async () => {
+  const { entries } = JSON.parse(await readFile(new URL("../../../../../project/agent-contracts/generated/catalogue.json", import.meta.url), "utf8"));
+  const own = entries.filter(entry => entry.id.startsWith("app:org.appmage.Studio:"));
+  expect(own.length).toBeGreaterThan(40);
+  expect(own.filter(entry => entry.input === null).map(entry => entry.id)).toEqual([]);
+});

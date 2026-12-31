@@ -1,0 +1,634 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Phone",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:a4e0b17c84261adc09f80297110f84dbfe600f028162b3ca9c0c285dec0ae354",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/phone/src/client/keepPlace.js",
+        "digest": "sha256:4fbf1d2a1749e36d7fe4ce4bee62314e51d5451a4e44b1716923acfff44e3df2"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/phone/src/client/phone-layout.js",
+        "digest": "sha256:46387e63918ffea118fb90248777ed212f54818c9dbcda65dbc2522cab3d0f24"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/client/core/LinkTargets.js",
+        "digest": "sha256:39fed00512b67dc57eb74404410bc5986653a05e0e746a57fa31b297cb17cb68"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/rpc/VoipRpc.js",
+        "digest": "sha256:853bc2cc3d7d21b05b6fa7df29e4a7cfcfe374bbf5e7fa1a98a5d636f81f60d5"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/VoipService.js",
+        "digest": "sha256:0ffcff92d1736937255ba596510d0e97516ff698c27acdf718f29cd0f851f552"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/system-ui-server/src/server/voip/VoipDatabase.js",
+        "digest": "sha256:a5dc45245659456ce0e1d805e8362e7cd44c7c9ef96b6024e2a8abfa87d19592"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "read-phone-state",
+        "summary": "Read the open view, the calling account, counts, search and filter, without numbers or history.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "app.state.read",
+          "input": {
+            "id": "phone.state"
+          }
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "phone.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/read-phone-state.json"
+      },
+      {
+        "id": "select-view",
+        "summary": "Open the dial pad, Recents, Contacts, Favorites or Voicemail.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "phone.view.select"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "phone.view.select"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/live-safety.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/select-view.json"
+      },
+      {
+        "id": "select-account",
+        "summary": "Choose which calling account places calls.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "phone.account.select"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "AccountRpc.getDefaults"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-titlebar.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/select-account.json"
+      },
+      {
+        "id": "open-account-settings",
+        "summary": "Open Settings where a calling account is added or changed.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "phone.accounts.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "phone.accounts.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/open-account-settings.json"
+      },
+      {
+        "id": "fill-number",
+        "summary": "Put a number on the dial pad, or empty it, without calling.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "phone.number.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "phone.number.set"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/fill-number.json"
+      },
+      {
+        "id": "search-list",
+        "summary": "Search the open list by name or number.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "phone.search.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "phone.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/search-list.json"
+      },
+      {
+        "id": "filter-missed-calls",
+        "summary": "Show all calls or only the missed ones.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "phone.history.filter.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "phone.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/filter-missed-calls.json"
+      },
+      {
+        "id": "show-more",
+        "summary": "Load the next rows of the open list.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "phone.list.more"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "phone.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/show-more.json"
+      },
+      {
+        "id": "delete-call",
+        "summary": "Delete one ended call from the history after a yes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "phone.call.delete"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getHistory"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/delete-call.json"
+      },
+      {
+        "id": "clear-history",
+        "summary": "Delete the whole call history after a yes.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "phone.history.clear"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getHistory"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/clear-history.json"
+      },
+      {
+        "id": "read-history",
+        "summary": "List past calls, also by name, number or only missed.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getHistory"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getHistory"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/read-history.json"
+      },
+      {
+        "id": "read-voicemail-status",
+        "summary": "Read how many voicemail messages each line has.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getVoicemailStatus"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getVoicemailStatus"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/read-voicemail-status.json"
+      },
+      {
+        "id": "find-contact-to-call",
+        "summary": "Find contacts with a number, also by the letters on the keys.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "ContactsRpc.listContacts"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "ContactsRpc.listContacts"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/find-contact-to-call.json"
+      },
+      {
+        "id": "set-favorite",
+        "summary": "Add a contact to Favorites or take it out.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "ContactsRpc.setFavorite"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "ContactsRpc.getContact"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/set-favorite.json"
+      },
+      {
+        "id": "save-contact",
+        "summary": "Save the number of a call as a new contact in a chosen place.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "ContactsRpc.createContact"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "ContactsRpc.getContact"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/save-contact.json"
+      },
+      {
+        "id": "place-call",
+        "summary": "Call a number, a contact, a past caller or the voicemail.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.dial"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.listCalls"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/place-call.json"
+      },
+      {
+        "id": "answer-call",
+        "summary": "Answer a ringing call.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.answer"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/answer-call.json"
+      },
+      {
+        "id": "decline-call",
+        "summary": "Decline a ringing call.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.reject"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/decline-call.json"
+      },
+      {
+        "id": "end-call",
+        "summary": "End a call.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.hangup"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/end-call.json"
+      },
+      {
+        "id": "hold-call",
+        "summary": "Put a call on hold.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.hold"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/hold-call.json"
+      },
+      {
+        "id": "resume-call",
+        "summary": "Take a held call back.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.resume"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/resume-call.json"
+      },
+      {
+        "id": "mute-call",
+        "summary": "Mute or unmute the microphone of a call.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.setMuted"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/mute-call.json"
+      },
+      {
+        "id": "send-key-tones",
+        "summary": "Send key tones during a call.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.sendDtmf"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/send-key-tones.json"
+      },
+      {
+        "id": "transfer-call",
+        "summary": "Hand a call on to another number or extension.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.transfer"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/transfer-call.json"
+      },
+      {
+        "id": "switch-calls",
+        "summary": "Switch between two calls.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.swapCalls"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/switch-calls.json"
+      },
+      {
+        "id": "hold-and-answer",
+        "summary": "Hold the current call and answer the waiting one.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.holdAndAnswer"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/hold-and-answer.json"
+      },
+      {
+        "id": "take-over-from-assistant",
+        "summary": "Take a call over from the Assistant.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "VoipRpc.detachAgent"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "VoipRpc.getCall"
+        },
+        "permission": "communication",
+        "test": "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+        "limitations": "Calls only a scripted party on the same machine in tests, never a person.",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Phone/take-over-from-assistant.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke an arbitrary Phone menu leaf through generic live-menu dispatch.",
+        "reason": "The generic app.menu.invoke callback reports dispatch only and has no semantic verifier; the menu's real outcomes are covered by the specific verified commands.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Phone"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/phone/package.json",
+          "subsystems/web-runtime/apps/phone/tests/dialer-ux.test.js",
+          "subsystems/web-runtime/apps/phone/tests/live-safety.test.js",
+          "subsystems/web-runtime/apps/phone/tests/phone-every-job.test.js",
+          "subsystems/web-runtime/apps/phone/tests/phone-titlebar.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/phone-identity.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/phone-agent-rpc-ownership.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/voip-service.test.js"
+        ],
+        "jobs": [
+          "read-phone-state",
+          "select-view",
+          "select-account",
+          "open-account-settings",
+          "fill-number",
+          "search-list",
+          "filter-missed-calls",
+          "show-more",
+          "delete-call",
+          "clear-history",
+          "read-history",
+          "read-voicemail-status",
+          "find-contact-to-call",
+          "set-favorite",
+          "save-contact",
+          "place-call",
+          "answer-call",
+          "decline-call",
+          "end-call",
+          "hold-call",
+          "resume-call",
+          "mute-call",
+          "send-key-tones",
+          "transfer-call",
+          "switch-calls",
+          "hold-and-answer",
+          "take-over-from-assistant"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ]
+      },
+      {
+        "id": "installed-everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "phone/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/phone/tests/live/everyday.live.mjs",
+          "scripts/just/test-app-script.sh",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "timeoutMs": 900000,
+        "jobs": [
+          "select-view",
+          "read-phone-state",
+          "read-history",
+          "fill-number",
+          "open-account-settings",
+          "search-list",
+          "filter-missed-calls",
+          "show-more",
+          "find-contact-to-call",
+          "set-favorite",
+          "save-contact",
+          "delete-call",
+          "clear-history"
+        ]
+      },
+      {
+        "id": "installed-calls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "phone/tests/live/calls.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/phone/tests/live/calls.live.mjs",
+          "scripts/just/test-app-script.sh",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/sip-server.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "timeoutMs": 1800000,
+        "jobs": [
+          "place-call",
+          "end-call",
+          "hold-call",
+          "resume-call",
+          "mute-call",
+          "send-key-tones",
+          "transfer-call",
+          "answer-call",
+          "decline-call",
+          "hold-and-answer",
+          "switch-calls",
+          "select-account",
+          "read-voicemail-status"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Phone"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "take-over-from-assistant"
+        ]
+      }
+    ]
+  }
+}

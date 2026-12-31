@@ -210,7 +210,7 @@ export class OfflineRenderer {
     return { plan, overlays, key };
   }
 
-  async render(doc, state, { formatId, exporter = {}, signal, onProgress: report = () => {}, force = false, draft = false, scene = null } = {}) {
+  async render(doc, state, { formatId, exporter = {}, signal, onProgress: report = () => {}, force = false, draft = false, scene = null, onText = null, onSound = null } = {}) {
     const started = Date.now();
     const clock = new PhaseClock();
     // every progress event carries the elapsed time and an ETA from the weighted fraction
@@ -356,12 +356,15 @@ export class OfflineRenderer {
     }
     clock.lap("overlays");
     const warnings = [...heldWarnings];
+    const outside = [];
     for (const { layer } of overlays) {
       if (!showsIn(layer, parts)) continue;
       for (const r of await readJsonSafe(`${overlayFiles.get(layer.clipId)}.layout.json`, [])) {
+        outside.push({ clip: layer.clipId, at: layer.at + r.at, overflow: r.overflow });
         warnings.push(`${layer.clipId}: text outside the ${plan.format.id} frame at ${r.at}s: ${r.overflow.map(o => `"${o.text}" [${o.box.join(",")}]`).join(", ")}`);
       }
     }
+    if (onText && outside.length) await onText(outside).catch(err => { throw failed(err); }); // the caller may refuse it before the picture is encoded
     const overlaySeconds = (Date.now() - started) / 1000;
 
     // ── draft proxies: low-resolution copies of the takes, made once per take ──
@@ -404,6 +407,7 @@ export class OfflineRenderer {
 
     // Audio stays one mix over the whole timeline (loudness is normalized as a whole); a draft uses the same mix.
     const { audio, audioReused } = await audioJob;
+    if (onSound && ["loudnorm", "off"].includes(exporter.master)) await onSound(await measureLoudness(audio, { signal })); // the default master has a true-peak limiter
     clock.lap("audio");
 
     const tmpOut = `${outFile}.partial.mp4`;

@@ -662,10 +662,11 @@ no button. When the answer is not known, the page keeps what it showed and asks 
 The session server looks every 5 seconds whether the sessions' folder has an entry, and asks Root1 only then.
 
 The sign appears within seconds after a session opens (the session server looks every 5 seconds) and comes back by itself
-after the shell was restarted. It does not depend on a panel. When no panel certainly shows it (no panel, no status area,
-a panel that hides itself, a full-screen window or an Experience over the whole monitor), every monitor shows the same
-sign in a small surface of its own at the top edge, above every window (`RemoteSignSurfaces.js` decides, `RemoteSessionSign.js` is the panel's applet with a
-label). It closes when the panel shows the sign again. In doubt it is shown.
+after the shell was restarted. It does not depend on a panel. The viewer can choose any monitor, so every monitor has the
+sign: a monitor whose own panels do not certainly show it (no panel, no status area, a panel that hides itself, a
+full-screen window or an Experience over the whole monitor) shows the same sign in a small surface of its own at the top
+edge, above every window (`RemoteSignSurfaces.js` decides, `RemoteSessionSign.js` is the panel's applet with a
+label). It closes when the panel of that monitor shows the sign again. In doubt it is shown.
 Each of these surfaces stays with its own monitor through a new scale, a replug and another main monitor
 (`outputs.rs`, `moves_to`). The compositor keeps them above every other surface, also after a click on an Experience, and
 below the lock screen (`wayfire-remote`, `sign-layer.hpp`). It does this only for a layer surface of the shell's own

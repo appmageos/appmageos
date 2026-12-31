@@ -202,7 +202,7 @@ function fakeElement(tag = "div") {
     get className() { return [...classes].join(" "); },
     append(...c) { this.children.push(...c); }, appendChild(c) { this.children.push(c); return c; }, replaceChildren(...c) { this.children = c; },
     addEventListener(t, f) { (listeners.get(t) || listeners.set(t, []).get(t)).push(f); }, removeEventListener() {},
-    setAttribute(k, v) { this.attributes[k] = v; }, getAttribute(k) { return this.attributes[k] ?? null; },
+    setAttribute(k, v) { this.attributes[k] = v; }, toggleAttribute(k, on) { if (on) this.attributes[k] = ""; else delete this.attributes[k]; }, getAttribute(k) { return this.attributes[k] ?? null; },
     querySelector(sel) { if (!parts.has(sel)) { const p = fakeElement(); p.parentElement = fakeElement(); parts.set(sel, p); } return parts.get(sel); },
     querySelectorAll: () => [], focus() {}, animate: undefined,
     fire(t, e = {}) { for (const f of listeners.get(t) || []) f({ preventDefault() {}, stopPropagation() {}, key: "", ...e }); },
@@ -330,6 +330,14 @@ test("parity: mute / unmute (primary while listening), and its command", () => w
   await overlay.muteVoice({ muted: false });
   assert.equal(overlay.session.muted, false);
   assert.deepEqual(rpcs.filter(([m]) => m === "setMuted").map(([, v]) => v), [true, false]);
+
+  // A computer microphone that the person switched off: the command leaves it off, the person's own button switches it on.
+  overlay.session.microphoneOff = true;
+  const switchedOn = () => rpcs.filter(([m]) => m === "SystemRpc.setSystemControl").length;
+  await assert.rejects(overlay.muteVoice({ muted: false }), { code: "CONTROL_NOT_ACTIONABLE" });
+  assert.equal(switchedOn(), 0);
+  await overlay.setVoiceMuted(false);
+  assert.equal(switchedOn(), 1);
 }));
 
 test("parity: interrupt while speaking (primary), and its command", () => withOverlay(async ({ overlay, rpcs, opened }) => {
@@ -506,6 +514,9 @@ test("The wake word heard while the Assistant can't answer shows why and what to
   assert.ok(!rpcs.some(([m]) => m === "RealtimeAiRpc.startVoiceSession"), "no voice call starts");
   const caption = part(overlay, ".aga-vc-caption");
   assert.equal(caption.dataset.action, "true", "the notice carries its action");
+  assert.equal(pill(overlay).dataset.notice, "false", "a missing account is no fault: not red");
+  const styles = await readFile(new URL("../src/client/components/AssistantIsland.js", import.meta.url), "utf8");
+  assert.match(styles, /aga-vc-caption\[data-action="true"\] \{ display: block; -webkit-line-clamp: unset; \}/, "two lines of text never cut the button off");
   await overlay.openFull();
   assert.ok(rpcs.some(([m, p]) => m === "DesktopAppRegistryRpc.launchApp" && p?.tab === "appmage-account"), "tapping opens the AppMage Account sign-in");
 }));
@@ -765,3 +776,49 @@ test("waiting for a sign-in under way has a deadline, and stops listening either
   assert.equal(handlers.size, 0);
   assert.equal(await waitWhileConnecting(READY, subscribe), READY, "nothing to wait for");
 });
+
+test("each voice command does what its button does, and says when it can't", () => withOverlay(async ({ overlay, rpcs, flushFrames }) => {
+  // Each command by its id, as the Assistant calls it.
+  const COMMANDS = { "agent.voice.open": overlay.openVoice, "agent.voice.close": overlay.closeVoice, "agent.voice.mute": overlay.muteVoice, "agent.voice.interrupt": overlay.interruptVoiceCommand,
+    "agent.voice.type": overlay.typeVoice, "agent.voice.send": overlay.sendVoiceText, "agent.voice.shown.dismiss": overlay.dismissShownCommand, "agent.voice.open-chat": overlay.openTurn };
+  const run = async (id, input = {}) => { const running = COMMANDS[id].call(overlay, input); running.catch(() => {}); await flushFrames(); return running; };
+  const asked = (method) => rpcs.filter(([name]) => name === method).map(([, params]) => params);
+  for (const [id, input] of [["agent.voice.mute", { muted: true }], ["agent.voice.interrupt", {}], ["agent.voice.type", { on: true }], ["agent.voice.send", { text: "x" }]]) await assert.rejects(run(id, input), { code: "CONTROL_NOT_ACTIONABLE" }, `${id} without a call`);
+
+  assert.equal((await run("agent.voice.open")).verification.passed, true);
+  assert.equal(asked("RealtimeAiRpc.startVoiceSession").length, 1);
+  assert.equal(overlay.view, "pill");
+
+  const client = overlay.session._client, heard = [];
+  client.setMuted = async (muted) => { heard.push(muted); };
+  client.interrupt = async () => { heard.push("interrupt"); };
+  assert.equal((await run("agent.voice.mute", { muted: true })).verification.passed, true);
+  overlay.session.status = "speaking";
+  assert.equal((await run("agent.voice.interrupt")).verification.passed, true);
+  assert.deepEqual(heard, [true, "interrupt"]);
+  client.setMuted = async () => { throw new Error("lost"); };
+  await assert.rejects(run("agent.voice.mute", { muted: false }), undefined, "a microphone that stays muted is not said to be on");
+  client.interrupt = client.setMuted; overlay.session.status = "speaking";
+  await assert.rejects(run("agent.voice.interrupt"), undefined, "still speaking");
+
+  assert.equal((await run("agent.voice.type", { on: true })).verification.passed, true);
+  assert.equal(overlay.island.typing, true);
+  await run("agent.voice.send", { text: " what time is it " });
+  assert.deepEqual(asked("AiAgentRpc.chat"), [{ threadId: VOICE_THREAD_ID, message: "what time is it", steer: true }]);
+  await assert.rejects(run("agent.voice.send", { text: "  " }), { code: "OPERATION_FAILED" });
+
+  overlay.voiceShown = { items: [] };
+  assert.equal((await run("agent.voice.shown.dismiss")).verification.passed, true);
+  assert.equal(overlay.voiceShown, null);
+
+  await run("agent.voice.open-chat");
+  assert.deepEqual(asked("DesktopAppRegistryRpc.launchApp"), [{ id: "org.appmage.Agent", threadId: VOICE_THREAD_ID }]);
+  assert.equal(overlay.session.enabled, true, "a running call stays in the pill");
+  const answer = overlay.rpc;
+  overlay.rpc = async (method, params) => { if (/launchApp|\.chat$/u.test(method)) throw new Error("lost"); return answer(method, params); };
+  await assert.rejects(run("agent.voice.open-chat"), { code: "OPERATION_FAILED" });
+  await assert.rejects(run("agent.voice.send", { text: "again" }), { code: "OPERATION_FAILED" });
+
+  assert.equal((await run("agent.voice.close")).verification.passed, true);
+  assert.deepEqual([overlay.view, overlay.session.enabled], ["hidden", false]);
+}));

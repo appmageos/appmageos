@@ -27224,7 +27224,7 @@ var import_react3, import_jsx_runtime2, g2, b4, f2, y4;
 var init_chunk_SC3FNHSV = __esm(() => {
   import_react3 = __toESM(require_react(), 1);
   import_jsx_runtime2 = __toESM(require_jsx_runtime(), 1);
-  g2 = { _lang: "en", common: { cancel: "Cancel", ok: "OK", add: "Add", insert: "Insert", apply: "Apply", close: "Close", delete: "Delete", update: "Update", save: "Save", retry: "Retry", send: "Send", edit: "Edit", comment: "Comment", reply: "Reply", accept: "Accept", reject: "Reject", dismiss: "Dismiss", change: "Change", px: "px", closeDialog: "Close dialog" }, toolbar: { ariaLabel: "Formatting toolbar", file: "File", format: "Format", insert: "Insert", open: "Open", openShortcut: "Ctrl+O", save: "Save", saveShortcut: "Ctrl+S", makeCopy: "Make a copy", print: "Print", printShortcut: "Ctrl+P", pageSetup: "Page setup", leftToRight: "Left-to-right text", rightToLeft: "Right-to-left text", image: "Image", table: "Table", pageBreak: "Page break", sectionBreak: "Section break", sectionBreakNextPage: "Next page", sectionBreakContinuous: "Continuous", sectionBreakEvenPage: "Even page", sectionBreakOddPage: "Odd page", insertField: "Field", fieldPage: "Page number", fieldNumPages: "Total pages", fieldDate: "Date", fieldTime: "Time", fieldCreateDate: "Created date", fieldSaveDate: "Last saved", fieldAuthor: "Author", fieldFileName: "File name", restartListNumbering: "Restart numbering at 1", continueListNumbering: "Continue previous numbering", tableOfContents: "Table of contents", bookmarks: "Bookmarks…", characterSpacing: "Character spacing…", paragraph: "Paragraph…", customSpacing: "Custom spacing…", bordersAndShading: "Borders and Shading…", symbol: "Symbol", horizontalLine: "Horizontal line", footnote: "Footnote", specialCharacters: "Special characters…", help: "Help", reportIssue: "Report issue", searchMenus: "Search the menus", keyboardShortcuts: "Keyboard shortcuts", tools: "Tools", preferences: "Preferences…", watermark: "Watermark…", accessibility: "Accessibility…", buildingBlocks: "Building blocks…", showFormattingMarks: "Show non-printing characters", showOutline: "Show document outline", wordCount: "Word count", convertToTable: "Convert selection to table", convertToText: "Convert table to text", emailAsAttachment: "Email as attachment…", versionHistory: "Version history", dictionary: "Dictionary", translate: "Translate…", explore: "Explore…", citations: "Citations…", shape: "Shape", shapeRectangle: "Rectangle", shapeEllipse: "Ellipse", shapeLine: "Line", shapeArrow: "Arrow" }, suggestingBanner: { title: "Suggesting", body: "Edits are recorded as tracked suggestions. Reviewers can accept or reject them.", switchToEditing: "Switch to editing" }, formattingBar: { groups: { history: "History", zoom: "Zoom", styles: "Styles", font: "Font", textFormatting: "Text formatting", script: "Script", alignment: "Alignment", listFormatting: "List formatting", image: "Image", table: "Table" }, undo: "Undo", undoShortcut: "Undo (Ctrl+Z)", redo: "Redo", redoShortcut: "Redo (Ctrl+Y)", bold: "Bold", boldShortcut: "Bold (Ctrl+B)", italic: "Italic", italicShortcut: "Italic (Ctrl+I)", underline: "Underline", underlineShortcut: "Underline (Ctrl+U)", strikethrough: "Strikethrough", smallCaps: "Small caps", allCaps: "All caps", fontColor: "Font Color", highlightColor: "Text Highlight Color", insertLink: "Insert link", insertLinkShortcut: "Insert link (Ctrl+K)", addComment: "Add comment", paintFormat: "Paint format", superscript: "Superscript", superscriptShortcut: "Superscript (Ctrl+Shift+=)", subscript: "Subscript", subscriptShortcut: "Subscript (Ctrl+=)", imageProperties: "Image properties", imagePropertiesShortcut: "Image properties (alt text, border)...", clearFormatting: "Clear formatting" }, alignment: { alignLeft: "Align Left", alignLeftShortcut: "Ctrl+L", center: "Center", centerShortcut: "Ctrl+E", alignRight: "Align Right", alignRightShortcut: "Ctrl+R", justify: "Justify", justifyShortcut: "Ctrl+J" }, lists: { ariaLabel: "List formatting", typeAriaLabel: "List type", indentationAriaLabel: "List indentation", bulletList: "Bullet List", numberedList: "Numbered List", decreaseIndent: "Decrease Indent", increaseIndent: "Increase Indent" }, lineSpacing: { single: "Single", double: "Double", lineSpacingTitle: "Line spacing: {label}", paragraphSpacing: "Paragraph spacing" }, styles: { selectAriaLabel: "Select paragraph style", normalText: "Normal text", title: "Title", subtitle: "Subtitle", heading1: "Heading 1", heading2: "Heading 2", heading3: "Heading 3" }, font: { selectAriaLabel: "Select font family", sansSerif: "Sans Serif", serif: "Serif", monospace: "Monospace" }, fontSize: { decrease: "Decrease font size", increase: "Increase font size", label: "Font size", listLabel: "Font sizes" }, zoom: { ariaLabel: "Zoom: {label}" }, colorPicker: { ariaLabel: "{type} color picker", highlightColors: "Highlight Colors", customColor: "Custom Color", noColor: "No Color", automatic: "Automatic", themeColors: "Theme Colors", standardColors: "Standard Colors", colors: { black: "Black", darkRed: "Dark Red", red: "Red", orange: "Orange", yellow: "Yellow", darkYellow: "Dark Yellow", green: "Green", darkGreen: "Dark Green", teal: "Teal", darkTeal: "Dark Teal", blue: "Blue", darkBlue: "Dark Blue", purple: "Purple", darkPurple: "Dark Purple", brown: "Brown", grey50: "Grey 50%", grey25: "Grey 25%", grey10: "Grey 10%", white: "White", lightRed: "Light Red", lightOrange: "Light Orange", lightYellow: "Light Yellow", lightGreen: "Light Green", lightBlue: "Light Blue", lightPurple: "Light Purple", pink: "Pink", rose: "Rose", gold: "Gold", aqua: "Aqua", lavender: "Lavender", silver: "Silver", darkOrange: "Dark Orange", darkGray: "Dark Gray", gray: "Gray", cyan: "Cyan", magenta: "Magenta", paleGreen: "Pale Green", lightCyan: "Light Cyan", skyBlue: "Sky Blue", lightBlue2: "Light Blue 2", lightMagenta: "Light Magenta", brightGreen: "Bright Green", violet: "Violet" } }, dialogs: { findReplace: { titleFind: "Find", titleFindReplace: "Find and Replace", findLabel: "Find:", findPlaceholder: "Enter text to find...", findAriaLabel: "Find text", findPrevious: "Find previous", findPreviousTitle: "Find Previous (Shift+Enter)", findNext: "Find next", findNextTitle: "Find Next (Enter)", matchCount: "{current} of {total} matches", noResults: "No results found", replaceLabel: "Replace:", replacePlaceholder: "Enter replacement text...", replaceAriaLabel: "Replace text", replaceButton: "Replace", replaceCurrentTitle: "Replace current match", replaceAllButton: "Replace All", replaceAllTitle: "Replace all matches", matchCase: "Match case", wholeWords: "Whole words", useRegex: "Regular expression", toggleReplace: "+ Replace" }, hyperlink: { titleEdit: "Edit Hyperlink", titleInsert: "Insert Hyperlink", tabWebAddress: "Web Address", tabBookmark: "Bookmark", urlLabel: "URL", urlPlaceholder: "https://example.com", urlHint: "Enter a web address, email (mailto:), or phone (tel:)", bookmarkLabel: "Bookmark", bookmarkPlaceholder: "Select a bookmark...", displayTextLabel: "Display Text", displayTextPlaceholder: "Text to display (optional)", displayTextHint: "Leave empty to use the selected text", tooltipLabel: "Tooltip (optional)", tooltipPlaceholder: "Text shown on hover", removeLink: "Remove Link", invalidUrl: "Please enter a valid URL", urlRequired: "URL is required" }, insertTable: { title: "Insert Table", hoverToSelect: "Hover to select size", tableSize: "{cols} x {rows} Table", orSpecifySize: "or specify size", rowsLabel: "Rows:", columnsLabel: "Columns:", insertButton: "Insert Table", sizeSelector: "Table size selector" }, splitCell: { title: "Split Cell", description: "Set how many rows and columns to split the selected cell into.", rowsLabel: "Rows:", columnsLabel: "Columns:", currentMinimum: "Minimum from current span: {rows} row(s) x {cols} column(s)", minValue: "Use at least {rows} row(s) and {cols} column(s).", notOneByOne: "Choose at least two resulting cells." }, insertImage: { title: "Insert Image", uploadAriaLabel: "Click or drag to upload image", uploadText: "Click to select or drag and drop an image", uploadSubtext: "PNG, JPG, GIF up to 10MB", dimensions: "Dimensions", widthLabel: "Width:", heightLabel: "Height:", aspectRatioLocked: "Aspect ratio locked", aspectRatioUnlocked: "Aspect ratio unlocked", altTextLabel: "Alt Text (optional)", altTextPlaceholder: "Describe the image for accessibility", insertButton: "Insert Image", invalidFile: "Please select a valid image file", fileTooLarge: "Image file is too large (max 10MB)", readFailed: "Failed to read image file", loadFailed: "Failed to load image", preview: "Preview" }, insertSymbol: { title: "Insert Symbol", searchPlaceholder: "Search symbols (character or Unicode)...", noResults: 'No symbols found for "{query}"', decimal: "Decimal: {value}", categories: { common: "Common", arrows: "Arrows", math: "Math", greek: "Greek", shapes: "Shapes", punctuation: "Punctuation", currency: "Currency", music: "Music", emoji: "Emoji" } }, imageProperties: { title: "Image Properties", altText: "Alt Text", altTextPlaceholder: "Describe this image for accessibility...", border: "Border", width: "Width", style: "Style", color: "Color", preview: "Preview", borderStyles: { solid: "Solid", dashed: "Dashed", dotted: "Dotted", double: "Double", groove: "Groove", ridge: "Ridge", inset: "Inset", outset: "Outset" } }, imagePosition: { title: "Image Position", horizontal: "Horizontal", vertical: "Vertical", position: "Position", alignment: "Alignment", offset: "Offset", offsetPx: "Offset (px)", align: "Align", relativeTo: "Relative to", alignOptions: { left: "Left", center: "Center", right: "Right", top: "Top", bottom: "Bottom" }, relativeOptions: { page: "Page", column: "Column", margin: "Margin", character: "Character", paragraph: "Paragraph", line: "Line" } }, pageSetup: { title: "Page Setup", pageSize: "PAGE SIZE", sizeLabel: "Size", custom: "Custom", orientation: "Orientation", portrait: "Portrait", landscape: "Landscape", margins: "MARGINS", top: "Top", bottom: "Bottom", left: "Left", right: "Right", pageColor: "Page color", pageColorReset: "None", pageSizes: { letter: 'Letter (8.5" × 11")', a4: 'A4 (8.27" × 11.69")', legal: 'Legal (8.5" × 14")', a3: 'A3 (11.69" × 16.54")', a5: 'A5 (5.83" × 8.27")', b5: 'B5 (6.93" × 9.84")', executive: 'Executive (7.25" × 10.5")' } }, tableProperties: { title: "Table Properties", widthType: "Width type", widthLabel: "Width", alignmentLabel: "Alignment", widthTypes: { auto: "Auto", fixed: "Fixed (twips)", percentage: "Percentage" }, units: { fiftiethsPercent: "(50ths of %)", twips: "tw" }, alignOptions: { left: "Left", center: "Center", right: "Right" }, bandedRows: "Banded rows", bandedColumns: "Banded columns" }, bookmarks: { title: "Bookmarks", addPlaceholder: "Name new bookmark…", noBookmarks: "No bookmarks yet — type a name above to add one.", goTo: "Go to" }, bordersShading: { title: "Borders and Shading", tabBorders: "Borders", tabShading: "Shading", setting: "Setting", presetNone: "None", presetBox: "Box", style: "Style", lineStyle: "Style", color: "Color", colorHex: "Color (hex)", widthPt: "Width", styleSingle: "Single", styleDouble: "Double", styleThick: "Thick", styleDotted: "Dotted", styleDashed: "Dashed", styleTriple: "Triple", sides: "Apply to", side: { top: "Top", bottom: "Bottom", left: "Left", right: "Right" }, fill: "Fill", fillColor: "Fill color", fillHex: "Fill color (hex)", noFill: "No fill", pattern: "Pattern", patternClear: "Clear (no pattern)", patternSolid: "Solid" }, customSpacing: { title: "Custom spacing", lineSpacing: "Line spacing", rule: "Rule", rule_auto: "Multiple", rule_atLeast: "At least", rule_exact: "Exactly", multipleOf: "Value", atPt: "At (pt)", paragraphSpacing: "Paragraph spacing", beforePt: "Before (pt)", afterPt: "After (pt)", contextualSpacing: "Don't add space between paragraphs of the same style", pagination: "Pagination", widowControl: "Widow/Orphan control", keepNext: "Keep with next", keepLines: "Keep lines together", pageBreakBefore: "Page break before" }, characterSpacing: { title: "Character spacing", scale: "Scale:", spacing: "Spacing:", spacingBy: "By (pt)", position: "Position:", positionBy: "By (pt)", kerning: "Kerning", kerningHint: "for fonts", kerningThreshold: "Points and above", normal: "Normal", expanded: "Expanded", condensed: "Condensed", raised: "Raised", lowered: "Lowered", preview: "Preview", previewSample: "The quick brown fox jumps over the lazy dog." }, pasteSpecial: { title: "Paste Special", keepFormatting: "Keep Source Formatting", keepFormattingDescription: "Paste with original formatting", keepFormattingShortcut: "Ctrl+V", plainText: "Paste as Plain Text", plainTextDescription: "Paste without any formatting", plainTextShortcut: "Ctrl+Shift+V", readingClipboard: "Reading clipboard...", preview: "Preview:", noContent: "No content available to paste", clipboardError: "Unable to read clipboard. Please use Ctrl+V to paste." }, footnoteProperties: { title: "Footnote & Endnote Properties", footnotes: "Footnotes", endnotes: "Endnotes", position: "Position", numberFormat: "Number format", startAt: "Start at", numbering: "Numbering", footnotePositions: { bottomOfPage: "Bottom of page", belowText: "Below text" }, endnotePositions: { endOfDocument: "End of document", endOfSection: "End of section" }, numberingOptions: { continuous: "Continuous", restartSection: "Restart each section", restartPage: "Restart each page" }, formats: { decimal: "1, 2, 3, ...", lowerRoman: "i, ii, iii, ...", upperRoman: "I, II, III, ...", lowerAlpha: "a, b, c, ...", upperAlpha: "A, B, C, ...", symbols: "*, †, ‡, ..." } }, wordCount: { title: "Word count", pages: "Pages", words: "Words", characters: "Characters", charactersNoSpaces: "Characters excluding spaces", paragraphs: "Paragraphs", readingTime: "Reading time" }, keyboardShortcuts: { ariaLabel: "Keyboard Shortcuts", searchPlaceholder: "Search shortcuts...", categories: { editing: "Editing", formatting: "Formatting", navigation: "Navigation", clipboard: "Clipboard", selection: "Selection", view: "View", file: "File", other: "Other" }, shortcuts: { save: "Save", saveDescription: "Save document", print: "Print", printDescription: "Print document", undo: "Undo", undoDescription: "Undo last action", redo: "Redo", redoDescription: "Redo last action", delete: "Delete", deleteDescription: "Delete selected text", find: "Find", findDescription: "Find text in document", findReplace: "Find & Replace", findReplaceDescription: "Find and replace text", cut: "Cut", cutDescription: "Cut selected text", copy: "Copy", copyDescription: "Copy selected text", paste: "Paste", pasteDescription: "Paste from clipboard", pastePlainText: "Paste as Plain Text", pastePlainTextDescription: "Paste without formatting", bold: "Bold", boldDescription: "Toggle bold formatting", italic: "Italic", italicDescription: "Toggle italic formatting", underline: "Underline", underlineDescription: "Toggle underline formatting", strikethrough: "Strikethrough", strikethroughDescription: "Toggle strikethrough", subscript: "Subscript", subscriptDescription: "Toggle subscript", superscript: "Superscript", superscriptDescription: "Toggle superscript", alignLeft: "Align Left", alignLeftDescription: "Left align paragraph", alignCenter: "Align Center", alignCenterDescription: "Center align paragraph", alignRight: "Align Right", alignRightDescription: "Right align paragraph", justify: "Justify", justifyDescription: "Justify paragraph", increaseIndent: "Increase Indent", increaseIndentDescription: "Increase paragraph indent", decreaseIndent: "Decrease Indent", decreaseIndentDescription: "Decrease paragraph indent", selectAll: "Select All", selectAllDescription: "Select all content", selectWord: "Select Word", selectWordDescription: "Select current word", selectParagraph: "Select Paragraph", selectParagraphDescription: "Select current paragraph", extendSelectionByWord: "Extend Selection by Word", extendSelectionByWordDescription: "Extend selection to next/previous word", extendSelectionToLineEdge: "Extend Selection to Line Edge", extendSelectionToLineEdgeDescription: "Extend selection to line start/end", moveByWord: "Move by Word", moveByWordDescription: "Move cursor to next/previous word", moveToLineStart: "Move to Line Start", moveToLineStartDescription: "Move cursor to start of line", moveToLineEnd: "Move to Line End", moveToLineEndDescription: "Move cursor to end of line", moveToDocumentStart: "Move to Document Start", moveToDocumentStartDescription: "Move cursor to start of document", moveToDocumentEnd: "Move to Document End", moveToDocumentEndDescription: "Move cursor to end of document", pageUp: "Page Up", pageUpDescription: "Scroll up one page", pageDown: "Page Down", pageDownDescription: "Scroll down one page", zoomIn: "Zoom In", zoomInDescription: "Increase zoom level", zoomOut: "Zoom Out", zoomOutDescription: "Decrease zoom level", resetZoom: "Reset Zoom", resetZoomDescription: "Reset zoom to 100%", keyboardShortcuts: "Keyboard Shortcuts", keyboardShortcutsDescription: "Show this help dialog", commandPalette: "Search the menus", commandPaletteDescription: "Open the command palette", wordCount: "Word count", wordCountDescription: "Show the word count dialog", dictionary: "Dictionary", dictionaryDescription: "Look up the selected word", cycleMode: "Cycle editing mode", cycleModeDescription: "Switch between editing, suggesting, and viewing", startComment: "New comment", startCommentDescription: "Add a comment on the current selection", bulletList: "Bullet list", bulletListDescription: "Toggle a bullet list on the current paragraphs", documentOutline: "Show document outline", documentOutlineDescription: "Toggle the document outline panel", pageBreak: "Insert page break", pageBreakDescription: "Insert a page break at the cursor", hyperlink: "Insert link", hyperlinkDescription: "Insert or edit a hyperlink on the current selection" }, noResults: 'No shortcuts found matching "{query}"', pressEscToClose: "Press {key} to close", or: "or" }, equation: { title: "Insert equation", helper: "LaTeX — e.g. \\frac{a}{b}, x^2, \\sqrt{x}, \\sum, \\int", displayLabel: "Display equation (centered on its own line)", previewLabel: "Preview", previewPlaceholder: "Type LaTeX above to preview.", renderFailed: "Could not render equation", invalidLatex: "Invalid LaTeX" } }, voiceTyping: { menuItem: "Voice typing", listening: "Voice typing — listening", listeningHint: "Speak now…", error: "Voice typing error: {error}", stop: "Stop voice typing", unsupported: "Voice typing isn't supported in this browser" }, comments: { resolved: "Resolved", resolve: "Resolve", reopen: "Reopen", moreOptions: "More options", unknown: "Unknown", addComment: "Add a comment...", replyPlaceholder: "Reply or add others with @", replyCount: "{count, plural, one {# reply} other {# replies}}", mentionSuggestions: "Mention suggestions" }, trackedChanges: { previous: "Previous change", next: "Next change", acceptAll: "Accept all changes", rejectAll: "Reject all changes", unknown: "Unknown", replaced: "Replaced", with: "with", added: "Added", deleted: "Deleted" }, contextMenu: { ariaLabel: "AI actions menu", textMenuAriaLabel: "Text editing menu", customPromptPlaceholder: "Enter custom prompt...", cut: "Cut", cutShortcut: "Ctrl+X", copy: "Copy", copyShortcut: "Ctrl+C", paste: "Paste", pasteShortcut: "Ctrl+V", pastePlainText: "Paste as Plain Text", pastePlainTextShortcut: "Ctrl+Shift+V", delete: "Delete", deleteShortcut: "Del", selectAll: "Select All", selectAllShortcut: "Ctrl+A", selected: "Selected:", aiActions: { askAi: "Ask AI", rewrite: "Rewrite", expand: "Expand", summarize: "Summarize", translate: "Translate", explain: "Explain", fixGrammar: "Fix Grammar", makeFormal: "Make Formal", makeCasual: "Make Casual", custom: "Custom" } }, documentOutline: { ariaLabel: "Document outline", closeAriaLabel: "Close outline", closeTitle: "Close outline", title: "Outline", noHeadings: "No headings found. Add headings to your document to see them here.", expand: "Expand section", collapse: "Collapse section" }, sidebar: { ariaLabel: "Annotations sidebar" }, viewer: { pageIndicator: "{current} of {total}" }, titleBar: { untitled: "Untitled", documentNameAriaLabel: "Document name", menuBarAriaLabel: "Menu bar", saving: "Saving…", unsavedChanges: "Unsaved changes", allChangesSaved: "All changes saved" }, writerStatus: { readyToLoad: "Ready to load", checking: "Checking…", confirmDownload: "Confirm download", loadingProgress: "Loading {percent}%", loading: "Loading…", ready: "Ready", readyTiming: "Ready · {ms} ms", running: "Running…", unloading: "Unloading…", paused: "Paused", ariaLabel: "Writing Assistant status — click to open settings" }, statusBar: { readingTime: "~{minutes} min read", readingTimeAria: "Estimated {minutes} minute read", readabilityUnknown: "Readability: —" }, errors: { loadingDocument: "Loading document...", noDocumentLoaded: "No document loaded", failedToLoad: "Failed to Load Document", unableToParse: "Unable to Parse Document", somethingWentWrong: "Something went wrong", errorDescription: "An error occurred while rendering this component. Please try again or contact support if the problem persists.", errorLabel: "Error:", componentStack: "Component Stack:", tryAgain: "Try Again", showDetails: "Show details", hideDetails: "Hide details", unsavedChanges: "You have unsaved changes. Are you sure you want to leave?" }, table: { insertRowAbove: "Insert row above", insertRowBelow: "Insert row below", insertColumnLeft: "Insert column left", insertColumnRight: "Insert column right", deleteRow: "Delete row", deleteColumn: "Delete column", deleteTable: "Delete table", mergeCells: "Merge cells", splitCell: "Split cell", editingTools: "Table editing tools", label: "Table:", cellFillColor: "Cell Fill Color", borderColor: "Border Color", borderWidth: "Border width", unknownAction: "Unknown Action", borders: { all: "All borders", outside: "Outside borders", inside: "Inside borders", none: "No borders", remove: "Remove borders", top: "Top border", bottom: "Bottom border", left: "Left border", right: "Right border", styleAriaLabel: "Border style", tooltip: "Borders" }, moreOptions: "More table options", styles: { title: "Table Styles", label: "Styles", normalTable: "Normal Table", tableGrid: "Table Grid", gridTableLight: "Grid Table Light", plainTable1: "Plain Table 1", plainTable2: "Plain Table 2", plainTable3: "Plain Table 3", plainTable4: "Plain Table 4", gridTable1Light: "Grid Table 1 Light", gridTable4Accent1: "Grid Table 4 Accent 1", gridTable5Dark: "Grid Table 5 Dark", listTable3Accent2: "List Table 3 Accent 2", listTable4Accent3: "List Table 4 Accent 3", gridTable4Accent5: "Grid Table 4 Accent 5", gridTable4Accent6: "Grid Table 4 Accent 6" } }, tableAdvanced: { verticalAlignment: "Vertical alignment", top: "Top", middle: "Middle", bottom: "Bottom", cellMargins: "Cell margins", textDirection: "Text direction", textDirections: { horizontal: "Horizontal (LR)", verticalRL: "Vertical (top-bottom, RL)", verticalLR: "Vertical (bottom-top, LR)" }, toggleNoWrap: "Toggle no-wrap", rowHeight: "Row height", heightRules: { auto: "Auto", atLeast: "At least", exact: "Exact" }, rule: "Rule", height: "Height", toggleHeaderRow: "Pin header row", distributeColumns: "Distribute columns evenly", distributeRows: "Distribute rows evenly", autoFit: "Auto-fit to contents", autoFitWindow: "Auto-fit to window", sortAscending: "Sort by column {column} (A → Z)", sortDescending: "Sort by column {column} (Z → A)", tableProperties: "Table properties...", tableAlignment: "Table alignment", alignTableLeft: "Align table left", alignTableCenter: "Align table center", alignTableRight: "Align table right", tableOptionsMenu: "Table options menu", tableOptions: "Table options" }, imageTransform: { tooltip: "Transform", rotateClockwise: "Rotate clockwise", rotateCounterClockwise: "Rotate counter-clockwise", flipHorizontal: "Flip horizontal", flipVertical: "Flip vertical" }, imageWrap: { inline: "In Line with Text", floatLeft: "Square Left", floatRight: "Square Right", topAndBottom: "Top and Bottom", behindText: "Behind Text", inFrontOfText: "In Front of Text", tooltipPrefix: "Wrap: {label}", menu: { inLineWithText: "In Line with Text", squareLeft: "Square Left", squareRight: "Square Right", behindText: "Behind Text", inFrontOfText: "In Front of Text", ariaLabel: "Image layout options" }, menuDesc: { inLineWithText: "Image flows in the line as a glyph", squareLeft: "Image floats left, text wraps on the right", squareRight: "Image floats right, text wraps on the left", behindText: "Image paints behind body text", inFrontOfText: "Image paints over body text" } }, responsePreview: { loading: "{action}...", result: "{action} Result", closeEsc: "Close (Esc)", editPrompt: "Edit the result before accepting:", changes: "Changes:", original: "Original:", new: "New:", cancelEdit: "Cancel Edit" }, commentMarkers: { resolvedComment: "Resolved comment", comment: "Comment" }, editor: { contentLabel: "Document content", toggleCommentsSidebar: "Toggle comments sidebar", showDocumentOutline: "Show document outline", editing: "Editing", editingDescription: "Edit document directly", suggesting: "Suggesting", suggestingDescription: "Edits become suggestions", viewing: "Viewing", viewingDescription: "Read-only, no edits", failedToParse: "Failed to parse document", linkRemoved: "Link removed", linkCopied: "Link copied to clipboard", failedToSave: "Failed to save document" }, hyperlinkPopup: { displayTextPlaceholder: "Display text", urlPlaceholder: "https://example.com", copyLink: "Copy link", editLink: "Edit link", removeLink: "Remove link" }, headerFooter: { header: "Header", footer: "Footer", options: "Options", insertPageNumber: "Insert current page number", insertTotalPages: "Insert total page count", differentFirstPage: "Different first page", differentEvenOdd: "Different odd & even pages", remove: "Remove {label}", closeEditing: "Close {label} editing" }, image: { placeholder: "Image placeholder", placeholderText: "[Image]", editableAriaLabel: "Editable image" }, ruler: { horizontal: "Horizontal ruler", vertical: "Vertical ruler", firstLineIndent: "First line indent", leftIndent: "Left indent", rightIndent: "Right indent", topMargin: "Top margin", bottomMargin: "Bottom margin" }, print: { label: "Print", allPages: "All ({totalPages} pages)", singlePage: "Page {start}", pageRange: "Pages {start}-{end}" }, unsaved: { unsaved: "Unsaved", saved: "Saved", unsavedTitle: "Document has unsaved changes", savedTitle: "All changes saved", unsavedAriaLabel: "Unsaved changes", savedAriaLabel: "All changes saved" }, loading: { label: "Loading" }, agentPanel: { defaultTitle: "Assistant", toggle: "Open assistant", close: "Close panel", resizeHandle: "Resize agent panel", thinking: "Assistant is thinking", composerPlaceholder: "Ask the assistant…", send: "Send", timeline: { working: "Working… {count, plural, one {# step} other {# steps}}", summary: "{count, plural, one {# step} other {# steps}}", earlier: "+ {count, plural, one {# earlier step} other {# earlier steps}}" } }, smartChip: { date: "Date", dateHint: "Insert today's date" }, chat: { title: "Ask AI", ariaLabel: "Ask AI", clearButton: "Clear", stopButton: "Stop", editorNotReady: "Editor is not ready yet — give it a second and try again.", placeholderReady: "Ask anything… (Enter to send, Shift+Enter for newline)", placeholderNotLoaded: "LLM not loaded.", proposalTip: "Drafted {summary} — preview is {where}. Use Replace / Insert below / Try again / Discard in the popover.", proposalNoSurface: "Drafted {summary}, but the preview surface isn't wired up yet.", errorSorry: "Sorry — {message}", errorCaught: "Error: {message}", errorFallback: "Failed to reach the model.", wordSingular: "word", wordPlural: "words", selectionIncluded: "(included)", selectionExcluded: "(excluded)", useDocContext: "Use document context", llmRequired: "Chat needs the Advanced LLM tier.", llmHintPart1: "Open the Writing Assistant from the rail and enable", llmHintEmphasis: "Advanced (Llama-3.2-1B)", llmHintPart2: "to start a conversation. ~880 MB one-time download." }, rightPanel: { closeButton: "Close panel" }, footnote: { editTitle: "Edit footnote", editEndnoteTitle: "Edit endnote" }, selectionAskAi: { pillAriaLabelBusy: "AI is processing your request", pillAriaLabelIdle: "Ask AI about the selection", pillTextBusy: "Thinking…", pillTextIdle: "Ask AI", dialogAriaLabel: "Ask AI about the selection", placeholder: "Transform the selection… (Enter to send)", quickPrompts: { table: "Transform this into a table", concise: "Rewrite this concisely", formal: "Make this more formal", translate: "Translate to Spanish", summarize: "Summarize this" } }, share: { title: "Share this document", description: "Anyone with the link can join this live document at the role you pick.", roleLabel: "Anyone with the link can", roleView: "View only", roleComment: "Comment", roleEdit: "Edit", linkLabel: "Share link", copy: "Copy", copied: "Copied", secureNote: "The role is set by a link parameter today. Server-enforced secure links are coming soon.", done: "Done" }, presence: { aiEditing: "AI is editing…", askingAi: "{name} is asking AI…" } };
+  g2 = { _lang: "en", common: { cancel: "Cancel", ok: "OK", add: "Add", insert: "Insert", apply: "Apply", close: "Close", delete: "Delete", update: "Update", save: "Save", retry: "Retry", send: "Send", edit: "Edit", comment: "Comment", reply: "Reply", accept: "Accept", reject: "Reject", dismiss: "Dismiss", change: "Change", px: "px", closeDialog: "Close dialog" }, toolbar: { ariaLabel: "Formatting toolbar", file: "File", format: "Format", insert: "Insert", open: "Open", openShortcut: "Ctrl+O", save: "Save", saveShortcut: "Ctrl+S", makeCopy: "Make a copy", print: "Print", printShortcut: "Ctrl+P", pageSetup: "Page setup", leftToRight: "Left-to-right text", rightToLeft: "Right-to-left text", image: "Image", table: "Table", pageBreak: "Page break", sectionBreak: "Section break", sectionBreakNextPage: "Next page", sectionBreakContinuous: "Continuous", sectionBreakEvenPage: "Even page", sectionBreakOddPage: "Odd page", insertField: "Field", fieldPage: "Page number", fieldNumPages: "Total pages", fieldDate: "Date", fieldTime: "Time", fieldCreateDate: "Created date", fieldSaveDate: "Last saved", fieldAuthor: "Author", fieldFileName: "File name", restartListNumbering: "Restart numbering at 1", continueListNumbering: "Continue previous numbering", tableOfContents: "Table of contents", bookmarks: "Bookmarks…", characterSpacing: "Character spacing…", paragraph: "Paragraph…", customSpacing: "Custom spacing…", bordersAndShading: "Borders and Shading…", symbol: "Symbol", horizontalLine: "Horizontal line", footnote: "Footnote", specialCharacters: "Special characters…", help: "Help", reportIssue: "Report issue", searchMenus: "Search the menus", keyboardShortcuts: "Keyboard shortcuts", tools: "Tools", preferences: "Preferences…", watermark: "Watermark…", accessibility: "Accessibility…", buildingBlocks: "Building blocks…", showFormattingMarks: "Show non-printing characters", showOutline: "Show document outline", wordCount: "Word count", convertToTable: "Convert selection to table", convertToText: "Convert table to text", emailAsAttachment: "Email as attachment…", versionHistory: "Version history", dictionary: "Dictionary", translate: "Translate…", explore: "Explore…", citations: "Citations…", shape: "Shape", shapeRectangle: "Rectangle", shapeEllipse: "Ellipse", shapeLine: "Line", shapeArrow: "Arrow" }, suggestingBanner: { title: "Suggesting", body: "Edits are recorded as tracked suggestions. Reviewers can accept or reject them.", switchToEditing: "Switch to editing" }, formattingBar: { groups: { history: "History", zoom: "Zoom", styles: "Styles", font: "Font", textFormatting: "Text formatting", script: "Script", alignment: "Alignment", listFormatting: "List formatting", image: "Image", table: "Table" }, undo: "Undo", undoShortcut: "Undo (Ctrl+Z)", redo: "Redo", redoShortcut: "Redo (Ctrl+Y)", bold: "Bold", boldShortcut: "Bold (Ctrl+B)", italic: "Italic", italicShortcut: "Italic (Ctrl+I)", underline: "Underline", underlineShortcut: "Underline (Ctrl+U)", strikethrough: "Strikethrough", smallCaps: "Small caps", allCaps: "All caps", fontColor: "Font Color", highlightColor: "Text Highlight Color", insertLink: "Insert link", insertLinkShortcut: "Insert link (Ctrl+K)", addComment: "Add comment", paintFormat: "Paint format", superscript: "Superscript", superscriptShortcut: "Superscript (Ctrl+Shift+=)", subscript: "Subscript", subscriptShortcut: "Subscript (Ctrl+=)", imageProperties: "Image properties", imagePropertiesShortcut: "Image properties (alt text, border)...", clearFormatting: "Clear formatting" }, alignment: { alignLeft: "Align Left", alignLeftShortcut: "Ctrl+L", center: "Center", centerShortcut: "Ctrl+E", alignRight: "Align Right", alignRightShortcut: "Ctrl+R", justify: "Justify", justifyShortcut: "Ctrl+J" }, lists: { ariaLabel: "List formatting", typeAriaLabel: "List type", indentationAriaLabel: "List indentation", bulletList: "Bullet List", numberedList: "Numbered List", decreaseIndent: "Decrease Indent", increaseIndent: "Increase Indent" }, lineSpacing: { single: "Single", double: "Double", lineSpacingTitle: "Line spacing: {label}", paragraphSpacing: "Paragraph spacing" }, styles: { selectAriaLabel: "Select paragraph style", normalText: "Normal text", title: "Title", subtitle: "Subtitle", heading1: "Heading 1", heading2: "Heading 2", heading3: "Heading 3" }, font: { selectAriaLabel: "Select font family", sansSerif: "Sans Serif", serif: "Serif", monospace: "Monospace" }, fontSize: { decrease: "Decrease font size", increase: "Increase font size", label: "Font size", listLabel: "Font sizes" }, zoom: { ariaLabel: "Zoom: {label}" }, colorPicker: { ariaLabel: "{type} color picker", highlightColors: "Highlight Colors", customColor: "Custom Color", noColor: "No Color", automatic: "Automatic", themeColors: "Theme Colors", standardColors: "Standard Colors", colors: { black: "Black", darkRed: "Dark Red", red: "Red", orange: "Orange", yellow: "Yellow", darkYellow: "Dark Yellow", green: "Green", darkGreen: "Dark Green", teal: "Teal", darkTeal: "Dark Teal", blue: "Blue", darkBlue: "Dark Blue", purple: "Purple", darkPurple: "Dark Purple", brown: "Brown", grey50: "Grey 50%", grey25: "Grey 25%", grey10: "Grey 10%", white: "White", lightRed: "Light Red", lightOrange: "Light Orange", lightYellow: "Light Yellow", lightGreen: "Light Green", lightBlue: "Light Blue", lightPurple: "Light Purple", pink: "Pink", rose: "Rose", gold: "Gold", aqua: "Aqua", lavender: "Lavender", silver: "Silver", darkOrange: "Dark Orange", darkGray: "Dark Gray", gray: "Gray", cyan: "Cyan", magenta: "Magenta", paleGreen: "Pale Green", lightCyan: "Light Cyan", skyBlue: "Sky Blue", lightBlue2: "Light Blue 2", lightMagenta: "Light Magenta", brightGreen: "Bright Green", violet: "Violet" } }, dialogs: { findReplace: { titleFind: "Find", titleFindReplace: "Find and Replace", findLabel: "Find:", findPlaceholder: "Enter text to find...", findAriaLabel: "Find text", findPrevious: "Find previous", findPreviousTitle: "Find Previous (Shift+Enter)", findNext: "Find next", findNextTitle: "Find Next (Enter)", matchCount: "{current} of {total} matches", noResults: "No results found", replaceLabel: "Replace:", replacePlaceholder: "Enter replacement text...", replaceAriaLabel: "Replace text", replaceButton: "Replace", replaceCurrentTitle: "Replace current match", replaceAllButton: "Replace All", replaceAllTitle: "Replace all matches", matchCase: "Match case", wholeWords: "Whole words", useRegex: "Regular expression", toggleReplace: "+ Replace" }, hyperlink: { titleEdit: "Edit Hyperlink", titleInsert: "Insert Hyperlink", tabWebAddress: "Web Address", tabBookmark: "Bookmark", urlLabel: "URL", urlPlaceholder: "https://example.com", urlHint: "Enter a web address, email (mailto:), or phone (tel:)", bookmarkLabel: "Bookmark", bookmarkPlaceholder: "Select a bookmark...", displayTextLabel: "Display Text", displayTextPlaceholder: "Text to display (optional)", displayTextHint: "Leave empty to use the selected text", tooltipLabel: "Tooltip (optional)", tooltipPlaceholder: "Text shown on hover", removeLink: "Remove Link", invalidUrl: "Please enter a valid URL", urlRequired: "URL is required" }, insertTable: { title: "Insert Table", hoverToSelect: "Hover to select size", tableSize: "{cols} x {rows} Table", orSpecifySize: "or specify size", rowsLabel: "Rows:", columnsLabel: "Columns:", insertButton: "Insert Table", sizeSelector: "Table size selector" }, splitCell: { title: "Split Cell", description: "Set how many rows and columns to split the selected cell into.", rowsLabel: "Rows:", columnsLabel: "Columns:", currentMinimum: "Minimum from current span: {rows} row(s) x {cols} column(s)", minValue: "Use at least {rows} row(s) and {cols} column(s).", notOneByOne: "Choose at least two resulting cells." }, insertImage: { title: "Insert Image", uploadAriaLabel: "Click or drag to upload image", uploadText: "Click to select or drag and drop an image", uploadSubtext: "PNG, JPG, GIF up to 10MB", dimensions: "Dimensions", widthLabel: "Width:", heightLabel: "Height:", aspectRatioLocked: "Aspect ratio locked", aspectRatioUnlocked: "Aspect ratio unlocked", altTextLabel: "Alt Text (optional)", altTextPlaceholder: "Describe the image for accessibility", insertButton: "Insert Image", invalidFile: "Please select a valid image file", fileTooLarge: "Image file is too large (max 10MB)", readFailed: "Failed to read image file", loadFailed: "Failed to load image", preview: "Preview" }, insertSymbol: { title: "Insert Symbol", searchPlaceholder: "Search symbols (character or Unicode)...", noResults: 'No symbols found for "{query}"', decimal: "Decimal: {value}", categories: { common: "Common", arrows: "Arrows", math: "Math", greek: "Greek", shapes: "Shapes", punctuation: "Punctuation", currency: "Currency", music: "Music", emoji: "Emoji" } }, imageProperties: { title: "Image Properties", altText: "Alt Text", altTextPlaceholder: "Describe this image for accessibility...", border: "Border", width: "Width", style: "Style", color: "Color", preview: "Preview", borderStyles: { solid: "Solid", dashed: "Dashed", dotted: "Dotted", double: "Double", groove: "Groove", ridge: "Ridge", inset: "Inset", outset: "Outset" } }, imagePosition: { title: "Image Position", horizontal: "Horizontal", vertical: "Vertical", position: "Position", alignment: "Alignment", offset: "Offset", offsetPx: "Offset (px)", align: "Align", relativeTo: "Relative to", alignOptions: { left: "Left", center: "Center", right: "Right", top: "Top", bottom: "Bottom" }, relativeOptions: { page: "Page", column: "Column", margin: "Margin", character: "Character", paragraph: "Paragraph", line: "Line" } }, pageSetup: { title: "Page Setup", pageSize: "PAGE SIZE", sizeLabel: "Size", custom: "Custom", orientation: "Orientation", portrait: "Portrait", landscape: "Landscape", margins: "MARGINS", top: "Top", bottom: "Bottom", left: "Left", right: "Right", pageColor: "Page color", pageColorReset: "None", pageSizes: { letter: 'Letter (8.5" × 11")', a4: 'A4 (8.27" × 11.69")', legal: 'Legal (8.5" × 14")', a3: 'A3 (11.69" × 16.54")', a5: 'A5 (5.83" × 8.27")', b5: 'B5 (6.93" × 9.84")', executive: 'Executive (7.25" × 10.5")' } }, tableProperties: { title: "Table Properties", widthType: "Width type", widthLabel: "Width", alignmentLabel: "Alignment", widthTypes: { auto: "Auto", fixed: "Fixed (twips)", percentage: "Percentage" }, units: { fiftiethsPercent: "(50ths of %)", twips: "tw" }, alignOptions: { left: "Left", center: "Center", right: "Right" }, bandedRows: "Banded rows", bandedColumns: "Banded columns" }, bookmarks: { title: "Bookmarks", addPlaceholder: "Name new bookmark…", noBookmarks: "No bookmarks yet — type a name above to add one.", goTo: "Go to" }, bordersShading: { title: "Borders and Shading", tabBorders: "Borders", tabShading: "Shading", setting: "Setting", presetNone: "None", presetBox: "Box", style: "Style", lineStyle: "Style", color: "Color", colorHex: "Color (hex)", widthPt: "Width", styleSingle: "Single", styleDouble: "Double", styleThick: "Thick", styleDotted: "Dotted", styleDashed: "Dashed", styleTriple: "Triple", sides: "Apply to", side: { top: "Top", bottom: "Bottom", left: "Left", right: "Right" }, fill: "Fill", fillColor: "Fill color", fillHex: "Fill color (hex)", noFill: "No fill", pattern: "Pattern", patternClear: "Clear (no pattern)", patternSolid: "Solid" }, customSpacing: { title: "Custom spacing", lineSpacing: "Line spacing", rule: "Rule", rule_auto: "Multiple", rule_atLeast: "At least", rule_exact: "Exactly", multipleOf: "Value", atPt: "At (pt)", paragraphSpacing: "Paragraph spacing", beforePt: "Before (pt)", afterPt: "After (pt)", contextualSpacing: "Don't add space between paragraphs of the same style", pagination: "Pagination", widowControl: "Widow/Orphan control", keepNext: "Keep with next", keepLines: "Keep lines together", pageBreakBefore: "Page break before" }, characterSpacing: { title: "Character spacing", scale: "Scale:", spacing: "Spacing:", spacingBy: "By (pt)", position: "Position:", positionBy: "By (pt)", kerning: "Kerning", kerningHint: "for fonts", kerningThreshold: "Points and above", normal: "Normal", expanded: "Expanded", condensed: "Condensed", raised: "Raised", lowered: "Lowered", preview: "Preview", previewSample: "The quick brown fox jumps over the lazy dog." }, pasteSpecial: { title: "Paste Special", keepFormatting: "Keep Source Formatting", keepFormattingDescription: "Paste with original formatting", keepFormattingShortcut: "Ctrl+V", plainText: "Paste as Plain Text", plainTextDescription: "Paste without any formatting", plainTextShortcut: "Ctrl+Shift+V", readingClipboard: "Reading clipboard...", preview: "Preview:", noContent: "No content available to paste", clipboardError: "Unable to read clipboard. Please use Ctrl+V to paste." }, footnoteProperties: { title: "Footnote & Endnote Properties", footnotes: "Footnotes", endnotes: "Endnotes", position: "Position", numberFormat: "Number format", startAt: "Start at", numbering: "Numbering", footnotePositions: { bottomOfPage: "Bottom of page", belowText: "Below text" }, endnotePositions: { endOfDocument: "End of document", endOfSection: "End of section" }, numberingOptions: { continuous: "Continuous", restartSection: "Restart each section", restartPage: "Restart each page" }, formats: { decimal: "1, 2, 3, ...", lowerRoman: "i, ii, iii, ...", upperRoman: "I, II, III, ...", lowerAlpha: "a, b, c, ...", upperAlpha: "A, B, C, ...", symbols: "*, †, ‡, ..." } }, wordCount: { title: "Word count", pages: "Pages", words: "Words", characters: "Characters", charactersNoSpaces: "Characters excluding spaces", paragraphs: "Paragraphs", readingTime: "Reading time" }, keyboardShortcuts: { ariaLabel: "Keyboard Shortcuts", searchPlaceholder: "Search shortcuts...", categories: { editing: "Editing", formatting: "Formatting", navigation: "Navigation", clipboard: "Clipboard", selection: "Selection", view: "View", file: "File", other: "Other" }, shortcuts: { save: "Save", saveDescription: "Save document", print: "Print", printDescription: "Print document", undo: "Undo", undoDescription: "Undo last action", redo: "Redo", redoDescription: "Redo last action", delete: "Delete", deleteDescription: "Delete selected text", find: "Find", findDescription: "Find text in document", findReplace: "Find & Replace", findReplaceDescription: "Find and replace text", cut: "Cut", cutDescription: "Cut selected text", copy: "Copy", copyDescription: "Copy selected text", paste: "Paste", pasteDescription: "Paste from clipboard", pastePlainText: "Paste as Plain Text", pastePlainTextDescription: "Paste without formatting", bold: "Bold", boldDescription: "Toggle bold formatting", italic: "Italic", italicDescription: "Toggle italic formatting", underline: "Underline", underlineDescription: "Toggle underline formatting", strikethrough: "Strikethrough", strikethroughDescription: "Toggle strikethrough", subscript: "Subscript", subscriptDescription: "Toggle subscript", superscript: "Superscript", superscriptDescription: "Toggle superscript", alignLeft: "Align Left", alignLeftDescription: "Left align paragraph", alignCenter: "Align Center", alignCenterDescription: "Center align paragraph", alignRight: "Align Right", alignRightDescription: "Right align paragraph", justify: "Justify", justifyDescription: "Justify paragraph", increaseIndent: "Increase Indent", increaseIndentDescription: "Increase paragraph indent", decreaseIndent: "Decrease Indent", decreaseIndentDescription: "Decrease paragraph indent", selectAll: "Select All", selectAllDescription: "Select all content", selectWord: "Select Word", selectWordDescription: "Select current word", selectParagraph: "Select Paragraph", selectParagraphDescription: "Select current paragraph", extendSelectionByWord: "Extend Selection by Word", extendSelectionByWordDescription: "Extend selection to next/previous word", extendSelectionToLineEdge: "Extend Selection to Line Edge", extendSelectionToLineEdgeDescription: "Extend selection to line start/end", moveByWord: "Move by Word", moveByWordDescription: "Move cursor to next/previous word", moveToLineStart: "Move to Line Start", moveToLineStartDescription: "Move cursor to start of line", moveToLineEnd: "Move to Line End", moveToLineEndDescription: "Move cursor to end of line", moveToDocumentStart: "Move to Document Start", moveToDocumentStartDescription: "Move cursor to start of document", moveToDocumentEnd: "Move to Document End", moveToDocumentEndDescription: "Move cursor to end of document", pageUp: "Page Up", pageUpDescription: "Scroll up one page", pageDown: "Page Down", pageDownDescription: "Scroll down one page", zoomIn: "Zoom In", zoomInDescription: "Increase zoom level", zoomOut: "Zoom Out", zoomOutDescription: "Decrease zoom level", resetZoom: "Reset Zoom", resetZoomDescription: "Reset zoom to 100%", keyboardShortcuts: "Keyboard Shortcuts", keyboardShortcutsDescription: "Show this help dialog", commandPalette: "Search the menus", commandPaletteDescription: "Open the command palette", wordCount: "Word count", wordCountDescription: "Show the word count dialog", dictionary: "Dictionary", dictionaryDescription: "Look up the selected word", cycleMode: "Cycle editing mode", cycleModeDescription: "Switch between editing, suggesting, and viewing", startComment: "New comment", startCommentDescription: "Add a comment on the current selection", bulletList: "Bullet list", bulletListDescription: "Toggle a bullet list on the current paragraphs", documentOutline: "Show document outline", documentOutlineDescription: "Toggle the document outline panel", pageBreak: "Insert page break", pageBreakDescription: "Insert a page break at the cursor", hyperlink: "Insert link", hyperlinkDescription: "Insert or edit a hyperlink on the current selection" }, noResults: 'No shortcuts found matching "{query}"', pressEscToClose: "Press {key} to close", or: "or" }, equation: { title: "Insert equation", helper: "LaTeX — e.g. \\frac{a}{b}, x^2, \\sqrt{x}, \\sum, \\int", displayLabel: "Display equation (centered on its own line)", previewLabel: "Preview", previewPlaceholder: "Type LaTeX above to preview.", renderFailed: "Could not render equation", invalidLatex: "Invalid LaTeX" } }, voiceTyping: { menuItem: "Voice typing", listening: "Voice typing — listening", listeningHint: "Speak now…", error: "Voice typing error: {error}", stop: "Stop voice typing", unsupported: "Voice typing isn't supported in this browser" }, comments: { resolved: "Resolved", resolve: "Resolve", reopen: "Reopen", moreOptions: "More options", unknown: "Unknown", addComment: "Add a comment...", replyPlaceholder: "Reply or add others with @", replyCount: "{count, plural, one {# reply} other {# replies}}", mentionSuggestions: "Mention suggestions" }, trackedChanges: { previous: "Previous change", next: "Next change", acceptAll: "Accept all changes", rejectAll: "Reject all changes", unknown: "Unknown", replaced: "Replaced", with: "with", added: "Added", deleted: "Deleted" }, contextMenu: { comment: "Comment", ariaLabel: "AI actions menu", textMenuAriaLabel: "Text editing menu", customPromptPlaceholder: "Enter custom prompt...", cut: "Cut", cutShortcut: "Ctrl+X", copy: "Copy", copyShortcut: "Ctrl+C", paste: "Paste", pasteShortcut: "Ctrl+V", pastePlainText: "Paste as Plain Text", pastePlainTextShortcut: "Ctrl+Shift+V", delete: "Delete", deleteShortcut: "Del", selectAll: "Select All", selectAllShortcut: "Ctrl+A", selected: "Selected:", aiActions: { askAi: "Ask AI", rewrite: "Rewrite", expand: "Expand", summarize: "Summarize", translate: "Translate", explain: "Explain", fixGrammar: "Fix Grammar", makeFormal: "Make Formal", makeCasual: "Make Casual", custom: "Custom" } }, documentOutline: { ariaLabel: "Document outline", closeAriaLabel: "Close outline", closeTitle: "Close outline", title: "Outline", noHeadings: "No headings found. Add headings to your document to see them here.", expand: "Expand section", collapse: "Collapse section" }, sidebar: { ariaLabel: "Annotations sidebar" }, viewer: { pageIndicator: "{current} of {total}" }, titleBar: { untitled: "Untitled", documentNameAriaLabel: "Document name", menuBarAriaLabel: "Menu bar", saving: "Saving…", unsavedChanges: "Unsaved changes", allChangesSaved: "All changes saved" }, writerStatus: { readyToLoad: "Ready to load", checking: "Checking…", confirmDownload: "Confirm download", loadingProgress: "Loading {percent}%", loading: "Loading…", ready: "Ready", readyTiming: "Ready · {ms} ms", running: "Running…", unloading: "Unloading…", paused: "Paused", ariaLabel: "Writing Assistant status — click to open settings" }, statusBar: { /* AppMageOS change: the fixed English of the bar is here, so that it can be translated */ label: "Document status", shown: "What the status bar shows", page: "Page {page} of {count}", words: "{count, plural, one {# word} other {# words}}", characters: "{count, plural, one {# character} other {# characters}}", parts: { page: "Page number", words: "Word count", chars: "Character count", readingTime: "Reading time", readability: "Readability" }, zoomIn: "Zoom in", zoomOut: "Zoom out", zoomPresets: "Zoom level", readingTime: "~{minutes} min read", readingTimeAria: "Estimated {minutes} minute read", readabilityUnknown: "Readability: —" }, errors: { loadingDocument: "Loading document...", noDocumentLoaded: "No document loaded", failedToLoad: "Failed to Load Document", unableToParse: "Unable to Parse Document", somethingWentWrong: "Something went wrong", errorDescription: "An error occurred while rendering this component. Please try again or contact support if the problem persists.", errorLabel: "Error:", componentStack: "Component Stack:", tryAgain: "Try Again", showDetails: "Show details", hideDetails: "Hide details", unsavedChanges: "You have unsaved changes. Are you sure you want to leave?" }, table: { insertRowAbove: "Insert row above", insertRowBelow: "Insert row below", insertColumnLeft: "Insert column left", insertColumnRight: "Insert column right", deleteRow: "Delete row", deleteColumn: "Delete column", deleteTable: "Delete table", mergeCells: "Merge cells", splitCell: "Split cell", editingTools: "Table editing tools", label: "Table:", cellFillColor: "Cell Fill Color", borderColor: "Border Color", borderWidth: "Border width", unknownAction: "Unknown Action", borders: { all: "All borders", outside: "Outside borders", inside: "Inside borders", none: "No borders", remove: "Remove borders", top: "Top border", bottom: "Bottom border", left: "Left border", right: "Right border", styleAriaLabel: "Border style", tooltip: "Borders" }, moreOptions: "More table options", styles: { title: "Table Styles", label: "Styles", normalTable: "Normal Table", tableGrid: "Table Grid", gridTableLight: "Grid Table Light", plainTable1: "Plain Table 1", plainTable2: "Plain Table 2", plainTable3: "Plain Table 3", plainTable4: "Plain Table 4", gridTable1Light: "Grid Table 1 Light", gridTable4Accent1: "Grid Table 4 Accent 1", gridTable5Dark: "Grid Table 5 Dark", listTable3Accent2: "List Table 3 Accent 2", listTable4Accent3: "List Table 4 Accent 3", gridTable4Accent5: "Grid Table 4 Accent 5", gridTable4Accent6: "Grid Table 4 Accent 6" } }, tableAdvanced: { verticalAlignment: "Vertical alignment", top: "Top", middle: "Middle", bottom: "Bottom", cellMargins: "Cell margins", textDirection: "Text direction", textDirections: { horizontal: "Horizontal (LR)", verticalRL: "Vertical (top-bottom, RL)", verticalLR: "Vertical (bottom-top, LR)" }, toggleNoWrap: "Toggle no-wrap", rowHeight: "Row height", heightRules: { auto: "Auto", atLeast: "At least", exact: "Exact" }, rule: "Rule", height: "Height", toggleHeaderRow: "Pin header row", distributeColumns: "Distribute columns evenly", distributeRows: "Distribute rows evenly", autoFit: "Auto-fit to contents", autoFitWindow: "Auto-fit to window", sortAscending: "Sort by column {column} (A → Z)", sortDescending: "Sort by column {column} (Z → A)", tableProperties: "Table properties...", tableAlignment: "Table alignment", alignTableLeft: "Align table left", alignTableCenter: "Align table center", alignTableRight: "Align table right", tableOptionsMenu: "Table options menu", tableOptions: "Table options" }, imageTransform: { tooltip: "Transform", rotateClockwise: "Rotate clockwise", rotateCounterClockwise: "Rotate counter-clockwise", flipHorizontal: "Flip horizontal", flipVertical: "Flip vertical" }, imageWrap: { inline: "In Line with Text", floatLeft: "Square Left", floatRight: "Square Right", topAndBottom: "Top and Bottom", behindText: "Behind Text", inFrontOfText: "In Front of Text", tooltipPrefix: "Wrap: {label}", menu: { inLineWithText: "In Line with Text", squareLeft: "Square Left", squareRight: "Square Right", behindText: "Behind Text", inFrontOfText: "In Front of Text", ariaLabel: "Image layout options" }, menuDesc: { inLineWithText: "Image flows in the line as a glyph", squareLeft: "Image floats left, text wraps on the right", squareRight: "Image floats right, text wraps on the left", behindText: "Image paints behind body text", inFrontOfText: "Image paints over body text" } }, responsePreview: { loading: "{action}...", result: "{action} Result", closeEsc: "Close (Esc)", editPrompt: "Edit the result before accepting:", changes: "Changes:", original: "Original:", new: "New:", cancelEdit: "Cancel Edit" }, commentMarkers: { resolvedComment: "Resolved comment", comment: "Comment" }, editor: { contentLabel: "Document content", toggleCommentsSidebar: "Toggle comments sidebar", showDocumentOutline: "Show document outline", editing: "Editing", editingDescription: "Edit document directly", suggesting: "Suggesting", suggestingDescription: "Edits become suggestions", viewing: "Viewing", viewingDescription: "Read-only, no edits", failedToParse: "Failed to parse document", linkRemoved: "Link removed", linkCopied: "Link copied to clipboard", failedToSave: "Failed to save document" }, hyperlinkPopup: { displayTextPlaceholder: "Display text", urlPlaceholder: "https://example.com", copyLink: "Copy link", editLink: "Edit link", removeLink: "Remove link" }, headerFooter: { header: "Header", footer: "Footer", options: "Options", insertPageNumber: "Insert current page number", insertTotalPages: "Insert total page count", differentFirstPage: "Different first page", differentEvenOdd: "Different odd & even pages", remove: "Remove {label}", closeEditing: "Close {label} editing" }, image: { placeholder: "Image placeholder", placeholderText: "[Image]", editableAriaLabel: "Editable image" }, ruler: { horizontal: "Horizontal ruler", vertical: "Vertical ruler", firstLineIndent: "First line indent", leftIndent: "Left indent", rightIndent: "Right indent", topMargin: "Top margin", bottomMargin: "Bottom margin" }, print: { label: "Print", allPages: "All ({totalPages} pages)", singlePage: "Page {start}", pageRange: "Pages {start}-{end}" }, unsaved: { unsaved: "Unsaved", saved: "Saved", unsavedTitle: "Document has unsaved changes", savedTitle: "All changes saved", unsavedAriaLabel: "Unsaved changes", savedAriaLabel: "All changes saved" }, loading: { label: "Loading" }, agentPanel: { defaultTitle: "Assistant", toggle: "Open assistant", close: "Close panel", resizeHandle: "Resize agent panel", thinking: "Assistant is thinking", composerPlaceholder: "Ask the assistant…", send: "Send", timeline: { working: "Working… {count, plural, one {# step} other {# steps}}", summary: "{count, plural, one {# step} other {# steps}}", earlier: "+ {count, plural, one {# earlier step} other {# earlier steps}}" } }, smartChip: { date: "Date", dateHint: "Insert today's date" }, chat: { title: "Ask AI", ariaLabel: "Ask AI", clearButton: "Clear", stopButton: "Stop", editorNotReady: "Editor is not ready yet — give it a second and try again.", placeholderReady: "Ask anything… (Enter to send, Shift+Enter for newline)", placeholderNotLoaded: "LLM not loaded.", proposalTip: "Drafted {summary} — preview is {where}. Use Replace / Insert below / Try again / Discard in the popover.", proposalNoSurface: "Drafted {summary}, but the preview surface isn't wired up yet.", errorSorry: "Sorry — {message}", errorCaught: "Error: {message}", errorFallback: "Failed to reach the model.", wordSingular: "word", wordPlural: "words", selectionIncluded: "(included)", selectionExcluded: "(excluded)", useDocContext: "Use document context", llmRequired: "Chat needs the Advanced LLM tier.", llmHintPart1: "Open the Writing Assistant from the rail and enable", llmHintEmphasis: "Advanced (Llama-3.2-1B)", llmHintPart2: "to start a conversation. ~880 MB one-time download." }, rightPanel: { closeButton: "Close panel" }, footnote: { editTitle: "Edit footnote", editEndnoteTitle: "Edit endnote" }, selectionAskAi: { pillAriaLabelBusy: "AI is processing your request", pillAriaLabelIdle: "Ask AI about the selection", pillTextBusy: "Thinking…", pillTextIdle: "Ask AI", dialogAriaLabel: "Ask AI about the selection", placeholder: "Transform the selection… (Enter to send)", quickPrompts: { table: "Transform this into a table", concise: "Rewrite this concisely", formal: "Make this more formal", translate: "Translate to Spanish", summarize: "Summarize this" } }, share: { title: "Share this document", description: "Anyone with the link can join this live document at the role you pick.", roleLabel: "Anyone with the link can", roleView: "View only", roleComment: "Comment", roleEdit: "Edit", linkLabel: "Share link", copy: "Copy", copied: "Copied", secureNote: "The role is set by a link parameter today. Server-enforced secure links are coming soon.", done: "Done" }, presence: { aiEditing: "AI is editing…", askingAi: "{name} is asking AI…" } };
   b4 = g2;
   f2 = import_react3.createContext(b4);
   y4 = import_react3.createContext("en");
@@ -43661,7 +43661,9 @@ function Lp(e2, t3, n2 = {}) {
         break;
       }
       case "table":
-        C5.floating ? Tl(C5, M5, p7, p7.getContentWidth()) : Sl(C5, M5, p7);
+        // AppMageOS change: notes or a tall header can leave less room than was known when the table was measured
+        C5.floating && M5.totalHeight > pageRoom(p7) && (C5.noRoomBeside = true);
+        C5.floating && (!C5.noRoomBeside || standsLower(C5, M5, p7)) /* AppMageOS change */ ? Tl(C5, M5, p7, p7.getContentWidth()) : Sl(C5, M5, p7);
         break;
       case "image":
         wl(C5, M5, p7);
@@ -43758,6 +43760,153 @@ function Ct2(e2, t3) {
     n2 += e2.rows[r2].height;
   return n2;
 }
+// AppMageOS change: where a floating table is across the page. One that is wider than the text may stand in the margins,
+// as far as the paper goes; it used to be pushed to the left margin, and its last columns off the paper.
+function floatingTableX(table, width, paginator, textWidth) {
+  let state = paginator.getCurrentState(), { margins, size } = state.page, place = table.floating, from = place?.horzAnchor === "page" ? 0 : margins.left, x = paginator.getColumnX(state.columnIndex);
+  let side = place?.tblpXSpec ?? table.justification;
+  if (place?.tblpX !== undefined)
+    x = from + place.tblpX;
+  else if (side === "center")
+    x = from + (textWidth - width) / 2;
+  else if (side === "right" || side === "outside")
+    x = from + textWidth - width;
+  else if (side === "left" || side === "inside")
+    x = from;
+  let [first, last] = width <= textWidth ? [margins.left, margins.left + textWidth - width] : [0, size.w - width];
+  return Math.max(first, Math.min(x, last));
+}
+// AppMageOS change: how far down the page the file puts a floating table; null when that depends on the text it stands in.
+// A place counted from the text used to be counted from the top of the page, on top of other text. A table that would run
+// off the paper there ends at the bottom margin, when it fits on a page at all.
+function floatingTableY(table, height, { size, margins }) {
+  let y = floatingTableWish(table, height, { size, margins }), last = size.h - margins.bottom - height;
+  return y === null ? null : Math.max(0, y + height > size.h && last >= margins.top ? last : y);
+}
+function floatingTableWish(table, height, { size, margins }) {
+  let place = table.floating, room = size.h - margins.top - margins.bottom, top = place?.vertAnchor === "page" ? 0 : margins.top;
+  if (!place || place.vertAnchor === "text" || place.tblpY === undefined && !place.tblpYSpec)
+    return null;
+  return place.tblpY !== undefined ? top + place.tblpY : top + (place.tblpYSpec === "bottom" ? room - height : place.tblpYSpec === "center" ? (room - height) / 2 : 0);
+}
+// AppMageOS change: a floating table that is taller than a page, or that would run off the paper where the file puts it,
+// used to lose its last rows. It gets no text beside it: it stands in the text and goes on on the next page like any table,
+// or keeps to the foot of its page (standsLower).
+function leavesPaper(table, height, page) {
+  if (!page)
+    return false;
+  let y = floatingTableWish(table, height, page);
+  return height > page.size.h - page.margins.top - page.margins.bottom || y !== null && y + height > page.size.h;
+}
+// How far below its place in the text it starts: never so far that it no longer fits on a page.
+function floatingTableBelow(table, height, room) {
+  let below = table.floating?.tblpY ?? 0;
+  return room === undefined ? below : Math.min(below, Math.max(0, room - height));
+}
+// The page each block stands on, as far as it is known before the pages are made.
+function pagesOfBlocks(blocks, first, last) {
+  let { configs, breakIndices } = gl(blocks, first, last), section = 0;
+  return blocks.map((_block, index) => {
+    let page = configs[section] ?? first;
+    index === breakIndices[section] && section++;
+    return page;
+  });
+}
+// AppMageOS change: a table without room beside it that the file puts further down the page keeps its place there; the text
+// ends above it and goes on on the next page.
+function standsLower(table, measure, paginator) {
+  let state = paginator.getCurrentState(), y = floatingTableY(table, measure.totalHeight, state.page);
+  if (y === null || y - state.cursorY < 96 || y + measure.totalHeight > state.page.size.h)
+    return false;
+  state.contentBottom = Math.min(state.contentBottom, y - (table.floating.topFromText ?? 0));
+  return true;
+}
+// AppMageOS change: a table row taller than a page is painted in pieces, one for each page; it used to run off the paper.
+// The lines of a row, with their place in it and in the order they are painted in (the painter: Mf, Pf and Ef).
+function tallRowLines(row, measure) {
+  let lines = [], whole = true;
+  let inCell = (cell, cellMeasure, top, height) => {
+    if ((cell.rowSpan ?? 1) > 1)
+      whole = false;
+    let first = lines.length, y = top + (cell.padding?.top ?? 1), after = 0;
+    cell.blocks.forEach((block, index) => {
+      let blockMeasure = cellMeasure.blocks[index];
+      if (block.kind === "paragraph" && blockMeasure?.kind === "paragraph") {
+        // a floating picture has lines beside it, and a list sign without a place of its own gets a line that is not measured
+        if (block.runs.some((run) => run.kind === "image" && run.position) || block.attrs?.listMarker && !(block.attrs.indent?.hanging > 0))
+          whole = false;
+        y += Math.max(after, block.attrs?.spacing?.before ?? 0);
+        for (let line of blockMeasure.lines)
+          lines.push({ top: y, bottom: y += line.lineHeight });
+        after = block.attrs?.spacing?.after ?? 0;
+      } else if (block.kind === "table" && blockMeasure?.kind === "table") {
+        y += after, after = 0;
+        block.rows.forEach((innerRow, rowIndex) => {
+          let innerMeasure = blockMeasure.rows[rowIndex];
+          innerRow.cells.forEach((inner, cellIndex) => inCell(inner, innerMeasure.cells[cellIndex], y, innerMeasure.height)), y += innerMeasure.height;
+        });
+      } else
+        whole = false;
+    });
+    let spare = top + height - (cell.padding?.bottom ?? 1) - after - y, shift = cell.verticalAlign === "center" ? spare / 2 : cell.verticalAlign === "bottom" ? spare : 0;
+    for (let line of lines.slice(first))
+      line.top += shift, line.bottom += shift;
+  };
+  row.cells.forEach((cell, index) => inCell(cell, measure.cells[index], 0, measure.height));
+  return whole ? lines : null;
+}
+// The next piece: the lines of LINES not SHOWN yet that end within ROOM. The first of the others starts the piece after it, so no line is cut in two.
+function tallRowPiece(lines, shown, top, room, height) {
+  let fits = lines.flatMap((line, index) => !shown.has(index) && line.bottom <= top + room ? [index] : []);
+  let rest = lines.filter((line, index) => !shown.has(index) && line.bottom > top + room);
+  if (!fits.length && rest.length)
+    return null;
+  let bottom = rest.length ? Math.max(...fits.map((index) => lines[index].bottom)) : Math.min(height, top + room);
+  return { top, bottom, lines: fits, next: rest.length ? Math.min(...rest.map((line) => line.top)) : null };
+}
+function tallRow(table, measure, index, paginator, header) {
+  let row = table.rows[index], rowMeasure = measure.rows[index], lines = tallRowLines(row, rowMeasure);
+  if (!lines?.length || measure.rows.some((_row, above) => above < index && table.rows[above].cells.some((cell) => (cell.rowSpan ?? 1) > index - above)))
+    return null;
+  let page = pageRoom(paginator), pieces = [], shown = new Set, top = 0, room = paginator.getAvailableHeight() - (index ? header : paginator.getCurrentState().trailingSpacing);
+  for (let fresh = false; top !== null; ) {
+    let piece = tallRowPiece(lines, shown, top, room, rowMeasure.height);
+    if (!piece && fresh)
+      return null;
+    if (piece)
+      pieces.push({ ...piece, newColumn: fresh }), piece.lines.forEach((line) => shown.add(line)), top = piece.next;
+    fresh = true, room = page - header;
+  }
+  return pieces;
+}
+function tableX(table, measure, paginator, floating) {
+  let x = paginator.getColumnX(paginator.getCurrentState().columnIndex), spare = paginator.columnWidth - measure.totalWidth;
+  return table.floating ? floating() : table.justification === "center" ? x + spare / 2 : table.justification === "right" ? x + spare : x + (table.indent || 0);
+}
+function pageRoom(paginator) {
+  let { size, margins, footnoteReservedHeight = 0 } = paginator.getCurrentState().page;
+  return size.h - margins.top - margins.bottom - footnoteReservedHeight;
+}
+// In the page: only the lines of this piece stay; the others keep their height, and nothing of them can be found or clicked.
+function keepPieceOfRow(element, piece) {
+  let keep = new Set(piece.lines), blank = (node) => {
+    node.replaceChildren(), node.removeAttribute("class");
+    for (let name of Object.keys(node.dataset))
+      delete node.dataset[name];
+  };
+  let paragraphs = new Set;
+  element.querySelectorAll(".layout-line").forEach((line, index) => {
+    if (keep.has(index))
+      return;
+    paragraphs.add(line.closest(".layout-paragraph")), blank(line);
+  });
+  for (let paragraph of paragraphs)
+    if (paragraph && !paragraph.querySelector(".layout-line")) {
+      paragraph.removeAttribute("class");
+      for (let name of Object.keys(paragraph.dataset))
+        delete paragraph.dataset[name];
+    }
+}
 function Sl(e2, t3, n2) {
   if (t3.kind !== "table")
     throw new Error("layoutTable: expected table measure");
@@ -43765,7 +43914,21 @@ function Sl(e2, t3, n2) {
   if (r2.length === 0)
     return;
   let o6 = kl(e2), a4 = Ct2(t3, o6), i7 = 0;
+  // AppMageOS change: a floating table without room beside it, and rows taller than a page
+  let across = () => floatingTableX(e2, t3.totalWidth, n2, n2.getContentWidth()), tall = (index) => index >= o6 && r2[index].height > pageRoom(n2) - (index ? a4 : 0);
   for (;i7 < r2.length; ) {
+    let pieces = tall(i7) ? tallRow(e2, t3, i7, n2, a4) : null;
+    if (pieces) {
+      pieces.forEach((piece, index) => {
+        piece.newColumn && (n2.columns.count > 1 ? n2.forceColumnBreak() : n2.forcePageBreak());
+        let above = i7 + index > 0 ? a4 : 0, height = piece.bottom - piece.top + above, fragment = { kind: "table", blockId: e2.id, x: 0, y: 0, width: t3.totalWidth, height, fromRow: i7, toRow: i7 + 1, pmStart: e2.pmStart, pmEnd: e2.pmEnd, continuesFromPrev: i7 + index > 0, continuesOnNext: index < pieces.length - 1 || i7 + 1 < r2.length, headerRowCount: above ? o6 : undefined, rowPiece: { top: piece.top, bottom: piece.bottom, lines: piece.lines } };
+        let x = tableX(e2, t3, n2, across), placed = n2.addFragment(fragment, height, 0, 0);
+        fragment.y = placed.y, fragment.x = x;
+      }), i7 += 1;
+      if (i7 < r2.length && !tall(i7))
+        n2.ensureFits(r2[i7].height + (o6 > 0 ? a4 : 0));
+      continue;
+    }
     let s5 = n2.getCurrentState(), l6 = n2.getAvailableHeight(), u8 = i7 === 0, c5 = u8 ? s5.trailingSpacing : 0, d4 = l6 - c5, g6 = !u8 && o6 > 0 ? a4 : 0, f6 = 0, m10 = 0;
     for (let S7 = i7;S7 < r2.length; S7++) {
       let C5 = r2[S7].height;
@@ -43774,10 +43937,9 @@ function Sl(e2, t3, n2) {
       else
         break;
     }
-    let p7 = f6 + g6, b8 = i7 + m10 >= r2.length, h6 = n2.getColumnX(s5.columnIndex);
-    e2.justification === "center" ? h6 = h6 + (n2.columnWidth - t3.totalWidth) / 2 : e2.justification === "right" ? h6 = h6 + n2.columnWidth - t3.totalWidth : e2.indent && (h6 += e2.indent);
+    let p7 = f6 + g6, b8 = i7 + m10 >= r2.length, h6 = tableX(e2, t3, n2, across);
     let y7 = { kind: "table", blockId: e2.id, x: h6, y: 0, width: t3.totalWidth, height: p7, fromRow: i7, toRow: i7 + m10, pmStart: e2.pmStart, pmEnd: e2.pmEnd, continuesFromPrev: !u8, continuesOnNext: !b8, headerRowCount: !u8 && o6 > 0 ? o6 : undefined }, x8 = n2.addFragment(y7, p7, 0, 0);
-    if (y7.y = x8.y, y7.x = h6, i7 += m10, i7 < r2.length) {
+    if (y7.y = x8.y, y7.x = h6, i7 += m10, i7 < r2.length && !tall(i7) /* AppMageOS change: it starts below */) {
       let S7 = r2[i7].height + (o6 > 0 ? a4 : 0);
       n2.ensureFits(S7);
     }
@@ -43786,29 +43948,14 @@ function Sl(e2, t3, n2) {
 function Tl(e2, t3, n2, r2) {
   if (t3.kind !== "table")
     throw new Error("layoutFloatingTable: expected table measure");
-  let o6 = n2.getCurrentState(), a4 = e2.floating, i7 = o6.page, s5 = i7.margins, l6 = t3.totalWidth, u8 = t3.totalHeight, c5 = i7.size.h - s5.top - s5.bottom, d4 = s5.left, g6 = s5.top;
-  a4?.horzAnchor === "page" && (d4 = 0), a4?.vertAnchor === "page" && (g6 = 0);
-  let f6 = n2.getColumnX(o6.columnIndex);
-  if (a4?.tblpX !== undefined)
-    f6 = d4 + a4.tblpX;
-  else if (a4?.tblpXSpec) {
-    let x8 = a4.tblpXSpec;
-    x8 === "left" || x8 === "inside" ? f6 = d4 : x8 === "right" || x8 === "outside" ? f6 = d4 + r2 - l6 : x8 === "center" && (f6 = d4 + (r2 - l6) / 2);
-  } else
-    e2.justification === "center" ? f6 = d4 + (r2 - l6) / 2 : e2.justification === "right" && (f6 = d4 + r2 - l6);
-  let m10 = o6.cursorY, p7 = false;
-  if (a4?.tblpY !== undefined)
-    m10 = g6 + a4.tblpY, p7 = true;
-  else if (a4?.tblpYSpec) {
-    p7 = true;
-    let x8 = a4.tblpYSpec;
-    x8 === "top" ? m10 = g6 : x8 === "bottom" ? m10 = g6 + c5 - u8 : x8 === "center" && (m10 = g6 + (c5 - u8) / 2);
+  // AppMageOS change: its places across and down are worked out in two functions of their own
+  let l6 = t3.totalWidth, u8 = t3.totalHeight, m10 = floatingTableY(e2, u8, n2.getCurrentState().page);
+  if (m10 === null) {
+    let below = floatingTableBelow(e2, u8, pageRoom(n2));
+    m10 = n2.ensureFits(u8 + below).cursorY + below;
   }
-  p7 || (m10 = n2.ensureFits(u8).cursorY);
-  let b8 = s5.left, h6 = s5.left + r2 - l6;
-  Number.isFinite(h6) && (f6 = Math.max(b8, Math.min(f6, h6)));
-  let y7 = { kind: "table", blockId: e2.id, x: f6, y: m10, width: l6, height: u8, fromRow: 0, toRow: e2.rows.length, pmStart: e2.pmStart, pmEnd: e2.pmEnd, isFloating: true };
-  o6.page.fragments.push(y7);
+  let y7 = { kind: "table", blockId: e2.id, x: floatingTableX(e2, l6, n2, r2), y: m10, width: l6, height: u8, fromRow: 0, toRow: e2.rows.length, pmStart: e2.pmStart, pmEnd: e2.pmEnd, isFloating: true };
+  n2.getCurrentState().page.fragments.push(y7);
 }
 function wl(e2, t3, n2) {
   if (t3.kind !== "image")
@@ -43981,7 +44128,7 @@ function Co2(e2, t3, n2, r2) {
       }
       y7 === -1 && (y7 = 0);
     } else {
-      let W3 = m10 - b8;
+      let W3 = m10 - b8 + (a4.rowPiece?.top ?? 0);
       for (let q4 = a4.fromRow;q4 < a4.toRow && q4 < g6.rows.length; q4++) {
         let ce3 = g6.rows[q4];
         if (W3 >= h6 && W3 < h6 + ce3.height) {
@@ -44017,7 +44164,7 @@ function Co2(e2, t3, n2, r2) {
       for (let W3 = 0;W3 < y7; W3++)
         F4 += g6.rows[W3]?.height ?? 0;
     else {
-      F4 = b8;
+      F4 = b8 - (a4.rowPiece?.top ?? 0);
       for (let W3 = a4.fromRow;W3 < y7; W3++)
         F4 += g6.rows[W3]?.height ?? 0;
     }
@@ -44558,7 +44705,7 @@ function Vl(e2, t3, n2, r2, o6) {
         let f6 = t3[g6], m10 = n2[g6];
         if (!f6 || f6.kind !== "table" || !m10 || m10.kind !== "table")
           continue;
-        let p7 = f6, b8 = m10, h6 = d4, y7 = h6.headerRowCount ?? 0, S7 = y7 > 0 && h6.continuesFromPrev ? Ct2(b8, y7) : 0;
+        let p7 = f6, b8 = m10, h6 = d4, y7 = h6.headerRowCount ?? 0, S7 = (y7 > 0 && h6.continuesFromPrev ? Ct2(b8, y7) : 0) - (h6.rowPiece?.top ?? 0);
         for (let C5 = h6.fromRow;C5 < h6.toRow && C5 < p7.rows.length; C5++) {
           let M5 = p7.rows[C5], H8 = b8.rows[C5];
           if (!M5 || !H8)
@@ -44580,6 +44727,8 @@ function Vl(e2, t3, n2, r2, o6) {
                   if (me2 >= Te2)
                     continue;
                   let w4 = Mt2(K3, de2, me2), R7 = Mt2(K3, de2, Te2), k7 = Pt(K3, de2, w4, I7.width), T5 = Pt(K3, de2, R7, I7.width), P7 = Et2(W3, te);
+                  if (h6.rowPiece && (S7 + ce3 + P7 < -1 || S7 + ce3 + P7 + de2.lineHeight > h6.height + 1))
+                    continue; // AppMageOS change: this line is in another piece of the row
                   s5.push({ x: h6.x + z5 + Math.min(k7, T5), y: h6.y + S7 + ce3 + P7 + c5, width: Math.max(1, Math.abs(T5 - k7)), height: de2.lineHeight, pageIndex: l6 });
                 }
                 ce3 += W3.totalHeight;
@@ -46188,13 +46337,51 @@ function Ht(e2) {
 function er2(e2) {
   return e2 ? { solid: "solid", dot: "dotted", sysDot: "dotted", dash: "dashed", lgDash: "dashed", sysDash: "dashed", dashDot: "dashed", sysDashDot: "dashed", lgDashDot: "dashed", sysDashDotDot: "dashed", lgDashDotDot: "dashed" }[e2] ?? "solid" : "solid";
 }
+// AppMageOS change: a paragraph with page or column breaks as its pieces and the breaks between them, so that all of them
+// stay between the words they stand between: [paragraph, "page", paragraph, "column", …]. Without a break it is alone.
+function splitAtBreaks(paragraph) {
+  const isBreak = (part) => part.type === "break" && (part.breakType === "page" || part.breakType === "column");
+  // each part as [part, "page", part]: a run, link or tracked change with a break in it becomes several of the same kind
+  const cut = (part) => {
+    if (isBreak(part)) return [part.breakType];
+    const key = part.type === "hyperlink" ? "children" : "content";
+    if (!/^(?:run|hyperlink|insertion|deletion)$/u.test(part.type) || !part[key]) return [part];
+    const cuts = part[key].flatMap(cut);
+    if (!cuts.some((item) => typeof item === "string")) return [part];
+    const parts = [];
+    let inside = [];
+    const end = () => { inside.length && parts.push({ ...part, [key]: inside }); inside = []; };
+    for (const item of cuts) typeof item === "string" ? (end(), parts.push(item)) : inside.push(item);
+    return end(), parts;
+  };
+  const holds = (part) => part.type === "text" ? Boolean(part.text) : !/^(?:bookmark|commentRange|lastRendered|renderedPageBreak)/u.test(part.type) && (/^(?:run|hyperlink|insertion|deletion)$/u.test(part.type) ? (part.content || part.children || []).some(holds) : true);
+  const cuts = paragraph.content.flatMap(cut), pieces = [[]], breaks = [];
+  for (const item of cuts) typeof item === "string" ? (breaks.push(item), pieces.push([])) : pieces.at(-1).push(item);
+  if (!breaks.length) return [paragraph];
+  const has = pieces.map((piece) => piece.some(holds)), rest = { first: [], last: [] };
+  const noFirst = !has[0] && has.includes(true), noLast = !has.at(-1);   // nothing stands there: no empty line for it
+  noFirst && (rest.first = pieces.shift()), noLast && (rest.last = pieces.pop());
+  pieces[0].unshift(...rest.first), pieces.at(-1).push(...rest.last);
+  const open = new Set, isListed = paragraph.formatting?.numPr || paragraph.listRendering;
+  const paragraphs = pieces.map((piece, index) => {
+    const content = [...[...open].map((id) => ({ type: "commentRangeStart", id })), ...piece];
+    for (const { type, id } of piece) type === "commentRangeStart" ? open.add(id) : type === "commentRangeEnd" && open.delete(id);
+    content.push(...(index < pieces.length - 1 ? [...open].map((id) => ({ type: "commentRangeEnd", id })) : []));
+    if (!index) return { ...paragraph, content, ...(pieces.length > 1 && { sectionProperties: undefined }) };
+    // what follows a break is the same paragraph: no new number, no indent of a first line
+    const formatting = { ...paragraph.formatting, indentFirstLine: 0, hangingIndent: false, pageBreakBefore: false, ...(isListed && { numPr: { numId: 0, ilvl: 0 } }) };
+    return { ...paragraph, content, formatting, paraId: undefined, textId: undefined, listRendering: undefined, renderedPageBreakBefore: undefined, sectionProperties: index === pieces.length - 1 ? paragraph.sectionProperties : undefined };
+  });
+  const parts = noFirst ? [breaks.shift()] : [];
+  paragraphs.forEach((piece) => { parts.push(piece); breaks.length && parts.push(breaks.shift()); });
+  return parts;
+}
 function Yx(e2, t3) {
   let n2 = e2.package.document.content, r2 = [], o6 = e2.package.theme ?? null, a4 = t3?.styles ? bt2(t3.styles) : null;
   for (let i7 of n2)
     if (i7.type === "paragraph") {
-      r2.push(...Ri(i7, a4));
-      let s5 = Wu(i7);
-      s5 && r2.push(U6.node("pageBreak", { breakType: s5 }));
+      for (let s5 of splitAtBreaks(i7))   // AppMageOS change
+        typeof s5 === "string" ? r2.push(U6.node("pageBreak", { breakType: s5 })) : r2.push(...Ri(s5, a4));
     } else if (i7.type === "table") {
       let s5 = nr2(i7, a4, o6);
       r2.push(s5);
@@ -46269,7 +46456,17 @@ function wu(e2, t3) {
     let a4 = e2.sectionProperties.sectionStart;
     (a4 === "nextPage" || a4 === "continuous" || a4 === "oddPage" || a4 === "evenPage") && (o6.sectionBreakType = a4);
   }
-  return e2.renderedPageBreakBefore && (o6.renderedPageBreakBefore = true), o6;
+  return n2 && paragraphLookRead.set(n2, paragraphLook(o6)), e2.renderedPageBreakBefore && (o6.renderedPageBreakBefore = true), o6;
+}
+// AppMageOS change: how a paragraph looked when it was read, beside what the file says about it. What differs from it later was
+// changed here and has to be written: spacing, indents, borders, shading, tabs and what keeps lines together were dropped.
+var paragraphLookRead = new WeakMap;
+function paragraphLook(attrs) {
+  return Object.fromEntries(["spaceBefore", "spaceAfter", "lineSpacing", "lineSpacingRule", "indentLeft", "indentRight", "indentFirstLine", "hangingIndent", "borders", "shading", "tabs", "keepNext", "keepLines", "contextualSpacing", "outlineLevel"].map((key) => [key, attrs[key] ?? undefined]));
+}
+function changedParagraphLook(attrs) {
+  const read = paragraphLookRead.get(attrs._originalFormatting);
+  return read ? Object.fromEntries(Object.entries(paragraphLook(attrs)).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(read[key]))) : {};
 }
 function ve3(e2, t3, n2) {
   if (!e2 || !t3)
@@ -47531,14 +47728,16 @@ function gr2(e2, t3, n2, r2, o6 = {}) {
       let y7 = mr2(b8, h6, p7, f6, n2.columnWidths, t3.rows.length, r2, a4, c5, l6, p7 === 0, d4);
       y7.dataset.repeatedHeader = "true", i7.appendChild(y7), f6 += h6.height;
     }
+  if (e2.rowPiece)
+    f6 -= e2.rowPiece.top; // AppMageOS change: a piece of a tall row; what is above it is out of sight
   for (let p7 = e2.fromRow;p7 < e2.toRow; p7++) {
     let b8 = t3.rows[p7], h6 = n2.rows[p7];
     if (!b8 || !h6)
       continue;
     let y7 = g6 > 0 && e2.continuesFromPrev ? false : e2.continuesFromPrev && p7 === e2.fromRow, x8 = mr2(b8, h6, p7, f6, n2.columnWidths, t3.rows.length, r2, a4, c5, l6, y7, d4);
-    i7.appendChild(x8), f6 += h6.height;
+    e2.rowPiece && keepPieceOfRow(x8, e2.rowPiece), i7.appendChild(x8), f6 += h6.height;
   }
-  let m10 = 0;
+  let m10 = e2.rowPiece ? (g6 > 0 && e2.continuesFromPrev ? Ct2(n2, g6) : 0) - e2.rowPiece.top : 0;
   for (let p7 = e2.fromRow;p7 < e2.toRow; p7++)
     if (m10 += n2.rows[p7]?.height ?? 0, p7 < e2.toRow - 1) {
       let b8 = a4.createElement("div");
@@ -47881,9 +48080,9 @@ function xr2(e2, t3, n2 = {}) {
       if (y7?.block.kind !== "table")
         continue;
       let S7 = y7.block.floating;
-      if (!S7)
+      if (!S7 || y7.block.noRoomBeside /* AppMageOS change */)
         continue;
-      let C5 = h6.x - e2.margins.left, M5 = h6.y - e2.margins.top, H8 = S7.topFromText ?? 0, z5 = S7.bottomFromText ?? 0, F4 = S7.leftFromText ?? 12, B6 = S7.rightFromText ?? 12, I7 = C5 < s5 / 2 ? "left" : "right";
+      let C5 = h6.x - e2.margins.left, M5 = h6.y - e2.margins.top, H8 = S7.topFromText ?? 0, z5 = S7.bottomFromText ?? 0, F4 = S7.leftFromText ?? 12, B6 = S7.rightFromText ?? 12, I7 = C5 - F4 <= s5 - C5 - h6.width - B6 /* AppMageOS change: as measured */ ? "left" : "right";
       u8.push({ side: I7, x: C5, y: M5, width: h6.width, height: h6.height, distTop: H8, distBottom: z5, distLeft: F4, distRight: B6 });
     }
   let c5 = u8.length > 0 ? $f(u8, s5) : [], d4 = l6.filter(Wt), g6 = l6.filter((h6) => !Wt(h6));
@@ -47967,7 +48166,7 @@ function Qi(e2) {
   t3.push(`s:${e2.size.w},${e2.size.h}`), t3.push(`m:${e2.margins.top},${e2.margins.right},${e2.margins.bottom},${e2.margins.left}`), t3.push(`n:${e2.number}`), e2.footnoteReservedHeight && t3.push(`fn:${e2.footnoteReservedHeight}`);
   for (let n2 of e2.fragments) {
     let r2 = `${n2.kind}:${n2.blockId},${n2.x},${n2.y},${n2.width},${n2.height}`;
-    n2.pmStart !== undefined && (r2 += `,ps:${n2.pmStart}`), n2.pmEnd !== undefined && (r2 += `,pe:${n2.pmEnd}`), n2.kind === "paragraph" ? r2 += `,fl:${n2.fromLine},tl:${n2.toLine}` : n2.kind === "table" && (r2 += `,fr:${n2.fromRow},tr:${n2.toRow}`), t3.push(r2);
+    n2.pmStart !== undefined && (r2 += `,ps:${n2.pmStart}`), n2.pmEnd !== undefined && (r2 += `,pe:${n2.pmEnd}`), n2.kind === "paragraph" ? r2 += `,fl:${n2.fromLine},tl:${n2.toLine}` : n2.kind === "table" && (r2 += `,fr:${n2.fromRow},tr:${n2.toRow}${n2.rowPiece ? `,rp:${n2.rowPiece.top},${n2.rowPiece.lines}` : ""}`), t3.push(r2);
   }
   return t3.join("|");
 }
@@ -62120,8 +62319,8 @@ async function m11(n2, o6) {
   let s6 = (async () => {
     u8 = true;
     try {
-      if (window.__TAURI__)
-        return false;
+      // AppMageOS change: fonts come from this computer; no font server learns which fonts a document uses
+      return false;
       let a4 = w7(t4, o6?.weights, o6?.styles), r3 = document.createElement("link");
       return r3.rel = "stylesheet", r3.href = a4, await new Promise((c5) => {
         r3.onload = () => c5(true), r3.onerror = () => c5(false), document.head.appendChild(r3), setTimeout(() => c5(false), 5000);
@@ -65669,7 +65868,7 @@ function Ee4({ isOpen: g9, onClose: m10, onFind: h9, onFindNext: P12, onFindPrev
     g9 && a5.trim() && s6();
   }, [d7, p10, u9]);
   let le5 = import_react16.useCallback((e3) => {
-    A11(e3.target.value);
+    A11(e3.target.value), f7(null);
   }, []), ie7 = import_react16.useCallback((e3) => {
     e3.key === "Enter" ? (e3.preventDefault(), e3.shiftKey ? K5() : o7 ? W6() : s6()) : e3.key === "Escape" && m10();
   }, [o7, s6, m10]), ce5 = import_react16.useCallback((e3) => {
@@ -94582,15 +94781,15 @@ function Gv({ currentPage: e3, totalPages: t4, wordCount: n6, charCount: o7, doc
   if (!u19)
     return null;
   let I24 = i12 !== undefined ? Math.round(i12 * 100) : 100, M19 = () => a9?.(Math.min((i12 ?? 1) * Uv, d15)), O15 = () => a9?.(Math.max((i12 ?? 1) / Uv, c$1)), N23 = t4 !== undefined && t4 > 0;
-  return import_jsx_runtime49.jsxs("div", { role: "status", "aria-label": "Document status", style: zM, "data-testid": "status-bar", onContextMenu: R25, children: [N23 && h10.page && import_jsx_runtime49.jsxs(import_jsx_runtime49.Fragment, { children: [import_jsx_runtime49.jsxs("span", { style: Ps2, "aria-label": `Page ${e3 ?? 1} of ${t4}`, children: ["Page ", e3 ?? 1, " of ", t4] }), (n6 !== undefined && h10.words || o7 !== undefined && h10.chars) && import_jsx_runtime49.jsx("span", { style: $M })] }), n6 !== undefined && h10.words && import_jsx_runtime49.jsx("span", { style: Ps2, "aria-label": `${n6} words`, children: Yv(n6, "word") }), o7 !== undefined && h10.chars && import_jsx_runtime49.jsx("span", { style: Ps2, "aria-label": `${o7} characters`, children: Yv(o7, "character") }), n6 !== undefined && n6 > 0 && h10.readingTime && (() => {
+  return import_jsx_runtime49.jsxs("div", { role: "status", "aria-label": v10("statusBar.label") /* AppMageOS change: translated, as the texts below */, style: zM, "data-testid": "status-bar", onContextMenu: R25, children: [N23 && h10.page && import_jsx_runtime49.jsxs(import_jsx_runtime49.Fragment, { children: [import_jsx_runtime49.jsxs("span", { style: Ps2, children: v10("statusBar.page", { page: e3 ?? 1, count: t4 }) }), (n6 !== undefined && h10.words || o7 !== undefined && h10.chars) && import_jsx_runtime49.jsx("span", { style: $M })] }), n6 !== undefined && h10.words && import_jsx_runtime49.jsx("span", { style: Ps2, children: v10("statusBar.words", { count: n6 }) }), o7 !== undefined && h10.chars && import_jsx_runtime49.jsx("span", { style: Ps2, children: v10("statusBar.characters", { count: o7 }) }), n6 !== undefined && n6 > 0 && h10.readingTime && (() => {
     let te10 = Math.max(1, Math.ceil(n6 / 200));
     return import_jsx_runtime49.jsx("span", { style: Ps2, "aria-label": v10("statusBar.readingTimeAria", { minutes: te10 }), "data-testid": "status-reading-time", children: v10("statusBar.readingTime", { minutes: te10 }) });
-  })(), h10.readability && r9 && r9.length > 0 && import_jsx_runtime49.jsx(YM, { docText: r9 }), S20 && import_jsx_runtime49.jsx("div", { ref: k25, role: "menu", "aria-label": "Status bar customisation", "data-testid": "statbar-checklist", style: WM, children: Object.keys(Of2).map((te10) => import_jsx_runtime49.jsxs("label", { style: VM, children: [import_jsx_runtime49.jsx("input", { type: "checkbox", checked: h10[te10], onChange: () => b$1(te10), "data-testid": `statbar-toggle-${te10}` }), import_jsx_runtime49.jsx("span", { children: Of2[te10] })] }, te10)) }), import_jsx_runtime49.jsx("span", { style: { flex: 1 } }), a9 && import_jsx_runtime49.jsxs("span", { style: Ps2, children: [import_jsx_runtime49.jsx(se, { content: "Zoom out (⌘−)", children: import_jsx_runtime49.jsx("button", { type: "button", className: "docx-status-zoom-btn", style: qv, onClick: O15, onMouseDown: (te10) => te10.preventDefault(), "aria-label": "Zoom out", disabled: (i12 ?? 1) <= c$1 + 0.001, children: import_jsx_runtime49.jsx(T8, { name: "remove", size: 14 }) }) }), import_jsx_runtime49.jsxs("span", { ref: g17, style: { position: "relative" }, children: [import_jsx_runtime49.jsx(se, { content: "Zoom presets (⌘0 to reset)", children: import_jsx_runtime49.jsxs("button", { type: "button", style: qM, onClick: () => f13((te10) => !te10), onMouseDown: (te10) => te10.preventDefault(), "aria-label": `Zoom: ${I24} percent. Click to choose a preset.`, "aria-haspopup": "menu", "aria-expanded": p10, "data-testid": "zoom-readout", children: [I24, "%"] }) }), p10 && import_jsx_runtime49.jsx("div", { role: "menu", "aria-label": "Zoom presets", "data-testid": "zoom-presets-menu", style: KM, children: NM.map((te10) => {
+  })(), h10.readability && r9 && r9.length > 0 && import_jsx_runtime49.jsx(YM, { docText: r9 }), S20 && import_jsx_runtime49.jsx("div", { ref: k25, role: "menu", "aria-label": v10("statusBar.shown"), "data-testid": "statbar-checklist", style: WM, children: Object.keys(Of2).map((te10) => import_jsx_runtime49.jsxs("label", { style: VM, children: [import_jsx_runtime49.jsx("input", { type: "checkbox", checked: h10[te10], onChange: () => b$1(te10), "data-testid": `statbar-toggle-${te10}` }), import_jsx_runtime49.jsx("span", { children: v10(`statusBar.parts.${te10}`) })] }, te10)) }), import_jsx_runtime49.jsx("span", { style: { flex: 1 } }), a9 && import_jsx_runtime49.jsxs("span", { style: Ps2, children: [import_jsx_runtime49.jsx(se, { content: v10("statusBar.zoomOut"), children: import_jsx_runtime49.jsx("button", { type: "button", className: "docx-status-zoom-btn", style: qv, onClick: O15, onMouseDown: (te10) => te10.preventDefault(), "aria-label": v10("statusBar.zoomOut"), disabled: (i12 ?? 1) <= c$1 + 0.001, children: import_jsx_runtime49.jsx(T8, { name: "remove", size: 14 }) }) }), import_jsx_runtime49.jsxs("span", { ref: g17, style: { position: "relative" }, children: [import_jsx_runtime49.jsx(se, { content: v10("statusBar.zoomPresets"), children: import_jsx_runtime49.jsxs("button", { type: "button", style: qM, onClick: () => f13((te10) => !te10), onMouseDown: (te10) => te10.preventDefault(), "aria-label": `${v10("statusBar.zoomPresets")}: ${I24}%`, "aria-haspopup": "menu", "aria-expanded": p10, "data-testid": "zoom-readout", children: [I24, "%"] }) }), p10 && import_jsx_runtime49.jsx("div", { role: "menu", "aria-label": v10("statusBar.zoomPresets"), "data-testid": "zoom-presets-menu", style: KM, children: NM.map((te10) => {
     let Y17 = Math.round(te10 * 100), J18 = Math.abs(I24 - Y17) < 1;
     return import_jsx_runtime49.jsxs("button", { type: "button", role: "menuitem", style: J18 ? UM : jv, onClick: () => {
       a9?.(te10), f13(false);
     }, onMouseDown: ($20) => $20.preventDefault(), children: [Y17, "%", J18 && import_jsx_runtime49.jsx("span", { style: { marginLeft: 8 }, children: "✓" })] }, te10);
-  }) })] }), import_jsx_runtime49.jsx(se, { content: "Zoom in (⌘=)", children: import_jsx_runtime49.jsx("button", { type: "button", className: "docx-status-zoom-btn", style: qv, onClick: M19, onMouseDown: (te10) => te10.preventDefault(), "aria-label": "Zoom in", disabled: (i12 ?? 1) >= d15 - 0.001, children: import_jsx_runtime49.jsx(T8, { name: "add", size: 14 }) }) })] })] });
+  }) })] }), import_jsx_runtime49.jsx(se, { content: v10("statusBar.zoomIn"), children: import_jsx_runtime49.jsx("button", { type: "button", className: "docx-status-zoom-btn", style: qv, onClick: M19, onMouseDown: (te10) => te10.preventDefault(), "aria-label": v10("statusBar.zoomIn"), disabled: (i12 ?? 1) >= d15 - 0.001, children: import_jsx_runtime49.jsx(T8, { name: "add", size: 14 }) }) })] })] });
 }
 function YM({ docText: e3 }) {
   let { t: t4 } = x3(), n6 = import_react40.useMemo(() => Nv(e3), [e3]), o7 = n6.gradeLevel == null ? t4("statusBar.readabilityUnknown") : `${$v(n6.gradeLevel)}`, r9 = [`${n6.sentences} sentence${n6.sentences === 1 ? "" : "s"}`, `${n6.avgSentenceLength} words/sentence`];
@@ -97625,13 +97824,14 @@ function $l2(e3, t4) {
   return t4 ? { ...t4, package: { ...t4.package, document: o7 } } : { package: { document: o7 } };
 }
 function lk(e3) {
-  let t4 = [], n6 = dk(e3);
+  let t4 = [], n6 = dk(e3), n7 = null;
   return e3.forEach((o7) => {
-    o7.type.name === "paragraph" ? t4.push(xg(o7, n6)) : o7.type.name === "table" ? t4.push(pk(o7, n6)) : o7.type.name === "textBox" ? t4.push(vD(o7)) : o7.type.name === "pageBreak" && t4.push(eD());
+    o7.type.name === "paragraph" ? t4.push(xg(o7, n6)) : o7.type.name === "table" ? t4.push(pk(o7, n6)) : o7.type.name === "textBox" ? t4.push(vD(o7)) : o7.type.name === "pageBreak" && (n7?.type.name === "paragraph" && !n7.attrs._sectionProperties && !n7.attrs.sectionBreakType ? t4.at(-1).content.push(...eD(o7).content) : t4.push(eD(o7)));   // AppMageOS change: in the paragraph it was read from, else each save adds an empty one
+    n7 = o7;
   }), t4;
 }
-function eD() {
-  return { type: "paragraph", content: [{ type: "run", content: [{ type: "break", breakType: "page" }] }] };
+function eD(node) {   // AppMageOS change: a column break stays one
+  return { type: "paragraph", content: [{ type: "run", content: [{ type: "break", breakType: node.attrs.breakType === "column" ? "column" : "page" }] }] };
 }
 function xg(e3, t4) {
   let n6 = e3.attrs, o7 = tD(ck(e3, t4), e3), r9 = n6.bookmarks;
@@ -97666,11 +97866,11 @@ function tD(e3, t4) {
 }
 function nD(e3) {
   if (e3._originalFormatting) {
-    let n6 = e3._originalFormatting, o7 = { ...n6 };
+    let n6 = e3._originalFormatting, o7 = { ...n6, ...changedParagraphLook(e3) };
     return e3.alignment !== (n6.alignment || undefined) && (o7.alignment = e3.alignment || undefined), e3.numPr !== n6.numPr && JSON.stringify(e3.numPr) !== JSON.stringify(n6.numPr) && (o7.numPr = e3.numPr || undefined), e3.styleId !== (n6.styleId || undefined) && (o7.styleId = e3.styleId || undefined), e3.pageBreakBefore !== (n6.pageBreakBefore || undefined) && (o7.pageBreakBefore = e3.pageBreakBefore || undefined), e3.bidi !== (n6.bidi || undefined) && (o7.bidi = e3.bidi || undefined), o7;
   }
-  if (e3.alignment || e3.spaceBefore || e3.spaceAfter || e3.lineSpacing || e3.indentLeft || e3.indentRight || e3.indentFirstLine || e3.numPr || e3.styleId || e3.borders || e3.shading || e3.tabs || e3.outlineLevel != null || e3.contextualSpacing || e3.bidi)
-    return { alignment: e3.alignment || undefined, spaceBefore: e3.spaceBefore || undefined, spaceAfter: e3.spaceAfter || undefined, lineSpacing: e3.lineSpacing || undefined, lineSpacingRule: e3.lineSpacingRule || undefined, indentLeft: e3.indentLeft || undefined, indentRight: e3.indentRight || undefined, indentFirstLine: e3.indentFirstLine || undefined, hangingIndent: e3.hangingIndent || undefined, numPr: e3.numPr || undefined, styleId: e3.styleId || undefined, borders: e3.borders || undefined, shading: e3.shading || undefined, tabs: e3.tabs || undefined, outlineLevel: e3.outlineLevel ?? undefined, contextualSpacing: e3.contextualSpacing || undefined, bidi: e3.bidi || undefined };
+  if (Object.values(paragraphLook(e3)).some((value) => value !== undefined) || e3.pageBreakBefore || e3.alignment || e3.numPr || e3.styleId || e3.borders || e3.shading || e3.tabs || e3.outlineLevel != null || e3.contextualSpacing || e3.bidi)
+    return { ...paragraphLook(e3), alignment: e3.alignment || undefined, pageBreakBefore: e3.pageBreakBefore || undefined, numPr: e3.numPr || undefined, styleId: e3.styleId || undefined, bidi: e3.bidi || undefined };   // AppMageOS change: also a space of 0
 }
 function ck(e3, t4) {
   let n6 = [], o7 = t4 ?? dk(e3), r9 = null, i12 = null, a9 = null;
@@ -101633,7 +101833,7 @@ function qT(e3, t4) {
   let p10 = u19.reduce((g17, h10) => g17 + h10.height, 0), f13 = r9.reduce((g17, h10) => g17 + h10, 0) || i12 || t4;
   return { kind: "table", rows: u19, columnWidths: r9, totalWidth: f13, totalHeight: p10 };
 }
-function N_(e3, t4) {
+function N_(e3, t4, pages) {
   let n6 = [];
   for (let o7 = 0;o7 < e3.length; o7++) {
     let r9 = e3[o7];
@@ -101678,8 +101878,14 @@ function N_(e3, t4) {
     if (!a9)
       continue;
     let c7 = qT(i12, t4), d15 = c7.totalWidth, u19 = c7.totalHeight, p10 = a9.leftFromText ?? 12, f13 = a9.rightFromText ?? 12, g17 = a9.topFromText ?? 0, h10 = a9.bottomFromText ?? 0, b24 = 0, v10 = 0, S20 = 0;
-    a9.tblpX !== undefined ? S20 = a9.tblpX : a9.tblpXSpec ? a9.tblpXSpec === "left" || a9.tblpXSpec === "inside" ? S20 = 0 : a9.tblpXSpec === "right" || a9.tblpXSpec === "outside" ? S20 = t4 - d15 : a9.tblpXSpec === "center" && (S20 = (t4 - d15) / 2) : i12.justification === "center" ? S20 = (t4 - d15) / 2 : i12.justification === "right" && (S20 = t4 - d15), S20 < t4 / 2 ? b24 = S20 + d15 + f13 : v10 = t4 - S20 + p10;
-    let w17 = a9.tblpY ?? 0, k26 = w17 + u19;
+    a9.tblpX !== undefined ? S20 = a9.tblpX : a9.tblpXSpec ? a9.tblpXSpec === "left" || a9.tblpXSpec === "inside" ? S20 = 0 : a9.tblpXSpec === "right" || a9.tblpXSpec === "outside" ? S20 = t4 - d15 : a9.tblpXSpec === "center" && (S20 = (t4 - d15) / 2) : i12.justification === "center" ? S20 = (t4 - d15) / 2 : i12.justification === "right" && (S20 = t4 - d15);
+    // AppMageOS change: text goes beside a table only where there is an inch of room, on the side with more of it; else the
+    // table stands in the text and the text goes on below it. It used to be put beside it all the same, off the paper.
+    let before = S20 - p10, behind = t4 - S20 - d15 - f13;
+    if (i12.noRoomBeside = Math.max(before, behind) < 96 || leavesPaper(i12, u19, pages?.[o7]), i12.noRoomBeside)
+      continue;
+    behind >= before ? (b24 = S20 + d15 + f13, v10 = 0) : (b24 = 0, v10 = t4 - S20 + p10);
+    let page = pages?.[o7], w17 = floatingTableBelow(i12, u19, page && page.size.h - page.margins.top - page.margins.bottom), k26 = w17 + u19;
     n6.push({ leftMargin: b24, rightMargin: v10, topY: w17 - g17, bottomY: k26 + h10, anchorBlockIndex: o7 });
   }
   return n6;
@@ -101723,12 +101929,12 @@ function $_(e3) {
   let t4 = Math.min(z_, Math.max(jT, e3 * 2));
   t4 > WT && (WT = t4, dl(t4));
 }
-function uh(e3, t4) {
+function uh(e3, t4, pages /* AppMageOS change */) {
   let n6 = Array.isArray(t4) ? t4[0] ?? 0 : t4, o7 = 0;
   for (let h10 of e3)
     h10.kind === "paragraph" && o7++;
   $_(o7);
-  let r9 = N_(e3, n6), i12 = r9.filter((h10) => h10.isMarginRelative), a9 = r9.filter((h10) => !h10.isMarginRelative), c7 = new Map;
+  let r9 = N_(e3, n6, pages), i12 = r9.filter((h10) => h10.isMarginRelative), a9 = r9.filter((h10) => !h10.isMarginRelative), c7 = new Map;
   for (let h10 of i12) {
     let b24 = c7.get(h10.topY) ?? [];
     b24.push(h10), c7.set(h10.topY, b24);
@@ -101754,7 +101960,7 @@ function uh(e3, t4) {
     }
     try {
       let S20 = performance.now(), w17 = Array.isArray(t4) ? t4[b24] ?? n6 : t4, k26 = YT(h10, w17, v10, f13), R26 = performance.now() - S20;
-      return R26 > 500 && console.warn(`[measureBlocks] Block ${b24} (${h10.kind}) took ${Math.round(R26)}ms`), "totalHeight" in k26 && (h10.kind === "table" && h10.floating || (f13 += k26.totalHeight)), k26;
+      return R26 > 500 && console.warn(`[measureBlocks] Block ${b24} (${h10.kind}) took ${Math.round(R26)}ms`), "totalHeight" in k26 && (h10.kind === "table" && h10.floating && !h10.noRoomBeside || (f13 += k26.totalHeight)), k26;
     } catch (S20) {
       return console.error(`[measureBlocks] Error measuring block ${b24} (${h10.kind}):`, S20), { totalHeight: 20 };
     }
@@ -101903,7 +102109,7 @@ var j_ = import_react40.forwardRef(function(t$1, n6) {
     try {
       let Z10 = performance.now(), U17 = or4.h - pn4.top - pn4.bottom, H24 = St2(T10.doc, { theme: i$1, pageContentHeight: U17 }), j23 = performance.now() - Z10, ce7 = j23;
       j23 > 500 && console.warn(`[PagedEditor] toFlowBlocks took ${Math.round(j23)}ms (${H24.length} blocks)`), Pn5(H24), Z10 = performance.now();
-      let pe7 = B_(H24, { pageSize: or4, margins: pn4, columns: pc }, { pageSize: fi3, margins: Do5, columns: rr4 }), ie11 = uh(H24, pe7);
+      let pe7 = B_(H24, { pageSize: or4, margins: pn4, columns: pc }, { pageSize: fi3, margins: Do5, columns: rr4 }), ie11 = uh(H24, pe7, pagesOfBlocks(H24, { pageSize: or4, margins: pn4 }, { pageSize: fi3, margins: Do5 }).map(({ pageSize, margins }) => ({ size: pageSize, margins })) /* AppMageOS change */);
       j23 = performance.now() - Z10;
       let Se11 = j23;
       j23 > 1000 && console.warn(`[PagedEditor] measureBlocks took ${Math.round(j23)}ms (${H24.length} blocks)`), ji2(ie11);
@@ -103288,7 +103494,7 @@ function Sh(e3, t4, n6, o7) {
   return { from: u19, to: p10 };
 }
 var Ch2 = import_react40.forwardRef(function({ documentBuffer: t4, document: n$2, onSave: o$1, onExport: r9, onNew: i$1, onFileOpened: a9, onRequestOpen: c$1, onExportPdf: d15, author: u$3 = "User", mentionableUsers: p$1, onChange: f$2, onSelectionChange: g$3, onError: h$1, versionBackend: b$1, onFontsLoaded: v$1, theme: S$1, chrome: w17, features: k$2, onReady: R26, showToolbar: I25 = w17 !== "none", showPanelRail: M$1 = !(w17 === "none" || w17 === "minimal"), showStatusBar: O15 = !(w17 === "none" || w17 === "minimal"), showZoomControl: N24 = w17 !== "none", showMarginGuides: te10 = false, marginGuideColor: Y17, showRuler: J18 = false, rulerUnit: $20 = "inch", initialZoom: ne8 = 1, readOnly: he10 = false, disableFindReplaceShortcuts: D$1 = false, toolbarExtra: W17, className: Q17 = "", style: be13, placeholder: ve9, loadingIndicator: De8, showOutline: Ne8 = false, fontFamilies: Ie7, showPrintButton: Fe7 = true, printOptions: Xe8, onPrint: Qe8, onCopy: Ee6, onCut: et6, onPaste: ht7, documentMode: Je7, mode: $t5, onModeChange: Yt4, onDocumentModeChange: jt4, onDirtyChange: It5, onCommentAdd: Tt6, onCommentResolve: At6, onCommentDelete: re10, onCommentReply: G$1, comments: ze7, onCommentsChange: K20, externalPlugins: we9, editorExtensions: L21, externalContent: le6 = false, footnoteSync: ke8, endnoteSync: qe7, propsSync: Ue6, commentIdBase: Ze7, onEditorViewReady: Re6, onRenderedDomContextReady: _e6, pluginOverlays: Oe7, pluginSidebarItems: He6, pluginRenderedDomContext: pt6, renderLogo: Ye7, documentName: ye13, onDocumentNameChange: We7, documentNameEditable: Ft6 = true, renderTitleBarRight: ot7, i18n: ci4, agentPanel: Wt4, wordCompat: di3 = false, docopsTransport: Ht4, docopsMaxToolRounds: Pn5, ai: yn5 }, ji2) {
-  let { t: bt6 } = x3(), an3 = import_react40.useRef(GT()), mt6 = import_react40.useCallback((l11, s11) => {
+  let bt6 = import_react40.useCallback((e3, t6) => v2(k3(ci4 ?? {}, e3) ?? k3(g2, e3) ?? e3, t6, ci4?._lang), [ci4]) /* AppMageOS change: this component stands outside its own translations */, an3 = import_react40.useRef(GT()), mt6 = import_react40.useCallback((l11, s11) => {
     an3.current.emit(l11, s11);
   }, []), ct6 = import_react40.useCallback((l11) => {
     h$1?.(l11), mt6("error", l11);
@@ -103912,6 +104118,9 @@ var Ch2 = import_react40.forwardRef(function({ documentBuffer: t4, document: n$2
   import_react40.useEffect(() => {
     let l11 = (s11) => {
       let y15 = navigator.platform.toUpperCase().indexOf("MAC") >= 0 ? s11.metaKey : s11.ctrlKey;
+      // AppMageOS change: only the document on screen reacts, and Delete in a text field does not reach the document
+      if (!Oo3.current?.offsetParent || !y15 && s11.target?.closest?.("input, textarea, select"))
+        return;
       if (!y15 && !s11.shiftKey && !s11.altKey && (s11.key === "Delete" || s11.key === "Backspace")) {
         let x17 = fe9.current?.getView();
         if (x17) {
@@ -103937,13 +104146,13 @@ var Ch2 = import_react40.forwardRef(function({ documentBuffer: t4, document: n$2
           if (D$1)
             return;
           s11.preventDefault();
-          let x17 = window.getSelection(), C17 = x17 && !x17.isCollapsed ? x17.toString() : "";
+          let x17 = z$2()?.state, C17 = x17 && !x17.selection.empty ? x17.doc.textBetween(x17.selection.from, x17.selection.to, " ") : "";
           Kt4.openFind(C17);
         } else if (s11.key.toLowerCase() === "h") {
           if (D$1)
             return;
           s11.preventDefault();
-          let x17 = window.getSelection(), C17 = x17 && !x17.isCollapsed ? x17.toString() : "";
+          let x17 = z$2()?.state, C17 = x17 && !x17.selection.empty ? x17.doc.textBetween(x17.selection.from, x17.selection.to, " ") : "";
           Kt4.openReplace(C17);
         } else if (s11.key.toLowerCase() === "k") {
           s11.preventDefault();
@@ -103965,7 +104174,7 @@ var Ch2 = import_react40.forwardRef(function({ documentBuffer: t4, document: n$2
           x17 && (s11.preventDefault(), sm(x17.state, x17.dispatch));
         } else
           s11.key === "=" || s11.key === "+" ? (s11.preventDefault(), zo4.current.zoomIn?.()) : s11.key === "-" ? (s11.preventDefault(), zo4.current.zoomOut?.()) : s11.key === "0" && (s11.preventDefault(), zo4.current.zoomReset?.());
-      if (y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "p" && (s11.preventDefault(), Jp(true)), y15 && s11.altKey && !s11.shiftKey) {
+      if (y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "p" && s11.preventDefault() /* AppMageOS change: no command window, it leads to online services */, y15 && s11.altKey && !s11.shiftKey) {
         let x17 = s11.code === "Digit1" ? "Heading1" : s11.code === "Digit2" ? "Heading2" : s11.code === "Digit3" ? "Heading3" : s11.code === "Digit0" ? "Normal" : null;
         x17 && fn5.current && (s11.preventDefault(), fn5.current(x17));
       }
@@ -103979,7 +104188,7 @@ var Ch2 = import_react40.forwardRef(function({ documentBuffer: t4, document: n$2
         let x17 = ce7.current, C17 = x17 === "editing" ? "suggesting" : x17 === "suggesting" ? "viewing" : "editing";
         pe7.current(C17);
       }
-      y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "c" && (s11.preventDefault(), Xp(true)), y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "y" && (s11.preventDefault(), bm()), y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "h" && (s11.preventDefault(), Ec2()), y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "v" && (s11.preventDefault(), (async () => {
+      y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "c" && (s11.preventDefault(), Xp(true)), y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "y" && s11.preventDefault() /* AppMageOS change: no online dictionary */, y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "h" && (s11.preventDefault(), Ec2()), y15 && s11.shiftKey && !s11.altKey && s11.key.toLowerCase() === "v" && (s11.preventDefault(), (async () => {
         try {
           let x17 = await navigator.clipboard.readText();
           if (!x17)
@@ -104823,9 +105032,9 @@ var Ch2 = import_react40.forwardRef(function({ documentBuffer: t4, document: n$2
   }, [z$2, Kn3.imagePos, Kn3.inlinePositionEmu]), QE = import_react40.useMemo(() => [{ action: "cut", label: bt6("contextMenu.cut"), shortcut: bt6("contextMenu.cutShortcut") }, { action: "copy", label: bt6("contextMenu.copy"), shortcut: bt6("contextMenu.copyShortcut") }, { action: "paste", label: bt6("contextMenu.paste"), shortcut: bt6("contextMenu.pasteShortcut"), dividerAfter: true }, { action: "delete", label: bt6("contextMenu.delete"), shortcut: bt6("contextMenu.deleteShortcut") }], [bt6]), eP = import_react40.useCallback(() => {
     Wn5({ isOpen: false, position: { x: 0, y: 0 }, hasSelection: false, cursorInTable: false, tableContext: null });
   }, []), dr5 = ve(), Fb = dr5.enabledFeatures.includes("tone") && dr5.phase === "ready" && dr5.loadedModelId !== null, Hb2 = dr5.enabledFeatures.includes("summarize-basic") && dr5.phase === "ready" && dr5.loadedModelId !== null, Nb = dr5.enabledFeatures.includes("advanced-llm") && dr5.phase === "ready" && dr5.loadedModelId !== null, tP = import_react40.useMemo(() => {
-    let s11 = typeof navigator < "u" && /Mac/.test(navigator.platform) ? "⌘" : "Ctrl", m10 = [{ action: "cut", label: "Cut", shortcut: `${s11}+X` }, { action: "copy", label: "Copy", shortcut: `${s11}+C` }, { action: "paste", label: "Paste", shortcut: `${s11}+V` }, { action: "pasteAsPlainText", label: "Paste as Plain Text", shortcut: `${s11}+Shift+V`, dividerAfter: true }, { action: "delete", label: "Delete", shortcut: "Del", dividerAfter: !xt8.hasSelection && !xt8.cursorInTable }];
+    let s11 = typeof navigator < "u" && /Mac/.test(navigator.platform) ? "⌘" : "Ctrl", /* AppMageOS change: translated */ m10 = [{ action: "cut", label: bt6("contextMenu.cut"), shortcut: `${s11}+X` }, { action: "copy", label: bt6("contextMenu.copy"), shortcut: `${s11}+C` }, { action: "paste", label: bt6("contextMenu.paste"), shortcut: `${s11}+V` }, { action: "pasteAsPlainText", label: bt6("contextMenu.pastePlainText"), shortcut: `${s11}+Shift+V`, dividerAfter: true }, { action: "delete", label: bt6("contextMenu.delete"), shortcut: "Del", dividerAfter: !xt8.hasSelection && !xt8.cursorInTable }];
     if (xt8.hasSelection) {
-      m10.push({ action: "addComment", label: "Comment" });
+      m10.push({ action: "addComment", label: bt6("contextMenu.comment") });
       let y15 = (() => {
         try {
           return window.localStorage.getItem("translate:last-target");
@@ -104833,13 +105042,13 @@ var Ch2 = import_react40.forwardRef(function({ documentBuffer: t4, document: n$2
           return null;
         }
       })(), x17 = y15 && tt.find((C17) => C17.code === y15)?.label;
-      if (x17 && m10.push({ action: "translateQuickReplace", label: `Translate to ${x17}` }), m10.push({ action: "translateSelection", label: "Translate selection…" }), Fb && m10.push({ action: "aiRewrite", label: "Rewrite with AI" }), Hb2 && m10.push({ action: "aiSummarize", label: "Summarize with AI" }), Nb && m10.push({ action: "aiAsk", label: "Ask AI about this" }), m10.length > 0) {
+      if (/* AppMageOS change: no translation entries, they send the text to a public website */ Fb && m10.push({ action: "aiRewrite", label: "Rewrite with AI" }), Hb2 && m10.push({ action: "aiSummarize", label: "Summarize with AI" }), Nb && m10.push({ action: "aiAsk", label: "Ask AI about this" }), m10.length > 0) {
         let C17 = m10[m10.length - 1];
         C17 && (C17.dividerAfter = !xt8.cursorInTable);
       }
     }
-    return xt8.cursorInTable && m10.push({ action: "addRowAbove", label: "Insert row above" }, { action: "addRowBelow", label: "Insert row below" }, { action: "deleteRow", label: "Delete row", dividerAfter: true }, { action: "addColumnLeft", label: "Insert column left" }, { action: "addColumnRight", label: "Insert column right" }, { action: "deleteColumn", label: "Delete column", dividerAfter: true }, { action: "mergeCells", label: ci4?.table?.mergeCells ?? g2.table.mergeCells, disabled: !xt8.tableContext?.hasMultiCellSelection }, { action: "splitCell", label: ci4?.table?.splitCell ?? g2.table.splitCell, disabled: !xt8.tableContext?.canSplitCell, dividerAfter: true }, { action: "deleteTable", label: "Delete table", dividerAfter: true }), m10.push({ action: "selectAll", label: "Select All", shortcut: `${s11}+A` }), m10;
-  }, [xt8.hasSelection, xt8.cursorInTable, xt8.tableContext, Fb, Hb2, Nb]), fs2 = import_react40.useCallback(async (l11, s11, m10) => {
+    return xt8.cursorInTable && m10.push({ action: "addRowAbove", label: bt6("table.insertRowAbove") }, { action: "addRowBelow", label: bt6("table.insertRowBelow") }, { action: "deleteRow", label: bt6("table.deleteRow"), dividerAfter: true }, { action: "addColumnLeft", label: bt6("table.insertColumnLeft") }, { action: "addColumnRight", label: bt6("table.insertColumnRight") }, { action: "deleteColumn", label: bt6("table.deleteColumn"), dividerAfter: true }, { action: "mergeCells", label: ci4?.table?.mergeCells ?? g2.table.mergeCells, disabled: !xt8.tableContext?.hasMultiCellSelection }, { action: "splitCell", label: ci4?.table?.splitCell ?? g2.table.splitCell, disabled: !xt8.tableContext?.canSplitCell, dividerAfter: true }, { action: "deleteTable", label: bt6("table.deleteTable"), dividerAfter: true }), m10.push({ action: "selectAll", label: bt6("contextMenu.selectAll"), shortcut: `${s11}+A` }), m10;
+  }, [xt8.hasSelection, xt8.cursorInTable, xt8.tableContext, Fb, Hb2, Nb, bt6]), fs2 = import_react40.useCallback(async (l11, s11, m10) => {
     let y15 = z$2();
     if (!y15)
       return;
@@ -105899,6 +106108,16 @@ body { background: white; }
       C17.push(x17.create());
       let E26 = m10.state.tr.replaceWith(0, m10.state.doc.content.size, C17);
       return m10.dispatch(E26.scrollIntoView()), true;
+    }, openPageSetup: Fh /* AppMageOS change */, ...{
+      // AppMageOS change: what its own dialogs and margin cards do, for Office's commands
+      setPageSetup: (s11) => aP(s11),
+      trackedChanges: () => xA(fe9.current?.getView()?.state).entries,
+      settleChange: (s11, m10, y15) => Wo3.current[s11 ? "onAcceptChange" : "onRejectChange"](m10, y15),
+      settleComment: (s11, m10) => Wo3.current[{ resolve: "onCommentResolve", reopen: "onCommentUnresolve", delete: "onCommentDelete" }[m10]](s11)
+    }, commentParts: () => {
+      // AppMageOS change: the XML of the comments, which only the partial save writes
+      let { xml: s11, paraInfos: m10 } = Dn6(Xt4);
+      return { comments: s11, commentsExtended: zn5(m10), commentsIds: Bn4(m10), commentsExtensible: jn5(m10, Xt4) };
     }, setDocumentMode: (s11) => pe7.current(s11), getDocumentMode: () => ce7.current, getContent: () => ae8.state, setContent: ds3, getSelection: () => l11.getSelectionInfo(), import: Fo4, export: wn3, undo: () => fe9.current?.undo() ?? false, redo: () => fe9.current?.redo() ?? false, executeCommand: async (s11, m10) => {
       if (rl2(nr5.current, s11))
         return false;
@@ -105909,6 +106128,25 @@ body { background: white; }
       if (!x17)
         return false;
       try {
+        if (s11 === "applyStyle" || s11 === "clearStyle") {   // AppMageOS change: words get the look of the style at once, and lose it with it, as from the editor's own style list
+          let styles = ss2.current?.package?.styles, id = s11 === "applyStyle" ? m10 : null, styled = false;
+          y15.state.doc.nodesBetween(y15.state.selection.from, y15.state.selection.to, (node) => { node.attrs.styleId && (styled = true); });
+          if (styles && (id || styled)) {
+            let { paragraphFormatting, runFormatting } = as2(styles).resolveParagraphStyle(id);
+            return fr5(id, { paragraphFormatting, runFormatting })(y15.state, (tr) => {   // also what the line itself remembers of its old style
+              tr.doc.nodesBetween(tr.selection.from, tr.selection.to, (node, at) => { 
+                if (node.type.name !== "paragraph") return;
+                const attrs = { ...node.attrs, defaultTextFormatting: runFormatting ?? null }, was = attrs._originalFormatting;
+                if (was) {   // the style replaces what the file said about this paragraph's look
+                  attrs._originalFormatting = Object.fromEntries(Object.entries(was).filter(([key]) => !(key in paragraphLook({})) && key !== "alignment" && key !== "runProperties"));
+                  paragraphLookRead.set(attrs._originalFormatting, paragraphLook(attrs));
+                }
+                tr.setNodeMarkup(at, undefined, attrs);
+              });
+              y15.dispatch(tr);
+            });
+          }
+        }
         return (m10 === undefined ? x17() : x17(m10))(y15.state, y15.dispatch, y15);
       } catch (C17) {
         return console.error(`executeCommand('${s11}') threw:`, C17), false;
@@ -106653,5 +106891,9 @@ export {
   p14 as createDocumentWithText,
   export_ReactDOM as ReactDOM,
   export_React as React,
+  jt as paintPage /* AppMageOS change: these two, to measure pages that are not on screen */,
+  ts as clearPage,
+  closeHistory /* AppMageOS change: a command is one step to undo */,
+  TextSelection /* AppMageOS change: to choose text for a command */,
   Ch2 as DocxEditor
 };

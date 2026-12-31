@@ -1,5 +1,5 @@
 import { Logger } from "@appmage/app-sdk";
-import { escapeMediaText, escapeMediaText as esc, mediaImageHtml, readMediaRpc } from "../../MediaSearch.js";
+import { escapeMediaText, escapeMediaText as esc, listProblemHtml, mediaImageHtml, readMediaRpc } from "../../MediaSearch.js";
 
 const tr = (key, values) => globalThis.translationManager?.t(key, values) ?? key;
 
@@ -49,7 +49,9 @@ export class RadioHomeView {
 
     this._render();
     this._bind();
-    this.ready = this._fetchData();
+    const { radioCategory } = this.state;
+    this.state.radioCategory = null;
+    this.ready = radioCategory ? this._openCategory(radioCategory) : this._fetchData();
     this._subscribePlayback();
   }
 
@@ -98,6 +100,28 @@ export class RadioHomeView {
     }
   }
 
+  /** The stations of one genre or country. Going back or on to another one leaves a late answer behind. */
+  async _openCategory(filter) {
+    const request = this._request = (this._request || 0) + 1;
+    this.loadError = null;
+    this.activeCategoryFilter = filter;
+    this.categoryStations = [];
+    this.isLoading = true;
+    this._render();
+    this._bind();
+    try {
+      this.categoryStations = await readMediaRpc(this, request, "MediaRpc.getRadioStations", { type: filter.type, value: filter.value, limit: 40 }) || [];
+    } catch (err) {
+      if (err.code === "STALE_VIEW") return;
+      this.log.warn("Stations of a category could not be loaded", { type: filter.type, error: err?.message });
+      this.loadError = err.message;
+    }
+    if (this._destroyed || request !== this._request) return;
+    this.isLoading = false;
+    this._render();
+    this._bind();
+  }
+
   destroy() { this._destroyed = true; this._unsubscribePlayback?.(); }
 
   _render() {
@@ -116,6 +140,7 @@ export class RadioHomeView {
         </button>
       </div>
 
+      <p class="media-view-status" role="status"></p>
       <div class="media-radio-content">
         ${
           this.state.searchQuery ? this._renderExplore() :
@@ -138,7 +163,7 @@ export class RadioHomeView {
     const hue2 = (hue1 + 50) % 360;
     const bgGradient = `linear-gradient(135deg, hsl(${hue1}, 65%, 22%), hsl(${hue2}, 70%, 14%))`;
     const initial = name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "FM";
-    const sub = st.countrycode || st.codec || "LIVE";
+    const sub = st.countrycode || st.codec || tr("LIVE");
     const hasFavicon = Boolean(st.favicon && typeof st.favicon === "string" && st.favicon.trim().length > 0);
 
     return `
@@ -157,13 +182,15 @@ export class RadioHomeView {
     const { popular = [], trending = [], local = [], searchResults = [] } = this.radioData || {};
 
     if (this.state.searchQuery) {
+      if (this.loadError) return listProblemHtml();
       return `
         <div class="media-section">
-          <h2 class="media-section-title"><i class="bi bi-search"></i> Search Results for "${escapeMediaText(this.state.searchQuery)}" (${searchResults.length})</h2>
+          <h2 class="media-section-title"><i class="bi bi-search"></i> ${esc(tr("Results for “{query}” ({count})", { query: this.state.searchQuery, count: searchResults.length }))}</h2>
           ${this._renderStationGrid(searchResults)}
         </div>
       `;
     }
+    if (this.loadError) return listProblemHtml();
 
     return `
       <div class="media-home-scroll">
@@ -195,6 +222,7 @@ export class RadioHomeView {
 
   _renderFavorites() {
     const favorites = this.radioData?.favorites || [];
+    if (this.loadError) return listProblemHtml();
     if (favorites.length === 0) {
       return `
         <div class="media-empty-view">
@@ -220,8 +248,8 @@ export class RadioHomeView {
         <div class="media-detail-header">
           <button type="button" class="media-btn-icon media-btn-cat-back" title="Back to catalog" data-i18n-title="Back to catalog"><i class="bi bi-arrow-left"></i></button>
           <div class="media-detail-info">
-            <h2 class="media-detail-title">${esc(this.activeCategoryFilter.name)}</h2>
-            <div class="media-detail-meta">${this.isLoading ? "Fetching stations..." : `${this.categoryStations.length} live stations`}</div>
+            <h2 class="media-detail-title" data-i18n-skip>${esc(this.activeCategoryFilter.name)}</h2>
+            <div class="media-detail-meta">${esc(this.isLoading ? tr("Fetching stations...") : tr("{count} live stations", { count: this.categoryStations.length }))}</div>
           </div>
         </div>
         <div class="media-section">
@@ -241,14 +269,14 @@ export class RadioHomeView {
       <div class="media-home-scroll">
         <div class="media-section">
           <div class="media-section-header">
-            <h2 class="media-section-title"><i class="bi bi-tags-fill" style="color: var(--os-accent);"></i> Popular Genres & Tags</h2>
+            <h2 class="media-section-title"><i class="bi bi-tags-fill" style="color: var(--os-accent);"></i> ${esc(tr("Popular Genres & Tags"))}</h2>
           </div>
           <div class="media-tags-cloud">
             ${tags.map(t => {
               const count = typeof t.stationcount === "number" && t.stationcount > 0 ? `<span class="media-tag-count">${esc(t.stationcount.toLocaleString())}</span>` : "";
               return `
                 <button type="button" class="media-tag-pill" data-type="tag" data-val="${esc(t.name)}">
-                  ${esc(t.name)} ${count}
+                  <span data-i18n-skip>${esc(t.name)}</span> ${count}
                 </button>
               `;
             }).join("")}
@@ -257,14 +285,14 @@ export class RadioHomeView {
 
         <div class="media-section">
           <div class="media-section-header">
-            <h2 class="media-section-title"><i class="bi bi-globe" style="color: #06b6d4;"></i> Browse by Country</h2>
+            <h2 class="media-section-title"><i class="bi bi-globe" style="color: #06b6d4;"></i> ${esc(tr("Browse by Country"))}</h2>
           </div>
           <div class="media-tags-cloud">
             ${countries.map(c => {
               const count = typeof c.stationcount === "number" && c.stationcount > 0 ? `<span class="media-tag-count">${esc(c.stationcount.toLocaleString())}</span>` : "";
               return `
                 <button type="button" class="media-tag-pill" data-type="country" data-val="${esc(c.iso_3166_1 || c.name)}">
-                  ${esc(c.name)} ${count}
+                  <span data-i18n-skip>${esc(c.name)}</span> ${count}
                 </button>
               `;
             }).join("")}
@@ -275,6 +303,7 @@ export class RadioHomeView {
   }
 
   _renderStationGrid(stations, isFavoritesView = false) {
+    if (this.loadError) return listProblemHtml();
     if (!stations || stations.length === 0) {
       return `
         <div class="media-empty-view">
@@ -303,8 +332,8 @@ export class RadioHomeView {
                 </button>
               </div>
               <div class="media-card-body">
-                <div class="media-card-title media-truncate" title="${esc(st.name)}">${esc(st.name)}</div>
-                <div class="media-card-subtitle media-truncate" title="${esc(st.country || "Global")} • ${esc(st.codec || "MP3")}">${esc(st.country || "Global")} • ${esc(st.codec || "MP3")}</div>
+                <div class="media-card-title media-truncate" title="${esc(st.name)}" data-i18n-skip>${esc(st.name)}</div>
+                <div class="media-card-subtitle media-truncate" title="${esc(st.country || tr("Global"))} • ${esc(st.codec || "MP3")}">${esc(st.country || tr("Global"))} • ${esc(st.codec || "MP3")}</div>
               </div>
             </div>
           `;
@@ -378,59 +407,29 @@ export class RadioHomeView {
             }
           }
         } catch (err) {
-          this.log.error("Favorite toggle failed:", err);
+          this.log.warn("Favorite could not be changed", { error: err?.message });
+          const status = this.element.querySelector(".media-view-status");
+          if (status) status.textContent = tr("Your favorites could not be changed. Try again.");
         }
       });
     });
 
-    this.element.querySelectorAll("[data-type='tag']").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const tag = btn.getAttribute("data-val");
-        this.activeCategoryFilter = { type: "tag", name: `#${tag}` };
-        this.categoryStations = [];
-        this.isLoading = true;
-        this._render();
-        this._bind();
-        try {
-          if (this.appClient?.rpc) {
-            this.categoryStations = await this.appClient.rpc("MediaRpc.getRadioStations", { type: "tag", value: tag, limit: 40 }) || [];
-          }
-        } catch (err) {
-          this.log.warn("Tag fetch error:", err);
-          this.categoryStations = [];
-        } finally {
-          this.isLoading = false;
-          this._render();
-          this._bind();
-        }
-      });
-    });
+    this.element.querySelectorAll("[data-type='tag'], [data-type='country']").forEach(btn => btn.addEventListener("click", () => {
+      const { type, val: value } = btn.dataset;
+      this.ready = this._openCategory({ type, name: type === "tag" ? `#${value}` : value, value });
+    }));
 
-    this.element.querySelectorAll("[data-type='country']").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const country = btn.getAttribute("data-val");
-        this.activeCategoryFilter = { type: "country", name: country };
-        this.categoryStations = [];
-        this.isLoading = true;
-        this._render();
-        this._bind();
-        try {
-          if (this.appClient?.rpc) {
-            this.categoryStations = await this.appClient.rpc("MediaRpc.getRadioStations", { type: "country", value: country, limit: 40 }) || [];
-          }
-        } catch (err) {
-          this.log.warn("Country fetch error:", err);
-          this.categoryStations = [];
-        } finally {
-          this.isLoading = false;
-          this._render();
-          this._bind();
-        }
-      });
+    this.element.querySelector(".media-btn-view-retry")?.addEventListener("click", () => {
+      const filter = this.activeCategoryFilter;
+      if (filter) { this.ready = this._openCategory(filter); return; }
+      this.ready = this._fetchData();
+      this._render();
+      this._bind();
     });
 
     this.element.querySelector(".media-btn-cat-back")?.addEventListener("click", () => {
       this.activeCategoryFilter = null;
+      this.ready = this._fetchData();
       this._render();
       this._bind();
     });

@@ -222,12 +222,8 @@ export class MachinesBoxDetails extends DesktopComponentBase {
     };
     const save = button("Apply access", async () => {
       save.disabled = true;
-      try {
-        await host.runCommand("machines.box.configure", { name: box.id, folders });
-      } catch (error) {
-        status.textContent = error.message;
-        save.disabled = false;
-      }
+      // runCommand says what went wrong and answers null: the choice stays and can be tried again.
+      if (await host.runCommand("machines.box.configure", { name: box.id, folders }) === null) save.disabled = false;
     }, "machines-btn-primary");
     save.disabled = true;
     const render = () => {
@@ -269,7 +265,7 @@ export class MachinesBoxDetails extends DesktopComponentBase {
         folders.push({ id, mode: "ro" });
         save.disabled = false;
         render();
-      } catch (error) { status.textContent = error.message; }
+      } catch (error) { host.log?.warn("A folder could not be chosen", { error: error.message }); status.textContent = host.refusal(error, "The folder could not be added. Try again."); }
     });
     render();
     const warning = document.createElement("small");

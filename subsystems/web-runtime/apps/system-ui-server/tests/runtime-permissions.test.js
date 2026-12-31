@@ -17,6 +17,7 @@ import { ThreadPermissionStore } from "../src/server/ai/permissions/ThreadPermis
 import { RUNTIME_NOT_HERE } from "../src/server/accounts/BoxCliAccountProvider.js";
 import ClaudeCodeProvider from "../src/server/accounts/providers/ClaudeCodeProvider.js";
 import CodexProvider from "../src/server/accounts/providers/CodexProvider.js";
+import { AgentToolLoop } from "../src/server/ai/tools/AgentToolLoop.js";
 import AIAgentService from "../src/server/services/AIAgentService.js";
 
 const [DEFAULT] = BUILT_IN_PROFILES;
@@ -56,7 +57,7 @@ async function person(t) {
 }
 
 /** One turn in which the runtime makes this one call; `started: true` leaves the check before the start out. */
-async function turn(name, event, { permissions, cwd, threadId = "open", started = true }) {
+async function turn(name, event, { permissions, cwd, threadId = "open", started = true, says = false, seen = null }) {
   const { Adapter, yes } = RUNTIMES[name];
   let argv = null; let answer = null; let asked = false;
   const adapter = new Adapter(null, { accountId: "a", permissionService: permissions, boxArguments: async () => ["--remote=false", "exec", "box"], spawn: (_program, given) => {
@@ -74,7 +75,7 @@ async function turn(name, event, { permissions, cwd, threadId = "open", started 
     return proc;
   } });
   if (started) adapter.assertMayStart = async () => {};
-  if (permissions) permissions.onPending = (pending) => { asked = true; setImmediate(() => permissions.resolveApprovalDecision(pending.id, false)); };
+  if (permissions) permissions.onPending = (pending) => { asked = true; seen?.push(pending); setImmediate(() => permissions.resolveApprovalDecision(pending.id, says)); };
   const error = await adapter.executeTurn({ threadId, prompt: "p", cwd }).then(() => null, (failure) => failure);
   return { answer: asked ? "asked" : answer, argv, error };
 }
@@ -112,6 +113,70 @@ for (const [name, runtime] of Object.entries(RUNTIMES)) {
   });
 }
 
+test("a file that is already there is changed only after a yes, unless a rule of the person's own allows it", async (t) => {
+  const me = await person(t);
+  const developer = BUILT_IN_PROFILES.find(({ id }) => id === "developer"), withCommands = { ...developer, id: "mine", builtIn: false, rules: [FREE[0], ...developer.rules] };
+  await me.store.setProfileState("developer", { profile: withCommands, mode: "assisted" });
+  me.agent.toolLoop = new AgentToolLoop({ getService: async () => null, io: { emit() {} } }, { chat: async () => ({}) }, { info() {}, warn() {}, error() {}, debug() {}, event() {} });
+  fs.writeFileSync(path.join(me.project, "page.html"), "mine");
+  for (const [name, runtime] of Object.entries(RUNTIMES)) {
+    const says = async (file, threadId) => (await turn(name, runtime.write(file), { permissions: me.permissions, cwd: me.project, threadId })).answer;
+    assert.deepEqual([await says("page.html", "developer"), await says("new.html", "developer"), await says("page.html", "open")], ["asked", "yes", "yes"], name);
+    const start = async (threadId) => (await turn(name, runtime.command("ls"), { permissions: me.permissions, cwd: me.project, threadId, started: false })).error?.code;
+    assert.deepEqual([await start("developer"), await start("open")], ["RUNTIME_NOT_HERE", undefined], `${name}: not known to ask first, so it doesn't start`);
+  }
+});
+
+test("one yes covers the project until the task is done, so a session that changes many files asks once", async (t) => {
+  const me = await person(t);
+  me.agent.toolLoop = new AgentToolLoop({ getService: async () => null, io: { emit() {} } }, { chat: async () => ({}) }, { info() {}, warn() {}, error() {}, debug() {}, event() {} });
+  fs.mkdirSync(path.join(me.project, ".git")); fs.mkdirSync(path.join(me.project, "src")); fs.mkdirSync(path.join(me.home, "Other"));
+  const files = Array.from({ length: 100 }, (_, at) => path.join(me.project, at % 2 ? "src" : "", `f${at}.js`));
+  const elsewhere = path.join(me.home, "Other", "notes.txt"), hidden = path.join(me.project, ".env");
+  for (const file of [...files, elsewhere, hidden]) fs.writeFileSync(file, "mine");
+  for (const [name, runtime] of Object.entries(RUNTIMES)) {
+    await me.store.setProfileState(name, { profile: BUILT_IN_PROFILES.find(({ id }) => id === "developer"), mode: "assisted" });
+    const seen = [];
+    const says = async (file, yes = true) => (await turn(name, runtime.write(file), { permissions: me.permissions, cwd: me.project, threadId: name, says: yes, seen })).answer;
+    assert.equal(await says(files[0], false), "asked");
+    assert.equal(await says(files[0]), "asked", "a no covers nothing");
+    assert.match(seen[1].description, new RegExp(`Yes also covers making and changing other files in ${me.project} and its subfolders until this task is done`, "u"));
+    for (const file of files) assert.equal(await says(file), "yes", `${name} ${file}`);
+    assert.equal(seen.length, 2);
+    for (const file of [elsewhere, hidden, path.join(me.home, ".ssh", "config")]) assert.notEqual(await says(file, false), "yes", `${name}: not covered: ${file}`);
+    await me.store.setProfileState(name, { mode: "locked" });
+    assert.equal(await says(files[1]), "no", "locked meanwhile");
+    await me.store.setProfileState(name, { mode: "assisted" });
+    await me.agent._runtimeTurn({ executeTurn: async () => ({ type: "message", content: "done", exitCode: 0 }) }, { threadId: name });
+    assert.equal(await says(files[1], false), "asked", "the next task asks again");
+  }
+});
+
+for (const how of ["Stop", "the program's end"]) {
+  test(`a question still open at ${how} is taken back, and a late yes covers nothing in the next task`, async (t) => {
+    const me = await person(t);
+    me.agent.toolLoop = new AgentToolLoop({ getService: async () => null, io: { emit() {} } }, { chat: async () => ({}) }, { info() {}, warn() {}, error() {}, debug() {}, event() {} });
+    me.agent.permissionService = me.permissions;
+    await me.store.setProfileState("t", { profile: BUILT_IN_PROFILES.find(({ id }) => id === "developer"), mode: "assisted" });
+    fs.writeFileSync(path.join(me.project, "page.html"), "mine");
+    for (const [name, runtime] of Object.entries(RUNTIMES)) {
+      const controller = new AbortController(), seen = [], gone = [], procs = [];
+      me.permissions.onWithdrawn = (pending) => { gone.push(pending.id); };
+      const adapter = new runtime.Adapter(null, { accountId: "a", permissionService: me.permissions, boxArguments: async () => ["--remote=false", "exec", "box"], spawn: () => {
+        const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: () => proc.end(), end: () => { proc.stdout.end(); proc.emit("close", null); } });
+        proc.stdin.resume(); proc.stdout.write(`${JSON.stringify(runtime.write("page.html"))}\n`); procs.push(proc);
+        return proc;
+      } });
+      adapter.assertMayStart = async () => {};
+      me.permissions.onPending = (pending) => { seen.push(pending.id); setImmediate(() => (how === "Stop" ? controller.abort() : procs[0].end())); };
+      await me.agent._runtimeTurn(adapter, { threadId: "t", prompt: "p", cwd: me.project, signal: controller.signal });
+      assert.deepEqual([seen.length, gone, me.permissions.pendingApprovals.size], [1, seen, 0], name);
+      await assert.rejects(me.permissions.resolveApprovalDecision(seen[0], true), /no longer pending/u);
+      assert.equal((await turn(name, runtime.write("page.html"), { permissions: me.permissions, cwd: me.project, threadId: "t" })).answer, "asked", `${name}: the next task asks`);
+    }
+  });
+}
+
 test("Claude Code's own names for its tools are read as the tools they are, and a name nobody knows asks", async (t) => {
   const me = await person(t);
   await me.store.setProfileState("loose", { profile: { ...open, fallback: { shell: "allow", fileWrite: "allow" } }, mode: "assisted" });
@@ -126,7 +191,7 @@ test("a runtime that may not start, or ends without a word, is explained in the 
   const agent = Object.assign(Object.create(AIAgentService.prototype), { appServer: { getService: async () => ({ getSettings: async () => ({ language: "es" }) }) } });
   const reply = (executeTurn) => agent._runtimeTurn({ executeTurn }, {});
   assert.match((await reply(async () => { throw Object.assign(new Error("x"), { code: "RUNTIME_NOT_HERE" }); })).content, /^Claude Code y Codex todavía no funcionan/u);
-  assert.match((await reply(async () => ({ type: "message", content: "", exitCode: 2 }))).content, /App Center/u);
+  assert.match((await reply(async () => ({ type: "message", content: "", exitCode: 2 }))).content, /Centro de aplicaciones/u);
   assert.equal((await reply(async () => ({ type: "message", content: "done", exitCode: 0 }))).content, "done");
   await assert.rejects(reply(async () => { throw new Error("other"); }), /other/u);
   const outside = new CodexCliAdapter(null, { accountId: "a", boxArguments: async () => { throw new Error("No project is granted to this Box"); } });

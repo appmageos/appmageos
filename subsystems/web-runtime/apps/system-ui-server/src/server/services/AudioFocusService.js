@@ -21,6 +21,7 @@ export const FOCUS_PRIORITY = Object.freeze({
 // does not block the person's own voice session: they can say "Hey AppMage, take over the call"
 // (design defect 11). Such a voice session runs beside the call's focus, in `sideFocus`.
 export const ASSISTANT_OWNED_MEDIA = Object.freeze(["agent", "monitor"]);
+export const SESSION_LOCKED = "SESSION_LOCKED";
 const VOICE_TYPES = new Set([FocusType.ASSISTANT_VOICE, FocusType.AVATAR_VOICE]);
 
 /**
@@ -34,20 +35,42 @@ export default class AudioFocusService extends BaseService {
     this.sideFocus = null; // a voice session beside an Assistant-owned call
     this.inhibitors = new Set();
     this.preemptionHandlers = new Map();
+    this.unlockWaiters = [];
   }
 
   async initialize() {
+    // Locked until the lock says otherwise: the Assistant never listens behind a lock nobody could read.
+    this.setSessionLocked(null);
     try {
-      const sessionManager = await this.appServer.getService?.("SessionManagerService");
-      if (sessionManager) {
-        sessionManager.on?.("lock", () => this.addInhibitor("locked"));
-        sessionManager.on?.("unlock", () => this.removeInhibitor("locked"));
-        sessionManager.on?.("sleep", () => this.addInhibitor("suspending"));
-        sessionManager.on?.("resume", () => this.removeInhibitor("suspending"));
-      }
-    } catch (err) {
-      this.log.debug("SessionManagerService not present for AudioFocusService hooks", err);
+      const windows = await this.appServer.getService("DesktopWindowService");
+      this._offLock = windows.onSessionLock((locked) => this.setSessionLocked(locked));
+    } catch (error) {
+      this.log.error("AudioFocusService: nothing tells about the screen lock; the Assistant's voice stays off", { error: error?.message });
     }
+  }
+
+  isSessionLocked() { return this.inhibitors.has("locked"); }
+
+  /**
+   * The screen lock (DesktopWindowService.onSessionLock): only a clear false unlocks. Locking ends the Assistant's
+   * own voice session; a call with people keeps its focus.
+   */
+  setSessionLocked(locked) {
+    if (locked === false) {
+      if (!this.isSessionLocked()) return;
+      this.removeInhibitor("locked");
+      for (const waiting of this.unlockWaiters.splice(0)) waiting();
+      return;
+    }
+    if (this.isSessionLocked()) return;
+    this.addInhibitor("locked");
+    if (this.sideFocus) this._preemptSideFocus(SESSION_LOCKED);
+    if (VOICE_TYPES.has(this.activeFocus?.focusType)) this._preemptActiveFocus(SESSION_LOCKED);
+  }
+
+  /** Runs `then` once, at the next unlocking (now when the screen is not locked). */
+  whenUnlocked(then) {
+    if (this.isSessionLocked()) this.unlockWaiters.push(then); else then();
   }
 
   /**
@@ -100,6 +123,7 @@ export default class AudioFocusService extends BaseService {
     }
 
     const priority = FOCUS_PRIORITY[focusType] || 0;
+    if (VOICE_TYPES.has(focusType) && this.isSessionLocked()) return { success: false, reason: SESSION_LOCKED };
 
     // The person's voice beside a call the Assistant owns (and the call the voice session placed
     // keeps that session instead of ending it).
@@ -319,6 +343,7 @@ export default class AudioFocusService extends BaseService {
   }
 
   async onServerStop() {
+    this._offLock?.();
     this._preemptSideFocus("SERVER_STOPPING");
     if (this.activeFocus) {
       this._preemptActiveFocus("SERVER_STOPPING");

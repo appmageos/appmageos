@@ -8,7 +8,7 @@ export default class PowerRpc extends BaseRpc {
 
   async _service() { return this.appServer.getService("PowerService"); }
 
-  @rpcMethod({ permission: "system-only", risk: "read",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "read",
     description: "The power state: power mode (performance, balanced, power-saver) with the modes this computer offers and any degraded reason, battery, lid, whether Suspend is allowed (and why), what the lid and power button do, remote sessions keeping it awake, and the power settings.",
     schema: z.object({}).optional(),
   })
@@ -16,12 +16,20 @@ export default class PowerRpc extends BaseRpc {
     return (await this._service()).getState();
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", check: "PowerRpc.getState",
-    description: "Set the power mode through power-profiles-daemon: performance, balanced or power-saver (only modes this computer offers), and read it back.",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only", risk: "local-write", check: "PowerRpc.getState",
+    description: "Set the power mode, from this computer's own screen: performance, balanced or power-saver (only modes this computer offers), and read it back.",
     schema: z.object({ mode: z.enum(["performance", "balanced", "power-saver"]) }).strict(),
   })
   async setPowerMode({ mode }) {
     return (await this._service()).setPowerMode(mode);
+  }
+
+  @rpcMethod({ permission: "system-only", risk: "local-write", check: "PowerRpc.getState",
+    description: "Presentation mode on or off: the screen stays on, nothing locks or suspends by itself and no notification pops up, until it is switched off or the projector is unplugged. Without another display it ends after 2 hours (getState: presentationMinutesLeft); on again renews them. The panel shows a sign while it is on.",
+    schema: z.object({ on: z.boolean() }).strict(),
+  })
+  async setPresentation({ on }) {
+    return (await this._service()).setPresentation(on);
   }
 
   @rpcMethod({ permission: "system-only", risk: "local-write", evidence: "result",

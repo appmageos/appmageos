@@ -4,6 +4,7 @@
 // Design: project/docs/architecture/design/ui/window-memory-snapping-and-app-state.md
 import { escapeHtml as esc } from "@appmage/app-sdk";
 const GROUP = "desktop-behavior";
+const SAVE_REFUSED = { NO_WINDOW: "No open windows to save.", LIMIT: "There are too many saved layouts. Delete one first." };
 
 const TOGGLES = [
   { key: "snapToEdges", icon: "bi-layout-split", label: "Snap to screen edges", help: "Drag a window to an edge or a corner to fill that half or quarter. Drag it to the top to fill the screen." },
@@ -55,8 +56,9 @@ export default class WindowBehaviorPanel {
 
   async load(shell) {
     const [behavior, places] = await Promise.all([
-      shell.rpc("OSConfigurationRpc.getSettings", { name: GROUP }).catch(() => ({})),
-      shell.rpc("DesktopWindowRpc.listWindowPlaces", {}).catch(() => null),
+      // Not caught: "No saved layouts yet." is said only when there are none.
+      shell.rpc("OSConfigurationRpc.getSettings", { name: GROUP }),
+      shell.rpc("DesktopWindowRpc.listWindowPlaces", {}),
     ]);
     this.behavior = behavior && typeof behavior === "object" && !Array.isArray(behavior) ? behavior : {};
     this.layouts = Array.isArray(places?.layouts) ? places.layouts : [];
@@ -78,7 +80,7 @@ export default class WindowBehaviorPanel {
     const t = (k, p) => this.t(k, p);
     if (!this.layouts.length) return `<p class="row-desc" style="padding:4px 16px; color:var(--os-text-secondary, var(--bs-secondary-color));" data-i18n="No saved layouts yet.">${esc(t("No saved layouts yet."))}</p>`;
     return this.layouts.map((layout) => `<div class="settings-row window-layout-row" data-layout="${esc(layout.name)}" style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 16px;">
-      <span style="min-inline-size:0;"><span style="display:block; font-weight:700; overflow:hidden; text-overflow:ellipsis;">${esc(layout.name)}</span>
+      <span style="min-inline-size:0;"><span style="display:block; font-weight:700; overflow:hidden; text-overflow:ellipsis;" data-i18n-skip>${esc(layout.name)}</span>
         <span class="row-desc" style="display:block; font-size:var(--os-text-xs); color:var(--os-text-secondary, var(--bs-secondary-color));">${esc((layout.apps || []).map((a) => String(a).split(".").pop()).join(", "))}</span></span>
       <span style="display:flex; gap:6px; flex:none;">
         <button type="button" class="btn btn-sm btn-primary window-layout-restore" data-i18n="Restore">${esc(t("Restore"))}</button>
@@ -137,11 +139,11 @@ export default class WindowBehaviorPanel {
     if (el) el.textContent = text || "";
   }
 
-  /** Saves one option, on top of the stored group (another change may have happened meanwhile). */
+  /** Saves one option of the group, as os-cfg and the Assistant do. */
   async saveOption(shell, key, value) {
-    const current = (await shell.rpc("OSConfigurationRpc.getSettings", { name: GROUP }).catch(() => null)) || this.behavior || {};
-    this.behavior = { ...current, [key]: value };
-    await shell.rpc("OSConfigurationRpc.saveSettings", { name: GROUP, settings: this.behavior });
+    const result = await shell.rpc("OSConfigurationRpc.setSetting", { group: GROUP, key, value });
+    if (result?.ok === false) throw new Error(result.error || "Refused");
+    this.behavior = { ...this.behavior, [key]: value };
   }
 
   /** Each change is saved as it is made (immediate); this saves nothing more. */
@@ -150,8 +152,9 @@ export default class WindowBehaviorPanel {
   }
 
   async refreshLayouts(container) {
-    const places = await this.shell.rpc("DesktopWindowRpc.listWindowPlaces", {}).catch(() => null);
-    this.layouts = Array.isArray(places?.layouts) ? places.layouts : [];
+    const places = await this.shell.rpc("DesktopWindowRpc.listWindowPlaces", {}).catch((error) => { this.log.warn("Saved layouts not read", { error: error?.message }); return null; });
+    if (!Array.isArray(places?.layouts)) return; // the list stays as it was read last
+    this.layouts = places.layouts;
     const list = container.querySelector("#window-layouts");
     if (list) list.innerHTML = this.layoutsHtml();
   }
@@ -166,11 +169,11 @@ export default class WindowBehaviorPanel {
     });
     container.querySelector("#window-snap-grid")?.addEventListener("change", async (event) => {
       try { await this.saveOption(shell, "snapGrid", event.target.value); }
-      catch (error) { this.log.warn("Grid size not saved", error); this.status(container, t("Could not save that change.")); }
+      catch (error) { this.log.warn("Grid size not saved", error); event.target.value = this.behavior.snapGrid || "medium"; this.status(container, t("Could not save that change.")); }
     });
     container.querySelector("#window-frozen-wait")?.addEventListener("change", async (event) => {
       try { await this.saveOption(shell, "frozenAppWaitSeconds", Number(event.target.value)); }
-      catch (error) { this.log.warn("Frozen-app wait not saved", error); this.status(container, t("Could not save that change.")); }
+      catch (error) { this.log.warn("Frozen-app wait not saved", error); event.target.value = String(this.behavior.frozenAppWaitSeconds || 5); this.status(container, t("Could not save that change.")); }
     });
     container.querySelector("#window-forget-places")?.addEventListener("click", async () => {
       const reply = await shell.rpc("DesktopWindowRpc.forgetWindowMemory", {}).catch(() => null);
@@ -181,7 +184,7 @@ export default class WindowBehaviorPanel {
       const name = container.querySelector("#window-layout-name")?.value?.trim();
       if (!name) return;
       const reply = await shell.rpc("DesktopWindowRpc.saveWindowLayout", { name }).catch((error) => ({ ok: false, error: error?.message }));
-      this.status(container, reply?.ok ? t("Layout saved.") : (reply?.error || t("Could not save that change.")));
+      this.status(container, reply?.ok ? t("Layout saved.") : t(SAVE_REFUSED[reply?.code] || "Could not save that change."));
       if (reply?.ok) { container.querySelector("#window-layout-name").value = ""; await this.refreshLayouts(container); }
     });
     container.querySelector("#window-layouts")?.addEventListener("click", async (event) => {
@@ -190,10 +193,11 @@ export default class WindowBehaviorPanel {
       const name = row.dataset.layout;
       if (event.target.closest(".window-layout-restore")) {
         const reply = await shell.rpc("DesktopWindowRpc.restoreWindowLayout", { name }).catch((error) => ({ ok: false, error: error?.message }));
-        this.status(container, reply?.ok ? t("Layout restored.") : (reply?.error || t("Could not restore the layout.")));
+        this.status(container, reply?.ok ? t("Layout restored.") : t("Could not restore the layout."));
       } else if (event.target.closest(".window-layout-delete")) {
+        if (!await shell.destructiveDialog(t("Delete the layout “{name}”? Your windows stay where they are.", { name }), { title: t("Saved layouts"), labels: { primary: t("Delete"), secondary: t("Cancel") } })) return;
         const reply = await shell.rpc("DesktopWindowRpc.deleteWindowLayout", { name }).catch((error) => ({ ok: false, error: error?.message }));
-        this.status(container, reply?.ok ? t("Layout deleted.") : (reply?.error || t("Could not save that change.")));
+        this.status(container, reply?.ok ? t("Layout deleted.") : t("The layout was not deleted. Try again."));
         await this.refreshLayouts(container);
       }
     });

@@ -1,4 +1,5 @@
-import { esc, safeImageSrc, telHref, openLink } from "../escape.js";
+import { contactText, esc, safeImageSrc, telHref, openLink, reachUrl } from "../escape.js";
+import { birthdayWords } from "../birthday.js";
 import { deleteContacts, deleteQuestion } from "../contactDeletion.js";
 /**
  * ContactsDetailPane
@@ -6,6 +7,9 @@ import { deleteContacts, deleteQuestion } from "../contactDeletion.js";
  * Renders categorized communication channels (Phone, WhatsApp, Email),
  * linked aggregation sources, addresses, and associated lists.
  */
+
+const LABELS = { home: "Home", work: "Work", other: "Other" };
+const CHOICES = { retry: "Try again", keep: "Keep on This Computer Only", restore: "Put Back into {account}", delete: "Delete Here Too" };
 
 export class ContactsDetailPane {
   get log() { return this._log || (this._log = new window.Logger(this.constructor.name)); }
@@ -67,19 +71,19 @@ export class ContactsDetailPane {
             `}
             <div>
               <div style="display:flex; align-items:center; gap:10px;">
-                <h2 style="margin:0; font-size:calc(var(--os-text-base) * 1.571); font-weight:700; letter-spacing:-0.3px; color:var(--os-on-color);">${esc(c.displayName || "Unnamed")}</h2>
-                <button id="btn-detail-star" style="background:none; border:none; color:${c.starred ? '#ffc107' : 'rgba(255,255,255,0.3)'}; cursor:pointer; font-size:var(--os-text-lg); padding:2px;" title="${c.starred ? 'Remove from favorites' : 'Add to favorites'}">
+                <h2 style="margin:0; font-size:calc(var(--os-text-base) * 1.571); font-weight:700; letter-spacing:-0.3px; color:var(--os-on-color);" ${c.displayName ? "data-i18n-skip" : ""}>${esc(c.displayName || "Unnamed")}</h2>
+                <button id="btn-detail-star" style="background:none; border:none; color:${c.starred ? '#ffc107' : 'rgba(255,255,255,0.3)'}; cursor:pointer; font-size:var(--os-text-lg); padding:2px;" title="${esc(this.t(c.starred ? "Remove from favorites" : "Add to favorites"))}">
                   <i class="bi bi-${c.starred ? 'star-fill' : 'star'}"></i>
                 </button>
               </div>
               ${organizations[0]?.name ? `
                 <div style="font-size:var(--os-text-sm); color:var(--os-text-secondary, #94a3b8); margin-top:3px; font-weight:500;">
-                  ${organizations[0].title ? `${esc(organizations[0].title)} at ` : ''}${esc(organizations[0].name)}
+                  ${esc([organizations[0].title, organizations[0].name].filter(Boolean).join(" · "))}
                 </div>
               ` : ''}
               ${c.nickname ? `
                 <div style="font-size:var(--os-text-xs); color:var(--os-text-secondary, #94a3b8); margin-top:2px; font-style:italic;">
-                  "${esc(c.nickname)}"
+                  "<span data-i18n-skip>${esc(c.nickname)}</span>"
                 </div>
               ` : ''}
             </div>
@@ -96,11 +100,19 @@ export class ContactsDetailPane {
           </div>
         </div>
 
+        ${c.change ? `
+          <div id="contact-account-change" role="status" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:16px; padding:10px 14px; border-radius:var(--os-radius-sm); border:1px solid color-mix(in srgb, var(${c.change.status === "waiting" ? "--os-accent" : "--os-warning"}) 40%, transparent); background:color-mix(in srgb, var(${c.change.status === "waiting" ? "--os-accent" : "--os-warning"}) 12%, transparent); font-size:var(--os-text-sm);">
+            <i class="bi bi-${c.change.status === "waiting" ? "cloud-arrow-up" : "exclamation-triangle"}"></i>
+            <span style="flex:1 1 220px;">${esc(this.t(c.change.text, { account: c.change.account }))}</span>
+            ${c.change.choices.map(choice => `<button class="btn-sm-action btn-change-choice" data-choice="${esc(choice)}" style="padding:6px 12px; border-radius:var(--os-radius-sm); background:var(--os-surface-2, rgba(255,255,255,0.08)); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); color:var(--os-text-primary); font-size:var(--os-text-xs); font-weight:600; cursor:pointer;">${esc(this.t(CHOICES[choice], { account: c.change.account }))}</button>`).join("")}
+          </div>
+        ` : ''}
+
         <!-- Quick Channel Action Chips -->
         <div style="display:flex; align-items:center; gap:8px; margin-top:20px; flex-wrap:wrap;">
           ${primaryPhone ? `
             <a href="${esc(telHref(primaryPhone))}" class="action-chip-btn contact-tel-link" style="display:inline-flex; align-items:center; gap:6px; padding:6px 14px; border-radius:var(--os-radius-md); background:color-mix(in srgb, var(--os-accent) 15%, transparent); border:1px solid color-mix(in srgb, var(--os-accent) 30%, transparent); color:var(--os-accent); font-size:var(--os-text-xs); font-weight:600; text-decoration:none;">
-              <i class="bi bi-telephone-fill"></i> Call
+              <i class="bi bi-telephone-fill"></i> ${esc(this.t("Call"))}
             </a>
             <button id="btn-channel-whatsapp" data-phone="${esc(primaryPhone)}" class="action-chip-btn" style="display:inline-flex; align-items:center; gap:6px; padding:6px 14px; border-radius:var(--os-radius-md); background:color-mix(in srgb, var(--os-success) 15%, transparent); border:1px solid color-mix(in srgb, var(--os-success) 30%, transparent); color:var(--os-success); font-size:var(--os-text-xs); font-weight:600; cursor:pointer;">
               <i class="bi bi-whatsapp"></i> WhatsApp
@@ -108,11 +120,11 @@ export class ContactsDetailPane {
           ` : ''}
           ${primaryEmail ? `
             <button id="btn-channel-email" data-email="${esc(primaryEmail)}" class="action-chip-btn" style="display:inline-flex; align-items:center; gap:6px; padding:6px 14px; border-radius:var(--os-radius-md); background:color-mix(in srgb, var(--os-warning) 15%, transparent); border:1px solid color-mix(in srgb, var(--os-warning) 30%, transparent); color:var(--os-warning); font-size:var(--os-text-xs); font-weight:600; cursor:pointer;">
-              <i class="bi bi-envelope-fill"></i> Send Email
+              <i class="bi bi-envelope-fill"></i> ${esc(this.t("Send Email"))}
             </button>
           ` : ''}
           <button id="btn-channel-copy-card" class="action-chip-btn" style="display:inline-flex; align-items:center; gap:6px; padding:6px 14px; border-radius:var(--os-radius-md); background:var(--os-surface-2, rgba(255,255,255,0.06)); border:1px solid var(--os-border-color, rgba(255,255,255,0.1)); color:var(--os-text-primary, #fff); font-size:var(--os-text-xs); font-weight:600; cursor:pointer;">
-            <i class="bi bi-share"></i> Copy Info
+            <i class="bi bi-share"></i> ${esc(this.t("Copy Info"))}
           </button>
         </div>
       </div>
@@ -175,13 +187,33 @@ export class ContactsDetailPane {
               ${addresses.map(a => `
                 <div style="display:flex; align-items:flex-start; gap:12px;">
                   <i class="bi bi-geo-alt text-danger" style="font-size:var(--os-text-md); margin-top:2px;"></i>
-                  <div>
-                    <div style="font-size:var(--os-text-sm); color:var(--os-on-color);">${esc(a.formatted || [a.street, a.city, a.region, a.postalCode].filter(Boolean).join(" "))}</div>
-                    <div style="font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd); text-transform:capitalize;">${esc(a.label || 'Home')}</div>
+                  <div style="flex:1; min-width:0;">
+                    <div style="font-size:var(--os-text-sm); color:var(--os-text-primary); white-space:pre-line; overflow-wrap:anywhere;">${esc(a.address)}</div>
+                    <div style="font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd); text-transform:capitalize;">${esc(this.t(LABELS[a.label] || a.label))}</div>
                   </div>
+                  <button class="btn-copy-val" data-val="${esc(a.address)}" style="background:none; border:none; color:var(--os-text-secondary, #adb5bd); cursor:pointer; padding:4px 8px; font-size:var(--os-text-sm);" title="Copy" data-i18n-title="Copy"><i class="bi bi-clipboard"></i></button>
                 </div>
               `).join("")}
             </div>
+          </div>
+        ` : ''}
+
+        <!-- Websites and Birthday Card -->
+        ${websites.length || c.birthday ? `
+          <div class="section-card" style="background:var(--os-surface-1, #1e1e26); border:1px solid var(--os-border-color, rgba(255,255,255,0.06)); border-radius:var(--os-radius-md); padding:16px 20px; display:flex; flex-direction:column; gap:12px;">
+            ${websites.map(w => `
+              <div style="display:flex; align-items:center; gap:12px;">
+                <i class="bi bi-globe2" style="font-size:var(--os-text-md);"></i>
+                <button class="btn-open-website" data-url="${esc(w.value)}" style="background:none; border:none; padding:0; text-align:start; color:var(--os-accent, #6366f1); cursor:pointer; font-size:var(--os-text-sm); overflow-wrap:anywhere;" title="${esc(this.t("Open website"))}">${esc(w.value)}</button>
+              </div>`).join("")}
+            ${c.birthday ? `
+              <div style="display:flex; align-items:center; gap:12px;">
+                <i class="bi bi-cake2" style="font-size:var(--os-text-md);"></i>
+                <div>
+                  <div id="contact-birthday" style="font-size:var(--os-text-sm); color:var(--os-text-primary);">${esc(birthdayWords(c.birthday, this.store.appClient?.tx?.currentLanguage))}</div>
+                  <div style="font-size:var(--os-text-2xs); color:var(--os-text-secondary, #adb5bd);">${esc(this.t("Birthday"))}</div>
+                </div>
+              </div>` : ''}
           </div>
         ` : ''}
 
@@ -189,7 +221,20 @@ export class ContactsDetailPane {
         ${notesText ? `
           <div class="section-card" style="background:var(--os-surface-1, #1e1e26); border:1px solid var(--os-border-color, rgba(255,255,255,0.06)); border-radius:var(--os-radius-md); padding:16px 20px;">
             <div style="font-size:var(--os-text-2xs); font-weight:700; letter-spacing:0.05em; color:var(--os-text-secondary, #94a3b8); text-transform:uppercase; margin-bottom:8px;" data-i18n="Notes">Notes</div>
-            <div style="font-size:var(--os-text-sm); line-height:1.5; color:var(--os-text-primary, #fff); white-space:pre-wrap;">${esc(notesText)}</div>
+            <div class="os-own-text" style="font-size:var(--os-text-sm); line-height:1.5; color:var(--os-text-primary, #fff); white-space:pre-wrap;">${esc(notesText)}</div>
+          </div>
+        ` : ''}
+
+        ${c.lists?.length ? `
+          <div class="section-card" style="background:var(--os-surface-1, #1e1e26); border:1px solid var(--os-border-color, rgba(255,255,255,0.06)); border-radius:var(--os-radius-md); padding:16px 20px;">
+            <div style="font-size:var(--os-text-2xs); font-weight:700; letter-spacing:0.05em; color:var(--os-text-secondary, #94a3b8); text-transform:uppercase; margin-bottom:12px;" data-i18n="Lists">Lists</div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px;">
+              ${c.lists.map(list => `
+                <span style="display:inline-flex; align-items:center; gap:6px; padding-inline:12px 4px; background:var(--os-surface-2, rgba(255,255,255,0.06)); border-radius:var(--os-radius-md); font-size:var(--os-text-sm); overflow-wrap:anywhere;">
+                  <span data-i18n-skip>${esc(list.name)}</span>
+                  <button type="button" class="btn-leave-list" data-list-id="${esc(list.id)}" style="background:none; border:none; color:var(--os-text-secondary, #adb5bd); cursor:pointer; padding:6px 8px;" title="${esc(this.t("Remove from list"))}" aria-label="${esc(`${this.t("Remove from list")}: ${list.name}`)}"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                </span>`).join("")}
+            </div>
           </div>
         ` : ''}
 
@@ -199,15 +244,15 @@ export class ContactsDetailPane {
           <div style="display:flex; flex-direction:column; gap:8px;">
             ${rawSources.length === 0 ? `
               <div style="font-size:var(--os-text-xs); color:var(--os-text-secondary, #adb5bd); display:flex; align-items:center; gap:8px;">
-                <i class="bi bi-hdd-fill"></i> Local OS Address Book
+                <i class="bi bi-hdd-fill"></i> ${esc(this.t("This computer"))}
               </div>
             ` : rawSources.map(s => `
               <div style="display:flex; align-items:center; justify-content:space-between; padding:6px 10px; background:var(--os-surface-2, rgba(255,255,255,0.04)); border-radius:var(--os-radius-sm); font-size:var(--os-text-xs);">
                 <div style="display:flex; align-items:center; gap:8px;">
                   <i class="bi bi-${s.providerType === 'whatsapp' ? 'whatsapp text-success' : s.providerType === 'google' ? 'google text-danger' : 'person-badge'}"></i>
-                  <span>${esc(s.accountName || s.sourceId || 'Connected Account')}</span>
+                  <span>${esc([s.providerType === "local" ? this.t("This computer") : s.sourceName, s.name].filter(Boolean).join(" · "))}</span>
                 </div>
-                <span style="font-size:calc(var(--os-text-base) * 0.714); color:var(--os-text-secondary, #adb5bd);">ID: ${esc(s.sourceContactId || s.id || 'raw')}</span>
+                ${rawSources.length > 1 && s.rawContactId ? `<button class="btn-sm-action btn-split-entry" data-raw-id="${esc(s.rawContactId)}" style="padding:4px 10px; border-radius:var(--os-radius-sm); background:var(--os-surface-2, rgba(255,255,255,0.08)); border:1px solid var(--os-border-color, rgba(255,255,255,0.12)); color:var(--os-text-primary); font-size:var(--os-text-xs); font-weight:600; cursor:pointer;">${esc(this.t("Separate"))}</button>` : ""}
               </div>
             `).join("")}
           </div>
@@ -222,6 +267,25 @@ export class ContactsDetailPane {
     // Star toggle
     this.container.querySelector("#btn-detail-star")?.addEventListener("click", () => {
       this.store.run("contacts.favorite.set", { contactId: contact.id, starred: !(contact.starred === true || contact.starred === 1) });
+    });
+
+    // What to do about a change the account doesn't have
+    this.container.querySelectorAll(".btn-change-choice").forEach(btn => {
+      btn.addEventListener("click", () => { btn.disabled = true; this.store.run("contacts.change.decide", { contactId: contact.id, choice: btn.dataset.choice }).then(() => { if (btn.isConnected) btn.disabled = false; }); });
+    });
+
+    // An entry that belongs to someone else
+    this.container.querySelectorAll(".btn-leave-list").forEach(btn => {
+      btn.addEventListener("click", () => { btn.disabled = true; this.store.run("contacts.list.membership.set", { listId: btn.dataset.listId, contactIds: [contact.id], isMember: false }).then(() => { if (btn.isConnected) btn.disabled = false; }); });
+    });
+
+    this.container.querySelectorAll(".btn-split-entry").forEach(btn => {
+      btn.addEventListener("click", () => this.store.openConfirmModal({
+        title: this.t("Separate this entry?"),
+        message: this.t("It becomes a contact of its own again. Nothing is deleted."),
+        confirmText: this.t("Separate"),
+        onConfirm: async () => { await this.store.execute("contacts.contact.split", { contactId: contact.id, rawContactId: btn.dataset.rawId }); }
+      }));
     });
 
     // Edit button
@@ -252,18 +316,22 @@ export class ContactsDetailPane {
     this.container.querySelector("#btn-channel-whatsapp")?.addEventListener("click", (e) => {
       const phone = e.currentTarget.dataset.phone;
       if (phone) {
-        this._openLink("https://wa.me/" + phone.replace(/[^0-9]/gu, ""));
+        this._openLink(reachUrl("whatsapp", phone));
       }
     });
 
     // Send Email Action (Routes to Mail app or mailto:)
     const handleEmail = (email) => {
       if (!email) return;
-      this._openLink(`mailto:${encodeURIComponent(email)}`);
+      this._openLink(reachUrl("email", email));
     };
 
     this.container.querySelector("#btn-channel-email")?.addEventListener("click", (e) => {
       handleEmail(e.currentTarget.dataset.email);
+    });
+
+    this.container.querySelectorAll(".btn-open-website").forEach(btn => {
+      btn.addEventListener("click", () => this._openLink(reachUrl("website", btn.dataset.url)));
     });
 
     this.container.querySelectorAll(".btn-send-email-to").forEach(btn => {
@@ -284,11 +352,8 @@ export class ContactsDetailPane {
 
     // Copy Info Card
     this.container.querySelector("#btn-channel-copy-card")?.addEventListener("click", () => {
-      const text = [String(contact.displayName ?? ""),
-        ...(contact.phones || []).map(p => `${String(p.label ?? "")}: ${String(p.value ?? "")}`),
-        ...(contact.emails || []).map(e => `${String(e.label ?? "")}: ${String(e.value ?? "")}`)].join("\n");
       const btn = this.container.querySelector("#btn-channel-copy-card");
-      return this._copyText(text, btn, `<i class="bi bi-check-lg text-success"></i> ${esc(this.t("Copied!"))}`);
+      return this._copyText(contactText(contact), btn, `<i class="bi bi-check-lg text-success"></i> ${esc(this.t("Copied!"))}`);
     });
   }
 
@@ -300,7 +365,10 @@ export class ContactsDetailPane {
   _openLink(url) {
     openLink((method, params) => this.store.rpc(method, params), url)
       .then(opened => { if (!opened) this.log.warn("Refused to open a link that is not http(s), mailto or tel"); })
-      .catch(error => this.log.error("Could not open link:", error));
+      .catch(error => {
+        this.log.error("Could not open link:", error);
+        this.store.showFailure(this.t("The link could not be opened. Try again."));
+      });
   }
 
   async _copyText(text, button, successHtml) {

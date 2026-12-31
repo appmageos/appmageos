@@ -1,24 +1,36 @@
 import { Logger } from "@appmage/app-sdk";
 import { AudioMediaBackend } from "./AudioMediaBackend.js";
 import { VideoMediaBackend } from "./VideoMediaBackend.js";
+import { failureKind, failureTitle, isNetworkSource, sourceOf } from "./PlaybackFailure.js";
 import { MediaSubtitleManager, MediaBufferingController } from "./MediaTrackManager.js";
+
+/** After so many in a row the list stops: more likely the disk or the network is gone than every title broken. */
+const FAILURES_IN_A_ROW = 3;
 
 export class MediaPlaybackController {
   get log() { return this._log || (this._log = (typeof window !== "undefined" && window.Logger) ? new window.Logger(this.constructor.name) : new Logger(this.constructor.name)); }
   constructor({ playbackState, queueController, sourceResolver, appClient }) {
     this.state = playbackState;
     this.queue = queueController;
+    this.queue.playsOutside = () => Boolean(this.state.currentTrack) && ["playing", "loading", "stalled", "paused"].includes(this.state.status);
     this.resolver = sourceResolver;
     this.appClient = appClient;
 
     this.activeBackend = null;
     this.lastTimeUpdate = 0;
     this.resumeSaveTimer = null;
+    this._attempt = 0; // counts playTrack calls: what a replaced one still reports is not said
+    this._starting = null; // { error } while an attempt starts: its backend may report the failure twice
+    this._current = null; // { item, skip }
+    this._failures = 0;
 
     this._initBackends();
-    this.subtitleManager = new MediaSubtitleManager(this.state, this.videoBackend);
+    this.subtitleManager = new MediaSubtitleManager(this.state, this.videoBackend, this.appClient);
     this.buffering = new MediaBufferingController(this.state);
   }
+
+  /** What was asked to play last, as the queue holds it. */
+  get currentItem() { return this._current?.item ?? null; }
 
   getAnalyser() {
     return this.audioBackend?.getAnalyser?.();
@@ -37,10 +49,10 @@ export class MediaPlaybackController {
         this._startResumePointSaving();
       },
       onPause: () => {
-        if (this.state.status !== "loading") {
+        if (this.state.status !== "loading" && this.state.status !== "error") {
           this.state.setStatus("paused");
         }
-        this._saveCurrentResumePoint();
+        this.saveResumePoint();
       },
       onWaiting: () => {
         if (this.state.status === "playing") {
@@ -51,6 +63,7 @@ export class MediaPlaybackController {
         if (this.state.status === "stalled") {
           this.buffering.handleRecovery();
         }
+        if (currentTime > 2 && this.state.status === "playing") this._failures = 0;
         const now = Date.now();
         // Throttle UI notification to ~10Hz (100ms)
         if (now - this.lastTimeUpdate > 90) {
@@ -72,15 +85,13 @@ export class MediaPlaybackController {
           this.log.warn("Media end-of-track transition failed", { message: error.message });
         });
       },
-      onError: (msg) => {
-        this.state.setStatus("error", msg);
-        this._stopResumePointSaving();
+      onError: (msg, cause) => {
+        const error = Object.assign(new Error(msg), { mediaErrorCode: cause?.code });
+        if (this._starting) this._starting.error ||= error;
+        else if (this.state.status !== "error") this._failed(error, this._attempt);
       },
       onTracksDiscovered: ({ subtitleTracks }) => {
-        this.state.setTracks({
-          subtitleTracks,
-          activeSubtitle: this.state.activeSubtitleTrack
-        });
+        this.subtitleManager.found(subtitleTracks);
       },
       onSystemVolumeChange: (vol, muted) => {
         this.state.setVolumeFromSystem(vol, muted);
@@ -97,14 +108,23 @@ export class MediaPlaybackController {
     this.activeBackend = this.audioBackend;
   }
 
-  async playTrack(item, { resume = true } = {}) {
+  /**
+   * @param {{ resume?: boolean, skip?: boolean, automatic?: boolean }} [options] skip: when it can't be played and is
+   * the queue's current title, go on with the next one; automatic: the queue goes on by itself after a failure
+   */
+  async playTrack(item, { resume = true, skip = true, automatic = false } = {}) {
+    const attempt = ++this._attempt;
+    const replaced = () => attempt !== this._attempt;
+    const starting = this._starting = { error: null };
+    this._current = { item, skip };
+    let loaded = false;
+    if (!automatic) { this._failures = 0; this.state.setNotice(null); }
     try {
       this.state.setStatus("loading");
       const resolved = await this.resolver.resolve(item);
+      if (replaced()) return;
 
-      if (resolved.isPlaylist && resolved.items?.length > 0) {
-        return this.playQueue(resolved.items, 0);
-      }
+      if (resolved.isPlaylist) return this.playQueue(resolved.items, 0);
 
       // Check which backend to activate
       const isVideo = resolved.kind === "video";
@@ -112,12 +132,16 @@ export class MediaPlaybackController {
       const prevBackend = isVideo ? this.audioBackend : this.videoBackend;
 
       await prevBackend.pause();
+      if (replaced()) return;
       this.activeBackend = nextBackend;
+      loaded = true;
 
       this.state.setTrack(resolved);
+      void this.subtitleManager.open(resolved);
 
       // Load media
       await this.activeBackend.load(resolved.streamUrl, resolved, this.queue?.items, this.queue?.currentIndex);
+      if (replaced()) return;
       this.activeBackend.setVolume(this.state.volume);
       this.activeBackend.setMuted(this.state.muted);
       await this.activeBackend.setPlaybackRate(this.state.playbackRate);
@@ -126,6 +150,7 @@ export class MediaPlaybackController {
       if (resume && !resolved.isLive && this.appClient?.rpc) {
         try {
           const pt = await this.appClient.rpc("MediaRpc.getResumePoint", { sourceUri: resolved.sourceUri });
+          if (replaced()) return;
           if (pt && pt.position > 10) {
             await this.activeBackend.seek(pt.position);
           }
@@ -133,26 +158,74 @@ export class MediaPlaybackController {
       }
 
       await this.activeBackend.play();
+      if (replaced()) return;
+      if (starting.error) throw starting.error;
+      this._starting = null;
 
       // Record to play history
       if (this.appClient?.rpc) {
-        this.appClient.rpc("MediaRpc.recordPlay", {
-          mediaId: resolved.id,
-          sourceUri: resolved.sourceUri,
-          sourceKind: `${resolved.sourceType}_${resolved.kind}`,
-          title: resolved.title,
-          subtitle: resolved.artist || resolved.album || "",
-          duration: resolved.duration
-        }).catch(() => {});
+        if (resolved.detailsLater) void this._addDetails(resolved).then(() => this._recordPlay(resolved));
+        else this._recordPlay(resolved);
 
         if (resolved.sourceType === "radio" && resolved.stationuuid) {
           this.appClient.rpc("MediaRpc.recordRadioClick", { stationuuid: resolved.stationuuid }).catch(() => {});
         }
       }
     } catch (err) {
-      this.log.error("playTrack error:", err);
-      this.state.setStatus("error", err.message);
+      if (replaced()) return;
+      this._starting = null;
+      // What played before goes on in its backend when the new one could not even be found.
+      if (!loaded) await Promise.resolve(this.activeBackend?.pause()).catch(() => {});
+      if (!replaced()) await this._failed(Object.assign(err, { mediaErrorCode: err.mediaErrorCode ?? starting.error?.mediaErrorCode }), attempt);
     }
+  }
+
+  /** A file the library doesn't know plays first; its title and cover come after. */
+  async _addDetails(track) {
+    delete track.detailsLater;
+    try { this.state.completeTrack(track, await this.resolver.details(track)); }
+    catch (error) { this.log.warn("The file's own title and cover could not be read", { message: error?.message }); }
+  }
+
+  _recordPlay(track) {
+    this.appClient.rpc("MediaRpc.recordPlay", {
+      mediaId: track.id,
+      sourceUri: track.sourceUri,
+      sourceKind: `${track.sourceType}_${track.kind}`,
+      title: track.title,
+      subtitle: track.artist || track.album || "",
+      duration: track.duration
+    }).catch(() => {});
+  }
+
+  /** An attempt failed: say it, and go on with the queue when the title was its current one. */
+  async _failed(error, attempt) {
+    const { item, skip } = this._current || {};
+    this.log.warn("Media could not be played", { message: error.message });
+    this._stopResumePointSaving();
+    this.state.setStatus("error", error.message);
+    if (!item) return;
+    let kind = failureKind(error, item);
+    if (kind !== "missing" && !isNetworkSource(item) && await this.resolver.isMissing?.(sourceOf(item))) kind = "missing";
+    if (attempt !== this._attempt) return;
+    this._failures += 1;
+    const queue = this.queue, count = this._failures, stopped = count >= FAILURES_IN_A_ROW;
+    // Another station is not what someone who chose a station wants, and WebKit's refusal to start needs a click.
+    const next = skip && !stopped && error.name !== "NotAllowedError" && !item.isLive && item.sourceType !== "radio" && !item.stationuuid
+      // What waits in the queue comes after a title that isn't in it.
+      && this.state.repeatMode !== "one" && (queue?.waiting || (queue?.items.length > 1 && sourceOf(queue.getCurrent()) === sourceOf(item)))
+      && queue.hasNext(this.state.repeatMode, this.state.shuffle);
+    this.state.setNotice({ kind, title: failureTitle(item), item, count, next: Boolean(next), stopped: stopped && queue?.items.length > 1 });
+    if (next) await this.playTrack(queue.advance(this.state.repeatMode, this.state.shuffle), { automatic: true });
+  }
+
+  /** "Try again" on the line that says what did not play. */
+  async retryFailed() {
+    const item = this.state.notice?.item;
+    if (!item) return;
+    const index = this.queue.items.findIndex(entry => sourceOf(entry) === sourceOf(item));
+    if (index >= 0 && index !== this.queue.currentIndex) this.queue.select(index);
+    await this.playTrack(item);
   }
 
   async playQueue(items, startIndex = 0) {
@@ -165,6 +238,7 @@ export class MediaPlaybackController {
   }
 
   async togglePlayPause() {
+    if (!this.state.currentTrack && this.queue.waiting) this.queue.select(this.queue.currentIndex);
     const track = this.state.currentTrack || this.queue.getCurrent() || this.queue.items[0];
     if (!track) return;
 
@@ -229,8 +303,9 @@ export class MediaPlaybackController {
     }
   }
 
+  /** Repeat One repeats a title that ended; whoever asks for the next one gets the next one. */
   async next() {
-    const nextItem = this.queue.advance(this.state.repeatMode, this.state.shuffle);
+    const nextItem = this.queue.advance(this.state.repeatMode === "one" ? "all" : this.state.repeatMode, this.state.shuffle);
     if (nextItem) {
       await this.playTrack(nextItem);
     } else {
@@ -285,7 +360,7 @@ export class MediaPlaybackController {
   }
 
   async _handleTrackEnded() {
-    this._saveCurrentResumePoint(true);
+    this.saveResumePoint(true);
     if (this.state.repeatMode === "one") {
       await this.seek(0);
       await this.play();
@@ -299,7 +374,7 @@ export class MediaPlaybackController {
   _startResumePointSaving() {
     this._stopResumePointSaving();
     this.resumeSaveTimer = setInterval(() => {
-      this._saveCurrentResumePoint();
+      this.saveResumePoint();
     }, 10000);
   }
 
@@ -310,12 +385,13 @@ export class MediaPlaybackController {
     }
   }
 
-  _saveCurrentResumePoint(completed = false) {
+  /** Resolves when it is stored, or at once when there is nothing to remember. */
+  async saveResumePoint(completed = false) {
     const tr = this.state.currentTrack;
     if (!tr || tr.isLive || !this.appClient?.rpc) return;
 
     if (tr.kind === "video" || tr.duration > 300) {
-      this.appClient.rpc("MediaRpc.saveResumePoint", {
+      return this.appClient.rpc("MediaRpc.saveResumePoint", {
         sourceUri: tr.sourceUri,
         title: tr.title,
         kind: tr.kind,

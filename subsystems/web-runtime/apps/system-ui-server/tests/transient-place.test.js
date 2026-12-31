@@ -23,6 +23,7 @@ function fixture({ refresh } = {}) {
   Object.assign(service, {
     transientGeneration: 0, activeTransientByLane: new Map(), transientTarget: () => host, listAvailableApps: async () => [],
     log: { debug() {}, warn() {}, info() {} },
+    sessionLock: { locked: false, known: true, isLocked: async () => false },
     appServer: { io: { emit() {} }, getService: async name => (name === "AppMageCompositorService" ? compositor : name === "DesktopWindowService" ? service : null) }
   });
   const open = async request => { await service.openTransientSurface({ placement: "center", source: { coordinateSpace: "screen" }, ...request }); return sent.at(-1).payload; };

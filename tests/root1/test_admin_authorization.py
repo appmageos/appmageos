@@ -48,8 +48,8 @@ TABLE = authorization.TABLE
 
 
 def arguments(name):
-    """Arguments that make UserManage an administrator's request; no other rule looks at them."""
-    return ("privilege", "someone-else", "{}") if name == "UserManage" else ()
+    """Arguments that make a request an administrator's where the rule looks at them."""
+    return {"UserManage": ("privilege", "someone-else", "{}"), "SignInPhotoRemove": ("1001",)}.get(name, ())
 
 
 class AdminAuthorizationTests(unittest.TestCase):
@@ -118,6 +118,16 @@ class AdminAuthorizationTests(unittest.TestCase):
             self.assertEqual([("org.appmage.remote-session.control", False)], admin.asked)  # polkit asks for the password
             for name in ("RemoteSessionCreate", "RemoteSessionReconnect", "RemoteSessionResize", "RemoteSessionList"):
                 self.refused(Root(admin=False), name, "mine")
+
+    def test_the_whole_computer_is_ended_from_far_away_by_the_portals_service_or_an_administrator_only(self):
+        for name in ("RemoteSessionSwitchConsoleUser", "RemoteSessionLogoutConsoleUser", "RemoteSessionReboot", "RemoteSessionPoweroff"):
+            with self.subTest(name), mock.patch.object(authorization.pwd, "getpwnam", return_value=types.SimpleNamespace(pw_uid=961)):
+                self.refused(Root(admin=False), name)
+                self.refused(Root(admin=False, window=True), name)
+                self.refused(Root(admin=False, agent=False, uid=953), name)
+                self.refused(Root(admin=False, agent=False, uid=962), name)
+                self.refused(Root(uid=961, agent=False, admin=False, polkit=False), name)
+                self.assertTrue(Root(uid=961, agent=False, admin=False).call(name, lambda *_: True))
 
     def test_everyone_signed_in_counts_wherever_they_are(self):
         sessions = [("ravi", 1000, "seat0", "user"), ("dee", 1001, None, "user"), ("greeter", 953, "seat0", "greeter"),

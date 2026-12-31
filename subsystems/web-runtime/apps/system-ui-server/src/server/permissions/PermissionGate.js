@@ -18,7 +18,7 @@
 
 import os from "node:os";
 import path from "node:path";
-import { Logger, readJsonSafe, writeJsonAtomic, withFileLock } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, readJsonSafe, writeJsonAtomic, withFileLock, savedOrInPlace } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { APPLICATION_PACKAGES } from "../../client/core/application-packages.generated.js";
 import { protectedAt, protectedPlaces } from "../ai/permissions/ProtectedPlaces.js";
 import { realEntry, realPlace } from "./ApprovedPlaces.js";
@@ -439,7 +439,7 @@ export class PermissionGate {
       name: r.name, trust: r.trust, requested: r.requested.map(grantKey), granted: r.granted.map(grantKey),
       picked: [...(this.#picked.get(id) || [])].filter(([, p]) => p.remember).map(([file, p]) => ({ path: file, folder: p.folder, writable: p.writable })),
     }]));
-    await withFileLock(this.file, () => writeJsonAtomic(this.file, { version: STORE_VERSION, apps }));
+    await savedOrInPlace(withFileLock(this.file, () => writeJsonAtomic(this.file, { version: STORE_VERSION, apps })));
   }
 
   /**

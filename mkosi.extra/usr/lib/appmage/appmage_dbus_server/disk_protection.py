@@ -33,6 +33,7 @@ import dbus
 import appmage_disk_protection as shared
 
 from . import home_quota, recovery_key
+from .homed_record import UNCONFIRMED
 from .system_mode import INSTALLED_MARKER
 
 LOG = logging.getLogger("appmage-dbus-server.disk-protection")
@@ -270,7 +271,8 @@ class DiskProtection:
             old_tokens = self.recovery_tokens(before)
             old_path = stack.enter_context(shared.secret_file(old.encode(), self.scratch_root, prefix="disk-key."))
             new_path = stack.enter_context(shared.secret_file(new.encode(), self.scratch_root, prefix="disk-key."))
-            self.tool("add-key", ["cryptsetup", "luksAddKey", "--batch-mode", f"--key-file={old_path}",
+            self.tool("add-key", ["cryptsetup", "luksAddKey", "--batch-mode",
+                                  *shared.derivation_arguments(recovery_key.is_generated(new)), f"--key-file={old_path}",
                                   f"--new-keyfile={new_path}", device], timeout=120)
             after = self.metadata(device)
             added = sorted(set(map(str, after.get("keyslots") or {})) - set(map(str, before.get("keyslots") or {})))
@@ -302,7 +304,10 @@ class DiskProtection:
             try:
                 shared.reseal(device, self.var_root, self.run)
             except shared.DiskProtectionError as error:
-                self.update_state(resealNotice="failed", resealFailedAt=int(self.now()))
+                notice = shared.reseal_failed_notice(error, device, self.run)
+                self.update_state(resealNotice=notice, resealFailedAt=int(self.now()))
+                if notice == "chip":  # nothing was changed, and the drive still has its automatic unlock
+                    raise _error("reseal failed: the security chip didn't answer", "SecurityChipSilent") from None
                 raise self.shared_step(error) from None
             self.update_state(lost=None, resealNotice=None, resealFailedAt=None, firstBootResealDone=True,
                               resealedAt=int(self.now()))
@@ -392,6 +397,11 @@ class DiskProtection:
             LOG.warning("audit: password reset with the recovery key of %s by uid %s: wrong key", username, caller)
             raise _error("That recovery key doesn't open this computer's drive.", "BadSecret")
         self._reset_failures = (0, 0.0)
-        users.update_password(username, {"password": password})
+        try:
+            users.update_password(username, {"password": password})
+        except dbus.exceptions.DBusException as error:
+            if error.get_dbus_name() == UNCONFIRMED:
+                LOG.info("audit: password of %s reset with the recovery key by uid %s, not confirmed by homed yet", username, caller)
+            raise
         LOG.info("audit: password of %s reset with the recovery key by uid %s", username, caller)
         return json.dumps({"success": True, "username": username})

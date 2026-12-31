@@ -15,18 +15,28 @@
 //   what logind already does, or while a remote session keeps the computer awake.
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, rm, writeFile, access } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { systemInterface } from "../helpers/system-bus.js";
+import { machineEnvironment } from "../helpers/availability.js";
+import { changeWayfireIni } from "../desktop/WayfireIni.js";
 import { serverText } from "../desktop/serverText.js";
+import { anyChanged, notInForce } from "../helpers/settings-apply.js";
+import { rootReason } from "../helpers/root-refusal.js";
 import {
-  POWER_PROFILES, allowSuspend, blockingInhibitors, buttonTakeover, idleConfig, keepAwake, lidAction,
-  lowBattery, powerButtonAction, powerIni, powerSettings, profilesOf, remoteSessionCount, sleepLockConfig, suspendDefault, takeoverWhat,
+  POWER_PROFILES, allowSuspend, blockingInhibitors, buttonTakeover, fromLogind, idleConfig, keepAwake, lidAction,
+  lowBattery, powerButtonAction, presentingSettings, powerIni, powerSettings, profilesOf, remoteSessionCount, sleepLockConfig, suspendDefault, takeoverWhat,
 } from "../desktop/PowerPolicy.js";
+import { isOwnScreen } from "../../client/core/DisplayArrangement.js";
 
 const GROUP = "power";
 const POLL_MS = 10_000;
+// How long the programs that lock may wait for the compositor after the sign-in, and how often they are looked at.
+const LOCK_START_MS = 30_000;
+const LOCK_CHECK_MS = 60_000;
+const LOCK_KEYS = ["lockAfterScreenOff", "screenOffMinutes"];
+/** How long presentation mode lasts when no other display is connected whose unplugging would end it. */
+const PRESENT_ALONE_MS = 2 * 60 * 60 * 1000;
 const UNITS = Object.freeze({ keepAwake: "appmage-power-keep-awake", buttons: "appmage-power-buttons", idle: "appmage-idle", sleepLock: "appmage-sleep-lock" });
 const LOGIN1 = ["org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager"];
 const UPOWER = ["org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower"];
@@ -56,9 +66,13 @@ class SystemBus {
 
 /** The machine facts the policy needs: virtualization, displays, backlight. */
 async function detectMachine({ sysRoot = "/sys" } = {}) {
-  const virtualization = await new Promise((resolve) => {
-    execFile("systemd-detect-virt", [], { timeout: 5000 }, (error, stdout) => resolve(String(stdout || (error ? "none" : "")).trim() || "none"));
-  });
+  let environment = await machineEnvironment();
+  // The facts of this boot may not be written yet; without them a virtual machine would count as a real computer.
+  for (let tries = 0; environment.kind === "unknown" && tries < 5; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    environment = await machineEnvironment();
+  }
+  const virtualization = ["vm", "container"].includes(environment.kind) ? environment.technology : "none";
   let connectedOutputs = 0;
   for (const entry of await readdir(`${sysRoot}/class/drm`).catch(() => [])) {
     if (!/^card\d+-/u.test(entry)) continue;
@@ -66,8 +80,11 @@ async function detectMachine({ sysRoot = "/sys" } = {}) {
     if (status.trim() === "connected") connectedOutputs++;
   }
   const hasBacklight = (await readdir(`${sysRoot}/class/backlight`).catch(() => [])).length > 0;
-  return { virtualization, connectedOutputs, hasBacklight };
+  return { kind: environment.kind, virtualization, connectedOutputs, hasBacklight };
 }
+
+const RETRY_LOCK_MS = 3 * 60_000;
+const LOW_BATTERY_NOTICE = "battery-low";
 
 export default class PowerService extends BaseService {
   constructor(appServer, config = {}) {
@@ -79,12 +96,21 @@ export default class PowerService extends BaseService {
     this.desktopUser = deps.desktopUser ?? null;
     this.idleConfPath = deps.idleConfPath || null;
     this.pollMs = deps.pollMs ?? POLL_MS;
+    this.now = deps.now || Date.now;
+    this.settleMs = deps.settleMs ?? 700; // how long a program that can't run may take to end
+    this.startedAt = this.lockCheckedAt = this.now();
+    this.lockTried = this.lockSaid = false;
     this.machine = null;
     this.remoteSessions = 0;
     this.lid = { present: false, closed: false };
     this.onBattery = false;
     this.logind = {};
-    this.held = { keepAwake: false, buttons: "" };
+    this.presenting = false;
+    this.presentingEndsAt = null; // on the clock of this process, which nobody can set
+    this.presentMs = deps.presentMs ?? PRESENT_ALONE_MS;
+    this.held = { keepAwake: false, buttons: "" }; // what this session asked for
+    this.refused = new Map(); // unit -> when it was tried last: no lock, so logind goes on deciding there
+    this.idleHolds = new Set();
     this.idle = { available: null, config: undefined };
     this.sleepLock = undefined; // the config its holder runs with; null: the person turned it off
     this.lowState = {};
@@ -97,11 +123,15 @@ export default class PowerService extends BaseService {
     if (this.desktopUser === null) {
       let info = null;
       try { info = os.userInfo(); } catch { /* unknown: not a desktop user */ }
+      // uid range: the live session keeps its own rule: an install that runs must not be put to sleep
       this.desktopUser = Boolean(info && info.uid >= 1000 && info.username !== "greeter");
     }
-    this.stops.push(this.config.onSettingsSaved?.((name) => { if (name === GROUP) this.reconcile("settings").catch(() => {}); }) || (() => {}));
+    this.stops.push(this.config.appliesSettings(GROUP, (settings, { previous }) => this.applySettings(settings, previous)));
     // Off the boot path: D-Bus reads and user-unit starts happen after the socket is up.
-    this.machineReady = Promise.resolve().then(() => this.detect()).then((machine) => { this.machine = machine; })
+    this.machineReady = Promise.resolve().then(() => this.detect()).then((machine) => {
+      this.machine = machine;
+      if (machine?.kind === "unknown") this.log.warn("Power: this boot's machine facts are missing; treated as a real computer");
+    })
       .catch((error) => this.log.warn("Power: machine not detected", { error: error?.message }));
     this.ready = this._start().catch((error) => this.log.warn("Power: start failed", { error: error?.message }));
   }
@@ -109,18 +139,23 @@ export default class PowerService extends BaseService {
   async onServerStop() { this.destroy(); }
 
   destroy() {
+    clearTimeout(this._presentTimer);
     clearInterval(this._timer);
     for (const stop of this.stops.splice(0)) { try { stop?.(); } catch { /* gone */ } }
   }
 
   async _start() {
+    this.startedAt = this.now();
     await this.machineReady;
     await this._readLogind();
     await this._readUpower();
     await this._pollRemote();
     if (!this.desktopUser) return;
+    // One left by a server that stopped: a presentation does not outlive it.
+    await this._release(UNITS.keepAwake);
     await this.reconcile("start");
     await this._watch();
+    if (this.lid.closed) this._showLid();
     if (this.pollMs > 0) {
       this._timer = setInterval(() => this._tick().catch((error) => this.log.debug?.("Power: poll failed", { error: error?.message })), this.pollMs);
       this._timer.unref?.();
@@ -139,11 +174,13 @@ export default class PowerService extends BaseService {
       if ("OnBattery" in changed) this.onBattery = Boolean(changed.OnBattery);
       if (sourceChanged) {
         this.reconcile("power-source").catch(() => {});
+        this._checkBattery().catch((error) => this.log.debug?.("Power: battery not read", { error: error?.message }));
         // Feedback sound for the charger (off unless feedback sounds are on).
         Promise.resolve(this.appServer.getService("AudioEngineService"))
           .then((audio) => audio?.playEvent?.(this.onBattery ? "power-unplug" : "power-plug"))
           .catch((error) => this.log.debug?.("Power: charger sound not played", { error: error?.message }));
       }
+      if (wasClosed !== this.lid.closed) this._showLid();
       if (!wasClosed && this.lid.closed) this.lidClosed().catch((error) => this.log.warn("Power: lid action failed", { error: error?.message }));
     });
     await watch(PPD, () => this._emitState());
@@ -153,7 +190,10 @@ export default class PowerService extends BaseService {
     const before = this.remoteSessions;
     await this._pollRemote();
     if (before !== this.remoteSessions) await this.reconcile("remote-sessions");
+    // The person may have signed in at the computer since, or logind did not answer in time.
+    else if ([...this.refused.values()].some((at) => this.now() - at >= RETRY_LOCK_MS)) await this.reconcile("lock-retry");
     else if (this.sleepLock === undefined && this.idle.available) await this.reconcile("lock-before-sleep");
+    await this._checkLock();
     await this._checkBattery();
   }
 
@@ -174,10 +214,14 @@ export default class PowerService extends BaseService {
     } catch (error) { this.log.debug?.("Power: UPower unreadable", { error: error?.message }); }
   }
 
+  /** Remote sessions connected now; an error when systemd doesn't say. */
+  async countRemoteSessions() {
+    return remoteSessionCount(await this.systemBus.call(...SYSTEMD, "ListUnitsByPatterns", ["active", "activating", "reloading"], ["appmage-remote-media@*.service"]));
+  }
+
   async _pollRemote() {
     try {
-      const units = await this.systemBus.call(...SYSTEMD, "ListUnitsByPatterns", ["active", "activating", "reloading"], ["appmage-remote-media@*.service"]);
-      this.remoteSessions = remoteSessionCount(units);
+      this.remoteSessions = await this.countRemoteSessions();
     } catch (error) { this.log.debug?.("Power: remote sessions unreadable", { error: error?.message }); }
     return this.remoteSessions;
   }
@@ -220,6 +264,7 @@ export default class PowerService extends BaseService {
     if (await this._pollRemote() > 0) return "remote-session";
     let list = [];
     try { list = await this.systemBus.call(...LOGIN1, "ListInhibitors"); } catch { return null; }
+    // uid range: what a person's programs hold
     const held = (list || []).some(([what, , , mode, uid]) => mode === "block" && String(what).split(":").includes("sleep") && Number(uid) >= 1000);
     return held ? "inhibited" : null;
   }
@@ -233,30 +278,118 @@ export default class PowerService extends BaseService {
     return run;
   }
 
+  /** The person changed a setting: brought into force, or an error that names the part that was not. */
+  async applySettings(settings, previous) {
+    const again = await this._lockInForce(settings) === false;
+    if (again) this._startLockAgain(); // one that ended
+    const done = await this.reconcile("settings");
+    if (!done) return;
+    const locks = powerSettings(settings).lockAfterScreenOff && anyChanged(settings, previous, LOCK_KEYS);
+    if (again || locks) {
+      // A program that can't run ends at once: looked at after a moment, not in the one in which it started.
+      await new Promise((resolve) => setTimeout(resolve, this.settleMs));
+      if (await this._lockInForce(settings) === false) done.problem = "LOCK_NOT_IN_FORCE";
+    }
+    if (this.refused.has(UNITS.buttons) && anyChanged(settings, previous, ["lidOnBattery", "lidOnAc"]) && this._lid(settings).locks === false) throw notInForce("LID_DOES_NOT_LOCK", "logind refused the lid lock");
+    // A change of something else is in force although the lock is not: that is told by itself.
+    if (done.problem === "LOCK_NOT_IN_FORCE" && !anyChanged(settings, previous, LOCK_KEYS)) await this._sayLock();
+    else if (done.problem) throw notInForce(done.problem, "Power: a part of the change was not taken over");
+    // Without a seat the lid and the buttons stay with logind; that is told only when their setting was changed.
+    if (this.refused.has(UNITS.buttons) && anyChanged(settings, previous, ["lidOnBattery", "lidOnAc", "powerButton"])) throw notInForce("POWER_BUTTONS_NOT_CHANGED", "logind refused the lid and power button");
+  }
+
   async _reconcile(reason) {
     if (!this.desktopUser) return null;
     const settings = await this.settings();
     const suspend = allowSuspend(settings, this.suspendDetection());
-    const wantAwake = keepAwake(settings, { remoteSessions: this.remoteSessions });
-    if (wantAwake !== this.held.keepAwake) {
-      if (wantAwake) await this._hold(UNITS.keepAwake, "sleep:idle", "A remote session is connected: keeping this computer awake (Settings > Power)");
+    const remoteHold = keepAwake(settings, { remoteSessions: this.remoteSessions });
+    const wantAwake = remoteHold || this.presenting;
+    if (wantAwake !== this.held.keepAwake || this.refused.has(UNITS.keepAwake)) {
+      if (wantAwake) await this._hold(UNITS.keepAwake, "sleep:idle", this.presenting ? "Presentation mode is on" : "A remote session is connected: keeping this computer awake (Settings > Power)");
       else await this._release(UNITS.keepAwake);
       this.held.keepAwake = wantAwake;
-      this.log.info(`Power: keep-awake ${wantAwake ? "held" : "released"}`, { reason, remoteSessions: this.remoteSessions });
+      if (!this.refused.has(UNITS.keepAwake)) this.log.info(`Power: keep-awake ${wantAwake ? "held" : "released"}`, { reason, remoteSessions: this.remoteSessions });
     }
-    const what = takeoverWhat(buttonTakeover(settings, { logind: this.logind, onBattery: this.onBattery, suspendAllowed: suspend.allowed, remoteHold: wantAwake, hasLid: this.lid.present }));
-    if (what !== this.held.buttons) {
-      await this._release(UNITS.buttons);
+    const what = takeoverWhat(buttonTakeover(settings, { logind: this.logind, onBattery: this.onBattery, suspendAllowed: suspend.allowed, remoteHold, hasLid: this.lid.present }));
+    if (what !== this.held.buttons || this.refused.has(UNITS.buttons)) {
       if (what) await this._hold(UNITS.buttons, what, "AppMageOS handles the lid and power button (Settings > Power)");
+      else await this._release(UNITS.buttons);
       this.held.buttons = what;
-      this.log.info("Power: lid and power-button handling", { takenOver: what || "none (logind)", reason });
+      if (!this.refused.has(UNITS.buttons)) this.log.info("Power: lid and power-button handling", { takenOver: what || "none (logind)", reason });
     }
-    await this._applySleepLock(settings);
-    await this._applyIdle(settings, suspend.allowed);
-    await this._applyIni(settings);
+    const locks = await this._applySleepLock(settings);
+    const idles = await this._applyIdle(settings, suspend.allowed);
+    const ini = await this._applyIni(this.presenting ? presentingSettings(settings) : settings);
+    const notStarted = locks === false || idles === false;
+    const unprotected = notStarted && powerSettings(settings).lockAfterScreenOff;
+    const problem = unprotected ? "LOCK_NOT_IN_FORCE" : notStarted ? "IDLE_NOT_CHANGED" : ini ? null : "DESKTOP_NOT_CHANGED";
+    if (unprotected && reason !== "settings") await this._sayLock();
     this._emitState();
-    return { keepAwake: this.held.keepAwake, buttons: this.held.buttons, idle: Boolean(this.idle.config) };
+    return { keepAwake: this._keepsAwake(), buttons: this._buttons(), idle: Boolean(this.idle.config), ...(problem ? { problem } : {}) };
   }
+
+  /**
+   * Whether the screen really locks by itself, asked of systemd: true, false, or null when the person chose no lock, systemd
+   * did not say, or the programs still wait for the compositor shortly after the sign-in. Only "active" counts: a program that
+   * can't run stays "activating" (waiting to be started again) for ever.
+   */
+  async _lockInForce(settings) {
+    // A presentation keeps the screen on because the person asked for it: then only the lock before a sleep has to run.
+    const chosen = powerSettings(this.presenting ? presentingSettings(settings) : settings);
+    if (!this.desktopUser || !chosen.lockAfterScreenOff) return null;
+    const units = [UNITS.sleepLock, ...(chosen.screenOffMinutes > 0 ? [UNITS.idle] : [])];
+    const answer = await this._user(["systemctl", "--user", "is-active", ...units.map((unit) => `${unit}.service`)]);
+    const states = String(answer?.stdout || "").trim().split(/\s+/u).filter(Boolean);
+    if (!states.length) return null;
+    if (states.length === units.length && states.every((state) => state === "active")) return true;
+    return states.includes("activating") && this.now() - this.startedAt < LOCK_START_MS ? null : false;
+  }
+
+  /** The person is told once that the screen does not lock by itself, and again only after it did. */
+  async _sayLock() {
+    if (this.lockSaid) return;
+    this.lockSaid = true;
+    this.log.error("Power: the screen does not lock by itself");
+    await this.config.tellNotApplied?.({ group: GROUP, reason: "LOCK_NOT_IN_FORCE", saved: true });
+  }
+
+  /** Once a minute: a lock that ended is started again; when it still does not run at the next poll, the person is told. */
+  async _checkLock() {
+    if (!this.desktopUser || (!this.lockTried && this.now() - this.lockCheckedAt < LOCK_CHECK_MS)) return;
+    this.lockCheckedAt = this.now();
+    const settings = await this.settings();
+    const locked = await this._lockInForce(settings);
+    if (locked === true || !powerSettings(settings).lockAfterScreenOff) { this.lockSaid = false; this.lockTried = false; return; }
+    if (locked === null) return; // not known: nothing is said, and what was said stays said
+    if (this.lockTried) await this._sayLock();
+    this.lockTried = !this.lockTried; // told: from now on it is tried once a minute
+    if (this.lockTried) { this._startLockAgain(); await this.reconcile("lock-ended"); }
+  }
+
+  _startLockAgain() { this.idle.config = undefined; this.sleepLock = undefined; }
+
+  /** The settings that protect, with the value that works now: null when that is not known. */
+  async settingsInForce() {
+    const settings = await this.settings();
+    const lid = this.refused.has(UNITS.buttons) && this.lid.present ? this._lid(settings).now : null;
+    return { lockAfterScreenOff: powerSettings(settings).lockAfterScreenOff ? await this._lockInForce(settings) : false,
+      ...(lid ? { lidOnBattery: lid.battery, lidOnAc: lid.ac } : {}) };
+  }
+
+  /** What closing the lid really does on each power source, and whether it locks where the person chose that (null: not chosen, or no lid). */
+  _lid(settings, suspendAllowed = allowSuspend(settings, this.suspendDetection()).allowed) {
+    const own = { battery: fromLogind(this.logind?.HandleLidSwitch), ac: fromLogind(this.logind?.HandleLidSwitchExternalPower || this.logind?.HandleLidSwitch) };
+    const chosen = { battery: lidAction(settings, { onBattery: true, suspendAllowed }), ac: lidAction(settings, { onBattery: false, suspendAllowed }) };
+    const now = this.refused.has(UNITS.buttons) ? own : chosen;
+    const sleepLocks = powerSettings(settings).lockAfterScreenOff;
+    const locksWith = (action) => action === "lock" || (action === "suspend" && sleepLocks);
+    const wanted = Object.keys(chosen).filter((source) => locksWith(chosen[source]));
+    return { now, locks: !this.lid.present || !wanted.length ? null : wanted.every((source) => locksWith(now[source])) };
+  }
+
+  _keepsAwake() { return this.held.keepAwake && !this.refused.has(UNITS.keepAwake); }
+
+  _buttons() { return this.refused.has(UNITS.buttons) ? "" : this.held.buttons; }
 
   async _user(command) {
     if (this.runUser) return this.runUser(command);
@@ -264,14 +397,32 @@ export default class PowerService extends BaseService {
     return processes.runUserCommand(command, { timeout: 15_000 });
   }
 
+  /**
+   * A block lock of logind, held by a user unit. Without a seat (a remote desktop of its own, a
+   * container) logind's policy wants an administrator's password for it; nobody at that desktop
+   * asked for anything, so it is never asked: --no-ask-password. The unit counts as started only
+   * once the lock is held (the command inside says so), so a refused one is seen here. The session
+   * goes on without it. systemd-inhibit keeps the address for that from its command, so systemd
+   * writes it into the arguments.
+   */
   async _hold(unit, what, why) {
-    await this._release(unit);
-    const result = await this._user(["systemd-run", "--user", `--unit=${unit}`, "--collect", "--quiet", "--",
-      "systemd-inhibit", `--what=${what}`, "--mode=block", "--who=AppMageOS", `--why=${why}`, "sleep", "infinity"]);
-    if (result && result.success === false) this.log.warn("Power: inhibitor not taken", { unit, what, error: result.error || result.stderr });
+    const again = this.refused.has(unit); // said once
+    await this._stopUnit(unit); // a refused lock stays refused until logind has given it
+    const result = await this._user(["systemd-run", "--user", `--unit=${unit}`, "--collect", "--quiet",
+      "--property=Type=notify", "--property=NotifyAccess=all", "--property=TimeoutStartSec=10s", "--",
+      "systemd-inhibit", "--no-ask-password", `--what=${what}`, "--mode=block", "--who=AppMageOS", `--why=${why}`,
+      "env", "NOTIFY_SOCKET=${NOTIFY_SOCKET}", "systemd-notify", "--ready", "--exec", ";", "sleep", "infinity"]);
+    if (result?.success !== false) return void this.refused.delete(unit);
+    this.refused.set(unit, this.now());
+    if (!again) this.log.warn("Power: lock not taken; the session goes on without it", { unit, what, error: result.error || result.stderr });
   }
 
   async _release(unit) {
+    this.refused.delete(unit);
+    await this._stopUnit(unit);
+  }
+
+  async _stopUnit(unit) {
     await this._user(["systemctl", "--user", "stop", `${unit}.service`]); // Not running is fine.
   }
 
@@ -309,7 +460,8 @@ export default class PowerService extends BaseService {
    */
   async _applySleepLock(settings) {
     const config = sleepLockConfig(settings);
-    if (config === this.sleepLock || !await this._swayidle()) return;
+    if (config === this.sleepLock) return;
+    if (!await this._swayidle()) return config ? false : undefined;
     if (!config) { await this._release(UNITS.sleepLock); this.sleepLock = null; return; }
     const file = await this._idleFile("sleep-lock.conf", config);
     // "active", or "activating" while it waits for the compositor.
@@ -319,31 +471,29 @@ export default class PowerService extends BaseService {
     if (started?.success !== false) { this.sleepLock = config; return; }
     this.sleepLock = undefined; // the next poll tries again
     this.log.warn("Power: the lock before sleep is not running", { error: started.error || started.stderr });
+    return false;
   }
 
   async _applyIdle(settings, suspendAllowed) {
-    const config = idleConfig(settings, { onBattery: this.onBattery, suspendAllowed, hasBacklight: this.machine?.hasBacklight !== false });
+    const config = idleConfig(settings, { onBattery: this.onBattery, suspendAllowed, hasBacklight: this.machine?.hasBacklight !== false, presenting: this.presenting });
     if (config === this.idle.config) return;
     const available = await this._swayidle();
     this.idle.config = config;
-    if (!available) return;
+    if (!available) return config ? false : undefined;
     // The file goes too: appmage-streamd reads from it whether the lock follows the screens (source/monitors.rs).
     if (!config) { await rm(path.join(this._idleFolder(), "idle.conf"), { force: true }); await this._release(UNITS.idle); return; }
     const file = await this._idleFile("idle.conf", config);
     await this._release(UNITS.idle);
-    await this._user(this._swayidleUnit(UNITS.idle, "on-failure", file));
+    const started = await this._user(this._swayidleUnit(UNITS.idle, "on-failure", file));
+    if (started?.success !== false) return;
+    this.idle.config = undefined; // the next change tries again
+    this.log.warn("Power: dimming and locking on idle is not running", { error: started.error || started.stderr });
+    return false;
   }
 
   async _applyIni(settings) {
-    const apply = async () => {
-      const iniPath = this.config.getCurrentUserPath(".config", "wayfire.ini");
-      try { await access(iniPath); } catch { return; }
-      const content = await readFile(iniPath, "utf8");
-      const next = powerIni(content, settings);
-      if (next !== content) await writeFile(iniPath, next, "utf8");
-    };
-    try { await this.asOwner(apply); }
-    catch (error) { this.log.warn("Power: wayfire.ini not updated", { error: error?.message }); }
+    try { return (await this.asOwner(() => changeWayfireIni(this.config, null, (content) => powerIni(content, settings)))) !== null; }
+    catch (error) { this.log.warn("Power: wayfire.ini not updated", { error: error?.message }); return false; }
   }
 
   // ---- state ---------------------------------------------------------------------------------
@@ -367,11 +517,14 @@ export default class PowerService extends BaseService {
       settings,
       allowSuspend: { allowed: suspend.allowed, chosen: suspend.chosen, reason: suspend.reason, default: suspend.default, defaultReason: suspend.defaultReason },
       machine: { virtualization: this.machine?.virtualization || "none", connectedOutputs: this.machine?.connectedOutputs ?? null, hasBacklight: Boolean(this.machine?.hasBacklight), hasLid: this.lid.present, hasBattery: Boolean(battery.available) },
-      lid: { ...this.lid, action: lidAction(settings, { onBattery: this.onBattery, suspendAllowed: suspend.allowed }), handledBy: this.held.buttons.includes("handle-lid-switch") ? "session" : "logind" },
-      powerButton: { action: powerButtonAction(settings, { suspendAllowed: suspend.allowed }), handledBy: this.held.buttons.includes("handle-power-key") ? "session" : "logind" },
+      lid: { ...this.lid, action: lidAction(settings, { onBattery: this.onBattery, suspendAllowed: suspend.allowed }), handledBy: this._buttons().includes("handle-lid-switch") ? "session" : "logind", ...this._lid(settings, suspend.allowed) },
+      powerButton: { action: powerButtonAction(settings, { suspendAllowed: suspend.allowed }), handledBy: this._buttons().includes("handle-power-key") ? "session" : "logind" },
       battery: { available: Boolean(battery.available), percentage: battery.percentage ?? null, charging: Boolean(battery.charging), onBattery: this.onBattery },
       powerMode: await this.powerModes(),
-      remote: { sessions: this.remoteSessions, keepAwake: this.held.keepAwake },
+      remote: { sessions: this.remoteSessions, keepAwake: this._keepsAwake() && this.remoteSessions > 0 },
+      presentation: this.presenting,
+      presentationMinutesLeft: this.presentationMinutesLeft(),
+      lock: { chosen: powerSettings(settings).lockAfterScreenOff, inForce: await this._lockInForce(settings) },
       idle: { available: this.idle.available, running: Boolean(this.idle.available && this.idle.config) },
     };
   }
@@ -388,11 +541,16 @@ export default class PowerService extends BaseService {
     const before = await this.powerModes();
     if (!before.available) return { ok: false, code: "UNAVAILABLE", error: "power-profiles-daemon is not running." };
     if (!before.profiles.some((p) => p.profile === profile)) return { ok: false, code: "UNSUPPORTED", error: `This computer does not offer ${profile}.`, available: before.profiles.map((p) => p.profile) };
-    const result = await this._user(["powerprofilesctl", "set", profile]);
+    // Through Root1: power-profiles-daemon lets whoever sits at the computer do it, and this server belongs to no login session.
+    let reason = "";
+    try { await (await this.appServer.getService("Root1ClientService")).run(["power-mode-set", profile], { timeout: 30_000, domain: "Power mode" }); }
+    catch (error) { reason = rootReason(error) || "OperationFailed"; this.log.warn("Power: the mode was not changed", { profile, error: error?.message }); }
     const after = await this.powerModes();
-    if (after.active !== profile) this.log.warn("Power: mode not changed", { profile, error: result?.stderr || result?.error });
     this._emitState();
-    return { ok: after.active === profile, verified: after.active === profile, changed: before.active !== after.active, observed: { powerMode: after.active }, ...(after.active !== profile ? { error: String(result?.stderr || result?.error || "power-profiles-daemon refused the change").trim() } : {}) };
+    const done = after.active === profile;
+    const refused = reason === "NotAuthorized" ? { code: "NOT_AT_THIS_COMPUTER", error: "Only someone using this computer's own screen can change the power mode." }
+      : { code: "POWER_MODE_FAILED", error: "The power mode could not be changed." };
+    return { ok: done, verified: done, changed: before.active !== after.active, observed: { powerMode: after.active }, ...(done ? {} : refused) };
   }
 
   // ---- suspend -------------------------------------------------------------------------------
@@ -423,11 +581,16 @@ export default class PowerService extends BaseService {
     return { proceed: true };
   }
 
+  /** Work of this session that an idle suspend would cut off. HOLD answers its name while it runs, else nothing. */
+  holdOffIdleSuspend(hold) { this.idleHolds.add(hold); }
+
   /** The idle timer's suspend (swayidle -> shortcut idle_suspend): only when nothing holds it off. */
   async idleSuspend() {
     const policy = await this.suspendPolicy();
     if (!policy.allowed) return { suspended: false, reason: "not-allowed" };
     if (await this._pollRemote() > 0 && (await this.settings()).keepAwakeRemote) return { suspended: false, reason: "remote-session" };
+    const own = [...this.idleHolds].map((hold) => hold()).find(Boolean);
+    if (own) return { suspended: false, reason: own };
     let blockers = [];
     try { blockers = blockingInhibitors(await this.systemBus.call(...LOGIN1, "ListInhibitors")); } catch { /* none known */ }
     if (blockers.length) {
@@ -439,9 +602,72 @@ export default class PowerService extends BaseService {
     return { suspended: result?.accepted !== false, result };
   }
 
+  /** Beside another monitor, the laptop's own screen is off while the lid is closed (helpers/os-config/Display.js). */
+  _showLid() {
+    this.asOwner(async () => this.config.lidChanged?.(this.lid.closed)).catch((error) => this.log.warn("Power: the screens did not follow the lid", { error: error?.message }));
+  }
+
+  /** Monitors were plugged in or removed: a projector that is gone ends the presentation, and a closed lid counts again. */
+  async monitorsChanged(names) {
+    const external = names.some((name) => !isOwnScreen({ name }));
+    // The projector may also come after the presentation was switched on.
+    if (this.presenting && external && !this.presentingOutside) {
+      this.presentingOutside = true;
+      this._limitPresentation();
+      this._emitState();
+    }
+    if (this.presenting && this.presentingOutside && !external) await this.setPresentation(false);
+    if (this.lid.closed && !external) await this.lidClosed();
+  }
+
+  /**
+   * Presentation mode: the screen stays on, nothing locks, suspends or pops up, until it is switched off, the
+   * projector or external monitor is unplugged, or the person signs out. Without a projector nothing is ever unplugged,
+   * so then it ends after two hours; switching it on again starts them anew.
+   */
+  async setPresentation(on) {
+    this.presenting = Boolean(on);
+    this.presentingOutside = this.presenting && (await this.config.getDisplays().catch(() => [])).some((d) => d.enabled !== false && !isOwnScreen(d));
+    this._limitPresentation();
+    await this.reconcile("presentation");
+    const notifications = await this.appServer.getService("OSNotificationService").catch(() => null);
+    await notifications?.refreshFocus?.().catch((error) => this.log.warn("Power: notifications did not follow the presentation", { error: error?.message }));
+    this.log.info("Power: presentation mode", { on: this.presenting });
+    // Without a seat logind refuses the lock (_hold): our own timers are off, but another program may still suspend.
+    if (this.presenting && !this._keepsAwake()) {
+      return { ok: true, verified: false, on: true, note: "The screen stays on and notifications wait, but this computer could not be locked against sleep." };
+    }
+    return { ok: true, verified: true, on: this.presenting };
+  }
+
+  /** Starts, renews or removes the time limit of a presentation without a projector. */
+  _limitPresentation() {
+    clearTimeout(this._presentTimer);
+    const limited = this.presenting && !this.presentingOutside;
+    this.presentingEndsAt = limited ? performance.now() + this.presentMs : null;
+    if (!limited) return;
+    this._presentTimer = setTimeout(() => this.asOwner(() => this._endPresentation())
+      .catch((error) => this.log.warn("Power: presentation mode did not end by itself", { error: error?.message })), this.presentMs);
+    this._presentTimer.unref?.();
+  }
+
+  /** Whole minutes until it ends by itself, or null when it has no time limit. */
+  presentationMinutesLeft() {
+    return this.presentingEndsAt === null ? null : Math.max(1, Math.ceil((this.presentingEndsAt - performance.now()) / 60_000));
+  }
+
+  async _endPresentation() {
+    if (!this.presenting || this.presentingOutside) return;
+    await this.setPresentation(false);
+    const t = await serverText(this.appServer);
+    const notifications = await this.appServer.getService("OSNotificationService").catch(() => null);
+    await notifications?.addNotification?.({ title: t("Presentation mode ended"), appName: t("Displays"), icon: "video-display", category: "device",
+      text: t("Without another display it ends after 2 hours. You can switch it on again.") });
+  }
+
   /** The lid was closed and this session handles it. */
   async lidClosed() {
-    if (!this.held.buttons.includes("handle-lid-switch")) return { handled: false, by: "logind" };
+    if (!this._buttons().includes("handle-lid-switch")) return { handled: false, by: "logind" };
     await this._readLogind();
     if (this.logind.Docked) return { handled: true, action: "nothing", reason: "docked" };
     const settings = await this.settings();
@@ -452,7 +678,7 @@ export default class PowerService extends BaseService {
 
   /** The power button (compositor binding -> shortcut power_button), when this session handles it. */
   async powerButton() {
-    if (!this.held.buttons.includes("handle-power-key")) return { handled: false, by: "logind" };
+    if (!this._buttons().includes("handle-power-key")) return { handled: false, by: "logind" };
     const settings = await this.settings();
     const action = powerButtonAction(settings, { suspendAllowed: (await this.suspendPolicy(settings)).allowed });
     this.log.info("Power: power button", { action });
@@ -481,7 +707,9 @@ export default class PowerService extends BaseService {
     const battery = await this._battery();
     const settings = await this.settings();
     const { warn, saver, restore, state } = lowBattery(settings, battery, this.lowState);
+    const over = this.lowState.warned && !state.warned; // charging again
     this.lowState = state;
+    if (over) await this._withdrawLow();
     if (saver) {
       const now = await this.powerModes();
       if (now.active && now.active !== "power-saver" && now.profiles.some((p) => p.profile === "power-saver")) {
@@ -498,10 +726,16 @@ export default class PowerService extends BaseService {
     if (warn) await this._notifyLow(warn, battery.percentage);
   }
 
+  async _withdrawLow() {
+    const notifications = await this.appServer.getService("OSNotificationService").catch(() => null);
+    if (notifications?.listNotifications?.().some((item) => item.id === LOW_BATTERY_NOTICE)) notifications.dismissNotification(LOW_BATTERY_NOTICE);
+  }
+
   async _notifyLow(level, percentage) {
     const t = await serverText(this.appServer);
     const notifications = await this.appServer.getService("OSNotificationService").catch(() => null);
     await notifications?.addNotification?.({
+      id: LOW_BATTERY_NOTICE, // the critical one takes the place of the first
       title: t(level === "critical" ? "Battery critically low" : "Battery low"),
       text: t("{percent}% left. Plug in the charger.", { percent: Math.round(Number(percentage) || 0) }),
       appName: t("Power"), icon: "battery", category: "power", urgency: level === "critical" ? "critical" : "normal", soundEvent: "battery-low",

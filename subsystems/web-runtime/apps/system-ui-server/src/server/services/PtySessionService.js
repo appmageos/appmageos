@@ -1,5 +1,5 @@
 import { withBoxLaunch } from "./BoxLaunch.js";
-import { BaseService, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { BaseService, personEnvironment, childInput } from "../../../../user-session-server/src/runtime-kit/index.js";
 import crypto from "crypto";
 import fs, { constants } from "node:fs";
 import { access, readFile, readdir, readlink, stat } from "node:fs/promises";
@@ -17,15 +17,31 @@ import { spawn } from "child_process";
 import { StringDecoder } from "node:string_decoder";
 import { currentActor } from "../helpers/agent-actor.js";
 import { protectedStore } from "../helpers/user-data-paths.js";
+import { runningTerminalPrograms, TERMINAL_MARK } from "../helpers/terminal-programs.js";
+import { hasOwnManager, inOwnArea, withNormalScore } from "../helpers/person-program.js";
+import { serverText } from "../desktop/serverText.js";
 
 const APP_ID = "org.appmage.Terminal";
 const PTY_HELPER = process.env.APPMAGE_PTY_HELPER || "/usr/bin/appmage-pty-helper";
 // the helper's own bounded wait is 1500 ms; this outer bound only covers a helper that is silent or wedged
 const CLOSE_WAIT_MS = 3000;
+// how long the person's systemd may take to give a terminal its own area before the terminal starts without one
+const AREA_WAIT_MS = 5000;
 const MAX_BACKLOG_BYTES = 1024 * 1024;
 const MAX_INPUT_BYTES = 64 * 1024;
+const MAX_TEXT_ZOOMS = 64;
+/**
+ * Bash keeps 500 commands and writes them only when it ends, each tab over the other's. So every command is
+ * added to the history at once, and an ending tab adds instead of overwriting. The Up key still goes through
+ * the tab's own commands first. A command typed with a space in front is not kept. The person's own .bashrc
+ * is read later and wins for the sizes.
+ */
+const KEEP_HISTORY = "shopt -s histappend; history -a";
+const HISTORY_SIZES = { HISTSIZE: "50000", HISTFILESIZE: "100000", HISTCONTROL: "ignoreboth" };
 const DETACH_GRACE_MS = 5000;
 const VALID_CLOSE_BEHAVIORS = new Set(["terminate-on-close", "keep-until-logout", "restore-fresh"]);
+/** A tab with these ends when its last window goes. */
+const ENDS_WITH_WINDOW = new Set(["terminate-on-close", "restore-fresh"]);
 
 export default class PtySessionService extends BaseService {
   constructor(appServer, config = {}) {
@@ -205,6 +221,9 @@ export default class PtySessionService extends BaseService {
       }
       if (!Array.isArray(argv) || argv[0] !== "--remote=false" || argv[1] !== "exec") throw new Error("Invalid Box launch");
     }
+    const id = crypto.randomUUID();
+    // The Box runs its programs away from this process; the mark is how runningPrograms finds them.
+    if (options.box) argv = [argv[0], argv[1], `--env=${TERMINAL_MARK}=${id}`, ...argv.slice(2)];
     if (launch.argv) argv = launch.argv.map(String);
     const shell = options.box ? await this.requireExecutable("/usr/bin/podman") : options.exactShell ? await this.requireExecutable(options.shell) : await this.resolveShell(user, options.shell || profileDefinition.shell);
     const cwd = await this.resolveCwd(user, options.cwd);
@@ -213,7 +232,6 @@ export default class PtySessionService extends BaseService {
     const closeBehavior = options.box ? "terminate-on-close" : VALID_CLOSE_BEHAVIORS.has(options.closeBehavior)
       ? options.closeBehavior
       : settings.closeBehavior;
-    const id = crypto.randomUUID();
     // a stable restore identity: kept across restarts through the saved descriptor, never an access capability
     const restoreKey = /^[0-9a-f-]{36}$/u.test(String(options.restoreKey || "")) ? String(options.restoreKey) : crypto.randomUUID();
     const env = { ...this.buildEnvironment(user, shell, profile), ...launch.environment };
@@ -229,7 +247,7 @@ export default class PtySessionService extends BaseService {
     if (actor) env.APPMAGE_ACTOR = actor;
 
     if (options.box?.requestId && !this.boxLaunches?.has(options.box.requestId)) throw new Error("Box launch expired");
-    const process = this.spawnPtyHelper({ shell, cwd, cols, rows, user, env, argv });
+    const process = await this.startPtyHelper(id, { shell, cwd, cols, rows, user, env, argv });
 
     const session = {
       id,
@@ -257,7 +275,10 @@ export default class PtySessionService extends BaseService {
     };
 
     process.onData(data => this.handleOutput(session, data));
-    process.onExit(event => this.handleExit(session, event));
+    // The reason is told before the end: the shell itself may be the program that ran out of memory.
+    let told = null;
+    process.onOutOfMemory?.(ended => { told = Promise.all([told, this.handleOutOfMemory(session, ended).catch(error => this.log.warn("Terminal memory message failed", error))]); });
+    process.onExit(event => (told ? told.then(() => this.handleExit(session, event)) : this.handleExit(session, event)));
     this.sessions.set(id, session);
 
     if (options.command) {
@@ -298,6 +319,21 @@ export default class PtySessionService extends BaseService {
     return this.orderedSessions(user).map(session => this.serializeSession(session));
   }
 
+  /**
+   * The user's terminals that run a program now: [{ sessionId, title, program, endsWithWindow }]. `program` is ""
+   * when it cannot be seen. `endsWithWindow` says the window of `socketId` takes it along when it closes: the tab
+   * is not kept until log out and no other window shows it.
+   */
+  async runningPrograms(user, { sessionIds, socketId } = {}) {
+    const wanted = sessionIds && new Set(sessionIds);
+    const sessions = this.orderedSessions(user).filter(session => !session.exited && session.process?.pid && (!wanted || wanted.has(session.id)));
+    const running = await runningTerminalPrograms(sessions.map(session => ({ id: session.id, helperPid: session.process.pid, box: Boolean(session.boxId) })));
+    return sessions.filter(session => running.has(session.id)).map(session => ({
+      sessionId: session.id, title: session.title, program: running.get(session.id),
+      endsWithWindow: ENDS_WITH_WINDOW.has(session.closeBehavior) && ![...session.sockets].some(id => id !== socketId)
+    }));
+  }
+
   writeInput(user, sessionId, data) {
     const session = this.requireOwnedSession(user, sessionId);
     if (session.exited) throw Object.assign(new Error("Terminal session has exited"), { code: "SESSION_EXITED" });
@@ -317,6 +353,7 @@ export default class PtySessionService extends BaseService {
     const tail = backlog.subarray(start);
     return { sessionId: session.id, exited: session.exited, exitCode: session.exitCode,
       lastActivityAt: session.lastActivityAt, outputRevision: session.outputRevision || 0,
+      ...(session.endedForMemory ? { endedForMemory: session.endedForMemory } : {}),
       output: tail.toString("utf8"),
       outputBytes: tail.length, truncated: backlog.length > tail.length };
   }
@@ -473,7 +510,8 @@ export default class PtySessionService extends BaseService {
       fontSize: 13,
       cursorBlink: true,
       defaultProfile: "default",
-      tabsOrientation: "horizontal"
+      tabsOrientation: "horizontal",
+      textZoom: {} // for each profile, the steps larger or smaller than fontSize
     };
     try {
       const file = this.settingsPath(user);
@@ -483,14 +521,23 @@ export default class PtySessionService extends BaseService {
       merged.scrollback = this.clampDimension(merged.scrollback, defaults.scrollback, 100, 100000);
       merged.fontSize = this.clampDimension(merged.fontSize, defaults.fontSize, 9, 28);
       if (!["horizontal", "vertical"].includes(merged.tabsOrientation)) merged.tabsOrientation = defaults.tabsOrientation;
+      const zooms = merged.textZoom && typeof merged.textZoom === "object" ? Object.entries(merged.textZoom) : [];
+      merged.textZoom = Object.fromEntries(zooms.filter(([, steps]) => Number.isInteger(steps) && steps && Math.abs(steps) <= 40).slice(-MAX_TEXT_ZOOMS));
       return merged;
     } catch {
       return defaults;
     }
   }
 
-  async saveSettings(user, settings = {}) {
+  /** One change after another: two windows that save at the same time don't undo each other's setting. */
+  saveSettings(user, settings = {}) {
+    return this.serializedPersist(`settings:${this.ownerKey(user)}`, () => this.writeSettings(user, settings));
+  }
+
+  async writeSettings(user, settings) {
     const current = await this.getSettings(user);
+    // the changed profile goes last: the oldest ones are forgotten first
+    const { [this.safeId(settings.textZoom?.profile, "default")]: _before, ...others } = current.textZoom;
     const next = {
       ...current,
       closeBehavior: VALID_CLOSE_BEHAVIORS.has(settings.closeBehavior) ? settings.closeBehavior : current.closeBehavior,
@@ -500,7 +547,8 @@ export default class PtySessionService extends BaseService {
       fontSize: this.clampDimension(settings.fontSize, current.fontSize, 9, 28),
       cursorBlink: settings.cursorBlink === undefined ? current.cursorBlink : Boolean(settings.cursorBlink),
       defaultProfile: this.safeId(settings.defaultProfile || current.defaultProfile, "default"),
-      tabsOrientation: ["horizontal", "vertical"].includes(settings.tabsOrientation) ? settings.tabsOrientation : current.tabsOrientation
+      tabsOrientation: ["horizontal", "vertical"].includes(settings.tabsOrientation) ? settings.tabsOrientation : current.tabsOrientation,
+      textZoom: settings.textZoom ? { ...others, [this.safeId(settings.textZoom.profile, "default")]: settings.textZoom.steps } : current.textZoom
     };
     await this.atomicJsonWrite(this.settingsPath(user), next, user);
     return next;
@@ -522,18 +570,53 @@ export default class PtySessionService extends BaseService {
     }
   }
 
-  spawnPtyHelper({ shell, cwd, cols, rows, user, env, argv }) {
-    const child = spawn(this.ptyHelperPath || PTY_HELPER, [
+  /**
+   * The helper of terminal ID, with everything that runs in the tab, in an area of its own below the person's systemd: a
+   * program that runs out of memory there ends alone, not this server and the other tabs with it. When systemd can't
+   * give one, the terminal still opens, inside this server's own area: it may be what the person needs to repair that.
+   */
+  async startPtyHelper(id, options) {
+    if (await hasOwnManager(options.user.uid)) {
+      const helper = this.spawnPtyHelper({ ...options, area: `app-${APP_ID}-${id.replaceAll("-", "")}.scope` });
+      if (!helper.started || await helper.started) return helper;
+      this.log.warn(`Terminal ${id} got no area of its own; it starts inside the session server's.`);
+    }
+    return this.spawnPtyHelper(options);
+  }
+
+  spawnPtyHelper({ shell, cwd, cols, rows, user, env, argv, area = null }) {
+    const helper = [
+      this.ptyHelperPath || PTY_HELPER,
       "--shell", shell,
       "--cwd", cwd,
       "--uid", String(user.uid),
       "--gid", String(user.gid),
       "--cols", String(cols),
       "--rows", String(rows),
+      ...(area ? ["--own-area"] : []),
       ...(argv ? ["--argv-json", JSON.stringify(argv)] : [])
-    ], { stdio: ["pipe", "pipe", "pipe"], env: childEnvironment(env) });
-    const dataListeners = new Set();
-    const exitListeners = new Set();
+    ];
+    const [file, ...args] = area ? inOwnArea(helper, { unit: area, description: "Terminal", limits: this.areaLimits, systemdRun: this.systemdRun }) : withNormalScore(helper);
+    const child = spawn(file, args, { stdio: ["pipe", "pipe", "pipe"], env: personEnvironment(env) });
+    // The caller first waits for `started`: what arrives before it listens is kept for it.
+    const listeners = { data: new Set(), exit: new Set(), memory: new Set() };
+    const early = { data: [], exit: [], memory: [] };
+    const tell = (kind, value) => {
+      if (!listeners[kind].size) early[kind].push(value);
+      for (const listener of listeners[kind]) listener(value);
+    };
+    const listen = (kind, listener) => {
+      listeners[kind].add(listener);
+      for (const value of early[kind].splice(0)) listener(value);
+    };
+    let markStarted;
+    const started = new Promise(resolve => { markStarted = resolve; });
+    const areaTimer = area && setTimeout(async () => {
+      // still the launcher, not the helper: systemd did not answer (a helper that says nothing is an older one)
+      const waiting = (await readFile(`/proc/${child.pid}/comm`, "utf8").catch(() => "")).trim() === "systemd-run";
+      if (waiting) child.kill("SIGKILL");
+      markStarted(!waiting);
+    }, AREA_WAIT_MS);
     // close() bookkeeping: what the helper itself observed about ITS shell child, never inferred
     const closeWaiters = new Set();
     let shellExit = null;        // { exitCode } once the helper's wait() saw the shell exit
@@ -547,7 +630,7 @@ export default class PtySessionService extends BaseService {
     const deliverExit = event => {
       if (exitDelivered) return;
       exitDelivered = true;
-      for (const listener of exitListeners) listener(event);
+      tell("exit", event);
     };
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", chunk => {
@@ -557,9 +640,13 @@ export default class PtySessionService extends BaseService {
       for (const line of lines) {
         try {
           const message = JSON.parse(line);
+          clearTimeout(areaTimer);
+          markStarted(true);
           if (message.type === "data") {
             const data = outputDecoder.write(Buffer.from(message.data || "", "base64"));
-            if (data) for (const listener of dataListeners) listener(data);
+            if (data) tell("data", data);
+          } else if (message.type === "out-of-memory") {
+            if (Number.isInteger(message.ended) && message.ended > 0) tell("memory", message.ended);
           } else if (message.type === "exit") {
             // only a well-formed exit frame from the helper's own wait() is a confirmed shell exit; a malformed one is
             // never promoted (no Number(undefined || 0) success), the helper's later close reports an UNCONFIRMED end
@@ -584,28 +671,41 @@ export default class PtySessionService extends BaseService {
       }
     });
     // a write to a helper that already ended (a close racing its exit) must be a logged no-op, never an unhandled stream error
-    child.stdin.on("error", error => { if (error?.code !== "EPIPE") this.log.warn(`PTY helper input error: ${error?.message || error}`); });
+    const input = childInput(child, error => { if (error?.code !== "EPIPE") this.log.warn(`PTY helper input error: ${error?.message || error}`); });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", data => this.log.warn(`PTY helper: ${String(data).trim()}`));
     // `close`, not `exit`: every stdout frame (including the shell's exit frame) is consumed before the helper counts as gone.
     // Helper death is NOT shell exit: with no confirmed frame the end is reported with a null exit code.
     child.on("close", (code, signal) => {
+      clearTimeout(areaTimer);
+      markStarted(false);
       helperGone = true;
       settleClosers();
       deliverExit({ exitCode: null, signal: signal || 0, shellExitConfirmed: false, helperExitCode: Number.isInteger(code) ? code : null });
     });
+    child.on("error", error => {
+      this.log.warn("PTY helper error", { error: error?.code });
+      if (child.pid) return; // it runs; this was about a signal
+      clearTimeout(areaTimer);
+      markStarted(false);
+      helperGone = true;
+      settleClosers();
+      deliverExit({ exitCode: null, signal: 0, shellExitConfirmed: false, helperExitCode: null });
+    });
     const send = message => {
-      if (child.stdin.destroyed) throw Object.assign(new Error("PTY helper input stream is closed"), { code: "PTY_UNAVAILABLE" });
+      if (input.destroyed) throw Object.assign(new Error("PTY helper input stream is closed"), { code: "PTY_UNAVAILABLE" });
       const frame = `${JSON.stringify(message)}\n`;
-      if (child.stdin.writableLength + Buffer.byteLength(frame, "utf8") > 256 * 1024) {
+      if (input.writableLength + Buffer.byteLength(frame, "utf8") > 256 * 1024) {
         throw Object.assign(new Error("PTY helper input is backpressured"), { code: "PTY_BACKPRESSURE" });
       }
-      child.stdin.write(frame);
+      input.write(frame);
     };
     return {
       pid: child.pid,
-      onData: listener => dataListeners.add(listener),
-      onExit: listener => exitListeners.add(listener),
+      started,
+      onData: listener => listen("data", listener),
+      onExit: listener => listen("exit", listener),
+      onOutOfMemory: listener => listen("memory", listener),
       write: data => send({ type: "input", data: Buffer.from(data, "utf8").toString("base64") }),
       resize: (nextCols, nextRows) => send({ type: "resize", cols: nextCols, rows: nextRows }),
       kill: () => {
@@ -703,6 +803,17 @@ export default class PtySessionService extends BaseService {
     }
   }
 
+  /** The kernel ended programs of this terminal because the memory was full: the tab says so, also when it is opened later. */
+  async handleOutOfMemory(session, ended) {
+    session.endedForMemory = (session.endedForMemory || 0) + ended;
+    this.log.warn(`PTY ${session.id}: ${ended} program(s) ended for lack of memory.`);
+    const t = await serverText(this.appServer);
+    const text = ended === 1
+      ? t("A program in this terminal needed more memory than there is and was ended. Your other terminals and windows keep running.")
+      : t("Programs in this terminal needed more memory than there is and were ended. Your other terminals and windows keep running.");
+    this.handleOutput(session, `\r\n\x1b[33m[${text}]\x1b[0m\r\n`);
+  }
+
   handleExit(session, event) {
     session.exited = true;
     session.shellExitConfirmed = event.shellExitConfirmed === true && Number.isInteger(event.exitCode);
@@ -740,7 +851,7 @@ export default class PtySessionService extends BaseService {
     for (const [token, binding] of this.streamTokens.entries()) {
       if (binding.sessionId === session.id && binding.socketId === socketId) this.streamTokens.delete(token);
     }
-    if (session.sockets.size === 0 && ["terminate-on-close", "restore-fresh"].includes(session.closeBehavior) && !session.exited) {
+    if (session.sockets.size === 0 && ENDS_WITH_WINDOW.has(session.closeBehavior) && !session.exited) {
       const timer = setTimeout(() => {
         if (session.sockets.size === 0 && !session.exited) this.killSession(session);
       }, DETACH_GRACE_MS);
@@ -856,7 +967,9 @@ export default class PtySessionService extends BaseService {
       lastActivityAt: session.lastActivityAt,
       exited: session.exited,
       exitCode: session.exitCode,
-      shellExitConfirmed: session.shellExitConfirmed === true
+      shellExitConfirmed: session.shellExitConfirmed === true,
+      // programs of this terminal that the kernel ended for lack of memory
+      ...(session.endedForMemory ? { endedForMemory: session.endedForMemory } : {})
     };
   }
 
@@ -941,9 +1054,8 @@ export default class PtySessionService extends BaseService {
     };
     if (path.basename(shell) === "bash") {
       const titleCommand = "printf '\\033]0;%s@%s: %s\\007' \"${USER:-shell}\" \"${HOSTNAME%%.*}\" \"${PWD/#$HOME/~}\"";
-      result.PROMPT_COMMAND = process.env.PROMPT_COMMAND
-        ? `${titleCommand};${process.env.PROMPT_COMMAND}`
-        : titleCommand;
+      result.PROMPT_COMMAND = [titleCommand, KEEP_HISTORY, process.env.PROMPT_COMMAND].filter(Boolean).join(";");
+      Object.assign(result, HISTORY_SIZES);
     }
     return result;
   }

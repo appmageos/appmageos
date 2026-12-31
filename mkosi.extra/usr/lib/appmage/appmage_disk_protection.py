@@ -18,6 +18,7 @@ helper failure only the step, the exception class and errno or the exit code
 are logged (§5.9); helper stderr is logged only after redact().
 """
 
+import base64
 import contextlib
 import fcntl
 import json
@@ -29,6 +30,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+
+import appmage_modes
 
 LOG = logging.getLogger("appmage-disk-protection")
 
@@ -81,6 +84,14 @@ PCR_PUBLIC_KEY_PATHS = (
 TPM2_LITERAL_PCRS = "12"
 TPM2_SIGNED_PCRS = "11"
 TPM2_BINDING = "signed-pcr11+pcr12"
+
+TPM_DEVICE = pathlib.Path("/dev/tpmrm0")
+# The firmware's own word that this computer has a TPM2, there also when the chip didn't answer the kernel.
+ACPI_TPM2 = pathlib.Path("/sys/firmware/acpi/tables/TPM2")
+# The storage key every entry is sealed under (systemd-tpm2-setup makes it, at this handle).
+TPM_STORAGE_KEY = "0x81000001"
+# The slots that were there before a re-seal, until it is finished (§5.8).
+RESEAL_RECORD_NAME = "reseal-started.json"
 
 TPM_CHECK_DEADLINE_S = 15
 RESEAL_DEADLINE_S = 60
@@ -154,7 +165,7 @@ def tpm2_seal_test(run=None, scratch_root=None, deadline=TPM_CHECK_DEADLINE_S):
     started = time.monotonic()
     scratch_root = pathlib.Path(scratch_root or SCRATCH_ROOT)
     try:
-        scratch_root.mkdir(parents=True, exist_ok=True)
+        scratch_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         scratch = pathlib.Path(tempfile.mkdtemp(prefix="tpm-check.", dir=scratch_root))
     except OSError as error:
         log_failure("tpm2-seal-test scratch", error)
@@ -254,6 +265,17 @@ def boot_partition_uuid(efivars=None):
     return None
 
 
+def started_from_a_partition(efivars=None):
+    """Whether the boot loader noted a partition for this start. Raises OSError when that note can't be looked at."""
+    for name in ("LoaderDevicePartUUID", "StubDevicePartUUID"):
+        try:
+            (pathlib.Path(efivars or EFIVARS) / f"{name}-{LOADER_GUID}").stat()
+            return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
 def remember_started_entry(entry_id, efivars=None):
     """Make the boot entry this system was started with the one `default @saved` starts from now on.
 
@@ -273,7 +295,7 @@ def remember_started_entry(entry_id, efivars=None):
         # efivarfs may protect it with the immutable flag.
         subprocess.run(["chattr", "-i", str(path)], capture_output=True, check=False, timeout=30)
     # Non-volatile, boot and runtime access; attributes and value go in one write.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)  # shared-mode: efivarfs gives its variables their mode itself
     try:
         os.write(fd, (0x7).to_bytes(4, "little") + started)
     finally:
@@ -332,7 +354,7 @@ def state_lock(lock_dir=None, timeout=None):
     TIMEOUT None waits as long as it takes; otherwise StateLockBusy after
     TIMEOUT seconds."""
     lock_dir = pathlib.Path(lock_dir or STATE_LOCK_DIR)
-    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(lock_dir, 0o700)
     fd = os.open(lock_dir, os.O_DIRECTORY | os.O_RDONLY)
     try:
@@ -361,15 +383,29 @@ def language_tag(language):
     return tag if LANGUAGE_PATTERN.fullmatch(tag) else None
 
 
-def repart_definition(partuuid=None, size_bytes=None):
+# The derivation systemd gives keys of full strength (cryptsetup_set_minimal_pbkdf, as `systemd-cryptenroll
+# --recovery-key` uses it), for cryptsetup's own commands. Only for a key recovery_key.is_generated() names.
+MINIMAL_DERIVATION = ("--pbkdf", "pbkdf2", "--hash", "sha512", "--pbkdf-force-iterations", "1000")
+
+
+def derivation_arguments(generated):
+    """What cryptsetup is told about the new slot's key derivation: nothing (its default, argon2id with up to
+    1 GiB of memory) unless this computer GENERATED the key itself."""
+    return list(MINIMAL_DERIVATION) if generated is True else []
+
+
+def repart_definition(partuuid=None, size_bytes=None, *, generated=False):
     """The one-off 50-var.conf (§5.2). SIZE_BYTES pins a coexist var's size;
-    None lets var take the rest of the disk (erase, reinstall-reset)."""
+    None lets var take the rest of the disk (erase, reinstall-reset). GENERATED: the key file holds a key
+    this computer made itself (derivation_arguments)."""
     lines = ["[Partition]", "Type=var", "Label=var"]
     if partuuid:
         if not re.fullmatch(r"[0-9a-fA-F-]{36}", str(partuuid)):
             raise DiskProtectionError("repart-definition", "bad partition uuid")
         lines.append(f"UUID={partuuid}")
     lines += ["Format=btrfs", "Encrypt=key-file+tpm2", "CopyFiles=/:/"]
+    if generated is True:
+        lines.append("EncryptKDF=minimal")
     if size_bytes:
         size = int(size_bytes) // 4096 * 4096
         lines += [f"SizeMinBytes={size}", f"SizeMaxBytes={size}"]
@@ -405,7 +441,7 @@ def secret_file(data, scratch_root=None, prefix="install-key."):
     0700 directory under /run/appmage; both removed on exit, whatever
     happened."""
     scratch_root = pathlib.Path(scratch_root or SCRATCH_ROOT)
-    scratch_root.mkdir(parents=True, exist_ok=True)
+    scratch_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory = pathlib.Path(tempfile.mkdtemp(prefix=prefix, dir=scratch_root))
     try:
         os.chmod(directory, 0o700)
@@ -425,7 +461,7 @@ def secret_file(data, scratch_root=None, prefix="install-key."):
 @contextlib.contextmanager
 def scratch_dir(prefix, scratch_root=None):
     scratch_root = pathlib.Path(scratch_root or SCRATCH_ROOT)
-    scratch_root.mkdir(parents=True, exist_ok=True)
+    scratch_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory = pathlib.Path(tempfile.mkdtemp(prefix=prefix, dir=scratch_root))
     try:
         yield directory
@@ -433,10 +469,17 @@ def scratch_dir(prefix, scratch_root=None):
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def _cryptsetup(step, code, args, run=None, **options):
+    """One bounded cryptsetup call. A drive that doesn't answer in time is a DiskProtectionError like any other failure."""
+    try:
+        return (run or subprocess.run)(["cryptsetup", *args], capture_output=True, text=True, timeout=60, check=False, **options)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log_failure(step, error)
+        raise DiskProtectionError(code, type(error).__name__) from None
+
+
 def luks_metadata(device, run=None):
-    run = run or subprocess.run
-    result = run(["cryptsetup", "luksDump", "--dump-json-metadata", str(device)],
-                 capture_output=True, text=True, timeout=60, check=False)
+    result = _cryptsetup("luksDump", "luks-metadata", ["luksDump", "--dump-json-metadata", str(device)], run)
     if result.returncode != 0:
         log_failure("luksDump", returncode=result.returncode, stderr=result.stderr)
         raise DiskProtectionError("luks-metadata", f"exit {result.returncode}")
@@ -459,9 +502,7 @@ def key_file_slot(metadata):
 
 def import_token(device, token, run=None):
     """cryptsetup token import with the JSON on stdin (it holds no secret)."""
-    run = run or subprocess.run
-    result = run(["cryptsetup", "token", "import", str(device)], input=json.dumps(token),
-                 capture_output=True, text=True, timeout=60, check=False)
+    result = _cryptsetup(f"token import {token.get('type')}", "token-import", ["token", "import", str(device)], run, input=json.dumps(token))
     if result.returncode != 0:
         log_failure(f"token import {token.get('type')}", returncode=result.returncode, stderr=result.stderr)
         raise DiskProtectionError("token-import", f"exit {result.returncode}")
@@ -469,6 +510,13 @@ def import_token(device, token, run=None):
 
 def tpm2_token_present(metadata):
     return any(token.get("type") == "systemd-tpm2" for token in (metadata.get("tokens") or {}).values())
+
+
+def format_command(device, key_file, *, generated=False):
+    """LUKS2 on a partition that exists already, with the recovery key as its key-file slot, as
+    systemd-repart makes it (repart_command) when it also makes the partition."""
+    return ["cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2", "--label", "var", *derivation_arguments(generated),
+            "--key-file", str(key_file), str(device)]
 
 
 def finish_tokens(device, language=None, run=None):
@@ -509,7 +557,7 @@ def _write_private(path, data, mode=0o600):
     """Atomic: a temp file in the same directory, fsync, rename, fsync dir."""
     path = pathlib.Path(path)
     tmp = path.with_name(f".{path.name}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)  # shared-mode: set below, before it gets its name
     try:
         os.write(fd, data)
         os.fsync(fd)
@@ -526,8 +574,9 @@ def _write_private(path, data, mode=0o600):
 
 def ensure_security_dir(var_root):
     directory = security_dir(var_root)
-    directory.mkdir(parents=True, exist_ok=True)
-    os.chmod(directory, 0o700)
+    if not directory.parent.exists():
+        appmage_modes.folder(directory.parent, 0o755)
+    appmage_modes.folder(directory, 0o700)
     with contextlib.suppress(PermissionError):
         os.chown(directory, 0, 0)
     return directory
@@ -567,67 +616,202 @@ def installed_state(encrypted, reason=None, now=None, secure_boot=None):
 
 # ── §5.3 / §5.8 re-seal ─────────────────────────────────────────────────────
 
-def reseal_commands(device, unlock_key_file, public_key):
-    """Replace the TPM2 slot, unlocking with the stored recovery key file:
-    same binding as the installer's (§5.3). Two runs, wipe first, then enroll.
-
-    One `--wipe-slot=tpm2` + enroll run is not enough: systemd-cryptenroll
-    compares the new binding with the slots already there, and when one has
-    the same PCRs, public key and policy hash it prints "This PCR set is
-    already enrolled, executing no operation", keeps that slot and wipes
-    nothing. After a cleared or replaced TPM the PCR values are the same as
-    before, so the old slot, sealed to a storage key the TPM no longer has,
-    stayed, the re-seal reported success, and every later boot asked for the
-    recovery key again (found 2026-12-17, spec §5.8)."""
+def enroll_command(device, unlock_key_file, public_key):
+    """Add a TPM2 slot, unlocking with the stored recovery key file: same binding as the installer's
+    (§5.3). It only ever adds: a slot with the same policy is left as it is ("This PCR set is already
+    enrolled, executing no operation"), and a failure leaves the header's slots alone."""
     return [
-        ["systemd-cryptenroll", f"--unlock-key-file={unlock_key_file}", "--wipe-slot=tpm2", str(device)],
-        [
-            "systemd-cryptenroll", f"--unlock-key-file={unlock_key_file}",
-            "--tpm2-device=auto", f"--tpm2-pcrs={TPM2_LITERAL_PCRS}",
-            f"--tpm2-public-key={public_key}", f"--tpm2-public-key-pcrs={TPM2_SIGNED_PCRS}",
-            str(device),
-        ],
+        "systemd-cryptenroll", f"--unlock-key-file={unlock_key_file}",
+        "--tpm2-device=auto", f"--tpm2-pcrs={TPM2_LITERAL_PCRS}",
+        f"--tpm2-public-key={public_key}", f"--tpm2-public-key-pcrs={TPM2_SIGNED_PCRS}",
+        str(device),
     ]
 
 
-def run_reseal_commands(device, unlock_key_file, public_key, run=None, deadline=RESEAL_DEADLINE_S):
-    """reseal_commands(), then proof that a TPM2 slot is there again (the
-    old one is gone, so a slot means the enroll really wrote one). Raises
-    DiskProtectionError(code RESEAL_FAILED). With the old slot wiped and no
-    new one the recovery key still opens the drive: never a brick."""
+def tpm2_slots(metadata):
+    """{keyslot: its systemd-tpm2 token}."""
+    return {str(slot): token for token in (metadata.get("tokens") or {}).values() if token.get("type") == "systemd-tpm2"
+            for slot in token.get("keyslots") or []}
+
+
+def sealed_to_this_tpm(token, run=None, scratch_root=None):
+    """True: this computer's TPM accepts the entry's sealed object. False: it says the object was made
+    for another TPM, or for this one before it was cleared. None: it can't be told.
+
+    Loading checks the object against the storage key and opens nothing: the policy (enter-initrd
+    only, §5.3) stays closed on a running system."""
     run = run or subprocess.run
-    started = time.monotonic()
-    for step, args in zip(("reseal wipe", "reseal enroll"), reseal_commands(device, unlock_key_file, public_key)):
-        remaining = max(1, deadline - (time.monotonic() - started))
+    blob = token.get("tpm2-blob")
+    try:
+        data = base64.b64decode(blob, validate=True)
+        parts = []
+        while data:
+            size = 2 + int.from_bytes(data[:2], "big")
+            if size > len(data):
+                return None
+            parts.append(data[:size])
+            data = data[size:]
+    except (TypeError, ValueError):
+        return None
+    if len(parts) != 2:  # a third part is an object still to be imported
+        return None
+    with scratch_dir("tpm-entry.", scratch_root) as scratch:
+        for name, part in zip(("private", "public"), parts):
+            (scratch / name).write_bytes(part)
         try:
-            result = run(args, capture_output=True, text=True, timeout=remaining, check=False)
+            result = run(["tpm2_load", "-T", f"device:{TPM_DEVICE}", "-C", TPM_STORAGE_KEY, "-r", str(scratch / "private"),
+                          "-u", str(scratch / "public"), "-c", str(scratch / "loaded")],
+                         capture_output=True, text=True, timeout=TPM_CHECK_DEADLINE_S, check=False)
         except (OSError, subprocess.TimeoutExpired) as error:
-            log_failure(step, error)
-            raise DiskProtectionError("reseal", type(error).__name__, code="RESEAL_FAILED") from None
-        if result.returncode != 0:
-            log_failure(step, returncode=result.returncode, stderr=result.stderr)
-            raise DiskProtectionError("reseal", f"{step} exit {result.returncode}", code="RESEAL_FAILED")
-    if not tpm2_token_present(luks_metadata(device, run)):
+            log_failure("tpm2 entry check", error)
+            return None
+    if result.returncode == 0:
+        return True
+    # As systemd's TPM2_RC_IS_FOREIGN_KEY: TPM2_RC_INTEGRITY or TPM2_RC_SIZE, for whichever parameter.
+    codes = [int(code, 16) & ~0xF40 for code in re.findall(r"\(0x([0-9A-Fa-f]{1,8})\)", result.stderr or "")]
+    if any(code in (0x09F, 0x095) for code in codes):
+        return False
+    log_failure("tpm2 entry check", returncode=result.returncode, stderr=result.stderr)
+    return None
+
+
+def wipe_slots(device, slots, run):
+    """Remove these keyslots with their tokens (systemd-cryptenroll never removes the last slot)."""
+    if slots:
+        _reseal_step("reseal wipe", ["systemd-cryptenroll", f"--wipe-slot={','.join(sorted(slots, key=int))}", str(device)], run)
+
+
+def _reseal_step(step, args, run, timeout=RESEAL_DEADLINE_S):
+    try:
+        result = run(args, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log_failure(step, error)
+        raise DiskProtectionError("reseal", type(error).__name__, code="RESEAL_FAILED") from None
+    if result.returncode != 0:
+        log_failure(step, returncode=result.returncode, stderr=result.stderr)
+        raise DiskProtectionError("reseal", f"{step} exit {result.returncode}", code="RESEAL_FAILED")
+
+
+def run_reseal_commands(device, unlock_key_file, public_key, run=None, deadline=RESEAL_DEADLINE_S, *, first=False, record=None):
+    """A TPM2 slot that this computer's TPM can open. When one is added, the other TPM2 slots go. Raises
+    DiskProtectionError (code RESEAL_FAILED, or luks-metadata when the drive can't be read). FIRST: a container made just now, without a slot.
+
+    New before old: until the new slot is there and the TPM accepts it, every old one stays, so a TPM
+    that fails, an error or a power cut never leaves fewer ways to open the drive than before. (Until
+    0.3.1 the old slot was wiped first: one start with a TPM that didn't answer cost the drive its
+    automatic unlock, and the next start asked for the recovery key again.)
+
+    When a slot with the same policy is there, cryptenroll adds nothing. That slot is good, unless the
+    TPM was cleared or replaced: PCR values and policy are the same then, but the slot is sealed under
+    a storage key that is gone. Only such a slot, which can't open anything any more, is wiped first.
+
+    RECORD: a file that keeps the slots from before until the work is done (finish_reseal)."""
+    run = run or subprocess.run
+    ends = time.monotonic() + deadline
+
+    def enroll():
+        _reseal_step("reseal enroll", enroll_command(device, unlock_key_file, public_key), run, max(1, ends - time.monotonic()))
+        return luks_metadata(device, run)
+
+    if first:
+        if not tpm2_token_present(enroll()):
+            LOG.error("reseal enroll wrote no TPM2 slot")
+            raise DiskProtectionError("reseal", "no TPM2 slot after enroll", code="RESEAL_FAILED")
+        return
+    before = luks_metadata(device, run)
+    old = tpm2_slots(before)
+
+    def note(kept):
+        if record:
+            _write_private(pathlib.Path(record), json.dumps({"slots": sorted(kept)}).encode())
+
+    note(before.get("keyslots") or {})
+    slots = tpm2_slots(enroll())
+    if slots and not set(slots) - set(old):
+        verdicts = {slot: sealed_to_this_tpm(token, run) for slot, token in slots.items()}
+        if None in verdicts.values():
+            raise DiskProtectionError("reseal", "the TPM2 slot could not be checked", code="RESEAL_FAILED")
+        dead = {slot for slot, good in verdicts.items() if not good}
+        if dead:
+            wipe_slots(device, dead, run)
+            old = {slot: token for slot, token in old.items() if slot not in dead}
+            note(set(before.get("keyslots") or {}) - dead)  # their numbers are used again
+            slots = tpm2_slots(enroll())
+    added = set(slots) - set(old)
+    if not slots:
         LOG.error("reseal enroll wrote no TPM2 slot")
         raise DiskProtectionError("reseal", "no TPM2 slot after enroll", code="RESEAL_FAILED")
+    if added:
+        if not all(sealed_to_this_tpm(slots[slot], run) for slot in added):
+            raise DiskProtectionError("reseal", "the new TPM2 slot could not be checked", code="RESEAL_FAILED")
+        wipe_slots(device, set(slots) - added, run)
+    if record:
+        pathlib.Path(record).unlink(missing_ok=True)
+
+
+def finish_reseal(device, var_root="/var", run=None):
+    """After a re-seal that a power cut or an error ended early: remove what is left over, so that slots
+    never pile up. Slots that were there before are touched only when a newer TPM2 slot is good, and a
+    slot without a token (cryptenroll writes the slot first) only when it is newer than the record.
+    The recovery key's slot is never touched. Nothing here is an error for the caller."""
+    record = security_dir(var_root) / RESEAL_RECORD_NAME
+    try:
+        before = set(map(str, json.loads(record.read_text())["slots"]))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, KeyError, TypeError):
+        before = None
+    try:
+        if before is not None:
+            metadata = luks_metadata(device, run)
+            present, sealed = set(map(str, metadata.get("keyslots") or {})), tpm2_slots(metadata)
+            named = {str(slot) for token in (metadata.get("tokens") or {}).values() for slot in token.get("keyslots") or []}
+            recovery = {str(slot) for token in (metadata.get("tokens") or {}).values() if token.get("type") == RECOVERY_TOKEN_TYPE
+                        for slot in token.get("keyslots") or []} & present
+            added = set(sealed) - before
+            good = {slot for slot in added if sealed_to_this_tpm(sealed[slot], run)}
+            if added and not good:
+                return  # not to be told now: the next start looks again
+            left = (present - named - before) | ((set(sealed) - good) if good else set())
+            if recovery and left - recovery:
+                wipe_slots(device, left - recovery, run or subprocess.run)
+                LOG.info("removed %s keyslot(s) an interrupted re-seal had left", len(left - recovery))
+        record.unlink(missing_ok=True)
+    except (OSError, subprocess.SubprocessError, DiskProtectionError) as error:
+        log_failure("reseal finish", error)
 
 
 def reseal(device, var_root="/var", run=None, public_key=None, deadline=RESEAL_DEADLINE_S):
-    """Bind the TPM2 slot to this machine's current TPM, PCR 12 and the
-    signed PCR 11 policy again. The stored key never leaves its file:
-    systemd-cryptenroll reads it there."""
+    """Bind a TPM2 slot to this machine's current TPM, PCR 12 and the signed PCR 11 policy again. The
+    stored key never leaves its file: systemd-cryptenroll reads it there. Code TPM_UNAVAILABLE: the TPM
+    didn't work in this start, and nothing was changed."""
     key_path = security_dir(var_root) / RECOVERY_KEY_NAME
     public_key = public_key or pcr_public_key()
     if not key_path.is_file():
         raise DiskProtectionError("reseal", "no stored recovery key", code="RECOVERY_KEY_MISSING")
     if not public_key:
-        raise DiskProtectionError("reseal", "no PCR public key from the boot", code="TPM_UNAVAILABLE")
+        raise DiskProtectionError("reseal", "no PCR public key in this system", code="RESEAL_FAILED")
+    if not TPM_DEVICE.exists():
+        raise DiskProtectionError("reseal", "no TPM device in this start", code="TPM_UNAVAILABLE")
+    finish_reseal(device, var_root, run)
     try:
-        run_reseal_commands(device, key_path, public_key, run, deadline)
+        run_reseal_commands(device, key_path, public_key, run, deadline, record=security_dir(var_root) / RESEAL_RECORD_NAME)
     except DiskProtectionError as error:
-        if error.code != "RESEAL_FAILED":
-            raise DiskProtectionError("reseal", str(error), code="RESEAL_FAILED") from None
-        raise
+        if error.code == "RESEAL_FAILED" and tpm2_seal_test(run):
+            raise
+        code = "TPM_UNAVAILABLE" if error.code == "RESEAL_FAILED" else "RESEAL_FAILED"
+        raise DiskProtectionError("reseal", str(error), code=code) from None
+
+
+def reseal_failed_notice(error, device, run=None):
+    """What Settings says after a failed re-seal: "chip" when this computer's TPM didn't work in this
+    start and the drive still has its automatic unlock, else "failed"."""
+    if error.code != "TPM_UNAVAILABLE" or not device or not (TPM_DEVICE.exists() or ACPI_TPM2.exists()):
+        return "failed"
+    try:
+        return "chip" if tpm2_slots(luks_metadata(device, run)) else "failed"
+    except (OSError, subprocess.SubprocessError, DiskProtectionError):
+        return "failed"
 
 
 def var_unlock_method(path=None):

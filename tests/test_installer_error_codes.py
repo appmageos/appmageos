@@ -47,8 +47,8 @@ class PasswordMinimumTest(unittest.TestCase):
         client = (root / "client/components/OsInstallerApp.js").read_text()
         self.assertEqual(MODULE.MIN_PASSWORD_LENGTH, 10)
         self.assertNotIn("password: z.string().min(4)", rpc)
-        # New passwords (erase, portable, coexist): 10. Reinstall may only verify an existing one.
-        self.assertEqual(rpc.count("password: z.string().min(10)"), 3)
+        # New passwords (erase, portable, coexist, manual): 10. Reinstall may only verify an existing one.
+        self.assertEqual(rpc.count("password: z.string().min(10)"), 4)
         reinstall = rpc[rpc.index("Create a plan to overwrite an AppMageOS install"):rpc.index("async createReinstallPlan")]
         self.assertIn("password: z.string().min(1).max(1024)", reinstall)
         self.assertIn("const MIN_PASSWORD_LENGTH = 10;", client)
@@ -60,7 +60,7 @@ class PasswordMinimumTest(unittest.TestCase):
         reinstall = inspect.getsource(MODULE.InstallerService.CreateReinstallPlan)
         # Only keeping an encrypted drive with its recovery key needs no password.
         self.assertIn("require_password=not (keeps_encrypted and typed_key),\n                                                  min_password=1)", reinstall)
-        for name in ("CreateErasePlan", "CreateCoexistPlan", "CreatePortablePlan"):
+        for name in ("CreateErasePlan", "CreateCoexistPlan", "CreateManualPlan", "CreatePortablePlan"):
             self.assertNotIn("min_password", inspect.getsource(getattr(MODULE.InstallerService, name)))
         with self.assertRaises(MODULE.ProfileError):
             MODULE.validated_profile(json.dumps({**PROFILE, "password": ""}), require_password=True, min_password=1)

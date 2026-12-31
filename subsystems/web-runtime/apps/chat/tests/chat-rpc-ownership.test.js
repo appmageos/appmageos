@@ -18,7 +18,8 @@ test("Chat RPC ownership and delivery guidance derive into its app contract", as
   const appId = "org.appmage.Chat";
   assert.ok(BUILTIN_APPS.some(app => app.id === appId));
   assert.match(rpcSource, /static ownerApps = \["org\.appmage\.Chat"\]/u);
-  assert.match(componentSource, /ChatRpc\.createDirectConversation/u);
+  assert.match(componentSource, /store\.openDirect/u);
+  assert.match(storeSource, /ChatRpc\.createDirectConversation/u);
   assert.match(storeSource, /ChatRpc\.getConversations/u);
   assert.match(guidanceSource, /Send a message/);
   const app = JSON.parse(appsSource).apps.find(item => item.id === appId);

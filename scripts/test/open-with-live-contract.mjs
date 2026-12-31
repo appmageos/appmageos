@@ -22,6 +22,7 @@ import { semanticResult } from "./appmage-live-lib.mjs";
 const exec = promisify(execFile);
 const EDITOR_ID = "org.appmage.TextEditor";
 const CHOOSER_ID = "org.appmage.OpenWith";
+const APP_CENTER_ID = "org.appmage.AppCenter";
 const EDITOR_STORAGE_KEY = "ote-tabs-state";
 export const CONTROLS = Object.freeze({
   otherToggle: ".oow-other-toggle", alwaysUse: "#oow-always-use", open: ".oow-btn-primary", cancel: ".oow-btn:not(.oow-btn-primary)", firstApp: ".oow-app-item"
@@ -48,7 +49,7 @@ async function main() {
   const testFile = path.join(directory, "sample-document.txt");
   const outcomes = [];
   const opened = [];   // every window instance this run launched, for cleanup
-  const restore = { associations: null, editorStorage: null, editorWindows: [], editorBefore: null, recoveryFile: null };
+  const restore = { associations: null, editorStorage: null, editorWindows: [], editorBefore: null, recoveryFile: null, appCenterWindow: null };
   let failed = null;
 
   async function cli(args, { allowFailure = false } = {}) {
@@ -80,10 +81,10 @@ async function main() {
   const listWindows = () => rpc("DesktopWindowRpc.listWindows");
 
   /** Launch an owned chooser for the fixture and return a locked session object with command/read/batch/diagnostic helpers. */
-  async function openChooser(label) {
+  async function openChooser(label, filePath = testFile) {
     const instance = `open-with-test-${label}-${crypto.randomUUID()}`;
     opened.push(instance);
-    await rpc("DesktopAppRegistryRpc.launchApp", { id: CHOOSER_ID, filePath: testFile, startupIntent: "new", windowInstanceId: instance });
+    await rpc("DesktopAppRegistryRpc.launchApp", { id: CHOOSER_ID, filePath, startupIntent: "new", windowInstanceId: instance });
     let target;
     const readyBy = Date.now() + 20000;
     while (Date.now() < readyBy && !target) {
@@ -196,10 +197,28 @@ async function main() {
 
     // ---- chooser D: the Escape key (a real key event on the document) runs the same cancel path -----------------------------------
     const d = await openChooser("d");
-    await d.batch("escape-key", [{ action: "key", selector: ".oow-title", key: "Escape", code: "Escape" }]);
+    await d.batch("escape-key", [{ action: "key", selector: CONTROLS.cancel, key: "Escape", code: "Escape" }]);
     await d.gone();
     assert.equal((await listWindows()).length, windowsBefore, "Escape launched nothing");
     outcomes.push({ id: "escape-key-closed-window-and-controller", chooser: "d" });
+
+    // ---- chooser E: a document nothing here opens: the offered app is shown in App Center, and nothing is installed ----------------
+    const officeFile = path.join(directory, "sample-letter.doc");
+    await writeFile(officeFile, "AppMage Open With live qualification\n", { encoding: "utf8", mode: 0o644 });
+    const e = await openChooser("e", officeFile);
+    const offered = (await e.read("open-with.state")).suggestedApp;
+    const appCenterBefore = (await listWindows()).filter(item => item.appId === APP_CENTER_ID);
+    if (!offered || appCenterBefore.length > 0) {
+      outcomes.push({ id: "open-with.app.get", skipped: offered ? "App Center is already open: its window belongs to the person" : "an app here opens the document, so none is offered" });
+      await e.command("open-with.cancel");
+    } else {
+      const shown = await e.command("open-with.app.get");
+      assert.deepEqual([shown.data.installed, shown.data.shownInAppCenter], [false, offered.id]);
+      const appCenter = await until(async () => (await listWindows()).find(item => item.appId === APP_CENTER_ID), { timeout: 15000, message: "App Center to show the offered app" });
+      restore.appCenterWindow = appCenter.id;
+      outcomes.push({ id: "offered-app-shown-in-app-center", chooser: "e", app: offered.id });
+    }
+    await e.gone();
 
     // ---- opt-in: real submit, with exact snapshots and restoration ------------------------------------------------------------------
     if (withSubmit) {
@@ -269,6 +288,12 @@ async function main() {
       // the preflight guaranteed no editor controller existed, so none may remain once this run's own editor windows are gone
       await attempt("editor controllers to disconnect", () => until(async () => !(await surfaces()).some(item => item.appId === EDITOR_ID), { timeout: 10000, message: "the owned editor's controller to disconnect" }));
     }
+    if (restore.appCenterWindow) {
+      await attempt("close App Center", async () => {
+        await rpc("DesktopWindowRpc.performAction", { id: restore.appCenterWindow, action: "close" });
+        await until(async () => !(await listWindows()).some(item => item.id === restore.appCenterWindow), { timeout: 10000, message: "App Center to close" });
+      });
+    }
     // 2. restore the saved default-application settings exactly
     if (restore.associations) {
       await attempt("restore desktop.associations", async () => {
@@ -315,7 +340,7 @@ async function main() {
         qualification: withSubmit && !outcomes.some(item => item.skipped || item.blocked || (item.id === "document-load" && item.proven !== true)) ? {
           cleanup: true, exactTarget: true,
           gates: ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"],
-          jobs: ["select-application", "toggle-other-applications", "set-default-preference", "submit-file", "cancel-chooser"]
+          jobs: ["select-application", "toggle-other-applications", "set-default-preference", "submit-file", "cancel-chooser", "show-offered-application"]
         } : null })}\n`);
     }
   }

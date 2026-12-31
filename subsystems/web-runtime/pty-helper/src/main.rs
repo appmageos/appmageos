@@ -6,8 +6,9 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Deserialize;
 use serde_json::json;
 use std::env;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -75,6 +76,57 @@ fn pidfd_alive(handle: &OwnedFd) -> Option<bool> {
     if ready < 0 { None } else { Some(ready == 0) }
 }
 
+/// The memory events file of the control group this process is in (cgroup v2).
+fn memory_events_file(own_groups: &str) -> Option<PathBuf> {
+    let group = own_groups.lines().find_map(|line| line.strip_prefix("0::"))?;
+    Some(Path::new("/sys/fs/cgroup").join(group.trim_start_matches('/')).join("memory.events"))
+}
+
+/// How many processes of the group the kernel has ended for lack of memory, whichever limit was reached.
+fn memory_kills(events: &str) -> Option<u64> {
+    events.lines().find_map(|line| line.strip_prefix("oom_kill ")).and_then(|count| count.trim().parse().ok())
+}
+
+/// Tells the server when a program of this tab was ended for lack of memory. Only for a tab with a group of its own
+/// (`--own-area`): in a shared group the count would be about somebody else's programs.
+struct MemoryWatch<W: Write + Send + 'static> {
+    file: PathBuf,
+    told: Mutex<u64>,
+    output: Arc<Mutex<W>>,
+}
+
+impl<W: Write + Send + 'static> MemoryWatch<W> {
+    fn new(file: PathBuf, output: Arc<Mutex<W>>) -> Option<Self> {
+        let told = memory_kills(&std::fs::read_to_string(&file).ok()?)?;
+        Some(Self { file, told: Mutex::new(told), output })
+    }
+
+    fn check(&self) {
+        let Some(kills) = std::fs::read_to_string(&self.file).ok().as_deref().and_then(memory_kills) else { return };
+        let Ok(mut told) = self.told.lock() else { return };
+        if kills > *told {
+            send(&self.output, json!({ "type": "out-of-memory", "ended": kills - *told }));
+            *told = kills;
+        }
+    }
+
+    /// Sleeps until the kernel says that the file changed (kernfs reports it as POLLPRI on a descriptor that was read).
+    fn follow(&self) {
+        let Ok(mut events) = std::fs::File::open(&self.file) else { return };
+        let mut text = String::new();
+        loop {
+            text.clear();
+            if events.rewind().is_err() || events.read_to_string(&mut text).is_err() { return; }
+            self.check();
+            let mut fds = [libc::pollfd { fd: events.as_raw_fd(), events: libc::POLLPRI, revents: 0 }];
+            // SAFETY: one valid pollfd for the duration of the call, no timeout.
+            if unsafe { libc::poll(fds.as_mut_ptr(), 1, -1) } < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted { return; }
+            // a program at its limit changes the file all the time
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 /// Deliver what the kernel delivers when a terminal hangs up: SIGHUP then SIGCONT to the foreground process group of THIS
 /// PTY and to the shell through its pidfd. Programs that ignore SIGHUP (nohup, trap, setsid, disown) are left alone.
 /// Returns false, having sent nothing, when ownership of the shell cannot be established (no pidfd, or it is already gone).
@@ -123,6 +175,14 @@ where
         setuid(Uid::from_raw(uid))?;
     }
 
+    // The first frame says that this program runs: until then the server can't tell it from the launcher before it.
+    let output_arc = Arc::new(Mutex::new(output));
+    send(&output_arc, json!({ "type": "started" }));
+    // Counted from before the first program of the tab.
+    let memory = args.iter().any(|arg| arg == "--own-area").then(|| std::fs::read_to_string("/proc/self/cgroup").ok()).flatten()
+        .as_deref().and_then(memory_events_file)
+        .and_then(|file| MemoryWatch::new(file, output_arc.clone())).map(Arc::new);
+
     let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
     let mut command = CommandBuilder::new(shell);
     if let Some(encoded) = argument(args, "--argv-json") {
@@ -133,6 +193,8 @@ where
         command.arg("-l");
     }
     command.cwd(cwd);
+    // The session server makes files for itself only (UMask=0077). A person's shell has the usual mask, like a login over SSH.
+    command.umask(Some(0o022));
     let child = pair.slave.spawn_command(command)?;
     let shell_pid = child.process_id();
     // acquired BEFORE the wait thread exists: until wait() runs the shell cannot be reaped, so this handle is the shell
@@ -142,7 +204,9 @@ where
     let mut reader = pair.master.try_clone_reader()?;
     let mut writer = pair.master.take_writer()?;
     let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
-    let output_arc = Arc::new(Mutex::new(output));
+    if let Some(memory) = memory.clone() {
+        thread::spawn(move || memory.follow());
+    }
     let reader_output = output_arc.clone();
 
     thread::spawn(move || {
@@ -164,6 +228,8 @@ where
     let wait_state = shell_state.clone();
     thread::spawn(move || match waiter(child) {
         Ok(code) => {
+            // the shell itself may be what was ended: say so before its exit
+            if let Some(memory) = memory { memory.check(); }
             wait_state.store(SHELL_EXITED, Ordering::SeqCst);
             send(&wait_output, json!({ "type": "exit", "exitCode": code }));
             exit_process(code as i32);
@@ -286,6 +352,36 @@ mod tests {
         let locked = output.lock().unwrap();
         let result_str = String::from_utf8(locked.clone()).unwrap();
         assert_eq!(result_str, "{\"test\":\"value\"}\n");
+    }
+
+    #[test]
+    fn the_first_frame_says_that_the_helper_runs() {
+        let s = session(1500);
+        assert!(until(3000, || !frames(&s).is_empty()));
+        assert!(frames(&s).starts_with("{\"type\":\"started\"}\n"), "{}", frames(&s));
+        s.send.send(b"{\"type\":\"kill\"}\n".to_vec()).unwrap();
+        let _ = s.done.join();
+    }
+
+    #[test]
+    fn a_program_ended_for_lack_of_memory_is_told_once() {
+        let own = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.appmage.Terminal-ab.scope\n";
+        assert_eq!(memory_events_file(own).unwrap(), Path::new("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.appmage.Terminal-ab.scope/memory.events"));
+        assert_eq!(memory_events_file("3:cpu:/x\n"), None);
+        let file = env::temp_dir().join(format!("appmage-memory-events-{}", std::process::id()));
+        let count = |kills: u64| std::fs::write(&file, format!("low 0\nhigh 0\nmax 7\noom 9\noom_kill {kills}\noom_group_kill 0\n")).unwrap();
+        count(3);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let watch = MemoryWatch::new(file.clone(), output.clone()).unwrap();
+        let told = || String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        watch.check();
+        assert_eq!(told(), "", "what was ended before the tab began is not its business");
+        count(4);
+        watch.check();
+        watch.check();
+        assert_eq!(told(), "{\"ended\":1,\"type\":\"out-of-memory\"}\n");
+        std::fs::remove_file(&file).unwrap();
+        assert!(MemoryWatch::new(file, output).is_none(), "without the file nothing is claimed");
     }
 
     #[test]
@@ -415,6 +511,23 @@ mod tests {
         assert!(until(3000, || !running("5771")), "a job with default signal handling ended with the hangup");
         reap("5771");
         let _ = s.done.join();
+    }
+
+    #[test]
+    fn a_shell_makes_files_others_can_read_whatever_the_server_does() {
+        // SAFETY: umask only swaps a number of this process.
+        let before = unsafe { libc::umask(0o077) };
+        let s = session(1500);
+        input(&s, "echo mask-$(umask)-\n");
+        let text = || frames(&s).lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|frame| frame["data"].as_str().and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()))
+            .map(|bytes| String::from_utf8_lossy(&bytes).to_string()).collect::<String>();
+        let shown = until(3000, || text().contains("mask-0022-"));
+        let seen = text();
+        unsafe { libc::umask(before) };
+        s.send.send(b"{\"type\":\"kill\"}\n".to_vec()).unwrap();
+        let _ = s.done.join();
+        assert!(shown, "{seen}");
     }
 
     #[test]

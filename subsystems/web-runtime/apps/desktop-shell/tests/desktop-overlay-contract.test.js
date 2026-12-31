@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { ApplicationContract } from "../../system-ui-server/src/client/core/ApplicationContract.js";
 import { OsSystemOverlay } from "../src/client/components/overlays/OsSystemOverlay.js";
 import { createCanvasFixture } from "./helpers/desktop-canvas-fixture.js";
-import { advanceWidgetTimer, clockWeatherContext } from "../src/client/DesktopWidgetModel.js";
+import { advanceWidgetTimer, clockWeatherPlace } from "../src/client/DesktopWidgetModel.js";
 import { OsDesktopCanvas } from "../src/client/components/desktop/OsDesktopCanvas.js";
 import { OsQuickSettings } from "../src/client/components/overlays/OsQuickSettings.js";
 import { OsAppLauncher } from "../src/client/components/overlays/OsAppLauncher.js";
@@ -97,7 +97,8 @@ test("widget rendering does not mutate persisted geometry before a user layout o
 });
 
 test("Calendar and Quick Links render defaults never change stored widget records", async () => {
-  const owner = createCanvasFixture();
+  // words only: the fixture has no translations
+  const owner = createCanvasFixture({ t: value => value });
   const calendar = { id: "owned-calendar", type: "calendar" };
   const before = structuredClone(calendar);
   const handlers = new Map(); let view, saves = 0;
@@ -161,7 +162,7 @@ test("Clock weather refresh is runtime-only and preserves zero coordinates/confi
     assert.equal(rendered, 1);
     clock.latitude = 1;
     assert.deepEqual(owner.readClockWeather(clock), before.weather, "Old location's sample must not follow new configuration");
-    assert.deepEqual(clockWeatherContext({ latitude: null, longitude: Infinity }), { latitude: 12.9716, longitude: 77.5946, location: "Bengaluru" });
+    assert.equal(clockWeatherPlace({ latitude: null, longitude: Infinity }), null, "no place is made up");
   }
 });
 
@@ -171,11 +172,15 @@ test("Clock weather rejects removed/configuration-stale and malformed responses"
     const clock = { id: "owned-clock", type: "clock", showWeather: true, latitude: 1, longitude: 2 };
     owner.layout = { widgets: [clock] }; owner.element = { querySelector: () => ({ dataset: {} }) };
     Object.defineProperty(owner, "log", { value: { warn() {} } });
-    owner.renderClockWidget = () => { throw new Error("Must not render stale/invalid weather"); };
+    let shown = 0; owner.renderClockWidget = () => { shown += 1; };
     let asked = 0;
     owner.rpc = async (method) => { if (method !== "WeatherRpc.current") throw new Error(`unexpected ${method}`); asked += 1; if (change === "removed") owner.layout.widgets = []; if (change === "changed") clock.latitude = 3;
       return { ok: true, current: { temperature_2m: change === "malformed" ? "bad" : 20, apparent_temperature: 19, wind_speed_10m: 4 } }; };
-    await owner.refreshRemoteWidgets(); assert.equal(asked, 1, "the weather was read"); assert.equal(owner._clockWeatherSamples?.has(clock) || false, false);
+    await owner.refreshRemoteWidgets(); 
+    // Another place chosen meanwhile is asked for itself; an unusable answer is told, never shown as weather.
+    assert.equal(asked, change === "changed" ? 2 : 1); assert.equal(shown, change === "removed" ? 0 : 1);
+    assert.equal(owner._clockWeatherSamples?.get(clock)?.contextKey, change === "changed" ? "3,2" : undefined);
+    assert.equal(Boolean(owner._clockWeatherProblems?.get(clock)), change === "malformed");
     assert.equal(Object.hasOwn(clock, "weather"), false);
   }
 });
@@ -274,7 +279,7 @@ const launcherOwner = rpc => Object.assign(new OsAppLauncher({}), {
   active: true, apps: [], filteredApps: [], omniResults: [], omniCategories: [], searchQuery: "", activeCategory: "All",
   selectedItemId: null, selectedIndex: -1, _searchGeneration: 0, _resultRevision: 0,
   root: { isConnected: true, querySelector: () => null }, rpc, _log: { error() {} },
-  showSpinner() {}, hideSpinner() {}, filterAndRenderApps() {}, rebuildCategoryTabs() {}, buildCategoryTabs: () => ["All", "Utilities"]
+  t: String, showSpinner() {}, hideSpinner() {}, filterAndRenderApps() {}, rebuildCategoryTabs() {}, buildCategoryTabs: () => ["All", "Utilities"]
 });
 
 function widgetLifecycleOwner() {
@@ -329,7 +334,7 @@ test("launcher owns an independent component scope through the actual single-con
 });
 
 test("launcher fields verify settled searches, expose bounded metadata and reject query failures", async () => {
-  const owner = launcherOwner(async () => ({ results: [{ id: "r1", title: "Terminal", providerId: "apps", payload: { token: "secret" } }], categories: [] }));
+  const owner = launcherOwner(async () => ({ results: [{ id: "r1", title: "Terminal", providerId: "apps", private: [], payload: { token: "secret" } }], categories: [] }));
   owner.initializeCapabilities();
   const outcome = await owner.applicationContract.execute("desktop.launcher.search.set", { query: " Terminal " });
   assert.equal(outcome.verification.passed, true);
@@ -357,17 +362,20 @@ test("same-query replacement and dismissed launcher search cannot publish late r
   assert.equal(owner.omniResults[0].id, "current");
 });
 
-test("launcher streamed results reject another query or a dismissed surface", () => {
-  const owner = launcherOwner(async () => ({}));
-  owner.searchQuery = "current";
-  owner.handleStreamUpdate({ query: "previous", items: [{ id: "old" }] });
+test("launcher streamed results reject another query or a dismissed surface", async () => {
+  let asked;
+  const owner = launcherOwner(async (_method, params) => { asked = params; return { results: [], pending: ["files"], failed: [] }; });
+  await owner.onSearchInput("current");
+  const revision = owner._resultRevision;
+  owner.handleStreamUpdate({ searchId: "another", query: "previous", items: [{ id: "old" }] });
   assert.equal(owner.omniResults.length, 0);
-  owner.handleStreamUpdate({ query: "current", items: [{ id: "new" }] });
+  owner.handleStreamUpdate({ searchId: asked.searchId, query: "current", items: [{ id: "new", private: [] }] });
   assert.equal(owner.omniResults[0].id, "new");
-  assert.equal(owner._resultRevision, 1);
+  assert.equal(owner._resultRevision, revision + 1);
   owner.active = false;
-  owner.handleStreamUpdate({ query: "current", items: [{ id: "after-dismiss" }] });
+  owner.handleStreamUpdate({ searchId: asked.searchId, query: "current", items: [{ id: "after-dismiss" }] });
   assert.equal(owner.omniResults.length, 1);
+  owner._run.cancel();
 });
 
 test("Quick Settings async navigation rejects a scan after dismissal", async () => {
@@ -436,7 +444,7 @@ test("timer progression consumes elapsed seconds, never UI refresh count", () =>
 
 test("timer commands validate exact workspace and values before mutating, then verify real model", async () => {
   const widget = { id: "t1", type: "timer", workspace: "0,0", timerDuration: 300, timerRemaining: 250, timerRunning: false };
-  const owner = Object.assign(createCanvasFixture(), { layout: { widgets: [widget] }, workspaceLocalization: true, currentWorkspaceKey: "0,0", saveLayout() {} });
+  const owner = Object.assign(createCanvasFixture(), { layout: { widgets: [widget] }, workspaceLocalization: true, currentWorkspaceKey: "0,0", saveLayout() {}, rpc: async () => ({ id: "alarm" }), t: value => value });
   owner.initializeCapabilities();
   const target = { widgetId: "t1", workspace: "0,0" };
   const run = (id, input) => owner.applicationContract.execute(`desktop.widget.timer.${id}`, input);
@@ -455,7 +463,7 @@ test("actual timer buttons/slider use the shared commands and dispose replaced b
   const widget = { id: "timer-ui", type: "timer", workspace: "0,0", timerDuration: 300, timerRemaining: 300, timerRunning: false };
   const errors = [];
   const owner = Object.assign(createCanvasFixture(), { layout: { widgets: [widget] }, workspaceLocalization: true,
-    currentWorkspaceKey: "0,0", _commandBindings: new Map(), _log: { warn: (...args) => errors.push(args) }, saveLayout() {}, t: value => value });
+    currentWorkspaceKey: "0,0", _commandBindings: new Map(), _log: { warn: (...args) => errors.push(args) }, saveLayout() {}, rpc: async () => ({ id: "alarm", now: Date.now(), countdowns: [{ id: "alarm", dueAt: Date.now() + 300_000 }] }), t: value => value });
   let nodes = new Map();
   const node = () => { const attrs = new Map(); return { dataset: {}, isConnected: true, disabled: false, value: "300", events: new Map(),
     addEventListener(name, listener) { this.events.set(name, listener); }, removeEventListener(name, listener) { if (this.events.get(name) === listener) this.events.delete(name); },

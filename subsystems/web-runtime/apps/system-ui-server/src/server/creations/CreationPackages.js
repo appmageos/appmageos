@@ -174,7 +174,7 @@ export class CreationPackages extends BaseClass {
     return { signer, rotation };
   }
 
-  async policy({ acceptPermissions = false } = {}) {
+  async policy({ acceptPermissions = [] } = {}) {
     const systemIds = new Set();
     const registry = await this.appServer.getService("DesktopAppRegistryService").catch(() => null);
     for (const app of registry?.apps || []) if (!app.userInstalled) systemIds.add(app.id);
@@ -234,7 +234,7 @@ export class CreationPackages extends BaseClass {
       try { ({ signer, rotation } = await this.deploySigner(creation.id)); } catch (error) { this.log.warn("Deploying unsigned: no publisher key", { code: error.code }); }
       const built = await buildPackage({ folder: dir, out: work, id: creation.id, kind: manifest.kind, name: manifest.name, version: manifest.version || "0.0.0-local", manifest, signer,
         ...(rotation ? { rotation } : {}) });
-      const policy = { ...(await this.policy({ acceptPermissions: true })), allowUnsigned: true };
+      const policy = { ...(await this.policy({ acceptPermissions: manifest.permissions || [] })), allowUnsigned: true };
       return await installPackageFile({ home: this.dataHome(), file: built.file, trust: "local", policy, mounts: this.mounts(), gate: this.gate(), verity: this.verity() });
     } finally {
       await rm(work, { recursive: true, force: true });
@@ -252,7 +252,7 @@ export class CreationPackages extends BaseClass {
   }
 
   /** `allowUnsigned`: only from installUnsigned, the person's own choice. */
-  async install({ file, acceptPermissions = false }, { allowUnsigned = false } = {}) {
+  async install({ file, acceptPermissions = [] }, { allowUnsigned = false } = {}) {
     const full = allowUnsigned ? file : this.resolveFile(file);
     const verified = await verifyPackage(full);
     const { body } = verified;
@@ -270,7 +270,7 @@ export class CreationPackages extends BaseClass {
    * The person chose, past a warning, to install something nobody signed: a .appmage file or an app
    * folder. A folder becomes a package first, so it goes through everything a file does.
    */
-  async installUnsigned({ path: chosen, acceptPermissions = false }) {
+  async installUnsigned({ path: chosen, acceptPermissions = [] }) {
     const full = this.resolveFile(chosen);
     const info = await lstat(full).catch(() => null);
     if (!info) throw problem("NOT_FOUND", "There is nothing at that place.");
@@ -336,7 +336,7 @@ export class CreationPackages extends BaseClass {
     return { ok: true, sources: await listSources(this.dataHome()) };
   }
 
-  async update({ appId, repo, reader, expectKey, storeEntry, version, report, acceptPermissions = false }) {
+  async update({ appId, repo, reader, expectKey, storeEntry, version, report, acceptPermissions = [] }) {
     const state = JSON.parse(await readFile(path.join(appsRoot(this.dataHome()), appId, "state.json"), "utf8").catch(() => "null"));
     if (!state) throw problem("NOT_FOUND", `No installed app "${appId}".`);
     if (state.disabled) throw problem("APP_DISABLED", `"${state.name || appId}" is turned off; it is not updated.`);

@@ -5,6 +5,5 @@ if [[ $# -ne 2 || "$1" == "--help" ]]; then
   echo 'Requires an exclusive test reservation; isolates history in a fresh owned calculator.'
   exit 2
 fi
-just write --instance "$1" /tmp/appmage-live-lib.mjs scripts/test/appmage-live-lib.mjs
-just write --instance "$1" /tmp/appmage-calculator-live.mjs scripts/test/calculator-live-contract.mjs
-just run --instance "$1" -- bun /tmp/appmage-calculator-live.mjs "$2"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/live-contract-run.sh"
+run_live_contract "$1" calculator-live-contract "" "$2"

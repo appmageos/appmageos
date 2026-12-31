@@ -101,12 +101,14 @@ test("manifest preflight stops before deployment and is ordered before unmerge",
     const definition = source.match(/validate_agent_platform_assets\(\) \{\n([\s\S]*?)\n\}/u)?.[1];
     assert.ok(definition);
     assert.ok(source.indexOf("\nvalidate_agent_platform_assets\n") < source.indexOf('"test -f /usr/lib/appmage/development-mode && systemd-sysext unmerge"'));
-    const bin = path.join(root, "bin"); await mkdir(bin);
-    await writeFile(path.join(bin, "node"), '#!/bin/bash\nif [[ "$1" == scripts/generate-agent-catalogue.mjs && "$2" == --check ]]; then echo "fixture manifest stale" >&2; exit 23; fi\n');
-    await chmod(path.join(bin, "node"), 0o755);
+    const { stdout: rules } = await exec("bash", ["scripts/check-source-rules.sh", "--list"]);
+    assert.match(rules, /^generate-agent-catalogue\.mjs/mu);
+    const checks = path.join(root, "scripts/check-source-rules.sh"); await mkdir(path.dirname(checks));
+    await writeFile(checks, '#!/bin/bash\necho "fixture manifest stale" >&2; exit 23\n');
+    await chmod(checks, 0o755);
     const script = path.join(root, "preflight.sh");
-    await writeFile(script, `set -euo pipefail\nvalidate_agent_platform_assets() {\n${definition}\n}\nvalidate_agent_platform_assets\nprintf 'DEPLOYMENT_REACHED\\n'\n`);
-    await assert.rejects(exec("bash", [script], { env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` } }), error => {
+    await writeFile(script, `set -euo pipefail\nsource_rules_passed=""\nvalidate_agent_platform_assets() {\n${definition}\n}\nvalidate_agent_platform_assets\nprintf 'DEPLOYMENT_REACHED\\n'\n`);
+    await assert.rejects(exec("bash", [script], { cwd: root }), error => {
       assert.equal(error.code, 23); assert.match(error.stderr, /fixture manifest stale/u); assert.equal(error.stdout.includes("DEPLOYMENT_REACHED"), false); return true;
     });
   } finally { await rm(root, { recursive: true, force: true }); }

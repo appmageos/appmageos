@@ -13,7 +13,7 @@ tags:
   - calculator
 links:
   - architecture/specs/built-in-app-agent-manifest
-last_updated: 2026-12-19
+last_updated: 2026-12-24
 maturity: preview
 ---
 
@@ -70,6 +70,7 @@ Both human interaction (buttons, window menus, keyboard shortcuts) and agent aut
 | `set-history-view` | `calculator.history.set-visible` | boolean | History tape panel toggles active state and updates menu checkmarks. |
 | `list-history` | `calculator.history.list` | empty object | Returns array of at most 30 history entries `{ index, formula, result }`. |
 | `select-history-entry` | `calculator.history.select` | object `{ index, formula, result }` | Restores historical formula and result; rejects stale targets with `STALE_TARGET`. |
+| `set-angle-unit` | `calculator.angle.set` | object | Trigonometric functions read angles in degrees (the start value) or radians; the display shows which. |
 | `clear-history` | `calculator.history.clear` | empty object | Clears history tape; verifies empty count; disables UI clear button. |
 
 ### Meaningful State Readers

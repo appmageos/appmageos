@@ -27,6 +27,20 @@ describe("LocalModelCatalog data integrity", () => {
       }
     }
   });
+
+  test("a retired model is no default, names an offered one instead, and comes after every offered model of its kind", () => {
+    const defaults = new Set(["T0", "T1", "T2", "T3", "T4"].flatMap((tier) => Object.values(LocalModelCatalogService.computeDefaultSet({ tier, gpu: null }))));
+    const retired = LOCAL_MODEL_CATALOG.filter((entry) => entry.retired);
+    expect(retired.map((entry) => entry.id)).toContain("piper-en-single");
+    for (const entry of retired) {
+      expect(defaults.has(entry.id)).toBe(false);
+      const next = getCatalogEntry(entry.retired.replacedBy);
+      expect(next).toMatchObject({ kind: entry.kind });
+      expect(next.retired).toBeUndefined();
+      const kin = LOCAL_MODEL_CATALOG.filter((other) => other.kind === entry.kind);
+      expect(kin.slice(kin.indexOf(entry)).every((other) => other.retired)).toBe(true);
+    }
+  });
 });
 
 describe("LocalModelCatalogService.computeEligibility", () => {
@@ -74,7 +88,7 @@ describe("LocalModelCatalogService.computeEligibility", () => {
 describe("LocalModelCatalogService.computeDefaultSet", () => {
   test("T0 default set matches the spec table exactly", () => {
     expect(LocalModelCatalogService.computeDefaultSet({ tier: "T0", gpu: null })).toEqual({
-      llm: "lfm2.5-1.2b-instruct", stt: "moonshine-tiny", tts: "piper-en-single", embed: "all-minilm-l6-v2",
+      llm: "lfm2.5-1.2b-instruct", stt: "moonshine-tiny", tts: "piper-en-ljspeech", embed: "all-minilm-l6-v2",
     });
   });
 
@@ -101,7 +115,7 @@ describe("LocalModelCatalogService.computeDefaultSet", () => {
   test("real-hardware regression: a test desktop's actual captured profile (T4 via RAM, modest 4GB GPU) " +
     "still resolves a coherent default set", () => {
     const result = LocalModelCatalogService.computeDefaultSet(TRYINFRA_PROFILE);
-    expect(result).toEqual({ llm: "qwen3-32b", stt: "moonshine-base", tts: "kokoro-82m", embed: "mxbai-embed-large" });
+    expect(result).toEqual({ llm: "qwen3-32b", stt: "moonshine-base", tts: "piper-en-ljspeech", embed: "mxbai-embed-large" });
     // and that LLM pick must itself be eligible on the real budget -- ties the two functions together
     expect(LocalModelCatalogService.computeEligibility(getCatalogEntry(result.llm), TRYINFRA_PROFILE).runnable).toBe(true);
   });

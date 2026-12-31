@@ -7,6 +7,7 @@
 //
 // Mounted on first use (installedAppRoot), unmounted after it has been idle, mounted again on
 // demand after a reboot (/run is empty then).
+import { rootReason } from "../helpers/root-refusal.js";
 import { BaseClass } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const IDLE_MS = 10 * 60 * 1000;
@@ -24,7 +25,7 @@ export function root1AppImages(appServer) {
     try {
       result = await root1.run([verb, JSON.stringify(payload)], { timeout: 120_000, domain: "App image" });
     } catch (error) {
-      throw problem(/NotAuthorized|not authorized|authentication/iu.test(error.message) ? "NOT_AUTHORIZED" : "MOUNT_FAILED", error.message);
+      throw problem(rootReason(error) === "NotAuthorized" ? "NOT_AUTHORIZED" : "MOUNT_FAILED", error.message);
     }
     if (!result?.ok) throw problem(result?.code || "MOUNT_FAILED", result?.error || "Root1 refused the request.");
     return result;

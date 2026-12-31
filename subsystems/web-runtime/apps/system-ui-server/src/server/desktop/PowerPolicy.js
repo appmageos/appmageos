@@ -59,7 +59,7 @@ export function powerSettings(stored = {}) {
 
 /**
  * Whether suspend is allowed when the person has not chosen: on for real hardware with a display,
- * off on a virtual machine (systemd-detect-virt names one) or with no connected output (headless):
+ * off on a virtual machine (the capability service names one) or with no connected output (headless):
  * nothing can wake those from the portal, and a VM may never come back.
  */
 export function suspendDefault({ virtualization = "none", connectedOutputs = 1 } = {}) {
@@ -119,6 +119,11 @@ export function keepAwake(settings, { remoteSessions = 0 } = {}) {
   return powerSettings(settings).keepAwakeRemote && remoteSessions > 0;
 }
 
+/** The settings while something is being presented: the screen stays on, nothing locks or suspends by itself. */
+export function presentingSettings(settings) {
+  return { ...powerSettings(settings), screenOffMinutes: 0, suspendOnBatteryMinutes: 0, suspendOnAcMinutes: 0 };
+}
+
 /** The shortcut endpoint a compositor or idle command reaches the session through. */
 export function shortcutCommand(action) {
   if (!/^[a-z_]+$/u.test(action)) throw new Error(`Invalid shortcut action ${action}`);
@@ -148,8 +153,8 @@ export function sleepLockConfig(settings) {
  * Dimming starts 30 seconds before the screen turns off; locking follows the screen turning off;
  * the idle suspend is the session's own check (shortcut idle_suspend), never a bare systemctl.
  */
-export function idleConfig(settings, { onBattery = false, suspendAllowed = true, hasBacklight = true } = {}) {
-  const s = powerSettings(settings);
+export function idleConfig(settings, { onBattery = false, suspendAllowed = true, hasBacklight = true, presenting = false } = {}) {
+  const s = powerSettings(presenting ? presentingSettings(settings) : settings);
   const screenOff = s.screenOffMinutes * 60;
   const suspendMinutes = suspendAllowed ? (onBattery ? s.suspendOnBatteryMinutes : s.suspendOnAcMinutes) : 0;
   const lines = [];

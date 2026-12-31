@@ -97,7 +97,7 @@ def _release_box_homes(restore, cancelled, scanned=None):
             if any(item["boxId"] not in selected for item in released):
                 raise RuntimeError("restore-owner-mismatch")
             owner = BOX_RECOVERY / str(uid)
-            owner.mkdir(mode=0o711, exist_ok=True)
+            owner.mkdir(mode=0o700, exist_ok=True)
             if owner.is_symlink() or owner.stat().st_uid != os.geteuid() or owner.stat().st_mode & 0o022:
                 raise RuntimeError("invalid-box-recovery-directory")
             owner.chmod(0o711)

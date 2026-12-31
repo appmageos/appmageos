@@ -29,7 +29,8 @@ class Notifications(dbus.service.Object):
 
     def __init__(self, guest, host):
         super().__init__(guest, NOTICE_PATH)
-        self.host = dbus.Interface(host.get_object(NOTIFICATIONS, NOTICE_PATH, introspect=False), NOTIFICATIONS)
+        self.host = dbus.Interface(host.get_object(NOTIFICATIONS, NOTICE_PATH, introspect=False,
+                                                   follow_name_owner_changes=True), NOTIFICATIONS)
         self.notices = {}
         self.pending = 0
         self.owners = {}

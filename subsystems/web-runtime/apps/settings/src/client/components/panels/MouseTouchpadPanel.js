@@ -102,8 +102,6 @@ export default class MouseTouchpadPanel {
         </div>
       </div>
     `;
-
-    this.bindEvents(shell, container);
   }
 
   async bindEvents(shell, container) {

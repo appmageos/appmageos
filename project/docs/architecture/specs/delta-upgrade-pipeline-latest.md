@@ -4,7 +4,7 @@ title: AppMageOS Delta Update, DownloadManager and Update UX Architecture
 description: End-to-end production architecture for AppMageOS delta OS updates, reusable system downloads, A/B staging, signed manifests, rollback, task integration and update UX.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-24
+last_updated: 2026-12-29
 maturity: planned
 document_stage: implementation-spec
 ---
@@ -101,11 +101,18 @@ AppMageOS_0.2.1+3-0.efi
 ```
 
 The boot becomes successful only when AppMageOS reaches the existing genuine desktop-ready `boot-complete.target`.
+`appmage-os-update-postboot.service` therefore has both `Requires=` and `After=` on it: with `After=` alone it also
+runs when the target failed, and records a version without a login screen as good.
 
 systemd starts that target only for an entry that still counts its tries. The previous release has long lost its
 counter, so `appmage-os-update-postboot.service` never runs after a way back. `appmage-os-update-went-back.service`
 covers exactly those starts and records `REVERTED`. Without it Settings went on showing the new version as being tried
 (so in 0.3.0).
+
+Presets apply at the first start of a computer and not after an update. A unit that a release adds is therefore
+enabled by a link in the image (`/usr/lib/systemd/system/<target>.wants/`), as this one is, never by a preset alone.
+`scripts/check-new-units-enabled.py` (build and `just sync`) enforces it, and the `cycle` scenario of
+`scripts/test-upgrade-e2e.sh` compares the units of an updated and a freshly installed computer.
 
 If the new release exhausts its allowed boot attempts:
 
@@ -1029,6 +1036,17 @@ Any historical UKI whose roothash still refers to old A must not remain a viable
 
 The currently running B UKI must remain untouched.
 
+How the engine decides (`_prune_stale_ukis_for`), before the first byte of the slot changes:
+
+- A file is ours only when its name is `appmageos-….efi` or `appmageos_….efi` (with or without a boot counter)
+  **and** the os-release inside it says `ID=appmageos`. Every other file in `EFI/Linux` stays as it is.
+- The `roothash=` in the image's own command line says which root partition it starts.
+- The running image stays. The image that starts the target slot is removed, and so is one of ours that starts no
+  root partition of this computer any more: that is the space for the new image. One that starts another intact
+  slot (the flashed slot of a portable USB drive) stays.
+- The removal is written out to the disk before the transfer starts. When the target slot's image can't be removed,
+  the update ends there and the slot is not touched.
+
 ---
 
 # 22. Root transfer
@@ -1579,6 +1597,8 @@ Download updates automatically          OFF
 Restart automatically to finish updates OFF
 ```
 
+The last one is not offered in 0.4 (section 43).
+
 This means the default system:
 
 ```text
@@ -1673,13 +1693,17 @@ When enabled, expose:
 Download over metered connections    OFF
 ```
 
-Automatic download should pause/wait when policy disallows the current network.
+The daily check (`appmage-os-update-check`) starts no automatic download on a metered network while this is off, and tries again
+at the next check.
 
 Manual download can override this policy with explicit user action.
 
 ---
 
 # 43. Automatic restart / true automatic updates
+
+> Not offered in 0.4: Settings has no such switch, and an update takes effect only when a person restarts.
+> Sections 43 to 46 describe the design for a later release.
 
 Setting:
 

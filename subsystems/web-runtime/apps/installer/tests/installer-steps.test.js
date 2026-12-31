@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { OsInstallerApp } from "../src/client/components/OsInstallerApp.js";
 import { installOptions, renderInstallOptions } from "../src/client/components/InstallOptions.js";
+import { attachStrategyEvents, canConfirmStrategy, defaultStrategy, renderStrategyForm } from "../src/client/components/CoexistencePanel.js";
 import { diskReasonText } from "../src/client/components/DiskTargetSelector.js";
 import { renderComesWithYou, comesWithYouLine, filesCarryable } from "../src/client/components/ComesWithYou.js";
 import { renderNetworkLine, renderBatteryWarning, batteryLow, localeFor } from "../src/client/components/BeforeYouStart.js";
@@ -27,6 +28,8 @@ test("step 1 offers each way to install with the recommended one first in line",
   const { options, unavailable } = installOptions([USB, APPMAGE], {});
   assert.deepEqual(options.map(o => o.kind), ["reinstall-keep", "reinstall-reset", "erase", "portable"]);
   assert.equal(options.at(-1).available, false);
+  assert.equal(installOptions([WINDOWS], {}).options.at(-1).kind, "manual", "choosing partitions yourself is the last card");
+  assert.equal(installOptions([disk()], {}).options.some(o => o.kind === "manual"), false, "an empty drive has none to choose");
   assert.deepEqual(unavailable.map(u => u.disk.stableId), ["usb"]);
 });
 
@@ -39,7 +42,7 @@ test("Every unavailable drive says why, and an encrypted or LVM drive can be era
   assert.match(html, /This drive is read-only/);
   const luks = disk({ stableId: "enc", eraseWarnings: ["luks"], children: [ESP], detectedOperatingSystems: [{ name: "Fedora", partition: "/dev/sda2" }] });
   const { options } = installOptions([luks]);
-  assert.deepEqual(options.filter(o => o.available && o.kind !== "portable").map(o => o.kind), ["erase"], "no installing alongside on an encrypted drive");
+  assert.deepEqual(options.filter(o => o.available && o.kind !== "portable").map(o => o.kind), ["erase", "manual"], "no installing alongside on an encrypted drive");
   assert.match(renderInstallOptions({ options, unavailable: [] }, "erase:enc"), /This drive is encrypted\. Erasing it deletes everything in it/);
 });
 
@@ -323,4 +326,209 @@ test("Review names the drive by model and size, the same as the picker: no \"68.
   assert.doesNotMatch(review, /GB drive/);
   assert.match(review, /The selected drive will be erased/, "the red notice stays");
   assert.match(renderInstallOptions(installOptions([disk({ model: "QEMU HARDDISK", size: 34.4e9 })]), null), /Erase QEMU HARDDISK · 34\.4 GB and install/);
+});
+
+test("a restart that doesn't happen is said, and the desktop's own question about open work is not an error", async t => {
+  const app = fixture(t);
+  const shown = [];
+  app.showError = async message => { shown.push(message); };
+  const said = ["The computer could not be restarted. Try again, or restart it from the power menu."];
+  for (const answer of [async () => { throw new Error("no answer"); }, async () => ({ accepted: false, code: "NOT_ALLOWED" }), async () => ({ accepted: false, reason: "Command failed." })]) {
+    shown.length = 0;
+    app.rpc = answer;
+    await app.requestPower("reboot");
+    assert.deepEqual(shown, said);
+  }
+  shown.length = 0;
+  for (const answer of [{ accepted: true }, { accepted: false, proceed: false, code: "SESSION_END_BUSY" }]) { app.rpc = async () => answer; await app.requestPower("reboot"); }
+  assert.deepEqual(shown, []);
+});
+
+test("an installer turned off on this computer doesn't say that AppMageOS is installed", t => {
+  const app = fixture(t);
+  app.status = { available: false, mode: "turned-off", reason: "machine-policy" };
+  app.render();
+  assert.match(app.workspaceHost.html, /The installer is turned off on this computer\./);
+  assert.doesNotMatch(app.workspaceHost.html, /already installed/);
+  app.status = { available: false, mode: "installed", reason: "installed-system" };
+  app.render();
+  assert.match(app.workspaceHost.html, /already installed on this computer/);
+});
+
+test("no answer at the start leaves a sentence and Try again, never an empty window; unread drives are not no drives", async t => {
+  const app = fixture(t);
+  app.status = null; app.view = "how"; app.showError = async () => {};
+  let working = false, drives = false;
+  app.rpc = async method => {
+    if (!working) throw Object.assign(new Error("down"), { code: "INSTALLER_FAILED" });
+    if (method === "InstallerRpc.getStatus") return { available: true, portableSetupAvailable: false };
+    if (method === "InstallerRpc.getExecutionProgress") return { running: false };
+    if (method === "InstallerRpc.listDisks" && drives) return [disk()];
+    throw new Error("unread");
+  };
+  await app.refresh();
+  assert.match(app.workspaceHost.html, /data-testid="installer-not-started"[\s\S]*id="installer-refresh"/);
+  working = true;
+  await app.refresh();
+  assert.doesNotMatch(app.workspaceHost.html, /installer-not-started/);
+  assert.match(app.workspaceHost.html, /The drives of this computer could not be read\. Select Refresh to try again\./);
+  assert.doesNotMatch(app.workspaceHost.html, /No drive on this computer can be used/);
+  drives = true;
+  await app.refresh();
+  assert.doesNotMatch(app.workspaceHost.html, /could not be read/);
+  assert.match(app.workspaceHost.html, /Erase Test SSD/);
+});
+
+test("moving the space slider changes the words in place; the page is drawn again only when it is let go", () => {
+  const listeners = {}, parts = {};
+  const range = { value: "0", max: String(200e9), addEventListener: (type, run) => { listeners[type] = run; } };
+  const root = { querySelector: selector => (selector === "#coexist-space-range" ? range : (parts[selector] ||= { style: {}, textContent: "" })) };
+  const strategy = defaultStrategy(WINDOWS);
+  let drawn = 0;
+  attachStrategyEvents(root, { ...WINDOWS, estimatedFreeBytes: 60e9 }, strategy, () => { drawn += 1; });
+  range.value = String(50e9); listeners.input();
+  assert.match(parts["[data-shrink-note]"].textContent, /There is enough free space already/);
+  range.value = String(100e9); listeners.input();
+  assert.equal(drawn, 0, "a redraw replaces the slider that is being dragged");
+  assert.equal(parts["[data-coexist-space-value]"].textContent, "100 GB");
+  assert.match(parts["[data-shrink-note]"].textContent, /is made smaller, to 159\.9 GB/);
+  listeners.change();
+  assert.equal(drawn, 1);
+});
+
+test("too little room next to the other system is said on the card, and erasing that system is never recommended", () => {
+  const full = { ...WINDOWS, estimatedFreeBytes: 12e9, children: [ESP, { type: "part", path: "/dev/sda3", fstype: "ntfs", size: 25e9 }] };
+  const only = installOptions([full], { portableSetupAvailable: false });
+  const coexist = only.options.find(o => o.kind === "coexist");
+  assert.equal(coexist.available, false);
+  assert.equal(only.options.some(o => o.recommended), false, "the person chooses to erase Windows, the installer doesn't");
+  assert.ok(only.options.find(o => o.kind === "erase").available, "it is still offered");
+  assert.match(renderInstallOptions(only, null), /AppMageOS needs 39\.7 GB, and only 15\.\d GB can be made free next to Windows 11\./);
+  assert.equal(installOptions([full], { portableSetupAvailable: true }).options.find(o => o.recommended).kind, "portable");
+  assert.equal(installOptions([full, disk()], {}).options.find(o => o.recommended).id, "erase:d1", "an empty drive before the one with Windows");
+  const luks = disk({ stableId: "enc", eraseWarnings: ["luks"] });
+  assert.equal(installOptions([luks], {}).options.some(o => o.recommended), false, "nor what can't be looked into");
+  // The card and the size page agree on every size: what can be chosen can also be continued.
+  for (let free = 0; free <= 60e9; free += 1e9) {
+    const target = { ...full, estimatedFreeBytes: free };
+    assert.equal(installOptions([target], {}).options.find(o => o.kind === "coexist").available, canConfirmStrategy({ strategy: defaultStrategy(target) }), String(free));
+  }
+});
+
+test("the size page doesn't say that the other system is untouched while its partition is made smaller", () => {
+  const room = { ...WINDOWS, estimatedFreeBytes: 60e9 };
+  const shrinking = renderStrategyForm(WINDOWS, { useFreeSpaceBytes: 350e9, shrink: { partition: "/dev/sda3", fromBytesApprox: 200e9, toBytes: 150e9 } });
+  assert.match(shrinking, /<strong data-untouched-title>Windows 11 will not be erased<\/strong>/);
+  assert.doesNotMatch(shrinking, /is not touched|Windows 11 stays as it is/);
+  assert.match(renderStrategyForm(room, { useFreeSpaceBytes: 50e9, shrink: null }), /Your existing system is not touched/);
+});
+
+test("the Assistant's view says what the window says: turned off, not answering, unread drives, the ways offered; never a drive or a person", t => {
+  const app = fixture(t);
+  const read = () => app.installerState();
+  app.status = { available: false, mode: "turned-off", reason: "machine-policy" };
+  assert.equal(read().unavailableReason, "machine-policy");
+  app.status = null; app.busy = false;
+  assert.equal(read().notAnswering, true);
+  app.checkingInstall = "late";
+  assert.deepEqual([read().notAnswering, read().checkingRunningInstall], [false, "late"]);
+  app.checkingInstall = null; app.status = { available: true }; app.disksUnread = true;
+  assert.equal(read().drivesUnread, true);
+  app.disksUnread = false; app.disks = [WINDOWS]; app.profile.fullName = "Some Person"; app.profile.username = "someperson";
+  assert.deepEqual(read().ways.map(way => way.kind), ["coexist", "erase", "portable", "manual"]);
+  assert.doesNotMatch(JSON.stringify(read()), /Test SSD|Windows|\/dev|someperson|Some Person/);
+});
+
+/** A window at "How to install" whose drives are DISKS; ANSWERS gets a function per checked drive that answers its check. */
+function checkingWindow(t, disks, { calls = [] } = {}) {
+  const app = fixture(t), answers = {};
+  app.status = { available: true }; app.view = "how"; app.choiceId = null; app.showError = async () => {};
+  app.rpc = (method, params) => {
+    calls.push(method === "InstallerRpc.checkAlongside" ? `check ${params.stableId}` : method.replace("InstallerRpc.", ""));
+    if (method === "InstallerRpc.getStatus") return Promise.resolve({ available: true, portableSetupAvailable: false });
+    if (method === "InstallerRpc.getExecutionProgress") return Promise.resolve({ running: false });
+    if (method === "InstallerRpc.listDisks") return Promise.resolve(disks().map(d => ({ ...d, alongside: d.detectedOperatingSystems.length ? { checking: true } : undefined })));
+    if (method === "InstallerRpc.checkAlongside") return new Promise((resolve, reject) => { answers[params.stableId] = value => (value instanceof Error ? reject(value) : resolve(value)); });
+    return Promise.resolve([]);
+  };
+  return { app, answers, calls };
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const card = (app, id) => app.installOptions().options.find(option => option.id === id);
+
+test("a drive whose check never answers leaves the others usable at once", async t => {
+  const { app } = checkingWindow(t, () => [disk(), WINDOWS]);
+  await app.refresh();
+  assert.equal(app.busy, false);
+  assert.match(app.workspaceHost.html, /Install alongside Windows 11[\s\S]*Checking…/);
+  assert.deepEqual([card(app, "coexist:win").available, app.choiceId], [false, null], "nothing is chosen for the person while a better way may come");
+  app.chooseOption("erase:d1");
+  assert.equal(app.selectedOption().id, "erase:d1");
+  assert.equal(card(app, "erase:win").available, true);
+});
+
+test("a late answer brings the recommended choice", async t => {
+  const untouched = checkingWindow(t, () => [disk(), WINDOWS]);
+  await untouched.app.refresh();
+  untouched.answers.win({ refused: null }); await settle();
+  assert.equal(untouched.app.choiceId, "coexist:win");
+  assert.ok(untouched.app.coexistStrategy);
+});
+
+test("a late answer never changes a choice that was made", async t => {
+  const chosen = checkingWindow(t, () => [disk(), WINDOWS]);
+  await chosen.app.refresh();
+  chosen.app.chooseOption("erase:d1"); chosen.app.plan = { id: "p" }; chosen.app.view = "review";
+  const drawn = chosen.app.workspaceHost.html;
+  chosen.answers.win({ refused: null }); await settle();
+  assert.deepEqual([chosen.app.choiceId, chosen.app.plan.id, chosen.app.workspaceHost.html === drawn], ["erase:d1", "p", true]);
+});
+
+test("Refresh with Install alongside chosen: the choice comes back with the answer", async t => {
+  const again = checkingWindow(t, () => [disk(), APPMAGE, WINDOWS]);
+  await again.app.refresh(); again.answers.win({ refused: null }); await settle();
+  again.app.chooseOption("coexist:win");
+  await again.app.refresh();
+  assert.equal(again.app.choiceId, null);
+  again.answers.win({ refused: null }); await settle();
+  assert.equal(again.app.choiceId, "coexist:win");
+});
+
+test("two slow drives are asked one after the other; a check that fails or ends too late is refused", async t => {
+  const second = { ...WINDOWS, stableId: "win2" };
+  const { app, answers, calls } = checkingWindow(t, () => [WINDOWS, second]);
+  await app.refresh();
+  assert.deepEqual(calls.filter(call => call.startsWith("check")), ["check win"]);
+  answers.win(Object.assign(new Error("late"), { code: "RPC_TIMEOUT" })); await settle();
+  assert.equal(card(app, "coexist:win").disk.alongside.refused, "DRIVE_CHECK_TOO_SLOW");
+  assert.match(app.workspaceHost.html, /took too long[\s\S]*data-check-alongside/);
+  assert.deepEqual(calls.filter(call => call.startsWith("check")), ["check win", "check win2"]);
+  // A plan made meanwhile ends the check: it is asked for again.
+  answers.win2({ refused: "CHECK_STOPPED" }); await settle();
+  answers.win2({ refused: "WINDOWS_NEEDS_REPAIR" }); await settle();
+  assert.equal(card(app, "coexist:win2").available, false);
+  assert.match(app.workspaceHost.html, /let it check the disk/);
+});
+
+test("the answer to an old list means nothing for a new one", async t => {
+  const old = checkingWindow(t, () => [WINDOWS]);
+  await old.app.refresh(); const late = old.answers.win;
+  await old.app.refresh(); late({ refused: null }); await settle();
+  assert.equal(card(old.app, "coexist:win").available, false);
+});
+
+test("the drives are not read while an installation runs, and are read once it failed", async t => {
+  const { app, calls } = checkingWindow(t, () => [disk()]);
+  const rpc = app.rpc;
+  let running = true;
+  app.rpc = (method, ...rest) => {
+    if (method !== "InstallerRpc.getExecutionProgress") return rpc(method, ...rest);
+    return Promise.resolve(running ? { running: true, complete: false } : { running: false, complete: true, success: false, error: "INSTALL_FAILED" });
+  };
+  await app.refresh();
+  assert.equal(calls.includes("listDisks"), false);
+  running = false;
+  await app.resumeRunningExecution();
+  assert.equal(calls.includes("listDisks"), true);
+  assert.equal(app.disks.length, 1);
 });

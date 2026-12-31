@@ -6,6 +6,8 @@ Run: python3 scripts/test/image-size-guard.test.py
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -141,6 +143,25 @@ class FloorTest(unittest.TestCase):
             {"type": guard.VERITY_TYPE.upper(), "size": 64 * MIB, "start": 4, "name": "_empty"},
         ]}}
 
+    @unittest.skipUnless(shutil.which("mkfs.ext4") and shutil.which("dumpe2fs"), "needs e2fsprogs")
+    def test_a_dev_root_is_read_as_dumpe2fs_reads_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for options in ([], ["-O", "^64bit"], ["-b", "1024"]):
+                plain, inside = Path(tmp, "plain"), Path(tmp, "inside")
+                plain.write_bytes(b"\0" * (24 * MIB))
+                subprocess.run(["mkfs.ext4", "-q", "-F", *options, str(plain)], check=True)
+                inside.write_bytes(b"\0" * (3 * MIB) + plain.read_bytes())
+                out = subprocess.run(["dumpe2fs", "-h", str(plain)], check=True, capture_output=True, text=True).stdout
+                field = lambda name: int(re.search(rf"(?m)^{name}: +(\d+)$", out)[1])
+                self.assertEqual(guard.ext4_size(inside, 3 * MIB),
+                                 (field("Block count") * field("Block size"), field("Free blocks") * field("Block size")))
+            with self.assertRaises(SystemExit):
+                guard.ext4_size(inside, 0)
+
+    def test_the_image_check_does_not_need_dumpe2fs(self):
+        """1.47.2 refuses the option together with an offset, after the whole image was built."""
+        self.assertNotIn('"dumpe2fs"', (REPO / "scripts/image-size-guard.py").read_text())
+
     def test_floor_is_the_0_2_0_slot(self):
         self.assertEqual(guard.floors(BUDGET), (5_661_839_360, 44_593_152))
         self.assertEqual(int(5_661_839_360 * BUDGET["rootMarginFraction"]), 5_095_655_424)
@@ -187,6 +208,23 @@ class BuildDefinitionTest(unittest.TestCase):
         for suffix in ("*.js.map", "*.mjs.map", "*.cjs.map", "*.css.map", "*.d.ts", "*.d.mts", "*.d.cts"):
             self.assertIn(f"'{suffix}'", build)
         self.assertRegex(build, r"for app_dir in system-ui-server user-session-server whatsapp-bridge; do")
+
+
+class DevImageTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("mkfs.ext4") and shutil.which("sfdisk"), "needs mkfs.ext4 and sfdisk")
+    def test_the_free_space_of_a_dev_root_is_read_inside_the_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image, budget = Path(tmp) / "dev.raw", Path(tmp) / "budget.json"
+            with image.open("wb") as file:
+                file.truncate(64 * MIB)
+            subprocess.run(["sfdisk", "-q", image], input=f"label: gpt\nstart=2048, size=122880, type={guard.ROOT_TYPE}\n",
+                           text=True, check=True, capture_output=True)
+            subprocess.run(["mkfs.ext4", "-q", "-F", "-E", f"offset={MIB}", image, "60M"], check=True, capture_output=True)
+            check = ["python3", str(REPO / "scripts/image-size-guard.py"), "image", str(image), "--budget", str(budget)]
+            for least, code in ((16 * MIB, 0), (128 * MIB, 1)):
+                budget.write_text(json.dumps({"devMinFreeBytes": least}))
+                run = subprocess.run(check, text=True, capture_output=True)
+                self.assertEqual(run.returncode, code, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

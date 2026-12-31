@@ -38,7 +38,7 @@ async function main() {
   const loopScene = on => {
     const t = engine.clock.time();
     const s = engine.scenes().find(x => t >= x.start && t < x.end);
-    engine.setLoop(on && s ? { from: Math.max(engine.range.from, s.start), to: Math.min(engine.range.to, s.end) } : null);
+    engine.setLoop(on ? (s ? { from: s.start, to: s.end } : engine.range) : null); // without scenes: the whole video
     engine.emit();
   };
   const showKey = () => {

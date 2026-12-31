@@ -1,0 +1,619 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Agent",
+  "operationInventory": {
+    "status": "in-review",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:fd326c1540d5099b51200d7ae3adaa1b50e6c7aeb36e75bab3dff7a86d08c8a1",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/agent-layout.js",
+        "digest": "sha256:31943f53ebed7e2ee28c9405bd11acced597dbea7747cc68b084d711c25f9649"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AgentComposer.js",
+        "digest": "sha256:370f9c6371d60379e6cb8755f3ba117322355a3a0129fb1d0baee4f3155c9c33"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AgentControlBox.js",
+        "digest": "sha256:3a882ea149902a454fbc3a0a746a0835217c268d0ae6bd60c62c5eca563bc584"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AgentDrafts.js",
+        "digest": "sha256:4762e114ca9a05e9e8454d7f67c7064265c816082da84632a5cbaa4c89ba0184"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AgentMessageTimeline.js",
+        "digest": "sha256:9ff025a48156718221012fc6f1b0e7431221b3f0014d9cc62478ea51638c4035"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AgentModelBar.js",
+        "digest": "sha256:f755594af5ba1cc2f3d5db698abf72ba2b4cb64abfd842307214bca8cf4604df"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AgentPresence.js",
+        "digest": "sha256:907c4bf8f1eff8faf3cab1af95332ff5fc22f8f231e5720cde30819124857fe9"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AgentRunningStep.js",
+        "digest": "sha256:7cd12941e2cf13ebe18496b0b5918a5226020a3d23b440548342d3ec5688b7e4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AgentSubAgentsPanel.js",
+        "digest": "sha256:91418e825822894b98eae549621160da6e8b351ff799172d0c0d31f9033c88a4"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AgentThreadSidebar.js",
+        "digest": "sha256:2003e7a94694974ea8fd06d1aa7d75a575e7fd140e924e22d7626b6789073dc1"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AssistantIsland.js",
+        "digest": "sha256:0e5f2d3b39dc03802e2f80ebc8e8830cadca0968fbf0bbca25b52f56749b142b"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/AssistantVoiceOverlay.js",
+        "digest": "sha256:4c4d9fd9cde83bbbe47c5fea0b43ff171d73e3c3c4f46cf603d66b58cb55f794"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/ConversationViews.js",
+        "digest": "sha256:7aa975fa6bcb94133b4eebada41993106b50cd52a18b9b4798b66a03df998f7e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/ReadAloud.js",
+        "digest": "sha256:43e33278699b343720988b715782491d737689e5eb01806916da5e592eee0982"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/agentControls.js",
+        "digest": "sha256:9a3a92371d505eab647cf4ebca9ce997895860625278bc31a3bdec401e4d6005"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/attachments.js",
+        "digest": "sha256:9d3225668fe1df53bc009e32e39179f71d0738c9687dea7d09a61f6ff71f1b10"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/callOutcomeCard.js",
+        "digest": "sha256:5daf858b96c4a02e637b38b81d82253faffd17360cdb7168ee667574b2676168"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/citations.js",
+        "digest": "sha256:b0ed04d11e1a50d5358a619bcccca408cdb166f120efe62aed39542d7d97fd13"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/loadProblem.js",
+        "digest": "sha256:e3eb96b5d0b10822cddcef563e92f36584a26239ea2c145e7757c25f9ffcf5be"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/planApproval.js",
+        "digest": "sha256:d72adc45028480737372d995ad7207288122e975d25afdd57f8b4c001710be1a"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/privateReadWords.js",
+        "digest": "sha256:a73d12f06f0b870e04c14d83fc5f82dfade56bb66cc3cb73db58875d50760b82"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/shownItems.js",
+        "digest": "sha256:d5770def9c28cd85245a6b92d2c937403c45524aecf84b2bbefc5fc0bd3b14e6"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/toolTrace.js",
+        "digest": "sha256:10dbd30750ec53b31aca2d698c50fa46c3a6be510293c59cae4cf53364c4bf98"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/turnRpc.js",
+        "digest": "sha256:58b3582930a4fc872c70c4aeefba55a1750fb44383b87b36449aa373da476b42"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/voiceCard.js",
+        "digest": "sha256:e4c0936a77a6f0b5a4d64fdf4c6d7cc8172956bc5325268fedcdde71883ec58a"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/agent/src/client/components/voiceSession.js",
+        "digest": "sha256:550816aecfe58cfb2c171395c96779b68e0f81edb7b9b47b3ec474a20bbb1c64"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "list-set",
+        "summary": "Show or hide the conversation list beside or over the conversation.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.list.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/agent-titlebar.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/list-set.json"
+      },
+      {
+        "id": "sidebar-filter-set",
+        "summary": "Show all, pinned, unread, starred or archived conversations, or only those started after a time.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.sidebar.filter.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/agent-component.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/sidebar-filter-set.json"
+      },
+      {
+        "id": "thread-new",
+        "summary": "Start a new empty chat; the open conversation stays in the list.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.thread.new"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/agent-component.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/thread-new.json"
+      },
+      {
+        "id": "thread-open",
+        "summary": "Open an earlier conversation of the list.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.thread.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/agent-component.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/thread-open.json"
+      },
+      {
+        "id": "thread-rename",
+        "summary": "Give a conversation another name.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.thread.rename"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.listThreads"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/agent-component.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/thread-rename.json"
+      },
+      {
+        "id": "thread-mark",
+        "summary": "Pin, star or archive a conversation, or undo it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.thread.mark"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.listThreads"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/agent-component.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/thread-mark.json"
+      },
+      {
+        "id": "read-aloud-start",
+        "summary": "Read the newest finished reply of the open conversation aloud.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.read-aloud.start"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.read-aloud.start"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/agent-component.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/read-aloud-start.json"
+      },
+      {
+        "id": "read-aloud-stop",
+        "summary": "Stop reading a reply aloud.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.read-aloud.stop"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.read-aloud.stop"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/stop-and-read-aloud.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/read-aloud-stop.json"
+      },
+      {
+        "id": "reload",
+        "summary": "Load the list and the open conversation again after a failed load.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.reload"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/agent/tests/failed-load.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/reload.json"
+      },
+      {
+        "id": "voice-open",
+        "summary": "Open the voice pill and start a voice call, or only the pill to type in.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.voice.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.voice.state"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/voice-island.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/voice-open.json"
+      },
+      {
+        "id": "voice-close",
+        "summary": "End the voice call and close the pill.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.voice.close"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.voice.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/voice-island.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/voice-close.json"
+      },
+      {
+        "id": "voice-mute",
+        "summary": "Mute or unmute the microphone of the voice call.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.voice.mute"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.voice.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/voice-island.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/voice-mute.json"
+      },
+      {
+        "id": "voice-interrupt",
+        "summary": "Stop the Assistant speaking; the call goes on listening.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.voice.interrupt"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.voice.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/voice-island.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/voice-interrupt.json"
+      },
+      {
+        "id": "voice-type",
+        "summary": "Open or close the pill's type box.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.voice.type"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.voice.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/voice-island.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/voice-type.json"
+      },
+      {
+        "id": "voice-send",
+        "summary": "Send a typed message from the pill to the Voice conversation.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.voice.send"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.getHistoryPage"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/voice-island.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/voice-send.json"
+      },
+      {
+        "id": "voice-shown-dismiss",
+        "summary": "Take away what the Assistant put on the pill; it stays in the conversation.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.voice.shown.dismiss"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.voice.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/voice-island.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/voice-shown-dismiss.json"
+      },
+      {
+        "id": "voice-open-chat",
+        "summary": "Open the Voice conversation in the Assistant window.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "agent.voice.open-chat"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "agent.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/agent/tests/voice-island.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/voice-open-chat.json"
+      },
+      {
+        "id": "history-read",
+        "summary": "Read a conversation's messages, the newest first, older ones page by page.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.getHistoryPage"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.getHistoryPage"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/agent/tests/failed-load.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/history-read.json"
+      },
+      {
+        "id": "history-search",
+        "summary": "Find words in the messages of all conversations.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.searchThreadMessages"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.searchThreadMessages"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/agent/tests/failed-load.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/history-search.json"
+      },
+      {
+        "id": "context-compact",
+        "summary": "Summarize the older messages for the model now; every message stays readable.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.compactThread"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.getContextUsage"
+        },
+        "permission": "external-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/context-compaction.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/context-compact.json"
+      },
+      {
+        "id": "thread-model-set",
+        "summary": "Choose the model and thinking level of a conversation.",
+        "execution": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.setThreadModel"
+        },
+        "verification": {
+          "kind": "rpc",
+          "reference": "AiAgentRpc.getThreadModelOptions"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/system-ui-server/tests/agent-thread-model-self.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Agent/thread-model-set.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Invoke a menu entry of the Assistant window by its position.",
+        "reason": "Generic menu dispatch reports only that it was sent; every job above has its own way and its own proof.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      },
+      {
+        "id": "approval-answer",
+        "summary": "Allow or refuse what the Assistant asks to do.",
+        "reason": "Only the person does this. The person decides what the Assistant may do; it never answers its own question."
+      },
+      {
+        "id": "run-mode-set",
+        "summary": "Choose whether the Assistant asks, works alone under review, or only reads.",
+        "reason": "Only the person does this. It decides how much the Assistant may do without asking."
+      },
+      {
+        "id": "profile-set",
+        "summary": "Choose the permission profile of a conversation.",
+        "reason": "Only the person does this. It decides what the Assistant is allowed to do."
+      },
+      {
+        "id": "history-clear",
+        "summary": "Delete all messages of a conversation.",
+        "reason": "Only the person does this. The conversation is the record of what the Assistant was asked and did."
+      },
+      {
+        "id": "thread-delete",
+        "summary": "Delete a conversation.",
+        "reason": "Only the person does this. The conversation is the record of what the Assistant was asked and did."
+      },
+      {
+        "id": "reply-stop",
+        "summary": "Stop a running reply, or only the step it waits for.",
+        "reason": "Only the person does this. It is how the person stops the Assistant from outside a running reply."
+      },
+      {
+        "id": "message-write",
+        "summary": "Write, dictate, send, retry or regenerate a message, with attached files.",
+        "reason": "Only the person does this. It is the person's side of the conversation; the Assistant writes into another conversation with thread send."
+      },
+      {
+        "id": "memory-exclude",
+        "summary": "Keep a conversation out of what the Assistant remembers in others.",
+        "reason": "Only the person does this. It decides what the Assistant may use about the person."
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Agent"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/agent/package.json",
+          "subsystems/web-runtime/apps/agent/tests/agent-component.test.js",
+          "subsystems/web-runtime/apps/agent/tests/agent-titlebar.test.js",
+          "subsystems/web-runtime/apps/agent/tests/failed-load.test.js",
+          "subsystems/web-runtime/apps/agent/tests/stop-and-read-aloud.test.js",
+          "subsystems/web-runtime/apps/agent/tests/voice-island.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/agent-thread-model-self.test.js",
+          "subsystems/web-runtime/apps/system-ui-server/tests/context-compaction.test.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "list-set",
+          "sidebar-filter-set",
+          "thread-new",
+          "thread-open",
+          "thread-rename",
+          "thread-mark",
+          "read-aloud-start",
+          "read-aloud-stop",
+          "reload",
+          "voice-open",
+          "voice-close",
+          "voice-mute",
+          "voice-interrupt",
+          "voice-type",
+          "voice-send",
+          "voice-shown-dismiss",
+          "voice-open-chat",
+          "history-read",
+          "history-search",
+          "context-compact",
+          "thread-model-set"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "agent/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/agent/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "jobs": [
+          "list-set",
+          "sidebar-filter-set",
+          "thread-new",
+          "thread-open",
+          "thread-rename",
+          "thread-mark",
+          "read-aloud-start",
+          "read-aloud-stop",
+          "reload",
+          "voice-open",
+          "voice-close",
+          "voice-mute",
+          "voice-interrupt",
+          "voice-type",
+          "voice-send",
+          "voice-shown-dismiss",
+          "voice-open-chat",
+          "history-read",
+          "history-search",
+          "context-compact",
+          "thread-model-set"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "timeoutMs": 600000
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Agent"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "read-aloud-start",
+          "read-aloud-stop",
+          "reload",
+          "voice-open",
+          "voice-mute",
+          "voice-interrupt",
+          "voice-send",
+          "voice-shown-dismiss",
+          "voice-open-chat",
+          "context-compact",
+          "thread-model-set"
+        ]
+      }
+    ]
+  }
+}

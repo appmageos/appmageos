@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { MachineProvisioning, devIncusMetadata, checkPlan, APPLIED_MARKER, FAILED_MARKER, PROVISIONING_KEYS, provisionedSignInPath } from "../src/server/services/provisioning/MachineProvisioning.js";
-import { BOOT_SWITCHES, MACHINE_FEATURE_WORDS, MACHINE_POLICY_PATH, assertMachineFeature, machineBootAllowed, machineFeatureAllowed } from "../src/server/helpers/machine-policy.js";
+import { MachineProvisioning, devIncusMetadata, checkPlan, APPLIED_MARKER, FAILED_MARKER, NO_SCREEN_LOCK, PLAN_IN_FORCE, PROVISIONING_KEYS, provisionedSignInPath } from "../src/server/services/provisioning/MachineProvisioning.js";
+import { BOOT_SWITCHES, MACHINE_FEATURE_WORDS, MACHINE_POLICY_PATH, assertMachineFeature, machineBootAllowed, machineFeatureAllowed, machineHasPassword, machineRestrictions } from "../src/server/helpers/machine-policy.js";
 import { enrollmentPathsIn } from "../src/server/services/OSSupernet.js";
 // Provisioning runs before any login: it writes into the account's /var store (from the resolver) and the
 // files move into the home at the first login (user-home-persistence.md section 1b).
@@ -45,6 +45,7 @@ function world({ meta = { reference: REF, portalUrl: PORTAL, identity: "am-try-0
     users: { target: async () => user },
     files: {
       exists: async (p) => files.has(p),
+      readText: async (p) => { if (!files.has(p)) throw Object.assign(new Error("no file"), { code: "ENOENT" }); return files.get(p).text; },
       write: async (p, text, opts) => { files.set(p, { text, ...opts }); },
       mkdir: async (p, opts) => { steps.push(["mkdir", p, opts.mode.toString(8), opts.uid]); },
       remove: async (p) => { files.delete(p); },
@@ -85,12 +86,63 @@ test("a provisioned VM: portal set and read back, one exchange, enrolment, polic
   for (const secret of [REF, "AT", "RT", "AGENT.JWT", "ABCDE-FGHJK-MNPQR-STVWX"]) assert.ok(!marker.includes(`"${secret}"`) && !marker.includes(secret + '"'), secret);
 });
 
-test("runs once: a second boot does nothing", async () => {
-  const { prov, steps } = world();
+test("runs once: a second boot only says that the plan is in force", async () => {
+  const { prov, steps, files } = world();
   await prov.run();
+  assert.ok(files.has(PLAN_IN_FORCE));
+  files.delete(PLAN_IN_FORCE); // /run is empty after a restart
   const before = steps.length;
   assert.equal((await prov.run()).status, "already");
-  assert.equal(steps.length, before);
+  assert.deepEqual(steps.slice(before).map((s) => s[0]), ["mkdir"]);
+  assert.ok(files.has(PLAN_IN_FORCE));
+  assert.ok(!files.has(NO_SCREEN_LOCK), "an account with a password can lock its screen");
+});
+
+test("a later boot without the plan's policy is not in force: the old record alone counts for nothing", async () => {
+  for (const policy of [null, "damaged", JSON.stringify({ schemaVersion: 1, provisioning: "failed" })]) {
+    const { prov, files } = world();
+    await prov.run();
+    files.delete(PLAN_IN_FORCE);
+    if (policy === null) files.delete(MACHINE_POLICY_PATH); else files.set(MACHINE_POLICY_PATH, { text: policy });
+    await assert.rejects(prov.run(), { code: "POLICY_MISSING" });
+    assert.deepEqual([files.has(PLAN_IN_FORCE), files.has(FAILED_MARKER)], [false, true]);
+  }
+});
+
+test("a container's account has no password: the policy says so, and the screen lock stays off at every boot", async () => {
+  const { prov, files, deps } = world();
+  const container = new MachineProvisioning({ ...deps, passwordless: async () => true });
+  await container.run();
+  assert.deepEqual(JSON.parse(files.get(MACHINE_POLICY_PATH).text).account, { password: false });
+  files.delete(NO_SCREEN_LOCK);
+  await prov.run();
+  assert.ok(files.has(NO_SCREEN_LOCK));
+  const { readFile } = await import("node:fs/promises");
+  const lock = await readFile(new URL("../../../../../mkosi.extra/usr/lib/systemd/user/os-shell-lock.service", import.meta.url), "utf8");
+  assert.ok(lock.includes(`\nConditionPathExists=!${NO_SCREEN_LOCK}\n`), "every way to lock starts this unit");
+});
+
+test("who has no password is told so instead of being asked for one or locked out", async () => {
+  const { default: OSElevationService } = await import("../src/server/services/OSElevationService.js");
+  const { default: DesktopSessionService } = await import("../src/server/services/DesktopSessionService.js");
+  const dir = await mkdtemp(path.join(tmpdir(), "policy-"));
+  const file = path.join(dir, "machine-policy.json");
+  try {
+    assert.equal(await machineHasPassword(file), true);
+    for (const account of [null, {}, { password: "no" }, { password: true }]) {
+      await writeFile(file, JSON.stringify({ schemaVersion: 1, account }));
+      assert.equal(await machineHasPassword(file), true, JSON.stringify(account));
+    }
+    await writeFile(file, JSON.stringify({ schemaVersion: 1, account: { password: false }, features: {} }));
+    assert.deepEqual((await machineRestrictions(file)).off.map((one) => one.feature), ["screenLock", "administratorPassword"], "the Assistant can say it beforehand");
+    const ran = [], notices = [];
+    const appServer = { getService: async (name) => (name === "OSNotificationService" ? { addNotification: async (n) => { notices.push(n.text); } } : null) };
+    const session = Object.assign(Object.create(DesktopSessionService.prototype), { appServer, machinePolicyPath: file, log: { info() {}, warn() {}, error() {} }, processService: { runUserCommand: async (c) => { ran.push(c); return { success: true }; } } });
+    assert.deepEqual([(await session.performAction("lock")).code, ran, notices.length], ["NO_PASSWORD", [], 1]);
+    const elevation = Object.assign(Object.create(OSElevationService.prototype), { identity: { requireCurrentUser: () => ({ userId: "1", username: "appmage", roles: ["administrator"] }) }, canAttemptElevation: () => true, hasPasswordlessSudo: async () => false, appServer, machinePolicyPath: file, log: { info() {}, warn() {}, error() {} } });
+    const answer = await elevation.requestElevation({ appId: "settings", scopes: ["app.launch.elevated"] }).catch((e) => ({ threw: e.message }));
+    assert.deepEqual([answer.granted, answer.requiresPassword, answer.code], [false, false, "NO_PASSWORD"], JSON.stringify(answer));
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("no reference in the metadata: nothing happens (an ordinary machine)", async () => {

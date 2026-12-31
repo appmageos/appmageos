@@ -2,6 +2,7 @@
 // applet, a 3D experience or an app -- is a project, checked and reviewed before it is deployed.
 // See services/CreationService.js and creations/CreationChecks.js.
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { AgreedPermissions } from "../creations/AgreedPermissions.js";
 import { KINDS } from "../creations/CreationChecks.js";
 
 const project = z.string().min(1).max(1024).describe("The project id (create new returns it) or its folder");
@@ -65,8 +66,8 @@ export default class CreationRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).review({ project: id }));
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write", check: "CreationRpc.list",
-    description: "Deploy one of the person's own creation projects (they call it theirs: my widget, the app I built, my project) after its run check and AI review pass, with the person's approval: installs the theme, widget, applet, experience entry point or app (as a local app with its own data folder) and keeps the previous version for CreationRpc.rollback. A failed check or a blocking review finding deploys nothing and returns the reasons. Deploying again updates it everywhere it is shown. It does not place a widget or applet or switch to a theme: its result says the next step. Installing an app from the store (\"install the top-rated X\", \"an app for X\") is AppStoreRpc.search then AppStoreRpc.install, never this.",
+  @rpcMethod({ permission: "system-only", risk: "local-write", check: "CreationRpc.list", ownerApps: ["org.appmage.AppCenter"],
+    description: "Deploy one of the person's own creation projects (they call it theirs: my widget, the app I built, my project) after its run check and AI review pass: installs the theme, widget, applet, experience entry point or app (as a local app with its own data folder) and keeps the previous version for CreationRpc.rollback. A failed check or a blocking review finding deploys nothing and returns the reasons. Deploying again updates it everywhere it is shown. It does not place a widget or applet or switch to a theme: its result says the next step. Installing an app from the store (\"install the top-rated X\", \"an app for X\") is AppStoreRpc.search then AppStoreRpc.install, never this.",
     intents: ["install my widget", "deploy the theme", "install the applet I made", "update my widget", "install the app I made", "deploy my project", "install my project"],
     example: { project: "widget-pomodoro" },
     schema: z.object({ project, apply: z.boolean().optional().describe("a theme: switch to it once installed (default true); false keeps the current one") }).strict(),
@@ -94,7 +95,7 @@ export default class CreationRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).list());
   }
 
-  @rpcMethod({ permission: "system-only", risk: "local-write",
+  @rpcMethod({ permission: "system-only", risk: "local-write", pageOnly: ({ enabled }) => enabled !== true,
     description: "Turn the AI review of the Assistant's creations on or off (on by default). With it off, deploy runs the check and the person's approval only.",
     schema: z.object({ enabled: z.boolean() }).strict(),
   })
@@ -118,12 +119,12 @@ export default class CreationRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).packages().package(input));
   }
 
-  @rpcMethod({ paths: { file: "read" }, permission: "system-only", risk: "outward", check: "CreationRpc.list",
-    description: "Install a package someone gave the person, as side-loaded: a signed .appmage file (an app, web app, theme, widget, applet or experience). Checks the signature, the known-bad list, that the id isn't an OS app's or pinned to another publisher, that it is not older than the installed version, and that the person allowed this source: SOURCE_NOT_ALLOWED returns the source to ask about (then CreationRpc.allowSource). An unsigned package or an app folder returns UNSIGNED: only the person can choose it, in App Center > My creations. An update that adds permissions returns PERMISSIONS_ADDED: ask the person, then pass acceptPermissions. The package can't declare its own trust.",
+  @rpcMethod({ paths: { file: "read" }, permission: "system-only", asksPerson: ({ acceptPermissions }) => Boolean(acceptPermissions?.length), risk: "outward", check: "CreationRpc.list",
+    description: "Install a package someone gave the person, as side-loaded: a signed .appmage file (an app, web app, theme, widget, applet or experience). Checks the signature, the known-bad list, that the id isn't an OS app's or pinned to another publisher, that it is not older than the installed version, and that the person allowed this source: SOURCE_NOT_ALLOWED returns the source to ask about (then CreationRpc.allowSource). An unsigned package or an app folder returns UNSIGNED: only the person can choose it, in App Center > My creations. An update that adds permissions returns PERMISSIONS_ADDED: ask the person, then pass acceptPermissions with that list. The package can't declare its own trust.",
     intents: ["install this appmage file", "install the app from my downloads", "side-load this package", "install the theme file"],
     example: { file: "~/Downloads/local.me.Water-1.0.0.appmage" },
     schema: z.object({ file: z.string().min(1).max(1024).describe("A .appmage package in the person's home"),
-      acceptPermissions: z.boolean().optional().describe("Only after the person agreed to the added permissions") }).strict(),
+      acceptPermissions: AgreedPermissions.optional() }).strict(),
   })
   async installApp({ file, acceptPermissions }) {
     return this.guard(async () => (await this.service()).packages().install({ file, acceptPermissions }));
@@ -131,18 +132,18 @@ export default class CreationRpc extends BaseRpc {
 
   @rpcMethod({ paths: { path: "read-tree" }, permission: "system-only", risk: "local-write", agent: false, pageOnly: true, check: "CreationRpc.list",
     description: "Install an unsigned .appmage file or an app folder (app.json) the person chose in App Center after its warning. The same checks as any install, except the signature.",
-    schema: z.object({ path: z.string().min(1).max(1024), acceptPermissions: z.boolean().optional() }).strict(),
+    schema: z.object({ path: z.string().min(1).max(1024), acceptPermissions: AgreedPermissions.optional() }).strict(),
   })
   async installUnsigned({ path, acceptPermissions }) {
     return this.guard(async () => (await this.service()).packages().installUnsigned({ path, acceptPermissions }));
   }
 
-  @rpcMethod({ permission: "system-only", risk: "outward", check: "CreationRpc.list",
-    description: "Update an installed app from an update repository (a folder or file:// address), fetching only the chunks of the new image the installed one lacks; returns the bytes fetched against the full size. The new version must be signed by the publisher key pinned at first install (or a rotation the old key signed). Nothing changes unless the rebuilt image matches its signed hash; the switch is atomic and the previous version stays for CreationRpc.rollbackApp. PERMISSIONS_ADDED: ask the person, then pass acceptPermissions.",
+  @rpcMethod({ permission: "system-only", asksPerson: ({ acceptPermissions }) => Boolean(acceptPermissions?.length), risk: "outward", check: "CreationRpc.list",
+    description: "Update an installed app from an update repository (a folder or file:// address), fetching only the chunks of the new image the installed one lacks; returns the bytes fetched against the full size. The new version must be signed by the publisher key pinned at first install (or a rotation the old key signed). Nothing changes unless the rebuilt image matches its signed hash; the switch is atomic and the previous version stays for CreationRpc.rollbackApp. PERMISSIONS_ADDED: ask the person, then pass acceptPermissions with that list.",
     intents: ["update my app", "check for app updates", "update the water tracker"],
     example: { appId: "local.me.Water", repo: "file:///home/me/appmage-repo" },
     schema: z.object({ appId: z.string().min(3).max(120), repo: z.string().min(1).max(1024), version: z.string().min(1).max(64).optional(),
-      acceptPermissions: z.boolean().optional() }).strict(),
+      acceptPermissions: AgreedPermissions.optional() }).strict(),
   })
   async updateApp(input) {
     return this.guard(async () => (await this.service()).packages().update(input));
@@ -158,7 +159,7 @@ export default class CreationRpc extends BaseRpc {
     return this.guard(async () => (await this.service()).packages().rollbackApp({ appId }));
   }
 
-  @rpcMethod({ paths: { source: "none" }, permission: "system-only", risk: "outward", check: "CreationRpc.list",
+  @rpcMethod({ paths: { source: "none" }, permission: "system-only", asksPerson: { command: "create allow-source <source>", when: ({ allowed }) => allowed !== false }, risk: "outward", localWhen: { allowed: false }, check: "CreationRpc.list",
     description: "Allow (or with allowed false, stop allowing) side-loaded packages from one source: a publisher's key (publisher:<key id>, as an install refusal names it). Only after the person said yes to that source; asked once per source.",
     intents: ["allow apps from this publisher", "trust this source", "stop allowing that publisher"],
     example: { source: "publisher:0123456789abcdef0123456789abcdef", name: "Example Labs" },
@@ -210,7 +211,7 @@ export default class CreationRpc extends BaseRpc {
     });
   }
 
-  @rpcMethod({ permission: "system-only", risk: "destructive", check: "CreationRpc.list",
+  @rpcMethod({ permission: "system-only", risk: "destructive", check: "CreationRpc.list", ownerApps: ["org.appmage.AppCenter"],
     description: "Delete a creation project (a theme, widget, applet, experience or app being built): its folder goes to the Trash (restorable) and it leaves the Projects list. Refused while the creation is installed here unless keepInstalled is true -- then the installed copy stays and keeps working, but can't be updated from this project; ask the person which they want. Store submissions on the portal are never deleted.",
     intents: ["delete that project", "get rid of the draft I made", "remove the widget project", "clean up my creations"],
     example: { project: "widget-pomodoro", keepInstalled: false },

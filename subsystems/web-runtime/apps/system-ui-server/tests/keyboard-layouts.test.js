@@ -8,10 +8,12 @@ import path from "node:path";
 import { parseRulesList, parseMo, XkbRegistry, XKB_RULES_LIST, FALLBACK_LAYOUTS } from "../src/server/helpers/xkb-registry.js";
 import KeyboardLayout, { withXkbInput } from "../src/server/helpers/os-config/KeyboardLayout.js";
 
+const HELPER = new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage_keyboard.py", import.meta.url).pathname;
 const RULES = `! model
   pc105           Generic 105-key PC
 
 ! layout
+  custom          A user-defined custom Layout
   us              English (US)
   de              German
   gb              English (UK)
@@ -96,9 +98,9 @@ test("picking a layout and variant writes them to the person's wayfire.ini at on
   t.after(() => rm(home, { recursive: true, force: true }));
   await writeFile(path.join(home, "wayfire.ini"), "[input]\ncursor_size = 24\n");
   const service = { getCurrentUserPath: () => path.join(home, "wayfire.ini"), log: { info() {} }, identity: { requireCurrentUser: () => ({ home }) } };
-  const helper = new KeyboardLayout(service, { registry: { list: async () => [] } });
+  const helper = new KeyboardLayout(service, { registry: { list: async () => [] }, helper: HELPER });
   await helper.onSettingsChanged({ layout: "in", variant: "tam" }, { user: { home } });
-  assert.match(await readFile(path.join(home, "wayfire.ini"), "utf8"), /xkb_layout = in\nxkb_variant = tam/);
+  assert.match(await readFile(path.join(home, "wayfire.ini"), "utf8"), /xkb_layout = in,us\nxkb_variant = tam,\nxkb_options = grp:win_space_toggle/);
   await helper.onSettingsChanged({ layout: "us; rm -rf /", variant: "$(id)" }, { user: { home } });
-  assert.match(await readFile(path.join(home, "wayfire.ini"), "utf8"), /xkb_layout = in\n/, "not a layout code: nothing changes");
+  assert.match(await readFile(path.join(home, "wayfire.ini"), "utf8"), /xkb_layout = in,us\n/, "not a layout code: nothing changes");
 });

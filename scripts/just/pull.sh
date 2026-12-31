@@ -34,7 +34,8 @@ if [[ "$type" == "hardware" || ( "$type" == "vm" && "$via" == "ssh" ) ]]; then
   if [[ "$type" == "hardware" ]]; then
     HOST="$(jq -r '.host' <<<"$entry")" PORT="$(jq -r '.port' <<<"$entry")" SSH_USER="$(jq -r '.user' <<<"$entry")"
   else
-    PORT="$(jq -r '.sshPort // empty' <<<"$entry")"; [[ -n "$PORT" ]] || PORT=2222
+    PORT="$(jq -r '.sshPort // empty' <<<"$entry")"; [[ -n "$PORT" || "$NAME" != "default" ]] || PORT=2222
+    [[ -n "$PORT" ]] || { echo "Error: the VM '$NAME' has no SSH port in the instance list." >&2; exit 2; }
     HOST="127.0.0.1" SSH_USER="root"
   fi
   export HOST PORT SSH_USER

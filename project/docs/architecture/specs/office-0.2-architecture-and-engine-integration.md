@@ -15,6 +15,9 @@ document_stage: specification
 
 ## Complete Architecture, Engine Integration, File Fidelity, Recovery, PDF & UX Specification
 
+> The separate workspace layer (controller, coordinators, `shell/` views, toolbars) and the slides editor described here were
+> built but never started, and were removed on 2026-12-23. The current structure is in the app's own development guide.
+
 **Application:** `org.appmage.Office`  
 **Target:** AppMageOS 0.2  
 **Architecture:** Unified Office shell with independent document engines  

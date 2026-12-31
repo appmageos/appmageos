@@ -1,7 +1,7 @@
-import { readFile, writeFile, rename } from "node:fs/promises";
-import path from "node:path";
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { changeWayfireIni } from "../../desktop/WayfireIni.js";
 import CaretFollow from "../../desktop/CaretFollow.js";
+import { anyChanged, notInForce } from "../settings-apply.js";
 
 /**
  * Settings > Accessibility. The magnifier (zoom, what it follows, full screen or lens)
@@ -122,23 +122,30 @@ export default class Accessibility extends BaseClass {
     if (settings.screenReader) await this.applyScreenReader(settings, user);
   }
 
-  async onSettingsChanged(settings, { user } = {}) {
+  async onSettingsChanged(settings, { user, previous } = {}) {
     if (!settings) return;
-    await this.applyCompositor(settings);
+    const wanted = JSON.stringify(compositorStateFor(settings));
+    // Every part gets the settings; the save fails only for a part whose own setting changed.
+    const missed = [];
+    if (!(await this.applyCompositor(settings)) && (!previous || wanted !== JSON.stringify(compositorStateFor(previous)))) missed.push("DESKTOP_NOT_CHANGED");
     this.caretFollow.setActive(followsCaret(settings));
-    if (user) await this.applyCursor(settings, user);
-    await this.applyLiveCaptions(settings);
-    if (user) await this.applyScreenReader(settings, user);
+    if (user && !(await this.applyCursor(settings, user)) && anyChanged(settings, previous, ["cursorSize"])) missed.push("DESKTOP_NOT_CHANGED");
+    if (!(await this.applyLiveCaptions(settings)) && anyChanged(settings, previous, ["liveCaptions", "liveCaptionsSource"])) missed.push("CAPTIONS_NOT_STARTED");
+    if (user && !(await this.applyScreenReader(settings, user)) && anyChanged(settings, previous, ["screenReader"])) missed.push(this._noScreenReader ? "SCREEN_READER_MISSING" : "SCREEN_READER_NOT_CHANGED");
+    if (missed.length) throw notInForce(missed[0], `Accessibility: ${missed.join(", ")}`);
   }
 
   /** Starts or stops Orca when the setting differs from what was last applied. */
   async applyScreenReader(settings, user) {
     const enabled = Boolean(settings.screenReader);
     if (this._screenReader === enabled) return true;
+    this._noScreenReader = false;
+    this._screenReader = undefined; // half done is neither: putting the setting back has to run the other command
     try {
       const processService = await this.service.appServer.getService("OSProcessService");
       const result = await processService.runUserCommand(screenReaderCommand(enabled), { user, timeout: 15_000 });
       if (result && result.success === false) {
+        this._noScreenReader = result.code === 3;
         throw new Error(result.code === 3 ? "Orca is not installed" : (result.stderr || result.error || "the command failed").trim());
       }
       this._screenReader = enabled;
@@ -162,37 +169,40 @@ export default class Accessibility extends BaseClass {
     }
   }
 
+  /** Returns true once every program that draws a pointer was told the size. */
   async applyCursor(settings, user) {
     const pixels = cursorPixels(settings.cursorSize);
-    const iniPath = this.service.getCurrentUserPath(user, ".config", "wayfire.ini");
+    let told = true;
     try {
-      const text = await readFile(iniPath, "utf8");
-      const next = withCursorSize(text, pixels);
-      if (next !== text) {
-        const tmp = path.join(path.dirname(iniPath), `.wayfire.ini.a11y-${process.pid}`);
-        await writeFile(tmp, next, "utf8");
-        await rename(tmp, iniPath);
-        this.service.chownToUser(iniPath, user);
-      }
+      told = (await changeWayfireIni(this.service, user, (text) => withCursorSize(text, pixels))) !== null;
     } catch (error) {
+      told = false;
       this.log.warn("Accessibility: pointer size not written to wayfire.ini", { error: error?.message });
     }
     // GTK apps (and WebKit pages) that draw their own pointer read the GTK setting.
     try {
       const processService = await this.service.appServer.getService("OSProcessService");
-      await processService.runUserCommand(["gsettings", "set", "org.gnome.desktop.interface", "cursor-size", String(pixels)], { user });
-      await processService.runUserCommand(["systemctl", "--user", "set-environment", `XCURSOR_SIZE=${pixels}`], { user });
+      for (const command of [["gsettings", "set", "org.gnome.desktop.interface", "cursor-size", String(pixels)], ["systemctl", "--user", "set-environment", `XCURSOR_SIZE=${pixels}`]]) {
+        const result = await processService.runUserCommand(command, { user });
+        if (result?.success === false) throw new Error(result.stderr || result.error || command.join(" "));
+      }
     } catch (error) {
+      told = false;
       this.log.warn("Accessibility: GTK pointer size not set", { error: error?.message });
     }
+    return told;
   }
 
+  /** Returns true when captions run, or are off, as the settings say. */
   async applyLiveCaptions(settings) {
     try {
       const captions = await this.service.appServer.getService("LiveCaptionService");
-      await captions?.configure?.({ enabled: Boolean(settings.liveCaptions), source: settings.liveCaptionsSource === "microphone" ? "microphone" : "system" });
+      const state = await captions.configure({ enabled: Boolean(settings.liveCaptions), source: settings.liveCaptionsSource === "microphone" ? "microphone" : "system" });
+      if (state?.error) throw new Error(state.error);
+      return true;
     } catch (error) {
-      this.log.debug?.("Accessibility: live captions not available", { error: error?.message });
+      this.log.warn("Accessibility: live captions not as chosen", { error: error?.message });
+      return false;
     }
   }
 }

@@ -1,3 +1,5 @@
+import { PersonError } from "../OperationError.js";
+
 export default class SubsystemsPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("SubsystemsPanel") : (window.Logger ? new window.Logger("SubsystemsPanel") : console));
@@ -21,6 +23,7 @@ export default class SubsystemsPanel {
 
   async render(shell, container) {
     this.shell = shell;
+    this.container = container;
     await this.load(shell);
     const entries = Array.isArray(shell.settings.subsystems) ? shell.settings.subsystems : [];
     const tasks = Array.isArray(shell.activeTasks) ? shell.activeTasks : [];
@@ -44,7 +47,7 @@ export default class SubsystemsPanel {
 
   async load(shell) {
     const [subsystems, tasks] = await Promise.all([
-      shell.rpc("SubsystemRpc.list").catch(() => []),
+      shell.rpc("SubsystemRpc.list"),
       shell.rpc("TaskRunnerRpc.listTasks").catch(() => [])
     ]);
     shell.settings = { subsystems: Array.isArray(subsystems) ? subsystems : [] };
@@ -56,8 +59,7 @@ export default class SubsystemsPanel {
       name: item.name || item.id,
       description: "",
       icon: "layers",
-      downloadSize: item.artifacts?.payload?.size || "N/A",
-      installedSize: "N/A"
+      downloadSize: this.sizeText(item.artifacts?.payload?.size)
     };
     const installed = !!item.installed;
     const available = item.available !== false;
@@ -73,8 +75,8 @@ export default class SubsystemsPanel {
     if (isRunning) {
       actionHtml = `
         <div style="display: flex; flex-direction: column; gap: 6px; width: 160px;">
-          <div class="progress-label" id="subsystem-progress-text-${shell.escapeHtml(item.id)}" style="font-size: var(--os-text-2xs);">${shell.escapeHtml(lastTask.message || "Working...")}</div>
-          <div style="height: 6px; background: var(--os-surface-3, var(--bs-tertiary-bg)); border-radius: 3px; overflow: hidden;"><div style="height: 100%; width:${progress}%; background: var(--os-accent, var(--bs-primary));"></div></div>
+          <div class="progress-label" id="subsystem-progress-text-${shell.escapeHtml(item.id)}" style="font-size: var(--os-text-2xs);">${shell.escapeHtml(this.taskText(lastTask, meta.name))}</div>
+          <div style="height: 6px; background: var(--os-surface-3, var(--bs-tertiary-bg)); border-radius: 3px; overflow: hidden;"><div id="subsystem-progress-bar-${shell.escapeHtml(item.id)}" style="height: 100%; width:${progress}%; background: var(--os-accent, var(--bs-primary));"></div></div>
         </div>`;
     } else if (installed) {
       actionHtml = `
@@ -109,14 +111,30 @@ export default class SubsystemsPanel {
             </span>
           </div>
           <p class="settings-help" style="margin: 0;" data-i18n="${shell.escapeHtml(meta.description)}">${shell.escapeHtml(shell.t(meta.description))}</p>
-          <div style="display: flex; gap: 16px; font-size: var(--os-text-2xs); color: var(--os-text-secondary, var(--bs-secondary-color)); margin-top: 4px;">
-            <span><i class="bi bi-cloud-arrow-down"></i> <span data-i18n="Download:">${shell.t("Download:")}</span> ${shell.escapeHtml(meta.downloadSize)}</span>
-            <span><i class="bi bi-hdd"></i> <span data-i18n="Required Space:">${shell.t("Required Space:")}</span> ${shell.escapeHtml(meta.installedSize)}</span>
-          </div>
-          ${lastTask?.status === "failed" ? `<div style="color: var(--bs-danger); font-size: var(--os-text-xs); margin-top: 4px;"><i class="bi bi-exclamation-triangle-fill"></i> ${shell.escapeHtml(lastTask.message || lastTask.error || "Task failed")}</div>` : ""}
+          ${meta.downloadSize ? `<div style="font-size: var(--os-text-2xs); color: var(--os-text-secondary, var(--bs-secondary-color)); margin-top: 4px;"><i class="bi bi-cloud-arrow-down"></i> ${shell.t("Download:")} ${shell.escapeHtml(meta.downloadSize)}</div>` : ""}
+          ${lastTask?.status === "failed" ? `<div style="color: var(--bs-danger); font-size: var(--os-text-xs); margin-top: 4px;"><i class="bi bi-exclamation-triangle-fill"></i> ${shell.escapeHtml(this.taskText(lastTask, meta.name))}</div>` : ""}
         </div>
         <div>${actionHtml}</div>
       </div>`;
+  }
+
+  /** What a task is doing or how it ended, in the page's words; its own message has ids and programs' text. */
+  taskText(task, name) {
+    const update = task.type === "subsystem-update", failed = task.status === "failed";
+    return this.t(failed ? (update ? "{name} was not updated. Try again in a moment." : "{name} was not installed. Try again in a moment.")
+      : update ? "Updating {name}…" : "Installing {name}…", { name });
+  }
+
+  sizeText(bytes) {
+    const size = Number(bytes);
+    return Number.isFinite(size) && size > 0 ? `${(size / 1024 ** 2).toFixed(size < 10 * 1024 ** 2 ? 1 : 0)} MB` : "";
+  }
+
+  /** The shell passes on every task: this one's bar moves, and nothing else is drawn. */
+  onTaskProgress(task = {}) {
+    if (!["subsystem-install", "subsystem-update"].includes(task.type)) return;
+    const bar = this.container?.querySelector?.(`#subsystem-progress-bar-${this.shell.escapeSelector(String(task.appId || "").replace(/^subsystem:/u, ""))}`);
+    if (bar) bar.style.width = `${Math.max(0, Math.min(100, Number(task.progress) || 0))}%`;
   }
 
   statusLabel(item, installed, available) {
@@ -136,7 +154,7 @@ export default class SubsystemsPanel {
         const id = event.currentTarget.dataset.subsystem;
         await shell.runPanelOperation({
           button: event.currentTarget,
-          loadingText: shell.t(`Starting ${id} install...`),
+          loadingText: "Starting the installation…",
           successText: shell.t("Installation started in the background."),
           errorPrefix: shell.t("Subsystem install failed")
         }, async () => {
@@ -149,8 +167,7 @@ export default class SubsystemsPanel {
             providerId: id,
             type: "subsystem-install",
             status: "running",
-            progress: 5,
-            message: `Installing ${id} subsystem...`
+            progress: 5
           });
           await this.render(shell, container);
           await this.bindEvents(shell, container);
@@ -163,7 +180,7 @@ export default class SubsystemsPanel {
         const id = event.currentTarget.dataset.subsystem;
         await shell.runPanelOperation({
           button: event.currentTarget,
-          loadingText: shell.t(`Starting ${id} update...`),
+          loadingText: "Starting the update…",
           successText: shell.t("Update started in the background."),
           errorPrefix: shell.t("Subsystem update failed")
         }, async () => {
@@ -176,8 +193,7 @@ export default class SubsystemsPanel {
             providerId: id,
             type: "subsystem-update",
             status: "running",
-            progress: 5,
-            message: `Updating ${id} subsystem...`
+            progress: 5
           });
           await this.render(shell, container);
           await this.bindEvents(shell, container);
@@ -197,7 +213,11 @@ export default class SubsystemsPanel {
           errorPrefix: shell.t("Subsystem state change failed")
         }, async () => {
           const token = await shell.ensureElevated();
-          await shell.rpc("SubsystemRpc.setEnabled", { id, enabled }, { elevationToken: token });
+          await shell.rpc("SubsystemRpc.setEnabled", { id, enabled }, { elevationToken: token }).catch((error) => {
+            if (error?.code === "SYSTEM_PART_USE_UNKNOWN") throw new PersonError(shell.t("This computer could not check whether something still uses this part of the system. Restart the computer and try again."));
+            if (error?.code !== "SYSTEM_PART_IN_USE") throw error;
+            throw new PersonError(shell.t("This part of the system is still used by: {programs}. Close them and try again.", { programs: error.details?.programs || "?" }));
+          });
           await this.render(shell, container);
           await this.bindEvents(shell, container);
         }).catch(() => {

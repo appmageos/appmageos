@@ -23,6 +23,12 @@ export class BaseAccountProvider extends BaseClass {
   get authType() { return this.authMode; }
   get capabilities() { return this.constructor.capabilities || []; }
 
+  /** Why nobody can connect this kind of account yet: { code, text } (text is a translation key), or null. Settings shows it and a sign-in is refused with it. */
+  unavailableReason() { return null; }
+
+  /** What a person should know before signing in with it (a translation key), or null. Settings shows it at the sign-in and again when access was refused. */
+  signInNote() { return null; }
+
   getAuthSpec() {
     return {
       mode: this.authMode,

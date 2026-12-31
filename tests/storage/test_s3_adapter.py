@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, pathlib, socket, subprocess, sys, tempfile, time, types, unittest
+import json, pathlib, shutil, socket, subprocess, sys, tempfile, time, types, unittest
 
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"mkosi.extra/usr/lib/appmage"))
@@ -8,6 +8,7 @@ from appmage_storage_server.store import AccountStore
 from appmage_storage_server.providers import validate_s3
 
 
+@unittest.skipUnless(shutil.which("rclone"), "needs rclone")
 class LocalS3AdapterTest(unittest.TestCase):
     def test_list_write_read_delete_against_local_s3(self):
         with tempfile.TemporaryDirectory() as directory:

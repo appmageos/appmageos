@@ -1,4 +1,5 @@
 import { escapeHtml } from "@appmage/app-sdk";
+import { inWords } from "./helpers/problemWords.js";
 /**
  * Settings › Paired devices. The MageLink devices (phones, tablets, other
  * computers) this computer trusts for the person signed in here, from DeviceTrustRpc: each one was
@@ -77,9 +78,7 @@ export default class ConnectedDevicesPanel {
   }
 
   async call(method, params = {}) {
-    const result = await this.shell.rpc(`DeviceTrustRpc.${method}`, params);
-    if (result && result.ok === false) throw new Error(result.error || this.t("That did not work."));
-    return result;
+    return inWords(this, this.log, () => this.shell.rpc(`DeviceTrustRpc.${method}`, params));
   }
 
   async load() {
@@ -88,7 +87,7 @@ export default class ConnectedDevicesPanel {
       this.error = "";
     } catch (err) {
       this.log.warn("Paired devices could not be read:", err?.message || err);
-      this.error = err?.message || String(err);
+      this.error = "unread";
     }
   }
 
@@ -122,7 +121,7 @@ export default class ConnectedDevicesPanel {
         <span class="cd-icon"><i class="bi ${p.icon}" aria-hidden="true"></i></span>
         <div class="cd-text">
           <div class="cd-title">
-            <span class="cd-name">${this.esc(d.name || this.t("Device"))}</span>
+            <span class="cd-name" ${d.name ? "data-i18n-skip" : ""}>${this.esc(d.name || this.t("Device"))}</span>
             ${d.live > 0 ? `<span class="cd-pill live"><span class="cd-dot" aria-hidden="true"></span>${this.t("Connected now")}</span>` : ""}
             ${removed ? `<span class="cd-pill">${this.t("Removed")}</span>` : d.remembered === false ? `<span class="cd-pill">${this.t("Until it disconnects")}</span>` : ""}
           </div>
@@ -163,11 +162,13 @@ export default class ConnectedDevicesPanel {
     const s = this.state || { policy: "ask", devices: [] };
     const { active, removed } = sortDevices(Array.isArray(s.devices) ? s.devices : []);
     const policy = s.policy === "my-logins" ? "my-logins" : "ask";
-    const list = this.error && !this.state
-      ? `<div class="cd-empty" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><p>${this.t("Paired devices could not be read.")}</p><p class="settings-help">${this.esc(this.error)}</p><button type="button" class="settings-btn" data-act="retry">${this.t("Try again")}</button></div>`
+    // Nothing was read: the choices below would show settings that may not be the real ones.
+    const unread = Boolean(this.error && !this.state);
+    const list = unread
+      ? `<div class="cd-empty" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><p>${this.t("Paired devices could not be read.")}</p><button type="button" class="settings-btn" data-act="retry">${this.t("Try again")}</button></div>`
       : active.length
         ? `<ul class="cd-list" aria-label="${this.t("Paired devices")}">${active.map((d) => this.row(d)).join("")}</ul>`
-        : `<div class="cd-empty"><i class="bi bi-phone" aria-hidden="true"></i><p>${this.t("No devices yet")}</p><p class="settings-help">${this.t("When you connect from MageLink on your phone, this computer asks you once, here on its screen.")}</p></div>`;
+        : `<div class="cd-empty"><i class="bi bi-phone" aria-hidden="true"></i><p>${this.t("No devices yet")}</p><p class="settings-help">${this.t("When you connect from AppMage Link on your phone, this computer asks you once, here on its screen.")}</p></div>`;
     this.container.innerHTML = `
       <style>
         .cd-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -195,7 +196,7 @@ export default class ConnectedDevicesPanel {
         .cd-choice label:active span { transform: scale(0.97); }
         .cd-choice input:checked + span { background: var(--os-accent, var(--bs-primary)); color: var(--os-on-accent, #fff); }
         .cd-choice input:focus-visible + span { outline: 2px solid var(--os-accent, var(--bs-primary)); outline-offset: 2px; }
-        .cd-pill { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px; font-size: var(--os-text-xs);
+        .cd-pill { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: var(--os-radius-pill, 999px); font-size: var(--os-text-xs);
           background: color-mix(in srgb, var(--os-text-secondary, #888), transparent 85%); color: var(--os-text-secondary, var(--bs-secondary-color)); }
         .cd-pill.live { background: color-mix(in srgb, var(--os-success, #10b981), transparent 85%); color: var(--os-success, #10b981); }
         .cd-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
@@ -227,12 +228,12 @@ export default class ConnectedDevicesPanel {
             <i class="bi bi-phone-flip" aria-hidden="true" style="font-size: calc(var(--os-text-base) * 1.429); color: var(--os-accent, var(--bs-primary));"></i>
             <h3 class="group-title">${this.t("Paired devices")}</h3>
           </div>
-          <p class="settings-help">${this.t("Phones, tablets and other computers you allowed to reach this computer through MageLink. Forgetting one refuses it here at once, closes its live sessions and signs it out of your AppMage Account.")}</p>
+          <p class="settings-help">${this.t("Phones, tablets and other computers you allowed to reach this computer through AppMage Link. Forgetting one refuses it here at once, closes its live sessions and signs it out of your AppMage Account.")}</p>
           <p class="settings-help">${this.t("Screen and control includes your virtual machines and the device's camera as a webcam. With Allow it starts without a question, with Ask you are asked on this screen each time, and Off refuses it and ends it at once if it is on.")}</p>
           ${list}
           ${removed.length ? `<details class="cd-removed"><summary>${this.t("Removed devices ({count})", { count: removed.length })}</summary><ul class="cd-list">${removed.map((d) => this.row(d)).join("")}</ul></details>` : ""}
         </div>
-        <div class="settings-group glass" data-testid="connected-devices-policy">
+        ${unread ? "" : `<div class="settings-group glass" data-testid="connected-devices-policy">
           <h3 class="group-title">${this.t("When a new device connects")}</h3>
           <div class="cd-policy" role="radiogroup" aria-label="${this.t("When a new device connects")}">
             <label class="cd-option" data-human-only>
@@ -247,12 +248,12 @@ export default class ConnectedDevicesPanel {
         </div>
         <div class="settings-group glass" data-testid="paired-devices-unrecognised">
           <h3 class="group-title">${this.t("Devices this computer can't recognise")}</h3>
-          <p class="settings-help">${this.t("An older MageLink or a web browser can come without a device this computer can check. It can't be paired or remembered. Choose Allow only for a computer nobody sits at: then anyone signed in to your AppMage Account can open this desktop and your virtual machines.")}</p>
+          <p class="settings-help">${this.t("An older AppMage Link or a web browser can come without a device this computer can check. It can't be paired or remembered. Choose Allow only for a computer nobody sits at: then anyone signed in to your AppMage Account can open this desktop and your virtual machines.")}</p>
           <div class="cd-use" style="margin-block-start: 10px;">
             <span class="cd-use-name"><i class="bi bi-question-circle" aria-hidden="true"></i>${this.t("Screen and control")}</span>
             ${this.choice({ name: "cd-unrecognised", label: this.t("Devices this computer can't recognise"), value: ["allow", "off"].includes(s.unrecognised) ? s.unrecognised : "ask", data: "data-unrecognised" })}
           </div>
-        </div>
+        </div>`}
       </div>`;
     this.container.querySelectorAll("[data-act]").forEach((el) => el.addEventListener("click", () => this.act(el.dataset.act, el)));
     this.container.querySelectorAll('input[name="cd-policy"]').forEach((el) => el.addEventListener("change", () => this.setPolicy(el)));

@@ -335,6 +335,7 @@ RELEASE_FOLDER = re.compile(r"Restored \d{4}-\d{2}-\d{2}")
 
 
 def _write_new(target, source, member):
+    # shared-mode: never more than the owner's own bits
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, (member.mode & 0o700) | 0o600)
     with os.fdopen(fd, "wb") as output:
         shutil.copyfileobj(source, output, 1024 * 1024)

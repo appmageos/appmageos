@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -28,6 +29,7 @@ LIB = ROOT / "mkosi.extra/usr/lib/appmage"
 sys.path.insert(0, str(LIB))
 import appmage_disk_protection as disk  # noqa: E402
 from appmage_dbus_server import recovery_key  # noqa: E402
+from tests.root1.disk_fakes import FakeLuks, sealed_blob  # noqa: E402
 
 INITRD = ROOT / "mkosi.initrd.include/mkosi.extra/usr/lib"
 UNLOCK_SCRIPT = INITRD / "appmage/appmage-initrd-var-unlock"
@@ -131,16 +133,69 @@ class VarContainer(unittest.TestCase):
         with self.assertRaises(disk.DiskProtectionError):
             disk.repart_definition("x\nCopyFiles=/etc:/")
 
+    def test_a_small_derivation_only_for_a_key_this_computer_made(self):
+        self.assertNotIn("EncryptKDF", disk.repart_definition())
+        self.assertIn("EncryptKDF=minimal", disk.repart_definition(generated=True).splitlines())
+        self.assertFalse(any("pbkdf" in arg for arg in disk.format_command("/dev/vdb5", "/k")))
+        self.assertIn(" --pbkdf pbkdf2 ", " ".join(disk.format_command("/dev/vdb5", "/k", generated=True)))
+        for unsure in (None, 1, "yes", "false"):   # only a plain True, everything else keeps cryptsetup's default
+            self.assertEqual(disk.derivation_arguments(unsure), [])
+            self.assertNotIn("EncryptKDF", disk.repart_definition(generated=unsure))
+
+    def test_the_origin_is_claimed_in_one_place_and_every_new_slot_asks_for_it(self):
+        """Nobody else makes a GeneratedKey, writes the small derivation, or makes a slot without the rule."""
+        claims, slots = [], []
+        for path in sorted((ROOT / "mkosi.extra/usr").rglob("*")):
+            if path.is_symlink() or not path.is_file() or path.suffix == ".pyc":
+                continue
+            text = path.read_bytes().decode(errors="replace")
+            name = path.name
+            claims += [name] * (len(re.findall(r"GeneratedKey\(", text)) + len(re.findall(r"EncryptKDF=|--pbkdf\b(?!-)", text)))
+            for match in re.finditer(r'"(?:luksFormat|luksAddKey|luksChangeKey|luksConvertKey)"', text):
+                slots.append((name, "derivation_arguments(" in text[match.start():match.start() + 260]))
+        self.assertEqual(sorted(claims), ["appmage_disk_protection.py"] * 2 + ["recovery_key.py"] * 2)
+        self.assertEqual(sorted(slots), [("appmage_disk_protection.py", True), ("disk_protection.py", True)])
+
+    @unittest.skipUnless(shutil.which("cryptsetup"), "needs cryptsetup")
+    def test_cryptsetup_itself_keeps_argon2id_for_a_passphrase_and_opens_both_kinds_of_slot(self):
+        """With the real program on a file: a person's own passphrase gets argon2id, a key made here the small
+        derivation, and the older slot still opens."""
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        container, person, made = folder / "var", folder / "person", folder / "made"
+        with container.open("wb") as file:
+            file.truncate(40 * 1024 ** 2)
+        person.write_text("a passphrase somebody thought up")
+        key = recovery_key.make()
+        made.write_text(key)
+
+        def tool(args):
+            done_ = subprocess.run(args, capture_output=True, text=True, timeout=300, check=False)
+            self.assertEqual(done_.returncode, 0, done_.stderr)
+            return done_.stdout
+
+        def kinds():
+            slots = json.loads(tool(["cryptsetup", "luksDump", "--dump-json-metadata", str(container)]))["keyslots"]
+            return {slot: (value["kdf"]["type"], value["kdf"].get("iterations")) for slot, value in slots.items()}
+        tool(disk.format_command(container, person, generated=recovery_key.is_generated(person.read_text())))
+        self.assertEqual(kinds()["0"][0], "argon2id")
+        tool(["cryptsetup", "luksAddKey", "--batch-mode", *disk.derivation_arguments(recovery_key.is_generated(key)),
+              f"--key-file={person}", f"--new-keyfile={made}", str(container)])
+        self.assertEqual((kinds()["0"][0], kinds()["1"]), ("argon2id", ("pbkdf2", 1000)))
+        for file, slot in ((person, "0"), (made, "1")):
+            tool(["cryptsetup", "open", "--test-passphrase", "--key-slot", slot, "--key-file", str(file), str(container)])
+        tool(disk.format_command(container, made, generated=recovery_key.is_generated(key)))
+        self.assertEqual(kinds(), {"0": ("pbkdf2", 1000)})
+
     def test_the_command_binds_signed_pcr11_and_literal_12_never_7_and_holds_no_key(self):
         # PCR 7 is never bound (0.3): turning Secure Boot on or off, or
         # enrolling keys, never asks for the recovery key.
         key = recovery_key.make()
         args = disk.repart_command("/run/appmage/d", "/run/appmage/src", "/run/appmage/k/key", "/dev/vdb", "/usr/lib/appmage/p.pem")
         self.assertIn("--tpm2-pcrs=12", args)
-        wipe, enroll = disk.reseal_commands("/dev/vdb5", "/k", "/p.pem")
-        self.assertEqual(wipe, ["systemd-cryptenroll", "--unlock-key-file=/k", "--wipe-slot=tpm2", "/dev/vdb5"])
+        enroll = disk.enroll_command("/dev/vdb5", "/k", "/p.pem")
         self.assertIn("--tpm2-pcrs=12", enroll)
-        self.assertNotIn("--wipe-slot=tpm2", enroll)
+        self.assertFalse(any(a.startswith("--wipe-slot") for a in enroll))
         self.assertIn("--tpm2-public-key-pcrs=11", args)
         self.assertIn("--tpm2-public-key=/usr/lib/appmage/p.pem", args)
         self.assertIn("--key-file=/run/appmage/k/key", args)
@@ -289,37 +344,39 @@ class Reseal(unittest.TestCase):
         self.pub.write_text("pub")
         self.tool = load_script(RESEAL_TOOL, "appmage_disk_protection_tool")
         self.unlock = self.var / "var-unlock.json"
+        self.chip, self.table = self.var / "tpmrm0", self.var / "TPM2"
+        self.chip.write_text("")
+        self.table.write_text("")
         self.efivars = self.var / "efivars"
         self.efivars.mkdir()
         (self.efivars / f"StubDevicePartUUID-{disk.LOADER_GUID}").write_bytes(
             b"\6\0\0\0" + "0f1e2d3c-1111-2222-3333-444455556666\0".encode("utf-16-le"))
 
-    def boot(self, method, state, enroll_rc=0, enroll_writes=True):
+    def boot(self, method, state, luks=None):
         disk.write_state(self.var, state)
         if method:
             self.unlock.write_text(json.dumps({"method": method}))
-        calls = []
-        tokens = {"0": {"type": "systemd-recovery", "keyslots": ["0"]},
-                  "1": {"type": "systemd-tpm2", "keyslots": ["1"]}}
+        self.luks = luks or getattr(self, "luks", None) or FakeLuks(key=self.key)
+        self.luks.calls.clear()
 
         def run(args, **kwargs):
-            calls.append(args)
-            if args[:2] == ["cryptsetup", "status"]:
-                return done("  type:    LUKS2\n  device:  /dev/nvme0n1p5\n")
-            if args[:2] == ["cryptsetup", "luksDump"]:
-                return done(json.dumps({"keyslots": {}, "tokens": tokens}))
-            if args[0] == "systemd-cryptenroll" and enroll_rc == 0:
-                if "--wipe-slot=tpm2" in args:
-                    tokens.pop("1", None)
-                elif enroll_writes:
-                    tokens["2"] = {"type": "systemd-tpm2", "keyslots": ["2"]}
-            return done("", enroll_rc, "failed")
+            answer = self.luks(args, **{k: v for k, v in kwargs.items() if k in ("input",)})
+            return done("  type:    LUKS2\n  device:  /dev/nvme0n1p5\n") if args[:2] == ["cryptsetup", "status"] else answer
         with mock.patch.object(disk, "VAR_UNLOCK_RESULT", self.unlock), \
                 mock.patch.object(disk, "PCR_PUBLIC_KEY_PATHS", (self.pub,)), \
                 mock.patch.object(disk, "EFIVARS", self.efivars), \
+                mock.patch.object(disk, "TPM_DEVICE", self.chip), mock.patch.object(disk, "ACPI_TPM2", self.table), \
+                mock.patch.object(disk, "SCRATCH_ROOT", self.var / "run"), \
                 mock.patch.object(disk, "LOG"), mock.patch.object(self.tool, "LOG"):
             rc = self.tool.boot(str(self.var), run, now=7, lock_dir=self.var / "lock")
-        return rc, calls, disk.read_state(self.var)
+        return rc, [args for args, _ in self.luks.calls], disk.read_state(self.var)
+
+    def sealed(self):
+        return [t["sealed"] for t in self.luks.tokens.values() if t["type"] == "systemd-tpm2"]
+
+    def opens_by_itself(self):
+        """Would the next start with a healthy chip open the drive without the key?"""
+        return any(name in self.luks.tpm_knows for name in self.sealed())
 
     def enrolls(self, calls):
         return [c for c in calls if c[0] == "systemd-cryptenroll"]
@@ -331,33 +388,132 @@ class Reseal(unittest.TestCase):
         # An install made before this record existed gets it at its next start.
         self.assertEqual([p.read_bytes() for p in self.efivars.glob(f"{disk.ENCRYPTED_INSTALL_VARIABLE}-*")], [b"\7\0\0\0en"])
 
-    def test_a_recovery_boot_reseals_with_the_stored_key_file_and_records_it(self):
-        rc, calls, state = self.boot("recovery", {**disk.installed_state(True, now=1), "firstBootResealDone": True})
-        wipe, enroll = self.enrolls(calls)
-        for run in (wipe, enroll):
-            self.assertIn(f"--unlock-key-file={self.var}/lib/appmage/security/disk/recovery-key", run)
-        # The old slot goes in a run of its own, before the enroll: systemd-cryptenroll keeps a
-        # slot with the same binding ("already enrolled, executing no operation"), and after a
-        # cleared TPM that slot is sealed to a key the TPM no longer has (2026-12-17).
-        self.assertIn("--wipe-slot=tpm2", wipe)
-        self.assertFalse(any(a.startswith("--tpm2-") for a in wipe))
-        self.assertNotIn("--wipe-slot=tpm2", enroll)
+    INSTALLED = {**disk.installed_state(True, now=1), "firstBootResealDone": True}
+
+    def test_a_recovery_boot_after_a_cleared_tpm_reseals_with_the_stored_key_file(self):
+        # Same PCRs, key and policy hash, but the slot is sealed to a key the TPM no longer has (2026-12-17):
+        # cryptenroll keeps such a slot ("already enrolled, executing no operation"), so it is wiped by number.
+        luks = FakeLuks(key=self.key)
+        luks.tpm_knows.clear()
+        rc, calls, state = self.boot("recovery", self.INSTALLED, luks)
+        first, wipe, enroll = self.enrolls(calls)
+        self.assertEqual(first, enroll)
+        self.assertEqual(wipe, ["systemd-cryptenroll", "--wipe-slot=1", "/dev/nvme0n1p5"])
+        self.assertIn(f"--unlock-key-file={self.var}/lib/appmage/security/disk/recovery-key", enroll)
         self.assertIn("--tpm2-pcrs=12", enroll)
         self.assertIn(f"--tpm2-public-key={self.pub}", enroll)
         self.assertIn("--tpm2-public-key-pcrs=11", enroll)
         self.assertEqual(enroll[-1], "/dev/nvme0n1p5")
         self.assertFalse(any(self.key in a for c in calls for a in c))
         self.assertEqual((rc, state["resealNotice"], state["lastRecoveryBootAt"]), (0, "done", 7))
+        self.assertEqual((self.sealed(), self.luks.slots["0"]), (["reseal-1"], self.key))
+
+    def test_a_start_with_a_silent_chip_keeps_the_automatic_unlock(self):
+        # 2026-12-25: one start in which the chip was too slow for the kernel; the old slot was wiped before the
+        # new one failed, and the next start, with a healthy chip, asked for the key again.
+        for title, device, chip in (("no device", False, "silent"), ("the device answers with errors", True, "silent")):
+            with self.subTest(title):
+                luks = FakeLuks(key=self.key)
+                luks.chip = chip
+                self.chip.write_text("") if device else self.chip.unlink()
+                for _start in range(3):
+                    rc, _calls, state = self.boot("recovery", self.INSTALLED, luks)
+                    self.assertEqual((rc, state["resealNotice"], self.sealed()), (1, "chip", ["install"]))
+                    self.assertEqual(sorted(luks.slots), ["0", "1"])
+                self.chip.write_text("")
+                luks.chip = "works"
+                self.assertTrue(self.opens_by_itself())
+                rc, calls, state = self.boot("tpm2", disk.read_state(self.var), luks)
+                self.assertEqual((rc, self.enrolls(calls)), (0, []))
+                self.assertNotIn("resealNotice", state)
+
+    def test_a_good_entry_is_left_as_it_is(self):
+        # The key was typed, but the slot is this TPM's own and has the policy a new one would have.
+        rc, _calls, state = self.boot("recovery", self.INSTALLED)
+        self.assertEqual((rc, state["resealNotice"], self.sealed()), (0, "done", ["install"]))
+
+    def test_a_changed_policy_gets_the_new_entry_before_the_old_one_goes(self):
+        luks = FakeLuks(key=self.key)
+        luks.tokens["1"]["binding"] = ("--tpm2-pcrs=12 with another value",)
+        _rc, calls, _state = self.boot("recovery", self.INSTALLED, luks)
+        enroll, wipe = self.enrolls(calls)
+        self.assertIn("--tpm2-device=auto", enroll)
+        self.assertEqual(wipe[1], "--wipe-slot=1")
+        self.assertEqual(self.sealed(), ["reseal-1"])
+
+    def test_a_drive_that_lost_its_entry_gets_it_back_at_the_next_start(self):
+        # What 0.3.x left behind after a start with a silent chip: only the recovery key.
+        luks = FakeLuks(key=self.key)
+        del luks.tokens["1"], luks.slots["1"]
+        rc, _calls, state = self.boot("recovery", {**self.INSTALLED, "resealNotice": "failed"}, luks)
+        self.assertEqual((rc, state["resealNotice"], self.sealed()), (0, "done", ["reseal-1"]))
+        rc, calls, _state = self.boot("tpm2", state, luks)
+        self.assertEqual((rc, self.enrolls(calls), self.sealed()), (0, [], ["reseal-1"]))
+
+    def test_a_cut_at_any_moment_never_leaves_fewer_ways_in_and_the_next_start_tidies_up(self):
+        def another_policy(luks):
+            luks.tokens["1"]["binding"] = ("another",)
+
+        def cleared(luks):
+            luks.tpm_knows.clear()
+
+        class Cut(BaseException):
+            pass
+        for title, prepare in (("another policy", another_policy), ("a cleared TPM", cleared), ("nothing wrong", lambda luks: None)):
+            for step in range(40):
+                for halfway in (False, True):
+                    with self.subTest(title, step=step, halfway=halfway):
+                        luks, count = FakeLuks(key=self.key), [0]
+                        prepare(luks)
+                        opened_before = bool(luks.tpm_knows)
+                        answer = luks.__class__.__call__
+
+                        def cut(self_, args, **kwargs):
+                            count[0] += 1
+                            if count[0] == step + 1:
+                                if halfway and "--tpm2-device=auto" in args:  # the slot is written before its token
+                                    self_.slots[str(max(map(int, self_.slots)) + 1)] = "<slot without a token>"
+                                raise Cut
+                            return answer(self_, args, **kwargs)
+                        with mock.patch.object(FakeLuks, "__call__", cut):
+                            try:
+                                self.boot("recovery", self.INSTALLED, luks)
+                            except Cut:
+                                pass
+                        self.assertEqual(luks.slots["0"], self.key)
+                        if opened_before:
+                            self.assertTrue(self.opens_by_itself(), "the cut cost the drive its automatic unlock")
+                        method = "tpm2" if self.opens_by_itself() else "recovery"
+                        self.boot(method, self.INSTALLED, luks)
+                        self.assertTrue(self.opens_by_itself())
+                        self.assertEqual(len(self.sealed()), 1)
+                        self.assertEqual(len(luks.slots), 2, "a slot was left over")
+                        self.assertEqual(list((self.var / "lib/appmage/security/disk").glob("reseal-*")), [])
 
     def test_a_failed_reseal_leaves_a_notice_and_never_a_brick(self):
-        rc, _calls, state = self.boot("recovery", disk.installed_state(True, now=1), enroll_rc=1)
-        self.assertEqual((rc, state["resealNotice"]), (1, "failed"))
+        luks = FakeLuks(key=self.key, fail=("systemd-cryptenroll",))
+        rc, _calls, state = self.boot("recovery", disk.installed_state(True, now=1), luks)
+        self.assertEqual((rc, state["resealNotice"], self.sealed()), (1, "failed", ["install"]))
         self.assertTrue(state["encrypted"])
 
     def test_an_enroll_that_writes_no_slot_is_a_failed_reseal(self):
         # Never "done" without a TPM2 slot on the drive.
-        rc, _calls, state = self.boot("recovery", disk.installed_state(True, now=1), enroll_writes=False)
+        luks = FakeLuks(key=self.key)
+        del luks.tokens["1"], luks.slots["1"]
+        with mock.patch.object(disk, "enroll_command", return_value=["true"]):
+            rc, _calls, state = self.boot("recovery", disk.installed_state(True, now=1), luks)
         self.assertEqual((rc, state["resealNotice"]), (1, "failed"))
+
+    def test_only_a_clear_answer_of_the_tpm_condemns_an_entry(self):
+        token = {"tpm2-blob": sealed_blob("x")}
+        for code, stderr, verdict in ((0, "", True), (1, "ERROR: Eys_Load(0x1DF) - tpm:parameter(1):integrity check failed", False),
+                                      (1, "ERROR: Eys_Load(0x2D5) - tpm:parameter(2):structure is the wrong size", False),
+                                      (1, "ERROR: Eys_Load(0x921) - tpm:warn(2.0): lockout", None),
+                                      (1, "ERROR: Eys_Load(0x18B) - tpm:handle(1):the handle is not correct", None), (1, "", None)):
+            with self.subTest(stderr=stderr), mock.patch.object(disk, "LOG"):
+                self.assertIs(disk.sealed_to_this_tpm(token, lambda *a, **k: done("", code, stderr), self.var / "run"), verdict)
+        for blob in (None, "?", ["a", "b"], sealed_blob("x")[:8]):
+            self.assertIsNone(disk.sealed_to_this_tpm({"tpm2-blob": blob}, lambda *a, **k: self.fail("not to be asked"), self.var / "run"))
 
     def test_a_lost_machine_is_never_resealed_automatically(self):
         rc, calls, _state = self.boot("recovery", {**disk.installed_state(True, now=1), "lost": True})
@@ -401,6 +557,15 @@ class Reseal(unittest.TestCase):
         self.assertIn("ConditionPathExists=/var/lib/appmage/security/disk/state.json", unit)
         writable = next(line for line in unit.splitlines() if line.startswith("ReadWritePaths="))
         self.assertEqual(writable.split("=", 1)[1].split(), ["/var/lib/appmage/security", "-/run/appmage", "-/run/cryptsetup"])
+
+
+class DriveThatDoesNotAnswer(unittest.TestCase):
+    def test_a_time_limit_is_a_plain_error_of_this_module(self):
+        def never(args, **_):
+            raise subprocess.TimeoutExpired(args, 60)
+        for call in (lambda: disk.luks_metadata("/dev/none", never), lambda: disk.import_token("/dev/none", {"type": "x"}, never)):
+            with self.assertRaises(disk.DiskProtectionError):
+                call()
 
 
 class InstallerSandbox(unittest.TestCase):
@@ -468,7 +633,7 @@ class InitrdUnlock(unittest.TestCase):
 
     def test_the_prompt_speaks_the_recorded_language_and_falls_back_to_english(self):
         self.assertEqual(self.bash('LANGUAGE=ta; say title').stdout.strip(), "இந்தக் கணினியின் மீட்பு விசையை உள்ளிடவும்")
-        self.assertEqual(self.bash('LANGUAGE=xx; say wrong').stdout.strip(), "That key didn't work. Check it and try again.")
+        self.assertEqual(self.bash('LANGUAGE=xx; say wrong').stdout.strip(), "That key didn't work.\\nCheck it and try again.")
         metadata = {"tokens": {"0": {"type": "systemd-tpm2", "keyslots": ["1"]},
                                "1": {"type": "appmage-locale", "keyslots": [], "language": "hi"}}}
         self.stub("cryptsetup", f"echo '{json.dumps(metadata, indent=2)}'")
@@ -700,7 +865,7 @@ class UkifyWrapper(unittest.TestCase):
 
     def test_the_build_asks_ukify_before_it_makes_the_image(self):
         text = (ROOT / "scripts/build-os.sh").read_text()
-        self.assertLess(text.index('ukify" check-phases'), text.index('sudo "$MKOSI_BIN"'))
+        self.assertLess(text.index('ukify" check-phases'), text.index('sudo "$MKOSI_BIN" "${ARGS[@]}"'))
 
     def test_a_missing_key_fails_the_build(self):
         (self.dir / "unlock.key").unlink()
@@ -800,6 +965,7 @@ class PlymouthPromptLayout(unittest.TestCase):
     THEMES = (ROOT / "mkosi.extra/usr/share/plymouth/themes/appmage",
               ROOT / "mkosi.initrd.include/mkosi.extra/usr/share/plymouth/themes/appmage")
     LINE = 24          # one Adwaita Sans 12 line, generously
+    MESSAGE_LINES = 2  # scripts/generate-initrd-unlock-strings.py PAGE_LINES
     INDICATOR = 50     # keyboard / keymap indicator (keymap-render.png height)
 
     @staticmethod
@@ -821,7 +987,7 @@ class PlymouthPromptLayout(unittest.TestCase):
             entry_h = max(self.png_size(theme / "entry.png")[1], self.png_size(theme / "lock.png")[1])
             for height in (600, 720, 768, 800, 900, 1024, 1080, 1200, 1440, 1600, 2160):
                 animation_y = (height - animation_h) * float(two_step["VerticalAlignment"])
-                message = (animation_y + animation_h + 10, animation_y + animation_h + 10 + self.LINE)
+                message = (animation_y + animation_h + 10, animation_y + animation_h + 10 + self.MESSAGE_LINES * self.LINE)
                 dialog_y = (height - entry_h) * float(two_step["DialogVerticalAlignment"])
                 prompt_top = dialog_y + entry_h + 10
                 dialog_bottom = prompt_top + self.LINE + self.INDICATOR * 1.5
@@ -830,6 +996,17 @@ class PlymouthPromptLayout(unittest.TestCase):
                     watermark = self.png_size(theme / "watermark.png")[1]
                     watermark_y = (height - watermark) * float(two_step["WatermarkVerticalAlignment"])
                     self.assertLessEqual(message[1], watermark_y, "the help line runs into the watermark")
+
+    def test_every_message_is_one_that_plymouth_shows(self):
+        # Plymouth's client ends on a message of more than 255 bytes, and nothing is drawn of a line wider than the screen.
+        rows = [line.split("\t") for line in STRINGS.read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual({row[0] for row in rows}, {"en", "es", "ar", "hi", "ta"})
+        for language, string_id, text in rows:
+            message = text.replace("\\n", "\n")
+            with self.subTest(language=language, id=string_id):
+                self.assertLessEqual(len(message.encode()), 255)
+                self.assertLessEqual(max(map(len, message.split("\n"))), 80)
+                self.assertLessEqual(len(message.split("\n")), self.MESSAGE_LINES)
 
     def test_the_dialog_does_not_sit_on_the_firmware_logo(self):
         # The firmware (BGRT) logo is drawn around the middle of the screen.

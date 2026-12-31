@@ -43,6 +43,12 @@ case "$INSTANCE_REMAINDER" in
 esac
 [[ -n "$CMD" ]] || { echo "Error: no command given. Usage: run.sh --instance <name> -- <command...>" >&2; usage 2; }
 
+# A folder on the instance whose programs come before the system's own; test-apps-live.mjs puts a recorder there.
+if [[ -n "${APPMAGE_RUN_PROGRAMS_FIRST:-}" ]]; then
+  [[ "$APPMAGE_RUN_PROGRAMS_FIRST" =~ ^/run/appmage-live-ran-[a-z0-9]+$ ]] || { echo "Not a folder for programs of a test: $APPMAGE_RUN_PROGRAMS_FIRST" >&2; exit 2; }
+  CMD="export PATH=$APPMAGE_RUN_PROGRAMS_FIRST:\$PATH; $CMD"
+fi
+
 entry="$("$STORE" show --name "$NAME" 2>/dev/null)" || { echo "Error: instance '$NAME' not found. Run 'just instance list'." >&2; exit 2; }
 type="$(jq -r '.type' <<<"$entry")"
 

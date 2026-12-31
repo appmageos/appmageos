@@ -1,7 +1,7 @@
 """General Sync policy state; callers select brokered roots, never paths."""
 import json, os, pathlib, pwd, tempfile, threading, time, uuid
 import dbus
-from appmage_dbus_server import owner_identity
+from appmage_dbus_server import owner_identity, record_files
 from .schemas import DRIVE_ID, sync_policy_request
 
 ROOT=pathlib.Path("/var/lib/appmage/storage")
@@ -69,15 +69,7 @@ class SyncPolicyStore:
         if not isinstance(policy_id,str) or not DRIVE_ID.fullmatch(policy_id): raise ValueError("invalid sync policy identifier")
         path = self._dir(create=False)/f"{policy_id}.json"
         if not path.exists():raise dbus.exceptions.DBusException("Sync policy not found.",name="org.appmage.Root1.Error.InvalidArgument")
-        try:
-            record=json.loads(path.read_text())
-        except Exception:
-            try:
-                corrupt_path = path.with_name(f"{path.name}.corrupt.{int(time.time()*1000)}")
-                path.rename(corrupt_path)
-            except OSError: pass
-            raise ValueError("invalid sync policy record")
-        if record.get("policyId")!=policy_id: raise ValueError("invalid sync policy record")
+        record = record_files.read(path, "policyId", "invalid sync policy record", ("accountId", "sourceKind"))
         return record
     def list(self):
         result=[]
@@ -85,7 +77,7 @@ class SyncPolicyStore:
             if ".corrupt." in path.name: continue
             try:result.append(self.get(path.stem))
             except (OSError,ValueError,json.JSONDecodeError,dbus.exceptions.DBusException):pass
-        return sorted(result,key=lambda x:x["createdAt"])
+        return record_files.oldest_first(result)
     def update(self,policy_id,**changes):
         allowed={"enabled","state","reason","sentinelEstablished","lastJobId","lastRunAt",
                  "dirty","dueAt","nextRemoteCheckAt","triggerGeneration","recentFiles","remoteIntervalMs"}

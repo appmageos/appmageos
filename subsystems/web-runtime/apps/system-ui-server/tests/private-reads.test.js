@@ -1,4 +1,4 @@
-// Once somebody else's text is in the conversation, the person's mail, chats, clipboard and terminal are read only when
+// Once somebody else's text is in the conversation, the person's mail, chats, calls, clipboard and terminal are read only when
 // they asked for them themselves, or say yes (PrivateReads.js). Ordinary questions go on without a question.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -17,7 +17,8 @@ import { CLI_GROUPS } from "../src/server/ai/commands/cli/groups.js";
 const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 const contractsRoot = path.resolve(import.meta.dirname, "../../../../../project/agent-contracts/generated");
 const call = (method, params = {}) => ["os_rpc_call", { method, params }];
-const READS = { mail: call("MailRpc.getMessages"), chats: call("ChatRpc.getConversations"), clipboard: call("ClipboardRpc.read"), terminal: call("TerminalRpc.readOutputSnapshot", { sessionId: "s" }) };
+const READS = { mail: call("MailRpc.getMessages"), chats: call("ChatRpc.getConversations"), calls: call("VoipRpc.getHistory"), clipboard: call("ClipboardRpc.read"), terminal: call("TerminalRpc.readOutputSnapshot", { sessionId: "s" }),
+  history: ["os_semantic_ui", { kind: "command", id: "browser.history.search", target: { appId: "org.appmage.Browser" }, value: { query: "tea" } }] };
 const PAGE = ["web_fetch", { url: "https://www.example.com/a" }, { url: "https://www.example.com/a", content: "words" }];
 const scope = { threadId: "t", homeDir: "/home/u", extraRoots: new Set() };
 
@@ -50,7 +51,7 @@ test("after a page, a private read the person did not ask for is a question that
 });
 
 test("asked for in the person's own words, or before anything from outside, it stays a plain read", async () => {
-  const said = { mail: "any new mail?", chats: "did Ravi reply?", clipboard: "add what I copied", terminal: "why did the build fail?" };
+  const said = { mail: "any new mail?", chats: "did Ravi reply?", calls: "who called me today?", clipboard: "add what I copied", terminal: "why did the build fail?", history: "which pages did I visit about tea?" };
   for (const [kind, one] of Object.entries(READS)) {
     const asked = makeLoop();
     await asked.openTrail("t", { userText: said[kind] });
@@ -116,9 +117,69 @@ test("people name each kind in every language, and a request about a page names 
   const rows = [["any new mail?", "mail"], ["what did Priya say about Friday?", "mail", "chats"], ["paste it into the note", "clipboard"], ["what's new?", "mail", "chats"],
     ["¿tengo correo nuevo?", "mail"], ["pega lo que copié", "clipboard"], ["هل وصلني بريد جديد؟", "mail"], ["ماذا قال أحمد؟", "mail", "chats"], ["ما الذي نسخته في الحافظة", "clipboard"],
     ["कोई नया मेल आया?", "mail"], ["रवि ने क्या कहा?", "mail", "chats"], ["जो मैंने कॉपी किया", "clipboard"], ["புதிய மின்னஞ்சல் இருக்கிறதா?", "mail"], ["ரவி என்ன சொன்னார்?", "mail", "chats"], ["என் கிளிப்போர்டு", "clipboard"],
-    ["why did my build fail", "terminal"], ["टर्मिनल में क्या है", "terminal"]];
+    ["why did my build fail", "terminal"], ["find the shop I was looking at", "history"], ["which tabs are open on my laptop", "history"], ["qué pestañas tengo en mi otro ordenador", "history"], ["ما علامات التبويب المفتوحة على جهازي الآخر", "history"], ["मेरे लैपटॉप पर कौन से टैब खुले हैं", "history"], ["मेरे टैब दूसरे कंप्यूटर पर", "history"], ["மற்ற கணினியில் உள்ள தாவல்கள்", "history"], ["busca en mi historial", "history"], ["ابحث في سجل التصفح", "history"], ["ब्राउज़िंग हिस्ट्री में खोजो", "history"], ["உலாவல் வரலாறு காட்டு", "history"], ["टर्मिनल में क्या है", "terminal"]];
   for (const [text, ...kinds] of rows) for (const kind of kinds) assert.ok(kindsAskedFor(text).includes(kind), `${text}: ${kind}`);
-  for (const text of ["summarize www.example.com/a", "resume esta página", "open the first link", "what is the weather tomorrow", "translate this article"]) assert.deepEqual(kindsAskedFor(text), [], text);
+  for (const text of ["summarize www.example.com/a", "resume esta página", "open the first link", "open a new tab", "close the tabs on this computer", "cierra las pestañas en este ordenador", "أغلق علامات التبويب على هذا الجهاز", "इस कंप्यूटर पर टैब बंद करो", "இந்தக் கணினியில் தாவல்களை மூடு", "what is the weather tomorrow", "translate this article"]) assert.deepEqual(kindsAskedFor(text), [], text);
+});
+
+test("asking about calls is told from asking to place one, in every language", () => {
+  for (const text of ["who called me today?", "did anyone call?", "did the clinic call back?", "how many times did Ann call me?", "did Ann call?", "how did the call with the bank go?", "summarize my last call", "¿ha llamado alguien?", "¿llamó la clínica?", "هل اتصل أحد؟", "क्या किसी ने कॉल किया?", "யாராவது அழைத்தார்களா?", "any missed calls?", "hang up", "put the call on hold", "what did the clinic say?", "¿quién me llamó?", "enséñame las llamadas perdidas", "من اتصل بي اليوم؟", "المكالمات الفائتة", "आज किसने कॉल किया?", "मेरी मिस्ड कॉल दिखाओ", "இன்று யார் அழைத்தார்கள்?", "தவறிய அழைப்புகள்"]) assert.ok(kindsAskedFor(text).includes("calls"), text);
+  for (const text of ["summarize the call to action on this page", "find the open calls for papers", "what does this call do in the code?", "which code calls this function?", "resume la llamada a la acción de esta página", "call Ann", "what is this function called?", "llama a Ana", "¿cómo se llama esta página?", "اتصل بأحمد", "रवि को कॉल करो", "ரவியை அழை", "list the API calls on this page", "read my clipboard"]) assert.ok(!kindsAskedFor(text).includes("calls"), text);
+});
+
+test("the phone tool's look at a call follows the rule, a call's own thread never asks", async () => {
+  const status = ["phone_call", { action: "status", callId: "c1" }];
+  const loop = makeLoop();
+  await loop.openTrail("t", { userText: "summarize www.example.com/a" });
+  await read(loop, PAGE);
+  assert.deepEqual((await decide(loop, status)).privateRead, { kind: "calls", source: "example.com" });
+  await loop.openTrail("voip-c1", { userText: "go on" });
+  await loop._noteRead("voip-c1", ...PAGE);
+  const own = { ...scope, threadId: "voip-c1" };
+  assert.equal((await loop._decide(...status, own, await loop._operationRisk(...status, own))).decision, "allow");
+});
+
+test("an earlier call's conversation follows the rule, whatever names it; its own never asks", async () => {
+  const id = "voip-11111111-1111-4111-8111-111111111111";
+  const ways = [call("AiAgentRpc.getHistory", { threadId: id }), call("AiAgentRpc.getHistoryPage", { threadId: id }), call("AiAgentRpc.getActiveTurnStatus", { threadId: id }),
+    ["read_conversation", { conversation: id, message: 1 }], call("AiAgentRpc.searchThreadMessages", { query: "clinic" }),
+    ["run_shell_command", { command: `os-cfg rpc call AiAgentRpc.getHistory '{"threadId":"${id}"}'` }]];
+  for (const one of ways) {
+    const loop = makeLoop();
+    await loop.openTrail("t", { userText: "summarize www.example.com/a" });
+    assert.equal((await decide(loop, one)).privateRead, undefined, `${JSON.stringify(one)}: nothing read yet`);
+    await read(loop, PAGE);
+    assert.deepEqual((await decide(loop, one)).privateRead, { kind: "calls", source: "example.com" }, JSON.stringify(one));
+    const asked = makeLoop();
+    await asked.openTrail("t", { userText: "summarize www.example.com/a and my last call" });
+    await read(asked, PAGE);
+    assert.equal((await decide(asked, one)).privateRead, undefined, `${JSON.stringify(one)}: asked for`);
+  }
+  const loop = makeLoop();
+  for (const thread of ["t", id]) { await loop.openTrail(thread, { userText: "go on" }); await loop._noteRead(thread, ...PAGE); }
+  for (const one of [call("AiAgentRpc.getHistory", { threadId: "an-earlier-chat" }), ["read_file", { path: "/home/u/voip-notes.md" }], ["run_shell_command", { command: "os-cfg docs show voip-notes.md" }]]) assert.equal((await decide(loop, one)).privateRead, undefined, JSON.stringify(one));
+  // os-cfg has no command that reads a conversation, so such a line is always a question.
+  assert.equal((await decide(loop, ["run_shell_command", { command: `os-cfg memory read ${id} 1` }])).decision, "ask");
+  const script = ["rpc", "call", "AiAgentRpc.getHistory", JSON.stringify({ threadId: id })];
+  assert.equal((await loop.toolRegistry._authorizeSandboxOsCfg("t", script)).ok, false, "closed to scripts altogether");
+  const own = { ...scope, threadId: id };
+  const inside = ["read_conversation", { conversation: id, message: 1 }];
+  assert.equal((await loop._decide(...inside, own, await loop._operationRisk(...inside, own))).privateRead, undefined);
+});
+
+test("a line in which the shell fills in the conversation counts as naming a call's; one that takes no conversation doesn't", async () => {
+  const about = async (command, userText = "summarize www.example.com/a") => {
+    const loop = makeLoop("auto");
+    await loop.openTrail("t", { userText });
+    await read(loop, PAGE);
+    return decide(loop, ["run_shell_command", { command }]);
+  };
+  for (const command of ['os-cfg agent subagents list --thread "$T"', 'os-cfg agent subagents list "$(cat id)"', 'os-cfg agent thread show $T', 'os-cfg rpc call AiAgentRpc.getHistory "{\\"threadId\\":\\"$T\\"}"', 'os-cfg rpc call AiAgentRpc.getHistory "$P"', 'os-cfg rpc call NobodyRpc.declaresThis "$P"']) {
+    const result = await about(command);
+    assert.deepEqual([result.decision, result.privateRead], ["ask", { kind: "calls", source: "example.com" }], command);
+    assert.equal((await about(command, "summarize www.example.com/a and my last call")).privateRead, undefined, `${command}: asked for`);
+  }
+  for (const command of ["os-cfg agent subagents list --thread '$T'", 'os-cfg rpc call AiAgentRpc.webSearch "{\\"query\\":\\"$Q\\"}"', 'os-cfg rpc call AiAgentRpc.webSearch "$Q"', 'os-cfg rpc call MailRpc.moveMessages "$P"', 'os-cfg docs show "$D"', 'os-cfg workflow run show "$R"', 'os-cfg rpc call OSConfigurationRpc.getSettings "{\\"name\\":\\"$N\\"}"']) assert.equal((await about(command)).privateRead, undefined, command);
 });
 
 test("every os-cfg read of a private method says what it shows", async () => {
@@ -266,8 +327,10 @@ test("ordinary use with nobody else's text in it asks no more than before", asyn
     ["os_rpc_call", { method: "OSConfigurationRpc.getSettings", params: { name: "dock" } }, { ok: true, size: 48 }],
     ["os_rpc_call", { method: "SystemRpc.getSystemMetricsSnapshot", params: {} }, { ok: true, cpu: 4 }],
     ["os_rpc_call", { method: "DesktopWindowRpc.listWindows", params: {} }, { ok: true, result: [{ appId: "org.appmage.Files", title: "Files" }] }],
-    ...["SystemRpc.getSystemControls", "SystemRpc.getWifiStatus", "PowerRpc.getState", "OSConfigurationRpc.listShortcuts", "DesktopAppRegistryRpc.listApps", "WeatherRpc.current", "UpdateRpc.getStatus", "ThemeRpc.listThemes", "HelpRpc.getGuide", "AiAgentRpc.getAgentSettings"]
+    ...["SystemRpc.getSystemControls", "SystemRpc.getWifiStatus", "PowerRpc.getState", "OSConfigurationRpc.listShortcuts", "DesktopAppRegistryRpc.listApps", "WeatherRpc.current", "UpdateRpc.getStatus", "ThemeRpc.listThemes", "AiAgentRpc.getAgentSettings"]
       .map((method) => ["os_rpc_call", { method, params: {} }, { ok: true, result: [{ title: "x" }] }]),
+    ["os_rpc_call", { method: "HelpRpc.getGuide", params: { reference: "org.appmage.Files/usage" } }, { ok: true, result: { ok: true, app: "org.appmage.Files", builtIn: true, title: "Using Files", markdown: "x" } }],
+    ["os_rpc_call", { method: "HelpRpc.searchGuides", params: { query: "tea" } }, { ok: true, result: { ok: true, guides: [] } }],
     ...["calculator.state", "calculator.clear"].map((id) => ["os_semantic_ui", { kind: "command", id: id.endsWith("state") ? "app.state.read" : id, target: { appId: "org.appmage.Calculator" } }, { ok: true }]),
     ["os_semantic_ui", { kind: "control", id: "volume", operation: "set", value: 3, target: { appId: "org.appmage.Settings" } }, { ok: true }],
     ["os_rpc_call", { method: "ContactsRpc.createContact", params: { displayName: "Ravi" } }, { ok: true, id: "c" }],
@@ -390,5 +453,14 @@ test("what a search on this computer found counts, our own catalogue does not", 
     Object.defineProperty(loop, "commands", { value: { commands: new Map(), resolve: async () => ({ command: "find", ...result }), prompt: () => "", shape: (value) => value } });
     await loop.startTurn({ threadId: "t", config: { provider: "p", model: "m", systemPrompt: "" }, history: [], homeDir: "/home/u" }, "go on");
     assert.deepEqual(loop._trails.get("t").heard(), source ? [source] : []);
+  }
+});
+
+test("every kind has its words on the cards: for a read, and for a workflow that reads by itself", async () => {
+  const { privateReadWords, workflowReadWords } = await import("../../agent/src/client/components/privateReadWords.js");
+  const t = (text, params = {}) => text.replace(/\{\{(\w+)\}\}/gu, (_whole, name) => params[name]);
+  for (const kind of PRIVATE_KINDS) {
+    assert.match(privateReadWords({ kind, source: "a web page" }, t), /After reading a web page, the Assistant wants to read/u, kind);
+    assert.notEqual(workflowReadWords([kind], t), "", `${kind}: an approved workflow says that it reads it`);
   }
 });

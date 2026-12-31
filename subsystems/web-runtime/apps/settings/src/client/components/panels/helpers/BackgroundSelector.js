@@ -1,9 +1,52 @@
+import { PersonError } from "../../OperationError.js";
 import { escapeHtml } from "@appmage/app-sdk";
+// A picture that fills a screen of another shape loses a part of it: which side stays.
+const KEEP_SIDES = [["top", "Fill, keep the top"], ["bottom", "Fill, keep the bottom"], ["left", "Fill, keep the left side"], ["right", "Fill, keep the right side"]];
+const keepOptions = (shell, layout) => KEEP_SIDES.map(([side, label]) => `<option value="cover-${side}" data-i18n="${label}" ${layout === `cover-${side}` ? "selected" : ""}>${shell.t(label)}</option>`).join("");
+
+const COLORS = ["#1e1e2e", "#0f0f15", "#2d3250", "#352f44", "#222831", "#1a1a1a", "#424769", "#f07e56"];
+const GRADIENTS = [
+  "linear-gradient(135deg, #f07e56 0%, #e05a36 100%)",
+  "linear-gradient(135deg, #1f4068 0%, #162447 100%)",
+  "linear-gradient(135deg, #0f2027 0%, #203a43 50%, #2c5364 100%)",
+  "linear-gradient(135deg, #3a1c71 0%, #d76d77 50%, #ffaf7b 100%)",
+  "linear-gradient(135deg, #111111 0%, #2c3e50 100%)"
+];
+/** Whether VALUE is of the kind TYPE shows. Following the style and changing pictures bring their own. */
+const FITS = {
+  color: (value) => /^#[0-9a-f]{3,8}$/iu.test(value),
+  gradient: (value) => /^[a-z-]*gradient\(/iu.test(value),
+  image: (value) => Boolean(value) && !FITS.color(value) && !FITS.gradient(value)
+};
+
+/**
+ * Another tab of the background: each kind gets back what it had while the page is open (KEPT), else its first choice. A
+ * colour is no picture: sent as one it was refused, and nobody came back from a colour to the pictures.
+ */
+export function switchBackground(config, type, kept, picture) {
+  kept[config.type || "image"] = config.value;
+  if ((config.type || "image") === "image") delete kept.theme; // a picture was chosen since
+  if (type === "image" && (config.type === "theme" || kept.theme !== undefined)) type = "theme"; // the Image tab keeps "follow the style"
+  config.type = type;
+  if (type === "theme") config.value = kept.theme ?? "";
+  else if (FITS[type] && !FITS[type](config.value || "")) config.value = FITS[type](kept[type] || "") ? kept[type] : { color: COLORS[0], gradient: GRADIENTS[0], image: picture }[type];
+}
+
 /**
  * BackgroundSelector.js
  * Modular, theme-native background selector supporting images, solid colors,
  * gradients, and dynamic providers (Wallhaven, Bing, NASA, etc.) with real-time preview.
  */
+/** Save the background of TARGET (desktop, login). A picture that can't be opened is said, not "Saved". */
+export async function saveBackground(shell, target, config) {
+  try {
+    await shell.rpc("WallpaperRpc.saveBackgroundSettings", { target, config });
+  } catch (error) {
+    shell.log?.warn?.("Background not saved", { target, code: error?.code, error: error?.message });
+    throw new PersonError(shell.t(error?.code === "WALLPAPER_UNREADABLE" ? "This picture could not be opened. Check where it is." : "Could not save that change."));
+  }
+}
+
 export class BackgroundSelector {
   constructor(config = {}) {
     this.target = config.target || "desktop";
@@ -57,18 +100,6 @@ export class BackgroundSelector {
     const followItem = following ? (activeSet?.items.find((item) => item.id === value) || activeSet?.items[0] || null) : null;
     const isSelected = (set, item) => (following ? Boolean(set.active) && item.id === followItem?.id : value === item.url);
 
-    const colors = [
-      "#1e1e2e", "#0f0f15", "#2d3250", "#352f44", "#222831", "#1a1a1a", "#424769", "#f07e56"
-    ];
-
-    const gradients = [
-      "linear-gradient(135deg, #f07e56 0%, #e05a36 100%)",
-      "linear-gradient(135deg, #1f4068 0%, #162447 100%)",
-      "linear-gradient(135deg, #0f2027 0%, #203a43 50%, #2c5364 100%)",
-      "linear-gradient(135deg, #3a1c71 0%, #d76d77 50%, #ffaf7b 100%)",
-      "linear-gradient(135deg, #111111 0%, #2c3e50 100%)"
-    ];
-
     const screenWidth = typeof window !== "undefined" && window.screen?.width ? window.screen.width : 1920;
     const screenHeight = typeof window !== "undefined" && window.screen?.height ? window.screen.height : 1080;
     const screenRatio = screenWidth / screenHeight;
@@ -112,6 +143,7 @@ export class BackgroundSelector {
             <span data-i18n="Layout Style">${shell.t("Layout Style")}</span>
             <select class="settings-select form-select" id="bg-layout-${escapeHtml(target)}" style="max-width: 200px;">
               <option value="cover" data-i18n="Fill / Cover" ${bgConfig.layout === 'cover' ? 'selected' : ''}>${shell.t("Fill / Cover")}</option>
+              ${keepOptions(shell, bgConfig.layout)}
               <option value="contain" data-i18n="Fit / Contain" ${bgConfig.layout === 'contain' ? 'selected' : ''}>${shell.t("Fit / Contain")}</option>
               <option value="stretch" data-i18n="Stretch" ${bgConfig.layout === 'stretch' ? 'selected' : ''}>${shell.t("Stretch")}</option>
               <option value="center" data-i18n="Center" ${bgConfig.layout === 'center' ? 'selected' : ''}>${shell.t("Center")}</option>
@@ -123,21 +155,21 @@ export class BackgroundSelector {
         <div class="bg-panel" id="bg-panel-color-${escapeHtml(target)}" style="display: ${tab === 'color' ? 'block' : 'none'};">
           <h4 data-i18n="Select Curated Color" style="font-size: var(--os-text-sm); margin: 0 0 10px; color: var(--os-text-secondary, var(--bs-secondary-color));">${shell.t("Select Curated Color")}</h4>
           <div class="preset-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(50px, 1fr)); gap: 10px; margin-bottom: 16px;">
-            ${colors.map(col => `
-              <div class="preset-item preset-color ${value === col ? 'selected' : ''}" data-val="${col}" style="height: 40px; border-radius: var(--os-radius-sm); cursor: pointer; background: ${col}; border: 2px solid ${value === col ? 'var(--os-accent, var(--bs-primary))' : 'transparent'};"></div>
+            ${COLORS.map((col, index) => `
+              <button type="button" class="preset-item preset-color ${value === col ? 'selected' : ''}" data-val="${col}" aria-label="${escapeHtml(shell.t("Color {n}", { n: index + 1 }))}" style="height: 40px; border-radius: var(--os-radius-sm); cursor: pointer; background: ${col}; border: 2px solid ${value === col ? 'var(--os-accent, var(--bs-primary))' : 'transparent'}; padding: 0;"></button>
             `).join("")}
           </div>
           <div class="settings-row" style="display: flex; align-items: center; justify-content: space-between;">
             <span data-i18n="Custom Color Picker">${shell.t("Custom Color Picker")}</span>
-            <input type="color" id="custom-color-picker-${escapeHtml(target)}" value="${escapeHtml(colors.includes(value) ? '#1e1e2e' : (value.startsWith('#') ? value : '#1e1e2e'))}" style="border: 1px solid var(--os-border-color, var(--bs-border-color)); background: transparent; padding: 2px; border-radius: var(--os-radius-sm); width: 44px; height: 32px; cursor: pointer;">
+            <input type="color" id="custom-color-picker-${escapeHtml(target)}" value="${escapeHtml(COLORS.includes(value) ? '#1e1e2e' : (value.startsWith('#') ? value : '#1e1e2e'))}" style="border: 1px solid var(--os-border-color, var(--bs-border-color)); background: transparent; padding: 2px; border-radius: var(--os-radius-sm); width: 44px; height: 32px; cursor: pointer;">
           </div>
         </div>
 
         <div class="bg-panel" id="bg-panel-gradient-${escapeHtml(target)}" style="display: ${tab === 'gradient' ? 'block' : 'none'};">
           <h4 data-i18n="Select Curated Gradient" style="font-size: var(--os-text-sm); margin: 0 0 10px; color: var(--os-text-secondary, var(--bs-secondary-color));">${shell.t("Select Curated Gradient")}</h4>
           <div class="preset-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin-bottom: 16px;">
-            ${gradients.map(grad => `
-              <div class="preset-item preset-gradient ${value === grad ? 'selected' : ''}" data-val="${grad}" style="height: 50px; border-radius: var(--os-radius-sm); cursor: pointer; background: ${grad}; border: 2px solid ${value === grad ? 'var(--os-accent, var(--bs-primary))' : 'transparent'};"></div>
+            ${GRADIENTS.map((grad, index) => `
+              <button type="button" class="preset-item preset-gradient ${value === grad ? 'selected' : ''}" data-val="${grad}" aria-label="${escapeHtml(shell.t("Gradient {n}", { n: index + 1 }))}" style="height: 50px; border-radius: var(--os-radius-sm); cursor: pointer; background: ${grad}; border: 2px solid ${value === grad ? 'var(--os-accent, var(--bs-primary))' : 'transparent'}; padding: 0;"></button>
             `).join("")}
           </div>
           <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
@@ -253,6 +285,7 @@ export class BackgroundSelector {
             <span data-i18n="Layout Style">${shell.t("Layout Style")}</span>
             <select class="settings-select form-select" id="dyn-layout-${escapeHtml(target)}" style="max-width: 200px;">
               <option value="cover" data-i18n="Fill / Cover" ${bgConfig.layout === 'cover' ? 'selected' : ''}>${shell.t("Fill / Cover")}</option>
+              ${keepOptions(shell, bgConfig.layout)}
               <option value="contain" data-i18n="Fit / Contain" ${bgConfig.layout === 'contain' ? 'selected' : ''}>${shell.t("Fit / Contain")}</option>
               <option value="stretch" data-i18n="Stretch" ${bgConfig.layout === 'stretch' ? 'selected' : ''}>${shell.t("Stretch")}</option>
               <option value="center" data-i18n="Center" ${bgConfig.layout === 'center' ? 'selected' : ''}>${shell.t("Center")}</option>
@@ -346,8 +379,11 @@ export class BackgroundSelector {
           ? (bgConfig.resolved || bgConfig.resolvedUrl || (target === "desktop" ? "/assets/current-desktop-wallpaper.jpg" : "/assets/current-login-wallpaper.jpg"))
           : activeType === "theme" ? this.styleUrl(val) : val;
         // Scaled layouts show the small picture (spec §3.1); centre and tile need the real pixels.
-        const shown = ["cover", "contain", "stretch"].includes(layout) ? (this.thumbs?.get(finalVal) || finalVal) : finalVal;
-        if (layout === "cover") {
+        const keep = /^cover-(top|bottom|left|right)$/u.exec(layout)?.[1];
+        const shown = keep || ["cover", "contain", "stretch"].includes(layout) ? (this.thumbs?.get(finalVal) || finalVal) : finalVal;
+        if (keep) {
+          previewBg.style.background = `url('${shown}') ${keep}/cover no-repeat`;
+        } else if (layout === "cover") {
           previewBg.style.background = `url('${shown}') center/cover no-repeat`;
         } else if (layout === "contain") {
           previewBg.style.background = `url('${shown}') center/contain no-repeat`;
@@ -379,6 +415,7 @@ export class BackgroundSelector {
       });
     }
 
+    const kept = {};
     container.querySelectorAll(".bg-type-tab").forEach(tab => {
       tab.addEventListener("click", () => {
         container.querySelectorAll(".bg-type-tab").forEach(t => {
@@ -389,13 +426,11 @@ export class BackgroundSelector {
         tab.classList.add("active");
         tab.style.background = "var(--os-accent, var(--bs-primary))";
         tab.style.color = "var(--bs-primary-contrast, #fff)";
-        // The Image tab keeps "follow the style" when it is on.
-        if (!(tab.dataset.type === "image" && bgConfig.type === "theme")) bgConfig.type = tab.dataset.type;
+        switchBackground(bgConfig, tab.dataset.type, kept, this.styleUrl(""));
 
         container.querySelectorAll(".bg-panel").forEach(p => p.style.display = "none");
-        const activePanel = container.querySelector(`#bg-panel-${bgConfig.type}-${target}`);
+        const activePanel = container.querySelector(`#bg-panel-${tab.dataset.type}-${target}`);
         if (activePanel) activePanel.style.display = "block";
-        if (bgConfig.type === "image" && !bgConfig.value) bgConfig.value = this.styleUrl("");
 
         updatePreview();
         shell.changed?.(); // Saved at once
@@ -446,7 +481,10 @@ export class BackgroundSelector {
     if (customImage) {
       customImage.addEventListener("input", (e) => {
         if (e.target.value) {
+          // An own picture no longer follows the style.
+          bgConfig.type = "image";
           bgConfig.value = e.target.value;
+          if (followBox) followBox.checked = false;
           updatePreview();
         }
       });
@@ -546,7 +584,7 @@ export class BackgroundSelector {
         return `
           <div class="tag-chip" style="display: inline-flex; align-items: center; gap: 4px; background: var(--os-surface-3, var(--bs-tertiary-bg)); border: 1px solid var(--os-border-color, var(--bs-border-color)); color: var(--os-text-primary, var(--bs-body-color)); padding: 2px 8px; border-radius: var(--os-radius-md); font-size: var(--os-text-xs);">
             <span>${escapeHtml(tag)}</span>
-            <span class="delete-bg-tag" data-tag="${escapeHtml(tag)}" style="cursor: pointer; font-weight: bold; opacity: 0.7;">&times;</span>
+            <button type="button" class="delete-bg-tag" data-tag="${escapeHtml(tag)}" aria-label="${escapeHtml(shell.t("Remove {name}", { name: tag }))}" style="cursor: pointer; font-weight: bold; opacity: 0.7; border: 0; background: none; color: inherit; padding: 0 2px;">&times;</button>
           </div>
         `;
       }).join("");

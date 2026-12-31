@@ -209,7 +209,6 @@ export default class SipVoipProvider extends BaseAccountProvider {
           fields: [
             { name: "voicemailEnabled", label: "Enable Voicemail for this line", type: "checkbox", default: false },
             { name: "voicemailTarget", label: "Mailbox Number / SIP URI", type: "text", placeholder: "*97 or sip:voicemail@example.com", required: false },
-            { name: "unansweredPolicy", label: "Unanswered Call Policy", type: "select", options: ["missed", "voicemail"], default: "missed" },
             { name: "ringTimeoutSeconds", label: "Ring Timeout (seconds)", type: "number", default: 30 }
           ]
         }

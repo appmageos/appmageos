@@ -15,7 +15,7 @@ repo="$tmp/repo"
 mkdir -p "$repo/scripts/just" "$repo/scripts/lib" "$repo/dist/dev" "$tmp/bin" "$tmp/tpm"
 cp "$root/scripts/run-vm.sh" "$repo/scripts/"
 cp "$root/scripts/just/instance.sh" "$root/scripts/just/instance-tpm.sh" "$repo/scripts/just/"
-cp "$root/scripts/lib/instance-store.sh" "$root/scripts/lib/vm-tpm.sh" "$repo/scripts/lib/"
+cp "$root/scripts/lib/instance-store.sh" "$root/scripts/lib/vm-tpm.sh" "$root/scripts/lib/vm-disks.sh" "$root/scripts/lib/vm-firmware.sh" "$repo/scripts/lib/"
 truncate -s 16M "$repo/dist/dev/appmageos-dev_1.raw"
 
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$FIXTURE_QEMU_ARGV"\n' > "$tmp/bin/qemu"
@@ -63,6 +63,12 @@ grep -q 'virtio-vga-gl,edid=on,xres=1920,yres=1080$' "$tmp/qemu-argv" || fail "o
 runvm --instance t2 --outputs 2
 grep -q 'virtio-vga-gl,edid=on,xres=1920,yres=1080,max_outputs=2' "$tmp/qemu-argv" || fail "--outputs 2: $(grep virtio-vga "$tmp/qemu-argv")"
 (cd "$repo" && ./scripts/run-vm.sh --no-network --instance t2 --outputs 7 >/dev/null 2>&1) && fail "--outputs 7 accepted"
+
+# Sound: this computer's for a VM somebody looks at, a silent card for a headless one.
+grep -qx 'driver=pa,model=hda' "$tmp/qemu-argv" || fail "sound of an interactive VM"
+APPMAGE_VM_RENDER_NODE=/dev/null runvm --instance t2 --headless
+grep -qx 'driver=none,model=hda' "$tmp/qemu-argv" || fail "a headless VM must not reach the host's microphone and speakers"
+! grep -q 'driver=pa' "$tmp/qemu-argv" || fail "host audio in a headless VM"
 
 # --ephemeral --tpm: a throwaway state dir, removed afterwards.
 runvm --instance t3 --tpm --ephemeral

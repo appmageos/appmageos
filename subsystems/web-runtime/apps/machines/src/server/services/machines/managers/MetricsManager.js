@@ -74,8 +74,10 @@ export class MetricsManager {
     const current = { ...counters, clockNs: counters.clockNs ?? this.clock() };
     const metrics = deriveComponentMetrics(current, this._previous.get(componentId));
     this._previous.set(componentId, current);
-    this.stateStore.updateComponentLive(componentId, { metrics }, "metrics");
-    return { componentId, health, available: true, sampledAt, metrics };
+    // The engine's answer also has the address now; Podman gives none here, so what is known stays.
+    const ipv4 = counters.ipv4 === undefined ? comp.live?.ipv4 ?? null : counters.ipv4;
+    this.stateStore.updateComponentLive(componentId, { metrics, ipv4 }, "metrics");
+    return { componentId, health, available: true, sampledAt, metrics, ipv4 };
   }
 
   addSubscriber() {

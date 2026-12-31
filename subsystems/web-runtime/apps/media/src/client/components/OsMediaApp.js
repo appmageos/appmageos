@@ -9,24 +9,27 @@ import { MediaShortcutManager } from "../MediaShortcutManager.js";
 import { MediaSessionCoordinator } from "../MediaSessionCoordinator.js";
 import { MediaWorkspaceView } from "./shell/MediaWorkspaceView.js";
 import { MediaVideoFullscreen } from "../MediaVideoFullscreen.js";
-import { SEARCHABLE_VIEWS, normalizeSearch } from "../MediaSearch.js";
+import { SEARCHABLE_VIEWS, normalizeSearch, readAllMedia, songsOf } from "../MediaSearch.js";
+import { failureTitle, sourceOf } from "../PlaybackFailure.js";
 
 const empty = { type: "object", additionalProperties: false };
 const boolean = { type: "boolean" };
 const indexed = { type: "object", additionalProperties: false, required: ["index", "revision"], properties: {
   index: { type: "integer", minimum: 0, maximum: 100000 }, revision: { type: "integer", minimum: 0 } } };
 
+import { OPEN_EXTENSIONS, SUBTITLE_EXTENSIONS } from "../MediaFileTypes.js";
 import { openRequestFile, keepRestoredTrack, viewForTrack } from "../MediaOpenRequests.js";
 
 export class OsMediaApp extends OsAppShellBase {
   readPlaybackState = state({
-    id: "playback.state",
+    id: "playback.state", private: { none: "what plays by its title, and how, as the panel shows it to everyone near" }, returns: "others",
     description: "Playback summary; position is queried, not streamed into the event journal",
     inputSchema: empty,
     subscribe: notify => this.playbackState.subscribeState(notify)
   }, () => ({ status: this.playbackState.status, position: this.playbackState.position, duration: this.playbackState.duration,
         volume: this.playbackState.volume, muted: this.playbackState.muted, playbackRate: this.playbackState.playbackRate,
         repeatMode: this.playbackState.repeatMode, shuffle: this.playbackState.shuffle, error: this.playbackState.errorMessage,
+        lastFailure: this.playbackState.notice ? { title: this.playbackState.notice.title, reason: this.playbackState.notice.kind } : null,
         subtitleTracks: this.playbackState.subtitleTracks || [], activeSubtitleTrack: this.playbackState.activeSubtitleTrack ?? null,
         capabilities: { pictureInPicture: true, audioTrackSelection: false },
         track: this.playbackState.currentTrack ? { id: this.playbackState.currentTrack.id ?? null, title: this.playbackState.currentTrack.title || "",
@@ -37,13 +40,14 @@ export class OsMediaApp extends OsAppShellBase {
     description: "Pause current source and rewind non-live media",
     inputSchema: empty,
     enabled: () => this.mediaPlayable(),
-    verify: () => this.playbackState.status === "paused"
+    verify: () => ({ passed: this.playbackState.status === "paused" && (Boolean(this.playbackState.currentTrack?.isLive) || this.playbackState.position < 1),
+      evidence: { status: this.playbackState.status, position: this.playbackState.position } })
   }, () => this.playback.stop());
 
   // Picture-in-picture is the OS mini window (the WebKitGTK runtime has no browser PiP):
   // the same window shrinks, stays on top on every workspace and keeps playing.
   playbackPipToggle = command({
-    id: "playback.pip.toggle", risk: "local-write",
+    id: "playback.pip.toggle", risk: "local-write", everyday: true,
     description: "Toggle the mini window (picture-in-picture): the playing video or the playback bar in a small window on top of every other window, and back",
     inputSchema: empty,
     enabled: () => this.windowMode === "mini" || Boolean(this.playbackState.currentTrack),
@@ -62,11 +66,11 @@ export class OsMediaApp extends OsAppShellBase {
   });
 
   playbackSubtitleSelect = command({
-    id: "playback.subtitle.select", risk: "local-write",
-    description: "Select a discovered subtitle track or disable with an empty ID",
+    id: "playback.subtitle.select", risk: "local-write", everyday: true,
+    description: "Show one of the video's subtitles by its id in subtitleTracks, or none with an empty id",
     inputSchema: { type: "string", maxLength: 64 },
     verify: id => this.playbackState.activeSubtitleTrack === (id || null)
-  }, id => { if (id && !(this.playbackState.subtitleTracks || []).some(track => track.id === id)) throw contractError("INVALID_COMMAND_INPUT", "Subtitle track not found"); this.playback.subtitleManager.selectSubtitleTrack(id || null); });
+  }, id => { if (id && !(this.playbackState.subtitleTracks || []).some(track => track.id === id)) throw contractError("INVALID_COMMAND_INPUT", "Subtitle track not found"); return this.playback.subtitleManager.selectSubtitleTrack(id || null); });
 
   playbackOpen = command({
     // background: music and radio play without the window (the panel's media control shows them);
@@ -78,12 +82,34 @@ export class OsMediaApp extends OsAppShellBase {
     verify: (_source, result) => this.playbackState.status === "playing" && this.playbackState.currentTrack?.sourceUri === result.sourceUri
   }, async (source, { signal }) => {
           if (!source.trim()) throw contractError("INVALID_COMMAND_INPUT", "Media source required");
-          await this.playback.playTrack(source, { resume: false });
+          await this.playback.playTrack(source, { resume: false, skip: false });
           await waitForPlayback(this.playbackState, () => this.playbackState.status === "playing", signal);
           this.showPlayingSection();
           if (this.playbackState.currentTrack?.kind === "video") this.showOwnWindow();
           return { sourceUri: this.playbackState.currentTrack?.sourceUri || "" };
         });
+
+  playbackCollectionPlay = command({
+    id: "playback.collection.play", risk: "local-write", everyday: true, background: true, timeoutMs: 30000,
+    description: "Play all songs of the library, or those of an album, artist, genre or playlist, in their order (`shuffle: false`) or shuffled; without `shuffle` as the player is set. `name` is the album's, artist's or genre's name or the playlist's id",
+    intents: ["play an album", "play all songs of an artist", "shuffle my music", "play my playlist"],
+    inputSchema: { type: "object", additionalProperties: false, required: ["kind"], properties: {
+      kind: { type: "string", enum: ["songs", "album", "artist", "genre", "playlist"] }, name: { type: "string", maxLength: 512 },
+      artist: { type: "string", maxLength: 512 }, shuffle: { type: "boolean" } } },
+    verify: ({ shuffle }) => this.queueItemPlays() && !this.playbackState.notice && (shuffle === undefined || this.playbackState.shuffle === shuffle)
+  }, async ({ kind, name, artist, shuffle }, { signal }) => {
+    if ((kind === "songs") === Boolean(name)) throw contractError("INVALID_COMMAND_INPUT", kind === "songs" ? "All songs have no name" : "A name is needed");
+    const rpc = (method, input) => this.appClient.rpc(method, input);
+    const songs = kind === "playlist"
+      ? await rpc("MediaRpc.getPlaylist", { id: name }).then(({ items }) => items, error => { throw /Playlist not found/u.test(error?.message) ? contractError("TARGET_NOT_FOUND", "There is no playlist with this id") : error; })
+      : await readAllMedia(rpc, "MediaRpc.getSongs", songsOf(kind, name, artist));
+    if (!songs?.length) throw contractError("TARGET_NOT_FOUND", "There are no songs to play");
+    signal?.throwIfAborted();
+    if (shuffle !== undefined) this.playbackState.setShuffle(shuffle);
+    await this.playback.playQueue(songs, shuffle ? Math.floor(Math.random() * songs.length) : 0);
+    await waitForPlayback(this.playbackState, () => this.playbackState.status === "playing", signal);
+    return { titles: songs.length };
+  });
 
   playbackPlay = command({
     id: "playback.play", risk: "local-write", everyday: true,
@@ -103,18 +129,19 @@ export class OsMediaApp extends OsAppShellBase {
   }, async (_input, { signal }) => { await this.playback.pause(); await waitForPlayback(this.playbackState, () => this.playbackState.status === "paused", signal); });
 
   playbackToggle = command({
-    id: "playback.toggle", risk: "local-write", agent: false,
+    id: "playback.toggle", risk: "local-write", everyday: true, agent: false,
     description: "Toggle play/pause",
     inputSchema: empty,
     enabled: () => this.mediaPlayable()
   }, () => this.playback.togglePlayPause());
 
   playbackNext = command({
-    id: "playback.next", risk: "local-write", everyday: true, evidence: "event",
-    description: "Advance the playback queue",
+    id: "playback.next", risk: "local-write", everyday: true,
+    description: "Play the next item of the queue and wait until it plays",
     inputSchema: empty,
-    enabled: () => this.queue.hasNext(this.playbackState.repeatMode, this.playbackState.shuffle)
-  }, () => this.playback.next());
+    enabled: () => this.queue.hasNext(this.playbackState.repeatMode, this.playbackState.shuffle),
+    verify: () => this.queueItemPlays()
+  }, async (_input, { signal }) => { await this.playback.next(); await waitForPlayback(this.playbackState, () => this.playbackState.status === "playing", signal); return { index: this.queue.currentIndex }; });
 
   playbackPrevious = command({
     id: "playback.previous", risk: "local-write", everyday: true, evidence: "event",
@@ -140,6 +167,7 @@ export class OsMediaApp extends OsAppShellBase {
 
   playbackVolumeSet = command({
     id: "playback.volume.set", risk: "local-write", everyday: true,
+    sameAction: { "SystemRpc.setSystemControl": "Changes the sound this computer plays, on screen in the player; the method also switches radios and power." },
     description: "Set normalized playback volume; verifies application state, not audible output",
     inputSchema: { type: "number", minimum: 0, maximum: 1 },
     verify: value => this.playbackState.volume === value
@@ -153,6 +181,7 @@ export class OsMediaApp extends OsAppShellBase {
 
   playbackMutedSet = command({
     id: "playback.muted.set", risk: "local-write", everyday: true,
+    sameAction: { "SystemRpc.setSystemControl": "Changes the sound this computer plays, on screen in the player; the method also switches radios and power." },
     description: "Set playback mute",
     inputSchema: boolean,
     verify: value => this.playbackState.muted === value
@@ -165,7 +194,7 @@ export class OsMediaApp extends OsAppShellBase {
   }, () => this.playback.toggleMute());
 
   playbackRateSet = command({
-    id: "playback.rate.set", risk: "local-write",
+    id: "playback.rate.set", risk: "local-write", everyday: true,
     description: "Set playback speed",
     inputSchema: { type: "number", minimum: 0.5, maximum: 2 },
     verify: value => ({ passed: this.playback.activeBackend?.playbackRate === value, evidence: { playbackRate: this.playback.activeBackend?.playbackRate ?? null, source: "backend-rate" } })
@@ -179,7 +208,7 @@ export class OsMediaApp extends OsAppShellBase {
   }, value => this.playbackState.setRepeatMode(value));
 
   playbackRepeatCycle = command({
-    id: "playback.repeat.cycle", risk: "local-write", agent: false,
+    id: "playback.repeat.cycle", risk: "local-write", everyday: true, agent: false,
     description: "Cycle queue repeat mode",
     inputSchema: empty
   }, () => this.playback.toggleRepeat());
@@ -192,13 +221,13 @@ export class OsMediaApp extends OsAppShellBase {
   }, value => this.playbackState.setShuffle(value));
 
   playbackShuffleToggle = command({
-    id: "playback.shuffle.toggle", risk: "local-write", agent: false,
+    id: "playback.shuffle.toggle", risk: "local-write", everyday: true, agent: false,
     description: "Toggle queue shuffle",
     inputSchema: empty
   }, () => this.playback.toggleShuffle());
 
   readWorkspaceContent = state({
-    id: "workspace.content",
+    id: "workspace.content", private: { none: "titles of the music and videos in the view shown, as the file list shows them" }, returns: "others",
     description: "Current rendered view's bounded semantic records and data loading state",
     inputSchema: {
       type: "object", additionalProperties: false, properties: { offset: { type: "integer", minimum: 0, maximum: 100000 }, limit: { type: "integer", minimum: 1, maximum: 50 } } }
@@ -230,28 +259,37 @@ export class OsMediaApp extends OsAppShellBase {
   }, mode => this.workspace.setVisualizerMode(mode));
 
   workspaceMediaInfoOpen = command({
-    id: "workspace.media-info.open", risk: "local-write",
-    description: "Show properties of the currently selected playback source",
-    inputSchema: empty,
-    enabled: () => Boolean(this.workspace.playback?.state.currentTrack),
+    id: "workspace.media-info.open", risk: "local-write", paths: { source: "read" },
+    description: "Show the details of a title: of the file or address in `source`, else of what plays",
+    inputSchema: { type: "object", additionalProperties: false, properties: { source: { type: "string", maxLength: 4096 } } },
     verify: () => this.workspaceState.activeModal === "media_info"
-  }, () => this.workspace.openMediaPropertiesModal(this.workspace.playback.state.currentTrack));
+  }, async (input) => {
+    let title = this.workspace.playback?.state.currentTrack;
+    if (input?.source !== undefined) {
+      if (!input.source.trim()) throw contractError("INVALID_COMMAND_INPUT", "Media source required");
+      try { title = await this.appClient.rpc("MediaRpc.resolveResource", { uri: input.source, details: true }); }
+      catch (error) { throw contractError("TARGET_NOT_FOUND", /^File not found|^Path is not/u.test(error?.message) ? "There is no such file" : "The title could not be read"); }
+      title = { ...title, sourceUri: title.uri };
+    }
+    if (!title) throw contractError("CONTROL_NOT_ACTIONABLE", "Nothing plays; name a source");
+    this.workspace.openMediaPropertiesModal(title);
+  });
 
   workspaceRefresh = command({
-    id: "workspace.refresh", risk: "local-write", evidence: "event",
+    id: "workspace.refresh", risk: "local-write", everyday: true, evidence: "event",
     description: "Refresh current view from its existing owning RPCs; inspect workspace.content until data finishes loading",
     inputSchema: empty
   }, () => this.workspace.refreshView?.());
 
   workspaceMusicSelect = command({
-    id: "workspace.music.select", risk: "local-write",
+    id: "workspace.music.select", risk: "local-write", everyday: true,
     description: "Select internal music panel",
     inputSchema: { type: "string", enum: ["songs", "albums", "artists", "genres"] },
     verify: value => this.workspaceState.activeTab === "music" && this.workspaceState.activeMusicSubtab === value
   }, value => { this.workspace.navigateToTab("music"); this.workspace.navigateToMusicSubtab(value); });
 
   workspaceRadioSelect = command({
-    id: "workspace.radio.select", risk: "local-write",
+    id: "workspace.radio.select", risk: "local-write", everyday: true,
     description: "Select internal radio panel",
     inputSchema: { type: "string", enum: ["explore", "favorites", "search", "categories"] },
     verify: value => this.workspaceState.activeTab === "radio" && this.workspaceState.activeRadioSubtab === value
@@ -262,44 +300,51 @@ export class OsMediaApp extends OsAppShellBase {
     description: "Show album detail",
     inputSchema: { type: "string", maxLength: 512 },
     verify: name => this.workspaceState.viewDetailContext?.type === "album" && this.workspaceState.viewDetailContext.name === name
-  }, name => this.workspace.viewAlbum(name));
+  }, (name, options) => this.openDetail(() => this.workspace.viewAlbum(name), "songs", options));
 
   workspaceArtistOpen = command({
     id: "workspace.artist.open", risk: "local-write",
     description: "Show artist detail",
     inputSchema: { type: "string", maxLength: 512 },
     verify: name => this.workspaceState.viewDetailContext?.type === "artist" && this.workspaceState.viewDetailContext.name === name
-  }, name => this.workspace.viewArtist(name));
+  }, (name, options) => this.openDetail(() => this.workspace.viewArtist(name), "songs", options));
 
   workspacePlaylistSelect = command({
-    id: "workspace.playlist.select", risk: "local-write",
+    id: "workspace.playlist.select", risk: "local-write", everyday: true,
     description: "Show playlist detail by persistent record ID",
     inputSchema: { type: "string", maxLength: 256 },
     verify: id => this.workspaceState.viewDetailContext?.type === "playlist" && this.workspaceState.viewDetailContext.id === id
-  }, id => this.workspace.viewPlaylist(id));
+  }, (id, options) => this.openDetail(() => this.workspace.viewPlaylist(id), "playlist", options));
 
   workspaceDetailClose = command({
-    id: "workspace.detail.close", risk: "local-write",
+    id: "workspace.detail.close", risk: "local-write", everyday: true,
     description: "Return to the current view catalog",
     inputSchema: empty,
     verify: () => this.workspaceState.viewDetailContext === null
   }, () => this.workspaceState.clearViewDetail());
 
   workspaceLibraryScan = command({
-    id: "workspace.library.scan", risk: "read",
-    description: "Request existing library scan RPC",
+    id: "workspace.library.scan", risk: "local-write", everyday: true, evidence: "result", timeoutMs: 30000,
+    description: "Look for new, changed and deleted files in the library's folders; the answer counts them (added, updated, removed)",
     inputSchema: empty
   }, () => this.workspace.scanLibrary());
 
+  workspaceLibraryFoldersOpen = command({
+    id: "workspace.library.folders.open", intents: ["choose the folders of my media library", "show the library folders"], risk: "local-write",
+    description: "Open the dialog with the library's folders",
+    inputSchema: empty,
+    verify: () => this.workspaceState.activeModal === "library_folders"
+  }, () => this.workspace.openLibraryFoldersModal());
+
   workspaceViewSelect = command({
-    id: "workspace.view.select", risk: "local-write",
+    id: "workspace.view.select", risk: "local-write", everyday: true,
     description: "Select internal Media view",
     inputSchema: { type: "string", enum: ["home", "music", "video", "radio", "playlists", "queue"] },
     verify: view => this.workspaceState.activeTab === view
   }, view => this.workspace.navigateToTab(view));
 
   workspaceSearchSet = command({
-    id: "workspace.search.set", risk: "local-write",
+    id: "workspace.search.set", risk: "local-write", everyday: true,
     description: "Search the current music/video/radio/playlist view and await loaded results; empty query clears search",
     inputSchema: { type: "string", maxLength: 512 },
     enabled: () => SEARCHABLE_VIEWS.includes(this.workspaceState.activeTab),
@@ -348,14 +393,14 @@ export class OsMediaApp extends OsAppShellBase {
   }, () => this.workspace.openCreatePlaylistModal());
 
   workspaceModalClose = command({
-    id: "workspace.modal.close", risk: "local-write",
+    id: "workspace.modal.close", risk: "local-write", everyday: true,
     description: "Close current Media dialog",
     inputSchema: empty,
     verify: () => this.workspaceState.activeModal === null
   }, () => this.workspace.closeModal());
 
   workspaceSidebarToggle = command({
-    id: "workspace.sidebar.toggle", risk: "local-write", evidence: "event",
+    id: "workspace.sidebar.toggle", risk: "local-write", everyday: true, evidence: "event",
     description: "Toggle sidebar visibility",
     inputSchema: empty
   }, () => this.workspaceState.toggleSidebar());
@@ -366,6 +411,14 @@ export class OsMediaApp extends OsAppShellBase {
     inputSchema: { type: "array", maxItems: 50, items: { type: "string", maxLength: 4096 } },
     verify: (_sources, result) => result.revision === this.queue.revision && result.total === this.queue.items.length
   }, sources => { if (sources.some(source => !source.trim())) throw contractError("INVALID_COMMAND_INPUT", "Empty media source"); this.queue.enqueueLast(sources); return { revision: this.queue.revision, total: this.queue.items.length }; });
+
+  queuePlayNext = command({
+    id: "queue.play-next", risk: "local-write",
+    description: "Put media sources into the queue right after what plays, also in shuffle",
+    intents: ["play this next", "play this song after the current one"],
+    inputSchema: { type: "array", maxItems: 50, items: { type: "string", maxLength: 4096 } },
+    verify: (_sources, result) => result.revision === this.queue.revision && result.total === this.queue.items.length
+  }, sources => { if (!sources.length || sources.some(source => !source.trim())) throw contractError("INVALID_COMMAND_INPUT", "Empty media source"); this.queue.enqueueNext(sources); return { revision: this.queue.revision, total: this.queue.items.length }; });
 
   queueRemove = command({
     id: "queue.remove", risk: "destructive",
@@ -385,8 +438,8 @@ export class OsMediaApp extends OsAppShellBase {
     id: "queue.play", risk: "local-write", everyday: true,
     description: "Play queue item at the observed revision",
     inputSchema: indexed,
-    verify: input => this.queue.currentIndex === input.index && this.playback.state.status === "playing"
-  }, async input => { this.assertQueueCurrent(input); this.queue.currentIndex = input.index; this.queue.notify(); await this.playback.playTrack(this.queue.getCurrent()); });
+    verify: () => this.queueItemPlays() && !this.playbackState.notice
+  }, async (input, { signal }) => { this.assertQueueCurrent(input); await this.playback.playTrack(this.queue.select(input.index)); await waitForPlayback(this.playbackState, () => this.playbackState.status === "playing", signal); });
 
   queueClear = command({
     id: "queue.clear", risk: "destructive",
@@ -397,15 +450,40 @@ export class OsMediaApp extends OsAppShellBase {
 
   readQueueState = state({
     id: "queue.state",
-    description: "Bounded queue page with current index; dynamic items are not static controls",
+    description: "Bounded queue page with the index of the item whose turn it is (-1 while something outside the queue plays before its next item); dynamic items are not static controls",
     inputSchema: { type: "object", additionalProperties: false, properties: { offset: { type: "integer", minimum: 0, maximum: 100000 }, limit: { type: "integer", minimum: 1, maximum: 50 } } },
     subscribe: notify => this.queue.subscribe(notify)
-  }, ({ offset = 0, limit = 20 }) => ({ revision: this.queue.revision, total: this.queue.items.length, currentIndex: this.queue.currentIndex, offset,
+  }, ({ offset = 0, limit = 20 }) => ({ revision: this.queue.revision, total: this.queue.items.length, currentIndex: this.queue.playingIndex, offset,
         items: this.queue.items.slice(offset, offset + limit).map((item, index) => ({ index: offset + index,
-          id: item.id ?? null, title: item.title || "", sourceUri: typeof item === "string" ? item : item.sourceUri || item.resource_path || "" })) }));
+          id: item.id ?? null, title: failureTitle(item), sourceUri: sourceOf(item) })) }));
 
   mediaPlayable = () => Boolean(this.playbackState.currentTrack || this.queue.getCurrent());
   mediaSeekable = () => Boolean(this.playbackState.currentTrack && !this.playbackState.currentTrack.isLive && this.playbackState.duration > 0);
+
+  /** The queue's item is what plays, not something that was there before. */
+  queueItemPlays() {
+    const track = this.playbackState.currentTrack;
+    return this.playbackState.status === "playing" && Boolean(track) && this.queue.playingIndex >= 0 && this.playback.currentItem === this.queue.getCurrent();
+  }
+
+  /** Opens one album, artist or playlist and waits for its songs: a name or id that the library doesn't have is refused. */
+  async openDetail(open, holds, options) {
+    const before = { tab: this.workspaceState.activeTab, detail: this.workspaceState.viewDetailContext };
+    open();
+    const refuse = (message) => {
+      this.workspace.navigateToTab(before.tab);
+      this.workspaceState.setViewDetail(before.detail);
+      throw contractError("TARGET_NOT_FOUND", message);
+    };
+    if (!this.workspace.waitForContent) return;
+    let content;
+    try { content = await this.workspace.waitForContent(options); }
+    catch (error) {
+      if (holds === "playlist" && /Playlist not found/u.test(error?.message)) refuse("There is no playlist with this id");
+      throw error;
+    }
+    if (holds === "songs" && !content.searchQuery && !content.collections.some(({ total }) => total > 0)) refuse("The library has no songs under this name");
+  }
 
   assertQueueCurrent(input) {
     if (input.revision !== this.queue.revision) throw contractError("STALE_QUEUE", "Read queue.state again before editing");
@@ -536,6 +614,8 @@ export class OsMediaApp extends OsAppShellBase {
     /* ── Sidebar ────────────────────────────────────────── */
     .media-sidebar {
       width: var(--os-sidebar-width);
+      min-height: 100%;
+      max-height: 100%;
       border-right: 1px solid var(--os-border-color, rgba(255, 255, 255, 0.08));
       overflow-y: auto;
       transition: width var(--os-motion-duration-base) var(--os-motion-easing-standard), margin var(--os-motion-duration-base) var(--os-motion-easing-standard);
@@ -970,6 +1050,7 @@ export class OsMediaApp extends OsAppShellBase {
     .media-row-num {
       color: var(--os-text-muted, #64748b);
       font-size: 0.75rem;
+      white-space: nowrap;
     }
 
     .media-song-row {
@@ -1164,6 +1245,9 @@ export class OsMediaApp extends OsAppShellBase {
       visibility: hidden !important;
     }
 
+    /* Subtitles are drawn at the picture's lower edge: above the controls while those show. */
+    .media-video-player-wrapper:has(.media-video-overlay.visible) .appmage-media-video-element::-webkit-media-text-track-container { transform: translateY(-96px); }
+
     .media-video-overlay {
       position: absolute;
       inset: 0;
@@ -1230,6 +1314,16 @@ export class OsMediaApp extends OsAppShellBase {
     .media-video-time { font-size: 0.8125rem; font-variant-numeric: tabular-nums; white-space: nowrap;
       text-shadow: 0 1px 3px color-mix(in srgb, var(--os-shadow-color) 80%, transparent); }
     .media-video-controls-spacer { flex: 1; }
+    .media-subtitles { position: relative; display: flex; }
+    .media-subtitles-menu { position: absolute; inset-inline-end: 0; inset-block-end: 44px; min-width: 200px; max-width: min(340px, 80vw); max-height: 50vh; overflow-y: auto; padding: 6px; border-radius: var(--os-radius-sm); background: var(--os-surface-1); border: 1px solid var(--os-border-color); }
+    .media-subtitles-menu[hidden] { display: none; }
+    .media-subtitles-menu button { display: flex; gap: 8px; inline-size: 100%; padding: 7px 10px; border: 0; border-radius: var(--os-radius-sm); background: none; color: var(--os-text-primary); text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+    .media-subtitles-menu button:hover { background: var(--os-hover-bg); }
+    .media-subtitles-menu button:focus-visible { outline: 2px solid var(--os-accent); outline-offset: -2px; }
+    .media-subtitles-menu button i { visibility: hidden; }
+    .media-subtitles-menu button[aria-checked="true"] i { visibility: visible; }
+    .media-subtitles-status { margin: 0; padding: 4px 10px; color: var(--os-text-primary); }
+    .media-subtitles-status:empty { display: none; }
 
     .media-video-scrub {
       display: flex;
@@ -1270,6 +1364,7 @@ export class OsMediaApp extends OsAppShellBase {
     }
 
     .media-oscilloscope-canvas {
+      color: var(--os-accent-default);
       display: block;
       width: 100%;
       height: 100%;
@@ -1280,7 +1375,7 @@ export class OsMediaApp extends OsAppShellBase {
       display: flex;
       align-items: center;
       gap: 12px;
-      width: 240px;
+      flex: 1 1 300px;
       min-width: 0;
     }
 
@@ -1318,7 +1413,7 @@ export class OsMediaApp extends OsAppShellBase {
     }
 
     .media-bar-center {
-      flex: 1;
+      flex: 1 1 460px;
       max-width: 580px;
       display: flex;
       flex-direction: column;
@@ -1420,7 +1515,7 @@ export class OsMediaApp extends OsAppShellBase {
       display: flex;
       align-items: center;
       gap: 10px;
-      width: 240px;
+      flex: 1 1 300px;
       justify-content: flex-end;
     }
 
@@ -1600,6 +1695,30 @@ export class OsMediaApp extends OsAppShellBase {
       white-space: nowrap;
     }
 
+    .media-view :is(.media-table-row, .media-song-row, .media-album-card, .media-artist-card, .media-video-card, .media-playlist-card, .media-radio-card, .media-genre-card):focus-visible { outline: 2px solid var(--os-accent); outline-offset: -2px; }
+    :is(.media-album-card, .media-artist-card, .media-video-card, .media-playlist-card, .media-radio-card):is(:focus-visible, :focus-within) .media-play-overlay-btn { opacity: 1; transform: none; }
+    .media-video-card:is(:focus-visible, :focus-within) .media-btn-video-menu { opacity: 1; }
+    .media-view-status { min-height: 1.25rem; margin: 4px 0 0; }
+    button.media-menu-item, button.media-playlist-select-item { width: 100%; border: 0; background: none; font-family: inherit; text-align: start; color: inherit; }
+    .media-menu-item:focus-visible, .media-playlist-select-item:focus-visible { outline: 2px solid var(--os-accent); outline-offset: -2px; }
+    .media-playlist-select-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; margin-bottom: 6px; border-radius: var(--os-radius-sm); cursor: pointer; }
+    button.media-playlist-select-item { background: var(--os-surface-1, rgba(255, 255, 255, 0.03)); }
+    button.media-playlist-select-item:hover { background: var(--os-hover-bg, rgba(255, 255, 255, 0.08)); }
+    .media-folder-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; }
+    .media-folder-list li { display: flex; align-items: center; gap: 10px; }
+    .media-folder-path { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+    .media-folder-count { color: var(--os-text-secondary); white-space: nowrap; font-size: 0.75rem; }
+    .media-folder-status { min-height: 1.25rem; margin: 0; }
+    .oas-root .media-modal-box .media-btn span { display: inline; }
+
+    /* What did not play, above the playback bar and over the video of the mini window. */
+    .media-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; position: relative; z-index: 31;
+      background: var(--os-surface-2); color: var(--os-text-primary); border-block-start: 1px solid var(--os-border-color); font-size: 0.8125rem; }
+    .media-notice[hidden] { display: none; }
+    .media-notice > i { color: var(--bs-warning); }
+    .media-notice-text { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+    .oas-root .media-notice .media-btn span { display: inline; }
+
     @keyframes fadeIn {
       from { opacity: 0; }
       to { opacity: 1; }
@@ -1619,6 +1738,7 @@ export class OsMediaApp extends OsAppShellBase {
     .oas-root[data-os-size="tablet"] .media-btn span { display: none; }
     .oas-root[data-os-size="tablet"] .media-playback-bar { gap: 12px; padding: 0 12px; }
     .oas-root[data-os-size="tablet"] .media-bar-info { flex: 0 1 180px; width: auto; }
+    .oas-root[data-os-size="tablet"] .media-bar-center { flex: 1 1 0; }
     .oas-root[data-os-size="tablet"] .media-bar-right { flex: 0 0 auto; width: auto; gap: 6px; }
     .oas-root[data-os-size="tablet"] .media-volume-wrapper { display: none; }
     /* Phone: two rows -- what is playing beside play/pause and skip, then the seek bar. */
@@ -1691,15 +1811,21 @@ export class OsMediaApp extends OsAppShellBase {
     this.workspace.appClient = this.appClient;
 
     this.workspace.openFile = () => this.openNativeFileDialog();
+    this.workspace.dialogs = { prompt: (...args) => this.promptDialog(...args), destructive: (...args) => this.destructiveDialog(...args) };
+    this.workspace.chooseSubtitles = async () => [await this.showFileSelectorDialog("open-file", [...SUBTITLE_EXTENSIONS], { title: this.t("Choose a subtitle file") })].flat()[0] || null;
+    this.workspace.chooseFolder = async () => [await this.showFileSelectorDialog("open-folder", [], { title: this.t("Add a folder to the library") })].flat()[0] || null;
     this.workspace.commands = this.applicationContract;
 
     this.videoFullscreen = new MediaVideoFullscreen({
       workspaceState: this.workspaceState,
       getTarget: () => this.workspaceView?.element.querySelector(".media-video-player-wrapper.active") || null
     });
+    this.appClient?.hotkeys?.useSpace?.();
     this.shortcuts = new MediaShortcutManager(this.applicationContract, error => this.log.warn("Media command failed", { code: error.code, message: error.message }), {
       isVideoFullscreen: () => this.videoFullscreen.isActive(),
-      canFullscreen: () => this.videoPlayerShown()
+      canFullscreen: () => this.videoPlayerShown(),
+      toggleSubtitles: () => { if (this.videoPlayerShown()) void this.playback.subtitleManager.toggle().catch(error => this.log.warn("Subtitles could not be shown", { error: error?.message })); },
+      closeWindow: () => this.closeWindow()
     });
     this.sessionCoordinator = new MediaSessionCoordinator({
       playbackState: this.playbackState,
@@ -1748,6 +1874,12 @@ export class OsMediaApp extends OsAppShellBase {
     this._unsubClose = window.AppMageWindow?.onClose?.(() => this._handleWindowClose());
     this._beforeUnload = () => this._handleWindowClose();
     window.addEventListener("beforeunload", this._beforeUnload);
+
+    // Songs and videos that came or went since: looked for now and when the window is used again.
+    const lookForFiles = () => void this.workspace.scanLibrary({ ifOlderThanSeconds: 60 }).catch(error => this.log.warn("Media: the library could not be scanned", { error: error?.message }));
+    window.addEventListener("focus", lookForFiles);
+    this._mediaCleanups.push(() => window.removeEventListener("focus", lookForFiles));
+    lookForFiles();
 
     // What the window was opened with
     const fileParam = this.launchIntent.file;
@@ -1802,11 +1934,10 @@ export class OsMediaApp extends OsAppShellBase {
         viewDetailContext: this.workspaceState?.viewDetailContext || null,
         queue: this.queue?.items || [],
         currentIndex: this.queue?.currentIndex ?? -1,
+        waiting: Boolean(this.queue?.waiting),
         currentTrack: this.playbackState?.currentTrack || null,
         position: this.playbackState?.position || 0,
         status: this.playbackState?.status || "idle",
-        volume: this.playbackState?.volume ?? 1,
-        muted: this.playbackState?.muted || false,
         repeatMode: this.playbackState?.repeatMode || "off",
         shuffle: this.playbackState?.shuffle || false
       };
@@ -1835,13 +1966,9 @@ export class OsMediaApp extends OsAppShellBase {
       }
       if (Array.isArray(state.queue) && state.queue.length > 0) {
         this.queue?.setQueue(state.queue, typeof state.currentIndex === "number" ? state.currentIndex : 0);
+        if (state.waiting) this.queue?.waitForTurn();
       }
-      if (state.volume !== undefined) {
-        this.playback?.setVolume(state.volume);
-      }
-      if (state.muted) {
-        this.playback?.toggleMute();
-      }
+      // Volume and mute are the computer's own: the player reads them, and opening Media never sets them back.
       if (state.repeatMode) {
         this.playbackState?.setRepeatMode(state.repeatMode);
       }
@@ -1894,9 +2021,10 @@ export class OsMediaApp extends OsAppShellBase {
           { id: "add-radio", commandId: "workspace.radio.open", label: this.t("Add Custom Radio Station..."), icon: "broadcast-pin" },
           { id: "new-playlist", commandId: "workspace.playlist.open", label: this.t("New Playlist..."), icon: "plus-square" },
           { type: "separator" },
+          { id: "library-folders", commandId: "workspace.library.folders.open", label: this.t("Library Folders..."), icon: "folder2" },
           { id: "rescan", label: this.t("Rescan Library"), icon: "arrow-repeat", action: () => this.workspace.scanLibrary() },
           { type: "separator" },
-          { id: "close", label: this.t("Close"), icon: "x-lg", shortcut: "Ctrl+Q", action: () => window.close() }
+          { id: "close", label: this.t("Close"), icon: "x-lg", shortcut: "Ctrl+Q", action: () => this.closeWindow() }
         ]
       },
       {
@@ -1938,10 +2066,7 @@ export class OsMediaApp extends OsAppShellBase {
 
   async openNativeFileDialog() {
     try {
-      const path = await this.showFileSelectorDialog("open-file", [
-        ".mp3", ".flac", ".wav", ".ogg", ".opus", ".mp4", ".mkv",
-        ".webm", ".mov", ".avi", ".m3u", ".pls"
-      ]);
+      const path = await this.showFileSelectorDialog("open-file", [...OPEN_EXTENSIONS]);
       if (path) await this.playback.playTrack(path);
     } catch (err) {
       this.log.error("Media file picker failed:", err);
@@ -1959,6 +2084,11 @@ export class OsMediaApp extends OsAppShellBase {
     this._unsubClose?.();
     window.removeEventListener("beforeunload", this._beforeUnload);
     this.playback?.destroy();
+  }
+
+  /** Where a film stopped is saved every ten seconds; a window that closes in between says it too. */
+  async keepLastChanges(options) {
+    await Promise.all([super.keepLastChanges(options), this.playback?.saveResumePoint()]);
   }
 
   destroy() {

@@ -8,9 +8,14 @@ import { installPackageAssetHandlers } from "../helpers/app-package-assets.js";
 import { extensionFrameHandler, FRAME_PATH } from "../desktop/UserExtensions.js";
 import { repairStartupEntries } from "../desktop/StartupEntries.js";
 import { retireLegacyApplets } from "../desktop/LegacyApplets.js";
+import { tellGuestAccess } from "../desktop/GuestAccessNotice.js";
+import { isComputerAdministrator } from "../helpers/machine-account-admin.js";
 import { ensureUserDirectories, readUserDirectories } from "../helpers/user-dirs.js";
 import { bundledWallpaperFile, DEFAULT_WALLPAPER_URL, fileExists, sendPicture } from "../helpers/default-wallpaper.js";
+import { environmentMedia } from "../helpers/availability.js";
 import { LOGIN_SCREEN_DIR } from "../helpers/login-screen.js";
+import { scanLeftoversCleared } from "../helpers/scan-desk.js";
+import { SIGN_IN_PHOTO_ROUTE, signInPhotoHandler } from "../helpers/sign-in-photo.js";
 import { themeAssetHandler } from "../helpers/theme-thumbnails.js";
 
 // Boot-timing instrumentation, common API: the same
@@ -22,11 +27,27 @@ function bootMark(name) {
   execFile("/usr/lib/appmage/appmage-boot-mark", [name], () => {});
 }
 
+// What waits for the desktop to be drawn goes on after this long without it.
+const DESKTOP_PAINT_DEADLINE_MS = 20_000;
+
 export default class OSDesktopInitService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
     this.shellModes = config.shellModes || ["login", "lock", "desktop", "terminal"];
     this.defaultMode = config.defaultMode || "desktop";
+    this._desktopPainted = Promise.withResolvers();
+    this.isLive = config.isLive || (async () => (await environmentMedia()) === "live");
+  }
+
+  // Resolves at the desktop page's first painted frame: true, or false when it wasn't drawn in time.
+  async desktopPainted({ deadlineMs = DESKTOP_PAINT_DEADLINE_MS } = {}) {
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(resolve, deadlineMs, false); });
+    try {
+      return await Promise.race([this._desktopPainted.promise, late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // Direct request/response accessor for ThemeRpc.getReadySurfaces() -- see
@@ -34,6 +55,44 @@ export default class OSDesktopInitService extends BaseService {
   // as the primary mechanism client-side gates rely on.
   getReadySurfaces() {
     return this._surfacesReady ?? new Set();
+  }
+
+  // The services nobody waits for start once the panel is drawn. In a live session, without a graphics card or from a
+  // stick, they took processor time from a desktop that wasn't drawn yet (measured 2026-12-25), so there they wait for
+  // both. On an installed system ten sign-ins with each order showed no difference (measured 2026-12-26).
+  // SessionServer starts them after a while anyway, for a session without these pages.
+  async startLaterServices() {
+    if (this._deferredKicked || !this._surfacesReady.has("panel")) return;
+    if (!this._surfacesReady.has("desktop") && await this.isLive().catch(() => false)) return;
+    if (this._deferredKicked) return;
+    this._deferredKicked = true;
+    this.appServer.startDeferredServices?.();
+  }
+
+  // On a live boot the installer opens by itself on its Try or Install first screen,
+  // once per live boot: Try closes it to the desktop, whose Installer icon opens it again.
+  // InstallerService.claimTryOrInstall() decides (it asks isOffered, the availability resolver's
+  // feature:installer, plus a once-per-boot marker in the live home). desktop-launch-app is a
+  // fire-and-forget socket emit, so this runs once the shell's own client has connected
+  // (confirmed live 2026-08-19: emitting earlier dropped it). Gated on the home alone: the
+  // live account has a system-range uid; the greeter (HOME="/") is excluded.
+  async openInstallerOnLiveBoot({ registry, home: runtimeHome }) {
+    // Its window takes several seconds of processor time, so it starts after the desktop is drawn.
+    // Before the claim, which counts once per boot: a restart in between must not lose it.
+    await this.desktopPainted();
+    let claim = { show: false };
+    try {
+      const installer = await this.appServer.getService("org.appmage.Installer::InstallerService");
+      claim = await installer.claimTryOrInstall({ home: runtimeHome });
+    } catch (error) {
+      this.log.warn("Installer availability failed; not opening it", { code: error?.code || "INSTALLER_UNAVAILABLE" });
+    }
+    if (claim?.show) {
+      bootMark("installer-auto-launch");
+      registry.launchApp("org.appmage.Installer", { tab: "first-run" }).catch(err => {
+        this.log.warn("OSDesktopInitService: failed to auto-launch installer:", err);
+      });
+    }
   }
 
   async initialize() {
@@ -46,6 +105,7 @@ export default class OSDesktopInitService extends BaseService {
     // than falling back to "/" when HOME is absent.
     const runtimeUid = typeof process.getuid === "function" ? process.getuid() : -1;
     const runtimeHome = os.userInfo().homedir;
+    // uid range: the home of the live session is gone at its end; no folders are set up in it
     if (runtimeUid >= 1000 && runtimeHome && runtimeHome !== "/") {
       // User folders U3/U4 (user-home-persistence.md): create the standard folders, repair entries of
       // ~/.config/user-dirs.dirs that point at home itself, keep customised ones, never move or delete files.
@@ -55,6 +115,10 @@ export default class OSDesktopInitService extends BaseService {
       } catch (error) {
         this.log.warn("OSDesktopInitService: standard user folders could not be checked", { message: error?.message, code: error?.code });
       }
+
+      // Scanned pages can be private papers: nobody can reach those of an ended session any more.
+      const pictures = await readUserDirectories(runtimeHome).then(folders => folders.pictures, () => null);
+      await scanLeftoversCleared({ folder: pictures && path.join(pictures, "Scans"), log: this.log });
 
       // Start-at-login entries of 0.3.0 and before held the environment they were written in.
       try {
@@ -141,10 +205,6 @@ export default class OSDesktopInitService extends BaseService {
             this._surfacesReady = this._surfacesReady || new Set();
             this._surfacesReady.add(data.surface);
             this.appServer.io?.emit?.("shell-surface-ready", { surface: data.surface });
-            // The panel is the last shell surface to hydrate -- once it has
-            // painted, let the deferred (non-boot-critical) services do their
-            // heavy init without starving shell RPCs. (SessionServer has a
-            // 12s fallback for a headless / no-panel session.)
             // The sign-in sound, once per login, when the desktop has painted (feedback
             // sounds; off by default). Not for the greeter's own shell (HOME="/").
             // The desktop page's first painted frame, once per session: the boot
@@ -153,6 +213,7 @@ export default class OSDesktopInitService extends BaseService {
             if (data.surface === "desktop" && runtimeHome && runtimeHome !== "/" && !this._desktopFirstPaintMarked) {
               this._desktopFirstPaintMarked = true;
               bootMark("desktop-first-paint");
+              this._desktopPainted.resolve(true);
             }
             if (data.surface === "desktop" && runtimeHome && runtimeHome !== "/" && !this._loginSoundTried) {
               this._loginSoundTried = true;
@@ -160,36 +221,22 @@ export default class OSDesktopInitService extends BaseService {
                 .then((audio) => audio?.playEventOncePerLogin?.("desktop-login"))
                 .catch((error) => this.log.debug("Login sound not played", { error: error?.message }));
             }
-            if (data.surface === "panel" && !this._deferredKicked) {
-              this._deferredKicked = true;
-              this.appServer.startDeferredServices?.();
+            // Questions of root's services (is this file to be quarantined, may this go on) reach the desktop through
+            // this one, so it doesn't wait for its turn among the deferred services below.
+            if (data.surface === "panel" && !this._questionsWatched) {
+              this._questionsWatched = true;
+              Promise.resolve(this.appServer.getService("RootInteractionService"))
+                .catch((error) => this.log.warn("Questions of the system can't be shown yet", { error: error?.message }));
             }
+            this.startLaterServices();
           }
         } catch { /* ignore */ }
       });
 
-      // On a live boot the installer opens by itself on its Try or Install first screen,
-      // once per live boot: Try closes it to the desktop, whose Installer icon opens it again.
-      // InstallerService.claimTryOrInstall() decides (it asks isOffered, the availability resolver's
-      // feature:installer, plus a once-per-boot marker in the live home). desktop-launch-app is a
-      // fire-and-forget socket emit, so this waits for the shell's own client to connect here
-      // (confirmed live 2026-08-19: emitting earlier dropped it). Gated on runtimeHome alone: the
-      // live account has a system-range uid; the greeter (HOME="/") is excluded.
+      // Not awaited: the page's own requests on this connection wait until this handler is done.
       if (runtimeHome && runtimeHome !== "/" && !this.installerAutoLaunched) {
         this.installerAutoLaunched = true;
-        let claim = { show: false };
-        try {
-          const installer = await this.appServer.getService("org.appmage.Installer::InstallerService");
-          claim = await installer.claimTryOrInstall({ home: runtimeHome });
-        } catch (error) {
-          this.log.warn("Installer availability failed; not opening it", { code: error?.code || "INSTALLER_UNAVAILABLE" });
-        }
-        if (claim?.show) {
-          bootMark("installer-auto-launch");
-          registry.launchApp("org.appmage.Installer", { tab: "first-run" }).catch(err => {
-            this.log.warn("OSDesktopInitService: failed to auto-launch installer:", err);
-          });
-        }
+        this.openInstallerOnLiveBoot({ registry, home: runtimeHome });
       }
     });
 
@@ -292,6 +339,8 @@ export default class OSDesktopInitService extends BaseService {
       res.status(404).send("Login wallpaper not found");
     });
 
+    fileServer.registerHandler(SIGN_IN_PHOTO_ROUTE, { access: "login", bytes: "user" }, signInPhotoHandler());
+
     // The default wallpaper: always the bundled picture, never a remote one (default-wallpaper.js).
     fileServer.registerHandler(DEFAULT_WALLPAPER_URL, { access: "login", bytes: "system" }, async (req, res) => {
       const bundled = await bundledWallpaperFile(path.dirname(this.appServer.getAppCodeRoot()));
@@ -311,6 +360,7 @@ export default class OSDesktopInitService extends BaseService {
     // 4. Registry initialization on APP_INITIALIZED
     this.appServer.getEventManager().local.on("APP_INITIALIZED", () => {
       this.retireLegacyApplets().catch((error) => this.log.warn("Could not retire legacy panel applets:", error));
+      this.tellGuestAccess().catch((error) => this.log.warn("Could not read whether the firewall's defaults changed:", error));
     });
     this.appServer.getEventManager().local.on("APP_INITIALIZED", async () => {
       await registry.refresh();
@@ -319,6 +369,15 @@ export default class OSDesktopInitService extends BaseService {
         shellModes: this.shellModes
       });
     });
+  }
+
+  async tellGuestAccess() {
+    const identity = await this.appServer.getService("OSIdentityService");
+    const user = identity.getDaemonUser();
+    if (!user?.home || !identity.isRegularLoginUser(user)) return;
+    const [config, notifications, firewall] = await Promise.all(["OSConfigurationService", "OSNotificationService", "FirewallService"].map((name) => this.appServer.getService(name)));
+    await tellGuestAccess({ user, config, administrator: () => isComputerAdministrator(this.appServer),
+      policy: () => firewall.getPolicy(), notify: (notice) => notifications.addNotification(notice) });
   }
 
   /** Once per session start, drop `custom/` applets from the panel layout and tell the person. */

@@ -1,40 +1,49 @@
-// The composer never chooses another sender (docs/usage.md M8).
+// The composer never chooses another sender (docs/usage.md W16).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MailComposerModal } from "../src/client/components/MailComposerModal.js";
+import { draftServer, openScreen } from "./helpers/composer-screen.js";
 
 globalThis.translationManager ??= { t: (key, values = {}) => key.replace(/\{(\w+)\}/gu, (whole, name) => values?.[name] ?? whole) };
-const accounts = [{ accountId: "acc_1", accountLabel: "Me", email: "me@example.com" }];
-/** The composer's window drawn for a draft, with the elements its own code looks up. */
-function drawn(draft, state = {}) {
-  const calls = [], elements = {}, composer = Object.create(MailComposerModal.prototype);
-  const element = (sel) => elements[sel] ||= { value: "", style: {}, innerHTML: "", dataset: {}, listeners: {}, classList: { add() {}, remove() {}, toggle() {} },
-    addEventListener(type, fn) { this.listeners[type] = fn; }, focus() { this.focused = true; }, querySelector: () => null, querySelectorAll: () => [], setAttribute() {}, appendChild() {} };
-  const container = { ...element("root"), querySelector: element, querySelectorAll: () => [], addEventListener() {} };
-  const full = { accounts, gone: [{ accountId: "acc_old", email: "old@example.com" }], ...state, composer: { isOpen: true, mode: "dock", draft } };
-  Object.assign(composer, { container, autoSaveTimer: null, async _mountTipTapEditor() {}, store: { getState: () => full, setState() {}, closeComposer() {}, refreshInboxes: async () => {}, refreshMessages: async () => {}, refreshOutbox: async () => {},
-    rpc: async (method, args) => { calls.push([method, args]); return { success: true }; } } });
-  return { composer, element, calls };
-}
-const draft = { accountId: "acc_old", to: [{ address: "bob@example.com" }], subject: "S" };
+const accounts = [{ accountId: "acc_1", accountLabel: "Me", email: "me@example.com" }, { accountId: "acc_2", accountLabel: "Work", email: "w@example.com" }];
+const gone = [{ accountId: "acc_old", email: "old@example.com" }];
+const draft = { draftId: "d1", revision: 1, accountId: "acc_old", to: [{ address: "bob@example.com" }], cc: [], bcc: [], subject: "S", bodyHtml: "<p>x</p>", attachments: [] };
 
-test("M8: From names the missing account and offers the others without choosing one", () => {
-  const { composer } = drawn(draft);
-  const options = composer._accountOptions("acc_old");
-  assert.match(options, /<option value="" selected disabled>old@example\.com is no longer connected/u);
-  assert.equal(options.match(/ selected/gu).length, 1);
-  assert.doesNotMatch(composer._accountOptions("acc_1"), /no longer connected/u);
+test("W16: From names the missing account; Send does nothing until the person has chosen another one", async () => {
+  const server = draftServer(), screen = await openScreen(server.answer, null, { accounts, gone });
+  try {
+    await screen.store.closeComposer({ save: false });
+    server.drafts.set("d1", { ...draft });
+    await screen.store.openComposer({ ...draft });
+    await screen.settle(5);
+    const from = screen.get("composer-account-select");
+    assert.equal(from.value, "", "no other account is chosen");
+    assert.match(from.innerHTML, /old@example\.com is no longer connected/u);
+    await screen.composer.send(); await screen.settle(5);
+    assert.equal(screen.called("MailRpc.sendMail").length, 0);
+    assert.equal(screen.store.getState().composer.isOpen, true);
+    from.value = "acc_2"; await from.fire("change");
+    await screen.composer.send(); await screen.settle(5);
+    assert.deepEqual(screen.called("MailRpc.sendMail").map((a) => a.accountId), ["acc_2"]);
+  } finally { screen.leave(); }
 });
 
-test("M8: Send does nothing until the person has chosen an account", async () => {
-  const { composer, element, calls } = drawn(draft);
-  composer._bindEvents(draft, "dock");
-  clearTimeout(composer.autoSaveTimer);
-  const press = element("#btn-send-mail").listeners.click;
-  await press();
-  assert.deepEqual(calls, []);
-  assert.equal(element("#composer-account-select").focused, true);
-  element("#composer-account-select").value = "acc_1";
-  await press();
-  assert.deepEqual(calls.filter(([m]) => m === "MailRpc.sendMail").map(([, a]) => a.accountId), ["acc_1"]);
+test("W16: an account whose mail is switched off is not called removed", async () => {
+  const screen = await openScreen(draftServer().answer, { ...draft }, { accounts, gone: [{ ...gone[0], off: true }] });
+  try { assert.match(screen.get("composer-account-select").innerHTML, /Mail is switched off for old@example\.com/u); } finally { screen.leave(); }
+});
+
+test("W16: an account removed while the mail is being written is named after Send, and the text stays", async () => {
+  const server = draftServer(); let removed = false;
+  const screen = await openScreen((method, args) => {
+    if (method === "MailRpc.getInboxes") return { accounts: removed ? accounts.slice(1) : accounts, gone: [{ accountId: "acc_1", email: "me@example.com" }] };
+    if (method === "MailRpc.sendMail") { removed = true; throw Object.assign(new Error("gone"), { code: "ACCOUNT_REMOVED" }); }
+    return server.answer(method, args);
+  }, null, { accounts });
+  try {
+    await screen.addPerson("to", "bob@example.com");
+    await screen.composer.send(); await screen.settle(5);
+    assert.equal(screen.store.getState().composer.isOpen, true);
+    assert.equal(screen.get("composer-account-select").value, "");
+    assert.match(screen.get("composer-account-select").innerHTML, /me@example\.com is no longer connected/u);
+  } finally { screen.leave(); }
 });

@@ -241,15 +241,15 @@ export class RadioBrowserProvider {
   }
 
   async getCountries({ limit = 100 } = {}) {
-    return this._request("countries", { order: "stationcount", reverse: "true" });
+    return this._request("countries", { limit, order: "stationcount", reverse: "true" });
   }
 
   async getLanguages({ limit = 60 } = {}) {
-    return this._request("languages", { order: "stationcount", reverse: "true" });
+    return this._request("languages", { limit, order: "stationcount", reverse: "true" });
   }
 
   async getTags({ limit = 60 } = {}) {
-    return this._request("tags", { order: "stationcount", reverse: "true" });
+    return this._request("tags", { limit, order: "stationcount", reverse: "true" });
   }
 
   async resolveStation(stationuuid) {
@@ -261,7 +261,8 @@ export class RadioBrowserProvider {
     try {
       const mirror = await this.resolveActiveMirror();
       await fetch(`${mirror}/json/url/${encodeURIComponent(stationuuid)}`, {
-        headers: { "User-Agent": USER_AGENT }
+        headers: { "User-Agent": USER_AGENT },
+        signal: AbortSignal.timeout(7000)
       }).catch(() => {});
     } catch {}
   }

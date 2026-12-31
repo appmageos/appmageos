@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { registerAllServices } from "./services.js";
 import { makeUndumpable } from "./undumpable.js";
 import { Logger } from "../runtime-kit/index.js";
+import { environmentMedia } from "../../../system-ui-server/src/server/helpers/availability.js";
 import { INSTALLED_APP, LOGIN_SCREEN, PERSON } from "../shared/audience.js";
 
 const log = Logger.getLogger("os-core", "SessionMain");
@@ -118,6 +119,7 @@ export async function createSessionRuntime(options = {}) {
     registry,
     logger: options.logger || Logger.getLogger("os-core", "SessionServer"),
     inboundEvents: options.inboundEvents || INBOUND_EVENTS,
+    isLive: async () => (await environmentMedia()) === "live",
   });
 }
 

@@ -9,6 +9,7 @@ async function fileExistsSafe(targetPath) {
     return false;
   }
 }
+import { randomUUID } from "node:crypto";
 import path from "path";
 import WallpaperLibrary, { pictureName, publicEntry } from "../helpers/WallpaperLibrary.js";
 import { describeTraits, isEmptyWant, parseDescription } from "../helpers/wallpaper-traits.js";
@@ -96,6 +97,8 @@ export function effectiveConfig(config) {
   return { ...DEFAULT_WALLPAPER_CONFIG, dynamicConfig: { ...DEFAULT_WALLPAPER_CONFIG.dynamicConfig }, layout: config?.layout || "cover" };
 }
 
+const CHOSEN_MEANWHILE = "another background was chosen meanwhile";
+
 /** Whether a config is "Follow theme". */
 export const isFollowConfig = (config) => config?.type === "dynamic" && (config.dynamicConfig?.source || "wallhaven") === THEME_SOURCE;
 
@@ -114,10 +117,24 @@ export function followInterval(dyn, cycle) {
   return { ms: clamp(DEFAULT_THEME_ROTATION_MS), from: "default", clamped: false };
 }
 
+const unreadablePicture = () => Object.assign(new Error("This picture could not be opened."), { code: "WALLPAPER_UNREADABLE" });
+
+/** Where a chosen picture is: "~/" is the person's home folder; else a whole path, one of ours, or a web address. */
+export function ownPicture(value, user) {
+  if (!value) return value;
+  const picture = String(value).trim();
+  if (picture.startsWith("~/") && user?.home) return path.join(user.home, picture.slice(2));
+  if (picture.startsWith("/") || /^https?:\/\//iu.test(picture)) return picture;
+  throw unreadablePicture();
+}
+
 export default class WallpaperService extends BaseService {
   constructor(appServer, config = {}) {
     super(appServer, config);
     this.timers = {};
+    this._queues = {};
+    this._choices = {};
+    this._latest = {};
     this._rotating = {};
     // Online sources skip their rotation while offline and catch up once it is back.
     this._skippedOffline = new Map();
@@ -126,6 +143,28 @@ export default class WallpaperService extends BaseService {
     this.initializeTimersOnStartup().catch(err => {
       this.log.error("Failed to initialize wallpaper timers on startup:", err);
     });
+  }
+
+  keyOf(target, user) { return target === "desktop" && user ? `desktop:${user.username}` : "login"; }
+
+  /**
+   * For work that downloads before it saves: a function that says whether the background is still the
+   * one it began with. A choice made meanwhile wins; the work then ends without a trace.
+   */
+  untilChosen(target, user) {
+    const key = this.keyOf(target, user), began = this._choices[key] || 0;
+    return () => (this._choices[key] || 0) === began;
+  }
+
+  /**
+   * A person chose: what is still being fetched for the background before is given up, a picture still being
+   * copied for an earlier choice too. `again`: the same choice, saved now; a later one goes on.
+   */
+  chose(target, user, { again = false } = {}) {
+    const key = this.keyOf(target, user);
+    if (!again) this._latest[key] = (this._latest[key] || 0) + 1;
+    this._choices[key] = (this._choices[key] || 0) + 1;
+    delete this._rotating[key];
   }
 
   /** The measured wallpaper library (traits from each picture's pixels, cached per user). */
@@ -174,6 +213,7 @@ export default class WallpaperService extends BaseService {
       const currentUser = identity.getCurrentUser();
       if (currentUser && identity.isRegularLoginUser(currentUser)) {
         this.scheduleLibraryWarm(currentUser);
+        await this.removeAbandonedCopies(currentUser);
         const state = await this.loadTargetState("desktop", currentUser);
         if (state?.config?.type === "dynamic") {
           await this.setupTimerForTarget("desktop", currentUser);
@@ -271,7 +311,7 @@ export default class WallpaperService extends BaseService {
    * picture when the style names one and the machine is online; otherwise the next of the style's
    * pictures for the mode. Never turns Follow theme into a choice. { changed, url, name, reason? }
    */
-  async rotateFollow(user) {
+  async rotateFollow(user, wanted = this.untilChosen("desktop", user)) {
     const configService = await this.appServer.getService("OSConfigurationService");
     const state = await configService.getSettings("wallpaper-state", user) || {};
     const view = await this.followView(user, state);
@@ -283,13 +323,15 @@ export default class WallpaperService extends BaseService {
       } else {
         const picture = await this.pickPicture({ ...state.config.dynamicConfig, ...view.provider, source: view.provider.source }).catch(() => null);
         const cachePath = path.join(user?.home || "", ".config", "desktop-config", "current-desktop-wallpaper.jpg");
-        if (picture && await this.cachePicture(picture, cachePath)) {
+        const cached = Boolean(picture) && await this.cachePicture(picture, cachePath, wanted);
+        if (!wanted()) return { changed: false, url: view.url, reason: CHOSEN_MEANWHILE };
+        if (cached) {
           state.follow = { themeId: view.themeId, provider: true };
           state.resolved = "/assets/current-desktop-wallpaper.jpg";
           state.picture = picture;
           state.lastRotated = Date.now();
           delete state.traits;
-          await configService.saveSettings("wallpaper-state", state, user);
+          if (!await this.saveUnlessChosen("desktop", state, user, wanted)) return { changed: false, url: view.url, reason: CHOSEN_MEANWHILE };
           await this.emitWallpaperChanged(user);
           return { changed: true, url: `${state.resolved}?v=${state.lastRotated}`, name: pictureName(picture), source: view.provider.source };
         }
@@ -305,7 +347,7 @@ export default class WallpaperService extends BaseService {
     state.picture = next.url;
     state.lastRotated = Date.now();
     delete state.traits;
-    await configService.saveSettings("wallpaper-state", state, user);
+    if (!await this.saveUnlessChosen("desktop", state, user, wanted)) return { changed: false, url: view.url, reason: CHOSEN_MEANWHILE };
     await this.emitWallpaperChanged(user);
     return { changed: true, url: next.url, name: next.name, source: THEME_SOURCE };
   }
@@ -363,17 +405,48 @@ export default class WallpaperService extends BaseService {
     return (await this.appServer.getService("OSConfigurationService")).loginScreen;
   }
 
-  async setupTimerForTarget(target, user, skipInitialRotation = false) {
-    const timerKey = target === "desktop" && user ? `desktop:${user.username}` : "login";
-    if (this.timers[timerKey]) {
-      clearTimeout(this.timers[timerKey]);
-      clearInterval(this.timers[timerKey]);
-      delete this.timers[timerKey];
-    }
+  /** Runs `work` after what waits under the same name, also when that failed: two of a kind never overlap. */
+  inOrder(name, work) {
+    const done = (this._queues[name] || Promise.resolve()).then(work, work);
+    this._queues[name] = done.catch(() => {}); // the caller hears of a failure, the queue goes on
+    return done;
+  }
 
+  /**
+   * Saves a background that was fetched or picked over time, unless the person chose another one meanwhile.
+   * Every write of a background goes through inOrder("save:…"): the last choice is the one that stays.
+   * @returns {Promise<boolean>} whether it was saved
+   */
+  saveUnlessChosen(target, state, user, wanted, { choice = false } = {}) {
+    return this.inOrder(`save:${this.keyOf(target, user)}`, async () => {
+      if (!wanted()) return false;
+      if (choice) this.chose(target, user);
+      await this.saveTargetState(target, state, user);
+      if (choice) this.chose(target, user, { again: true }); // also over a rotation that began while this was being saved
+      return true;
+    });
+  }
+
+  /** Stops a target's rotation timer. */
+  stopTimer(timerKey) {
+    clearTimeout(this.timers[timerKey]);
+    delete this.timers[timerKey];
+  }
+
+  async setupTimerForTarget(target, user, skipInitialRotation = false) {
+    // One at a time for each picture: the timer at startup and a choice made meanwhile would each remove
+    // the other's timer, or leave a second one running over the choice.
+    const timerKey = this.keyOf(target, user);
+    const arm = () => this._armTimer(timerKey, target, user, skipInitialRotation);
+    await (await this.inOrder(`timer:${timerKey}`, arm))?.();
+  }
+
+  /** Reads the state and sets the timer. Returns the first rotation when it is due now; the next caller does not wait for it. */
+  async _armTimer(timerKey, target, user, skipInitialRotation) {
     // A person's session may not change the login screen on its own; its own session rotates it.
-    if (target === "login" && !(await this.loginScreen()).own) return;
-    const state = await this.loadTargetState(target, user);
+    const state = target !== "login" || (await this.loginScreen()).own ? await this.loadTargetState(target, user) : null;
+    this.stopTimer(timerKey);
+    if (!state) return;
     // A timer armed after destroy() (a slow read at startup) would outlive the service.
     if (this._destroyed) return;
     if (state.config.type === "dynamic") {
@@ -396,13 +469,13 @@ export default class WallpaperService extends BaseService {
       if (skipInitialRotation) {
         this.timers[timerKey] = setInterval(rotateAction, intervalMs);
       } else if (elapsed >= intervalMs || !state.resolved || state.resolved === FALLBACK_WALLPAPER) {
-        await rotateAction();
         this.timers[timerKey] = setInterval(rotateAction, intervalMs);
+        return rotateAction;
       } else {
         const remaining = intervalMs - elapsed;
-        this.timers[timerKey] = setTimeout(async () => {
-          await rotateAction();
+        this.timers[timerKey] = setTimeout(() => {
           this.timers[timerKey] = setInterval(rotateAction, intervalMs);
+          void rotateAction();
         }, remaining);
       }
     }
@@ -410,7 +483,68 @@ export default class WallpaperService extends BaseService {
 
   async saveBackgroundSettings(target, config, user) {
     if (!["desktop", "login"].includes(target)) throw new Error("Invalid target background");
-    
+    if (config?.type === "image") config = { ...config, value: ownPicture(config.value, user) };
+    this.chose(target, user);
+    const key = this.keyOf(target, user), choice = this._latest[key];
+    // A large picture, or one on a slow disk, is copied before its turn: it never holds up what is chosen after it.
+    let copied = null;
+    if (target === "desktop" && config.type === "image") {
+      try { copied = await this._copyBeside(config.value, user); }
+      catch (error) {
+        if (this._latest[key] === choice) throw error;
+        return { success: true, replaced: true }; // something else was chosen meanwhile
+      }
+    }
+    // One at a time, and only the latest choice: one replaced while it was being copied or waiting leaves nothing.
+    const saved = await this.inOrder(`save:${key}`, () => (this._latest[key] === choice ? this._saveChoice(target, config, user, copied) : null))
+      .finally(() => copied && rm(copied, { force: true }).catch(() => {}));
+    if (!saved) return { success: true, replaced: true };
+    const { follow, dynamic } = saved;
+    await this.setupTimerForTarget(target, user, dynamic);
+
+    // Follow theme shows the style's picture at once; it does not skip to the next one.
+    if (dynamic && !follow) {
+      await this.rotateWallpaperForTarget(target, user, true);
+    } else {
+      await this.emitWallpaperChanged(user);
+    }
+    return { success: true };
+  }
+
+  desktopPictureFile(user) { return path.join(user.home, ".config", "desktop-config", "current-desktop-wallpaper.jpg"); }
+
+  /** Copies left beside the shown picture by a server that was stopped while copying. One that still runs keeps its own. */
+  async removeAbandonedCopies(user) {
+    const shown = this.desktopPictureFile(user), folder = path.dirname(shown), start = `${path.basename(shown)}.`;
+    for (const name of await readdir(folder).catch(() => [])) {
+      const pid = name.startsWith(start) && /^(\d+)\.[\w-]+\.part$/u.exec(name.slice(start.length))?.[1];
+      if (!pid) continue;
+      try { process.kill(Number(pid), 0); }
+      catch (error) { if (error.code === "ESRCH") await rm(path.join(folder, name), { force: true }).catch(() => {}); }
+    }
+  }
+
+  /** Copies a person's own picture to a file beside the shown one. Null: it needs no copy. One that can't be read is an error. */
+  async _copyBeside(picture, user) {
+    if (typeof picture !== "string" || !picture.startsWith("/") || picture.startsWith("/assets/")) return null;
+    const shown = this.desktopPictureFile(user), beside = `${shown}.${process.pid}.${randomUUID()}.part`;
+    try {
+      await mkdir(path.dirname(shown), { recursive: true });
+      await copyFile(picture, beside);
+      if (process.getuid?.() === 0 && shown.includes("/home/")) {
+        const owner = (await this.appServer.getService("OSIdentityService")).resolveUserByName(/\/home\/([^/]+)/u.exec(shown)?.[1]);
+        if (owner) await chown(beside, Number(owner.uid), Number(owner.gid));
+      }
+      return beside;
+    } catch (error) {
+      this.log.error("The chosen wallpaper could not be copied", { code: error?.code });
+      await rm(beside, { force: true }).catch(() => {});
+      throw unreadablePicture();
+    }
+  }
+
+  /** The part of a choice that writes: its picture (`copied`: _copyBeside's file) and the settings. */
+  async _saveChoice(target, config, user, copied = null) {
     const state = await this.loadTargetState(target, user);
     delete state.view;
     // Every save is the person's own choice (isDefaultConfig), Follow theme included.
@@ -445,24 +579,11 @@ export default class WallpaperService extends BaseService {
         if (target === "login") {
           await (await this.loginScreen()).savePicture(val);
           state.resolved = "/assets/current-login-wallpaper.jpg";
-        } else try {
-          const cachePath = path.join(user.home, ".config", "desktop-config", "current-desktop-wallpaper.jpg");
-          await mkdir(path.dirname(cachePath), { recursive: true });
-          await copyFile(val, cachePath);
-          if (process.getuid?.() === 0 && cachePath.includes("/home/")) {
-            const match = cachePath.match(/\/home\/([^/]+)/);
-            if (match) {
-              const username = match[1];
-              const identity = await this.appServer.getService("OSIdentityService");
-              const targetUser = identity.resolveUserByName(username);
-              if (targetUser) {
-                await chown(cachePath, Number(targetUser.uid), Number(targetUser.gid));
-              }
-            }
-          }
-          state.resolved = `/assets/current-desktop-wallpaper.jpg`;
-        } catch (e) {
-          this.log.error(`Failed to copy the local wallpaper ${val}:`, e);
+        } else if (copied) {
+          this.chose(target, user, { again: true }); // a rotation that began during the copy no longer writes this file
+          await rename(copied, this.desktopPictureFile(user));
+          state.resolved = "/assets/current-desktop-wallpaper.jpg";
+        } else {
           state.resolved = val;
         }
       } else {
@@ -476,28 +597,22 @@ export default class WallpaperService extends BaseService {
       state.resolved = null;
     }
     await this.saveTargetState(target, state, user);
-    await this.setupTimerForTarget(target, user, config.type === "dynamic");
-
-    // Follow theme shows the style's picture at once; it does not skip to the next one.
-    if (config.type === "dynamic" && !follow) {
-      await this.rotateWallpaperForTarget(target, user, true);
-    } else {
-      await this.emitWallpaperChanged(user);
-    }
-    return { success: true };
+    this.chose(target, user, { again: true }); // also over a rotation that began while this was being saved
+    return { follow, dynamic: config.type === "dynamic" };
   }
 
   async rotateWallpaperForTarget(target, user, force = false, isManual = false) {
-    const timerKey = target === "desktop" && user ? `desktop:${user.username}` : "login";
+    const timerKey = this.keyOf(target, user);
     if (this._rotating[timerKey]) {
       return this._rotating[timerKey];
     }
 
+    const wanted = this.untilChosen(target, user);
     const doRotation = async () => {
       const state = await this.loadTargetState(target, user);
       if (state.config.type !== "dynamic") return state.resolved || FALLBACK_WALLPAPER;
       if (target === "desktop" && isFollowConfig(state.config)) {
-        const done = await this.rotateFollow(user);
+        const done = await this.rotateFollow(user, wanted);
         if (isManual) await this.setupTimerForTarget(target, user, true);
         return done.url || state.resolved || FALLBACK_WALLPAPER;
       }
@@ -535,23 +650,24 @@ export default class WallpaperService extends BaseService {
           if (target === "login") {
             // Always a copy: the login screen reads no person's folder and shows no remote address.
             const store = await this.loginScreen();
+            if (!wanted()) return state.resolved || FALLBACK_WALLPAPER;
             if (!url.startsWith("http")) await store.savePicture(url);
-            else if (!await store.savePictureFrom((file) => this.downloadAndCacheWallpaper(url, file))) return state.resolved || FALLBACK_WALLPAPER;
+            else if (!await store.savePictureFrom(async (file) => await this.downloadAndCacheWallpaper(url, file, wanted) && wanted())) return state.resolved || FALLBACK_WALLPAPER;
             resolvedValue = `/assets/current-login-wallpaper.jpg`;
           } else if (url.startsWith("http")) {
             const cachePath = path.join(user.home, ".config", "desktop-config", "current-desktop-wallpaper.jpg");
-            const cached = await this.downloadAndCacheWallpaper(url, cachePath);
+            const cached = await this.downloadAndCacheWallpaper(url, cachePath, wanted);
             // Never point the screen at a remote URL: a failed download keeps the last picture.
             if (!cached) return state.resolved || FALLBACK_WALLPAPER;
             resolvedValue = `/assets/current-desktop-wallpaper.jpg`;
           }
 
+          const before = state.resolved || FALLBACK_WALLPAPER;
           state.resolved = resolvedValue;
           state.lastRotated = Date.now();
           if (url) state.picture = url;
           delete state.traits; // a new, unmeasured picture
-          await this.saveTargetState(target, state, user);
-          
+          if (!await this.saveUnlessChosen(target, state, user, wanted)) return before;
           await this.emitWallpaperChanged(user);
         }
       } catch (err) {
@@ -562,7 +678,7 @@ export default class WallpaperService extends BaseService {
     };
 
     const promise = doRotation().finally(() => {
-      delete this._rotating[timerKey];
+      if (this._rotating[timerKey] === promise) delete this._rotating[timerKey];
     });
     this._rotating[timerKey] = promise;
     return promise;
@@ -576,11 +692,12 @@ export default class WallpaperService extends BaseService {
    * @returns {Promise<{changed:boolean, url:string, picture?:string, source?:string, reason?:string}>}
    */
   async changeDesktopNow(user, { match = "" } = {}) {
+    const wanted = this.untilChosen("desktop", user);
     const state = await this.loadTargetState("desktop", user);
     const own = state.config.dynamicConfig;
     const dyn = own?.source && own.source !== THEME_SOURCE ? own : { ...ONLINE_DYNAMIC_DEFAULTS, ...(own?.query ? { query: own.query } : {}) };
     const want = parseDescription(match);
-    if (!isEmptyWant(want)) return this.changeDesktopToMatch(user, state, dyn, want);
+    if (!isEmptyWant(want)) return this.changeDesktopToMatch(user, state, dyn, want, wanted);
     // Follow theme ("Next background", themes spec §4.1): the style's next picture, the cycle
     // timer starts again, and the desktop keeps following the style (not a choice).
     if (isFollowConfig(state.config)) {
@@ -599,14 +716,16 @@ export default class WallpaperService extends BaseService {
     });
     if (!picture) return { changed: false, url: state.resolved, source: dyn.source, reason: `no new picture found from the ${dyn.source} source (offline, or nothing matched)` };
     const cachePath = path.join(user?.home || "", ".config", "desktop-config", "current-desktop-wallpaper.jpg");
-    if (!(await this.cachePicture(picture, cachePath))) return { changed: false, url: state.resolved, source: dyn.source, reason: "the new picture could not be saved" };
-    const previous = pictureName(state.picture || state.config.value);
+    const cached = await this.cachePicture(picture, cachePath, wanted);
+    if (!wanted()) return { changed: false, url: state.resolved, source: dyn.source, reason: CHOSEN_MEANWHILE };
+    if (!cached) return { changed: false, url: state.resolved, source: dyn.source, reason: "the new picture could not be saved" };
+    const previous = pictureName(state.picture || state.config.value), before = state.resolved;
     state.resolved = "/assets/current-desktop-wallpaper.jpg";
     state.lastRotated = Date.now();
     state.picture = picture;
     if (state.config.type !== "dynamic") state.config = { ...state.config, type: "image", value: picture };
     delete state.traits;
-    await this.saveTargetState("desktop", state, user);
+    if (!await this.saveUnlessChosen("desktop", state, user, wanted, { choice: true })) return { changed: false, url: before, source: dyn.source, reason: CHOSEN_MEANWHILE };
     await this.emitWallpaperChanged(user);
     // Names, not paths: the reply says what the pictures are, never where (pictureName).
     return { changed: true, url: `${state.resolved}?v=${state.lastRotated}`, picture: pictureName(picture), ...(previous ? { previous } : {}), source: dyn.source };
@@ -618,7 +737,7 @@ export default class WallpaperService extends BaseService {
    * always count; the online collection too unless the source is a local folder. When nothing
    * meets it, nothing changes and the reason names the closest picture's look.
    */
-  async changeDesktopToMatch(user, state, dyn, want) {
+  async changeDesktopToMatch(user, state, dyn, want, wanted = this.untilChosen("desktop", user)) {
     const result = await this.library.match(user, want, {
       dyn, extraFiles: [state.config.value], online: dyn.source !== "folder", current: state.picture || state.config.value || null,
     });
@@ -635,8 +754,10 @@ export default class WallpaperService extends BaseService {
     }
     const pick = result.pick;
     const cachePath = path.join(user?.home || "", ".config", "desktop-config", "current-desktop-wallpaper.jpg");
-    if (!(await this.cachePicture(pick.picture, cachePath))) return { changed: false, url: state.resolved, source: dyn.source, asked, reason: "the chosen picture could not be saved" };
-    const previous = pictureName(state.picture || state.config.value);
+    const cached = await this.cachePicture(pick.picture, cachePath, wanted);
+    if (!wanted()) return { changed: false, url: state.resolved, source: dyn.source, asked, reason: CHOSEN_MEANWHILE };
+    if (!cached) return { changed: false, url: state.resolved, source: dyn.source, asked, reason: "the chosen picture could not be saved" };
+    const previous = pictureName(state.picture || state.config.value), before = state.resolved;
     state.resolved = "/assets/current-desktop-wallpaper.jpg";
     state.lastRotated = Date.now();
     state.picture = pick.picture;
@@ -644,7 +765,7 @@ export default class WallpaperService extends BaseService {
     // A described picture is the person's choice; Follow theme would put the style's back.
     if (state.config.type !== "dynamic" || isFollowConfig(state.config)) state.config = { ...state.config, type: "image", value: pick.picture, chosen: true };
     delete state.view;
-    await this.saveTargetState("desktop", state, user);
+    if (!await this.saveUnlessChosen("desktop", state, user, wanted, { choice: true })) return { changed: false, url: before, source: dyn.source, asked, reason: CHOSEN_MEANWHILE };
     await this.emitWallpaperChanged(user);
     const chosen = named(publicEntry(pick));
     this.log.info("Wallpaper changed to match a description", { asked, picture: pick.picture, luminance: chosen.luminance, colourfulness: chosen.colourfulness, considered: result.considered });
@@ -687,10 +808,11 @@ export default class WallpaperService extends BaseService {
   }
 
   /** Puts a picture (URL or local file) at the cache path the desktop shows. */
-  async cachePicture(picture, cachePath) {
-    if (/^https?:/u.test(picture)) return this.downloadAndCacheWallpaper(picture, cachePath);
+  async cachePicture(picture, cachePath, wanted = () => true) {
+    if (/^https?:/u.test(picture)) return this.downloadAndCacheWallpaper(picture, cachePath, wanted);
     try {
       await mkdir(path.dirname(cachePath), { recursive: true });
+      if (!wanted()) return false;
       await copyFile(picture, cachePath);
       return true;
     } catch (error) {
@@ -752,7 +874,7 @@ export default class WallpaperService extends BaseService {
     return path.join(folderPath, randomFile);
   }
 
-  async downloadAndCacheWallpaper(url, cachePath) {
+  async downloadAndCacheWallpaper(url, cachePath, wanted = () => true) {
     try {
       this.log.info(`Downloading dynamic wallpaper: ${url} -> ${cachePath}`);
       const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
@@ -764,9 +886,10 @@ export default class WallpaperService extends BaseService {
       if (!buffer.length || buffer.length > MAX_PICTURE_BYTES) throw new Error("empty or too large picture");
       await mkdir(path.dirname(cachePath), { recursive: true });
       // Written beside it, then moved over: the shown picture is never half-replaced.
-      const partial = `${cachePath}.${process.pid}.part`;
+      const partial = `${cachePath}.${process.pid}.${randomUUID()}.part`;
       try {
         await writeFile(partial, buffer);
+        if (!wanted()) throw new Error(CHOSEN_MEANWHILE);
         await rename(partial, cachePath);
       } catch (error) {
         await rm(partial, { force: true }).catch(() => {});
@@ -853,10 +976,7 @@ export default class WallpaperService extends BaseService {
     this.online?.stop();
     this._stopAppearance?.();
     clearTimeout(this._warmTimer);
-    for (const key of Object.keys(this.timers)) {
-      clearTimeout(this.timers[key]);
-      clearInterval(this.timers[key]);
-    }
+    for (const key of Object.keys(this.timers)) this.stopTimer(key);
     super.destroy();
   }
 }

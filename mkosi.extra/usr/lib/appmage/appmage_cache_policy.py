@@ -137,7 +137,7 @@ def _listdir(path):
 def _record(env, cleared):
     path = env.p(CLEARED_STATE)
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)  # shared-mode: /run/appmage, which tmpfiles makes
         previous = []
         if os.path.exists(path):
             with open(path) as handle:

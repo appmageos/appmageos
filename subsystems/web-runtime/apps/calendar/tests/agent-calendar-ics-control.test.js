@@ -20,8 +20,8 @@ test("Calendar .ics launch uses current typed read/import contracts and reviewed
   assert.ok(BUILTIN_APPS.some(app => app.id === appId));
   assert.match(rpcSource, /static ownerApps = \["org\.appmage\.Calendar"\]/u);
   assert.match(clientSource, /this\.rpc\("FileManagerRpc\.readFile", \{ filePath \}\)/u);
-  // The launch import now runs the shared verified command; the typed RPC call lives in the one domain executor.
-  assert.match(clientSource, /this\.store\.execute\("calendar\.ics\.import", \{\s*icsContent: res\.content/u);
+  // A file can be larger than a command's input: it goes to the model's import, which the command runs too, with the same checks.
+  assert.match(clientSource, /this\.store\.importFile\(\{\s*icsContent: res\.content/u);
   assert.match(clientSource, /calendarId: localCal\.id,\s*acknowledgeRemoteWrite: false/u);
   assert.match(domainSource, /this\.rpc\("CalendarRpc\.importIcs", \{ icsContent, targetCalendarId: target\.calendar\.id \}\)/u);
   assert.doesNotMatch(clientSource, /CalendarRpc\.importIcsStream/u);

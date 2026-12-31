@@ -17,7 +17,7 @@ const PICKED = ["#c084fc", "#fde047", "#38bdf8", "#0284c7", "#ffffff", "#000000"
 
 test("icon colours reach 3:1 on the panel for every theme, mode and picked colour", async () => {
   const failures = [];
-  for (const { theme } of allThemeManifests()) {
+  for (const { file, theme } of allThemeManifests()) {
     for (const mode of ["light", "dark"]) {
       const tokens = theme.tokens?.[mode] || {};
       const bg = panelSurface(tokens, mode);

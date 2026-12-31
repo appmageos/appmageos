@@ -140,3 +140,26 @@ test("a delayed D-Bus delivery cannot overtake a replacement or resurrect a clos
   assert.deepEqual(signals, []);
   await service.destroy();
 });
+
+test("a full centre drops the oldest, a critical one last, and takes the pop-up of what it drops away", async () => {
+  const { service, emitted } = harness();
+  await service.addNotification({ id: "alarm", title: "Battery critically low", urgency: "critical" });
+  for (let i = 0; i < 60; i += 1) await service.addNotification({ id: `n${i}`, title: "Note" });
+  assert.equal(service.listNotifications().length, 50);
+  assert.ok(service.listNotifications().some((n) => n.id === "alarm"));
+  assert.deepEqual(emitted.filter(([name]) => name === "notification-dismissed").map(([, { id }]) => id), Array.from({ length: 11 }, (_, i) => `n${i}`));
+  for (let i = 0; i < 60; i += 1) await service.addNotification({ id: `c${i}`, title: "Alarm", urgency: "critical" });
+  assert.deepEqual([service.listNotifications().length, service.listNotifications().at(-1).id], [50, "c10"]);
+});
+
+test("the time a program asks for reaches the desktop; without one the desktop decides", async () => {
+  const { service } = harness();
+  const time = async (dbusId, expireTimeout) => {
+    await service.addDbusNotification(notifySend({ dbusId, expireTimeout }));
+    return service.notifications.find((item) => item.id === `dbus-${dbusId}`).popupMs;
+  };
+  assert.deepEqual([await time(21, 60_000), await time(22, 0), await time(23, -1)], [60_000, 0, undefined]);
+  await service.addNotification({ id: "own", title: "x", popupMs: 0 });
+  assert.equal(service.notifications.find((item) => item.id === "own").popupMs, undefined, "only a program on the bus asks this way");
+  await service.destroy();
+});

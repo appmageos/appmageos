@@ -22,5 +22,14 @@ test("App Center RPC ownership, commands and Markdown derive from actual package
   assert.equal(app.docs.format,"markdown");assert.equal(app.coverage.guidance,"present");
   const methods=JSON.parse(rpcs).methods.filter(item=>item.id.startsWith("AppCenterRpc."));
   assert.ok(methods.length>0);
-  for(const method of methods){assert.deepEqual(method.ownerApps,[appId]);assert.ok(app.rpc.includes(method.id),method.id);}
+  for(const method of methods){assert.ok(method.ownerApps.includes(appId),method.id);assert.deepEqual(method.ownerApps.filter(id=>![appId,"org.appmage.Settings"].includes(id)),[],method.id);assert.ok(app.rpc.includes(method.id),method.id);}
+});
+
+test("App Center says that it is closed while the window still waits, and not before a log out",async()=>{
+  const {OsAppCenterApp}=await import("../src/client/components/OsAppCenterApp.js"),calls=[];
+  const app=Object.assign(Object.create(OsAppCenterApp.prototype),{config:{},rpc:async(method,params)=>{calls.push([method,params]);}});
+  await app.keepLastChanges({closing:false});
+  assert.deepEqual(calls,[]);
+  await app.keepLastChanges({closing:true});
+  assert.deepEqual(calls,[["AppCenterRpc.setAppCenterOpen",{open:false}]]);
 });

@@ -65,23 +65,21 @@ export default class SystemBusSettingsService extends BaseService {
     };
   }
 
-  async setNtp(enabled) {
-    const manager = await this.interface(
-      "org.freedesktop.timedate1",
-      "/org/freedesktop/timedate1",
-      "org.freedesktop.timedate1"
-    );
-    await manager.SetNTP(Boolean(enabled), false);
-    return { success: true, ntp: Boolean(enabled) };
-  }
-
   async setHostname(hostname) {
     const manager = await this.interface(
       "org.freedesktop.hostname1",
       "/org/freedesktop/hostname1",
       "org.freedesktop.hostname1"
     );
-    await manager.SetStaticHostname(String(hostname), false);
-    return { success: true, hostname: String(hostname) };
+    try { await manager.SetStaticHostname(String(hostname), false); }
+    catch (error) {
+      if (/(AccessDenied|InteractiveAuthorizationRequired|AuthFailed)$/u.test(String(error?.type || error?.name || ""))) throw Object.assign(new Error("Only an administrator can change this computer's name"), { code: "ADMIN_REQUIRED", cause: error });
+      throw error;
+    }
+    const properties = await this.interface("org.freedesktop.hostname1", "/org/freedesktop/hostname1", "org.freedesktop.DBus.Properties");
+    const now = await properties.Get("org.freedesktop.hostname1", "StaticHostname");
+    const name = String(now?.value ?? now);
+    if (name !== String(hostname)) throw Object.assign(new Error(`The computer is still called ${name}`), { code: "HOSTNAME_NOT_CHANGED" });
+    return { success: true, hostname: name };
   }
 }

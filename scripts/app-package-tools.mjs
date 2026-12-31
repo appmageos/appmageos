@@ -3,7 +3,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { readApplicationPackages } from "./lib/app-package-manifests.mjs";
 import {compileApplicationRpc} from "./lib/compile-app-rpc.mjs";
-import { withAppTestEnvironment } from "./lib/app-test-environment.mjs";
+import { withTestHome } from "./lib/test-home.mjs";
 const [operation, appId, ...options] = process.argv.slice(2);
 if (!["deps", "test", "compile"].includes(operation) || !appId) throw new Error("Usage: app-package-tools.mjs deps|test|compile <app-id>");
 if (options.some(option => option !== "--allow-network") || options.length > 1 || options.length && operation !== "deps") throw new Error("INVALID_APP_PACKAGE_TOOL_OPTION");
@@ -38,5 +38,5 @@ await run("npm", ["install", ...(options.includes("--allow-network") ? [] : ["--
 if (operation === "test") {
   await compilePrivateRpcs();
   if(typeof packageJson.scripts?.test!=="string" || !packageJson.scripts.test.trim()) throw new Error("APP_TEST_SCRIPT_REQUIRED");
-  await withAppTestEnvironment(env => run("npm", ["run", "test"], env));
+  await withTestHome(env => run("npm", ["run", "test"], env));
 }

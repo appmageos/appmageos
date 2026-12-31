@@ -337,19 +337,9 @@ export class GatewayServer extends BaseClass {
         if (res) return res;
       }
 
-      // 4.1 Serve the Experience Runtime host tree (runtime host, SDK,
-      // shared library, and the built-in default-project template -- all
-      // of which live under this same root already; a user's own EDITABLE
-      // cloned project, elsewhere on disk, is a separate concern not
-      // addressed by this route).
-      if (url.pathname.startsWith("/experience-host/")) {
-        const res = await this.experienceHostAssets.serve(url.pathname.slice("/experience-host".length), request);
-        if (res) return res;
-      }
-
-      // 4.2 A user's own EDITABLE Experience project tree is served on the Experience host only
-      // (#experience below): its pages and modules never load on the system origin.
-      if (url.pathname.startsWith("/experience-project/")) return gatewayErrorResponse(notFound());
+      // 4.1 The Experience runtime and the person's projects are served on the Experience origin only
+      // (#experienceHost below): that page runs a project's code, which never has the system origin's rights.
+      if (url.pathname.startsWith("/experience-host/") || url.pathname.startsWith("/experience-project/")) return gatewayErrorResponse(notFound());
 
       // 4.3 Serve the OS Asset Engine's local content-addressed cache (see
       // the experienceAssetCache comment in the constructor above) --
@@ -360,15 +350,22 @@ export class GatewayServer extends BaseClass {
         if (res) return new Response(res.body, { status: res.status, headers: makeInert(new Headers(res.headers)) });
       }
 
-      // 4.5 Serve chat media files and blobs from the caller's own data home (the resolver's;
+      // 4.4 A sent file or a recording of Chat: only the session knows which file belongs to the id.
+      if (url.pathname.startsWith("/api/blobs/")) {
+        if (fromAnotherSite(request)) throw forbidden("Cross-origin request refused");
+        const identity = await this.resolveIdentity(request, undefined, nativeServer);
+        return await this.proxy(request, identity.socket, identity);
+      }
+
+      // 4.5 Serve chat media files and the pictures of contacts from the caller's own data home (the resolver's;
       // inside the person's home since 0.3 -- user-home-persistence.md section 1b).
-      if (url.pathname.startsWith("/api/chat/media/") || url.pathname.startsWith("/api/blobs/")) {
+      const area = url.pathname.startsWith("/api/chat/media/") ? "chat-media" : url.pathname.startsWith("/api/contacts/photo/") ? "contact-photos" : null;
+      if (area) {
         // Found by the caller's uid, which every page the person opens shares: first-party pages only.
         if (fromAnotherSite(request)) throw forbidden("Cross-origin request refused");
-        const media = url.pathname.startsWith("/api/chat/media/");
         const uid = await this.callerUid(request, nativeServer);
-        const name = url.pathname.slice(media ? "/api/chat/media/".length : "/api/blobs/".length);
-        const file = uid === null ? null : await this.accountFiles.serve(uid, media ? "chat-media" : "chat-blobs", `/${name}`, request);
+        const name = url.pathname.slice({ "chat-media": "/api/chat/media/", "contact-photos": "/api/contacts/photo/" }[area].length);
+        const file = uid === null ? null : await this.accountFiles.serve(uid, area, `/${name}`, request);
         if (file) return new Response(file.body, { status: file.status, headers: makeInert(new Headers(file.headers)) });
         return gatewayErrorResponse(notFound());
       }

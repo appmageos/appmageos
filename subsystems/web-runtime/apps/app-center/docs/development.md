@@ -3,9 +3,11 @@ title: App Center development and tests
 description: Package ownership, component capabilities and safe validation modes.
 guide: developer
 version: 0.2.0
-last_updated: 2026-12-08
+last_updated: 2026-12-25
 maturity: preview
 ---
+
+Specification: `project/docs/architecture/design/subsystems/web-runtime/apps/unified-app-center.md`
 
 # Development and tests
 

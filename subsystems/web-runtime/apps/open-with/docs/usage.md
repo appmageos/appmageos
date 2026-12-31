@@ -3,7 +3,7 @@ title: Open With usage and safety
 description: Application selection, file-type defaults, keyboard behavior and honest verification.
 guide: user
 version: 0.2.0
-last_updated: 2026-12-17
+last_updated: 2026-12-25
 maturity: preview
 ---
 
@@ -19,6 +19,13 @@ only apps that take a file argument; App Center, Settings and the Assistant are
 never offered for a file. Arrow keys move between apps (mirrored in right-to-left
 languages), Enter or a double-click opens with the app, Escape cancels. The
 chooser itself is never a selectable target.
+
+When no app here opens the file, the chooser says so. For office documents it offers
+LibreOffice: **Get LibreOffice** shows it in App Center, with its size and Install.
+If App Center does not open, the chooser says so and stays.
+Nothing is downloaded before you choose Install. After that, open the file again: it
+opens there at once. An office document is stored as an archive, but it is never
+offered to Files as one.
 
 "Always open .log files with Text Editor" changes future opens for the entire
 MIME type, not just this file, and is offered only for an app that opens that

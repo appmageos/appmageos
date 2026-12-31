@@ -4,6 +4,7 @@ Documentation=https://docs.clamav.net/manual/Usage/Configuration.html
 
 [Service]
 Type=oneshot
+UMask=0077
 ExecStart=/usr/lib/appmage/appmage-clamav-idle-reaper
 NoNewPrivileges=yes
 PrivateTmp=yes

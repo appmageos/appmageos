@@ -58,3 +58,25 @@ test("CLI setup follows the admitted task through slow, unrelated and repeated u
   assert.deepEqual(settled, ["completed", "failed", "cancelled"]);
   assert.equal(p.cliInstall, null);
 });
+
+test("a service that can't be connected yet says so, and a click starts nothing", () => {
+  const clicks = [];
+  const item = { dataset: { providerId: "microsoft" }, addEventListener: (_event, run) => clicks.push(run) };
+  const modal = { innerHTML: "", querySelector: () => ({ addEventListener() {} }), querySelectorAll: () => [item] };
+  const p = panel();
+  p.container = { querySelector: (sel) => (sel === "#oa-modal-container" ? modal : null) };
+  const provider = { id: "microsoft", name: "Microsoft", icon: "bi", category: "mail", available: false, unavailableReason: { code: "app_not_registered", text: "Microsoft accounts can't be connected yet." } };
+  p.catalog = { categories: [{ id: "mail", label: "Mail", icon: "bi" }], providers: [provider] };
+  const opened = [];
+  p._renderProviderSetupForm = (given) => opened.push(given.id);
+  p._openAddAccountModal();
+  assert.match(modal.innerHTML, /Microsoft accounts can&#39;t be connected yet\./);
+  clicks[0]();
+  assert.equal(p.finishSyncedSignIn({ providerId: "microsoft" }), false);
+  assert.deepEqual(opened, []);
+  Object.assign(provider, { available: true, unavailableReason: null });
+  p._openAddAccountModal();
+  assert.doesNotMatch(modal.innerHTML, /connected yet/);
+  clicks.at(-1)();
+  assert.deepEqual(opened, ["microsoft"]);
+});

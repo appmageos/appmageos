@@ -60,7 +60,7 @@ function harness(tab) {
   const app = Object.create(OsTextEditorApp.prototype);
   const notices = [];
   Object.assign(app, {
-    _markdownCodec: codec, destroyed: false, documentTabs: [tab], activeTabId: tab.id, cmEditor: null, ttEditor: null, log: { warn() {}, error() {} }, t: text => text,
+    _markdownCodec: codec, destroyed: false, documentTabs: [tab], activeTabId: tab.id, cmEditor: null, ttEditor: null, log: { warn() {}, error() {} }, t: (text, values = {}) => text.replace(/\{(\w+)\}/gu, (all, key) => values[key] ?? all),
     cmWrapper: { setAttribute() {}, parentElement: { insertBefore() {}, parentElement: { insertBefore() {} } } }, ttWrapper: element(), btnModeWysiwyg: element(), btnModeCode: element(), statusMode: element(),
     searchPanel: { dataset: { open: "false" } }, domain: { notify() {} }, el: () => element(),
     _destroyEditors() {}, _mountCodeMirror() { calls.push("code"); }, _mountTipTap() { calls.push("rich"); }, updateCursorPos() {}, scheduleSaveTabsState() {},
@@ -185,7 +185,7 @@ test("the rich-text notice is a bar above the editor area, not a column beside t
   const workspace = node("workspace");
   const area = { ...node("editor-area"), parentElement: workspace };
   const app = Object.create(OsTextEditorApp.prototype);
-  Object.assign(app, { cmWrapper: { name: "cm-wrapper", parentElement: area }, el: () => ({ setAttribute() {}, hidden: true, textContent: "" }), t: text => text });
+  Object.assign(app, { cmWrapper: { name: "cm-wrapper", parentElement: area }, el: () => ({ setAttribute() {}, hidden: true, textContent: "" }), t: (text, values = {}) => text.replace(/\{(\w+)\}/gu, (all, key) => values[key] ?? all) });
   app._showRichNotice(codec.richCompatibility(CASES.table.markdown));
   assert.deepEqual(inserted, [{ into: "workspace", before: "editor-area" }]);
   assert.equal(app.richNotice.hidden, false);
@@ -215,4 +215,11 @@ test("a fallback to source is saved as rich, so the tab is checked again when re
   h.app._mountEditor(chosen);
   h.app.setEditorMode("code");
   assert.deepEqual(saved([chosen]), ["code"]);
+});
+
+test("the notice about rich text is in the person's language", () => {
+  const say = (check) => OsTextEditorApp.prototype.richRefusalMessage.call({ t: (text, values = {}) => `<${text.replace("{kinds}", values.kinds)}>` }, check);
+  assert.match(say({ blockers: ["td", "table", "img"] }), /^<.*\(<table>, <image>\).*>$/u);
+  assert.match(say({ reason: "html-source-only" }), /^<.*HTML.*>$/u);
+  assert.match(say({ reason: "too-large", blockers: [] }), /^<.*could not be checked.*>$/u);
 });

@@ -14,9 +14,9 @@ export class AppCommandTarget {
     this.shownWaitMs = shownWaitMs;
   }
 
-  _find(controller, appId, commandId) {
+  _find(controller, appId, commandId, stateId = null) {
     const declaring = controller.allTargets().filter((t) => t.readinessPhase === "ready"
-      && (t.commands || []).some((c) => c.id === commandId));
+      && (t.commands || []).some((c) => c.id === commandId && (!stateId || c.stateIds?.includes(stateId))));
     // An app's part hosted on a shell surface (Quick Look in the system overlay) registers its
     // commands there, under the shell's own id: the command id is the app's, so it is the same command.
     const own = declaring.filter((t) => t.appId === appId);
@@ -61,10 +61,12 @@ export class AppCommandTarget {
    * { surface, appId, windowInstanceId, controllerInstanceId, generation }, launching the app if needed.
    * `background`: the command needs no window on screen (catalogue entry background: true), so a
    * launch creates the window hidden; it is not opened or raised for the person.
+   * `state`: the state to read. Only an open app has one; looking at it opens and raises nothing.
    */
-  async resolve(appId, commandId, { surface = null, background = false } = {}) {
+  async resolve(appId, commandId, { surface = null, background = false, state = null } = {}) {
     const controller = await this.appServer.getService("UiControllerService");
-    let target = this._find(controller, appId, commandId);
+    let target = this._find(controller, appId, commandId, state);
+    if (state && !target) throw Object.assign(new Error(`${appId} isn't open, so there is nothing to read in it. Open it first if the person wants to see it.`), { code: "APP_NOT_OPEN" });
     let launched = false;
     // A command hosted on a shell surface is not in the app's window: opening the app does not
     // reach it (2026-12-06: Files opened, then "did not become ready for files.quicklook.go").
@@ -83,7 +85,7 @@ export class AppCommandTarget {
     if (!target) {
       throw Object.assign(new Error(`${appId} did not become ready for ${commandId}${launched ? " after opening it" : ""}.`), { code: "APP_NOT_READY" });
     }
-    const shown = background ? null : await this._show(appId, target, launched);
+    const shown = background || state ? null : await this._show(appId, target, launched);
     return {
       launched,
       ...(launched && background ? { background: true } : {}),

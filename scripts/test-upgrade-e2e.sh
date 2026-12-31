@@ -10,7 +10,9 @@ set -uo pipefail
 #   scripts/test-upgrade-e2e.sh all
 #
 # Scenarios:
-#   cycle               happy path: check -> stage -> reboot -> N+1 boots -> bless -> SUCCESS
+#   cycle               happy path: check -> stage -> reboot -> N+1 boots -> bless -> SUCCESS; then the same units
+#                       start as on a computer N+1 was installed on (needs its golden disk:
+#                       scripts/make-upgrade-golden.sh release <N+1>)
 #   rollback            N+1 UKI never reaches boot-complete -> boot counter -> fall back to N -> REVERTED
 #   powerloss-transfer  kill the VM mid desync-extract -> reboot -> N still boots, inactive slot not bootable
 #   powerloss-commit    kill the VM during finalize -> reboot -> N boots (or fully-verified N+1)
@@ -21,6 +23,8 @@ set -uo pipefail
 #   cancel              cancel mid-transfer -> CANCELLED, N boots unchanged
 #   var-survives        write /var data, upgrade, reboot -> data intact
 #   network-drop        artifact server disappears mid-transfer -> retries / waits, does not FAIL the txn
+#   public              after publishing, not part of 'all': a computer with the last release and no test setting
+#                       updates from the public address
 #
 #   env APPMAGE_UPDATE_FROM=0.2.0 APPMAGE_UPDATE_TO=0.2.1 APPMAGE_UPDATE_TO_SEQ=21
 #       APPMAGE_UPDATE_SIGNING_KEY  key the FROM image trusts (its
@@ -59,7 +63,7 @@ RAW="$(ls -t dist/release/appmageos-release_*.raw 2>/dev/null | head -1)"
 # postboot correctly records REVERTED and `cycle`/`rollback` report a false
 # failure (seen 2026-12-01 after the real 0.2.1 test image was cleaned up).
 # Require a genuinely different TO build unless the relabel run is explicit.
-if [[ "$(realpath "$FROM_RAW")" == "$(realpath "$TO_RAW")" && "${IT_ALLOW_RELABEL:-0}" != "1" ]]; then
+if [[ "$SCENARIO" != public && "$(realpath "$FROM_RAW")" == "$(realpath "$TO_RAW")" && "${IT_ALLOW_RELABEL:-0}" != "1" ]]; then
   echo "FAIL: no distinct dist/release/appmageos-release_${TO}.raw -- FROM and TO are the same image." >&2
   echo "      Build a real $TO test image (throwaway version-bump branch), or set IT_ALLOW_RELABEL=1" >&2
   echo "      to run only the mechanism checks (cycle/rollback cannot pass that way)." >&2
@@ -67,12 +71,13 @@ if [[ "$(realpath "$FROM_RAW")" == "$(realpath "$TO_RAW")" && "${IT_ALLOW_RELABE
 fi
 DESYNC="$ROOT_DIR/.runtime/cache/desync-bin"
 export APPMAGE_UPDATE_TEST_SEQUENCE=1  # images are relabelled here
+export APPMAGE_UPDATE_NO_CONTAINER=1    # only the update is tested
 SERVE_PORT=8099
 SERVE_ROOT="$ROOT_DIR/.runtime/upd-serve-root"
 RCTL="/usr/lib/appmage/appmage-rootctl"
 
 command -v "$DESYNC" >/dev/null 2>&1 || ./scripts/fetch-desync.sh "$DESYNC" >&2
-[[ -f "$RAW" ]] || it_fail "no release .raw in dist/release/"
+[[ -f "$RAW" || "$SCENARIO" == public ]] || it_fail "no release .raw in dist/release/"
 
 # ---------------------------------------------------------------------
 _pkg_artifacts() {
@@ -169,7 +174,43 @@ _wait_state() {  # _wait_state <target> <timeout-ticks> [failon...]
 }
 
 # ---------------------------------------------------------------------
+_units_of() { it_sh "$1" "python3 - --list <<'UNITS'
+$(cat scripts/lib/enabled-units.py)
+UNITS"; }
+
+# A unit that only a preset enables starts on a fresh install and never on a computer that updated.
+_same_units_as_a_fresh_computer() {
+  local dir; dir="$(mktemp -d)"
+  _units_of "$N" > "$dir/updated"
+  ./scripts/upgrade-e2e-boot-clone.sh "${N}fresh" "release-${TO}" || it_fail "the fresh $TO computer did not boot"
+  [[ "$(it_sh "${N}fresh" 'grep ^IMAGE_VERSION= /etc/os-release | cut -d= -f2 | tr -d \"' | tr -d '[:space:]')" == "$TO" ]] \
+    || it_fail "the golden disk release-${TO} does not run $TO: make it again"
+  _units_of "${N}fresh" > "$dir/fresh"
+  it_teardown "${N}fresh"
+  scripts/lib/enabled-units.py "$dir/updated" "$dir/fresh" || it_fail "an updated computer does not start the same units as a fresh one"
+  it_log "[$N] the same units start as on a fresh $TO computer"
+}
+
+# The published release, as everybody gets it: no address set, no server of ours, no daemon replaced.
+run_public() {
+  ./scripts/upgrade-e2e-boot-clone.sh "$N" "release-${FROM}" || it_fail "golden clone did not boot"
+  [[ "$(it_sh "$N" 'test -e /var/lib/appmage/config/portal-url-override.json && echo set || echo none' | tr -d '[:space:]')" == none ]] \
+    || it_fail "this disk has a portal address of its own: make the golden disk of $FROM again"
+  local found; found="$(it_sh "$N" "$RCTL system-update-check")"
+  grep -q '"state": "AVAILABLE"' <<<"$found" && grep -q "\"$TO\"" <<<"$found" || it_fail "the public address does not offer $TO: $found"
+  it_sh "$N" "$RCTL system-update-start" | grep -q '"ok": true' || it_fail "start failed"
+  _wait_state READY_TO_RESTART 360 FAILED CANCELLED || it_fail "did not reach READY_TO_RESTART"
+  _reboot_wait
+  _boots_ok || it_fail "[$N] does not boot after the update"
+  [[ "$(_running_version)" == "$TO" ]] || it_fail "runs $(_running_version), not $TO"
+  local s; for i in $(seq 1 20); do s="$(_status)"; [[ "$s" == SUCCESS ]] && break; sleep 4; done
+  [[ "$s" == SUCCESS ]] || it_fail "the update was not recorded as SUCCESS (got $s)"
+  it_log "[$N] PASS public"
+}
+
 run_cycle() {
+  [[ -f "$ROOT_DIR/.runtime/upgrade-golden/release-${TO}.qcow2" ]] \
+    || it_fail "no golden disk of $TO to compare with: scripts/make-upgrade-golden.sh release $TO"
   _boot_clone
   it_sh "$N" "$RCTL system-update-check" | grep -q '"state": "AVAILABLE"' || it_fail "not AVAILABLE"
   it_sh "$N" "$RCTL system-update-start" | grep -q '"ok": true' || it_fail "start failed"
@@ -182,6 +223,7 @@ run_cycle() {
   it_sh "$N" "systemctl start appmage-os-update-postboot.service 2>/dev/null || $RCTL system-update-mark-boot-result" >/dev/null 2>&1 || true
   local s; for i in $(seq 1 20); do s="$(_status)"; [[ "$s" == SUCCESS ]] && break; sleep 4; done
   [[ "$s" == SUCCESS ]] || it_fail "postboot did not record SUCCESS (got $s)"
+  _same_units_as_a_fresh_computer
   it_log "[$N] PASS cycle"
 }
 
@@ -407,10 +449,11 @@ SCENARIOS=(cycle rollback powerloss-transfer powerloss-commit tampered-manifest 
 _one() {
   local sc="$1"
   it_log "================ SCENARIO: $sc ================"
-  ( cd "$ROOT_DIR" && just instance delete --name "$N" --force ) >/dev/null 2>&1 || true
-  _pkg_artifacts
-  _serve
+  pkill -f "process=qemu-${N}-coldboot" 2>/dev/null || true
+  vm_instance_clear "$ROOT_DIR" "$N" || it_fail "an older disk is in the way"
+  [[ "$sc" == public ]] || { _pkg_artifacts; _serve; }
   case "$sc" in
+    public) run_public ;;
     cycle) run_cycle ;;
     rollback) run_rollback ;;
     powerloss-transfer) run_powerloss_transfer ;;

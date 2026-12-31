@@ -3,7 +3,7 @@
 // reading only {action} turned every answer into Cancel).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SessionEndPrompt, describeGroups, chosen } from "../src/client/components/desktop/SessionEndPrompt.js";
+import { SessionEndPrompt, describeGroups, chosen, introFor } from "../src/client/components/desktop/SessionEndPrompt.js";
 
 const request = { requestId: "se-1", action: "reboot", groups: [
   { app: "org.appmage.Files", appName: "Files", activities: [{ id: "c", label: "Copy photos", kind: "interrupts", policy: "lost" }] },
@@ -83,4 +83,52 @@ test("a remote-session Suspend asks Cancel / Suspend anyway and never offers Whe
   assert.deepEqual(anyway.calls.at(-1), ["SessionEndRpc.decide", { requestId: "se-2", decision: "now" }]);
   const cancelled = await run(null);
   assert.deepEqual(cancelled.calls.at(-1), ["SessionEndRpc.decide", { requestId: "se-2", decision: "cancel" }]);
+});
+
+const doc = { id: "d", label: "notes.md", kind: "unsaved", policy: "lost", review: true };
+const make = { id: "terminal:s1", label: "make", program: "make", kind: "interrupts", policy: "lost" };
+const ask = async (activities, answer, reason = null) => {
+  const run = prompt([answer]);
+  run.p.host.rpc = async (method, params) => { run.calls.push([method, params]); return method.endsWith("claim") ? { claimed: true, request: { requestId: "se-1", action: "reboot", reason, groups: [{ app: "x", appName: "X", activities }] } } : { ok: true }; };
+  await run.p.show({ requestId: "se-1" });
+  return run;
+};
+
+test("Save is offered when a window can save, When these finish when something finishes by itself", async () => {
+  const buttons = async (activities) => (await ask(activities, null)).dialogs[0].options.actions.map((a) => a.value);
+  assert.deepEqual(await buttons([doc, make]), ["cancel", "when-done", "now", "save"]);
+  assert.deepEqual(await buttons([doc]), ["cancel", "now", "save"]);
+  assert.deepEqual(await buttons([make]), ["cancel", "when-done", "now"]);
+  assert.deepEqual(await buttons([{ ...doc, review: false }]), ["cancel", "now"], "its window did not answer");
+  const { calls, dialogs } = await ask([doc, make], "save");
+  assert.deepEqual(calls.at(-1), ["SessionEndRpc.decide", { requestId: "se-1", decision: "save" }]);
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].options.humanOnly, true);
+  assert.match(dialogs[0].message, /notes\.md[^]*make — will be stopped/u);
+});
+
+test("a virtual machine that is deleted when it stops is named so", async () => {
+  const vm = { id: "machine:trial", label: "trial", program: "trial", kind: "interrupts", policy: "lost" };
+  const { dialogs } = await ask([vm, { ...vm, id: "machine:t2", program: "gone", erased: true }], null);
+  assert.match(dialogs[0].message, /trial — will be stopped\n[^]*gone — will be stopped and deleted with everything in it/u);
+});
+
+test("the sentence above the list says what is in it", () => {
+  assert.equal(introFor(null, [doc]), "There is unsaved work:");
+  assert.equal(introFor(null, [make]), "These are still going on:");
+  assert.match(introFor(null, [doc, make]), /unsaved work, and something/u);
+  assert.match(introFor("unsaved", [make]), /something else is running/u);
+  assert.match(introFor("not-saved", [doc]), /did not answer/u);
+});
+
+test("a question raised again while the answer is on its way is shown, not lost", async () => {
+  const { p, dialogs } = prompt(["now", null]);
+  const rpc = p.host.rpc;
+  let first = true;
+  p.host.rpc = async (method, params) => {
+    if (method.endsWith("decide") && first) { first = false; assert.equal(await p.show({ requestId: "se-1" }), null); }
+    return rpc(method, params);
+  };
+  await p.show({ requestId: "se-1" });
+  assert.equal(dialogs.length, 2);
 });

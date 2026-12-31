@@ -3,7 +3,7 @@
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 export default class LiveCaptionRpc extends BaseRpc {
-  @rpcMethod({ permission: "system-only",
+  @rpcMethod({ ownerApps: ["org.appmage.Settings"], permission: "system-only",
     risk: "read", everyday: true,
     description: "Whether live captions are on, what they listen to (the computer's sound or the microphone), whether audio is being captured now, and the last lines shown. Turn them on or off with the setting accessibility.liveCaptions.",
     intents: ["are live captions on", "what did the captions say", "what was just said"],

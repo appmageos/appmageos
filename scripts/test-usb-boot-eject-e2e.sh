@@ -24,7 +24,7 @@ N="$(it_instance_name usb-eject)"
 KIND="${APPMAGE_E2E_IMAGE_KIND:-dev}"
 PROFILE_JSON='{"fullName":"E2E Test","username":"e2euser","computerName":"e2e-pc","language":"en_US.UTF-8","keyboard":"us","timezone":"UTC","password":"e2etestpass"}'
 
-it_boot_installer "$N" --image-kind "$KIND" --blank-target 32G
+it_boot_installer "$N" --image-kind "$KIND" --blank-target 40G
 it_ensure_efibootmgr "$N"
 
 it_log "[$N] confirming the live boot medium is genuinely USB-transport + removable"

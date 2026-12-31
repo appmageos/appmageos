@@ -194,3 +194,32 @@ test("regression: forgetting where an app goes forgets its chosen place and its 
   await svc.forgetWindowPlace({ app: "files" });
   assert.deepEqual(memoryForgot, ["org.appmage.Files", "org.appmage.Files"], "and the other way round");
 });
+
+/** Two windows of one app with one title, as Files makes them; only viewId tells them apart. */
+function twins() {
+  const d = desktop({ a: { x: 100, y: 100, width: 500, height: 400 }, b: { x: 200, y: 200, width: 500, height: 400 } });
+  for (const v of d.views.values()) Object.assign(v, { appId: "org.appmage.Files", title: "Home - AppMageOS - org.appmage.Files" });
+  d.windows.listWindows = async () => [...d.views.values()].map((v) => ({ id: `tl-${v.id}`, appId: v.appId, title: "Home", viewId: v.id, nativeIncarnation: `i${v.id}`, active: v.id === 10 }));
+  return d;
+}
+
+test("a window named by its id is that window, never another one of the same app", async () => {
+  const { places, views, launched } = twins();
+  const placed = await places.place({ windowId: "tl-11", expectedIncarnation: "i11", slot: "right" });
+  assert.equal(placed.ok, true);
+  assert.deepEqual([views.get("a").x, views.get("b").x], [100, 768]);
+  for (const gone of [{ windowId: "tl-99" }, { windowId: "tl-11", expectedIncarnation: "other" }, { app: "org.appmage.Files", windowId: "tl-99" }]) {
+    assert.equal((await places.place({ ...gone, slot: "left" })).code, "NO_WINDOW");
+  }
+  assert.deepEqual([views.get("a").x, views.get("b").x, launched], [100, 768, []], "nothing moved and nothing was started");
+});
+
+test("two windows of one app tile, and Always open here keeps the place of the one that was asked", async () => {
+  const { places, views } = twins();
+  const tiled = await places.tile({ windowIds: ["tl-11", "tl-10"] });
+  assert.deepEqual(tiled.tiled, ["tl-11", "tl-10"]);
+  assert.deepEqual([views.get("b").x, views.get("a").x], [0, 768]);
+  assert.deepEqual((await places.remember({ app: "org.appmage.Files", windowId: "tl-11" })).place, { slot: "left" });
+  const half = await places.tile({ windowIds: ["tl-10", "tl-99"] });
+  assert.deepEqual([half.ok, half.failed[0].code], [false, "NO_WINDOW"]);
+});

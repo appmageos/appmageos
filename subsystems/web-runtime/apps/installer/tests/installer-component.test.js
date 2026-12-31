@@ -60,7 +60,7 @@ test("Installer helpers extract without execution and disposal closes state/time
   const { app } = fixture(t);
   const extracted = await extractComponentCapabilities(fileURLToPath(new URL("../src/client/components/OsInstallerApp.js", import.meta.url)),
     fileURLToPath(new URL("../../../../../", import.meta.url)), { packageRoot: fileURLToPath(new URL("../src/client/", import.meta.url)) });
-  assert.deepEqual(extracted.gaps, []); assert.equal(extracted.commands.length, 2); assert.equal(extracted.states.length, 1);
+  assert.deepEqual(extracted.gaps, []); assert.deepEqual(extracted.commands.map(item => item.id).sort(), ["installer.carry.set", "installer.first-run.install", "installer.first-run.try", "installer.page.back", "installer.page.continue", "installer.refresh", "installer.region.set"]); assert.equal(extracted.states.length, 1);
   assert.equal(app._installerObservers.size, 1);
   app.showcaseTimer = setInterval(() => assert.fail("disposed showcase must not tick"), 1000);
   const retained = app.chooseInstall; app.destroy();
@@ -378,7 +378,10 @@ test("Every code the installer service sends has its own sentence", async () => 
   const daemon = await readFile(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage-installerd.py", import.meta.url), "utf8");
   const ctl = await readFile(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage-installerctl", import.meta.url), "utf8");
   const service = await readFile(new URL("../src/server/services/InstallerService.js", import.meta.url), "utf8");
-  const sent = new Set();
+  const partitions = await readFile(new URL("../../../../../mkosi.extra/usr/lib/appmage/appmage_manual_partitions.py", import.meta.url), "utf8");
+  // What stops a plan, or must be known about it, when the person chooses partitions.
+  const sent = new Set([...partitions.matchAll(/(?:PartitionError\(|problems\.append\(\{"code": |code = |else )"([A-Z][A-Z0-9_]{2,63})"/g)].map(match => match[1]));
+  assert.ok(sent.size >= 9, `found only ${sent.size} partition codes`);
   for (const source of [daemon, ctl, service]) {
     for (const match of source.matchAll(/(?:InstallerError|ProfileError|bus_error|fail|error_code\([^,]+,)\(?\s*"([A-Z][A-Z0-9_]{2,63})"/g)) sent.add(match[1]);
     for (const match of source.matchAll(/(?:code: |return )"([A-Z][A-Z0-9_]{2,63})"/g)) sent.add(match[1]);

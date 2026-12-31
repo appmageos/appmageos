@@ -6,7 +6,7 @@
 // lease renewal). A late connection handler now meets existing sockets, and
 // the latest unhandled fire-and-forget event is replayed to it.
 import { describe, expect, test } from "bun:test";
-import { SessionServer } from "../../src/session/SessionServer.js";
+import { LATER_SERVICES_LIVE_MS, LATER_SERVICES_MS, SessionServer } from "../../src/session/SessionServer.js";
 import * as main from "../../src/session/main.js";
 
 function fakeWebSocket() {
@@ -54,5 +54,23 @@ describe("services that start after pages reconnected", () => {
     await settle();
     expect(introduced.length).toBe(2);
     expect(new Set(introduced).size).toBe(2);
+  });
+});
+
+describe("services nobody waits for start also without a drawn desktop", () => {
+  const startedAfter = async (isLive, ms) => {
+    const server = new SessionServer({ authenticate: async () => ({}), isLive, logger: { error() {}, info() {}, warn() {}, debug() {} } });
+    let started = false;
+    server.registry.startDeferred = async () => { started = true; };
+    server.startLaterServicesAnyway({ installedMs: 20, liveMs: 200 });
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return started;
+  };
+  test("on an installed system after the short wait, in the live session after the long one", async () => {
+    expect([LATER_SERVICES_MS, LATER_SERVICES_LIVE_MS]).toEqual([12_000, 20_000]);
+    expect(await startedAfter(async () => false, 90)).toBe(true);
+    expect(await startedAfter(async () => true, 90)).toBe(false);
+    expect(await startedAfter(async () => true, 400)).toBe(true);
+    expect(await startedAfter(async () => { throw new Error("unknown"); }, 90)).toBe(true);
   });
 });

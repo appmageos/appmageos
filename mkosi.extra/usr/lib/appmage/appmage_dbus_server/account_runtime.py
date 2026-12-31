@@ -14,7 +14,7 @@ import signal
 import stat
 import time
 
-from . import account_fs
+from . import account_fs, sign_in_photos
 
 LOG = logging.getLogger("appmage-dbus-server.account-runtime")
 PROC = Path("/proc")
@@ -171,7 +171,9 @@ def _clear(parent, name):
 
 
 def forget(uid):
-    """After homed let the account go: nothing under /run may greet the next one with the UID."""
+    """After homed let the account go: nothing under /run, and no photo on the
+    sign-in screen, may greet the next one with the UID."""
+    sign_in_photos.clear(uid)
     detach_runtime(uid)
     for relative in RUNTIME:
         try:

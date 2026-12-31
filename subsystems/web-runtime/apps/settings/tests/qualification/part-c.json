@@ -1,0 +1,3191 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Settings",
+  "part": "C",
+  "reviewedSources": [
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AppearancePanel.js",
+      "digest": "sha256:e71e534361507a0790b53c0a54786b5e4e2a1960790017ab9e62b4b4bdab29d6"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/BackgroundPanel.js",
+      "digest": "sha256:1968ac5bccdcac2c90ae29bda108cfb7f37e472bf92b9c98607d882b3180edd7"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/BackgroundSelector.js",
+      "digest": "sha256:64e25bb2ff19e47e0accb81a5a8244864d1e82793ae2c2b5eb915af3b6d23ea6"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/LoginScreenPanel.js",
+      "digest": "sha256:70d546434e5e4975648e83dc317629606e1bbc2c24969897e67a864640c9c0b1"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/DockPanel.js",
+      "digest": "sha256:e728d4c86b399410d483d21966f7e8295ccc09232614eb72ed4d0a9671ddef2f"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/DisplayPanel.js",
+      "digest": "sha256:e7b9bf4d024a0de73b2f9c6992cc3c18b30fd35b3a5a91af3343798129577c73"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/NightLightSection.js",
+      "digest": "sha256:ec342b4c1d48779493d8a93aa2e9a6f5cee65cc4f41d98104fee12dedfda6ee9"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AudioPanel.js",
+      "digest": "sha256:a3eb2ee1ee60b37148cdc52100eace1961f675f49a3cf876e014805e680bf1c7"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/NotificationsPanel.js",
+      "digest": "sha256:8528d10c19a9240b0f7282c20d7bccc21d6521f707e6a396d87bb9b3841262cd"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/DefaultAppsPanel.js",
+      "digest": "sha256:36d60bdea77425746c76f82ed5d6a391a9c0e851607a1332bd3d057c18657f41"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/LauncherAppsPanel.js",
+      "digest": "sha256:e23d0230c7b97136e7e2731a93ac8340e14bd59485acb73585fe09f9902b5e85"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/LanguagePanel.js",
+      "digest": "sha256:0f489385f574a76669c0bbcda88d4776363514ae657169835253df5d3ea86eb5"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/KeyboardLayoutsSection.js",
+      "digest": "sha256:272f82af44b575eb635f157befc23b40374c466b52c40c65b47c04d9b282fe35"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/DateTimePanel.js",
+      "digest": "sha256:572f56b35fe7e5dc88bf87b2049b64db1f553977f75139f704fbea981fb3ab1f"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/ClockByHandSection.js",
+      "digest": "sha256:9a7ade4949c9725ea8d5ec56646215eac11b96e76ae749f04f49e71231ffe8f0"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/KeyboardPanel.js",
+      "digest": "sha256:bb064c09935ff673907dd0d929509822a6efc7a2066e76c771cd0addb9252e68"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AccessibilityPanel.js",
+      "digest": "sha256:b740a300ff3c47717c1d4e19e2d78e68fb7b330a365761b1445c7022f752e240"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/MouseTouchpadPanel.js",
+      "digest": "sha256:7af45b6405c0ff37f3f6651075ec1e00f8b2ca55abc1591af73d86870837042a"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/WorkspacesPanel.js",
+      "digest": "sha256:084b628a88e6511f2b3d1a5a66bdf6b070ead33e62f9beb44762b65dcd66f084"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/WindowBehaviorPanel.js",
+      "digest": "sha256:561117ced2b96a1cbd0f46c41ae62d1bc10426d0161356dc8be7928f5e0c94f4"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/windowPositions.js",
+      "digest": "sha256:4d5a5b344dfad3359391ffb6e875d81cb91c34f87150294f67ce3caa6e2f0c22"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/StartupPanel.js",
+      "digest": "sha256:155f44a306c630d1164ba9163a50408624c5a06509df24ec8fbce83081e6a092"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/FileSearchPanel.js",
+      "digest": "sha256:1268769784bda9a00dcd30fee20534fd8ab647bf9ee1f4957a10cd5e8fd8dda5"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/PowerPanel.js",
+      "digest": "sha256:9a6dd6457886f5ff832b9909d24006a2a30df1124aaca7c0e7d8a53469183cdd"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/system-ui-server/src/server/services/WallpaperService.js",
+      "digest": "sha256:6624f4c9b9e104515c48c1d59160b24774de87211d38a6d86d56785c11aa5d0b"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/os-config/Audio.js",
+      "digest": "sha256:dd0a5430009df8eeea1c9ba929a0b0f5178b93b4dc102c0a1a291f16b8cfb2d2"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/os-config/SettingsSchema.js",
+      "digest": "sha256:745473c8c77a518e0b034591fc450cc4f39e6717bdb8bfabb4a02e35a412fe2e"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/system-ui-server/src/server/helpers/os-config/settings-schema.json",
+      "digest": "sha256:f357c634c8ecaf78614c90372ee4f289305f8f0d8a07ef42b746d8a434a3fa78"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "appearance-style",
+      "page": "appearance",
+      "summary": "Change the desktop style (theme).",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setDesktopStyle",
+        "input": {
+          "style": "mac"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getDesktopStyle"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/desktop-style.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-style.json"
+    },
+    {
+      "id": "appearance-mode",
+      "page": "appearance",
+      "summary": "Switch between light and dark mode.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setAppearanceTheme",
+        "input": {
+          "mode": "dark"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getAppearanceTheme"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/appearance-theme.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-mode.json"
+    },
+    {
+      "id": "appearance-delete-theme",
+      "page": "appearance",
+      "summary": "Delete a theme the person installed; a built-in one is refused.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "ThemeRpc.removeTheme",
+        "input": {
+          "id": "my-theme"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "ThemeRpc.listThemes"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/themes-v2.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-delete-theme.json"
+    },
+    {
+      "id": "appearance-more-themes",
+      "page": "appearance",
+      "summary": "Open App Center to get more themes.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopAppRegistryRpc.launchApp",
+        "input": {
+          "id": "org.appmage.AppCenter"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.listWindows"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/appearance-dock-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-more-themes.json"
+    },
+    {
+      "id": "appearance-accent",
+      "page": "appearance",
+      "summary": "Choose the accent colour.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "accent",
+          "value": "#ef4444"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-accent.json"
+    },
+    {
+      "id": "appearance-icon-accent",
+      "page": "appearance",
+      "summary": "Choose the icon colour.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "iconAccent",
+          "value": "#22c55e"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-icon-accent.json"
+    },
+    {
+      "id": "appearance-contrast",
+      "page": "appearance",
+      "summary": "Choose normal or high contrast.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "contrast",
+          "value": "high"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-contrast.json"
+    },
+    {
+      "id": "appearance-reduced-motion",
+      "page": "appearance",
+      "summary": "Reduce motion.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "reducedMotion",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-reduced-motion.json"
+    },
+    {
+      "id": "appearance-solidify",
+      "page": "appearance",
+      "summary": "Set how solid windows and panels are.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "solidify",
+          "value": 60
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-solidify.json"
+    },
+    {
+      "id": "appearance-ui-font",
+      "page": "appearance",
+      "summary": "Choose the interface font.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "uiFont",
+          "value": "Inter"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-ui-font.json"
+    },
+    {
+      "id": "appearance-content-font",
+      "page": "appearance",
+      "summary": "Choose the document font.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "contentFont",
+          "value": "Inter"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-content-font.json"
+    },
+    {
+      "id": "appearance-terminal-font",
+      "page": "appearance",
+      "summary": "Choose the terminal font.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "terminalFont",
+          "value": "JetBrains Mono"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-terminal-font.json"
+    },
+    {
+      "id": "appearance-ui-font-size",
+      "page": "appearance",
+      "summary": "Set the interface text size.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "uiFontSize",
+          "value": 15
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-ui-font-size.json"
+    },
+    {
+      "id": "appearance-content-font-size",
+      "page": "appearance",
+      "summary": "Set the document text size.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "contentFontSize",
+          "value": 17
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-content-font-size.json"
+    },
+    {
+      "id": "appearance-terminal-font-size",
+      "page": "appearance",
+      "summary": "Set the terminal text size.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "appearance",
+          "key": "terminalFontSize",
+          "value": 15
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/appearance-terminal-font-size.json"
+    },
+    {
+      "id": "background-own-picture",
+      "page": "background",
+      "summary": "Use a picture of your own.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.saveBackgroundSettings",
+        "input": {
+          "target": "desktop",
+          "config": {
+            "type": "image",
+            "value": "~/Pictures/mine.jpg"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.getWallpapers"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/wallpaper-own-picture.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/background-own-picture.json"
+    },
+    {
+      "id": "background-keep-side",
+      "page": "background",
+      "summary": "Choose which side of a picture stays when it fills a display of another shape.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.saveBackgroundSettings",
+        "input": {
+          "target": "desktop",
+          "config": {
+            "type": "image",
+            "value": "~/Pictures/mine.jpg",
+            "layout": "cover-left"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.getWallpapers"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/wallpaper-own-picture.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/background-keep-side.json"
+    },
+    {
+      "id": "background-style-picture",
+      "page": "background",
+      "summary": "Use one of the style's wallpapers, or follow the style.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.saveBackgroundSettings",
+        "input": {
+          "target": "desktop",
+          "config": {
+            "type": "theme",
+            "value": ""
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.getWallpapers"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/themes-v2.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/background-style-picture.json"
+    },
+    {
+      "id": "background-colour",
+      "page": "background",
+      "summary": "Use a colour or a gradient.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.saveBackgroundSettings",
+        "input": {
+          "target": "desktop",
+          "config": {
+            "type": "color",
+            "value": "#123456"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.getWallpapers"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/wallpaper-follow-theme.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/background-colour.json"
+    },
+    {
+      "id": "background-dynamic",
+      "page": "background",
+      "summary": "Use a wallpaper that changes by itself, with its source and interval.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.saveBackgroundSettings",
+        "input": {
+          "target": "desktop",
+          "config": {
+            "type": "dynamic",
+            "value": "",
+            "dynamicConfig": {
+              "source": "theme"
+            }
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.getWallpapers"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/wallpaper-follow-theme.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/background-dynamic.json"
+    },
+    {
+      "id": "login-screen-wallpaper",
+      "page": "greeter",
+      "summary": "Choose the login screen's wallpaper.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.saveBackgroundSettings",
+        "input": {
+          "target": "login",
+          "config": {
+            "type": "image",
+            "value": "/assets/wallpaper.jpg"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "WallpaperRpc.getWallpapers"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/login-screen.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/login-screen-wallpaper.json",
+      "humanApproval": "An administrator approves it with a password; the Assistant asks and never answers that question itself."
+    },
+    {
+      "id": "login-screen-automatic-login-on",
+      "page": "greeter",
+      "summary": "Turn on automatic login for an account whose home folder does not need the password.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.enableAutologin",
+        "input": {
+          "username": "sam"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getAutologinStatus"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/login-screen-automatic-login-on.json",
+      "humanApproval": "An administrator approves it with a password; the Assistant asks and never answers that question itself."
+    },
+    {
+      "id": "login-screen-automatic-login-off",
+      "page": "greeter",
+      "summary": "Turn off automatic login.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.disableAutologin",
+        "input": {}
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getAutologinStatus"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/login-screen-automatic-login-off.json",
+      "humanApproval": "An administrator approves it with a password; the Assistant asks and never answers that question itself."
+    },
+    {
+      "id": "login-screen-lock-actions",
+      "page": "greeter",
+      "summary": "Show or hide sign out, restart and shut down on the lock screen.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveGreeterSettings",
+        "input": {
+          "settings": {
+            "lockScreenActions": false
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getGreeterSettings"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/login-screen-lock-actions.json",
+      "humanApproval": "An administrator approves it with a password; the Assistant asks and never answers that question itself."
+    },
+    {
+      "id": "dock-layout-preset",
+      "page": "dock",
+      "summary": "Choose how the panels are laid out: a preset, the style's, or your own.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "panel",
+          "settings": {
+            "presetMode": "custom"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/dock-layout-preset.json"
+    },
+    {
+      "id": "dock-add-delete-panel",
+      "page": "dock",
+      "summary": "Add a panel, or delete one while another stays.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "panel",
+          "settings": {
+            "presetMode": "custom",
+            "panels": [
+              {
+                "id": "p1",
+                "position": "top",
+                "height": 40,
+                "layout": {
+                  "left": [
+                    "launcher"
+                  ],
+                  "center": [],
+                  "right": [
+                    "clock"
+                  ]
+                }
+              },
+              {
+                "id": "p2",
+                "position": "bottom",
+                "height": 48,
+                "layout": {
+                  "left": [],
+                  "center": [
+                    "dock"
+                  ],
+                  "right": []
+                }
+              }
+            ]
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/dock-add-delete-panel.json"
+    },
+    {
+      "id": "dock-panel-place",
+      "page": "dock",
+      "summary": "Put a panel at another edge, set its height, or let it hide by itself.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setPanel",
+        "input": {
+          "position": "bottom",
+          "height": 48,
+          "autoHide": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getPanels"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/panel-layout.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/dock-panel-place.json"
+    },
+    {
+      "id": "dock-panel-applets",
+      "page": "dock",
+      "summary": "Add, move or remove an applet of a panel.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setPanel",
+        "input": {
+          "addApplet": {
+            "id": "systemmonitor",
+            "area": "right"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getPanels"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/panel-layout.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/dock-panel-applets.json"
+    },
+    {
+      "id": "dock-panel-of-a-display",
+      "page": "dock",
+      "summary": "Change a panel that only one display has.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setPanel",
+        "input": {
+          "monitor": "HDMI-A-1",
+          "position": "left"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getPanels"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/monitor-panels.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/dock-panel-of-a-display.json"
+    },
+    {
+      "id": "dock-panel-width",
+      "page": "dock",
+      "summary": "Keep a panel in the middle of a wide display.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "panel",
+          "settings": {
+            "presetMode": "custom",
+            "panels": [
+              {
+                "id": "p1",
+                "position": "top",
+                "height": 40,
+                "maxWidth": 1920,
+                "layout": {
+                  "left": [
+                    "launcher"
+                  ],
+                  "center": [],
+                  "right": [
+                    "clock"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/dock-panel-width.json"
+    },
+    {
+      "id": "display-scale",
+      "page": "display",
+      "summary": "Set how large everything on the screen is.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "display",
+          "key": "scale",
+          "value": 1.25
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getDisplays"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/display-scale-setting.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-scale.json"
+    },
+    {
+      "id": "display-arrangement",
+      "page": "display",
+      "summary": "Set resolution, refresh rate, rotation, place, on or off and the main screen of each monitor.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "display",
+          "settings": {
+            "monitors": [
+              {
+                "name": "DP-1",
+                "resolution": "1920x1080",
+                "scale": 1,
+                "x": 0,
+                "y": 0,
+                "enabled": true
+              }
+            ],
+            "mainMonitor": "DP-1"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getDisplays"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/display-sets-and-window-rescue.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-arrangement.json",
+      "limitations": [
+        "Settings asks the person at the screen to keep a new arrangement and puts the old one back after some seconds without an answer; that answer is a person's only."
+      ]
+    },
+    {
+      "id": "display-night-light",
+      "page": "display",
+      "summary": "Turn night light on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setSystemControl",
+        "input": {
+          "type": "nightLight",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getNightLight"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-night-light.json"
+    },
+    {
+      "id": "display-night-light-warmth",
+      "page": "display",
+      "summary": "Set how warm night light is.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setNightLight",
+        "input": {
+          "warmth": 3500
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getNightLight"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/night-light.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-night-light-warmth.json"
+    },
+    {
+      "id": "display-night-light-times",
+      "page": "display",
+      "summary": "Choose when night light is on: always, fixed times, or sunset to sunrise.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setNightLight",
+        "input": {
+          "schedule": "times",
+          "from": "20:00",
+          "until": "06:30"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getNightLight"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/night-light.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-night-light-times.json"
+    },
+    {
+      "id": "display-brightness",
+      "page": "display",
+      "summary": "Set the brightness of an external display.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setMonitorPicture",
+        "input": {
+          "monitor": "HDMI-A-1",
+          "brightness": 60
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getMonitorPicture"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/monitor-picture.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-brightness.json",
+      "limitations": [
+        "Only for a display that can do it; the answer says when it can't."
+      ]
+    },
+    {
+      "id": "display-night-light-per-display",
+      "page": "display",
+      "summary": "Leave one display out of night light, or take it in again.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setMonitorPicture",
+        "input": {
+          "monitor": "HDMI-A-1",
+          "nightLight": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getMonitorPicture"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/monitor-picture.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-night-light-per-display.json"
+    },
+    {
+      "id": "display-variable-refresh",
+      "page": "display",
+      "summary": "Turn a display's variable refresh rate on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setMonitorPicture",
+        "input": {
+          "monitor": "HDMI-A-1",
+          "vrr": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getMonitorPicture"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/monitor-picture.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-variable-refresh.json",
+      "limitations": [
+        "Only for a display that can do it; the answer says when it can't."
+      ]
+    },
+    {
+      "id": "display-ten-bit",
+      "page": "display",
+      "summary": "Turn a display's 10-bit colour on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setMonitorPicture",
+        "input": {
+          "monitor": "HDMI-A-1",
+          "tenBit": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getMonitorPicture"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/monitor-picture.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-ten-bit.json",
+      "limitations": [
+        "Only for a display that can do it; the answer says when it can't."
+      ]
+    },
+    {
+      "id": "display-panels",
+      "page": "display",
+      "summary": "Choose whether another display has the main display's panels, none, or its own.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setMonitorPanels",
+        "input": {
+          "monitor": "HDMI-A-1",
+          "panels": "none"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getPanels"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/monitor-panels.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-panels.json"
+    },
+    {
+      "id": "display-dock-windows",
+      "page": "display",
+      "summary": "Choose whether a display's dock lists all windows or only that display's.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setMonitorPanels",
+        "input": {
+          "monitor": "HDMI-A-1",
+          "dockWindows": "monitor"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getPanels"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/monitor-panels.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/display-dock-windows.json"
+    },
+    {
+      "id": "sound-output-device",
+      "page": "audio",
+      "summary": "Choose where sound plays.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "audio",
+          "settings": {
+            "defaultSinkId": 45
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getAudioState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/audio-devices.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-output-device.json"
+    },
+    {
+      "id": "sound-input-device",
+      "page": "audio",
+      "summary": "Choose the microphone.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "audio",
+          "settings": {
+            "defaultSourceId": 87
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getAudioState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-input-device.json"
+    },
+    {
+      "id": "sound-output-volume",
+      "page": "audio",
+      "summary": "Set the volume, or mute.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "audio",
+          "settings": {
+            "volume": 45,
+            "muted": false
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getAudioState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/audio-devices.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-output-volume.json"
+    },
+    {
+      "id": "sound-input-volume",
+      "page": "audio",
+      "summary": "Set the microphone level, or mute it.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "audio",
+          "settings": {
+            "inputVolume": 80,
+            "inputMuted": false
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getAudioState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-input-volume.json"
+    },
+    {
+      "id": "sound-category-volume",
+      "page": "audio",
+      "summary": "Set the volume of music, alerts, calls and other kinds of sound.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AudioEngineRpc.setCategoryVolume",
+        "input": {
+          "category": "media",
+          "value": 70
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AudioEngineRpc.getCategoryVolumes"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/audio-engine-service.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-category-volume.json"
+    },
+    {
+      "id": "sound-test-speaker",
+      "page": "audio",
+      "summary": "Play a test sound on the speakers.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.testSpeaker",
+        "input": {
+          "channel": "left"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getAudioState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-test-speaker.json"
+    },
+    {
+      "id": "sound-test-microphone",
+      "page": "audio",
+      "summary": "Test the microphone; the test ends with the window that started it.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.startMicMonitoring",
+        "input": {}
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getAudioState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/microphone-test-ends.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-test-microphone.json"
+    },
+    {
+      "id": "sound-hear-event",
+      "page": "audio",
+      "summary": "Hear one of the system sounds.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AudioEngineRpc.playEvent",
+        "input": {
+          "event": "notification"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AudioEngineRpc.listEventSounds"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/system-sounds.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-hear-event.json"
+    },
+    {
+      "id": "sound-event-sounds",
+      "page": "sound",
+      "summary": "Notification and Assistant sounds on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "sounds",
+          "key": "eventSounds",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-event-sounds.json"
+    },
+    {
+      "id": "sound-feedback-sounds",
+      "page": "sound",
+      "summary": "Feedback sounds on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "sounds",
+          "key": "feedbackSounds",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-feedback-sounds.json"
+    },
+    {
+      "id": "sound-reduce-sounds",
+      "page": "sound",
+      "summary": "Only calls and urgent alerts make a sound.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "sounds",
+          "key": "reduceSounds",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/sound-reduce-sounds.json"
+    },
+    {
+      "id": "notifications-group-by-app",
+      "page": "notifications",
+      "summary": "Group notifications by app.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "notifications",
+          "key": "groupByApp",
+          "value": "on"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/notifications-group-by-app.json"
+    },
+    {
+      "id": "notifications-wide-screens",
+      "page": "notifications",
+      "summary": "Choose where notifications pop up on an ultrawide display.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "notifications",
+          "key": "wideScreens",
+          "value": "middle"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/notifications-wide-screens.json"
+    },
+    {
+      "id": "notifications-ai-summaries",
+      "page": "notifications",
+      "summary": "Summaries of busy notification stacks.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "notifications",
+          "key": "aiSummaries",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/notifications-ai-summaries.json"
+    },
+    {
+      "id": "notifications-focus-mode",
+      "page": "notifications",
+      "summary": "Turn a focus mode or Do Not Disturb on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.setFocusMode",
+        "input": {
+          "mode": "dnd"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.getFocus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/focus-modes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/notifications-focus-mode.json"
+    },
+    {
+      "id": "notifications-save-focus-mode",
+      "page": "notifications",
+      "summary": "Add or change a focus mode: its name, who gets through, and when it starts.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.saveFocusMode",
+        "input": {
+          "id": "reading",
+          "name": "Reading"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.getFocus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/focus-modes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/notifications-save-focus-mode.json"
+    },
+    {
+      "id": "notifications-delete-focus-mode",
+      "page": "notifications",
+      "summary": "Delete a focus mode of your own.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.deleteFocusMode",
+        "input": {
+          "id": "reading"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.getFocus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/focus-modes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/notifications-delete-focus-mode.json"
+    },
+    {
+      "id": "notifications-app-priority",
+      "page": "notifications",
+      "summary": "Choose what notifications of an app may do.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.setAppPriority",
+        "input": {
+          "appId": "org.appmage.Mail",
+          "priority": "quiet"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.getFocus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/focus-modes.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/notifications-app-priority.json"
+    },
+    {
+      "id": "notifications-summary-leave-out",
+      "page": "notifications",
+      "summary": "Leave an app out of the summaries.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.setSummaryExcluded",
+        "input": {
+          "appId": "org.appmage.Mail",
+          "excluded": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "NotificationRpc.getFocus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/notification-summaries.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/notifications-summary-leave-out.json"
+    },
+    {
+      "id": "default-apps-choose",
+      "page": "default-apps",
+      "summary": "Choose the app that opens a type of file or link.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "desktop.associations",
+          "settings": {
+            "text/plain": "org.appmage.TextEditor"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/default-apps-choose.json"
+    },
+    {
+      "id": "default-apps-own-category",
+      "page": "default-apps",
+      "summary": "Add, change or delete a category of file types of your own.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "default-app-categories",
+          "settings": {
+            "categories": [
+              {
+                "id": "drawings",
+                "name": "Drawings",
+                "types": [
+                  "image/svg+xml"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/default-apps-own-category.json"
+    },
+    {
+      "id": "default-apps-reset",
+      "page": "default-apps",
+      "summary": "Go back to the apps the system suggests.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "desktop.associations",
+          "settings": {}
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/default-apps-reset.json"
+    },
+    {
+      "id": "launcher-hide-app",
+      "page": "launcher-apps",
+      "summary": "Hide an app in the launcher, or show it again.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopAppRegistryRpc.toggleAppVisibility",
+        "input": {
+          "appId": "org.appmage.Calculator",
+          "visible": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopAppRegistryRpc.listApps"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/launcher-hide-app.json"
+    },
+    {
+      "id": "launcher-search-sources",
+      "page": "launcher-apps",
+      "summary": "Choose which sources the search uses.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "omnisearch",
+          "settings": {
+            "providers": {
+              "apps": {
+                "enabled": true
+              },
+              "files": {
+                "enabled": false
+              }
+            }
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/launcher-search-sources.json"
+    },
+    {
+      "id": "launcher-search-results",
+      "page": "launcher-apps",
+      "summary": "Set how many results the search shows.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "omnisearch",
+          "settings": {
+            "maxResults": 12
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/launcher-search-results.json"
+    },
+    {
+      "id": "language-choose",
+      "page": "language",
+      "summary": "Choose the language of the desktop and its apps.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "locale",
+          "key": "language",
+          "value": "ta"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/settings-schema.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/language-choose.json"
+    },
+    {
+      "id": "language-formats",
+      "page": "language",
+      "summary": "Choose how dates, numbers, currency and measurements are written.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "locale",
+          "key": "formats",
+          "value": "en_IN.UTF-8"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/language-formats.json"
+    },
+    {
+      "id": "language-keyboard-layouts",
+      "page": "language",
+      "summary": "Choose the keyboard layouts and the key that switches between them.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setKeyboardLayouts",
+        "input": {
+          "layouts": [
+            {
+              "layout": "us"
+            },
+            {
+              "layout": "in",
+              "variant": "tam"
+            }
+          ]
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getKeyboardState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/keyboard-layout-switching.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/language-keyboard-layouts.json"
+    },
+    {
+      "id": "date-time-zone",
+      "page": "locale",
+      "summary": "Set this computer's time zone.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "locale",
+          "settings": {
+            "timezone": "Asia/Kolkata"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/date-time-zone.json"
+    },
+    {
+      "id": "date-time-network-time",
+      "page": "locale",
+      "summary": "Turn automatic network time on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setAutomaticTime",
+        "input": {
+          "enabled": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/set-clock.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/date-time-network-time.json",
+      "humanApproval": "An administrator approves it with a password; the Assistant asks and never answers that question itself."
+    },
+    {
+      "id": "date-time-use24h",
+      "page": "date-time",
+      "summary": "Show the time with 24 hours or with AM and PM.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "locale",
+          "key": "use24h",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/date-time-use24h.json"
+    },
+    {
+      "id": "date-time-world-clocks",
+      "page": "locale",
+      "summary": "Add or remove a world clock.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "locale",
+          "settings": {
+            "worldClocks": [
+              "UTC",
+              "Asia/Tokyo"
+            ]
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/date-time-world-clocks.json"
+    },
+    {
+      "id": "date-time-clock-by-hand",
+      "page": "locale",
+      "summary": "Set the clock by hand while automatic time is off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.setClock",
+        "input": {
+          "date": "2026-12-25",
+          "time": "10:30"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getTimezone"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/set-clock.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/date-time-clock-by-hand.json",
+      "humanApproval": "An administrator approves it with a password; the Assistant asks and never answers that question itself."
+    },
+    {
+      "id": "keyboard-set-shortcut",
+      "page": "keyboard",
+      "summary": "Give a shortcut other keys.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setShortcut",
+        "input": {
+          "id": "terminal",
+          "keys": "Super+T"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getGlobalShortcuts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/global-shortcuts.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/keyboard-set-shortcut.json"
+    },
+    {
+      "id": "keyboard-reset-shortcuts",
+      "page": "keyboard",
+      "summary": "Put every shortcut back on the keys the system ships.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.resetShortcuts",
+        "input": {}
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getGlobalShortcuts"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/global-shortcuts.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/keyboard-reset-shortcuts.json"
+    },
+    {
+      "id": "accessibility-magnifier",
+      "page": "accessibility",
+      "summary": "Magnifier on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "magnifier",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-magnifier.json"
+    },
+    {
+      "id": "accessibility-magnifier-zoom",
+      "page": "accessibility",
+      "summary": "Set how much the magnifier zooms in.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "magnifierZoom",
+          "value": 4
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-magnifier-zoom.json"
+    },
+    {
+      "id": "accessibility-magnifier-follow",
+      "page": "accessibility",
+      "summary": "Choose what the magnifier follows.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "magnifierFollow",
+          "value": "focus"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-magnifier-follow.json"
+    },
+    {
+      "id": "accessibility-magnifier-mode",
+      "page": "accessibility",
+      "summary": "Zoom the whole screen or a lens.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "magnifierMode",
+          "value": "lens"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-magnifier-mode.json"
+    },
+    {
+      "id": "accessibility-magnifier-lens-size",
+      "page": "accessibility",
+      "summary": "Set the size of the lens.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "magnifierLensSize",
+          "value": 400
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-magnifier-lens-size.json"
+    },
+    {
+      "id": "accessibility-color-filter",
+      "page": "accessibility",
+      "summary": "Choose a colour filter.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "colorFilter",
+          "value": "grayscale"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-color-filter.json"
+    },
+    {
+      "id": "accessibility-cursor-size",
+      "page": "accessibility",
+      "summary": "Set the size of the pointer.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "cursorSize",
+          "value": "large"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-cursor-size.json"
+    },
+    {
+      "id": "accessibility-live-captions",
+      "page": "accessibility",
+      "summary": "Live captions on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "liveCaptions",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-live-captions.json"
+    },
+    {
+      "id": "accessibility-live-captions-source",
+      "page": "accessibility",
+      "summary": "Choose what live captions listen to.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "liveCaptionsSource",
+          "value": "microphone"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-live-captions-source.json"
+    },
+    {
+      "id": "accessibility-screen-reader",
+      "page": "accessibility",
+      "summary": "Screen reader on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "accessibility",
+          "key": "screenReader",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/accessibility-screen-reader.json"
+    },
+    {
+      "id": "pointer-mouse-cursor-speed",
+      "page": "mouse-touchpad",
+      "summary": "Set the mouse pointer's speed.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "input-devices",
+          "settings": {
+            "mouse_cursor_speed": 0.3
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getInputDevicesState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/pointer-mouse-cursor-speed.json"
+    },
+    {
+      "id": "pointer-left-handed-mode",
+      "page": "mouse-touchpad",
+      "summary": "Swap the mouse buttons for the left hand.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "input-devices",
+          "settings": {
+            "left_handed_mode": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getInputDevicesState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/pointer-left-handed-mode.json"
+    },
+    {
+      "id": "pointer-touchpad-cursor-speed",
+      "page": "mouse-touchpad",
+      "summary": "Set the touchpad pointer's speed.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "input-devices",
+          "settings": {
+            "touchpad_cursor_speed": 0.2
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getInputDevicesState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/pointer-touchpad-cursor-speed.json"
+    },
+    {
+      "id": "pointer-touchpad-tap-to-click",
+      "page": "mouse-touchpad",
+      "summary": "Tap to click on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "input-devices",
+          "settings": {
+            "touchpad_tap_to_click": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getInputDevicesState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/pointer-touchpad-tap-to-click.json"
+    },
+    {
+      "id": "pointer-touchpad-natural-scroll",
+      "page": "mouse-touchpad",
+      "summary": "Natural scrolling on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "input-devices",
+          "settings": {
+            "touchpad_natural_scroll": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getInputDevicesState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/pointer-touchpad-natural-scroll.json"
+    },
+    {
+      "id": "pointer-touchpad-gestures",
+      "page": "mouse-touchpad",
+      "summary": "Touchpad gestures on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "input-devices",
+          "settings": {
+            "touchpad_gestures": false
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getInputDevicesState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/pointer-touchpad-gestures.json"
+    },
+    {
+      "id": "workspaces-grid",
+      "page": "workspaces",
+      "summary": "Set how many workspaces there are.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.configureWorkspaceGrid",
+        "input": {
+          "width": 3,
+          "height": 1
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.getWorkspaceState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/workspace-grid-saved.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/workspaces-grid.json"
+    },
+    {
+      "id": "workspaces-names",
+      "page": "workspaces",
+      "summary": "Name the workspaces.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "workspaces",
+          "settings": {
+            "names": [
+              "Work",
+              "Social"
+            ]
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/workspaces-names.json"
+    },
+    {
+      "id": "workspaces-local-desktop",
+      "page": "workspaces",
+      "summary": "Keep widgets, files and launchers on their own workspace.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "workspaces",
+          "settings": {
+            "localizeDesktop": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/workspaces-local-desktop.json"
+    },
+    {
+      "id": "workspaces-local-panels",
+      "page": "workspaces",
+      "summary": "Let each workspace have its own panels.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.saveSettings",
+        "input": {
+          "name": "workspaces",
+          "settings": {
+            "localizePanels": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/workspaces-local-panels.json"
+    },
+    {
+      "id": "workspaces-several-displays",
+      "page": "workspaces",
+      "summary": "Choose what the other displays do when the workspace changes.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "workspaces",
+          "key": "monitors",
+          "value": "main"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/workspaces-several-displays.json"
+    },
+    {
+      "id": "windows-mini-position",
+      "page": "windows",
+      "summary": "Choose where mini windows sit.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "miniPosition",
+          "value": "top-right"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-mini-position.json"
+    },
+    {
+      "id": "windows-keep-apps-ready",
+      "page": "windows",
+      "summary": "Keep some apps ready in the background.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "keepAppsReady",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-keep-apps-ready.json"
+    },
+    {
+      "id": "windows-not-ready-apps",
+      "page": "windows",
+      "summary": "Choose the apps that are not kept ready.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "notReadyApps",
+          "value": "org.appmage.Agent"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-not-ready-apps.json"
+    },
+    {
+      "id": "windows-snap-to-edges",
+      "page": "windows",
+      "summary": "Snap windows to edges and corners.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "snapToEdges",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-snap-to-edges.json"
+    },
+    {
+      "id": "windows-snap-to-grid",
+      "page": "windows",
+      "summary": "Snap windows to a grid.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "snapToGrid",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-snap-to-grid.json"
+    },
+    {
+      "id": "windows-snap-grid",
+      "page": "windows",
+      "summary": "Choose the size of the grid.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "snapGrid",
+          "value": "coarse"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-snap-grid.json"
+    },
+    {
+      "id": "windows-isolate-workspaces",
+      "page": "windows",
+      "summary": "Show only this workspace's windows in the dock and Alt+Tab.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "isolateWorkspaces",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-isolate-workspaces.json"
+    },
+    {
+      "id": "windows-remember-size",
+      "page": "windows",
+      "summary": "Reopen apps at their last size.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "rememberSize",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-remember-size.json"
+    },
+    {
+      "id": "windows-remember-position",
+      "page": "windows",
+      "summary": "Reopen apps where they were.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "rememberPosition",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-remember-position.json"
+    },
+    {
+      "id": "windows-remember-workspace",
+      "page": "windows",
+      "summary": "Reopen apps on their last workspace.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "rememberWorkspace",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-remember-workspace.json"
+    },
+    {
+      "id": "windows-reopen-apps-on-login",
+      "page": "windows",
+      "summary": "Reopen the apps that were open.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "reopenAppsOnLogin",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-reopen-apps-on-login.json"
+    },
+    {
+      "id": "windows-remember-app-state",
+      "page": "windows",
+      "summary": "Apps remember their own view.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "rememberAppState",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-remember-app-state.json"
+    },
+    {
+      "id": "windows-frozen-app-wait-seconds",
+      "page": "windows",
+      "summary": "Set how long to wait before saying an app isn't responding.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "frozenAppWaitSeconds",
+          "value": 20
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-frozen-app-wait-seconds.json"
+    },
+    {
+      "id": "windows-frozen-shell-auto-reload",
+      "page": "windows",
+      "summary": "Reload frozen parts of the desktop by themselves.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "frozenShellAutoReload",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-frozen-shell-auto-reload.json"
+    },
+    {
+      "id": "windows-frozen-app-crash-report",
+      "page": "windows",
+      "summary": "Keep a crash report of a frozen app.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "frozenAppCrashReport",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-frozen-app-crash-report.json"
+    },
+    {
+      "id": "windows-show-assistant-actions",
+      "page": "windows",
+      "summary": "Show what the Assistant does on screen.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "desktop-behavior",
+          "key": "showAssistantActions",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-show-assistant-actions.json"
+    },
+    {
+      "id": "windows-forget-places",
+      "page": "desktop-behavior",
+      "summary": "Forget where windows were last.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.forgetWindowMemory",
+        "input": {}
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.listWindowPlaces"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/window-places.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-forget-places.json"
+    },
+    {
+      "id": "windows-save-layout",
+      "page": "desktop-behavior",
+      "summary": "Save the open windows as a named layout.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.saveWindowLayout",
+        "input": {
+          "name": "Work"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.listWindowPlaces"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/window-places.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-save-layout.json"
+    },
+    {
+      "id": "windows-restore-layout",
+      "page": "desktop-behavior",
+      "summary": "Bring back a saved layout.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.restoreWindowLayout",
+        "input": {
+          "name": "Work"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.listWindowPlaces"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/window-places.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-restore-layout.json"
+    },
+    {
+      "id": "windows-delete-layout",
+      "page": "desktop-behavior",
+      "summary": "Delete a saved layout.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.deleteWindowLayout",
+        "input": {
+          "name": "Work"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.listWindowPlaces"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/window-places.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/windows-delete-layout.json"
+    },
+    {
+      "id": "startup-add",
+      "page": "startup",
+      "summary": "Start a program at sign-in.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.addStartupApp",
+        "input": {
+          "name": "Notes",
+          "exec": "/usr/bin/true",
+          "comment": ""
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.listStartupApps"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/startup-add.json"
+    },
+    {
+      "id": "startup-remove",
+      "page": "startup",
+      "summary": "Stop starting a program at sign-in.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.removeStartupApp",
+        "input": {
+          "id": "notes.desktop"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.listStartupApps"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/startup-remove.json"
+    },
+    {
+      "id": "startup-window-options",
+      "page": "startup",
+      "summary": "Choose how the window of an installed program opens.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppWindowOptionsRpc.set",
+        "input": {
+          "appId": "org.example.App",
+          "options": {
+            "closeToTray": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppWindowOptionsRpc.list"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/app-window-options.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/startup-window-options.json"
+    },
+    {
+      "id": "file-search-enabled",
+      "page": "file-search",
+      "summary": "File search on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "file-index",
+          "key": "enabled",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/file-search-enabled.json"
+    },
+    {
+      "id": "file-search-show-hidden",
+      "page": "file-search",
+      "summary": "Include hidden files.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "file-index",
+          "key": "showHidden",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/file-search-show-hidden.json"
+    },
+    {
+      "id": "file-search-recent-files",
+      "page": "file-search",
+      "summary": "Remember recent files.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "file-index",
+          "key": "recentFiles",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/file-search-recent-files.json"
+    },
+    {
+      "id": "file-search-add-folder",
+      "page": "file-index",
+      "summary": "Search a folder, or leave one out.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "FileIndexRpc.addFolder",
+        "input": {
+          "list": "excluded",
+          "path": "~/Archive"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "FileIndexRpc.getStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/file-search-add-folder.json"
+    },
+    {
+      "id": "file-search-remove-folder",
+      "page": "file-index",
+      "summary": "Take a folder off the list.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "FileIndexRpc.removeFolder",
+        "input": {
+          "list": "excluded",
+          "path": "~/Archive"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "FileIndexRpc.getStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/file-search-remove-folder.json"
+    },
+    {
+      "id": "file-search-rebuild",
+      "page": "file-index",
+      "summary": "Build the index again.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "FileIndexRpc.rebuild",
+        "input": {}
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "FileIndexRpc.getStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/file-index.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/file-search-rebuild.json"
+    },
+    {
+      "id": "file-search-clear-recent",
+      "page": "file-index",
+      "summary": "Clear the recent files.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "LauncherRpc.clearRecentFiles",
+        "input": {}
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/recent-files.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/file-search-clear-recent.json"
+    },
+    {
+      "id": "power-mode",
+      "page": "power",
+      "summary": "Choose performance, balanced or power saver.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "PowerRpc.setPowerMode",
+        "input": {
+          "mode": "balanced"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "PowerRpc.getState"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/power.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-mode.json"
+    },
+    {
+      "id": "power-allow-suspend",
+      "page": "power",
+      "summary": "Allow this computer to sleep.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "allowSuspend",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-allow-suspend.json"
+    },
+    {
+      "id": "power-keep-awake-remote",
+      "page": "power",
+      "summary": "Stay awake while a remote session is connected.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "keepAwakeRemote",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-keep-awake-remote.json"
+    },
+    {
+      "id": "power-dim-when-idle",
+      "page": "power",
+      "summary": "Dim the screen before it turns off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "dimWhenIdle",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-dim-when-idle.json"
+    },
+    {
+      "id": "power-screen-off-minutes",
+      "page": "power",
+      "summary": "Set when the screen turns off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "screenOffMinutes",
+          "value": 20
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-screen-off-minutes.json"
+    },
+    {
+      "id": "power-lock-after-screen-off",
+      "page": "power",
+      "summary": "Lock when the screen turns off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "lockAfterScreenOff",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-lock-after-screen-off.json"
+    },
+    {
+      "id": "power-suspend-on-battery-minutes",
+      "page": "power",
+      "summary": "Set when the computer sleeps on battery.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "suspendOnBatteryMinutes",
+          "value": 30
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-suspend-on-battery-minutes.json"
+    },
+    {
+      "id": "power-suspend-on-ac-minutes",
+      "page": "power",
+      "summary": "Set when the computer sleeps while plugged in.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "suspendOnAcMinutes",
+          "value": 60
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-suspend-on-ac-minutes.json"
+    },
+    {
+      "id": "power-lid-on-battery",
+      "page": "power",
+      "summary": "Choose what closing the lid does on battery.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "lidOnBattery",
+          "value": "lock"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-lid-on-battery.json"
+    },
+    {
+      "id": "power-lid-on-ac",
+      "page": "power",
+      "summary": "Choose what closing the lid does while plugged in.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "lidOnAc",
+          "value": "nothing"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-lid-on-ac.json"
+    },
+    {
+      "id": "power-power-button",
+      "page": "power",
+      "summary": "Choose what the power button does.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "powerButton",
+          "value": "suspend"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-power-button.json"
+    },
+    {
+      "id": "power-show-battery-percent",
+      "page": "power",
+      "summary": "Show the battery percentage.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "showBatteryPercent",
+          "value": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-show-battery-percent.json"
+    },
+    {
+      "id": "power-low-battery-warning",
+      "page": "power",
+      "summary": "Warn when the battery is low.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "lowBatteryWarning",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-low-battery-warning.json"
+    },
+    {
+      "id": "power-auto-power-saver",
+      "page": "power",
+      "summary": "Switch to power saver when the battery is low.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.setSetting",
+        "input": {
+          "group": "power",
+          "key": "autoPowerSaver",
+          "value": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "OSConfigurationRpc.getSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-part-c-jobs.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/power-auto-power-saver.json"
+    },
+    {
+      "id": "date-time-suggested-place",
+      "page": "locale",
+      "summary": "See the time zone suggested for where the computer is.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.guessLocation"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.guessLocation"
+      },
+      "permission": "read",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/date-time-suggested-place.json"
+    }
+  ],
+  "unsupportedJobs": [
+    {
+      "id": "display-keep-arrangement",
+      "page": "display",
+      "summary": "Answer \"Keep this arrangement?\" after a change of the screens.",
+      "closed": "question",
+      "control": {
+        "file": "subsystems/web-runtime/apps/settings/src/client/components/panels/DisplayPanel.js",
+        "id": "btn-keep-display"
+      },
+      "reason": "The question exists to learn whether somebody can still see the screen; an answer by a program would defeat it."
+    },
+    {
+      "id": "display-remember-sign-in-scale",
+      "page": "display",
+      "summary": "Remember the screens' scale for the sign-in screen.",
+      "closed": "inner",
+      "methods": [
+        "OSConfigurationRpc.rememberSignInScale"
+      ],
+      "reason": "Runs only as part of the Keep answer above."
+    }
+  ],
+  "personOnly": []
+}

@@ -20,6 +20,7 @@ import AppMageAccountService from "../src/server/services/AppMageAccountService.
 import WakeActivationService from "../src/server/services/WakeActivationService.js";
 import AIAgentService from "../src/server/services/AIAgentService.js";
 import { CustomRealtimeVoiceEngine } from "../src/server/core/voice/engines/CustomRealtimeVoiceEngine.js";
+import { screenLock } from "./helpers/screen-lock.js";
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 const CLOUD_USAGE = { plan: "Free", models: [{ id: "appmage-basic", weight: 1 }], voice: { stt: { models: [{ id: "appmage-listen" }] }, tts: { models: [{ id: "appmage-speak" }] } } };
@@ -343,7 +344,7 @@ test("regression: the wake word checks readiness BEFORE the chime; not ready sho
       backendManager: { getReadiness: async () => ({ chat: false, voice: false, reason: "needs-account", action: "account-sign-in", message: SENTENCES.needsAccount }) },
     }],
   ]);
-  const service = new WakeActivationService({ getService: async (n) => services.get(n) || null, io: { emit() {} } });
+  const service = new WakeActivationService({ getService: async (n) => services.get(n) || (n === "DesktopWindowService" ? screenLock() : null), io: { emit() {} } });
   await service.initialize();
   service.playActivationSound = async () => { chimes += 1; };
   const res = await service.handleWakeDetected({ target: "assistant", activationId: "w-1" });

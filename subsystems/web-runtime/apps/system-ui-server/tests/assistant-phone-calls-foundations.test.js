@@ -113,7 +113,7 @@ test("takeover sends no summary; the real end sends exactly one, and stores the 
   const summaries = [];
   const { service, saved } = voipFixture({ agentService: { deliverCallSummary: async (s) => { summaries.push(s); } } });
   const { callId } = await service.dial({ target: "sip:clinic@pbx.example.test", accountId: "account-0", mediaOwner: "agent", agentId: "a", intent: "Book Tuesday", initiatorThreadId: "thread-1" });
-  const call = service.getCall(callId);
+  const call = service.calls.get(callId);
   call.state = "ESTABLISHED"; call.establishedAt = new Date().toISOString();
   service.agentSessions.set(callId, fakeSession()); call.agentAttachedAt = Date.now();
   call.transcript.push({ speaker: "assistant", text: "Hi, this is an AI assistant." });
@@ -138,7 +138,7 @@ test("a call the Assistant answered (no initiating conversation) is still stored
   service.accountIdentities.set("account-0", { username: "1000", inboundUsers: ["1000"] });
   await service._handleBaresipEvent({ type: "CALL_INCOMING", payload: { id: "native-in", direction: "incoming", accountaor: "sip:1000@pbx.example.test", peeruri: "sip:caller@example.test" } });
   const call = service.listCalls()[0];
-  const live = service.getCall(call.callId);
+  const live = service.calls.get(call.callId);
   live.state = "ESTABLISHED"; live.establishedAt = new Date().toISOString();
   service.agentSessions.set(call.callId, fakeSession()); live.assistantInvolved = true; live.agentAttachedAt = Date.now() - 5000;
   live.transcript.push({ speaker: "user", text: "Please tell them I called." });

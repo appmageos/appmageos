@@ -1,0 +1,1665 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Settings",
+  "part": "B1",
+  "reviewedSources": [
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AiAgentSettingsPanel.js",
+      "digest": "sha256:3e5427f8693f0d46823db96a439c6d0d9f246ff3b25b6397374b1a1f97a55259"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/AssistantNotifySection.js",
+      "digest": "sha256:f9a2642b9b0aa0030d4083572c45fb4d23b99a18283d68bf9d45975ab95185e1"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/LocalVoiceSection.js",
+      "digest": "sha256:f987603327323364434bc7c841bd8ff130dac230c73fbeb8a6509b82407f4ba1"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/PermissionProfilesEditor.js",
+      "digest": "sha256:f165704148e9b3cdf977337b73bdc9b093c31dde92ccf679b68ca87df7ed541a"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/LocalAiModelsPanel.js",
+      "digest": "sha256:12057efe46a952fc3edfe8977f0e55659d1cfd37841e711f6b0de25d438c6599"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AvatarSettingsPanel.js",
+      "digest": "sha256:e115443edad507360285506b62a198d032c845341264e3a428bdbc703b807f4b"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/SecurityPanel.js",
+      "digest": "sha256:5548f623b01b220f2c3b3719b3e3e4c06fc7445a0c9b95fcb74cbdd44ef91a7d"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/FirewallPanel.js",
+      "digest": "sha256:873cc419fa532371dd32fdb8c02fa8ea50bc7604f47d5bc9a1b2b71d25a2126b"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AppPermissionsPanel.js",
+      "digest": "sha256:a076a7fd68e8a065dbdebacbf0f0e6729421b6db759197fec35dd72432be67ac"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/HardwarePanel.js",
+      "digest": "sha256:6cd14cfd88ac5522fd673232c1c4265b187737f08157cecf3357653ce987556d"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/panels/AboutPanel.js",
+      "digest": "sha256:05efbdbdd5c644e7f7cd6be0bbf2bab57df7b5abe36f6a0132123fee004a61ea"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "ai-agent-status",
+      "page": "ai-agent",
+      "summary": "See whether the Assistant is ready, and what is missing.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getReadiness"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getReadiness"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/ai-agent-settings-panel.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-status.json"
+    },
+    {
+      "id": "ai-agent-work",
+      "page": "ai-agent",
+      "summary": "See the Assistant's running and paused work.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.listJobs"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.listJobs"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-work.json"
+    },
+    {
+      "id": "ai-agent-turn-on-off",
+      "page": "ai-agent",
+      "summary": "Turn the Assistant on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "enabled": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-turn-on-off.json"
+    },
+    {
+      "id": "ai-agent-name",
+      "page": "ai-agent",
+      "summary": "Give the Assistant a name.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "name": "Nova"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-name.json"
+    },
+    {
+      "id": "ai-agent-address",
+      "page": "ai-agent",
+      "summary": "Choose how the Assistant addresses the person.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "addressAs": {
+              "mode": "nickname",
+              "nickname": "Captain"
+            }
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-address.json"
+    },
+    {
+      "id": "ai-agent-instructions",
+      "page": "ai-agent",
+      "summary": "Set the Assistant's standing instructions.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "systemPrompt": "Be brief."
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-instructions.json"
+    },
+    {
+      "id": "ai-agent-model",
+      "page": "ai-agent",
+      "summary": "Choose the model for conversations and for each other use.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "routing": {
+              "chat": {
+                "mode": "auto"
+              }
+            }
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-model.json"
+    },
+    {
+      "id": "ai-agent-background-model",
+      "page": "ai-agent",
+      "summary": "Choose the model for work in the background.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "backgroundModel": null
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/model-picker-settings.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-background-model.json"
+    },
+    {
+      "id": "ai-agent-find-context",
+      "page": "ai-agent",
+      "summary": "Let the Assistant look up what fits the question.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "contextRetrieval": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-find-context.json"
+    },
+    {
+      "id": "ai-agent-memory",
+      "page": "ai-agent",
+      "summary": "Let the Assistant remember across conversations.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "crossConversationMemory": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-memory.json"
+    },
+    {
+      "id": "ai-agent-arrange-windows",
+      "page": "ai-agent",
+      "summary": "Let the Assistant arrange the windows it opens.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "arrangeWindows": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-arrange-windows.json"
+    },
+    {
+      "id": "ai-agent-web-tools",
+      "page": "ai-agent",
+      "summary": "Turn the web tools on or off, and choose the search service.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "webTools": {
+              "enabled": true,
+              "searxngUrl": ""
+            }
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-web-tools.json"
+    },
+    {
+      "id": "ai-agent-ask-password",
+      "page": "ai-agent",
+      "summary": "Have the password asked for every administrator command.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "privileged": {
+              "askEveryTime": true
+            }
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-ask-password.json"
+    },
+    {
+      "id": "ai-agent-conversation-length",
+      "page": "ai-agent",
+      "summary": "Choose when a long conversation is shortened.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "compaction": {
+              "maxTokens": 200000,
+              "reservePercent": 25
+            }
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-conversation-length.json"
+    },
+    {
+      "id": "ai-agent-notifications",
+      "page": "ai-agent",
+      "summary": "Choose where and when the Assistant reaches the person.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "notify": {
+              "holdWhileLocked": true
+            }
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-notifications.json"
+    },
+    {
+      "id": "ai-agent-dictation-and-reading",
+      "page": "ai-agent",
+      "summary": "Turn dictation and reading aloud on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "standardVoiceEnabled": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-dictation-and-reading.json"
+    },
+    {
+      "id": "ai-agent-local-voice-state",
+      "page": "ai-agent",
+      "summary": "See whether the next conversation uses the voice on this computer, and if not, why.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getLocalVoiceState"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getLocalVoiceState"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/local-voice-section.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-local-voice-state.json"
+    },
+    {
+      "id": "ai-agent-local-voice-on-off",
+      "page": "ai-agent",
+      "summary": "Turn the voice on this computer on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "localSpeechEnabled": true
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-local-voice-on-off.json"
+    },
+    {
+      "id": "ai-agent-local-voice-choose",
+      "page": "ai-agent",
+      "summary": "Choose which voice on this computer speaks.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "localSpeechVoice": "zoey"
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-local-voice-choose.json"
+    },
+    {
+      "id": "ai-agent-local-voice-sample",
+      "page": "ai-agent",
+      "summary": "Hear a sample of a voice on this computer, and stop it.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "VoiceSelectorRpc.getVoiceSample",
+        "input": {
+          "provider": "local-ai-engine",
+          "modelId": "phonon-31m-en",
+          "voiceId": "zoey"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "VoiceSelectorRpc.getVoiceSample",
+        "input": {
+          "provider": "local-ai-engine",
+          "modelId": "phonon-31m-en",
+          "voiceId": "zoey"
+        }
+      },
+      "permission": "external-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/local-voice-section.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-local-voice-sample.json"
+    },
+    {
+      "id": "ai-agent-wake-word",
+      "page": "ai-agent",
+      "summary": "Turn the wake word on or off, and choose what it says and starts.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.saveAgentSettings",
+        "input": {
+          "settings": {
+            "wakeWord": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-wake-word.json"
+    },
+    {
+      "id": "ai-agent-avatar",
+      "page": "ai-agent",
+      "summary": "Turn the desktop avatar on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "shown": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-avatar.json"
+    },
+    {
+      "id": "ai-models-list",
+      "page": "ai-models",
+      "summary": "See the models for this computer, their size and state.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "LocalModelsRpc.list"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "LocalModelsRpc.list"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-models-list.json"
+    },
+    {
+      "id": "ai-models-download",
+      "page": "ai-models",
+      "summary": "Download a model.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "LocalModelsRpc.download",
+        "input": {
+          "id": "test-model"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "LocalModelsRpc.list"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-models-download.json"
+    },
+    {
+      "id": "ai-models-download-cancel",
+      "page": "ai-models",
+      "summary": "Cancel a model's download.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "LocalModelsRpc.cancelDownload",
+        "input": {
+          "id": "test-model"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "LocalModelsRpc.list"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-models-download-cancel.json"
+    },
+    {
+      "id": "ai-models-delete",
+      "page": "ai-models",
+      "summary": "Delete a downloaded model.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "LocalModelsRpc.deleteModel",
+        "input": {
+          "id": "test-model"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "LocalModelsRpc.list"
+      },
+      "permission": "destructive",
+      "test": "subsystems/web-runtime/apps/settings/tests/local-ai-models-download-states.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-models-delete.json"
+    },
+    {
+      "id": "ai-models-open-page",
+      "page": "ai-models",
+      "summary": "Open a model's own page in the Browser.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopAppRegistryRpc.openUrl",
+        "input": {
+          "url": "https://example.org/"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.listWindows"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-models-open-page.json"
+    },
+    {
+      "id": "avatar-turn-on-off",
+      "page": "avatar",
+      "summary": "Turn the avatar on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "shown": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-turn-on-off.json"
+    },
+    {
+      "id": "avatar-character",
+      "page": "avatar",
+      "summary": "Choose the character.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "character": "appmage-spark-v2"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-character.json"
+    },
+    {
+      "id": "avatar-size",
+      "page": "avatar",
+      "summary": "Choose its size.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "size": "compact"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-size.json"
+    },
+    {
+      "id": "avatar-colours",
+      "page": "avatar",
+      "summary": "Choose its colours.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "colours": "royal_sapphire"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-colours.json"
+    },
+    {
+      "id": "avatar-pattern",
+      "page": "avatar",
+      "summary": "Choose its pattern.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "pattern": "circuit"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-pattern.json"
+    },
+    {
+      "id": "avatar-voice",
+      "page": "avatar",
+      "summary": "Choose its voice.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "voice": "nova"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-voice.json"
+    },
+    {
+      "id": "avatar-wander",
+      "page": "avatar",
+      "summary": "Let it walk about by itself.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "wanders": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-wander.json"
+    },
+    {
+      "id": "avatar-sound",
+      "page": "avatar",
+      "summary": "Turn its sounds on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "sounds": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-sound.json"
+    },
+    {
+      "id": "avatar-bubble",
+      "page": "avatar",
+      "summary": "Show what it says as text.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "bubble": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-bubble.json"
+    },
+    {
+      "id": "avatar-assistant-animates",
+      "page": "avatar",
+      "summary": "Let the Assistant move it.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setAvatarLook",
+        "input": {
+          "actsOutWork": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAvatarLook"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/assistant-avatar-look.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-assistant-animates.json"
+    },
+    {
+      "id": "avatar-try-motion",
+      "page": "avatar",
+      "summary": "Try a motion.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.controlAvatar",
+        "input": {
+          "action": "gesture",
+          "gesture": "wave"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-try-motion.json"
+    },
+    {
+      "id": "avatar-try-expression",
+      "page": "avatar",
+      "summary": "Try an expression.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.controlAvatar",
+        "input": {
+          "action": "emotion",
+          "emotion": "happy"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-try-expression.json"
+    },
+    {
+      "id": "avatar-try-voice",
+      "page": "avatar",
+      "summary": "Hear it speak.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.controlAvatar",
+        "input": {
+          "action": "speak",
+          "text": "Hello"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-try-voice.json"
+    },
+    {
+      "id": "avatar-show-hide",
+      "page": "avatar",
+      "summary": "Show or hide it now.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.controlAvatar",
+        "input": {
+          "action": "show"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.getAgentSettings"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/avatar-show-hide.json"
+    },
+    {
+      "id": "security-status",
+      "page": "security",
+      "summary": "See whether the scanner runs and how new its signatures are.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.getStatus"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.getStatus"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/security-status.json"
+    },
+    {
+      "id": "security-quarantine-list",
+      "page": "security",
+      "summary": "See what is in quarantine.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.listEvents"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.listEvents"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/security-quarantine-list.json"
+    },
+    {
+      "id": "security-disk-protection",
+      "page": "security",
+      "summary": "See how this computer's disk is protected.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskProtectionRpc.getStatus"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskProtectionRpc.getStatus"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/disk-recovery-key-ui.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/security-disk-protection.json"
+    },
+    {
+      "id": "security-scan",
+      "page": "security",
+      "summary": "Check files for harmful programs.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.scanTarget",
+        "input": {
+          "scanType": "quick"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.getStatus"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/security-scan-outcome.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/security-scan.json"
+    },
+    {
+      "id": "security-scan-cancel",
+      "page": "security",
+      "summary": "Cancel a running check.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.cancelScan"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.getStatus"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/security-scan-cancel.json"
+    },
+    {
+      "id": "security-update-signatures",
+      "page": "security",
+      "summary": "Get the newest signatures.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.updateSignatures"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.getStatus"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/system-ui-server/tests/security-scan-outcome.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/security-update-signatures.json"
+    },
+    {
+      "id": "security-quarantine-delete",
+      "page": "security",
+      "summary": "Delete a file in quarantine for good.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.deleteEvent",
+        "input": {
+          "eventId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.listEvents"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/security-quarantine-delete.json"
+    },
+    {
+      "id": "security-quarantine-release",
+      "page": "security",
+      "summary": "Take a file out of quarantine.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.releaseEvent",
+        "input": {
+          "eventId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SecurityRpc.listEvents"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/security-quarantine-release.json"
+    },
+    {
+      "id": "firewall-status",
+      "page": "firewall",
+      "summary": "See the firewall's rules.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.getPolicy"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.getPolicy"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-unread-never-saved.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/firewall-status.json"
+    },
+    {
+      "id": "firewall-turn-on-off",
+      "page": "firewall",
+      "summary": "Turn the firewall on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.configure",
+        "input": {
+          "enabled": true
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.getPolicy"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-unread-never-saved.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/firewall-turn-on-off.json"
+    },
+    {
+      "id": "firewall-box-access",
+      "page": "firewall",
+      "summary": "Choose what Boxes and virtual machines may reach.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.configure",
+        "input": {
+          "workloads": [
+            {
+              "zone": "container",
+              "interfaces": [
+                "podman0"
+              ],
+              "hostAccess": true,
+              "lanAccess": true,
+              "internetAccess": true
+            }
+          ]
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.getPolicy"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-unread-never-saved.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/firewall-box-access.json"
+    },
+    {
+      "id": "firewall-rules",
+      "page": "firewall",
+      "summary": "Add, change or remove rules for a port.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.configure",
+        "input": {
+          "customRules": [
+            {
+              "id": "b",
+              "name": "Web",
+              "type": "port",
+              "direction": "inbound",
+              "protocol": "tcp",
+              "port": 8080,
+              "action": "accept",
+              "enabled": true
+            }
+          ]
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.getPolicy"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-unread-never-saved.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/firewall-rules.json"
+    },
+    {
+      "id": "firewall-remote-login-status",
+      "page": "firewall",
+      "summary": "See whether this computer accepts remote logins.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.getRemoteLogin"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.getRemoteLogin"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-unread-never-saved.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/firewall-remote-login-status.json"
+    },
+    {
+      "id": "firewall-remote-login",
+      "page": "firewall",
+      "summary": "Turn remote login on or off.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.setRemoteLogin",
+        "input": {
+          "enabled": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "FirewallRpc.getRemoteLogin"
+      },
+      "permission": "privileged",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/firewall-remote-login.json"
+    },
+    {
+      "id": "hardware-list",
+      "page": "hardware",
+      "summary": "See the parts and devices of this computer.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getHardwareInventory"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getHardwareInventory"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/hardware-list.json"
+    },
+    {
+      "id": "about-system",
+      "page": "about",
+      "summary": "See the version, the processor, the memory and the disk.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getSystemInfo"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SystemRpc.getSystemInfo"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/about-system.json"
+    },
+    {
+      "id": "about-welcome-tour",
+      "page": "about",
+      "summary": "Start the tour of the desktop again.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.startWelcomeTour"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DesktopWindowRpc.getWelcomeTourState"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/about-welcome-tour.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/about-welcome-tour.json"
+    },
+    {
+      "id": "ai-agent-profile-save",
+      "page": "ai-agent",
+      "summary": "Change what a permission profile allows.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.savePermissionProfile",
+        "input": {
+          "profile": {
+            "id": "careful",
+            "name": "Careful",
+            "riskDefaults": {
+              "read": "allow",
+              "local-write": "ask",
+              "outward": "ask",
+              "destructive": "ask",
+              "privileged": "ask"
+            },
+            "rules": []
+          }
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.listPermissionProfiles"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-profile-save.json"
+    },
+    {
+      "id": "ai-agent-profile-copy",
+      "page": "ai-agent",
+      "summary": "Copy a permission profile.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.duplicatePermissionProfile",
+        "input": {
+          "id": "default",
+          "name": "Mine"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.listPermissionProfiles"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-profile-copy.json"
+    },
+    {
+      "id": "ai-agent-profile-delete",
+      "page": "ai-agent",
+      "summary": "Delete a permission profile.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.deletePermissionProfile",
+        "input": {
+          "id": "careful"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.listPermissionProfiles"
+      },
+      "permission": "destructive",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-profile-delete.json"
+    },
+    {
+      "id": "ai-agent-profile-default",
+      "page": "ai-agent",
+      "summary": "Choose the profile new conversations start with.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setDefaultPermissionProfile",
+        "input": {
+          "id": "read-only"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.listPermissionProfiles"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-profile-default.json"
+    },
+    {
+      "id": "ai-agent-reviewer",
+      "page": "ai-agent",
+      "summary": "Choose the model that answers in the person's place in auto mode.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setOwnReview",
+        "input": {
+          "reviewer": null
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setOwnReview"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-reviewer.json"
+    },
+    {
+      "id": "ai-agent-ask-password-less",
+      "page": "ai-agent",
+      "summary": "Have the password asked less often for administrator commands.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setOwnReview",
+        "input": {
+          "askPasswordEveryTime": false
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AiAgentRpc.setOwnReview"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/ai-agent-ask-password-less.json"
+    },
+    {
+      "id": "security-automatic-unlock",
+      "page": "security",
+      "summary": "Turn automatic unlocking of the disk back on.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "DiskProtectionRpc.turnAutomaticUnlockBackOn"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "DiskProtectionRpc.getStatus"
+      },
+      "permission": "privileged",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/security-automatic-unlock.json"
+    },
+    {
+      "id": "app-permissions-list",
+      "page": "app-permissions",
+      "summary": "See what each app may use.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppPermissionsRpc.listApps"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppPermissionsRpc.listApps"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/app-permissions-list.json"
+    },
+    {
+      "id": "app-permissions-change",
+      "page": "app-permissions",
+      "summary": "Allow an app something.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppPermissionsRpc.grant",
+        "input": {
+          "appId": "org.test.App",
+          "permission": "clipboard.read"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppPermissionsRpc.listApps"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/app-permissions-change.json"
+    },
+    {
+      "id": "app-permissions-change-take-back",
+      "page": "app-permissions",
+      "summary": "Take a permission back from an app.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppPermissionsRpc.revoke",
+        "input": {
+          "appId": "org.test.App",
+          "permission": "clipboard.read"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppPermissionsRpc.listApps"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/app-permissions-change-take-back.json"
+    },
+    {
+      "id": "app-permissions-forget-file",
+      "page": "app-permissions",
+      "summary": "Take back an app's access to a file.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "AppPermissionsRpc.forgetFile",
+        "input": {
+          "appId": "org.test.App",
+          "path": "/home/x/a.txt"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "AppPermissionsRpc.listApps"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/app-permissions-forget-file.json"
+    },
+    {
+      "id": "app-permissions-sites",
+      "page": "app-permissions",
+      "summary": "Forget what a web site may use.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SitePermissionsRpc.forget",
+        "input": {
+          "appId": "org.appmage.Browser",
+          "origin": "https://maps.example"
+        }
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SitePermissionsRpc.list"
+      },
+      "permission": "local-write",
+      "asksPerson": true,
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/app-permissions-sites.json"
+    },
+    {
+      "id": "app-permissions-sites-list",
+      "page": "app-permissions",
+      "summary": "See what web sites may use.",
+      "execution": {
+        "kind": "rpc",
+        "reference": "SitePermissionsRpc.list"
+      },
+      "verification": {
+        "kind": "rpc",
+        "reference": "SitePermissionsRpc.list"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/app-permissions-sites-list.json"
+    }
+  ],
+  "unsupportedJobs": [
+    {
+      "id": "security-recovery-key",
+      "page": "security",
+      "summary": "Show or make the recovery key of this computer's disk.",
+      "closed": "secret",
+      "methods": [
+        "DiskProtectionRpc.showRecoveryKey",
+        "DiskProtectionRpc.makeNewRecoveryKey",
+        "RecoveryKeyRpc.take"
+      ],
+      "reason": "The person types or reads it in the system's own window; the Assistant opens the page and hears only done or not (settings.person-step.start)."
+    }
+  ],
+  "personOnly": [],
+  "checks": [
+    {
+      "id": "part-b1-host",
+      "kind": "host",
+      "argv": [
+        "bun",
+        "test",
+        "subsystems/web-runtime/apps/settings/tests/about-welcome-tour.test.js",
+        "subsystems/web-runtime/apps/settings/tests/ai-agent-settings-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+        "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+        "subsystems/web-runtime/apps/settings/tests/avatar-settings-save.test.js",
+        "subsystems/web-runtime/apps/settings/tests/disk-recovery-key-ui.test.js",
+        "subsystems/web-runtime/apps/settings/tests/local-ai-models-download-states.test.js",
+        "subsystems/web-runtime/apps/settings/tests/local-voice-section.test.js",
+        "subsystems/web-runtime/apps/settings/tests/model-picker-settings.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-part-b1-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-unread-never-saved.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/security-scan-outcome.test.js"
+      ],
+      "files": [
+        "subsystems/web-runtime/apps/settings/tests/about-welcome-tour.test.js",
+        "subsystems/web-runtime/apps/settings/tests/ai-agent-settings-panel.test.js",
+        "subsystems/web-runtime/apps/settings/tests/assistant-security-pages.test.js",
+        "subsystems/web-runtime/apps/settings/tests/assistant-settings-save.test.js",
+        "subsystems/web-runtime/apps/settings/tests/avatar-settings-save.test.js",
+        "subsystems/web-runtime/apps/settings/tests/disk-recovery-key-ui.test.js",
+        "subsystems/web-runtime/apps/settings/tests/local-ai-models-download-states.test.js",
+        "subsystems/web-runtime/apps/settings/tests/local-voice-section.test.js",
+        "subsystems/web-runtime/apps/settings/tests/model-picker-settings.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-part-b1-jobs.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-tells-failures.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-unread-never-saved.test.js",
+        "subsystems/web-runtime/apps/system-ui-server/tests/security-scan-outcome.test.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/AiAgentSettingsPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/AssistantNotifySection.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/LocalVoiceSection.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/helpers/PermissionProfilesEditor.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/LocalAiModelsPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/AvatarSettingsPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/SecurityPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/FirewallPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/AppPermissionsPanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/HardwarePanel.js",
+        "subsystems/web-runtime/apps/settings/src/client/components/panels/AboutPanel.js"
+      ],
+      "gates": [
+        "host",
+        "negative",
+        "lifecycle"
+      ],
+      "jobs": [
+        "ai-agent-status",
+        "ai-agent-work",
+        "ai-agent-turn-on-off",
+        "ai-agent-name",
+        "ai-agent-address",
+        "ai-agent-instructions",
+        "ai-agent-model",
+        "ai-agent-background-model",
+        "ai-agent-find-context",
+        "ai-agent-memory",
+        "ai-agent-arrange-windows",
+        "ai-agent-web-tools",
+        "ai-agent-ask-password",
+        "ai-agent-conversation-length",
+        "ai-agent-notifications",
+        "ai-agent-dictation-and-reading",
+        "ai-agent-local-voice-state",
+        "ai-agent-local-voice-on-off",
+        "ai-agent-local-voice-choose",
+        "ai-agent-local-voice-sample",
+        "ai-agent-wake-word",
+        "ai-agent-avatar",
+        "ai-models-list",
+        "ai-models-download",
+        "ai-models-download-cancel",
+        "ai-models-delete",
+        "ai-models-open-page",
+        "avatar-turn-on-off",
+        "avatar-character",
+        "avatar-size",
+        "avatar-colours",
+        "avatar-pattern",
+        "avatar-voice",
+        "avatar-wander",
+        "avatar-sound",
+        "avatar-bubble",
+        "avatar-assistant-animates",
+        "avatar-try-motion",
+        "avatar-try-expression",
+        "avatar-try-voice",
+        "avatar-show-hide",
+        "security-status",
+        "security-quarantine-list",
+        "security-disk-protection",
+        "security-scan",
+        "security-scan-cancel",
+        "security-update-signatures",
+        "security-quarantine-delete",
+        "security-quarantine-release",
+        "firewall-status",
+        "firewall-turn-on-off",
+        "firewall-box-access",
+        "firewall-rules",
+        "firewall-remote-login-status",
+        "firewall-remote-login",
+        "hardware-list",
+        "about-system",
+        "about-welcome-tour"
+      ]
+    },
+    {
+      "id": "part-b1-everyday",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/assistant-security.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/assistant-security.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "semantic",
+        "human-binding",
+        "verification",
+        "negative",
+        "lifecycle",
+        "cleanup"
+      ],
+      "jobs": [
+        "ai-agent-name",
+        "ai-models-list",
+        "avatar-size",
+        "security-status",
+        "security-quarantine-delete",
+        "security-quarantine-release",
+        "firewall-status",
+        "firewall-remote-login",
+        "hardware-list",
+        "about-system"
+      ]
+    },
+    {
+      "id": "administrator-pages",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/administrator.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/administrator.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/real-hands.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "human-binding",
+        "verification",
+        "negative",
+        "lifecycle",
+        "cleanup"
+      ],
+      "jobs": [
+        "firewall-status",
+        "firewall-rules",
+        "firewall-turn-on-off",
+        "firewall-box-access",
+        "security-status",
+        "security-scan",
+        "security-update-signatures",
+        "disks-list",
+        "disks-plugged-in"
+      ],
+      "administrator": "settings.system"
+    }
+  ]
+}

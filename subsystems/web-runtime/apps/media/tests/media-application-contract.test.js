@@ -23,7 +23,7 @@ test("passive Media state registers before native initialization, stays unready,
   app.uiController = controller;
   app.initializeCapabilities();
   const keys = [...controller.commands.keys()];
-  assert.equal(keys.length, 46);
+  assert.equal(keys.length, 49);
   assert.equal(app._componentCapabilityReady, false);
   await assert.rejects(controller.executeSemantic({ kind: "command", id: "playback.open", value: "/tmp/fixture.wav" }), error => error.code === "TARGET_NOT_READY");
   app.initializeCapabilities();
@@ -51,7 +51,7 @@ test("shared app base binds menu command references and live availability withou
   assert.equal(unavailable.disabled, true);
 });
 
-test("all forty-eight generated Media command/state schemas match the actual fields", async () => {
+test("all generated Media command/state schemas match the actual fields", async () => {
   const app = mediaComponent();
   app.initializeCapabilities();
   app.markCapabilitiesReady();
@@ -105,7 +105,7 @@ test("natural completion of an exhausted queue retains the ended state", async (
   const controller = Object.create(MediaPlaybackController.prototype);
   controller.state = state;
   controller.queue = new MediaQueueController();
-  controller._saveCurrentResumePoint = () => {};
+  controller.saveResumePoint = () => {};
   controller.next = () => { throw new Error("Must not rewind at natural completion"); };
   await controller._handleTrackEnded();
   assert.equal(state.status, "ended");

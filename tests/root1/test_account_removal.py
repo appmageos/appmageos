@@ -493,6 +493,14 @@ class RemovalTests(Computer):
         self.assertIn("alice", self.accounts)
         self.assertEqual(self.snapshot(), before)
 
+    def test_9_a_disk_that_is_still_written_to_refuses_the_removal(self):
+        before = self.snapshot()
+        with mock.patch.object(users.removable_media_end, "close_for_removal", return_value="The last data is still being written to a disk of this account") as close:
+            with self.assertRaisesRegex(FakeDBusException, "still being written.*Nothing was removed"):
+                self.ops.remove("alice", {})
+        close.assert_called_once_with(self.uid)
+        self.assertEqual(self.snapshot(), before)
+
     def test_9_files_the_account_left_in_public_folders_go_with_it(self):
         public = self.var / "lib/appmage/machines"
         (public / "helper").write_text("set-user-ID")

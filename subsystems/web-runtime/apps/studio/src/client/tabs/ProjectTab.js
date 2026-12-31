@@ -3,14 +3,19 @@ import { PreviewChrome } from "../preview/PreviewChrome.js";
 import { PreviewHost } from "../preview/PreviewHost.js";
 import { TimelineView } from "../timeline/TimelineView.js";
 import { formatLength, drawFitted } from "../format-length.js";
+import { MediaMode } from "./MediaMode.js";
+import { JobList } from "./JobList.js";
+import { ClipPanel } from "./ClipPanel.js";
+import { ACTIVE, importRefusal, checkWords, jobWords, mediaKind, refusedByChecks } from "./jobs.js";
+import { droppedFilePaths } from "@appmage/app-sdk/component";
 
 // One Studio project tab (UI spec §1): the document's summary, checks, renders and jobs, its mode panels, and its
 // live preview. Only the active tab runs a preview engine; a tab sent to the background keeps its playhead, play
 // state, loop, rate and a poster frame, and destroys the engine (suspend). Every control runs an app command
 // named with this tab, so a click and an agent's call take the same path.
 
-export const QA_PLAN_CHECKS = ["captions", "narration", "replies", "highlights", "camera", "look", "engine", "explained", "musicgap"]; // qa/QaGate.js PLAN_CHECKS
-export const ACTIVE = new Set(["queued", "running"]);
+export const QA_PLAN_CHECKS = ["files", "captions", "narration", "replies", "highlights", "camera", "look", "engine", "explained", "musicgap"]; // qa/QaGate.js PLAN_CHECKS
+export { ACTIVE };
 
 export async function unwrap(promise) {
   const envelope = await promise;
@@ -23,11 +28,10 @@ export async function unwrap(promise) {
   return envelope.data;
 }
 
-const COMING = {
-  story: ["Story", "Chapters, scenes, beats, narration and caption wording.", "os-cfg studio state / patch (structure)"],
-  media: ["Media", "Takes, raw-take review and clearance, assets, music and licences.", "os-cfg studio assets / capture / sound"],
-  review: ["Review", "Comments pinned to time, compare and sign-off.", "os-cfg studio review / frames / history"],
-};
+/** Errors that this window raises itself, in the person's language. Every other text is the engine's or the connection's: for the log. */
+const OWN_WORDS = new Set(["INVALID_INPUT", "TARGET_NOT_READY", "TARGET_NOT_FOUND", "NOT_FOUND", "NOTHING_TO_UNDO", "NOTHING_TO_REDO"]);
+
+const FORMAT_NAMES = { wide: "Wide 16:9", vertical: "Vertical 9:16", square: "Square 1:1" };
 
 export class ProjectTab {
   // document state: kept while the tab is in the background
@@ -41,7 +45,8 @@ export class ProjectTab {
   previewInfo = null;
   previewBusy = false;
   previewPhase = null;
-  previewError = null;
+  previewError = null;   // what went wrong, for the state and the log
+  previewRefusal = null; // the same in words for the person
   previewHost = null;
   previewChrome = null;
   previewPlanError = null;
@@ -52,6 +57,12 @@ export class ProjectTab {
   previewOpenInput = null;
   timeline = null;
   timelineFrame = 0;
+  placing = new Map();     // import job id → { role } of a file that goes on the timeline once it is copied
+  seenJobs = new Set();    // renders seen waiting or running in this tab: Edit goes on showing them when they end
+  hiddenJobs = new Set();  // failed imports the person closed
+  ownNext = new Map();     // revision → the revision this window's own edit of it made
+  settled = Promise.resolve();
+  history = { undo: false, redo: false }; // whether this window has a change to undo or redo
   suspended = null;        // {t, playing, loop, rate, poster} while the engine is put away
 
   constructor({ app, model }) {
@@ -73,32 +84,185 @@ export class ProjectTab {
   build() {
     const t = (s) => this.t(s);
     this.root.innerHTML = `
+      <div class="studio-messages" data-messages>
+        <p class="studio-notice" data-notice role="alert" hidden></p>
+        <section class="studio-card studio-imports" data-imports aria-label="${t("Files being added")}" hidden></section>
+      </div>
       <section class="studio-mode-panel studio-main" data-mode-panel="edit">
         <div class="studio-head"><h2 data-title data-i18n-skip></h2>
           <span class="studio-format-picker" data-format-picker hidden></span>
           <button class="studio-btn" data-preview><i class="bi bi-play-circle"></i>${t("Preview")}</button>
           <button class="studio-btn" data-draft><i class="bi bi-lightning-charge"></i>${t("Draft render")}</button>
           <button class="studio-btn primary" data-render><i class="bi bi-film"></i>${t("Render")}</button></div>
+        <p class="studio-hint" data-render-why hidden></p>
         <div class="studio-chips" data-chips></div>
+        <section class="studio-card studio-edit-jobs" data-edit-jobs aria-label="${t("Render queue")}" hidden></section>
+        <div class="studio-add" data-add hidden>
+          <button type="button" class="studio-btn" data-add-files><i class="bi bi-plus-lg" aria-hidden="true"></i><span>${t("Add files")}</span></button>
+          <button type="button" class="studio-btn" data-add-title><i class="bi bi-type" aria-hidden="true"></i><span>${t("Add title")}</span></button></div>
+        <section class="studio-card studio-start" data-edit-start hidden></section>
         <section class="studio-card studio-preview" data-preview-section hidden></section>
       </section>
+      <section class="studio-mode-panel studio-main" data-mode-panel="media" hidden></section>
       <section class="studio-mode-panel studio-main" data-mode-panel="export" hidden>
         <div class="studio-head"><h2>${t("Export")}</h2>
           <button class="studio-btn" data-draft><i class="bi bi-lightning-charge"></i>${t("Draft render")}</button>
           <button class="studio-btn primary" data-render><i class="bi bi-film"></i>${t("Render")}</button></div>
+        <p class="studio-hint" data-render-why hidden></p>
+        <section class="studio-card studio-export-options" aria-label="${t("What to make")}">
+          <label class="studio-field" data-export-shape hidden><span>${t("Shape")}</span><select class="studio-select os-field" data-export-format></select></label>
+          <label class="studio-field"><span>${t("Quality")}</span><select class="studio-select os-field" data-export-quality>
+            <option value="best">${t("Best (larger file, takes longer)")}</option><option value="standard" selected>${t("Standard")}</option><option value="small">${t("Smaller file")}</option></select></label>
+        </section>
         <section class="studio-card" data-check><h3>${t("Check")}</h3><div data-check-body></div></section>
         <section class="studio-card"><h3>${t("Render queue")}</h3><div data-jobs></div></section>
         <section class="studio-card"><h3>${t("Renders")}</h3><div data-player></div><div class="studio-renders" data-renders></div></section>
-      </section>
-      ${Object.entries(COMING).map(([mode, [title, what, cli]]) => `
-      <section class="studio-mode-panel studio-main" data-mode-panel="${mode}" hidden>
-        <div class="studio-empty os-empty"><i class="bi bi-hourglass-split" aria-hidden="true"></i><h2>${t(title)}</h2><p>${t(what)}</p>
-          <p>${t("Coming next. Until then agents reach it through os-cfg studio:")} <code data-i18n-skip>${cli}</code></p></div>
-      </section>`).join("")}`;
-    for (const b of this.root.querySelectorAll("[data-render]")) this.app.bindCommand(b, { commandId: "studio.render.start", input: () => this.scope() });
-    for (const b of this.root.querySelectorAll("[data-draft]")) this.app.bindCommand(b, { commandId: "studio.render.start", input: () => this.scope({ draft: true }) });
-    this.app.bindCommand(this.root.querySelector("[data-preview]"), { commandId: "studio.preview.open", input: () => this.scope() });
+      </section>`;
+    for (const b of this.root.querySelectorAll("[data-render]")) this.app.bindCommand(b, { commandId: "studio.render.start", input: () => this.scope(b.closest('[data-mode-panel="export"]') ? this.exportChoices() : {}), enabled: () => !this.renderBlocked(), onError: error => this.notice(this.renderRefusal(error)) });
+    for (const b of this.root.querySelectorAll("[data-draft]")) this.app.bindCommand(b, { commandId: "studio.render.start", input: () => this.scope({ draft: true, ...(b.closest('[data-mode-panel="export"]') ? { format: this.exportChoices().format } : {}) }), enabled: () => !this.renderBlocked(), onError: error => this.notice(this.renderRefusal(error)) });
+    this.bind(this.root.querySelector("[data-preview]"), { commandId: "studio.preview.open", input: () => this.scope() });
+    this.media = new MediaMode({ session: this, root: this.root.querySelector('[data-mode-panel="media"]') });
+    this.imports = new JobList({ session: this, host: this.root.querySelector("[data-imports]"), words: job => jobWords(job, (s, v) => this.t(s, v)),
+      dismiss: job => { this.hiddenJobs.add(job.id); this.renderImports(); } });
+    this.root.querySelector("[data-add-files]").addEventListener("click", () => this.pickMedia({ place: true }));
+    this.root.querySelector("[data-add-title]").addEventListener("click", () => this.app.openTitle(this));
+    this.acceptDrops();
     this.showMode();
+  }
+
+  /** A short message above the tab's work, for something that did not work and has no better place. */
+  notice(text) {
+    const line = this.root.querySelector("[data-notice]");
+    if (!line) return;
+    clearTimeout(this.noticeTimer);
+    line.textContent = text;
+    line.hidden = !text;
+    if (text) this.noticeTimer = setTimeout(() => { line.hidden = true; }, 12_000);
+  }
+
+  /** What to say when something the person pressed failed: this window's own words, or what is known about the effect. */
+  refusal(error) {
+    const code = String(error.code ?? "");
+    if (OWN_WORDS.has(code)) return error.message;
+    if (code === "COMMAND_BUSY") return this.t("The last step is still running. Try again.");
+    if (code.startsWith("STUDIO_") || code === "CONTROL_NOT_ACTIONABLE") return this.t("That did not work. Nothing was changed.");
+    return this.t("This may not have worked. Look at the video before you try again."); // no answer, or too late
+  }
+
+  /** A button of this tab that runs a command: when it fails, the person is told. */
+  bind(element, options) {
+    this.app.bindCommand(element, { onError: error => this.notice(this.refusal(error)), ...options });
+  }
+
+  // ── adding media (studio.media.add): each file is an import job, copied into the document ──
+
+  /** Add files: the platform's file picker, then studio.media.add. place: put them on the timeline too. */
+  async pickMedia({ place = false } = {}) {
+    try {
+      const files = await this.app.showFileSelectorDialog("open-file");
+      if (files?.length) await this.app.addMedia(this.scope({ files, ...(place ? { place } : {}) }));
+    } catch (error) {
+      this.log.warn("Studio could not add the files", { message: error.message, code: error.code });
+      this.notice(this.t("The files could not be added."));
+    }
+  }
+
+  /** Files dropped on the tab are added; dropped on Edit they go on the timeline too. */
+  acceptDrops() {
+    const { root } = this;
+    const files = event => [...(event.dataTransfer?.types ?? [])].some(type => ["Files", "text/uri-list", "application/x-appmage-file-list", "application/x-appmage-desktop-item"].includes(type));
+    const over = on => root.classList.toggle("studio-drop", on);
+    root.addEventListener("dragover", event => { if (files(event)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; over(true); } });
+    root.addEventListener("dragleave", event => { if (!root.contains(event.relatedTarget)) over(false); });
+    root.addEventListener("drop", event => {
+      if (!files(event)) return;
+      event.preventDefault();
+      over(false);
+      const paths = droppedFilePaths(event.dataTransfer);
+      if (!paths.length) { this.notice(this.t("Drop files from Files or the desktop, or use Add files.")); return; }
+      const place = this.model.mode === "edit";
+      this.app.addMedia(this.scope({ files: paths, ...(place ? { place } : {}) })).catch(error => {
+        this.log.warn("Studio could not add the dropped files", { message: error.message, code: error.code });
+        this.notice(this.t("The files could not be added."));
+      });
+    });
+  }
+
+  /** Start an import job per file; a file Studio cannot use is refused by name and does not stop the others. */
+  async addFiles(files, { place = false, role } = {}) {
+    const jobs = [], refused = [];
+    for (const file of files) {
+      const name = String(file).split("/").pop();
+      try {
+        if (!mediaKind(file)) throw Object.assign(new Error("not a video, picture or sound"), { code: "STUDIO_UNSUPPORTED_MEDIA" });
+        const { job } = await unwrap(this.app.rpc("StudioRpc.assetsImport", { project: this.project, file, license: "own", background: true, actor: this.actor }));
+        if (place) this.placing.set(job.id, { role });
+        jobs.push({ job: job.id, file: name });
+        this.trackJob(job);
+      } catch (error) {
+        this.log.warn("Studio refused a file", { file: name, code: error.code, message: error.message });
+        refused.push({ file: name, code: error.code ?? "STUDIO_FAILED", reason: importRefusal(error.code, (s, v) => this.t(s, v)) });
+      }
+    }
+    if (refused.length) this.notice(refused.map(r => `${r.file}: ${r.reason}`).join(" "));
+    return { jobs, refused };
+  }
+
+  renderImports() {
+    const host = this.root.querySelector("[data-imports]");
+    if (!host) return;
+    const rows = this.jobs.filter(j => j.type === "import" && !this.hiddenJobs.has(j.id) && (ACTIVE.has(j.status) || j.status === "failed"));
+    host.hidden = !rows.length;
+    this.imports?.update(rows);
+  }
+
+  /** A file is in the document: show it, and put it on the timeline when that was asked for. In order, one at a time. */
+  imported(job) {
+    const wanted = this.placing.get(job.id);
+    this.placing.delete(job.id);
+    this.settled = this.settled.then(async () => {
+      await this.load();
+      if (wanted && job.result?.id) await this.edit({ op: "insert", asset: job.result.id, ...(job.result.kind === "audio" ? { role: wanted.role ?? "music" } : {}) });
+    }).catch(error => {
+      this.log.warn("Studio could not show an added file", { message: error.message, code: error.code });
+      this.notice(this.t("{file} was added to Media, but not to the timeline.", { file: job.file ?? "" }));
+    });
+    return this.settled;
+  }
+
+  /** Where a new title starts: the playhead, or the start while no preview is open. */
+  playhead() { return Math.max(0, Math.round((this.preview?.t ?? this.suspended?.t ?? 0) * 1000) / 1000); }
+
+  get clipCount() { return (this.document?.presentation?.tracks ?? []).reduce((n, track) => n + track.clips.length, 0); }
+
+  /** Edit before there is anything to play: how to start; or, with clips and no preview open, the way into it. */
+  renderStart() {
+    const box = this.root.querySelector("[data-edit-start]");
+    if (!box || !this.document) return;
+    const state = !this.clipCount ? "empty" : this.preview || this.previewBusy || this.suspended ? "hidden" : "closed";
+    const bar = this.root.querySelector("[data-add]");
+    if (bar) bar.hidden = state === "empty"; // the empty card has its own
+    const drawn = `${state}${state === "empty" && this.history?.undo ? " undo" : ""}`;
+    if (box.dataset.state === drawn) return;
+    box.dataset.state = drawn;
+    this.app.releaseCommandBindings(box);
+    box.hidden = state === "hidden";
+    if (state === "hidden") { box.replaceChildren(); return; }
+    box.innerHTML = state === "empty"
+      ? `<div class="studio-empty os-empty"><i class="bi bi-film" aria-hidden="true"></i><h2>${this.t("Start your video")}</h2>
+          <p>${this.t("Add a video, a picture or music. You can also drop files here.")}</p>
+          <div class="studio-start-actions"><button type="button" class="studio-btn primary" data-start-add><i class="bi bi-plus-lg" aria-hidden="true"></i><span>${this.t("Add files")}</span></button>
+            <button type="button" class="studio-btn" data-start-title><i class="bi bi-type" aria-hidden="true"></i><span>${this.t("Add title")}</span></button>
+            ${this.history?.undo ? `<button type="button" class="studio-btn" data-start-undo><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i><span>${this.t("Undo")}</span></button>` : ""}</div></div>`
+      : `<div class="studio-empty os-empty"><i class="bi bi-play-circle" aria-hidden="true"></i><h2>${this.t("Ready to edit")}</h2>
+          <p>${this.t("Open the preview to watch the video and edit it on the timeline.")}</p>
+          <div class="studio-start-actions"><button type="button" class="studio-btn primary" data-start-open><i class="bi bi-play-circle" aria-hidden="true"></i><span>${this.t("Open preview and timeline")}</span></button></div></div>`;
+    box.querySelector("[data-start-add]")?.addEventListener("click", () => this.pickMedia({ place: true }));
+    box.querySelector("[data-start-title]")?.addEventListener("click", () => this.app.openTitle(this));
+    const undo = box.querySelector("[data-start-undo]");
+    if (undo) this.app.bindCommand(undo, { commandId: "studio.edit.undo", input: () => this.scope(), onError: error => this.notice(this.editRefusal(error)) });
+    const open = box.querySelector("[data-start-open]");
+    if (open) this.bind(open, { commandId: "studio.preview.open", input: () => this.scope() });
   }
 
   /** Show this tab's mode panel (studio.mode.set changes model.mode first). */
@@ -120,18 +284,25 @@ export class ProjectTab {
     Object.assign(this, { document: doc, lint, renders, jobs });
     this.model.title = doc?.document?.title ?? this.model.title;
     this.renderDetail();
+    for (const j of jobs) if (this.placing.has(j.id) && j.status === "done") this.imported(j); // finished between two reads
     this.app.tabTitleChanged(this);
     this.changed();
+    this.loadHistory().catch(error => this.log.debug("Studio history not read", { message: error.message }));
     if (jobs.some(j => ACTIVE.has(j.status))) this.pollJobs();
   }
 
   trackJob(job) {
     // preview jobs are followed by studio.preview.open itself; they are not renders
     if (job?.type === "qa" && job.project === this.project && !ACTIVE.has(job.status) && this.preview) this.loadQa().catch(error => this.log.debug("Studio QA report not loaded", { message: error.message }));
-    if (!job?.id || job.project !== this.project || job.type === "preview") return;
+    if (!job?.id || job.project !== this.project || job.type === "preview" || job.type === "duplicate") return; // a duplicate is Home's (trackCopy)
     const index = this.jobs.findIndex(j => j.id === job.id);
+    const before = index >= 0 ? this.jobs[index].status : null;
     if (index >= 0) this.jobs[index] = job; else this.jobs.unshift(job);
-    if (job.status === "done") this.load().catch(error => this.log.warn("Studio reload after render failed", { message: error.message }));
+    if (job.type === "import") {
+      if (job.status === "done" && (before !== "done" || this.placing.has(job.id))) this.imported(job);
+      else if (!ACTIVE.has(job.status) && job.status !== "done") this.placing.delete(job.id);
+      this.renderImports();
+    } else if (job.status === "done") this.load().catch(error => this.log.warn("Studio reload after render failed", { message: error.message }));
     else this.renderJobs();
     this.app.renderModeRow();
     this.changed();
@@ -144,18 +315,24 @@ export class ProjectTab {
     this.pollTimer = setTimeout(async () => {
       this.pollTimer = null;
       for (const job of this.jobs.filter(j => ACTIVE.has(j.status))) {
-        try { this.trackJob(await unwrap(this.app.rpc("StudioRpc.renderStatus", { job: job.id }))); } catch (error) { this.log.debug("Studio job poll failed", { message: error.message }); }
+        try { this.trackJob(await unwrap(this.app.rpc("StudioRpc.renderStatus", { job: job.id }))); } catch (error) {
+          this.log.debug("Studio job poll failed", { message: error.message });
+          if (error.code === "STUDIO_NOT_FOUND") await this.load().catch(() => {}); // Studio started anew: its jobs are gone
+        }
       }
+      if (this.jobs.some(j => ACTIVE.has(j.status))) this.pollJobs(); // one answer that didn't come doesn't end the asking
     }, 1000);
   }
 
-  activeJobs() { return this.jobs.filter(j => ACTIVE.has(j.status)); }
+  /** Work of this video that is waiting or running, copies of added files apart. */
+  activeJobs() { return this.jobs.filter(j => ACTIVE.has(j.status) && !["import", "duplicate"].includes(j.type)); }
 
   renderDetail() {
     const d = this.document?.document;
     if (!d) return;
     const head = this.root.querySelector("[data-title]");
     head.textContent = d.title;
+    head.setAttribute("data-i18n-skip", "");
     const lint = this.lint ?? { errors: [], warnings: [], formats: {} };
     const chips = this.root.querySelector("[data-chips]");
     const chip = text => Object.assign(this.el("span", "studio-chip"), { textContent: text });
@@ -205,6 +382,86 @@ export class ProjectTab {
       player.append(video);
     }
     this.renderJobs();
+    this.renderImports();
+    this.media?.render();
+    if (!this.clipCount && this.preview) this.closePreview(); // the last clip was taken away: nothing left to play
+    this.renderStart();
+    this.renderWhy();
+    this.renderExportOptions();
+    if (this.timeline?.model) this.clipPanel?.render([...this.timeline.model.selection]);
+  }
+
+  /** Export's choices as studio.render.start takes them: the shape when the video has several, and the quality. */
+  exportChoices() {
+    const format = this.root.querySelector("[data-export-format]")?.value || this.document?.document?.formats?.[0]?.id;
+    return { ...(format ? { format } : {}), quality: this.root.querySelector("[data-export-quality]")?.value || "standard" };
+  }
+
+  renderExportOptions() {
+    const select = this.root.querySelector("[data-export-format]");
+    if (!select) return;
+    const formats = this.document?.document?.formats ?? [];
+    const kept = select.value;
+    select.replaceChildren(...formats.map(f => Object.assign(this.el("option"), { value: f.id, textContent: `${this.t(FORMAT_NAMES[f.id] ?? f.id)} · ${f.width}×${f.height}` })));
+    if (formats.some(f => f.id === kept)) select.value = kept;
+    this.root.querySelector("[data-export-shape]").hidden = formats.length < 2;
+  }
+
+  /** A finished render to the Trash, asked first. */
+  async trashRender(r) {
+    const { app } = this;
+    await app.manage(async () => {
+      const yes = await app.destructiveDialog(this.t("The finished video file goes to the Trash. Your video stays, and you can render it again."),
+        { title: this.t("Move this render to the Trash?"), labels: { primary: this.t("Move to Trash"), secondary: this.t("Cancel") } });
+      if (yes) await app.deleteRender(this.scope({ key: r.key }));
+    });
+  }
+
+  /** Save a copy: the folder picker, then studio.render.save. */
+  async saveRenderCopy(key) {
+    try {
+      const [folder] = [await this.app.showFileSelectorDialog("open-folder")].flat();
+      if (folder) await this.app.saveRender(this.scope({ key, folder }));
+    } catch (error) {
+      this.log.warn("Studio could not save a copy of a render", { message: error.message, code: error.code });
+      this.notice(this.t("The copy could not be saved."));
+    }
+  }
+
+  /** Why Render can't work now, or null: said beside the button, which is grey until then. */
+  renderBlocked() {
+    if (!this.document) return null;
+    if (!this.clipCount) return this.t("Add a video, a picture or a title first. Then you can render.");
+    if (this.lint && !this.lint.ok) return this.t("Something in this video needs fixing before it can be rendered. Export shows what.");
+    return null;
+  }
+
+  renderRefusal(error) {
+    if (this.renderBlocked()) return this.renderBlocked();
+    return String(error.code ?? "").startsWith("STUDIO_") ? this.t("The render could not be started. Try again.") : this.refusal(error);
+  }
+
+  renderWhy() {
+    const why = this.renderBlocked();
+    for (const line of this.root.querySelectorAll("[data-render-why]")) { line.hidden = !why; line.textContent = why ?? ""; }
+  }
+
+  /** The renders started or running since this tab opened, under Edit's buttons: how far, Cancel, and where the file is. */
+  renderEditJobs() {
+    const host = this.root.querySelector("[data-edit-jobs]");
+    if (!host) return;
+    for (const j of this.jobs) if (!j.type && ACTIVE.has(j.status)) this.seenJobs.add(j.id);
+    const rows = this.jobs.filter(j => this.seenJobs.has(j.id) && !this.hiddenJobs.has(j.id) && j.status !== "cancelled").slice(0, 3);
+    host.hidden = !rows.length;
+    this.editQueue ??= new JobList({ session: this, host, words: job => jobWords(job, (text, v) => this.t(text, v)),
+      finished: job => (job.result?.key ? { label: this.t("Show in Files"), commandId: "studio.render.show-in-files", input: () => this.scope({ key: job.result.key }) } : null),
+      another: job => this.anyway(job), dismiss: job => { this.hiddenJobs.add(job.id); this.renderEditJobs(); } });
+    this.editQueue.update(rows);
+  }
+
+  /** Render anyway: offered beside what the checks found, when they alone stopped the render. */
+  anyway(job) {
+    return refusedByChecks(job) ? { label: this.t("Render anyway"), commandId: "studio.render.anyway", input: () => this.scope({ job: job.id }) } : null;
   }
 
   /** One finished render: what it is, and Play, Show in Files and Share, each its command. */
@@ -226,9 +483,18 @@ export class ProjectTab {
       const b = this.el("button", "studio-btn");
       b.innerHTML = `<i class="bi bi-${icon}" aria-hidden="true"></i><span>${this.t(label)}</span>`;
       if (commandId === "studio.render.copy") b.title = this.t("Copy the video to paste it into a chat, an email or Files");
-      this.app.bindCommand(b, { commandId, input: () => this.scope({ key: r.key }) });
+      this.bind(b, { commandId, input: () => this.scope({ key: r.key }) });
       actions.append(b);
     }
+    const save = this.el("button", "studio-btn");
+    save.type = "button";
+    save.innerHTML = `<i class="bi bi-download" aria-hidden="true"></i><span>${this.t("Save a copy…")}</span>`;
+    save.addEventListener("click", () => this.saveRenderCopy(r.key));
+    const trash = this.el("button", "studio-btn");
+    trash.type = "button";
+    trash.innerHTML = `<i class="bi bi-trash" aria-hidden="true"></i><span>${this.t("Move to Trash…")}</span>`;
+    trash.addEventListener("click", () => this.trashRender(r));
+    actions.append(save, trash);
     card.append(actions);
     return card;
   }
@@ -242,31 +508,11 @@ export class ProjectTab {
   }
 
   renderJobs() {
+    this.renderEditJobs();
     const host = this.root.querySelector("[data-jobs]");
     if (!host) return;
-    const jobs = this.jobs.slice(0, 6);
-    if (!jobs.length) { host.replaceChildren(Object.assign(this.el("p"), { textContent: this.t("Nothing rendering.") })); return; }
-    const phases = { queued: this.t("Queued"), running: this.t("Rendering"), overlays: this.t("Rendering titles and captions"), encode: this.t("Encoding"), proxies: this.t("Encoding"), done: this.t("Done"), failed: this.t("Failed"), cancelled: this.t("Cancelled") };
-    host.replaceChildren(...jobs.map(job => {
-      const row = this.el("div", "studio-job");
-      const label = this.el("span");
-      const phase = ACTIVE.has(job.status) && job.phase !== "queued" ? job.phase : job.status;
-      label.textContent = `${job.format ?? this.t("default format")} — ${phases[phase] ?? phase}`;
-      const pct = this.el("span");
-      pct.textContent = `${Math.round((job.fraction ?? 0) * 100)}%`;
-      const bar = this.el("div", "studio-progress");
-      const fill = this.el("span");
-      fill.style.inlineSize = `${Math.round((job.fraction ?? 0) * 100)}%`;
-      bar.append(fill);
-      row.append(label, pct, bar);
-      if (job.error) {
-        const err = this.el("small");
-        err.setAttribute("data-i18n-skip", "");
-        err.textContent = job.error.message;
-        row.append(err);
-      }
-      return row;
-    }));
+    this.queue ??= new JobList({ session: this, host, empty: this.t("Nothing rendering."), words: job => jobWords(job, (text, v) => this.t(text, v)), another: job => this.anyway(job) });
+    this.queue.update(this.jobs.filter(j => !["import", "duplicate"].includes(j.type) && !this.hiddenJobs.has(j.id)).slice(0, 6));
   }
 
   // ── the live preview (UI spec §4.2): the compiled plan played in this tab, nothing rendered ──
@@ -300,11 +546,12 @@ export class ProjectTab {
     select.setAttribute("aria-label", this.t("Format"));
     for (const f of formats) select.append(Object.assign(this.el("option"), { value: f.id, textContent: `${f.id} · ${f.width}×${f.height}` }));
     select.value = this.preview.plan.format.id;
-    this.app.bindCommand(select, { commandId: "studio.preview.format", event: "change", input: ({ element }) => this.scope({ format: element.value }) });
+    this.bind(select, { commandId: "studio.preview.format", event: "change", input: ({ element }) => this.scope({ format: element.value }) });
     host.replaceChildren(select);
   }
 
   async openPreview({ scenes, from, to, format, draft, play } = {}) {
+    if (this.document && !this.clipCount) throw Object.assign(new Error(this.t("There is nothing to play yet. Add a video, a picture or music first.")), { code: "TARGET_NOT_READY" });
     this.previewBusy = true;
     this.previewPhase = "compile";
     this.previewError = null;
@@ -337,6 +584,7 @@ export class ProjectTab {
       return { ...this.scope(), project: this.project, planKey: info.planKey, revision: info.revision, pending: info.pending.length, audio: info.audio, compileMs: info.compileMs, loop: this.preview.loop, playing: Boolean(this.preview.clock.playing) };
     } catch (error) {
       this.previewError = error.message;
+      this.previewRefusal = OWN_WORDS.has(error.code) ? error.message : this.t("The preview couldn't be shown. Try again; if it happens again, the reason is in the system log.");
       this.log.warn("Studio preview failed", { message: error.message, code: error.code });
       this.closePreviewEngine();
       this.previewInfo = null;
@@ -460,6 +708,7 @@ export class ProjectTab {
       reload: t => this.reloadPreview(t),
       onApplied: () => {
         this.timeline?.setManifest(engine.manifest);
+        this.selectNew();
         this.previewInfo = { ...this.previewInfo, planKey: engine.manifest.planKey, revision: engine.manifest.revision };
         this.renderQa(); // the report is now of an older revision until the checks run again
         this.updateTransport();
@@ -490,18 +739,22 @@ export class ProjectTab {
     const app = this.app;
     const run = (fn, input) => fn.call(app, this.scope(input));
     // an edit a gesture could not make says why over the preview; an agent gets the same error from the command
-    const said = promise => promise.catch(error => { this.previewChrome?.toast(this.editRefusal(error)); throw error; });
+    const said = (promise, edit) => promise.catch(error => { this.previewChrome?.toast(this.editRefusal(error, edit)); throw error; });
     const act = {
       seek: ({ t }) => run(app.seekPreview, { t }),
       select: input => run(app.selectTimeline, input),
       zoom: input => run(app.zoomTimeline, input),
-      edit: input => said(run(app.editTimeline, input)),
+      edit: input => said(run(app.editTimeline, input), input),
       undo: () => said(run(app.undoEdit, {})),
       redo: () => said(run(app.redoEdit, {})),
     };
-    this.timeline = new TimelineView({ root: box, t: (text, vars) => this.t(text, vars), log: this.log, url: rel => this.preview.url(rel), act: (id, input = {}) => act[id]?.(input) });
+    const panel = this.root.querySelector("[data-clip-panel]");
+    this.clipPanel?.destroy();
+    this.clipPanel = panel ? new ClipPanel({ session: this, root: panel }) : null;
+    this.timeline = new TimelineView({ root: box, onSelection: ids => this.clipPanel?.render(ids), t: (text, vars) => this.t(text, vars), log: this.log, url: rel => this.preview.url(rel), act: (id, input = {}) => act[id]?.(input) });
     this.timeline.setManifest(this.preview.manifest);
     this.timeline.setTime(this.preview.t ?? 0);
+    this.timeline.setHistory(this.history);
   }
 
   // ── editing: the window's own changes are recorded under its actor, so its undo never reverts someone else's ──
@@ -513,7 +766,12 @@ export class ProjectTab {
    * moved on since (the Assistant, a terminal), the edit is refused and the screen catches up, so the next try works.
    */
   async edit(edit) {
-    const ifRevision = this.preview?.manifest?.revision ?? this.document?.revision;
+    // A new clip goes at the end of its track, so it only needs the document as it is now (the preview may still be
+    // on the revision before the file was added). Any other edit is of what is on screen, carried over this window's
+    // own edits that the preview has not caught up with.
+    let ifRevision = (edit.op === "insert" ? null : this.preview?.manifest?.revision) ?? this.document?.revision;
+    while (this.ownNext.has(ifRevision)) ifRevision = this.ownNext.get(ifRevision);
+    const first = !this.clipCount;
     let r;
     try {
       r = await unwrap(this.app.rpc("StudioRpc.clipEdit", { project: this.project, ...edit, apply: true, actor: this.actor, ...(ifRevision ? { ifRevision } : {}) }));
@@ -521,17 +779,41 @@ export class ProjectTab {
       if (error.code === "STUDIO_CONFLICT") await this.afterChange();
       throw error;
     }
+    if (ifRevision && r.revision && ifRevision !== r.revision) this.ownNext.set(ifRevision, r.revision);
     await this.afterChange();
+    if (first && this.clipCount) this.showFirstClip();
+    if (edit.op === "insert") { this.newClip = r.clip; this.selectNew(); }
     return { op: edit.op, clip: r.clip, summary: r.summary, applied: r.applied, revision: r.revision, ops: r.ops.length };
   }
 
-  editRefusal(error) {
+  /** A clip just added is selected as soon as the timeline shows it, so its words or sound can be changed at once. */
+  selectNew() {
+    if (!this.newClip || !this.timeline?.timeline?.clips.has(this.newClip)) return;
+    this.timeline.select({ clips: [this.newClip] });
+    this.newClip = null;
+    this.changed();
+  }
+
+  /** The first clip opens the preview, so the video and its timeline are there to work on. */
+  showFirstClip() {
+    if (this.preview || this.previewBusy || this.app.shownId !== this.id) return;
+    this.openPreview({}).catch(error => this.log.warn("Studio preview did not open after the first clip", { message: error.message }));
+  }
+
+  /** Why an edit could not be made, for a person; what the engine said stays in the log. */
+  editRefusal(error, edit = {}) {
     if (error.code === "STUDIO_REVERT_CONFLICT") {
       const who = [...new Set((error.details?.later ?? []).map(l => l.actor).filter(a => a && a !== this.actor))].join(", ");
       return who ? this.t("Not undone: a later change by {who} touched the same clips", { who }) : this.t("Not undone: a later change touched the same clips");
     }
+    if (error.code === "STUDIO_MUSIC_FULL") return this.t("The music already plays to the end of the video. Shorten or delete it to add more.");
     if (error.code === "STUDIO_CONFLICT") return this.t("The video changed meanwhile. Try again");
-    return error.message;
+    if (!String(error.code ?? "").startsWith("STUDIO_")) return this.refusal(error);
+    this.log.warn("Studio refused an edit", { op: edit.op, code: error.code, message: error.message });
+    if (edit.op === "trim") return this.t("The clip can't be trimmed that far: its video has nothing more to show there, or nothing would be left.");
+    if (error.code === "STUDIO_NO_SOUND") return this.t("This clip has no sound.");
+    if (edit.op === "split") return this.t("Put the playhead inside the clip to split it.");
+    return this.t("That change could not be made.");
   }
 
   /**
@@ -561,6 +843,14 @@ export class ProjectTab {
       undo: standing.find(e => !isUndo(e) && (scope === "latest" || e.actor === this.actor)),
       redo: standing.find(e => isUndo(e) && e.actor === this.actor),
     };
+  }
+
+  /** What the Undo and Redo buttons can do now. */
+  async loadHistory() {
+    const { undo, redo } = await this.stacks("mine");
+    this.history = { undo: Boolean(undo), redo: Boolean(redo) };
+    this.timeline?.setHistory(this.history);
+    this.renderStart();
   }
 
   async undo(scope = "mine") {
@@ -641,20 +931,22 @@ export class ProjectTab {
     run.disabled = Boolean(this.qaJob);
     head.append(title, verdict, run);
     const list = this.el("ul", "studio-qa-list");
+    const everyday = report?.rules === "everyday"; // a person's own video: only what was found, in plain words
     for (const c of report?.checks ?? []) {
+      if (everyday && !c.findings.length) continue;
       const li = this.el("li", `studio-qa-${c.status}`);
-      const fails = c.findings.filter(f => f.severity === "fail" || f.severity === "warn").slice(0, 4);
-      li.textContent = `${c.status.toUpperCase()} ${c.title ?? c.id}${c.reason ? ` (${c.reason})` : ""}`;
+      const fails = c.findings.filter(f => f.severity === "fail" || f.severity === "warn" || (everyday && f.severity === "info")).slice(0, 4);
+      if (!everyday) li.textContent = `${c.status.toUpperCase()} ${c.title ?? c.id}${c.reason ? ` (${c.reason})` : ""}`;
       for (const f of fails) {
         const b = this.el("button", "studio-qa-finding");
-        b.textContent = `${f.at === null ? "" : `${f.at.toFixed(1)}s `}${f.message}`;
-        if (f.at !== null) this.app.bindCommand(b, { commandId: "studio.preview.seek", input: () => this.scope({ t: f.at }) });
+        b.textContent = (everyday ? checkWords(f, (s, v) => this.t(s, v)) : null) ?? `${f.at === null ? "" : `${f.at.toFixed(1)}s `}${f.message}`;
+        if (f.at !== null) this.bind(b, { commandId: "studio.preview.seek", input: () => this.scope({ t: f.at }) });
         li.append(b);
       }
       list.append(li);
     }
     box.replaceChildren(head, list);
-    this.app.bindCommand(run, { commandId: "studio.preview.check", input: () => this.scope() });
+    this.bind(run, { commandId: "studio.preview.check", input: () => this.scope() });
   }
 
   /** The shared link under the preview: where it opens, until when, and its revoke button. */
@@ -670,7 +962,7 @@ export class ProjectTab {
     box.querySelector("input").value = s.lanUrl ?? s.url;
     box.querySelector("input").addEventListener("focus", e => e.target.select());
     if (s.note) box.append(Object.assign(document.createElement("span"), { className: "studio-muted", textContent: ` ${s.note}` }));
-    this.app.bindCommand(box.querySelector("[data-revoke]"), { commandId: "studio.preview.revoke", input: () => this.scope({ id: s.id }) });
+    this.bind(box.querySelector("[data-revoke]"), { commandId: "studio.preview.revoke", input: () => this.scope({ id: s.id }) });
   }
 
   closePreviewEngine({ keepPoster = false } = {}) {
@@ -684,6 +976,8 @@ export class ProjectTab {
     this.previewChrome = null;
     cancelAnimationFrame(this.timelineFrame);
     this.timelineFrame = 0;
+    this.clipPanel?.destroy();
+    this.clipPanel = null;
     this.timeline?.destroy();
     this.timeline = null;
     this.previewUnsubscribe?.();
@@ -699,6 +993,7 @@ export class ProjectTab {
   renderPreviewSection() {
     const section = this.root.querySelector("[data-preview-section]");
     if (!section) return;
+    this.renderStart();
     const poster = this.suspended?.poster ?? null;
     if (this.suspended && !this.preview && !this.previewBusy && !this.previewInfo) {
       // in the background, or just back and not reopened yet: the kept picture, never a blank frame
@@ -715,7 +1010,7 @@ export class ProjectTab {
     if (!this.previewBusy && !this.previewInfo) {
       this.app.releaseCommandBindings(section);
       section.hidden = !this.previewError;
-      section.replaceChildren(...(this.previewError ? [Object.assign(this.el("p", "studio-preview-wait"), { textContent: this.t("Preview failed: {message}", { message: this.previewError }) })] : []));
+      section.replaceChildren(...(this.previewError ? [Object.assign(this.el("p", "studio-preview-wait"), { textContent: this.previewRefusal })] : []));
       return;
     }
     section.hidden = false;
@@ -736,6 +1031,7 @@ export class ProjectTab {
     section.innerHTML = `
       <div class="studio-preview-host" data-preview-stage></div>
       <section class="studio-timeline" data-preview-timeline aria-label="${this.t("Timeline")}"></section>
+      <section class="studio-clip" data-clip-panel aria-label="${this.t("Selected clip")}" hidden></section>
       <div class="studio-share" data-preview-share hidden></div>
       <section class="studio-qa" data-preview-qa aria-label="${this.t("Checks")}"></section>`;
     const app = this.app;
@@ -746,7 +1042,7 @@ export class ProjectTab {
       seek: ({ t }) => run(app.seekPreview, { t }),
       scene: ({ scene }) => run(app.seekPreview, { scene }),
       rate: ({ rate }) => run(app.ratePreview, { rate }),
-      loop: ({ on }) => run(app.rangePreview, on ? { scene: this.preview?.state().scene ?? undefined, loop: true } : { loop: false }),
+      loop: ({ on }) => run(app.rangePreview, this.loopInput(on)),
       guides: ({ on }) => run(app.guidesPreview, { redactions: on }),
       quality: ({ quality }) => run(app.qualityPreview, { quality }),
       audio: ({ mode }) => run(app.audioPreview, { mode }),
@@ -760,13 +1056,19 @@ export class ProjectTab {
     const stage = section.querySelector("[data-preview-stage]");
     this.previewChrome = new PreviewChrome({
       root: stage, key: `studio:${this.project}`, t: (text, vars) => this.t(text, vars), log: this.log,
-      act: (id, input = {}) => act[id]?.(input), tabPauseLabel: this.t("Pause when the window is hidden"),
+      act: (id, input = {}) => Promise.resolve(act[id]?.(input)).catch(error => { this.previewChrome?.toast(this.refusal(error)); throw error; }), tabPauseLabel: this.t("Pause when the window is hidden"),
       extras: [{ id: "share", label: this.t("Share link…") }, { id: "check", label: this.t("Run checks") }, { id: "close", label: this.t("Close preview") }],
     });
     this.previewChrome.view.dataset.previewView = "";
     if (poster) stage.append(poster); // over the frame until resume() has sought to the kept time
     this.renderShare();
     this.updateTransport();
+  }
+
+  /** What "Loop scene" asks for: the scene on the screen; a video without scenes loops as a whole. */
+  loopInput(on) {
+    const scene = on ? this.preview?.state().scene : null;
+    return { ...(scene ? { scene } : {}), loop: on };
   }
 
   /** The chrome's status from the app: a newer edit that failed, the plan chip, fullscreen. */
@@ -794,7 +1096,7 @@ export class ProjectTab {
       return { ...this.scope(), project: this.project, open: false, suspended: true, t: k.t, wasPlaying: k.playing, loop: k.loop, rate: k.rate, poster: Boolean(k.poster), preparing: this.previewBusy };
     }
     return { ...this.scope(), project: this.project, open: Boolean(this.preview?.plan), suspended: false, preparing: this.previewBusy, phase: this.previewPhase ?? null, error: this.previewError ?? null, link: this.previewInfo?.url ?? null, compileMs: this.previewInfo?.compileMs ?? null, ...(this.previewHost ? (({ pauseWhenHidden, ...updates }) => ({ updates, pauseWhenHidden }))(this.previewHost.state()) : {}), planError: this.previewPlanError ?? null,
-      qa: this.previewQa?.report ? { pass: this.previewQa.report.pass, revision: this.previewQa.report.revision, ofShown: this.previewQa.report.revision === (this.previewInfo?.revision ?? null), summary: this.previewQa.report.summary, checking: Boolean(this.qaJob) } : { pass: null, checking: Boolean(this.qaJob) }, fullscreen: Boolean(this.previewFullscreen), ...(this.previewChrome ? { controls: this.previewChrome.state(), autoHide: !this.previewChrome.state().toolbar.pinned, controlsHidden: !this.previewChrome.state().toolbar.visible } : {}), ...(this.preview?.plan ? this.preview.state() : {}) };
+      qa: this.previewQa?.report ? { pass: this.previewQa.report.pass, rules: this.previewQa.report.rules ?? null, revision: this.previewQa.report.revision, ofShown: this.previewQa.report.revision === (this.previewInfo?.revision ?? null), summary: this.previewQa.report.summary, checking: Boolean(this.qaJob) } : { pass: null, checking: Boolean(this.qaJob) }, fullscreen: Boolean(this.previewFullscreen), ...(this.previewChrome ? { controls: this.previewChrome.state(), autoHide: !this.previewChrome.state().toolbar.pinned, controlsHidden: !this.previewChrome.state().toolbar.visible } : {}), ...(this.preview?.plan ? this.preview.state() : {}) };
   }
 
   /** studio.state for this tab. */
@@ -808,6 +1110,8 @@ export class ProjectTab {
       warnings: this.lint?.warnings?.length ?? 0,
       renders: this.renders.slice(0, 10).map(r => ({ key: r.key, format: r.format?.id, duration: r.duration, path: r.path })),
       activeJobs: this.activeJobs().map(j => ({ id: j.id, phase: j.phase, fraction: j.fraction })),
+      imports: this.jobs.filter(j => j.type === "import").slice(0, 20).map(j => ({ id: j.id, file: j.file ?? null, status: j.status, fraction: j.fraction, ...(j.result?.id ? { asset: j.result.id } : {}) })),
+      clips: this.clipCount,
       playing: this.playing,
       preview: this.preview?.plan ? "live" : this.suspended ? "suspended" : "closed",
     };
@@ -817,6 +1121,10 @@ export class ProjectTab {
     this.closed = true;
     this.closePreviewEngine();
     clearTimeout(this.pollTimer);
+    clearTimeout(this.noticeTimer);
+    this.imports?.destroy();
+    this.queue?.destroy();
+    this.editQueue?.destroy();
     this.app.releaseCommandBindings(this.root);
     this.root.remove();
   }

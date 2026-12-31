@@ -2,16 +2,16 @@
   "about": "Studio's parity ledger (UI spec §0 items 5-6, §4.10): every StudioRpc mutation that people cannot reach yet from Studio, with the phase that gives it a manual control. It may only shrink: tests/parity.test.js fails when a listed method is already reached from Studio, or when a mutation is neither reached nor listed. uiOnly lists the click handlers in Studio's own files that run no command, each with why.",
   "gaps": [
     {
-      "method": "assetsImport",
-      "phase": 5,
-      "control": "Media › Import (resource picker + licence), drag-and-drop onto the bin or timeline",
-      "since": "2026-12-12"
-    },
-    {
       "method": "autoZoom",
       "phase": 4,
       "control": "Inspector › Camera › Auto-zoom…",
       "since": "2026-12-12"
+    },
+    {
+      "method": "cameraPlan",
+      "phase": 4,
+      "control": "Inspector › Camera › Follow a window…",
+      "since": "2026-12-23"
     },
     {
       "method": "captionsSet",
@@ -92,12 +92,6 @@
       "since": "2026-12-12"
     },
     {
-      "method": "projectPatch",
-      "phase": 3,
-      "control": "every editor; Inspector › Edit JSON",
-      "since": "2026-12-12"
-    },
-    {
       "method": "projectUndo",
       "phase": 3,
       "control": "Ctrl+Z / Ctrl+Shift+Z, Review › History",
@@ -131,12 +125,6 @@
       "method": "renderBenchmark",
       "phase": 5,
       "control": "Export › Storage › Benchmark",
-      "since": "2026-12-12"
-    },
-    {
-      "method": "renderCancel",
-      "phase": 5,
-      "control": "Export › Render queue › Cancel",
       "since": "2026-12-12"
     },
     {
@@ -185,11 +173,26 @@
   "uiOnly": [
     {
       "file": "src/client/components/OsStudioApp.js",
-      "count": 1,
-      "why": "Home's New video card opens the dialog; its Create runs studio.project.create"
+      "count": 2,
+      "why": "Home's New video card opens the dialog; its Create runs studio.project.create; a video's menu button opens the menu whose items run studio.project.rename, duplicate and delete"
     },
     {
       "file": "src/client/components/NewVideoDialog.js",
+      "count": 1,
+      "why": "Cancel closes the dialog; nothing changes"
+    },
+    {
+      "file": "src/client/tabs/MediaMode.js",
+      "count": 1,
+      "why": "Add files opens the file picker; the files it returns go through studio.media.add"
+    },
+    {
+      "file": "src/client/tabs/ProjectTab.js",
+      "count": 6,
+      "why": "Add files (in the bar and in an empty video) opens the file picker, whose files go through studio.media.add; Add title opens the dialog, whose Add runs studio.timeline.edit; Save a copy opens the folder picker, whose folder goes to studio.render.save; Move to Trash asks first, then runs studio.render.delete"
+    },
+    {
+      "file": "src/client/components/TitleDialog.js",
       "count": 1,
       "why": "Cancel closes the dialog; nothing changes"
     }

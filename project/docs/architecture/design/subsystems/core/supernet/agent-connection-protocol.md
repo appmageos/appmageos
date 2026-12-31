@@ -85,7 +85,8 @@ Sent immediately after WebSocket connection is established.
 }
 ```
 
-The JWT is issued by OSPortal during enrollment (config fetch response) and refreshed by OSPortalAgentManager 7 days before expiry via a `token-refresh` command frame.
+The JWT is issued by OSPortal when the computer joins. A computer stays connected for as long as it belongs to the
+account, also after a long time switched off; see "Security Contracts".
 
 ---
 
@@ -568,7 +569,8 @@ Pending command results that were in-flight when the connection dropped are disc
 ## Security Contracts
 
 - The agent JWT is signed with `HS256` using a secret shared between OSPortal and OSPortalAgentManager (kept in the hosted service's secret configuration, never in the repository).
-- JWT expiry is 30 days. OSPortalAgentManager issues a `token-refresh` command 7 days before expiry while the agent is connected.
+- A computer's token counts together with its record at the portal. Removing the computer, leaving the account, reporting it lost or deleting the account ends it at once. A trial computer's token also ends at its date.
+- Whatever ends by itself on the computer (tokens, keys, leases) is listed with its length and who renews it in `project/agent-contracts/lifetimes.policy.json`; `scripts/check-lifetimes.mjs` fails on a new one without an entry.
 - The WebSocket endpoint (`/agent/connect`) does not accept unauthenticated connections. A missing or invalid `hello` frame within 5 seconds results in connection close.
 - Command frames from the manager are not independently signed. The security boundary is the authenticated WebSocket session itself.
 - Agent tokens are machine-scoped (`sub` = machineId). A compromised token can only impersonate that specific machine.

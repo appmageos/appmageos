@@ -37,6 +37,9 @@ EnvironmentFile=-/run/appmage/user-dirs/%i.env
 Environment=APPMAGE_RUNTIME_DIR=/run/user/%i/appmage/framework
 Environment=APPMAGE_SOCKET_MODE=0600
 Environment=APPMAGE_GATEWAY_USER=user-session-gateway
+# The session's one SSH agent (ssh-agent.socket; ssh-keys-and-container-interface.md). The user manager has the same
+# line in environment.d, a login without the desktop in /etc/profile.d.
+Environment=SSH_AUTH_SOCK=/run/user/%i/ssh-agent.socket
 # One release/deployment endpoint file configures enrollment, marketplace,
 # subsystem artifacts, and other OSPortal-owned services.
 EnvironmentFile=-/etc/appmage/endpoints.env
@@ -122,6 +125,10 @@ TimeoutStopSec=6s
 # appmage-desktop-shell.service for the full reasoning.
 ManagedOOMPreference=omit
 OOMScoreAdjust=-900
+# A program this service started and that was ended for lack of memory ends alone. systemd's default is to end the
+# whole unit with it: every terminal and the backend of the desktop. scripts/check-oom-policy.py keeps this in every
+# unit with a memory score.
+OOMPolicy=continue
 
 [Install]
 WantedBy=user@%i.service

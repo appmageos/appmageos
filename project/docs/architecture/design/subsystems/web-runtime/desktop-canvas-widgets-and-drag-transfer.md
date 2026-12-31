@@ -45,17 +45,36 @@ unrelated workspace positions and widget/content records remain untouched.
 Public results expose only an icon count, not private file paths. This does not
 qualify drag/drop, file manipulation, arbitrary position setters or groups.
 
+## What widgets show
+
+These rules are what the widgets promise; tests cite them by number.
+
+- **W1.** A Clock & Weather widget without a chosen place shows the weather of the city its time zone is named after. The
+  city is looked up by its name; the computer's address is never used. A time zone without a city (UTC) asks for a place.
+  The place every widget used to start with (Bengaluru's coordinates) counts as chosen only in India's time zone.
+- **W2.** A weather place is chosen by its name, from the places found. Nobody types coordinates, and a new name is never
+  saved with the old numbers, neither from the settings nor through `desktop.widget.clock.configure`.
+- **W3.** A forecast that can't be read is said in the widget. The last forecast stays; the next refresh asks again.
+- **W4.** The News widget names its source: the top stories of Hacker News.
+- **W5.** The apps of a Quick Links widget can be added, removed and put in order, in its settings and with
+  `desktop.widget.quicklinks.set`. Only installed apps can be added.
+- **W6.** Widgets show words in the person's language, never an error code. A month starts on the weekday chosen in
+  Calendar.
+- **W7.** A system monitor that can't be read is said, and is asked again every 20 seconds.
+- **W8.** A change to the desktop that can't be saved is said on the desktop and saved again every 15 seconds until it
+  works. Only a saved change is there after a restart.
+
 ## Clock-zone validation boundary
 
 Clock/World configuration validates its zone list before changing any widget
 preference. Accept at most 64 bounded strings supported by the current Intl
 time-zone formatter; keep aliases as supplied rather than inventing a hand
 maintained zone registry. Invalid configuration leaves the form open with a
-bounded literal error. Formatter validation uses a 128-entry cache so refreshes
+sentence that says what to correct. Formatter validation uses a 128-entry cache so refreshes
 do not recreate validators for unchanged zone identifiers. The accepted zone
 semantics come from the [Intl formatter contract](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DateTimeFormat/DateTimeFormat).
 The error does not save or rerender. Existing persisted invalid
-zone data is not silently rewritten: that widget shows a bounded typed error
+zone data is not silently rewritten: that widget says that a zone isn't known
 while later widgets continue refreshing. Empty lists retain existing behavior.
 This is a safety boundary, not by itself semantic zone-control coverage.
 

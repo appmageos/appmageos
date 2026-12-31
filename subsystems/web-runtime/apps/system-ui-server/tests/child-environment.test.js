@@ -5,8 +5,9 @@ import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { childEnvironment, isSecretName, reachesPrograms } from "../../user-session-server/src/runtime-kit/index.js";
+import { childEnvironment, isSecretName, personEnvironment, reachesPrograms } from "../../user-session-server/src/runtime-kit/index.js";
 import OSProcessService from "../src/server/services/OSProcessService.js";
+import PtySessionService from "../src/server/services/PtySessionService.js";
 
 const kit = path.resolve(import.meta.dirname, "../../user-session-server/src");
 const user = { username: "x", uid: 1000, home: "/home/x", runtimeDir: "/run/user/1000" };
@@ -77,7 +78,8 @@ test("taking the secrets is the session server's first import", async () => {
   assert.match(first, /^import "\.\/take-secrets\.js";/u);
 });
 
-test("everything the session server's unit and its files set reaches programs, except what is the server's own", async () => {
+/** Every name the session server is started with: its unit, the resolver's file and the two of the computer. */
+async function serverNames() {
   const [unit, userDirs] = await Promise.all([
     readFile(path.join(kit, "../systemd/user-session-server@.service"), "utf8"),
     readFile(path.resolve(import.meta.dirname, "../../../../../mkosi.extra/usr/lib/appmage/appmage_user_dirs.py"), "utf8"),
@@ -89,9 +91,35 @@ test("everything the session server's unit and its files set reaches programs, e
     "APPMAGE_PORTAL_URL", "APPMAGE_GOOGLE_CLIENT_ID", "APPMAGE_GOOGLE_CLIENT_SECRET", // endpoints.env, online-accounts.env
   ]);
   assert.ok(set.size > 15, [...set].join(" "));
+  return { unit, set };
+}
+
+test("everything the session server's unit and its files set reaches programs, except what is the server's own", async () => {
+  const { unit, set } = await serverNames();
   const files = [...unit.matchAll(/^EnvironmentFile=-?(\S+)/gmu)].map((m) => m[1]);
   assert.deepEqual(files, ["/run/appmage/user-dirs/%i.env", "/etc/appmage/endpoints.env", "/etc/appmage/online-accounts.env"], "a new file: decide which of its names reach programs");
-  assert.deepEqual([...set].filter((name) => !reachesPrograms(name)).sort(), ["APPMAGE_GOOGLE_CLIENT_ID", "APPMAGE_GOOGLE_CLIENT_SECRET"]);
+  assert.deepEqual([...set].filter((name) => !reachesPrograms(name)).sort(), ["APPMAGE_GATEWAY_USER", "APPMAGE_GOOGLE_CLIENT_ID", "APPMAGE_GOOGLE_CLIENT_SECRET", "APPMAGE_SOCKET_MODE", "NODE_ENV"]);
+});
+
+test("a Terminal tab gets a person's environment: of everything the server is started with, these names and no other", async () => {
+  const { set } = await serverNames();
+  const service = Object.create(PtySessionService.prototype);
+  const given = Object.fromEntries([...set].map((name) => [name, `server-${name}`]));
+  const tab = withEnv(given, () => personEnvironment(service.buildEnvironment(user, "/bin/bash", "default")));
+  assert.deepEqual([...set].filter((name) => name in tab).sort(), ["FLATPAK_USER_DIR", "HOME", "LANG", "LOGNAME", "PATH", "SHELL", "SSH_AUTH_SOCK", "USER",
+    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME"], "a new value of the server: decide whether a person's shell gets it");
+  assert.deepEqual(Object.keys(tab).filter((name) => name.startsWith("APPMAGE_")).sort(), ["APPMAGE_TERMINAL_NOTIFICATIONS", "APPMAGE_TERMINAL_PROFILE"]);
+  assert.equal(tab.SSH_AUTH_SOCK, "server-SSH_AUTH_SOCK");
+});
+
+test("a program of the person that starts from the launcher isn't told it runs in production", () => {
+  const service = Object.create(OSProcessService.prototype);
+  service.nativePreferences = () => ({});
+  withEnv({ NODE_ENV: "production" }, () => {
+    const { env, args } = service.buildUserCommand(["true"], { transientUnit: true, user });
+    assert.equal(env.NODE_ENV, undefined);
+    assert.ok(!args.includes("--setenv=NODE_ENV"));
+  });
 });
 
 test("a desktop with a proxy, another language, an input method and a screen reader keeps them in every program", () => {

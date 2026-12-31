@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { wallpaperBackground } from "../src/client/DesktopWallpaperBackground.js";
 import { OutputBackdrops, devicePixels, pictureRects } from "../src/client/OutputBackdrops.js";
 
 const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
@@ -13,6 +14,12 @@ test("the picture is placed as the desktop places it, at the monitor's own size"
   assert.deepEqual(devicePixels({ width: 1536, height: 864, scale: 1.25 }), { width: 1920, height: 1080 });
   const picture = { width: 1000, height: 1000 };
   assert.deepEqual(pictureRects("cover", picture, screen), [{ x: 0, y: -299, width: 1366, height: 1366 }]);
+  assert.deepEqual(pictureRects("cover-top", picture, screen), [{ x: 0, y: 0, width: 1366, height: 1366 }]);
+  assert.deepEqual(pictureRects("cover-bottom", picture, screen), [{ x: 0, y: -598, width: 1366, height: 1366 }]);
+  const upright = { width: 1000, height: 2000 };
+  assert.deepEqual(pictureRects("cover-left", picture, upright), [{ x: 0, y: 0, width: 2000, height: 2000 }]);
+  assert.deepEqual(pictureRects("cover-right", picture, upright), [{ x: -1000, y: 0, width: 2000, height: 2000 }]);
+  assert.deepEqual(["cover", "cover-top", "cover-right", "cover-x"].map((layout) => wallpaperBackground("/a.jpg", layout)), ["url('/a.jpg') center/cover no-repeat", "url('/a.jpg') top/cover no-repeat", "url('/a.jpg') right/cover no-repeat", ""]);
   assert.deepEqual(pictureRects("contain", picture, screen), [{ x: 299, y: 0, width: 768, height: 768 }]);
   assert.deepEqual(pictureRects("stretch", picture, screen), [{ x: 0, y: 0, width: 1366, height: 768 }]);
   assert.deepEqual(pictureRects("center", { width: 100, height: 100 }, screen, 2), [{ x: 583, y: 284, width: 200, height: 200 }]);

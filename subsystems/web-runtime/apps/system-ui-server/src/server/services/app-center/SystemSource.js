@@ -1,6 +1,7 @@
 import { AppProvider } from "./AppProvider.js";
 
 import DesktopAppRegistryService from "../DesktopAppRegistryService.js";
+import { keptAnyway } from "../../helpers/settings-apply.js";
 
 const CONTENT_EXTENSION_TYPES = new Set(["theme", "widget", "applet"]);
 const DEFAULT_CONTENT_EXTENSIONS = Object.freeze([
@@ -142,7 +143,10 @@ export class SystemSource extends AppProvider {
     if (record.contentType === "theme") {
       // The one way a desktop style is switched (tokens, GTK/icon/cursor themes, accent), read back.
       const config = await this.appServer.getService("OSConfigurationService");
-      const switched = await config.setDesktopStyle(record.runtimeId);
+      const switched = await config.setDesktopStyle(record.runtimeId).catch((error) => {
+        if (!keptAnyway(error)) throw error;
+        return { ok: true, observed: { style: record.runtimeId, notEverywhere: error.details.reason } };
+      });
       if (!switched?.ok) throw Object.assign(new Error(switched?.error || `${record.name || appId} could not be switched to.`), { code: switched?.code || "VERIFICATION_FAILED" });
       return { success: true, provider: "appmage", appId, applied: true, verified: true, observed: switched.observed };
     } else {

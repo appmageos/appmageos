@@ -5,7 +5,7 @@ date: 2026-06-23
 description: Technical preview documentation for User Home and Storage Persistence Architecture.
 guide: architecture
 version: 0.1.0
-last_updated: 2026-12-24
+last_updated: 2026-12-25
 maturity: concept
 ---
 
@@ -71,12 +71,12 @@ on their directory.
 | Android Box (Waydroid) | data and launchers `/var/lib/appmage/users/<uid>/data/waydroid`, `.../data/applications/waydroid.*` (stays in `/var`: Android UIDs cannot be chowned inside an idmapped home); system/vendor images `/var/lib/waydroid/images` (shared, own subvolume) | same paths, in RAM | same | CoW |
 | Machines definitions | `/var/lib/appmage/machines/users/<uid>` (owned by the account, 0700; parent 1777; [Machines §15](../web-runtime/machines-app.md)) | in RAM | same | CoW |
 | Incus storage pool loop images | `/var/lib/incus/disks` | in RAM | same | **No_COW** |
-| Mesa shader cache | `/var/lib/appmage/cache/mesa/<uid>` (`MESA_SHADER_CACHE_DIR`, own subvolume) | in RAM | same | **No_COW** |
+| Mesa shader cache | `/var/lib/appmage/cache/mesa/<uid>` (`MESA_SHADER_CACHE_DIR`, own subvolume) | in RAM, made at each start (since 0.4) | same | **No_COW** |
 | Root-owned per-user records (jobs, storage accounts, Cloud Drives pending writes, backup policies) | `/var/lib/appmage/storage` (own subvolume) | in RAM | same | CoW |
 | Home-data move status and held old copy | `/var/lib/appmage/home-data/<uid>.json`, `/var/lib/appmage/home-data-migrated/` (root only) | n/a | n/a | CoW |
 | System journal | `/var/log/journal` (own `log` subvolume; journald's own `journal-nocow.conf` sets +C) | in RAM | same | **No_COW** |
 | Shell and session logs | `~/shell-desktop.log`, `~/shell-browser.log`, `~/uwsm-start.log` in the home, copied there from memory by `appmage-log-keeper`; `/var/log/appmage/` for system services (AGENTS.md §11) | same rule | same | CoW |
-| `/var/tmp`, `/tmp` | tmpfs (256 MiB `/var/tmp`), every mode | tmpfs | tmpfs | n/a |
+| `/var/tmp`, `/tmp` | `/tmp`: tmpfs. `/var/tmp`: on an internal disk a folder that is emptied at every start, on USB and SD cards 256 MiB tmpfs | tmpfs | tmpfs | n/a |
 
 **Known gaps found on 2026-12-17** (live on `manual`, reported to the coordinator; code, not
 docs, has to change):
@@ -185,6 +185,10 @@ data. This can't be undone.*
 | Account and sign-in | Removed | Removed |
 | Home folder, app data, Boxes, caches, records | Moved aside, root only. Never attached to a later account. Still uses space | Moved aside the same way, then erased |
 | Later | Settings › Storage lists it with name, date and size. An administrator can erase it there | Nothing is left to list |
+
+**Damaged records** (a job, policy or account file that is no whole record any more, renamed to `.damaged` or
+`.corrupt.<time>`) go with the account they still name. Many name nobody any more: Root1 removes a damaged record
+30 days after it was set aside.
 
 **Always ended, in both cases:** which AppMage Account the UID is (`linked-logins`), automatic
 login, the linger marker, administrator approvals still open for the UID, drives and syncs
@@ -333,7 +337,9 @@ Rule (2026-12-12): every app looks for and saves its files in the right folder. 
   skel when it creates the home. At every session start, the session server (`OSDesktopInitService`) creates any
   folder that `user-dirs.dirs` names but that is missing. Folders come before any rewrite of the file. That way, an
   `xdg-user-dirs-update` run never finds a missing folder and resets the entry to `$HOME`. `xdg-user-dirs` is not
-  installed in the image. `appmage-start-session` only creates the Trash folders.
+  installed in the image. `appmage-start-session` only creates the Trash folders; `/etc/skel` holds nothing of the Trash.
+  Where they are missing (the live session, or removed by another program), opening the Trash in Files or the first
+  deletion makes them.
 * **U4 What `user-dirs.dirs` contains, and repair.** It holds one line per standard folder:
   `XDG_DESKTOP_DIR="$HOME/Desktop"`, `XDG_DOWNLOAD_DIR="$HOME/Downloads"`, `XDG_TEMPLATES_DIR="$HOME/Templates"`,
   `XDG_PUBLICSHARE_DIR="$HOME/Public"`, `XDG_DOCUMENTS_DIR="$HOME/Documents"`, `XDG_MUSIC_DIR="$HOME/Music"`,
@@ -500,8 +506,14 @@ tools' own system and are not in the image.
 - **Not in `input`.** Its members can read every key typed on the computer. The compositor gets
   keyboards, pointers and touch devices from logind; remote input goes through the compositor's own
   protocols; gamepads reach the active session, and the Boxes and games in it, through `uaccess`.
-- **Still given, each with its reason in the list:** `audio`, `render`, `video` and `kvm`, because a
-  remote desktop session has no seat and so gets no `uaccess` permission.
+- **Not in `audio` or `video`.** Who may open a sound device or a camera is decided by `uaccess`: the
+  session at the screen. The brightness of the screen is set through logind, which takes it from that
+  session only; the session server runs outside every login session, so it names the account's session
+  by its path (`desktop/ScreenBrightness.js`), also for the brightness keys. Dimming when idle runs in the user manager. A session
+  without a seat (a remote desktop of its own) uses the sound, microphone and camera of the device it
+  is shown on, through PipeWire.
+- **Still given, each with its reason in the list:** `render` and `kvm`, because a remote desktop
+  session has no seat and so gets no `uaccess` permission.
 - **Never given** (`REFUSED_GROUPS`): groups whose membership equals root. Settings and `os-cfg`
   refuse them too.
 - **Accounts of an earlier release** leave a retired group (`RETIRED_GROUPS`) at the first start after

@@ -2,6 +2,16 @@ import fs from "fs";
 import { randomUUID } from "crypto";
 import { BaseService } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { currentActor, humanOnlyError } from "../helpers/agent-actor.js";
+import { personsYes } from "../helpers/persons-yes.js";
+import { NEEDS_YES } from "../../core/asks-person.js";
+import { agentStepEnded, agentTakes, forgetWindow } from "../helpers/page-driver.js";
+import { agentThread } from "../helpers/whose-words.js";
+
+// Operations that only look: they start no task of an agent's in the window.
+const LOOKS = new Set(["app.state.read", "app.events.read"]);
+const LOOKING_STEPS = new Set(["wait", "inspect"]);
+/** What an approval that an agent asks for covers: its conversation, else this one operation. */
+const taskOf = (actor, requestId) => { const thread = agentThread(); return thread ? `${actor}:${thread}` : requestId; };
 
 export default class UiControllerService extends BaseService {
   static SEALED_APPS = new Set(["org.appmage.Wallet"]);
@@ -31,7 +41,7 @@ export default class UiControllerService extends BaseService {
     this.appServer.io.on("connection", socket => {
       socket.on("ui-controller:register", payload => this.registerClient(socket, payload));
       socket.on("ui-controller:result", payload => this.receiveResult(socket, payload));
-      socket.on("disconnect", () => this.clients.delete(socket.id));
+      socket.on("disconnect", () => { this.clients.delete(socket.id); forgetWindow(socket.id); });
     });
   }
 
@@ -290,7 +300,9 @@ export default class UiControllerService extends BaseService {
           resolve(result);
         }
       });
-      target.socket.emit("ui-controller:command", { requestId, instanceId: target.instanceId, startedAt: Date.now(), steps, ...(actor ? { actor } : {}) });
+      const task = actor && !(steps || []).every(step => LOOKING_STEPS.has(String(step?.action || ""))) ? taskOf(actor, requestId) : null;
+      if (task) agentTakes(target.socket.id, requestId, task);
+      target.socket.emit("ui-controller:command", { requestId, instanceId: target.instanceId, startedAt: Date.now(), steps, ...(actor ? { actor } : {}), ...(task ? { task } : {}) });
     });
   }
 
@@ -321,6 +333,11 @@ export default class UiControllerService extends BaseService {
       this.log?.event?.("warn", "ui.semantic.human-only", "Human-only control refused for a non-human actor", { actor, appId: target.appId || null, semanticId: operation?.id });
       throw humanOnlyError(operation?.id);
     }
+    // A command that asks a person runs with the yes of its card, given for this value.
+    const asks = actor && operation?.kind === "command" && (target.commands || []).some((item) => item?.id === operation.id && item.asksPerson === true);
+    const yes = asks ? personsYes(`ui:${operation.id}`, { value: operation.value }) : null;
+    if (asks && !yes) throw this.targetError("NEEDS_PERSON", NEEDS_YES);
+    yes?.use();
     const lockedGeneration = target.generation;
     const audit = { appId: target.appId || null, surface: target.surface, windowInstanceId: target.windowInstanceId,
       controllerInstanceId: target.controllerInstanceId, generation: lockedGeneration, operationKind: operation?.kind, semanticId: operation?.id };
@@ -329,10 +346,11 @@ export default class UiControllerService extends BaseService {
     this.log?.event?.("info", "ui.semantic.request", "Exact semantic UI operation requested", audit);
     const requestId = randomUUID();
     return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(requestId); this.probeUnanswered(target); reject(this.targetError("TIMEOUT", "Semantic UI operation timed out.")); }, timeout);
+      const timer = setTimeout(() => { this.pending.delete(requestId); agentStepEnded(target.socket.id, requestId); this.probeUnanswered(target); reject(this.targetError("TIMEOUT", "Semantic UI operation timed out.")); }, timeout);
       this.pending.set(requestId, { socketId: target.socket?.id, resolve: result => {
         clearTimeout(timer);
         this.pending.delete(requestId);
+        agentStepEnded(target.socket.id, requestId);
         const current = this.clients.get(target.socket.id);
         if (!current || current.controllerInstanceId !== target.controllerInstanceId || current.generation !== lockedGeneration || result.generation !== lockedGeneration) {
           this.log?.event?.("warn", "ui.semantic.stale", "Semantic UI target changed before verification", audit);
@@ -345,7 +363,9 @@ export default class UiControllerService extends BaseService {
         });
         resolve(result);
       }});
-      target.socket.emit("ui-controller:command", { requestId, instanceId: target.controllerInstanceId, generation: lockedGeneration, startedAt: Date.now(), ...(actor ? { actor } : {}), steps: [{ action: "semantic", ...operation,
+      const task = actor && !LOOKS.has(operation?.id) ? taskOf(actor, requestId) : null;
+      if (task) agentTakes(target.socket.id, requestId, task, { agreed: Boolean(yes) });
+      target.socket.emit("ui-controller:command", { requestId, instanceId: target.controllerInstanceId, generation: lockedGeneration, startedAt: Date.now(), ...(actor ? { actor } : {}), ...(task ? { task } : {}), steps: [{ action: "semantic", ...operation,
         ...(query.componentInstanceId ? { componentInstanceId: query.componentInstanceId } : {}) }] });
     });
   }

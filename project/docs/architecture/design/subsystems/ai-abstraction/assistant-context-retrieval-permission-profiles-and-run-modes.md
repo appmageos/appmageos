@@ -8,7 +8,7 @@ version: 0.3.0
 created: 2026-12-02T21:05:17.029Z
 updated: 2026-12-04T00:30:00.000Z
 tags: [assistant, permissions, retrieval]
-last_updated: 2026-12-24
+last_updated: 2026-12-25
 maturity: planned
 ---
 # Assistant context retrieval, permission profiles and run modes
@@ -142,7 +142,8 @@ Requirements (2026-12-03):
     Ask rules, saved rules, the privileged/sensitive gates and destructive work
     still ask.
 - `AutoModeReviewer.js` is one JSON-mode call to the reviewer model. That model is
-  `autoReviewer` in AI settings, or the thread's own model. It sees user messages
+  `autoReviewer` in AI settings, chosen in a window only, or the thread's own model,
+  which a program may set. It sees user messages
   (with the retrieval block stripped) and tool calls only.
   - Outward work is allowed only when `named_payload_and_destination` is true.
   - A failure or a 20 s timeout asks the user.
@@ -345,8 +346,19 @@ the event is delivered at its next model boundary, as Codex does.
 - A message to a **stopped** agent resumes it.
 - A message to a **closed** agent is refused with an error, so the parent knows to
   `resume_agent` (from saved state) or spawn a new one.
-- If the **parent thread is closed or deleted**, its sub-agents are stopped; their
-  final events stay in the thread history.
+- If the **parent thread is closed or deleted**, its sub-agents are stopped; the
+  final events of a closed one stay in the thread history.
+- A **deleted** thread takes no more rows: its id is kept in `deleted_threads` of `threads.db`, and a database
+  trigger on every conversation table refuses the insert (`THREAD_DELETED`), for every writer and after a
+  restart. Only the fixed names (`FIXED_CONVERSATIONS`, such as the Voice conversation) start anew, with the
+  person's next call or message (`AIAgentService.startAgain`). A voice session joins its thread through `core/voice/callConversation.js`, so deleting
+  the thread ends the call. A new table that holds a conversation's content is added to `CONVERSATION_TABLES`.
+- **A yes for one conversation ends with it.** Deleting or clearing a thread calls `AgentToolLoop.forgetApprovals`,
+  the one place that empties every store of approvals kept by thread; `tests/deleted-stays-deleted.test.js` finds a
+  new `Map` in those classes by itself. The person's own automations of a deleted thread go on in their own:
+  permissions are copied before the automation is stored there, without the allow rules its profile doesn't have
+  (`withoutOwnYeses`). A copy that fails, or a permission file that can't be read, pauses the automation and says so.
+  When the store can't delete, the automations are put back.
 - Sub-agents of the same parent can't message each other directly in v1: the
   parent relays. This keeps every exchange visible and inside the parent's
   permissions.
@@ -1101,6 +1113,11 @@ Rules:
   work to one that exists asks each time and names it, and a run that can't ask (Locked) starts none. A new
   conversation gets the permissions of the one that starts it. `OtherConversation.js` lists every way to do this, and
   its test compares the list with the code.
+- **Words that are only known when the line runs (0.4):** the parser of shell lines (`ShellLine.js`) marks every word
+  that the shell still changes: a variable, a command's output, a pattern, a list in braces, another person's home
+  folder. Every check of an os-cfg line uses this mark. When the files, the address, the parameters, the conversation
+  or the command itself depend on such a word, they count as not known and the person is asked. The same signs inside
+  single quotes are plain text and bring no question. `tests/words-known-later.test.js` compares the parser with bash.
 - **Known limits, accepted for 0.3:** a link swapped between the check and the run; aliases or `bind` in the
   person's own `~/.bashrc`, for a command outside the sandbox other than os-cfg; a path the shell fills in
   (`cat $HOME/.ssh/x`) is not recognised as that file, but no grant or rule covers such a line, and outside
@@ -1172,9 +1189,9 @@ the administrator password stay with the person.
   and the conversation's folders is open like any other action (asked in Assisted, reviewed in Auto,
   refused in Locked), also when the operation only reads. `/usr/share` and `/etc/os-release` are the same
   on every computer and are read without a question.
-- **The person's mail, chats, clipboard and terminal after outside text** (`PrivateReads.js`). A web page, a
+- **The person's mail, chats, calls, clipboard and terminal after outside text** (`PrivateReads.js`). A web page, a
   mail, a file, a command's output or another agent's report may hold words meant for the Assistant. While
-  such a text, or a summary of it, is in the conversation, reading one of those four is the person's decision
+  such a text, or a summary of it, is in the conversation, reading one of those five is the person's decision
   in Assisted and Auto and refused in Locked, and the question names both: "After reading example.com, the
   Assistant wants to read your clipboard." It is no question when the person asked for that kind in their own
   words ("any new mail?", "what did Ravi say?"), when nothing from outside was read yet, or after one yes in
@@ -1198,7 +1215,23 @@ the administrator password stay with the person.
   except in the few apps that hold only their own state. A change answers with what it did and does not count. The card gives the question
   first and then everything the call does, in a box that scrolls: the question and the buttons stay in view. What a read shows is declared: app-spec §11.3.1,
   `private`. Each reply is stored with whose texts the conversation held (`outsideFrom`).
+- **Who wrote it** is worked out in one place, `helpers/whose-words.js`, from who is calling, never from what a call says.
+  The router knows an installed app, the Assistant's programs and the person's own windows by their connection; a call
+  made for somebody else stays theirs. An installed app's words are never the person's own. The Assistant's are, when
+  it adds something in a conversation without outside text, and so are those of an automation the person made. For an
+  `os-cfg` in the Assistant's shell, the words must also stand in the command that the Assistant wrote: what a script
+  read somewhere and passed on does not count. A store that keeps such a mark asks `wordsAreOwn()` and drops one that
+  comes with the input (`withoutMark()`); Recent changes in Settings takes its name for who changed something from
+  `writer()`. The catalogue check refuses an RPC input that names a writer (`WRITER_MARKS`, `scripts/lib/input-shapes.mjs`).
 - **A new wake-up** (`manage_triggers` create) is the person's decision in Auto too.
+  It runs in the conversation that made it, or in a new one with that conversation's permissions, where Auto becomes
+  asking, since nobody may be there when it starts. No other conversation can be named; one saved for another
+  conversation by an earlier version runs in a new one (`wakesIn`, `OtherConversation.js`).
+  When its conversation is deleted, one the person asked for (there or in a sub-agent) keeps that conversation's
+  permissions under an id of its own, less what was allowed only there; the Assistant's own end
+  (`AgentTriggerStore.conversationDeleted`).
+- **A question of a command-line runtime** (Claude Code, Codex) gives the reason first, and names the conversation when
+  the call sends something to another one, as for the built-in Assistant (`BaseCliAdapter.answerCall`).
 
 ### 20.2 Narrow escalations and sandbox-block detection
 
@@ -1478,6 +1511,13 @@ when, and in which conversation, shown when relevant.
   untrusted; memory never carries permissions (a past approval is not a present one).
 - **Measured** with the lookup benchmark (20.6): arms include memory blocks on/off over conversations
   that refer back to earlier ones ("like we did last week").
+
+**Another search model.** Vectors of two models can't be compared, so a new default needs a new index. Nobody is
+without search meanwhile: the earlier model goes on answering, and gets new exchanges, until the new index holds as
+much. The new index is made in the background, eight exchanges at a time with a pause after each (a quarter of the
+time at most), never while battery saver is on, and goes on after the next turn. A model is only downloaded when a
+person asks for it in Settings. How alike a question and an exchange must be to be recalled depends on the model:
+`recall` in its catalogue entry.
 
 ### 20.10 Context budget
 

@@ -7,9 +7,10 @@
 // desktop) under a policy that allows no network, so a written widget can draw and count but
 // can't reach anything. Installed copies live in ~/.config/appmage/extensions/<id>/; where an
 // applet sits in the panel is the "user-extensions" settings group.
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { changeDesktopAsset, readDesktopAsset } from "../creations/DesktopAssets.js";
+import { isPassing, recoverFolders, replaceFolder } from "../helpers/replace-folder.js";
 
 export const KINDS = new Set(["widget", "applet"]);
 export const ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,47}$/u;
@@ -159,7 +160,8 @@ const summary = (m) => ({ id: m.id, name: m.name, kind: m.kind, icon: m.icon || 
 /** Every installed extension (a broken folder is reported, not hidden). */
 export async function listInstalled(home) {
   const root = extensionsRoot(home);
-  const names = await readdir(root).catch(() => []);
+  await recoverFolders(root);
+  const names = (await readdir(root).catch(() => [])).filter((name) => !isPassing(name));
   const out = [];
   for (const name of names.sort()) {
     const { manifest, html, readError } = await readFolder(path.join(root, name));
@@ -199,8 +201,7 @@ export async function installFolder(home, folder, options = {}) {
       await writeFile(path.join(staging, MANIFEST), JSON.stringify(ref ? { ...manifest, appmageAsset: ref } : manifest), { mode: 0o600 });
       if (!ref) await writeFile(path.join(staging, entry), data, { mode: 0o600 });
       const replaced = Boolean(await stat(target).catch(() => null));
-      await rm(target, { recursive: true, force: true });
-      await rename(staging, target);
+      await replaceFolder(target, staging);
       return { extension: summary(manifest), replaced, warnings: checked.warnings, path: target };
     } finally {
       await rm(staging, { recursive: true, force: true });
@@ -211,6 +212,7 @@ export async function installFolder(home, folder, options = {}) {
 /** The installed markup for the desktop to show, wrapped in the sandbox policy. */
 export async function readInstalled(home, id, packages = null) {
   if (!ID_PATTERN.test(String(id || ""))) throw problem("INVALID_COMMAND_INPUT", "Unknown extension id.");
+  await recoverFolders(extensionsRoot(home));
   const { manifest, html: local, readError } = await readFolder(path.join(extensionsRoot(home), id));
   if (readError) throw problem("NOT_FOUND", `No installed extension "${id}".`);
   if (manifest?.id !== id) throw problem("INVALID_EXTENSION", "Extension identity has changed.");

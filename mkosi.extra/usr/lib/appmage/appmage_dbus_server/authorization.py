@@ -34,7 +34,7 @@ from dataclasses import dataclass
 
 import dbus
 
-from . import agent_jobs, owner_identity, remote_state
+from . import agent_jobs, owner_identity, polkit, remote_state
 from .lanes import Lanes, on_main, tell_main
 
 LOG = logging.getLogger("appmage-dbus-server.authorization")
@@ -59,6 +59,11 @@ SESSION_AGENT_CGROUP = "/user.slice/user-{uid}.slice/user@{uid}.service/app.slic
 APPROVAL_MS = 15 * 60 * 1000
 SCOPE_MS = {"agent.run-privileged": 5 * 60 * 1000, "disk.recovery-key": 2 * 60 * 1000}
 ROOT_JOBS = "agent.run-privileged"
+
+
+def since_start_ms():
+    """Time since the computer's start, its sleep included. Nobody can set it, unlike the clock of the day."""
+    return int(time.clock_gettime(time.CLOCK_BOOTTIME) * 1000)
 
 
 @dataclass(frozen=True)
@@ -148,6 +153,11 @@ def login_screen(_root, _sender, payload=""):
     return LOGIN_SCREEN_THEME if is_login_theme(payload) else LOGIN_SCREEN_ADMIN
 
 
+def sign_in_photo_remove(root, sender, whose=""):
+    """One's own photo is one's own business; somebody else's is an administrator's."""
+    return LOGIN_SCREEN_THEME if str(whose) in ("", str(root.sender_uid(sender))) else LOGIN_SCREEN_ADMIN
+
+
 _UPDATE = user_first("org.appmage.system.update", others=POLKIT,
                      reason="looking for an update and reading its state changes nothing on this computer")
 # Automatic updates start from a root timer, which polkit never asks.
@@ -186,9 +196,10 @@ TABLE = {
     "PlatformRefresh": public("re-reads the same platform state"),
     "DiskInventoryGet": public("the drives of this computer, as lsblk shows them"),
     "DiskInventoryRefresh": public("re-reads the same drive list"),
-    "CacheAccounts": public("the size of each account's cache folder"),
+    "CacheAccounts": own("the caller's own cache size; an administrator sees every account's"),
     "CacheClear": administrator("org.appmage.disk.manage", "disk.manage", others=POLKIT),
-    "DiskRemovable": _DISK,
+    "RemovableMedia": user_first("org.appmage.media.removable",
+                                 reason="only a disk plugged in from outside that the system does not use, by the person at this computer's own screen"),
     "DiskFormat": _DISK,
     "DiskBtrfs": _DISK,
     "InteractionList": _OWN,
@@ -208,7 +219,8 @@ TABLE = {
         "StorageAccountList", "StorageAccountGet", "StorageAccountAdd", "StorageAccountImportStaged",
         "StorageAccountValidate", "StorageAccountRevoke", "StorageAccountSyncState",
         "StorageDriveList", "StorageDriveGet", "StorageDriveCreate", "StorageDriveSetEnabled",
-        "StorageDriveRefresh", "StorageDriveSetAssignments", "StorageDriveRemove",
+        "StorageDriveRefresh", "StorageDriveUploads", "StorageDriveSetAssignments", "StorageDriveRemove",
+        "StorageDriveRemoveAnyway", "StorageUploadsWaiting",
         "SyncPolicyList", "SyncPolicyGet", "SyncPolicyCreate", "SyncPolicyCreateBatch",
         "SyncPolicyInitialize", "SyncPolicyRun", "SyncPolicySetEnabled", "SyncPolicyRemove",
         "HomeSyncList", "HomeSyncGet", "HomeSyncCreate", "HomeSyncInitialize", "HomeSyncRun",
@@ -225,6 +237,8 @@ TABLE = {
     "MeshSetEnabled": _MESH,
     "MeshLeave": _MESH,
     "MachinesNetworkIsolate": administrator("org.appmage.machines.network", "machines.network", others=POLKIT),
+    "OwnImageRecord": service("appmage-agent", "org.appmage.machines.own-image", administrators=True),
+    "OwnImageForget": administrator("org.appmage.machines.network", "machines.network", others=POLKIT),
     "RemoteLoginGet": public("whether remote login is on"),
     "RemoteLoginSet": administrator("org.appmage.remote-login.manage", "firewall.manage"),
     "NetworkConfigure": administrator("org.appmage.network.configure", "settings.system"),
@@ -234,8 +248,14 @@ TABLE = {
     # Apps and the Assistant
     "SignInScaleSet": user_first("org.appmage.display.sign-in-scale",
                                  reason="only how big the sign-in screen looks, from this computer's own screen"),
+    "SetPowerMode": user_first("org.appmage.power.mode",
+                               reason="performance, balanced or power saver, by the person at this computer's own screen"),
+    "MonitorBrightness": user_first("org.appmage.display.brightness",
+                                    reason="only how bright an external monitor is, from this computer's own screen"),
     "LoginScreenSet": Rule(ADMINISTRATOR, "org.appmage.login-screen.manage", decide=login_screen),
     "LoginScreenPictureSet": LOGIN_SCREEN_ADMIN,
+    "SignInPhotoSet": user_first("org.appmage.login-screen.manage", reason="the caller's own photo, named by their UID"),
+    "SignInPhotoRemove": Rule(ADMINISTRATOR, "org.appmage.login-screen.manage", decide=sign_in_photo_remove),
     "AppImageContent": _CONTENT,
     "OpenAppImageForUpdate": _CONTENT,
     "MountAppImage": _MOUNT,
@@ -303,6 +323,8 @@ TABLE = {
     "RemovedAccountErase": USER_ERASE,
     "UsersSetHomeLimit": administrator("org.appmage.users.home-limit", "settings.system", others=POLKIT),
     "ConfigureAutologin": administrator("org.appmage.system.configure", "settings.system"),
+    "SetClock": administrator("org.appmage.system.configure", "settings.system"),
+    "SetAutomaticTime": administrator("org.appmage.system.configure", "settings.system"),
     "SetAiDevicePolicy": administrator("org.appmage.system.configure", "settings.system", others=POLKIT),
     "GetPortalUrl": public("which portal this computer uses; every component needs it"),
     "SetPortalUrl": administrator("org.appmage.system.portal.policy", "settings.system", others=POLKIT),
@@ -333,25 +355,31 @@ LANES = {
         "SystemUpdateFinalizeResult", "SystemUpdateMarkBootResult")},
     **{name: "storage" for name in (
         "StorageAccountSyncState", "StorageDriveCreate", "StorageDriveSetEnabled", "StorageDriveRefresh",
-        "StorageDriveSetAssignments", "StorageDriveRemove")},
+        "StorageDriveSetAssignments", "StorageDriveRemove", "StorageDriveRemoveAnyway")},
     **{name: "backup" for name in (
         "BackupRemove", "BackupSetEnabled", "BackupBrowseOpen", "BackupBrowseClose")},
     # They stop the job that is running and wait for it.
     **{name: "sync" for name in ("SyncPolicySetEnabled", "SyncPolicyRemove")},
     # The worker's unit waits for the network, and so does systemd's answer.
     **{name: "downloads" for name in ("DownloadCreate", "DownloadResume")},
+    # Beside the lane of what they stop.
+    **{name: "job-signals" for name in ("JobCancel", "DownloadCancel", "DownloadPause")},
     "SecuritySignaturesRefresh": "security",
     "SharedAssetAdd": "shared-assets",
     "SharedModelRemove": "shared-models",
     **{name: "firewall" for name in (
-        "FirewallConfigure", "FirewallApply", "FirewallSetMeshAcl", "RemoteLoginGet", "RemoteLoginSet")},
+        "FirewallGet", "FirewallConfigure", "FirewallApply", "FirewallSetMeshAcl", "RemoteLoginGet", "RemoteLoginSet")},
     "MachinesNetworkIsolate": "machines-network",
+    **{name: "own-images" for name in ("OwnImageRecord", "OwnImageForget")},
     **{name: "printers" for name in ("PrinterDiscover", "PrinterManage")},
     **{name: "drives" for name in (
-        "DiskInventoryGet", "DiskInventoryRefresh", "DiskRemovable", "DiskFormat", "DiskBtrfs")},
+        "DiskInventoryGet", "DiskInventoryRefresh", "DiskFormat", "DiskBtrfs")},
     **{name: "cache" for name in ("CacheAccounts", "CacheClear")},
-    **{name: "settings" for name in ("NetworkConfigure", "ConfigureAutologin")},
+    **{name: "settings" for name in ("NetworkConfigure", "ConfigureAutologin", "SetClock", "SetAutomaticTime")},
+    "SetPowerMode": "power-mode",
     "AndroidBox": "android",
+    # A monitor answers slowly, or not at all.
+    "MonitorBrightness": "monitor-brightness",
     **{name: "app-images" for name in ("MountAppImage", "UnmountAppImage", "OpenAppImageForUpdate")},
     **{name: "accounts" for name in ("GroupManage", "UsersSetHomeLimit")},
     **{name: "drive-keys" for name in (
@@ -376,12 +404,12 @@ BRIEF = {
         "PlatformGetState", "PlatformRefresh")},
     "SignalAgentTerminal": "tells systemd to signal the caller's own job",
     **{name: _HANDED_OVER for name in (
-        "JobCancel", "SecurityScanRestore", "StorageAccountAdd",
+        "SecurityScanRestore", "StorageAccountAdd",
         "StorageAccountImportStaged", "StorageAccountValidate", "SyncPolicyInitialize", "SyncPolicyRun",
         "HomeSyncInitialize", "HomeSyncRun", "BackupCreate",
         "BackupInitialize", "BackupRun", "BackupRefreshSnapshots", "BackupMaintain",
         "BackupCheck", "BackupAddRecoveryKey", "BackupRestoreStage", "BackupRestoreRelease",
-        "DownloadCancel", "DownloadPause", "SharedModelAdd")},
+        "SharedModelAdd")},
 }
 # Several people asking for the same thing at once get one answer.
 SHARED = {"CheckForUpdate"}
@@ -409,12 +437,6 @@ def is_administrator(uid):
 
 def refused(message="Administrator authentication is required."):
     return dbus.exceptions.DBusException(message, name="org.appmage.Root1.Error.NotAuthorized")
-
-
-def polkit_authority(bus):
-    """polkit, for as long as Root1 runs: asked by its name, so a restarted polkit is asked as well."""
-    return dbus.Interface(bus.get_object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority",
-                                         follow_name_owner_changes=True), "org.freedesktop.PolicyKit1.Authority")
 
 
 class RootAuthorization:
@@ -484,9 +506,9 @@ class RootAuthorization:
 
     def _open(self, entry, uid):
         try:
-            expires_at, account = entry
+            expires_at, account, ends_at = entry
             # The approval was for this account, not for whoever has the UID next.
-            return expires_at > time.time() * 1000 and owner_identity.resolve(uid) == account
+            return ends_at > since_start_ms() and expires_at > time.time() * 1000 and owner_identity.resolve(uid) == account
         except (TypeError, ValueError, owner_identity.IdentityUnavailable):
             return False
 
@@ -512,18 +534,21 @@ class RootAuthorization:
         """Only elevation.py calls this, after PAM accepted the password of ACCOUNT."""
         if owner_identity.resolve(uid) != account:
             raise refused("This account changed while its password was checked.")
-        now, opened = int(time.time() * 1000), {}
+        opened, entries = {}, {}
         with self._approvals_lock:
+            # The time of day is what the session is told; the time since the start is what nobody can move.
+            now, up = int(time.time() * 1000), since_start_ms()
             approvals = self._session_elevation.setdefault(int(uid), {})
             for scope in scopes:
-                entry = (now + SCOPE_MS.get(scope, APPROVAL_MS), account)
+                lasts = SCOPE_MS.get(scope, APPROVAL_MS)
+                entry = (now + lasts, account, up + lasts)
                 if scope in ONE_TIME_SCOPES:
                     self._one_time_grants[(int(uid), scope)] = entry
                 elif scope in SCOPES:
                     approvals[scope] = entry
                 else:
                     continue  # nothing in Root1 asks for it
-                opened[scope] = entry[0]
+                opened[scope], entries[scope] = entry[0], entry
             if ROOT_JOBS in opened:
                 if digests is None:
                     self._root_jobs.pop(int(uid), None)
@@ -531,7 +556,7 @@ class RootAuthorization:
                     # A second approval adds to the first: what is still open there stays open.
                     waiting = {digest: entry for digest, entry in (self._root_jobs.get(int(uid)) or {}).items()
                                if self._open(entry, uid)}
-                    self._root_jobs[int(uid)] = {**waiting, **dict.fromkeys(digests, (opened[ROOT_JOBS], account))}
+                    self._root_jobs[int(uid)] = {**waiting, **dict.fromkeys(digests, entries[ROOT_JOBS])}
         return opened
 
     def narrow_approvals(self, uid, keep):
@@ -539,12 +564,19 @@ class RootAuthorization:
         uid = int(uid)
         with self._approvals_lock:
             self._session_elevation[uid] = {
-                scope: (min(entry[0], keep[scope]), entry[1])
+                scope: (min(entry[0], keep[scope]), *entry[1:])
                 for scope, entry in (self._session_elevation.get(uid) or {}).items() if scope in keep}
             if ROOT_JOBS not in keep:
                 self._root_jobs.pop(uid, None)
             for key in [key for key in self._one_time_grants if key[0] == uid and key[1] not in keep]:
                 del self._one_time_grants[key]
+
+    def close_all_approvals(self):
+        """Everybody's. After the clock was set: the session's copies end at a time of day."""
+        with self._approvals_lock:
+            self._session_elevation.clear()
+            self._root_jobs.clear()
+            self._one_time_grants.clear()
 
     # The decision ------------------------------------------------------------------------------
 
@@ -555,15 +587,8 @@ class RootAuthorization:
         request = (("system-bus-name", {"name": dbus.String(sender, variant_level=1)}),
                    action, details, dbus.UInt32(0 if agent else 1), "")
 
-        def allowed(result):
-            """polkit answers with one value, (authorized, challenge, details). Any other answer is a no."""
-            if not (isinstance(result, tuple) and len(result) == 3 and isinstance(result[0], (bool, dbus.Boolean))):
-                LOG.error("polkit's answer about %s can't be read: %s", action, type(result).__name__)
-                return False
-            return bool(result[0])
-
         def answer(*values):
-            if allowed(values[0] if len(values) == 1 else None):
+            if polkit.is_yes(values[0] if len(values) == 1 else None, action):
                 granted()
             else:
                 failed(refused())
@@ -574,7 +599,7 @@ class RootAuthorization:
 
         if granted is not None:
             self.authority.CheckAuthorization(*request, timeout=300, reply_handler=answer, error_handler=unanswered)
-        elif not allowed(self.authority.CheckAuthorization(*request, timeout=300 if not agent else 30)):
+        elif not polkit.is_yes(self.authority.CheckAuthorization(*request, timeout=300 if not agent else 30), action):
             raise refused()
 
     def require(self, sender, rule):

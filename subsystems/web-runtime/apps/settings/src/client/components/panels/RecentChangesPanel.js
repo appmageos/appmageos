@@ -1,6 +1,18 @@
 // Settings > Recent changes -- the settings history behind "undo that". Each change
 // shows what it was, the value before and after, when, and who made it (you or the Assistant),
 // with Undo. Reads and undoes through the same OSConfigurationRpc methods the Assistant uses.
+/** The page a change without a name of its own belongs to, in the menu's words. */
+const PAGE_NAMES = Object.freeze({
+  accessibility: "Accessibility", ai: "AI Agent", appearance: "Appearance", audio: "Sound", "desktop-behavior": "Windows and snapping", display: "Display", dock: "Dock & Panel",
+  "file-index": "File Search", "input-devices": "Mouse & Touchpad", keyboard: "Keyboard Shortcuts", "keyboard-layout": "Keyboard Shortcuts", "launcher-apps": "Launcher & Search", locale: "Language & Region",
+  "night-light": "Display", notifications: "Notifications", power: "Power", quicksettings: "Quick Settings", sounds: "Sound", "app-updates": "Updates", workspaces: "Workspaces",
+});
+const NOT_UNDONE = Object.freeze({
+  ALREADY_UNDONE: "That change was already undone.",
+  UNKNOWN_CHANGE: "That change is no longer in the list.",
+  NOTHING_RESTORED: "This setting was changed again since, so it stays as it is.",
+  PERSON_ONLY: "This can't be undone here, because the Assistant could then do more without asking. Change it in Settings > AI Agent.",
+});
 const STYLE_ID = "settings-recent-changes-style";
 const STYLES = `
   .rcp { display: flex; flex-direction: column; gap: var(--os-space-3); }
@@ -42,11 +54,9 @@ export default class RecentChangesPanel {
       style.textContent = STYLES;
       document.head.appendChild(style);
     }
-    const data = await shell.rpc("OSConfigurationRpc.listSettingsChanges", { limit: 30 }).catch((error) => {
-      this.log.warn("Recent settings changes unavailable", { error: error?.message });
-      return null;
-    });
-    this.changes = Array.isArray(data?.changes) ? data.changes : [];
+    const data = await shell.rpc("OSConfigurationRpc.listSettingsChanges", { limit: 30 });
+    if (!Array.isArray(data?.changes)) throw new Error("The list of changes was not read"); // "No recent changes" would be made up
+    this.changes = data.changes;
     this.draw();
   }
 
@@ -58,9 +68,14 @@ export default class RecentChangesPanel {
     };
     const row = (entry) => {
       const first = entry.changes[0] || {};
-      const what = entry.changes.map((c) => c.label || c.setting).join(", ");
-      const values = entry.changes.length === 1 && !first.note ? `${first.from} → ${first.to}` : this.t("{count} settings", { count: entry.changes.length });
+      const page = this.t(PAGE_NAMES[entry.group] || "Settings");
+      const what = [...new Set(entry.changes.map((c) => (c.label ? this.t(c.label) : page)))].join(", ");
+      const before = first.fromName || first.from, after = first.toName || first.to;
+      const readable = first.label && !first.note && ![before, after].some((value) => /^[[{]/u.test(String(value)));
+      const values = entry.changes.length === 1 && readable ? `${before} → ${after}` : this.t("{count} settings", { count: entry.changes.length });
       const by = entry.by === "assistant" ? `<span class="rcp-by" data-by="assistant"><i class="bi bi-stars"></i>${esc(this.t("Assistant"))}</span>`
+        : entry.by === "automation" ? `<span class="rcp-by" data-by="automation"><i class="bi bi-gear"></i>${esc(this.t("An automation"))}</span>`
+        : entry.by === "app" ? `<span class="rcp-by" data-by="app"><i class="bi bi-app"></i>${esc(this.t("An app"))}</span>`
         : `<span class="rcp-by" data-by="you"><i class="bi bi-person"></i>${esc(this.t("You"))}</span>`;
       const undoLabel = entry.undoOf ? this.t("Redo") : this.t("Undo");
       return `
@@ -98,9 +113,9 @@ export default class RecentChangesPanel {
       const result = await this.shell.rpc("OSConfigurationRpc.undoSettingsChange", { id });
       if (!result?.ok) {
         this.log.warn("Undo did not apply", { id, code: result?.code });
-        this.shell.showStatus?.(result?.error || this.t("Could not undo that change"), "warning");
+        this.shell.showStatus?.(this.t(NOT_UNDONE[result?.code] || "Could not undo that change"), "warning");
       } else {
-        this.shell.showStatus?.(this.t("Change undone."), "success");
+        this.shell.showStatus?.(this.t(result.skipped?.length ? "Change undone. What was changed again since, or lets the Assistant do more, stays as it is." : "Change undone."), "success");
       }
     } catch (error) {
       this.log.warn("Undo failed", { id, error: error?.message });

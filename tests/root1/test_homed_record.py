@@ -110,6 +110,10 @@ class ChangedInSettingsTests(unittest.TestCase):
             if args[0] == "openssl":
                 return real(args, **options)
             self.commands.append(args[0])
+            if args[0] == "systemctl":
+                self.homed = json.loads(self.host.read_text())
+        self.homed = {**self.record, "lastChangeUSec": 1}
+        self.enterContext(mock.patch.object(users.owner_identity, "homed_record", side_effect=lambda _name: self.homed))
         self.enterContext(mock.patch.multiple(users, HOME_STATE=str(self.state), HOMES=str(self.homes)))
         self.enterContext(mock.patch.object(users.subprocess, "run", run))
         self.ops = users.UserOperations.__new__(users.UserOperations)
@@ -125,7 +129,51 @@ class ChangedInSettingsTests(unittest.TestCase):
         if library is not None:
             text = systemd_form(library, json.dumps({k: v for k, v in host.items() if k != "signature"}).encode())
         self.assertTrue(homed_record.verify(text, host["signature"][0]["data"], self.public))
-        self.assertEqual(["systemctl", "faillock"], self.commands)
+
+    def test_only_a_new_password_is_dated_and_forgets_the_wrong_ones(self):
+        record = {**self.record, "privileged": {"hashedPassword": ["$y$old"]}, "lastPasswordChangeUSec": 5}
+        self.ops.update_record("asha", record)
+        self.assertEqual((5, ["systemctl"]), (json.loads(self.host.read_text())["lastPasswordChangeUSec"], self.commands))
+        self.ops.update_record("asha", record, new_password=True)
+        self.assertGreater(json.loads(self.host.read_text())["lastPasswordChangeUSec"], 5)
+        self.assertEqual(["systemctl", "systemctl", "faillock"], self.commands)
+
+    def test_nothing_after_the_written_record_makes_the_change_a_failure(self):
+        real = users.subprocess.run
+
+        def run(args, **options):
+            done = real(args, **options)
+            if args[0] == "systemctl":
+                raise OSError("no more processes")
+            return done
+        with mock.patch.object(users.subprocess, "run", run), self.assertLogs(users.LOG, "WARNING"):
+            self.ops.update_record("asha", self.record)
+
+    def test_the_change_ends_only_when_homed_shows_it(self):
+        answers = [users.owner_identity.IdentityUnavailable("starting"), {**self.record, "lastChangeUSec": 1}]
+
+        def homed(_name):
+            if not answers:
+                return self.homed
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with mock.patch.object(users.owner_identity, "homed_record", side_effect=homed), mock.patch.object(users.time, "sleep"):
+            self.ops.update_record("asha", self.record)
+        self.assertEqual([], answers)
+
+    def test_a_newer_change_of_the_person_ends_the_wait_too(self):
+        with mock.patch.object(users.owner_identity, "homed_record", return_value={"lastChangeUSec": 1 << 60}) as homed:
+            self.ops.update_record("asha", self.record)
+        homed.assert_called_once()
+
+    def test_a_change_homed_never_shows_is_not_called_done(self):
+        old = {**self.record, "lastChangeUSec": 1}
+        with mock.patch.object(users.owner_identity, "homed_record", return_value=old), mock.patch.object(users.time, "sleep"), \
+                mock.patch.object(users.time, "monotonic", side_effect=iter(range(0, 1000, 10))):
+            with self.assertRaisesRegex(Exception, "not confirmed"):
+                self.ops.update_record("asha", self.record)
 
     def test_a_record_that_cannot_be_read_stops_the_change(self):
         self.host.write_text("{ broken")

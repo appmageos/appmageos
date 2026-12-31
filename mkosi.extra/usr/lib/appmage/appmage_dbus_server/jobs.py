@@ -56,7 +56,7 @@ def _now_ms():
 
 def _well_formed(record, job_id):
     return (isinstance(record, dict) and record.get("jobId") == job_id and record.get("state") in list(PUBLIC_STATES)
-            and isinstance(record.get("kind"), str)
+            and isinstance(record.get("kind"), str) and isinstance(record.get("metadata", {}), dict)
             and all(isinstance(record.get(field), int) for field in ("ownerUid", "generation", "createdAt", "updatedAt")))
 
 
@@ -259,6 +259,21 @@ class JobStore:
                 self.unit_ended(job_id)
                 return None
             return self.update(job_id, state="running", phase="starting", startedAt=_now_ms(), message=message)
+
+    def resume(self, job_id, message):
+        """Asks a paused job, or one that is just being paused, to go on. None for any other: it runs, or its end or
+        its cancelling stands."""
+        with self._changing(job_id):
+            if self.get(job_id)["state"] not in ("pausing", "paused"):
+                return None
+            return self.update(job_id, state="queued", phase="resuming", message=message)
+
+    def stopped(self, job_id, state, **changes):
+        """The worker stopped, as it was asked to or by an error. A job that was resumed meanwhile stays queued: its unit
+        starts again."""
+        with self._changing(job_id):
+            record = self.get(job_id)
+            return record if record["state"] == "queued" else self.update(job_id, **{"state": state, "phase": state, **changes})
 
     def unit_ended(self, job_id, failed=False, generation=None):
         """The job's unit is gone: a record that still says it is at work gets its end (appmage-job-ended).

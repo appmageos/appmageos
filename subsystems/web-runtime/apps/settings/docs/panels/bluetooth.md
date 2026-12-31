@@ -23,3 +23,7 @@ Open **Settings → Bluetooth**.
 2. Put target device into pairing mode.
 3. Select device from **Discovered Devices** list and click **Pair**.
 
+## Forget a device
+
+Choose **Forget** beside a paired device, for example when it no longer connects. Then pair it again.
+

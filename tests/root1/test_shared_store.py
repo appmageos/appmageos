@@ -192,6 +192,21 @@ class SharedStoreTests(unittest.TestCase):
             operations.remove_model("llm/small", ":1.2")
         self.assertFalse((store.MODELS / "llm/small").exists())
 
+    def test_a_model_whose_files_were_removed_belongs_to_who_adds_it_next(self):
+        owner = lambda: json.loads(store._ledger("llm/small").read_text())["ownerUid"]
+        log = types.SimpleNamespace(event=mock.Mock())
+        self.file(b"not what its name says", "a.gguf", store.MODELS / "llm/small")
+        store.note_owner("llm/small", ME + 1)  # as the check of old entries does for another account's folder
+        store.check_all(log, pause=lambda _s: None)
+        self.assertEqual([], os.listdir(store.MODELS / "llm/small"))
+        store.add_model(ME, "llm/small/a.gguf", self.file(b"model"))
+        self.assertEqual(ME, owner())
+        # While something of the first account is there, it stays the owner: the same file again, or a second one.
+        store.note_owner("llm/small", ME + 1, anew=True)
+        store.add_model(ME, "llm/small/a.gguf", self.file(b"model"))
+        store.add_model(ME, "llm/small/b.gguf", self.file(b"other"))
+        self.assertEqual(ME + 1, owner())
+
     def test_the_job_unit_may_become_the_person_whose_file_it_reads(self):
         unit = (pathlib.Path(__file__).resolve().parents[2] / "mkosi.extra/usr/lib/systemd/system/appmage-job@.service").read_text()
         for setting in ("CapabilityBoundingSet=", "AmbientCapabilities="):

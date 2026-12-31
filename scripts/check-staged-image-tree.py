@@ -13,6 +13,8 @@ fails on:
   the committed lockfiles inside the tree, never linked in);
 * a group- or world-writable file or directory. Found 2026-12-16: a build under
   umask 0002 sealed /etc/subuid as 0664 and account setup refused it as unsafe;
+* a file with a setuid or setgid bit or a file capability: the system's own files carry none (the packages'
+  files aren't in this tree);
 * a file under /etc or /var named like a secret that every account can read.
 """
 import os
@@ -54,6 +56,8 @@ def check(tree):
                     if not inside(resolved, tree):
                         problems.append(f"{relative}: relative link escapes the image (-> {target})")
                 continue
+            if stat.S_ISREG(info.st_mode) and (info.st_mode & 0o6000 or "security.capability" in os.listxattr(path)):
+                problems.append(f"{relative}: runs with the rights of its owner, its group or a capability; use Root1 or a unit instead")
             if info.st_mode & 0o022 and not (stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX):
                 problems.append(f"{relative}: group/world-writable mode {stat.S_IMODE(info.st_mode):04o}")
             if (stat.S_ISREG(info.st_mode) and info.st_mode & 0o004 and SECRET.search(name)

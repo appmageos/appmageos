@@ -6,7 +6,8 @@ export async function confirmResubmission(app, { tabId, requestId, origin }) {
     if (tabId === app.activeTabId && app.omniboxComponent?.securityBadge) {
       const handle = await app._openBrowserPanel("resubmit", {
         anchorEl: app.omniboxComponent.securityBadge, placement: "bottom-start",
-        keyboard: "on-demand", dismissOnOutsideClick: true, props: { origin }
+        // It takes the keyboard: Enter is its Cancel, not one more press of the button on the page.
+        keyboard: "exclusive", dismissOnOutsideClick: true, props: { origin }
       });
       if (handle) timer = setTimeout(() => handle.close("expired"), 60000);
       const result = await handle?.closed;

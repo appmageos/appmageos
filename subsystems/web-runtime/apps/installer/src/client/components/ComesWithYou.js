@@ -78,7 +78,8 @@ export function comesWithYouLine({ summary, choice = {}, keep = false, portable 
  */
 export function renderComesWithYou({ summary, choice = {}, keep = false, portable = false, account = "", keepSignedIn = false, joinsAccount = false, region = {}, regionRows = "", open = false, busy = false }) {
   const line = comesWithYouLine({ summary, choice, keep, portable, account, keepSignedIn, joinsAccount, region });
-  const toggle = (name, label, checked, disabled = false) => `<input type="checkbox" class="installer-carry-toggle" data-carry="${name}" ${checked ? "checked" : ""} ${disabled || busy ? "disabled" : ""} aria-label="${escapeHtml(label)}">`;
+  // Each switch makes a new plan at once, which is the person's; the Assistant has installer.carry.set.
+  const toggle = (name, label, checked, disabled = false) => `<input type="checkbox" data-human-only class="installer-carry-toggle" data-carry="${name}" ${checked ? "checked" : ""} ${disabled || busy ? "disabled" : ""} aria-label="${escapeHtml(label)}">`;
   const item = (icon, title, text, extra = "") => `<li class="installer-carry-row"><i class="bi ${icon}" aria-hidden="true"></i><span><strong>${escapeHtml(title)}</strong>${text ? `<small>${escapeHtml(text)}</small>` : ""}</span>${extra}</li>`;
   const rows = [];
   // Keeping the account on the drive: files saved while trying are lost at the restart, so this is
@@ -102,7 +103,7 @@ export function renderComesWithYou({ summary, choice = {}, keep = false, portabl
     const reason = signInCarryReason({ keep });
     rows.push(reason
       ? item("bi-person-circle", t("AppMage Account"), reason)
-      : `<li class="installer-carry-row"><i class="bi bi-person-circle" aria-hidden="true"></i><label class="installer-carry-label" for="installer-keep-signed-in"><strong>${t("Keep me signed in on the installed system")}</strong><small>${escapeHtml(account)}</small></label><input type="checkbox" class="installer-carry-toggle" id="installer-keep-signed-in" data-carry="keepSignedIn" ${keepSignedIn ? "checked" : ""} ${busy ? "disabled" : ""}></li>`);
+      : `<li class="installer-carry-row"><i class="bi bi-person-circle" aria-hidden="true"></i><label class="installer-carry-label" for="installer-keep-signed-in"><strong>${t("Keep me signed in on the installed system")}</strong><small>${escapeHtml(account)}</small></label><input type="checkbox" data-human-only class="installer-carry-toggle" id="installer-keep-signed-in" data-carry="keepSignedIn" ${keepSignedIn ? "checked" : ""} ${busy ? "disabled" : ""}></li>`);
   }
   const names = wifiNames(summary);
   if (names.length) rows.push(item("bi-wifi", t("Wi-Fi networks"), names.join(", ")));

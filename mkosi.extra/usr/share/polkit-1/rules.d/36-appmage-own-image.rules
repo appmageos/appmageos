@@ -1,0 +1,8 @@
+// The machine agent fetches the container image of a trial and asks Root1 to record it (Root1 OwnImageRecord). Root checks
+// the release signature itself and takes only a version from the agent, so no person is asked. Everyone else gets the
+// action's defaults: an administrator at the computer is asked for the password.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.appmage.machines.own-image" && subject.user === "appmage-agent")
+        return polkit.Result.YES;
+    return polkit.Result.NOT_HANDLED;
+});

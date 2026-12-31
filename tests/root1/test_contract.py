@@ -74,10 +74,13 @@ EXPECTED_METHODS = {
     "StorageDriveList": "",
     "StorageDriveGet": "s",
     "StorageDriveRefresh": "s",
+    "StorageDriveUploads": "ss",
     "StorageDriveCreate": "s",
     "StorageDriveSetEnabled": "sb",
     "StorageDriveSetAssignments": "ss",
     "StorageDriveRemove": "s",
+    "StorageDriveRemoveAnyway": "s",
+    "StorageUploadsWaiting": "s",
     "SyncPolicyList": "",
     "SyncPolicyGet": "s",
     "SyncPolicyCreate": "s",
@@ -108,7 +111,7 @@ EXPECTED_METHODS = {
     "BackupBrowseOpen": "s",
     "DiskInventoryGet": "",
     "DiskInventoryRefresh": "",
-    "DiskRemovable": "ssu",
+    "RemovableMedia": "ss",
     "CacheAccounts": "",
     "CacheClear": "u",
     "DiskFormat": "s",
@@ -132,6 +135,8 @@ EXPECTED_METHODS = {
     "MeshSetEnabled": "b",
     "MeshLeave": "",
     "MachinesNetworkIsolate": "s",
+    "OwnImageRecord": "s",
+    "OwnImageForget": "s",
     "RemoteLoginGet": "",
     "RemoteLoginSet": "b",
     "PrinterDiscover": "",
@@ -139,6 +144,9 @@ EXPECTED_METHODS = {
     "SignInScaleSet": "s",
     "LoginScreenSet": "s",
     "LoginScreenPictureSet": "h",
+    "SignInPhotoSet": "h",
+    "SignInPhotoRemove": "s",
+    "MonitorBrightness": "s",
     "OpenAppImageForUpdate": "s",
     "AppImageContent": "s",
     "MountAppImage": "s",
@@ -153,6 +161,9 @@ EXPECTED_METHODS = {
     "CancelUpdate": "",
     "GetUpdatePreferences": "",
     "SetUpdatePreferences": "s",
+    "SetClock": "x",
+    "SetAutomaticTime": "b",
+    "SetPowerMode": "s",
     "SetAiDevicePolicy": "ss",
     "GetUpdateHistory": "",
     "SystemUpdateFinalizeResult": "s",
@@ -269,8 +280,7 @@ class Root1ContractTests(unittest.TestCase):
         # Identity handling moved to its owning module. Lock the actual guard,
         # not an obsolete explanatory sentence in the old monolithic facade.
         source = (MODULE_ROOT / "system_config.py").read_text()
-        self.assertIn('pathlib.Path(user.pw_shell).name in {"nologin", "false"}', source)
-        self.assertIn('"Autologin requires a regular login user."', source)
+        self.assertIn("allow_autologin(username)", source)
         self.assertNotIn("user.pw_uid <", source)
 
     def test_live_sync_uses_only_the_canonical_service(self):
@@ -324,7 +334,8 @@ class AuthorizationTableTests(unittest.TestCase):
 
     def test_the_build_sync_and_test_run_call_it(self):
         for script in ("sync-all.sh", "build-os.sh", "test-all.sh"):
-            self.assertIn("python3 scripts/check-root1-authorization.py", (ROOT / "scripts" / script).read_text())
+            self.assertIn("scripts/check-source-rules.sh", (ROOT / "scripts" / script).read_text())
+        self.assertRegex((ROOT / "scripts/check-source-rules.sh").read_text(), r"(?m)^check-root1-authorization\.py ")
         self.assertIn("unittest discover -s tests/root1", (ROOT / "scripts/test-all.sh").read_text())
 
     def test_a_method_without_a_class_or_a_class_without_a_method_fails(self):
@@ -426,11 +437,13 @@ class AuthorizationTableTests(unittest.TestCase):
                   '        "disk-format" => proxy.method_call(ROOT_IFACE, "DiskFormat", (id,)),\n}}\n')
         facade = '@m(I, out_signature="s", sender_keyword="sender")\ndef {}(self): pass\n'
         facade = "".join(facade.format(name) for name in ("JobCancel", "DownloadCancel", "DiskFormat"))
-        found = lambda more: self.check.check_agent_verbs(source.format(more), facade, self.authorization)
+        found = lambda more, exceptions=(): self.check.check_agent_verbs(source.format(more), facade, self.authorization, exceptions)
         self.assertEqual([], found('"job-cancel" |'))
         facade, right = facade.replace('"s"', '"ss"', 1), facade
         self.one(found('"job-cancel" |'), "JobCancel: answers 'ss'")
         facade = right
+        for name in ("DiskFormat", "LoginScreenSet"):  # an administrator's already, and one the agent doesn't call here
+            self.one(found('"job-cancel" |', (name,)), f"THEN_AN_ADMINISTRATOR has {name}")
         self.one(found(""), "job-cancel: the session agent wants the administrator window")
         self.one(found('"job-cancel" | "disk-format" |'), "disk-format: the session agent needs no administrator window")
 

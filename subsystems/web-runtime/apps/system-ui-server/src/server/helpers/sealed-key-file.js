@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
-import { Logger, writeAtomic, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+import { Logger, writeAtomic, childEnvironment, childInput } from "../../../../user-session-server/src/runtime-kit/index.js";
 
 const defaultLog = Logger.getLogger("os-core", "SealedKeyFile");
 const CREDENTIAL_NAME = "appmage-keyring";
@@ -14,13 +14,16 @@ const RETRY_DELAYS_MS = [500, 1500, 4000];
 
 function runCreds(args, input) {
   return new Promise((resolve, reject) => {
+    let notTaken = null;
     const child = execFile("systemd-creds", args, { env: childEnvironment(), timeout: 15_000, maxBuffer: 64 * 1024, encoding: "buffer" },
       (error, stdout, stderr) => {
+        // Ended well without taking what it was given: its answer isn't about our input.
+        if (!error && notTaken) error = Object.assign(new Error("systemd-creds ended before it had read its input"), { code: notTaken.code });
         if (!error) return resolve(stdout);
         error.stderrText = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : String(stderr || "");
         reject(error);
       });
-    child.stdin.end(input ?? "");
+    childInput(child, (error) => { notTaken = error; }).end(input ?? "");
   });
 }
 

@@ -6,9 +6,7 @@ compares the image's sysusers files and the account code with these tables.
 """
 DEFAULT_GROUPS = {
     "users": "every person",
-    "audio": "ALSA programs in a session that has no seat (remote desktop)",
     "render": "GPU rendering and video encoding in a session that has no seat (remote desktop, Boxes)",
-    "video": "screen brightness (90-backlight.rules) and cameras in a session that has no seat",
     "kvm": "hardware virtualization for the person's own virtual machines",
 }
 ADMINISTRATOR_GROUPS = {
@@ -17,13 +15,14 @@ ADMINISTRATOR_GROUPS = {
 }
 
 # Groups no person is put in. "input": its members read every key typed on the computer, at the login
-# screen and in the administrator dialog too. The rest: membership equals root without a dialog.
+# screen and in the administrator dialog too. "audio" and "video": uaccess decides who may open sound
+# devices and cameras, by who is at the screen (it doesn't close what is open). The rest: membership equals root without a dialog.
 REFUSED_GROUPS = frozenset({
-    "input", "root", "disk", "shadow", "kmem", "docker", "podman", "lxd", "incus", "libvirt",
+    "input", "audio", "video", "root", "disk", "shadow", "kmem", "docker", "podman", "lxd", "incus", "libvirt",
     "systemd-journal-remote", "appmage-mesh-ctl",
 })
 # Groups earlier releases put people in; taken away at the first start after an update.
-RETIRED_GROUPS = ("input",)
+RETIRED_GROUPS = ("input", "audio", "video")
 
 
 def groups_for(administrator):

@@ -97,6 +97,90 @@ for i, word in enumerate(["Apples", "Pears", TAMIL, "=not a formula"]):
   sheet.write_number(i, 1, i * 1.5)
 book.close()
 
+# Everything that points at cells, for adding, deleting and moving rows and columns.
+book = xlsxwriter.Workbook(str(OUT / "pointing.xlsx"))
+sales, notes, table = book.add_worksheet("Sales"), book.add_worksheet("Year's notes"), book.add_worksheet("Table")
+red = book.add_format({"bg_color": "#FFC7CE"})
+NOTES = "'Year''s notes'"
+sales.write_row("A1", ["Month", "Income", "Costs", "Left", "Share", "Row"])
+for i in range(8):
+  r = i + 2
+  sales.write(i + 1, 0, f"Month {i + 1}")
+  sales.write(i + 1, 1, 100 * (i + 1))
+  sales.write(i + 1, 2, 30 * (i + 1))
+  sales.write_formula(i + 1, 3, f"=B{r}-C{r}", None, 70 * (i + 1))
+  sales.write_formula(i + 1, 4, f"=D{r}/D$10", None, (i + 1) / 36)
+  sales.write_formula(i + 1, 5, "=ROW()", None, r)
+sales.write("A10", "Total")
+for column, value in (("B", 3600), ("C", 1080), ("D", 2520)):
+  sales.write_formula(f"{column}10", f"=SUM({column}2:{column}9)", None, value)
+sales.write_formula("H1", "=SUM(B:B)+SUM($2:$2)", None, 9202.027777777777)
+sales.write_formula("H2", "=$B$5+B$5+$B5+B5", None, 1600)
+sales.write_formula("H3", '=VLOOKUP("Month 4",$A$2:$D$9,4,FALSE)&" A5"', None, "280 A5")
+sales.write_formula("H4", "=SUM(Income)*Rate", None, 720)
+sales.write_array_formula("J2:J4", "{=B2:B4*2}", None, 200)
+sales.write_number("J3", 400)
+sales.write_number("J4", 600)
+sales.merge_range("A12:C13", "Merged")
+sales.conditional_format("B2:D9", {"type": "formula", "criteria": "=$B2>B$10/9", "format": red})
+sales.conditional_format("C2:C9", {"type": "cell", "criteria": ">", "value": "=$B$5", "format": red})
+sales.conditional_format("D2:D9", {"type": "data_bar", "data_bar_2010": True, "min_type": "formula", "min_value": "=$C$2", "max_type": "formula", "max_value": "=$B$9"})
+sales.data_validation("A2:A9", {"validate": "list", "source": f"={NOTES}!$A$2:$A$6"})
+sales.data_validation("C2:C9", {"validate": "custom", "value": "=C2<B2"})
+sales.write_comment("B5", "About May")
+sales.write_comment("C8", "About August")
+sales.write_url("A11", f"internal:{NOTES}!A5", string="See the notes")
+sales.write_url("A6", "https://example.org/may", string="Month 5")
+sales.add_sparkline("G5", {"range": "Sales!B5:D5"})
+sales.add_sparkline("G8", {"range": "Sales!B8:D8"})
+sales.set_h_pagebreaks([5, 9])
+sales.set_row(6, 30)
+sales.set_column("B:D", 14)
+sales.print_area("A1:F10")
+sales.repeat_rows(0)
+notes.write_column("A1", ["Months", "Month 1", "Month 4", "Month 5", "Month 8", "Other"])
+notes.write_formula("B1", "=Sales!D10+Sales!$B$5+SUM(Sales!B4:B6)", None, 4120)
+notes.write_formula("B2", "=SUM(Sales!B2:B9)-Sales!B10", None, 0)
+notes.write_formula("B3", "=A3&Sales!A5", None, "Month 4Month 4")
+notes.conditional_format("A2:A6", {"type": "formula", "criteria": "=COUNTIF(Sales!$A$2:$A$9,A2)>0", "format": red})
+notes.write_url("C1", "internal:Sales!B8", string="To August")
+chart = book.add_chart({"type": "line"})
+chart.add_series({"name": "=Sales!$B$1", "categories": "=Sales!$A$2:$A$9", "values": "=Sales!$B$2:$B$9"})
+chart.add_series({"name": "=Sales!$A$5", "values": "=Sales!$B$5:$D$5"})
+notes.insert_chart("E2", chart)
+second = book.add_chart({"type": "column"})
+second.add_series({"values": "=Sales!$D$2:$D$9"})
+sales.insert_chart("L4", second)
+table.add_table("B2:D7", {"name": "Orders", "total_row": True, "data": [["a", 1, 2], ["b", 3, 4], ["c", 5, 6], ["d", 7, 8]],
+  "columns": [{"header": "Item", "total_string": "Total"}, {"header": "One", "total_function": "sum"}, {"header": "Sum", "formula": "=[@One]+Sales!$B$5"}]})
+table.write_formula("F1", "=SUM(Orders[One])", None, 16)
+table.write_formula("F2", "=C4+C6", None, 10)
+book.define_name("Income", "=Sales!$B$2:$B$9")
+book.define_name("Rate", "=Sales!$C$2/150")
+book.define_name("Table!Corner", "=Table!$B$2")
+book.close()
+
+# Formulas the calculation engine does not know by itself: formatted tables, newer functions, another workbook.
+book = xlsxwriter.Workbook(str(OUT / "references.xlsx"))
+data, use = book.add_worksheet("Year's data"), book.add_worksheet("Use")
+data.add_table("B3:F7", {"name": "Orders", "total_row": True, "data": [["a", 1, 10, None, 5], ["b", 2, 20, None, 6], ["c", 3, 30, None, 7]],
+  "columns": [{"header": "Item", "total_string": "Total"}, {"header": "Count"}, {"header": "Price (each)"},
+    {"header": "Sum", "formula": "=Orders[[#This Row],[Count]]*Orders[[#This Row],[Price (each)]]", "total_function": "sum"}, {"header": "Tax [%] #1"}]})
+for i, value in enumerate((10, 40, 90)):
+  data.write_formula(f"E{i + 4}", "=Orders[[#This Row],[Count]]*Orders[[#This Row],[Price (each)]]", None, value)
+data.write_formula("E7", "=SUBTOTAL(109,[Sum])", None, 140)
+data.add_table("H3:I5", {"name": "Bare", "header_row": False, "data": [[1, 2], [3, 4], [5, 6]]})
+for row, (formula, value) in enumerate([
+  ("=SUM(Orders[Sum])", 140), ("=SUM(orders[count])", 6), ("=SUM(Orders[[Count]:[Price (each)]])", 66), ("=ROWS(Orders)", 3), ("=ROWS(Orders[#All])", 5), ("=ROWS(Orders[])", 3),
+  ("=Orders[[#Totals],[Sum]]+1", 141), ('=Orders[[#Headers],[Item]]&"!"', "Item!"), ("=ROWS(Orders[[#Headers],[#Data],[Count]])", 4), ("=SUM(Orders[Tax '[%'] '#1])", 18),
+  ("=SUM(Bare)", 21), ('=SUMIF(Orders[Item],"b",Orders[Sum])', 40), ('=_xlfn.XLOOKUP("c",Orders[Item],Orders[Sum])', 90), ("=_xlfn.STDEV.S(Orders[Count])", 1), ('=_xlfn.IFS(Orders[[#Totals],[Sum]]>100,"much",TRUE,"little")', "much"),
+  ('="Orders[Sum] "&_xlfn.CONCAT("a","b")', "Orders[Sum] ab"), ("=AllSums*2", 280), ("=SUM('[1]Other'!$A$1:$A$3)+A1", 555), ('=CUBEVALUE("Sales","[Year].[2026]")', 777), ("=A18*2", 1110), ("=A20+A1", 1250), ("=INDEX(Orders,2,1)", "b"),
+]):
+  use.write_formula(row, 0, formula, None, value)
+use.write_row("C1", [1, 2])
+book.define_name("AllSums", "=SUM(Orders[Sum])")
+book.close()
+
 # A Word document with styles, lists, table, picture, header/footer, link, and parts an editor may not know.
 doc = docx.Document()
 doc.sections[0].header.paragraphs[0].text = "Header stays"
@@ -142,7 +226,7 @@ deck.save(OUT / "slides.pptx")
 (OUT / "readme.md").write_bytes(("# Title\n\nSome *text* with `code`.\n\n- one\n- two\n\n%s\n" % ARABIC).encode("utf8"))
 (OUT / "notes-cp1252.txt").write_bytes("Caf\xe9 \x80 5\r\n".encode("latin1"))
 
-lines = docx.Document()   # one line for each Writer command of tests/browser/writer-formatting
+lines = docx.Document()   # one line for each Writer command of tests/browser/editors
 for number in range(10): lines.add_paragraph(f"Line {number + 1} of ten")
 lines.save(OUT / "plain-lines.docx")
 with zipfile.ZipFile(OUT / "plain-lines.docx") as source, zipfile.ZipFile(OUT / "plain-lines-no-lists.docx", "w", zipfile.ZIP_DEFLATED) as out:
@@ -151,6 +235,24 @@ with zipfile.ZipFile(OUT / "plain-lines.docx") as source, zipfile.ZipFile(OUT / 
     data = source.read(name)
     if name in ("[Content_Types].xml", "word/_rels/document.xml.rels"): data = re.sub(rb'<(?:Override|Relationship) [^>]*numbering[^>]*/>', b"", data)
     out.writestr(name, data)
+
+# a table filtered by its first column, with dates, a formula in every row and a total of the shown rows; saved by LibreOffice
+import datetime, openpyxl
+filtered = openpyxl.Workbook()
+sales = filtered.active
+sales.title = "Sales"
+for row, line in enumerate([["City", "Amount", "Day", "Double"], ["Rome", 30, datetime.date(2026, 3, 5)], ["Paris", 10, datetime.date(2026, 1, 2)], ["Oslo", 20, datetime.date(2026, 2, 7)], ["Paris", 5, datetime.date(2026, 1, 9)], [None, 7, None]], 1):
+  for column, value in enumerate(line, 1): sales.cell(row, column, value)
+  if row > 1:
+    sales.cell(row, 4, f"=B{row}*2")
+    sales.cell(row, 3).number_format = "yyyy-mm-dd"
+sales["A7"], sales["B7"] = "Total", "=SUBTOTAL(9,B2:B6)"
+sales.auto_filter.ref = "A1:D6"
+sales.auto_filter.add_filter_column(0, ["Paris"])
+for row in (2, 4, 6): sales.row_dimensions[row].hidden = True
+with tempfile.TemporaryDirectory() as tmp:
+  filtered.save(f"{tmp}/filtered.xlsx")
+  subprocess.run(["soffice", f"-env:UserInstallation=file://{tmp}/profile", "--headless", "--convert-to", "xlsx", "--outdir", str(OUT), f"{tmp}/filtered.xlsx"], check=True, stdout=subprocess.DEVNULL)
 
 with tempfile.TemporaryDirectory() as tmp:
   for source, kinds in (("budget-rich.xlsx", ("xls", "ods")), ("report-rich.docx", ("odt", "doc"))):

@@ -78,6 +78,7 @@ The [third-party application package specification](design/subsystems/web-runtim
 
 - [Hardware enablement and device management](design/subsystems/hardware/hardware-enablement-and-device-management.md)
 - [Development and hardware milestone verification](design/subsystems/hardware/dev-usability-and-hardware-milestone-verification.md)
+- [Steam and games](design/subsystems/gaming/steam-and-games.md) (study)
 - [Container capability layer](design/subsystems/core/containers.md)
 - [Legacy application bridge](design/subsystems/legacy-bridge/index.md)
 - [Appearance and third-party integration](design/subsystems/web-runtime/appearance-and-third-party-application-integration.md)

@@ -101,7 +101,7 @@ test("real component teardown disposes its readers and leaves existing UI method
 test("contract describes strict bounded commands and states; elevation and external links are not commands", () => {
   const { commands } = build();
   const description = commands.describe();
-  assert.deepEqual(description.commands.map(item => item.id).sort(), ["appcenter.account.open", "appcenter.app.change", "appcenter.app.hidden.set", "appcenter.app.launch", "appcenter.boxes.open", "appcenter.container.control", "appcenter.container.logs", "appcenter.content.apply", "appcenter.details.close", "appcenter.details.open", "appcenter.filter.set", "appcenter.refresh", "appcenter.repositories.open", "appcenter.repository.add", "appcenter.repository.remove", "appcenter.search.set", "appcenter.tasks.list", "appcenter.view.set"]);
+  assert.deepEqual(description.commands.map(item => item.id).sort(), ["appcenter.account.open", "appcenter.app.change", "appcenter.app.hidden.set", "appcenter.app.launch", "appcenter.box.create", "appcenter.box.display.enable", "appcenter.boxes.open", "appcenter.container.cli", "appcenter.container.control", "appcenter.container.logs", "appcenter.content.apply", "appcenter.details.close", "appcenter.details.open", "appcenter.filter.set", "appcenter.refresh", "appcenter.repositories.open", "appcenter.repository.add", "appcenter.repository.remove", "appcenter.search.set", "appcenter.task.cancel", "appcenter.tasks.list", "appcenter.updates.automatic.set", "appcenter.updates.install", "appcenter.view.set"]);
   assert.deepEqual(description.states.map(item => item.id).sort(), ["appcenter.catalog", "appcenter.repositories", "appcenter.state", "appcenter.tasks"]);
   for (const item of [...description.commands, ...description.states]) { assert.equal(item.inputSchema.additionalProperties, false, item.id); assert.ok(item.description.length > 20, item.id); }
   assert.ok(!description.commands.some(item => /elevat|unlock|external|clipboard/u.test(item.id)), "the administrator unlock and external links are human-only");
@@ -128,9 +128,10 @@ test("the shared lifecycle registers component fields and human controls still u
   assert.ok(!source.includes("attachApplicationContract("), "common lifecycle discovers component fields");
   assert.ok(source.includes("readAppCenterState = state(") && source.includes("setView = command("));
   assert.ok(!source.includes("registerCommand(") && !/this\.applicationContract\s*=/u.test(source));
+  // (a name with a colon after it is a key of a command's sameAction, not a call)
   // the only direct mutation RPCs left in the window are inside submitChange (called by the command); every click goes through runCommand
   for (const method of ["install", "uninstall", "update", "launch", "hideApp", "unhideApp", "addRepository", "removeRepository", "controlContainer", "applyContentExtension"]) {
-    const uses = [...source.matchAll(new RegExp(`AppCenterRpc\\.${method}["\`]`, "gu"))].length;
+    const uses = [...source.matchAll(new RegExp(`AppCenterRpc\\.${method}["\`](?!\\s*:)`, "gu"))].length;
     assert.ok(uses <= (["install", "uninstall", "update"].includes(method) ? 1 : 0), `AppCenterRpc.${method} must not be called directly by a handler (found ${uses})`);
   }
   for (const id of ["appcenter.view.set", "appcenter.search.set", "appcenter.filter.set", "appcenter.details.open", "appcenter.app.change", "appcenter.app.launch", "appcenter.app.hidden.set", "appcenter.container.control", "appcenter.container.logs", "appcenter.content.apply", "appcenter.repository.add", "appcenter.repository.remove", "appcenter.repositories.open", "appcenter.refresh"]) assert.ok(source.includes(`"${id}"`), `${id} is used by the window`);
@@ -141,7 +142,7 @@ test("state is bounded and contains no catalog text; lists are explicit, paged a
   const state = read(fixture, "appcenter.state");
   assert.equal(state.ready, true);
   assert.equal(state.view, "discover");
-  assert.deepEqual(state.counts, { providers: 3, repositories: 1, listed: 6, updates: null, installed: null });
+  assert.deepEqual(state.counts, { providers: 3, repositories: 1, listed: 6, total: 6, checkingUpdates: false, updates: null, updatesUnchecked: null, installed: null });
   assert.ok(!JSON.stringify(state).includes("Calculator"), "default state never dumps catalog content");
   const page = read(fixture, "appcenter.catalog", { limit: 2, offset: 1 });
   assert.equal(page.total, 6);
@@ -168,6 +169,7 @@ test("view, search and filters change the window and are verified against what i
   assert.equal((await run(fixture, "appcenter.filter.set", { category: "office", contentType: "app" })).verification.passed, true);
   assert.deepEqual([fixture.app.discoverCategory, fixture.app.discoverContentType], ["office", "app"]);
   await assert.rejects(run(fixture, "appcenter.filter.set", { category: "no-such-category" }), code("TARGET_NOT_FOUND"));
+  await assert.rejects(run(fixture, "appcenter.filter.set", { category: "no-such-category" }), /category must be one of: \S+/u, "the refusal names what can be chosen");
   assert.equal(fixture.app.discoverCategory, "office", "a rejected filter changes nothing");
   assert.equal((await run(fixture, "appcenter.refresh")).verification.passed, true);
 });
@@ -256,18 +258,18 @@ test("launch is verified by a window; hide is verified by the reloaded record; n
   } finally { mock.timers.reset(); }
 });
 
-test("repositories: http(s) only, valid ids, known formats; add and remove are verified against the service and need confirm", async () => {
+test("repositories: https only (http for this computer alone), valid ids, known formats; add and remove are verified against the service and need confirm", async () => {
   const fixture = build();
   const add = input => run(fixture, "appcenter.repository.add", { provider: "flatpak", id: "fixture-repo", url: "https://example.invalid/repo", confirm: true, ...input });
   await assert.rejects(add({ confirm: false }), code("CONTROL_NOT_ACTIONABLE"));
   await assert.rejects(add({ url: "ftp://example.invalid/repo" }), code("INVALID_COMMAND_INPUT"));
   await assert.rejects(add({ url: "https://user:secret@example.invalid/repo" }), code("INVALID_COMMAND_INPUT"));
-  for (const bad of ["file://remote.example/repo", "file:///repo/../etc", "file:///repo/./x", "file:///repo?x=1", "file:///repo#frag", "file:relative/path", "file:///a%2fb", "file:///repo/%2e%2e/etc", "https://", `https://example.invalid/${"a".repeat(600)}`, "https://exa mple.invalid/x", "javascript:alert(1)"]) await assert.rejects(add({ url: bad }), code("INVALID_COMMAND_INPUT"), bad);
+  for (const bad of ["http://example.invalid/repo", "http://localhost.example.invalid/repo", "http://192.168.1.5/repo", "file://remote.example/repo", "file:///repo/../etc", "file:///repo/./x", "file:///repo?x=1", "file:///repo#frag", "file:relative/path", "file:///a%2fb", "file:///repo/%2e%2e/etc", "https://", `https://example.invalid/${"a".repeat(600)}`, "https://exa mple.invalid/x", "javascript:alert(1)"]) await assert.rejects(add({ url: bad }), code("INVALID_COMMAND_INPUT"), bad);
   assert.ok(!fixture.calls.some(([method]) => method === "AppCenterRpc.addRepository"), "no invalid url reached the service");
   await assert.rejects(add({ id: "bad id!" }), code("INVALID_COMMAND_INPUT"));
   await assert.rejects(add({ provider: "no-such-format" }), code("TARGET_NOT_FOUND"));
   assert.ok(!fixture.calls.some(([method]) => method === "AppCenterRpc.addRepository"), "nothing invalid reached the service");
-  for (const good of ["http://example.invalid/repo", "file:///srv/appmage/repo", "file://localhost/srv/appmage/repo"]) assert.equal((await add({ id: "local-repo", url: good })).verification.passed, true, good);
+  for (const good of ["http://127.0.0.1:8080/repo", "http://localhost/repo", "file:///srv/appmage/repo", "file://localhost/srv/appmage/repo"]) assert.equal((await add({ id: "local-repo", url: good })).verification.passed, true, good);
   assert.equal(fixture.calls.filter(([method]) => method === "AppCenterRpc.addRepository").at(-1)[1].url, "file://localhost/srv/appmage/repo", "the url is passed to the service exactly as given");
   assert.equal((await add({})).verification.passed, true);
   assert.equal(read(fixture, "appcenter.repositories").repositories.some(repo => repo.id === "fixture-repo"), true);
@@ -285,6 +287,7 @@ test("containers and content extensions: state must match the action, confirm is
   await assert.rejects(run(fixture, "appcenter.container.control", { id: "nextcloud", action: "restart", confirm: true }), code("INVALID_COMMAND_INPUT"));
   const stopped = await run(fixture, "appcenter.container.control", { id: "nextcloud", action: "stop", confirm: true });
   assert.equal(stopped.verification.passed, true, "the container record was re-read from the service");
+  await assert.rejects(run(fixture, "appcenter.container.cli", { id: "nextcloud" }), code("CONTROL_NOT_ACTIONABLE"), "it has no command line of its own");
   const logs = await run(fixture, "appcenter.container.logs", { id: "nextcloud" });
   assert.equal(logs.result.output, "line one\nline two\n");
   assert.equal(logs.result.status, "running");
@@ -346,7 +349,7 @@ test("human failures are shown in the status line and returned as null; a closed
   const fixture = build();
   const { app } = fixture;
   assert.equal(await OsAppCenterApp.prototype.runCommand.call(app, "appcenter.details.open", { provider: "flatpak", id: "ghost" }), null);
-  assert.match(fixture.dom.status.textContent, /not in the current view/u);
+  assert.match(fixture.dom.status.textContent, /isn't on the list any more/u);
   app.destroyed = true;
   assert.equal(await OsAppCenterApp.prototype.runCommand.call(app, "appcenter.refresh"), null);
 });
@@ -796,7 +799,7 @@ test("rapid filter changes show progress immediately and combine pending selecti
 test("catalogue links switch to Discover and only review the exact provider result", async () => {
   const calls = [];
   const app = { state: { providers: [{ id: "windows", runtimeType: "windows-wine", boxTarget: true, available: true }] },
-    runCommand: async (...args) => calls.push(args) };
+    runCommand: async (...args) => calls.push(args), setLinkedApp() {}, linkProblem: otherwise => otherwise };
   const open = tab => { app.catalogTab = tab; return OsAppCenterApp.prototype.openCatalogTab.call(app); };
   await open("catalog/windows/ubuntu/editor");
   assert.deepEqual(calls, []);
@@ -804,6 +807,56 @@ test("catalogue links switch to Discover and only review the exact provider resu
   assert.equal(app.discoverType, "windows-wine");
   assert.equal(app.discoverQuery, "editor");
   assert.deepEqual(calls, [["appcenter.view.set", { view: "discover" }], ["appcenter.details.open", { provider: "windows", id: "editor" }]]);
+});
+
+test("a link to an app that needs no Box shows its page too, and installs nothing", async () => {
+  const calls = [];
+  const app = { state: { providers: [{ id: "flatpak", runtimeType: "flatpak", available: true }] }, runCommand: async (...args) => calls.push(args), setLinkedApp() {}, catalogTab: "catalog/flatpak/flatpak/org.libreoffice.LibreOffice" };
+  await OsAppCenterApp.prototype.openCatalogTab.call(app);
+  assert.deepEqual(calls, [["appcenter.view.set", { view: "discover" }], ["appcenter.details.open", { provider: "flatpak", id: "org.libreoffice.LibreOffice" }]]);
+});
+
+const LINK = "catalog/flatpak/flatpak/org.libreoffice.LibreOffice";
+/** App Center with this list of sources and this catalogue; what it says above the list is `said()`. */
+function linked({ available = true, apps = [], connectivity = { state: "available" }, problem = null } = {}) {
+  const { app, dom } = build(), bars = [], opened = [];
+  const node = (tag, className, text) => ({ tag, className, textContent: text || "", children: [], listeners: {}, append(...items) { this.children.push(...items); }, setAttribute() {},
+    addEventListener(name, run) { this.listeners[name] = run; }, remove() { const at = bars.indexOf(this); if (at >= 0) bars.splice(at, 1); } });
+  const query = app.workspaceHost.querySelector.bind(app.workspaceHost), grid = query(".ac-grid");
+  grid.before = bar => bars.push(bar);
+  app.workspaceHost.querySelector = selector => selector === ".ac-linked-app" ? bars[0] || null : query(selector);
+  Object.assign(app, { el: node, t: (text, values = {}) => text.replace(/\{(\w+)\}/gu, (_, key) => values[key] ?? ""), connectivityState: connectivity, catalogProblem: problem, networkAnswer: null,
+    state: { providers: [{ id: "flatpak", runtimeType: "flatpak", available }] }, apps });
+  app.runCommand = async (id, input) => { opened.push([id, input]); return { id }; };
+  app.catalogTab = LINK;
+  return { app, opened, bars, said: () => bars[0]?.children[0].textContent || null, press: label => bars[0].children.find(item => item.textContent === label).listeners.click() };
+}
+
+for (const [name, options, problem, words] of [
+  ["its source isn't ready", { available: false }, "source-unavailable", /LibreOffice can't be installed right now: .*not ready on this computer/u],
+  ["the computer is offline", { available: false, connectivity: { state: "unavailable" } }, "offline", /LibreOffice can't be installed right now\. You're offline/u],
+  ["the network asks to sign in", { connectivity: { state: "blocked" } }, "network-sign-in", /LibreOffice can't be installed right now\. This network needs you to sign in/u],
+  ["the catalogue doesn't know it", {}, "unknown", /App Center doesn't find LibreOffice/u]
+]) {
+  test(`a linked app that can't be shown because ${name}: it is named, with the reason, for the person and the Assistant`, async () => {
+    const { app, opened, said, press } = linked(options);
+    await app.openCatalogTab();
+    assert.match(said(), words);
+    assert.equal(app.model.snapshot().linkedApp.problem, problem);
+    assert.match(app.model.snapshot().linkedApp.reason, words);
+    assert.equal(opened.some(([id]) => id === "appcenter.details.open"), false);
+    app.state.providers[0].available = true; app.connectivityState = { state: "available" };
+    app.apps = [{ id: "org.libreoffice.LibreOffice", provider: "flatpak", name: "LibreOffice" }];
+    await press("Try again");
+    assert.deepEqual([said(), app.model.snapshot().linkedApp, opened.at(-1)], [null, null, ["appcenter.details.open", { provider: "flatpak", id: "org.libreoffice.LibreOffice" }]]);
+  });
+}
+
+test("Close takes the notice about a linked app away", async () => {
+  const { app, said, press } = linked({ available: false });
+  await app.openCatalogTab();
+  press("Close");
+  assert.deepEqual([said(), app.linkedApp], [null, null]);
 });
 
 test("leaving a slow package filter releases navigation and ignores the late result", async () => {
@@ -882,7 +935,7 @@ test("a listing's texts stay text in the details view: no attribute, picture or 
   const { activeMarkup, HOSTILE } = await import("../../system-ui-server/tests/helpers/untrusted-text.js");
   const { appCenterComponent } = await import("./helpers/app-center-component-fixture.js");
   const app = appCenterComponent(), nodes = [];
-  const node = () => { const n = { innerHTML: "", isConnected: true, remove() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} }; nodes.push(n); return n; };
+  const node = () => { const n = { innerHTML: "", isConnected: true, contains: () => false, remove() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} }; nodes.push(n); return n; };
   const quote = `x" onerror="run()" y='`;
   Object.assign(app, { el: node, workspaceHost: { querySelector: () => null, appendChild() {} }, log: { error() {}, warn() {}, info() {} }, t: (s) => s, tKnown: (s) => s,
     rpc: async () => ({ provider: "flatpak", id: quote, name: quote, icon: `https://a.example/${quote}`, description: HOSTILE, screenshots: [`https://a.example/${quote}`] }) });
@@ -894,4 +947,37 @@ test("a listing's texts stay text in the details view: no attribute, picture or 
   assert.match(html, /app-details-modal/u);
   assert.deepEqual(activeMarkup(html, { ours: ["img"] }), []); // the listing's icon and screenshots
   app.destroy();
+});
+
+test("the default Box of a format is created only while Discover offers it, with confirm, once", async () => {
+  const fixture = build({ rpcOverrides: { "MachinesComponentRpc.createBox": async () => ({ taskId: "box-task" }) } });
+  const make = input => run(fixture, "appcenter.box.create", { profile: "ubuntu", confirm: true, ...input });
+  fixture.app.renderViewLoading = () => {};
+  assert.equal(read(fixture, "appcenter.state").setup, null);
+  await assert.rejects(make(), code("CONTROL_NOT_ACTIONABLE"), "not offered");
+  fixture.app.catalogSetup = { box: { profile: "ubuntu", create: true, isDefault: true } };
+  assert.deepEqual(read(fixture, "appcenter.state").setup, { profile: "ubuntu", active: false });
+  await assert.rejects(make({ confirm: false }), code("CONTROL_NOT_ACTIONABLE"));
+  await assert.rejects(make({ profile: "arch" }), code("CONTROL_NOT_ACTIONABLE"));
+  assert.equal((await make()).result.taskId, "box-task");
+  assert.equal(read(fixture, "appcenter.state").setup.active, true);
+  await assert.rejects(make(), code("CONTROL_NOT_ACTIONABLE"), "already being created");
+  assert.deepEqual(fixture.calls.filter(([method]) => method === "MachinesComponentRpc.createBox").map(call => call[1]), [{ profile: "ubuntu" }]);
+});
+
+test("the display of a Box is turned on for a listed package only, by the Box the service names now", async () => {
+  const records = [
+    { provider: "ubuntu", id: "gimp@1", name: "GIMP", installed: true, contentType: "app", displayRequest: { boxId: "stale", name: "Ubuntu" } },
+    { provider: "ubuntu", id: "htop@1", name: "htop", installed: true, contentType: "app" }];
+  const details = { "gimp@1": { id: "gimp@1", installed: true, boxId: "box-1", displayRequest: { boxId: "box-1", name: "Ubuntu" } }, "htop@1": { id: "htop@1", installed: true, boxId: "box-1" } };
+  const fixture = build({ apps: records, rpcOverrides: { "AppCenterRpc.getAppDetails": async ({ appId }) => details[appId], "MachinesComponentRpc.configureBox": async () => ({ taskId: "display-task" }) } });
+  const enable = input => run(fixture, "appcenter.box.display.enable", { provider: "ubuntu", id: "gimp@1", confirm: true, ...input });
+  assert.deepEqual(read(fixture, "appcenter.catalog").rows.map(row => row.displayOff), [true, undefined]);
+  await assert.rejects(enable({ confirm: false }), code("CONTROL_NOT_ACTIONABLE"));
+  await assert.rejects(enable({ id: "htop@1" }), code("CONTROL_NOT_ACTIONABLE"));
+  await assert.rejects(enable({ id: "ghost" }), code("TARGET_NOT_FOUND"));
+  assert.ok(!fixture.calls.some(([method]) => method === "MachinesComponentRpc.configureBox"));
+  assert.equal((await enable()).result.taskId, "display-task");
+  assert.deepEqual(fixture.calls.filter(([method]) => method === "MachinesComponentRpc.configureBox").map(call => call[1]), [{ name: "box-1", display: "on" }]);
+  await assert.rejects(enable(), code("CONTROL_NOT_ACTIONABLE"), "already being turned on");
 });

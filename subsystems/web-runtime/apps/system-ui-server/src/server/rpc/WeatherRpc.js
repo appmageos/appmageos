@@ -58,6 +58,22 @@ export default class WeatherRpc extends BaseRpc {
   }
 
   @rpcMethod({ permission: "system-only", risk: "read",
+    description: "Places to choose for the weather: those with a town's name, or the one city a time zone is named after. Each has name, region, country, latitude and longitude. An empty list means that none is known.",
+    example: { name: "Lisbon" },
+    schema: z.object({ name: z.string().trim().min(1).max(120).optional(), timeZone: z.string().min(1).max(128).optional(), language: z.string().max(16).optional() })
+  })
+  async findPlaces({ name, timeZone, language = "" } = {}) {
+    try {
+      const source = await this.weatherSource(), spoken = language.split(/[-_]/u)[0];
+      const found = name ? await source.places(name, { language: spoken }) : [timeZone ? await source.placeOfZone(timeZone, { language: spoken }) : null].filter(Boolean);
+      return { ok: true, places: found.map((place) => ({ name: place.name, region: place.admin1 || "", country: place.country || "", latitude: place.latitude, longitude: place.longitude })) };
+    } catch (error) {
+      this.log.warn("Looking up a place failed", { message: error.message });
+      return { ok: false, code: error.code || "WEATHER_UNAVAILABLE", error: error.message };
+    }
+  }
+
+  @rpcMethod({ permission: "system-only", risk: "read",
     description: "Where the weather comes from now: source (open-meteo or fixture), its fixture file, and whether an environment variable, the stored choice or the default chose it.",
     schema: z.object({}).optional()
   })

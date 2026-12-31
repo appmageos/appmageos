@@ -9,8 +9,8 @@
 //! The TFLite C library is opened at runtime (dlopen), so the daemon builds and runs without
 //! it and falls back to sherpa when it or a model is missing. The library is built from pinned
 //! TensorFlow source in a pinned container (mkosi.custom-packages/tflite-c) and
-//! installed by build-os.sh; nothing prebuilt ships. The model itself is a research prototype
-//! to be retrained from clean inputs.
+//! installed by build-os.sh; nothing prebuilt ships. The model itself is made by
+//! scripts/wakeword-training/ from inputs that allow commercial use and redistribution.
 
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -357,8 +357,8 @@ mod tests {
             .unwrap_or_else(|| repo().join(".runtime/tflite-c/libtensorflowlite_c.so"))
     }
 
-    /// The "Hey AppMage" model and its test clips are not in the public source (research-only
-    /// training data), so a public checkout skips the tests that need them.
+    /// The "Hey AppMage" model and its test clips are not yet in the public source,
+    /// so a public checkout skips the tests that need them.
     fn have(model: bool, fixtures: bool) -> bool {
         let m = repo().join("mkosi.extra/usr/share/appmage/models/wakeword-mww/hey_appmage.tflite");
         let f = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");

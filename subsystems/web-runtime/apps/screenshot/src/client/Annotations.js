@@ -50,6 +50,18 @@ export function normalizeAnnotation(input, image = { width: Infinity, height: In
   }
 }
 
+const NEEDS = { arrow: ["x", "y", "x2", "y2"], text: ["x", "y", "text"], step: ["x", "y"], pen: ["points"] };
+
+/** Why a described annotation can't be drawn as described, or null. A drag of the pointer never needs this. */
+export function markupProblem(input, { width, height }) {
+  const missing = (NEEDS[input.kind] || ["x", "y", "width", "height"]).filter((key) => input[key] === undefined);
+  if (missing.length) return `${input.kind} needs ${missing.join(", ")}`;
+  if (input.color !== undefined && !/^#[0-9a-f]{6}$/iu.test(input.color)) return "The colour is written as #rrggbb";
+  const points = input.kind === "pen" ? input.points : [[input.x, input.y], ...(input.kind === "arrow" ? [[input.x2, input.y2]] : [])];
+  const inside = ([x, y] = []) => x >= 0 && y >= 0 && x <= width && y <= height;
+  return points.every(inside) ? null : `Outside the image, which is ${width} x ${height} pixels`;
+}
+
 export class AnnotationStack {
   constructor(image = { width: 0, height: 0 }) {
     this.image = image;

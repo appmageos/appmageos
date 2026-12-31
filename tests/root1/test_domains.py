@@ -48,13 +48,60 @@ class SubordinateIdentityTests(unittest.TestCase):
         self.etc = pathlib.Path(temp.name)
         self.uid = self.etc / "subuid"
         self.gid = self.etc / "subgid"
+        self.proc = self.etc / "run"   # not a file beside subuid and subgid: a test lists that folder
+        self.proc.mkdir(mode=0o755)
+        self.exists("0 0 4294967295")
         lookup = mock.patch.object(users.pwd, "getpwnam", side_effect=lambda name:
                                    types.SimpleNamespace(pw_uid=1000 if name == "alice" else 1001))
         lookup.start()
         self.addCleanup(lookup.stop)
 
     def allocate(self, name):
-        users.UserOperations.allocate_subids(name, etc=self.etc)
+        users.UserOperations.allocate_subids(name, etc=self.etc, proc=self.proc)
+
+    def exists(self, uids, gids=None):
+        """What /proc says about the IDs that exist here."""
+        (self.proc / "uid_map").write_text(uids + "\n")
+        (self.proc / "gid_map").write_text((gids or uids) + "\n")
+
+    def ship(self):
+        """The two files as the image has them."""
+        for path in (self.uid, self.gid):
+            path.write_text((ROOT / "mkosi.extra/etc" / path.name).read_text())
+            path.chmod(0o644)
+
+    def test_in_a_container_the_range_is_one_that_exists_there(self):
+        self.ship()
+        self.exists("         0    1065536    1000000")
+        self.allocate("alice")
+        self.allocate("bob")
+        for path in (self.uid, self.gid):
+            self.assertEqual(path.read_text().splitlines()[1:], ["alice:131072:65536", "bob:196608:65536"])
+
+    def test_on_a_computer_the_shipped_files_give_the_same_range_as_ever(self):
+        self.ship()
+        self.allocate("alice")
+        self.assertEqual(self.uid.read_text().splitlines()[1:], ["alice:1001062400:65536"])
+        self.assertEqual(self.uid.read_text(), self.gid.read_text())
+
+    def test_without_room_it_says_so_and_changes_nothing(self):
+        self.ship()
+        before = self.uid.read_text()
+        for ids in ("0 1000 1\n1 100000 65536", "0 1065536 196607"):
+            for uids, gids in ((ids, ids), (ids, "0 0 4294967295"), ("0 0 4294967295", ids)):
+                self.exists(uids, gids)
+                with self.subTest(uids=uids, gids=gids), self.assertRaises(OverflowError):
+                    self.allocate("alice")
+                self.assertEqual((self.uid.read_text(), self.gid.read_text()), (before, before))
+
+    def test_a_range_never_crosses_two_pieces_of_a_map(self):
+        # The kernel refuses such a range, also when the pieces adjoin.
+        self.exists("0 1000 1\n1 100000 150000\n150001 400000 100000")
+        with self.assertRaises(OverflowError):
+            self.allocate("alice")
+        self.exists("0 1000 1\n1 100000 130000\n130001 400000 100000")
+        self.allocate("alice")
+        self.assertEqual(self.uid.read_text(), "alice:131072:65536\n")
 
     def test_second_account_does_not_renumber_first_on_retry(self):
         self.allocate("alice")
@@ -613,6 +660,30 @@ class DomainValidationTests(unittest.TestCase):
             with self.assertRaises(DBusException):
                 operations.configure(invalid, '{"dhcp":true}', ":1.1")
 
+    def test_a_static_address_that_cuts_the_computer_off_is_refused(self):
+        def set_up(address, gateway=""):
+            with tempfile.TemporaryDirectory() as folder, \
+                 mock.patch.object(network.pathlib.Path, "exists", return_value=True), \
+                 mock.patch.object(network, "NETWORK_DIR", pathlib.Path(folder)):
+                service = types.SimpleNamespace(run_command=mock.Mock())
+                try:
+                    network.NetworkOperations(service).configure("eth0", json.dumps({"address": address, "gateway": gateway}), ":1.1")
+                except DBusException:
+                    self.assertEqual(list(pathlib.Path(folder).iterdir()), [])
+                    service.run_command.assert_not_called()
+                    return False
+                return True
+        for good in (("192.168.1.9/24", "192.168.1.1"), ("192.168.1.9/24",), ("10.0.0.0/31", "10.0.0.1"),
+                     ("fd00::2/64", "fd00::1"), ("2001:db8::2/64", "fe80::1")):
+            with self.subTest(good):
+                self.assertTrue(set_up(*good))
+        for bad in (("192.168.1.9",), ("192.168.1.9", "192.168.1.1"), ("192.168.1.9/24", "192.168.2.1"), ("192.168.1.9/24", "192.168.1.9"),
+                    ("192.168.1.0/24",), ("192.168.1.255/24",), ("127.0.0.1/8",), ("224.0.0.1/24",), ("0.0.0.0/0",),
+                    ("192.168.1.9/0",), ("192.168.1.9/0", "192.168.1.1"), ("fd00::2/0", "fd00::1"), ("192.168.1.9/24", "192.168.1.0"),
+                    ("192.168.1.9/24", "192.168.1.255"), ("192.168.1.9/24", "fd00::1"), ("fd00::2/64", "fd01::1")):
+            with self.subTest(bad):
+                self.assertFalse(set_up(*bad))
+
     def test_an_address_with_a_zone_is_refused(self):
         operations = network.NetworkOperations(types.SimpleNamespace(run_command=mock.Mock()))
         plain = {"address": "fd00::2/64", "gateway": "fd00::1", "dns": "fd00::1"}
@@ -640,28 +711,49 @@ class DomainValidationTests(unittest.TestCase):
         source = (MODULES / "appmage_dbus_server/network.py").read_text()
         self.assertIn("isinstance(config, dict)", source)
 
-    def test_autologin_requires_authorization_and_a_real_login_shell(self):
-        # Regular users are not defined by a hardcoded UID range. Exercise the
-        # actual mechanism with a low UID, and refuse service shells at any UID.
-        for shell, uid, allowed in (("/bin/bash", 42, True),
-                                    ("/usr/bin/nologin", 1000, False),
-                                    ("/bin/false", 1000, False)):
-            with self.subTest(shell=shell), tempfile.TemporaryDirectory() as directory:
-                target = pathlib.Path(directory) / "autologin.json"
-                service = types.SimpleNamespace(run_command=mock.Mock())
-                operations = system_config.SystemConfigurationOperations(service)
-                user = types.SimpleNamespace(pw_shell=shell, pw_uid=uid)
-                with mock.patch.object(system_config, "AUTOLOGIN_STATE", target), \
-                        mock.patch.object(system_config.pwd, "getpwnam", return_value=user):
-                    if allowed:
-                        operations.configure_autologin('{"enabled":true,"username":"fixture"}', ":1.1")
-                        self.assertTrue(target.is_file())
-                        service.run_command.assert_called_once()
-                    else:
-                        with self.assertRaises(DBusException):
-                            operations.configure_autologin('{"enabled":true,"username":"fixture"}', ":1.1")
-                        self.assertFalse(target.exists())
-                        service.run_command.assert_not_called()
+    def _enable(self, name, *, homed=None, shadow="fixture:$y$h:1::::::", shell="/bin/bash", uid=42):
+        """What happened to the saved choice when automatic login is turned on for NAME: its text or the refusal."""
+        with tempfile.TemporaryDirectory() as directory:
+            target, lines = pathlib.Path(directory) / "autologin.json", pathlib.Path(directory) / "shadow"
+            lines.write_text(shadow + "\n")
+            service = types.SimpleNamespace(run_command=mock.Mock())
+            person = types.SimpleNamespace(pw_name="fixture", pw_shell=shell, pw_uid=uid)
+            answer = {"side_effect": homed} if isinstance(homed, Exception) else {"return_value": homed}
+            administrators, identity = sys.modules["appmage_dbus_server.administrators"], sys.modules["appmage_dbus_server.owner_identity"]
+            with mock.patch.object(system_config, "AUTOLOGIN_STATE", target), \
+                    mock.patch.object(administrators, "SHADOW", lines), \
+                    mock.patch.object(administrators.pwd, "getpwall", return_value=[person]), \
+                    mock.patch.object(administrators.pwd, "getpwnam", return_value=person), \
+                    mock.patch.object(identity, "homed_record", **answer):
+                try:
+                    system_config.SystemConfigurationOperations(service).configure_autologin(
+                        json.dumps({"enabled": True, "username": name}), ":1.1")
+                except DBusException as error:
+                    self.assertFalse(target.exists())
+                    service.run_command.assert_not_called()
+                    return error.get_dbus_name().rsplit(".", 1)[-1]
+                service.run_command.assert_called_once()
+                return json.loads(target.read_text())["username"]
+
+    def test_autologin_only_for_an_account_that_can_be_signed_in_at_startup(self):
+        self.assertEqual(self._enable("fixture"), "fixture", "a low UID is no reason to refuse")
+        self.assertEqual(self._enable("fixture", shadow=f"fixture:$y$h:1:::::{2**31}:"), "fixture")
+        for why, case in {
+            "service shell": {"shell": "/usr/bin/nologin", "uid": 1000}, "false": {"shell": "/bin/false"},
+            "locked": {"shadow": "fixture:!$y$h:1::::::"}, "without a password": {"shadow": "fixture::1::::::"},
+            "expired": {"shadow": "fixture:$y$h:1:::::1:"}, "no shadow entry": {"shadow": "other:$y$h:1::::::"}, "root": {"uid": 0},
+        }.items():
+            with self.subTest(why):
+                self.assertEqual(self._enable("fixture", **case), "AutologinNotAllowed")
+        self.assertEqual(self._enable("nobody-here"), "AutologinNotAllowed")
+        self.assertEqual(self._enable(""), "AutologinNotAllowed")
+
+    def test_autologin_never_for_a_home_that_opens_only_with_the_password(self):
+        for storage in ("subvolume", "directory", "luks", "fscrypt"):
+            with self.subTest(storage):
+                self.assertEqual(self._enable("fixture", homed={"userName": "fixture", "storage": storage}), "AutologinNeedsPassword")
+        unavailable = sys.modules["appmage_dbus_server.owner_identity"].IdentityUnavailable("no answer")
+        self.assertEqual(self._enable("fixture", homed=unavailable), "OperationFailed", "no answer is not a yes")
 
 
 class SubvolumeHomeTests(unittest.TestCase):

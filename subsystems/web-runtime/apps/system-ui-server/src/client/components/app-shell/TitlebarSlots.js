@@ -8,7 +8,7 @@
 //
 //   titlebar: {
 //     leading:  [item, ...]          navigation: back, Chats, a view switch (at most 3)
-//     title:    { text, crumbs, menu } | false     plain text, never a button; part of the drag area
+//     title:    { text, crumbs, menu } | false     plain text, never a button; part of the drag area; { name } instead of a text is shown as written
 //     center:   item                  one search or one segmented switch (a switch may also lead)
 //     trailing: [item, ...]          page actions, status badges, account (at most 3)
 //   }
@@ -21,6 +21,18 @@
 // (never below 120 px on desktop, 64 px on a phone). Spec: app-spec.md, "Title bar".
 
 import { escapeHtml } from "../../core/Security.js";
+const plainWords = (text) => String(text).trim().toLowerCase();
+
+/**
+ * The first value the app takes after a person's search is its form of their words: `item.shown`. Only a value that comes after
+ * it is news for the box. `ended`: the command is over, so what the app holds now is its answer, also when nothing changed.
+ */
+function answeredWith(item, own, value, ended = false) {
+  if (own.answered || own !== item.own || !(ended || value !== own.before || plainWords(value) === own.words)) return;
+  own.answered = true;
+  item.shown = value;
+}
+
 export const TITLEBAR_KINDS = Object.freeze(["button", "toggle", "search", "segmented", "menu", "account", "status"]);
 export const TITLEBAR_LIMITS = Object.freeze({ leading: 3, center: 1, trailing: 3 });
 /** Items at or above this priority stay in the bar down to phone width. */
@@ -254,6 +266,8 @@ export class AppTitlebar {
     this.titleHost.hidden = title === false;
     if (title === false) return;
     this.titleText = this.el("span", "oas-tb-title");
+    this.titleShown = null;
+    this.titleText.dir = "auto"; // a name in another direction than the window is shortened at its end, not its beginning
     this.titleText.id = `oas-tb-title-${Math.random().toString(36).slice(2, 9)}`;
     this.titleHost.append(this.titleText);
     // The workspace is named by the title; the window title (document.title) still announces it.
@@ -329,7 +343,20 @@ export class AppTitlebar {
       clearTimeout(timer);
       item.pending = true;
       this.markSearch(item);
-      timer = setTimeout(() => { item.pending = false; this.run(item, { [item.param]: input.value }); }, item.debounceMs ?? 250);
+      timer = setTimeout(() => {
+        item.pending = false;
+        const held = () => String(call(item.value, "") ?? "");
+        const own = item.own = { before: held(), words: plainWords(input.value), answered: false };
+        item.sending = (item.sending || 0) + 1;
+        const sent = this.run(item, { [item.param]: input.value });
+        setTimeout(() => answeredWith(item, own, held()), 0);
+        Promise.resolve(sent).finally(() => {
+          answeredWith(item, own, held(), true);
+          item.sending -= 1;
+          // What came from elsewhere meanwhile is shown now.
+          if (!item.sending) this.sync();
+        });
+      }, item.debounceMs ?? 250);
     });
     input.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && this.root.hasAttribute("data-tb-search-open")) { event.preventDefault(); event.stopPropagation(); this.closeSearch(true); }
@@ -401,8 +428,26 @@ export class AppTitlebar {
     if (this.titleText) {
       const title = this.spec.title || {};
       const crumbs = call(title.crumbs, null);
-      const text = Array.isArray(crumbs) && crumbs.length ? crumbs.map((crumb) => this.t(String(crumb))).join(" › ") : this.t(String(call(title.text, this.appName) || this.appName));
-      if (this.titleText.textContent !== text) { this.titleText.textContent = text; changed = true; }
+      // { name } is what a person called something (a conversation, a folder): shown as written, never translated,
+      // and marked, so that a language change does not take it for one of our words. Of several parts each has its own element.
+      const parts = (Array.isArray(crumbs) && crumbs.length ? crumbs : [call(title.text, this.appName) || this.appName])
+        .map((part) => part?.name ? { text: String(part.name), written: true } : { text: this.t(String(part)), written: false });
+      const shown = JSON.stringify(parts);
+      if (this.titleShown !== shown) {
+        this.titleShown = shown;
+        const show = (node, { text, written }) => {
+          node.textContent = text;
+          if (written) node.setAttribute("data-i18n-skip", ""); else node.removeAttribute("data-i18n-skip");
+          return node;
+        };
+        // One text sits in the title itself: an inner element would be wider than what the title shows of it.
+        if (parts.length === 1) show(this.titleText, parts[0]);
+        else {
+          this.titleText.removeAttribute("data-i18n-skip");
+          this.titleText.replaceChildren(...parts.flatMap((part, index) => index ? [" › ", show(this.el("span"), part)] : [show(this.el("span"), part)]));
+        }
+        changed = true;
+      }
     }
     for (const item of this.order) {
       const hidden = call(item.hidden, false) === true;
@@ -441,8 +486,7 @@ export class AppTitlebar {
         item.menuButton.title = name;
         item.menuButton.disabled = disabled;
       } else if (item.kind === "search") {
-        const value = String(call(item.value, "") ?? "");
-        if (document.activeElement !== item.input && !item.pending && item.input.value !== value) item.input.value = value;
+        this.syncSearch(item);
         item.input.disabled = disabled;
         item.toggle.disabled = disabled;
         this.markSearch(item);
@@ -458,6 +502,21 @@ export class AppTitlebar {
     const html = initials ? this.escape(initials) : icon(avatar.icon || "person-circle");
     if (node.innerHTML !== html) node.innerHTML = html;
     node.dataset.signedIn = String(Boolean(initials));
+  }
+
+  /**
+   * While a person types here the box is theirs: what the app makes of their words ("Tea " becomes "tea") stays out of it.
+   * A text that comes from elsewhere, as when the Assistant searches, is shown, also while the box has the focus.
+   */
+  syncSearch(item) {
+    const value = String(call(item.value, "") ?? "");
+    if (item.sending) answeredWith(item, item.own, value);
+    else if (value.trim() === item.input.value.trim()) item.shown = value;
+    const theirs = item.pending || (document.activeElement === item.input && (item.sending || value === item.shown));
+    if (!theirs) {
+      if (item.input.value !== value) item.input.value = value;
+      item.shown = value;
+    }
   }
 
   /** A collapsed search that still filters keeps a mark on its icon, and the icon names the query. */
@@ -629,7 +688,7 @@ export class AppTitlebar {
       const avatar = call(owner.avatar, null) || {};
       const head = this.el("div", "oas-tb-account-head");
       head.innerHTML = `<span class="oas-tb-avatar" data-signed-in="${Boolean(avatar.initials)}" aria-hidden="true">${avatar.initials ? this.escape(String(avatar.initials).slice(0, 2).toUpperCase()) : icon(avatar.icon || "person-circle")}</span><span><strong></strong><small></small></span>`;
-      head.querySelector("strong").textContent = avatar.name || this.t("Not signed in");
+      head.querySelector("strong").textContent = avatar.name || this.t("Not signed in"); head.querySelector("strong").toggleAttribute("data-i18n-skip", Boolean(avatar.name));
       head.querySelector("small").textContent = avatar.detail || this.t(String(call(owner.label, "Account")));
       out.push(head);
     }
@@ -709,17 +768,28 @@ export class AppTitlebar {
       if (style.display === "none" || style.position === "absolute" || style.position === "fixed") continue;
       const width = child.getBoundingClientRect().width;
       // scrollWidth rounds up and clientWidth down at a fractional scale (WebKit, 1.058: three slots
-      // each read 1 px over and a 1018 px Settings bar hid its search and lock), so
-      // up to 1 px is rounding, not content spilling out.
+      // each read 1 px over and a 1018 px Settings bar hid its search and lock), each by less than
+      // 1 px, so up to 2 px is rounding, not content spilling out.
       const over = child.scrollWidth - child.clientWidth;
-      const spill = child === this.titleHost || over <= 1 ? 0 : over;
+      const spill = child === this.titleHost || over <= 2 ? 0 : over;
       sum += width + spill + (parseFloat(style.marginInlineStart) || 0) + (parseFloat(style.marginInlineEnd) || 0);
       count += 1;
     }
     return sum + Math.max(0, count - 1) * (parseFloat(bar.columnGap) || 0);
   }
 
-  fits() { return this.needed() <= this.chrome.clientWidth + 0.5; }
+  /**
+   * The bar's exact inner width. Not clientWidth: that is a whole number, rounded down at a fractional
+   * scale, while needed() adds exact widths and the drag space fills the bar to its last fraction. A bar
+   * of 1099.7 px then never read as fitting, whatever was taken out, and every control went into ⋯
+   * (Contacts at 1100 px, LIVE-27).
+   */
+  room() {
+    const bar = getComputedStyle(this.chrome);
+    return this.chrome.getBoundingClientRect().width - (parseFloat(bar.borderInlineStartWidth) || 0) - (parseFloat(bar.borderInlineEndWidth) || 0);
+  }
+
+  fits() { return this.needed() <= this.room() + 0.5; }
 
   /** Lays the bar out from scratch at its current width and returns the collapse steps it took. */
   layout() {

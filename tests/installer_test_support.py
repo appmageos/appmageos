@@ -6,6 +6,7 @@ filesystem operations remain real unless a test explicitly mocks them.
 import importlib.util
 import pathlib
 import types
+import unittest
 from unittest import mock
 
 
@@ -45,4 +46,25 @@ def load_installer(name):
     # sets the service's _tpm_status. (Patched on this module's own service
     # class: appmage_disk_protection is shared with other tests.)
     module.InstallerService.tpm = lambda self: getattr(self, "_tpm_status", None) or {"available": False, "reason": "no-tpm"}
+    # Never this computer's own firmware or drives: a test that needs a note or a drive makes one.
+    module.other_systems.HIBERNATE_LOCATION = pathlib.Path("/nonexistent/hibernate-location")
     return module
+
+
+def other_systems_allow(module):
+    """For setUpModule of tests about something else, whose drives exist only as data: the checks of the other
+    systems find nothing. test_installer_other_systems.py tries them on real file systems."""
+    for target, name in ((module, "refuse_unsafe_drive"), (module, "refuse_space_in_pieces"), (module.other_systems, "refuse_unsafe_shrink")):
+        patch = mock.patch.object(target, name, return_value=False)
+        patch.start()
+        unittest.addModuleCleanup(patch.stop)
+
+
+def start_program(signer, code=b"#### LoaderInfo: systemd-boot 259 ####"):
+    """As much of an EFI program as the check reads: the headers, the code and the signature's place."""
+    head = bytearray(512)
+    head[:2], head[64:68] = b"MZ", b"PE\0\0"
+    head[0x3C:0x40] = (64).to_bytes(4, "little")
+    head[88:90] = b"\x0b\x02"
+    head[88 + 112 + 32:88 + 112 + 40] = (512 + len(code)).to_bytes(4, "little") + len(signer).to_bytes(4, "little")
+    return bytes(head) + code + signer

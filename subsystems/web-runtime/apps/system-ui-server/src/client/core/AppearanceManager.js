@@ -196,6 +196,12 @@ export class AppearanceManager {
       root.style.setProperty(key, finalVal);
     }
 
+    // index.html writes the page's first colour on the elements themselves, for the time before the
+    // stylesheets: from here on they take the theme's own, or an open window keeps the old one after a change.
+    if (globalThis.window?.__appmageEarlyBackground) {
+      for (const element of [root, document.body]) if (element) element.style.backgroundColor = "var(--os-surface-0, var(--os-surface-1, var(--bs-body-bg)))";
+    }
+
     // What the theme changes beyond colours (title bar, dock, launcher, motion): data attributes
     // that theme-ux.css selects on, and custom properties. A theme without `ux` acts like its preset.
     const ux = themeUxDom(themeTokens, { reducedMotion: Boolean(normalized.reducedMotion), mode: normalized.theme });

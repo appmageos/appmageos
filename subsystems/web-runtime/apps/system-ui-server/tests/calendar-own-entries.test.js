@@ -16,7 +16,7 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 
 async function withService(run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-cal-own-"));
-  const service = new UnifiedCalendarService({ broadcast() {}, getService: () => null });
+  const service = new UnifiedCalendarService({ io: { emit() {}, on() {} }, getService: () => null });
   service.log = quiet;
   service.storage = new CalendarStorage({ baseDir: dir });
   await service.initialize();
@@ -80,4 +80,48 @@ test("entries from before the mark are kept, with nothing said about who wrote t
   const kept = await service.storage.getEvent(old.id);
   assert.equal(kept.title, "Old");
   assert.equal(kept.own, null);
+}));
+
+test("words of the account that come in before a change is sent count as in a sync, also when the person keeps that version", () => withService(async (service) => {
+  const calendar = await service.storage.createCalendar({ name: "Mine", accountId: "a", providerType: "google", providerCalendarId: "me" });
+  const guest = { creatorEmail: "ravi@example.org", organizerEmail: "ravi@example.org", othersWrite: false };
+  const met = async (id, here, there) => {
+    const base = { calendarId: calendar.id, providerEventId: id, providerEtag: "1", title: id, description: "old", ...when };
+    const event = await service.storage.createEvent({ ...base, own: true });
+    await service.storage.updateEvent(event.id, { ...here, syncState: "pending_update" });
+    await service.storage.enqueueMutation({ eventId: event.id, calendarId: calendar.id, operation: "update", payload: here, baseSnapshot: event });
+    const mut = { ...(await service.storage.getPendingMutations()).find((item) => item.eventId === event.id) };
+    const sent = await service._lookFirst(mut, calendar, { fetchCalendarEvent: async () => ({ ...base, providerEtag: "2", ...guest, ...there }) }, {}, null, { email: "me@example.org" });
+    return { id: event.id, sent };
+  };
+  const joined = await met("joined", { title: "mine" }, { description: "theirs" });
+  assert.equal(joined.sent, true);
+  assert.deepEqual((({ description, own }) => [description, own])(await service.storage.getEvent(joined.id)), ["theirs", false]);
+  const asked = await met("asked", { title: "mine" }, { title: "theirs" });
+  assert.equal(asked.sent, false);
+  await service.resolveConflict((await service.storage.getConflicts()).find((item) => item.eventId === asked.id).id, "remote");
+  assert.deepEqual((({ title, own }) => [title, own])(await service.storage.getEvent(asked.id)), ["theirs", false]);
+}));
+
+test("an answer to a conflict in words written after outside text is not the person's own", () => withService(async (service) => {
+  const online = await service.storage.createCalendar({ name: "Mine", accountId: "a", providerType: "google", providerCalendarId: "me" });
+  service._processMutationQueue = async () => {};
+  for (const remote of [{ deleted: true }, { title: "theirs" }]) {
+    const event = await service.storage.createEvent({ calendarId: online.id, providerEventId: `e-${remote.title}`, title: "Lunch", own: true, ...when });
+    service.storage.getConflicts = async () => [{ id: "c", eventId: event.id, calendarId: online.id, status: "unresolved", local: { ...event }, remote: { ...event, ...remote } }];
+    await elevationNeeds.run({ missing: null, threadId: "t", outsideText: true }, () => service.resolveConflict("c", "manual", { title: `answer to ${remote.title}`, own: true }));
+    assert.equal((await service.getOccurrences(DAY)).find((item) => item.title === `answer to ${remote.title}`)?.own, false);
+  }
+}));
+
+test("one day of an online series that the Assistant changed after outside text is not the person's own", () => withService(async (service) => {
+  service._processMutationQueue = async () => {};
+  const calendar = await service.storage.createCalendar({ name: "Mine", accountId: "a", providerType: "google", providerCalendarId: "me" });
+  const series = await service.storage.createEvent({ calendarId: calendar.id, providerEventId: "s", title: "Run", own: true, ...when, recurrence: { rrule: ["RRULE:FREQ=DAILY;COUNT=5"] } });
+  const after = (run) => elevationNeeds.run({ missing: null, threadId: "t", outsideText: true }, run), day = (date) => `${series.id}_2030-03-0${date}T09:00:00.000Z`;
+  assert.equal((await service.updateEvent(day(3), { title: "Mine" }, "event")).own, true);
+  assert.equal((await after(() => service.updateEvent(day(4), { title: "Told to" }, "event"))).own, false);
+  await service.updateEvent(day(3), { location: "Park" }, "following");
+  const found = Object.fromEntries((await service.getOccurrences({ start: DAY.start, end: "2030-03-08T00:00:00.000Z" })).map((event) => [event.startAtUtc.slice(8, 10) + event.title, event.own]));
+  assert.equal(found["04Told to"], false, JSON.stringify(found));
 }));

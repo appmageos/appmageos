@@ -1122,7 +1122,7 @@ export default class AppMageAccountService extends BaseService {
 
   /**
    * Whether this computer is joined, to which account, and whether the person is signed in, without
-   * asking the portal (fast: Settings' Portal Connection, Quick Settings and the Assistant).
+   * asking the portal (fast: Settings' AppMage Account page, Quick Settings and the Assistant).
    */
   async accountState() {
     const here = await this.machine();
@@ -1136,7 +1136,7 @@ export default class AppMageAccountService extends BaseService {
       portalLocked: here.enrolled, portalLeavePending,
       // The installed system's first join (carried from the live session): joining, joined or why not.
       ...(this.carriedJoin ? { carriedJoin: { state: this.carriedJoin.state, ...(this.carriedJoin.reason ? { reason: this.carriedJoin.reason } : {}) } } : {}),
-      next: here.enrolled ? "To leave, an administrator approves Leave the account in Settings › Online Accounts or Portal Connection (signed in or not)." : null };
+      next: here.enrolled ? "To leave, an administrator approves Leave the account in Settings › AppMage Account (signed in or not)." : null };
   }
 
   /**
@@ -1231,7 +1231,11 @@ export default class AppMageAccountService extends BaseService {
    * removeMachine, which only the computer's own account may ask for.
    */
   async signOut({ loginId = null, removeMachine = false } = {}) {
-    const { saved, id, relation } = await this.target(loginId).catch(() => ({ saved: null }));
+    const { saved, id, relation } = await this.target(loginId).catch((error) => {
+      // Only this means that nothing is saved; a locked keyring doesn't, the sign-in is still there.
+      if (error.code === "ACCOUNT_SIGN_IN_REQUIRED") return { saved: null };
+      throw error;
+    });
     if (removeMachine && saved && relation !== "machine") {
       throw problem("ACCOUNT_NOT_THIS_COMPUTERS", "This login is from another AppMage Account. It can't make this computer leave its account.");
     }
@@ -1259,7 +1263,9 @@ export default class AppMageAccountService extends BaseService {
     const here = await this.machine();
     this.log.info(`AppMage Account signed out (login ${id || "none"}, revoked=${revoked}, machineRemoved=${machineRemoved}, computer still joined=${here.enrolled})`);
     this.changed();
-    return { ok: true, verified: true, signedIn: (await this.logins().catch(() => [])).length > 0, removed: Boolean(removed || saved), revoked, machineRemoved, joined: here.enrolled,
+    const kept = Boolean(saved) && !removed; // the keyring refused: the sign-in is still saved here
+    return { ok: !kept, verified: !kept, ...(kept ? { code: "KEYRING_FAILED", error: "The sign-in is still saved on this computer: your keyring did not delete it. Unlock it in Wallet, then sign out again." } : {}),
+      signedIn: (await this.logins().catch(() => [])).length > 0, removed, revoked, machineRemoved, joined: here.enrolled,
       ...(removeMachine ? { next: "This computer left the account here; use Leave the account to also free its seat in the portal." } : {}) };
   }
 

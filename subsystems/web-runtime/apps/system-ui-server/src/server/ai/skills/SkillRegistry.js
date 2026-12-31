@@ -49,6 +49,11 @@ export class SkillRegistry {
     return this._skills.get(skillId) || null;
   }
 
+  /** @see SkillJobRunner.stopThread */
+  stopThread(threadId) {
+    return this.jobRunner.stopThread(threadId);
+  }
+
   /** @see SkillJobRunner.runSkill */
   async run({ threadId, config, history, homeDir, policy, skillId, instruction, background, context, onToolActivity, wrap = null }) {
     await this.initPromise;

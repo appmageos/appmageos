@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ownGlobals } from "./helpers/own-globals.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, "..");
@@ -237,25 +238,72 @@ test("DateTimePanel lifecycle: render, timezone search, and elevation save", asy
   assert.strictEqual(saveCall.params.name, "locale");
 });
 
-test("KeyboardPanel lifecycle: render shortcuts and reset defaults", async () => {
+const SHORTCUTS = {
+  shortcuts: [{ id: "files", name: "command:files", value: "<super> KEY_J", keys: "Super + J", changed: true }, { id: "lock", name: "command:lock", value: "<super> KEY_L", keys: "Super + L", changed: false },
+    { id: "close_window", name: "core:close_top_view", value: "<super> KEY_Q | <alt> KEY_F4", keys: "Super + Q, Alt + F4", changed: false }],
+  used: [{ id: "lock", name: "command:lock", does: "lock the screen", value: "<super> KEY_L" }, { id: "files", name: "command:files", does: "open Files", value: "<super> KEY_J" }],
+  xkbOptions: "grp:win_space_toggle"
+};
+
+test("KeyboardPanel shows the shortcuts the desktop has, and says so when they cannot be read", async () => {
   const { default: KeyboardPanel } = await import(path.join(settingsDir, "KeyboardPanel.js"));
-  const panel = new KeyboardPanel();
-  const shell = createMockShell({
-    "OSConfigurationRpc.getSettings": async () => ({
-      shortcuts: { terminal: "<ctrl> <alt> t" },
-      nativeShortcuts: { closeWindow: "Alt+F4" }
-    })
-  });
   const container = new MockElement("div");
+  await new KeyboardPanel().render(createMockShell({ "OSConfigurationRpc.getGlobalShortcuts": async () => SHORTCUTS }), container);
+  const [system, windows] = container.innerHTML.split("Window Management Shortcuts</h3>");
+  assert.match(system, /Open Files[\s\S]*btn-reset-shortcut[\s\S]*Super \+ J[\s\S]*Lock the screen[\s\S]*Super \+ L/u);
+  assert.equal(container.innerHTML.match(/btn-reset-shortcut"/gu).length, 1, "only a changed shortcut can be put back");
+  assert.match(windows, /Close Active Window[\s\S]*Super \+ Q, Alt \+ F4/u);
+  await new KeyboardPanel().render(Object.assign(createMockShell({ "OSConfigurationRpc.getGlobalShortcuts": async () => { throw new Error("gone"); } }), { log: { warn() {} } }), container);
+  assert.match(container.innerHTML, /role="alert">The shortcuts could not be read/u);
+});
 
-  await panel.render(shell, container);
-  assert.match(container.innerHTML, /System Keybindings/, "KeyboardPanel should render keybindings group");
-  assert.match(container.innerHTML, /Window Management Shortcuts/, "KeyboardPanel should render native shortcuts");
-
-  await panel.save(shell);
-  const saveCall = shell._rpcCalls.find(c => c.method === "OSConfigurationRpc.saveSettings");
-  assert.ok(saveCall, "KeyboardPanel save should invoke OSConfigurationRpc.saveSettings");
-  assert.strictEqual(saveCall.params.name, "keyboard");
+test("the shortcut recorder: physical keys, a named conflict before saving, and the compositor told to let keys through", async () => {
+  const { default: KeyboardPanel } = await import(path.join(settingsDir, "KeyboardPanel.js"));
+  const listeners = new Map(), native = [], parts = {};
+  const part = (selector) => parts[selector] ||= new MockElement("div");
+  const restore = ownGlobals({
+    window: { addEventListener: (type, fn) => listeners.set(type, fn), removeEventListener: (type, fn) => { if (listeners.get(type) === fn) listeners.delete(type); },
+      AppMageWindow: { control: (action, params) => native.push([action, params.on]) } },
+    document: { createElement: () => Object.assign(new MockElement("div"), { querySelector: part }), body: { appendChild() {} } },
+  });
+  try {
+    const statuses = [];
+    const shell = createMockShell({ "OSConfigurationRpc.getGlobalShortcuts": async () => SHORTCUTS,
+      "OSConfigurationRpc.setShortcut": async ({ keys }) => (keys === "<super> KEY_K" ? { ok: true } : { ok: false, code: "SHORTCUT_USED", usedBy: { id: "command:lock", does: "lock the screen" } }) });
+    shell.t = (text, values = {}) => text.replace(/\{(\w+)\}/gu, (_, name) => values[name]);
+    shell.showStatus = (text) => statuses.push(text);
+    const panel = new KeyboardPanel(), container = new MockElement("div");
+    await panel.render(shell, container);
+    const open = () => { panel.showShortcutRecorderModal(shell, SHORTCUTS.shortcuts[0], container); };
+    // As WebKit reports it: a key event for Super itself, and metaKey false on the next key.
+    const key = (type, code, name) => listeners.get(type)({ code, key: name, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, preventDefault() {}, stopPropagation() {} });
+    const press = (code, name, { metaKey } = {}) => { if (metaKey) key("keydown", "OSLeft", "Super"); key("keydown", code, name); if (metaKey) key("keyup", "OSLeft", "Super"); };
+    const box = part("#recorder-display-box"), save = part("#btn-save-recorder");
+    open();
+    assert.deepEqual(native, [["record-shortcut", true]]);
+    press("KeyL", "д", { metaKey: true });
+    assert.equal(box.textContent, "Super + L is already used: Lock the screen. Choose other keys, or change that shortcut first.");
+    assert.equal(save.disabled, true);
+    press("Enter", "Enter");
+    assert.equal(listeners.has("keydown"), true, "Enter saves nothing while the keys are refused");
+    press("Space", " ", { metaKey: true });
+    assert.match(box.textContent, /^Super \+ Space switches the keyboard layout/u);
+    press("KeyJ", "о", { metaKey: true });
+    assert.equal(box.textContent, "Super + J", "its own keys are no conflict");
+    press("KeyK", "л", { metaKey: true });
+    assert.equal(save.disabled, false);
+    press("Enter", "Enter");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(shell._rpcCalls.find((call) => call.method === "OSConfigurationRpc.setShortcut").params, { id: "files", keys: "<super> KEY_K" });
+    assert.deepEqual(native.at(-1), ["record-shortcut", false]);
+    assert.equal(listeners.size, 0);
+    assert.deepEqual(statuses, []);
+    assert.equal(await panel.apply(shell, container, "OSConfigurationRpc.setShortcut", { id: "files", keys: "<super> KEY_O" }), false);
+    assert.deepEqual(statuses, ["Super + O is already used: Lock the screen. Choose other keys, or change that shortcut first."]);
+    open();
+    listeners.get("blur")();
+    assert.deepEqual([listeners.size, native.at(-1)[1]], [0, false], "the keys go back to the desktop when the window loses the keyboard");
+  } finally { restore(); }
 });
 
 test("LoginScreenPanel lifecycle: render greeter settings and background save", async () => {
@@ -267,7 +315,8 @@ test("LoginScreenPanel lifecycle: render greeter settings and background save", 
       allowRootLogin: false,
       autologinEnabled: false
     }),
-    "OSConfigurationRpc.getLoginUsers": async () => [
+    "SystemRpc.getMyAccount": async () => ({ username: "appmage" }),
+    "OSConfigurationRpc.getLoginUserRecords": async () => [
       { username: "appmage", realName: "AppMage User" }
     ]
   });
@@ -287,7 +336,8 @@ test("UsersPanel lifecycle: render users list and admin controls", async () => {
   const { default: UsersPanel } = await import(path.join(settingsDir, "UsersPanel.js"));
   const panel = new UsersPanel();
   const shell = createMockShell({
-    "OSConfigurationRpc.getLoginUsers": async () => [
+    "SystemRpc.getMyAccount": async () => ({ username: "appmage" }),
+    "OSConfigurationRpc.getLoginUserRecords": async () => [
       { username: "appmage", realName: "AppMage User", shell: "/bin/bash", isAdmin: true }
     ]
   });
@@ -327,7 +377,7 @@ test("LauncherAppsPanel lifecycle: render app visibility toggles", async () => {
       { id: "org.appmage.Files", name: "Files", icon: "bi-folder" },
       { id: "com.android.calculator2", name: "Calculator", provider: "android" }
     ],
-    "OSConfigurationRpc.getSettings": async () => ({ hiddenApps: [] })
+    "OSConfigurationRpc.getSettings": async () => ({})
   });
   const container = new MockElement("div");
 

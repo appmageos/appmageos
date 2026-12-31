@@ -10,6 +10,8 @@ import { escapeHtml } from "@appmage/app-sdk";
 import { machineLock, machineLockHtml, machineAccountRpc, unlockSettings } from "./helpers/machineAccountAdmin.js";
 import { meshStateText, meshTone } from "./helpers/meshState.js";
 import { controlChannelText, controlChannelCanRetry } from "@appmage/app-sdk/component";
+import { cardProblemHtml } from "./helpers/panelProblems.js";
+import { problemWords } from "./helpers/problemWords.js";
 import { accordionRowHtml, accordionBadgeHtml, bindAccordion, OpenRows } from "./helpers/settingsAccordion.js";
 
 export default class NetworkCard {
@@ -59,7 +61,7 @@ export default class NetworkCard {
   readMesh() {
     return Promise.resolve().then(() => this.shell.rpc("MeshRpc.status")).catch((err) => {
       this.log.warn("MeshRpc.status failed:", err?.message || err);
-      return { ok: false, code: "MESH_UNAVAILABLE", error: err?.message || String(err) };
+      return { ok: false, code: "MESH_UNAVAILABLE" };
     });
   }
 
@@ -89,8 +91,13 @@ export default class NetworkCard {
   paint() {
     if (!this.host) return;
     const s = this.status;
+    if (!s) {
+      this.host.innerHTML = cardProblemHtml(this.t("Whether this computer is in an account couldn't be read."), this.t("Try again"));
+      this.host.querySelector?.('[data-action="retry-card"]')?.addEventListener("click", () => this.refresh());
+      return;
+    }
     // Not joined: the AppMage Account card says so and offers the sign-in; nothing here.
-    if (!s?.enrolled) { this.host.innerHTML = ""; return; }
+    if (!s.enrolled) { this.host.innerHTML = ""; return; }
     const mesh = this.mesh || { ok: false, code: "MESH_UNAVAILABLE" };
     const on = mesh.ok !== false && mesh.enabled === true;
     const address = mesh.ok !== false && mesh.state !== "disabled" ? (mesh.addresses || [])[0] : null;
@@ -109,7 +116,7 @@ export default class NetworkCard {
     const meshRow = this.withMesh ? this.row("Mesh",
       `<span data-testid="network-mesh-state">${this.badge(this.meshBadgeState(mesh), meshWords)}</span>
        <button class="settings-btn ${on ? "" : "settings-btn-primary"}" data-human-only data-net-act="${on ? "mesh-off" : "mesh-on"}" ${off}><i class="bi ${on ? "bi-pause-circle" : "bi-play-circle"}" aria-hidden="true"></i> ${this.esc(on ? this.t("Turn the mesh off") : this.t("Turn the mesh on"))}</button>`,
-      `${address ? `<span class="row-desc mono">${this.esc(address)}</span>` : ""}${mesh.ok !== false && mesh.error ? err(mesh.error) : ""}`) : "";
+      `${address ? `<span class="row-desc mono">${this.esc(address)}</span>` : ""}${mesh.ok !== false && mesh.error ? err(this.t("Part of the mesh isn't working right now.")) : ""}`) : "";
     const kv = (label, value) => `<div class="aa-kv"><span>${this.esc(this.t(label))}</span><span class="mono">${this.esc(value || "-")}</span></div>`;
     const body = `
       ${this.withMesh && lock.locked ? `<div class="settings-row">${machineLockHtml(this.shell, lock, (v) => this.esc(v))}</div>` : ""}
@@ -218,10 +225,11 @@ export default class NetworkCard {
     try {
       out = await machineAccountRpc(this.shell, "MeshRpc.setEnabled", { enabled });
       if (out?.locked) this.error = out.error;
-      else if (out?.ok === false) this.error = `${enabled ? this.t("Turning the mesh on failed") : this.t("Turning the mesh off failed")}: ${out.error || out.code || ""}`;
+      else if (out?.ok === false) this.error = `${enabled ? this.t("Turning the mesh on failed") : this.t("Turning the mesh off failed")}: ${problemWords(this, out)}`;
       else this.notice = enabled ? this.t("The mesh is on.") : this.t("The mesh is off.");
     } catch (err) {
-      this.error = `${enabled ? this.t("Turning the mesh on failed") : this.t("Turning the mesh off failed")}: ${err?.message || err}`;
+      this.error = `${enabled ? this.t("Turning the mesh on failed") : this.t("Turning the mesh off failed")}: ${problemWords(this, err)}`;
+      this.log.warn("MeshRpc.setEnabled failed:", err?.message || err);
       out = { ok: false, error: this.error };
     } finally {
       this.busy = false;

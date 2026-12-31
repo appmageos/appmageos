@@ -1,0 +1,21 @@
+#!/bin/bash
+# The network program of Linux and Windows Boxes. Podman runs it instead of /usr/bin/pasta (containers.conf beside this
+# file), inside the account's user namespace, where group 1 is one of the account's subordinate group numbers. The
+# firewall knows a Box's connections by that number (BOX_PROGRAM in appmage_dbus_server/firewall.py).
+# No network without it: the rules must be in place, and both numbers, the account's and this one, must be some that they cover.
+set -u
+no() { echo "This Box can't get its network: $1" >&2; exit 1; }
+rules=/run/appmage/box-network/groups-from
+read -r from 2>/dev/null <"$rules" && [[ $from =~ ^[0-9]+$ ]] || no "the firewall rules for Boxes are not in place"
+# outside NUMBER MAP: what a number inside the user namespace is on the computer.
+outside() {
+  local first real count
+  while read -r first real count; do
+    ((first <= $1 && $1 < first + count)) && echo $((real + $1 - first))
+  done <"$2"
+}
+group=$(outside 1 /proc/self/gid_map)
+[[ -n $group ]] && ((group >= from)) || no "the account's group numbers are not covered by the firewall rules"
+user=$(outside "$EUID" /proc/self/uid_map)
+[[ -n $user ]] && ((user >= 1 && user <= 65535)) || no "the account's number is not covered by the firewall rules"
+exec /usr/bin/setpriv --regid=1 --clear-groups -- /usr/bin/pasta "$@"

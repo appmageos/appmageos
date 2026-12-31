@@ -1,0 +1,1013 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Settings",
+  "part": "frame",
+  "parts": [
+    "A",
+    "B1",
+    "B2",
+    "C",
+    "frame"
+  ],
+  "sourceDigest": "sha256:48030512f64a3abcf6efccf202421f53491ab13978e0daa9748a6a477c5a2d17",
+  "reviewedSources": [
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/OsSettingsShell.js",
+      "digest": "sha256:ec0a6078b37ada8191309f316a797ebe602349207528671d2a409923da8dbff6"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/OperationError.js",
+      "digest": "sha256:ab9c3e5c55c739831877a00c667c8d652f64b828365d79209db57202592f1b79"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/SettingsChangeSaver.js",
+      "digest": "sha256:4eb1c0c2c9a9ea1b3279bf4504308d3fbd540a90bc6a7db84ebe6ec665f7ffd2"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/SettingsReadGuard.js",
+      "digest": "sha256:b2285546f9075232f8beea00e9f7c3958fc2d2998ae8c7428fc892b6bf6fb6c6"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/SettingsSearchHighlight.js",
+      "digest": "sha256:fb236b29465665a9941d6b10f9adde7f1d6c500ba301fca3d0dc76155f554ba3"
+    },
+    {
+      "path": "subsystems/web-runtime/apps/settings/src/client/components/PersonSteps.js",
+      "digest": "sha256:b60bfb646287bd26c069bd9dec6deca97c440131a2887cd09a4ae7f8905fdc28"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "read-state",
+      "page": "frame",
+      "summary": "Read the open page, whether it is ready, locked or doesn't apply here, the search with its results, and the last save.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "app.state.read",
+        "input": {
+          "id": "settings.state"
+        }
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.state"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-agent-control.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/read-state.json"
+    },
+    {
+      "id": "list-pages",
+      "page": "frame",
+      "summary": "List the pages, which need an administrator, and which don't apply to this computer with the reason.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "app.state.read",
+        "input": {
+          "id": "settings.panels"
+        }
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.panels"
+      },
+      "permission": "read",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-agent-panel-control.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/list-pages.json"
+    },
+    {
+      "id": "open-page",
+      "page": "frame",
+      "summary": "Open a page and learn whether it is ready, locked or doesn't apply here.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.panel.open"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.panel.open"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-agent-panel-control.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/open-page.json"
+    },
+    {
+      "id": "go-back",
+      "page": "frame",
+      "summary": "Go back to the page shown before.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.panel.back"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.panel.back"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-titlebar.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/go-back.json"
+    },
+    {
+      "id": "search",
+      "page": "frame",
+      "summary": "Show only the pages that match some words.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.search.set"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.search.set"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-search.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/search.json"
+    },
+    {
+      "id": "open-result",
+      "page": "frame",
+      "summary": "Open the highlighted search result and outline the setting on it.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.search.open"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.search.open"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-titlebar.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/open-result.json"
+    },
+    {
+      "id": "menu-keyboard",
+      "page": "frame",
+      "summary": "Open the keyboard shortcuts from the app menu.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.open-keyboard"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.state"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-menu.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/menu-keyboard.json"
+    },
+    {
+      "id": "menu-about",
+      "page": "frame",
+      "summary": "Open About from the app menu.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.open-about"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.state"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-menu.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/menu-about.json"
+    },
+    {
+      "id": "menu-guides",
+      "page": "frame",
+      "summary": "Open the app Help at the guide of Settings from the app menu.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.open-documentation"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.state"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-menu.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/menu-guides.json"
+    },
+    {
+      "id": "menu-close",
+      "page": "frame",
+      "summary": "Close Settings from the app menu.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.close"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.state"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/settings-menu.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/menu-close.json"
+    },
+    {
+      "id": "administrator-lock",
+      "page": "frame",
+      "summary": "Unlock Settings as administrator for the person's own changes, and lock it again.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.admin.toggle"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.state"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/administrator-lock.json"
+    },
+    {
+      "id": "menu-administrator-lock",
+      "page": "frame",
+      "summary": "Unlock or lock Settings from the app menu.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.toggle-admin"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.state"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/menu-administrator-lock.json"
+    },
+    {
+      "id": "person-step-start",
+      "page": "frame",
+      "summary": "Open the page where the person types a password or reads a secret key, and point at the control.",
+      "execution": {
+        "kind": "semantic-command",
+        "reference": "settings.person-step.start"
+      },
+      "verification": {
+        "kind": "semantic-state",
+        "reference": "settings.state"
+      },
+      "permission": "local-write",
+      "test": "subsystems/web-runtime/apps/settings/tests/asks-a-person.test.js",
+      "releaseImage": "dist/public/agent-control-evidence/org.appmage.Settings/person-step-start.json"
+    }
+  ],
+  "unsupportedJobs": [
+    {
+      "id": "generic-menu-dispatch",
+      "summary": "Invoke any menu item of Settings through the generic live menu.",
+      "reason": "The generic app.menu.invoke callback reports only that the item was called; it checks no result.",
+      "semanticCapability": "app.menu.invoke",
+      "nonJobCapability": true
+    }
+  ],
+  "personOnly": [],
+  "checks": [
+    {
+      "id": "frame-host",
+      "kind": "host",
+      "argv": [
+        "bun",
+        "test",
+        "subsystems/web-runtime/apps/settings/tests/settings-agent-control.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-agent-panel-control.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-change-saver.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-menu.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-search.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-titlebar.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-unread-never-saved.test.js"
+      ],
+      "files": [
+        "subsystems/web-runtime/apps/settings/tests/settings-agent-control.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-agent-panel-control.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-change-saver.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-menu.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-search.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-titlebar.test.js",
+        "subsystems/web-runtime/apps/settings/tests/settings-unread-never-saved.test.js"
+      ],
+      "gates": [
+        "host",
+        "negative",
+        "lifecycle"
+      ],
+      "jobs": [
+        "read-state",
+        "list-pages",
+        "open-page",
+        "go-back",
+        "search",
+        "open-result",
+        "menu-keyboard",
+        "menu-about",
+        "menu-guides",
+        "menu-close"
+      ]
+    },
+    {
+      "id": "frame-everyday",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/frame.live.mjs",
+        "org.appmage.Settings"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/frame.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "semantic",
+        "human-binding",
+        "verification",
+        "negative",
+        "lifecycle",
+        "cleanup"
+      ],
+      "jobs": [
+        "read-state",
+        "list-pages",
+        "open-page",
+        "go-back",
+        "search",
+        "open-result",
+        "menu-keyboard",
+        "menu-about",
+        "menu-guides",
+        "menu-close"
+      ],
+      "timeoutMs": 600000
+    },
+    {
+      "id": "login-users-printers",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/login-and-users.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/login-and-users.live.mjs",
+        "subsystems/web-runtime/apps/settings/tests/helpers/administrator-steps.js",
+        "scripts/test/live-app.mjs",
+        "scripts/test/real-hands.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "human-binding",
+        "verification",
+        "negative",
+        "lifecycle",
+        "cleanup"
+      ],
+      "jobs": [
+        "login-screen-wallpaper",
+        "login-screen-lock-actions",
+        "login-screen-automatic-login-on",
+        "login-screen-automatic-login-off",
+        "users-list",
+        "users-add",
+        "users-edit-profile",
+        "users-make-administrator",
+        "users-before-removal",
+        "users-delete",
+        "printers-add",
+        "printers-default",
+        "printers-test-page",
+        "printers-remove",
+        "updates-prefer-check",
+        "updates-prefer-notify",
+        "updates-prefer-download"
+      ],
+      "administrator": "settings.system"
+    },
+    {
+      "id": "administrator-clock",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/clock.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/clock.live.mjs",
+        "subsystems/web-runtime/apps/settings/tests/helpers/administrator-steps.js",
+        "scripts/test/live-app.mjs",
+        "scripts/test/real-hands.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "human-binding",
+        "verification",
+        "negative",
+        "lifecycle",
+        "cleanup"
+      ],
+      "jobs": [
+        "date-time-network-time",
+        "date-time-clock-by-hand"
+      ],
+      "administrator": "settings.system"
+    },
+    {
+      "id": "wrong-request",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "system-ui-server/tests/live/wrong-request.live.mjs",
+        "org.appmage.Settings"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/real-hands.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "negative",
+        "lifecycle",
+        "cleanup"
+      ],
+      "jobs": [
+        "appmage-account-remote-access",
+        "appmage-account-remote-access-user",
+        "appmage-account-store-name",
+        "mesh-turn-on-off",
+        "printers-add",
+        "printers-default",
+        "printers-test-page",
+        "printers-remove",
+        "online-accounts-sign-in-browser",
+        "online-accounts-sign-in-cancel",
+        "online-accounts-sign-in-tool",
+        "online-accounts-sign-in-tool-cancel",
+        "online-accounts-install-tool",
+        "online-accounts-sync-now",
+        "online-accounts-test",
+        "online-accounts-test-phone-line",
+        "connected-devices-rename",
+        "connected-devices-forget",
+        "phone-default-line",
+        "wifi-join",
+        "wifi-join-hidden",
+        "wifi-automatic",
+        "wifi-forget",
+        "bluetooth-turn-on-off",
+        "bluetooth-pair",
+        "bluetooth-connect",
+        "bluetooth-disconnect",
+        "bluetooth-forget",
+        "cloud-drives-create",
+        "cloud-drives-turn-on-off",
+        "cloud-drives-refresh",
+        "cloud-drives-access",
+        "cloud-drives-remove",
+        "sync-now",
+        "sync-turn-on-off",
+        "sync-repair",
+        "sync-remove",
+        "backup-create",
+        "backup-prepare",
+        "backup-run",
+        "backup-turn-on-off",
+        "backup-read-snapshots",
+        "backup-check",
+        "backup-clean-up",
+        "backup-browse",
+        "backup-browse-close",
+        "backup-fetch-restore",
+        "backup-remove",
+        "backup-scan-restore",
+        "appmage-account-sync-answer-key-request",
+        "appmage-account-sync-answer-key-request-refuse",
+        "appmage-account-sync-remove-computer",
+        "appmage-account-sync-join-wifi",
+        "appmage-account-sync-join-wifi-by-itself",
+        "connected-devices-permissions",
+        "connected-devices-new-device-policy",
+        "connected-devices-unrecognised",
+        "phone-assistant-calls",
+        "phone-assistant-answers",
+        "cloud-drives-remove-and-lose",
+        "backup-put-back",
+        "ai-models-download",
+        "ai-models-download-cancel",
+        "ai-models-delete",
+        "ai-models-open-page",
+        "avatar-try-motion",
+        "avatar-try-expression",
+        "avatar-try-voice",
+        "avatar-show-hide",
+        "ai-agent-profile-copy",
+        "ai-agent-profile-delete",
+        "ai-agent-profile-default",
+        "app-permissions-change",
+        "app-permissions-change-take-back",
+        "app-permissions-forget-file",
+        "app-permissions-sites",
+        "users-add",
+        "users-make-administrator",
+        "users-edit-profile",
+        "users-before-removal",
+        "users-delete",
+        "storage-analyzer-clear-cache",
+        "subsystems-install",
+        "subsystems-turn-on-off",
+        "subsystems-update",
+        "users-home-limit",
+        "my-account-sign-in-photo",
+        "disks-format",
+        "disks-pool",
+        "storage-analyzer-others-cache",
+        "storage-analyzer-erase-kept",
+        "appearance-style",
+        "appearance-mode",
+        "appearance-delete-theme",
+        "appearance-accent",
+        "appearance-icon-accent",
+        "appearance-contrast",
+        "appearance-reduced-motion",
+        "appearance-solidify",
+        "appearance-ui-font",
+        "appearance-content-font",
+        "appearance-terminal-font",
+        "appearance-ui-font-size",
+        "appearance-content-font-size",
+        "appearance-terminal-font-size",
+        "background-own-picture",
+        "background-keep-side",
+        "background-style-picture",
+        "background-colour",
+        "background-dynamic",
+        "login-screen-wallpaper",
+        "login-screen-automatic-login-on",
+        "dock-layout-preset",
+        "dock-add-delete-panel",
+        "dock-panel-width",
+        "display-scale",
+        "display-arrangement",
+        "display-brightness",
+        "display-night-light-per-display",
+        "display-variable-refresh",
+        "display-ten-bit",
+        "display-panels",
+        "display-dock-windows",
+        "sound-output-device",
+        "sound-input-device",
+        "sound-output-volume",
+        "sound-input-volume",
+        "sound-category-volume",
+        "sound-test-speaker",
+        "sound-hear-event",
+        "sound-event-sounds",
+        "sound-feedback-sounds",
+        "sound-reduce-sounds",
+        "notifications-group-by-app",
+        "notifications-wide-screens",
+        "notifications-ai-summaries",
+        "notifications-save-focus-mode",
+        "notifications-delete-focus-mode",
+        "notifications-app-priority",
+        "notifications-summary-leave-out",
+        "default-apps-choose",
+        "default-apps-own-category",
+        "default-apps-reset",
+        "launcher-hide-app",
+        "launcher-search-sources",
+        "launcher-search-results",
+        "language-choose",
+        "language-formats",
+        "date-time-zone",
+        "date-time-network-time",
+        "date-time-use24h",
+        "date-time-world-clocks",
+        "date-time-clock-by-hand",
+        "keyboard-set-shortcut",
+        "accessibility-magnifier",
+        "accessibility-magnifier-zoom",
+        "accessibility-magnifier-follow",
+        "accessibility-magnifier-mode",
+        "accessibility-magnifier-lens-size",
+        "accessibility-color-filter",
+        "accessibility-cursor-size",
+        "accessibility-live-captions",
+        "accessibility-live-captions-source",
+        "accessibility-screen-reader",
+        "pointer-mouse-cursor-speed",
+        "pointer-left-handed-mode",
+        "pointer-touchpad-cursor-speed",
+        "pointer-touchpad-tap-to-click",
+        "pointer-touchpad-natural-scroll",
+        "pointer-touchpad-gestures",
+        "workspaces-names",
+        "workspaces-local-desktop",
+        "workspaces-local-panels",
+        "workspaces-several-displays",
+        "windows-mini-position",
+        "windows-keep-apps-ready",
+        "windows-not-ready-apps",
+        "windows-snap-to-edges",
+        "windows-snap-to-grid",
+        "windows-snap-grid",
+        "windows-isolate-workspaces",
+        "windows-remember-size",
+        "windows-remember-position",
+        "windows-remember-workspace",
+        "windows-reopen-apps-on-login",
+        "windows-remember-app-state",
+        "windows-frozen-app-wait-seconds",
+        "windows-frozen-shell-auto-reload",
+        "windows-frozen-app-crash-report",
+        "windows-show-assistant-actions",
+        "windows-save-layout",
+        "windows-restore-layout",
+        "windows-delete-layout",
+        "startup-add",
+        "startup-remove",
+        "startup-window-options",
+        "file-search-enabled",
+        "file-search-show-hidden",
+        "file-search-recent-files",
+        "file-search-add-folder",
+        "file-search-remove-folder",
+        "power-mode",
+        "power-allow-suspend",
+        "power-keep-awake-remote",
+        "power-dim-when-idle",
+        "power-screen-off-minutes",
+        "power-lock-after-screen-off",
+        "power-suspend-on-battery-minutes",
+        "power-suspend-on-ac-minutes",
+        "power-lid-on-battery",
+        "power-lid-on-ac",
+        "power-power-button",
+        "power-show-battery-percent",
+        "power-low-battery-warning",
+        "power-auto-power-saver",
+        "go-back",
+        "administrator-lock",
+        "person-step-start"
+      ]
+    },
+    {
+      "id": "person-pages",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/pages.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/pages.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/real-hands.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "cleanup",
+        "human-binding"
+      ],
+      "jobs": [
+        "ai-agent-profile-copy",
+        "ai-agent-profile-delete",
+        "ai-agent-profile-default",
+        "storage-analyzer-clear-cache",
+        "storage-analyzer-free-space",
+        "appearance-more-themes",
+        "background-own-picture",
+        "background-keep-side",
+        "background-colour",
+        "background-dynamic",
+        "dock-add-delete-panel",
+        "dock-panel-applets",
+        "dock-panel-width",
+        "display-scale",
+        "sound-test-speaker",
+        "sound-test-microphone",
+        "sound-hear-event",
+        "notifications-save-focus-mode",
+        "notifications-delete-focus-mode",
+        "notifications-app-priority",
+        "notifications-summary-leave-out",
+        "default-apps-choose",
+        "default-apps-own-category",
+        "language-formats",
+        "language-keyboard-layouts",
+        "date-time-zone",
+        "date-time-world-clocks",
+        "keyboard-set-shortcut",
+        "keyboard-reset-shortcuts",
+        "pointer-left-handed-mode",
+        "windows-forget-places",
+        "windows-save-layout",
+        "windows-restore-layout",
+        "windows-delete-layout",
+        "startup-add",
+        "startup-remove",
+        "file-search-add-folder",
+        "file-search-remove-folder",
+        "file-search-rebuild"
+      ]
+    },
+    {
+      "id": "person-wireless",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/wireless.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/wireless.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/real-hands.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "cleanup",
+        "human-binding",
+        "lifecycle"
+      ],
+      "jobs": [
+        "wifi-list",
+        "wifi-turn-on-off",
+        "wifi-join",
+        "wifi-join-hidden",
+        "wifi-disconnect",
+        "wifi-automatic",
+        "wifi-forget",
+        "bluetooth-turn-on-off",
+        "bluetooth-search",
+        "bluetooth-search-stop",
+        "bluetooth-pair",
+        "bluetooth-connect",
+        "bluetooth-disconnect",
+        "bluetooth-forget"
+      ]
+    },
+    {
+      "id": "reading",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/reading.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/reading.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/real-hands.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "cleanup",
+        "human-binding"
+      ],
+      "jobs": [
+        "updates-check",
+        "ai-agent-status",
+        "ai-agent-turn-on-off",
+        "ai-models-open-page",
+        "security-quarantine-list",
+        "security-disk-protection",
+        "firewall-remote-login-status",
+        "app-permissions-list",
+        "app-permissions-sites-list",
+        "my-account-photo",
+        "storage-analyzer-deleted-accounts",
+        "appearance-style",
+        "background-style-picture",
+        "launcher-hide-app",
+        "language-choose",
+        "accessibility-screen-reader",
+        "windows-not-ready-apps",
+        "file-search-clear-recent",
+        "date-time-suggested-place",
+        "list-pages",
+        "administrator-lock",
+        "menu-administrator-lock",
+        "person-step-start"
+      ]
+    },
+    {
+      "id": "every-control",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/controls.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/controls.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/real-hands.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "cleanup",
+        "human-binding",
+        "lifecycle",
+        "negative"
+      ],
+      "jobs": [
+        "ai-agent-address",
+        "ai-agent-instructions",
+        "ai-agent-find-context",
+        "ai-agent-memory",
+        "ai-agent-arrange-windows",
+        "ai-agent-web-tools",
+        "ai-agent-conversation-length",
+        "ai-agent-notifications",
+        "ai-agent-dictation-and-reading",
+        "ai-agent-wake-word",
+        "avatar-turn-on-off",
+        "avatar-character",
+        "avatar-colours",
+        "avatar-pattern",
+        "avatar-voice",
+        "avatar-wander",
+        "avatar-sound",
+        "avatar-bubble",
+        "avatar-assistant-animates",
+        "appearance-mode",
+        "appearance-accent",
+        "appearance-icon-accent",
+        "appearance-contrast",
+        "appearance-solidify",
+        "appearance-ui-font",
+        "appearance-content-font",
+        "appearance-terminal-font",
+        "appearance-ui-font-size",
+        "appearance-content-font-size",
+        "appearance-terminal-font-size",
+        "dock-layout-preset",
+        "dock-panel-place",
+        "display-night-light",
+        "display-night-light-warmth",
+        "display-night-light-times",
+        "sound-output-device",
+        "sound-input-device",
+        "sound-output-volume",
+        "sound-input-volume",
+        "sound-category-volume",
+        "sound-event-sounds",
+        "sound-reduce-sounds",
+        "notifications-group-by-app",
+        "notifications-wide-screens",
+        "notifications-ai-summaries",
+        "notifications-focus-mode",
+        "launcher-search-sources",
+        "launcher-search-results",
+        "date-time-use24h",
+        "accessibility-magnifier",
+        "accessibility-magnifier-zoom",
+        "accessibility-magnifier-follow",
+        "accessibility-magnifier-mode",
+        "accessibility-magnifier-lens-size",
+        "accessibility-color-filter",
+        "accessibility-cursor-size",
+        "accessibility-live-captions",
+        "accessibility-live-captions-source",
+        "pointer-mouse-cursor-speed",
+        "pointer-touchpad-cursor-speed",
+        "pointer-touchpad-tap-to-click",
+        "pointer-touchpad-natural-scroll",
+        "pointer-touchpad-gestures",
+        "workspaces-grid",
+        "workspaces-names",
+        "workspaces-local-desktop",
+        "workspaces-local-panels",
+        "windows-mini-position",
+        "windows-keep-apps-ready",
+        "windows-snap-to-edges",
+        "windows-snap-grid",
+        "windows-isolate-workspaces",
+        "windows-remember-size",
+        "windows-remember-position",
+        "windows-remember-workspace",
+        "windows-reopen-apps-on-login",
+        "windows-remember-app-state",
+        "windows-frozen-app-wait-seconds",
+        "windows-frozen-shell-auto-reload",
+        "windows-frozen-app-crash-report",
+        "windows-show-assistant-actions",
+        "file-search-enabled",
+        "file-search-show-hidden",
+        "file-search-recent-files",
+        "power-allow-suspend",
+        "power-keep-awake-remote",
+        "power-dim-when-idle",
+        "power-screen-off-minutes",
+        "power-lock-after-screen-off",
+        "power-suspend-on-battery-minutes",
+        "power-suspend-on-ac-minutes",
+        "power-lid-on-battery",
+        "power-lid-on-ac",
+        "power-power-button",
+        "power-show-battery-percent",
+        "power-low-battery-warning",
+        "power-auto-power-saver"
+      ]
+    },
+    {
+      "id": "person-more-pages",
+      "kind": "live",
+      "argv": [
+        "just",
+        "test-app-script",
+        "{instance}",
+        "{uid}",
+        "settings/tests/live/more-pages.live.mjs"
+      ],
+      "files": [
+        "scripts/just/test-app-script.sh",
+        "subsystems/web-runtime/apps/settings/tests/live/more-pages.live.mjs",
+        "scripts/test/live-app.mjs",
+        "scripts/test/real-hands.mjs",
+        "scripts/test/appmage-live-lib.mjs"
+      ],
+      "gates": [
+        "cleanup",
+        "human-binding",
+        "lifecycle"
+      ],
+      "jobs": [
+        "ai-agent-profile-copy",
+        "ai-agent-profile-default",
+        "ai-agent-profile-delete",
+        "appmage-account-use-login",
+        "appmage-account-sync-turn-on-off",
+        "appmage-account-sync-choose-kinds",
+        "appmage-account-sync-choose-settings",
+        "appmage-account-sync-choose-automatic",
+        "appmage-account-sync-install-apps",
+        "appmage-account-sync-list-computers",
+        "mesh-retry-connection",
+        "printers-default",
+        "printers-test-page",
+        "backup-prepare",
+        "backup-turn-on-off",
+        "backup-read-snapshots",
+        "backup-check",
+        "backup-clean-up",
+        "backup-browse",
+        "backup-browse-close",
+        "online-accounts-nothing-missing",
+        "connected-devices-permissions",
+        "connected-devices-new-device-policy",
+        "connected-devices-unrecognised",
+        "phone-assistant-calls",
+        "phone-assistant-answers",
+        "cloud-drives-remove-and-lose",
+        "backup-put-back",
+        "ai-agent-work",
+        "ai-agent-background-model",
+        "ai-agent-ask-password",
+        "ai-agent-avatar",
+        "avatar-try-motion",
+        "avatar-try-expression",
+        "avatar-try-voice",
+        "avatar-show-hide",
+        "security-scan-cancel",
+        "ai-agent-profile-save",
+        "ai-agent-reviewer",
+        "app-permissions-change",
+        "app-permissions-change-take-back",
+        "app-permissions-forget-file",
+        "app-permissions-sites",
+        "my-account-sign-in-photo",
+        "my-account-sign-in-photo-remove",
+        "appearance-delete-theme",
+        "default-apps-reset",
+        "startup-window-options"
+      ]
+    }
+  ]
+}

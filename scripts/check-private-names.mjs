@@ -65,19 +65,21 @@ export function isFictionalPhone(digits) {
   return d.startsWith("555") || d.slice(3, 6) === "555";
 }
 
-// False positives, each with its reason. Keep this small: a real number never goes here, it goes to private-values.
+// False positives: this exact text in this exact file, each with its reason. Anywhere else it is still found. Keep this
+// small: a real number never goes here, it goes to private-values.
 export const ALLOWED = [
-  { value: "+16777216", reason: "2^24 in arithmetic in the vendored mammoth bundle, not a number anyone dials" },
+  { file: "subsystems/web-runtime/apps/office/src/client/vendor/mammoth.browser.min.js", value: `+${2 ** 24}`, reason: "2^24 in the arithmetic of a vendored bundle" },
+  { file: "subsystems/web-runtime/experience-host/assets/vendor/fflate.js", value: `+${2 ** 32}`, reason: "2^32 in the arithmetic of a vendored bundle" },
 ];
 
-/** Phone-number-shaped strings in one line that are not fictional or allowed: [string]. */
-export function phonesIn(line) {
+/** Phone-number-shaped strings in one line of `file` that are not fictional or allowed there: [string]. */
+export function phonesIn(line, file = "") {
   const out = new Set();
   for (const { re, min, max } of PHONE_SHAPES) {
     for (const m of line.matchAll(re)) {
       const digits = m[0].replace(/\D/g, "");
       if (digits.length < min || digits.length > max) continue;
-      if (isFictionalPhone(digits) || ALLOWED.some(a => a.value === m[0].trim())) continue;
+      if (isFictionalPhone(digits) || ALLOWED.some(a => a.file === file && a.value === m[0].trim())) continue;
       out.add(m[0].trim());
     }
   }
@@ -138,7 +140,7 @@ async function main(argv) {
   if (r.status === 0) {
     for (const l of r.stdout.split("\n")) {
       const m = /^([^:]+):(\d+):(.*)$/.exec(l);
-      if (m && phonesIn(m[3]).length) found.push(`${m[1]}:${m[2]}  (a phone number)`);
+      if (m && phonesIn(m[3], m[1]).length) found.push(`${m[1]}:${m[2]}  (a phone number)`);
     }
   } else if (r.status !== 1) { process.stderr.write(`git grep failed: ${r.stderr}\n`); return 1; }
   if (message !== null) message.split("\n").forEach((l, i) => { if (phonesIn(l).length) found.push(`commit message:${i + 1}  (a phone number)`); });

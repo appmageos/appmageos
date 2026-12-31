@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAgentSources } from "./lib/agent-catalogue-sources.mjs";
+import { reviewPartFiles } from "./join-app-review.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const exec = promisify(execFile);
@@ -56,11 +57,15 @@ if (!flags.includes("--reviewed")) {
   process.stdout.write(`\n${stale.length} stale. Read the diffs against the jobs, then rerun with --reviewed.\n`);
   process.exit(1);
 }
+// An app reviewed in parts keeps each fingerprint in its part file too; both are replaced alike.
+const parts = new Map();
+for (const file of await reviewPartFiles(path.dirname(planFile))) parts.set(file, await readFile(file, "utf8"));
 for (const item of stale) {
+  for (const [file, was] of parts) parts.set(file, was.split(item.digest).join(item.current));
   // The owning component may also be listed in reviewedSources: one replacement covers both.
   if (!text.includes(item.digest)) { if (text.includes(item.current)) continue; throw new Error(`digest for ${item.path} not found in ${planFile}`); }
   text = text.split(item.digest).join(item.current);
 }
-JSON.parse(text);
-await writeFile(planFile, text);
+for (const now of [text, ...parts.values()]) JSON.parse(now);
+for (const [file, now] of [...parts, [planFile, text]]) await writeFile(file, now);
 process.stdout.write(`\n${appId}: recorded ${stale.length} reviewed fingerprint(s) in ${path.relative(root, planFile)}.\n`);

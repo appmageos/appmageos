@@ -35,7 +35,7 @@ export const WORKFLOW_CLI = defineCliGroup({
   commands: {
     create: { allowance: asksAgain("decides or runs a set of steps, each of which can be anything"), risk: "local-write", effect: { effect: "change", target: (a) => `workflow:${a?.workflow?.id || a?.workflow?.name || ""}` },
       description: "Save a workflow once it validates (a schedule makes it a standing job); runs once approved",
-      intents: ["create a workflow", "automate this", "every time this happens do", "every monday at 9 do this", "do this every week"],
+      intents: ["create a workflow", "automate this", "every time this happens do", "do this each monday morning", "do this every week"],
       args: z.object({ workflow: workflowArg, replace: z.boolean().optional() }),
       positional: ["workflow"],
       examples: [{ args: { workflow: { name: "Morning brightness", steps: [{ id: "now", do: "setting:display.brightness" }, { notify: "Brightness is {{steps.now.result}}" }] } } }],
@@ -58,12 +58,16 @@ export const WORKFLOW_CLI = defineCliGroup({
       to: (a) => withWorkflow("WorkflowRpc.dryRun", a, { ...(a.event ? { event: a.event } : {}), ...(a.context ? { context: a.context } : {}), ...(a.mocks ? { mocks: a.mocks } : {}), ...(a.answers ? { answers: a.answers } : {}) }),
     },
     approve: { allowance: asksAgain("decides or runs a set of steps, each of which can be anything"), risk: "local-write", effect: { effect: "change", target: (a) => `workflow:${a?.id}` },
-      description: "Ask the person to approve a workflow's commands so it may run them unattended",
+      description: "Ask the person to approve what a workflow does and reads, so it may run unattended",
       args: z.object({ id: z.string().min(1) }),
       positional: ["id"],
       examples: [{ cmd: "workflow approve file-invoices" }],
       rpcs: ["WorkflowRpc.approve"],
-      to: (a) => ({ rpc: "WorkflowRpc.approve", params: { id: a.id } }),
+      // The person approves the version their card is about, not one that replaces it meanwhile.
+      to: async (a, ctx) => {
+        const shown = await ctx?.readRpc?.("WorkflowRpc.show", { id: a.id }).catch(() => null);
+        return { rpc: "WorkflowRpc.approve", params: { id: a.id, ...(shown?.digest ? { digest: shown.digest } : {}) } };
+      },
     },
     run: { allowance: asksAgain("decides or runs a set of steps, each of which can be anything"), risk: "local-write", effect: { effect: "destructive", target: (a) => `workflow:${a?.id}` },
       description: "Run a saved, approved workflow with an event and context; returns the run's status",
@@ -115,8 +119,9 @@ export const THREAD_CLI = defineCliGroup({
       intents: ["tell the conversation", "send it to the thread", "send this to my conversation called"],
       args: z.object({ threadId: z.string().min(1).optional(), title: z.string().min(1).optional(), text: z.string().min(1), data: z.any().optional() }),
       positional: ["threadId", "text"],
+      insteadOf: { threadId: "title" },
       flags: { title: "--title <title>" },
-      examples: [{ args: { threadId: "thread-123", text: "A new invoice was filed", data: { file: "~/Documents/Invoices/a.pdf" } } }, { args: { title: "Garden jobs", text: "Water the tomatoes on Friday" } }],
+      examples: [{ cmd: 'thread send --title "Garden jobs" "Water the tomatoes on Friday"' }, { args: { threadId: "thread-123", text: "A new invoice was filed", data: { file: "~/Documents/Invoices/a.pdf" } } }, { args: { title: "Garden jobs", text: "Water the tomatoes on Friday" } }],
       to: (a) => ({ rpc: "WorkflowRpc.sendToThread", params: { ...(a.threadId ? { threadId: a.threadId } : {}), ...(a.title ? { title: a.title } : {}), text: a.text, ...(a.data !== undefined ? { data: a.data } : {}) } }),
     },
     new: { allowance: asksAgain("starts or steers another conversation that acts by itself"), risk: "local-write", effect: { effect: "change" },

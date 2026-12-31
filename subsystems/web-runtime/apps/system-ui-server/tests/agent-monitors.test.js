@@ -1,5 +1,6 @@
 // Wake sources start with the session, and monitors stream a source and wake the
 // agent on a match.
+import "./support/real-session.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

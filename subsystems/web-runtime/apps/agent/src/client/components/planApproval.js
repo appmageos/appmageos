@@ -46,9 +46,10 @@ function plainWords(line) {
 }
 
 /** Root work whose description nobody could compare with its script: said above the script, which is open. */
-/** A command outside the sandbox or as administrator is answered for this one time: the two buttons say so. */
-export const approveText = (approval) => (approval?.onceOnly ? "Run once" : "Approve");
-export const denyText = (approval) => (approval?.onceOnly ? "Don't run" : "Deny");
+/** A command outside the sandbox or as administrator is answered for this one time: the two buttons say so. One yes that covers a
+ * folder (`folderYes`) is not. */
+export const approveText = (approval) => (approval?.onceOnly && !approval.folderYes ? "Run once" : "Approve");
+export const denyText = (approval) => (approval?.onceOnly && !approval.folderYes ? "Don't run" : "Deny");
 export const FILES_CHANGED = "A file this command uses changed while you were deciding. Check it again before you run it.";
 export const CHECKED_WHEN_RUN = "Commands outside the sandbox or as administrator are checked again when they run.";
 const runsOutside = (item) => item?.tool === "run_privileged" || item?.args?.unsandboxed === true;

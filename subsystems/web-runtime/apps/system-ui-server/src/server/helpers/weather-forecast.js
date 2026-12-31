@@ -85,9 +85,11 @@ export function forecastDays(data, when = "") {
 export const FORECAST_DAILY = ["weather_code", "temperature_2m_max", "temperature_2m_min", "precipitation_probability_max"];
 
 /** The desktop's own weather place: the Clock & Weather widget's (desktop-canvas settings). */
-export function desktopPlace(canvas) {
+export function desktopPlace(canvas, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
   const clock = (Array.isArray(canvas?.widgets) ? canvas.widgets : []).find((w) => w?.type === "clock" && w.showWeather !== false
     && Number.isFinite(Number(w.latitude)) && Number.isFinite(Number(w.longitude)) && (w.latitude || w.longitude));
+  // The place every clock widget used to start with was chosen by nobody (DesktopWidgetModel.js, clockWeatherPlace).
+  if (Number(clock?.latitude) === 12.9716 && Number(clock?.longitude) === 77.5946 && !["Asia/Kolkata", "Asia/Calcutta"].includes(timeZone)) return null;
   return clock ? { latitude: Number(clock.latitude), longitude: Number(clock.longitude), location: String(clock.location || "") } : null;
 }
 
@@ -98,10 +100,10 @@ export function desktopPlace(canvas) {
  */
 export async function weatherForecast({ place = "", when = "", source, desktop = null, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
   let where = null;
-  const named = String(place || "").trim() || (desktop ? "" : String(timeZone || "").split("/").pop().replace(/_/gu, " "));
-  if (named) {
-    const found = await source.geocode(named);
-    if (!found) throw Object.assign(new Error(`No place called "${named}" was found.`), { code: "PLACE_NOT_FOUND" });
+  const named = String(place || "").trim();
+  if (named || !desktop) {
+    const found = named ? await source.geocode(named) : await source.placeOfZone(timeZone);
+    if (!found) throw Object.assign(new Error(named ? `No place called "${named}" was found.` : "No place is known for the weather. Name one, or choose it in the desktop's Clock & Weather widget."), { code: "PLACE_NOT_FOUND" });
     where = { latitude: found.latitude, longitude: found.longitude, location: [found.name, found.admin1, found.country].filter(Boolean).join(", ") };
   } else {
     where = desktop;

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import errno
+import json
 import pathlib
 import os
 import sys
 import tempfile
 import types
 import unittest
+import uuid
 from unittest import mock
 from gi.repository import GLib
 
@@ -18,7 +21,11 @@ from appmage_storage_server.scheduler import (
     get_remote_interval_ms,
 )
 from appmage_storage_server.sync import SyncPolicyStore
+from appmage_dbus_server.jobs import JobStore
 from appmage_storage_server.backup import BackupStore
+from appmage_storage_server.drives import DriveStore
+from appmage_storage_server.home_sync import HomeSyncStore
+from appmage_storage_server.store import AccountStore
 from appmage_storage_server.schemas import backup_policy_request
 
 
@@ -35,7 +42,7 @@ def policy(store):
 class SchedulerTests(unittest.TestCase):
     def scheduler(self, store, current=10_000):
         value=StorageScheduler.__new__(StorageScheduler)
-        value._backup_retry={}
+        value._backup_retry={};value._policy_retry={}
         value.store=store;value.clock=lambda:current;value.wake=mock.Mock()
         return value
 
@@ -94,6 +101,21 @@ class SchedulerTests(unittest.TestCase):
             due=scheduler._next_due();self.assertEqual(backup_next_due(backup["schedule"],backup["createdAt"]),due)
             self.assertEqual(due,backups.get(backup["backupId"])["nextRunAt"])
 
+    def test_backup_waits_on_a_metered_network_and_not_on_an_unknown_one(self):
+        leaf = lambda state: {"state": state, "evidence": {}}
+        scheduler = object.__new__(StorageScheduler)
+        def reason(metering, **backup):
+            operational = {"network.internet": leaf("available"), "network.metering": leaf(metering),
+                "power.backgroundWork": leaf("available"), "disk.varSpace": leaf("available")}
+            scheduler.service = types.SimpleNamespace(storage_accounts=types.SimpleNamespace(store=None),
+                platform=types.SimpleNamespace(refresh=lambda emit: {"operational": operational}))
+            with mock.patch("appmage_storage_server.scheduler.account_for", return_value={"health": "usable"}):
+                return scheduler._backup_reason(backup)
+        self.assertEqual("metered-network", reason("degraded"))
+        self.assertIsNone(reason("degraded", allowMetered=True))
+        self.assertIsNone(reason("available"))
+        self.assertIsNone(reason("unknown"), "nobody can say whether it is metered: the backup must not stay away for ever")
+
     def test_box_backup_retains_deadline_and_dependency_during_identity_loss(self):
         from uuid import uuid4
         user = types.SimpleNamespace(identity=uuid4())
@@ -149,6 +171,77 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(6*60*60_000,backup_next_due(hourly["schedule"],10_000)-10_000)
         self.assertIsInstance(backup_next_due(weekly["schedule"],10_000),int)
         with self.assertRaises(ValueError):backup_policy_request({"label":"Bad","accountId":ACCOUNT,"sources":[{"classId":"machine-config"}],"schedule":{"mode":"interval","every":0,"unit":"hours"}})
+
+    WRONG = {"null": None, "a list": [], "a number": 7, "deep": "[" * 100_000, "another's": {"its name": ACCOUNT},
+             "no time": {"createdAt": "yesterday"}, "no account": {"accountId": 5}}
+
+    def test_what_is_no_record_is_set_aside_in_every_store_and_the_rest_is_listed(self):
+        for kind, (field, folder, base) in {AccountStore: ("accountId", "accounts", {}), SyncPolicyStore: ("policyId", "sync-policies", {}),
+                DriveStore: ("driveId", "drives", {"schemaVersion": 2, "label": "D", "assignmentMode": "users", "assignedUids": [1000]}), HomeSyncStore: ("homeSyncId", "home-sync", {}),
+                BackupStore: ("backupId", "backup-policies", {})}.items():
+            for name, wrong in self.WRONG.items():
+                if kind is AccountStore and name == "no account":
+                    continue  # that field is its name
+                with self.subTest(kind.__name__, wrong=name), tempfile.TemporaryDirectory() as directory, self.assertLogs("appmage-dbus-server.records", "ERROR"):
+                    store, place = kind(directory), pathlib.Path(directory) / folder
+                    store._dir()
+                    good, bad = str(uuid.uuid4()), place / f"{uuid.uuid4()}.json"
+                    whole = {**base, "accountId": ACCOUNT, "sourceKind": "shared-data", "ownerUid": 1000, "createdAt": 5}
+                    (place / f"{good}.json").write_text(json.dumps({**whole, field: good}))
+                    wrong = {field: ACCOUNT} if name == "another's" else wrong
+                    text = wrong if name == "deep" else json.dumps({**whole, field: bad.stem, **wrong} if isinstance(wrong, dict) and wrong else wrong)
+                    bad.write_text(text)
+                    self.assertEqual([good], [record[field] for record in store.list()])
+                    aside, = place.glob("*.corrupt.*")
+                    self.assertEqual(text, aside.read_text(), "it is kept")
+                    told = [(job["state"], job["metadata"]) for job in JobStore(pathlib.Path(directory) / "jobs").list(1000)]
+                    self.assertEqual([("failed", {"what": folder})] if '"ownerUid"' in text else [], told, "its owner hears of it")
+
+    def test_a_record_that_cannot_be_read_just_now_stays(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SyncPolicyStore(directory); record = policy(store)
+            with mock.patch.object(pathlib.Path, "read_bytes", side_effect=OSError(errno.EIO, "Input/output error")), \
+                    mock.patch.object(pathlib.Path, "read_text", side_effect=OSError(errno.EIO, "Input/output error")):
+                self.assertEqual([], store.list())
+            self.assertEqual([record["policyId"]], [item["policyId"] for item in store.list()])
+
+    def test_a_field_of_the_wrong_type_stops_neither_root1_nor_the_other_policies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SyncPolicyStore(directory); good = policy(store); bad = policy(store)
+            store.update(good["policyId"], nextRemoteCheckAt=9_000)
+            store.update(bad["policyId"], nextRemoteCheckAt=["soon"], dirty=True, dueAt="now")
+            service = mock.Mock(); service.storage_backup.store.schedules.return_value = []
+            service.storage_sync._start.return_value = {"jobId": "new"}
+            with mock.patch.object(GLib, "timeout_add") as timer, mock.patch.object(StorageScheduler, "_rebuild_watch"):
+                scheduler = StorageScheduler(service, store, clock=lambda: 10_000)
+                with mock.patch("appmage_storage_server.scheduler.dependency_reason", return_value=None):
+                    scheduler._run_due()
+            self.assertEqual([good["policyId"]], [call.args[0]["policyId"] for call in service.storage_sync._start.call_args_list])
+            self.assertEqual(DEFAULT_REMOTE_INTERVAL_MS, timer.call_args.args[0], "and no timer that fires at once, again and again")
+
+    def test_a_policy_that_cannot_be_written_is_tried_again_later(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SyncPolicyStore(directory); record = policy(store)
+            store.update(record["policyId"], nextRemoteCheckAt=9_000)
+            scheduler = self.scheduler(store); scheduler.service = mock.Mock()
+            scheduler.service.storage_backup.store.schedules.return_value = []
+            with mock.patch.object(store, "update", side_effect=OSError(errno.ENOSPC, "No space left")):
+                scheduler._run_due()
+            self.assertEqual(10_000 + DEFAULT_REMOTE_INTERVAL_MS, scheduler._next_due())
+
+    def test_a_job_that_is_no_record_does_not_end_the_watch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            jobs = JobStore(directory); scheduler = self.scheduler(None); scheduler.service = mock.Mock()
+            scheduler.service.jobs.store = jobs; scheduler._watch_buffer = b""; scheduler._paths = {}
+            good = jobs.create(kind="test.one", owner_uid=1000, title="t", message="m")
+            bad = jobs.path_for(str(uuid.uuid4())); bad.write_text("[]")
+            reader, writer = os.pipe(); os.set_blocking(reader, False)
+            os.write(writer, f"{bad}\n{jobs.path_for(good['jobId'])}\n".encode())
+            with os.fdopen(reader, "rb", buffering=0) as stream, \
+                    mock.patch.object(scheduler, "_handle_event_path", scheduler._job_changed):
+                self.assertTrue(scheduler._on_event(stream, GLib.IO_IN))
+            os.close(writer)
+            scheduler.service.JobChanged.assert_called_once_with(good["jobId"])
 
     def test_inotify_wake_drains_every_buffered_job_transition(self):
         scheduler=StorageScheduler.__new__(StorageScheduler)

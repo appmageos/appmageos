@@ -6,7 +6,6 @@ import os from "node:os";
 import { CalendarSqliteDatabase } from "../src/server/calendar/CalendarSqliteDatabase.js";
 import { CalendarStorage } from "../src/server/calendar/CalendarStorage.js";
 import { RecurrenceEngine } from "../src/server/calendar/RecurrenceEngine.js";
-import { ReminderEngine } from "../src/server/calendar/ReminderEngine.js";
 import { IcsParserSerializer } from "../src/server/calendar/IcsParserSerializer.js";
 import UnifiedCalendarService from "../src/server/services/UnifiedCalendarService.js";
 import GoogleProvider from "../src/server/accounts/providers/GoogleProvider.js";
@@ -125,44 +124,10 @@ test("RecurrenceEngine: RFC 5545 expansion, exceptions, and series splitting", a
   assert.equal(aug17Occ.title, "Weekly Standup (Moved to 4 PM)");
   assert.equal(aug17Occ.isException, true);
 
-  // 3. Series Splitting for "This and Following" (§25)
-  const split = RecurrenceEngine.splitSeriesForFollowing(masterEvent, "2026-08-17T14:00:00.000Z", {
-    title: "Engineering Standup (New Format)"
-  });
-  assert.ok(split.shortenedMasterPatch.recurrence.rrule[0].includes("UNTIL="));
-  assert.equal(split.newMasterData.title, "Engineering Standup (New Format)");
-  assert.equal(split.newMasterData.startAtUtc, "2026-08-17T14:00:00.000Z");
-});
-
-test("ReminderEngine: local lookahead and scheduling", async (t) => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-cal-rem-test-"));
-  const storage = new CalendarStorage({ baseDir: tmpDir });
-  await storage.init();
-
-  const cal = await storage.ensureDefaultLocalCalendar();
-  const now = new Date();
-  const eventStart = new Date(now.getTime() + 10 * 60 * 1000).toISOString(); // Starts in 10 minutes
-
-  const evt = await storage.createEvent({
-    calendarId: cal.id,
-    title: "Product Roadmap Sync",
-    startAtUtc: eventStart,
-    endAtUtc: new Date(now.getTime() + 40 * 60 * 1000).toISOString(),
-    allDay: false,
-    reminders: [{ method: "os_notification", minutesBefore: 5 }]
-  });
-
-  const reminders = await storage.getPendingReminders(
-    new Date(now.getTime() - 60000).toISOString(),
-    new Date(now.getTime() + 24 * 3600000).toISOString()
-  );
-
-  assert.equal(reminders.length, 1);
-  assert.equal(reminders[0].title, "Product Roadmap Sync");
-  assert.equal(reminders[0].reminderMinutesBefore, 5);
-
-  await storage.db.close();
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  // 3. "This and following": the series ends before the chosen occurrence
+  const [ended] = RecurrenceEngine.rulesEndingBefore({ ...masterEvent, startTimezone: "UTC" }, "2026-08-17T14:00:00.000Z");
+  assert.match(ended, /UNTIL=20260817T135959Z/u);
+  assert.equal(RecurrenceEngine.expandMasterOccurrences({ ...masterEvent, recurrence: { rrule: [ended] } }, windowStart, windowEnd).length, 2);
 });
 
 test("IcsParserSerializer: import and export RFC 5545 iCalendar stream", async (t) => {
@@ -244,7 +209,7 @@ test("GoogleProvider Calendar model mapping and conversion", async (t) => {
 
 test("UnifiedCalendarService: Master occurrences, free/busy, and month markers", async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-cal-svc-test-"));
-  const fakeAppServer = { broadcast: () => {}, getService: () => null };
+  const fakeAppServer = { io: { emit() {}, on() {} }, getService: () => null };
   const service = new UnifiedCalendarService(fakeAppServer);
   service.storage = new CalendarStorage({ baseDir: tmpDir });
   await service.initialize();

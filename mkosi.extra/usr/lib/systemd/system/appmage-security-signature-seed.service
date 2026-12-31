@@ -26,6 +26,7 @@ ConditionPathExists=/usr/share/appmage/security/signatures/main.cvd
 Type=oneshot
 ExecStart=/usr/lib/appmage/appmage-security-seed-signatures
 RemainAfterExit=yes
+# umask: the scanner reads the signatures as another account
 UMask=0022
 NoNewPrivileges=yes
 PrivateTmp=yes

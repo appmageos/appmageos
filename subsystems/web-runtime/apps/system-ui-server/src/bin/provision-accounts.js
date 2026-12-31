@@ -21,6 +21,27 @@ function findExisting(accounts, entry) {
     && (user(want.username) !== undefined || !entry.label || a.label === entry.label));
 }
 
+/**
+ * Saves a plan's Assistant settings. Those that decide what the Assistant may do without asking are the person's own choice
+ * in a window (UserAiSettingsStore.SETTINGS_THAT_LOOSEN): they go in a call of their own, so that a refusal of them leaves
+ * the others saved, and is reported.
+ */
+export async function provisionAssistantSettings(settings, callRpc) {
+  const { loosensTheRules } = await import("../server/ai/UserAiSettingsStore.js");
+  const parts = [[], []], done = [];
+  for (const entry of Object.entries(settings)) parts[loosensTheRules(Object.fromEntries([entry])) ? 1 : 0].push(entry);
+  const [free, own] = parts.map((entries) => ({ keys: entries.map(([name]) => name), settings: Object.fromEntries(entries) }));
+  if (free.keys.length) { await callRpc("AiAgentRpc.saveAgentSettings", { settings: free.settings, scope: "user" }); done.push({ name: "assistant", keys: free.keys }); }
+  if (own.keys.length) {
+    try { await callRpc("AiAgentRpc.saveAgentSettings", { settings: own.settings, scope: "user" }); done.push({ name: "assistant", keys: own.keys }); }
+    catch (error) {
+      if (error?.code !== "PAGE_ONLY") throw error;
+      done.push({ name: "assistant", keys: own.keys, action: "skipped", reason: "only the person chooses these, in Settings > AI Agent" });
+    }
+  }
+  return done;
+}
+
 export async function provisionCredentialAccount(entry, callRpc) {
   const credentials = { ...(entry.credentials || {}) };
   const existing = findExisting(await callRpc("AccountRpc.listAccounts", {}), entry);

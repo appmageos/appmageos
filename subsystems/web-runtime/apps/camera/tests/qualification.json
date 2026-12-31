@@ -1,0 +1,497 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.appmage.Camera",
+  "operationInventory": {
+    "status": "reviewed",
+    "scope": "all-user-visible-jobs",
+    "sourceDigest": "sha256:7887341e52438f0af5dbcab584891eb483822e7d9351a8418e9ad15aa9ef88d0",
+    "reviewedSources": [
+      {
+        "path": "subsystems/web-runtime/apps/camera/src/client/CameraModel.js",
+        "digest": "sha256:0da538c65268acb912a34b929d1136746092330da604886f96040960b8b7dc0e"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/camera/src/client/CameraSound.js",
+        "digest": "sha256:59a2a1f0f90b105628039cff2d9472d1c171376c6a43d4b23a3c7a4afd2f129a"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/camera/src/client/ChunkedFileWriter.js",
+        "digest": "sha256:ada4446c392442b6c66b6692c7289c29a39bdb4bb9ca75032508135d09f7a67d"
+      },
+      {
+        "path": "subsystems/web-runtime/apps/camera/src/client/WebmClock.js",
+        "digest": "sha256:ea39f607b4075fe7a9756da6e18bffd4d8b36ed9bd478f866ef021863691a67c"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "discover-camera-devices",
+        "summary": "Find the cameras of this computer.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.list-devices"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/discover-camera-devices.json"
+      },
+      {
+        "id": "select-camera-preview",
+        "summary": "Choose a camera and see its picture.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.select-device"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/select-camera-preview.json"
+      },
+      {
+        "id": "switch-to-next-camera",
+        "summary": "Go on to the next camera.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.next-device"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/switch-to-next-camera.json"
+      },
+      {
+        "id": "restart-camera",
+        "summary": "Start the camera again when its picture is missing.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.restart"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/restart-camera.json"
+      },
+      {
+        "id": "list-microphones",
+        "summary": "Find the microphones for videos.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.list-microphones"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "read",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/list-microphones.json"
+      },
+      {
+        "id": "choose-microphone",
+        "summary": "Choose the microphone of a video, or no sound.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.select-microphone"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/choose-microphone.json"
+      },
+      {
+        "id": "dismiss-notice",
+        "summary": "Close the line that says what went wrong.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.notice.dismiss"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/dismiss-notice.json"
+      },
+      {
+        "id": "change-settings",
+        "summary": "Set photo or video, resolution, self-timer, mirror, grid and sound.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.settings.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/change-settings.json"
+      },
+      {
+        "id": "show-panel",
+        "summary": "Show or hide the panel with settings, keyboard shortcuts or captures.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.panel.set"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/show-panel.json"
+      },
+      {
+        "id": "save-photo",
+        "summary": "Take a photo, also after the self-timer, and save it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.take-photo"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/save-photo.json"
+      },
+      {
+        "id": "cancel-self-timer",
+        "summary": "Stop the self-timer before the photo.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.timer.cancel"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/cancel-self-timer.json"
+      },
+      {
+        "id": "record-clip",
+        "summary": "Record a video of a given length and save it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.record-video"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/record-clip.json"
+      },
+      {
+        "id": "toggle-recording",
+        "summary": "Start a video, and end and save it.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.recording.toggle"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/toggle-recording.json"
+      },
+      {
+        "id": "open-capture",
+        "summary": "Open a photo or video that was taken.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.capture.open"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.capture.open"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/open-capture.json",
+        "limitations": "The command knows that the request to open was taken. That the window comes is what the live checks look at, in the list of windows."
+      },
+      {
+        "id": "copy-capture",
+        "summary": "Copy a photo as a picture or a video as a file.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.capture.copy"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/copy-capture.json"
+      },
+      {
+        "id": "show-capture-in-files",
+        "summary": "See a photo or video in Files.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.capture.show-in-files"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.capture.show-in-files"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/show-capture-in-files.json",
+        "limitations": "The command knows that the request to open Files was taken. That the window comes is what the live checks look at, in the list of windows."
+      },
+      {
+        "id": "trash-capture",
+        "summary": "Move a photo or video to the Trash.",
+        "execution": {
+          "kind": "semantic-command",
+          "reference": "camera.capture.trash"
+        },
+        "verification": {
+          "kind": "semantic-state",
+          "reference": "camera.state"
+        },
+        "permission": "local-write",
+        "test": "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+        "releaseImage": "dist/public/agent-control-evidence/org.appmage.Camera/trash-capture.json"
+      }
+    ],
+    "unsupportedJobs": [
+      {
+        "id": "generic-menu-dispatch",
+        "summary": "Generic inherited menu dispatch, no job of its own.",
+        "reason": "Each menu entry runs one of the commands that are listed as jobs.",
+        "semanticCapability": "app.menu.invoke",
+        "nonJobCapability": true
+      }
+    ]
+  },
+  "qualification": {
+    "schemaVersion": 1,
+    "checks": [
+      {
+        "id": "host",
+        "kind": "host",
+        "argv": [
+          "just",
+          "test-app",
+          "org.appmage.Camera"
+        ],
+        "files": [
+          "subsystems/web-runtime/apps/camera/package.json",
+          "subsystems/web-runtime/apps/camera/tests/camera-agent-control.test.js",
+          "subsystems/web-runtime/apps/camera/tests/webm-clock.test.js",
+          "subsystems/web-runtime/apps/camera/tests/helpers/camera-component-fixture.js"
+        ],
+        "gates": [
+          "host",
+          "negative",
+          "lifecycle"
+        ],
+        "jobs": [
+          "discover-camera-devices",
+          "select-camera-preview",
+          "switch-to-next-camera",
+          "restart-camera",
+          "list-microphones",
+          "choose-microphone",
+          "dismiss-notice",
+          "change-settings",
+          "show-panel",
+          "save-photo",
+          "cancel-self-timer",
+          "record-clip",
+          "toggle-recording",
+          "open-capture",
+          "copy-capture",
+          "show-capture-in-files",
+          "trash-capture"
+        ]
+      },
+      {
+        "id": "installed",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-camera-live",
+          "{instance}",
+          "{uid}"
+        ],
+        "files": [
+          "scripts/just/test-camera-live.sh",
+          "scripts/lib/live-contract-run.sh",
+          "scripts/test/camera-live-contract.mjs",
+          "scripts/test/live-contract-window.mjs",
+          "scripts/test/appmage-live-lib.mjs",
+          "scripts/test/owned-app-fixture.mjs"
+        ],
+        "gates": [
+          "semantic",
+          "human-binding",
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "discover-camera-devices",
+          "select-camera-preview",
+          "switch-to-next-camera",
+          "restart-camera",
+          "list-microphones",
+          "choose-microphone",
+          "dismiss-notice",
+          "change-settings",
+          "show-panel",
+          "save-photo",
+          "cancel-self-timer",
+          "record-clip",
+          "toggle-recording",
+          "open-capture",
+          "copy-capture",
+          "show-capture-in-files",
+          "trash-capture"
+        ]
+      },
+      {
+        "id": "own-controls",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/own-controls.live.mjs",
+          "org.appmage.Camera"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/own-controls.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "human-binding",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "change-settings",
+          "show-panel"
+        ]
+      },
+      {
+        "id": "wrong-request",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "system-ui-server/tests/live/wrong-request.live.mjs",
+          "org.appmage.Camera"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/system-ui-server/tests/live/wrong-request.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "verification",
+          "negative",
+          "lifecycle",
+          "cleanup"
+        ],
+        "jobs": [
+          "discover-camera-devices",
+          "switch-to-next-camera",
+          "restart-camera",
+          "list-microphones",
+          "dismiss-notice",
+          "show-panel",
+          "save-photo",
+          "cancel-self-timer",
+          "record-clip",
+          "toggle-recording",
+          "copy-capture",
+          "show-capture-in-files",
+          "trash-capture"
+        ]
+      },
+      {
+        "id": "everyday",
+        "kind": "live",
+        "argv": [
+          "just",
+          "test-app-script",
+          "{instance}",
+          "{uid}",
+          "camera/tests/live/everyday.live.mjs"
+        ],
+        "files": [
+          "scripts/just/test-app-script.sh",
+          "subsystems/web-runtime/apps/camera/tests/live/everyday.live.mjs",
+          "scripts/test/live-app.mjs",
+          "scripts/test/real-hands.mjs",
+          "scripts/test/appmage-live-lib.mjs"
+        ],
+        "gates": [
+          "cleanup",
+          "human-binding",
+          "lifecycle",
+          "negative",
+          "semantic",
+          "verification"
+        ],
+        "jobs": [
+          "discover-camera-devices",
+          "select-camera-preview",
+          "switch-to-next-camera",
+          "restart-camera",
+          "list-microphones",
+          "choose-microphone",
+          "dismiss-notice",
+          "change-settings",
+          "show-panel",
+          "save-photo",
+          "cancel-self-timer",
+          "record-clip",
+          "toggle-recording",
+          "open-capture",
+          "copy-capture",
+          "show-capture-in-files",
+          "trash-capture"
+        ]
+      }
+    ]
+  }
+}

@@ -23,7 +23,7 @@ export const narration = {
       if (asset.kind === "video") continue; // a take's own sound used as a voice line: the caption audit checks it
       const f = asset.facts ?? {};
       const where = { at: a.at, until: a.at + a.duration, clip: a.clipId, scene: sceneAt(plan, a.at) };
-      if (f.hasAudio === false || !(f.duration > NARRATION_RULES.minSeconds)) { findings.push(finding("fail", `narration "${asset.id}" has no voiced audio (duration ${f.duration ?? "unknown"} s)`, where)); continue; }
+      if (f.hasAudio === false || !(f.duration > NARRATION_RULES.minSeconds)) { findings.push(finding("fail", `narration "${asset.id}" has no voiced audio (duration ${f.duration ?? "unknown"} s)`, { ...where, code: "voice-silent" })); continue; }
       const n = words(f.text);
       if (!n) { findings.push(finding("warn", `narration "${asset.id}" records no text, so its length cannot be checked`, where)); continue; }
       const rate = n / f.duration;
@@ -32,7 +32,7 @@ export const narration = {
       if (f.verified && f.verified.ok === false) findings.push(finding("fail", `narration "${asset.id}" did not verify against its script (missing: ${(f.verified.missing ?? []).join(" ") || "?"})`, where));
       // the voice ends before the clip is cut: a clip shorter than its speech loses the last words
       const spoken = Array.isArray(f.words) && f.words.length ? f.words.at(-1).e : f.duration;
-      if (a.duration + (a.in ?? 0) < spoken - 0.1) findings.push(finding("fail", `narration "${asset.id}" is cut ${(spoken - a.duration - (a.in ?? 0)).toFixed(2)} s before its last word`, where));
+      if (a.duration + (a.in ?? 0) < spoken - 0.1) findings.push(finding("fail", `narration "${asset.id}" is cut ${(spoken - a.duration - (a.in ?? 0)).toFixed(2)} s before its last word`, { ...where, code: "voice-cut" }));
     }
     for (const line of expected?.narration ?? []) {
       const asset = byId.get(line.asset ?? line.id);

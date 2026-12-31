@@ -1,5 +1,9 @@
 import { escapeHtml } from "@appmage/app-sdk";
 import { OS_FONT_SUGGESTIONS, OS_TYPOGRAPHY_DEFAULTS } from "@appmage/app-sdk/appearance";
+import { attempt } from "./helpers/panelProblems.js";
+
+/** The accent colour a theme brings for light or dark, or "". */
+const themeAccent = (theme, mode) => theme?.tokens?.[mode || "light"]?.["--os-accent-default"] || "";
 
 export default class AppearancePanel {
   get log() {
@@ -26,28 +30,25 @@ export default class AppearancePanel {
     const fontOptions = OS_FONT_SUGGESTIONS.map(font => `<option value="${shell.escapeHtml(font)}">`).join("");
 
     // Fetch theme list from server
-    let themes = [];
-    try {
-      themes = await shell.rpc("ThemeRpc.listThemes");
-    } catch (err) {
-      this.log.error("Failed to list themes:", err);
-    }
+    // Not caught: an empty list would say that no theme is installed.
+    const themes = await shell.rpc("ThemeRpc.listThemes") || [];
 
     // No theme set: the one the theme data marks as the default.
     const currentThemeId = settings.themeId || themes.find(t => t.default)?.id || themes[0]?.id || "";
     const activeTheme = themes.find(t => t.id === currentThemeId);
+    this.themeId = currentThemeId;
 
     container.innerHTML = `
       <div class="settings-group glass">
         <h3 class="group-title">${this.t("Visual Theme")}</h3>
         <p class="settings-help">${this.t("Select a system-wide theme interface. Custom themes can be installed from the App Center.")}</p>
-        ${activeTheme?.description ? `<p class="settings-help theme-description">${shell.escapeHtml(activeTheme.description)}</p>` : ""}
+        ${activeTheme?.description ? `<p class="settings-help theme-description" data-i18n-skip>${shell.escapeHtml(activeTheme.description)}</p>` : ""}
         
         <div class="settings-row" style="margin-bottom: 20px;">
           <span>${this.t("Theme Selector")}</span>
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <select id="theme-id-select" class="theme-select settings-select" style="min-width: 180px;">
-              ${themes.map(t => `<option value="${escapeHtml(t.id)}" ${t.id === currentThemeId ? "selected" : ""}>${shell.escapeHtml(t.name)}</option>`).join("")}
+              ${themes.map(t => `<option value="${escapeHtml(t.id)}" ${t.id === currentThemeId ? "selected" : ""} data-i18n-skip>${shell.escapeHtml(t.name)}</option>`).join("")}
             </select>
             ${activeTheme && !activeTheme.readOnly ? `
               <button class="theme-btn theme-btn-secondary btn-theme-delete" data-id="${escapeHtml(currentThemeId)}" title="${this.t("Delete Theme")}" style="padding: 6px 12px; display: inline-flex; align-items: center; gap: 4px; color: var(--bs-danger); border-color: var(--bs-border-color); background: transparent; cursor: pointer; font-size: var(--os-text-sm);">
@@ -83,7 +84,7 @@ export default class AppearancePanel {
                 { name: "Purple", hex: "#8B5CF6" }
               ].map(p => {
                 const isSelected = (settings.accent || "#4f8cff").toLowerCase() === p.hex.toLowerCase() ? "active" : "";
-                return `<button type="button" class="accent-swatch ${isSelected}" data-color="${p.hex}" title="${this.t(p.name)}" style="width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--bs-border-color); background-color: ${p.hex}; cursor: pointer; padding: 0; outline: none; transition: transform var(--os-motion-duration-fast);"></button>`;
+                return `<button type="button" class="accent-swatch ${isSelected}" data-color="${p.hex}" title="${this.t(p.name)}" style="width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--bs-border-color); background-color: ${p.hex}; cursor: pointer; padding: 0; transition: transform var(--os-motion-duration-fast);"></button>`;
               }).join("")}
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
@@ -111,7 +112,7 @@ export default class AppearancePanel {
                 const isSelected = (currentIcon.toLowerCase() === p.hex.toLowerCase() || (p.hex === 'inherit' && settings.iconAccent === 'inherit')) ? "active" : "";
                 const bgStyle = p.hex === 'inherit' ? 'var(--os-accent, #3b82f6)' : p.hex;
                 const iconPart = p.hex === 'inherit' ? `<i class="bi bi-link" style="color: var(--os-on-color); font-size: var(--os-text-2xs);"></i>` : '';
-                return `<button type="button" class="icon-accent-swatch ${isSelected}" data-color="${p.hex}" title="${this.t(p.name)}" style="width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--bs-border-color); background-color: ${bgStyle}; cursor: pointer; padding: 0; outline: none; transition: transform var(--os-motion-duration-fast); display: grid; place-items: center;">${iconPart}</button>`;
+                return `<button type="button" class="icon-accent-swatch ${isSelected}" data-color="${p.hex}" title="${this.t(p.name)}" style="width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--bs-border-color); background-color: ${bgStyle}; cursor: pointer; padding: 0; transition: transform var(--os-motion-duration-fast); display: grid; place-items: center;">${iconPart}</button>`;
               }).join("")}
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
@@ -144,9 +145,9 @@ export default class AppearancePanel {
 
         <div class="settings-row" style="margin-top: 16px;">
           <span>${this.t("Theme Extension Pack")}</span>
-          <a href="/app-center" class="theme-btn theme-btn-secondary" style="text-decoration: none; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; font-size: var(--os-text-sm);">
+          <button type="button" id="appearance-more-themes" class="theme-btn theme-btn-secondary" style="text-decoration: none; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; font-size: var(--os-text-sm);">
             <i class="bi bi-cloud-arrow-down-fill"></i> ${this.t("Get More Themes in App Center")}
-          </a>
+          </button>
         </div>
       </div>
 
@@ -186,42 +187,31 @@ export default class AppearancePanel {
   async bindEvents(shell, container) {
     // Theme selector dropdown change handler
     const themeSelect = container.querySelector("#theme-id-select");
+    const drawnTheme = this.themeId;
+    const currentThemeId = () => shell.settings.themeId || drawnTheme;
     if (themeSelect) {
       themeSelect.addEventListener("change", async (e) => {
         const selectedId = e.target.value;
-        shell.settings.themeId = selectedId;
-        
+        let themeData = null;
         try {
-          const themeData = await shell.rpc("ThemeRpc.getTheme", { id: selectedId });
-          if (themeData) {
-            const activeMode = shell.settings.theme || "light";
-            const defaults = themeData.tokens?.[activeMode] || {};
-
-            // Propagate GTK integration settings
-            shell.settings.gtkThemeLight = themeData.gtkThemeLight || "Adwaita";
-            shell.settings.gtkThemeDark = themeData.gtkThemeDark || "Adwaita-dark";
-            shell.settings.iconTheme = themeData.iconTheme || "Adwaita";
-            shell.settings.cursorTheme = themeData.cursorTheme || "Adwaita";
-
-            if (defaults["--os-accent-default"]) {
-              shell.settings.accent = defaults["--os-accent-default"];
-              // Update swatch visual state
-              container.querySelectorAll(".accent-swatch").forEach(s => {
-                if (s.dataset.color.toLowerCase() === shell.settings.accent.toLowerCase()) {
-                  s.classList.add("active");
-                } else {
-                  s.classList.remove("active");
-                }
-              });
-              const picker = container.querySelector("#custom-accent-color-picker");
-              if (picker) picker.value = shell.settings.accent;
-            }
-
-            shell.settings.themeTokens = themeData;
-          }
-        } catch (err) {
-          this.log.error("Failed to fetch theme tokens on change:", err);
+          themeData = await shell.rpc("ThemeRpc.getTheme", { id: selectedId });
+        } catch (error) {
+          this.log.warn("Theme not read", { id: selectedId, error: error?.message });
         }
+        if (!themeData) {
+          // Nothing is saved: a theme without its colours would leave the desktop half changed.
+          themeSelect.value = currentThemeId();
+          shell.showStatus?.(shell.t("This theme could not be opened. The one you had stays."), "error");
+          return;
+        }
+        shell.settings.themeId = selectedId;
+        // Propagate GTK integration settings
+        shell.settings.gtkThemeLight = themeData.gtkThemeLight || "Adwaita";
+        shell.settings.gtkThemeDark = themeData.gtkThemeDark || "Adwaita-dark";
+        shell.settings.iconTheme = themeData.iconTheme || "Adwaita";
+        shell.settings.cursorTheme = themeData.cursorTheme || "Adwaita";
+        shell.settings.accent = themeAccent(themeData, shell.settings.theme) || shell.settings.accent;
+        shell.settings.themeTokens = themeData;
 
         // Apply appearance changes live
         shell.appClient.appearance?.apply(shell.settings);
@@ -250,13 +240,13 @@ export default class AppearancePanel {
               const themeData = fallbackId ? await shell.rpc("ThemeRpc.getTheme", { id: fallbackId }) : null;
               if (themeData) {
                 shell.settings.themeTokens = themeData;
-                const activeMode = shell.settings.theme || "light";
-                const defaults = themeData.tokens?.[activeMode] || {};
-                if (defaults["--os-accent-default"]) {
-                  shell.settings.accent = defaults["--os-accent-default"];
-                }
+                shell.settings.accent = themeAccent(themeData, shell.settings.theme) || shell.settings.accent;
               }
-            } catch {}
+            } catch (error) {
+              // It is deleted; which theme is used now is read again with the page. Never save the deleted one.
+              this.log.warn("The theme in use now was not read", { error: error?.message });
+              shell.settings.themeId = "";
+            }
 
             // Re-render
             await this.render(shell, container);
@@ -265,11 +255,15 @@ export default class AppearancePanel {
             // Apply live
             shell.appClient.appearance?.apply(shell.settings);
           } catch (err) {
-            await shell.alertDialog(shell.t("Failed to delete theme: {error}",{error:err.message}),{title:shell.t("Appearance"),severity:"error",icon:"error"});
+            this.log.warn("Theme not deleted", { id, error: err?.message });
+            await shell.alertDialog(shell.t("The theme was not deleted. Try again."),{title:shell.t("Appearance"),severity:"error",icon:"error"});
           }
         }
       });
     }
+
+    container.querySelector("#appearance-more-themes")?.addEventListener("click", (event) =>
+      attempt(shell, shell.t("Couldn't open {name}", { name: shell.t("App Center") }), () => shell.rpc("DesktopAppRegistryRpc.launchApp", { id: "org.appmage.AppCenter" }), { button: event.currentTarget }));
 
     // Solidify slider handler
     const solidifySlider = container.querySelector("#appearance-solidify");
@@ -285,7 +279,7 @@ export default class AppearancePanel {
     // Light/Dark mode click handlers
     container.querySelectorAll(".theme-picker-group button").forEach(btn => {
       btn.addEventListener("click", async () => {
-        const mode = btn.dataset.mode;
+        const mode = btn.dataset.mode, before = shell.settings.theme;
         shell.settings.theme = mode;
         
         container.querySelectorAll(".theme-picker-group button").forEach(b => b.classList.remove("active"));
@@ -297,12 +291,13 @@ export default class AppearancePanel {
             const themeData = await shell.rpc("ThemeRpc.getTheme", { id: shell.settings.themeId });
             if (themeData) {
               shell.settings.themeTokens = themeData;
-              const defaults = themeData.tokens?.[mode] || {};
-              if (defaults["--os-accent-default"]) {
-                shell.settings.accent = defaults["--os-accent-default"];
-              }
+              // The theme's own accent changes with the mode; one the person chose stays.
+              const own = shell.settings.accent && shell.settings.accent.toLowerCase() !== themeAccent(themeData, before).toLowerCase();
+              if (!own) shell.settings.accent = themeAccent(themeData, mode) || shell.settings.accent;
             }
-          } catch {}
+          } catch (error) {
+            this.log.warn("Theme colours not read", { error: error?.message });
+          }
         }
         
         shell.appClient.appearance?.apply(shell.settings);

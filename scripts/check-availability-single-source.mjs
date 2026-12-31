@@ -46,6 +46,7 @@ export const MEDIA_SOURCES = new Map([
   ["subsystems/web-runtime/apps/system-ui-server/src/server/helpers/availability.js", "the resolver: the session's one reader of environment.media"],
   ["subsystems/platform-capabilities/src/main.rs", "writes environment.media at boot from the marker (the rule's one definition)"],
   ["mkosi.extra/usr/lib/appmage/appmage-mark-installed", "writes the marker"],
+  ["mkosi.extra/usr/lib/appmage/appmage-container-init", "a container's first program: writes the marker when it is missing, before systemd starts"],
   ["mkosi.initrd.include/mkosi.extra/usr/lib/appmage/appmage-initrd-etc-setup", "initrd: decides RAM or disk /var before anything else runs"],
   ["mkosi.extra/usr/local/bin/appmage-live-session", "greetd's live session, before any session server exists"],
   ["mkosi.extra/usr/lib/appmage/ensure-default-homed-user", "boot-time account setup, before any session"],

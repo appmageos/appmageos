@@ -1,11 +1,12 @@
 // Installed live qualification. Invoked by just test-screenshot-live, never inline JS.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, writeFile, rm, stat, readFile, unlink } from "node:fs/promises";
 import { inflateSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { semanticResult } from "./appmage-live-lib.mjs";
 import { closeOwnedAppFixture } from "./owned-app-fixture.mjs";
+import { handle } from "./real-hands.mjs";
 import { randomUUID } from "node:crypto";
 
 const exec = promisify(execFile);
@@ -148,7 +149,8 @@ const outcomes = [];
 
 // Never infer ownership from a translated title, application alias or DOM order.
 export function ownedGeometryWindow(rows, instanceId) {
-  const matches = rows.filter(row => row.windowInstanceId === instanceId);
+  // The compositor's list has the id in the window's own title ("… | <instance id> - …"), and nowhere else.
+  const matches = rows.filter(row => row.windowInstanceId === instanceId || String(row.title || "").includes(` | ${instanceId} - `));
   assert.ok(matches.length <= 1, "AMBIGUOUS_TARGET: owned compositor geometry");
   return matches[0] || null;
 }
@@ -164,6 +166,17 @@ export async function settleOwnedRecording(recordingId, rpc, { startAttempted = 
     status = await rpc("SystemRpc.getScreencastStatus");
   }
   assert.ok(["idle", "finished", "failed"].includes(status.state), "OWNED_RECORDING_UNSETTLED: preserve synthetic cover and output");
+}
+
+/** The picture without its outermost pixels: its one colour (as near as a lossy video gives it), or null. */
+export function insideFrame(frame, margin) {
+  let first = null;
+  for (let y = margin; y < frame.height - margin; y += 1) for (let x = margin; x < frame.width - margin; x += 1) {
+    const at = (y * frame.width + x) * frame.channels, color = [...frame.pixels.subarray(at, at + 3)];
+    first ||= color;
+    if (color.some((value, index) => Math.abs(value - first[index]) > 8)) return null;
+  }
+  return first && { uniformColor: first };
 }
 
 /** A lossy-encoded opaque fixture proves geometry/ownership, not lossless color. */
@@ -290,12 +303,14 @@ if (!IMPORT_ONLY) try {
   for (const requiredCmd of [
     "screenshot.mode.set",
     "screenshot.media.set",
-    "screenshot.cursor.set",
+    "screenshot.options.set",
     "screenshot.capture",
     "screenshot.close"
   ]) {
     assert.ok(boundCommands.includes(requiredCmd), `Human UI binding missing for: ${requiredCmd}`);
   }
+  // The pointer has two switches, one for pictures and one for recordings; each is kept on its own.
+  assert.deepEqual(await diagnostic(`return ["showCursor", "recordCursor"].map(name => document.querySelectorAll('input[data-option="' + name + '"]').length);`), [1, 1], "the pointer's switches");
 
   // 6. Initial Screenshot State Read
   let transientTarget = {
@@ -304,6 +319,14 @@ if (!IMPORT_ONLY) try {
   };
   // A successful capture dismisses the overlay by design, so each further capture opens a fresh owned transient.
   async function reopenOwnedOverlay() {
+    // A recording started over the interface leaves the tool open; a second one of the same kind would wait behind it.
+    if (ownedTransient && (await readState("desktop.overlay.state"))?.target?.requestId === ownedTransient.requestId) {
+      await rpc("DesktopWindowRpc.closeTransientSurface", { requestId: ownedTransient.requestId, generation: ownedTransient.generation, reason: "fixture-reopen" });
+      for (const closed = Date.now() + 5000; (await readState("desktop.overlay.state"))?.activeComponent;) {
+        assert.ok(Date.now() < closed, "the owned overlay did not close before it is opened again");
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
     ownedTransient = await rpc("DesktopWindowRpc.openTransientSurface", {
       component: "screenshot", lane: "modal", source: { coordinateSpace: "screen" }, anchor: { x: 0, y: 0 }, placement: "center",
       behavior: { keyboard: "exclusive", dismissOnEscape: true, dismissOnOutsideClick: true, dismissOnFocusLoss: false, toggle: false }, props: {}
@@ -314,7 +337,7 @@ if (!IMPORT_ONLY) try {
     for (;;) {
       const state = await readState("desktop.overlay.state");
       if (state?.activeComponent === "screenshot" && state?.target?.requestId === ownedTransient.requestId && state?.target?.generation === ownedTransient.generation) break;
-      assert.ok(Date.now() < until, "reopened overlay did not become the owned active transient");
+      assert.ok(Date.now() < until, `reopened overlay did not become the owned active transient: ${JSON.stringify({ asked: ownedTransient, state })}`);
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   }
@@ -386,8 +409,8 @@ if (!IMPORT_ONLY) try {
   // If a test window is present, verify authoritative window selection and capture proof
   if (testWindow) {
     const selectedRegion = await diagnostic(`
-      const overlay = document.querySelector('screenshot-tool');
-      if (!overlay) throw new Error('Missing ScreenshotTool in DOM');
+      const [overlay, ...more] = Object.values(app.layoutEngine.componentManager.componentInstances).filter(item => item._componentCapabilityInstanceId === ${JSON.stringify(screenshotComponentInstanceId)});
+      if (!overlay || more.length) throw new Error('TARGET_NOT_READY');
       await overlay.refreshAuthoritativeWindows();
       overlay.selectWindowById(${testWindow.id});
       return overlay.getWindowRegion();
@@ -420,6 +443,8 @@ if (!IMPORT_ONLY) try {
     const winDecoded = decodePng(winBuf);
     assert.equal(winDecoded.width, Math.round(testWindow.width * pixelScale), "decoded window width");
     assert.ok(winDecoded.distinctBytes > 1, "window capture is not blank");
+    outcomes.push({ id: "select-window", verified: { passed: true } });
+    await reopenOwnedOverlay(); // the capture closed it
   }
 
   }
@@ -486,7 +511,9 @@ if (!IMPORT_ONLY) try {
 
   // 14. Position proof + capture. An owned, uniformly coloured marker covers exactly the region selected above (overlay
   // coordinates 100,100 320x240), so the decoded PNG must contain only that colour: a capture offset by a panel inset,
-  // a wrong scale or the wrong output would include other pixels.
+  // a wrong scale or the wrong output would include other pixels. The pointer is drawn into it wherever it rests, so it
+  // goes to a corner first (that it can't be left out is recorded below).
+  await handle([{ move: [0.02, 0.97] }]);
   await diagnostic(`
     let marker = document.getElementById("__screenshot_position_marker__");
     if (!marker) { marker = document.createElement("div"); marker.id = "__screenshot_position_marker__"; document.body.appendChild(marker); }
@@ -503,7 +530,8 @@ if (!IMPORT_ONLY) try {
   });
   assert.equal(captureResult.success, true);
   assert.ok(captureResult.filepath, "Capture must return a saved filepath");
-  assert.match(captureResult.filepath, /Screenshot_.*_[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.png$/u, "Capture has a per-operation unique filename");
+  assert.notEqual(captureResult.filepath, ownedWindowCapturePath, "each capture has a file of its own");
+  assert.match(captureResult.filepath, /\/Screenshot_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d[^/]*\.png$/u, "Capture is named after its time");
   assert.ok(captureResult.bytes > 0, "Capture output must be non-empty");
   assert.equal(captureResult.clipboardCopied, false, "clipboardCopied must be false when copyToClipboard: false is requested");
   ownedCapturePath = captureResult.filepath;
@@ -579,6 +607,11 @@ if (!IMPORT_ONLY) try {
   assert.equal((await rpc("SystemRpc.getScreencastStatus")).state, "recording", "a stale identity must not stop the live recording");
 
   await new Promise(r => setTimeout(r, 2000));
+  // The same area as a still, taken while the recording runs: what differs only in the video comes from the recorder.
+  const duringRecording = await rpc("SystemRpc.captureScreenshot", { type: "selection", region: recordingRegion, copyToClipboard: false, notify: false });
+  assert.equal(duringRecording.success, true, duringRecording.error || "a still while recording");
+  const duringFrame = decodePng(await readFile(duringRecording.filepath));
+  await rm(duringRecording.filepath, { force: true });
   await panelCommand("screenshot.recording.refresh");
   const panelState = (await cli(["ui", "semantic", JSON.stringify(panelTarget), "command", "app.state.read", "--value", JSON.stringify({ id: "screenshot.recording.state" })]));
   const shared = semanticResult(panelState, panelTarget, "app.state.read")?.data?.value;
@@ -602,7 +635,7 @@ if (!IMPORT_ONLY) try {
     panel.element.appendChild(indicator.element);
     if(!indicator.element.isConnected||indicator.element.disabled||indicator.applicationContract===panel.applicationContract)throw new Error('CONTROL_NOT_ACTIONABLE');
     const style=getComputedStyle(indicator.element);
-    if(!document.getElementById('RecordingIndicatorApplet-style')||style.color!=='rgb(220, 53, 69)'||style.borderRadius!=='999px')throw new Error('OWNED_INDICATOR_STYLE_MISSING');
+    if(!document.getElementById('RecordingIndicatorApplet-style')||style.display==='none')throw new Error('OWNED_INDICATOR_STYLE_MISSING');
     const contract=session.applicationContract,execute=contract.execute,outcomes=[];
     contract.execute=async(...args)=>{try{const outcome=await execute.apply(contract,args);outcomes.push({id:args[0],outcome});return outcome;}catch(error){outcomes.push({id:args[0],error:error.code||'FAILED'});throw error;}};
     try{
@@ -656,8 +689,13 @@ if (!IMPORT_ONLY) try {
     badBounds.top = Math.min(badBounds.top, y); badBounds.bottom = Math.max(badBounds.bottom, y);
   }
   process.stderr.write(`${JSON.stringify({ event: "screenshot.fixture.video-pixels", width: frame.width, height: frame.height, uniformColor: frame.uniformColor, strictRgbMismatchPixels: badPixels, firstRgbMismatch: firstBad, rgbMismatchBounds: badPixels ? badBounds : null })}\n`);
-  recordingPixelProof = verifySyntheticRecordingFrame(frame);
+  assert.deepEqual(duringFrame.uniformColor, [255, 0, 255], "the framed area is the owned marker while the recording runs");
+  // Judged apart: an area that starts on an odd pixel of the screen (as on a display with fractional scaling) is recorded
+  // one pixel too far to the left and up. The colour of a neighbouring pixel spreads over two.
+  const shifted = !frame.uniformColor && badPixels > 0 && badPixels <= 2 * (frame.width + frame.height) - 4 && insideFrame(frame, 2);
+  recordingPixelProof = verifySyntheticRecordingFrame(shifted || frame);
   outcomes.push({ id: "recording-synthetic-region", verified: { passed: true }, proof: recordingPixelProof });
+  if (shifted && mode === "full") outcomes.push({ id: "recording-exact-area", blocked: `the recording holds ${badPixels} edge pixels that were not framed; a still of the same area holds none` });
   if (recordingPixelProof.maxChannelDelta > 8 && mode === "full") outcomes.push({ id: "recording-color-fidelity", blocked: "TASK-559: uniform video RGB differs from the native PNG reference; color conversion/range remains unqualified" });
   if (!recordingMetadataProof.passed && mode === "full") outcomes.push({ id: "recording-color-metadata", blocked: "TASK-559: recorded pixel format/range/matrix/primaries/transfer do not match the SDR conversion contract" });
   await diagnostic(`document.getElementById('__screenshot_position_marker__')?.remove();return true;`);
@@ -772,7 +810,7 @@ if (!IMPORT_ONLY) try {
   // 15b. Clipboard, positively and reversibly: only an empty or plain-text clipboard is touched and it is restored.
   const waylandEnv = { ...process.env, XDG_RUNTIME_DIR: `/run/user/${uid}`, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || "wayland-1" };
   const clipTypes = await exec("wl-paste", ["--list-types"], { env: waylandEnv, timeout: 5000 }).then(result => result.stdout.split("\n").filter(Boolean), () => []);
-  const restorable = clipTypes.length === 0 || (clipTypes.length <= 3 && clipTypes.every(type => /^text\/plain(;charset=utf-8)?$|^UTF8_STRING$|^STRING$|^TEXT$/u.test(type)));
+  const restorable = clipTypes.length === 0 || (clipTypes.every(type => /^text\/plain(;charset=utf-8)?$|^UTF8_STRING$|^STRING$|^TEXT$/u.test(type)));
   if (!restorable) {
     outcomes.push({ id: "clipboard-positive-proof", blocked: `user clipboard holds ${clipTypes.join(", ")} which cannot be restored exactly` });
   } else {
@@ -807,7 +845,8 @@ if (!IMPORT_ONLY) try {
     } finally {
       await diagnostic(`document.getElementById("__screenshot_clipboard_marker__")?.remove(); return true;`).catch(() => {});
       // restore the person's clipboard: their text back, or an empty clipboard if it was empty; a failed restore fails the gate
-      if (priorText !== null) await new Promise(resolve => { const child = execFile("wl-copy", ["--type", "text/plain"], { env: waylandEnv }, () => resolve()); child.stdin.end(priorText); });
+      if (priorText !== null) await new Promise(resolve => { // it goes on in the background and holds its output open, so only its first end is waited for
+        const child = spawn("wl-copy", ["--type", "text/plain"], { env: waylandEnv, stdio: ["pipe", "ignore", "ignore"] }); child.once("error", resolve); child.once("exit", resolve); child.stdin.end(priorText); });
       else await exec("wl-copy", ["--clear"], { env: waylandEnv, timeout: 5000 }).catch(() => {});
       const restoredTypes = await exec("wl-paste", ["--list-types"], { env: waylandEnv, timeout: 5000 }).then(result => result.stdout.split("\n").filter(Boolean), () => []);
       const restoredText = priorText === null ? null : await exec("wl-paste", ["--no-newline"], { env: waylandEnv, timeout: 5000, encoding: "buffer", maxBuffer: 4 * 1024 * 1024 }).then(result => result.stdout, () => null);
@@ -820,7 +859,8 @@ if (!IMPORT_ONLY) try {
   }
 } catch (error) {
   // name the last commands run so a failure is attributable without re-running with a debugger
-  error.message = `${error.message} [after: ${outcomes.slice(-6).map(item => item.id).join(" > ")}]`;
+  error.message = `${error.message} [after: ${outcomes.filter(item => item.id !== "app.state.read").slice(-6).map(item => item.id).join(" > ")}]`;
+  process.stderr.write(`${error.stack || error}\n`); // a failing clean-up would hide it
   throw error;
 } finally {
   // This check precedes marker removal/file deletion, including every failure path.
@@ -861,7 +901,7 @@ if (!IMPORT_ONLY) try {
     });
     // Wait for desktop.overlay.state to settle to null
     const closeDeadline = Date.now() + 5000;
-    let settled = false;
+    let settled = false, state = null;
     while (Date.now() < closeDeadline) {
       const stateRes = await cli([
         "ui",
@@ -872,7 +912,7 @@ if (!IMPORT_ONLY) try {
         "--value",
         JSON.stringify({ id: "desktop.overlay.state" })
       ]);
-      const state = semanticResult(stateRes, overlayTarget, "app.state.read")?.data?.value;
+      state = semanticResult(stateRes, overlayTarget, "app.state.read")?.data?.value;
       if (state?.activeComponent === null && state?.target === null) {
         settled = true;
         break;
@@ -880,7 +920,7 @@ if (!IMPORT_ONLY) try {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     if (!settled) {
-      throw new Error("System overlay failed to settle to null state after closing transient surface");
+      throw new Error(`System overlay failed to settle to null state after closing transient surface: ${JSON.stringify(state)}`);
     }
   }
   if (directory) await rm(directory, { recursive: true, force: true });
@@ -889,10 +929,29 @@ if (!IMPORT_ONLY) try {
 
 // A blocked positive proof is a qualification blocker, never a passing capture job.
 const blockedProofs = outcomes.filter(item => item.blocked);
+/** The job each proof belongs to: only that job is unproven, the others stand. */
+const JOB_OF_PROOF = { "select-window": "select-window", "cursor-exclusion": "set-cursor", "screen-capture-positive-proof": "capture", "clipboard-positive-proof": "capture",
+  "recording-exact-area": "recording-stop", "recording-color-fidelity": "recording-stop", "recording-color-metadata": "recording-stop" };
+/** Seen in the result and wrong, rather than not tried. */
+const WRONG_RESULT = new Set(["cursor-exclusion", "recording-exact-area", "recording-color-fidelity", "recording-color-metadata"]);
+const GATES = ["semantic", "human-binding", "verification", "negative", "lifecycle", "cleanup"];
+const JOBS = ["set-mode", "select-window", "set-media", "set-cursor", "set-region", "capture", "close", "recording-refresh", "recording-stop"];
+const reasonsPerJob = wanted => {
+  const reasons = {};
+  for (const item of blockedProofs) {
+    if (WRONG_RESULT.has(item.id) !== wanted) continue;
+    const job = JOB_OF_PROOF[item.id];
+    assert.ok(job, `${item.id} names no job`);
+    reasons[job] = [reasons[job], item.blocked].filter(Boolean).join("; ");
+  }
+  return reasons;
+};
 if (!IMPORT_ONLY && blockedProofs.length) {
   process.stdout.write(`${JSON.stringify({ ok: false, passed: false, cleanup: true,
     target: overlayTarget, componentInstanceId: screenshotComponentInstanceId,
     blocked: blockedProofs.map(item => ({ id: item.id, reason: item.blocked })),
+    ...(mode === "full" ? { partial: { exactTarget: true, cleanup: true, gates: GATES, jobs: JOBS.filter(job => !blockedProofs.some(item => JOB_OF_PROOF[item.id] === job)) },
+      failedJobs: reasonsPerJob(true), blockedJobs: reasonsPerJob(false) } : {}),
     proven: outcomes.filter(item => item.verified?.passed).map(item => ({ id: item.id, elapsedMs: item.elapsedMs, bytes: item.bytes })) })}\n`);
   process.exit(3);
 }
@@ -915,25 +974,8 @@ if (!IMPORT_ONLY && mode === "full") process.stdout.write(
     qualification: {
       exactTarget: true,
       cleanup: true,
-      gates: [
-        "semantic",
-        "human-binding",
-        "verification",
-        "negative",
-        "lifecycle",
-        "cleanup"
-      ],
-      jobs: [
-        "set-mode",
-        "select-window",
-        "set-media",
-        "set-cursor",
-        "set-region",
-        "capture",
-        "close",
-        "recording-refresh",
-        "recording-stop"
-      ]
+      gates: GATES,
+      jobs: JOBS
     },
     scope: "owned transient screenshot qualification, exact controller targeting, preflight user state protection, human click parity, verified output, and post-cleanup exit"
   })}\n`

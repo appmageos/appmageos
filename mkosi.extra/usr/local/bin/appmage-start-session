@@ -147,8 +147,10 @@ if [ -z "${APPMAGE_OS_SESSION_TOKEN:-}" ]; then
   fi
 fi
 if [ -n "${APPMAGE_REMOTE_SESSION_ID:-}" ]; then
-  wayfire >> "$session_log/uwsm-start.log" 2>&1
+  # No uwsm here, so "uwsm stop" would end nothing: appmage-log-out ends the process noted here.
+  bash -c 'echo $$ > "$1"; exec wayfire' bash "$XDG_RUNTIME_DIR/appmage-private-compositor" >> "$session_log/uwsm-start.log" 2>&1
   status=$?
+  rm -f "$XDG_RUNTIME_DIR/appmage-private-compositor"
 else
   uwsm start wayfire >> "$session_log/uwsm-start.log" 2>&1
   status=$?

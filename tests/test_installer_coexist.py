@@ -8,9 +8,13 @@ import unittest
 from unittest import mock
 
 
-from tests.installer_test_support import load_installer
+from tests.installer_test_support import load_installer, other_systems_allow
 
 MODULE = load_installer("appmage_installerd_coexist")
+
+
+def setUpModule():
+    other_systems_allow(MODULE)
 
 
 def _completed(returncode=0):
@@ -26,7 +30,7 @@ class ProgressPhasesTest(unittest.TestCase):
         import re as _re
         source = pathlib.Path(MODULE.__file__).read_text()
         shared = source[source.index("def system_copy_phases("):source.index("def flush_filesystem(")]
-        for name in ("execute_coexist_install", "execute_reinstall_install", "execute_erase_install", "apply_portable_profile"):
+        for name in ("execute_coexist_install", "execute_manual_install", "execute_reinstall_install", "execute_erase_install", "apply_portable_profile"):
             begin = source.index(f"def {name}(")
             body = source[begin:source.index("\ndef ", begin + 1)]
             planned = set(_re.findall(r'Phase\("([a-z-]+)"', body + shared))
@@ -453,6 +457,57 @@ class NvramDuplicateTest(unittest.TestCase):
         self.assertFalse([c for c in calls if "--create" in c])
         self.assertIn(["efibootmgr", "-o", "0003,0000"], calls)
 
+    def _register(self, *entries, order, refuses=False):
+        """register_efi_boot_entry() against a small firmware: (writing calls, {number: active}, BootOrder)."""
+        entries = {number: [active, label, path] for number, active, label, path in entries}
+        state, calls = {"order": order}, []
+
+        def run(args, **_kwargs):
+            if args[0] == "lsblk":
+                return _completed_text(0, ESP_UUID + "\n")
+            if args in (["efibootmgr"], ["efibootmgr", "-v"]):
+                lines = [f"BootOrder: {state['order']}"]
+                lines += [f"Boot{n}{'*' if active else ' '} {label}\t{path}" for n, (active, label, path) in entries.items()]
+                return _completed_text(0, "\n".join(lines) + "\n")
+            calls.append(list(args))
+            if "--active" in args and not refuses:
+                entries[args[args.index("--bootnum") + 1]][0] = True
+            elif "--create" in args:
+                entries["0009"] = [refuses != "always", "AppMageOS", V18_ENTRY]
+                state["order"] += ",0009"
+            elif "-o" in args:
+                state["order"] = args[-1]
+            return _completed_text(0, "")
+        with mock.patch.object(MODULE.subprocess, "run", side_effect=run):
+            try:
+                MODULE.register_efi_boot_entry("/dev/nvme0n1", "/dev/nvme0n1p1", self.LOADER)
+            finally:
+                self.after = calls, {n: entry[0] for n, entry in entries.items()}, state["order"]
+        return self.after
+
+    WINDOWS = ("0000", True, "Windows Boot Manager", f"HD(1,GPT,{ESP_UUID},0x800,0x200000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi")
+
+    def test_an_inactive_entry_of_ours_is_activated_and_nobody_elses(self):
+        calls, active, order = self._register(self.WINDOWS, ("0003", False, "AppMageOS", V18_ENTRY),
+                                              ("0004", False, "ubuntu", V18_ENTRY), order="0000,0003,0004")
+        self.assertEqual(active, {"0000": True, "0003": True, "0004": False})
+        self.assertEqual(order, "0003,0000,0004")
+        self.assertFalse([call for call in calls if "--create" in call])
+
+    def test_an_active_entry_goes_before_an_inactive_one(self):
+        calls, active, order = self._register(("0003", False, "AppMageOS", V18_ENTRY), ("0004", True, "AppMageOS", V18_ENTRY),
+                                              order="0003,0004")
+        self.assertEqual((active, order), ({"0003": False, "0004": True}, "0004,0003"))
+        self.assertFalse([call for call in calls if "--active" in call or "--create" in call])
+
+    def test_a_new_entry_when_the_old_one_stays_inactive_and_an_error_when_that_one_does_too(self):
+        entries = (self.WINDOWS, ("0003", False, "AppMageOS", V18_ENTRY))
+        _calls, active, order = self._register(*entries, order="0000,0003", refuses=True)
+        self.assertEqual((active["0009"], order), (True, "0009,0000,0003"))
+        with self.assertRaises(RuntimeError):
+            self._register(*entries, order="0000,0003", refuses="always")
+        self.assertEqual(self.after[2], "0000,0003,0009")   # not put before Windows
+
     def test_moves_the_new_entry_first_not_a_stale_one(self):
         stale = f"HD(1,GPT,{ESP_UUID.replace('b', 'd')},0x800,0x200000)/\\EFI\\systemd\\systemd-bootx64.efi"
         before = f"BootOrder: 0000,0001\nBoot0001* AppMageOS\t{stale}\nBoot0000* Windows Boot Manager\tX\n"
@@ -644,37 +699,12 @@ class ShrinkPartitionFilesystemTest(unittest.TestCase):
     def test_ntfs_runs_check_before_size(self):
         with mock.patch.object(MODULE.subprocess, "run", return_value=_completed(0)) as run:
             MODULE.shrink_partition_filesystem("/dev/vdb3", "ntfs", 5_000_000_000)
-        self.assertEqual(run.call_args_list[0].args[0][:2], ["ntfsresize", "--force"])
-        self.assertIn("--check", run.call_args_list[0].args[0])
-        self.assertIn("--size", run.call_args_list[1].args[0])
-        self.assertIn("5000000000", run.call_args_list[1].args[0])
+        steps = [call.args[0] for call in run.call_args_list if call.args[0][0] == "ntfsresize"]
+        self.assertIn("--check", steps[0])
+        self.assertIn("--no-action", steps[1])
+        self.assertEqual(steps[2][-3:], ["--size", "5000000000", "/dev/vdb3"])
 
-    def test_ext_runs_fsck_before_resize2fs(self):
-        with mock.patch.object(MODULE.subprocess, "run", return_value=_completed(0)) as run:
-            MODULE.shrink_partition_filesystem("/dev/vda2", "ext4", 10 * 1024 * 1024)
-        self.assertEqual(run.call_args_list[0].args[0][0], "e2fsck")
-        self.assertEqual(run.call_args_list[1].args[0][0], "resize2fs")
-        self.assertEqual(run.call_args_list[1].args[0][-1], "10240K")
-
-    def test_ext_refuses_to_shrink_when_fsck_finds_uncorrected_errors(self):
-        with mock.patch.object(MODULE.subprocess, "run", return_value=_completed(4)) as run:
-            with self.assertRaisesRegex(RuntimeError, "Filesystem check failed"):
-                MODULE.shrink_partition_filesystem("/dev/vda2", "ext4", 10 * 1024 * 1024)
-        self.assertEqual(run.call_count, 1)  # resize2fs must never run
-
-    def test_ext_proceeds_when_fsck_only_corrected_errors(self):
-        with mock.patch.object(MODULE.subprocess, "run", return_value=_completed(1)) as run:
-            MODULE.shrink_partition_filesystem("/dev/vda2", "ext4", 10 * 1024 * 1024)
-        self.assertEqual(run.call_count, 2)
-
-    def test_btrfs_mounts_before_resizing_and_always_unmounts(self):
-        with mock.patch.object(MODULE.subprocess, "run", return_value=_completed(0)) as run, \
-                mock.patch.object(MODULE.tempfile, "mkdtemp", return_value="/tmp/appmage-coexist-shrink-x"), \
-                mock.patch("pathlib.Path.rmdir"):
-            MODULE.shrink_partition_filesystem("/dev/vda2", "btrfs", 10 * 1024 * 1024)
-        commands = [call.args[0][0] for call in run.call_args_list]
-        self.assertEqual(commands, ["mount", "btrfs", "sync", "umount"])
-
+    # ext4 and btrfs, with real file systems: test_installer_other_systems.py.
     def test_unsupported_fstype_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "not supported"):
             MODULE.shrink_partition_filesystem("/dev/vda2", "xfs", 10 * 1024 * 1024)
@@ -695,12 +725,14 @@ class ResizeGptPartitionTest(unittest.TestCase):
         info_result = subprocess.CompletedProcess(args=[], returncode=0, stdout=self.SGDISK_INFO, stderr="")
         expected_end = 1050624 + 5_000_000_000 // 512 - 1
         after = subprocess.CompletedProcess([], 0, self.SGDISK_INFO.replace("Last sector: 26214400", f"Last sector: {expected_end}"), "")
-        with mock.patch.object(MODULE.subprocess, "run", side_effect=[info_result, _completed(0), after, _completed(0), _completed(0)]) as run:
+        with mock.patch.object(MODULE.subprocess, "run", side_effect=[info_result, _completed(0), _completed(0), after, _completed(0), _completed(0)]) as run, \
+                mock.patch.object(MODULE, "logical_sector", return_value=512):
             MODULE.resize_gpt_partition("/dev/vdb", "/dev/vdb3", 5_000_000_000)
         calls = run.call_args_list
         self.assertEqual(calls[0].args[0], ["sgdisk", "-i", "3", "/dev/vdb"])
-        recreate = calls[1].args[0]
-        self.assertEqual(recreate[0], "sgdisk")
+        self.assertTrue(calls[1].args[0][1].startswith("--backup="))
+        recreate = calls[2].args[0]
+        self.assertEqual(recreate[:2], ["sgdisk", "-a1"])
         self.assertIn("-d3", recreate)
         self.assertIn(f"-n3:1050624:{expected_end}", recreate)
         self.assertIn("-t3:ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", recreate)
@@ -715,15 +747,18 @@ class ResizeGptPartitionTest(unittest.TestCase):
                     parttype=MODULE._ROOT_PARTTYPE, name="Windows")
         after = {**info, "last_sector": 4095, "unique_guid": "changed"}
         with mock.patch.object(MODULE, "sgdisk_partition_info", side_effect=[info, after]), \
-                mock.patch.object(MODULE.subprocess, "run", return_value=_completed(0)), \
+                mock.patch.object(MODULE.subprocess, "run", return_value=_completed(0)) as run, \
+                mock.patch.object(MODULE, "logical_sector", return_value=512), \
                 mock.patch.object(MODULE, "reread_partition_table") as reread:
             with self.assertRaisesRegex(RuntimeError, "metadata changed"):
                 MODULE.resize_gpt_partition("/dev/vdb", "/dev/vdb3", 1024 * 1024)
+        self.assertTrue(run.call_args.args[0][1].startswith("--load-backup="))
         reread.assert_not_called()
 
     def test_missing_unique_guid_prevents_any_write(self):
         text = self.SGDISK_INFO.replace("Partition unique GUID: AAAAAAAA-1111-2222-3333-444444444444\n", "")
-        with mock.patch.object(MODULE.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text, "")) as run:
+        with mock.patch.object(MODULE.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text, "")) as run, \
+                mock.patch.object(MODULE, "logical_sector", return_value=512):
             with self.assertRaisesRegex(RuntimeError, "Could not read"):
                 MODULE.resize_gpt_partition("/dev/vdb", "/dev/vdb3", 1024 * 1024)
         self.assertEqual(run.call_count, 1)
@@ -819,7 +854,7 @@ class ExecuteCoexistInstallCopiesLiveRootDirectlyTest(unittest.TestCase):
                 mock.patch.object(MODULE, "dd_with_progress") as dd_with_progress, \
                 mock.patch.object(MODULE, "write_execution_progress"), mock.patch.object(MODULE, "clear_execution_progress"), \
                 mock.patch.object(MODULE.subprocess, "run", side_effect=run_side_effect), \
-                mock.patch("pathlib.Path.mkdir"), mock.patch("pathlib.Path.write_text"), \
+                mock.patch("pathlib.Path.mkdir"), mock.patch.object(MODULE.appmage_modes, "folder"), mock.patch("pathlib.Path.write_text"), \
                 mock.patch("pathlib.Path.rmdir"), mock.patch.object(MODULE.os, "chmod"), mock.patch.object(MODULE.os, "replace"):
             MODULE.execute_coexist_install(plan, "pw")
 
@@ -862,7 +897,7 @@ class ExecuteCoexistInstallCopiesLiveRootDirectlyTest(unittest.TestCase):
                 mock.patch.object(MODULE, "current_appmageos_root_label", return_value="AppMageOS_0.2.0"), \
                 mock.patch.object(MODULE, "write_execution_progress"), mock.patch.object(MODULE, "clear_execution_progress"), \
                 mock.patch.object(MODULE.subprocess, "run", wraps=lambda args, **kwargs: run_side_effect(args, **kwargs)) as run, \
-                mock.patch("pathlib.Path.mkdir"), mock.patch("pathlib.Path.write_text"), \
+                mock.patch("pathlib.Path.mkdir"), mock.patch.object(MODULE.appmage_modes, "folder"), mock.patch("pathlib.Path.write_text"), \
                 mock.patch("pathlib.Path.rmdir"), mock.patch.object(MODULE.os, "chmod"), mock.patch.object(MODULE.os, "replace"):
             MODULE.execute_coexist_install(plan, "pw")
 
@@ -913,7 +948,7 @@ class CoexistVeritySlotBTest(unittest.TestCase):
                 mock.patch.object(MODULE, "current_appmageos_root_label", return_value="AppMageOS_0.2.0"), \
                 mock.patch.object(MODULE, "write_execution_progress"), mock.patch.object(MODULE, "clear_execution_progress"), \
                 mock.patch.object(MODULE.subprocess, "run", side_effect=side) as run, \
-                mock.patch("pathlib.Path.mkdir"), mock.patch("pathlib.Path.write_text"), \
+                mock.patch("pathlib.Path.mkdir"), mock.patch.object(MODULE.appmage_modes, "folder"), mock.patch("pathlib.Path.write_text"), \
                 mock.patch("pathlib.Path.rmdir"), mock.patch.object(MODULE.os, "chmod"), mock.patch.object(MODULE.os, "replace"):
             MODULE.execute_coexist_install(plan, "pw")
         return run
@@ -1019,7 +1054,7 @@ class ExecuteReinstallInstallRootBTest(unittest.TestCase):
                 mock.patch.object(MODULE, "current_appmageos_root_label", return_value="AppMageOS_0.2.0"), \
                 mock.patch.object(MODULE, "write_execution_progress"), mock.patch.object(MODULE, "clear_execution_progress"), \
                 mock.patch.object(MODULE.subprocess, "run", side_effect=run_side_effect) as run, \
-                mock.patch("pathlib.Path.mkdir"), mock.patch("pathlib.Path.write_text"), \
+                mock.patch("pathlib.Path.mkdir"), mock.patch.object(MODULE.appmage_modes, "folder"), mock.patch("pathlib.Path.write_text"), \
                 mock.patch("pathlib.Path.rmdir"), mock.patch.object(MODULE.os, "chmod"), mock.patch.object(MODULE.os, "replace"):
             MODULE.execute_reinstall_install(plan, "pw")
         return run
@@ -1220,11 +1255,10 @@ class ExecuteEraseInstallTest(unittest.TestCase):
                 mock.patch.object(MODULE, "register_installed_disk_boot_entry"), \
                 mock.patch.object(MODULE, "prune_removable_media_boot_entries"), \
                 mock.patch.object(MODULE, "source_disks", return_value=set()), \
-                mock.patch.object(MODULE.pathlib.Path, "mkdir"), \
+                mock.patch.object(MODULE.pathlib.Path, "mkdir"), mock.patch.object(MODULE.appmage_modes, "folder"), \
                 mock.patch.object(MODULE.pathlib.Path, "write_text"), \
                 mock.patch.object(MODULE.pathlib.Path, "rmdir"), \
-                mock.patch.object(MODULE.os, "chmod"), \
-                mock.patch.object(MODULE.os, "replace"), \
+                mock.patch.multiple(MODULE.os, chmod=mock.DEFAULT, replace=mock.DEFAULT), \
                 mock.patch.object(MODULE, "write_execution_progress") as write_progress, \
                 mock.patch.object(MODULE.subprocess, "run", side_effect=run_side_effect) as run:
             result = MODULE.execute_erase_install(plan)

@@ -1,3 +1,8 @@
+import { PersonError, failureText } from "../OperationError.js";
+
+const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/u;
+const PROBLEMS = Object.freeze({ ADMIN_REQUIRED: "Only an administrator can change this computer's name." });
+
 export default class SystemIdentityPanel {
   get log() {
     return this.shell?.log || ((typeof window !== "undefined" && window.appClient?.Logger) ? new window.appClient.Logger("SystemIdentityPanel") : (window.Logger ? new window.Logger("SystemIdentityPanel") : console));
@@ -19,7 +24,7 @@ export default class SystemIdentityPanel {
 
   async render(shell, container) {
     this.shell = shell;
-    const h = await shell.rpc("SystemRpc.getHardwareInventory").catch(() => ({ hostname: "localhost" }));
+    const h = await shell.rpc("SystemRpc.getHardwareInventory");
 
     container.innerHTML = `
       <section class="settings-device-panel" data-testid="device-name-settings-panel">
@@ -52,24 +57,26 @@ export default class SystemIdentityPanel {
     if (saveBtn) {
       saveBtn.addEventListener("click", async () => {
         const status = container.querySelector("[data-hostname-status]");
-        const hostnameInput = container.querySelector("[data-hostname]");
-        const newHostname = hostnameInput?.value?.trim();
-        if (!newHostname) return;
-
-        try {
-          await shell.rpc("SystemRpc.setHostname", { hostname: newHostname });
-          if (status) {
-            status.textContent = shell.t("Device name changed successfully.");
-            status.style.color = "var(--bs-success)";
-          }
-          shell.showStatus?.(shell.t("Device name changed."), "success");
-        } catch (e) {
-          if (status) {
-            status.textContent = e.message;
-            status.style.color = "var(--bs-danger)";
-          }
-          shell.showStatus?.(e.message, "error");
+        const input = container.querySelector("[data-hostname]");
+        const say = (text, type) => {
+          if (status) { status.textContent = text; status.style.color = type === "success" ? "var(--bs-success)" : "var(--bs-danger)"; }
+          shell.showStatus?.(text, type);
+        };
+        const hostname = String(input?.value || "").trim();
+        if (!NAME.test(hostname) || hostname.length > 63) {
+          say(this.t("A device name has 1 to 63 letters, digits, dots and hyphens, and starts and ends with a letter or digit."), "error");
+          input?.focus?.();
+          return;
         }
+        saveBtn.disabled = true;
+        try {
+          await shell.rpc("SystemRpc.setHostname", { hostname });
+          say(this.t("Device name changed."), "success");
+        } catch (error) {
+          this.log.warn("Device name not changed", { code: error?.code, error: error?.message });
+          const known = PROBLEMS[error?.code] ? new PersonError(this.t(PROBLEMS[error.code])) : error;
+          say(failureText(known, this.t("The device name was not changed"), (key, params) => this.t(key, params)), "error");
+        } finally { saveBtn.disabled = false; }
       });
     }
   }

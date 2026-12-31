@@ -37,3 +37,5 @@ StandardError=append:%t/appmage-log/shell-browser.log
 # Under memory pressure the Browser goes before the desktop shell (100, see
 # appmage-desktop-shell.service); its pages go first (500, web_process_oom.rs).
 OOMScoreAdjust=200
+# One web page ended for lack of memory shows its own notice; the default (stop) would end every other page too.
+OOMPolicy=continue

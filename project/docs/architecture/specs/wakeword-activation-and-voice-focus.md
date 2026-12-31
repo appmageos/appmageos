@@ -3,7 +3,7 @@ title: AppMageOS Wake-Word Activation and Voice Focus Architecture
 description: Canonical architecture for OS-level wake-word listening, AudioFocus coordination, VAD-gated streaming Sherpa ONNX inference, and Assistant/Avatar activation.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-19
+last_updated: 2026-12-28
 maturity: preview
 ---
 
@@ -993,6 +993,32 @@ LISTENING
 
 No pre-lock audio may survive into the unlocked detector.
 
+### The Assistant doesn't listen while the screen is locked
+
+- **One source.** `DesktopWindowService.onSessionLock` tells the lock (true, false, null while it can't be read) to
+  `AudioFocusService`, which holds its `locked` inhibitor until it hears a clear false. When nothing can tell, that is
+  an error in the log and the Assistant's voice stays off.
+- **Wake word, twice.** `WakeActivationService` gives the wake-word server a `locked` inhibitor of its own: it closes
+  the microphone and drops its models. A wake event that arrives anyway is refused (`SESSION_LOCKED`) before any
+  chime, sentence or window. The wake-word server also listens only while the session server that configured it is
+  connected.
+- **A conversation at the computer.** `RealtimeVoiceService.start` refuses with `SESSION_LOCKED` while the screen is
+  locked or its state can't be read, whoever asks (wake word, key, launcher, avatar, RPC, `os-cfg`); so does a page's
+  own voice transport. Locking ends a running one: recording stops at once, nothing more goes to the speech service,
+  the pill goes. After unlocking one quiet notification says why.
+- **Work goes on.** What the Assistant was already asked is finished silently and saved in the conversation. A question
+  it asks waits until the screen is unlocked. A dictation in its window stops too; what was said before the lock is
+  written down after unlocking.
+- **Calls with people** are not affected.
+- **From a paired phone** (AppMage Link) a conversation goes on: it uses the phone's own microphone and loudspeaker.
+  What makes it one is the device channel it runs on (`RemoteVoice`), never a field of a request. It says nothing aloud
+  and shows nothing at the computer, and ends with its connection.
+- **Automatic lock.** Each finished sentence of the person in an open conversation at the computer counts as activity
+  (`appmage/wake-screens`). The wake word's listening doesn't, so the screen goes off and locks as usual once nobody
+  speaks.
+- **Another account.** Each account's session has its own lock and its own wake-word server. Switch user ends the
+  session at the computer, and with it its session server and its listening.
+
 ---
 
 # 19. Suspend / Resume
@@ -1849,13 +1875,15 @@ sherpa keyword spotter. On held-out synthetic speech the spotter caught 1 of 324
 - **What sherpa still does.** The ids a model covers (`hey_appmage`, `hey_app_mage`,
   `appmage`, `app_mage`) are left out of sherpa, which keeps "Hey Assistant" and the
   avatar phrase. When every phrase is covered, sherpa is not loaded.
+- **Loaded together.** The microWakeWord and sherpa models are loaded and unloaded under
+  one lock. Without it, an unload from the not yet owned capture loop could fall between
+  the two halves of the first load, leaving "Hey AppMage" unheard until the next reload.
 - **Cost.** About 0.2 % of one core, always on, with no speech gate. Sherpa uses
   13–15 % during speech.
-- **Results.**
-  - Held-out synthetic speech (v2 model, cutoff 0.7): 93 % clean, 82 % with a
-    competing talker, 0.63 false accepts per hour of read speech.
-  - On a test laptop, a clip played through the laptop's own speakers into its microphone
-    woke the Assistant end to end (detection confidence 0.79–0.84).
+- **Results** (measured with recordings, not yet with many people). At cutoff 0.76 the model
+  hears 95.3 % of held-out wake phrases, 84.0 % with competing talk, and wakes falsely twice per
+  10 hours of speech, music and talk without a break. At 0.84 it is once per 10 hours, with
+  92.9 % and 79.4 %. The full table is in `scripts/wakeword-training/README.md`.
 - **Fallback.** The interpreter is opened with `dlopen` from
   `/usr/lib/appmage/wakeword/libtensorflowlite_c.so`. If the library or a model is
   missing, the daemon logs `wake.mww.unavailable` and uses sherpa for every phrase.
@@ -1866,8 +1894,33 @@ sherpa keyword spotter. On held-out synthetic speech the spotter caught 1 of 324
   external delegates off, and installs its licence texts and `provenance.json` in
   `/usr/share/licenses/appmage-tflite-c/`. Detections on the test audio match the old
   library; smoothed scores differ by up to 0.034 (details in the recipe README).
-  `outputs_are_bit_exact_with_the_reference` in `src/mww.rs` pins the new outputs. The model
-  is a research prototype trained partly with a research-only TTS voice: a retrain
-  is planned, as are testing with real voices and music/TV and custom phrases.
+  `outputs_are_bit_exact_with_the_reference` in `src/mww.rs` pins the outputs.
+- **Training (2026-12-28).** The model is trained only on inputs that allow commercial use and
+  redistribution of the result, by `scripts/wakeword-training/`. Testing with real voices and
+  rooms, and custom phrases, are open.
 - **Wake word is opt-in.** `ai.wakeWord.enabled` is off by default. Until it is on, the
   session never connects to the daemon's socket and detections go nowhere.
+
+## The computer's own sound (2026-12-28)
+
+Nothing the computer itself plays (a video, music, a call, the Assistant's voice) wakes it,
+and a person can still wake it while something plays.
+
+- **Which source the wake word reads.** While a stream that is not paused plays into the
+  default output, the daemon records from `echo-cancel-source`; otherwise from the default
+  source, and the canceller does not run. A source the person chose in
+  `ai.wakeWord.audioSource` is left alone.
+- **How it follows.** `src/playback.rs` waits on `pactl subscribe` (no polling) and looks
+  at the sink inputs when a stream or the default output changes. The canceller is used at
+  once and released 3 s after the last sound, so a row of chimes does not move the
+  microphone back and forth. Without `pactl` the daemon reads the default source.
+- **The move loses nothing on the wire.** The new recorder is started beside the old one,
+  which is read until the new one delivers.
+- **No second check.** A detector on the played sound, to veto what it also hears there,
+  was not needed: the lab measured no wake with the canceller alone.
+- **Cost.** Quiet: as before. While something plays: the canceller (about 4 % of one core
+  more in the lab; 3.3 % on a laptop).
+- **Measure.** `just voice-aec-lab --wake <clips>` runs the real daemon against the lab
+  speaker and microphone. The lab room is a plain delayed copy of the speaker: real
+  speakers, walls and microphones are harder, and are checked on hardware.
+

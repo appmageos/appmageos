@@ -6,10 +6,11 @@ import AudioFocusService from "../src/server/services/AudioFocusService.js";
 import RealtimeVoiceService from "../src/server/services/RealtimeVoiceService.js";
 import { PipeWireVoiceSession } from "../src/server/core/voice/PipeWireVoiceSession.js";
 import EventEmitter from "events";
+import { screenLock } from "./helpers/screen-lock.js";
 
 test("an idempotent start hands the live request context to the running session", async () => {
   const focus = new AudioFocusService({});
-  const appServer = { getService: async (n) => (n === "AudioFocusService" ? focus : null), io: { emit() {} }, getEventManager: () => ({ local: { emit() {} } }) };
+  const appServer = { getService: async (n) => (n === "AudioFocusService" ? focus : n === "DesktopWindowService" ? screenLock() : null), io: { emit() {} }, getEventManager: () => ({ local: { emit() {} } }) };
   let session;
   const service = new RealtimeVoiceService(appServer, {
     sessionFactory: (as, sock, cfg, ctx) => {

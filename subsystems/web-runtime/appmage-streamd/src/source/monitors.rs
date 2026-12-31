@@ -4,7 +4,7 @@
 //! always the main one. While it runs, the input broker program tells every change of the
 //! monitors (`--watch-monitors`). A monitor that was unplugged ends its capture without a word,
 //! and the source would then repeat its last frame for ever, so the session starts again on the
-//! monitor that is the main one by then.
+//! monitor that is the main one by then. The viewer can also choose what is shown (`View`).
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -30,6 +30,19 @@ pub struct Monitor {
     pub height: i32,
     /// The Wayland name of the rotation: normal, 90, 180, 270, flipped, flipped-90 and so on.
     pub transform: String,
+    pub scale: f64,
+    /// Maker and model, for people; empty when the monitor does not say.
+    pub label: String,
+}
+
+/// What a session shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum View {
+    /// The main monitor.
+    Main,
+    Named(String),
+    /// Every monitor, in one picture by their places.
+    All,
 }
 
 impl Monitor {
@@ -41,6 +54,47 @@ impl Monitor {
             (self.width, self.height)
         }
     }
+
+    /// The size in the units of the monitors' places.
+    pub fn layout_size(&self) -> (i64, i64) {
+        let (width, height) = self.picture_size();
+        ((width as f64 / self.scale).round() as i64, (height as f64 / self.scale).round() as i64)
+    }
+}
+
+/// Where the monitors are together: left, top, width, height.
+fn bounds(monitors: &[Monitor]) -> (i64, i64, i64, i64) {
+    let left = monitors.iter().map(|m| m.x).min().unwrap_or(0);
+    let top = monitors.iter().map(|m| m.y).min().unwrap_or(0);
+    let right = monitors.iter().map(|m| m.x + m.layout_size().0).max().unwrap_or(0);
+    let bottom = monitors.iter().map(|m| m.y + m.layout_size().1).max().unwrap_or(0);
+    (left, top, right - left, bottom - top)
+}
+
+/// The picture of all monitors together: its size, at most 4K, and each monitor's place in it
+/// (x, y, width, height). An unbound pointer moves over the same space.
+pub fn together(monitors: &[Monitor]) -> ((i32, i32), Vec<(i32, i32, i32, i32)>) {
+    let (left, top, width, height) = bounds(monitors);
+    let factor = f64::min(1.0, f64::min(3840.0 / width.max(1) as f64, 2160.0 / height.max(1) as f64));
+    let at = |value: i64| (value as f64 * factor).round() as i32;
+    let places = monitors.iter().map(|monitor| {
+        let (w, h) = monitor.layout_size();
+        let (x, y) = (at(monitor.x - left), at(monitor.y - top));
+        (x, y, at(monitor.x - left + w) - x, at(monitor.y - top + h) - y)
+    }).collect();
+    (((at(width) + 1) & !1, (at(height) + 1) & !1), places)
+}
+
+/// The monitors for the viewer's picker and its small map.
+pub fn describe(monitors: &[Monitor], main: Option<&str>) -> serde_json::Value {
+    monitors.iter().map(|monitor| {
+        let (width, height) = monitor.layout_size();
+        serde_json::json!({
+            "name": monitor.name, "label": monitor.label, "builtIn": rank(&monitor.name) == 0,
+            "x": monitor.x, "y": monitor.y, "width": width, "height": height,
+            "main": main == Some(monitor.name.as_str()),
+        })
+    }).collect()
 }
 
 /// The monitors that are switched on, from `wlr-randr --json`.
@@ -60,6 +114,10 @@ pub fn parse(json: &serde_json::Value) -> Vec<Monitor> {
                 width: number(size, "width") as i32,
                 height: number(size, "height") as i32,
                 transform: output["transform"].as_str().unwrap_or("normal").to_string(),
+                scale: output["scale"].as_f64().filter(|scale| *scale > 0.0).unwrap_or(1.0),
+                label: ["make", "model"].iter()
+                    .filter_map(|key| output[*key].as_str().map(str::trim).filter(|text| !text.is_empty() && *text != "Unknown"))
+                    .collect::<Vec<_>>().join(" "),
             })
         })
         .collect()
@@ -201,12 +259,14 @@ pub fn upright_filter(transform: &str) -> &'static str {
     }
 }
 
-/// Why the picture must start again.
+/// What happened to the monitors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
     Unplugged,
     /// Turned or given another resolution: the running capture has the old shape.
     Reshaped,
+    /// The shown one is as before, but the list may not be. With all monitors shown, any change.
+    Others,
 }
 
 impl Change {
@@ -214,6 +274,7 @@ impl Change {
         match self {
             Change::Unplugged => "unplugged",
             Change::Reshaped => "reshaped",
+            Change::Others => "others",
         }
     }
 }
@@ -235,8 +296,9 @@ fn judge(viewed: &str, first: Option<&Seen>, now: &[Seen]) -> Option<Change> {
     }
 }
 
-/// Tells once when the capture of `viewed` must start again. Other monitors may come and go.
-pub fn watch(viewed: String) -> mpsc::Receiver<Change> {
+/// Tells what happens to the monitors: at most once that the capture of `viewed` must start again, and every time
+/// that something else changed. Without a name, all monitors are shown and every change is `Others`.
+pub fn watch(viewed: Option<String>) -> mpsc::Receiver<Change> {
     let program = std::env::var("APPMAGE_REMOTE_INPUTD").unwrap_or_else(|_| INPUT_BROKER.to_string());
     let (tell, told) = mpsc::channel(1);
     tokio::spawn(async move {
@@ -249,36 +311,51 @@ pub fn watch(viewed: String) -> mpsc::Receiver<Change> {
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
-                warn!(monitor = %viewed, error = %error, "Cannot follow the monitors; an unplugged one will not be noticed");
+                warn!(monitor = ?viewed, error = %error, "Cannot follow the monitors; an unplugged one will not be noticed");
                 return std::future::pending().await;
             }
         };
         let Some(stdout) = child.stdout.take() else { return };
         let mut lines = BufReader::new(stdout).lines();
         let mut first: Option<Seen> = None;
+        let mut started = false;
         let mut pending: Option<Change> = None;
         loop {
             let line = tokio::select! {
                 // The session ended.
                 _ = tell.closed() => return,
                 line = lines.next_line() => line,
-                _ = tokio::time::sleep(SETTLED), if pending.is_some() => break,
+                _ = tokio::time::sleep(SETTLED), if pending.is_some() => {
+                    if pending != Some(Change::Others) {
+                        break;
+                    }
+                    pending = None;
+                    if tell.send(Change::Others).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
             };
             let Ok(Some(line)) = line else {
-                warn!(monitor = %viewed, "The monitor watch ended");
+                warn!(monitor = ?viewed, "The monitor watch ended");
                 return std::future::pending().await;
             };
             let Ok(now) = serde_json::from_str::<Vec<Seen>>(&line) else { continue };
-            pending = judge(&viewed, first.as_ref(), &now);
+            // The compositor repeats a monitor for a change of its place too.
+            let changed = std::mem::replace(&mut started, true).then_some(Change::Others);
+            pending = match &viewed {
+                Some(viewed) => judge(viewed, first.as_ref(), &now).or(changed),
+                None => changed,
+            };
             if first.is_none() {
-                first = now.into_iter().find(|monitor| monitor.name == viewed);
+                first = now.into_iter().find(|monitor| Some(&monitor.name) == viewed.as_ref());
             }
             if pending == Some(Change::Unplugged) {
                 break;
             }
         }
         if let Some(change) = pending {
-            info!(monitor = %viewed, change = change.name(), "The monitor being shown changed; the picture starts again");
+            info!(monitor = ?viewed, change = change.name(), "The monitor being shown changed; the picture starts again");
             let _ = tell.send(change).await;
         }
         // Dropping the sender would read as a second change.
@@ -292,7 +369,7 @@ mod tests {
     use super::*;
 
     fn monitor(name: &str, x: i64, y: i64) -> Monitor {
-        Monitor { name: name.into(), x, y, width: 1920, height: 1080, transform: "normal".into() }
+        Monitor { name: name.into(), x, y, width: 1920, height: 1080, transform: "normal".into(), scale: 1.0, label: String::new() }
     }
 
     /// Screens that are lit from the given look on (never: 99); how often they were asked to wake, and the result.
@@ -367,7 +444,30 @@ mod tests {
         assert_eq!((monitors[0].x, monitors[0].y, monitors[0].width, monitors[0].height), (-1080, 20, 1920, 1080));
         assert_eq!(monitors[0].picture_size(), (1080, 1920));
         assert_eq!(monitor("DP-2", 0, 0).picture_size(), (1920, 1080));
+        assert_eq!(monitors[0].layout_size(), (720, 1280));
         assert!(parse(&serde_json::json!({ "error": "no" })).is_empty());
+    }
+
+    #[test]
+    fn all_monitors_are_one_picture_by_their_places() {
+        let small = Monitor { scale: 1.5, ..monitor("eDP-1", -1280, 100) };
+        let desk = [small, monitor("DP-1", 0, 0)];
+        assert_eq!(together(&desk), ((3200, 1080), vec![(0, 100, 1280, 720), (1280, 0, 1920, 1080)]));
+        // Wider than 4K: smaller, and monitors that touch still touch.
+        let wide = [monitor("DP-1", 0, 0), monitor("DP-2", 1920, 0), monitor("DP-3", 3840, 0)];
+        let (size, places) = together(&wide);
+        assert_eq!(size, (3840, 720));
+        assert_eq!(places, [(0, 0, 1280, 720), (1280, 0, 1280, 720), (2560, 0, 1280, 720)]);
+    }
+
+    #[test]
+    fn the_viewer_gets_names_and_places() {
+        let json = serde_json::json!([{ "name": "eDP-1", "make": "Unknown", "model": " ", "enabled": true, "scale": 1.5, "width": 1920, "height": 1080 },
+            { "name": "DP-1", "make": "Maker", "model": "M27", "enabled": true, "position": { "x": 1280, "y": 0 }, "width": 1920, "height": 1080 }]);
+        assert_eq!(describe(&parse(&json), Some("DP-1")), serde_json::json!([
+            { "name": "eDP-1", "label": "", "builtIn": true, "x": 0, "y": 0, "width": 1280, "height": 720, "main": false },
+            { "name": "DP-1", "label": "Maker M27", "builtIn": false, "x": 1280, "y": 0, "width": 1920, "height": 1080, "main": true },
+        ]));
     }
 
     #[test]

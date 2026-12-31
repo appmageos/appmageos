@@ -1,0 +1,275 @@
+{
+ "about": "Written-out values that are right as they are: a document, a picture or a page without a theme. Each file has its reason; other values in the file still count.",
+ "files": {
+  "browser/src/client/BrowserPageControl.js": {
+   "why": "The mark is drawn into a web page of somebody else, which has no theme tokens; the accent is passed in and this is what shows without it",
+   "values": [
+    "#7c5cff",
+    "border-radius:8px",
+    "transition:opacity .4s"
+   ]
+  },
+  "calendar/src/client/escape.js": {
+   "why": "The colour of a calendar that has none; calendar colours are the person's data",
+   "values": [
+    "#3b82f6"
+   ]
+  },
+  "contacts/src/client/contactPicture.js": {
+   "why": "The background of the contact's picture itself: JPEG has no transparency",
+   "values": [
+    "#ffffff"
+   ]
+  },
+  "desktop-shell/src/client/components/applets/TrayApplet.js": {
+   "why": "An icon inside a 9 px corner of the tray icon, not text",
+   "values": [
+    "fontSize: \"9px"
+   ]
+  },
+  "desktop-shell/src/client/components/extensions/ExtensionFrame.js": {
+   "why": "The font of the theme, read from its token and checked before it goes into the frame",
+   "values": [
+    "font-family:${/[<>{"
+   ]
+  },
+  "draw/src/client/DrawingFormat.js": {
+   "why": "The colours of a drawing, saved in its file",
+   "values": [
+    "#ffffff",
+    "#1e1e1e"
+   ]
+  },
+  "draw/src/client/DrawingRenderer.js": {
+   "why": "The colours of a drawing, saved in its file",
+   "values": [
+    "#121214",
+    "#fff",
+    "#8a8a94"
+   ]
+  },
+  "installer/src/client/components/OsInstallerApp.js": {
+   "why": "The arrow has the colour of the arrow in the theme's own select boxes (a picture in themes.css)",
+   "values": [
+    "#8b5cf6"
+   ]
+  },
+  "mail/src/client/printMail.js": {
+   "why": "The page for the printer: paper is white and has no theme",
+   "values": [
+    "#999",
+    "#ccc"
+   ]
+  },
+  "office/src/client/components/pdf/PdfMarkTools.js": {
+   "why": "Drawn on the person's document or saved into its file, which looks the same under every theme",
+   "values": [
+    "rgb(239 68 68)",
+    "rgb(253 224 71 / 45%)"
+   ]
+  },
+  "office/src/client/components/pdf/PdfPresentation.js": {
+   "why": "Around a page shown to an audience, which is black under every theme",
+   "values": [
+    "#000"
+   ]
+  },
+  "office/src/client/components/sheets/SheetLook.js": {
+   "why": "The black of a cell border that is written into the spreadsheet file, the same as the editor's own border button",
+   "values": [
+    "#000000"
+   ]
+  },
+  "office/src/client/components/sheets/SheetPrint.js": {
+   "why": "Drawn on the person's document or saved into its file, which looks the same under every theme",
+   "values": [
+    "#000",
+    "#d1d5db"
+   ]
+  },
+  "office/src/client/components/sheets/SheetsEngineAdapter.js": {
+   "why": "On the sheet, which is white under every theme, or saved into the file",
+   "values": [
+    "#d97706",
+    "#111827",
+    "#000000"
+   ]
+  },
+  "office/src/client/components/sheets/SpreadsheetStyles.js": {
+   "why": "Drawn on the person's document or saved into its file, which looks the same under every theme",
+   "values": [
+    "#000000"
+   ]
+  },
+  "office/src/client/components/writer/WriterEngineAdapter.js": {
+   "why": "Text on the page, which is white under every theme",
+   "values": [
+    "#111827"
+   ]
+  },
+  "office/src/client/core/OfficeTemplates.js": {
+   "why": "Drawn on the person's document or saved into its file, which looks the same under every theme",
+   "values": [
+    "#e5e7eb"
+   ]
+  },
+  "photos/src/client/PhotoFormats.js": {
+   "why": "What shows through a picture saved without transparency",
+   "values": [
+    "#ffffff"
+   ]
+  },
+  "photos/src/client/components/OsPhotosApp.js": {
+   "why": "Drawn on the person's picture: the cropping frame, and what shows through a picture saved without transparency",
+   "values": [
+    "#000",
+    "#fff",
+    "#ffffff"
+   ]
+  },
+  "photos/src/client/components/PhotosSlideshow.js": {
+   "why": "Pictures are shown on black under every theme, and the buttons lie on the pictures",
+   "values": [
+    "#000",
+    "#fff",
+    "rgba(20,22,27,.78)",
+    "rgba(255,255,255,.3)"
+   ]
+  },
+  "screenshot/src/client/Annotations.js": {
+   "why": "The marks on a picture, saved with it, and their outlines, which must show on any picture",
+   "values": [
+    "#ff3b30",
+    "#ff9500",
+    "#ffcc00",
+    "#34c759",
+    "#0a84ff",
+    "#bf5af2",
+    "#ffffff",
+    "#111111",
+    "rgba(0,0,0,.75)",
+    "rgba(255,255,255,.9)",
+    "rgba(0,0,0,.55)",
+    "#808080"
+   ]
+  },
+  "screenshot/src/client/CaptureEditor.js": {
+   "why": "The font in which the text is drawn into the saved picture",
+   "values": [
+    "font-family:system-ui,sans-serif"
+   ]
+  },
+  "screenshot/src/client/components/ScreenshotTool.js": {
+   "why": "An example of a colour, in the Assistant's description of the command",
+   "values": [
+    "#ff3b30"
+   ]
+  },
+  "settings/src/client/components/panels/AccountSyncChoices.js": {
+   "why": "A printed page",
+   "values": [
+    "font-size:20px",
+    "font-size:22px",
+    "font-family:sans-serif"
+   ]
+  },
+  "settings/src/client/components/panels/AppMageAccountCard.js": {
+   "why": "Cameras read a QR code as black on white",
+   "values": [
+    "#000"
+   ]
+  },
+  "settings/src/client/components/panels/helpers/settingsAccordion.js": {
+   "why": "Cameras read a QR code as black on white",
+   "values": [
+    "#fff"
+   ]
+  },
+  "studio/src/client/preview/PreviewEngine.js": {
+   "why": "The picture of the video itself, the same as in the finished file, and marks over it",
+   "values": [
+    "#000",
+    "#fff",
+    "rgba(0,0,0,.62)",
+    "rgba(255,255,255,.35)",
+    "rgba(0,0,0,${s.shadow.opacity})",
+    "rgba(128,128,128,0.08)",
+    "rgba(255,200,0,0.9)"
+   ]
+  },
+  "studio/src/client/preview/PreviewPage.js": {
+   "why": "The page around the video also runs alone, without a theme, when a video is made",
+   "values": [
+    "font-size:22px",
+    "#111",
+    "#eee"
+   ]
+  },
+  "studio/src/client/preview/preview-page.css": {
+   "why": "The page around the video also runs alone, without a theme, when a video is made",
+   "values": [
+    "#000"
+   ]
+  },
+  "studio/src/client/tabs/ProjectTab.js": {
+   "why": "Black behind a picture of the video",
+   "values": [
+    "#000"
+   ]
+  },
+  "studio/src/client/timeline/TimelineView.js": {
+   "why": "The sound wave, drawn on the coloured clip",
+   "values": [
+    "rgba(255,255,255,.55)"
+   ]
+  },
+  "system-ui-server/src/client/appearance/IconContrast.js": {
+   "why": "Works out whether black or white is readable on the accent",
+   "values": [
+    "#ffffff",
+    "#111111"
+   ]
+  },
+  "system-ui-server/src/client/assets/theme-ux.css": {
+   "why": "The colours by which people know the kinds of files",
+   "values": [
+    "#e5484d",
+    "#2b7cd3",
+    "#1f9d55",
+    "#d35230",
+    "#8e4ec6"
+   ]
+  },
+  "system-ui-server/src/client/components/app-shell/OsAppShellBase.js": {
+   "why": "A printed page",
+   "values": [
+    "font-family: sans-serif"
+   ]
+  },
+  "system-ui-server/src/client/components/qr-code.js": {
+   "why": "Cameras read a QR code as black on white",
+   "values": [
+    "#fff",
+    "#000"
+   ]
+  },
+  "system-ui-server/src/client/components/terminal/TerminalSurface.js": {
+   "why": "The scrollbar of the terminal is drawn by xterm.js, which takes plain colours only; they follow the light and the dark look",
+   "values": [
+    "#00000000",
+    "#0000002e",
+    "#00000057",
+    "#0000007a",
+    "#ffffff2e",
+    "#ffffff57",
+    "#ffffff7a"
+   ]
+  },
+  "system-ui-server/src/client/core/ThemeUx.js": {
+   "why": "Transparent, in the form in which colours are compared",
+   "values": [
+    "rgba(0, 0, 0, 0)"
+   ]
+  }
+ }
+}

@@ -129,12 +129,12 @@ test("peripheral app contracts expose only their explicitly owned System RPCs an
   const camera = await loadApp("org.appmage.Camera");
   const screenshot = await loadApp("org.appmage.Screenshot");
   assert.deepEqual([...printQueue.rpc].sort(), ["SystemRpc.getPrinters", "SystemRpc.getPrintJobs", "SystemRpc.getPrintJobSnapshot", "SystemRpc.cancelPrintJob", "SystemRpc.retryPrintJob", "SystemRpc.setPrinterPaused"].sort());
-  assert.deepEqual([...scanner.rpc].sort(), ["SystemRpc.getScanners", "SystemRpc.scanDocument", "SystemRpc.getScanArtifactStatus"].sort());
+  assert.deepEqual([...scanner.rpc].sort(), ["SystemRpc.getScanners", "SystemRpc.getScannerOptions", "SystemRpc.scanDocument", "SystemRpc.getScanState", "SystemRpc.cancelScan", "SystemRpc.removeScannedPage", "SystemRpc.closeScannedDocument", "SystemRpc.saveScannedPages", "SystemRpc.dropScannedPages", "SystemRpc.getScannedPagePreview"].sort());
   assert.equal(printQueue.rpc.includes("SystemRpc.setHostname"), false);
   assert.equal(scanner.rpc.includes("SystemRpc.setHostname"), false);
   assert.equal(camera.coverage.guidance, "present");
   assert.equal(camera.guidance, null);
-  assert.match(await readFile(path.join(repositoryRoot, camera.docs.source), "utf8"), /asks for the camera\s+only, never the microphone/u); // reworded in 3624072d
+  assert.match(await readFile(path.join(repositoryRoot, camera.docs.source), "utf8"), /The microphone is on only while a\s+video is recorded/u);
   assert.equal(screenshot.coverage.guidance, "present");
   assert.equal(screenshot.guidance, null);
   assert.match(await readFile(path.join(repositoryRoot, screenshot.docs.source), "utf8"), /modal capture overlay/u);
@@ -153,7 +153,7 @@ test("Open With and Task Manager discover focused shared RPCs without inheriting
   const photos = await loadApp("org.appmage.Photos");
   // listWindows: OpenWithModel.windowsFor() confirms the chosen app really opened.
   assert.deepEqual([...openWith.rpc].sort(), ["DesktopAppRegistryRpc.listApps", "DesktopAppRegistryRpc.launchApp", "DesktopAppRegistryRpc.getAssociationsForFile", "DesktopAppRegistryRpc.setFileAssociation", "DesktopWindowRpc.listWindows"].sort());
-  assert.deepEqual([...taskManager.rpc].sort(), ["DesktopWindowRpc.listWindows", "SystemRpc.listStartupApps", "SystemRpc.subscribeSystemMetrics", "SystemRpc.unsubscribeSystemMetrics", "SystemRpc.getSystemMetricsSnapshot", "SystemRpc.killProcess", "SystemRpc.listServices"].sort());
+  assert.deepEqual([...taskManager.rpc].sort(), ["DesktopWindowRpc.performAction", "DesktopWindowRpc.listWindows", "SystemRpc.listStartupApps", "SystemRpc.subscribeSystemMetrics", "SystemRpc.unsubscribeSystemMetrics", "SystemRpc.getSystemMetricsSnapshot", "SystemRpc.killProcess", "SystemRpc.listServices"].sort());
   assert.equal(openWith.rpc.includes("DesktopAppRegistryRpc.refresh"), false);
   assert.equal(taskManager.rpc.includes("SystemRpc.setHostname"), false);
   for (const app of [openWith, taskManager, draw, photos]) assert.equal(app.coverage.guidance, "present");

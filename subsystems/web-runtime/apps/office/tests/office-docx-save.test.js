@@ -24,6 +24,7 @@ test("Writer uses native DOCX import/export and the bundled onChange contract", 
   adapter.vendor = { React: { createElement: (_type, props, child) => ({ props, child }) }, DocxEditor: () => {} };
   adapter.reactRoot = { render: element => { rendered = element.child; } };
   adapter.shellApp = { markActiveTabDirty: value => { dirty = value; }, uiController: { register() {} } };
+  adapter.t = text => text;
   adapter.editorRef = { current: null };
   adapter.editorApi = null;
   adapter.documentVersion = 0;
@@ -100,6 +101,7 @@ test("Office Writer save command verifies the exact tab/version and durable file
   app.rpc = async (method, params) => {
     if (method === "FileManagerRpc.writeFileVerified") return fileRpc.writeFileVerified(params);
     if (method === "FileManagerRpc.getFileDigest") return fileRpc.getFileDigest(params);
+    if (method === "FileManagerRpc.getFileMetadata") throw Object.assign(new Error("File not found"), { code: "ENOENT" });
     assert.fail(`Unexpected RPC: ${method}`);
   };
   const outcome = await app.saveWriterDocx({});
@@ -140,7 +142,7 @@ test("Office Writer Save As binds an explicit new path only after durable verifi
   await assert.rejects(readFile(destination), { code: "ENOENT" });
   assert.equal(tab.path, null);
   adapter.editorApi = { export: async () => { adapter.documentVersion += 1; return bytes.buffer; } };
-  await assert.rejects(app.saveWriterDocxAs(destination), { code: "DOCUMENT_SAVE_FAILED" });
+  await assert.rejects(app.saveWriterDocxAs(destination), { code: "DOCUMENT_CHANGING" });
   assert.equal(tab.path, null);
   await assert.rejects(readFile(destination), { code: "ENOENT" });
   adapter.editorApi = { export: async () => bytes.buffer };

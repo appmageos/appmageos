@@ -86,6 +86,26 @@ import { GlowLayer } from "@babylonjs/core/Layers/glowLayer.js";
 import "@babylonjs/core/Rendering/edgesRenderer.js";
 import "@babylonjs/core/Rendering/outlineRenderer.js";
 
+// Compressed models and textures need decoders that Babylon by default loads from public servers. They are in
+// ../assets/vendor (Babylon 7.54.3's own files), so an Experience works offline and nobody learns that it was opened.
+// tests/no-public-servers.test.js (system-ui-server) holds every address against the files.
+import { Tools } from "@babylonjs/core/Misc/tools.js";
+import { KhronosTextureContainer2 } from "@babylonjs/core/Misc/khronosTextureContainer2.js";
+import { ExrLoaderGlobalConfiguration } from "@babylonjs/core/Materials/Textures/Loaders/EXR/exrLoader.configuration.js";
+import { DracoDecoder } from "@babylonjs/core/Meshes/Compression/dracoDecoder.js";
+import { MeshoptCompression } from "@babylonjs/core/Meshes/Compression/meshoptCompression.js";
+
+const DECODERS = new URL("vendor", document.currentScript.src).href, decoder = name => `${DECODERS}/${name}`;
+Tools.ScriptBaseUrl = Tools.AssetBaseUrl = DECODERS;   // whatever else Babylon would fetch: not there, and never from a public server
+ExrLoaderGlobalConfiguration.FFLATEUrl = decoder("fflate.js");
+MeshoptCompression.Configuration.decoder.url = decoder("meshopt_decoder.js");
+Object.assign(DracoDecoder.DefaultConfiguration, { wasmUrl: decoder("draco_wasm_wrapper_gltf.js"), wasmBinaryUrl: decoder("draco_decoder_gltf.wasm"), fallbackUrl: undefined });
+Object.assign(KhronosTextureContainer2.URLConfig, {
+  jsDecoderModule: decoder("babylon.ktx2Decoder.js"), jsMSCTranscoder: decoder("msc_basis_transcoder.js"), wasmMSCTranscoder: decoder("msc_basis_transcoder.wasm"),
+  wasmUASTCToASTC: decoder("uastc_astc.wasm"), wasmUASTCToBC7: decoder("uastc_bc7.wasm"), wasmUASTCToR8_UNORM: decoder("uastc_r8_unorm.wasm"), wasmUASTCToRG8_UNORM: decoder("uastc_rg8_unorm.wasm"),
+  wasmUASTCToRGBA_UNORM: decoder("uastc_rgba8_unorm_v2.wasm"), wasmUASTCToRGBA_SRGB: decoder("uastc_rgba8_srgb_v2.wasm"), wasmZSTDDecoder: decoder("zstddec.wasm"),
+});
+
 // Exposed as a small global namespace, not the full `BABYLON.*` surface --
 // project code only ever touches these names, so that's all this bundle
 // needs to export.
@@ -94,4 +114,5 @@ window.AppMageBabylon = {
   Vector3, Matrix, Color3, Color4, MeshBuilder, StandardMaterial,
   ActionManager, ExecuteCodeAction, Texture, DynamicTexture,
   Sound, SceneLoader, AssetContainer, TransformNode, GlowLayer,
+  decoderFiles: () => [ExrLoaderGlobalConfiguration.FFLATEUrl, MeshoptCompression.Configuration.decoder.url, ...Object.values(DracoDecoder.DefaultConfiguration), ...Object.values(KhronosTextureContainer2.URLConfig)].filter(Boolean),
 };

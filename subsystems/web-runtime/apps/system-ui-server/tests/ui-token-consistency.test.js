@@ -4,18 +4,8 @@
 // project/docs/architecture/design/ui/ui-token-consistency.md.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { scanApps, scanText } from "./helpers/ui-token-scan.js";
-
-const baseline = JSON.parse(await readFile(new URL("./fixtures/ui-token-baseline.json", import.meta.url), "utf8")).files;
-
-/** Literal sizes and families that are right as they are. */
-const ALLOWED = {
-  // The print document is paper: a fixed body font and size, on purpose.
-  "system-ui-server/src/client/components/app-shell/OsAppShellBase.js": { fontFamily: 1 },
-};
-
-const scan = await scanApps();
+import { FIXED, overLimits, scanApps, scanText, sources } from "./helpers/ui-token-scan.js";
+import { valuesOf } from "../src/server/creations/UiKitLint.js";
 
 test("the scanner sees literals and ignores token fallbacks and token definitions", () => {
   assert.deepEqual(scanText(".a { font-size: 13px; color: #334155; border-radius: 8px; font-family: Inter, sans-serif; }"),
@@ -29,23 +19,32 @@ test("the scanner sees literals and ignores token fallbacks and token definition
   assert.deepEqual(scanText("  --os-accent-default: #4f8cff;\nel.style.fontSize = \"12px\";"), { fontSize: 1, fontFamily: 0, color: 0, radius: 0, shadow: 0, motion: 0 });
 });
 
-test("text in the shell and apps is sized by the type scale and set in the font settings", () => {
-  const offenders = [];
-  for (const [file, counts] of Object.entries(scan)) {
-    for (const rule of ["fontSize", "fontFamily"]) {
-      if (counts[rule] > (ALLOWED[file]?.[rule] || 0)) offenders.push(`${file}: ${counts[rule]} ${rule === "fontSize" ? "px font size(s): use var(--os-text-*)" : "literal font famil(y/ies): use var(--app-font-ui|content|terminal)"}`);
-    }
-  }
-  assert.deepEqual(offenders, []);
+const none = { fontSize: 0, fontFamily: 0, color: 0, radius: 0, shadow: 0, motion: 0 };
+
+test("rings and glows in theme colours, hairlines and long loops are no findings", () => {
+  assert.deepEqual(scanText(".a { box-shadow: 0 0 0 3px color-mix(in srgb, var(--os-accent) 25%, transparent), var(--os-shadow-md); border-radius: 2px; animation: spin 1.2s linear infinite; }"), none);
+  assert.deepEqual(scanText(".a { box-shadow: 0 0 0 3px #fff; } .b { box-shadow: 0 0 0 3px red; } .c { box-shadow: var(--os-shadow-md), 0 4px 14px var(--os-shadow-color); }"), { ...none, color: 1, shadow: 3 });
+  assert.deepEqual(scanText(".a { border-radius: 4px; transition: opacity 1.2s; animation: in .3s; }"), { ...none, radius: 1, motion: 2 });
 });
 
-test("literal colours, radii, shadows and durations in app styles only go down", () => {
-  const grew = [];
-  for (const [file, counts] of Object.entries(scan)) {
-    const was = { color: 0, radius: 0, shadow: 0, motion: 0, ...baseline[file] };
-    for (const rule of ["color", "radius", "shadow", "motion"]) {
-      if (counts[rule] > was[rule]) grew.push(`${file}: ${rule} ${was[rule]} -> ${counts[rule]} (use --os-* tokens: --os-accent, --os-text-*, --os-surface-*, --os-danger/success/warning, --os-on-color, --os-shadow-*, --os-motion-*, --os-radius-*)`);
-    }
+test("a fallback ends where its bracket ends, and a comment is no style", () => {
+  assert.deepEqual(scanText(".a { transition: transform var(--x, cubic-bezier(.3, calc(1 + (2 * 3)), 1, 1)); color: #fff; background: var(--y, #000); }"), { ...none, color: 1 });
+  assert.deepEqual(scanText("/* once\n rgba(255,255,255,.03) */\n.a { color: #fff; }"), { ...none, color: 1 });
+  assert.deepEqual(scanText("accept = \"image/*\"; color = \"#fff\"; other = \"*/\";"), { ...none, color: 1 });
+});
+
+test("no app writes out more sizes, fonts, colours, corners, shadows or durations than it may", async () => {
+  assert.deepEqual(overLimits(await scanApps()), []);
+});
+
+test("every fixed value is still in its file and has its reason", async () => {
+  const left = structuredClone(FIXED);
+  for await (const [file, text] of sources()) {
+    if (!left[file]) continue;
+    assert.ok(left[file].why.length > 10, file);
+    const found = new Set(Object.values(valuesOf(text)).flat());
+    left[file] = left[file].values.filter(value => !found.has(value));
+    if (!left[file].length) delete left[file];
   }
-  assert.deepEqual(grew, []);
+  assert.deepEqual(left, {});
 });

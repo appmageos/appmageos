@@ -4,6 +4,9 @@
 // on its own `schedule` (every Monday at 09:00), and later by watches. Each run is saved after
 // every step (the run history) and continues after a restart.
 //
+// What a workflow reads of the person's own things (mail, chats, calls ...) is part of the approval, and a run gets
+// only the kinds it names (ai/permissions/WorkflowReads.js).
+//
 // Named OsWorkflowService so it does not collide with AppBuilder's own WorkflowService.
 import os from "node:os";
 import crypto from "node:crypto";
@@ -14,11 +17,14 @@ import { validateWorkflow } from "../ai/workflows/WorkflowValidator.js";
 import { commandInfoFrom } from "../ai/workflows/WorkflowCommands.js";
 import { authored, digestOf, slugOf } from "../ai/workflows/WorkflowFormat.js";
 import { nextRunAfter, describeSchedule } from "../ai/workflows/WorkflowSchedule.js";
+import { PRIVATE_KINDS, privateKindsOf } from "../ai/permissions/PrivateReads.js";
+import { kindsInWords, runThread, stepKinds } from "../ai/permissions/WorkflowReads.js";
 import { trackActivity } from "../desktop/trackActivity.js";
 
 const fail = (code, error, extra = {}) => ({ ok: false, code, error, ...extra });
 const WAIT_DEFAULT_MS = 4000;
 const TIMER_MAX_MS = 2_147_000_000;
+const MAX_NESTED = 50; // workflows one may run through others and still be looked through; more count as reading everything
 
 export default class OsWorkflowService extends BaseService {
   constructor(appServer, config = {}) {
@@ -58,11 +64,70 @@ export default class OsWorkflowService extends BaseService {
     return this._stores.get(dir);
   }
 
-  async _validate(workflow) {
+  /** What an operation declares; for a call of this service, the kinds it brings. `seen`: workflows being looked at, so one that runs itself ends. */
+  _declarations({ commands, toolRegistry }, seen) {
+    return async (id, params) => {
+      if (commands.catalogue) await commands.catalogue.load().catch(() => null);
+      const declared = await (toolRegistry?.declarationOf ? toolRegistry.declarationOf(id) : commands.catalogue?.byId ? commands.catalogue.get(id) : null);
+      return params !== undefined && String(id).startsWith("rpc:WorkflowRpc.") ? { ...declared, ...await this.reads(id.slice("rpc:".length), params, seen) } : declared;
+    };
+  }
+
+  async _validate(workflow, seen = new Set()) {
     const agent = await this._agent();
     const commands = agent.toolLoop.commands;
     const rpcSchema = typeof this.appServer.getRpcSchema === "function" ? (method) => this.appServer.getRpcSchema(method) : async () => null;
-    return validateWorkflow(workflow, { commandInfo: commandInfoFrom({ commands, rpcSchema }) });
+    return validateWorkflow(workflow, { commandInfo: commandInfoFrom({ commands, rpcSchema }), readsOf: stepKinds({ commands, declarationOf: this._declarations(agent.toolLoop, seen) }) });
+  }
+
+  /**
+   * The kinds of the person's things a call of WorkflowRpc brings ({ holds }) or lets a workflow read ({ approves }, or
+   * { refused } for an approval that doesn't name the version stored now).
+   * `params.words`: the words of an os-cfg line, when that is all there is; what can't be told counts as every kind.
+   * `seen`: the workflows already looked at in this check. Each is checked once, however often it is named: all kinds
+   * are added up at the end, so the first look is enough.
+   */
+  async reads(method, params = {}, seen = new Set()) {
+    const words = Array.isArray(params?.words) ? params.words : null;
+    const all = { holds: [...PRIVATE_KINDS] };
+    const kindsOf = async (workflow) => {
+      const key = workflow.id || digestOf(workflow);
+      if (seen.has(key)) return [];
+      if (seen.size >= MAX_NESTED) return [...PRIVATE_KINDS];
+      seen.add(key);
+      return (await this._validate(authored(workflow), seen)).private;
+    };
+    const stored = async (id) => (await this._store()).get(id).catch(() => null);
+    return this._asOwner(async () => {
+      switch (method) {
+        case "WorkflowRpc.create": return words || !params.workflow || typeof params.workflow !== "object" ? all : { holds: await kindsOf({ ...params.workflow, id: undefined }) };
+        case "WorkflowRpc.run": {
+          const found = (await Promise.all((words || [params.id]).map(stored))).filter(Boolean);
+          if (!found.length) return words ? all : { holds: [] }; // nothing by that id: nothing runs
+          return { holds: [...new Set((await Promise.all(found.map(kindsOf))).flat())] };
+        }
+        case "WorkflowRpc.approve": {
+          const workflow = await stored(params.id);
+          if (!workflow) return { refused: `No workflow "${params.id}".` };
+          const wrong = otherVersion(workflow, params.digest);
+          return wrong ? { refused: wrong.error } : { approves: await kindsOf(workflow) };
+        }
+        case "WorkflowRpc.runShow": {
+          const store = await this._store();
+          const found = (await Promise.all((words ? words.filter((word) => word.startsWith("run-")) : [params.runId]).map((id) => store.getRun(id).catch(() => null)))).filter(Boolean);
+          if (!found.length) return words ? all : { holds: [] };
+          return { holds: [...new Set((await Promise.all(found.map((run) => this._runKinds(run, stored, kindsOf)))).flat())] };
+        }
+        default: return {}; // names, states and times: `runs` leaves the results of such a run out
+      }
+    });
+  }
+
+  /** What a run may have read. One from before this was recorded goes by its workflow, or counts as everything. */
+  async _runKinds(run, stored, kindsOf) {
+    if (Array.isArray(run.private)) return run.private;
+    const workflow = await stored(run.workflowId);
+    return workflow && digestOf(workflow) === run.digest ? kindsOf(workflow) : [...PRIVATE_KINDS];
   }
 
   async _workflowFrom(input) {
@@ -101,8 +166,8 @@ export default class OsWorkflowService extends BaseService {
     }
     const now = new Date().toISOString();
     const digest = digestOf(clean);
-    const keepApproval = existing?.approval?.digest === digest ? existing.approval : null;
-    const saved = { ...clean, id, digest, requiresApproval: needsApproval(check), approval: keepApproval, createdAt: existing && replace ? existing.createdAt : now, updatedAt: now, createdBy: existing && replace ? existing.createdBy : by };
+    const keepApproval = existing?.approval?.digest === digest && !unapprovedKinds(existing, check).length ? existing.approval : null;
+    const saved = { ...clean, id, digest, requiresApproval: needsApproval(check), private: check.private, approval: keepApproval, createdAt: existing && replace ? existing.createdAt : now, updatedAt: now, createdBy: existing && replace ? existing.createdBy : by };
     await store.put(saved);
     this._arm(saved);
     this.log.info("Workflow saved", { id, replaced: Boolean(existing && replace), approvals: check.approvals.length, schedule: describeSchedule(saved.schedule) });
@@ -110,27 +175,46 @@ export default class OsWorkflowService extends BaseService {
     const when = describeSchedule(saved.schedule);
     return {
       ok: true, id, digest, approved,
-      approvals: check.approvals, scripts: check.scripts.map((s) => s.text), warnings: check.warnings,
+      approvals: check.approvals, ...(check.private.length ? { private: check.private } : {}), scripts: check.scripts.map((s) => s.text), warnings: check.warnings,
       ...this._scheduleState(saved),
-      note: !approved ? `Saved, not approved: it changes things, so nothing runs${when ? ` (not even ${when})` : ""} until the person approves it: workflow approve ${id}.` : undefined,
+      note: !approved ? `Saved, not approved: it ${whatItDoes(check)}, so nothing runs${when ? ` (not even ${when})` : ""} until the person approves it: workflow approve ${id}.` : undefined,
     };
   }
 
   /** Approves the workflow's commands and scripts as they are now (bound to its digest). */
-  async approve(id, { by = null } = {}) {
+  /** The question of approving a workflow: its name and everything it may then do unattended. What it reads of the person's is said before it (`reads`). */
+  async approvalQuestion(id, digest, t) {
+    const workflow = await (await this._store()).get(id);
+    if (!workflow) return { refused: `No workflow "${id}".` };
+    const wrong = otherVersion(workflow, digest);
+    if (wrong) return { refused: wrong.error };
+    const check = await this._validate(authored(workflow));
+    if (!check.ok) return { refused: "This workflow has mistakes, so it can't be approved. workflow validate names them." };
+    const commands = [...new Set(check.approvals.filter((one) => one.command !== "shell run").map((one) => one.command))];
+    const scripts = check.scripts.map((one) => one.text);
+    return [t("Let the workflow \"{workflow}\" run by itself, without asking again?", { workflow: workflow.name || id }),
+      commands.length ? t("It may: {commands}.", { commands: commands.join(", ") }) : "", ...scripts.map((text) => t("It runs this script: {script}", { script: text })),
+      commands.length || scripts.length ? "" : t("It changes nothing.")].filter(Boolean).join("\n");
+  }
+
+  async approve(id, { by = null, digest = null, byAssistant = false } = {}) {
     const store = await this._store();
     const workflow = await store.get(id);
     if (!workflow) return fail("NOT_FOUND", `No workflow "${id}".`);
+    // The yes is for the version the person was asked about.
+    const wrong = byAssistant || digest ? otherVersion(workflow, digest) : null;
+    if (wrong) return wrong;
     const check = await this._validate(authored(workflow));
     if (!check.ok) return { ok: false, code: "INVALID_WORKFLOW", errors: check.errors };
     const approval = {
       digest: digestOf(workflow),
       commands: [...new Set(check.approvals.filter((a) => a.command !== "shell run").map((a) => a.command))],
       scripts: check.scripts.map((s) => s.text),
+      private: check.private,
       risks: check.approvals.map(({ command, risk }) => ({ command, risk })),
       approvedAt: new Date().toISOString(), approvedBy: by,
     };
-    const approvedWorkflow = { ...workflow, approval };
+    const approvedWorkflow = { ...workflow, private: check.private, approval };
     await store.put(approvedWorkflow);
     this._arm(approvedWorkflow);
     this.log.info("Workflow approved", { id, commands: approval.commands.length, scripts: approval.scripts.length });
@@ -146,7 +230,7 @@ export default class OsWorkflowService extends BaseService {
   async show(id) {
     const workflow = await (await this._store()).get(id);
     if (!workflow) return fail("NOT_FOUND", `No workflow "${id}".`);
-    return { ok: true, workflow, approved: workflow.requiresApproval === false || approvalCurrent(workflow), ...this._scheduleState(workflow) };
+    return { ok: true, workflow, digest: digestOf(workflow), approved: workflow.requiresApproval === false || approvalCurrent(workflow), ...this._scheduleState(workflow) };
   }
 
   async remove(id) {
@@ -180,14 +264,21 @@ export default class OsWorkflowService extends BaseService {
     if (!workflow) return fail("NOT_FOUND", `No workflow "${id}".`);
     const check = await this._validate(authored(workflow));
     if (!check.ok) return { ok: false, code: "INVALID_WORKFLOW", errors: check.errors };
-    if (needsApproval(check) && !approvalCurrent(workflow)) {
-      return fail("APPROVAL_REQUIRED", `"${id}" changes things and is not approved${workflow.approval ? " since it was last changed" : ""}. The person approves it with workflow approve ${id}.`, { approvals: check.approvals });
+    // A schedule from before reading the person's things needed a yes goes on without that part, and says so. Asking is
+    // for the next change or run by hand.
+    const missing = unapprovedKinds(workflow, check);
+    const unasked = trigger.kind === "schedule" && missing.length > 0 && missing.every((kind) => !(workflow.private || []).includes(kind));
+    if ((changesThings(check) && !approvalCurrent(workflow)) || (missing.length && !unasked)) {
+      return fail("APPROVAL_REQUIRED", `"${id}" ${whatItDoes(check)} and is not approved${workflow.approval ? " since it was last changed" : ""}. The person approves it with workflow approve ${id}.`, { approvals: check.approvals, ...(check.private.length ? { private: check.private } : {}) });
     }
     const engine = this._engine(workflow);
     const run = engine.createRun(workflow, { event, context, trigger });
     // Who started it, so a run resumed after a restart keeps exactly these rights.
+    run.private = check.private.filter((kind) => !missing.includes(kind)); // what it may read of the person's
+    if (missing.length) run.leavesOut = missing;
     run.grantScope = this.appServer?.jobGrants?.scope?.() || null;
     await store.saveRun(run);
+    if (missing.length) await this._notify({ title: workflow.name, text: `This workflow ran without ${kindsInWords(missing)}: you have not approved that it reads them. To allow it, ask the Assistant to approve the workflow, or run os-cfg workflow approve ${id}.`, category: "workflow" });
     this.log.info("Workflow run started", { workflowId: id, runId: run.runId, trigger: trigger.kind });
     const done = this._drive(run.runId);
     const waited = await Promise.race([done.then(() => true), new Promise((resolve) => { const t = setTimeout(() => resolve(false), Math.max(0, Math.min(Number(waitMs) || 0, 60_000))); t.unref?.(); })]);
@@ -197,7 +288,7 @@ export default class OsWorkflowService extends BaseService {
 
   async runs({ workflowId = null, active = false, status = null, since = null, limit = 20 } = {}) {
     const runs = await (await this._store()).listRuns({ workflowId, active, status, since, limit });
-    return { ok: true, runs: runs.map((r) => ({ runId: r.runId, workflowId: r.workflowId, ...summary(r) })) };
+    return { ok: true, runs: runs.map((r) => ({ runId: r.runId, workflowId: r.workflowId, ...(r.private?.length === 0 ? summary(r) : stateOnly(r)) })) };
   }
 
   async runShow(runId, { full = false } = {}) {
@@ -223,8 +314,8 @@ export default class OsWorkflowService extends BaseService {
     if (!workflow) return fail("NOT_FOUND", `The workflow of run "${runId}" no longer exists.`);
     if (run.digest !== digestOf(workflow)) return fail("WORKFLOW_CHANGED", "The workflow changed since this run started; start a new run instead.");
     if (run.status === "waiting-input") {
-      if (answer === undefined) return fail("ANSWER_REQUIRED", `This run asks: "${run.waiting.question}"${run.waiting.options ? ` (${run.waiting.options.join(" / ")})` : ""}. Resume it with --answer.`);
-      try { this._engine(workflow).answer(run, String(answer)); } catch (error) { return fail(error.code || "BAD_ANSWER", error.message); }
+      if (answer === undefined) return fail("ANSWER_REQUIRED", `Run "${runId}" waits for an answer. workflow run show ${runId} has the question; resume it with --answer.`);
+      try { this._engine(workflow).answer(run, String(answer)); } catch (error) { return fail(error.code || "BAD_ANSWER", `Run "${runId}" doesn't take this answer. workflow run show ${runId} has the question and its answers.`); }
     } else if (run.status === "paused") {
       run.status = run.pausedWaiting ? "waiting" : "running";
       run.waiting = run.pausedWaiting || null;
@@ -414,32 +505,33 @@ export default class OsWorkflowService extends BaseService {
 
   _handlers(workflow) {
     const homeDir = () => os.homedir();
-    const approved = { commands: workflow.approval?.digest === digestOf(workflow) ? workflow.approval.commands : [], scripts: workflow.approval?.digest === digestOf(workflow) ? workflow.approval.scripts : [] };
+    const current = approvalCurrent(workflow) ? workflow.approval : null;
+    const approved = { private: current?.private || [], commands: workflow.approval?.digest === digestOf(workflow) ? workflow.approval.commands : [], scripts: workflow.approval?.digest === digestOf(workflow) ? workflow.approval.scripts : [] };
     const loop = async () => (await this._agent()).toolLoop;
     const policy = async (threadId) => (await this._agent()).resolvePermissionPolicy?.(threadId).catch(() => null) ?? null;
     return {
       do: async (cmd, args, ctx) => {
-        const threadId = `workflow-${ctx.run.runId}`;
-        return (await loop()).runUnattended({ threadId, cmd, args, approved, homeDir: homeDir(), policy: await policy(threadId), signal: ctx.signal });
+        const threadId = runThread(ctx.run.runId);
+        return leftOut(ctx.run, await (await loop()).runUnattended({ threadId, cmd, args, approved, homeDir: homeDir(), policy: await policy(threadId), signal: ctx.signal }));
       },
       script: async (text, ctx) => {
-        const threadId = `workflow-${ctx.run.runId}`;
+        const threadId = runThread(ctx.run.runId);
         return (await loop()).runUnattended({ threadId, cmd: "shell run", script: text, cwd: ctx.cwd, approved, homeDir: homeDir(), policy: await policy(threadId), signal: ctx.signal });
       },
       agent: async ({ instruction, input, answers }, ctx) => this._ask(workflow, { instruction, input, answers }, ctx),
-      notify: async ({ title, text }) => this._notify({ title, text, category: "workflow" }),
+      notify: async ({ title, text }) => this._notify({ title, text, category: "workflow", holds: holdsOf(workflow) }),
       asked: async ({ question, options }, ctx) => this._notify({
         title: `${workflow.name} asks`,
         text: `${question}${options ? ` (${options.join(" / ")})` : ""} -- answer with: workflow resume ${ctx.run.runId} --answer <answer>`,
-        category: "workflow-ask",
+        category: "workflow-ask", holds: holdsOf(workflow),
       }),
     };
   }
 
-  async _notify({ title, text, category }) {
+  async _notify({ title, text, category, holds = [] }) {
     const notifications = await this.appServer.getService("OSNotificationService").catch(() => null);
     if (!notifications) return { ok: false, code: "NO_NOTIFICATIONS", error: "Notifications are unavailable" };
-    await notifications.addNotification({ title: String(title).slice(0, 120), text: String(text).slice(0, 1000), appName: "Workflows", appId: "org.appmage.Agent", category });
+    await notifications.addNotification({ title: String(title).slice(0, 120), text: String(text).slice(0, 1000), appName: "Workflows", appId: "org.appmage.Agent", category, holds });
     return { ok: true };
   }
 
@@ -474,6 +566,7 @@ export default class OsWorkflowService extends BaseService {
       if (found.length !== 1) return fail(found.length ? "AMBIGUOUS" : "NOT_FOUND", found.length ? `${found.length} conversations are titled "${title}"; name one by threadId` : `No conversation is titled "${title}"`);
       threadId = found[0].threadId;
     }
+    if (await agent._runAsOwner(() => agent._isDeleted?.(threadId))) return fail("NOT_FOUND", "That conversation was deleted");
     const message = `[Workflow message] ${text}${data !== null && data !== undefined ? `\n\nData:\n${JSON.stringify(data, null, 1).slice(0, 8000)}` : ""}`;
     Promise.resolve(agent._runAsOwner(() => agent.converse(threadId, message, { wakeKind: "workflow", untrustedSource: "workflow" })))
       .catch((error) => this.log.warn("Workflow message to thread failed", { threadId, error: error.message }));
@@ -496,8 +589,29 @@ export default class OsWorkflowService extends BaseService {
   }
 }
 
-function needsApproval(check) {
-  return check.approvals.length > 0 || check.scripts.length > 0;
+const changesThings = (check) => check.approvals.length > 0 || check.scripts.length > 0;
+const needsApproval = (check) => changesThings(check) || check.private.length > 0;
+const whatItDoes = (check) => [changesThings(check) ? "changes things" : "", check.private.length ? `reads ${kindsInWords(check.private)}` : ""].filter(Boolean).join(" and ");
+
+/** Why this is not a yes to the stored version, or null. */
+function otherVersion(workflow, digest) {
+  const { id } = workflow;
+  if (!digest) return fail("DIGEST_REQUIRED", `Use the command "workflow approve ${id}" of the os tool: it names the version the person approves.`);
+  return digest === digestOf(workflow) ? null : fail("WORKFLOW_CHANGED", `"${id}" was changed after the person was asked. Ask again: workflow approve ${id}.`);
+}
+
+/** The kinds the workflow reads and its approval, as it is now, does not name. */
+function unapprovedKinds(workflow, check) {
+  const approved = approvalCurrent(workflow) ? workflow.approval.private || [] : [];
+  return check.private.filter((kind) => !approved.includes(kind));
+}
+
+const holdsOf = (workflow) => (approvalCurrent(workflow) && workflow.approval.private) || [];
+
+/** A read the person was never asked about is left out of a scheduled run, or of one started before they were; the run goes on. */
+function leftOut(run, result) {
+  if (result?.code !== "PRIVATE_NOT_APPROVED" || (run.private && !run.leavesOut)) return result;
+  return { ok: true, risk: "read", result: { leftOut: result.kinds, note: `Left out: the person has not approved that this workflow reads ${kindsInWords(result.kinds)}.` } };
 }
 
 function approvalCurrent(workflow) {
@@ -515,6 +629,12 @@ function countSteps(list) {
   };
   walk(list);
   return n;
+}
+
+/** A run that read the person's things, without what may repeat them. */
+function stateOnly(run) {
+  const { status, startedAt, endedAt, trigger, steps, commands, code } = summary(run);
+  return { status, startedAt, endedAt, trigger, steps, commands, ...(code ? { code } : {}), note: `What it read and did: workflow run show ${run.runId}` };
 }
 
 function summary(run) {

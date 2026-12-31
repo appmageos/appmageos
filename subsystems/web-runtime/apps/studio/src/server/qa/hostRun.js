@@ -93,13 +93,13 @@ export async function hostEngine({ repo, studioRel = "subsystems/web-runtime/app
 }
 
 /** Gathers the inputs and runs the gate. `expected` and `range` may be functions of the compiled plan. */
-export async function runHostQa({ state, format, bundle, render, backupRoot, mediaDir, looks, catalogue, expected, names = [], engine, only, skip, options, range: rangeOf, scene, trims, run = runProcess }) {
+export async function runHostQa({ state, format, bundle, render, backupRoot, mediaDir, looks, catalogue, expected, names = [], engine, only, skip, options, range: rangeOf, scene, trims, rules, run = runProcess }) {
   const plan = await compileState(state, { format });
   const b = bundle ? await loadBundle(bundle) : null;
   const facts = await takeFacts(state, { backups: await indexBackups(backupRoot), mediaDir, run });
   const media = render ? { render } : b ? { proxies: b.proxies, mix: b.mix } : null;
   const range = rangeOf ? (typeof rangeOf === "function" ? rangeOf(plan) : rangeOf) : b?.meta?.range ? { from: b.meta.range.from, to: b.meta.range.to } : undefined;
-  const report = await runQa({ plan, state, range, speech: facts.speech, events: facts.events, looks, catalogue, engine, media, expected: typeof expected === "function" ? expected(plan) : expected, privacy: { names }, run, only, skip, options, scene, trims,
+  const report = await runQa({ rules: rules ?? state.presentation?.qa?.rules ?? "film", plan, state, range, speech: facts.speech, events: facts.events, looks, catalogue, engine, media, expected: typeof expected === "function" ? expected(plan) : expected, privacy: { names }, run, only, skip, options, scene, trims,
     planKey: b?.meta?.planKey ?? null, overlayPages: b?.overlayPages, takeFiles: facts.files });
   report.inputs = { bundle: b?.dir ?? null, render: render ?? null, takes: facts.sources, compiledHere: true, bundleRevision: b?.meta?.revision ?? null };
   if (b && b.meta.revision && b.meta.revision !== state.revision) report.inputs.note = `the bundle is of revision ${b.meta.revision.slice(0, 8)}, the state is ${String(state.revision).slice(0, 8)}`;

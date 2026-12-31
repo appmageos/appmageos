@@ -216,3 +216,10 @@ test("rings a component draws itself are keyboard-only (token, or the modality g
   assert.equal(findUngatedRings(".a:focus-visible { box-shadow: 0 6px 20px red; }").length, 0, "a glow is a hover look, not a ring");
   assert.equal(findUngatedRings(`${KEYBOARD_ONLY} .a:focus-visible .b { opacity: 1; }`).length, 0);
 });
+
+test("the ring of text fields and lists follows the accent the person chose, in every theme", async () => {
+  const css = await read("system-ui-server/src/client/assets/themes.css");
+  const values = [...clean(css).matchAll(/--os-shadow-focus\s*:\s*([^;]+);/gu)].map((m) => m[1].trim());
+  assert.ok(values.length > 0);
+  assert.deepEqual([...new Set(values)], ["var(--os-focus-ring)"], "a fixed colour stays when the accent changes; --os-focus-ring is set with the accent");
+});

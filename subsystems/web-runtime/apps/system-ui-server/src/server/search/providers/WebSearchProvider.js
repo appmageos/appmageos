@@ -6,6 +6,7 @@ import { OmniSearchProvider } from "../OmniSearchProvider.js";
  */
 export class WebSearchProvider extends OmniSearchProvider {
   static id = "web";
+  static holds = { none: "the query itself and web addresses" };
   static label = "Web Search";
   static icon = "bi bi-globe2";
   static priority = 90;

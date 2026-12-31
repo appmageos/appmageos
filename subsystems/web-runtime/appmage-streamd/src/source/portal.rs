@@ -294,23 +294,14 @@ impl PortalScreenCast {
             .or_else(|| reply.child_value(0).get::<u32>().map(|v| v as i32))
             .unwrap_or(0);
 
-        let raw_fd = out_fd_list
+        // The list gives out a copy that belongs to the caller and that no started program inherits. Any copy left open keeps the capture's PipeWire
+        // connection, and its stream then holds up the next capture.
+        let owned_fd = out_fd_list
             .get(handle)
             .or_else(|_| out_fd_list.get(0))
             .map_err(|e| format!("Failed to extract FD from UnixFDList at index {}: {}", handle, e))?;
 
-        // Duplicate the FD so it remains valid after out_fd_list is dropped and freed
-        // and keep it from the programs this worker starts: whoever holds it holds the screen capture.
-        let owned_fd = nix::fcntl::fcntl(raw_fd, nix::fcntl::FcntlArg::F_DUPFD_CLOEXEC(3))
-            .map_err(|e| format!("Failed to dup pipewire FD {}: {}", raw_fd, e))?;
-
-        info!(
-            pipewireFd = owned_fd,
-            borrowedFd = raw_fd,
-            handle = handle,
-            replyType = %reply.type_().as_str(),
-            "OpenPipeWireRemote extracted and duplicated owned FD"
-        );
+        info!(pipewireFd = owned_fd, handle = handle, replyType = %reply.type_().as_str(), "OpenPipeWireRemote gave the connection");
 
         Ok(owned_fd)
     }

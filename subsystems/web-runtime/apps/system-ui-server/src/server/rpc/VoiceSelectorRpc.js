@@ -5,7 +5,14 @@
 
 import { BaseRpc, rpcMethod, z } from "../../../../user-session-server/src/runtime-kit/index.js";
 import modelsConfig from "../ai/models.config.js";
+import { getCatalogEntry, isOffered } from "../ai/LocalModelCatalog.js";
+import { phononVoice, phononVoices } from "../ai/PhononVoices.js";
 import voicesConfig from "../ai/voices.config.js";
+
+const phonon = {
+  id: "phonon-31m-en", name: "Phonon", provider: "local-ai-engine",
+  type: "tts", realtime: true, voices: phononVoices,
+};
 
 export default class VoiceSelectorRpc extends BaseRpc {
   @rpcMethod({ risk: "read", permission: "system-only",
@@ -24,7 +31,10 @@ export default class VoiceSelectorRpc extends BaseRpc {
     }).optional(),
   })
   async getVoices({ filters = {} } = {}) {
-    const allModels = modelsConfig.models || [];
+    const registry = (await this.appServer?.getService?.("AIInferenceService").catch(() => null))?.localOrchestrator?.registry;
+    const onDisk = (id) => registry?.getState(id)?.state === "downloaded";
+    const allModels = (modelsConfig.models || []).filter((model) => model.provider !== "local-ai-engine" || isOffered(getCatalogEntry(model.id), onDisk(model.id)));
+    if (onDisk(phonon.id)) allModels.push(phonon);
     const voiceList = [];
 
     allModels.forEach((model) => {
@@ -108,6 +118,11 @@ export default class VoiceSelectorRpc extends BaseRpc {
       targetModel = parts[1] || targetModel;
     }
 
+    if (targetModel === phonon.id || (provider === phonon.provider && !targetModel)) {
+      targetModel = phonon.id;
+      targetVoice = phononVoice(targetVoice);
+      provider = phonon.provider;
+    }
     const sampleText = text || "Hello, you are listening to a preview of my voice on AppMageOS.";
     const allModels = modelsConfig.models || [];
     const modelEntry = allModels.find((m) => m.id === targetModel) || allModels.find((m) => m.type === "tts");

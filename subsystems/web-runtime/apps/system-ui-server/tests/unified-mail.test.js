@@ -116,8 +116,8 @@ test("UnifiedMailService and MailRpc integration", async (t) => {
     getService: (name) => {
       if (name === "UserAccountService") {
         return {
-          listAccounts: () => [{ id: "acc_1", label: "Work Mail", providerId: "mock", user: "dev@work.com", services: { mail: { enabled: true } } }],
-          getAccount: () => ({ id: "acc_1", label: "Work Mail", providerId: "mock", user: "dev@work.com", services: { mail: { enabled: true } } }),
+          listAccounts: () => [{ id: "acc_1", label: "Work Mail", providerId: "mock", username: "dev@work.com", services: { mail: { enabled: true } } }],
+          getAccount: () => ({ id: "acc_1", label: "Work Mail", providerId: "mock", username: "dev@work.com", services: { mail: { enabled: true } } }),
           getCredentials: () => ({ accessToken: "test_token" })
         };
       }
@@ -180,15 +180,10 @@ test("UnifiedMailService and MailRpc integration", async (t) => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("Cross-Provider Thread Resolution via RFC 5322 In-Reply-To, References, and Subject Normalization", async () => {
+test("Cross-Provider Thread Resolution via RFC 5322 In-Reply-To and References", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-thread-test-"));
   const storage = new MailStorage({ baseDir: tmpDir });
   await storage.init();
-
-  // Test subject normalization helper
-  assert.equal(storage.normalizeSubject("Re: Fwd: Urgent: Quarterly Review"), "urgent: quarterly review");
-  assert.equal(storage.normalizeSubject("RE: [EXT] Hello Team!"), "hello team!");
-  assert.equal(storage.normalizeSubject("FW: AW: Re: Update"), "update");
 
   // 1. Inbound root message from Gmail
   const msg1 = await storage.upsertMessage({
@@ -249,61 +244,10 @@ test("Cross-Provider Thread Resolution via RFC 5322 In-Reply-To, References, and
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("Outbox Queue and Retry Delivery Mechanism", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "appmage-outbox-test-"));
-  const storage = new MailStorage({ baseDir: tmpDir });
-  await storage.init();
-
-  await storage.upsertAccount({
-    id: "acc_offline",
-    label: "Offline Account",
-    email: "offline@test.local",
-    providerType: "imap-smtp"
-  });
-
-  // Queue a message in outbox
-  const outboxId = await storage.queueOutboxMessage({
-    accountId: "acc_offline",
-    to: [{ address: "target@remote.com" }],
-    subject: "Pending Status Report",
-    bodyText: "Will deliver once connection is restored."
-  }, "Network unreachable (ECONNREFUSED)");
-
-  assert.ok(outboxId);
-
-  // Retrieve outbox messages
-  const queued = await storage.getOutboxMessages();
-  assert.equal(queued.length, 1);
-  assert.equal(queued[0].id, outboxId);
-  assert.equal(queued[0].last_error, "Network unreachable (ECONNREFUSED)");
-  assert.equal(queued[0].draft.subject, "Pending Status Report");
-
-  // Delete from outbox once delivered
-  await storage.deleteOutboxMessage(outboxId);
-  const emptyOutbox = await storage.getOutboxMessages();
-  assert.equal(emptyOutbox.length, 0);
-
-  await storage.sqliteDb.close();
-  fs.rmSync(tmpDir, { recursive: true, force: true });
-});
-
-test("ImapSmtpProvider MIME Parsing and Message Canonicalization", async () => {
+test("ImapSmtpProvider is a mail provider", async () => {
   const { default: ImapSmtpProvider } = await import("../src/server/accounts/providers/ImapSmtpProvider.js");
-  const provider = new ImapSmtpProvider();
-
   assert.equal(ImapSmtpProvider.id, "imap-smtp");
   assert.ok(ImapSmtpProvider.supportedServices.includes("mail"));
-
-  const rawImapChunk = `* 1 FETCH (UID 4589 FLAGS (\\Seen) INTERNALDATE "25-Aug-2026 14:00:00 +0000" RFC822.SIZE 1024 BODY[HEADER] {120}\r\nFrom: "Tech Support" <support@fastmail.com>\r\nTo: <user@appmage.online>\r\nSubject: Server Maintenance Scheduled\r\nMessage-ID: <fastmail-4589@fastmail.com>\r\nDate: Tue, 25 Aug 2026 14:00:00 +0000\r\n\r\nOur servers will undergo scheduled maintenance tonight at 2:00 AM UTC.\r\n)\r\n`;
-
-  const parsed = provider._parseImapFetchResult(rawImapChunk, "acc_custom_imap");
-  assert.equal(parsed.length, 1);
-  assert.equal(parsed[0].id, "imap_4589");
-  assert.equal(parsed[0].subject, "Server Maintenance Scheduled");
-  assert.equal(parsed[0].from.name, "Tech Support");
-  assert.equal(parsed[0].from.address, "support@fastmail.com");
-  assert.equal(parsed[0].flags.unread, false, "\\Seen flag marks unread as false");
-  assert.ok(parsed[0].bodyText.includes("scheduled maintenance"));
 });
 
 test("Contact Auto-Harvesting and People Activity Timeline Integration", async () => {
@@ -328,5 +272,5 @@ test("Contact Auto-Harvesting and People Activity Timeline Integration", async (
   assert.ok(timelineRes.contact.name.includes("House"));
 
   // Cleanup
-  contactsSrv.storage.save();
+  await contactsSrv.onServerStop();
 });

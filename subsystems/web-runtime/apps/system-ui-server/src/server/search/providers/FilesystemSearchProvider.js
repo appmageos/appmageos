@@ -3,14 +3,19 @@ import path from "node:path";
 import os from "node:os";
 import { OmniSearchProvider } from "../OmniSearchProvider.js";
 
+/** A file that starts, installs or changes something when it is opened, by its name; a document or a picture doesn't. */
+export const startsSomething = (file) => /\.(?:appmage|appimage|desktop|exe|msi|bat|cmd|com|ps1|vbs|lnk|sh|bash|run|bin|py|pl|jar|apk|xapk|apkm|deb|rpm|flatpak|flatpakref|flatpakrepo|iso|img|service|url|webloc)$/iu.test(file);
+
 /**
  * FilesystemSearchProvider: Fast, non-blocking asynchronous path and recent files search.
  */
 export class FilesystemSearchProvider extends OmniSearchProvider {
   static id = "files";
+  static holds = { none: "names of files, as the file commands list them; private folders are not searched" };
   static label = "Files & Folders";
   static icon = "bi bi-folder2-open";
   static priority = 40;
+  static opensOnly = true;
   static defaultEnabled = true;
   // Files by name come from FileIndexSearchProvider; this one completes typed paths
   // only, so it stays out of "find" (no file listed twice).
@@ -82,6 +87,7 @@ export class FilesystemSearchProvider extends OmniSearchProvider {
               ...(isDir ? [{ id: "terminal", label: "Open in Terminal", icon: "bi bi-terminal-fill" }] : [])
             ],
             ref: { kind: isDir ? "folder" : "file", app: "org.appmage.Files", id: exactTarget },
+            opens: isDir || !startsSomething(exactTarget),
             payload: {
               filePath: exactTarget,
               isDir
@@ -95,7 +101,7 @@ export class FilesystemSearchProvider extends OmniSearchProvider {
       const stat = await fs.stat(resolvedDir).catch(() => null);
       if (!stat || !stat.isDirectory()) return results;
 
-      const entries = await fs.readdir(resolvedDir, { withFileTypes: true }).catch(() => []);
+      const entries = await fs.readdir(resolvedDir, { withFileTypes: true }).catch(() => []); // partial: a folder the person may not read, while its path is typed
       const lowerSearch = searchPart.toLowerCase();
 
       for (const entry of entries) {
@@ -134,6 +140,7 @@ export class FilesystemSearchProvider extends OmniSearchProvider {
             score: isDir ? 450 : 400,
             actions,
             ref: { kind: isDir ? "folder" : "file", app: "org.appmage.Files", id: fullPath },
+            opens: isDir || !startsSomething(fullPath),
             payload: {
               filePath: fullPath,
               isDir

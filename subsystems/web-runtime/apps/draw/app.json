@@ -7,6 +7,12 @@
   "category": "Graphics",
   "pinned": false,
   "aliases": ["paint", "sketch", "whiteboard", "diagram", "excalidraw"],
+  "searchWords": {
+    "es": ["dibujar", "pintar", "boceto", "pizarra", "diagrama"],
+    "ar": ["الرسم", "تلوين", "لوح أبيض", "سبورة", "مخطط"],
+    "ta": ["வரை", "ஓவியம்", "வெண்பலகை", "வரைபடம்"],
+    "hi": ["चित्र", "चित्रकारी", "पेंट", "व्हाइटबोर्ड", "आरेख"]
+  },
   "mimeTypes": ["application/vnd.excalidraw+json"],
   "launch": {
     "mode": "component", "route": "/draw", "layout": "src/client/draw-layout.js",

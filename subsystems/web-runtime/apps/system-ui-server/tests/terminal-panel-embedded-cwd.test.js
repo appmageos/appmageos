@@ -62,7 +62,7 @@ test("slow destroy: a shell created for an embedded panel destroyed meanwhile is
     return result;
   };
   await assert.rejects(panel.restoreOrCreate(), error => error.code === "PANEL_DESTROYED" && error.cleanup?.ok === true);
-  assert.deepEqual(calls.filter(([method]) => method === "TerminalRpc.closeSession").map(([, params]) => params.sessionId), ["new-1"]);
+  assert.deepEqual(calls.filter(([method]) => method === "TerminalRpc.closeSession").map(([, params]) => params), [{ sessionId: "new-1", endProgram: true }]);
   assert.deepEqual(panel.sessions, []);
 });
 

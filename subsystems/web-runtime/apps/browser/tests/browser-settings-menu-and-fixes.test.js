@@ -24,14 +24,14 @@ test("OsBrowserSettingsStore owns settings storage/defaults/derivation as its ow
   assert.match(source, /static SEARCH_ENGINES = \{/);
   assert.match(source, /^\s*get\(\)/m);
   assert.match(source, /^\s*set\(patch\)/m);
-  assert.match(source, /^\s*searchEngineUrl\(settings/m);
+  assert.match(source, /^\s*searchEngine\(settings/m);
 });
 
 test("OsBrowserApp composes OsBrowserSettingsStore rather than owning settings state itself", () => {
   const source = readSource("src/client/components/OsBrowserApp.js");
 
-  assert.match(source, /import \{ OsBrowserSettingsStore \} from "\.\.\/OsBrowserSettingsStore\.js"/);
-  assert.match(source, /this\.settingsStore = new OsBrowserSettingsStore\(this\.profileStorage\)/);
+  assert.match(source, /import \{ OsBrowserSettingsStore, addressOf, resolveAddressInput \} from "\.\.\/OsBrowserSettingsStore\.js"/);
+  assert.match(source, /this\.settingsStore = new OsBrowserSettingsStore\(this\.profileStorage, /);
   assert.doesNotMatch(source, /static DEFAULT_BROWSER_SETTINGS/);
   assert.doesNotMatch(source, /static SEARCH_ENGINES/);
 
@@ -44,8 +44,8 @@ test("OsBrowserApp composes OsBrowserSettingsStore rather than owning settings s
 
   // Settings must actually be wired into real behavior, not just stored:
   assert.match(source, /this\.bus\.setDownloadsDir\(settings\.downloadsDir\)/);
-  assert.match(source, /this\.omniboxComponent\.defaultSearchEngine = this\.settingsStore\.searchEngineUrl\(settings\)/);
-  assert.match(source, /this\._getBrowserSettings\(\)\.restoreTabsOnStartup !== false && this\.restoreBrowserState\(\)/);
+  assert.match(source, /searchEngine: \(\) => this\.settingsStore\.searchEngine\(\)/);
+  assert.match(source, /this\._getBrowserSettings\(\)\.restoreTabsOnStartup === false/);
   assert.match(source, /return Number\(this\._getBrowserSettings\(\)\.defaultZoom\) \|\| 1;/);
   assert.match(source, /this\.bus\.navigate\(this\.activeTabId, this\._getBrowserSettings\(\)\.homepage\)/);
 });
@@ -80,20 +80,19 @@ test("main browser menu is flat (Chrome-style) and excludes page-scoped items", 
 });
 
 test("page context menu carries the page-scoped items moved out of the main menu", () => {
-  const source = readSource("src/client/components/OsBrowserApp.js");
-  const ctxBody = source.slice(source.indexOf("async _openPageContextMenu"), source.indexOf("const rectY ="));
+  const ctxBody = readSource("src/client/BrowserPageMenu.js");
 
-  assert.match(ctxBody, /add\(`\$\{this\.t\("Zoom In"\)\}/);
-  assert.match(ctxBody, /add\(this\.t\("Zoom Out"\)/);
-  assert.match(ctxBody, /add\(this\.t\("Reset Zoom"\)/);
-  assert.match(ctxBody, /add\(this\.t\("Site Settings…"\), \(\) => this\._openSiteInfoPanel\(\)\)/);
-  assert.match(ctxBody, /add\("View Page Source", \(\) => this\.viewPageSource/);
+  assert.match(ctxBody, /add\(`\$\{t\("Zoom In"\)\}/);
+  assert.match(ctxBody, /add\(t\("Zoom Out"\)/);
+  assert.match(ctxBody, /add\(t\("Reset Zoom"\)/);
+  assert.match(ctxBody, /add\(t\("Site Settings…"\), \(\) => app\._openSiteInfoPanel\(\)\)/);
+  assert.match(ctxBody, /add\(t\("View Page Source"\), \(\) => app\.viewPageSource/);
 });
 
 test("OsBrowserOmnibox treats internal/local pages as a shared neutral state, not insecure", () => {
   const source = readSource("src/client/components/OsBrowserOmnibox.js");
   assert.match(source, /static isInternalUrl\(url\)/);
-  assert.match(source, /const shown = OsBrowserOmnibox\.isInternalUrl\(url\) \? "" : url/);
+  assert.match(source, /const internal = OsBrowserOmnibox\.isInternalUrl\(url\)/);
   // updateSecurityBadge must use the SAME check setValue does, so a later
   // tab:tls event for the real underlying http://localhost:7070/... load
   // can't silently overwrite the neutral compass icon with a scary
@@ -157,7 +156,7 @@ test("clear_browsing_data acks only after the native clear actually completes", 
   const source = readShellSource("src/browser.rs");
   const clearBody = source.slice(source.indexOf('"clear_browsing_data" =>'), source.indexOf('"evaluate_js" =>'));
   assert.match(clearBody, /deferred_ack = true;/);
-  assert.match(clearBody, /"status": "cleared"/);
+  assert.match(clearBody, /move \|result\| \{[\s\S]{0,200}cleared_ack\(&rid, result/);
 });
 
 test("this app's own chrome theme toggle drives real-time prefers-color-scheme, independent of content background color", () => {
@@ -376,7 +375,8 @@ test("favicon is re-checked on every load-finished, not just the property's own 
   // ...AND re-checked explicitly on every LoadEvent::Finished, since a
   // GObject property only notifies on an actual value *change* and a
   // cached favicon can already be sitting there with nothing to notify.
-  const loadChangedBody = source.slice(source.indexOf("content_wv.connect_load_changed(move |wv, event| {"), source.indexOf("content_wv.connect_load_changed(move |wv, event| {") + 1800);
+  const loadChanged = source.indexOf("content_wv.connect_load_changed(move |wv, event| {");
+  const loadChangedBody = source.slice(loadChanged, source.indexOf("fetch_declared_icon(", loadChanged));
   assert.match(loadChangedBody, /emit_favicon_on_finish\(wv\);/);
 });
 
@@ -421,7 +421,7 @@ test("OsBrowserHistoryStore records real visits and backs a History page, omnibo
 test("View Page Source now applies real syntax highlighting, not a plain escaped dump", () => {
   const source = readSource("src/client/components/OsBrowserApp.js");
   assert.match(source, /_highlightHtmlSource\(escaped\)/);
-  assert.match(source, /this\._highlightHtmlSource\(escapeHtml\(response\.source\)\)/);
+  assert.match(source, /this\._highlightHtmlSource\(escapeHtml\(source\)\)/);
 });
 
 test("Find in page reports a real match count, not a static 0/0", () => {
@@ -440,9 +440,7 @@ test("Find in page reports a real match count, not a static 0/0", () => {
   const appSource = readSource("src/client/components/OsBrowserApp.js");
   assert.match(appSource, /this\.bus\.on\("tab:find-result"/);
   assert.match(appSource, /this\.bus\.on\("tab:find-match-count"/);
-  // The query must be re-sent alongside every count update, not just the
-  // count itself -- FindPanel's render() sets input.value from props.query
-  // on every re-render, so omitting it would revert the user's typed text.
+  // The query goes along with every count, for a panel drawn afresh from the stored props.
   const openFindBody = appSource.slice(appSource.indexOf("_openFindPanel() {"), appSource.indexOf("_openDownloadsPanel() {"));
   assert.match(openFindBody, /handle\?\.update\(\{ props: \{ query, count: /);
 
@@ -471,7 +469,7 @@ test("Print wires a real native print dialog (WebKitPrintOperation), reachable f
   assert.match(busSource, /print\(tabId\) \{\s*\n\s*this\.send\("print", \{ tabId \}\);/);
 
   const appSource = readSource("src/client/components/OsBrowserApp.js");
-  assert.match(appSource, /add\(this\.t\("Print…"\), \(\) => this\.bus\.print\(detail\.tabId\)/);
+  assert.match(readSource("src/client/BrowserPageMenu.js"), /add\(t\("Print…"\), \(\) => bus\.print\(tab\.id\)/);
   assert.match(appSource, /ctrl && key === "p"/);
   // Page-scoped -- must not be in the main menu (same rule as Find/Zoom/View Source).
   const menuBody = appSource.slice(appSource.indexOf("_updateMenu() {"), appSource.lastIndexOf("}"));

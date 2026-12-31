@@ -162,7 +162,7 @@ thread_local! {
 pub fn start_primary(app: &Application) {
     crate::browser::set_own_web_context(own_web_context());
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(&format!("window {{ {} }}", crate::bridge::CLEAR_BACKGROUND));
+    provider.load_from_data(&crate::bridge::window_background_css());
     if let Some(display) = gtk4::gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }

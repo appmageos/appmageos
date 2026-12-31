@@ -6,8 +6,9 @@
 // output is never kept or logged: it can name the account or echo input.
 //
 // Wrong answers are counted for the account across every place that asks (privilege-elevation-and-root-execution.md,
-// "A person's own password"). A wait always ends by itself, so nobody is locked out for good.
-import { Logger, childEnvironment } from "../../../../user-session-server/src/runtime-kit/index.js";
+// "A person's own password"). A wait always ends by itself, so nobody is locked out for good, and
+// it is measured from the computer's start, so setting the clock neither ends nor lengthens it.
+import { Logger, childEnvironment, childInput, sinceStart } from "../../../../user-session-server/src/runtime-kit/index.js";
 import { spawn } from "node:child_process";
 
 const defaultLog = Logger.getLogger("own-password");
@@ -27,14 +28,13 @@ function runHelper(file, args, { input, timeoutMs = HELPER_TIMEOUT_MS }) {
     const timer = setTimeout(() => { child.kill("SIGKILL"); finish(124); }, timeoutMs);
     child.on("error", () => finish(127));
     child.on("close", (code) => finish(code ?? 1));
-    child.stdin.on("error", () => {});
-    child.stdin.end(input);
+    childInput(child).end(input);
   });
 }
 
 /** Counts wrong answers per account and checks one password of an account at a time. */
 export class PasswordAttempts {
-  constructor({ now = Date.now } = {}) { this.now = now; this.accounts = new Map(); }
+  constructor({ now = sinceStart } = {}) { this.now = now; this.accounts = new Map(); }
 
   /** Seconds until this account may be asked again; 0 when now. */
   waitSeconds(username) {

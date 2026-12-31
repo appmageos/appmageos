@@ -3,7 +3,7 @@ title: AppMage Storage Server
 description: One privileged storage domain owns accounts, Cloud Drives, general Sync, User Home Sync, backup and restore without exposing credentials or raw tool controls.
 guide: architecture
 version: 0.2.0
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 maturity: preview
 ---
 
@@ -199,6 +199,20 @@ keeps the provider config and VFS state private under
 and both Sync features use the same account and job machinery, so their scheduling,
 cancel/recovery, audit history, credential rotation, and offline status are
 implemented once.
+
+rclone answers a sync with "yes" while a written file is only in its cache, and does not sync that cache either. The cache
+survives a restart of the mount or the computer and the upload goes on, but not a power cut soon after the write. So a
+move to a Cloud Drive gives up its source only when the service lists the copy with the right number and size of files:
+`StorageDriveUploads(driveId, items)` asks the caller's own mount through rclone's control socket, which stays in
+`/run/appmage/storage` (root only) because it can do anything rclone can. The method takes item names inside the drive and
+nothing else. It answers one question at a time for each drive and user and ends each after 75 seconds; what it did not
+reach is answered as waiting. (Addition, not part of the original design.)
+
+A Cloud Drive with files that are not uploaded yet is not removed, and no user of it loses access, because those files
+exist only in its cache. Root1 counts them from rclone's marks on disk, so also for a drive that is turned off, and
+refuses with `UploadsWaiting`. `StorageDriveRemoveAnyway` removes it all the same; only the person can choose that, in
+Settings, never the Assistant. Root1 takes it only from the person's session agent. The cache of a removed drive is erased. An Online Account with such a drive cannot be removed, also not by force. The question
+before an account of this computer is deleted says how many files would be lost.
 
 ## Lifecycle ownership and configuration changes
 

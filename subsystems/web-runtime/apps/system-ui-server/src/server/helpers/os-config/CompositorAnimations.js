@@ -1,17 +1,6 @@
-import fs from "node:fs";
-import { access, readFile, writeFile, mkdir } from "node:fs/promises";
-
-async function fileExistsSafe(targetPath) {
-  try {
-    await access(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-import path from "path";
 import { windowAnimations, switcherOptions } from "../../../client/core/ThemeUx.js";
 import { BaseClass } from "../../../../../user-session-server/src/runtime-kit/index.js";
+import { applyToWayfireIni } from "../../desktop/WayfireIni.js";
 import { activePreset } from "./PanelLayout.js";
 import { getEffectivePanelSettings } from "../../../client/core/Presets.js";
 
@@ -65,9 +54,6 @@ export default class CompositorAnimations extends BaseClass {
   }
 
   async onSettingsChanged(settings, info) {
-    const wayfireConfigPath = this.service.getCurrentUserPath(".config", "wayfire.ini");
-    if (!(await fileExistsSafe(wayfireConfigPath))) return;
-
     // Load both settings from the service
     let animationsSettings = {};
     let panelSettings = {};
@@ -95,62 +81,32 @@ export default class CompositorAnimations extends BaseClass {
     else if (panelPosition === "left") slideDirection = "left";
     else if (panelPosition === "right") slideDirection = "right";
 
-    // Read current wayfire.ini
-    let content = await readFile(wayfireConfigPath, "utf8");
-    const lines = content.split("\n");
-    const newLines = [];
-    let inAnimateSection = false;
-    let hasAnimateSection = content.includes("[animate]");
+    // The theme's Alt+Tab switcher look goes with it.
+    const switcher = switcherOptions(appearance.themeTokens || {});
+    const changed = await applyToWayfireIni(this.service, null, (content) => setIniKeys(
+      withAnimations(content, { openAnim, closeAnim, minimizeAnim, duration, slideDirection }), "switcher", switcher));
+    if (changed) this.log.info(`Updated wayfire.ini animations. Open: ${openAnim}, Close: ${closeAnim}, Minimize: ${minimizeAnim}, Slide: ${slideDirection}`);
+  }
+}
 
-    // Track which keys we have written in the [animate] section
-    let writtenKeys = new Set();
+/** wayfire.ini text with these window animations in [animate]. */
+function withAnimations(content, { openAnim, closeAnim, minimizeAnim, duration, slideDirection }) {
+  const lines = content.split("\n");
+  const newLines = [];
+  let inAnimateSection = false;
+  let hasAnimateSection = content.includes("[animate]");
 
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed === "[animate]") {
-        inAnimateSection = true;
-        newLines.push(line);
-        continue;
-      } else if (inAnimateSection && trimmed.startsWith("[") && trimmed.endsWith("]")) {
-        // We are leaving the [animate] section. If we missed any keys, append them before leaving.
-        if (!writtenKeys.has("open_animation")) newLines.push(`open_animation = ${openAnim}`);
-        if (!writtenKeys.has("close_animation")) newLines.push(`close_animation = ${closeAnim}`);
-        if (!writtenKeys.has("minimize_animation")) newLines.push(`minimize_animation = ${minimizeAnim}`);
-        if (!writtenKeys.has("duration")) newLines.push(`duration = ${duration}`);
-        if (minimizeAnim === "slide" && !writtenKeys.has("minimize_slide_direction")) {
-          newLines.push(`minimize_slide_direction = ${slideDirection}`);
-        }
-        inAnimateSection = false;
-      }
+  // Track which keys we have written in the [animate] section
+  let writtenKeys = new Set();
 
-      if (inAnimateSection) {
-        if (trimmed.startsWith("open_animation")) {
-          newLines.push(`open_animation = ${openAnim}`);
-          writtenKeys.add("open_animation");
-          continue;
-        } else if (trimmed.startsWith("close_animation")) {
-          newLines.push(`close_animation = ${closeAnim}`);
-          writtenKeys.add("close_animation");
-          continue;
-        } else if (trimmed.startsWith("minimize_animation")) {
-          newLines.push(`minimize_animation = ${minimizeAnim}`);
-          writtenKeys.add("minimize_animation");
-          continue;
-        } else if (trimmed.startsWith("duration")) {
-          newLines.push(`duration = ${duration}`);
-          writtenKeys.add("duration");
-          continue;
-        } else if (trimmed.startsWith("minimize_slide_direction")) {
-          newLines.push(`minimize_slide_direction = ${slideDirection}`);
-          writtenKeys.add("minimize_slide_direction");
-          continue;
-        }
-      }
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed === "[animate]") {
+      inAnimateSection = true;
       newLines.push(line);
-    }
-
-    // If [animate] section was at the end of the file and never closed
-    if (inAnimateSection) {
+      continue;
+    } else if (inAnimateSection && trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      // We are leaving the [animate] section. If we missed any keys, append them before leaving.
       if (!writtenKeys.has("open_animation")) newLines.push(`open_animation = ${openAnim}`);
       if (!writtenKeys.has("close_animation")) newLines.push(`close_animation = ${closeAnim}`);
       if (!writtenKeys.has("minimize_animation")) newLines.push(`minimize_animation = ${minimizeAnim}`);
@@ -158,26 +114,56 @@ export default class CompositorAnimations extends BaseClass {
       if (minimizeAnim === "slide" && !writtenKeys.has("minimize_slide_direction")) {
         newLines.push(`minimize_slide_direction = ${slideDirection}`);
       }
+      inAnimateSection = false;
     }
 
-    if (!hasAnimateSection) {
-      newLines.push("");
-      newLines.push("[animate]");
-      newLines.push(`open_animation = ${openAnim}`);
-      newLines.push(`close_animation = ${closeAnim}`);
-      newLines.push(`minimize_animation = ${minimizeAnim}`);
-      newLines.push(`duration = ${duration}`);
-      if (minimizeAnim === "slide") {
+    if (inAnimateSection) {
+      if (trimmed.startsWith("open_animation")) {
+        newLines.push(`open_animation = ${openAnim}`);
+        writtenKeys.add("open_animation");
+        continue;
+      } else if (trimmed.startsWith("close_animation")) {
+        newLines.push(`close_animation = ${closeAnim}`);
+        writtenKeys.add("close_animation");
+        continue;
+      } else if (trimmed.startsWith("minimize_animation")) {
+        newLines.push(`minimize_animation = ${minimizeAnim}`);
+        writtenKeys.add("minimize_animation");
+        continue;
+      } else if (trimmed.startsWith("duration")) {
+        newLines.push(`duration = ${duration}`);
+        writtenKeys.add("duration");
+        continue;
+      } else if (trimmed.startsWith("minimize_slide_direction")) {
         newLines.push(`minimize_slide_direction = ${slideDirection}`);
+        writtenKeys.add("minimize_slide_direction");
+        continue;
       }
     }
-
-    // The theme's Alt+Tab switcher look.
-    const next = setIniKeys(newLines.join("\n"), "switcher", switcherOptions(appearance.themeTokens || {}));
-    // Wayfire reloads wayfire.ini on every change; an appearance save that changes nothing here
-    // (an accent colour, say) must not touch it.
-    if (next === content) return;
-    await writeFile(wayfireConfigPath, next, "utf8");
-    this.log.info(`Successfully updated wayfire.ini animations. Open: ${openAnim}, Close: ${closeAnim}, Minimize: ${minimizeAnim}, Slide: ${slideDirection}`);
+    newLines.push(line);
   }
+
+  // If [animate] section was at the end of the file and never closed
+  if (inAnimateSection) {
+    if (!writtenKeys.has("open_animation")) newLines.push(`open_animation = ${openAnim}`);
+    if (!writtenKeys.has("close_animation")) newLines.push(`close_animation = ${closeAnim}`);
+    if (!writtenKeys.has("minimize_animation")) newLines.push(`minimize_animation = ${minimizeAnim}`);
+    if (!writtenKeys.has("duration")) newLines.push(`duration = ${duration}`);
+    if (minimizeAnim === "slide" && !writtenKeys.has("minimize_slide_direction")) {
+      newLines.push(`minimize_slide_direction = ${slideDirection}`);
+    }
+  }
+
+  if (!hasAnimateSection) {
+    newLines.push("");
+    newLines.push("[animate]");
+    newLines.push(`open_animation = ${openAnim}`);
+    newLines.push(`close_animation = ${closeAnim}`);
+    newLines.push(`minimize_animation = ${minimizeAnim}`);
+    newLines.push(`duration = ${duration}`);
+    if (minimizeAnim === "slide") {
+      newLines.push(`minimize_slide_direction = ${slideDirection}`);
+    }
+  }
+  return newLines.join("\n");
 }

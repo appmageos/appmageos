@@ -43,6 +43,10 @@ place with state carried by `serializeState`/`restoreState`, rolled back if the 
 the entrypoint re-mounts). A broken edit never takes the experience down. Only platform code (native shell/host, the Babylon
 bundle, server RPC code) sits outside a project and needs a rebuild or sync. Proven by `tests/support/hot-reload-test.mjs`.
 
+An Experience can't load anything from the internet: no script, model, picture, sound, font or data from another
+server. Put files into the project, or name a model as an asset, which the asset engine downloads once. `data:` and
+`blob:` addresses work.
+
 ## Knowing what the user did
 
 `ExperienceRuntimeRpc.getEvents {sessionId, sinceSeq, prefix}` returns the per-session event log (last 500). The selection helper

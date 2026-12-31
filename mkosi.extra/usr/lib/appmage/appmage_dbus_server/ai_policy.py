@@ -14,6 +14,7 @@ import os
 import pathlib
 import tempfile
 
+import appmage_modes
 import dbus
 
 POLICY_DIR = pathlib.Path("/var/lib/appmage/ai-agent")
@@ -46,8 +47,7 @@ class AiPolicyOperations:
 
     def set_policy(self, name, payload_json, sender):
         value = validate(str(name), payload_json)
-        self.directory.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.directory, 0o755)
+        appmage_modes.folder(self.directory, 0o755)
         target = self.directory / FILES[name]
         fd, temporary = tempfile.mkstemp(prefix=f".{FILES[name]}.", dir=self.directory)
         try:

@@ -10,7 +10,7 @@ maturity: preview
 # Installer
 
 `org.appmage.Installer` enters at `/install`; setup steps are internal views,
-not URL routes. The singleton native window remains separate from shell overlays.
+not URL routes. The singleton native window remains separate from shell overlays. Opening the Installer again brings that window forward; it never opens a second one.
 Prefer structured Installer RPCs for availability/plans, then supported semantic
 presentation commands, then observable human UI fallback. Never infer permission
 to write a disk from the app being visible or a plan being created.
